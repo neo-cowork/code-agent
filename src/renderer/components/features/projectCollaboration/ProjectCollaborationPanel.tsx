@@ -27,6 +27,7 @@ import { useSessionStore } from '../../../stores/sessionStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { formatDateTime } from '../../../utils/formatDateTime';
 import { buildNeoWorkCardDraftRequest, inferNeoWorkCardFile } from '../chat/neoTagSubmit';
+import { ConfirmDialog } from '../../composites/ConfirmDialog';
 import { Button, Modal, ModalFooter } from '../../primitives';
 import {
   formatNeoTopicDueDay,
@@ -89,7 +90,6 @@ function topicActivitySnippet(detail: NeoWorkCardDetail): string | null {
 }
 
 interface NewNeoWorkCardModalProps {
-  isOpen: boolean;
   onClose: () => void;
   projectId: string | null;
   sourceConversationId: string | null;
@@ -97,8 +97,28 @@ interface NewNeoWorkCardModalProps {
   requesterUserId: string;
 }
 
+function NewWorkCardEntry(props: Omit<NewNeoWorkCardModalProps, 'onClose'>) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        leftIcon={<Plus />}
+        onClick={() => setOpen(true)}
+        className="ml-auto h-7 px-2 text-[11px]"
+        data-testid="neo-new-work-card"
+      >
+        {t.neoTopics.newWorkCard}
+      </Button>
+      {open && <NewNeoWorkCardModal {...props} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
 const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
-  isOpen,
   onClose,
   projectId,
   sourceConversationId,
@@ -115,14 +135,19 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
-  const handleClose = useCallback((force = false) => {
-    if (creating && !force) return;
-    setTask('');
-    setFileName(null);
-    setConsentedFile(null);
-    setError(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const taskRef = useRef<HTMLTextAreaElement>(null);
+
+  const handleClose = () => {
+    if (creating) return;
+    if (task.trim() || fileName?.trim()) {
+      // Modal restores the previously focused element when the confirmation closes.
+      taskRef.current?.focus();
+      setConfirmDiscard(true);
+      return;
+    }
     onClose();
-  }, [creating, onClose]);
+  };
 
   const handleSubmit = useCallback(async () => {
     const userText = task.trim();
@@ -176,7 +201,7 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
       }
 
       await createAndRun(request);
-      handleClose(true);
+      onClose();
     } catch (submitError) {
       if (createdSessionId) {
         await useSessionStore.getState().deleteSession(createdSessionId);
@@ -190,12 +215,12 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
     } finally {
       setCreating(false);
     }
-  }, [createAndRun, fileConsent, filePath, handleClose, projectId, requesterUserId, sourceConversationId, t, task, workspacePath]);
+  }, [createAndRun, fileConsent, filePath, onClose, projectId, requesterUserId, sourceConversationId, t, task, workspacePath]);
 
-  return (
+  const form = (
     <Modal
-      isOpen={isOpen}
-      onClose={() => handleClose()}
+      isOpen
+      onClose={handleClose}
       title={t.neoTopics.newWorkCardTitle}
       headerIcon={<Sparkles className="h-5 w-5 text-badge-success" />}
       closeOnBackdropClick={!creating}
@@ -205,7 +230,7 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
         <ModalFooter
           cancelText={t.common.cancel}
           confirmText={creating ? t.neoTopics.newWorkCardCreating : t.neoTopics.newWorkCardSubmit}
-          onCancel={() => handleClose()}
+          onCancel={handleClose}
           onConfirm={() => void handleSubmit()}
           confirmDisabled={creating}
           cancelDisabled={creating}
@@ -227,7 +252,8 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
           }}
           placeholder={t.neoTopics.newWorkCardTaskPlaceholder}
           rows={5}
-          autoFocus
+          ref={taskRef}
+          data-modal-autofocus="true"
           disabled={creating}
           className="w-full resize-y rounded-lg border border-zinc-700 bg-zinc-950/70 px-3 py-2.5 text-sm leading-6 text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-badge-success/60 disabled:opacity-60"
           data-testid="neo-new-work-card-task"
@@ -266,6 +292,23 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
         )}
       </div>
     </Modal>
+  );
+
+  return (
+    <>
+      {form}
+      <ConfirmDialog
+        portal
+        isOpen={confirmDiscard}
+        variant="warning"
+        title={t.neoTopics.newWorkCardDiscardTitle}
+        message={t.neoTopics.newWorkCardDiscardMessage}
+        cancelText={t.neoTopics.newWorkCardKeepEditing}
+        confirmText={t.neoTopics.newWorkCardDiscard}
+        onCancel={() => setConfirmDiscard(false)}
+        onConfirm={onClose}
+      />
+    </>
   );
 };
 
@@ -382,7 +425,6 @@ export const ProjectCollaborationPanel: React.FC<ProjectCollaborationPanelProps>
   const [mineOnly, setMineOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortMode, setSortMode] = useState<NeoTopicSortMode>('recent');
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
 
   const topics = useMemo(() => {
     const source = details ?? storeDetails;
@@ -578,17 +620,13 @@ export const ProjectCollaborationPanel: React.FC<ProjectCollaborationPanelProps>
                 <option value="dueAt">{t.neoTopics.sortDueAt}</option>
               </select>
               {canCreateWorkCard && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  leftIcon={<Plus />}
-                  onClick={() => setIsCreateModalOpen(true)}
-                  className="ml-auto h-7 px-2 text-[11px]"
-                  data-testid="neo-new-work-card"
-                >
-                  {t.neoTopics.newWorkCard}
-                </Button>
+                <NewWorkCardEntry
+                  key={projectId}
+                  projectId={projectId ?? null}
+                  sourceConversationId={projectSession?.id ?? null}
+                  workspacePath={projectWorkspacePath?.trim() || projectSession?.workingDirectory || null}
+                  requesterUserId={actorUserId}
+                />
               )}
             </div>
           </div>
@@ -617,15 +655,6 @@ export const ProjectCollaborationPanel: React.FC<ProjectCollaborationPanelProps>
         </div>
 
       </div>
-
-      <NewNeoWorkCardModal
-        isOpen={isCreateModalOpen}
-        onClose={() => setIsCreateModalOpen(false)}
-        projectId={projectId ?? null}
-        sourceConversationId={projectSession?.id ?? null}
-        workspacePath={projectWorkspacePath?.trim() || projectSession?.workingDirectory || null}
-        requesterUserId={actorUserId}
-      />
 
       {/* 详情 = 非模态右侧抽屉：列表保持可点（点别的行直接切换内容），X/Esc/外部点击关闭。
           portal 到 body + fixed：占满 app 全高（挂载点在全屏页 banner 之下，absolute 只能盖住面板区）。 */}
