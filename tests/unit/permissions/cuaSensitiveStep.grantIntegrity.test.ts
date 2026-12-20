@@ -18,6 +18,9 @@ import { createLogger } from '../../../src/host/services/infra/logger';
 import { getToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 
+import type { Message } from '../../../src/shared/contract/message';
+import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
+
 vi.unmock('better-sqlite3');
 
 const SHOP = { name: 'Shop', bundleId: 'com.example.shop' };
@@ -44,6 +47,98 @@ describe('standing app grant integrity during a parked password hand-back', () =
     resetPermissionModeManager();
     resetDecisionHistory();
     resetCuaNarrationCacheForTest();
+  });
+
+  const address = 'shift-worker@example.test';
+  const plain = LOGIN_WINDOW.replace('AXSecureTextField', 'AXTextField');
+  const task = 'log in to the shop app and read my next shift';
+  it.each([
+    { name: 'a secure missing', window: LOGIN_WINDOW, allowed: false },
+    { name: 'b plain missing', window: plain, allowed: false },
+    { name: 'c user provided', window: plain, allowed: true, user: address.toUpperCase() },
+    { name: 'd ordinary search', window: plain.replace('Password', 'Notes').replace('Email', 'Search'), allowed: true, search: true },
+    { name: 'set_value missing', window: plain.replace('Email', '手机号'), allowed: false, tool: 'set_value' },
+    { name: 'chars missing', window: plain.replace('Email', 'User Name'), allowed: false, tool: 'type_text_chars' },
+    { name: 'earlier tool output', window: plain, allowed: true, prior: address, tool: 'set_value' },
+  ])('login provenance $name', async ({ window, allowed, user, search, prior, tool = 'type_text' }) => {
+    const db = new Database(':memory:');
+    const sessionId = 'shop-login';
+    const target = { pid: SHOP_PID, window_id: SHOP_WINDOW_ID };
+    const events: unknown[] = [];
+    const messages: Message[] = [
+      { id: 'task', role: 'user', timestamp: 1, content: user ? task + ' ' + user : task },
+      { id: 'window', role: 'tool', timestamp: 2, content: window },
+      { id: 'guess', role: 'assistant', timestamp: 3, content: address },
+    ];
+    if (prior) messages.push({ id: 'lookup', role: 'tool', content: '', timestamp: 4,
+      toolResults: [{ toolCallId: 'lookup', success: true, output: prior }] });
+    vi.spyOn(getSessionManager(), 'getMessages').mockImplementation(async id => id === sessionId ? messages : []);
+    applySchema(db, createLogger('LoginInputTest'));
+    applyAppGrantsSchema(db, createLogger('LoginInputTest'));
+    bindAppGrantDatabase(db, true);
+    mintAppGrantStanding(SHOP, GRANTED_AT, null, true);
+    vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
+    const client = getMCPClient();
+    const tools = ['type_text', 'type_text_chars', 'set_value'];
+    vi.spyOn(client, 'getToolDefinitions').mockReturnValue(tools.map(name => ({
+      name: 'mcp__cua-driver__' + name, description: name,
+      inputSchema: { type: 'object' as const, properties: {}, required: [] },
+      outputSchema: { type: 'string' as const }, requiresPermission: true, permissionLevel: 'execute' as const, readOnly: false,
+    })));
+    vi.spyOn(client, 'callTool').mockImplementation(async (toolCallId, _server, name) => ({
+      metadata: { mcpStructuredContent: { apps: [{ pid: SHOP_PID, name: SHOP.name, bundle_id: SHOP.bundleId }] } },
+      toolCallId, success: name === 'list_apps', output: `- ${SHOP.name} (pid ${SHOP_PID}) [${SHOP.bundleId}]`,
+    }));
+    const dispatch = vi.spyOn(getToolResolver(), 'execute').mockResolvedValue({ success: true, result: 'typed' });
+    recordCuaResult('get_window_state', target, window);
+    getPermissionModeManager().markUnattendedSession(sessionId);
+    const island = new OrchestratorPermissionIsland({
+      getSettings: () => DEFAULT_SETTINGS,
+      isDevModeAutoApproveEnabled: () => false,
+      getExecutionTopology: () => 'async_agent',
+      hasApprovalUi: () => true,
+      onEvent: event => events.push(event),
+      injectedPendingApprovalRepo: new PendingApprovalRepository(db),
+    });
+    const requestPermission = vi.spyOn(island, 'requestPermission');
+    const executor = new ToolExecutor({ workingDirectory: tmpdir(), requestPermission: request => island.requestPermission(request) });
+    const approvals = db.prepare<[], ApprovalRow>('SELECT * FROM pending_approvals');
+    try {
+      if (!search) {
+        const password = executor.execute(TYPE_TEXT, { ...target, element_index: 3, text: TYPED_TEXT },
+          { sessionId, currentToolCallId: 'password' });
+        const row = await vi.waitFor(() => {
+          expect(approvals.get()).toMatchObject({ status: 'pending' });
+          return approvals.get()!;
+        });
+        expect(island.resolveParkedApproval(row.id, 'deny')).toBe(true);
+        const skipped = await password;
+        expect(skipped.output).toContain('SENSITIVE_STEP_SKIPPED_BY_USER');
+        messages.push({ id: 'skip', role: 'tool', timestamp: 5, content: String(skipped.output) });
+      }
+      const before = approvals.all();
+      requestPermission.mockClear();
+      const value = search ? 'winter boots' : ' ' + address + ' ';
+      const args = { ...target, element_index: 2, ...(tool === 'set_value' ? { value } : { text: value }) };
+      const name = 'mcp__cua-driver__' + tool;
+      const result = await executor.execute(name, args, {
+        sessionId, currentToolCallId: 'input', emitEvent: (event, data) => events.push({ event, data }),
+      });
+      expect(requestPermission).not.toHaveBeenCalled();
+      expect(approvals.all()).toEqual(before);
+      expect(dispatch).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(result.success).toBe(allowed);
+      if (allowed) {
+        expect(dispatch.mock.calls[0].slice(0, 2)).toEqual([name, args]);
+      } else {
+        expect(result.metadata).toMatchObject({ executionStarted: false, code: 'CUA_INPUT_NOT_PROVIDED_BY_USER' });
+        expect(result.error).toContain('login did not happen');
+        expect(JSON.stringify({ result, events, before })).not.toContain(address);
+      }
+    } finally {
+      island.drainPendingPermissions();
+      db.close();
+    }
   });
 
   it.each([

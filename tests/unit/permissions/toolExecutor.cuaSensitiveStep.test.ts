@@ -164,6 +164,7 @@ describe('ToolExecutor cua sensitive step hand-back (ADR-088 phase 1)', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     resetPermissionModeManager();
     db.close();
   });
@@ -185,6 +186,30 @@ describe('ToolExecutor cua sensitive step hand-back (ADR-088 phase 1)', () => {
       options,
     };
   }
+
+  it('keeps guesses out of diagnostics and preserves secure hand-back for a subsequently supplied email', async () => {
+    resolverState.getDefinition.mockReturnValue(cuaActionDefinition('type_text'));
+    mintAppGrantSession('s1', SHOP);
+    const { executor, requestPermission } = makeExecutor(false);
+    const { getSessionManager } = await import('../../../src/host/services/infra/sessionManager');
+    const history = vi.spyOn(getSessionManager(), 'getMessages');
+    history.mockRejectedValueOnce(new Error('history unavailable'));
+    const { tool, params, options } = typeIntoPasswordField();
+    const input = { ...params, element_index: 2, text: 'shift-worker@example.test' };
+    const refused = await executor.execute(tool, input, options);
+    expect(refused.metadata?.code).toBe('CUA_INPUT_NOT_PROVIDED_BY_USER');
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(loggerSpies.info).toHaveBeenCalledWith('CUA login input', {
+      tool: 'type_text', label: 'Email', decision: 'refused',
+    });
+    for (const spy of Object.values(loggerSpies)) expect(JSON.stringify(spy.mock.calls)).not.toContain(input.text);
+
+    history.mockResolvedValueOnce([{ id: 'next', role: 'user', content: input.text, timestamp: 2 }]);
+    const provided = await executor.execute(tool, input, options);
+    expect(provided.metadata).toMatchObject({ code: 'SENSITIVE_STEP_HANDBACK', sensitiveStepKind: 'password' });
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(resolverState.execute).not.toHaveBeenCalled();
+  });
 
   it('a session grant does NOT silence the hand-back card: password field → forceConfirm request, step never executed', async () => {
     resolverState.getDefinition.mockReturnValue(cuaActionDefinition('type_text'));
@@ -795,6 +820,10 @@ describe('ToolExecutor cua sensitive step hand-back (ADR-088 phase 1)', () => {
       expect(pwd.success).toBe(true);
 
       requestPermission.mockClear();
+      const { getSessionManager } = await import('../../../src/host/services/infra/sessionManager');
+      vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValueOnce([
+        { id: 'login', role: 'user', content: '用户名 leo', timestamp: 1 },
+      ]);
       const user = await executor.execute('mcp__cua-driver__type_text', at({ element_index: 1, text: 'leo' }), { sessionId: 's1' });
       expect(user.success).toBe(true);
       expect(requestPermission).not.toHaveBeenCalled();
