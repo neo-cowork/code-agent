@@ -162,3 +162,47 @@ it.each(['stream', 'direct'])('④ excludes cookies from %s object diagnostics',
   expect(JSON.stringify(diagnostic)).not.toContain(error.headers.Cookie);
   expect(streamText).toHaveBeenCalledTimes(1);
 });
+
+it.each(['stream', 'direct'])('⑥ keeps nested reason beyond the JSON preview in %s diagnostics', async (path) => {
+  const error = { detail: 'x'.repeat(2100), error: { message: 'Denied', code: 'E_AUTH' }, status: 400 };
+  if (path === 'stream') {
+    vi.mocked(streamText).mockReturnValueOnce(stream({ type: 'error', error }));
+  } else {
+    vi.mocked(streamText).mockImplementationOnce(() => { throw error; });
+  }
+  const rejection = await infer().catch((err: unknown) => err);
+  const message = 'Denied (code=E_AUTH)';
+  if (path === 'stream') {
+    expect(rejection).toBeInstanceOf(Error);
+    expect((rejection as Error).cause).toBe(error);
+    expect.soft((rejection as Error).message).toBe(message);
+    expect(rejection).toHaveProperty('status', 400);
+    expect(rejection).toHaveProperty('code', 'E_AUTH');
+  } else {
+    expect(rejection).toBe(error);
+  }
+  expect(logError).toHaveBeenCalledWith(failure, expect.objectContaining({
+    error: message, code: 'E_AUTH', status: 400,
+  }));
+  expect(streamText).toHaveBeenCalledTimes(1);
+});
+
+it('redacts nested reasons and keeps the outer reason when both exist', async () => {
+  const nested = { message: `Denied sk-${'c'.repeat(40)}`, code: 'E_AUTH' };
+  for (const [error, message] of [
+    [{ message: '  ', error: nested, status: 400 }, 'Denied sk-***REDACTED*** (code=E_AUTH)'],
+    [{ message: 'Outer', error: nested, status: 400 }, 'Outer (code=E_AUTH)'],
+  ] as const) {
+    vi.mocked(streamText).mockReturnValueOnce(stream({ type: 'error', error }));
+    await expect(infer()).rejects.toMatchObject({ message });
+    expect(logError).toHaveBeenCalledWith(failure, expect.objectContaining({ error: message }));
+  }
+});
+
+it('bounds and sanitizes the JSON preview without a readable reason', async () => {
+  const error = { headers: { Cookie: 'sid=demo123456' }, detail: 'x'.repeat(2100), status: 400 };
+  vi.mocked(streamText).mockReturnValueOnce(stream({ type: 'error', error }));
+  const message = JSON.stringify({ ...error, headers: { Cookie: '***REDACTED***' } }).slice(0, 2000) + '...';
+  await expect(infer()).rejects.toMatchObject({ message });
+  expect(logError).toHaveBeenCalledWith(failure, expect.objectContaining({ error: message }));
+});

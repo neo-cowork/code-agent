@@ -30,6 +30,15 @@ function fields(payload: unknown) {
   };
 }
 
+function diagnosticText(payload: unknown): string {
+  // Select the reason before unrelated metadata can exhaust the JSON preview.
+  const outer = read(payload, 'message');
+  if (typeof outer === 'string' && outer.trim()) return outer;
+  const nested = read(read(payload, 'error'), 'message');
+  if (typeof nested === 'string' && nested.trim()) return nested;
+  return formatThrownError(payload, isSensitiveLogKey);
+}
+
 // Numeric provider codes are diagnostic only. The retry layer expects a string code.
 const numericCode = Symbol('numericCode');
 
@@ -40,7 +49,7 @@ function toError(payload: unknown): Error {
     // A revoked proxy can throw even during instanceof.
   }
   const { code, status, statusCode } = fields(payload);
-  const text = redactSecrets(formatThrownError(payload, isSensitiveLogKey));
+  const text = redactSecrets(diagnosticText(payload));
   const suffix = code !== undefined && !text.includes(String(code)) ? ` (code=${code})` : '';
   return Object.assign(new Error(text + suffix, { cause: payload }), {
     ...(typeof code === 'number' && { [numericCode]: code }),
