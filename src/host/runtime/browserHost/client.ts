@@ -1,0 +1,148 @@
+import { fork } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { BROWSER_HOST_TIMEOUTS as limits } from '../../../shared/constants/timeouts';
+import { getUserDataPath } from '../../platform/appPaths';
+import { prepareAsset } from './assetBridge';
+import { ASSET, VERSION, type BrowserRequest, type ChildMessage, type ParentMessage } from './protocol';
+
+const queue = new Set<() => void>();
+let busy = false;
+
+function childEnvironment(): NodeJS.ProcessEnv {
+  const allowed = new Set([
+    'PATH', 'HOME', 'USERPROFILE', 'LOCALAPPDATA', 'SystemRoot', 'TEMP', 'TMP', 'TMPDIR',
+    'LANG', 'LC_ALL', 'TZ', 'XDG_CACHE_HOME', 'PLAYWRIGHT_BROWSERS_PATH', 'AGENT_NEO_RESOURCE_DIR',
+  ]);
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    allowed.has(key) || /^AGENT_NEO_.*RUNTIME.*(?:ROOT|MANIFEST)$/.test(key)));
+}
+
+function execute(request: BrowserRequest, signal: AbortSignal): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    if (Date.now() >= request.deadline) return reject(new Error('host-timeout'));
+    const child = fork(path.join(__dirname, 'browserHost.cjs'), [], {
+      execPath: process.execPath,
+      execArgv: [],
+      serialization: 'advanced',
+      env: childEnvironment(),
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    const { requestId } = request;
+    let result: Buffer | undefined;
+    let failure: string | undefined;
+    let started = false;
+    let asked = false;
+    let escalation: NodeJS.Timeout | undefined;
+
+    function terminate() {
+      child.kill('SIGTERM');
+      escalation = setTimeout(() => child.kill('SIGKILL'), limits.terminateGrace);
+    }
+
+    function crash() {
+      if (escalation) return;
+      failure = 'host-crashed';
+      terminate();
+    }
+
+    function send(message: ParentMessage) {
+      if (!child.connected) return;
+      child.send(message, (error) => { if (error) crash(); });
+    }
+
+    function cancel() {
+      if (escalation) return;
+      failure = signal.reason === 'host-timeout' ? 'host-timeout' : 'host-cancelled';
+      escalation = setTimeout(terminate, limits.cancelGrace);
+      send({ type: 'cancel', requestId });
+    }
+
+    signal.addEventListener('abort', cancel, { once: true });
+    child.on('message', (message: ChildMessage) => {
+      if (failure || result) return;
+      if (message.type === 'ready') {
+        if (started || message.version !== VERSION) return crash();
+        started = true;
+        send(request);
+        return;
+      }
+      if (!started || message.requestId !== requestId) return crash();
+      switch (message.type) {
+        case 'prepare':
+          if (asked || message.assetId !== ASSET) return crash();
+          asked = true;
+          void prepareAsset(message.assetId).then((available) => {
+            if (!failure && !result) send({ type: 'prepared', requestId, available });
+          });
+          break;
+        case 'result':
+          if (!Buffer.isBuffer(message.value)) return crash();
+          result = message.value;
+          break;
+        case 'error':
+          failure = message.code;
+          break;
+        default:
+          crash();
+      }
+    });
+    child.on('error', crash);
+    child.once('disconnect', () => {
+      if (!result && !failure) crash();
+    });
+    // close follows exit (or failed spawn) and IPC closure. Never release the slot on a message.
+    child.once('close', (code) => {
+      clearTimeout(escalation);
+      signal.removeEventListener('abort', cancel);
+      if (failure || code !== 0 || !result) reject(new Error(failure ?? 'host-crashed'));
+      else resolve(result);
+    });
+  });
+}
+
+export function runBrowserJob(
+  operation: BrowserRequest['operation'],
+  payload: BrowserRequest['payload'],
+  { signal, deadline = Date.now() + limits.job }: { signal?: AbortSignal; deadline?: number } = {},
+): Promise<Buffer> {
+  if (signal?.aborted) return Promise.reject(new Error('host-cancelled'));
+  if (!Number.isFinite(deadline) || deadline <= Date.now()) return Promise.reject(new Error('host-timeout'));
+  const controller = new AbortController();
+  return new Promise<Buffer>((resolve, reject) => {
+    function stop(reason: string) {
+      if (queue.delete(start)) {
+        cleanup();
+        reject(new Error(reason));
+      } else {
+        controller.abort(reason);
+      }
+    }
+    const timer = setTimeout(() => stop('host-timeout'), deadline - Date.now());
+    const abort = () => stop('host-cancelled');
+    signal?.addEventListener('abort', abort, { once: true });
+    function cleanup() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+    }
+    function start() {
+      queue.delete(start);
+      busy = true;
+      const request: BrowserRequest = {
+        type: 'request', version: VERSION, requestId: randomUUID(), operation, payload, deadline,
+        resolver: {
+          cwd: process.cwd(), dirname: __dirname, userDataPath: getUserDataPath(),
+          resourcesPath: (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath,
+          allowBareModule: true,
+        },
+      };
+      execute(request, controller.signal).then(resolve, reject).finally(() => {
+        cleanup();
+        busy = false;
+        queue.values().next().value?.();
+      });
+    }
+    if (busy) queue.add(start);
+    else start();
+  });
+}

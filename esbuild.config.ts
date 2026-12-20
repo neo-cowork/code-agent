@@ -187,6 +187,17 @@ function buildDevFaultModule(isDev: boolean): void {
 function writeWebServerArtifacts(isDev: boolean): void {
   copyFileSync('src/web/webServerBootstrap.cjs', 'dist/web/webServer.cjs');
   buildDevFaultModule(isDev);
+  esbuild.buildSync({
+    entryPoints: ['src/host/runtime/browserHost/child.ts'],
+    outfile: 'dist/web/browserHost.cjs',
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    // The child always supplies prepareRuntimeAsset. Keep the server out of its dependency graph.
+    external: ['playwright', 'playwright-core', '../services/cloud/updateService'],
+    minify: !isDev,
+    logLevel: 'error',
+  });
   writeControlPlanePublicKeysFile();
   // 生产产物里出现 Dev 故障注入入口 → 构建失败（脚本非 0 退出会抛）
   execFileSync(process.execPath, ['scripts/ci/check-no-dev-fault-in-release.mjs'], { stdio: 'inherit' });
