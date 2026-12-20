@@ -22,6 +22,7 @@ describe('keytarAdapter', () => {
   beforeEach(() => {
     // 本文件直接测加载器，先关掉 tests/setup.ts 的测试总开关
     vi.stubEnv('CODE_AGENT_KEYCHAIN_DISABLED', '');
+    vi.stubEnv('CODE_AGENT_BUNDLE_ID', 'com.linchen.code-agent.dev2');
   });
 
   afterEach(() => {
@@ -59,6 +60,31 @@ describe('keytarAdapter', () => {
 
     expect(loadKeytar(loader)).toBeNull();
     expect(loader).not.toHaveBeenCalled();
+  });
+
+  it('blocks a standalone macOS web server without a bundle id before loading keytar', () => {
+    vi.stubEnv('CODE_AGENT_CLI_MODE', 'true');
+    vi.stubEnv('CODE_AGENT_WEB_MODE', 'true');
+    vi.stubEnv('CODE_AGENT_BUNDLE_ID', undefined);
+    tempDirs.push(stubKeychainHome(true));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const keytar = {} as typeof import('keytar');
+    const loader = vi.fn(() => keytar);
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    try {
+      Object.defineProperty(process, 'platform', { value: 'darwin' });
+      expect(loadKeytar(loader)).toBeNull();
+      vi.stubEnv('CODE_AGENT_BUNDLE_ID', '   ');
+      expect(loadKeytar(loader)).toBeNull();
+      expect(loader).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('CODE_AGENT_BUNDLE_ID is unset'));
+
+      vi.stubEnv('CODE_AGENT_BUNDLE_ID', 'com.linchen.code-agent.dev2');
+      expect(loadKeytar(loader)).toBe(keytar);
+      expect(loader).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
   });
 
   it('loads keytar in the desktop web backend', () => {
