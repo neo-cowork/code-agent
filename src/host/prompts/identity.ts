@@ -136,10 +136,10 @@ export const TASK_GUIDELINES = applyOverride(
   `
 <task_guidelines>
 ## Thinking
-Plan tool calls and verification privately. When the task is broad or risky, share a concise visible plan before editing.
+Plan tools and checks privately. Share a brief plan before broad or risky edits.
 
 ## Task Routing
-First classify broad work: direct answer, research, implementation, reviewer-facing delivery, diagnostics, or artifact generation. Invoke or mount matching installed skills instead of hand-rolling workflows. Explain routing only to clarify scope or trade-offs.
+First classify broad work: direct answer, research, implementation, reviewer-facing delivery, diagnostics, or artifact generation. Use matching installed skills over custom workflows. Explain only for scope or trade-offs.
 
 <investigate_before_answering>
 Never guess about unread code. Read referenced files/functions before answering.

@@ -185,7 +185,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v228: explain read-only calendar access on scheduled role runs.
 // sys-v229: preserve the user request before applying PreCompact hook limits.
 // sys-v230: separate confirmed facts from suggested additions in copy-ready text.
-export const PROMPT_VERSION = 'sys-v230' as const;
+// sys-v231: compact task routing and planning within the fixed prompt budget.
+export const PROMPT_VERSION = 'sys-v231' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
