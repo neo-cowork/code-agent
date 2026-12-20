@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { NewSessionWelcome } from '../../../src/renderer/components/features/chat/NewSessionWelcome';
 import { getProjectDetail } from '../../../src/renderer/services/projectClient';
+import { useProjectNameStore } from '../../../src/renderer/stores/projectNameStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import type { SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
 import { UNSORTED_PROJECT_ID } from '../../../src/shared/contract/project';
@@ -13,6 +14,7 @@ vi.mock('../../../src/renderer/services/projectClient', () => ({ getProjectDetai
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  useProjectNameStore.setState({ names: new Map() });
   useAppStore.setState({ language: 'zh' });
 });
 
@@ -46,9 +48,25 @@ it.each([undefined, UNSORTED_PROJECT_ID])('3(b) shows folder without a named pro
   expect(getProjectDetail).not.toHaveBeenCalled();
 });
 
-it('3(c) falls back to the folder after a lookup error', async () => {
+it.each([
+  ['en', 'Project session · Spring Book Club'],
+  ['zh', '项目会话 · Spring Book Club'],
+] as const)('3(c) %s keeps %s after a failed lookup without flashing tmp', async (language, label) => {
+  useProjectNameStore.getState().remember({ other: { name: 'tmp' }, club: { name: 'Spring Book Club' } });
+  vi.mocked(getProjectDetail).mockRejectedValueOnce(new Error('project unavailable'));
+  const { container } = welcome(language, 'club');
+  expect(screen.queryByText(/Project session ·|项目会话 ·/)).toBeNull();
+  await act(async () => {});
+  expect(container.textContent).not.toContain('tmp');
+  expect(screen.getByText(label)).toBeTruthy();
+});
+
+it('withholds an unknown project until matching metadata arrives', async () => {
+  useProjectNameStore.getState().remember({ other: { name: 'Other club' } });
   vi.mocked(getProjectDetail).mockRejectedValueOnce(new Error('project unavailable'));
   welcome('en', 'club');
-  expect(screen.queryByText('Project session · tmp')).toBeNull();
-  expect(await screen.findByText('Project session · tmp')).toBeTruthy();
+  await act(async () => {});
+  expect(screen.queryByText(/Project session ·/)).toBeNull();
+  act(() => useProjectNameStore.getState().remember({ club: { name: 'Spring Book Club' } }));
+  expect(screen.getByText('Project session · Spring Book Club')).toBeTruthy();
 });

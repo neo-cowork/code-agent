@@ -10,6 +10,7 @@ import { useI18n } from '../../../hooks/useI18n';
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 import type { Translations } from '../../../i18n';
 import { formatRelativeTime } from '../../../utils/i18nTime';
+import { useProjectNameStore } from '../../../stores/projectNameStore';
 import { isBlankNewSession, type SessionWithMeta } from '../../../stores/sessionStore';
 import { DomainInvokeError } from '../../../services/ipcService';
 import { acceptWakeProposal, listRoles, listWakeProposals } from '../../../services/rolesClient';
@@ -316,6 +317,7 @@ function SessionContextLabel({ projectId, workingDirectory, t }: {
 }) {
   // Keyed by projectId so a previous lookup cannot label the next project.
   const [projectName, setProjectName] = useState<string | null>();
+  const knownName = useProjectNameStore(state => projectId ? state.names.get(projectId) : undefined);
   useEffect(() => {
     if (!projectId) return;
     void getProjectDetail(projectId)
@@ -326,9 +328,11 @@ function SessionContextLabel({ projectId, workingDirectory, t }: {
       });
   }, [projectId]);
 
-  if (projectId && projectName === undefined) return null;
+  // Only a failed lookup (null) may use the last known name. Hide the label while loading.
   const folder = workingDirectory?.trim();
-  const name = projectName ?? (folder?.split(/[\\/]/).filter(Boolean).pop() || folder);
+  const name = projectId
+    ? (projectName === null ? knownName : projectName)
+    : (folder?.split(/[\\/]/).filter(Boolean).pop() || folder);
   if (!name) return null;
   return (
     <span
