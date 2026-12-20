@@ -51,8 +51,35 @@ describe('spawned agent naming through public entries', () => {
     expect(buildAgentRows({ members: [], tasks: [], nodes: [source] })[0].name).toBe('Researcher');
     expect(deriveDelegationPresentation(call, [], [source])?.title).toBe('Researcher');
     useAppStore.setState({ language: 'zh' });
-    expect(buildAgentRows({ members: [], tasks: [], nodes: [source] })[0].name).toBe('调研员');
-    expect(deriveDelegationPresentation(call, [], [source])?.title).toBe('调研员');
+    // N-FIX-SUBAGENT-TASK-NAME-IN-RUN-AND-STATUS supersedes the zh role-first expectation.
+    expect(buildAgentRows({ members: [], tasks: [], nodes: [source] })[0].name).toBe('供应商对比研究');
+    expect(deriveDelegationPresentation(call, [], [source])?.title).toBe('供应商对比研究');
+  });
+
+  it.each([
+    ['zh', ' 文档主题整理 ', '文档主题整理'],
+    ['zh', 'Document topics', '调研员'],
+    ['zh', '  ', '调研员'],
+    ['zh', undefined, '调研员'],
+    ['en', 'Document topics', 'Document topics'],
+    ['en', '文档主题整理', 'Researcher'],
+  ] as const)('single and parallel spawn labels in %s for %s resolve to %s', (language, name, expected) => {
+    useAppStore.setState({ language });
+    const t = language === 'en' ? en : zh;
+    const task = '请阅读三份会议记录并按主题分类，统计每一类中的文件数量。'.repeat(6);
+    const args = { role: 'explore', name, task };
+    const peer = language === 'en' ? 'Weekly summary' : '周报汇总';
+    const parallel = { parallel: true, agents: [args, { role: 'coder', name: peer, task }] };
+    for (const status of ['pending-approval', 'running', 'completed', 'failed'] as const) {
+      const single = humanizeToolStep('spawn_agent', args, t, undefined, status);
+      const group = humanizeToolStep('spawn_agent', parallel, t, undefined, status);
+      expect(single).toContain(expected);
+      expect(group).toContain(expected + t.punctuation.listSeparator + peer);
+      expect(single + group).not.toContain(task);
+    }
+    const source = { ...node('explore'), task, background: true, explicitName: name?.trim() || null, displayName: task };
+    expect(buildAgentRows({ members: [], tasks: [], nodes: [source] })[0].name).toBe(expected);
+    expect(deriveDelegationPresentation(call, [], [source])?.title).toBe(expected);
   });
 
   it('uses the existing fallback when spawn_agent has only a long task', () => {
