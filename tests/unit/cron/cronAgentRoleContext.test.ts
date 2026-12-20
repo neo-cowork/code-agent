@@ -86,7 +86,7 @@ describe('buildCronAgentRunOptions', () => {
 
   const calendarBlock = expect.stringMatching(/^<role_calendar_permission>[\s\S]+<\/role_calendar_permission>$/);
 
-  it('gives a read-only calendar role two paths for changes, independently of connector settings', async () => {
+  it('gives a read-only calendar role a Calendar app next step, independently of connector settings', async () => {
     buildRoleContextBlock.mockResolvedValue('role context');
     runtimeRole.value = { id: 'triage', tools: ['calendar', 'mail'] };
     const result = await buildCronAgentRunOptions('triage', '/workspace');
@@ -94,7 +94,8 @@ describe('buildCronAgentRunOptions', () => {
     const block = result?.turnSystemContext?.[1];
     expect(block).toContain('这位专家只能查看日历');
     expect(block).toContain('Calendar app');
-    expect(block).toContain('ask Neo in a normal chat');
+    expect(block).toContain('自己在「日历」应用里');
+    expect(block).not.toContain('ask Neo in a normal chat');
     expect(block).toContain('Never suggest approval or confirmation');
     expect(block).toContain('Never advise changing settings or permissions');
     expect(block).toContain('Never show internal event or calendar identifiers');
