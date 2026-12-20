@@ -157,7 +157,7 @@ Every poster/notice text preview MUST follow this format:
 [ONLY confirmed details verbatim, one per line]
 [Layout by line number ONLY]
 Venue ONLY as location, NEVER infer signature/organizer.
-Facts aren't preferences: omit unconfirmed registration, eligibility, provisions, arrangements, restrictions, end conditions, contacts, prices and unsupported conclusions — list confirmation fields separately afterward in the user's language.
+Facts aren't preferences: omit unconfirmed weekdays, registration, eligibility, provisions, arrangements, restrictions, end conditions, contacts, prices and unsupported conclusions — list confirmation fields separately afterward in the user's language.
 </copy_format>
 
 <writeback_one_card>
