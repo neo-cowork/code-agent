@@ -36,6 +36,15 @@ const INTERNAL_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   spawn_agent: { zh: '启动协作助手', en: 'Start helper' },
   agent_message: { zh: '发送协作消息', en: 'Send helper message' },
   delegate_task: { zh: '委派子任务', en: 'Delegate subtask' },
+  declare_deliverables: { zh: '列出交付文件', en: 'List deliverables' },
+  library_add: { zh: toolUserLabel('library_add', 'zh'), en: toolUserLabel('library_add', 'en') },
+  meeting_records: { zh: '查看会议记录', en: 'View meeting records' },
+  schedule_task: { zh: '安排定时任务', en: 'Schedule a task' },
+  sleep_until: { zh: toolUserLabel('sleep_until', 'zh'), en: toolUserLabel('sleep_until', 'en') },
+  task_create: { zh: toolUserLabel('task_create', 'zh'), en: toolUserLabel('task_create', 'en') },
+  task_update: { zh: toolUserLabel('task_update', 'zh'), en: toolUserLabel('task_update', 'en') },
+  wake_on: { zh: toolUserLabel('wake_on', 'zh'), en: toolUserLabel('wake_on', 'en') },
+  wake_on_event: { zh: toolUserLabel('wake_on_event', 'zh'), en: toolUserLabel('wake_on_event', 'en') },
   task_status: { zh: '查看任务进度', en: 'Check task status' },
   steer_task: { zh: '调整任务方向', en: 'Steer task' },
   cancel_task: { zh: '停止任务', en: 'Stop task' },
@@ -300,6 +309,10 @@ export function humanizeInternalText(
       .replace(/(?:\s*[·:：,，;；|—-]\s*)+$/g, '').replace(/\s{2,}/g, ' ').trim();
     return humanizeInternalText(cleanName, lang);
   }
+
+  // Ordinary verbs are only tool names inside an explicit inventory.
+  input = input.replace(/\b(?:tools available|available tools|tool list):[ \t]*\w+(?:,[ \t]*\w+)+(?=[.\n]|$)/gi,
+    (list) => list.replace(/\b(?:Edit|Read)\b/g, (name) => toolUserLabel(name, lang)));
 
   input = input.replace(TASK_WORKSPACE_PREFIX, '');
   const leaks = detectInternalTextLeaks(input);

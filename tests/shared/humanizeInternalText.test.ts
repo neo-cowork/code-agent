@@ -19,6 +19,17 @@ describe('humanizeInternalText', () => {
     }
   });
 
+  it.each(['zh', 'en'] as const)('labels the background tool list in %s without changing prose', (lang) => {
+    const list = 'The tools available: AskUserQuestion, Edit, Glob, ListDirectory, Read, ReadDocument, cancel_task, delegate_task, library_add, meeting_records, schedule_task, sleep_until, spawn_agent, steer_task, task_create, task_status, task_update, wake_on, wake_on_event.';
+    const text = humanizeInternalText(`No declare_deliverables. ${list} Read and Edit the document.`, lang).text;
+    expect(text).not.toMatch(/\w+_\w+|, Edit,|, Read,|ReadDocument|ListDirectory/);
+    expect(text).toContain(lang === 'en' ? 'Edit file' : '编辑文件');
+    expect(text).toContain(lang === 'en' ? 'Read file' : '读取文件');
+    expect(text).toContain('Read and Edit the document.');
+    expect(humanizeInternalText('Available tools: Edit, Read.', lang).text)
+      .toBe(lang === 'en' ? 'Available tools: Edit file, Read file.' : 'Available tools: 编辑文件, 读取文件.');
+  });
+
   const formatCases: Array<{
     format: InternalTextFormat;
     raw: string;
