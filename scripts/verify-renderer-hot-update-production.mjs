@@ -11,6 +11,7 @@ import {
 } from '../src/shared/constants/network.ts';
 import {
   CONTROL_PLANE_ARTIFACTS,
+  deploySmokeUserAgent,
   runControlPlaneSmoke,
 } from './control-plane-smoke.mjs';
 import {
@@ -959,6 +960,15 @@ export async function verifyRendererHotUpdateProduction({
 
   const summary = {};
   const failures = [];
+  const agent = deploySmokeUserAgent();
+  if (agent) {
+    const request = fetchImpl;
+    fetchImpl = (url, init = {}) => {
+      const headers = new Headers(init.headers);
+      headers.set('User-Agent', agent);
+      return request(url, { ...init, headers });
+    };
+  }
   let resolvedExpectedVersion = expectedVersion;
   const controlPlaneFetchImpl = buildTimedFetch(fetchImpl, {
     networkTimeoutMs,

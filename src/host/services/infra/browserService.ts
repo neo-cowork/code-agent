@@ -312,7 +312,7 @@ export class BrowserService implements Disposable {
     this.logger.log('INFO', `Launching managed browser via ${resolution.provider} (${this.mode}, profile=${this.profileMode})...`);
     if (resolution.provider === 'system-chrome-cdp') {
       try {
-        await this.launchSystemChromeCdp(resolution);
+        await this.launchSystemChromeWithRetry(resolution);
       } catch (error) {
         if (resolution.requestedProvider !== 'auto') {
           await this.cleanupFailedSystemChromeLaunch({ cleanupProfile: true });
@@ -322,10 +322,10 @@ export class BrowserService implements Disposable {
         const fallbackReason = error instanceof Error ? error.message : String(error);
         this.logger.log('WARN', `System Chrome CDP launch failed; falling back to Playwright bundled Chromium: ${fallbackReason}`);
         try {
-          await this.launchPlaywrightBundled(resolution, `System Chrome CDP launch failed: ${fallbackReason}`);
+          await this.launchPlaywrightBundled(resolution, fallbackReason);
         } catch (fallbackError) {
           await this.cleanupFailedSystemChromeLaunch({ cleanupProfile: true });
-          throw fallbackError;
+          throw new Error(`${fallbackReason}; Playwright bundled Chromium failed: ${fallbackError}`, { cause: fallbackError });
         }
       }
     } else {
@@ -1134,6 +1134,21 @@ export class BrowserService implements Disposable {
   // --------------------------------------------------------------------------
   // Private Helpers
   // --------------------------------------------------------------------------
+
+  private async launchSystemChromeWithRetry(resolution: BrowserProviderResolution): Promise<void> {
+    try {
+      await this.launchSystemChromeCdp(resolution);
+    } catch (firstError) {
+      // A cold start can miss the CDP deadline. Keep the session profile for one fresh process.
+      await this.cleanupFailedSystemChromeLaunch({ cleanupProfile: false });
+      this.logger.log('WARN', `System Chrome CDP launch failed; retrying once: ${firstError}`);
+      try {
+        await this.launchSystemChromeCdp(resolution);
+      } catch (retryError) {
+        throw new Error(`System Chrome CDP first attempt failed: ${firstError}; retry failed: ${retryError}`, { cause: retryError });
+      }
+    }
+  }
 
   private async launchSystemChromeCdp(resolution: BrowserProviderResolution): Promise<void> {
     this.updateProviderDiagnostics(resolution, {
