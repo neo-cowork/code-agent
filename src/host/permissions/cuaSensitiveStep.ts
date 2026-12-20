@@ -45,6 +45,10 @@ const SENSITIVE_BUTTON_MATCHERS = CUA_SENSITIVE_BUTTON_WORDS.map(words => ({
   re: cuaLabelMatcher(words),
 }));
 
+export function matchesCuaPasswordLabel(label: string): boolean {
+  return SENSITIVE_BUTTON_MATCHERS.some(({ kind, re }) => kind === 'password' && re.test(label));
+}
+
 function matchSensitiveButtonKind(label: string): CuaSensitiveButtonKind | null {
   for (const { kind, re } of SENSITIVE_BUTTON_MATCHERS) {
     if (kind !== 'irreversible' && re.test(label)) return kind;

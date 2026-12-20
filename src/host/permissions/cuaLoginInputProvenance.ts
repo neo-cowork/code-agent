@@ -1,13 +1,12 @@
-import { CUA_LOGIN_IDENTIFIER_WORDS, CUA_SENSITIVE_BUTTON_WORDS, CUA_TEXT_INPUT_TOOLS } from '../../shared/constants';
+import { CUA_LOGIN_IDENTIFIER_WORDS, CUA_TEXT_INPUT_TOOLS } from '../../shared/constants';
 import { readCuaClickTargets, readCuaInputFields, readCuaWindowSecureField } from '../mcp/cuaNarration';
 import { createLogger } from '../services/infra/logger';
 import type { ToolExecutionResult } from '../tools/types';
 import { parseCuaToolName } from './cuaAppTarget';
-import { cuaLabelMatcher } from './cuaSensitiveStep';
+import { cuaLabelMatcher, matchesCuaPasswordLabel } from './cuaSensitiveStep';
 
 const logger = createLogger('CuaLoginInputProvenance');
 const identifier = cuaLabelMatcher(CUA_LOGIN_IDENTIFIER_WORDS);
-const password = cuaLabelMatcher(CUA_SENSITIVE_BUTTON_WORDS.find(words => words.kind === 'password')!);
 
 async function appearedInSession(sessionId: string | undefined, value: string): Promise<boolean> {
   if (!sessionId || !value) return false;
@@ -40,7 +39,7 @@ export async function refuseUnprovidedLoginInput(
   if (!target?.label || !identifier.test(target.label)) return null;
   const fields = readCuaInputFields(params) ?? [];
   if (!fields.some(field => field.role === target.role && field.label === target.label)) return null;
-  if (!readCuaWindowSecureField(params)?.secure && !fields.some(field => password.test(field.label))) return null;
+  if (!readCuaWindowSecureField(params)?.secure && !fields.some(field => matchesCuaPasswordLabel(field.label))) return null;
 
   const raw = tool === 'set_value' ? params.value : params.text;
   const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
