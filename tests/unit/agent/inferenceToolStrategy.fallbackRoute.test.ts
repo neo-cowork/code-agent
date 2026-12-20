@@ -55,7 +55,18 @@ describe('fallback route decision contract', () => {
       kind: 'availability',
     },
     {
-      label: 'capability fallback to a custom destination',
+      label: 'reasoning',
+      fallback: {
+        from: { provider: 'xiaomi', model: 'text' },
+        to: { provider: 'custom-provider-2', model: 'reasoning-model' },
+        reason: 'reasoning',
+        category: 'capability',
+      },
+      reason: 'capability-fallback',
+      kind: 'capability',
+    },
+    {
+      label: 'vision',
       fallback: {
         from: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
         to: { provider: 'custom-provider-2', model: 'relay-text' },
@@ -65,7 +76,7 @@ describe('fallback route decision contract', () => {
       reason: 'capability-vision',
       kind: 'capability',
     },
-  ] as const)('$label carries structured endpoints without raw IDs in strategySummary', ({ fallback, reason, kind }) => {
+  ] as const)('$label → $reason carries structured endpoints without raw IDs in strategySummary', ({ fallback, reason, kind }) => {
     const decision = buildFallbackDecision(fallback);
 
     expect(decision).toMatchObject({
@@ -78,6 +89,8 @@ describe('fallback route decision contract', () => {
       fallbackRoute: { from: fallback.from, to: fallback.to },
       fallbackKind: kind,
     });
+    expect(decision.fallbackCapability).toBe(kind === 'capability' ? fallback.reason : undefined);
+    expect(decision.speedPolicy).toBe(kind === 'availability' ? 'fallback-recovery' : baseDecision.speedPolicy);
     expect(decision.strategySummary).toBe(baseDecision.strategySummary);
     expect(decision.strategySummary ?? '').not.toMatch(/custom-/i);
     expect(decision.strategySummary ?? '').not.toContain('原模型');
