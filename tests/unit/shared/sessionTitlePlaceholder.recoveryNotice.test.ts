@@ -539,6 +539,43 @@ describe('sessionTitlePlaceholder hides everything before the last separator of 
     expect(title).not.toMatch(/Volumes|Backup|Team Drive|Private Plans|Demo Person/);
   });
 
+  // Owner decision 2026-12-20: a space right after the root is as ambiguous as any other space,
+  // so the whole range is a path and only its file name is shown.
+  it.each([
+    ['/Volumes/ Team Drive/Private Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/Users/ Demo Person/Documents/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['/home/ Demo Person/Documents/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['~/ Team Drive/Private Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    [String.raw`C:\ Team Drive\Private Plans\meeting-agenda.txt`, 'meeting-agenda.txt'],
+    ['/Volumes/ Team and friends archive/Private Plans/meeting-agenda.txt', 'meeting-agenda.txt'],
+    ['Open /Volumes/ Team Drive/Private Plans/meeting-agenda.txt 里的第三条', 'Open meeting-agenda.txt 里的第三条'],
+    ['打开 /Volumes/ Team Drive/Private Plans/meeting-agenda.txt 里的第三条', '打开 meeting-agenda.txt 里的第三条'],
+    ['Open /Volumes/ Team Drive/Private Plans/meeting-agenda.txt and check item three', 'Open meeting-agenda.txt and check item three'],
+    ['Compare /Volumes/ Team Drive/a.txt and /Users/ Demo Person/b.pdf', 'Compare 2 files'],
+    ['比较 /Volumes/ Team Drive/a.txt和/Users/ Demo Person/b.pdf', '比较 2 个文件'],
+    // Accepted loss, as with `Compare /Users/example/project and docs/notes.md`.
+    ['Open /Users/ backup and docs/notes.md', 'Open notes.md'],
+  ])('hides a space after the root in %s', (input, expected) => {
+    const draft = buildSessionTitle(input);
+    for (const title of [rewriteSessionTitlePaths(input), deriveFallbackSessionTitle(input)]) {
+      expect(title).toBe(expected);
+      expect(title).not.toMatch(/Volumes|Users|home|Team|Drive|Private Plans|Demo Person|Documents|friends|backup|docs|[\\/]/);
+    }
+    expect(draft).toBe(expected.length > 30 ? `${expected.slice(0, 30)}...` : expected);
+    expect(deriveRuleSummaryTitle(input)).not.toMatch(/Volumes|Users|home|Team Drive|Private Plans|Demo Person|Documents|friends/);
+    expect(isProvisionalAutoTitle(draft, input)).toBe(true);
+  });
+
+  it.each([
+    'Open /Volumes/ backup',
+    'Open /Users/ backup',
+    '打开 /Volumes/ 备份盘',
+    'Open /Volumes/ backup by 12/18',
+    '打开 /Volumes/ 备份盘 在 12/18 前完成',
+  ])('keeps a root followed by a space and no file name verbatim in %s', (input) => {
+    expect(rewriteSessionTitlePaths(input)).toBe(input);
+  });
+
   it.each([
     ['/Volumes/Backup v2.0/[Final] meeting-agenda.txt', '[Final] meeting-agenda.txt'],
     ['/Users/john.doe/(Final) report.pdf', '(Final) report.pdf'],

@@ -191,16 +191,27 @@ function lastNamingSeparator(range: string): number {
   return found;
 }
 
-/**
- * Spaces make the end of a bare path undecidable, so privacy wins (owner decision 2026-12-18):
- * a path's range runs from its root to the next root, the line end or the title end, and nothing
- * before its last naming separator is shown. Only look for a file extension in the leaf:
- * a dotted volume or account name can precede an extensionless leaf.
- */
-function measurePathRange(input: string, rootLength: number, scanEnd: number): number {
+/** A path's range runs from its root to the next root, the line end or the title end. */
+function pathRange(input: string, rootLength: number): string {
   const nextRoot = new RegExp(TITLE_PATH_ROOT_RE.source, 'g');
   nextRoot.lastIndex = rootLength;
-  const range = input.slice(0, nextRoot.exec(input)?.index ?? input.length).split(/[\r\n]/, 1)[0] ?? '';
+  return input.slice(0, nextRoot.exec(input)?.index ?? input.length).split(/[\r\n]/, 1)[0] ?? '';
+}
+
+/** A root followed by a space (`/Volumes/ Team Drive/…`) is a path when a later separator in its range starts a file name. */
+function namesFileAfterRoot(input: string, rootLength: number): boolean {
+  const range = pathRange(input, rootLength);
+  const separator = lastNamingSeparator(range);
+  return separator >= rootLength && FILE_NAME_WORD_END_RE.test(range.slice(separator + 1));
+}
+
+/**
+ * Spaces make the end of a bare path undecidable, so privacy wins (owner decision 2026-12-18):
+ * nothing before the last naming separator of a path's range is shown. Only look for a file
+ * extension in the leaf: a dotted volume or account name can precede an extensionless leaf.
+ */
+function measurePathRange(input: string, rootLength: number, scanEnd: number): number {
+  const range = pathRange(input, rootLength);
   const separator = lastNamingSeparator(range);
   const nameStart = separator + 1;
   const fileName = FILE_NAME_WORD_END_RE.exec(range.slice(nameStart));
@@ -270,7 +281,9 @@ function rewriteTitlePaths(text: string, hidePrefixByRange: boolean): string {
   while ((match = bareRe.exec(text)) !== null) {
     const start = match.index;
     const afterRoot = text.slice(bareRe.lastIndex);
-    if (!afterRoot || /^\s/.test(afterRoot)) continue;
+    if (!afterRoot) continue;
+    // A root followed by prose (`Open /Volumes/ backup`) stays verbatim. The rule before 2026-12-18 never matched one.
+    if (/^\s/.test(afterRoot) && !(hidePrefixByRange && namesFileAfterRoot(text.slice(start), match[0].length))) continue;
     const trimmedRaw = trimBarePathMatch(match[0], afterRoot, hidePrefixByRange);
     const end = start + trimmedRaw.length;
     bareRe.lastIndex = end;
