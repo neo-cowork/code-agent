@@ -274,6 +274,7 @@ describe('deferred tool preload', () => {
     '十点以后不要打扰我',
     '不用再来打搅我',
     '请勿打扰我',
+    '别打扰我休息',
     'Please change this role proactivity to daily',
     'From now on only message me once a day and never bring up weather',
     'One message a day is enough',
@@ -290,6 +291,8 @@ describe('deferred tool preload', () => {
   it.each([
     '每天早上我都会看天气',
     '这份报告别打扰到客户',
+    '别打扰我妈休息',
+    '这份报告别打扰我们的客户',
     '我在开会，等会儿再说',
     '打扰一下，帮我看个文件',
   ])('does not preload set_role_proactivity for unrelated daily conversation: %s', (content) => {
