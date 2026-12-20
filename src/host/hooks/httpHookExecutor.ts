@@ -61,6 +61,16 @@ export async function executeHttpHook(
   const startTime = Date.now();
   const { url, headers = {}, timeout = 10000, allowedEnvVars = [] } = options;
 
+  const endpoint = URL.parse(url);
+  if (!endpoint || !['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password) {
+    return {
+      action: 'error',
+      failureKind: 'invalid_config',
+      error: 'Invalid HTTP hook URL',
+      duration: Date.now() - startTime,
+    };
+  }
+
   // Interpolate env vars in headers
   const resolvedHeaders: Record<string, string> = {};
   for (const [key, value] of Object.entries(headers)) {
@@ -70,7 +80,6 @@ export async function executeHttpHook(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
-
     const response = await fetch(url, {
       method: 'POST',
       headers: {

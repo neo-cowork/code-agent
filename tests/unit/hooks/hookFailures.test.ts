@@ -37,3 +37,34 @@ describe('HookManager failure details', () => {
     expect(JSON.stringify(entries[0].failures)).not.toMatch(/private|nonexistent|sleep|neo-check|exit 3/);
   });
 });
+
+describe('HTTP rule failures', () => {
+  async function trigger(url: string) {
+    vi.mocked(loadAllHooksConfig).mockResolvedValueOnce([{
+      event: 'SessionEnd', matcher: null, parallel: false, hookType: 'observer', source: 'project',
+      hooks: [{ type: 'http', url, name: 'Report delivery check' }],
+    }]);
+    const manager = new HookManager({ workingDirectory: process.cwd() });
+    await manager.initialize();
+    await manager.triggerSessionEnd('example');
+    return manager.getTriggerHistory().at(-1)?.failures;
+  }
+
+  it('treats a malformed address as configuration trouble without exposing it', async () => {
+    expect(await trigger('https://')).toStrictEqual([
+      { kind: 'invalid_config', source: 'project', name: 'Report delivery check' },
+    ]);
+  });
+
+  it('keeps request advice for a temporary connection failure', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('connection reset'));
+    try {
+      expect(await trigger('https://example.invalid/check')).toStrictEqual([
+        { kind: 'request_failed', source: 'project', name: 'Report delivery check' },
+      ]);
+      expect(fetchSpy).toHaveBeenCalledOnce();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
