@@ -1,3 +1,4 @@
+import { getProjectDetail } from '../../../services/projectClient';
 import { requestedWorkCardFile, workCardFileReason } from '@shared/neoTag/fileOutput';
 import { useAppStore } from '../../../stores/appStore';
 import { useWorkbenchFocusStore } from '../../../stores/workbenchFocusStore';
@@ -134,6 +135,58 @@ const RoundItem: React.FC<{
   );
 };
 
+function FileGrant({ workCard, path }: { workCard: NeoWorkCardDetail['workCard']; path: string }) {
+  const { t } = useI18n();
+  const [projectName, setProjectName] = useState('');
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const act = async () => {
+    setPending(true);
+    setFailed(false);
+    try {
+      if (!projectName) {
+        const { project } = await getProjectDetail(workCard.projectId);
+        if (project.id !== workCard.projectId || !project.name) {
+          setFailed(true);
+          return;
+        }
+        setProjectName(project.name);
+      } else {
+        await useNeoWorkCardStore.getState().grantFile({ workCardId: workCard.id, path });
+      }
+    } catch {
+      setFailed(true);
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <div className="mt-2 space-y-2 text-zinc-200">
+      {projectName ? (
+        <>
+          <div className="break-all">{t.neoTopics.grantProject} · {projectName}</div>
+          <div>{t.neoTopics.grantScope}</div>
+          <div className="break-all font-medium">{path}</div>
+          <div className="flex gap-2">
+            <Button size="sm" disabled={pending} data-testid="neo-topic-detail-file-grant-confirm" onClick={act}>
+              {t.neoTopics.grantConfirm}
+            </Button>
+            <Button size="sm" variant="secondary" disabled={pending} data-testid="neo-topic-detail-file-grant-cancel"
+              onClick={() => { setProjectName(''); setFailed(false); }}>
+              {t.common.cancel}
+            </Button>
+          </div>
+        </>
+      ) : (
+        <Button size="sm" disabled={pending} data-testid="neo-topic-detail-file-grant" onClick={act}>
+          {t.neoTopics.grantFile}
+        </Button>
+      )}
+      {failed && <div role="alert">{t.neoTopics.WORK_CARD_FILE_SCOPE_UNAVAILABLE}</div>}
+    </div>
+  );
+}
+
 export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetailPaneProps> = ({
   detail,
   currentUser,
@@ -188,6 +241,8 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
   const revision = detail.approvedRevision ?? detail.currentRevision;
   const requestedFile = requestedWorkCardFile(revision);
   const fileReason = phase === 'failed' ? workCardFileReason(workCard.blockedReason) : undefined;
+  const awaitingGrant = fileReason === 'WORK_CARD_FILE_NOT_AUTHORIZED' && requestedFile;
+  const granted = awaitingGrant && revision?.writeScope.fileGrant;
   const deliveredFile = requestedFile && phase === 'done' && latestDelta?.changedFiles.includes(requestedFile)
     ? revision?.writeScope.fileGrant?.absolutePath
     : undefined;
@@ -276,10 +331,10 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-semibold leading-6 text-zinc-100">{workCard.title}</h3>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
-            <Badge className={`font-medium ${NEO_WORK_CARD_PHASE_CHIP_STYLE[phase]}`}>
+            <Badge className={`font-medium ${NEO_WORK_CARD_PHASE_CHIP_STYLE[granted ? 'running' : phase]}`}>
               {phase === 'running' && <Loader2 className="h-3 w-3 animate-spin" />}
-              {fileReason ? t.neoTopics.fileUndelivered
-                : requestedFile && phase === 'done' ? t.neoTopics.fileCompleted : NEO_WORK_CARD_PHASE_LABEL[phase]}
+              {granted ? t.neoTopics.fileGranted : fileReason ? t.neoTopics.fileUndelivered
+                : requestedFile && phase === 'done' ? t.neoTopics.fileCompleted : requestedFile ? t.neoTopics.phaseFilters[phase] : NEO_WORK_CARD_PHASE_LABEL[phase]}
             </Badge>
             <span>{t.neoTopics.requester} {requestedFile && workCard.requesterUserId === 'local-user'
               ? t.neoTopics.you : formatRequesterLabel(workCard.requesterUserId, currentUser)}</span>
@@ -352,7 +407,13 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
       )}
 
       {/* 失败 */}
-      {phase === 'failed' && errors.length > 0 && (
+      {granted && (
+        <div role="status" className="mt-3 break-words rounded-md bg-emerald-500/10 px-3 py-2 text-[13px] text-badge-success">
+          <div>{t.neoTopics.fileGranted} · {requestedFile}</div>
+          {t.neoTopics.fileGrantedHint}
+        </div>
+      )}
+      {!granted && phase === 'failed' && errors.length > 0 && (
         <div
           className="mt-3 rounded-md border border-badge-danger/20 bg-rose-400/[0.06] px-3 py-2 text-[13px] leading-5 text-badge-danger/90"
           data-testid="neo-topic-detail-failed"
@@ -361,6 +422,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
             <div className="break-all font-medium">{t.neoTopics.requestedFile} · {requestedFile}</div>
           )}
           {errors.map((error, index) => <div key={index}>{error}</div>)}
+          {awaitingGrant && <FileGrant key={workCard.currentRevisionId} workCard={workCard} path={awaitingGrant} />}
         </div>
       )}
 
