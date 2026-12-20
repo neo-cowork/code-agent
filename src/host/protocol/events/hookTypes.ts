@@ -4,6 +4,8 @@
 // 作为 HOOK_EVENTS 字典的权威定义，替换原 categories.ts 中冗余的 HOOK_EVENTS 常量
 // ============================================================================
 
+import type { HookFailure, HookFailureKind } from '../../../shared/contract/agent';
+
 /**
  * All supported hook event types
  *
@@ -329,8 +331,8 @@ export type AnyHookContext =
  * Result returned by a hook execution
  */
 export interface HookExecutionResult {
-  failureKind?: import('../../../shared/contract/agent').HookFailureKind;
-  failure?: import('../../../shared/contract/agent').HookFailure;
+  failureKind?: HookFailureKind;
+  failure?: HookFailure;
   /** Whether the action should proceed */
   action: HookActionResult;
   /** Optional message to inject into context */

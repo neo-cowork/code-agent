@@ -3,7 +3,7 @@
 // ============================================================================
 
 import type { Message } from '../../shared/contract';
-import type { HookActivitySource, HookActivityType } from '../../shared/contract/agent';
+import type { HookActivitySource, HookActivityType, HookFailure } from '../../shared/contract/agent';
 import type {
   HookEvent,
   AnyHookContext,
@@ -92,7 +92,7 @@ export interface TriggerHistoryEntry {
   /** 触发的 hook 各自的名字（配置里的 name，没写就退回脚本名）。给会话里那行 Hooks 用。 */
   names?: string[];
   errorCount?: number;
-  failures?: import('../../shared/contract/agent').HookFailure[];
+  failures?: HookFailure[];
   message?: string;
   /**
    * block/modify 的决策原因摘要（message 首个非空行、截 120 字、已脱敏）。

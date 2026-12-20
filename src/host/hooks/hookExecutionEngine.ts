@@ -173,7 +173,10 @@ async function executeConfiguredHook(
   const result = await executeHook(hook, context, env);
   if (result.action !== 'error' || !hook.source) return result;
   const name = readableRuleName(hook.name);
-  const safeName = name && name !== hook.command?.trim() && maskSensitiveData(name) === name ? name : undefined;
+  const command = hook.type === 'command' ? hook.command?.trim() : undefined;
+  const matchesExecutable = command?.split(/[\s'"/\\]+/).includes(name ?? '');
+  const safeName = name && name !== command && !matchesExecutable && maskSensitiveData(name) === name
+    ? name : undefined;
   return {
     ...result,
     failure: { kind: result.failureKind ?? 'unknown', source: hook.source, ...(safeName ? { name: safeName } : {}) },

@@ -1,3 +1,4 @@
+import type { HookFailure } from './agent';
 import type {
   ConversationExecutionIntent,
   ConversationRoutingMode,
@@ -143,7 +144,7 @@ export interface TurnHookActivityItem {
   names?: string[];
   modified?: boolean;
   errorCount?: number;
-  failures?: import('./agent').HookFailure[];
+  failures?: HookFailure[];
   // 这里刻意没有 message：hook 的 stdout 是任意内容（实测漏过整份记忆索引原文），
   // 渲染层拿不到它才是真正守得住的做法，加过滤守不住。要看原文去日志。
   /**

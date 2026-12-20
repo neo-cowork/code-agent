@@ -11,5 +11,6 @@ export function readableRuleName(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const label = value.trim();
   if (!/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ()（）&'-]{0,79}$/u.test(label)) return undefined;
+  if (/\s-|&&/.test(label)) return undefined;
   return label;
 }

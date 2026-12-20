@@ -13,6 +13,8 @@ describe('HookManager failure details', () => {
     vi.mocked(loadAllHooksConfig).mockResolvedValueOnce([
       { ...group, source: 'project', hooks: [
         { type: 'command', command: '/nonexistent/neo-check.sh' },
+        { type: 'command', command: '/nonexistent/private', name: 'private' },
+        { type: 'command', command: "/bin/sh -c 'exit 4'", name: "sh -c 'exit 4'" },
         { type: 'command', command: 'exec sleep 1', timeout: 40, name: 'private.sh' },
       ] },
       { ...group, source: 'global', hooks: [
@@ -24,10 +26,12 @@ describe('HookManager failure details', () => {
     const manager = new HookManager({ workingDirectory: process.cwd(), onTrigger: entry => entries.push(entry) });
     await manager.initialize();
     await manager.triggerSessionEnd('example');
-    expect(entries[0].errorCount).toBe(3);
+    expect(entries[0].errorCount).toBe(5);
     expect(entries[0].failures).toStrictEqual([
       { kind: 'exit_error', source: 'global', name: 'Weekly report format check' },
       { kind: 'not_found', source: 'project' },
+      { kind: 'not_found', source: 'project' },
+      { kind: 'exit_error', source: 'project' },
       { kind: 'timeout', source: 'project' },
     ]);
     expect(JSON.stringify(entries[0].failures)).not.toMatch(/private|nonexistent|sleep|neo-check|exit 3/);
