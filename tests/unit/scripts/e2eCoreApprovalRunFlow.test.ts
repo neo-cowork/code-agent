@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { f07 } from '../../../scripts/e2e-core/approvalRunFlow';
 import type { AttemptEnv, DbSnapshot } from '../../../scripts/e2e-core/types';
-import { sleep } from '../../../scripts/e2e-core/ui';
+import { driveTurn, openNewSession, sleep } from '../../../scripts/e2e-core/ui';
 
 vi.mock('../../../scripts/e2e-core/ui', () => ({
   approveCard: vi.fn(),
@@ -127,6 +127,77 @@ function createStepEnv(
     })),
   };
 }
+
+describe('e2e-core F07 approvalRunFlow step 1', () => {
+  const step = f07.steps[0];
+  const handoff = { session_id: 'root', tool_name: 'delegate_task', phase: 'complete', status: 'success' };
+  const timeout = new Error('等待回合收尾超时（120s）');
+
+  function firstCardEnv(events: DbSnapshot['toolEvents'], visible = false) {
+    const env = createStepEnv('root', [], events);
+    env.sessionIds = [];
+    vi.mocked(openNewSession).mockResolvedValueOnce('root');
+    const card = { isVisible: async () => visible };
+    env.page = { getByTestId: () => ({ first: () => card }) } as unknown as AttemptEnv['page'];
+    return env;
+  }
+
+  it('prioritizes a terminal child error over a successful handoff', async () => {
+    const env = firstCardEnv([handoff]);
+    const read = env.readDb;
+    env.readDb = vi.fn(async () => {
+      const snapshot = await read();
+      snapshot.data.sessions.push({ id: 'child', parent_session_id: 'root' });
+      snapshot.data.messages.push({
+        session_id: 'child', role: 'system',
+        content: '<failed-run-continuation-context>\n失败错误：first-byte timeout\n</failed-run-continuation-context>',
+      });
+      return snapshot;
+    });
+    await expect(step.run(env)).rejects.toThrow(/^回合收尾了，没有出现审批卡 permission-card$/);
+    expect(env.note).toHaveBeenCalledExactlyOnceWith('等待审批卡时回合已以终态错误结束：first-byte timeout');
+    expect(env.readDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('notes a possible stall without counting earlier or unrelated tools and rethrows the timeout', async () => {
+    const env = firstCardEnv([
+      { session_id: 'root', tool_name: 'Read', phase: 'begin' }, handoff,
+      { session_id: 'other', tool_name: 'Bash', phase: 'begin' },
+    ]);
+    vi.mocked(driveTurn).mockRejectedValueOnce(timeout);
+    await expect(step.run(env)).rejects.toBe(timeout);
+    expect(env.note).toHaveBeenCalledExactlyOnceWith('delegate_task 已转交后台，等待窗口内后台没有调用工具（疑似模型响应停滞）');
+    expect(env.readDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists tool events after handoff in the same session when the turn ends', async () => {
+    const env = firstCardEnv([handoff, { session_id: 'root', tool_name: 'Bash', phase: 'begin' }]);
+    await expect(step.run(env)).rejects.toThrow(/^回合收尾了，没有出现审批卡 permission-card$/);
+    expect(env.note).toHaveBeenCalledExactlyOnceWith('delegate_task 已转交后台，交接后工具事件：Bash begin');
+    expect(env.readDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the model branch wording without a successful handoff', async () => {
+    const env = firstCardEnv([{ ...handoff, status: 'failed' }]);
+    await expect(step.run(env)).rejects.toThrow('回合收尾了，没有出现审批卡 permission-card（模型没走需要审批的做法，模型分支）');
+    expect(env.note).not.toHaveBeenCalled();
+    expect(env.readDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves an unexplained timeout unchanged', async () => {
+    const env = firstCardEnv([]);
+    vi.mocked(driveTurn).mockRejectedValueOnce(timeout);
+    await expect(step.run(env)).rejects.toBe(timeout);
+    expect(env.note).not.toHaveBeenCalled();
+    expect(env.readDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not read the database when the card appears', async () => {
+    const env = firstCardEnv([], true);
+    await expect(step.run(env)).resolves.toBeUndefined();
+    expect(env.readDb).not.toHaveBeenCalled();
+  });
+});
 
 describe('e2e-core F07 approvalRunFlow step 4', () => {
   const step = f07.steps[3];
