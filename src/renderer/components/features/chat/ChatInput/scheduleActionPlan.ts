@@ -43,7 +43,7 @@ export function scheduleActionPlan(action: CreateCronJobInput['action']): Action
     /\.(?:md|txt|csv|json|pdf|docx|xlsx)[”’"」']$/i.exec(quoted)?.[0] ?? ' ');
   // Scope prohibitions before splitting coordinated actions. A comma or
   // list item need not repeat "do not", so resume only at a new sentence.
-  const uncertain = /\b(?:remind|reminder|not|never|no|without|avoid|don['’]t|cannot|shouldn['’]t|mustn['’]t|forbid(?:den)?|prohibited|if|maybe|unless|whether|instead of|how to)\b|提醒|避免|如果|是否|别|勿|切忌|严防/i;
+  const uncertain = /\b(?:remind|reminder|not|never|no|without|avoid|don['’]t|cannot|shouldn['’]t|mustn['’]t|forbid(?:den)?|prohibited|if|maybe|unless|whether|instead of|how to)\b|提醒|避免|如果|是否|(?<!识)别|勿|切忌|严防/i;
   const postposedBan = /不|无需|禁|排除|\b(?:is|are|was|were)(?:n['’]t|\s+(?:not|forbidden|prohibited|excluded|outside|out of scope))\b/i;
   for (const sentence of prompt.split(/[。！!？?]|\.(?=\s|$)/)) {
     // A contrast or a direct prohibition starts a new instruction. Otherwise a negative predicate
