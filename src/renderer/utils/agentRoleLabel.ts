@@ -26,10 +26,12 @@ export function agentNodeLabel(
   node: Pick<AgentTreeNode, 'role' | 'displayName' | 'background' | 'explicitName'>,
   labels: Translations['agentRoleLabels'] = (languages[useAppStore.getState().language] ?? languages.zh).agentRoleLabels,
 ): string {
-  // Older execution names can be role ids or generated role-prefixed identifiers.
-  const stored = node.displayName;
-  const name = node.explicitName !== undefined ? node.explicitName
-    : stored === node.role || stored?.startsWith(`${node.role}-`) ? undefined : stored;
+  // With no provenance, keep only the readable Han names the previous renderer
+  // supported. Execution defaults like Explorer and generated role ids are not task names.
+  const stored = node.displayName?.trim();
+  const legacyName = stored && /\p{Script=Han}/u.test(stored) && !stored.startsWith(`${node.role}-`)
+    ? stored : undefined;
+  const name = node.explicitName === undefined ? legacyName : node.explicitName;
   return spawnLabel(name, node.role, labels) || labels.assistant;
 }
 

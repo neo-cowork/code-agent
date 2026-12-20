@@ -82,6 +82,20 @@ describe('spawned agent naming through public entries', () => {
     expect(deriveDelegationPresentation(call, [], [source])?.title).toBe(expected);
   });
 
+  it.each([
+    ['explore', 'Explorer', '调研员', 'Researcher'],
+    ['coder', 'Coder', '编程员', 'Coder'],
+  ])('localizes %s execution defaults on old snapshots without name provenance', (role, displayName, chinese, english) => {
+    for (const [language, expected] of [['zh', chinese], ['en', english]] as const) {
+      useAppStore.setState({ language });
+      for (const background of [true, false]) {
+        const source = { ...node(role), background, displayName };
+        expect(buildAgentRows({ members: [], tasks: [], nodes: [source] })[0].name).toBe(expected);
+        expect(deriveDelegationPresentation(call, [], [source])?.title).toBe(expected);
+      }
+    }
+  });
+
   it('uses the existing fallback when spawn_agent has only a long task', () => {
     expect(humanizeToolStep('spawn_agent', { task: longTask }, zh)).toBe(zh.toolStepHumanize.subagentSpawnFallback);
   });
