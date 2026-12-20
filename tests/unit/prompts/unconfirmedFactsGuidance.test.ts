@@ -23,6 +23,6 @@ describe('unconfirmed facts in copy-ready previews', () => {
     const prompt = getPromptDetail('designClarification')?.defaultText ?? '';
     expect(prompt).toContain('Tell the user which placeholders you used.\nPlaceholders are for visuals only.');
     expect(prompt).toContain('or reuse the venue as a label or signature; leave it out and name it after the draft.');
-    expect(prompt).toContain('The copy keeps the exact title on one line even if the layout stacks it.');
+    expect(prompt).toContain('The copy keeps the exact title on one line and every user phrase character for character');
   });
 });
