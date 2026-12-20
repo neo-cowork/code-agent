@@ -51,3 +51,13 @@ function attachmentProvenanceIds(entry: ConversationReplayMessage): Set<string> 
       : []
   )));
 }
+
+export function isSessionForkAnchorCandidate(message: Message): boolean {
+  return message.role === 'assistant'
+    && !message.isMeta
+    && message.subtype !== 'tool_use'
+    && message.visibility !== 'rewound'
+    && message.content.trim().length > 0
+    && (!message.toolCalls || message.toolCalls.length === 0)
+    && !message.contentParts?.some((part) => part.type === 'tool_call');
+}

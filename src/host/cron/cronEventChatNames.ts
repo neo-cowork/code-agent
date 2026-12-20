@@ -8,17 +8,15 @@
 // 解析失败 fail-open：返回空表，调用方回落原始会话 id（可读性降级，不阻断回复）。
 // ============================================================================
 
+import { FEISHU_CHAT_NAME_LOOKUP_TIMEOUT_MS } from '../../shared/constants/feishu';
 import type { CronEventReplyTarget } from '../../shared/contract/cron';
 
 /** 会话目录缓存有效期：过长会让改名滞后，过短会让事件 run 频繁打目录 API。 */
 const CHAT_NAME_CACHE_TTL_MS = 10 * 60 * 1000;
 
 interface ChatNameCacheEntry {
-  /** chatId → 群名 的快照。 */
-  names: ReadonlyMap<string, string>;
-  fetchedAt: number;
-  /** 在途请求：并发 run 共用一次目录拉取。 */
-  inflight?: Promise<ReadonlyMap<string, string>>;
+  names: Promise<ReadonlyMap<string, string>>;
+  expiresAt: number;
 }
 
 const cacheByAccount = new Map<string, ChatNameCacheEntry>();
@@ -35,44 +33,31 @@ async function fetchChatNames(accountId: string): Promise<ReadonlyMap<string, st
  * 解析一批 replyTargets 涉及的会话名：命中缓存直接用，未命中（且缓存过期）拉一次
  * 会话目录。任何失败都吞成空表（fail-open）——名字只是展示位，不值得拖垮 run。
  */
-async function resolveEventChatNames(
+export async function resolveEventChatNames(
   accountId: string,
   chatIds: readonly string[],
 ): Promise<Map<string, string>> {
   const wanted = [...new Set(chatIds)];
   if (wanted.length === 0) return new Map();
   const now = Date.now();
-  const cached = cacheByAccount.get(accountId);
-  if (cached && now - cached.fetchedAt < CHAT_NAME_CACHE_TTL_MS) {
-    return new Map(wanted.flatMap((chatId) => {
-      const name = cached.names.get(chatId);
-      return name ? [[chatId, name]] : [];
-    }));
+  let entry = cacheByAccount.get(accountId);
+  if (!entry || now >= entry.expiresAt) {
+    // Share concurrent requests, but never pin a hung request in the cache.
+    const fresh: ChatNameCacheEntry = {
+      expiresAt: now + FEISHU_CHAT_NAME_LOOKUP_TIMEOUT_MS,
+      names: fetchChatNames(accountId).then((names) => {
+        fresh.expiresAt = Date.now() + CHAT_NAME_CACHE_TTL_MS;
+        return names;
+      }).catch((error) => {
+        console.warn(`[CronEventChatNames] chat directory lookup failed for account ${accountId}:`, error);
+        if (cacheByAccount.get(accountId) === fresh) cacheByAccount.delete(accountId);
+        return new Map<string, string>();
+      }),
+    };
+    cacheByAccount.set(accountId, fresh);
+    entry = fresh;
   }
-  if (cached?.inflight) {
-    const names = await cached.inflight;
-    return new Map(wanted.flatMap((chatId) => {
-      const name = names.get(chatId);
-      return name ? [[chatId, name]] : [];
-    }));
-  }
-  const inflight = fetchChatNames(accountId)
-    .then((names) => {
-      cacheByAccount.set(accountId, { names, fetchedAt: Date.now() });
-      return names;
-    })
-    .catch((error) => {
-      // fail-open：解析失败只留痕，目标回落原始会话 id。
-      console.warn(`[CronEventChatNames] chat directory lookup failed for account ${accountId}:`, error);
-      cacheByAccount.set(accountId, { names: new Map(), fetchedAt: Date.now() });
-      return new Map<string, string>() as ReadonlyMap<string, string>;
-    })
-    .finally(() => {
-      const entry = cacheByAccount.get(accountId);
-      if (entry?.inflight === inflight) entry.inflight = undefined;
-    });
-  cacheByAccount.set(accountId, { names: cached?.names ?? new Map(), fetchedAt: cached?.fetchedAt ?? 0, inflight });
-  const names = await inflight;
+  const names = await entry.names;
   return new Map(wanted.flatMap((chatId) => {
     const name = names.get(chatId);
     return name ? [[chatId, name]] : [];
