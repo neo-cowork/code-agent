@@ -131,6 +131,7 @@ describe('skillDraftQueue', () => {
     draft.steps[0].value!.source = null;
     draft.steps.pop();
     const updated = await demoRoutes.demoUpdate(ctx, { ...input, draftId, draft });
+    expect(updated.draft).not.toHaveProperty('readiness');
     expect(updated.readiness).toEqual({ trialReady: false, missing: [{ source: 'Date range' }, { success: true }] });
     await expect(demoRoutes.demoUpdate(ctx, { ...input, draftId, draft })).rejects.toThrow('DEMO_STALE');
     await expect(demoRoutes.demoRead(ctx, { conversationId: 'other', draftId })).rejects.toThrow('DEMO_UNAVAILABLE');

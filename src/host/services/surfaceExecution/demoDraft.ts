@@ -30,8 +30,8 @@ export function synthesizeDemo(events: DemoStep[], language: DemoDraft['language
         previous?.value?.type === 'date' && /开始|起始|从|\b(start|from)\b/i.test(previous.value.label)) {
       previous.targets.push(target(step));
       previous.events.push(...refs);
+      previous.cells.action.text = [copy.field[0], previous.value.label, '–', step.name].join(' ');
       previous.value = { label: copy.period, type: 'period', required: true, source: null };
-      previous.cells.action.text = [copy.field[0], previous.cells.action.text.slice(copy.field[0].length).trim(), '–', step.name].join(' ');
       return;
     }
     const label = step.kind === 'navigation' ? step.title || copy.page : step.name || (step.kind === 'download' ? copy.file : copy.fieldName);

@@ -462,10 +462,13 @@ export async function pendingDemo(id: string, sessionId: string, edits?: DemoDra
   updating.add(id);
   try {
     const dir = path.join(getSkillDraftsDir(), id);
-    const meta: SkillDraftMeta = JSON.parse(await fs.readFile(path.join(dir, DRAFT_META_FILENAME), 'utf8'));
+    const meta = JSON.parse(await fs.readFile(path.join(dir, DRAFT_META_FILENAME), 'utf8')) as SkillDraftMeta;
     if (meta.id !== id || meta.sessionId !== sessionId || meta.origin !== 'demonstration' ||
         meta.status !== 'pending') throw new Error('DEMO_UNAVAILABLE');
-    const current: DemoDraft = JSON.parse(await fs.readFile(path.join(dir, demoFile), 'utf8'));
+    const stored = JSON.parse(await fs.readFile(path.join(dir, demoFile), 'utf8')) as DemoDraft;
+    // Readiness is a derived disk snapshot, never a second source of truth in an edit.
+    const { language, revision, steps, success, downloadEvent } = stored;
+    const current = { language, revision, steps, success, downloadEvent };
     if (!edits) return current;
     const draft = editDemo(current, edits);
     draft.revision++;

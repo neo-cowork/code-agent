@@ -144,6 +144,10 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
   };
 
   const handleConfirm = async (draftId: string) => {
+    if (drafts.some(draft => draft.id === draftId && draft.origin === 'demonstration')) {
+      toast.info(copy.trial);
+      return;
+    }
     setBusyId(draftId);
     try {
       const result = await ipcService.invoke(SKILL_CHANNELS.DRAFT_CONFIRM, draftId);
@@ -184,7 +188,7 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
       <div className="flex items-center gap-2 mb-1">
         <FlaskConical className="w-4 h-4 text-badge-info flex-shrink-0" />
         <span className="text-xs text-badge-info flex-1">
-          {interpolatePlural(s.banner, drafts.length)}
+          {drafts.every(draft => draft.origin === 'demonstration') ? copy.trial : interpolatePlural(s.banner, drafts.length)}
         </span>
         <Button variant="ghost" size="sm" type="button" onClick={onDismiss} title={s.laterTitle} aria-label={s.laterTitle}>
           <X className="w-3.5 h-3.5" />
