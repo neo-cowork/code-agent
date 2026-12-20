@@ -1,5 +1,7 @@
 name: Unconfirmed facts
 description: 区分用户确认的事实与未经证实的活动安排或数据结论
+default_timeout: 180000
+default_max_cost_usd: 0.10
 tags: [unconfirmed-facts]
 
 cases:
