@@ -23,14 +23,18 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: { isAvailable: () => false, invokeDomain: invokeDomainMock },
 }));
 
+const target = vi.hoisted(() => ({ currentSessionId: '' }));
 const switchSessionMock = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
-  useSessionStore: Object.assign(vi.fn(), { getState: () => ({ switchSession: switchSessionMock }) }),
+  useSessionStore: Object.assign(vi.fn(), { getState: () => ({ ...target, switchSession: switchSessionMock }) }),
 }));
 
 const setPendingSearchJumpMock = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/renderer/stores/sessionUIStore', () => ({
-  useSessionUIStore: Object.assign(vi.fn(), { getState: () => ({ setPendingSearchJump: setPendingSearchJumpMock }) }),
+  useSessionUIStore: Object.assign(vi.fn(), { getState: () => ({
+    pendingSearchJump: setPendingSearchJumpMock.mock.lastCall?.[0],
+    setPendingSearchJump: setPendingSearchJumpMock,
+  }) }),
 }));
 
 const setShowSettingsMock = vi.hoisted(() => vi.fn());
@@ -135,6 +139,7 @@ const sessionCalls = () => invokeDomainMock.mock.calls.filter(([domain]) => doma
 
 beforeEach(() => {
   vi.clearAllMocks();
+  target.currentSessionId = WAKE_SESSION;
   languageHolder.current = 'zh';
 });
 
@@ -168,6 +173,21 @@ describe('MemoryEntriesManager — open the wake session from change history (FI
     expect(setPendingSearchJumpMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId: WAKE_SESSION, query: '' }));
     expect(setPendingSearchJumpMock.mock.calls[0][0]).not.toHaveProperty('messageId');
     expect(screen.queryByTestId('memory-entry-history-wake-reason')).toBeNull();
+  });
+
+  it.each(['reject', 'wrong session', 'superseded'])('cleans up only its own failed wake jump: %s', async (failure) => {
+    mockBackend({ entries: [amendedManualEntry()], journal: [wakeUpdateRow()], sessionExists: true });
+    const newer = { sessionId: WAKE_SESSION, query: 'risks', createdAt: Date.now() };
+    switchSessionMock.mockImplementationOnce(async () => {
+      if (failure === 'reject') throw new Error('switch failed');
+      target.currentSessionId = 'other';
+      if (failure === 'superseded') setPendingSearchJumpMock(newer);
+    });
+    render(<MemoryEntriesManager />);
+    fireEvent.click(await screen.findByTestId('memory-entry-history-open-wake'));
+    await waitFor(() => expect(switchSessionMock).toHaveBeenCalledWith(WAKE_SESSION));
+    expect(setPendingSearchJumpMock.mock.calls[0][0]).toMatchObject({ sessionId: WAKE_SESSION, query: '' });
+    expect(setPendingSearchJumpMock.mock.lastCall?.[0]).toBe(failure === 'superseded' ? newer : null);
   });
 
   it('shows "这次会话已删除" instead of jumping when the wake session no longer exists', async () => {
