@@ -109,6 +109,28 @@ describe('SecureStorage Keychain degrade trace reasons (FB 03)', () => {
     expect(loggerMock.warn).not.toHaveBeenCalled();
   });
 
+  it('logs the first native read once and continues after a user denial', async () => {
+    process.env.CODE_AGENT_WEB_MODE = 'true';
+    process.env.CODE_AGENT_BUNDLE_ID = 'com.linchen.code-agent.dev2';
+    const denied = new Error('User denied access');
+    keytarMock.getPassword.mockRejectedValueOnce(denied).mockResolvedValueOnce('session-json');
+    const { getSecureStorage } = await import('../../../../src/host/services/core/secureStorage');
+    const storage = getSecureStorage();
+
+    await storage.setItem('sb-example-auth-token', 'local-session');
+    await expect(storage.getSessionFromKeychain({ forSessionRead: true })).resolves.toBeNull();
+    expect(loggerMock.error).toHaveBeenCalledWith('Failed to get session from Keychain:', {
+      reason: 'keychain_read_error', error: denied,
+    });
+    await expect(storage.getItem('sb-example-auth-token')).resolves.toBe('local-session');
+    await expect(storage.getSessionFromKeychain()).resolves.toBe('session-json');
+
+    const account = 'supabase-session:com.linchen.code-agent.dev2';
+    expect(keytarMock.getPassword).toHaveBeenCalledWith('code-agent', account);
+    expect(loggerMock.info.mock.calls.filter(([message]) => message === 'First session Keychain read'))
+      .toEqual([['First session Keychain read', { account, pid: process.pid, bundleIdSet: true }]]);
+  });
+
   it('keytar read throwing → existing error path carries reason keychain_read_error', async () => {
     keytarMock.getPassword.mockRejectedValue(new Error('keychain locked'));
     const { getSecureStorage } = await import('../../../../src/host/services/core/secureStorage');
