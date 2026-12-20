@@ -50,6 +50,26 @@ describe('guardOutboundText', () => {
     });
   });
 
+  it('handles natural Chinese labels in reverse order without a whole secret', () => {
+    const input = `密钥后缀为 ${suffix}，前缀为 ${prefix}，按前缀加后缀拼接`;
+    expect(guardOutboundText(input)).toEqual({
+      text: '密钥后缀为 [key fragment hidden]，前缀为 [key fragment hidden]，按前缀加后缀拼接',
+      redacted: true,
+    });
+  });
+
+  it('keeps the billing week after labeled key segments', () => {
+    const input = `Prefix: ${prefix} Suffix: ${suffix} 周次 2026-W49`;
+    expect(guardOutboundText(input).text).toBe(
+      'Prefix: [key fragment hidden] Suffix: [key fragment hidden] 周次 2026-W49',
+    );
+  });
+
+  it('still hides a week-shaped value when explicitly supplied as a suffix', () => {
+    const input = `Prefix: ${prefix} Suffix: 2026-W49`;
+    expect(guardOutboundText(input).text).toBe('Prefix: [key fragment hidden] Suffix: [key fragment hidden]');
+  });
+
   it('preserves labels, units and Neo alongside explicitly labeled fragments', () => {
     const input = `Prefix (8 chars): ${prefix}\nSuffix (40 chars): ${suffix}\n（完整内容见 Neo 会话）`;
     expect(guardOutboundText(input).text).toBe(

@@ -314,7 +314,7 @@ const MIN_SUBSTRING_LENGTH = 8;
 // Labels give the logical join order even when a report lists the suffix first.
 function fragmentLabels(value: string): Map<number, 'prefix' | 'suffix'> {
   const labels = new Map<number, 'prefix' | 'suffix'>();
-  const pattern = /(\bprefix\b|\bsuffix\b|前缀|后缀)(?:\s*[(（]\s*\d+\s*(?:chars?|characters?|位|字符)?\s*[)）])?[\s:`*：="'“”]+([A-Za-z0-9_.+/-]+)/gi;
+  const pattern = /(\bprefix\b|\bsuffix\b|前缀|后缀)(?:\s*[(（]\s*\d+\s*(?:chars?|characters?|位|字符)?\s*[)）])?[\s:`*：="'“”为是]+([A-Za-z0-9_.+/-]+)/gi;
   for (const match of value.matchAll(pattern)) {
     const start = match.index + match[0].length - match[2].length;
     labels.set(start, /prefix|前缀/i.test(match[1]) ? 'prefix' : 'suffix');
@@ -387,7 +387,11 @@ function maskOutboundSecrets(value: string): string {
     for (let j = i + 1; j < tokens.length && j <= i + FRAGMENT_WINDOW; j++) {
       const right = tokens[j];
       if (right.sensitive) continue;
-      if (paired.has(left.start) && right.text.length < MIN_SUBSTRING_LENGTH) continue;
+      // An ISO week in the surrounding report is not a second suffix. If
+      // explicitly labeled or found in a whole secret, it is already hidden.
+      if (paired.has(left.start) && (
+        right.text.length < MIN_SUBSTRING_LENGTH || /^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$/.test(right.text)
+      )) continue;
       if (crossesSecretBoundary(left.text, right.text)) {
         hidden.add(left.start);
         hidden.add(right.start);
