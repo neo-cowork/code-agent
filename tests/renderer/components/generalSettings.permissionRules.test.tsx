@@ -10,7 +10,8 @@ import { toast } from '../../../src/renderer/hooks/useToast';
 const invoke = vi.hoisted(() => vi.fn());
 const invokeDomain = vi.hoisted(() => vi.fn());
 
-vi.mock('../../../src/renderer/utils/platform', () => ({ isWebMode: () => false }));
+const isWebMode = vi.hoisted(() => vi.fn(() => false));
+vi.mock('../../../src/renderer/utils/platform', () => ({ isWebMode }));
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: { invoke, invokeDomain, on: vi.fn(), off: vi.fn() },
 }));
@@ -55,9 +56,6 @@ describe('GeneralSettings permission rule editor', () => {
     invoke.mockReset();
     invokeDomain.mockReset();
     invoke.mockResolvedValue(undefined);
-    // 规则编辑现在按 isAdmin 门禁（host 侧 settings set 对 'permissions' 恒 403，
-    // N-PERMRULES-UI-FIX-ADMIN）——这里的用例全是管理员编辑行为，把渲染态对齐
-    // 真实登录管理员，不再依赖「未登录也能编」这个从不存在的状态。
     useAuthStore.setState({ user: { id: 'test-admin', email: 'admin@test.dev', isAdmin: true } });
     invokeDomain.mockImplementation((domain: string, action: string) => {
       if (domain === IPC_DOMAINS.SETTINGS && action === 'get') {
@@ -174,5 +172,75 @@ describe('GeneralSettings permission rule editor', () => {
     expect(success).toHaveBeenCalledWith(
       `直接允许${zh.settings.general.permissions.ruleSavedPrefix}1${zh.settings.general.permissions.ruleSavedSuffix}`,
     );
+  });
+});
+
+describe('GeneralSettings Web rules for a non-admin', () => {
+  const copy = zh.settings.general.permissions;
+  beforeEach(() => {
+    isWebMode.mockReturnValue(true);
+    useAuthStore.setState({ user: { id: 'member', email: 'member@test.dev', isAdmin: false } });
+    const permissions = { deny: ['Write(notes.md)'], ask: ['Read(notes.md)'], allow: ['Read(public.md)'] };
+    invokeDomain.mockReset().mockImplementation(async (domain, action, patch) => {
+      if (domain !== IPC_DOMAINS.SETTINGS) return;
+      if (action === 'get') return { permissions: { ...permissions } };
+      if (action === 'set') Object.assign(permissions, patch.permissions);
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    isWebMode.mockReturnValue(false);
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['deny', 'Write(notes.md)', 'Write(**/reminder.md)'],
+    ['ask', 'Read(notes.md)', 'Read(private.md)'],
+    ['allow', 'Read(public.md)', 'Read(summary.md)'],
+  ] as const)('edits, saves, reloads and deletes Web %s rules', async (kind, initial, rule) => {
+    const success = vi.spyOn(toast, 'success');
+    const view = render(<GeneralSettings />);
+    const input = await screen.findByDisplayValue<HTMLTextAreaElement>(initial);
+    expect(input.disabled).toBe(false);
+    fireEvent.change(input, { target: { value: rule } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(success).toHaveBeenCalledTimes(1));
+    expect(setCalls()).toEqual([[IPC_DOMAINS.SETTINGS, 'set', { permissions: { [kind]: [rule] } }]]);
+
+    view.unmount();
+    const reload = render(<GeneralSettings />);
+    const saved = await screen.findByDisplayValue<HTMLTextAreaElement>(rule);
+    fireEvent.change(saved, { target: { value: '' } });
+    fireEvent.blur(saved);
+    await waitFor(() => expect(success).toHaveBeenCalledTimes(2));
+    expect(setCalls()[1]).toEqual([IPC_DOMAINS.SETTINGS, 'set', { permissions: { [kind]: [] } }]);
+    reload.unmount();
+    render(<GeneralSettings />);
+    await screen.findByDisplayValue(kind === 'deny' ? 'Read(notes.md)' : 'Write(notes.md)');
+    expect(screen.queryByDisplayValue(rule)).toBeNull();
+  });
+
+  it('rejects Bash(*) inline on Web without saving or reporting success', async () => {
+    render(<GeneralSettings />);
+    const allow = await screen.findByDisplayValue('Read(public.md)');
+    const success = vi.spyOn(toast, 'success');
+    fireEvent.change(allow, { target: { value: 'Bash(*)' } });
+    fireEvent.blur(allow);
+    expect(screen.getByText(`Bash(*): ${zhInvalid.allowAllBash}`)).toBeTruthy();
+    expect(setCalls()).toEqual([]);
+    expect(success).not.toHaveBeenCalled();
+  });
+
+  it('shows the Web save error without a success toast on rejection', async () => {
+    render(<GeneralSettings />);
+    const deny = await screen.findByDisplayValue('Write(notes.md)');
+    const error = vi.spyOn(toast, 'error');
+    const success = vi.spyOn(toast, 'success');
+    invokeDomain.mockRejectedValueOnce(new Error('save unavailable'));
+    fireEvent.change(deny, { target: { value: '' } });
+    fireEvent.blur(deny);
+    await waitFor(() => expect(error).toHaveBeenCalledWith(copy.saveFailedPrefix + 'save unavailable'));
+    expect(success).not.toHaveBeenCalled();
   });
 });
