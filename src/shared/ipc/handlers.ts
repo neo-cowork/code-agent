@@ -751,6 +751,7 @@ export interface IpcEventHandlers {
   [IPC_CHANNELS.UPDATE_EVENT]: (event: UpdateEvent) => void;
   [IPC_CHANNELS.NOTIFICATION_CLICKED]: (event: NotificationClickedEvent) => void;
   [IPC_CHANNELS.NOTIFICATION_SHOW]: (event: NotificationShowEvent) => void;
+  [IPC_CHANNELS.CRON_EXECUTION_STARTED]: (event: { executionId: string; jobId: string }) => void;
   [IPC_CHANNELS.CRON_EXECUTION_SETTLED]: (event: { sessionId: string; executionId: string; status: Exclude<import('../contract/cron').CronJobStatus, 'running' | 'pending'> }) => void;
   [IPC_CHANNELS.SESSION_AUTOMATION_MESSAGE]: (event: { sessionId: string; message: Message }) => void;
   [IPC_CHANNELS.PERMISSION_MODE_CHANGED]: (event: { scope: 'default' | 'session'; sessionId?: string; mode: string }) => void;

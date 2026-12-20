@@ -4,6 +4,7 @@
 
 import { isEditableTool, type PermissionRequest as ContractPermissionRequest } from '@shared/contract';
 import type { PermissionRequest, PermissionType } from './types';
+import { imageReadBatchEntries } from './imageReadApprovalPresentation';
 
 function stringField(source: object, key: string): string | undefined {
   const value = (source as Record<string, unknown>)[key];
@@ -18,6 +19,11 @@ function unknownField(source: object, key: string): unknown {
 export function normalizePermissionRequest(
   request: ContractPermissionRequest
 ): PermissionRequest {
+  // Batch image paths and the host classification of each, kept on the same index.
+  const imageBatch = imageReadBatchEntries({
+    paths: unknownField(request.details, 'paths'),
+    pathDisplays: request.details.pathDisplays,
+  });
   return {
     id: request.id,
     sessionId: request.sessionId,
@@ -25,6 +31,7 @@ export function normalizePermissionRequest(
     backgroundTask: request.backgroundTask,
     backgroundLane: request.backgroundLane,
     forceConfirm: request.forceConfirm,
+    privateRead: request.privateRead,
     tool: request.tool,
     type: request.type as PermissionType,
     reason: request.reason,
@@ -42,6 +49,9 @@ export function normalizePermissionRequest(
       alwaysAllow: request.details.alwaysAllow,
       folderGrant: request.details.folderGrant,
       filePath: request.details.path,
+      imagePrompt: stringField(request.details, request.details.path ? 'prompt' : 'filter'),
+      imagePaths: imageBatch.length > 0 ? imageBatch.map((entry) => entry.path) : undefined,
+      imagePathDisplays: imageBatch.some((entry) => entry.display) ? imageBatch.map((entry) => entry.display) : undefined,
       command: request.details.command,
       url: request.details.url,
       changes: request.details.changes,
@@ -78,6 +88,7 @@ export function normalizePermissionRequest(
       sandbox: request.details.sandbox,
       deniedPath: request.details.deniedPath,
       action: request.details.action,
+      calendarBatchReadScopes: request.details.calendarBatchReadScopes,
       from_ms: unknownField(request.details, 'from_ms'),
       to_ms: unknownField(request.details, 'to_ms'),
       calendar: unknownField(request.details, 'calendar'),

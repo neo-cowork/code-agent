@@ -1,3 +1,6 @@
+import { createLogger } from '../../../services/infra/logger';
+import { broadcastToRenderer } from '../../../platform';
+import { IPC_CHANNELS } from '../../../../shared/ipc';
 import { buildDelegatedTaskPrompt, delegatedPlanText, isDelegatedTaskPrompt, keptBrowserWindowNote } from '../../../services/commandCenter/delegationGuidance';
 import { inheritBackgroundToolScope } from '../../../agent/subagentExecutionContext';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../../shared/telemetryRecovery';
@@ -11,6 +14,7 @@ import type {
 } from '../../../protocol/tools';
 import type { Message, MessageAttachment } from '../../../../shared/contract';
 import { CANCELLATION_TIMEOUTS } from '../../../../shared/constants/timeouts';
+import { bindRequestedOutputs } from '../../../task/requestedOutputSlots';
 import { approvalReceipt } from '../../../task/backgroundApproval';
 import { userWantsApproval } from '../../../task/userApprovalRequest';
 import {
@@ -24,6 +28,7 @@ import { resolveBackgroundWorkspaceAuthority } from '../../../runtime/workspaceA
 import { promptUserInChat, type PromptUserResult } from '../../utils/userQuestionPrompt';
 import { resolveChannelOverflowTurn, resolveRunUserRuleContext } from '../../../permissions/runPolicySnapshot';
 import {
+  bindOverflowCard,
   closeOverflowReceipts,
   openOverflowReceipt,
   takeOverflowReceiptForQueueReply,
@@ -294,6 +299,7 @@ export async function executeDelegateTask(
     options: {
       mode: 'normal',
       ...(confirmBeforeRun ? { confirmBeforeRun: true } : {}),
+      requestedOutputs: bindRequestedOutputs(args),
       displayContent: delegatedPlanText(prompt),
       browserShellDetourUserPrompt: originalRequest ?? '',
       toolScope: inheritBackgroundToolScope(ctx),
@@ -326,6 +332,27 @@ function extractOverflowAnswer(result: PromptUserResult, header: string): string
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
+async function applyOverflowChoice(
+  input: SpawnSessionTaskInput,
+  card: ReturnType<typeof buildBackgroundTaskOverflowQuestion>,
+  choice: 'queue' | 'decline',
+  includeTaskIds: boolean,
+): Promise<ToolResult<string>> {
+  if (choice === 'decline') {
+    return {
+      ok: true,
+      output: card.declinedReceipt,
+      meta: { sessionTask: { outcome: 'declined', shortName: input.shortName, tasks: [] } },
+    };
+  }
+  const queued = await getSessionCommandCenter().spawn({ ...input, queueWhenFull: true });
+  if (queued.outcome === 'requires_choice') return { ok: true, output: card.unansweredFallback };
+  createLogger('SessionCommandCenter').info('Overflow decision', {
+    sessionId: input.sessionId, submissionKey: input.submissionKey, taskId: queued.task.id, choice, outcome: queued.outcome,
+  });
+  return delegateTaskReceipt(queued, card.queuedChoicePrefix, includeTaskIds);
+}
+
 async function resolveOverflowChoiceInHost(
   spawnInput: SpawnSessionTaskInput,
   active: SessionCommandTask[],
@@ -352,6 +379,8 @@ async function resolveOverflowChoiceInHost(
     stage: 'running',
     detail: `${card.header}${separator}${card.question} ${card.options.map((option) => option.label).join(' / ')}`,
   });
+  const direct = !resolveChannelOverflowTurn(sessionId, ctx.runId) && !ctx.spawnParentRunId && !ctx.questionTask && !ctx.channelGuest && (ctx.spawnDepth ?? 0) === 0
+    && Boolean(resolveRunUserRuleContext(sessionId, ctx.runId).initiatingText);
   const promptResult = await promptUserInChat([{
     header: card.header,
     question: card.question,
@@ -359,6 +388,9 @@ async function resolveOverflowChoiceInHost(
   }], {
     sessionId,
     abortSignal,
+    bindOverflow: direct ? (id, answer) => bindOverflowCard(sessionId, id, ctx.turnId, (choice) => {
+      answer(choice === 'queue' ? card.queueLabel : card.declineLabel);
+    }) : undefined,
     notify: {
       title: card.header,
       body: card.question,
@@ -371,7 +403,6 @@ async function resolveOverflowChoiceInHost(
     // Persist the actionable receipt itself: a model paraphrase may omit the next step.
     const message: Message = { id: crypto.randomUUID(), role: 'assistant', content, timestamp: Date.now() };
     await getSessionManager().addMessageToSession(sessionId, message);
-    ctx.emit({ type: 'message', data: message });
     // 卡超时、被取消或没处显示都不是用户的选择；只有用户之后照这张回执回「排队」才算。
     const channel = resolveChannelOverflowTurn(sessionId, ctx.runId);
     openOverflowReceipt(sessionId, {
@@ -381,20 +412,21 @@ async function resolveOverflowChoiceInHost(
       openedByRunId: ctx.runId,
       channelAuthor: channel?.senderId,
       channelMessage: channel?.messageId,
+      reply: direct && !channel ? async (choice) => {
+        const result = await applyOverflowChoice(spawnInput, card, choice, includeTaskIds);
+        if (!result.ok) return;
+        const receipt: Message = { id: crypto.randomUUID(), role: 'assistant', content: result.output, timestamp: Date.now() };
+        await getSessionManager().addMessageToSession(sessionId, receipt);
+        broadcastToRenderer(IPC_CHANNELS.SESSION_AUTOMATION_MESSAGE, { sessionId, message: receipt });
+      } : undefined,
     });
+    ctx.emit({ type: 'message', data: message });
     return { ok: true, output: content };
   }
   // 这件任务的选择卡已被回答：它的未答回执不能再当授权。
   closeOverflowReceipts(sessionId, spawnInput);
-  if (answer === card.declineLabel) {
-    return { ok: true, output: card.declinedReceipt };
-  }
-  if (answer === card.queueLabel) {
-    const queued = await getSessionCommandCenter().spawn({ ...spawnInput, queueWhenFull: true });
-    if (queued.outcome === 'requires_choice') {
-      return { ok: true, output: card.unansweredFallback };
-    }
-    return delegateTaskReceipt(queued, card.queuedChoicePrefix, includeTaskIds);
+  if (answer === card.declineLabel || answer === card.queueLabel) {
+    return applyOverflowChoice(spawnInput, card, answer === card.queueLabel ? 'queue' : 'decline', includeTaskIds);
   }
 
   const matchedReplace = replaceable.find((entry) => entry.label === answer)
@@ -502,18 +534,16 @@ export async function executeTaskStatus(
       ...(tasks.length ? { sessionTaskWorkspaceRoots: [...new Set(tasks.map((task) => task.workspaceScope.primaryRoot))] } : {}),
     },
   };
-  // 同 turn 重复轮询去重（N-FIX-BGTASK-STATUS-POLL-TRIPLE-CARDS-REST1）：签名未变时回短提示，
-  // meta 原样保留——用户卡片由 metadata 构建，foldSessionTaskStatus 也只键在 meta 上，
-  // 所以卡片与折叠行为和全量回答完全一致；缺 turnId 记一条 debug（不允许静默跳过）。
-  if (!ctx.turnId) {
-    ctx.logger?.debug('task_status dedupe skipped: no turnId in tool context', { sessionId: session });
-    recordTaskStatusAnswer(session, ctx.turnId, modelTasks, backgroundSubagents);
+  // 一条用户消息可触发多轮模型迭代。只缩短模型输出，保留卡片展示与折叠所用的 meta。
+  if (!ctx.sourceMessageId) {
+    ctx.logger?.debug('task_status dedupe skipped: no sourceMessageId in tool context', { sessionId: session });
+    recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents);
     return result;
   }
-  if (shouldReturnTaskStatusUnchangedHint(session, ctx.turnId, modelTasks, backgroundSubagents)) {
+  if (shouldReturnTaskStatusUnchangedHint(session, ctx.sourceMessageId, modelTasks, backgroundSubagents)) {
     return { ok: true, output: taskStatusUnchangedHint(modelTasks, backgroundSubagents), meta: result.meta };
   }
-  recordTaskStatusAnswer(session, ctx.turnId, modelTasks, backgroundSubagents);
+  recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents);
   return result;
 }
 

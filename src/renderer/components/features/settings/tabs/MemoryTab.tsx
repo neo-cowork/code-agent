@@ -34,6 +34,7 @@ import { useAppStore, type SettingsMemoryFocus } from '../../../../stores/appSto
 import { useExternalImportStore } from '../../../../stores/externalImportStore';
 import { MemoryEntriesManager } from './MemoryEntriesManager';
 import { MemoryConsolidationSection } from './MemoryConsolidationSection';
+import { buildModelUsageRows, formatRecentConversation } from './memoryAuditClient';
 import { KnowledgeInboxSection } from './KnowledgeInboxSection';
 import { MemoryDiagnosticsSection } from './MemoryDiagnosticsSections';
 import { useI18n } from '../../../../hooks/useI18n';
@@ -480,19 +481,10 @@ export const MemoryTab: React.FC = () => {
     [files, filteredFiles, stats],
   );
 
-  const modelUsageRows = useMemo(() => {
-    const usage = stats?.sessionStats?.modelUsage;
-    if (!usage) return [];
-    const total = Object.values(usage).reduce((a, b) => a + b, 0);
-    if (total <= 0) return [];
-    return Object.entries(usage)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5)
-      .map(([model, count]) => ({
-        model,
-        pct: Math.round((count / total) * 100),
-      }));
-  }, [stats?.sessionStats?.modelUsage]);
+  const modelUsageRows = useMemo(
+    () => buildModelUsageRows(stats?.sessionStats?.modelUsage, language),
+    [stats?.sessionStats?.modelUsage, language],
+  );
 
   const importSummary = useMemo(
     () => importPreview ? buildMemoryImportSummary(importPreview, memoryText.importStatusLabels) : [],
@@ -1042,7 +1034,7 @@ export const MemoryTab: React.FC = () => {
               <div className="max-h-40 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950/40 p-2">
                 {stats.recentConversations.map((line, i) => (
                   <div key={i} className="py-0.5 text-xs text-zinc-400">
-                    {line.replace(/^- /, '')}
+                    {formatRecentConversation(line)}
                   </div>
                 ))}
               </div>

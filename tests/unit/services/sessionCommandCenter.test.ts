@@ -1379,19 +1379,16 @@ describe('model-facing task result text', () => {
 });
 
 // ============================================================================
-// N-FIX-BGTASK-STATUS-POLL-TRIPLE-CARDS-REST1：task_status 同 turn 去重
-// 派活后模型常在几秒内连查 2-3 次 task_status，全量回答每次重画一张「进行中」卡片。
-// 同一 turn + 签名未变 → 短提示（meta 原样，卡片与折叠行为不变）；签名变化、换 turn、
-// 缺 turnId 或终态 → 照旧全量。全部走生产入口 executeTaskStatus + 真实单例指挥台。
-// ============================================================================
-describe('task_status same-turn dedupe', () => {
+// task_status 按用户请求去重
+describe('task_status same-request dedupe', () => {
   const SESSION = 'session-dedupe';
   const allow = vi.fn().mockResolvedValue({ allow: true }) as CanUseToolFn;
 
-  function statusCtx(turnId?: string): ToolContext {
+  function statusCtx(sourceMessageId?: string, turnId = 'turn-1'): ToolContext {
     return {
       sessionId: SESSION,
-      ...(turnId === undefined ? {} : { turnId }),
+      turnId,
+      ...(sourceMessageId === undefined ? {} : { sourceMessageId }),
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       abortSignal: new AbortController().signal,
     } as unknown as ToolContext;
@@ -1453,13 +1450,11 @@ describe('task_status same-turn dedupe', () => {
     vi.useRealTimers();
   });
 
-  it('answers the first poll of a turn with the full list and repeats with the short hint while meta stays identical', async () => {
+  it('answers the first poll of a request with the full list and two later iterations with the short hint while meta stays identical', async () => {
     await spawnRunning();
-    const ctx = statusCtx('turn-1');
-
-    const first = await expectOkStatus(ctx);
-    const second = await expectOkStatus(ctx);
-    const third = await expectOkStatus(ctx);
+    const first = await expectOkStatus(statusCtx('message-1', 'turn-1'));
+    const second = await expectOkStatus(statusCtx('message-1', 'turn-2'));
+    const third = await expectOkStatus(statusCtx('message-1', 'turn-3'));
 
     // 第 1 次：全量列表（含运行中护栏行），不含短提示
     expect(first.output).toContain('1. 任务1：进行中');
@@ -1471,11 +1466,14 @@ describe('task_status same-turn dedupe', () => {
     // meta 三次 deep-equal：用户卡片由 meta 构建、foldSessionTaskStatus 只键在 meta 上，行为不变
     expect(second.meta).toEqual(first.meta);
     expect(third.meta).toEqual(first.meta);
+
+    const next = await expectOkStatus(statusCtx('message-2', 'turn-4'));
+    expect(next.output).toBe(first.output);
   });
 
   it('returns the full answer again once the task completes (status and result text changed)', async () => {
     const task = await spawnRunning();
-    const ctx = statusCtx('turn-1');
+    const ctx = statusCtx('message-1');
     const first = await expectOkStatus(ctx);
     const second = await expectOkStatus(ctx);
     expect(first.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
@@ -1508,7 +1506,7 @@ describe('task_status same-turn dedupe', () => {
       const spawnedB = await center.spawn({ ...input(2), sessionId: SESSION });
       if (spawnedB.outcome === 'requires_choice') throw new Error('unexpected admission result');
 
-      const ctx = statusCtx('turn-2');
+      const ctx = statusCtx('message-2');
       const first = await expectOkStatus(ctx);
       const second = await expectOkStatus(ctx);
       const third = await expectOkStatus(ctx);
@@ -1529,7 +1527,7 @@ describe('task_status same-turn dedupe', () => {
       await vi.waitFor(() => {
         expect(getSessionCommandCenter().list(SESSION)).toMatchObject([{ status: 'completed' }]);
       });
-      const ctx = statusCtx('turn-1');
+      const ctx = statusCtx('message-1');
       const first = await expectOkStatus(ctx);
       const second = await expectOkStatus(ctx);
       expect(first.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
@@ -1541,7 +1539,7 @@ describe('task_status same-turn dedupe', () => {
 
   it('returns the full answer again once the task fails', async () => {
     const task = await spawnRunning();
-    const ctx = statusCtx('turn-1');
+    const ctx = statusCtx('message-1');
     const first = await expectOkStatus(ctx);
     const second = await expectOkStatus(ctx);
     expect(first.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
@@ -1562,22 +1560,22 @@ describe('task_status same-turn dedupe', () => {
     }
   });
 
-  it('returns the full answer when the turnId differs (the user asked again in a new turn)', async () => {
+  it('returns the full answer when sourceMessageId differs (the user asked again)', async () => {
     await spawnRunning();
-    const firstCtx = statusCtx('turn-1');
-    const secondCtx = statusCtx('turn-2');
+    const firstCtx = statusCtx('message-1');
+    const secondCtx = statusCtx('message-2');
 
     const first = await expectOkStatus(firstCtx);
     expect(first.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
     const second = await expectOkStatus(secondCtx);
     expect(second.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
     expect(second.output).toContain('1. 任务1：进行中');
-    // 新 turn 的全量回答已入账：同一新 turn 内再查才回短提示
+    // 新请求的全量回答已入账：同一请求 内再查才回短提示
     const third = await expectOkStatus(secondCtx);
     expect(third.output).toContain(TASK_STATUS_UNCHANGED_HINT);
   });
 
-  it('answers in full and logs one debug line when turnId is absent', async () => {
+  it('answers in full and logs one debug line per poll when sourceMessageId is absent', async () => {
     await spawnRunning();
     const ctx = statusCtx();
 
@@ -1587,8 +1585,9 @@ describe('task_status same-turn dedupe', () => {
     expect(second.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
     expect(second.output).toContain('1. 任务1：进行中');
     const logger = (ctx as unknown as { logger: { debug: ReturnType<typeof vi.fn> } }).logger;
+    expect(logger.debug).toHaveBeenCalledTimes(2);
     expect(logger.debug).toHaveBeenCalledWith(
-      expect.stringContaining('turnId'),
+      expect.stringContaining('sourceMessageId'),
       expect.objectContaining({ sessionId: SESSION }),
     );
   });
@@ -1600,7 +1599,7 @@ describe('task_status same-turn dedupe', () => {
       () => new Promise(() => {}),
       { sessionId: SESSION, title: '调研' },
     );
-    const ctx = statusCtx('turn-1');
+    const ctx = statusCtx('message-1');
 
     const first = await expectOkStatus(ctx);
     expect(first.output).toContain(`（Agent ID: ${agentId}）`);

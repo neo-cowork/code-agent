@@ -60,6 +60,8 @@ import { CHANNEL_INGRESS } from '../../../shared/constants';
 import { getAuditLogger } from '../../security/auditLogger';
 import { buildFeishuCardActionPayload } from './feishuCardAction';
 import { openFeishuWebSocket, type FeishuWsSession } from './feishuWsSession';
+import { feishuReportTarget } from './reportTarget';
+import { handleFeishuReportCallback, sendFeishuReportPart } from './feishuReportCallback';
 
 const logger = createLogger('FeishuChannel');
 
@@ -77,6 +79,7 @@ export class FeishuChannel extends BaseChannelPlugin {
   private wsClient: lark.WSClient | null = null;
   private wsSession: FeishuWsSession | null = null;
   get feishuSharedAppDetected(): boolean | undefined { return this.wsSession?.sharedAppDetected; }
+  get feishuAppId(): string | undefined { return this.feishuConfig?.appId; }
   private _lastInboundAt: number | undefined;
   get lastInboundAt(): number | undefined { return this._lastInboundAt; }
   private botOpenId: string | null = null;
@@ -508,6 +511,22 @@ export class FeishuChannel extends BaseChannelPlugin {
     };
   }
 
+  isReportCallbackActive(): boolean {
+    return this.platform === 'feishu' && this.status === 'connected'
+      && this.feishuConfig?.type === 'feishu' && this.feishuConfig.useWebSocket === true
+      && this.client !== null && this.wsClient !== null;
+  }
+
+  matchesReportTarget(chat: string, target: string, sender: string): boolean {
+    return this.isReportCallbackActive() && this.feishuConfig?.type === 'feishu'
+      && feishuReportTarget(this.accountId, this.feishuConfig, chat, sender) === target;
+  }
+
+  async sendReportPart(chat: string, target: string, sender: string, text: string, ref?: string) {
+    if (!this.client || !this.matchesReportTarget(chat, target, sender)) return { state: 'pending' } as const;
+    return sendFeishuReportPart(this.client, chat, text, ref);
+  }
+
   async sendCard(
     chatId: string,
     text: string,
@@ -821,6 +840,7 @@ export class FeishuChannel extends BaseChannelPlugin {
         this.setStatus(status, message);
       },
       onEvent: (data) => this.handleMessageEvent(data as unknown as FeishuMessageEvent),
+      onCardAction: (data) => handleFeishuReportCallback(this, data),
       attach: (client) => { this.wsClient = client; },
       detach: () => { this.wsClient = null; },
       isCurrent: (client) => this.wsClient === client,

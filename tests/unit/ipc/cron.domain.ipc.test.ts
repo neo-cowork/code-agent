@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   getSession: vi.fn(async (_sessionId: string) => ({} as object | null)),
   logError: vi.fn(),
   logWarn: vi.fn(),
+  logInfo: vi.fn(),
   // router.chat 的真实返回形状（modelRouter.ts chat()）：{ content, finishReason }。
   chat: vi.fn(async (..._a: unknown[]): Promise<{ content: string | undefined; finishReason?: string }> => ({ content: '{"name":"日报"}' })),
   settings: {
@@ -62,7 +63,7 @@ vi.mock('../../../src/host/services/core/configService', () => ({
   }),
 }));
 vi.mock('../../../src/host/services/infra/logger', () => ({
-  createLogger: () => ({ info: vi.fn(), warn: h.logWarn, error: h.logError, debug: vi.fn() }),
+  createLogger: () => ({ info: h.logInfo, warn: h.logWarn, error: h.logError, debug: vi.fn() }),
 }));
 
 import { CRON_EVENT_TRIGGER } from '../../../src/shared/constants/cronEventTrigger';
@@ -584,10 +585,13 @@ it('routes receipt checks without executing the cron task', async () => {
 // ============================================================================
 // listMailSources（N-TRIGGER-MAIL-CREATE-ENTRY-K1）：mail 触发源的账号/邮箱目录。
 // 失败分类与 createDefaultMailReader 同构，四个 reason 可区分且每个非 ok 分支
-// 都带 reason 记 warn 日志（降级留痕）。
+// 都带 reason 记 warn 日志（降级留痕）；ok 分支记一条带 accountCount 的 info
+//（N-FIX-LISTMAILSOURCES-SUCCESS-LOG-AND-COPY：外层 IPC 对 ok:false 也报
+// success:true，原生复验靠这条确认真的读到了账号）。
 // ============================================================================
 describe('listMailSources', () => {
   const registry = getConnectorRegistry();
+  const SUCCESS_LOG = ['listMailSources succeeded', { accountCount: 2 }];
 
   function registerMailConnector(connector: Partial<Connector> & Pick<Connector, 'execute'>): void {
     registry.register({
@@ -635,6 +639,8 @@ describe('listMailSources', () => {
       data: { ok: false, reason: 'not-authorized', detail: 'authorization denied' },
     });
     expect(h.logWarn.mock.calls.some((args) => String(args[0]).includes('not-authorized'))).toBe(true);
+    // 被拒不记成功：外层响应虽是 success:true，账号并没有读到。
+    expect(h.logInfo).not.toHaveBeenCalled();
   });
 
   it('list_accounts 抛错 → ok:false read-error（带 detail），日志带 reason', async () => {
@@ -667,6 +673,7 @@ describe('listMailSources', () => {
       data: { ok: false, reason: 'not-authorized', detail: 'Not authorized to send Apple events to Mail. (-1743)' },
     });
     expect(h.logWarn.mock.calls.some((args) => String(args[0]).includes('not-authorized'))).toBe(true);
+    expect(h.logInfo).not.toHaveBeenCalled();
   });
 
   it('list_mailboxes 抛 -1743 → rethrow 后整体 not-authorized，不是该账户降级空列表', async () => {
@@ -684,6 +691,7 @@ describe('listMailSources', () => {
       data: { ok: false, reason: 'not-authorized', detail: 'Not authorized to send Apple events to Mail. (-1743)' },
     });
     expect(h.logWarn.mock.calls.some((args) => String(args[0]).includes('not-authorized'))).toBe(true);
+    expect(h.logInfo).not.toHaveBeenCalled();
   });
 
   it('错误只含 "authorized" 措辞、无 Apple-events/-1743 特征 → 仍 read-error', async () => {
@@ -736,6 +744,20 @@ describe('listMailSources', () => {
     });
     // unchecked → 先补探测（重启后不逼用户去设置再点一次授权）。
     expect(probed).toEqual(['probe']);
+    // 成功日志恰一条：accountCount 是过滤后的账号数（list_accounts 给 5 项，2 项有效）；
+    // 整参逐字相等 = 元数据只有 accountCount，账号名/邮箱名不进日志。
+    expect(h.logInfo.mock.calls).toEqual([SUCCESS_LOG]);
+    expect(JSON.stringify(h.logInfo.mock.calls)).not.toMatch(/_icloud|gmail|INBOX|归档/);
+  });
+
+  it('成功但零账号 → 同样记一条 accountCount: 0 的成功日志', async () => {
+    registerMailConnector({
+      getCachedStatus: () => ({ connected: true, readiness: 'ready', capabilities: [] }),
+      getStatus: async () => ({ connected: true, readiness: 'ready', capabilities: [] }),
+      execute: async (action: string) => ({ data: action === 'list_accounts' ? [] : {} }),
+    });
+    expect(await call('listMailSources')).toEqual({ success: true, data: { ok: true, accounts: [], mailboxesByAccount: {} } });
+    expect(h.logInfo.mock.calls).toEqual([['listMailSources succeeded', { accountCount: 0 }]]);
   });
 
   it('单账户邮箱列举失败 → 该账户降级空数组（其余照常），失败记日志可区分', async () => {
@@ -758,6 +780,8 @@ describe('listMailSources', () => {
       },
     });
     expect(h.logWarn.mock.calls.some((args) => String(args[0]).includes('listing failed for account _icloud'))).toBe(true);
+    // 可恢复的邮箱降级不改变「成功」：仍恰一条 accountCount: 2 的成功日志（降级本身另有上面的 warn）。
+    expect(h.logInfo.mock.calls).toEqual([SUCCESS_LOG]);
   });
 });
 

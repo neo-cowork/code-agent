@@ -9,6 +9,20 @@ const keptForHistory = new Set(config.providers.flatMap((p) => p.models).filter(
 const features = tables.features as Record<string, string[]>;
 
 describe('看图能力标记', () => {
+  it('每个在售型号有对应目录项，默认取日期最新且同日 ID 最小的一款', () => {
+    expect(Object.keys(tables.visionDefaults).sort()).toEqual(Object.keys(tables.visionReleaseDates).sort());
+    for (const [provider, releases] of Object.entries(tables.visionReleaseDates)) {
+      const dates: Record<string, string> = releases;
+      const ids = Object.keys(dates);
+      for (const source of [catalog, config]) {
+        const models = source.providers.find((p) => p.id === provider)?.models.map((m) => m.id);
+        expect(models).toEqual(expect.arrayContaining(ids));
+      }
+      const latest = Object.values(dates).sort().at(-1);
+      expect(tables.visionDefaults).toHaveProperty(provider, ids.filter((id) => dates[id] === latest).sort()[0]);
+    }
+  });
+
   it('每家的看图默认都在运行时注册表里，并且标成能看图', () => {
     for (const [provider, model] of Object.entries(tables.visionDefaults)) {
       const entry = PROVIDER_REGISTRY[provider]?.models.find((m) => m.id === model);

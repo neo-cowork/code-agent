@@ -21,7 +21,8 @@ import { useDesignCanvasStore } from '../components/design/designCanvasStore';
 import { clearConversationTerminalFrames, forgetConversationFramesInMemory } from './sessionTerminalFrames';
 import { executeCreateSession, observeSessionDraftUsage } from './sessionCreate';
 import { bumpSessionsLocalVersion, executeLoadOlderSessions, executeLoadSessions, resetSessionListLoadState, useSessionListLoadStore, withOpenedSessionOutsideWindow } from './sessionListPagination';
-import { mergeSnapshotWithLiveTail, withBufferedStreamDeltas } from './sessionSnapshotMerge';
+import { hydrateSequencedStreamRecovery, mergeSnapshotWithLiveTail, withBufferedStreamDeltas } from './sessionSnapshotMerge';
+import { clearAllTurnSequencedDeltaBuffers } from './streamTurnWatermark';
 import { clearFailedSend, mergeFailedSendOutbox } from './failedSendOutbox';
 import { groupRunsByTask, type CronRunGroups } from '@shared/cronRunDigest';
 import { recoveryLoadLightsTurn, runtimeStatusCountsAsRunning } from './parkedContinueTurn';
@@ -382,6 +383,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
       const switchVersion = ++_switchCounter;
       const previewSession = get().sessions.find((session) => session.id === sessionId) ?? null;
       const isReload = !!options?.force && currentSessionId === sessionId; // 强刷当前会话不是「打开」，不清未读
+      if (currentSessionId !== sessionId) clearAllTurnSequencedDeltaBuffers();
       const nextUnreadIds = new Set(unreadSessionIds);
       if (!isReload) nextUnreadIds.delete(sessionId);
 
@@ -441,7 +443,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
           const snapshotMerge = options?.force || hasLiveMessagesDuringHydration
             ? mergeSnapshotWithLiveTail(snapshotMessages, withBufferedStreamDeltas(liveMessages))
             : null;
-          const loadedMessages = mergeFailedSendOutbox(sessionId, snapshotMerge?.messages ?? snapshotMessages, session.messages || []);
+          const loadedMessages = mergeFailedSendOutbox(sessionId, snapshotMerge?.messages ?? hydrateSequencedStreamRecovery(snapshotMessages), session.messages || []);
           // agent live 事件会先点亮 app/task 的纯内存运行态。dev 注入事件不落库，
           // 因而慢快照可能仍返回 idle + 空消息；只要 live 消息在请求期间出现、且
           // renderer 此刻仍明确在跑，就不能让这个旧快照撤掉运行态。若 live 终态
@@ -1023,7 +1025,8 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
         const next = new Map(state.pendingUserQuestionsBySessionId);
         const existing = next.get(sessionId) ?? [];
         const deduped = existing.filter((item) => item.id !== request.id);
-        next.set(sessionId, [...deduped, request]);
+        // The foreground overflow decision must stay reachable while background helpers wait.
+        next.set(sessionId, request.backgroundTaskOverflow ? [request, ...deduped] : [...deduped, request]);
         return { pendingUserQuestionsBySessionId: next };
       });
     },

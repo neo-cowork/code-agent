@@ -1,3 +1,4 @@
+import { checkPrivateReadConsent } from '../permissions/privateReadConsent';
 import { EnvBlockedError } from '../permissions/envAssist/EnvBlockedError';
 import { normalizeReminderCreateTime } from './reminderCreateTime';
 import { omitUnrequestedReminderNotes } from './reminderUnrequestedNotes';
@@ -119,6 +120,7 @@ import { skillBoundaryAllowsTool } from './skillBoundaryScope';
 import { sanitizeToolParams, toolMatchesPatternSet, truncateToolOutput } from './toolExecutorHelpers';
 import { prepareNativeToolCheckpoint } from './nativeToolCheckpoint';
 import { observeInToolApproval } from './inToolApprovalObserve';
+import { attachEnvBlockedToolBatchOrigin, wasEnvBlockedSiblingWithdrawn } from '../agent/runtime/envBlockedToolBatch';
 import { annotateToolExecution, beginApprovalWait, endApprovalWait, getApprovalWaitMs, reportUndeclaredToolParams, requestPermissionWithTelemetry } from './toolExecutionTelemetry';
 import type { ToolLedgerOrigin } from '../../shared/constants/toolLedger';
 import { recordCachedToolReplay } from './cachedToolReplay';
@@ -133,6 +135,7 @@ import {
   type PermissionRequestBuilderContext,
 } from './permissionRequestBuilder';
 import { decorateApprovalRequest } from './approvalRequestDetails';
+import { matchUserAskRule } from './userAskRuleGate';
 import { evaluateGuardFabricGate } from './guardFabricGate';
 import { USER_PERMISSION_REPLY_PRIVACY_GUIDANCE } from './toolResultMessageContent';
 import { getPolicyEngine, isUserDenyRule } from '../permissions/policyEngine';
@@ -151,6 +154,7 @@ import {
   directiveMemoryConfirmationFailureError,
 } from '../memory/directiveMemoryMessages';
 import { hasInteractiveUi } from '../platform/windowBridge';
+import { guardTaskMemoryWrite } from './taskMemoryWriteGuard';
 import { getMemoryDir } from '../lightMemory/indexLoader';
 import {
   assessDirectiveMemoryWrite,
@@ -1019,12 +1023,9 @@ export class ToolExecutor {
     // Bash 只拦可确定的跨槽记忆写入，跨槽读和动态目标仍需沙箱。
     const slotAccess: SlotDataDirAccess = isBashToolName(policyToolName)
       ? evaluateBashMemoryWrites({ definition: toolDef, params, workingDirectory: this.executionCwd })
-      : evaluateToolSlotDataDirAccess(
-        executionToolName,
-        params,
-        this.executionCwd,
-        { writing: toolDef.permissionLevel === 'write' },
-      );
+      : evaluateToolSlotDataDirAccess(executionToolName, params, this.executionCwd, {
+        writing: toolDef.permissionLevel === 'write',
+      });
     if (!slotAccess.allowed) {
       logger.warn('Blocked by slot data dir isolation', {
         toolName: executionToolName,
@@ -1055,6 +1056,8 @@ export class ToolExecutor {
       };
     }
 
+    const memoryDenial = guardTaskMemoryWrite(effectiveSessionId, { definition: toolDef, params, workingDirectory: this.executionCwd });
+    if (memoryDenial) return memoryDenial;
     // Hard command denials precede every approval request, including uncertain memory writes.
     const permStartTime = Date.now();
     // Security: Pre-execution validation for bash commands
@@ -1487,6 +1490,7 @@ export class ToolExecutor {
         const request = sessionId === rawRequest.sessionId
           && (rawRequest.turnOrigin || !options.turnOrigin)
           && rawRequest.sourceMessageId === approvalQuoteMessageId
+          && rawRequest.parentToolUseId === options.currentToolCallId
           ? rawRequest
           : {
             ...rawRequest,
@@ -1494,6 +1498,9 @@ export class ToolExecutor {
             ...(options.turnOrigin && !rawRequest.turnOrigin ? { turnOrigin: options.turnOrigin } : {}),
             // 用户原话锚点只由 host 锚定：工具体内自报的同名值在这里被盖掉或清掉。
             sourceMessageId: approvalQuoteMessageId,
+            // 工具体内审批也归到触发它的那张工具调用卡：停车/出席镜像、撤回范围与
+            // renderer 步骤旁存证都靠这个 host 锚点，工具体内自报的同名值不能作数。
+            parentToolUseId: options.currentToolCallId ?? rawRequest.parentToolUseId,
           };
         if (browserApprovedAction && browserApprovedAction === request.tool && request.details?.action === params.action && request.forceConfirm !== true) return true;
         // 工具体内的开头授权（shadowAdapter 标 grantEligible）先消费已记住的工具级授权：
@@ -1516,10 +1523,11 @@ export class ToolExecutor {
             const ask = { approved: true, approvalSource: 'session-allowlist' as const, denialSource: undefined };
             context.permissionAskResults?.set(rawRequest, ask);
             if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(request, ask, grantStartedAt, effectiveSessionId, this.ledgerOrigin, 0,
-              hit.traceRule === 'connector-allow' || hit.traceRule === 'parked_call_approval' ? hit : undefined);
+              hit.traceRule === 'connector-allow' || hit.traceRule === 'parked_call_approval' || hit.traceRule === 'env_batch_carryover' ? hit : undefined);
             return true;
           }
         }
+        attachEnvBlockedToolBatchOrigin(request, { runId: effectiveRunId, toolCallId: options.currentToolCallId, approvalArgs: params });
         beginApprovalWait(options.currentToolCallId, effectiveSessionId);
         try {
           const askStartedAt = Date.now();
@@ -1529,7 +1537,9 @@ export class ToolExecutor {
           });
           if (ask.approved && ask.approvalSource === 'user' && request.tool === executionToolName && request.details?.grantEligible === true) inToolUserApproved = true;
           context.permissionAskResults?.set(rawRequest, ask);
-          if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(
+          const withdrawnBeforeExecution = !ask.approved && ask.denialSource === 'cancelled'
+            && Boolean(options.currentToolCallId && wasEnvBlockedSiblingWithdrawn(effectiveRunId, options.currentToolCallId));
+          if (!request.ledgerRecordedByChild && !withdrawnBeforeExecution) recordInToolPermissionAsk(
             request, ask, askStartedAt, effectiveSessionId, this.ledgerOrigin,
             getApprovalWaitMs(options.currentToolCallId, Date.now()),
           );
@@ -2300,6 +2310,8 @@ export class ToolExecutor {
               if (
                 classification.traceStep?.rule === 'B1: sensitive_credential_read'
                 || classification.traceStep?.rule === 'B1: git_remote_or_credential_write'
+                || classification.traceStep?.rule === 'B1: git_execution_config'
+                || classification.traceStep?.rule === 'B1: git_forced_branch_delete'
               ) {
                 deterministicAskReason = classification.reason;
               }
@@ -2387,7 +2399,20 @@ export class ToolExecutor {
       const blockedExceptBoundary = resolvePermissionShortcut('parked', askInputs).blocked;
       const preAskBlocked = resolvePermissionShortcut('preAsk', askInputs).blocked;
       // 按文件夹的长期授权：只越过「写到文件夹外」和通用高危预估这两道，其余强制确认照旧逐次问。
-      const folderGrant = resolvePermissionShortcut('parked', { ...askInputs, shouldForceConfirm: false }).blocked ? undefined
+      const sandboxOnlyCommand = isBashToolName(policyToolName) && typeof params.command === 'string'
+        && !escalations.subagentForcesConfirmation && !resolveSandboxNetworkPolicy({ command: params.command });
+      // Topology takes precedence over a simultaneous user ask in GuardFabric. Recheck both Bash spellings.
+      const helperSandbox = options.subagentPolicy !== undefined && topologyAsk && guardFabricTraceStep?.rule === 'topology: bash/async_agent'
+        && sandboxOnlyCommand && sessionPermissionMode === 'default'
+        && !getPermissionModeManager().isUnattendedSession(effectiveSessionId)
+        && !BASH_RULE_TOOL_SPELLINGS.some(tool => matchUserAskRule({
+          tool, level: 'execute', description: `tool: ${tool}`, command: params.command as string,
+          filePath: (params.filePath || params.file_path) as string, sessionId: effectiveSessionId,
+        }, effectiveSessionId, executionToolName));
+      // Only the sandboxed_command candidate may cross this gate. Keep all other grants and the card blocked.
+      const folderGrant = resolvePermissionShortcut('parked', {
+        ...askInputs, shouldForceConfirm: false, guardFabricForcesApproval: askInputs.guardFabricForcesApproval && !helperSandbox,
+      }).blocked ? undefined
         : isBashToolName(policyToolName)
           // 用户自己写的「先问我」（执行规则或文件规则）优先于任何免问。
           ? !escalations.boundaryAskForcesConfirmation && !shellDesktopAutomation
@@ -2409,8 +2434,7 @@ export class ToolExecutor {
         standingGrantTarget, commandGrantTarget: commandGrantKey(executionToolName, exactCommandTarget, effectiveSessionId, params),
         browserSessionTarget: browserSessionGrant?.target,
         computerApp, folderGrant,
-        sandboxOnlyCommand: isBashToolName(policyToolName) && typeof params.command === 'string'
-          && !escalations.subagentForcesConfirmation && !resolveSandboxNetworkPolicy({ command: params.command }),
+        sandboxOnlyCommand,
         blocked: localConnectorCreateAsk ? blockedExceptBoundary : preAskBlocked,
         connectorPresetParams: pluginOrigin ? undefined : params, connectorPresetOnly: localConnectorCreateAsk,
       }) : null);
@@ -2459,7 +2483,7 @@ export class ToolExecutor {
         options,
         cuaSensitiveStep,
         exactCommandTarget,
-        folderGrant,
+        folderGrant: helperSandbox ? undefined : folderGrant,
         standingGrantTarget,
         preAskBlocked,
         computerApp,
@@ -2528,6 +2552,7 @@ export class ToolExecutor {
           },
         } : {}),
       };
+      attachEnvBlockedToolBatchOrigin(permissionRequest, { runId: effectiveRunId, toolCallId: options.currentToolCallId, approvalArgs: params });
 
       // E2: 确认门控 - 为高风险写操作附加预览并强制确认
       if (executionToolName === 'Process' && exactCommandTarget) permissionRequest.details.preview = { type: 'command', summary: exactCommandTarget };
@@ -2730,8 +2755,10 @@ export class ToolExecutor {
           : defaultDenialReason;
         const denialError = hostReasonModelText(hostReason);
 
+        const withdrawnBeforeExecution = denialSource === 'cancelled'
+          && Boolean(options.currentToolCallId && wasEnvBlockedSiblingWithdrawn(effectiveRunId, options.currentToolCallId));
         // Log permission denial
-        if (this.auditEnabled) {
+        if (this.auditEnabled && !withdrawnBeforeExecution) {
           const auditLogger = getAuditLogger();
           auditLogger.log({
             eventType: 'permission_check',
@@ -2745,15 +2772,17 @@ export class ToolExecutor {
         }
         // Fire-and-forget: emit PermissionDenied hook
         // deniedBy：真人拒才是 'user'，其余一律 'runtime'（环境/运行时自动拒），细节在 reason 里。
-        options.hookManager?.triggerPermissionDenied(
-          executionToolName, denialError, denialSource === 'user' ? 'user' : 'runtime',
-          effectiveSessionId || 'unknown',
-        ).catch(() => {});
+        if (!withdrawnBeforeExecution) {
+          options.hookManager?.triggerPermissionDenied(
+            executionToolName, denialError, denialSource === 'user' ? 'user' : 'runtime',
+            effectiveSessionId || 'unknown',
+          ).catch(() => {});
+        }
         traceBuilder.addStep('plan_approval', 'ask_denied', 'deny', hostReason);
         // ADR-067 D4：ask-denied 写入跨 agent 否认登记（sessionId + 动作指纹），
         // 后续同指纹动作按洗白闸处置（peer 转述 BLOCK / 真人拒且同消息 sticky / 其余 ask 一次）。
         // goal-sticky-host 是本轮真人拒之后的宿主守卫拦截，不重写登记以免把早先的 byUser:true 降级。
-        if (actionFingerprint && effectiveSessionId && denialSource !== 'goal-sticky-host') {
+        if (actionFingerprint && effectiveSessionId && denialSource !== 'goal-sticky-host' && !withdrawnBeforeExecution) {
           getDenialRegistry().record({
             sessionId: effectiveSessionId,
             fingerprint: actionFingerprint,
@@ -2766,7 +2795,9 @@ export class ToolExecutor {
             byUser: denialSource === 'user',
           });
         }
-        recordDecision(executionToolName, params, 'ask-denied', denialReason, permStartTime, traceBuilder.build('deny'), effectiveSessionId, this.ledgerOrigin, getApprovalWaitMs(options.currentToolCallId, Date.now()));
+        if (!withdrawnBeforeExecution) {
+          recordDecision(executionToolName, params, 'ask-denied', denialReason, permStartTime, traceBuilder.build('deny'), effectiveSessionId, this.ledgerOrigin, getApprovalWaitMs(options.currentToolCallId, Date.now()));
+        }
 
         return {
           success: false,
@@ -2782,6 +2813,8 @@ export class ToolExecutor {
       } // end needsUserApproval
     }
 
+    const refusal = !pluginOrigin && await checkPrivateReadConsent(context, sessionPermissionMode, executionToolName, params, this.ledgerOrigin);
+    if (refusal) return refusal;
     const toolCache = getToolCache();
     const toolCacheScope = {
       sessionId: effectiveSessionId,
@@ -2789,7 +2822,6 @@ export class ToolExecutor {
     };
     const canUseToolCache = !pageRead && toolCache.isCacheable(executionToolName);
 
-    // Check cache for cacheable tools
     if (canUseToolCache) {
       const cached = toolCache.get(executionToolName, params, toolCacheScope);
       if (cached) {
@@ -2855,6 +2887,19 @@ export class ToolExecutor {
       if (writeIsolationScope) {
         const waitStart = Date.now();
         releaseWriteIsolation = await getWriteIsolationManager().acquire(writeIsolationScope, options.abortSignal);
+        // A parked background question has no workspace operation in flight. Keep both
+        // execution phases exclusive, including checkpoints and all post-answer work.
+        if (executionToolName === 'AskUserQuestion' && this.questionTask) {
+          context.waitForBackgroundAnswer = async (answer) => {
+            releaseWriteIsolation?.();
+            releaseWriteIsolation = undefined;
+            try {
+              return await answer;
+            } finally {
+              releaseWriteIsolation = await getWriteIsolationManager().acquire(writeIsolationScope, options.abortSignal);
+            }
+          };
+        }
         writeIsolationMetadata = {
           kind: writeIsolationScope.kind,
           targetPath: writeIsolationScope.targetPath,
@@ -2875,7 +2920,6 @@ export class ToolExecutor {
           workspaceScope: this.runContext?.workspaceScope,
         };
       }, this.executionCwd);
-      // Preserve terminal approvals already recorded; connector reads retain their own gate.
       if (executionToolName !== 'terminal_write' && (isPreApproved || !isNativeReadOnlyConnectorTool(executionToolName))) {
         context.approvedToolCall = {
           toolName: executionToolName,

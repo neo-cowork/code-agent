@@ -111,17 +111,27 @@ function Invoke-LoopbackStub {
   return Invoke-RestMethod @params
 }
 
+function Resolve-StagedHostRoot {
+  param([string]$Stage, [string]$Launch)
+  # Only ASCII layout names cross the Windows PowerShell native output boundary.
+  $layout = & node (Join-Path $scriptRoot 'resident-preflight.mjs') layout $Stage $Launch
+  if ($LASTEXITCODE -ne 0) { throw 'HOST_ROOT_MISSING' }
+  if ($layout -eq 'nested') { return (Join-Path $Stage '_up_') }
+  if ($layout -eq 'flat') { return $Stage }
+  throw 'HOST_ROOT_MISSING'
+}
+
 function Get-HostQuitGuardSnapshot {
-  $tokenPath = Join-Path $DataDir '.dev-token'
-  if (-not (Test-Path -LiteralPath $tokenPath)) { throw "Missing host auth token at $tokenPath" }
-  $token = (Get-Content -LiteralPath $tokenPath -Raw -Encoding UTF8).Trim()
-  return Invoke-RestMethod -Method 'GET' -Uri 'http://127.0.0.1:8180/api/quit-guard' -Headers @{
-    Authorization = "Bearer $token"
-  } -UseBasicParsing -TimeoutSec 5
+  $json = & node (Join-Path $scriptRoot 'resident-preflight.mjs') snapshot $script:hostRoot $DataDir
+  if ($LASTEXITCODE -ne 0) { throw 'HOST_QUIT_GUARD_UNAVAILABLE' }
+  return ($json | ConvertFrom-Json)
 }
 
 function Start-IsolatedNeoShell {
   param([string]$LaunchExePath, [System.Collections.Generic.List[object]]$Invocations, [int]$DebugPort = 0)
+  if (-not $script:residentDaemonProcess -or $script:residentDaemonProcess.HasExited) {
+    $script:hostRoot = Resolve-StagedHostRoot (Split-Path -Parent $LaunchExePath) 'shell'
+  }
   $psi = [System.Diagnostics.ProcessStartInfo]::new($LaunchExePath)
   $psi.UseShellExecute = $false
   $psi.WorkingDirectory = Split-Path -Parent $LaunchExePath
@@ -615,40 +625,53 @@ function Invoke-IdleQuitNow {
   Stop-ActiveEdgeDriver
 }
 
+function Get-CheckedDaemonLock {
+  param([int]$ExpectedPid, $Cim, [string]$PreviousStart)
+  if (-not (Test-Path -LiteralPath (Join-Path $DataDir 'daemon.pid'))) {
+    $script:errorCode = 'DAEMON_PID_LOCK_MISSING'
+    throw $script:errorCode
+  }
+  if ($Cim.targetPid -ne $ExpectedPid -or $Cim.parsedCommand -notmatch 'node') {
+    $script:errorCode = 'DAEMON_PID_LOCK_MISMATCH'
+    throw $script:errorCode
+  }
+  if (-not $PreviousStart) { $PreviousStart = $Cim.parsedTimestamp }
+  $raw = & node (Join-Path $scriptRoot 'resident-preflight.mjs') lock $DataDir $ExpectedPid $Cim.parsedTimestamp $PreviousStart
+  if ($LASTEXITCODE -ne 0) {
+    $script:errorCode = 'DAEMON_PID_LOCK_MISMATCH'
+    throw $script:errorCode
+  }
+  return $raw
+}
+
 function Start-StandalonePackagedDaemon {
   param([string]$StageDir)
-  $candidates = @(
-    @{ Node = (Join-Path $StageDir '_up_\dist\bundled-node\node.exe'); Script = (Join-Path $StageDir '_up_\dist\web\webServer.cjs'); Root = (Join-Path $StageDir '_up_') },
-    @{ Node = (Join-Path $StageDir 'dist\bundled-node\node.exe'); Script = (Join-Path $StageDir 'dist\web\webServer.cjs'); Root = $StageDir }
-  )
-  $picked = $null
-  foreach ($c in $candidates) {
-    if ((Test-Path -LiteralPath $c.Node) -and (Test-Path -LiteralPath $c.Script)) { $picked = $c; break }
+  $script:hostRoot = Resolve-StagedHostRoot $StageDir 'standalone'
+  $picked = @{
+    Node = (Join-Path $script:hostRoot 'dist\bundled-node\node.exe')
+    Script = (Join-Path $script:hostRoot 'dist\web\webServer.cjs')
   }
-  if (-not $picked) { throw "Could not locate bundled node.exe and webServer.cjs under $StageDir" }
   $scriptArgument = '"' + $picked.Script + '"'
   $psi = [System.Diagnostics.ProcessStartInfo]::new($picked.Node, $scriptArgument)
-  $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.WorkingDirectory = $picked.Root
+  $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.WorkingDirectory = $script:hostRoot
   $psi.EnvironmentVariables['CODE_AGENT_DATA_DIR'] = $DataDir
-  $psi.EnvironmentVariables['AGENT_NEO_BUNDLED_RUNTIME_ROOT'] = $picked.Root
+  $psi.EnvironmentVariables['AGENT_NEO_BUNDLED_RUNTIME_ROOT'] = $script:hostRoot
   $psi.EnvironmentVariables['NODE_ENV'] = 'production'
   $psi.EnvironmentVariables['WEB_PORT'] = '8180'
   $proc = [System.Diagnostics.Process]::Start($psi)
   $script:residentDaemonProcess = $proc
 
-  $lockPath = Join-Path $DataDir 'daemon.pid'
   $deadline = [DateTime]::UtcNow.AddSeconds(45)
   while ([DateTime]::UtcNow -lt $deadline) {
     if ($proc.HasExited) { throw "Standalone packaged resident daemon exited prematurely with code $($proc.ExitCode)" }
-    if (Test-Path -LiteralPath $lockPath) {
-      try {
-        $lock = Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ([int]$lock.pid -eq $proc.Id -and (Invoke-RestMethod -Uri 'http://127.0.0.1:8180/api/health' -UseBasicParsing -TimeoutSec 2)) {
-          return $proc
-        }
-      } catch {}
+    $ready = $false
+    try { $ready = Invoke-RestMethod -Uri 'http://127.0.0.1:8180/api/health' -UseBasicParsing -TimeoutSec 2 } catch {}
+    if ($ready) {
+      $cim = Invoke-ProductionCimProbe -TargetPid $proc.Id -NonAsciiMarker (Split-Path -Leaf $StageDir) -Capture cim-standalone
+      [void](Get-CheckedDaemonLock -ExpectedPid $proc.Id -Cim $cim)
+      return $cim
     }
     Start-Sleep -Milliseconds 300
   }
-  throw 'Timed out waiting for standalone packaged resident daemon health and daemon.pid'
+  throw 'Timed out waiting for standalone packaged resident daemon health'
 }

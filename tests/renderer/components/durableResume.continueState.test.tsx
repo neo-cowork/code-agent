@@ -1,12 +1,19 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { fireEvent, render, renderHook, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, StreamRecoverySnapshot } from '../../../src/shared/contract';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import ipcService from '../../../src/renderer/services/ipcService';
+import { IPC_DOMAINS } from '../../../src/shared/ipc';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { ChatInput } from '../../../src/renderer/components/features/chat/ChatInput';
+import { en } from '../../../src/renderer/i18n/en';
+import { zh } from '../../../src/renderer/i18n/zh';
 import { DecisionSlot } from '../../../src/renderer/components/features/chat/DecisionSlot';
 import { SendButton } from '../../../src/renderer/components/features/chat/ChatInput/SendButton';
 import {
+  DurableParkedNotice,
   isParkedForUser,
   shouldShowParkedNotice,
   suppressLegacyInterruptionDecision,
@@ -221,5 +228,61 @@ describe('quotaWait hides duplicate composer Abandon/Continue', () => {
     expect(screen.getByTestId('continue-run-control')).toBeTruthy();
     expect(screen.getByTestId('abandon-run-button')).toBeTruthy();
     expect(screen.queryByTestId('continue-run-button')).toBeNull();
+  });
+});
+
+describe.each(['zh', 'en'] as const)('parked ChatInput and notice (%s)', language => {
+  const t = language === 'zh' ? zh : en;
+
+  beforeEach(() => {
+    const invoke = ipcService.invokeDomain.bind(ipcService);
+    vi.spyOn(ipcService, 'invokeDomain').mockImplementation((domain: string, action: string) => {
+      if (domain === IPC_DOMAINS.QUEUED_INPUT && action === 'list') return Promise.resolve([]);
+      return invoke(domain, action);
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(['attachment only', 'text', 'empty'])('matches the primary control for %s', async draft => {
+    useAppStore.setState({ language });
+    useSessionStore.setState({ currentSessionId: `parked-${language}-${draft}`, messages: [] });
+    const view = (cause: string) => (
+      <>
+        <DurableParkedNotice interruptCause={cause} />
+        <ChatInput hasContinuation canAbandonParked onContinue={vi.fn()} onAbandonContinuation={vi.fn()} onSend={vi.fn()} />
+      </>
+    );
+    const { container, rerender } = render(view('user_stop'));
+    const notice = screen.getByTestId('durable-stopped-notice');
+    const send = () => screen.queryByRole('button', { name: t.chatInput.sendAria });
+    if (draft === 'empty') {
+      expect(screen.getByTestId('continue-run-button')).toBeTruthy();
+      expect(screen.getByTestId('abandon-run-button')).toBeTruthy();
+      expect(send()).toBeNull();
+      expect(notice.textContent).toBe(t.durableStopped.userStop);
+      return;
+    }
+    if (draft === 'attachment only') {
+      const file = new File(['Weekly remote meeting checklist'], 'README.txt', { type: 'text/plain' });
+      fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+      await waitFor(() => expect(container.querySelector('[data-inline-chip="file"]')).toBeTruthy());
+    } else {
+      const editor = screen.getByTestId('chat-composer-textarea');
+      editor.textContent = 'x';
+      fireEvent.input(editor);
+    }
+    await waitFor(() => expect(send()).toBeTruthy());
+    expect(screen.queryByTestId('continue-run-button')).toBeNull();
+    expect(screen.queryByTestId('abandon-run-button')).toBeNull();
+    expect(notice.textContent).toBe(t.durableStopped.userStopWithDraft);
+    for (const cause of ['budget_exhausted', 'crash_or_quit']) {
+      rerender(view(cause));
+      expect(notice.textContent).toBe(t.durableStopped.otherStopWithDraft);
+    }
+    rerender(view('guard_halt'));
+    expect(notice.textContent).toBe(t.durableStopped.guardHalt);
   });
 });

@@ -8,7 +8,7 @@
 // ============================================================================
 
 import React from 'react';
-import { AlarmClock, Bot, CalendarDays, FilePenLine, FileSpreadsheet, Globe, HardDrive, Settings2, Shield, Terminal } from 'lucide-react';
+import { AlarmClock, Bot, CalendarDays, FilePenLine, FileSpreadsheet, Globe, HardDrive, Image, Settings2, Shield, Terminal } from 'lucide-react';
 import { getProposeProjectMemoryPreviewMessages } from '@shared/i18n/proposeProjectMemoryPreview';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import type { Translations } from '../../hooks/useI18n';
@@ -22,6 +22,7 @@ import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
 import { describeExcelWorkbookApproval, isExcelWorkbookApproval } from './excelApprovalPresentation';
 import { describeSelfWakeApproval } from './selfWakeApprovalPresentation';
+import { describeImageReadApproval, hasImageReadSubject, imageReadBatchEntries } from './imageReadApprovalPresentation';
 import { describeLocalConnectorApproval } from './localConnectorApprovalPresentation';
 import { SELF_WAKE_TOOL_NAMES } from '../../utils/selfWakeCopy';
 
@@ -43,6 +44,7 @@ type ApprovalKind =
   | 'calendar_read'
   | 'excel_workbook'
   | 'self_wake'
+  | 'image_read'
   | 'local_connector'
   | 'read_generic'
   | 'generic';
@@ -110,6 +112,7 @@ function classify(request: PermissionRequest, t: Translations): ApprovalKind {
   const tool = request.tool.trim();
   if (tool === 'ProposeProjectMemory') return 'memory_draft';
   const lower = tool.toLowerCase();
+  if (lower === 'image_analyze' && request.type === 'network' && hasImageReadSubject(request.details)) return 'image_read';
   if (lower === 'set_role_proactivity') return 'role_setting';
   if (lower === 'spawn_agent' || lower === 'agentspawn') return 'subtask';
   // 自唤醒按权限档推断成 file_write，但没有文件目标：用专卡说清何时回来，不借通用卡的逐参数预览。
@@ -167,8 +170,16 @@ function userFacingReason(reason: string | undefined): string | undefined {
   return redactCredentialText(text);
 }
 
-function calendarReadScope(request: PermissionRequest, p: Translations['decisionCard']['permission'], language: Language): string {
-  const args = request.details;
+type CalendarReadScopeArgs = {
+  action?: unknown;
+  from_ms?: unknown;
+  to_ms?: unknown;
+  calendar?: unknown;
+  limit?: unknown;
+};
+
+function singleCalendarReadScope(args: CalendarReadScopeArgs, p: Translations['decisionCard']['permission'], language: Language): string {
+  if (args.action === 'get_status') return p.calendarReadScopeStatus;
   if (args.action === 'list_calendars') return p.calendarReadScopeCalendars;
   const time = (raw: unknown): string | undefined => {
     const ms = typeof raw === 'string' && raw.trim() ? Number(raw) : raw;
@@ -184,7 +195,19 @@ function calendarReadScope(request: PermissionRequest, p: Translations['decision
         ? p.calendarReadRangeUntil.replace('{to}', to)
         : p.calendarReadRangeDefault;
   const name = typeof args.calendar === 'string' ? redactCredentialText(args.calendar.trim()) : '';
-  return `${range}${p.calendarReadSeparator}${name ? p.calendarReadCalendar.replace('{name}', name) : p.calendarReadAllCalendars}`;
+  const calendar = name ? p.calendarReadCalendar.replace('{name}', name) : p.calendarReadAllCalendars;
+  const limit = typeof args.limit === 'number' && Number.isFinite(args.limit)
+    ? `${p.calendarReadSeparator}${p.calendarReadLimit.replace('{count}', String(args.limit))}`
+    : '';
+  return `${range}${p.calendarReadSeparator}${calendar}${limit}`;
+}
+
+function calendarReadScope(request: PermissionRequest, p: Translations['decisionCard']['permission'], language: Language): string {
+  const batch = request.details.calendarBatchReadScopes;
+  if (batch && batch.length > 1) {
+    return `${p.calendarReadBatchPrefix}\n${batch.map((scope, index) => `${index + 1}. ${singleCalendarReadScope(scope, p, language)}`).join('\n')}`;
+  }
+  return singleCalendarReadScope(request.details, p, language);
 }
 
 function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactElement {
@@ -220,6 +243,8 @@ function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactEle
       return React.createElement(FileSpreadsheet, { size: 20 });
     case 'self_wake':
       return React.createElement(AlarmClock, { size: 20 });
+    case 'image_read':
+      return React.createElement(Image, { size: 20 });
     case 'local_connector':
       return React.createElement(HardDrive, { size: 20 });
     case 'read_generic':
@@ -367,6 +392,15 @@ function describeKind(
       return { kind, ...describeExcelWorkbookApproval(request, t), icon };
     case 'self_wake':
       return { kind, ...describeSelfWakeApproval(request, t), icon };
+    case 'image_read': {
+      const file = fileTarget(request);
+      const single = typeof file === 'string' && file.trim() ? file : undefined;
+      return {
+        kind,
+        ...describeImageReadApproval(single, language, single ? 0 : imageReadBatchEntries(request.details).length),
+        icon,
+      };
+    }
     case 'local_connector':
       return { kind, ...describeLocalConnectorApproval(request, language), icon };
     case 'read_generic': {

@@ -39,7 +39,7 @@ import type { AwaitingApprovalRun } from '../../../shared/contract/sessionAutoma
 import { PARKED_APPROVAL_VOIDED_RETENTION_MS } from '../../../shared/constants/pendingApproval';
 import { describeParkedApprovalClosure } from '../../agent/parkedApprovalSurvival';
 import { getDatabase } from '../core/databaseService';
-import { stripSystemTitlePrefix, toUserFacingArgsPreview } from './parkedCardDisplay';
+import { stripSystemTitlePrefix, voidedArgs } from './parkedCardDisplay';
 import { getSessionManager } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
 import { pickApprovalOrigin } from '../../permissions/approvalOriginFields';
@@ -973,7 +973,7 @@ function toVoidedInboxItem(
     sessionId,
     ...resolveApprovalSessionPresentation(sessionId, row.id, payload),
     taskTitle: approvalTaskTitle(sessionId, payload),
-    argsPreview: toUserFacingArgsPreview(payload.argsPreview),
+    ...voidedArgs(payload, sessionId),
     tool: payload.tool ?? '',
     displayTool: payload.displayTool,
     ...(payload.displayAction ? { displayAction: payload.displayAction } : {}),

@@ -1,10 +1,11 @@
 // 后台 run 的收尾（从 TaskManager.startBackgroundTask 拆出，行为不变）：sendMessage 正常
 // 返回时按本 run 新增的消息判出终态事件；无论成败，finally 里释放这个 run 的内存状态，
 // 并撤下这个助手还没答的提问（宿主关机时的提问由 backgroundQuestionLedger 留给重启恢复）。
+import { screenshotDelivery } from './screenshotDelivery';
 import { inferArtifactKind, inferMimeType } from '../tools/artifacts/artifactMeta';
 import { basename, resolve } from 'node:path';
-import { appendRequestedNoneProduced } from '../agent/runtime/deliverableDiskCheck';
-import type { WorkspaceSnapshot } from '../agent/workspaceSnapshot';
+import { checkBackgroundWrites, type RequestedOutputs } from './requestedOutputSlots';
+import type { RunStartFileEvidence, WorkspaceSnapshot } from '../agent/workspaceSnapshot';
 import { delegatedOriginalUserRequest, delegatedPlanText } from '../services/commandCenter/delegationGuidance';
 import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
@@ -67,24 +68,33 @@ export function resolveBackgroundRunCompletion(
   workingDirectory: string | undefined,
   sessionId?: string,
   runBaseline?: WorkspaceSnapshot,
+  runStartEvidence?: RunStartFileEvidence,
+  taskId?: string,
+  requestedOutputs?: RequestedOutputs,
+  startedAt?: number,
 ): BackgroundRunCompletion {
   const view = messagesForBackgroundRun(orchestrator, inheritedMessageIds);
-  const { messages, artifacts } = view;
+  const { messages } = view;
+  const locale = resolveSessionTaskResultLocale();
+  const delivery = screenshotDelivery(messages, sessionId, workingDirectory, locale);
+  const artifacts = delivery?.unavailablePath
+    ? view.artifacts.filter(item => item.path !== delivery.unavailablePath) : view.artifacts;
   const terminal = resolveBackgroundRunTerminal({
-    messages: view.messages,
-    finalText: view.finalText,
+    messages,
+    finalText: delivery?.finalText ?? view.finalText,
+    // Count artifacts produced during the run for the shared verdict. Only forward available files.
     artifactCount: view.artifacts.length,
     workingDirectory,
     sessionId,
-    locale: resolveSessionTaskResultLocale(),
+    locale,
   });
   const prompt = messages.findLast((message) => message.role === 'user')?.content;
   const plan = prompt && delegatedPlanText(prompt);
   const requestedWrite = terminal.type === 'task_completed' && !stripCardToolCallMarkup(terminal.data.conclusion ?? '')
     && workingDirectory && prompt && plan
-    ? appendRequestedNoneProduced({ claims: [], missing: [], evidenceRefs: [] }, {
-      messages, workingDirectory, finalText: '', delegatedRequest: delegatedOriginalUserRequest(prompt) ?? plan, delegatedPlan: plan, runBaseline,
-    }).requestedWrite
+    ? checkBackgroundWrites({
+      messages, workingDirectory, finalText: '', delegatedRequest: delegatedOriginalUserRequest(prompt) ?? plan, delegatedPlan: plan, runBaseline, runStartEvidence, taskId,
+    }, requestedOutputs, startedAt)
     : undefined;
   if (!requestedWrite || !workingDirectory) return completionFromTerminal(terminal, artifacts);
   const outputs = requestedWrite.files.map(({ path, sizeBytes }) => {

@@ -20,6 +20,7 @@ import {
   delegateTaskModule,
   executeCancelTask,
   executeDelegateTask,
+  executeSteerTask,
   executeTaskStatus,
 } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
 import { delegateTaskSchema } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter.schema';
@@ -109,6 +110,7 @@ function taskArgs(index: number, overrides: Record<string, unknown> = {}): Recor
   };
 }
 
+const chatHandlers = new Map<string, import('../../../../src/host/platform').HandlerFn>();
 const NORMAL_TURN: AgentRunOptions = { mode: 'normal' };
 const stampedRuns: string[] = [];
 
@@ -446,13 +448,13 @@ describe('delegate_task overflow choice in host', () => {
       status: 'answered',
       response: { requestId: 'req-not-now', answers: { 任务已满: '暂不创建' } },
     });
-
     const result = await executeDelegateTask(taskArgs(3), toolContext(session), allow);
 
     expect(result.ok).toBe(true);
     assert(result.ok);
     expect(result.output).toContain('未创建');
     expect(result.output).toContain('未加入排队');
+    expect(result.meta).toMatchObject({ sessionTask: { outcome: 'declined', shortName: '任务3', tasks: [] } });
     expect(getSessionCommandCenter().list(session)).toHaveLength(2);
   });
 
@@ -540,7 +542,14 @@ describe('delegate_task overflow choice in host', () => {
 
     const ambiguous = await executeCancelTask({ target: '同名' }, toolContext(session), allow);
     expect(ambiguous.ok ? ambiguous.output : '').toContain('第1个「同名」、第2个「同名」');
+    // 同名任务只有活跃序号能区分。转向和取消都应命中列表中的第三个任务。
+    const third = getSessionCommandCenter().list(session)[2];
+    const target = lines[2].split('.')[0];
+    const steered = await executeSteerTask({ target, instruction: '补充风险分析' }, toolContext(session), allow);
+    expect(steered.ok ? steered.output : '').toContain('同名');
+    expect(fakeManager.interruptBackgroundTask.mock.calls[0].slice(0, 2)).toEqual([third.id, '补充风险分析']);
     const cancelled = await executeCancelTask({ target: '2' }, toolContext(session), allow);
+    expect(fakeManager.cancelBackgroundTask.mock.calls[0][0]).toBe(third.id);
     const active = getSessionCommandCenter().active(session);
     expect(cancelled.ok ? cancelled.output : '').toContain('同名');
     expect(active.map((t) => t.title)).toEqual(['后台任务 2']);
@@ -604,6 +613,68 @@ describe('delegate_task overflow choice in host', () => {
       expect(ledger(session)).toEqual(RUNNING_TWO);
       return handler;
     }
+
+    it.each(['排队', '排着吧', 'queue it', '排着吧！', 'Queue it.', '不用了', '不用了。', '先不做', 'Not now'])('typed-open-card and receipt via direct chat: %s', async (content) => {
+      const { registerAgentHandlers } = await import('../../../../src/host/ipc/agent.ipc');
+      const { AppWindow, setBrowserWindowInteractionProbe, ipcHost } = await import('../../../../src/host/platform');
+      const { IPC_DOMAINS, IPC_CHANNELS } = await import('../../../../src/shared/ipc');
+      const questions = await vi.importActual<typeof import('../../../../src/host/tools/utils/userQuestionPrompt')>(
+        '../../../../src/host/tools/utils/userQuestionPrompt',
+      );
+      const sendMessage = vi.fn();
+      const interruptAndContinue = vi.fn();
+      const handlers = chatHandlers;
+      const register = vi.spyOn(ipcHost, 'handle').mockImplementation((name, fn) => { handlers.set(name, fn); });
+      registerAgentHandlers(ipcHost, () => ({ sendMessage, interruptAndContinue }) as never);
+      const agent = handlers.get(IPC_DOMAINS.AGENT)!;
+      const windows = vi.spyOn(AppWindow, 'getAllWindows').mockReturnValue([new AppWindow()]);
+      setBrowserWindowInteractionProbe(() => true);
+      try {
+        for (const open of [true, false]) {
+          const sessionId = `ingress-${content}-${open}`;
+          const send = (text: string, action = 'send', extra = {}) =>
+            agent(null, { action, payload: { sessionId, content: text, ...extra } });
+          const handler = await fullSession(sessionId);
+          if (open) promptMock.mockImplementationOnce(questions.promptUserInChat);
+          else promptMock.mockResolvedValueOnce(UNANSWERED);
+          const turn = userTurn(sessionId, sessionId, '整理会议纪要');
+          const attachments = [{ id: 'file', name: 'notes.md' }];
+          const original = handler.execute(taskArgs(3), { ...turn, subagent: { attachments } }, allow);
+          if (open) await vi.waitFor(() => expect(questions.listPendingUserQuestions()).toHaveLength(1));
+          else await original;
+          for (const text of ['“排队”', '排队？', 'queue it and write a report', '另做一份日报']) await send(text);
+          await send(content, 'send', { sessionId: 'wrong' });
+          await send(content, 'send', { context: { memoryTainted: true } });
+          await send(content, 'send', { attachments: [{ name: 'notes.md' }] });
+          expect(sendMessage).toHaveBeenCalledTimes(7);
+          expect(ledger(sessionId)).toEqual(RUNNING_TWO);
+          const card = questions.listPendingUserQuestions()[0];
+          expect(await send(content, 'answerOverflow', { cardId: 'stale' })).toMatchObject({ data: false });
+          const reply = content === 'queue it' ? send(content, 'answerOverflow', { cardId: card?.id }) : send(content, open ? 'interrupt' : 'send');
+          if (card) await handlers.get(IPC_CHANNELS.USER_QUESTION_RESPONSE)!(null, queueCardAnswer(card.id));
+          await reply;
+          expect(interruptAndContinue).not.toHaveBeenCalled();
+          expect(sendMessage).toHaveBeenCalledTimes(7);
+          const result = await original;
+          expect(questions.listPendingUserQuestions()).toEqual([]);
+          const declined = ['不用了', '不用了。', '先不做', 'Not now'].includes(content);
+          if (open && declined) expect(result).toMatchObject({ meta: { sessionTask: { outcome: 'declined', shortName: '任务3', tasks: [] } } });
+          expect(ledger(sessionId)).toEqual(declined ? RUNNING_TWO : [...RUNNING_TWO, ['任务3', 'queued']]);
+          if (!declined) expect(getSessionCommandCenter().list(sessionId)[2]).toMatchObject({
+            submissionKey: 'sub-3', laneKey: 'lane-3', workspaceScope: WORKSPACE_SCOPE, parentRunId: sessionId,
+            attachments, prompt: expect.stringContaining('执行第 3 项任务'),
+          });
+          await send('排队');
+          expect(sendMessage).toHaveBeenCalledTimes(8);
+          expect(sendMessage).toHaveBeenLastCalledWith({ sessionId, content: '排队' });
+          sendMessage.mockClear();
+        }
+      } finally {
+        windows.mockRestore();
+        setBrowserWindowInteractionProbe(null);
+        register.mockRestore();
+      }
+    });
 
     it('the Queue answer on the card still queues directly: no model flag, and no task before the answer', async () => {
       const session = 'session-queue-card-answer';

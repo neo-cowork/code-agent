@@ -634,3 +634,22 @@ describe('resolveModelDecision — 决策对象契约', () => {
     });
   });
 });
+
+describe('automatic vision route availability', () => {
+  it.each([
+    { enabled: false, apiKeyConfigured: true },
+    { enabled: true, apiKeyConfigured: false },
+    { enabled: true, apiKeyConfigured: true, models: { [DEFAULT_MODELS.vision]: { enabled: false } } },
+  ])('keeps the current model when the saved vision route is unavailable (%j)', (xiaomi) => {
+    const input = makeInput({
+      requestedConfig: makeConfig({ adaptive: true }), taskStrategy,
+      messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGVsbG8=' } }] }],
+      providerSettings: { xiaomi },
+    });
+    const result = resolveModelDecision(input);
+    expect(result.config).toEqual(input.requestedConfig);
+    expect(result.decision).toMatchObject({ reason: 'fallback-availability', fallbackFrom: `xiaomi/${DEFAULT_MODELS.vision}` });
+    expect(resolveModelDecision({ ...input, providerSettings: { xiaomi: { enabled: true, apiKeyConfigured: true } } }).config)
+      .toMatchObject({ provider: 'xiaomi', model: DEFAULT_MODELS.vision });
+  });
+});

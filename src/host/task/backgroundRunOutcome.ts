@@ -293,9 +293,14 @@ export function resolveBackgroundRunTerminal(input: {
   if (deliveryFailure === 'command_failed' || reportedNotDone) {
     const command = describeFailedCommand(messages, input.workingDirectory, locale, reportedNotDone !== undefined);
     const rawDetail = [command, outcome?.reason, sensitiveStepReport ? undefined : text || markerNote].filter(Boolean).join('\n\n');
+    // A delegated edit may paraphrase away the app name. Preserve the
+    // localized tool receipt only if that failure is still the last action.
+    const last = messages.findLast(message => message.toolResults?.length)?.toolResults?.at(-1);
+    const openSheet = !last?.success && last?.metadata?.code === 'SPREADSHEET_OPEN_IN_APP'
+      ? last.userMessage : undefined;
     const baseError = verdictSentence ?? (sensitiveStepReport
       ? CUA_HAND_BACK_REMAINING_WORK[locale]
-      : formatSessionTaskOutcomeNotDone(locale, reportedNotDone ?? 'failed', reportedNotDone ? outcome?.reason : undefined));
+      : openSheet ?? formatSessionTaskOutcomeNotDone(locale, reportedNotDone ?? 'failed', reportedNotDone ? outcome?.reason : undefined));
     return {
       type: 'task_error',
       data: {

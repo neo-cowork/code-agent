@@ -1,16 +1,12 @@
 import { continueList } from '../../../shared/utils/continuedList';
 import { getHostTurnProgress } from '../../../shared/i18n/hostTurnProgress';
 import { peekEnvBlockedNote, envBlockedCancelledClosures } from './envBlockedTurn';
+import { withCaptureGuidance } from '../../tools/managedScreenshot';
 import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
 import type { TraceEventDataMap } from './turnTrace';
 import { checkDocumentEvidenceClaims } from './documentEvidenceBoundary';
 import { hasUntrustedMemoryInput } from '../../memory/automaticMemoryPolicy';
 import { cancelTimeWakesOnUserReturn } from '../../services/wake/userReturn';
-// ============================================================================
-// MessageProcessor — Message building, parsing, and telemetry recording
-// Extracted from ConversationRuntime
-// ============================================================================
-
 import type { Message, MessageAttachment, MessageMetadata, ToolCall, ToolResult } from '../../../shared/contract';
 import type { ModelResponse } from '../../agent/loopTypes';
 import {
@@ -61,6 +57,7 @@ import { getHandoffProposalService } from '../../handoff/handoffProposalService'
 import { extractHandoffProposalTail } from '../../handoff/handoffTail';
 import { collectProposedRoleIds, stripRoleOpenLinkTail } from './roleOpenLinkStrip';
 import { attachGuiTakeoverDisclosures } from './guiTakeoverDisclosure';
+import { limitHandoffReplacement } from './maxStepsFallback';
 import {
   buildSteerModelContent, buildForcedFinalAssistantContent,
   hasOnlySoftValidationFailures,
@@ -82,6 +79,8 @@ import { settleForegroundToolDenial } from './foregroundDenialHandoff';
 import { persistCancelledToolCallClosures } from './cancelledToolCallClosure';
 import { settleSteerDuringToolExecution } from './staleIntentSteer';
 import { emitArtifactRepairStopError } from './artifactRepairStopError';
+import { networkReply } from './foregroundNetworkTurn';
+import { emitAssistantClose } from './emitAssistantClose';
 import { ensureUniqueToolCallIds } from './toolCallIdUniqueness';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { userFacingMessage } from './narrationSuppression';
@@ -572,18 +571,15 @@ export class MessageProcessor {
     const assistantMessage = this.buildAssistantMessageFromResponse(response, merged);
     if (replyFileArtifacts || deliverableExhaustion) assistantMessage.metadata = { ...assistantMessage.metadata, ...(replyFileArtifacts ? { replyFileArtifacts } : {}), ...(deliverableExhaustion ? { taskOutcome: deliverableExhaustion.taskOutcome } : {}) };
     const finalContent = assistantMessage.content;
-    // 强制收尾轮输出全是裸标记时，剥离后正文为空——空消息落库等于对用户断流，
-    // 回落静态收尾文案；contentParts 同步收口，防转录层优先读 parts 又拿到裸标记
-    // （ai-review PR#2006 Nit）。
-    if (isForcedFinalTextPass && !finalContent.trim()) {
-      assistantMessage.content = buildForcedFinalAssistantContent(this.ctx.control.forceFinalResponseReason ?? '', this.ctx);
-      assistantMessage.contentParts = [{ type: 'text', text: assistantMessage.content }];
+    const replacement = limitHandoffReplacement(this.ctx, finalContent)
+      ?? (isForcedFinalTextPass && !finalContent.trim() ? buildForcedFinalAssistantContent(this.ctx.control.forceFinalResponseReason ?? '', this.ctx) : undefined);
+    if (replacement !== undefined) {
+      assistantMessage.content = replacement;
+      assistantMessage.contentParts = [{ type: 'text', text: replacement }];
+      delete assistantMessage.responsesOutput;
     }
-    // 终答尾部带 handoff proposal 时，contentParts 必须收口成清洗后的正文：它没过
-    // extractHandoffProposalTail，而 transcriptReplayBuilder 无条件优先用 contentParts，
-    // 原样落库会把 <handoff-proposal>{...}</handoff-proposal> 里的 JSON 当正文显示给用户，
-    // survivorManifest 还会把它拼进压缩 manifest 回灌模型。
-    if ((merged !== deliverableCheckedContent || deliverableCheckedContent !== gated.content || handoffTail.found || roleOpenStrip.removedLine) && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: finalContent }];
+    // Replay prioritizes parts. Never reintroduce rejected text or a stripped proposal tail.
+    if ((merged !== deliverableCheckedContent || deliverableCheckedContent !== gated.content || handoffTail.found || roleOpenStrip.removedLine) && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: assistantMessage.content }];
 
     // forced-final 落盘正文为空（原文仅内部格式标记，被 stripInternalFormatMimicry 清掉）
     // 不算交付（ai-review R2 #2005）：不落空消息、不清 reason，保持循环尾部
@@ -604,7 +600,7 @@ export class MessageProcessor {
     }
 
     // Artifact extraction
-    const artifacts = extractArtifacts(finalContent);
+    const artifacts = extractArtifacts(assistantMessage.content);
     if (artifacts.length > 0) assistantMessage.artifacts = artifacts;
 
     if (this.ctx.control.isCancelled) {
@@ -643,7 +639,7 @@ export class MessageProcessor {
     }
 
     // === 自动解析任务列表（替代 TodoWrite 工具） ===
-    this.runFinalizer.tryParseTodosFromResponse(response);
+    if (replacement === undefined) this.runFinalizer.tryParseTodosFromResponse(response);
 
     langfuse.endSpan(this.ctx.turn.currentIterationSpanId, { type: 'text_response' });
 
@@ -651,7 +647,7 @@ export class MessageProcessor {
     this.runFinalizer.emitTaskComplete();
 
     // Telemetry: record turn end (text response)
-    this.ctx.telemetryAdapter?.onTurnEnd(this.ctx.turn.currentTurnId, response.content || '', response.thinking, this.ctx.contextHealth.currentSystemPromptHash);
+    this.ctx.telemetryAdapter?.onTurnEnd(this.ctx.turn.currentTurnId, replacement ?? response.content ?? '', response.thinking, this.ctx.contextHealth.currentSystemPromptHash);
 
     this.ctx.onEvent({
       type: 'turn_end',
@@ -691,6 +687,7 @@ export class MessageProcessor {
     iterations: number,
     langfuse: LangfuseSpanFacade,
     keepWatching = false,
+    verification?: ToolCall,
   ): Promise<'continue' | 'continue-soft-validation' | 'break'> {
     // 弱模型会重复发同一个 toolCallId（glm-5.3-flash 实测每轮都叫 "call_1"）。
     // 下游一律以 toolCallId 为 Map 键做配对，同 id 后写覆盖前写（导出里 Bash 的
@@ -877,7 +874,9 @@ export class MessageProcessor {
       }
     });
 
-    const sanitizedResults = sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls);
+    const sanitizedResults = withCaptureGuidance(
+      sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls), toolCalls, this.ctx.messages, this.ctx.sessionId, this.ctx.workingDirectory,
+    );
     const artifactRepairResults = this.ctx.artifact.repairGuard
       ? sanitizedResults.map((result: ToolResult) => {
           if (!isArtifactRepairTargetFileRead(result)) {
@@ -920,18 +919,19 @@ export class MessageProcessor {
 
     if (isTerminalWakeNoop) return finishHiddenWakeNoop({ ctx: this.ctx, contextAssembly: this.contextAssembly, langfuse, toolResults, thinking: response.thinking });
 
-    // Some successful host actions own the next visible UI themselves. Direct
-    // role creation renders the created card + first wake, so another model
-    // inference would only add a duplicate "created" announcement. The
-    // tool-authored metadata is not a model argument and ends the run here.
+    const reply = networkReply(this.ctx, toolCalls, toolResults, verification);
+    if (reply) {
+      this.contextAssembly.flushHookMessageBuffer();
+      langfuse.endSpan(this.ctx.turn.currentIterationSpanId, { type: 'tool_calls', toolCount: 1, successCount: Number(toolResults[0].success) });
+      await emitAssistantClose(this.ctx, this.contextAssembly, response, reply);
+      this.contextAssembly.updateContextHealth();
+      return 'break';
+    }
+
     const endsWithoutAssistant = toolResults.some((result) => (
       result.success && result.metadata?.endRunWithoutAssistant === true
     ));
 
-    // Desktop plan approval is also a hard run boundary. The plan tool has
-    // already left plan mode, so allowing another inference here would expose
-    // normal execution tools before the user approves. CLI/testing opts into
-    // the established auto-approval path and continues unchanged.
     const waitsForPlanApproval = shouldEndRunForPlanApproval(toolResults, this.ctx.autoApprovePlan);
     const endedAfterPreannouncedDelegate = shouldEndTurnAfterPreannouncedDelegate(this.ctx, toolCalls, toolResults);
     if (endsWithoutAssistant || waitsForPlanApproval || endedAfterPreannouncedDelegate) {

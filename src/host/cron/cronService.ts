@@ -878,7 +878,7 @@ export class CronService implements Disposable {
 
     // 先落一条 running 记录（maka 护栏自查 A5-④）：不这样做的话，进程在此次
     // 执行期间被杀掉时数据库里不会留下任何痕迹，启动扫描也就无从标记 interrupted。
-    await saveCronExecution(execution);
+    await saveCronExecution(execution, undefined, !manual && !trigger && definition.runsOn !== 'cloud');
 
     // in-flight 标记从执行开始持有到 finally 收尾（含 catch 里的整条退避重试链），
     // 供 runScheduledJob 做系统侧互斥；放在首条 save 之后，异常时不留悬挂标记。

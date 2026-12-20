@@ -58,7 +58,7 @@ export type VoiceIntent = { origin?: VoiceToolCallOrigin } & (
    * 不给 = 手上正在跑的那件（原语义，零行为变化）。给了但对不上就拒绝，见 rejectMismatchedTarget。
    */
   | { kind: 'steer_task'; instruction: string; target?: string }
-  | { kind: 'cancel_task'; target?: string }
+  | { kind: 'cancel_task'; target?: string; utteranceId?: string }
   | { kind: 'end_call' }
   | { kind: 'current_time' }
 );
