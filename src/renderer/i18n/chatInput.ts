@@ -65,6 +65,8 @@ export const chatInputZh = {
       recommendedMounted: '系统推荐挂上的，点 ✕ 可移除',
       hubOff: '已在能力中心关闭，本轮不会用',
       goHub: '去能力中心',
+      offLabel: '已停用',
+      statusAria: '{name}：{status}。{action}',
       turnActive: '本轮生效',
       // 用户在会话里手选过连接器时，专家那支整支让位——图标照露，但不能假装它在生效
       expertOverridden: '这轮以你选的连接器为准，没有用它',
@@ -550,6 +552,8 @@ export const chatInputEn: typeof chatInputZh = {
       recommendedMounted: 'Mounted by recommendation; click ✕ to remove',
       hubOff: 'Off in Capability Hub — not used this turn',
       goHub: 'Open Capability Hub',
+      offLabel: 'Off',
+      statusAria: '{name}: {status}. {action}',
       turnActive: 'Active this turn',
       expertOverridden: 'Your own picks win this turn — this one is not used',
       expertGroupLabel: 'From {expert}',
