@@ -43,12 +43,12 @@ export const setRoleProactivitySchema: ToolSchema = {
       add_exclude: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Topics the role must NEVER mention again (e.g. ["天气"]). Appended to existing exclusions.',
+        description: 'Topics the role must NEVER mention again (e.g. ["weather"]). Appended to existing exclusions.',
       },
       remove_exclude: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Topics to lift from the never-mention list (e.g. ["天气"]). Existing others are kept.',
+        description: 'Topics to lift from the never-mention list (e.g. ["weather"]). Existing others are kept.',
       },
       add_include: {
         type: 'array',
