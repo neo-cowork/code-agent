@@ -13,6 +13,7 @@ vi.mock('../../../src/host/services/core/configService', () => ({
   }),
 }));
 
+import { ResearchExecutor } from '../../../src/host/research/researchExecutor';
 import { DeepResearchMode } from '../../../src/host/research/deepResearchMode';
 
 const NO_SOURCES_NOTICE = '本次调研没有收集到可引用的来源，以下内容未经来源核实。';
@@ -56,7 +57,7 @@ type ChatRequest = { messages: Array<{ role: string; content: string }> };
 
 const INTERNAL = /Unknown tool|web_search|WebSearch|\/Users\/|ECONNREFUSED|127\.0\.0\.1|internal_search_backend/;
 
-async function runResearch(failure: 'returned' | 'throws' | 'empty', partial: boolean) {
+async function runResearch(failure: 'returned' | 'throws' | 'empty' | 'rejected', partial: boolean) {
   const reportPrompts: string[] = [];
   const analysisPrompts: string[] = [];
   const plan = structuredClone(PLAN_JSON);
@@ -91,7 +92,9 @@ async function runResearch(failure: 'returned' | 'throws' | 'empty', partial: bo
   });
   const result = await mode.run(BATTERY_COMPARISON_TOPIC);
   expect(result.success).toBe(true);
-  expect(execute).toHaveBeenCalledWith(webSearchSchema.name, expect.objectContaining({ query: FAILED_QUERY }), {});
+  if (failure !== 'rejected') {
+    expect(execute).toHaveBeenCalledWith(webSearchSchema.name, expect.objectContaining({ query: FAILED_QUERY }), {});
+  }
   expect(reportPrompts.length).toBeGreaterThan(0);
   expect(analysisPrompts.length).toBeGreaterThan(0);
   for (const prompt of [...reportPrompts, ...analysisPrompts]) {
@@ -112,14 +115,35 @@ describe('DeepResearchMode search failures', () => {
     expect(report.sources).toEqual([]);
   });
 
-  it.each(['throws', 'returned'] as const)('%s alongside a successful parallel query', async failure => {
+  async function checkMixedSearch(failure: 'throws' | 'returned' | 'rejected') {
     const { report, reportPrompts, step } = await runResearch(failure, true);
     expect(step).toContain(FAILURE_LINE);
     expect(step).toContain('LFP home batteries reach about 6000 cycles.');
     for (const prompt of reportPrompts) {
+      expect(prompt).toContain('LFP home batteries reach about 6000 cycles.');
       expect(prompt).toContain(`[src1] www.catl.com — ${CATL_URL}`);
       expect(prompt).toContain(`[src2] www.nrel.gov — ${NREL_URL}`);
     }
     expect(report.sources.map(source => source.url)).toEqual([CATL_URL, NREL_URL]);
+    expect(report.content).toContain('LFP home batteries reach about 6000 cycles.');
+    expect(report.content).toContain(`依据 [[1]](${CATL_URL}) [[2]](${NREL_URL})。`);
+  }
+
+  it.each(['throws', 'returned'] as const)('%s alongside a successful parallel query', checkMixedSearch);
+
+  it('isolates a rejected query promise alongside a successful parallel query', async () => {
+    // Ordinary tool errors are caught inside this method, before allSettled sees them.
+    const executor = ResearchExecutor.prototype as unknown as {
+      executeSearchWithFetch(query: string): Promise<string[]>;
+    };
+    const search = vi.spyOn(executor, 'executeSearchWithFetch')
+      .mockRejectedValueOnce(new Error('Unknown tool: web_search at /Users/x/tmp/search.ts'));
+    try {
+      await checkMixedSearch('rejected');
+      expect(search).toHaveBeenNthCalledWith(1, FAILED_QUERY);
+      expect(search).toHaveBeenNthCalledWith(2, 'LFP cycle life');
+    } finally {
+      search.mockRestore();
+    }
   });
 });
