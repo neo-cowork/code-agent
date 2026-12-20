@@ -199,7 +199,7 @@ describe('ChannelManager outbound sensitive guard', () => {
     [
       'empty annotated suffix before a new field',
       '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): sk-proj-',
-      '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): sk-proj-',
+      '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): [key fragment hidden]',
     ],
     [
       'empty annotated suffix with the real suffix later',
@@ -209,7 +209,7 @@ describe('ChannelManager outbound sensitive guard', () => {
     [
       'prose after an unpaired labeled prefix',
       'Prefix: sk-proj- please review reconciliation notes',
-      'Prefix: sk-proj- please review reconciliation notes',
+      'Prefix: [key fragment hidden] please review reconciliation notes',
     ],
     [
       'Read-redacted key with quoted segments',

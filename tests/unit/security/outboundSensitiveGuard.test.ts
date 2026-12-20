@@ -149,7 +149,7 @@ describe('guardOutboundText', () => {
   it.each([
     [
       `Prefix: ${prefix} please keep this note on file for ${TEST_CARD}`,
-      `Prefix: ${prefix} please keep this note on file for [credit card hidden]`,
+      'Prefix: [key fragment hidden] please keep this note on file for [credit card hidden]',
     ],
     [
       `Suffix: ${suffix} Prefix: ${prefix} please keep this note on file for ${TEST_CARD}`,
@@ -240,9 +240,15 @@ describe('guardOutboundText', () => {
 
   it('keeps the next field after an empty annotated suffix label', () => {
     const danglingNote = `**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): ${prefix}`;
-    expect(guardOutboundText(danglingNote)).toEqual({ text: danglingNote, redacted: false });
+    expect(guardOutboundText(danglingNote)).toEqual({
+      text: '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): [key fragment hidden]',
+      redacted: true,
+    });
     const weekField = `**Suffix** (40 chars)\n2026-W49: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): ${prefix}`;
-    expect(guardOutboundText(weekField)).toEqual({ text: weekField, redacted: false });
+    expect(guardOutboundText(weekField)).toEqual({
+      text: '**Suffix** (40 chars)\n2026-W49: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): [key fragment hidden]',
+      redacted: true,
+    });
     expect(guardOutboundText(`${danglingNote}\nSuffix: ${suffix}`)).toEqual({
       text: '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n'
         + '**Prefix** (8 chars): [key fragment hidden]\nSuffix: [key fragment hidden]',
@@ -255,8 +261,19 @@ describe('guardOutboundText', () => {
     `**Prefix** (8 chars): ${prefix}\nplease review reconciliation notes`,
     `前缀：${prefix} please review reconciliation notes`,
     `Use the prefix ${prefix} when creating the vendor project key`,
-  ])('keeps prose after an unpaired labeled prefix: %s', text => {
-    expect(guardOutboundText(text)).toEqual({ text, redacted: false });
+  ])('keeps prose after an unpaired labeled prefix and hides only the key head: %s', text => {
+    expect(guardOutboundText(text)).toEqual({ text: text.replace(prefix, '[key fragment hidden]'), redacted: true });
+  });
+
+  it('hides a labeled key body even when the prefix is withheld', () => {
+    const input = `供应商: Example Sandbox Cloud Supplies | 周次: 2026-W49\n- Suffix (40 chars): ${suffix}`;
+    expect(guardOutboundText(input)).toEqual({
+      text: '供应商: Example Sandbox Cloud Supplies | 周次: 2026-W49\n- Suffix (40 chars): [key fragment hidden]',
+      redacted: true,
+    });
+    // An unlabeled key-shaped token without a key head stays as it is.
+    const hash = `commit ${'0123456789abcdef'.repeat(2)}0a1b2c3d`;
+    expect(guardOutboundText(hash)).toEqual({ text: hash, redacted: false });
   });
 
   it('keeps a week label lines away from a bare prefix in a real cron reply', () => {

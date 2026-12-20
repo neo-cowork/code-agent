@@ -312,7 +312,7 @@ function isLikelyChinaResidentId(value: string): boolean {
 // word, so a join counts only when the key it reports starts at the left
 // piece's first character, and the right piece must earn the pairing: a
 // key-shaped body or an explicit suffix label (any distance), or being the
-// nearest joinable neighbour of an unlabeled piece.
+// nearest joinable neighbour of an unlabeled piece on its line.
 const FRAGMENT_MASK = '[key fragment hidden]';
 const FRAGMENT_WINDOW = 8;
 const MIN_SUBSTRING_LENGTH = 8;
@@ -497,6 +497,11 @@ function maskOutboundSecrets(value: string): string {
     for (const head of heads) {
       if (head !== body && joinsIntoKey(head.text, body.text)) hidden.add(head).add(body);
     }
+  }
+  // A labeled key head or key body is a key segment even when its other half
+  // is not in this message: a body plus the public vendor prefix is the key.
+  for (const piece of candidates) {
+    if (piece.role && (heads.includes(piece) || isKeyBody(piece.text))) hidden.add(piece);
   }
   // B: explicitly labeled prefix and suffix values, anywhere in the message.
   const suffixes = candidates.filter(piece => piece.role === 'suffix');
