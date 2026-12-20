@@ -59,6 +59,47 @@ describe('MessageContent file actions', () => {
     }
   });
 
+  it.each(['Makefile', 'Dockerfile', 'LICENSE', 'out/', 'src/host', '.env', 'build script', '资料'])(
+    'opens the workspace entry in a saved [%s](!open) link',
+    async (label) => {
+      const { workingDirectory } = useAppStore.getState();
+      const filePath = '/project/' + label;
+      const invoke = vi.fn(async (_domain, action, payload) =>
+        action === 'getFileMetadata' && payload.filePath === filePath
+          ? { success: true, data: { path: filePath, size: 0, modifiedAt: 0 } }
+          : { success: false });
+      vi.stubGlobal('domainAPI', { invoke });
+      useAppStore.setState({ workingDirectory: '/project' });
+      try {
+        const view = render(<MessageContent content={'[' + label + '](!open)'} isUser={false} />);
+        fireEvent.click(await view.findByRole('button', { name: label }));
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith('workspace', 'openPath', expect.objectContaining({ filePath })));
+        expect(useToastStore.getState().toasts).toHaveLength(0);
+      } finally {
+        act(() => useAppStore.setState({ workingDirectory }));
+        useToastStore.setState({ toasts: [] });
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it('does not pass an unresolved caption to openPath', async () => {
+    const { workingDirectory } = useAppStore.getState();
+    const invoke = vi.fn().mockRejectedValue(new Error('ENOENT'));
+    vi.stubGlobal('domainAPI', { invoke });
+    useAppStore.setState({ workingDirectory: '/project' });
+    try {
+      const view = render(<MessageContent content="[Open file](!open)" isUser={false} />);
+      fireEvent.click(await view.findByRole('button', { name: 'Open file' }));
+      await waitFor(() => expect(useToastStore.getState().toasts.at(-1)?.message).toBe(zh.chat.previewTargetUnknown));
+      expect(invoke).toHaveBeenCalledExactlyOnceWith('workspace', 'getFileMetadata', { filePath: '/project/Open file' });
+    } finally {
+      act(() => useAppStore.setState({ workingDirectory }));
+      useToastStore.setState({ toasts: [] });
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('opens an explicit extensionless file without guessing from its label', async () => {
     const invoke = vi.fn();
     const original = Object.getOwnPropertyDescriptor(window, 'domainAPI');

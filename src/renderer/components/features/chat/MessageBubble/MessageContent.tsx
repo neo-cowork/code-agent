@@ -516,10 +516,24 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
 
         // IACT: [filepath](!open) — click to open file in editor/Finder
         const fileAction = parseFileActionHref(href);
-        const followFileAction = () => {
+        const followFileAction = async () => {
           if (!fileAction) return;
           const label = plainText(children).trim();
-          const target = fileAction.target?.trim() ? fileAction.target : (/[^/\\.\s]\.[^/\\.\s]+$/.test(label) ? label : null);
+          let target = fileAction.target?.trim() ? fileAction.target : null;
+          if (!target && /[^/\\.\s]\.[^/\\.\s]+$/.test(label)) target = label;
+          if (!target && fileAction.action === 'open' && label) {
+            // Distinguish a caption from a relative file or folder without an extension.
+            const directory = owningSessionWorkingDirectory ?? workingDirectory;
+            if (isAbsoluteLocalPath(label) || label.startsWith('~/')) {
+              target = label;
+            } else if (directory) {
+              const filePath = directory + '/' + label;
+              try {
+                const metadata = await window.domainAPI?.invoke('workspace', 'getFileMetadata', { filePath });
+                if (metadata?.success) target = filePath;
+              } catch { /* Unknown target: show the same notice below. */ }
+            }
+          }
           if (!target) {
             toast.warning(t.chat.previewTargetUnknown);
             return;
@@ -665,7 +679,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         );
       },
     }),
-    [t, openPreview, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId, codeCollapseLines, owningSessionWorkingDirectory]
+    [t, openPreview, workingDirectory, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId, codeCollapseLines, owningSessionWorkingDirectory]
   );
 
   // For user messages, render as plain text (no markdown processing)
