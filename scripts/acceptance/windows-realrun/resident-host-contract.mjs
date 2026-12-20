@@ -1,4 +1,5 @@
 import { validateUnicodeInstall } from './nonascii-path-contract.mjs';
+import { validateStopResume } from './stop-resume-contract.mjs';
 import { matchesDismissal, validateStoppedRequest, matchesReopenLaunch } from './resident-host-observations.mjs';
 import { Buffer } from 'node:buffer';
 import { isDeepStrictEqual } from 'node:util';
@@ -869,14 +870,7 @@ export async function validateResidentHostEvidence(
   helpers,
   errors,
 ) {
-  const common = validateCommonResidentHostEnvelope(
-    result,
-    scenarioConfig,
-    evidenceDir,
-    helpers,
-    errors,
-  );
-
+  const common = validateCommonResidentHostEnvelope(result, scenarioConfig, evidenceDir, helpers, errors);
   const actualSteps = Array.isArray(result.steps) ? result.steps : [];
   if (actualSteps.length !== scenarioConfig.steps.length) {
     errors.push(`expected ${scenarioConfig.steps.length} steps, got ${actualSteps.length}`);
@@ -895,7 +889,9 @@ export async function validateResidentHostEvidence(
     if (ok) stepMap.set(stepSpec.id, stepActual);
   }
 
-  if (scenarioConfig.phase === 'baseline') {
+  if (scenarioConfig.phase === 'stop-resume') {
+    await validateStopResume(result, scenarioConfig, evidenceDir, helpers, common, errors);
+  } else if (scenarioConfig.phase === 'baseline') {
     validateBaselinePhase(
       result,
       scenarioConfig,

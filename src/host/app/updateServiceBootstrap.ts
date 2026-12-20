@@ -7,7 +7,7 @@ import {
   type UpdateService,
 } from '../services/cloud/updateService';
 import { createLogger } from '../services/infra/logger';
-import { UPDATE, getCloudApiUrl } from '../../shared/constants';
+import { UPDATE, getCloudApiUrl, isNeoProduction } from '../../shared/constants';
 
 const logger = createLogger('Bootstrap:UpdateService');
 
@@ -37,7 +37,7 @@ export function ensureUpdateServiceInitialized(
   if (sink) eventSink = sink;
 
   const settings = configService.getSettings();
-  const updateServerUrl = settings.cloudApi?.url || getCloudApiUrl();
+  const updateServerUrl = (isNeoProduction() && settings.cloudApi?.url) || getCloudApiUrl();
   const updateService = isUpdateServiceInitialized()
     ? getUpdateService()
     : initUpdateService({
