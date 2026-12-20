@@ -241,6 +241,8 @@ describe('guardOutboundText', () => {
   it('keeps the next field after an empty annotated suffix label', () => {
     const danglingNote = `**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): ${prefix}`;
     expect(guardOutboundText(danglingNote)).toEqual({ text: danglingNote, redacted: false });
+    const weekField = `**Suffix** (40 chars)\n2026-W49: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): ${prefix}`;
+    expect(guardOutboundText(weekField)).toEqual({ text: weekField, redacted: false });
     expect(guardOutboundText(`${danglingNote}\nSuffix: ${suffix}`)).toEqual({
       text: '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n'
         + '**Prefix** (8 chars): [key fragment hidden]\nSuffix: [key fragment hidden]',
