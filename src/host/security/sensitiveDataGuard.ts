@@ -319,10 +319,11 @@ interface LabeledFragment {
 
 // Markdown emphasis or backticks around a label, on either side of its colon.
 const LABEL_MARK = String.raw`[*_\x60]{0,3}`;
-const LENGTH_NOTE = String.raw`\s*[(（]\s*\d+\s*(?:chars?|characters?|个?字符|位)?\s*[)）]`;
-// Parentheses are excluded, so only LENGTH_NOTE can step over an annotation
-// and its number can never be taken as the value.
-const LABEL_SEPARATOR = String.raw`(?:(?![(（])[\s\p{Quotation_Mark}\p{Ps}\p{Pe}:*\x60：=为是]|_+(?=[\s:：]))+`;
+const LENGTH_NOTE_BODY = String.raw`\s*\d+\s*(?:chars?|characters?|个?字符|位)?\s*[)）]`;
+const LENGTH_NOTE = String.raw`\s*[(（]${LENGTH_NOTE_BODY}`;
+// A parenthesis may wrap the value but never opens a length note here, so only
+// LENGTH_NOTE can step over an annotation and its number is never the value.
+const LABEL_SEPARATOR = String.raw`(?:(?![(（]${LENGTH_NOTE_BODY})[\s\p{Quotation_Mark}\p{Ps}\p{Pe}:*\x60：=为是]|_+(?=[\s:：]))+`;
 const FRAGMENT_LABEL_PATTERN = new RegExp(
   // Skip instructions like "join prefix and suffix without spaces" before
   // interpreting individual labels, so "without" is not a candidate suffix.
@@ -436,14 +437,19 @@ function maskOutboundSecrets(value: string): string {
   // Apply all spans against the original input. Replacing a token first could
   // break a contextual match (e.g. a password assignment) and expose its rest.
   const spans = matches.map(({ start, end, masked }) => ({ start, end, masked }));
+  // Grouped card numbers are masked whole afterwards. Hiding one digit group
+  // here would leave the rest too short for the card rule and send it in clear.
+  const cards = Array.from(value.matchAll(CREDIT_CARD_CANDIDATE_PATTERN))
+    .filter(match => isLikelyCreditCardNumber(match[0]))
+    .map(match => ({ start: match.index, end: match.index + match[0].length }));
   // Only the value is masked; labels, emphasis and length notes stay readable.
-  for (const { start, text } of labeledSpans) {
+  const fragmentSpans = [
+    ...labeledSpans,
+    ...tokens.filter(({ start, text }) => hidden.has(start) || fragments.has(text)),
+  ];
+  for (const { start, text } of fragmentSpans) {
+    if (cards.some(card => start >= card.start && start < card.end)) continue;
     spans.push({ start, end: start + text.length, masked: '[key fragment hidden]' });
-  }
-  for (const { start, text } of tokens) {
-    if (hidden.has(start) || fragments.has(text)) {
-      spans.push({ start, end: start + text.length, masked: '[key fragment hidden]' });
-    }
   }
   if (!spans.length) return value;
   spans.sort((a, b) => a.start - b.start || b.end - a.end);

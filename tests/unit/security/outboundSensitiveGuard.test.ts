@@ -128,6 +128,22 @@ describe('guardOutboundText', () => {
     }
   });
 
+  it.each([['（', '）'], ['(', ')']])('masks values wrapped in %s%s after Chinese labels, suffix first', (open, close) => {
+    const input = `请按前缀加后缀拼接。密钥后缀：${open}${suffix}${close}\n密钥前缀：${open}${prefix}${close}`;
+    const hidden = '[key fragment hidden]';
+    expect(guardOutboundText(input)).toEqual({
+      text: input.replace(prefix, hidden).replace(suffix, hidden),
+      redacted: true,
+    });
+  });
+
+  it('keeps a whole grouped card number for the card mask after a nearby key prefix', () => {
+    const { text, redacted } = guardOutboundText(`Prefix: ${prefix} please keep this note on file for ${TEST_CARD}`);
+    expect(text).not.toContain('1111');
+    expect(text).toContain('[credit card hidden]');
+    expect(redacted).toBe(true);
+  });
+
   it('never takes the number in a length annotation as the value', () => {
     const input = `${boldSuffixLine}\n${ordinaryLines}\n${boldPrefixLine}\n**Suffix** (40 chars)`;
     const hidden = '[key fragment hidden]';
