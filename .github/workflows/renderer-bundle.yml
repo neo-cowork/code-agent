@@ -136,6 +136,8 @@ jobs:
           node-version: 24
           cache: npm
 
+      - uses: ./.github/actions/isolate-neo-cloud
+
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
@@ -165,6 +167,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
+
+      - uses: ./.github/actions/isolate-neo-cloud
 
       - name: Install dependencies
         # --ignore-scripts 消灭 7 个包的二进制 CDN 抽奖（onnxruntime ETIMEDOUT / keytar
@@ -198,6 +202,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
+
+      - uses: ./.github/actions/isolate-neo-cloud
 
       - name: Install dependencies
         # --ignore-scripts：本 job 只做 vite build（renderer 侧纯 JS/TS），不加载任何原生模块，
@@ -421,13 +427,12 @@ jobs:
           npm run renderer:release-record -- "${RECORD_ARGS[@]}"
           cat dist/renderer-bundle/release-record.md >> "${GITHUB_STEP_SUMMARY}"
 
+      - uses: ./.github/actions/isolate-neo-cloud
+        if: ${{ (env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '') || env.RENDERER_BUNDLE_DRY_RUN == 'true' }}
+
       - name: Smoke renderer hot-update serving
         if: ${{ (env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '') || env.RENDERER_BUNDLE_DRY_RUN == 'true' }}
         run: npm run acceptance:renderer-hot-update
-
-      - name: Verify production renderer rollout control plane
-        if: ${{ env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '' && env.RENDERER_BUNDLE_DRY_RUN != 'true' }}
-        run: npm run renderer:verify-production -- --skip-renderer-bundle --retry-attempts 12 --retry-delay-ms 30000
 
       - name: Install ossutil (Aliyun OSS CLI)
         if: ${{ env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '' && env.RENDERER_BUNDLE_DRY_RUN != 'true' && env.RENDERER_PUBLISH_BLOCKED != 'true' }}
@@ -479,6 +484,18 @@ jobs:
             echo "::notice::Published renderer bundle v${VERSION} to ${CHANNEL_TARGET}"
           fi
 
+      - name: End test isolation for real renderer publication
+        if: ${{ env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '' && env.RENDERER_BUNDLE_DRY_RUN != 'true' && env.RENDERER_PUBLISH_BLOCKED != 'true' }}
+        run: |
+          sudo sed -i '/# neo-ci-isolation$/d' /etc/hosts
+          echo 'CLOUD_API_URL=' >> "$GITHUB_ENV"
+
+      - name: Verify production renderer rollout control plane
+        if: ${{ env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '' && env.RENDERER_BUNDLE_DRY_RUN != 'true' && env.RENDERER_PUBLISH_BLOCKED != 'true' }}
+        env:
+          NEO_DEPLOY_SMOKE_RUN: ${{ github.run_id }}
+        run: npm run renderer:verify-production -- --skip-renderer-bundle --retry-attempts 12 --retry-delay-ms 30000
+
       - name: Verify published renderer bundle
         if: ${{ env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '' && env.RENDERER_BUNDLE_DRY_RUN != 'true' && env.RENDERER_PUBLISH_BLOCKED != 'true' }}
         run: |
@@ -508,6 +525,8 @@ jobs:
 
       - name: Verify production renderer hot-update surface
         if: ${{ env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '' && env.RENDERER_BUNDLE_DRY_RUN != 'true' && env.RENDERER_PUBLISH_BLOCKED != 'true' }}
+        env:
+          NEO_DEPLOY_SMOKE_RUN: ${{ github.run_id }}
         run: |
           PROD_ARGS=(
             --manifest-url "${BUNDLE_BASE_URL}/manifest.json"

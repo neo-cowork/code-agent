@@ -53,6 +53,8 @@ jobs:
           cache: npm
 
       # 不加 --ignore-scripts：better-sqlite3 等原生模块需要 install 脚本拉 prebuilt
+      - uses: ./.github/actions/isolate-neo-cloud
+
       - name: Install dependencies
         run: npm ci
 

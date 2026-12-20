@@ -224,6 +224,10 @@ async function fetchJson(fetchImpl, url, token) {
   const headers = {
     Accept: 'application/json',
   };
+  const run = process.env.NEO_DEPLOY_SMOKE_RUN;
+  if (run && /^\d+$/.test(run)) {
+    headers['User-Agent'] = `NeoDeploySmoke/${run}`;
+  }
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }

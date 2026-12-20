@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 // @ts-expect-error —— 纯 JS 释放门脚本，无类型声明
 import { buildControlPlaneContentHash, CONTROL_PLANE_ARTIFACTS, runControlPlaneSmoke } from '../../scripts/control-plane-smoke.mjs';
 
@@ -45,6 +45,7 @@ function mockFetch(fixtures: Record<string, MockResponse>) {
 
 describe('control-plane smoke script', () => {
   it('accepts signed envelopes from all required control-plane endpoints', async () => {
+    vi.stubEnv('NEO_DEPLOY_SMOKE_RUN', '12345');
     const { fetchImpl, calls } = mockFetch({
       '/api/v1/config': response(200, signedEnvelope('cloud_config', {
         version: 'cloud-config-test',
@@ -75,6 +76,8 @@ describe('control-plane smoke script', () => {
       fetchImpl,
     });
 
+    vi.unstubAllEnvs();
+    expect(calls.every(call => new Headers(call.init.headers).get('User-Agent') === 'NeoDeploySmoke/12345')).toBe(true);
     expect(results.map((result: { kind: string }) => result.kind)).toEqual([
       'cloud_config',
       'prompt_registry',
