@@ -2,6 +2,7 @@ export const cronExpertThreadReceiptCopy = {
   zh: {
     ranAt: (name: string, time: string) => `定时任务「${name}」已于 ${time} 运行。`,
     succeeded: '结果：成功。',
+    notDone: '结果：未完成。',
     failed: (reason: string) => `结果：失败${reason ? `（${reason}）` : ''}。`,
     conclusionHeading: '这次的结论：',
     noConclusion: '这次运行没有生成可读结论。',
@@ -14,6 +15,7 @@ export const cronExpertThreadReceiptCopy = {
   en: {
     ranAt: (name: string, time: string) => `Scheduled task “${name}” ran at ${time}.`,
     succeeded: 'Result: succeeded.',
+    notDone: 'Result: not completed.',
     failed: (reason: string) => reason ? `Result: failed (${reason}).` : 'Result: failed.',
     conclusionHeading: "This run's conclusion:",
     noConclusion: 'This run produced no readable conclusion.',
