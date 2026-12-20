@@ -12,17 +12,17 @@ describe('unconfirmed facts in copy-ready previews', () => {
     const prompt = getPromptDetail('identity.taskGuidelines')?.defaultText ?? '';
     const block = prompt.slice(prompt.indexOf('<copy_format>'), prompt.indexOf('</copy_format>'));
     expect(block).toContain('start with the copy: the exact title on one line');
-    expect(block).toContain('verbatim on its own line, never reworded or extended');
+    expect(block).toContain('each user detail verbatim per line, never reworded or extended');
     expect(block).toContain('Layouts add no other lines (headers, footers, notes, tips, blanks)');
-    expect(block).toContain('The venue is only the location.');
+    expect(block).toContain('No part of the venue name appears outside the location.');
     expect(block).toContain("omit weekdays the user didn't write");
-    expect(block).toContain('even with a disclaimer');
+    expect(block).toContain('even if disclosed');
   });
 
   it('limits design placeholders to visuals right after the placeholder sentence', () => {
     const prompt = getPromptDetail('designClarification')?.defaultText ?? '';
     expect(prompt).toContain('Tell the user which placeholders you used.\nPlaceholders are for visuals only.');
-    expect(prompt).toContain('or reuse the venue as a label or signature; leave it out and name it after the draft.');
+    expect(prompt).toContain('or reuse any part of the venue name in a title, label or signature; leave it out and name it after the draft.');
     expect(prompt).toContain('The copy keeps the exact title on one line and every user phrase character for character');
   });
 });
