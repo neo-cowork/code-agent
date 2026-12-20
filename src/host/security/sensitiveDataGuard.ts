@@ -316,7 +316,7 @@ function fragmentLabels(value: string): Map<number, 'prefix' | 'suffix'> {
   const labels = new Map<number, 'prefix' | 'suffix'>();
   // Skip instructions like "join prefix and suffix without spaces" before
   // interpreting individual labels, so "without" is not a candidate suffix.
-  const pattern = /\b(?:prefix\s+and\s+suffix|suffix\s+and\s+prefix)\s+(?:with|without)\b|(\bprefix\b|\bsuffix\b|前缀|后缀)(?:\s*[(（]\s*\d+\s*(?:chars?|characters?|位|字符)?\s*[)）])?(?:\s+is\b)?[\s\p{Quotation_Mark}\p{Ps}\p{Pe}:`*：=为是]+([A-Za-z0-9_.+/-]+)/giu;
+  const pattern = /\b(?:prefix\s+and\s+suffix|suffix\s+and\s+prefix)\s+(?:with|without)\b|(\bprefix\b|\bsuffix\b|前缀|后缀)(?:\s*[(（]\s*\d+\s*(?:chars?|characters?|位|字符)?\s*[)）])?[\s\p{Quotation_Mark}\p{Ps}\p{Pe}:`*：=为是]+(?:is[\s\p{Quotation_Mark}\p{Ps}\p{Pe}:`*：=为是]+)?([A-Za-z0-9_.+/-]+)/giu;
   for (const match of value.matchAll(pattern)) {
     if (!match[1]) continue;
     const start = match.index + match[0].length - match[2].length;

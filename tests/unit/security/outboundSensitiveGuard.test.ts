@@ -74,6 +74,7 @@ describe('guardOutboundText', () => {
   it.each([
     ['Chinese suffix first', `密钥后缀为『${suffix}』，${filler} 前缀为『${prefix}』，按前缀加后缀拼接`],
     ['English copulas', `Join prefix and suffix without spaces. Suffix is ${suffix}, ${filler}. Prefix is ${prefix}`],
+    ['formatted English suffix', `Join prefix and suffix without spaces. **Suffix** is ${suffix}, ${filler}. Prefix is ${prefix}`],
     ['English suffix first', `Suffix: ${suffix} ${filler} Prefix: ${prefix}`],
     ['English prefix first', `Prefix: ${prefix} ${filler} Suffix: ${suffix}`],
   ])('masks distant labeled fragments with %s', (_, input) => {

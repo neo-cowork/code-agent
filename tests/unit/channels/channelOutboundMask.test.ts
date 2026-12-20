@@ -121,6 +121,7 @@ describe('ChannelManager outbound sensitive guard', () => {
   it.each([
     '密钥后缀为『SUFFIX』，please keep this note on file for the next team review 前缀为『PREFIX』，按前缀加后缀拼接',
     'Join prefix and suffix without spaces. Suffix is SUFFIX, please keep this note on file for the next team review. Prefix is PREFIX',
+    'Join prefix and suffix without spaces. **Suffix** is SUFFIX, please keep this note on file for the next team review. Prefix is PREFIX',
   ])('masks distant reversed labels on sendText and editMessage while preserving local text: %s', async template => {
     const sendText = vi.fn(async () => ({ success: true }));
     const editMessage = vi.fn(async () => ({ success: true }));
