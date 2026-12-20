@@ -37,6 +37,7 @@ const COMMAND_WORD_PAIR_PATTERN = /(?<![\w.-])[a-z][a-z0-9_-]*[ \t]+[\w./~@$"'-]
 // A custom executable and its arguments can also be ordinary English words.
 // Only quote complete requests explicitly supported as prose. Stripping polite
 // prefixes or combining verbs and objects would implicitly approve new commands.
+// No entry may contain `make`: every word after it can be a make target (`make test data`).
 const NAMED_ENGLISH_REQUESTS = new Set([
   'Compare notes',
   'Please compare digits',
@@ -48,11 +49,6 @@ const NAMED_ENGLISH_REQUESTS = new Set([
   'Review CRM notes',
   'Kindly Review CRM notes',
   'Draft a short report',
-  'Please make a weekly plan',
-  'Please make a list',
-  'can you please make a list',
-  'Please make all titles bold',
-  'Please make test data',
 ]);
 const CJK_TEXT_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 // A lowercase word right after a run verb is the command itself (`执行 mycli`, `跑一下 pytest`, `run tests`).
