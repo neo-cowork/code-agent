@@ -9,15 +9,20 @@ const ROLE_PROACTIVITY_INTENT_RE =
 // Require a first-person object boundary instead of enumerating every possible
 // relative or other recipient following 我. Quoted examples are not commands.
 const DO_NOT_DISTURB_RE =
-  /(?:别|不要|不用|勿)再?来?(?:打扰|打搅|吵)我(?:休息|睡觉|工作|学习|开会)?[了啦吧啊呀哦哈]*(?![\s，。！？、；,.!?;…]*[”’」』"'])(?=$|[\s，。！？、；,.!?;…])/u;
+  /(?:别|不要|不用|勿)再?来?(?:打扰|打搅|吵)我(?:休息|睡觉|工作|学习|开会)?[了啦吧啊呀哦哈]*(?=$|[\s，。！？、；,.!?;…])/u;
 const END_TIME_REPLY_RE =
-  /^(?:到|直到)?(?:次日|第二天|明天)?(?:凌晨|早上|早晨|上午|中午|下午|晚上)?(?:[零一二两三四五六七八九十\d]{1,3}点(?:半|[零一二三四五六七八九十\d]{1,3}分?)?|\d{1,2}[:：]\d{2})(?:结束|恢复)?[吧。！!]?$/;
+  /^(?:到|直到)?(?:次日|第二天|明天)?(?:凌晨|早上|早晨|明早|明晨|上午|中午|下午|晚上)?\s*(?:[零一二两三四五六七八九十\d]{1,3}点(?:半|[零一二三四五六七八九十\d]{1,3}分?)?|\d{1,2}[:：]\d{2})(?:结束|恢复)?[吧啊呀哦]?[。！!.]*$/;
+
+function hasDirectQuietRequest(text: string): boolean {
+  const unquoted = text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'/g, ' ');
+  return DO_NOT_DISTURB_RE.test(unquoted);
+}
 
 export function isRoleProactivityChatIntent(
   text: string,
   priorMessages?: readonly Pick<Message, 'role' | 'content' | 'isMeta' | 'visibility' | 'source'>[],
 ): boolean {
-  if (ROLE_PROACTIVITY_INTENT_RE.test(text) || DO_NOT_DISTURB_RE.test(text)) return true;
+  if (ROLE_PROACTIVITY_INTENT_RE.test(text) || hasDirectQuietRequest(text)) return true;
   if (!priorMessages || !END_TIME_REPLY_RE.test(text.trim())) return false;
 
   const visible = priorMessages.filter(m => !m.isMeta && m.visibility !== 'rewound');
@@ -27,5 +32,5 @@ export function isRoleProactivityChatIntent(
     && /免打扰|别打扰/.test(question.content)
     && /几点|结束时间|恢复时间/.test(question.content)
     && request?.role === 'user' && (!request.source || request.source === 'user')
-    && DO_NOT_DISTURB_RE.test(request.content);
+    && hasDirectQuietRequest(request.content);
 }
