@@ -438,6 +438,7 @@ export class ResponsesProvider implements Provider {
       model: config.model,
       input: buildResponsesInput(messages, { dropUnencryptedReasoning: encryptedReasoning }),
       store: false,
+      ...(options?.cloudSingleRequest ? { max_output_tokens: config.maxTokens } : {}),
       ...(encryptedReasoning ? { include: ['reasoning.encrypted_content'] } : {}),
     };
     const responseTools: unknown[] = [];
@@ -481,7 +482,7 @@ export class ResponsesProvider implements Provider {
     });
     let response = await sendRequest(body);
     let errorText: string | undefined;
-    if (!response.ok) {
+    if (!response.ok && !options?.cloudSingleRequest) {
       // 每个 response 的 text() 只读一次（真 Response 的 body 读二次会锁死）。
       errorText = await response.text();
       // 带档请求被拒（SERVICE_TIER_REJECTION 信号集）→ warn 留痕后摘档重试一次；
@@ -528,7 +529,7 @@ export class ResponsesProvider implements Provider {
       } catch (error) {
         // 半价档没容量时 HTTP 仍是 200，拒绝只在流里说。还没吐出任何内容才能整轮重发。
         const code = (error as { code?: unknown }).code;
-        if (!config.serviceTier || emitted || !SERVICE_TIER_REJECTION.unavailable.codes.includes(String(code))) throw error;
+        if (options?.cloudSingleRequest || !config.serviceTier || emitted || !SERVICE_TIER_REJECTION.unavailable.codes.includes(String(code))) throw error;
         logger.warn('[ResponsesProvider] service_tier rejected; retrying once at the standard tier', {
           provider: config.provider,
           model: config.model,
