@@ -1,7 +1,6 @@
 import { readFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
-import type { Route } from 'playwright';
 import { ARTIFACT_PREVIEW_HEALTH } from '../../../../shared/constants/previewHealth';
 import { WEB_SERVER_DEFAULTS } from '../../../../shared/constants/webServer';
 import { CONFIG_DIR_NEW } from '../../../../shared/constants/configDir';
@@ -10,7 +9,6 @@ import { createLogger } from '../../../services/infra/logger';
 import { getBrowserService } from '../../../services/infra/browserPool';
 import type { BrowserService } from '../../../services/infra/browserService';
 import {
-  collectArtifactPreviewHealthDiagnosticsFromPage,
   normalizeArtifactPreviewHealthDiagnostics,
   type ArtifactPreviewHealthOptions,
 } from './artifactPreviewHealthProbe';
@@ -22,7 +20,7 @@ import type { ArtifactPreviewHealthSummary } from './artifactPreviewHealth';
 const logger = createLogger('ArtifactPreviewHealth', { lane: 'browser' });
 
 export interface InAppArtifactPreviewHealthOptions extends ArtifactPreviewHealthOptions {
-  browserService?: Pick<BrowserService, 'withIsolatedPage'>;
+  browserService?: Pick<BrowserService, 'dispatchSessionCommand'>;
 }
 
 export class InAppArtifactPreviewHealthUnavailableError extends Error {
@@ -209,36 +207,33 @@ async function resolveWebServerAccess(
   return access;
 }
 
-export function createWorkspaceResourceRoute(args: {
+export function createWorkspaceResourceResolver(args: {
   artifactPath: string;
   access: WebServerAccess;
-}): (route: Route) => Promise<boolean> {
+}): (url: string) => string | null {
   const artifactDir = path.dirname(path.resolve(args.artifactPath));
   const base = new URL(args.access.baseUrl);
   const syntheticBasePath = args.access.syntheticResourceBasePath;
 
-  return async (route: Route): Promise<boolean> => {
+  return (url: string): string | null => {
     let requestUrl: URL;
     try {
-      requestUrl = new URL(route.request().url());
+      requestUrl = new URL(url);
     } catch {
-      return false;
+      return null;
     }
 
-    if (requestUrl.origin !== base.origin) return false;
-    if (requestUrl.pathname === WEB_SERVER_DEFAULTS.WORKSPACE_FILE_PATH) return false;
+    if (requestUrl.origin !== base.origin) return null;
+    if (requestUrl.pathname === WEB_SERVER_DEFAULTS.WORKSPACE_FILE_PATH) return null;
     const requestPath = decodeURIComponent(requestUrl.pathname);
     if (requestPath !== syntheticBasePath && !requestPath.startsWith(`${syntheticBasePath}/`)) {
-      return false;
+      return null;
     }
 
     const relativeUrlPath = path.posix.relative(syntheticBasePath, requestPath);
     const resourcePath = path.resolve(artifactDir, relativeUrlPath);
-    if (!isPathWithinBase(resourcePath, artifactDir)) return false;
-    await route.continue({
-      url: buildWorkspaceFileUrl(args.access.baseUrl, resourcePath, args.access.token),
-    });
-    return true;
+    if (!isPathWithinBase(resourcePath, artifactDir)) return null;
+    return buildWorkspaceFileUrl(args.access.baseUrl, resourcePath, args.access.token);
   };
 }
 
@@ -266,25 +261,20 @@ export async function runInAppArtifactPreviewHealth(
     url: access.redactedArtifactUrl,
   });
 
-  const diagnostics = await browserService.withIsolatedPage({
+  const raw = await browserService.dispatchSessionCommand({
+    op: 'isolatedPreviewDiagnostics',
+    url: access.artifactUrl,
+    timeoutMs,
+    viewports,
+    mainElementSelectors,
     viewport: { width: initialViewport.width, height: initialViewport.height },
     leaseOwner: 'artifact-preview-health',
     leaseTtlMs: ARTIFACT_PREVIEW_HEALTH.IN_APP_BROWSER_LEASE_TTL_MS,
-    route: createWorkspaceResourceRoute({ artifactPath: filePath, access }),
-    run: async (page) => normalizeArtifactPreviewHealthDiagnostics(
-      await collectArtifactPreviewHealthDiagnosticsFromPage({
-        page,
-        url: access.artifactUrl,
-        timeoutMs,
-        viewports,
-        mainElementSelectors,
-      }),
-      {
-        artifactPath: filePath,
-        webServerBaseUrl: access.baseUrl,
-        syntheticResourceBasePath: access.syntheticResourceBasePath,
-      },
-    ),
+  }, createWorkspaceResourceResolver({ artifactPath: filePath, access }));
+  const diagnostics = normalizeArtifactPreviewHealthDiagnostics(raw, {
+    artifactPath: filePath,
+    webServerBaseUrl: access.baseUrl,
+    syntheticResourceBasePath: access.syntheticResourceBasePath,
   });
 
   const findings = evaluateArtifactPreviewHealthDiagnostics(diagnostics);
