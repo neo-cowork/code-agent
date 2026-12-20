@@ -449,7 +449,12 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                   />
                 );
               }
-              const node: TraceNode = d.node;
+              // Only the original automation turn owns the status bar. Later manual stops keep their cause.
+              const node: TraceNode = afterUserMessage && observedCronRunStatus?.kind === 'interrupted'
+                && observedCronRunStatus.wakeRestart && isBareInterruptionNode(d.node)
+                && d.node.metadata?.streamInterruptionReason === 'user'
+                ? { ...d.node, metadata: { ...d.node.metadata, streamInterruptionReason: 'app-restart' } }
+                : d.node;
               if (isNodeSkippedInMiddle(node, foldedView.userNode, foldedView.finalTextNode, canFold)) {
                 return null;
               }
