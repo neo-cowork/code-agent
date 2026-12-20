@@ -1,4 +1,4 @@
-import { irreversibleButtonWordsZh } from '../i18n/cuaButtonWords';
+import { irreversibleButtonWordsZh, loginIdentifierWordsZh } from '../i18n/cuaButtonWords';
 
 // ============================================================================
 // cua-driver 敏感按钮词表（ADR-088 二期 · FU3）
@@ -30,7 +30,7 @@ export const CUA_TEXT_INPUT_TOOLS: ReadonlySet<string> = new Set(['type_text', '
 
 export const CUA_LOGIN_IDENTIFIER_WORDS = {
   latin: ['email', 'e-mail', 'username', 'user name', 'account', 'login', 'phone'],
-  cjk: ['邮箱', '电子邮件', '用户名', '账号', '帐号', '手机号'],
+  cjk: loginIdentifierWordsZh,
 } as const;
 
 export const CUA_IRREVERSIBLE_GRACE_MS = 3000;
