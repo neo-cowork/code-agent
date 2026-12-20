@@ -195,7 +195,7 @@ function collapseInternalDirectoryPathSpan(span: string): string {
   return fileName;
 }
 
-function collapseInternalDirectoryPaths(text: string): string {
+export function collapseInternalDirectoryPaths(text: string): string {
   const spans: Array<{ start: number; end: number }> = [];
   INTERNAL_DIRECTORY_IN_TEXT_RE.lastIndex = 0;
   for (const match of text.matchAll(INTERNAL_DIRECTORY_IN_TEXT_RE)) {

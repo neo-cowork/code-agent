@@ -249,9 +249,7 @@ export function cleanToolResultDisplayText(
   if (READ_TOOL_NAMES.has(normalizedName)) {
     cleaned = cleanReadText(text);
     if (normalizedName !== 'readdocument') {
-      cleaned = cleaned.replace(INCOMPLETE_READ_TAIL, `
-
-${copy.partialFileRead}`);
+      cleaned = cleaned.replace(INCOMPLETE_READ_TAIL, `\n\n${copy.partialFileRead}`);
     }
   } else if (GLOB_TOOL_NAMES.has(normalizedName)) {
     cleaned = cleanPaginationText(text, copy, true);
