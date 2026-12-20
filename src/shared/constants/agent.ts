@@ -184,19 +184,20 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v226: return the app retraction receipt for redundant voice cancellation.
 // sys-v228: explain read-only calendar access on scheduled role runs.
 // sys-v229: preserve the user request before applying PreCompact hook limits.
-// sys-v230: separate confirmed facts from suggested additions in copy-ready text.
-// sys-v231: compact task routing and planning within the fixed prompt budget.
-// sys-v232: request confirmation by field without proposing unverified wording.
-// sys-v233: apply the factual boundary to every printable preview block.
-// sys-v234: preserve factual roles in printable layouts and final copy.
-// sys-v235: omit inferred weekdays and venue branding throughout previews.
-// sys-v236: lead previews with verbatim copy and forbid disclosed additions.
-// sys-v237: limit design placeholders to visuals and keep the exact title line.
-// sys-v238: keep every user phrase character for character in design copy.
-// sys-v239: keep every part of the venue name inside the location line.
-// sys-v240: ban only added venue words so user-written titles stay verbatim.
-// sys-v241: allow requested translation or rewording of the verbatim copy.
-export const PROMPT_VERSION = 'sys-v241' as const;
+// sys-v230: judge material changes between scheduled reports before delivery.
+// sys-v231: separate confirmed facts from suggested additions in copy-ready text.
+// sys-v232: compact task routing and planning within the fixed prompt budget.
+// sys-v233: request confirmation by field without proposing unverified wording.
+// sys-v234: apply the factual boundary to every printable preview block.
+// sys-v235: preserve factual roles in printable layouts and final copy.
+// sys-v236: omit inferred weekdays and venue branding throughout previews.
+// sys-v237: lead previews with verbatim copy and forbid disclosed additions.
+// sys-v238: limit design placeholders to visuals and keep the exact title line.
+// sys-v239: keep every user phrase character for character in design copy.
+// sys-v240: keep every part of the venue name inside the location line.
+// sys-v241: ban only added venue words so user-written titles stay verbatim.
+// sys-v242: allow requested translation or rewording of the verbatim copy.
+export const PROMPT_VERSION = 'sys-v242' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

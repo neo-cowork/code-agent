@@ -422,7 +422,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             {cc.historyEmpty}
           </div>
         ) : (
-          <div className="grid min-h-0 gap-4 xl:grid-cols-[1.4fr_1fr]">
+          <div className="grid min-h-0 gap-4 xl:grid-cols-[1.4fr_minmax(23rem,1fr)]">
             <section className="min-h-0 overflow-y-auto">
               <CronExecutionList
                 executions={executions}
