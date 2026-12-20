@@ -21,6 +21,11 @@ export const delegateTaskSchema: ToolSchema = {
       lane_key: { type: 'string', description: 'Reuse for the same goal.' },
       submission_key: { type: 'string', description: 'Reuse on same-turn retries.' },
       prompt: { type: 'string', description: 'Self-contained objective, requested method, constraints and acceptance criteria from the user.' },
+      outputs: {
+        type: 'array', items: { type: 'object' },
+        description: 'Per output {format:extension,file?:exact requested name,edit?:true only for requested in-place edits}.',
+      },
+      inputs: { type: 'array', items: { type: 'string' }, description: 'Source files including edit targets.' },
       confirm_before_run: { type: 'boolean', description: 'True only for explicit prior approval or confirmation requests. Await each approval. Otherwise omit.' },
       queue_when_full: { type: 'boolean', description: 'Set true only if the user explicitly replies asking to queue. Otherwise omit.' },
     },

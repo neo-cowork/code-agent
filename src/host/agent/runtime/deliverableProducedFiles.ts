@@ -248,7 +248,7 @@ function stateAtRunStartDetailed(
   };
 }
 
-function stateAtRunStart(
+export function stateAtRunStart(
   path: string,
   key: string,
   baseline: WorkspaceSnapshot | undefined,
