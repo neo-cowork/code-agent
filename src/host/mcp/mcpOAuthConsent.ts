@@ -1,3 +1,5 @@
+import { parkedDecisionNotificationCopy } from '../../shared/i18n/parkedDecisionNotifications';
+import { getHostUiLocale } from '../config/hostUiLocale';
 import { AppWindow, hasInteractiveUi, ipcHost } from '../platform';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { INTERACTION_TIMEOUTS } from '../../shared/constants';
@@ -133,9 +135,10 @@ export async function requestMcpOAuthConsent(
     kind: request.kind ?? 'mcp',
     timeoutMs,
   });
+  const copy = parkedDecisionNotificationCopy[getHostUiLocale()];
   notifyDecisionNeeded({
-    title: isConnector ? '连接器需要授权' : '外部工具需要授权',
-    body: `${request.serverName} 请求打开授权页面`,
+    title: isConnector ? copy.connectorOAuthTitle : copy.toolOAuthTitle,
+    body: copy.oauthBody(request.serverName),
   });
 
   let consentResult: { decision: ConsentDecision; timedOut: boolean };

@@ -368,10 +368,10 @@ export class TaskManager extends EventEmitter {
     const delegatedContext = options?.delegatedUserRuleContext ?? recoverDelegatedUserRuleContext(sessionId, taskId);
 
     const inheritedMessageIds = new Set(session?.messages.map((message) => message.id));
-    // The workspace as this run found it: files listed there are inputs, not new outputs.
+    const startedAt = Date.now();
     const baseline = session?.workingDirectory ? captureWorkspaceSnapshot(session.workingDirectory) : undefined;
     const runStartEvidence = session?.workingDirectory ? captureRunStartFileEvidence(session.workingDirectory, message) : undefined;
-    const completionForRun = (): ReturnType<typeof resolveBackgroundRunCompletion> => resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory, sessionId, baseline, runStartEvidence, taskId);
+    const completionForRun = (): ReturnType<typeof resolveBackgroundRunCompletion> => resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory, sessionId, baseline, runStartEvidence, taskId, options?.requestedOutputs, startedAt);
     const denial = new BackgroundDenialTimeout(taskId, completionForRun);
     const takeover = new BrowserTakeoverErrors((): Message[] => orchestrator.getMessages().filter(m => !inheritedMessageIds.has(m.id)));
     const orchestrator = this.createOrchestrator(sessionId, taskId, title, questionTaskName, options?.confirmBeforeRun, denial, takeover);
@@ -408,7 +408,7 @@ export class TaskManager extends EventEmitter {
       if (live?.status === 'cancelling') {
         this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
-        const completion = (error instanceof Error ? denial.resolve(error.message) : undefined)
+        const completion = (error instanceof Error ? denial.resolve(error) : undefined)
           ?? resolveParkedBrowserTakeoverCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory, sessionId);
         if (completion?.type === 'task_waiting_for_user') takeover.settle(true);
         if (completion) this.emitEvent(completion.type, sessionId, { taskId, ...completion.data });

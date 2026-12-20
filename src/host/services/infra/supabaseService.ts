@@ -14,6 +14,7 @@ import WebSocket from 'ws';
 import { getSecureStorage } from '../core';
 import { warnSessionStorageTrace } from '../auth/sessionStorageTrace';
 import { createLogger } from './logger';
+import { isNeoLoopback, isNeoProduction } from '../../../shared/constants/network';
 import { DEFAULT_SUPABASE_ANON_KEY, DEFAULT_SUPABASE_URL } from '../../../shared/constants';
 import { createSupabaseFetch, supabaseAuthUrl } from './supabaseFetch';
 
@@ -903,6 +904,9 @@ export function initSupabase(url: string, anonKey: string): SupabaseClient<Datab
     throw new Error('Missing Supabase anon key');
   }
 
+  if (!isNeoProduction() && new URL(normalizedUrl).hostname.replace(/\.$/, '') === new URL(DEFAULT_SUPABASE_URL).hostname) {
+    throw new Error('NEO_PRODUCTION_SUPABASE_DISABLED');
+  }
   supabaseConfig = { url: normalizedUrl, anonKey: normalizedAnonKey };
   const fetchImpl = createSupabaseFetch(normalizedUrl);
   supabaseFetch = fetchImpl;
@@ -976,6 +980,10 @@ export function initSupabaseFromSettings(
     logger.warn('Ignored invalid Supabase config values', { ignored: config.ignored });
   }
 
+  // Never attach the default production key to a local endpoint, either.
+  if (!isNeoProduction() && (!isNeoLoopback(config.url) || config.anonKey === DEFAULT_SUPABASE_ANON_KEY)) {
+    throw new Error('NEO_PRODUCTION_SUPABASE_DISABLED');
+  }
   const client = initSupabase(config.url, config.anonKey);
   return { client, config };
 }

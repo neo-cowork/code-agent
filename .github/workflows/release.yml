@@ -48,6 +48,8 @@ jobs:
           node-version: 24
           cache: npm
 
+      - uses: ./.github/actions/isolate-neo-cloud
+
       # 缓存 cargo registry + src-tauri/target 的依赖编译产物，加速「Build signed Tauri
       # updater bundle」步的 Rust 编译（首次跑是 cache-miss 不加速，后续 run 才生效）。
       - name: Cache Rust build
@@ -222,12 +224,16 @@ jobs:
         # 门禁只需跑一次 → 固定放 arm64 侧。
         if: ${{ matrix.arch == 'arm64' && !contains(github.ref_name, '-') }}
         env:
+          NEO_DEPLOY_SMOKE_RUN: ${{ github.run_id }}
           CODE_AGENT_CONTROL_PLANE_PUBLIC_KEYS: ${{ secrets.CODE_AGENT_CONTROL_PLANE_PUBLIC_KEYS }}
           CODE_AGENT_CONTROL_PLANE_PUBLIC_KEY: ${{ secrets.CODE_AGENT_CONTROL_PLANE_PUBLIC_KEY }}
           CODE_AGENT_CONTROL_PLANE_PUBLIC_KEYS_FILE: ${{ secrets.CODE_AGENT_CONTROL_PLANE_PUBLIC_KEYS_FILE }}
           CONTROL_PLANE_SMOKE_TOKEN: ${{ secrets.CONTROL_PLANE_SMOKE_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # The gate waits for a successful renderer publication before probing it.
+          sudo sed -i '' '/# neo-ci-isolation$/d' /etc/hosts
+          unset CLOUD_API_URL
           VERSION="${GITHUB_REF_NAME#v}"
           npm run renderer:verify-release-gate -- \
             --workflow renderer-bundle.yml \
@@ -457,6 +463,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
+
+      - uses: ./.github/actions/isolate-neo-cloud
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2

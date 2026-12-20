@@ -38,6 +38,7 @@ import {
 import { sanitizeToolCallsForHistory } from './messageHandling/converter';
 import { NL_RULE_K2_TEXT } from '../../shared/nlRuleRestate';
 import { closeSessionParkedRun, sessionHasPendingToolApproval } from './parkedApprovalRunClosure';
+import { restoreParkedFileRead } from './parkedApprovalFileRead';
 import { applyGrantAfterRestartClaim } from './parkedApprovalResumeGrant';
 import { getConfiguredApplicationRunRegistry } from '../app/applicationRunRegistry';
 import type { DurableRunRepository } from '../services/core/repositories/DurableRunRepository';
@@ -428,7 +429,9 @@ async function resumeWithPorts(
   let outcome;
   try {
     if (runId) await fenceApprovedOperationBeforeDispatch({ runId, approvalId: input.requestId, now });
+    const preflightFailure = await restoreParkedFileRead(messages, persisted, ledgerCall, sessionId, workingDirectory);
     outcome = await dispatchLedgerToolApproval(ports, {
+      preflightFailure,
       messages,
       toolCallId,
       sessionId,

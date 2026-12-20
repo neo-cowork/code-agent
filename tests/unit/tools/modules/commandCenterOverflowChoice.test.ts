@@ -20,6 +20,7 @@ import {
   delegateTaskModule,
   executeCancelTask,
   executeDelegateTask,
+  executeSteerTask,
   executeTaskStatus,
 } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
 import { delegateTaskSchema } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter.schema';
@@ -541,7 +542,14 @@ describe('delegate_task overflow choice in host', () => {
 
     const ambiguous = await executeCancelTask({ target: '同名' }, toolContext(session), allow);
     expect(ambiguous.ok ? ambiguous.output : '').toContain('第1个「同名」、第2个「同名」');
+    // 同名任务只有活跃序号能区分。转向和取消都应命中列表中的第三个任务。
+    const third = getSessionCommandCenter().list(session)[2];
+    const target = lines[2].split('.')[0];
+    const steered = await executeSteerTask({ target, instruction: '补充风险分析' }, toolContext(session), allow);
+    expect(steered.ok ? steered.output : '').toContain('同名');
+    expect(fakeManager.interruptBackgroundTask.mock.calls[0].slice(0, 2)).toEqual([third.id, '补充风险分析']);
     const cancelled = await executeCancelTask({ target: '2' }, toolContext(session), allow);
+    expect(fakeManager.cancelBackgroundTask.mock.calls[0][0]).toBe(third.id);
     const active = getSessionCommandCenter().active(session);
     expect(cancelled.ok ? cancelled.output : '').toContain('同名');
     expect(active.map((t) => t.title)).toEqual(['后台任务 2']);
