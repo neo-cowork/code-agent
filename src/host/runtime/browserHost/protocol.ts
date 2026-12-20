@@ -1,3 +1,4 @@
+export const BROWSER_HOST_BUNDLE = 'browserHost.cjs';
 export const VERSION = 1;
 export const ASSET = 'playwright-browser-runtime';
 

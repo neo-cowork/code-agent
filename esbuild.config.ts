@@ -14,6 +14,7 @@
  */
 
 import * as esbuild from 'esbuild';
+import { BROWSER_HOST_BUNDLE } from './src/host/runtime/browserHost/protocol';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { chmod } from 'node:fs/promises';
@@ -189,7 +190,7 @@ function writeWebServerArtifacts(isDev: boolean): void {
   buildDevFaultModule(isDev);
   esbuild.buildSync({
     entryPoints: ['src/host/runtime/browserHost/child.ts'],
-    outfile: 'dist/web/browserHost.cjs',
+    outfile: path.join('dist/web', BROWSER_HOST_BUNDLE),
     bundle: true,
     platform: 'node',
     format: 'cjs',

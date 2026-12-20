@@ -4,7 +4,7 @@ import path from 'node:path';
 import { BROWSER_HOST_TIMEOUTS as limits } from '../../../shared/constants/timeouts';
 import { getUserDataPath } from '../../platform/appPaths';
 import { prepareAsset } from './assetBridge';
-import { ASSET, VERSION, type BrowserRequest, type ChildMessage, type ParentMessage } from './protocol';
+import { ASSET, BROWSER_HOST_BUNDLE, VERSION, type BrowserRequest, type ChildMessage, type ParentMessage } from './protocol';
 
 const queue = new Set<() => void>();
 let busy = false;
@@ -21,7 +21,7 @@ function childEnvironment(): NodeJS.ProcessEnv {
 function execute(request: BrowserRequest, signal: AbortSignal): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     if (Date.now() >= request.deadline) return reject(new Error('host-timeout'));
-    const child = fork(path.join(__dirname, 'browserHost.cjs'), [], {
+    const child = fork(path.join(__dirname, BROWSER_HOST_BUNDLE), [], {
       execPath: process.execPath,
       execArgv: [],
       serialization: 'advanced',
