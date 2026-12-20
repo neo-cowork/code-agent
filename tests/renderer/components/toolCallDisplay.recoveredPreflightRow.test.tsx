@@ -42,6 +42,16 @@ const NEVER_EXECUTED = [
 for (const locale of ['zh', 'en'] as const) {
   const idx = locale === 'zh' ? 0 : 1;
   describe(`recovered preflight row (${locale})`, () => {
+    it.each(['STALE_FILE', 'NOT_READ'])('restart %s asks for a new read', (code) => {
+      mocks.language = locale;
+      const call = failedCall('Edit', EDIT_ARGS, { code, restartReadCheck: true, executionStarted: false });
+      const view = render(<ToolCallDisplay toolCall={call} index={0} total={1} />);
+      const copy = locale === 'zh' ? zh : en;
+      const reason = code === 'STALE_FILE' ? 'fileChangedAfterRead' : 'fileReadUnconfirmed';
+      expect(view.container.textContent).toContain(copy.deliveryExperience[reason]);
+      expect(view.container.textContent).not.toContain(code);
+    });
+
     it.each(CASES)('$kind ToolCallDisplay: recovered hides the preflight verb, unrecovered keeps it', (c) => {
       mocks.language = locale;
       const verb = c.verbs[idx];

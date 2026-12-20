@@ -17,6 +17,10 @@ const ARCHIVED_OUTPUT_MARKERS = [
 ];
 const READ_DIGEST_RE = /^Read version digest:\s*([a-f0-9]+)\b/im;
 
+export function parseReadDigest(content: string): string | undefined {
+  return READ_DIGEST_RE.exec(content)?.[1];
+}
+
 type ReadCall = Pick<ToolCall, 'id' | 'name' | 'arguments'>;
 
 export interface ReadProjectionEntry {
@@ -74,7 +78,7 @@ function readScope(call: ReadCall, metadata?: Record<string, unknown>, output?: 
     : undefined;
   const digest = typeof metadata?.digest === 'string'
     ? metadata.digest
-    : READ_DIGEST_RE.exec(output || '')?.[1];
+    : parseReadDigest(output || '');
   const range = `${start}-${end}${total === undefined ? '' : `/${total}`}`;
   // 同一字节按不同 encoding 解码出的正文不同（默认读的 U+FFFD 乱码 vs encoding:'gbk' 重读的正确中文），digest 却相同（按原始字节），
   // 所以 encoding 必须进去重 key；缺省与显式 utf-8 视为同一种。
@@ -92,7 +96,7 @@ function readScope(call: ReadCall, metadata?: Record<string, unknown>, output?: 
  * Inspect the status line only so file contents cannot spoof success/failure.
  */
 function inspectFlattenedRead(content: string): FlattenedReadEnvelope {
-  const digest = READ_DIGEST_RE.exec(content)?.[1];
+  const digest = parseReadDigest(content);
   const match = content.match(/^(Tool results:\n)?(Tool [^\n]+|Error:[^\n]*)(\n|$)/);
   const statusLine = match?.[2] ?? '';
   const toolError = statusLine.startsWith('Error:')
