@@ -195,7 +195,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v238: keep every user phrase character for character in design copy.
 // sys-v239: keep every part of the venue name inside the location line.
 // sys-v240: ban only added venue words so user-written titles stay verbatim.
-export const PROMPT_VERSION = 'sys-v240' as const;
+// sys-v241: allow requested translation or rewording of the verbatim copy.
+export const PROMPT_VERSION = 'sys-v241' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
