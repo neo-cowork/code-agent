@@ -1,8 +1,10 @@
+import { readdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
 import http from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { describeRows, expectDb, family, inSessions, lastAssistantText, recordedTerminalRunError } from './db';
 import type { AttemptEnv, DbSnapshot, FlowDef } from './types';
-import { approveCard, driveTurn, openNewSession, sendMessage, sleep, waitFor } from './ui';
+import { approveCard, backgroundTaskRow, driveTurn, openNewSession, sendMessage, sleep, waitFor } from './ui';
 
 const TURN_TIMEOUT_MS = 240_000;
 const TAKEOVER_WAIT_TIMEOUT_MS = 90_000;
@@ -309,6 +311,52 @@ export const f11: FlowDef = {
   ],
 };
 
+async function takeoverWaitDiagnostic(env: AttemptEnv): Promise<string | null> {
+  const snapshot = await env.readDb().catch(() => null);
+  const ids = snapshot ? family(snapshot.data, env.sessionIds) : env.sessionIds;
+  const terminal = snapshot && recordedTerminalRunError(snapshot.data, ids);
+  const task = await backgroundTaskRow(env.page).catch(() => null);
+
+  let firstByte = 0;
+  let exhausted = 0;
+  let quick = 0;
+  let otherQuick = 0;
+  const dir = path.join(env.server.dataDir, 'logs');
+  for (const file of await readdir(dir).catch(() => [])) {
+    if (!/^code-agent-.*\.log$/.test(file)) continue;
+    const log = await readFile(path.join(dir, file), 'utf8').catch(() => '');
+    for (const line of log.split('\n')) {
+      if (!/first-byte timeout|首字节超时重试已达上限|Quick model request timed out/.test(line)) continue;
+      let entry: { timestamp: string; sessionId?: string; message?: string };
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue; // 日志末行可能还没写完
+      }
+      if (!(Date.parse(entry.timestamp) >= env.startedAtMs)) continue;
+      // 上一次尝试的快速模型请求可能在本轮才超时，只作旁证。
+      if (entry.sessionId && !ids.includes(entry.sessionId)) {
+        if (line.includes('Quick model request timed out')) otherQuick++;
+        continue;
+      }
+      if (entry.message?.includes('first-byte timeout')) firstByte++;
+      if (entry.message?.includes('首字节超时重试已达上限')) exhausted++;
+      if (line.includes('Quick model request timed out')) quick++;
+    }
+  }
+
+  if (!terminal && !firstByte && !exhausted && !quick) return null;
+  const details = [];
+  if (terminal) details.push(`接管前运行失败：${terminal}`);
+  if (task) details.push(`后台任务「${task.title}」${task.status}`);
+  if (firstByte) details.push(`模型请求首字节超时 ${firstByte} 次`);
+  if (exhausted) details.push(`首字节超时重试已达上限 ${exhausted} 次`);
+  if (quick) details.push(`快速模型请求超时 ${quick} 次`);
+  if (firstByte || exhausted || quick) details.push('疑似供应商响应停滞（模型分支）');
+  if (otherQuick) details.push(`同期其他会话快速模型请求超时 ${otherQuick} 次`);
+  return details.join('，');
+}
+
 export const f12: FlowDef = {
   id: 'F12',
   title: '浏览器人工接管（登录）',
@@ -332,7 +380,11 @@ export const f12: FlowDef = {
         await driveTurn(env.page, {
           onPermissionCard: async (page) => { await approveCard(page); },
           until: async () => bar.isVisible(),
-        }, TAKEOVER_WAIT_TIMEOUT_MS);
+        }, TAKEOVER_WAIT_TIMEOUT_MS).catch(async (error: Error) => {
+          const diagnostic = await takeoverWaitDiagnostic(env).catch(() => null);
+          if (!diagnostic) throw error;
+          throw new Error(`${error.message}，接管条等待失败：${diagnostic}`, { cause: error });
+        });
 
         if (!(await bar.isVisible().catch(() => false))) {
           const data = await assertNoNonBrowserTools(env);
