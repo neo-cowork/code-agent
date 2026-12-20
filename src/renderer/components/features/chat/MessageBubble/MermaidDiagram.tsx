@@ -121,20 +121,25 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code }: { code: str
     setView((v) => zoomMermaidViewAt(v, px, py, nextScale));
   }, []);
 
-  // 计算适配窗口的初始视图（大图不再被 maxWidth:100% 压扁，直接按窗口宽度 fit）
+  // 初始显示与重置共用同一视图，宽高都留出边距
   const fitToViewport = useCallback(() => {
     const viewport = viewportRef.current;
     const size = svgSizeRef.current;
-    if (!viewport || !size || size.width <= 0) return;
+    if (!viewport || !size || size.width <= 0 || size.height <= 0) return;
     const availableWidth = viewport.clientWidth - MERMAID_VIEWPORT_PADDING * 2;
-    const scale = availableWidth > 0 ? Math.min(1, availableWidth / size.width) : 1;
+    const availableHeight = MERMAID_VIEWPORT_MAX_HEIGHT - MERMAID_VIEWPORT_PADDING * 2;
+    const scale = Math.min(
+      1,
+      availableWidth > 0 ? availableWidth / size.width : 1,
+      availableHeight / size.height,
+    );
     const height = Math.min(size.height * scale + MERMAID_VIEWPORT_PADDING * 2, MERMAID_VIEWPORT_MAX_HEIGHT);
     rememberMermaidHeight(code, height);
     setViewportHeight(height);
     setView({
       scale,
       x: Math.max(MERMAID_VIEWPORT_PADDING, (viewport.clientWidth - size.width * scale) / 2),
-      y: MERMAID_VIEWPORT_PADDING,
+      y: (height - size.height * scale) / 2,
     });
   }, [code]);
 
