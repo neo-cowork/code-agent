@@ -4852,7 +4852,8 @@
                 "enum": [
                   "telemetry-distilled",
                   "llm-review",
-                  "user-described"
+                  "user-described",
+                  "demonstration"
                 ]
               }
             },
