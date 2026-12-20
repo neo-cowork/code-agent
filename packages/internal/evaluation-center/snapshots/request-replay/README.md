@@ -252,3 +252,5 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 - 2026-12-18 / N-FIX-MEMORY-OFF-PROMPT-AND-FILE-WRITE / Re-recorded 8 sessions and 17 turns with zero corpus diff. Only sessions with memory off omit the built-in memory layer. The corpus uses default memory.
 - 2026-12-19 / N-FIX-BG-EMPTY-FINAL-OUTPUT-INTENT-COMPLETENESS / delegate_task 新增可选 outputs、inputs。重录 8 条 17 轮并自验，语料零漂移。工具定义变化由 coreToolSchemaBudget 和 context-overhead 单独计量。
 - 2026-12-19 / N-FIX-BG-PREANNOUNCE-TRUNCATED-QUOTE-AND-RETRY-DUP-EN-ANY-CMD / Post-merge recheck of ambiguous English preview titles. Re-recorded 8 sessions and 17 turns with no changes to the recorded model requests.
+
+- 2026-12-19 / N-FIX-APPROVED-FILE-EDIT-RESTART-READ-TRACKING / 提取 Read 摘要解析函数，投影规则不变。npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮并自验通过，快照无差异。

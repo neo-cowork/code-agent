@@ -268,6 +268,74 @@ describe('重启后批准幸存停车审批：run 已认领成 waiting、无活 
   const resume = async (response: PermissionResponse, ports = buildPorts()) =>
     resumeSurvivingParkedApproval({ requestId: approvalId, response, now: 5_000, ports });
 
+  async function parkFileChange(tool: 'Edit' | 'Write', scenario = 'unchanged') {
+    const file = path.join(workspace, reportRelativePath);
+    writeFileSync(file, 'pending\n');
+    const args = tool === 'Write'
+      ? { file_path: file, content: 'done\n' }
+      : { file_path: file, edits: [{ old_text: 'pending', new_text: 'done' }] };
+    seedParkedApprovalRow(tool, args, tool === 'Edit' ? 'file_edit' : 'file_write');
+    if (scenario !== 'missing') {
+      const readArgs = { file_path: reportRelativePath };
+      const result = await executeRecoveredLedgerTool({
+        name: 'Read', arguments: readArgs, sessionId, workingDirectory: workspace,
+        toolCallId: 'read', sourceMessageId: 'read-request',
+      });
+      expect(result.success).toBe(true);
+      expect(fileReadTracker.getReadRecord(file, `${sessionId}:primary`)).toBeDefined();
+      const history: Message[] = [
+        { id: 'read-request', role: 'assistant', content: '', timestamp: 11,
+          toolCalls: [{ id: 'read', name: 'Read', arguments: readArgs }] },
+        { id: 'read-result', role: 'tool', content: '', timestamp: 12,
+          toolResults: [{ toolCallId: 'read', success: scenario !== 'failed', duration: 0,
+            output: scenario === 'invalid' ? `body\n${result.output}` : result.output }] },
+      ];
+      if (scenario === 'late') messages.push(...history);
+      else messages.splice(1, 0, ...history);
+    }
+    await seedRunningApprovalRun();
+    fileReadTracker.clear();
+    await recoverInSecondProcess();
+    return file;
+  }
+
+  it.each(['Edit', 'Write'] as const)('%s unchanged after restart executes once', async (tool) => {
+    const file = await parkFileChange(tool);
+    expect(await resume('allow')).toMatchObject({ status: 'executed' });
+    expect(readFileSync(file, 'utf8')).toBe('done\n');
+    expect(persisted[0].toolResults?.[0]).toMatchObject({
+      toolCallId, success: true, metadata: { executionStarted: true },
+    });
+    writeFileSync(file, 'manual note\n');
+    expect(await resume('allow')).toEqual({ handled: false });
+    expect(readFileSync(file, 'utf8')).toBe('manual note\n');
+    expect(persisted).toHaveLength(1);
+  });
+
+  it.each([
+    ['Edit', 'changed', 'STALE_FILE'],
+    ['Write', 'changed', 'STALE_FILE'],
+    ['Edit', 'missing', 'NOT_READ'],
+    ['Write', 'missing', 'NOT_READ'],
+    ['Edit', 'deleted', 'NOT_READ'],
+    ['Write', 'deleted', 'NOT_READ'],
+    ['Edit', 'invalid', 'NOT_READ'],
+    ['Edit', 'failed', 'NOT_READ'],
+    ['Edit', 'late', 'NOT_READ'],
+  ] as const)('%s %s file or Read after restart closes without dispatch', async (tool, scenario, code) => {
+    const file = await parkFileChange(tool, scenario);
+    if (scenario === 'changed') writeFileSync(file, 'outside\n');
+    if (scenario === 'deleted') rmSync(file);
+    expect(await resume('allow')).toMatchObject({ status: 'not_executed' });
+    expect(persisted[0].toolResults?.[0]).toMatchObject({
+      toolCallId, success: false, metadata: { code, executionStarted: false },
+    });
+    expect(await resume('allow')).toEqual({ handled: false });
+    expect(persisted).toHaveLength(1);
+    if (scenario === 'deleted') expect(existsSync(file)).toBe(false);
+    else expect(readFileSync(file, 'utf8')).toBe(scenario === 'changed' ? 'outside\n' : 'pending\n');
+  });
+
   it('批准：工具真执行一次（文件落盘），结果消息 success:true + executionStarted:true，回报 executed', async () => {
     await seedRunningApprovalRun();
     await recoverInSecondProcess();
