@@ -87,6 +87,7 @@ export function ChatImageAnnotateModal({
   const copy = t.chatImageAnnotate;
   const sessionId = useSessionStore((state) => state.currentSessionId);
   const [dataUrl, setDataUrl] = useState<string | null>(null);
+  const [decoded, setDecoded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [shapes, setShapesState] = useState<AnnotShape[]>([]);
   // 指针事件连发时 state 还没重渲染：松手判定与规整必须读同步 ref，不能读上一帧的 shapes。
@@ -106,6 +107,9 @@ export function ChatImageAnnotateModal({
   const src = getRenderableMediaSrc(asset);
   useEffect(() => {
     let cancelled = false;
+    setDecoded(false);
+    setDataUrl(null);
+    setError(null);
     if (!src) {
       setError(copy.loadFailed);
       return;
@@ -122,6 +126,12 @@ export function ChatImageAnnotateModal({
     };
   }, [src, copy.loadFailed]);
 
+  const handleImageError = () => {
+    setDecoded(false);
+    setDataUrl(null);
+    setError(copy.loadFailed);
+  };
+
   const pointerPoint = useCallback((event: React.PointerEvent) => {
     const bounds = overlayRef.current?.getBoundingClientRect();
     if (!bounds) return { x: 0, y: 0 };
@@ -132,7 +142,7 @@ export function ChatImageAnnotateModal({
   }, []);
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!dataUrl || sending || drawingRef.current) return;
+    if (!decoded || sending || drawingRef.current) return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     const point = pointerPoint(event);
     setShapes(reduceAnnot(shapesRef.current, { type: 'down', tool: 'rect', ...point }));
@@ -183,7 +193,7 @@ export function ChatImageAnnotateModal({
     const displayH = overlayRef.current?.clientHeight ?? 0;
     const img = imgRef.current;
     const finished = rects.slice(0, comments.length);
-    if (!dataUrl || !img || displayW <= 0 || displayH <= 0 || finished.length === 0) {
+    if (!decoded || !dataUrl || !img || displayW <= 0 || displayH <= 0 || finished.length === 0) {
       setError(copy.needRegion);
       return;
     }
@@ -240,7 +250,7 @@ export function ChatImageAnnotateModal({
           <Button
             onClick={() => void handleSend()}
             loading={sending}
-            disabled={!dataUrl || rects.length === 0}
+            disabled={!decoded || rects.length === 0}
             data-testid="chat-image-annotate-send"
           >
             {copy.send}
@@ -250,43 +260,50 @@ export function ChatImageAnnotateModal({
     >
       <div className="flex flex-col gap-3 md:flex-row" data-testid="chat-image-annotate-modal">
         <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <p className="text-xs text-zinc-400">{copy.hint}</p>
+          {decoded && <p className="text-xs text-zinc-400">{copy.hint}</p>}
           {dataUrl ? (
             <div className="relative inline-block max-w-full self-start">
               <img
                 ref={imgRef}
                 src={dataUrl}
+                onError={handleImageError}
+                onLoad={({ currentTarget }) => {
+                  if (currentTarget.naturalWidth && currentTarget.naturalHeight) setDecoded(true);
+                  else handleImageError();
+                }}
                 alt=""
                 draggable={false}
                 className="block max-h-[55vh] max-w-full select-none"
               />
-              <div
-                ref={overlayRef}
-                className="absolute inset-0 cursor-crosshair touch-none"
-                data-testid="chat-image-annotate-overlay"
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                onPointerCancel={handlePointerUp}
-              >
-                {rects.map((rect, i) => (
-                  <div
-                    key={i}
-                    className="pointer-events-none absolute border-2 border-red-500"
-                    style={{
-                      left: Math.min(rect.x, rect.x + rect.w),
-                      top: Math.min(rect.y, rect.y + rect.h),
-                      width: Math.abs(rect.w),
-                      height: Math.abs(rect.h),
-                    }}
-                    data-testid="chat-image-annotate-box"
-                  >
-                    <span className="absolute left-0 top-0 bg-red-500 px-1 text-xs font-bold leading-4 text-white">
-                      {i + 1}
-                    </span>
-                  </div>
-                ))}
-              </div>
+              {decoded && (
+                <div
+                  ref={overlayRef}
+                  className="absolute inset-0 cursor-crosshair touch-none"
+                  data-testid="chat-image-annotate-overlay"
+                  onPointerDown={handlePointerDown}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  onPointerCancel={handlePointerUp}
+                >
+                  {rects.map((rect, i) => (
+                    <div
+                      key={i}
+                      className="pointer-events-none absolute border-2 border-red-500"
+                      style={{
+                        left: Math.min(rect.x, rect.x + rect.w),
+                        top: Math.min(rect.y, rect.y + rect.h),
+                        width: Math.abs(rect.w),
+                        height: Math.abs(rect.h),
+                      }}
+                      data-testid="chat-image-annotate-box"
+                    >
+                      <span className="absolute left-0 top-0 bg-red-500 px-1 text-xs font-bold leading-4 text-white">
+                        {i + 1}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           ) : !error ? (
             <div className="text-sm text-zinc-400">{copy.loading}</div>
