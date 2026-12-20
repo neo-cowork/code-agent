@@ -311,16 +311,37 @@ function isLikelyChinaResidentId(value: string): boolean {
 const FRAGMENT_WINDOW = 8;
 const MIN_SUBSTRING_LENGTH = 8;
 
-// Labels give the logical join order even when a report lists the suffix first.
-function fragmentLabels(value: string): Map<number, 'prefix' | 'suffix'> {
-  const labels = new Map<number, 'prefix' | 'suffix'>();
+interface LabeledFragment {
+  kind: 'prefix' | 'suffix';
+  start: number;
+  text: string;
+}
+
+// Markdown emphasis or backticks around a label, on either side of its colon.
+const LABEL_MARK = String.raw`[*_\x60]{0,3}`;
+const LENGTH_NOTE = String.raw`\s*[(（]\s*\d+\s*(?:chars?|characters?|个?字符|位)?\s*[)）]`;
+// Parentheses are excluded, so only LENGTH_NOTE can step over an annotation
+// and its number can never be taken as the value.
+const LABEL_SEPARATOR = String.raw`(?:(?![(（])[\s\p{Quotation_Mark}\p{Ps}\p{Pe}:*\x60：=为是]|_+(?=[\s:：]))+`;
+const FRAGMENT_LABEL_PATTERN = new RegExp(
   // Skip instructions like "join prefix and suffix without spaces" before
   // interpreting individual labels, so "without" is not a candidate suffix.
-  const pattern = /\b(?:prefix\s+and\s+suffix|suffix\s+and\s+prefix)\s+(?:with|without)\b|(\bprefix\b|\bsuffix\b|前缀|后缀)(?:\s*[(（]\s*\d+\s*(?:chars?|characters?|位|字符)?\s*[)）])?[\s\p{Quotation_Mark}\p{Ps}\p{Pe}:`*：=为是]+(?:is[\s\p{Quotation_Mark}\p{Ps}\p{Pe}:`*：=为是]+)?([A-Za-z0-9_.+/-]+)/giu;
-  for (const match of value.matchAll(pattern)) {
-    if (!match[1]) continue;
-    const start = match.index + match[0].length - match[2].length;
-    labels.set(start, /prefix|前缀/i.test(match[1]) ? 'prefix' : 'suffix');
+  String.raw`\b(?:prefix\s+and\s+suffix|suffix\s+and\s+prefix)\s+(?:with|without)\b`
+  + String.raw`|(?<![A-Za-z0-9_])${LABEL_MARK}(?<label>prefix|suffix|前缀|后缀)(?![A-Za-z0-9])`
+  + `${LABEL_MARK}(?:${LENGTH_NOTE})?${LABEL_MARK}${LABEL_SEPARATOR}(?:is${LABEL_SEPARATOR})?`
+  // Underscore emphasis is part of the token alphabet, so strip a matching pair.
+  + String.raw`(?<wrap>_{1,2})?(?<value>[A-Za-z0-9_.+/-]+?)\k<wrap>(?![A-Za-z0-9_.+/-])`,
+  'giu',
+);
+
+// Labels give the logical join order even when a report lists the suffix first.
+function fragmentLabels(value: string): LabeledFragment[] {
+  const labels: LabeledFragment[] = [];
+  for (const match of value.matchAll(FRAGMENT_LABEL_PATTERN)) {
+    const { label, wrap, value: text } = match.groups ?? {};
+    if (!label || !text) continue;
+    const start = match.index + match[0].length - (wrap?.length ?? 0) - text.length;
+    labels.push({ kind: /prefix|前缀/i.test(label) ? 'prefix' : 'suffix', start, text });
   }
   return labels;
 }
@@ -367,16 +388,22 @@ function maskOutboundSecrets(value: string): string {
 
   // Resolve explicit pairs first. A permissive key shape can also match the
   // same prefix joined to short units, labels or a nearby product name.
-  const labels = fragmentLabels(value);
+  const labels = fragmentLabels(value).filter(label => !detector.hasSensitive(label.text));
   // Labels establish order across the entire message, regardless of distance.
-  const prefixes = tokens.filter(token => !token.sensitive && labels.get(token.start) === 'prefix');
-  const suffixes = tokens.filter(token => !token.sensitive && labels.get(token.start) === 'suffix');
+  const prefixes = labels.filter(label => label.kind === 'prefix');
+  const suffixes = labels.filter(label => label.kind === 'suffix');
+  // Keyed by the start of the token holding a paired prefix value.
   const pairedLengths = new Map<number, number>();
+  const labeledSpans = new Set<LabeledFragment>();
   for (const prefix of prefixes) {
+    const holder = tokens.find(token => token.start <= prefix.start && prefix.start < token.start + token.text.length);
     for (const suffix of suffixes) {
       if (!crossesSecretBoundary(prefix.text, suffix.text)) continue;
-      const length = pairedLengths.get(prefix.start) ?? suffix.text.length;
-      pairedLengths.set(prefix.start, Math.min(length, suffix.text.length));
+      if (holder) {
+        const length = pairedLengths.get(holder.start) ?? suffix.text.length;
+        pairedLengths.set(holder.start, Math.min(length, suffix.text.length));
+      }
+      labeledSpans.add(prefix).add(suffix);
       fragments.add(prefix.text);
       fragments.add(suffix.text);
     }
@@ -409,6 +436,10 @@ function maskOutboundSecrets(value: string): string {
   // Apply all spans against the original input. Replacing a token first could
   // break a contextual match (e.g. a password assignment) and expose its rest.
   const spans = matches.map(({ start, end, masked }) => ({ start, end, masked }));
+  // Only the value is masked; labels, emphasis and length notes stay readable.
+  for (const { start, text } of labeledSpans) {
+    spans.push({ start, end: start + text.length, masked: '[key fragment hidden]' });
+  }
   for (const { start, text } of tokens) {
     if (hidden.has(start) || fragments.has(text)) {
       spans.push({ start, end: start + text.length, masked: '[key fragment hidden]' });

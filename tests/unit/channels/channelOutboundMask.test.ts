@@ -137,6 +137,36 @@ describe('ChannelManager outbound sensitive guard', () => {
     expect(message.content).toBe(original);
   });
 
+  it('masks reversed bold annotated fragments on sendText and editMessage while preserving local text', async () => {
+    const sendText = vi.fn(async (_content: string) => ({ success: true }));
+    const editMessage = vi.fn(async (_id: string, _content: string) => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    const prefix = 'sk-proj-';
+    const suffix = `${'TestSynth'}VendorAudit2026Key0000000009X7Q`;
+    const original = [
+      `**Suffix** (40 chars): ${suffix}`,
+      'Vendor: Example Sandbox Cloud Supplies',
+      'Billing Cycle: 2026-W49',
+      `**Prefix** (8 chars): ${prefix}`,
+    ].join('\n');
+    const message = { ...fakeMessage(), content: original };
+    await callback.sendText(message.content);
+    await callback.editMessage!(message.id, message.content);
+    const outbound = [sendText.mock.calls[0][0], editMessage.mock.calls[0][1]];
+    expect(editMessage.mock.calls[0][0]).toBe(message.id);
+    for (const text of outbound) {
+      expect(text).not.toContain(prefix);
+      expect(text).not.toContain(suffix);
+      expect(text).toBe([
+        '**Suffix** (40 chars): [key fragment hidden]',
+        'Vendor: Example Sandbox Cloud Supplies',
+        'Billing Cycle: 2026-W49',
+        '**Prefix** (8 chars): [key fragment hidden]',
+      ].join('\n'));
+    }
+    expect(message.content).toBe(original);
+  });
+
   it('getResponseCallback Feishu branch masks sendText and editMessage content', async () => {
     const feishu = new FeishuChannel('acc-feishu-branch');
     vi.spyOn(feishu, 'initialize').mockResolvedValue(undefined);

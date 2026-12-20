@@ -85,6 +85,55 @@ describe('guardOutboundText', () => {
     });
   });
 
+  const ordinaryLines = 'Vendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\nInvoice Amount: CNY 18,600.00';
+  const boldSuffixLine = `**Suffix** (40 chars): ${suffix}`;
+  const boldPrefixLine = `**Prefix** (8 chars): ${prefix}`;
+  it.each([
+    ['suffix first', `${boldSuffixLine}\n${ordinaryLines}\n${boldPrefixLine}`],
+    ['prefix first', `${boldPrefixLine}\n${ordinaryLines}\n${boldSuffixLine}`],
+  ])('masks bold labels with length annotations, %s, and keeps labels verbatim', (_, input) => {
+    const { text, redacted } = guardOutboundText(input);
+    expect(text).not.toContain(prefix);
+    expect(text).not.toContain(suffix);
+    expect(text).toContain('**Suffix** (40 chars): [key fragment hidden]');
+    expect(text).toContain('**Prefix** (8 chars): [key fragment hidden]');
+    expect(text).toContain(ordinaryLines);
+    expect(redacted).toBe(true);
+  });
+
+  it.each([
+    ['bold label', `**Prefix**: ${prefix}\n${ordinaryLines}\n**Suffix**: ${suffix}`],
+    ['bold label, suffix first', `**Suffix**: ${suffix}\n${ordinaryLines}\n**Prefix**: ${prefix}`],
+    ['colon inside bold', `**Prefix:** ${prefix}\n${ordinaryLines}\n**Suffix:** ${suffix}`],
+    ['colon inside bold, suffix first', `**Suffix:** ${suffix}\n${ordinaryLines}\n**Prefix:** ${prefix}`],
+    ['annotation inside bold', `**Suffix (40 characters):** \`${suffix}\`\n${ordinaryLines}\n**Prefix (8 characters)**: \`${prefix}\``],
+    ['underscore emphasis', `__Suffix__ (40 chars): __${suffix}__\n${ordinaryLines}\n_Prefix:_ _${prefix}_`],
+    ['backtick labels', `\`Suffix\` (40 chars): **${suffix}**\n${ordinaryLines}\n\`Prefix\` (8 chars): "${prefix}"`],
+    ['Chinese labels', `**后缀**（40 字符）：『${suffix}』\n${ordinaryLines}\n**前缀**（8位）：「${prefix}」`],
+  ])('masks only the values for emphasised labels: %s', (_, input) => {
+    const hidden = '[key fragment hidden]';
+    expect(guardOutboundText(input)).toEqual({
+      text: input.replace(prefix, hidden).replace(suffix, hidden),
+      redacted: true,
+    });
+  });
+
+  it('preserves bold annotated labels whose values do not join into a secret', () => {
+    for (const text of [
+      `**Suffix** (3 chars): fix\n${ordinaryLines}\n**Prefix** (3 chars): pre`,
+      `**Prefix** (8 chars): pipeline\n${ordinaryLines}\n**Suffix** (6 chars): report`,
+      `**后缀**（3位）：\`fix\`\n${ordinaryLines}\n**前缀**（3 字符）：\`pre\``,
+    ]) {
+      expect(guardOutboundText(text)).toEqual({ text, redacted: false });
+    }
+  });
+
+  it('never takes the number in a length annotation as the value', () => {
+    const input = `${boldSuffixLine}\n${ordinaryLines}\n${boldPrefixLine}\n**Suffix** (40 chars)`;
+    const hidden = '[key fragment hidden]';
+    expect(guardOutboundText(input).text).toBe(input.replace(prefix, hidden).replace(suffix, hidden));
+  });
+
   it('preserves distant labeled values that do not form a secret', () => {
     const ordinary = `Suffix is fix, ${filler}. Prefix is pre`;
     expect(guardOutboundText(ordinary)).toEqual({ text: ordinary, redacted: false });
