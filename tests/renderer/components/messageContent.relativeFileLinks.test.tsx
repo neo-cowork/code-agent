@@ -156,6 +156,34 @@ describe('MessageContent relative file links', () => {
     useSessionStore.setState({ sessions: [], currentSessionId: null, messages: [] });
   });
 
+  it('opens a wake reply link whose owning task folder contains spaces', async () => {
+    const folder = 'Neo/Task_1220_Use delegate_task in the background';
+    const owner = `/tmp/${folder}`;
+    const target = `${owner}/contract-summary.md`;
+    seedOwnerSession(owner);
+    EXISTING_EXACT_FILES.add(target);
+    try {
+      const link = `[contract-summary.md](${folder}/contract-summary.md)`;
+      const view = renderAssistantLink(assistantNode('wake', 'Done — ' + link));
+      await clickLink(view, 'contract-summary.md');
+      expect(view.container.textContent).not.toContain('delegate_task');
+      await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(target));
+    } finally {
+      EXISTING_EXACT_FILES.delete(target);
+    }
+  });
+
+  it('leaves code examples and other task folders alone', () => {
+    const folder = 'Neo/Task_1220_Background review';
+    seedOwnerSession(`/tmp/${folder}`);
+    const example = `[notes.md](${folder}/notes.md)`;
+    const other = '[notes.md](Neo/Task_1221_Other review/notes.md)';
+    const view = renderAssistantLink(assistantNode('example', '`' + example + '` and ' + other));
+    expect(view.container.textContent).toContain(example);
+    expect(view.container.textContent).toContain(other);
+    expect(view.queryByRole('link')).toBeNull();
+  });
+
   it('opens a relative text link in the owning session preview', async () => {
     const view = renderAssistantLink(assistantNode(
       'assistant-foreground',

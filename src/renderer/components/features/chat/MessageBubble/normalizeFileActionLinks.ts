@@ -64,15 +64,37 @@ function readActionSuffix(source: string, start: number, limit: number, label: s
   return readActionTarget(repaired) === label ? { end: close + 1, suffix: repaired } : fallback;
 }
 
+// A wake reply can repeat the owning folder in a relative destination.
+// Repair only a direct child with a matching filename, in prose, never code.
+function repairTaskLinks(text: string, folder: string): string {
+  return text.replace(/(?<![!\\])\[([\p{L}\p{N}_. -]+\.[\w]+)\]\((Neo(?:-[\w-]+)?\/(?:Task|任务)_\d{4}_[^/\r\n]+)\/\1\)/gu,
+    (source, file: string, directory: string) =>
+      directory === folder ? `[${file}](./${encodeURIComponent(file)})` : source);
+}
+
 /** Repair an inline code label followed by a file action destination in prose. */
-export function normalizeFileActionLinks(source: string): string {
-  if (!/`\(!(?:open|preview)[:?)]/.test(source)) return source;
+export function normalizeFileActionLinks(source: string, workspace?: string | null): string {
+  const folder = workspace?.replace(/\\/g, '/').split('/').slice(-2).join('/');
+  const taskFolder = folder && source.includes(`](${folder}/`) ? folder : null;
+  if (!taskFolder && !/`\(!(?:open|preview)[:?)]/.test(source)) return source;
 
   let cursor = 0;
   let result = '';
   const visit = (node: Nodes) => {
     if (!('children' in node) || node.type === 'link' || node.type === 'linkReference') return;
     node.children.forEach((child, index) => {
+      if (taskFolder && child.type === 'text' && child.position) {
+        const { start, end } = child.position;
+        if (start.offset !== undefined && end.offset !== undefined && start.offset >= cursor) {
+          const original = source.slice(start.offset, end.offset);
+          const repaired = repairTaskLinks(original, taskFolder);
+          if (repaired !== original) {
+            result += source.slice(cursor, start.offset) + repaired;
+            cursor = end.offset;
+          }
+        }
+        return;
+      }
       if (child.type !== 'inlineCode') {
         visit(child);
         return;
