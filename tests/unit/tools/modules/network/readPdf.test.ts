@@ -184,6 +184,22 @@ describe('readPdfModule (native)', () => {
   });
 
   describe('happy paths', () => {
+    it('nested PDF routing dispatches ReadDocument to local selectable text with the exact authorized path', async () => {
+      const { readDocumentModule } = await import('../../../../../src/host/tools/modules/network/readDocument');
+      const handler = await readDocumentModule.createHandler();
+      const args = { file_path: '/uploads/batch/合同/合同.pdf' };
+      const text = 'Weekly cleaning, CNY 260 per visit, 15 days written notice';
+      getApiKeyMock.mockReturnValue(undefined);
+      execFileMock.mockImplementation((_bin, _args, _opts, cb) => cb(null, text));
+      const permit = vi.fn(allowAll);
+      const result = await handler.execute(args, makeCtx(), permit);
+      expect(permit).toHaveBeenCalledWith('ReadDocument', args);
+      expect(execFileMock.mock.calls[0][1]).toEqual(['-layout', args.file_path, '-']);
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.output).toContain(text);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it('uses direct OpenRouter when api key present', async () => {
       getApiKeyMock.mockReturnValue('sk-test-key');
       execFileMock.mockImplementation((

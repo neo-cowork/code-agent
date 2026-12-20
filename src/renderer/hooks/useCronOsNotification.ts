@@ -206,7 +206,7 @@ export function useCronOsNotification(
       copyRef.current,
       useAppStore.getState().language,
     );
-    // 同会话一阵审批折成一条：标题取第一条，正文「等你确认：A、B、C，还有 N 项」；
+    // 同会话一阵审批折成一条：标题显示总数，正文「等你确认：A、B、C，还有 N 项」；
     // id 与点击落点沿用第一条，撤回等所有折进来的键都撤完才撤这条横幅。
     const needsInputFold = createNeedsInputBannerFold((events) => {
       const [first] = events;
@@ -221,9 +221,10 @@ export function useCronOsNotification(
         if (label) actions.add(label);
         if (actions.size === 3) break;
       }
+      const text = getNeedsInputNativeFallbackText(language);
       postBanner(first, {
-        title: translate(first).title,
-        body: getNeedsInputNativeFallbackText(language).multiple(events.length, [...actions]),
+        title: text.groupedTitle(events.length),
+        body: text.multiple(events.length, [...actions]),
       });
     });
     const clickById = async (id: string, route?: ColdClickRoute) => {

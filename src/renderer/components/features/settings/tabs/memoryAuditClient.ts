@@ -9,7 +9,9 @@
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../../../../services/ipcService';
 import { isWebMode } from '../../../../utils/platform';
-import { zh, type Translations } from '../../../../i18n';
+import { getModelDisplayLabel, PROVIDER_MODELS_MAP } from '@shared/constants/models';
+import { localizeModelLabel } from '../../../../i18n/modelLabelDisplay';
+import { zh, type Language, type Translations } from '../../../../i18n';
 import { interpolatePlural } from '../../../../i18n/interpolate';
 
 interface LightMemoryFile {
@@ -281,6 +283,7 @@ export function hashInboxContent(content: string): string {
 }
 
 interface ParsedRecentConversation {
+  date: string;
   dateMs: number | null;
   title: string;
   highlights: string;
@@ -311,13 +314,41 @@ function parseRecentDate(rawDate: string): number | null {
 function parseRecentConversationLine(line: string): ParsedRecentConversation | null {
   const match = line.match(/^- \*\*(.+?)\*\*(?: \[project:[^\]]+\])?: "(.+?)"(?: — (.*))?$/);
   if (!match) return null;
-  const title = match[2].trim();
+  const title = stripStorageMarkers(match[2]);
   if (!title) return null;
   return {
+    date: stripStorageMarkers(match[1]),
     dateMs: parseRecentDate(match[1]),
     title,
-    highlights: (match[3] ?? '').trim(),
+    highlights: stripStorageMarkers(match[3] ?? ''),
   };
+}
+
+export function formatRecentConversation(line: string): string {
+  const parsed = parseRecentConversationLine(line);
+  if (!parsed) return stripStorageMarkers(line.replace(/^- /, ''));
+  const { date, title, highlights } = parsed;
+  return `${date} · ${title}${highlights ? ` — ${highlights}` : ''}`;
+}
+
+function stripStorageMarkers(text: string): string {
+  return text.replace(/\*\*| ?\[project:[^\]]*\]/g, '').trim();
+}
+
+export function buildModelUsageRows(usage: Record<string, number> | undefined, language: Language) {
+  const counts = new Map<string, number>();
+  let total = 0;
+  for (const [key, count] of Object.entries(usage ?? {})) {
+    const slash = key.indexOf('/');
+    const id = slash > 0 && Object.hasOwn(PROVIDER_MODELS_MAP, key.slice(0, slash))
+      ? key.slice(slash + 1) : key;
+    const label = localizeModelLabel(id, getModelDisplayLabel(id), language);
+    counts.set(label, (counts.get(label) ?? 0) + count);
+    total += count;
+  }
+  if (total <= 0) return [];
+  return [...counts].sort((a, b) => b[1] - a[1]).slice(0, 5)
+    .map(([model, count]) => ({ model, pct: Math.round((count / total) * 100) }));
 }
 
 function sourceLabelForStored(memory: StoredMemory, t: Translations = zh): string {
@@ -362,10 +393,10 @@ export function buildInboxItems(data: MemoryAuditPayload, t: Translations = zh):
       const rawLine = line.replace(/^- /, '').trim();
       const parsed = parseRecentConversationLine(line);
       const title = parsed?.title || t.knowledgeMemory.recentSessionTitle.replace('{index}', String(index + 1));
-      const summarySource = parsed ? (parsed.highlights || parsed.title) : rawLine;
+      const summarySource = parsed ? (parsed.highlights || parsed.title) : formatRecentConversation(line);
       const content = parsed
         ? (parsed.highlights ? `${parsed.title} — ${parsed.highlights}` : parsed.title)
-        : rawLine;
+        : summarySource;
       return {
         item: {
           id: `conversation:${index}`,

@@ -180,6 +180,60 @@ describe('DecisionSlot', () => {
     expect(traceSource).toContain('calc(1.5rem + var(--toast-reserve, 0px))');
   });
 
+  it('reviews and resolves a non-head approval without losing the other cards', async () => {
+    const session = 'session-current';
+    storeState.pendingPermissionRequest = normalRequest;
+    storeState.pendingPermissionSessionId = session;
+    storeState.queuedPermissionRequests = {
+      [session]: [secondNormalRequest, dangerousRequest],
+      foreign: [{ ...normalRequest, id: 'foreign', sessionId: 'foreign', details: { path: '/private/other.md' } }],
+    };
+    const { rerender } = render(<DecisionSlot />);
+    const slot = screen.getByTestId('decision-slot');
+    const active = () => slot.getAttribute('data-permission-request-id');
+    const list = within(slot).getByRole('list', { name: '待你决定' });
+    expect(within(list).getAllByRole('button')).toHaveLength(3);
+    expect(list.textContent).not.toMatch(/other.md|workspace|rm -rf|Bash/);
+    expect(active()).toBe(dangerousRequest.id);
+    fireEvent.click(within(list).getByRole('button', { name: /读取文件 · source.md/ }));
+    expect(active()).toBe(secondNormalRequest.id);
+    expect(screen.getByTestId('permission-card').textContent).toContain('source.md');
+    storeState.queuedPermissionRequests[session].push(writebackRequest);
+    rerender(<DecisionSlot />);
+    expect(active()).toBe(secondNormalRequest.id);
+    expect(screen.getAllByTestId('permission-card')).toHaveLength(1);
+    fireEvent.keyDown(window, { key: 'y' });
+    await waitFor(() => expect(storeState.recordPermissionDecision).toHaveBeenCalledWith(
+      secondNormalRequest, 'once', session,
+    ));
+    expect(invoke.mock.calls.filter(([channel]) => channel === IPC_CHANNELS.AGENT_PERMISSION_RESPONSE))
+      .toEqual([[IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, secondNormalRequest.id, 'allow', session]]);
+    storeState.queuedPermissionRequests[session] = [dangerousRequest, writebackRequest];
+    rerender(<DecisionSlot />);
+    expect(active()).toBe(dangerousRequest.id);
+    expect(list.textContent).not.toContain('source.md');
+    fireEvent.click(within(list).getByRole('button', { name: /report.md/ }));
+    expect(active()).toBe(normalRequest.id);
+  });
+
+  it('resets a global selection when switching chats and hides the list for one approval', () => {
+    storeState.queuedPermissionRequests = {
+      'session-current': [dangerousRequest],
+      global: [{ ...normalRequest, sessionId: undefined }],
+      next: [{ ...dangerousRequest, id: 'next-danger', sessionId: 'next' }],
+    };
+    const { rerender } = render(<DecisionSlot />);
+    fireEvent.click(screen.getByRole('button', { name: /report.md/ }));
+    expect(screen.getByTestId('decision-slot').getAttribute('data-permission-request-id')).toBe(normalRequest.id);
+    currentSession.id = 'next';
+    rerender(<DecisionSlot />);
+    expect(screen.getByTestId('decision-slot').getAttribute('data-permission-request-id')).toBe('next-danger');
+    currentSession.id = 'empty';
+    rerender(<DecisionSlot />);
+    expect(screen.queryByRole('list', { name: '待你决定' })).toBeNull();
+    expect(screen.getByTestId('permission-card').textContent).toContain('report.md');
+  });
+
   it('三张请求只展示危险卡，卡头显示剩余两项，并按展示请求 id 裁决', async () => {
     storeState.pendingPermissionRequest = normalRequest;
     storeState.pendingPermissionSessionId = 'session-current';

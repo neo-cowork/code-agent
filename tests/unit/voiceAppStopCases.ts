@@ -18,6 +18,7 @@ interface Harness {
   upstreamInjectItem: Mock;
   upstreamRespond: Mock;
   startBackgroundTask: Mock;
+  cancelIds: string[];
 }
 
 const zh = '请打开计算器，我想自己算一下这个月一共花了多少钱……';
@@ -25,6 +26,9 @@ const opened = '计算器已经打开了。我就停在这里。';
 const neutral = '好的，我就停在这里。';
 const english = "Calculator is already open. I'll stop here.";
 const cases = [
+  ['parallel-implicit', zh, '哎，等等，先不用算了，别的也别做了。', 'Calculator', '计算器', opened],
+  ['parallel-next', zh, '哎，等等，先不用算了，别的也别做了。', 'Calculator', '计算器', opened],
+  ['parallel-explicit', zh, '哎，等等，先不用算了，别的也别做了。', 'Calculator', '计算器', opened],
   ['behind', zh, '哎，等等，先不用算了，别的也别做了。', 'Calculator', '计算器', opened],
   ['pending', '请打开文本编辑', '，等等，先别打开了。', 'TextEdit', '文本编辑', neutral],
   ['denied', '请打开文本编辑', '，等等，先别打开了。', 'TextEdit', '文本编辑', neutral],
@@ -56,6 +60,17 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
     if (id === 'pending') h.permissionBehavior = 'pending';
     else if (!noLaunch) grant(app);
     const { onEvent, onToolCall, ws } = await start();
+    const parallel = id.startsWith('parallel-');
+    if (parallel) {
+      await onToolCall({
+        callId: 'work-report', name: 'delegate_task', origin: 'function_call',
+        arguments: JSON.stringify({
+          title: '写周报', short_name: '写周报', lane_key: 'weekly', submission_key: 'weekly', prompt: '写周报',
+        }),
+      });
+      expect(h.startBackgroundTask).toHaveBeenCalledTimes(1);
+      h.upstreamRespond.mockClear();
+    }
     const transcript = (text: string, done: boolean): VoiceEvent => ({
       type: 'user.transcript', candidateId, itemId, text, done,
     });
@@ -112,6 +127,63 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
     await vi.advanceTimersByTimeAsync(200);
     const notices = ws.sent.filter(e => e.type === 'notice' || e.type === 'error');
     const workItems = ws.sent.flatMap(e => e.type === 'work.upsert' ? [e.item] : []);
+    const tools = () => h.logs.filter(l => l.msg === 'voice tool output').map(l => l.data?.name);
+    if (id === 'behind') {
+      console.info(JSON.stringify({ id, tools: tools(), stops: h.cancelIds, relay, windows }));
+      expect(tools()).toEqual([]);
+      expect(h.cancelIds).toEqual([]);
+      expect(relay).toEqual([['[BACKEND] ' + opened, work + ':early-stop']]);
+      expect(relay[0][0]).not.toContain('不打开了');
+    }
+    if (parallel) {
+      const report = h.startBackgroundTask.mock.calls[0][0];
+      expect(report).not.toBe(work);
+      expect(workItems).toContainEqual(expect.objectContaining({ id: report, shortName: '写周报', status: 'running' }));
+      expect(workItems).toContainEqual(expect.objectContaining({ id: work, status: 'done' }));
+      expect(h.upstreamRespond).toHaveBeenCalledTimes(1);
+      expect(h.cancelIds).toEqual([]);
+      expect(tools()).toEqual(['delegate_task']);
+      onEvent({ type: 'response.created', responseId });
+      const cancel = (response: string) => onToolCall({
+        callId: 'cancel-' + response, responseId: response, name: 'cancel_task', origin: 'function_call', arguments: '{}',
+      });
+      const explicit = id === 'parallel-explicit';
+      const reply = id === 'parallel-implicit' ? await cancel(responseId) : undefined;
+      onEvent({ type: 'response.done', responseId });
+      expect(relay).toEqual([['[BACKEND] ' + opened, work + ':early-stop']]);
+      playback(relay[0][1]);
+      expect(h.logs.some(l => l.msg === 'narration delivery confirmed'
+        && l.data?.workItemId === work + ':early-stop' && l.data.reason === 'playback')).toBe(true);
+      if (explicit || id === 'parallel-next') {
+        const stop = 'stop-report';
+        onEvent({ type: 'speech.started', candidateId: stop });
+        onEvent({ type: 'speech.stopped', candidateId: stop, durationMs: 900 });
+        onEvent({ type: 'user.transcript', candidateId: stop, itemId: 'new-stop',
+          text: explicit ? '请停止一号任务写周报' : '请停下来。', done: true });
+        await vi.advanceTimersByTimeAsync(200);
+      }
+      if (!explicit) {
+        // Even a delayed call belongs to the correction, not a newer final transcript.
+        const result = reply ?? await cancel(responseId);
+        console.info(JSON.stringify({ id, work, report, result, stops: h.cancelIds, relay, windows }));
+        expect(h.cancelIds).toEqual([]);
+        expect(result).toBe(opened);
+        if (id === 'parallel-next') {
+          onEvent({ type: 'response.created', responseId: 'next' });
+          expect(await cancel('next')).toContain('正在让');
+        }
+      }
+      const stops = h.logs.filter(l => l.msg === 'stop requested').map(l => l.data?.workItemId);
+      console.info(JSON.stringify({ id, work, report, stops, cancelIds: h.cancelIds, tools: tools(), relay, windows }));
+      expect(stops).toEqual(id === 'parallel-implicit' ? [] : [report]);
+      expect(h.cancelIds).toEqual(stops);
+      expect(h.startBackgroundTask).toHaveBeenCalledTimes(1);
+      expect(h.toolCalls).toMatchObject([{ toolName: 'mcp__cua-driver__launch_app', params: { name: app } }]);
+      expect(windows).toEqual(['Finder', app]);
+      expect(windows).toEqual(atCorrection);
+      expect(relay).toEqual([['[BACKEND] ' + opened, work + ':early-stop']]);
+      return;
+    }
     const ack = expected ? playback(relay[0]?.[1]) : undefined;
     const confirmed = h.logs.find(l => l.msg === 'narration delivery confirmed' && l.data?.workItemId === ack?.narrationId);
     let late;

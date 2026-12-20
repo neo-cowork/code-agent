@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import * as crypto from 'node:crypto';
 import type {
   ControlPlaneArtifactKind,
@@ -128,6 +129,9 @@ const AUDIT_COLUMNS = [
   'release_channel',
   'request_id',
   'request_method',
+  'source_ip',
+  'source_country',
+  'shared_key_count',
   'status_code',
   'subject_id',
   'subject_source',
@@ -247,6 +251,28 @@ function shouldSampleAudit(req: ControlPlaneRequestLike, rate: number, seed: str
   return bucket < rate;
 }
 
+function sourceFields(req: ControlPlaneRequestLike, env: NodeJS.ProcessEnv) {
+  // Only the Vercel ingress overwrites these headers. Ignore caller claims on other hosts.
+  const vercel = env.VERCEL === '1';
+  const address = vercel ? getHeader(req, 'x-vercel-forwarded-for')?.trim() : null;
+  const country = vercel ? getHeader(req, 'x-vercel-ip-country')?.trim() : null;
+  return {
+    source_ip: address && !address.includes('%') && isIP(address) ? address : null,
+    source_country: country && /^[A-Z]{2}$/.test(country) ? country : null,
+  };
+}
+
+function countSharedKeys(payload: Record<string, unknown>): number {
+  let count = 0;
+  for (const items of [payload.sharedProviders, payload.sharedServiceKeys, payload.sharedProviderKeys]) {
+    if (!Array.isArray(items)) continue;
+    for (const item of items) {
+      if (isRecord(item) && asString(item.apiKey)) count++;
+    }
+  }
+  return count;
+}
+
 function buildBaseRow(
   req: ControlPlaneRequestLike,
   args: {
@@ -292,6 +318,7 @@ function buildEnvelopeRow<TPayload>(
     entitlement_plan: asString(entitlement.plan),
     entitlement_reason: asString(entitlement.reason),
     entitlement_status: asString(entitlement.status),
+    shared_key_count: outcome === 'served' ? countSharedKeys(payload) : 0,
     key_id: envelope.keyId ?? null,
     payload_version: asString(payload.version),
     release_channel: asString(release.channel),
@@ -365,12 +392,14 @@ async function postAuditRowToPostgres(
 }
 
 async function postAuditRow(
+  req: ControlPlaneRequestLike,
   config: ControlPlaneAuditConfig,
   row: Record<string, unknown>,
   env: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch,
   postgresFactory?: PostgresAuditFactory,
 ): Promise<ControlPlaneAuditResult> {
+  Object.assign(row, sourceFields(req, env));
   if (config.mode === 'supabase') {
     return postAuditRowToSupabase(config, row, fetchImpl, env);
   }
@@ -386,7 +415,9 @@ export async function recordControlPlaneAuditEvent<TPayload>(
   if (!config) {
     return { ok: true, skippedReason: 'audit_not_configured' };
   }
-  if (!shouldSampleAudit(req, readAuditSampleRate(env), options.envelope.contentHash)) {
+  // Record all config decisions, including anonymous denials. Other artifacts remain sampled.
+  if (options.envelope.kind !== 'cloud_config'
+    && !shouldSampleAudit(req, readAuditSampleRate(env), options.envelope.contentHash)) {
     return { ok: true, skippedReason: 'audit_sampled_out' };
   }
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
@@ -396,6 +427,7 @@ export async function recordControlPlaneAuditEvent<TPayload>(
 
   try {
     return await postAuditRow(
+      req,
       config,
       buildEnvelopeRow(
         req,
@@ -425,7 +457,8 @@ export async function recordControlPlaneAuditError(
   if (!config) {
     return { ok: true, skippedReason: 'audit_not_configured' };
   }
-  if (!shouldSampleAudit(req, readAuditErrorSampleRate(env), `${options.kind}:${options.errorCode}:${options.statusCode}`)) {
+  if (options.kind !== 'cloud_config'
+    && !shouldSampleAudit(req, readAuditErrorSampleRate(env), `${options.kind}:${options.errorCode}:${options.statusCode}`)) {
     return { ok: true, skippedReason: 'audit_sampled_out' };
   }
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
@@ -435,6 +468,7 @@ export async function recordControlPlaneAuditError(
 
   try {
     return await postAuditRow(
+      req,
       config,
       buildBaseRow(req, {
         kind: options.kind,

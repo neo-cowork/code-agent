@@ -1,0 +1,24 @@
+name: Isolate Neo cloud
+description: Route tests to a job-local fixture and block Neo production DNS on disposable runners
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        NEO_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+      run: |
+        set -euo pipefail
+        node "$GITHUB_ACTION_PATH/guard.mjs"
+        dir=$(mktemp -d)
+        # Keep RUNNER_TRACKING_ID so Actions reaps the fixture at job teardown.
+        node "$GITHUB_ACTION_PATH/fixture.mjs" > "$dir/url" 2>"$dir/error" </dev/null &
+        for i in {1..100}; do
+          if grep -Eq '^http://127\.0\.0\.1:[0-9]+$' "$dir/url"; then
+            echo "CLOUD_API_URL=$(cat "$dir/url")" >> "$GITHUB_ENV"
+            echo "Neo CI cloud isolated at $(cat "$dir/url")"
+            exit 0
+          fi
+          sleep 0.1
+        done
+        cat "$dir/error" >&2
+        exit 1

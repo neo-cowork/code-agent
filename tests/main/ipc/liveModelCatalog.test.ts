@@ -936,4 +936,38 @@ describe('live model catalog cache via handleDiscoverModels', () => {
     expect(reappeared.models.map((m) => m.id)).toEqual(['mimo-a', 'mimo-b']);
     expect(reappeared.confirmedRemovedIds).toBeUndefined();
   });
+
+  it.each([
+    '<html>Sign in</html>',
+    'null',
+    '{"items":[]}',
+    '{"data":{}}',
+    '{"error":{"message":"denied"},"data":[]}',
+    '{"models":[{"name":"models/ "}]}',
+    '{"data":[{"id":"mimo-b"},{}]}',
+  ])('never confirms retirement from malformed HTTP 200: %s', async (body) => {
+    vi.useFakeTimers();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => Response.json({ data: [{ id: 'mimo-a' }, { id: 'mimo-b' }] }))
+      .mockImplementation(async () => new Response(body));
+    const payload = { provider: 'xiaomi', baseUrl: 'https://invalid-list.test/v1', apiKey: 'fixture', liveCatalog: true };
+    const initial = await handleDiscoverModels(payload);
+    expect(initial.models.map(m => m.id)).toEqual(['mimo-a', 'mimo-b']);
+    vi.advanceTimersByTime(LIVE_MODEL_CATALOG_TIMEOUTS.PERSISTENCE_TTL_MS);
+    const first = await handleDiscoverModels(payload);
+    vi.advanceTimersByTime(LIVE_MODEL_CATALOG_TIMEOUTS.SHORT_LISTING_RECHECK_MS);
+    const second = await handleDiscoverModels({ ...payload, forceRefresh: true });
+    const snapshot = await handleDiscoverModels({ ...payload, snapshotOnly: true });
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    for (const result of [second, first, snapshot]) {
+      expect(result.models).toEqual(initial.models);
+      expect(result).toMatchObject({ source: 'cache', stale: true, error: { code: 'INVALID_MODEL_LIST' } });
+      expect(result.pendingRecheck).toBeUndefined();
+      expect(result.confirmedRemovedIds).toBeUndefined();
+    }
+
+    const cold = await handleDiscoverModels({ ...payload, baseUrl: 'https://cold.test/v1' });
+    expect(cold).toMatchObject({ success: false, models: [], error: { code: 'INVALID_MODEL_LIST' } });
+    expect(await handleDiscoverModels({ ...payload, liveCatalog: false })).toMatchObject({ success: true });
+  });
 });
