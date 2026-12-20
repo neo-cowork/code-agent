@@ -1,4 +1,4 @@
-import { observeCloudRequest, trackCloudRequest } from '../services/cloudRun/cloudObservation';
+import { cloudSingleRequestOptions, observeCloudRequest, trackCloudRequest } from '../services/cloudRun/cloudObservation';
 // ============================================================================
 // Subagent Executor - Executes subtasks with limited tool access
 // Enhanced with unified pipeline (T4)
@@ -634,18 +634,18 @@ export class SubagentExecutor {
           executionRunId,
           context.modelConfig,
           effectiveSignal,
-          (useAiSdk
-            ? inferenceViaAiSdk(inferenceMessages as unknown as Parameters<typeof inferenceViaAiSdk>[0], toolDefinitions, context.modelConfig, undefined, effectiveSignal, { requestTimeoutMs: subagentRequestTimeoutMs })
-            : this.modelRouter.inference(
-                providerMessages,
-                toolDefinitions,
-                context.modelConfig,
-                () => {}, // No streaming for subagents
-                effectiveSignal,
-              )
-          ).finally(markRequestEnd),
-          trackCloudRequest(providerMessages, undefined),
-        );
+          maxTokens => {
+            const config = maxTokens === undefined ? context.modelConfig : { ...context.modelConfig, maxTokens };
+            const single = maxTokens === undefined ? undefined
+              : cloudSingleRequestOptions;
+            return useAiSdk
+              ? inferenceViaAiSdk(inferenceMessages as unknown as Parameters<typeof inferenceViaAiSdk>[0],
+                toolDefinitions, config, undefined, effectiveSignal, { requestTimeoutMs: subagentRequestTimeoutMs, ...single })
+              : this.modelRouter.inference(providerMessages, toolDefinitions, config, () => {}, effectiveSignal, single);
+          },
+          trackCloudRequest(useAiSdk ? inferenceMessages as unknown as Parameters<typeof trackCloudRequest>[0] : providerMessages, undefined),
+          toolDefinitions,
+        ).finally(markRequestEnd);
         const inferenceDuration = Date.now() - inferenceStartedAt;
         markProgress();
 
