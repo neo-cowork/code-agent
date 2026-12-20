@@ -46,7 +46,7 @@ afterEach(cleanup);
 
 describe('InputAddMenu 能力入口', () => {
   it.each([false, true])('MCP enabled=%s 时按启用状态展示，选中和取消均传回原条目', (enabled) => {
-    const server = { kind: 'mcp', id: 'puppeteer', label: 'Puppeteer', description: '浏览器自动化', selected: false, status: 'lazy', enabled };
+    const server = { kind: 'mcp', id: 'puppeteer', label: 'puppeteer', description: '浏览器自动化', selected: false, status: 'lazy', enabled };
     registryState.mcpServers = [server];
     render(<InputAddMenu onFileSelect={vi.fn()} onSelectCapability={selectCapability} />);
     for (const selected of [false, true]) {
@@ -58,7 +58,7 @@ describe('InputAddMenu 能力入口', () => {
       const row = screen.getByTestId('input-add-submenu-item-puppeteer');
       expect(!!row.querySelector('.text-badge-success')).toBe(enabled && selected);
       if (selected) expect(screen.getByLabelText(enabled ? '已选中' : '已选，但本轮不会调用')).toBeTruthy();
-      fireEvent.click(screen.getByText(server.label));
+      fireEvent.click(screen.getByText('Puppeteer'));
       expect(selectCapability).toHaveBeenLastCalledWith(registryState.mcpServers[0]);
     }
     expect(selectCapability).toHaveBeenCalledTimes(2);
