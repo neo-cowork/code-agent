@@ -1,3 +1,4 @@
+import { invokeAgentEngine, invokeSession } from './sessionCommands';
 import { create } from 'zustand';
 import { useSessionLoadRecoveryStore, sessionLoadErrorCode } from './sessionLoadRecovery';
 import type { Session, Message, SessionTask, TodoItem, StreamRecoverySnapshot, UserQuestionRequest } from '@shared/contract';
@@ -43,22 +44,6 @@ function clearOpenSession(set: (partial: Partial<SessionState>) => void, session
   useAppStore.getState().syncActiveAgentForSession(null);
   useAppStore.getState().syncWorkbenchForSession(null);
   set({ ...(sessions ? { sessions } : {}), currentSessionId: null, messages: [], todos: [], sessionTasks: [], streamSnapshot: null, isLoading: false, isHydratingSession: false });
-}
-
-async function invokeSession<T>(action: string, payload?: unknown): Promise<T> {
-  const response = await window.domainAPI?.invoke<T>(IPC_DOMAINS.SESSION, action, payload);
-  if (!response?.success) {
-    throw Object.assign(new Error(response?.error?.message || `Session action failed: ${action}`), { code: response?.error?.code });
-  }
-  return response.data as T;
-}
-
-async function invokeAgentEngine<T>(action: string, payload?: unknown): Promise<T> {
-  const response = await window.domainAPI?.invoke<T>(IPC_DOMAINS.AGENT_ENGINE, action, payload);
-  if (!response?.success) {
-    throw new Error(response?.error?.message || `Agent Engine action failed: ${action}`);
-  }
-  return response.data as T;
 }
 
 // switchSession 竞态保护计数器
@@ -269,6 +254,7 @@ interface SessionActions {
   createSession: (title?: string, options?: CreateSessionOptions) => Promise<Session | null>;
   /** In-flight createSession promise, if any — send path awaits this to rebind to the new session. */
   getPendingSessionCreate: () => Promise<Session | null> | null;
+  closeSession: (sessionId: string) => Promise<void>;
   switchSession: (sessionId: string, options?: { force?: boolean; preserveSecondaryPages?: boolean }) => Promise<void>;
   refreshContextHealth: (sessionId?: string) => Promise<ContextHealthState | null>;
   deleteSession: (sessionId: string) => Promise<void>;
@@ -370,6 +356,15 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
         }
         set({ isCreatingSession: false });
       }
+    },
+
+    closeSession: async (sessionId) => {
+      const version = _switchCounter;
+      const stillOpen = () => version === _switchCounter && get().currentSessionId === sessionId
+        && !get().isCreatingSession && !get().isHydratingSession;
+      if (!stillOpen()) return;
+      await invokeSession('close', { sessionId });
+      if (stillOpen()) clearOpenSession(set);
     },
 
     switchSession: async (sessionId: string, options) => {
