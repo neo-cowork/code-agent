@@ -33,6 +33,26 @@ describe('processFile image validation', () => {
     expect(show).toHaveBeenCalledWith('error', expect.stringMatching(/photo.png.*damaged.*extension/));
   });
 
+  it('rejects prose mentioning an SVG tag in notes.png without uploading', async () => {
+    stubImage();
+    expect(await upload('Use <svg> for icons.', 'notes.png')).toBeNull();
+    expect(show).toHaveBeenCalledWith('error', expect.stringMatching(/notes.png.*damaged.*extension/));
+    expect(getPathForFile).not.toHaveBeenCalled();
+  });
+
+  it('decodes SVG even after a long XML comment', async () => {
+    const decode = stubImage().mockReturnValue(true);
+    const svg = '<!--' + 'x'.repeat(4096) + '--><svg xmlns="http://www.w3.org/2000/svg"/>';
+    expect(await upload(svg, 'icon.svg', 'image/svg+xml')).toMatchObject({ type: 'image' });
+    expect(decode).toHaveBeenCalledOnce();
+  });
+
+  it('checks browser decoding for ICO', async () => {
+    const decode = stubImage().mockReturnValue(true);
+    expect(await upload('\0\0\x01\0\x01\0', 'favicon.ico', 'image/x-icon')).toMatchObject({ type: 'image' });
+    expect(decode).toHaveBeenCalledOnce();
+  });
+
   it('rejects a truncated PNG despite its signature', async () => {
     const decode = stubImage();
     expect(await upload(atob(pngData).slice(0, 10))).toBeNull();

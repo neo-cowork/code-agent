@@ -2,8 +2,8 @@
 // AttachmentPreview - Display attachments in messages
 // ============================================================================
 
-import { ImageFailureMessage } from './ImageFailureMessage';
 import React, { useEffect, useMemo, useState } from 'react';
+import { ImageFailureMessage } from './ImageFailureMessage';
 import {
   AlertCircle,
   Archive,
