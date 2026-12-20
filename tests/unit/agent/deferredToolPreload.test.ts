@@ -275,6 +275,8 @@ describe('deferred tool preload', () => {
     '不用再来打搅我',
     '请勿打扰我',
     '别打扰我休息',
+    '别打扰我！',
+    '晚上十点到早上八点之间别打扰我。',
     'Please change this role proactivity to daily',
     'From now on only message me once a day and never bring up weather',
     'One message a day is enough',
@@ -292,6 +294,10 @@ describe('deferred tool preload', () => {
     '每天早上我都会看天气',
     '这份报告别打扰到客户',
     '别打扰我妈休息',
+    '请把“别打扰我！”翻译成英文',
+    '给我写张便签，提醒大家别打扰我室友休息',
+    '翻译「别打扰我休息。」',
+    '不要打搅我邻居',
     '这份报告别打扰我们的客户',
     '请把“别打扰我”翻译成英文',
     '翻译一下「不要来打搅我」',
@@ -304,6 +310,24 @@ describe('deferred tool preload', () => {
     }))).not.toContain('set_role_proactivity');
     expect(getTextForegroundToolNamesForPrompt(content))
       .not.toContain('set_role_proactivity');
+  });
+
+  it.each([
+    ['晚上十点后别打扰我', '免打扰到几点结束？', '到早上七点。', true],
+    ['晚上十点后别打扰我', '免打扰到几点结束？', '07:30', true],
+    ['晚上十点后别打扰我', '免打扰到几点结束？', '早上七点有会', false],
+    ['晚上十点后别打扰我', '明早几点开会？', '早上七点', false],
+    ['帮我整理日程', '免打扰到几点结束？', '早上七点', false],
+  ] as const)('scopes quiet-hours follow-up to the pending question: %s / %s / %s', (request, question, content, expected) => {
+    const history = [
+      { id: 'm1', role: 'user' as const, content: request, timestamp: 1 },
+      { id: 'm2', role: 'assistant' as const, content: question, timestamp: 2 },
+    ];
+    const messages = [...history, { id: 'm3', role: 'user' as const, content, timestamp: 3 }];
+    const preload = getDeferredToolsToPreloadForTurn({ ...runtime({ messages }), foregroundToolFace: true });
+    const foreground = getTextForegroundToolNamesForPrompt(content, undefined, undefined, history);
+    expect(preload.includes('set_role_proactivity')).toBe(expected);
+    expect(foreground.includes('set_role_proactivity')).toBe(expected);
   });
 
   it('does not preload set_role_proactivity for unrelated English weather or daily talk', () => {

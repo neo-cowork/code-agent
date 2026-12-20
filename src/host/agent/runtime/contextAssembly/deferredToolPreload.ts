@@ -145,7 +145,10 @@ export function getDeferredToolsToPreloadForTurn(
 
   // 用户通常只会说“每天一次”或“少烦我”，不会点名 deferred 工具。执行层仍负责
   // attended-only 与 force-confirm；这里与前台 allowlist 共用同一判据，只送 schema。
-  if (isRoleProactivityChatIntent(userText)) {
+  const priorMessages = runtime.foregroundToolFace && !runtime.unattendedTurn
+    ? runtime.messages.slice(0, runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound'))
+    : undefined;
+  if (isRoleProactivityChatIntent(userText, priorMessages)) {
     tools.add('set_role_proactivity');
   }
 
@@ -166,9 +169,7 @@ export function getDeferredToolsToPreloadForTurn(
   for (const toolName of getNativeConnectorToolNamesForIntent({
     userText,
     allowedConnectorIds: runtime.toolScope?.allowedConnectorIds,
-    priorMessages: runtime.foregroundToolFace && !runtime.unattendedTurn
-      ? runtime.messages.slice(0, runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound'))
-      : undefined,
+    priorMessages,
   })) {
     tools.add(toolName);
   }
