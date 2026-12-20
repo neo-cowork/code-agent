@@ -1,12 +1,30 @@
 import React, { useState } from 'react';
 import { Anchor, ChevronDown, ChevronRight } from 'lucide-react';
 import type { TurnHookActivity } from '@shared/contract/turnTimeline';
+import { readableRuleName } from '@shared/contract/hookFailures';
+import { hookFailures } from '../../../i18n/hookFailures';
 import { useI18n } from '../../../hooks/useI18n';
 import type { Translations } from '../../../i18n';
 import { getHookEventLabel } from '../../../i18n/hookEventLabels';
 import { interpolatePlural } from '../../../i18n/interpolate';
 
 type HookItem = TurnHookActivity['items'][number];
+
+function HookFailureDetails({ item }: { item: HookItem }) {
+  const { language } = useI18n();
+  const copy = hookFailures[language];
+  const lines = (item.failures ?? []).map(({ kind, name, source }) => {
+    const advice = kind === 'unknown' ? '' : kind === 'timeout' || kind === 'request_failed' ? copy.retry : copy.check;
+    return copy.format
+      .replace('{name}', () => readableRuleName(name) ?? copy.unnamed)
+      .replace('{source}', copy[source])
+      .replace('{reason}', copy[kind]) + (advice ? (language === 'en' ? ' ' : '') + advice : '');
+  });
+  if (lines.length < (item.errorCount ?? 0)) lines.push(copy.missing);
+  return lines.map((line, index) => (
+    <div key={index} data-testid="hook-failure-detail" className="mt-1 break-words text-zinc-300">{line}</div>
+  ));
+}
 
 function getHookReason(item: HookItem, labels: Translations['turnHooks']): string | undefined {
   const { reason } = item;
@@ -97,6 +115,7 @@ export const HookExecutionBanner: React.FC<{
                       {outcome}
                     </span>
                   </div>
+                  {(item.errorCount ?? 0) > 0 && <HookFailureDetails item={item} />}
                   {reason && (
                     <div className="mt-0.5 truncate text-badge-warning/70" title={reason}>
                       {labels.reason.replace('{reason}', () => reason)}
