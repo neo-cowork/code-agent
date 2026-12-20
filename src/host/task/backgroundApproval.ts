@@ -1,6 +1,7 @@
+import type { RequestedOutputs } from './requestedOutputSlots';
 import type { AgentRunOptions } from '../research/types';
 
-export type BackgroundRunOptions = AgentRunOptions & { confirmBeforeRun?: boolean };
+export type BackgroundRunOptions = AgentRunOptions & { confirmBeforeRun?: boolean; requestedOutputs?: RequestedOutputs };
 
 // Admission records the lane policy only. The lane may never request permission.
 export function approvalReceipt(options: BackgroundRunOptions | undefined, locale: 'zh' | 'en'): string {
