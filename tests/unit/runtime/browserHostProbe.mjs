@@ -133,7 +133,8 @@ async function main() {
     if (key.startsWith('AGENT_NEO_')) delete process.env[key];
   }
   process.env.CODE_AGENT_DATA_DIR = root;
-  process.env.AGENT_NEO_BUNDLED_RUNTIME_ROOT = scenario === 'isolation' ? repo : root;
+  process.env.AGENT_NEO_BUNDLED_RUNTIME_ROOT = ['isolation', 'launch'].includes(scenario) ? repo : root;
+  if (scenario === 'launch') process.env.PLAYWRIGHT_BROWSERS_PATH = root;
   process.env.NODE_OPTIONS = '--require=must-not-be-inherited';
   process.env.CODE_AGENT_WEB_AUTH_TOKEN = 'sentinel';
   instrument();
@@ -147,6 +148,8 @@ async function main() {
   const job = options => runBrowserJob('htmlToPdf', { html: 'test' }, options);
   if (scenario === 'isolation') {
     await isolation(htmlToPdf);
+  } else if (scenario === 'launch') {
+    await expectError(htmlToPdf('test'), /^host-job-failed$/);
   } else if (scenario === 'missing') {
     await expectError(htmlToPdf('test'), /PDF 导出需要 Playwright Chromium：Playwright package is unavailable/);
     assert.equal(installs, 0);

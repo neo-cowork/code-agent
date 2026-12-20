@@ -1,14 +1,14 @@
 import { BROWSER_HOST_TIMEOUTS } from '../../../shared/constants/timeouts';
-import { ASSET, VERSION, type BrowserRequest, type ChildMessage, type ParentMessage } from './protocol';
+import { ASSET, VERSION, diagnostic, type BrowserRequest, type ChildMessage, type ParentMessage } from './protocol';
 import { renderPdf } from './renderPdf';
 
 const controller = new AbortController();
 let active: string | undefined;
-let prepared: (() => void) | undefined;
+let prepared: ((available: boolean) => void) | undefined;
 
 function cancel() {
   controller.abort();
-  prepared?.();
+  prepared?.(false);
 }
 
 function send(message: ChildMessage, terminal = false) {
@@ -33,7 +33,7 @@ async function run(request: BrowserRequest) {
     }
     const value = await renderPdf(payload.html, {
       ...resolver,
-      prepareRuntimeAsset: () => new Promise<void>((resolve) => {
+      prepareRuntimeAsset: () => new Promise<boolean>((resolve) => {
         signal.throwIfAborted();
         prepared = resolve;
         send({ type: 'prepare', requestId, assetId: ASSET });
@@ -42,9 +42,11 @@ async function run(request: BrowserRequest) {
     signal.throwIfAborted();
     send({ type: 'result', requestId, value }, true);
   } catch (error) {
-    const unavailable = error instanceof Error && error.message === 'browser-unavailable';
-    const code = signal.aborted ? 'host-cancelled' : unavailable ? 'browser-unavailable' : 'host-job-failed';
-    send({ type: 'error', requestId, code }, true);
+    const reason = error instanceof Error ? error.message : undefined;
+    const code = signal.aborted ? 'host-cancelled'
+      : reason === 'browser-unavailable' || reason === 'browser-load-failed' ? reason : 'host-job-failed';
+    const detail = diagnostic(error instanceof Error ? error.cause ?? error : error);
+    send({ type: 'error', requestId, code, detail }, true);
   } finally {
     if (!process.connected) process.exit(0);
   }
@@ -64,7 +66,7 @@ process.on('message', (message: ParentMessage) => {
   } else if (active === message.requestId) {
     if (message.type === 'cancel') cancel();
     if (message.type === 'prepared') {
-      prepared?.();
+      prepared?.(message.available);
       prepared = undefined;
     }
   }

@@ -27,6 +27,9 @@ export async function htmlToPdf(html: string): Promise<Buffer> {
     if (error instanceof Error && error.message === 'browser-unavailable') {
       throw new Error(`${PLAYWRIGHT_UNAVAILABLE_PREFIX}：Playwright package is unavailable in this runtime; prepare local browser automation components or use system Chrome after the package is present.`, { cause: error });
     }
+    if (error instanceof Error && error.message === 'browser-load-failed') {
+      throw new Error(`${PLAYWRIGHT_UNAVAILABLE_PREFIX}：${error.message}`, { cause: error });
+    }
     throw error;
   }
 }

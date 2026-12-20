@@ -1,5 +1,7 @@
-import type { ASSET } from './protocol';
+import { createLogger } from '../../services/infra/logger';
+import { diagnostic, type ASSET } from './protocol';
 
+const logger = createLogger('BrowserHost');
 const pending = new Map<typeof ASSET, Promise<boolean>>();
 
 export function prepareAsset(id: typeof ASSET): Promise<boolean> {
@@ -9,7 +11,10 @@ export function prepareAsset(id: typeof ASSET): Promise<boolean> {
     if (!service.isUpdateServiceInitialized()) return false;
     await service.prepareRuntimeAssetOnDemand(id);
     return true;
-  }).catch(() => false).finally(() => pending.delete(id));
+  }).catch((error: unknown) => {
+    logger.warn('Runtime asset preparation failed', { id, detail: diagnostic(error) });
+    return false;
+  }).finally(() => pending.delete(id));
   pending.set(id, task);
   return task;
 }

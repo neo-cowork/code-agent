@@ -3,7 +3,9 @@ import { loadPlaywrightChromium, type PlaywrightLoadOptions } from '../playwrigh
 export async function renderPdf(html: string, options: PlaywrightLoadOptions, signal: AbortSignal): Promise<Buffer> {
   const playwright = await loadPlaywrightChromium(options);
   if (!playwright.ok || !playwright.chromium) {
-    throw new Error('browser-unavailable');
+    throw new Error(playwright.missingPackage ? 'browser-unavailable' : 'browser-load-failed', {
+      cause: playwright.error,
+    });
   }
   signal.throwIfAborted();
   const { chromium } = playwright;

@@ -3,19 +3,21 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { BROWSER_HOST_TIMEOUTS as limits } from '../../../shared/constants/timeouts';
 import { getUserDataPath } from '../../platform/appPaths';
+import { createLogger } from '../../services/infra/logger';
 import { prepareAsset } from './assetBridge';
 import { ASSET, BROWSER_HOST_BUNDLE, VERSION, type BrowserRequest, type ChildMessage, type ParentMessage } from './protocol';
 
+const logger = createLogger('BrowserHost');
 const queue = new Set<() => void>();
 let busy = false;
 
 function childEnvironment(): NodeJS.ProcessEnv {
   const allowed = new Set([
-    'PATH', 'HOME', 'USERPROFILE', 'LOCALAPPDATA', 'SystemRoot', 'TEMP', 'TMP', 'TMPDIR',
+    'PATH', 'HOME', 'USERPROFILE', 'LOCALAPPDATA', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'APPDATA', 'TEMP', 'TMP', 'TMPDIR',
     'LANG', 'LC_ALL', 'TZ', 'XDG_CACHE_HOME', 'PLAYWRIGHT_BROWSERS_PATH', 'AGENT_NEO_RESOURCE_DIR',
   ]);
   return Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    allowed.has(key) || /^AGENT_NEO_.*RUNTIME.*(?:ROOT|MANIFEST)$/.test(key)));
+    allowed.has(process.platform === 'win32' ? key.toUpperCase() : key) || /^AGENT_NEO_.*RUNTIME.*(?:ROOT|MANIFEST)$/.test(key)));
 }
 
 function execute(request: BrowserRequest, signal: AbortSignal): Promise<Buffer> {
@@ -31,6 +33,7 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<Buffer> 
     const { requestId } = request;
     let result: Buffer | undefined;
     let failure: string | undefined;
+    let detail: string | undefined;
     let started = false;
     let asked = false;
     let escalation: NodeJS.Timeout | undefined;
@@ -82,6 +85,7 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<Buffer> 
           break;
         case 'error':
           failure = message.code;
+          detail = message.detail;
           break;
         default:
           crash();
@@ -92,11 +96,14 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<Buffer> 
       if (!result && !failure) crash();
     });
     // close follows exit (or failed spawn) and IPC closure. Never release the slot on a message.
-    child.once('close', (code) => {
+    child.once('close', (code, exitSignal) => {
       clearTimeout(escalation);
       signal.removeEventListener('abort', cancel);
-      if (failure || code !== 0 || !result) reject(new Error(failure ?? 'host-crashed'));
-      else resolve(result);
+      if (failure || code !== 0 || !result) {
+        const reason = failure ?? 'host-crashed';
+        logger.warn('Browser job failed', { operation: request.operation, reason, detail, code, exitSignal });
+        reject(new Error(reason));
+      } else resolve(result);
     });
   });
 }
