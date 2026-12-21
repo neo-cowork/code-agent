@@ -9,6 +9,7 @@ import {
   getSessionStatusPresentation,
   matchesSessionStatusFilter,
 } from '../../../src/renderer/utils/sessionPresentation';
+import { parseCronRunDigest } from '../../../src/shared/cronRunDigest';
 import type { CronJobExecution } from '../../../src/shared/contract/cron';
 
 describe('getSessionStatusPresentation', () => {
@@ -346,6 +347,23 @@ describe('scheduled run completed badge presentation', () => {
     });
     expect(manualCompleted.kind).toBe('done');
     expect(manualCompleted.showBadge).toBe(false);
+  });
+
+  it('shows Incomplete for cron_not_done even when the persisted session status is error (FB-4605)', () => {
+    const cronExecution: CronJobExecution = {
+      ...ownSucceededExecution,
+      runsOn: 'local',
+      result: { digest: parseCronRunDigest('<cron_summary>\noutcome: not_done\n</cron_summary>') },
+    };
+
+    for (const [language, label] of [['zh', '未完成'], ['en', 'Incomplete']] as const) {
+      // SidebarSessionItem resolves the terminal session first, then applies the run badge.
+      const status = getSessionStatusPresentation({ sessionStatus: 'error', language });
+      expect(getSidebarCronRunStatusLabel({ status, cronExecution, language })).toMatchObject({
+        testId: 'sidebar-cron-run-incomplete',
+        label,
+      });
+    }
   });
 
   it('honors actual cronExecution verdict instead of marking denied, incomplete, skipped, or failed runs completed', () => {
