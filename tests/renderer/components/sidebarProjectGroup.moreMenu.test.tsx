@@ -98,7 +98,6 @@ function renderGroup(overrides: Partial<Parameters<typeof SidebarProjectGroup>[0
     handleSetSidebarProjectStatus: vi.fn(),
     handleSetSidebarProjectDescription: vi.fn(),
     createWorkspaceChat: vi.fn(),
-    openWorkspacePreview: vi.fn(),
     buildProjectDrawerSessions: () => [],
     sessionItemProps: sharedSessionProps(),
     ...overrides,
