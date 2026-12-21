@@ -40,6 +40,9 @@ export function formatAgentNoticeToast(event: AgentNoticeEvent, t: Translations)
       return an.delegateModeActive;
     case 'agent_routed': {
       const language = t === languages.en ? 'en' : 'zh';
+      // Explicit .md routing preserves frontmatter name as both id and name
+      // (parseAgentMd → getPredefinedAgent → resolveExplicitAgentRouting).
+      // Unrelated auto-routing names have no role entry and stay verbatim.
       const id = params.agentName ?? '';
       const names = useRoleLabelsStore.getState().names[language];
       return interpolate(an.agentRouted, { agentName: Object.hasOwn(names, id) ? resolveRoleName(id, language) : id });

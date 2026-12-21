@@ -90,6 +90,15 @@ describe('SidebarRoster', () => {
     expect(rows.queryByTitle('正在工作')).toBeNull();
   });
 
+  it('keeps uncached routing names raw and localizes a visual save before the list arrives', () => {
+    const handoff = () => formatAgentNoticeToast({
+      reasonCode: 'agent_routed', params: { agentName: '数据分析师' },
+    }, languages.en);
+    expect(handoff()).toBe('Handed this to "数据分析师"');
+    useRoleLabelsStore.getState().setRoleLabel({ roleId: '数据分析师', displayName: '知微' });
+    expect(handoff()).toBe('Handed this to "Zhiwei"');
+  });
+
   it.each(['zh', 'en'] as const)('uses the same four names on project chips, team candidates, roster and handoff (%s)', async (language) => {
     useAppStore.setState({ language });
     const entries = [

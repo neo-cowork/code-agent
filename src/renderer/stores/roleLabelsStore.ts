@@ -29,7 +29,9 @@ type RoleIdentity = Pick<RolePanelEntry, 'roleId' | 'displayName' | 'profession'
 function buildRoleName(role: RoleIdentity, language: 'zh' | 'en'): string {
   if (role.source === 'orphan') return languages[language].sidebar.roster.orphan;
   const name = role.displayName?.trim() || role.roleId;
-  return role.source === 'builtin' ? localizeBuiltinRole(role.roleId, { name }, language).name : name;
+  if (role.source === 'user' || role.source === 'project') return name;
+  // A visual save can arrive before listRoles. Use the same built-in lookup as resolveRoleLabel.
+  return localizeBuiltinRole(role.roleId, { name }, language).name;
 }
 
 // Presentation only: IDs in commands and persisted messages stay unchanged.
