@@ -34,7 +34,9 @@ function teamProgress(state: AgentTeamCheckpointState, filter?: string): Partial
     && n.dependsOn.every(id => state.taskGraph.some(d => d.id === id && d.status === 'completed')));
   if (!ready.length || ready.some(n => !n.definition?.waitFor
     || (n.definition.waitFor === 'handoff' && n.dependsOn.length)
-    || (n.definition.waitFor === 'assignment' && n.revision))) return { members };
+    || (n.definition.waitFor !== 'input' && n.revision)
+    || (n.definition.waitFor === 'input' && state.mailbox.pending.some(m =>
+      m.agentId === n.id && m.origin?.senderKind === 'user' && !m.revision)))) return { members };
   if (ready.some(n => n.definition?.waitFor === 'input')) return { members, waiting: 'input' };
   const task = ready[0];
   return { members, stall: { taskId: task.id, owner: state.parentRunId,
@@ -131,7 +133,7 @@ export class TeamRecordRepository {
     }
     const identity = 'submissionId' in command
       ? eventKey(kind, command.submissionId, command.reviewerId)
-      : revision ? eventKey(kind, taskId, revision) : eventKey(kind, taskId);
+      : revision ? eventKey(kind, taskId, String(revision)) : eventKey(kind, taskId);
     // The receipt lives for the run, even if a post and its delivery rows have been lost.
     if (this.db.prepare('SELECT 1 FROM team_handoffs WHERE scope=? AND event_key=?').get(scope, identity)) return;
     const counter = this.db.prepare('UPDATE team_records SET last_seq=last_seq+1 WHERE scope=? RETURNING last_seq')
@@ -169,11 +171,12 @@ export class TeamRecordRepository {
         ORDER BY seq LIMIT ?`).all(scope, after, memberId ?? null, memberId ?? null, memberId ?? null, limit + 1) as { body: string }[];
       const hasMore = rows.length > limit;
       const posts = rows.slice(0, limit).map(decode);
-      const row = head && this.db.prepare(`SELECT state_json FROM durable_run_checkpoints
-        WHERE run_id=? ORDER BY checkpoint_seq DESC LIMIT 1`).get(query.runId) as { state_json: string } | undefined;
-      const state = row && JSON.parse(row.state_json);
+      const row = head && this.db.prepare(`SELECT c.state_json, r.status FROM durable_run_checkpoints c
+        JOIN durable_runs r USING(run_id) WHERE c.run_id=? ORDER BY c.checkpoint_seq DESC LIMIT 1`).get(query.runId) as { state_json: string; status: string } | undefined;
+      const state: unknown = row && JSON.parse(row.state_json);
       const progress = isAgentTeamCheckpointState(state) && key(state.scope) === scope && state.revisions
         ? teamProgress(state, memberId) : {};
+      if (row && row.status !== 'running') delete progress.stall;
       return { ...progress, posts, through, hasMore, nextAfter: hasMore ? posts[posts.length - 1].seq : through,
         incomplete: head?.missing_prefix !== 0 || head.total !== through || after > through };
     })();

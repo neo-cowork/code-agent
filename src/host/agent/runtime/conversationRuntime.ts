@@ -1233,7 +1233,8 @@ export class ConversationRuntime {
     releaseDoomLoopHandbackForSteer(this.ctx.sessionId);
     if (resumePausedGoal) this.resume();
     if (metadata?.workbench?.runtimeInputMode === 'redirect') {
-      if (this.ctx.sessionId && this.ctx.runId && !metadata.workbench.targetAgentIds?.length) {
+      if (this.ctx.sessionId && this.ctx.runId && this.ctx.historyVisibility !== 'meta'
+        && !metadata.relayedInput && !metadata.workbench.targetAgentIds?.length) {
         const { getParallelAgentCoordinatorRegistry } = await import('../parallelAgentCoordinatorRegistry');
         await getParallelAgentCoordinatorRegistry().reviseTeam(this.ctx.sessionId, this.ctx.runId,
           clientMessageId ?? crypto.randomUUID(), displayContent ?? newMessage);

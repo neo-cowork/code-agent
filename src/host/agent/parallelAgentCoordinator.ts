@@ -35,7 +35,7 @@ import type { AgentTeamDurableController, AgentTeamCheckpointState } from './age
 import type { AgentTeamRecoveryDecision } from './agentTeamRecovery';
 import { restoreParallelAgentDurableState } from './parallelAgentDurableRecovery';
 import { createEmptyParallelAgentRecoveryRefs, resolveRecoveredTaskExecution } from './parallelAgentRecoveryRefs';
-import { GraphEventCompatibilityAdapter, GraphExecutorRegistry, GraphRunner, type GraphCheckpoint, type GraphExecutorPort, type GraphJsonValue, type GraphNodeResult, type GraphRunSpec } from '../orchestration';
+import { DAGGraphSchedulerAdapter, GraphEventCompatibilityAdapter, GraphExecutorRegistry, GraphRunner, type GraphCheckpoint, type GraphExecutorPort, type GraphJsonValue, type GraphNodeResult, type GraphRunSpec } from '../orchestration';
 import { buildParallelGraphSpec, compatibleParallelGraphCheckpoint, createSkippedParallelResult } from './parallelAgentGraphSpec';
 
 
@@ -257,7 +257,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
       },
       diagnostic: (error) => logger.warn('Agent Team Graph compatibility projection failed', error),
     });
-    const wake = this.wake = new TeamWakeScheduler(tasks, this.messageQueues);
+    const wake = this.wake = new TeamWakeScheduler(tasks.filter(t => !this.completedTasks.has(t.id)), this.messageQueues);
     const graphSpec = buildParallelGraphSpec(tasks.filter(t => t.waitFor !== 'observe'), this.executionContext, this.config, this.scope, this.durableController);
     const graphExecutor: GraphExecutorPort = {
       id: 'parallel-subagent',
@@ -303,7 +303,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
       cancel: (node) => { this.abortTask(node.nodeId, this.cancelReason); },
     };
     const runner = new GraphRunner({
-      scheduler: wake,
+      scheduler: new DAGGraphSchedulerAdapter(id => wake.ready(id)),
       readinessChange: () => wake.wait(),
       executors: new GraphExecutorRegistry([graphExecutor]),
       emit: (event) => compatibilitySink.emit(event),
@@ -369,7 +369,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
 
     // Checkpoint hit: 成功节点短路，不重新执行（对称 autoAgentCoordinator）
     const cached = this.completedTasks.get(task.id);
-    if (cached?.success || (cached && this.durableController?.getState().revisions)) {
+    if (cached?.success) {
       logger.info(`Checkpoint hit, skipping parallel task: ${task.id}`);
       await onStarted?.();
       return cached;
@@ -488,6 +488,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
         'Task timeout'
       );
 
+      if (this.cancelled || taskAbortController.signal.aborted) throw new Error('Task cancelled during execution');
       const endTime = Date.now();
 
       const taskResult: AgentTaskResult = {
@@ -765,7 +766,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
     this.recoveryRefs = restored.recoveryRefs;
     this.recoveryRetryTaskIds = new Set(
       decision.nodes
-         .filter(node => node.classification === 'retry_safe'
+        .filter(node => node.classification === 'retry_safe'
           && state.taskGraph.some(task => task.id === node.nodeId && task.status === 'dispatched'))
         .map((node) => node.nodeId),
     );
@@ -793,6 +794,8 @@ export class ParallelAgentCoordinator extends EventEmitter {
   }
 
   async sendMessage(taskId: string, message: string, origin?: AgentMessageOrigin): Promise<boolean> {
+    if (this.scope && ((origin?.sessionId && origin.sessionId !== this.scope.sessionId)
+      || (origin?.senderKind === 'user' && origin.runId && origin.runId !== this.scope.runId))) return false;
     if (!this.canReceiveMessage(taskId)) {
       return false;
     }
@@ -841,7 +844,9 @@ export class ParallelAgentCoordinator extends EventEmitter {
   private async ackDrainedMessages(taskId: string): Promise<void> {
     const ids = this.drained.get(taskId);
     this.drained.delete(taskId);
-    if (ids?.length) await this.durableController?.consumeMessages(taskId, Date.now(), ids);
+    if (!ids?.length || !this.durableController) return;
+    if (this.durableController.getState().revisions) await this.durableController.consumeMessages(taskId, Date.now(), ids);
+    else await this.durableController.consumeMessages(taskId);
   }
 
   /**

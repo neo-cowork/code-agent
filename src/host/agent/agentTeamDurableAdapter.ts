@@ -54,6 +54,7 @@ function assertValidTaskGraph(tasks: AgentTask[]): void {
   const ids = new Set<string>();
   for (const task of tasks) {
     if (ids.has(task.id)) throw new Error(`DUPLICATE_TASK_KEY: ${task.id}`);
+    if (task.maxBudget !== undefined && (!Number.isFinite(task.maxBudget) || task.maxBudget <= 0)) throw new Error('INVALID_TEAM_BUDGET');
     if (task.waitFor && !['handoff', 'input', 'assignment', 'observe'].includes(task.waitFor)) throw new Error('INVALID_TEAM_WAIT');
     if (task.dependsOn?.some(id => tasks.find(t => t.id === id)?.waitFor === 'observe')) throw new Error('INVALID_TEAM_OBSERVER');
     ids.add(task.id);
@@ -104,10 +105,13 @@ class Controller implements AgentTeamDurableController {
     private readonly parentHost: AgentTeamDurableParentHost,
     private state: AgentTeamCheckpointState,
     traceContext?: RunTraceContext,
+    private readonly recovered?: import('../runtime/runRegistry').RunRegistry,
+    operations?: PendingOperation[],
   ) {
     this.ownerEpoch = owner?.epoch ?? 0;
     this.traceContext = traceContext;
     for (const node of state.taskGraph) {
+      if (node.definition?.waitFor === 'observe') continue;
       this.operations.set(node.operationId, kernel.prepareOperation({
         runId: scope.runId,
         operationId: node.operationId,
@@ -119,7 +123,8 @@ class Controller implements AgentTeamDurableController {
         now: state.updatedAt,
       }));
     }
-    if (owner) this.startHeartbeat(state.updatedAt);
+    for (const op of operations ?? []) this.operations.set(op.operationId, { ...op, attempt });
+    if (owner && !recovered) this.startHeartbeat(state.updatedAt);
   }
 
   getState(): AgentTeamCheckpointState {
@@ -145,7 +150,12 @@ class Controller implements AgentTeamDurableController {
       if (this.terminalized) throw new Error(`Agent Team run is already terminal: ${this.scope.runId}`);
       if (!this.owner) return;
       if (generation !== this.generation) throw new Error('TEAM_CHECKPOINT_ROLLED_BACK');
-      await this.kernel.checkpoint({
+      const commit = (input: Parameters<RunKernelAdapter['checkpoint']>[0]) => this.recovered
+        ? this.recovered.checkpointDurable(input.runId, () => {
+          if (this.recovered?.getTraceContext(input.runId)?.ownerEpoch !== this.ownerEpoch) throw new Error('STALE_TEAM_OWNER');
+          return input;
+        }) : this.kernel.checkpoint(input);
+      await commit({
         runId: this.scope.runId,
         attempt: this.attempt,
         owner: this.owner,
@@ -207,6 +217,11 @@ class Controller implements AgentTeamDurableController {
     const skipped: TeamHandoff[] = [];
     for (const node of checkpoint.nodes) {
       if (node.status === 'skipped' || node.status === 'cancelled') {
+        const member = this.requireNode(node.nodeId);
+        if (member.definition && !TERMINAL_NODE_STATUSES.has(member.status)) {
+          member.status = node.status === 'skipped' ? 'blocked' : 'cancelled';
+          this.state.runningChildRefs = this.state.runningChildRefs.filter(id => id !== member.id);
+        }
         skipped.push({ kind: node.status === 'skipped' ? 'block' : 'cancel', taskId: node.nodeId });
       }
     }
@@ -261,6 +276,11 @@ class Controller implements AgentTeamDurableController {
           ? `LOGICAL_RUN_ALREADY_COMPLETED: ${task.id}`
           : `LOGICAL_RUN_ALREADY_TERMINAL: ${task.id} (${node.status})`,
       );
+    }
+    const wait = node.definition?.waitFor;
+    if ((wait === 'input' && !this.state.mailbox.pending.some(m => m.agentId === node.id && m.origin?.senderKind === 'user' && !m.revision))
+      || ((wait === 'assignment' || (wait === 'handoff' && !node.dependsOn.length)) && !node.revision)) {
+      throw new Error('TEAM_INPUT_REQUIRED');
     }
     node.status = 'dispatched';
     const operation = this.operations.get(node.operationId);
@@ -324,7 +344,7 @@ class Controller implements AgentTeamDurableController {
   async revise(id: string, body: string, now = Date.now()): Promise<AgentTeamMailboxMessage[]> {
     this.assertMutable();
     const { revisions, taskGraph, pendingApprovalRefs } = this.state;
-    if (!revisions || revisions.includes(id) || this.state.cancelled || !pendingApprovalRefs.length
+    if (!id || !body.trim() || !revisions || revisions.includes(id) || this.state.cancelled || !pendingApprovalRefs.length
       || pendingApprovalRefs.some(ref => ref.status !== 'approved')) return [];
     const recipients = taskGraph.filter(n => !TERMINAL_NODE_STATUSES.has(n.status) && n.definition?.waitFor !== 'observe');
     if (!recipients.length) return [];
@@ -408,7 +428,10 @@ class Controller implements AgentTeamDurableController {
     this.terminalPromise = (async () => {
       await this.serial;
       if (this.owner) {
-        await this.kernel.terminal({
+        const finish = (input: Parameters<RunKernelAdapter['terminal']>[0]) => this.recovered
+          ? this.recovered.terminalDurable(input.runId, input, undefined, this.ownerEpoch)
+          : this.kernel.terminal(input);
+        await finish({
           runId: this.scope.runId,
           attempt: this.attempt,
           owner: this.owner,
@@ -477,6 +500,14 @@ export class AgentTeamDurableRuntime implements AgentTeamDurableRuntimePort {
     private readonly parentHost: AgentTeamDurableParentHost,
   ) {}
 
+  resume(plan: import('../runtime/durableRunStores').RunRehydrationPlan, state: AgentTeamCheckpointState,
+    registry: import('../runtime/runRegistry').RunRegistry): AgentTeamDurableController {
+    const { owner, attempt, runId } = plan.envelope;
+    if (!owner || registry.getTraceContext(runId)?.ownerEpoch !== owner.epoch) throw new Error('STALE_TEAM_OWNER');
+    return new Controller(state.scope, state.parentRunId, owner, attempt, this.kernel, this.parentHost,
+      structuredClone(state), registry.getTraceContext(runId), registry, plan.pendingOperations);
+  }
+
   async start(input: AgentTeamDurableStartInput): Promise<AgentTeamDurableController> {
     const now = input.now ?? Date.now();
     if (input.scope.runId !== stableAgentTeamRunId(input.parentRunId, input.logicalOperationId)) {
@@ -539,7 +570,7 @@ export class AgentTeamDurableRuntime implements AgentTeamDurableRuntimePort {
       cancelled: false,
       updatedAt: now,
     };
-    const initialOperations = state.taskGraph.map((node) => this.kernel.prepareOperation({
+    const initialOperations = state.taskGraph.filter(node => node.definition?.waitFor !== 'observe').map((node) => this.kernel.prepareOperation({
       runId: input.scope.runId,
       operationId: node.operationId,
       logicalOperationId: node.id,

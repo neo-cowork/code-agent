@@ -102,6 +102,24 @@ export function createAgentTeamRecoveryHandler(input: {
       if (!canRecoverAgentTeam(plan)) {
         return { status: 'requires_review', reason: 'agent team checkpoint is missing or unsupported', detail: decision };
       }
+      const wake = decision.checkpoint?.revisions ? decision.checkpoint : undefined;
+      if (wake && (!plan.envelope.owner || input.registry.getTraceContext(plan.envelope.runId)?.ownerEpoch !== plan.envelope.owner.epoch)) {
+        return { status: 'requires_review', reason: 'STALE_TEAM_OWNER' };
+      }
+      if (wake && getParallelAgentCoordinatorRegistry().get(wake.scope)?.isExecuting()) {
+        return { status: 'duplicate', reason: 'TEAM_ALREADY_RUNNING' };
+      }
+      const resume = wake && decision.classification === 'retry_safe'
+        ? await (await import('../agent/teamWakeRecovery')).recoveryContext(wake, plan, input.registry)
+        : undefined;
+      if (wake && decision.classification === 'retry_safe' && !resume) {
+        await input.registry.checkpointDurable(plan.envelope.runId, {
+          now, status: 'waiting', state: wake, engineCursor: plan.envelope.cursor.engineCursor,
+          pendingOperations: plan.pendingOperations, childRuns: plan.childRuns,
+          events: [{ type: 'agent_team_requires_review', payload: { reason: 'TEAM_RESUME_UNSAFE' }, recordedAt: now }],
+        });
+        return { status: 'requires_review', reason: 'TEAM_RESUME_UNSAFE' };
+      }
       const result = await rehydrateAgentTeam(plan, {
         createCoordinator: (state) => {
           const coordinator = getParallelAgentCoordinatorRegistry().getOrCreate(state.scope);
@@ -110,6 +128,11 @@ export function createAgentTeamRecoveryHandler(input: {
           return coordinator;
         },
       });
+      if (wake && resume && result.coordinator) {
+        const coordinator = result.coordinator;
+        const { resumeTeam } = await import('../agent/teamWakeRecovery');
+        void resumeTeam(coordinator, input.registry, wake, plan, resume).finally(() => recoveredCoordinators.delete(coordinator));
+      }
       if (result.decision.classification === 'requires_review' || result.decision.classification === 'failed') {
         if (result.decision.checkpoint) {
           await input.registry.checkpointDurable(plan.envelope.runId, {

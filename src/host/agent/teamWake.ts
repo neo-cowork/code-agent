@@ -1,16 +1,14 @@
-import { DAGGraphSchedulerAdapter } from '../orchestration';
 import type { AgentTask } from './parallelAgentCoordinatorTypes';
 import type { AgentTeamMailboxMessage } from './agentTeamDurableTypes';
 import type { AgentMessage } from './messageOrigin';
 
 // DAG readiness remains necessary. Only trusted, committed inputs can lift an additional hold.
-export class TeamWakeScheduler extends DAGGraphSchedulerAdapter {
+export class TeamWakeScheduler {
   private readonly held = new Map<string, 'input' | 'assignment'>();
   private resolve?: () => void;
   private change?: Promise<void>;
 
   constructor(tasks: AgentTask[], queues: Map<string, AgentMessage[]>) {
-    super();
     for (const task of tasks) {
       if (task.waitFor === 'input' || task.waitFor === 'assignment'
         || (task.waitFor === 'handoff' && !task.dependsOn?.length)) {
@@ -20,8 +18,8 @@ export class TeamWakeScheduler extends DAGGraphSchedulerAdapter {
     }
   }
 
-  override nextReadyNodes(limit: number) {
-    return super.nextReadyNodes(Infinity).filter(node => !this.held.has(node.nodeId)).slice(0, limit);
+  ready(id: string): boolean {
+    return !this.held.has(id);
   }
 
   delivered(id: string, message: AgentMessage): void {
