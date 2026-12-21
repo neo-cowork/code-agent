@@ -8,7 +8,7 @@ import { useSurfaceExecutionStore } from '../../../../src/renderer/stores/surfac
 import { useSessionStore } from '../../../../src/renderer/stores/sessionStore';
 import { useAppStore } from '../../../../src/renderer/stores/appStore';
 import { shouldRevealBackgroundActivity, openSurfaceForArtifact } from '../../../../src/renderer/services/surfaceIntentDispatcher';
-import { surfaceExecutionScopeKeyV1 } from '../../../../src/renderer/utils/surfaceExecutionProjection';
+import { buildSurfaceExecutionProjectionV1, surfaceExecutionScopeKeyV1 } from '../../../../src/renderer/utils/surfaceExecutionProjection';
 import { surfaceSession } from './fixtures';
 
 const bridge = vi.hoisted(() => ({
@@ -298,7 +298,10 @@ it('keeps the managed preview subscribed across observations of one loaded page'
     if (task.session.activeTarget?.kind === 'browser') {
       Object.assign(task.session.activeTarget, { documentRevision, captureRevision });
     }
-    publish(task);
+    const projection = buildSurfaceExecutionProjectionV1({
+      conversationId, nativeSnapshot: { version: 1, conversationId, sessions: [task] },
+    });
+    publish(...projection.sessions);
   };
   observe('snapshot-1', 'load-1');
   render(view);
