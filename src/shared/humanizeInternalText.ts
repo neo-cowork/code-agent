@@ -1,4 +1,4 @@
-import { readLimitInstruction } from './i18n/toolParamLabels';
+import { currentTaskFolderLabel, readLimitInstruction } from './i18n/toolParamLabels';
 import { resolveSkillName } from './resolveSkillName';
 import { toolUserLabel } from './utils/toolUserLabel';
 import leakPatterns from './internalTextLeakPatterns.json';
@@ -350,7 +350,7 @@ export function humanizeInternalText(
     : tools));
 
   input = input.replace(ISOLATED_TASK_FOLDER, (_, slash: string | undefined) =>
-    slash ? '' : lang === 'en' ? 'Current task folder' : '当前任务文件夹');
+    slash ? '' : currentTaskFolderLabel[lang]);
   input = input.replace(TASK_WORKSPACE_PREFIX, '');
   input = input.replace(ABBREVIATED_HOME_PATH_RE, (_, name: string) => name);
   const leaks = detectInternalTextLeaks(input);
