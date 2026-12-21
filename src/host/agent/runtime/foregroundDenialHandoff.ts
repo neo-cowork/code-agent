@@ -192,13 +192,17 @@ function fallbackHandoffName(): string {
 
 // Preserve the output noun when the conversion target has more modifiers than fit.
 function outputTitle(action: string, target: string): string {
-  const phrase = target.split(/[,;.!?]|\s+(?:and\s+(?:then|send|share|save|write|export|email|publish|upload|show|give|return)|with|for|to|in|using)\s+/i, 1)[0].trim();
-  // "sales and marketing deck" is one object. After an output noun or before
-  // a reference back to that object, "and" introduces a follow-up instruction.
-  const targetName = phrase.split(
-    /(?<=\b(?:deck|presentation|slides?|slideshow|pptx?|report|summary|document|spreadsheet|workbook|pdf|outline|proposal|brief|memo|chart|table|file|video|poster|page|website|dashboard)) and | and (?=[a-z]+ (?:it|them|its|their|this|these|that|those)\b)/i,
-    1,
-  )[0];
+  const phrase = target.split(/[;.!?]|\s+(?:with|for|to|in|using)\s+/i, 1)[0].trim();
+  // Commas and "and" can join modifiers ("concise, professional presentation",
+  // "sales and marketing deck") or start a new instruction after the output.
+  const parts = phrase.split(/(, *| and )/i);
+  let targetName = parts[0];
+  for (let i = 1; i < parts.length; i += 2) {
+    const next = parts[i + 1];
+    if (/\b(?:deck|presentation|slides?|slideshow|pptx?|report|summary|document|spreadsheet|workbook|pdf|outline|proposal|brief|memo|chart|table|file|video|poster|page|website|dashboard)$/i.test(parts[i - 1])
+      || /^(?:[a-z]+ (?:it|them|its|their|this|these|that|those)|then|please|keep|add|include|send|share|save|write|export|email|publish|upload|show|give|return)\b/i.test(next)) break;
+    targetName += parts[i] + next;
+  }
   const words = targetName.split(' ');
   const article = /^(?:a|an|the)$/i.test(words[0]) ? words.shift() : undefined;
   let title = '';
