@@ -2,6 +2,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_MODEL, DEFAULT_PROVIDER } from '@shared/constants';
 import { CronRunSessionStatusBar } from '../../../src/renderer/components/features/chat/CronRunSessionStatusBar';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
@@ -24,8 +25,17 @@ const job = { id: 'daily', enabled: true, action: { type: 'role-wake', roleId: '
 const triggerJob = vi.fn();
 const switchSession = vi.fn().mockResolvedValue(undefined);
 const history = vi.fn();
-function session(id: string, createdAt: number, roleId = 'books', name = 'role-cadence') {
-  return { id, createdAt, origin: { kind: 'cron', id: 'plain', name, metadata: { roleId } } } as SessionWithMeta;
+function session(id: string, createdAt: number, roleId = 'books', name = 'role-cadence'): SessionWithMeta {
+  return {
+    id,
+    title: id,
+    createdAt,
+    updatedAt: createdAt,
+    messageCount: 0,
+    turnCount: 0,
+    modelConfig: { provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL },
+    origin: { kind: 'cron', id: 'plain', name, metadata: { roleId } },
+  };
 }
 
 afterEach(cleanup);
