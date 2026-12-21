@@ -280,6 +280,30 @@ export class RelayBrowserProviderAdapter {
     });
   }
 
+  async inspectTab(conversationId: string, surfaceSessionId: string, action: 'focus_tab' | 'screenshot') {
+    const binding = [...this.bindings.values()].find(candidate =>
+      candidate.surfaceSessionId === surfaceSessionId && candidate.identity.conversationId === conversationId);
+    if (!binding || !this.hasReadyLease(binding.identity)) throw new Error('RELAY_TAB_UNAVAILABLE');
+    const session = this.runtime.sessions.requireOwned(surfaceSessionId, this.subject(binding));
+    if (action === 'screenshot' && session.state !== 'running') throw new Error('RELAY_PREVIEW_PAUSED');
+    this.runtime.browserTabLeases.authorize({
+      leaseId: binding.hostLeaseId, subject: this.leaseSubject(binding), target: binding.target, action,
+    });
+    const result = await this.relay.executeLeasedCommand(
+      this.commandScope(binding, crypto.randomUUID(), action), this.methodFor(action),
+      action === 'screenshot' ? { quality: 40 } : {},
+    );
+    if (!isRecord(result) || result.tabRef !== binding.target.tabRef || !this.hasReadyLease(binding.identity)) {
+      throw new Error('RELAY_TAB_UNAVAILABLE');
+    }
+    if (action === 'focus_tab') return { focused: true };
+    if (this.runtime.sessions.get(surfaceSessionId)?.state !== 'running'
+      || result.imageMimeType !== 'image/jpeg' || typeof result.imageBase64 !== 'string') {
+      throw new Error('RELAY_PREVIEW_UNAVAILABLE');
+    }
+    return { tabRef: result.tabRef, dataUrl: `data:image/jpeg;base64,${result.imageBase64}` };
+  }
+
   async requestLease(input: RelayBrowserActionInput): Promise<RelayBinding> {
     const existing = this.bindings.get(this.ownerKey(input.identity));
     if (existing) {
@@ -820,7 +844,8 @@ export class RelayBrowserProviderAdapter {
 
   private actionScopes(params: Record<string, unknown>): string[] {
     const requested = stringArray(params.relayActionScopes);
-    return requested.length > 0 ? requested : [...DEFAULT_ACTION_SCOPES];
+    // The extension displays the additional request before approval. Never augment a restricted lease.
+    return requested.length > 0 ? requested : [...DEFAULT_ACTION_SCOPES, 'focus_tab'];
   }
 
   private hostDomainScopes(scopes: string[]): string[] {

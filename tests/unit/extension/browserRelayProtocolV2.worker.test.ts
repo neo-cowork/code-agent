@@ -364,7 +364,7 @@ async function approveLease(
     const pending = harness.sessionStore.browserRelayPendingLeaseV2 as Record<string, unknown> | undefined;
     return pending?.requestId === 'request-1' ? pending : undefined;
   });
-  const popupResult = await harness.runtimeMessage({ type: 'approvePendingLease' });
+  const popupResult = await harness.runtimeMessage({ type: 'approvePendingLease', allowFocus: true });
   expect(popupResult).toMatchObject({ ok: true });
   const approval = await waitFor(() => harness.sent.find((message) => message.type === 'lease.approved'));
   expect(approval).toMatchObject({
@@ -545,6 +545,10 @@ describe('Browser Relay extension protocol v2 worker', () => {
         );
       }
       const response = await execute(action, actionParams);
+      if (action === 'focus_tab') {
+        expect(harness.chrome.tabs.update).toHaveBeenCalledWith(7, { active: true });
+        expect(harness.chrome.windows.update).toHaveBeenCalledWith(expect.any(Number), { focused: true });
+      }
       if (action === 'screenshot') {
         expect(response.result).toMatchObject({
           imageBase64: 'iVBORw0KGgoAAAANSUhEUg==',

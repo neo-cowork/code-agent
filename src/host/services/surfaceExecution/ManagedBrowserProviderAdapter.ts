@@ -329,6 +329,7 @@ export class ManagedBrowserProviderAdapter {
   private getPreferredUiBrowser(conversationId?: string) {
     let fallback: ManagedBrowserBinding | undefined;
     for (const binding of this.bindings.values()) {
+      if (conversationId && binding.identity.conversationId !== conversationId) continue;
       if (!binding.browserService.isRunning() || !binding.browserService.getActiveTab()) continue;
       if (binding.identity.agentId === SURFACE_USER_BROWSER_AGENT_ID) {
         return { ...binding, conversationId: binding.identity.conversationId };

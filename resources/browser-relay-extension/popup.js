@@ -40,7 +40,8 @@ async function refresh() {
   setHidden('noPending', Boolean(pending));
   if (pending) {
     setText('pendingOrigin', pending.origin);
-    setText('pendingActions', pending.actions.join(', '));
+    document.getElementById('focusOption').hidden = !pending.actions.includes('focus_tab');
+    setText('pendingActions', pending.actions.filter(action => action !== 'focus_tab').join(', '));
     setText('pendingAgent', pending.agentId);
     setText('pendingConversation', pending.conversationId);
     setText('pendingSession', pending.surfaceSessionId);
@@ -60,7 +61,7 @@ document.getElementById('reconnect').addEventListener('click', async () => {
 });
 
 document.getElementById('approve').addEventListener('click', async () => {
-  const result = await chrome.runtime.sendMessage({ type: 'approvePendingLease' });
+  const result = await chrome.runtime.sendMessage({ type: 'approvePendingLease', allowFocus: document.getElementById('allowFocus').checked });
   if (showResult(result)) setText('message', 'Lease approved for the current tab.');
   setTimeout(refresh, 200);
 });

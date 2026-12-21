@@ -119,6 +119,7 @@ export class SurfaceLiveStreamService {
         version: 1,
         conversationId: request.conversationId,
         surfaceSessionId: request.surfaceSessionId,
+        tabRef: binding.browserService.getActiveTab()?.id,
         mimeType: 'image/jpeg',
         dataUrl: `data:image/jpeg;base64,${frame.base64}`,
         width: frame.width,

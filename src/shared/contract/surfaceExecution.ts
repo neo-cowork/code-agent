@@ -392,6 +392,7 @@ export interface SurfaceLiveStreamStateV1 {
 }
 
 export interface SurfaceLiveFrameV1 {
+  tabRef?: string;
   version: 1;
   conversationId: string;
   surfaceSessionId: string;

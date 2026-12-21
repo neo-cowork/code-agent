@@ -763,6 +763,12 @@ async function executeCommand(command, signal) {
   throwIfAborted(signal);
 
   switch (command.method) {
+    case 'tab.focus':
+      markOperationDeliveryStarted(signal);
+      await chrome.tabs.update(lease.nativeTabId, { active: true });
+      throwIfAborted(signal);
+      await chrome.windows.update(lease.agentWindowId, { focused: true });
+      return { tabRef: lease.tabRef };
     case 'tab.navigate':
       return navigateTab(lease, command.params, signal);
     case 'tab.back':
@@ -2000,6 +2006,10 @@ function throwIfAborted(signal) {
 }
 
 async function approveLatestPendingLease() {
+  return approveTabLease(false);
+}
+
+async function approveTabLease(allowFocus) {
   const request = pendingLeaseRequest;
   if (!request) {
     throw new RelayError(ERROR_CODES.USER_APPROVAL_REQUIRED, 'There is no pending lease request');
@@ -2075,7 +2085,7 @@ async function approveLatestPendingLease() {
       agentId: request.agentId,
       origin: approvedOrigin,
       hostname: approvedHostname,
-      actions: request.actionScopes,
+      actions: request.actionScopes.filter(action => action !== 'focus_tab' || allowFocus),
       expiresAtMs: request.expiresAt,
       documentRevision: opaqueId('document'),
       approvedAtMs: Date.now(),
@@ -2576,7 +2586,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message.type === 'approvePendingLease') {
-    approveLatestPendingLease().then(sendResponse).catch((error) => {
+    (message.allowFocus === true ? approveTabLease(true) : approveLatestPendingLease()).then(sendResponse).catch((error) => {
       sendResponse({ error: errorPayload(error) });
     });
     return true;

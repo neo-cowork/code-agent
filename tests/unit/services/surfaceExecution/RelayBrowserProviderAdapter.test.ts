@@ -94,6 +94,7 @@ function createHarness(identityOverrides: Partial<SurfaceRuntimeIdentityV1> = {}
       params: Record<string, unknown>,
     ) {
       commandCalls.push({ scope, method, params });
+      if (method === 'tab.focus') return { tabRef: 'tab:opaque-relay-a' };
       revision += 1;
       if (method === 'dom.set_file_input_files') {
         return {
@@ -224,6 +225,18 @@ function createHarness(identityOverrides: Partial<SurfaceRuntimeIdentityV1> = {}
 }
 
 describe('RelayBrowserProviderAdapter', () => {
+  it('focuses only the explicitly leased tab, with no navigation or cross-conversation fallback', async () => {
+    const h = createHarness();
+    await h.execute('launch', { relayActionScopes: ['get_content', 'focus_tab'] });
+    const id = h.adapter.getBinding(h.identity)!.surfaceSessionId;
+    await expect(h.adapter.inspectTab('other', id, 'focus_tab')).rejects.toThrow();
+    await expect(h.adapter.inspectTab(h.identity.conversationId, id, 'screenshot')).rejects.toThrow();
+    await expect(h.adapter.inspectTab(h.identity.conversationId, id, 'focus_tab')).resolves.toEqual({ focused: true });
+    expect(h.commandCalls).toEqual([expect.objectContaining({
+      method: 'tab.focus', params: {}, scope: expect.objectContaining({ surfaceSessionId: id, leaseId: 'extension-lease-opaque-a' }),
+    })]);
+  });
+
   it('projects a serializable binding view while retaining the runtime event emitter', async () => {
     const emitSurfaceEvent = vi.fn();
     const harness = createHarness({ emitSurfaceEvent, turnId: 'turn-relay' });
