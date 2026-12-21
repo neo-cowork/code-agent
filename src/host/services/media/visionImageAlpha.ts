@@ -101,9 +101,11 @@ async function convertForModel(bytes: Buffer, mimeType: string): Promise<Buffer 
 }
 
 export async function flattenTransparentImagesInModelMessages(
-  messages: ModelMessage[],
+  messages: Pick<ModelMessage, 'content'>[],
   remainingRequestBytes: number,
-): Promise<void> {
+) {
+  let total = 0;
+  let flattened = 0;
   // The attachment budget already reserved the original base64 bytes.
   // Give newer images first use of the remaining headroom.
   let availableGrowth = Math.max(0, remainingRequestBytes);
@@ -114,6 +116,7 @@ export async function flattenTransparentImagesInModelMessages(
     for (const [partIndex, part] of message.content.entries()) {
       const source = part.source;
       if (part.type !== 'image' || source?.type !== 'base64') continue;
+      total++;
       const mustConvert = MODEL_CONVERSION_TYPES.has(source.media_type);
       if (!mustConvert && !supportsAlphaFlattening(source.media_type)) continue;
 
@@ -146,7 +149,9 @@ export async function flattenTransparentImagesInModelMessages(
         continue;
       }
       availableGrowth -= growth;
+      if (!mustConvert) flattened++;
       part.source = { type: 'base64', media_type: 'image/png', data: png };
     }
   }
+  return { flattened, total };
 }

@@ -482,6 +482,21 @@ describe('SpeechTranscriptionService', () => {
     expect(result.text).toBe('帮我建一个待办');
   });
 
+  it('cloud-only reports missing Groq credential without retrying', async () => {
+    getConfigServiceMock.mockReturnValue({
+      onSettingsUpdated: vi.fn(),
+      getSettings: () => ({ speech: DEFAULT_SPEECH_INPUT_SETTINGS }),
+      getApiKey: () => undefined,
+    });
+    const result = await new SpeechTranscriptionService().transcribe({
+      audioData: makeAudioData(), mimeType: 'audio/webm', mode: 'cloud-only', source: 'composer',
+    });
+    expect(result).toMatchObject({
+      success: false, code: 'SPEECH_NO_CHANNEL', missingCredential: 'groq', recoverable: false,
+    });
+    expect(groqCreateMock).not.toHaveBeenCalled();
+  });
+
   it('local-first 两条通道都断时报「没有可用通道」且不可重试（不把锅记在 Groq 头上）', async () => {
     // 真机现场：本机没装 whisper-cpp，又没配 Groq key —— 旧行为只报「未配置 Groq API Key」
     // 并给一个点了没用的「重试」，把用户指到错的地方。
@@ -504,6 +519,7 @@ describe('SpeechTranscriptionService', () => {
 
     expect(result.success).toBe(false);
     expect(result.code).toBe('SPEECH_NO_CHANNEL');
+    expect(result.missingCredential).toBe('groq');
     expect(result.recoverable).toBe(false);
     // 两条通道都点名：本地缺的那一件走结构化字段（renderer 据此给「去准备」），云端缺 key 写在消息里。
     expect(result.missingComponent).toBe('transcription-program');
@@ -527,6 +543,8 @@ describe('SpeechTranscriptionService', () => {
     });
 
     expect(result.code).toBe('SPEECH_NO_CHANNEL');
+    expect(result.missingCredential).toBe('groq');
+    expect(result.recoverable).toBe(false);
     expect(result.missingComponent).toBeUndefined();
     expect(result.error).toContain('本地识别不可用');
     expect(result.error).toContain('Groq API Key');

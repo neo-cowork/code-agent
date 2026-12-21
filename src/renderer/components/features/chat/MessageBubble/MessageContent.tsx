@@ -2,6 +2,7 @@
 // MessageContent - Markdown rendering using react-markdown
 // ============================================================================
 
+import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
 import React, { useMemo, useCallback, memo, useEffect, useRef } from 'react';
 import { Send, PenLine, Eye, ExternalLink, Play } from 'lucide-react';
@@ -135,6 +136,24 @@ function plainText(value: React.ReactNode): string {
   ).join('');
 }
 
+async function workspaceEntryExists(filePath: string) {
+  try {
+    const metadata = await window.domainAPI?.invoke('workspace', 'getFileMetadata', { filePath });
+    return Boolean(metadata?.success);
+  } catch {
+    return false;
+  }
+}
+
+async function findWorkspaceFiles(dirPath: string, name: string) {
+  try {
+    const result = await window.domainAPI?.invoke<Array<{ path: string }>>('workspace', 'findFile', { dirPath, name });
+    return result?.success && result.data ? result.data : [];
+  } catch {
+    return [];
+  }
+}
+
 // Main message content component
 export const MessageContent: React.FC<MessageContentProps> = memo(function MessageContent({ content, isUser, isStreaming = false, messageId, mediaContext, streamingTailStart, codeCollapseLines }) {
   const { t } = useI18n();
@@ -187,23 +206,9 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         fullPath = baseWorkingDirectory ? `${baseWorkingDirectory}/${filePath}` : filePath;
         // 裸文件名（无目录段）：workingDirectory 直拼基本必错，按名字找回真实路径
         if (baseWorkingDirectory && !filePath.includes('/')) {
-          let exactTargetExists = false;
-          if (preferExactRelativeTarget) {
-            try {
-              const metadata = await window.domainAPI?.invoke<{ path: string; size: number; modifiedAt: number }>(
-                'workspace', 'getFileMetadata', { filePath: fullPath },
-              );
-              exactTargetExists = Boolean(metadata?.success);
-            } catch { exactTargetExists = false; }
-          }
-          if (!exactTargetExists) {
-            try {
-              const response = await window.domainAPI?.invoke<Array<{ path: string }>>(
-                'workspace', 'findFile', { dirPath: baseWorkingDirectory, name: filePath },
-              );
-              const found = response?.success && response.data?.length ? response.data[0] : null;
-              if (found) fullPath = found.path;
-            } catch { /* 找回失败就用直拼路径，交给预览层报错 */ }
+          if (!preferExactRelativeTarget || !await workspaceEntryExists(fullPath)) {
+            const [found] = await findWorkspaceFiles(baseWorkingDirectory, filePath);
+            if (found) fullPath = found.path;
           }
         }
       }
@@ -515,12 +520,38 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
 
         // IACT: [filepath](!open) — click to open file in editor/Finder
         const fileAction = parseFileActionHref(href);
+        const followFileAction = async () => {
+          if (!fileAction) return;
+          const label = plainText(children).trim();
+          let target = fileAction.target?.trim() ? fileAction.target : null;
+          if (!target && /[^/\\.\s]\.[^/\\.\s]+$/.test(label)) target = label;
+          if (!target && fileAction.action === 'open' && label) {
+            // Distinguish a caption from a relative file or folder without an extension.
+            const directory = owningSessionWorkingDirectory ?? workingDirectory;
+            if (isAbsoluteLocalPath(label) || label.startsWith('~/')) {
+              target = label;
+            } else if (directory) {
+              const filePath = directory + '/' + label;
+              if (await workspaceEntryExists(filePath)) {
+                target = filePath;
+              } else if (!/[/\\]/.test(label)) {
+                const matches = await findWorkspaceFiles(directory, label);
+                if (matches.length === 1) target = matches[0].path;
+              }
+            }
+          }
+          if (!target) {
+            toast.warning(t.chat.previewTargetUnknown);
+            return;
+          }
+          if (fileAction.action === 'open') void handleOpenFile(target);
+          else openPreview(target);
+        };
         if (fileAction?.action === 'open') {
-          const target = fileAction.target || plainText(children);
           return (
             <button
               type="button"
-              onClick={() => void handleOpenFile(target)}
+              onClick={followFileAction}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md bg-blue-500/10 text-badge-info hover:bg-blue-500/20 hover:text-badge-info border border-badge-info/20 hover:border-badge-info/40 transition-all cursor-pointer text-sm font-medium"
               title={t.deliverable.openFile}
             >
@@ -532,13 +563,10 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
 
         // IACT: [filepath](!preview) — click to preview in PreviewPanel
         if (fileAction?.action === 'preview') {
-          const target = fileAction.target || plainText(children);
           return (
             <button
               type="button"
-              onClick={() => {
-                useAppStore.getState().openPreview(target);
-              }}
+              onClick={followFileAction}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md bg-violet-500/10 text-badge-accent hover:bg-violet-500/20 hover:text-badge-accent border border-badge-accent/20 hover:border-badge-accent/40 transition-all cursor-pointer text-sm font-medium"
               title={t.chat.previewFile}
             >
@@ -657,7 +685,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         );
       },
     }),
-    [t, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId, codeCollapseLines, owningSessionWorkingDirectory]
+    [t, openPreview, workingDirectory, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId, codeCollapseLines, owningSessionWorkingDirectory]
   );
 
   // For user messages, render as plain text (no markdown processing)

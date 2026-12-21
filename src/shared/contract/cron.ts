@@ -611,7 +611,7 @@ export interface CronJobExecution {
 }
 
 export const CRON_PUSH_NOTES = [
-  'pushed', 'duplicate', 'empty-body', 'empty-result', 'observe-mode', 'quiet-watch-round', 'notify-quiet-round',
+  'pushed', 'duplicate', 'unchanged', 'empty-body', 'empty-result', 'observe-mode', 'quiet-watch-round', 'notify-quiet-round',
 ] as const;
 export type CronPushNote = (typeof CRON_PUSH_NOTES)[number];
 

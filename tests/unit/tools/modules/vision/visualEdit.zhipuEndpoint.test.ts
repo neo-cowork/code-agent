@@ -1,6 +1,8 @@
 // visual_edit 的智谱视觉调用：请求目标跟随设置里填的智谱 base URL，留空回落默认
 // coding 端点。生产入口 visualEditModule.createHandler().execute，
 // 只 mock 网络边界（global fetch）与 config service。
+import sharp from 'sharp';
+import { expectWhiteRequest, transparentLogo } from '../../../agent/visionLogo';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -61,7 +63,7 @@ describe('visual_edit Zhipu vision endpoint', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  async function captureZhipuRequest(): Promise<{ url: string; authorization: string }> {
+  async function captureZhipuRequest(screenshot?: Buffer): Promise<{ url: string; authorization: string }> {
     const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({
       ok: true,
       json: async () => ({
@@ -80,7 +82,10 @@ describe('visual_edit Zhipu vision endpoint', () => {
 
     const handler = await visualEditModule.createHandler();
     const result = await handler.execute(
-      { file, line: 1, userIntent: 'alpha intent' },
+      {
+        file, line: 1, userIntent: 'alpha intent',
+        ...(screenshot && { screenshotBase64: screenshot.toString('base64'), screenshotMimeType: 'image/webp' }),
+      },
       makeCtx(tmpDir),
       allowAll,
     );
@@ -88,10 +93,15 @@ describe('visual_edit Zhipu vision endpoint', () => {
     expect(result.ok).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    if (screenshot) await expectWhiteRequest(String(init.body));
     const headers = init.headers as Record<string, string>;
     console.log(`[visualEdit] captured request url=${url} authorization=${headers.Authorization}`);
     return { url: String(url), authorization: headers.Authorization };
   }
+
+  it('sends the white PNG and its new MIME type for a transparent WebP screenshot', async () => {
+    await captureZhipuRequest(await sharp(await transparentLogo()).webp({ lossless: true }).toBuffer());
+  });
 
   it('follows the zhipu base URL filled in settings', async () => {
     h.getSettings.mockReturnValue({

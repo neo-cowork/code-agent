@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import type { JevSystemOneCall } from '../../shared/constants/jevQuestions';
+import { guardLongReport, isCronPushUnchanged } from './cronPushChangeGate';
 import { Cron } from 'croner';
 import type { ChannelAccount, ChannelAccountStatus } from '../../shared/contract/channel';
 import type { CronJobAction, CronJobDefinition, CronJobExecution, CronPushNote } from '../../shared/contract/cron';
@@ -17,13 +20,13 @@ import { guardOutboundText } from '../security/sensitiveDataGuard';
 import { saveCronExecution, upsertCronExecutionInMemory } from './cronPersistence';
 import { resolveCronReplyLanguage, truncateUtf8Snapshot } from './cronAgentPrompt';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
-import { CRON_SUMMARY_TAG_PATTERN, extractCronAlertText, stripCronOutcomeLine } from '../../shared/cronRunDigest';
+import { CRON_SUMMARY_TAG_PATTERN, extractCronAlertText, isIncompleteCronResult, parseCronRunDigest, stripCronOutcomeLine } from '../../shared/cronRunDigest';
 import { CRON_EVENT_DECISION_BLOCK_PATTERN } from './cronEventDecisions';
 import { isCronObserveMode, recordObservedChannelReply } from './cronObserveMode';
 
 interface CronResultDeliveryOutcome {
   delivered: boolean;
-  /** 没有配置推送目标或与上次真推正文一字不差时为 undefined——那不是失败，是没东西要发。 */
+  /** 没有配置推送目标或内容重复时为 undefined——那不是失败，是没东西要发。 */
   reason?: string;
   /** 真推成功时回传用于写回 lastPushed 的去重键（按 CRON_AGENT_SNAPSHOT.MAX_BYTES 截断；≤8KB 时与发出正文一字不差）。 */
   pushedBody?: string;
@@ -33,10 +36,10 @@ interface CronResultDeliveryOutcome {
   note?: CronPushNote;
 }
 
-/** 上游门（安静轮）跳过投递时由调用方传入，仅用于留痕。 */
-export interface CronResultDeliverySkip {
-  skip: 'quiet-watch-round' | 'notify-quiet-round';
-}
+/** Quiet rounds skip delivery. Incomplete rounds skip only the comparison. */
+export type CronResultDeliverySkip =
+  | { skip: 'quiet-watch-round' | 'notify-quiet-round' }
+  | { incomplete: true };
 
 function resolveTargetChannel(definition: CronJobDefinition): string | undefined {
   const actionContext = definition.action.type === 'agent'
@@ -465,32 +468,58 @@ function extractPushText(result: unknown): string {
   return String(result);
 }
 
+function foldWhitespace(body: string): string {
+  return body.replace(/\s+/g, ' ').trim();
+}
+
+function reportDigest(body: string): string {
+  return createHash('sha256').update(foldWhitespace(body)).digest('hex');
+}
+
 async function pushCronResult(
   definition: CronJobDefinition,
   result: unknown,
   executionId: string | undefined,
-): Promise<CronResultDeliveryOutcome> {
-  const targetChannel = resolveTargetChannel(definition);
+  targetChannel: string | undefined,
+  incomplete: boolean,
+  call?: JevSystemOneCall,
+): Promise<CronResultDeliveryOutcome & { longBody?: string }> {
   if (!targetChannel) return { delivered: false };
   if (!result) return { delivered: false, note: 'empty-result' };
 
   const { action } = definition;
   const personalSkillPush = action.type === 'agent' && Boolean(normalizePersonalSkillIds(action.allowedPersonalSkillIds)?.length);
-  const digest = sanitizePushBody(extractPushText(result), personalSkillPush);
+  const raw = extractPushText(result);
+  const digest = sanitizePushBody(raw, personalSkillPush);
   const body = digest ?? (action.type === 'agent' && resolveCronReplyLanguage(action.prompt) === 'zh'
     ? '任务已结束。请打开 Agent Neo 查看事项摘要。'
     : 'The task has finished. Open Agent Neo to view the item summary.');
   if (!body) return { delivered: false, note: 'empty-body' };
-  // 字面去重（免费路径，不受任何开关限制；借鉴 OWB scheduler.js:293「跟上次真推出去的比」）：
-  // 正文与上次真推成功的一字不差就不推。判错最坏是少推一条重复内容，不是永远不知道。
-  // lastPushed 只在真推成功后由下方 rememberPushedBody 写回，这里只读；
-  // 比较与写回共用同一截断口径（≤8KB 时截断是恒等，「一字不差不推」严格成立）。
-  const dedupBody = truncateUtf8Snapshot(body).value;
-  if (definition.action.type === 'agent') {
-    const lastPushed = definition.action.context?.[CRON_RESULT_PUSH.LAST_PUSHED_CONTEXT_KEY];
-    if (typeof lastPushed === 'string' && dedupBody === lastPushed) {
-      console.warn(`[CronService] Job result identical to the last pushed body, push skipped: ${targetChannel}`);
-      return { delivered: false, note: 'duplicate' };
+  const { value: dedupBody, truncated } = truncateUtf8Snapshot(body);
+  if (action.type === 'agent') {
+    const last = action.context?.[CRON_RESULT_PUSH.LAST_PUSHED_CONTEXT_KEY];
+    const target = action.context?.[CRON_RESULT_PUSH.LAST_PUSHED_TARGET_CONTEXT_KEY];
+    const lastDigest = action.context?.[CRON_RESULT_PUSH.LAST_PUSHED_DIGEST_CONTEXT_KEY];
+    const jobId = definition.id;
+    if (incomplete || isIncompleteCronResult(result) || parseCronRunDigest(raw).notDone) {
+      logger.warn('Cron comparison bypassed', { jobId, reason: 'not_done' });
+    } else if (/<cron_alert\s*>/i.test(raw)) {
+      logger.warn('Cron comparison bypassed', { jobId, reason: 'alert' });
+    } else if (typeof last !== 'string' || !last.trim() || target !== targetChannel) {
+      logger.warn('Cron comparison bypassed', { jobId, reason: target && target !== targetChannel ? 'target-changed' : 'no-baseline' });
+    } else {
+      const longReport = truncated || lastDigest !== undefined;
+      const previous = lastDigest === undefined ? last : action.context?.[CRON_RESULT_PUSH.LONG_REPORT_CONTEXT_KEY];
+      if (lastDigest === undefined ? foldWhitespace(body) === foldWhitespace(last) : lastDigest === reportDigest(body)) {
+        logger.info('Cron duplicate push skipped', { jobId });
+        return { delivered: false, note: 'duplicate' };
+      }
+      if (typeof previous !== 'string' || !previous) {
+        logger.warn('Cron comparison bypassed', { jobId, reason: 'missing-long-report' });
+      } else if (!isCronObserveMode(definition) && await isCronPushUnchanged(jobId, action.prompt, previous, body, call, longReport)) {
+        logger.info('Cron unchanged push skipped', { jobId });
+        return { delivered: false, note: 'unchanged' };
+      }
     }
   }
 
@@ -529,8 +558,11 @@ async function pushCronResult(
     // 表现为「任务成功、结果没到」，而无人值守场景没有人会发现。
     if (!sent.success) return fail(`channel rejected the message: ${sent.error ?? 'unknown error'}`);
 
-    console.error(`[CronService] Job result pushed to channel: ${targetChannel}`);
-    return { delivered: true, pushedBody: dedupBody, note: 'pushed' };
+    logger.info('Job result pushed to channel', { jobId: definition.id, executionId });
+    return {
+      delivered: true, pushedBody: dedupBody, note: 'pushed',
+      ...(truncated ? { longBody: body } : {}),
+    };
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error));
   }
@@ -542,7 +574,7 @@ async function pushCronResult(
 }
 
 /**
- * 推结果 + 失败留痕 + 字面去重写回（FB-239）。
+ * 推结果 + 失败留痕 + 去重写回（FB-239）。
  * 推送失败原来只有一行 console.warn，无人值守场景等于没有信号；这里把原因写进
  * 该次执行记录的 error 字段（执行历史已经在展示它），不新造告警面。
  * 🚫 不改 status：任务本身确实跑成功了，改成 failed 会谎报执行结果。
@@ -555,16 +587,19 @@ export async function deliverCronResultToChannel(
   executionId: string | undefined,
   persistence: CronResultDeliveryPersistence,
   gate?: CronResultDeliverySkip,
+  call?: JevSystemOneCall,
 ): Promise<CronResultDeliveryOutcome> {
   const executionsForJob = executions.get(definition.id) ?? [];
   const execution = executionId
     ? executionsForJob.find((candidate) => candidate.id === executionId)
     : undefined;
-  const outcome: CronResultDeliveryOutcome = gate
-    ? { delivered: false, ...(resolveTargetChannel(definition) ? { note: gate.skip } : {}) }
-    : await pushCronResult(definition, result, executionId);
+  // Capture the actual destination before asynchronous comparison and send.
+  const targetChannel = resolveTargetChannel(definition);
+  const { longBody, ...outcome }: CronResultDeliveryOutcome & { longBody?: string } = gate && 'skip' in gate
+    ? { delivered: false, ...(targetChannel ? { note: gate.skip } : {}) }
+    : await pushCronResult(definition, result, executionId, targetChannel, gate?.incomplete ?? false, call);
   if (outcome.delivered) {
-    await rememberPushedBody(definition, outcome.pushedBody, persistence);
+    await rememberPushedBody(definition, targetChannel, outcome.pushedBody, longBody, persistence);
   }
   if ((!outcome.reason && !outcome.note) || !execution) return outcome;
   if (outcome.note) execution.pushNote = outcome.note;
@@ -580,20 +615,26 @@ export async function deliverCronResultToChannel(
 /** lastPushed 只在真推成功后写回：推失败不写——下一轮正文不变也还会再试。写库失败不拖垮本次执行。 */
 async function rememberPushedBody(
   definition: CronJobDefinition,
+  targetChannel: string | undefined,
   pushedBody: string | undefined,
+  longBody: string | undefined,
   persistence: CronResultDeliveryPersistence,
 ): Promise<void> {
   if (pushedBody === undefined) return;
   const latest = persistence.getLatestDefinition(definition.id) ?? definition;
   if (latest.action.type !== 'agent') return;
   try {
-    await persistence.persistAction(definition.id, {
-      ...latest.action,
-      context: {
-        ...latest.action.context,
-        [CRON_RESULT_PUSH.LAST_PUSHED_CONTEXT_KEY]: pushedBody,
-      },
-    });
+    const context: Record<string, unknown> = { ...latest.action.context, [CRON_RESULT_PUSH.LAST_PUSHED_CONTEXT_KEY]: pushedBody };
+    context[CRON_RESULT_PUSH.LAST_PUSHED_TARGET_CONTEXT_KEY] = targetChannel;
+    delete context[CRON_RESULT_PUSH.LONG_REPORT_CONTEXT_KEY];
+    if (longBody) {
+      context[CRON_RESULT_PUSH.LAST_PUSHED_DIGEST_CONTEXT_KEY] = reportDigest(longBody);
+      const guarded = guardLongReport(longBody);
+      if (guarded) context[CRON_RESULT_PUSH.LONG_REPORT_CONTEXT_KEY] = guarded;
+    } else {
+      delete context[CRON_RESULT_PUSH.LAST_PUSHED_DIGEST_CONTEXT_KEY];
+    }
+    await persistence.persistAction(definition.id, { ...latest.action, context });
   } catch (error) {
     console.warn(`[CronService] Failed to persist last pushed body (job=${definition.id})`, error);
   }

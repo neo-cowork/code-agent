@@ -12,6 +12,7 @@
 // （imagePath/annotatedPath/regions/ocrMethod）1:1 复刻。
 // ============================================================================
 
+import { flattenImageAlphaForVision } from '../../../services/media/visionImageAlpha';
 import * as fs from 'fs';
 import * as path from 'path';
 import type {
@@ -486,8 +487,9 @@ export async function executeImageAnnotate(
     } as never);
 
     const imageData = fs.readFileSync(imagePath);
-    const base64Image = imageData.toString('base64');
     const mimeType = getMimeType(imagePath);
+    const vision = await flattenImageAlphaForVision(imageData, mimeType);
+    const base64Image = vision.bytes.toString('base64');
 
     let regions: AnnotationRegion[] = [];
     let ocrMethod: 'baidu' | 'vision_llm' | 'none' = 'none';
@@ -535,7 +537,7 @@ export async function executeImageAnnotate(
       description = await analyzeImageContent(
         postVision,
         base64Image,
-        mimeType,
+        vision.mimeType,
         params.query,
       );
       ocrMethod = 'vision_llm';

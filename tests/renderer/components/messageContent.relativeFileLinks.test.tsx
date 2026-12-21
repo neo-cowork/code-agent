@@ -173,6 +173,18 @@ describe('MessageContent relative file links', () => {
     }
   });
 
+  it('keeps wake links on both sides of a space-separated preview action', async () => {
+    const folder = 'Neo/Task_1220_Background review';
+    seedOwnerSession(`/tmp/${folder}`);
+    const content = `[a.md](${folder}/a.md) [Preview](!preview my report.html) [b.md](${folder}/b.md)`;
+    const view = renderAssistantLink(assistantNode('mixed', content));
+    expect(await view.findByRole('button', { name: 'Preview' })).toBeTruthy();
+    for (const name of ['a.md', 'b.md']) {
+      expect(view.getByRole('link', { name }).getAttribute('href')).toBe(`./${name}`);
+    }
+    expect(view.container.textContent).not.toContain(folder);
+  });
+
   it('leaves code examples and other task folders alone', () => {
     const folder = 'Neo/Task_1220_Background review';
     seedOwnerSession(`/tmp/${folder}`);

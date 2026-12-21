@@ -354,7 +354,7 @@ export const CRON_URGENCY_CRITERIA = {
   MAX_CHARS: 200,
 } as const;
 
-/** Cron 结果推送的字面去重（存放在 agent action.context 共享袋中）。 */
+/** Cron 结果推送的去重（存放在 agent action.context 共享袋中）。 */
 export const CRON_RESULT_PUSH = {
   /**
    * action.context 中记录「上次真推出去的正文」的键。与上轮运行快照分开：
@@ -362,6 +362,13 @@ export const CRON_RESULT_PUSH = {
    * 且只在通道真推成功后才更新（推失败不更新，下一轮还会再试）。
    */
   LAST_PUSHED_CONTEXT_KEY: 'lastPushedResult',
+  LAST_PUSHED_TARGET_CONTEXT_KEY: 'lastPushedTarget',
+  /** Only for truncated snapshots. Covers the entire whitespace-folded report. */
+  LAST_PUSHED_DIGEST_CONTEXT_KEY: 'lastPushedFullDigest',
+  /** Guarded long report for comparing edits beyond the snapshot. Never store a partial comparison. */
+  LONG_REPORT_CONTEXT_KEY: 'lastPushedGuardedReport',
+  MAX_COMPARISON_BYTES: 64 * 1024,
+  MAX_EDIT_LENGTH: 1024,
 } as const;
 
 /** GAP-005: 经验沉淀管线（learningPipeline → failure journal / skill 草稿） */
