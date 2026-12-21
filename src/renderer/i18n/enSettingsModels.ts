@@ -747,6 +747,7 @@ export const enSettingsModels = {
         savedCredentialHint: 'Saved · leave blank to keep',
         jsonError: 'Invalid JSON format',
         jsonSaveError: 'Invalid JSON format, cannot save',
+        jsonArgsError: '"args" must be an array of strings, e.g. ["weekly.js"]',
         jsonIgnoredKeys: 'These fields will not be saved: {keys}',
         cancel: 'Cancel',
         save: 'Save',

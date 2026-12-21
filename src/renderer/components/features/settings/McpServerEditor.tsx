@@ -371,6 +371,16 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
     }
   };
 
+  const parseJsonDraft = useCallback(() => {
+    const parsed = JSON.parse(jsonText) as McpServerConfig;
+    const { args = [] } = parsed;
+    if (!Array.isArray(args) || !args.every((arg) => typeof arg === 'string')) {
+      setJsonError(editorText.jsonArgsError);
+      return null;
+    }
+    return { ...parsed, args };
+  }, [jsonText, editorText.jsonArgsError]);
+
   // Switch between form and JSON views
   const handleViewModeChange = useCallback((mode: ViewMode) => {
     if (mode === viewMode) return;
@@ -381,14 +391,15 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
     } else {
       // Parse JSON back to config
       try {
-        const parsed = JSON.parse(jsonText) as McpServerConfig;
+        const parsed = parseJsonDraft();
+        if (!parsed) return;
         setArgsDraft(null);
         setConfig({
           name: config.name,
           type: config.type,
           auth: parsed.auth,
           command: parsed.command || '',
-          args: parsed.args || [],
+          args: parsed.args,
           env: retainSavedSecretReferences(parsed.env, config.env) || {},
           url: parsed.url || '',
           headers: retainSavedSecretReferences(parsed.headers, config.headers) || {},
@@ -401,7 +412,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
       }
     }
     setViewMode(mode);
-  }, [viewMode, config, jsonText, configToJson, editorText.jsonError]);
+  }, [viewMode, config, parseJsonDraft, configToJson, editorText.jsonError]);
 
   // Validation
   const isValid = useCallback((): boolean => {
@@ -433,7 +444,8 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
     // If in JSON mode, parse first
     if (viewMode === 'json') {
       try {
-        const parsed = JSON.parse(jsonText) as McpServerConfig;
+        const parsed = parseJsonDraft();
+        if (!parsed) return;
         const nextConfig: McpServerConfig = {
           name: config.name,
           type: config.type,
@@ -452,7 +464,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
     } else {
       await saveConfig(config);
     }
-  }, [viewMode, jsonText, config, saveConfig, editorText.jsonSaveError]);
+  }, [viewMode, parseJsonDraft, config, saveConfig, editorText.jsonSaveError]);
 
   const handleCancelInstall = useCallback(() => {
     if (installState !== 'installing') return;
@@ -598,7 +610,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
                   </label>
                   <Textarea
                     aria-label={editorText.args}
-                    value={argsDraft ?? (config.args || []).join('\n')}
+                    value={argsDraft ?? (Array.isArray(config.args) ? config.args.join('\n') : '')}
                     onChange={(e) => {
                       const text = e.target.value;
                       setArgsDraft(text);
