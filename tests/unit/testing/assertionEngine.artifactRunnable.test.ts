@@ -1,3 +1,4 @@
+import '../agent/runtime/browser/smokeHostBundle';
 // artifact_runnable 断言家族在 expectation 引擎里的接线测试（批 3 · B3①）。
 // pptx 类无浏览器依赖，作为确定性接线主载体；game_smoke 走真浏览器带 skip 守卫。
 import { describe, expect, it } from 'vitest';

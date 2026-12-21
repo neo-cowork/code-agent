@@ -1,3 +1,4 @@
+import '../agent/runtime/browser/smokeHostBundle';
 // N-TEST-GAMESMOKE-FLAKY 回归：启动阶段的浏览器失败不允许判成产物的 not_runnable。
 //
 // 背景：CI runner（ubuntu-latest）有系统 Chrome、没有 Playwright bundled Chromium

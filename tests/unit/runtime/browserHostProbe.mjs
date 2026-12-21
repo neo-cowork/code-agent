@@ -14,6 +14,7 @@ import { buildSync, build as bundle } from 'esbuild';
 
 const loadModule = createRequire(import.meta.url);
 const scenario = process.argv[2];
+const isSmoke = scenario.endsWith('-smoke') || scenario.startsWith('playability-') || scenario === 'visual-missing';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdf-probe-'));
 const repo = process.cwd();
 const entry = path.join(root, 'server.cjs');
@@ -53,6 +54,12 @@ function build() {
     stdin: {
       resolveDir: repo,
       contents: `
+        ${isSmoke ? `
+          export { runRuntimeSmoke } from './src/host/agent/runtime/gameArtifactRuntimeSmoke';
+          export { runLightPlayabilitySmoke } from './src/host/agent/runtime/browser/lightPlayabilitySmoke';
+          export { runBrowserVisualSmoke } from './src/host/agent/runtime/browser/visualSmoke';
+          export { validateGameArtifact } from './src/host/agent/runtime/gameArtifactValidator';
+        ` : ''}
         export { runArtifactPreviewHealth } from './src/host/agent/runtime/browser/artifactPreviewHealth';
         export { BROWSER_HOST_TIMEOUTS } from './src/shared/constants/timeouts';
         export { htmlToPdf } from './src/host/services/design/pdfExport';
@@ -89,7 +96,7 @@ function instrument() {
     assert.equal(args[2].env.NODE_OPTIONS, undefined);
     assert.equal(args[2].env.CODE_AGENT_WEB_AUTH_TOKEN, undefined);
     assert.deepEqual(args[2].execArgv, []);
-    if (scenario === 'preview-hang' || scenario === 'hang' || scenario === 'queue') child.kill('SIGSTOP');
+    if (scenario === 'playability-hang' || scenario === 'preview-hang' || scenario === 'hang' || scenario === 'queue') child.kill('SIGSTOP');
     if (scenario === 'hang') {
       // Darwin terminates stopped processes on TERM. Simulate lost TERM to require escalation.
       const kill = child.kill.bind(child);
@@ -187,6 +194,94 @@ async function preview({ runArtifactPreviewHealth, BROWSER_HOST_TIMEOUTS }) {
   }
 }
 
+async function smoke(api) {
+  if (scenario === 'visual-missing') {
+    // Only the parent sees this opt-out. Prove the fallback route without touching a desktop.
+    process.env.CODE_AGENT_BROWSER_PROVIDER = 'playwright-bundled';
+    process.env.CODE_AGENT_BROWSER_VISUAL_SMOKE_COMPUTER_FALLBACK = '0';
+    const file = path.join(root, 'missing.html');
+    const disabled = await api.runBrowserVisualSmoke(file, { allowComputerUseFallback: false });
+    assert.equal(disabled.skipped, true);
+    assert.match(disabled.checks[0], /Computer Use fallback disabled for this validation/);
+    const allowed = await api.runBrowserVisualSmoke(file, { allowComputerUseFallback: true });
+    assert.equal(allowed.skipped, true);
+    assert.match(allowed.checks[0], /CODE_AGENT_BROWSER_VISUAL_SMOKE_COMPUTER_FALLBACK/);
+    assert.equal(hosts.length, 2);
+    assert.deepEqual(loads, []);
+    return;
+  }
+  const kill = scenario === 'playability-kill';
+  const hang = scenario === 'playability-hang';
+  const missing = scenario === 'playability-missing';
+  const validator = scenario === 'validator-smoke';
+  const server = http.createServer((_req, res) => {
+    hosts[0].kill('SIGKILL');
+    res.end();
+  });
+  const delay = monitorEventLoopDelay({ resolution: 10 });
+  try {
+    if (hang) api.BROWSER_HOST_TIMEOUTS.job = 250;
+    if (kill) await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const img = kill ? `<img src="http://127.0.0.1:${server.address().port}/loaded">` : '';
+    // The contract fixture normally exercises the simulation only. Paint a visible playfield too.
+    const html = fs.readFileSync(path.join(repo, 'tests/unit/agent/breakout.html'), 'utf8')
+      .replace('min(100vw - 16px, 800px)', 'min(100vw - 16px, 125dvh)')
+      .replace('</body>', `<script>
+        const ctx = document.querySelector('canvas').getContext('2d');
+        ctx.fillStyle = 'navy'; ctx.fillRect(0, 0, 800, 600);
+        ctx.fillStyle = 'yellow'; ctx.fillRect(100, 100, 600, 100);
+      </script>${img}</body>`);
+    const file = path.join(root, 'arkanoid.html');
+    fs.writeFileSync(file, html);
+    delay.enable();
+    await sleep(1000);
+    const start = Date.now();
+    let result;
+    if (validator) {
+      result = await api.validateGameArtifact(file, {
+        runRuntimeSmoke: true, runBrowserVisualSmoke: true, runLightPlayabilitySmoke: true,
+        allowBrowserVisualComputerFallback: false,
+      });
+    } else if (scenario === 'visual-smoke') {
+      result = await api.runBrowserVisualSmoke(file, {
+        allowComputerUseFallback: false,
+        interactions: [{ action: { type: 'press', key: 'Space' }, expect: { nonblankCanvasMin: 1 } }],
+      });
+    } else if (scenario === 'runtime-smoke') {
+      result = await api.runRuntimeSmoke(file, 7000);
+    } else {
+      result = await api.runLightPlayabilitySmoke(file, 6000);
+    }
+    const elapsed = Date.now() - start;
+    await sleep(1000);
+    delay.disable();
+    const cache = Object.keys(loadModule.cache).filter(key => pattern.test(key));
+    const summaries = validator ? [result.runtimeSmoke, result.browserVisualSmoke, result.playabilitySmoke] : [result];
+    console.log(JSON.stringify({
+      scenario, pid: process.pid, children: hosts.map(h => h.pid), loads, cache, elapsed,
+      maxMs: delay.max / 1e6, medianMs: delay.percentile(50) / 1e6, p95Ms: delay.percentile(95) / 1e6,
+      passed: result.passed, failures: result.failures,
+      summaries: summaries.map(s => ({ attempted: s?.attempted, passed: s?.passed, skipped: s?.skipped, checks: s?.checks.slice(0, 1) })),
+    }));
+    assert.equal(loads.length, 0, 'Playwright loaded on main thread');
+    assert.deepEqual(cache, []);
+    assert.equal(hosts.length, validator ? 3 : 1);
+    assert.equal(result.passed, !hang);
+    for (const summary of summaries) {
+      assert.equal(summary.attempted, !kill && !missing);
+      assert.equal(summary.skipped, kill || missing || undefined);
+      assert.equal(summary.passed, !hang);
+    }
+    if (scenario === 'visual-smoke') assert.equal(result.diagnostics.interactions.length, 2);
+    if (kill) assert.equal(hosts[0].signalCode, 'SIGKILL');
+    if (hang) assert.match(result.failures.join(' '), /timed out/);
+    if (missing) assert.match(result.checks.join(' '), /Playwright package is unavailable/);
+  } finally {
+    delay.disable();
+    if (kill) server.close();
+  }
+}
+
 async function main() {
   await build();
   process.chdir(root);
@@ -194,7 +289,8 @@ async function main() {
     if (key.startsWith('AGENT_NEO_')) delete process.env[key];
   }
   process.env.CODE_AGENT_DATA_DIR = root;
-  process.env.AGENT_NEO_BUNDLED_RUNTIME_ROOT = ['isolation', 'launch', 'preview', 'preview-kill'].includes(scenario) ? repo : root;
+  process.env.AGENT_NEO_BUNDLED_RUNTIME_ROOT = (isSmoke && !scenario.endsWith('-missing'))
+    || ['isolation', 'launch', 'preview', 'preview-kill'].includes(scenario) ? repo : root;
   if (scenario === 'launch') process.env.PLAYWRIGHT_BROWSERS_PATH = root;
   process.env.NODE_OPTIONS = '--require=must-not-be-inherited';
   process.env.CODE_AGENT_WEB_AUTH_TOKEN = 'sentinel';
@@ -208,7 +304,9 @@ async function main() {
     });
   };
   const job = options => runBrowserJob('htmlToPdf', { html: 'test' }, options);
-  if (scenario.startsWith('preview')) {
+  if (isSmoke) {
+    await smoke(api);
+  } else if (scenario.startsWith('preview')) {
     await preview(api);
   } else if (scenario === 'isolation') {
     await isolation(htmlToPdf);
