@@ -189,6 +189,7 @@ vi.mock('../../../src/host/agent/spawnGuard', () => ({
   }),
 }));
 
+import { formatManagedAgentNotification } from '../../../src/host/agent/spawnGuardNotification';
 import * as memberAnswers from '../../../src/host/agent/memberInputWindDown';
 import { SubagentExecutor } from '../../../src/host/agent/subagentExecutor';
 
@@ -509,6 +510,70 @@ describe('SubagentExecutor text tool-call repair', () => {
     ]));
   });
 
+  // r5 step 4, with the private workspace prefix replaced.
+  const truncated = `\n\nCalling Bash({"command":"cp \\"${'x'.repeat(86)}/summary.md\\" /tmp/neo-fu1-helper-copy.md && ls -l /`;
+
+  function startCopyTask() {
+    const harness = createHarness();
+    harness.request.config.availableTools = ['Bash', 'Write'];
+    mocks.responses.push(
+      toolResponse([{ id: 'count', name: 'Bash', arguments: { command: 'wc -l 会议纪要.md' } }]),
+      toolResponse([{ id: 'note', name: 'Write', arguments: { file_path: 'helper-note.md', content: '12 lines' } }]),
+    );
+    return harness;
+  }
+
+  it('4a retries the truncated r5 call and runs only the real copy', async () => {
+    const { request } = startCopyTask();
+    const command = 'cp summary.md /tmp/neo-fu1-helper-copy.md';
+    mocks.responses.push(
+      textResponse(truncated),
+      toolResponse([{ id: 'copy', name: 'Bash', arguments: { command } }]),
+      textResponse('Copied the summary.'),
+    );
+    const result = await new SubagentExecutor().execute(request);
+    expect(result).toMatchObject({ success: true, toolCallCount: 3, output: 'Copied the summary.' });
+    expect(mocks.toolExecute.mock.calls.map(([name, args]) => [name, args])).toEqual([
+      ['Bash', expect.objectContaining({ command: 'wc -l 会议纪要.md' })],
+      ['Write', expect.objectContaining({ file_path: 'helper-note.md' })],
+      ['Bash', expect.objectContaining({ command })],
+    ]);
+  });
+
+  it('4b reports a failed notification after three truncated r5 calls', async () => {
+    const { request, events } = startCopyTask();
+    mocks.responses.push(textResponse(truncated), textResponse(truncated), textResponse(truncated));
+    const result = await new SubagentExecutor().execute(request);
+    expect(result).toMatchObject({ success: false, toolCallCount: 2, iterations: 5, output: '' });
+    expect(mocks.toolExecute).toHaveBeenCalledTimes(2);
+    expect(events.find(e => e.type === 'subagent_run_end')?.data.status).toBe('failed');
+    expect(result.error).toContain('Tools run earlier: Bash, Write');
+    expect(result.error).toContain('Bash step was written as text and was not executed');
+    const notice = formatManagedAgentNotification({
+      id: request.context.executionAgentId, role: 'helper', treeId: request.context.sessionId,
+      task: request.prompt, status: result.success ? 'completed' : 'failed', result, error: result.error,
+      promise: Promise.resolve(result), abortController: new AbortController(), messageQueue: [], createdAt: 1,
+    });
+    expect(notice).toContain('"status": "failed"');
+    expect(notice).toContain(result.error);
+    expect(notice).not.toContain('completed');
+  });
+
+  it('4c accepts a prose report mentioning Bash', async () => {
+    const { request } = startCopyTask();
+    const output = 'I used Bash to count lines.';
+    mocks.responses.push(textResponse(output));
+    expect(await new SubagentExecutor().execute(request)).toMatchObject({ success: true, output, iterations: 3 });
+  });
+
+  it('checks available tools after prose and skips unknown headers', async () => {
+    const { request } = startCopyTask();
+    request.config.maxIterations = 3;
+    mocks.responses.push(textResponse('Counted lines.\nCalling Unavailable(\n  Called Write('));
+    const result = await new SubagentExecutor().execute(request);
+    expect(result.error).toContain('final Write step');
+  });
+
   it('fails after two nudges when the model keeps returning pseudo calls', async () => {
     mocks.responses.push(...Array.from({ length: 6 }, () => textResponse(pseudoCall)));
     const { request, events } = createHarness();
@@ -531,11 +596,11 @@ describe('SubagentExecutor text tool-call repair', () => {
     expect(result.error).toContain('could not produce a result');
   });
 
-  it('rejects pseudo text remaining in the settled answer at finalization', async () => {
+  it.each([pseudoCall, 'Progress.\nCalled Grep('])('rejects pseudo text remaining in the settled answer at finalization: %s', async (remaining) => {
     const createLedger = memberAnswers.createMemberAnswerLedger;
     const spy = vi.spyOn(memberAnswers, 'createMemberAnswerLedger').mockImplementationOnce((...args) => ({
       ...createLedger(...args),
-      settled: () => pseudoCall,
+      settled: () => remaining,
     }));
     mocks.responses.push(textResponse(findings));
     const { request, events } = createHarness();
