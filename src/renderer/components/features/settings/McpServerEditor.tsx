@@ -287,6 +287,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
   ));
   const [viewMode, setViewMode] = useState<ViewMode>('form');
   const [jsonText, setJsonText] = useState('');
+  const lastJsonHeader = React.useRef<Partial<Pick<McpServerConfig, 'name' | 'type'>>>({});
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [installState, setInstallState] = useState<'idle' | 'installing' | 'cancelling'>('idle');
 
@@ -341,10 +342,37 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
     return JSON.stringify(obj, null, 2);
   }, []);
 
+  // Compare against the last valid JSON, since the header may have newer edits.
+  const handleJsonChange = (text: string) => {
+    setJsonText(text);
+    setJsonError(null);
+    let parsed: Partial<McpServerConfig>;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+
+    const { name, type } = parsed;
+    const previous = lastJsonHeader.current;
+    lastJsonHeader.current = { name, type };
+    const nameChanged = typeof name === 'string' && name !== previous.name;
+    const typeChanged = SERVER_TYPES.some((st) => st.value === type) && type !== previous.type;
+    if (nameChanged || typeChanged) {
+      setConfig((current) => ({
+        ...current,
+        name: nameChanged ? name : current.name,
+        type: typeChanged && type ? type : current.type,
+      }));
+    }
+  };
+
   // Switch between form and JSON views
   const handleViewModeChange = useCallback((mode: ViewMode) => {
     if (mode === viewMode) return;
     if (mode === 'json') {
+      lastJsonHeader.current = { name: config.name, type: config.type };
       setJsonText(configToJson(config));
       setJsonError(null);
     } else {
@@ -352,8 +380,8 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
       try {
         const parsed = JSON.parse(jsonText) as McpServerConfig;
         setConfig({
-          name: parsed.name || '',
-          type: parsed.type || 'stdio',
+          name: config.name,
+          type: config.type,
           auth: parsed.auth,
           command: parsed.command || '',
           args: parsed.args || [],
@@ -403,8 +431,8 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
       try {
         const parsed = JSON.parse(jsonText) as McpServerConfig;
         const nextConfig: McpServerConfig = {
-          name: parsed.name || '',
-          type: parsed.type || 'stdio',
+          name: config.name,
+          type: config.type,
           auth: parsed.auth,
           command: parsed.command,
           args: parsed.args,
@@ -489,6 +517,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
                 <button
                   key={st.value}
                   type="button"
+                  aria-pressed={isActive}
                   onClick={() => updateConfig('type', st.value)}
                   className={`
                     flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium
@@ -615,10 +644,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
           <div className="space-y-2">
             <textarea
               value={jsonText}
-              onChange={(e) => {
-                setJsonText(e.target.value);
-                setJsonError(null);
-              }}
+              onChange={(e) => handleJsonChange(e.target.value)}
               className="w-full h-48 bg-zinc-800 border border-zinc-700 rounded-lg px-4 py-3 text-xs text-zinc-200 font-mono focus:outline-hidden focus:border-zinc-600 resize-none"
               spellCheck={false}
             />
