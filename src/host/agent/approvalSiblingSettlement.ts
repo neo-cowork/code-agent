@@ -1,13 +1,14 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { AgentEvent, PermissionRequest, PermissionResponse } from '../../shared/contract';
 import { PermissionRequestReason, type PermissionDenialSource } from '../../shared/contract/permission';
 import { getDenialRegistry, type GoalApprovalScope } from '../security/denialRegistry';
 import { notificationService } from '../services/infra/notificationService';
 import { noteCompanionApprovalSettlement } from '../services/companion/companionDecisionSink';
 import { createLogger } from '../services/infra/logger';
-import { trackEnvBlockedApprovalCancellation } from './runtime/envBlockedToolBatch';
+import { envBlockedToolBatchApprovalArgs, trackEnvBlockedApprovalCancellation } from './runtime/envBlockedToolBatch';
 import { recordEnvBlockedSiblingCarryover } from './runtime/envBlockedApprovalCarryover';
 import { commandGrantKey } from '../permissions/commandGrantTarget';
-import { connectorToolGrantIdentity } from '../permissions/connectorToolAccess';
+import { connectorToolGrantIdentity, isNativeReadOnlyConnectorTool } from '../permissions/connectorToolAccess';
 import { noteRunScopedApproval, resolveRunGrantScopeForRequest } from '../permissions/runGrantScope';
 import { matchToolGrant, matchFolderGrant } from '../permissions/toolGrantStore';
 
@@ -99,10 +100,10 @@ export class ApprovalSiblingSettlement {
     if (!context || !request.sessionId || request.handback || request.details.sensitiveStep
       || request.type === 'directory_access' || context.scope?.enabled === false) return;
     const { scope, toolBatch } = context;
-    const runId = toolBatch?.runId ?? scope?.runId ?? request.runId ?? request.turnOrigin?.find(origin => origin.runId)?.runId;
-    if (!runId) return;
+    if (!toolBatch?.batchId || !toolBatch.runId || !toolBatch.toolCallId) return;
+    const { runId, batchId } = toolBatch;
     return { ...request, sessionId: request.sessionId, runId, sourceMessageId: scope?.sourceMessageId ?? request.sourceMessageId,
-      batchId: toolBatch?.batchId, analysisFailed: scope?.analysisFailed };
+      batchId, analysisFailed: scope?.analysisFailed, args: envBlockedToolBatchApprovalArgs(toolBatch) };
   }
 
   private settleDenied(answered: PermissionRequest): string[] {
@@ -113,6 +114,15 @@ export class ApprovalSiblingSettlement {
       const candidate = this.goal(sibling.request);
       if (candidate?.sessionId !== source.sessionId || candidate.runId !== source.runId
         || candidate.batchId !== source.batchId || this.pendingPermissions.get(id) !== sibling) continue;
+      // A sticky file effect can block a future ask across tools. It is not evidence
+      // that two existing cards describe the same action. Only schema-declared
+      // native reads share a class across arguments.
+      if (candidate.tool !== source.tool || candidate.type !== source.type
+        || candidate.boundary?.id !== source.boundary?.id) continue;
+      const sameRead = isNativeReadOnlyConnectorTool(source.tool, source.details.action)
+        && isNativeReadOnlyConnectorTool(candidate.tool, candidate.details.action);
+      if (!sameRead && (!isDeepStrictEqual(source.details, candidate.details)
+        || !isDeepStrictEqual(source.args, candidate.args))) continue;
       const verdict = getDenialRegistry().refuseIfGoalDenied(candidate, {
         afterDenial: source, analysisFailed: candidate.analysisFailed, log: false,
       });

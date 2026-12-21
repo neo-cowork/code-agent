@@ -197,16 +197,42 @@ it('a lost parked answer cannot withdraw another pending request', async () => {
   } });
 });
 
-it('applies the same file effect rule as a fresh ask before the observer resumes', async () => {
+it.each(['Edit', 'Write'] as const)('keeps independent %s in the same batch answerable after Write denial', async tool => {
+  await executeEnvBlockedToolBatch({ runId, toolCalls: [{ id: 'write' }, { id: 'other' }], execute: async () => {
+    const first = ask('write', { tool: 'Write', type: 'file_write', details: { filePath: 'a.txt' } });
+    const second = ask('other', { tool, type: tool === 'Edit' ? 'file_edit' : 'file_write', details: { filePath: 'b.txt' } });
+    const [clicked, other] = live();
+    expect(host.handlePermissionResponse(clicked, 'deny')).toBe('delivered');
+    await first;
+    expect(live()).toEqual([other]);
+    expect(pending()).toEqual([other]);
+    process.stdout.write('INDEPENDENT_ACTION ' + JSON.stringify({ tool, clicked, other, live: live(), pending: pending() }) + '\n');
+    expect(host.handlePermissionResponse(other, 'allow')).toBe('delivered');
+    await expect(second).resolves.toMatchObject({ approved: true, approvalSource: 'user' });
+    expect(repo.getById(other)?.status).toBe('approved');
+  } });
+});
+
+it('does not infer a shared batch from missing provenance', async () => {
+  const pair = toolCalls.map(call => ask(call.id));
+  const [first, other] = live();
+  expect(host.handlePermissionResponse(first, 'deny')).toBe('delivered');
+  expect(live()).toEqual([other]);
+  expect(pending()).toEqual([other]);
+  expect(host.handlePermissionResponse(other, 'deny')).toBe('delivered');
+  await Promise.all(pair);
+});
+
+it('retains cross-tool file effect refusal for a fresh ask after a user denial', async () => {
   const sourceMessageId = 'edit-request';
   const writes = ask('write', { tool: 'Write', type: 'file_write', sourceMessageId });
+  expect(host.handlePermissionResponse(live()[0], 'deny')).toBe('delivered');
+  await writes;
   const edits = ask('edit', { tool: 'Edit', type: 'file_edit', sourceMessageId });
-  const reads = ask('read', { tool: 'Bash', type: 'command', details: { command: 'pwd' }, sourceMessageId });
-  const [first, sibling, read] = live();
-  expect(host.handlePermissionResponse(first, 'deny')).toBe('delivered');
-  expect(live()).toEqual([read]);
-  expect(repo.getById(sibling)?.feedback).toBe('goal-sticky-host-sibling');
   await expect(edits).resolves.toMatchObject({ denialSource: 'goal-sticky-host' });
-  host.cancelInteractiveToolPermission(read);
-  await Promise.all([writes, reads]);
+  expect(live()).toEqual([]);
+  const reads = ask('read', { tool: 'Bash', type: 'command', details: { command: 'pwd' }, sourceMessageId });
+  expect(live()).toHaveLength(1);
+  host.cancelInteractiveToolPermission(live()[0]);
+  await reads;
 });
