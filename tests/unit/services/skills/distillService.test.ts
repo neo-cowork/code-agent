@@ -11,6 +11,9 @@ import {
   type DistillSignal,
 } from '../../../../src/host/services/skills/distillService';
 
+const locale = vi.hoisted(() => ({ language: 'zh' }));
+vi.mock('../../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: () => locale.language }));
+
 const NOW = Date.UTC(2026, 5, 12, 9, 0, 0);
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -134,15 +137,18 @@ function expectNoCandidatesGuidance(text: string) {
   expect(text).toContain(
     'It does not use the workflow description in your current message to draft a skill directly.',
   );
-  expect(text).toContain('Have Neo do this workflow a few times, then run /distill again.');
+  const name = locale.language === 'zh' ? '整理常用流程' : 'Capture recurring workflows';
+  expect(text).toContain(`Have Neo do this workflow a few times, then try “${name}” again.`);
+  expect(text).not.toContain('/distill');
   expect(text).toContain(
-    'Without /distill, say “save this workflow as a skill” and include the steps. Neo can help you draft it.',
+    'To draft it now, say “save this workflow as a skill” and include the steps. Neo can help you draft it.',
   );
 }
 
 describe('distillService', () => {
   describe('runDistill — 六阶段编排', () => {
-    it('窗口内无会话 → nothing-to-distill，零产出且不调用 extractor', async () => {
+    it.each(['zh', 'en'])('窗口内无会话 → nothing-to-distill，零产出且不调用 extractor (%s)', async (language) => {
+      locale.language = language;
       const db = makeDb([session('old', { createdAt: NOW - 400 * DAY, updatedAt: NOW - 400 * DAY })], { old: [] });
       const extractor = vi.fn(async () => [signalOf()]);
       const { emitters, calls } = makeEmitters();

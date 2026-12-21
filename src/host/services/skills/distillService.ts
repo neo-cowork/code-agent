@@ -14,6 +14,8 @@
 // - 落盘由注入的确定性 emitter 执行（command 归 services/commands 域）。
 // ============================================================================
 
+import { distillResult } from '../../../shared/i18n/distillResult';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createHash } from 'crypto';
 import type { Message } from '../../../shared/contract';
 import { isRelayedInputMessage } from '../../../shared/contract/message';
@@ -565,14 +567,18 @@ export async function runDistill(options: DistillRunOptions): Promise<DistillRun
 // 运行报告格式化（注入 skill 上下文块 / cron 执行结果）
 // ----------------------------------------------------------------------------
 
-const NO_CANDIDATES_GUIDANCE = [
-  '',
-  '## What to tell the user',
-  'There was nothing to package this time, so no draft was created.',
-  `/distill only packages workflows that appeared at least ${DISTILL.MIN_OCCURRENCES} times in sessions from the last ${DISTILL.WINDOW_DAYS} days. It does not use the workflow description in your current message to draft a skill directly.`,
-  '- Have Neo do this workflow a few times, then run /distill again.',
-  '- Without /distill, say “save this workflow as a skill” and include the steps. Neo can help you draft it.',
-].join('\n');
+function noCandidatesGuidance(): string {
+  const { displayName } = distillResult[getHostUiLocale()];
+  return [
+    '',
+    '## What to tell the user',
+    'There was nothing to package this time, so no draft was created.',
+    `Refer to the feature by its display name “${displayName}”. Do not show slash commands.`,
+    `“${displayName}” only packages workflows that appeared at least ${DISTILL.MIN_OCCURRENCES} times in sessions from the last ${DISTILL.WINDOW_DAYS} days. It does not use the workflow description in your current message to draft a skill directly.`,
+    `- Have Neo do this workflow a few times, then try “${displayName}” again.`,
+    '- To draft it now, say “save this workflow as a skill” and include the steps. Neo can help you draft it.',
+  ].join('\n');
+}
 
 export function formatDistillRunReport(report: DistillRunReport): string {
   const lines: string[] = [];
@@ -587,7 +593,7 @@ export function formatDistillRunReport(report: DistillRunReport): string {
   lines.push(`## 阶段 3 频率验证（硬门 ≥${DISTILL.MIN_OCCURRENCES} 次）`);
   if (report.phase === 'nothing-to-distill') {
     lines.push('窗口内无可蒸馏内容（Nothing to distill）——这是合法的成功结果。');
-    lines.push(NO_CANDIDATES_GUIDANCE);
+    lines.push(noCandidatesGuidance());
     return lines.join('\n');
   }
   const rejected = report.skippedSignals
@@ -622,7 +628,7 @@ export function formatDistillRunReport(report: DistillRunReport): string {
     }
   }
   if (report.verified.length === 0) {
-    lines.push(NO_CANDIDATES_GUIDANCE);
+    lines.push(noCandidatesGuidance());
   }
   return lines.join('\n');
 }
