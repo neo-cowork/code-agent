@@ -137,6 +137,7 @@ describe('coverage-ratchet', () => {
 
   it('全量 coverage 只挂合后主门，PR 仅检查基线方向', () => {
     const mainFullGate = readFileSync('.github/workflows/main-full-gate.yml', 'utf8');
+    expect(mainFullGate).toMatch(/^    timeout-minutes: 100$/m);
     const swarmCi = readFileSync('.github/workflows/swarm-ci.yml', 'utf8');
     const vitestConfig = readFileSync('vitest.config.ts', 'utf8');
 
