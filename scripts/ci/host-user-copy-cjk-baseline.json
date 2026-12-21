@@ -178,7 +178,7 @@
     "src/host/services/skills/skillDraftQueue.ts": 3,
     "src/host/services/skills/triageSkill.ts": 1,
     "src/host/services/speech/dictationStreamService.ts": 1,
-    "src/host/services/speech/speechTranscriptionService.ts": 9,
+    "src/host/services/speech/speechTranscriptionService.ts": 8,
     "src/host/services/speech/voiceInputCapability.ts": 1,
     "src/host/services/team/teamRecipeDraftQueue.ts": 3,
     "src/host/services/team/teamRecipeLaunchService.ts": 8,

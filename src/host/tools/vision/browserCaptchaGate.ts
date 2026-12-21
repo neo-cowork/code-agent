@@ -8,7 +8,7 @@
 import type { ToolExecutionResult } from '../types';
 import { classifyBrowserComputerManualTakeover } from '../../../shared/utils/browserComputerRedaction';
 import { detectBrowserChallenge } from '../../../shared/utils/browserChallengeDetection';
-import { readChallengeSignals, type ChallengeSignalPage } from '../../services/infra/browser/challengeSignalReader';
+import type { ChallengeSignals } from '../../services/infra/browser/challengeSignalReader';
 
 const GATED_TAKEOVER_CLASSES = new Set<string>(['captcha_or_risk_control', 'mfa_required']);
 import { createLogger } from '../../services/infra/logger';
@@ -28,7 +28,7 @@ const BROWSER_CAPTCHA_MUTATION_ACTIONS = new Set<string>([
 
 interface CaptchaGateBrowserService {
   getPageContent(tabId?: string): Promise<{ url: string; title: string; text: string }>;
-  getActiveTab?(): { id: string; page: ChallengeSignalPage } | null;
+  dispatchSessionCommand?(command: { op: 'readChallengeSignals'; tabId: string | null }): Promise<ChallengeSignals | null>;
 }
 
 export interface BrowserCaptchaGateInput {
@@ -54,19 +54,18 @@ export async function enforceBrowserCaptchaTakeoverGate(
     const content = await input.browserService.getPageContent(input.tabId);
     url = content?.url || '';
     visibleText = [content?.title || '', content?.text || ''].join('\n');
-    let signals: Awaited<ReturnType<typeof readChallengeSignals>> = null;
-    const active = input.browserService.getActiveTab?.() ?? null;
-    if (!input.browserService.getActiveTab) {
+    let signals: ChallengeSignals | null = null;
+    if (!input.browserService.dispatchSessionCommand) {
       logger.warn('captcha takeover gate: signal reader unavailable (service has no getActiveTab), using title + short-body rule');
-    } else if (!active || (input.tabId && active.id !== input.tabId)) {
-      logger.warn('captcha takeover gate: signal reader unavailable (target tab is not the active tab), using title + short-body rule');
     } else {
       try {
-        signals = await readChallengeSignals(active.page);
+        signals = await input.browserService.dispatchSessionCommand({
+          op: 'readChallengeSignals', tabId: input.tabId ?? null,
+        });
       } catch (error) {
         logger.warn(`captcha takeover gate: signal read failed (${error instanceof Error ? error.message : 'unknown'}), using title + short-body rule`);
       }
-      if (!signals) logger.warn('captcha takeover gate: signal reader unavailable (page lacks frames/$$eval), using title + short-body rule');
+      if (!signals) logger.warn('captcha takeover gate: signal reader unavailable, using title + short-body rule');
     }
     challenge = detectBrowserChallenge({
       title: signals?.title ?? content?.title,
