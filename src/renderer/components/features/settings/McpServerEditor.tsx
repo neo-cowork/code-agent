@@ -418,7 +418,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
     setViewMode(mode);
   }, [viewMode, config, parseJsonDraft, configToJson, editorText.jsonError]);
 
-  const argsValid = validArgs(config.args);
+  const argsValid = config.type !== 'stdio' || validArgs(config.args);
 
   // Validation
   const isValid = useCallback((): boolean => {
@@ -469,7 +469,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
       }
     } else {
       if (!argsValid) return;
-      await saveConfig(config);
+      await saveConfig(config.type === 'stdio' ? config : { ...config, args: undefined });
     }
   }, [viewMode, parseJsonDraft, config, argsValid, saveConfig, editorText.jsonSaveError]);
 

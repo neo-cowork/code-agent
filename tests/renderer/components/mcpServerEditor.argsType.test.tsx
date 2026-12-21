@@ -105,3 +105,26 @@ it('allows Form save without args', async () => {
   await clickSave();
   expect(onSave).toHaveBeenCalledWith(expect.objectContaining(stdio));
 });
+
+for (const type of ['http', 'sse'] as const) {
+  const remote = { name: 'weekly', type, url: 'https://example.test/mcp' };
+
+  it(`saves a prefilled ${type} Form without hidden malformed args`, async () => {
+    const onSave = openEditor({ ...remote, args: JSON.parse('"weekly.js"') });
+    await clickSave();
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining(remote));
+    expect(onSave.mock.calls[0][0].args).toBeUndefined();
+    expect(screen.queryByText(/预填参数格式有误/)).toBeNull();
+  });
+
+  it(`clears the args warning and saves after switching from malformed stdio to ${type}`, async () => {
+    const onSave = openEditor({ ...stdio, args: JSON.parse('["weekly.js",1]') });
+    expect(screen.getByText(/预填参数格式有误/)).toBeTruthy();
+    fireEvent.click(screen.getByText(type.toUpperCase()));
+    expect(screen.queryByText(/预填参数格式有误/)).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText(/^http:/), { target: { value: remote.url } });
+    await clickSave();
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining(remote));
+    expect(onSave.mock.calls[0][0].args).toBeUndefined();
+  });
+}
