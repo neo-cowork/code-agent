@@ -15,7 +15,7 @@ import type { ParsedHookConfig, HookDefinition } from './configParser';
 export interface MergedHookConfig {
   event: HookEvent;
   matcher: RegExp | null;
-  hooks: HookDefinition[];
+  hooks: Array<HookDefinition & { source?: ParsedHookConfig['source'] }>;
   /** Sources that contributed to this config */
   sources: Array<'global' | 'project'>;
   /** Phase 2: Execute hooks in parallel */
@@ -91,26 +91,27 @@ function mergeGroup(
 
   const first = sorted[0];
   const sources = new Set<'global' | 'project'>();
-  let hooks: HookDefinition[] = [];
+  let hooks: MergedHookConfig['hooks'] = [];
 
   for (const config of sorted) {
     sources.add(config.source);
 
+    const definitions = config.hooks.map(hook => ({ ...hook, source: config.source }));
     switch (strategy) {
       case 'replace':
         // Later sources replace earlier ones
-        hooks = [...config.hooks];
+        hooks = [...definitions];
         break;
 
       case 'prepend':
         // Later sources come before earlier ones
-        hooks = [...config.hooks, ...hooks];
+        hooks = [...definitions, ...hooks];
         break;
 
       case 'append':
       default:
         // Later sources come after earlier ones
-        hooks = [...hooks, ...config.hooks];
+        hooks = [...hooks, ...definitions];
         break;
     }
   }
@@ -141,9 +142,9 @@ function mergeGroup(
 /**
  * Deduplicate hooks based on their command/prompt
  */
-function deduplicateHooks(hooks: HookDefinition[]): HookDefinition[] {
+function deduplicateHooks(hooks: MergedHookConfig['hooks']): MergedHookConfig['hooks'] {
   const seen = new Set<string>();
-  const result: HookDefinition[] = [];
+  const result: MergedHookConfig['hooks'] = [];
 
   for (const hook of hooks) {
     const key = hook.type === 'command'
