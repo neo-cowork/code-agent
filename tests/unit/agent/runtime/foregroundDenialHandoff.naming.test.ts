@@ -294,6 +294,8 @@ describe('slash skill handoff titles', () => {
   it.each([
     ['en', 'Use the /ppt skill (corporate style, just do it directly): read notes-a.md and turn it into a 5-slide deck.', 'Create a 5-slide deck'],
     ['en', 'Use the /ppt skill (corporate style, just do it directly): read 会议纪要.md and turn it into a 5-slide deck.', 'Create a 5-slide deck'],
+    ['en', 'Use the /ppt skill (corporate style, just do it directly): read 会议纪要.md and turn it into a 5-slide presentation.', 'Create a presentation'],
+    ['en', 'Use the /ppt skill (corporate style, just do it directly): read 会议纪要.md and turn it into a 5-slide corporate deck.', 'Create a corporate deck'],
     ['zh', '请使用 /ppt 技能（企业风格，不需要向我确认，直接做就好）：读取会议纪要.md，制作五页演示文稿。', '读取会议纪要.md，制作五页演示文稿'],
     ['en', 'Use the /ppt skill (corporate style, just do it directly): read notes-a.md and summarize the findings.', 'read notes-a.md'],
     ['en', '/ppt Summarize notes with the weekly numbers', 'Summarize notes'],
@@ -303,7 +305,8 @@ describe('slash skill handoff titles', () => {
     const task = await taskFromHandoff(prompt);
     expect(task.title).not.toMatch(/[()（）]|^Use the skill|\b(and|the|to|of|with|for)$/iu);
     expect(task.title).toBe(title);
-    if (title === 'Create a 5-slide deck') expect(task.shortName).toBe('Create deck');
+    expect(Array.from(task.title).length).toBeLessThanOrEqual(24);
+    if (title.startsWith('Create ')) expect(task.shortName).toBe(`Create ${title.split(' ').at(-1)}`);
     expect(task.shortName).not.toMatch(/^(交接|handoff|Background task|后台任务)$/i);
   });
 });
