@@ -7,13 +7,14 @@ import { decodeFileActionPath, parseFileActionHref } from './fileActionHref';
 
 const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMathPandoc);
 const actionSuffix = /\(!(?:open|preview)(?=[:?)])/y;
-const fileActionMarkup = /\(!(?:open|preview)[:?)]/;
+const fileActionMarkup = /\(!(?:open|preview)[:?) \t]/;
 const escapedDestinationPunctuation = /\\([()\\])/g;
 
-function findActionClose(source: string, start: number, limit: number): number | undefined {
+function findActionClose(source: string, start: number, limit: number, allowSpaces = false): number | undefined {
   let depth = 1;
   for (let pos = start; pos < limit; pos++) {
     const char = source[pos];
+    if (allowSpaces && /[ \t]/.test(char)) continue;
     if (/[\s<>`]/.test(char)) return;
     if (char === '\\' && /[()\\]/.test(source[pos + 1] ?? '')) {
       pos++;
@@ -64,15 +65,33 @@ function readActionSuffix(source: string, start: number, limit: number, label: s
   return readActionTarget(repaired) === label ? { end: close + 1, suffix: repaired } : fallback;
 }
 
-/** Repair an inline code label followed by a file action destination in prose. */
+/** Repair malformed destinations in prose, leaving code examples and links alone. */
 export function normalizeFileActionLinks(source: string): string {
-  if (!/`\(!(?:open|preview)[:?)]/.test(source)) return source;
+  if (!/`\(!(?:open|preview)[:?)]|\]\(!(?:open|preview)[ \t]/.test(source)) return source;
 
   let cursor = 0;
   let result = '';
   const visit = (node: Nodes) => {
     if (!('children' in node) || node.type === 'link' || node.type === 'linkReference') return;
     node.children.forEach((child, index) => {
+      if (child.type === 'text') {
+        const start = child.position?.start.offset;
+        const end = child.position?.end.offset;
+        if (start === undefined || end === undefined || end <= cursor) return;
+        const suffix = /(?<![!\\])\[[^\][\r\n]+\]\(!(?:open|preview)(?=[ \t])/g;
+        const prose = source.slice(start, end);
+        while (suffix.test(prose)) {
+          const targetStart = start + suffix.lastIndex;
+          const close = findActionClose(source, targetStart, end, true);
+          if (close === undefined) continue;
+          const path = source.slice(targetStart, close).trim().replace(escapedDestinationPunctuation, '$1');
+          const target = encodeURIComponent(decodeFileActionPath(path)).replace(/\(/g, '%28').replace(/\)/g, '%29');
+          result += source.slice(cursor, targetStart) + ':' + target + ')';
+          cursor = close + 1;
+          suffix.lastIndex = cursor - start;
+        }
+        return;
+      }
       if (child.type !== 'inlineCode') {
         visit(child);
         return;
