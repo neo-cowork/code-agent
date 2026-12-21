@@ -1,3 +1,4 @@
+import { withTimeout } from '../../../../src/host/services/infra/timeoutController';
 import { spawnAgentModule } from '../../../../src/host/tools/modules/multiagent/spawnAgent';
 import { DECLINED_COMMAND_RECEIPT } from '../../../../src/shared/i18n/sessionTaskClosingCopy';
 import { resolveSessionTaskResultLocale } from '../../../../src/host/services/commandCenter/sessionTaskResultLocale';
@@ -133,8 +134,8 @@ describe('delegate_task persists only the drafted plan as the background run use
   let db: Database.Database;
   let requests: string[];
   const builtOrchestrators: AgentOrchestrator[] = [];
-  const messageRowExists = (id: string): boolean =>
-    db.prepare('select 1 as present from messages where id = ?').get(id) !== undefined;
+  const messageRowExists = (id: string, connection = db): boolean =>
+    connection.prepare('select 1 as present from messages where id = ?').get(id) !== undefined;
 
   beforeEach(() => {
     vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
@@ -172,48 +173,63 @@ describe('delegate_task persists only the drafted plan as the background run use
   });
 
   afterEach(async () => {
+    // Vitest can start the next fixture while a timed-out hook is still running.
+    const testDb = db;
+    const testRoot = root;
     const manager = getTaskManager();
-    // Stop producers first: the delegated run sits in TaskManager.backgroundRuns.
-    await manager.cancelTask('chat-session');
-    // The settle chain (emitEvent -> handleTaskEvent -> settle -> projectTerminalResult,
-    // and the hidden wake turn a completed run fires on the session orchestrator) is
-    // floating listener work, not tracked by whenAgentEventsSettled — wait on its
-    // observable end states instead. Two consecutive quiet polls are required so the
-    // getOrCreate -> sendMessage gap (isProcessing() still false) cannot pass as settled.
-    let quietPolls = 0;
-    await vi.waitFor(async () => {
-      await vi.dynamicImportSettled();
-      const tasks = getSessionCommandCenter().list('chat-session');
-      const foreground = manager.getOrchestrator('chat-session');
-      const quiet = tasks.every((task) => {
-        if (!TERMINAL_TASK_STATUSES.has(task.status)) return false;
-        if (manager.getBackgroundTaskState(task.id) !== undefined) return false;
-        if (!messageRowExists(`session-task-result-${task.id}`)) return false;
-        return !(task.stopped || task.status === 'cancelled') || messageRowExists(`background-task-stopped-${task.id}`);
-      }) && (!foreground || !foreground.isProcessing());
-      quietPolls = quiet ? quietPolls + 1 : 0;
-      expect(quietPolls).toBeGreaterThanOrEqual(2);
-    }, { timeout: 15000, interval: 25 });
-    await vi.dynamicImportSettled();
-    await manager.whenAgentEventsSettled('chat-session');
-    const foreground = manager.getOrchestrator('chat-session');
+    const center = getSessionCommandCenter();
     const toDrain = builtOrchestrators.splice(0);
-    if (foreground) toDrain.push(foreground);
-    for (const orchestrator of toDrain) {
-      await orchestrator.drainWorkspaceServices();
-      await orchestrator.drainPostTerminalWork();
+    try {
+      // Stop producers first: the delegated run sits in TaskManager.backgroundRuns.
+      await manager.cancelTask('chat-session');
+      // The settle chain (emitEvent -> handleTaskEvent -> settle -> projectTerminalResult,
+      // and the hidden wake turn a completed run fires on the session orchestrator) is
+      // floating listener work, not tracked by whenAgentEventsSettled — wait on its
+      // observable end states instead. Two consecutive quiet polls are required so the
+      // getOrCreate -> sendMessage gap (isProcessing() still false) cannot pass as settled.
+      let quietPolls = 0;
+      await vi.waitFor(async () => {
+        await vi.dynamicImportSettled();
+        const unmet: string[] = [];
+        for (const task of center.list('chat-session')) {
+          if (!TERMINAL_TASK_STATUSES.has(task.status)) unmet.push(`${task.id}: not terminal (${task.status})`);
+          if (manager.getBackgroundTaskState(task.id) !== undefined) unmet.push(`${task.id}: background state not cleared`);
+          if (!messageRowExists(`session-task-result-${task.id}`, testDb)) unmet.push(`${task.id}: missing result row`);
+          if ((task.stopped || task.status === 'cancelled') && !messageRowExists(`background-task-stopped-${task.id}`, testDb)) {
+            unmet.push(`${task.id}: missing stopped note`);
+          }
+        }
+        if (manager.getOrchestrator('chat-session')?.isProcessing()) unmet.push('foreground still processing');
+        quietPolls = unmet.length === 0 ? quietPolls + 1 : 0;
+        const reason = unmet.join(', ') || 'waiting for second consecutive quiet poll';
+        expect(quietPolls, `Delegated teardown unsettled: ${reason}`).toBeGreaterThanOrEqual(2);
+      }, { timeout: 15000, interval: 25 });
+      await vi.dynamicImportSettled();
+      await manager.whenAgentEventsSettled('chat-session');
+      const foreground = manager.getOrchestrator('chat-session');
+      if (foreground) toDrain.push(foreground);
+      // Follow-up suggestions can still be pending after isProcessing() turns false.
+      await withTimeout(Promise.all(toDrain.map(async (orchestrator) => {
+        await orchestrator.drainWorkspaceServices();
+        await orchestrator.drainPostTerminalWork();
+      })), 15_000, 'Delegated teardown unsettled: workspace or post-terminal work still pending');
+      await vi.dynamicImportSettled();
+      // The remaining tails are microtask-only persistence chains; one macrotask turn
+      // lets them land before the managers are torn down and the DB is closed.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    } finally {
+      // Shared singletons and spies may already belong to the next test.
+      if (db === testDb) {
+        resetSessionCommandCenterForTest();
+        resetSessionTaskConcurrencyPoolForTest();
+        resetTaskManager();
+        resetBackgroundTaskLedgerForTest();
+        vi.restoreAllMocks(); vi.unstubAllEnvs();
+      }
+      testDb.close();
+      rmSync(testRoot, { recursive: true, force: true });
     }
-    await vi.dynamicImportSettled();
-    // The remaining tails are microtask-only persistence chains; one macrotask turn
-    // lets them land before the managers are torn down and the DB is closed.
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    resetSessionCommandCenterForTest();
-    resetSessionTaskConcurrencyPoolForTest();
-    resetTaskManager();
-    resetBackgroundTaskLedgerForTest();
-    vi.restoreAllMocks(); vi.unstubAllEnvs();
-    db.close(); rmSync(root, { recursive: true, force: true });
-  });
+  }, 45_000); // cancellation + 15 s settling + 15 s draining + cleanup
 
   it('keeps scaffolding model-facing only, including after telemetry backfill', async () => {
     const scope = createWorkspaceScope('project-chat', [{ sourceId: 'src', path: root, role: 'primary', access: 'read_write' }]);
