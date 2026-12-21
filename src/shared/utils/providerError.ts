@@ -25,10 +25,11 @@ export function getProviderErrorMessage(error: unknown): string {
 /** JSON fallback preview. Callers that persist the text may truncate again. */
 const THROWN_ERROR_JSON_LIMIT = 2000;
 
-function boundedThrownJson(value: object): string | undefined {
+function boundedThrownJson(value: object, redactKey?: (key: string) => boolean): string | undefined {
   const seen = new WeakSet<object>();
   try {
-    const json = JSON.stringify(value, (_key, nested: unknown) => {
+    const json = JSON.stringify(value, (key, nested: unknown) => {
+      if (redactKey?.(key)) return '***REDACTED***';
       if (typeof nested === 'bigint') return nested.toString();
       if (typeof nested === 'object' && nested !== null) {
         if (seen.has(nested)) return '[Circular]';
@@ -59,14 +60,14 @@ function stringWithoutObjectTag(error: unknown): string {
  * .message / .error string, else bounded JSON. A plain object never becomes
  * "[object Object]". Does not throw.
  */
-export function formatThrownError(error: unknown): string {
+export function formatThrownError(error: unknown, redactKey?: (key: string) => boolean): string {
   try {
     if (error instanceof Error) return error.message;
     if (typeof error === 'string') return error;
     if (error !== null && typeof error === 'object') {
       const structured = getProviderErrorMessage(error);
       if (structured.length > 0) return structured;
-      const json = boundedThrownJson(error);
+      const json = boundedThrownJson(error, redactKey);
       if (json) return json;
     }
     return stringWithoutObjectTag(error);
