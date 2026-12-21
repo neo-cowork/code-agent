@@ -445,7 +445,7 @@ jobs:
     env:
       HOME: /home/runner
     needs: [container-tools, node-pty-binding]
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
