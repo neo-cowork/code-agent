@@ -149,7 +149,7 @@ export function BrowserActivityCard({ session, goal, onControl, copy, language }
   );
   if (expanded) return (
     <button type="button" data-testid="browser-activity-folded" onClick={() => useAppStore.getState().setWorkbenchCollapsed(true)}
-      className="flex w-full items-center gap-2 rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-300">
+      className="flex w-full items-center gap-2 whitespace-nowrap rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-300">
       {header}<span className="truncate">{action}</span><Minimize2 className="ml-auto h-3 w-3" />{text.collapse}
     </button>
   );
