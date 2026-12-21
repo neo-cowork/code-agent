@@ -48,6 +48,7 @@ vi.mock('../../../../../src/host/tools/lsp/diagnosticsHelper', () => ({
   getPostEditDiagnostics: async () => null,
 }));
 
+import { editModule } from '../../../../../src/host/tools/modules/file/multiEdit';
 import { writeModule } from '../../../../../src/host/tools/modules/file/write';
 import { readModule } from '../../../../../src/host/tools/modules/file/read';
 import { validateToolArgs } from '../../../../../src/host/agent/runtime/toolArgsValidator';
@@ -91,6 +92,40 @@ describe('writeModule (native)', () => {
   afterEach(async () => {
     fileReadTracker.clear();
     await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  describe('memory save receipts', () => {
+    const confirmation = 'Saved to long-term memory. When confirming, say in plain words what you will remember and that it applies from now on. Do not mention the memory file name, folder, or path.';
+
+    beforeEach(() => {
+      vi.stubEnv('CODE_AGENT_DATA_DIR', tmpDir);
+    });
+
+    afterEach(() => vi.unstubAllEnvs());
+
+    it('appends confirmation after Write and Edit of a memory entry', async () => {
+      const file_path = path.join(tmpDir, 'memory', 'report.md');
+      const write = await writeModule.createHandler();
+      const created = await write.execute({ file_path, content: 'weekly' }, makeCtx(), allowAll);
+      expect(created).toMatchObject({ ok: true, output: `Created file: ${file_path} (6 chars)\n${confirmation}` });
+
+      const edit = await editModule.createHandler();
+      const edited = await edit.execute({
+        file_path, edits: [{ old_text: 'weekly', new_text: 'monthly' }],
+      }, makeCtx(), allowAll);
+      expect(edited.ok).toBe(true);
+      if (edited.ok) expect(edited.output.split('\n').at(-1)).toBe(confirmation);
+    });
+
+    it.each(['report.md', 'memory/INDEX.md', 'memory/recent-conversations.md', 'memory/report.txt',
+      'memory/nested/report.md', 'workspace/memory/report.md'])('preserves ordinary receipts for %s', async (name) => {
+      const file_path = path.join(tmpDir, name);
+      const write = await writeModule.createHandler();
+      for (const [action, content] of [['Created', 'weekly'], ['Updated', 'monthly']]) {
+        const result = await write.execute({ file_path, content }, makeCtx(), allowAll);
+        expect(result).toMatchObject({ ok: true, output: `${action} file: ${file_path} (${content.length} chars)` });
+      }
+    });
   });
 
   describe('schema', () => {

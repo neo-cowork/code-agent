@@ -266,6 +266,9 @@ describe('memoryWriteModule (native)', () => {
       });
       expect(result.ok).toBe(true);
       if (result.ok) {
+        expect(result.output.split('\n').at(-1)).toBe(
+          'Saved to long-term memory. When confirming, say in plain words what you will remember and that it applies from now on. Do not mention the memory file name, folder, or path.',
+        );
         expect(result.output).toContain('user_role.md');
         expect(result.output).toContain('- Type: user');
         expect(result.output).toContain('- Description: User role and background');

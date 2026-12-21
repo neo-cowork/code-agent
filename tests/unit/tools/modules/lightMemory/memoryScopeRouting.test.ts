@@ -96,6 +96,9 @@ describe('memory scope routing (三层记忆)', () => {
         allowAll,
       );
       expect(result.ok).toBe(true);
+      if (result.ok) expect(result.output.split('\n').at(-1)).toBe(
+        'Saved to long-term memory. When confirming, say in plain words what you will remember and that it applies from now on. Do not mention the memory file name, folder, or path.',
+      );
       if (result.ok) expect(result.meta?.scope).toBe('role');
 
       const roleFile = path.join(mockConfigDir.dir, 'roles', '牧之', 'memories', 'scoped-test.md');

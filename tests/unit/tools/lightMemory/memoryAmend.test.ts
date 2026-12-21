@@ -73,6 +73,9 @@ describe('memory_amend 工具', () => {
     );
 
     expect(result.ok).toBe(true);
+    if (result.ok) expect(result.output.split('\n').at(-1)).toBe(
+      'Saved to long-term memory. When confirming, say in plain words what you will remember and that it applies from now on. Do not mention the memory file name, folder, or path.',
+    );
     expect(dbMocks.updateMemory).toHaveBeenCalledWith('mem-target', {
       content: 'Corrected content',
       summary: 'Corrected content',
