@@ -28,7 +28,7 @@ import { toast } from '../hooks/useToast';
 import { useAgentTreeSnapshot } from '../hooks/useAgentTreeSnapshot';
 import { agentNodeLabel } from '../utils/agentRoleLabel';
 import { stopSessionAgent } from '../utils/stopSessionAgent';
-import { DecisionCollapsedBar, isEditableTarget } from './DecisionCard';
+import { DecisionCollapsedBar, isEditableTarget, ownsEscapeKey } from './DecisionCard';
 
 const logger = createLogger('UserQuestionCard');
 
@@ -316,6 +316,7 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
     const options = question.options.map(normalizeUserQuestionOption);
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (ownsEscapeKey(e.target)) return;
         e.preventDefault();
         e.stopPropagation();
         if (onCollapse) onCollapse();
