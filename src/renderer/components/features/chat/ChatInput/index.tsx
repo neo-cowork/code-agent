@@ -119,7 +119,7 @@ import { notifyAttachmentMerge } from './attachmentDiscard';
 import { getTrailingSlashToken } from './slashPickerModel';
 import type { InlineChipRef } from './composerRichTextModel';
 import type { InlineChipView } from './InlineComposerChip';
-import { pdfPageSentence } from './pdfPageSentence';
+import { compactPdfPageSentence, pdfPageSentence } from './pdfPageSentence';
 import { usePinnedLibraryItems } from './PinnedLibraryChips';
 import { useSelectionChipDelete } from './useSelectionChipDelete';
 import { buildMentionAttachment } from './mentionAttachment';
@@ -627,6 +627,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
         thumbnail: attachment.category === 'image' ? attachment.thumbnail : undefined,
         description: attachment.category === 'pdf'
           ? pdfPageSentence(t.chatInput, attachment.pageCount)
+          : undefined,
+        compactDescription: attachment.category === 'pdf'
+          ? compactPdfPageSentence(t.chatInput, attachment.pageCount)
           : undefined,
       });
     }

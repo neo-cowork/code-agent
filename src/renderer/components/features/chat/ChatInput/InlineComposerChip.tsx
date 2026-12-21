@@ -22,7 +22,7 @@ import type { InlineChipKind } from './composerRichTextModel';
 // 尾段按半宽视觉单位封顶（ASCII=1、宽字符=2），避免中文文件名尾段过宽（如 4 个汉字+.pdf 达 12 单位）挤占头段甚至被裁切
 const FILE_CHIP_TAIL_MAX_UNITS = 8;
 const FILE_CHIP_HEAD_MIN_UNITS = 4;
-// 12 个半宽视觉单位（如 "contract.pdf"）在 9.5rem 宽度内不截断，无需拆成 head + tail
+// 无页数时短文件名无需拆分；有页数时为扩展名保留空间
 const FILE_CHIP_SPLIT_MIN_UNITS = 12;
 
 function isWideCodePoint(cp: number): boolean {
@@ -50,10 +50,14 @@ function visualWidthUnits(chars: string[]): number {
   return units;
 }
 
-function splitFileChipLabel(label: string): { head: string; tail: string } {
+function splitFileChipLabel(label: string, preserveExtension: boolean): { head: string; tail: string } {
   const chars = Array.from(label);
   const totalUnits = visualWidthUnits(chars);
   if (totalUnits <= FILE_CHIP_SPLIT_MIN_UNITS) {
+    const dot = label.lastIndexOf('.');
+    if (preserveExtension && dot > 0) {
+      return { head: label.slice(0, dot), tail: label.slice(dot) };
+    }
     return { head: label, tail: '' };
   }
   let tailUnits = 0;
@@ -87,6 +91,7 @@ export interface InlineChipView {
   thumbnail?: string;
   /** 文件名右侧的次要说明（如 PDF 页数）；缺省则只显示文件名 */
   description?: string;
+  compactDescription?: string;
   /** 悬停提示（同名文件 chip 的相对路径）；缺省无 title */
   title?: string;
 }
@@ -125,12 +130,13 @@ export function InlineComposerChip({
     : 'text-zinc-400 hover:bg-zinc-600/70 hover:text-zinc-100';
 
   const CommandIcon = chip.kind === 'command' ? (COMMAND_ICONS[chip.id] ?? Target) : null;
-  const fileLabelParts = chip.kind === 'file' ? splitFileChipLabel(chip.label) : null;
+  const fileLabelParts = chip.kind === 'file' ? splitFileChipLabel(chip.label, !!chip.compactDescription) : null;
   // 所有文件芯片在 sm 以下收窄到 9.5rem（390px 下每行 2 个，含 10 个 PDF 也不超 200px 上限）；
-  // 次要说明（如 PDF 页数）在 sm 以下移入 title 与 aria-describedby，sm+ 原位完整显示。
+  // 次要说明（如 PDF 页数）在窄屏用短文案，悬停与读屏始终使用完整说明。
   const widthCap = chip.kind === 'file'
     ? 'max-w-[9.5rem] sm:max-w-[220px]'
     : 'max-w-[220px]';
+  const spacing = chip.compactDescription ? 'gap-0.5 px-1 sm:gap-1 sm:px-1.5' : 'gap-1 px-1.5';
   const chipTitle = chip.description
     ? `${chip.title ?? chip.label} · ${chip.description}`
     : chip.title;
@@ -148,7 +154,7 @@ export function InlineComposerChip({
         event.preventDefault();
         onRemove(chip);
       }}
-      className={`group mx-px inline-flex ${widthCap} cursor-default select-none items-center gap-1 overflow-hidden rounded-full border px-1.5 py-0.5 align-baseline text-xs transition-colors ${palette}`}
+      className={`group mx-px inline-flex ${widthCap} cursor-default select-none items-center ${spacing} overflow-hidden rounded-full border py-0.5 align-baseline text-xs transition-colors ${palette}`}
     >
       {chip.kind === 'command' && CommandIcon ? (
         <CommandIcon className="h-3.5 w-3.5 shrink-0" aria-hidden />
@@ -180,6 +186,15 @@ export function InlineComposerChip({
       ) : (
         <span className="min-w-0 truncate">{chip.label}</span>
       )}
+      {chip.compactDescription ? (
+        <span
+          aria-hidden="true"
+          data-chip-description-short=""
+          className="shrink-0 whitespace-nowrap text-zinc-500 sm:hidden"
+        >
+          {chip.compactDescription}
+        </span>
+      ) : null}
       {chip.description ? (
         <span
           id={descriptionId}
