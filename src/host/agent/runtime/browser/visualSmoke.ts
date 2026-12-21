@@ -90,7 +90,7 @@ export async function runBrowserVisualSmoke(
     return await runBrowserJob('visualSmoke', { filePath, timeoutMs, interactions });
   } catch (error) {
     if (error instanceof Error && ['browser-unavailable', 'browser-load-failed'].includes(error.message)) {
-      return unavailable('Playwright package unavailable.');
+      return unavailable(typeof error.cause === 'string' && error.cause ? error.cause : 'Playwright package unavailable.');
     }
     return smokeHostFailure('browser visual', error);
   }

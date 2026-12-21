@@ -71,6 +71,7 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<BrowserR
     let result: BrowserResult | undefined;
     let failure: string | undefined;
     let detail: string | undefined;
+    let visualLoadReason: string | undefined;
     let started = false;
     let asked = false;
     let escalation: NodeJS.Timeout | undefined;
@@ -123,6 +124,7 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<BrowserR
         case 'error':
           failure = message.code;
           detail = message.detail;
+          visualLoadReason = message.visualLoadReason;
           break;
         default:
           crash();
@@ -140,7 +142,7 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<BrowserR
       if (failure || code !== 0 || !result) {
         const reason = failure ?? 'host-crashed';
         logger.warn('Browser job failed', { operation: request.operation, reason, detail, code, exitSignal });
-        reject(new Error(reason));
+        reject(new Error(reason, visualLoadReason ? { cause: visualLoadReason } : undefined));
       } else resolve(result);
     });
   });

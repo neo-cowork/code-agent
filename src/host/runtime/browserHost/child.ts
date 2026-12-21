@@ -100,7 +100,12 @@ async function run(request: BrowserRequest) {
     const code = signal.aborted ? 'host-cancelled'
       : reason === 'browser-unavailable' || reason === 'browser-load-failed' ? reason : 'host-job-failed';
     const detail = diagnostic(error instanceof Error ? error.cause ?? error : error);
-    send({ type: 'error', requestId, code, detail }, true);
+    // Keep log details private. Only expose the sanitized visual loader failure to the fallback.
+    const visualLoadReason = request.operation === 'visualSmoke'
+      && (code === 'browser-unavailable' || code === 'browser-load-failed')
+      && error instanceof Error && typeof error.cause === 'string'
+      ? diagnostic(error.cause) : undefined;
+    send({ type: 'error', requestId, code, detail, visualLoadReason }, true);
   } finally {
     if (!process.connected) process.exit(0);
   }

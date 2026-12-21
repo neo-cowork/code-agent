@@ -58,7 +58,7 @@ export type ChildMessage =
   | { type: 'ready'; version: number }
   | { type: 'prepare'; requestId: string; assetId: typeof ASSET }
   | { type: 'result'; requestId: string; value: BrowserResult }
-  | { type: 'error'; requestId: string; detail?: string; code: 'host-cancelled' | 'host-timeout' | 'browser-unavailable' | 'browser-load-failed' | 'host-job-failed' };
+  | { type: 'error'; requestId: string; detail?: string; visualLoadReason?: string; code: 'host-cancelled' | 'host-timeout' | 'browser-unavailable' | 'browser-load-failed' | 'host-job-failed' };
 
 // Keep the first diagnostic line for local logs only. Never return paths or stacks via the API.
 export function diagnostic(error: unknown): string {

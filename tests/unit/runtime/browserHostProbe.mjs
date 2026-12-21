@@ -14,7 +14,7 @@ import { buildSync, build as bundle } from 'esbuild';
 
 const loadModule = createRequire(import.meta.url);
 const scenario = process.argv[2];
-const isSmoke = scenario.endsWith('-smoke') || scenario.startsWith('playability-') || scenario === 'visual-missing';
+const isSmoke = scenario.endsWith('-smoke') || scenario.startsWith('playability-') || scenario === 'visual-missing' || scenario === 'visual-invalid';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdf-probe-'));
 const repo = process.cwd();
 const entry = path.join(root, 'server.cjs');
@@ -195,7 +195,13 @@ async function preview({ runArtifactPreviewHealth, BROWSER_HOST_TIMEOUTS }) {
 }
 
 async function smoke(api) {
-  if (scenario === 'visual-missing') {
+  if (scenario === 'visual-missing' || scenario === 'visual-invalid') {
+    const invalid = scenario === 'visual-invalid';
+    if (invalid) {
+      const pkg = path.join(root, 'node_modules', 'playwright');
+      fs.mkdirSync(pkg, { recursive: true });
+      fs.writeFileSync(path.join(pkg, 'index.js'), 'module.exports = {};');
+    }
     // Only the parent sees this opt-out. Prove the fallback route without touching a desktop.
     process.env.CODE_AGENT_BROWSER_PROVIDER = 'playwright-bundled';
     process.env.CODE_AGENT_BROWSER_VISUAL_SMOKE_COMPUTER_FALLBACK = '0';
@@ -206,6 +212,13 @@ async function smoke(api) {
     const allowed = await api.runBrowserVisualSmoke(file, { allowComputerUseFallback: true });
     assert.equal(allowed.skipped, true);
     assert.match(allowed.checks[0], /CODE_AGENT_BROWSER_VISUAL_SMOKE_COMPUTER_FALLBACK/);
+    const reason = invalid
+      ? 'Playwright package loaded from [path] has no chromium export.'
+      : 'Playwright package is unavailable in this runtime; prepare local browser automation components or use system Chrome after the package is present.';
+    console.log(JSON.stringify({ scenario, disabled: disabled.checks, allowed: allowed.checks, fallback: allowed.diagnostics.computerUseFallback }));
+    assert.equal(disabled.checks[0], `browser visual smoke skipped: ${reason} Computer Use fallback disabled for this validation.`);
+    assert.equal(allowed.checks[1], `Playwright/browser reason: ${reason}`);
+    assert.equal(allowed.diagnostics.computerUseFallback.reason, reason);
     assert.equal(hosts.length, 2);
     assert.deepEqual(loads, []);
     return;
@@ -266,7 +279,7 @@ async function smoke(api) {
     assert.equal(loads.length, 0, 'Playwright loaded on main thread');
     assert.deepEqual(cache, []);
     assert.equal(hosts.length, validator ? 3 : 1);
-    assert.equal(result.passed, !hang);
+    assert.equal(result.passed, !hang, JSON.stringify(result.failures));
     for (const summary of summaries) {
       assert.equal(summary.attempted, !kill && !missing);
       assert.equal(summary.skipped, kill || missing || undefined);
@@ -289,7 +302,7 @@ async function main() {
     if (key.startsWith('AGENT_NEO_')) delete process.env[key];
   }
   process.env.CODE_AGENT_DATA_DIR = root;
-  process.env.AGENT_NEO_BUNDLED_RUNTIME_ROOT = (isSmoke && !scenario.endsWith('-missing'))
+  process.env.AGENT_NEO_BUNDLED_RUNTIME_ROOT = (isSmoke && !scenario.endsWith('-missing') && scenario !== 'visual-invalid')
     || ['isolation', 'launch', 'preview', 'preview-kill'].includes(scenario) ? repo : root;
   if (scenario === 'launch') process.env.PLAYWRIGHT_BROWSERS_PATH = root;
   process.env.NODE_OPTIONS = '--require=must-not-be-inherited';
