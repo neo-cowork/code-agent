@@ -333,8 +333,11 @@ export class BrowserRelayService implements Disposable {
     method: BrowserRelayMethodV2,
     params: Record<string, unknown> = {},
   ): Promise<unknown> {
-    // The extension allows one in-flight command per lease, including previews
-    // and returns. Recheck ownership and expiry only when the command can run.
+    // Dialog recovery can unblock the active operation. Returning a lease
+    // interrupts it. Both still require full validation by host and extension.
+    if (method === 'lease.return' || method === 'dialog.get' || method === 'dialog.handle') {
+      return this.sendLeasedCommand(scope, method, params);
+    }
     const previous = this.leaseCommands.get(scope.leaseId);
     if (previous && method === 'tab.screenshot' && params.previewRevision !== undefined) {
       throw this.error('RELAY_COMMAND_FAILED', 'Relay preview busy.', true, 'not_attempted');

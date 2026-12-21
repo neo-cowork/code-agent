@@ -159,6 +159,32 @@ describe('BrowserRelayService protocol v2 boundary', () => {
     expect(request.actionScopes).toEqual(supportsTabFocus ? ['screenshot', 'focus_tab'] : ['screenshot']);
   });
 
+  it.each([
+    ['dialog.get', 'get_dialog_state'],
+    ['dialog.handle', 'handle_dialog'],
+    ['lease.return', 'lease:return'],
+  ] as const)('sends %s while an earlier command is blocked', async (method, actionScope) => {
+    const { service, baseUrl } = await startService();
+    const stream = await connect(baseUrl);
+    const { leaseId } = await approveLease(service, stream, 'blocked', ['navigate', actionScope]);
+    const scope = { ...owner, leaseId };
+    const pending = service.executeLeasedCommand(
+      { ...scope, operationId: 'blocked', actionScope: 'navigate' }, 'tab.navigate', { url: 'https://example.test/' },
+    );
+    const first = await stream.next();
+    const recovery = service.executeLeasedCommand({ ...scope, operationId: 'recover', actionScope }, method);
+    const both = Promise.allSettled([pending, recovery]);
+    const second = await stream.next();
+    expect(second.method).toBe(method);
+    for (const command of [second, first]) {
+      stream.socket.send(JSON.stringify({
+        type: 'response', protocolVersion: BROWSER_RELAY_PROTOCOL_VERSION_V2,
+        id: command.id, operationId: command.operationId, result: { ok: true },
+      }));
+    }
+    expect(await both).toMatchObject([{ status: 'fulfilled' }, { status: 'fulfilled' }]);
+  });
+
   it('waits for the inline screenshot before sending the next leased action', async () => {
     const { service, baseUrl } = await startService();
     const stream = await connect(baseUrl);
