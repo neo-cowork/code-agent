@@ -363,10 +363,11 @@ function requestsNewOutput(clause: string): boolean {
   // “分析…后生成”含第二个动作。只检查后续指令，保留“分析…后生成的文件”等只读语义。
   const analysis = /^(?:请)?分析/.test(text);
   if (analysis) {
-    if (QUESTION_CUE.test(text) || /的(?:流程|原因|方法|步骤|过程)$/.test(text)) return false;
     const action = text.match(/(?:后|接着|同时|再)\s*(.+)$/);
     if (!action || /(?:不要|不用|无需|不必|不需要|别|禁止)\s*$/.test(text.slice(0, action.index))) return false;
     text = action[1].trim();
+    // “为何下滑”可以是分析主题，疑问词只约束后续动作。
+    if (QUESTION_CUE.test(text) || /的(?:流程|原因|方法|步骤|过程)$/.test(text)) return false;
   }
   if (!text || HOW_TO_QUESTION_PATTERN.test(text) || NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)
     || isConversationalReadRequest(text) || /^(?:请)?(?:解释|说明|分析|描述)|^(?:explain|describe)\b/i.test(text)) return false;

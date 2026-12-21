@@ -216,3 +216,18 @@ it.each([
   expect(result.action).toBe('pass');
   expect(result.missing).toEqual([]);
 });
+
+it.each([true, false])('separates the analysis question from the output instruction, declared=%s', async (declared) => {
+  const prompt = '请分析本周销售额为何下滑再生成一份新周报保存为 周报.md';
+  expect((await gate({ prompt, declared })).action).toBe('repair');
+  const settled = await gate({ prompt, declared, repairsUsed: 1 });
+  if (settled.action !== 'pass') throw new Error('expected settled delivery');
+  expect(settled.content).toContain('交付尚未完成。');
+  expect(settled.content).not.toContain('18 万元');
+});
+
+it('keeps a question about how to produce the report read-only', async () => {
+  const result = await gate({ prompt: '请分析本周销售额为何下滑再分析如何生成一份新周报保存为 周报.md' });
+  expect(result.action).toBe('pass');
+  expect(result.missing).toEqual([]);
+});
