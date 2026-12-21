@@ -217,7 +217,12 @@ function handoffTitle(userText: string, invocation?: RuntimeContext['turn']['act
   const sentenceEnd = text.search(/[。！？!?]/u);
   const sentence = sentenceEnd > 0 ? text.slice(0, sentenceEnd) : text;
   const phrase = sentence.replace(HANDOFF_FILLER, '').replace(CJK_SPACE, '');
-  const cleaned = slashSkill ? phrase.replace(/^[\s:：,，]+/u, '').replace(/^to\s+/i, '') : phrase;
+  const body = slashSkill ? phrase.replace(/^[\s:：,，]+/u, '').replace(/^to\s+/i, '') : phrase;
+  // A conversion request often spends the entire title budget on the input filename.
+  const output = slashSkill && body.match(/\band\s+(?:turn|convert|transform)\s+(?:it|them)\s+into\s+(.+)$/i);
+  const cleaned = output && Array.from(body).length > HANDOFF_TITLE_MAX_CODE_POINTS
+    ? `Create ${output[1]}`
+    : body;
   const chars = Array.from(cleaned);
   let title = cleaned;
   if (chars.length > HANDOFF_TITLE_MAX_CODE_POINTS) {

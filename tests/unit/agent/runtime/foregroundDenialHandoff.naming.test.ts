@@ -292,8 +292,10 @@ describe('draft deletion through foreground denial and delegate admission', () =
 
 describe('slash skill handoff titles', () => {
   it.each([
-    ['en', 'Use the /ppt skill (corporate style, just do it directly): read notes-a.md and turn it into a 5-slide deck.', 'read notes-a.md'],
+    ['en', 'Use the /ppt skill (corporate style, just do it directly): read notes-a.md and turn it into a 5-slide deck.', 'Create a 5-slide deck'],
+    ['en', 'Use the /ppt skill (corporate style, just do it directly): read 会议纪要.md and turn it into a 5-slide deck.', 'Create a 5-slide deck'],
     ['zh', '请使用 /ppt 技能（企业风格，不需要向我确认，直接做就好）：读取会议纪要.md，制作五页演示文稿。', '读取会议纪要.md，制作五页演示文稿'],
+    ['en', 'Use the /ppt skill (corporate style, just do it directly): read notes-a.md and summarize the findings.', 'read notes-a.md'],
     ['en', '/ppt Summarize notes with the weekly numbers', 'Summarize notes'],
     ['zh', '用/ppt技能（商务风（简洁））整理周报', '整理周报'],
   ])('FB-4856 %s %s', async (language, prompt, title) => {
@@ -301,6 +303,7 @@ describe('slash skill handoff titles', () => {
     const task = await taskFromHandoff(prompt);
     expect(task.title).not.toMatch(/[()（）]|^Use the skill|\b(and|the|to|of|with|for)$/iu);
     expect(task.title).toBe(title);
+    if (title === 'Create a 5-slide deck') expect(task.shortName).toBe('Create deck');
     expect(task.shortName).not.toMatch(/^(交接|handoff|Background task|后台任务)$/i);
   });
 });
