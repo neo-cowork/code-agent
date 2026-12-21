@@ -24,7 +24,7 @@ const QUOTED_QUESTION_CUE = /[？?]|是否|能否|可否|能不能|要不要|吗
 
 /** The content of a quotation that opens the addressed content, so a full stop inside it does not end the message. An unclosed quotation runs to the end of its line. */
 function openingQuotation(rest: string): { content: string; after: string } | undefined {
-  const opening = /^[:：]?\s*([「『“"])/.exec(rest);
+  const opening = /^(?:(?:[\p{L}\p{N}]{1,8}\s*)?[:：])?\s*([「『“"])/u.exec(rest);
   if (!opening) return undefined;
   const start = opening[0].length;
   let end = rest.indexOf(CLOSING_QUOTE[opening[1]], start);

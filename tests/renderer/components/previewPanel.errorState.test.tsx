@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MessageContent } from '../../../src/renderer/components/features/chat/MessageBubble/MessageContent';
 import { WorkbenchTabs } from '../../../src/renderer/components/WorkbenchTabs';
 import { PreviewPanel, PreviewErrorState } from '../../../src/renderer/components/PreviewPanel';
 import { toPreviewErrorState } from '../../../src/renderer/components/previewPanelModel';
@@ -617,6 +618,17 @@ describe('session preview selection', () => {
     });
     store.syncWorkbenchForSession('A');
     store.openPreview('/tmp/' + a);
+  });
+
+  it('opens a missing delivery from the reply and names it in the preview panel', async () => {
+    domainInvoke.mockImplementation(async (_domain, action, payload) => {
+      if (action === 'readFile' && payload.filePath.endsWith('missing.html')) throw new Error('ENOENT');
+      return { success: false };
+    });
+    render(<><MessageContent content="[打开预览](!preview missing.html)" isUser={false} /><PreviewPanel /></>);
+    fireEvent.click(await screen.findByRole('button', { name: '打开预览' }));
+    const message = previewWorkspaceZh.previewWorkspace.preview.fileNotFoundNamed.replace('{name}', 'missing.html');
+    expect(await screen.findByText(message)).toBeTruthy();
   });
 
   async function checkPreview(name: string, expected: string) {
