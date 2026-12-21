@@ -27,7 +27,7 @@ import {
   ARTIFACT_PREVIEW_SANDBOX,
   clearPreviewFrameSelection,
   createPreviewFrameDocument,
-  readPreviewFrameSelection,
+  readPreviewFrameSelection, rememberPreviewFrameScroll, restorePreviewFrameScroll,
   sendPreviewFrameSelectionMode,
 } from '../utils/previewFrameBridge';
 import { usePreviewLongScreenshotExport } from '../hooks/usePreviewLongScreenshotExport';
@@ -311,13 +311,11 @@ export function PresentationPreview({ content }: { content: string }) {
 }
 
 export function StaticHtmlPreview({
-  html,
-  filePath,
-  iframeRef,
-  title,
+  html, filePath, publishedVersion, iframeRef, title,
 }: {
   html: string;
   filePath: string;
+  publishedVersion?: number;
   iframeRef: React.RefObject<HTMLIFrameElement | null>;
   title: string;
 }) {
@@ -338,7 +336,7 @@ export function StaticHtmlPreview({
   const frameDocument = useMemo(() => {
     if (requiresCaptureBootstrap && captureSource === undefined) return null;
     return createPreviewFrameDocument(html, captureSource || undefined);
-  }, [captureSource, filePath, html, requiresCaptureBootstrap]);
+  }, [captureSource, filePath, publishedVersion, html, requiresCaptureBootstrap]);
   const revision = frameDocument?.revision ?? 0;
   const [selection, setSelection] = useState<{ revision: number; anchor: HtmlLocalityAnchor } | null>(null);
 
@@ -354,8 +352,9 @@ export function StaticHtmlPreview({
   };
 
   useEffect(() => {
-    if (!selectionMode) return;
     const handleMessage = (event: MessageEvent<unknown>) => {
+      rememberPreviewFrameScroll(event, iframeRef.current, revision);
+      if (!selectionMode) return;
       const next = readPreviewFrameSelection(event, iframeRef.current, revision);
       if (next === undefined) return;
       setSelection(next ? {
@@ -399,7 +398,8 @@ export function StaticHtmlPreview({
           sandbox={ARTIFACT_PREVIEW_SANDBOX}
           allow="fullscreen *; gamepad; autoplay"
           allowFullScreen
-          onLoad={() => {
+          onLoad={({ currentTarget }) => {
+            restorePreviewFrameScroll(currentTarget, revision, filePath, publishedVersion);
             setSelection(null);
             sendPreviewFrameSelectionMode(iframeRef.current, selectionMode);
           }}
@@ -985,7 +985,7 @@ export const PreviewPanel: React.FC = () => {
           </Suspense>
         ) : isHtml ? (
           <StaticHtmlPreview
-            html={previewHtml ?? content}
+            html={previewHtml ?? content} publishedVersion={selectedPublishedVersion?.version}
             filePath={activeTab.path}
             iframeRef={iframeRef}
             title={pv.htmlPreviewTitle}

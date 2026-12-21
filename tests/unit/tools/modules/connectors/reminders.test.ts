@@ -417,8 +417,8 @@ describe('remindersModule (native)', () => {
       vi.stubEnv('TZ', 'Asia/Shanghai');
       try {
         // Asia/Shanghai is UTC+8:
-        // 2026-11-09T15:30:00Z -> 2026-11-09 23:30 (UTC+8)
-        // 2026-11-09T16:30:00Z -> 2026-11-10 00:30 (UTC+8)
+        // 2026-11-09T15:30:00Z -> 2026-11-09 周一 23:30 (UTC+8)
+        // 2026-11-09T16:30:00Z -> 2026-11-10 周二 00:30 (UTC+8)
         const beforeMidnightMs = Date.UTC(2026, 10, 9, 15, 30, 0);
         const afterMidnightMs = Date.UTC(2026, 10, 9, 16, 30, 0);
         execMock.mockResolvedValue({
@@ -430,8 +430,8 @@ describe('remindersModule (native)', () => {
         const result = await run({ action: 'list_reminders' });
         expect(result.ok).toBe(true);
         if (result.ok) {
-          expect(result.output).toContain('- #m1 [Reminders] Late night | 提醒时间：2026-11-09 23:30 (UTC+8)');
-          expect(result.output).toContain('- #m2 [Reminders] Early morning | 提醒时间：2026-11-10 00:30 (UTC+8)');
+          expect(result.output).toContain('- #m1 [Reminders] Late night | 提醒时间：2026-11-09 周一 23:30 (UTC+8)');
+          expect(result.output).toContain('- #m2 [Reminders] Early morning | 提醒时间：2026-11-10 周二 00:30 (UTC+8)');
         }
       } finally {
         vi.unstubAllEnvs();
@@ -451,7 +451,7 @@ describe('remindersModule (native)', () => {
         const shanghai = await run({ action: 'list_reminders' });
         expect(shanghai.ok).toBe(true);
         if (shanghai.ok) {
-          expect(shanghai.output).toContain('- #tz1 [Inbox] Cross-zone check | 提醒时间：2026-11-10 10:15 (UTC+8)');
+          expect(shanghai.output).toContain('- #tz1 [Inbox] Cross-zone check | 提醒时间：2026-11-10 周二 10:15 (UTC+8)');
         }
       } finally {
         vi.unstubAllEnvs();
@@ -462,7 +462,7 @@ describe('remindersModule (native)', () => {
         const la = await run({ action: 'list_reminders' });
         expect(la.ok).toBe(true);
         if (la.ok) {
-          expect(la.output).toContain('- #tz1 [Inbox] Cross-zone check | 提醒时间：2026-11-09 18:15 (UTC-8)');
+          expect(la.output).toContain('- #tz1 [Inbox] Cross-zone check | 提醒时间：2026-11-09 周一 18:15 (UTC-8)');
         }
       } finally {
         vi.unstubAllEnvs();

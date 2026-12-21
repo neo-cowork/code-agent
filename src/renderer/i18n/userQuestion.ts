@@ -7,7 +7,8 @@ import { backgroundQuestionCopy } from '@shared/i18n/backgroundQuestion';
 
 export const userQuestionZh = {
   userQuestion: {
-    title: '需要你的回答',
+    title: '提问',
+    collapse: '收起问题',
     requestedBy: (name: string) => `${name}想问你`,
     delegateChoice: '让助手决定',
     cancelTask: '取消任务',
@@ -42,7 +43,8 @@ export const userQuestionZh = {
 
 export const userQuestionEn: typeof userQuestionZh = {
   userQuestion: {
-    title: 'Answer needed',
+    title: 'Question',
+    collapse: 'Collapse question',
     requestedBy: (name: string) => `${name} is asking`,
     delegateChoice: 'Let the helper decide',
     cancelTask: 'Cancel task',

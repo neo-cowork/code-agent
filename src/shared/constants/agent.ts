@@ -186,22 +186,22 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v229: preserve the user request before applying PreCompact hook limits.
 // sys-v230: judge material changes between scheduled reports before delivery.
 // sys-v231: teach explicit preview targets and describe design fixes and motion effects in plain language.
-// sys-v232: separate confirmed facts from suggested additions in copy-ready text.
-// sys-v233: compact task routing and planning within the fixed prompt budget.
-// sys-v234: request confirmation by field without proposing unverified wording.
-// sys-v235: apply the factual boundary to every printable preview block.
-// sys-v236: preserve factual roles in printable layouts and final copy.
-// sys-v237: omit inferred weekdays and venue branding throughout previews.
-// sys-v238: lead previews with verbatim copy and forbid disclosed additions.
-// sys-v239: limit design placeholders to visuals and keep the exact title line.
-// sys-v240: keep every user phrase character for character in design copy.
-// sys-v241: keep every part of the venue name inside the location line.
-// sys-v242: ban only added venue words so user-written titles stay verbatim.
-// sys-v243: allow requested translation or rewording of the verbatim copy.
-// sys-v244: compact recon and one-shot script guidance to stay within the fixed prompt budget.
-// sys-v245: keep eyebrow, header, footer and signature lines out of design copy and layouts.
-// sys-v246: limit that ban to lines the model adds, so user-given titles and confirmed signatures stay.
-export const PROMPT_VERSION = 'sys-v246' as const;
+// sys-v233: separate confirmed facts from suggested additions in copy-ready text.
+// sys-v234: compact task routing and planning within the fixed prompt budget.
+// sys-v235: request confirmation by field without proposing unverified wording.
+// sys-v236: apply the factual boundary to every printable preview block.
+// sys-v237: preserve factual roles in printable layouts and final copy.
+// sys-v238: omit inferred weekdays and venue branding throughout previews.
+// sys-v239: lead previews with verbatim copy and forbid disclosed additions.
+// sys-v240: limit design placeholders to visuals and keep the exact title line.
+// sys-v241: keep every user phrase character for character in design copy.
+// sys-v242: keep every part of the venue name inside the location line.
+// sys-v243: ban only added venue words so user-written titles stay verbatim.
+// sys-v244: allow requested translation or rewording of the verbatim copy.
+// sys-v245: compact recon and one-shot script guidance to stay within the fixed prompt budget.
+// sys-v246: keep eyebrow, header, footer and signature lines out of design copy and layouts.
+// sys-v247: limit that ban to lines the model adds, so user-given titles and confirmed signatures stay.
+export const PROMPT_VERSION = 'sys-v247' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
