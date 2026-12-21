@@ -198,6 +198,33 @@ describe('自然语言建角色路由', () => {
 
 
 describe('自然语言种子使用内置技能契约', () => {
+  it.each([
+    ['帮我建一个每天早上看日历、告诉我今天安排的专家', true],
+    ['创建一个每天汇总当日日程的助理', true],
+    ['帮我建一个专家', false],
+    ['创建一个日历管理专家，负责修改日历', false],
+    ['创建一个每日汇总明天日程的专家', false],
+    ['创建一个汇总今日日程的专家，先问我范围', false],
+  ] as const)('仅在日程简报职责明确时跳过提问：%s', async (text, draftFirst) => {
+    const { resolveSkillInvocationFromSkills, buildSkillInvocationContext } = await vi.importActual<
+      typeof import('../../../src/host/services/skills/skillInvocationResolver')
+    >('../../../src/host/services/skills/skillInvocationResolver');
+    const { BUILTIN_SKILLS } = await import('../../../src/host/services/skills/builtinSkillsData');
+    resolveSkillInvocationMock.mockImplementation(async (request: string) =>
+      resolveSkillInvocationFromSkills(request, BUILTIN_SKILLS),
+    );
+    const invocation = await resolveNaturalLanguageCreateRoleInvocation(mkCtx([]), text);
+    const context = await buildSkillInvocationContext(invocation!, '/tmp/wd');
+    const tools = context.contextModifier.toolBoundary?.allowedTools;
+    expect(context.contextModifier.preApprovedTools).toEqual(tools);
+    expect(tools).toContain('propose_role');
+    expect(tools).not.toContain('schedule_task');
+    expect(tools?.includes('ask_user_question')).toBe(!draftFirst);
+    expect(context.block.includes('本轮直接调用 propose_role')).toBe(draftFirst);
+    expect(context.block).toContain('用户没说钟点就整项不填');
+    expect(invocation?.skill.allowedTools).toContain('ask_user_question');
+  });
+
   it.each(['创建', '新建', '建立'].flatMap((verb) =>
     ['专家', '角色', '助理'].map((noun) => `帮我${verb}一个日程管家${noun}`),
   ))('%s 首轮及访谈回复恢复真实 strict 工具集', async (text) => {

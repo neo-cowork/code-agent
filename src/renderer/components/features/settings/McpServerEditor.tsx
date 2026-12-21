@@ -4,7 +4,7 @@
 
 import React, { useState, useCallback } from 'react';
 import { Server, Terminal, Globe, Code, Plus, Trash2, Eye, EyeOff } from 'lucide-react';
-import { Modal, ModalFooter, Input, Badge, Button } from '../../primitives';
+import { Modal, ModalFooter, Input, Textarea, Badge, Button } from '../../primitives';
 import { useI18n } from '../../../hooks/useI18n';
 import { MCP_SECRET_REF_PREFIX } from '@shared/constants';
 import { isSensitiveMcpCredentialKey } from '@shared/security/mcpSecretKeys';
@@ -285,8 +285,11 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
   const [config, setConfig] = useState<McpServerConfig>(() => (
     initialConfig ? { ...EMPTY_CONFIG, ...initialConfig } : { ...EMPTY_CONFIG }
   ));
+  // Keep unfinished lines and spaces visible while typing.
+  const [argsDraft, setArgsDraft] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>('form');
   const [jsonText, setJsonText] = useState('');
+  const lastJsonHeader = React.useRef<Partial<Pick<McpServerConfig, 'name' | 'type'>>>({});
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [installState, setInstallState] = useState<'idle' | 'installing' | 'cancelling'>('idle');
 
@@ -308,6 +311,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
   // 打开时应用预填配置（用于推荐 MCP 的"连接"入口）
   React.useEffect(() => {
     if (isOpen) {
+      setArgsDraft(null);
       setConfig(initialConfig ? { ...EMPTY_CONFIG, ...initialConfig } : { ...EMPTY_CONFIG });
       setInstallState('idle');
     }
@@ -341,19 +345,47 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
     return JSON.stringify(obj, null, 2);
   }, []);
 
+  // Compare against the last valid JSON, since the header may have newer edits.
+  const handleJsonChange = (text: string) => {
+    setJsonText(text);
+    setJsonError(null);
+    let parsed: Partial<McpServerConfig>;
+    try {
+      parsed = JSON.parse(text) as Partial<McpServerConfig>;
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+
+    const { name, type } = parsed;
+    const previous = lastJsonHeader.current;
+    lastJsonHeader.current = { name, type };
+    const nameChanged = typeof name === 'string' && name !== previous.name;
+    const typeChanged = SERVER_TYPES.some((st) => st.value === type) && type !== previous.type;
+    if (nameChanged || typeChanged) {
+      setConfig((current) => ({
+        ...current,
+        name: nameChanged ? name : current.name,
+        type: typeChanged && type ? type : current.type,
+      }));
+    }
+  };
+
   // Switch between form and JSON views
   const handleViewModeChange = useCallback((mode: ViewMode) => {
     if (mode === viewMode) return;
     if (mode === 'json') {
+      lastJsonHeader.current = { name: config.name, type: config.type };
       setJsonText(configToJson(config));
       setJsonError(null);
     } else {
       // Parse JSON back to config
       try {
         const parsed = JSON.parse(jsonText) as McpServerConfig;
+        setArgsDraft(null);
         setConfig({
-          name: parsed.name || '',
-          type: parsed.type || 'stdio',
+          name: config.name,
+          type: config.type,
           auth: parsed.auth,
           command: parsed.command || '',
           args: parsed.args || [],
@@ -403,8 +435,8 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
       try {
         const parsed = JSON.parse(jsonText) as McpServerConfig;
         const nextConfig: McpServerConfig = {
-          name: parsed.name || '',
-          type: parsed.type || 'stdio',
+          name: config.name,
+          type: config.type,
           auth: parsed.auth,
           command: parsed.command,
           args: parsed.args,
@@ -489,6 +521,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
                 <button
                   key={st.value}
                   type="button"
+                  aria-pressed={isActive}
                   onClick={() => updateConfig('type', st.value)}
                   className={`
                     flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium
@@ -561,19 +594,18 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
                 {/* Args */}
                 <div>
                   <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                    {editorText.args} <span className="text-zinc-500">{editorText.commaSeparated}</span>
+                    {editorText.args} <span className="text-zinc-500">{editorText.onePerLine}</span>
                   </label>
-                  <Input
-                    value={(config.args || []).join(', ')}
+                  <Textarea
+                    aria-label={editorText.args}
+                    value={argsDraft ?? (config.args || []).join('\n')}
                     onChange={(e) => {
-                      const args = e.target.value
-                        .split(',')
-                        .map((s) => s.trim())
-                        .filter(Boolean);
-                      updateConfig('args', args);
+                      const text = e.target.value;
+                      setArgsDraft(text);
+                      updateConfig('args', text.split('\n').map((line) => line.trim()).filter(Boolean));
                     }}
                     placeholder={editorText.argsPlaceholder}
-                    inputSize="sm"
+                    rows={3}
                   />
                 </div>
 
@@ -615,10 +647,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
           <div className="space-y-2">
             <textarea
               value={jsonText}
-              onChange={(e) => {
-                setJsonText(e.target.value);
-                setJsonError(null);
-              }}
+              onChange={(e) => handleJsonChange(e.target.value)}
               className="w-full h-48 bg-zinc-800 border border-zinc-700 rounded-lg px-4 py-3 text-xs text-zinc-200 font-mono focus:outline-hidden focus:border-zinc-600 resize-none"
               spellCheck={false}
             />

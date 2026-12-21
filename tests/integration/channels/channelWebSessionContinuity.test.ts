@@ -1,10 +1,11 @@
 // End-to-end regression for the resident channel orchestrator's view of Web turns.
-// Only the platform channel adapter boundary is substituted; ChannelAgentBridge,
+// Substitute the channel adapter and external LSP install boundary; ChannelAgentBridge,
 // TaskManager, AgentOrchestrator, POST /api/run, SQLite persistence, Durable Run
 // ownership and the OpenAI-compatible model wire all run through production code.
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -14,6 +15,18 @@ import type { ChannelMessage } from '../../../src/shared/contract/channel';
 
 vi.unmock('better-sqlite3');
 vi.unmock('electron');
+
+// Workspace activation can start an npm install after the final message.
+// Keep the real manager, but never install tools into this disposable HOME.
+vi.mock(import('../../../src/host/lsp/installer'), async (importOriginal) => {
+  const installer = await importOriginal();
+  return {
+    ...installer,
+    async ensureInstalled({ name, install }) {
+      throw new installer.LSPInstallError(name, install, 'No language servers in channel fixture');
+    },
+  };
+});
 
 const channelHarness = vi.hoisted(() => {
   const outbox: Array<{ messageId: string; text: string }> = [];
@@ -343,8 +356,16 @@ describe('resident channel orchestrator continuity with Web turns', () => {
       provider.closeAllConnections();
       await new Promise<void>((resolve) => provider.close(() => resolve()));
     }
-    vi.unstubAllEnvs();
-    if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    try {
+      const lsp = await import('../../../src/host/lsp');
+      lsp.stopLSPWorkspaceIdleReaper();
+      await lsp.shutdownLSPManager('test-teardown');
+      configService?.stopWatchingConfigFile();
+      databaseService?.close();
+      if (root) await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   async function waitForOutbox(count: number): Promise<void> {
@@ -491,5 +512,6 @@ describe('resident channel orchestrator continuity with Web turns', () => {
     expect(markerTranscript(restartPayload)).not.toContain(MARKERS.otherUser);
     expect(markerTranscript(restartPayload)).not.toContain(MARKERS.otherAssistant);
     printCapturedTranscript('captured restart ordered provider input', restartPayload);
+    expect(existsSync(path.join(root, 'home', '.code-agent', 'lsp-servers'))).toBe(false);
   }, 180_000);
 });

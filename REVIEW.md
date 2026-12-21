@@ -4,11 +4,18 @@
 > 每个改了代码的 PR 都由另一家模型按本文审一遍，结果落成 `ai-review` 提交状态；
 > 有一条 Important 就红，`ship merge` 拒合。本文的改动走 PR，像代码一样审。
 
-## 先跑匹配
+## 三遍之前先看清单命中
 
-三遍之前先跑 `node scripts/review/checklist-match.mjs --base origin/main`（`--json` 可机读）。它按
-`docs/review/reliability-checklist.md` 把 diff 对到踩过坑的条目：**逐条对照 diff 核实每个命中条目**，
-在报告里注明「已核：RC-xx」；没命中的条目不用再查。脚本退出码 2 = 清单格式坏了，先报出来。
+先找 ship 在审查提示中附带的这一节：
+`# 预计算的清单命中（ship 用 origin/main 的可信匹配器算好，审查器不要再跑匹配脚本）`
+
+有这一节就直接用它，不再运行匹配脚本。按 `docs/review/reliability-checklist.md` 逐条对照 diff 核实本轮命中项，按下方格式写入 `checks`。未命中项不用查。
+
+- `match-failed` 是匹配失败，不能当作零命中，照常做三遍审查，不写 `checks`，不得声称自己跑过脚本。
+- 零命中示例：随附结果明确为 0，照常审查，省略 `checks`。
+- `delta` 只核本轮增量命中的规则。增量示例：本轮命中 RC-09，另列的 RC-03 仅在完整 diff 中命中，只写 RC-09，RC-03 不计为新检查。
+
+仅当提示中没有这一节时，才运行 `node scripts/review/checklist-match.mjs --base origin/main`（`--json` 可机读）。缺少结果不能当作零命中。若 Node 不可用或权限受限，在报告中写 `unconfirmed` 并说明原因，不能写 `verified`，也不要猜测命中项。退出码 2 表示清单格式损坏，先报错。以上情况均继续三遍审查。
 
 ## 三遍怎么过
 
@@ -90,6 +97,13 @@
 或者按上面的归类规则把它改写进 `nits`。别拿「可能有风险」「不够健壮」这种话拦门，
 也**别把后果只写在 markdown 正文里而 JSON 字段留空**——2026-09-04 实付：初版政策把这类条目直接
 降级放行，一条真发现（`>'&1'` 被误判 fd 复制、绕过写目标 ownership 检查）就这样进了 main。
+
+最后一行 JSON 可在 `important`、`nits`、`pre_existing` 同级加可选数组 `checks`。本轮每个适用项写一条，即使没有发现问题也要保留：
+- `rule` 填规则 ID（如 `RC-09`），`file` 填 `path:line`，`evidence` 写清实际比较了什么、结果和判断理由。
+- `result` 只能是 `verified`（已核实）、`issue`（问题也必须按原规则列入 `important` 或 `nits`）、`unconfirmed`（在 `evidence` 写明缺什么、为何无法确认）。
+- RC-09 还要写 `mock` 和 `real`，分别指向模拟定义与真实接口（各为 `path:line`），在 `evidence` 说明模拟对象与真实导出、必需字段和生产初始化顺序的核对结果。
+
+漏项、缺位置或任一侧引用、结论无效、依据过短或只复述规则、只说没跑脚本、无法确认却没写原因，都记为缺失。缺失只做记录，不改变 Important/Nit 判定或合并规则。旧评论不得补记为新 `checks`。
 
 **最后一行必须是且只能是一行 JSON**：
 

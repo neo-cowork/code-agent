@@ -10,6 +10,8 @@
 // 显式携带完整 scope；缺字段或 tree 不匹配时 fail closed，不猜测当前 run。
 // ============================================================================
 
+import { isAbsolute } from 'node:path';
+import { redactSecrets } from '../security/secretRedaction';
 import type { BusEvent } from '../protocol/events/busTypes';
 import type {
   SwarmEvent,
@@ -70,7 +72,31 @@ interface AgentRollup {
   finalOutputArchiveItemId?: string;
 }
 
+// Project before any archive, timeline, rollup or ledger writer sees the event.
+// Never spread a snapshot, message, plan, error or aggregation into persisted Team data.
+function teamTraceMetadata(event: SwarmEvent): SwarmEvent {
+  const { agentId, agentState, statistics, result } = event.data;
+  const data: SwarmEvent['data'] = { agentId };
+  if (agentState) {
+    const { id, role, status, startTime, endTime, iterations, tokenUsage, toolCalls, cost } = agentState;
+    data.agentState = {
+      id, name: role, role, status, startTime, endTime, iterations, toolCalls, cost,
+      // Preserve host mutation paths (subagentTurnTrace), never parse paths from member text.
+      filesChanged: agentState.filesChanged?.filter(path =>
+        isAbsolute(path) && !/[\r\n]/.test(path) && redactSecrets(path) === path),
+      tokenUsage: tokenUsage && { input: tokenUsage.input, output: tokenUsage.output },
+    };
+  }
+  if (statistics) {
+    const { total, completed, failed, running, pending, parallelPeak, totalTokens, totalToolCalls } = statistics;
+    data.statistics = { total, completed, failed, running, pending, parallelPeak, totalTokens, totalToolCalls };
+  }
+  if (result) data.result = { success: result.success, totalTime: result.totalTime };
+  return { ...event, data };
+}
+
 interface RunState {
+  metadataOnly: boolean;
   runId: string;
   storageRunId: string;
   sessionId: string;
@@ -161,7 +187,7 @@ export class SwarmTraceWriter {
   // --------------------------------------------------------------------------
 
   private handle(busEvt: BusEvent<SwarmEvent>): void {
-    const event = busEvt.data;
+    let event = busEvt.data;
     if (!event || typeof event !== 'object') return;
     if (!this.hasValidScope(event)) {
       logger.warn(`Ignoring ${event.type ?? 'swarm event'} without a complete run scope`);
@@ -172,6 +198,9 @@ export class SwarmTraceWriter {
       return;
     }
 
+    if (event.traceDetail === 'metadata' || this.getRunForEvent(event)?.metadataOnly) {
+      event = teamTraceMetadata(event);
+    }
     switch (event.type) {
       case 'swarm:started':
         this.onStarted(event);
@@ -218,6 +247,7 @@ export class SwarmTraceWriter {
     }
 
     const state: RunState = {
+      metadataOnly: event.traceDetail === 'metadata',
       runId,
       storageRunId: createSwarmTraceStorageId(event),
       sessionId,
