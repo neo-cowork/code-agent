@@ -156,6 +156,7 @@ export interface SpeechTranscribeResult {
   code?: string;
   /** 本机识别缺件时带上（code 仍是 NOT_INITIALIZED / SPEECH_NO_CHANNEL）。 */
   missingComponent?: SpeechMissingComponent;
+  missingCredential?: 'groq';
   recoverable?: boolean;
   hallucination?: boolean;
   engine?: SpeechTranscriptionEngine;
