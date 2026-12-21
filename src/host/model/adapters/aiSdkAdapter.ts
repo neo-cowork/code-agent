@@ -75,6 +75,7 @@ import {
 } from '../providers/shared';
 import { summarizeModelErrorForUser } from '../../../shared/modelErrorDiagnostics';
 import { getHostUiLocale, getHostUiSurface } from '../../config/hostUiLocale';
+import { aiSdkStreamError } from './aiSdkStreamError';
 import { logger, makeAiSdkFetch } from './aiSdkFetch';
 import { splitThinkTags } from '../../../shared/modelMarkupStrip';
 import {
@@ -552,7 +553,7 @@ const DEFAULT_SNAPSHOT_INTERVAL_MS = 3000;
 // 失败诊断：定位崩在哪个阶段 + 原始消息形状（messageProcessor 下游依赖这些日志定位坑）。
 function logInferenceFailure(err: unknown, stage: string, config: ModelConfig, messages: ModelMessage[]): void {
   logger.error('[AiSdkAdapter] inference failed', {
-    error: err instanceof Error ? err.message : String(err),
+    ...aiSdkStreamError.logFields(err),
     stage,
     provider: config.provider,
     model: config.model,
@@ -1078,7 +1079,7 @@ async function streamViaAiSdk(params: {
           }
           case 'error': {
             // streamText 默认把错误作为流事件而非抛出；抛出交给下面 catch 统一处理（重试/上报）。
-            throw part.error instanceof Error ? part.error : new Error(String(part.error));
+            throw aiSdkStreamError.toError(part.error);
           }
           case 'abort': {
             throw new Error('Request was cancelled');

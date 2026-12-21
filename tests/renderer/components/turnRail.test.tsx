@@ -54,6 +54,16 @@ describe('TurnRail', () => {
     expect(onJumpToNode).toHaveBeenCalledWith('turn-1', 'user-0-2');
   });
 
+  it('shows both pairs in order in the tooltip and the queued answer in the list', () => {
+    const turns = items(8);
+    turns[0].queuedMessages.push({ nodeId: 'next', prompt: '3加5？', response: '8' });
+    render(<TurnRail items={turns} activeTurnId="turn-1" onJump={vi.fn()} onJumpToNode={vi.fn()} />);
+    fireEvent.mouseEnter(screen.getByRole('button', { name: '回到第 1 轮' }));
+    expect(screen.getByRole('tooltip').textContent).toMatch(/第1句结论1.*3加5？8/);
+    fireEvent.click(screen.getByRole('button', { name: '展开清单' }));
+    expect(screen.getByRole('button', { name: /追加 · 3加5/ }).textContent).toContain('3加5？8');
+  });
+
   it('preserves the English header byte-for-byte without added messages', () => {
     locale.language = 'en';
     render(<TurnRail items={items(8)} activeTurnId="turn-1" onJump={vi.fn()} onJumpToNode={vi.fn()} />);

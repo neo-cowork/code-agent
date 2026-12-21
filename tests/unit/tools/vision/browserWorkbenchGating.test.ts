@@ -243,6 +243,7 @@ const browserMocks = vi.hoisted(() => {
       networkFailures: [],
     })),
     isRunning: vi.fn(() => state.running),
+    dispatchSessionCommand: async ({ op }: { op: string }) => op === 'liveTabUrl' ? getActiveTabRecord()?.url : null,
     getActiveTab: vi.fn(() => {
       const activeTab = getActiveTabRecord();
       return activeTab

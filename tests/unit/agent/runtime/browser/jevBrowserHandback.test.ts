@@ -307,13 +307,10 @@ describe('jev browser armed handback', () => {
       action: 'click',
       browserService: {
         getPageContent: async () => ({ url: 'http://127.0.0.1/newest', title: 'New Links | Hacker News', text: rows }),
-        getActiveTab: () => ({
-          id: 't1',
-          page: {
-            title: async () => 'New Links | Hacker News',
-            frames: () => [{ url: () => 'http://127.0.0.1/newest' }],
-            $$eval: (async () => ['CAPTCHA solvers compared']) as never,
-          },
+        dispatchSessionCommand: async () => ({
+          title: 'New Links | Hacker News',
+          frameUrls: ['http://127.0.0.1/newest'],
+          headings: ['CAPTCHA solvers compared'],
         }),
       },
     });
