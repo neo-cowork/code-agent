@@ -136,3 +136,59 @@ describe('TurnCard Hooks banner in English', () => {
     expect(container.textContent).not.toContain('正在运行');
   });
 });
+
+describe('automatic rule failures', () => {
+  const event: HookActivityEvent = {
+    timestamp: 112, event: 'SessionEnd', action: 'allow', durationMs: 5, hookCount: 1,
+    modified: false, sources: ['project'], hookType: 'observer', errorCount: 1,
+    names: ['private.sh'], message: 'private output', reason: '/private/check',
+  };
+
+  it('does not infer the identity or advice for older events', () => {
+    renderTurn([event]);
+    fireEvent.click(screen.getByRole('button', { name: /^Automatic rules/ }));
+    expect(screen.getByTestId('hook-failure-detail').textContent).toBe('No specific reason was recorded for this check.');
+    expect(document.body.innerHTML).not.toContain('private');
+  });
+
+  it('distinguishes access checks by source from temporary connection problems', () => {
+    renderTurn([{ ...event, hookCount: 4, errorCount: 4, failures: [
+      { kind: 'access_denied', source: 'project', name: 'Report delivery check' },
+      { kind: 'access_denied', source: 'global' },
+      { kind: 'request_rejected', source: 'project' },
+      { kind: 'request_failed', source: 'project' },
+    ] }]);
+    fireEvent.click(screen.getByRole('button', { name: /^Automatic rules/ }));
+    const lines = screen.getAllByTestId('hook-failure-detail').map(node => node.textContent);
+    expect(lines[0]).toMatch(/Report delivery check.*denied access.*project maintainer.*permission/);
+    expect(lines[1]).toMatch(/denied access.*permission.*Settings → Advanced → Hooks/);
+    expect(lines[2]).toContain('rejected the request');
+    expect(lines.slice(0, 3).join(' ')).not.toMatch(/try again|private|access_denied/i);
+    expect(lines[3]).toContain('try again later');
+  });
+
+  it('shows only safe labels, reasons and applicable advice in the expanded phase', () => {
+    renderTurn([{ ...event, hookCount: 6, errorCount: 6, failures: [
+      { kind: 'exit_error', name: 'Weekly report format check', source: 'project' },
+      { kind: 'not_found', source: 'global' },
+      { kind: 'invalid_config', source: 'project', name: '/private/check' },
+      { kind: 'timeout', source: 'global' },
+      { kind: 'request_failed', source: 'project' },
+      { kind: 'unknown', source: 'project', name: 'private.sh' },
+    ] }]);
+    expect(screen.queryByTestId('hook-failure-detail')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Automatic rules/ }));
+    const lines = screen.getAllByTestId('hook-failure-detail').map(node => node.textContent);
+    expect(lines).toHaveLength(6);
+    expect(lines[0]).toContain('Weekly report format check (from this project)');
+    expect(lines[1]).toContain('An unnamed rule (from your global settings)');
+    for (const line of [lines[0], lines[2]]) {
+      expect(line).toMatch(/Retrying won’t help.*project maintainer.*program/);
+      expect(line).not.toContain('Settings');
+    }
+    expect(lines[1]).toMatch(/Retrying won’t help.*Settings → Advanced → Hooks/);
+    for (const line of lines.slice(3, 5)) expect(line).toContain('try again later');
+    expect(lines[5]).toBe('An unnamed rule (from this project) — The check failed for an unknown reason.');
+    expect(document.body.innerHTML).not.toMatch(/private|exit_error|not_found|SessionEnd|request_failed/);
+  });
+});
