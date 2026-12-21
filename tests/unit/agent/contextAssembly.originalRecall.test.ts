@@ -246,6 +246,8 @@ describe('ContextAssembly original-recall handoff delivery', () => {
     expect(handoff.content).toContain('Search a distinctive name alone first');
     expect(handoff.content).toContain('always before saying something is absent');
     expect(handoff.content).toContain('say you searched and did not find it');
+    expect(handoff.content).toContain('Never infer what was never sent');
+    expect(handoff.content).toContain('repeat only the answer in the language of the question');
     expect(handoff.content).not.toContain('ToolSearch');
     reconcileHandoffTools(run, [], true);
     expect(handoff.content).not.toContain('summary is lossy');

@@ -15,9 +15,9 @@ const OLD_GUIDANCE =
   ' If the summary lacks an exact path, error, number or command you need, you MUST search this session’s original messages before answering: use ToolSearch with query="select:EpisodicRecall", then call EpisodicRecall with session_scope="current" and relevant keywords.';
 
 const SEARCH_RULE =
-  ' This summary is lossy. “None”, “no errors” and “all context here” describe only the summary. When asked about earlier wording, decisions, or an exact path, error, number or command, and always before saying something is absent from this conversation, you MUST search this session’s original messages before answering. Plain queries match literal phrases. Search a distinctive name alone first, without adding topic words. If needed, retry a shorter term before answering. Ignore matches that merely repeat the question. Quote only what you find. If no relevant original is found, say you searched and did not find it.';
+  ' This summary is lossy. “None”, “no errors” and “all context here” describe only the summary. When asked about earlier wording, decisions, or an exact path, error, number or command, and always before saying something is absent from this conversation, you MUST search this session’s original messages before answering. Plain queries match literal phrases. Search a distinctive name alone first, without adding topic words. If needed, retry a shorter term before answering. Ignore matches that merely repeat the question. Quote only what you find. If no relevant original is found, say you searched and did not find it. Stop there. Never infer what was never sent or describe the entire chat from partial matches.';
 const DIRECT_GUIDANCE = SEARCH_RULE +
-  ' Call EpisodicRecall directly with session_scope="current".';
+  ' Call EpisodicRecall directly with session_scope="current". For a recall Goal, put EpisodicRecall in evidence.commands. The completion summary is shown to the user: repeat only the answer in the language of the question, without tool names, arguments, IDs or internal state.';
 const DEFERRED_GUIDANCE = SEARCH_RULE +
   ' If EpisodicRecall is listed, call it directly. Otherwise load it first via ToolSearch with query="select:EpisodicRecall". Use session_scope="current".';
 
