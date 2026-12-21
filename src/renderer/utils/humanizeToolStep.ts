@@ -5,6 +5,7 @@ import { describeHelperOutcomes, type HelperOutcome } from './helperOutcomeCopy'
 import { skillDisplayName } from './skillDisplayName';
 import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
+import { isHtmlMarkupSearch } from './htmlPreviewSearch';
 import { spawnLabel } from './agentRoleLabel';
 import { SELF_WAKE_TOOL_NAMES, selfWakeStepSentence } from './selfWakeCopy';
 import { toolStepPhraseZh } from '../i18n/toolStepPhraseCopy';
@@ -587,6 +588,7 @@ function buildToolStep(
       : t.toolStepHumanize.statusForms[status].declared[stepLabel];
   }
 
+  if (isHtmlMarkupSearch(name, args)) return (status === 'completed' ? t.toolStepHumanize : t.toolStepHumanize.statusForms[status]).searchFallback;
   // Stored and live rows can carry an English host default with a Chinese query.
   // The query's script must not make that English sentence eligible as a zh title.
   if (status === 'completed' && !matchesUiScript('Search in files', t)) {
@@ -598,9 +600,7 @@ function buildToolStep(
     }
     if (name === 'Grep' && /^(?:Search in files|Search for ".*")$/s.test(shortDescription ?? '')) {
       const query = firstString(args ?? {}, ['pattern', 'query']);
-      return query
-        ? t.toolStepHumanize.search.replace('{query}', () => query)
-        : t.toolStepHumanize.searchFallback;
+      return query ? t.toolStepHumanize.search.replace('{query}', () => query) : t.toolStepHumanize.searchFallback;
     }
   }
 
