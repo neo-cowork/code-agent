@@ -45,18 +45,24 @@ const COMPLETION_ZH = /(?:完成了|做完了?|已处理)(?!的)|清[零空]了|
 // “verify the upload is completed” remains part of the instruction.
 const TRAILING_STATUS = /(?:[（(【[—–]|\s-)\s*(?:task\s+)?(?:已?(?:完成|解决|办结|处理完毕)|done|completed|resolved|finished|closed|cleared)\s*[）)】\]]?\s*[。；，、！？.,;!?]?\s*$/i;
 
-// The first verb governs the task. Later predicates can describe the message,
-// its object, or a condition to check.
+// Action cues for short labels and instructions containing negative conditions.
 const IMPERATIVE_HEAD = /^(?:(?:please\s+)?(?:notify|tell|inform|send|submit|verify|check|confirm|ensure|validate|report|sync|reply|upload|email)\b|请?(?:通知|告知|告诉|发(?!票|布|货|言|起|送任务)|做完(?=[^了的\s。！？；，、])|提交|确认|检查|验证|汇报|同步|回复|上传|核对|确保))/i;
 const NAMED_STATUS_EN = /\b(?:is|are|was|were|has been|have been)\s+(?:(?:already|now|fully|successfully)\s+)*(?:done|completed|resolved|finished|closed|cleared)\b/i;
 
-// A compound subject can begin with a word that also names an action.
-// "email delivery is completed" reports a state; "email the team that ..." does not.
-const COMPLETED_SUBJECT = /^(?:email|upload|report)(?:\s+(?:delivery|generation|processing|submission|review|verification|check|task|status|transfer|job|request|notification|update|file|draft|preparation|distribution))*\s+(?:is|was|has been)\b/i;
 const TASK_LABEL = /(?:待办|\bto[ -]?dos?|\bnext(?: step)?)\s*[:：]\s*|下一步(?:需要|要)\s*[:：]?\s*/i;
 
 function startsInstruction(body: string): boolean {
-  return IMPERATIVE_HEAD.test(body) && !(COMPLETED_SUBJECT.test(body) && NAMED_STATUS_EN.test(body));
+  return IMPERATIVE_HEAD.test(body);
+}
+
+// A finite completion predicate closes its subject by default, even when
+// the subject begins with an action word. Only a nested proposition (what
+// to check, communicate, or wait for) leaves the outer action open.
+function isEmbeddedStatus(subject: string): boolean {
+  if (/\b(?:when|once|if|after|until|whether|that)\b|是否|等到|之后/i.test(subject)) return true;
+  if (/(?:[这该]一?项(?:任务|工作)?|这个任务)$/.test(subject)) return false;
+  return /^(?:please\s+)?(?:verify|ensure|validate|check|confirm|notify|tell|inform)\s+(?!of\b)\S/i.test(subject)
+    || /^请?(?:通知|告知|告诉|检查|验证|确认|核对|确保).+/.test(subject);
 }
 
 // "Next" alone also introduces ordinary prose. Require an action for these labels.
@@ -68,18 +74,16 @@ function hasAdvanceSignal(text: string): boolean {
 function describesCompletion(clause: string, label: RegExpExecArray | null, body: string): boolean {
   if (label) {
     const task = clause.slice(label.index);
-    // "检查周报这一项已完成" closes the check itself, unlike "检查周报是否已完成".
-    const status = COMPLETION_ZH.exec(body);
-    if (status && /(?:[这该]一?项(?:任务|工作)?|这个任务)\s*$/.test(body.slice(0, status.index))) return true;
-    if (startsInstruction(body)) return false;
-    if (/\b(?:when|once|if|after|until)\b.*\b(?:is|are|was|were|has|have)\b|是否/i.test(body)) return false;
-    // A named task can precede its status. Keep attributive completion
-    // ("send the completed report", "发送已完成的周报") inside the goal.
-    if (TASK_STATUS_EN.exec(task)?.index === 0 || EMPTY_LIST_ZH.exec(task)?.index === 0) return true;
-    if (NAMED_STATUS_EN.test(body)) return true;
-    if (!status) return false;
-    const rest = body.slice(status.index + status[0].length);
-    return status.index === 0 || /^了?\s*[。；，、！？.,;!?]?\s*$/.test(rest);
+    const englishStatus = NAMED_STATUS_EN.exec(body);
+    const predicate = englishStatus ?? COMPLETION_ZH.exec(body);
+    if (predicate) {
+      const subject = body.slice(0, predicate.index).trim();
+      if (isEmbeddedStatus(subject)) return false;
+      const rest = body.slice(predicate.index + predicate[0].length);
+      if (englishStatus || (!subject && !startsInstruction(body)) || /^了?\s*[。；，、！？.,;!?]?\s*$/.test(rest)) return true;
+    }
+    // Keep checks of an empty list or of completed TODOs as instructions.
+    return !startsInstruction(body) && (TASK_STATUS_EN.exec(task)?.index === 0 || EMPTY_LIST_ZH.exec(task)?.index === 0);
   }
   if (/^(?:verify\b|ensure\b|核对|检查|验证|确认|确保)/i.test(clause.trim())) return false;
   if (TASK_STATUS_EN.test(clause) || EMPTY_LIST_ZH.test(clause)) return true;
