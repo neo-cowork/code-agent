@@ -329,7 +329,8 @@ function TopicRow({
   const phase = statusPhase(workCard.status);
   const file = requestedWorkCardFile(detail.approvedRevision ?? detail.currentRevision);
   const fileReason = phase === 'failed' ? workCardFileReason(workCard.blockedReason) : undefined;
-  const snippet = fileReason ? t.neoTopics[fileReason] : topicActivitySnippet(detail);
+  const granted = fileReason === 'WORK_CARD_FILE_NOT_AUTHORIZED' && detail.approvedRevision?.writeScope.fileGrant;
+  const snippet = granted ? t.neoTopics.fileGrantedHint : fileReason ? t.neoTopics[fileReason] : topicActivitySnippet(detail);
   const priority = workCard.priority ?? 'medium';
   const priorityLabel: Record<'urgent' | 'high' | 'low', string> = {
     urgent: t.neoTopics.priorityUrgent,
@@ -366,10 +367,10 @@ function TopicRow({
               {priorityLabel[priority]}
             </span>
           )}
-          <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${NEO_WORK_CARD_PHASE_CHIP_STYLE[phase]}`}>
+          <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${NEO_WORK_CARD_PHASE_CHIP_STYLE[granted ? 'running' : phase]}`}>
             {phase === 'running' && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
-            {fileReason ? t.neoTopics.fileUndelivered
-              : file && phase === 'done' ? t.neoTopics.fileCompleted : NEO_WORK_CARD_PHASE_LABEL[phase]}
+            {granted ? t.neoTopics.fileGranted : fileReason ? t.neoTopics.fileUndelivered
+              : file && phase === 'done' ? t.neoTopics.fileCompleted : file ? t.neoTopics.phaseFilters[phase] : NEO_WORK_CARD_PHASE_LABEL[phase]}
           </span>
         </span>
       </div>

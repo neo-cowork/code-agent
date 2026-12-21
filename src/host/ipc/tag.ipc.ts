@@ -8,6 +8,7 @@ import type {
   AppendNeoWorkCardDeltaInput,
   CloseNeoWorkCardInput,
   ContinueNeoWorkCardRequest,
+  GrantNeoWorkCardFileRequest,
   CreateNeoWorkCardDraftInput,
   ListNeoWorkCardsBySourceInput,
   NeoMemoryCandidateDecisionInput,
@@ -28,6 +29,7 @@ import {
 import {
   continueAndRunNeoWorkCard,
   createAndRunNeoWorkCard,
+  grantNeoWorkCardFile,
   launchApprovedNeoWorkCard,
 } from '../services/project/neoTagRuntimeService';
 import { getTaskManager } from '../task';
@@ -149,6 +151,16 @@ const tagHandlers: RawDomainRouteHandlers<TagDomainRequest, void> = {
       logger.error('Failed to run direct @neo work card', error);
     });
     return { success: true, data: { workCard: started.workCard, revision: started.revision } };
+  },
+  grantFile: async (_ctx, payload) => {
+    const input = payload as GrantNeoWorkCardFileRequest | undefined;
+    if (typeof input?.workCardId !== 'string' || typeof input.path !== 'string') {
+      return invalid('WORK_CARD_FILE_SCOPE_UNAVAILABLE');
+    }
+    const service = getNeoWorkCardService();
+    const detail = grantNeoWorkCardFile(input, service);
+    emitWorkCardUpdated(service, detail.workCard.id, 'revision_approved');
+    return { success: true, data: detail };
   },
   continueAndRun: async (_ctx, payload) => {
     const service = getNeoWorkCardService();
