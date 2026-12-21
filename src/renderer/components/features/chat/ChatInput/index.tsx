@@ -22,6 +22,7 @@ import { UI } from '@shared/constants';
 import { IPC_DOMAINS } from '@shared/ipc';
 
 import { InputArea, InputAreaRef } from './InputArea';
+import { TaskNotice } from './TaskNotice';
 import { ComposerSlot, SlotEntry } from './ComposerSlot';
 import { InputAddMenu } from './InputAddMenu';
 import { SuggestionBar, keepRenderableSuggestions } from './SuggestionBar';
@@ -1571,6 +1572,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
               </React.Suspense>
             )}
           </SlotEntry>
+          <SlotEntry id="task-notice"><TaskNotice currentSessionId={currentSessionId} /></SlotEntry>
         </ComposerSlot>
 
         {/* 拖放提示：盖在输入区上的绝对定位遮罩，不是堆叠占用者，不进 ComposerSlot。
