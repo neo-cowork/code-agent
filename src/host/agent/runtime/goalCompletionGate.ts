@@ -11,7 +11,7 @@ import type { GoalGateVerdict } from '../../../shared/contract/agent';
 import type { ModelResponse } from '../loopTypes';
 import type { RuntimeContext } from './runtimeContext';
 import type { ContextAssembly } from './contextAssembly';
-import { GOAL_MODE } from '../../../shared/constants';
+import { GOAL_MODE, MEMORY } from '../../../shared/constants';
 import { getDatabase } from '../../services/core/databaseService';
 import { runReviewGate } from '../goalReviewGate';
 import { runGoalEvidenceGate } from './goalEvidenceGate';
@@ -65,9 +65,7 @@ function compactOptionalText(value: unknown): string | undefined {
   return normalized || undefined;
 }
 
-function collectVerifiedBrowserRecords(
-  ctx: RuntimeContext,
-): Array<{ action: string; target?: string; outputSnippet: string }> {
+function collectSuccessfulOutputs(ctx: RuntimeContext): Map<string, string> {
   const succeededOutputs = new Map<string, string>();
   for (const message of ctx.messages || []) {
     for (const result of message.toolResults || []) {
@@ -76,6 +74,41 @@ function collectVerifiedBrowserRecords(
       }
     }
   }
+  return succeededOutputs;
+}
+
+function collectVerifiedRecallRecords(ctx: RuntimeContext, outputs: Map<string, string>) {
+  const records = [];
+  for (const message of ctx.messages || []) {
+    for (const call of message.toolCalls || []) {
+      if (!/^EpisodicRecall$/i.test(call.name)) continue;
+      const output = outputs.get(call.id);
+      if (!output) continue;
+      try {
+        const result = JSON.parse(output);
+        // A malformed or truncated result must never become evidence of zero hits.
+        if (!Array.isArray(result?.snippets) || result.total !== result.snippets.length) continue;
+        const snippets: Array<{ role: string; snippet: string }> = [];
+        for (const hit of result.snippets) {
+          if (hit?.sessionId !== ctx.sessionId || typeof hit?.snippet !== 'string'
+            || typeof hit.role !== 'string') continue;
+          snippets.push({ role: hit.role, snippet: hit.snippet.slice(0, MEMORY.EPISODIC_SNIPPET_MAX_CHARS) });
+        }
+        if (result.total && !snippets.length) continue;
+        records.push({
+          query: compactOptionalText(call.arguments?.query),
+          scope: call.arguments?.session_scope === 'current' ? 'current' : 'all',
+          snippets,
+        });
+      } catch {
+        // Only structured tool results can support an independent review.
+      }
+    }
+  }
+  return records;
+}
+
+function collectVerifiedBrowserRecords(ctx: RuntimeContext, succeededOutputs: Map<string, string>) {
   const records: Array<{ action: string; target?: string; outputSnippet: string }> = [];
   for (const message of ctx.messages || []) {
     for (const toolCall of message.toolCalls || []) {
@@ -373,7 +406,9 @@ export async function handleGoalCompletionGate(
   // 闸2（软评审）：闸1 pass/跳过后，若契约带 reviewCondition，派 Reviewer 子代理（强模型）
   // 评无法落退出码的软条件。fail → 注理由 + continue 让模型继续改。
   if (reviewCondition) {
-    const verifiedBrowserRecords = collectVerifiedBrowserRecords(ctx);
+    const outputs = collectSuccessfulOutputs(ctx);
+    const verifiedBrowserRecords = collectVerifiedBrowserRecords(ctx, outputs);
+    const verifiedRecallRecords = collectVerifiedRecallRecords(ctx, outputs);
     const review = await runReviewGate(reviewCondition, ctx.goalMode.getGoal(), {
       workingDirectory: ctx.workingDirectory,
       sessionId: ctx.sessionId,
@@ -382,6 +417,7 @@ export async function handleGoalCompletionGate(
       // 可用性降级链：powerful tier 没配 key 时，闸2 降级用主 run 的模型
       parentModelConfig: ctx.modelConfig,
       candidateAnswer: buildCandidateAnswer(ctx, summary, response?.content),
+      ...(verifiedRecallRecords.length ? { verifiedRecallRecords } : {}),
       ...(verifiedBrowserRecords.length > 0 ? { verifiedBrowserRecords } : {}),
     });
     // 观测事件：闸2 判定结果（UI 用）。unverifiable 时带 not_run 标记——

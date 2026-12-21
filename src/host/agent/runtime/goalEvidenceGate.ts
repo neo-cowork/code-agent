@@ -100,6 +100,7 @@ interface ExecutedBrowserStep {
 }
 
 interface ExecutedEvidence {
+  recalled: boolean;
   bashCommands: string[];
   browserSteps: ExecutedBrowserStep[];
 }
@@ -118,15 +119,17 @@ function stripTrailingSlash(value: string): string {
   return value.replace(/\/$/, '');
 }
 
-/** 收集本会话内实际执行过的命令与浏览器操作（Bash 族与 Browser 族工具调用，只认成功结果） */
+/** 收集本会话成功执行的命令、浏览器操作和会话检索 */
 function collectExecutedCommands(ctx: RuntimeContext): ExecutedEvidence {
   const succeeded = successfulToolCallIds(ctx);
+  let recalled = false;
   const bashCommands: string[] = [];
   const browserSteps: ExecutedBrowserStep[] = [];
   for (const message of ctx.messages || []) {
     for (const toolCall of message.toolCalls || []) {
       const toolName = toolCall.name || '';
       if (!succeeded.has(toolCall.id)) continue;
+      if (/^EpisodicRecall$/i.test(toolName)) recalled = true;
       if (/^bash$/i.test(toolName)) {
         const command = toolCall.arguments?.command;
         if (typeof command === 'string' && command.trim()) {
@@ -146,7 +149,7 @@ function collectExecutedCommands(ctx: RuntimeContext): ExecutedEvidence {
       }
     }
   }
-  return { bashCommands, browserSteps };
+  return { recalled, bashCommands, browserSteps };
 }
 
 /** 声称命令里出现任一 shell 操作符即失去前缀兼容资格（防 `git status && rm -rf x` 借道短命令的执行记录）。 */
@@ -186,6 +189,9 @@ function browserClaimWasExecuted(normalized: string, browserSteps: ExecutedBrows
 function commandWasExecuted(claimed: string, executed: ExecutedEvidence): boolean {
   const normalized = normalizeCommand(claimed);
   if (!normalized) return false;
+  if (/^EpisodicRecall(?:\s|$)/i.test(normalized)) {
+    return executed.recalled && !SHELL_OPERATOR_PATTERN.test(normalized);
+  }
   if (BROWSER_CLAIM_PREFIX_PATTERN.test(normalized)) {
     return browserClaimWasExecuted(normalized, executed.browserSteps);
   }
@@ -232,7 +238,7 @@ function collectChangedRepositoryEvidence(ctx: RuntimeContext): EvidenceRef[] {
 /**
  * 闸0 主入口。核验三类证据（有什么核什么，全部命中才 pass）：
  * 1. 模型自报 deliverables → 逐个 fs 核验文件存在
- * 2. 模型自报 commands → 逐条与会话内真实执行过的 Bash 命令匹配
+ * 2. 模型自报 commands → 逐条与会话内成功的命令、浏览器步骤或会话检索匹配
  * 3. declare_deliverables 事先声明的 finalArtifacts（若有）→ 同样核验存在
  * 三类全空 = 只声称不举证 → 打回。
  */
@@ -335,7 +341,8 @@ export function runGoalEvidenceGate(
     ...(unmatchedCommands.length > 0
       ? [`未匹配的自报记录：${unmatchedCommands.map((cmd) => `\`${cmd}\``).join('、')}`]
       : []),
-    '要通过闸0：重新调用 attempt_completion，按任务实际做过的事如实填写公开证据——若有落盘产物则在 evidence.deliverables 列出真实路径，若执行过命令或浏览器操作则在 evidence.commands 列出本会话已成功的步骤；任务本身不需要写文件或跑命令时，不要为了凑证据额外写文件或执行命令。',
+    '要通过闸0：重新调用 attempt_completion，按任务实际做过的事如实填写公开证据——若有落盘产物则在 evidence.deliverables 列出真实路径，若执行过命令、浏览器操作或会话检索则在 evidence.commands 列出本会话已成功的步骤；任务本身不需要写文件或跑命令时，不要为了凑证据额外写文件或执行命令。',
+    '成功检索过会话原文时，可在 evidence.commands 填写单独一条 `EpisodicRecall`，即使没有匹配结果也无需重查。',
     '成功的浏览器步骤本身即可作为证据填入 evidence.commands：每条只写单次成功调用，例如 `Browser navigate <url>`、`Browser type <text>` 或不含目标参数的 `Browser click`、`Browser get_content`（若带目标参数，须与该次调用实际传入的 url / selector / text 一致，不要把多步拼在一行，也无需重跑浏览器）。',
     '</goal-evidence-gate-failed>',
   ].join('\n');

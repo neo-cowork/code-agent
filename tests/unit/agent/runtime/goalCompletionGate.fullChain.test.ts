@@ -48,6 +48,65 @@ describe('handleGoalCompletionGate — 纯浏览器会话全链路（闸0 → �
     resolveProviderApiKeyMock.mockReturnValue('sk-test');
   });
 
+  it.each([true, false])('reviews successful recall against host evidence (found=%s)', async (found) => {
+    const emptyWorkspace = await mkdtemp(path.join(tmpdir(), 'recall-goal-'));
+    const answer = found ? 'Error 42' : 'I searched and did not find it.';
+    const snippets = found ? [{ sessionId: 's-recall', role: 'user', snippet: 'Original incident: Error 42' }] : [];
+    const results = [
+      { toolCallId: 'r', success: true, output: JSON.stringify({ total: snippets.length, snippets }) },
+      { toolCallId: 'f', success: false, output: JSON.stringify({ total: 1, snippets: [{ sessionId: 's-recall', role: 'user', snippet: 'failed hit' }] }) },
+    ];
+    const messages: Message[] = [
+      { id: 'a', role: 'assistant', content: '', timestamp: 1, toolCalls: ['r', 'f'].map(id => ({
+        id, name: 'EpisodicRecall', arguments: { query: 'incident', session_scope: 'current' },
+      })) },
+      { id: 't', role: 'tool', content: JSON.stringify(results), timestamp: 2, toolResults: results },
+    ];
+    executeSubagentMock.mockResolvedValue({ success: true, output: 'Checked the records. VERDICT: PASS', iterations: 1, toolsUsed: [] });
+    const events: Array<{ type: string; data: Record<string, unknown> }> = [];
+    const goalMode = new GoalModeController({
+      goal: 'Quote the earlier incident',
+      reviewCondition: 'Check against the original exchange',
+      tokenBudget: 200_000,
+      maxTurns: 6,
+    });
+    const ctx = {
+      artifact: ArtifactState.forTest(),
+      goalMode,
+      workingDirectory: emptyWorkspace,
+      sessionId: 's-recall',
+      control: ControlState.forTest(),
+      hookManager: undefined,
+      modelConfig: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+      stats: RunStatsState.forTest({ totalInputTokens: 500, totalOutputTokens: 200 } as never),
+      goalEvidenceState: { bounces: 0 },
+      messages,
+      onEvent: (event: { type: string; data: Record<string, unknown> }) => events.push(event),
+    } as unknown as RuntimeContext;
+    const contextAssembly = {
+      injectSystemMessage: vi.fn(),
+      addAndPersistMessage: vi.fn(async (msg: Message) => { messages.push(msg); }),
+      generateId: () => 'm-final',
+      stripInternalFormatMimicry: (text: string) => text,
+    } as unknown as ContextAssembly;
+
+    const outcome = await handleGoalCompletionGate(ctx, contextAssembly, [{
+      id: 'complete', name: 'attempt_completion',
+      arguments: { summary: answer, evidence: { commands: ['EpisodicRecall'] } },
+    }], 2, { content: answer });
+    expect(outcome).toBe('break');
+    expect(goalMode.getStatus()).toBe('met');
+    expect(goalMode.isVerificationDegraded()).toBe(false);
+    expect(events.filter(e => e.type === 'goal_gate').map(e => [e.data.gate, e.data.pass]))
+      .toEqual([[0, true], [1, true], [2, true]]);
+    expect(executeSubagentMock).toHaveBeenCalledTimes(1);
+    const prompt = executeSubagentMock.mock.calls[0][0].prompt;
+    expect(prompt).toContain(answer);
+    expect(prompt).toContain('"query":"incident"');
+    expect(prompt).toContain(found ? 'Original incident: Error 42' : '"snippets":[]');
+    expect(prompt).not.toContain('failed hit');
+  });
+
   it('重放空工作目录的纯浏览器会话（含被拒调用对照）：闸0/闸1/闸2 一次全绿，无任何失败闸事件', async () => {
     const emptyWorkspace = await mkdtemp(path.join(tmpdir(), 'browser-goal-fullchain-'));
     executeSubagentMock.mockImplementation(async (input: { prompt: string }) => {
