@@ -53,7 +53,7 @@ function isBackgroundWakeRun(ctx: RuntimeContext): boolean {
 }
 
 export async function sealBouncedToolCalls(
-  deps: { ctx: RuntimeContext; contextAssembly: ContextAssembly },
+  deps: { ctx: RuntimeContext; contextAssembly: ContextAssembly; readOnlyCheck?: boolean },
   response: ModelResponse,
   toolCalls: ToolCall[],
   kind: keyof typeof BOUNCE_REASONS,
@@ -66,9 +66,9 @@ export async function sealBouncedToolCalls(
 ): Promise<'continue'> {
   const { ctx, contextAssembly } = deps;
   const userPrompt = inabilityGatePrompt(ctx);
-  const reason = kind === 'denied'
-    ? BOUNCE_REASONS.denied(userPrompt, 'zh')
-    : BOUNCE_REASONS[kind];
+  // The model also reads the sealed result. Keep the inability contract out of both channels.
+  const denial = () => deps.readOnlyCheck ? 'TOOL_DISABLED_FOR_RUN' : BOUNCE_REASONS.denied(userPrompt, 'zh');
+  const reason = kind === 'denied' ? denial() : BOUNCE_REASONS[kind];
   if (toolCalls.length === 0) return 'continue';
   const assistantMessage: Message = {
     id: contextAssembly.generateId(),
@@ -104,7 +104,7 @@ export async function sealBouncedToolCalls(
     return {
       toolCallId: toolCall.id,
       success: false,
-      error: skipped ? getInabilityReplyGuidance(userPrompt, 'zh') : reason,
+      error: skipped && deps.readOnlyCheck ? 'TOOL_BATCH_SKIPPED' : reason,
       ...(userMessage ? { userMessage } : {}),
       duration: 0,
       metadata: {
