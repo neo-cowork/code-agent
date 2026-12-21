@@ -35,15 +35,7 @@ describe('cadence wakeRole', { timeout: 120_000 }, () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  it.each([
-    ['周报已整理完毕，无遗留 TODO，所有事项已完成', '周报已整理完毕。'],
-    ['All items are done; no remaining TODOs.', 'Weekly report reviewed.'],
-    ['Weekly report reviewed.', 'No TODOs left.'],
-    ...['待办已清零。', 'There aren’t any TODOs left.', "There aren't any TODOs left."].flatMap((text) => [
-      [text, 'Weekly report reviewed.'],
-      ['Weekly report reviewed.', text],
-    ]),
-  ])('keeps report and sends once for %s / %s', async (summary, reply) => {
+  async function runCadence(summary: string, reply: string) {
     dir = await mkdtemp(join(tmpdir(), 'weekly-wake-'));
     vi.stubEnv('CODE_AGENT_DATA_DIR', dir);
     const roleId = 'weekly-reviewer';
@@ -64,13 +56,37 @@ describe('cadence wakeRole', { timeout: 120_000 }, () => {
       messages: [{ id: 'reply', role: 'assistant', content: reply + '<decision>report</decision>', timestamp: 2 }],
     });
 
-    const result = await wakeRole(roleId, 'cadence');
+    return wakeRole(roleId, 'cadence');
+  }
+
+  it.each([
+    ['周报已整理完毕，无遗留 TODO，所有事项已完成', '周报已整理完毕。'],
+    ['All items are done; no remaining TODOs.', 'Weekly report reviewed.'],
+    ['Weekly report reviewed.', 'No TODOs left.'],
+    ...['待办列表为空。', 'All TODOs were completed yesterday.', '待办已清零。', 'There aren’t any TODOs left.', "There aren't any TODOs left."].flatMap((text) => [
+      [text, 'Weekly report reviewed.'],
+      ['Weekly report reviewed.', text],
+    ]),
+  ])('keeps report and sends once for %s / %s', async (summary, reply) => {
+    const result = await runCadence(summary, reply);
 
     expect(result.status).toBe('completed');
     expect(result.decision).toBe('report');
     expect(result.advanceGoalStatus).toBeUndefined();
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage.mock.calls[0][2].turnSystemContext.join('\n')).toContain(summary);
+  });
+
+  it.each([
+    ['待办：发送已完成的周报。', '待办：发送已完成的周报'],
+    ['TODO: verify the upload is completed.', 'TODO: verify the upload is completed.'],
+  ])('advances the instruction with its original goal for %s', async (reply, goal) => {
+    const result = await runCadence('Weekly report reviewed.', reply);
+
+    expect(result.decision).toBe('advance');
+    expect(result.advanceGoalStatus).toBeDefined();
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(sendMessage.mock.calls[1][2].goal.goal).toBe(goal);
   });
 });
 
@@ -80,7 +96,9 @@ describe('wake advance signals', () => {
     '所有 TODO 均已完成', '无须再验证 test -f OLD.md', '没有尚未完成的事项',
     'No TODOs left.', 'None of the TODOs remain.', 'Zero open TODOs', 'TODOs: none',
     'Nothing left to verify', 'All TODOs completed', 'TODO: all done', 'No pending to-dos.',
-    '待办已清零。', '所有待办均已清零', '待办清空了', '目前还没有剩余待办', '待办：没有了',
+    '待办列表为空。', '待办清单目前是空的', 'TODO list is empty.', 'The to-do list is currently empty.',
+    'All TODOs were completed yesterday.', 'The TODOs have already been resolved this morning.',
+    'TODO: completed last week.', '待办已于昨天全部完成。', '待办已清零。', '所有待办均已清零', '待办清空了', '目前还没有剩余待办', '待办：没有了',
     "There aren't any TODOs left.", 'There aren’t any TODOs left.', 'There are not any TODOs.',
     "I don't have any open TODOs.", 'No unfinished TODOs remain.',
     '待办：无', 'TODOs: 0', '没有任何遗留事项需要处理，全部待办已办结',
@@ -92,6 +110,13 @@ describe('wake advance signals', () => {
 
   it.each([
     ['no TODOs left in A; TODO: send B', 'TODO: send B'],
+    ['待办列表为空。待办：发送已完成的周报。', '待办：发送已完成的周报'],
+    ['All TODOs were completed yesterday. TODO: verify the upload is completed.', 'TODO: verify the upload is completed.'],
+    ['TODO: verify all TODOs were completed.', 'TODO: verify all TODOs were completed.'],
+    ['待办：确认待办列表为空。', '待办：确认待办列表为空'],
+    ['TODO: confirm the list is empty.', 'TODO: confirm the list is empty.'],
+    ['待办：核对上传是否已完成。', '待办：核对上传是否已完成'],
+    ['TODO: check that the issue is resolved.', 'TODO: check that the issue is resolved.'],
     ['待办已清零。TODO: send B', 'TODO: send B'],
     ['There aren’t any TODOs left. TODO: send B', 'TODO: send B'],
     ["There aren't any TODOs left; TODO: send B", 'TODO: send B'],

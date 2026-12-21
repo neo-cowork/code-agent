@@ -26,8 +26,26 @@ const CLAUSE_BOUNDARY = /(?<=[，,。；;！？!?、\n])|(?<=\.)(?=\s|$)/;
 const ABSENCE_EN = /\b(?:no|none|zero|nothing|without|not any|(?:are|is|was|were|do|does|have|has)n['’]t|0)\b.*\b(?:to-?dos?|pending|verify|test\s+-f)\b|\b(?:none|zero|nothing left|not required|not needed|0)\s*[.,;!?]?\s*$/i;
 // “没有未完成的待办” denies a task. “待办：还没有提交” denies completion.
 const ABSENCE_ZH = /没有(?=.{0,16}(?:待办|待处理|待推进|未完成|未验证|尚未|需要|to-?dos?|verify|test\s+-f))|并无|暂无|无须|无需|不必|不存在|不再需要|写不出|无(?:任何|遗留|剩余|待|未|尚|需|\s*to-?dos?)|(?:待办|to-?dos?|待处理事项)\s*[:：]?\s*(?:无|零|0|没有了?(?=\s*(?:[。！？，；]|$)))/i;
-const COMPLETION_EN = /\b(?:done|completed|resolved|finished|closed|cleared)\b(?=\s*(?:[.,;!?](?:\s|$)|$|(?:all\s+)?to-?dos?\b))/i;
-const COMPLETION_ZH = /清[零空]了|(?:已|均|都|全部|全都)(?:经|被|全部|均|都|处理|办理|验证)*(?:做完|完成|完毕|结束|解决|清[零空]|关闭|办结|处理完|通过)/;
+// Match a status predicated of the task, not a status buried in its instructions.
+// In “TODO: verify the upload is completed” the predicate belongs to the upload.
+const TASK_STATUS_EN = /\bto-?dos?\b(?:\s+(?:list|items?))?\s*[:：-]?\s*(?:(?:is|are|was|were|has|have|been|all|now|already|currently|fully|successfully|marked|as)\s+)*(?:empty|done|completed|resolved|finished|closed|cleared)\b/i;
+const COMPLETED_TASKS_EN = /\b(?:done|completed|resolved|finished|closed|cleared)\s+(?:all\s+)?(?:the\s+)?to-?dos?\b/i;
+const EMPTY_LIST_ZH = /(?:待办|to-?dos?)(?:列表|清单|事项)?\s*[:：]?\s*(?:目前|当前|现在|已经|已)?(?:为|是)?空(?:的|白)?(?=[\s。！？；，、]|$)/i;
+const COMPLETION_ZH = /清[零空]了|(?:已|均|都|全部|全都)(?:于\S{1,12}?)?(?:经|被|全部|均|都|处理|办理|验证)*(?:做完|完成|完毕|结束|解决|清[零空]|关闭|办结|处理完|通过)(?!的)/;
+
+function describesCompletion(clause: string): boolean {
+  // After a task label, only a leading status describes the task itself.
+  const label = /(?:待办|\bto-?dos?)\s*[:：]\s*/i.exec(clause);
+  if (label) {
+    const task = clause.slice(label.index);
+    return TASK_STATUS_EN.exec(task)?.index === 0 || EMPTY_LIST_ZH.exec(task)?.index === 0
+      || COMPLETION_ZH.exec(task.slice(label[0].length))?.index === 0;
+  }
+  if (/^(?:verify\b|核对|检查|验证|确认)/i.test(clause.trim())) return false;
+  if (TASK_STATUS_EN.test(clause) || EMPTY_LIST_ZH.test(clause)) return true;
+  return COMPLETED_TASKS_EN.test(clause) || COMPLETION_ZH.test(clause);
+}
+
 const UNFINISHED = /没(?:有)?(?:做完|完成|处理完|解决|办结|清[零空])|(?:\bnot|n['’]t) (?:yet )?(?:done|completed|resolved|finished|closed|cleared)\b|未完成|还没做|尚未|未验证/i;
 
 // A report can describe someone else's backlog and explicitly say the role has no action.
@@ -46,9 +64,7 @@ function openWakeText(source: string, isReply = false): string {
       if (ABSENCE_EN.test(clause) || ABSENCE_ZH.test(clause)) return '\n';
       if (noRoleAction && BACKLOG_REFERENCE.test(clause) && !DIRECT_STEP.test(clause)) return '\n';
       if (UNFINISHED.test(clause)) return clause;
-      if (COMPLETION_ZH.test(clause)) return '\n';
-      // Preserve continuation text such as “内容写 done，并用 test -f DONE.md 验证”.
-      if (COMPLETION_EN.test(clause) && (ADVANCE_SIGNAL_PATTERN.test(clause) || /\ball\b/i.test(clause))) return '\n';
+      if (describesCompletion(clause)) return '\n';
       return clause;
     })
     .join('');
