@@ -127,6 +127,8 @@ it.each([
   ['把这两个页面放在一起对照', true],
   ['请打开官网并对照套餐价格', true],
   ['Compare the two websites', true],
+  ['Compare the two pricing pages', true],
+  ['请对照分析这两个页面给我看', true],
   ['Compare monthly prices on the three websites', false],
   ['Please open this link, https://example.com', true],
   ['请打开管理后台页面让我验收', true],

@@ -29,8 +29,8 @@ function browserIntent(prompt: string): 'none' | 'inline' | 'show' {
   const asksToView = /(?:打开|展示|显示|查看|标注|验收).{0,32}(?:https?:\/\/|网页|页面|链接|网站|website|浏览器|主页|首页|[\w-]+\.[a-z]{2,})|(?:网页|网站|website|页面).{0,16}(?:标注|验收)|\b(?:open|show|annotate|inspect|review)\b.{0,48}(?:https?:\/\/|\b(?:pages?|links?|websites?|sites?|browser|tabs?)\b|[\w-]+\.[a-z]{2,})/i;
   // A site can be the source of a comparison. Require the page itself as the
   // object, or a trailing request to compare the pages already named.
-  const pageComparison = /对照.{0,24}(?:(?:网页|页面|链接|网站|website|主页|首页)(?=\s*(?:$|和|与|并|再|吧|一下))|https?:\/\/|[\w-]+\.[a-z]{2,})|(?:网页|网站|website|页面|首页).{0,16}对照(?:分析)?(?:一下)?[吧\s]*$/i;
-  const englishPageComparison = /\bcompare\s+(?:(?:the|these|those|both|two|three|\d+|official|web)\s+)*(?:(?:pages?|links?|websites?|sites?|tabs?)\b(?=\s*(?:[.]?$|and\b|with\b|of\b|side by side))|https?:\/\/|[\w-]+\.[a-z]{2,})/i;
+  const pageComparison = /对照.{0,24}(?:(?:网页|页面|链接|网站|website|主页|首页)(?=\s*(?:$|和|与|并|再|吧|一下|给我看|让我看|供我|展示|的布局|的设计))|https?:\/\/|[\w-]+\.[a-z]{2,})|(?:网页|网站|website|页面|首页).{0,16}对照(?:分析)?(?:一下)?[吧\s]*$/i;
+  const englishPageComparison = /\bcompare\s+(?:(?!(?:on|from|at|across|between|via|using|of|for|in)\b)[\w-]+\s+){0,6}(?:(?:pages?|links?|websites?|sites?|tabs?)\b(?=\s*(?:[.]?$|and\b|with\b|of\b|side by side))|https?:\/\/|[\w-]+\.[a-z]{2,})/i;
   if (!background && requests.some(clause =>
     asksToView.test(clause) || pageComparison.test(clause) || englishPageComparison.test(clause),
   )) return 'show';
