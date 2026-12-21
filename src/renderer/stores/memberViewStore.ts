@@ -8,12 +8,22 @@
 
 import { create } from 'zustand';
 
+interface LaunchReveal {
+  sessionId: string;
+  launchId: string;
+}
+
 interface MemberViewState {
   viewingMemberId: string | null;
   setViewingMemberId: (memberId: string | null) => void;
+  /** 回到主时间线并把这张启动审批卡滚进视口；时间线可能正在重挂载，所以留在 store 里等它消费。 */
+  launchReveal: LaunchReveal | null;
+  revealLaunch: (target: LaunchReveal | null) => void;
 }
 
 export const useMemberViewStore = create<MemberViewState>()((set) => ({
   viewingMemberId: null,
   setViewingMemberId: (memberId) => set({ viewingMemberId: memberId }),
+  launchReveal: null,
+  revealLaunch: (target) => set(target ? { launchReveal: target, viewingMemberId: null } : { launchReveal: null }),
 }));

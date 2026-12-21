@@ -31,6 +31,9 @@ import { stopSessionAgent, type StopSessionAgentTarget } from '../../utils/stopS
 import { isStandaloneSpawnTrace } from '../../utils/agentNodeLifecycle';
 import type { AgentRow } from '../../utils/agentRows';
 import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
+import { Button } from '../primitives/Button';
+import { isTaskTeamRun, usePanelRecord } from '../../hooks/useTeamRecord';
+import { TeamHistory } from '../features/swarm/TeamHistory';
 import { DiscussionStream } from '../features/swarm/DiscussionStream';
 
 
@@ -53,6 +56,11 @@ export const SessionAgentsPanel: React.FC = () => {
   const text = t.expert.memberBar;
   const sessionId = useSessionStore((state) => state.currentSessionId);
   const { rows, conflicts } = useSessionAgentRows(sessionId);
+  const team = usePanelRecord(sessionId, rows, t);
+  const copy = t.expert.teamRecord;
+  const launch = useSwarmStore(state => state.launchRequests?.find(request =>
+    request.status === 'pending' && request.sessionId === sessionId && request.runId === state.activeRunId
+    && request.treeId === state.activeTreeId && isTaskTeamRun(request.runId)));
   const durableDetail = useDurableSwarmRunDetail(sessionId);
   const activeRunId = useSwarmStore((state) => state.activeRunId);
   const eventLogLength = useSwarmStore((state) => (state.eventLog ?? []).length);
@@ -216,7 +224,7 @@ export const SessionAgentsPanel: React.FC = () => {
         </button>
       </header>
 
-      {mergeLabel && (
+      {!team && mergeLabel && (
         <p data-testid="agents-panel-merge-state" className="mt-2 text-[11px] text-zinc-400">
           {mergeLabel}
         </p>
@@ -239,12 +247,19 @@ export const SessionAgentsPanel: React.FC = () => {
       )}
 
       <div className="mt-3 flex-1 space-y-1 overflow-y-auto">
-        {rows.length === 0 && (
+        {launch && <Button size="sm" variant="secondary" onClick={() => {
+          useMemberViewStore.getState().revealLaunch({ sessionId: launch.sessionId, launchId: launch.id });
+        }}>{copy.approval} · {t.decisionCard.swarm.title}</Button>}
+        {team?.record && <TeamHistory key={team.record.key} record={team.record} progress={team.progress} />}
+        {!launch && rows.length === 0 && (
           <p data-testid="agents-panel-empty" className="text-[11px] text-zinc-500">{text.panel.empty}</p>
         )}
         {rows.map((row) => {
           const voiceActive = voiceCallLive && (row.key === voiceActiveAgentId || row.roleId === voiceActiveAgentId);
           const stallLevel = stallLevels.get(row.key) ?? 'none';
+          const name = team?.progress.names.get(row.key);
+          const last = team?.progress.last.get(row.key);
+          const duties = team?.progress.all.filter(item => item.owner === row.key).map(item => item.title);
           const toolSteps = row.task?.progress?.toolSteps;
           return (
             <div
@@ -266,7 +281,7 @@ export const SessionAgentsPanel: React.FC = () => {
                 {row.kind === 'expert' ? (
                   <RoleInitialAvatar
                     roleId={row.roleId ?? row.name}
-                    name={row.displayName ?? row.name}
+                    name={name ?? row.displayName ?? row.name}
                     icon={row.icon}
                     className="h-6 w-6 shrink-0 text-[10px]"
                   />
@@ -277,7 +292,7 @@ export const SessionAgentsPanel: React.FC = () => {
                 )}
                 <span className="flex min-w-0 flex-1 flex-col leading-tight">
                   <span className="flex items-center gap-1">
-                    <span className="truncate text-xs font-medium text-zinc-100">{row.displayName ?? row.name}</span>
+                    <span className="truncate text-xs font-medium text-zinc-100">{name ?? row.displayName ?? row.name}</span>
                     {row.isLead && (
                       <span
                         data-testid={`member-lead-badge-${row.roleId ?? row.key}`}
@@ -292,6 +307,11 @@ export const SessionAgentsPanel: React.FC = () => {
                       </span>
                     )}
                   </span>
+                  {name && <span className="mt-1 space-y-1 text-[11px] text-zinc-400">
+                    <span className="block">{copy.duty} · {duties?.join(', ') || name}</span>
+                    <span className="block">{copy.last} · {last ? copy.kinds[last.kind] + ' · ' + last.seq : copy.none}</span>
+                    <span className="block">{copy.model}</span>
+                  </span>}
                   <span className="flex min-w-0 items-baseline gap-1">
                     <span
                       data-testid={`agents-panel-status-${row.key}`}
@@ -303,7 +323,7 @@ export const SessionAgentsPanel: React.FC = () => {
                             : 'text-zinc-500'
                       }`}
                     >
-                      {statusLabel(row)}
+                      {name ? copy.activity + ' · ' + team?.progress.activity.get(row.key) : statusLabel(row)}
                     </span>
                     {toolSteps !== undefined && (
                       <span className="text-[10px] text-zinc-500" data-testid="agents-panel-tool-steps">
@@ -369,7 +389,7 @@ export const SessionAgentsPanel: React.FC = () => {
         })}
       </div>
 
-      {eventLogLength > 0 && (
+      {!team && eventLogLength > 0 && (
         <div className="mt-2 border-t border-white/[0.06] pt-2">
           <button /* ds-allow:button: 事件折叠区开关是超小文本按钮，与 TaskPanel tab 同档 */
             type="button"
