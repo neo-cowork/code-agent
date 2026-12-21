@@ -1,4 +1,5 @@
 // Validation constant sets + pure normalize/parse helpers extracted from useConversationStreamEffects.
+import type { TurnQualitySummary } from '@shared/contract/turnQuality';
 import type {
   BillingMode,
   AgentEngineCapability,
@@ -801,7 +802,26 @@ function normalizeContentParts(value: unknown): Message['contentParts'] | undefi
   return parts.length > 0 ? parts : undefined;
 }
 
-function normalizeAssistantHandoffMetadata(value: unknown): AssistantMessagePayload['metadata'] {
+// Live commits carry the same summary as hydrated messages. The reply header
+// uses its actual agent, which can differ from the one requested by the user.
+function isTurnQualitySummary(value: unknown): value is TurnQualitySummary {
+  if (!isRecord(value)) return false;
+  const { strategy, memory, score, capabilities, warnings, agentScorecard } = value;
+  if (!isRecord(strategy) || typeof strategy.model !== 'string' || typeof strategy.provider !== 'string'
+    || !isRecord(memory) || !Array.isArray(memory.blocks)
+    || !memory.blocks.every(block => isRecord(block) && (block.items === undefined
+      || (Array.isArray(block.items) && block.items.every(isRecord))))
+    || !isRecord(score) || !Array.isArray(score.breakdown)
+    || !score.breakdown.every(item => isRecord(item) && Array.isArray(item.reasons))) return false;
+  if (warnings !== undefined && (!Array.isArray(warnings) || !warnings.every(w => typeof w === 'string'))) return false;
+  if (agentScorecard !== undefined && (!isRecord(agentScorecard)
+    || !isRecord(agentScorecard.score) || typeof agentScorecard.model !== 'string')) return false;
+  return capabilities === undefined || (isRecord(capabilities)
+    && ['agentId', 'agentName', 'requestedAgentId'].every(key =>
+      capabilities[key] === undefined || typeof capabilities[key] === 'string'));
+}
+
+function normalizeAssistantMetadata(value: unknown): AssistantMessagePayload['metadata'] {
   if (!isRecord(value)) return undefined;
   const correlation = isRecord(value.correlation) ? value.correlation : {};
   const turnId = getStringField(correlation, 'turnId');
@@ -809,8 +829,10 @@ function normalizeAssistantHandoffMetadata(value: unknown): AssistantMessagePayl
   const preview = isRecord(value.backgroundTaskPreannounce) ? value.backgroundTaskPreannounce : {};
   const text = getStringField(preview, 'text');
   const run = turnId ? { turnId, ...(traceId ? { traceId } : {}) } : undefined;
-  if (!run && !text) return undefined;
+  const turnQuality = isTurnQualitySummary(value.turnQuality) ? value.turnQuality : undefined;
+  if (!run && !text && !turnQuality) return undefined;
   return {
+    ...(turnQuality ? { turnQuality } : {}),
     ...(run ? { correlation: run } : {}),
     ...(text ? { backgroundTaskPreannounce: {
       text, title: getStringField(preview, 'title'), toolCallId: getStringField(preview, 'toolCallId'),
@@ -824,7 +846,7 @@ export function normalizeAssistantMessagePayload(data: unknown): AssistantMessag
   const artifacts = normalizeArtifacts(data.artifacts);
   const contentParts = normalizeContentParts(data.contentParts);
   const modelDecision = normalizeModelDecisionPayload(data.modelDecision);
-  const metadata = normalizeAssistantHandoffMetadata(data.metadata);
+  const metadata = normalizeAssistantMetadata(data.metadata);
   return {
     ...(getStringField(data, 'id') ? { id: getStringField(data, 'id') } : {}),
     ...(getStringField(data, 'turnId') ? { turnId: getStringField(data, 'turnId') } : {}),
