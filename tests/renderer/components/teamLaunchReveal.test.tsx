@@ -83,3 +83,15 @@ it.each([
   expect(card()).not.toBeNull();
   expect(document.activeElement).toBe(card());
 });
+
+it('opens a folded turn before focusing the pending launch card', async () => {
+  const [first, ...rest] = projection.turns;
+  const voice = { ...first.nodes[0], metadata: { voiceDispatch: { title: 'Check metrics.md' } } };
+  const folded: TraceProjection = { ...projection, turns: [{ ...first, nodes: [voice, first.nodes[1]] }, ...rest] };
+  render(<><SessionAgentsPanel /><TurnBasedTraceView projection={folded} /></>);
+  fireEvent.click(screen.getByRole('button', { name: /Needs your approval/ }));
+  await waitFor(() => expect(scrolls).toContainEqual(expect.objectContaining({ index: 0 })));
+  await waitFor(() => expect(document.activeElement).toBe(card()));
+  await waitFor(() => expect(useMemberViewStore.getState().launchReveal).toBeNull());
+  expect(card()).not.toBeNull();
+});

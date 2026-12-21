@@ -379,7 +379,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
     isAtBottomRef.current = typeof value === 'function' ? value(isAtBottomRef.current) : value;
     syncJumpToBottom();
   }, [syncJumpToBottom]);
-  const revealingLaunch = useLaunchCardReveal({ sessionId: projection.sessionId, turns: projection.turns, turnsRef: projectionTurnsRef, virtuosoRef,
+  const { revealing: revealingLaunch, expandRequest: launchExpansion } = useLaunchCardReveal({ sessionId: projection.sessionId, turns: projection.turns, turnsRef: projectionTurnsRef, virtuosoRef,
     scrollerRef: scrollerElementRef, followRef: keepActiveOutputVisibleRef, cancelRef: activeDisplayScrollCancelRef });
   const { noteRange: noteSessionEntryRange, entryHidden } = useSessionEntryScroll({
     sessionId: projection.sessionId,
@@ -1096,7 +1096,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
               sessionId={projection.sessionId}
               defaultExpanded={isStreaming || (isLast && workDetailPolicy.keepLastTurnOpen)}
               forceExpanded={hasSearchMatch}
-              expandRequest={expansionRequest?.turnId === turn.turnId ? expansionRequest : undefined}
+              expandRequest={[launchExpansion, expansionRequest].find((request) => request?.turnId === turn.turnId)}
               highlightActive={isActiveMatchTurn}
               isActiveTurn={isStreaming}
               isLastTurn={isLast}
@@ -1121,7 +1121,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         </div>
       );
     },
-    [activeMatchIndex, afterFirstUserMessage, beforeFirstUserMessage, expansionRequest, firstConversationTurnIndex, firstItemIndex, isProjectionSessionProcessing, onRewindUserPrompt, outputFollowTurnIndex, projection.activeTurnIndex, projection.sessionId, projection.turns, projectionStreamSnapshot, scheduleActiveDisplayScroll, searchMatches, sessionStatus, suppressActiveBusySignal, workDetailPolicy],
+    [activeMatchIndex, afterFirstUserMessage, beforeFirstUserMessage, expansionRequest, firstConversationTurnIndex, firstItemIndex, isProjectionSessionProcessing, launchExpansion, onRewindUserPrompt, outputFollowTurnIndex, projection.activeTurnIndex, projection.sessionId, projection.turns, projectionStreamSnapshot, scheduleActiveDisplayScroll, searchMatches, sessionStatus, suppressActiveBusySignal, workDetailPolicy],
   );
 
   // Header: load-older indicator
