@@ -16,6 +16,7 @@ import { spreadsheetWriteFailure } from '../../excel/spreadsheetGuard';
 // type definitions，工具模块本身可以 import 业务 helper
 // ============================================================================
 
+import { fileSaveReceipt } from '../lightMemory/saveReceipt';
 import fs from 'fs/promises';
 import path from 'path';
 import { resolveWrittenFileArtifactRole } from '../../../../shared/contract/artifactRoleRegistry';
@@ -403,7 +404,7 @@ class EditHandler implements ToolHandler<Record<string, unknown>, string> {
 
       return {
         ok: true,
-        output,
+        output: fileSaveReceipt(output, filePath, ctx.logger),
         meta: {
           action: 'edit',
           operation: 'multi_edit',

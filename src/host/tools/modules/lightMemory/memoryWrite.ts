@@ -10,6 +10,7 @@
 //   path traversal 拒绝、delete 幂等（ENOENT 也更新 INDEX）
 // ============================================================================
 
+import { MEMORY_SAVE_CONFIRMATION } from './saveReceipt';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import type {
@@ -316,7 +317,7 @@ async function executeScopedWrite(
 
   return {
     ok: true,
-    output: `Memory saved: ${filename}\n- Scope: ${target.scope}\n- Description: ${description}\nSaved. This session's memory index is not refreshed; it takes effect next session.`,
+    output: `Memory saved: ${filename}\n- Scope: ${target.scope}\n- Description: ${description}\nSaved. This session's memory index is not refreshed; it takes effect next session.\n${MEMORY_SAVE_CONFIRMATION}`,
     meta: {
       action: 'write',
       filename,
@@ -427,7 +428,7 @@ ${safeContent}
 
   return {
     ok: true,
-    output: `Memory saved: ${filename}\n- Type: ${memType}\n- Description: ${safeDescription}\nSaved. This session's memory index is not refreshed; it takes effect next session.`,
+    output: `Memory saved: ${filename}\n- Type: ${memType}\n- Description: ${safeDescription}\nSaved. This session's memory index is not refreshed; it takes effect next session.\n${MEMORY_SAVE_CONFIRMATION}`,
     meta: {
       action: 'write',
       filename,
