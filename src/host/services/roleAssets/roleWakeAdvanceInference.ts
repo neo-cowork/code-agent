@@ -24,18 +24,26 @@ const VERIFY_COMMAND_PATTERN = /(?:^|[\s，。；;])((?:test\s+-f\s+(?:"[^"]+"|'
 // Keep colons with their labels (TODO: send B) and periods inside filenames.
 const CLAUSE_BOUNDARY = /(?<=[，,。；;！？!?、\n])|(?<=\.)(?=\s|$)/;
 const ABSENCE_EN = /\b(?:no|none|zero|nothing|without|not any|0)\b.*\b(?:to-?dos?|pending|verify|test\s+-f)\b|\b(?:none|zero|nothing left|not required|not needed|0)\s*[.,;!?]?\s*$/i;
-const ABSENCE_ZH = /没有|并无|暂无|无须|无需|不必|不存在|不再需要|无(?:任何|遗留|剩余|待|未|尚|需|\s*to-?dos?)|(?:待办|to-?dos?|待处理事项)\s*[:：]?\s*(?:无|零|0)/i;
+const ABSENCE_ZH = /没有|并无|暂无|无须|无需|不必|不存在|不再需要|写不出|无(?:任何|遗留|剩余|待|未|尚|需|\s*to-?dos?)|(?:待办|to-?dos?|待处理事项)\s*[:：]?\s*(?:无|零|0)/i;
 const COMPLETION_EN = /\b(?:done|completed|resolved|finished|closed|cleared)\b(?=\s*(?:[.,;!?](?:\s|$)|$|(?:all\s+)?to-?dos?\b))/i;
 const COMPLETION_ZH = /(?:已|均|都|全部|全都)(?:经|被|全部|均|都|处理|办理|验证)*(?:做完|完成|完毕|结束|解决|清空|关闭|办结|处理完|通过)/;
 const UNFINISHED = /\bnot (?:yet )?(?:done|completed|resolved|finished|closed|cleared)\b|未完成|还没做|尚未|未验证/i;
 
-function openWakeText(source: string): string {
+// A report can describe someone else's backlog and explicitly say the role has no action.
+// Only discount descriptive mentions in that reply, never a separate instruction or history.
+const NO_ROLE_ACTION = /(?:不是我能|我(?:没法|无法|不能)|没有我能|没有可自动|无可执行|没有可执行|不做推进|不适合我).{0,24}(?:推进|本地|完成|验证|修复|动作|做完|改文件|汇报)|\b(?:nothing (?:for me|I can)|no (?:local )?action (?:for me|I can))\b/i;
+const BACKLOG_REFERENCE = /(?:这些|上述|那些|这几条|[一二三四五六七八九十\d]+条)待办|未完成(?:的)?(?:事项|待办|依赖)|待办(?:都|全部|分别)|\b(?:those|these|their) to-?dos?\b/i;
+const DIRECT_STEP = /\bto-?dos?\s*[:：]|待办\s*[:：]|下一步(?:需要|要)|还没做|尚未|未验证|test\s+-f/i;
+
+function openWakeText(source: string, isReply = false): string {
+  const noRoleAction = isReply && NO_ROLE_ACTION.test(source);
   return source
     // A linked artifact can itself live in a directory named TODO.
     .replace(/\]\([^)\n]+\)/g, ']')
     .split(CLAUSE_BOUNDARY)
     .map((clause) => {
       if (ABSENCE_EN.test(clause) || ABSENCE_ZH.test(clause)) return '\n';
+      if (noRoleAction && BACKLOG_REFERENCE.test(clause) && !DIRECT_STEP.test(clause)) return '\n';
       if (UNFINISHED.test(clause)) return clause;
       if (COMPLETION_ZH.test(clause)) return '\n';
       // Preserve continuation text such as “内容写 done，并用 test -f DONE.md 验证”.
@@ -79,7 +87,7 @@ function inferGoalText(text: string, verify?: string): string {
 export function inferAdvanceGoalProposalFromWake(finalOutput: string, contextBlock?: string | null): AdvanceGoalProposal | null {
   const explicitProposal = parseAdvanceGoalProposal(finalOutput);
   if (explicitProposal) return explicitProposal;
-  const source = openWakeText([stripWakeMarkup(finalOutput), contextBlock].join('\n'));
+  const source = [openWakeText(stripWakeMarkup(finalOutput), true), openWakeText(contextBlock ?? '')].join('\n');
   if (!ADVANCE_SIGNAL_PATTERN.test(source)) return null;
   const verify = inferVerifyCommand(source);
   const goal = inferGoalText(source, verify);

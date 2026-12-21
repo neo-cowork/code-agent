@@ -97,6 +97,15 @@ describe('wake advance signals', () => {
     expect(infer(source)).toEqual({ goal });
   });
 
+  it.each([
+    '周报仍列着未完成事项。这些待办由其他人负责，不是我能本地完成或验证的动作。',
+    'These TODOs are assigned to the team. There is no action for me.',
+  ])('distinguishes a reported backlog from a separate assignment: %s', (reply) => {
+    expect(infer(reply, '无遗留 TODO')).toBeNull();
+    expect(infer(reply + ' TODO: send B')).toEqual({ goal: 'TODO: send B' });
+    expect(infer(reply, '尚未提交周报')).toEqual({ goal: '尚未提交周报' });
+  });
+
   it('keeps the open verification command', () => {
     expect(infer('No need to verify with test -f OLD.md; next step: create DONE.md and verify with test -f DONE.md'))
       .toEqual({ goal: 'next step: create DONE.md and verify with test -f DONE.md', verify: 'test -f DONE.md' });
