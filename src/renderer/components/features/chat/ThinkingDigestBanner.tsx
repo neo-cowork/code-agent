@@ -6,6 +6,7 @@ import { useI18n } from '../../../hooks/useI18n';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { isMostlyEnglish } from '../../../utils/isMostlyEnglish';
 import { subtractParkedSpans, type ParkedSpan } from '../../../utils/envParkedTurn';
+import { localizeQuestionReasoning } from '../../../utils/questionReasoning';
 import { getToolPreflightKind } from '../../../utils/toolPreflightPresentation';
 import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
 import { sanitizeThinkingForDisplay } from '../../../utils/toolGrouping';
@@ -37,7 +38,7 @@ export function getTurnThinkingSegments(turn: TraceTurn, questionUnavailable?: s
     segments.push({
       id: node.id,
       text: missedQuestion && questionUnavailable
-        ? text.replace(/\bCLI mode,?\s+can(?:not|['’]t) interact\b/gi, questionUnavailable)
+        ? localizeQuestionReasoning(text, questionUnavailable)
         : text,
       startedAt: node.timestamp,
       estimatedEndedAt: followingNode?.timestamp

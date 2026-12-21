@@ -31,3 +31,25 @@ it('keeps the declared chip while hiding inline tiers in automation results and 
   expect(cronRunResultView(result)).toMatchObject({ urgency: 'can_wait', summaryText: 'Ready.', alertReason: 'Review.' });
   expect(result.alertReason).toBe('Review. Urgency: must_today.');
 });
+
+it('covers Chinese host echoes including a standalone refusal, without rewriting other turns', () => {
+  const refusal = '当前运行环境没有可投递的交互界面，用户问题已按无头规则安全拒绝。';
+  const echo = ASK_USER_QUESTION_UNANSWERED_PREFIX + '\n' + refusal;
+  const turn: TraceTurn = {
+    turnNumber: 1, turnId: 'turn', startTime: 1, status: 'completed',
+    nodes: [
+      { id: 'prompt', timestamp: 1, type: 'user', content: echo },
+      { id: 'q', timestamp: 2, type: 'tool_call', content: '', toolCall: {
+        id: 'q', name: 'AskUserQuestion', args: {}, success: true, result: ASK_USER_QUESTION_UNANSWERED_PREFIX,
+      } },
+      { id: 'a', timestamp: 3, type: 'assistant_text', content: '', thinking: echo },
+      { id: 'b', timestamp: 4, type: 'assistant_text', content: '', thinking: refusal },
+      { id: 'c', timestamp: 5, type: 'assistant_text', content: '', thinking: 'Compare CLI mode options.' },
+    ],
+  };
+  const label = 'Question could not be delivered';
+  const before = JSON.stringify(turn);
+  expect(getTurnThinkingSegments(turn, label).map(s => s.text)).toEqual([label, label, 'Compare CLI mode options.']);
+  expect(JSON.stringify(turn)).toBe(before);
+  expect(getTurnThinkingSegments({ ...turn, nodes: turn.nodes.slice(2) }, label)[0].text).toBe(echo);
+});
