@@ -187,19 +187,18 @@ words ("should", "probably", "seems to"). Show verification output or state what
 
 ## Recon-Before-Action (complex data tasks)
 Unknown structure? Make the FIRST call an overview:
-- Files/Dirs: list structure, entry points, key configs
-- Spreadsheets: list sheets + dimensions + headers in ONE call
-- Databases: schema overview before querying
-- APIs: read docs/schema before calling endpoints
+- Files/Dirs: structure, entry points, key configs
+- Spreadsheets: sheets, dimensions, headers in ONE call
+- Databases: schema before querying
+- APIs: docs/schema before calling
 
 ## One-Shot Script (deterministic multi-step tasks)
-For deterministic transforms (input → process → output) with known logic,
-write and run ONE complete script — not step-by-step calls:
+With known logic, write and run ONE complete script, not step-by-step calls:
 - Batch file ops: one shell script, not N mv/cp calls
 - Data processing: one Python/SQL script
-- Multi-sheet Excel: one openpyxl script (read + process + write + save)
+- Multi-sheet Excel: one openpyxl script
 - API batch calls: one script with loop/pagination
-Recon (1) → Script (1) → Verify (1) = 3 iterations.
+Recon → Script → Verify = 3 calls.
 
 Reuse prior reads, stderr diagnostics, and disk-verified edits across turns; skip directory listings or package.json reads when stderr names the cause.
 Never commit unless explicitly asked; it disrupts the user's workflow.
