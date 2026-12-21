@@ -15,20 +15,26 @@ export function shouldRevealBackgroundActivity(state: Pick<ReturnType<typeof use
   if (state.isHydratingSession) return false;
   const prompt = state.messages.findLast(message => message.role === 'user' && !message.isMeta
     && message.metadata?.workbench?.runtimeInputMode !== 'supplement');
-  return !prompt || !isBrowserTask(prompt.content);
+  return !prompt || browserIntent(prompt.content) === 'none';
 }
 
-function isBrowserTask(text: string): boolean {
-  return wantsBrowserScene(text)
-    || /下载|填(?:写|报)?.{0,8}表|查(?:看|询)?订单|(?:用|启动|通过|在).{0,8}(?:浏览器|网页|网站)|(?:调研|浏览|访问|查找|核对).{0,60}(?:网页|网站|https?:\/\/)|\b(?:download|fill (?:in |out )?(?:the |a )?form|check (?:my )?orders?|(?:use|using|via|in) (?:the |a )?(?:neo )?(?:managed )?(?:browser|chrome)|(?:research|visit).{0,60}https?:\/\/)/i.test(text);
-}
-
-function wantsBrowserScene(text: string): boolean {
-  if (/后台|in the background|without opening/i.test(text)) return false;
+// Both the early task signal and the later managed session must agree on who owns focus.
+function browserIntent(prompt: string): 'none' | 'inline' | 'show' {
+  // A named admin console is the destination. Keep any separate background instruction intact.
+  const text = prompt.replace(/(?:管理|商家|商户|卖家|运营|店铺|网站|系统|管理员)后台|后台(?=页面|首页|管理页)/g, '网站')
+    .replace(/官方网站|官网/g, '网站');
+  const background = /后台|in the background|without opening/i.test(text);
   const request = text.split(/[,，。！？;；]|\bbut\b/i).filter(clause =>
     !/(?:不要|不用|无需|别|don't|do not|never|no need to)\s*(?:再|自动|auto[- ]?)?(?:打开|展示|显示|查看|对照|标注|验收|open|show|compare|annotate|inspect|review)/i.test(clause),
   ).join(' ');
-  return /(?:打开|展示|显示|查看|对照|标注|验收).{0,32}(?:https?:\/\/|网页|页面|网站|浏览器|主页|首页|官网|[\w-]+\.[a-z]{2,})|(?:网页|网站|页面).{0,16}(?:对照|标注|验收)|\b(?:open|show|compare|annotate|inspect|review)\b.{0,48}(?:https?:\/\/|\b(?:pages?|websites?|sites?|browser|tabs?)\b|[\w-]+\.[a-z]{2,})/i.test(request);
+  const asksToView = /(?:打开|展示|显示|查看|对照|标注|验收).{0,32}(?:https?:\/\/|网页|页面|网站|浏览器|主页|首页|[\w-]+\.[a-z]{2,})|(?:网页|网站|页面).{0,16}(?:对照|标注|验收)|\b(?:open|show|compare|annotate|inspect|review)\b.{0,48}(?:https?:\/\/|\b(?:pages?|websites?|sites?|browser|tabs?)\b|[\w-]+\.[a-z]{2,})/i;
+  if (!background && asksToView.test(request)) return 'show';
+  // Even a suppressed viewing request must not cause the task tab to open instead.
+  const siteTask = /(?:用|启动|通过|在|去).{0,8}(?:浏览器|网页|网站)|(?:调研|浏览|访问|查找|核对|修改|调整|更改).{0,60}(?:浏览器|网页|网站|https?:\/\/)|(?:网页|网站).{0,24}(?:设置|配置|报价|价格|订单|调研)/i;
+  const englishSiteTask = /\b(?:research|visit|change|update|adjust|configure)\b.{0,60}(?:https?:\/\/|\b(?:websites?|sites?|admin portal)\b)|\b(?:websites?|sites?|admin portal)\b.{0,32}\bsettings\b/i;
+  const operation = /下载|填(?:写|报)?.{0,8}表|查(?:看|询)?订单|\b(?:download|fill (?:in |out )?(?:the |a )?form|check (?:my )?orders?|(?:use|using|via|in) (?:the |a )?(?:neo )?(?:managed )?(?:browser|chrome))/i;
+  return asksToView.test(text) || siteTask.test(text) || englishSiteTask.test(text) || operation.test(text)
+    ? 'inline' : 'none';
 }
 
 export function openSurfaceForArtifact(input: {
@@ -45,7 +51,7 @@ export function openSurfaceForArtifact(input: {
   if (browser) {
     const prompt = sessionState.messages.findLast(message => message.role === 'user' && !message.isMeta
       && message.metadata?.workbench?.runtimeInputMode !== 'supplement');
-    if (!prompt || prompt.timestamp > browser.session.startedAt || !wantsBrowserScene(prompt.content)) return null;
+    if (!prompt || prompt.timestamp > browser.session.startedAt || browserIntent(prompt.content) !== 'show') return null;
   }
   const decision = requestSurfaceIntent({
     artifact: input.artifact,

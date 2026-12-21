@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TraceTurn } from '../../../../src/shared/contract/trace';
 import { TurnBrowserActivity } from '../../../../src/renderer/components/features/surfaceExecution/TurnBrowserActivity';
 import { useSurfaceExecutionStore } from '../../../../src/renderer/stores/surfaceExecutionStore';
@@ -68,6 +68,52 @@ it.each([true, false])('does not reveal task activity for delegated downloads an
     expect(useAppStore.getState().activeWorkbenchTab).toBe('preview:slides.pptx');
     expect(isBrowserTask(content)).toBe(true);
   }
+});
+
+describe.each([true, false])('first delegated signal with collapsed=%s', collapsed => {
+  beforeEach(() => useAppStore.setState({
+    workbenchCollapsed: collapsed, workbenchCollapsedByUser: false,
+    workbenchTabs: collapsed ? [] : ['preview:slides.pptx'],
+    activeWorkbenchTab: collapsed ? null : 'preview:slides.pptx',
+    taskWorkbenchActivityKeysBySession: {},
+  }));
+
+  it.each([
+    '请委派助手去官网修改通知设置',
+    '请委派助手在后台调研三家供应商的官网并整理报价',
+    '麻烦把管理后台的通知设置改成每周一次',
+    '请在后台打开管理后台页面检查设置',
+    '不要打开管理后台页面',
+    'Research three suppliers on their official sites and compare prices',
+    'Change notification settings on the official website',
+  ])('keeps the current workbench for %s', content => {
+    useAppStore.getState().syncTaskWorkbenchForActivity(conversationId, isBrowserTask(content) ? null : content);
+    expect(useAppStore.getState().workbenchCollapsed).toBe(collapsed);
+    expect(useAppStore.getState().activeWorkbenchTab).toBe(collapsed ? null : 'preview:slides.pptx');
+  });
+
+  it.each(['请委派助手在后台整理本地表格', '设计一个官网标志'])('reveals the ordinary task for %s', content => {
+    useAppStore.getState().syncTaskWorkbenchForActivity(conversationId, isBrowserTask(content) ? null : content);
+    expect(useAppStore.getState().activeWorkbenchTab).toBe('overview');
+    expect(useAppStore.getState().workbenchCollapsed).toBe(false);
+  });
+});
+
+it.each([
+  ['请打开管理后台页面让我验收', true],
+  ['打开商家后台让我对照', true],
+  ['打开教务后台页面让我标注', true],
+  ['请在后台打开管理后台页面让我验收', false],
+  ['不要打开管理后台页面让我验收', false],
+  ['请后台打开网页检查订单', false],
+] as const)('routes the managed scene once according to %s', (content, show) => {
+  publish(surfaceSession({ id: 'admin', title: 'Admin' }));
+  useSessionStore.setState({ messages: [{ id: content, role: 'user', content, timestamp: 1 }] });
+  const intent = { artifact: { kind: 'managed-browser' as const }, artifactSessionId: conversationId };
+  expect(openSurfaceForArtifact(intent)).toEqual(show ? { view: 'browser' } : null);
+  expect(useAppStore.getState().activeWorkbenchTab).toBe(show ? 'browser' : 'preview:slides.pptx');
+  expect(useAppStore.getState().workbenchCollapsed).toBe(false);
+  expect(openSurfaceForArtifact(intent)).toBeNull();
 });
 
 it('leaves the deck alone for research, search and fetch, opens only for page viewing intent', () => {
