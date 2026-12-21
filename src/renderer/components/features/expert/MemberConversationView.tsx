@@ -16,6 +16,7 @@ import { ArrowLeft, Bot, Clock, Square, Wrench, Zap } from 'lucide-react';
 import { useSwarmStore } from '../../../stores/swarmStore';
 import { useMemberViewStore } from '../../../stores/memberViewStore';
 import { useAppStore } from '../../../stores/appStore';
+import { taskTeamScope, useTeamRecord } from '../../../hooks/useTeamRecord';
 import { useDurableSwarmRunDetail } from '../../../hooks/useDurableSwarmRunDetail';
 import { useAgentTreeSnapshot } from '../../../hooks/useAgentTreeSnapshot';
 import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
@@ -281,6 +282,9 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   const tracedMember = members.find((item) => item.key === viewingMemberId);
   const standalone = tracedMember && isStandaloneSpawnTrace(tracedMember.key, tracedMember.record?.runId);
   const member = viewingNode?.background && standalone ? undefined : tracedMember;
+  const team = taskTeamScope(sessionId, member?.record?.runId);
+  const record = useTeamRecord(sessionId, member?.record?.runId, member?.record);
+  const last = record?.posts.findLast(post => post.memberId === viewingMemberId);
   const agent = member?.agent;
   // useSessionMembers 以持久化账本为状态真相源，而 contextSnapshot 只活在 stream 里
   // （账本不落它）。最近动作要的是「他此刻在干嘛」，所以这一项单独从 store 取实时的。
@@ -602,6 +606,10 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
       </header>
 
       <div className="mx-auto max-w-3xl space-y-4 py-4 text-sm">
+        {team && <section className="text-xs leading-6 text-zinc-300">
+          <p>{t.expert.teamRecord.last} · {last ? t.expert.teamRecord.kinds[last.kind] + ' · ' + last.seq : t.expert.teamRecord.none}</p>
+          <p>{t.expert.teamRecord.model}</p>
+        </section>}
         <GuiTakeoverDisclosureRows disclosures={liveContextSnapshot?.guiDisclosures
           ?? agent.contextSnapshot?.guiDisclosures
           ?? snapshot?.nodes?.find((node) => node.id === viewingMemberId)?.guiDisclosures} />
@@ -643,7 +651,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           </section>
         )}
 
-        {runTrail.length > 0 && (
+        {!team && runTrail.length > 0 && (
           <section data-testid="member-run-trail">
             <h3 className="mb-1 text-xs font-medium text-zinc-400">{memberText.runTrail}</h3>
             <ul className="max-h-48 space-y-1 overflow-y-auto">
@@ -667,7 +675,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           </section>
         )}
 
-        {memberMessages.length > 0 && (
+        {!team && memberMessages.length > 0 && (
           <section data-testid="member-process-messages">
             <h3 className="mb-1 text-xs font-medium text-zinc-400">{memberText.processMessages}</h3>
             <ul className="space-y-1.5">

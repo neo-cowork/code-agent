@@ -1,0 +1,102 @@
+import type { AgentRow } from '../utils/agentRows';
+import type { Translations } from '../i18n';
+import { teamProgress } from '../utils/teamProgress';
+import { useEffect, useRef, useState } from 'react';
+import { getSwarmRunScopeKey, parseScopedSwarmMessageId, parseSwarmTraceStorageId } from '@shared/contract/swarm';
+import type { TeamPost } from '@shared/contract/teamRecord';
+import { IPC_CHANNELS } from '@shared/ipc';
+import ipcService from '../services/ipcService';
+import { useSwarmStore } from '../stores/swarmStore';
+
+export function taskTeamScope(session: string | null, storageId?: string) {
+  const scope = storageId && parseSwarmTraceStorageId(storageId);
+  // Only stableAgentTeamRunId runs have a public record. Recipe and single traces do not.
+  return scope && scope.sessionId === session && /^team_[a-f0-9]{32}$/.test(scope.runId) ? scope : null;
+}
+
+interface Snapshot {
+  key: string;
+  posts: TeamPost[];
+  incomplete: boolean;
+  failed: boolean;
+}
+
+export function useTeamRecord(session: string | null, storageId: string | undefined, trace: unknown) {
+  const scope = taskTeamScope(session, storageId);
+  const key = scope && getSwarmRunScopeKey(scope);
+  const signal = useSwarmStore(s => s.activeSessionId === session ? s.lastEventAt : null);
+  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const reader = useRef<() => void>(() => {});
+  const retry = () => reader.current();
+
+  useEffect(() => {
+    const target = taskTeamScope(session, storageId);
+    if (!target || !key) return;
+    let disposed = false;
+    let busy = false;
+    let dirty = false;
+    let cursor = 0;
+    let committed = new Map<number, TeamPost>();
+    const read = async () => {
+      if (busy) { dirty = true; return; }
+      busy = true;
+      try {
+        let after = cursor;
+        let next = new Map(committed);
+        let incomplete = false;
+        for (;;) {
+          const page = await ipcService.invoke(IPC_CHANNELS.SWARM_GET_TEAM_RECORD, { ...target, after });
+          if (disposed) return;
+          if (page.incomplete && cursor) {
+            cursor = after = 0;
+            next = new Map();
+            continue;
+          }
+          incomplete ||= page.incomplete;
+          for (const post of page.posts) {
+            const origin = parseScopedSwarmMessageId(post.postId);
+            if (!origin || getSwarmRunScopeKey(origin.scope) !== key) { incomplete = true; continue; }
+            next.set(post.seq, post);
+          }
+          if (page.hasMore && page.nextAfter <= after) throw new Error('TEAM_PAGE_STALLED');
+          after = page.nextAfter;
+          if (!page.hasMore) break;
+        }
+        incomplete ||= next.size !== after;
+        committed = next;
+        cursor = incomplete ? 0 : after;
+        const posts = [...next.values()].sort((a, b) => a.seq - b.seq);
+        setSnapshot(old => old?.key === key && !old.failed && !incomplete && !old.incomplete
+          && old.posts.length === posts.length ? old : { key, posts, incomplete, failed: false });
+        if (incomplete) committed.clear();
+      } catch {
+        if (!disposed) setSnapshot(old => ({ key, posts: old?.key === key ? old.posts : [], incomplete: true, failed: true }));
+      } finally {
+        busy = false;
+        if (dirty && !disposed) { dirty = false; void read(); }
+      }
+    };
+    reader.current = read;
+    window.addEventListener('online', read);
+    window.addEventListener('focus', read);
+    return () => {
+      disposed = true;
+      reader.current = () => {};
+      window.removeEventListener('online', read);
+      window.removeEventListener('focus', read);
+    };
+  }, [key, session, storageId]);
+  // Swarm pushes and durable trace polling are invalidations only, never public content.
+  useEffect(() => {
+    if (key) retry();
+  }, [key, signal, trace]);
+  return key && snapshot?.key === key ? { ...snapshot, retry } : null;
+}
+
+export function usePanelRecord(session: string | null, rows: AgentRow[], t: Translations) {
+  const trace = rows.find(row => row.member?.record)?.member?.record;
+  const storageId = trace?.runId;
+  const record = useTeamRecord(session, storageId, trace);
+  return storageId && taskTeamScope(session, storageId)
+    ? { record, progress: teamProgress(rows, storageId, record?.posts ?? [], t) } : null;
+}

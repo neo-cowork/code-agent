@@ -2,12 +2,14 @@
 // 专家面板词条（features/expert）
 // ============================================================================
 
+import { teamRecordEn, teamRecordZh } from './teamRecord';
 import { cronWakeCadenceEn, cronWakeCadenceZh } from './cronWakeCadence';
 import { permissionVocabularyEn, permissionVocabularyZh } from './permissionVocabulary';
 import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
 
 export const expertZh = {
   expert: {
+    teamRecord: teamRecordZh,
     panelTitle: '专家',
     tabMine: '我的',
     tabDiscover: '发现',
@@ -401,6 +403,7 @@ export const expertZh = {
 
 export const expertEn: typeof expertZh = {
   expert: {
+    teamRecord: teamRecordEn,
     panelTitle: 'Experts',
     tabMine: 'Mine',
     tabDiscover: 'Discover',
