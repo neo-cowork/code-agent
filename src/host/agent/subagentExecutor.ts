@@ -530,7 +530,7 @@ export class SubagentExecutor {
       // 注入重入消息督办，上限 2 次（MiMo subagent 上限），防跑飞
       let taskGateReentries = 0;
       let memberInputReentries = 0;
-      const textToolCallGuard = new SubagentTextToolCallGuard();
+      const textToolCallGuard = new SubagentTextToolCallGuard(surface.toolNames, toolsUsed);
       // finalOutput 在循环之后才声明。进度回调若读它，会在 TDZ 里抛 ReferenceError，
       // 被记账的 catch 吞掉，重启通知就永远没有花费和进度。
       let latestAssistantText = '';

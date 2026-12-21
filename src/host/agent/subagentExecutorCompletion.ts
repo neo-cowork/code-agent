@@ -20,6 +20,7 @@ import type { createMemberAnswerLedger } from './memberInputWindDown';
 import { createSubagentTurnObservability, type SubagentRunEndStatus } from './subagentTurnTrace';
 import type { SubagentToolSurface } from './subagentExecutorToolDefs';
 import { createRuntimeMessage, type RuntimeMessage, type buildContextSnapshot } from './subagentExecutorProjection';
+import { findTextToolCall } from './subagentTextToolCall';
 import { AntiPatternDetector } from './antiPattern/detector';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
 import { adoptOrphanTasks } from '../services/planning/taskStore';
@@ -51,28 +52,33 @@ const logger = createLogger('SubagentExecutor');
 const TEXT_TOOL_CALL_MAX_RETRIES = 2;
 
 class SubagentTextToolCallError extends Error {
-  constructor() {
-    super('The sub-agent could not produce a result: it kept describing actions instead of carrying them out.');
+  constructor(toolName: string, toolsUsed: readonly string[]) {
+    const ran = [...new Set(toolsUsed)].join(', ') || 'none';
+    super(`The sub-agent could not produce a result. Tools run earlier: ${ran}. The final ${toolName} step was written as text and was not executed.`);
   }
 }
 
 /** Repair plain-text action imitations before they reach the answer ledger. */
 export class SubagentTextToolCallGuard {
-  private readonly detector = new AntiPatternDetector();
+  constructor(
+    private readonly toolNames: readonly string[],
+    private readonly toolsUsed: readonly string[],
+  ) {}
+
   private retries = 0;
 
   retry(content: string, messages: RuntimeMessage[], canContinue: boolean): boolean {
-    const match = this.detector.detectFailedToolCallPattern(content, 'explicit-calls');
-    if (!match) return false;
+    const toolName = findTextToolCall(content, this.toolNames);
+    if (!toolName) return false;
     if (!canContinue || this.retries >= TEXT_TOOL_CALL_MAX_RETRIES) {
       logger.warn('Subagent text tool-call repair exhausted; failing without a result');
-      throw new SubagentTextToolCallError();
+      throw new SubagentTextToolCallError(toolName, this.toolsUsed);
     }
     this.retries++;
     logger.warn(`Subagent text tool-call nudge/retry ${this.retries}/${TEXT_TOOL_CALL_MAX_RETRIES}`);
     messages.push(
       createRuntimeMessage({ role: 'assistant', content }),
-      createRuntimeMessage({ role: 'system', content: this.detector.generateToolCallFormatError(match.toolName, content) }),
+      createRuntimeMessage({ role: 'system', content: new AntiPatternDetector().generateToolCallFormatError(toolName, content) }),
     );
     return true;
   }
@@ -214,8 +220,9 @@ export function finalizeSubagentSuccess(
   } = deps;
   const { iterations, latestContextSnapshot } = state;
   const finalOutput = answerLedger.settled();
-  if (new AntiPatternDetector().detectFailedToolCallPattern(finalOutput, 'explicit-calls')) {
-    return handleSubagentFailure(deps, { ...state, error: new SubagentTextToolCallError() });
+  const textTool = findTextToolCall(finalOutput, surface.toolNames);
+  if (textTool) {
+    return handleSubagentFailure(deps, { ...state, error: new SubagentTextToolCallError(textTool, toolsUsed) });
   }
   const conclusionText = stripCardToolCallMarkup(finalOutput);
   const stepCapConclusion = !conclusionText && state.maxIterations !== undefined && iterations >= state.maxIterations
@@ -347,7 +354,8 @@ export function handleSubagentFailure(
     terminal.status = 'failed';
     return {
       success: false,
-      output: appendSubagentLeftoverShellReport('', leftoverReport),
+      // Notifications prefer nonempty output over error. Keep the failed step visible alongside shell notes.
+      output: leftoverReport ? appendSubagentLeftoverShellReport(error.message, leftoverReport) : '',
       error: error.message,
       failureCode: AgentFailureCode.ModelError,
       toolsUsed: [...new Set(toolsUsed)],
