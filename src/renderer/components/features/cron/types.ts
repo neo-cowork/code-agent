@@ -742,11 +742,13 @@ function resultFieldForDisplay(key: string, value: unknown): unknown {
     : value;
 }
 
-export function prettyJson(value: unknown): string {
+export function prettyJson(value: unknown, mode: 'folded' | 'display' = 'display'): string {
   if (value == null) return '—';
   if (typeof value === 'string') return value;
   try {
-    return JSON.stringify(value, resultFieldForDisplay, 2);
+    return mode === 'folded'
+      ? JSON.stringify(value, null, 2)
+      : JSON.stringify(value, resultFieldForDisplay, 2);
   } catch {
     return String(value);
   }

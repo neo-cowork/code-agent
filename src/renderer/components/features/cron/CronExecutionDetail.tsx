@@ -555,16 +555,26 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             onDeniedReplayed?.();
           }}
         />
-        {!disposition && !recorded.loading && <details className="mt-3" data-testid="cron-result-technical">
-          <summary className="cursor-pointer text-xs text-zinc-400">{cc.failureTechnical}</summary>
-          <pre className="mt-2 max-h-56 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-300 whitespace-pre-wrap">
-            {prettyJson(execution.result)}
-          </pre>
-        </details>}
+        {!disposition && !recorded.loading && (
+          <ResultDetails label={cc.failureTechnical} result={execution.result} />
+        )}
       </section>
     </div>
   );
 };
+
+function ResultDetails({ label, result }: { label: string; result: unknown }) {
+  const [expanded, setExpanded] = useState(false);
+  // Native toggle fires after opening. Keep the folded record hidden until the display copy is ready.
+  return (
+    <details className="mt-3" data-testid="cron-result-technical" onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-xs text-zinc-400">{label}</summary>
+      <pre hidden={!expanded} className="mt-2 max-h-56 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-300 whitespace-pre-wrap">
+        {prettyJson(result, expanded ? 'display' : 'folded')}
+      </pre>
+    </details>
+  );
+}
 
 const Info: React.FC<{ label: string; value: string; testId?: string }> = ({ label, value, testId }) => (
   <div className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-3" data-testid={testId}>
