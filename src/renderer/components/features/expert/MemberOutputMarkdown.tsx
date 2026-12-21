@@ -7,7 +7,7 @@ const OUTPUT_CODE_COLLAPSE_LINES = 5;
 export function MemberOutputMarkdown({ output, fallback }: { output?: string | null; fallback: string }) {
   if (!output) return <div className="font-sans text-zinc-200">{fallback}</div>;
   return (
-    <div className="font-sans text-zinc-200">
+    <div className="font-sans text-zinc-200 select-text">
       <MessageContent content={output} isStreaming={false} codeCollapseLines={OUTPUT_CODE_COLLAPSE_LINES} />
     </div>
   );
