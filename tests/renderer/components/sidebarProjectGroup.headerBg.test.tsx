@@ -84,7 +84,6 @@ function renderGroup(currentSessionId: string | null = null) {
     handleSetSidebarProjectStatus: vi.fn(),
     handleSetSidebarProjectDescription: vi.fn(),
     createWorkspaceChat: vi.fn(),
-    openWorkspacePreview: vi.fn(),
     buildProjectDrawerSessions: () => [],
     sessionItemProps: sharedSessionProps(currentSessionId),
   };

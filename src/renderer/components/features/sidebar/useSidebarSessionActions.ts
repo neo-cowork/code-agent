@@ -59,7 +59,7 @@ export interface SidebarSessionActions {
   handleNewWorkspaceChat: (e: React.MouseEvent, workspaceKey: string, workingDirectory?: string, projectId?: string) => Promise<void>;
   handleSelectSession: (sessionId: string) => Promise<void>;
   handleArchiveSession: (id: string, isArchived: boolean, e: React.MouseEvent) => Promise<void>;
-  handleOpenWorkspaceAssets: (e: React.MouseEvent) => void;
+  handleOpenWorkspaceAssets: (projectId?: string) => void;
   handleOpenSessionAssets: (e: React.MouseEvent, session: SessionWithMeta) => Promise<void>;
   handleOpenProjectArtifactSession: (artifact: SidebarProjectArtifactMeta) => Promise<void>;
   handleStartProjectGoal: (goal: SidebarProjectGoalMeta, workspaceKey: string, workingDirectory?: string, projectId?: string) => Promise<void>;
@@ -266,9 +266,11 @@ export function useSidebarSessionActions(
     }
   };
 
-  const handleOpenWorkspaceAssets = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const handleOpenWorkspaceAssets = useCallback((projectId?: string) => {
+    if (projectId) {
+      useAppStore.getState().openProjectSpaceAssets(projectId);
+      return;
+    }
     openWorkspacePreview();
   }, [openWorkspacePreview]);
 

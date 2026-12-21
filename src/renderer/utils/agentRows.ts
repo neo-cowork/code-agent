@@ -1,6 +1,6 @@
 import { isStandaloneSpawnTrace, reconcileAgentNodeLifecycle } from './agentNodeLifecycle';
-import { parseSwarmTraceStorageId } from '@shared/contract/swarm';
-import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel, backgroundTaskLabels } from './agentRoleLabel';
+import { parseScopedSwarmAgentId, parseSwarmTraceStorageId } from '@shared/contract/swarm';
+import { spawnLabel, agentNodeLabel, agentRoleLabel, backgroundTaskLabel, backgroundTaskLabels } from './agentRoleLabel';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
 import { agentFailureCopy, backgroundTaskFailureCopy, isShellBackgroundTask, notDoneOutcome } from './agentFailureCopy';
 import { duplicateManagedProcessRows } from './agentActivity';
@@ -180,16 +180,26 @@ export function buildAgentRows(input: {
   const duplicateNodeIds = new Set([...duplicateTasks].map((task) => taskLinkedNodeId(task, allNodeIds)));
 
   for (const member of members) {
-    const name = member.status !== 'standby' && member.name === member.roleId
-      ? agentRoleLabel(member.roleId, t.agentRoleLabels) : member.name;
+    const standalone = isStandaloneSpawnTrace(member.key, member.record?.runId);
+    // The ledger can arrive before the tree, including after a reload.
+    const localId = parseScopedSwarmAgentId(member.key)?.localAgentId;
+    const parallel = localId?.startsWith(`agent_${member.roleId}_`) && /^\d+$/.test(localId.slice(localId.lastIndexOf('_') + 1));
+    const spawned = standalone || parallel;
+    const generated = member.name === member.roleId || (parallel && member.name.startsWith(`${member.roleId}-`)
+      && /^\d+$/.test(member.name.slice(member.roleId.length + 1)));
+    const name = spawned
+      ? spawnLabel(generated ? undefined : member.name, member.roleId, t.agentRoleLabels)
+      : member.status !== 'standby' && member.name === member.roleId
+        ? agentRoleLabel(member.roleId, t.agentRoleLabels) : member.name;
     const failureCode = memberFailureCode(member);
     rows.push({
       key: member.key,
       kind: 'expert',
       roleId: member.roleId,
       name,
+      outcomeKey: spawned && member.status === 'completed' ? 'completed' : undefined,
       profession: member.profession,
-      displayName: member.displayName !== undefined && member.displayName !== member.name ? member.displayName : undefined,
+      displayName: !spawned && member.displayName !== undefined && member.displayName !== member.name ? member.displayName : undefined,
       displayProfession: member.displayProfession !== member.profession ? member.displayProfession : undefined,
       icon: member.icon,
       isLead: member.isLead,
@@ -218,7 +228,7 @@ export function buildAgentRows(input: {
         const traceId = member.record?.runId;
         const legacyUnnamed = t === languages.en && member.name === member.roleId
           && !parseSwarmTraceStorageId(traceId ?? '');
-        if (node.background && (isStandaloneSpawnTrace(member.key, traceId) || legacyUnnamed)) {
+        if (node.explicitName !== undefined || (node.background && (isStandaloneSpawnTrace(member.key, traceId) || legacyUnnamed))) {
           row.name = agentNodeLabel(node, t.agentRoleLabels);
           row.displayName = undefined;
         }

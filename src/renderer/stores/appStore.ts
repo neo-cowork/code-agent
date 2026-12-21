@@ -150,6 +150,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   projectCollaborationPageProjectId: null,
   showProjectSpacePage: false,
   projectSpaceCreateRequested: false,
+  projectSpaceTarget: null,
   showActivityPanel: false,
   showCapabilityHub: false,
   capabilityHubTab: 'experts',
@@ -402,13 +403,17 @@ export const useAppStore = create<AppState>()((set, get) => ({
     projectCollaborationPageProjectId: null,
   }),
   openProjectSpacePage: () => set({ ...SECONDARY_PAGES_CLOSED, showProjectSpacePage: true }),
+  openProjectSpaceAssets: (projectId) => set({
+    ...SECONDARY_PAGES_CLOSED, showProjectSpacePage: true, projectSpaceTarget: { projectId, tab: 'assets' },
+  }),
+  clearProjectSpaceTarget: () => set({ projectSpaceTarget: null }),
   openProjectSpaceCreate: () => set({
     ...SECONDARY_PAGES_CLOSED,
     showProjectSpacePage: true,
     projectSpaceCreateRequested: true,
   }),
   consumeProjectSpaceCreate: () => set({ projectSpaceCreateRequested: false }),
-  closeProjectSpacePage: () => set({ showProjectSpacePage: false, projectSpaceCreateRequested: false }),
+  closeProjectSpacePage: () => set({ showProjectSpacePage: false, projectSpaceCreateRequested: false, projectSpaceTarget: null }),
   setPendingInAppValidationRequest: (request) => set({ pendingInAppValidationRequest: request }),
   setShowActivityPanel: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showActivityPanel: show }),
   setShowCapabilityHub: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showCapabilityHub: show }),
@@ -594,6 +599,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         ? state.workbenchTabs
         : [...state.workbenchTabs, 'overview'],
       activeWorkbenchTab: 'overview',
+      ...(options?.source === 'auto' ? {} : { workbenchCollapsed: false, workbenchCollapsedByUser: false }),
       // An artifact now owns the shared overview, so task activity ending must
       // not auto-close the artifact section with it.
       taskWorkbenchOpenSource: null,
