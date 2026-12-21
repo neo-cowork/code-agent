@@ -4,7 +4,12 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
-import { AgentTeamDurableRuntime, stableAgentTeamRunId } from '../../../src/host/agent/agentTeamDurableAdapter';
+import type { SubagentExecutorPort } from '../../../src/host/agent/subagentExecutorPort';
+import { executeSpawnAgent } from '../../../src/host/agent/multiagentTools/spawnAgent';
+import { SwarmTraceWriter } from '../../../src/host/agent/swarmTraceWriter';
+import { SwarmTraceRepository } from '../../../src/host/services/core/repositories/SwarmTraceRepository';
+import { SwarmLedgerRepository } from '../../../src/host/services/core/repositories/SwarmLedgerRepository';
+import { AgentTeamDurableRuntime, configureAgentTeamDurableRuntime, stableAgentTeamRunId } from '../../../src/host/agent/agentTeamDurableAdapter';
 import { rehydrateAgentTeam } from '../../../src/host/agent/agentTeamRecovery';
 import { ParallelAgentCoordinator } from '../../../src/host/agent/parallelAgentCoordinator';
 import { GraphEventCompatibilityAdapter } from '../../../src/host/orchestration/graphEventCompatibilityAdapter';
@@ -247,4 +252,63 @@ it('keeps execution content out of GraphRunner checkpoints, graph events and ses
   const page = await read(scope);
   expect(page.posts.filter(p => p.kind === 'block')).toHaveLength(3);
   expect(JSON.stringify([page, graph, events, telemetry])).not.toMatch(/private-note|raw-output|hidden-context|synthetic-credential/);
+});
+
+it('continues an older checkpoint without inventing missing posts', async () => {
+  const team = await start();
+  await team.markNodeDispatched(author);
+  db.prepare('DELETE FROM team_records WHERE scope=?').run(getSwarmRunScopeKey(team.scope));
+  await team.markNodeTerminal(author, result());
+  await team.cancel('stop');
+  const page = await read(team.scope);
+  expect(page.incomplete).toBe(true);
+  expect(page.posts.map(post => post.kind)).toEqual(['submit', 'cancel', 'cancel']);
+  expect(page.posts[0].originalPostIds).toEqual([]);
+});
+
+it('protects task Team timeline, rollups and ledger through spawn listeners and EventBus', async () => {
+  applySchema(db, createLogger('TeamTraceFixture'));
+  const ledger = new SwarmLedgerRepository(db);
+  const writer = new SwarmTraceWriter(new SwarmTraceRepository(db), { appendLedger: input => ledger.append(input) });
+  const runId = stableAgentTeamRunId('parent', 'trace');
+  const scope = { sessionId: 'trace-session', runId, treeId: runId, parentNativeRunId: 'parent' };
+  await registry.startDurable({ runId: 'parent', sessionId: scope.sessionId, workspace });
+  configureAgentTeamDurableRuntime(new AgentTeamDurableRuntime(kernel, registry));
+  writer.install();
+  try {
+    const { getSubagentExecutor } = await import('../../../src/host/agent/subagentExecutor');
+    const executor: SubagentExecutorPort = getSubagentExecutor();
+    vi.spyOn(executor, 'execute').mockImplementation(async ({ context, prompt }) => {
+      context.onContextSnapshot?.({ tools: ['Read'], previews: ['private-snapshot'] } as never);
+      return prompt.includes('metrics.md')
+        ? { ...result('STATUS: private-output'), filesChanged: ['private-path'] }
+        : { ...result('private-tool'), success: false, error: 'private-error' };
+    });
+    await executeSpawnAgent({ parallel: true, agents: [
+      { role: 'explore', task: 'metrics.md private-instruction' },
+      { role: 'explore', task: 'rules.md' },
+    ] }, {
+      sessionId: scope.sessionId, runId: 'parent', currentToolCallId: 'trace',
+      cwd: workspace, modelConfig: { provider: 'mock', model: 'mock-model' },
+      abortSignal: new AbortController().signal, events: { emit() {} },
+    } as never);
+    await writer.drain();
+    const checkpoint = JSON.stringify((await repository.getLatest(runId))?.state);
+    for (const marker of ['private-output', 'private-error', 'private-instruction']) expect(checkpoint).toContain(marker);
+    const events = db.prepare('SELECT * FROM swarm_run_events WHERE run_id=?').all(createSwarmTraceStorageId(scope)) as { event_type: string }[];
+    expect(events.map(e => e.event_type)).toEqual(expect.arrayContaining([
+      'swarm:agent:updated', 'swarm:agent:completed', 'swarm:agent:failed', 'swarm:completed',
+    ]));
+    const agents = db.prepare('SELECT * FROM swarm_run_agents ORDER BY status').all();
+    expect(agents).toMatchObject([{ status: 'completed', tool_calls: 1 }, { status: 'failed', tool_calls: 1 }]);
+    const runs = db.prepare('SELECT * FROM swarm_runs').all();
+    expect(runs).toMatchObject([{ completed_count: 1, failed_count: 1 }]);
+    const entries = db.prepare('SELECT * FROM swarm_run_ledger ORDER BY seq').all();
+    expect(entries.at(-1)).toMatchObject({ event_kind: 'run_closed' });
+    const markers = JSON.stringify({ events, agents, runs, entries }).match(/private-[a-z]+/g) ?? [];
+    expect([...new Set(markers)]).toEqual([]);
+  } finally {
+    await writer.dispose();
+    configureAgentTeamDurableRuntime(null);
+  }
 });

@@ -31,6 +31,7 @@ export function applyDurableRunMigrationDraft(db: BetterSqlite3.Database): void 
     CREATE TABLE IF NOT EXISTS team_records (
       scope TEXT PRIMARY KEY,
       run_id TEXT NOT NULL UNIQUE REFERENCES durable_runs(run_id) ON DELETE CASCADE,
+      missing_prefix INTEGER NOT NULL,
       last_seq INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS team_posts (

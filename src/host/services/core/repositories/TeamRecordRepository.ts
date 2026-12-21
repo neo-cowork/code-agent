@@ -37,9 +37,9 @@ export class TeamRecordRepository {
       || envelope.engine.treeId !== state.scope.treeId || state.treeId !== state.scope.treeId) {
       throw new Error('TEAM_SCOPE_MISMATCH');
     }
-    if (checkpointSeq === 1) {
-      this.db.prepare('INSERT INTO team_records(scope, run_id) VALUES (?, ?)').run(scope, envelope.runId);
-    }
+    // A pre-upgrade run can continue, but its missing prefix must remain visible forever.
+    this.db.prepare(`INSERT INTO team_records(scope, run_id, missing_prefix) VALUES (?, ?, ?)
+      ON CONFLICT(scope) DO NOTHING`).run(scope, envelope.runId, checkpointSeq === 1 ? 0 : 1);
     for (const handoff of input.teamHandoffs ?? []) {
       this.append(scope, state, handoff, createdAt);
     }
@@ -122,9 +122,9 @@ export class TeamRecordRepository {
     if (!Number.isSafeInteger(after) || after < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200
       || (memberId !== undefined && (typeof memberId !== 'string' || !memberId))) throw new Error('INVALID_TEAM_PAGE');
     return this.db.transaction(() => {
-      const head = this.db.prepare(`SELECT last_seq, count(p.seq) AS total FROM team_records r
+      const head = this.db.prepare(`SELECT last_seq, missing_prefix, count(p.seq) AS total FROM team_records r
         LEFT JOIN team_posts p ON p.scope=r.scope WHERE r.scope=? GROUP BY r.scope`)
-        .get(scope) as { last_seq: number; total: number } | undefined;
+        .get(scope) as { last_seq: number; missing_prefix: number; total: number } | undefined;
       const through = head?.last_seq ?? 0;
       const rows = this.db.prepare(`SELECT body FROM team_posts p WHERE scope=? AND seq>?
         AND (? IS NULL OR json_extract(body,'$.memberId')=? OR EXISTS (
@@ -133,7 +133,7 @@ export class TeamRecordRepository {
       const hasMore = rows.length > limit;
       const posts = rows.slice(0, limit).map(decode);
       return { posts, through, hasMore, nextAfter: hasMore ? posts[posts.length - 1].seq : through,
-        incomplete: head?.total !== through || after > through };
+        incomplete: head?.missing_prefix !== 0 || head.total !== through || after > through };
     })();
   }
 
