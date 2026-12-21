@@ -402,6 +402,8 @@ export interface SwarmVerificationResult {
  * 因此两个 Team 的重叠事件不会互相改写身份。
  */
 export interface SwarmEvent {
+  /** Host-selected persistence policy on swarm:started. Live delivery is unchanged. */
+  traceDetail?: 'metadata';
   /** Diagnostic publisher identity; never used for lifecycle decisions. */
   publisher?: string;
   type: SwarmEventType;

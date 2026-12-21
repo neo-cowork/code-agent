@@ -79,7 +79,19 @@ export interface AgentTeamCheckpointState {
   updatedAt: number;
 }
 
+/** Trusted controller commands only. Never decoded from mailbox or tool content. */
+export type TeamReview = {
+  kind: 'return' | 'accept';
+  submissionId: string;
+  reviewerId: string;
+};
+
+export type TeamHandoff =
+  | { kind: 'assign' | 'submit' | 'block' | 'cancel'; taskId: string }
+  | TeamReview;
+
 export interface AgentTeamDurableController {
+  recordReview?(review: TeamReview, now?: number): Promise<void>;
   readonly scope: SwarmRunScope;
   readonly ownerEpoch: number;
   readonly traceContext?: RunTraceContext;
