@@ -577,7 +577,14 @@ interface SessionTitleLog {
 }
 
 const META_OPENER = /^(?:(?:today['’]s date|today is|the user|user wants|i need|i will|let me|okay)\b|好的|用户|今天是)/i;
-const TITLE_DATE = /(?<!\d)(?:\d{4}-\d{1,2}-\d{1,2}|\d{4}\/\d{1,2}\/\d{1,2})(?!\d)|\d{4}年\d{1,2}月\d{1,2}日|\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?!\d)/gi;
+const ENGLISH_MONTH = /(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)/;
+const TITLE_DATE = new RegExp([
+  /(?<!\d)(?:\d{4}-\d{1,2}-\d{1,2}|\d{4}\/\d{1,2}\/\d{1,2})(?!\d)/.source,
+  /(?<!\d)(?:\d{1,2}\/\d{1,2}\/\d{4}|\d{1,2}-\d{1,2}-\d{4})(?!\d)/.source,
+  /\d{4}年\d{1,2}月\d{1,2}日/.source,
+  String.raw`\b${ENGLISH_MONTH.source}\.?\s+\d{1,2}(?!\d)(?:st|nd|rd|th)?(?:,?\s+\d{4}(?!\d))?`,
+  String.raw`\b\d{1,2}(?:st|nd|rd|th)?\s+${ENGLISH_MONTH.source}(?![a-z])(?:\.?,?\s+\d{4}(?!\d))?`,
+].join('|'), 'gi');
 
 function titleRejection(title: string, source: string): string | undefined {
   if (stripShellCommandFragments(title) !== title) return 'title contains shell command';

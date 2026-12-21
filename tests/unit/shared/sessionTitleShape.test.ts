@@ -24,7 +24,10 @@ describe('session title shape', () => {
     expect(warn).toHaveBeenCalledWith('title not title-shaped -> rule summary', { title: reasoning });
   });
 
-  it.each(['2026-5-21', '2026-05-2', '2026/5/2', '2026/05/2'])('checks literal date %s even without padding', async date => {
+  it.each([
+    '2026-5-21', '2026-05-2', '2026/5/2', '2026/05/2',
+    '05/21/2026', 'Dec 15', '5/2/2026', '12-15-2026', 'Sept. 3', '15 Dec', 'Dec 15th, 2026',
+  ])('retries and falls back unless the source supplies %s', async date => {
     const title = `Report reminder ${date}`;
     const log = { info: vi.fn(), warn: vi.fn() };
     const ask = vi.fn(async (strict: boolean) => ({ title: strict ? valid : title }));
@@ -34,7 +37,7 @@ describe('session title shape', () => {
     expect(await resolveSessionTitle(source, 'en', repeat, log)).toBe('add a reminder');
     expect(repeat).toHaveBeenCalledTimes(2);
     repeat.mockClear();
-    expect(await resolveSessionTitle(`Send a report on ${date}`, 'en', repeat, log)).toBe(title);
+    expect(await resolveSessionTitle(`Send a report on ${date}.`, 'en', repeat, log)).toBe(title);
     expect(repeat).toHaveBeenCalledTimes(1);
   });
 
