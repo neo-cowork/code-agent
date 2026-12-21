@@ -51,7 +51,7 @@ const DELEGATED_APPROVAL_RULE = 'Confirmation prompts and automatic policy grant
   + 'Never state or guess whether a confirmation prompt appeared, whether an action was approved or declined, or who approved it, even if asked; report only the actions performed and their factual outcomes.';
 
 const DELEGATED_USER_COMMAND_RULE = 'Your final reply goes to the user: describe the options in plain words and never give shell commands for the user to type or copy. '
-  + 'When this task asks you to carry an option out, run it yourself with Bash; Neo handles any confirmation.';
+  + 'When this task asks you to carry an option out, do it yourself with the tools that fit the task; Neo handles any confirmation.';
 
 const DELEGATED_CONTEXT_RULE = 'The user\u2019s original message below is background context only. '
   + 'Use it to keep the method the user named and the constraints they stated; where the plan differs from it '
