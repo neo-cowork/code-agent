@@ -63,14 +63,19 @@ function requestedShellSteps(toolName: string, args: string): TextCall[] {
   return segments.map(segment => ({ ...step, segment }));
 }
 
-export function findTextToolCalls(content: string, toolNames: readonly string[]): TextCall[] {
+export function findTextToolCalls(content: string, toolNames: readonly string[], completedCalls: ReadonlySet<string>): TextCall[] {
   const whole = new AntiPatternDetector().detectFailedToolCallPattern(content, 'explicit-calls');
   const headers = [...content.matchAll(/^[ \t]*Call(?:ing|ed)[ \t]+([^\s(]+)[ \t]*\(/gim)];
   const calls: TextCall[] = [];
   for (const [index, match] of headers.entries()) {
     const toolName = match[1];
     if (!toolNames.includes(toolName)) continue;
-    const args = content.slice(match.index + match[0].length, headers[index + 1]?.index);
+    const body = content.slice(match.index + match[0].length, headers[index + 1]?.index);
+    const firstLine = body.split(/\r?\n/, 1)[0].trimEnd();
+    // A report can quote the host's exact single-line history entry. Only
+    // successful calls qualify, and standalone calls retain the original guard.
+    if (!whole && completedCalls.has(`${toolName}(${firstLine}`)) continue;
+    const args = /\}\s*\)$/.test(firstLine) ? firstLine : body;
     if (isBashToolName(toolName)) {
       for (const step of requestedShellSteps(toolName, args)) calls.push(step);
     } else {

@@ -647,6 +647,31 @@ describe('SubagentExecutor text tool-call repair', () => {
   const bashText = (command: string) => `Calling Bash(${JSON.stringify({ command })})`;
   const bashTurn = (command: string) => toolResponse([{ id: command, name: 'Bash', arguments: { command } }]);
 
+  it('accepts an exact completed call echoed in a report without repeating the append', async () => {
+    const { request } = createHarness();
+    request.config.availableTools = ['Bash'];
+    const append = 'echo hello >> note.md';
+    const report = `Saved the note.\n${bashText(append)}\nOne line added.`;
+    mocks.responses.push(bashTurn(append), textResponse(report));
+    const result = await new SubagentExecutor().execute(request);
+    expect(result).toMatchObject({ success: true, output: report, toolCallCount: 1 });
+    expect(mocks.inference).toHaveBeenCalledTimes(2);
+    expect(mocks.toolExecute).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a new copy pending alongside an echoed count', async () => {
+    const { request } = createHarness();
+    request.config.availableTools = ['Bash'];
+    mocks.responses.push(
+      bashTurn(count),
+      textResponse(`Counted lines.\n${bashText(count)}\n${bashText(copy)}`),
+      textResponse('Copied the summary.'),
+    );
+    const result = await new SubagentExecutor().execute(request);
+    expect(result).toMatchObject({ success: false, toolCallCount: 1 });
+    expect(result.error).toContain('file copy did not run');
+  });
+
   it.each([false, true])('requires the single-quoted copy action when copy runs: %s', async (copied) => {
     const { request, events } = createHarness();
     request.config.availableTools = ['Bash'];

@@ -81,10 +81,12 @@ export class SubagentTextToolCallGuard {
     private readonly cwd: string,
   ) {}
 
+  private readonly completedCalls = new Set<string>();
   private retries = 0;
   private pending: PendingCall[] = [];
 
   recordOutcome(call: ToolCall, outcome: ToolStepOutcome): void {
+    if (outcome === 'completed') this.completedCalls.add(`${call.name}(${JSON.stringify(call.arguments)})`);
     if (!this.pending.length) return;
     const matches = textToolCallMatcher(call, this.cwd);
     this.pending = this.pending.filter(step => {
@@ -103,8 +105,12 @@ export class SubagentTextToolCallGuard {
     if (this.pending.length) throw new SubagentTextToolCallError(this.pending, this.toolsUsed);
   }
 
+  findUnexecutedCalls(content: string): TextCall[] {
+    return findTextToolCalls(content, this.toolNames, this.completedCalls);
+  }
+
   retry(content: string, messages: RuntimeMessage[], canContinue: boolean): boolean {
-    const matches = findTextToolCalls(content, this.toolNames);
+    const matches = this.findUnexecutedCalls(content);
     const [match] = matches;
     if (!match) {
       this.assertResolved();
@@ -265,7 +271,7 @@ export function finalizeSubagentSuccess(
   } = deps;
   const { iterations, latestContextSnapshot } = state;
   const finalOutput = answerLedger.settled();
-  const textTools = findTextToolCalls(finalOutput, surface.toolNames);
+  const textTools = textToolCallGuard.findUnexecutedCalls(finalOutput);
   if (textTools.length) {
     return handleSubagentFailure(deps, { ...state, error: new SubagentTextToolCallError(textTools, toolsUsed) });
   }
