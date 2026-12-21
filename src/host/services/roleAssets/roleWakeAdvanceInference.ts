@@ -1,5 +1,4 @@
 import { ROLE_PROACTIVITY, SWARM_GOAL } from '../../../shared/constants';
-import { stripWakeMarkup } from './wakeRationale';
 
 /** advance 多步推进时模型给出的 goal 提案（内部文档 §3.2） */
 export interface AdvanceGoalProposal {
@@ -17,6 +16,14 @@ export function parseAdvanceGoalProposal(finalOutput: string): AdvanceGoalPropos
   const verify = verifyMatch?.[1]?.trim();
   return verify ? { goal, verify } : { goal };
 }
+
+// A wake can repeat diagnostic tags. None of their contents are task instructions.
+const WAKE_METADATA = new RegExp([
+  ROLE_PROACTIVITY.DECISION_TAG_PATTERN,
+  ROLE_PROACTIVITY.RATIONALE_TAG_PATTERN,
+  ROLE_PROACTIVITY.EVIDENCE_TAG_PATTERN,
+  ROLE_PROACTIVITY.BASIS_TAG_PATTERN,
+].map((pattern) => pattern.source).join('|'), 'gi');
 
 const ADVANCE_SIGNAL_PATTERN = /(?:\bto-?dos?\b|\bnot yet (?:done|completed|finished)\b|待办|未完成|下一步(?:需要|要)|还没做|尚未|待处理|待推进|未验证|verify|test\s+-f)/i;
 const VERIFY_COMMAND_PATTERN = /(?:^|[\s，。；;])((?:test\s+-f\s+(?:"[^"]+"|'[^']+'|[^\s，。；;]+))|(?:npx\s+vitest\s+run[^\n，。；;]*)|(?:npm\s+(?:run\s+)?test[^\n，。；;]*)|(?:pnpm\s+test[^\n，。；;]*)|(?:yarn\s+test[^\n，。；;]*))/im;
@@ -50,8 +57,8 @@ const UNFINISHED = /没(?:有)?(?:做完|完成|处理完|解决|办结|清[零�
 
 // A report can describe someone else's backlog and explicitly say the role has no action.
 // Only discount descriptive mentions in that reply, never a separate instruction or history.
-const NO_ROLE_ACTION = /(?:不是我(?:在本地)?能|我(?:这边)?(?:没法|无法|不能)|没有我能|没有可(?:以|自动|执行|验证)|无可执行|不做推进|不适合我).{0,24}(?:推进|本地|完成|验证|修复|动作|做完|改文件|汇报)|\b(?:nothing (?:for me|I can)|no (?:local )?action (?:for me|I can))\b/i;
-const BACKLOG_REFERENCE = /(?:这些|上述|那些|这几条|[一二三四五六七八九十\d]+条)待办|未完成(?:的)?(?:事项|待办|依赖)|待办(?:都|全部|分别)|\b(?:those|these|their) to-?dos?\b/i;
+const NO_ROLE_ACTION = /(?:不是我(?:在本地)?能|我(?:这边)?(?:没法|无法|不能)|没有(?:一项是)?我能|没有可(?:以|自动|执行|验证)|无可执行|不做推进|不适合我).{0,24}(?:推进|本地|完成|验证|修复|动作|做完|改文件|汇报)|\b(?:nothing (?:for me|I can)|no (?:local )?action (?:for me|I can))\b/i;
+const BACKLOG_REFERENCE = /(?:这些|上述|那些|这几条|[一二三四五六七八九十两\d]+[条个项][\u4e00-\u9fff]{0,10})待办|未完成(?:的)?(?:事项|待办|依赖)|待办(?:都|全部|分别)|\b(?:those|these|their) to-?dos?\b/i;
 const DIRECT_STEP = /\bto-?dos?\s*[:：]|待办\s*[:：]|下一步(?:需要|要)|还没做|尚未|未验证|test\s+-f/i;
 
 function openWakeText(source: string, isReply = false): string {
@@ -104,7 +111,8 @@ function inferGoalText(text: string, verify?: string): string {
 export function inferAdvanceGoalProposalFromWake(finalOutput: string, contextBlock?: string | null): AdvanceGoalProposal | null {
   const explicitProposal = parseAdvanceGoalProposal(finalOutput);
   if (explicitProposal) return explicitProposal;
-  const source = [openWakeText(stripWakeMarkup(finalOutput), true), openWakeText(contextBlock ?? '')].join('\n');
+  const reply = finalOutput.replace(WAKE_METADATA, '\n');
+  const source = [openWakeText(reply, true), openWakeText(contextBlock ?? '')].join('\n');
   if (!ADVANCE_SIGNAL_PATTERN.test(source)) return null;
   const verify = inferVerifyCommand(source);
   const goal = inferGoalText(source, verify);

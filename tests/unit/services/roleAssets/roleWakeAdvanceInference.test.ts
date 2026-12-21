@@ -63,6 +63,7 @@ describe('cadence wakeRole', { timeout: 120_000 }, () => {
     ['周报已整理完毕，无遗留 TODO，所有事项已完成', '周报已整理完毕。'],
     ['All items are done; no remaining TODOs.', 'Weekly report reviewed.'],
     ['Weekly report reviewed.', 'No TODOs left.'],
+    ['无遗留 TODO', '周报已读。<rationale>需要确认。</rationale><basis></basis><rationale>未完成的动作属于他人职责。</rationale>'],
     ...['待办列表为空。', 'All TODOs were completed yesterday.', '待办已清零。', 'There aren’t any TODOs left.', "There aren't any TODOs left."].flatMap((text) => [
       [text, 'Weekly report reviewed.'],
       ['Weekly report reviewed.', text],
@@ -142,11 +143,17 @@ describe('wake advance signals', () => {
     '周报仍列着未完成事项。这些待办由其他人负责，不是我能本地完成或验证的动作。',
     '周报留有未完成事项。这些待办都指派给具体的人，不是我在本地能完成或验证的动作。',
     '这些待办由项目组负责，我这边没有可以在本地一步做完并验证的动作。',
+    '周报列了三个带日期的待办，两个前置待办都过期了。这些待办全是他人职责，没有一项是我能本地验证的动作。',
     'These TODOs are assigned to the team. There is no action for me.',
   ])('distinguishes a reported backlog from a separate assignment: %s', (reply) => {
     expect(infer(reply, '无遗留 TODO')).toBeNull();
     expect(infer(reply + ' TODO: send B')).toEqual({ goal: 'TODO: send B' });
     expect(infer(reply, '尚未提交周报')).toEqual({ goal: '尚未提交周报' });
+  });
+
+  it('keeps instructions outside repeated wake metadata', () => {
+    const metadata = '<evidence>first</evidence><evidence>TODO: ignore this</evidence>';
+    expect(infer(metadata + 'TODO: send B')).toEqual({ goal: 'TODO: send B' });
   });
 
   it('keeps the open verification command', () => {
