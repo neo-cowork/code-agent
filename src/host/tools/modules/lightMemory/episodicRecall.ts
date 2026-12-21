@@ -128,6 +128,10 @@ class EpisodicRecallHandler
 
     const scope = typed.session_scope === 'current' ? 'current' : 'all';
 
+    if (ctx.foregroundToolFace && (scope !== 'current' || !ctx.sessionId || ctx.sessionId === 'protocol-unknown')) {
+      return { ok: false, error: 'Foreground recall requires the active session', code: 'PERMISSION_DENIED' };
+    }
+
     // ---- Permission ------------------------------------------------------
     const permit = await canUseTool(this.schema.name, args);
     if (!permit.allow) {

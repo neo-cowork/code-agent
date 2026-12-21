@@ -76,7 +76,8 @@ export function canUseOriginalRecallForRun(ctx: ContextAssemblyCtx): boolean {
   candidates = filterToolsByRunPolicy(candidates, ctx.runtime);
 
   const surviving = new Set(candidates.map((tool) => tool.name));
-  return surviving.has(TOOL_SEARCH_NAME) && surviving.has(EPISODIC_RECALL_NAME);
+  const direct = ctx.runtime.foregroundToolFace && ctx.runtime.allowedToolNames?.includes(EPISODIC_RECALL_NAME);
+  return surviving.has(EPISODIC_RECALL_NAME) && (direct === true || surviving.has(TOOL_SEARCH_NAME));
 }
 
 /**
@@ -107,7 +108,7 @@ export function applyAutoHandoffOriginalRecall(
 // separates the handoff from the user's question. Never persist this note.
 export function recallAnswerReminder(ctx: ContextAssemblyCtx): string | undefined {
   const { goalMode, messages, memoryMode } = ctx.runtime;
-  if (!goalMode || memoryMode !== 'auto') return;
+  if ((!goalMode && !ctx.runtime.foregroundToolFace) || memoryMode !== 'auto') return;
   const succeeded = new Set<string>();
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
@@ -119,11 +120,12 @@ export function recallAnswerReminder(ctx: ContextAssemblyCtx): string | undefine
     if (!message.toolCalls?.some(call => call.name === EPISODIC_RECALL_NAME && call.arguments?.session_scope === 'current' && succeeded.has(call.id))) continue;
     if (!messages.some(m => m.role === 'system' && !m.isMeta && m.visibility !== 'rewound'
       && m.compaction?.source === 'auto_threshold')) return;
+    if (!goalMode && !canUseOriginalRecallForRun(ctx)) return;
     return 'For a request to quote an earlier message verbatim, answer and complete in the language of that question. '
       + 'Use only the original quote if found. If results are empty, unrelated, or repeat the question, '
       + 'use only this sentence in the user’s language: “I searched this chat and could not find the requested text.” '
-      + 'Do not characterize the rest of the conversation. Copy that same user-facing answer into the completion summary. '
-      + 'Keep all technical details of the lookup in the evidence field only.';
+      + 'Do not characterize the rest of the conversation.'
+      + (goalMode ? ' Copy that same user-facing answer into the completion summary. Keep all technical details of the lookup in the evidence field only.' : '');
   }
 }
 

@@ -4,6 +4,8 @@ import type { Message } from '../../../src/shared/contract';
 import { MEMORY_OFF_DENYLIST } from '../../../src/host/agent/routingToolPolicy';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { reconcileHandoffTools } from '../../../src/host/agent/runtime/contextAssembly/handoffOriginalRecall';
+import { getTextForegroundToolNamesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
+import { getDeferredToolsToPreloadForTurn } from '../../../src/host/agent/runtime/contextAssembly/deferredToolPreload';
 import { ContextAssembly } from '../../../src/host/agent/runtime/contextAssembly';
 import { ContextHealthState } from '../../../src/host/agent/runtime/contextHealthState';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
@@ -352,6 +354,39 @@ describe('ContextAssembly original-recall handoff delivery', () => {
       (m) => m.role === 'system' && typeof m.content === 'string' && m.content.startsWith('[Context Handoff]'),
     );
     expect(String(handoffRun3!.content)).not.toContain('select:EpisodicRecall');
+  });
+
+  it.each([true, false])('loads direct current-session recall for ordinary compacted chat (hit=%s)', async hit => {
+    const ctx = buildRuntimeContext(buildLongHistory('Export failed with code TEST-371'));
+    const assembly = new ContextAssembly(ctx as never);
+    const prompt = 'Quote the error I pasted earlier.';
+    const face = () => getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, ctx.messages);
+    expect(face()).not.toContain('EpisodicRecall');
+    await assembly.checkAndAutoCompress();
+    ctx.messages.push(buildMessage('90', 'user', prompt));
+    ctx.foregroundToolFace = true;
+    ctx.allowedToolNames = face();
+    expect(ctx.allowedToolNames).toContain('EpisodicRecall');
+    expect(ctx.allowedToolNames).not.toContain('ToolSearch');
+    expect(getDeferredToolsToPreloadForTurn(ctx as never)).toContain('EpisodicRecall');
+    const messages = await assembly.buildModelMessages();
+    const handoff = messages.find(m => String(m.content).startsWith('[Context Handoff]'))!;
+    expect(handoff.content).toContain('Call EpisodicRecall directly');
+    expect(handoff.content).not.toContain('ToolSearch');
+    ctx.messages.push(
+      { ...buildMessage('91', 'assistant', ''), toolCalls: [{ id: 'lookup', name: 'EpisodicRecall', arguments: { query: 'Export', session_scope: 'current' } }] },
+      { ...buildMessage('92', 'tool', ''), toolResults: [{ toolCallId: 'lookup', success: true,
+        output: JSON.stringify({ total: hit ? 1 : 0, snippets: hit ? [{ snippet: 'Export failed with code TEST-371' }] : [] }) }] },
+    );
+    const next = await assembly.buildModelMessages();
+    expect(next.some(m => String(m.content).includes('Use only the original quote if found'))).toBe(true);
+    expect(next.some(m => String(m.content).includes('I searched this chat and could not find the requested text.'))).toBe(true);
+    ctx.deniedToolNames = ['EpisodicRecall'];
+    expect(getDeferredToolsToPreloadForTurn(ctx as never)).not.toContain('EpisodicRecall');
+    expect(JSON.stringify(await assembly.buildModelMessages())).not.toContain('Call EpisodicRecall directly');
+    ctx.deniedToolNames = undefined;
+    ctx.memoryMode = 'off';
+    expect(JSON.stringify(await assembly.buildModelMessages())).not.toContain('Call EpisodicRecall directly');
   });
 
   it('loads deferred EpisodicRecall after auto-handoff and retrieves durable current-session rows via FTS', async () => {

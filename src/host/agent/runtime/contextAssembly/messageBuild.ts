@@ -1125,7 +1125,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
           ? applyAutoHandoffOriginalRecall(
             entry.content, entry.compactionSource,
             originalRecallAvailable ??= canUseOriginalRecallForRun(ctx),
-            Boolean(ctx.runtime.goalMode) || !ctx.runtime.enableToolDeferredLoading,
+            Boolean(ctx.runtime.goalMode || ctx.runtime.foregroundToolFace) || !ctx.runtime.enableToolDeferredLoading,
           )
           : entry.content,
         ...(entry.responsesOutput ? { responsesOutput: entry.responsesOutput } : {}),
