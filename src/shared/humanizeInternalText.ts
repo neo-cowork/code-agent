@@ -1,6 +1,7 @@
 import { readLimitInstruction } from './i18n/toolParamLabels';
 import { resolveSkillName } from './resolveSkillName';
 import { toolUserLabel } from './utils/toolUserLabel';
+import leakPatterns from './internalTextLeakPatterns.json';
 import {
   detectInternalTextLeaks, CATALOG_SLUG_GLOBAL_RE,
   ENGLISH_STATE_REGEXES,
@@ -162,10 +163,22 @@ const TASK_WORKSPACE_PREFIX = /(?<![\w./~:-])\/(?:Users|home)\/(?:[^/\s"'`<>]+\/
 // path a user typed, so only the file (or last folder) name is shown. Full paths and URLs are left alone.
 const ABBREVIATED_HOME_PATH_RE =
   /(?<![\w./~:-])\/(?:Users|home)\/(?:\.\.\.|…)\/(?:[^\s"'`<>|,;:=，。；：、（）()[\]{}!?！？/]+\/)*([^\s"'`<>|,;:=，。；：、（）()[\]{}!?！？/]+?)(?=\/?\.?(?:[\s"'`<>|,;:=，。；：、（）()[\]{}!?！？]|$))/g;
-// Tools named after ordinary verbs are relabelled only where the text says it calls them.
-const VERB_TOOL_IN_TOOL_PHRASE_RE = /\b(Read|Edit|Write)(?=[ \t]+tool\b)/g;
-// A capitalised word or hyphen after the name (`Use Read Receipts`, `with Read-only`) keeps it as ordinary prose.
-const VERB_TOOL_AFTER_CALL_RE = /\b((?:[Uu]s(?:e|ing)|[Cc]all(?:ing)?|[Vv]ia|[Ww]ith)[ \t]+)(Read|Edit|Write)\b(?!-|[ \t]+[A-Z])/g;
+// Tools named after ordinary verbs are relabelled only where the text says it calls them:
+// as a tool or call noun (`one Read call`), or in a list of tool names after a call verb
+// (`with ListDirectory and Read`). A capitalised word or hyphen after the list
+// (`Use Read Receipts`, `with Read-only`) keeps it as ordinary prose.
+const VERB_TOOL_RE = /\b(?:Read|Edit|Write)\b/g;
+const VERB_TOOL_NOUN_RE = /\b(Read|Edit|Write)(?=[ \t]+(?:tools?|calls?)\b)/g;
+// English labels (`Read file`) start with the same word, so a name already followed by `file` is not a token.
+const TOOL_TOKEN = `(?:(?:Read|Edit|Write)(?![ \\t]+file\\b)|Grep|Bash|${[...leakPatterns.internalToolNames].sort((a, b) => b.length - a.length).join('|')})\\b`;
+const TOOL_JOIN = '(?:,[ \\t]*|[ \\t]+(?:and|or)[ \\t]+)';
+const TOOL_JOIN_RE = new RegExp(TOOL_JOIN);
+const VERB_TOOL_AFTER_CALL_RE = new RegExp(
+  `\\b((?:[Uu]s(?:e|ing)|[Cc]all(?:ing)?|[Vv]ia|[Ww]ith)[ \\t]+)(${TOOL_TOKEN}(?:${TOOL_JOIN}${TOOL_TOKEN})*)(?!-|[ \\t]+[A-Z])`,
+  'g',
+);
+// A list of two or more tool names that includes one that is not an ordinary verb names tools anywhere.
+const TOOL_LIST_RE = new RegExp(`(?<![\\w-])${TOOL_TOKEN}(?:${TOOL_JOIN}${TOOL_TOKEN})+(?!-|[ \\t]+[A-Z])`, 'g');
 const PATH_SPAN_DELIMITERS = new Set([
   '"', "'", '`', '<', '>', '|',
   ',', ':', ';', '=',
@@ -325,8 +338,12 @@ export function humanizeInternalText(
   input = input.replace(/\b(?:tools available|available tools|tool list):[ \t]*\w+(?:,[ \t]*\w+)+(?=[.\n]|$)/gi,
     (list) => list.replace(/\b(?:Edit|Read)\b/g, (name) => toolUserLabel(name, lang)));
 
-  input = input.replace(VERB_TOOL_IN_TOOL_PHRASE_RE, (name) => toolUserLabel(name, lang));
-  input = input.replace(VERB_TOOL_AFTER_CALL_RE, (_, call: string, name: string) => call + toolUserLabel(name, lang));
+  input = input.replace(VERB_TOOL_NOUN_RE, (name) => toolUserLabel(name, lang));
+  input = input.replace(VERB_TOOL_AFTER_CALL_RE, (_, call: string, tools: string) =>
+    call + tools.replace(VERB_TOOL_RE, (name) => toolUserLabel(name, lang)));
+  input = input.replace(TOOL_LIST_RE, (tools) => (tools.split(TOOL_JOIN_RE).some((name) => !/^(?:Read|Edit|Write)$/.test(name))
+    ? tools.replace(VERB_TOOL_RE, (name) => toolUserLabel(name, lang))
+    : tools));
 
   input = input.replace(TASK_WORKSPACE_PREFIX, '');
   input = input.replace(ABBREVIATED_HOME_PATH_RE, (_, name: string) => name);

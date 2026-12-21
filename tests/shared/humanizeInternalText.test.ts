@@ -21,13 +21,22 @@ describe('humanizeInternalText', () => {
     expect(humanizeInternalText(wake, lang).text).toBe(wake.replace('the Read tool', `the ${label} tool`));
     const plan = 'this is something I should do after the background task finishes: use Read to read the entire file in one go (no chunking) and report the conclusion.';
     expect(humanizeInternalText(plan, lang).text).toBe(plan.replace('use Read to', `use ${label} to`));
+    // final2/zh and final2/en thinking: a call noun, and a verb-named tool listed after another tool.
+    const chunk = 'I need to read the file in one Read call (no chunk splitting) and then report.';
+    expect(humanizeInternalText(chunk, lang).text).toBe(chunk.replace('one Read call', `one ${label} call`));
+    const listed = humanizeInternalText('I verified it with ListDirectory and Read.', lang).text;
+    expect(listed).toBe(lang === 'en' ? 'I verified it with View directory and Read file.' : 'I verified it with 查看目录 and 读取文件.');
+    expect(humanizeInternalText('Use Read and Edit to update it.', lang).text).toBe(lang === 'en'
+      ? 'Use Read file and Edit file to update it.' : 'Use 读取文件 and 编辑文件 to update it.');
+    expect(humanizeInternalText('Next, ListDirectory or Write the summary.', lang).text).toBe(lang === 'en'
+      ? 'Next, View directory or Write file the summary.' : 'Next, 查看目录 or 写入文件 the summary.');
     const wake2 = 'The background task has completed. I should verify the deliverable exists. Let me check the file quickly with Read (read-only allowed this turn).';
     expect(humanizeInternalText(wake2, lang).text).toBe(wake2.replace('with Read (', `with ${label} (`));
     expect(humanizeInternalText('Then call Write on contract-summary.md, then using Edit again.', lang).text)
       .toBe(lang === 'en'
         ? 'Then call Write file on contract-summary.md, then using Edit file again.'
         : 'Then call 写入文件 on contract-summary.md, then using 编辑文件 again.');
-    const prose = "Read the contract. Read with care. I'll Read the first lines. Use the read tool wisely. Writers use Readers to learn. How to Use Read Receipts. Open it with Read-only access.";
+    const prose = "Read the contract. Read with care. I'll Read the first lines. Use the read tool wisely. Writers use Readers to learn. How to Use Read Receipts. Open it with Read-only access. Read and Edit the draft, then work with Alice and Read the notes.";
     expect(humanizeInternalText(prose, lang).text).toBe(prose);
   });
 
