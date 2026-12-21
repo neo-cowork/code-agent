@@ -57,6 +57,8 @@ describe('handleGoalCompletionGate — 纯浏览器会话全链路（闸0 → �
       { toolCallId: 'f', success: false, output: JSON.stringify({ total: 1, snippets: [{ sessionId: 's-recall', role: 'user', snippet: 'failed hit' }] }) },
     ];
     const messages: Message[] = [
+      { id: 'old', role: 'assistant', content: 'Unrelated prior reply', timestamp: -1 },
+      { id: 'request', role: 'user', content: 'Quote the earlier incident', timestamp: 0 },
       { id: 'a', role: 'assistant', content: '', timestamp: 1, toolCalls: ['r', 'f'].map(id => ({
         id, name: 'EpisodicRecall', arguments: { query: 'incident', session_scope: 'current' },
       })) },
@@ -102,6 +104,7 @@ describe('handleGoalCompletionGate — 纯浏览器会话全链路（闸0 → �
     expect(executeSubagentMock).toHaveBeenCalledTimes(1);
     const prompt = executeSubagentMock.mock.calls[0][0].prompt;
     expect(prompt).toContain(answer);
+    expect(prompt).not.toContain('Unrelated prior reply');
     expect(prompt).toContain('"query":"incident"');
     expect(prompt).toContain(found ? 'Original incident: Error 42' : '"snippets":[]');
     expect(prompt).not.toContain('failed hit');

@@ -136,12 +136,16 @@ function collectVerifiedBrowserRecords(ctx: RuntimeContext, succeededOutputs: Ma
 function buildCandidateAnswer(
   ctx: RuntimeContext,
   summary: string,
-  currentTurnContent?: string,
+  currentTurnContent: string | undefined,
+  hasRecallRecords: boolean,
 ): string | undefined {
   const messages = ctx.messages || [];
   let latestAssistantText = '';
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
+    // A lookup can lead straight to completion. The preceding answer may belong
+    // to an unrelated question retained across compaction.
+    if (hasRecallRecords && message?.role === 'user' && !message.isMeta) break;
     if (message?.role === 'assistant' && typeof message.content === 'string' && message.content.trim()) {
       latestAssistantText = message.content.trim();
       break;
@@ -419,7 +423,7 @@ export async function handleGoalCompletionGate(
       hookManager: ctx.hookManager,
       // 可用性降级链：powerful tier 没配 key 时，闸2 降级用主 run 的模型
       parentModelConfig: ctx.modelConfig,
-      candidateAnswer: buildCandidateAnswer(ctx, summary, response?.content),
+      candidateAnswer: buildCandidateAnswer(ctx, summary, response?.content, verifiedRecallRecords.length > 0),
       ...(verifiedRecallRecords.length ? { verifiedRecallRecords } : {}),
       ...(verifiedBrowserRecords.length > 0 ? { verifiedBrowserRecords } : {}),
     });
