@@ -258,3 +258,4 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 - 2026-12-19 / N-FIX-BG-PREANNOUNCE-TRUNCATED-QUOTE-AND-RETRY-DUP-EN-ANY-CMD / Judge rework: English requests using make are no longer quoted as preview titles. Re-recorded 8 sessions and 17 turns with zero corpus diff; the recorded model requests are unchanged.
 - 2026-12-20 / N-FIX-CAPABILITY-FALLBACK-MISLABELED-UNAVAILABLE / 仅调整模型响应后的回落原因、展示和评分。npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮，自验通过，请求快照零差异。
 - 2026-12-20 / N-FIX-BG-PREANNOUNCE-TRUNCATED-QUOTE-AND-RETRY-DUP-EN-ANY-CMD / Rework r4: requests without CJK text always use the generic background preview and store no title. npm run acceptance:snapshot-replay:record re-recorded 8 sessions and 17 turns with zero corpus diff.
+- 2026-12-20 / N-FIX-ROLE-PROACTIVITY-ZH-DONT-DISTURB-INTENT / 调整角色免打扰追问与按轮工具预载。重录 8 条会话 17 轮，自验通过，现有语料未触发角色主动性设置，请求快照无差异。
