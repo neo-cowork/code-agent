@@ -8,16 +8,16 @@
 import type { SimpleFrequency } from './CronSimpleCreate';
 import type { CronJobDraft } from './types';
 
-let stashed: CronJobDraft | null = null;
+let stashed: { draft: CronJobDraft; jobId?: string } | null = null;
 
-export function stashCronEditorDraft(draft: CronJobDraft): void {
-  stashed = draft;
+export function stashCronEditorDraft(draft: CronJobDraft, jobId?: string): void {
+  stashed = { draft, jobId };
 }
 
-export function takeCronEditorDraft(): CronJobDraft | null {
-  const draft = stashed;
+export function takeCronEditorDraft(jobId?: string): CronJobDraft | null {
+  const entry = stashed;
   stashed = null;
-  return draft;
+  return entry && entry.jobId === jobId ? entry.draft : null;
 }
 
 /** 返回落点被放弃（用户从设置去了别处）时作废暂存：之后的「新建任务」给全新空白草稿。 */
