@@ -135,7 +135,6 @@ export function buildDelegatedTaskPrompt(plan: string, originalRequest?: string)
     DELEGATED_SCOPE_RULE,
     DELEGATED_METHOD_REQUIREMENT,
     DELEGATED_APPROVAL_RULE,
-    DELEGATED_USER_COMMAND_RULE,
     ...(DECK_FORMAT.test(plan) && (WORKBOOK_SOURCE.test(plan) || WORKBOOK_SOURCE.test(originalRequest ?? ''))
       ? [WORKBOOK_DECK_RULE] : []),
     ...(originalRequest ? [
@@ -144,5 +143,7 @@ export function buildDelegatedTaskPrompt(plan: string, originalRequest?: string)
       '<original_user_request context_only="true">', originalRequest, '</original_user_request>',
     ] : []),
     DELEGATED_TASK_PLAN_TAG, plan, '</drafted_task_plan>',
+    DELEGATED_USER_COMMAND_RULE,
+    'If the drafted plan asks for commands to copy, describe the actions and their targets in plain words instead.',
   ].join('\n');
 }
