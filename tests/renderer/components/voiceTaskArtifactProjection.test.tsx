@@ -3,6 +3,7 @@ import React from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import type { Message } from '../../../src/shared/contract/message';
+import { hydrateToolCallResults } from '../../../src/renderer/utils/messageHydration';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import { TraceNodeRenderer } from '../../../src/renderer/components/features/chat/TraceNodeRenderer';
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
@@ -126,5 +127,60 @@ describe('语音派单产物投影', () => {
     expect(projection.turns.flatMap((turn) => turn.nodes)).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ id: 'voice-result-artifact-ownership' })]),
     );
+  });
+});
+
+describe('background task completion source', () => {
+  afterEach(cleanup);
+
+  function renderCompletion(messages: Message[]) {
+    const { turns } = projectTurns(hydrateToolCallResults(messages), 'session-1', false);
+    const nodes = turns.flatMap((turn) => turn.nodes);
+    const completions = nodes.filter((node) => node.id.endsWith('-artifact-ownership-completion'));
+    expect(completions).toHaveLength(1);
+    render(<TraceNodeRenderer node={completions[0]} sessionId="session-1" />);
+    return completions[0];
+  }
+
+  it('renders a delegated text summary without a voice badge', () => {
+    const taskId = 'session-work-1';
+    const shortName = 'Weekly Summary';
+    const summary = 'Saved weekly-summary.md';
+    const completion = renderCompletion([
+      { id: 'request', role: 'user', content: 'Summarize the meeting notes', timestamp: 1 },
+      {
+        id: 'dispatch', role: 'assistant', content: '', timestamp: 2,
+        toolCalls: [{ id: 'call-1', name: 'delegate_task', arguments: { title: shortName } }],
+      },
+      {
+        id: 'receipt', role: 'tool', content: '', timestamp: 3,
+        toolResults: [{
+          toolCallId: 'call-1', success: true, output: 'Started',
+          metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId, shortName, status: 'running' }] } },
+        }],
+      },
+      {
+        id: 'result', role: 'system', content: '[任务结果] Weekly Summary｜已完成｜Saved weekly-summary.md', timestamp: 4,
+        metadata: {
+          backgroundTaskResult: {
+            source: 'agent-result', taskId, shortName, status: 'completed', summary,
+            artifacts: [{
+              artifactId: 'summary', kind: 'text', role: 'deliverable', sourceTool: 'Write',
+              label: 'weekly-summary.md', path: '/repo/weekly-summary.md',
+            }],
+          },
+        },
+      },
+    ]);
+
+    expect(completion.content).toBe(summary);
+    expect(screen.queryByTestId('voice-source-badge')).toBeNull();
+    expect(completion.metadata?.source).toBeUndefined();
+  });
+
+  it('renders exactly one voice badge for a voice work completion', () => {
+    const completion = renderCompletion([dispatchMessage, resultMessage()]);
+    expect(completion.metadata?.source).toBe('voice');
+    expect(screen.getAllByTestId('voice-source-badge')).toHaveLength(1);
   });
 });

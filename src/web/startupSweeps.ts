@@ -23,6 +23,13 @@ export async function runStartupSweeps(logger: WarnLogger): Promise<void> {
   } catch (error) {
     logger.warn('Loop startup recovery failed (non-blocking):', (error as Error).message);
   }
+  try {
+    const { markInterruptedRoleWakes } = await import('../host/services/roleAssets/roleWakeStartupRecovery');
+    const lost = markInterruptedRoleWakes();
+    if (lost > 0) logger.info(`Marked ${lost} interrupted role wake(s) at startup`);
+  } catch (error) {
+    logger.warn('Role wake startup recovery failed:', (error as Error).message);
+  }
   // 指挥台任务重启中断收口：上个进程运行中遗留的任务补一条失败消息（只补一次，标记随即删除）。
   try {
     const { recoverInterruptedSessionCommandTasks } = await import('../host/services/commandCenter/sessionCommandTaskRestartRecovery');
