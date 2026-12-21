@@ -15,6 +15,7 @@ import { delegateTaskSchema } from '../../../../src/host/tools/modules/commandCe
 
 describe('session command center short_name normalization', () => {
   it.each([
+    ['删临时文件', '删临时'],
     ['周报', '周报'],
     ['QuarterlyReport', 'QuarterlyReport'],
     ['ReactResearch', 'ReactResearch'],
