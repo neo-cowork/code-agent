@@ -4,6 +4,7 @@
 // ============================================================================
 
 import { stripAppshotBlocks } from './contract/appshot';
+import { isConnectorToolName } from './contract/workbenchTools';
 import leakPatterns from './internalTextLeakPatterns.json';
 import { isTelemetryRecoveryNoticeResidue, stripTelemetryRecoveryNoticeOrResidue } from './telemetryRecovery';
 
@@ -19,10 +20,14 @@ function isInternalToolToken(token: string): boolean {
   return INTERNAL_TOOL_SET.has(token) || /^mcp__[A-Za-z0-9_-]+(?:__[A-Za-z0-9_-]+)*$/.test(token);
 }
 
-function stripLeadingInternalToolDirective(input: string): string {
-  const trimmed = input.trimStart();
+function stripLeadingInternalToolDirective(input: string, includeConnectors = false): string {
+  const trimmed = includeConnectors
+    ? input.trimStart().replace(/^(use|using|call|calling|invoke|invoking|via|with)\s+the\s+/i, '$1 ')
+    : input.trimStart();
   const match = ZH_LEADING_TOOL_DIRECTIVE.exec(trimmed) ?? EN_LEADING_TOOL_DIRECTIVE.exec(trimmed);
-  if (!match || !isInternalToolToken(match[1] ?? '')) return input;
+  const token = match?.[1];
+  if (!match || !token) return input;
+  if (!isInternalToolToken(token) && !(includeConnectors && token.includes('_') && isConnectorToolName(token))) return input;
   const rest = trimmed.slice(match[0].length);
   const newlineIdx = rest.indexOf('\n');
   const firstLine = (newlineIdx >= 0 ? rest.slice(0, newlineIdx) : rest).replace(TOOL_CONSTRAINT_PAREN, '');
@@ -571,6 +576,23 @@ interface SessionTitleLog {
   warn(message: string, data?: unknown): void;
 }
 
+const META_OPENER = /^(?:(?:today['’]s date|today is|the user|user wants|i need|i will|let me|okay)\b|好的|用户|今天是)/i;
+const TITLE_DATE = /(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{4}\/\d{2}\/\d{2})(?!\d)|\d{4}年\d{1,2}月\d{1,2}日|\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?!\d)/gi;
+
+function titleRejection(title: string, source: string): string | undefined {
+  if (stripShellCommandFragments(title) !== title) return 'title contains shell command';
+  const text = title.trim();
+  const tooLong = detectTitleLanguage(text) === 'zh' ? Array.from(text).length > 30 : text.split(/\s+/).length > 10;
+  const dates = text.match(TITLE_DATE);
+  const sourceDates = dates && source.match(TITLE_DATE);
+  // Callers strip one terminal period before passing through a model-supplied ellipsis.
+  if (tooLong || /(?:\.{2,}|…)$/.test(text) || META_OPENER.test(text)
+    || dates?.some(date => !sourceDates?.includes(date))) {
+    return 'title not title-shaped';
+  }
+  return isEchoSessionTitle(title, source) ? 'title echo detected' : undefined;
+}
+
 /** 模型标题 -> 回声检查 -> 带更严指令重试一次 -> 规则摘要；每次降级都留痕。 */
 export async function resolveSessionTitle(
   sourceText: string,
@@ -578,27 +600,21 @@ export async function resolveSessionTitle(
   ask: (strict: boolean) => Promise<SessionTitleModelAnswer>,
   log: SessionTitleLog,
 ): Promise<string> {
-  const first = await ask(false);
-  if (first.unavailable) {
-    log.warn('quick model unavailable -> rule summary');
-    return deriveRuleSummaryTitle(sourceText, language, { avoidFragment: true });
+  for (const strict of [false, true]) {
+    const { title, unavailable } = await ask(strict);
+    if (unavailable || !title) {
+      log.warn(unavailable ? 'quick model unavailable -> rule summary' : 'quick model returned no title -> rule summary');
+      break;
+    }
+    const reason = titleRejection(title, sourceText);
+    if (!reason) {
+      log.info(strict ? 'title from quick model (strict retry)' : 'title from quick model', { title });
+      return title;
+    }
+    const label = strict && reason === 'title echo detected' ? 'retry still echo' : reason;
+    log.warn(`${label} -> ${strict ? 'rule summary' : 'retry'}`, { title });
   }
-  const firstHasCommand = first.title !== null && stripShellCommandFragments(first.title) !== first.title;
-  if (first.title && !firstHasCommand && !isEchoSessionTitle(first.title, sourceText)) {
-    log.info('title from quick model', { title: first.title });
-    return first.title;
-  }
-  if (!first.title) {
-    log.warn('quick model returned no title -> rule summary');
-    return deriveRuleSummaryTitle(sourceText, language, { avoidFragment: true });
-  }
-  log.warn(firstHasCommand ? 'title contains shell command -> retry' : 'title echo detected -> retry', { title: first.title });
-  const retry = await ask(true);
-  const retryHasCommand = retry.title !== null && stripShellCommandFragments(retry.title) !== retry.title;
-  if (retry.title && !retryHasCommand && !isEchoSessionTitle(retry.title, sourceText)) {
-    log.info('title from quick model (strict retry)', { title: retry.title });
-    return retry.title;
-  }
-  log.warn(retryHasCommand ? 'title contains shell command -> rule summary' : 'retry still echo -> rule summary', { title: retry.title });
-  return deriveRuleSummaryTitle(sourceText, language, { avoidFragment: true });
+  // Strip connector directives only here, leaving prompt input and folder naming unchanged.
+  const task = stripLeadingInternalToolDirective(sourceText, true);
+  return deriveRuleSummaryTitle(task, language, { avoidFragment: true });
 }
