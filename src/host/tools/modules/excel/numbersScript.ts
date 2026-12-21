@@ -1,4 +1,4 @@
-// osascript passes a single JSON argument to run. Never interpolate request data here.
+// The native runner passes a single JSON argument to run. Never interpolate request data here.
 export const NUMBERS_SCRIPT = String.raw`
 function run(argv) {
   var p = JSON.parse(argv[0]);
