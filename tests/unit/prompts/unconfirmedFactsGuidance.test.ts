@@ -24,5 +24,6 @@ describe('unconfirmed facts in copy-ready previews', () => {
     expect(prompt).toContain('Tell the user which placeholders you used.\nPlaceholders are for visuals only.');
     expect(prompt).toContain('or add any part of the venue name to a title, label or signature the user did not write; leave it out and name it after the draft.');
     expect(prompt).toContain('Unless the user asks to translate or reword, the copy keeps the exact title on one line and every user phrase character for character');
+    expect(prompt).toContain('Copy and layout hold only the title and the details the user gave or confirmed, one per line: no eyebrow, header, footer or signature lines, and the venue only in its location line.');
   });
 });
