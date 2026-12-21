@@ -925,6 +925,8 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
         );
         if (result) {
           logger.info('Session moved to background', { sessionId });
+          void import('./taskNoticeStore').then(({ offerDesktopNotifications }) => offerDesktopNotifications())
+            .catch((error) => logger.warn('Notification preference unavailable', { error }));
         }
         return result ?? false;
       } catch (error) {
