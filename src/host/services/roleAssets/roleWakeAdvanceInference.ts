@@ -95,7 +95,7 @@ const UNFINISHED = /没(?:有)?(?:做完|完成|处理完|解决|办结|清[零�
 // A report can describe someone else's backlog and explicitly say the role has no action.
 // Explicit assignment denials are local to a clause. Only a reply-wide
 // disclaimer can discount other descriptive mentions in that same reply.
-const NOT_ASSIGNED = /(?:并非|不是|未曾?|没有)被?(?:指派|分配)给我|(?:并非|不是)我的待办|(?:\bnot|\bnever|n['’]t) assigned to me\b/i;
+const NOT_ASSIGNED = /(?:并非|不是|未曾?|没有)被?(?:指派|分配|留|交)给我|(?:并非|不是)我的待办|(?:\bnot|\bnever|n['’]t) (?:assigned to me|my (?:remaining )?to-?dos?)\b/i;
 const CONDITIONAL_OFFER = /我可以.*(?:先问你|先征得|等你确认)|\bI can\b.*\b(?:with your approval|if you agree)\b/i;
 const USER_CONFIRMATION = /(?:需要|建议由|还得)你(?:确认|核实|决定)/;
 const SELF_ASSIGNED = /我(?:自己|这边)?(?:还|仍)?(?:有|负责|需要|要|得|的)|由我(?:来|负责)|\b(?:my to-?dos?|I (?:have|need to|must))\b/i;
