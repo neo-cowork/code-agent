@@ -1,3 +1,4 @@
+import { previewArtifact } from './previewArtifact';
 import { BROWSER_HOST_TIMEOUTS } from '../../../shared/constants/timeouts';
 import { ASSET, VERSION, diagnostic, type BrowserRequest, type ChildMessage, type ParentMessage } from './protocol';
 import { renderPdf } from './renderPdf';
@@ -19,11 +20,12 @@ function send(message: ChildMessage, terminal = false) {
 }
 
 async function run(request: BrowserRequest) {
-  const { requestId, resolver, payload, deadline } = request;
+  const { requestId, resolver, deadline } = request;
   const { signal } = controller;
   try {
-    if (request.version !== VERSION || request.operation !== 'htmlToPdf'
-      || typeof payload?.html !== 'string' || !Number.isFinite(deadline)) {
+    if (request.version !== VERSION || !(request.operation === 'htmlToPdf'
+      ? typeof request.payload?.html === 'string'
+      : request.operation === 'artifactPreviewHealth' && typeof request.payload?.filePath === 'string') || !Number.isFinite(deadline)) {
       send({ type: 'error', requestId, code: 'host-job-failed' }, true);
       return;
     }
@@ -31,14 +33,17 @@ async function run(request: BrowserRequest) {
       send({ type: 'error', requestId, code: 'host-timeout' }, true);
       return;
     }
-    const value = await renderPdf(payload.html, {
+    const options = {
       ...resolver,
       prepareRuntimeAsset: () => new Promise<boolean>((resolve) => {
         signal.throwIfAborted();
         prepared = resolve;
         send({ type: 'prepare', requestId, assetId: ASSET });
       }),
-    }, signal);
+    };
+    const value = request.operation === 'htmlToPdf'
+      ? await renderPdf(request.payload.html, options, signal)
+      : await previewArtifact(request.payload, options, signal);
     signal.throwIfAborted();
     send({ type: 'result', requestId, value }, true);
   } catch (error) {

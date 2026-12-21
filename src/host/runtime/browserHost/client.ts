@@ -5,7 +5,7 @@ import { BROWSER_HOST_TIMEOUTS as limits } from '../../../shared/constants/timeo
 import { getUserDataPath } from '../../platform/appPaths';
 import { createLogger } from '../../services/infra/logger';
 import { prepareAsset } from './assetBridge';
-import { ASSET, BROWSER_HOST_BUNDLE, VERSION, type BrowserRequest, type ChildMessage, type ParentMessage } from './protocol';
+import { ASSET, BROWSER_HOST_BUNDLE, VERSION, type BrowserOperations, type BrowserResult, type BrowserRequest, type ChildMessage, type ParentMessage } from './protocol';
 
 const logger = createLogger('BrowserHost');
 const queue = new Set<() => void>();
@@ -20,9 +20,22 @@ function childEnvironment(): NodeJS.ProcessEnv {
     allowed.has(process.platform === 'win32' ? key.toUpperCase() : key) || /^AGENT_NEO_.*RUNTIME.*(?:ROOT|MANIFEST)$/.test(key)));
 }
 
-function execute(request: BrowserRequest, signal: AbortSignal): Promise<Buffer> {
+function isPreviewSummary(value: BrowserResult): value is BrowserOperations['artifactPreviewHealth']['result'] {
+  return !!value && typeof value === 'object' && !Buffer.isBuffer(value)
+    && typeof value.attempted === 'boolean' && typeof value.passed === 'boolean'
+    && (value.skipped === undefined || typeof value.skipped === 'boolean')
+    && (value.checkerFailed === undefined || typeof value.checkerFailed === 'boolean')
+    && (value.route === undefined || typeof value.route === 'string')
+    && Array.isArray(value.findings) && value.findings.every(item =>
+      item && typeof item.code === 'string' && typeof item.message === 'string')
+    && Array.isArray(value.failures) && value.failures.every(item => typeof item === 'string')
+    && Array.isArray(value.checks) && value.checks.every(item => typeof item === 'string');
+}
+
+function execute(request: BrowserRequest, signal: AbortSignal): Promise<BrowserResult> {
   return new Promise((resolve, reject) => {
     if (Date.now() >= request.deadline) return reject(new Error('host-timeout'));
+    const startedAt = Date.now();
     const child = fork(path.join(__dirname, BROWSER_HOST_BUNDLE), [], {
       execPath: process.execPath,
       execArgv: [],
@@ -31,7 +44,7 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<Buffer> 
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
     const { requestId } = request;
-    let result: Buffer | undefined;
+    let result: BrowserResult | undefined;
     let failure: string | undefined;
     let detail: string | undefined;
     let started = false;
@@ -80,7 +93,7 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<Buffer> 
           });
           break;
         case 'result':
-          if (!Buffer.isBuffer(message.value)) return crash();
+          if (request.operation === 'htmlToPdf' ? !Buffer.isBuffer(message.value) : !isPreviewSummary(message.value)) return crash();
           result = message.value;
           break;
         case 'error':
@@ -97,6 +110,7 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<Buffer> 
     });
     // close follows exit (or failed spawn) and IPC closure. Never release the slot on a message.
     child.once('close', (code, exitSignal) => {
+      logger.info('Browser job settled', { operation: request.operation, durationMs: Date.now() - startedAt, childPid: child.pid });
       clearTimeout(escalation);
       signal.removeEventListener('abort', cancel);
       if (failure || code !== 0 || !result) {
@@ -108,15 +122,20 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<Buffer> 
   });
 }
 
+export function runBrowserJob<K extends keyof BrowserOperations>(
+  operation: K,
+  payload: BrowserOperations[NoInfer<K>]['payload'],
+  options?: { signal?: AbortSignal; deadline?: number },
+): Promise<BrowserOperations[K]['result']>;
 export function runBrowserJob(
   operation: BrowserRequest['operation'],
   payload: BrowserRequest['payload'],
   { signal, deadline = Date.now() + limits.job }: { signal?: AbortSignal; deadline?: number } = {},
-): Promise<Buffer> {
+): Promise<BrowserResult> {
   if (signal?.aborted) return Promise.reject(new Error('host-cancelled'));
   if (!Number.isFinite(deadline) || deadline <= Date.now()) return Promise.reject(new Error('host-timeout'));
   const controller = new AbortController();
-  return new Promise<Buffer>((resolve, reject) => {
+  return new Promise<BrowserResult>((resolve, reject) => {
     function stop(reason: string) {
       if (queue.delete(start)) {
         cleanup();
@@ -135,14 +154,14 @@ export function runBrowserJob(
     function start() {
       queue.delete(start);
       busy = true;
-      const request: BrowserRequest = {
+      const request = {
         type: 'request', version: VERSION, requestId: randomUUID(), operation, payload, deadline,
         resolver: {
           cwd: process.cwd(), dirname: __dirname, userDataPath: getUserDataPath(),
           resourcesPath: (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath,
           allowBareModule: true,
         },
-      };
+      } as BrowserRequest;
       execute(request, controller.signal).then(resolve, reject).finally(() => {
         cleanup();
         busy = false;
