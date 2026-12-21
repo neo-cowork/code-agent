@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { SurfaceSessionControlActionV1 } from '@shared/contract/surfaceExecution';
-import type { RendererSurfaceSessionProjectionV1 } from '../../../utils/surfaceExecutionProjection';
+import { selectBrowserWaitForUserV1, type RendererSurfaceSessionProjectionV1 } from '../../../utils/surfaceExecutionProjection';
 import type { SurfaceExecutionTranslationsV1 } from '../../../i18n/surfaceExecution';
 import { Button, type ButtonVariant } from '../../primitives';
 import type { SurfaceExecutionControlHandlerV1 } from './types';
@@ -27,6 +27,7 @@ export function SurfaceControls({ session, copy, onControl, compact }: SurfaceCo
   const [pending, setPending] = useState<SurfaceSessionControlActionV1 | null>(null);
   const [failed, setFailed] = useState(false);
   const actions = surfaceControlActions(session);
+  const hasDone = compact && session.session.state === 'waiting_human' && selectBrowserWaitForUserV1(session);
   const readonly = actions.length === 0 && (session.source === 'compat' || !session.writable);
 
   const requestControl = async (action: SurfaceSessionControlActionV1) => {
@@ -60,7 +61,10 @@ export function SurfaceControls({ session, copy, onControl, compact }: SurfaceCo
 
       {!readonly && actions.length > 0 && onControl ? (
         <div className="mt-2 flex flex-wrap gap-2">
-          {actions.filter(action => !compact || action !== 'end_session' || !actions.includes('stop')).map((action) => (
+          {actions.filter(action => {
+            if (hasDone && action === 'resume') return false;
+            return !compact || action !== 'end_session' || !actions.includes('stop');
+          }).map((action) => (
             <Button
               key={action}
               type="button"

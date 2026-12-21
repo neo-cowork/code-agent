@@ -51,7 +51,7 @@ it('reserves focus before a delegated browser starts, preserving other backgroun
 
 it.each([true, false])('does not reveal task activity for delegated downloads and forms, collapsed=%s', collapsed => {
   useAppStore.setState({ workbenchCollapsed: collapsed, workbenchTabs: ['preview:slides.pptx'] });
-  for (const content of ['请委派助手下载报表', '请帮我填写申请表', 'Download my report', 'Fill out the form']) {
+  for (const content of ['请委派助手下载报表', '请帮我填写申请表', 'Download my report', 'Fill out the form', 'Use the Neo managed browser in the background']) {
     useAppStore.getState().syncTaskWorkbenchForActivity(conversationId, isBrowserTask(content) ? null : content);
     expect(useAppStore.getState().workbenchCollapsed).toBe(collapsed);
     expect(useAppStore.getState().activeWorkbenchTab).toBe('preview:slides.pptx');
@@ -168,6 +168,18 @@ it('pins the selected parallel task and keeps controls bound when the other task
   await waitFor(() => expect(bridge.invokeDomain).toHaveBeenCalledWith(expect.anything(), 'control', {
     version: 1, conversationId, surfaceSessionId: 'surface-news', action: 'pause',
   }));
+});
+
+it('offers one hand-back action when the site asks for a manual sign-in check', () => {
+  const task = surfaceSession({ id: 'orders', title: 'Sign in', state: 'waiting_human' });
+  task.availableControls = ['resume', 'stop', 'end_session'];
+  task.events = [{ ...task.events[0], phase: 'human', status: 'waiting',
+    operation: { action: 'wait_for_user', risk: 'control' }, availableControls: task.availableControls }];
+  publish(task);
+  render(view);
+  expect(screen.getByTestId('surface-human-takeover-done')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /^继续:/ })).toBeNull();
+  expect(screen.getByText('停止')).toBeTruthy();
 });
 
 it('reports a failed navigation even if closing the browser succeeded', () => {

@@ -12,7 +12,7 @@ import { requestSurfaceIntent } from './surfaceIntentRuntime';
 // It must not consume the turn's focus before the user can see the page or keep reading a file.
 export function isBrowserTask(text: string): boolean {
   return wantsBrowserScene(text)
-    || /下载|填(?:写|报)?.{0,8}表|查(?:看|询)?订单|(?:用|启动|通过|在).{0,8}(?:浏览器|网页|网站)|(?:调研|浏览|访问|查找|核对).{0,60}(?:网页|网站|https?:\/\/)|\b(?:download|fill (?:in |out )?(?:the |a )?form|check (?:my )?orders?|(?:use|using|via|in) (?:the |a )?(?:managed )?(?:browser|chrome)|(?:research|visit).{0,60}https?:\/\/)/i.test(text);
+    || /下载|填(?:写|报)?.{0,8}表|查(?:看|询)?订单|(?:用|启动|通过|在).{0,8}(?:浏览器|网页|网站)|(?:调研|浏览|访问|查找|核对).{0,60}(?:网页|网站|https?:\/\/)|\b(?:download|fill (?:in |out )?(?:the |a )?form|check (?:my )?orders?|(?:use|using|via|in) (?:the |a )?(?:neo )?(?:managed )?(?:browser|chrome)|(?:research|visit).{0,60}https?:\/\/)/i.test(text);
 }
 
 function wantsBrowserScene(text: string): boolean {
