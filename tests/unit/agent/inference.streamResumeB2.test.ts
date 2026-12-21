@@ -285,6 +285,22 @@ describe('contextAssembly inference —— B2 诚实分段与重发收编（ADR-
     }));
   });
 
+  it('starts the retry without spaces from a whitespace-only stream break', async () => {
+    const persistMessage = vi.fn().mockResolvedValue(undefined);
+    const ctx = buildCtx({ persistMessage });
+    ctx.runtime.modelRouter.inference = vi.fn(async (_messages, _tools, _cfg, onStream?: StreamCallback) => {
+      await onStream?.({ type: 'text', content: '  ' });
+      await onStream?.({ type: 'stream_break', error: 'ECONNRESET' });
+      await onStream?.({ type: 'text', content: '  Preparing' });
+      return { type: 'text' as const, content: '  Preparing', finishReason: 'stop' };
+    });
+
+    await inference(ctx);
+
+    expect(persistMessage).not.toHaveBeenCalled();
+    expect(ctx.runtime.turn.lastStreamedContent).toBe('  Preparing');
+  });
+
   it('stream_break：断点 partial 带中断标记落库，续答另起一段不 append 拼缝，partial 不进重发上下文', async () => {
     const ctx = buildCtx({ persistMessage: vi.fn().mockResolvedValue(undefined) } as any);
     ctx.runtime.modelRouter.inference = vi.fn((_messages, _tools, _cfg, onStream?: StreamCallback) => {
