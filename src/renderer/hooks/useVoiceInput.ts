@@ -76,6 +76,7 @@ export interface UseVoiceInputReturn {
   errorCode: string | null;
   /** 本机识别缺的那一件（host 结构化字段，和 errorCode 一起设置、一起清空） */
   missingComponent: SpeechMissingComponent | null;
+  missingCredential?: SpeechTranscribeResult['missingCredential'];
   /** 最近一次转写结果 */
   lastResult: SpeechTranscribeResult | null;
   /** 当前输入音量，0-1 */
@@ -788,6 +789,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     error,
     errorCode,
     missingComponent,
+    missingCredential: errorCode === 'SPEECH_NO_CHANNEL' ? lastResult?.missingCredential : undefined,
     lastResult,
     inputLevel,
     partialText,
