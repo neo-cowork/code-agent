@@ -275,6 +275,38 @@ describe('编辑器工作文件夹行（桌面壳）', () => {
 });
 
 describe('编辑器工作文件夹行（web 构建）', () => {
+  it('shows the source conversation folder without saving it on focus and blur', async () => {
+    platform.tauri = false;
+    useSessionStore.setState({ sessions: [{ id: 'notes', workingDirectory: '/srv/notes' }] } as never);
+    const job = makeJob({
+      action: { type: 'agent', agentType: 'default', prompt: 'Read notes', context: { sourceSessionId: 'notes' } },
+    });
+    render(<CronJobEditor isOpen job={job} onClose={() => undefined} />);
+    fireEvent.click(await screen.findByText('执行动作'));
+    const field = screen.getByTestId('cron-working-folder-input') as HTMLInputElement;
+    expect(field.value).toBe('/srv/notes');
+    expect(screen.getByText(/沿用来源对话/)).toBeTruthy();
+    fireEvent.focus(field);
+    fireEvent.blur(field);
+    expect((await saveEdit()).metadata).toEqual({});
+  });
+
+  it('prefers an explicit folder and reverts to inheritance when cleared', async () => {
+    platform.tauri = false;
+    useSessionStore.setState({ sessions: [{ id: 'notes', workingDirectory: '/srv/notes' }] } as never);
+    const job = makeJob({ metadata: { sourceSessionId: 'notes', workingDirectory: '/srv/project' } });
+    render(<CronJobEditor isOpen job={job} onClose={() => undefined} />);
+    fireEvent.click(await screen.findByText('执行动作'));
+    const field = screen.getByTestId('cron-working-folder-input') as HTMLInputElement;
+    expect(field.value).toBe('/srv/project');
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '' } });
+    expect(field.value).toBe('');
+    fireEvent.blur(field);
+    expect(field.value).toBe('/srv/notes');
+    expect((await saveEdit()).metadata).toEqual({ sourceSessionId: 'notes' });
+  });
+
   it('退回路径输入框，输入后保存进 metadata', async () => {
     platform.tauri = false;
     render(<CronJobEditor isOpen job={makeJob()} onClose={() => undefined} />);
