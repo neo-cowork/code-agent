@@ -28,7 +28,7 @@ describe('meeting-summary skill prompt: source fidelity', () => {
   it('参会人须有出席或发言依据，每处数字保留方向词', () => {
     expect(prompt).toContain('只列来源明确出席或在会上发言的人或角色');
     expect(prompt).toContain('仅被提及的人或部门不列入');
-    expect(prompt).toContain('来源未列参会名单时写“来源未列出”');
+    expect(prompt).toContain('来源未列参会名单时只写“来源未列出”五个字，立即换行，不追加姓名、角色或说明');
     expect(prompt).toContain('每处引用数字都要原样保留来源的方向词（慢/快、高/低、上升/下降）');
   });
 
