@@ -52,6 +52,12 @@ async function taskFromHandoff(prompt: string, descriptions: unknown[] = [undefi
   const turn = TurnState.forTest({ currentTurnId: turnId, effortLevel: 'medium' } as never);
   turn.beginRun(prompt);
   turn.beginTurn(turnId, 'naming-iteration');
+  if (prompt.includes('/ppt')) {
+    turn.activateSkill({
+      skillName: 'ppt', matchedText: '/ppt', matchKind: prompt.startsWith('/ppt') ? 'slash' : 'inline-slash',
+      source: 'builtin', basePath: 'skills/ppt', aliases: [], confidence: 1,
+    });
+  }
   const ctx = {
     sessionId: 'fg-handoff-naming',
     runId: 'naming-run',
@@ -281,5 +287,20 @@ describe('draft deletion through foreground denial and delegate admission', () =
     await vi.waitFor(() => expect(center.list(sessionId).find(t => t.id === queued.id)?.status).toBe('running'));
     finish(queued.id);
     expect(center.list(sessionId).find(t => t.id === queued.id)).toMatchObject({ status: 'failed', leftoverPaths: [target] });
+  });
+});
+
+describe('slash skill handoff titles', () => {
+  it.each([
+    ['en', 'Use the /ppt skill (corporate style, just do it directly): read notes-a.md and turn it into a 5-slide deck.', 'read notes-a.md'],
+    ['zh', '请使用 /ppt 技能（企业风格，不需要向我确认，直接做就好）：读取会议纪要.md，制作五页演示文稿。', '读取会议纪要.md，制作五页演示文稿'],
+    ['en', '/ppt Summarize notes with the weekly numbers', 'Summarize notes'],
+    ['zh', '用/ppt技能（商务风（简洁））整理周报', '整理周报'],
+  ])('FB-4856 %s %s', async (language, prompt, title) => {
+    settings.ui.language = language;
+    const task = await taskFromHandoff(prompt);
+    expect(task.title).not.toMatch(/[()（）]|^Use the skill|\b(and|the|to|of|with|for)$/iu);
+    expect(task.title).toBe(title);
+    expect(task.shortName).not.toMatch(/^(交接|handoff|Background task|后台任务)$/i);
   });
 });

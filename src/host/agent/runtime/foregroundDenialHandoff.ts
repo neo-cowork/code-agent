@@ -190,11 +190,34 @@ function fallbackHandoffName(): string {
   return resolveSessionTaskResultLocale() === 'en' ? 'Background task' : '后台任务';
 }
 
-function handoffTitle(userText: string): string {
-  const text = userText.replace(/\s+/g, ' ').replace(HANDOFF_PATH, ' ').replace(/ +/g, ' ').trim();
+function handoffTitle(userText: string, invocation?: RuntimeContext['turn']['activeSkillInvocation']): string {
+  let request = userText;
+  const slashSkill = invocation?.matchedText && (invocation.matchKind === 'slash' || invocation.matchKind === 'inline-slash');
+  if (slashSkill) {
+    const token = invocation.matchedText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const wrapper = new RegExp(
+      String.raw`(?:\buse\s+(?:the\s+)?|(?:使用|用)\s*)?(?<![\w./~-])${token}(?![\w/-]|\.\w)(?:\s*技能|\s+skill\b)?`,
+      'iu',
+    );
+    request = request.replace(wrapper, ' ');
+  }
+  // Skip nested asides, including an unfinished final aside, before measuring the title.
+  let depth = 0;
+  let main = '';
+  for (const char of request) {
+    if (char === '(' || char === '（') {
+      if (depth++ === 0) main += ' ';
+    } else if (char === ')' || char === '）') {
+      if (depth) depth--;
+    } else if (!depth) {
+      main += char;
+    }
+  }
+  const text = main.replace(/\s+/g, ' ').replace(HANDOFF_PATH, ' ').replace(/ +/g, ' ').trim();
   const sentenceEnd = text.search(/[。！？!?]/u);
   const sentence = sentenceEnd > 0 ? text.slice(0, sentenceEnd) : text;
-  const cleaned = sentence.replace(HANDOFF_FILLER, '').replace(CJK_SPACE, '');
+  const phrase = sentence.replace(HANDOFF_FILLER, '').replace(CJK_SPACE, '');
+  const cleaned = slashSkill ? phrase.replace(/^[\s:：,，]+/u, '').replace(/^to\s+/i, '') : phrase;
   const chars = Array.from(cleaned);
   let title = cleaned;
   if (chars.length > HANDOFF_TITLE_MAX_CODE_POINTS) {
@@ -214,6 +237,10 @@ function handoffTitle(userText: string): string {
       const boundary = chars[HANDOFF_TITLE_MAX_CODE_POINTS] === ' ' ? prefix.length : prefix.lastIndexOf(' ');
       title = boundary > 0 ? prefix.slice(0, boundary) : '';
     }
+  }
+  if (slashSkill) {
+    if (chars.length > HANDOFF_TITLE_MAX_CODE_POINTS) title = title.split(/\s+and\s+/i, 1)[0];
+    title = title.replace(/(?:[\s\p{P}~]|\b(?:and|the|to|of|with|for))+$/iu, '');
   }
   return title.replace(/[\s\p{P}~]+$/u, '') || fallbackHandoffName();
 }
@@ -339,7 +366,7 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
       logger.info('Parked browser window not attached: new request', { sessionId: ctx.sessionId });
     }
     plan += bouncedExcelNote(handedOffCalls);
-    const title = deletion?.title ?? handoffTitle(earlierRequest || userText);
+    const title = deletion?.title ?? handoffTitle(earlierRequest || userText, ctx.turn.activeSkillInvocation);
     const args: Record<string, unknown> = {
       title,
       short_name: deletion?.shortName ?? handoffShortName(handedOffCalls, title),
