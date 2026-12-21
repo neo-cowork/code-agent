@@ -7,6 +7,7 @@ import Database from 'better-sqlite3';
 import nodemailer from 'nodemailer';
 import { SMTPServer } from 'smtp-server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EDITABLE_PERMISSION_TIMEOUT_MS } from '../../../src/shared/contract/permissionEdit';
 import type { IPCRequest, IPCResponse } from '../../../src/shared/ipc';
 import type { MailboxConnectionSettings } from '../../../src/shared/contract/settings';
 
@@ -20,6 +21,21 @@ const SESSION_ID = 'follow-up-send-session';
 const CODE = 'hermetic-auth-code';
 
 const state = vi.hoisted(() => ({ db: null as Database.Database | null }));
+
+// The production lazy require bypasses Vitest module mocks. Supply only the SQLite port.
+vi.mock('../../../src/host/agent/agentOrchestrator', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/host/agent/agentOrchestrator')>();
+  const { PendingApprovalRepository } = await import('../../../src/host/services/core/repositories/PendingApprovalRepository');
+  return {
+    ...actual,
+    AgentOrchestrator: class extends actual.AgentOrchestrator {
+      constructor(config: ConstructorParameters<typeof actual.AgentOrchestrator>[0]) {
+        if (!state.db) throw new Error('Missing mailbox test database');
+        super({ ...config, pendingApprovalRepo: new PendingApprovalRepository(state.db) });
+      }
+    },
+  };
+});
 
 vi.mock('../../../src/host/services/core/databaseService', async () => {
   const { SessionRepository } = await import('../../../src/host/services/core/repositories/SessionRepository');
@@ -246,12 +262,24 @@ describe('mailboxFollowUpSend through ToolExecutor and the orchestrator', () => 
     };
   }
 
+  function expectApproval(id: string, status: 'pending' | 'approved' | 'rejected', feedback?: string) {
+    if (!state.db) throw new Error('Missing mailbox test database');
+    const rows = state.db.prepare(
+      "SELECT id, kind, status, feedback FROM pending_approvals WHERE id = ? OR status = 'pending'",
+    ).all(id);
+    expect(rows).toEqual([expect.objectContaining({
+      id, kind: 'tool_approval', status, ...(feedback === undefined ? {} : { feedback }),
+    })]);
+  }
+
   async function raise(payload: Record<string, unknown>) {
     const pending = action('mailboxFollowUpSend', payload);
     await vi.waitFor(() => {
       expect(orchestrator.getPendingPermissionRequests()).toHaveLength(1);
     }, { timeout: 15000 });
     const request = orchestrator.getPendingPermissionRequests()[0];
+    expect(request.parentToolUseId).toBeUndefined();
+    expectApproval(request.id, 'pending');
     return { pending, request };
   }
 
@@ -275,9 +303,23 @@ describe('mailboxFollowUpSend through ToolExecutor and the orchestrator', () => 
     expect(row(id).nudge_sent_at).toBeNull();
     orchestrator.handlePermissionResponse(request.id, 'deny');
     await expect(pending).resolves.toMatchObject({ success: true, data: null });
+    expectApproval(request.id, 'rejected');
     expect(sendMailCalls).toBe(0);
     expect(messages).toHaveLength(0);
     expect(row(id)).toMatchObject({ status: 'open', nudge_sent_at: null });
+  }, 30000);
+
+  it('rejects the forced mailbox approval on timeout without sending', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { pending, request } = await raise({ sessionId: SESSION_ID, id: seed() });
+      await vi.advanceTimersByTimeAsync(EDITABLE_PERMISSION_TIMEOUT_MS);
+      expectApproval(request.id, 'rejected', 'attended approval timed out');
+      await expect(pending).resolves.toMatchObject({ success: true, data: null });
+      expect(sendMailCalls).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   }, 30000);
 
   it('submitting an edited body still raises permission_request and sends zero SMTP until approved', async () => {
@@ -302,6 +344,7 @@ describe('mailboxFollowUpSend through ToolExecutor and the orchestrator', () => 
     expect(sendMailCalls).toBe(0);
     orchestrator.handlePermissionResponse(request.id, 'allow', { to: [ADDRESS], content: edited });
     const response = await pending;
+    expectApproval(request.id, 'approved');
     expect(response).toMatchObject({ success: true, data: { status: 'open', nudgeSent: true, canSend: false } });
     expect(sendMailCalls).toBe(1);
     expect(messages).toHaveLength(1);
