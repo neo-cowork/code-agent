@@ -1,3 +1,7 @@
+// @vitest-environment jsdom
+import { fireEvent, render } from '@testing-library/react';
+import { isNativeDesktopAvailable } from '../../../src/renderer/services/nativeDesktop';
+import { zh } from '../../../src/renderer/i18n/zh';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -5,6 +9,7 @@ import { DEFAULT_SPEECH_INPUT_SETTINGS } from '../../../src/shared/contract';
 import type { UseVoiceInputReturn } from '../../../src/renderer/hooks/useVoiceInput';
 
 vi.mock('../../../src/renderer/services/nativeDesktop', () => ({
+  isNativeDesktopAvailable: vi.fn(() => true),
   openNativeDesktopSystemSettings: vi.fn(),
 }));
 
@@ -112,6 +117,19 @@ describe('VoiceInputButton', () => {
     expect(html).toContain('边说边出字');
     expect(html).toContain('重试');
     expect(html).toContain('关闭');
+  });
+
+  it('shows browser site settings guidance and restarts recording on web retry', () => {
+    vi.mocked(isNativeDesktopAvailable).mockReturnValueOnce(false);
+    setHookState({ status: 'error', error: '请允许麦克风权限', errorCode: 'MICROPHONE_PERMISSION_DENIED' });
+    const view = render(<VoiceInputButton voice={voiceState} />);
+    expect(view.getByText(zh.voiceInputButton.browserMicBlocked)).toBeTruthy();
+    expect(view.getByRole('button', { name: '关闭' })).toBeTruthy();
+    expect(view.queryByRole('button', { name: '打开设置' })).toBeNull();
+    fireEvent.click(view.getByRole('button', { name: '重试' }));
+    expect(voiceState.clearError).toHaveBeenCalledTimes(1);
+    expect(voiceState.start).toHaveBeenCalledTimes(1);
+    view.unmount();
   });
 
   it('links microphone permission failures to system settings', () => {

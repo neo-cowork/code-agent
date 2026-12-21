@@ -13,7 +13,7 @@ import { AlertCircle, Loader2, Mic, RotateCcw, X } from 'lucide-react';
 import { DEFAULT_SPEECH_INPUT_SETTINGS } from '@shared/contract';
 import { WHISPER_DEFAULT_MODEL } from '@shared/constants/voice';
 import type { UseVoiceInputReturn } from '../../../../hooks/useVoiceInput';
-import { getAudioCaptureStatus, openNativeDesktopSystemSettings } from '../../../../services/nativeDesktop';
+import { getAudioCaptureStatus, isNativeDesktopAvailable, openNativeDesktopSystemSettings } from '../../../../services/nativeDesktop';
 import { useI18n } from '../../../../hooks/useI18n';
 import { useAppStore } from '../../../../stores/appStore';
 import { classifyVoiceInputError } from '../../../../utils/voiceInputError';
@@ -126,6 +126,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   // 错误分类（现象 8）：host 会把 TLS/网络失败也塞进 SPEECH_NO_CHANNEL，
   // 不能按 code 直接给「去设置」。分类细则见 utils/voiceInputError。
   const errorKind = classifyVoiceInputError(errorCode, error, missingComponent, missingCredential);
+  const browserMicBlocked = errorKind === 'mic-permission' && !isNativeDesktopAvailable();
   const effectiveSettings = settings ?? DEFAULT_SPEECH_INPUT_SETTINGS;
   // 桌面采集页的「一键准备」只会下载默认模型；这次转写用的就是 settings.localModel（hook 原样传给 host）。
   // 用户在设置里选了别的模型又没下载时，指去换模型，否则「去准备」之后还是同一张卡。
@@ -160,14 +161,14 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
         ? v.networkError
         : errorKind === 'unknown'
           ? v.genericError
-          : configError;
+          : browserMicBlocked ? v.browserMicBlocked : configError;
   const openVoiceSettings = { label: v.openVoiceSettingsButton, run: () => { clearError(); openSettingsTab('voiceInput'); } };
-  // 错误卡只留一个「去解决」的落点，落到哪由错误分类决定：麦克风权限 → 系统设置；
+  // 错误卡只留一个「去解决」的落点，落到哪由错误分类决定：桌面麦克风权限 → 系统设置，网页按提示授权后重试；
   // 缺所选的非默认模型 → 语音模型设置换模型；缺转写程序/默认语音模型 → 桌面采集页给「一键准备」时去那里，
   // 不给时（或还在问）→ 语音输入设置 / 先不给；缺 ffmpeg（应用内装不了，只能改用云端）和其余配置问题
   // → 语音输入设置；网络/未知 → 重试（默认档，绝不掉进「去配置」）。
   const fixAction: { label: string; run: () => void } | null =
-    errorKind === 'mic-permission'
+    errorKind === 'mic-permission' && !browserMicBlocked
       ? { label: v.openSettingsButton, run: () => void openNativeDesktopSystemSettings('microphone') }
       : missingSelectedModel
         ? { label: v.changeModelButton, run: () => { clearError(); openSettingsTab('voiceModel'); } }
@@ -207,7 +208,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   }
 
   const getTitle = () => {
-    if (error) return `${v.errorTitlePrefix}${errorKind === 'local-setup' || missingCredential ? displayError : error}`;
+    if (error) return `${v.errorTitlePrefix}${browserMicBlocked || errorKind === 'local-setup' || missingCredential ? displayError : error}`;
     if (isTranscribing) return v.transcribingTitle;
     if (isRecording && silenceWarning) return v.silenceWarningTitle;
     if (isRecording) return `${v.recordingTitlePrefix}${formatDuration(duration)}${v.recordingTitleSuffix}`;
