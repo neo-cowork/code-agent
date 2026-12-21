@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { deliveryExperienceEn, deliveryExperienceZh } from '../../../src/renderer/i18n/deliveryExperience';
 import type { TraceTurn } from '@shared/contract/trace';
 import { ASK_USER_QUESTION_UNANSWERED_PREFIX } from '@shared/contract/askUserQuestion';
 import { getTurnThinkingSegments } from '../../../src/renderer/components/features/chat/ThinkingDigestBanner';
@@ -75,4 +76,24 @@ it('preserves unrelated refusals alongside an undelivered question in the same r
   for (const label of ['未能向你提问', 'Question could not be delivered']) {
     expect(getTurnThinkingSegments(turn, label).map(s => s.text)).toEqual([`${label}\n${otherReasons}`]);
   }
+});
+
+it.each([
+  [deliveryExperienceZh, '未能向你提问', '等待你的决定超时，已拒绝请求。'],
+  [deliveryExperienceEn, 'Question could not be delivered', 'The request was denied because the response timed out.'],
+] as const)('distinguishes a decision timeout from a missed question (#%#)', (locale, question, timeout) => {
+  const turn: TraceTurn = {
+    turnNumber: 1, turnId: 'turn', startTime: 1, status: 'completed',
+    nodes: [
+      { id: 'ask', timestamp: 1, type: 'tool_call', content: '', toolCall: {
+        id: 'q', name: 'AskUserQuestion', args: {}, success: true, result: ASK_USER_QUESTION_UNANSWERED_PREFIX,
+      } },
+      { id: 'after', timestamp: 2, type: 'assistant_text', content: '',
+        reasoning: '用户问题已按无头规则安全拒绝。\n等待用户决定超时，已按无头规则安全拒绝。' },
+    ],
+  };
+  const copy = locale.deliveryExperience;
+  const [segment] = getTurnThinkingSegments(turn, copy.questionUnavailable, copy.decisionTimeout);
+  expect(segment.text).toBe(`${question}\n${timeout}`);
+  expect(segment.text).not.toMatch(/CLI 模式|无头规则/);
 });

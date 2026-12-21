@@ -19,7 +19,7 @@ export interface TurnThinkingSegment {
 }
 
 /** 收集一轮内全部有效 reasoning 段，继续维持单个合并横幅。 */
-export function getTurnThinkingSegments(turn: TraceTurn, questionUnavailable?: string): TurnThinkingSegment[] {
+export function getTurnThinkingSegments(turn: TraceTurn, questionUnavailable?: string, decisionTimeout?: string): TurnThinkingSegment[] {
   const segments: TurnThinkingSegment[] = [];
   let missedQuestion = false;
   for (let index = 0; index < turn.nodes.length; index += 1) {
@@ -38,7 +38,7 @@ export function getTurnThinkingSegments(turn: TraceTurn, questionUnavailable?: s
     segments.push({
       id: node.id,
       text: missedQuestion && questionUnavailable
-        ? localizeQuestionReasoning(text, questionUnavailable)
+        ? localizeQuestionReasoning(text, questionUnavailable, decisionTimeout)
         : text,
       startedAt: node.timestamp,
       estimatedEndedAt: followingNode?.timestamp
