@@ -3,6 +3,18 @@ import { humanizeInternalText } from '../../src/shared/humanizeInternalText';
 import { detectInternalTextLeaks, type InternalTextFormat } from '../../src/shared/internalTextLeakDetect';
 
 describe('humanizeInternalText', () => {
+  it.each(['zh', 'en'] as const)('distinguishes file verification from prose in resumed thinking (%s)', (lang) => {
+    const report = 'The report file is 合同审查报告.md in the working folder. ';
+    const method = lang === 'en' ? 'reading the file' : '读取文件';
+    for (const prefix of ['Verified by ', 'The report was checked by ', 'Confirmed via ']) {
+      const visible = report + prefix + method + '.';
+      expect(humanizeInternalText(report + prefix + 'Read.', lang).text).toBe(visible);
+      expect(humanizeInternalText(visible, lang).text).toBe(visible);
+    }
+    const prose = 'Read the file. Sort by Read status. Written by Read. Verified by Read Receipts. Checked by Read-only access. Verified by Read.md.';
+    expect(humanizeInternalText(prose, lang).text).toBe(prose);
+  });
+
   it.each(['zh', 'en'] as const)('describes explicit Read limits in %s without changing ordinary verbs', (lang) => {
     const input = `Once the background task completes, I'll be notified. Then I'll Read the first 15 lines of the file (Read limit=15... actually "check only the first 15 lines" — use Read with limit=15) and answer the questions about fees.`;
     const instruction = lang === 'en' ? 'read only the first 15 lines' : '只读取前 15 行';

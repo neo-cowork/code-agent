@@ -167,22 +167,39 @@ const ISOLATED_TASK_FOLDER =
 // path a user typed, so only the file (or last folder) name is shown. Full paths and URLs are left alone.
 const ABBREVIATED_HOME_PATH_RE =
   /(?<![\w./~:-])\/(?:Users|home)\/(?:\.\.\.|…)\/(?:[^\s"'`<>|,;:=，。；：、（）()[\]{}!?！？/]+\/)*([^\s"'`<>|,;:=，。；：、（）()[\]{}!?！？/]+?)(?=\/?\.?(?:[\s"'`<>|,;:=，。；：、（）()[\]{}!?！？]|$))/g;
-// Tools named after ordinary verbs are relabelled only where the text says it calls them:
-// as a tool or call noun (`one Read call`), or in a list of tool names after a call verb
-// (`with ListDirectory and Read`). A capitalised word or hyphen after the list
-// (`Use Read Receipts`, `with Read-only`) keeps it as ordinary prose.
+// Match a complete reference before rendering any labels. Read/Edit/Write
+// need context even when the model capitalizes them in ordinary prose.
 const VERB_TOOL_RE = /\b(?:Read|Edit|Write)\b/g;
 const VERB_TOOL_NOUN_RE = /\b(Read|Edit|Write)(?=[ \t]+(?:tools?|calls?)\b)/g;
 // English labels (`Read file`) start with the same word, so a name already followed by `file` is not a token.
 const TOOL_TOKEN = `(?:(?:Read|Edit|Write)(?![ \\t]+file\\b)|Grep|Bash|${[...leakPatterns.internalToolNames].sort((a, b) => b.length - a.length).join('|')})\\b`;
 const TOOL_JOIN = '(?:,[ \\t]*|[ \\t]+(?:and|or)[ \\t]+)';
 const TOOL_JOIN_RE = new RegExp(TOOL_JOIN);
-const VERB_TOOL_AFTER_CALL_RE = new RegExp(
-  `\\b((?:[Uu]s(?:e|ing)|[Cc]all(?:ing)?|[Vv]ia|[Ww]ith)[ \\t]+)(${TOOL_TOKEN}(?:(?:${TOOL_JOIN}|/)${TOOL_TOKEN})*)(?![-/]|\\.\\w|[ \\t]+[A-Z])`,
+const TOOL_REFERENCE_RE = new RegExp(
+  `(?<![\\w./-])${TOOL_TOKEN}(?:(?:${TOOL_JOIN}|/)${TOOL_TOKEN})*(?![-/]|\\.\\w|[ \\t]+[A-Z])`,
   'g',
 );
-// A list of two or more tool names that includes one that is not an ordinary verb names tools anywhere.
-const TOOL_LIST_RE = new RegExp(`(?<![\\w-])${TOOL_TOKEN}(?:${TOOL_JOIN}${TOOL_TOKEN})+(?!-|[ \\t]+[A-Z])`, 'g');
+const CALL_CONTEXT = /\b(?:use|using|call|calling|via|with)[ \t]+$/i;
+const CHECK_CONTEXT = /\b(?:verified|checked|confirmed|validated)[ \t]+(?:by|via|with)[ \t]+$/i;
+
+function describeToolReferences(text: string, lang: InternalTextLanguage): string {
+  return text.replace(TOOL_REFERENCE_RE, (reference, offset: number) => {
+    const before = text.slice(Math.max(0, offset - 48), offset);
+    const after = text.slice(offset + reference.length);
+    // A completed check names the method, so describe the action in context.
+    // Require a boundary to exclude titles, filenames and phrases like "Read status".
+    const check = CHECK_CONTEXT.test(before) && /^[ \t]*(?:[.,;:!?。；，)\n]|$)/.test(after);
+    if (check && reference === 'Read') {
+      return lang === 'en' ? 'reading the file' : toolUserLabel(reference, lang);
+    }
+    if (!check && !CALL_CONTEXT.test(before)) {
+      const names = reference.split(TOOL_JOIN_RE);
+      if (names.length < 2 || names.every(name => /^(?:Read|Edit|Write)$/.test(name))) return reference;
+    }
+    return reference.replaceAll('/', ' / ').replace(VERB_TOOL_RE, name => toolUserLabel(name, lang));
+  });
+}
+
 const PATH_SPAN_DELIMITERS = new Set([
   '"', "'", '`', '<', '>', '|',
   ',', ':', ';', '=',
@@ -343,11 +360,7 @@ export function humanizeInternalText(
     (list) => list.replace(/\b(?:Edit|Read)\b/g, (name) => toolUserLabel(name, lang)));
 
   input = input.replace(VERB_TOOL_NOUN_RE, (name) => toolUserLabel(name, lang));
-  input = input.replace(VERB_TOOL_AFTER_CALL_RE, (_, call: string, tools: string) =>
-    call + tools.replaceAll('/', ' / ').replace(VERB_TOOL_RE, (name) => toolUserLabel(name, lang)));
-  input = input.replace(TOOL_LIST_RE, (tools) => (tools.split(TOOL_JOIN_RE).some((name) => !/^(?:Read|Edit|Write)$/.test(name))
-    ? tools.replace(VERB_TOOL_RE, (name) => toolUserLabel(name, lang))
-    : tools));
+  input = describeToolReferences(input, lang);
 
   input = input.replace(ISOLATED_TASK_FOLDER, (_, slash: string | undefined) =>
     slash ? '' : currentTaskFolderLabel[lang]);
