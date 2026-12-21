@@ -93,6 +93,14 @@ export class ParallelAgentCoordinatorRegistry {
     return coordinator;
   }
 
+  async reviseTeam(sessionId: string, parentRunId: string, id: string, body: string): Promise<void> {
+    const candidates = [...this.coordinators.values()].filter(c => {
+      const scope = c.getScope();
+      return scope?.sessionId === sessionId && scope.parentNativeRunId === parentRunId && c.isExecuting();
+    });
+    if (candidates.length === 1) await candidates[0].reviseScope(id, body);
+  }
+
   abortRun(ref: SwarmRunRef, reason = 'run_cancelled'): boolean {
     let aborted = false;
     for (const coordinator of this.coordinators.values()) {

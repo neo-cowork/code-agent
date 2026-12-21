@@ -249,7 +249,8 @@ class Controller implements AgentTeamDurableController {
   async markNodeDispatched(task: AgentTask, now = Date.now()): Promise<void> {
     this.assertMutable();
     const node = this.requireNode(task.id);
-    if (this.state.cancelled || this.state.pendingApprovalRefs.some(ref => ref.status !== 'approved')
+    if ((node.definition && !this.state.pendingApprovalRefs.length)
+      || this.state.cancelled || this.state.pendingApprovalRefs.some(ref => ref.status !== 'approved')
       || node.definition?.waitFor === 'observe') throw new Error('TEAM_DISPATCH_DENIED');
     if (node.status === 'dispatched') {
       throw new Error(`LOGICAL_RUN_STILL_RUNNING: ${task.id}`);
@@ -488,6 +489,9 @@ export class AgentTeamDurableRuntime implements AgentTeamDurableRuntimePort {
         parentRunId: input.parentRunId, runId: input.scope.runId, reason: 'parent_run_not_durable',
       });
     }
+    if (input.tasks.some(t => t.waitFor) && (!parentDurable || input.tasks.every(t => t.waitFor === 'observe'))) {
+      throw new Error('INVALID_TEAM_ROSTER');
+    }
     if (parentDurable) await this.parentHost.prepareAgentTeamChild({
       parentRunId: input.parentRunId,
       teamRunId: input.scope.runId,
@@ -497,7 +501,7 @@ export class AgentTeamDurableRuntime implements AgentTeamDurableRuntimePort {
       now,
     });
     const wake = input.tasks.some(t => t.waitFor);
-    if (wake && (!parentDurable || input.tasks.every(t => t.waitFor === 'observe'))) throw new Error('INVALID_TEAM_ROSTER');
+
     const state: AgentTeamCheckpointState = {
       ...(wake ? { resume: input.resume, revisions: [] } : {}),
       schemaVersion: AGENT_TEAM_CHECKPOINT_SCHEMA_VERSION,

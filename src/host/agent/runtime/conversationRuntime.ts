@@ -1,11 +1,7 @@
 import type { RunCancelReason } from '../../runtime/runContext';
 import { onlineVerification } from './foregroundNetworkTurn';
 // ConversationRuntime — main loop, step execution, cancellation and steering.
-import {
-  HostReasonCode,
-  type MessageAttachment,
-  type MessageMetadata,
-} from '../../../shared/contract';
+import { HostReasonCode, type MessageAttachment, type MessageMetadata } from '../../../shared/contract';
 import { type StructuredOutputConfig, type StructuredOutputResult, generateFormatCorrectionPrompt } from '../../agent/structuredOutput';
 import type { PlanningService } from '../../planning';
 import { getLangfuseService, getBudgetService } from '../../services';
@@ -1237,6 +1233,11 @@ export class ConversationRuntime {
     releaseDoomLoopHandbackForSteer(this.ctx.sessionId);
     if (resumePausedGoal) this.resume();
     if (metadata?.workbench?.runtimeInputMode === 'redirect') {
+      if (this.ctx.sessionId && this.ctx.runId && !metadata.workbench.targetAgentIds?.length) {
+        const { getParallelAgentCoordinatorRegistry } = await import('../parallelAgentCoordinatorRegistry');
+        await getParallelAgentCoordinatorRegistry().reviseTeam(this.ctx.sessionId, this.ctx.runId,
+          clientMessageId ?? crypto.randomUUID(), displayContent ?? newMessage);
+      }
       await persistInputRedirectReceipt(this.ctx, {
         newMessage,
         displayContent,

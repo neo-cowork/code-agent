@@ -20,6 +20,7 @@ import type { SwarmRunScope } from '../../shared/contract/swarm';
 import type { SubagentExecutorPort } from './subagentExecutorPort';
 import type { SubagentExecutionContext } from './subagentExecutorTypes';
 import { AgentFailureCode, inferAgentFailureCode } from '../../shared/contract/agentFailure';
+import { TeamWakeScheduler, teamMessage } from './teamWake';
 import { createTextMessage, getSpawnGuard, type AgentMessage } from './spawnGuard';
 import { forkSubagentEventPort } from './backgroundSubagentLiveProgress';
 import { rememberMemberEngine, resolveMemberEngine } from './memberRuntimeEngine';
@@ -34,7 +35,7 @@ import type { AgentTeamDurableController, AgentTeamCheckpointState } from './age
 import type { AgentTeamRecoveryDecision } from './agentTeamRecovery';
 import { restoreParallelAgentDurableState } from './parallelAgentDurableRecovery';
 import { createEmptyParallelAgentRecoveryRefs, resolveRecoveredTaskExecution } from './parallelAgentRecoveryRefs';
-import { DAGGraphSchedulerAdapter, GraphEventCompatibilityAdapter, GraphExecutorRegistry, GraphRunner, type GraphCheckpoint, type GraphExecutorPort, type GraphJsonValue, type GraphNodeResult, type GraphRunSpec } from '../orchestration';
+import { GraphEventCompatibilityAdapter, GraphExecutorRegistry, GraphRunner, type GraphCheckpoint, type GraphExecutorPort, type GraphJsonValue, type GraphNodeResult, type GraphRunSpec } from '../orchestration';
 import { buildParallelGraphSpec, compatibleParallelGraphCheckpoint, createSkippedParallelResult } from './parallelAgentGraphSpec';
 
 
@@ -79,6 +80,8 @@ export class ParallelAgentCoordinator extends EventEmitter {
   private abortControllers: Map<string, AbortController> = new Map();
   private taskDefinitions: Map<string, AgentTask> = new Map();
   private messageQueues: Map<string, AgentMessage[]> = new Map();
+  private wake?: TeamWakeScheduler;
+  private drained = new Map<string, string[]>();
   private cancelled = false;
   private cancelReason = 'cancelled';
   private sharedContext: SharedContext;
@@ -106,9 +109,6 @@ export class ParallelAgentCoordinator extends EventEmitter {
     this.sharedContext = createEmptySharedContext();
   }
 
-  /**
-   * Initialize coordinator with execution context
-   */
   initialize(context: {
     background?: boolean;
     waiterAgentId?: string;
@@ -171,9 +171,6 @@ export class ParallelAgentCoordinator extends EventEmitter {
     return getSubagentExecutor();
   }
 
-  /**
-   * Execute multiple agent tasks in parallel with dependency resolution
-   */
   async executeParallel(
     tasks: AgentTask[],
     compatibilitySink: GraphEventCompatibilityAdapter = new GraphEventCompatibilityAdapter({}),
@@ -206,7 +203,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
       this.cancelReason = 'cancelled';
     }
     this.taskDefinitions.clear();
-    this.messageQueues.clear();
+    if (!this.durableController?.getState().revisions) this.messageQueues.clear();
     for (const task of tasks) {
       const engine = resolveMemberEngine({
         agentId: task.id,
@@ -214,7 +211,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
       });
       this.taskDefinitions.set(task.id, { ...task, engine });
       rememberMemberEngine(task.id, engine);
-      this.messageQueues.set(task.id, []);
+      if (!this.messageQueues.has(task.id)) this.messageQueues.set(task.id, []);
     }
     let currentConcurrent = 0;
     let maxConcurrent = 0;
@@ -260,7 +257,8 @@ export class ParallelAgentCoordinator extends EventEmitter {
       },
       diagnostic: (error) => logger.warn('Agent Team Graph compatibility projection failed', error),
     });
-    const graphSpec = buildParallelGraphSpec(tasks, this.executionContext!, this.config, this.scope, this.durableController);
+    const wake = this.wake = new TeamWakeScheduler(tasks, this.messageQueues);
+    const graphSpec = buildParallelGraphSpec(tasks.filter(t => t.waitFor !== 'observe'), this.executionContext, this.config, this.scope, this.durableController);
     const graphExecutor: GraphExecutorPort = {
       id: 'parallel-subagent',
       canExecute: (node) => node.kind === 'subagent',
@@ -305,7 +303,8 @@ export class ParallelAgentCoordinator extends EventEmitter {
       cancel: (node) => { this.abortTask(node.nodeId, this.cancelReason); },
     };
     const runner = new GraphRunner({
-      scheduler: new DAGGraphSchedulerAdapter(),
+      scheduler: wake,
+      readinessChange: () => wake.wait(),
       executors: new GraphExecutorRegistry([graphExecutor]),
       emit: (event) => compatibilitySink.emit(event),
       persistCheckpoint: async (checkpoint) => {
@@ -350,9 +349,6 @@ export class ParallelAgentCoordinator extends EventEmitter {
     };
   }
 
-  /**
-   * Execute a single task with timeout
-   */
   private async executeTask(
     task: AgentTask,
     onProgress?: (snapshot: TaskProgressEvent['snapshot']) => void | Promise<void>,
@@ -373,7 +369,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
 
     // Checkpoint hit: 成功节点短路，不重新执行（对称 autoAgentCoordinator）
     const cached = this.completedTasks.get(task.id);
-    if (cached?.success) {
+    if (cached?.success || (cached && this.durableController?.getState().revisions)) {
       logger.info(`Checkpoint hit, skipping parallel task: ${task.id}`);
       await onStarted?.();
       return cached;
@@ -430,6 +426,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
       const recoveryRetry = this.recoveryRetryTaskIds.delete(task.id);
       if (!recoveryRetry) await this.durableController?.markNodeDispatched(task);
       await onStarted?.();
+      throwIfCancelledBeforeExecutor();
 
       // Inject shared context into system prompt if available
       let enhancedPrompt = task.systemPrompt || '';
@@ -447,6 +444,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
           systemPrompt: enhancedPrompt,
           availableTools: task.tools,
           maxIterations: task.maxIterations || 20,
+          maxBudget: task.maxBudget,
         },
         context: {
           ...executionContext,
@@ -556,9 +554,6 @@ export class ParallelAgentCoordinator extends EventEmitter {
     }
   }
 
-  /**
-   * Update shared context from task result
-   */
   private updateSharedContext(result: AgentTaskResult, at: number = Date.now()): void {
     // Extract findings from output (simple heuristic)
     const output = result.output.toLowerCase();
@@ -620,9 +615,6 @@ export class ParallelAgentCoordinator extends EventEmitter {
     this.emit('discovery', { key, value });
   }
 
-  /**
-   * 取某个 key 的最后更新时间戳（无记录返回 undefined）。
-   */
   getLastUpdated(key: string): number | undefined {
     return this.sharedContext.lastUpdated.get(key);
   }
@@ -638,16 +630,10 @@ export class ParallelAgentCoordinator extends EventEmitter {
     return now - ts > maxAgeMs;
   }
 
-  /**
-   * Get shared context
-   */
   getSharedContext(): SharedContext {
     return this.sharedContext;
   }
 
-  /**
-   * Export shared context for persistence
-   */
   exportSharedContext(): {
     findings: Record<string, unknown>;
     files: Record<string, string>;
@@ -664,9 +650,6 @@ export class ParallelAgentCoordinator extends EventEmitter {
     };
   }
 
-  /**
-   * Import shared context from persistence
-   */
   importSharedContext(data: {
     findings?: Record<string, unknown>;
     files?: Record<string, string>;
@@ -700,23 +683,14 @@ export class ParallelAgentCoordinator extends EventEmitter {
     }
   }
 
-  /**
-   * Clear shared context
-   */
   clearSharedContext(): void {
     this.sharedContext = createEmptySharedContext();
   }
 
-  /**
-   * Get running task status
-   */
   getRunningTasks(): string[] {
     return Array.from(this.runningTasks.keys());
   }
 
-  /**
-   * Get completed task results
-   */
   getCompletedTasks(): AgentTaskResult[] {
     return Array.from(this.completedTasks.values());
   }
@@ -791,7 +765,8 @@ export class ParallelAgentCoordinator extends EventEmitter {
     this.recoveryRefs = restored.recoveryRefs;
     this.recoveryRetryTaskIds = new Set(
       decision.nodes
-        .filter((node) => node.classification === 'retry_safe')
+         .filter(node => node.classification === 'retry_safe'
+          && state.taskGraph.some(task => task.id === node.nodeId && task.status === 'dispatched'))
         .map((node) => node.nodeId),
     );
     if (ownerEpoch !== undefined) this.durableOwnerEpoch = ownerEpoch;
@@ -804,14 +779,19 @@ export class ParallelAgentCoordinator extends EventEmitter {
   }
 
   canReceiveMessage(taskId: string): boolean {
-    return this.taskDefinitions.has(taskId) && !this.completedTasks.has(taskId);
+    return !this.cancelled && this.taskDefinitions.has(taskId) && this.taskDefinitions.get(taskId)?.waitFor !== 'observe'
+      && !this.completedTasks.has(taskId);
   }
 
-  /**
-   * ADR-067 D1：origin 由宿主在入队点铸造（`origin` 参数来自宿主调用方的已核验
-   * 上下文）；缺省视为旧调用方，落队无 origin，消费方从严按 peer-agent 处置。
-   * from 只作展示，按 origin 生成诚实标签（不再硬编码 'user'）。
-   */
+  async reviseScope(id: string, body: string): Promise<void> {
+    if (!this.executionActive || this.cancelled || !this.durableController?.revise) return;
+    for (const mail of await this.durableController.revise(id, body)) {
+      const message = teamMessage(mail);
+      this.messageQueues.get(mail.agentId)?.push(message);
+      this.wake?.delivered(mail.agentId, message);
+    }
+  }
+
   async sendMessage(taskId: string, message: string, origin?: AgentMessageOrigin): Promise<boolean> {
     if (!this.canReceiveMessage(taskId)) {
       return false;
@@ -833,17 +813,10 @@ export class ParallelAgentCoordinator extends EventEmitter {
 
     if (this.durableController) {
       try {
-        const persisted = await this.durableController.enqueueMessage(taskId, message, displayFrom);
-        queue.push({
-          id: persisted.id,
-          seq: persisted.seq,
-          type: 'text',
-          from: persisted.from,
-          payload: persisted.body,
-          timestamp: persisted.createdAt,
-          ...(minted ? { origin: minted } : {}),
-        });
-        logger.info(`[${taskId}] Durable parallel message queued (seq: ${persisted.seq}, queue size: ${queue.length})`);
+        const persisted = await this.durableController.enqueueMessage(taskId, message, displayFrom, 'text', Date.now(), minted);
+        const queued = { ...teamMessage(persisted), origin: minted };
+        queue.push(queued);
+        this.wake?.delivered(taskId, queued);
         return true;
       } catch (error) {
         logger.error(`[${taskId}] Durable parallel message rejected`, { error });
@@ -860,12 +833,15 @@ export class ParallelAgentCoordinator extends EventEmitter {
     const queue = this.messageQueues.get(taskId);
     if (!queue || queue.length === 0) return [];
     const messages = [...queue];
+    this.drained.set(taskId, messages.flatMap(m => m.id ? [m.id] : []));
     queue.length = 0;
     return messages;
   }
 
   private async ackDrainedMessages(taskId: string): Promise<void> {
-    await this.durableController?.consumeMessages(taskId);
+    const ids = this.drained.get(taskId);
+    this.drained.delete(taskId);
+    if (ids?.length) await this.durableController?.consumeMessages(taskId, Date.now(), ids);
   }
 
   /**
@@ -938,27 +914,20 @@ export class ParallelAgentCoordinator extends EventEmitter {
     return retried;
   }
 
-  /**
-   * Update configuration
-   */
   updateConfig(config: Partial<CoordinatorConfig>): void {
     this.config = { ...this.config, ...config };
   }
 
-  /**
-   * Get current configuration
-   */
   getConfig(): CoordinatorConfig {
     return { ...this.config };
   }
 
-  /**
-   * Abort all running tasks (graceful shutdown trigger)
-   */
   abortAllRunning(reason = 'coordinator_shutdown'): void {
     this.cancelled = true;
     this.cancelReason = reason;
-    void this.activeGraphRunner?.cancel(reason);
+    void this.activeGraphRunner?.cancel(reason)
+      .catch((error: unknown) => logger.error('Team cancel failed', { error }))
+      .finally(() => this.wake?.signal());
     for (const [taskId, controller] of this.abortControllers) {
       if (!controller.signal.aborted) {
         logger.info(`Aborting task ${taskId}: ${reason}`);
@@ -967,9 +936,6 @@ export class ParallelAgentCoordinator extends EventEmitter {
     }
   }
 
-  /**
-   * Reset coordinator state
-   */
   reset(): void {
     this.abortAllRunning('reset');
     this.runningTasks.clear();

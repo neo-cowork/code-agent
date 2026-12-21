@@ -1,3 +1,4 @@
+import { teamMessage } from './teamWake';
 import type { AgentMessage } from './spawnGuard';
 import type { AgentTeamCheckpointState } from './agentTeamDurableTypes';
 import type { AgentTeamRecoveryDecision } from './agentTeamRecovery';
@@ -28,6 +29,7 @@ export function restoreParallelAgentDurableState(input: {
     if (node.worktreeRef && !recoveryRefs.worktrees.has(node.id)) recoveryRefs.worktrees.set(node.id, node.worktreeRef);
     if (node.artifactRefs.length > 0 && !recoveryRefs.artifacts.has(node.id)) recoveryRefs.artifacts.set(node.id, [...node.artifactRefs]);
     taskDefinitions.set(node.id, {
+      ...node.definition,
       id: node.id,
       role: node.role,
       task: node.task,
@@ -38,14 +40,7 @@ export function restoreParallelAgentDurableState(input: {
       .filter((message) => message.agentId === node.id && message.treeId === input.state.treeId)
       .filter((message) => !input.state.mailbox.consumedMessageIds.includes(message.id))
       .sort((left, right) => left.seq - right.seq);
-    messageQueues.set(node.id, pendingMessages.map((message) => ({
-      id: message.id,
-      seq: message.seq,
-      type: message.type as AgentMessage['type'],
-      from: message.from,
-      payload: message.body,
-      timestamp: message.createdAt,
-    })));
+    messageQueues.set(node.id, pendingMessages.map(teamMessage));
     const nodeDecision = input.decision.nodes.find((candidate) => candidate.nodeId === node.id);
     if (nodeDecision?.classification === 'reuse_completed' && node.result) {
       completedTasks.set(node.id, { ...node.result, toolsUsed: [...node.result.toolsUsed] });

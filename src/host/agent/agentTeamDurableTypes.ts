@@ -58,7 +58,8 @@ export interface AgentTeamApprovalRef {
 }
 
 type ResumeContext = Pick<import('./subagentExecutorTypes').SubagentExecutionContext,
-  'cwd' | 'workspace' | 'currentToolCallId' | 'sourceMessageId' | 'spawnDepth' | 'spawnMaxDepth'>;
+  'cwd' | 'workspace' | 'currentToolCallId' | 'sourceMessageId' | 'spawnDepth' | 'spawnMaxDepth' | 'spawnQueueTimeoutMs' | 'spawnParentStartedAt' | 'spawnParentTimeoutMs'
+  | 'parentRemainingBudget' | 'workspaceScope' | 'toolScope' | 'capabilityManifest' | 'executionTopology'>;
 
 export interface AgentTeamCheckpointState {
   resume?: ResumeContext;

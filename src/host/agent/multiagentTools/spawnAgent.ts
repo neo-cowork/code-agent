@@ -334,7 +334,11 @@ async function executeParallelAgents(
   const durablePreparation = await prepareAgentTeamDurableController({
     scope: runScope, parentRunId: parentNativeRunId, logicalOperationId, tasks,
     modelConfig: context.modelConfig,
-    resume: !background && !context.spawnParentAgentId && !context.capabilityManifest ? {
+    resume: !background && !context.spawnParentAgentId ? {
+      spawnQueueTimeoutMs: context.spawnQueueTimeoutMs, spawnParentStartedAt: context.spawnParentStartedAt,
+      spawnParentTimeoutMs: context.spawnParentTimeoutMs, parentRemainingBudget: context.parentRemainingBudget,
+      workspaceScope: context.workspaceScope, toolScope: context.toolScope, capabilityManifest: context.capabilityManifest,
+      executionTopology: context.executionTopology,
       cwd: context.cwd, workspace: context.workspace ?? context.cwd, sourceMessageId: context.sourceMessageId,
       spawnDepth: context.spawnDepth, spawnMaxDepth: context.spawnMaxDepth, currentToolCallId: logicalOperationId,
     } : undefined,
