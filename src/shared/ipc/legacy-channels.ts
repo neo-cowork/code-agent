@@ -343,6 +343,7 @@ export const IPC_CHANNELS = {
   // Swarm channels (Agent Swarm 监控)
   SWARM_EVENT: 'swarm:event',
   SWARM_SEND_USER_MESSAGE: 'swarm:send-user-message',
+  SWARM_GET_TEAM_RECORD: 'swarm:get-team-record',
   SWARM_GET_AGENT_MESSAGES: 'swarm:get-agent-messages',
   SWARM_SET_DELEGATE_MODE: 'swarm:set-delegate-mode',
   SWARM_GET_DELEGATE_MODE: 'swarm:get-delegate-mode',
