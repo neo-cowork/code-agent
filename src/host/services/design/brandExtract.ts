@@ -14,6 +14,7 @@
 // vision 调用经可注入的 visionCall 钩子（测试传 canned JSON，绝不真调）。
 // ============================================================================
 
+import { flattenImageAlphaForVision } from '../media/visionImageAlpha';
 import fsPromises from 'fs/promises';
 import * as path from 'path';
 import { getConfigService } from '../../services';
@@ -350,21 +351,21 @@ function callOpenRouterVision(apiKey: string, base64Image: string, mimeType: str
 }
 
 // ----------------------------------------------------------------------------
-// 把入参（dataUrl / imageBytes / imagePath）归一成 { base64, mimeType }。
+// 把入参（dataUrl / imageBytes / imagePath）归一成 { bytes, mimeType }。
 // ----------------------------------------------------------------------------
-async function resolveImage(input: BrandExtractInput): Promise<{ base64: string; mimeType: string }> {
+async function resolveImage(input: BrandExtractInput): Promise<{ bytes: Buffer; mimeType: string }> {
   if (input.dataUrl) {
     const m = input.dataUrl.match(/^data:([^;]+);base64,(.+)$/s);
     if (!m) throw new Error('extractBrandFromImage: dataUrl 格式非法');
-    return { mimeType: m[1], base64: m[2] };
+    return { mimeType: m[1], bytes: Buffer.from(m[2], 'base64') };
   }
   if (input.imageBytes) {
-    return { base64: input.imageBytes.toString('base64'), mimeType: input.mimeType || 'image/png' };
+    return { bytes: input.imageBytes, mimeType: input.mimeType || 'image/png' };
   }
   if (input.imagePath) {
     const bytes = await fsPromises.readFile(input.imagePath);
     const ext = path.extname(input.imagePath).toLowerCase();
-    return { base64: bytes.toString('base64'), mimeType: MIME_TYPES[ext] || 'image/png' };
+    return { bytes, mimeType: MIME_TYPES[ext] || 'image/png' };
   }
   throw new Error('extractBrandFromImage 需要 dataUrl / imageBytes / imagePath 之一');
 }
@@ -377,9 +378,10 @@ export async function extractBrandFromImage(
   input: BrandExtractInput,
   options: BrandExtractOptions = {},
 ): Promise<BrandDraft> {
-  const { base64, mimeType } = await resolveImage(input);
+  const image = await resolveImage(input);
+  const { bytes, mimeType } = await flattenImageAlphaForVision(image.bytes, image.mimeType);
   const call: VisionCallFn = options.visionCall
     ?? ((b, m, p) => defaultVisionCall(b, m, p, options.signal));
-  const raw = await call(base64, mimeType, pickBrandExtractPrompt());
+  const raw = await call(bytes.toString('base64'), mimeType, pickBrandExtractPrompt());
   return parseBrandDraftJson(raw);
 }
