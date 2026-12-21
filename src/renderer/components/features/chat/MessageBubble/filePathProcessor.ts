@@ -211,12 +211,13 @@ function processTicketSegment(text: string): string {
     if (NON_TICKET_PREFIXES.has(matched.slice(0, matched.indexOf('-')))) continue;
     if (isInsideMarkdownLink(text, matchIndex, matched.length, linkSpans)) continue;
 
-    // Skip if already wrapped in backticks
+    // Preserve backtick boundaries and slash-joined codes.
     const charBefore = matchIndex > 0 ? text[matchIndex - 1] : '';
     const charAfter = matchIndex + matched.length < text.length
       ? text[matchIndex + matched.length]
       : '';
     if (charBefore === '`' || charAfter === '`') continue;
+    if (charBefore === '/' || charAfter === '/') continue;
 
     result += text.slice(lastIndex, matchIndex);
     result += `[${matched}](!ticket)`;
