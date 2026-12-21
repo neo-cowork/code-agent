@@ -23,15 +23,19 @@ beforeEach(() => {
 
 afterEach(() => rmSync(workingDirectory, { recursive: true, force: true }));
 
-function gate({ prompt = request, finalText = reply, repairsUsed = 0, output = '周报.md', command = 'ls', declared = false } = {}) {
+function gate({
+  prompt = request, finalText = reply, repairsUsed = 0, output = '周报.md', command = 'ls',
+  declared = false, changedFiles = [] as string[], tracked = [] as string[],
+} = {}) {
   const messages: Message[] = [{ id: 'request', role: 'user', content: prompt, timestamp: start }];
   if (output) messages.push({
     id: 'tool', role: 'assistant', content: '', timestamp: start + 1,
     toolCalls: [{ id: 'script', name: 'Bash', arguments: { command } }],
-    toolResults: [{ toolCallId: 'script', success: true, output }],
+    toolResults: [{ toolCallId: 'script', success: true, output, metadata: { changedFiles } }],
   });
   return runDeliverableDiskCheckGate({
     messages, workingDirectory, finalText, repairsUsed,
+    nudgeManager: { getModifiedFilesSince: () => tracked },
     declaredDeliverables: declared ? { finalArtifacts: ['周报.md'], declaredAtMs: start + 1 } : undefined,
   });
 }
@@ -95,4 +99,39 @@ it('rejects a recent old file even inside the command discovery clock tolerance'
   utimesSync(report, earlier, earlier);
   const result = await gate({ prompt: 'Create a new weekly sales report.', finalText: 'Created `周报.md`.' });
   expect(result.action).toBe('repair');
+});
+
+it.each([true, false])('keeps affirmative intent after declining another format, declared=%s', async (declared) => {
+  const prompt = '不要生成 PDF，请生成本周新周报，保存为 周报.md';
+  expect((await gate({ prompt, declared })).action).toBe('repair');
+  const settled = await gate({ prompt, declared, repairsUsed: 1 });
+  if (settled.action !== 'pass') throw new Error('expected settled delivery');
+  expect(settled.content).toContain('交付尚未完成。');
+  expect(settled.content).not.toContain('18 万元');
+});
+
+it.each(['这段代码做了什么？', '请解释这段代码的输出', '不要生成周报，只看旧文件'])('does not infer a new file for %s', async (prompt) => {
+  const result = await gate({ prompt, output: '', finalText: '它把配置保存到 `config.json`。' });
+  expect(result.check.claims).toEqual([]);
+  expect(result.action).toBe('pass');
+});
+
+it('recognizes 已将 as a completed save', async () => {
+  expect((await gate({ finalText: '已将周报保存到 `周报.md`。' })).action).toBe('repair');
+});
+
+it('accepts a tracked script write that preserves mtime, but not an unrelated change', async () => {
+  const command = 'node copy.cjs';
+  writeFileSync(join(workingDirectory, 'copy.cjs'), [
+    "const fs = require('node:fs')",
+    "const { mtime } = fs.statSync('周报.md')",
+    "fs.writeFileSync('周报.md', '# 本周销售周报：18 万元')",
+    "fs.utimesSync('周报.md', mtime, mtime)",
+  ].join('\n'));
+  execFileSync(process.execPath, ['copy.cjs'], { cwd: workingDirectory });
+  const result = await gate({ command, changedFiles: ['周报.md'] });
+  expect(result.action).toBe('pass');
+  expect(result.missing).toEqual([]);
+  expect((await gate({ command, tracked: [report] })).action).toBe('pass');
+  expect((await gate({ command, changedFiles: ['其他.md'] })).action).toBe('repair');
 });

@@ -284,7 +284,7 @@ async function buildTurnOutcome(
   const deliverableCheck: DeliverableDiskCheckResult = cachedCheck
     ?? (workingDirectory
       ? appendRequestedNoneProduced(
-        await checkDeliverablesOnDisk(deliverableClaims, workingDirectory, { messages: ctx.messages }),
+        await checkDeliverablesOnDisk(deliverableClaims, workingDirectory, { messages: ctx.messages, nudgeManager: ctx.nudgeManager }),
         { messages: ctx.messages, workingDirectory, nudgeManager: ctx.nudgeManager },
       )
       : { claims: [], evidenceRefs: [], missing: [] });

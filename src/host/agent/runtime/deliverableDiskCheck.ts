@@ -132,11 +132,14 @@ function looksLikeBarePath(token: string): boolean {
 /** Windows 盘符绝对路径前缀——裸 token 正则不含 ':'，先整段摘出来保住盘符（第六轮 Nit）。 */
 const WINDOWS_DRIVE_PATH_PATTERN = /[A-Za-z]:[\\/][\w.\\/\u4e00-\u9fff -]*[\w\u4e00-\u9fff-]\.[A-Za-z0-9]{1,8}/g;
 
+const HISTORICAL_DELIVERY = /(?:上次|之前|此前|先前|昨日|昨天|上轮|以前|\bpreviously|\bearlier|\byesterday)\s*$/i;
+
 /** 历史交付和假设不算新产出，同句中用作来源的文件也不要求本轮改写。 */
 function newOutputClause(clause: string, verb: RegExpMatchArray): string {
   const prefix = clause.slice(0, verb.index);
-  if (/(?:上次|之前|此前|先前|昨日|昨天|上轮|以前|\bpreviously|\bearlier|\byesterday)\s*$/i.test(prefix)) return '';
-  if (!verb[0].startsWith('已') && /会|将|可以|\b(?:would|will|can be)\b/i.test(prefix)) return '';
+  if (HISTORICAL_DELIVERY.test(prefix)) return '';
+  const completed = verb[0].startsWith('已') || verb[0].endsWith('了') || prefix.includes('已将');
+  if (!completed && /会|将|可以|\b(?:would|will|can be)\b/i.test(prefix)) return '';
   const output = /根据|基于|使用|参考|\b(?:from|using)\b/i.test(prefix) ? clause.slice(verb.index) : clause;
   return output.split(/\s+(?:from|using)\s+(?=[`"'「『])/i, 1)[0];
 }
@@ -351,14 +354,26 @@ function latestCurrentUserText(messages: readonly Message[]): string {
   return typeof latestUser?.content === 'string' ? latestUser.content.trim() : '';
 }
 
-/** A wake summarizes work started by the last real request, not a new file request. */
+/** 只认要求产出的子句，避免“不要生成 PDF”抵消后面的“请生成周报”。 */
+function requestsNewOutput(clause: string): boolean {
+  const text = clause.trim();
+  if (!text || HOW_TO_QUESTION_PATTERN.test(text) || NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)
+    || isConversationalReadRequest(text) || /^(?:请)?(?:解释|说明|分析|描述)|^(?:explain|describe)\b/i.test(text)) return false;
+  const verb = text.match(/写一份|写入|新建|整理成|出一份|\bwrite\b/i) ?? text.match(REQUESTED_DELIVERABLE_VERB_PATTERN);
+  if (!verb) return false;
+  const prefix = text.slice(0, verb.index);
+  if (HISTORICAL_DELIVERY.test(prefix) || /已$/.test(prefix) || /(?:不要|无需|不用|别|don't|do not|never)\s*$/i.test(prefix)) return false;
+  if (hasFileProductionFrame(text)) return true;
+  if (QUESTION_CUE.test(text)) return false;
+  // Bare 做/输出 also occur in descriptions of what a program does.
+  return /^(?:请|帮我|麻烦|再|重新|直接|现在|给我|please\s+|can you\s+|could you\s+)*$/i.test(prefix)
+    || /(?:根据|基于|按照|把|将|并|请|帮我)/.test(prefix);
+}
+
 function productionStart(messages: readonly Message[]): number {
   const user = messages.findLast((message) => message.role === 'user' && !isBackgroundWakeMessage(message));
   if (!user || typeof user.content !== 'string') return 0;
-  const text = user.content.trim();
-  if (HOW_TO_QUESTION_PATTERN.test(text) || NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)) return 0;
-  const intent = text.replace(/(?:(?:上次|之前|此前|先前|昨天|上轮|以前)(?:已)?|已)(?:生成|创建|保存|做)的/g, '');
-  return REQUESTED_DELIVERABLE_VERB_PATTERN.test(intent) || /写一份|写入|新建|整理成|出一份|\bwrite\b/i.test(intent) ? user.timestamp : 0;
+  return user.content.split(CLAUSE_BOUNDARY).some(requestsNewOutput) ? user.timestamp : 0;
 }
 
 function hasConcreteFileFormat(text: string): boolean {
@@ -715,7 +730,7 @@ async function docxHasMarkdownResidue(filePath: string): Promise<boolean> {
 export async function checkDeliverablesOnDisk(
   claims: readonly DeliverableClaim[],
   workingDirectory: string,
-  options?: { messages?: readonly Message[]; finalText?: string },
+  options?: { messages?: readonly Message[]; finalText?: string; nudgeManager?: NudgeModifiedFiles },
 ): Promise<DeliverableDiskCheckResult> {
   const evidenceRefs: EvidenceRef[] = [];
   const missing: DeliverableMissing[] = [];
@@ -724,6 +739,7 @@ export async function checkDeliverablesOnDisk(
   const messages = options?.messages ?? [];
   const since = productionStart(messages);
   let newOutputs: Set<string> | undefined;
+  let writes: Set<string> | undefined;
   let readbackBytes = 0;
   // written 来源的文件可能已被后续脚本删掉/为空：静默跳过，也不进返回的 claims 账。
   const skippedWritten = new Set<DeliverableClaim>();
@@ -747,12 +763,13 @@ export async function checkDeliverablesOnDisk(
       else missing.push({ claim, kind: 'empty' });
       continue;
     }
-    // Use the file's own clock, including script outputs with no outputPath. A tool
-    // listing an old path or writing a different file cannot establish freshness.
+    // 脚本可保留原 mtime。只接受本轮同一路径的写入账，不能把回复或 ls 提到的路径当作写入。
     if (since && stat.stat.mtimeMs < since && claim.source !== 'written') {
+      writes ??= new Set(runTouchedPathValues(messages, options?.nudgeManager)
+        .map((path) => normalizeDeliverablePath(path, workingDirectory)));
       const reply = options?.finalText ?? finalReplyText(messages);
       newOutputs ??= new Set(extractClaimedDeliverablePaths(reply, true));
-      if (claim.source === 'declared' || !reply || newOutputs.has(claim.claimed)) {
+      if (!writes.has(claim.resolved) && (claim.source === 'declared' || !reply || newOutputs.has(claim.claimed))) {
         missing.push({ claim, kind: 'none_produced', requestedFormat: 'file' });
         continue;
       }
@@ -1095,7 +1112,7 @@ export async function runDeliverableDiskCheckGate(input: {
     nudgeManager: input.nudgeManager,
   });
   const check = appendRequestedNoneProduced(
-    await checkDeliverablesOnDisk(claims, input.workingDirectory, { messages: input.messages, finalText: input.finalText }),
+    await checkDeliverablesOnDisk(claims, input.workingDirectory, input),
     {
       messages: input.messages,
       workingDirectory: input.workingDirectory,
