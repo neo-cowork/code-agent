@@ -402,7 +402,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
                         : typeof result.output === 'string'
                           ? replaceCompletenessWarningInOutput(
                             name,
-                            cleanToolResultDisplayText(name, stripAnsiCodes(formatSessionTaskOutput(result.metadata, result.output, t)), copy),
+                            cleanToolResultDisplayText(name, stripAnsiCodes(formatSessionTaskOutput(result.metadata, result.output, t)), copy, result.metadata),
                             result.metadata,
                             t.rendererHumanPipe.toolDetails.completenessWarningNote,
                             !createdFilePath,

@@ -1,12 +1,20 @@
 import { CONNECTOR_EXIT_PREFIX } from '../../shared/i18n/connectorReconnect';
 import { stripCalendarListUids, stripReminderRowIds } from '../../shared/utils/connectorReceiptText';
 import { stripCalendarReceiptUid } from '../../shared/utils/calendarReceiptText';
+import { interpolate } from '../i18n/interpolate';
 
 interface ToolResultDisplayCopy {
   globEmpty: string;
   directoryEmpty: string;
   moreResultsAvailable: string;
   partialFileRead: string;
+  longFileReadPreview: string;
+  pdfReadTitle: string;
+  pdfFileLine: string;
+  pdfMethodLine: string;
+  pdfMethodText: string;
+  pdfMethodVision: string;
+  pdfFullText: string;
 }
 
 const READ_TOOL_NAMES = new Set(['read', 'readfile', 'readdocument']);
@@ -224,12 +232,42 @@ function cleanHelperResult(text: string, toolName: string): string {
   return readableHelperReport(toolName === 'explore' ? displayExplorePaths(cleaned) : cleaned);
 }
 
+// read_pdf records where its generated header ends. Rebuild that header in the UI language and keep the document text.
+function localizePdfReadResult(
+  text: string,
+  metadata: Record<string, unknown>,
+  copy: ToolResultDisplayCopy,
+): string | undefined {
+  const { processingMethod: method, fileName, fileSizeMB, sourceTextOffset: offset, visionModel } = metadata;
+  if (method !== 'text' && method !== 'vision') return;
+  if (typeof fileName !== 'string' || typeof fileSizeMB !== 'number' || typeof offset !== 'number') return;
+  if (!Number.isInteger(offset) || offset < 1 || offset > text.length || text[offset - 1] !== '\n') return;
+  const methodText = method === 'text'
+    ? copy.pdfMethodText
+    : interpolate(copy.pdfMethodVision, { model: typeof visionModel === 'string' ? visionModel : '' });
+  return [
+    copy.pdfReadTitle,
+    interpolate(copy.pdfFileLine, { name: fileName, size: fileSizeMB.toFixed(2) }),
+    interpolate(copy.pdfMethodLine, { method: methodText }),
+    ...(method === 'text' ? [copy.pdfFullText] : []),
+    '',
+    cleanReadText(text.slice(offset)),
+  ].join('\n');
+}
+
 /** Keeps model-facing tool output intact while hiding its internal protocol markers in the expanded card. */
 export function cleanToolResultDisplayText(
   toolName: string,
   text: string,
   copy: ToolResultDisplayCopy,
+  metadata?: Record<string, unknown>,
 ): string {
+  // The event stream replaces a long file read with a preview for the model. Only the flag and the original length mark it.
+  if (metadata?.artifactRepairPreview === true && typeof metadata.originalOutputLength === 'number') {
+    return copy.longFileReadPreview;
+  }
+  const pdfText = metadata && localizePdfReadResult(text, metadata, copy);
+  if (pdfText !== undefined) return pdfText;
   const normalizedName = normalizedToolName(toolName);
   if (HELPER_RESULT_TOOL_NAMES.has(normalizedName)) return cleanHelperResult(text, normalizedName);
   let cleaned = text;

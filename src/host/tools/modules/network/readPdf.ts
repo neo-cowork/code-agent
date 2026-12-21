@@ -245,6 +245,10 @@ async function finishPdfResult(
       }),
       processingMethod: method,
       fileSizeMB: parseFloat(fileSizeMB),
+      // The generated header above is for the model. The renderer rebuilds it in the UI language and keeps the text from here on.
+      fileName: path.basename(filePath),
+      sourceTextOffset: output.length - content.length,
+      ...(visionModel ? { visionModel } : {}),
     },
   };
 }

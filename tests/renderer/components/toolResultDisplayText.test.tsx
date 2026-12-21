@@ -15,7 +15,10 @@ import {
   GREP_PAGED_RESULT,
   LIST_DIRECTORY_EMPTY_RESULT,
   LIST_DIRECTORY_PAGED_RESULT,
+  longReadObservation,
+  PDF_SOURCE_TEXT,
   RAW_READ_RESULT,
+  READ_PDF_TEXT_RESULT,
   READ_RESULT_BODY,
 } from '../../fixtures/toolResultDisplayText';
 
@@ -140,5 +143,34 @@ describe('tool result display text', () => {
     expect(html).toContain('second line');
     expect(html).not.toContain('Read version digest:');
     expect(html).not.toContain('document-evidence');
+  });
+
+  describe('structured read results', () => {
+    it('replaces the long-read event preview with a localized notice', () => {
+      const result = longReadObservation();
+      expect(result.output).toContain('<artifact-repair-file-read-preview>');
+      expect(cleanToolResultDisplayText('Read', result.output!, zhCopy, result.metadata))
+        .toBe('文件较长，这里不显示全文。打开文件可查看完整内容。');
+      expect(cleanToolResultDisplayText('Read', result.output!, enCopy, result.metadata))
+        .toBe('This file is long, so its full text is not shown here. Open the file to see all of it.');
+      const repairHistory = '<artifact-repair-blocked>kept</artifact-repair-blocked>';
+      expect(cleanToolResultDisplayText('Read', repairHistory, enCopy, { artifactRepairPreview: true })).toBe(repairHistory);
+    });
+
+    it('rebuilds the PDF header in the UI language and keeps the document text', () => {
+      const { output, metadata } = READ_PDF_TEXT_RESULT;
+      expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, metadata)).toBe(
+        'PDF reading result\nFile: 合同.pdf (0.07 MB)\nMethod: local text extraction\nBelow is the full text of the document.\n\n' + PDF_SOURCE_TEXT,
+      );
+      expect(cleanToolResultDisplayText('read_pdf', output, zhCopy, metadata)).toBe(
+        'PDF 读取结果\n文件：合同.pdf（0.07 MB）\n读取方式：本地文字提取\n以下是文档中的全部文字。\n\n' + PDF_SOURCE_TEXT,
+      );
+      const vision = { ...metadata, processingMethod: 'vision', visionModel: 'vendor/model:free' };
+      expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, vision).split('\n').slice(0, 4)).toEqual([
+        'PDF reading result', 'File: 合同.pdf (0.07 MB)', 'Method: vision model (vendor/model:free)', '',
+      ]);
+      // An offset that does not end the generated header leaves the text as the host wrote it.
+      expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, { ...metadata, sourceTextOffset: 5 })).toBe(output);
+    });
   });
 });

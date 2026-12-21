@@ -1,3 +1,8 @@
+import {
+  markFileEvidenceResult,
+  summarizeArtifactRepairFileEvidenceForObservation,
+} from '../../src/host/agent/runtime/toolObservationSanitizers';
+
 export const READ_RESULT_BODY = '     1\tfirst line\n     2\tsecond line';
 
 export const RAW_READ_RESULT = `Read version digest: 0123456789abcdef
@@ -42,3 +47,31 @@ export const GREP_ARCHIVED_COMPLETE_RESULT = `src/a.ts:1:alpha
 nextOffset: null
 ${ARCHIVE_NOTICE}
 [next-read] Before Edit or overwrite Write on any grep result file, call Read on that exact file first.`;
+
+export const PDF_SOURCE_TEXT = `家庭保洁服务合同
+甲方：陈小雨
+乙方：晴好家政服务有限公司
+费用：每次 260 元，每月 1040 元，全年 12480 元。`;
+
+// Same header as finishPdfResult writes for the model, with the metadata it records beside it.
+const PDF_TEXT_HEADER = `📄 PDF 分析结果
+文件: 合同.pdf (0.07 MB)
+处理方式: 本地文本抽取
+说明: 以下是从文档中提取的全部文本，无需再次提取。
+
+`;
+
+export const READ_PDF_TEXT_RESULT = {
+  output: PDF_TEXT_HEADER + PDF_SOURCE_TEXT,
+  metadata: { processingMethod: 'text', fileSizeMB: 0.07, fileName: '合同.pdf', sourceTextOffset: PDF_TEXT_HEADER.length },
+};
+
+// Built by the same host functions that feed tool_call_end, so the preview shape cannot drift from production.
+export function longReadObservation() {
+  const output = Array.from({ length: 123 }, (_, i) => `${String(i + 1).padStart(6)}\t- 第 ${i + 1} 条：每周一次上门保洁，每次 260 元。`).join('\n');
+  const call = { name: 'Read', arguments: { file_path: '合同要点.md' } };
+  return summarizeArtifactRepairFileEvidenceForObservation(
+    markFileEvidenceResult(call, { toolCallId: 'read-long', success: true, output }),
+    call,
+  );
+}

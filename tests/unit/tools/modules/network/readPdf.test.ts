@@ -221,6 +221,8 @@ describe('readPdfModule (native)', () => {
       if (result.ok) {
         expect(result.output).toContain('PDF summary');
         expect(result.output).toContain('视觉模型');
+        expect(result.output.slice(result.meta?.sourceTextOffset as number)).toBe('PDF summary');
+        expect(result.meta).toMatchObject({ processingMethod: 'vision', fileName: 'doc.pdf', visionModel: expect.any(String) });
         expect(result.meta?.artifact).toMatchObject({
           kind: 'document',
           role: 'material',
@@ -259,7 +261,9 @@ describe('readPdfModule (native)', () => {
         expect(result.output).toContain('本地文本抽取');
         expect(result.output).toContain('以下是从文档中提取的全部文本，无需再次提取。');
         expect(result.output).not.toContain('prompt');
-        expect(result.meta).toMatchObject({ processingMethod: 'text' });
+        expect(result.meta).toMatchObject({ processingMethod: 'text', fileName: 'doc.pdf' });
+        expect(result.output.slice(result.meta?.sourceTextOffset as number)).toBe('DocBench selectable body');
+        expect(result.meta).not.toHaveProperty('visionModel');
       }
     });
 
