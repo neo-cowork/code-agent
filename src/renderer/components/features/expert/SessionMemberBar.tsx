@@ -286,7 +286,7 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
       type="button"
       data-testid="session-member-bar-collapsed"
       onClick={openSessionAgentsPanel}
-      title={failureTitle}
+      title={failureTitle ?? visibleSummary}
       className="mb-1.5 flex w-full items-center gap-1.5 px-2 text-left text-[11px] text-zinc-500 hover:text-zinc-300"
     >
       <span className="flex -space-x-1.5">
