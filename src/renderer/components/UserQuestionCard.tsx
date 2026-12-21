@@ -14,7 +14,7 @@
 // ============================================================================
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Check, HelpCircle } from 'lucide-react';
+import { Check, HelpCircle, Pencil, X, Ellipsis } from 'lucide-react';
 import type { UserQuestionRequest, UserQuestionResponse } from '@shared/contract';
 import { normalizeUserQuestionOption } from '@shared/contract/askUserQuestion';
 import { UNNAMED_DYNAMIC_AGENT } from '@shared/constants/agent';
@@ -67,35 +67,6 @@ interface Props {
   onSkipped?: () => void;
 }
 
-// 单选/多选项的选中指示圆点（不是按钮，故不走 primitives/Button）。
-// 预设选项行与"其他"自由文本行共用，避免同一处手搓色散在两地。
-const SelectionIndicator: React.FC<{ selected: boolean; multiSelect: boolean }> = ({
-  selected,
-  multiSelect,
-}) => (
-  <div
-    className={`mt-0.5 w-4 h-4 rounded ${
-      multiSelect ? 'rounded' : 'rounded-full'
-    } border-2 flex items-center justify-center ${
-      selected ? 'border-badge-info bg-blue-500' : 'border-zinc-600'
-    }`}
-  >
-    {selected && <Check className="w-3 h-3 text-white" />}
-  </div>
-);
-
-const DigitLabel: React.FC<{ digit: number | null }> = ({ digit }) => {
-  if (digit === null) return null;
-  return (
-    <span
-      className="mt-0.5 w-4 shrink-0 text-center font-mono text-xs tabular-nums text-zinc-500"
-      data-testid={`user-question-digit-${digit}`}
-    >
-      {digit}
-    </span>
-  );
-};
-
 export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controlledCollapsed, onCollapse, onSkipped }) => {
   const { t } = useI18n();
   const { agentId, requesterTaskId, sessionId, helperStopped } = request;
@@ -117,13 +88,14 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
   // "其他" 自由文本行：是否激活 + 当前输入值（按 header 维度）
   const [otherActive, setOtherActive] = useState<Record<string, boolean>>({});
   const [otherText, setOtherText] = useState<Record<string, string>>({});
+  const [showReason, setShowReason] = useState(false);
   const [declineReason, setDeclineReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [internalCollapsed, setInternalCollapsed] = useState(false);
   const collapsed = controlledCollapsed ?? internalCollapsed;
   const isCollapseControlled = controlledCollapsed !== undefined;
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const otherRowRef = useRef<HTMLDivElement>(null);
+  const otherRowRef = useRef<HTMLButtonElement>(null);
 
   const clearAutoAdvance = useCallback(() => {
     if (autoAdvanceTimerRef.current !== null) {
@@ -141,6 +113,7 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
     setAnswers(initial);
     setOtherActive({});
     setOtherText({});
+    setShowReason(false);
     setDeclineReason('');
     setSubmitting(false);
     setInternalCollapsed(false);
@@ -161,7 +134,7 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
     multiSelect?: boolean,
   ) => {
     clearAutoAdvance();
-    setOtherActive((prev) => ({ ...prev, [header]: false }));
+    if (!multiSelect) setOtherActive((prev) => ({ ...prev, [header]: false }));
     setAnswers((prev) => {
       if (multiSelect) {
         const current = prev[header] as string[];
@@ -277,13 +250,13 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
   };
 
   const handleSkip = useCallback(() => {
-    const trimmedReason = declineReason.trim();
+    const trimmedReason = showReason ? declineReason.trim() : '';
     void respond({
       requestId: request.id,
       declined: true,
       ...(trimmedReason ? { reason: trimmedReason } : {}),
     });
-  }, [respond, request.id, declineReason]);
+  }, [respond, request.id, declineReason, showReason]);
 
   const currentQuestion = request.questions[stepIndex];
   const currentOptions = currentQuestion?.options.map(normalizeUserQuestionOption) ?? [];
@@ -301,7 +274,7 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
 
   // 推荐项只拿初始焦点和焦点描边，不写入 answers；用户仍需显式点击或按 Enter。
   useEffect(() => {
-    if (collapsed || currentStepAnswered || recommendedOptionIndex < 0) return;
+    if (collapsed || currentStepAnswered || isEditableTarget(document.activeElement) || recommendedOptionIndex < 0) return;
     optionRefs.current[recommendedOptionIndex]?.focus();
   }, [collapsed, currentStepAnswered, recommendedOptionIndex, request.id, stepIndex]);
 
@@ -409,6 +382,10 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
   ]);
 
   if (!currentQuestion) return null;
+  const { header, multiSelect } = currentQuestion;
+  const editing = !!otherActive[header];
+  const customDigit = otherDigit(currentOptions.length);
+  const primaryStyle = 'rounded-full! bg-zinc-100! text-zinc-900! hover:opacity-80 disabled:opacity-40';
 
   if (collapsed) {
     if (isCollapseControlled) return null;
@@ -428,23 +405,34 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
       <div
         ref={cardRef}
         tabIndex={-1}
-        className="w-full max-w-3xl mx-auto bg-zinc-900 rounded-lg shadow-md dark:shadow-2xl border-2 border-badge-info/60 outline-hidden"
+        className="w-full max-w-3xl mx-auto bg-zinc-900 rounded-2xl shadow-md dark:shadow-2xl border border-zinc-700/60 px-4 py-3 outline-hidden"
       >
-        {/* 头部：中性询问语义（蓝），与权限卡的琥珀/红安全语义拉开 */}
-        <div className="flex items-center gap-2 px-4 py-2.5 border-b border-zinc-800 bg-blue-500/10 rounded-t-lg">
-          <HelpCircle className="w-4 h-4 text-badge-info shrink-0" />
-          <span className="text-sm font-medium text-badge-info">
-            {helperId ? t.userQuestion.requestedBy(requesterName) : t.userQuestion.title}
-          </span>
+        <div className="flex items-center gap-2 text-xs text-zinc-400 mb-2">
+          <HelpCircle className="size-3.5 shrink-0" />
+          <span className="shrink-0">{helperId ? t.userQuestion.requestedBy(requesterName) : t.userQuestion.title}</span>
+          <span className="truncate before:content-['·'] before:mr-2" title={header}>{header}</span>
+          {multiSelect && <span className="shrink-0">{t.userQuestion.multiSelectHint}</span>}
           {hasMultipleSteps && (
-            <span className="ml-auto text-xs tabular-nums text-badge-info">
-              {t.userQuestion.stepOf(stepIndex + 1, request.questions.length)}
-            </span>
+            <span className="shrink-0 tabular-nums">{t.userQuestion.stepOf(stepIndex + 1, request.questions.length)}</span>
           )}
+          <span className="sr-only" data-testid="user-question-key-hint">{t.userQuestion.keyboardHint(visibleDigitMax)}</span>
+          <div className="ml-auto flex items-center">
+            {!helperStopped && (
+              <Button size="sm" variant="ghost" className="p-1!" title={t.userQuestion.declineReasonLabel}
+                aria-label={t.userQuestion.declineReasonLabel} aria-expanded={showReason}
+                onClick={() => setShowReason(!showReason)}>
+                <Ellipsis className="size-4" />
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" className="p-1!" aria-label={t.userQuestion.collapse}
+              title={t.userQuestion.collapse} onClick={onCollapse ?? (() => setInternalCollapsed(true))}>
+              <X className="size-4" />
+            </Button>
+          </div>
         </div>
 
         {helperStopped && (
-          <p className="px-4 pt-3 text-sm text-zinc-400">{t.userQuestion.helperStopped}</p>
+          <p className="mb-2 text-sm text-zinc-400">{t.userQuestion.helperStopped}</p>
         )}
 
         {hasMultipleSteps && (
@@ -454,7 +442,7 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
             aria-valuemin={1}
             aria-valuemax={request.questions.length}
             aria-valuenow={stepIndex + 1}
-            className="flex gap-1 px-4 pt-2"
+            className="flex gap-1 mb-2"
             data-testid="user-question-progress"
           >
             {request.questions.map((_, index) => (
@@ -469,127 +457,98 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
           </div>
         )}
 
-        {/* Current question */}
-        <div className="max-h-[50vh] overflow-y-auto px-4 py-3">
-            <div key={stepIndex} className="space-y-2">
-              <div>
-                <span className="inline-block px-2 py-0.5 text-xs font-medium rounded bg-zinc-700 text-zinc-400 mb-1.5">
-                  {currentQuestion.header}
+        <div key={stepIndex} className="max-h-[42vh] overflow-y-auto [overflow-wrap:anywhere]">
+          <p className="text-sm leading-relaxed whitespace-pre-wrap text-zinc-100 mb-2">{currentQuestion.question}</p>
+          {currentOptions.map((option, oIndex) => {
+            const selected = isSelected(header, option.label);
+            const digit = optionDigit(oIndex);
+            return (
+              <button /* ds-allow:button: 数字快捷键与方向键导航的整行选项 */
+                key={oIndex}
+                ref={(element) => { optionRefs.current[oIndex] = element; }}
+                onClick={() => handleSelect(stepIndex, currentQuestion.header, option.label, currentQuestion.multiSelect)}
+                type="button"
+                disabled={submitting}
+                aria-pressed={selected}
+                className={`flex items-start gap-2 w-full py-1.5 px-1 rounded-lg text-left hover:bg-zinc-800 focus-visible:outline-offset-[-2px] ${
+                  selected ? 'border-badge-info bg-blue-500/5 ring-1 ring-inset ring-blue-500/25' : ''
+                }`}
+              >
+                <span aria-hidden="true" className={`size-5 shrink-0 grid place-items-center rounded border text-xs tabular-nums ${
+                  selected ? 'border-badge-info text-badge-info' : 'border-zinc-700 text-zinc-400 bg-zinc-800'
+                }`}>
+                  {selected ? <Check className="size-3.5" /> : digit && <span data-testid={`user-question-digit-${digit}`}>{digit}</span>}
                 </span>
-                <p className="text-sm text-zinc-200">{currentQuestion.question}</p>
-                {currentQuestion.multiSelect && (
-                  <p className="text-xs text-zinc-500 mt-1">{t.userQuestion.multiSelectHint}</p>
-                )}
-              </div>
-
-              <div className="space-y-2">
-                {currentOptions.map((option, oIndex) => (
-                  <button /* ds-allow:button: 选项行整面可点（选中指示+标题+描述复合内容），沿用旧 UserQuestionModal 选项行形态 */
-                    key={oIndex}
-                    ref={(element) => { optionRefs.current[oIndex] = element; }}
-                    onClick={() => handleSelect(stepIndex, currentQuestion.header, option.label, currentQuestion.multiSelect)}
-                    className={`w-full p-2.5 rounded-lg border text-left transition-all focus:outline-hidden focus:border-badge-info focus:bg-blue-500/5 ${
-                      isSelected(currentQuestion.header, option.label)
-                        ? 'border-badge-info bg-blue-500/10 ring-1 ring-blue-500/50'
-                        : 'border-zinc-700 hover:border-zinc-600 hover:bg-zinc-800'
-                    }`}
-                  >
-                    <div className="flex items-start gap-3">
-                      <DigitLabel digit={optionDigit(oIndex)} />
-                      <SelectionIndicator
-                        selected={isSelected(currentQuestion.header, option.label)}
-                        multiSelect={!!currentQuestion.multiSelect}
-                      />
-                      <div className="flex-1">
-                        <div className="flex items-center gap-2 font-medium text-zinc-200 text-sm">
-                          <span>{option.label}</span>
-                          {option.recommended && (
-                            <span className="rounded-full border border-badge-info/30 bg-blue-500/10 px-1.5 py-0.5 text-[10px] font-medium text-badge-info">
-                              {t.userQuestion.recommended}
-                            </span>
-                          )}
-                        </div>
-                        {option.description && (
-                          <p className="text-xs text-zinc-400 mt-0.5">
-                            {option.description}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  </button>
-                ))}
-
-                {/* "其他" 自由文本行：选中即可直接输入，不用先选再改 */}
-                <div
-                  ref={otherRowRef}
-                  role="button"
-                  tabIndex={0}
-                  data-testid="user-question-other-row"
-                  onClick={() => handleToggleOther(currentQuestion.header, currentQuestion.multiSelect)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      handleToggleOther(currentQuestion.header, currentQuestion.multiSelect);
-                    }
-                  }}
-                  className={`w-full p-2.5 rounded-lg border text-left transition-all cursor-pointer focus:outline-hidden focus:border-badge-info focus:bg-blue-500/5 ${
-                    otherActive[currentQuestion.header]
-                      ? 'border-badge-info bg-blue-500/10 ring-1 ring-blue-500/50'
-                      : 'border-zinc-700 hover:border-zinc-600 hover:bg-zinc-800'
-                  }`}
-                >
-                  <div className="flex items-start gap-3">
-                    <DigitLabel digit={otherDigit(currentOptions.length)} />
-                    <SelectionIndicator
-                      selected={!!otherActive[currentQuestion.header]}
-                      multiSelect={!!currentQuestion.multiSelect}
-                    />
-                    <div className="flex-1">
-                      <div className="font-medium text-zinc-200 text-sm">{t.userQuestion.other}</div>
-                      {otherActive[currentQuestion.header] && (
-                        <input
-                          type="text"
-                          autoFocus
-                          value={otherText[currentQuestion.header] ?? ''}
-                          onChange={(e) => handleOtherTextChange(currentQuestion.header, e.target.value, currentQuestion.multiSelect)}
-                          onClick={(e) => e.stopPropagation()}
-                          placeholder={t.userQuestion.otherPlaceholder}
-                          className="mt-2 w-full px-2 py-1.5 text-sm bg-zinc-800 border border-zinc-600 rounded text-zinc-200 placeholder-zinc-500 focus:outline-hidden focus:border-badge-info"
-                        />
-                      )}
-                    </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 font-medium text-zinc-200 text-sm">
+                    <span>{option.label}</span>
+                    {option.recommended && (
+                      <span className="shrink-0 text-xs text-badge-info">
+                        {t.userQuestion.recommended}
+                      </span>
+                    )}
                   </div>
+                  {option.description && (
+                    <p className="text-xs text-zinc-400 mt-0.5">
+                      {option.description}
+                    </p>
+                  )}
                 </div>
-              </div>
-              <p className="text-xs text-zinc-500" data-testid="user-question-key-hint">
-                {t.userQuestion.keyboardHint(visibleDigitMax)}
-              </p>
-            </div>
+              </button>
+            );
+          })}
         </div>
 
-        {/* 底部：跳过原因（可选）+ 动作行 */}
-        <div className="px-4 pb-3">
-          {!helperStopped && (
+        {!helperStopped && (
+          <div hidden={!showReason}>
             <input
               type="text"
               value={declineReason}
               onChange={(e) => setDeclineReason(e.target.value)}
               placeholder={t.userQuestion.declineReasonPlaceholder}
               aria-label={t.userQuestion.declineReasonLabel}
-              className="w-full px-2 py-1.5 text-sm bg-zinc-800 border border-zinc-700 rounded text-zinc-200 placeholder-zinc-500 focus:outline-hidden focus:border-badge-info"
+              className="w-full my-1 py-1 text-sm bg-transparent border-b border-zinc-700 text-zinc-200"
             />
-          )}
-          <div className={`mt-2.5 flex items-center gap-2 ${helperId ? 'flex-wrap' : ''}`}>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={handleSkip}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2 mt-2">
+          <div className="flex flex-1 basis-52 min-w-0 items-center gap-2">
+            <button /* ds-allow:button: 自填答案行与数字选项共享方向键导航 */
+              type="button"
+              ref={otherRowRef}
+              data-testid="user-question-other-row"
+              aria-label={t.userQuestion.other}
+              aria-pressed={editing}
               disabled={submitting}
-              className="mr-auto"
+              onClick={() => handleToggleOther(header, multiSelect)}
+              className={`flex items-center gap-2 rounded-md p-1 text-sm text-zinc-400 hover:text-zinc-200 ${
+                editing ? 'ring-1 ring-inset ring-zinc-700' : 'w-full'
+              }`}
             >
-              {helperStopped ? t.userQuestion.noThanks : t.userQuestion.skip}
-            </Button>
+              <Pencil className="size-4 mx-0.5" />
+              {!editing && <span>{t.userQuestion.other}</span>}
+              {customDigit && <span className="sr-only" data-testid={`user-question-digit-${customDigit}`}>{customDigit}</span>}
+            </button>
+            {editing && (
+              <input
+                key={stepIndex}
+                type="text"
+                autoFocus
+                value={otherText[header] ?? ''}
+                onChange={(e) => handleOtherTextChange(header, e.target.value, multiSelect)}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  primaryButtonRef.current?.click();
+                }}
+                aria-label={t.userQuestion.otherPlaceholder}
+                placeholder={t.userQuestion.otherPlaceholder}
+                className="min-w-0 flex-1 bg-transparent text-sm text-zinc-100 placeholder-zinc-500 outline-hidden"
+              />
+            )}
+          </div>
+          <div className="ml-auto flex flex-wrap justify-end items-center gap-2">
             {helperId && !helperStopped && (
               <>
                 <Button size="sm" variant="ghost" onClick={() => { void handleCancelTask(); }} disabled={submitting}>
@@ -610,12 +569,16 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
                 {t.userQuestion.back}
               </Button>
             )}
+            <Button size="sm" variant="ghost" onClick={handleSkip} disabled={submitting}
+              className="rounded-full! border border-zinc-700">
+              {helperStopped ? t.userQuestion.noThanks : t.userQuestion.skip}
+            </Button>
             {isLastStep ? (
-              <Button ref={primaryButtonRef} size="sm" onClick={handleSubmit} disabled={!canSubmit() || submitting}>
+              <Button ref={primaryButtonRef} variant="ghost" className={primaryStyle} size="sm" onClick={handleSubmit} disabled={!canSubmit() || submitting}>
                 {t.userQuestion.submit}
               </Button>
             ) : (
-              <Button ref={primaryButtonRef} size="sm" onClick={handleNext} disabled={!currentStepAnswered || submitting}>
+              <Button ref={primaryButtonRef} variant="ghost" className={primaryStyle} size="sm" onClick={handleNext} disabled={!currentStepAnswered || submitting}>
                 {t.userQuestion.next}
               </Button>
             )}
