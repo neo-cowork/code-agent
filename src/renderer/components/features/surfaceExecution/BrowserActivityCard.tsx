@@ -92,11 +92,18 @@ export function BrowserActivityCard({ session, goal, onControl, copy, language }
   const context = [target?.title, target?.origin, latestSurfaceEvent(session)?.userSummary].join(' ');
   const sensitive = human || classifyBrowserComputerManualTakeover(context)
     || /login|sign[ -]?in|one.time.code|qr.?code|扫码|二维码/i.test(context);
-  const event = state === 'failed' ? session.events.findLast(item => item.status === 'failed') ?? latestSurfaceEvent(session)
-    : latestSurfaceEvent(session);
+  // Releasing a session successfully says nothing about the last page operation.
+  const lastOperation = session.events.findLast(item => item.operation && item.phase !== 'cleanup'
+    && item.phase !== 'human' && !['close', 'set_viewport', 'end_session'].includes(item.operation.action)
+    && (item.status === 'failed' || item.status === 'succeeded'));
+  const failed = state === 'failed' || (ended && lastOperation?.status === 'failed');
+  const event = failed ? session.events.findLast(item => item.status === 'failed') ?? latestSurfaceEvent(session)
+    : ended ? lastOperation ?? latestSurfaceEvent(session) : latestSurfaceEvent(session);
   const observedAction = event?.userSummary.match(/^Observed managed browser after ([a-z_]+)$/)?.[1];
   const summary = localizedSurfaceEventSummary(event, copy, 120, language);
-  const action = observedAction && observedAction !== 'organic'
+  const action = event?.operation?.action === 'navigate' && event.status === 'failed'
+    ? text.navigationFailed
+    : observedAction && observedAction !== 'organic'
     ? browserComputerActionLabel('browser', observedAction, language)
     : summary === copy.fallback.stage ? copy.stock.observedTab : summary;
   const site = surfaceTargetDomain(activeTarget);
@@ -120,10 +127,10 @@ export function BrowserActivityCard({ session, goal, onControl, copy, language }
   const header = <>
     <Globe aria-hidden className="h-4 w-4 shrink-0 text-sky-400" />
     <span className="min-w-0 truncate">{[environment, site].filter(Boolean).join(' · ')}</span>
-    <span className="shrink-0 font-medium">{copy.state[state]}</span>
+    <span className="shrink-0 font-medium">{copy.state[failed ? 'failed' : state]}</span>
   </>;
   const history = <>
-    {state === 'failed' && !sensitive && session.evidence.length > 0 && (
+    {failed && !sensitive && session.evidence.length > 0 && (
       <SurfaceEvidenceList evidence={session.evidence} scope={session.scope} copy={copy} language={language} />
     )}
     <SurfaceSemanticTimeline events={session.events} copy={copy} language={language} />
@@ -132,7 +139,7 @@ export function BrowserActivityCard({ session, goal, onControl, copy, language }
   if (ended) return (
     <details data-testid="browser-activity-ended" className="rounded-xl border border-zinc-700 text-xs text-zinc-300">
       <summary className="cursor-pointer p-3"><span className="inline-flex max-w-[92%] items-center gap-2 align-middle">
-        {header}<span className="min-w-0 flex-1 truncate">{state === 'failed' ? action : title}</span>
+        {header}<span className="min-w-0 flex-1 truncate">{failed ? action : title}</span>
       </span></summary>
       <p className="px-4">{title} · {action}</p>
       <h4 className="px-4 pt-3 font-medium">{text.history}</h4>
@@ -164,7 +171,7 @@ export function BrowserActivityCard({ session, goal, onControl, copy, language }
       </div>
       <div className="mx-4 mb-1 overflow-hidden rounded-lg bg-zinc-800/60">
         {sensitive ? <p className="p-3">{text.private}</p>
-          : target && current === conversationId && session.source === 'live' && state === 'running'
+          : target && site && current === conversationId && session.source === 'live' && state === 'running'
             && (relay || (managed && selectedHere)) ? (
               <PagePreview key={target.tabRef + target.documentRevision} session={session} relay={relay} tabRef={target.tabRef} copy={copy} />
             ) : <p className="p-3">{selected && !selectedHere ? text.other : text.empty}</p>}

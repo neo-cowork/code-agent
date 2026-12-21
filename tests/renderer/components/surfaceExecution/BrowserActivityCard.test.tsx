@@ -88,6 +88,53 @@ it('updates the original card, discards stale and foreign frames and hands off t
   expect(screen.getByTestId('browser-activity-ended').hasAttribute('open')).toBe(false);
 });
 
+it('does not show a startup frame, sign-in challenge or private frame as the target page', () => {
+  const task = surfaceSession({ id: 'orders', title: 'Orders' });
+  const startup = surfaceSession({ id: 'orders', title: 'Blank' });
+  if (startup.session.activeTarget?.kind === 'browser') delete startup.session.activeTarget.origin;
+  publish(startup);
+  render(view);
+  expect(bridge.invokeDomain).not.toHaveBeenCalled();
+  publish(task);
+  frame('READY');
+  expect(screen.getByRole('img')).toBeTruthy();
+  act(() => emit({ version: 1, conversationId, surfaceSessionId: 'surface-orders', tabRef: 'tab-orders',
+    privatePage: true, capturedAtMs: Date.now(), width: 400, height: 300,
+    mimeType: 'image/jpeg', dataUrl: 'data:image/jpeg;base64,PRIVATE' }));
+  expect(screen.queryByRole('img')).toBeNull();
+  for (const title of ['扫码', '验证码', 'Sign in', 'Two-factor verification']) {
+    publish(surfaceSession({ id: 'orders', title }));
+    expect(screen.getByText(/已隐藏预览/)).toBeTruthy();
+    expect(screen.queryByRole('img')).toBeNull();
+  }
+});
+
+it('pins the selected parallel task and keeps controls bound when the other task advances', async () => {
+  const a = surfaceSession({ id: 'orders', title: 'Orders', updatedAt: 2000 });
+  const b = surfaceSession({ id: 'news', title: 'News', updatedAt: 3000 });
+  publish(a, b);
+  render(view);
+  fireEvent.click(screen.getAllByText('展开')[1]);
+  publish(a, { ...b, updatedAt: 4000 });
+  expect(screen.getByTestId('browser-activity-folded').textContent).toContain('orders.example.test');
+  fireEvent.click(screen.getByRole('button', { name: /^暂停:/ }));
+  await waitFor(() => expect(bridge.invokeDomain).toHaveBeenCalledWith(expect.anything(), 'control', {
+    version: 1, conversationId, surfaceSessionId: 'surface-news', action: 'pause',
+  }));
+});
+
+it('reports a failed navigation even if closing the browser succeeded', () => {
+  const task = surfaceSession({ id: 'offline', title: 'Offline', state: 'completed' });
+  task.events = [
+    { ...task.events[0], phase: 'act', status: 'failed', userSummary: 'navigate failed', operation: { action: 'navigate', risk: 'read' } },
+    { ...task.events[0], phase: 'cleanup', status: 'succeeded', operation: { action: 'end_session', risk: 'control' } },
+  ];
+  publish(task);
+  render(view);
+  expect(screen.getByTestId('browser-activity-ended').querySelector('summary')?.textContent).toContain('页面未能加载');
+  expect(bridge.invokeDomain).not.toHaveBeenCalled();
+});
+
 it('keeps approval separate, focuses only the leased Chrome tab, isolates concurrent turns and failures', async () => {
   const relay = surfaceSession({ id: 'tab', title: 'Tab', provider: 'browser-relay', state: 'waiting_permission' });
   const failed = surfaceSession({ id: 'fail', title: 'Offline', state: 'failed' });

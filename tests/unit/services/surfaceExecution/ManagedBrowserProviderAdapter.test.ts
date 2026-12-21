@@ -430,6 +430,24 @@ describe('ManagedBrowserProviderAdapter', () => {
     expect(fake.service.getDomSnapshot).toHaveBeenCalledTimes(3);
   });
 
+  it('records navigation errors without exposing provider text before session cleanup', async () => {
+    const { runtime, identity, adapter } = createHarness();
+    const emitSurfaceEvent = vi.fn();
+    const result = await adapter.execute({
+      identity: { ...identity, emitSurfaceEvent },
+      operationId: 'navigation-error',
+      action: 'navigate',
+      params: { action: 'navigate', url: 'https://example.invalid' },
+      async executeProvider() { throw new Error('private-provider-detail'); },
+    });
+    expect(result.success).toBe(false);
+    expect(emitSurfaceEvent).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'failed', userSummary: 'navigate failed',
+    }));
+    expect(JSON.stringify(emitSurfaceEvent.mock.calls)).not.toContain('private-provider-detail');
+    await runtime.endRun(identity);
+  });
+
   it('uses a run-scoped isolated profile and executes mutations through Surface control', async () => {
     const { runtime, identity, fake, release, adapter } = createHarness();
     const result = await adapter.execute({
