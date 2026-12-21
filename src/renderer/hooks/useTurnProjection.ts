@@ -50,15 +50,17 @@ function isPersistedExecutionResult(
   return !/\b(?:cancel(?:led|ing)?|interrupt(?:ed|ing)?|crash(?:ed)?)\b/i.test(result.error ?? '');
 }
 
-interface VoiceArtifactAnchor {
+interface BackgroundArtifactAnchor {
+  isVoice: boolean;
   nodeId: string;
   summary: string;
 }
 
-function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): VoiceArtifactAnchor | null {
+function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): BackgroundArtifactAnchor | null {
   const result = message.metadata?.backgroundTaskResult;
   if (!result?.artifacts?.length) return null;
-  const matchedTurn = findVoiceWorkTurn(turns, result.taskId) ?? findDelegatedTaskTurn(turns, result.taskId);
+  const voiceTurn = findVoiceWorkTurn(turns, result.taskId);
+  const matchedTurn = voiceTurn ?? findDelegatedTaskTurn(turns, result.taskId);
   if (!matchedTurn) return null;
 
   const artifactOwnership: TurnArtifactOwnershipItem[] = result.artifacts.flatMap((artifact) => (
@@ -98,7 +100,7 @@ function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): V
     },
   });
   matchedTurn.endTime = message.timestamp;
-  return { nodeId, summary: result.summary };
+  return { nodeId, summary: result.summary, isVoice: Boolean(voiceTurn) };
 }
 
 /**
@@ -107,13 +109,13 @@ function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): V
  */
 function anchorVoiceTaskArtifactsToCompletionBroadcast(
   turns: TraceTurn[],
-  artifactAnchors: ReadonlyMap<string, string>,
+  artifactAnchors: ReadonlyMap<string, BackgroundArtifactAnchor>,
 ): void {
   const normalize = (value: string) => value
     .toLocaleLowerCase()
     .replace(/[`*_「」『』“”‘’\s，。！？、：；,.!?:;()（）[\]【】]/g, '');
 
-  for (const [artifactNodeId, summary] of artifactAnchors) {
+  for (const { nodeId: artifactNodeId, summary, isVoice } of artifactAnchors.values()) {
     const sourceTurn = turns.find((turn) => turn.nodes.some((node) => node.id === artifactNodeId));
     const artifactNode = sourceTurn?.nodes.find((node) => node.id === artifactNodeId);
     if (!sourceTurn || !artifactNode) continue;
@@ -142,7 +144,7 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
         type: 'assistant_text',
         content: summary,
         timestamp: Math.max(sourceTurn.startTime, artifactNode.timestamp - 1),
-        metadata: { source: 'voice' },
+        metadata: isVoice ? { source: 'voice' } : undefined,
       });
       continue;
     }
@@ -168,7 +170,7 @@ export function projectTurns(
   const turns: TraceTurn[] = [];
   let currentTurn: TraceTurn | null = null;
   let turnCounter = 0;
-  const voiceArtifactAnchors = new Map<string, string>();
+  const artifactAnchors = new Map<string, BackgroundArtifactAnchor>();
   const seenSystemEventIds = new Set<string>(); // 同 id 的登记事件（直播+重载各送一次）只投一个节点
   // recovery snapshot 是「未执行」的展示权威源。同一 tool call 可能同时残留一条
   // success=false 的旧节点和一条 snapshot 在途节点；渲染只保留 snapshot 那条，
@@ -405,7 +407,7 @@ export function projectTurns(
     // 总闸不拆：未匹配的 system 消息一律 continue，绝不外泄给用户。
     if (msg.role === 'system') {
       const artifactAnchor = projectBackgroundTaskArtifacts(msg, turns);
-      if (artifactAnchor) voiceArtifactAnchors.set(artifactAnchor.nodeId, artifactAnchor.summary);
+      if (artifactAnchor) artifactAnchors.set(artifactAnchor.nodeId, artifactAnchor);
       const event = findRegisteredSystemEvent(msg.metadata);
       if (!event) {
         reportUnregisteredSystemEventMetadata(msg);
@@ -777,7 +779,7 @@ export function projectTurns(
   // 会话里不再投影独立的 neo_work_card 卡片。@neo 的运行本就是同会话的正常 agent turn，
   // 其回复已在对话流里；work card 记录仅供账号菜单「Neo 协同」topic 目录做历史视图。
 
-  anchorVoiceTaskArtifactsToCompletionBroadcast(turns, voiceArtifactAnchors);
+  anchorVoiceTaskArtifactsToCompletionBroadcast(turns, artifactAnchors);
 
   // 后台代理续跑提示整段会话只挂一处：最后一条失败消息的最后一个节点（同一消息被重复投影也只一个）。
   const lastFailureNodes = turns.flatMap((turn) => turn.nodes)
