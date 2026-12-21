@@ -11,6 +11,8 @@ export type SurfaceTakeoverResolutionV1 = 'continue' | 'cancel' | 'timed_out' | 
 interface PendingTakeover {
   requestId: string;
   subject: SurfaceGrantSubjectV1;
+  reason: string;
+  waitForUser: boolean;
   resolve: (resolution: SurfaceTakeoverResolutionV1) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -25,20 +27,74 @@ export class SurfaceHumanTakeoverService {
     private readonly events: SurfaceEventHub,
   ) {}
 
+  private validateTimeout(timeoutMs: number): void {
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      throw new Error('Human takeover timeout must be a positive finite duration.');
+    }
+  }
+
+  private startTimer(requestId: string, timeoutMs: number) {
+    return setTimeout(() => {
+      const pending = this.pending.get(requestId);
+      this.pending.delete(requestId);
+      pending?.resolve('timed_out');
+    }, timeoutMs);
+  }
+
+  private publishWaiting(pending: PendingTakeover, timedOut = false): void {
+    const { subject, reason, waitForUser } = pending;
+    const { activeTarget } = this.sessions.requireOwned(subject.sessionId, subject);
+    const action = timedOut ? WAIT_FOR_USER_TIMEOUT_EVENT_ACTION : WAIT_FOR_USER_EVENT_ACTION;
+    this.events.publish(subject, {
+      phase: 'human',
+      status: 'waiting',
+      userSummary: reason,
+      ...(activeTarget ? { target: activeTarget } : {}),
+      ...(waitForUser ? { operation: { action, risk: 'control' } } : {}),
+      evidenceRefs: [],
+      artifactRefs: [],
+      availableControls: ['resume', 'stop', 'end_session'],
+    });
+  }
+
+  joinBrowserWait(
+    requestId: string,
+    subject: SurfaceGrantSubjectV1,
+    upgrade?: { reason: string; timeoutMs: number },
+  ): boolean {
+    const pending = this.pending.get(requestId);
+    if (pending?.subject.sessionId !== subject.sessionId
+      || pending.subject.runId !== subject.runId
+      || pending.subject.agentId !== subject.agentId) return false;
+    const session = this.sessions.requireOwned(subject.sessionId, subject);
+    if (session.surface !== 'browser' || session.state !== 'waiting_human') return false;
+    if (upgrade) {
+      this.validateTimeout(upgrade.timeoutMs);
+      clearTimeout(pending.timer);
+      pending.timer = this.startTimer(requestId, upgrade.timeoutMs);
+      pending.reason = upgrade.reason;
+      pending.waitForUser = true;
+      this.publishWaiting(pending);
+    }
+    return true;
+  }
+
   async request(input: {
     subject: SurfaceGrantSubjectV1;
     reason: string;
     timeoutMs: number;
     /** Model-requested wait: tagged on events; a timeout leaves the session waiting instead of stopping it. */
     waitForUser?: boolean;
+    reopenBrowserWait?: boolean;
   }): Promise<{
     requestId: string;
     wait: Promise<SurfaceTakeoverResolutionV1>;
   }> {
-    if (!Number.isFinite(input.timeoutMs) || input.timeoutMs <= 0) {
-      throw new Error('Human takeover timeout must be a positive finite duration.');
+    this.validateTimeout(input.timeoutMs);
+    const session = this.sessions.requireOwned(input.subject.sessionId, input.subject);
+    if (!input.reopenBrowserWait || session.surface !== 'browser' || session.state !== 'waiting_human') {
+      await this.interrupts.takeover(input.subject);
     }
-    await this.interrupts.takeover(input.subject);
     this.observations.invalidateSession(input.subject);
     const requestId = `surface_takeover_${crypto.randomUUID()}`;
     // Read the target at publish time. The user (or a blocked browser action
@@ -49,36 +105,23 @@ export class SurfaceHumanTakeoverService {
       const current = this.sessions.requireOwned(input.subject.sessionId, input.subject);
       return current.activeTarget ? { target: current.activeTarget } : {};
     };
-    this.events.publish(input.subject, {
-      phase: 'human',
-      status: 'waiting',
-      userSummary: input.reason,
-      ...targetAt(),
-      ...(input.waitForUser ? { operation: { action: WAIT_FOR_USER_EVENT_ACTION, risk: 'control' } } : {}),
-      evidenceRefs: [],
-      artifactRefs: [],
-      availableControls: ['resume', 'stop', 'end_session'],
-    });
-    const resolutionPromise = new Promise<SurfaceTakeoverResolutionV1>((resolve) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(requestId);
-        resolve('timed_out');
-      }, input.timeoutMs);
-      this.pending.set(requestId, { requestId, subject: input.subject, resolve, timer });
-    });
-    const wait = resolutionPromise.then(async (resolution) => {
-      if (resolution === 'timed_out' && input.waitForUser) {
-        // Recoverable: no stop, window stays. The bar flips to "stopped and waiting"; Done still resumes.
-        this.events.publish(input.subject, {
-          phase: 'human',
-          status: 'waiting',
-          userSummary: input.reason,
-          ...targetAt(),
-          operation: { action: WAIT_FOR_USER_TIMEOUT_EVENT_ACTION, risk: 'control' },
-          evidenceRefs: [],
-          artifactRefs: [],
-          availableControls: ['resume', 'stop', 'end_session'],
-        });
+    let resolve!: PendingTakeover['resolve'];
+    const promise = new Promise<SurfaceTakeoverResolutionV1>((settle) => { resolve = settle; });
+    const pending = {
+      requestId, subject: input.subject, reason: input.reason, waitForUser: !!input.waitForUser,
+      resolve, timer: this.startTimer(requestId, input.timeoutMs),
+    };
+    this.pending.set(requestId, pending);
+    try {
+      this.publishWaiting(pending);
+    } catch (error) {
+      clearTimeout(pending.timer);
+      this.pending.delete(requestId);
+      throw error;
+    }
+    const wait = promise.then(async (resolution) => {
+      if (resolution === 'timed_out' && pending.waitForUser) {
+        this.publishWaiting(pending, true);
         return resolution;
       }
       const resumed = resolution === 'continue' || resolution === 'navigated';
