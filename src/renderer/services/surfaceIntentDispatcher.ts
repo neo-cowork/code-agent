@@ -21,7 +21,7 @@ export function shouldRevealBackgroundActivity(state: Pick<ReturnType<typeof use
 // Both the early task signal and the later managed session must agree on who owns focus.
 function browserIntent(prompt: string): 'none' | 'inline' | 'show' {
   // A named admin console is the destination. Keep any separate background instruction intact.
-  const text = prompt.replace(/(?:管理|商家|商户|卖家|运营|店铺|网站|系统|管理员)后台|后台(?=页面|首页|管理页)/g, '网站')
+  const text = prompt.replace(/(?:管理|商家|商户|卖家|运营|店铺|网站|系统|管理员)后台|后台(?=页面|首页|(?:管理|演示|登录|设置|详情)页)/g, '网站')
     .replace(/官方网站|官网/g, '网站');
   const background = /后台|in the background|without opening/i.test(text);
   const request = text.split(/[,，。！？;；]|\bbut\b/i).filter(clause =>
