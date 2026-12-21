@@ -56,6 +56,25 @@ describe('HTTP rule failures', () => {
     ]);
   });
 
+  it.each([
+    [401, 'access_denied'],
+    [403, 'access_denied'],
+    [404, 'request_rejected'],
+    [429, 'request_failed'],
+    [503, 'request_failed'],
+  ] as const)('reports HTTP %i without forwarding the response', async (status, kind) => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('private body', { status, statusText: 'private status' }),
+    );
+    try {
+      expect(await trigger('https://example.invalid/private')).toStrictEqual([
+        { kind, source: 'project', name: 'Report delivery check' },
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('keeps request advice for a temporary connection failure', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('connection reset'));
     try {

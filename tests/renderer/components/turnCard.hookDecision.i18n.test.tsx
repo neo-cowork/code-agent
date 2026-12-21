@@ -151,6 +151,22 @@ describe('automatic rule failures', () => {
     expect(document.body.innerHTML).not.toContain('private');
   });
 
+  it('distinguishes access checks by source from temporary connection problems', () => {
+    renderTurn([{ ...event, hookCount: 4, errorCount: 4, failures: [
+      { kind: 'access_denied', source: 'project', name: 'Report delivery check' },
+      { kind: 'access_denied', source: 'global' },
+      { kind: 'request_rejected', source: 'project' },
+      { kind: 'request_failed', source: 'project' },
+    ] }]);
+    fireEvent.click(screen.getByRole('button', { name: /^Automatic rules/ }));
+    const lines = screen.getAllByTestId('hook-failure-detail').map(node => node.textContent);
+    expect(lines[0]).toMatch(/Report delivery check.*denied access.*project maintainer.*permission/);
+    expect(lines[1]).toMatch(/denied access.*permission.*Settings → Advanced → Hooks/);
+    expect(lines[2]).toContain('rejected the request');
+    expect(lines.slice(0, 3).join(' ')).not.toMatch(/try again|private|access_denied/i);
+    expect(lines[3]).toContain('try again later');
+  });
+
   it('shows only safe labels, reasons and applicable advice in the expanded phase', () => {
     renderTurn([{ ...event, hookCount: 6, errorCount: 6, failures: [
       { kind: 'exit_error', name: 'Weekly report format check', source: 'project' },

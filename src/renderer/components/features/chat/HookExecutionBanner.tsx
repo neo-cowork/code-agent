@@ -14,8 +14,24 @@ function HookFailureDetails({ item }: { item: HookItem }) {
   const { language } = useI18n();
   const copy = hookFailures[language];
   const lines = (item.failures ?? []).map(({ kind, name, source }) => {
-    const check = source === 'project' ? copy.checkProject : copy.checkGlobal;
-    const advice = kind === 'unknown' ? '' : kind === 'timeout' || kind === 'request_failed' ? copy.retry : check;
+    let advice: string;
+    switch (kind) {
+      case 'access_denied':
+        advice = source === 'project' ? copy.accessProject : copy.accessGlobal;
+        break;
+      case 'request_rejected':
+        advice = source === 'project' ? copy.reviewProject : copy.reviewGlobal;
+        break;
+      case 'timeout':
+      case 'request_failed':
+        advice = copy.retry;
+        break;
+      case 'unknown':
+        advice = '';
+        break;
+      default:
+        advice = source === 'project' ? copy.checkProject : copy.checkGlobal;
+    }
     return copy.format
       .replace('{name}', () => readableRuleName(name) ?? copy.unnamed)
       .replace('{source}', copy[source])

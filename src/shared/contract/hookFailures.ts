@@ -1,7 +1,10 @@
 import { z } from 'zod';
 
 export const hookFailuresSchema = z.array(z.object({
-  kind: z.enum(['timeout', 'not_found', 'exit_error', 'invalid_config', 'request_failed', 'unknown']),
+  kind: z.enum([
+    'timeout', 'not_found', 'exit_error', 'invalid_config', 'access_denied',
+    'request_rejected', 'request_failed', 'unknown',
+  ]),
   name: z.string().optional(),
   source: z.enum(['global', 'project']),
 }));

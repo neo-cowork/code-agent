@@ -1758,6 +1758,8 @@
                   "not_found",
                   "exit_error",
                   "invalid_config",
+                  "access_denied",
+                  "request_rejected",
                   "request_failed",
                   "unknown"
                 ]
