@@ -233,8 +233,11 @@ function handoffTitle(userText: string, invocation?: RuntimeContext['turn']['act
   const sentence = sentenceEnd > 0 ? text.slice(0, sentenceEnd) : text;
   const phrase = sentence.replace(HANDOFF_FILLER, '').replace(CJK_SPACE, '');
   const body = slashSkill ? phrase.replace(/^[\s:：,，]+/u, '').replace(/^to\s+/i, '') : phrase;
-  // A conversion request often spends the entire title budget on the input filename.
-  const output = slashSkill && body.match(/\band\s+(?:turn|convert|transform)\s+(?:it|them)\s+into\s+(.+)$/i);
+  // Both "turn these notes into …" and "read … and turn them into …" name the output last.
+  const output = slashSkill && (
+    body.match(/(?:^|\band )(?:turn|convert|transform|change|make) (?:.+? )?into (.+)$/i)
+    ?? body.match(/(?:^|\band )(?:convert|change) (?:.+? )?to (.+)$/i)
+  );
   const direct = slashSkill && body.match(/^(create|make|build|draft|generate|prepare|design|produce|write)\s+(.+)$/i);
   let cleaned = body;
   if (Array.from(body).length > HANDOFF_TITLE_MAX_CODE_POINTS) {
