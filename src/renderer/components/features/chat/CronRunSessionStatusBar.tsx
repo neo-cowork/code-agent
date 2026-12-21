@@ -9,6 +9,7 @@
 // 数据真源：cronClient.getExecutions（执行记录）+ listParkedApprovals（等批准）。
 // ============================================================================
 
+import { ROLE_PROACTIVITY } from '@shared/constants';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CronJobExecution } from '@shared/contract/cron';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
@@ -76,6 +77,87 @@ function findParkedApprovalForSession(
     command: category === 'bash' ? pending.commandPreview ?? pending.argsPreview : undefined,
     origin: pending,
   };
+}
+
+function WakeRetry({ roleId, sessionId }: { roleId: string; sessionId: string }) {
+  const { t: { cronRunRecord: copy } } = useI18n();
+  const [jobId, setJobId] = useState<string>();
+  const [phase, setPhase] = useState<'idle' | 'pending' | 'found' | 'skipped'>('idle');
+  const active = useRef(false);
+  const stopWatching = useRef<() => void>(() => {});
+  const findJob = useCallback(async () => (await cronClient.listJobs()).find((item) =>
+    item.enabled && item.action.type === 'role-wake' && item.action.roleId === roleId), [roleId]);
+
+  useEffect(() => {
+    active.current = true;
+    void findJob().then((job) => {
+      if (active.current) setJobId(job?.id);
+    }).catch(() => { /* No confirmed schedule to offer. */ });
+    return () => { active.current = false; stopWatching.current(); };
+  }, [findJob]);
+
+  const retry = async () => {
+    if (!jobId || phase === 'pending' || phase === 'found') return;
+    setPhase('pending');
+    const clickedAt = Date.now();
+    let found = false;
+    const follow = () => {
+      const state = useSessionStore.getState();
+      if (!active.current || found || state.currentSessionId !== sessionId) return;
+      const next = state.sessions.find((item) => item.id !== sessionId && item.createdAt >= clickedAt
+        && item.origin?.name === ROLE_PROACTIVITY.CADENCE_JOB_TAG && item.origin.metadata?.roleId === roleId);
+      if (!next) return;
+      found = true;
+      stopWatching.current();
+      setPhase('found');
+      void state.switchSession(next.id).catch(() => toast.error(copy.wakeRetryFailed));
+    };
+
+    // A parked approval can keep triggerJob pending until the user opens the new session.
+    try {
+      const job = await findJob();
+      if (!active.current) return;
+      if (job?.id !== jobId) {
+        setJobId(job?.id);
+        setPhase('idle');
+        toast.error(copy.wakeRetryFailed);
+        return;
+      }
+      const unsubscribe = useSessionStore.subscribe(follow);
+      const timer = window.setInterval(() => {
+        void useSessionStore.getState().loadSessions({ silent: true });
+      }, POLL_INTERVAL_MS);
+      stopWatching.current = () => {
+        unsubscribe();
+        window.clearInterval(timer);
+      };
+      await useCronStore.getState().triggerJob(jobId);
+      if (!active.current || found) return;
+      await useSessionStore.getState().loadSessions({ silent: true });
+      follow();
+      if (!found) setPhase('skipped');
+    } catch {
+      if (active.current && !found) {
+        setPhase('idle');
+        toast.error(copy.wakeRetryFailed);
+      }
+    } finally {
+      stopWatching.current();
+    }
+  };
+
+  if (!jobId) return null;
+  return <>
+    <Button variant="secondary" size="sm" loading={phase === 'pending'} disabled={phase === 'found'} onClick={() => void retry()}>
+      {copy.wakeRetry}
+    </Button>
+    {phase === 'skipped' && <>
+      <span>{copy.wakeNotRestarted}</span>
+      <Button variant="ghost" size="sm" onClick={() => useAppStore.getState().openCronCenterJobDetail(jobId)}>
+        {copy.history}
+      </Button>
+    </>}
+  </>;
 }
 
 export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessionId }) => {
@@ -370,6 +452,11 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
         <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-mark-neutral" aria-hidden="true" />
         <span data-testid="cron-run-status-text">{label}</span>
         {rerun}
+        {isWake && status.kind === 'interrupted' && status.wakeRestart
+          && (!wakeRun?.run.resultSessionId || wakeRun.run.resultSessionId === sessionId)
+          && wakeRun?.run.config?.trigger === 'cadence' && typeof wakeRun.run.config.roleId === 'string' && (
+            <WakeRetry key={sessionId} sessionId={sessionId} roleId={wakeRun.run.config.roleId} />
+          )}
         {history}
       </div>
       {receiptLines}
