@@ -363,6 +363,9 @@ describe('scheduled run completed badge presentation', () => {
         testId: 'sidebar-cron-run-incomplete',
         label,
       });
+      expect(getSidebarCronRunStatusLabel({
+        status, language, cronExecution: { ...cronExecution, status: 'incomplete', error: 'cron_not_done' },
+      })).toMatchObject({ testId: 'sidebar-cron-run-incomplete', label });
     }
   });
 

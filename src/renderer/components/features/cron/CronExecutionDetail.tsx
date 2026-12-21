@@ -211,7 +211,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             ? cc.runBudgetStopped.replace('{spent}', budgetMatch[2]).replace('{cap}', budgetMatch[1])
             : budgetMatch?.[1] ? cc.runBudgetExceeded.replace('{amount}', budgetMatch[1])
               : timeLimitSeconds ? cc.runTimeExceeded.replace('{seconds}', timeLimitSeconds) : undefined);
-  const classified = preservedError || !execution.error ? undefined : classifyCronFailure(execution.error);
+  const classified = execution.status === 'incomplete' || preservedError || !execution.error ? undefined : classifyCronFailure(execution.error);
   const failureSentence = classified
     ? cronFailureSentence(classified.kind, classified, cc, language)
     : undefined;

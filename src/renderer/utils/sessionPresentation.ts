@@ -9,7 +9,7 @@ import type { SessionRuntimeSummary } from '@shared/ipc';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '@shared/constants';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
-import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { isIncompleteCronExecution } from '@shared/cronRunDigest';
 import { readWakeSkipFromResult } from '@shared/cronRunLedger';
 import { stripPastedContentTitle } from '@shared/pastedContentTitle';
 import { localizeAppshotSessionTitle, rewriteSessionTitlePaths } from '@shared/sessionTitlePlaceholder';
@@ -86,14 +86,6 @@ function resolveAutomatedExecutionPresentation(
       showBadge: sessionStatus === 'completed',
     };
   }
-  if (execution.status === 'completed' && execution.runsOn !== 'cloud' && isIncompleteCronResult(execution.result)) {
-    return {
-      kind: 'incomplete',
-      label: verdict.label,
-      toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20',
-      showBadge: true,
-    };
-  }
   switch (execution.status) {
     case 'failed':
       return localizeStatusPresentation(PRESENTATION.error, language);
@@ -112,7 +104,14 @@ function resolveAutomatedExecutionPresentation(
     case 'pending':
       return localizeStatusPresentation(PRESENTATION.live, language);
     case 'completed':
-      return null;
+    case 'incomplete':
+      if (!isIncompleteCronExecution(execution)) return null;
+      return {
+        kind: 'incomplete',
+        label: verdict.label,
+        toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20',
+        showBadge: true,
+      };
   }
 }
 

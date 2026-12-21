@@ -97,7 +97,7 @@ export function deriveCronRunStatusLine(input: {
   if (execution.status === 'running' || execution.status === 'pending' || execution.status === 'paused') {
     return { kind: 'running', startedAt: execution.startedAt ?? execution.scheduledAt };
   }
-  if (execution.status === 'completed') {
+  if (execution.status === 'completed' || execution.status === 'incomplete') {
     const durationMs = execution.duration
       ?? (execution.completedAt != null && execution.startedAt != null
         ? execution.completedAt - execution.startedAt

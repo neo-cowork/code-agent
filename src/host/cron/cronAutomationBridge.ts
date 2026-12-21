@@ -325,7 +325,8 @@ export async function recordCronAutomationExecution(
         config: buildCronAutomationConfig(definition),
       });
     }
-    const skipped = execution.status === 'completed' && isSkippedResult(execution.result);
+    const hasResult = execution.status === 'completed' || execution.status === 'incomplete';
+    const skipped = hasResult && isSkippedResult(execution.result);
     const cancelled = execution.status === 'cancelled';
     const operatorCancelled = execution.error === CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR;
     const loginWall = parseCronLoginWallStop(execution.error);
@@ -340,7 +341,7 @@ export async function recordCronAutomationExecution(
     const keepActive = isCronJobRunnable(withRuntimeState) && (withRuntimeState.scheduleType !== 'at' || manualCloudRun);
     // 成功且有结果会话的 agent 运行进入「待过目」：一次性任务状态落 pending_review；
     // recurring 记录保持 active，用 config.pendingReview 标记最近一次待审运行。
-    const reviewable = !skipped && execution.status === 'completed'
+    const reviewable = !skipped && hasResult
       && definition.action.type === 'agent' && Boolean(execution.sessionId);
     // 紧急档位透传（N-CRON-INBOX-URGENCY-TIER）：agent 结果由 cronService 带上 urgency/
     // urgencyRaw；非 agent 结果与老记录没有这两个字段，收件箱按 fyi 呈现。
@@ -410,7 +411,7 @@ export async function recordCronAutomationExecution(
             : incompleteSummary ?? noticeCopy.cronCompleted,
       // 回流到源会话的消息会写「错误：<这段>」：项目文件夹信任失败写人话，不写内部标记；
       // 运营方取消已在 summary 写人话，不把稳定码作为错误透传。
-      error: operatorCancelled
+      error: operatorCancelled || execution.status === 'incomplete'
         ? undefined
         : cronProjectTrustFailureText(execution.error)
           ?? (execution.error === undefined ? undefined : stripCronModelHttpStatus(execution.error)),

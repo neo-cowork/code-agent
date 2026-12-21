@@ -274,6 +274,12 @@ describe('RoleRoutinesSection 上次运行口径与运行记录一致（zh，N-U
   });
 });
 
+it.each([['zh', '未完成'], ['en', 'Incomplete']] as const)('labels cron_not_done in %s', (language, label) => {
+  useAppStore.setState({ language });
+  renderSection(lastRunJob({ lastStatus: 'incomplete', lastError: 'cron_not_done' }));
+  expect(expectLastLine('· ' + label)).not.toContain('cron_not_done');
+});
+
 describe('RoleRoutinesSection last-run wording matches the run record (en, N-UI-CRON-RUN-RECORD-CLEAR-FU1)', () => {
   beforeEach(() => {
     useAppStore.setState({ language: 'en' });

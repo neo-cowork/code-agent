@@ -69,7 +69,7 @@ import type { RoleMemoryFile } from '../services/roleAssets/roleAssetService';
 import { handleSaveTextToDownloads } from './workspaceSaveExport';
 import { getDatabase } from '../services/core/databaseService';
 import { getCronService } from '../cron/cronService';
-import { normalizeSchedule, parseJsonValue, isRecord } from '../cron/cronNormalizers';
+import { normalizeSchedule, parseJsonValue, isRecord, isCronJobStatus } from '../cron/cronNormalizers';
 import { listAllAgents } from '../agent/agentRegistry';
 import { parseAgentMd, parseAgentMdVisual, updateAgentMdBody, updateAgentMdEquipment, updateAgentMdVisual, type AgentMdEquipment } from '../agent/hybrid/agentMdLoader';
 import { getAgentsMdDir } from '../config/configPaths';
@@ -153,14 +153,7 @@ type CronBindingRow = {
   last_error?: string | null;
 };
 
-const BOUND_EXECUTION_STATUSES = ['pending', 'running', 'completed', 'failed', 'cancelled', 'paused', 'interrupted'] as const;
 const LAST_ERROR_MAX = 120;
-
-function boundExecutionStatus(raw: unknown): RoleBoundCronJob['lastStatus'] {
-  return typeof raw === 'string' && (BOUND_EXECUTION_STATUSES as readonly string[]).includes(raw)
-    ? raw as RoleBoundCronJob['lastStatus']
-    : undefined;
-}
 
 /** 详情行只展示一句原因：丢掉堆栈帧，超长首行截断。 */
 function shortExecutionError(raw: unknown): string | undefined {
@@ -205,7 +198,7 @@ function handleListBoundCronJobs(roleId: string): RoleBoundCronJob[] {
     const actionType = getBoundActionType(parseJsonValue(row.action), roleId);
     const schedule = normalizeSchedule(parseJsonValue(row.schedule));
     if (!actionType || !schedule) continue;
-    const lastStatus = boundExecutionStatus(row.last_status);
+    const lastStatus = isCronJobStatus(row.last_status) ? row.last_status : undefined;
     const lastError = shortExecutionError(row.last_error);
     bindings.push({
       id: row.id,

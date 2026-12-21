@@ -1,7 +1,7 @@
 import { MAILBOX_FORWARD, ROLE_PROACTIVITY } from '@shared/constants';
 import type { CronJobExecution } from '@shared/contract';
 import type { SessionOriginKind, SessionType } from '@shared/contract/session';
-import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { isIncompleteCronExecution } from '@shared/cronRunDigest';
 import { readWakeSkipFromResult } from '@shared/cronRunLedger';
 import type { CronTaskRunAggregate } from '../../../hooks/useCronRunGroups';
 import { languages, type Language } from '../../../i18n';
@@ -250,7 +250,7 @@ export function getSidebarCronRunStatusLabel(args: {
           }
         : undefined;
     }
-    if (cronExecution.status === 'completed' && cronExecution.runsOn !== 'cloud' && isIncompleteCronResult(cronExecution.result)) {
+    if (isIncompleteCronExecution(cronExecution)) {
       return {
         testId: 'sidebar-cron-run-incomplete',
         label: verdict.label,

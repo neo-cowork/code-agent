@@ -79,6 +79,7 @@ import { ConversationRuntime } from '../../../src/host/agent/runtime/conversatio
 import { StreamHandler } from '../../../src/host/agent/runtime/streamHandler';
 import { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import { getLangfuseService } from '../../../src/host/services';
+import { CronService } from '../../../src/host/cron/cronService';
 import { executeCronAgentAction } from '../../../src/host/cron/cronAgentAction';
 import { AgentAppServiceImpl } from '../../../src/host/app/agentAppService';
 import { getTaskManager, initTaskManager, resetTaskManager, TaskManager } from '../../../src/host/task/TaskManager';
@@ -103,7 +104,7 @@ let caseSeq = 0;
 
 const gate = {
   calls: 0,
-  mode: 'success' as 'success' | 'failure' | 'cancel',
+  mode: 'success' as 'success' | 'failure' | 'cancel' | 'notDone',
   started: undefined as (() => void) | undefined,
   release: undefined as ((error?: Error) => void) | undefined,
 };
@@ -312,7 +313,7 @@ describe('scheduled run terminal status survives production cleanup', () => {
           if (error) reject(error);
           else resolve({
             type: 'text',
-            content: SUCCESS_TEXT,
+            content: gate.mode === 'notDone' ? 'No sources connected.\n<cron_summary>\noutcome: not_done\n</cron_summary>' : SUCCESS_TEXT,
             finishReason: 'end_turn',
             usage: { inputTokens: 12, outputTokens: 8 },
           });
@@ -374,6 +375,30 @@ describe('scheduled run terminal status survives production cleanup', () => {
     await tm.whenAgentEventsSettled(sessionId);
     return sessionId;
   }
+
+  it('persists cron_not_done on the execution linked to the error session (FB-4605)', async () => {
+    const sessionId = 'cron-terminal-not-done';
+    insertSession(sessionId);
+    gate.mode = 'notDone';
+    gate.started = () => gate.release?.();
+    const service = new CronService();
+    try {
+      const { definition } = definitionFor('missing-sources');
+      const job = await service.createJob({ ...definition, enabled: false });
+      const run = await service.triggerJob(job.id);
+      expect(run?.sessionId).toBe(sessionId);
+      assertTerminalSurvives(sessionId, 'error');
+      const row = getDatabase().getDb()!.prepare(`
+        SELECT s.status AS session_status, e.status, e.error, json_extract(e.result, '$.digest.notDone') AS not_done
+        FROM cron_executions e JOIN sessions s ON s.id = e.session_id
+        WHERE e.id = ? AND e.job_id = ? AND s.id = ?
+      `).get(run!.id, job.id, sessionId);
+      expect(row).toEqual({ session_status: 'error', status: 'incomplete', error: 'cron_not_done', not_done: 1 });
+      expect(run).toMatchObject({ status: 'incomplete', error: 'cron_not_done', result: { digest: { notDone: true } } });
+    } finally {
+      await service.dispose();
+    }
+  }, 30_000);
 
   it('keeps completed after the production cleanup', async () => {
     const sessionId = await runScheduled('success');

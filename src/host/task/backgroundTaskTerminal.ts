@@ -12,6 +12,7 @@
 // 中段可恢复 error（terminal:false / warning 级）不再单独决定失败。判据与
 // createTerminalEventTracker（durableRunTerminal）同形：isTerminalAgentError。
 
+import { recordCronNotDone } from './cronTerminalVerdict';
 import { readStoredBrowserTakeoverTaskHandoff } from '../services/commandCenter/browserTakeoverTaskHandoff';
 import { RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants';
 import { HostReasonCode, type AgentEvent } from '../../shared/contract';
@@ -272,6 +273,7 @@ export async function settlePrimaryRunSessionStatus(
     ? failed => writeSessionStatus(sessionId, failed ? 'error' : 'completed')
     : undefined);
   await writeSessionStatus(sessionId, status);
+  if (conclusion.status === 'error' && status === 'error' && conclusion.code === 'cron_not_done') recordCronNotDone(sessionId);
 }
 
 async function writeSessionStatus(sessionId: string, status: SessionStatus): Promise<void> {
