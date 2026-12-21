@@ -92,9 +92,6 @@ function getGoalCounts(goals: SidebarProjectGoalMeta[] | undefined): Record<Side
 
 function formatRecentArtifactLine(artifact: SidebarProjectArtifactMeta, t: Translations, language: 'zh' | 'en'): string {
   const parts = [projectArtifactKindLabel(artifact.kind, t.sidebarProject.artifactKind)];
-  if (artifact.toolName?.trim()) {
-    parts.push(artifact.toolName.trim());
-  }
   if (artifact.sessionTitle?.trim()) {
     parts.push(getDisplaySessionTitle(artifact.sessionTitle, language));
   }

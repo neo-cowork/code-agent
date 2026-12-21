@@ -76,6 +76,29 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('SidebarProjectDetail project management', () => {
+  it('shows the localized kind and source title but keeps the tool name only in click metadata', () => {
+    const artifact = {
+      id: 'doc-1', kind: 'document' as const, title: '清单.md', createdAt: 1,
+      sessionId: 'source-1', sessionTitle: '周会', toolName: 'Write',
+    };
+    const onOpenArtifactSession = vi.fn();
+    render(
+      <SidebarProjectDetail
+        fallbackSessionCount={2}
+        meta={{ ...meta, artifactCount: 1, recentArtifacts: [artifact] }}
+        onOpenArtifactSession={onOpenArtifactSession}
+      />,
+    );
+
+    const row = screen.getByRole('button', { name: '打开产物 清单.md 的来源会话' });
+    expect(row.textContent).not.toContain('Write');
+    expect(row.textContent).toContain('文档 · 周会');
+    fireEvent.click(row);
+    expect(onOpenArtifactSession).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'source-1', toolName: 'Write',
+    }));
+  });
+
   it('renames the project through projectClient', async () => {
     renderDetail();
 
