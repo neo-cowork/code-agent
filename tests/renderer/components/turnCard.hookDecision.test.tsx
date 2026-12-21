@@ -139,6 +139,27 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
     expect(document.body.innerHTML).not.toContain('bg-red-500/10');
   });
 
+  it('按来源提示检查访问权限，只有临时请求失败提示稍后重试', () => {
+    render(<TurnCard turn={turnWithHookActivity({
+      summary: '3 个出错',
+      items: [{
+        timestamp: 110, event: 'SessionEnd', action: 'allow', hookCount: 3, durationMs: 4,
+        sources: ['global', 'project'], hookType: 'observer', errorCount: 3,
+        failures: [
+          { kind: 'access_denied', source: 'project', name: '报告发送检查' },
+          { kind: 'access_denied', source: 'global' },
+          { kind: 'request_failed', source: 'project' },
+        ],
+      }],
+    })} />);
+    fireEvent.click(screen.getByRole('button', { name: /自动规则/ }));
+    const lines = screen.getAllByTestId('hook-failure-detail').map(node => node.textContent);
+    expect(lines[0]).toMatch(/报告发送检查.*拒绝.*项目维护者.*访问权限/);
+    expect(lines[1]).toMatch(/拒绝.*设置 → 高级 → Hook.*访问权限/);
+    expect(lines.slice(0, 2).join('')).not.toMatch(/重试|access_denied/);
+    expect(lines[2]).toContain('稍后重试');
+  });
+
   it('hook 自身执行出错才用红徽章', () => {
     render(React.createElement(TurnCard, {
       turn: turnWithHookActivity({
