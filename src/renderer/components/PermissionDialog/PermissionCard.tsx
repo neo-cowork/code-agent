@@ -1,3 +1,4 @@
+import { formatApprovalText } from './approvalText';
 // ============================================================================
 // PermissionCard - DecisionSlot 当前待决权限的卡片
 // 固定在 ChatInput 上方；裁决后由对应工具步骤展示一行结果，不生成时间线历史卡
@@ -592,7 +593,7 @@ export function PermissionCard({
         icon={icon}
         title={title}
         headerMeta={w.editingBadge}
-        headerLine={requesterLine}
+        headerLine={requesterLine && formatApprovalText(requesterLine, pathContext)}
         headerEnd={pendingHeaderEnd}
         question={isMeetingCreate
           ? w.tmeetWriteWarning
@@ -632,17 +633,17 @@ export function PermissionCard({
       pinActions
       tone={safeDefaultDeny && !editable ? 'danger' : 'amber'}
       icon={icon}
-      title={read?.title ?? title}
+      title={formatApprovalText(read?.title ?? title, pathContext)}
       headerEnd={headerEnd}
-      headerLine={requesterLine}
-      question={readQuestion ?? question}
+      headerLine={requesterLine && formatApprovalText(requesterLine, pathContext)}
+      question={formatApprovalText(readQuestion ?? question, pathContext)}
       quietFace={!read && quietFace && described.kind !== 'image_read'}
       faceContent={<>
         {/* 只说明自动任务 / 专家首见这类来源；用户自己发起的步骤不引用原话，也不标成自动任务。 */}
-        {(editable || !request.details.userRequest) && <UserRequestQuote details={{ ...request.details, userRequest: undefined }} labels={p} />}
+        {(editable || !request.details.userRequest) && <UserRequestQuote pathContext={pathContext} details={{ ...request.details, userRequest: undefined }} labels={p} />}
         {/* 价格紧跟问句，先看到张数和总价再决定批不批 */}
         <MediaPriceNotice request={displayRequest} />
-        {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{fullAccessReason}</p>}
+        {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{formatApprovalText(fullAccessReason, pathContext)}</p>}
         {canCheckName && (
           <Button
             type="button"
@@ -653,7 +654,7 @@ export function PermissionCard({
             {showingName ? p.privateRead.showDomain : p.privateRead.checkName}
           </Button>
         )}
-        {faceConsequence && <p className="whitespace-pre-line break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{faceConsequence}</p>}
+        {faceConsequence && <p className="whitespace-pre-line break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{formatApprovalText(faceConsequence, pathContext)}</p>}
         {request.details.approvedBeforeRestart === true && <OutboundMaskNotice message={w.approvedBeforeRestartNote} testId="approved-before-restart-notice" />}
       </>}
       details={read ? undefined :
@@ -676,7 +677,7 @@ export function PermissionCard({
           {/* 停车审批参数预览（host 已脱敏 + 截断）：一眼看清这步要干什么，缺省或 RequestDetails 已展示同源字段时不重复渲染 */}
           {request.argsPreview && !hasDetailFields && !question.includes(request.argsPreview) && (
             <div className="rounded-lg bg-zinc-900/60 px-2.5 py-1.5" data-testid="permission-args-preview">
-              <p className="break-all text-xs leading-5 text-zinc-300">{request.argsPreview}</p>
+              <p className="break-all text-xs leading-5 text-zinc-300">{formatApprovalText(request.argsPreview, pathContext)}</p>
             </div>
           )}
           {connector

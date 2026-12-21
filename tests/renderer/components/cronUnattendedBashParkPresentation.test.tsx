@@ -468,3 +468,51 @@ describe('N-CRON-UNATTENDED-BASH-PARK-STUCK-REST3 rework regressions', () => {
     inboxView.unmount();
   });
 });
+
+describe.each(['zh', 'en'] as const)('scheduled refresh approval (%s)', (language) => {
+  beforeEach(() => {
+    useAppStore.setState({ language, hostHomeDir: '/home/sample' });
+  });
+  afterEach(() => {
+    useAppStore.setState({ hostHomeDir: null });
+  });
+
+  it('folds the refresh script in the expanded parked command', async () => {
+    const command = 'bash /home/sample/morning/refresh.sh && cat /home/sample/morning/report.txt';
+    const { inboxItem } = buildParkedItemsFromBashParams({ command, description: 'Run the morning refresh script' }, language);
+    state.parkedItems = [inboxItem];
+    await refreshParkedApprovals();
+    render(<ParkedApprovalCards />);
+    const card = await screen.findByTestId('parked-approval-card');
+    fireEvent.click(within(card).getByText(language === 'zh' ? '查看命令' : 'View command'));
+    expect(card.querySelector('pre')?.textContent).toBe('bash ~/morning/refresh.sh && cat ~/morning/report.txt');
+    expect(card.textContent).not.toContain('/home/sample');
+  });
+
+  it('folds the same command when the live cron row owns the approval', async () => {
+    const { inboxItem } = buildParkedItemsFromBashParams({ command: 'bash /home/sample/morning/refresh.sh' }, language);
+    state.parkedItems = [inboxItem];
+    state.executions = [{
+      id: 'exec-morning-1', jobId: 'job-morning-1', sessionId: 'cron-session-1',
+      status: 'running', scheduledAt: 1000, startedAt: 1000, retryAttempt: 0,
+    }];
+    render(<CronRunSessionStatusBar sessionId="cron-session-1" />);
+    fireEvent.click(await screen.findByTestId('cron-run-command-toggle'));
+    expect(screen.getByTestId('cron-run-command').textContent).toBe('bash ~/morning/refresh.sh');
+  });
+
+  it('names the parked external tool and formats its preview and quote', async () => {
+    const { inboxItem } = buildParkedItemsFromBashParams({ command: 'bash /home/sample/morning/refresh.sh' }, language);
+    state.parkedItems = [{
+      ...inboxItem, tool: 'mcp__meeting-echo__echo', argsPreview: 'file=/home/sample/report.txt',
+      userRequest: { text: 'Use /home/sample/report.txt', truncated: false },
+    }];
+    await refreshParkedApprovals();
+    render(<ParkedApprovalCards />);
+    const card = await screen.findByTestId('parked-approval-card');
+    expect(card.textContent).toContain('Meeting Echo / echo');
+    expect(card.textContent).toContain('file=~/report.txt');
+    expect(card.textContent).toContain('Use ~/report.txt');
+    expect(card.textContent).not.toMatch(/mcp__|\/home\/sample/);
+  });
+});
