@@ -10,7 +10,8 @@ interface Deliverable {
   submission?: TeamPost;
   latest?: TeamPost;
   returns: TeamPost[];
-  accepted: string[];
+  /** Recipients that accepted the current version or finished their own task without returning it. */
+  cleared: string[];
   done: boolean;
 }
 
@@ -21,6 +22,11 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
   const activity = new Map<string, string>();
   const last = new Map<string, TeamPost>();
   const tasks = new Map<string, Deliverable>();
+  // Every recipient of the current version must accept it or finish without returning it.
+  const clear = (task: Deliverable, recipient: string) => {
+    if (!task.cleared.includes(recipient)) task.cleared.push(recipient);
+    task.done = task.returns.length === 0 && Boolean(task.submission?.audience.every(id => task.cleared.includes(id)));
+  };
   let executing = 0;
   let waiting = 0;
   members.forEach((row, index) => {
@@ -38,36 +44,40 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
   // take precedence, including multiple tasks delivered to the same owner.
   for (const post of posts) {
     if (post.memberId) last.set(post.memberId, post);
-    const task: Deliverable = tasks.get(post.taskId) ?? { id: post.taskId, returns: [], accepted: [], done: false };
+    const task: Deliverable = tasks.get(post.taskId) ?? { id: post.taskId, returns: [], cleared: [], done: false };
     task.stream = post.workstreamId;
     if (post.kind === 'assign') task.owner = post.audience.length === 1 ? post.audience[0] : undefined;
     if (post.kind === 'submit') {
       task.owner = post.memberId;
       task.submission = post;
       task.returns = [];
-      task.accepted = [];
+      task.cleared = [];
       task.done = post.audience.length === 0;
     } else if (post.kind === 'accept' || post.kind === 'return') {
       if (!task.submission || !post.version || post.version !== task.submission.version
         || !post.originalPostIds.includes(task.submission.postId)) continue;
-      // One reviewer cannot clear another reviewer's outstanding return, and
-      // every addressed reviewer must accept the current version.
+      // One reviewer cannot clear another reviewer's outstanding return.
       if (post.kind === 'return') task.returns.push(post);
-      else if (post.memberId) task.accepted.push(post.memberId);
-      task.done = task.returns.length === 0 && task.submission.audience.every(id => task.accepted.includes(id));
+      else if (post.memberId) clear(task, post.memberId);
     } else {
       task.submission = undefined;
       task.returns = [];
-      task.accepted = [];
+      task.cleared = [];
       task.done = false;
     }
     task.latest = task.returns.at(-1) ?? post;
     tasks.set(task.id, task);
+    // A hand-off goes to the dependent tasks. Finishing one of them settles its review.
+    if (post.kind === 'submit' || post.kind === 'block' || post.kind === 'cancel') {
+      for (const other of tasks.values()) {
+        if (other !== task && other.submission?.audience.includes(post.taskId)) clear(other, post.taskId);
+      }
+    }
   }
   const owners = new Set([...tasks.values()].map(task => task.owner));
   for (const row of members) {
     if (!row.isLead && !owners.has(row.key) && !tasks.has(row.key)) {
-      tasks.set(row.key, { id: row.key, owner: row.key, returns: [], accepted: [], done: false });
+      tasks.set(row.key, { id: row.key, owner: row.key, returns: [], cleared: [], done: false });
     }
   }
   const all = Array.from(tasks.values(), (task, i) => ({ ...task, title: copy.task + ' ' + (i + 1) }));

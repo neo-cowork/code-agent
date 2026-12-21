@@ -292,3 +292,16 @@ it('keeps a multicast submission awaiting review until every addressed reviewer 
   expect(within(history()).getByRole('status').textContent).toContain('1/5');
   expect(screen.getByText('Deliverables · 1/5').parentElement?.textContent).toContain('Task 1 · Researcher 2 · Accepted');
 });
+
+it('clears a hand-off once the downstream task finishes without returning it', async () => {
+  for (let seq = 1; seq <= 4; seq++) append(seq);
+  append(5, { kind: 'submit', memberId: id(1), taskId: id(1), audience: [id(2)], version: 'v1' });
+  render(<SessionAgentsPanel />);
+  await screen.findByText(/5 posts/);
+  expect(screen.getByText('Deliverables · 0/5').parentElement?.textContent).toContain('Task 1 · Researcher 2 · Awaiting review');
+  append(6, { kind: 'submit', memberId: id(2), taskId: id(2), audience: [], version: 'v1', originalPostIds: [ref(2)] });
+  sync();
+  await screen.findByText(/6 posts/);
+  expect(within(history()).getByRole('status').textContent).toContain('2/5');
+  expect(screen.getByText('Deliverables · 2/5').parentElement?.textContent).toContain('Task 1 · Researcher 2 · Submitted');
+});
