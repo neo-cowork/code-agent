@@ -1,3 +1,4 @@
+import '../unit/agent/runtime/browser/smokeHostBundle';
 /**
  * Integration test: drive the codex milestone gating against the REAL game
  * artifact validator (Playwright runtime smoke), no model/API key required.
