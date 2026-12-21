@@ -43,8 +43,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : '未知错误';
+function searchFailureLine(query: string, error: unknown): string {
+  logger.warn(`Search failed for query: ${query}`, error);
+  return `搜索未成功 [${query}]：这次没有拿到可用的搜索结果。`;
 }
 
 function readBoolean(record: Record<string, unknown>, key: string, fallback: boolean): boolean {
@@ -529,8 +530,7 @@ export class ResearchExecutor {
       if (result.status === 'fulfilled') {
         searchResults.push(result.value);
       } else {
-        logger.warn(`Search query failed: ${queries[i]}`, result.reason);
-        searchResults.push([`搜索失败 [${queries[i]}]: ${getErrorMessage(result.reason)}`]);
+        searchResults.push([searchFailureLine(queries[i], result.reason)]);
       }
     }
 
@@ -560,8 +560,7 @@ export class ResearchExecutor {
       );
 
       if (!searchResult.success || !searchResult.result) {
-        results.push(`搜索失败 [${query}]: ${searchResult.error ?? '无结果'}`);
-        return results;
+        return [searchFailureLine(query, searchResult.error ?? 'Empty search result')];
       }
 
       const searchOutput = typeof searchResult.result === 'string'
@@ -588,9 +587,7 @@ export class ResearchExecutor {
         }
       }
     } catch (error: unknown) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      results.push(`搜索失败 [${query}]: ${errorMessage}`);
-      logger.warn('Search failed for query:', query, errorMessage);
+      results.push(searchFailureLine(query, error));
     }
 
     return results;
