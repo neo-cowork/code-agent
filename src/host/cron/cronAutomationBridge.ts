@@ -21,7 +21,7 @@ import type {
 } from '../../shared/contract/sessionAutomation';
 import { truncateSummaryAtBoundary } from '../../shared/truncateSummary';
 import { isCronUrgency } from '../../shared/cronUrgency';
-import { isIncompleteCronResult, readCronDigestReason } from '../../shared/cronRunDigest';
+import { hasCronRunResult, isIncompleteCronResult, readCronDigestReason } from '../../shared/cronRunDigest';
 import {
   isReplayableUnattendedDenial,
   readUnattendedApprovalDenials,
@@ -325,7 +325,7 @@ export async function recordCronAutomationExecution(
         config: buildCronAutomationConfig(definition),
       });
     }
-    const hasResult = execution.status === 'completed' || execution.status === 'incomplete';
+    const hasResult = hasCronRunResult(execution.status);
     const skipped = hasResult && isSkippedResult(execution.result);
     const cancelled = execution.status === 'cancelled';
     const operatorCancelled = execution.error === CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR;

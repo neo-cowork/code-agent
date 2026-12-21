@@ -21,7 +21,7 @@ import type {
 } from '@shared/contract';
 import { validateEventScheduleConstraints } from '@shared/cronEventValidation';
 import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
-import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { hasCronRunResult, isIncompleteCronResult } from '@shared/cronRunDigest';
 import { CRON_AGENT_TYPES, CRON_EVENT_TRIGGER } from '@shared/constants';
 import { formatCronExpressionLabel, humanizeEverySchedule, type CronHumanLang } from '@shared/cronHumanize';
 import { redactCommandKeywordSecrets, redactCredentialText } from '@shared/security/secretPatterns';
@@ -702,7 +702,7 @@ export function redactCronDisplayText(value: string): string {
   );
 }
 
-function getExecutionStatusMeta(status: CronJobStatus): { label: string; className: string } {
+function getExecutionStatusMeta(status: Exclude<CronJobStatus, 'incomplete'>): { label: string; className: string } {
   switch (status) {
     case 'completed':
       return { label: '成功', className: 'text-badge-success bg-emerald-500/10' };
@@ -721,16 +721,12 @@ function getExecutionStatusMeta(status: CronJobStatus): { label: string; classNa
   }
 }
 
-/**
- * 完成态运行是否要按「需处理」呈现（N-CRON-RUN-COMPLETED-BUT-DENIED）：结果带
- * permissionDenied 标记 = 有命令没获批准且没有产出。状态仍是 completed——调用方
- * 只换徽章文案与配色，不改任何状态语义。旧结果无标记恒 false（绿色成功不变）。
- */
+// Preserve the denial reason and retry action even when the agent reports not_done.
 export function isPermissionDeniedExecution(
   execution: Pick<CronJobExecution, 'status' | 'result'>,
 ): boolean {
   const result = execution.result;
-  return execution.status === 'completed'
+  return hasCronRunResult(execution.status)
     && typeof result === 'object' && result !== null
     && isCronPermissionDeniedMarker((result as { permissionDenied?: unknown }).permissionDenied);
 }

@@ -92,6 +92,11 @@ export function isIncompleteCronResult(result: unknown): boolean {
   return isCronPermissionDeniedMarker(permissionDenied) || digest?.notDone === true;
 }
 
+// Both terminal states carry agent results, including alert and denial markers.
+export function hasCronRunResult(status: CronJobExecution['status']): boolean {
+  return status === 'completed' || status === 'incomplete';
+}
+
 export function isIncompleteCronExecution(execution: CronJobExecution): boolean {
   return execution.status === 'incomplete'
     || (execution.status === 'completed' && execution.runsOn !== 'cloud' && isIncompleteCronResult(execution.result));

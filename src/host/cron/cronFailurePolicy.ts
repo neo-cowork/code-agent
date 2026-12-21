@@ -17,7 +17,7 @@ import { countTrailingCronFailures } from './cronFailureStreak';
 import { hasRecordedCronAction } from './cronEventDecisionLedger';
 import { cronRecordedAction } from '../../shared/i18n/cronRecordedAction';
 import { CRON_RUN_INCOMPLETE_SUMMARY } from '../../shared/i18n/cronRunIncomplete';
-import { isIncompleteCronExecution, readCronDigestReason } from '../../shared/cronRunDigest';
+import { hasCronRunResult, isIncompleteCronExecution, readCronDigestReason } from '../../shared/cronRunDigest';
 import { CRON_GUARDRAILS } from '../../shared/constants';
 import type { AgentAction, CronJobDefinition, CronJobExecution } from '../../shared/contract/cron';
 import { normalizeErrorMessage } from '../lightMemory/failureJournal';
@@ -331,7 +331,7 @@ export function notifyCronAgentExecution(
   if (definition.action.type !== 'agent' || (!execution.sessionId && !allowSessionlessFailure)) return;
   // cancelled = 等容量被中断，不是失败，不发失败告警
   // Transport succeeded for an incomplete run. Keep quiet-round and budget rules.
-  const succeeded = execution.status === 'completed' || execution.status === 'incomplete';
+  const succeeded = hasCronRunResult(execution.status);
   if (!succeeded && execution.status !== 'failed') return;
   try {
     if (succeeded && isNotifySuppressedResult(execution.result)) {

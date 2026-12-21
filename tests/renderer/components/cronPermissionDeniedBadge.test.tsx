@@ -218,6 +218,19 @@ describe('CronExecutionDetail 需处理徽章与重跑', () => {
     });
   });
 
+  it('keeps the denial reason and retry action when settlement records cron_not_done', async () => {
+    const triggerJob = vi.fn().mockResolvedValue(null);
+    useCronStore.setState({ triggerJob });
+    render(<CronExecutionDetail execution={execution({
+      status: 'incomplete', error: 'cron_not_done',
+      result: { sessionId: 's', permissionDenied: DENIED_MARKER, digest: { notDone: true } },
+    })} />);
+    expect(screen.getByTestId('cron-exec-detail-permission-denied').textContent).toBe('需处理');
+    expect(screen.getByTestId('cron-permission-denied-sentence').textContent).toContain('等批准超时');
+    fireEvent.click(screen.getByTestId('cron-permission-denied-rerun'));
+    await waitFor(() => expect(triggerJob).toHaveBeenCalledWith('job-1'));
+  });
+
   it('denied-no-output detail shows the same amber verdict and user-denial reason in English', () => {
     useAppStore.setState({ language: 'en' });
     render(<CronExecutionDetail execution={execution({ result: {
