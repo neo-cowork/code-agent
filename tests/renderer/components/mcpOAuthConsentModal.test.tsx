@@ -77,6 +77,22 @@ describe('MCPOAuthConsentModal', () => {
       return Array.from(dialog.querySelectorAll('dd'), node => node.textContent);
     }
 
+    it.each(['127.0.0.1:49152', 'localhost', 'localhost:8080', '::1', '[::1]', '[::1]:5000'])(
+      'identifies this computer and preserves the return address %s',
+      (redirectHost) => {
+        expect(values({ redirectHost })[5]).toBe(zh ? `这台电脑（${redirectHost}）` : `This computer (${redirectHost})`);
+      },
+    );
+
+    it('identifies this computer for connector return address 127.0.0.1', () => {
+      expect(values({ kind: 'connector', redirectHost: '127.0.0.1' })[5])
+        .toBe(zh ? '这台电脑（127.0.0.1）' : 'This computer (127.0.0.1)');
+    });
+
+    it('shows the look-alike 127.0.0.1.evil.example unchanged', () => {
+      expect(values({ redirectHost: '127.0.0.1.evil.example' })[5]).toBe('127.0.0.1.evil.example');
+    });
+
     const expectedSources = {
       user: zh ? '你自己添加（所有项目可用）' : 'Added by you (all projects)',
       project: zh ? '当前项目文件夹里的设置（可能来自他人共享）' : "This project folder's settings (may come from someone else)",
@@ -89,7 +105,7 @@ describe('MCPOAuthConsentModal', () => {
     function expectSourceRows(configSource: string, expected: string) {
       expect(values({ configSource, scope: 'read write' })).toEqual([
         'GitHub MCP', 'https://mcp.example.com/mcp', expected, [read, write].join(separator),
-        'https://github.com', '127.0.0.1:49152',
+        'https://github.com', zh ? '这台电脑（127.0.0.1:49152）' : 'This computer (127.0.0.1:49152)',
       ]);
     }
 
@@ -195,7 +211,10 @@ describe('MCPOAuthConsentModal', () => {
     })} onClose={vi.fn()} />);
 
     const dialog = screen.getByRole('dialog');
-    const address = within(dialog).getByText('127.0.0.1:49152', { selector: 'dd' });
+    const address = within(dialog).getByText(
+      language === 'zh' ? '这台电脑（127.0.0.1:49152）' : 'This computer (127.0.0.1:49152)',
+      { selector: 'dd' },
+    );
     expect(address.previousElementSibling?.textContent).toBe(label);
     expect(dialog.textContent).not.toMatch(/\b(?:connectors?|hosts?|tokens?|MCP|SaaS|Loopback)\b|连接器/i);
   });
