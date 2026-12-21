@@ -14,6 +14,7 @@
  */
 
 import * as esbuild from 'esbuild';
+import { BROWSER_HOST_BUNDLE } from './src/host/runtime/browserHost/protocol';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { chmod } from 'node:fs/promises';
@@ -187,6 +188,17 @@ function buildDevFaultModule(isDev: boolean): void {
 function writeWebServerArtifacts(isDev: boolean): void {
   copyFileSync('src/web/webServerBootstrap.cjs', 'dist/web/webServer.cjs');
   buildDevFaultModule(isDev);
+  esbuild.buildSync({
+    entryPoints: ['src/host/runtime/browserHost/child.ts'],
+    outfile: path.join('dist/web', BROWSER_HOST_BUNDLE),
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    // The child always supplies prepareRuntimeAsset. Keep the server out of its dependency graph.
+    external: ['playwright', 'playwright-core', '../services/cloud/updateService'],
+    minify: !isDev,
+    logLevel: 'error',
+  });
   writeControlPlanePublicKeysFile();
   // 生产产物里出现 Dev 故障注入入口 → 构建失败（脚本非 0 退出会抛）
   execFileSync(process.execPath, ['scripts/ci/check-no-dev-fault-in-release.mjs'], { stdio: 'inherit' });

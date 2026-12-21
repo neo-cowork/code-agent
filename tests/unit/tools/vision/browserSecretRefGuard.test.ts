@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => {
     isRunning: vi.fn(() => true),
     getSessionState: vi.fn(() => ({ running: true, tabCount: 1, activeTab: { id: 'tab-1', url: state.url, title: 't' } })),
     getActiveTab: vi.fn(() => ({ id: 'tab-1', url: 'https://stale.example/cached', title: 't', page: { url: () => state.url } })),
+    dispatchSessionCommand: async ({ op }: { op: string }) => op === 'liveTabUrl' ? state.url : null,
     getLiveTabUrl: vi.fn(() => state.url),
     getPageContent: vi.fn(async () => ({ url: state.url, title: 't', text: 'plain page', links: [] })),
     getElementBoundingBox: vi.fn(async () => ({ x: 1, y: 2, width: 3, height: 4 })),
