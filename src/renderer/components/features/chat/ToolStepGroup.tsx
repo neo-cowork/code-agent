@@ -90,7 +90,10 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
 }) => {
   const { t } = useI18n();
   const supersededCalls = useMemo(() => isStreamingTurn ? new Set<string>() : supersededEnvParkedCalls(turnNodes), [turnNodes, isStreamingTurn]);
-  const nodes = useMemo(() => sourceNodes.filter(node => !supersededCalls.has(node.toolCall?.id ?? '')).map((node) => {
+  // Filter before deriving both the heading and the expandable rows of a mixed group.
+  const nodes = useMemo(() => sourceNodes.filter(node =>
+    !supersededCalls.has(node.toolCall?.id ?? '') && !isInternalStreamTool(node.toolCall?.name ?? '')
+  ).map((node) => {
     const tc = node.toolCall;
     if (!tc || getToolPreflightKind({ name: tc.name, result: tc.result === undefined ? undefined : {
       toolCallId: tc.id, success: tc.success ?? true, output: tc.result, metadata: tc.metadata,
@@ -109,12 +112,8 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   const terminalById = useMemo(() => new Map(terminalCalls.map(({ node, toolCall, agentId }) => [toolCall.id,
     resolveToolCallTerminalState(toolCall, resolveRecoveryInterruptionReason(node.metadata, sessionLive),
       agentId, sessionLive)] as const)), [terminalCalls, resolveToolCallTerminalState, sessionLive]);
-  // 主流可见节点：过滤 ToolSearch 等纯内部动作（仍可在混合组的展开明细里看到）
   const streamVisibleNodes = useMemo(
-    () => nodes.filter((n) => {
-      const name = n.toolCall?.name;
-      return (!name || !isInternalStreamTool(name)) && terminalById.get(n.toolCall?.id ?? '')?.state !== 'hidden';
-    }),
+    () => nodes.filter(n => terminalById.get(n.toolCall?.id ?? '')?.state !== 'hidden'),
     [nodes, terminalById],
   );
   const envParkedStep = useEnvParkedStep(sessionId);
