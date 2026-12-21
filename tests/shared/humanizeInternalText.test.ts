@@ -3,6 +3,18 @@ import { humanizeInternalText } from '../../src/shared/humanizeInternalText';
 import { detectInternalTextLeaks, type InternalTextFormat } from '../../src/shared/internalTextLeakDetect';
 
 describe('humanizeInternalText', () => {
+  it.each(['zh', 'en'] as const)('describes explicit Read limits in %s without changing ordinary verbs', (lang) => {
+    const input = `Once the background task completes, I'll be notified. Then I'll Read the first 15 lines of the file (Read limit=15... actually "check only the first 15 lines" — use Read with limit=15) and answer the questions about fees.`;
+    const instruction = lang === 'en' ? 'read only the first 15 lines' : '只读取前 15 行';
+    expect(humanizeInternalText(input, lang).text).toBe(
+      input.replace('Read limit=15', instruction).replace('use Read with limit=15', instruction),
+    );
+    expect(humanizeInternalText('Read limit=1', lang).text)
+      .toBe(lang === 'en' ? 'read only the first line' : '只读取前 1 行');
+    const prose = 'Read the contract. Read with care. Read limits are optional.';
+    expect(humanizeInternalText(prose, lang).text).toBe(prose);
+  });
+
   it('labels PDF and directory tools while preserving ordinary Read', () => {
     const input = 'Read: ReadDocument / read_pdf / ListDirectory';
     expect(humanizeInternalText(input, 'zh').text).toBe('Read: 读取文档 / 读取文档 / 查看目录');

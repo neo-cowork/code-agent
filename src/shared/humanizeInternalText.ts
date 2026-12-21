@@ -310,7 +310,12 @@ export function humanizeInternalText(
     return humanizeInternalText(cleanName, lang);
   }
 
-  // Ordinary verbs are only tool names inside an explicit inventory.
+  // Keep ordinary verbs intact outside explicit calls and tool inventories.
+  input = input.replace(/\b(?:[Uu]se[ \t]+)?Read[ \t]+(?:with[ \t]+)?limit[ \t]*=[ \t]*([1-9]\d*)\b(?!\.\d)/g,
+    (_, lines: string) => {
+      if (lang === 'zh') return `只读取前 ${lines} 行`;
+      return lines === '1' ? 'read only the first line' : `read only the first ${lines} lines`;
+    });
   input = input.replace(/\b(?:tools available|available tools|tool list):[ \t]*\w+(?:,[ \t]*\w+)+(?=[.\n]|$)/gi,
     (list) => list.replace(/\b(?:Edit|Read)\b/g, (name) => toolUserLabel(name, lang)));
 
