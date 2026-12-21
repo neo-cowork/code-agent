@@ -1,4 +1,5 @@
 import type { FrameworkDetectionResult } from '@shared/livePreview/devServer';
+import { isTauriMode, isWebMode } from './utils/platform';
 import { initTransport } from "./api";
 import { initSentryRenderer } from "./observability/sentryRenderer";
 import {
@@ -19,6 +20,11 @@ performance.mark('boot:module-eval-done');
 
 // Must run before React renders — injects HTTP polyfill in browser mode
 initTransport();
+if (import.meta.env.PROD && !isTauriMode() && isWebMode() && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/offline-reload.js').catch((error) => {
+    console.warn('[Transport] Offline reload protection unavailable', error);
+  });
+}
 // 崩溃上报尽早初始化（无 VITE_SENTRY_DSN 时为 no-op）
 initSentryRenderer();
 // PostHog 产品行为埋点尽早初始化（无 VITE_POSTHOG_KEY 时 no-op）
