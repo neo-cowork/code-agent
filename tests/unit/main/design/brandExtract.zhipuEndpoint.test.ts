@@ -1,6 +1,7 @@
 // brand_extract 的智谱视觉兜底：请求目标跟随设置里填的智谱 base URL，留空回落默认
 // coding 端点。生产入口 extractBrandFromImage（不传 visionCall，走真实 defaultVisionCall），
 // 只 mock 网络边界（global fetch）、config service 与「无其它已配置视觉模型」的候选列表。
+import { expectWhiteRequest, transparentLogo } from '../../agent/visionLogo';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { MODEL_API_ENDPOINTS } from '../../../../src/shared/constants';
 
@@ -36,7 +37,6 @@ vi.mock('../../../../src/host/model/modelRouter', () => ({
 import { extractBrandFromImage } from '../../../../src/host/services/design/brandExtract';
 
 const FILLED_ZHIPU_BASE_URL = 'https://open.bigmodel.cn/api/coding/paas/v4/';
-const DATA_URL = `data:image/png;base64,${Buffer.from('not-a-real-png').toString('base64')}`;
 
 const BRAND_JSON = JSON.stringify({
   palette: {
@@ -57,11 +57,12 @@ async function captureZhipuRequest(): Promise<{ url: string; authorization: stri
   });
   vi.stubGlobal('fetch', fetchMock);
 
-  const draft = await extractBrandFromImage({ dataUrl: DATA_URL });
+  const draft = await extractBrandFromImage({ dataUrl: `data:image/png;base64,${(await transparentLogo()).toString('base64')}` });
   expect(draft.tokens.palette.primary).toBe('#0b3d2e');
   expect(fetchMock).toHaveBeenCalledTimes(1);
   const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
   expect(JSON.parse(String(init.body))).toMatchObject({ model: 'glm-5.3-flash', max_tokens: 8192 });
+  await expectWhiteRequest(String(init.body));
   const headers = init.headers as Record<string, string>;
   console.log(`[brandExtract] captured request url=${url} authorization=${headers.Authorization}`);
   return { url: String(url), authorization: headers.Authorization };

@@ -9,8 +9,8 @@ import ipcService, { DomainInvokeError } from '../../../src/renderer/services/ip
 import { notifyViewEnqueue } from '../../../src/renderer/services/queuedInputClient';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore, type SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
-import type { QueuedInput } from '../../../src/shared/contract/queuedInput';
-import { IPC_DOMAINS } from '../../../src/shared/ipc';
+import type { QueuedInput, QueuedInputSettledEvent } from '../../../src/shared/contract/queuedInput';
+import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
 
 const copy = zh.waitingInputTray;
 const water = 'Remind me to bring water';
@@ -22,6 +22,18 @@ let items: QueuedInput[];
 let update: () => Promise<{ updated: boolean }>;
 const mutations: { action: string; payload: Partial<QueuedInput> }[] = [];
 
+const onSend = vi.fn(async () => false);
+let settled: (event: QueuedInputSettledEvent) => void;
+async function transition(status: QueuedInputSettledEvent['status']) {
+  items[0].status = status;
+  await act(async () => settled({ sessionId: 'first', id: 'a', status }));
+}
+
+const sending = {
+  en: 'The original message is being sent. Your edit stays here. If sending fails, it returns to the queue and your edit applies to it.',
+  zh: '原消息正在发出，你的修改先留在这里。没发出去的话它会回到队列，修改会改到原消息上。',
+};
+
 const gone = {
   en: 'The original message is no longer in the queue. Your edit is still here. Send it to create a new message.',
   zh: '原消息已不在队列中。你的修改还在输入框里，发送后会成为一条新消息。',
@@ -30,7 +42,7 @@ const gone = {
 async function editA(language: 'en' | 'zh' = 'zh') {
   useAppStore.setState({ language });
   render(<ToastContainer />);
-  render(<ChatInput isProcessing onSend={async () => false} />);
+  render(<ChatInput isProcessing onSend={onSend} />);
   await screen.findByTestId('queued-input-row-a');
   fireEvent.click(row('a').getByText(language === 'zh' ? copy.edit : 'Edit'));
   expect(screen.getByText(language === 'zh' ? copy.editing : 'Editing')).toBeTruthy();
@@ -68,13 +80,23 @@ describe('ChatInput queued edits', () => {
       retryCount: 0, position: 0, pausedReason: null, createdAt: 1, updatedAt: 1,
     }];
     mutations.length = 0;
+    onSend.mockClear();
+    vi.spyOn(ipcService, 'on').mockImplementation((channel, listener) => {
+      if (channel === IPC_CHANNELS.QUEUED_INPUT_SETTLED) settled = listener as typeof settled;
+      return () => {};
+    });
     update = async () => ({ updated: true });
     vi.spyOn(ipcService, 'invokeDomain').mockImplementation(async (domain, action, data) => {
       if (domain !== IPC_DOMAINS.QUEUED_INPUT) throw new Error('no bridge');
       const payload = data as QueuedInput;
       if (action === 'list') return items.filter(item => item.sessionId === payload.sessionId);
       mutations.push({ action, payload });
-      if (action === 'update') return update();
+      if (action === 'update') {
+        const result = await update();
+        const target = items.find(item => item.id === payload.id);
+        if (result.updated && target) target.envelope.content = (data as { content: string }).content;
+        return result;
+      }
       if (action === 'retract') {
         items = items.filter(item => item.id !== payload.id);
         return { retracted: true };
@@ -167,6 +189,22 @@ describe('ChatInput queued edits', () => {
     await waitFor(() => expect(mutations.at(-1)).toMatchObject({ action: 'update', payload: { id: 'a' } }));
   });
 
+  it('preserves the existing rejected edit exit after retries are exhausted', async () => {
+    await editA();
+    replaceDraft('Keep after failure');
+    await transition('sending');
+    await transition('failed');
+    expect(row('a').getByText(copy.editing)).toBeTruthy();
+    expect(toasts()).toHaveLength(0);
+    update = async () => { throw new DomainInvokeError('INVALID_STATE', 'not editable'); };
+    enter();
+    await waitFor(() => expect(toasts()).toMatchObject([{ type: 'info', message: copy.editGone }]));
+    expect(editor().textContent).toBe('Keep after failure');
+    expect(row('a').queryByText(copy.editing)).toBeNull();
+    expect(mutations.map(call => call.action)).toEqual(['update']);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it('withdrawing B preserves the edit of A', async () => {
     items.push({ ...items[0], id: 'b' });
     await editA();
@@ -201,6 +239,46 @@ describe('ChatInput queued edits', () => {
   });
 
   describe.each(['en', 'zh'] as const)('%s queued edit notices', language => {
+    it('blocks Enter and Send before the sending list resolves and updates only the requeued original', async () => {
+      await editA(language);
+      replaceDraft('Edited once');
+      const pending = Promise.withResolvers<QueuedInput[]>();
+      vi.mocked(ipcService.invokeDomain).mockImplementationOnce(() => pending.promise);
+      await transition('sending');
+      expect(screen.getByText(sending[language])).toBeTruthy();
+      const calls = vi.mocked(ipcService.invokeDomain).mock.calls.length;
+      await act(async () => {
+        enter();
+        fireEvent.click(screen.getByRole('button', { name: language === 'zh' ? zh.chatInput.sendAria : 'Send message' }));
+      });
+      expect(ipcService.invokeDomain).toHaveBeenCalledTimes(calls);
+      expect(mutations).toHaveLength(0);
+      expect(editor().textContent).toBe('Edited once');
+      await transition('queued');
+      await act(async () => pending.resolve([{ ...items[0], status: 'sending' }]));
+      expect(screen.queryByText(sending[language])).toBeNull();
+      expect(row('a').getByText(language === 'zh' ? copy.editing : 'Editing')).toBeTruthy();
+      expect(toasts()).toHaveLength(0);
+      enter();
+      await waitFor(() => expect(editor().textContent).toBe(''));
+      expect(mutations).toEqual([{ action: 'update', payload: { id: 'a', content: 'Edited once' } }]);
+      expect(items).toMatchObject([{ id: 'a', status: 'queued', envelope: { content: 'Edited once' } }]);
+      expect(onSend).not.toHaveBeenCalled();
+    });
+
+    it('rechecks INVALID_STATE when a claim beats the event and keeps the edit through requeue', async () => {
+      await editA(language);
+      items[0].status = 'sending';
+      update = async () => { throw new DomainInvokeError('INVALID_STATE', 'not editable'); };
+      enter();
+      expect(await screen.findByText(sending[language])).toBeTruthy();
+      await transition('queued');
+      expect(toasts()).toHaveLength(0);
+      expect(editor().textContent).toBe(water);
+      expect(mutations.map(call => call.action)).toEqual(['update']);
+      expect(onSend).not.toHaveBeenCalled();
+    });
+
     it('keeps the edit retryable on an ordinary failure', async () => {
       await editA(language);
       replaceDraft('Still editing');
@@ -236,7 +314,17 @@ describe('ChatInput queued edits', () => {
           };
           enter();
         }
+        if (outcome === 'sending' || outcome === 'dispatch wins') {
+          expect(await screen.findByText(sending[language])).toBeTruthy();
+          expect(toasts()).toHaveLength(0);
+          await transition('consumed');
+          expect(screen.queryByText(sending[language])).toBeNull();
+        }
         expect(await screen.findByText(gone[language])).toBeTruthy();
+        expect(onSend).not.toHaveBeenCalled();
+        expect(mutations.filter(call => call.action === 'update')).toHaveLength(
+          outcome === 'INVALID_STATE' || outcome === 'updated:false' ? 1 : 0,
+        );
         await waitFor(() => expect(screen.queryByTestId('queued-input-row-a')).toBeNull());
         expect(screen.getByTestId('queued-input-row-b')).toBeTruthy();
         expect(toasts()).toHaveLength(1);

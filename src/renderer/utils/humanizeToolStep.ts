@@ -5,7 +5,7 @@ import { describeHelperOutcomes, type HelperOutcome } from './helperOutcomeCopy'
 import { skillDisplayName } from './skillDisplayName';
 import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
-import { agentRoleLabel } from './agentRoleLabel';
+import { spawnLabel } from './agentRoleLabel';
 import { SELF_WAKE_TOOL_NAMES, selfWakeStepSentence } from './selfWakeCopy';
 import { toolStepPhraseZh } from '../i18n/toolStepPhraseCopy';
 import { storedDescriptionUsableInUi } from './storedToolDescriptionLanguage';
@@ -515,17 +515,17 @@ function handedOffExcelWriteDone(name: string, args: Record<string, unknown> | u
 export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): string {
   const t = args[2];
   const language = CJK_PATTERN.test(t.toolStepHumanize.writeFallback) ? 'zh' : 'en';
-  // 被自动收口、从未执行的步骤：用「请求…」词表加「未执行 ·」前缀，不走任何 failed 词表。
+  const skipped = args[6]?.skipped === true;
   const notRun = args[4] === 'failed' && args[6]?.notRun === true;
-  const skippedBash = args[6]?.skipped === true && classifyToolName(args[0]) === 'bash';
+  const actionStatus = skipped && args[6]?.resultMetadata?.executionStarted === false ? 'failed' : 'pending-approval';
   const step = args[6]?.handedOff === true
     ? handedOffExcelWriteDone(args[0], args[1], args[6].handoffTask)
       ? buildToolStep(args[0], args[1], t, args[3], 'completed', args[5])
       : t.toolStepHumanize.handedOffStep
-    : skippedBash
+    : skipped && classifyToolName(args[0]) === 'bash'
     ? t.toolStepHumanize.skippedCommands.one
-    : notRun
-    ? `${t.toolStepHumanize.notRunPrefix} · ${buildToolStep(args[0], args[1], t, args[3], 'pending-approval', args[5], args[6])}`
+    : notRun || skipped
+    ? `${t.toolStepHumanize.notRunPrefix} · ${buildToolStep(args[0], args[1], t, args[3], actionStatus, args[5], args[6])}`
     : buildToolStep(...args);
   return humanizeInternalText(step, language).text;
 }
@@ -728,12 +728,8 @@ function buildToolStep(
         ? a.agents.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x))
         : [];
       if (name !== 'Task' && name !== 'Explore' && parallelEntries.length > 0) {
-        const labels = parallelEntries.map((entry) => {
-          const given = typeof entry.name === 'string' ? entry.name.trim() : '';
-          if (given) return given;
-          const entryRole = typeof entry.role === 'string' ? entry.role.trim() : '';
-          return entryRole ? agentRoleLabel(entryRole, t.agentRoleLabels) : '';
-        }).filter(Boolean);
+        const labels = parallelEntries.map((entry) =>
+          spawnLabel(entry.name, entry.role, t.agentRoleLabels) || t.agentRoleLabels.assistant);
         if (parallelEntries.length === 1) {
           if (labels[0]) return h.subagentSpawn.replace('{description}', labels[0]);
         } else if (labels.length > 0) {
@@ -747,7 +743,8 @@ function buildToolStep(
       const roleArg = name === 'Task' ? a.subagent_type : a.role;
       const role = name === 'Explore' ? 'explore' : typeof roleArg === 'string' ? roleArg.trim() : '';
       const description = (name === 'Task' ? firstString(a, ['description']) : '')
-        || (role ? agentRoleLabel(role, t.agentRoleLabels) : firstString(a, ['description']));
+        || spawnLabel(name === 'Task' || name === 'Explore' ? undefined : a.name, role, t.agentRoleLabels)
+        || firstString(a, ['description']);
       return description
         ? h.subagentSpawn.replace('{description}', description)
         : h.subagentSpawnFallback;
