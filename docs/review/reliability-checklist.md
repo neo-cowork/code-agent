@@ -28,11 +28,12 @@
 2. 能从 diff 的路径或文本认出来；认不出来的（纯流程类）不属于本清单。
 3. 已被 CI/husky 机器门完全挡住、且 REVIEW.md「不要审」里点名的（硬编码常量、provider 对称、PROMPT_VERSION、design-system 静态门）不收。
 4. 触发要窄：一个典型 PR 命中 3–10 条为宜，中位数超过 10 就收紧 triggers。
+5. 新增、修改、删除或修剪条目，以及修改匹配器，都按高风险 PR 处理。负责人用可信匹配器运行 `node scripts/review/checklist-match.mjs --rule-version --ref <PR-head-SHA>`，按该 PR 的 head 和输出版本签署 `purpose: rule`。后续推送须重新签署。启用阻断（`block`）或自动授权（`auto-authorize`）各须单独签署。
 
 ## 季度修剪规则
 
 **每个季度删除两类条目：① `expiry` 条件已经满足的；② 该季度内没有命中过任何 PR 的。**
-修剪走普通 PR，PR 描述里列出删除的 id 与理由。
+修剪按上述高风险规则变更流程审核，PR 描述里列出删除的 id 与理由。
 
 ## 条目
 

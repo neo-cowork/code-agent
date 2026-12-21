@@ -17,6 +17,11 @@
 
 仅当提示中没有这一节时，才运行 `node scripts/review/checklist-match.mjs --base origin/main`（`--json` 可机读）。缺少结果不能当作零命中。若 Node 不可用或权限受限，在报告中写 `unconfirmed` 并说明原因，不能写 `verified`，也不要猜测命中项。退出码 2 表示清单格式损坏，先报错。以上情况均继续三遍审查。
 
+## 审查规则变更 PR
+
+即使只改清单 Markdown，也按高风险处理。命中只认 `origin/main` 的可信匹配器和清单，上述补跑也不得使用 PR 自带的副本。风险路径取自 `origin/main:RISK-PATHS`。
+负责人按 `{repo, pr, head, purpose, version, defense}` 签署 `purpose: rule`，版本取可信匹配器对该 head 的 `--rule-version --ref <PR-head-SHA>` 输出。换 PR、head 或版本须重签。ai-review 成功、沿用的裁决、旧裁决、门文件自动签名和 AI 评论均不能代签。阻断和自动授权须各自另签。
+
 ## 三遍怎么过
 
 ### 第一遍：bug 与逻辑错误
