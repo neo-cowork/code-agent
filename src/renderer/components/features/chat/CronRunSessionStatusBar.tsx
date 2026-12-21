@@ -9,6 +9,8 @@
 // 数据真源：cronClient.getExecutions（执行记录）+ listParkedApprovals（等批准）。
 // ============================================================================
 
+import { useApprovalPathContext } from '../../PermissionDialog/useApprovalPathContext';
+import { approvalMcpLabel, formatApprovalCommand, formatApprovalText } from '../../PermissionDialog/approvalText';
 import { ROLE_PROACTIVITY } from '@shared/constants';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CronJobExecution } from '@shared/contract/cron';
@@ -69,7 +71,7 @@ function findParkedApprovalForSession(
     : undefined;
   const label = pending.kind === 'launch'
     ? t.decisionCard.swarm.title
-    : args ? humanizeToolStep(pending.tool, args, t, undefined, 'pending-approval') : toolUserLabel(pending.tool, language);
+    : approvalMcpLabel(pending.tool) ?? (args ? humanizeToolStep(pending.tool, args, t, undefined, 'pending-approval') : toolUserLabel(pending.tool, language));
   return {
     id: pending.id,
     requestedAt: pending.requestedAt,
@@ -164,6 +166,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
   const { t, language } = useI18n();
   const copy = t.cronRunRecord;
   const session = useSessionStore((state) => state.sessions.find((item) => item.id === sessionId) ?? null);
+  const pathContext = useApprovalPathContext(sessionId);
   const identity = resolveUnattendedRunIdentity(session);
   const jobId = identity?.kind === 'cron' ? identity.jobId : undefined;
   const isWake = identity?.kind === 'role_wake';
@@ -350,7 +353,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
         <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-mark-warning" aria-hidden="true" />
         <span data-testid="cron-run-status-text">
           {approvalLabel
-            ? copy.awaitingWithLabel.replace('{label}', () => approvalLabel)
+            ? copy.awaitingWithLabel.replace('{label}', () => formatApprovalText(approvalLabel, pathContext))
             : copy.awaiting}
         </span>
         {status.approval.command !== undefined && (
@@ -388,14 +391,14 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
           </button>
         </span>
         {status.approval.origin && (
-          <div className="basis-full empty:hidden"><UserRequestQuote details={status.approval.origin} labels={t.decisionCard.permission} /></div>
+          <div className="basis-full empty:hidden"><UserRequestQuote pathContext={pathContext} details={status.approval.origin} labels={t.decisionCard.permission} /></div>
         )}
         {status.approval.command !== undefined && expandedApprovalId === status.approval.id && (
           <pre
             id={`cron-command-${status.approval.id}`}
             className="basis-full min-w-0 whitespace-pre-wrap break-all rounded-md bg-surface-subtle p-2 text-xs text-zinc-300"
             data-testid="cron-run-command"
-          >{status.approval.command}</pre>
+          >{formatApprovalCommand(status.approval.command, pathContext)}</pre>
         )}
         {history}
       </div>
