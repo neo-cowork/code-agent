@@ -22,7 +22,8 @@ const en = permissionText('View and manage calendar events', 'Create meetings', 
 
 export const oauthConsentZh = {
   title: '授权连接服务',
-  description: '即将在系统浏览器打开授权页。请确认请求来源和回调地址后再继续。',
+  description: '即将在系统浏览器打开授权页。继续前，请确认请求来源和登录后返回的地址。',
+  thisComputer: '这台电脑（{host}）',
   authorize: '授权',
   decline: '拒绝',
   emptyValue: '-',
@@ -59,7 +60,8 @@ export const oauthConsentZh = {
 
 export const oauthConsentEn = {
   title: 'Authorize a connected service',
-  description: 'An authorization page will open in your system browser. Confirm the request source and callback address before continuing.',
+  description: 'An authorization page will open in your system browser. Confirm the request source and where sign-in returns to before continuing.',
+  thisComputer: 'This computer ({host})',
   authorize: 'Authorize',
   decline: 'Decline',
   emptyValue: '-',
