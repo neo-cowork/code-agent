@@ -13,6 +13,7 @@ vi.mock('../../../../src/host/task', () => ({
     getOrCreateCurrentOrchestrator: () => ({ sendMessage, setExecutionTopology: vi.fn(), cancel: vi.fn() }),
     setWorkingDirectory: vi.fn(),
     cleanup: vi.fn(),
+    whenAgentEventsSettled: async () => undefined,
   }),
 }));
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
@@ -104,6 +105,14 @@ describe('cadence wakeRole', { timeout: 120_000 }, () => {
 });
 
 describe('wake advance signals', () => {
+  it('keeps the verification command after a negative condition', () => {
+    expect(infer('下一步需要修复失败用例，确保 npm test 全部通过')).toEqual({
+      goal: '修复失败用例，确保 npm test 全部通过', verify: 'npm test',
+    });
+    const goal = 'TODO: ensure no regressions and verify with npm test';
+    expect(infer(goal)).toEqual({ goal, verify: 'npm test' });
+  });
+
   it.each([
     '待办：周报完成了。', '待办：周报做完。', '待办：周报已处理。', 'TODO: report is completed.', 'Next: all done.',
     '无遗留 TODO，所有事项已完成', '没有未完成的待办', '待办已全部处理完毕', '暂无待处理事项',
@@ -126,6 +135,10 @@ describe('wake advance signals', () => {
   });
 
   it.each([
+    ['下一步需要确保测试都通过', '确保测试都通过'],
+    ['待办：做完周报', '待办：做完周报'],
+    ['TODO: bump version to 2.0', 'TODO: bump version to 2.0'],
+    ['TODO: set retries to 0', 'TODO: set retries to 0'],
     ['To do: inform support the case is resolved.', 'To do: inform support the case is resolved.'],
     ['Next: email the team when the review is finished.', 'Next: email the team when the review is finished.'],
     ['待办：告知客户订单已处理。', '待办：告知客户订单已处理'],

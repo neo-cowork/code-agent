@@ -30,7 +30,8 @@ const VERIFY_COMMAND_PATTERN = /(?:^|[\s，。；;])((?:test\s+-f\s+(?:"[^"]+"|'
 
 // Keep colons with their labels (TODO: send B) and periods inside filenames.
 const CLAUSE_BOUNDARY = /(?<=[，,。；;！？!?、\n])|(?<=\.)(?=\s|$)/;
-const ABSENCE_EN = /\b(?:no|none|zero|nothing|without|not any|(?:are|is|was|were|do|does|have|has)n['’]t)\b.*\b(?:to-?dos?|pending|verify|test\s+-f)\b|\b0\s+(?:open\s+|remaining\s+)?to-?dos?\b|\b(?:none|zero|nothing left|not required|not needed|0)\s*[.,;!?]?\s*$/i;
+// A bare trailing zero may be an argument or a version. Only a TODO count means absence.
+const ABSENCE_EN = /\b(?:no|none|zero|nothing|without|not any|(?:are|is|was|were|do|does|have|has)n['’]t)\b.*\b(?:to-?dos?|pending|verify|test\s+-f)\b|\b0\s+(?:open\s+|remaining\s+)?to-?dos?\b|\b(?:none|zero|nothing left|not required|not needed|to-?dos?\s*[:：]?\s*0)\s*[.,;!?]?\s*$/i;
 // “没有未完成的待办” denies a task. “待办：还没有提交” denies completion.
 const ABSENCE_ZH = /没有(?=.{0,16}(?:待办|待处理|待推进|未完成|未验证|尚未|需要(?:处理|跟进|推进)|to-?dos?|verify|test\s+-f))|并无|暂无|(?:无须|无需|不必|不存在)(?=.*(?:待办|待处理|未完成|处理|推进|跟进|验证|to-?dos?|verify|test\s+-f))|不再需要|写不出|无(?:任何|遗留|剩余|待|未|尚|\s*to-?dos?)|(?:待办|to-?dos?|待处理事项)\s*[:：]?\s*(?:无|零|0|没有了?(?=\s*(?:[。！？，；]|$)))/i;
 // Match a status predicated of the task, not a status buried in its instructions.
@@ -46,25 +47,31 @@ const TRAILING_STATUS = /(?:[（(【[—–]|\s-)\s*(?:task\s+)?(?:已?(?:完成
 
 // The first verb governs the task. Later predicates can describe the message,
 // its object, or a condition to check.
-const IMPERATIVE_HEAD = /^(?:(?:please\s+)?(?:notify|tell|inform|send|submit|verify|check|confirm|ensure|validate|report|sync|reply|upload|email)\b|请?(?:通知|告知|告诉|发|提交|确认|检查|验证|汇报|同步|回复|上传|核对|确保))/i;
+const IMPERATIVE_HEAD = /^(?:(?:please\s+)?(?:notify|tell|inform|send|submit|verify|check|confirm|ensure|validate|report|sync|reply|upload|email)\b|请?(?:通知|告知|告诉|发(?!票|布|货|言|起|送任务)|做完(?=[^了的\s。！？；，、])|提交|确认|检查|验证|汇报|同步|回复|上传|核对|确保))/i;
 const NAMED_STATUS_EN = /\b(?:is|are|was|were|has been|have been)\s+(?:(?:already|now|fully|successfully)\s+)*(?:done|completed|resolved|finished|closed|cleared)\b/i;
+
+// A compound subject can begin with a word that also names an action.
+// "email delivery is completed" reports a state; "email the team that ..." does not.
+const COMPLETED_SUBJECT = /^(?:email|upload|report)(?:\s+(?:delivery|generation|processing|submission|review|verification|check|task|status|transfer|job|request|notification|update|file|draft|preparation|distribution))*\s+(?:is|was|has been)\b/i;
+const TASK_LABEL = /(?:待办|\bto[ -]?dos?|\bnext(?: step)?)\s*[:：]\s*|下一步(?:需要|要)\s*[:：]?\s*/i;
+
+function startsInstruction(body: string): boolean {
+  return IMPERATIVE_HEAD.test(body) && !(COMPLETED_SUBJECT.test(body) && NAMED_STATUS_EN.test(body));
+}
 
 // "Next" alone also introduces ordinary prose. Require an action for these labels.
 function hasAdvanceSignal(text: string): boolean {
   return ADVANCE_SIGNAL_PATTERN.test(text) || text.split(/\b(?:to do|next(?: step)?)\s*[:：]\s*/i)
-    .slice(1).some((body) => IMPERATIVE_HEAD.test(body));
+    .slice(1).some(startsInstruction);
 }
 
-function describesCompletion(clause: string): boolean {
-  const label = /(?:待办|\bto[ -]?dos?|\bnext(?: step)?)\s*[:：]\s*/i.exec(clause);
+function describesCompletion(clause: string, label: RegExpExecArray | null, body: string): boolean {
   if (label) {
     const task = clause.slice(label.index);
-    const body = task.slice(label[0].length);
     // "检查周报这一项已完成" closes the check itself, unlike "检查周报是否已完成".
     const status = COMPLETION_ZH.exec(body);
     if (status && /(?:[这该]一?项(?:任务|工作)?|这个任务)\s*$/.test(body.slice(0, status.index))) return true;
-    if (/^(?:report|upload|email)\s+(?:is|was|has been)\b/i.test(body) && NAMED_STATUS_EN.test(body)) return true;
-    if (IMPERATIVE_HEAD.test(body)) return false;
+    if (startsInstruction(body)) return false;
     if (/\b(?:when|once|if|after|until)\b.*\b(?:is|are|was|were|has|have)\b|是否/i.test(body)) return false;
     // A named task can precede its status. Keep attributive completion
     // ("send the completed report", "发送已完成的周报") inside the goal.
@@ -74,7 +81,7 @@ function describesCompletion(clause: string): boolean {
     const rest = body.slice(status.index + status[0].length);
     return status.index === 0 || /^了?\s*[。；，、！？.,;!?]?\s*$/.test(rest);
   }
-  if (/^(?:verify\b|核对|检查|验证|确认)/i.test(clause.trim())) return false;
+  if (/^(?:verify\b|ensure\b|核对|检查|验证|确认|确保)/i.test(clause.trim())) return false;
   if (TASK_STATUS_EN.test(clause) || EMPTY_LIST_ZH.test(clause)) return true;
   return COMPLETED_TASKS_EN.test(clause) || COMPLETION_ZH.test(clause);
 }
@@ -107,12 +114,16 @@ function openWakeText(source: string, isReply = false): string {
       if (TRAILING_STATUS.test(task) && !clauses.slice(0, -1).some((part) => UNFINISHED.test(part))) return ['\n'];
       const needsUser = isReply && USER_CONFIRMATION.test(task);
       return clauses.map((clause) => {
-        if (TRAILING_STATUS.test(clause) || ABSENCE_EN.test(clause) || ABSENCE_ZH.test(clause)) return '\n';
+        if (TRAILING_STATUS.test(clause)) return '\n';
+        // Negation within a requested check describes its condition.
+        const label = TASK_LABEL.exec(clause);
+        const body = label ? clause.slice(label.index + label[0].length) : clause.trim();
+        if (!(label && startsInstruction(body)) && (ABSENCE_EN.test(clause) || ABSENCE_ZH.test(clause))) return '\n';
         const deferred = isReply && CONDITIONAL_OFFER.test(clause);
         const reported = (noRoleAction || needsUser || deferred) && BACKLOG_REFERENCE.test(clause);
         if (!DIRECT_STEP.test(clause) && (NOT_ASSIGNED.test(clause) || (reported && !SELF_ASSIGNED.test(clause)))) return '\n';
         if (UNFINISHED.test(clause)) return clause;
-        return describesCompletion(clause) ? '\n' : clause;
+        return describesCompletion(clause, label, body) ? '\n' : clause;
       });
     })
     .join('');
@@ -130,7 +141,8 @@ function cleanInferredText(text: string): string {
 
 function inferVerifyCommand(text: string): string | undefined {
   const command = text.match(VERIFY_COMMAND_PATTERN)?.[1]?.trim();
-  return command ? cleanInferredText(command) : undefined;
+  // The expected outcome after a test command is prose, not a CLI argument.
+  return command ? cleanInferredText(command.replace(/\s+(?:全部|均|都)通过\s*$/, '')) : undefined;
 }
 
 function inferGoalText(text: string, verify?: string): string {

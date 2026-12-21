@@ -507,6 +507,7 @@ describe('roleProactivity', () => {
     });
 
     it.each(([
+      ['待办：发票已完成。', null], ['TODO: email delivery is completed.', null],
       ['无遗留 TODO', null], ['No remaining TODOs', null],
       ['待办列表为空。', null], ['All TODOs were completed yesterday.', null],
       ['待办：周报已完成。', null], ['TODO: the report is completed.', null],
