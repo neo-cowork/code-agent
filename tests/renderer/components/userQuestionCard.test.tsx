@@ -294,6 +294,25 @@ describe('UserQuestionCard（G2 打断式选项卡）', () => {
     });
   });
 
+  it('自填后可继续多选，收起恢复草稿，输入法确认不提交', async () => {
+    const request = makeRequest();
+    request.questions[0].multiSelect = true;
+    render(<UserQuestionCard request={request} />);
+    fireEvent.click(screen.getByTestId('user-question-other-row'));
+    const input = () => screen.getByPlaceholderText(zh.userQuestion.otherPlaceholder) as HTMLInputElement;
+    fireEvent.change(input(), { target: { value: '补充' } });
+    fireEvent.click(screen.getByText('A'));
+    fireEvent.click(screen.getByRole('button', { name: zh.userQuestion.collapse }));
+    fireEvent.click(screen.getByTestId('user-question-collapsed'));
+    expect(input().value).toBe('补充');
+    fireEvent.keyDown(input(), { key: 'Enter', isComposing: true });
+    expect(invokeMock).not.toHaveBeenCalled();
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith(IPC_CHANNELS.USER_QUESTION_RESPONSE, {
+      requestId: 'q-1', answers: { 方案: ['补充', 'A'] },
+    }));
+  });
+
   it('跳过按钮：无原因 → declined 不携带 reason，卡片出队', async () => {
     const request = makeRequest();
     const onSkipped = vi.fn();
@@ -316,6 +335,10 @@ describe('UserQuestionCard（G2 打断式选项卡）', () => {
     useSessionStore.getState().addPendingUserQuestion(makeRequest());
     render(<UserQuestionCard request={makeRequest()} />);
 
+    const reasonToggle = screen.getByRole('button', { name: zh.userQuestion.declineReasonLabel });
+    expect(reasonToggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(reasonToggle);
+    expect(reasonToggle.getAttribute('aria-expanded')).toBe('true');
     fireEvent.change(screen.getByPlaceholderText(zh.userQuestion.declineReasonPlaceholder), {
       target: { value: '先去处理别的事' },
     });
