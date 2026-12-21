@@ -1,6 +1,7 @@
 // ppt_generate VLM 审查回调：请求目标跟随设置里填的智谱 base URL，留空回落默认
 // coding 端点。生产入口 executePptGenerate（真实 VLM 回调经 reviewPresentation 注入），
 // 只 mock 网络边界（https.request）、config service 与 LibreOffice 可用性。
+import { expectWhiteRequest, transparentLogo } from '../../../agent/visionLogo';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -95,7 +96,7 @@ describe('ppt_generate VLM callback endpoint', () => {
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'ppt-zhipu-'));
     slideImage = join(dir, 'slide.png');
-    await writeFile(slideImage, Buffer.from('not-a-real-png'));
+    await writeFile(slideImage, await transparentLogo());
     savedFlag = process.env[ENV_FLAG];
     savedKey = process.env[ENV_KEY];
     process.env[ENV_FLAG] = '1';
@@ -104,9 +105,11 @@ describe('ppt_generate VLM callback endpoint', () => {
     h.httpsRequest.mockReset();
     h.httpRequest.mockReset();
     h.reviewPresentation.mockReset();
+    vi.stubGlobal('fetch', vi.fn());
   });
 
   afterEach(async () => {
+    vi.unstubAllGlobals();
     if (savedFlag === undefined) delete process.env[ENV_FLAG];
     else process.env[ENV_FLAG] = savedFlag;
     if (savedKey === undefined) delete process.env[ENV_KEY];
@@ -173,6 +176,7 @@ describe('ppt_generate VLM callback endpoint', () => {
     expect(result.ok).toBe(true);
     expect(captured).toHaveLength(1);
     // 断言放在这里：工具会吞掉回调里抛出的错误。
+    await expectWhiteRequest(bodies[0]);
     expect(JSON.parse(bodies[0])).toMatchObject({ model: 'glm-5.3-flash', max_tokens: 8192 });
     console.log(
       `[pptGenerate] captured request transport=${captured[0].transport} host=${captured[0].hostname} port=${captured[0].port} path=${captured[0].path} authorization=${captured[0].authorization}`,

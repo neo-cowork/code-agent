@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import type {
   ProjectSource,
   ProjectSourceTrustFailureKind,
@@ -10,6 +11,7 @@ import {
 
 /** 编辑项目对话框可达的主机校验失败；code 随 IPC 信封到渲染层，由 i18n 出文案。 */
 export type ProjectUpdateErrorCode =
+  | 'PROJECT_SPACE_FOLDER_MISSING'
   | 'PROJECT_UPDATE_RUNNING_TASK'
   | 'PROJECT_UPDATE_DIRTY_SOURCE'
   | 'PROJECT_UPDATE_FOLDER_TRUST'
@@ -24,6 +26,16 @@ export class ProjectUpdateError extends Error {
     super(message);
     this.name = 'ProjectUpdateError';
   }
+}
+
+export async function requireSpaceDirectory(path: string): Promise<void> {
+  try {
+    if ((await stat(path)).isDirectory()) return;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+  }
+  throw new ProjectUpdateError('PROJECT_SPACE_FOLDER_MISSING', 'The work folder does not exist.');
 }
 
 export function sourceTrustFailureKind(
