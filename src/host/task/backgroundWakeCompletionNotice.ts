@@ -8,20 +8,39 @@ interface NoticeLogger {
 
 // Command-center children whose completion banner was handed to the parent's wake, with the
 // session's notice mark at that moment. Spawned helpers keep their mark on the registry entry.
-const withheldBySessionTask = new Map<string, { sessionId: string; mark: number }>();
+const withheldBySessionTask = new Map<string, {
+  sessionId: string;
+  mark: number;
+  inherited: Map<string, string>;
+}>();
 
 /** The helper's completion banner now belongs to the wake that will report it. */
 export function withholdHelperCompletionNotice(sessionId: string, taskId: string): void {
-  withheldBySessionTask.set(taskId, { sessionId, mark: taskNoticeMark(sessionId) });
+  const inherited = withheldBySessionTask.get(taskId)?.inherited ?? new Map<string, string>();
+  withheldBySessionTask.set(taskId, { sessionId, mark: taskNoticeMark(sessionId), inherited });
 }
 
 /** A newer wake replaced this one, so it also inherits the withheld banner. */
-export function moveWithheldCompletionNotice(fromTaskId: string, toTaskId: string): void {
+export function moveWithheldCompletionNotice(fromTaskId: string, toTaskId: string, completedName?: string): void {
   const from = withheldBySessionTask.get(fromTaskId);
   if (!from || fromTaskId === toTaskId) return;
   withheldBySessionTask.delete(fromTaskId);
   const to = withheldBySessionTask.get(toTaskId);
-  withheldBySessionTask.set(toTaskId, { sessionId: from.sessionId, mark: Math.max(from.mark, to?.mark ?? from.mark) });
+  const inherited = from.inherited;
+  if (completedName !== undefined) inherited.set(fromTaskId, completedName);
+  for (const [id, name] of to?.inherited ?? []) inherited.set(id, name);
+  inherited.delete(toTaskId);
+  withheldBySessionTask.set(toTaskId, {
+    sessionId: from.sessionId, mark: Math.max(from.mark, to?.mark ?? from.mark), inherited,
+  });
+}
+
+/** Read the report's helpers without consuming the mark needed for fallback settlement. */
+export function reportedCompletionHelpers(sessionId: string, taskId: string, shortName: string) {
+  const withheld = withheldBySessionTask.get(taskId);
+  const helpers = new Map(withheld?.sessionId === sessionId ? withheld.inherited : undefined);
+  helpers.set(taskId, shortName);
+  return Array.from(helpers, ([id, name]) => ({ id, name }));
 }
 
 export function takeWithheldCompletionNoticeMarks(sessionId: string, taskId: string): number[] {

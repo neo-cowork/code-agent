@@ -20,7 +20,7 @@ import { getPermissionModeManager } from '../../permissions/modes';
 import { getTaskManager } from '../../task/TaskManager';
 import { releaseFailedChildWithoutWake } from '../../session/backgroundSettlementHold';
 import { withBackgroundCompletionWake } from '../../task/backgroundCompletionWakeScope';
-import { moveWithheldCompletionNotice, settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
+import { moveWithheldCompletionNotice, reportedCompletionHelpers, settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
 import { truncateObserveText } from '../../tools/observeModeGate';
 import { withSessionCommandCenterBrain } from '../../app/sessionCommandCenterBrain';
 import { getDatabase } from '../core/databaseService';
@@ -391,13 +391,13 @@ export function createForegroundWake(
       // flush 等待 loadSession 时可能已来了更新的结果；保留「最新一次」的既有语义。
       clearPendingTimer(resumedPending);
       resumedPending.flushing = false;
-      moveWithheldCompletionNotice(task.id, existing.task.id);
+      moveWithheldCompletionNotice(task.id, existing.task.id, status === 'completed' ? task.shortName : undefined);
       pending = existing;
     } else {
       if (existing) {
         dropPending(existing);
         releaseFailedChildWithoutWake(existing.task.sessionId, existing.task.id);
-        moveWithheldCompletionNotice(existing.task.id, task.id);
+        moveWithheldCompletionNotice(existing.task.id, task.id, existing.status === 'completed' ? existing.task.shortName : undefined);
       }
       pending = resumedPending ?? {
         task,
@@ -794,9 +794,10 @@ export function createForegroundWake(
           && !message.toolCalls?.length) reportedToUser = true;
       });
       try {
+        const helpers = status === 'completed' ? reportedCompletionHelpers(sessionId, task.id, task.shortName) : undefined;
         await withBackgroundCompletionWake(sessionId, () =>
           orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)),
-        status === 'failed', task.id, status === 'completed' ? [{ id: task.id, name: task.shortName }] : undefined);
+        status === 'failed', task.id, helpers);
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;
