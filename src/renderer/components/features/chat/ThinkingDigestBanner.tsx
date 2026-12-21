@@ -6,6 +6,8 @@ import { useI18n } from '../../../hooks/useI18n';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { isMostlyEnglish } from '../../../utils/isMostlyEnglish';
 import { subtractParkedSpans, type ParkedSpan } from '../../../utils/envParkedTurn';
+import { getToolPreflightKind } from '../../../utils/toolPreflightPresentation';
+import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
 import { sanitizeThinkingForDisplay } from '../../../utils/toolGrouping';
 
 export interface TurnThinkingSegment {
@@ -16,10 +18,14 @@ export interface TurnThinkingSegment {
 }
 
 /** 收集一轮内全部有效 reasoning 段，继续维持单个合并横幅。 */
-export function getTurnThinkingSegments(turn: TraceTurn): TurnThinkingSegment[] {
+export function getTurnThinkingSegments(turn: TraceTurn, questionUnavailable?: string): TurnThinkingSegment[] {
   const segments: TurnThinkingSegment[] = [];
+  let missedQuestion = false;
   for (let index = 0; index < turn.nodes.length; index += 1) {
     const node = turn.nodes[index];
+    if (node.toolCall && getToolPreflightKind(traceTerminalToolCall(node.toolCall)) === 'question') {
+      missedQuestion = true;
+    }
     if (node.type !== 'assistant_text') continue;
     const text = sanitizeThinkingForDisplay(node.thinking || node.reasoning)?.trim();
     if (!text) continue;
@@ -30,7 +36,9 @@ export function getTurnThinkingSegments(turn: TraceTurn): TurnThinkingSegment[] 
     ));
     segments.push({
       id: node.id,
-      text,
+      text: missedQuestion && questionUnavailable
+        ? text.replace(/\bCLI mode,?\s+can(?:not|['’]t) interact\b/gi, questionUnavailable)
+        : text,
       startedAt: node.timestamp,
       estimatedEndedAt: followingNode?.timestamp
         ?? (turn.status === 'completed' ? turn.endTime : undefined),

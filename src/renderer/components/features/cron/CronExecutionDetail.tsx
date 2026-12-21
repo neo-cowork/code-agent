@@ -9,7 +9,7 @@ import {
   cronPermissionDeniedRunSentence,
   isCronPermissionDeniedMarker,
 } from '@shared/cronPermissionDenied';
-import { readableCronRunText } from '@shared/cronRunMessage';
+import { displayCronResultText } from './displayCronResultText';
 import {
   isReplayableUnattendedDenial,
   readDeniedApprovalReplays,
@@ -157,7 +157,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const cloudSummaryText = !resultView.summaryText
     && typeof execution.result === 'object' && execution.result !== null
     && typeof (execution.result as { summary?: unknown }).summary === 'string'
-    ? readableCronRunText((execution.result as { summary: string }).summary) || undefined
+    ? displayCronResultText((execution.result as { summary: string }).summary) || undefined
     : undefined;
   const fallbackResultText = resultView.isAgentResult
     ? execution.sessionId ? cc.resultNoSummary : cc.resultNoSummaryNoSession
