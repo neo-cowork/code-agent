@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { malformedCronReply } from '../../unit/cron/malformedCronReply';
 import React from 'react';
 import { act, cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -80,6 +81,25 @@ afterEach(() => {
   vi.resetAllMocks();
   useSessionStore.setState({ currentSessionId: null, sessions: [], messages: [] });
   useCronStore.setState({ executionsByJobId: {} });
+});
+
+it('shows the saved question and delivery notice when reopening a cron session', async () => {
+  const run = { ...execution, trigger: undefined, result: undefined };
+  showSession(run);
+  useSessionStore.setState({
+    messages: [{ id: 'reply', role: 'assistant', content: malformedCronReply, timestamp: 2 }],
+  });
+  io.decisions.mockResolvedValue([]);
+  io.executions.mockResolvedValue([run]);
+  const { container } = render(
+    <CronRunMessageFrame source={useSessionStore.getState().messages[0].content}
+      sessionId={run.sessionId} renderSlice={(text) => text} />,
+  );
+  await act(async () => {});
+  expect(container.textContent).toContain('需要你拍板的一件事');
+  expect(container.textContent).toContain('交付物核对说明');
+  expect(screen.getByTestId('cron-alert-body').textContent).toContain('明确启示');
+  expect(container.textContent).not.toMatch(/cron_|urgency|can_wait/);
 });
 
 it.each([

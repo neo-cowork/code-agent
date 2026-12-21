@@ -21,6 +21,14 @@ describe('InputAddSubmenu', () => {
     { id: 'skill-beta', label: 'Beta', description: '研究工具' },
   ];
 
+  it('已选不可用行显示警告，正常行保留绿色对勾', () => {
+    const rows = [{ ...items[0], unavailable: true }, { ...items[1], selected: true }];
+    render(<InputAddSubmenu scope="connectors" items={rows} onSelect={vi.fn()} footerActions={[]} />);
+    expect(screen.getByText('写作工具').classList.contains('text-badge-warning')).toBe(true);
+    expect(screen.getByLabelText('已选，但本轮不会调用').classList.contains('text-badge-warning')).toBe(true);
+    expect(screen.getByLabelText('已选中').classList.contains('text-badge-success')).toBe(true);
+  });
+
   it('先渲染项目，再按搜索词过滤并选择项目', () => {
     const onSelect = vi.fn();
     render(<InputAddSubmenu scope="skills" items={items} onSelect={onSelect} footerActions={[]} />);

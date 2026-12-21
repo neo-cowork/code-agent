@@ -271,6 +271,7 @@ export interface AgentApplicationService {
 
   // === Session Lifecycle ===
   createSession(config?: CreateSessionConfig): Promise<Session>;
+  closeSession(sessionId: string): Promise<void>;
   loadSession(sessionId: string): Promise<Session>;
   deleteSession(sessionId: string): Promise<void>;
   listSessions(options?: SessionListQueryOptions): Promise<Session[]>;

@@ -198,6 +198,23 @@ describe('named cron agent expert-thread receipt', () => {
     expect(state.broadcasts).toHaveLength(1);
   });
 
+  it.each([
+    ['zh', '结果：未完成。', '日程未变，请在「日历」应用里删除会议。'],
+    ['en', 'Result: not completed.', 'Your calendar is unchanged. Delete the meeting in the Calendar app.'],
+  ] as const)('reports an unperformed change in the %s receipt of a completed run', async (locale, resultLine, guidance) => {
+    state.language = locale;
+    state.assistantText = [guidance, '<cron_summary>', 'outcome: not_done', '</cron_summary>'].join('\n');
+
+    await expect(executeAgentAction(agentJob('晨巡秘书'))).resolves.toMatchObject({ digest: { notDone: true } });
+
+    const { content, metadata } = state.receipts[0].message;
+    expect(content.split('\n')[1]).toBe(resultLine);
+    expect(content).toContain(guidance);
+    expect(content).toContain('neo://thread/cron-session');
+    expect(content).not.toContain('not_done');
+    expect(metadata?.automation).toMatchObject({ event: 'completed', status: 'completed' });
+  });
+
   it('creates one marked, non-activating expert thread when none exists, then writes the receipt there', async () => {
     await executeAgentAction(agentJob('牧之'));
 

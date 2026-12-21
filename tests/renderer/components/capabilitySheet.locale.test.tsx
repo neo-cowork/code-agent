@@ -47,3 +47,22 @@ it('uses the registered service name and singular units in English', () => {
     onQuickAction={async () => undefined} onClose={() => undefined} />);
   expect(screen.getByRole('dialog', { name: 'Memory store' }).textContent).toContain('1 tool / 1 resource ·');
 });
+
+it.each([
+  ['zh', 'brave-search', '适合搜索网页、查找最新的公开信息。', '已停用'],
+  ['zh', 'filesystem', '适合读取、查找和总结文件内容。', '已停用'],
+  ['en', 'brave-search', 'Use to search the web and find up-to-date public information.', 'Disabled'],
+  ['en', 'filesystem', 'Use to read, search and summarize files.', 'Disabled'],
+] as const)('shows %s %s purpose and status without inferred badges', (language, id, purpose, status) => {
+  useAppStore.setState({ language });
+  const capability = buildWorkbenchMcpRegistryItem({
+    kind: 'mcp', id, label: id, selected: false, enabled: false,
+    transport: 'stdio', status: 'disconnected', toolCount: 0, resourceCount: 0,
+  });
+  render(<WorkbenchCapabilitySheetLite isOpen capability={capability} runningActionKey={null}
+    onQuickAction={async () => undefined} onClose={() => undefined} />);
+  const text = screen.getByRole('dialog').textContent;
+  expect(text).toContain(purpose);
+  expect(text).toContain(status);
+  expect(text).not.toMatch(/P1|Mac 原生可用|Available on Mac/);
+});

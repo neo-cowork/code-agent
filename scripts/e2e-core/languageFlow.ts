@@ -3,10 +3,7 @@ import type { AttemptEnv, FlowDef } from './types';
 import type { Page } from 'playwright';
 import { sleep } from './ui';
 
-// 界面语言中英切换。web 构建（webServer 注入 __CODE_AGENT_TOKEN__ → isWebMode()=true）把设置页
-// 「界面语言」的选项按钮禁用了（AppearanceSettings.tsx disabled={isWebMode()}）：真用户在网页版
-// 点不了它。按施工环境规则取最接近真实的路：设置页照开、核对「界面语言」区域在场，切换动作用
-// 按钮背后同一个 host 入口 PUT /api/settings 完成，页面重载后按真用户视角断言中英文界面。
+// Web 构建已启用语言按钮。仅当选项被禁用时才用 PUT /api/settings 并重载页面。
 const ZH_SIDEBAR = '新任务';
 const EN_SIDEBAR = 'New task';
 const EN_WELCOME = 'Which planet are we heading to?';
@@ -28,16 +25,29 @@ async function openAppearanceLanguage(page: Page): Promise<void> {
   await dialog.getByRole('heading', { name: /^(界面语言|Interface language)$/ }).waitFor({ state: 'visible', timeout: 15_000 });
 }
 
-/** 切换语言：按钮可用就点（真用户的路）；web 构建禁用按钮时用按钮背后同一入口 PUT /api/settings。 */
 async function switchLanguage(env: AttemptEnv, lang: 'en' | 'zh'): Promise<void> {
   const page = env.page;
   await openAppearanceLanguage(page);
   const option = page.getByRole('dialog', { name: /^(设置|Settings)$/ }).getByRole('button', { name: lang === 'en' ? 'English' : '简体中文' }).first();
   await option.waitFor({ state: 'visible', timeout: 10_000 });
   if (await option.isEnabled()) {
-    await option.click();
+    // 侧栏会先于保存更新。只等本次语言写入，避免其他设置的响应提前放行。
+    const saved = page.waitForResponse((response) => {
+      const request = response.request();
+      return request.method() === 'POST'
+        && new URL(response.url()).pathname === '/api/domain/settings/set'
+        && request.postDataJSON()?.payload?.ui?.language === lang;
+    }, { timeout: SWITCH_TIMEOUT_MS }).then(async (response) => {
+      if (!response.ok()) throw new Error(`保存界面语言 ${lang} 失败：HTTP ${response.status()}`);
+      const result = await response.json().catch(() => null);
+      if (result?.success !== true) {
+        throw new Error(`保存界面语言 ${lang} 失败：${result?.error?.message ?? result?.error?.code ?? '未收到成功响应'}`);
+      }
+      env.note(`语言按钮 ${lang}：POST /api/domain/settings/set HTTP ${response.status()} success=true`);
+    });
+    await Promise.all([saved, option.click()]);
   } else {
-    if (lang === 'en') env.note('web 构建把「界面语言」选项禁用了（AppearanceSettings isWebMode），改用按钮背后同一入口 PUT /api/settings 切换（偏差，见证据档）');
+    env.note('「界面语言」选项已禁用，改用按钮背后同一入口 PUT /api/settings 切换（偏差，见证据档）');
     await putSettings(env.server, { ui: { language: lang } });
     // 设置变化没有事件推送：像用户「返回应用」一样回主界面，App 启动时会读回语言
     //（设置页是路由且会话里记着它：回首页后若还停在设置页，点「返回应用」退出）

@@ -55,7 +55,7 @@ import {
 import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
 import { recordCronConnectorLost, refreshLostCoreCliConnectors, scanLostMcpConnectors } from './cronConnectorLost';
 import { alignTriageSummary } from './cronTriageSummary';
-import { parseCronRunDigest } from '../../shared/cronRunDigest';
+import { isIncompleteCronResult, parseCronRunDigest } from '../../shared/cronRunDigest';
 import { readableCronRunText } from '../../shared/cronRunMessage';
 import type { CronPermissionDeniedMarker } from '../../shared/contract/sessionAutomation';
 import type { Message } from '../../shared/contract/message';
@@ -500,7 +500,8 @@ export async function executeCronAgentAction(
   leftNoResult &&= !finalAssistantText.trim(); // 邮箱汇总由宿主补写正文的，算有结果
   if (leftNoResult) logger.warn('Cron run ended without any reply or change', { jobId: definition.id, executionId, sessionId: cronSession.id });
 
-  if (action.roleId) {
+  const appendRoleReceipt = async (notDone: boolean) => {
+    if (!action.roleId) return;
     try {
       const { expertThreadSessionId } = await appendCronAgentExpertThreadReceipt({
         definition,
@@ -509,6 +510,7 @@ export async function executeCronAgentAction(
         executionId,
         startedAt: runStartedAt,
         succeeded: !runFailed && !leftNoResult,
+        notDone,
         finalAssistantText,
         error: runError,
         automationType: getCronAutomationType(definition),
@@ -523,8 +525,9 @@ export async function executeCronAgentAction(
         receiptError,
       );
     }
-  }
+  };
   if (runFailed) {
+    await appendRoleReceipt(false);
     // 失败也把 cron 会话带出去（挂在 error 上）：失败告警（去重+冷却后）要能
     // 点击跳到这个半成品会话，执行台账也能关联到它。成功路径走 result.sessionId。
     if (runError instanceof Error && !('cronSessionId' in runError)) {
@@ -545,15 +548,6 @@ export async function executeCronAgentAction(
   // 在 cronFailurePolicy.cronNotifyQuietRound）：执行仍 completed、仍进历史与收件箱。
   const quietWatchRound = isExternalWatch && !hasAlert;
   const notifyQuietRound = cronNotifyQuietRound(action, hasAlert, definition.id);
-  if (!quietWatchRound && !notifyQuietRound) {
-    const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action) : finalAssistantText;
-    const pushText = sourceChatUnavailable ? withCronSourceChatUnavailablePushNotice(mailPushText, action) : mailPushText;
-    await host.deliverCronResult(definition, pushText || result, executionId);
-  } else {
-    // 不投递，但配了推送目标时在运行记录里留一条「为什么没推」（N-FIX-CRON-RESULT-PUSH-SILENT-SKIP）。
-    await host.deliverCronResult(definition, undefined, executionId, { skip: quietWatchRound ? 'quiet-watch-round' : 'notify-quiet-round' });
-  }
-
   // 无新料的监听运行整成 skipped 形状：复用 isSkippedResult 门，
   // 让它不进待过目收件箱、不写会话回流（快照已在上面照常写回）。
   // 结果组装（digest + 紧急档位 N-CRON-INBOX-URGENCY-TIER）在 cronNormalizers：
@@ -565,6 +559,19 @@ export async function executeCronAgentAction(
     action.prompt,
     definition.id,
   );
+  // 运行完成不代表请求已完成。回执与历史共用归一化后的摘要，保留原有运行状态。
+  await appendRoleReceipt(actionResult.digest?.notDone === true);
+
+  if (!quietWatchRound && !notifyQuietRound) {
+    const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action) : finalAssistantText;
+    const pushText = sourceChatUnavailable ? withCronSourceChatUnavailablePushNotice(mailPushText, action) : mailPushText;
+    const incomplete = leftNoResult || isIncompleteCronResult(actionResult);
+    await host.deliverCronResult(definition, pushText || result, executionId, incomplete ? { incomplete } : undefined);
+  } else {
+    // 不投递，但配了推送目标时在运行记录里留一条「为什么没推」（N-FIX-CRON-RESULT-PUSH-SILENT-SKIP）。
+    await host.deliverCronResult(definition, undefined, executionId, { skip: quietWatchRound ? 'quiet-watch-round' : 'notify-quiet-round' });
+  }
+
   // 在 buildCronAgentActionResult 成功后再取走拒绝记录，避免组装抛错时丢失内存台账。
   const unattendedApprovalDenials = takeUnattendedApprovalDenials(cronSession.id);
   const hasSuccessfulToolStep = (artifactContext?.messages ?? []).some(
