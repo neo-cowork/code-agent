@@ -67,6 +67,11 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   return { useI18n: () => ({ t: zh, language: 'zh' }) };
 });
 
+import {
+  composerDraftStorageKey,
+  removeComposerDraft,
+  writeComposerDraft,
+} from '../../../src/renderer/components/features/chat/ChatInput/composerDraftStore';
 import { useTerminalRunGuardStore } from '../../../src/renderer/stores/terminalRunGuardStore';
 import { useSidebarDerivedSessions } from '../../../src/renderer/components/features/sidebar/useSidebarDerivedSessions';
 
@@ -146,8 +151,16 @@ describe('sidebar project summary refresh with unchanged project IDs', () => {
   });
 
   it('coalesces a first send and 50 activity updates into one project refresh', async () => {
-    const { rerender } = await mount();
-    state.session.sessions = [...state.session.sessions, session('s2')];
+    const { result, rerender } = await mount();
+    const key = composerDraftStorageKey('s2', false);
+    state.session.sessions = [...state.session.sessions, { ...session('s2'), messageCount: 0, turnCount: 0 }];
+    act(() => { writeComposerDraft(key, 'Draft'); });
+    rerender();
+    await flush();
+    expect(result.current.visibleSessionIds).toContain('s2');
+    expect(projectClient.getProjectDetail).not.toHaveBeenCalled();
+    act(() => { removeComposerDraft(key); });
+    state.session.sessions = [...state.session.sessions.slice(0, 2), session('s2')];
     rerender();
     for (let i = 0; i < 50; i++) {
       state.task.sessionStates = { s2: { status: 'running', lastActivityAt: i } };

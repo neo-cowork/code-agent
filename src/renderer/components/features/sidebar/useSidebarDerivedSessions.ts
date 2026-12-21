@@ -632,8 +632,14 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
       ).sort(),
     [groupedWithEmptySpaces],
   );
+  // The sidebar also shows unsent drafts. Typing or clearing a draft must
+  // not count as adding or removing a session before its first send.
+  const projectSessions = useMemo(
+    () => sessions.filter((session) => !isBlankNewSession(session, language)),
+    [sessions, language],
+  );
   const { projectMetaById, setProjectMetaById } = useSidebarProjectSummaries(
-    visibleProjectIds.join('\n'), collaborationSpaceRevision, sidebarSessions, sessionStates,
+    visibleProjectIds.join('\n'), collaborationSpaceRevision, projectSessions, sessionStates,
   );
   const projectMetaForDisplay = useMemo(
     () => overlaySpaceCatalogMeta(projectMetaById, collaborationSpaces),
