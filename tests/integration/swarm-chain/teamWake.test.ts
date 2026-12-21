@@ -1,0 +1,338 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
+import { executeSpawnAgent } from '../../../src/host/agent/multiagentTools/spawnAgent';
+import { AgentTeamDurableRuntime, stableAgentTeamApprovalId, stableAgentTeamRunId } from '../../../src/host/agent/agentTeamDurableAdapter';
+import { getParallelAgentCoordinatorRegistry } from '../../../src/host/agent/parallelAgentCoordinator';
+import { getSpawnGuard } from '../../../src/host/agent/spawnGuard';
+import type { SubagentExecutorPort } from '../../../src/host/agent/subagentExecutorPort';
+import { getSubagentExecutor } from '../../../src/host/agent/subagentExecutor';
+import { getPlanApprovalGate } from '../../../src/host/agent/planApproval';
+import { getSwarmLaunchApprovalGate } from '../../../src/host/agent/swarmLaunchApproval';
+import { getTeammateService } from '../../../src/host/agent/teammate/teammateService';
+import { registerSwarmServices, resetSwarmServices } from '../../../src/host/agent/swarmServices';
+import { registerSwarmHandlers, sendSwarmUserMessage } from '../../../src/host/ipc/swarm.ipc';
+import { handlers } from '../../../src/host/platform/ipcRegistry';
+import { ModelRouter } from '../../../src/host/model/modelRouter';
+import { getToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
+import { AppWindow } from '../../../src/host/platform';
+import { DurableRunKernel } from '../../../src/host/runtime/durableRunKernel';
+import { DurableRecoveryDispatcher } from '../../../src/host/runtime/durableRecoveryDispatcher';
+import { createAgentTeamRecoveryHandler } from '../../../src/host/runtime/durableRecoveryHandlers';
+import { RunRegistry } from '../../../src/host/runtime/runRegistry';
+import { getDatabase } from '../../../src/host/services/core/databaseService';
+import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
+import { DurableRunRepository } from '../../../src/host/services/core/repositories/DurableRunRepository';
+import { createScopedSwarmAgentId } from '../../../src/shared/contract/swarm';
+import type { TeamRecordPage } from '../../../src/shared/contract/teamRecord';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { ConversationRuntime } from '../../../src/host/agent/runtime/conversationRuntime';
+import { ControlState } from '../../../src/host/agent/runtime/controlState';
+import { TurnState } from '../../../src/host/agent/runtime/turnState';
+
+vi.unmock('better-sqlite3');
+vi.unmock('electron');
+
+const request = '请分工核对 metrics.md 和 rules.md，分别标注来源，独立复核后交一份中文简报。';
+const teams = getParallelAgentCoordinatorRegistry();
+const model = { provider: 'mock', model: 'mock-model' };
+const sessionId = 'synthetic';
+const parentRunId = 'lead';
+let workspace: string;
+let db: Database.Database;
+let repository: DurableRunRepository;
+let kernel: DurableRunKernel;
+let registry: RunRegistry;
+
+function open(processInstanceId: string) {
+  db = new Database(join(workspace, 'team.sqlite'));
+  db.pragma('foreign_keys = ON');
+  repository = new DurableRunRepository(db);
+  repository.migrate();
+  kernel = new DurableRunKernel({ stores: repository, ownerId: 'host', processInstanceId, leaseDurationMs: 60_000 });
+  registry = new RunRegistry();
+  registry.configureDurableKernel(kernel);
+}
+
+beforeEach(async () => {
+  workspace = mkdtempSync(join(tmpdir(), 'team-wake-'));
+  execFileSync('sh', ['-ec', String.raw`printf '%s\n' 'Median visits: 7. Mean unknown.' > "$workspace/metrics.md"
+printf '%s\n' 'Trial sites excluded.' > "$workspace/rules.md"`], { env: { workspace } });
+  open('first');
+  vi.spyOn(getDatabase(), 'getDurableRunRepository').mockImplementation(() => repository);
+  vi.spyOn(getSessionManager(), 'getSession').mockResolvedValue({ workingDirectory: workspace, modelConfig: model } as never);
+  vi.spyOn(getSessionManager(), 'addMessageToSession').mockResolvedValue(undefined as never);
+  registerSwarmServices({
+    parallelCoordinators: teams, spawnGuard: getSpawnGuard(), launchApproval: getSwarmLaunchApprovalGate(),
+    planApproval: getPlanApprovalGate(), teammateService: getTeammateService(),
+    swarmTraceRepo: null, agentHistory: { async persistAgentRun() {}, async getRecentAgentHistory() { return []; } },
+  });
+  registerSwarmHandlers(() => null);
+  await registry.startDurable({ runId: parentRunId, sessionId, workspace });
+});
+
+afterEach(() => {
+  teams.clear();
+  resetSwarmServices();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  db.close();
+  rmSync(workspace, { recursive: true, force: true });
+});
+
+function fixture(currentToolCallId: string) {
+  const runId = stableAgentTeamRunId(parentRunId, currentToolCallId);
+  const scope = { runId, sessionId, treeId: runId, parentNativeRunId: parentRunId };
+  const id = (index: number, role = 'explore') => createScopedSwarmAgentId(scope, 'agent_' + role + '_' + index);
+  const read = async (memberId?: string) => await handlers.get(IPC_CHANNELS.SWARM_GET_TEAM_RECORD)?.({}, { ...scope, memberId }) as TeamRecordPage;
+  const spawn = (agents: unknown[]) => executeSpawnAgent({ parallel: true, agents }, {
+    sessionId, runId: parentRunId, currentToolCallId, cwd: workspace, modelConfig: model,
+    resolver: getToolResolver(), permission: { request: async () => false },
+    abortSignal: new AbortController().signal, events: { emit() {} },
+  } as never);
+  const send = (agentId: string, message: string) => sendSwarmUserMessage({ ...scope, agentId, message });
+  return { scope, id, read, spawn, send };
+}
+
+function deferred() {
+  let resolve = () => {};
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function result() {
+  return { success: true, output: ['metrics.md', 'rules.md'].map(file => file + ' ' + readFileSync(join(workspace, file), 'utf8')).join(''),
+    toolsUsed: ['Read'], iterations: 1, startTime: 1, endTime: 2, duration: 1 };
+}
+
+it('only dispatches the addressed reviewer and acknowledges the exact busy drain', async () => {
+  const { scope, id, read, spawn, send } = fixture('address');
+  const author = deferred();
+  const busy = deferred();
+  const calls: string[] = [];
+  const inbox: string[] = [];
+  vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute').mockImplementation(async ({ context, prompt }) => {
+    calls.push(String(context.agentId));
+    if (context.agentId === id(0)) {
+      context.onContextSnapshot?.({ tools: ['Read'], previews: ['progress: “@C”'] } as never);
+      await author.promise;
+    } else {
+      expect(prompt).toContain('Median visits: 7');
+      await busy.promise;
+      const batch = await context.messageDrain?.();
+      inbox.push(...(batch ?? []).map(m => m.payload));
+      await send(id(1), 'later');
+      await context.ackMessageDrain?.();
+      expect((await read(id(1))).members?.[0]).toMatchObject({ received: 2, applied: 1 });
+      inbox.push(...(await context.messageDrain?.() ?? []).map(m => m.payload));
+      await context.ackMessageDrain?.();
+    }
+    return result();
+  });
+  const run = spawn([
+    { role: 'explore', task: request },
+    { role: 'explore', task: 'independent check', dependsOn: ['explore-0'], waitFor: 'handoff' },
+    { role: 'explore', task: 'observer', waitFor: 'observe' },
+  ]);
+  await vi.waitFor(() => expect(calls).toEqual([id(0)]));
+  expect(getSpawnGuard().getReservedCount(scope)).toBe(1);
+  await read();
+  await read(id(2));
+  expect(calls).toEqual([id(0)]);
+  author.resolve();
+  await vi.waitFor(() => expect(calls).toEqual([id(0), id(1)]));
+  expect(await send(id(1), 'extra')).toMatchObject({ delivered: true });
+  expect(repository.teamRecord.pending(scope, id(1)).filter(p => p.kind === 'submit')).toEqual([]);
+  busy.resolve();
+  await run;
+  expect(inbox).toEqual(['extra', 'later']);
+  expect(calls).toEqual([id(0), id(1)]);
+  expect(getSpawnGuard().getReservedCount(scope)).toBe(0);
+  expect((await repository.getLatest(scope.runId))?.state).toMatchObject({ mailbox: { committedCursor: 2, pending: [] } });
+});
+
+it('restores one committed handoff through production recovery and fences the previous owner', async () => {
+  const { scope, id } = fixture('crash');
+  const a = { id: id(0), role: 'explore', task: request, tools: ['Read'], waitFor: 'input' as const };
+  const b = { ...a, id: id(1), waitFor: 'handoff' as const, dependsOn: [a.id] };
+  const done = { ...b, id: id(2) };
+  const team = await new AgentTeamDurableRuntime(kernel, registry).start({
+    parentRunId, logicalOperationId: 'crash', scope, tasks: [a, b, done], sideEffect: false, model,
+    resume: { cwd: workspace, workspace, currentToolCallId: 'crash' },
+  });
+  const approval = stableAgentTeamApprovalId(scope.runId);
+  await team.markApprovalWaiting(approval);
+  await team.resolveApproval(approval, 'approved');
+  await team.enqueueMessage(a.id, 'source request', 'user', 'text', Date.now(), { senderKind: 'user', sessionId, runId: scope.runId });
+  await team.markNodeDispatched(a);
+  await team.consumeMessages(a.id);
+  await team.markNodeTerminal(a, { ...result(), taskId: a.id, role: a.role });
+  expect(repository.teamRecord.pending(scope, b.id).map(p => p.kind)).toEqual(['submit']);
+  await team.markNodeDispatched(done);
+  await team.markNodeTerminal(done, { ...result(), taskId: done.id, role: done.role });
+  expect(repository.teamRecord.pending(scope, done.id).some(p => p.kind === 'submit')).toBe(false);
+  const previous = db;
+  open('second');
+  vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
+  const inference = vi.spyOn(ModelRouter.prototype, 'inference').mockResolvedValue({ type: 'text', content: result().output });
+  const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute');
+  const dispatcher = new DurableRecoveryDispatcher();
+  dispatcher.registerEngineHandler(createAgentTeamRecoveryHandler({ registry }));
+  const plans = (await registry.recoverDurable(Date.now() + 120_000)).filter(p => p.envelope.runId === scope.runId);
+  expect(plans).toHaveLength(1);
+  expect(plans[0].envelope.owner?.epoch).toBeGreaterThan(team.ownerEpoch);
+  await expect(team.markNodeTerminal(b, { ...result(), taskId: b.id, role: b.role })).rejects.toThrow(/owner|fenc|lease/i);
+  previous.close();
+  expect((await dispatcher.dispatch(plans))[0]).toMatchObject({ status: 'recovered' });
+  await dispatcher.dispatch(plans);
+  await vi.waitFor(async () => expect((await repository.get(scope.runId))?.status).toBe('completed'));
+  const calls = execute.mock.calls.map(([input]) => input.context.agentId);
+  expect(calls).toEqual([b.id]);
+  expect(inference).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(inference.mock.calls[0][0])).toContain('Trial sites excluded.');
+  expect((await repository.getLatest(scope.runId))?.state).toMatchObject({ mailbox: { committedCursor: 1 } });
+  expect(repository.teamRecord.pending(scope, b.id).some(p => p.kind === 'submit')).toBe(false);
+  await dispatcher.shutdown();
+});
+
+async function redirect() {
+  const runtime = new ConversationRuntime({
+    sessionId, runId: parentRunId, messages: [], control: new ControlState(), turn: new TurnState(),
+    onEvent() {},
+  } as never);
+  runtime.setModules({} as never, {} as never, {} as never, {} as never);
+  await runtime.steer('只交附表', 'revision-1', undefined, { workbench: { runtimeInputMode: 'redirect' } });
+}
+
+it('accepts lead redirect while parked, distinguishes private receipt and cancels through IPC', async () => {
+  const { spawn, scope, id, read, send } = fixture('redirect');
+  const calls: string[] = [];
+  const next = deferred();
+  const seen: string[] = [];
+  vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute').mockImplementation(async ({ context }) => {
+    calls.push(String(context.agentId));
+    await next.promise;
+    seen.push(...(await context.messageDrain?.() ?? []).map(m => m.payload));
+    await context.ackMessageDrain?.();
+    return result();
+  });
+  const run = spawn([
+    { role: 'explore', task: request, waitFor: 'assignment' },
+    { role: 'explore', task: 'review', waitFor: 'input' },
+  ]);
+  await vi.waitFor(async () => expect((await read()).waiting).toBe('input'));
+  expect((await read()).stall).toBeUndefined();
+  expect(getSpawnGuard().getReservedCount(scope)).toBe(0);
+  expect(await send(id(0), 'private-note')).toMatchObject({ delivered: true });
+  expect((await read()).posts).toEqual([]);
+  expect(calls).toEqual([]);
+  await teams.reviseTeam('another-session', parentRunId, 'wrong-session', 'not for here');
+  await teams.reviseTeam(sessionId, 'another-run', 'wrong-run', 'not for here');
+  expect((await read()).posts).toEqual([]);
+  await redirect();
+  await redirect();
+  await vi.waitFor(() => expect(calls).toEqual([id(0)]));
+  const page = await read();
+  expect(page.members).toMatchObject([
+    { received: 2, applied: 0, revision: 1, status: 'dispatched' },
+    { received: 3, applied: 0, revision: 1, status: 'prepared' },
+  ]);
+  expect(page.posts.filter(p => p.revision === 1).map(p => p.audience)).toEqual([[id(0)], [id(1)]]);
+  expect(JSON.stringify(page)).not.toContain('private-note');
+  next.resolve();
+  await vi.waitFor(async () => expect((await read()).members?.[0]).toMatchObject({ applied: 2, status: 'completed' }));
+  expect(seen).toEqual(['private-note', '只交附表']);
+  expect(await handlers.get('swarm:cancel-run')?.({}, scope)).toBe(true);
+  await run;
+  expect((await repository.get(scope.runId))?.status).toBe('cancelled');
+  expect((await send(id(1), 'too late')).delivered).toBe(false);
+  expect(calls).toEqual([id(0)]);
+});
+
+it('separates pending approval from one team stall and clears it on progress', async () => {
+  const { spawn, scope, id, read } = fixture('stall');
+  const calls: string[] = [];
+  vi.spyOn(AppWindow, 'getAllWindows').mockReturnValue([{ isDestroyed: () => false, webContents: { send() {} } }] as never);
+  vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute').mockImplementation(async ({ context }) => {
+    calls.push(String(context.agentId));
+    return result();
+  });
+  const run = spawn([
+    { role: 'coder', task: request, waitFor: 'assignment' },
+    { role: 'explore', task: 'review', waitFor: 'assignment' },
+  ]);
+  const requestId = stableAgentTeamApprovalId(scope.runId);
+  await vi.waitFor(() => expect(getSwarmLaunchApprovalGate().getRequest(requestId)?.status).toBe('pending'));
+  expect(await read()).toMatchObject({ waiting: 'approval' });
+  expect((await read()).stall).toBeUndefined();
+  expect(await handlers.get('swarm:approve-launch')?.({}, { ...scope, requestId })).toBe(true);
+  const stall = { blocker: 'assignment', owner: parentRunId, taskId: id(0, 'coder') };
+  await vi.waitFor(async () => expect((await read()).stall).toEqual(stall));
+  expect((await read()).stall).toEqual(stall);
+  expect((await read()).through).toBe(0);
+  expect(getSpawnGuard().getReservedCount(scope)).toBe(0);
+  expect(calls).toEqual([]);
+  await redirect();
+  await run;
+  expect((await read()).stall).toBeUndefined();
+  expect(calls.sort()).toEqual([id(0, 'coder'), id(1)].sort());
+});
+
+it('runs real subagent loops only for the addressed handoff and applies busy input at the next inference', async () => {
+  const { spawn, scope, read, send, id } = fixture('provider');
+  vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
+  const requests: string[] = [];
+  const busy = deferred();
+  vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async messages => {
+    requests.push(JSON.stringify(messages));
+    if (requests.length === 2) await busy.promise;
+    return { type: 'text', content: result().output };
+  });
+  const run = spawn([
+    { role: 'explore', task: request, waitFor: 'input' },
+    { role: 'explore', task: 'review-median', dependsOn: ['explore-0'], waitFor: 'handoff' },
+    { role: 'explore', task: 'silent-observer', waitFor: 'observe' },
+  ]);
+  await vi.waitFor(async () => expect((await read()).waiting).toBe('input'));
+  expect(requests).toHaveLength(0);
+  expect(getSpawnGuard().getReservedCount(scope)).toBe(0);
+  expect(await send(id(0), 'read sources')).toMatchObject({ delivered: true });
+  await vi.waitFor(() => expect(requests).toHaveLength(2));
+  expect(getSpawnGuard().getReservedCount(scope)).toBe(1);
+  expect(await send(id(1), 'check appendix')).toMatchObject({ delivered: true });
+  expect(requests).toHaveLength(2);
+  busy.resolve();
+  await run;
+  expect(requests).toHaveLength(3);
+  expect(requests[0]).toContain('read sources');
+  expect(requests[1]).toContain('Median visits: 7');
+  expect(requests[2]).toContain('check appendix');
+  expect(requests.join('')).not.toContain('silent-observer');
+  expect(getSpawnGuard().getReservedCount(scope)).toBe(0);
+});
+
+it('keeps an uncertain external write for human review without starting a model', async () => {
+  const { scope, id } = fixture('write');
+  const task = { id: id(0), role: 'coder', task: 'external change', tools: ['Write'], waitFor: 'assignment' as const };
+  const team = await new AgentTeamDurableRuntime(kernel, registry).start({
+    parentRunId, logicalOperationId: 'write', scope, tasks: [task], sideEffect: true, model,
+    resume: { cwd: workspace, workspace, currentToolCallId: 'write' },
+  });
+  const approval = stableAgentTeamApprovalId(scope.runId);
+  await team.markApprovalWaiting(approval);
+  await team.resolveApproval(approval, 'approved');
+  await team.revise?.('revision', 'revised');
+  await team.markNodeDispatched(task);
+  db.close();
+  open('new-owner');
+  const plans = (await registry.recoverDurable(Date.now() + 120_000)).filter(p => p.envelope.runId === scope.runId);
+  expect(plans[0].requiresHumanConfirmation).toHaveLength(1);
+  const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute');
+  const handler = createAgentTeamRecoveryHandler({ registry });
+  expect(await handler.recover(plans[0], Date.now())).toMatchObject({ status: 'requires_review' });
+  expect(execute).not.toHaveBeenCalled();
+  expect((await repository.get(scope.runId))?.status).toBe('waiting');
+});
