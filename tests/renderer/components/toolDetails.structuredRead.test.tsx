@@ -52,9 +52,9 @@ describe('expanded structured read results', () => {
     expect(text).toContain('PDF reading result');
     expect(text).toContain('Pages: 1');
     expect(text).toContain('Method: local text extraction');
-    expect(text).toContain('Below is the full text of the document.');
+    expect(text).toContain('Below is all the selectable text in the document; text inside images is not included.');
     expect(text).toContain('全年 12480 元');
-    for (const generated of ['PDF 分析结果', '页数', '处理方式', '本地文本抽取', '说明', '无需再次提取', '核对页数']) {
+    for (const generated of ['PDF 分析结果', '页数', '处理方式', '本地文本抽取', '说明', '无需核对页数', '可选中', '扫描件']) {
       expect(text).not.toContain(generated);
     }
   });

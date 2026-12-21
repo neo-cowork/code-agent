@@ -15,7 +15,7 @@ interface ToolResultDisplayCopy {
   pdfMethodLine: string;
   pdfMethodText: string;
   pdfMethodVision: string;
-  pdfFullText: string;
+  pdfSelectableText: string;
   pdfTextlessPages: string;
 }
 
@@ -240,7 +240,7 @@ function localizePdfReadResult(
   metadata: Record<string, unknown>,
   copy: ToolResultDisplayCopy,
 ): string | undefined {
-  const { processingMethod: method, fileName, fileSizeMB, pageCount, textComplete, textlessPages, sourceTextOffset: offset, visionModel } = metadata;
+  const { processingMethod: method, fileName, fileSizeMB, pageCount, allPagesHaveText, textlessPages, sourceTextOffset: offset, visionModel } = metadata;
   if (method !== 'text' && method !== 'vision') return;
   if (typeof fileName !== 'string' || typeof fileSizeMB !== 'number' || typeof offset !== 'number') return;
   if (!Number.isInteger(offset) || offset < 1 || offset > text.length || text[offset - 1] !== '\n') return;
@@ -252,7 +252,7 @@ function localizePdfReadResult(
     interpolate(copy.pdfFileLine, { name: fileName, size: fileSizeMB.toFixed(2) }),
     ...(typeof pageCount === 'number' && pageCount > 0 ? [interpolate(copy.pdfPagesLine, { count: pageCount })] : []),
     interpolate(copy.pdfMethodLine, { method: methodText }),
-    ...(textComplete === true ? [copy.pdfFullText] : []),
+    ...(allPagesHaveText === true ? [copy.pdfSelectableText] : []),
     ...(Array.isArray(textlessPages) && textlessPages.length > 0
       ? [interpolate(copy.pdfTextlessPages, { pages: textlessPages.join(', ') })]
       : []),

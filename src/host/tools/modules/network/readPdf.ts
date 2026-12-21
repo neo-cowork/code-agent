@@ -220,17 +220,17 @@ async function finishPdfResult(
 ): Promise<ToolResult<string>> {
   const methodLabel = method === 'vision' ? `视觉模型 (${visionModel})` : '本地文本抽取';
   // pdftotext ends every page with a form feed. Stating the count keeps the model from checking pages with shell tools.
-  // Only a text layer on every page is complete: a page without one (often a scan) is named instead.
+  // Extraction only sees selectable text. Say so, name pages that have none (often scans), and never call it the whole document.
   const pages = method === 'text' ? content.split('\f') : [];
   const pageCount = Math.max(pages.length - 1, 0);
   const textlessPages = pages.slice(0, pageCount).flatMap((page, index) => (page.trim() ? [] : [index + 1]));
-  const textComplete = pageCount > 0 && textlessPages.length === 0;
+  const allPagesHaveText = pageCount > 0 && textlessPages.length === 0;
   let output = `📄 PDF 分析结果\n`;
   output += `文件: ${path.basename(filePath)} (${fileSizeMB} MB)\n`;
   if (pageCount > 0) output += `页数: ${pageCount}\n`;
   output += `处理方式: ${methodLabel}\n`;
-  if (textComplete) {
-    output += `说明: 以下是从全部 ${pageCount} 页中提取的完整文本，无需再次提取或核对页数。\n`;
+  if (allPagesHaveText) {
+    output += `说明: 以下是全部 ${pageCount} 页中可选中的所有文字，再次提取也不会多出内容，无需核对页数；图片（如扫描件）里的文字不在其中。\n`;
   } else if (textlessPages.length > 0) {
     output += `说明: 第 ${textlessPages.join('、')} 页没有可提取的文字（可能是扫描图片），以下文本不含这些页的内容。\n`;
   } else if (method === 'text') {
@@ -259,7 +259,7 @@ async function finishPdfResult(
       // The generated header above is for the model. The renderer rebuilds it in the UI language and keeps the text from here on.
       fileName: path.basename(filePath),
       ...(pageCount > 0 ? { pageCount } : {}),
-      ...(method === 'text' ? { textComplete } : {}),
+      ...(method === 'text' ? { allPagesHaveText } : {}),
       ...(textlessPages.length > 0 ? { textlessPages } : {}),
       sourceTextOffset: output.length - content.length,
       ...(visionModel ? { visionModel } : {}),

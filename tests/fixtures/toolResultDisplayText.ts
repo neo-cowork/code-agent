@@ -59,13 +59,13 @@ const PDF_TEXT_HEADER = `📄 PDF 分析结果
 文件: 合同.pdf (0.07 MB)
 页数: 1
 处理方式: 本地文本抽取
-说明: 以下是从全部 1 页中提取的完整文本，无需再次提取或核对页数。
+说明: 以下是全部 1 页中可选中的所有文字，再次提取也不会多出内容，无需核对页数；图片（如扫描件）里的文字不在其中。
 
 `;
 
 export const READ_PDF_TEXT_RESULT = {
   output: PDF_TEXT_HEADER + PDF_SOURCE_TEXT,
-  metadata: { processingMethod: 'text', fileSizeMB: 0.07, fileName: '合同.pdf', pageCount: 1, textComplete: true, sourceTextOffset: PDF_TEXT_HEADER.length },
+  metadata: { processingMethod: 'text', fileSizeMB: 0.07, fileName: '合同.pdf', pageCount: 1, allPagesHaveText: true, sourceTextOffset: PDF_TEXT_HEADER.length },
 };
 
 // Built by the same host functions that feed tool_call_end, so the preview shape cannot drift from production.

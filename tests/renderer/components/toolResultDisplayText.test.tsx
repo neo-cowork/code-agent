@@ -160,22 +160,22 @@ describe('tool result display text', () => {
     it('rebuilds the PDF header in the UI language and keeps the document text', () => {
       const { output, metadata } = READ_PDF_TEXT_RESULT;
       expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, metadata)).toBe(
-        'PDF reading result\nFile: 合同.pdf (0.07 MB)\nPages: 1\nMethod: local text extraction\nBelow is the full text of the document.\n\n' + PDF_SOURCE_TEXT,
+        'PDF reading result\nFile: 合同.pdf (0.07 MB)\nPages: 1\nMethod: local text extraction\nBelow is all the selectable text in the document; text inside images is not included.\n\n' + PDF_SOURCE_TEXT,
       );
       expect(cleanToolResultDisplayText('read_pdf', output, zhCopy, metadata)).toBe(
-        'PDF 读取结果\n文件：合同.pdf（0.07 MB）\n页数：1\n读取方式：本地文字提取\n以下是文档中的全部文字。\n\n' + PDF_SOURCE_TEXT,
+        'PDF 读取结果\n文件：合同.pdf（0.07 MB）\n页数：1\n读取方式：本地文字提取\n以下是文档中能直接选中的所有文字，图片里的文字不包括在内。\n\n' + PDF_SOURCE_TEXT,
       );
-      const { pageCount: _pages, textComplete: _complete, ...textOnly } = metadata;
+      const { pageCount: _pages, allPagesHaveText: _all, ...textOnly } = metadata;
       const vision = { ...textOnly, processingMethod: 'vision', visionModel: 'vendor/model:free' };
       expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, vision).split('\n').slice(0, 4)).toEqual([
         'PDF reading result', 'File: 合同.pdf (0.07 MB)', 'Method: vision model (vendor/model:free)', '',
       ]);
       // A page without a text layer is named and the full-text line is withheld.
-      const partial = { ...metadata, pageCount: 2, textComplete: false, textlessPages: [2] };
+      const partial = { ...metadata, pageCount: 2, allPagesHaveText: false, textlessPages: [2] };
       expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, partial).split('\n').slice(2, 6)).toEqual([
         'Pages: 2', 'Method: local text extraction', 'No text could be extracted from page 2; the text below leaves it out.', '',
       ]);
-      expect(cleanToolResultDisplayText('ReadDocument', output, zhCopy, partial)).not.toContain(zhCopy.pdfFullText);
+      expect(cleanToolResultDisplayText('ReadDocument', output, zhCopy, partial)).not.toContain(zhCopy.pdfSelectableText);
       // An offset that does not end the generated header leaves the text as the host wrote it.
       expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, { ...metadata, sourceTextOffset: 5 })).toBe(output);
     });

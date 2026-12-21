@@ -263,7 +263,7 @@ describe('readPdfModule (native)', () => {
         expect(result.output).toContain('说明: 以下是从文档中提取的文本。');
         expect(result.output).not.toContain('无需再次提取');
         expect(result.output).not.toContain('prompt');
-        expect(result.meta).toMatchObject({ processingMethod: 'text', fileName: 'doc.pdf', textComplete: false });
+        expect(result.meta).toMatchObject({ processingMethod: 'text', fileName: 'doc.pdf', allPagesHaveText: false });
         expect(result.output.slice(result.meta?.sourceTextOffset as number)).toBe('DocBench selectable body');
         expect(result.meta).not.toHaveProperty('visionModel');
       }
@@ -281,9 +281,11 @@ describe('readPdfModule (native)', () => {
       expect(result.ok).toBe(true);
       if (result.ok) {
         expect(result.output).toContain('页数: 2\n');
-        expect(result.output).toContain('说明: 以下是从全部 2 页中提取的完整文本，无需再次提取或核对页数。');
+        expect(result.output).toContain('说明: 以下是全部 2 页中可选中的所有文字，再次提取也不会多出内容，无需核对页数；图片（如扫描件）里的文字不在其中。');
+        // Only selectable text is promised, never the whole document.
+        expect(result.output).not.toMatch(/完整文本|全文/);
         expect(result.output).not.toContain('以下是从文档中提取的全部文本');
-        expect(result.meta).toMatchObject({ processingMethod: 'text', pageCount: 2, textComplete: true });
+        expect(result.meta).toMatchObject({ processingMethod: 'text', pageCount: 2, allPagesHaveText: true });
         expect(result.meta).not.toHaveProperty('textlessPages');
         expect(result.output.slice(result.meta?.sourceTextOffset as number)).toBe(pages);
       }
@@ -304,7 +306,7 @@ describe('readPdfModule (native)', () => {
         expect(result.output).toContain('说明: 第 2 页没有可提取的文字（可能是扫描图片），以下文本不含这些页的内容。');
         expect(result.output).not.toContain('完整文本');
         expect(result.output).not.toContain('无需再次提取');
-        expect(result.meta).toMatchObject({ pageCount: 3, textComplete: false, textlessPages: [2] });
+        expect(result.meta).toMatchObject({ pageCount: 3, allPagesHaveText: false, textlessPages: [2] });
         expect(result.output.slice(result.meta?.sourceTextOffset as number)).toBe(pages);
       }
     });
