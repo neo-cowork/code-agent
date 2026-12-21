@@ -307,6 +307,31 @@ it('clears a hand-off once the downstream task finishes without returning it', a
   await screen.findByText(/6 posts/);
   expect(within(history()).getByRole('status').textContent).toContain('2/5');
   expect(screen.getByText('Deliverables · 2/5').parentElement?.textContent).toContain('Task 1 · Researcher 2 · Submitted');
+  const lateReturn = { kind: 'return', memberId: id(2), taskId: id(1), audience: [id(1)], version: 'v1', originalPostIds: [ref(5)] } as const;
+  append(7, { ...lateReturn, audience: [id(1)], originalPostIds: [ref(5)] });
+  sync();
+  await screen.findByText(/7 posts/);
+  expect(within(history()).getByRole('button', { name: 'Returned for revision · Task 1 · 7' })).toBeTruthy();
+  expect(within(history()).getByRole('status').textContent).toContain('1/5');
+  select('Member', id(1));
+  expect(screen.getByText(/Researcher 2 · 0\/1/)).toBeTruthy();
+  append(8, { kind: 'submit', memberId: id(1), taskId: id(1), audience: [id(2)], version: 'v2', originalPostIds: [ref(7)] });
+  append(9, { ...lateReturn, audience: [id(1)], originalPostIds: [ref(5)] });
+  sync();
+  await screen.findByText(/9 posts/);
+  expect(within(history()).queryByRole('button', { name: /Returned for revision/ })).toBeNull();
+  expect(within(history()).getByRole('status').textContent).toContain('1/5');
+  expect(screen.getByText('Deliverables · 0/1').parentElement?.textContent).toContain('Task 1 · Researcher 2 · Awaiting review');
+});
+
+it('keeps a cancelled waiting member on their own deliverable list', async () => {
+  seed();
+  append(7, { kind: 'cancel', taskId: id(5), audience: [id(5)] });
+  render(<SessionAgentsPanel />);
+  await screen.findByText(/7 posts/);
+  select('Member', id(5));
+  expect(screen.getByText(/Reviewer 6 · 0\/1/)).toBeTruthy();
+  expect(screen.getByText('Deliverables · 0/1').parentElement?.textContent).toContain('Task 5 · Reviewer 6 · Cancelled');
 });
 
 it('keeps a delivered member report on the team path and drops only empty placeholders', async () => {

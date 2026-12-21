@@ -22,10 +22,14 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
   const activity = new Map<string, string>();
   const last = new Map<string, TeamPost>();
   const tasks = new Map<string, Deliverable>();
-  // Every recipient of the current version must accept it or finish without returning it.
+  // Every recipient of the current version must accept it or finish without returning it,
+  // and any valid return for that version undoes completion until a revision.
+  const settle = (task: Deliverable) => {
+    task.done = task.returns.length === 0 && Boolean(task.submission?.audience.every(id => task.cleared.includes(id)));
+  };
   const clear = (task: Deliverable, recipient: string) => {
     if (!task.cleared.includes(recipient)) task.cleared.push(recipient);
-    task.done = task.returns.length === 0 && Boolean(task.submission?.audience.every(id => task.cleared.includes(id)));
+    settle(task);
   };
   let executing = 0;
   let waiting = 0;
@@ -58,7 +62,8 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
         || !post.originalPostIds.includes(task.submission.postId)) continue;
       // One reviewer cannot clear another reviewer's outstanding return.
       if (post.kind === 'return') task.returns.push(post);
-      else if (post.memberId) clear(task, post.memberId);
+      if (post.kind === 'accept' && post.memberId) clear(task, post.memberId);
+      else settle(task);
     } else {
       task.submission = undefined;
       task.returns = [];
@@ -76,9 +81,11 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
   }
   const owners = new Set([...tasks.values()].map(task => task.owner));
   for (const row of members) {
-    if (!row.isLead && !owners.has(row.key) && !tasks.has(row.key)) {
-      tasks.set(row.key, { id: row.key, owner: row.key, returns: [], cleared: [], done: false });
-    }
+    if (row.isLead) continue;
+    const own = tasks.get(row.key);
+    // A host-only block or cancel names no owner. The member's own node is still theirs.
+    if (own) own.owner ??= row.key;
+    else if (!owners.has(row.key)) tasks.set(row.key, { id: row.key, owner: row.key, returns: [], cleared: [], done: false });
   }
   const all = Array.from(tasks.values(), (task, i) => ({ ...task, title: copy.task + ' ' + (i + 1) }));
   const titles = new Map(all.map(task => [task.id, task.title]));
