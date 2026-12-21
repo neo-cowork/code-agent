@@ -276,7 +276,9 @@ export const SessionAgentsPanel: React.FC = () => {
                 )}
                 <span className="flex min-w-0 flex-1 flex-col leading-tight">
                   <span className="flex items-center gap-1">
-                    <span className="truncate text-xs font-medium text-zinc-100">{row.displayName ?? row.name}</span>
+                    <span className={`text-xs font-medium text-zinc-100 ${row.task?.metadata?.titleFromUser === true ? 'min-w-0 break-words' : 'truncate'}`}>
+                      {row.displayName ?? row.name}
+                    </span>
                     {row.isLead && (
                       <span
                         data-testid={`member-lead-badge-${row.roleId ?? row.key}`}
