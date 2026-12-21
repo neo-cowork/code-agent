@@ -227,8 +227,30 @@ describe('ContextAssembly original-recall handoff delivery', () => {
     expect(deliveredHandoff).toBeDefined();
     expect(String(deliveredHandoff!.content)).toContain('MUST search');
     expect(String(deliveredHandoff!.content)).toContain('exact path, error, number or command');
+    expect(String(deliveredHandoff!.content)).toContain('Otherwise load it first via ToolSearch');
     expect(String(deliveredHandoff!.content)).toContain('select:EpisodicRecall');
     expect(String(deliveredHandoff!.content)).toContain('session_scope="current"');
+  });
+
+  it('replaces stored guidance for preloaded recall and removes it on fallback', async () => {
+    const ctx = buildRuntimeContext(buildLongHistory(), { goalMode: { allowsSwarm: () => false } });
+    const assembly = new ContextAssembly(ctx as never);
+    await assembly.checkAndAutoCompress();
+    const stored = ctx.messages.find(m => m.compaction?.source === 'auto_threshold')!;
+    const legacy = ' If the summary lacks an exact path, error, number or command you need, you MUST search this session’s original messages before answering: use ToolSearch with query="select:EpisodicRecall", then call EpisodicRecall with session_scope="current" and relevant keywords.';
+    stored.content = stored.content.replace('already done.', 'already done.' + legacy);
+    expect(stored.content).toContain(legacy);
+    const run = await assembly.buildModelMessages();
+    const handoff = run.find(m => String(m.content).startsWith('[Context Handoff]'))!;
+    expect(handoff.content).toContain('Call EpisodicRecall directly');
+    expect(handoff.content).toContain('always before saying something is absent');
+    expect(handoff.content).toContain('say you searched and did not find it');
+    expect(handoff.content).not.toContain('ToolSearch');
+    reconcileHandoffTools(run, [], true);
+    expect(handoff.content).not.toContain('summary is lossy');
+    handoff.content = stored.content;
+    reconcileHandoffTools(run, [], true);
+    expect(handoff.content).not.toContain(legacy);
   });
 
   it.each([

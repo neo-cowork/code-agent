@@ -11,8 +11,24 @@ import type { ContextAssemblyCtx } from './shared';
 const AUTO_HANDOFF_PREFIX =
   '[Context Handoff] Another language model worked on this task and produced the following summary. Use this to build on the work already done.';
 
-const AUTO_HANDOFF_ORIGINAL_RECALL_GUIDANCE =
+const OLD_GUIDANCE =
   ' If the summary lacks an exact path, error, number or command you need, you MUST search this session’s original messages before answering: use ToolSearch with query="select:EpisodicRecall", then call EpisodicRecall with session_scope="current" and relevant keywords.';
+
+const SEARCH_RULE =
+  ' This summary is lossy. “None”, “no errors” and “all context here” describe only the summary. When asked about earlier wording, decisions, or an exact path, error, number or command, and always before saying something is absent from this conversation, you MUST search this session’s original messages before answering. Ignore matches that merely repeat the question. Quote only what you find. If no relevant original is found, say you searched and did not find it.';
+const DIRECT_GUIDANCE = SEARCH_RULE +
+  ' Call EpisodicRecall directly with session_scope="current" and distinctive keywords.';
+const DEFERRED_GUIDANCE = SEARCH_RULE +
+  ' If EpisodicRecall is listed, call it directly. Otherwise load it first via ToolSearch with query="select:EpisodicRecall". Use session_scope="current" and distinctive keywords.';
+
+function stripGuidance(content: string): string {
+  if (!content.startsWith(AUTO_HANDOFF_PREFIX)) return content;
+  let body = content.slice(AUTO_HANDOFF_PREFIX.length);
+  for (const guidance of [OLD_GUIDANCE, DIRECT_GUIDANCE, DEFERRED_GUIDANCE]) {
+    if (body.startsWith(guidance)) body = body.slice(guidance.length);
+  }
+  return AUTO_HANDOFF_PREFIX + body;
+}
 
 const TOOL_SEARCH_NAME = 'ToolSearch';
 const EPISODIC_RECALL_NAME = 'EpisodicRecall';
@@ -72,10 +88,9 @@ export function applyAutoHandoffOriginalRecall(
   content: string,
   compactionSource: CompactionSource | undefined,
   canUseOriginalRecall: boolean,
+  preloaded: boolean,
 ): string {
-  const normalized = content.includes(AUTO_HANDOFF_ORIGINAL_RECALL_GUIDANCE)
-    ? content.replace(AUTO_HANDOFF_ORIGINAL_RECALL_GUIDANCE, '')
-    : content;
+  const normalized = stripGuidance(content);
 
   if (
     !canUseOriginalRecall
@@ -85,7 +100,7 @@ export function applyAutoHandoffOriginalRecall(
     return normalized;
   }
 
-  return `${AUTO_HANDOFF_PREFIX}${AUTO_HANDOFF_ORIGINAL_RECALL_GUIDANCE}${normalized.slice(AUTO_HANDOFF_PREFIX.length)}`;
+  return `${AUTO_HANDOFF_PREFIX}${preloaded ? DIRECT_GUIDANCE : DEFERRED_GUIDANCE}${normalized.slice(AUTO_HANDOFF_PREFIX.length)}`;
 }
 
 // Force-final and model fallback can remove tools after message assembly.
@@ -94,12 +109,14 @@ export function reconcileHandoffTools(
   tools: readonly ToolDefinition[],
   deferred: boolean,
 ): void {
-  if (tools.some(tool => tool.name === TOOL_SEARCH_NAME)
-    && (deferred || tools.some(tool => tool.name === EPISODIC_RECALL_NAME))) return;
+  const direct = tools.some(tool => tool.name === EPISODIC_RECALL_NAME);
+  const available = direct || (deferred && tools.some(tool => tool.name === TOOL_SEARCH_NAME));
   for (const message of messages) {
-    if (message.role === 'system' && typeof message.content === 'string'
-      && message.content.startsWith(AUTO_HANDOFF_PREFIX + AUTO_HANDOFF_ORIGINAL_RECALL_GUIDANCE)) {
-      message.content = message.content.replace(AUTO_HANDOFF_ORIGINAL_RECALL_GUIDANCE, '');
-    }
+    if (message.role !== 'system' || typeof message.content !== 'string') continue;
+    const normalized = stripGuidance(message.content);
+    if (normalized === message.content) continue;
+    message.content = available
+      ? applyAutoHandoffOriginalRecall(normalized, 'auto_threshold', true, direct)
+      : normalized;
   }
 }

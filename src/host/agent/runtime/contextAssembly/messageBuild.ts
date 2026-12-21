@@ -1119,7 +1119,11 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
       modelMessages.push({
         role: entry.role,
         content: entry.role === 'system' && entry.compactionSource === 'auto_threshold'
-          ? applyAutoHandoffOriginalRecall(entry.content, entry.compactionSource, originalRecallAvailable ??= canUseOriginalRecallForRun(ctx))
+          ? applyAutoHandoffOriginalRecall(
+            entry.content, entry.compactionSource,
+            originalRecallAvailable ??= canUseOriginalRecallForRun(ctx),
+            Boolean(ctx.runtime.goalMode) || !ctx.runtime.enableToolDeferredLoading,
+          )
           : entry.content,
         ...(entry.responsesOutput ? { responsesOutput: entry.responsesOutput } : {}),
       });

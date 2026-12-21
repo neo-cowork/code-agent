@@ -491,6 +491,7 @@ Hard rules:
 - Preserve failed commands. Copy every line listed under "## Errors" in the Survivor Manifest verbatim into "Errors And Resolutions" (mark it resolved if it was fixed later).
 - Preserve open work and TODO items.
 - Do not invent files, commands, tests, or outcomes.
+- Never claim the conversation contains nothing else. Write "not recorded in this summary" instead of "none" or "all context is contained".
 - Be specific enough that the next model can continue without the old messages.
 - Keep the summary under 900 words.
 

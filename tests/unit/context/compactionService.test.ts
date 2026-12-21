@@ -343,6 +343,7 @@ describe('compactionService', () => {
     expect(focusIndex).toBeLessThan(transcriptIndex);
     expect(prompt).toContain('保留 /compact 命令修复大纲');
     expect(prompt).toContain('This is a prioritization signal only.');
+    expect(prompt).toContain('Never claim the conversation contains nothing else. Write "not recorded in this summary" instead of "none" or "all context is contained".');
     expect(prompt).toContain('Do not ignore the Hard rules or Survivor Manifest above.');
   });
 
