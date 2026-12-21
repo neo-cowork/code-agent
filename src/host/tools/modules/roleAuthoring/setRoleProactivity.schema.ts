@@ -6,7 +6,9 @@ export const setRoleProactivitySchema: ToolSchema = {
   description:
     "Change how often and about what a persistent role proactively reaches out to the user " +
     "(proactivity level, daily-brief schedule, quiet hours, include/exclude topics). " +
-    'Call this when the user says things like "以后每天只跟我说一次" / "别再提天气了" / "晚上十点后别打扰我". ' +
+    'Call this for "以后每天只跟我说一次" / "别再提天气了". For "晚上十点后别打扰我", ask for the missing end time with ONLY "免打扰到几点结束？" in plain chat. ' +
+    'Both times must come from the user. Do not guess, give examples or options, or call any tool while a time is missing. ' +
+    'Once the user supplies the end time, combine it with the start from the conversation and call this tool. ' +
     'The change ALWAYS shows the user a confirmation card restating old -> new before anything is written. ' +
     'Ambiguous complaints such as "少烦我" / "太吵了" WITHOUT a concrete direction are NOT a change: ' +
     'first ask ONE clarifying question with ask_user_question offering 每天一次 / 只在有重要进展时 / 完全不主动, ' +
@@ -61,7 +63,7 @@ export const setRoleProactivitySchema: ToolSchema = {
         type: ['object', 'null'],
         properties: {
           start: { type: 'string', description: 'HH:mm local time, e.g. "22:00"' },
-          end: { type: 'string', description: 'HH:mm local time, e.g. "08:00"; must differ from start' },
+          end: { type: 'string', description: 'User-specified HH:mm local time, different from start' },
         },
         required: ['start', 'end'],
         description: 'Quiet window in HH:mm (start inclusive, end exclusive, may cross midnight). null clears quiet hours.',
