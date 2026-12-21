@@ -53,3 +53,26 @@ it('covers Chinese host echoes including a standalone refusal, without rewriting
   expect(JSON.stringify(turn)).toBe(before);
   expect(getTurnThinkingSegments({ ...turn, nodes: turn.nodes.slice(2) }, label)[0].text).toBe(echo);
 });
+
+it('preserves unrelated refusals alongside an undelivered question in the same reasoning segment', () => {
+  const otherReasons = [
+    '当前运行环境没有可投递的交互界面，确认操作已按无头规则安全拒绝。',
+    '当前运行环境没有可投递的交互界面，MCP 输入请求已按无头规则安全拒绝。',
+    '当前运行环境没有可投递的交互界面，MCP OAuth 授权已按无头规则安全拒绝。',
+    '当前运行环境没有可投递的交互界面，SaaS 连接器 OAuth 授权已按无头规则安全拒绝。',
+    '等待用户决定超时，已按无头规则安全拒绝。',
+  ].join('\n');
+  const turn: TraceTurn = {
+    turnNumber: 1, turnId: 'turn', startTime: 1, status: 'completed',
+    nodes: [
+      { id: 'ask', timestamp: 1, type: 'tool_call', content: '', toolCall: {
+        id: 'q', name: 'AskUserQuestion', args: {}, success: true, result: ASK_USER_QUESTION_UNANSWERED_PREFIX,
+      } },
+      { id: 'after', timestamp: 2, type: 'assistant_text', content: '',
+        reasoning: `用户问题已按无头规则安全拒绝。\n${otherReasons}` },
+    ],
+  };
+  for (const label of ['未能向你提问', 'Question could not be delivered']) {
+    expect(getTurnThinkingSegments(turn, label).map(s => s.text)).toEqual([`${label}\n${otherReasons}`]);
+  }
+});
