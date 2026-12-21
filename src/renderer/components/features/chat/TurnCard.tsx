@@ -34,7 +34,7 @@ import { isBareInterruptionNode } from '../../../utils/bareInterruptionNode';
 import { isSealedStoppedDispatch } from '../../../utils/stoppedDispatches';
 import { envParkedSpans, envParkedTurnDuration } from '../../../utils/envParkedTurn';
 import { useSessionStore } from '../../../stores/sessionStore';
-import { getTurnChipOwnerId, getTurnFinalTextNode, getTurnUserNode } from '../../../utils/turnRailItems';
+import { getTurnChipOwnerId } from '../../../utils/turnRailItems';
 import { hasUsedMemory } from './MemorySourceChip';
 import { TurnFeedback } from './TurnFeedback';
 import { MessageContextMenu } from './MessageContextMenu';
@@ -72,7 +72,7 @@ import { hasPendingPermissionForSession, hasPendingUserQuestionForSession, hasQu
 import { useSessionTurnActive } from '../../../hooks/useSessionTurnActive';
 import { useBusySignal } from '../../../hooks/useBusySignal';
 import { useTurnCardExpansion } from './useTurnCardExpansion';
-import { hasFoldHiddenMiddle, isNodeSkippedInMiddle } from './turnFoldVisibility';
+import { getFoldAnchors, hasFoldHiddenMiddle, isNodeSkippedInMiddle } from './turnFoldVisibility';
 import { getObservedCronRunStatusForSession, hasParkedApprovalClosure, isLiveCronRunStatusKind, subscribeObservedCronRunStatus } from './cronRunSessionStatus';
 import { interpolatePlural } from '../../../i18n/interpolate';
 interface TurnCardProps {
@@ -188,10 +188,9 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   }, [turn.nodes]);
   const isVoiceTurn = Boolean(voiceDispatch);
   const foldedView = useMemo(() => ({
-    userNode: getTurnUserNode(turn),
-    finalTextNode: getTurnFinalTextNode(turn, isVoiceTurn),
+    ...getFoldAnchors(turn, isVoiceTurn, Boolean(afterUserMessage)),
     chipOwnerId: getTurnChipOwnerId(turn, isVoiceTurn, (node) => Boolean(node.metadata?.turnQuality && hasUsedMemory(node.metadata.turnQuality))), dupChipIds: getFallbackDuplicateChipNodeIds(turn.nodes),
-  }), [turn, isVoiceTurn]);
+  }), [turn, isVoiceTurn, afterUserMessage]);
   const observedCronRunStatus = useSyncExternalStore(subscribeObservedCronRunStatus, () => getObservedCronRunStatusForSession(sessionId), () => null);
   const hasExternalStatusLine = Boolean(afterUserMessage) && !hasParkedApprovalClosure(turn); const hasLiveExternalStatusLine = hasExternalStatusLine && isLiveCronRunStatusKind(observedCronRunStatus?.kind);
   const canFold = isVoiceTurn ? turn.nodes.length > 0
@@ -201,7 +200,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
         !isStreaming &&
         turn.nodes.length >= policy.foldThreshold &&
         Boolean(foldedView.finalTextNode) &&
-        hasFoldHiddenMiddle(displayNodes, foldedView.userNode, foldedView.finalTextNode);
+        hasFoldHiddenMiddle(displayNodes, foldedView.userNode, foldedView.finalTextNode, foldedView.middleIds);
   const { expanded, folded, handleToggleExpanded } = useTurnCardExpansion({
     canFold, hasExternalStatusLine, keepLastTurnOpen: policy.keepLastTurnOpen,
     defaultExpanded, isSessionProcessing, forceExpanded, expandRequest,
@@ -251,7 +250,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
     && busySignal === 'text-caret' && !lastNodeIsStreamingText && thinkingSegments.length === 0
     && !displayNodes.some((d) => d.kind === 'tool_group')
     ? turn.startTime : undefined;
-  const streamingIndicator = showProgress && pendingThinkingSince === undefined ? (
+  const streamingIndicator = !folded && showProgress && pendingThinkingSince === undefined ? (
     <StreamingIndicator
       startTime={turn.startTime}
       runningToolStartTime={!waitingForApproval && busySignal === 'text-caret' ? runningToolStartTime : undefined}
@@ -418,12 +417,12 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             </span>
           </button>
         )}
-        {/* Middle content (folded: hide; expanded: show all except user) */}
-        {!folded && (
+        {/* Keep intermediate questions and answers in the same stream in both states. */}
+        {(!folded || foldedView.middleIds.size > 0) && (
           <>
             {/* 一个回合内所有思考段合并成一个横幅。流式 reasoning 是唯一的「正在思考」
                 信号，底部指示器让位。简洁档只在回合结束后藏横幅，流式期间必须留下。 */}
-            {(policy.showThinkingDigest || isStreaming) && <ThinkingDigestBanner
+            {!folded && (policy.showThinkingDigest || isStreaming) && <ThinkingDigestBanner
               segments={thinkingSegments}
               activeSegmentId={activeThinkingSegmentId}
               hasNonThinkingContentAfterThinking={hasNonThinkingContentAfterThinking}
@@ -432,6 +431,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
               parkedSpans={parkedSpans}
             />}
             {displayNodes.map((d, i) => {
+              if (folded && (d.kind === 'tool_group' || !foldedView.middleIds.has(d.node.id))) return null;
               if (d.kind === 'tool_group') {
                 return (
                   <ToolStepGroup
