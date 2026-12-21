@@ -18,10 +18,9 @@
 
 /**
  * 无歧义正文占位词族（substring 即命中，配 i 标志）：lorem/示例数据等脚手架专名
- * 与 CJK 标记。CJK 词不需要 \b（汉字皆非 \w 字符，边界天然存在）；「待补」覆盖
- * 「待补充/待补全」等前缀延伸，不再重复列（PR#2079 Round 2 Nit 去冗余）；「占位」
- * 会连带命中「占位符」，技术文档讲解占位符语法属可接受的误伤面（与 htmlProbes
- * 既有立场一致），用户明确要模板/占位交付物时由 deliverableDiskCheck 侧豁免兜住。
+ * 与 CJK 标记。「待补」仅在后接「充」「全」或不接汉字时命中，避免误拦「待补测」
+ * 等状态词。「占位」会连带命中「占位符」，技术文档讲解占位符语法属可接受的误伤面
+ * （与 htmlProbes 既有立场一致），用户明确要模板/占位交付物时由 deliverableDiskCheck 侧豁免兜住。
  */
 const UNAMBIGUOUS_TEXT_ALTERNATIVES = [
   'lorem ipsum',
@@ -29,7 +28,7 @@ const UNAMBIGUOUS_TEXT_ALTERNATIVES = [
   '占位',
   '待填写',
   '此处填写',
-  '待补',
+  '待补(?:[充全]|(?![\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff]|[\\ud840-\\ud88f][\\udc00-\\udfff]))',
   '示例数据',
   '样例数据',
   '\\[\\s*insert[^\\]]*\\]',
