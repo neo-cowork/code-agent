@@ -795,7 +795,6 @@ export const Sidebar: React.FC = () => {
         handleSetSidebarProjectStatus={handleSetSidebarProjectStatus}
         handleSetSidebarProjectDescription={handleSetSidebarProjectDescription}
         createWorkspaceChat={createWorkspaceChat}
-        openWorkspacePreview={openWorkspacePreview}
         sessionItemProps={sessionItemProps}
         // 快速对话分区节头「+」与顶部「新任务」同一动作
         handleNewChat={handleNewChat}

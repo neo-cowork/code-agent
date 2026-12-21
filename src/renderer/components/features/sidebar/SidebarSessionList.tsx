@@ -86,7 +86,6 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
   handleSetSidebarProjectStatus,
   handleSetSidebarProjectDescription,
   createWorkspaceChat,
-  openWorkspacePreview,
   sessionItemProps,
   cloudBadge,
   handleNewChat,
@@ -415,7 +414,6 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
                   handleSetSidebarProjectStatus={handleSetSidebarProjectStatus}
                   handleSetSidebarProjectDescription={handleSetSidebarProjectDescription}
                   createWorkspaceChat={createWorkspaceChat}
-                  openWorkspacePreview={openWorkspacePreview}
                   buildProjectDrawerSessions={buildProjectDrawerSessions}
                   sessionItemProps={sessionItemProps}
                 />

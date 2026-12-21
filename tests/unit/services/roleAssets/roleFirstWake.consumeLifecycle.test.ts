@@ -69,9 +69,9 @@ useDarwinPlatform();
 
 const ROLE_ID = '小历';
 const EVENTS = [
-  { title: '项目周会', start: '2026-11-10 09:00', preparation: '整理项目周会的议程和待确认事项' },
-  { title: '客户方案评审', start: '2026-11-11 14:00', preparation: '准备客户方案评审的材料清单' },
-  { title: '季度计划讨论', start: '2026-11-12 10:00', preparation: '梳理季度计划讨论的重点和问题' },
+  { title: '项目周会', weekday: '周二', start: '2026-11-10 09:00', preparation: '整理项目周会的议程和待确认事项' },
+  { title: '客户方案评审', weekday: '周三', start: '2026-11-11 14:00', preparation: '准备客户方案评审的材料清单' },
+  { title: '季度计划讨论', weekday: '周四', start: '2026-11-12 10:00', preparation: '梳理季度计划讨论的重点和问题' },
 ];
 const agentMd = (roleId: string) => [
   '---',
@@ -133,7 +133,8 @@ async function runCalendarExpert(roleId: string): Promise<RoleFirstWakeSnapshot>
     if (!result.ok) throw new Error(result.error);
     expect(result.meta).toMatchObject({ action: 'list_events', count: EVENTS.length });
     for (const event of EVENTS) {
-      expect(result.output).toContain(`[Work] ${event.title}\n  ${event.start}`);
+      const [date, time] = event.start.split(' ');
+      expect(result.output).toContain(`[Work] ${event.title}\n  ${date} ${event.weekday} ${time}`);
     }
     process.stdout.write(`${result.output}\n`);
     const suggestions = EVENTS.map((event) => ({ title: `准备${event.title}`, prompt: event.preparation }));
