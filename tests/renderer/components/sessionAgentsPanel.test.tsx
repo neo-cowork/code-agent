@@ -134,6 +134,7 @@ describe('SessionAgentsPanel', () => {
     useBackgroundTaskStore.setState({ tasks: [
       backgroundTask({ id: 'delete-failed', status: 'failed', failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE, message: 'rm output' } }),
       backgroundTask({ id: 'delete-done', status: 'completed' }),
+      backgroundTask({ id: 'cron:missing', kind: 'cron', source: 'cron', status: 'completed', metadata: { cronStatus: 'incomplete' } }),
     ] });
     render(<SessionAgentsPanel />);
     const failed = (await screen.findByTestId('agents-panel-status-delete-failed')).textContent ?? '';
@@ -141,6 +142,7 @@ describe('SessionAgentsPanel', () => {
     expect(failed).toContain(reason);
     expect(failed.replace(incomplete, '')).not.toMatch(/完成|completed|\bdone\b/i);
     expect(screen.getByTestId('agents-panel-status-delete-done').textContent).toBe(done);
+    expect(screen.getByTestId('agents-panel-status-cron:missing').textContent).toBe(incomplete);
   });
 
   beforeEach(() => {

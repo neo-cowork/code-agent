@@ -403,6 +403,9 @@ const TaskRecordRow = ({
   const { t, language } = useI18n();
   const rail = deriveTaskRailView(task, run, language === 'en' ? 'en' : 'zh');
   const waitingApproval = rail.status === 'in_progress' && task.waitingApproval;
+  const statusLabel = task.cronIncomplete
+    ? t.cronCenter.incompleteBadge
+    : getTaskStatusLabel(rail.status, t, rail.failed, task.outcomeKey, waitingApproval);
   const dependencySummary = dependencySummaryLabel(rail.dependencySummary, t);
   const rw = t.taskStatusPanels.runWorkbench;
   const detailLabel = task.status === 'blocked' || task.status === 'cancelled' || task.failed
@@ -428,17 +431,17 @@ const TaskRecordRow = ({
       data-task-status={rail.status}
     >
       {rail.mode === 'checklist' ? (
-        <TaskChecklistHeader rail={rail} />
+        <TaskChecklistHeader rail={rail} statusLabel={statusLabel} />
       ) : (
         <div className="flex items-center gap-2">
           <span className="text-[10px] uppercase tracking-wide text-zinc-500">{getTaskScopeLabel(task.scope, t)}</span>
           <span
-            className={`inline-flex items-center gap-1 text-[10px] ${waitingApproval ? 'text-badge-warning' : getTaskStatusClass(rail.status)}`}
+            className={`inline-flex items-center gap-1 text-[10px] ${waitingApproval || task.cronIncomplete ? 'text-badge-warning' : getTaskStatusClass(rail.status)}`}
             data-testid="task-record-status"
             data-task-status={rail.status}
           >
             {waitingApproval && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />}
-            {getTaskStatusLabel(rail.status, t, rail.failed, task.outcomeKey, waitingApproval)}
+            {statusLabel}
           </span>
           <span className="min-w-0 flex-1 truncate text-xs text-zinc-200">{getDisplaySessionTitle(rail.title, language)}</span>
         </div>
@@ -519,8 +522,8 @@ const TaskRecordRow = ({
 
 // 进度计数只在「任务」模块的进度线出现一次（四模块禁止内容重复）——
 // checklist 头部不再摆「已完成 x/y」大计数，步骤行自己讲进度。
-const TaskChecklistHeader = ({ rail }: { rail: ReturnType<typeof deriveTaskRailView> }) => {
-  const { t, language } = useI18n();
+const TaskChecklistHeader = ({ rail, statusLabel }: { rail: ReturnType<typeof deriveTaskRailView>; statusLabel: string }) => {
+  const { language } = useI18n();
   const waitingOnUser = rail.status === 'needs_decision' || rail.status === 'user_action';
   return (
     <div className="flex items-center gap-2">
@@ -529,7 +532,7 @@ const TaskChecklistHeader = ({ rail }: { rail: ReturnType<typeof deriveTaskRailV
         data-testid="task-record-status"
         data-task-status={rail.status}
       >
-        {getTaskStatusLabel(rail.status, t, rail.failed)}
+        {statusLabel}
       </span>
       {waitingOnUser ? (
         <span className="min-w-0 flex-1 truncate text-xs text-zinc-200">{getDisplaySessionTitle(rail.title, language)}</span>

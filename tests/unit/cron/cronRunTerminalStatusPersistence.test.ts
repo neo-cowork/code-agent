@@ -79,6 +79,8 @@ import { ConversationRuntime } from '../../../src/host/agent/runtime/conversatio
 import { StreamHandler } from '../../../src/host/agent/runtime/streamHandler';
 import { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import { getLangfuseService } from '../../../src/host/services';
+import { BackgroundTaskLedger } from '../../../src/host/task/backgroundTaskLedger';
+import { SqliteBackgroundTaskStore } from '../../../src/host/task/backgroundTaskStore';
 import { CronService } from '../../../src/host/cron/cronService';
 import { executeCronAgentAction } from '../../../src/host/cron/cronAgentAction';
 import { AgentAppServiceImpl } from '../../../src/host/app/agentAppService';
@@ -395,6 +397,13 @@ describe('scheduled run terminal status survives production cleanup', () => {
       `).get(run!.id, job.id, sessionId);
       expect(row).toEqual({ session_status: 'error', status: 'incomplete', error: 'cron_not_done', not_done: 1 });
       expect(run).toMatchObject({ status: 'incomplete', error: 'cron_not_done', result: { digest: { notDone: true } } });
+      const ledger = new BackgroundTaskLedger({ store: new SqliteBackgroundTaskStore(getDatabase().getDb()!) });
+      const id = `cron:${run!.id}`;
+      const task = ledger.getTask(id);
+      expect(task).toMatchObject({ id, sessionId, metadata: { cronStatus: 'incomplete' } });
+      expect(task?.summary).toBeUndefined();
+      expect(task?.failure).toBeUndefined();
+      expect(ledger.listTasks({ source: 'cron' })).toContainEqual(task);
     } finally {
       await service.dispose();
     }

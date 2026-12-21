@@ -286,6 +286,28 @@ describe('OverviewRunHeader 细进度线', () => {
     expect(screen.queryByTestId('overview-run-header-phase')).toBeNull();
   });
 
+  it('shows the linked incomplete cron verdict even for an error session', () => {
+    const { sessions } = useSessionStore.getState();
+    const { executionsByJobId } = useCronStore.getState();
+    try {
+      useSessionStore.setState({
+        sessions: [{ id: 'session-a', status: 'error', sourceRunId: 'execution-a', origin: { kind: 'cron', id: 'job-a' } }] as never,
+      });
+      useCronStore.setState({ executionsByJobId: { 'job-a': [{
+        id: 'execution-a', jobId: 'job-a', sessionId: 'session-a', status: 'incomplete',
+        error: 'cron_not_done', scheduledAt: START, retryAttempt: 0,
+      }] } });
+      setRun(run({ status: 'completed' }), sessionTask([{ title: '整理成文', status: 'completed' }]));
+      render(<OverviewRunHeader />);
+      expect(screen.getByTestId('overview-run-header-steps').textContent).toBe('未完成');
+      expect(screen.getByTestId('overview-run-header-dot').getAttribute('aria-label')).toContain('未完成');
+    } finally {
+      cleanup();
+      useCronStore.setState({ executionsByJobId });
+      useSessionStore.setState({ sessions });
+    }
+  });
+
   it('updates the completed-looking steps when the current cron execution reports failure', () => {
     const { sessions } = useSessionStore.getState();
     const { executionsByJobId } = useCronStore.getState();

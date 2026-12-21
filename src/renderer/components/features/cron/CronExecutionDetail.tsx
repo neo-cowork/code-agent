@@ -176,7 +176,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const unattendedDenials = readUnattendedApprovalDenials(execution.result);
   const showPermissionDeniedSection = permissionDenied != null
     && !(permissionDenied.partialReport && unattendedDenials.some(isReplayableUnattendedDenial));
-  const memoryOutcome = execution.status === 'completed' && runsOn !== 'cloud'
+  const memoryOutcome = (execution.status === 'completed' || execution.status === 'incomplete') && runsOn !== 'cloud'
     ? resultView.memoryOutcome : undefined;
   const wakeSkip = wakeSkipSentence(execution, {
     silentLevel: cc.wakeSkipSilentLevel,

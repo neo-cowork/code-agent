@@ -428,6 +428,7 @@ export function buildLedgerTaskRecords(
     .filter((task) => !duplicateTasks.has(task))
     .slice(0, 8)
     .map((task) => {
+      const cronIncomplete = task.kind === 'cron' && task.metadata?.cronStatus === 'incomplete';
       const takeover = task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER;
       const takeoverWord = t.outcomeWords['waiting-user-action'].detail;
       const status = takeover ? 'user_action' : backgroundTaskStatusToTaskStatus(task.status);
@@ -443,6 +444,7 @@ export function buildLedgerTaskRecords(
         title: task.title,
         source: task.source,
         displayTitle: labels.get(task.id),
+        ...(cronIncomplete ? { cronIncomplete } : {}),
         status,
         ...(waitingApproval ? { waitingApproval } : {}),
         ...(status === 'blocked' ? { failed: true } : {}),
@@ -454,7 +456,7 @@ export function buildLedgerTaskRecords(
         } : {}),
         steps: [
           {
-            title: takeover ? takeoverWord.label : backgroundTaskStatusLabel(task, t),
+            title: cronIncomplete ? t.cronCenter.incompleteBadge : takeover ? takeoverWord.label : backgroundTaskStatusLabel(task, t),
             status,
           },
           ...(duration ? [{

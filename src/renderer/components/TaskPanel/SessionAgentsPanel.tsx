@@ -157,6 +157,7 @@ export const SessionAgentsPanel: React.FC = () => {
   const statusLabel = (row: AgentRow): string => {
     const labels = text.panel.status;
     if (row.hold === 'approval') return t.taskStatusPanels.runWorkbench.statusWaitingApproval;
+    if (row.task?.kind === 'cron' && row.task.metadata?.cronStatus === 'incomplete') return t.cronCenter.incompleteBadge;
     const outcomeKey = row.outcomeKey;
     const label = outcomeKey ? t.outcomeWords[outcomeKey].badge.label : labels[row.status];
     if (row.status === 'failed') {
