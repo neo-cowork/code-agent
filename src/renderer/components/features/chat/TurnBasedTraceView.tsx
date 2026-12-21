@@ -4,6 +4,7 @@
 // ============================================================================
 
 import { useRoleLabels } from '../../../stores/roleLabelsStore';
+import { TurnBrowserActivity } from '../surfaceExecution/TurnBrowserActivity';
 import React, { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { ArrowDown } from 'lucide-react';
@@ -1110,6 +1111,9 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
               afterUserMessage={index === firstConversationTurnIndex ? afterFirstUserMessage : undefined}
               suppressBusySignal={isStreaming && suppressActiveBusySignal}
             />
+            {!turn.standalone && (
+              <TurnBrowserActivity conversationId={projection.sessionId} turn={turn} turns={projection.turns} />
+            )}
             {!turn.standalone && <ConversationTurnTailSlot
               sessionId={projection.sessionId}
               turnId={turn.turnId}

@@ -114,6 +114,8 @@ export interface SurfaceExecutionTranslationsV1 {
     stoppedTitle: string;
     done: string;
   };
+  activity: Record<'expand' | 'collapse' | 'review' | 'private' | 'empty' | 'expired' | 'chrome' | 'managed'
+    | 'focus' | 'focusFailed' | 'goal' | 'history' | 'approval' | 'other' | 'preview', string>;
   compact: {
     active: string;
     completed: string;
@@ -338,6 +340,13 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
     outputKind: { artifact: '产物', file: '文件', download: '下载', trace: '执行记录' },
   },
   takeover: { title: '需要你接管', description: 'Neo 已释放输入控制。完成操作后可继续执行。', waitingTitle: 'Neo 在等你', stoppedTitle: 'Neo 已停下，在等你', done: '好了' },
+  activity: {
+    expand: '展开', collapse: '收起现场', review: '核对页面', private: '已隐藏预览。请在原页面完成操作，再交还给 Neo。',
+    empty: '暂时没有当前页面的画面', expired: '画面已过期，等待更新', chrome: '你的 Chrome', managed: 'Neo 托管浏览器',
+    focus: '定位原标签页', focusFailed: '无法定位，请在 Chrome 中切换到已授权的原标签页。',
+    goal: '查看网页内容', history: '操作记录', approval: '请核对页面，在确认请求中单独决定是否允许。',
+    other: '当前正在显示另一项任务的画面', preview: '当前网页预览',
+  },
   compact: { active: '正在操作 {target}', completed: '已结束', failed: '已失败', paused: '已暂停', open: '在右栏查看浏览器现场' },
   terminal: {
     badge: '已结束',
@@ -575,6 +584,13 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
     outputKind: { artifact: 'Artifact', file: 'File', download: 'Download', trace: 'Execution record' },
   },
   takeover: { title: 'Your action is needed', description: 'Neo released input control. Resume when you are done.', waitingTitle: 'Neo is waiting for you', stoppedTitle: 'Neo stopped and is waiting for you', done: 'Done' },
+  activity: {
+    expand: 'Expand', collapse: 'Collapse view', review: 'Check page', private: 'Preview hidden. Finish on the original page, then hand control back to Neo.',
+    empty: 'No preview of this page yet', expired: 'Preview expired. Waiting for an update.', chrome: 'Your Chrome', managed: 'Neo managed browser',
+    focus: 'Show original tab', focusFailed: 'Switch to the original approved tab in Chrome to continue.',
+    goal: 'Review the page', history: 'Activity history', approval: 'Check the page and decide separately in the approval request.',
+    other: 'Showing another task’s preview', preview: 'Current page preview',
+  },
   compact: { active: 'Working on {target}', completed: 'Ended', failed: "Didn't finish", paused: 'Paused', open: 'View the live browser scene in the sidebar' },
   terminal: {
     badge: 'Ended',

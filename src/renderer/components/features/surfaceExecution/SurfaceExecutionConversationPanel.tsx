@@ -7,6 +7,7 @@ import {
   surfaceExecutionScopeKeyV1,
   type RendererSurfaceSessionProjectionV1,
 } from '../../../utils/surfaceExecutionProjection';
+import { BrowserActivityCard } from './BrowserActivityCard';
 import { SurfaceExecutionCard } from './SurfaceExecutionCard';
 import { SurfaceExecutionCompactBar } from './SurfaceExecutionCompactBar';
 import { surfaceNeedsInteraction } from './surfaceExecutionPresentation';
@@ -72,6 +73,7 @@ export function SurfaceExecutionConversationPanel({
   sessions,
   onControl,
   translations,
+  browserGoal,
   now,
   className = '',
 }: SurfaceExecutionConversationPanelProps) {
@@ -93,7 +95,7 @@ export function SurfaceExecutionConversationPanel({
     : copy.panel.label[surfaces.has('computer') ? 'computer' : 'browser'];
   // 全部会话都收敛为紧凑条时，面板头（标题 + 会话计数 + 账本徽标）一并省掉，
   // 它只服务于完整卡的导读；只要有一张完整卡就保留。
-  const hasFullCard = visibleSessions.some(surfaceNeedsFullCard);
+  const hasFullCard = browserGoal === undefined && visibleSessions.some(surfaceNeedsFullCard);
 
   return (
     <section
@@ -118,7 +120,10 @@ export function SurfaceExecutionConversationPanel({
       )}
 
       {visibleSessions.map((session) => (
-        surfaceNeedsFullCard(session) ? (
+        browserGoal !== undefined && session.session.surface === 'browser' && session.source !== 'compat' ? (
+          <BrowserActivityCard key={surfaceExecutionScopeKeyV1(session.scope)}
+            session={session} goal={browserGoal} onControl={onControl} copy={copy} language={language} />
+        ) : surfaceNeedsFullCard(session) ? (
           <SurfaceExecutionCard
             key={surfaceExecutionScopeKeyV1(session.scope)}
             session={session}

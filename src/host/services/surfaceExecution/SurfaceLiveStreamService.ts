@@ -71,7 +71,25 @@ export class SurfaceLiveStreamService {
     },
   ) {}
 
-  async start(request: SurfaceLiveStreamRequestV1): Promise<SurfaceLiveStreamStateV1> {
+  // A stage resize and an inline handoff can arrive while CDP is still attaching.
+  private tail = Promise.resolve();
+
+  private serialize(task: () => Promise<SurfaceLiveStreamStateV1>) {
+    const result = this.tail.then(task);
+    this.tail = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  start(request: SurfaceLiveStreamRequestV1): Promise<SurfaceLiveStreamStateV1> {
+    return this.serialize(() => this.attach(request));
+  }
+
+  private async attach(request: SurfaceLiveStreamRequestV1): Promise<SurfaceLiveStreamStateV1> {
+    const owner = this.runtime.sessions.get(request.surfaceSessionId);
+    if (owner?.conversationId !== request.conversationId || owner.surface !== 'browser'
+      || owner.state === 'completed' || owner.state === 'failed') {
+      return this.refused(request.surfaceSessionId, 'unsupported');
+    }
     const bounds = clampScreencastBounds(request.maxWidth, request.maxHeight);
     // 同会话、采集尺寸未变、且流绑定的还是该会话当前活动页：保持现流。
     // 页面被换掉（结果页关闭后「重新打开」会起新浏览器）时旧流挂在死页面上，
@@ -114,12 +132,16 @@ export class SurfaceLiveStreamService {
       }
       // 开流后会话被别的对话接管 / 已停：立刻掐掉，不让帧漏给新归属。
       if (this.active?.handle !== handle || this.currentPage(request.surfaceSessionId) !== page) return;
+      const current = this.runtime.sessions.get(request.surfaceSessionId);
+      if (current?.conversationId !== request.conversationId || current.state === 'completed' || current.state === 'failed') return;
       latestFrame = frame;
       this.publish({
         version: 1,
         conversationId: request.conversationId,
         surfaceSessionId: request.surfaceSessionId,
         tabRef: binding.browserService.getActiveTab()?.id,
+        ...(current.state === 'waiting_human' || /login|sign[-_]?in|captcha|oauth|two.factor|verify|qrcode/i.test(page.url?.() ?? '')
+          ? { privatePage: true } : {}),
         mimeType: 'image/jpeg',
         dataUrl: `data:image/jpeg;base64,${frame.base64}`,
         width: frame.width,
@@ -186,7 +208,11 @@ export class SurfaceLiveStreamService {
     return binding.browserService.getActiveTab()?.page;
   }
 
-  async stop(surfaceSessionId: string): Promise<SurfaceLiveStreamStateV1> {
+  stop(surfaceSessionId: string): Promise<SurfaceLiveStreamStateV1> {
+    return this.serialize(() => this.detach(surfaceSessionId));
+  }
+
+  private async detach(surfaceSessionId: string): Promise<SurfaceLiveStreamStateV1> {
     if (this.active?.surfaceSessionId === surfaceSessionId) {
       await this.stopActive('client_stop');
     }

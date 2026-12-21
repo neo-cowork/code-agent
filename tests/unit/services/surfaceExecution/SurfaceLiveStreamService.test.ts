@@ -301,6 +301,15 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
     expect(stop).toHaveBeenCalledTimes(1);
   });
 
+  it('serializes concurrent card and rail starts and rejects foreign reuse', async () => {
+    const service = build();
+    await Promise.all([service.start(REQUEST), service.start(REQUEST)]);
+    expect(startPageScreencast).toHaveBeenCalledTimes(1);
+    expect(await service.start({ ...REQUEST, conversationId: 'foreign' })).toMatchObject({ streaming: false });
+    emitFrame({ base64: 'AAAA', width: 320, height: 600, capturedAtMs: 42 });
+    expect(published.at(-1)?.tabRef).toBe('tab-1');
+  });
+
   it('重复 start 同一会话不重开流', async () => {
     const service = build();
     await service.start(REQUEST);

@@ -15,7 +15,8 @@ export function SurfaceExecutionChatPanel({ conversationId }: SurfaceExecutionCh
       <div className="mx-auto max-h-[42vh] w-full max-w-3xl overflow-y-auto">
         <SurfaceExecutionConversationPanel
           conversationId={conversationId}
-          projection={surfaceExecution.projection}
+          sessions={surfaceExecution.projection.sessions.filter(item =>
+            item.session.surface !== 'browser' || item.source === 'compat')}
           onControl={surfaceExecution.onControl}
         />
       </div>

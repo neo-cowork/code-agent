@@ -23,6 +23,9 @@ export interface SurfaceLiveFrameStreamInput {
   surfaceSessionId: string | null;
   /** browser tab 是否真的呈现在用户眼前（右栏展开 且 当前视图就是 browser） */
   visible: boolean;
+  tabRef?: string;
+  ephemeral?: boolean;
+  inline?: boolean;
   /** surface 会话是否在跑（终态会话不该继续烧帧） */
   sessionRunning: boolean;
   /** R4：帧采集物理宽（stage CSS × dpr 封顶）；缺省用 host 默认 */
@@ -170,7 +173,7 @@ function handoffFrameToStore(
 export function useSurfaceLiveFrames(
   input: SurfaceLiveFrameStreamInput,
 ): SurfaceLiveFrameStreamState {
-  const { conversationId, surfaceSessionId, maxWidth, maxHeight } = input;
+  const { conversationId, surfaceSessionId, maxWidth, maxHeight, ephemeral, tabRef, inline } = input;
   const shouldStream = shouldStreamSurfaceFrames(input);
   const [frame, setFrame] = useState<SurfaceLiveFrameV1 | null>(null);
   const [streaming, setStreaming] = useState(false);
@@ -199,6 +202,8 @@ export function useSurfaceLiveFrames(
       return undefined;
     }
 
+    setFrame(null);
+    setUnavailableReason(null);
     activeSessionRef.current = surfaceSessionId;
     let cancelled = false;
     const request = {
@@ -215,8 +220,16 @@ export function useSurfaceLiveFrames(
         if (!isSurfaceLiveFrameV1(incoming)) return;
         if (incoming.surfaceSessionId !== activeSessionRef.current) return;
         if (incoming.conversationId !== conversationId) return;
+        if (cancelled || (tabRef && incoming.tabRef !== tabRef)) return;
+        if (lastFrameRef.current && incoming.capturedAtMs < lastFrameRef.current.capturedAtMs) return;
+        if (inline && incoming.privatePage) {
+          lastFrameRef.current = null;
+          setFrame(null);
+          return;
+        }
         setFrame(incoming);
         lastFrameRef.current = incoming;
+        if (ephemeral || incoming.privatePage) return;
         // 终态留影：帧同步移交 frameByScope，节流 1 秒一次（zustand set 不宜每帧打）。
         const now = Date.now();
         if (now - lastStoreWriteAtRef.current >= FRAME_STORE_WRITE_THROTTLE_MS) {
@@ -242,11 +255,13 @@ export function useSurfaceLiveFrames(
       void startSurfaceLiveStream(request)
         .then((state) => {
           if (cancelled) return;
+          if (!state.streaming) setFrame(null);
           setStreaming(state.streaming);
           setUnavailableReason(state.streaming ? null : state.reason ?? 'unsupported');
         })
         .catch(() => {
           if (!cancelled) {
+            setFrame(null);
             setStreaming(false);
             setUnavailableReason('unsupported');
           }
@@ -265,12 +280,14 @@ export function useSurfaceLiveFrames(
       // 终态留影移交必须在 cleanup 做：终态时入参的 surfaceSessionId 已变 null，
       // 停流分支反查不到旧 scope；cleanup 闭包里的 request 还是旧的归属。
       const scope = resolveFrameScope(request.conversationId, request.surfaceSessionId);
-      if (scope) handoffFrameToStore(scope, lastFrameRef.current);
+      if (scope && !ephemeral && !lastFrameRef.current?.privatePage) handoffFrameToStore(scope, lastFrameRef.current);
       // 移交和落盘请求先发，再让 host 停流；复用 #895 的唯一终态接缝，不另造采集路径。
       void stopSurfaceLiveStream(request).catch(() => undefined);
       lastFrameRef.current = null;
     };
-  }, [captureMaxHeight, captureMaxWidth, conversationId, shouldStream, surfaceSessionId]);
+  }, [captureMaxHeight, captureMaxWidth, conversationId, shouldStream, surfaceSessionId, ephemeral, tabRef, inline]);
 
-  return { frame, streaming, unavailableReason };
+  const current = shouldStream && frame?.conversationId === conversationId
+    && frame.surfaceSessionId === surfaceSessionId && (!tabRef || tabRef === frame.tabRef);
+  return { frame: current ? frame : null, streaming, unavailableReason };
 }

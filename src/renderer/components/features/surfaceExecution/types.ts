@@ -24,4 +24,5 @@ export interface SurfaceExecutionConversationPanelProps {
   translations?: SurfaceExecutionTranslationsV1;
   now?: number;
   className?: string;
+  browserGoal?: string;
 }

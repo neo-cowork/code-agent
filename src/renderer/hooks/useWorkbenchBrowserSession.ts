@@ -20,6 +20,7 @@ import {
   useSurfaceExecutionStore,
 } from '../stores/surfaceExecutionStore';
 import ipcService from '../services/ipcService';
+import { SURFACE_USER_BROWSER_AGENT_ID } from '@shared/contract/surfaceExecution';
 import { openSurfaceForArtifact } from '../services/surfaceIntentDispatcher';
 import {
   getFrontmostDesktopContext,
@@ -363,14 +364,17 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
   const mode = useComposerStore((state) => state.browserSessionMode);
   const setShowDesktopPanel = useAppStore((state) => state.setShowDesktopPanel);
   const currentSessionId = useSessionStore((state) => state.currentSessionId);
-  const managedConversationId = includeParked ? currentSessionId : null;
+
   const noteManagedBrowserSession = useManagedBrowserOwnerStore((state) => state.noteManagedBrowserSession);
   const noteBrowserSurfaceSession = useManagedBrowserOwnerStore((state) => state.noteBrowserSurfaceSession);
   const managedOwnerSessionId = useManagedBrowserOwnerStore((state) => state.ownerSessionId);
   const browserSurfaceSession = useSurfaceExecutionStore(
-    (state) => selectActiveBrowserSurfaceSessionV1(state.sessionsByScope, currentSessionId),
+    (state) => selectActiveBrowserSurfaceSessionV1(state.sessionsByScope, currentSessionId, {
+      selectedScope: state.selectedBrowserScope, managedOnly: true,
+    }),
   );
   const browserSurfaceSessionId = browserSurfaceSession?.session.sessionId ?? null;
+  const managedConversationId = includeParked || browserSurfaceSessionId ? currentSessionId : null;
   const browserSurfaceTarget = browserSurfaceSession?.session.activeTarget;
   const browserSurfaceBrowserTarget = browserSurfaceTarget?.kind === 'browser'
     ? browserSurfaceTarget
@@ -453,7 +457,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
       IPC_CHANNELS.MANAGED_BROWSER_SESSION_CHANGED,
       (event: ManagedBrowserSessionChangedEvent) => {
         const nextSession = getManagedSessionFromChangeEvent(event);
-        if (nextSession && !includeParked) {
+        if (nextSession && !managedConversationId) {
           setManagedSession(nextSession);
           return;
         }
@@ -464,7 +468,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     return () => {
       unsubscribe?.();
     };
-  }, [includeParked, refresh]);
+  }, [managedConversationId, refresh]);
 
   // 托管浏览器 IPC 状态观察 —— 只更新归属标注的退化猜测值，不触发 auto-open。
   useEffect(() => {
@@ -480,23 +484,16 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     noteManagedBrowserSession,
   ]);
 
-  // B1-R·R2 auto-open：改挂 **browser surface 会话启动**，不再看 composer 模式。
-  //
-  // 旧闸是 composer 的 browserSessionMode !== 'none'，真机实测证伪：用户让 agent 自己
-  // 开浏览器时 composer 是 none，主路径永不触发。surface 会话自带 conversationId 与
-  // surface 类型，是 host 给的真信号——「本会话起了一个 browser surface 会话」正是
-  // 「agent 开了浏览器」。
-  //
-  // 抢焦点的节制（产物会话不匹配 fail-closed / 每轮只抢一次 / 用户手动切走后不抢回）
-  // 复用 surfaceIntent 既有礼仪，没有另造一套；会话级去重在 owner store 里做。
+  // Deduplicate the start signal here. The dispatcher checks the user's turn before consuming focus.
   useEffect(() => {
-    if (noteBrowserSurfaceSession(browserSurfaceSessionId) && currentSessionId) {
+    if (noteBrowserSurfaceSession(browserSurfaceSessionId) && currentSessionId
+      && browserSurfaceSession?.scope.agentId !== SURFACE_USER_BROWSER_AGENT_ID && browserSurfaceSession?.source !== 'persisted') {
       openSurfaceForArtifact({
         artifact: { kind: 'managed-browser' },
         artifactSessionId: currentSessionId,
       });
     }
-  }, [browserSurfaceSessionId, currentSessionId, noteBrowserSurfaceSession]);
+  }, [browserSurfaceSession, browserSurfaceSessionId, currentSessionId, noteBrowserSurfaceSession]);
 
   useEffect(() => {
     if (mode === 'none' && !managedSession.running && !collectorStatus?.running) {

@@ -108,7 +108,7 @@ export const BrowserAgentWindow: React.FC = () => {
   const openAdvancedPanel = useCallback(() => openLocalOpsPanel('desktop'), [openLocalOpsPanel]);
 
   const {
-    managedSession, preview, ownedByCurrentSession,
+    managedSession, preview, ownedByCurrentSession: sessionOwned,
     browserSurfaceSessionId, browserSurfaceTitle, browserSurfaceOrigin,
   } = browserSession;
   const endedSessionRef = useRef<ReturnType<typeof selectBrowserEndedSession>>(null);
@@ -130,8 +130,22 @@ export const BrowserAgentWindow: React.FC = () => {
   // page_load / framenavigated 会刷新 URL·title·canGoBack 并广播——managed tab 是实时真源。
   // 结束卡使用历史目标描述画面；活流仍在 managed 尚未回填时回退到 surface origin/title。
   // 活流状态点仍以 surface 会话存在为准，防默认单例 running=false 把状态点刷灰。
-  const managedUrl = managedSession.activeTab?.url || preview?.url || null;
-  const managedTitle = managedSession.activeTab?.title || preview?.title || null;
+  const selectedTarget = useSurfaceExecutionStore(state => selectActiveBrowserSurfaceSessionV1(
+    state.sessionsByScope, currentSessionId, { selectedScope: state.selectedBrowserScope, managedOnly: true },
+  )?.session.activeTarget);
+  const matchesTab = selectedTarget?.kind !== 'browser' || selectedTarget.tabRef === managedSession.activeTab?.id;
+  // User input still routes by conversation. When two physical windows are active
+  // this route cannot safely address either, even if the stream identifies one.
+  const ambiguousWindow = useSurfaceExecutionStore(state => {
+    if (selectedTarget?.kind !== 'browser') return false;
+    return Object.values(state.sessionsByScope).some(({ scope, session }) =>
+      scope.conversationId === currentSessionId && session.surface === 'browser'
+      && !session.provider.includes('relay') && session.state !== 'completed' && session.state !== 'failed'
+      && session.activeTarget?.kind === 'browser' && session.activeTarget.browserInstanceId !== selectedTarget.browserInstanceId);
+  });
+  const ownedByCurrentSession = sessionOwned && !ambiguousWindow;
+  const managedUrl = matchesTab ? managedSession.activeTab?.url || preview?.url || null : null;
+  const managedTitle = matchesTab ? managedSession.activeTab?.title || preview?.title || null : null;
   const running = !terminalSurfaceSession && (Boolean(browserSurfaceSessionId) || managedSession.running);
   const activeTitle = terminalSurfaceSession ? terminalBrowserTarget?.title ?? null
     : managedTitle || (browserSurfaceSessionId ? browserSurfaceTitle : null);
@@ -139,8 +153,8 @@ export const BrowserAgentWindow: React.FC = () => {
   // （同一扇窗），必须回写完整 URL；surface origin 只在 managed 空时兜底。
   const activeUrl = terminalSurfaceSession ? terminalBrowserTarget?.origin ?? null
     : managedUrl || (browserSurfaceSessionId ? browserSurfaceOrigin : null);
-  const pointerEvent = livePointer.event || livePointer.lastEvent;
-  const modeLabel = browserSession.mode === 'managed'
+  const pointerEvent = ambiguousWindow ? null : livePointer.event || livePointer.lastEvent;
+  const modeLabel = browserSurfaceSessionId || browserSession.mode === 'managed'
     ? copy.modeManaged
     : browserSession.mode === 'desktop' ? copy.modeDesktop : copy.modeNone;
 
@@ -149,7 +163,7 @@ export const BrowserAgentWindow: React.FC = () => {
   // 物理窗），不另起 session/profile；agent 忙时先弹确认，不另造抢占协议。
   // A viewport refresh can make the displayed user link newer than the agent sharing the page.
   const agentSurface = useSurfaceExecutionStore((state) => (
-    selectActiveBrowserSurfaceSessionV1(state.sessionsByScope, currentSessionId, { excludeUserOpened: true })
+    selectActiveBrowserSurfaceSessionV1(state.sessionsByScope, currentSessionId, { excludeUserOpened: true, selectedScope: state.selectedBrowserScope, managedOnly: true })
   ));
   const agentSurfaceBusy = Boolean(agentSurface);
   const agentSessionId = agentSurface?.session.sessionId ?? null;
@@ -317,7 +331,11 @@ export const BrowserAgentWindow: React.FC = () => {
     workbenchCollapsed,
   ]);
 
+  const agentTarget = agentSurface?.session.activeTarget;
   const liveStream = useSurfaceLiveFrames({
+    ephemeral: Boolean(agentSurface),
+    tabRef: agentSessionId === browserSurfaceSessionId && agentTarget?.kind === 'browser'
+      ? agentTarget.tabRef : undefined,
     conversationId: currentSessionId,
     surfaceSessionId: browserSurfaceSessionId,
     visible: activeWorkbenchTab === 'browser' && !workbenchCollapsed,

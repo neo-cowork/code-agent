@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { TraceTurn } from '../../../../src/shared/contract/trace';
+import { TurnBrowserActivity } from '../../../../src/renderer/components/features/surfaceExecution/TurnBrowserActivity';
+import { useSurfaceExecutionStore } from '../../../../src/renderer/stores/surfaceExecutionStore';
+import { useSessionStore } from '../../../../src/renderer/stores/sessionStore';
+import { useAppStore } from '../../../../src/renderer/stores/appStore';
+import { openSurfaceForArtifact, wantsBrowserScene } from '../../../../src/renderer/services/surfaceIntentDispatcher';
+import { surfaceExecutionScopeKeyV1 } from '../../../../src/renderer/utils/surfaceExecutionProjection';
+import { surfaceSession } from './fixtures';
+
+const bridge = vi.hoisted(() => ({
+  invokeDomain: vi.fn(), on: vi.fn(),
+}));
+vi.mock('../../../../src/renderer/services/ipcService', () => ({ default: bridge }));
+const conversationId = 'conversation-1';
+const turn: TraceTurn = { turnId: 't', turnNumber: 1, startTime: 500, status: 'streaming',
+  nodes: [{ id: 'u', type: 'user', content: '核对订单', timestamp: 500 }] };
+const view = <TurnBrowserActivity turn={turn} turns={[turn]} conversationId={conversationId} />;
+function publish(...sessions: ReturnType<typeof surfaceSession>[]) {
+  act(() => useSurfaceExecutionStore.setState({
+    sessionsByScope: Object.fromEntries(sessions.map(s => [surfaceExecutionScopeKeyV1(s.scope), s])),
+    nativeByConversation: { [conversationId]: { sessions, conversationId, mode: 'native', version: 1, updatedAt: Date.now() } },
+  }));
+}
+let emit: (frame: unknown) => void;
+function frame(data: string, tabRef = 'tab-orders', capturedAtMs = Date.now()) {
+  act(() => emit({ version: 1, conversationId, surfaceSessionId: 'surface-orders', tabRef, capturedAtMs,
+    mimeType: 'image/jpeg', width: 400, height: 300, dataUrl: 'data:image/jpeg;base64,' + data }));
+}
+beforeEach(() => {
+  useSurfaceExecutionStore.getState().reset();
+  useSessionStore.setState({ currentSessionId: conversationId, messages: [] });
+  useAppStore.setState({ language: 'zh', activeWorkbenchTab: 'preview:slides.pptx', workbenchCollapsed: false });
+  bridge.invokeDomain.mockReset().mockImplementation(async (_domain, action, payload) => ({
+    version: 1, surfaceSessionId: payload.surfaceSessionId, streaming: action === 'startLiveStream', focused: true,
+  }));
+  bridge.on.mockImplementation((_channel, cb) => { emit = cb; return () => undefined; });
+});
+afterEach(cleanup);
+
+it('leaves the deck alone for research, search and fetch, opens only for page viewing intent', () => {
+  render(view);
+  expect(screen.queryByTestId('browser-activity')).toBeNull();
+  publish(surfaceSession({ id: 'research', title: 'Research' }));
+  for (const content of ['搜索航班', '抓取正文', '请在后台打开网页查订单', 'Check my orders', '下载报表']) {
+    useSessionStore.setState({ messages: [{ id: 'm', role: 'user', content, timestamp: 1 }] });
+    expect(openSurfaceForArtifact({ artifact: { kind: 'managed-browser' }, artifactSessionId: conversationId })).toBeNull();
+    expect(useAppStore.getState().activeWorkbenchTab).toBe('preview:slides.pptx');
+  }
+  for (const content of ['打开网页', '标注这个页面', '对照分析两个网站', '验收首页', 'Show the website']) {
+    expect(wantsBrowserScene(content)).toBe(true);
+  }
+});
+
+it('updates the original card, discards stale and foreign frames and hands off to the rail', async () => {
+  const task = surfaceSession({ id: 'orders', title: 'Orders' });
+  publish(task);
+  render(view);
+  const article = screen.getByTestId('browser-activity');
+  expect(article.textContent).toContain('核对订单');
+  expect(article.textContent).not.toContain('hidden');
+  frame('OLD', 'tab-orders', 1);
+  expect(screen.getByText(/画面已过期/)).toBeTruthy();
+  frame('WRONG', 'other');
+  expect(screen.queryByRole('img')).toBeNull();
+  frame('ONE');
+  expect(screen.getByRole('img').getAttribute('src')).toContain('ONE');
+  const next = { ...task, events: [{ ...task.events[0], userSummary: '正在核对日期', startedAt: Date.now() + 1 }] };
+  publish(next);
+  expect(screen.queryByRole('img')).toBeNull();
+  frame('TWO', 'tab-orders', Date.now() + 10);
+  expect(screen.getByRole('img').getAttribute('src')).toContain('TWO');
+  expect(screen.getByTestId('browser-activity')).toBe(article);
+  expect(article.textContent).toContain('正在核对日期');
+  fireEvent.click(screen.getByText('展开'));
+  fireEvent.click(await screen.findByTestId('browser-activity-folded'));
+  expect(screen.getByTestId('browser-activity')).toBeTruthy();
+  expect(bridge.invokeDomain.mock.calls.filter(c => c[1] === 'control')).toHaveLength(0);
+  publish(surfaceSession({ id: 'orders', title: 'Login', state: 'waiting_human' }));
+  expect(screen.getByText(/已隐藏预览/)).toBeTruthy();
+  expect(screen.queryByRole('img')).toBeNull();
+  expect(useSurfaceExecutionStore.getState().frameByScope).toEqual({});
+  expect(bridge.invokeDomain.mock.calls.some(c => c[1] === 'persistTerminalFrame')).toBe(false);
+  publish(surfaceSession({ id: 'orders', title: 'Orders', state: 'completed' }));
+  expect(screen.getByTestId('browser-activity-ended').hasAttribute('open')).toBe(false);
+});
+
+it('keeps approval separate, focuses only the leased Chrome tab, isolates concurrent turns and failures', async () => {
+  const relay = surfaceSession({ id: 'tab', title: 'Tab', provider: 'browser-relay', state: 'waiting_permission' });
+  const failed = surfaceSession({ id: 'fail', title: 'Offline', state: 'failed' });
+  failed.events[0].userSummary = '页面无法连接';
+  failed.events[0].status = 'failed';
+  publish(relay, failed, surfaceSession({ id: 'orders', title: 'Orders' }));
+  render(view);
+  expect(screen.getAllByTestId('browser-activity')).toHaveLength(2);
+  expect(screen.getByTestId('browser-activity-ended').textContent).toContain('页面无法连接');
+  expect(screen.getByText(/单独决定/)).toBeTruthy();
+  fireEvent.click(screen.getByText('定位原标签页'));
+  await waitFor(() => expect(bridge.invokeDomain).toHaveBeenCalledWith(expect.anything(), 'focusRelayTab',
+    { version: 1, conversationId, surfaceSessionId: 'surface-tab' }));
+  expect(bridge.invokeDomain.mock.calls.some(c => c[1] === 'control' || c[1] === 'openLinkInRail')).toBe(false);
+  act(() => useSessionStore.setState({ currentSessionId: 'other' }));
+  frame('FOREIGN');
+  expect(screen.queryByRole('img')).toBeNull();
+});

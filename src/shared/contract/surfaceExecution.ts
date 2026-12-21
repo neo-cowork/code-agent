@@ -393,6 +393,8 @@ export interface SurfaceLiveStreamStateV1 {
 
 export interface SurfaceLiveFrameV1 {
   tabRef?: string;
+  /** Visible only during direct inspection, never for chat or retention. */
+  privatePage?: boolean;
   version: 1;
   conversationId: string;
   surfaceSessionId: string;
@@ -731,6 +733,8 @@ export function isSurfaceLiveFrameV1(value: unknown): value is SurfaceLiveFrameV
     && Number.isSafeInteger(frame.width) && Number(frame.width) > 0
     && Number.isSafeInteger(frame.height) && Number(frame.height) > 0
     && Number.isFinite(frame.capturedAtMs)
+    && (frame.tabRef === undefined || typeof frame.tabRef === 'string')
+    && (frame.privatePage === undefined || typeof frame.privatePage === 'boolean')
     && (frame.pageOverflowX === undefined || typeof frame.pageOverflowX === 'boolean');
 }
 
