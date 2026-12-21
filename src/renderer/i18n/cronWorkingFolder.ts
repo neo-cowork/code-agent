@@ -7,6 +7,7 @@ interface CronWorkingFolderCopy {
   label: string;
   notSelected: string;
   hint: string;
+  inheritedHint: string;
   pick: string;
   change: string;
   clear: string;
@@ -28,6 +29,7 @@ export const cronWorkingFolderZh: { cronWorkingFolder: CronWorkingFolderCopy } =
     label: '工作文件夹',
     notSelected: '未选择',
     hint: '任务运行时会在这个文件夹里读文件；保存文件仍需你另外授权。',
+    inheritedHint: '沿用来源对话的工作文件夹。任务可读取其中的文件，保存文件仍需你另外授权。',
     pick: '选择文件夹',
     change: '更换',
     clear: '清除',
@@ -49,6 +51,7 @@ export const cronWorkingFolderEn: { cronWorkingFolder: CronWorkingFolderCopy } =
     label: 'Working folder',
     notSelected: 'Not selected',
     hint: 'The task reads files in this folder when it runs. Saving files still needs your separate permission.',
+    inheritedHint: 'From the original conversation. The task can read files here. Saving files still needs your separate permission.',
     pick: 'Choose folder',
     change: 'Change',
     clear: 'Clear',
