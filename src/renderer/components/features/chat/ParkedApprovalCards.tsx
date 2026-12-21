@@ -1,5 +1,5 @@
 import { useApprovalPathContext } from '../../PermissionDialog/useApprovalPathContext';
-import { approvalMcpLabel, formatApprovalText } from '../../PermissionDialog/approvalText';
+import { approvalMcpLabel, formatApprovalCommand, formatApprovalText } from '../../PermissionDialog/approvalText';
 import React, { useRef, useState, useSyncExternalStore } from 'react';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
 import { IPC_CHANNELS } from '@shared/ipc';
@@ -76,7 +76,7 @@ function ParkedApprovalCard({ item }: { item: ParkedApprovalInboxItem }) {
         return bashCommand ? (
           <details className="mb-2 text-xs text-zinc-400">
             <summary className="cursor-pointer">{t.automationPresentation.showCommand}</summary>
-            <pre className="whitespace-pre-wrap break-words">{formatApprovalText(bashCommand, pathContext)}</pre>
+            <pre className="whitespace-pre-wrap break-words">{formatApprovalCommand(bashCommand, pathContext)}</pre>
           </details>
         ) : null;
       })() : (
@@ -87,7 +87,7 @@ function ParkedApprovalCard({ item }: { item: ParkedApprovalInboxItem }) {
           {item.commandPreview && item.commandPreview !== item.argsPreview && (
             <details className="mb-2 text-xs text-zinc-400">
               <summary>{t.decisionCard.permission.detailCommand}</summary>
-              <pre className="whitespace-pre-wrap break-words">{formatApprovalText(item.commandPreview, pathContext)}</pre>
+              <pre className="whitespace-pre-wrap break-words">{formatApprovalCommand(item.commandPreview, pathContext)}</pre>
             </details>
           )}
         </>

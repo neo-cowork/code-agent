@@ -1,5 +1,3 @@
-import { useApprovalPathContext } from '../../PermissionDialog/useApprovalPathContext';
-import { approvalMcpLabel, formatApprovalText } from '../../PermissionDialog/approvalText';
 // ============================================================================
 // CronRunSessionStatusBar — 定时任务运行记录的状态行（N-UI-CRON-RUN-RECORD-CLEAR）
 // ----------------------------------------------------------------------------
@@ -11,6 +9,8 @@ import { approvalMcpLabel, formatApprovalText } from '../../PermissionDialog/app
 // 数据真源：cronClient.getExecutions（执行记录）+ listParkedApprovals（等批准）。
 // ============================================================================
 
+import { useApprovalPathContext } from '../../PermissionDialog/useApprovalPathContext';
+import { approvalMcpLabel, formatApprovalCommand, formatApprovalText } from '../../PermissionDialog/approvalText';
 import { ROLE_PROACTIVITY } from '@shared/constants';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CronJobExecution } from '@shared/contract/cron';
@@ -398,7 +398,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
             id={`cron-command-${status.approval.id}`}
             className="basis-full min-w-0 whitespace-pre-wrap break-all rounded-md bg-surface-subtle p-2 text-xs text-zinc-300"
             data-testid="cron-run-command"
-          >{formatApprovalText(status.approval.command, pathContext)}</pre>
+          >{formatApprovalCommand(status.approval.command, pathContext)}</pre>
         )}
         {history}
       </div>

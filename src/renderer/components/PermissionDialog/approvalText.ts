@@ -6,11 +6,17 @@ export function approvalMcpLabel(tool: string): string | undefined {
   return parsed?.tool ? `${formatMcpServerName(parsed.server)} / ${parsed.tool}` : undefined;
 }
 
-// Preserve shell syntax and whitespace. Only match paths at argument boundaries,
-// never a home-looking suffix of another absolute path or a URL.
-const absoluteArgument = /(^|[\s=,;|&()<>{}[\]"'`])((?:[a-z]:[\\/]|\/(?!\/))(?:\\ |[^\s"'\x60,;|&()<>{}[\]])*)/gi;
+// Consume URLs whole so their query parameters cannot be mistaken for local paths.
+// Include prose punctuation as well as shell separators and PATH list delimiters.
+const absoluteArgument = /\b[a-z][a-z\d+.-]*:\/\/[^\s"'<>，。；！？、」』）】”’]+|(^|[\s:=,;|&()<>{}[\]"'`，。；：！？、「」『』（）【】“”‘’])((?:[a-z]:[\\/]|\/(?!\/))(?:\\ |[^\s"'\x60:,;|&()<>{}[\]，。；：！？、「」『』（）【】“”‘’])*)/gi;
 
 export function formatApprovalText(text: string, context: ApprovalPathContext): string {
-  return text.replace(absoluteArgument, (_, prefix: string, path: string) =>
-    prefix + formatFilePath(path, context));
+  return text.replace(absoluteArgument, (match, prefix: string, path?: string) =>
+    path ? prefix + formatFilePath(path, context) : match);
+}
+
+// A command can change directory (cd, git -C, subshells). A workspace-relative
+// target would imply a different location after that change.
+export function formatApprovalCommand(command: string, { homeDir }: ApprovalPathContext): string {
+  return formatApprovalText(command, { homeDir });
 }

@@ -274,7 +274,7 @@ describe.each(['zh', 'en'] as const)('approval text (%s)', (language) => {
     const card = openCard(makeRequest({
       id: 'refresh', tool: 'Bash', type: 'command', details: { command },
     }));
-    expect(card.textContent).toContain('bash "~/morning/refresh.sh" --out=./report.txt && cat ~/projects/report/../other /tmp/Users/alice/x /Users/other/x');
+    expect(card.textContent).toContain('bash "~/morning/refresh.sh" --out=~/projects/report/report.txt && cat ~/projects/report/../other /tmp/Users/alice/x /Users/other/x');
   });
 
   it('folds arguments even without structured command details', () => {

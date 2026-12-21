@@ -516,3 +516,30 @@ describe.each(['zh', 'en'] as const)('scheduled refresh approval (%s)', (languag
     expect(card.textContent).not.toMatch(/mcp__|\/home\/sample/);
   });
 });
+
+it.each(['zh', 'en'] as const)('formats punctuation in both scheduled origin and quoted request (%s)', async (language) => {
+  const home = '/home/sample';
+  const workspace = '/home/sample/work';
+  useAppStore.setState({ language, hostHomeDir: home });
+  useSessionStore.setState(({ sessions }) => ({
+    sessions: sessions.map((session) => ({ ...session, workingDirectory: workspace })),
+  }));
+  const command = 'cd /tmp && bash /home/sample/work/refresh.sh';
+  const { inboxItem } = buildParkedItemsFromBashParams({ command }, language);
+  const script = '脚本：/home/sample/morning/refresh.sh';
+  const text = script + '，输出：/home/sample/work/report.txt。https://example.org/home/sample/path /tmp/home/sample';
+  state.parkedItems = [
+    { ...inboxItem, scheduledTaskName: script },
+    { ...inboxItem, id: 'quoted', userRequest: { text, truncated: false } },
+  ];
+  await refreshParkedApprovals();
+  const view = render(<ParkedApprovalCards />);
+  expect(screen.getByTestId('scheduled-task-origin').textContent).toContain('脚本：~/morning/refresh.sh');
+  expect(screen.getByTestId('user-request-quote').textContent).toContain(
+    '脚本：~/morning/refresh.sh，输出：./report.txt。https://example.org/home/sample/path /tmp/home/sample',
+  );
+  expect(view.container.querySelector('pre')?.textContent).toBe('cd /tmp && bash ~/work/refresh.sh');
+  expect(inboxItem.argsPreview).toBe(command);
+  view.unmount();
+  useAppStore.setState({ hostHomeDir: null });
+});

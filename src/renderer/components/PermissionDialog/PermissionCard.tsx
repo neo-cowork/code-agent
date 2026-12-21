@@ -1,4 +1,3 @@
-import { formatApprovalText } from './approvalText';
 // ============================================================================
 // PermissionCard - DecisionSlot 当前待决权限的卡片
 // 固定在 ChatInput 上方；裁决后由对应工具步骤展示一行结果，不生成时间线历史卡
@@ -9,6 +8,7 @@ import { formatApprovalText } from './approvalText';
 // Shift+N=永不允许 作为隐藏直发保留；授权记忆命中仍 100ms 自动执行、不弹卡。
 // ============================================================================
 
+import { formatApprovalCommand, formatApprovalText } from './approvalText';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -677,7 +677,9 @@ export function PermissionCard({
           {/* 停车审批参数预览（host 已脱敏 + 截断）：一眼看清这步要干什么，缺省或 RequestDetails 已展示同源字段时不重复渲染 */}
           {request.argsPreview && !hasDetailFields && !question.includes(request.argsPreview) && (
             <div className="rounded-lg bg-zinc-900/60 px-2.5 py-1.5" data-testid="permission-args-preview">
-              <p className="break-all text-xs leading-5 text-zinc-300">{formatApprovalText(request.argsPreview, pathContext)}</p>
+              <p className="break-all text-xs leading-5 text-zinc-300">{request.type === 'command' || request.type === 'dangerous_command'
+                ? formatApprovalCommand(request.argsPreview, pathContext)
+                : formatApprovalText(request.argsPreview, pathContext)}</p>
             </div>
           )}
           {connector

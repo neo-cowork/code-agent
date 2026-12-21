@@ -1,9 +1,9 @@
-import { formatMcpServerName } from '../../utils/mcpServerLabel';
-import { approvalMcpLabel, formatApprovalText } from './approvalText';
 // ============================================================================
 // RequestDetails - 权限请求详情组件
 // ============================================================================
 
+import { formatMcpServerName } from '../../utils/mcpServerLabel';
+import { approvalMcpLabel, formatApprovalCommand, formatApprovalText } from './approvalText';
 import React, { useState } from 'react';
 import type { PermissionRequest } from './types';
 import { getPermissionBoundary, permissionReasonText, type DecisionTrace, type PermissionBoundary } from '@shared/contract';
@@ -131,6 +131,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
     homeDir: appStore.hostHomeDir ?? null,
   };
   const { type, details } = request;
+  const formatPreview = details.preview?.type === 'command' ? formatApprovalCommand : formatApprovalText;
   const mcpLabel = approvalMcpLabel(request.tool) ?? (details.server && details.toolName
     ? `${formatMcpServerName(details.server)} / ${details.toolName}` : undefined);
   const labels = t.decisionCard.permission;
@@ -344,7 +345,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
             && details.preview.summary !== question
             && !(details.preview.type === 'generic' && details.preview.summary.includes(request.tool)) && (
             <div className="text-xs text-zinc-400 mb-2 whitespace-pre-line">
-              {(kind === 'role_setting' && describeRoleSettingChange(details as unknown as Record<string, unknown>, t, language)) || formatApprovalText(details.preview.summary, resolvedPathContext)}
+              {(kind === 'role_setting' && describeRoleSettingChange(details as unknown as Record<string, unknown>, t, language)) || formatPreview(details.preview.summary, resolvedPathContext)}
             </div>
           )}
           {kind === 'web_action' && webActionRows(details.preview.diff, details.action, labels.detailWebSavedSecret)
@@ -365,7 +366,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
           {details.preview.diff && kind !== 'web_open' && kind !== 'web_action'
             && !(details.connectorAccess && details.preview.type === 'generic') && (
             <pre className="text-xs p-2 rounded bg-zinc-700 border border-zinc-700 text-zinc-400 overflow-x-auto max-h-32 whitespace-pre-wrap break-all">
-              {formatApprovalText(details.preview.type === 'generic' ? humanizeParamLabels(details.preview.diff) : details.preview.diff, resolvedPathContext)}
+              {formatPreview(details.preview.type === 'generic' ? humanizeParamLabels(details.preview.diff) : details.preview.diff, resolvedPathContext)}
             </pre>
           )}
         </div>
@@ -583,7 +584,7 @@ function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, is
   const fullPathText = isPath
     ? presentApprovalPath(value, language === 'en' ? 'en' : 'zh', pathDisplay, pathContext)
     : visibleValue;
-  const rawDisplayValue = isCode && pathContext ? formatApprovalText(fullPathText, pathContext) : fullPathText;
+  const rawDisplayValue = isCode && pathContext ? formatApprovalCommand(fullPathText, pathContext) : fullPathText;
 
   const lines = rawDisplayValue.split('\n');
   const shouldFold = Boolean(
