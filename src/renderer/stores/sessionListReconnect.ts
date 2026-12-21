@@ -4,6 +4,7 @@ import { useSessionListLoadStore } from './sessionListPagination';
 import { useSessionStore } from './sessionStore';
 
 let openBootSession: (() => Promise<void>) | undefined;
+let retryBootSettings: (() => Promise<void>) | undefined;
 let inFlight: Promise<void> | undefined;
 let newTaskTitle: string | undefined;
 
@@ -15,8 +16,27 @@ export function deferOfflineNewTask(title: string): boolean {
   return true;
 }
 
+// Reuse App's settings hydration before opening a chat can start outbox replay.
+export function registerBootSettingsRetry(retry: () => Promise<void>): () => void {
+  retryBootSettings = retry;
+  return () => {
+    if (retryBootSettings === retry) retryBootSettings = undefined;
+  };
+}
+
 async function recoverSessionList(): Promise<void> {
-  await useSessionStore.getState().loadSessions();
+  await Promise.all([useSessionStore.getState().loadSessions(), retryBootSettings?.()]);
+  // A newer silent refresh can supersede our list request and inherit loading.
+  // Wait for the winning response, or abandon recovery on an identity reset.
+  if (useSessionListLoadStore.getState().loading) {
+    await new Promise<void>((resolve) => {
+      const unsubscribe = useSessionListLoadStore.subscribe((state) => {
+        if (state.loading) return;
+        unsubscribe();
+        resolve();
+      });
+    });
+  }
   const { settled, loading, error } = useSessionListLoadStore.getState();
   if (!settled || loading || error) return;
   const store = useSessionStore.getState();

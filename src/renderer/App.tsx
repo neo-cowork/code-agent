@@ -74,6 +74,7 @@ import { IPC_CHANNELS, IPC_DOMAINS, type ConfirmActionRequest } from '@shared/ip
 import type { AppSettings, ModelConfig, MCPElicitationRequest, MCPOAuthConsentRequest, UpdateInfo } from '@shared/contract';
 import { isOpenTaskStatus } from '@shared/contract/planning';
 import { UI } from '@shared/constants';
+import { registerBootSettingsRetry } from './stores/sessionListReconnect';
 import { applyModelSettings, loadModelSettings } from './services/modelSettings';
 import { applyRendererPrivacyFlags, readReportedTelemetryEnv, resolvePrivacyFlags } from './observability/privacyFlags';
 import { UNSORTED_PROJECT_ID } from '@shared/contract/project';
@@ -386,10 +387,12 @@ export const App: React.FC = () => {
   // Load settings from backend on mount
   const { setModelConfig, setDisclosureLevel, sidebarCollapsed, setSidebarCollapsed } = useAppStore();
 
+  const onboardingReadFailed = useRef(false);
   const openModelOnboardingIfNeeded = useCallback(async (preferSignup = false) => {
     if (modelOnboardingCompletedRef.current) return;
     try {
       const configured = await invokeDomain<boolean>(IPC_DOMAINS.SETTINGS, 'checkApiKeyConfigured');
+      onboardingReadFailed.current = false;
       if (configured) {
         modelOnboardingCompletedRef.current = true;
         return;
@@ -409,6 +412,7 @@ export const App: React.FC = () => {
 
       setShowModelOnboarding(true);
     } catch (error) {
+      onboardingReadFailed.current = true;
       logger.error('Failed to check model onboarding state', error);
     }
   }, []);
@@ -501,8 +505,13 @@ export const App: React.FC = () => {
         setShellLanguageReady(true);
       }
     };
-    loadSettings();
-  }, [setLanguage, setModelConfig, setDisclosureLevel, setTheme]);
+    const initial = loadSettings();
+    return registerBootSettingsRetry(async () => {
+      await initial;
+      if (!useAppStore.getState().settingsLoaded) await loadSettings();
+      if (onboardingReadFailed.current) await openModelOnboardingIfNeeded(true);
+    });
+  }, [setLanguage, setModelConfig, setDisclosureLevel, setTheme, openModelOnboardingIfNeeded]);
 
   const folderTrust = useFolderTrustPrompt(currentSessionWorkingDirectory);
 

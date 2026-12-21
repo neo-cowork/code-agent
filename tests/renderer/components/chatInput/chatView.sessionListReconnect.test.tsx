@@ -11,6 +11,7 @@ import { mergeFailedSendOutbox, recordFailedSend } from '../../../../src/rendere
 import { useMessageActionStore } from '../../../../src/renderer/stores/messageActionStore';
 import { useServerConnectionStore } from '../../../../src/renderer/stores/serverConnectionStore';
 import { rememberLastViewedSession } from '../../../../src/renderer/stores/sessionBootDraft';
+import { registerBootSettingsRetry } from '../../../../src/renderer/stores/sessionListReconnect';
 import { useSessionListLoadStore } from '../../../../src/renderer/stores/sessionListPagination';
 import { initializeSessionStore, reloadSessionsForAuthChange, useSessionStore } from '../../../../src/renderer/stores/sessionStore';
 import {
@@ -106,6 +107,26 @@ describe('failed offline session boot', { timeout: 60_000 }, () => {
     expect(load).toHaveBeenCalledOnce();
     expect(useSessionStore.getState().currentSessionId).toBe(sessionId);
     expect(screen.queryByTestId('sidebar-list-error')).toBeNull();
+  });
+
+  it('waits for boot settings before opening the chat and replaying', async () => {
+    const { regenerate } = await failedBoot();
+    let finish!: () => void;
+    const settings = new Promise<void>((resolve) => { finish = resolve; });
+    const retry = vi.fn(() => settings);
+    const unregister = registerBootSettingsRetry(retry);
+    try {
+      await act(async () => { stream(); online(); });
+      expect(retry).toHaveBeenCalledOnce();
+      expect(useSessionListLoadStore.getState().loading).toBe(false);
+      expect(useSessionStore.getState().currentSessionId).toBeNull();
+      expect(regenerate).not.toHaveBeenCalled();
+      await act(async () => { finish(); });
+      await waitFor(() => expect(transport.runPayloads).toHaveLength(1));
+      expect(regenerate).toHaveBeenCalledExactlyOnceWith('held-card');
+    } finally {
+      unregister();
+    }
   });
 
   it('waits for health after online and respects a chat selected during the refetch', async () => {
