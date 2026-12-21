@@ -43,6 +43,36 @@ function readFrameMessage(event: MessageEvent<unknown>, frame: Window | null | u
   return event.data as Record<string, unknown>;
 }
 
+// Only the active HTML view survives loading placeholders. Switching views starts fresh.
+let scrollView: {
+  filePath: string;
+  publishedVersion?: number;
+  revision: number;
+  position?: { x: number; y: number };
+} | undefined;
+
+export function restorePreviewFrameScroll(
+  iframe: HTMLIFrameElement, revision: number, filePath: string, publishedVersion?: number,
+) {
+  const position = scrollView?.filePath === filePath && scrollView.publishedVersion === publishedVersion
+    ? scrollView.position : undefined;
+  scrollView = { filePath, publishedVersion, revision, position };
+  if (position) {
+    iframe.contentWindow?.postMessage({ type: 'neo-preview-restore-scroll', revision, ...position }, '*');
+  }
+}
+
+export function rememberPreviewFrameScroll(
+  event: MessageEvent<unknown>, iframe: HTMLIFrameElement | null, revision: number,
+) {
+  const data = readFrameMessage(event, iframe?.contentWindow);
+  if (data?.type !== 'neo-preview-scroll' || data.revision !== revision || scrollView?.revision !== revision) return;
+  const { x, y } = data;
+  if (typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)) {
+    scrollView.position = { x, y };
+  }
+}
+
 export function readPreviewFrameSelection(
   event: MessageEvent<unknown>,
   iframe: HTMLIFrameElement | null,

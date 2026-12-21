@@ -28,33 +28,14 @@ const PREANNOUNCE_TITLE_CODE_POINTS = 30;
 const TOOL_OR_SHELL_WORD_PATTERN = /\b(?:bash|zsh|shell|terminal|osascript|applescript|powershell|curl|sudo)\b/i;
 // Bare utilities can appear without a path, flag, or even whitespace next to Chinese prose.
 const BARE_COMMAND_WORD_PATTERN = /\b(?:dd|ls|rm|pwd|cd|cp|mv|mkdir|rmdir|chmod|chown|grep|sed|awk)\b/i;
-const ENGLISH_DEV_COMMAND_WORD_PATTERN = /\b(?:npm|npx|pnpm|yarn|pytest|vitest|git|pip|pip3|python|python3|cargo|docker|kubectl)\b/;
 const EXPLICIT_COMMAND_PATTERN = /(?:\b(?:run|execute|invoke)\s+(?:(?:the|this)\s+)?command\b|(?:运行|执行|调用)\s*(?:这条\s*)?(?:命令|指令))\s*(?:[:：]\s*)?[a-z]/i;
 // Any command, by shape rather than by name: a lowercase ASCII word followed by another
 // ASCII word, flag or path (`npm test`, `git status`, `python main.py`). Capitalized and
 // mixed-case names (`Apple Notes`, `iPhone 16`) never start one.
 const COMMAND_WORD_PAIR_PATTERN = /(?<![\w.-])[a-z][a-z0-9_-]*[ \t]+[\w./~@$"'-]/;
-// A custom executable and its arguments can also be ordinary English words.
-// Only quote complete requests explicitly supported as prose. Stripping polite
-// prefixes or combining verbs and objects would implicitly approve new commands.
-// No entry may contain `make`: every word after it can be a make target (`make test data`).
-const NAMED_ENGLISH_REQUESTS = new Set([
-  'Compare notes',
-  'Please compare digits',
-  'please compare digits',
-  'Please delete the test file',
-  'Summarize my notes',
-  'Explain Git branching to me',
-  'Explain Python syntax',
-  'Review CRM notes',
-  'Kindly Review CRM notes',
-  'Draft a short report',
-]);
 const CJK_TEXT_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 // A lowercase word right after a run verb is the command itself (`执行 mycli`, `跑一下 pytest`, `run tests`).
 const RUN_VERB_COMMAND_PATTERN = /(?:(?:执行|运行|跑|调用)\p{Script=Han}{0,2}|\b(?:[Rr]un|[Ee]xecute|[Ii]nvoke)[ \t])[ \t]*[a-z][a-z0-9_-]*(?![\w-])/u;
-// A request that is one ASCII word has nothing to quote but that word (`pytest`, `make`).
-const SINGLE_ASCII_TOKEN_PATTERN = /^\s*[!-~]+\s*$/;
 const SNAKE_CASE_IDENTIFIER_PATTERN = /\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b/;
 const BACKTICK_SPAN_PATTERN = /`[^`]*`/;
 const SHELL_PROMPT_LINE_PATTERN = /^[ \t]*\$ /m;
@@ -68,15 +49,12 @@ const SHELL_OPERATOR_PATTERN = /[|>~=]|&&/;
 const FILE_NAME_PATTERN = /[\w-]\.[A-Za-z]/;
 
 function looksLikeCommandInvocation(request: string): boolean {
-  if (RUN_VERB_COMMAND_PATTERN.test(request) || SINGLE_ASCII_TOKEN_PATTERN.test(request)) return true;
-  if (CJK_TEXT_PATTERN.test(request)) return COMMAND_WORD_PAIR_PATTERN.test(request);
-  return !NAMED_ENGLISH_REQUESTS.has(request.trim());
+  return RUN_VERB_COMMAND_PATTERN.test(request) || COMMAND_WORD_PAIR_PATTERN.test(request);
 }
 
 function looksLikeToolOrCommandText(request: string): boolean {
   return TOOL_OR_SHELL_WORD_PATTERN.test(request)
     || BARE_COMMAND_WORD_PATTERN.test(request)
-    || (!CJK_TEXT_PATTERN.test(request) && ENGLISH_DEV_COMMAND_WORD_PATTERN.test(request))
     || EXPLICIT_COMMAND_PATTERN.test(request)
     || looksLikeCommandInvocation(request)
     || SNAKE_CASE_IDENTIFIER_PATTERN.test(request)
@@ -101,6 +79,9 @@ function preannounceTitle(userMessage: string): string | undefined {
   if (
     !normalized
     || TURN_SCAFFOLD_TAG_PATTERN.test(normalized)
+    // Without CJK text, prose and a same-named executable with its arguments read the
+    // same (`make test data`, `compare digits`), so such a request is never quoted.
+    || !CJK_TEXT_PATTERN.test(request)
     || looksLikeToolOrCommandText(request)
     || looksLikePathOrArgument(request)
   ) {
