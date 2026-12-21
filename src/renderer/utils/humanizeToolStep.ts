@@ -5,6 +5,7 @@ import { describeHelperOutcomes, type HelperOutcome } from './helperOutcomeCopy'
 import { skillDisplayName } from './skillDisplayName';
 import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
+import { fileGlobStepLabel } from './fileGlobStepLabel';
 import { isHtmlMarkupSearch } from './htmlPreviewSearch';
 import { spawnLabel } from './agentRoleLabel';
 import { SELF_WAKE_TOOL_NAMES, selfWakeStepSentence } from './selfWakeCopy';
@@ -593,10 +594,8 @@ function buildToolStep(
   // The query's script must not make that English sentence eligible as a zh title.
   if (status === 'completed' && !matchesUiScript('Search in files', t)) {
     if (name === 'Glob' && /^(?:Find files(?: matching .+)?)$/s.test(shortDescription ?? '')) {
-      const extension = /(?:^|\/)\*\.([a-z\d]+)$/i.exec(firstString(args ?? {}, ['pattern']) ?? '')?.[1];
-      return extension
-        ? t.automationPresentation.findExtension.replace('{extension}', extension)
-        : t.automationPresentation.browseFiles;
+      return fileGlobStepLabel(firstString(args ?? {}, ['pattern']) ?? '', t.automationPresentation, true)
+        ?? t.automationPresentation.browseFiles;
     }
     if (name === 'Grep' && /^(?:Search in files|Search for ".*")$/s.test(shortDescription ?? '')) {
       const query = firstString(args ?? {}, ['pattern', 'query']);
@@ -606,15 +605,9 @@ function buildToolStep(
 
   if (toolKind === 'search') {
     const pattern = typeof args?.pattern === 'string' ? args.pattern.trim() : '';
-    // Recognize file selection syntax, not ordinary words or content regexes.
-    const fileGlob = /[*?]/.test(pattern) && /^[\w./{}[\],?*!-]+$/.test(pattern)
-      && !/[^/]\.\*[^/]/.test(pattern);
-    if (fileGlob || /^(?:\.\*|\^\.\*\$)$/.test(pattern)) {
-      const extension = /(?:^|\/)\*\.([a-z\d]+)$/i.exec(pattern)?.[1];
-      return extension
-        ? t.automationPresentation.findExtension.replace('{extension}', extension)
-        : t.automationPresentation.browseFiles;
-    }
+    const completedGlob = status === 'completed' && (name === 'Glob' || name === 'glob');
+    const label = fileGlobStepLabel(pattern, t.automationPresentation, completedGlob);
+    if (label) return label;
   }
 
   if (toolKind === 'bash') {

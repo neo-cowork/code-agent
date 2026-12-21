@@ -463,6 +463,29 @@ describe('isInternalStreamTool / getToolFilePath', () => {
 
 
 describe('file selection patterns use plain step copy', () => {
+  it.each([undefined, 'Find files matching **/项目周报.md'])(
+    'Glob **/项目周报.md zh with description %s',
+    (description) => {
+      expect(humanizeToolStep('Glob', { pattern: '**/项目周报.md' }, zh, description)).toBe('查找了 项目周报.md');
+    },
+  );
+  it.each([undefined, 'Find files matching **/项目周报.md'])(
+    'Glob **/项目周报.md en with description %s',
+    (description) => {
+      expect(humanizeToolStep('Glob', { pattern: '**/项目周报.md' }, en, description)).toBe('Looked for 项目周报.md');
+    },
+  );
+  it('names concrete files and keeps dollar replacements literal', () => {
+    expect(humanizeToolStep('Glob', { pattern: '**/report.md' }, en)).toBe('Looked for report.md');
+    expect(humanizeToolStep('glob', { pattern: '交接/**/$& 周报.md' }, zh)).toBe('查找了 $& 周报.md');
+  });
+  it('uses extension and browse copy under Unicode folders', () => {
+    expect(humanizeToolStep('Glob', { pattern: '交接/**/*.md' }, zh)).toBe('查找了 .md 文件');
+    expect(humanizeToolStep('Glob', { pattern: '**/交接/**' }, en)).toBe('Viewed files in the folder');
+  });
+  it('keeps Unicode content regexes in Grep searches', () => {
+    expect(humanizeToolStep('Grep', { pattern: '错误.*超时' }, zh)).toBe('搜索了 错误.*超时');
+  });
   it.each(['Glob', 'glob', 'Grep', 'grep'])('%s humanizes wildcard and file-glob patterns', (tool) => {
     expect(humanizeToolStep(tool, { pattern: '**/*' }, zh)).toBe('查看了文件夹里的文件');
     expect(humanizeToolStep(tool, { pattern: '**/*' }, en)).toBe('Viewed files in the folder');
