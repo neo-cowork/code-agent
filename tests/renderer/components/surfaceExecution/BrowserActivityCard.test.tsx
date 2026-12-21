@@ -107,6 +107,8 @@ it.each([
   ['请在后台打开管理后台页面让我验收', false],
   ['不要打开管理后台页面让我验收', false],
   ['请后台打开网页检查订单', false],
+  ['Delegate research on the official sites of three vendors and compare prices. Have the assistant operate the managed browser to visit Vercel, Netlify and Cloudflare and click through to pricing on each site to verify the monthly fees.', false],
+  ['请对照价格。请用浏览器调研官网', false],
 ] as const)('routes the managed scene once according to %s', (content, show) => {
   publish(surfaceSession({ id: 'admin', title: 'Admin' }));
   useSessionStore.setState({ messages: [{ id: content, role: 'user', content, timestamp: 1 }] });

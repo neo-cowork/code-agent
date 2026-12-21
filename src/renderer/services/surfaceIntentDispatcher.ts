@@ -24,11 +24,11 @@ function browserIntent(prompt: string): 'none' | 'inline' | 'show' {
   const text = prompt.replace(/(?:管理|商家|商户|卖家|运营|店铺|网站|系统|管理员)后台|后台(?=页面|首页|(?:管理|演示|登录|设置|详情)页)/g, '网站')
     .replace(/官方网站|官网/g, '网站');
   const background = /后台|in the background|without opening/i.test(text);
-  const request = text.split(/[,，。！？;；]|\bbut\b/i).filter(clause =>
+  const requests = text.split(/[,，。！？;；!?]|\.\s+|\bbut\b/i).filter(clause =>
     !/(?:不要|不用|无需|别|don't|do not|never|no need to)\s*(?:再|自动|auto[- ]?)?(?:打开|展示|显示|查看|对照|标注|验收|open|show|compare|annotate|inspect|review)/i.test(clause),
-  ).join(' ');
+  );
   const asksToView = /(?:打开|展示|显示|查看|对照|标注|验收).{0,32}(?:https?:\/\/|网页|页面|网站|浏览器|主页|首页|[\w-]+\.[a-z]{2,})|(?:网页|网站|页面).{0,16}(?:对照|标注|验收)|\b(?:open|show|compare|annotate|inspect|review)\b.{0,48}(?:https?:\/\/|\b(?:pages?|websites?|sites?|browser|tabs?)\b|[\w-]+\.[a-z]{2,})/i;
-  if (!background && asksToView.test(request)) return 'show';
+  if (!background && requests.some(clause => asksToView.test(clause))) return 'show';
   // Even a suppressed viewing request must not cause the task tab to open instead.
   const siteTask = /(?:用|启动|通过|在|去).{0,8}(?:浏览器|网页|网站)|(?:调研|浏览|访问|查找|核对|修改|调整|更改).{0,60}(?:浏览器|网页|网站|https?:\/\/)|(?:网页|网站).{0,24}(?:设置|配置|报价|价格|订单|调研)/i;
   const englishSiteTask = /\b(?:research|visit|change|update|adjust|configure)\b.{0,60}(?:https?:\/\/|\b(?:websites?|sites?|admin portal)\b)|\b(?:websites?|sites?|admin portal)\b.{0,32}\bsettings\b/i;
