@@ -65,6 +65,7 @@ describe('cadence wakeRole', { timeout: 120_000 }, () => {
     ['Weekly report reviewed.', 'No TODOs left.'],
     ['无遗留 TODO', '周报已读。<rationale>需要确认。</rationale><basis></basis><rationale>未完成的动作属于他人职责。</rationale>'],
     ...[
+      '待办：检查周报这一项已完成。', 'TODO: verify upload — task completed.',
       '待办：周报已完成。', 'TODO: the report is completed.',
       '待办：发送周报（已完成）。', 'TODO: send the report — completed.',
       '待办列表为空。', 'All TODOs were completed yesterday.', '待办已清零。', 'There aren’t any TODOs left.', "There aren't any TODOs left.",
@@ -83,6 +84,8 @@ describe('cadence wakeRole', { timeout: 120_000 }, () => {
   });
 
   it.each([
+    ['预算需要你确认。我还有一项待办需要今天提交周报。', '我还有一项待办需要今天提交周报'],
+    ['预算需要你确认，我还有一项待办需要今天提交周报。', '我还有一项待办需要今天提交周报'],
     ['尚未提交周报，附件归档（已完成）。', '尚未提交周报'],
     ['待办：周报已完成。待办：提交附件。', '待办：提交附件'],
     ['TODO: the report is completed. TODO: send B', 'TODO: send B'],
