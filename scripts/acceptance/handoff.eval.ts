@@ -612,6 +612,7 @@ test('four paired handoff arms on verified read-only corpus', async () => {
         summaryMessage.content,
         source,
         arm.reminder,
+        false, // This evaluation exposes only ToolSearch until recall is loaded.
       );
       const deliveredSummaryMessage: Message = {
         ...summaryMessage,
