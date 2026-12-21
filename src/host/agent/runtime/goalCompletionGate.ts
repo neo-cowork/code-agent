@@ -85,7 +85,10 @@ function collectVerifiedRecallRecords(ctx: RuntimeContext, outputs: Map<string, 
       const output = outputs.get(call.id);
       if (!output) continue;
       try {
-        const result = JSON.parse(output);
+        const result = JSON.parse(output) as {
+          total?: unknown;
+          snippets?: Array<{ sessionId?: unknown; role?: unknown; snippet?: unknown }>;
+        } | null;
         // A malformed or truncated result must never become evidence of zero hits.
         if (!Array.isArray(result?.snippets) || result.total !== result.snippets.length) continue;
         const snippets: Array<{ role: string; snippet: string }> = [];

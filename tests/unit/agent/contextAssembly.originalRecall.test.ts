@@ -243,6 +243,7 @@ describe('ContextAssembly original-recall handoff delivery', () => {
     const run = await assembly.buildModelMessages();
     const handoff = run.find(m => String(m.content).startsWith('[Context Handoff]'))!;
     expect(handoff.content).toContain('Call EpisodicRecall directly');
+    expect(handoff.content).toContain('Search a distinctive name alone first');
     expect(handoff.content).toContain('always before saying something is absent');
     expect(handoff.content).toContain('say you searched and did not find it');
     expect(handoff.content).not.toContain('ToolSearch');

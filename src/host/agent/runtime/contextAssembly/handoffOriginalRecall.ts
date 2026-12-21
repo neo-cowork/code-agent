@@ -15,11 +15,11 @@ const OLD_GUIDANCE =
   ' If the summary lacks an exact path, error, number or command you need, you MUST search this session’s original messages before answering: use ToolSearch with query="select:EpisodicRecall", then call EpisodicRecall with session_scope="current" and relevant keywords.';
 
 const SEARCH_RULE =
-  ' This summary is lossy. “None”, “no errors” and “all context here” describe only the summary. When asked about earlier wording, decisions, or an exact path, error, number or command, and always before saying something is absent from this conversation, you MUST search this session’s original messages before answering. Ignore matches that merely repeat the question. Quote only what you find. If no relevant original is found, say you searched and did not find it.';
+  ' This summary is lossy. “None”, “no errors” and “all context here” describe only the summary. When asked about earlier wording, decisions, or an exact path, error, number or command, and always before saying something is absent from this conversation, you MUST search this session’s original messages before answering. Plain queries match literal phrases. Search a distinctive name alone first, without adding topic words. If needed, retry a shorter term before answering. Ignore matches that merely repeat the question. Quote only what you find. If no relevant original is found, say you searched and did not find it.';
 const DIRECT_GUIDANCE = SEARCH_RULE +
-  ' Call EpisodicRecall directly with session_scope="current" and distinctive keywords.';
+  ' Call EpisodicRecall directly with session_scope="current".';
 const DEFERRED_GUIDANCE = SEARCH_RULE +
-  ' If EpisodicRecall is listed, call it directly. Otherwise load it first via ToolSearch with query="select:EpisodicRecall". Use session_scope="current" and distinctive keywords.';
+  ' If EpisodicRecall is listed, call it directly. Otherwise load it first via ToolSearch with query="select:EpisodicRecall". Use session_scope="current".';
 
 function stripGuidance(content: string): string {
   if (!content.startsWith(AUTO_HANDOFF_PREFIX)) return content;
