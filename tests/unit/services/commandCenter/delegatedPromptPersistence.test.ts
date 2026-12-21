@@ -84,6 +84,35 @@ vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
     saveTodos: async () => {},
   }),
 }));
+// Keep the real approval and Bash receipt paths, but never start a download.
+vi.mock('../../../../src/host/tools/modules/shell/foregroundCommand', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../src/host/tools/modules/shell/foregroundCommand')>();
+  return {
+    ...actual,
+    runForegroundCommand: async (options: Parameters<typeof actual.runForegroundCommand>[0]) => {
+      if (options.command.includes('curl -f ')) {
+        throw Object.assign(new Error('Command failed with exit code 7'), {
+          code: 7, stdout: '', stderr: 'curl: (7) Failed to connect to 127.0.0.1', durationMs: 1,
+        });
+      }
+      return actual.runForegroundCommand(options);
+    },
+  };
+});
+// A wake runs user-configured scripts and queues suggestions and conversation
+// judgment outside ModelRouter.inference. Keep both independent of the worker's HOME.
+vi.mock('../../../../src/host/hooks/configParser', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()), loadAllHooksConfig: async () => [],
+}));
+vi.mock('../../../../src/host/model/quickModel', async (importOriginal) => {
+  const unavailable = async () => ({ success: false, failureReason: 'not_configured', attempts: 0 });
+  return {
+    ...(await importOriginal<Record<string, unknown>>()),
+    isQuickModelAvailable: () => false,
+    quickTask: unavailable,
+    memoryTask: unavailable,
+  };
+});
 // The foreground wake can start language servers in the temporary workspace.
 // These external processes outlive the SQLite fixture on a loaded worker.
 vi.mock('../../../../src/host/agent/orchestrator/workspaceServices', async (importOriginal) => ({
