@@ -83,12 +83,14 @@ async function afterChoice(content: string) {
 it('keeps the user approval decision when replacing a delegated PPT preview plan', async () => {
   messages.getMessages.mockResolvedValue([first]);
   userWantsApproval.mockResolvedValue(true);
-  await executeDelegateTask({ ...args, confirm_before_run: false }, ctx, allow);
+  const outputs = [{ format: 'png' }, { format: 'png' }, { format: 'png' }];
+  await executeDelegateTask({ ...args, outputs, confirm_before_run: false }, ctx, allow);
   expect(userWantsApproval).toHaveBeenCalledWith([first], args.prompt, {
     working: ctx.workingDir, project: scope.primaryRoot,
   }, ctx.sessionId, ctx.abortSignal);
   const child = getSessionCommandCenter().list('chat')[0];
   expect(child.options?.confirmBeforeRun).toBe(true);
+  expect(child.options?.requestedOutputs).toEqual({ outputs, inputs: [] });
   expect(child.prompt).toContain('frontend-slides/scripts/theme-samples.mjs');
 });
 
