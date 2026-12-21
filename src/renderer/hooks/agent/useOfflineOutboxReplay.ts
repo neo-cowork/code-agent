@@ -92,7 +92,9 @@ export function useOfflineOutboxReplay(params: {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
     const failure = getOfflineOutboxFailureRevision(currentSessionId, clientMessageId);
-    const cameBackOnline = failure !== undefined && onlineTick > failure.onlineTick && serverStatus === 'ok';
+    // After a page reload the in-memory failure revision is gone. A browser
+    // online event in this document postdates the restored pending message.
+    const cameBackOnline = onlineTick > (failure?.onlineTick ?? 0) && serverStatus === 'ok';
     const streamReady = eventStreamRevision >= 1 && (
       failure ? eventStreamRevision > failure.eventStreamRevision : serverStatus === 'ok'
     );
