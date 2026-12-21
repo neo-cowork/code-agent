@@ -6,6 +6,8 @@ import { getSessionManager } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
 import { describeWorkFailure } from './workFailureDescription';
 import { toSpokenSummary } from './voiceNarration';
+import { formatSessionTaskResultLine, formatSessionTaskResultStatusWord } from '../../../shared/constants/sessionCommandCenter';
+import { resolveSessionTaskResultLocale } from '../commandCenter/sessionTaskResultLocale';
 import { VOICE_CONCLUSION_LOOKBACK_MESSAGES } from '../../../shared/constants/voice';
 import { normalizeBackgroundTaskReportText } from '../commandCenter/backgroundTaskReportCleanup';
 
@@ -63,6 +65,7 @@ export async function projectVoiceTaskTerminalResult(
     const rawSummary = await resolveSummary(neoSessionId, item, status, failure, conclusion);
     const summary = normalizeBackgroundTaskReportText(rawSummary, session?.workingDirectory) ?? rawSummary;
     const resultStatus = projectedStatus(status);
+    const locale = resolveSessionTaskResultLocale();
     const artifacts = collectDeliverableFileArtifacts(toolResults);
     const messageId = `voice-task-result-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const dispatchMessage = session?.messages.find((message) => (
@@ -79,7 +82,7 @@ export async function projectVoiceTaskTerminalResult(
     await getSessionManager().addMessageToSession(neoSessionId, {
       id: messageId,
       role: 'system',
-      content: `[任务结果] ${item.title}｜${resultStatus}｜${summary}`,
+      content: formatSessionTaskResultLine[locale](item.title, formatSessionTaskResultStatusWord(resultStatus, locale), summary),
       timestamp: Date.now(),
       metadata: {
         source: 'voice',

@@ -20,6 +20,12 @@ const sessionManager = vi.hoisted(() => ({
   })),
 }));
 
+const language = vi.hoisted(() => vi.fn(() => 'zh'));
+
+vi.mock('../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({ getSettings: () => ({ ui: { language: language() } }) }),
+}));
+
 const log = vi.hoisted(() => ({ warn: vi.fn() }));
 
 vi.mock('../../src/host/services/infra/sessionManager', () => ({
@@ -87,11 +93,11 @@ beforeEach(() => {
 
 describe('voice task result projector', () => {
   it.each([
-    ['done', 'completed'],
-    ['unverified', 'unverified'],
-    ['failed', 'failed'],
-    ['cancelled', 'cancelled'],
-  ] as const)('把 %s 统一写成 agent-result 终态记录', async (status, projected) => {
+    ['done', 'completed', '已完成'],
+    ['unverified', 'unverified', '未核实'],
+    ['failed', 'failed', '已失败'],
+    ['cancelled', 'cancelled', '已取消'],
+  ] as const)('把 %s 统一写成 agent-result 终态记录', async (status, projected, word) => {
     await projectVoiceTaskTerminalResult('session-1', item('用户停止了任务'), status);
 
     const message = sessionManager.addMessageToSession.mock.calls[0]?.[1];
@@ -101,12 +107,20 @@ describe('voice task result projector', () => {
       shortName: '季度复盘',
       status: projected,
     }));
-    expect(message?.content).toContain(`[任务结果] 季度复盘｜${projected}｜`);
+    expect(message?.content).toContain(`[任务结果] 季度复盘｜${word}｜`);
     expect(message?.metadata?.voiceWorkSettled).toEqual({
       workItemId: 'voice-work-1',
       title: '季度复盘',
       outcome: status,
     });
+  });
+
+  it('uses the English result line for unverified work', async () => {
+    language.mockReturnValueOnce('en');
+    await projectVoiceTaskTerminalResult('session-1', { ...item(), title: 'Review' }, 'unverified', undefined, 'Check pending.');
+    const message = sessionManager.addMessageToSession.mock.calls[0]?.[1];
+    expect(message?.content).toBe('[Task result] Review | not verified | Check pending.');
+    expect(message?.metadata?.backgroundTaskResult?.status).toBe('unverified');
   });
 
   it('settlement 找不到派活锚点时写结构化 host 日志', async () => {
