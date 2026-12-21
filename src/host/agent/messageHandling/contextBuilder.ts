@@ -3,6 +3,7 @@
 // ============================================================================
 
 import * as os from 'os';
+import { readPromptClock } from '../../prompts/promptClock';
 import { formatTodayAnchor } from '../../../shared/todayAnchor';
 import { execSync } from 'child_process';
 import { getAppName, getAppVersion, isPackaged } from '../../platform/appPaths';
@@ -145,7 +146,7 @@ function renderGitContext(git: GitContextInfo): string {
  * Build environment info block (Claude Code style <env> block)
  * Injected once per prompt assembly — ~100-250 tokens, zero tool calls saved.
  *
- * 工作目录和能力列表不变时，<env> 在主机本地同一天内保持字节稳定。
+ * 工作目录和能力列表不变时，<env> 在同一时区的同一天内保持字节稳定。
  * 本地午夜后首次构建时重建一次，日期每天只引起一次前缀缓存未命中，
  * 与系统提示词的日期锚点同步。易变的 git 状态由 buildGitStatusBlock 注入动态尾巴。
  *
@@ -156,11 +157,10 @@ function renderGitContext(git: GitContextInfo): string {
 const environmentBlockCache = new Map<string, string>();
 
 function buildEnvironmentBlock(workingDirectory: string, foregroundToolFace: boolean): string {
-  const now = new Date();
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const { now, timeZone } = readPromptClock();
   const today = formatTodayAnchor(now, timeZone).isoDate;
   const caps = foregroundToolFace ? null : getEnvCapabilities();
-  const cacheKey = `${today}\0${workingDirectory}\0${caps ? caps.map((c) => c.name).join(',') : '\x01caps-pending'}`;
+  const cacheKey = `${today}\0${timeZone}\0${workingDirectory}\0${caps ? caps.map((c) => c.name).join(',') : '\x01caps-pending'}`;
   const cached = environmentBlockCache.get(cacheKey);
   if (cached !== undefined) return cached;
 

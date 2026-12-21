@@ -319,6 +319,7 @@ describe('buildCronAgentPrompt urgencyCriteria（N-CRON-MORNING-TRIAGE-URGENCY-R
   const ANCHOR = {
     prompt: "Today's date: 2099-12-31 (Thursday).",
     isoDate: '2099-12-31',
+    weekday: '星期四',
     year: 2099,
     month: 12,
     day: 31,
@@ -334,7 +335,7 @@ describe('buildCronAgentPrompt urgencyCriteria（N-CRON-MORNING-TRIAGE-URGENCY-R
   const hp = (t: string) => hostParts.find((x) => x.type === t)?.value;
   const hostLocal = `${hp('year')}-${hp('month')}-${hp('day')} ${hp('hour')}:${hp('minute')}`;
   const timeAnchor =
-    `【当前时间】2026-09-30T00:00:00.000Z（UTC）。时区 ${hostZone}，当地时间 ${hostLocal}，今天本地日期是 2099-12-31。`
+    `【当前时间】2026-09-30T00:00:00.000Z（UTC）。时区 ${hostZone}，当地时间 ${hostLocal}，今天本地日期是 2099-12-31（星期四）。`
     + `若要按「今天/本地当天」查询时间戳，直接用这两个算好的值，不要自己换算年份：`
     + `今天本地 00:00 = ${todayEpoch}（Unix 秒），次日本地 00:00 = ${tomorrowEpoch}（Unix 秒）。`
     + '其他相对时间以【当前时间】为基准，不要用你训练时的日期。';
@@ -404,6 +405,7 @@ describe('buildCronAgentPrompt notifyWhen（N-CRON-RESTATE-HUMAN-WHEN）', () =>
   // 与 urgencyCriteria 使用同一套冻结锚点的方式，固定 notifyWhen 缺席时的完整模板。
   const ANCHOR = {
     isoDate: '2099-12-31',
+    weekday: '星期四',
     year: 2099,
     month: 12,
     day: 31,
@@ -419,7 +421,7 @@ describe('buildCronAgentPrompt notifyWhen（N-CRON-RESTATE-HUMAN-WHEN）', () =>
   const hp = (t: string) => hostParts.find((x) => x.type === t)?.value;
   const hostLocal = `${hp('year')}-${hp('month')}-${hp('day')} ${hp('hour')}:${hp('minute')}`;
   const timeAnchor =
-    `【当前时间】2026-09-30T00:00:00.000Z（UTC）。时区 ${hostZone}，当地时间 ${hostLocal}，今天本地日期是 2099-12-31。`
+    `【当前时间】2026-09-30T00:00:00.000Z（UTC）。时区 ${hostZone}，当地时间 ${hostLocal}，今天本地日期是 2099-12-31（星期四）。`
     + `若要按「今天/本地当天」查询时间戳，直接用这两个算好的值，不要自己换算年份：`
     + `今天本地 00:00 = ${todayEpoch}（Unix 秒），次日本地 00:00 = ${tomorrowEpoch}（Unix 秒）。`
     + '其他相对时间以【当前时间】为基准，不要用你训练时的日期。';

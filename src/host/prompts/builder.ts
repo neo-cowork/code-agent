@@ -22,6 +22,7 @@ import {
   needsGameArtifactContract,
 } from './artifactGeneration';
 import { DYNAMIC_BOUNDARY_MARKER } from './cacheBreakDetection';
+import { readPromptClock } from './promptClock';
 import { formatTodayAnchor } from '../../shared/todayAnchor';
 import { applyOverlays, type OverlayConfig } from './overlayEngine';
 import { type PromptProfile, type PromptContext, getProfileOverlays } from './profiles';
@@ -109,6 +110,7 @@ export function buildPrompt(memoryMode: SessionMemoryMode = 'auto'): string {
   }
 
   const promptLanguage = readPromptLanguage();
+  const { now, timeZone } = readPromptClock();
   const replyDirective = replyLanguageDirective(promptLanguage);
 
   // Stable prefix (cacheable across turns)
@@ -119,7 +121,7 @@ export function buildPrompt(memoryMode: SessionMemoryMode = 'auto'): string {
     ...(replyDirective ? [replyDirective] : []),
     CITATION_CONVENTIONS,
     ...getToolDescriptions(),
-    formatTodayAnchor(new Date(), undefined, promptLanguage).prompt,
+    formatTodayAnchor(now, timeZone, promptLanguage).prompt,
   ].join('\n\n');
   // Dynamic section (rules 等；GENERATIVE_UI_PROMPT 改为按意图注入)
   const dynamicSection = [
