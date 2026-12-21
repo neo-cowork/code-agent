@@ -647,6 +647,42 @@ describe('SubagentExecutor text tool-call repair', () => {
   const bashText = (command: string) => `Calling Bash(${JSON.stringify({ command })})`;
   const bashTurn = (command: string) => toolResponse([{ id: command, name: 'Bash', arguments: { command } }]);
 
+  it.each([false, true])('requires the single-quoted copy action when copy runs: %s', async (copied) => {
+    const { request, events } = createHarness();
+    request.config.availableTools = ['Bash'];
+    mocks.responses.push(
+      textResponse(`Calling Bash({'command':'${copy}'})`),
+      bashTurn(copied ? copy : count),
+      textResponse('Copied the summary.'),
+    );
+    const result = await new SubagentExecutor().execute(request);
+    expect(result).toMatchObject({ success: copied, toolCallCount: 1 });
+    expect(mocks.toolExecute.mock.calls[0][1]).toMatchObject({ command: copied ? copy : count });
+    if (copied) return;
+    expect(events.find(e => e.type === 'subagent_run_end')?.data.status).toBe('failed');
+    expect(result.error).toContain('file copy did not run');
+    const notice = formatManagedAgentNotification({
+      id: request.context.executionAgentId, role: 'helper', treeId: request.context.sessionId,
+      task: request.prompt, status: result.success ? 'completed' : 'failed', result, error: result.error,
+      promise: Promise.resolve(result), abortController: new AbortController(), messageQueue: [], createdAt: 1,
+    });
+    expect(notice).toContain('"status": "failed"');
+    expect(notice).toContain('file copy did not run');
+    expect(notice).not.toContain('Copied the summary.');
+    expect(notice).not.toContain('completed');
+  });
+
+  it('does not clear undecodable arguments with an unrelated count', async () => {
+    const { request } = createHarness();
+    request.config.availableTools = ['Bash'];
+    mocks.responses.push(
+      textResponse(`Calling Bash({command: ['${copy}']})`),
+      bashTurn(count),
+      textResponse('Copied the summary.'),
+    );
+    expect(await new SubagentExecutor().execute(request)).toMatchObject({ success: false, output: '' });
+  });
+
   it.each([false, true])('accounts for both headers in one reply when copy runs: %s', async (copied) => {
     const { request } = createHarness();
     request.config.availableTools = ['Write', 'Bash'];
@@ -694,6 +730,7 @@ describe('SubagentExecutor text tool-call repair', () => {
   });
 
   it.each<[string, string, Record<string, unknown>]>([
+    ['Calling Bash(', 'Bash', { command: 'ls -la' }],
     ['Calling Bash(ls -la)', 'Bash', { command: 'ls -la' }],
     ['Calling Bash({"comm', 'Bash', { command: 'ls -la' }],
     ['Calling Write(', 'Write', note],

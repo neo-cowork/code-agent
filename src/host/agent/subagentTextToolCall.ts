@@ -11,6 +11,7 @@ export interface TextCall {
   toolName: string;
   segment?: Segment;
   literalCommand?: string;
+  bareHeader?: boolean;
   filePath?: string;
   needsExecution: boolean;
 }
@@ -30,7 +31,18 @@ function stringArgument(args: string, key: 'command' | 'file_path' | 'path'): st
 function requestedShellSteps(toolName: string, args: string): TextCall[] {
   const step = { toolName, needsExecution: true };
   const raw = args.trim();
-  const command = raw.startsWith('{') ? stringArgument(raw, 'command') : raw.replace(/\)$/, '').trim();
+  // Only a header cut off before the command value can recover by name.
+  // A nonempty but undecodable action must stay pending.
+  const payload = raw.replace(/\)$/, '').trim();
+  const prefix = /^\{\s*["']?(\w*)$/.exec(payload);
+  if (!payload || (prefix && 'command'.startsWith(prefix[1]))) {
+    return [{ ...step, bareHeader: true }];
+  }
+  // Accept a simple single-quoted command without rewriting shell quotes
+  // or evaluating model text. Ambiguous escaping is left unresolved.
+  const command = raw.startsWith('{')
+    ? /^\{\s*(?:'command'|"command")\s*:\s*'([^'\\]+)'\s*\}$/.exec(payload)?.[1] ?? stringArgument(raw, 'command')
+    : payload;
   if (!command) return [step];
   // The shell parser exposes heredoc body lines as segments. Remove only
   // a terminal, unredirected verification heredoc from an incomplete call.
@@ -108,9 +120,7 @@ export function textToolCallMatcher(call: ToolCall, cwd: string): (pending: Text
     if (shell) {
       if (pending.literalCommand) return pending.literalCommand === actual;
       const expected = pending.segment;
-      // An incomplete header with no identifiable target can only be
-      // corroborated by a later successful call to this same tool.
-      if (!expected) return true;
+      if (!expected) return pending.bareHeader === true;
       if (!segments.some(segment => sameSegment(expected, segment, cwd))) return false;
       return proven || 'unverified';
     }
