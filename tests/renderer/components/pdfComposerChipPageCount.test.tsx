@@ -106,6 +106,30 @@ describe('PDF page sentence on the composer chip and the sent card', () => {
     expect(chip.textContent).not.toContain('pages');
   });
 
+  it.each([
+    ['zh', 1, '1 页'],
+    ['zh', 12, '12 页'],
+    ['en', 1, '1 page'],
+    ['en', 12, '12 pages'],
+  ] as const)('renders compact and full counts for %s, %i', (language, count, expected) => {
+    useAppStore.setState({ language });
+    const ref = createRef<ChatInputHandle>();
+    render(<ChatInput ref={ref} onSend={() => true} />);
+    act(() => { ref.current?.addAttachments([pdf(count)]); });
+
+    const chip = screen.getByRole('group', { name: 'contract.pdf' });
+    expect(chip.querySelector('[data-chip-label-tail]')?.textContent).toBe('.pdf');
+    const short = chip.querySelector('[data-chip-description-short]');
+    expect(short?.textContent).toBe(expected);
+    expect(short?.classList.contains('hidden')).toBe(false);
+    expect(short?.classList.contains('sm:hidden')).toBe(true);
+    const full = chip.querySelector('[data-chip-description]');
+    expect(full?.textContent).toBe(`PDF · ${expected}`);
+    expect(full?.classList.contains('hidden')).toBe(true);
+    expect(full?.classList.contains('sm:inline')).toBe(true);
+    expect(chip.getAttribute('aria-describedby')).toBe(full?.id);
+  });
+
   it('shows only the file name when a PDF has no page count', () => {
     const ref = createRef<ChatInputHandle>();
     render(<ChatInput ref={ref} onSend={() => true} />);
@@ -113,6 +137,9 @@ describe('PDF page sentence on the composer chip and the sent card', () => {
 
     expect(screen.getByText('contract.pdf')).toBeTruthy();
     expect(document.body.textContent).not.toContain('PDF ·');
+    const chip = screen.getByRole('group', { name: 'contract.pdf' });
+    expect(chip.querySelector('[data-chip-description-short]')).toBeNull();
+    expect(chip.hasAttribute('aria-describedby')).toBe(false);
   });
 
   it('english AttachmentBar uses one page and the plural sentence', () => {
