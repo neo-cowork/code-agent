@@ -371,49 +371,13 @@
     {
       "file": "src/renderer/components/PresentationPagePicker.tsx",
       "symbol": "PresentationPagePicker",
-      "literal": "`第 ${displayIndex + 1} 页 · ${pageTitle}`",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/PresentationPagePicker.tsx",
-      "symbol": "PresentationPagePicker",
-      "literal": "`第 ${selectedLocator.target.displayIndex + 1} 页`",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/PresentationPagePicker.tsx",
-      "symbol": "PresentationPagePicker",
       "literal": "正在生成逐页预览…\n        ",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/PresentationPagePicker.tsx",
-      "symbol": "PresentationPagePicker",
-      "literal": "第 ",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/PresentationPagePicker.tsx",
-      "symbol": "PresentationPagePicker",
-      "literal": "页 · ",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/PresentationPagePicker.tsx",
-      "symbol": "PresentationPagePicker",
-      "literal": "页",
       "status": "todo"
     },
     {
       "file": "src/renderer/components/PresentationPagePicker.tsx",
       "symbol": "loadPresentationPreview",
       "literal": "'PPT 逐页预览不可用'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/PresentationPagePicker.tsx",
-      "symbol": "pageTitle",
-      "literal": "`第 ${displayIndex + 1} 页`",
       "status": "todo"
     },
     {

@@ -7,6 +7,7 @@ import type {
 import { IPC_DOMAINS } from '@shared/ipc';
 import { resolveFileUrl } from '../utils/resolveFileUrl';
 import { LocalityFeedbackBar } from './LivePreview/LocalityFeedbackBar';
+import { interpolatePlural } from '../i18n/interpolate';
 import { useI18n } from '../hooks/useI18n';
 
 interface PresentationOutlinePage {
@@ -64,6 +65,8 @@ function outlineText(page: PresentationOutlinePage): string[] {
 
 export const PresentationPagePicker: React.FC<Props> = ({ title, filePath, outlinePages = [], preview }) => {
   const { t } = useI18n();
+  const copy = t.previewWorkspace.preview;
+  const slideLabel = (index: number) => copy.slideN.replace('{n}', String(index + 1));
   const [resolved, setResolved] = useState<PresentationPagePreviewResult | undefined>(preview);
   const [loading, setLoading] = useState(Boolean(filePath && !preview));
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -144,7 +147,7 @@ export const PresentationPagePicker: React.FC<Props> = ({ title, filePath, outli
       <div className="flex items-center gap-2 text-xs text-zinc-400">
         <Presentation className="h-4 w-4 text-badge-accent" />
         <span className="min-w-0 flex-1 truncate font-medium text-zinc-200" title={title}>{title}</span>
-        <span>{pages.length || outlinePages.length} 页</span>
+        <span>{interpolatePlural(copy.slides, pages.length || outlinePages.length)}</span>
       </div>
 
       {loading && (
@@ -170,7 +173,7 @@ export const PresentationPagePicker: React.FC<Props> = ({ title, filePath, outli
             const locator = 'locator' in page ? page.locator : undefined;
             const displayIndex = locator?.target.displayIndex ?? ('displayIndex' in page ? page.displayIndex : index);
             const screenshotPath = 'screenshotPath' in page ? page.screenshotPath : undefined;
-            const pageTitle = page.title || `第 ${displayIndex + 1} 页`;
+            const pageTitle = [slideLabel(displayIndex), page.title].filter(Boolean).join(' · ');
             return (
               <button
                 key={locator?.target.relationshipId || `${displayIndex}:${pageTitle}`}
@@ -186,7 +189,7 @@ export const PresentationPagePicker: React.FC<Props> = ({ title, filePath, outli
                 {screenshotsReady && screenshotPath ? (
                   <img
                     src={resolveFileUrl(screenshotPath)}
-                    alt={`第 ${displayIndex + 1} 页 · ${pageTitle}`}
+                    alt={pageTitle}
                     className="w-full bg-zinc-950 object-contain"
                   />
                 ) : (
@@ -195,7 +198,7 @@ export const PresentationPagePicker: React.FC<Props> = ({ title, filePath, outli
                   </div>
                 )}
                 <div className="border-t border-white/[0.06] px-2 py-1.5 text-[11px] text-zinc-300">
-                  第 {displayIndex + 1} 页 · {pageTitle}
+                  {pageTitle}
                 </div>
               </button>
             );
@@ -207,7 +210,7 @@ export const PresentationPagePicker: React.FC<Props> = ({ title, filePath, outli
         <div className="mt-3">
           <LocalityFeedbackBar
             locator={selectedLocator}
-            locationLabel={`第 ${selectedLocator.target.displayIndex + 1} 页`}
+            locationLabel={slideLabel(selectedLocator.target.displayIndex)}
           />
         </div>
       )}
