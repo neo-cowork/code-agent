@@ -9,6 +9,7 @@ interface Deliverable {
   stream?: string;
   submission?: TeamPost;
   latest?: TeamPost;
+  returns: TeamPost[];
   done: boolean;
 }
 
@@ -36,28 +37,32 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
   // take precedence, including multiple tasks delivered to the same owner.
   for (const post of posts) {
     if (post.memberId) last.set(post.memberId, post);
-    const task: Deliverable = tasks.get(post.taskId) ?? { id: post.taskId, done: false };
+    const task: Deliverable = tasks.get(post.taskId) ?? { id: post.taskId, returns: [], done: false };
     task.stream = post.workstreamId;
     if (post.kind === 'assign') task.owner = post.audience.length === 1 ? post.audience[0] : undefined;
     if (post.kind === 'submit') {
       task.owner = post.memberId;
       task.submission = post;
+      task.returns = [];
       task.done = post.audience.length === 0;
     } else if (post.kind === 'accept' || post.kind === 'return') {
       if (!task.submission || !post.version || post.version !== task.submission.version
         || !post.originalPostIds.includes(task.submission.postId)) continue;
-      task.done = post.kind === 'accept';
+      // One reviewer cannot clear another reviewer's outstanding return.
+      if (post.kind === 'return') task.returns.push(post);
+      task.done = post.kind === 'accept' && task.returns.length === 0;
     } else {
       task.submission = undefined;
+      task.returns = [];
       task.done = false;
     }
-    task.latest = post;
+    task.latest = task.returns.at(-1) ?? post;
     tasks.set(task.id, task);
   }
   const owners = new Set([...tasks.values()].map(task => task.owner));
   for (const row of members) {
     if (!row.isLead && !owners.has(row.key) && !tasks.has(row.key)) {
-      tasks.set(row.key, { id: row.key, owner: row.key, done: false });
+      tasks.set(row.key, { id: row.key, owner: row.key, returns: [], done: false });
     }
   }
   const all = [...tasks.values()];

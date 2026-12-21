@@ -204,3 +204,43 @@ it.each(['single_helper', 'recipe'])('keeps %s on the ordinary member path', asy
   expect(screen.queryByRole('region', { name: 'Public history' })).toBeNull();
   expect(reads).toEqual([]);
 });
+
+it('returns to post six after following, jumping and receiving another page without reading it', async () => {
+  seed();
+  render(<SessionAgentsPanel />);
+  await screen.findByText(/6 posts/);
+  const list = within(history()).getByRole('list');
+  Object.defineProperties(list, { scrollHeight: { value: 600, configurable: true }, clientHeight: { value: 200 } });
+  list.scrollTop = 400;
+  fireEvent.click(screen.getByRole('button', { name: 'Original post 5' }));
+  for (let seq = 7; seq <= 60; seq++) append(seq);
+  Object.defineProperty(list, 'scrollHeight', { value: 6000 });
+  sync();
+  await screen.findByText(/60 posts/);
+  fireEvent.click(screen.getByText('Back to reading position'));
+  expect(list.scrollTop).toBe(400);
+  expect(screen.getByText('First unread').closest('li')?.dataset.seq).toBe('7');
+  expect(screen.getByRole('button', { name: 'Following paused' })).toBeTruthy();
+});
+
+it.each([true, false])('keeps a multicast return outstanding until revision, return first %s', async first => {
+  for (let seq = 1; seq <= 4; seq++) append(seq);
+  const submission = { kind: 'submit', memberId: id(1), taskId: id(1), audience: [id(2), id(3)], version: 'v1' } as const;
+  append(5, { ...submission, audience: [...submission.audience] });
+  for (const seq of [6, 7]) {
+    const returned = (seq === 6) === first;
+    append(seq, { kind: returned ? 'return' : 'accept', memberId: id(returned ? 2 : 3), taskId: id(1),
+      version: 'v1', audience: [id(1)], originalPostIds: [ref(5)] });
+  }
+  render(<SessionAgentsPanel />);
+  await screen.findByText(/7 posts/);
+  expect(within(history()).getByRole('status').textContent).toContain('0/5');
+  const pin = within(history()).getByRole('button', { name: /Returned for revision/ });
+  fireEvent.click(pin);
+  expect(document.activeElement?.getAttribute('data-seq')).toBe(first ? '6' : '7');
+  append(8, { ...submission, version: 'v2', audience: [...submission.audience] });
+  sync();
+  await screen.findByText(/8 posts/);
+  expect(within(history()).queryByRole('button', { name: /Returned for revision/ })).toBeNull();
+  expect(within(history()).getByRole('status').textContent).toContain('0/5');
+});

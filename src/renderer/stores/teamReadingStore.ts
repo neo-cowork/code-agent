@@ -1,5 +1,4 @@
 import { create } from 'zustand';
-
 import { createJSONStorage, persist } from 'zustand/middleware';
 
 const filters = { member: '', sender: '', recipient: '', task: '', search: '' };
@@ -8,15 +7,16 @@ type Reading = typeof initialReading;
 type Position = Reading & { back?: Reading; target?: number };
 interface ReadingStore {
   positions: Record<string, Position>;
-  jump: (key: string, seq: number) => void;
+  jump: (key: string, seq: number, top?: number) => void;
   save: (key: string, position: Position) => void;
 }
 
 export const useTeamReadingStore = create<ReadingStore>()(persist((set, get) => ({
   positions: {},
-  jump: (key, target) => {
+  jump: (key, target, top) => {
     const current = get().positions[key] ?? initialReading;
-    get().save(key, { ...initialReading, seen: current.seen, following: false, target, back: current.back ?? current });
+    const back = current.back ?? { ...current, top: top ?? current.top };
+    get().save(key, { ...initialReading, seen: current.seen, following: false, target, back });
   },
   save: (key, position) => set(({ positions }) => {
     const next = { ...positions };

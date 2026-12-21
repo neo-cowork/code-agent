@@ -26,7 +26,7 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
   const filtered = Boolean(member || sender || recipient || task || search);
   const update = (patch: Partial<typeof position>) => save(key, { ...position, ...patch });
   const jump = (seq: number) => {
-    useTeamReadingStore.getState().jump(key, seq);
+    useTeamReadingStore.getState().jump(key, seq, list.current?.scrollTop);
   };
   const describe = (post: TeamPost) => [
     titles.get(post.taskId), c.kinds[post.kind],
@@ -55,7 +55,8 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
       }
     } else if (following) {
       node.scrollTop = node.scrollHeight;
-      if (!filtered && latest > seen) update({ seen: latest });
+      const nextSeen = filtered ? seen : Math.max(seen, latest);
+      if (top !== node.scrollTop || nextSeen !== seen) update({ seen: nextSeen, top: node.scrollTop });
     } else {
       node.scrollTop = top;
     }
@@ -82,11 +83,11 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
           window.dispatchEvent(new CustomEvent('team-show-approval', { detail: row.key }));
         }}>{c.approval} · {names.get(row.key)}</Button>
       ))}
-      {all.map(({ latest: post, id }) => post?.kind === 'return' && (
-        <Button key={id} size="sm" variant="secondary" className="text-badge-warning" onClick={() => jump(post.seq)}>
+      {all.flatMap(({ returns, id }) => returns.map(post => (
+        <Button key={post.postId} size="sm" variant="secondary" className="text-badge-warning" onClick={() => jump(post.seq)}>
           {c.kinds.return} · {titles.get(id)} · {post.seq}
         </Button>
-      ))}
+      )))}
       {select('member', names)}
       <details className="rounded-lg bg-zinc-900/60 p-2">
         <summary className="cursor-pointer">{c.progress} · {ratio(mine)}</summary>
@@ -114,9 +115,13 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
           {following ? c.follow : c.paused}
         </Button>
         {filtered && <Button size="sm" variant="ghost" onClick={() => save(key, { ...initialReading, seen, following, top })}>{c.clear}</Button>}
-        {back && <Button size="sm" variant="secondary" onClick={() => { save(key, back); list.current?.focus(); }}>{c.back}</Button>}
+        {back && <Button size="sm" variant="secondary" onClick={() => {
+          // A return is navigation, not consent to consume posts received while away.
+          save(key, { ...back, following: back.following && latest <= back.seen });
+          list.current?.focus();
+        }}>{c.back}</Button>}
       </div>
-      {!visible.length && !record.failed && <p>{posts.length ? c.noMatch : c.empty}</p>}
+      {!visible.length && !record.incomplete && <p>{posts.length ? c.noMatch : c.empty}</p>}
       <ol ref={list} tabIndex={0} aria-label={c.title} className="relative max-h-56 overflow-y-auto rounded-lg bg-zinc-950/40"
         onScroll={event => {
           const node = event.currentTarget;
