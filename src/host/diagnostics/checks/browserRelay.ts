@@ -37,6 +37,7 @@ export function checkBrowserRelay(
     category: 'provider_health' as const,
     name: names.browserRelay,
     details: protocol,
+    includeDetailsInText: true,
   };
 
   if (state.status === 'connected') {

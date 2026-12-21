@@ -43,6 +43,7 @@ export function checkConfigDir(): DoctorItem {
     status: exists ? 'pass' : 'warn',
     message: exists ? copy.folderFound : copy.folderMissing,
     details: configDir,
+    includeDetailsInText: exists,
     suggestion: exists ? undefined : copy.configDirAutoCreated,
     fix: exists ? undefined : { code: DOCTOR_FIX_CODES.OPEN_DATA_DIRECTORY },
   };
@@ -94,6 +95,7 @@ export async function checkDatabase(): Promise<DoctorItem> {
         status: 'fail',
         message: `${sizeMB} MB · ${copy.needsRepair}`,
         details: `${dbPath}\n${extras}\nsessions schema missing: ${missingColumns.join(', ')}`,
+        includeDetailsInText: true,
         suggestion: copy.restartForMigration,
         fix: { code: DOCTOR_FIX_CODES.OPEN_DATA_DIRECTORY },
       };
@@ -108,6 +110,7 @@ export async function checkDatabase(): Promise<DoctorItem> {
       status: integrityFailed ? 'warn' : 'pass',
       message: `${sizeMB} MB · ${readonly ? copy.readOnly : integrityFailed ? copy.needsRepair : copy.normal}`,
       details: `${dbPath}\n${extras}`,
+      includeDetailsInText: true,
       suggestion: integrityFailed
         ? readonly
           ? copy.readOnlySuggestion

@@ -58,6 +58,7 @@ export function checkProviderHealth(): DoctorItem[] {
       status,
       message: copy[health.status] ?? copy.unknown,
       details: `${health.status} · p50 ${health.latencyP50}ms · err ${errorRatePct}%\nconsecutiveErrors=${health.consecutiveErrors}, p95=${health.latencyP95}ms, ${backendProcess}`,
+      includeDetailsInText: true,
       suggestion,
       fix: status === 'pass' ? undefined : { code: DOCTOR_FIX_CODES.OPEN_PROVIDER_SETTINGS },
     });

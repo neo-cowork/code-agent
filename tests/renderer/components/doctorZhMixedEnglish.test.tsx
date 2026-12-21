@@ -135,9 +135,12 @@ async function environmentChecks() {
   expect(database.map(item => item.status)).toEqual(['warn', 'warn', 'fail', 'pass', 'warn', 'warn', 'fail']);
   for (const item of [...config, ...disk, ...database]) {
     expect(item.details).toContain('diagnostic-data');
-    expect(formatDoctorMessage(item)).toBe(item.message);
+    expect(formatDoctorMessage(item)).toContain(item.message);
     expect(item.message).not.toMatch(/diagnostic-data|quick_check|ledger_corrupt|backups|mode /);
   }
+  expect(formatDoctorMessage(config[1])).toContain('diagnostic-data');
+  expect(formatDoctorMessage(database[2])).toContain('sessions schema missing: id, title, is_deleted, is_archived');
+  expect(formatDoctorMessage(database[3])).toContain('ledger_corrupt 0');
   const copy = doctorCopy().environment;
   expect(database.slice(3, 6).map(item => item.message)).toEqual(
     [copy.normal, copy.readOnly, copy.needsRepair].map(label => `0.0 MB · ${label}`),
@@ -163,6 +166,8 @@ function healthChecks() {
     }
   }
   expect(items).toHaveLength(16);
+  expect(formatDoctorMessage(items[1])).toContain('p50 1ms · err 0.0%');
+  expect(formatDoctorMessage(items[6])).toContain('protocol 2.2 · 0 connection(s), 0 active lease(s)');
   return items;
 }
 
@@ -293,6 +298,48 @@ async function networkChecks() {
   return [...rows, ...unconfigured];
 }
 
+const reasons: Record<QuickModelFailureReason, number | undefined> = {
+  not_configured: undefined, limiter_unavailable: undefined, rate_limited: 429,
+  server_error: 503, http_error: 400, auth_failed: 401, invalid_response: 200,
+  empty_response: 200, truncated_response: 200, transport_error: undefined,
+};
+
+it('renders plain English fast model failures without internal reason codes', async () => {
+  updates.language.mockReturnValue('en');
+  try {
+    window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    Element.prototype.scrollIntoView = vi.fn();
+    const items = Object.entries(reasons).flatMap(([failureReason, status]) => {
+      quick.getQuickModelFailure.mockReturnValueOnce({ failureReason, status });
+      return checkQuickModelAuth();
+    });
+    useDoctorStore.setState({
+      isRunning: false, runningCategory: null, lastError: null, startupCheckDone: true,
+      report: { timestamp: 1_720_000_000_000, durationMs: 1200, items,
+        summary: { pass: 0, fail: items.length, skip: 0, warn: 0 } },
+    });
+    useAppStore.setState({ language: 'en', cloudUIStrings: null, settingsInitialTab: 'doctor' });
+    render(<SettingsModal />);
+    const header = await screen.findByTestId('doctor-recheck-provider_health', {}, { timeout: 10000 });
+    const rows = Array.from(header.parentElement!.nextElementSibling!.children);
+    expect(rows).toHaveLength(Object.keys(reasons).length);
+    const messages = rows.map(row => {
+      const button = row.querySelector('button')!;
+      expect(row.textContent).toContain('Suggestion:');
+      fireEvent.click(button);
+      expect(row.textContent).not.toContain('Suggestion:');
+      return button.children[1].children[1].textContent;
+    });
+    expect(messages).toContainEqual(expect.stringContaining('the server returned an error, HTTP 503'));
+    for (const message of messages) {
+      expect(message).toMatch(/^Fast model .+/);
+      expect(message).not.toMatch(/_|undefined|\p{Script=Han}/u);
+    }
+  } finally {
+    updates.language.mockReturnValue('zh');
+  }
+}, 20000);
+
 it('renders every Chinese doctor field without ordinary English words', async () => {
   window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
   Element.prototype.scrollIntoView = vi.fn();
@@ -314,11 +361,6 @@ it('renders every Chinese doctor field without ordinary English words', async ()
       items.push({ category: 'mcp', status: 'warn', name: text, message: text, suggestion: text });
     }
   }
-  const reasons: Record<QuickModelFailureReason, number | undefined> = {
-    not_configured: undefined, limiter_unavailable: undefined, rate_limited: 429,
-    server_error: 503, http_error: 400, auth_failed: 401, invalid_response: 200,
-    empty_response: 200, truncated_response: 200, transport_error: undefined,
-  };
   const quickItems = checkQuickModelAuth();
   quick.getQuickModelAuthFailure.mockReturnValueOnce({ provider: sentinel, model: sentinel, status: 401 });
   quickItems.push(...checkQuickModelAuth());
@@ -365,7 +407,7 @@ it('renders every Chinese doctor field without ordinary English words', async ()
       const mismatch = item.probeHttpStatus
         ? zh.settings.providerDoctor.probeAuthMismatch.replace('{status}', String(item.probeHttpStatus))
         : undefined;
-      if (!sandbox) checkField(message, mismatch ?? item.message, category === 'mcp' ? item.details : undefined);
+      if (!sandbox) checkField(message, mismatch ?? item.message);
       if (item.suggestion) {
         // The UI prefix is separate from the host field, including for English-only suggestions.
         const suggestion = row.children[1].querySelector('div')!.textContent ?? '';
@@ -401,6 +443,12 @@ it('renders every Chinese doctor field without ordinary English words', async ()
   checkRows('provider_health', quickItems);
   const rows = checkRows('mcp', items);
   expect(rows[0].textContent).toContain('memory-kv已连接 · 5 工具 · 1 资源');
-  expect(rows[1].textContent).toContain('git连接错误 · 错误：Connection refused');
+  expect(rows[1].querySelector('pre')?.textContent).toBe(rawError);
+  expect(formatDoctorMessage(items[1])).toContain(rawError);
+  const failed = rows[1].querySelector('button')!;
+  fireEvent.click(failed);
+  expect(rows[1].querySelector('pre')).toBeNull();
+  expect(failed.children[1].textContent).toBe('git连接错误');
+  expect(rows[1].textContent).not.toContain(rawError);
   expect(rows[2].textContent).toContain('MCP 服务器尚未配置任何 MCP 服务器');
 }, 20000);

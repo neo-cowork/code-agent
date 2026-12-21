@@ -21,6 +21,18 @@ const zhCallFailures: Record<CallFailure, string> = {
   transport_error: '网络传输失败',
 };
 
+const enCallFailures: Record<CallFailure, string> = {
+  not_configured: 'no fast model is configured',
+  limiter_unavailable: 'the rate limiter is unavailable',
+  rate_limited: 'too many requests',
+  server_error: 'the server returned an error',
+  http_error: 'the HTTP request failed',
+  auth_failed: 'sign-in failed',
+  empty_response: 'the response was empty',
+  truncated_response: 'the response was cut short',
+  transport_error: 'the connection failed',
+};
+
 interface DoctorCopy {
   runner: {
     overallTimeout: (seconds: string) => string;
@@ -77,7 +89,6 @@ interface DoctorCopy {
     listName: string;
     toolCount: (n: number) => string;
     resourceCount: (n: number) => string;
-    errorDetail: (msg: string) => string;
     connected: string;
     lazy: string;
     connecting: string;
@@ -218,7 +229,6 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       listName: 'MCP 服务器',
       toolCount: (n) => `${n} 工具`,
       resourceCount: (n) => `${n} 资源`,
-      errorDetail: (msg) => `错误：${msg}`,
       connected: '已连接',
       lazy: '懒加载（尚未触发首次调用）',
       connecting: '连接中',
@@ -342,7 +352,6 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       listName: 'MCP servers',
       toolCount: (n) => `${n} tools`,
       resourceCount: (n) => `${n} resources`,
-      errorDetail: (msg) => `error: ${msg}`,
       connected: 'Connected',
       lazy: 'Loads on first use (not called yet)',
       connecting: 'Connecting',
@@ -370,7 +379,7 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       modelLabel: (provider, model) => ` (${provider} / ${model})`,
       statusLabel: (status) => `, HTTP ${status}`,
       invalidResponse: ' returned an unexpected response format',
-      callFailed: (reason) => ` call failed: ${reason}`,
+      callFailed: (reason) => ` call failed: ${enCallFailures[reason]}`,
       degraded: (modelLabel, reasonLabel, statusLabel) =>
         `Fast model${modelLabel}${reasonLabel}${statusLabel}. Memory decisions or write-back may be degraded.`,
       degradedSuggestion: "Check the provider's endpoint, model compatibility and service status, then try again.",
