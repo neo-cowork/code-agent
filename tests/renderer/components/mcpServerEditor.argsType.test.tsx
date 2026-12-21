@@ -1,0 +1,91 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import {
+  McpServerEditor,
+  type McpServerConfig,
+} from '../../../src/renderer/components/features/settings/McpServerEditor';
+
+afterEach(cleanup);
+
+const stdio = { name: 'weekly', type: 'stdio', command: 'node' } as const;
+const valid = { ...stdio, args: ['weekly.js'] };
+const error = 'args 应为字符串数组，例如 ["weekly.js"]';
+
+function openEditor(initialConfig?: McpServerConfig) {
+  const onSave = vi.fn();
+  render(<McpServerEditor isOpen initialConfig={initialConfig} onClose={vi.fn()} onSave={onSave} />);
+  return onSave;
+}
+
+const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const clickSave = () => act(async () => {
+  click('保存');
+});
+const textarea = () => screen.getByRole('dialog').querySelector('textarea')!;
+const editJson = (value: string) => fireEvent.change(textarea(), { target: { value } });
+
+function expectForm(args: string) {
+  expect(screen.getByDisplayValue('weekly')).toBeTruthy();
+  expect(screen.getByDisplayValue('node')).toBeTruthy();
+  expect((screen.getByRole('textbox', { name: '参数' }) as HTMLTextAreaElement).value).toBe(args);
+}
+
+it('keeps the raw JSON draft on Form with string args and accepts an in-place repair', () => {
+  openEditor();
+  click('JSON');
+  const draft = '{"name":"weekly","type":"stdio","command":"node","args":"weekly.js"}';
+  editJson(draft);
+  click('表单');
+  expect(screen.getByText(error)).toBeTruthy();
+  expect(textarea().value).toBe(draft);
+  editJson(JSON.stringify(valid));
+  expect(screen.queryByText(error)).toBeNull();
+  click('表单');
+  expectForm('weekly.js');
+});
+
+it('round-trips valid args, name and command through Form → JSON → Form', () => {
+  openEditor(valid);
+  expectForm('weekly.js');
+  click('JSON');
+  expect(JSON.parse(textarea().value)).toEqual(valid);
+  click('表单');
+  expectForm('weekly.js');
+});
+
+it('opens Form with empty args when args are missing', () => {
+  openEditor(valid);
+  click('JSON');
+  editJson(JSON.stringify(stdio));
+  click('表单');
+  expectForm('');
+});
+
+it.each(['"weekly.js"', '[1]', '["ok",1]', 'null', '0', '{}', 'false'])(
+  'blocks JSON save and preserves the draft for args %s',
+  async (args) => {
+    const onSave = openEditor();
+    click('JSON');
+    const draft = JSON.stringify({ ...stdio, args: JSON.parse(args) }, null, 2);
+    editJson(draft);
+    await clickSave();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByText(error)).toBeTruthy();
+    expect(textarea().value).toBe(draft);
+  },
+);
+
+it('saves valid JSON args as a string array', async () => {
+  const onSave = openEditor();
+  click('JSON');
+  editJson(JSON.stringify(valid));
+  await clickSave();
+  expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ ...stdio, args: ['weekly.js'] }));
+});
+
+it('renders a malformed catalog prefill without joining a string', () => {
+  openEditor({ ...stdio, args: JSON.parse('"weekly.js"') });
+  expectForm('');
+});
