@@ -75,15 +75,26 @@ beforeEach(() => {
   useTeamReadingStore.setState({ positions: {} });
   useAppStore.setState({ language: 'en', pendingPermissionRequest: null, queuedPermissionRequests: {} });
   useSwarmStore.setState({ activeSessionId: undefined, activeRunId: undefined, activeTreeId: undefined, eventLog: [], agents: [] });
-  useSessionStore.setState({ currentSessionId: 'a', sessions: ['a','b'].map(session => ({
-    id: session, title: 'Brief', metadata: { teamLead: { roleId: 'plan', recipeId: 'brief', setAt: 1 } },
-  })) as ReturnType<typeof useSessionStore.getState>['sessions'] });
+  useSessionStore.setState({ currentSessionId: 'a', sessions: ['a', 'b'].map(session => ({
+    id: session, title: 'Brief', modelConfig: useAppStore.getState().modelConfig,
+    createdAt: 1, updatedAt: 1, messageCount: 0, turnCount: 0,
+    metadata: { teamLead: { roleId: 'plan', recipeId: 'brief', setAt: 1 } },
+  })) });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); db.close(); });
 const history = () => screen.getByRole('region', { name: 'Public history' });
 const sequences = () => Array.from(history().querySelectorAll('li'), li => Number(li.dataset.seq));
 const sync = () => fireEvent(window, new Event('online'));
 const select = (label: string, value: string) => fireEvent.change(screen.getByRole('combobox', { name: label }), { target: { value } });
+
+it.each(['zh', 'en'] as const)('shows local post time and preserves its exact instant in %s', async language => {
+  const time = new Date(2026, 0, 5, 9, 7, 42);
+  append(1, { recordedAt: time.getTime() });
+  useAppStore.setState({ language });
+  render(<SessionAgentsPanel />);
+  const label = await screen.findByText('2026/01/05 09:07', { selector: 'time' });
+  expect(label.getAttribute('datetime')).toBe(time.toISOString());
+});
 
 it('drives the conversation and panel with six members, waiting distinct from active, and scoped totals', async () => {
   seed();

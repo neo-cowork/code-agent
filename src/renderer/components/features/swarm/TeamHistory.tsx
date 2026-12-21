@@ -4,6 +4,7 @@ import { useI18n } from '../../../hooks/useI18n';
 import type { useTeamRecord } from '../../../hooks/useTeamRecord';
 import { initialReading, useTeamReadingStore } from '../../../stores/teamReadingStore';
 import { useMemberViewStore } from '../../../stores/memberViewStore';
+import { formatDateTime } from '../../../utils/formatDateTime';
 import type { teamProgress } from '../../../utils/teamProgress';
 import { Button } from '../../primitives/Button';
 import { Select } from '../../primitives/Select';
@@ -133,7 +134,7 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
           <li key={post.seq} data-seq={post.seq} tabIndex={-1} className="border-b border-zinc-800 p-2 leading-5 focus:ring-1 focus:ring-inset">
             {!following && post === unread && <strong className="block text-badge-accent">{c.unread}</strong>}
             <div className="text-zinc-400">{post.seq} · <time dateTime={new Date(post.recordedAt).toISOString()}>
-              {new Date(post.recordedAt).toLocaleString(language === 'zh' ? 'zh-CN' : 'en-US')}
+              {formatDateTime(post.recordedAt, language)}
             </time></div>
             {describe(post)}
             {post.originalPostIds.map(id => {
