@@ -7,7 +7,7 @@ import { useAppStore } from './stores/appStore';
 import { listRoles } from './services/rolesClient';
 import { useWorkbenchFocusStore } from './stores/workbenchFocusStore';
 import { useAuthStore, initializeAuthStore } from './stores/authStore';
-import { initializeAgentRegistryStore } from './stores/agentRegistryStore';
+import { initializeAgentRegistryStore, useAgentRegistryStore } from './stores/agentRegistryStore';
 import { useSessionStore } from './stores/sessionStore';
 import { initializeStatusStore } from './stores/statusStore';
 import { Sidebar } from './components/Sidebar';
@@ -506,9 +506,15 @@ export const App: React.FC = () => {
       }
     };
     const initial = loadSettings();
-    return registerBootSettingsRetry(async () => {
+    return registerBootSettingsRetry(async (canRestoreSession) => {
       await initial;
       if (!useAppStore.getState().settingsLoaded) await loadSettings();
+      const registry = useAgentRegistryStore.getState();
+      if (registry.loadError) void registry.refresh();
+      void initializeStatusStore().catch((error) => logger.error('Failed to hydrate today cost', error));
+      if (useAuthStore.getState().statusLoadFailed && canRestoreSession()) {
+        await initializeAuthStore().catch((error) => logger.error('Failed to initialize auth store', error));
+      }
       if (onboardingReadFailed.current) await openModelOnboardingIfNeeded(true);
     });
   }, [setLanguage, setModelConfig, setDisclosureLevel, setTheme, openModelOnboardingIfNeeded]);

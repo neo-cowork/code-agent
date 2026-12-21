@@ -4,7 +4,8 @@ import { useSessionListLoadStore } from './sessionListPagination';
 import { useSessionStore } from './sessionStore';
 
 let openBootSession: (() => Promise<void>) | undefined;
-let retryBootSettings: (() => Promise<void>) | undefined;
+type BootRetry = (canRestoreSession: () => boolean) => Promise<void>;
+let retryBootSettings: BootRetry | undefined;
 let inFlight: Promise<void> | undefined;
 let newTaskTitle: string | undefined;
 
@@ -17,7 +18,7 @@ export function deferOfflineNewTask(title: string): boolean {
 }
 
 // Reuse App's settings hydration before opening a chat can start outbox replay.
-export function registerBootSettingsRetry(retry: () => Promise<void>): () => void {
+export function registerBootSettingsRetry(retry: BootRetry): () => void {
   retryBootSettings = retry;
   return () => {
     if (retryBootSettings === retry) retryBootSettings = undefined;
@@ -25,7 +26,13 @@ export function registerBootSettingsRetry(retry: () => Promise<void>): () => voi
 }
 
 async function recoverSessionList(): Promise<void> {
-  await Promise.all([useSessionStore.getState().loadSessions(), retryBootSettings?.()]);
+  // Auth initialization may already refresh the list. Let it own that read
+  // and never restart identity resolution over a user's new selection.
+  if (retryBootSettings) await retryBootSettings(() => {
+    const current = useSessionStore.getState();
+    return newTaskTitle === undefined && current.currentSessionId === null && !current.isCreatingSession;
+  });
+  if (useSessionListLoadStore.getState().error) await useSessionStore.getState().loadSessions();
   // A newer silent refresh can supersede our list request and inherit loading.
   // Wait for the winning response, or abandon recovery on an identity reset.
   if (useSessionListLoadStore.getState().loading) {

@@ -129,6 +129,22 @@ describe('failed offline session boot', { timeout: 60_000 }, () => {
     }
   });
 
+  it('shares the list read when boot identity recovery already refreshed it', async () => {
+    const { load, regenerate } = await failedBoot();
+    const unregister = registerBootSettingsRetry(async (canRestoreSession) => {
+      expect(canRestoreSession()).toBe(true);
+      await reloadSessionsForAuthChange({ principalChanged: false });
+    });
+    try {
+      await act(async () => { stream(); online(); });
+      await waitFor(() => expect(transport.runPayloads).toHaveLength(1));
+      expect(load).toHaveBeenCalledOnce();
+      expect(regenerate).toHaveBeenCalledExactlyOnceWith('held-card');
+    } finally {
+      unregister();
+    }
+  });
+
   it('waits for health after online and respects a chat selected during the refetch', async () => {
     const { load, regenerate } = await failedBoot();
     act(() => {
@@ -157,7 +173,14 @@ describe('failed offline session boot', { timeout: 60_000 }, () => {
     expect(createSession).not.toHaveBeenCalled();
     browser.mockReturnValue(true);
     transport.mode = 'online';
-    await act(async () => { online(); stream(); });
+    const unregister = registerBootSettingsRetry(async (canRestoreSession) => {
+      expect(canRestoreSession()).toBe(false);
+    });
+    try {
+      await act(async () => { online(); stream(); });
+    } finally {
+      unregister();
+    }
     expect(createSession).toHaveBeenCalledOnce();
     expect(useSessionStore.getState().currentSessionId).toBe('sess-created-1');
     expect(regenerate).not.toHaveBeenCalled();
