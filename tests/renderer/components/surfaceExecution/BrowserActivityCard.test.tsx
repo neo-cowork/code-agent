@@ -92,6 +92,18 @@ describe.each([true, false])('first delegated signal with collapsed=%s', collaps
     expect(useAppStore.getState().activeWorkbenchTab).toBe(collapsed ? null : 'preview:slides.pptx');
   });
 
+  it('keeps price comparisons inline at both delegation and managed startup', () => {
+    const content = '请用托管浏览器调研三家供应商的官网并对照月费，只给我报价表';
+    useSessionStore.setState({ messages: [{ id: `prices-${collapsed}`, role: 'user', content, timestamp: 1 }] });
+    useAppStore.getState().syncTaskWorkbenchForActivity(conversationId, isBrowserTask(content) ? null : content);
+    expect(useAppStore.getState().workbenchCollapsed).toBe(collapsed);
+    expect(useAppStore.getState().activeWorkbenchTab).toBe(collapsed ? null : 'preview:slides.pptx');
+    publish(surfaceSession({ id: 'prices', title: 'Prices' }));
+    expect(openSurfaceForArtifact({ artifact: { kind: 'managed-browser' }, artifactSessionId: conversationId })).toBeNull();
+    expect(useAppStore.getState().workbenchCollapsed).toBe(collapsed);
+    expect(useAppStore.getState().activeWorkbenchTab).toBe(collapsed ? null : 'preview:slides.pptx');
+  });
+
   it.each(['请委派助手在后台整理本地表格', '设计一个官网标志'])('reveals the ordinary task for %s', content => {
     useAppStore.getState().syncTaskWorkbenchForActivity(conversationId, isBrowserTask(content) ? null : content);
     expect(useAppStore.getState().activeWorkbenchTab).toBe('overview');
@@ -100,6 +112,11 @@ describe.each([true, false])('first delegated signal with collapsed=%s', collaps
 });
 
 it.each([
+  ['请帮我打开这个链接，https://example.com', true],
+  ['不要打开这个链接，https://example.com', false],
+  ['请打开两个官网对照分析', true],
+  ['Compare monthly prices on the three websites', false],
+  ['Please open this link, https://example.com', true],
   ['请打开管理后台页面让我验收', true],
   ['打开商家后台让我对照', true],
   ['打开教务后台页面让我标注', true],

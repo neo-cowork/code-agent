@@ -1,7 +1,8 @@
-import type {
-  SurfaceLiveFrameV1,
-  SurfaceLiveStreamRequestV1,
-  SurfaceLiveStreamStateV1,
+import {
+  SURFACE_USER_BROWSER_AGENT_ID,
+  type SurfaceLiveFrameV1,
+  type SurfaceLiveStreamRequestV1,
+  type SurfaceLiveStreamStateV1,
 } from '../../../shared/contract/surfaceExecution';
 import { classifyBrowserComputerManualTakeover } from '../../../shared/utils/browserComputerRedaction';
 import { PageOverflowProbe } from './pageOverflowProbe';
@@ -128,7 +129,8 @@ export class SurfaceLiveStreamService {
     const target = session.activeTarget?.kind === 'browser' ? session.activeTarget : undefined;
     const documentRevision = target?.documentRevision;
     const url = page.url?.();
-    const sameDocument = () => binding.browserService.getActiveTab()?.id === tabRef && page.url?.() === url;
+    const sameTab = () => binding.browserService.getActiveTab()?.id === tabRef;
+    const sameDocument = () => sameTab() && page.url?.() === url;
     const context = [url, target?.title].join(' ');
     const privateDocument = Boolean(classifyBrowserComputerManualTakeover(context))
       || /login|sign[-_ ]?in|captcha|oauth|two.factor|verify|qr.?code|扫码|二维码/i.test(context);
@@ -139,15 +141,20 @@ export class SurfaceLiveStreamService {
     let overflowReady = false;
     let pageOverflowX: boolean | undefined;
     let latestFrame: Frame | undefined;
-    const deliverFrame = (frame: Frame) => {
+    const deliverFrame = (frame: Frame, live = false) => {
       const current = this.runtime.sessions.get(request.surfaceSessionId);
       const revision = current?.activeTarget?.kind === 'browser' ? current.activeTarget.documentRevision : undefined;
+      // Direct interaction can navigate without an agent observation. Only fresh CDP
+      // frames can follow that redirect, never a startup image or a layout replay.
+      const redirected = page.url?.() !== url;
+      const operator = current?.state === 'waiting_human' || current?.agentId === SURFACE_USER_BROWSER_AGENT_ID;
       if (current?.conversationId !== request.conversationId || current.state === 'completed' || current.state === 'failed'
-        || !sameDocument() || revision !== documentRevision || this.currentPage(request.surfaceSessionId) !== page) {
+        || !sameTab() || (redirected && !(operator && live && started && overflowReady))
+        || revision !== documentRevision || this.currentPage(request.surfaceSessionId) !== page) {
         latestFrame = initial.frame = undefined;
         return;
       }
-      const privatePage = privateDocument || current.state === 'waiting_human';
+      const privatePage = redirected || privateDocument || current.state === 'waiting_human';
       if (!started || !overflowReady) {
         initial.frame = privatePage ? undefined : frame;
         return;
@@ -173,7 +180,7 @@ export class SurfaceLiveStreamService {
       handle = await startPageScreencast(
         page,
         { ...DEFAULT_PAGE_SCREENCAST_OPTIONS, ...bounds },
-        deliverFrame,
+        frame => deliverFrame(frame, true),
       );
     } catch {
       return this.refused(request.surfaceSessionId, 'unsupported');

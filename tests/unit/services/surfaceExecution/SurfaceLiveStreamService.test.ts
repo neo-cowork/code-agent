@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SurfaceLiveFrameV1 } from '../../../../src/shared/contract/surfaceExecution';
+import { SURFACE_USER_BROWSER_AGENT_ID, type SurfaceLiveFrameV1 } from '../../../../src/shared/contract/surfaceExecution';
 import { SurfaceLiveStreamService } from '../../../../src/host/services/surfaceExecution/SurfaceLiveStreamService';
 
 const { startPageScreencast, warn } = vi.hoisted(() => ({ startPageScreencast: vi.fn(), warn: vi.fn() }));
@@ -126,6 +126,25 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
     await vi.advanceTimersByTimeAsync(3000);
     expect(send).toHaveBeenCalledTimes(2);
     expect(detach).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['waiting_human', 'assistant', true],
+    ['running', SURFACE_USER_BROWSER_AGENT_ID, true],
+    ['running', 'assistant', false],
+  ] as const)('limits same-tab redirects to live operator frames for %s / %s', async (state, agentId, operator) => {
+    let url = 'https://example.com/';
+    const session = { ...RUNNING_BROWSER_SESSION, state, agentId };
+    const service = build({ session, adapter: buildAdapter({ page: { url: () => url } }) });
+    await service.start(REQUEST);
+    url += 'redirect';
+    emitFrame({ base64: 'REDIRECT', width: 320, height: 600, capturedAtMs: 43 });
+    expect(published).toHaveLength(operator ? 1 : 0);
+    if (operator) expect(published[0]).toMatchObject({ privatePage: true, dataUrl: 'data:image/jpeg;base64,REDIRECT' });
+    session.state = 'running';
+    session.agentId = 'assistant';
+    emitFrame({ base64: 'AFTER', width: 320, height: 600, capturedAtMs: 44 });
+    expect(published).toHaveLength(operator ? 1 : 0);
   });
 
   it('never replays a private login frame when overflow changes after leaving login', async () => {
