@@ -1,3 +1,4 @@
+import { skillDisplayName } from '../i18n/builtinSkillNames';
 import { languages } from '../i18n';
 import { useAppStore } from '../stores/appStore';
 import { getConnectorDeniedRecovery } from './connectorDeniedRecovery';
@@ -473,7 +474,7 @@ function buildSelectedWorkbenchSkillRegistryItems(
     } : {
       kind: 'skill',
       id: skillId,
-      label: skillId,
+      label: skillDisplayName(skillId, useAppStore.getState().language),
       selected: true,
       mounted: false,
       installState: 'missing',

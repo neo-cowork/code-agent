@@ -1,3 +1,5 @@
+import { useAppStore } from '../stores/appStore';
+import { skillDisplayName } from '../i18n/builtinSkillNames';
 import { useEffect, useMemo } from 'react';
 import type { SessionSkillMount, SkillMountSource } from '@shared/contract/skillRepository';
 import type { ParsedSkill, SkillSource } from '@shared/contract/agentSkill';
@@ -172,6 +174,7 @@ export function buildWorkbenchCapabilities(args: {
   const availableSkillMap = new Map(availableSkills.map((skill) => [skill.name, skill]));
   const availableSkillIds = availableSkills.map((skill) => skill.name);
   const mountedSkillMap = new Map(mountedSkills.map((skill) => [skill.skillName, skill]));
+  const language = useAppStore.getState().language;
   const skills = mergeVisibleIds(mountedSkillIds, selectedSkillIds, availableSkillIds).map((skillId) => {
     const availableSkill = availableSkillMap.get(skillId);
     const mountedSkill = mountedSkillMap.get(skillId);
@@ -180,7 +183,7 @@ export function buildWorkbenchCapabilities(args: {
     return {
       kind: 'skill' as const,
       id: skillId,
-      label: skillId,
+      label: skillDisplayName(skillId, language),
       selected: selectedSkillIds.includes(skillId),
       mounted,
       installState: (mounted ? 'mounted' : availableSkill ? 'available' : 'missing') as WorkbenchSkillCapability['installState'],
@@ -259,7 +262,7 @@ export function buildReferencedWorkbenchSkills(
       return {
         kind: 'skill' as const,
         id: skillId,
-        label: skill?.label || skillId,
+        label: skill?.label || skillDisplayName(skillId, useAppStore.getState().language),
         selected: skill?.selected ?? false,
         mounted: skill?.mounted ?? false,
         installState: skill?.installState ?? 'missing',
@@ -437,6 +440,7 @@ export function buildWorkbenchHistory(args: {
 }
 
 export function useWorkbenchCapabilities(): WorkbenchCapabilities {
+  const language = useAppStore((state) => state.language);
   const currentSessionId = useSessionStore((state) => state.currentSessionId);
   const mountedSkills = useSkillStore((state) => state.mountedSkills);
   const availableSkills = useSkillStore((state) => state.availableSkills);
@@ -469,6 +473,7 @@ export function useWorkbenchCapabilities(): WorkbenchCapabilities {
     mcpServerStates,
     selectedMcpServerIds,
   }), [
+    language,
     connectorStatuses,
     mcpServerStates,
     availableSkills,
