@@ -52,10 +52,13 @@ const logger = createLogger('SubagentExecutor');
 
 const TEXT_TOOL_CALL_MAX_RETRIES = 2;
 
-type PendingCall = TextCall & { attempted?: boolean };
+type PendingCall = TextCall & { attempted?: boolean; unverified?: boolean };
 
 function describeUnresolvedCall(call: PendingCall): string {
   const copy = call.segment?.words[0] === 'cp';
+  if (call.unverified) {
+    return `The ${copy ? 'file copy' : call.toolName + ' step'} could not be verified. The shell command may have skipped it. Do not report it as done.`;
+  }
   if (call.attempted) return `The retried ${copy ? 'file copy' : call.toolName + ' step'} failed.`;
   const detail = copy ? ' The requested file copy did not run.'
     : call.toolName === 'Write' ? ' The requested file was not written.' : '';
@@ -85,7 +88,12 @@ export class SubagentTextToolCallGuard {
     if (!this.pending.length) return;
     const matches = textToolCallMatcher(call, this.cwd);
     this.pending = this.pending.filter(step => {
-      if (!matches(step)) return true;
+      const match = matches(step);
+      if (!match) return true;
+      if (match === 'unverified') {
+        step.unverified = true;
+        return true;
+      }
       if (outcome === 'failed') step.attempted = true;
       return outcome !== 'completed';
     });

@@ -29,7 +29,8 @@ function stringArgument(args: string, key: 'command' | 'file_path' | 'path'): st
 
 function requestedShellSteps(toolName: string, args: string): TextCall[] {
   const step = { toolName, needsExecution: true };
-  const command = stringArgument(args, 'command');
+  const raw = args.trim();
+  const command = raw.startsWith('{') ? stringArgument(raw, 'command') : raw.replace(/\)$/, '').trim();
   if (!command) return [step];
   // The shell parser exposes heredoc body lines as segments. Remove only
   // a terminal, unredirected verification heredoc from an incomplete call.
@@ -82,12 +83,21 @@ function sameSegment(expected: Segment, actual: Segment, cwd: string): boolean {
 }
 
 // Parse each real execution once, even when multiple steps are awaiting evidence.
-export function textToolCallMatcher(call: ToolCall, cwd: string): (pending: TextCall) => boolean {
+export function textToolCallMatcher(call: ToolCall, cwd: string): (pending: TextCall) => boolean | 'unverified' {
   const actual = call.arguments.command;
   const shell = isBashToolName(call.name);
   const segments: Segment[] = [];
+  let proven = false;
   if (shell && typeof actual === 'string' && !actual.includes('<<')) {
-    for (const segment of parseShellCommand(actual).segments) {
+    const parsed = parseShellCommand(actual);
+    // A trailing '; wc ...' can mask a skipped conditional copy. Accept
+    // plain sequential lines or an AND chain, never a mixture of both.
+    const andChain = parsed.segments.every(s => s.terminator === null || s.terminator === '&&');
+    const sequential = parsed.segments.every(s => s.terminator === null ||
+      ((s.terminator === ';' || s.terminator === '\n') && s.words[0] !== 'cp'));
+    proven = !parsed.parsingFailed && !parsed.trailingOperator && (andChain || sequential)
+      && !parsed.segments.some(s => ['exit', 'exec', 'return'].includes(s.words[0]));
+    for (const segment of parsed.segments) {
       segments.push(segment);
       // A successful command can skip the right side of ||.
       if (segment.terminator === '||') break;
@@ -98,9 +108,13 @@ export function textToolCallMatcher(call: ToolCall, cwd: string): (pending: Text
     if (shell) {
       if (pending.literalCommand) return pending.literalCommand === actual;
       const expected = pending.segment;
-      return !!expected && segments.some(segment => sameSegment(expected, segment, cwd));
+      // An incomplete header with no identifiable target can only be
+      // corroborated by a later successful call to this same tool.
+      if (!expected) return true;
+      if (!segments.some(segment => sameSegment(expected, segment, cwd))) return false;
+      return proven || 'unverified';
     }
-    if (!pending.filePath) return !['Write', 'Edit'].includes(call.name);
+    if (!pending.filePath) return true;
     const target = call.arguments.file_path ?? call.arguments.path;
     return typeof target === 'string' && path.resolve(cwd, target) === path.resolve(cwd, pending.filePath);
   };

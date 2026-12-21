@@ -681,6 +681,34 @@ describe('SubagentExecutor text tool-call repair', () => {
     if (!copied) expect(result.error).toContain('file copy did not run');
   });
 
+  it('rejects a skipped conditional copy even when the trailing count returned success', async () => {
+    const { request } = createHarness();
+    request.config.availableTools = ['Bash'];
+    // The destination exists, so test ! -e fails, cp is skipped, and wc returns zero.
+    const command = `test ! -e /tmp/neo-fu1-helper-copy.md && ${copy}; ${count}`;
+    mocks.toolExecute.mockResolvedValueOnce({ success: true, output: '16 会议纪要.md' });
+    mocks.responses.push(textResponse(bashText(copy)), bashTurn(command), textResponse('Copied the summary.'));
+    const result = await new SubagentExecutor().execute(request);
+    expect(result).toMatchObject({ success: false, output: '', toolCallCount: 1 });
+    expect(result.error).toContain('file copy could not be verified');
+  });
+
+  it.each<[string, string, Record<string, unknown>]>([
+    ['Calling Bash(ls -la)', 'Bash', { command: 'ls -la' }],
+    ['Calling Bash({"comm', 'Bash', { command: 'ls -la' }],
+    ['Calling Write(', 'Write', note],
+    ['Called Edit({"file_', 'Edit', { file_path: 'helper-note.md', old_string: '16', new_string: '17' }],
+  ])('accepts a real retry after %s', async (header, name, args) => {
+    const { request } = createHarness();
+    request.config.availableTools = [name];
+    mocks.responses.push(
+      textResponse(header),
+      toolResponse([{ id: 'retry', name, arguments: args }]),
+      textResponse('Done.'),
+    );
+    expect(await new SubagentExecutor().execute(request)).toMatchObject({ success: true, toolCallCount: 1 });
+  });
+
   it('4c accepts a prose report mentioning Bash', async () => {
     const { request } = startCopyTask();
     const output = 'I used Bash to count lines.';
