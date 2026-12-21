@@ -403,7 +403,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
       if (!this.cancelled && !parentAbortSignal?.aborted && !taskAbortController.signal.aborted) {
         return;
       }
-      const reason = taskAbortController.signal.reason
+      const reason: unknown = taskAbortController.signal.reason
         ?? parentAbortSignal?.reason
         ?? this.cancelReason
         ?? 'run_cancelled';
@@ -806,8 +806,12 @@ export class ParallelAgentCoordinator extends EventEmitter {
 
   /** ADR-067 D1: only the host mints origin. Treat absent origin as peer input and from as display only. */
   async sendMessage(taskId: string, message: string, origin?: AgentMessageOrigin): Promise<boolean> {
-    if (this.scope && ((origin?.sessionId && origin.sessionId !== this.scope.sessionId)
-      || (origin?.senderKind === 'user' && origin.runId && origin.runId !== this.scope.runId))) return false;
+    // The legacy registry key is not a session identity. A bound Team still owns its mailbox.
+    const scope = this.scope && !isLegacyCoordinatorScope(this.scope) ? this.scope : this.durableController?.scope;
+    const sessionId = scope?.sessionId ?? this.executionContext?.sessionId;
+    const runId = scope?.runId ?? this.executionContext?.runId;
+    if ((sessionId && origin?.sessionId && origin.sessionId !== sessionId)
+      || (runId && origin?.senderKind === 'user' && origin.runId && origin.runId !== runId)) return false;
     if (!this.canReceiveMessage(taskId)) {
       return false;
     }
@@ -820,15 +824,17 @@ export class ParallelAgentCoordinator extends EventEmitter {
     const minted: AgentMessageOrigin | undefined = origin
       ? {
           ...origin,
-          sessionId: origin.sessionId ?? this.scope?.sessionId ?? this.executionContext?.sessionId,
-          runId: origin.runId ?? this.scope?.runId ?? this.executionContext?.runId,
+          sessionId: origin.sessionId ?? sessionId,
+          runId: origin.runId ?? runId,
         }
       : undefined;
     const displayFrom = minted ? displayFromForOrigin(minted) : 'peer-agent';
 
     if (this.durableController) {
       try {
-        const persisted = await this.durableController.enqueueMessage(taskId, message, displayFrom, 'text', Date.now(), minted);
+        const persisted = scope && minted
+          ? await this.durableController.enqueueMessage(taskId, message, displayFrom, 'text', Date.now(), minted)
+          : await this.durableController.enqueueMessage(taskId, message, displayFrom);
         const queued = { ...teamMessage(persisted), origin: minted };
         queue.push(queued);
         this.wake?.delivered(taskId, queued);

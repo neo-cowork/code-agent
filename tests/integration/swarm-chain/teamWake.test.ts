@@ -151,6 +151,13 @@ it('only dispatches the addressed reviewer and acknowledges the exact busy drain
   ]);
   await vi.waitFor(() => expect(calls).toEqual([id(0)]));
   expect(getSpawnGuard().getReservedCount(scope)).toBe(1);
+  const coordinator = teams.get(scope);
+  await expect(coordinator?.sendMessage(id(1), 'foreign session', {
+    senderKind: 'user', sessionId: 'other', runId: scope.runId,
+  })).resolves.toBe(false);
+  await expect(coordinator?.sendMessage(id(1), 'foreign run', {
+    senderKind: 'user', sessionId, runId: 'other',
+  })).resolves.toBe(false);
   await read();
   await read(id(2));
   expect(calls).toEqual([id(0)]);
