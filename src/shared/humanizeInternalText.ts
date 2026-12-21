@@ -1,3 +1,4 @@
+import { readLimitInstruction } from './i18n/toolParamLabels';
 import { resolveSkillName } from './resolveSkillName';
 import { toolUserLabel } from './utils/toolUserLabel';
 import {
@@ -312,10 +313,7 @@ export function humanizeInternalText(
 
   // Keep ordinary verbs intact outside explicit calls and tool inventories.
   input = input.replace(/\b(?:[Uu]se[ \t]+)?Read[ \t]+(?:with[ \t]+)?limit[ \t]*=[ \t]*([1-9]\d*)\b(?!\.\d)/g,
-    (_, lines: string) => {
-      if (lang === 'zh') return `只读取前 ${lines} 行`;
-      return lines === '1' ? 'read only the first line' : `read only the first ${lines} lines`;
-    });
+    (_, lines: string) => readLimitInstruction(lines, lang));
   input = input.replace(/\b(?:tools available|available tools|tool list):[ \t]*\w+(?:,[ \t]*\w+)+(?=[.\n]|$)/gi,
     (list) => list.replace(/\b(?:Edit|Read)\b/g, (name) => toolUserLabel(name, lang)));
 
