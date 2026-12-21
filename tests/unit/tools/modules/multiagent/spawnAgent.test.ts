@@ -331,6 +331,8 @@ describe('spawn_agent dispatch to protocol-native service', () => {
   });
 
   it.each([
+    { name: 'helper-runner', label: '后台任务' },
+    { name: 'helper-count-copy', label: '后台任务' },
     { name: ' 文档主题整理 ', label: '文档主题整理' },
     { name: undefined, label: 'Read seven documents and count them by topic' },
     { name: '   ', label: 'Read seven documents and count them by topic' },
