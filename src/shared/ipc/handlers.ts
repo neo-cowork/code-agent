@@ -2,6 +2,7 @@
 // IPC Handlers - Invoke + Event handler 接口定义
 // ============================================================================
 
+import type { TeamRecordQuery, TeamRecordPage } from '../contract/teamRecord';
 import type { SettingsEvent } from '../contract/settingsEvents';
 import type { AgentsChangedEvent } from '../contract/agentRegistry';
 import { COMPANION_MANAGE_CHANNEL } from '../constants/companion';
@@ -133,7 +134,6 @@ export interface IpcInvokeHandlers {
     tavily?: string;
   }>;
   [IPC_CHANNELS.SETTINGS_SET_SERVICE_KEY]: (payload: { service: ServiceApiKey; apiKey: string }) => Promise<void>;
-  [IPC_CHANNELS.SETTINGS_GET_INTEGRATION]: (integration: string) => Promise<Record<string, string> | null>;
   [IPC_CHANNELS.SETTINGS_SET_INTEGRATION]: (payload: { integration: string; config: Record<string, string> }) => Promise<void>;
 
   // App
@@ -454,6 +454,7 @@ export interface IpcInvokeHandlers {
 
   // Swarm (Agent Teams)
   [IPC_CHANNELS.SWARM_SEND_USER_MESSAGE]: (payload: { sessionId: string; runId: string; agentId: string; message: string; messageId?: string; timestamp?: number; metadata?: Message['metadata'] }) => Promise<{ delivered: boolean; persisted: boolean; failure?: MemberFollowUpFailure }>;
+  [IPC_CHANNELS.SWARM_GET_TEAM_RECORD]: (payload: TeamRecordQuery) => Promise<TeamRecordPage>;
   [IPC_CHANNELS.SWARM_GET_AGENT_MESSAGES]: (payload: { sessionId: string; runId: string; agentId: string }) => Promise<Array<{ id: string; from: string; to: string; content: string; timestamp: number; messageType?: string }>>;
   [IPC_CHANNELS.SWARM_SET_DELEGATE_MODE]: (enabled: boolean) => Promise<void>;
   [IPC_CHANNELS.SWARM_GET_DELEGATE_MODE]: () => Promise<boolean>;

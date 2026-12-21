@@ -384,14 +384,14 @@ function getSelectionCopyState(root: HTMLElement | null, content: HTMLElement | 
   const buttonHeight = 30;
   const offset = 6;
   const maxLeft = Math.max(0, rootRect.width - buttonWidth);
-  const maxTop = Math.max(0, rootRect.height - buttonHeight);
   const topAboveSelection = selectionRect.top - rootRect.top - buttonHeight - offset;
   const topBelowSelection = selectionRect.bottom - rootRect.top + offset;
 
   return {
     text: selectedText,
     left: clamp(selectionRect.right - rootRect.left - buttonWidth, 0, maxLeft),
-    top: clamp(topAboveSelection >= 0 ? topAboveSelection : topBelowSelection, 0, maxTop),
+    // 放到选区下方时允许超出消息底边（外层 absolute + z-20）：一两行的短消息若按消息高度收回，按钮会压住选中的文字
+    top: topAboveSelection >= 0 ? topAboveSelection : topBelowSelection,
   };
 }
 
