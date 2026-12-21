@@ -8,6 +8,7 @@ import { cronSourceSessionIdFromDefinition, cronWriteScopeFolder } from '@shared
 import { isMailboxForwardJob } from '@shared/mailboxForwardJob';
 import { useI18n } from '../../../hooks/useI18n';
 import { useSessionStore } from '../../../stores/sessionStore';
+import { useCronSourceFolder } from './useCronSourceFolder';
 import { cronFolderDisplayName } from './CronWorkingFolderRow';
 import { foldHomePrefixForDisplay } from '../../../utils/formatPathForDisplay';
 
@@ -44,15 +45,12 @@ const PerMailFolderLine: React.FC<{ showHint?: boolean }> = ({ showHint }) => {
 
 /** 本地 agent 任务的工作文件夹（任务卡、任务详情）；其余任务不渲染。 */
 export const CronJobWorkingFolderStatus: React.FC<{ job: CronJobDefinition; showHint?: boolean }> = ({ job, showHint }) => {
-  const sourceSessionId = cronSourceSessionIdFromDefinition(job);
-  const sourceFolder = useSessionStore((state) => (
-    sourceSessionId ? state.sessions.find((session) => session.id === sourceSessionId)?.workingDirectory : undefined
-  ));
+  const sourceFolder = useCronSourceFolder(cronSourceSessionIdFromDefinition(job));
   if (job.runsOn !== 'local' || job.action.type !== 'agent') return null;
   if (isMailboxForwardJob(job)) return <PerMailFolderLine showHint={showHint} />;
   return (
     <FolderLine
-      folder={cronWriteScopeFolder(job, sourceFolder ?? undefined)}
+      folder={cronWriteScopeFolder(job, sourceFolder)}
       showHint={showHint}
       testId="cron-job-working-folder"
     />

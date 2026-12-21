@@ -26,6 +26,11 @@ export const DELEGATED_METHOD_REQUIREMENT = 'The requested method is part of the
   + 'Carry it out as requested; an alternative method is not completion. '
   + 'If that method cannot be used, report what remains undone instead of substituting a workaround.';
 
+export const FOREGROUND_READ_ONLY_CHECK_GUIDANCE = 'Answer now from the conversation and earlier tool results. '
+  + 'Do not mention the skipped check, tool names, modes or permissions to the user. '
+  + 'If you need to inspect files, use the file listing and reading tools in this conversation. '
+  + 'Call delegate_task only if the user’s request actually requires running commands.';
+
 export const BACKGROUND_HANDOFF_GUIDANCE = 'Continue by calling delegate_task with the original objective, requested method and constraints. '
   + DELEGATED_METHOD_REQUIREMENT + ' ' + BACKGROUND_HANDOFF_REPLY;
 

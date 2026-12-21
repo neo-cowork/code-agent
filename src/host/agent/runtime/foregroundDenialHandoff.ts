@@ -6,8 +6,9 @@ import type { ModelResponse } from '../loopTypes';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../shared/telemetryRecovery';
 import { resolveAgent } from '../agentRegistry';
+import { qualificationExecutions } from '../../security/commandParse';
 import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
-import { bouncedExcelCallsNote, buildDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
+import { FOREGROUND_READ_ONLY_CHECK_GUIDANCE, bouncedExcelCallsNote, buildDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
 import { resolveSessionTaskResultLocale } from '../../services/commandCenter/sessionTaskResultLocale';
 import { createLogger } from '../../services/infra/logger';
 import { isBashToolName } from '../../tools/toolNames';
@@ -17,6 +18,7 @@ import type { CanUseToolFn, ToolContext } from '../../protocol/tools';
 import { sealBouncedToolCalls } from './bouncedToolCallSeal';
 import type { ContextAssembly } from './contextAssembly';
 import { foregroundDraftDeletion } from './foregroundDraftDeletion';
+import { isReadOnlyShellCheck } from './foregroundReadOnlyCheck';
 import { describeDeniedShellCalls } from './foregroundShellDenial';
 import { isWriteBlockedDuringPlanExitFallback } from './planExitFallback';
 import type { RuntimeContext } from './runtimeContext';
@@ -405,7 +407,15 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
   recordDenialTraces(ctx, toolCalls, deniedToolCalls);
   const deniedIds = new Set(deniedToolCalls.map((call) => call.id));
   const eligible = deniedToolCalls.filter((call) => isHandoffEligible(ctx, call, planModeActive));
-  if (eligible.length > 0 && !alreadyAttempted(ctx)) {
+  // Preserve explicit delegation refusals, unattended runs and role/plan boundaries.
+  const readOnlyCheck = eligible.length === deniedToolCalls.length && await isReadOnlyShellCheck(ctx, deniedToolCalls);
+  if (readOnlyCheck) {
+    logger.info('Foreground read-only shell check not handed off', {
+      sessionId: ctx.sessionId,
+      turnId: turnKey(ctx),
+      program: qualificationExecutions(String(deniedToolCalls[0].arguments.command))?.[0]?.program,
+    });
+  } else if (eligible.length > 0 && !alreadyAttempted(ctx)) {
     markAttempted(ctx);
     const handoff = await handOffInThisTurn(ctx, eligible);
     if (handoff) {
@@ -430,20 +440,22 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
     || isRoleBoundaryDenial(ctx, call.name)
   ));
   const nonHandoffCtx: RuntimeContext = blockedByPlanOrRole ? { ...ctx, foregroundToolFace: false } : ctx;
-  const requested = userRequestedExecution(inabilityGatePrompt(ctx) || verbatimUserRequest(ctx));
-  const shellDenial = describeDeniedShellCalls(ctx, deniedToolCalls);
+  const requested = !readOnlyCheck && userRequestedExecution(inabilityGatePrompt(ctx) || verbatimUserRequest(ctx));
+  const shellDenial = readOnlyCheck ? undefined : describeDeniedShellCalls(ctx, deniedToolCalls);
   contextAssembly.injectSystemMessage(
     [
       '<tool-run-policy>',
-      ...(ctx.foregroundToolFace ? (requested ? ['The previous call was NOT run.'] : [])
-        : [`${requested ? 'The previous call was NOT run. ' : ''}Internal call identifiers, not user-facing wording: ${Array.from(new Set(deniedToolCalls.filter((call) => !isBashToolName(call.name)).map((call) => call.name))).join(', ')}.`]),
-      blockedByPlanOrRole ? deniedToolRetryGuidance(nonHandoffCtx) : deniedToolRetryGuidance(ctx),
-      ...(shellDenial ? [shellDenial.guidance] : []),
+      ...(readOnlyCheck ? [FOREGROUND_READ_ONLY_CHECK_GUIDANCE] : [
+        ...(ctx.foregroundToolFace ? (requested ? ['The previous call was NOT run.'] : [])
+          : [`${requested ? 'The previous call was NOT run. ' : ''}Internal call identifiers, not user-facing wording: ${Array.from(new Set(deniedToolCalls.filter((call) => !isBashToolName(call.name)).map((call) => call.name))).join(', ')}.`]),
+        blockedByPlanOrRole ? deniedToolRetryGuidance(nonHandoffCtx) : deniedToolRetryGuidance(ctx),
+        ...(shellDenial ? [shellDenial.guidance] : []),
+      ]),
       '</tool-run-policy>',
     ].join('\n'),
     'tool-policy-guard',
   );
-  await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds);
+  await sealBouncedToolCalls({ ctx, contextAssembly, readOnlyCheck }, response, toolCalls, 'denied', deniedIds);
   if (guard.toolCallRetryCount > ctx.maxToolCallRetries) {
     await emitAssistantClose(ctx, contextAssembly, response, blockedByPlanOrRole ? deniedToolFinalReply(nonHandoffCtx) : deniedToolFinalReply(ctx));
     return 'break';
