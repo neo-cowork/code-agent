@@ -48,7 +48,7 @@ export function projectToolCallForModel(call: ToolCall): ToolCall {
       // Edit entries store lengths only. Never infer line counts from excerpts.
       const lines = fields[`${key}_lines`];
       const count = typeof lines === 'number' ? `, ${lines} lines` : '';
-      result[key] = `[Not kept in history: ${length} chars${count}. Read ${target} for exact content. Verify the copy before claiming it is identical.]`;
+      result[key] = `[Not kept in history: ${length} chars${count}. Read ${target} for exact content. Verify the copy before claiming it is identical. Different Read digests mean a mismatch. Treat omission markers in file reads as possible data loss, never reconstruct missing text or claim matching content.]`;
     }
     return result;
   }

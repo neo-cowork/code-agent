@@ -262,6 +262,8 @@ describe('model projection of stored file operations', () => {
     expect(body).toContain('544 chars, 18 lines');
     expect(body).toContain('Read');
     expect(body).toContain('Verify the copy before claiming it is identical');
+    expect(body).toContain('Different Read digests mean a mismatch');
+    expect(body).toContain('never reconstruct missing text or claim matching content');
     expect(body).toContain('summary.md');
     expect(serialized).not.toContain('chars omitted');
     for (let i = 0; i <= content.length - 20; i++) {
