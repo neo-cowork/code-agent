@@ -7,7 +7,7 @@ import { TurnBrowserActivity } from '../../../../src/renderer/components/feature
 import { useSurfaceExecutionStore } from '../../../../src/renderer/stores/surfaceExecutionStore';
 import { useSessionStore } from '../../../../src/renderer/stores/sessionStore';
 import { useAppStore } from '../../../../src/renderer/stores/appStore';
-import { openSurfaceForArtifact, wantsBrowserScene } from '../../../../src/renderer/services/surfaceIntentDispatcher';
+import { isBrowserTask, openSurfaceForArtifact, wantsBrowserScene } from '../../../../src/renderer/services/surfaceIntentDispatcher';
 import { surfaceExecutionScopeKeyV1 } from '../../../../src/renderer/utils/surfaceExecutionProjection';
 import { surfaceSession } from './fixtures';
 
@@ -40,6 +40,13 @@ beforeEach(() => {
   bridge.on.mockImplementation((_channel, cb) => { emit = cb; return () => undefined; });
 });
 afterEach(cleanup);
+
+it('reserves focus before a delegated browser starts, preserving other background tasks', () => {
+  expect(isBrowserTask('请委派助手在后台用托管浏览器调研')).toBe(true);
+  expect(isBrowserTask('Research https://example.org in the background')).toBe(true);
+  expect(isBrowserTask('Prepare a presentation')).toBe(false);
+  expect(isBrowserTask('分析本地文件')).toBe(false);
+});
 
 it('leaves the deck alone for research, search and fetch, opens only for page viewing intent', () => {
   render(view);
