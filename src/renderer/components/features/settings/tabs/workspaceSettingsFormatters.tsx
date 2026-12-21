@@ -170,12 +170,27 @@ export function safetySeverityLabel(
   return labels.info;
 }
 
-export function safetyStatusText(
-  scan: ConfigSafetyScanSummary,
-  labels: WorkspaceSettingsText['safetyStatus'] = zh.settings.workspace.safetyStatus,
-): string {
-  if (scan.status === 'no_workspace') return labels.noWorkspace;
-  if (scan.totalFindings === 0) return labels.noFindings;
-  if (scan.criticalCount > 0) return labels.needsAction;
-  return labels.needsReview;
+export function formatSafetyScan(scan: ConfigSafetyScanSummary, labels: WorkspaceSettingsText) {
+  const scannedFileCount = scan.targets.reduce((sum, target) => sum + target.scannedFiles, 0);
+  const neutral = { scannedFileCount, badgeClass: 'border-zinc-700 bg-zinc-900 text-zinc-400' };
+  if (scan.status === 'no_workspace') {
+    return { ...neutral, badge: labels.safetyStatus.noWorkspace, description: labels.safety.chooseFolder };
+  }
+  if (scan.status === 'clear' && !scan.totalFindings && !scan.findings.length) {
+    if (!scannedFileCount) {
+      return { ...neutral, badge: labels.safetyStatus.noFiles, description: labels.safety.noFiles };
+    }
+    return {
+      scannedFileCount,
+      badgeClass: 'border-badge-success/30 bg-emerald-500/10 text-badge-success',
+      badge: labels.safetyStatus.noFindings,
+      description: labels.safety.noFindingsDescription,
+    };
+  }
+  return {
+    scannedFileCount,
+    badgeClass: safetySeverityClass(scan.criticalCount > 0 ? 'critical' : 'warning'),
+    badge: scan.criticalCount > 0 ? labels.safetyStatus.needsAction : labels.safetyStatus.needsReview,
+    description: null,
+  };
 }

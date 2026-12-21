@@ -14,6 +14,7 @@
 // - 环境（Playwright/浏览器不可用）→ verdict='skipped'，不冒充 pass/fail。
 import { promises as fs } from 'fs';
 import os from 'os';
+import { previewArtifact } from '../runtime/browserHost/previewArtifact';
 import {
   runSelfStartedArtifactPreviewHealth,
   type ArtifactPreviewHealthFindingCode,
@@ -120,7 +121,7 @@ export async function checkHtmlRenders(
 
   const summary = await runSelfStartedArtifactPreviewHealth(filePath, {
     timeoutMs: options.timeoutMs ?? ARTIFACT_PREVIEW_HEALTH.TIMEOUT_MS,
-  });
+  }, previewArtifact);
   if (summary.skipped) {
     return { verdict: 'skipped', failures: [], checks: summary.checks, environment };
   }

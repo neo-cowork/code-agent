@@ -6,7 +6,7 @@ import { getSpawnGuard } from './spawnGuard';
 import { beginWorkflowChildApproval } from './workflowToolApprovals';
 import type { AgentEvent, AppSettings, PermissionRequest, PermissionResponse } from '../../shared/contract';
 import type { PermissionAskResult, PermissionDeliveryOutcome, PermissionDenialSource } from '../../shared/contract/permission';
-import { isApprovePermissionResponse, PermissionRequestReason } from '../../shared/contract/permission';
+import { isApprovePermissionResponse } from '../../shared/contract/permission';
 import type { PendingApprovalKind } from '../../shared/contract/pendingApproval';
 import { INTERACTION_TIMEOUTS } from '../../shared/constants/timeouts';
 import { OUTBOUND_APPROVAL_DEGRADE } from '../../shared/constants/pendingApproval';
@@ -35,16 +35,12 @@ import { NL_RULE_K2_TEXT } from '../../shared/nlRuleRestate';
 import { connectorApprovalDetails } from '../permissions/connectorApprovalDetails';
 import { withUserRequestQuote } from '../permissions/approvalUserRequest';
 import { noteSteerSuperseded, quoteAnchorAfterSteer, refuseSupersededReRequest } from './steerSupersedeRegistry';
-import { commandGrantKey } from '../permissions/commandGrantTarget';
-import { connectorToolGrantIdentity } from '../permissions/connectorToolAccess';
-import { noteRunScopedApproval, resolveRunGrantScopeForRequest } from '../permissions/runGrantScope';
-import { matchToolGrant, matchFolderGrant } from '../permissions/toolGrantStore';
+import { ApprovalSiblingSettlement, type PendingApproval } from './approvalSiblingSettlement';
 import { getPermissionLevel } from './orchestrator/modelConfigResolver';
 import { createLogger } from '../services/infra/logger';
 import { approvalAnswerFromPermission, isCompanionApprovalResponding, noteCompanionApprovalSettlement } from '../services/companion/companionDecisionSink';
 import { holdStallClock } from './stallObserver';
-import { envBlockedBatchCalendarReadScopesForDisplay, trackEnvBlockedApprovalCancellation } from './runtime/envBlockedToolBatch';
-import { recordEnvBlockedSiblingCarryover } from './runtime/envBlockedApprovalCarryover';
+import { envBlockedBatchCalendarReadScopesForDisplay } from './runtime/envBlockedToolBatch';
 import { buildApprovalNotification, resolveParkedNoticeContext } from '../services/infra/approvalNotification';
 
 // 放在其余 import 之后：humanGrantPolicy 的依赖链经环路回到本模块，靠前会让依赖本模块的
@@ -120,20 +116,14 @@ function toAskResult(
 }
 
 export class OrchestratorPermissionIsland {
-  private pendingPermissions: Map<string, {
-    resolve: (
-      response: PermissionResponse,
-      machineDenial?: PermissionDenialSource,
-      updatedArgs?: Record<string, unknown>,
-      message?: string,
-      attendedFeedback?: 'superseded',
-      skipAttendedMirrorSettlement?: boolean,
-    ) => void;
-    request: PermissionRequest;
-    /** B2: 无人值守停车挂起的审批（有 pending_approvals 行）。resolve 走 repo-changes 裁决口。 */
-    parked?: boolean;
-    expiringToDraft?: boolean;
-  }> = new Map();
+  private readonly pendingPermissions = new Map<string, PendingApproval>();
+  private readonly siblings = new ApprovalSiblingSettlement(
+    this.pendingPermissions,
+    event => this.onEvent(event),
+    (id, feedback, source, message) =>
+      this.tryResolveParkedApproval(id, 'deny', feedback, source, undefined, message) === 'resolved',
+    id => this.cancelPendingRequest(id, { withdrawal: 'env-blocked-sibling' }),
+  );
   private readonly injectedPendingApprovalRepo?: PendingApprovalRepository;
   private cachedPendingApprovalRepo: PendingApprovalRepository | null = null;
 
@@ -202,7 +192,9 @@ export class OrchestratorPermissionIsland {
         );
       }
       logger.info('Permission response delivered to parked approval', { requestId, response, tool: pending.request?.tool });
-      return toDeliveryOutcome(this.tryResolveParkedApproval(requestId, response));
+      const result = this.tryResolveParkedApproval(requestId, response);
+      if (result === 'resolved') this.siblings.settle({ kind: 'answer', answered: pending.request, response, parked: true });
+      return toDeliveryOutcome(result);
     }
     // 成功路径也要留痕：没有这条就无法区分「点击没到 host」和「到了但没生效」，
     // 2026-07-26 那次排查整整卡在这个区分上。
@@ -236,58 +228,12 @@ export class OrchestratorPermissionIsland {
       logger.warn('Answered approval notification retract failed', err);
     }
     pending.resolve(response, undefined, updatedArgs);
-    if (response === 'allow_run' || response === 'allow_24h' || response === 'allow_session' || response === 'allow_standing') {
-      this.settleSiblingsCoveredByGrant(pending.request, response === 'allow_run');
-    }
+    this.siblings.settle({ kind: 'answer', answered: pending.request, response, parked: false });
     return 'delivered';
   }
 
-  /**
-   * 模型一次并发发出几个同类调用时，卡是同时弹的：用户在第一张上点「本次任务内允许」，
-   * 其余几张已在授权之前问出，preAsk 碰不到它们（11-17 真机：连弹三张查看日程）。
-   * 只放行 host 标过 grantEligible（询问时无任何强制确认）且现在确能命中授权的同会话请求，
-   * 按一次性 allow 结、不再铸权，并告诉界面这张已在别处裁决。
-   */
   settleSiblingsCoveredByGrant(answered: PermissionRequest, runOnly: boolean): string[] {
-    const sessionId = answered.sessionId;
-    if (!sessionId) return [];
-    const answeredScope = resolveRunGrantScopeForRequest(answered);
-    if (runOnly && !answeredScope) return [];
-    const settledIds: string[] = [];
-    for (const [id, sibling] of [...this.pendingPermissions]) {
-      const req = sibling.request;
-      // ShellHighRisk labels every Bash request. Only a grant-eligible command can reuse this run grant.
-      const blockedReason = req?.reasonCode
-        && !(runOnly && req.reasonCode === PermissionRequestReason.ShellHighRisk && req.type === 'command');
-      if (sibling.parked || req?.sessionId !== sessionId) continue;
-      // folderGrant 由执行器给出，本身就说明没有别的强制确认。
-      const folder = runOnly ? undefined : req.details?.folderGrant;
-      const folderHit = folder !== undefined && matchFolderGrant(req.tool, folder);
-      if (!folderHit && (req.details?.grantEligible !== true || req.forceConfirm || blockedReason)) continue;
-      const identity = connectorToolGrantIdentity(req.tool, req.details?.standingGrantTarget ?? null);
-      if (!identity) continue;
-      const commandTarget = commandGrantKey(req.tool, req.details?.commandGrantTarget, sessionId, req.details);
-      const scopeKey = resolveRunGrantScopeForRequest(req);
-      if (runOnly && scopeKey !== answeredScope) continue;
-      const tier = folderHit ? 'always' : commandTarget
-        ? matchToolGrant(sessionId, identity.tool, identity.target, undefined, commandTarget, scopeKey)
-        : matchToolGrant(sessionId, identity.tool, identity.target, undefined, undefined, scopeKey);
-      if (!tier || (runOnly && tier !== 'run')) continue;
-      // 与 preAsk 同判据：本会话刚被拒过的同目标动作不因授权顺带放行。
-      if (getDenialRegistry().refuseIfGoalDenied(req, { log: false })) continue;
-      logger.info('Pending approval settled by a grant answered on a sibling card', { requestId: id, tool: req.tool, via: answered.id });
-      this.pendingPermissions.delete(id);
-      settledIds.push(id);
-      try {
-        notificationService.retractNeedsInput(id);
-      } catch (err) {
-        logger.warn('Sibling approval notification retract failed', err);
-      }
-      this.onEvent({ type: 'permission_request', data: { ...req, resolved: true } });
-      if (tier === 'run') noteRunScopedApproval(req);
-      sibling.resolve('allow');
-    }
-    return settledIds;
+    return this.siblings.settle({ kind: 'grant', answered, runOnly });
   }
 
   /**
@@ -314,7 +260,10 @@ export class OrchestratorPermissionIsland {
     /** 非空表示这次 'deny' 是机器做的（24h 兜底过期等），不是用户点的。 */
     machineDenial?: PermissionDenialSource,
   ): boolean {
-    return this.tryResolveParkedApproval(id, response, feedbackOverride, machineDenial) === 'resolved';
+    const answered = this.pendingPermissions.get(id)?.request;
+    const won = this.tryResolveParkedApproval(id, response, feedbackOverride, machineDenial) === 'resolved';
+    if (won && answered && !machineDenial) this.siblings.settle({ kind: 'answer', answered, response, parked: true });
+    return won;
   }
 
   /**
@@ -329,6 +278,7 @@ export class OrchestratorPermissionIsland {
     feedbackOverride?: string,
     machineDenial?: PermissionDenialSource,
     draft?: InsertPendingApprovalInput,
+    siblingMessage?: string,
   ): ParkedResolution {
     const pending = this.pendingPermissions.get(id);
     if (!pending) return 'lost';
@@ -374,10 +324,11 @@ export class OrchestratorPermissionIsland {
     this.pendingPermissions.delete(id);
     noteCompanionApprovalSettlement({
       requestId: id,
-      outcome: machineDenial === 'timeout' ? 'expired' : machineDenial === 'cancelled' ? 'cancelled' : 'answered',
+      outcome: machineDenial === 'timeout' ? 'expired' : machineDenial === 'cancelled' || machineDenial === 'goal-sticky-host' ? 'cancelled' : 'answered',
       answer: approvalAnswerFromPermission(response),
     });
-    pending.resolve(response, machineDenial, undefined, feedbackOverride);
+    pending.resolve(response, machineDenial, undefined,
+      machineDenial === 'goal-sticky-host' || machineDenial === 'cancelled' ? siblingMessage : feedbackOverride);
     return 'resolved';
   }
 
@@ -469,7 +420,6 @@ export class OrchestratorPermissionIsland {
   cancelPendingRequest(id: string, options?: { withdrawal?: 'env-blocked-sibling' }): boolean {
     const entry = this.pendingPermissions.get(id);
     if (!entry) return false;
-    if (options?.withdrawal === 'env-blocked-sibling' && entry.parked) return false;
     noteCompanionApprovalSettlement({ requestId: id, outcome: 'cancelled' });
     const repo = this.getPendingApprovalRepo();
     if (entry.parked && repo) {
@@ -586,6 +536,7 @@ export class OrchestratorPermissionIsland {
     const toolBatch = origin?.toolBatch;
     const batchCalendarReadScopes = envBlockedBatchCalendarReadScopesForDisplay(toolBatch);
     if (batchCalendarReadScopes) fullRequest.details.calendarBatchReadScopes = batchCalendarReadScopes;
+    this.siblings.capture(fullRequest, toolBatch);
     delete fullRequest.origin;
     const supersededReRequest = refuseSupersededReRequest(fullRequest, this.onEvent); if (supersededReRequest) return supersededReRequest;
 
@@ -844,7 +795,7 @@ export class OrchestratorPermissionIsland {
       }, APPROVAL_UI_RECHECK_MS);
 
       this.pendingPermissions.set(fullRequest.id, {
-        resolve: (response, machineDenial, updatedArgs, _message, attendedFeedback, skipAttendedMirrorSettlement) => {
+        resolve: (response, machineDenial, updatedArgs, message, attendedFeedback, skipAttendedMirrorSettlement) => {
           clearInterval(watchdog);
           recordHumanGrant(response, fullRequest, updatedArgs);
           if (skipAttendedMirrorSettlement) clearAttendedApprovalLive(fullRequest.id);
@@ -854,24 +805,10 @@ export class OrchestratorPermissionIsland {
               attendedFeedback ?? (response === 'user_did_it' ? 'user did it themselves' : machineDenial === 'cancelled' ? 'run cancelled' : null),
             );
           }
-          resolve(toAskResult(response, machineDenial, updatedArgs, response === 'user_did_it' ? NL_RULE_K2_TEXT.handbackDoneModelText(fullRequest.tool) : undefined));
+          resolve(toAskResult(response, machineDenial, updatedArgs, response === 'user_did_it' ? NL_RULE_K2_TEXT.handbackDoneModelText(fullRequest.tool) : message));
         },
         request: fullRequest,
       });
-      const foreignBackgroundIdentity = Boolean(fullRequest.agentId
-        || (fullRequest.runId && fullRequest.runId !== toolBatch?.runId));
-      const cancelEnvBlockedSibling = () => {
-        const cancelled = this.cancelPendingRequest(fullRequest.id, { withdrawal: 'env-blocked-sibling' });
-        if (cancelled) recordEnvBlockedSiblingCarryover({ toolBatch, request: fullRequest });
-        return cancelled;
-      };
-      const toolBatchTrack = !fullRequest.backgroundLane && !fullRequest.backgroundTask && !foreignBackgroundIdentity
-        ? trackEnvBlockedApprovalCancellation({
-          toolBatch,
-          requestId: fullRequest.id,
-          cancel: cancelEnvBlockedSibling,
-        })
-        : 'untracked';
       const { id: requestId, sessionId, parentToolUseId, tool } = fullRequest;
       // The explicit legacy unattended terminal mode still times out without a ledger row.
       if (sessionId && parentToolUseId && !approvalTerminal) {
@@ -899,7 +836,7 @@ export class OrchestratorPermissionIsland {
         settleMirror('rejected', 'run cancelled');
         throw error;
       }
-      if (toolBatchTrack === 'already-withdrawn') cancelEnvBlockedSibling();
+      this.siblings.trackWithdrawal(fullRequest);
     })).finally(() => { settleWorkflowApproval(); releaseHold(); });
   }
 
@@ -1008,6 +945,7 @@ export class OrchestratorPermissionIsland {
 
       settleWorkflowApproval = beginWorkflowChildApproval(fullRequest);
       this.onEvent({ type: 'permission_request', data: fullRequest });
+      if (!this.isDetachedRun() && kind === 'tool_approval') this.siblings.trackWithdrawal(fullRequest);
     })).finally(() => { settleWorkflowApproval(); releaseHold(); });
   }
 

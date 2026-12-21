@@ -222,6 +222,13 @@ export const zhSettingsCore = {
         unknownDescription: '可到系统设置确认通知是否已开启。',
         openSettings: '打开系统设置',
         openSettingsFailed: '无法打开系统设置，请手动打开“通知”。',
+        completed: '任务已完成',
+        completedCount: '{count} 个任务已完成',
+        viewTask: '查看',
+        viewAllTasks: '查看全部',
+        offerTitle: '开启桌面通知',
+        offerDescription: '离开 Neo 后，也能收到任务提醒。',
+        turnOn: '开启通知',
         deniedNotice: '系统通知已被关闭，任务提醒不会弹出',
         deniedNoticeAction: '去开启',
       },
@@ -253,7 +260,7 @@ export const zhSettingsCore = {
         permissionModes: {
           default: {
             title: permissionVocabularyZh.askOutsideFolder,
-            description: '在工作文件夹里改文件、运行命令不打扰你，命令关在隔离环境里，改不到别处；写到别处、删除文件、联网下载和往外发送前先确认，适合日常工作。每次对话里，首次查看每个邮箱的邮件、日程、提醒事项或会议记录前，也会先问你。',
+            description: '在工作文件夹里改文件、运行安全的只读命令不打扰你。其他命令仅在能隔离、只影响这个文件夹且符合安全规则时直接做，不能隔离时先问你。写到别处、删除文件、联网下载和往外发送前先确认。适合日常工作。每次对话里，首次查看每个邮箱的邮件、日程、提醒事项或会议记录前，也会先问你。',
             operationScope: '工作文件夹内改文件、安全的只读命令直接做；其他命令仅在能隔离、只影响这个文件夹且符合安全规则时直接做，不能隔离时先问；写到别处 / 删除 / 联网前询问',
             riskLabel: '低风险',
           },

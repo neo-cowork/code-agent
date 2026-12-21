@@ -7,8 +7,8 @@
 // ============================================================================
 
 import React from 'react';
-import { act, renderHook } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -30,7 +30,22 @@ import { useChatInputSubmit, type UseChatInputSubmitParams } from '../../../src/
 import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { useTeamRecipeStore } from '../../../src/renderer/stores/teamRecipeStore';
 
-const RECIPE = { id: 'r1', name: '上线评审', description: '', category: 'automation' as const, lead: { roleId: '牧之', briefTemplate: '汇总 {topic}' }, members: [{ roleId: '溯真', taskTemplate: '调研 {topic}' }] };
+import { useAgentRegistryStore } from '../../../src/renderer/stores/agentRegistryStore';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { AgentChip } from '../../../src/renderer/components/features/chat/ChatInput/AgentChip';
+import { InputAddMenu } from '../../../src/renderer/components/features/chat/ChatInput/InputAddMenu';
+import { useChatInputAgentCommand } from '../../../src/renderer/components/features/chat/ChatInput/useChatInputAgentCommand';
+import { useChatInputSlashCommands } from '../../../src/renderer/components/features/chat/ChatInput/useChatInputSlashCommands';
+import { createAgentCandidates } from '../../../src/renderer/components/features/chat/ChatInput/slashPickerModel';
+import { useChatInputEnvelope, type UseChatInputEnvelopeParams } from '../../../src/renderer/components/features/chat/ChatInput/useChatInputEnvelope';
+
+vi.mock('../../../src/renderer/hooks/useWorkbenchCapabilityRegistry', () => ({
+  useWorkbenchCapabilityRegistry: () => ({ skills: [], connectors: [], mcpServers: [], items: [] }),
+}));
+
+afterEach(cleanup);
+
+const RECIPE = { id: 'r1', name: '上线评审', description: '', category: 'automation' as const, lead: { roleId: '牧之', briefTemplate: '汇总 {topic}' }, members: [{ roleId: '溯真', taskTemplate: '调研 {topic}' }, { roleId: '青禾', taskTemplate: '写作 {topic}' }] };
 
 function makeParams(overrides: Partial<UseChatInputSubmitParams> = {}): UseChatInputSubmitParams {
   return {
@@ -75,10 +90,73 @@ async function submit(params: UseChatInputSubmitParams) {
 describe('预选团队配方的发送链路', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useAppStore.setState({ activeAgentId: null });
     mocks.launchRecipe.mockResolvedValue({ ok: true });
     mocks.launchTeamRecipe.mockResolvedValue({ ok: true });
     useTeamRecipeStore.setState({ recipes: [RECIPE], isLoaded: true });
-    useComposerStore.setState({ selectedTeamRecipeId: 'r1', standbyExcludedMemberKeys: [] });
+    useComposerStore.getState().setSelectedTeamRecipeId('r1');
+  });
+
+  it.each(['+', '@', '/agent', 'select-agent'])('%s 选专家后取消待命，普通消息交给所选专家', async (entry) => {
+    const expert = { id: '青禾', name: '青禾', description: '写作', source: 'builtin' as const, isRole: true, modelTier: 'balanced', readonly: false, tools: [] };
+    const agentEntries = [expert];
+    useAgentRegistryStore.setState({ entries: agentEntries, isLoaded: true });
+    useComposerStore.getState().setStandbyExcludedMemberKeys(['青禾']);
+    const onSend = vi.fn().mockResolvedValue(true);
+    const params = makeParams({ agentEntries, onSend });
+    const { result } = renderHook(() => {
+      const [pendingAgentSelection, setPendingAgentSelection] = React.useState(params.pendingAgentSelection);
+      const common = {
+        value: entry === '@' ? '@青禾' : '/agent ',
+        setActiveAgentId: useAppStore.getState().setActiveAgentId,
+        setPendingAgentSelection, setValue: vi.fn(), setShowSlashPopover: vi.fn(),
+        setSlashFilter: vi.fn(), focusComposer: vi.fn(),
+      };
+      const picker = useChatInputAgentCommand({
+        ...common, agentEntries, swarmAgents: [], inputAreaRef: params.inputAreaRef, dismissAtMention: vi.fn(),
+      });
+      const slash = useChatInputSlashCommands({
+        ...common, currentSessionId: params.currentSessionId, skillRecommendations: [], capabilityItems: [],
+        mountRecommendedSkill: vi.fn(), installRecommendedSkill: vi.fn(), openAgentCommand: vi.fn(),
+        insertInlineChip: vi.fn(), setPendingPromptCommand: vi.fn(), openSeedComposer: vi.fn(),
+      });
+      const activeAgentId = useAppStore((state) => state.activeAgentId);
+      const buildEnvelope = useChatInputEnvelope({
+        ...params, agentEntries, pendingAgentSelection, activeAgentId, swarmAgents: [],
+        browserSession: {} as UseChatInputEnvelopeParams['browserSession'],
+        buildContext: useComposerStore.getState().buildContext,
+      });
+      return { picker, slash, ...useChatInputSubmit({ ...params, pendingAgentSelection, buildEnvelope }) };
+    });
+
+    if (entry === '+') {
+      render(React.createElement(InputAddMenu, { onFileSelect: vi.fn(), onSelectCapability: vi.fn() }));
+      fireEvent.click(screen.getByRole('button', { name: '更多输入选项' }));
+      fireEvent.click(screen.getByRole('button', { name: /专家/ }));
+      fireEvent.click(screen.getByText(expert.name));
+    } else {
+      act(() => {
+        const { picker, slash } = result.current;
+        if (entry === '@') picker.handleAgentMentionSelect(picker.agentMentionAutocomplete!.matches[0].id);
+        if (entry === '/agent') picker.handleAgentCommandOptionSelect(0);
+        if (entry === 'select-agent') slash.handleSlashCommandSelect({
+          ...createAgentCandidates(agentEntries, undefined, 'zh')[0], icon: null, action: vi.fn(),
+        });
+      });
+    }
+
+    render(React.createElement(AgentChip, { onOpenAgentCommand: vi.fn() }));
+    expect(screen.getByTestId('chat-input-agent-chip').textContent).toContain(expert.name);
+    expect(useComposerStore.getState().selectedTeamRecipeId).toBeNull();
+    expect(useComposerStore.getState().standbyExcludedMemberKeys).toEqual([]);
+    await act(async () => {
+      await result.current.handleSubmit();
+    });
+    expect(mocks.launchRecipe).not.toHaveBeenCalled();
+    expect(mocks.launchTeamRecipe).not.toHaveBeenCalled();
+    expect(onSend).toHaveBeenCalledWith(expect.objectContaining({
+      context: expect.objectContaining({ preferredAgentId: expert.id }),
+    }));
   });
 
   it('已有会话时用这句话当主题启动配方，不走普通对话', async () => {
@@ -92,7 +170,10 @@ describe('预选团队配方的发送链路', () => {
 
   it('成员条上 × 掉的待命成员随启动传给 host，且预选复位时排除标记一并清掉', async () => {
     useComposerStore.setState({ standbyExcludedMemberKeys: ['溯真'] });
-    await submit(makeParams());
+    const onSend = vi.fn();
+    await submit(makeParams({ onSend }));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(useComposerStore.getState().selectedTeamRecipeId).toBeNull();
 
     expect(mocks.launchRecipe).toHaveBeenCalledWith('session-1', 'r1', '帮我评审这次上线', ['溯真']);
     expect(useComposerStore.getState().standbyExcludedMemberKeys).toEqual([]);

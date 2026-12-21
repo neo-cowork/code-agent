@@ -219,6 +219,13 @@ export const enSettingsCore = {
         unknownDescription: 'You can check in System Settings whether notifications are on.',
         openSettings: 'Open system settings',
         openSettingsFailed: 'Unable to open System Settings. Open Notifications manually.',
+        completed: 'Task completed',
+        completedCount: '{count} tasks completed',
+        viewTask: 'View',
+        viewAllTasks: 'View all',
+        offerTitle: 'Desktop notifications',
+        offerDescription: 'Get task updates when you leave Neo.',
+        turnOn: 'Turn on',
         deniedNotice: 'System notifications are turned off, so task alerts will not pop up',
         deniedNoticeAction: 'Turn on',
       },
@@ -250,7 +257,7 @@ export const enSettingsCore = {
         permissionModes: {
           default: {
             title: permissionVocabularyEn.askOutsideFolder,
-            description: 'Edits files and runs commands in the work folder without asking; commands are isolated and cannot change anything elsewhere. Asks before writing elsewhere, deleting files, downloading, or sending data out. Best for everyday work. In each conversation, Neo also asks before first viewing mail from each account, your calendar, reminders, or meeting records.',
+            description: "Edits files and runs safe read-only commands in the work folder without asking. Other commands run without asking only when they can be isolated, affect only this folder and pass the safety rules. If a command can't be isolated, Neo asks first. Asks before writing elsewhere, deleting files, downloading, or sending data out. Best for everyday work. In each conversation, Neo also asks before first viewing mail from each account, your calendar, reminders, or meeting records.",
             operationScope: "Work-folder edits and safe read-only commands run without asking; other commands do so only when isolated, limited to this folder and within safety rules, and ask when they can't be isolated; writing elsewhere / deleting / network ask first",
             riskLabel: 'Low risk',
           },

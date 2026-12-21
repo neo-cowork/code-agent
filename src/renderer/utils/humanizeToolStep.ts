@@ -5,7 +5,8 @@ import { describeHelperOutcomes, type HelperOutcome } from './helperOutcomeCopy'
 import { skillDisplayName } from './skillDisplayName';
 import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
-import { agentRoleLabel } from './agentRoleLabel';
+import { isHtmlMarkupSearch } from './htmlPreviewSearch';
+import { spawnLabel } from './agentRoleLabel';
 import { SELF_WAKE_TOOL_NAMES, selfWakeStepSentence } from './selfWakeCopy';
 import { toolStepPhraseZh } from '../i18n/toolStepPhraseCopy';
 import { storedDescriptionUsableInUi } from './storedToolDescriptionLanguage';
@@ -587,6 +588,7 @@ function buildToolStep(
       : t.toolStepHumanize.statusForms[status].declared[stepLabel];
   }
 
+  if (isHtmlMarkupSearch(name, args)) return (status === 'completed' ? t.toolStepHumanize : t.toolStepHumanize.statusForms[status]).searchFallback;
   // Stored and live rows can carry an English host default with a Chinese query.
   // The query's script must not make that English sentence eligible as a zh title.
   if (status === 'completed' && !matchesUiScript('Search in files', t)) {
@@ -598,9 +600,7 @@ function buildToolStep(
     }
     if (name === 'Grep' && /^(?:Search in files|Search for ".*")$/s.test(shortDescription ?? '')) {
       const query = firstString(args ?? {}, ['pattern', 'query']);
-      return query
-        ? t.toolStepHumanize.search.replace('{query}', () => query)
-        : t.toolStepHumanize.searchFallback;
+      return query ? t.toolStepHumanize.search.replace('{query}', () => query) : t.toolStepHumanize.searchFallback;
     }
   }
 
@@ -728,12 +728,8 @@ function buildToolStep(
         ? a.agents.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x))
         : [];
       if (name !== 'Task' && name !== 'Explore' && parallelEntries.length > 0) {
-        const labels = parallelEntries.map((entry) => {
-          const given = typeof entry.name === 'string' ? entry.name.trim() : '';
-          if (given) return given;
-          const entryRole = typeof entry.role === 'string' ? entry.role.trim() : '';
-          return entryRole ? agentRoleLabel(entryRole, t.agentRoleLabels) : '';
-        }).filter(Boolean);
+        const labels = parallelEntries.map((entry) =>
+          spawnLabel(entry.name, entry.role, t.agentRoleLabels) || t.agentRoleLabels.assistant);
         if (parallelEntries.length === 1) {
           if (labels[0]) return h.subagentSpawn.replace('{description}', labels[0]);
         } else if (labels.length > 0) {
@@ -747,7 +743,8 @@ function buildToolStep(
       const roleArg = name === 'Task' ? a.subagent_type : a.role;
       const role = name === 'Explore' ? 'explore' : typeof roleArg === 'string' ? roleArg.trim() : '';
       const description = (name === 'Task' ? firstString(a, ['description']) : '')
-        || (role ? agentRoleLabel(role, t.agentRoleLabels) : firstString(a, ['description']));
+        || spawnLabel(name === 'Task' || name === 'Explore' ? undefined : a.name, role, t.agentRoleLabels)
+        || firstString(a, ['description']);
       return description
         ? h.subagentSpawn.replace('{description}', description)
         : h.subagentSpawnFallback;
