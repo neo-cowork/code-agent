@@ -121,6 +121,13 @@ afterEach(async () => {
 });
 
 describe('set_role_proactivity（真实 configService，临时数据目录）', () => {
+  it('requires clarification before proposing quiet hours with a missing end time', () => {
+    const { description } = toolModule.setRoleProactivityModule.schema;
+    expect(description).toContain('晚上十点后别打扰我');
+    expect(description).toContain('ask for the missing end time');
+    expect(description).toContain('Do not guess, give examples or options');
+  });
+
   it('① once_a_day + 不提天气：realtime(每3小时) -> daily(每天09:00)，exclude 在原列表上追加', async () => {
     await seedOverride('研究员', {
       level: 'realtime',
