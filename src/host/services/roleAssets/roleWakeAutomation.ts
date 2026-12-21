@@ -1,3 +1,4 @@
+import { captureLoopOwnerStamp } from '../../loop/loopOwnership';
 import type { RoleWakeResult, RoleWakeTrigger } from '../../../shared/contract/roleAssets';
 import { getSessionAutomationService } from '../sessionAutomation';
 import type { RecordAutomationEventInput } from '../sessionAutomation/sessionAutomationService';
@@ -36,7 +37,7 @@ export async function withRoleWakeAutomation(input: {
       type: 'role_wake', status: 'running', title: input.title,
       cadenceLabel: input.trigger === 'event' ? copy.cadenceWakeAfterTask : copy.cadenceWakeScheduled,
       sourceRefId: input.sessionId, resultSessionId: input.sessionId,
-      config: { roleId: input.roleId, trigger: input.trigger, ...handoff },
+      config: { roleId: input.roleId, trigger: input.trigger, ownerProcess: captureLoopOwnerStamp(), ...handoff },
     });
   } catch (error) {
     logger.warn('Role wake automation creation feedback failed', { sessionId: input.sessionId, error: String(error) });
@@ -65,6 +66,7 @@ export async function withRoleWakeAutomation(input: {
       eventId: `${automationId}:${result.decision}:${result.advanceGoalStatus ?? 'none'}`,
       lastRunAt: finishedAt,
       configPatch: {
+        ownerProcess: undefined,
         ...(awaitingUser ? { pendingReview: { resultSessionId: input.sessionId, at: finishedAt, ...suggestDigest(result) } } : {}),
         decision: result.decision, advanceGoalStatus: result.advanceGoalStatus,
         ...(result.rationale ? { rationale: result.rationale } : {}),
@@ -78,6 +80,7 @@ export async function withRoleWakeAutomation(input: {
     await recordEvent({
       automationId, event: 'failed', status: 'failed', recordStatus: 'failed',
       resultSessionId: input.sessionId,
+      configPatch: { ownerProcess: undefined },
       error: error instanceof UnattendedBudgetUsedUpError ? error.message : String(error), lastRunAt: Date.now(),
     });
     throw error;
