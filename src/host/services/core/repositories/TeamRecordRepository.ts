@@ -46,7 +46,7 @@ export class TeamRecordRepository {
   }
 
   private find(scope: string, event: string): TeamPost | undefined {
-    const row = this.db.prepare('SELECT body FROM team_posts WHERE scope=? AND event_key=?')
+    const row = this.db.prepare('SELECT body FROM team_handoffs JOIN team_posts USING(scope,seq) WHERE scope=? AND event_key=?')
       .get(scope, event) as { body: string } | undefined;
     return row && decode(row);
   }
@@ -100,7 +100,8 @@ export class TeamRecordRepository {
     const identity = 'submissionId' in command
       ? eventKey(kind, command.submissionId, command.reviewerId)
       : eventKey(kind, taskId);
-    if (this.find(scope, identity)) return;
+    // The receipt lives for the run, even if a post and its delivery rows have been lost.
+    if (this.db.prepare('SELECT 1 FROM team_handoffs WHERE scope=? AND event_key=?').get(scope, identity)) return;
     const counter = this.db.prepare('UPDATE team_records SET last_seq=last_seq+1 WHERE scope=? RETURNING last_seq')
       .get(scope) as { last_seq: number } | undefined;
     if (!counter) throw new Error('TEAM_RECORD_MISSING');
@@ -110,8 +111,9 @@ export class TeamRecordRepository {
       kind, taskId, goalId: state.parentRunId, workstreamId: state.teamId,
       memberId, version, audience, originalPostIds, recordedAt,
     };
-    this.db.prepare('INSERT INTO team_posts(scope, seq, event_key, post_id, body) VALUES (?,?,?,?,?)')
-      .run(scope, seq, identity, post.postId, JSON.stringify(post));
+    this.db.prepare('INSERT INTO team_handoffs(scope, seq, event_key) VALUES (?,?,?)').run(scope, seq, identity);
+    this.db.prepare('INSERT INTO team_posts(scope, seq, post_id, body) VALUES (?,?,?,?)')
+      .run(scope, seq, post.postId, JSON.stringify(post));
     const deliver = this.db.prepare('INSERT INTO team_deliveries(scope, seq, member_id) VALUES (?,?,?)');
     for (const recipient of audience) deliver.run(scope, seq, recipient);
   }

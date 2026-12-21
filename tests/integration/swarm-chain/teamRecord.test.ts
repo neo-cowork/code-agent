@@ -190,10 +190,25 @@ it('reads beyond both windows, reconnects by sequence and reports deleted histor
     }
     expect(collected).toEqual(all.posts.slice(initial));
   }
+  expect(repository.teamRecord.acknowledge(scope, 'right', first.posts[1].postId)).toBe(true);
   db.prepare('DELETE FROM team_posts WHERE scope=? AND seq=2').run(getSwarmRunScopeKey(scope));
   expect(await read(scope)).toMatchObject({ incomplete: true, through: 85 });
   expect((await read(scope)).posts[1].seq).toBe(3);
   expect(repository.teamRecord.pending(scope, 'right')).toEqual([]);
+  const beforeReplay = await read({ ...scope, limit: 200 });
+  const left = repository.teamRecord.pending(scope, 'left');
+  await team.markNodeTerminal(author, result());
+  const replay = await read({ ...scope, limit: 200 });
+  expect(replay.through).toBe(85);
+  expect(replay.incomplete).toBe(true);
+  expect(replay.posts.some(post => post.kind === 'submit')).toBe(false);
+  expect(replay).toEqual(beforeReplay);
+  expect(repository.teamRecord.pending(scope, 'left')).toEqual(left);
+  expect(repository.teamRecord.pending(scope, 'right')).toEqual([]);
+  await team.markNodeDispatched(reviewers[1]);
+  expect(await read({ ...scope, after: 85 })).toMatchObject({
+    through: 86, incomplete: true, posts: [{ kind: 'assign', taskId: 'right' }],
+  });
 });
 
 it('keeps private inputs out of public records and rejects forged review authority', async () => {
