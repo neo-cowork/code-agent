@@ -158,6 +158,13 @@ const INTERNAL_DIRECTORY_IN_TEXT_RE = new RegExp(
 // Keep the task title and any relative file path. Match the generated folder
 // shape from sessionWorkDirectory, not arbitrary home paths or URL components.
 const TASK_WORKSPACE_PREFIX = /(?<![\w./~:-])\/(?:Users|home)\/(?:[^/\s"'`<>]+\/)+Neo(?:-[\w-]+)?\/(?=(?:任务|Task)_\d{4}_)/g;
+// A model may shorten a local path to `/Users/.../folder/file`. The `...` marks it as an abbreviation, never a
+// path a user typed, so only the file (or last folder) name is shown. Full paths and URLs are left alone.
+const ABBREVIATED_HOME_PATH_RE =
+  /(?<![\w./~:-])\/(?:Users|home)\/(?:\.\.\.|…)\/(?:[^\s"'`<>|,;:=，。；：、（）()[\]{}!?！？/]+\/)*([^\s"'`<>|,;:=，。；：、（）()[\]{}!?！？/]+?)(?=\/?\.?(?:[\s"'`<>|,;:=，。；：、（）()[\]{}!?！？]|$))/g;
+// Tools named after ordinary verbs are relabelled only where the text says it calls them.
+const VERB_TOOL_IN_TOOL_PHRASE_RE = /\b(Read|Edit|Write)(?=[ \t]+tool\b)/g;
+const VERB_TOOL_AFTER_CALL_RE = /\b((?:[Uu]s(?:e|ing)|[Cc]all(?:ing)?|[Vv]ia|[Ww]ith)[ \t]+)(Read|Edit|Write)\b(?=[ \t]+(?:to|on|for|again|once)\b|[ \t]*(?:[.,;:!?)]|$))/gm;
 const PATH_SPAN_DELIMITERS = new Set([
   '"', "'", '`', '<', '>', '|',
   ',', ':', ';', '=',
@@ -317,7 +324,11 @@ export function humanizeInternalText(
   input = input.replace(/\b(?:tools available|available tools|tool list):[ \t]*\w+(?:,[ \t]*\w+)+(?=[.\n]|$)/gi,
     (list) => list.replace(/\b(?:Edit|Read)\b/g, (name) => toolUserLabel(name, lang)));
 
+  input = input.replace(VERB_TOOL_IN_TOOL_PHRASE_RE, (name) => toolUserLabel(name, lang));
+  input = input.replace(VERB_TOOL_AFTER_CALL_RE, (_, call: string, name: string) => call + toolUserLabel(name, lang));
+
   input = input.replace(TASK_WORKSPACE_PREFIX, '');
+  input = input.replace(ABBREVIATED_HOME_PATH_RE, (_, name: string) => name);
   const leaks = detectInternalTextLeaks(input);
   if (leaks.length === 0) {
     return { text: input, detectedFormats: [] };

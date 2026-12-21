@@ -15,6 +15,32 @@ describe('humanizeInternalText', () => {
     expect(humanizeInternalText(prose, lang).text).toBe(prose);
   });
 
+  it.each(['zh', 'en'] as const)('labels explicit Read tool references from real thinking in %s and keeps ordinary verbs', (lang) => {
+    const label = lang === 'en' ? 'Read file' : '读取文件';
+    const wake = "The wake instructions say I can use the Read tool to check the results. The user's original request explicitly asked me to read the entire file once after completion and then convey the key points.";
+    expect(humanizeInternalText(wake, lang).text).toBe(wake.replace('the Read tool', `the ${label} tool`));
+    const plan = 'this is something I should do after the background task finishes: use Read to read the entire file in one go (no chunking) and report the conclusion.';
+    expect(humanizeInternalText(plan, lang).text).toBe(plan.replace('use Read to', `use ${label} to`));
+    expect(humanizeInternalText('Then call Write on contract-summary.md, then using Edit again.', lang).text)
+      .toBe(lang === 'en'
+        ? 'Then call Write file on contract-summary.md, then using Edit file again.'
+        : 'Then call 写入文件 on contract-summary.md, then using 编辑文件 again.');
+    const prose = "Read the contract. Read with care. I'll Read the first lines. Use the read tool wisely. Writers use Readers to learn.";
+    expect(humanizeInternalText(prose, lang).text).toBe(prose);
+  });
+
+  it.each(['zh', 'en'] as const)('shows abbreviated local paths from real thinking as file names in %s', (lang) => {
+    const brief = '"Read the contract PDF document at /Users/.../合同/合同.pdf (read the PDF file directly, no shell commands for text extraction allowed). Organize the contract clause by clause into a detailed key points and risk explanation document, written to /Users/.../任务_1220_合同条款要点与风险说明整理/合同要点.md. Requirements: at least 120 lines;';
+    const text = humanizeInternalText(brief, lang).text;
+    expect(text).toBe(brief.replace('/Users/.../合同/合同.pdf', '合同.pdf').replace('/Users/.../任务_1220_合同条款要点与风险说明整理/合同要点.md', '合同要点.md'));
+    expect(humanizeInternalText('Saved under /home/…/reports/ for review', lang).text).toBe('Saved under reports/ for review');
+    for (const kept of [
+      'Open /Users/alice/Documents/report.md now.',
+      'See https://example.com/Users/.../a.md for the spec.',
+      'Use ~/Documents/合同.pdf or ./Users/.../a.md.',
+    ]) expect(humanizeInternalText(kept, lang).text).toBe(kept);
+  });
+
   it('labels PDF and directory tools while preserving ordinary Read', () => {
     const input = 'Read: ReadDocument / read_pdf / ListDirectory';
     expect(humanizeInternalText(input, 'zh').text).toBe('Read: 读取文档 / 读取文档 / 查看目录');
