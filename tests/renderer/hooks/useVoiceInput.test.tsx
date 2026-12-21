@@ -190,6 +190,60 @@ describe('麦克风权限错误', () => {
     expect(result.current.errorCode).toBe('MICROPHONE_PERMISSION_DENIED');
   });
 
+  it.each([
+    ['denied', 'MICROPHONE_PERMISSION_DENIED'],
+    ['prompt', 'MICROPHONE_UNAVAILABLE'],
+    ['granted', 'MICROPHONE_UNAVAILABLE'],
+    ['throws', 'MICROPHONE_UNAVAILABLE'],
+  ])('NotFoundError + %s → %s, then records after recovery', async (state, expected) => {
+    const query = vi.fn(async () => {
+      if (state === 'throws') throw new TypeError('unsupported');
+      return { state };
+    });
+    vi.stubGlobal('navigator', { mediaDevices: navigator.mediaDevices, permissions: { query } });
+    getUserMediaImpl = async () => { throw new DOMException('missing', 'NotFoundError'); };
+    const { result } = renderHook(() => useVoiceInput());
+    await act(async () => { await result.current.start(); });
+    expect(result.current.errorCode).toBe(expected);
+    expect(query).toHaveBeenCalledWith({ name: 'microphone' });
+
+    query.mockResolvedValue({ state: 'granted' });
+    getUserMediaImpl = async () => fakeStream();
+    await act(async () => {
+      result.current.clearError();
+      await result.current.start();
+    });
+    expect(result.current.status).toBe('recording');
+    expect(result.current.errorCode).toBeNull();
+  });
+
+  it.each([
+    ['callback', 'denied', 'MICROPHONE_PERMISSION_DENIED'],
+    ['reject', 'denied', 'MICROPHONE_PERMISSION_DENIED'],
+    ['callback', 'prompt', 'MICROPHONE_UNAVAILABLE'],
+    ['reject', 'granted', 'MICROPHONE_UNAVAILABLE'],
+  ])('stream %s + %s → %s', async (route, state, expected) => {
+    vi.stubGlobal('navigator', {
+      mediaDevices: navigator.mediaDevices, permissions: { query: async () => ({ state }) },
+    });
+    vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => ({ configured: true }) }));
+    vi.stubGlobal('WebSocket', class {
+      static OPEN = 1;
+      readyState = 1;
+      onopen?: () => void;
+      constructor() { queueMicrotask(() => this.onopen?.()); }
+      close() { this.readyState = 3; }
+    });
+    pipeline.start.mockImplementationOnce(async () => {
+      if (route === 'reject') throw new DOMException('missing', 'NotFoundError');
+      pipeline.callbacks?.onError?.('AUDIO_CAPTURE_FAILED');
+    });
+    const { result } = renderHook(() => useVoiceInput());
+    await act(async () => { await result.current.start(); });
+    expect(result.current.errorCode).toBe(expected);
+    expect(result.current.status).toBe('error');
+  });
+
   it('其他错误 → MICROPHONE_UNAVAILABLE', async () => {
     getUserMediaImpl = () => Promise.reject(new Error('busy'));
     const { result } = renderHook(() => useVoiceInput());

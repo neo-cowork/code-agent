@@ -91,6 +91,18 @@ type WindowWithWebkitAudio = Window & typeof globalThis & {
   webkitAudioContext?: typeof AudioContext;
 };
 
+async function isMicrophoneDenied(name?: string): Promise<boolean> {
+  if (name === 'NotAllowedError') return true;
+  // Chromium can report NotFoundError before checking a blocked site's permission.
+  try {
+    const permission = await navigator.permissions?.query({ name: 'microphone' as PermissionName });
+    return permission?.state === 'denied';
+  } catch (error) {
+    logger.debug('Microphone permission query unavailable', { error });
+    return false;
+  }
+}
+
 function mergeSpeechSettings(value?: Partial<SpeechInputSettings>): SpeechInputSettings {
   return {
     ...DEFAULT_SPEECH_INPUT_SETTINGS,
@@ -429,6 +441,12 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       setSilenceWarning(false);
       setStatus('recording');
 
+      const failCapture = async (name?: string, message = '无法访问麦克风') => {
+        const denied = await isMicrophoneDenied(name);
+        if (streamWsRef.current !== ws || streamStoppingRef.current) return;
+        if (denied) failStream('请允许麦克风权限', 'MICROPHONE_PERMISSION_DENIED');
+        else failStream(message, 'MICROPHONE_UNAVAILABLE');
+      };
       const pipeline = new VoiceAudioPipeline(
         {
           onFrame: (pcm16k) => {
@@ -450,19 +468,16 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
               && now - lastVoiceAtRef.current > 2000,
             );
           },
-          onError: (code) => {
-            if (code === 'MICROPHONE_PERMISSION_DENIED') {
-              failStream('请允许麦克风权限', code);
-            } else {
-              failStream('无法访问麦克风', 'MICROPHONE_UNAVAILABLE');
-            }
+          onError: (code, detail) => {
+            if (code === 'MICROPHONE_PERMISSION_DENIED') failStream('请允许麦克风权限', code);
+            else void failCapture(detail);
           },
         },
         inputDeviceRef.current,
       );
       streamPipelineRef.current = pipeline;
       void pipeline.start().catch((err: unknown) => {
-        failStream(err instanceof Error ? err.message : '无法访问麦克风', 'MICROPHONE_UNAVAILABLE');
+        return err instanceof Error ? failCapture(err.name, err.message) : failCapture();
       });
 
       stopDurationTimer();
@@ -703,7 +718,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     } catch (err) {
       console.error('[VoiceInput] Start error:', err);
       stopLevelMeter();
-      if (err instanceof Error && err.name === 'NotAllowedError') {
+      if (await isMicrophoneDenied(err instanceof Error ? err.name : undefined)) {
         setError('请允许麦克风权限');
         setErrorCode('MICROPHONE_PERMISSION_DENIED');
       } else {
