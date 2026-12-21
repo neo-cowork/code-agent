@@ -18,6 +18,7 @@ import type { Project } from '@shared/contract/project';
 import { SKILL_CHANNELS } from '@shared/ipc/channels';
 import { generateMessageId } from '@shared/utils/id';
 import { truncateAtWordBoundary } from '@shared/utils/truncateAtWordBoundary';
+import { useProjectComposerReturn } from '../../../hooks/usePageReturn';
 import { useI18n } from '../../../hooks/useI18n';
 import { toast } from '../../../hooks/useToast';
 import { useComposerStore, spaceScopeKey } from '../../../stores/composerStore';
@@ -83,6 +84,7 @@ async function mountSelectedSkillsForSession(
 }
 
 export const ProjectComposer: React.FC<ProjectComposerProps> = ({ project }) => {
+  useProjectComposerReturn(project?.id);
   const [sending, setSending] = useState(false);
   const { t } = useI18n();
 
