@@ -70,17 +70,23 @@ export function surfaceSourceLabel(
   return surfaceTargetLabel(target, copy);
 }
 
+export function surfaceProviderKind(
+  session: RendererSurfaceSessionProjectionV1,
+): keyof SurfaceExecutionTranslationsV1['provider'] {
+  const provider = session.session.provider.toLowerCase();
+  if (provider.includes('relay')) return 'relay';
+  if (session.session.surface === 'computer') return 'computer';
+  if (provider.includes('managed') || provider.includes('playwright') || provider.includes('cdp')) {
+    return 'managed';
+  }
+  return 'other';
+}
+
 export function surfaceProviderLabel(
   session: RendererSurfaceSessionProjectionV1,
   copy: SurfaceExecutionTranslationsV1,
 ): string {
-  const provider = session.session.provider.toLowerCase();
-  if (provider.includes('relay')) return copy.provider.relay;
-  if (session.session.surface === 'computer') return copy.provider.computer;
-  if (provider.includes('managed') || provider.includes('playwright') || provider.includes('cdp')) {
-    return copy.provider.managed;
-  }
-  return copy.provider.other;
+  return copy.provider[surfaceProviderKind(session)];
 }
 
 export function surfaceIsolationLabel(

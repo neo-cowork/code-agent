@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
+import { SURFACE_USER_BROWSER_AGENT_ID } from '../../../src/shared/contract/surfaceExecution';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useSurfaceExecutionStore } from '../../../src/renderer/stores/surfaceExecutionStore';
+import { surfaceSession } from './surfaceExecution/fixtures';
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserAgentWindow } from '../../../src/renderer/components/workbench/BrowserAgentWindow';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -74,6 +78,30 @@ describe('BrowserAgentWindow（B1-R·R1 图形化现场）', () => {
   });
 
   afterEach(() => cleanup());
+
+  it('tracks document changes in a user-opened managed window', () => {
+    const opened = surfaceSession({ id: 'manual' });
+    opened.scope.agentId = opened.session.agentId = SURFACE_USER_BROWSER_AGENT_ID;
+    useSessionStore.setState({ currentSessionId: opened.scope.conversationId });
+    browserSessionState = buildBrowserSessionState({ browserSurfaceSessionId: opened.session.sessionId });
+    const publish = (documentRevision: string) => {
+      const target = opened.session.activeTarget;
+      if (target?.kind !== 'browser') throw new Error('Missing browser target');
+      const session = { ...opened.session, activeTarget: { ...target, documentRevision } };
+      act(() => useSurfaceExecutionStore.setState({ sessionsByScope: { manual: { ...opened, session } } }));
+    };
+    try {
+      publish('first');
+      render(<BrowserAgentWindow />);
+      expect(lastLiveFrameInput).toMatchObject({ tabRef: 'tab-manual', documentRevision: 'first' });
+      publish('second');
+      expect(lastLiveFrameInput).toMatchObject({ tabRef: 'tab-manual', documentRevision: 'second' });
+    } finally {
+      cleanup();
+      useSurfaceExecutionStore.getState().reset();
+      useSessionStore.setState({ currentSessionId: null });
+    }
+  });
 
   it('后台浏览器还在空白页时说明工作在后台进行', () => {
     browserSessionState = buildBrowserSessionState({

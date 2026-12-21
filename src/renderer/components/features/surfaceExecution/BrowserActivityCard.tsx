@@ -17,7 +17,7 @@ import { SurfaceHumanTakeoverCard } from './SurfaceInterventionCards';
 import { SurfaceResourceSections } from './SurfaceResourceSections';
 import { SurfaceSemanticTimeline } from './SurfaceSemanticTimeline';
 import { latestSurfaceEvent, localizedSurfaceEventSummary, safeSurfaceText, surfaceNeedsTakeover,
-  surfaceProviderLabel, surfaceTargetDomain } from './surfaceExecutionPresentation';
+  surfaceProviderKind, surfaceTargetDomain } from './surfaceExecutionPresentation';
 import type { SurfaceExecutionControlHandlerV1 } from './types';
 
 type Projection = RendererSurfaceSessionProjectionV1;
@@ -82,10 +82,10 @@ export function BrowserActivityCard({ session, goal, onControl, copy, language }
   const rail = useAppStore(store => store.activeWorkbenchTab === 'browser' && !store.workbenchCollapsed);
   const [focusFailed, setFocusFailed] = useState(false);
   const text = copy.activity;
-  const provider = surfaceProviderLabel(session, copy);
-  const relay = provider === copy.provider.relay;
-  const managed = provider === copy.provider.managed;
-  const environment = relay ? text.chrome : managed ? text.managed : provider;
+  const provider = surfaceProviderKind(session);
+  const relay = provider === 'relay';
+  const managed = provider === 'managed';
+  const environment = relay ? text.chrome : managed ? text.managed : copy.provider[provider];
   const target = activeTarget?.kind === 'browser' ? activeTarget : null;
   const selectedHere = selected && surfaceExecutionScopeKeyV1(selected.scope) === key;
   const ended = state === 'completed' || state === 'failed';

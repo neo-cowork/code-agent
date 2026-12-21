@@ -331,12 +331,9 @@ export const BrowserAgentWindow: React.FC = () => {
     workbenchCollapsed,
   ]);
 
-  const agentTarget = agentSurface?.session.activeTarget;
   const liveStream = useSurfaceLiveFrames({
-    documentRevision: agentSessionId === browserSurfaceSessionId && agentTarget?.kind === 'browser'
-      ? agentTarget.documentRevision : undefined,
-    tabRef: agentSessionId === browserSurfaceSessionId && agentTarget?.kind === 'browser'
-      ? agentTarget.tabRef : undefined,
+    documentRevision: selectedTarget?.kind === 'browser' ? selectedTarget.documentRevision : undefined,
+    tabRef: selectedTarget?.kind === 'browser' ? selectedTarget.tabRef : undefined,
     conversationId: currentSessionId,
     surfaceSessionId: browserSurfaceSessionId,
     visible: activeWorkbenchTab === 'browser' && !workbenchCollapsed,
