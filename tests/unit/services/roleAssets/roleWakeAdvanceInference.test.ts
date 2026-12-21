@@ -105,6 +105,7 @@ describe('cadence wakeRole', { timeout: 120_000 }, () => {
 
 describe('wake advance signals', () => {
   it.each([
+    '待办：周报完成了。', '待办：周报做完。', '待办：周报已处理。', 'TODO: report is completed.', 'Next: all done.',
     '无遗留 TODO，所有事项已完成', '没有未完成的待办', '待办已全部处理完毕', '暂无待处理事项',
     '所有 TODO 均已完成', '无须再验证 test -f OLD.md', '没有尚未完成的事项',
     'No TODOs left.', 'None of the TODOs remain.', 'Zero open TODOs', 'TODOs: none',
@@ -125,6 +126,9 @@ describe('wake advance signals', () => {
   });
 
   it.each([
+    ['To do: inform support the case is resolved.', 'To do: inform support the case is resolved.'],
+    ['Next: email the team when the review is finished.', 'Next: email the team when the review is finished.'],
+    ['待办：告知客户订单已处理。', '待办：告知客户订单已处理'],
     ['TODO: send B once the report is completed.', 'TODO: send B once the report is completed.'],
     ['Upload not yet done, archive (completed).', 'Upload not yet done'],
     ['待办：检查周报已完成。', '待办：检查周报已完成'],

@@ -38,24 +38,34 @@ const ABSENCE_ZH = /没有(?=.{0,16}(?:待办|待处理|待推进|未完成|未�
 const TASK_STATUS_EN = /\bto-?dos?\b(?:\s+(?:list|items?))?\s*[:：-]?\s*(?:(?:is|are|was|were|has|have|been|all|now|already|currently|fully|successfully|marked|as)\s+)*(?:empty|done|completed|resolved|finished|closed|cleared)\b/i;
 const COMPLETED_TASKS_EN = /\b(?:done|completed|resolved|finished|closed|cleared)\s+(?:all\s+)?(?:the\s+)?to-?dos?\b/i;
 const EMPTY_LIST_ZH = /(?:待办|to-?dos?)(?:列表|清单|事项)?\s*[:：]?\s*(?:目前|当前|现在|已经|已)?(?:为|是)?空(?:的|白)?(?=[\s。！？；，、]|$)/i;
-const COMPLETION_ZH = /清[零空]了|(?:已|均|都|全部|全都)(?:于\S{1,12}?)?(?:经|被|全部|均|都|处理|办理|验证)*(?:做完|完成|完毕|结束|解决|清[零空]|关闭|办结|处理完|通过)(?!的)/;
+const COMPLETION_ZH = /(?:完成了|做完了?|已处理)(?!的)|清[零空]了|(?:已|均|都|全部|全都)(?:于\S{1,12}?)?(?:经|被|全部|均|都|处理|办理|验证)*(?:做完|完成|完毕|结束|解决|清[零空]|关闭|办结|处理完|通过)(?!的)/;
 
 // A separated status annotates the task. An unmarked condition such as
 // “verify the upload is completed” remains part of the instruction.
 const TRAILING_STATUS = /(?:[（(【[—–]|\s-)\s*(?:task\s+)?(?:已?(?:完成|解决|办结|处理完毕)|done|completed|resolved|finished|closed|cleared)\s*[）)】\]]?\s*[。；，、！？.,;!?]?\s*$/i;
 
-const VERIFY_INSTRUCTION = /^(?:(?:please\s+)?(?:verify|check|confirm|ensure|validate)\b|请?(?:核对|检查|验证|确认|确保))/i;
+// The first verb governs the task. Later predicates can describe the message,
+// its object, or a condition to check.
+const IMPERATIVE_HEAD = /^(?:(?:please\s+)?(?:notify|tell|inform|send|submit|verify|check|confirm|ensure|validate|report|sync|reply|upload|email)\b|请?(?:通知|告知|告诉|发|提交|确认|检查|验证|汇报|同步|回复|上传|核对|确保))/i;
 const NAMED_STATUS_EN = /\b(?:is|are|was|were|has been|have been)\s+(?:(?:already|now|fully|successfully)\s+)*(?:done|completed|resolved|finished|closed|cleared)\b/i;
 
+// "Next" alone also introduces ordinary prose. Require an action for these labels.
+function hasAdvanceSignal(text: string): boolean {
+  return ADVANCE_SIGNAL_PATTERN.test(text) || text.split(/\b(?:to do|next(?: step)?)\s*[:：]\s*/i)
+    .slice(1).some((body) => IMPERATIVE_HEAD.test(body));
+}
+
 function describesCompletion(clause: string): boolean {
-  const label = /(?:待办|\bto-?dos?)\s*[:：]\s*/i.exec(clause);
+  const label = /(?:待办|\bto[ -]?dos?|\bnext(?: step)?)\s*[:：]\s*/i.exec(clause);
   if (label) {
     const task = clause.slice(label.index);
     const body = task.slice(label[0].length);
     // "检查周报这一项已完成" closes the check itself, unlike "检查周报是否已完成".
     const status = COMPLETION_ZH.exec(body);
     if (status && /(?:[这该]一?项(?:任务|工作)?|这个任务)\s*$/.test(body.slice(0, status.index))) return true;
-    if (VERIFY_INSTRUCTION.test(body) || /\b(?:when|once|if|after|until)\b.*\b(?:is|are|was|were|has|have)\b|是否/i.test(body)) return false;
+    if (/^(?:report|upload|email)\s+(?:is|was|has been)\b/i.test(body) && NAMED_STATUS_EN.test(body)) return true;
+    if (IMPERATIVE_HEAD.test(body)) return false;
+    if (/\b(?:when|once|if|after|until)\b.*\b(?:is|are|was|were|has|have)\b|是否/i.test(body)) return false;
     // A named task can precede its status. Keep attributive completion
     // ("send the completed report", "发送已完成的周报") inside the goal.
     if (TASK_STATUS_EN.exec(task)?.index === 0 || EMPTY_LIST_ZH.exec(task)?.index === 0) return true;
@@ -110,6 +120,7 @@ function openWakeText(source: string, isReply = false): string {
 
 function cleanInferredText(text: string): string {
   return text
+    .replace(/^\s*-\s*\d{4}-\d{2}-\d{2}\s*\|[^|\n]*\|\s*/, '')
     .replace(/^[\s\-*[\]\d.)]+/, '')
     .replace(/^下一步(?:需要|要)[:：]?\s*/, '')
     .replace(/^目标是[:：]?\s*/, '')
@@ -131,7 +142,7 @@ function inferGoalText(text: string, verify?: string): string {
   for (const line of text.split('\n')) {
     if (line.includes(ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX)) continue;
     const clauses = line.split(CLAUSE_BOUNDARY);
-    const start = clauses.findIndex((clause) => ADVANCE_SIGNAL_PATTERN.test(clause));
+    const start = clauses.findIndex(hasAdvanceSignal);
     if (start >= 0) return cleanInferredText(clauses.slice(start).join('')).slice(0, 160);
   }
 
@@ -147,7 +158,7 @@ export function inferAdvanceGoalProposalFromWake(finalOutput: string, contextBlo
   if (explicitProposal) return explicitProposal;
   const reply = finalOutput.replace(WAKE_METADATA, '\n');
   const source = [openWakeText(reply, true), openWakeText(contextBlock ?? '')].join('\n');
-  if (!ADVANCE_SIGNAL_PATTERN.test(source)) return null;
+  if (!hasAdvanceSignal(source)) return null;
   const verify = inferVerifyCommand(source);
   const goal = inferGoalText(source, verify);
   return verify ? { goal, verify } : { goal };
