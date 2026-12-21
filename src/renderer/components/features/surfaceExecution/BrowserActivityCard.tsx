@@ -125,7 +125,7 @@ export function BrowserActivityCard({ session, goal, onControl, copy, language }
     if (intent.action === 'takeover') await open();
   });
   const header = <>
-    <Globe aria-hidden className="h-4 w-4 shrink-0 text-sky-400" />
+    <Globe aria-hidden className="h-4 w-4 shrink-0 text-sky-700 dark:text-sky-400" />
     <span className="min-w-0 truncate">{[environment, site].filter(Boolean).join(' · ')}</span>
     <span className="shrink-0 font-medium">{copy.state[failed ? 'failed' : state]}</span>
   </>;
@@ -166,7 +166,7 @@ export function BrowserActivityCard({ session, goal, onControl, copy, language }
         <h3 className="truncate font-medium text-zinc-100">{title}</h3>
         <p aria-live="polite">{action}</p>
         {human && <SurfaceHumanTakeoverCard session={session} copy={copy} onControl={control} />}
-        {state === 'waiting_permission' && <p className="text-amber-300">{text.approval}</p>}
+        {state === 'waiting_permission' && <p className="text-amber-800 dark:text-amber-300">{text.approval}</p>}
         {focusFailed && <p role="status">{text.focusFailed}</p>}
       </div>
       <div className="mx-4 mb-1 overflow-hidden rounded-lg bg-zinc-800/60">
