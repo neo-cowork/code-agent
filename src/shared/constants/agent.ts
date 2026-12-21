@@ -200,7 +200,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v243: allow requested translation or rewording of the verbatim copy.
 // sys-v244: compact recon and one-shot script guidance to stay within the fixed prompt budget.
 // sys-v245: keep eyebrow, header, footer and signature lines out of design copy and layouts.
-export const PROMPT_VERSION = 'sys-v245' as const;
+// sys-v246: limit that ban to lines the model adds, so user-given titles and confirmed signatures stay.
+export const PROMPT_VERSION = 'sys-v246' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
