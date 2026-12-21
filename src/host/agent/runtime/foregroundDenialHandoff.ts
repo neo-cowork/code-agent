@@ -193,7 +193,13 @@ function fallbackHandoffName(): string {
 // Preserve the output noun when the conversion target has more modifiers than fit.
 function outputTitle(action: string, target: string): string {
   const phrase = target.split(/[,;.!?]|\s+(?:and\s+(?:then|send|share|save|write|export|email|publish|upload|show|give|return)|with|for|to|in|using)\s+/i, 1)[0].trim();
-  const words = phrase.split(' ');
+  // "sales and marketing deck" is one object. After an output noun or before
+  // a reference back to that object, "and" introduces a follow-up instruction.
+  const targetName = phrase.split(
+    /(?<=\b(?:deck|presentation|slides?|slideshow|pptx?|report|summary|document|spreadsheet|workbook|pdf|outline|proposal|brief|memo|chart|table|file|video|poster|page|website|dashboard)) and | and (?=[a-z]+ (?:it|them|its|their|this|these|that|those)\b)/i,
+    1,
+  )[0];
+  const words = targetName.split(' ');
   const article = /^(?:a|an|the)$/i.test(words[0]) ? words.shift() : undefined;
   let title = '';
   for (let start = words.length - 1; start >= 0; start--) {
