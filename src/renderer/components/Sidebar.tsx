@@ -30,6 +30,7 @@ import { useSidebarAttention } from './features/sidebar/useSidebarAttention';
 import { useClearCurrentUnreadOnReturn } from './features/sidebar/useClearCurrentUnreadOnReturn';
 import { SessionContextMenu, type ContextMenuItem } from './features/sidebar/SessionContextMenu';
 import { SidebarSessionList } from './features/sidebar/SidebarSessionList';
+import { SidebarRoster } from './features/sidebar/SidebarRoster';
 import { SidebarCapabilityZone } from './features/sidebar/SidebarCapabilityZone';
 import type { SidebarSessionItemSharedProps } from './features/sidebar/SidebarSessionItem';
 import type { SessionAutomationSessionSummary } from '@shared/contract';
@@ -760,6 +761,7 @@ export const Sidebar: React.FC = () => {
 
       {/* 能力区：自动化 / 专家 / 资料库（三件套，逐批点亮） */}
       <SidebarCapabilityZone />
+      <SidebarRoster onNewChat={handleNewChat} />
 
       {/* Session List - Project Grouped（整块已抽成 SidebarSessionList：Sidebar 逼近 god-file 门。
           滚动条/右轨对齐的完整推导随之迁走，见该文件头注释。） */}
