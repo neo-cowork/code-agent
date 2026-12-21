@@ -76,6 +76,34 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('SidebarProjectDetail project management', () => {
+  it('preserves distinct same-time diagrams when a new document is prepended', () => {
+    const diagrams = ['diagram-a', 'diagram-b'].map(id => ({
+      id, kind: 'mermaid' as const, title: 'mermaid', createdAt: 2, sessionId: 'flow',
+    }));
+    const first = {
+      id: 'weekly', kind: 'document' as const, title: '周会清单.md', createdAt: 1, sessionId: 'weekly',
+    };
+    const latest = { ...first, id: 'delivery', title: 'Delivery.md', createdAt: 3, sessionId: 'delivery' };
+    const onOpen = vi.fn();
+    const detail = (recentArtifacts: (typeof first | typeof diagrams[number])[]) => (
+      <SidebarProjectDetail
+        fallbackSessionCount={3}
+        meta={{ ...meta, artifactCount: recentArtifacts.length, recentArtifacts }}
+        onOpenArtifactSession={onOpen}
+      />
+    );
+    const { rerender } = render(detail([...diagrams, first]));
+    const expected = [latest, ...diagrams, first];
+    rerender(detail(expected));
+
+    const rows = screen.getAllByRole('button', { name: /^打开产物 .* 的来源会话$/ });
+    expect(rows.map(row => row.getAttribute('aria-label'))).toEqual(
+      expected.map(item => `打开产物 ${item.title} 的来源会话`),
+    );
+    rows.forEach(row => fireEvent.click(row));
+    expect(onOpen.mock.calls.map(([item]) => item.id)).toEqual(expected.map(item => item.id));
+  });
+
   it('shows the localized kind and source title but keeps the tool name only in click metadata', () => {
     const artifact = {
       id: 'doc-1', kind: 'document' as const, title: '清单.md', createdAt: 1,
