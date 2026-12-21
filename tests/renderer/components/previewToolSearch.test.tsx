@@ -57,6 +57,31 @@ describe.each(['zh', 'en'])('HTML preview process (%s)', (language) => {
     expect(html).not.toMatch(forbidden);
   });
 
+  it('omits internal preview plans without losing ordinary prose or changing the action', () => {
+    locale.language = language;
+    const content = '[打开预览](!preview:checkin.html)';
+    const thinking = [
+      'Read the instructions carefully.',
+      'After writing, Read to verify.',
+      'The Write tool creates the file.',
+      'Also, the task is simple enough that no task_create is needed.',
+      'Path: workspace-relative checkin.html → /workspace/checkin.html.',
+      'I should just say the page is ready with an [打开预览](!preview:checkin.html) link.',
+      'I provide the !preview link.',
+      'Keep it short.',
+    ].join('\n');
+    const turn: TraceTurn = {
+      turnId: 'page', turnNumber: 1, status: 'completed', startTime: 1, endTime: 4,
+      nodes: [{ id: 'plan', type: 'assistant_text', timestamp: 2, content, thinking }],
+    };
+    const html = renderToStaticMarkup(<ThinkingDigestBanner segments={getTurnThinkingSegments(turn)}
+      activeSegmentId={null} hasNonThinkingContentAfterThinking turnEndTime={turn.endTime} />);
+    expect(html).toContain('Read the instructions carefully.');
+    expect(html).toContain('Keep it short.');
+    expect(html).not.toMatch(/!preview|task_create|After writing, Read|Write tool|\/workspace\//);
+    expect(turn.nodes[0]).toMatchObject({ content, thinking });
+  });
+
   it('keeps the file and excludes lookup rows even in an expanded mixed group', () => {
     locale.language = language;
     const nodes: TraceNode[] = [

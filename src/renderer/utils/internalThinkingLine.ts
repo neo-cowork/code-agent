@@ -1,0 +1,17 @@
+// Reasoning can echo a deferred tool lookup, including its arguments, across lines.
+// Drop the instruction before extracting progress summaries or humanizing tool names.
+const TOOL_LOOKUP_LINE = /\b(?:tool_?search|validate_html_in_app)\b|(?:^|[\s"'\x60])select:[a-z_]/i;
+const TOOL_CATALOG_LINE = /\b(?:tools available|available tools|tool list)\b.*(?:\b\w+_\w+\b|\w+,\s*\w+,)/i;
+
+const PREVIEW_DIRECTIVE = /!preview\b|\binline_actions\b/i;
+const INTERNAL_PATH = /\/(?:Users|home|workspace|private\/var|var\/folders|tmp)\/|[A-Za-z]:\\Users\\|~\//i;
+const TOOL_IDENTIFIER = /\b(?:task_create|task_update|declare_deliverables|docx_generate|excel_generate|ListDirectory|Grep|Bash|old_text)\b/;
+
+// Read, Write and Edit can also be ordinary English imperatives. Only treat
+// them as tool names in call descriptions, file plans and mid-sentence usage.
+const FILE_TOOL = /\b(?:Read|Write|Edit)\b(?= (?:tool|call|result|operations?|directly|to verify)\b)|[\x60“"'](?:Read|Write|Edit)[\x60”"']|(?:[a-z,+:\u4e00-\u9fff]\s+|re-)\b(?:Read|Write|Edit)\b/;
+
+export function isInternalThinkingLine(line: string): boolean {
+  return line.startsWith('[runtime]') || TOOL_LOOKUP_LINE.test(line) || TOOL_CATALOG_LINE.test(line)
+    || PREVIEW_DIRECTIVE.test(line) || INTERNAL_PATH.test(line) || TOOL_IDENTIFIER.test(line) || FILE_TOOL.test(line);
+}
