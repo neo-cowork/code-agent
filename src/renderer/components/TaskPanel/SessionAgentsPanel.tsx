@@ -259,7 +259,7 @@ export const SessionAgentsPanel: React.FC = () => {
           const stallLevel = stallLevels.get(row.key) ?? 'none';
           const name = team?.progress.names.get(row.key);
           const last = team?.progress.last.get(row.key);
-          const duties = team?.progress.all.filter(item => item.owner === row.key).map(item => team.progress.titles.get(item.id));
+          const duties = team?.progress.all.filter(item => item.owner === row.key).map(item => item.title);
           const toolSteps = row.task?.progress?.toolSteps;
           return (
             <div

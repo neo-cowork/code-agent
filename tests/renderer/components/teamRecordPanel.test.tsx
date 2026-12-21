@@ -96,6 +96,25 @@ it.each(['zh', 'en'] as const)('shows local post time and preserves its exact in
   expect(label.getAttribute('datetime')).toBe(time.toISOString());
 });
 
+it.each(['zh', 'en'] as const)('uses the same localized task label across progress, returns and filters in %s', async language => {
+  seed();
+  const taskId = 'ad1101be-8437-4890-8abc-f207c4ecfb63';
+  append(7, { taskId, audience: [id(1)] });
+  append(8, { taskId, kind: 'submit', memberId: id(1), audience: [id(2)], version: 'v1' });
+  append(9, { taskId, kind: 'return', memberId: id(2), audience: [id(1)], version: 'v1', originalPostIds: [ref(8)] });
+  useAppStore.setState({ language });
+  render(<SessionAgentsPanel />);
+  const title = language === 'zh' ? '任务 5' : 'Task 5';
+  const returned = language === 'zh' ? '退回修改' : 'Returned for revision';
+  expect(await screen.findByRole('button', { name: returned + ' · ' + title + ' · 9' })).toBeTruthy();
+  expect(screen.getByRole('option', { name: title }).getAttribute('value')).toBe(taskId);
+  const summary = screen.getByText(/^(交付进度|Deliverables) · 0\/6$/);
+  expect(summary).toBeTruthy();
+  fireEvent.click(summary);
+  expect(summary?.parentElement?.textContent).toContain(title + ' · ');
+  expect(document.body.textContent).not.toContain(taskId);
+});
+
 it('drives the conversation and panel with six members, waiting distinct from active, and scoped totals', async () => {
   seed();
   useAppStore.setState({ language: 'zh' });

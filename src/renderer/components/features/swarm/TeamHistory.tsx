@@ -84,9 +84,9 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
           window.dispatchEvent(new CustomEvent('team-show-approval', { detail: row.key }));
         }}>{c.approval} · {names.get(row.key)}</Button>
       ))}
-      {all.flatMap(({ returns, id }) => returns.map(post => (
+      {all.flatMap(({ returns, title }) => returns.map(post => (
         <Button key={post.postId} size="sm" variant="secondary" className="text-badge-warning" onClick={() => jump(post.seq)}>
-          {c.kinds.return} · {titles.get(id)} · {post.seq}
+          {c.kinds.return} · {title} · {post.seq}
         </Button>
       )))}
       {select('member', names)}
@@ -96,7 +96,7 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
           {streams.length > 1 && stream && <h4>{c.stream} {index + 1}</h4>}
           {mine.filter(item => item.stream === stream).map(item => (
             <div key={item.id}>
-              {titles.get(item.id)} · {item.owner && names.get(item.owner)} · {item.latest?.kind === 'submit' && !item.done
+              {item.title} · {item.owner && names.get(item.owner)} · {item.latest?.kind === 'submit' && !item.done
                 ? c.review : item.latest ? c.kinds[item.latest.kind] : item.owner && activity.get(item.owner)}
             </div>
           ))}

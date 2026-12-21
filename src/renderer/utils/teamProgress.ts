@@ -65,8 +65,8 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
       tasks.set(row.key, { id: row.key, owner: row.key, returns: [], done: false });
     }
   }
-  const all = [...tasks.values()];
-  const titles = new Map(all.map((task, i) => [task.id, copy.task + ' ' + (i + 1)]));
+  const all = Array.from(tasks.values(), (task, i) => ({ ...task, title: copy.task + ' ' + (i + 1) }));
+  const titles = new Map(all.map(task => [task.id, task.title]));
   const ratio = (list: Deliverable[]) => list.filter(task => task.done).length + '/' + list.length;
   const summary = [ratio(all), executing + ' ' + copy.executing, waiting + ' ' + copy.waiting, posts.length + ' ' + copy.posts].join(' · ');
   return { all, names, titles, summary, ratio, last, activity, members };
