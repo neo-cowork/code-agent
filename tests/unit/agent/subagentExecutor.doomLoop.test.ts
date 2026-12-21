@@ -642,6 +642,45 @@ describe('SubagentExecutor text tool-call repair', () => {
     expect(await new SubagentExecutor().execute(request)).toMatchObject({ success: true, toolCallCount: 1 });
   });
 
+  const count = 'wc -l 会议纪要.md';
+  const copy = 'cp summary.md /tmp/neo-fu1-helper-copy.md';
+  const bashText = (command: string) => `Calling Bash(${JSON.stringify({ command })})`;
+  const bashTurn = (command: string) => toolResponse([{ id: command, name: 'Bash', arguments: { command } }]);
+
+  it.each([false, true])('accounts for both headers in one reply when copy runs: %s', async (copied) => {
+    const { request } = createHarness();
+    request.config.availableTools = ['Write', 'Bash'];
+    mocks.responses.push(textResponse(`${textWrite.content}\n${bashText(copy)}`), realWrite(note.file_path));
+    if (copied) mocks.responses.push(bashTurn(copy));
+    mocks.responses.push(textResponse('Copied the summary.'));
+    const result = await new SubagentExecutor().execute(request);
+    expect(result.success).toBe(copied);
+    expect(mocks.inferenceMessages[1]).toContainEqual(expect.objectContaining({
+      role: 'system', content: expect.stringContaining('call the "Write" tool'),
+    }));
+    if (!copied) expect(result.error).toContain('file copy did not run');
+  });
+
+  it.each([
+    { actual: [count], copied: false },
+    { actual: [`${count} && cp other.md /tmp/neo-fu1-helper-copy.md`], copied: false },
+    { actual: [`${count} || ${copy}`], copied: false },
+    { actual: [count, `cat <<EOF\n${copy}\nEOF`], copied: false },
+    { actual: [count, copy], copied: true },
+    { actual: [`${count} && ${copy}`], copied: true },
+  ])('checks later shell actions after retry with $actual', async ({ actual, copied }) => {
+    const { request } = createHarness();
+    request.config.availableTools = ['Bash'];
+    mocks.responses.push(
+      textResponse(bashText(`${count} && ${copy}`)),
+      ...actual.map(bashTurn),
+      textResponse('Copied the summary.'),
+    );
+    const result = await new SubagentExecutor().execute(request);
+    expect(result).toMatchObject({ success: copied, toolCallCount: actual.length });
+    if (!copied) expect(result.error).toContain('file copy did not run');
+  });
+
   it('4c accepts a prose report mentioning Bash', async () => {
     const { request } = startCopyTask();
     const output = 'I used Bash to count lines.';

@@ -1,13 +1,16 @@
 import path from 'node:path';
 import type { ToolCall } from '../../shared/contract/tool';
-import { parseShellCommand } from '../security/commandParse';
+import { parseShellCommand, type ParsedShellCommand } from '../security/commandParse';
 import { isBashToolName } from '../tools/toolNames';
 import { AntiPatternDetector } from './antiPattern/detector';
 import { READ_ONLY_TOOLS } from './loopTypes';
 
+type Segment = ParsedShellCommand['segments'][number];
+
 export interface TextCall {
   toolName: string;
-  command?: string;
+  segment?: Segment;
+  literalCommand?: string;
   filePath?: string;
   needsExecution: boolean;
 }
@@ -24,39 +27,81 @@ function stringArgument(args: string, key: 'command' | 'file_path' | 'path'): st
   }
 }
 
-export function findTextToolCall(content: string, toolNames: readonly string[]): TextCall | undefined {
-  const whole = new AntiPatternDetector().detectFailedToolCallPattern(content, 'explicit-calls');
-  for (const match of content.matchAll(/^[ \t]*Call(?:ing|ed)[ \t]+([^\s(]+)[ \t]*\(/gim)) {
-    const toolName = match[1];
-    if (!toolNames.includes(toolName)) continue;
-    const args = content.slice(match.index + match[0].length);
-    return {
-      toolName,
-      command: isBashToolName(toolName) ? stringArgument(args, 'command') : undefined,
-      filePath: stringArgument(args, 'file_path') ?? stringArgument(args, 'path'),
-      // Preserve the established recovery of complete read-only calls with findings.
-      needsExecution: !whole || !READ_ONLY_TOOLS.includes(toolName),
-    };
+function requestedShellSteps(toolName: string, args: string): TextCall[] {
+  const step = { toolName, needsExecution: true };
+  const command = stringArgument(args, 'command');
+  if (!command) return [step];
+  // The shell parser exposes heredoc body lines as segments. Remove only
+  // a terminal, unredirected verification heredoc from an incomplete call.
+  const incomplete = !/\}\s*\)\s*$/.test(args);
+  const source = incomplete
+    ? command.replace(/&&\s*cat\s*<<\s*(\w+)\s*\n[\s\S]*?\n\1\s*$/, '')
+    : command;
+  if (source.includes('<<')) return [{ ...step, literalCommand: source }];
+  const { segments } = parseShellCommand(source);
+  if (!segments.length) return [step];
+  const last = segments.at(-1);
+  // A cut-off verification after a copy (e.g. && ls -l /) is not another
+  // requested mutation. Never discard a later copy or a redirected write.
+  if (last && incomplete && segments.at(-2)?.words[0] === 'cp'
+    && ['ls', 'cat'].includes(last.words[0]) && !last.redirects.length) {
+    segments.pop();
   }
-  return whole ? { toolName: whole.toolName, needsExecution: false } : undefined;
+  return segments.map(segment => ({ ...step, segment }));
 }
 
-export function matchesTextToolCall(pending: TextCall, call: ToolCall, cwd: string): boolean {
-  if (pending.toolName !== call.name) return false;
-  if (!isBashToolName(call.name)) {
+export function findTextToolCalls(content: string, toolNames: readonly string[]): TextCall[] {
+  const whole = new AntiPatternDetector().detectFailedToolCallPattern(content, 'explicit-calls');
+  const headers = [...content.matchAll(/^[ \t]*Call(?:ing|ed)[ \t]+([^\s(]+)[ \t]*\(/gim)];
+  const calls: TextCall[] = [];
+  for (const [index, match] of headers.entries()) {
+    const toolName = match[1];
+    if (!toolNames.includes(toolName)) continue;
+    const args = content.slice(match.index + match[0].length, headers[index + 1]?.index);
+    if (isBashToolName(toolName)) {
+      for (const step of requestedShellSteps(toolName, args)) calls.push(step);
+    } else {
+      calls.push({
+        toolName,
+        filePath: stringArgument(args, 'file_path') ?? stringArgument(args, 'path'),
+        // Preserve the established recovery of complete read-only calls with findings.
+        needsExecution: !whole || !READ_ONLY_TOOLS.includes(toolName),
+      });
+    }
+  }
+  if (!calls.length && whole) calls.push({ toolName: whole.toolName, needsExecution: false });
+  return calls;
+}
+
+function sameSegment(expected: Segment, actual: Segment, cwd: string): boolean {
+  return expected.words.length > 0 && expected.words.length === actual.words.length
+    && JSON.stringify(expected.redirects) === JSON.stringify(actual.redirects)
+    && JSON.stringify(expected.reads) === JSON.stringify(actual.reads)
+    && expected.words.every((word, index) =>
+      word === actual.words[index] || (index > 0 && path.resolve(cwd, word) === path.resolve(cwd, actual.words[index])));
+}
+
+// Parse each real execution once, even when multiple steps are awaiting evidence.
+export function textToolCallMatcher(call: ToolCall, cwd: string): (pending: TextCall) => boolean {
+  const actual = call.arguments.command;
+  const shell = isBashToolName(call.name);
+  const segments: Segment[] = [];
+  if (shell && typeof actual === 'string' && !actual.includes('<<')) {
+    for (const segment of parseShellCommand(actual).segments) {
+      segments.push(segment);
+      // A successful command can skip the right side of ||.
+      if (segment.terminator === '||') break;
+    }
+  }
+  return (pending) => {
+    if (pending.toolName !== call.name) return false;
+    if (shell) {
+      if (pending.literalCommand) return pending.literalCommand === actual;
+      const expected = pending.segment;
+      return !!expected && segments.some(segment => sameSegment(expected, segment, cwd));
+    }
     if (!pending.filePath) return !['Write', 'Edit'].includes(call.name);
     const target = call.arguments.file_path ?? call.arguments.path;
     return typeof target === 'string' && path.resolve(cwd, target) === path.resolve(cwd, pending.filePath);
-  }
-
-  const actual = call.arguments.command;
-  if (!pending.command || typeof actual !== 'string') return false;
-  // Exact matches work even for heredocs and multiline commands. For a copy,
-  // a malformed verification suffix must not invalidate the first segment.
-  if (pending.command === actual) return true;
-  const expected = parseShellCommand(pending.command).segments[0]?.words;
-  const executed = parseShellCommand(actual).segments[0]?.words;
-  if (!expected?.length || expected.length !== executed?.length) return false;
-  return expected.every((word, index) =>
-    word === executed[index] || (index > 0 && path.resolve(cwd, word) === path.resolve(cwd, executed[index])));
+  };
 }

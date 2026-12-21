@@ -21,7 +21,7 @@ import { createSubagentTurnObservability, type SubagentRunEndStatus } from './su
 import type { SubagentToolSurface } from './subagentExecutorToolDefs';
 import { createRuntimeMessage, type RuntimeMessage, type buildContextSnapshot } from './subagentExecutorProjection';
 import type { ToolCall, ToolStepOutcome } from '../../shared/contract/tool';
-import { findTextToolCall, matchesTextToolCall, type TextCall } from './subagentTextToolCall';
+import { findTextToolCalls, textToolCallMatcher, type TextCall } from './subagentTextToolCall';
 import { AntiPatternDetector } from './antiPattern/detector';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
 import { adoptOrphanTasks } from '../services/planning/taskStore';
@@ -55,7 +55,7 @@ const TEXT_TOOL_CALL_MAX_RETRIES = 2;
 type PendingCall = TextCall & { attempted?: boolean };
 
 function describeUnresolvedCall(call: PendingCall): string {
-  const copy = /^\s*cp\s/.test(call.command ?? '');
+  const copy = call.segment?.words[0] === 'cp';
   if (call.attempted) return `The retried ${copy ? 'file copy' : call.toolName + ' step'} failed.`;
   const detail = copy ? ' The requested file copy did not run.'
     : call.toolName === 'Write' ? ' The requested file was not written.' : '';
@@ -82,8 +82,10 @@ export class SubagentTextToolCallGuard {
   private pending: PendingCall[] = [];
 
   recordOutcome(call: ToolCall, outcome: ToolStepOutcome): void {
+    if (!this.pending.length) return;
+    const matches = textToolCallMatcher(call, this.cwd);
     this.pending = this.pending.filter(step => {
-      if (!matchesTextToolCall(step, call, this.cwd)) return true;
+      if (!matches(step)) return true;
       if (outcome === 'failed') step.attempted = true;
       return outcome !== 'completed';
     });
@@ -94,12 +96,15 @@ export class SubagentTextToolCallGuard {
   }
 
   retry(content: string, messages: RuntimeMessage[], canContinue: boolean): boolean {
-    const match = findTextToolCall(content, this.toolNames);
+    const matches = findTextToolCalls(content, this.toolNames);
+    const [match] = matches;
     if (!match) {
       this.assertResolved();
       return false;
     }
-    if (match.needsExecution) this.pending.push(match);
+    for (const step of matches) {
+      if (step.needsExecution) this.pending.push(step);
+    }
     if (!canContinue || this.retries >= TEXT_TOOL_CALL_MAX_RETRIES) {
       logger.warn('Subagent text tool-call repair exhausted; failing without a result');
       throw new SubagentTextToolCallError(this.pending.length ? this.pending : [match], this.toolsUsed);
@@ -252,9 +257,9 @@ export function finalizeSubagentSuccess(
   } = deps;
   const { iterations, latestContextSnapshot } = state;
   const finalOutput = answerLedger.settled();
-  const textTool = findTextToolCall(finalOutput, surface.toolNames);
-  if (textTool) {
-    return handleSubagentFailure(deps, { ...state, error: new SubagentTextToolCallError([textTool], toolsUsed) });
+  const textTools = findTextToolCalls(finalOutput, surface.toolNames);
+  if (textTools.length) {
+    return handleSubagentFailure(deps, { ...state, error: new SubagentTextToolCallError(textTools, toolsUsed) });
   }
   const conclusionText = stripCardToolCallMarkup(finalOutput);
   const stepCapConclusion = !conclusionText && state.maxIterations !== undefined && iterations >= state.maxIterations
