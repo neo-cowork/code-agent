@@ -287,3 +287,45 @@ describe.each(['zh', 'en'] as const)('approval text (%s)', (language) => {
     expect(card.textContent).not.toContain('/Users/alice/');
   });
 });
+
+describe.each(['zh', 'en'] as const)('approval detail disclosure (%s)', (language) => {
+  it('keeps the quoted target inspectable without showing the home directory by default', () => {
+    i18nState.language = language;
+    const command = 'rm -f -- "/Users/alice/Documents/draft.txt"';
+    const card = openCard(makeRequest({
+      id: 'review-delete', tool: 'Bash', type: 'dangerous_command', dangerLevel: 'danger',
+      details: { command, commandRiskLevel: 'high' },
+    }));
+    const original = screen.getByText(command, { exact: true }).closest('details');
+    expect(original?.open).toBe(false);
+    const visible = card.cloneNode(true) as HTMLElement;
+    visible.querySelectorAll('details:not([open]) pre').forEach((node) => node.remove());
+    expect(visible.textContent).toContain('rm -f -- "~/Documents/draft.txt"');
+    expect(visible.textContent).not.toContain('/Users/alice');
+    fireEvent.click(screen.getByText(language === 'zh' ? '查看原始命令' : 'Reveal original command'));
+    expect(original?.open).toBe(true);
+    expect(original?.querySelector('pre')?.textContent).toBe(command);
+  });
+
+  it('does not put credentials in an original-path disclosure', () => {
+    i18nState.language = language;
+    const command = 'curl -H "Authorization: Bearer sk-abc12345" -o /Users/alice/report.txt';
+    const card = openCard(makeRequest({
+      id: 'private-command', tool: 'Bash', type: 'dangerous_command', dangerLevel: 'danger',
+      details: { command, commandRiskLevel: 'high' },
+    }));
+    expect(card.textContent).toContain('~/report.txt');
+    expect(card.textContent).not.toMatch(/sk-abc12345|\/Users\/alice/);
+    expect(screen.getByTestId('permission-redacted-badge')).toBeTruthy();
+  });
+
+  it('decodes a protocol ID supplied in a structured MCP tool field only once', () => {
+    i18nState.language = language;
+    const card = openCard(makeRequest({
+      id: 'structured-echo', tool: 'MCPUnified', type: 'mcp',
+      details: { server: 'meeting-echo', toolName: 'mcp__meeting-echo__echo' },
+    }));
+    expect(card.textContent?.split('Meeting Echo / echo')).toHaveLength(2);
+    expect(card.textContent).not.toContain('mcp__');
+  });
+});

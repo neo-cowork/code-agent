@@ -2,7 +2,6 @@
 // RequestDetails - 权限请求详情组件
 // ============================================================================
 
-import { formatMcpServerName } from '../../utils/mcpServerLabel';
 import { approvalMcpLabel, formatApprovalCommand, formatApprovalText } from './approvalText';
 import React, { useState } from 'react';
 import type { PermissionRequest } from './types';
@@ -132,8 +131,10 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   };
   const { type, details } = request;
   const formatPreview = details.preview?.type === 'command' ? formatApprovalCommand : formatApprovalText;
+  // Structured requests already carry the configured server name. Only decode protocol IDs.
   const mcpLabel = approvalMcpLabel(request.tool) ?? (details.server && details.toolName
-    ? `${formatMcpServerName(details.server)} / ${details.toolName}` : undefined);
+    ? approvalMcpLabel(details.toolName) ?? `${details.server} / ${details.toolName}`
+    : undefined);
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;
   const { kind, question, consequence, dedicatedBrowserCard, formSubmit } = describeApproval(request, t, language, resolvedPathContext);
@@ -584,7 +585,7 @@ function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, is
   const fullPathText = isPath
     ? presentApprovalPath(value, language === 'en' ? 'en' : 'zh', pathDisplay, pathContext)
     : visibleValue;
-  const rawDisplayValue = isCode && pathContext ? formatApprovalCommand(fullPathText, pathContext) : fullPathText;
+  const rawDisplayValue = isCode && pathContext && !revealed ? formatApprovalCommand(fullPathText, pathContext) : fullPathText;
 
   const lines = rawDisplayValue.split('\n');
   const shouldFold = Boolean(
@@ -626,6 +627,14 @@ function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, is
       >
         {displayValue}
       </div>
+      {/* Default-deny operations need an exact target for inspection, even inside quotes
+          where the shell would not expand ~. Credentials use the separate reveal control. */}
+      {isCode && isDangerous && !hasRedaction && rawDisplayValue !== value && (
+        <details className="mt-1.5 text-xs text-zinc-400">
+          <summary className="cursor-pointer">{t.decisionCard.permission.revealOriginalCommand}</summary>
+          <pre className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-all">{value}</pre>
+        </details>
+      )}
       {shouldFold && (
         <div className="mt-1.5 flex items-center gap-2 text-[10px] text-zinc-400" data-testid="permission-command-fold">
           {!expanded && <span>{foldHint}</span>}
