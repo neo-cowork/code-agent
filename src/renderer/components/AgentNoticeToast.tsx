@@ -10,7 +10,8 @@ import { IPC_CHANNELS } from '@shared/ipc';
 import type { AgentNoticeEvent } from '@shared/ipc/handlers';
 import { useI18n } from '../hooks/useI18n';
 import { interpolate, interpolatePlural } from '../i18n/interpolate';
-import type { Translations } from '../i18n';
+import { resolveRoleName, useRoleLabelsStore } from '../stores/roleLabelsStore';
+import { languages, type Translations } from '../i18n';
 
 const WARNING_REASON_CODES = new Set<AgentNoticeEvent['reasonCode']>([
   'heartbeat_check_failed',
@@ -37,8 +38,15 @@ export function formatAgentNoticeToast(event: AgentNoticeEvent, t: Translations)
       return an.autoAgentAwaitingApproval;
     case 'delegate_mode_active':
       return an.delegateModeActive;
-    case 'agent_routed':
-      return interpolate(an.agentRouted, { agentName: params.agentName ?? '' });
+    case 'agent_routed': {
+      const language = t === languages.en ? 'en' : 'zh';
+      // Explicit .md routing preserves frontmatter name as both id and name
+      // (parseAgentMd → getPredefinedAgent → resolveExplicitAgentRouting).
+      // Unrelated auto-routing names have no role entry and stay verbatim.
+      const id = params.agentName ?? '';
+      const names = useRoleLabelsStore.getState().names[language];
+      return interpolate(an.agentRouted, { agentName: Object.hasOwn(names, id) ? resolveRoleName(id, language) : id });
+    }
     case 'historical_images_omitted':
       return interpolatePlural(an.historicalImagesOmitted, params.count ?? 0);
     case 'interaction_response_expired':

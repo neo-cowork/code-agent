@@ -10,6 +10,7 @@ import { ChevronRight, Cloud, Loader2, Plus } from 'lucide-react';
 import { isPlainChatSummary } from '@shared/i18n/sessionWorkbenchLabels';
 import { SESSION_LIST_PAGE_SIZE } from '@shared/constants';
 import { useSessionListLoadStore } from '../../../stores/sessionListPagination';
+import { retrySessionList } from '../../../stores/sessionListReconnect';
 import { retrySessionRead } from '../../../stores/sessionLoadRecovery';
 import { Button } from '../../primitives/Button';
 import { useI18n } from '../../../hooks/useI18n';
@@ -32,6 +33,7 @@ import {
 import type { SidebarProjectDrawerSession } from './SidebarProjectDrawer';
 import { getSessionTypeLabel } from './SessionTypeFilterBar';
 import { SidebarProjectGroup, type SidebarProjectGroupProps } from './SidebarProjectGroup';
+import { useRevealCurrentSessionRow } from './useRevealCurrentSessionRow';
 import type { SidebarDerivedSessions } from './useSidebarDerivedSessions';
 
 export interface SidebarSessionListProps extends Omit<SidebarProjectGroupProps, 'group' | 'buildProjectDrawerSessions'> {
@@ -94,7 +96,6 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
   const { t, language } = useI18n();
   const sb = t.sidebar;
   const listLoad = useSessionListLoadStore();
-  const loadSessions = useSessionStore((state) => state.loadSessions);
   const p = t.sidebarProject;
   // 分区节头交互状态（折叠持久化、solo 会话内）都在 sessionUIStore；新建空间入口复用 appStore 的 openProjectSpaceCreate。
   const collapsedTiers = useSessionUIStore((state) => state.collapsedTiers);
@@ -121,6 +122,8 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
     reviewItemsBySessionId,
     currentSessionId,
   } = sessionItemProps;
+  const scrollRef = React.useRef<HTMLDivElement>(null);
+  useRevealCurrentSessionRow(scrollRef, currentSessionId);
   const buildProjectDrawerSessions = useCallback(
     (groupSessions: SessionWithMeta[]): SidebarProjectDrawerSession[] =>
       groupSessions.map((session) => {
@@ -210,7 +213,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
   const listErrorNotice = listLoad.error ? (
     <div role="alert" data-testid="sidebar-list-error" className="flex flex-col items-center gap-3 px-4 py-8 text-center">
       <p className="text-sm text-zinc-400">{sb.loadSessionsFailed}</p>
-      <Button variant="secondary" size="sm" onClick={() => retrySessionRead(listLoad.errorCode, loadSessions)}>{sb.retryLoadSessions}</Button>
+      <Button variant="secondary" size="sm" onClick={() => retrySessionRead(listLoad.errorCode, retrySessionList)}>{sb.retryLoadSessions}</Button>
     </div>
   ) : null;
   // 三分区归位（ADR-053）：判据与排序规则全部在 sidebarSessionTiers，
@@ -258,7 +261,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
        一条滚动条宽的窄带 ⇒ 顶行/能力区/账号行都缩到同一条内轨；本滚动容器再用等宽负 margin
        把那条窄带"要回来"，`overflow-y-scroll` 恒定占位把滚动条正好摆进去 ⇒ 它的内容盒宽度
        回到与兄弟块相同的内轨。滚动条照常可见，且与列表溢不溢出无关。 */
-    <div className="scrollbar-band flex-1 overflow-y-scroll px-1 min-h-0 mr-[calc(var(--scrollbar-size)*-1)]" data-testid="sidebar-session-scroll">
+    <div ref={scrollRef} className="scrollbar-band flex-1 overflow-y-scroll px-1 min-h-0 mr-[calc(var(--scrollbar-size)*-1)]" data-testid="sidebar-session-scroll">
       {!listLoad.settled || (listLoad.loading && !hasAnySessions) ? (
         <div data-testid="sidebar-list-loading" className="flex flex-col items-center justify-center py-12 gap-3">
           <Loader2 className="w-6 h-6 animate-spin text-badge-accent" />

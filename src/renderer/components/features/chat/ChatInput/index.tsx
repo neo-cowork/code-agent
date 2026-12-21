@@ -22,6 +22,7 @@ import { UI } from '@shared/constants';
 import { IPC_DOMAINS } from '@shared/ipc';
 
 import { InputArea, InputAreaRef } from './InputArea';
+import { TaskNotice } from './TaskNotice';
 import { ComposerSlot, SlotEntry } from './ComposerSlot';
 import { InputAddMenu } from './InputAddMenu';
 import { SuggestionBar, keepRenderableSuggestions } from './SuggestionBar';
@@ -118,7 +119,7 @@ import { notifyAttachmentMerge } from './attachmentDiscard';
 import { getTrailingSlashToken } from './slashPickerModel';
 import type { InlineChipRef } from './composerRichTextModel';
 import type { InlineChipView } from './InlineComposerChip';
-import { pdfPageSentence } from './pdfPageSentence';
+import { compactPdfPageSentence, pdfPageSentence } from './pdfPageSentence';
 import { usePinnedLibraryItems } from './PinnedLibraryChips';
 import { useSelectionChipDelete } from './useSelectionChipDelete';
 import { buildMentionAttachment } from './mentionAttachment';
@@ -626,6 +627,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
         thumbnail: attachment.category === 'image' ? attachment.thumbnail : undefined,
         description: attachment.category === 'pdf'
           ? pdfPageSentence(t.chatInput, attachment.pageCount)
+          : undefined,
+        compactDescription: attachment.category === 'pdf'
+          ? compactPdfPageSentence(t.chatInput, attachment.pageCount)
           : undefined,
       });
     }
@@ -1571,6 +1575,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
               </React.Suspense>
             )}
           </SlotEntry>
+          <SlotEntry id="task-notice"><TaskNotice currentSessionId={currentSessionId} /></SlotEntry>
         </ComposerSlot>
 
         {/* 拖放提示：盖在输入区上的绝对定位遮罩，不是堆叠占用者，不进 ComposerSlot。
