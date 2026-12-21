@@ -7,6 +7,12 @@
 //   4. 未分类组（快速对话）两个按钮都不渲染（保持原行为）
 // ============================================================================
 import React from 'react';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { zh } from '../../../src/renderer/i18n/zh';
+import * as projectClient from '../../../src/renderer/services/projectClient';
+import { ProjectSpacePage } from '../../../src/renderer/components/features/projectSpace/ProjectSpacePage';
+import { useSidebarSessionActions } from '../../../src/renderer/components/features/sidebar/useSidebarSessionActions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { SidebarProjectGroup } from '../../../src/renderer/components/features/sidebar/SidebarProjectGroup';
@@ -65,7 +71,7 @@ function sharedSessionProps(): SidebarSessionItemSharedProps {
   };
 }
 
-function renderGroup(overrides: Partial<Parameters<typeof SidebarProjectGroup>[0]> = {}) {
+function groupProps(overrides: Partial<Parameters<typeof SidebarProjectGroup>[0]> = {}) {
   const props: Parameters<typeof SidebarProjectGroup>[0] = {
     group: {
       key: 'project:p1',
@@ -102,6 +108,11 @@ function renderGroup(overrides: Partial<Parameters<typeof SidebarProjectGroup>[0
     sessionItemProps: sharedSessionProps(),
     ...overrides,
   };
+  return props;
+}
+
+function renderGroup(overrides: Partial<Parameters<typeof SidebarProjectGroup>[0]> = {}) {
+  const props = groupProps(overrides);
   return { props, ...render(<SidebarProjectGroup {...props} />) };
 }
 
@@ -261,5 +272,97 @@ describe('SidebarProjectGroup new session directory', () => {
 
     fireEvent.click(getByRole('button', newSessionButton));
     expect(props.handleNewWorkspaceChat).toHaveBeenCalledWith(expect.anything(), projectGroup.key, undefined, 'p1');
+  });
+});
+
+function AssetsHarness({ folderOnly }: { folderOnly: boolean }) {
+  const [projectDrawerKey, setProjectDrawerKey] = React.useState<string | null>(null);
+  const showPage = useAppStore((state) => state.showProjectSpacePage);
+  const currentSessionId = useSessionStore((state) => state.currentSessionId);
+  const props = groupProps({ projectDrawerKey, setProjectDrawerKey });
+  props.sessionItemProps.currentSessionId = currentSessionId;
+  if (folderOnly) {
+    props.group = { ...props.group, key: '/workspace/notes', path: '/workspace/notes', projectId: undefined };
+  }
+  const actions = useSidebarSessionActions({
+    currentSessionId,
+    openWorkspacePreview: useAppStore.getState().openWorkspacePreview,
+    t: zh,
+  } as Parameters<typeof useSidebarSessionActions>[0]);
+  return (
+    <>
+      <SidebarProjectGroup {...props} handleOpenWorkspaceAssets={actions.handleOpenWorkspaceAssets} />
+      {showPage && <ProjectSpacePage onClose={useAppStore.getState().closeProjectSpacePage} />}
+    </>
+  );
+}
+
+describe('project assets navigation', () => {
+  const app = useAppStore.getState();
+  const sessions = useSessionStore.getState();
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useAppStore.setState(app);
+    useSessionStore.setState(sessions);
+  });
+
+  function open(entry: string, folderOnly = false) {
+    useSessionStore.setState({
+      currentSessionId: 'chat-x',
+      sessions: [{ id: 'chat-x', projectId: 'x', title: 'X' } as SessionWithMeta],
+    });
+    app.setWorkbenchCollapsed(true);
+    const view = render(<AssetsHarness folderOnly={folderOnly} />);
+    fireEvent.click(view.getByRole('button', { name: /更多操作/ }));
+    if (entry === 'console') {
+      fireEvent.click(view.getByRole('menuitem', { name: '打开项目控制台' }));
+      fireEvent.click(view.getByText('打开项目产物'));
+      expect(view.queryByText('打开项目产物')).toBeNull();
+    } else {
+      fireEvent.click(view.getByRole('menuitem', { name: '产物与资产' }));
+    }
+    return view;
+  }
+
+  describe.each(['menu', 'console'])('%s', (entry) => {
+    it.each([true, false])('opens only the selected project (empty=%s)', async (empty) => {
+      const artifacts = vi.spyOn(projectClient, 'getProjectArtifacts').mockImplementation(async (id) =>
+        id === 'p1' && empty ? [] : [{ id, kind: 'file', title: id + '.md', createdAt: 100, sessionId: id }]);
+      const view = open(entry);
+      expect(view.getByTestId('project-space-page')).toBeTruthy();
+      expect(view.getByTestId('project-space-tab-assets').getAttribute('aria-selected')).toBe('true');
+      if (empty) expect(await view.findByText(zh.projectSpace.assetsEmpty)).toBeTruthy();
+      else expect((await view.findByTestId('project-space-asset-p1')).textContent).toContain('p1.md');
+      expect(artifacts.mock.calls).toEqual([['p1']]);
+      expect(view.queryByTestId('project-space-asset-x')).toBeNull();
+      expect(useAppStore.getState().projectSpaceTarget).toBeNull();
+      expect(useAppStore.getState().workbenchCollapsed).toBe(true);
+    });
+
+    it('expands overview for a folder without a project', () => {
+      open(entry, true);
+      expect(useAppStore.getState()).toMatchObject({
+        showProjectSpacePage: false, activeWorkbenchTab: 'overview', workbenchCollapsed: false, workbenchCollapsedByUser: false,
+      });
+    });
+  });
+
+  it('reopens Assets after changing tabs on the mounted page', async () => {
+    vi.spyOn(projectClient, 'getProjectArtifacts').mockResolvedValue([]);
+    const view = open('menu');
+    await view.findByText(zh.projectSpace.assetsEmpty);
+    fireEvent.click(view.getByTestId('project-space-tab-activity'));
+    expect(view.getByTestId('project-space-tab-assets').getAttribute('aria-selected')).toBe('false');
+    fireEvent.click(view.getByRole('button', { name: /更多操作/ }));
+    fireEvent.click(view.getByRole('menuitem', { name: '产物与资产' }));
+    expect(await view.findByText(zh.projectSpace.assetsEmpty)).toBeTruthy();
+    expect(view.getByTestId('project-space-tab-assets').getAttribute('aria-selected')).toBe('true');
+    expect(useAppStore.getState().projectSpaceTarget).toBeNull();
+  });
+
+  it('preserves manual collapse on auto preview', () => {
+    app.setWorkbenchCollapsed(true);
+    app.openWorkspacePreview({ source: 'auto' });
+    expect(useAppStore.getState()).toMatchObject({ workbenchCollapsed: true, workbenchCollapsedByUser: true });
   });
 });
