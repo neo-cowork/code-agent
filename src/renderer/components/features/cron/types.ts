@@ -1,3 +1,4 @@
+import { hideReceiptUrgency } from '@shared/cronReceiptPresentation';
 import { CRON_WORKING_DIRECTORY_METADATA_KEY, cronSourceSessionIdFromDefinition, cronWorkingDirectoryFromMetadata } from '@shared/cronWriteScope';
 import { normalizePersonalSkillIds } from '@shared/cronPersonalSkills';
 import {
@@ -735,11 +736,17 @@ export function isPermissionDeniedExecution(
     && isCronPermissionDeniedMarker((result as { permissionDenied?: unknown }).permissionDenied);
 }
 
+function resultFieldForDisplay(key: string, value: unknown): unknown {
+  return typeof value === 'string' && (key === 'summary' || key === 'fullSummary' || key === 'alertReason')
+    ? hideReceiptUrgency(value)
+    : value;
+}
+
 export function prettyJson(value: unknown): string {
   if (value == null) return '—';
   if (typeof value === 'string') return value;
   try {
-    return JSON.stringify(value, null, 2);
+    return JSON.stringify(value, resultFieldForDisplay, 2);
   } catch {
     return String(value);
   }
