@@ -1,8 +1,29 @@
 // @vitest-environment jsdom
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
+
+import { buildConfigScopeSummary } from '../../../src/host/ipc/workspaceConfigScope';
+import { getProjectConfigDir } from '../../../src/host/config/configPaths';
+
+const fault = vi.hoisted(() => ({ unreadable: '', attempts: 0 }));
+vi.mock('fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('fs/promises')>();
+  return {
+    ...fs,
+    readFile: async (...args: Parameters<typeof fs.readFile>) => {
+      if (args[0] === fault.unreadable) {
+        fault.attempts += 1;
+        throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+      }
+      return fs.readFile(...args);
+    },
+  };
+});
 
 const invokeDomain = vi.hoisted(() => vi.fn());
 const pickWorkingDirectory = vi.hoisted(() => vi.fn());
@@ -110,6 +131,35 @@ describe('WorkspaceSettings config scope', () => {
     expect(screen.getByText(badge).className).toContain('text-zinc-400');
     expect(screen.queryByText(success)).toBeNull();
     expect(screen.queryByText(clean)).toBeNull();
+  });
+
+  it('rejects a stat-able but unreadable mcp.json and recovers after a successful read', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'scope-read-'));
+    try {
+      const config = getProjectConfigDir(root);
+      mkdirSync(config);
+      fault.attempts = 0;
+      fault.unreadable = path.join(config, 'mcp.json');
+      writeFileSync(fault.unreadable, '{}');
+      expect(statSync(fault.unreadable).isFile()).toBe(true);
+      useAppStore.setState({ workingDirectory: root });
+      scan.mockImplementation(({ workingDirectory }) => buildConfigScopeSummary(workingDirectory, {
+        userDataDir: root, userConfigDir: root,
+      }));
+      render(<WorkspaceSettings />);
+      await screen.findByText(/Could not check the project settings/);
+      expect(fault.attempts).toBeGreaterThan(0);
+      expect(screen.queryByText(success)).toBeNull();
+      expect(screen.queryByText(clean)).toBeNull();
+      fault.unreadable = '';
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      await screen.findByText(clean);
+      expect(screen.getByText(success).className).toContain('text-badge-success');
+      expect(screen.getByText('Scanned files').previousElementSibling?.textContent).toBe('1');
+    } finally {
+      fault.unreadable = '';
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('reports a failed check without a safe conclusion', async () => {
