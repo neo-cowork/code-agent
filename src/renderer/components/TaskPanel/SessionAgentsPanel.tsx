@@ -247,8 +247,7 @@ export const SessionAgentsPanel: React.FC = () => {
 
       <div className="mt-3 flex-1 space-y-1 overflow-y-auto">
         {launch && <Button size="sm" variant="secondary" onClick={() => {
-          setViewingMemberId(null);
-          requestAnimationFrame(() => document.getElementById('team-launch-' + launch.id)?.focus());
+          useMemberViewStore.getState().revealLaunch({ sessionId: launch.sessionId, launchId: launch.id });
         }}>{copy.approval} · {t.decisionCard.swarm.title}</Button>}
         {team?.record && <TeamHistory key={team.record.key} record={team.record} progress={team.progress} />}
         {!launch && rows.length === 0 && (

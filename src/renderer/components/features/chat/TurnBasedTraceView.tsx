@@ -14,6 +14,7 @@ import { TurnCard } from './TurnCard';
 import { getActiveConversationTurnIndex, getLastConversationTurnIndex } from '../../../utils/conversationTurns';
 import { TurnRail } from './TurnRail';
 import { useTurnRailJump } from './useTurnRailJump';
+import { useLaunchCardReveal } from './useLaunchCardReveal';
 import { startSearchMatchSettlement } from './searchMatchSettlement';
 import { findSearchToolRevealElement, SearchToolRevealProvider } from './searchToolReveal';
 import { searchMatchKey, turnSearchMatchFlags } from './searchMatchIdentity';
@@ -378,6 +379,8 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
     isAtBottomRef.current = typeof value === 'function' ? value(isAtBottomRef.current) : value;
     syncJumpToBottom();
   }, [syncJumpToBottom]);
+  const revealingLaunch = useLaunchCardReveal({ sessionId: projection.sessionId, turns: projection.turns, turnsRef: projectionTurnsRef, virtuosoRef,
+    scrollerRef: scrollerElementRef, followRef: keepActiveOutputVisibleRef, cancelRef: activeDisplayScrollCancelRef });
   const { noteRange: noteSessionEntryRange, entryHidden } = useSessionEntryScroll({
     sessionId: projection.sessionId,
     turns: projection.turns,
@@ -390,7 +393,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
     sessionEntrySettlingRef,
     userScrollLastInteractionAtRef,
     setIsAtBottom,
-    searchLandingActive: searchMatches.length > 0,
+    searchLandingActive: searchMatches.length > 0 || revealingLaunch,
   });
   entryHiddenRef.current = entryHidden;
   useScrollGeometryChange(scrollerElement, syncJumpToBottom);
@@ -1159,7 +1162,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         itemContent={itemContent}
         // 有激活的搜索命中时不跟随：followOutput 只要不是 false，Virtuoso 就会在列表变高时自行
         // 落底（不经我们的回调，真跑：命中居中后 100ms 被它拉到底），停在命中上直到搜索清空。
-        followOutput={searchMatches.length > 0 ? false : followOutput}
+        followOutput={searchMatches.length > 0 || revealingLaunch ? false : followOutput}
         atBottomStateChange={(atBottom) => {
           const scroller = scrollerElementRef.current;
           const atBottomOrFits = atBottom || Boolean(
