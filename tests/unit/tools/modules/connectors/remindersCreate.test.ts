@@ -441,10 +441,12 @@ describe('reminder time receipt contract', () => {
       id: 'relative', list: 'Work', title: 'Call customer', completed: false, remindAtMs,
     } });
     const result = await run({ title: 'Call customer', remind_at_ms: remindAtMs });
-    const receipt = `提醒时间：${target.slice(0, 10)} ${target.slice(11, 16)} (UTC-8)（${day}，America/Los_Angeles）`;
+    const weekday = day.slice(-2);
+    const context = day.slice(0, -2);
+    const receipt = `提醒时间：${target.slice(0, 10)} ${weekday} ${target.slice(11, 16)} (UTC-8)（${context}America/Los_Angeles）`;
     expect(result).toMatchObject({ ok: true, output: expect.stringContaining(receipt) });
     expect(result.meta?.previewItem).toMatchObject({ content: {
-      text: expect.stringContaining(receipt), summary: expect.stringContaining(`（${day}，`),
+      text: expect.stringContaining(receipt), summary: expect.stringContaining(receipt.slice('提醒时间：'.length)),
     } });
   });
 
@@ -456,7 +458,7 @@ describe('reminder time receipt contract', () => {
       remindAtMs: Date.parse('2026-11-15T09:00:00-08:00'),
     } });
     expect(await run({ title: 'Call customer' })).toMatchObject({
-      ok: true, output: expect.stringContaining('提醒时间：2026-11-15 09:00 (UTC-8)（周日，America/Los_Angeles）'),
+      ok: true, output: expect.stringContaining('提醒时间：2026-11-15 周日 09:00 (UTC-8)（America/Los_Angeles）'),
     });
   });
 
@@ -486,11 +488,11 @@ describe('reminder time receipt contract', () => {
     expect(execMock).toHaveBeenCalledWith('create_reminder', args);
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(result.error);
-    const receipt = `提醒时间：${wallClock} (${offset})（${relativeDay}，${weekday}，${zone}）`;
+    const receipt = `提醒时间：${wallClock.replace(' ', ` ${weekday} `)} (${offset})（${relativeDay}，${zone}）`;
     expect(result.output).toContain(receipt);
     expect(result.meta?.remindAtMs).toBe(ms);
     expect(result.meta?.previewItem).toMatchObject({ content: { text: expect.stringContaining(receipt) } });
-    expect(result.output).toMatch(/提醒时间：\d{4}-\d{2}-\d{2} \d{2}:\d{2} \(UTC[+-]\d+(?::\d{2})?\)（(?:今天|明天|后天)，周.，[^）]+）/);
+    expect(result.output).toMatch(/提醒时间：\d{4}-\d{2}-\d{2} 周[一二三四五六日] \d{2}:\d{2} \(UTC[+-]\d+(?::\d{2})?\)（(?:今天|明天|后天)，[^）]+）/);
   });
 
   it('receipt quotes actual read-back rather than the requested instant', async () => {
@@ -500,7 +502,7 @@ describe('reminder time receipt contract', () => {
       remindAtMs: Date.parse('2026-11-11T14:00:00+08:00'),
     } });
     const result = await run({ title: 'Dentist', remind_at_ms: Date.parse('2026-11-10T22:00:00+08:00') });
-    expect(result).toMatchObject({ ok: true, output: expect.stringContaining('提醒时间：2026-11-11 14:00 (UTC+8)（周三，Asia/Shanghai）') });
+    expect(result).toMatchObject({ ok: true, output: expect.stringContaining('提醒时间：2026-11-11 周三 14:00 (UTC+8)（Asia/Shanghai）') });
     expect(result).toMatchObject({ meta: { remindAtMs: Date.parse('2026-11-11T14:00:00+08:00') } });
   });
 
@@ -544,7 +546,7 @@ describe('remind_at_local through public execute', () => {
     expect(permission).toHaveBeenCalledOnce();
     expect(execMock).toHaveBeenCalledWith('create_reminder', { title: args.title, remind_at_ms: ms });
     expect(args).toEqual({ title: 'Time contract', remind_at_local: local });
-    expect(result).toMatchObject({ ok: true, output: expect.stringContaining(`提醒时间：${local} (${offset})（${relativeDay}，${weekday}，${zone}）`), meta: { remindAtMs: ms } });
+    expect(result).toMatchObject({ ok: true, output: expect.stringContaining(`提醒时间：${local.replace(' ', ` ${weekday} `)} (${offset})（${relativeDay}，${zone}）`), meta: { remindAtMs: ms } });
   });
 
   it.each([
@@ -576,7 +578,7 @@ describe('remind_at_local through public execute', () => {
     vi.stubEnv('TZ', 'Asia/Shanghai');
     const ms = Date.parse('2028-02-28T16:00:00Z');
     execMock.mockResolvedValue({ data: { id: 'leap', list: '提醒事项', title: 'Leap', completed: false, remindAtMs: ms } });
-    expect(await run({ title: 'Leap', remind_at_local: '2028-02-29 00:00' })).toMatchObject({ ok: true, output: expect.stringContaining('2028-02-29 00:00') });
+    expect(await run({ title: 'Leap', remind_at_local: '2028-02-29 00:00' })).toMatchObject({ ok: true, output: expect.stringContaining('2028-02-29 周二 00:00') });
     expect(execMock).toHaveBeenCalledWith('create_reminder', { title: 'Leap', remind_at_ms: ms });
   });
 });
