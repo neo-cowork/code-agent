@@ -3,7 +3,7 @@
 // ----------------------------------------------------------------------------
 // The mail tool refreshes Mail before list_messages and records the outcome as metadata.mailSync.
 // When the last list of some mailbox in the run came after a refresh that was not confirmed (Mail
-// failed it: 'failed'; Mail took it but the inbox on this Mac has nothing recent: 'stale'; or Mail
+// failed it: 'failed'; no fetch was confirmed and the inbox on this Mac has nothing recent: 'stale'; or Mail
 // took it but its sync log shows no fetch of the inbox from the server, or the account offline: 'unconfirmed'), the host
 // (not the model) treats what was read as possibly out of date: tasks with urgency criteria do not
 // interrupt, must_today drops to can_wait, and a plain sentence opens the summary and the pushed text.

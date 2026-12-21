@@ -8,13 +8,9 @@
 // this (connector action `sync_before_read`); the mail trigger poller and the workspace index read
 // the local copy without it.
 // The commands also answer "ok" when Mail cannot reach the server, and Mail's scripting has no last-sync
-// time. So after the wait each account must show two things before it counts as synced (and before its
-// success is reused): its inbox on this Mac received something within STALE_AFTER_MS ('stale' otherwise,
-// 'script_error' when the inbox cannot be read), and Mail's own sync log shows it fetched that inbox's
-// message list from the server after the commands went out ('offline' when the log says Mail took the
-// account offline, 'not_fetched' when there is no such fetch or the log cannot be read; mailSyncLog.ts).
-// A recent message alone is not enough: mail that arrived last night can still sit in the copy on this
-// Mac after it was moved on the server. Each account is judged on its own.
+// time. A readable inbox counts as refreshed only when Mail's sync log shows a fetch for this account
+// since the commands went out. A quiet inbox can be current, and even recent mail can have been moved
+// elsewhere. Message age only selects the warning when there is no evidence of a fetch.
 // ============================================================================
 
 import { MAIL_APP_SYNC } from '../../../shared/constants';
@@ -34,7 +30,7 @@ const logger = createLogger('NativeMailSync', { lane: 'mcp' });
 type MailScriptRunner = (lines: string[], options: { timeoutMs: number }) => Promise<string>;
 
 /**
- * 'stale': Mail took the commands, but the account's inbox on this Mac has nothing received within STALE_AFTER_MS.
+ * 'stale': No fetch was confirmed and the account's inbox on this Mac has nothing received within STALE_AFTER_MS.
  * 'offline': Mail took the commands, but its sync log says it has the account offline.
  * 'not_fetched': Mail took the commands, but its sync log shows no fetch of the inbox from the server while
  * the read waited (or the log could not be read), so the refresh is not confirmed.
@@ -211,10 +207,7 @@ function readInboxLine(text: string): InboxReading {
 }
 
 /**
- * Each account Mail took the commands for counts as synced only if its own inbox received something
- * within STALE_AFTER_MS (or is confirmed empty) and Mail's sync log shows it fetched that inbox from the
- * server since `syncedAt`. An inbox that could not be read (or a failed read altogether) leaves that
- * account unconfirmed; one fresh account never vouches for another.
+ * Check every readable inbox against its own sync log, including empty and low-volume inboxes.
  */
 async function confirmFreshness(
   account: string | undefined,
@@ -242,21 +235,20 @@ async function confirmFreshness(
   }
   const result: ScriptOutcome = { synced: [], failures: [...outcome.failures], errors: [...outcome.errors] };
   const inboxNewestAt: InboxNewest = {};
-  const current: string[] = [];
+  const readable: string[] = [];
   for (const name of outcome.synced) {
     const reading = readings.get(name) ?? 'unreadable';
     inboxNewestAt[name] = typeof reading === 'object' ? new Date(reading.at).toISOString() : null;
     if (reading === 'unreadable') {
       result.failures.push({ account: name, reason: 'script_error' });
       result.errors.push(`${name}: inbox not readable`);
-    } else if (reading !== 'empty' && Date.now() - reading.at > MAIL_APP_SYNC.STALE_AFTER_MS) {
-      result.failures.push({ account: name, reason: 'stale', inboxNewestAt: inboxNewestAt[name] ?? undefined });
     } else {
-      current.push(name);
+      readable.push(name);
     }
   }
-  const syncLog = current.length > 0 ? await readInboxSyncLog(current, enabled, syncedAt) : undefined;
-  for (const name of current) {
+  const syncLog = readable.length > 0 ? await readInboxSyncLog(readable, enabled, syncedAt) : undefined;
+  for (const name of readable) {
+    const reading = readings.get(name);
     const state = syncLog?.get(name);
     if (state === 'fetched') {
       result.synced.push(name);
@@ -264,7 +256,11 @@ async function confirmFreshness(
       result.failures.push({ account: name, reason: 'offline' });
       result.errors.push(`${name}: Mail's sync log shows the account offline`);
     } else {
-      result.failures.push({ account: name, reason: 'not_fetched' });
+      if (typeof reading === 'object' && Date.now() - reading.at > MAIL_APP_SYNC.STALE_AFTER_MS) {
+        result.failures.push({ account: name, reason: 'stale', inboxNewestAt: inboxNewestAt[name] ?? undefined });
+      } else {
+        result.failures.push({ account: name, reason: 'not_fetched' });
+      }
       result.errors.push(`${name}: ${syncLog ? 'no inbox fetch from the server in Mail\'s sync log during the wait' : 'Mail\'s sync log could not be read'}`);
     }
   }

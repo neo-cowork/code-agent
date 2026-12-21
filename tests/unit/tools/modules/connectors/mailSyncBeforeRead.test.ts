@@ -366,7 +366,8 @@ describe('mail list_messages on Mac Mail: refresh first', () => {
 describe('Mail took the refresh, but is the inbox on this Mac current?', () => {
   const STALE_AT = () => clock - MAIL_APP_SYNC.STALE_AFTER_MS - HOUR_MS;
 
-  it('an inbox with nothing received for over STALE_AFTER_MS is not counted as synced: stale, the list still runs, the first line says why', async () => {
+  it('an inbox with nothing received for over STALE_AFTER_MS without a fetch is not counted as synced: stale, the list still runs, the first line says why', async () => {
+    logReplies = [logReply()];
     const newest = STALE_AT();
     inboxReplies = [`163|${localIso(newest)}`];
     const result = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX', limit: 25 });
@@ -388,6 +389,7 @@ describe('Mail took the refresh, but is the inbox on this Mac current?', () => {
   });
 
   it('a stale result is not reused: the next list syncs and checks again, and a fresh inbox then confirms it', async () => {
+    logReplies = [logReply()];
     inboxReplies = [`163|${localIso(STALE_AT())}`];
     await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
     const next = await runMail({ action: 'list_messages', account: '163', mailbox: '垃圾邮件' });
@@ -434,6 +436,7 @@ describe('Mail took the refresh, but is the inbox on this Mac current?', () => {
   it('without an account, each account is judged by its own inbox: a fresh one never vouches for a stale one', async () => {
     const staleAt = STALE_AT();
     syncReplies = ['163|ok\nWork|ok'];
+    logReplies = [logReply(logLine(redacted('Work'), FETCHED))];
     inboxReplies = [`163|${localIso(staleAt)}\nWork|${localIso(clock - HOUR_MS)}`];
     const all = await runMail({ action: 'list_messages', mailbox: 'INBOX' });
     expect(inboxCalls()[0].script).toContain('set targetAccounts to every account');
@@ -447,6 +450,7 @@ describe('Mail took the refresh, but is the inbox on this Mac current?', () => {
 
     // Still inside MIN_INTERVAL_MS: the stale account is synced and checked again, the fresh one is reused.
     syncReplies = ['163|ok'];
+    logReplies = [logReply()];
     inboxReplies = [`163|${localIso(staleAt)}`];
     const stale = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
     const fresh = await startMail({ action: 'list_messages', account: 'Work', mailbox: 'INBOX' });
@@ -544,13 +548,21 @@ describe('Mail took the refresh and the inbox has recent mail: did Mail actually
     expect(all.ok && all.output.split('\n')[0]).toBe(UNCONFIRMED_163);
   });
 
-  it('an inbox older than STALE_AFTER_MS still reads as stale, even when the inbox was fetched', async () => {
+  it('a quiet inbox remains stale without a fetch, then recovers on a confirmed fetch with no new mail', async () => {
+    logReplies = [logReply(), logReply(logLine(redacted('163'), FETCHED, clock + MAIL_APP_SYNC.SETTLE_MS))];
     const staleAt = clock - MAIL_APP_SYNC.STALE_AFTER_MS - HOUR_MS;
     inboxReplies = [`163|${localIso(staleAt)}`];
     const result = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
     expect(result.ok && result.meta?.mailSync).toEqual({
       ok: false, accounts: [], failures: [{ account: '163', reason: 'stale', inboxNewestAt: isoOf(staleAt) }], reused: false,
     });
+    inboxReplies = [`163|${localIso(staleAt)}`];
+    const retry = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    expect(retry.ok && retry.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: false });
+    expect(retry.ok && retry.output).toMatch(/^邮件列表/);
+    const reused = await startMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    expect(reused.ok && reused.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: true });
+    expect(syncCalls()).toHaveLength(2);
   });
 });
 
@@ -562,11 +574,13 @@ describe('a newer failed check of an account cancels its earlier success', () =>
 
     const staleAt = clock - MAIL_APP_SYNC.STALE_AFTER_MS - HOUR_MS;
     syncReplies = ['163|ok\nWork|ok'];
+    logReplies = [logReply(logLine(redacted('Work'), FETCHED))];
     inboxReplies = [`163|${localIso(staleAt)}\nWork|${localIso(clock - HOUR_MS)}`];
     const every = await runMail({ action: 'list_messages', mailbox: 'INBOX' });
     expect(every.ok && every.meta?.mailSync).toMatchObject({ ok: false, accounts: ['Work'] });
 
     syncReplies = ['163|ok'];
+    logReplies = [logReply()];
     inboxReplies = [`163|${localIso(staleAt)}`];
     const again = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
     const work = await startMail({ action: 'list_messages', account: 'Work', mailbox: 'INBOX' });

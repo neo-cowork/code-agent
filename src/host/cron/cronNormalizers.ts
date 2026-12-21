@@ -71,7 +71,7 @@ export interface CronAgentActionResult {
   readFinding?: string;
   /** Mac Mail could not be refreshed before a list this run read (cronMailSyncGate): summary warned, must_today capped. */
   mailSyncFailed?: true;
-  /** The refresh went through but the inbox on this Mac had nothing recent: the notice says "may not have synced". */
+  /** No fetch was confirmed and the inbox on this Mac had nothing recent: the notice says "may not have synced". */
   mailSyncStale?: true;
   /** Mail took the refresh but did not confirm it fetched the inbox from the server: "may not have synced". */
   mailSyncUnconfirmed?: true;

@@ -5,97 +5,11 @@
 // the calendar, the real calendar tool and connector over a fake native bridge. Scripted: the model step
 // (it calls the tools, then answers), the osascript and `log show` processes.
 // ============================================================================
-import { promisify } from 'node:util';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.unmock('better-sqlite3');
-import Database from 'better-sqlite3';
-import type BetterSqlite3 from 'better-sqlite3';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, ToolCall } from '../../../src/shared/contract';
-
-const state = vi.hoisted(() => ({
-  db: null as BetterSqlite3.Database | null,
-  orchestrator: null as unknown,
-  runProcess: vi.fn(),
-  runLog: vi.fn(),
-  recordEvent: vi.fn(async () => undefined),
-  notifyTaskComplete: vi.fn(),
-  log: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-const { fake } = await vi.hoisted(async () => ({ fake: (await import('../connectors/fakeCalendarBridge')).createFakeCalendarBridge() }));
-
-vi.mock('child_process', async (importOriginal) => {
-  const original = await importOriginal<typeof import('child_process')>();
-  return {
-    ...original,
-    execFile: Object.assign(original.execFile.bind(null), {
-      [Symbol.for('nodejs.util.promisify.custom')]: (
-        file: string,
-        args: string[],
-        options: unknown,
-      ) => {
-        if (file === 'log') return state.runLog(file, args, options);
-        if (file === 'osascript') return state.runProcess(file, args, options);
-        return promisify(original.execFile)(file, args, options as import('child_process').ExecFileOptions);
-      },
-    }),
-  };
-});
-vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', async (original) => ({
-  ...(await original<typeof import('../../../src/host/permissions/envAssist/shellBridge/client')>()),
-  resolveShellBridgeClientFromEnv: () => fake.client,
-}));
-vi.mock('../../../src/host/services/core/databaseService', () => ({
-  getDatabase: () => ({ getDb: () => state.db }),
-}));
-vi.mock('../../../src/host/platform', () => ({
-  Notification: { isSupported: () => true },
-  AppWindow: { getFocusedWindow: () => null },
-  broadcastToRenderer: vi.fn(),
-  ipcHost: { handle: vi.fn() },
-}));
-vi.mock('../../../src/host/services/serviceRegistry', () => ({
-  getServiceRegistry: () => ({ register: vi.fn() }),
-}));
-vi.mock('../../../src/host/services/infra/logger', () => ({
-  createLogger: vi.fn(() => state.log),
-  logger: state.log,
-  default: state.log,
-}));
-vi.mock('../../../src/host/services/core/configService', () => ({
-  getConfigService: () => ({
-    onSettingsUpdated: vi.fn(),
-    getSettings: () => ({ ui: { language: 'zh' } }),
-  }),
-}));
-vi.mock('../../../src/host/services/sessionAutomation', () => ({
-  getSessionAutomationService: () => ({
-    recordCreated: vi.fn(async () => undefined),
-    recordEvent: state.recordEvent,
-    getBySourceRef: vi.fn(() => null),
-    upsert: vi.fn(() => undefined),
-  }),
-}));
-vi.mock('../../../src/host/services/infra/notificationService', () => ({
-  notificationService: { notifyTaskComplete: state.notifyTaskComplete, notifyNeedsInput: vi.fn() },
-}));
-vi.mock('../../../src/host/cron/cronAgentSession', () => ({
-  createCronAgentSession: async () => ({ id: 'cron-mail-sync-session', workingDirectory: undefined }),
-}));
-vi.mock('../../../src/host/cron/cronAgentRoleContext', () => ({
-  buildCronAgentRunOptions: async () => ({}),
-}));
-vi.mock('../../../src/host/task', () => ({
-  getTaskManager: () => ({
-    waitUntilReady: async () => true,
-    getOrCreateCurrentOrchestrator: () => state.orchestrator,
-    setWorkingDirectory: vi.fn(),
-    whenAgentEventsSettled: async () => undefined,
-    releaseSettledSession: vi.fn(),
-    cleanup: vi.fn(),
-  }),
-}));
-
+import {
+  state, fake, LIST_OUTPUT, MAIL_ITEM_ZH, CALENDAR_ITEM_ZH, TRIAGE_ANSWER_ZH, TRIAGE_ANSWER_ZH_WITH_BODY, MAIL_ITEM_EN, CALENDAR_ITEM_EN, TRIAGE_ANSWER_EN, MUST_TODAY_ANSWER, R1_ITEM, R1_ANSWER, R1_ITEM_EN, R1_ANSWER_EN,
+} from './cronMailSyncFixtures';
 import { sanitizeToolResultsForHistoryWithCalls } from '../../../src/host/agent/messageHandling/converter';
 import { getConnectorRegistry } from '../../../src/host/connectors';
 import { calendarConnector, resetCalendarConnectorReadiness } from '../../../src/host/connectors/native/calendar';
@@ -125,92 +39,6 @@ import { MAIL_APP_SYNC } from '../../../src/shared/constants';
 import { readableCronRunText } from '../../../src/shared/cronRunMessage';
 import type { AgentAction, CronJobDefinition } from '../../../src/shared/contract/cron';
 
-const SCHEMA = `
-  CREATE TABLE cron_jobs (
-    id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT,
-    schedule_type TEXT NOT NULL, schedule TEXT NOT NULL, action TEXT NOT NULL,
-    runs_on TEXT NOT NULL DEFAULT 'local', max_run_budget REAL, max_runs INTEGER,
-    run_count INTEGER NOT NULL DEFAULT 0, min_interval_seconds INTEGER NOT NULL DEFAULT 60,
-    result_channel TEXT, cloud_job_id TEXT, enabled INTEGER NOT NULL DEFAULT 1,
-    max_retries INTEGER DEFAULT 0, retry_delay INTEGER DEFAULT 5000, timeout INTEGER DEFAULT 60000,
-    tags TEXT, metadata TEXT DEFAULT '{}', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-  );
-  CREATE TABLE cron_executions (
-    id TEXT PRIMARY KEY, job_id TEXT NOT NULL, session_id TEXT, status TEXT NOT NULL,
-    scheduled_at INTEGER NOT NULL, started_at INTEGER, completed_at INTEGER, duration INTEGER,
-    result TEXT, error TEXT, retry_attempt INTEGER NOT NULL DEFAULT 0, exit_code INTEGER,
-    trigger_json TEXT, cost_usd REAL, push_note TEXT, flat_fee INTEGER,
-    FOREIGN KEY (job_id) REFERENCES cron_jobs(id) ON DELETE CASCADE
-  );
-`;
-
-const LIST_OUTPUT = '642|今天11:00前必须本人到场签合同|client@example.com|2026-12-05T07:40:00|false';
-/**
- * A triage answer with the item prefixes cronAgentPrompt asks for: the model insists the cached contract
- * email is due today, and a calendar item (a source that was read fine) is due today as well.
- */
-const MAIL_ITEM_ZH = '客户来信说合同必须今天 11:00 前本人到场签署（发件人 client@example.com）。';
-const CALENDAR_ITEM_ZH = '10:00 到客户公司 3 楼开会（日历）。';
-const TRIAGE_ANSWER_ZH = [
-  '今早的晨间分诊整理好了。',
-  '<cron_summary>',
-  'urgency: must_today',
-  `今日必办：${MAIL_ITEM_ZH}`,
-  `今日必办：${CALENDAR_ITEM_ZH}`,
-  '仅供参考：明天没有安排。',
-  '</cron_summary>',
-].join('\n');
-/** The same triage, with the items also written in the reply body (what a push sends when there is a body). */
-const TRIAGE_ANSWER_ZH_WITH_BODY = [
-  `今日必办：${MAIL_ITEM_ZH}`,
-  `今日必办：${CALENDAR_ITEM_ZH}`,
-  '<cron_summary>',
-  'urgency: must_today',
-  `今日必办：${MAIL_ITEM_ZH}`,
-  '</cron_summary>',
-].join('\n');
-const MAIL_ITEM_EN = 'the email from client@example.com says the contract must be signed in person before 11:00 today.';
-const CALENDAR_ITEM_EN = '10:00 meeting at the client\'s office (calendar).';
-const TRIAGE_ANSWER_EN = [
-  'Here is this morning\'s triage.',
-  '<cron_summary>',
-  'urgency: must_today',
-  `Must do today: ${MAIL_ITEM_EN}`,
-  `Must do today: ${CALENDAR_ITEM_EN}`,
-  'FYI: nothing on the calendar tomorrow.',
-  '</cron_summary>',
-].join('\n');
-
-const MUST_TODAY_ANSWER = [
-  '今早的晨间分诊整理好了。',
-  '<cron_summary>',
-  'urgency: must_today',
-  '今天必须处理：客户要求你今天 11:00 前本人到场签合同（来源：client@example.com · 今天11:00前必须本人到场签合同）。',
-  '</cron_summary>',
-].join('\n');
-
-/** realrun149-style R1 run (evidence line 617): the model's own summary block before the gate, verbatim. */
-const R1_ITEM = '客户要求今天11:00前本人到客户公司3楼会议室签合同（编号 MS-1218-R1），现已下午，截止已过，需立即联系对方确认能否补救。';
-const R1_ANSWER = [
-  '晨间分诊完成。',
-  '<cron_summary>',
-  'urgency: must_today',
-  `今日必办：${R1_ITEM}`,
-  '可以稍后：一封昨天傍晚的邮件提到合同续约日期为1月12日（负责人 Pilot Desk），本周内安排即可。',
-  '仅供参考：日历从昨晚到明天没有任何安排或变动，12月仅剩美国公共假期；本地邮箱最新邮件停在昨天下午12:50，昨晚后的新邮件可能尚未同步，建议在邮箱客户端再核对一次。',
-  '未读取：微信/IM（定时任务默认不读个人聊天记录；想读，请在任务编辑的「执行动作」页勾选「允许本任务使用这些个人技能」）',
-  '</cron_summary>',
-].join('\n');
-const R1_ITEM_EN = 'The client requires you to come in person to their office, 3rd floor meeting room, to sign the contract (ref MS-1218-R1) before 11:00 today; it is already afternoon and the deadline has passed, so contact them immediately to see whether it can still be saved.';
-const R1_ANSWER_EN = [
-  'Morning triage done.',
-  '<cron_summary>',
-  'urgency: must_today',
-  `Must do today: ${R1_ITEM_EN}`,
-  'Due today: send the signed NDA back to the client.',
-  'FYI: nothing on the calendar from last night to tomorrow.',
-  '</cron_summary>',
-].join('\n');
 /** Today 10:00 on this machine's clock: inside the calendar tool's default window. */
 const todayAt10 = () => new Date(new Date().setHours(10, 0, 0, 0)).getTime();
 
@@ -226,6 +54,7 @@ interface ScriptedRun {
    * What Mail's sync log shows for each inbox after the commands (default: fetched from the server).
    * 'fetched_before_start': the only fetch was logged 500 ms before this refresh started.
    */
+  fetchedAccounts?: string[];
   inboxSyncLog?: 'offline' | 'not_fetched' | 'fetched_before_start';
   /** Before the mail lists, the model reads Reminders (real reminders tool) and it holds these open reminders. */
   reminderTitles?: readonly string[];
@@ -279,7 +108,7 @@ function scriptRun(run: ScriptedRun): void {
       : run.inboxSyncLog === 'not_fetched' ? 'Created mailbox sync task forcing full sync with progress 0x1'
         : 'Sync UIDs operation finished; fetched message numbers (37): 1:37; fetched UIDs (37)';
     const at = run.inboxSyncLog === 'fetched_before_start' ? syncAt - 500 : Date.now();
-    const lines = lastInboxAccounts.map((name) => JSON.stringify({
+    const lines = lastInboxAccounts.filter(name => !run.fetchedAccounts || run.fetchedAccounts.includes(name)).map((name) => JSON.stringify({
       category: 'IMAPSyncActivity', timestamp: logTime(at), eventMessage: `["${name.slice(0, 2)}..."<${name.length} chars, hash=9d61> - Inbox] <Sync> ${text}`,
     }));
     return { stdout: [...lines, JSON.stringify({ count: lines.length, finished: 1 })].join('\n'), stderr: '' };
@@ -435,23 +264,7 @@ afterAll(() => {
   if (!calendarToolRegistered) registry.unregister(calendarSchema.name);
 });
 
-beforeEach(() => {
-  state.db = new Database(':memory:');
-  state.db.pragma('foreign_keys = ON');
-  state.db.exec(SCHEMA);
-  state.notifyTaskComplete.mockClear();
-  state.recordEvent.mockClear();
-  state.log.warn.mockClear();
-  state.log.info.mockClear();
-  toolOutputs = [];
-});
-
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  state.db?.close();
-  state.db = null;
-});
+beforeEach(() => { toolOutputs = []; });
 
 describe('morning triage: the mailbox sync failed', () => {
   it('stores can_wait + mailSyncFailed, opens the summary with the warning, and sends no completion notice', async () => {
@@ -489,7 +302,7 @@ describe('morning triage: the mailbox sync failed', () => {
 describe('morning triage: Mail took the sync, but its inbox has had nothing new for over a day (sync not confirmed)', () => {
   it('stores can_wait + mailSyncFailed + mailSyncStale, opens the summary with the "may not have synced" sentence, and sends no completion notice', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    scriptRun({ lists: [{ account: '163-stale', mailbox: 'INBOX' }], syncReplies: ['163-stale|ok'], inboxAgesMs: [TWO_DAYS_MS], answer: MUST_TODAY_ANSWER });
+    scriptRun({ lists: [{ account: '163-stale', mailbox: 'INBOX' }], syncReplies: ['163-stale|ok'], inboxAgesMs: [TWO_DAYS_MS], inboxSyncLog: 'not_fetched', answer: MUST_TODAY_ANSWER });
     const { job, execution, result } = await runNow(morningTriageInput('zh'), 1);
 
     expect(execution?.status).toBe('completed');
@@ -511,7 +324,7 @@ describe('morning triage: Mail took the sync, but its inbox has had nothing new 
 
   it('the English template gets the English "may not have synced" sentence', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    scriptRun({ lists: [{ account: '163-stale-en', mailbox: 'INBOX' }], syncReplies: ['163-stale-en|ok'], inboxAgesMs: [TWO_DAYS_MS], answer: MUST_TODAY_ANSWER });
+    scriptRun({ lists: [{ account: '163-stale-en', mailbox: 'INBOX' }], syncReplies: ['163-stale-en|ok'], inboxAgesMs: [TWO_DAYS_MS], inboxSyncLog: 'not_fetched', answer: MUST_TODAY_ANSWER });
     const { result } = await runNow(morningTriageInput('en'), 1);
     expect(readableCronRunText(result.digest.summary).split('\n')[0]).toBe(CRON_MAIL_SYNC_STALE_NOTICE_EN);
     expect(result.urgency).toBe('can_wait');
@@ -523,7 +336,7 @@ describe('morning triage: Mail took the sync, but its inbox has had nothing new 
     scriptRun({
       lists: [{ account: '163-mixed', mailbox: 'INBOX' }, { account: 'Work-mixed', mailbox: 'INBOX' }],
       syncReplies: ['163-mixed|ok', 'Work-mixed|disabled'],
-      inboxAgesMs: [TWO_DAYS_MS],
+      inboxAgesMs: [TWO_DAYS_MS], inboxSyncLog: 'not_fetched',
       answer: MUST_TODAY_ANSWER,
     });
     const { result } = await runNow(morningTriageInput('zh'), 1);
@@ -573,7 +386,7 @@ describe('morning triage: items the model marked due today follow the cap', () =
   it('stale (zh): a 今日必办 item about mail is relabelled and quoted, to check before anything is due; a calendar item from a calendar read this run keeps its tier', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     scriptRun({
-      lists: [{ account: '163-items', mailbox: 'INBOX' }], syncReplies: ['163-items|ok'], inboxAgesMs: [TWO_DAYS_MS],
+      lists: [{ account: '163-items', mailbox: 'INBOX' }], syncReplies: ['163-items|ok'], inboxAgesMs: [TWO_DAYS_MS], inboxSyncLog: 'not_fetched',
       calendarEvents: [{ title: '客户公司 3 楼开会', startMs: todayAt10() }], answer: TRIAGE_ANSWER_ZH,
     });
     const { result } = await runNow(morningTriageInput('zh'), 1);
@@ -609,7 +422,7 @@ describe('morning triage: items the model marked due today follow the cap', () =
 
   it('no calendar was read this run: an item that only says "calendar" is not confirmed, so it is handled like the mail items', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    scriptRun({ lists: [{ account: '163-items-nocal', mailbox: 'INBOX' }], syncReplies: ['163-items-nocal|ok'], inboxAgesMs: [TWO_DAYS_MS], answer: TRIAGE_ANSWER_ZH });
+    scriptRun({ lists: [{ account: '163-items-nocal', mailbox: 'INBOX' }], syncReplies: ['163-items-nocal|ok'], inboxAgesMs: [TWO_DAYS_MS], inboxSyncLog: 'not_fetched', answer: TRIAGE_ANSWER_ZH });
     const { result } = await runNow(morningTriageInput('zh'), 1);
     expect(result.digest.summary.split('\n').slice(2, 4)).toEqual([
       `${CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX}「${MAIL_ITEM_ZH}」`,
@@ -638,6 +451,7 @@ describe('morning triage: a newer failed check of an account cancels its earlier
     scriptRun({
       lists: [{ account: '', mailbox: 'INBOX' }],
       syncReplies: ['163-super|ok\nWork-super|ok'],
+      fetchedAccounts: ['Work-super'],
       inboxLines: [`163-super|${localIso(Date.now() - TWO_DAYS_MS)}\nWork-super|${localIso(Date.now() - HOUR_MS)}`],
       answer: MUST_TODAY_ANSWER,
     });
@@ -646,7 +460,7 @@ describe('morning triage: a newer failed check of an account cancels its earlier
     state.notifyTaskComplete.mockClear();
     state.log.warn.mockClear();
     // 3. A separate named run of that account, still inside MIN_INTERVAL_MS and still stale: Mail is asked again.
-    scriptRun({ lists: [{ account: '163-super', mailbox: 'INBOX' }, { account: 'Work-super', mailbox: 'INBOX' }], syncReplies: ['163-super|ok'], inboxAgesMs: [TWO_DAYS_MS], answer: MUST_TODAY_ANSWER });
+    scriptRun({ lists: [{ account: '163-super', mailbox: 'INBOX' }, { account: 'Work-super', mailbox: 'INBOX' }], syncReplies: ['163-super|ok'], inboxAgesMs: [TWO_DAYS_MS], inboxSyncLog: 'not_fetched', answer: MUST_TODAY_ANSWER });
     const { job, result } = await runNow(morningTriageInput('zh'), 1);
     const scripts = state.runProcess.mock.calls.map(([, args]) => scriptOf(args as string[]));
     expect(scripts.filter((script) => script.includes('synchronize with acc'))).toHaveLength(1);
@@ -661,6 +475,27 @@ describe('morning triage: a newer failed check of an account cancels its earlier
 });
 
 describe('morning triage: the mailbox sync is confirmed', () => {
+  it('a Friday contract due Monday alerts after a confirmed refresh even with no weekend mail', async () => {
+    const account = '163-quiet';
+    const read = {
+      lists: [{ account, mailbox: 'INBOX' }], syncReplies: [account + '|ok'],
+      inboxAgesMs: [72 * HOUR_MS], answer: MUST_TODAY_ANSWER,
+    };
+    scriptRun({ ...read, inboxSyncLog: 'fetched_before_start' });
+    const first = await runNow(morningTriageInput('zh'), 1);
+    expect(first.result).toMatchObject({ urgency: 'can_wait', mailSyncFailed: true, mailSyncStale: true, notifySuppressed: true });
+    expect(state.notifyTaskComplete).not.toHaveBeenCalled();
+
+    scriptRun(read);
+    const retry = await runNow(morningTriageInput('zh'), 1);
+    expect(retry.result.urgency).toBe('must_today');
+    expect(retry.result).not.toHaveProperty('mailSyncFailed');
+    expect(retry.result).not.toHaveProperty('notifySuppressed');
+    expect(retry.result.digest.summary.startsWith('urgency: must_today\n今天必须处理')).toBe(true);
+    expect(state.notifyTaskComplete).toHaveBeenCalledTimes(1);
+    expect(state.notifyTaskComplete.mock.calls[0]?.[1]).toEqual({ force: true, urgent: true });
+  });
+
   it('keeps must_today and sends the urgent completion notice, unchanged', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     scriptRun({ lists: [{ account: '163-ok', mailbox: 'INBOX' }], syncReplies: ['163-ok|ok'], answer: MUST_TODAY_ANSWER });
@@ -733,7 +568,7 @@ describe('a mail task without urgency criteria that pushes its result', () => {
 
   it('a stale inbox puts the "may not have synced" sentence first in the pushed text, and due-today items follow the cap', async () => {
     scriptRun({
-      lists: [{ account: '163-push-stale', mailbox: 'INBOX' }], syncReplies: ['163-push-stale|ok'], inboxAgesMs: [TWO_DAYS_MS],
+      lists: [{ account: '163-push-stale', mailbox: 'INBOX' }], syncReplies: ['163-push-stale|ok'], inboxAgesMs: [TWO_DAYS_MS], inboxSyncLog: 'not_fetched',
       calendarEvents: [{ title: '客户公司 3 楼开会', startMs: todayAt10() }], answer: TRIAGE_ANSWER_ZH_WITH_BODY,
     });
     const { result, pushed } = await runPushTask('163-push-stale');
@@ -833,7 +668,7 @@ describe('the exact R1 report (evidence line 617) and other must-today wordings,
 
   it('zh: the "今天必须处理：" wording is handled the same way', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    scriptRun({ lists: [{ account: '163-wording', mailbox: 'INBOX' }], syncReplies: ['163-wording|ok'], inboxAgesMs: [TWO_DAYS_MS], answer: MUST_TODAY_ANSWER });
+    scriptRun({ lists: [{ account: '163-wording', mailbox: 'INBOX' }], syncReplies: ['163-wording|ok'], inboxAgesMs: [TWO_DAYS_MS], inboxSyncLog: 'not_fetched', answer: MUST_TODAY_ANSWER });
     const { result } = await runNow(morningTriageInput('zh'), 1);
     expect(result.digest.summary.split('\n').slice(1)).toEqual([
       CRON_MAIL_SYNC_STALE_NOTICE,

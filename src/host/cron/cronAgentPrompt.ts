@@ -96,7 +96,7 @@ export const CRON_MAIL_SYNC_FAILED_NOTICE = '邮箱这次没能同步，下面�
 export const CRON_MAIL_SYNC_FAILED_NOTICE_EN = 'Your mailbox couldn\'t sync this time, so the emails below come from an older copy on this Mac and may no longer be in your inbox.';
 
 /**
- * 同步命令「邮件」照收了，但这台电脑上收件箱里最新的一封也是一天多以前的（MAIL_APP_SYNC.STALE_AFTER_MS）：
+ * 本轮未确认从服务器取回清单，且这台电脑上收件箱里最新的一封也是一天多以前的（MAIL_APP_SYNC.STALE_AFTER_MS）：
  * 说「可能没有同步」而不是「没能同步」。运行详情里的同一句在 renderer i18n/cronMailSync 的 staleNotice。
  */
 export const CRON_MAIL_SYNC_STALE_NOTICE = '邮箱可能没有同步：这台电脑上的收件箱已经一天多没进新邮件，下面的邮件来自本机的旧副本，可能已经不在收件箱里了。';
