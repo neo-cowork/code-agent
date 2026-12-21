@@ -834,6 +834,7 @@ export class ManagedBrowserProviderAdapter {
   ): Extract<SurfaceTargetRefV1, { kind: 'browser' }> {
     return {
       kind: 'browser',
+      ...(snapshot.captureRevision ? { captureRevision: snapshot.captureRevision } : {}),
       browserInstanceId: binding.target.browserInstanceId,
       windowRef: binding.target.windowRef,
       tabRef: snapshot.tabId,

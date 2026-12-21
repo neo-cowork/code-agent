@@ -332,6 +332,7 @@ export const BrowserAgentWindow: React.FC = () => {
   ]);
 
   const liveStream = useSurfaceLiveFrames({
+    captureRevision: selectedTarget?.kind === 'browser' ? selectedTarget.captureRevision : undefined,
     documentRevision: selectedTarget?.kind === 'browser' ? selectedTarget.documentRevision : undefined,
     tabRef: selectedTarget?.kind === 'browser' ? selectedTarget.tabRef : undefined,
     conversationId: currentSessionId,

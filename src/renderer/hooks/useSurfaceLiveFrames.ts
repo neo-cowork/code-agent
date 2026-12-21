@@ -25,6 +25,7 @@ export interface SurfaceLiveFrameStreamInput {
   visible: boolean;
   tabRef?: string;
   documentRevision?: string;
+  captureRevision?: string;
   ephemeral?: boolean;
   inline?: boolean;
   /** surface 会话是否在跑（终态会话不该继续烧帧） */
@@ -174,7 +175,8 @@ function handoffFrameToStore(
 export function useSurfaceLiveFrames(
   input: SurfaceLiveFrameStreamInput,
 ): SurfaceLiveFrameStreamState {
-  const { conversationId, surfaceSessionId, maxWidth, maxHeight, ephemeral, tabRef, inline, documentRevision } = input;
+  const { conversationId, surfaceSessionId, maxWidth, maxHeight, ephemeral, tabRef, inline, captureRevision } = input;
+  const documentRevision = captureRevision ? undefined : input.documentRevision;
   const shouldStream = shouldStreamSurfaceFrames(input);
   const [frame, setFrame] = useState<SurfaceLiveFrameV1 | null>(null);
   const [streaming, setStreaming] = useState(false);
@@ -222,6 +224,7 @@ export function useSurfaceLiveFrames(
         if (incoming.surfaceSessionId !== activeSessionRef.current) return;
         if (incoming.conversationId !== conversationId) return;
         if (cancelled || (tabRef && incoming.tabRef !== tabRef)) return;
+        if (captureRevision && incoming.captureRevision !== captureRevision) return;
         if (documentRevision && incoming.documentRevision !== documentRevision) return;
         if (lastFrameRef.current && incoming.capturedAtMs < lastFrameRef.current.capturedAtMs) return;
         if (inline && incoming.privatePage) {
@@ -287,10 +290,11 @@ export function useSurfaceLiveFrames(
       void stopSurfaceLiveStream(request).catch(() => undefined);
       lastFrameRef.current = null;
     };
-  }, [captureMaxHeight, captureMaxWidth, conversationId, shouldStream, surfaceSessionId, ephemeral, tabRef, inline, documentRevision]);
+  }, [captureMaxHeight, captureMaxWidth, conversationId, shouldStream, surfaceSessionId, ephemeral, tabRef, inline, captureRevision, documentRevision]);
 
   const current = shouldStream && frame?.conversationId === conversationId
     && frame.surfaceSessionId === surfaceSessionId && (!tabRef || tabRef === frame.tabRef)
+    && (!captureRevision || captureRevision === frame.captureRevision)
     && (!documentRevision || documentRevision === frame.documentRevision);
   return { frame: current ? frame : null, streaming, unavailableReason };
 }

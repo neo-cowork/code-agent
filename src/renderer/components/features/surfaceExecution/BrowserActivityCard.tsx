@@ -38,6 +38,7 @@ function PagePreview({ session, relay, tabRef, copy }: {
   const revision = session.session.activeTarget?.kind === 'browser' ? session.session.activeTarget.documentRevision : undefined;
   const { frame } = useSurfaceLiveFrames({
     conversationId, surfaceSessionId, tabRef, ephemeral: true, inline: true,
+    captureRevision: session.session.activeTarget?.kind === 'browser' ? session.session.activeTarget.captureRevision : undefined,
     documentRevision: revision,
     visible: !relay, sessionRunning: true,
   });
@@ -177,7 +178,7 @@ export function BrowserActivityCard({ session, goal, onControl, copy, language }
         {sensitive ? <p className="p-3">{text.private}</p>
           : target && site && current === conversationId && session.source === 'live' && state === 'running'
             && (relay || (managed && selectedHere)) ? (
-              <PagePreview key={target.tabRef + target.documentRevision} session={session} relay={relay} tabRef={target.tabRef} copy={copy} />
+              <PagePreview key={target.tabRef + (target.captureRevision ?? target.documentRevision)} session={session} relay={relay} tabRef={target.tabRef} copy={copy} />
             ) : <p className="p-3">{selected && !selectedHere ? text.other : text.empty}</p>}
       </div>
       <SurfaceControls session={session} copy={copy} onControl={control} compact />

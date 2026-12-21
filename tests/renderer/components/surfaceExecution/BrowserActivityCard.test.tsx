@@ -292,6 +292,31 @@ it('keeps a control reachable when its turn is unloaded and removes the extra pl
   expect(screen.queryByText('暂停')).toBeNull();
 });
 
+it('keeps the managed preview subscribed across observations of one loaded page', () => {
+  const observe = (documentRevision: string, captureRevision: string) => {
+    const task = surfaceSession({ id: 'orders', title: 'Orders' });
+    if (task.session.activeTarget?.kind === 'browser') {
+      Object.assign(task.session.activeTarget, { documentRevision, captureRevision });
+    }
+    publish(task);
+  };
+  observe('snapshot-1', 'load-1');
+  render(view);
+  const send = (captureRevision: string) => act(() => emit({
+    version: 1, conversationId, surfaceSessionId: 'surface-orders', tabRef: 'tab-orders',
+    capturedAtMs: Date.now(), documentRevision: 'snapshot-1', captureRevision,
+    mimeType: 'image/jpeg', width: 400, height: 300, dataUrl: 'data:image/jpeg;base64,AAAA',
+  }));
+  send('load-1');
+  expect(screen.getByRole('img')).toBeTruthy();
+  observe('snapshot-2', 'load-1');
+  expect(bridge.invokeDomain).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('img')).toBeTruthy();
+  observe('snapshot-3', 'load-2');
+  send('load-1');
+  expect(screen.queryByRole('img')).toBeNull();
+});
+
 it('rejects a late previous document on the same tab after the action started', () => {
   const task = surfaceSession({ id: 'orders', title: 'Orders' });
   publish(task);

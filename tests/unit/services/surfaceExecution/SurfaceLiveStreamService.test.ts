@@ -350,6 +350,31 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
     expect(stop).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a capture across observations but rejects queued frames after a same-URL reload', async () => {
+    const tab = { id: 'tab-1', page: { url: () => 'https://example.test/' }, captureRevision: 'load-1' };
+    const target = { kind: 'browser', tabRef: tab.id, captureRevision: 'load-1', documentRevision: 'snapshot-1' };
+    const service = build({
+      session: { ...RUNNING_BROWSER_SESSION, activeTarget: target },
+      adapter: { findBindingBySurfaceSessionId: () => ({
+        browserService: { isRunning: () => true, getActiveTab: () => tab },
+      }) } as never,
+    });
+    await service.start(REQUEST);
+    target.documentRevision = 'snapshot-2';
+    await service.start(REQUEST);
+    expect(startPageScreencast).toHaveBeenCalledTimes(1);
+    emitFrame({ base64: 'FIRST', width: 320, height: 600, capturedAtMs: 1 });
+    expect(published.at(-1)?.captureRevision).toBe('load-1');
+    tab.captureRevision = 'load-2';
+    emitFrame({ base64: 'LATE', width: 320, height: 600, capturedAtMs: 2 });
+    expect(published).toHaveLength(1);
+    target.captureRevision = 'load-2';
+    await service.start(REQUEST);
+    expect(startPageScreencast).toHaveBeenCalledTimes(2);
+    emitFrame({ base64: 'SECOND', width: 320, height: 600, capturedAtMs: 3 });
+    expect(published.at(-1)?.captureRevision).toBe('load-2');
+  });
+
   it('serializes concurrent card and rail starts and rejects foreign reuse', async () => {
     const service = build();
     await Promise.all([service.start(REQUEST), service.start(REQUEST)]);

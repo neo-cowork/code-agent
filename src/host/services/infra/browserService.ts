@@ -466,6 +466,7 @@ export class BrowserService implements Disposable {
     }
     const tab: BrowserTab = {
       id: tabId,
+      captureRevision: randomUUID(),
       page,
       url: page.url(),
       title: await page.title(),
@@ -493,6 +494,8 @@ export class BrowserService implements Disposable {
     // 主 frame 导航更早于 load：用户透传引发的跳转先回写 URL/历史，load 再补 title/favicon
     page.on('framenavigated', async (frame) => {
       if (frame !== page.mainFrame()) return;
+      // Rotate synchronously even on a reload at the exact same URL.
+      tab.captureRevision = randomUUID();
       try {
         await this.refreshTabMetadata(tab);
         this.emitSessionChanged('page_load');
@@ -889,7 +892,10 @@ export class BrowserService implements Disposable {
   }
 
   async getDomSnapshot(tabId?: string): Promise<BrowserDomSnapshot> {
-    return captureBrowserDomSnapshot(this.getTab(tabId), this.targetRefs);
+    const tab = this.getTab(tabId);
+    const captureRevision = tab.captureRevision;
+    const snapshot = await captureBrowserDomSnapshot(tab, this.targetRefs);
+    return { ...snapshot, captureRevision };
   }
 
   async captureJevPage(tabId?: string): Promise<JevCapturedSnapshot> {

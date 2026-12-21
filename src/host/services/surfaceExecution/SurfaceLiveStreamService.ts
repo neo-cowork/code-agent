@@ -53,7 +53,7 @@ interface ActiveStream {
   overflowProbe: PageOverflowProbe;
   /** 开流时绑定的页面：用来识别「同会话但页面已被换掉/关掉」 */
   page: unknown;
-  documentRevision?: string;
+  streamRevision?: string;
   sameDocument: () => boolean;
   expiryTimer: NodeJS.Timeout;
   /** 当前流采集上限，用于 R4 视口跟随换分辨率时判断是否要重开 */
@@ -101,7 +101,8 @@ export class SurfaceLiveStreamService {
     if (
       this.active?.surfaceSessionId === request.surfaceSessionId
       && this.active.sameDocument()
-      && this.active.documentRevision === (owner.activeTarget?.kind === 'browser' ? owner.activeTarget.documentRevision : undefined)
+      && this.active.streamRevision === (owner.activeTarget?.kind === 'browser'
+        ? owner.activeTarget.captureRevision ?? owner.activeTarget.documentRevision : undefined)
       && this.active.maxWidth === bounds.maxWidth
       && this.active.maxHeight === bounds.maxHeight
       && this.active.page === this.currentPage(request.surfaceSessionId)
@@ -128,12 +129,18 @@ export class SurfaceLiveStreamService {
     const tabRef = binding.browserService.getActiveTab()?.id;
     const target = session.activeTarget?.kind === 'browser' ? session.activeTarget : undefined;
     const documentRevision = target?.documentRevision;
+    const captureRevision = target?.captureRevision;
+    const streamRevision = captureRevision ?? documentRevision;
+    const sameLoad = () => !captureRevision || binding.browserService.getActiveTab()?.captureRevision === captureRevision;
+    if (captureRevision && (target?.tabRef !== tabRef || !sameLoad())) {
+      return this.refused(request.surfaceSessionId, 'no_active_page');
+    }
     const url = page.url?.();
     const sameTab = () => binding.browserService.getActiveTab()?.id === tabRef;
-    const sameDocument = () => sameTab() && page.url?.() === url;
-    const context = [url, target?.title].join(' ');
-    const privateDocument = Boolean(classifyBrowserComputerManualTakeover(context))
+    const sameDocument = () => sameTab() && sameLoad() && page.url?.() === url;
+    const isPrivate = (context: string) => Boolean(classifyBrowserComputerManualTakeover(context))
       || /login|sign[-_ ]?in|captcha|oauth|two.factor|verify|qr.?code|扫码|二维码/i.test(context);
+    let privateDocument = isPrivate([url, target?.title].join(' '));
     let handle: PageScreencastHandle;
     type Frame = Parameters<Parameters<typeof startPageScreencast>[2]>[0];
     const initial: { frame?: Frame } = {};
@@ -143,17 +150,20 @@ export class SurfaceLiveStreamService {
     let latestFrame: Frame | undefined;
     const deliverFrame = (frame: Frame, live = false) => {
       const current = this.runtime.sessions.get(request.surfaceSessionId);
-      const revision = current?.activeTarget?.kind === 'browser' ? current.activeTarget.documentRevision : undefined;
+      const currentTarget = current?.activeTarget?.kind === 'browser' ? current.activeTarget : undefined;
+      const revision = currentTarget?.captureRevision ?? currentTarget?.documentRevision;
       // Direct interaction can navigate without an agent observation. Only fresh CDP
       // frames can follow that redirect, never a startup image or a layout replay.
-      const redirected = page.url?.() !== url;
+      const redirected = !sameLoad() || page.url?.() !== url;
       const operator = current?.state === 'waiting_human' || current?.agentId === SURFACE_USER_BROWSER_AGENT_ID;
       if (current?.conversationId !== request.conversationId || current.state === 'completed' || current.state === 'failed'
         || !sameTab() || (redirected && !(operator && live && started && overflowReady))
-        || revision !== documentRevision || this.currentPage(request.surfaceSessionId) !== page) {
+        || revision !== streamRevision || this.currentPage(request.surfaceSessionId) !== page) {
         latestFrame = initial.frame = undefined;
         return;
       }
+      // A same-document login overlay can change the title without a navigation.
+      if (currentTarget?.title !== target?.title && isPrivate(currentTarget?.title ?? '')) privateDocument = true;
       const privatePage = redirected || privateDocument || current.state === 'waiting_human';
       if (!started || !overflowReady) {
         initial.frame = privatePage ? undefined : frame;
@@ -167,6 +177,7 @@ export class SurfaceLiveStreamService {
         surfaceSessionId: request.surfaceSessionId,
         tabRef,
         documentRevision,
+        captureRevision,
         ...(privatePage ? { privatePage: true } : {}),
         mimeType: 'image/jpeg',
         dataUrl: `data:image/jpeg;base64,${frame.base64}`,
@@ -215,7 +226,7 @@ export class SurfaceLiveStreamService {
       handle,
       overflowProbe,
       page,
-      documentRevision,
+      streamRevision,
       sameDocument,
       expiryTimer,
       maxWidth: bounds.maxWidth,

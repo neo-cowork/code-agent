@@ -158,6 +158,7 @@ function createFakeBrowser(failSnapshotAt?: number, options?: {
       if (snapshot === failSnapshotAt) throw new Error('snapshot unavailable');
       return {
         snapshotId: `snapshot-${snapshot}`,
+        captureRevision: snapshot === 1 ? 'initial' : 'loaded',
         tabId: 'managed-tab-1',
         capturedAtMs: Date.now(),
         url: snapshot === 1 ? 'about:blank' : 'https://example.test/after',
@@ -382,6 +383,8 @@ describe('ManagedBrowserProviderAdapter', () => {
         return { success: true, metadata: { domSnapshot: await browserService.getDomSnapshot() } };
       },
     });
+    const previous = adapter.getBinding(identity)?.target;
+    expect(previous?.captureRevision).toBe('loaded');
     const snapshotsBefore = (fake.service.getDomSnapshot as ReturnType<typeof vi.fn>).mock.calls.length;
     // 模拟用户透传引发的有机跳转
     fake.raw.emitSessionChangedForTest('page_load');
@@ -391,6 +394,8 @@ describe('ManagedBrowserProviderAdapter', () => {
     });
     const binding = adapter.getBinding(identity);
     expect(binding?.target.origin).toBe('https://example.test');
+    expect(binding?.target.captureRevision).toBe(previous?.captureRevision);
+    expect(binding?.target.documentRevision).not.toBe(previous?.documentRevision);
   });
 
   it('binds the returned DOM target refs to the current Surface observation', async () => {
