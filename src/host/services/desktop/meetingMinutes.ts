@@ -17,6 +17,7 @@ import type {
   MeetingSummaryRecord,
   MeetingTranscriptLine,
 } from '../../../shared/contract/audioCapture';
+import { resolveBackgroundSessionWorkspace } from '../../config/backgroundSessionWorkspace';
 import { createLogger } from '../infra/logger';
 import type { MeetingRecordStore } from './meetingRecords';
 
@@ -264,11 +265,9 @@ async function createMinutesSession(meeting: MeetingSummaryRecord): Promise<{ id
       temperature: settings.model?.temperature ?? currentSession?.modelConfig.temperature,
       maxTokens: settings.model?.maxTokens ?? currentSession?.modelConfig.maxTokens,
     }),
-    workingDirectory: currentSession?.workingDirectory
-      ?? process.env.CODE_AGENT_WORKING_DIR?.trim()
-      ?? settings.workspace?.pinnedDirectory
-      ?? settings.workspace?.recentDirectories?.[0]
-      ?? settings.workspace?.defaultDirectory,
+    workingDirectory: await resolveBackgroundSessionWorkspace(
+      currentSession?.workingDirectory, settings, meeting.title, 'meeting-minutes',
+    ),
     type: 'schedule',
     origin: {
       kind: 'cron',
