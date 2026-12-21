@@ -356,9 +356,20 @@ function latestCurrentUserText(messages: readonly Message[]): string {
   return typeof latestUser?.content === 'string' ? latestUser.content.trim() : '';
 }
 
+const FOLLOW_UP_OUTPUT = new RegExp(
+  `(?:后|接着|同时)\\s*((?:(?:再|请|帮我|直接|重新)\\s*)*(?:${PRODUCE_VERB_SOURCE}|存为|写一份|写入|新建|整理成|出一份)(?!\\s*的).*)$`,
+);
+
 /** 只认要求产出的子句，避免“不要生成 PDF”抵消后面的“请生成周报”。 */
 function requestsNewOutput(clause: string): boolean {
-  const text = clause.trim();
+  let text = clause.trim();
+  // “分析…后生成”含第二个动作。只检查后续指令，保留“分析…后生成的文件”等只读语义。
+  if (/^(?:请)?分析/.test(text)) {
+    if (QUESTION_CUE.test(text)) return false;
+    const action = text.match(FOLLOW_UP_OUTPUT);
+    if (!action) return false;
+    text = action[1].trim();
+  }
   if (!text || HOW_TO_QUESTION_PATTERN.test(text) || NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)
     || isConversationalReadRequest(text) || /^(?:请)?(?:解释|说明|分析|描述)|^(?:explain|describe)\b/i.test(text)) return false;
   const verb = text.match(/写一份|写入|新建|整理成|出一份|\bwrite\b/i) ?? text.match(REQUESTED_DELIVERABLE_VERB_PATTERN);

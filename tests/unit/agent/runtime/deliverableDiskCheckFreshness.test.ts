@@ -162,3 +162,28 @@ it.each(['我已经将周报保存到 `周报.md`。', '会议纪要保存到 `�
     expect((await gate({ finalText })).action).toBe('repair');
   },
 );
+
+it.each([true, false])('rejects an unchanged report requested after analysis, declared=%s', async (declared) => {
+  const prompt = '请分析本周销售数据后生成一份新周报保存为 周报.md';
+  const first = await gate({ prompt, declared });
+  expect(first.action).toBe('repair');
+  expect(first.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+  const settled = await gate({ prompt, declared, repairsUsed: 1 });
+  if (settled.action !== 'pass') throw new Error('expected settled delivery');
+  expect(settled.content).toContain('交付尚未完成。');
+  expect(settled.content).not.toContain('18 万元');
+  expect(readFileSync(report, 'utf8')).toBe(old);
+});
+
+it.each([
+  '请分析上次生成的 周报.md',
+  '请分析本周销售数据后不要生成一份新周报',
+  '请分析本周销售数据不要再生成一份周报',
+  '请分析系统处理后生成的文件 周报.md',
+  '请分析如何生成一份新周报保存为 周报.md',
+])('keeps analysis read-only for %s', async (prompt) => {
+  const result = await gate({ prompt });
+  expect(result.action).toBe('pass');
+  expect(result.missing).toEqual([]);
+  expect(result.check.claims).toMatchObject([{ claimed: '周报.md' }]);
+});
