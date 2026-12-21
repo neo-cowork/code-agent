@@ -39,6 +39,10 @@ describe('cadence wakeRole', { timeout: 120_000 }, () => {
     ['周报已整理完毕，无遗留 TODO，所有事项已完成', '周报已整理完毕。'],
     ['All items are done; no remaining TODOs.', 'Weekly report reviewed.'],
     ['Weekly report reviewed.', 'No TODOs left.'],
+    ...['待办已清零。', 'There aren’t any TODOs left.', "There aren't any TODOs left."].flatMap((text) => [
+      [text, 'Weekly report reviewed.'],
+      ['Weekly report reviewed.', text],
+    ]),
   ])('keeps report and sends once for %s / %s', async (summary, reply) => {
     dir = await mkdtemp(join(tmpdir(), 'weekly-wake-'));
     vi.stubEnv('CODE_AGENT_DATA_DIR', dir);
@@ -76,6 +80,9 @@ describe('wake advance signals', () => {
     '所有 TODO 均已完成', '无须再验证 test -f OLD.md', '没有尚未完成的事项',
     'No TODOs left.', 'None of the TODOs remain.', 'Zero open TODOs', 'TODOs: none',
     'Nothing left to verify', 'All TODOs completed', 'TODO: all done', 'No pending to-dos.',
+    '待办已清零。', '所有待办均已清零', '待办清空了', '目前还没有剩余待办', '待办：没有了',
+    "There aren't any TODOs left.", 'There aren’t any TODOs left.', 'There are not any TODOs.',
+    "I don't have any open TODOs.", 'No unfinished TODOs remain.',
     '待办：无', 'TODOs: 0', '没有任何遗留事项需要处理，全部待办已办结',
     'No work left. [Weekly report](/reports/TODO/archive.md)',
   ])('ignores %s in reply and history', (text) => {
@@ -85,6 +92,15 @@ describe('wake advance signals', () => {
 
   it.each([
     ['no TODOs left in A; TODO: send B', 'TODO: send B'],
+    ['待办已清零。TODO: send B', 'TODO: send B'],
+    ['There aren’t any TODOs left. TODO: send B', 'TODO: send B'],
+    ["There aren't any TODOs left; TODO: send B", 'TODO: send B'],
+    ['待办：还没有提交周报。', '待办：还没有提交周报'],
+    ['待办：清空缓存', '待办：清空缓存'],
+    ['待办还没有清零', '待办还没有清零'],
+    ["TODOs aren't done", "TODOs aren't done"],
+    ['待办：尚没有完成复核。', '待办：尚没有完成复核'],
+    ['没有未完成的待办。待办：还没有提交周报。', '待办：还没有提交周报'],
     ['无遗留 TODO，尚未提交周报', '尚未提交周报'],
     ['TODO: send completed report', 'TODO: send completed report'],
     ['TODO: verify no errors', 'TODO: verify no errors'],

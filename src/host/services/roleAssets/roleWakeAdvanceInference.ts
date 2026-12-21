@@ -23,11 +23,12 @@ const VERIFY_COMMAND_PATTERN = /(?:^|[\s，。；;])((?:test\s+-f\s+(?:"[^"]+"|'
 
 // Keep colons with their labels (TODO: send B) and periods inside filenames.
 const CLAUSE_BOUNDARY = /(?<=[，,。；;！？!?、\n])|(?<=\.)(?=\s|$)/;
-const ABSENCE_EN = /\b(?:no|none|zero|nothing|without|not any|0)\b.*\b(?:to-?dos?|pending|verify|test\s+-f)\b|\b(?:none|zero|nothing left|not required|not needed|0)\s*[.,;!?]?\s*$/i;
-const ABSENCE_ZH = /没有|并无|暂无|无须|无需|不必|不存在|不再需要|写不出|无(?:任何|遗留|剩余|待|未|尚|需|\s*to-?dos?)|(?:待办|to-?dos?|待处理事项)\s*[:：]?\s*(?:无|零|0)/i;
+const ABSENCE_EN = /\b(?:no|none|zero|nothing|without|not any|(?:are|is|was|were|do|does|have|has)n['’]t|0)\b.*\b(?:to-?dos?|pending|verify|test\s+-f)\b|\b(?:none|zero|nothing left|not required|not needed|0)\s*[.,;!?]?\s*$/i;
+// “没有未完成的待办” denies a task. “待办：还没有提交” denies completion.
+const ABSENCE_ZH = /没有(?=.{0,16}(?:待办|待处理|待推进|未完成|未验证|尚未|需要|to-?dos?|verify|test\s+-f))|并无|暂无|无须|无需|不必|不存在|不再需要|写不出|无(?:任何|遗留|剩余|待|未|尚|需|\s*to-?dos?)|(?:待办|to-?dos?|待处理事项)\s*[:：]?\s*(?:无|零|0|没有了?(?=\s*(?:[。！？，；]|$)))/i;
 const COMPLETION_EN = /\b(?:done|completed|resolved|finished|closed|cleared)\b(?=\s*(?:[.,;!?](?:\s|$)|$|(?:all\s+)?to-?dos?\b))/i;
-const COMPLETION_ZH = /(?:已|均|都|全部|全都)(?:经|被|全部|均|都|处理|办理|验证)*(?:做完|完成|完毕|结束|解决|清空|关闭|办结|处理完|通过)/;
-const UNFINISHED = /\bnot (?:yet )?(?:done|completed|resolved|finished|closed|cleared)\b|未完成|还没做|尚未|未验证/i;
+const COMPLETION_ZH = /清[零空]了|(?:已|均|都|全部|全都)(?:经|被|全部|均|都|处理|办理|验证)*(?:做完|完成|完毕|结束|解决|清[零空]|关闭|办结|处理完|通过)/;
+const UNFINISHED = /没(?:有)?(?:做完|完成|处理完|解决|办结|清[零空])|(?:\bnot|n['’]t) (?:yet )?(?:done|completed|resolved|finished|closed|cleared)\b|未完成|还没做|尚未|未验证/i;
 
 // A report can describe someone else's backlog and explicitly say the role has no action.
 // Only discount descriptive mentions in that reply, never a separate instruction or history.
