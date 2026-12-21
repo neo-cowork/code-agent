@@ -178,11 +178,9 @@ it.each([true, false])('rejects an unchanged report requested after analysis, de
 it.each([
   '请分析上次生成的 周报.md',
   '请分析本周销售数据不需要再生成一份新周报',
-  '请分析后台生成一份周报的流程',
   '请分析本周销售数据后不要生成一份新周报',
   '请分析本周销售数据不要再生成一份周报',
   '请分析系统处理后生成的文件 周报.md',
-  '请分析如何生成一份新周报保存为 周报.md',
 ])('keeps analysis read-only for %s', async (prompt) => {
   const result = await gate({ prompt });
   expect(result.action).toBe('pass');
@@ -226,8 +224,32 @@ it.each([true, false])('separates the analysis question from the output instruct
   expect(settled.content).not.toContain('18 万元');
 });
 
-it('keeps a question about how to produce the report read-only', async () => {
-  const result = await gate({ prompt: '请分析本周销售额为何下滑再分析如何生成一份新周报保存为 周报.md' });
-  expect(result.action).toBe('pass');
-  expect(result.missing).toEqual([]);
+it.each([
+  '请分析后台生成一份周报的流程',
+  '请分析如何生成一份新周报保存为 周报.md',
+  '请分析本周销售额为何下滑再分析如何生成一份新周报保存为 周报.md',
+])('does not let analysis or question words cancel the production verb in %s', async (prompt) => {
+  const result = await gate({ prompt });
+  expect(result.action).toBe('repair');
+  expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+});
+
+it('measures a background wake turn from the user request, not from the wake message', async () => {
+  const wake = (mtime: number) => {
+    utimesSync(report, new Date(mtime), new Date(mtime));
+    return runDeliverableDiskCheckGate({
+      workingDirectory, finalText: reply, repairsUsed: 0,
+      nudgeManager: { getModifiedFilesSince: () => [] },
+      messages: [
+        { id: 'request', role: 'user', content: request, timestamp: start },
+        { id: 'ack', role: 'assistant', content: '已在后台开始整理。', timestamp: start + 1 },
+        { id: 'wake', role: 'user', content: '后台任务 周报整理 已完成，结果摘要：周报已写好。', timestamp: start + 5_000 },
+      ],
+    });
+  };
+  // The background task wrote the report after the request and before the host-injected wake message.
+  expect((await wake(start + 2_000)).action).toBe('pass');
+  const stale = await wake(start - 7 * 86_400_000);
+  expect(stale.action).toBe('repair');
+  expect(stale.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
 });

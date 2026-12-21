@@ -357,39 +357,36 @@ function latestCurrentUserText(messages: readonly Message[]): string {
   return typeof latestUser?.content === 'string' ? latestUser.content.trim() : '';
 }
 
-/** 只认要求产出的子句，避免“不要生成 PDF”抵消后面的“请生成周报”。 */
-function requestsNewOutput(clause: string): boolean {
-  let text = clause.trim();
-  // “分析…后生成”含第二个动作。只检查后续指令，保留“分析…后生成的文件”等只读语义。
-  const analysis = /^(?:请)?分析/.test(text);
-  if (analysis) {
-    const action = text.match(/(?:后|接着|同时|再)\s*(.+)$/);
-    if (!action || /(?:不要|不用|无需|不必|不需要|别|禁止)\s*$/.test(text.slice(0, action.index))) return false;
-    text = action[1].trim();
-    // “为何下滑”可以是分析主题，疑问词只约束后续动作。
-    if (QUESTION_CUE.test(text) || /的(?:流程|原因|方法|步骤|过程)$/.test(text)) return false;
-  }
-  if (!text || HOW_TO_QUESTION_PATTERN.test(text) || NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)
-    || isConversationalReadRequest(text) || /^(?:请)?(?:解释|说明|分析|描述)|^(?:explain|describe)\b/i.test(text)) return false;
-  const verb = text.match(/写一份|写入|新建|整理成|出一份|\bwrite\b/i) ?? text.match(REQUESTED_DELIVERABLE_VERB_PATTERN);
-  if (!verb) return false;
-  const prefix = text.slice(0, verb.index);
-  if (HISTORICAL_DELIVERY.test(prefix) || /已$/.test(prefix) || /(?:不要|无需|不用|别|don't|do not|never)\s*$/i.test(prefix)) return false;
-  if (analysis && (/(?:不要|不用|无需|不必|不需要|别|禁止)/.test(prefix)
-    || /^\s*的/.test(text.slice(prefix.length + verb[0].length)))) return false;
-  if (hasFileProductionFrame(text)) return true;
-  if (QUESTION_CUE.test(text)) return false;
-  // Bare 做/输出 also occur in descriptions of what a program does.
-  return /^(?:请|帮我|麻烦|再|重新|直接|现在|给我|please\s+|can you\s+|could you\s+)*$/i.test(prefix)
-    || /(?:根据|基于|按照|把|将|并|请|帮我)/.test(prefix);
+const PRODUCTION_VERB = /生成|新建|创建|制作|写|保存|存为|导出|输出|产出|整理成|做(?:出|成)?\s*一?[个份张套]|更新(?=[^。！？；，,\n]{0,40}?(?<![因认作以])为(?!什么|何))|\b(?:create|make|produce|generate|write|export|save)\b/gi;
+/** 紧贴动词的否定；中间只容「再 / 重新 / 帮我」这类副词。「特别 / 分别」里的「别」不是否定。 */
+const DIRECT_NEGATION = /(?:不要|(?<![特分区级类个识鉴辨告性差各])别|无需|不用|不需要|不必|禁止|请勿|\b(?:don['’]?t|do not|never|no need to))\s*(?:再|又|去|重新|另外|额外|帮我|给我|为我)*\s*$/i;
+/** 动词在指称已有文件：已生成、生成的、写过、保存了、写得怎样、保存在哪。 */
+const PRIOR_FILE_BEFORE = /已经?\s*$/;
+const PRIOR_FILE_AFTER = /^\s*(?:[的了过得]|[在到]\s*(?:哪|何处))/;
+/** 名词用法（代码的输出、文件的保存位置）；后面跟着去向的仍是动词（把上面的保存为 周报.md）。 */
+const NOMINAL_BEFORE = /的\s*$/;
+const TARGET_AFTER = /^\s*(?:[为成到至入进]|一[个份张套])/;
+
+/**
+ * 产出请求：请求任意位置有一个产出动词，既没被直接否定、也不是在指称已有文件。
+ * 每个动词只看紧邻的前后成分，不切子句；分析词和疑问词不参与，抵消不了别处的产出动词。
+ */
+function requestsProduction(text: string): boolean {
+  return [...text.matchAll(PRODUCTION_VERB)].some((verb) => {
+    const before = text.slice(0, verb.index);
+    const after = text.slice(verb.index + verb[0].length);
+    return !DIRECT_NEGATION.test(before) && !PRIOR_FILE_BEFORE.test(before) && !PRIOR_FILE_AFTER.test(after)
+      && !(NOMINAL_BEFORE.test(before) && !TARGET_AFTER.test(after));
+  });
 }
 
+/**
+ * 产出请求的本轮起点，之后才写的文件算新产出；不是产出请求返回 0，不核对新旧。
+ * 后台唤醒消息是宿主注入的、晚于后台任务落盘，本轮从用户自己的最近一条请求算起。
+ */
 function productionStart(messages: readonly Message[]): number {
   const user = messages.findLast((message) => message.role === 'user' && !isBackgroundWakeMessage(message));
-  if (!user || typeof user.content !== 'string') return 0;
-  // “分析数据并生成报告”含两个动作，前一个动作的阅读意图不否定后一个。
-  const actions = user.content.split(CLAUSE_BOUNDARY).flatMap((part) => part.split(/并且?|然后|\band\b/i));
-  return actions.some(requestsNewOutput) ? user.timestamp : 0;
+  return user && typeof user.content === 'string' && requestsProduction(user.content) ? user.timestamp : 0;
 }
 
 function hasConcreteFileFormat(text: string): boolean {
@@ -779,8 +776,9 @@ export async function checkDeliverablesOnDisk(
       else missing.push({ claim, kind: 'empty' });
       continue;
     }
-    // 脚本可保留原 mtime。只接受本轮同一路径的写入账，不能把回复或 ls 提到的路径当作写入。
-    // 若写入保留旧时间且没有变更账，单凭现存文件无法确认交付。
+    // 新旧核对：算作本轮新产出的声称，三条过一条才认——本轮起点之后改过（mtime）、在本轮修改账里
+    // （nudge）、或本轮工具结果记了同一路径的写入（脚本可保留原 mtime）。回复或 ls 提到路径不算写入；
+    // 三条都不过的现存旧文件按未产出进同一条补轮。
     if (since && stat.stat.mtimeMs < since && claim.source !== 'written') {
       writes ??= new Set(runTouchedPathValues(messages, options?.nudgeManager)
         .map((path) => normalizeDeliverablePath(path, workingDirectory)));

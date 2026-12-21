@@ -3,7 +3,8 @@
 // ============================================================================
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -1077,5 +1078,102 @@ describe('placeholder scan false-positive guards (ai-review PR#2079 Round 2)', (
     expect(result.check.missing).toHaveLength(1);
     expect(result.check.missing[0].kind).toBe('placeholder');
     expect(result.check.claims.map((claim) => claim.claimed)).toEqual(['report.md']);
+  });
+});
+
+describe('production requests need a file written this turn (FB-3640)', () => {
+  const oldReport = '# 上周销售周报\n销售额为 12 万元。';
+  const reply = '已生成 `周报.md`，本周销售额为 18 万元。';
+  const start = Date.now() - 10_000;
+  const report = path.join(workRoot, '周报.md');
+
+  /** 同一份没动过的旧 周报.md；工具记录是一次真实的目录列表或脚本执行。 */
+  function gate(prompt: string, options: { declared?: boolean; repairsUsed?: number; command?: string; output?: string } = {}) {
+    if (!existsSync(report)) {
+      mkdirSync(workRoot, { recursive: true });
+      writeFileSync(report, oldReport);
+      const lastWeek = new Date(start - 7 * 86_400_000);
+      utimesSync(report, lastWeek, lastWeek);
+    }
+    const command = options.command ?? 'ls';
+    return runDeliverableDiskCheckGate({
+      workingDirectory: workRoot,
+      messages: [
+        message({ content: prompt, timestamp: start }),
+        {
+          id: 'tool', role: 'assistant', content: '', timestamp: start + 1,
+          toolCalls: [{ id: 'run', name: 'Bash', arguments: { command } }],
+          toolResults: [{ toolCallId: 'run', success: true, output: options.output ?? '周报.md' }],
+        },
+      ],
+      finalText: reply,
+      repairsUsed: options.repairsUsed ?? 0,
+      nudgeManager: { getModifiedFilesSince: () => [] },
+      declaredDeliverables: options.declared ? { finalArtifacts: ['周报.md'], declaredAtMs: start + 1 } : undefined,
+    });
+  }
+
+  const flagged = [
+    '请分析节后销售额为何下滑再生成一份新周报保存为 周报.md',
+    '请分析本周销售数据后生成一份新周报保存为 周报.md',
+    '请分析本周销售数据并生成一份新周报保存为 周报.md',
+    '午后看看数据，然后写一份周报保存为 周报.md',
+    '为什么之后的数据变了？重新生成 周报.md',
+    '先解释原因，再导出 周报.md',
+    '请分析如何生成一份新周报保存为 周报.md',
+    '总结一下上周的情况并分别产出 周报.md 和 月报.md',
+    '把周报更新为本周数据，文件还是 周报.md',
+    '把上面分析好的保存为 周报.md',
+  ];
+  const controls = [
+    ['read-only analysis', '分析一下 周报.md 里节后销售为何下滑'],
+    ['negated production', '不要生成新文件，只分析 周报.md'],
+    ['negated with an adverb', '别再重新生成，直接分析 周报.md'],
+    ['prior-file reuse', '用上次的 周报.md 发给我'],
+    ['prior-file reuse', '打开已有的 周报.md 看看'],
+    ['prior-file location', '上次写的周报保存在哪了？'],
+    ['noun use of a verb', '请解释这段代码的输出，参考 周报.md'],
+  ];
+
+  it.each(flagged.flatMap((prompt) => [[prompt, true], [prompt, false]] as const))(
+    'flags the unchanged old report for %s (declared=%s)',
+    async (prompt, declared) => {
+      const first = await gate(prompt, { declared });
+      expect(first.action).toBe('repair');
+      expect(first.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+      const settled = await gate(prompt, { declared, repairsUsed: 1 });
+      if (settled.action !== 'pass') throw new Error('expected settled delivery');
+      expect(settled.content).toContain('交付尚未完成。');
+      expect(settled.content).not.toContain('18 万元');
+      expect(readFileSync(report, 'utf8')).toBe(oldReport);
+    },
+  );
+
+  it.each(controls.flatMap(([label, prompt]) => [[label, prompt, true], [label, prompt, false]] as const))(
+    'passes the old report for %s: %s (declared=%s)',
+    async (_label, prompt, declared) => {
+      const result = await gate(prompt, { declared });
+      expect(result.action).toBe('pass');
+      expect(result.missing).toEqual([]);
+      expect(result.check.claims).toMatchObject([{ claimed: '周报.md' }]);
+    },
+  );
+
+  it.each([true, false])('passes a script output without outputPath that was modified this turn (declared=%s)', async (declared) => {
+    await gate(flagged[0]);
+    writeFileSync(path.join(workRoot, 'weekly.cjs'), "require('node:fs').writeFileSync('周报.md', '# 本周销售周报：18 万元')");
+    execFileSync(process.execPath, ['weekly.cjs'], { cwd: workRoot });
+    const result = await gate(flagged[0], { declared, command: 'node weekly.cjs', output: 'done' });
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+    expect(result.check.evidenceRefs).toHaveLength(1);
+  });
+
+  it.each([true, false])('passes a fresh report written this turn (declared=%s)', async (declared) => {
+    await gate(flagged[0]);
+    writeFileSync(report, '# 本周销售周报\n销售额为 18 万元。');
+    const result = await gate(flagged[0], { declared });
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
   });
 });
