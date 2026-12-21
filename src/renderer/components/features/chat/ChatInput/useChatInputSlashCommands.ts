@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { selectComposerExpert } from './selectComposerExpert';
 import type React from 'react';
 import type {
   ComposerAgentSelection,
@@ -234,7 +235,7 @@ export function useChatInputSlashCommands(params: UseChatInputSlashCommandsParam
     if (cmd.actionKind === 'select-agent' && cmd.agentToken) {
       // 面板已无 Default 项（2026-07-29 起）；恢复默认路由 = 删掉底栏专家 chip
       if (!cmd.agentId) return;
-      setActiveAgentId(cmd.agentId);
+      selectComposerExpert(cmd.agentId, setActiveAgentId);
       setPendingAgentSelection({
         id: cmd.agentId,
         name: cmd.label,

@@ -237,8 +237,9 @@ async function hasJsonKey(filePath: string, key: string): Promise<boolean> {
     const raw = await fs.readFile(filePath, 'utf-8');
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     return Object.prototype.hasOwnProperty.call(parsed, key);
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw new Error('CONFIG_SCOPE_READ_FAILED', { cause: error });
   }
 }
 
@@ -252,8 +253,9 @@ async function statOrNull(targetPath: string): Promise<Awaited<ReturnType<typeof
   try {
     const fs = await import('fs/promises');
     return await fs.stat(targetPath);
-  } catch {
-    return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new Error('CONFIG_SCOPE_READ_FAILED', { cause: error });
   }
 }
 
@@ -292,8 +294,8 @@ async function collectSafetyFiles(
         files.push(entryPath);
       }
     }
-  } catch {
-    return files;
+  } catch (error) {
+    throw new Error('CONFIG_SCOPE_READ_FAILED', { cause: error });
   }
 
   return files;
@@ -342,7 +344,7 @@ async function scanSafetyFile(
   targetLabel: string,
 ): Promise<ConfigSafetyScanFinding[]> {
   const fileStat = await statOrNull(filePath);
-  if (!fileStat?.isFile()) return [];
+  if (!fileStat?.isFile()) throw new Error('CONFIG_SCOPE_READ_FAILED');
 
   try {
     const fs = await import('fs/promises');
@@ -358,8 +360,8 @@ async function scanSafetyFile(
           : null;
       })
       .filter((finding): finding is ConfigSafetyScanFinding => finding !== null);
-  } catch {
-    return [];
+  } catch (error) {
+    throw new Error('CONFIG_SCOPE_READ_FAILED', { cause: error });
   }
 }
 

@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
-import { createSwarmTraceStorageId, type SwarmAgentState } from '../../../src/shared/contract/swarm';
+import { createScopedSwarmAgentId, createSingleSpawnRunId, createSwarmTraceStorageId, type SwarmAgentState } from '../../../src/shared/contract/swarm';
 import type { SwarmRunAgentRecord, SwarmRunDetail, SwarmRunListItem } from '../../../src/shared/contract/swarmTrace';
 import type { AgentTreeNode, AgentTreeSnapshot } from '../../../src/shared/contract/agentTree';
 import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
@@ -95,6 +95,50 @@ describe('SessionMemberBar（折叠 chip）', () => {
     useSessionStore.setState({ sessions: [], currentSessionId: null });
   });
   afterEach(() => cleanup());
+
+  it.each([
+    ['文档主题整理', '文档主题整理'],
+    ['Document topics', '调研员'],
+    ['explore-1', '调研员'],
+  ])('persisted parallel chip for %s shows %s', async (name, expected) => {
+    const scope = { sessionId: 'session-1', runId: 'team_notes', treeId: 'notes' };
+    const id = createSwarmTraceStorageId(scope);
+    const item = { ...run, id };
+    mockLedger({
+      ...completedDetail, run: { ...completedDetail.run, ...item },
+      agents: agents.map((agent, index) => ({
+        ...agent, runId: id, role: 'explore', name: index ? '周报汇总' : name,
+        agentId: createScopedSwarmAgentId(scope, `agent_explore_${index}`),
+      })),
+    }, item);
+    render(<SessionMemberBar sessionId="session-1" />);
+    const chip = await screen.findByRole('button', { name: new RegExp(expected) });
+    expect(chip.getAttribute('title')).toContain(expected);
+    expect(chip.textContent).toContain(expected);
+  });
+
+  it.each([
+    ['zh', '文档主题整理', '文档主题整理'],
+    ['zh', 'Document topics', '调研员'],
+    ['zh', 'explore', '调研员'],
+    ['en', '文档主题整理', 'Researcher'],
+    ['en', 'Document topics', 'Document topics'],
+  ] as const)('persisted standalone chip in %s for %s shows %s without a live tree', async (language, name, expected) => {
+    appState.language = language;
+    const agentId = 'subagent-bg-notes';
+    const id = createSwarmTraceStorageId({ sessionId: 'session-1', runId: createSingleSpawnRunId(agentId), treeId: 'notes' });
+    const task = '请逐份核对会议记录并按主题归类。'.repeat(10);
+    const item = { ...run, id, totalAgents: 1, completedCount: 1 };
+    mockLedger({
+      ...completedDetail, run: { ...completedDetail.run, ...item },
+      agents: [{ ...agents[0], agentId, runId: id, role: 'explore', name, dispatchedTask: task }],
+    }, item);
+    render(<SessionMemberBar sessionId="session-1" />);
+    const chip = await screen.findByRole('button', { name: new RegExp(expected) });
+    expect(chip.getAttribute('title')).toContain(expected);
+    expect(chip.textContent).toContain(expected);
+    expect(chip.textContent).not.toContain(task);
+  });
 
   it('counts the two running helpers and excludes their queued sibling', async () => {
     appState.language = 'en';
