@@ -904,3 +904,9 @@ export const LIVE_MODEL_CATALOG_TIMEOUTS = {
 } as const;
 
 export const DEMO_OBSERVATION = { limitMs: 10 * 60_000, refreshMs: 400 } as const;
+
+export const BROWSER_HOST_TIMEOUTS = {
+  job: 120_000,
+  cancelGrace: 2_000,
+  terminateGrace: 1_000,
+} as const;

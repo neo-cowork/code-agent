@@ -7,7 +7,7 @@
 // ============================================================================
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { workspacePathIdentity } from '../../../src/host/runtime/workspaceScope';
@@ -145,14 +145,16 @@ describe('ProjectRepository', () => {
     expect(repo.listSources(created.id)).toEqual([]);
   });
 
-  it('createSpace 命中已有 workspace 时升级并复用原项目', async () => {
-    const existing = makeRow('/work/alpha', getProjectKey('/work/alpha'), NOW);
+  it('createSpace 命中已有 workspace 时升级并复用原项目', async ({ onTestFinished }) => {
+    const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'existing-space-')));
+    onTestFinished(() => rmSync(workspace, { recursive: true, force: true }));
+    const existing = makeRow(workspace, getProjectKey(workspace), NOW);
     repo.upsertProject(existing);
     const service = new ProjectService(() => repo);
 
     const result = await service.createSpace({
       name: '不会覆盖已有名称',
-      workspacePath: '/work/alpha',
+      workspacePath: workspace,
     }, NOW + 1);
 
     expect(result.id).toBe(existing.id);
