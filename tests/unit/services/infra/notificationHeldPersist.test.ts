@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NOTIFICATION_BUDGET } from '../../../../src/shared/constants';
 
 const state = vi.hoisted(() => ({ dir: '', warn: vi.fn(), info: vi.fn() }));
 
@@ -50,6 +51,41 @@ describe('预算暂存队列落盘与重启补发', () => {
     delete process.env.CODE_AGENT_NOTIFICATION_DRY_RUN;
     vi.useRealTimers();
     fs.rmSync(state.dir, { recursive: true, force: true });
+  });
+
+  it('preserves dotted helper names in immediate titles and completion keys', async () => {
+    const service = await boot();
+    const names = ['华东·风险', '华南·风险'];
+    for (const subTaskName of names) {
+      service.notifyTaskComplete({
+        sessionId: 'weekly', sessionTitle: 'Weekly·'.repeat(22), subTaskName, toolsUsed: [],
+      });
+    }
+    expect(service.getRecentNotifications()).toHaveLength(1);
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    const titles = service.getRecentNotifications().map(item => item.title);
+    expect(titles.map(title => title.slice(-6))).toEqual(names.map(name => `·${name}`));
+    expect(titles.every(title => title.length <= 120)).toBe(true);
+  });
+
+  it('preserves dotted helper names when only replayed digest rows need fitting', async () => {
+    const service = await boot();
+    complete(service, 'first');
+    const names = ['华东·风险', '华南·风险', '华北·风险', '华中·风险'];
+    const sessionTitle = 'Weekly·'.repeat(12);
+    const sessionIds = names.map((_, index) => `weekly-${index}`);
+    names.forEach((subTaskName, index) => {
+      service.notifyTaskComplete({ sessionId: sessionIds[index], sessionTitle, subTaskName, toolsUsed: [] });
+    });
+    await service.dispose();
+    const restarted = await boot();
+    restarted.replayPersistedHeld();
+    const [digest] = restarted.getRecentNotifications();
+    expect(digest).toMatchObject({ type: 'digest', title: '4 more notifications', sessionIds });
+    expect(digest.body.length).toBeLessThanOrEqual(320);
+    const [header, ...rows] = digest.body.split('\n');
+    expect(header).toBe('4 notifications:');
+    expect(rows.map(row => row.slice(-6))).toEqual(names.map(name => `·${name}`));
   });
 
   it('窗口内退出（dispose）：暂存项留在磁盘，重启后补发一条汇总，且不再补发第二次', async () => {

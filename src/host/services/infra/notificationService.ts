@@ -47,13 +47,13 @@ function notificationKey({ sessionId, title }: NotificationBudgetItem): string {
   return JSON.stringify([sessionId, title]);
 }
 
-// Keep the helper suffix visible when the session title fills the banner.
-function fitNotificationTitle(title: string, limit: number): string {
+// The session and helper can both contain middle dots. Keep the suffix boundary explicit.
+function fitNotificationTitle(title: string, limit: number, helperSuffix?: string): string {
   if (title.length <= limit) return title;
-  const separator = title.lastIndexOf('·');
-  if (separator < 0) return sanitizeNotificationText(title, limit);
-  const suffix = sanitizeNotificationText(title.slice(separator), Math.max(2, limit - 2));
-  return limit <= suffix.length + 1 ? suffix : sanitizeNotificationText(title.slice(0, separator), limit - suffix.length) + suffix;
+  if (typeof helperSuffix !== 'string' || !helperSuffix || !title.endsWith(helperSuffix)) return sanitizeNotificationText(title, limit);
+  const suffix = sanitizeNotificationText(helperSuffix, Math.max(2, limit - 2));
+  if (limit <= suffix.length + 1) return suffix;
+  return sanitizeNotificationText(title.slice(0, -helperSuffix.length), limit - suffix.length) + suffix;
 }
 
 // Sanitize each digest row separately so whitespace folding keeps the list structure.
@@ -190,6 +190,7 @@ interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessi
 }
 
 interface BudgetedNotification extends NotificationBudgetItem {
+  helperSuffix?: string;
   id: string;
   type: RecordedNotification['type'];
   body: string;
@@ -399,16 +400,20 @@ class NotificationService implements Disposable {
     }
     const text = getNotificationDigestText(readNotificationLocale());
     const sessionIds = [...new Set(items.map((item) => item.sessionId).filter(Boolean))];
-    const unique = [...new Set(items.map(item => sanitizeNotificationText(item.title, 120, { omitIds: true })).filter(Boolean))];
+    const unique = new Map<string, string | undefined>();
+    for (const item of items) {
+      const title = sanitizeNotificationText(item.title, 120, { omitIds: true });
+      if (title && !unique.has(title)) unique.set(title, item.helperSuffix);
+    }
     // Share the banner's 320 characters across rows so a long title cannot hide later rows.
-    if (!unique.length) {
+    if (!unique.size) {
       for (const item of items) logger.info('Notification dropped', { notificationId: item.id, reason: 'empty-digest' });
       return false;
     }
-    const available = 320 - text.body([], unique.length).length;
-    const rowLimit = Math.max(2, Math.floor((available + 1) / unique.length) - 1);
-    const rows = unique.slice(0, Math.floor((available + 1) / (rowLimit + 1)));
-    const titles = rows.map(title => fitNotificationTitle(title, rowLimit));
+    const available = 320 - text.body([], unique.size).length;
+    const rowLimit = Math.max(2, Math.floor((available + 1) / unique.size) - 1);
+    const rows = [...unique].slice(0, Math.floor((available + 1) / (rowLimit + 1)));
+    const titles = rows.map(([title, suffix]) => fitNotificationTitle(title, rowLimit, suffix));
     const digestNotificationId = `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     logger.info('Notification folded into digest', {
       reason: 'budget-digest', count: titles.length,
@@ -669,7 +674,8 @@ class NotificationService implements Disposable {
     }
     const name = !failed && data.subTaskName?.trim();
     const base = `${shell} - ${localizeCronSessionTitle(sessionTitle, locale)}`;
-    const title = incomplete?.title ?? (name ? fitNotificationTitle(`${base}·${name}`, 120) : base);
+    const helperSuffix = name ? sanitizeNotificationText(`·${name}`, 118, { omitIds: true }) : undefined;
+    const title = incomplete?.title ?? (helperSuffix ? fitNotificationTitle(base + helperSuffix, 120, helperSuffix) : base);
     this.enqueueBudgeted({
       intent,
       urgent: options?.urgent,
@@ -677,6 +683,7 @@ class NotificationService implements Disposable {
       type: intent,
       sessionId: data.sessionId,
       title,
+      ...(helperSuffix ? { helperSuffix } : {}),
       body: body.trim(),
       delivery: {
         ...(data.jobId ? { jobId: data.jobId } : {}),
