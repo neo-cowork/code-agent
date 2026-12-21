@@ -134,12 +134,15 @@ const WINDOWS_DRIVE_PATH_PATTERN = /[A-Za-z]:[\\/][\w.\\/\u4e00-\u9fff -]*[\w\u4
 
 const HISTORICAL_DELIVERY = /(?:上次|之前|此前|先前|昨日|昨天|上轮|以前|\bpreviously|\bearlier|\byesterday)\s*$/i;
 
-/** 历史交付和假设不算新产出，同句中用作来源的文件也不要求本轮改写。 */
-function newOutputClause(clause: string, verb: RegExpMatchArray): string {
+/**
+ * 历史交付和假设不算新产出，同句中用作来源的文件也不要求本轮改写。
+ * completedOnly 只留完成口吻（已生成 / 生成了 / created）：「保存到 / 写到 / saved to」也用来讲解代码做了什么。
+ */
+function newOutputClause(clause: string, verb: RegExpMatchArray, completedOnly: boolean): string {
   const prefix = clause.slice(0, verb.index);
   if (HISTORICAL_DELIVERY.test(prefix)) return '';
-  const completed = verb[0].startsWith('已') || verb[0].endsWith('了') || /已(?:经)?将/.test(prefix);
-  if (!completed && /会(?!议)|将|可以|\b(?:would|will|can be)\b/i.test(prefix)) return '';
+  const completed = /^已|了$|^(?:created|wrote|generated)$/i.test(verb[0]) || /已(?:经)?将/.test(prefix) || /了\s*$/.test(clause);
+  if (!completed && (completedOnly || /会(?!议)|将|可以|\b(?:would|will|can be)\b/i.test(prefix))) return '';
   // 有明确宾语时只核对动词后的输出；“周报.md 已生成”则保留主语。
   const suffix = clause.slice(verb.index).split(
     /\s+(?:from|using|based on)\s+|[（(\s](?:(?:数据)?来源\s*[:：]|来自|基于)/i, 1,
@@ -155,7 +158,7 @@ function newOutputClause(clause: string, verb: RegExpMatchArray): string {
  * 只有含声称动词、且非删除/改写语境的子句才抽——全文闸会让一句「已创建」把
  * 整段里的 `console.log`/`v2.1` 都贴成交付物（ai-review #2007 Important）。
  */
-function extractClaimedDeliverablePaths(text: string, newOutputsOnly = false): string[] {
+function extractClaimedDeliverablePaths(text: string, only?: 'new' | 'completed'): string[] {
   const prose = text
     .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, ' ')
     // host:port 链接（localhost:5173/index.html）；要字母打头，10:30 这种时间形状不吃。
@@ -168,7 +171,7 @@ function extractClaimedDeliverablePaths(text: string, newOutputsOnly = false): s
   for (const clause of prose.split(CLAUSE_BOUNDARY)) {
     const verb = clause.match(CLAIM_VERB_PATTERN);
     if (!verb || DELETION_CLAUSE_PATTERN.test(clause)) continue;
-    const output = newOutputsOnly ? newOutputClause(clause, verb) : clause;
+    const output = only ? newOutputClause(clause, verb, only === 'completed') : clause;
     if (!output) continue;
     const windowsPaths: string[] = [];
     const clauseWithoutDrivePaths = output.replace(WINDOWS_DRIVE_PATH_PATTERN, (match) => {
@@ -357,7 +360,7 @@ function latestCurrentUserText(messages: readonly Message[]): string {
   return typeof latestUser?.content === 'string' ? latestUser.content.trim() : '';
 }
 
-const PRODUCTION_VERB = /生成|新建|创建|制作|写|保存|存为|导出|输出|产出|整理成|做(?:出|成)?\s*一?[个份张套]|更新(?=[^。！？；，,\n]{0,40}?(?<![因认作以])为(?!什么|何))|\b(?:create|make|produce|generate|write|export|save)\b/gi;
+const PRODUCTION_VERB = /生成|新建|创建|制作|起草|写|保存|存[为成到]|导出|输出|产出|填充|(?:整理|汇总|转换?|改)[成为]|出\s*一?[个份张套]|做(?!什么|啥|法)|更新(?=[^。！？；，,\n]{0,40}?(?<![因认作以])为(?!什么|何))|\b(?:create|make|produce|generate|write|fill|export|save)\b/gi;
 /** 紧贴动词的否定；中间只容「再 / 重新 / 帮我」这类副词。「特别 / 分别」里的「别」不是否定。 */
 const DIRECT_NEGATION = /(?:不要|(?<![特分区级类个识鉴辨告性差各])别|无需|不用|不需要|不必|禁止|请勿|\b(?:don['’]?t|do not|never|no need to))\s*(?:再|又|去|重新|另外|额外|帮我|给我|为我)*\s*$/i;
 /** 动词在指称已有文件：已生成、生成的、写过、保存了、写得怎样、保存在哪。 */
@@ -381,12 +384,13 @@ function requestsProduction(text: string): boolean {
 }
 
 /**
- * 产出请求的本轮起点，之后才写的文件算新产出；不是产出请求返回 0，不核对新旧。
+ * 本轮的产出请求；它的时间是本轮起点，之后才写的文件算新产出。不是产出请求时不核对新旧。
  * 后台唤醒消息是宿主注入的、晚于后台任务落盘，本轮从用户自己的最近一条请求算起。
  */
-function productionStart(messages: readonly Message[]): number {
+function productionRequest(messages: readonly Message[]): { text: string; since: number } | undefined {
   const user = messages.findLast((message) => message.role === 'user' && !isBackgroundWakeMessage(message));
-  return user && typeof user.content === 'string' && requestsProduction(user.content) ? user.timestamp : 0;
+  return user && typeof user.content === 'string' && requestsProduction(user.content)
+    ? { text: normalizeNfc(user.content), since: user.timestamp } : undefined;
 }
 
 function hasConcreteFileFormat(text: string): boolean {
@@ -708,8 +712,8 @@ export function collectDeliverableClaims(input: {
   }
 
   const active = runHasProducingActivity(input.messages);
-  if (active || productionStart(input.messages)) {
-    for (const candidate of extractClaimedDeliverablePaths(finalText, !active)) push(candidate, 'inferred');
+  if (active || productionRequest(input.messages)) {
+    for (const candidate of extractClaimedDeliverablePaths(finalText, active ? undefined : 'completed')) push(candidate, 'inferred');
   }
 
   // 第三来源：本 run 真写出的可扫描文件，与回复措辞无关；排在最后，MAX_DELIVERABLE_CLAIMS
@@ -750,8 +754,8 @@ export async function checkDeliverablesOnDisk(
   const seenRefs = new Set<string>();
   const scanned: PlaceholderScanInput[] = [];
   const messages = options?.messages ?? [];
-  const since = productionStart(messages);
-  let newOutputs: Set<string> | undefined;
+  const request = productionRequest(messages);
+  let stated: { completed: Set<string>; mentioned: Set<string> } | undefined;
   let writes: Set<string> | undefined;
   let readbackBytes = 0;
   // written 来源的文件可能已被后续脚本删掉/为空：静默跳过，也不进返回的 claims 账。
@@ -779,12 +783,19 @@ export async function checkDeliverablesOnDisk(
     // 新旧核对：算作本轮新产出的声称，三条过一条才认——本轮起点之后改过（mtime）、在本轮修改账里
     // （nudge）、或本轮工具结果记了同一路径的写入（脚本可保留原 mtime）。回复或 ls 提到路径不算写入；
     // 三条都不过的现存旧文件按未产出进同一条补轮。
-    if (since && stat.stat.mtimeMs < since && claim.source !== 'written') {
+    // 算作新产出：本轮声明的；回复以完成口吻声称的；或请求点了名、回复说「保存到」它的。
+    if (request && stat.stat.mtimeMs < request.since && claim.source !== 'written') {
       writes ??= new Set(runTouchedPathValues(messages, options?.nudgeManager)
         .map((path) => normalizeDeliverablePath(path, workingDirectory)));
       const reply = options?.finalText ?? finalReplyText(messages);
-      newOutputs ??= new Set(extractClaimedDeliverablePaths(reply, true));
-      if (!writes.has(claim.resolved) && (claim.source === 'declared' || !reply || newOutputs.has(claim.claimed))) {
+      stated ??= {
+        completed: new Set(extractClaimedDeliverablePaths(reply, 'completed')),
+        mentioned: new Set(extractClaimedDeliverablePaths(reply, 'new')),
+      };
+      const named = request.text.includes(claim.claimed.split(/[\\/]/).pop() ?? claim.claimed);
+      const claimedNew = claim.source === 'declared' || !reply || stated.completed.has(claim.claimed)
+        || (named && stated.mentioned.has(claim.claimed));
+      if (claimedNew && !writes.has(claim.resolved)) {
         missing.push({ claim, kind: 'none_produced', requestedFormat: 'file' });
         continue;
       }

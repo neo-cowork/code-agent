@@ -1124,6 +1124,7 @@ describe('production requests need a file written this turn (FB-3640)', () => {
     '总结一下上周的情况并分别产出 周报.md 和 月报.md',
     '把周报更新为本周数据，文件还是 周报.md',
     '把上面分析好的保存为 周报.md',
+    '请根据本周销售数据出一份新周报，文件名为 周报.md',
   ];
   const controls = [
     ['read-only analysis', '分析一下 周报.md 里节后销售为何下滑'],

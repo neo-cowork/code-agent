@@ -253,3 +253,18 @@ it('measures a background wake turn from the user request, not from the wake mes
   expect(stale.action).toBe('repair');
   expect(stale.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
 });
+
+it('does not treat an explanation of what the code saves as a delivery claim', async () => {
+  const prompt = '这段代码怎么保存配置？';
+  const finalText = '它把配置保存到 `config.json`。';
+  const idle = await gate({ prompt, output: '', finalText });
+  expect(idle.check.claims).toEqual([]);
+  expect(idle.action).toBe('pass');
+  const config = join(workingDirectory, 'config.json');
+  writeFileSync(config, '{"theme":"dark"}');
+  const earlier = new Date(start - 60_000);
+  utimesSync(config, earlier, earlier);
+  const inspected = await gate({ prompt, command: 'cat app.js', output: 'saveConfig()', finalText });
+  expect(inspected.action).toBe('pass');
+  expect(inspected.missing).toEqual([]);
+});
