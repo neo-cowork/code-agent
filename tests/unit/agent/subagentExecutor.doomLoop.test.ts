@@ -684,7 +684,7 @@ describe('SubagentExecutor text tool-call repair', () => {
     [`${copy}\n${count}`, false],
     [`${count}; ${copy}`, true],
     [`${count}\n${copy}`, true],
-    [`${copy} || ${count}`, true],
+    [`${copy} || ${count}`, false],
     [`${copy} | cat`, false],
     [`${copy} & ${count}`, false],
     [`( ${copy} )`, false],
@@ -719,6 +719,31 @@ describe('SubagentExecutor text tool-call repair', () => {
       const output = readFile(join(cwd, 'copy.md'), 'utf8');
       if (operator === '&&') await expect(output).resolves.toBe('summary');
       else await expect(output).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a failed copy masked by a successful fallback count', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'helper-fallback-'));
+    try {
+      await writeFile(join(cwd, '会议纪要.md'), 'meeting\n');
+      const { request } = createHarness();
+      request.context.cwd = cwd;
+      request.config.availableTools = ['Bash'];
+      const missing = 'cp missing.md copy.md';
+      const command = `${missing} || ${count}`;
+      mocks.toolExecute.mockImplementationOnce(async (_name, args) => {
+        expect(args).toMatchObject({ command });
+        const output = execFileSync('bash', ['-c', command], { cwd, encoding: 'utf8', stdio: 'pipe' });
+        expect(output).toMatch(/1\s+会议纪要.md/);
+        return { success: true, output };
+      });
+      mocks.responses.push(textResponse(bashText(missing)), bashTurn(command), textResponse('Copied the summary.'));
+      const result = await new SubagentExecutor().execute(request);
+      await expect(readFile(join(cwd, 'copy.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(result).toMatchObject({ success: false, output: '', toolCallCount: 1 });
+      expect(result.error).toContain('file copy could not be verified');
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

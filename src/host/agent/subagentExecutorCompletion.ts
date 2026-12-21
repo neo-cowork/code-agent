@@ -107,8 +107,12 @@ export class SubagentTextToolCallGuard {
     });
   }
 
+  unresolvedError(calls: readonly TextCall[]): Error {
+    return new SubagentTextToolCallError(calls, this.toolsUsed, this.wroteFile);
+  }
+
   assertResolved(): void {
-    if (this.pending.length) throw new SubagentTextToolCallError(this.pending, this.toolsUsed, this.wroteFile);
+    if (this.pending.length) throw this.unresolvedError(this.pending);
   }
 
   findUnexecutedCalls(content: string): TextCall[] {
@@ -129,7 +133,7 @@ export class SubagentTextToolCallGuard {
     if (matches.some(step => step.unverified)) this.assertResolved();
     if (!canContinue || this.retries >= TEXT_TOOL_CALL_MAX_RETRIES) {
       logger.warn('Subagent text tool-call repair exhausted; failing without a result');
-      throw new SubagentTextToolCallError(this.pending.length ? this.pending : [match], this.toolsUsed, this.wroteFile);
+      throw this.unresolvedError(this.pending.length ? this.pending : [match]);
     }
     this.retries++;
     logger.warn(`Subagent text tool-call nudge/retry ${this.retries}/${TEXT_TOOL_CALL_MAX_RETRIES}`);
@@ -281,7 +285,7 @@ export function finalizeSubagentSuccess(
   const finalOutput = answerLedger.settled();
   const textTools = textToolCallGuard.findUnexecutedCalls(finalOutput);
   if (textTools.length) {
-    return handleSubagentFailure(deps, { ...state, error: new SubagentTextToolCallError(textTools, toolsUsed) });
+    return handleSubagentFailure(deps, { ...state, error: textToolCallGuard.unresolvedError(textTools) });
   }
   const conclusionText = stripCardToolCallMarkup(finalOutput);
   const stepCapConclusion = !conclusionText && state.maxIterations !== undefined && iterations >= state.maxIterations

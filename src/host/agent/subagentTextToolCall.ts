@@ -80,7 +80,7 @@ export function findTextToolCalls(content: string, toolNames: readonly string[],
     // A report can quote the host's exact single-line history entry. Only
     // successful calls qualify, and standalone calls retain the original guard.
     const echo = whole ? undefined : completedCalls.get(`${toolName}(${firstLine}`);
-    const args = /\}\s*\)$/.test(firstLine) ? firstLine : body;
+    const args = firstLine.endsWith(')') ? firstLine : body;
     if (isBashToolName(toolName)) {
       for (const step of requestedShellSteps(toolName, args)) {
         if (!echo) calls.push(step);
@@ -116,7 +116,7 @@ function provenSegments(parsed: ParsedShellCommand): Segment[] {
       'function', '!', '{', '(', 'break', 'continue', 'eval', 'source', '.',
     ].includes(s.words[0]))) return [];
   if (segments.every(s => s.terminator === null || s.terminator === '&&')) return segments;
-  if (segments.every(s => s.terminator === null || s.terminator === '||')) return segments.slice(0, 1);
+  // In a || list even the first command is only known to have been attempted.
   if (segments.every(s => s.terminator === null || s.terminator === ';' || s.terminator === '\n')) {
     return segments.slice(-1);
   }
@@ -141,7 +141,8 @@ export function textToolCallMatcher(call: ToolCall, cwd: string): (pending: Text
       if (!expected) return pending.bareHeader === true;
       const matches = (segment: Segment) => sameSegment(expected, segment, cwd);
       if (proven.some(matches)) return true;
-      if (proven[0]?.terminator === '||') return false;
+      // A fallback may never have run. A matching first command may have failed.
+      if (parsed?.segments[0]?.terminator === '||' && !matches(parsed.segments[0])) return false;
       return parsed?.segments.some(matches) ? 'unverified' : false;
     }
     if (!pending.filePath) return true;
