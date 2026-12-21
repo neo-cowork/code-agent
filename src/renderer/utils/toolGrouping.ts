@@ -2,6 +2,11 @@
 // Thinking 展示净化与进度摘要（原工具分组合并逻辑 groupToolCalls 已随孤儿清理删除）
 // ============================================================================
 
+// Reasoning can echo a deferred tool lookup, including its arguments, across lines.
+// Drop the instruction before extracting progress summaries or humanizing tool names.
+const TOOL_LOOKUP_LINE = /\b(?:tool_?search|validate_html_in_app)\b|(?:^|[\s"'\x60])select:[a-z_]/i;
+const TOOL_CATALOG_LINE = /\b(?:tools available|available tools|tool list)\b.*(?:\b\w+_\w+\b|\w+,\s*\w+,)/i;
+
 export function sanitizeThinkingForDisplay(text: string | undefined): string | undefined {
   if (!text?.trim()) return undefined;
 
@@ -54,7 +59,7 @@ export function sanitizeThinkingForDisplay(text: string | undefined): string | u
 
   for (const rawLine of text.split('\n')) {
     const line = compactRepeatedSentences(rawLine.trim());
-    if (line.startsWith('[runtime]')) continue;
+    if (line.startsWith('[runtime]') || TOOL_LOOKUP_LINE.test(line) || TOOL_CATALOG_LINE.test(line)) continue;
 
     if (!line) {
       previousWasBlank = true;
