@@ -7,6 +7,7 @@
 // ②d 放弃路径：非返回关闭后「新建任务」给全新空白草稿，暂存的半份表单不再冒出来。
 // Esc 关闭的接线（useKeyboardShortcuts → closeSettings）在 useKeyboardShortcuts.test.tsx。
 // ============================================================================
+import type { CronJobDefinition } from '../../../src/shared/contract/cron';
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -66,6 +67,10 @@ async function fillDraftAndGotoSettings(): Promise<void> {
   await waitFor(() => expect(screen.getByText('调度方式')).toBeTruthy());
   fireEvent.change(controlForLabel('任务名称'), { target: { value: '我的 webhook 任务' } });
   fireEvent.change(controlForLabel('调度类型'), { target: { value: 'event-webhook' } });
+  await clickSettings();
+}
+
+async function clickSettings() {
   // openCloudCronSettings 注册 0/200ms 两个真定时器，jsdom 环境卸载后 fire 会
   // 报 unhandled `document is not defined`（CI 0 failed 但 1 unhandled 的根因）。
   // 处理：按函数名拦截这两个 focus 回调（fake timers 全局会卡本文件的 waitFor /
@@ -176,5 +181,55 @@ describe('编辑器门接线：去设置走 openSettingsWithReturn', () => {
     const state = useAppStore.getState();
     expect(state.settingsInitialTab).toBe('general');
     expect(state.settingsReturnTo).toBe('cronCenter');
+  });
+});
+
+describe('Webhook settings return while editing', () => {
+  const job: CronJobDefinition = {
+    id: 'notes', name: 'Daily notes', description: 'Saved notes',
+    scheduleType: 'every', schedule: { type: 'every', interval: 1, unit: 'days' },
+    action: { type: 'agent', agentType: 'default', prompt: 'Summarize notes' },
+    runsOn: 'local', enabled: true, createdAt: 1, updatedAt: 2,
+  };
+  const editor = (task: CronJobDefinition) => <CronJobEditor isOpen job={task} onClose={() => undefined} />;
+
+  async function leaveEdit() {
+    const view = render(editor(job));
+    fireEvent.change(controlForLabel('任务名称'), { target: { value: 'New notes' } });
+    fireEvent.change(controlForLabel('描述'), { target: { value: 'Only additions' } });
+    fireEvent.change(controlForLabel('调度类型'), { target: { value: 'event-webhook' } });
+    fireEvent.change(screen.getByTestId('cron-event-prefilter-input'), { target: { value: 'Published' } });
+    await clickSettings();
+    view.unmount();
+    useAppStore.getState().closeSettings();
+  }
+
+  it('restores all fields even after a jobs refresh', async () => {
+    await leaveEdit();
+    const view = render(editor(job));
+    view.rerender(editor({ ...job }));
+    expect(controlForLabel('任务名称').value).toBe('New notes');
+    expect(controlForLabel('描述').value).toBe('Only additions');
+    expect(controlForLabel('调度类型').value).toBe('event-webhook');
+    expect((screen.getByTestId('cron-event-prefilter-input') as HTMLInputElement).value).toBe('Published');
+  });
+
+  it('discards a draft when another job opens first', async () => {
+    await leaveEdit();
+    const view = render(editor({ ...job, id: 'other', name: 'Weekly report' }));
+    expect(controlForLabel('任务名称').value).toBe('Weekly report');
+    expect(controlForLabel('调度类型').value).toBe('every');
+    view.rerender(editor(job));
+    expect(controlForLabel('任务名称').value).toBe(job.name);
+  });
+
+  it('discards a create draft on edit', async () => {
+    await fillDraftAndGotoSettings();
+    cleanup();
+    render(editor(job));
+    expect(controlForLabel('任务名称').value).toBe(job.name);
+    cleanup();
+    render(<CronJobEditor isOpen job={null} onClose={() => undefined} />);
+    expect(screen.getByText('手动配置')).toBeTruthy();
   });
 });
