@@ -291,7 +291,7 @@ describe('mail, reminders and Calendar read receipts', () => {
       expect(result.metadata?.modelGuidanceReplacesOutput).toBe(true);
       expect(guidance).toContain('never state that there are no events');
       if (requestLanguage === 'en') {
-        expect(guidance).toContain('Calendar is disconnected, so I could not see your events. Connect it in Capability Hub > Connectors and try again.');
+        expect(guidance).toContain('“Calendar is disconnected, so I cannot see your events until you connect it in Capability Hub > Connectors.”');
         expect(guidance).not.toMatch(/\p{Script=Han}/u);
       } else {
         expect(guidance).toContain(chinese);

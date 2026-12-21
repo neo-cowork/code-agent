@@ -1,6 +1,6 @@
 import type { ToolResult } from '../../protocol/tools';
 import { findConnectorIdForToolName } from '../../../shared/contract/workbenchTools';
-import { CONNECTOR_EXIT_PREFIX, getConnectorReconnectCopy, getSpecificConnectorStatusCopy } from '../../../shared/i18n/connectorReconnect';
+import { CALENDAR_DISCONNECTED_ANSWER_EN, CONNECTOR_EXIT_PREFIX, getConnectorReconnectCopy, getSpecificConnectorStatusCopy } from '../../../shared/i18n/connectorReconnect';
 import type { NativeConnectorDetailCode } from '../../../shared/ipc/types';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createLogger } from '../../services/infra/logger';
@@ -45,14 +45,15 @@ function connectorAccessExit(
 // A disabled connector is unavailable data, rather than an empty calendar or mailbox.
 const EMPTY_NOUN = { calendar: 'events', mail: 'emails', reminders: 'reminders' } as const;
 
-function notConnectedExit(connectorId: string, copy: ReconnectCopy): ConnectorExit {
+function notConnectedExit(connectorId: string, copy: ReconnectCopy, locale: 'en' | 'zh'): ConnectorExit {
   if (connectorId !== 'calendar' && connectorId !== 'mail' && connectorId !== 'reminders') {
     return reconnectExit(copy.reconnect);
   }
   const userMessage = copy[connectorId];
+  const answer = connectorId === 'calendar' && locale === 'en' ? CALENDAR_DISCONNECTED_ANSWER_EN : userMessage;
   return {
     userMessage,
-    error: `${CONNECTOR_EXIT_PREFIX}${userMessage}” Translate only that sentence for another user language (navigation: ${ENTRY_EN}). `
+    error: `${CONNECTOR_EXIT_PREFIX}${answer}” Translate only that sentence for another user language (navigation: ${ENTRY_EN}). `
       + `Do not answer this question from other sources (for example meeting records or files), and never state that there are no ${EMPTY_NOUN[connectorId]}. `
       + 'Wait for the user to connect it before trying again; connector authorization cannot be replaced with shell commands or background execution.',
   };
@@ -132,7 +133,7 @@ export function withConnectorReconnectGuidance<T>(
     if (reason === 'status-unchecked' || reason === 'access-probe-denied') {
       return connectorAccessExit(connectorId, reason, copy);
     }
-    return notConnected ? notConnectedExit(connectorId, copy) : reconnectExit(copy.reconnect);
+    return notConnected ? notConnectedExit(connectorId, copy, locale) : reconnectExit(copy.reconnect);
   };
   const uiExit = exitFor(uiLocale);
   const exit = requestLanguage && requestLanguage !== uiLocale
