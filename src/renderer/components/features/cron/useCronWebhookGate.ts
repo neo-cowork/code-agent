@@ -7,12 +7,12 @@ import { openCloudCronSettings } from '../../../utils/cronCloudSettingsNavigatio
  * Webhook 投递的创建门：云端服务没配置时不许建（host 会抛英文原文）；已落库任务
  * （带原绑定）不受限。「去设置」前先暂存草稿，回来由编辑器取回。
  */
-export function useCronWebhookGate(draft: CronJobDraft) {
+export function useCronWebhookGate(draft: CronJobDraft, jobId?: string) {
   const cloud = useCronCloudConfig();
   const gated = draft.scheduleType === 'event-webhook' && !draft.eventWebhookSource
     && !cloud.loading && !cloud.configured;
   const gotoSettings = () => {
-    stashCronEditorDraft(draft);
+    stashCronEditorDraft(draft, jobId);
     openCloudCronSettings();
   };
   return { cloud, gated, gotoSettings };
