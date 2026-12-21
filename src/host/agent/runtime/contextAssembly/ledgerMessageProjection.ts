@@ -1,5 +1,5 @@
 import type { Message } from '../../../../shared/contract';
-import { formatToolCallForHistory } from '../../../agent/messageHandling/converter';
+import { projectToolCallForModel, formatToolCallForHistory } from '../../../agent/messageHandling/converter';
 import type { ModelMessage } from '../../../agent/loopTypes';
 import { modelVisibleToolOutput } from '../../../tools/toolResultMessageContent';
 import { modelVisibleTaskResultContent } from '../../../services/commandCenter/taskResultHandback';
@@ -23,15 +23,16 @@ export function projectLedgerMessage(message: Message): ModelMessage[] {
   }
 
   if (message.role === 'assistant' && message.toolCalls?.length) {
+    const calls = message.toolCalls.map(projectToolCallForModel);
     return [{
       role: 'assistant',
       content: message.content || '',
-      toolCalls: message.toolCalls.map((call) => ({
+      toolCalls: calls.map((call) => ({
         id: call.id,
         name: call.name,
         arguments: JSON.stringify(call.arguments),
       })),
-      toolCallText: message.toolCalls.map((call) => formatToolCallForHistory(call)).join('\n'),
+      toolCallText: calls.map((call) => formatToolCallForHistory(call)).join('\n'),
       thinking: message.thinking,
       ...(message.responsesOutput ? { responsesOutput: message.responsesOutput } : {}),
     }];

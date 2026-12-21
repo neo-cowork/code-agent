@@ -30,6 +30,37 @@ const logger = createLogger('MessageConverter');
 // Tool Call Formatting
 // ----------------------------------------------------------------------------
 
+const FILE_HISTORY_TOOLS = new Set(['Write', 'write_file', 'Append', 'Edit', 'edit_file']);
+
+// Only project the request copy. The stored excerpts also back previews and approval fingerprints.
+export function projectToolCallForModel(call: ToolCall): ToolCall {
+  const args = call.arguments;
+  if (!FILE_HISTORY_TOOLS.has(call.name) || !args) return call;
+  const file = args.file_path ?? args.path;
+  const target = typeof file === 'string' && file ? file : 'the file';
+
+  function projectFields(fields: Record<string, unknown>): Record<string, unknown> {
+    const result = { ...fields };
+    for (const key of ['content', 'old_text', 'new_text']) {
+      const value = fields[key];
+      const length = fields[`${key}_length`];
+      if (typeof value !== 'string' || typeof length !== 'number' || !Number.isSafeInteger(length) || length <= value.length) continue;
+      // Edit entries store lengths only. Never infer line counts from excerpts.
+      const lines = fields[`${key}_lines`];
+      const count = typeof lines === 'number' ? `, ${lines} lines` : '';
+      result[key] = `[Not kept in history: ${length} chars${count}. Read ${target} for exact content. Verify the copy before claiming it is identical.]`;
+    }
+    return result;
+  }
+
+  const projected = projectFields(args);
+  if (Array.isArray(args.edits)) {
+    projected.edits = args.edits.map((edit: unknown) =>
+      edit && typeof edit === 'object' && !Array.isArray(edit) ? projectFields(edit as Record<string, unknown>) : edit);
+  }
+  return { ...call, arguments: projected };
+}
+
 /**
  * Format a tool call for history (token optimization)
  * Only keeps key information, avoids token waste

@@ -6,6 +6,7 @@
 // 生产者与落盘之间有独立闸门。
 // ============================================================================
 
+import { projectToolCallForModel } from './messageHandling/converter';
 import type { Message } from '../../shared/contract';
 import type { SessionTask } from '../../shared/contract/planning';
 import { estimateTokens } from '../context/tokenEstimator';
@@ -143,7 +144,7 @@ function renderToolCalls(message: Message): string {
   const calls = message.toolCalls ?? [];
   if (calls.length === 0) return '';
   const rendered = calls.map((call) => {
-    const args = JSON.stringify(call.arguments ?? {});
+    const args = JSON.stringify(projectToolCallForModel(call).arguments ?? {});
     return `[tool ${call.name}: ${args.length > 200 ? `${args.slice(0, 200)}...` : args}]`;
   });
   return `\n${rendered.join('\n')}`;

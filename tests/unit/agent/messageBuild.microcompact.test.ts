@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sanitizeToolCallsForHistory } from '../../../src/host/agent/messageHandling/converter';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { ContextAssembly } from '../../../src/host/agent/runtime/contextAssembly';
 import { ContextHealthState } from '../../../src/host/agent/runtime/contextHealthState';
@@ -230,5 +231,60 @@ describe('buildModelMessages microcompact main-thread boundary', () => {
     ] as const) {
       expect(contentOf(messages, originMessageId), originMessageId).toBe(content);
     }
+  });
+});
+
+describe('model projection of stored file operations', () => {
+  async function replay(name: string, args: Record<string, unknown>) {
+    const runtime = makeRuntime('default');
+    const timestamp = runtime.messages[0].timestamp;
+    const toolCalls = sanitizeToolCallsForHistory([{ id: 'save', name, arguments: args }])!;
+    const stored = JSON.stringify(toolCalls[0].arguments);
+    runtime.messages.push(
+      { id: 'save', role: 'assistant', content: '', timestamp, toolCalls },
+      { id: 'saved', role: 'tool', content: 'Saved', timestamp,
+        toolResults: [{ toolCallId: 'save', success: true, output: 'Saved' }] },
+      { id: 'copy', role: 'user', content: 'Save a copy of summary.md', timestamp },
+    );
+    const messages = await new ContextAssembly(runtime).buildModelMessages();
+    const message = messages[messages.modelMessageSourceIds.indexOf('save')];
+    expect(JSON.stringify(toolCalls[0].arguments)).toBe(stored);
+    const serialized = message.toolCalls![0].arguments;
+    return { serialized, text: message.toolCallText, stored };
+  }
+
+  it.each(['Write', 'write_file', 'Append'])('hides summarized %s bodies from both model formats', async (name) => {
+    const content = Array.from({ length: 17 }, (_, i) => String(i).padStart(31, 'x') + '\n').join('');
+    expect(content).toHaveLength(544);
+    const { serialized, text, stored } = await replay(name, { file_path: 'summary.md', content });
+    expect(stored).toContain('chars omitted');
+    const body = JSON.parse(serialized).content;
+    expect(body).toContain('544 chars, 18 lines');
+    expect(body).toContain('Read');
+    expect(body).toContain('Verify the copy before claiming it is identical');
+    expect(body).toContain('summary.md');
+    expect(serialized).not.toContain('chars omitted');
+    for (let i = 0; i <= content.length - 20; i++) {
+      expect(serialized).not.toContain(content.slice(i, i + 20));
+      expect(body).not.toContain(content.slice(i, i + 20));
+      expect(text).not.toContain(content.slice(i, i + 20));
+    }
+  });
+
+  it('keeps a short Write unchanged', async () => {
+    const { serialized, stored } = await replay('Write', { file_path: 'summary.md', content: 'a'.repeat(200) });
+    expect(serialized).toBe(stored);
+  });
+
+  it.each(['Edit', 'edit_file'])('projects top-level and nested %s fields independently', async (name) => {
+    const change = { old_text: 'a'.repeat(273), new_text: 'b'.repeat(272) };
+    const { serialized } = await replay(name, { file_path: 'summary.md', ...change, edits: [change] });
+    const args = JSON.parse(serialized);
+    for (const edit of [args, args.edits[0]]) {
+      expect(edit.old_text).toContain('273 chars');
+      expect(edit.old_text).toContain('Read');
+      expect(edit.new_text).toBe(change.new_text);
+    }
+    expect(serialized).not.toContain('chars omitted');
   });
 });

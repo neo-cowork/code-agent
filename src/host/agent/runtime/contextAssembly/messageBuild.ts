@@ -6,7 +6,7 @@ import { resolveToolResultBudget } from '../../../context/layers/toolResultBudge
 import { resolveTriggerTokens } from '../../../context/triggerTokens';
 import { withTelemetryRecoveryNoticeForModel } from '../../../../shared/telemetryRecovery';
 import type { ModelMessage } from '../../../agent/loopTypes';
-import { formatToolCallForHistory, buildMultimodalContent } from '../../../agent/messageHandling/converter';
+import { projectToolCallForModel, formatToolCallForHistory, buildMultimodalContent } from '../../../agent/messageHandling/converter';
 import {
   injectWorkingDirectoryContext,
   buildEnhancedSystemPrompt,
@@ -1091,7 +1091,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
         if (REMOVED_TOOLS.has(tc.name)) return false;
         if (!repairHistoryAllowlist) return true;
         return repairHistoryAllowedToolCallIds?.has(tc.id) ?? repairHistoryAllowlist.has(tc.name);
-      });
+      }).map(projectToolCallForModel);
       if (tcs.length === 0 && !entry.content) continue;
       modelMessages.push({
         role: 'assistant',

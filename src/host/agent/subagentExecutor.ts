@@ -41,6 +41,7 @@ import { getSubagentContextStore } from '../context/subagentContextStore';
 import { getConfigService } from '../services/core/configService';
 import { applyInterventionsToMessages } from '../context/contextInterventionHelpers';
 import { getContextInterventionState } from '../context/contextInterventionState';
+import { projectToolCallForModel } from './messageHandling/converter';
 import { projectReadSubagentMessages } from '../context/readResultProjection';
 import { getTelemetryCollector } from '../telemetry/telemetryCollector';
 import {
@@ -608,6 +609,7 @@ export class SubagentExecutor {
         const inferenceMessages = projectReadSubagentMessages(projectedMessages);
         // Read projection copies the message envelope but shares its parts with history.
         for (const message of inferenceMessages) {
+          if (message.toolCalls) message.toolCalls = message.toolCalls.map(projectToolCallForModel);
           if (Array.isArray(message.content)) message.content = message.content.map(part => ({ ...part }));
         }
         const prep = await flattenTransparentImagesInModelMessages(inferenceMessages, VISION_IMAGE.MAX_BYTES);
