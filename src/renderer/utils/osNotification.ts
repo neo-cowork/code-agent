@@ -231,6 +231,9 @@ export async function retractOsNotification(id: string): Promise<void> {
 }
 
 type PostFlags = {
+  /** Chat owns its in-app surface, including when native delivery fails. */
+  chatNotice?: boolean;
+  onForeground?: () => void;
   id?: string;
   sessionId?: string;
   jobId?: string;
@@ -267,11 +270,16 @@ async function postOsNotificationInner(
   reportDelivery: (r: Record<string, unknown>) => void,
 ): Promise<void> {
   const urgent = flags.urgent === true;
-  const nativeFocus = !urgent && isTauriMode() && getCurrentKeybindingPlatform() === 'darwin'
+  const nativeFocus = (!urgent || (flags.chatNotice && flags.failure)) && isTauriMode() && getCurrentKeybindingPlatform() === 'darwin'
     ? await readWindowFocus()
     : undefined;
   const hasFocus = nativeFocus ?? (typeof document !== 'undefined' && document.hasFocus());
   const visible = typeof document !== 'undefined' && !document.hidden;
+  if (flags.chatNotice && (!urgent || flags.failure) && shouldSuppressOsNotification(hasFocus, visible)) {
+    flags.onForeground?.();
+    reportDelivery({ mode: 'suppressed-focused', dispatched: false });
+    return;
+  }
   // urgent 跳过普通焦点门：失败、等输入都不能因为 app 聚焦而错过。
   if (!urgent && shouldSuppressOsNotification(hasFocus, visible)) {
     reportDelivery({ mode: 'suppressed-focused', dispatched: false });
@@ -366,7 +374,7 @@ async function postOsNotificationInner(
       console.warn('[osNotification] UNUserNotificationCenter 发送失败', reason);
       // 系统通知发不出（如 Dev 包非 Apple 签名被拒授权）时不静默：补一条应用内 toast，用户回到窗口能看到。
       // 离开窗口时的 urgent 提醒由 useCronOsNotification 回到前台合成一条（flushMissed），这里不再补，免得一件事两条
-      const fallbackToast = !toastShown && (!urgent || (hasFocus && visible));
+      const fallbackToast = !flags.chatNotice && !toastShown && (!urgent || (hasFocus && visible));
       if (fallbackToast) {
         const { onOpen, openLabel } = flags;
         const action = onOpen && openLabel ? { label: openLabel, onClick: onOpen } : undefined;
@@ -377,7 +385,7 @@ async function postOsNotificationInner(
       }
       // 授权被拒 = 系统通知整体哑掉：每件事自己的 toast 还在，但没人告诉用户根因。
       // 补一条常驻红提示 + 「去开启」直达系统设置；自上次成功发送起至多一条，不随焦点/前台变化。
-      if (isUncAuthorizationDenied(reason) && deniedNoticeToastId === undefined) {
+      if (!flags.chatNotice && isUncAuthorizationDenied(reason) && deniedNoticeToastId === undefined) {
         const notice = languages[useAppStore.getState().language].settings.general.notifications;
         const noticeId = useToastStore.getState().addToast('error', notice.deniedNotice, 0, {
           label: notice.deniedNoticeAction,

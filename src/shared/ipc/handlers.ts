@@ -623,6 +623,8 @@ export interface NotificationShowEvent {
   title: string;
   body: string;
   sessionId: string;
+  /** Ordinary chat turns already have inline results, failures and decision cards. */
+  chatNotice?: { kind: 'completed'; title: string; duration?: string } | { kind: 'failed' | 'decision' };
   /** Distinct chat targets carried by a folded notification. */
   sessionIds?: string[];
   /** Source cron job for explicit login-wall consent from the notification. */
