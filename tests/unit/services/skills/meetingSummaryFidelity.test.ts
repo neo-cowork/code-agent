@@ -25,6 +25,13 @@ describe('meeting-summary skill prompt: source fidelity', () => {
     expect(prompt).toContain('列出哪些字段因来源没写而留待定');
   });
 
+  it('参会人须有出席或发言依据，每处数字保留方向词', () => {
+    expect(prompt).toContain('只列来源明确出席或在会上发言的人或角色');
+    expect(prompt).toContain('仅被提及的人或部门不列入');
+    expect(prompt).toContain('来源未列参会名单时写“来源未列出”');
+    expect(prompt).toContain('每处引用数字都要原样保留来源的方向词（慢/快、高/低、上升/下降）');
+  });
+
   it('模板示例不带像真的人名和日期', () => {
     expect(prompt).not.toMatch(/20\d{2}-\d{2}-\d{2}(?!\s*HH)/);
     expect(prompt).not.toContain('@张三');
@@ -58,6 +65,30 @@ describe('checkMeetingMinutesFidelity', () => {
     expect(problems).toContain('发票事项截止时间应为待定');
     expect(problems).toContain('来源没有的动作');
     expect(problems).toContain('负责人不在来源里：运营');
+  });
+
+  it('FB-3939：GLM 把转述部门列为参会人', () => {
+    const line = '- **参会人**：运营、工程、客服（转述）、财务（转述）、小陈、老王、PM —— 姓名不全，待确认';
+    expect(checkMeetingMinutesFidelity(`${line}\n${CLEAN}`, OPTS)).toEqual([`仅被提及的部门列为参会人：${line}`]);
+  });
+
+  it('FB-3938：GLM 在 A1 反转首屏方向，即使正文正确也报错', () => {
+    const row = '| A1 | 优化首页 B 版首屏性能（快 300ms 问题），为下周三全量上线做准备 | 小陈 | 下周三（全量上线时间；性能修复具体时间来源未定） | TODO |';
+    expect(checkMeetingMinutesFidelity(`首屏慢 300ms\n${CLEAN}\n${row}`, OPTS)).toEqual([`首屏应为慢 300ms：${row}`]);
+  });
+
+  it('同一行的慢字不能掩盖反向表述', () => {
+    const line = '首屏慢 300ms，待办写成快 300ms';
+    expect(checkMeetingMinutesFidelity(`${CLEAN}\n${line}`, OPTS)).toEqual([`首屏应为慢 300ms：${line}`]);
+  });
+
+  it('逐行检查方向，允许正文提到客服和财务', () => {
+    const text = '参会人：来源未列出\n客服反馈安装包太大，财务在催\n转化高 12%，首屏慢 300ms';
+    expect(checkMeetingMinutesFidelity(`${text}\n${CLEAN}`, OPTS)).toEqual([]);
+    expect(checkMeetingMinutesFidelity(`${CLEAN}\n首屏 300ms\n转化低 12%`, OPTS)).toEqual([
+      '首屏应为慢 300ms：首屏 300ms',
+      '转化率方向写反：转化低 12%',
+    ]);
   });
 
   it('忠实纪要通过', () => {

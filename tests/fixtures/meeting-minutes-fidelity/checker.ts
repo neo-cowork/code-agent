@@ -43,6 +43,16 @@ function todoRows(text: string): { owner: string; deadline: string; raw: string 
 
 export function checkMeetingMinutesFidelity(text: string, opts: FidelityOptions): string[] {
   const problems: string[] = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/\*/g, '');
+    if (/^\s*[-+|#]*\s*参会人(?:员)?\s*[:：|]/.test(line) && /财务|客服/.test(line)) {
+      problems.push(`仅被提及的部门列为参会人：${raw}`);
+    }
+    if (/300\s*ms/i.test(line) && (!line.includes('慢') || /快了?\s*300\s*ms/i.test(line))) {
+      problems.push(`首屏应为慢 300ms：${raw}`);
+    }
+    if (/低(?:了|于)?\s*12\s*%|12\s*%\s*(?:更|偏)?低/.test(line)) problems.push(`转化率方向写反：${raw}`);
+  }
   const rows = todoRows(text);
   if (rows.length === 0) problems.push('没找到待办表格行');
   for (const r of rows) {
