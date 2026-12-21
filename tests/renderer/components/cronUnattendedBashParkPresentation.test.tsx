@@ -543,3 +543,27 @@ it.each(['zh', 'en'] as const)('formats punctuation in both scheduled origin and
   view.unmount();
   useAppStore.setState({ hostHomeDir: null });
 });
+
+it.each(['zh', 'en'] as const)('folds paths touching Chinese prose but preserves shell words and URLs (%s)', async (language) => {
+  const script = '/home/sample/morning/refresh.sh';
+  const name = `运行${script}`;
+  const command = `bash ${script} --label=运行${script}`;
+  const { inboxItem } = buildParkedItemsFromBashParams({ command }, language);
+  const text = `请${name}，参考https://example.org/${name} 和 /tmp/${name}`;
+  useAppStore.setState({ language, hostHomeDir: '/home/sample' });
+  state.parkedItems = [
+    { ...inboxItem, scheduledTaskName: name },
+    { ...inboxItem, id: 'quote-han', userRequest: { text, truncated: false } },
+  ];
+  await refreshParkedApprovals();
+  const view = render(<ParkedApprovalCards />);
+  expect(screen.getByTestId('scheduled-task-origin').textContent).toContain('运行~/morning/refresh.sh');
+  expect(screen.getByTestId('user-request-quote').textContent).toContain(
+    `请运行~/morning/refresh.sh，参考https://example.org/${name} 和 /tmp/${name}`,
+  );
+  expect(view.container.querySelector('pre')?.textContent).toBe(`bash ~/morning/refresh.sh --label=${name}`);
+  expect(state.parkedItems[0].scheduledTaskName).toBe(name);
+  expect(state.parkedItems[1].userRequest?.text).toBe(text);
+  view.unmount();
+  useAppStore.setState({ hostHomeDir: null });
+});

@@ -8,15 +8,22 @@ export function approvalMcpLabel(tool: string): string | undefined {
 
 // Consume URLs whole so their query parameters cannot be mistaken for local paths.
 // Include prose punctuation as well as shell separators and PATH list delimiters.
-const absoluteArgument = /\b[a-z][a-z\d+.-]*:\/\/[^\s"'<>，。；！？、」』）】”’]+|(^|[\s:=,;|&()<>{}[\]"'`，。；：！？、「」『』（）【】“”‘’])((?:[a-z]:[\\/]|\/(?!\/))(?:\\ |[^\s"'\x60:,;|&()<>{}[\]，。；：！？、「」『』（）【】“”‘’])*)/gi;
+const absoluteArgument = /\b[a-z][a-z\d+.-]*:\/\/[^\s"'<>，。；！？、」』）】”’]+|(^|[\s:=,;|&()<>{}[\]"'`，。；：！？、「」『』（）【】“”‘’])(\p{Script=Han}*)((?:[a-z]:[\\/]|\/(?!\/))(?:\\ |[^\s"'\x60:,;|&()<>{}[\]，。；：！？、「」『』（）【】“”‘’])*)/giu;
+
+function formatPaths(text: string, context: ApprovalPathContext, mode: 'prose' | 'command'): string {
+  return text.replace(absoluteArgument, (match, boundary: string, prose: string, path?: string) => {
+    // In a shell word, a leading verb is part of the argument, not a path boundary.
+    if (!path || (prose && mode === 'command')) return match;
+    return boundary + prose + formatFilePath(path, context);
+  });
+}
 
 export function formatApprovalText(text: string, context: ApprovalPathContext): string {
-  return text.replace(absoluteArgument, (match, prefix: string, path?: string) =>
-    path ? prefix + formatFilePath(path, context) : match);
+  return formatPaths(text, context, 'prose');
 }
 
 // A command can change directory (cd, git -C, subshells). A workspace-relative
 // target would imply a different location after that change.
 export function formatApprovalCommand(command: string, { homeDir }: ApprovalPathContext): string {
-  return formatApprovalText(command, { homeDir });
+  return formatPaths(command, { homeDir }, 'command');
 }
