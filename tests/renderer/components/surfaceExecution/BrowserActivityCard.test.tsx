@@ -95,6 +95,17 @@ describe.each([true, false])('first delegated signal with collapsed=%s', collaps
     ['请在后台调研，打开两个页面让我看，再整理报价', 'show'],
     ['Compare prices: https://vercel.com and https://netlify.com', 'inline'],
     ['Please show these two pages side by side', 'show'],
+    ['请在后台调研三家供应商的官网，整理成报告给我看', 'inline'],
+    ['请在后台调研三家供应商的官网，把页面给我看', 'show'],
+    ['请对照分析这两个套餐页面的布局', 'show'],
+    ['请展示价格页面', 'show'],
+    ['请展示定价页', 'show'],
+    ['请展示页面上的价格', 'inline'],
+    ['请对照这两个价格页面的月费', 'inline'],
+    ['Show me the prices on these pages', 'inline'],
+    ['Show me the two plan pages', 'show'],
+    ['Compare the layouts of the two pricing pages', 'show'],
+    ['Compare prices on the two pricing pages and show me a report', 'inline'],
   ] as const)('routes first activity and managed startup for %s to %s', (content, expected) => {
     const id = `activity-${collapsed}-${content}`;
     useSessionStore.setState({ isHydratingSession: false, messages: [{ id, role: 'user', content, timestamp: 500 }] });

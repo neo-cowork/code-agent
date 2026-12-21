@@ -25,7 +25,12 @@ const background = /后台|\bin the background\b|without opening/i;
 const delegated = /委派|委托|派助手|\bdelegate\b/i;
 const negated = /(?:不要|不用|无需|别|don't|do not|never|no need to)\s*(?:再|自动|auto[- ]?)?(?:打开|展示|显示|查看|并排|对照|比较|对比|标注|验收|给我看|让我看|open|show|compare|annotate|inspect|review)/i;
 const compare = /对照|比较|对比|\bcompare\b/i;
-const comparisonData = /价格|月费|报价|费用|条款|套餐|\b(?:prices?|costs?|fees?|quotes?|terms|plans?)\b/i;
+// Normalize noun phrases before deciding intent. In “pricing page”, pricing
+// qualifies the page. In “prices on the page”, prices remain the object.
+const namedPage = /(?:价格|月费|报价|费用|条款|套餐|定价|报告|表格){1,3}(?:网页|页面|页)|\b(?:prices?|pricing|monthly|costs?|fees?|quotes?|terms|plans?|reports?|tables?)\s+pages?\b/gi;
+const comparisonData = /价格|月费|报价|费用|条款|套餐|定价|\b(?:prices?|costs?|fees?|quotes?|terms|plans?)\b/i;
+const resultNoun = /表格|清单|报告|汇总|结果|\b(?:tables?|reports?|summaries|results?)\b/i;
+const display = /给我看|让我看|展示|显示|查看|\bshow\b/i;
 const derivedOutput = /(?:只给我|给我|整理|生成|输出).{0,12}(?:报价|表格|清单|报告)|\b(?:only|just|prepare|return)\b.{0,32}\b(?:table|quotes?|report)\b/i;
 
 function hasBrowserTarget(text: string): boolean {
@@ -35,29 +40,30 @@ function hasBrowserTarget(text: string): boolean {
 function requestsView(clause: string): boolean {
   // “Open in the background” describes an operation, not a request for focus.
   if (negated.test(clause)) return false;
+  const target = hasBrowserTarget(clause);
+  if (target && !background.test(clause) && /打开|标注|验收|\b(?:open|annotate|inspect|review)\b/i.test(clause)) return true;
+  if (comparisonData.test(clause) || resultNoun.test(clause)) return false;
   if (/给我看|让我看|并排.*(?:看|对照|比较|对比)|\bside by side\b/i.test(clause)) return true;
-  if (background.test(clause) || !hasBrowserTarget(clause)) return false;
-  if (/打开|标注|验收|\b(?:open|annotate|inspect|review)\b/i.test(clause)) return true;
-  // Showing a value taken from a page doesn't require exposing the browser.
-  return /展示|显示|查看|\bshow\b/i.test(clause) && !comparisonData.test(clause);
+  return target && !background.test(clause) && display.test(clause);
 }
 
 // Both the early task signal and the later managed session must agree on who owns focus.
 function browserIntent(prompt: string): 'none' | 'inline' | 'show' {
   const text = prompt.replace(source, '<url>')
-    .replace(/(?:管理|商家|商户|卖家|运营|店铺|网站|系统|管理员)后台|后台(?=页面|首页|(?:管理|演示|登录|设置|详情)页)|官方网站|官网/g, '网站');
+    .replace(/(?:管理|商家|商户|卖家|运营|店铺|网站|系统|管理员)后台|后台(?=页面|首页|(?:管理|演示|登录|设置|详情)页)|官方网站|官网/g, '<site>')
+    .replace(namedPage, '<page>');
   const clauses = text.split(/[,，。！？;；!?]|\.\s+|\bbut\b/i);
   const hasSource = hasBrowserTarget(text);
   if (hasSource && clauses.some(requestsView)) return 'show';
   const comparesData = compare.test(text) && comparisonData.test(text);
+  if (hasSource && (comparesData || display.test(text))) return 'inline';
   if ((hasSource || comparesData) && derivedOutput.test(text)) return 'inline';
-  if (hasSource && comparesData) return 'inline';
   if (hasSource && (background.test(text) || delegated.test(text))) return 'inline';
 
   // A plain comparison needs a page as its object. Bare source lists stay inline.
   if (clauses.some(clause => !negated.test(clause) && compare.test(clause) && page.test(clause)
     && !/\b(?:on|from|at|across|via|using)\b.*\b(?:sites?|websites?|pages?)\b/i.test(clause))) return 'show';
-  const siteTask = /(?:用|启动|通过|在|去).{0,8}(?:浏览器|网页|网站|website)|(?:调研|浏览|访问|查找|核对|修改|调整|更改).{0,60}(?:浏览器|网页|网站|website|<url>)|(?:网页|网站|website).{0,24}(?:设置|配置|报价|价格|订单|调研)/i;
+  const siteTask = /(?:用|启动|通过|在|去).{0,8}(?:浏览器|网页|网站|<site>|website)|(?:调研|浏览|访问|查找|核对|修改|调整|更改).{0,60}(?:浏览器|网页|网站|<site>|website|<url>)|(?:网页|网站|<site>|website).{0,24}(?:设置|配置|报价|价格|订单|调研)/i;
   const englishSiteTask = /\b(?:research|visit|change|update|adjust|configure)\b.{0,60}(?:<url>|\b(?:websites?|sites?|admin portal)\b)|\b(?:websites?|sites?|admin portal)\b.{0,32}\bsettings\b/i;
   const operation = /下载|填(?:写|报)?.{0,8}表|查(?:看|询)?订单|\b(?:download|fill (?:in |out )?(?:the |a )?form|check (?:my )?orders?|(?:use|using|via|in) (?:the |a )?(?:neo )?(?:managed )?(?:browser|chrome))/i;
   return (hasSource && (compare.test(text) || negated.test(text))) || siteTask.test(text) || englishSiteTask.test(text) || operation.test(text)
