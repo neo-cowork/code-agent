@@ -116,7 +116,7 @@ export const ProjectConfigRail: React.FC<ProjectConfigRailProps> = ({
         const localized = localizeRole(entry.roleId, { name: entry.displayName ?? '', profession: entry.profession });
         return {
           id: entry.roleId,
-          label: resolveRoleName(entry.roleId, language),
+          label: resolveRoleName(entry, language),
           description: localizeBuiltinRoleCopy(entry.roleId, { description: entry.description }, language).description || undefined,
           icon: entry.icon,
           profession: localized.profession || undefined,

@@ -91,11 +91,13 @@ export function useRoleLabels(): RoleLabels {
 }
 
 export function resolveRoleName(
-  roleId: string,
+  role: string | RolePanelEntry,
   language: 'zh' | 'en',
   names: RoleLabels = useRoleLabelsStore.getState().names[language],
 ): string {
-  return Object.hasOwn(names, roleId) ? names[roleId] : resolveRoleLabel(roleId, language);
+  // A freshly listed entry is authoritative even if the shared cache has since changed.
+  if (typeof role !== 'string') return buildRoleName(role, language);
+  return Object.hasOwn(names, role) ? names[role] : resolveRoleLabel(role, language);
 }
 
 export function useRoleName(language: 'zh' | 'en') {

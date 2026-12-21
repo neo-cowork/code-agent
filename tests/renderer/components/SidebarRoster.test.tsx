@@ -83,7 +83,11 @@ describe('SidebarRoster', () => {
   it('shows work before profession before description and updates running expert dots', async () => {
     const rows = await mount([role('a', { lastWork: 'Finished', profession: 'Analyst' }), role('b', { profession: 'Editor' }), role('c')]);
     for (const line of ['Finished', 'Editor', 'Research']) expect(rows.getByText(line)).toBeTruthy();
-    const session = { id: 'one', status: 'running', metadata: { expertThread: { roleId: 'b', setAt: 1 } } } as SessionWithMeta;
+    const session: SessionWithMeta = {
+      id: 'one', title: 'Review', status: 'running', modelConfig: useAppStore.getState().modelConfig,
+      createdAt: 1, updatedAt: 1, messageCount: 1, turnCount: 1,
+      metadata: { expertThread: { roleId: 'b', setAt: 1 } },
+    };
     act(() => useSessionStore.setState({ sessions: [session] }));
     expect(rows.getByTestId('sidebar-roster-b').contains(rows.getByTitle('正在工作'))).toBe(true);
     act(() => useSessionStore.setState({ sessions: [{ ...session, status: 'idle' }] }));
