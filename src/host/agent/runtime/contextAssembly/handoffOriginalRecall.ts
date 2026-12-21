@@ -103,6 +103,30 @@ export function applyAutoHandoffOriginalRecall(
   return `${AUTO_HANDOFF_PREFIX}${preloaded ? DIRECT_GUIDANCE : DEFERRED_GUIDANCE}${normalized.slice(AUTO_HANDOFF_PREFIX.length)}`;
 }
 
+// Keep the answer rule close to the result even when a long retained tail
+// separates the handoff from the user's question. Never persist this note.
+export function recallAnswerReminder(ctx: ContextAssemblyCtx): string | undefined {
+  const { goalMode, messages, memoryMode } = ctx.runtime;
+  if (!goalMode || memoryMode !== 'auto') return;
+  const succeeded = new Set<string>();
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.visibility === 'rewound' || message.isMeta) continue;
+    if (message.role === 'user') break;
+    for (const result of message.toolResults ?? []) {
+      if (result.success) succeeded.add(result.toolCallId);
+    }
+    if (!message.toolCalls?.some(call => call.name === EPISODIC_RECALL_NAME && call.arguments?.session_scope === 'current' && succeeded.has(call.id))) continue;
+    if (!messages.some(m => m.role === 'system' && !m.isMeta && m.visibility !== 'rewound'
+      && m.compaction?.source === 'auto_threshold')) return;
+    return 'For a request to quote an earlier message verbatim, answer and complete in the language of that question. '
+      + 'Use only the original quote if found. If results are empty, unrelated, or repeat the question, '
+      + 'use only this sentence in the user’s language: “I searched this chat and could not find the requested text.” '
+      + 'Do not characterize the rest of the conversation. Copy that same user-facing answer into the completion summary. '
+      + 'Keep all technical details of the lookup in the evidence field only.';
+  }
+}
+
 // Force-final and model fallback can remove tools after message assembly.
 export function reconcileHandoffTools(
   messages: { role: string; content: unknown }[],

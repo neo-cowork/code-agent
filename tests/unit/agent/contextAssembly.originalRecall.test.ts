@@ -232,6 +232,22 @@ describe('ContextAssembly original-recall handoff delivery', () => {
     expect(String(deliveredHandoff!.content)).toContain('session_scope="current"');
   });
 
+  it.each([true, false])('projects a transient answer rule only after a successful lookup (%s)', async success => {
+    const ctx = buildRuntimeContext(buildLongHistory(), { goalMode: { allowsSwarm: () => false } });
+    const assembly = new ContextAssembly(ctx as never);
+    await assembly.checkAndAutoCompress();
+    ctx.messages.push(
+      buildMessage('90', 'user', 'What did I paste?'),
+      { ...buildMessage('91', 'assistant', ''), toolCalls: [{ id: 'r', name: 'EpisodicRecall', arguments: { query: 'incident', session_scope: 'current' } }] },
+      { ...buildMessage('92', 'tool', 'result'), toolResults: [{ toolCallId: 'r', success, output: '{"total":0,"snippets":[]}' }] },
+    );
+    const hasNote = async () => (await assembly.buildModelMessages()).some(m =>
+      m.role === 'system' && String(m.content).includes('I searched this chat and could not find the requested text.'));
+    expect(await hasNote()).toBe(success);
+    ctx.messages.push(buildMessage('93', 'user', 'Next question'));
+    expect(await hasNote()).toBe(false);
+  });
+
   it('replaces stored guidance for preloaded recall and removes it on fallback', async () => {
     const ctx = buildRuntimeContext(buildLongHistory(), { goalMode: { allowsSwarm: () => false } });
     const assembly = new ContextAssembly(ctx as never);

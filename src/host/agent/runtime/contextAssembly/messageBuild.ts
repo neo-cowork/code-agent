@@ -98,7 +98,7 @@ import { applyHistoricalImageBudget } from './imageBudget';
 import { projectReadTranscriptEntries } from '../../../context/readResultProjection';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
 import { flattenTransparentImagesInModelMessages } from '../../../services/media/visionImageAlpha';
-import { applyAutoHandoffOriginalRecall, canUseOriginalRecallForRun } from './handoffOriginalRecall';
+import { applyAutoHandoffOriginalRecall, canUseOriginalRecallForRun, recallAnswerReminder } from './handoffOriginalRecall';
 
 export { formatArtifactRepairToolResultContent } from './artifactRepairProjection';
 export {
@@ -810,6 +810,9 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
   for (const advisoryBlock of ctx.runtime.turn.advisoryTailBlocks) {
     tailWorking = appendPromptBlockWithinBudget(tailWorking, advisoryBlock, 'advisory turn note', ctx);
   }
+
+  const recallNote = recallAnswerReminder(ctx);
+  if (recallNote) tailWorking = appendPromptBlockWithinBudget(tailWorking, recallNote, 'recall answer', ctx);
 
   // 尾巴内容 = 合并视图里稳定前缀之后的部分（trim 前切出，稳定前缀字节不动）
   const dynamicTailContent = tailWorking.slice(stableSystemPrompt.length).trim();
