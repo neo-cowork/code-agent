@@ -8,6 +8,7 @@ import { useSessionStore } from '../stores/sessionStore';
 import { isSecondaryPageActive } from '../utils/secondaryPageActive';
 import { useWorkbenchFocusStore } from '../stores/workbenchFocusStore';
 import { useCronStore } from '../stores/cronStore';
+import { useTaskNoticeStore } from '../stores/taskNoticeStore';
 import { toast } from './useToast';
 import { createMissedAlertQueue } from './missedAlertsOnReturn';
 import ipcService from '../services/ipcService';
@@ -197,6 +198,20 @@ export function useCronOsNotification(
         urgent: event.urgent === true,
         failure: event.failure === true,
         viewingSession: isViewingSession(event),
+        ...(event.chatNotice ? {
+          chatNotice: true,
+          onForeground: () => {
+            const task = event.chatNotice;
+            if (task?.kind !== 'completed' || !event.sessionId
+              || isSecondaryPageActive(useAppStore.getState())
+              || useWorkbenchFocusStore.getState().workbenchFocused
+              || useSessionStore.getState().currentSessionId === event.sessionId) return;
+            useTaskNoticeStore.getState().complete({
+              id: event.id, sessionId: event.sessionId, title: task.title, duration: task.duration,
+              open: () => onOpenSessionRef.current(event.sessionId),
+            });
+          },
+        } : {}),
         onOpen: () => { void routeClick(event); },
         openLabel: copyRef.current.failureToastView,
       });
@@ -296,7 +311,7 @@ export function useCronOsNotification(
         recent.delete(event.id);
         recent.set(event.id, event);
         if (recent.size > RECENT_EVENT_LIMIT) recent.delete(recent.keys().next().value as string);
-        missedRef.current.record(event, windowAttended());
+        if (!event.chatNotice) missedRef.current.record(event, windowAttended());
         // 带 dedupeKey 的审批且此刻横幅不会被「正看着该会话」压掉：按会话攒一个折叠窗再发。
         // 无键的 urgent（设计/画布确认、提问等）不是审批、也撤不回，照旧立刻单发。
         const needsInput = event.urgent === true && event.failure !== true && !!event.dedupeKey;

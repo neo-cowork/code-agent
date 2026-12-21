@@ -148,7 +148,7 @@ export interface RecordedNotification extends Pick<NotificationShowEvent, 'sessi
   delivery: 'sent' | 'dry_run';
 }
 
-interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessionIds'> {
+interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessionIds' | 'chatNotice'> {
   id: string;
   title: string;
   body: string;
@@ -557,6 +557,7 @@ class NotificationService implements Disposable {
       delivery: {
         urgent: true,
         markSessionUnread: true,
+        chatNotice: { kind: 'decision' },
         ...(data.dedupeKey ? { dedupeKey: data.dedupeKey } : {}),
         ...(data.tool ? { tool: data.tool } : {}),
       },
@@ -607,8 +608,10 @@ class NotificationService implements Disposable {
       logger.info('Notification not delivered', { reason: 'intent-blocked-by-policy', intent });
       return;
     }
-    // 失败类通知不受焦点门限制：用户盯着别的会话时也不能错过失败。
-    if (!this.shouldNotify(options?.force || intent === 'task_failed')) return;
+    // A focused window may be showing a different conversation. The renderer owns that check.
+    const chatTurn = !!data.sessionId && !data.jobId && !data.code && !data.incomplete
+      && (options?.userInitiated === true || data.succeeded === false);
+    if (!this.shouldNotify(options?.force || chatTurn || intent === 'task_failed')) return;
 
     const { sessionTitle, summary, duration, toolsUsed } = data;
 
@@ -651,6 +654,13 @@ class NotificationService implements Disposable {
       title,
       body: body.trim(),
       delivery: {
+        ...(chatTurn ? {
+          chatNotice: failed ? { kind: 'failed' as const } : {
+            kind: 'completed' as const,
+            title: sanitizeNotificationText(localizeCronSessionTitle(sessionTitle, locale), 120, { omitIds: true }),
+            ...(duration && Number.isFinite(duration) && duration > 0 ? { duration: this.formatDuration(duration, locale) } : {}),
+          },
+        } : {}),
         ...(data.jobId ? { jobId: data.jobId } : {}),
         ...(data.code ? { code: data.code } : {}),
         ...(data.siteOrigin ? { siteOrigin: data.siteOrigin } : {}),
