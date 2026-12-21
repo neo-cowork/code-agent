@@ -191,13 +191,14 @@ function fallbackHandoffName(): string {
 }
 
 // Preserve the output noun when the conversion target has more modifiers than fit.
-function conversionTitle(target: string): string {
-  const phrase = target.split(/[,;.!?]|\s+(?:and|with|for|to|in|using)\s+/i, 1)[0].trim();
+function outputTitle(action: string, target: string): string {
+  const phrase = target.split(/[,;.!?]|\s+(?:and\s+(?:then|send|share|save|write|export|email|publish|upload|show|give|return)|with|for|to|in|using)\s+/i, 1)[0].trim();
   const words = phrase.split(' ');
   const article = /^(?:a|an|the)$/i.test(words[0]) ? words.shift() : undefined;
   let title = '';
   for (let start = words.length - 1; start >= 0; start--) {
-    const candidate = ['Create', article, ...words.slice(start)].filter(Boolean).join(' ');
+    if (/^(?:and|or|&)$/i.test(words[start])) continue;
+    const candidate = [action, article, ...words.slice(start)].filter(Boolean).join(' ');
     if (!words[start] || Array.from(candidate).length > HANDOFF_TITLE_MAX_CODE_POINTS) break;
     title = candidate;
   }
@@ -234,9 +235,12 @@ function handoffTitle(userText: string, invocation?: RuntimeContext['turn']['act
   const body = slashSkill ? phrase.replace(/^[\s:：,，]+/u, '').replace(/^to\s+/i, '') : phrase;
   // A conversion request often spends the entire title budget on the input filename.
   const output = slashSkill && body.match(/\band\s+(?:turn|convert|transform)\s+(?:it|them)\s+into\s+(.+)$/i);
-  const cleaned = output && Array.from(body).length > HANDOFF_TITLE_MAX_CODE_POINTS
-    ? conversionTitle(output[1])
-    : body;
+  const direct = slashSkill && body.match(/^(create|make|build|draft|generate|prepare|design|produce|write)\s+(.+)$/i);
+  let cleaned = body;
+  if (Array.from(body).length > HANDOFF_TITLE_MAX_CODE_POINTS) {
+    if (output) cleaned = outputTitle('Create', output[1]);
+    else if (direct) cleaned = outputTitle(direct[1], direct[2]);
+  }
   const chars = Array.from(cleaned);
   let title = cleaned;
   if (chars.length > HANDOFF_TITLE_MAX_CODE_POINTS) {

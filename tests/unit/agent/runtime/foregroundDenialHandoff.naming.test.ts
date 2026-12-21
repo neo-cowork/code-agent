@@ -296,6 +296,8 @@ describe('slash skill handoff titles', () => {
     ['en', 'Use the /ppt skill (corporate style, just do it directly): read 会议纪要.md and turn it into a 5-slide deck.', 'Create a 5-slide deck'],
     ['en', 'Use the /ppt skill (corporate style, just do it directly): read 会议纪要.md and turn it into a 5-slide presentation.', 'Create a presentation'],
     ['en', 'Use the /ppt skill (corporate style, just do it directly): read 会议纪要.md and turn it into a 5-slide corporate deck.', 'Create a corporate deck'],
+    ['en', '/ppt Create a 5-slide presentation', 'Create a presentation'],
+    ['en', 'Use the /ppt skill: read notes.md and turn it into a sales and marketing deck.', 'Create a marketing deck'],
     ['zh', '请使用 /ppt 技能（企业风格，不需要向我确认，直接做就好）：读取会议纪要.md，制作五页演示文稿。', '读取会议纪要.md，制作五页演示文稿'],
     ['en', 'Use the /ppt skill (corporate style, just do it directly): read notes-a.md and summarize the findings.', 'read notes-a.md'],
     ['en', '/ppt Summarize notes with the weekly numbers', 'Summarize notes'],
