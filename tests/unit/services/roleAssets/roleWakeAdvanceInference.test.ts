@@ -66,6 +66,7 @@ describe('cadence wakeRole', { timeout: 120_000 }, () => {
     ['Weekly report reviewed.', 'No TODOs left.'],
     ['无遗留 TODO', '周报已读。<rationale>需要确认。</rationale><basis></basis><rationale>未完成的动作属于他人职责。</rationale>'],
     ...[
+      '无遗留待办（“no remaining TODOs”是否定表述，不是待办）。', 'This is a status update, not a TODO.',
       '待办：上传任务已完成。', 'TODO: upload of the weekly report is completed.',
       '待办：同步流程已完成。', 'TODO: report export has been completed.',
       '待办：检查周报这一项已完成。', 'TODO: verify upload — task completed.',
@@ -143,6 +144,8 @@ describe('wake advance signals', () => {
     ['下一步需要确保测试都通过', '确保测试都通过'],
     ['待办：通知团队上传任务已完成。', '待办：通知团队上传任务已完成'],
     ['TODO: notify the team that the upload is completed.', 'TODO: notify the team that the upload is completed.'],
+    ['这不是待办；待办：发送周报', '待办：发送周报'],
+    ['This is not a TODO. TODO: send B', 'TODO: send B'],
     ['待办：做完周报', '待办：做完周报'],
     ['TODO: bump version to 2.0', 'TODO: bump version to 2.0'],
     ['TODO: set retries to 0', 'TODO: set retries to 0'],
