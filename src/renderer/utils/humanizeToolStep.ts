@@ -2,9 +2,11 @@ import { cloudBudgetBlockSchema } from '@shared/ipc/schemas/cloudQueue';
 import { EXCEL_READ_ACTIONS, EXCEL_WRITE_ACTIONS } from '@shared/constants/excelActions';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '@shared/constants/tools';
 import { describeHelperOutcomes, type HelperOutcome } from './helperOutcomeCopy';
+import { bashCommandNames } from './bashCommandNames';
 import { skillDisplayName } from './skillDisplayName';
 import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
+import { fileGlobStepLabel } from './fileGlobStepLabel';
 import { isHtmlMarkupSearch } from './htmlPreviewSearch';
 import { spawnLabel } from './agentRoleLabel';
 import { SELF_WAKE_TOOL_NAMES, selfWakeStepSentence } from './selfWakeCopy';
@@ -471,8 +473,7 @@ export function usableBashDescription(
     const loweredCommand = command.toLowerCase();
     if (lowered.length >= 3 && loweredCommand.includes(lowered)) return undefined;
     if (loweredCommand.length >= 3 && lowered.includes(loweredCommand)) return undefined;
-    const firstWord = command.split(/\s+/)[0];
-    if (firstWord && mentionsRawToolName(text, firstWord.replace(/^.*[\\/]/, ''))) return undefined;
+    if (bashCommandNames(command).some(word => mentionsRawToolName(text, word))) return undefined;
   }
   return text;
 }
@@ -589,14 +590,13 @@ function buildToolStep(
   }
 
   if (isHtmlMarkupSearch(name, args)) return (status === 'completed' ? t.toolStepHumanize : t.toolStepHumanize.statusForms[status]).searchFallback;
+  const pattern = typeof args?.pattern === 'string' ? args.pattern.trim() : '';
   // Stored and live rows can carry an English host default with a Chinese query.
   // The query's script must not make that English sentence eligible as a zh title.
   if (status === 'completed' && !matchesUiScript('Search in files', t)) {
     if (name === 'Glob' && /^(?:Find files(?: matching .+)?)$/s.test(shortDescription ?? '')) {
-      const extension = /(?:^|\/)\*\.([a-z\d]+)$/i.exec(firstString(args ?? {}, ['pattern']) ?? '')?.[1];
-      return extension
-        ? t.automationPresentation.findExtension.replace('{extension}', extension)
-        : t.automationPresentation.browseFiles;
+      return fileGlobStepLabel(pattern, t.automationPresentation, true)
+        ?? t.automationPresentation.browseFiles;
     }
     if (name === 'Grep' && /^(?:Search in files|Search for ".*")$/s.test(shortDescription ?? '')) {
       const query = firstString(args ?? {}, ['pattern', 'query']);
@@ -605,16 +605,9 @@ function buildToolStep(
   }
 
   if (toolKind === 'search') {
-    const pattern = typeof args?.pattern === 'string' ? args.pattern.trim() : '';
-    // Recognize file selection syntax, not ordinary words or content regexes.
-    const fileGlob = /[*?]/.test(pattern) && /^[\w./{}[\],?*!-]+$/.test(pattern)
-      && !/[^/]\.\*[^/]/.test(pattern);
-    if (fileGlob || /^(?:\.\*|\^\.\*\$)$/.test(pattern)) {
-      const extension = /(?:^|\/)\*\.([a-z\d]+)$/i.exec(pattern)?.[1];
-      return extension
-        ? t.automationPresentation.findExtension.replace('{extension}', extension)
-        : t.automationPresentation.browseFiles;
-    }
+    const completedGlob = status === 'completed' && (name === 'Glob' || name === 'glob');
+    const label = fileGlobStepLabel(pattern, t.automationPresentation, completedGlob);
+    if (label) return label;
   }
 
   if (toolKind === 'bash') {
