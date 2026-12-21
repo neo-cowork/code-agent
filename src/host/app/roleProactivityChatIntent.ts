@@ -13,14 +13,34 @@ const DO_NOT_DISTURB_RE =
 const END_TIME_REPLY_RE =
   /^(?:到|直到)?(?:次日|第二天|明天)?(?:凌晨|早上|早晨|明早|明晨|上午|中午|下午|晚上)?\s*(?:[零一二两三四五六七八九十\d]{1,3}点(?:半|[零一二三四五六七八九十\d]{1,3}分?)?|\d{1,2}[:：]\d{2})(?:结束|恢复)?[吧啊呀哦]?[。！!.]*$/;
 
+function translationSentenceCount(header: string): number {
+  const count = header.match(/(\d{1,9}|[一二两三四五六七八九]?十[一二两三四五六七八九]?|[一二两三四五六七八九])\s*句/)?.[1];
+  if (!count) return 1;
+  if (/^\d+$/.test(count)) return Number(count) || 1;
+  const digits = '零一二三四五六七八九';
+  const [tens, units] = count.replace('两', '二').split('十');
+  if (units === undefined) return digits.indexOf(tens);
+  return digits.indexOf(tens || '一') * 10 + digits.indexOf(units || '零');
+}
+
 function hasDirectQuietRequest(text: string): boolean {
   const unquoted = text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'/g, ' ');
-  // Only consume a second sentence when the translation request explicitly includes it.
-  const direct = unquoted
-    .replace(/(?:[两二2]句(?:话)?(?:翻译|译成|译为)|翻译(?:下面|以下)?[两二2]句)[^。！？!?；;：:\n]{0,40}[：:\s]\s*[^。！？!?；;\n]+[。！？!?；;\n]+\s*[^。！？!?；;\n]*/g, ' ')
-    .replace(/(?:翻译|译成|译为|translate\b)[^。！？!?；;：:\n]{0,40}[：:\s]\s*[^。！？!?；;\n]*/gi, ' ')
-    .replace(/(?:便签|留言|纸条|备忘录)[^。！？!?；;：:\n]{0,20}(?:内容|正文|写上|写着)(?:是|为)?[：:\s]\s*[^。！？!?；;\n]*/g, ' ');
-  return DO_NOT_DISTURB_RE.test(direct);
+  // Skip only the requested source sentences. A later sentence can be a direct request.
+  const translation = /(?:[一二两三四五六七八九十\d]{1,9}\s*句(?:话)?\s*)?(?:翻译|译成|译为|translate\b)[^。！？!?；;：:\n]{0,40}[：:\s]\s*/gi;
+  const sentence = /[^。！？!?；;\n]+[。！？!?；;\n]*\s*/y;
+  let direct = '';
+  let start = 0;
+  for (let header = translation.exec(unquoted); header; header = translation.exec(unquoted)) {
+    direct += unquoted.slice(start, header.index) + ' ';
+    sentence.lastIndex = translation.lastIndex;
+    for (let left = translationSentenceCount(header[0]); left > 0 && sentence.test(unquoted); left--) {
+      translation.lastIndex = sentence.lastIndex;
+    }
+    start = translation.lastIndex;
+  }
+  direct += unquoted.slice(start);
+  const outsideNotes = direct.replace(/(?:便签|留言|纸条|备忘录)(?:\s*[：:]|[^。！？!?；;：:\n]{0,20}(?:内容|正文|写上|写着)(?:是|为)?[：:\s])\s*[^。！？!?；;\n]*/g, ' ');
+  return DO_NOT_DISTURB_RE.test(outsideNotes);
 }
 
 export function isRoleProactivityChatIntent(
