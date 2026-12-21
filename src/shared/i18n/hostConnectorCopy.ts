@@ -17,6 +17,7 @@ type ReadReceiptCopy = {
 type HostConnectorCopy = {
   separator: string;
   noSubject: string;
+  weekdays: readonly string[];
   now: (time: string, zone: string) => string;
   appleScriptFailure: {
     not_authorized: string;
@@ -85,6 +86,7 @@ const copy: Record<Locale, HostConnectorCopy> = {
   zh: {
     separator: '：',
     noSubject: '(无主题)',
+    weekdays: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
     now: (time, zone) => `现在：${time}；时区：${zone}。以下时间均按该时区显示。`,
     appleScriptFailure: {
       not_authorized: '请在系统设置中允许 Neo 访问此应用。',
@@ -181,6 +183,7 @@ const copy: Record<Locale, HostConnectorCopy> = {
   en: {
     separator: ': ',
     noSubject: '(no subject)',
+    weekdays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
     now: (time, zone) => `Now: ${time}. Time zone: ${zone}. Times below use this time zone.`,
     appleScriptFailure: {
       not_authorized: 'Allow Neo to access this app in System Settings.',
