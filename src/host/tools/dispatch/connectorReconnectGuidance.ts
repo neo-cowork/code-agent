@@ -88,7 +88,11 @@ function platformUnsupportedExit(connectorId: string, locale: 'en' | 'zh'): Conn
 }
 
 /** Both protocol dispatch paths preserve the failure and add its missing exit. */
-export function withConnectorReconnectGuidance<T>(toolName: string, result: ToolResult<T>): ToolResult<T> {
+export function withConnectorReconnectGuidance<T>(
+  toolName: string,
+  result: ToolResult<T>,
+  requestLanguage?: 'zh' | 'en',
+): ToolResult<T> {
   const connectorId = findConnectorIdForToolName(toolName);
   if (!connectorId) return result;
   const status = result.meta?.status as { connected?: boolean; unavailable?: boolean; readiness?: string; detailCode?: NativeConnectorDetailCode } | undefined;
@@ -120,12 +124,20 @@ export function withConnectorReconnectGuidance<T>(toolName: string, result: Tool
       : 'Connector call needs reconnection',
     { connectorId, toolName, reason },
   );
-  const locale = getHostUiLocale();
+  const uiLocale = getHostUiLocale();
   const notConnected = reason === 'not-enabled-or-registered' || (reason === 'status-not-connected' && status?.unavailable === true);
-  const copy = getConnectorReconnectCopy(locale);
-  const exit = reason === 'platform-unsupported' ? platformUnsupportedExit(connectorId, locale)
-    : reason === 'status-unchecked' || reason === 'access-probe-denied' ? connectorAccessExit(connectorId, reason, copy)
-    : notConnected ? notConnectedExit(connectorId, copy) : reconnectExit(copy.reconnect);
+  const exitFor = (locale: 'zh' | 'en'): ConnectorExit => {
+    if (reason === 'platform-unsupported') return platformUnsupportedExit(connectorId, locale);
+    const copy = getConnectorReconnectCopy(locale);
+    if (reason === 'status-unchecked' || reason === 'access-probe-denied') {
+      return connectorAccessExit(connectorId, reason, copy);
+    }
+    return notConnected ? notConnectedExit(connectorId, copy) : reconnectExit(copy.reconnect);
+  };
+  const uiExit = exitFor(uiLocale);
+  const exit = requestLanguage && requestLanguage !== uiLocale
+    ? { userMessage: uiExit.userMessage, error: exitFor(requestLanguage).error }
+    : uiExit;
   if (result.ok) {
     // 输出只留事实；给模型的指引放 meta.modelGuidance（经 serializeToolResultsForModel 仍进模型 JSON）。
     if (typeof result.output !== 'string' || (typeof existing === 'string' && hasGuidance(existing))) return result;
