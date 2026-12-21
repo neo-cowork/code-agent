@@ -274,6 +274,11 @@ export class ParallelAgentCoordinator extends EventEmitter {
           const taskResult = await this.executeTask(
             task,
             (snapshot) => {
+              if (this.durableController) {
+                // Keep private previews on the existing local channel, outside graph/session evidence.
+                this.emit('task:progress', { taskId: task.id, role: task.role, snapshot });
+                return;
+              }
               progressQueue = progressQueue.then(() => graphContext.progress({
                 legacyEvent: 'task:progress',
                 snapshot: snapshot as unknown as GraphJsonValue,
@@ -286,8 +291,10 @@ export class ParallelAgentCoordinator extends EventEmitter {
           await progressQueue;
           return {
             status: taskResult.cancelled ? 'cancelled' : taskResult.success ? 'completed' : 'failed',
-            output: this.serializeTaskResult(taskResult),
-            error: taskResult.error,
+            // Team recovery and dependency prompts use the private checkpoint and completedTasks.
+            ...(this.durableController
+              ? { error: taskResult.success ? undefined : 'TEAM_TASK_FAILED' }
+              : { output: this.serializeTaskResult(taskResult), error: taskResult.error }),
             retryable: false,
             sideEffectState: 'confirmed',
           };
