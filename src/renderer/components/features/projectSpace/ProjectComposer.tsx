@@ -18,6 +18,7 @@ import type { Project } from '@shared/contract/project';
 import { SKILL_CHANNELS } from '@shared/ipc/channels';
 import { generateMessageId } from '@shared/utils/id';
 import { truncateAtWordBoundary } from '@shared/utils/truncateAtWordBoundary';
+import { useProjectComposerReturn } from '../../../hooks/usePageReturn';
 import { useI18n } from '../../../hooks/useI18n';
 import { toast } from '../../../hooks/useToast';
 import { useComposerStore, spaceScopeKey } from '../../../stores/composerStore';
@@ -25,8 +26,9 @@ import { useProjectChatSeedStore } from '../../../stores/projectChatSeedStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useSkillStore } from '../../../stores/skillStore';
 import { invokeSkillIPCOrThrow } from '../../../services/invokeSkillIPC';
+import { readSessionRuntimeModelState } from '../../../utils/ensureModelConfigured';
 import { createLogger } from '../../../utils/logger';
-import { isBackendCurrentlyOffline, markLastSendOfflineFailure } from '../../../utils/offlineSend';
+import { markLastSendOfflineFailure } from '../../../utils/offlineSend';
 import { getServerReconnectingMessage } from '../../../utils/serverConnectionMonitor';
 import { ChatInput } from '../chat/ChatInput';
 import { deriveSkillLibraryId } from '../chat/ChatInput/slashPickerModel';
@@ -82,6 +84,7 @@ async function mountSelectedSkillsForSession(
 }
 
 export const ProjectComposer: React.FC<ProjectComposerProps> = ({ project }) => {
+  useProjectComposerReturn(project?.id);
   const [sending, setSending] = useState(false);
   const { t } = useI18n();
 
@@ -109,7 +112,10 @@ export const ProjectComposer: React.FC<ProjectComposerProps> = ({ project }) => 
         preserveSecondaryPages: true,
       });
       if (!session) {
-        if (useSessionStore.getState().error === getServerReconnectingMessage() || isBackendCurrentlyOffline()) {
+        if (
+          useSessionStore.getState().error === getServerReconnectingMessage()
+          || await readSessionRuntimeModelState(null, { allowCloudManaged: false }) === 'offline'
+        ) {
           markLastSendOfflineFailure(envelope.clientMessageId);
         }
         return false;

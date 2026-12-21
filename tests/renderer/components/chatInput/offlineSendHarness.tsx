@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, cleanup, fireEvent, screen } from '@testing-library/react';
-import { afterEach, beforeEach, vi } from 'vitest';
+import { afterEach, beforeEach, type Mock, vi } from 'vitest';
 import { createHttpCodeAgentAPI, createHttpDomainAPI } from '../../../../src/renderer/api/httpTransport';
 import { clearFailedSend } from '../../../../src/renderer/stores/failedSendOutbox';
 import type { MessageAttachment } from '@shared/contract';
@@ -61,14 +61,14 @@ export const transport: {
   attachmentMissing: boolean;
   preflightOfflineRemaining: number;
   uploadedFileSize: number;
-  fetchMock: ReturnType<typeof vi.fn>;
+  fetchMock: Mock<typeof fetch>;
 } = {
   mode: 'online',
   runPayloads: [],
   attachmentMissing: false,
   preflightOfflineRemaining: 0,
   uploadedFileSize: 5,
-  fetchMock: vi.fn(),
+  fetchMock: vi.fn<typeof fetch>(),
 };
 
 function jsonOk(data: unknown): Response {
