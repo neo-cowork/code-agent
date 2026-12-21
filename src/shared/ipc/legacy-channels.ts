@@ -66,7 +66,6 @@ export const IPC_CHANNELS = {
   SETTINGS_TEST_API_KEY: 'settings:test-api-key',
   SETTINGS_GET_SERVICE_KEYS: 'settings:get-service-keys',
   SETTINGS_SET_SERVICE_KEY: 'settings:set-service-key',
-  SETTINGS_GET_INTEGRATION: 'settings:get-integration',
   SETTINGS_SET_INTEGRATION: 'settings:set-integration',
 
   // App channels

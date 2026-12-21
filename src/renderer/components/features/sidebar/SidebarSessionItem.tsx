@@ -353,6 +353,7 @@ export const SidebarSessionItem: React.FC<SidebarSessionItemProps> = ({
         {/* 标题：重命名模式 vs 普通 */}
         {isRenaming ? (
           <input
+            data-neo-owns-escape
             ref={renameInputRef}
             value={renameValue}
             onChange={(e) => setRenameValue(e.target.value)}

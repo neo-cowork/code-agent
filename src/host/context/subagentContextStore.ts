@@ -35,6 +35,7 @@ export interface SubagentContextRecord {
   lifecycle?: {
     status: 'running' | 'completed' | 'failed' | 'cancelled';
     displayName: string;
+    explicitName?: string | null;
     role?: string;
     task: string;
     background: boolean;

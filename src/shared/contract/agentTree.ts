@@ -79,6 +79,8 @@ export interface AgentTreeNode {
   id: string;
   role: string;
   displayName?: string;
+  /** Spawn name only. Null means explicitly unnamed, undefined means the source did not record it. */
+  explicitName?: string | null;
   /** Detached child that survives a failed primary run. */
   background?: boolean;
   /** Stable registry id retained when this node uses the execution-context id. */

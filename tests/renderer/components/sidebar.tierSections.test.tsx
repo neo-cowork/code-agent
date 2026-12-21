@@ -94,7 +94,6 @@ function renderList(overrides: Record<string, unknown> = {}): string {
     handleSetSidebarProjectStatus: vi.fn(),
     handleSetSidebarProjectDescription: vi.fn(),
     createWorkspaceChat: vi.fn(),
-    openWorkspacePreview: vi.fn(),
     sessionItemProps: {
       backgroundSessionMap: new Map(),
       sessionRuntimes: new Map(),

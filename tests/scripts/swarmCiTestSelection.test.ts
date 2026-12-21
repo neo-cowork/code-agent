@@ -9,6 +9,8 @@ const workflowsRoot = resolve(repoRoot, '.github/workflows');
 
 type WorkflowStep = { run?: string };
 type WorkflowJob = {
+  'timeout-minutes'?: number;
+  strategy?: { 'fail-fast'?: boolean; matrix?: { shard?: number[] } };
   if?: string;
   needs?: string[];
   'runs-on'?: string;
@@ -58,6 +60,13 @@ const preMergeRunCommands = readdirSync(workflowsRoot, { withFileTypes: true })
   .filter((run) => run.includes('vitest'));
 
 describe('pre-merge Vitest selection', () => {
+  it('keeps all four shards independent with room for slow merge groups', () => {
+    const unit = readWorkflow('swarm-ci.yml').jobs?.unit;
+    expect(unit?.strategy?.matrix?.shard).toEqual([1, 2, 3, 4]);
+    expect(unit?.strategy?.['fail-fast']).toBe(false);
+    expect(unit?.['timeout-minutes']).toBe(35);
+  });
+
   it('keeps platform-routed files selected by required jobs after excluding them from Ubuntu shards', () => {
     const swarm = readWorkflow('swarm-ci.yml');
     const unitRun = swarm.jobs?.unit?.steps?.find((step) => step.run?.includes('npx vitest run'))?.run ?? '';
