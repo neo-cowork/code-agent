@@ -315,9 +315,8 @@ export const GeneralSettings: React.FC = () => {
   const isAdmin = useAuthStore((state) => state.user?.isAdmin === true);
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('default');
   const [inheritance, setInheritance] = useState<InheritanceMode>('strict-inherit');
-  const [denyRules, setDenyRules] = useState<string>('');
-  const [askRules, setAskRules] = useState<string>('');
-  const [allowRules, setAllowRules] = useState<string>('');
+  const [savedRules, setSavedRules] = useState<Record<PermissionRuleList, string[]>>();
+  const [drafts, setDrafts] = useState<Partial<Record<PermissionRuleList, string>>>({});
   const [ruleErrors, setRuleErrors] = useState<Partial<Record<PermissionRuleList, string>>>({});
   const [showMigrationBanner, setShowMigrationBanner] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -336,10 +335,11 @@ export const GeneralSettings: React.FC = () => {
     () => buildInheritanceRows(inheritance, generalText),
     [generalText, inheritance],
   );
-  const ruleSummary = useMemo(
-    () => buildPermissionRuleSummary({ denyRules, askRules, allowRules }, generalText),
-    [allowRules, askRules, denyRules, generalText],
-  );
+  const ruleSummary = useMemo(() => buildPermissionRuleSummary({
+    denyRules: savedRules?.deny.join('\n') ?? '',
+    askRules: savedRules?.ask.join('\n') ?? '',
+    allowRules: savedRules?.allow.join('\n') ?? '',
+  }, generalText), [savedRules, generalText]);
   const activeModeRow = permissionModeRows.find((row) => row.selected) ?? permissionModeRows[0];
   const activeInheritanceRow = inheritanceRows.find((row) => row.selected) ?? inheritanceRows[0];
 
@@ -358,7 +358,8 @@ export const GeneralSettings: React.FC = () => {
           .invokeDomain<BudgetStatusResponse | undefined>(IPC_DOMAINS.SETTINGS, 'getBudgetStatus')
           .catch(() => undefined),
       ]);
-      const persistedMode = settings?.permissions?.permissionMode;
+      if (!settings) throw new Error(generalText.unknownError);
+      const persistedMode = settings.permissions?.permissionMode;
       if (isPermissionMode(currentMode)) {
         setPermissionMode(currentMode);
       } else if (isPermissionMode(persistedMode)) {
@@ -370,9 +371,7 @@ export const GeneralSettings: React.FC = () => {
       if (perms?.inheritance && isInheritanceMode(perms.inheritance)) {
         setInheritance(perms.inheritance);
       }
-      if (perms?.deny) setDenyRules(perms.deny.join('\n'));
-      if (perms?.ask) setAskRules(perms.ask.join('\n'));
-      if (perms?.allow) setAllowRules(perms.allow.join('\n'));
+      setSavedRules({ deny: perms?.deny ?? [], ask: perms?.ask ?? [], allow: perms?.allow ?? [] });
 
       if (perms?._legacyPermissions && !perms?.inheritanceMigrationAcked) {
         setShowMigrationBanner(true);
@@ -387,10 +386,10 @@ export const GeneralSettings: React.FC = () => {
       ));
       setUnattendedCurrentCost(budgetStatus?.scopes?.unattended?.currentCost ?? 0);
     } catch (error) {
-      toast.error(
-        generalText.loadFailedPrefix + getErrorMessage(error, generalText.unknownError),
-        { label: t.common.retry, onClick: () => void load() },
-      );
+      setSavedRules(undefined);
+      toast.error(generalText.loadFailedPrefix + getErrorMessage(error, generalText.unknownError), {
+        label: t.common.retry, onClick: () => void load(),
+      });
     } finally {
       setIsLoading(false);
     }
@@ -456,16 +455,18 @@ export const GeneralSettings: React.FC = () => {
   };
 
   const handleRulesBlur = async (kind: PermissionRuleList, text: string) => {
-    // deny/ask/allow 对所有登录用户开放（N-PERMRULES-LOCAL-OWNER）：host 侧只对
-    // permissions 的其余键门控，规则保存不再需要 admin。
     const decision = resolvePermissionRulesBlur(kind, text, generalText.userRules.invalid);
     if (!decision.ok) {
       setRuleErrors((current) => ({ ...current, [kind]: decision.message }));
       return;
     }
     setRuleErrors((current) => ({ ...current, [kind]: undefined }));
-    await persistPermissions({ [kind]: decision.rules });
-    toast.success(`${generalText.userRules.savedKindLabels[kind]}${generalText.ruleSavedPrefix}${decision.rules.length}${generalText.ruleSavedSuffix}`);
+    try {
+      await persistPermissions({ [kind]: decision.rules });
+      setSavedRules(current => current && { ...current, [kind]: decision.rules });
+      setDrafts(current => current[kind] === text ? { ...current, [kind]: undefined } : current);
+      toast.success(`${generalText.userRules.savedKindLabels[kind]}${generalText.ruleSavedPrefix}${decision.rules.length}${generalText.ruleSavedSuffix}`);
+    } catch { /* persistPermissions already showed the save error. */ }
   };
 
   const handleAckMigration = async () => {
@@ -874,8 +875,8 @@ export const GeneralSettings: React.FC = () => {
       <SettingsDetails
         title={generalText.userRules.title}
         description={generalText.userRules.description}
-        defaultOpen={ruleSummary.totalCount > 0}
-        actions={(
+        defaultOpen={(!isLoading && !savedRules) || ruleSummary.totalCount > 0 || Object.keys(drafts).length > 0}
+        actions={savedRules && (
           <span className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-xs text-zinc-300">
             <ListChecks className="h-3 w-3" />
             {ruleSummary.totalCount}{generalText.ruleCountSuffix}
@@ -884,6 +885,8 @@ export const GeneralSettings: React.FC = () => {
       >
         {isLoading ? (
           <div className="text-xs text-zinc-500">{t.common.loading}</div>
+        ) : !savedRules ? (
+          <Button type="button" size="sm" onClick={() => void load()}>{t.common.retry}</Button>
         ) : (
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
@@ -903,7 +906,7 @@ export const GeneralSettings: React.FC = () => {
               {generalText.userRules.autoSaveHint}
             </div>
 
-            <NlRuleTranslator onSaved={() => void load()} />
+            <NlRuleTranslator advancedRules={savedRules} onSaved={() => void load()} />
 
             <SettingsDetails
               title={t.permissionRuleNl.advancedFoldTitle}
@@ -913,10 +916,9 @@ export const GeneralSettings: React.FC = () => {
                 <div>
                   <label className="mb-1 block text-xs text-badge-danger">{generalText.userRules.denyLabel}</label>
                   <textarea
-                    value={denyRules}
-                    onChange={(event) => setDenyRules(event.target.value)}
+                    value={drafts.deny ?? savedRules.deny.join('\n')}
+                    onChange={(event) => setDrafts({ ...drafts, deny: event.target.value })}
                     onBlur={(event) => handleRulesBlur('deny', event.target.value)}
-                    disabled={isWebMode()}
                     placeholder={'Bash(rm -rf *)\nWrite(/etc/*)\nBash(curl *)'}
                     rows={4}
                     className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 font-mono text-xs text-zinc-200 outline-hidden focus:border-red-500/50 disabled:cursor-not-allowed disabled:opacity-50"
@@ -928,10 +930,9 @@ export const GeneralSettings: React.FC = () => {
                 <div>
                   <label className="mb-1 block text-xs text-badge-warning">{generalText.userRules.askLabel}</label>
                   <textarea
-                    value={askRules}
-                    onChange={(event) => setAskRules(event.target.value)}
+                    value={drafts.ask ?? savedRules.ask.join('\n')}
+                    onChange={(event) => setDrafts({ ...drafts, ask: event.target.value })}
                     onBlur={(event) => handleRulesBlur('ask', event.target.value)}
-                    disabled={isWebMode()}
                     placeholder={'Bash(git push *)\nWrite(*.env)'}
                     rows={3}
                     className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 font-mono text-xs text-zinc-200 outline-hidden focus:border-badge-warning/50 disabled:cursor-not-allowed disabled:opacity-50"
@@ -943,10 +944,9 @@ export const GeneralSettings: React.FC = () => {
                 <div>
                   <label className="mb-1 block text-xs text-badge-success">{generalText.userRules.allowLabel}</label>
                   <textarea
-                    value={allowRules}
-                    onChange={(event) => setAllowRules(event.target.value)}
+                    value={drafts.allow ?? savedRules.allow.join('\n')}
+                    onChange={(event) => setDrafts({ ...drafts, allow: event.target.value })}
                     onBlur={(event) => handleRulesBlur('allow', event.target.value)}
-                    disabled={isWebMode()}
                     placeholder={'Read(*)\nBash(ls *)\nBash(git status)'}
                     rows={3}
                     className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 font-mono text-xs text-zinc-200 outline-hidden focus:border-zinc-500 disabled:cursor-not-allowed disabled:opacity-50"
