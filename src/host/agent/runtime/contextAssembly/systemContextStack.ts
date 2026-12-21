@@ -283,6 +283,17 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
   }
 
   if (message.role === 'assistant' && !message.isMeta && typeof message.content === 'string') {
+    // The foreground model can regenerate paths and choices even after a clean handback.
+    if (!message.toolCalls?.length
+      && ctx.runtime.messages.findLast(entry => entry.role === 'user')?.metadata?.relayedInput?.source === 'background-wake') {
+      const { normalizeBackgroundTaskReportText } = await import('../../../services/commandCenter/backgroundTaskReportCleanup');
+      const clean = normalizeBackgroundTaskReportText(message.content, ctx.runtime.workingDirectory);
+      if (clean !== undefined && clean !== message.content) {
+        message.content = clean;
+        message.contentParts = [{ type: 'text', text: clean }];
+        delete message.responsesOutput;
+      }
+    }
     try {
       const leak = detectReplyEgressLeaks(message.content, ctx.runtime.turn?.runUserPrompt ?? '', {
         hasToolCalls: (message.toolCalls?.length ?? 0) > 0,

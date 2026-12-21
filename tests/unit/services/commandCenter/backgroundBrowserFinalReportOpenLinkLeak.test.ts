@@ -151,6 +151,7 @@ describe('N-FIX-BG-BROWSER-FINAL-REPORT-OPEN-LINK-LEAK', () => {
     it('shortens standalone paths but leaves sibling prefixes, URLs and fenced examples intact', async () => {
       const example = `[Try](!send) ${workspaceDir}/demo`;
       const untouched = [
+        `![slides](${workspaceDir}/slides/a(1).png) [doc](<${workspaceDir}/a b.md>)`,
         `${homedir()}-other/example`, `https://example.org${homedir()}/example`,
         `\`\`\`md\n${example}\n\`\`\``, `~~~md\n${example}\n~~~`,
       ].join('\n');

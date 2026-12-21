@@ -78,10 +78,14 @@ function findBalancedActionClose(source: string, openParenPos: number): number |
   if (source[openParenPos] !== '(' || source[openParenPos + 1] !== '!') return undefined;
   const prefix = source.slice(openParenPos + 2, openParenPos + 11);
   if (!/^(?:open|preview)(?:[:?)]|$)/.test(prefix)) return undefined;
+  return findLinkClose(source, openParenPos);
+}
+
+function findLinkClose(source: string, openParenPos: number): number | undefined {
   let depth = 1;
-  for (let pos = openParenPos + 2; pos < source.length; pos += 1) {
+  for (let pos = openParenPos + 1; pos < source.length; pos += 1) {
     const ch = source[pos];
-    if (/[\r\n<>`]/.test(ch)) return undefined;
+    if (/[\r\n]/.test(ch) || (source[openParenPos + 1] === '!' && /[<>`]/.test(ch))) return undefined;
     if (ch === '\\' && /[()\\]/.test(source[pos + 1] ?? '')) {
       pos += 1;
     } else if (ch === '(') {
@@ -159,8 +163,8 @@ function shortenReportPaths(text: string, workingDirectory?: string): string {
   // Link destinations can contain spaces and nested parentheses. Only rewrite the visible parts.
   let start = 0;
   let result = '';
-  for (let pos = text.indexOf('(!'); pos !== -1; pos = text.indexOf('(!', pos + 1)) {
-    const end = findBalancedActionClose(text, pos);
+  for (let pos = text.indexOf(']('); pos !== -1; pos = text.indexOf('](', pos + 1)) {
+    const end = findLinkClose(text, pos + 1);
     if (end === undefined) continue;
     result += shorten(text.slice(start, pos)) + text.slice(pos, end + 1);
     start = end + 1;
@@ -172,7 +176,7 @@ function shortenReportPaths(text: string, workingDirectory?: string): string {
 // A label-only link would otherwise lose its destination when its absolute label is shortened.
 function fileActionSuffix(original: string, action: string, candidate: string): string {
   if (original !== `(!${action})` || !path.isAbsolute(candidate)) return original;
-  return `(!${action}:${encodeURI(candidate).replace(/\(/g, '%28').replace(/\)/g, '%29')})`;
+  return `(!${action}:${encodeURI(candidate).replace(/#/g, '%23').replace(/\?/g, '%3F').replace(/\(/g, '%28').replace(/\)/g, '%29')})`;
 }
 
 function normalizeProseSegment(segment: string, workingDirectory: string | undefined, allowFileLinks: boolean): string {
