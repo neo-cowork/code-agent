@@ -240,9 +240,16 @@ async function smoke(api) {
     const html = fs.readFileSync(path.join(repo, 'tests/unit/agent/breakout.html'), 'utf8')
       .replace('min(100vw - 16px, 800px)', 'min(100vw - 16px, 125dvh)')
       .replace('</body>', `<script>
-        const ctx = document.querySelector('canvas').getContext('2d');
-        ctx.fillStyle = 'navy'; ctx.fillRect(0, 0, 800, 600);
-        ctx.fillStyle = 'yellow'; ctx.fillRect(100, 100, 600, 100);
+        // Use a readback canvas and redraw each frame, including after a context reset.
+        const ctx = document.querySelector('canvas').getContext('2d', { willReadFrequently: true });
+        function paint() {
+          const { paddleX } = window.__GAME_TEST__.snapshot();
+          ctx.fillStyle = 'navy'; ctx.fillRect(0, 0, 800, 600);
+          ctx.fillStyle = 'yellow'; ctx.fillRect(100, 100, 600, 100);
+          ctx.fillRect(paddleX % 700, 540, 100, 16);
+          requestAnimationFrame(paint);
+        }
+        paint();
       </script>${img}</body>`);
     const file = path.join(root, 'arkanoid.html');
     fs.writeFileSync(file, html);
