@@ -25,8 +25,9 @@ import { useProjectChatSeedStore } from '../../../stores/projectChatSeedStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useSkillStore } from '../../../stores/skillStore';
 import { invokeSkillIPCOrThrow } from '../../../services/invokeSkillIPC';
+import { readSessionRuntimeModelState } from '../../../utils/ensureModelConfigured';
 import { createLogger } from '../../../utils/logger';
-import { isBackendCurrentlyOffline, markLastSendOfflineFailure } from '../../../utils/offlineSend';
+import { markLastSendOfflineFailure } from '../../../utils/offlineSend';
 import { getServerReconnectingMessage } from '../../../utils/serverConnectionMonitor';
 import { ChatInput } from '../chat/ChatInput';
 import { deriveSkillLibraryId } from '../chat/ChatInput/slashPickerModel';
@@ -109,7 +110,10 @@ export const ProjectComposer: React.FC<ProjectComposerProps> = ({ project }) => 
         preserveSecondaryPages: true,
       });
       if (!session) {
-        if (useSessionStore.getState().error === getServerReconnectingMessage() || isBackendCurrentlyOffline()) {
+        if (
+          useSessionStore.getState().error === getServerReconnectingMessage()
+          || await readSessionRuntimeModelState(null, { allowCloudManaged: false }) === 'offline'
+        ) {
           markLastSendOfflineFailure(envelope.clientMessageId);
         }
         return false;
