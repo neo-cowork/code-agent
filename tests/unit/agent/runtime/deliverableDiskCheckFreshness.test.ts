@@ -268,3 +268,30 @@ it('does not treat an explanation of what the code saves as a delivery claim', a
   expect(inspected.action).toBe('pass');
   expect(inspected.missing).toEqual([]);
 });
+
+it.each([
+  '本周周报已经保存到 `周报.md`。',
+  '本周周报已经生成：`周报.md`。',
+  '已为你生成 `周报.md`。',
+  '新周报保存到 `周报.md`。',
+  'The report has been saved to `周报.md`.',
+])('flags the old report when the request names no file and the reply says %s', async (finalText) => {
+  const prompt = '请根据本周销售数据生成一份新周报';
+  const first = await gate({ prompt, finalText });
+  expect(first.action).toBe('repair');
+  expect(first.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+  const settled = await gate({ prompt, finalText, repairsUsed: 1 });
+  if (settled.action !== 'pass') throw new Error('expected settled delivery');
+  expect(settled.content).toContain('交付尚未完成。');
+  expect(readFileSync(report, 'utf8')).toBe(old);
+});
+
+it.each([
+  ['这段脚本会生成什么文件？', '成功时会显示：已生成 `report.md`。'],
+  ['怎么用 pandoc 生成 PDF？', '成功时会显示：已生成 `report.md`。'],
+  ['这个脚本如何导出报告？', '它把结果写到 `report.md`。'],
+])('does not turn a question about %s into a delivery of an example file', async (prompt, finalText) => {
+  const result = await gate({ prompt, output: '', finalText });
+  expect(result.check.claims).toEqual([]);
+  expect(result.action).toBe('pass');
+});
