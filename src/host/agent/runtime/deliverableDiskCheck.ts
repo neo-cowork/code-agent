@@ -1,7 +1,7 @@
 // ============================================================================
 // Deliverable Disk Check — 交付物落盘核对（issue #1998 产物幻觉闭环）
 //
-// 任务收尾时对「声称交付」的文件做落盘核对：存在且非空才认。声称来源两路：
+// 任务收尾时对「声称交付」的文件做落盘核对：存在且非空，新产出还须本轮写过。声称来源两路：
 //   1. declare_deliverables 写入的 declaredDeliverables（本 run 内声明的才算，
 //      会话级旧声明不记本轮账——与 turnOutcomeStamp 的 run 域纪律同一把尺）；
 //   2. 最终回复正文里的交付物声称（claim 动词 + 路径 token；词表与
@@ -31,6 +31,7 @@ import type { Message } from '../../../shared/contract';
 import type { DeclaredDeliverables } from './artifactState';
 import type { RunStartFileEvidence, WorkspaceSnapshot } from '../workspaceSnapshot';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
+import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { currentMessages } from './documentEvidenceBoundary';
 import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
 import { readbackFileEvidence } from './fileEvidenceReadback';
@@ -95,7 +96,7 @@ type DeliverableMissingKind = 'not_on_disk' | 'empty' | 'placeholder' | 'markdow
 export interface DeliverableMissing {
   claim: DeliverableClaim;
   kind: DeliverableMissingKind;
-  /** kind === 'none_produced' 时使用的规范格式名（此时 claim 不是文件路径）。 */
+  /** kind === 'none_produced' 时使用的规范格式名。 */
   requestedFormat?: string;
   /** kind === 'placeholder' 时的命中定位（行/页 + 片段 ≤60 字） */
   placeholderHits?: readonly DeliverablePlaceholderHit[];
@@ -131,6 +132,15 @@ function looksLikeBarePath(token: string): boolean {
 /** Windows 盘符绝对路径前缀——裸 token 正则不含 ':'，先整段摘出来保住盘符（第六轮 Nit）。 */
 const WINDOWS_DRIVE_PATH_PATTERN = /[A-Za-z]:[\\/][\w.\\/\u4e00-\u9fff -]*[\w\u4e00-\u9fff-]\.[A-Za-z0-9]{1,8}/g;
 
+/** 历史交付和假设不算新产出，同句中用作来源的文件也不要求本轮改写。 */
+function newOutputClause(clause: string, verb: RegExpMatchArray): string {
+  const prefix = clause.slice(0, verb.index);
+  if (/(?:上次|之前|此前|先前|昨日|昨天|上轮|以前|\bpreviously|\bearlier|\byesterday)\s*$/i.test(prefix)) return '';
+  if (!verb[0].startsWith('已') && /会|将|可以|\b(?:would|will|can be)\b/i.test(prefix)) return '';
+  const output = /根据|基于|使用|参考|\b(?:from|using)\b/i.test(prefix) ? clause.slice(verb.index) : clause;
+  return output.split(/\s+(?:from|using)\s+(?=[`"'「『])/i, 1)[0];
+}
+
 /**
  * 从最终回复正文抽取「声称交付」的文件路径。
  * 先剥 URL 与 host:port 链接（以扩展名结尾的链接不是本地交付物，抽出来只会误判
@@ -139,7 +149,7 @@ const WINDOWS_DRIVE_PATH_PATTERN = /[A-Za-z]:[\\/][\w.\\/\u4e00-\u9fff -]*[\w\u4
  * 只有含声称动词、且非删除/改写语境的子句才抽——全文闸会让一句「已创建」把
  * 整段里的 `console.log`/`v2.1` 都贴成交付物（ai-review #2007 Important）。
  */
-function extractClaimedDeliverablePaths(text: string): string[] {
+function extractClaimedDeliverablePaths(text: string, newOutputsOnly = false): string[] {
   const prose = text
     .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, ' ')
     // host:port 链接（localhost:5173/index.html）；要字母打头，10:30 这种时间形状不吃。
@@ -150,9 +160,12 @@ function extractClaimedDeliverablePaths(text: string): string[] {
     .replace(/[，,]\s*(?=(?:(?:文件|文档|产物)(?:位置|路径|在|为|：|:)|保存在))/g, ' ');
   const found: string[] = [];
   for (const clause of prose.split(CLAUSE_BOUNDARY)) {
-    if (!CLAIM_VERB_PATTERN.test(clause) || DELETION_CLAUSE_PATTERN.test(clause)) continue;
+    const verb = clause.match(CLAIM_VERB_PATTERN);
+    if (!verb || DELETION_CLAUSE_PATTERN.test(clause)) continue;
+    const output = newOutputsOnly ? newOutputClause(clause, verb) : clause;
+    if (!output) continue;
     const windowsPaths: string[] = [];
-    const clauseWithoutDrivePaths = clause.replace(WINDOWS_DRIVE_PATH_PATTERN, (match) => {
+    const clauseWithoutDrivePaths = output.replace(WINDOWS_DRIVE_PATH_PATTERN, (match) => {
       windowsPaths.push(match);
       return ' ';
     });
@@ -338,6 +351,16 @@ function latestCurrentUserText(messages: readonly Message[]): string {
   return typeof latestUser?.content === 'string' ? latestUser.content.trim() : '';
 }
 
+/** A wake summarizes work started by the last real request, not a new file request. */
+function productionStart(messages: readonly Message[]): number {
+  const user = messages.findLast((message) => message.role === 'user' && !isBackgroundWakeMessage(message));
+  if (!user || typeof user.content !== 'string') return 0;
+  const text = user.content.trim();
+  if (HOW_TO_QUESTION_PATTERN.test(text) || NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)) return 0;
+  const intent = text.replace(/(?:(?:上次|之前|此前|先前|昨天|上轮|以前)(?:已)?|已)(?:生成|创建|保存|做)的/g, '');
+  return REQUESTED_DELIVERABLE_VERB_PATTERN.test(intent) || /写一份|写入|新建|整理成|出一份|\bwrite\b/i.test(intent) ? user.timestamp : 0;
+}
+
 function hasConcreteFileFormat(text: string): boolean {
   return REQUESTED_FILE_FORMATS.some(({ pattern }) => pattern.test(text));
 }
@@ -521,7 +544,7 @@ const WRITE_EDIT_BASH_TOOLS = new Set([
  * 本 run 是否有产出类动作。两条线任一：成功配对的产物工具调用；
  * 或任一成功工具结果报了 outputPath/changedFiles——PPT/设计/图片/音视频等产物生成
  * 工具不靠写入族名字，靠结果元数据报产出（ai-review #2007 第六轮 Nit）。
- * 推断声称只在这种 run 里核对：动词表里的「保存到/写到/saved to/written to」可出现在
+ * 无产出动作时只核对明确的新文件请求：动词表里的「保存到/写到/saved to/written to」可出现在
  * 假设/讲解语境，纯问答 run 的示例文件名不该触发补轮、更不该诱导模型造出未请求的文件
  * （ai-review #2007 第五轮 Important）。
  */
@@ -656,8 +679,9 @@ export function collectDeliverableClaims(input: {
     for (const artifact of declared.finalArtifacts) push(artifact, 'declared');
   }
 
-  if (runHasProducingActivity(input.messages)) {
-    for (const candidate of extractClaimedDeliverablePaths(finalText)) push(candidate, 'inferred');
+  const active = runHasProducingActivity(input.messages);
+  if (active || productionStart(input.messages)) {
+    for (const candidate of extractClaimedDeliverablePaths(finalText, !active)) push(candidate, 'inferred');
   }
 
   // 第三来源：本 run 真写出的可扫描文件，与回复措辞无关；排在最后，MAX_DELIVERABLE_CLAIMS
@@ -691,12 +715,15 @@ async function docxHasMarkdownResidue(filePath: string): Promise<boolean> {
 export async function checkDeliverablesOnDisk(
   claims: readonly DeliverableClaim[],
   workingDirectory: string,
-  options?: { messages?: readonly Message[] },
+  options?: { messages?: readonly Message[]; finalText?: string },
 ): Promise<DeliverableDiskCheckResult> {
   const evidenceRefs: EvidenceRef[] = [];
   const missing: DeliverableMissing[] = [];
   const seenRefs = new Set<string>();
   const scanned: PlaceholderScanInput[] = [];
+  const messages = options?.messages ?? [];
+  const since = productionStart(messages);
+  let newOutputs: Set<string> | undefined;
   let readbackBytes = 0;
   // written 来源的文件可能已被后续脚本删掉/为空：静默跳过，也不进返回的 claims 账。
   const skippedWritten = new Set<DeliverableClaim>();
@@ -719,6 +746,16 @@ export async function checkDeliverablesOnDisk(
       if (claim.source === 'written') skippedWritten.add(claim);
       else missing.push({ claim, kind: 'empty' });
       continue;
+    }
+    // Use the file's own clock, including script outputs with no outputPath. A tool
+    // listing an old path or writing a different file cannot establish freshness.
+    if (since && stat.stat.mtimeMs < since && claim.source !== 'written') {
+      const reply = options?.finalText ?? finalReplyText(messages);
+      newOutputs ??= new Set(extractClaimedDeliverablePaths(reply, true));
+      if (claim.source === 'declared' || !reply || newOutputs.has(claim.claimed)) {
+        missing.push({ claim, kind: 'none_produced', requestedFormat: 'file' });
+        continue;
+      }
     }
     scanned.push({ claimed: claim.claimed, resolved: claim.resolved, path: stat.hit, size: stat.stat.size });
     if (readbackBytes >= TURN_OUTCOME.MAX_DELIVERABLE_READBACK_BYTES) {
@@ -1058,7 +1095,7 @@ export async function runDeliverableDiskCheckGate(input: {
     nudgeManager: input.nudgeManager,
   });
   const check = appendRequestedNoneProduced(
-    await checkDeliverablesOnDisk(claims, input.workingDirectory, { messages: input.messages }),
+    await checkDeliverablesOnDisk(claims, input.workingDirectory, { messages: input.messages, finalText: input.finalText }),
     {
       messages: input.messages,
       workingDirectory: input.workingDirectory,
