@@ -10,7 +10,15 @@ import { requestSurfaceIntent } from './surfaceIntentRuntime';
 
 // Delegation can announce background work before the first browser session exists.
 // It must not consume the turn's focus before the user can see the page or keep reading a file.
-export function isBrowserTask(text: string): boolean {
+export function shouldRevealBackgroundActivity(state: Pick<ReturnType<typeof useSessionStore.getState>, 'messages' | 'isHydratingSession'>): boolean {
+  // On session switch the task list can arrive before the user message that determines focus.
+  if (state.isHydratingSession) return false;
+  const prompt = state.messages.findLast(message => message.role === 'user' && !message.isMeta
+    && message.metadata?.workbench?.runtimeInputMode !== 'supplement');
+  return !prompt || !isBrowserTask(prompt.content);
+}
+
+function isBrowserTask(text: string): boolean {
   return wantsBrowserScene(text)
     || /下载|填(?:写|报)?.{0,8}表|查(?:看|询)?订单|(?:用|启动|通过|在).{0,8}(?:浏览器|网页|网站)|(?:调研|浏览|访问|查找|核对).{0,60}(?:网页|网站|https?:\/\/)|\b(?:download|fill (?:in |out )?(?:the |a )?form|check (?:my )?orders?|(?:use|using|via|in) (?:the |a )?(?:neo )?(?:managed )?(?:browser|chrome)|(?:research|visit).{0,60}https?:\/\/)/i.test(text);
 }

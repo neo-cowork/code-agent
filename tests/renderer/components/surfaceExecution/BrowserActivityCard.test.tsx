@@ -7,7 +7,7 @@ import { TurnBrowserActivity } from '../../../../src/renderer/components/feature
 import { useSurfaceExecutionStore } from '../../../../src/renderer/stores/surfaceExecutionStore';
 import { useSessionStore } from '../../../../src/renderer/stores/sessionStore';
 import { useAppStore } from '../../../../src/renderer/stores/appStore';
-import { isBrowserTask, openSurfaceForArtifact } from '../../../../src/renderer/services/surfaceIntentDispatcher';
+import { shouldRevealBackgroundActivity, openSurfaceForArtifact } from '../../../../src/renderer/services/surfaceIntentDispatcher';
 import { surfaceExecutionScopeKeyV1 } from '../../../../src/renderer/utils/surfaceExecutionProjection';
 import { surfaceSession } from './fixtures';
 
@@ -40,6 +40,17 @@ beforeEach(() => {
   bridge.on.mockImplementation((_channel, cb) => { emit = cb; return () => undefined; });
 });
 afterEach(cleanup);
+
+function isBrowserTask(content: string) {
+  return !shouldRevealBackgroundActivity({
+    isHydratingSession: false, messages: [{ id: 'prompt', role: 'user', timestamp: 1, content }],
+  });
+}
+
+it('waits for conversation hydration before acting on a background task', () => {
+  expect(shouldRevealBackgroundActivity({ isHydratingSession: true, messages: [] })).toBe(false);
+  expect(shouldRevealBackgroundActivity({ isHydratingSession: false, messages: [] })).toBe(true);
+});
 
 it('reserves focus before a delegated browser starts, preserving other background tasks', () => {
   expect(isBrowserTask('请委派助手在后台用托管浏览器调研')).toBe(true);
