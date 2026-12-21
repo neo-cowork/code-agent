@@ -79,6 +79,30 @@ describe.each([true, false])('first delegated signal with collapsed=%s', collaps
   }));
 
   it.each([
+    ['请并排看这两个页面', 'show'],
+    ['请查看官网上的布局设计报告', 'inline'],
+    ['请查看官网并整理一份报告', 'show'],
+    ['请比较价格：这两个官网', 'inline'],
+    ['请对照两个页面的布局，再整理成报告', 'show'],
+    ['请对照这两个页面的价格，再整理报告', 'inline'],
+    ['请去官网查看订单', 'inline'],
+    ['请在官网查看我的订单', 'inline'],
+    ['请在官网查看物流进度', 'inline'],
+    ['请查看官网上的订单', 'inline'],
+    ['请查看我的订单页面', 'show'],
+    ['请打开官网的订单页', 'show'],
+    ['请对照分析这两个页面的布局，再比较价格', 'show'],
+    ['请先比较价格，再对照这两页的布局', 'show'],
+    ['请对照这两个页面的布局并比较价格', 'show'],
+    ['请对照两个页面的配送时间，只给我报告', 'inline'],
+    ['请去官网查看订单，再把订单页面给我看', 'show'],
+    ['请查看官网上的订单并给我看报告', 'inline'],
+    ['View my orders on the official site', 'inline'],
+    ['Show my order history on the website', 'inline'],
+    ['Show me the order page', 'show'],
+    ['Compare the layouts of these pages, then compare prices', 'show'],
+    ['Compare prices and then compare the layouts of the two pages', 'show'],
+    ['Compare delivery times on both pages and return a report', 'inline'],
     ['请对照价格：https://vercel.com 和 https://netlify.com，只给我报价表', 'inline'],
     ['请用托管浏览器调研三家供应商的官网并对照套餐价格，只给我报价表', 'inline'],
     ['请用托管浏览器调研三家供应商的官网并对照各家的月费，只给我报价表', 'inline'],
@@ -161,7 +185,7 @@ describe.each([true, false])('first delegated signal with collapsed=%s', collaps
     expect(useAppStore.getState().activeWorkbenchTab).toBe(collapsed ? null : 'preview:slides.pptx');
   });
 
-  it.each(['请委派助手在后台整理本地表格', '设计一个官网标志', '请委派助手整理本地文件 deck.pptx'])('reveals the ordinary task for %s', content => {
+  it.each(['比较两个本地文件并输出报告', '请委派助手在后台整理本地表格', '设计一个官网标志', '请委派助手整理本地文件 deck.pptx'])('reveals the ordinary task for %s', content => {
     useAppStore.getState().syncTaskWorkbenchForActivity(conversationId, isBrowserTask(content) ? null : content);
     expect(useAppStore.getState().activeWorkbenchTab).toBe('overview');
     expect(useAppStore.getState().workbenchCollapsed).toBe(false);
