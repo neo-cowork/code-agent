@@ -117,6 +117,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
     error,
     errorCode,
     missingComponent,
+    missingCredential,
     silenceWarning,
   } = voice;
 
@@ -124,7 +125,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   const isTranscribing = status === 'transcribing';
   // 错误分类（现象 8）：host 会把 TLS/网络失败也塞进 SPEECH_NO_CHANNEL，
   // 不能按 code 直接给「去设置」。分类细则见 utils/voiceInputError。
-  const errorKind = classifyVoiceInputError(errorCode, error, missingComponent);
+  const errorKind = classifyVoiceInputError(errorCode, error, missingComponent, missingCredential);
   const effectiveSettings = settings ?? DEFAULT_SPEECH_INPUT_SETTINGS;
   // 桌面采集页的「一键准备」只会下载默认模型；这次转写用的就是 settings.localModel（hook 原样传给 host）。
   // 用户在设置里选了别的模型又没下载时，指去换模型，否则「去准备」之后还是同一张卡。
@@ -149,6 +150,9 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
             ? preparableCopy.manual
             : preparableCopy.lead;
   // 主文案只放本地化人话；裸英文技术串只留在 tooltip（title），不占主文案。
+  const configError = missingCredential === 'groq'
+    ? effectiveSettings.mode === 'cloud-only' ? v.missingGroqKey : v.localUnavailableMissingGroqKey
+    : error;
   const displayError =
     errorKind === 'local-setup'
       ? localSetupError
@@ -156,7 +160,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
         ? v.networkError
         : errorKind === 'unknown'
           ? v.genericError
-          : error;
+          : configError;
   const openVoiceSettings = { label: v.openVoiceSettingsButton, run: () => { clearError(); openSettingsTab('voiceInput'); } };
   // 错误卡只留一个「去解决」的落点，落到哪由错误分类决定：麦克风权限 → 系统设置；
   // 缺所选的非默认模型 → 语音模型设置换模型；缺转写程序/默认语音模型 → 桌面采集页给「一键准备」时去那里，
@@ -203,7 +207,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   }
 
   const getTitle = () => {
-    if (error) return `${v.errorTitlePrefix}${errorKind === 'local-setup' ? displayError : error}`;
+    if (error) return `${v.errorTitlePrefix}${errorKind === 'local-setup' || missingCredential ? displayError : error}`;
     if (isTranscribing) return v.transcribingTitle;
     if (isRecording && silenceWarning) return v.silenceWarningTitle;
     if (isRecording) return `${v.recordingTitlePrefix}${formatDuration(duration)}${v.recordingTitleSuffix}`;

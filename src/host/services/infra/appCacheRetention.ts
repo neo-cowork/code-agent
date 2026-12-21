@@ -12,7 +12,7 @@
 //   - 删除前先完成整轮只读引用扫描；扫描抛错/读不全（表缺失/库打不开）→
 //     本轮四个目录一个都不删，记 1 次失败。
 //   - 引用判定：channel-media = 归一文本含 `channel-media/<相对路径>`；
-//     截图 = 文本含文件基名；appshots = 文本含文件 stem（`appshot-<ms>`，
+//     工具截图区分托管目录，裸名保留；浏览器截图 = 文本含文件基名；appshots = 文本含文件 stem（`appshot-<ms>`，
 //     会话以 attachment id 引用、附件数据落库时已剥离，只剩 id 文本）。
 //   - 候选只认常规文件（symlink/目录一律跳过）；截图目录只认 *.png——
 //     storage_state_*.json（浏览器会话状态，含 cookie）永不触碰；
@@ -30,7 +30,7 @@ import { getUserConfigDir } from '../../config/configPaths';
 import { getUserDataPath } from '../../platform/appPaths';
 import { CHANNEL_MEDIA_CACHE_DIRNAME, defaultChannelMediaCacheRoot } from '../../channels/feishu/feishuMedia';
 import { MANAGED_BROWSER_ARTIFACT_DIR } from './browser/managedBrowserHelpers';
-import { getToolScreenshotsRoot, TOOL_SCREENSHOT_EXTENSIONS } from '../../tools/utils/toolScreenshotDir';
+import { getToolScreenshotsRoot, isToolScreenshotReferenced, TOOL_SCREENSHOT_EXTENSIONS } from '../../tools/utils/toolScreenshotDir';
 import { createLogger } from './logger';
 import {
   countRetentionFailed,
@@ -48,8 +48,7 @@ const APPSHOT_DIR_NAME = 'appshots';
 /**
  * 引用预筛 needle（宁可多捞，精筛在各 kind 的 isReferenced）：
  * channel-media 引用必含目录名；截图引用必含 `<基名>.png`；appshots 引用
- * （attachment id / 文件名）必含 `appshot-` 前缀；工具截图引用必含
- * `<基名>.png` 或 `<基名>.jpg`。
+ * （attachment id / 文件名）必含 `appshot-` 前缀。工具截图按扩展名单独扫描。
  */
 const SCAN_NEEDLES: readonly string[] = [CHANNEL_MEDIA_CACHE_DIRNAME, '.png', '.jpg', 'appshot-'];
 
@@ -144,7 +143,7 @@ function resolvePolicy(spec: AppCacheDirSpec): CacheDirPolicy {
         maxAgeMs: spec.maxAgeMs ?? APP_CACHE_RETENTION.TOOL_SCREENSHOT_MAX_AGE_MS,
         maxTotalBytes: spec.maxTotalBytes ?? APP_CACHE_RETENTION.TOOL_SCREENSHOT_MAX_TOTAL_BYTES,
         isCandidate: (baseName) => TOOL_SCREENSHOT_EXTENSIONS.some((ext) => baseName.endsWith(ext)),
-        isReferenced: (referenceText, file) => referenceText.includes(file.baseName),
+        isReferenced: (referenceText, file) => isToolScreenshotReferenced(referenceText, file.relativePath),
         pruneEmptySubdirs: true,
       };
   }
@@ -184,12 +183,21 @@ export async function sweepAppCacheRetention(input?: {
   const summary: AppCacheRetentionSummary & RetentionFailureCounter = { deleted: 0, failed: 0 };
 
   // 删除前先完成整轮只读扫描：读不全就四个目录一个都不删
-  let referenceText: string;
+  let allReferences = '';
+  let toolScreenshotReferences = '';
   try {
     if (typeof dbPath !== 'string' || dbPath.length === 0) {
       throw new Error('database path unavailable');
     }
-    referenceText = await collectReferenceText(dbPath, SCAN_NEEDLES);
+    // 只有工具截图忽略已删除会话；其他缓存仍需保留会话恢复后可用的文件。
+    if (dirs.some(spec => spec.kind !== 'tool-screenshots')) {
+      allReferences = await collectReferenceText(dbPath, SCAN_NEEDLES);
+    }
+    if (dirs.some(spec => spec.kind === 'tool-screenshots')) {
+      toolScreenshotReferences = await collectReferenceText(dbPath, TOOL_SCREENSHOT_EXTENSIONS, {
+        excludeDeletedSessions: true,
+      });
+    }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     logger.warn('[应用缓存保留] 引用扫描失败，本轮不删除任何文件', { reason });
@@ -200,6 +208,7 @@ export async function sweepAppCacheRetention(input?: {
 
   for (const spec of dirs) {
     try {
+      const referenceText = spec.kind === 'tool-screenshots' ? toolScreenshotReferences : allReferences;
       summary.deleted += await sweepCacheDir(resolvePolicy(spec), referenceText, now, summary);
     } catch (error) {
       // 单目录失败（列目录被拒等）：该目录本轮不删，记 1 次失败，其余目录继续
