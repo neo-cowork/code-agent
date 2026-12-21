@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildWorkspaceFileUrl,
   createWorkspaceResourceResolver,
+} from '../../../../../src/host/agent/runtime/browser/workspaceResourceResolver';
+import {
   redactPreviewHealthUrl,
   runInAppArtifactPreviewHealth,
 } from '../../../../../src/host/agent/runtime/browser/inAppArtifactPreviewHealth';

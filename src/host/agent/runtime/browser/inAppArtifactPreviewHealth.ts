@@ -9,6 +9,13 @@ import { createLogger } from '../../../services/infra/logger';
 import { getBrowserService } from '../../../services/infra/browserPool';
 import type { BrowserService } from '../../../services/infra/browserService';
 import {
+  buildWorkspaceFileUrl,
+  createWorkspaceResourceResolver,
+  isPathWithinBase,
+  normalizeBaseUrl,
+  type WebServerAccess,
+} from './workspaceResourceResolver';
+import {
   normalizeArtifactPreviewHealthDiagnostics,
   type ArtifactPreviewHealthOptions,
 } from './artifactPreviewHealthProbe';
@@ -32,23 +39,6 @@ export class InAppArtifactPreviewHealthUnavailableError extends Error {
     super(message);
     this.name = 'InAppArtifactPreviewHealthUnavailableError';
   }
-}
-
-export interface WebServerAccess {
-  baseUrl: string;
-  token: string;
-  artifactUrl: string;
-  redactedArtifactUrl: string;
-  syntheticResourceBasePath: string;
-}
-
-function isPathWithinBase(targetPath: string, basePath: string): boolean {
-  const relativePath = path.relative(basePath, targetPath);
-  return relativePath === '' || (!relativePath.startsWith('..') && !path.isAbsolute(relativePath));
-}
-
-function normalizeBaseUrl(value: string): string {
-  return value.replace(/\/+$/, '');
 }
 
 function resolveWebServerBaseUrl(options: InAppArtifactPreviewHealthOptions): string {
@@ -86,13 +76,6 @@ async function readWebServerToken(options: InAppArtifactPreviewHealthOptions): P
     'webserver_token_missing',
     'webServer auth token is missing',
   );
-}
-
-export function buildWorkspaceFileUrl(baseUrl: string, filePath: string, token: string): string {
-  const url = new URL(WEB_SERVER_DEFAULTS.WORKSPACE_FILE_PATH, normalizeBaseUrl(baseUrl));
-  url.searchParams.set('path', filePath);
-  url.searchParams.set('token', token);
-  return url.href;
 }
 
 export function redactPreviewHealthUrl(value: string): string {
@@ -205,36 +188,6 @@ async function resolveWebServerAccess(
   };
   await assertWorkspaceFileReachable(access, options.locale);
   return access;
-}
-
-export function createWorkspaceResourceResolver(args: {
-  artifactPath: string;
-  access: WebServerAccess;
-}): (url: string) => string | null {
-  const artifactDir = path.dirname(path.resolve(args.artifactPath));
-  const base = new URL(args.access.baseUrl);
-  const syntheticBasePath = args.access.syntheticResourceBasePath;
-
-  return (url: string): string | null => {
-    let requestUrl: URL;
-    try {
-      requestUrl = new URL(url);
-    } catch {
-      return null;
-    }
-
-    if (requestUrl.origin !== base.origin) return null;
-    if (requestUrl.pathname === WEB_SERVER_DEFAULTS.WORKSPACE_FILE_PATH) return null;
-    const requestPath = decodeURIComponent(requestUrl.pathname);
-    if (requestPath !== syntheticBasePath && !requestPath.startsWith(`${syntheticBasePath}/`)) {
-      return null;
-    }
-
-    const relativeUrlPath = path.posix.relative(syntheticBasePath, requestPath);
-    const resourcePath = path.resolve(artifactDir, relativeUrlPath);
-    if (!isPathWithinBase(resourcePath, artifactDir)) return null;
-    return buildWorkspaceFileUrl(args.access.baseUrl, resourcePath, args.access.token);
-  };
 }
 
 export function isInAppArtifactPreviewHealthUnavailable(error: unknown): error is InAppArtifactPreviewHealthUnavailableError {
