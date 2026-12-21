@@ -202,6 +202,9 @@ export interface AppState {
   /** 项目列表页 + 项目协作空间页（批P）：页内 list/space 视图切换不进 store */
   showProjectSpacePage: boolean;
   projectSpaceCreateRequested: boolean;
+  projectSpaceTarget: { projectId: string; tab: 'assets' } | null;
+  openProjectSpaceAssets: (projectId: string) => void;
+  clearProjectSpaceTarget: () => void;
   showActivityPanel: boolean;
   showCapabilityHub: boolean;
   capabilityHubTab: CapabilityHubTab;
