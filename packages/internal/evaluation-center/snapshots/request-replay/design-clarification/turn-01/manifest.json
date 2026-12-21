@@ -3,7 +3,7 @@
   "messageRefs": [
     {
       "kind": "content",
-      "contentHash": "ee9324136ade30c4e88ab0b508c12f36843241c592598e099d2e4838602e529e",
+      "contentHash": "1445e2f7a3f184c3b6a0b49dfa19807b803679fcae6395062fdc745f85fd8a22",
       "reason": "system_prompt_fallback"
     },
     {
@@ -12,7 +12,7 @@
     },
     {
       "kind": "content",
-      "contentHash": "a9659df8c2a0221b7fa9d3653e6ae766191e29998ae34c77c2361d8005d0f7eb",
+      "contentHash": "f33960420e5b4507c9ca014cb0cd88d24da9f0847a82d9999c625f2a6e01e72b",
       "reason": "dynamic_tail",
       "blocks": [
         {
@@ -28,8 +28,8 @@
           "bytes": 4
         },
         {
-          "contentHash": "04aaf20957e7e7a8b77757aaf7aa464731dc9b82fa0fc7fe70a6d00a60602842",
-          "bytes": 281
+          "contentHash": "ec7f17e90360a2647ac2a450310a898d1f8ff3f0a2fce005e653261d4d8f7c63",
+          "bytes": 867
         },
         {
           "contentHash": "4321bbd880e301948c0b880c24a5ffdfe73f103e23585e37904da5434cfdd520",
