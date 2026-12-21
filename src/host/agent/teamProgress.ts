@@ -18,7 +18,11 @@ export function teamProgress(state: AgentTeamCheckpointState, filter?: string): 
     || (n.definition.waitFor === 'input' && state.mailbox.pending.some(m =>
       m.agentId === n.id && m.origin?.senderKind === 'user' && !m.revision)))) return { members };
   if (ready.some(n => n.definition?.waitFor === 'input')) return { members, waiting: 'input' };
-  const task = ready[0];
-  return { members, stall: { taskId: task.id, owner: state.parentRunId,
-    blocker: task.definition?.waitFor === 'assignment' ? 'assignment' : 'handoff' } };
+  // Dependency handoffs can advance automatically and were excluded above.
+  // Only the lead can unblock these waits by revising the scope.
+  const stallBlockers: TeamRecordPage['stallBlockers'] = ready.map(task => ({
+    taskId: task.id, owner: state.parentRunId,
+    blocker: task.definition?.waitFor === 'assignment' ? 'assignment' : 'handoff',
+  }));
+  return { members, stall: stallBlockers[0], stallBlockers };
 }

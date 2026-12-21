@@ -23,6 +23,12 @@ export interface TeamRecordQuery extends SwarmRunScope {
   limit?: number;
 }
 
+interface TeamBlocker {
+  blocker: 'assignment' | 'handoff';
+  owner: string;
+  taskId: string;
+}
+
 export interface TeamRecordPage {
   members?: Array<{
     memberId: string;
@@ -32,7 +38,9 @@ export interface TeamRecordPage {
     revision: number;
   }>;
   waiting?: 'approval' | 'input';
-  stall?: { blocker: 'assignment' | 'handoff'; owner: string; taskId: string };
+  stall?: TeamBlocker;
+  /** All actionable waits in roster order, including the primary stall. */
+  stallBlockers?: TeamBlocker[];
   posts: TeamPost[];
   through: number;
   nextAfter: number;

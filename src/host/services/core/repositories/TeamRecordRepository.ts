@@ -155,7 +155,10 @@ export class TeamRecordRepository {
       const state: unknown = row && JSON.parse(row.state_json);
       const progress = isAgentTeamCheckpointState(state) && key(state.scope) === scope && state.revisions
         ? teamProgress(state, memberId) : {};
-      if (row && row.status !== 'running') delete progress.stall;
+      if (row && row.status !== 'running') {
+        delete progress.stall;
+        delete progress.stallBlockers;
+      }
       return { ...progress, posts, through, hasMore, nextAfter: hasMore ? posts[posts.length - 1].seq : through,
         incomplete: head?.missing_prefix !== 0 || head.total !== through || after > through };
     })();

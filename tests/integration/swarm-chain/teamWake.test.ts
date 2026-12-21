@@ -219,8 +219,11 @@ async function redirect() {
   await runtime.steer('只交附表', 'revision-1', undefined, { workbench: { runtimeInputMode: 'redirect' } });
 }
 
-it('accepts lead redirect while parked, distinguishes private receipt and cancels through IPC', async () => {
-  const { spawn, scope, id, read, send } = fixture('redirect');
+it.each([
+  { key: 'duplicate', name: '复核', labels: ['成员 1（复核）', '成员 2（复核）'] },
+  { key: 'unnamed', name: undefined, labels: ['成员 1', '成员 2'] },
+])('accepts lead redirect while parked, distinguishes private receipt and cancels through IPC ($key)', async ({ key, name, labels }) => {
+  const { spawn, scope, id, read, send } = fixture('redirect-' + key);
   const calls: string[] = [];
   const next = deferred();
   const seen: string[] = [];
@@ -232,8 +235,8 @@ it('accepts lead redirect while parked, distinguishes private receipt and cancel
     return result();
   });
   const run = spawn([
-    { role: 'explore', task: request, waitFor: 'assignment' },
-    { role: 'explore', task: 'review', waitFor: 'input' },
+    { role: 'explore', name, task: request, waitFor: 'assignment' },
+    { role: 'explore', name, task: 'review', waitFor: 'input' },
   ]);
   await vi.waitFor(async () => expect((await read()).waiting).toBe('input'));
   expect((await read()).stall).toBeUndefined();
@@ -271,6 +274,9 @@ it('accepts lead redirect while parked, distinguishes private receipt and cancel
   flushSync(() => document.querySelector<HTMLButtonElement>('[data-testid="discussion-stream-toggle"]')?.click());
   expect(document.body.textContent).toContain('已按新范围开始处理');
   expect(document.body.textContent).toContain('已收到调整，尚未执行');
+  const entries = Array.from(document.querySelectorAll('[data-context-kind="status"]'), el => [
+    el.querySelector('span')?.textContent, el.lastElementChild?.textContent,
+  ]);
   root.unmount();
   await new Promise<void>(resolve => setImmediate(resolve));
   dom.window.close();
@@ -281,6 +287,12 @@ it('accepts lead redirect while parked, distinguishes private receipt and cancel
   expect(await handlers.get('swarm:cancel-run')?.({}, scope)).toBe(true);
   await run;
   expect((await repository.get(scope.runId))?.status).toBe('cancelled');
+  expect(entries.join('')).not.toMatch(/private-note|只交附表|explore|swarm-agent/);
+  expect(entries).toEqual([
+    [labels[0] + ' 进展', '已收到调整，尚未执行'],
+    [labels[1] + ' 进展', '已收到调整，尚未执行'],
+    [labels[0] + ' 进展', '已按新范围开始处理'],
+  ]);
   expect((await send(id(1), 'too late')).delivered).toBe(false);
   expect(calls).toEqual([id(0)]);
 });
@@ -387,4 +399,35 @@ it('keeps the lead steer receipt when the Team revision transaction fails', asyn
   db.exec('DROP TRIGGER fail_revision');
   await handlers.get('swarm:cancel-run')?.({}, scope);
   await run;
+});
+
+it.each(['assignment', 'handoff'])('reports both blockers once with %s first', async first => {
+  const { spawn, scope, read, id } = fixture('mixed-' + first);
+  const assignment = { role: 'explore', name: '数据核对', task: request, waitFor: 'assignment' };
+  const handoff = { role: 'explore', name: '独立复核', task: 'review', waitFor: 'handoff' };
+  const roster = first === 'assignment' ? [assignment, handoff] : [handoff, assignment];
+  const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute');
+  const inference = vi.spyOn(ModelRouter.prototype, 'inference').mockResolvedValue({ type: 'text', content: result().output });
+  vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
+  const retract = vi.spyOn(notificationService, 'retractNeedsInput');
+  const run = spawn(roster);
+  await vi.waitFor(async () => expect((await read()).stall).toBeDefined());
+  const page = await read();
+  expect((await repository.getLatest(scope.runId))?.state).toMatchObject({ pendingApprovalRefs: [{ status: 'approved' }] });
+  expect((await read()).stall).toEqual(page.stall);
+  expect(getSpawnGuard().getReservedCount(scope)).toBe(0);
+  expect(execute).not.toHaveBeenCalled();
+  expect(inference).not.toHaveBeenCalled();
+  const notices = notificationService.getRecentNotifications();
+  expect(notices).toHaveLength(1);
+  await redirect();
+  await run;
+  expect(retract).toHaveBeenCalledTimes(1);
+  expect(notificationService.getRecentNotifications()).toHaveLength(1);
+  expect((await read()).stall).toBeUndefined();
+  expect(notices[0].body).toContain('负责人向成员 ' + (roster.indexOf(assignment) + 1) + '（数据核对）派工');
+  expect(notices[0].body).toContain('负责人向成员 ' + (roster.indexOf(handoff) + 1) + '（独立复核）交接');
+  expect(notices[0].body).toContain('主对话');
+  expect(page.stallBlockers).toEqual(roster.map((task, i) => ({ taskId: id(i), owner: parentRunId, blocker: task.waitFor })));
+  expect((await read()).stallBlockers).toBeUndefined();
 });

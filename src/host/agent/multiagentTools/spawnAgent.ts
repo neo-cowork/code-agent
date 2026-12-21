@@ -46,6 +46,8 @@ import {
   requestDurableAgentTeamLaunchApproval,
 } from '../agentTeamDurableLaunch';
 import type { AgentTeamDurableController } from '../agentTeamDurableTypes';
+import { teamWakeCopy } from '../../../shared/i18n/teamWake';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createAgentTeamGraphCompatibility } from '../agentTeamGraphCompatibility';
 import {
   createCoordinatorSession,
@@ -456,7 +458,16 @@ async function executeParallelAgents(
     }
   }
 
-  const compatibility = createAgentTeamGraphCompatibility({ emitter, scope: runScope, tasks });
+  // Display labels never replace routing names or the approved task definitions.
+  const wakeCopy = tasks.some(task => task.waitFor) ? teamWakeCopy[getHostUiLocale()] : undefined;
+  const labels = new Map<string, string>();
+  if (wakeCopy) tasks.forEach((task, index) => {
+    labels.set(task.id, wakeCopy.member(index + 1, task.explicitName));
+  });
+  const compatibility = createAgentTeamGraphCompatibility({
+    emitter, scope: runScope,
+    tasks: wakeCopy ? tasks.map(task => ({ ...task, name: labels.get(task.id) })) : tasks,
+  });
 
   // Bridge coordinator events to swarm events + coordinator session tracking
   const onTaskStart = (evt: { taskId: string; role: string }) => {
@@ -486,7 +497,7 @@ async function executeParallelAgents(
       coordSession?.complete(evt.taskId, evt.result.output ?? '');
       // 协作可见性（P1-3）：解析子代理自报的人话状态 / 决策 → 讨论流
       const report = parseStatusReport(evt.result.output ?? '');
-      const reportRole = tasks.find((t) => t.id === evt.taskId)?.role;
+      const reportRole = labels.get(evt.taskId) ?? tasks.find((t) => t.id === evt.taskId)?.role;
       const reportAt = Date.now();
       if (report.status) {
         emitter.contextUpdate(runScope, { kind: 'status', agentId: evt.taskId, role: reportRole, content: report.status, at: reportAt });
@@ -528,7 +539,7 @@ async function executeParallelAgents(
     emitter.contextUpdate(runScope, {
       kind: 'finding',
       agentId: evt.taskId,
-      role: evt.role ?? (evt.taskId ? tasks.find((t) => t.id === evt.taskId)?.role : undefined),
+      role: (evt.taskId && labels.get(evt.taskId)) ?? evt.role ?? (evt.taskId ? tasks.find((t) => t.id === evt.taskId)?.role : undefined),
       content,
       key: evt.key,
       at: evt.at ?? Date.now(),

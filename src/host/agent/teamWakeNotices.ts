@@ -17,14 +17,24 @@ export class TeamWakeNotices {
   }
 
   project(state: AgentTeamCheckpointState, status: string): void {
-    const { stall } = teamProgress(state);
+    const { stallBlockers } = teamProgress(state);
     const copy = teamWakeCopy[getHostUiLocale()];
-    if (status !== 'running' || !stall) this.clear();
+    // Number the entire approved roster, even after some members finish.
+    const labels = Object.fromEntries(state.taskGraph.map((node, i) =>
+      [node.id, copy.member(i + 1, node.definition?.explicitName)]));
+    if (status !== 'running' || !stallBlockers?.length) this.clear();
     else if (!this.active) {
       this.active = true;
+      const first = stallBlockers[0].blocker;
+      const body = stallBlockers.every(item => item.blocker === first)
+        ? (first === 'assignment' ? copy.body : copy.handoff)
+        : copy.actions(stallBlockers.map(({ taskId, blocker }) => {
+          const label = labels[taskId];
+          return blocker === 'assignment' ? copy.assignmentTo(label) : copy.handoffTo(label);
+        }));
       notificationService.notifyNeedsInput({
         sessionId: this.scope.sessionId, dedupeKey: this.key,
-        title: copy.title, body: stall.blocker === 'assignment' ? copy.body : copy.handoff,
+        title: copy.title, body,
       });
     }
     if (state.cancelled) return;
@@ -35,7 +45,7 @@ export class TeamWakeNotices {
       if (this.reports.get(node.id) === key) continue;
       this.reports.set(node.id, key);
       getSwarmEventEmitter().contextUpdate(this.scope, {
-        key, kind: 'status', agentId: node.id, role: node.definition?.name ?? node.role,
+        key, kind: 'status', agentId: node.id, role: labels[node.id],
         content: pending ? copy.received : copy.applied, at: state.updatedAt,
       });
     }
