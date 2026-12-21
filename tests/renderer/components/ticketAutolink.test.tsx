@@ -42,3 +42,12 @@ it.each([
   fireEvent.click(buttons[0]);
   expect(writeText).toHaveBeenCalledExactlyOnceWith('JIRA-42');
 });
+
+it('MemberOutputMarkdown opts the final report into text selection and keeps the ticket a button', async () => {
+  const view = render(<MemberOutputMarkdown output={line} fallback="" />);
+  const [ticket] = await view.findAllByRole('button', { name: 'JIRA-42' });
+  const paragraph = view.container.querySelector('p');
+  expect(paragraph?.textContent).toBe(line);
+  expect(paragraph?.closest('.select-text')).not.toBeNull();
+  expect(ticket.tagName).toBe('BUTTON');
+});
