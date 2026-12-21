@@ -365,6 +365,10 @@ export const CRON_RESULT_PUSH = {
   LAST_PUSHED_TARGET_CONTEXT_KEY: 'lastPushedTarget',
   /** Only for truncated snapshots. Covers the entire whitespace-folded report. */
   LAST_PUSHED_DIGEST_CONTEXT_KEY: 'lastPushedFullDigest',
+  /** Guarded long report for comparing edits beyond the snapshot. Never store a partial comparison. */
+  LONG_REPORT_CONTEXT_KEY: 'lastPushedGuardedReport',
+  MAX_COMPARISON_BYTES: 64 * 1024,
+  MAX_EDIT_LENGTH: 1024,
 } as const;
 
 /** GAP-005: 经验沉淀管线（learningPipeline → failure journal / skill 草稿） */
