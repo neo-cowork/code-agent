@@ -11,6 +11,7 @@ import * as connection from '../../../src/host/model/providerConnectionTest';
 import { formatDoctorMessage } from '../../../src/shared/commands/formatDoctorMessage';
 import { checkAppVersion } from '../../../src/host/diagnostics/checks/version';
 import { checkProviderConnectivity } from '../../../src/host/diagnostics/checks/network';
+import { OS_SANDBOX_DOCTOR_ITEM_NAME } from '../../../src/shared/constants/sandbox';
 import { PROVIDER_REGISTRY } from '../../../src/shared/constants';
 import { checkQuickModelAuth } from '../../../src/host/diagnostics/checks/quickModelAuth';
 import type { QuickModelFailureReason } from '../../../src/host/model/quickModel';
@@ -132,6 +133,16 @@ async function environmentChecks() {
   expect(config.map(item => item.status)).toEqual(['warn', 'pass']);
   expect(disk.map(item => item.status)).toEqual(['pass', 'pass', 'warn']);
   expect(database.map(item => item.status)).toEqual(['warn', 'warn', 'fail', 'pass', 'warn', 'warn', 'fail']);
+  for (const item of [...config, ...disk, ...database]) {
+    expect(item.details).toContain('diagnostic-data');
+    expect(formatDoctorMessage(item)).toBe(item.message);
+    expect(item.message).not.toMatch(/diagnostic-data|quick_check|ledger_corrupt|backups|mode /);
+  }
+  const copy = doctorCopy().environment;
+  expect(database.slice(3, 6).map(item => item.message)).toEqual(
+    [copy.normal, copy.readOnly, copy.needsRepair].map(label => `0.0 MB · ${label}`),
+  );
+  expect(database[3].details).toContain('backups ok · quick_check ok · mode normal · ledger_corrupt 0');
   return { environment, config, disk, database };
 }
 
@@ -139,7 +150,7 @@ function healthChecks() {
   system.healthMap.mockReturnValueOnce(new Map());
   const items = checkProviderHealth();
   const statuses = ['healthy', 'degraded', 'recovering', 'unavailable', 'unknown'];
-  system.healthMap.mockReturnValue(new Map(statuses.map(status => [status, {
+  system.healthMap.mockReturnValue(new Map(statuses.map((status, index) => [`service-${index}`, {
     status, errorRate: 0, consecutiveErrors: 0, latencyP50: 1, latencyP95: 2,
   }])));
   items.push(...checkProviderHealth());
@@ -210,7 +221,6 @@ const exemptions = [
 
 function checkField(text: string, source: string, verbatim?: string) {
   expect(text, source).toContain(localizeSettingsTerms(source, 'zh'));
-  if (!/\p{Script=Han}/u.test(text)) return;
   // Strip only the supplied server name or raw diagnostic payload in its own field.
   let rest = verbatim ? text.replace(verbatim, '') : text;
   for (const pattern of exemptions) rest = rest.replace(pattern, '');
@@ -338,18 +348,25 @@ it('renders every Chinese doctor field without ordinary English words', async ()
       const button = row.querySelector('button')!;
       if ((item.suggestion || item.details) && item.status !== 'fail') fireEvent.click(button);
       const [name, message] = Array.from(button.children[1].children, el => el.textContent ?? '');
-      checkField(name, localizeDoctorItemName(item, 'zh'), category === 'mcp' && index < 2 ? item.name : undefined);
+      // Separate OS sandbox stable-ID ticket: GeneralSettings still matches the name and 'disabled'.
+      const sandbox = category === 'environment' && item.name === OS_SANDBOX_DOCTOR_ITEM_NAME;
+      const label = localizeDoctorItemName(item, 'zh');
+      const identifier = (category === 'network' && Object.values(PROVIDER_REGISTRY).some(p => p.displayName === item.name))
+        || (category === 'mcp' && ['memory-kv', 'git'].includes(item.name))
+        || (category === 'provider_health' && system.healthMap().has(item.name));
+      if (!sandbox) checkField(name, label, identifier ? label : undefined);
       const mismatch = item.probeHttpStatus
         ? zh.settings.providerDoctor.probeAuthMismatch.replace('{status}', String(item.probeHttpStatus))
         : undefined;
-      checkField(message, mismatch ?? item.message, category === 'mcp' ? item.details : undefined);
+      if (!sandbox) checkField(message, mismatch ?? item.message, category === 'mcp' ? item.details : undefined);
       if (item.suggestion) {
         // The UI prefix is separate from the host field, including for English-only suggestions.
         const suggestion = row.children[1].querySelector('div')!.textContent ?? '';
         const prefix = zh.settings.providerDoctor.suggestionPrefix;
         expect(suggestion.startsWith(prefix)).toBe(true);
-        checkField(suggestion.slice(prefix.length), item.suggestion);
+        if (!sandbox) checkField(suggestion.slice(prefix.length), item.suggestion);
       }
+      // Only raw details bypass the language check. Preserve them byte for byte.
       if (item.details) expect(row.querySelector('pre')?.textContent).toBe(mismatch ?? item.details);
     });
     return rows;
