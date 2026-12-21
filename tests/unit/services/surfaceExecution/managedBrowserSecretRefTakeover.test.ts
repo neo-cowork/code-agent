@@ -27,6 +27,7 @@ function createFakeBrowser(getUrl: () => string) {
     ensureSession: vi.fn(async () => { running = true; return {}; }),
     isRunning: () => running,
     getActiveTab: () => (running ? { id: 'tab-1' } : null),
+    dispatchSessionCommand: async () => getUrl(),
     getLiveTabUrl: () => getUrl(),
     getSessionState: () => ({
       sessionId: 'takeover-session',
