@@ -84,7 +84,9 @@ function noDocument(names: string[]): ToolResult<string> {
   const documents = JSON.stringify(names);
   return {
     ok: false, code: 'NUMBERS_NO_OPEN_DOCUMENT', meta: { documents },
-    error: 'Open the intended Numbers document first and specify a unique name. Open documents: ' + documents,
+    error: names.length
+      ? 'Open the intended Numbers document first and specify a unique name. Open documents: ' + names.join(', ')
+      : 'No Numbers documents are open. Open the intended document first.',
   };
 }
 

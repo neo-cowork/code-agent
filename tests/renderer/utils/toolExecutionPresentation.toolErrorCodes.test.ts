@@ -35,6 +35,18 @@ describe('newly registered tool error codes', () => {
       expect(humanizeToolError('missing', 'ExcelAutomate', t, {
         code: 'NUMBERS_NO_OPEN_DOCUMENT', documents: '["Family"]',
       })?.detail).toContain('Family');
+      const detail = (documents: string) => humanizeToolError('missing', 'ExcelAutomate', t, {
+        code: 'NUMBERS_NO_OPEN_DOCUMENT', documents,
+      })?.detail;
+      expect(detail('["Family","Work"]')).toBe(t === zh
+        ? '请先打开目标文稿并指定唯一的名称。当前打开的文稿：Family、Work'
+        : 'Open the document and specify a unique name. Open documents: Family, Work');
+      expect(detail('["$&"]')).toContain('$&');
+      expect(detail('["a",42]')).toBeUndefined();
+      expect(detail('invalid')).toBeUndefined();
+      expect(detail('[]')).toBe(t === zh
+        ? '当前没有打开的 Numbers 文稿。请先打开目标文稿。'
+        : 'No Numbers documents are open. Open the document first.');
       expect(humanizeToolError('-1743', 'ExcelAutomate', t, { code: 'NUMBERS_AUTOMATION_DENIED' })?.detail).toContain(path);
     }
   });

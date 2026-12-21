@@ -70,7 +70,10 @@ afterEach(() => {
 describe('Numbers through ExcelAutomate automate', () => {
   it('stopped Numbers sends no events and never opens or launches', async () => {
     running.mockReturnValue(false);
-    expect(await call('list_documents')).toMatchObject({ code: 'NUMBERS_NO_OPEN_DOCUMENT', meta: { documents: '[]' } });
+    expect(await call('list_documents')).toMatchObject({
+      code: 'NUMBERS_NO_OPEN_DOCUMENT', meta: { documents: '[]' },
+      error: expect.stringContaining('No Numbers documents are open.'),
+    });
     expect(running).toHaveBeenCalledWith(current);
     expect(events).not.toHaveBeenCalled();
     expect(command).not.toHaveBeenCalled();
@@ -103,7 +106,8 @@ describe('Numbers through ExcelAutomate automate', () => {
     events.mockReturnValue([doc, { ...doc, name: () => 'Work' }]);
     for (const document of [undefined, 'Gone']) {
       expect(await call('read', { document, range: 'A1' })).toMatchObject({
-        code: 'NUMBERS_NO_OPEN_DOCUMENT', error: expect.stringContaining('["Family","Work"]'),
+        code: 'NUMBERS_NO_OPEN_DOCUMENT', meta: { documents: '["Family","Work"]' },
+        error: expect.stringMatching(/Open documents: Family, Work$/),
       });
     }
     events.mockReturnValue([{ ...doc, sheets: () => [sheet, { name: () => 'Jan', tables: () => [table, table] }] }]);

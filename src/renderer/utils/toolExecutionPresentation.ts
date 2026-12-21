@@ -1,3 +1,4 @@
+import { numbersDocumentCopy } from './numbersDocumentCopy';
 import { toolPreflightCopy } from './toolPreflightPresentation';
 import { describeHelperFailureReasons, readHelperOutcomes } from './helperOutcomeCopy';
 import { SCHEDULE_DRAFT_FAILURE } from '@shared/constants/cronErrors';
@@ -536,6 +537,9 @@ export function humanizeToolError(
   // Restart closes the run. The live STALE_FILE copy promises an automatic retry.
   const code = metadata?.restartReadCheck === true ? null : resolveRegisteredCode(metadata);
   if (code) {
+    if (code === 'NUMBERS_NO_OPEN_DOCUMENT') {
+      return numbersDocumentCopy(t.toolErrors.codes[code], metadata?.documents, sanitizeCodeParamValue);
+    }
     const copy = t.toolErrors.codes[code];
     return {
       summary: interpolateCodeCopy(copy.summary, metadata),
