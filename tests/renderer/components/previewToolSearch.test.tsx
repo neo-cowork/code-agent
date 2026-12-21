@@ -82,6 +82,33 @@ describe.each(['zh', 'en'])('HTML preview process (%s)', (language) => {
     expect(turn.nodes[0]).toMatchObject({ content, thinking });
   });
 
+  it('removes the quoted validation receipt and standalone status from the r3 digest', () => {
+    locale.language = language;
+    const thinking = [
+      "```",
+      "<artifact-validation-passed kind=\"interactive_artifact\">",
+      "1. detected interactive_app artifact with interactive delivery surface",
+      "2. html document looks complete",
+      "3. user input entry detected",
+      "4. interactive runtime smoke probe detected",
+      "5. light playability smoke passed: page loaded and accepted keyboard input without runtime errors",
+      "</artifact-validation-passed>",
+      "```",
+      "For safety and honesty, I could just deliver the preview. The validation block says \"light playability smoke passed\". But that was pre-edit. My edits were purely color values, no structural change. I'll mention the preview.",
+      "Let me keep the response short: done, preview link.",
+    ].join('\n');
+    const turn: TraceTurn = {
+      turnId: 'receipt', turnNumber: 1, status: 'completed', startTime: 1, endTime: 4,
+      nodes: [{ id: 'reply', type: 'assistant_text', timestamp: 2, content: '', thinking }],
+    };
+    const html = renderToStaticMarkup(<ThinkingDigestBanner segments={getTurnThinkingSegments(turn)}
+      activeSegmentId={null} hasNonThinkingContentAfterThinking turnEndTime={turn.endTime} />);
+    expect(html).toContain('Let me keep the response short: done, preview link.');
+    expect(html).not.toMatch(/artifact-validation|light playability smoke|user input entry detected|smoke probe|html document looks complete/);
+    expect(html).not.toMatch(forbidden);
+    expect(turn.nodes[0].thinking).toBe(thinking);
+  });
+
   it('keeps HTML verification expressions out of both search headings', () => {
     locale.language = language;
     const pattern = '加入签到|全屏查看|<input|id="nameInput"|requestFullscreen';
