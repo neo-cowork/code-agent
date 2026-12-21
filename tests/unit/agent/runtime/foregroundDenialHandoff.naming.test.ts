@@ -291,6 +291,13 @@ describe('draft deletion through foreground denial and delegate admission', () =
 });
 
 describe('slash skill handoff titles', () => {
+  it('keeps a short topic in the title but names the deliverable in the panel', async () => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff('/ppt Create a deck about AI');
+    expect(task.title).toBe('Create a deck about AI');
+    expect(task.shortName).toBe('Create deck');
+  });
+
   it('names the skill deliverable even when the blocked call describes an intermediate step', async () => {
     settings.ui.language = 'en';
     const task = await taskFromHandoff(
@@ -312,6 +319,9 @@ describe('slash skill handoff titles', () => {
     ['en', '/ppt Turn notes into a deck and keep it short', 'Create a deck'],
     ['en', '/ppt Turn 会议纪要.md into a 5-slide presentation and keep it short.', 'Create a presentation'],
     ['en', '/ppt Turn notes into a sales and marketing deck and add speaker notes', 'Create a marketing deck'],
+    ['en', '/ppt Turn these notes into a 5-slide presentation on AI', 'Create a presentation'],
+    ['en', '/ppt Turn these notes into a 5-slide presentation about AI', 'Create a presentation'],
+    ['en', 'Use the /ppt skill: Create a presentation about quarterly sales', 'Create a presentation'],
     ['en', '/ppt Turn these notes into a 5-slide presentation', 'Create a presentation'],
     ['en', '/ppt Turn 会议纪要.md into a 5-slide presentation.', 'Create a presentation'],
     ['en', '/ppt Convert the meeting notes to a 5-slide deck', 'Create a 5-slide deck'],

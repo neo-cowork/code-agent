@@ -190,16 +190,24 @@ function fallbackHandoffName(): string {
   return resolveSessionTaskResultLocale() === 'en' ? 'Background task' : '后台任务';
 }
 
+const OUTPUT_NOUN = /\b(?:deck|presentation|slides?|slideshow|pptx?|report|summary|document|spreadsheet|workbook|pdf|outline|proposal|brief|memo|chart|table|file|video|poster|page|website|dashboard)(?=$| (?:on|about|of|covering|regarding|concerning|focused on|based on) )/i;
+
+// Only split a topic after an output noun, so modifiers like "state of the art" survive.
+function withoutOutputTopic(text: string): string {
+  const noun = OUTPUT_NOUN.exec(text);
+  return noun ? text.slice(0, noun.index + noun[0].length) : text;
+}
+
 // Preserve the output noun when the conversion target has more modifiers than fit.
 function outputTitle(action: string, target: string): string {
-  const phrase = target.split(/[;.!?]|\s+(?:with|for|to|in|using)\s+/i, 1)[0].trim();
+  const phrase = withoutOutputTopic(target).split(/[;.!?]|\s+(?:with|for|to|in|using)\s+/i, 1)[0].trim();
   // Commas and "and" can join modifiers ("concise, professional presentation",
   // "sales and marketing deck") or start a new instruction after the output.
   const parts = phrase.split(/(, *| and )/i);
   let targetName = parts[0];
   for (let i = 1; i < parts.length; i += 2) {
     const next = parts[i + 1];
-    if (/\b(?:deck|presentation|slides?|slideshow|pptx?|report|summary|document|spreadsheet|workbook|pdf|outline|proposal|brief|memo|chart|table|file|video|poster|page|website|dashboard)$/i.test(parts[i - 1])
+    if (OUTPUT_NOUN.test(parts[i - 1])
       || /^(?:[a-z]+ (?:it|them|its|their|this|these|that|those)|then|please|keep|add|include|send|share|save|write|export|email|publish|upload|show|give|return)\b/i.test(next)) break;
     targetName += parts[i] + next;
   }
@@ -406,7 +414,9 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
       ? invocation.matchedText : undefined;
     const title = deletion?.title ?? handoffTitle(earlierRequest || userText, slashSkill);
     // The panel shows only the short name. A blocked skill step can describe unrelated setup work.
-    const shortName = deletion?.shortName ?? handoffShortName(slashSkill ? [] : handedOffCalls, title);
+    const shortName = deletion?.shortName ?? (slashSkill
+      ? handoffShortName([], withoutOutputTopic(title))
+      : handoffShortName(handedOffCalls, title));
     const args: Record<string, unknown> = {
       title,
       short_name: shortName,
