@@ -5,9 +5,26 @@
 //   2. 折叠是否真藏住了东西（hasFoldHiddenMiddle）——「用时」折叠行只有在
 //      藏住至少一个中间节点时才有意义，纯问答轮折了个寂寞不出折叠行。
 // ============================================================================
-import type { TraceNode } from '@shared/contract/trace';
+import type { TraceNode, TraceTurn } from '@shared/contract/trace';
 import type { DisplayNode } from '../../../utils/toolStepGrouping';
 import { isFileChangeCardOwnedNode } from '../../../utils/turnDiffSummary';
+import { getTurnFinalTextNode, getTurnSegments, getTurnUserNode } from '../../../utils/turnRailItems';
+
+/** Keep the first question and last segment answer in their dedicated slots. */
+export function getFoldAnchors(turn: TraceTurn, voice: boolean, externalStatus: boolean) {
+  const segments = voice || externalStatus ? [] : getTurnSegments(turn, voice);
+  const middleIds = new Set<string>();
+  for (const [index, segment] of segments.entries()) {
+    if (index > 0) middleIds.add(segment.user.id);
+    if (index < segments.length - 1 && segment.answer) middleIds.add(segment.answer.id);
+  }
+  const last = segments.at(-1);
+  return {
+    userNode: segments[0]?.user ?? getTurnUserNode(turn),
+    finalTextNode: last ? last.answer : getTurnFinalTextNode(turn, voice),
+    middleIds,
+  };
+}
 
 /**
  * 这个节点是否被中间渲染区跳过（在轮的其它固定位置渲染，或完全不渲染）。
@@ -19,7 +36,9 @@ export function isNodeSkippedInMiddle(
   userNode: TraceNode | null | undefined,
   finalTextNode: TraceNode | null | undefined,
   finalTextAnchoredBelow: boolean,
+  visibleMiddleIds?: ReadonlySet<string>,
 ): boolean {
+  if (visibleMiddleIds?.has(node.id)) return true;
   // 用户消息置顶渲染
   if (node.id === userNode?.id) return true;
   // hook/skill 活动吊到轮顶横幅
@@ -44,12 +63,13 @@ export function hasFoldHiddenMiddle(
   displayNodes: DisplayNode[],
   userNode: TraceNode | null | undefined,
   finalTextNode: TraceNode | null | undefined,
+  visibleMiddleIds?: ReadonlySet<string>,
 ): boolean {
   return displayNodes.some((display) => (
     display.kind === 'tool_group'
       ? display.tools.length > 0
       : !rendersNothingInMiddle(display.node)
-        && !isNodeSkippedInMiddle(display.node, userNode, finalTextNode, true)
+        && !isNodeSkippedInMiddle(display.node, userNode, finalTextNode, true, visibleMiddleIds)
   ));
 }
 
