@@ -10,7 +10,7 @@ interface Deliverable {
   submission?: TeamPost;
   latest?: TeamPost;
   returns: TeamPost[];
-  /** Recipients that accepted the current version or finished their own task without returning it. */
+  /** Recipients that accepted the current version or completed their own task without returning it. */
   cleared: string[];
   done: boolean;
 }
@@ -72,8 +72,9 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
     }
     task.latest = task.returns.at(-1) ?? post;
     tasks.set(task.id, task);
-    // A hand-off goes to the dependent tasks. Finishing one of them settles its review.
-    if (post.kind === 'submit' || post.kind === 'block' || post.kind === 'cancel') {
+    // A hand-off goes to the dependent tasks. Only a completed one settles its review;
+    // a blocked or cancelled recipient never reviewed it.
+    if (post.kind === 'submit') {
       for (const other of tasks.values()) {
         if (other !== task && other.submission?.audience.includes(post.taskId)) clear(other, post.taskId);
       }
