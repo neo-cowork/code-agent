@@ -402,7 +402,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     showProjectCollaborationPage: false,
     projectCollaborationPageProjectId: null,
   }),
-  openProjectSpacePage: () => set({ ...SECONDARY_PAGES_CLOSED, showProjectSpacePage: true }),
+  openProjectSpacePage: (projectId) => set({
+    ...SECONDARY_PAGES_CLOSED, showProjectSpacePage: true, projectSpaceTarget: projectId ? { projectId } : null,
+  }),
   openProjectSpaceAssets: (projectId) => set({
     ...SECONDARY_PAGES_CLOSED, showProjectSpacePage: true, projectSpaceTarget: { projectId, tab: 'assets' },
   }),
