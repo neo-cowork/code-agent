@@ -13,3 +13,7 @@ it('drops empty tier segments and preserves unrelated prose and artifacts', () =
     { kind: 'text', text: 'Discuss urgency: tomorrow', artifacts: [] },
   ]);
 });
+
+it('removes a separate final tier sentence without dropping conclusion punctuation', () => {
+  expect(splitCronRunMessage('Check today. Urgency: must_today.')[0]?.text).toBe('Check today.');
+});
