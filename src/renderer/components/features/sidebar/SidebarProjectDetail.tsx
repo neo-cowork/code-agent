@@ -92,9 +92,6 @@ function getGoalCounts(goals: SidebarProjectGoalMeta[] | undefined): Record<Side
 
 function formatRecentArtifactLine(artifact: SidebarProjectArtifactMeta, t: Translations, language: 'zh' | 'en'): string {
   const parts = [projectArtifactKindLabel(artifact.kind, t.sidebarProject.artifactKind)];
-  if (artifact.toolName?.trim()) {
-    parts.push(artifact.toolName.trim());
-  }
   if (artifact.sessionTitle?.trim()) {
     parts.push(getDisplaySessionTitle(artifact.sessionTitle, language));
   }
@@ -429,16 +426,18 @@ export const SidebarProjectDetail: React.FC<SidebarProjectDetailProps> = ({
                 const content = (
                   <>
                     <Layers3 className="h-3 w-3 shrink-0 text-zinc-600" />
-                    <span className="min-w-0 flex-1 truncate text-zinc-400">{artifact.title}</span>
-                    <span className="shrink-0 truncate text-[10px] text-zinc-600">
-                      {formatRecentArtifactLine(artifact, t, language)}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-zinc-400">{artifact.title}</span>
+                      <span className="block truncate text-[10px] text-zinc-600">
+                        {formatRecentArtifactLine(artifact, t, language)}
+                      </span>
                     </span>
                   </>
                 );
                 if (canOpenSource) {
                   return (
                     <button
-                      key={`${artifact.sessionId}:${artifact.kind}:${artifact.title}:${artifact.createdAt}`}
+                      key={artifact.id}
                       type="button"
                       onClick={(event) => {
                         event.preventDefault();
@@ -454,7 +453,7 @@ export const SidebarProjectDetail: React.FC<SidebarProjectDetailProps> = ({
                   );
                 }
                 return (
-                  <div key={`${artifact.kind}:${artifact.title}:${artifact.createdAt}`} className={className}>
+                  <div key={artifact.id} className={className}>
                     {content}
                   </div>
                 );

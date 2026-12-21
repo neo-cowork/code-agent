@@ -34,6 +34,7 @@ vi.mock('../../../src/renderer/stores/sessionUIStore', () => ({
   useSessionUIStore: Object.assign(vi.fn(), { getState: () => ({ setPendingSearchJump: setPendingSearchJumpMock }) }),
 }));
 
+let language = 'zh';
 const setShowSettingsMock = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/renderer/stores/appStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../src/renderer/stores/appStore')>();
@@ -42,7 +43,7 @@ vi.mock('../../../src/renderer/stores/appStore', async (importOriginal) => {
     // 组件只走 getState().setShowSettings；hook 形态（useI18n 的 language/setLanguage/
     // cloudUIStrings）给最小真形状，别让 i18n 在渲染期解构 undefined。
     useAppStore: Object.assign(
-      vi.fn(() => ({ language: 'zh', setLanguage: vi.fn(), cloudUIStrings: {} })),
+      vi.fn(() => ({ language, setLanguage: vi.fn(), cloudUIStrings: {} })),
       { getState: () => ({ setShowSettings: setShowSettingsMock }) },
     ),
   };
@@ -102,6 +103,7 @@ function mockBackend(options: {
 }
 
 beforeEach(() => {
+  language = 'zh';
   vi.clearAllMocks();
 });
 
@@ -657,6 +659,68 @@ describe('MemoryEntriesManager — responsive 5-column table layout (N-FIX-MEMOR
     fireEvent.click(pausedRow);
     await waitFor(() => expect(screen.getByTestId('memory-entry-paused-notice')).toBeTruthy());
     // 列表里的「更新 / 来源」列窄窗口会收起，详情栏必须仍能看到所选条目的更新时间
-    expect(screen.getByTestId('memory-entry-detail-updated').textContent?.trim()).toBe(`更新: ${updatedLabelFor(pausedDbEntry)}`);
+    expect(screen.getByTestId('memory-entry-detail-updated').textContent?.trim()).toBe(`更新：${updatedLabelFor(pausedDbEntry)}`);
+  });
+});
+
+describe('MemoryEntriesManager — filtered selection', () => {
+  const hidden = '当前结果中没有所选记忆。清空搜索或调整筛选条件即可继续编辑。';
+  const search = (value: string) => fireEvent.change(screen.getByTestId('memory-entry-search-input'), { target: { value } });
+  const toggleArchived = () => fireEvent.click(screen.getByTestId('memory-entry-show-archived'));
+
+  it('hides actions on no match and restores the selected draft', async () => {
+    const a = entry();
+    mockBackend({ entries: [entry({ id: 'b', title: 'Meeting notes' }), a] });
+    render(<MemoryEntriesManager />);
+    fireEvent.click(await screen.findByText(a.title));
+    fireEvent.change(screen.getByDisplayValue(a.content), { target: { value: 'Unsaved preference' } });
+    for (const name of ['保存', '归档']) expect(screen.getByRole('button', { name })).toBeTruthy();
+
+    search('ZZ-NO-MATCH-5103');
+    expect(screen.queryByRole('button', { name: '保存' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '归档' })).toBeNull();
+    expect(screen.getByText(hidden)).toBeTruthy();
+
+    search('');
+    expect(screen.getByDisplayValue(a.title)).toBeTruthy();
+    expect(screen.getByDisplayValue('Unsaved preference')).toBeTruthy();
+  });
+
+  it('keeps the archived selection when archived rows are hidden', async () => {
+    const a = entry({ status: 'archived' });
+    mockBackend({ entries: [a, entry({ id: 'b', title: 'Meeting notes' })] });
+    render(<MemoryEntriesManager />);
+    await screen.findByText('Meeting notes');
+    toggleArchived();
+    fireEvent.click(screen.getByText(a.title));
+    expect(screen.getByDisplayValue(a.title)).toBeTruthy();
+    toggleArchived();
+    expect(screen.getByText(hidden)).toBeTruthy();
+    expect(screen.queryByDisplayValue('Meeting notes')).toBeNull();
+    toggleArchived();
+    expect(screen.getByDisplayValue(a.title)).toBeTruthy();
+  });
+
+  it('hides the active editor when only an archived row matches', async () => {
+    const a = entry();
+    mockBackend({ entries: [a, entry({ id: 'c', title: 'Quarterly reports', status: 'archived' })] });
+    render(<MemoryEntriesManager />);
+    await screen.findByDisplayValue(a.title);
+    toggleArchived();
+    search('Quarterly');
+    expect(screen.getByText('Quarterly reports')).toBeTruthy();
+    expect(screen.getByText(hidden)).toBeTruthy();
+    expect(screen.queryByDisplayValue(a.title)).toBeNull();
+  });
+
+  it.each([['zh', '更新：'], ['en', 'Updated: ']])('omits internal ids and localizes the %s header', async (lang, prefix) => {
+    language = lang;
+    mockBackend({ entries: [entry({ summary: '' }), entry({ id: 'light:notes.md', title: 'Meeting notes', summary: '' })] });
+    render(<MemoryEntriesManager />);
+    const rows = await screen.findAllByTestId('memory-entry-row');
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row.textContent).not.toMatch(/light:|mem_entry_/);
+    const updated = await screen.findByTestId('memory-entry-detail-updated');
+    expect(updated.textContent?.startsWith(prefix)).toBe(true);
   });
 });

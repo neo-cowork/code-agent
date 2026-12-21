@@ -71,7 +71,6 @@ export function checkMcpServers(): DoctorItem[] {
     const detailParts: string[] = [];
     if (state.toolCount > 0) detailParts.push(copy.toolCount(state.toolCount));
     if (state.resourceCount > 0) detailParts.push(copy.resourceCount(state.resourceCount));
-    if (state.error) detailParts.push(copy.errorDetail(state.error));
 
     return {
       category: 'mcp',
@@ -81,6 +80,7 @@ export function checkMcpServers(): DoctorItem[] {
         ? `${mapping.label} · ${detailParts.join(' · ')}`
         : mapping.label,
       details: state.error,
+      includeDetailsInText: state.error ? true : undefined,
       suggestion: mapping.suggestion,
       fix: mapping.fixCode ? { code: mapping.fixCode } : undefined,
     };
