@@ -591,6 +591,57 @@ describe('SubagentExecutor text tool-call repair', () => {
     expect(result.error).toContain('retried file copy failed');
   });
 
+  const note = { file_path: 'helper-note.md', content: '16 lines' };
+  const textWrite = textResponse(`Calling Write(${JSON.stringify(note)})`);
+  const realWrite = (file: string) => toolResponse([{ id: 'save', name: 'Write', arguments: { ...note, file_path: file } }]);
+
+  it.each(['other.md', '/tmp/elsewhere/helper-note.md', `${workspace}/helper-note.md`])(
+    'matches the pending Write by target: %s',
+    async (target) => {
+      const { request } = createHarness();
+      request.context.cwd = workspace;
+      request.config.availableTools = ['Write'];
+      mocks.responses.push(textWrite, realWrite(target), textResponse('Saved the note.'));
+      const result = await new SubagentExecutor().execute(request);
+      expect(result.success).toBe(target === `${workspace}/helper-note.md`);
+      if (!result.success) expect(result.error).toContain('requested file was not written');
+    },
+  );
+
+  it.each([false, true])('tracks separate note and copy steps when copy runs: %s', async (copy) => {
+    const { request, events } = createHarness();
+    request.context.cwd = workspace;
+    request.config.availableTools = ['Bash', 'Write'];
+    mocks.responses.push(
+      toolResponse([{ id: 'count', name: 'Bash', arguments: { command: 'wc -l 会议纪要.md' } }]),
+      textWrite, textResponse(truncated), realWrite(note.file_path),
+    );
+    if (copy) mocks.responses.push(toolResponse([{
+      id: 'copy', name: 'Bash', arguments: { command: 'cp summary.md /tmp/neo-fu1-helper-copy.md' },
+    }]));
+    mocks.responses.push(textResponse('Copied the summary.'));
+    const result = await new SubagentExecutor().execute(request);
+    expect(result.success).toBe(copy);
+    expect(events.find(e => e.type === 'subagent_run_end')?.data.status).toBe(copy ? 'completed' : 'failed');
+    if (!copy) expect(result.error).toContain('file copy did not run');
+  });
+
+  it.each([
+    ['cp a b && cat x >', 'cp a b'],
+    ['cp a b && cat <<EOF\ntext\nEOF', 'cp a b'],
+    ['cat <<EOF\na\\b\nEOF', 'cat <<EOF\na\\b\nEOF'],
+    ['printf "a\\nb"\nls', 'printf "a\\nb"\nls'],
+  ])('recognizes execution despite a complex or truncated suffix in %s', async (text, command) => {
+    const { request } = createHarness();
+    request.config.availableTools = ['Bash'];
+    mocks.responses.push(
+      textResponse(`Calling Bash(${JSON.stringify({ command: text }).slice(0, -2)}`),
+      toolResponse([{ id: 'actual', name: 'Bash', arguments: { command } }]),
+      textResponse('Done.'),
+    );
+    expect(await new SubagentExecutor().execute(request)).toMatchObject({ success: true, toolCallCount: 1 });
+  });
+
   it('4c accepts a prose report mentioning Bash', async () => {
     const { request } = startCopyTask();
     const output = 'I used Bash to count lines.';

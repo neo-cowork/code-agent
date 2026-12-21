@@ -1093,6 +1093,7 @@ export class SubagentExecutor {
           continue;
         }
 
+        // No response, break
         exitedLoop = true;
         break;
         } finally {
@@ -1101,7 +1102,6 @@ export class SubagentExecutor {
         }
       }
 
-      textToolCallGuard.assertResolved();
       if (!exitedLoop) {
         return earlyFailure('Max iterations reached', {
           iterations, toolsUsed, toolCallCount: turnObservability.getToolCallCount(), output: answerLedger.settled(),
@@ -1110,7 +1110,7 @@ export class SubagentExecutor {
           ...(answerLedger.settled() ? {} : { stopHint: { kind: 'step_cap' as const, conclusion: buildStepCapConclusion({ iterations, maxIterations, messages }) } }),
         });
       }
-      return finalizeSubagentSuccess(completionDeps, { iterations, latestContextSnapshot, maxIterations, messages });
+      return finalizeSubagentSuccess(completionDeps, { iterations, latestContextSnapshot, maxIterations, messages }, textToolCallGuard);
     } catch (error) {
       return handleSubagentFailure(completionDeps, { error, iterations, latestContextSnapshot });
     } finally {

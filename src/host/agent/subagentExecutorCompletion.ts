@@ -52,15 +52,21 @@ const logger = createLogger('SubagentExecutor');
 
 const TEXT_TOOL_CALL_MAX_RETRIES = 2;
 
+type PendingCall = TextCall & { attempted?: boolean };
+
+function describeUnresolvedCall(call: PendingCall): string {
+  const copy = /^\s*cp\s/.test(call.command ?? '');
+  if (call.attempted) return `The retried ${copy ? 'file copy' : call.toolName + ' step'} failed.`;
+  const detail = copy ? ' The requested file copy did not run.'
+    : call.toolName === 'Write' ? ' The requested file was not written.' : '';
+  return `The final ${call.toolName} step was written as text and was not executed.${detail}`;
+}
+
 class SubagentTextToolCallError extends Error {
-  constructor(call: TextCall, toolsUsed: readonly string[], attempted = false) {
+  constructor(calls: readonly PendingCall[], toolsUsed: readonly string[]) {
     const ran = [...new Set(toolsUsed)].join(', ') || 'none';
-    const copy = call.command?.[0] === 'cp';
-    const detail = copy ? ' The requested file copy did not run.' : '';
-    const step = attempted
-      ? `The retried ${copy ? 'file copy' : call.toolName + ' step'} failed.`
-      : `The final ${call.toolName} step was written as text and was not executed.${detail}`;
-    super(`The sub-agent could not produce a result. Tools run earlier: ${ran}. ${step}`);
+    const steps = [...new Set(calls.map(describeUnresolvedCall))].join(' ');
+    super(`The sub-agent could not produce a result. Tools run earlier: ${ran}. ${steps}`);
   }
 }
 
@@ -73,20 +79,18 @@ export class SubagentTextToolCallGuard {
   ) {}
 
   private retries = 0;
-  private pending?: TextCall;
-  private attempted = false;
+  private pending: PendingCall[] = [];
 
   recordOutcome(call: ToolCall, outcome: ToolStepOutcome): void {
-    if (!this.pending || !matchesTextToolCall(this.pending, call, this.cwd)) return;
-    if (outcome === 'failed') this.attempted = true;
-    if (outcome === 'completed') {
-      this.pending = undefined;
-      this.attempted = false;
-    }
+    this.pending = this.pending.filter(step => {
+      if (!matchesTextToolCall(step, call, this.cwd)) return true;
+      if (outcome === 'failed') step.attempted = true;
+      return outcome !== 'completed';
+    });
   }
 
   assertResolved(): void {
-    if (this.pending) throw new SubagentTextToolCallError(this.pending, this.toolsUsed, this.attempted);
+    if (this.pending.length) throw new SubagentTextToolCallError(this.pending, this.toolsUsed);
   }
 
   retry(content: string, messages: RuntimeMessage[], canContinue: boolean): boolean {
@@ -95,10 +99,10 @@ export class SubagentTextToolCallGuard {
       this.assertResolved();
       return false;
     }
-    if (match.needsExecution) this.pending ??= match;
+    if (match.needsExecution) this.pending.push(match);
     if (!canContinue || this.retries >= TEXT_TOOL_CALL_MAX_RETRIES) {
       logger.warn('Subagent text tool-call repair exhausted; failing without a result');
-      throw new SubagentTextToolCallError(this.pending ?? match, this.toolsUsed, this.attempted);
+      throw new SubagentTextToolCallError(this.pending.length ? this.pending : [match], this.toolsUsed);
     }
     this.retries++;
     logger.warn(`Subagent text tool-call nudge/retry ${this.retries}/${TEXT_TOOL_CALL_MAX_RETRIES}`);
@@ -237,7 +241,9 @@ export async function handleSubagentAbort(
 export function finalizeSubagentSuccess(
   deps: SubagentCompletionDeps,
   state: SubagentCompletionState,
+  textToolCallGuard: SubagentTextToolCallGuard,
 ): SubagentResult {
+  textToolCallGuard.assertResolved();
   const {
     config, context, prompt, sessionId, executionAgentId,
     pipeline, pipelineContext, agentTask, answerLedger, surface,
@@ -248,7 +254,7 @@ export function finalizeSubagentSuccess(
   const finalOutput = answerLedger.settled();
   const textTool = findTextToolCall(finalOutput, surface.toolNames);
   if (textTool) {
-    return handleSubagentFailure(deps, { ...state, error: new SubagentTextToolCallError(textTool, toolsUsed) });
+    return handleSubagentFailure(deps, { ...state, error: new SubagentTextToolCallError([textTool], toolsUsed) });
   }
   const conclusionText = stripCardToolCallMarkup(finalOutput);
   const stepCapConclusion = !conclusionText && state.maxIterations !== undefined && iterations >= state.maxIterations
