@@ -14,6 +14,7 @@ export interface TextCall {
   bareHeader?: boolean;
   filePath?: string;
   needsExecution: boolean;
+  unverified?: boolean;
 }
 
 // Decode a single JSON string even when the surrounding call ended mid-value.
@@ -60,10 +61,14 @@ function requestedShellSteps(toolName: string, args: string): TextCall[] {
     && ['ls', 'cat'].includes(last.words[0]) && !last.redirects.length) {
     segments.pop();
   }
+  // In a truncated preview, plain printf of literal text to stdout is
+  // display formatting. Keep redirected writes and commands with expansions.
+  if (incomplete && segments.length > 1 && /^printf "[^"$`]*"\n/.test(source)
+    && segments[0].terminator === '\n' && !segments[0].redirects.length) segments.shift();
   return segments.map(segment => ({ ...step, segment }));
 }
 
-export function findTextToolCalls(content: string, toolNames: readonly string[], completedCalls: ReadonlySet<string>): TextCall[] {
+export function findTextToolCalls(content: string, toolNames: readonly string[], completedCalls: ReadonlyMap<string, ReturnType<typeof textToolCallMatcher>>): TextCall[] {
   const whole = new AntiPatternDetector().detectFailedToolCallPattern(content, 'explicit-calls');
   const headers = [...content.matchAll(/^[ \t]*Call(?:ing|ed)[ \t]+([^\s(]+)[ \t]*\(/gim)];
   const calls: TextCall[] = [];
@@ -74,11 +79,14 @@ export function findTextToolCalls(content: string, toolNames: readonly string[],
     const firstLine = body.split(/\r?\n/, 1)[0].trimEnd();
     // A report can quote the host's exact single-line history entry. Only
     // successful calls qualify, and standalone calls retain the original guard.
-    if (!whole && completedCalls.has(`${toolName}(${firstLine}`)) continue;
+    const echo = whole ? undefined : completedCalls.get(`${toolName}(${firstLine}`);
     const args = /\}\s*\)$/.test(firstLine) ? firstLine : body;
     if (isBashToolName(toolName)) {
-      for (const step of requestedShellSteps(toolName, args)) calls.push(step);
-    } else {
+      for (const step of requestedShellSteps(toolName, args)) {
+        if (!echo) calls.push(step);
+        else if (echo(step) !== true) calls.push({ ...step, unverified: true });
+      }
+    } else if (!echo) {
       calls.push({
         toolName,
         filePath: stringArgument(args, 'file_path') ?? stringArgument(args, 'path'),
@@ -99,35 +107,42 @@ function sameSegment(expected: Segment, actual: Segment, cwd: string): boolean {
       word === actual.words[index] || (index > 0 && path.resolve(cwd, word) === path.resolve(cwd, actual.words[index])));
 }
 
+// Success of the outer shell only establishes a subset of its simple commands.
+function provenSegments(parsed: ParsedShellCommand): Segment[] {
+  const { segments } = parsed;
+  if (parsed.parsingFailed || parsed.trailingOperator || parsed.uncertain.length ||
+    segments.some(s => !s.words.length || [
+      'exit', 'exec', 'return', 'if', 'case', 'for', 'while', 'until', 'select',
+      'function', '!', '{', '(', 'break', 'continue', 'eval', 'source', '.',
+    ].includes(s.words[0]))) return [];
+  if (segments.every(s => s.terminator === null || s.terminator === '&&')) return segments;
+  if (segments.every(s => s.terminator === null || s.terminator === '||')) return segments.slice(0, 1);
+  if (segments.every(s => s.terminator === null || s.terminator === ';' || s.terminator === '\n')) {
+    return segments.slice(-1);
+  }
+  return [];
+}
+
 // Parse each real execution once, even when multiple steps are awaiting evidence.
 export function textToolCallMatcher(call: ToolCall, cwd: string): (pending: TextCall) => boolean | 'unverified' {
   const actual = call.arguments.command;
   const shell = isBashToolName(call.name);
-  const segments: Segment[] = [];
-  let proven = false;
-  if (shell && typeof actual === 'string' && !actual.includes('<<')) {
-    const parsed = parseShellCommand(actual);
-    // A trailing '; wc ...' can mask a skipped conditional copy. Accept
-    // plain sequential lines or an AND chain, never a mixture of both.
-    const andChain = parsed.segments.every(s => s.terminator === null || s.terminator === '&&');
-    const sequential = parsed.segments.every(s => s.terminator === null ||
-      ((s.terminator === ';' || s.terminator === '\n') && s.words[0] !== 'cp'));
-    proven = !parsed.parsingFailed && !parsed.trailingOperator && (andChain || sequential)
-      && !parsed.segments.some(s => ['exit', 'exec', 'return'].includes(s.words[0]));
-    for (const segment of parsed.segments) {
-      segments.push(segment);
-      // A successful command can skip the right side of ||.
-      if (segment.terminator === '||') break;
-    }
-  }
+  const parsed = shell && typeof actual === 'string' && !actual.includes('<<')
+    ? parseShellCommand(actual) : undefined;
+  const proven = parsed ? provenSegments(parsed) : [];
   return (pending) => {
     if (pending.toolName !== call.name) return false;
     if (shell) {
-      if (pending.literalCommand) return pending.literalCommand === actual;
+      if (pending.literalCommand) {
+        if (pending.literalCommand !== actual) return false;
+        return /^cat\s*<<\s*(\w+)\n[\s\S]*?\n\1$/.test(actual) || 'unverified';
+      }
       const expected = pending.segment;
       if (!expected) return pending.bareHeader === true;
-      if (!segments.some(segment => sameSegment(expected, segment, cwd))) return false;
-      return proven || 'unverified';
+      const matches = (segment: Segment) => sameSegment(expected, segment, cwd);
+      if (proven.some(matches)) return true;
+      if (proven[0]?.terminator === '||') return false;
+      return parsed?.segments.some(matches) ? 'unverified' : false;
     }
     if (!pending.filePath) return true;
     const target = call.arguments.file_path ?? call.arguments.path;

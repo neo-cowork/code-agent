@@ -52,7 +52,7 @@ const logger = createLogger('SubagentExecutor');
 
 const TEXT_TOOL_CALL_MAX_RETRIES = 2;
 
-type PendingCall = TextCall & { attempted?: boolean; unverified?: boolean };
+type PendingCall = TextCall & { attempted?: boolean };
 
 function describeUnresolvedCall(call: PendingCall): string {
   const copy = call.segment?.words[0] === 'cp';
@@ -66,10 +66,12 @@ function describeUnresolvedCall(call: PendingCall): string {
 }
 
 class SubagentTextToolCallError extends Error {
-  constructor(calls: readonly PendingCall[], toolsUsed: readonly string[]) {
+  constructor(calls: readonly PendingCall[], toolsUsed: readonly string[], wroteFile = false) {
     const ran = [...new Set(toolsUsed)].join(', ') || 'none';
     const steps = [...new Set(calls.map(describeUnresolvedCall))].join(' ');
-    super(`The sub-agent could not produce a result. Tools run earlier: ${ran}. ${steps}`);
+    const progress = wroteFile ? ' An earlier file write succeeded.' : '';
+    const failure = wroteFile ? '' : 'The sub-agent could not produce a result. ';
+    super(`${failure}Tools run earlier: ${ran}.${progress} ${steps} Report the affected steps without naming the helper, task title or tools. Do not infer that earlier steps failed.`);
   }
 }
 
@@ -81,14 +83,18 @@ export class SubagentTextToolCallGuard {
     private readonly cwd: string,
   ) {}
 
-  private readonly completedCalls = new Set<string>();
+  private readonly completedCalls = new Map<string, ReturnType<typeof textToolCallMatcher>>();
+  private wroteFile = false;
   private retries = 0;
   private pending: PendingCall[] = [];
 
   recordOutcome(call: ToolCall, outcome: ToolStepOutcome): void {
-    if (outcome === 'completed') this.completedCalls.add(`${call.name}(${JSON.stringify(call.arguments)})`);
-    if (!this.pending.length) return;
+    if (!this.pending.length && outcome !== 'completed') return;
     const matches = textToolCallMatcher(call, this.cwd);
+    if (outcome === 'completed') {
+      this.completedCalls.set(`${call.name}(${JSON.stringify(call.arguments)})`, matches);
+      if (call.name === 'Write') this.wroteFile = true;
+    }
     this.pending = this.pending.filter(step => {
       const match = matches(step);
       if (!match) return true;
@@ -102,7 +108,7 @@ export class SubagentTextToolCallGuard {
   }
 
   assertResolved(): void {
-    if (this.pending.length) throw new SubagentTextToolCallError(this.pending, this.toolsUsed);
+    if (this.pending.length) throw new SubagentTextToolCallError(this.pending, this.toolsUsed, this.wroteFile);
   }
 
   findUnexecutedCalls(content: string): TextCall[] {
@@ -119,9 +125,11 @@ export class SubagentTextToolCallGuard {
     for (const step of matches) {
       if (step.needsExecution) this.pending.push(step);
     }
+    // Replaying a successful compound command risks duplicating writes.
+    if (matches.some(step => step.unverified)) this.assertResolved();
     if (!canContinue || this.retries >= TEXT_TOOL_CALL_MAX_RETRIES) {
       logger.warn('Subagent text tool-call repair exhausted; failing without a result');
-      throw new SubagentTextToolCallError(this.pending.length ? this.pending : [match], this.toolsUsed);
+      throw new SubagentTextToolCallError(this.pending.length ? this.pending : [match], this.toolsUsed, this.wroteFile);
     }
     this.retries++;
     logger.warn(`Subagent text tool-call nudge/retry ${this.retries}/${TEXT_TOOL_CALL_MAX_RETRIES}`);

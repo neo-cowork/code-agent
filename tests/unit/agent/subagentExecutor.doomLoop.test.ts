@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 
@@ -550,6 +554,7 @@ describe('SubagentExecutor text tool-call repair', () => {
     expect(mocks.toolExecute).toHaveBeenCalledTimes(2);
     expect(events.find(e => e.type === 'subagent_run_end')?.data.status).toBe('failed');
     expect(result.error).toContain('Tools run earlier: Bash, Write');
+    expect(result.error).toContain('An earlier file write succeeded.');
     expect(result.error).toContain('Bash step was written as text and was not executed');
     const notice = formatManagedAgentNotification({
       id: request.context.executionAgentId, role: 'helper', treeId: request.context.sessionId,
@@ -646,6 +651,78 @@ describe('SubagentExecutor text tool-call repair', () => {
   const copy = 'cp summary.md /tmp/neo-fu1-helper-copy.md';
   const bashText = (command: string) => `Calling Bash(${JSON.stringify({ command })})`;
   const bashTurn = (command: string) => toolResponse([{ id: command, name: 'Bash', arguments: { command } }]);
+
+  it.each(['||', '&&'])('checks shell evidence for a report echo with %s', async (operator) => {
+    const { request, events } = createHarness();
+    request.config.availableTools = ['Bash'];
+    const command = `${count} ${operator} ${copy}`;
+    const report = `Counted lines.\n${bashText(command)}\nCopied the summary.`;
+    // The meeting file exists. wc succeeds, so only && reaches cp.
+    mocks.toolExecute.mockResolvedValueOnce({ success: true, output: '16 会议纪要.md' });
+    mocks.responses.push(bashTurn(command), textResponse(report), textResponse('Copied the summary.'));
+    const result = await new SubagentExecutor().execute(request);
+    expect(mocks.toolExecute).toHaveBeenCalledTimes(1);
+    expect(mocks.toolExecute.mock.calls[0][1]).toMatchObject({ command });
+    if (operator === '&&') {
+      expect(result).toMatchObject({ success: true, output: report, toolCallCount: 1 });
+      return;
+    }
+    expect(result).toMatchObject({ success: false, output: '', toolCallCount: 1 });
+    expect(events.find(e => e.type === 'subagent_run_end')?.data.status).toBe('failed');
+    const notice = formatManagedAgentNotification({
+      id: request.context.executionAgentId, role: 'helper', treeId: request.context.sessionId,
+      task: request.prompt, status: result.success ? 'completed' : 'failed', result, error: result.error,
+      promise: Promise.resolve(result), abortController: new AbortController(), messageQueue: [], createdAt: 1,
+    });
+    expect(notice).toContain('"status": "failed"');
+    expect(notice).toMatch(/file copy (did not run|could not be verified)/);
+    expect(notice).not.toContain('Copied the summary');
+  });
+
+  it.each([
+    [`${copy}; ${count}`, false],
+    [`${copy}\n${count}`, false],
+    [`${count}; ${copy}`, true],
+    [`${count}\n${copy}`, true],
+    [`${copy} || ${count}`, true],
+    [`${copy} | cat`, false],
+    [`${copy} & ${count}`, false],
+    [`( ${copy} )`, false],
+    [`if false; then ${count}; ${copy}; fi`, false],
+    [`case x in y) ${copy} ;; esac`, false],
+  ] as const)('checks pending copy evidence from %s', async (command, proven) => {
+    const { request } = createHarness();
+    request.config.availableTools = ['Bash'];
+    mocks.responses.push(textResponse(bashText(copy)), bashTurn(command), textResponse('Copied the summary.'));
+    const result = await new SubagentExecutor().execute(request);
+    expect(result.success).toBe(proven);
+    if (!proven) expect(result.error).toMatch(/file copy (did not run|could not be verified)/);
+  });
+
+  it.each(['||', '&&'])('checks the actual file after a %s shell echo in an isolated folder', async operator => {
+    const cwd = await mkdtemp(join(tmpdir(), 'helper-echo-'));
+    try {
+      await writeFile(join(cwd, '会议纪要.md'), 'meeting\n');
+      await writeFile(join(cwd, 'summary.md'), 'summary');
+      const { request } = createHarness();
+      request.context.cwd = cwd;
+      request.config.availableTools = ['Bash'];
+      const command = `${count} ${operator} cp summary.md copy.md`;
+      mocks.toolExecute.mockImplementationOnce(async (_name, args) => {
+        expect(args).toMatchObject({ command });
+        const output = execFileSync('bash', ['-c', command], { cwd, encoding: 'utf8' });
+        return { success: true, output };
+      });
+      mocks.responses.push(bashTurn(command), textResponse(`Counted lines.\n${bashText(command)}\nCopied the summary.`));
+      const result = await new SubagentExecutor().execute(request);
+      expect(result).toMatchObject({ success: operator === '&&', toolCallCount: 1 });
+      const output = readFile(join(cwd, 'copy.md'), 'utf8');
+      if (operator === '&&') await expect(output).resolves.toBe('summary');
+      else await expect(output).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
 
   it('accepts an exact completed call echoed in a report without repeating the append', async () => {
     const { request } = createHarness();
