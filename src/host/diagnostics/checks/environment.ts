@@ -18,43 +18,47 @@ import { doctorCopy } from '../i18n/doctorCopy';
 const REQUIRED_SESSION_COLUMNS = ['id', 'title', 'is_deleted', 'is_archived'] as const;
 
 export function checkNodeVersion(): DoctorItem {
+  const { names, environment: copy } = doctorCopy();
   const version = process.version;
   const major = parseInt(version.slice(1).split('.')[0], 10);
   const isPass = major >= 18;
   return {
     category: 'environment',
-    name: 'Node.js version',
+    name: names.nodeVersion,
     status: isPass ? 'pass' : 'fail',
     message: `Node.js ${version}`,
     details: isPass ? undefined : 'Requires Node.js >= 18',
-    suggestion: isPass ? undefined : doctorCopy().environment.upgradeNode,
+    suggestion: isPass ? undefined : copy.upgradeNode,
     fix: isPass ? undefined : { code: DOCTOR_FIX_CODES.OPEN_RUNTIME_HELP },
   };
 }
 
 export function checkConfigDir(): DoctorItem {
+  const { names, environment: copy } = doctorCopy();
   const configDir = getUserConfigDir();
   const exists = existsSync(configDir);
   return {
     category: 'config',
-    name: 'Config directory',
+    name: names.configDir,
     status: exists ? 'pass' : 'warn',
-    message: exists ? configDir : 'Config directory not found',
-    details: exists ? undefined : `Expected at ${configDir}`,
-    suggestion: exists ? undefined : doctorCopy().environment.configDirAutoCreated,
+    message: exists ? copy.folderFound : copy.folderMissing,
+    details: configDir,
+    suggestion: exists ? undefined : copy.configDirAutoCreated,
     fix: exists ? undefined : { code: DOCTOR_FIX_CODES.OPEN_DATA_DIRECTORY },
   };
 }
 
 export async function checkDatabase(): Promise<DoctorItem> {
+  const { names, environment: copy } = doctorCopy();
   const dbPath = join(getUserConfigDir(), 'code-agent.db');
   if (!existsSync(dbPath)) {
     return {
       category: 'database',
-      name: 'SQLite database',
+      name: names.database,
       status: 'warn',
-      message: 'Database not found',
-      suggestion: doctorCopy().environment.databaseAutoCreated,
+      message: copy.databaseMissing,
+      details: dbPath,
+      suggestion: copy.databaseAutoCreated,
     };
   }
   try {
@@ -66,11 +70,11 @@ export async function checkDatabase(): Promise<DoctorItem> {
     if (!db) {
       return {
         category: 'database',
-        name: 'SQLite database',
+        name: names.database,
         status: 'warn',
-        message: `${sizeMB} MB · schema check unavailable`,
+        message: `${sizeMB} MB · ${copy.databaseUnchecked}`,
         details: dbPath,
-        suggestion: doctorCopy().environment.databaseNotReady,
+        suggestion: copy.databaseNotReady,
       };
     }
     const columns = db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name?: unknown }>;
@@ -86,11 +90,11 @@ export async function checkDatabase(): Promise<DoctorItem> {
     if (missingColumns.length > 0) {
       return {
         category: 'database',
-        name: 'SQLite database',
+        name: names.database,
         status: 'fail',
-        message: `sessions schema missing: ${missingColumns.join(', ')}`,
-        details: `${sizeMB} MB · ${dbPath} · ${extras}`,
-        suggestion: doctorCopy().environment.restartForMigration,
+        message: `${sizeMB} MB · ${copy.needsRepair}`,
+        details: `${dbPath}\n${extras}\nsessions schema missing: ${missingColumns.join(', ')}`,
+        suggestion: copy.restartForMigration,
         fix: { code: DOCTOR_FIX_CODES.OPEN_DATA_DIRECTORY },
       };
     }
@@ -100,55 +104,58 @@ export async function checkDatabase(): Promise<DoctorItem> {
       || ledgerCorrupt >= SQLITE_INTEGRITY.LEDGER_CORRUPTION_THRESHOLD;
     return {
       category: 'database',
-      name: 'SQLite database',
+      name: names.database,
       status: integrityFailed ? 'warn' : 'pass',
-      message: `${sizeMB} MB · ${extras}`,
-      details: dbPath,
+      message: `${sizeMB} MB · ${readonly ? copy.readOnly : integrityFailed ? copy.needsRepair : copy.normal}`,
+      details: `${dbPath}\n${extras}`,
       suggestion: integrityFailed
         ? readonly
-          ? 'Database is read-only. History and search work; new sessions, memory writes, and runs are refused. Corrupt files are isolated, never deleted.'
-          : 'The next launch will try to restore from a backup. Corrupt files are isolated, never deleted.'
+          ? copy.readOnlySuggestion
+          : copy.restoreSuggestion
         : undefined,
     };
   } catch (err) {
     return {
       category: 'database',
-      name: 'SQLite database',
+      name: names.database,
       status: 'fail',
-      message: 'Cannot read database',
-      details: err instanceof Error ? err.message : String(err),
-      suggestion: doctorCopy().environment.checkDatabasePermissions,
+      message: copy.databaseUnreadable,
+      details: `${dbPath}\n${err instanceof Error ? err.message : String(err)}`,
+      suggestion: copy.checkDatabasePermissions,
       fix: { code: DOCTOR_FIX_CODES.OPEN_DATA_DIRECTORY },
     };
   }
 }
 
 export async function checkDiskUsage(): Promise<DoctorItem> {
+  const { names, environment: copy } = doctorCopy();
   const configDir = getUserConfigDir();
   if (!existsSync(configDir)) {
     return {
       category: 'disk',
-      name: 'Disk usage',
+      name: names.diskUsage,
       status: 'pass',
-      message: 'No data directory',
+      message: copy.folderMissing,
+      details: configDir,
     };
   }
   try {
     await stat(configDir);
     return {
       category: 'disk',
-      name: 'Config directory size',
+      name: names.configDirSize,
       status: 'pass',
-      message: 'Checked',
+      message: copy.checked,
       details: configDir,
     };
   } catch {
     return {
       category: 'disk',
-      name: 'Disk usage',
+      name: names.diskUsage,
       status: 'warn',
-      message: 'Cannot check disk usage',
-      suggestion: doctorCopy().environment.checkConfigDirAccess,
+      message: copy.diskUnavailable,
+      details: configDir,
+      suggestion: copy.checkConfigDirAccess,
       fix: { code: DOCTOR_FIX_CODES.OPEN_DATA_DIRECTORY },
     };
   }

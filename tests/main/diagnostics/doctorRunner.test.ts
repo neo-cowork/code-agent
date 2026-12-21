@@ -1,3 +1,4 @@
+import { doctorCopy } from '../../../src/host/diagnostics/i18n/doctorCopy';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 // ---------------------------------------------------------------------------
@@ -280,7 +281,7 @@ describe('runDoctor', () => {
     });
 
     const report = await runDoctor();
-    const failedItem = report.items.find((item) => item.name === 'Provider health');
+    const failedItem = report.items.find((item) => item.name === doctorCopy().names.providerHealth);
 
     expect(failedItem).toMatchObject({
       category: 'provider_health',

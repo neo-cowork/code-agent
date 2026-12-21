@@ -31,6 +31,14 @@ interface DoctorCopy {
     checkThrewSuggestion: string;
   };
   names: {
+    nodeVersion: string;
+    configDir: string;
+    database: string;
+    diskUsage: string;
+    configDirSize: string;
+    browserRelay: string;
+    providerConnectivity: string;
+    providerHealth: string;
     quickModelAuth: string;
     quickModelHealth: string;
     hooksConfig: string;
@@ -47,6 +55,11 @@ interface DoctorCopy {
     checkException: string;
   };
   providerHealth: {
+    healthy: string;
+    degraded: string;
+    recovering: string;
+    unavailable: string;
+    unknown: string;
     noRuntimeData: string;
     degradedSuggestion: string;
     recoveringSuggestion: string;
@@ -95,7 +108,32 @@ interface DoctorCopy {
     degraded: (modelLabel: string, reasonLabel: string, statusLabel: string) => string;
     degradedSuggestion: string;
   };
+  browserRelay: {
+    connected: string;
+    error: string;
+    listening: string;
+    stopped: string;
+    unsupported: string;
+    reinstall: string;
+    reload: string;
+    pair: string;
+    restore: string;
+    start: string;
+    switchBrowser: string;
+  };
   environment: {
+    folderFound: string;
+    folderMissing: string;
+    databaseMissing: string;
+    databaseUnchecked: string;
+    normal: string;
+    needsRepair: string;
+    readOnly: string;
+    readOnlySuggestion: string;
+    restoreSuggestion: string;
+    databaseUnreadable: string;
+    checked: string;
+    diskUnavailable: string;
     upgradeNode: string;
     configDirAutoCreated: string;
     databaseAutoCreated: string;
@@ -117,6 +155,14 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       checkThrewSuggestion: '查看详情排查；若无法恢复，请反馈问题',
     },
     names: {
+      nodeVersion: 'Node.js 版本',
+      configDir: '数据文件夹',
+      database: 'SQLite 数据库',
+      diskUsage: '磁盘使用情况',
+      configDirSize: '数据文件夹大小',
+      browserRelay: '浏览器连接',
+      providerConnectivity: '模型服务连接',
+      providerHealth: '模型服务状态',
       quickModelAuth: '快模型鉴权',
       quickModelHealth: '快模型健康',
       hooksConfig: '钩子配置',
@@ -150,6 +196,11 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       checkException: '检查异常',
     },
     providerHealth: {
+      healthy: '正常',
+      degraded: '服务不稳定',
+      recovering: '正在恢复',
+      unavailable: '不可用',
+      unknown: '状态未知',
       noRuntimeData: '当前后端进程尚无运行时数据（启动/重启后未发起过 API 请求）',
       degradedSuggestion: '错误率偏高，可观察是否需要切换 provider',
       recoveringSuggestion: '正在恢复中，连续成功 3 次后恢复正常',
@@ -200,7 +251,32 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
         `快模型${modelLabel}${reasonLabel}${statusLabel}，记忆判定或写回可能已降级`,
       degradedSuggestion: '请检查模型 Provider 的接口地址、模型兼容性与服务状态后重试',
     },
+    browserRelay: {
+      connected: '已连接',
+      error: '连接出错',
+      listening: '正在等待浏览器扩展连接',
+      stopped: '已停止',
+      unsupported: '当前版本不支持浏览器连接',
+      reinstall: '找不到已连接的扩展。下次运行前，请重新安装或加载随应用提供的扩展。',
+      reload: '请重新加载随当前版本提供的扩展，再运行诊断。协议或功能不匹配时无法继续。',
+      pair: '请打开浏览器，重新加载随应用提供的扩展，等待自动配对。',
+      restore: '请先恢复随应用提供的浏览器扩展，再启用浏览器连接任务。',
+      start: '请在浏览器面板中启动浏览器连接，等扩展连接后再运行诊断。',
+      switchBrowser: '请使用支持浏览器连接的版本，或选择隔离的托管浏览器。',
+    },
     environment: {
+      folderFound: '已找到',
+      folderMissing: '未找到数据文件夹',
+      databaseMissing: '未找到数据库',
+      databaseUnchecked: '暂时无法检查',
+      normal: '正常',
+      needsRepair: '需要修复',
+      readOnly: '只读',
+      readOnlySuggestion: '数据库处于只读状态。仍可查看和搜索历史记录，暂时无法新建会话、写入记忆或运行任务。损坏的文件会被隔离并保留。',
+      restoreSuggestion: '下次启动时会尝试从备份恢复数据库。损坏的文件会被隔离并保留。',
+      databaseUnreadable: '无法读取数据库',
+      checked: '已检查',
+      diskUnavailable: '无法检查磁盘使用情况',
       upgradeNode: '请升级 Node.js 到 18 或以上版本',
       configDirAutoCreated: '应用首次启动会自动创建配置目录，可忽略此警告',
       databaseAutoCreated: '应用首次运行时会自动创建数据库，可忽略',
@@ -220,6 +296,14 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       checkThrewSuggestion: 'See the details to troubleshoot. If it keeps happening, report it.',
     },
     names: {
+      nodeVersion: 'Node.js version',
+      configDir: 'Data folder',
+      database: 'SQLite database',
+      diskUsage: 'Disk usage',
+      configDirSize: 'Data folder size',
+      browserRelay: 'Browser Relay',
+      providerConnectivity: 'Provider connectivity',
+      providerHealth: 'Provider health',
       quickModelAuth: 'Fast model sign-in',
       quickModelHealth: 'Fast model health',
       hooksConfig: 'Hooks configuration',
@@ -236,6 +320,11 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       checkException: 'Check failed unexpectedly',
     },
     providerHealth: {
+      healthy: 'Healthy',
+      degraded: 'Degraded',
+      recovering: 'Recovering',
+      unavailable: 'Unavailable',
+      unknown: 'Unknown',
       noRuntimeData: 'No runtime data yet (no API request has been made since the app started)',
       degradedSuggestion: 'Error rate is elevated. Watch it and consider switching provider.',
       recoveringSuggestion: 'Recovering. It returns to healthy after 3 successful requests in a row.',
@@ -286,7 +375,32 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
         `Fast model${modelLabel}${reasonLabel}${statusLabel}. Memory decisions or write-back may be degraded.`,
       degradedSuggestion: "Check the provider's endpoint, model compatibility and service status, then try again.",
     },
+    browserRelay: {
+      connected: 'Connected',
+      error: 'Connection error',
+      listening: 'Waiting for the browser extension to connect',
+      stopped: 'Stopped',
+      unsupported: 'Browser Relay is unavailable in this version',
+      reinstall: 'The connected extension could not be found. Reinstall or reload the bundled extension before the next run.',
+      reload: 'Reload the extension included with this version and run diagnostics again. Protocol and feature compatibility checks are required.',
+      pair: 'Open Chrome, reload the bundled extension and wait for automatic pairing.',
+      restore: 'Restore the bundled Browser Relay extension before enabling browser tasks.',
+      start: 'Start Browser Relay in the browser panel. Run diagnostics again once the extension connects.',
+      switchBrowser: 'Use a version with Browser Relay or choose the isolated managed browser.',
+    },
     environment: {
+      folderFound: 'Found',
+      folderMissing: 'Data folder not found',
+      databaseMissing: 'Database not found',
+      databaseUnchecked: 'Check unavailable',
+      normal: 'Normal',
+      needsRepair: 'Needs repair',
+      readOnly: 'Read-only',
+      readOnlySuggestion: 'You can still browse and search history. New sessions, memory updates and runs are unavailable while the database is read-only. Damaged files are kept in isolation.',
+      restoreSuggestion: 'The app will try to restore the database from a backup on next launch. Damaged files are kept in isolation.',
+      databaseUnreadable: 'Cannot read database',
+      checked: 'Checked',
+      diskUnavailable: 'Cannot check disk usage',
       upgradeNode: 'Upgrade Node.js to version 18 or later.',
       configDirAutoCreated: 'The app creates the config folder on first launch; you can ignore this warning.',
       databaseAutoCreated: 'The app creates the database on first run; you can ignore this.',

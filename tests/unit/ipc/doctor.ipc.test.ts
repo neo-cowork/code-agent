@@ -1,3 +1,4 @@
+import { doctorCopy } from '../../../src/host/diagnostics/i18n/doctorCopy';
 import { describe, it, expect } from 'vitest';
 import { runDiagnostics } from '../../../src/host/ipc/doctor.ipc';
 import type { DoctorItem } from '../../../src/host/ipc/doctor.ipc';
@@ -36,7 +37,7 @@ describe('runDiagnostics()', () => {
 
   it('Node.js version check passes for current environment (>= 18)', async () => {
     const report = await runDiagnostics();
-    const nodeItem = report.items.find(i => i.name === 'Node.js version');
+    const nodeItem = report.items.find(i => i.name === doctorCopy().names.nodeVersion);
     expect(nodeItem).toBeDefined();
     expect(nodeItem!.status).toBe('pass');
     expect(nodeItem!.message).toContain('Node.js');
