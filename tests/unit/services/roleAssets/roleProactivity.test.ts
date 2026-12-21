@@ -1,3 +1,4 @@
+import { inferAdvanceGoalProposalFromWake } from '../../../../src/host/services/roleAssets/roleWakeAdvanceInference';
 import { UNATTENDED_TRUST_NOTICE } from '../../../../src/shared/unattendedTrust';
 // ============================================================================
 // Role Proactivity Tests — 醒来循环 / 预算护栏 / 空产物守卫 / event 触发链
@@ -132,7 +133,6 @@ import {
   triggerEventWakes,
   countWakesToday,
   parseWakeDecision,
-  inferAdvanceGoalProposalFromWake,
   resolveRoleProactivityConfig,
   cadenceForConfig,
   isWithinQuietHours,
