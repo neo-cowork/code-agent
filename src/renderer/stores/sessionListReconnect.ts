@@ -1,0 +1,60 @@
+import { useServerConnectionStore } from './serverConnectionStore';
+import { useSessionListLoadStore } from './sessionListPagination';
+import { useSessionStore } from './sessionStore';
+
+let openBootSession: (() => Promise<void>) | undefined;
+let inFlight: Promise<void> | undefined;
+let newTaskTitle: string | undefined;
+
+// With the API offline New task cannot get an id yet. Keep that explicit choice
+// in this renderer only, instead of switching back to the remembered chat.
+export function deferOfflineNewTask(title: string): boolean {
+  if (navigator.onLine !== false || !useSessionListLoadStore.getState().error) return false;
+  newTaskTitle = title;
+  return true;
+}
+
+async function recoverSessionList(): Promise<void> {
+  await useSessionStore.getState().loadSessions();
+  const { settled, loading, error } = useSessionListLoadStore.getState();
+  if (!settled || loading || error) return;
+  const store = useSessionStore.getState();
+  const title = newTaskTitle;
+  newTaskTitle = undefined;
+  if (store.currentSessionId !== null || store.isCreatingSession) return;
+  if (title !== undefined) {
+    await store.createSession(title, { workingDirectory: null, preserveSecondaryPages: true });
+  } else {
+    await openBootSession?.();
+  }
+}
+
+export function retrySessionList(): Promise<void> {
+  if (inFlight) return inFlight;
+  if (!useSessionListLoadStore.getState().error) return Promise.resolve();
+  inFlight = recoverSessionList().finally(() => { inFlight = undefined; });
+  return inFlight;
+}
+
+// Installed once by initializeSessionStore, for the lifetime of the renderer.
+export function bindSessionListReconnect(open: () => Promise<void>): void {
+  openBootSession = open;
+  let waitingForHealth = false;
+  useSessionListLoadStore.subscribe((state) => {
+    if (!state.error) waitingForHealth = false;
+    if (!state.settled) newTaskTitle = undefined;
+  });
+  useSessionStore.subscribe((state) => {
+    if (state.currentSessionId !== null) newTaskTitle = undefined;
+  });
+  useServerConnectionStore.subscribe((state, previous) => {
+    if (state.eventStreamRevision > previous.eventStreamRevision || (waitingForHealth && state.status === 'ok')) {
+      void retrySessionList();
+    }
+  });
+  if (typeof window !== 'undefined') window.addEventListener('online', () => {
+    if (!useSessionListLoadStore.getState().error) return;
+    waitingForHealth = useServerConnectionStore.getState().status !== 'ok';
+    if (!waitingForHealth) void retrySessionList();
+  });
+}

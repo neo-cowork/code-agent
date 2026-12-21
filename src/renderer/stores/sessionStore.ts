@@ -29,6 +29,7 @@ import { groupRunsByTask, type CronRunGroups } from '@shared/cronRunDigest';
 import { recoveryLoadLightsTurn, runtimeStatusCountsAsRunning } from './parkedContinueTurn';
 import { hostStampPredatesTerminal, useTerminalRunGuardStore } from './terminalRunGuardStore';
 import { bindInitializedSessionBroadcasts } from './sessionStoreBroadcasts';
+import { bindSessionListReconnect } from './sessionListReconnect';
 import { openInitialSession } from './sessionBootDraft';
 import { useSessionArchiveUndoStore } from './sessionArchiveUndoStore';
 import { composerDraftStorageKey, removeComposerDraft } from '../components/features/chat/ChatInput/composerDraftStore';
@@ -1130,14 +1131,15 @@ export async function reloadSessionsForAuthChange(options?: { principalChanged?:
     return;
   }
 
-  const store = useSessionStore.getState();
-  await store.loadSessions();
-  const { sessions, currentSessionId } = useSessionStore.getState();
-  if (currentSessionId || !useSessionListLoadStore.getState().settled || useSessionListLoadStore.getState().loading || useSessionListLoadStore.getState().error) return;
-  await openBootSession(store, sessions);
+  await useSessionStore.getState().loadSessions();
+  await openBootSession();
 }
 
-function openBootSession(store: SessionStore, sessions: SessionWithMeta[]): Promise<void> {
+async function openBootSession(): Promise<void> {
+  const store = useSessionStore.getState();
+  const { sessions, currentSessionId, isCreatingSession } = store;
+  const { settled, loading, error } = useSessionListLoadStore.getState();
+  if (currentSessionId !== null || isCreatingSession || !settled || loading || error) return;
   return openInitialSession({
     sessions,
     isBlank: isBlankNewSession,
@@ -1151,14 +1153,10 @@ export async function initializeSessionStore(): Promise<void> {
   _initialized = true;
   performance.mark('boot:session-init-start');
 
-  const store = useSessionStore.getState();
-
   try {
-    await store.loadSessions();
-
-    const { sessions, currentSessionId } = useSessionStore.getState();
-
-    if (!currentSessionId && useSessionListLoadStore.getState().settled && !useSessionListLoadStore.getState().loading && !useSessionListLoadStore.getState().error) await openBootSession(store, sessions);
+    await useSessionStore.getState().loadSessions();
+    bindSessionListReconnect(openBootSession);
+    await openBootSession();
   } finally {
     performance.mark('boot:session-settled');
     // 失败也要 settle：renderer-ready 就绪门不许挂死窗口显示
