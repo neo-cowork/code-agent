@@ -38,7 +38,7 @@ export const useTaskNoticeStore = create<TaskNoticeState>((set, get) => {
       clearTimeout(timer);
       timer = undefined;
       remaining = OS_NOTIFICATION_TIMEOUTS.COMPLETION_NOTICE_MS;
-      set({ items: [...get().items, item], offer: false });
+      set({ items: [...get().items, item] });
       schedule();
     },
     read(sessionId) {
@@ -51,7 +51,8 @@ export const useTaskNoticeStore = create<TaskNoticeState>((set, get) => {
       clearTimeout(timer);
       timer = undefined;
       paused = false;
-      set({ items: [], offer: false });
+      if (get().items.length) set({ items: [] });
+      else set({ offer: false });
     },
     pause() {
       paused = true;

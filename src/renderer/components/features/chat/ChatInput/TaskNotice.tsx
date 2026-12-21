@@ -9,7 +9,8 @@ import { useRegisterComposerSlotOccupant } from '../../../../stores/composerNoti
 export function TaskNotice({ currentSessionId }: { currentSessionId?: string | null }) {
   const { t } = useI18n();
   const copy = t.settings.general.notifications;
-  const { items, offer, read, dismiss, pause, resume } = useTaskNoticeStore();
+  const { items, offer: pendingOffer, read, dismiss, pause, resume } = useTaskNoticeStore();
+  const offer = pendingOffer && !items.length;
   const [expanded, setExpanded] = useState(false);
   const [failed, setFailed] = useState(false);
   const first = items[0];
@@ -29,7 +30,7 @@ export function TaskNotice({ currentSessionId }: { currentSessionId?: string | n
     if (offer) {
       try {
         await openNativeDesktopSystemSettings('notifications');
-        if (useTaskNoticeStore.getState().offer) dismiss();
+        useTaskNoticeStore.setState({ offer: false });
       } catch {
         setFailed(true);
       }

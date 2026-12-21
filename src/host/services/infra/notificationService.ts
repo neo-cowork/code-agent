@@ -111,6 +111,8 @@ export interface TaskNotificationData {
   toolsUsed: string[];
   /** false 表示任务失败——通知标题用「任务失败」而非「任务完成」。缺省视为成功。 */
   succeeded?: boolean;
+  /** Failure of a manual chat moved into the background, distinct from automation failures. */
+  backgroundChatFailure?: boolean;
   incomplete?: boolean;
   code?: string;
   deletePrivacyFolder?: DeletePrivacyFolder;
@@ -610,7 +612,7 @@ class NotificationService implements Disposable {
     }
     // A focused window may be showing a different conversation. The renderer owns that check.
     const chatTurn = !!data.sessionId && !data.jobId && !data.code && !data.incomplete
-      && (options?.userInitiated === true || data.succeeded === false);
+      && (options?.userInitiated === true || data.backgroundChatFailure === true);
     if (!this.shouldNotify(options?.force || chatTurn || intent === 'task_failed')) return;
 
     const { sessionTitle, summary, duration, toolsUsed } = data;

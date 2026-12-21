@@ -55,3 +55,12 @@ it('offers desktop settings once with a single action and a close control', asyn
   await act(offerDesktopNotifications);
   expect(view.container.childElementCount).toBe(0);
 });
+
+it('restores the pending permission offer when a completion expires', () => {
+  useTaskNoticeStore.setState({ offer: true });
+  render(<TaskNotice />);
+  act(() => useTaskNoticeStore.getState().complete(task));
+  expect(screen.getByText('Weekly')).toBeTruthy();
+  act(() => vi.advanceTimersByTime(4000));
+  expect(screen.getByText('开启通知')).toBeTruthy();
+});

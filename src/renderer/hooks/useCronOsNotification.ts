@@ -311,7 +311,9 @@ export function useCronOsNotification(
         recent.delete(event.id);
         recent.set(event.id, event);
         if (recent.size > RECENT_EVENT_LIMIT) recent.delete(recent.keys().next().value as string);
-        if (!event.chatNotice) missedRef.current.record(event, windowAttended());
+        // A pending decision in a different session still needs attention on return.
+        // The queue removes retracted requests and filters the visible session on flush.
+        if (event.chatNotice?.kind !== 'failed') missedRef.current.record(event, windowAttended());
         // 带 dedupeKey 的审批且此刻横幅不会被「正看着该会话」压掉：按会话攒一个折叠窗再发。
         // 无键的 urgent（设计/画布确认、提问等）不是审批、也撤不回，照旧立刻单发。
         const needsInput = event.urgent === true && event.failure !== true && !!event.dedupeKey;
