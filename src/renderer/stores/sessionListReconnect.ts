@@ -1,3 +1,4 @@
+import { recoverWebBootInPlace } from '../utils/serverConnectionMonitor';
 import { useServerConnectionStore } from './serverConnectionStore';
 import { useSessionListLoadStore } from './sessionListPagination';
 import { useSessionStore } from './sessionStore';
@@ -39,6 +40,7 @@ export function retrySessionList(): Promise<void> {
 // Installed once by initializeSessionStore, for the lifetime of the renderer.
 export function bindSessionListReconnect(open: () => Promise<void>): void {
   openBootSession = open;
+  if (useSessionListLoadStore.getState().error) recoverWebBootInPlace();
   let waitingForHealth = false;
   useSessionListLoadStore.subscribe((state) => {
     if (!state.error) waitingForHealth = false;
@@ -52,7 +54,7 @@ export function bindSessionListReconnect(open: () => Promise<void>): void {
       void retrySessionList();
     }
   });
-  if (typeof window !== 'undefined') window.addEventListener('online', () => {
+  globalThis.window?.addEventListener?.('online', () => {
     if (!useSessionListLoadStore.getState().error) return;
     waitingForHealth = useServerConnectionStore.getState().status !== 'ok';
     if (!waitingForHealth) void retrySessionList();
