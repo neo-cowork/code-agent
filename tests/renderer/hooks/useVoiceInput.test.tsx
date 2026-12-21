@@ -218,6 +218,8 @@ describe('麦克风权限错误', () => {
   });
 
   it.each([
+    ['permission-code', 'prompt', 'MICROPHONE_PERMISSION_DENIED'],
+    ['NotAllowedError', 'prompt', 'MICROPHONE_PERMISSION_DENIED'],
     ['callback', 'denied', 'MICROPHONE_PERMISSION_DENIED'],
     ['reject', 'denied', 'MICROPHONE_PERMISSION_DENIED'],
     ['callback', 'prompt', 'MICROPHONE_UNAVAILABLE'],
@@ -236,7 +238,8 @@ describe('麦克风权限错误', () => {
     });
     pipeline.start.mockImplementationOnce(async () => {
       if (route === 'reject') throw new DOMException('missing', 'NotFoundError');
-      pipeline.callbacks?.onError?.('AUDIO_CAPTURE_FAILED');
+      if (route === 'NotAllowedError') throw new DOMException('blocked', 'NotAllowedError');
+      pipeline.callbacks?.onError?.(route === 'permission-code' ? 'MICROPHONE_PERMISSION_DENIED' : 'AUDIO_CAPTURE_FAILED');
     });
     const { result } = renderHook(() => useVoiceInput());
     await act(async () => { await result.current.start(); });

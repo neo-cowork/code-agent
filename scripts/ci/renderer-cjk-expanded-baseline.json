@@ -7106,12 +7106,6 @@
     },
     {
       "file": "src/renderer/hooks/useVoiceInput.ts",
-      "symbol": "startStream",
-      "literal": "'无法访问麦克风'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/hooks/useVoiceInput.ts",
       "symbol": "stopStream",
       "literal": "'实时语音连接尚未就绪'",
       "status": "todo"
