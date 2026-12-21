@@ -661,7 +661,7 @@ describe('ExpertPanel', () => {
     expect(screen.queryByTestId('role-restore-factory')).toBeNull();
 
     // 技能页只改技能；档位归模型页，保存时必须原样带回（否则换技能会把模型选择冲掉）
-    fireEvent.click(screen.getByLabelText('xlsx'));
+    fireEvent.click(screen.getByLabelText('制作电子表格'));
     fireEvent.click(screen.getByTestId('role-equipment-save'));
     await waitFor(() => expect(invokeDomain).toHaveBeenCalledWith(expect.anything(), 'updateEquipment', expect.objectContaining({ roleId: '自定义专家', equipment: expect.objectContaining({ skills: ['research', 'xlsx'], model: 'balanced' }) })));
 
