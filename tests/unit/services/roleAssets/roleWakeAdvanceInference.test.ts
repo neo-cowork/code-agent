@@ -64,7 +64,10 @@ describe('cadence wakeRole', { timeout: 120_000 }, () => {
     ['All items are done; no remaining TODOs.', 'Weekly report reviewed.'],
     ['Weekly report reviewed.', 'No TODOs left.'],
     ['无遗留 TODO', '周报已读。<rationale>需要确认。</rationale><basis></basis><rationale>未完成的动作属于他人职责。</rationale>'],
-    ...['待办列表为空。', 'All TODOs were completed yesterday.', '待办已清零。', 'There aren’t any TODOs left.', "There aren't any TODOs left."].flatMap((text) => [
+    ...[
+      '待办：发送周报（已完成）。', 'TODO: send the report — completed.',
+      '待办列表为空。', 'All TODOs were completed yesterday.', '待办已清零。', 'There aren’t any TODOs left.', "There aren't any TODOs left.",
+    ].flatMap((text) => [
       [text, 'Weekly report reviewed.'],
       ['Weekly report reviewed.', text],
     ]),
@@ -79,6 +82,8 @@ describe('cadence wakeRole', { timeout: 120_000 }, () => {
   });
 
   it.each([
+    ['TODO: compile the data, chart it, and email it', 'TODO: compile the data, chart it, and email it'],
+    ['待办：整理A、B、C', '待办：整理A、B、C'],
     ['待办：发送已完成的周报。', '待办：发送已完成的周报'],
     ['TODO: verify the upload is completed.', 'TODO: verify the upload is completed.'],
   ])('advances the instruction with its original goal for %s', async (reply, goal) => {
@@ -97,6 +102,9 @@ describe('wake advance signals', () => {
     '所有 TODO 均已完成', '无须再验证 test -f OLD.md', '没有尚未完成的事项',
     'No TODOs left.', 'None of the TODOs remain.', 'Zero open TODOs', 'TODOs: none',
     'Nothing left to verify', 'All TODOs completed', 'TODO: all done', 'No pending to-dos.',
+    '待办：发送周报（已完成）。', 'TODO: send the report — completed.',
+    '待办：整理A、B、C（已完成）。', 'TODO: compile, chart and email — completed.',
+    'TODO: send the report [done]', '待办：归档【已办结】', 'TODO: check upload (completed).',
     '待办列表为空。', '待办清单目前是空的', 'TODO list is empty.', 'The to-do list is currently empty.',
     'All TODOs were completed yesterday.', 'The TODOs have already been resolved this morning.',
     'TODO: completed last week.', '待办已于昨天全部完成。', '待办已清零。', '所有待办均已清零', '待办清空了', '目前还没有剩余待办', '待办：没有了',
@@ -111,6 +119,13 @@ describe('wake advance signals', () => {
 
   it.each([
     ['no TODOs left in A; TODO: send B', 'TODO: send B'],
+    ['待办：发送周报（已完成），尚未提交附件', '尚未提交附件'],
+    ['待办：发送周报（已完成）。待办：整理A、B、C', '待办：整理A、B、C'],
+    ['TODO: send the report — completed. TODO: compile the data, chart it, and email it', 'TODO: compile the data, chart it, and email it'],
+    ['TODO: send B; TODO: send the report — completed.', 'TODO: send B'],
+    ['待办：更新报告无需审批', '待办：更新报告无需审批'],
+    ['待办：还没有完成需要的复核', '待办：还没有完成需要的复核'],
+    ['TODO: fix the 0 failing tests and verify', 'TODO: fix the 0 failing tests and verify'],
     ['待办列表为空。待办：发送已完成的周报。', '待办：发送已完成的周报'],
     ['All TODOs were completed yesterday. TODO: verify the upload is completed.', 'TODO: verify the upload is completed.'],
     ['TODO: verify all TODOs were completed.', 'TODO: verify all TODOs were completed.'],

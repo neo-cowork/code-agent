@@ -30,15 +30,19 @@ const VERIFY_COMMAND_PATTERN = /(?:^|[\s，。；;])((?:test\s+-f\s+(?:"[^"]+"|'
 
 // Keep colons with their labels (TODO: send B) and periods inside filenames.
 const CLAUSE_BOUNDARY = /(?<=[，,。；;！？!?、\n])|(?<=\.)(?=\s|$)/;
-const ABSENCE_EN = /\b(?:no|none|zero|nothing|without|not any|(?:are|is|was|were|do|does|have|has)n['’]t|0)\b.*\b(?:to-?dos?|pending|verify|test\s+-f)\b|\b(?:none|zero|nothing left|not required|not needed|0)\s*[.,;!?]?\s*$/i;
+const ABSENCE_EN = /\b(?:no|none|zero|nothing|without|not any|(?:are|is|was|were|do|does|have|has)n['’]t)\b.*\b(?:to-?dos?|pending|verify|test\s+-f)\b|\b0\s+(?:open\s+|remaining\s+)?to-?dos?\b|\b(?:none|zero|nothing left|not required|not needed|0)\s*[.,;!?]?\s*$/i;
 // “没有未完成的待办” denies a task. “待办：还没有提交” denies completion.
-const ABSENCE_ZH = /没有(?=.{0,16}(?:待办|待处理|待推进|未完成|未验证|尚未|需要|to-?dos?|verify|test\s+-f))|并无|暂无|无须|无需|不必|不存在|不再需要|写不出|无(?:任何|遗留|剩余|待|未|尚|需|\s*to-?dos?)|(?:待办|to-?dos?|待处理事项)\s*[:：]?\s*(?:无|零|0|没有了?(?=\s*(?:[。！？，；]|$)))/i;
+const ABSENCE_ZH = /没有(?=.{0,16}(?:待办|待处理|待推进|未完成|未验证|尚未|需要(?:处理|跟进|推进)|to-?dos?|verify|test\s+-f))|并无|暂无|(?:无须|无需|不必|不存在)(?=.*(?:待办|待处理|未完成|处理|推进|跟进|验证|to-?dos?|verify|test\s+-f))|不再需要|写不出|无(?:任何|遗留|剩余|待|未|尚|\s*to-?dos?)|(?:待办|to-?dos?|待处理事项)\s*[:：]?\s*(?:无|零|0|没有了?(?=\s*(?:[。！？，；]|$)))/i;
 // Match a status predicated of the task, not a status buried in its instructions.
 // In “TODO: verify the upload is completed” the predicate belongs to the upload.
 const TASK_STATUS_EN = /\bto-?dos?\b(?:\s+(?:list|items?))?\s*[:：-]?\s*(?:(?:is|are|was|were|has|have|been|all|now|already|currently|fully|successfully|marked|as)\s+)*(?:empty|done|completed|resolved|finished|closed|cleared)\b/i;
 const COMPLETED_TASKS_EN = /\b(?:done|completed|resolved|finished|closed|cleared)\s+(?:all\s+)?(?:the\s+)?to-?dos?\b/i;
 const EMPTY_LIST_ZH = /(?:待办|to-?dos?)(?:列表|清单|事项)?\s*[:：]?\s*(?:目前|当前|现在|已经|已)?(?:为|是)?空(?:的|白)?(?=[\s。！？；，、]|$)/i;
 const COMPLETION_ZH = /清[零空]了|(?:已|均|都|全部|全都)(?:于\S{1,12}?)?(?:经|被|全部|均|都|处理|办理|验证)*(?:做完|完成|完毕|结束|解决|清[零空]|关闭|办结|处理完|通过)(?!的)/;
+
+// A separated status annotates the task. An unmarked condition such as
+// “verify the upload is completed” remains part of the instruction.
+const TRAILING_STATUS = /(?:[（(【[—–]|\s-)\s*(?:已?(?:完成|解决|办结|处理完毕)|done|completed|resolved|finished|closed|cleared)\s*[）)】\]]?\s*[。；，、！？.,;!?]?\s*$/i;
 
 function describesCompletion(clause: string): boolean {
   // After a task label, only a leading status describes the task itself.
@@ -66,9 +70,12 @@ function openWakeText(source: string, isReply = false): string {
   return source
     // A linked artifact can itself live in a directory named TODO.
     .replace(/\]\([^)\n]+\)/g, ']')
-    .split(CLAUSE_BOUNDARY)
+    // A trailing annotation may close a whole list. A new task label starts
+    // its own scope even when separated from the previous one by a comma.
+    .split(/(?<=[。；;！？!?\n])|(?<=\.)(?=\s|$)|(?<=[，,、])(?=\s*(?:待办|to-?do)\s*[:：])/i)
+    .flatMap((task) => TRAILING_STATUS.test(task) ? ['\n'] : task.split(CLAUSE_BOUNDARY))
     .map((clause) => {
-      if (ABSENCE_EN.test(clause) || ABSENCE_ZH.test(clause)) return '\n';
+      if (TRAILING_STATUS.test(clause) || ABSENCE_EN.test(clause) || ABSENCE_ZH.test(clause)) return '\n';
       if (noRoleAction && BACKLOG_REFERENCE.test(clause) && !DIRECT_STEP.test(clause)) return '\n';
       if (UNFINISHED.test(clause)) return clause;
       if (describesCompletion(clause)) return '\n';
@@ -95,11 +102,14 @@ function inferGoalText(text: string, verify?: string): string {
   const explicitGoal = text.match(/(?:目标是|下一步(?:需要|要))[:：]?\s*([^\n。]+)/)?.[1];
   if (explicitGoal) return cleanInferredText(explicitGoal);
 
-  const todoLine = text
-    .split(CLAUSE_BOUNDARY)
-    .map((line) => cleanInferredText(line))
-    .find((line) => ADVANCE_SIGNAL_PATTERN.test(line) && line.length > 0 && !line.includes(ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX));
-  if (todoLine) return todoLine.slice(0, 160);
+  // Filtered clauses leave line breaks. Keep the rest of an open instruction
+  // together so every step and list element reaches the goal's review criteria.
+  for (const line of text.split('\n')) {
+    if (line.includes(ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX)) continue;
+    const clauses = line.split(CLAUSE_BOUNDARY);
+    const start = clauses.findIndex((clause) => ADVANCE_SIGNAL_PATTERN.test(clause));
+    if (start >= 0) return cleanInferredText(clauses.slice(start).join('')).slice(0, 160);
+  }
 
   const changedFile = text.match(/(?:创建|生成|写入|修改)\s+([A-Za-z0-9_.-]+\.(?:md|txt|json|tsx?|jsx?|html|css|xlsx?|pptx?))/)?.[1];
   if (changedFile && verify) return `完成 ${changedFile} 并通过 ${verify} 验证`;
