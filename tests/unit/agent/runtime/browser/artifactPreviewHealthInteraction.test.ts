@@ -1,3 +1,4 @@
+import './previewHostInProcess';
 // ============================================================================
 // html_incomplete / button_no_response 真浏览器测试 — N-ORPHAN-WIRE-DASHBOARD-VALIDATOR。
 //

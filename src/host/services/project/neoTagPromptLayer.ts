@@ -134,7 +134,7 @@ export function buildNeoTagPromptLayer(args: {
     '- Stay inside the approved read/write/memory scopes.',
     ...(runContext.fileOutput ? [runContext.fileOutput.grant
       ? '- Deliver the requested project file using Write or Edit. Read the existing file before updating it. Only the named output file can be written.'
-      : '- This run is read-only. Explain that permission to write the requested project file was not available.'] : []),
+      : '- This run is read-only. Say the file was not saved. Direct the user to “Allow writing to this file” on this work card, then to continue. Never ask for or imply that chat confirmation can authorize saving.'] : []),
     '- Report completed work, changed files, decisions, open questions, risks, memory candidates, and next step for result review.',
     '</neo-tag-work-card>',
   ].join('\n');

@@ -89,10 +89,11 @@ export class SwarmEventEmitter {
     });
   }
 
-  started(scope: SwarmRunScope, agentCount: number, publisher = 'SwarmEventEmitter'): void {
+  started(scope: SwarmRunScope, agentCount: number, publisher = 'SwarmEventEmitter', traceDetail?: SwarmEvent['traceDetail']): void {
     this.publish(scope, {
       type: 'swarm:started',
       publisher,
+      ...(traceDetail ? { traceDetail } : {}),
       timestamp: Date.now(),
       data: {
         statistics: {
