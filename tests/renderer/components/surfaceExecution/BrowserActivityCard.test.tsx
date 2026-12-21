@@ -92,9 +92,16 @@ describe.each([true, false])('first delegated signal with collapsed=%s', collaps
     expect(useAppStore.getState().activeWorkbenchTab).toBe(collapsed ? null : 'preview:slides.pptx');
   });
 
-  it('keeps price comparisons inline at both delegation and managed startup', () => {
-    const content = '请用托管浏览器调研三家供应商的官网并对照月费，只给我报价表';
-    useSessionStore.setState({ messages: [{ id: `prices-${collapsed}`, role: 'user', content, timestamp: 1 }] });
+  it.each([
+    '请用托管浏览器调研三家供应商的官网并对照月费，只给我报价表',
+    '请用托管浏览器调研三家供应商的官网并对照套餐价格，只给我报价表',
+    '请用托管浏览器调研三家供应商的官网并对照各家的月费，只给我报价表',
+    '调研两家官网并对照售后条款',
+    '请对照两家官网上的不同套餐',
+    'Compare website subscription terms',
+    'Compare subscription prices on the three websites',
+  ])('keeps the workbench at delegation and managed startup for %s', content => {
+    useSessionStore.setState({ messages: [{ id: `prices-${collapsed}-${content}`, role: 'user', content, timestamp: 1 }] });
     useAppStore.getState().syncTaskWorkbenchForActivity(conversationId, isBrowserTask(content) ? null : content);
     expect(useAppStore.getState().workbenchCollapsed).toBe(collapsed);
     expect(useAppStore.getState().activeWorkbenchTab).toBe(collapsed ? null : 'preview:slides.pptx');
@@ -115,6 +122,11 @@ it.each([
   ['请帮我打开这个链接，https://example.com', true],
   ['不要打开这个链接，https://example.com', false],
   ['请打开两个官网对照分析', true],
+  ['请对照分析这两个官网', true],
+  ['请对照两家供应商的官网', true],
+  ['把这两个页面放在一起对照', true],
+  ['请打开官网并对照套餐价格', true],
+  ['Compare the two websites', true],
   ['Compare monthly prices on the three websites', false],
   ['Please open this link, https://example.com', true],
   ['请打开管理后台页面让我验收', true],
