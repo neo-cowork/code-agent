@@ -274,3 +274,21 @@ it.each([true, false])('keeps a multicast return outstanding until revision, ret
   expect(within(history()).queryByRole('button', { name: /Returned for revision/ })).toBeNull();
   expect(within(history()).getByRole('status').textContent).toContain('0/5');
 });
+
+it('keeps a multicast submission awaiting review until every addressed reviewer accepts it', async () => {
+  for (let seq = 1; seq <= 4; seq++) append(seq);
+  append(5, { kind: 'submit', memberId: id(1), taskId: id(1), audience: [id(2), id(3)], version: 'v1' });
+  const accept = (seq: number, reviewer: number) => append(seq, { kind: 'accept', memberId: id(reviewer), taskId: id(1),
+    version: 'v1', audience: [id(1)], originalPostIds: [ref(5)] });
+  accept(6, 2);
+  render(<SessionAgentsPanel />);
+  await screen.findByText(/6 posts/);
+  expect(within(history()).getByRole('status').textContent).toContain('0/5');
+  const summary = screen.getByText('Deliverables · 0/5');
+  expect(summary.parentElement?.textContent).toContain('Task 1 · Researcher 2 · Awaiting review');
+  accept(7, 3);
+  sync();
+  await screen.findByText(/7 posts/);
+  expect(within(history()).getByRole('status').textContent).toContain('1/5');
+  expect(screen.getByText('Deliverables · 1/5').parentElement?.textContent).toContain('Task 1 · Researcher 2 · Accepted');
+});

@@ -96,7 +96,7 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
           {streams.length > 1 && stream && <h4>{c.stream} {index + 1}</h4>}
           {mine.filter(item => item.stream === stream).map(item => (
             <div key={item.id}>
-              {item.title} · {item.owner && names.get(item.owner)} · {item.latest?.kind === 'submit' && !item.done
+              {item.title} · {item.owner && names.get(item.owner)} · {item.submission && !item.done && !item.returns.length
                 ? c.review : item.latest ? c.kinds[item.latest.kind] : item.owner && activity.get(item.owner)}
             </div>
           ))}

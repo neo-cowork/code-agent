@@ -10,6 +10,7 @@ interface Deliverable {
   submission?: TeamPost;
   latest?: TeamPost;
   returns: TeamPost[];
+  accepted: string[];
   done: boolean;
 }
 
@@ -37,23 +38,27 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
   // take precedence, including multiple tasks delivered to the same owner.
   for (const post of posts) {
     if (post.memberId) last.set(post.memberId, post);
-    const task: Deliverable = tasks.get(post.taskId) ?? { id: post.taskId, returns: [], done: false };
+    const task: Deliverable = tasks.get(post.taskId) ?? { id: post.taskId, returns: [], accepted: [], done: false };
     task.stream = post.workstreamId;
     if (post.kind === 'assign') task.owner = post.audience.length === 1 ? post.audience[0] : undefined;
     if (post.kind === 'submit') {
       task.owner = post.memberId;
       task.submission = post;
       task.returns = [];
+      task.accepted = [];
       task.done = post.audience.length === 0;
     } else if (post.kind === 'accept' || post.kind === 'return') {
       if (!task.submission || !post.version || post.version !== task.submission.version
         || !post.originalPostIds.includes(task.submission.postId)) continue;
-      // One reviewer cannot clear another reviewer's outstanding return.
+      // One reviewer cannot clear another reviewer's outstanding return, and
+      // every addressed reviewer must accept the current version.
       if (post.kind === 'return') task.returns.push(post);
-      task.done = post.kind === 'accept' && task.returns.length === 0;
+      else if (post.memberId) task.accepted.push(post.memberId);
+      task.done = task.returns.length === 0 && task.submission.audience.every(id => task.accepted.includes(id));
     } else {
       task.submission = undefined;
       task.returns = [];
+      task.accepted = [];
       task.done = false;
     }
     task.latest = task.returns.at(-1) ?? post;
@@ -62,7 +67,7 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
   const owners = new Set([...tasks.values()].map(task => task.owner));
   for (const row of members) {
     if (!row.isLead && !owners.has(row.key) && !tasks.has(row.key)) {
-      tasks.set(row.key, { id: row.key, owner: row.key, returns: [], done: false });
+      tasks.set(row.key, { id: row.key, owner: row.key, returns: [], accepted: [], done: false });
     }
   }
   const all = Array.from(tasks.values(), (task, i) => ({ ...task, title: copy.task + ' ' + (i + 1) }));
