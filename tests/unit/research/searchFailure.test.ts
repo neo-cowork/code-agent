@@ -57,7 +57,11 @@ type ChatRequest = { messages: Array<{ role: string; content: string }> };
 
 const INTERNAL = /Unknown tool|web_search|WebSearch|\/Users\/|ECONNREFUSED|127\.0\.0\.1|internal_search_backend/;
 
-async function runResearch(failure: 'returned' | 'throws' | 'empty' | 'rejected', partial: boolean) {
+async function runResearch(
+  failure: 'returned' | 'throws' | 'empty' | 'rejected',
+  partial: boolean,
+  fetchPage: (url: unknown) => ToolExecutionResult = () => ({ success: false, error: 'fetch failed' }),
+) {
   const reportPrompts: string[] = [];
   const analysisPrompts: string[] = [];
   const plan = structuredClone(PLAN_JSON);
@@ -77,8 +81,9 @@ async function runResearch(failure: 'returned' | 'throws' | 'empty' | 'rejected'
     if (prompt.includes('## 已收集信息')) analysisPrompts.push(prompt);
     return { content: '分析完成' };
   });
-  const execute = vi.fn(async (name: string, { query }: Record<string, unknown>): Promise<ToolExecutionResult> => {
-    if (name === webFetchSchema.name) return { success: false, error: 'fetch failed' };
+  const execute = vi.fn(async (name: string, args: Record<string, unknown>): Promise<ToolExecutionResult> => {
+    if (name === webFetchSchema.name) return fetchPage(args.url);
+    const { query } = args;
     if (name !== webSearchSchema.name) return { success: false, error: 'unexpected tool' };
     if (query === 'LFP cycle life') return SEARCH_WITH_TWO_URLS;
     if (failure === 'throws') throw new Error('ECONNREFUSED 127.0.0.1:9 internal_search_backend');
@@ -104,7 +109,8 @@ async function runResearch(failure: 'returned' | 'throws' | 'empty' | 'rejected'
   const report = result.report!;
   expect(report.content).toContain(FAILURE_LINE);
   expect(report.content).not.toMatch(INTERNAL);
-  return { report, reportPrompts, step: result.plan!.steps[0].result! };
+  const fetchArgs = execute.mock.calls.filter(([name]) => name === webFetchSchema.name).map(([, args]) => args);
+  return { report, reportPrompts, analysisPrompts, fetchArgs, step: result.plan!.steps[0].result! };
 }
 
 describe('DeepResearchMode search failures', () => {
@@ -145,5 +151,44 @@ describe('DeepResearchMode search failures', () => {
     } finally {
       search.mockRestore();
     }
+  });
+});
+
+describe('DeepResearchMode page fetches', () => {
+  it('(a) supplies every required schema key and the originating query for each URL', async () => {
+    const { fetchArgs } = await runResearch('returned', true);
+    expect(fetchArgs.map(args => args.url)).toEqual([CATL_URL, NREL_URL]);
+    for (const args of fetchArgs) {
+      for (const key of webFetchSchema.inputSchema.required!) {
+        expect(args).toHaveProperty(key);
+      }
+      expect(args.prompt).toEqual(expect.stringContaining('LFP cycle life'));
+    }
+  });
+
+  it('(b) includes fetched page text under its source reference in the report prompt', async () => {
+    const page = 'Full article only: the test used a 0.5C discharge rate.';
+    const { reportPrompts } = await runResearch('returned', true, url => ({
+      success: true, result: url === NREL_URL ? page : 'Other article',
+    }));
+    for (const prompt of reportPrompts) {
+      expect(prompt).toContain(`### 来源: [src2]\n${page}`);
+      expect(prompt).toContain(`[src2] www.nrel.gov — ${NREL_URL}`);
+    }
+  });
+
+  it('(c) preserves snippets and citations when a fetch rejects without leaking its error', async () => {
+    const { report, reportPrompts, analysisPrompts, fetchArgs } = await runResearch('returned', true, url => {
+      if (url === CATL_URL) throw new Error('page request rejected');
+      return { success: false, error: 'page request failed' };
+    });
+    expect(fetchArgs).toHaveLength(2);
+    for (const text of [...reportPrompts, ...analysisPrompts, report.content]) {
+      expect(text).toContain('Sodium-ion packs keep 90% capacity at -20°C.');
+      expect(text).toContain('LFP home batteries reach about 6000 cycles.');
+      expect(text).not.toMatch(/page request|web_fetch/);
+    }
+    expect(report.sources.map(source => source.url)).toEqual([CATL_URL, NREL_URL]);
+    expect(report.content).toContain(`依据 [[1]](${CATL_URL}) [[2]](${NREL_URL})。`);
   });
 });
