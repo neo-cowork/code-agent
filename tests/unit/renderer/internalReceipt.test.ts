@@ -97,3 +97,44 @@ it.each([
   expect(segment.text).toBe(`${question}\n${timeout}`);
   expect(segment.text).not.toMatch(/CLI 模式|无头规则/);
 });
+
+it.each([
+  [deliveryExperienceZh, [
+    '无法向你请求确认，已拒绝此操作。',
+    '无法联系你，已拒绝工具的输入请求。',
+    '无法联系你，已拒绝工具的授权请求。',
+    '无法联系你，已拒绝连接器的授权请求。',
+  ]],
+  [deliveryExperienceEn, [
+    'The action was denied because confirmation could not be requested.',
+    'The tool’s input request was denied because you could not be reached.',
+    'The tool’s authorization request was denied because you could not be reached.',
+    'The connector’s authorization request was denied because you could not be reached.',
+  ]],
+] as const)('keeps each denied action distinct in expanded reasoning (#%#)', (locale, expected) => {
+  const copy = locale.deliveryExperience;
+  const reasoning = [
+    '当前运行环境没有可投递的交互界面，用户问题已按无头规则安全拒绝。',
+    '当前运行环境没有可投递的交互界面，确认操作已按无头规则安全拒绝。',
+    'MCP 输入请求已按无头规则安全拒绝。',
+    '当前运行环境没有可投递的交互界面，MCP OAuth 授权已按无头规则安全拒绝。',
+    'SaaS 连接器 OAuth 授权已按无头规则安全拒绝。',
+    '等待用户决定超时，已按无头规则安全拒绝。',
+    'Other request denied.',
+  ].join('\n');
+  const turn: TraceTurn = {
+    turnNumber: 1, turnId: 'turn', startTime: 1, status: 'completed',
+    nodes: [
+      { id: 'ask', timestamp: 1, type: 'tool_call', content: '', toolCall: {
+        id: 'q', name: 'AskUserQuestion', args: {}, success: true, result: ASK_USER_QUESTION_UNANSWERED_PREFIX,
+      } },
+      { id: 'after', timestamp: 2, type: 'assistant_text', content: '', reasoning },
+    ],
+  };
+  const [segment] = getTurnThinkingSegments(turn, copy.questionUnavailable, copy.decisionTimeout, copy.deniedRequests);
+  expect(segment.text.split('\n')).toEqual([
+    copy.questionUnavailable, ...expected, copy.decisionTimeout, 'Other request denied.',
+  ]);
+  expect(segment.text).not.toMatch(/CLI 模式|无头规则/);
+  expect(turn.nodes[1].reasoning).toBe(reasoning);
+});

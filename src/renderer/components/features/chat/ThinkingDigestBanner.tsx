@@ -6,7 +6,7 @@ import { useI18n } from '../../../hooks/useI18n';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { isMostlyEnglish } from '../../../utils/isMostlyEnglish';
 import { subtractParkedSpans, type ParkedSpan } from '../../../utils/envParkedTurn';
-import { localizeQuestionReasoning } from '../../../utils/questionReasoning';
+import { type DeniedRequests, localizeQuestionReasoning } from '../../../utils/questionReasoning';
 import { getToolPreflightKind } from '../../../utils/toolPreflightPresentation';
 import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
 import { sanitizeThinkingForDisplay } from '../../../utils/toolGrouping';
@@ -19,7 +19,9 @@ export interface TurnThinkingSegment {
 }
 
 /** 收集一轮内全部有效 reasoning 段，继续维持单个合并横幅。 */
-export function getTurnThinkingSegments(turn: TraceTurn, questionUnavailable?: string, decisionTimeout?: string): TurnThinkingSegment[] {
+export function getTurnThinkingSegments(
+  turn: TraceTurn, questionUnavailable?: string, decisionTimeout?: string, denied?: DeniedRequests,
+): TurnThinkingSegment[] {
   const segments: TurnThinkingSegment[] = [];
   let missedQuestion = false;
   for (let index = 0; index < turn.nodes.length; index += 1) {
@@ -38,7 +40,7 @@ export function getTurnThinkingSegments(turn: TraceTurn, questionUnavailable?: s
     segments.push({
       id: node.id,
       text: missedQuestion && questionUnavailable
-        ? localizeQuestionReasoning(text, questionUnavailable, decisionTimeout)
+        ? localizeQuestionReasoning(text, questionUnavailable, decisionTimeout, denied)
         : text,
       startedAt: node.timestamp,
       estimatedEndedAt: followingNode?.timestamp

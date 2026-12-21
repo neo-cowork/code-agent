@@ -236,10 +236,10 @@ export const TurnCard: React.FC<TurnCardProps> = ({
     () => turn.nodes.some((node) => node.type === 'user' && Boolean(node.metadata?.neoTag)),
     [turn.nodes],
   );
-  const { questionUnavailable, decisionTimeout } = t.deliveryExperience;
+  const { questionUnavailable, decisionTimeout, deniedRequests } = t.deliveryExperience;
   const thinkingSegments = useMemo(
-    () => getTurnThinkingSegments(turn, questionUnavailable, decisionTimeout),
-    [turn, questionUnavailable, decisionTimeout],
+    () => getTurnThinkingSegments(turn, questionUnavailable, decisionTimeout, deniedRequests),
+    [turn, questionUnavailable, decisionTimeout, deniedRequests],
   );
   const hasTimelineActivity = turn.nodes.some((node) => node.type !== 'user' && (
     node.type !== 'assistant_text'
