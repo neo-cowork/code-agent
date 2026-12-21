@@ -8,6 +8,10 @@ import type { SwarmLaunchRequest } from '../../../src/shared/contract/swarm';
 import { CronRunSessionStatusBar } from '../../../src/renderer/components/features/chat/CronRunSessionStatusBar';
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
+import { PARKED_APPROVAL_CLOSURE_SENTENCES } from '../../../src/shared/parkedApprovalClosure';
+import { ROLE_PROACTIVITY } from '../../../src/shared/constants';
+import { sessionAutomationClient } from '../../../src/renderer/services/sessionAutomationClient';
+import { deriveCronRunStatusLine } from '../../../src/renderer/components/features/chat/cronRunSessionStatus';
 import { cronClient } from '../../../src/renderer/services/cronClient';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore, type SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
@@ -139,6 +143,45 @@ describe('TurnCard live cron run steps', () => {
     vi.restoreAllMocks();
     delete (window as unknown as { domainAPI?: unknown }).domainAPI;
     useAppStore.setState({ disclosureLevel: 'standard', language: 'zh', processingSessionIds: new Set() });
+  });
+
+  it.each([
+    ['zh', '应用重启时中断', '，没有结果', '你停止了这次执行'],
+    ['en', 'Interrupted when the app restarted', ' — no result', 'You stopped this run'],
+  ] as const)('distinguishes an interrupted wake from a later manual stop (%s)', async (language, reason, suffix, stopped) => {
+    useAppStore.setState({ language });
+    const run = {
+      id: 'wake', type: 'role_wake', status: 'failed', sourceSessionId: null, title: 'Digest',
+      createdAt: 1, updatedAt: 5, config: { interruptedByRestart: true },
+    } as const;
+    const wakeRun = { run, approvalTimedOut: false };
+    const input = { execution: null, pendingApproval: null, wakeRun };
+    expect(deriveCronRunStatusLine(input)).toEqual({ kind: 'interrupted', wakeRestart: true });
+    expect(deriveCronRunStatusLine({
+      ...input, wakeRun: { ...wakeRun, run: { ...run, config: {} } },
+    })).toEqual({ kind: 'failed-generic' });
+    vi.spyOn(sessionAutomationClient, 'getRoleWakeRun').mockResolvedValue(wakeRun);
+    useSessionStore.setState({
+      currentSessionId: SESSION_ID,
+      sessions: [{
+        ...runSession, sourceRunId: undefined,
+        origin: { kind: 'cron', name: ROLE_PROACTIVITY.CADENCE_JOB_TAG, metadata: { roleId: 'digest', trigger: 'cadence' } },
+      }],
+    });
+    const { turns } = projectTurns(hydrateToolCallResults([
+      ...storedRunMessages([{ toolCallId: 'write-failed', success: false,
+        error: PARKED_APPROVAL_CLOSURE_SENTENCES.runEndedAfterRestart, duration: 0 }]),
+      { id: 'a', role: 'assistant', content: '[cancelled]', timestamp: 4_000 },
+      { id: 'follow', role: 'user', content: 'More', timestamp: 6_000 },
+      { id: 'stop', role: 'assistant', content: '[cancelled]', timestamp: 7_000 },
+    ]), SESSION_ID, false);
+    render(<>
+      <TurnCard forceExpanded turn={turns[0]} sessionId={SESSION_ID} afterUserMessage={<CronRunSessionStatusBar sessionId={SESSION_ID} />} />
+      <TurnCard turn={turns[1]} sessionId={SESSION_ID} />
+    </>);
+    expect((await screen.findByTestId('cron-run-status-text')).textContent).toBe(reason + suffix);
+    await waitFor(() => expect(screen.getAllByTestId('bare-interruption-note').map(n => n.textContent))
+      .toEqual([reason, stopped]));
   });
 
   it('shows three persisted tool steps while the cron execution is running', async () => {

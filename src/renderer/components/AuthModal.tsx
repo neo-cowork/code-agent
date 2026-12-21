@@ -518,12 +518,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             )}
           </form>
-          <Button variant="secondary" fullWidth className="mt-4" onClick={() => {
+          {!desktopShell && (
+            <p className="mt-4 text-sm text-zinc-400">{t.sidebar.skipSignInWebNote}</p>
+          )}
+          <Button variant="secondary" fullWidth className={desktopShell ? 'mt-4' : 'mt-2'} onClick={() => {
             setSignInSkipped(true);
             onClose();
-            void ensureModelConfigured(t, language, { openSettingsWhenReady: true });
+            if (desktopShell) void ensureModelConfigured(t, language, { openSettingsWhenReady: true });
           }}>
-            {t.sidebar.skipSignInSetup}
+            {desktopShell ? t.sidebar.skipSignInSetup : t.sidebar.skipSignInWeb}
           </Button>
         </>
       )}
