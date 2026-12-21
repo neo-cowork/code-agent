@@ -434,6 +434,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
         prompt: resolvedPrompt,
         config: {
           name: task.name ?? task.role,
+          explicitName: task.explicitName,
           // 持久化角色资产绑定 key（并行路径下 role 即 agent 注册 id）
           roleId: task.role,
           systemPrompt: enhancedPrompt,
@@ -751,6 +752,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
       return {
         taskId,
         role: definition?.role ?? result?.role ?? 'agent',
+        explicitName: definition?.explicitName,
         task: definition?.task ?? '',
         tools: definition ? [...definition.tools] : [],
         ...(definition?.dependsOn ? { dependsOn: [...definition.dependsOn] } : {}),
