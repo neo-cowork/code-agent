@@ -103,6 +103,8 @@ export class BrowserRelayService implements Disposable {
   private lastConnectedAtMs: number | null = null;
   private connectionGeneration: string | null = null;
   private handshakeComplete = false;
+  private supportsTabFocus = false;
+  private readonly leaseCommands = new Map<string, Promise<void>>();
   private extensionCapabilities = new Set<BrowserRelayCapabilityV2>();
   private activeLeases = new Map<string, ActiveRelayLeaseV2>();
   private cancelledLeaseRequests = new Map<string, BrowserRelayLeaseRequestV2>();
@@ -269,6 +271,7 @@ export class BrowserRelayService implements Disposable {
     if (this.pendingLeases.has(input.requestId)) {
       throw this.error('RELAY_COMMAND_FAILED', 'Relay lease requestId is already active.', false, 'not_attempted');
     }
+    const actions = this.explicitScopes(input.actionScopes, 'action');
     const requestedAt = Date.now();
     const request: BrowserRelayLeaseRequestV2 = {
       type: 'lease.request',
@@ -279,7 +282,9 @@ export class BrowserRelayService implements Disposable {
       runId: input.runId,
       agentId: input.agentId,
       domainScopes: this.explicitScopes(input.domainScopes, 'domain'),
-      actionScopes: this.explicitScopes(input.actionScopes, 'action'),
+      actionScopes: this.supportsTabFocus ? actions : this.explicitScopes(
+        actions.filter(action => action !== 'focus_tab'), 'action',
+      ),
       consentDeadlineAt: requestedAt + Math.min(Math.floor(input.ttlMs), COMMAND_TIMEOUT_MS),
       expiresAt: requestedAt + Math.floor(input.ttlMs),
     };
@@ -327,6 +332,27 @@ export class BrowserRelayService implements Disposable {
     scope: BrowserRelayCommandScopeV2,
     method: BrowserRelayMethodV2,
     params: Record<string, unknown> = {},
+  ): Promise<unknown> {
+    // The extension allows one in-flight command per lease, including previews
+    // and returns. Recheck ownership and expiry only when the command can run.
+    const previous = this.leaseCommands.get(scope.leaseId);
+    if (previous && method === 'tab.screenshot' && params.previewRevision !== undefined) {
+      throw this.error('RELAY_COMMAND_FAILED', 'Relay preview busy.', true, 'not_attempted');
+    }
+    const command = (previous ?? Promise.resolve()).then(() => this.sendLeasedCommand(scope, method, params));
+    const settled = command.then(() => undefined, () => undefined);
+    this.leaseCommands.set(scope.leaseId, settled);
+    try {
+      return await command;
+    } finally {
+      if (this.leaseCommands.get(scope.leaseId) === settled) this.leaseCommands.delete(scope.leaseId);
+    }
+  }
+
+  private async sendLeasedCommand(
+    scope: BrowserRelayCommandScopeV2,
+    method: BrowserRelayMethodV2,
+    params: Record<string, unknown>,
   ): Promise<unknown> {
     await this.ensureReady();
     const activeLease = scope.leaseId ? this.activeLeases.get(scope.leaseId) : undefined;
@@ -687,6 +713,7 @@ export class BrowserRelayService implements Disposable {
       this.broadcastState();
       return;
     }
+    this.supportsTabFocus = message.supportsTabFocus === true;
     this.extensionCapabilities = new Set(capabilities);
     this.handshakeComplete = true;
     this.status = 'connected';

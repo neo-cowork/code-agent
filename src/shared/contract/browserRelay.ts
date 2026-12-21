@@ -92,6 +92,7 @@ export interface BrowserRelayHelloV2 {
   protocolVersion: typeof BROWSER_RELAY_PROTOCOL_VERSION_V2;
   extensionInstanceId: string;
   capabilities: BrowserRelayCapabilityV2[];
+  supportsTabFocus?: boolean;
   orphanedLeaseIds: string[];
 }
 

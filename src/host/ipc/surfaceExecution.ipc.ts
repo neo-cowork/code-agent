@@ -347,7 +347,7 @@ export function registerSurfaceExecutionHandlers(
       SurfaceConversationSnapshotV1 | SurfaceFramePayloadV1 | SurfaceOutputPayloadV1
       | SurfaceSessionControlResultV1 | SurfaceLiveStreamStateV1
       | SurfaceTerminalFramePersistResultV1 | SurfaceTerminalFrameGetResultV1
-      | SurfaceTerminalFramesDeleteResultV1 | { focused: boolean } | { tabRef: string; dataUrl: string }
+      | SurfaceTerminalFramesDeleteResultV1 | { focused: boolean } | { tabRef: string; documentRevision: string; dataUrl: string }
     >> => {
       try {
         if (request?.action === 'cancelCuaGrace') {

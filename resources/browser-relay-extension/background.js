@@ -296,6 +296,7 @@ function sendHello() {
     type: 'hello',
     protocolVersion: PROTOCOL_VERSION,
     capabilities: [...CAPABILITIES],
+    supportsTabFocus: true,
     extensionInstanceId,
     orphanedLeaseIds: Array.from(leases.values())
       .filter((lease) => ['orphaned', 'recovery_required', 'expired'].includes(lease.state))

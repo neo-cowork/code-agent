@@ -332,6 +332,7 @@ async function connectHarness(harness: ReturnType<typeof createHarness>) {
   const hello = await waitFor(() => harness.sent.find((message) => message.type === 'hello'));
   expect(hello).toMatchObject({
     type: 'hello',
+    supportsTabFocus: true,
     protocolVersion: BROWSER_RELAY_PROTOCOL_VERSION_V2,
     capabilities: [...BROWSER_RELAY_CAPABILITIES_V2],
   });
