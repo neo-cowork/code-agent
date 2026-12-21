@@ -13,6 +13,15 @@ function rustFunction(name: string): string {
 }
 
 describe('desktop activity screenshots', () => {
+  it('rechecks capture on return even within the event deduplication window', () => {
+    expect(rustFunction('fingerprint_for_context')).toContain('snapshot.session_state');
+    const collector = rustFunction('desktop_start_collector');
+    expect(collector).toContain('let fingerprint = fingerprint_for_context(&snapshot)');
+    expect(collector).toContain('previous != &fingerprint');
+    expect(collector).toContain('changed || aged_out');
+    expect(collector).toContain('if should_persist { let decision = collector_screenshot_decision(');
+  });
+
   it('gates the only collector capture on presence and records presence and outcome', () => {
     const decision = rustFunction('collector_screenshot_decision');
     expect(decision).toContain(
