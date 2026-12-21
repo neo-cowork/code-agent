@@ -217,6 +217,8 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
   });
 
   it.each([
+    '给用户发一条消息：「明天团队聚餐。你能参加吗？」',
+    '跟用户确认一下聚餐安排：「明天团队聚餐。你能参加吗？」',
     '请给用户发：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。',
     '请跟用户确认：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。',
   ])('refuses a wait-for-completion helper whose quoted message asks a question after a full stop: %s', async (task) => {
@@ -278,6 +280,8 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
     { label: 'asks the user the following question in Chinese', member: { task: '请向用户提出以下问题：「通知要正式还是随意？」等用户回答后再写。' } },
     { label: 'asks an unquoted question via 问', member: { task: '请向用户问一下通知要正式还是随意？等用户回答后再写。' } },
     { label: 'asks an unquoted question via 发', member: { task: '请给用户发：通知要正式还是随意？等用户回答后再写。' } },
+    { label: 'sends a described message with a second-sentence question', member: { task: '给用户发一条消息：「明天团队聚餐。你能参加吗？」' } },
+    { label: 'confirms arrangements with a second-sentence question', member: { task: '跟用户确认一下聚餐安排：「明天团队聚餐。你能参加吗？」' } },
     { label: 'sends a quoted question after a full stop', member: { task: '请给用户发：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。' } },
     { label: 'confirms a quoted question after a full stop', member: { task: '请跟用户确认：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。' } },
     { label: 'lists the question tool', member: { task: 'Draft the notice.', customTools: ['AskUserQuestion'] } },
@@ -373,13 +377,16 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
     );
   });
 
-  it('adds the question capability to a background helper with custom tools', async () => {
+  it.each([
+    'Ask me about the tone and then draft a notice.',
+    '给用户发一条消息：「明天团队聚餐。你能参加吗？」',
+  ])('adds the question capability to a background helper with custom tools: %s', async (task) => {
     harness.executorExecute.mockResolvedValue({ success: true, output: 'Report complete.', iterations: 1 });
     harness.guardAcquireSlot.mockResolvedValue({ release: vi.fn() });
 
     const result = await executeSpawnAgent(
       {
-        task: 'Ask me about the tone and then draft a notice.',
+        task,
         customPrompt: 'Draft a notice.',
         customTools: ['Read'],
         waitForCompletion: false,
