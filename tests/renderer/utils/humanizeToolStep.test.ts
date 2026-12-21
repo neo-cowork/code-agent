@@ -475,6 +475,12 @@ describe('file selection patterns use plain step copy', () => {
       expect(humanizeToolStep('Glob', { pattern: '**/项目周报.md' }, en, description)).toBe('Looked for 项目周报.md');
     },
   );
+  it('distinguishes bare queries from file selections without a description', () => {
+    expect(humanizeToolStep('Glob', { pattern: '周报' }, zh)).toBe('搜索了 周报');
+    expect(humanizeToolStep('Glob', { pattern: 'report' }, en)).toBe('Searched for report');
+    expect(humanizeToolStep('Glob', { pattern: '周报.md' }, zh)).toBe('查找了 周报.md');
+    expect(humanizeToolStep('Glob', { pattern: '**/README' }, en)).toBe('Looked for README');
+  });
   it('names concrete files and keeps dollar replacements literal', () => {
     expect(humanizeToolStep('Glob', { pattern: '**/report.md' }, en)).toBe('Looked for report.md');
     expect(humanizeToolStep('glob', { pattern: '交接/**/$& 周报.md' }, zh)).toBe('查找了 $& 周报.md');
