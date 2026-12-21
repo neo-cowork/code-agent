@@ -1,3 +1,4 @@
+import { doctorCopy } from '../../../src/host/diagnostics/i18n/doctorCopy';
 import { describe, expect, it } from 'vitest';
 import { checkBrowserRelay } from '../../../src/host/diagnostics/checks/browserRelay';
 import type { ManagedBrowserExternalBridgeState } from '../../../src/shared/contract/desktop';
@@ -27,9 +28,10 @@ describe('Browser Relay doctor check', () => {
 
     expect(items).toEqual([expect.objectContaining({
       category: 'provider_health',
-      name: 'Browser Relay V2',
+      name: doctorCopy().names.browserRelay,
       status: 'pass',
-      message: expect.stringContaining('protocol 2.2'),
+      message: doctorCopy().browserRelay.connected,
+      details: expect.stringContaining('protocol 2.2 · 1 connection(s), 2 active lease(s)'),
     })]);
     expect(JSON.stringify(items)).not.toContain('abcd...wxyz');
   });

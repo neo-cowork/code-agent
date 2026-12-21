@@ -2,9 +2,11 @@ import { cloudBudgetBlockSchema } from '@shared/ipc/schemas/cloudQueue';
 import { EXCEL_READ_ACTIONS, EXCEL_WRITE_ACTIONS } from '@shared/constants/excelActions';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '@shared/constants/tools';
 import { describeHelperOutcomes, type HelperOutcome } from './helperOutcomeCopy';
+import { bashCommandNames } from './bashCommandNames';
 import { skillDisplayName } from './skillDisplayName';
 import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
+import { isHtmlMarkupSearch } from './htmlPreviewSearch';
 import { spawnLabel } from './agentRoleLabel';
 import { SELF_WAKE_TOOL_NAMES, selfWakeStepSentence } from './selfWakeCopy';
 import { toolStepPhraseZh } from '../i18n/toolStepPhraseCopy';
@@ -470,8 +472,7 @@ export function usableBashDescription(
     const loweredCommand = command.toLowerCase();
     if (lowered.length >= 3 && loweredCommand.includes(lowered)) return undefined;
     if (loweredCommand.length >= 3 && lowered.includes(loweredCommand)) return undefined;
-    const firstWord = command.split(/\s+/)[0];
-    if (firstWord && mentionsRawToolName(text, firstWord.replace(/^.*[\\/]/, ''))) return undefined;
+    if (bashCommandNames(command).some(word => mentionsRawToolName(text, word))) return undefined;
   }
   return text;
 }
@@ -587,6 +588,7 @@ function buildToolStep(
       : t.toolStepHumanize.statusForms[status].declared[stepLabel];
   }
 
+  if (isHtmlMarkupSearch(name, args)) return (status === 'completed' ? t.toolStepHumanize : t.toolStepHumanize.statusForms[status]).searchFallback;
   // Stored and live rows can carry an English host default with a Chinese query.
   // The query's script must not make that English sentence eligible as a zh title.
   if (status === 'completed' && !matchesUiScript('Search in files', t)) {
@@ -598,9 +600,7 @@ function buildToolStep(
     }
     if (name === 'Grep' && /^(?:Search in files|Search for ".*")$/s.test(shortDescription ?? '')) {
       const query = firstString(args ?? {}, ['pattern', 'query']);
-      return query
-        ? t.toolStepHumanize.search.replace('{query}', () => query)
-        : t.toolStepHumanize.searchFallback;
+      return query ? t.toolStepHumanize.search.replace('{query}', () => query) : t.toolStepHumanize.searchFallback;
     }
   }
 
