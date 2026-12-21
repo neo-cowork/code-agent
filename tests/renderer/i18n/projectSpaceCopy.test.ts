@@ -61,6 +61,7 @@ const EN_SNAPSHOT = {
     "sourceDirectory": "Work folder",
     "sourcePromote": "Promote an existing project",
     "directoryPlaceholder": "Enter an absolute path, or click \"Choose directory\"",
+    "folderMissing": "This folder doesn't exist: {path}. Check the path, or create the folder first.",
     "webDirectoryHint": "Enter or paste the absolute path of a work folder Neo can access, such as /work/weekly-report.",
     "chooseDirectory": "Choose directory",
     "promoteLabel": "Project to promote",

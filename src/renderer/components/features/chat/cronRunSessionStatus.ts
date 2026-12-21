@@ -32,7 +32,7 @@ export type CronRunStatusLine =
   | { kind: 'running'; startedAt: number }
   | { kind: 'awaiting'; approval: CronRunAwaitingApproval }
   | { kind: 'approval-expired' }
-  | { kind: 'interrupted' }
+  | { kind: 'interrupted'; wakeRestart?: true }
   | { kind: 'failed-denied' }
   | { kind: 'failed-timeout'; seconds?: string }
   | { kind: 'failed-generic' }
@@ -81,6 +81,9 @@ export function deriveCronRunStatusLine(input: {
   if (input.pendingApproval) return { kind: 'awaiting', approval: input.pendingApproval };
   if (input.wakeRun) {
     const { run, approvalTimedOut } = input.wakeRun;
+    if (run.status === 'failed' && run.config?.interruptedByRestart === true) {
+      return { kind: 'interrupted', wakeRestart: true };
+    }
     if (approvalTimedOut) return { kind: 'approval-expired' };
     if (run.status === 'running') return { kind: 'running', startedAt: run.createdAt };
     if (run.status === 'failed') return { kind: 'failed-generic' };
