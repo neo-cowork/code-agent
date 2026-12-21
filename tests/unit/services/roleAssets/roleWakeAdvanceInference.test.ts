@@ -1,0 +1,108 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { disposeAgentRegistry, reloadAgentRegistry } from '../../../../src/host/agent/agentRegistry';
+import { appendRoleHistory, ensureRoleAssetDirs } from '../../../../src/host/services/roleAssets/roleAssetService';
+import { wakeRole } from '../../../../src/host/services/roleAssets/roleProactivity';
+import { inferAdvanceGoalProposalFromWake as infer } from '../../../../src/host/services/roleAssets/roleWakeAdvanceInference';
+
+const { sendMessage, getSession } = vi.hoisted(() => ({ sendMessage: vi.fn(), getSession: vi.fn() }));
+vi.mock('../../../../src/host/task', () => ({
+  getTaskManager: () => ({
+    getOrCreateCurrentOrchestrator: () => ({ sendMessage, setExecutionTopology: vi.fn(), cancel: vi.fn() }),
+    setWorkingDirectory: vi.fn(),
+    cleanup: vi.fn(),
+  }),
+}));
+vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
+  getSessionManager: () => ({
+    getCurrentSessionId: () => null,
+    createSession: async () => ({ id: 'weekly-wake' }),
+    getSession,
+    archiveSession: vi.fn(),
+    updateMessage: vi.fn(),
+  }),
+}));
+
+// The first wake loads the real capability registry and its services on a cold worker.
+describe('cadence wakeRole', { timeout: 120_000 }, () => {
+  let dir: string;
+  afterEach(async () => {
+    await disposeAgentRegistry();
+    vi.unstubAllEnvs();
+    vi.clearAllMocks();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['周报已整理完毕，无遗留 TODO，所有事项已完成', '周报已整理完毕。'],
+    ['All items are done; no remaining TODOs.', 'Weekly report reviewed.'],
+    ['Weekly report reviewed.', 'No TODOs left.'],
+  ])('keeps report and sends once for %s / %s', async (summary, reply) => {
+    dir = await mkdtemp(join(tmpdir(), 'weekly-wake-'));
+    vi.stubEnv('CODE_AGENT_DATA_DIR', dir);
+    const roleId = 'weekly-reviewer';
+    await mkdir(join(dir, 'agents'));
+    await writeFile(join(dir, 'agents', roleId + '.md'), [
+      '---', 'name: weekly-reviewer', 'description: Reviews the weekly report',
+      'tools: [Read]', 'proactivity-level: daily', '---', 'Review the weekly report.',
+    ].join('\n'));
+    await reloadAgentRegistry();
+    await ensureRoleAssetDirs(roleId);
+    const artifactRef = join(dir, 'weekly.md');
+    await writeFile(artifactRef, 'Weekly report');
+    await appendRoleHistory(roleId, {
+      date: new Date().toISOString().slice(0, 10), artifactLabel: 'Weekly report', artifactRef, summary,
+    });
+    getSession.mockResolvedValue({
+      id: 'weekly-wake',
+      messages: [{ id: 'reply', role: 'assistant', content: reply + '<decision>report</decision>', timestamp: 2 }],
+    });
+
+    const result = await wakeRole(roleId, 'cadence');
+
+    expect(result.status).toBe('completed');
+    expect(result.decision).toBe('report');
+    expect(result.advanceGoalStatus).toBeUndefined();
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(sendMessage.mock.calls[0][2].turnSystemContext.join('\n')).toContain(summary);
+  });
+});
+
+describe('wake advance signals', () => {
+  it.each([
+    '无遗留 TODO，所有事项已完成', '没有未完成的待办', '待办已全部处理完毕', '暂无待处理事项',
+    '所有 TODO 均已完成', '无须再验证 test -f OLD.md', '没有尚未完成的事项',
+    'No TODOs left.', 'None of the TODOs remain.', 'Zero open TODOs', 'TODOs: none',
+    'Nothing left to verify', 'All TODOs completed', 'TODO: all done', 'No pending to-dos.',
+    '待办：无', 'TODOs: 0', '没有任何遗留事项需要处理，全部待办已办结',
+    'No work left. [Weekly report](/reports/TODO/archive.md)',
+  ])('ignores %s in reply and history', (text) => {
+    expect(infer(text + '<decision>silence</decision>')).toBeNull();
+    expect(infer('<decision>suggest</decision>', text)).toBeNull();
+  });
+
+  it.each([
+    ['no TODOs left in A; TODO: send B', 'TODO: send B'],
+    ['无遗留 TODO，尚未提交周报', '尚未提交周报'],
+    ['TODO: send completed report', 'TODO: send completed report'],
+    ['TODO: verify no errors', 'TODO: verify no errors'],
+    ['All done; review not yet done', 'review not yet done'],
+    ['待办都做完了！TODO: send B', 'TODO: send B'],
+    ['TODOs all done. TODO: send the report', 'TODO: send the report'],
+    ['TODOs completed\nTODO: not yet done', 'TODO: not yet done'],
+    ['下一步需要处理的待办已完成。还没做复核', '还没做复核'],
+  ])('selects only the open clause in %s', (source, goal) => {
+    expect(infer(source)).toEqual({ goal });
+  });
+
+  it('keeps the open verification command', () => {
+    expect(infer('No need to verify with test -f OLD.md; next step: create DONE.md and verify with test -f DONE.md'))
+      .toEqual({ goal: 'next step: create DONE.md and verify with test -f DONE.md', verify: 'test -f DONE.md' });
+  });
+
+  it('honors explicit proposals even alongside a negated summary', () => {
+    expect(infer('No TODOs left. <goal>send B</goal><decision>report</decision>')).toEqual({ goal: 'send B' });
+  });
+});

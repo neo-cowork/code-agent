@@ -18,8 +18,32 @@ export function parseAdvanceGoalProposal(finalOutput: string): AdvanceGoalPropos
   return verify ? { goal, verify } : { goal };
 }
 
-const ADVANCE_SIGNAL_PATTERN = /(?:TODO|待办|未完成|下一步(?:需要|要)|还没做|尚未|待处理|待推进|未验证|verify|test\s+-f)/i;
+const ADVANCE_SIGNAL_PATTERN = /(?:\bto-?dos?\b|\bnot yet (?:done|completed|finished)\b|待办|未完成|下一步(?:需要|要)|还没做|尚未|待处理|待推进|未验证|verify|test\s+-f)/i;
 const VERIFY_COMMAND_PATTERN = /(?:^|[\s，。；;])((?:test\s+-f\s+(?:"[^"]+"|'[^']+'|[^\s，。；;]+))|(?:npx\s+vitest\s+run[^\n，。；;]*)|(?:npm\s+(?:run\s+)?test[^\n，。；;]*)|(?:pnpm\s+test[^\n，。；;]*)|(?:yarn\s+test[^\n，。；;]*))/im;
+
+// Keep colons with their labels (TODO: send B) and periods inside filenames.
+const CLAUSE_BOUNDARY = /(?<=[，,。；;！？!?、\n])|(?<=\.)(?=\s|$)/;
+const ABSENCE_EN = /\b(?:no|none|zero|nothing|without|not any|0)\b.*\b(?:to-?dos?|pending|verify|test\s+-f)\b|\b(?:none|zero|nothing left|not required|not needed|0)\s*[.,;!?]?\s*$/i;
+const ABSENCE_ZH = /没有|并无|暂无|无须|无需|不必|不存在|不再需要|无(?:任何|遗留|剩余|待|未|尚|需|\s*to-?dos?)|(?:待办|to-?dos?|待处理事项)\s*[:：]?\s*(?:无|零|0)/i;
+const COMPLETION_EN = /\b(?:done|completed|resolved|finished|closed|cleared)\b(?=\s*(?:[.,;!?](?:\s|$)|$|(?:all\s+)?to-?dos?\b))/i;
+const COMPLETION_ZH = /(?:已|均|都|全部|全都)(?:经|被|全部|均|都|处理|办理|验证)*(?:做完|完成|完毕|结束|解决|清空|关闭|办结|处理完|通过)/;
+const UNFINISHED = /\bnot (?:yet )?(?:done|completed|resolved|finished|closed|cleared)\b|未完成|还没做|尚未|未验证/i;
+
+function openWakeText(source: string): string {
+  return source
+    // A linked artifact can itself live in a directory named TODO.
+    .replace(/\]\([^)\n]+\)/g, ']')
+    .split(CLAUSE_BOUNDARY)
+    .map((clause) => {
+      if (ABSENCE_EN.test(clause) || ABSENCE_ZH.test(clause)) return '\n';
+      if (UNFINISHED.test(clause)) return clause;
+      if (COMPLETION_ZH.test(clause)) return '\n';
+      // Preserve continuation text such as “内容写 done，并用 test -f DONE.md 验证”.
+      if (COMPLETION_EN.test(clause) && (ADVANCE_SIGNAL_PATTERN.test(clause) || /\ball\b/i.test(clause))) return '\n';
+      return clause;
+    })
+    .join('');
+}
 
 function cleanInferredText(text: string): string {
   return text
@@ -40,7 +64,7 @@ function inferGoalText(text: string, verify?: string): string {
   if (explicitGoal) return cleanInferredText(explicitGoal);
 
   const todoLine = text
-    .split('\n')
+    .split(CLAUSE_BOUNDARY)
     .map((line) => cleanInferredText(line))
     .find((line) => ADVANCE_SIGNAL_PATTERN.test(line) && line.length > 0 && !line.includes(ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX));
   if (todoLine) return todoLine.slice(0, 160);
@@ -55,7 +79,7 @@ function inferGoalText(text: string, verify?: string): string {
 export function inferAdvanceGoalProposalFromWake(finalOutput: string, contextBlock?: string | null): AdvanceGoalProposal | null {
   const explicitProposal = parseAdvanceGoalProposal(finalOutput);
   if (explicitProposal) return explicitProposal;
-  const source = [stripWakeMarkup(finalOutput), contextBlock ?? ''].filter((s) => s.trim().length > 0).join('\n');
+  const source = openWakeText([stripWakeMarkup(finalOutput), contextBlock].join('\n'));
   if (!ADVANCE_SIGNAL_PATTERN.test(source)) return null;
   const verify = inferVerifyCommand(source);
   const goal = inferGoalText(source, verify);
