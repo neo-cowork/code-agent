@@ -2,6 +2,7 @@ import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels';
 import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
 
 export const delegationReceiptZh = {
+  waitingForStart: '等待开始',
   failureDetail: '{status}：{reason}',
   declinedDetail: '你选择了暂不创建，这项任务未加入排队。',
   headlines: { declined: '未创建后台任务：{name}', working: '{name} · 正在处理', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.zh.approval}`, queued: '{name} · 已排队（第 {n} 位），轮到会自动开始', awaitingStart: '{name} · 已送达，等待开始', completed: '{name} · 已完成', failed: '{name} · 没有完成', cancelled: '{name} · 已取消' },
@@ -32,6 +33,7 @@ export const delegationReceiptZh = {
 };
 
 export const delegationReceiptEn = {
+  waitingForStart: 'Waiting to start',
   failureDetail: '{status}: {reason}',
   declinedDetail: 'You chose Not now. This task was not queued.',
   headlines: { declined: 'Background task not created: {name}', working: '{name} · is working', waitingApproval: `{name} · ${WAITING_ON_USER_LABELS.en.approval}`, queued: '{name} · queued (position {n}), starts automatically when its turn comes', awaitingStart: '{name} · delivered, waiting for it to start', completed: '{name} · finished', failed: "{name} · didn't finish", cancelled: '{name} · was cancelled' },
