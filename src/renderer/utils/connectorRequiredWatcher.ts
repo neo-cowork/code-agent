@@ -91,7 +91,8 @@ export function startConnectorRequiredWatcher(): () => void {
         } else if (!resumeConnectorTask(entry, lastNative)) {
           waiting.add(connectorRequiredKey(entry.sessionId, entry.connectorId));
         }
-      } else if (countPoll) {
+      } else if (countPoll && !lostLogin) {
+        // 只有普通卡到顶后可手动续跑。CLI 掉登录卡没有推送，需持续观察卡外登录。
         useConnectorRequiredStore.getState().recordPoll(entry.sessionId, entry.connectorId, CONNECTOR_REQUIRED_POLL.MAX_POLLS);
       }
     }

@@ -114,6 +114,25 @@ describe('ConnectorRequiredCards + watcher', () => {
     },
   );
 
+  it('still detects external sign-in on a lone CLI card past the ordinary polling cap', async () => {
+    useConnectorRequiredStore.getState().report('s1', [
+      { ...feishu, reason: 'lost_login', lostCode: 'cli_not_logged_in' },
+    ]);
+    render(<ConnectorRequiredCards />);
+    const stop = startConnectorRequiredWatcher();
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CONNECTOR_REQUIRED_POLL.INTERVAL_MS * (CONNECTOR_REQUIRED_POLL.MAX_POLLS + 2));
+      });
+      ipcMock.oauth = [{ id: 'feishu', connected: true }];
+      await act(async () => { await vi.advanceTimersByTimeAsync(CONNECTOR_REQUIRED_POLL.INTERVAL_MS); });
+      expect(screen.getByTestId('connector-required-card-feishu').textContent).toContain('飞书 已重新连接，请重新发送刚才的请求');
+      expect(sendPrompt).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
   it('does not treat connected status as recovery from MCP 401 or override running reauth', async () => {
     const store = useConnectorRequiredStore.getState();
     store.report('s1', [
