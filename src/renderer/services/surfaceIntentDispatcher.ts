@@ -15,7 +15,7 @@ export function isBrowserTask(text: string): boolean {
     || /(?:调研|浏览|访问|research|visit).{0,60}https?:\/\//i.test(text);
 }
 
-export function wantsBrowserScene(text: string): boolean {
+function wantsBrowserScene(text: string): boolean {
   if (/不要|不用|无需|别打开|后台|don't|do not|without opening|in the background/i.test(text)) return false;
   return /(?:打开|展示|显示|查看|对照|标注|验收).{0,32}(?:https?:\/\/|网页|页面|网站|浏览器|主页|首页|官网|[\w-]+\.[a-z]{2,})|(?:网页|网站|页面).{0,16}(?:对照|标注|验收)|\b(?:open|show|compare|annotate|inspect|review)\b.{0,48}(?:https?:\/\/|\b(?:pages?|websites?|sites?|browser|tabs?)\b|[\w-]+\.[a-z]{2,})/i.test(text);
 }

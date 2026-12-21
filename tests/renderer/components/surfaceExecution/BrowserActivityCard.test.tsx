@@ -7,7 +7,7 @@ import { TurnBrowserActivity } from '../../../../src/renderer/components/feature
 import { useSurfaceExecutionStore } from '../../../../src/renderer/stores/surfaceExecutionStore';
 import { useSessionStore } from '../../../../src/renderer/stores/sessionStore';
 import { useAppStore } from '../../../../src/renderer/stores/appStore';
-import { isBrowserTask, openSurfaceForArtifact, wantsBrowserScene } from '../../../../src/renderer/services/surfaceIntentDispatcher';
+import { isBrowserTask, openSurfaceForArtifact } from '../../../../src/renderer/services/surfaceIntentDispatcher';
 import { surfaceExecutionScopeKeyV1 } from '../../../../src/renderer/utils/surfaceExecutionProjection';
 import { surfaceSession } from './fixtures';
 
@@ -58,7 +58,13 @@ it('leaves the deck alone for research, search and fetch, opens only for page vi
     expect(useAppStore.getState().activeWorkbenchTab).toBe('preview:slides.pptx');
   }
   for (const content of ['打开网页', '标注这个页面', '对照分析两个网站', '验收首页', 'Show the website']) {
-    expect(wantsBrowserScene(content)).toBe(true);
+    useSessionStore.setState({ messages: [{ id: content, role: 'user', content, timestamp: 1 }] });
+    const intent = { artifact: { kind: 'managed-browser' as const }, artifactSessionId: conversationId };
+    act(() => {
+      expect(openSurfaceForArtifact(intent)).toEqual({ view: 'browser' });
+      expect(openSurfaceForArtifact(intent)).toBeNull();
+    });
+    expect(useAppStore.getState().activeWorkbenchTab).toBe('browser');
   }
 });
 
