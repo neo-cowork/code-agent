@@ -530,7 +530,7 @@ export class SubagentExecutor {
       // 注入重入消息督办，上限 2 次（MiMo subagent 上限），防跑飞
       let taskGateReentries = 0;
       let memberInputReentries = 0;
-      const textToolCallGuard = new SubagentTextToolCallGuard(surface.toolNames, toolsUsed);
+      const textToolCallGuard = new SubagentTextToolCallGuard(surface.toolNames, toolsUsed, context.worktreePath || context.cwd);
       // finalOutput 在循环之后才声明。进度回调若读它，会在 TDZ 里抛 ReferenceError，
       // 被记账的 catch 吞掉，重启通知就永远没有花费和进度。
       let latestAssistantText = '';
@@ -955,14 +955,14 @@ export class SubagentExecutor {
               ).finally(markToolEnd);
               await publishEnvAssistToolNotice({ toolName: toolCall.name, result, sessionId: context.sessionId, runId: executionRunId, onEvent: (event) => context.events.emit(event.type, event.data), signal: effectiveSignal });
               descendantUsage = addSubagentUsage(descendantUsage, result.metadata);
-              steps = markSubagentToolOutcome(steps, toolCall.id, toolStepOutcome(result));
+              const outcome = toolStepOutcome(result);
+              textToolCallGuard.recordOutcome(toolCall, outcome);
+              steps = markSubagentToolOutcome(steps, toolCall.id, outcome);
               // MCP 权限范围不足：子代理（文字前台委派的常见路径）的失败也要给用户一张「重新授权」卡
               const scopeCard = buildConnectorToolFailureEvent(result);
               if (scopeCard) context.events.emit(scopeCard.type, scopeCard.data);
               const toolDuration = Date.now() - toolStartTime;
-              toolResults.push(
-                `Tool ${toolCall.name}: ${result.success ? 'Success' : 'Failed'}\n${modelVisibleToolOutput(result)}`
-              );
+              toolResults.push(`Tool ${toolCall.name}: ${result.success ? 'Success' : 'Failed'}\n${modelVisibleToolOutput(result)}`);
               // 持久化角色履历：从工具结果里收集产物引用
               if (config.roleId && result.success && result.metadata && typeof result.metadata === 'object') {
                 const artifact = (result.metadata as { artifact?: { name?: string; path?: string; id?: string } }).artifact;
@@ -1093,7 +1093,6 @@ export class SubagentExecutor {
           continue;
         }
 
-        // No response, break
         exitedLoop = true;
         break;
         } finally {
@@ -1102,6 +1101,7 @@ export class SubagentExecutor {
         }
       }
 
+      textToolCallGuard.assertResolved();
       if (!exitedLoop) {
         return earlyFailure('Max iterations reached', {
           iterations, toolsUsed, toolCallCount: turnObservability.getToolCallCount(), output: answerLedger.settled(),

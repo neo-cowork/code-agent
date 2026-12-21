@@ -511,10 +511,12 @@ describe('SubagentExecutor text tool-call repair', () => {
   });
 
   // r5 step 4, with the private workspace prefix replaced.
-  const truncated = `\n\nCalling Bash({"command":"cp \\"${'x'.repeat(86)}/summary.md\\" /tmp/neo-fu1-helper-copy.md && ls -l /`;
+  const workspace = '/tmp/' + 'x'.repeat(81);
+  const truncated = `\n\nCalling Bash({"command":"cp \\"${workspace}/summary.md\\" /tmp/neo-fu1-helper-copy.md && ls -l /`;
 
   function startCopyTask() {
     const harness = createHarness();
+    harness.request.context.cwd = workspace;
     harness.request.config.availableTools = ['Bash', 'Write'];
     mocks.responses.push(
       toolResponse([{ id: 'count', name: 'Bash', arguments: { command: 'wc -l 会议纪要.md' } }]),
@@ -557,6 +559,36 @@ describe('SubagentExecutor text tool-call repair', () => {
     expect(notice).toContain('"status": "failed"');
     expect(notice).toContain(result.error);
     expect(notice).not.toContain('completed');
+  });
+
+  it.each(['', 'wc -l 会议纪要.md', 'cp other.md /tmp/neo-fu1-helper-copy.md'])(
+    'rejects an unsupported copy claim after retry with %s',
+    async (command) => {
+      const { request } = startCopyTask();
+      mocks.responses.push(textResponse(truncated));
+      if (command) mocks.responses.push(toolResponse([{ id: 'other', name: 'Bash', arguments: { command } }]));
+      mocks.responses.push(textResponse('Copied the summary.'));
+      const result = await new SubagentExecutor().execute(request);
+      expect(result).toMatchObject({ success: false, output: '', toolCallCount: command ? 3 : 2 });
+      expect(result.error).toContain('Bash step was written as text and was not executed');
+      expect(result.error).toContain('copy');
+    },
+  );
+
+  it('distinguishes an attempted but failed copy from a missing execution', async () => {
+    const { request } = startCopyTask();
+    mocks.toolExecute
+      .mockResolvedValueOnce({ success: true, output: '16' })
+      .mockResolvedValueOnce({ success: true, output: 'Written' })
+      .mockResolvedValueOnce({ success: false, error: 'No space left' });
+    mocks.responses.push(
+      textResponse(truncated),
+      toolResponse([{ id: 'copy', name: 'Bash', arguments: { command: 'cp summary.md /tmp/neo-fu1-helper-copy.md' } }]),
+      textResponse('Copied the summary.'),
+    );
+    const result = await new SubagentExecutor().execute(request);
+    expect(result).toMatchObject({ success: false, output: '', toolCallCount: 3 });
+    expect(result.error).toContain('retried file copy failed');
   });
 
   it('4c accepts a prose report mentioning Bash', async () => {

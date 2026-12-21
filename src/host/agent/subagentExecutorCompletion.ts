@@ -20,7 +20,8 @@ import type { createMemberAnswerLedger } from './memberInputWindDown';
 import { createSubagentTurnObservability, type SubagentRunEndStatus } from './subagentTurnTrace';
 import type { SubagentToolSurface } from './subagentExecutorToolDefs';
 import { createRuntimeMessage, type RuntimeMessage, type buildContextSnapshot } from './subagentExecutorProjection';
-import { findTextToolCall } from './subagentTextToolCall';
+import type { ToolCall, ToolStepOutcome } from '../../shared/contract/tool';
+import { findTextToolCall, matchesTextToolCall, type TextCall } from './subagentTextToolCall';
 import { AntiPatternDetector } from './antiPattern/detector';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
 import { adoptOrphanTasks } from '../services/planning/taskStore';
@@ -52,9 +53,14 @@ const logger = createLogger('SubagentExecutor');
 const TEXT_TOOL_CALL_MAX_RETRIES = 2;
 
 class SubagentTextToolCallError extends Error {
-  constructor(toolName: string, toolsUsed: readonly string[]) {
+  constructor(call: TextCall, toolsUsed: readonly string[], attempted = false) {
     const ran = [...new Set(toolsUsed)].join(', ') || 'none';
-    super(`The sub-agent could not produce a result. Tools run earlier: ${ran}. The final ${toolName} step was written as text and was not executed.`);
+    const copy = call.command?.[0] === 'cp';
+    const detail = copy ? ' The requested file copy did not run.' : '';
+    const step = attempted
+      ? `The retried ${copy ? 'file copy' : call.toolName + ' step'} failed.`
+      : `The final ${call.toolName} step was written as text and was not executed.${detail}`;
+    super(`The sub-agent could not produce a result. Tools run earlier: ${ran}. ${step}`);
   }
 }
 
@@ -63,22 +69,42 @@ export class SubagentTextToolCallGuard {
   constructor(
     private readonly toolNames: readonly string[],
     private readonly toolsUsed: readonly string[],
+    private readonly cwd: string,
   ) {}
 
   private retries = 0;
+  private pending?: TextCall;
+  private attempted = false;
+
+  recordOutcome(call: ToolCall, outcome: ToolStepOutcome): void {
+    if (!this.pending || !matchesTextToolCall(this.pending, call, this.cwd)) return;
+    if (outcome === 'failed') this.attempted = true;
+    if (outcome === 'completed') {
+      this.pending = undefined;
+      this.attempted = false;
+    }
+  }
+
+  assertResolved(): void {
+    if (this.pending) throw new SubagentTextToolCallError(this.pending, this.toolsUsed, this.attempted);
+  }
 
   retry(content: string, messages: RuntimeMessage[], canContinue: boolean): boolean {
-    const toolName = findTextToolCall(content, this.toolNames);
-    if (!toolName) return false;
+    const match = findTextToolCall(content, this.toolNames);
+    if (!match) {
+      this.assertResolved();
+      return false;
+    }
+    if (match.needsExecution) this.pending ??= match;
     if (!canContinue || this.retries >= TEXT_TOOL_CALL_MAX_RETRIES) {
       logger.warn('Subagent text tool-call repair exhausted; failing without a result');
-      throw new SubagentTextToolCallError(toolName, this.toolsUsed);
+      throw new SubagentTextToolCallError(this.pending ?? match, this.toolsUsed, this.attempted);
     }
     this.retries++;
     logger.warn(`Subagent text tool-call nudge/retry ${this.retries}/${TEXT_TOOL_CALL_MAX_RETRIES}`);
     messages.push(
       createRuntimeMessage({ role: 'assistant', content }),
-      createRuntimeMessage({ role: 'system', content: new AntiPatternDetector().generateToolCallFormatError(toolName, content) }),
+      createRuntimeMessage({ role: 'system', content: new AntiPatternDetector().generateToolCallFormatError(match.toolName, content) }),
     );
     return true;
   }
