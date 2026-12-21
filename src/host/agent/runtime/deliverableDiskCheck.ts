@@ -141,9 +141,10 @@ function newOutputClause(clause: string, verb: RegExpMatchArray): string {
   const completed = verb[0].startsWith('已') || verb[0].endsWith('了') || /已(?:经)?将/.test(prefix);
   if (!completed && /会(?!议)|将|可以|\b(?:would|will|can be)\b/i.test(prefix)) return '';
   // 有明确宾语时只核对动词后的输出；“周报.md 已生成”则保留主语。
-  const suffix = clause.slice(verb.index);
-  const output = /\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/.test(suffix) ? suffix : clause;
-  return output.split(/\s+(?:from|using)\s+(?=[`"'「『])/i, 1)[0];
+  const suffix = clause.slice(verb.index).split(
+    /\s+(?:from|using|based on)\s+|[（(\s](?:(?:数据)?来源\s*[:：]|来自|基于)/i, 1,
+  )[0];
+  return /\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/.test(suffix) ? suffix : prefix + suffix;
 }
 
 /**
@@ -356,18 +357,15 @@ function latestCurrentUserText(messages: readonly Message[]): string {
   return typeof latestUser?.content === 'string' ? latestUser.content.trim() : '';
 }
 
-const FOLLOW_UP_OUTPUT = new RegExp(
-  `(?:后|接着|同时)\\s*((?:(?:再|请|帮我|直接|重新)\\s*)*(?:${PRODUCE_VERB_SOURCE}|存为|写一份|写入|新建|整理成|出一份)(?!\\s*的).*)$`,
-);
-
 /** 只认要求产出的子句，避免“不要生成 PDF”抵消后面的“请生成周报”。 */
 function requestsNewOutput(clause: string): boolean {
   let text = clause.trim();
   // “分析…后生成”含第二个动作。只检查后续指令，保留“分析…后生成的文件”等只读语义。
-  if (/^(?:请)?分析/.test(text)) {
-    if (QUESTION_CUE.test(text)) return false;
-    const action = text.match(FOLLOW_UP_OUTPUT);
-    if (!action) return false;
+  const analysis = /^(?:请)?分析/.test(text);
+  if (analysis) {
+    if (QUESTION_CUE.test(text) || /的(?:流程|原因|方法|步骤|过程)$/.test(text)) return false;
+    const action = text.match(/(?:后|接着|同时|再)\s*(.+)$/);
+    if (!action || /(?:不要|不用|无需|不必|不需要|别|禁止)\s*$/.test(text.slice(0, action.index))) return false;
     text = action[1].trim();
   }
   if (!text || HOW_TO_QUESTION_PATTERN.test(text) || NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)
@@ -376,6 +374,8 @@ function requestsNewOutput(clause: string): boolean {
   if (!verb) return false;
   const prefix = text.slice(0, verb.index);
   if (HISTORICAL_DELIVERY.test(prefix) || /已$/.test(prefix) || /(?:不要|无需|不用|别|don't|do not|never)\s*$/i.test(prefix)) return false;
+  if (analysis && (/(?:不要|不用|无需|不必|不需要|别|禁止)/.test(prefix)
+    || /^\s*的/.test(text.slice(prefix.length + verb[0].length)))) return false;
   if (hasFileProductionFrame(text)) return true;
   if (QUESTION_CUE.test(text)) return false;
   // Bare 做/输出 also occur in descriptions of what a program does.

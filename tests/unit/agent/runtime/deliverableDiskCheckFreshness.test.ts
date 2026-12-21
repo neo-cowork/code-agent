@@ -177,6 +177,8 @@ it.each([true, false])('rejects an unchanged report requested after analysis, de
 
 it.each([
   '请分析上次生成的 周报.md',
+  '请分析本周销售数据不需要再生成一份新周报',
+  '请分析后台生成一份周报的流程',
   '请分析本周销售数据后不要生成一份新周报',
   '请分析本周销售数据不要再生成一份周报',
   '请分析系统处理后生成的文件 周报.md',
@@ -186,4 +188,31 @@ it.each([
   expect(result.action).toBe('pass');
   expect(result.missing).toEqual([]);
   expect(result.check.claims).toMatchObject([{ claimed: '周报.md' }]);
+});
+
+it.each([true, false])('keeps production intent across modifiers after analysis, declared=%s', async (declared) => {
+  const prompt = '请分析本周销售数据后为我生成一份新周报保存为 周报.md';
+  expect((await gate({ prompt, declared })).action).toBe('repair');
+  const settled = await gate({ prompt, declared, repairsUsed: 1 });
+  if (settled.action !== 'pass') throw new Error('expected settled delivery');
+  expect(settled.content).toContain('交付尚未完成。');
+  expect(settled.content).not.toContain('18 万元');
+});
+
+it.each([
+  '已生成 `周报.md`（数据来源：`sales.csv`）',
+  'Created `周报.md` based on `sales.csv`.',
+  'Created `周报.md` from sales.csv',
+  '`周报.md` 已生成（来源：`sales.csv`）',
+])('checks the report but allows an older source in %s', async (finalText) => {
+  const source = join(workingDirectory, 'sales.csv');
+  writeFileSync(source, 'sales\n180000');
+  const earlier = new Date(start - 60_000);
+  utimesSync(source, earlier, earlier);
+  const first = await gate({ finalText });
+  expect(first.missing).toMatchObject([{ claim: { claimed: '周报.md' }, kind: 'none_produced' }]);
+  writeFileSync(report, '# 本周销售周报：18 万元');
+  const result = await gate({ finalText });
+  expect(result.action).toBe('pass');
+  expect(result.missing).toEqual([]);
 });
