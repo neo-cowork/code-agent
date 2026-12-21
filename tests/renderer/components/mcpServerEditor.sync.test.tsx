@@ -101,3 +101,25 @@ it('③ JSON type selects HTTP live and in Form', () => {
   expect(screen.getByRole('button', { name: 'HTTP', pressed: true })).toBeTruthy();
   expect(screen.getByDisplayValue(http.url)).toBeTruthy();
 });
+
+it('④ keeps commas and embedded spaces through Form → JSON → Form → save', () => {
+  const args = ['--tools=read,write', '/tmp/a b'];
+  const save = openEditor({ ...stdio, args });
+  expect(textarea().value).toBe(args.join('\n'));
+  click('JSON');
+  expect(JSON.parse(textarea().value).args).toEqual(args);
+  click('表单');
+  expect(textarea().value).toBe(args.join('\n'));
+  click('保存');
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ args }));
+});
+
+it('④ preserves Enter during typing and trims only argument boundaries', () => {
+  const save = openEditor();
+  const field = screen.getByRole('textbox', { name: '参数' }) as HTMLTextAreaElement;
+  for (const char of ' --tools=read,write \n\n /tmp/a b ') {
+    change(field, field.value + char);
+  }
+  click('保存');
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ args: ['--tools=read,write', '/tmp/a b'] }));
+});

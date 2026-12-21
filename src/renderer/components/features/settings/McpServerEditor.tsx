@@ -4,7 +4,7 @@
 
 import React, { useState, useCallback } from 'react';
 import { Server, Terminal, Globe, Code, Plus, Trash2, Eye, EyeOff } from 'lucide-react';
-import { Modal, ModalFooter, Input, Badge, Button } from '../../primitives';
+import { Modal, ModalFooter, Input, Textarea, Badge, Button } from '../../primitives';
 import { useI18n } from '../../../hooks/useI18n';
 import { MCP_SECRET_REF_PREFIX } from '@shared/constants';
 import { isSensitiveMcpCredentialKey } from '@shared/security/mcpSecretKeys';
@@ -285,6 +285,8 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
   const [config, setConfig] = useState<McpServerConfig>(() => (
     initialConfig ? { ...EMPTY_CONFIG, ...initialConfig } : { ...EMPTY_CONFIG }
   ));
+  // Keep unfinished lines and spaces visible while typing.
+  const [argsDraft, setArgsDraft] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>('form');
   const [jsonText, setJsonText] = useState('');
   const lastJsonHeader = React.useRef<Partial<Pick<McpServerConfig, 'name' | 'type'>>>({});
@@ -309,6 +311,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
   // 打开时应用预填配置（用于推荐 MCP 的"连接"入口）
   React.useEffect(() => {
     if (isOpen) {
+      setArgsDraft(null);
       setConfig(initialConfig ? { ...EMPTY_CONFIG, ...initialConfig } : { ...EMPTY_CONFIG });
       setInstallState('idle');
     }
@@ -379,6 +382,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
       // Parse JSON back to config
       try {
         const parsed = JSON.parse(jsonText) as McpServerConfig;
+        setArgsDraft(null);
         setConfig({
           name: config.name,
           type: config.type,
@@ -590,19 +594,18 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
                 {/* Args */}
                 <div>
                   <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                    {editorText.args} <span className="text-zinc-500">{editorText.commaSeparated}</span>
+                    {editorText.args} <span className="text-zinc-500">{editorText.onePerLine}</span>
                   </label>
-                  <Input
-                    value={(config.args || []).join(', ')}
+                  <Textarea
+                    aria-label={editorText.args}
+                    value={argsDraft ?? (config.args || []).join('\n')}
                     onChange={(e) => {
-                      const args = e.target.value
-                        .split(',')
-                        .map((s) => s.trim())
-                        .filter(Boolean);
-                      updateConfig('args', args);
+                      const text = e.target.value;
+                      setArgsDraft(text);
+                      updateConfig('args', text.split('\n').map((line) => line.trim()).filter(Boolean));
                     }}
                     placeholder={editorText.argsPlaceholder}
-                    inputSize="sm"
+                    rows={3}
                   />
                 </div>
 
