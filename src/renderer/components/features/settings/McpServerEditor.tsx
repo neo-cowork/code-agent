@@ -62,6 +62,10 @@ const SERVER_TYPES: { value: ServerType; label: string; icon: React.ReactNode }[
   { value: 'http', label: 'HTTP', icon: <Globe className="w-3.5 h-3.5" /> },
 ];
 
+function validArgs(args: unknown = []): boolean {
+  return Array.isArray(args) && args.every((arg) => typeof arg === 'string');
+}
+
 const EMPTY_CONFIG: McpServerConfig = {
   name: '',
   type: 'stdio',
@@ -374,7 +378,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
   const parseJsonDraft = useCallback(() => {
     const parsed = JSON.parse(jsonText) as McpServerConfig;
     const { args = [] } = parsed;
-    if (!Array.isArray(args) || !args.every((arg) => typeof arg === 'string')) {
+    if (!validArgs(args)) {
       setJsonError(editorText.jsonArgsError);
       return null;
     }
@@ -414,13 +418,15 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
     setViewMode(mode);
   }, [viewMode, config, parseJsonDraft, configToJson, editorText.jsonError]);
 
+  const argsValid = validArgs(config.args);
+
   // Validation
   const isValid = useCallback((): boolean => {
-    if (!config.name.trim()) return false;
+    if (!argsValid || !config.name.trim()) return false;
     if (config.type === 'stdio' && !config.command?.trim()) return false;
     if ((config.type === 'sse' || config.type === 'http') && !config.url?.trim()) return false;
     return true;
-  }, [config]);
+  }, [argsValid, config]);
 
   const saveConfig = useCallback(async (nextConfig: McpServerConfig) => {
     const secrets = getMcpServerSaveSecrets(nextConfig);
@@ -462,9 +468,10 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
         return;
       }
     } else {
+      if (!argsValid) return;
       await saveConfig(config);
     }
-  }, [viewMode, parseJsonDraft, config, saveConfig, editorText.jsonSaveError]);
+  }, [viewMode, parseJsonDraft, config, argsValid, saveConfig, editorText.jsonSaveError]);
 
   const handleCancelInstall = useCallback(() => {
     if (installState !== 'installing') return;
@@ -587,6 +594,10 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
           </button>
         </div>
 
+        {viewMode === 'form' && !argsValid && (
+          <p className="text-xs text-badge-danger">{editorText.formArgsError}</p>
+        )}
+
         {/* Form View */}
         {viewMode === 'form' && (
           <div className="space-y-4">
@@ -610,7 +621,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
                   </label>
                   <Textarea
                     aria-label={editorText.args}
-                    value={argsDraft ?? (Array.isArray(config.args) ? config.args.join('\n') : '')}
+                    value={argsDraft ?? (argsValid && config.args ? config.args.join('\n') : '')}
                     onChange={(e) => {
                       const text = e.target.value;
                       setArgsDraft(text);

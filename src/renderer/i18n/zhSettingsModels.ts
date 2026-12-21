@@ -750,6 +750,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         jsonError: 'JSON 格式错误',
         jsonSaveError: 'JSON 格式错误，无法保存',
         jsonArgsError: 'args 应为字符串数组，例如 ["weekly.js"]',
+        formArgsError: '预填参数格式有误，请在 JSON 中修正 args 或在表单中重新填写参数。',
         jsonIgnoredKeys: '以下字段不会被保存：{keys}',
         cancel: '取消',
         save: '保存',

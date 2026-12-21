@@ -85,7 +85,23 @@ it('saves valid JSON args as a string array', async () => {
   expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ ...stdio, args: ['weekly.js'] }));
 });
 
-it('renders a malformed catalog prefill without joining a string', () => {
-  openEditor({ ...stdio, args: JSON.parse('"weekly.js"') });
+it.each(['"weekly.js"', '["weekly.js",1]'])(
+  'blocks malformed catalog args %s in Form until corrected',
+  async (args) => {
+    const onSave = openEditor({ ...stdio, args: JSON.parse(args) });
+    await clickSave();
+    expect(onSave).not.toHaveBeenCalled();
+    expectForm('');
+    expect(screen.getByText(/预填参数格式有误/)).toBeTruthy();
+    fireEvent.change(textarea(), { target: { value: 'weekly.js' } });
+    await clickSave();
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining(valid));
+  },
+);
+
+it('allows Form save without args', async () => {
+  const onSave = openEditor({ ...stdio, args: undefined });
   expectForm('');
+  await clickSave();
+  expect(onSave).toHaveBeenCalledWith(expect.objectContaining(stdio));
 });
