@@ -3,6 +3,7 @@ import type { SwarmRunScope } from './swarm';
 export interface TeamPost {
   seq: number;
   postId: string;
+  revision?: number;
   kind: 'assign' | 'submit' | 'return' | 'accept' | 'block' | 'cancel';
   goalId: string;
   workstreamId: string;
@@ -23,6 +24,15 @@ export interface TeamRecordQuery extends SwarmRunScope {
 }
 
 export interface TeamRecordPage {
+  members?: Array<{
+    memberId: string;
+    status: string;
+    received: number;
+    applied: number;
+    revision: number;
+  }>;
+  waiting?: 'approval' | 'input';
+  stall?: { blocker: 'assignment' | 'handoff'; owner: string; taskId: string };
   posts: TeamPost[];
   through: number;
   nextAfter: number;

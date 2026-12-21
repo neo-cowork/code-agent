@@ -54,6 +54,8 @@ function assertValidTaskGraph(tasks: AgentTask[]): void {
   const ids = new Set<string>();
   for (const task of tasks) {
     if (ids.has(task.id)) throw new Error(`DUPLICATE_TASK_KEY: ${task.id}`);
+    if (task.waitFor && !['handoff', 'input', 'assignment', 'observe'].includes(task.waitFor)) throw new Error('INVALID_TEAM_WAIT');
+    if (task.dependsOn?.some(id => tasks.find(t => t.id === id)?.waitFor === 'observe')) throw new Error('INVALID_TEAM_OBSERVER');
     ids.add(task.id);
   }
   const graph = new Map(tasks.map((task) => [task.id, [...(task.dependsOn ?? [])]]));
@@ -247,6 +249,8 @@ class Controller implements AgentTeamDurableController {
   async markNodeDispatched(task: AgentTask, now = Date.now()): Promise<void> {
     this.assertMutable();
     const node = this.requireNode(task.id);
+    if (this.state.cancelled || this.state.pendingApprovalRefs.some(ref => ref.status !== 'approved')
+      || node.definition?.waitFor === 'observe') throw new Error('TEAM_DISPATCH_DENIED');
     if (node.status === 'dispatched') {
       throw new Error(`LOGICAL_RUN_STILL_RUNNING: ${task.id}`);
     }
@@ -316,8 +320,38 @@ class Controller implements AgentTeamDurableController {
     }
   }
 
-  async enqueueMessage(agentId: string, body: string, from = 'parent', type = 'text', now = Date.now()): Promise<AgentTeamMailboxMessage> {
+  async revise(id: string, body: string, now = Date.now()): Promise<AgentTeamMailboxMessage[]> {
     this.assertMutable();
+    const { revisions, taskGraph, pendingApprovalRefs } = this.state;
+    if (!revisions || revisions.includes(id) || this.state.cancelled || !pendingApprovalRefs.length
+      || pendingApprovalRefs.some(ref => ref.status !== 'approved')) return [];
+    const recipients = taskGraph.filter(n => !TERMINAL_NODE_STATUSES.has(n.status) && n.definition?.waitFor !== 'observe');
+    if (!recipients.length) return [];
+    const revision = revisions.push(id);
+    const messages = recipients.map(node => {
+      node.revision = revision;
+      return this.queue(node.id, body, 'user', 'text', now, {
+        senderKind: 'user', sessionId: this.scope.sessionId, runId: this.scope.runId,
+      }, revision);
+    });
+    await this.persist('running', [{ kind: 'revise', revision, audience: recipients.map(n => n.id) }]);
+    return messages;
+  }
+
+  async enqueueMessage(agentId: string, body: string, from = 'parent', type = 'text', now = Date.now(),
+    origin?: AgentTeamMailboxMessage['origin']): Promise<AgentTeamMailboxMessage> {
+    this.assertMutable();
+    const message = this.queue(agentId, body, from, type, now, origin);
+    await this.checkpoint(this.state.pendingApprovalRefs.some(ref => ref.status !== 'approved') ? 'waiting' : 'running');
+    return message;
+  }
+
+  private queue(agentId: string, body: string, from: string, type: string, now: number,
+    origin?: AgentTeamMailboxMessage['origin'], revision?: number): AgentTeamMailboxMessage {
+    const node = this.requireNode(agentId);
+    if (this.state.cancelled || TERMINAL_NODE_STATUSES.has(node.status) || node.definition?.waitFor === 'observe') {
+      throw new Error('TEAM_MEMBER_CLOSED');
+    }
     const seq = this.state.mailbox.nextSeq++;
     const message: AgentTeamMailboxMessage = {
       id: `${this.scope.treeId}:mail:${seq}`,
@@ -327,21 +361,25 @@ class Controller implements AgentTeamDurableController {
       from,
       type,
       body,
-      createdAt: now,
+      createdAt: now, origin, revision,
     };
+    node.received = seq;
     this.state.mailbox.pending.push(message);
     this.state.updatedAt = now;
-    await this.checkpoint('running');
     return message;
   }
 
-  async consumeMessages(agentId: string, now = Date.now()): Promise<AgentTeamMailboxMessage[]> {
+  async consumeMessages(agentId: string, now = Date.now(), ids?: string[]): Promise<AgentTeamMailboxMessage[]> {
     this.assertMutable();
     const consumed = new Set(this.state.mailbox.consumedMessageIds);
     const messages = this.state.mailbox.pending
-      .filter((message) => message.agentId === agentId && message.treeId === this.scope.treeId && !consumed.has(message.id))
+      .filter((message) => (!ids || ids.includes(message.id)) && message.agentId === agentId && message.treeId === this.scope.treeId && !consumed.has(message.id))
       .sort((left, right) => left.seq - right.seq);
-    for (const message of messages) consumed.add(message.id);
+    const node = this.requireNode(agentId);
+    for (const message of messages) {
+      consumed.add(message.id);
+      node.applied = Math.max(node.applied ?? 0, message.seq);
+    }
     this.state.mailbox.consumedMessageIds = [...consumed];
     this.state.mailbox.committedCursor = Math.max(this.state.mailbox.committedCursor, ...messages.map((message) => message.seq), 0);
     this.state.mailbox.pending = this.state.mailbox.pending.filter((message) => !consumed.has(message.id));
@@ -458,7 +496,10 @@ export class AgentTeamDurableRuntime implements AgentTeamDurableRuntimePort {
       sideEffect: input.sideEffect,
       now,
     });
+    const wake = input.tasks.some(t => t.waitFor);
+    if (wake && (!parentDurable || input.tasks.every(t => t.waitFor === 'observe'))) throw new Error('INVALID_TEAM_ROSTER');
     const state: AgentTeamCheckpointState = {
+      ...(wake ? { resume: input.resume, revisions: [] } : {}),
       schemaVersion: AGENT_TEAM_CHECKPOINT_SCHEMA_VERSION,
       kind: 'agent_team',
       teamId: input.scope.runId,
@@ -470,6 +511,7 @@ export class AgentTeamDurableRuntime implements AgentTeamDurableRuntimePort {
         return {
           id: task.id,
           role: task.role,
+          ...(wake ? { definition: structuredClone(task) } : {}),
           task: task.task,
           dependsOn: [...(task.dependsOn ?? [])],
           model: input.model,

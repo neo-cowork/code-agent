@@ -164,6 +164,11 @@ const spawnInputSchema = {
             items: { type: 'string' },
             description: 'Paths or glob ranges owned by this agent while live. Parallel coders sharing a working tree should declare disjoint ranges.',
           },
+          waitFor: {
+            type: 'string',
+            enum: ['handoff', 'input', 'assignment', 'observe'],
+            description: 'Optional. Wait for submissions from dependsOn, private user input, or a lead reassignment respectively. An observer never executes.',
+          },
           dependsOn: {
             type: 'array',
             items: { type: 'string' },

@@ -61,6 +61,7 @@ export function startAgentTeamDurableController(input: {
   logicalOperationId: string;
   tasks: AgentTask[];
   modelConfig: ModelConfig;
+  resume?: import('./agentTeamDurableTypes').AgentTeamDurableStartInput['resume'];
 }): Promise<AgentTeamDurableController> {
   return getAgentTeamDurableRuntime().start({
     scope: input.scope,
@@ -68,6 +69,7 @@ export function startAgentTeamDurableController(input: {
     logicalOperationId: input.logicalOperationId,
     sideEffect: input.tasks.some((task) => agentTeamTaskPermissionProfile(task) !== 'readonly'),
     tasks: input.tasks,
+    resume: input.resume,
     model: {
       provider: String(input.modelConfig.provider),
       model: String(input.modelConfig.model),
@@ -81,6 +83,7 @@ export async function prepareAgentTeamDurableController(input: {
   logicalOperationId: string;
   tasks: AgentTask[];
   modelConfig: ModelConfig;
+  resume?: import('./agentTeamDurableTypes').AgentTeamDurableStartInput['resume'];
 }): Promise<
   | { controller: AgentTeamDurableController }
   | { result: MultiagentExecutionResult }

@@ -21,6 +21,26 @@ function eventKey(...parts: string[]): string {
   return JSON.stringify(parts);
 }
 
+function teamProgress(state: AgentTeamCheckpointState, filter?: string): Partial<TeamRecordPage> {
+  const members = state.taskGraph.filter(n => !filter || n.id === filter).map(n => ({
+    memberId: n.id, status: n.definition?.waitFor === 'observe' ? 'observing' : n.status,
+    received: n.received ?? 0, applied: n.applied ?? 0, revision: n.revision ?? 0,
+  }));
+  if (state.cancelled || filter) return { members };
+  if (state.pendingApprovalRefs.some(a => a.status === 'waiting')) return { members, waiting: 'approval' };
+  if (!state.pendingApprovalRefs.length || state.pendingApprovalRefs.some(a => a.status !== 'approved')
+    || state.runningChildRefs.length) return { members };
+  const ready = state.taskGraph.filter(n => n.status === 'prepared' && n.definition?.waitFor !== 'observe'
+    && n.dependsOn.every(id => state.taskGraph.some(d => d.id === id && d.status === 'completed')));
+  if (!ready.length || ready.some(n => !n.definition?.waitFor
+    || (n.definition.waitFor === 'handoff' && n.dependsOn.length)
+    || (n.definition.waitFor === 'assignment' && n.revision))) return { members };
+  if (ready.some(n => n.definition?.waitFor === 'input')) return { members, waiting: 'input' };
+  const task = ready[0];
+  return { members, stall: { taskId: task.id, owner: state.parentRunId,
+    blocker: task.definition?.waitFor === 'assignment' ? 'assignment' : 'handoff' } };
+}
+
 export class TeamRecordRepository {
   constructor(private readonly db: Database.Database) {}
 
@@ -53,7 +73,14 @@ export class TeamRecordRepository {
   }
 
   private append(scope: string, state: AgentTeamCheckpointState, command: TeamHandoff, recordedAt: number): void {
+    if (command.kind === 'revise') {
+      for (const taskId of command.audience) {
+        this.append(scope, state, { kind: 'assign', taskId, revision: command.revision }, recordedAt);
+      }
+      return;
+    }
     const { kind } = command;
+    const revision = 'revision' in command ? command.revision : undefined;
     let taskId: string;
     let memberId: string | undefined;
     let version: string | undefined;
@@ -82,6 +109,10 @@ export class TeamRecordRepository {
         for (const dependency of new Set(task.dependsOn)) {
           const source = this.find(scope, eventKey('submit', dependency));
           if (source) originalPostIds.push(source.postId);
+          if (!revision && task.definition?.waitFor === 'handoff'
+            && (!source || !this.acknowledge(state.scope, taskId, source.postId))) {
+            throw new Error('TEAM_HANDOFF_UNAVAILABLE');
+          }
         }
       } else {
         const assignment = this.find(scope, eventKey('assign', taskId));
@@ -100,7 +131,7 @@ export class TeamRecordRepository {
     }
     const identity = 'submissionId' in command
       ? eventKey(kind, command.submissionId, command.reviewerId)
-      : eventKey(kind, taskId);
+      : revision ? eventKey(kind, taskId, revision) : eventKey(kind, taskId);
     // The receipt lives for the run, even if a post and its delivery rows have been lost.
     if (this.db.prepare('SELECT 1 FROM team_handoffs WHERE scope=? AND event_key=?').get(scope, identity)) return;
     const counter = this.db.prepare('UPDATE team_records SET last_seq=last_seq+1 WHERE scope=? RETURNING last_seq')
@@ -109,7 +140,7 @@ export class TeamRecordRepository {
     const seq = counter.last_seq;
     const post: TeamPost = {
       seq, postId: createScopedSwarmMessageId(state.scope, 'public-' + seq),
-      kind, taskId, goalId: state.parentRunId, workstreamId: state.teamId,
+      kind, revision, taskId, goalId: state.parentRunId, workstreamId: state.teamId,
       memberId, version, audience, originalPostIds, recordedAt,
     };
     this.db.prepare('INSERT INTO team_handoffs(run_id, scope, seq, event_key) VALUES (?,?,?,?)')
@@ -138,7 +169,12 @@ export class TeamRecordRepository {
         ORDER BY seq LIMIT ?`).all(scope, after, memberId ?? null, memberId ?? null, memberId ?? null, limit + 1) as { body: string }[];
       const hasMore = rows.length > limit;
       const posts = rows.slice(0, limit).map(decode);
-      return { posts, through, hasMore, nextAfter: hasMore ? posts[posts.length - 1].seq : through,
+      const row = head && this.db.prepare(`SELECT state_json FROM durable_run_checkpoints
+        WHERE run_id=? ORDER BY checkpoint_seq DESC LIMIT 1`).get(query.runId) as { state_json: string } | undefined;
+      const state = row && JSON.parse(row.state_json);
+      const progress = isAgentTeamCheckpointState(state) && key(state.scope) === scope && state.revisions
+        ? teamProgress(state, memberId) : {};
+      return { ...progress, posts, through, hasMore, nextAfter: hasMore ? posts[posts.length - 1].seq : through,
         incomplete: head?.missing_prefix !== 0 || head.total !== through || after > through };
     })();
   }

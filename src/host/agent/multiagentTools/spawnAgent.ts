@@ -84,7 +84,7 @@ export async function executeSpawnAgent(
   const { managedAgentId, ...childContext } = context;
   context = childContext;
     const parallel = params.parallel as boolean | undefined;
-    const agents = params.agents as Array<{ role: string; task: string; name?: string; maxBudget?: number; dependsOn?: string[]; ownedPaths?: string[] }> | undefined;
+    const agents = params.agents as Array<{ role: string; task: string; name?: string; maxBudget?: number; waitFor?: AgentTask['waitFor']; dependsOn?: string[]; ownedPaths?: string[] }> | undefined;
 
     // Check for required context
     if (!context.modelConfig) {
@@ -152,10 +152,10 @@ export async function executeSpawnAgent(
 // dispatch to executeSpawnAgent above.
 
 // Execute multiple agents in parallel using the ParallelAgentCoordinator
-export async function launchAgentTeam(agents: Array<{ role: string; task: string; name?: string; maxBudget?: number; dependsOn?: string[]; ownedPaths?: string[] }>, context: SubagentExecutionContext): Promise<MultiagentExecutionResult> { return executeParallelAgents(agents, context); }
+export async function launchAgentTeam(agents: Array<{ role: string; task: string; name?: string; maxBudget?: number; waitFor?: AgentTask['waitFor']; dependsOn?: string[]; ownedPaths?: string[] }>, context: SubagentExecutionContext): Promise<MultiagentExecutionResult> { return executeParallelAgents(agents, context); }
 
 async function executeParallelAgents(
-  agents: Array<{ role: string; task: string; name?: string; maxBudget?: number; dependsOn?: string[]; ownedPaths?: string[] }>,
+  agents: Array<{ role: string; task: string; name?: string; maxBudget?: number; waitFor?: AgentTask['waitFor']; dependsOn?: string[]; ownedPaths?: string[] }>,
   context: SubagentExecutionContext,
   background = false,
 ): Promise<MultiagentExecutionResult> {
@@ -313,6 +313,8 @@ async function executeParallelAgents(
       tools,
       maxIterations: getAgentMaxIterations(agentConfig),
       dependsOn: agent.dependsOn,
+      waitFor: agent.waitFor,
+      maxBudget: agent.maxBudget,
       ownedPaths: agent.ownedPaths,
     };
   });
@@ -332,6 +334,10 @@ async function executeParallelAgents(
   const durablePreparation = await prepareAgentTeamDurableController({
     scope: runScope, parentRunId: parentNativeRunId, logicalOperationId, tasks,
     modelConfig: context.modelConfig,
+    resume: !background && !context.spawnParentAgentId && !context.capabilityManifest ? {
+      cwd: context.cwd, workspace: context.workspace ?? context.cwd, sourceMessageId: context.sourceMessageId,
+      spawnDepth: context.spawnDepth, spawnMaxDepth: context.spawnMaxDepth, currentToolCallId: logicalOperationId,
+    } : undefined,
   });
   if ('result' in durablePreparation) return durablePreparation.result;
   const durableController: AgentTeamDurableController = durablePreparation.controller;

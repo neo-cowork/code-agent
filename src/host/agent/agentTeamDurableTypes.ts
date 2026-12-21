@@ -32,6 +32,10 @@ export interface AgentTeamCheckpointNode {
   error?: string;
   worktreeRef?: string;
   artifactRefs: string[];
+  definition?: AgentTask;
+  received?: number;
+  applied?: number;
+  revision?: number;
 }
 
 export interface AgentTeamMailboxMessage {
@@ -42,6 +46,8 @@ export interface AgentTeamMailboxMessage {
   from: string;
   type: string;
   body: string;
+  origin?: import('./messageOrigin').AgentMessageOrigin;
+  revision?: number;
   createdAt: number;
 }
 
@@ -51,7 +57,12 @@ export interface AgentTeamApprovalRef {
   status: 'waiting' | 'approved' | 'rejected' | 'cancelled';
 }
 
+type ResumeContext = Pick<import('./subagentExecutorTypes').SubagentExecutionContext,
+  'cwd' | 'workspace' | 'currentToolCallId' | 'sourceMessageId' | 'spawnDepth' | 'spawnMaxDepth'>;
+
 export interface AgentTeamCheckpointState {
+  resume?: ResumeContext;
+  revisions?: string[];
   schemaVersion: typeof AGENT_TEAM_CHECKPOINT_SCHEMA_VERSION;
   kind: 'agent_team';
   teamId: string;
@@ -87,7 +98,8 @@ export type TeamReview = {
 };
 
 export type TeamHandoff =
-  | { kind: 'assign' | 'submit' | 'block' | 'cancel'; taskId: string }
+  | { kind: 'assign' | 'submit' | 'block' | 'cancel'; taskId: string; revision?: number }
+  | { kind: 'revise'; revision: number; audience: string[] }
   | TeamReview;
 
 export interface AgentTeamDurableController {
@@ -103,8 +115,9 @@ export interface AgentTeamDurableController {
   markNodeDispatched(task: AgentTask, now?: number): Promise<void>;
   markNodeWorktree(taskId: string, worktreeRef: string, now?: number): Promise<void>;
   markNodeTerminal(task: AgentTask, result: AgentTaskResult, now?: number): Promise<void>;
-  enqueueMessage(agentId: string, body: string, from?: string, type?: string, now?: number): Promise<AgentTeamMailboxMessage>;
-  consumeMessages(agentId: string, now?: number): Promise<AgentTeamMailboxMessage[]>;
+  revise?(id: string, body: string, now?: number): Promise<AgentTeamMailboxMessage[]>;
+  enqueueMessage(agentId: string, body: string, from?: string, type?: string, now?: number, origin?: AgentTeamMailboxMessage['origin']): Promise<AgentTeamMailboxMessage>;
+  consumeMessages(agentId: string, now?: number, ids?: string[]): Promise<AgentTeamMailboxMessage[]>;
   cancel(reason: string, now?: number): Promise<void>;
   terminal(status: 'completed' | 'failed' | 'cancelled', reason?: string, now?: number): Promise<void>;
 }
@@ -134,6 +147,7 @@ export interface AgentTeamDurableParentHost {
 }
 
 export interface AgentTeamDurableStartInput {
+  resume?: ResumeContext;
   scope: SwarmRunScope;
   parentRunId: string;
   logicalOperationId: string;
