@@ -289,19 +289,21 @@ export class RelayBrowserProviderAdapter {
     this.runtime.browserTabLeases.authorize({
       leaseId: binding.hostLeaseId, subject: this.leaseSubject(binding), target: binding.target, action,
     });
+    const revision = binding.target.documentRevision;
     const result = await this.relay.executeLeasedCommand(
       this.commandScope(binding, crypto.randomUUID(), action), this.methodFor(action),
-      action === 'screenshot' ? { quality: 40 } : {},
+      action === 'screenshot' ? { quality: 40, previewRevision: revision } : {},
     );
     if (!isRecord(result) || result.tabRef !== binding.target.tabRef || !this.hasReadyLease(binding.identity)) {
       throw new Error('RELAY_TAB_UNAVAILABLE');
     }
     if (action === 'focus_tab') return { focused: true };
     if (this.runtime.sessions.get(surfaceSessionId)?.state !== 'running'
+      || binding.target.documentRevision !== revision || !isRecord(result.target) || result.target.documentRevision !== revision
       || result.imageMimeType !== 'image/jpeg' || typeof result.imageBase64 !== 'string') {
       throw new Error('RELAY_PREVIEW_UNAVAILABLE');
     }
-    return { tabRef: result.tabRef, dataUrl: `data:image/jpeg;base64,${result.imageBase64}` };
+    return { tabRef: result.tabRef, documentRevision: revision, dataUrl: `data:image/jpeg;base64,${result.imageBase64}` };
   }
 
   async requestLease(input: RelayBrowserActionInput): Promise<RelayBinding> {

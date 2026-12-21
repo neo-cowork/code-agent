@@ -114,7 +114,7 @@ export interface SurfaceExecutionTranslationsV1 {
     stoppedTitle: string;
     done: string;
   };
-  activity: Record<'expand' | 'collapse' | 'review' | 'private' | 'empty' | 'expired' | 'chrome' | 'managed'
+  activity: Record<'expand' | 'collapse' | 'review' | 'challenge' | 'private' | 'empty' | 'expired' | 'chrome' | 'managed'
     | 'focus' | 'focusFailed' | 'navigationFailed' | 'goal' | 'history' | 'approval' | 'other' | 'preview', string>;
   compact: {
     active: string;
@@ -342,6 +342,7 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
   takeover: { title: '需要你接管', description: 'Neo 已释放输入控制。完成操作后可继续执行。', waitingTitle: 'Neo 在等你', stoppedTitle: 'Neo 已停下，在等你', done: '好了' },
   activity: {
     navigationFailed: '页面未能加载，请检查网址或网络连接。',
+    challenge: '页面需要登录或验证身份，请接管后在原页完成。',
     expand: '展开', collapse: '收起现场', review: '核对页面', private: '已隐藏预览。请在原页面完成操作，再交还给 Neo。',
     empty: '暂时没有当前页面的画面', expired: '画面已过期，等待更新', chrome: '你的 Chrome', managed: 'Neo 托管浏览器',
     focus: '定位原标签页', focusFailed: '无法定位，请在 Chrome 中切换到已授权的原标签页。',
@@ -587,6 +588,7 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
   takeover: { title: 'Your action is needed', description: 'Neo released input control. Resume when you are done.', waitingTitle: 'Neo is waiting for you', stoppedTitle: 'Neo stopped and is waiting for you', done: 'Done' },
   activity: {
     navigationFailed: 'The page did not load. Check the address or connection.',
+    challenge: 'Sign-in or verification needed. Take over to complete it on the original page.',
     expand: 'Expand', collapse: 'Collapse view', review: 'Check page', private: 'Preview hidden. Finish on the original page, then hand control back to Neo.',
     empty: 'No preview of this page yet', expired: 'Preview expired. Waiting for an update.', chrome: 'Your Chrome', managed: 'Neo managed browser',
     focus: 'Show original tab', focusFailed: 'Switch to the original approved tab in Chrome to continue.',

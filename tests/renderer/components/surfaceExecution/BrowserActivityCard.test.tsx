@@ -26,8 +26,8 @@ function publish(...sessions: ReturnType<typeof surfaceSession>[]) {
   }));
 }
 let emit: (frame: unknown) => void;
-function frame(data: string, tabRef = 'tab-orders', capturedAtMs = Date.now()) {
-  act(() => emit({ version: 1, conversationId, surfaceSessionId: 'surface-orders', tabRef, capturedAtMs,
+function frame(data: string, tabRef = 'tab-orders', capturedAtMs = Date.now(), documentRevision = 'document-orders') {
+  act(() => emit({ version: 1, conversationId, surfaceSessionId: 'surface-orders', tabRef, capturedAtMs, documentRevision,
     mimeType: 'image/jpeg', width: 400, height: 300, dataUrl: 'data:image/jpeg;base64,' + data }));
 }
 beforeEach(() => {
@@ -46,18 +46,29 @@ it('reserves focus before a delegated browser starts, preserving other backgroun
   expect(isBrowserTask('Research https://example.org in the background')).toBe(true);
   expect(isBrowserTask('Prepare a presentation')).toBe(false);
   expect(isBrowserTask('分析本地文件')).toBe(false);
+  expect(isBrowserTask('设计一个网站标志')).toBe(false);
+});
+
+it.each([true, false])('does not reveal task activity for delegated downloads and forms, collapsed=%s', collapsed => {
+  useAppStore.setState({ workbenchCollapsed: collapsed, workbenchTabs: ['preview:slides.pptx'] });
+  for (const content of ['请委派助手下载报表', '请帮我填写申请表', 'Download my report', 'Fill out the form']) {
+    useAppStore.getState().syncTaskWorkbenchForActivity(conversationId, isBrowserTask(content) ? null : content);
+    expect(useAppStore.getState().workbenchCollapsed).toBe(collapsed);
+    expect(useAppStore.getState().activeWorkbenchTab).toBe('preview:slides.pptx');
+    expect(isBrowserTask(content)).toBe(true);
+  }
 });
 
 it('leaves the deck alone for research, search and fetch, opens only for page viewing intent', () => {
   render(view);
   expect(screen.queryByTestId('browser-activity')).toBeNull();
   publish(surfaceSession({ id: 'research', title: 'Research' }));
-  for (const content of ['搜索航班', '抓取正文', '请在后台打开网页查订单', 'Check my orders', '下载报表']) {
+  for (const content of ['搜索航班', '抓取正文', '请在后台打开网页查订单', 'Check my orders', '下载报表', '不要打开网页', 'Do not open the page', 'Open the site in the background']) {
     useSessionStore.setState({ messages: [{ id: 'm', role: 'user', content, timestamp: 1 }] });
     expect(openSurfaceForArtifact({ artifact: { kind: 'managed-browser' }, artifactSessionId: conversationId })).toBeNull();
     expect(useAppStore.getState().activeWorkbenchTab).toBe('preview:slides.pptx');
   }
-  for (const content of ['打开网页', '标注这个页面', '对照分析两个网站', '验收首页', 'Show the website']) {
+  for (const content of ['打开网页', '标注这个页面', '对照分析两个网站', '验收首页', 'Show the website', '打开网页让我验收，不要提交', 'Open the page but do not submit']) {
     useSessionStore.setState({ messages: [{ id: content, role: 'user', content, timestamp: 1 }] });
     const intent = { artifact: { kind: 'managed-browser' as const }, artifactSessionId: conversationId };
     act(() => {
@@ -101,6 +112,28 @@ it('updates the original card, discards stale and foreign frames and hands off t
   expect(screen.getByTestId('browser-activity-ended').hasAttribute('open')).toBe(false);
 });
 
+it('keeps a control reachable when its turn is unloaded and removes the extra placement once loaded', () => {
+  publish(surfaceSession({ id: 'orders', title: 'Orders' }));
+  const { rerender } = render(<TurnBrowserActivity conversationId={conversationId} turns={[]} />);
+  expect(screen.getByText('暂停')).toBeTruthy();
+  rerender(<TurnBrowserActivity conversationId={conversationId} turns={[turn]} />);
+  expect(screen.queryByText('暂停')).toBeNull();
+});
+
+it('rejects a late previous document on the same tab after the action started', () => {
+  const task = surfaceSession({ id: 'orders', title: 'Orders' });
+  publish(task);
+  render(view);
+  frame('FIRST');
+  const second = surfaceSession({ id: 'orders', title: 'Second' });
+  if (second.session.activeTarget?.kind === 'browser') second.session.activeTarget.documentRevision = 'second';
+  publish(second);
+  frame('LATE', 'tab-orders', Date.now() + 5);
+  expect(screen.queryByRole('img')).toBeNull();
+  frame('CURRENT', 'tab-orders', Date.now() + 10, 'second');
+  expect(screen.getByRole('img').getAttribute('src')).toContain('CURRENT');
+});
+
 it('does not show a startup frame, sign-in challenge or private frame as the target page', () => {
   const task = surfaceSession({ id: 'orders', title: 'Orders' });
   const startup = surfaceSession({ id: 'orders', title: 'Blank' });
@@ -112,11 +145,12 @@ it('does not show a startup frame, sign-in challenge or private frame as the tar
   frame('READY');
   expect(screen.getByRole('img')).toBeTruthy();
   act(() => emit({ version: 1, conversationId, surfaceSessionId: 'surface-orders', tabRef: 'tab-orders',
-    privatePage: true, capturedAtMs: Date.now(), width: 400, height: 300,
+    documentRevision: 'document-orders', privatePage: true, capturedAtMs: Date.now(), width: 400, height: 300,
     mimeType: 'image/jpeg', dataUrl: 'data:image/jpeg;base64,PRIVATE' }));
   expect(screen.queryByRole('img')).toBeNull();
   for (const title of ['扫码', '验证码', 'Sign in', 'Two-factor verification']) {
     publish(surfaceSession({ id: 'orders', title }));
+    expect(screen.getByText(/登录或验证身份/)).toBeTruthy();
     expect(screen.getByText(/已隐藏预览/)).toBeTruthy();
     expect(screen.queryByRole('img')).toBeNull();
   }

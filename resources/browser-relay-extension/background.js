@@ -1010,7 +1010,16 @@ function parseDomainScope(scope) {
   }
 }
 
+async function checkPreviewDocument(lease, revision) {
+  const tab = await requireLeaseTab(lease, true);
+  if (lease.documentRevision !== revision || !tab.url
+    || /login|sign[-_ ]?in|captcha|oauth|two.factor|verification code|qr.?code|登录|验证码|扫码/i.test(tab.url + ' ' + (tab.title || ''))) {
+    throw new RelayError(ERROR_CODES.TAB_UNAVAILABLE, 'Preview unavailable for this document');
+  }
+}
+
 async function captureScreenshot(lease, params, signal) {
+  if (params.previewRevision !== undefined) await checkPreviewDocument(lease, params.previewRevision);
   throwIfAborted(signal);
   const format = params.format === 'png' ? 'png' : 'jpeg';
   const quality = format === 'jpeg'
@@ -1055,6 +1064,7 @@ async function captureScreenshot(lease, params, signal) {
     },
   );
   throwIfAborted(signal);
+  if (params.previewRevision !== undefined) await checkPreviewDocument(lease, params.previewRevision);
   return {
     imageBase64: result?.data || '',
     imageFormat: format,

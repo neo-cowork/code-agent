@@ -3,6 +3,7 @@ import type {
   SurfaceLiveStreamRequestV1,
   SurfaceLiveStreamStateV1,
 } from '../../../shared/contract/surfaceExecution';
+import { classifyBrowserComputerManualTakeover } from '../../../shared/utils/browserComputerRedaction';
 import { PageOverflowProbe } from './pageOverflowProbe';
 import { IPC_CHANNELS } from '../../../shared/ipc';
 import { broadcastToRenderer } from '../../platform/windowBridge';
@@ -51,6 +52,8 @@ interface ActiveStream {
   overflowProbe: PageOverflowProbe;
   /** 开流时绑定的页面：用来识别「同会话但页面已被换掉/关掉」 */
   page: unknown;
+  documentRevision?: string;
+  sameDocument: () => boolean;
   expiryTimer: NodeJS.Timeout;
   /** 当前流采集上限，用于 R4 视口跟随换分辨率时判断是否要重开 */
   maxWidth: number;
@@ -96,6 +99,8 @@ export class SurfaceLiveStreamService {
     // 照旧回 streaming:true 会让 renderer 永远等不到第一帧，必须重开。
     if (
       this.active?.surfaceSessionId === request.surfaceSessionId
+      && this.active.sameDocument()
+      && this.active.documentRevision === (owner.activeTarget?.kind === 'browser' ? owner.activeTarget.documentRevision : undefined)
       && this.active.maxWidth === bounds.maxWidth
       && this.active.maxHeight === bounds.maxHeight
       && this.active.page === this.currentPage(request.surfaceSessionId)
@@ -118,6 +123,15 @@ export class SurfaceLiveStreamService {
       return this.refused(request.surfaceSessionId, 'no_active_page');
     }
 
+    // Bind the capture to its original document. Never relabel queued pixels with a later target.
+    const tabRef = binding.browserService.getActiveTab()?.id;
+    const target = session.activeTarget?.kind === 'browser' ? session.activeTarget : undefined;
+    const documentRevision = target?.documentRevision;
+    const url = page.url?.();
+    const sameDocument = () => binding.browserService.getActiveTab()?.id === tabRef && page.url?.() === url;
+    const context = [url, target?.title].join(' ');
+    const privateDocument = Boolean(classifyBrowserComputerManualTakeover(context))
+      || /login|sign[-_ ]?in|captcha|oauth|two.factor|verify|qr.?code|扫码|二维码/i.test(context);
     let handle: PageScreencastHandle;
     type Frame = Parameters<Parameters<typeof startPageScreencast>[2]>[0];
     const initial: { frame?: Frame } = {};
@@ -126,22 +140,27 @@ export class SurfaceLiveStreamService {
     let pageOverflowX: boolean | undefined;
     let latestFrame: Frame | undefined;
     const deliverFrame = (frame: Frame) => {
-      if (!started || !overflowReady) {
-        initial.frame = frame;
+      const current = this.runtime.sessions.get(request.surfaceSessionId);
+      const revision = current?.activeTarget?.kind === 'browser' ? current.activeTarget.documentRevision : undefined;
+      if (current?.conversationId !== request.conversationId || current.state === 'completed' || current.state === 'failed'
+        || !sameDocument() || revision !== documentRevision || this.currentPage(request.surfaceSessionId) !== page) {
+        latestFrame = initial.frame = undefined;
         return;
       }
-      // 开流后会话被别的对话接管 / 已停：立刻掐掉，不让帧漏给新归属。
-      if (this.active?.handle !== handle || this.currentPage(request.surfaceSessionId) !== page) return;
-      const current = this.runtime.sessions.get(request.surfaceSessionId);
-      if (current?.conversationId !== request.conversationId || current.state === 'completed' || current.state === 'failed') return;
-      latestFrame = frame;
+      const privatePage = privateDocument || current.state === 'waiting_human';
+      if (!started || !overflowReady) {
+        initial.frame = privatePage ? undefined : frame;
+        return;
+      }
+      if (this.active?.handle !== handle) return;
+      latestFrame = privatePage ? undefined : frame;
       this.publish({
         version: 1,
         conversationId: request.conversationId,
         surfaceSessionId: request.surfaceSessionId,
-        tabRef: binding.browserService.getActiveTab()?.id,
-        ...(current.state === 'waiting_human' || /login|sign[-_]?in|captcha|oauth|two.factor|verify|qrcode/i.test(page.url?.() ?? '')
-          ? { privatePage: true } : {}),
+        tabRef,
+        documentRevision,
+        ...(privatePage ? { privatePage: true } : {}),
         mimeType: 'image/jpeg',
         dataUrl: `data:image/jpeg;base64,${frame.base64}`,
         width: frame.width,
@@ -160,7 +179,11 @@ export class SurfaceLiveStreamService {
       return this.refused(request.surfaceSessionId, 'unsupported');
     }
 
-    initial.frame = handle.initialFrame ?? initial.frame;
+    // A private capture is for the active operator only, never a startup or layout replay.
+    const direct = privateDocument || session.state === 'waiting_human';
+    if (!direct && handle.initialFrame) deliverFrame(handle.initialFrame);
+    const operatorFrame = direct && sameDocument() ? handle.initialFrame : undefined;
+    delete handle.initialFrame;
     if (this.overflowSample?.page !== page
       || this.overflowSample.surfaceSessionId !== request.surfaceSessionId) {
       this.overflowSample = { page, surfaceSessionId: request.surfaceSessionId, atMs: -Infinity };
@@ -185,6 +208,8 @@ export class SurfaceLiveStreamService {
       handle,
       overflowProbe,
       page,
+      documentRevision,
+      sameDocument,
       expiryTimer,
       maxWidth: bounds.maxWidth,
       maxHeight: bounds.maxHeight,
@@ -195,6 +220,10 @@ export class SurfaceLiveStreamService {
       surfaceSessionId: request.surfaceSessionId,
       hasInitialFrame: Boolean(initial.frame),
     });
+    if (operatorFrame && (privateDocument || this.runtime.sessions.get(request.surfaceSessionId)?.state === 'waiting_human')) {
+      overflowReady = true;
+      deliverFrame(operatorFrame);
+    }
     await overflowProbe.start();
     overflowReady = true;
     if (initial.frame) deliverFrame(initial.frame);

@@ -333,7 +333,8 @@ export const BrowserAgentWindow: React.FC = () => {
 
   const agentTarget = agentSurface?.session.activeTarget;
   const liveStream = useSurfaceLiveFrames({
-    ephemeral: Boolean(agentSurface),
+    documentRevision: agentSessionId === browserSurfaceSessionId && agentTarget?.kind === 'browser'
+      ? agentTarget.documentRevision : undefined,
     tabRef: agentSessionId === browserSurfaceSessionId && agentTarget?.kind === 'browser'
       ? agentTarget.tabRef : undefined,
     conversationId: currentSessionId,

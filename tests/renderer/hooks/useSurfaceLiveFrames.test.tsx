@@ -261,6 +261,16 @@ describe('终态留影（帧留存进 frameByScope）', () => {
 
   afterEach(() => cleanup());
 
+  it('shows private operator pixels only in the rail without persisting them', async () => {
+    const { result, unmount } = renderHook(() => useSurfaceLiveFrames({ ...READY, documentRevision: 'login' }));
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+    channelListeners.get(IPC_CHANNELS.SURFACE_LIVE_FRAME)?.(buildFrame({ documentRevision: 'login', privatePage: true }));
+    await waitFor(() => expect(result.current.frame?.privatePage).toBe(true));
+    unmount();
+    expect(retainedFrameState()).toBeUndefined();
+    expect(persistSurfaceTerminalFrame).not.toHaveBeenCalled();
+  });
+
   it('帧到达写 store（节流 1 秒）；停流标 stale 并移交最后一帧，不删 dataUrl', async () => {
     const { rerender, result } = renderHook(
       (input: Parameters<typeof useSurfaceLiveFrames>[0]) => useSurfaceLiveFrames(input),

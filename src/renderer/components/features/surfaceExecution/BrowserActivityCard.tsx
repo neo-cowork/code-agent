@@ -24,7 +24,7 @@ type Projection = RendererSurfaceSessionProjectionV1;
 type Copy = SurfaceExecutionTranslationsV1;
 
 function relayRequest(scope: Pick<Projection['scope'], 'conversationId' | 'surfaceSessionId'>, action: 'focusRelayTab' | 'previewRelayTab') {
-  return ipcService.invokeDomain<{ focused?: boolean; tabRef?: string; dataUrl?: string }>(
+  return ipcService.invokeDomain<{ focused?: boolean; tabRef?: string; documentRevision?: string; dataUrl?: string }>(
     IPC_DOMAINS.SURFACE_EXECUTION, action,
     { version: 1, conversationId: scope.conversationId, surfaceSessionId: scope.surfaceSessionId },
   );
@@ -35,8 +35,10 @@ function PagePreview({ session, relay, tabRef, copy }: {
 }) {
   const { conversationId, surfaceSessionId } = session.scope;
   const step = latestSurfaceEvent(session);
+  const revision = session.session.activeTarget?.kind === 'browser' ? session.session.activeTarget.documentRevision : undefined;
   const { frame } = useSurfaceLiveFrames({
     conversationId, surfaceSessionId, tabRef, ephemeral: true, inline: true,
+    documentRevision: revision,
     visible: !relay, sessionRunning: true,
   });
   const [snapshot, setSnapshot] = useState<{ dataUrl: string; capturedAtMs: number }>();
@@ -46,12 +48,12 @@ function PagePreview({ session, relay, tabRef, copy }: {
     let cancelled = false;
     const capturedAtMs = Date.now();
     void relayRequest({ conversationId, surfaceSessionId }, 'previewRelayTab').then(result => {
-      if (!cancelled && result.tabRef === tabRef && result.dataUrl?.startsWith('data:image/jpeg;base64,')) {
+      if (!cancelled && result.tabRef === tabRef && result.documentRevision === revision && result.dataUrl?.startsWith('data:image/jpeg;base64,')) {
         setSnapshot({ dataUrl: result.dataUrl, capturedAtMs });
       }
     }).catch(() => { if (!cancelled) setSnapshot(undefined); });
     return () => { cancelled = true; };
-  }, [conversationId, relay, step?.eventId, step?.status, surfaceSessionId, tabRef]);
+  }, [conversationId, relay, revision, step?.eventId, step?.status, surfaceSessionId, tabRef]);
   const image = relay ? snapshot : frame;
   const timestamp = image?.capturedAtMs;
   useEffect(() => {
@@ -90,8 +92,9 @@ export function BrowserActivityCard({ session, goal, onControl, copy, language }
   const expanded = rail && selectedHere && !ended;
   const human = surfaceNeedsTakeover(session);
   const context = [target?.title, target?.origin, latestSurfaceEvent(session)?.userSummary].join(' ');
-  const sensitive = human || classifyBrowserComputerManualTakeover(context)
+  const challenge = classifyBrowserComputerManualTakeover(context)
     || /login|sign[ -]?in|one.time.code|qr.?code|扫码|二维码/i.test(context);
+  const sensitive = human || challenge;
   // Releasing a session successfully says nothing about the last page operation.
   const lastOperation = session.events.findLast(item => item.operation && item.phase !== 'cleanup'
     && item.phase !== 'human' && !['close', 'set_viewport', 'end_session'].includes(item.operation.action)
@@ -165,6 +168,7 @@ export function BrowserActivityCard({ session, goal, onControl, copy, language }
       <div className="space-y-1 px-4 py-2">
         <h3 className="truncate font-medium text-zinc-100">{title}</h3>
         <p aria-live="polite">{action}</p>
+        {challenge && <p role="status">{text.challenge}</p>}
         {human && <SurfaceHumanTakeoverCard session={session} copy={copy} onControl={control} />}
         {state === 'waiting_permission' && <p className="text-amber-800 dark:text-amber-300">{text.approval}</p>}
         {focusFailed && <p role="status">{text.focusFailed}</p>}

@@ -35,6 +35,7 @@ import { EmptySessionArea } from './features/chat/SessionSwitchSkeleton';
 import { MemberConversationView } from './features/expert/MemberConversationView';
 import { useMemberViewStore } from '../stores/memberViewStore';
 export { buildDefaultSuggestions } from './features/chat/NewSessionWelcome';
+import { TurnBrowserActivity } from './features/surfaceExecution/TurnBrowserActivity';
 import { SurfaceExecutionChatPanel } from './features/surfaceExecution/SurfaceExecutionChatPanel';
 import { detectMessageLanguage } from '@shared/sessionTitlePrompt';
 import { BrowserTakeoverParkCard } from './features/surfaceExecution/BrowserTakeoverParkCard';
@@ -943,6 +944,7 @@ export const ChatView: React.FC = () => {
         />
 
         <SurfaceExecutionChatPanel conversationId={currentSessionId} />
+        {currentSessionId && <TurnBrowserActivity conversationId={currentSessionId} turns={viewingMemberId ? [] : projection.turns} />}
         {/* N-FIX-FIX-BROWSER-SECRETREF-HARDEN（FB-578）：secretRef 接管停靠的聊天「继续」卡。
             「继续」发送一条用户消息开启下一轮（下一段任务在 ensureBinding 认领停靠窗），
             不 resume 已完结的会话。 */}

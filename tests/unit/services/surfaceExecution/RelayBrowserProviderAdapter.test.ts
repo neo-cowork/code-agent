@@ -94,6 +94,10 @@ function createHarness(identityOverrides: Partial<SurfaceRuntimeIdentityV1> = {}
       params: Record<string, unknown>,
     ) {
       commandCalls.push({ scope, method, params });
+      if (method === 'tab.screenshot' && params.previewRevision) return {
+        tabRef: 'tab:opaque-relay-a', target: { documentRevision: 'document:1' },
+        imageMimeType: 'image/jpeg', imageBase64: 'AAAA',
+      };
       if (method === 'tab.focus') return { tabRef: 'tab:opaque-relay-a' };
       revision += 1;
       if (method === 'dom.set_file_input_files') {
@@ -225,6 +229,15 @@ function createHarness(identityOverrides: Partial<SurfaceRuntimeIdentityV1> = {}
 }
 
 describe('RelayBrowserProviderAdapter', () => {
+  it('requests a preview bound to the leased document revision', async () => {
+    const h = createHarness();
+    await h.execute('launch', { relayActionScopes: ['screenshot'] });
+    const id = h.adapter.getBinding(h.identity)!.surfaceSessionId;
+    await expect(h.adapter.inspectTab(h.identity.conversationId, id, 'screenshot')).resolves.toMatchObject({
+      documentRevision: 'document:1', tabRef: 'tab:opaque-relay-a', dataUrl: 'data:image/jpeg;base64,AAAA',
+    });
+  });
+
   it('focuses only the explicitly leased tab, with no navigation or cross-conversation fallback', async () => {
     const h = createHarness();
     await h.execute('launch', { relayActionScopes: ['get_content', 'focus_tab'] });

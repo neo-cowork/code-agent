@@ -128,6 +128,36 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
     expect(detach).toHaveBeenCalledOnce();
   });
 
+  it('never replays a private login frame when overflow changes after leaving login', async () => {
+    vi.useFakeTimers();
+    let url = 'https://example.com/login';
+    const send = vi.fn().mockResolvedValue({ cssContentSize: { width: 420 }, cssLayoutViewport: { clientWidth: 320 } });
+    const service = build({ adapter: buildAdapter({ page: { url: () => url,
+      context: () => ({ newCDPSession: async () => ({ send, detach: async () => undefined }) }),
+    } }) });
+    await service.start(REQUEST);
+    emitFrame({ base64: 'PRIVATE', width: 320, height: 600, capturedAtMs: 42 });
+    expect(published.at(-1)?.privatePage).toBe(true);
+    url = 'https://example.com/';
+    send.mockResolvedValue({ cssContentSize: { width: 320 }, cssLayoutViewport: { clientWidth: 320 } });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(published).toHaveLength(1);
+  });
+
+  it('drops a private startup capture if the login page changes during attachment', async () => {
+    let url = 'https://example.com/login';
+    const service = build({ adapter: buildAdapter({ page: { url: () => url } }) });
+    startPageScreencast.mockImplementationOnce(async (_page: unknown, _options: unknown, emit: FrameEmitter) => {
+      const frame = { base64: 'PRIVATE', width: 320, height: 600, capturedAtMs: 42 };
+      emit(frame);
+      url = 'https://example.com/';
+      return { stop, initialFrame: frame };
+    });
+    await service.start(REQUEST);
+    expect(published).toHaveLength(0);
+  });
+
   it('publishes the actual startup capture when Chrome emits no screencast frame after resizing', async () => {
     startPageScreencast.mockImplementationOnce(async (_page: unknown, _options: unknown, emit: FrameEmitter) => {
       emit({ base64: 'OLD_CDP_IMAGE', width: 320, height: 683, capturedAtMs: 40 });
