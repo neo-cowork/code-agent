@@ -178,15 +178,11 @@ fi
 
 # 动了 prompt：检查 PROMPT_VERSION 是否在本次 staged 改动里变更
 # 条件：agent.ts 的 staged diff 里出现新增的 PROMPT_VERSION 行
-version_bumped=false
-if echo "$staged" | grep -q "^${VERSION_FILE}$"; then
-  if git diff "${diff_args[@]}" -- "$VERSION_FILE" | grep -qE '^\+export const PROMPT_VERSION'; then
-    version_bumped=true
-  fi
-fi
-
-if [ "$version_bumped" = true ]; then
-  new_version=$(git diff "${diff_args[@]}" -- "$VERSION_FILE" | grep -E '^\+export const PROMPT_VERSION' | grep -oE "'[^']+'" | head -1)
+# 先读完输入，避免 grep -q 提前退出让上游在 pipefail 下因 SIGPIPE 误报失败。
+if grep -qxF -- "$VERSION_FILE" <<< "$staged" &&
+   version_diff=$(git diff "${diff_args[@]}" -- "$VERSION_FILE") &&
+   grep -qE '^\+export const PROMPT_VERSION' <<< "$version_diff"; then
+  new_version=$(grep -E '^\+export const PROMPT_VERSION' <<< "$version_diff" | grep -oE "'[^']+'" | sed -n '1p')
   echo -e "${GREEN}✓ 检测到 prompt 改动，PROMPT_VERSION 已 bump 到 ${new_version}${NC}"
   exit 0
 fi
