@@ -82,6 +82,22 @@ describe.each(['zh', 'en'])('HTML preview process (%s)', (language) => {
     expect(turn.nodes[0]).toMatchObject({ content, thinking });
   });
 
+  it('keeps HTML verification expressions out of both search headings', () => {
+    locale.language = language;
+    const pattern = '加入签到|全屏查看|<input|id="nameInput"|requestFullscreen';
+    const nodes: TraceNode[] = [{
+      id: 'check', type: 'tool_call', content: '', timestamp: 4, toolCall: {
+        id: 'check', name: 'Grep', success: true, result: 'checkin.html',
+        args: { pattern, path: '/workspace/checkin.html', before_context: 1, after_context: 2 },
+      },
+    }];
+    for (const expanded of [false, true]) {
+      const html = renderToStaticMarkup(<ToolStepGroup nodes={nodes} defaultExpanded={expanded} />);
+      expect(html).toContain(language === 'zh' ? '搜索了内容' : 'Searched');
+      expect(html).not.toMatch(/requestFullscreen|nameInput/);
+    }
+  });
+
   it('keeps the file and excludes lookup rows even in an expanded mixed group', () => {
     locale.language = language;
     const nodes: TraceNode[] = [
