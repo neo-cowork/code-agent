@@ -47,6 +47,13 @@ function notificationKey({ sessionId, title }: NotificationBudgetItem): string {
   return JSON.stringify([sessionId, title]);
 }
 
+// Sanitize each digest row separately so whitespace folding keeps the list structure.
+function notificationBody(body: string, type: RecordedNotification['type']): string {
+  return type === 'digest'
+    ? body.split('\n').map(row => sanitizeNotificationText(row, 320)).join('\n')
+    : sanitizeNotificationText(body, 320);
+}
+
 type NativeNotificationPayload = { title: string; body: string; id: string; sessionId: string };
 
 function sendNativeNotification(payload: NativeNotificationPayload, onDelivered?: () => void): void {
@@ -102,6 +109,7 @@ function readNotificationLocale(): NotificationDigestLocale {
 }
 
 export interface TaskNotificationData {
+  subTaskName?: string;
   sessionId: string;
   sessionTitle: string;
   /** Source cron job for explicit login-wall consent from the notification. */
@@ -270,7 +278,7 @@ class NotificationService implements Disposable {
     const entry: RecordedNotification = {
       ...notification,
       title: sanitizeNotificationText(notification.title, 120, { omitIds: true }),
-      body: sanitizeNotificationText(notification.body, 320),
+      body: notificationBody(notification.body, notification.type),
       createdAt: Date.now(),
       delivery: this.isDryRun() ? 'dry_run' : 'sent',
     };
@@ -382,10 +390,16 @@ class NotificationService implements Disposable {
     }
     const text = getNotificationDigestText(readNotificationLocale());
     const sessionIds = [...new Set(items.map((item) => item.sessionId).filter(Boolean))];
-    const titles = [...new Set(items.map((item) => item.title))];
+    const unique = [...new Set(items.map(item => sanitizeNotificationText(item.title, 120, { omitIds: true })).filter(Boolean))];
+    // Share the banner's 320 characters across rows so a long title cannot hide later rows.
+    if (!unique.length) return false;
+    const available = 320 - text.body([], unique.length).length;
+    const rowLimit = Math.max(2, Math.floor((available + 1) / unique.length) - 1);
+    const rows = unique.slice(0, Math.floor((available + 1) / (rowLimit + 1)));
+    const titles = [...new Set(rows.map(title => sanitizeNotificationText(title, rowLimit)))];
     const digestNotificationId = `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     logger.info('Notification folded into digest', {
-      reason: 'budget-digest', count: items.length,
+      reason: 'budget-digest', count: titles.length,
       digestNotificationId, heldNotificationIds: items.map((item) => item.id),
     });
     for (const item of items) this.rememberCompletion(item);
@@ -394,8 +408,8 @@ class NotificationService implements Disposable {
       intent: 'task_complete',
       type: 'digest',
       sessionId: '',
-      title: text.title(items.length),
-      body: text.body(titles, items.length),
+      title: text.title(titles.length),
+      body: text.body(titles, titles.length),
       delivery: { sessionIds },
     }, 'digest', sessionIds.at(-1));
     return true;
@@ -410,7 +424,7 @@ class NotificationService implements Disposable {
     const delivery = {
       ...payload,
       title: sanitizeNotificationText(payload.title, 120, { omitIds: true }),
-      body: sanitizeNotificationText(payload.body, 320),
+      body: notificationBody(payload.body, trace.type),
     };
     const fields = { notificationId: delivery.id, sessionId: delivery.sessionId, title: delivery.title, ...trace };
     if (!hasInteractiveUi()) {
@@ -641,7 +655,8 @@ class NotificationService implements Disposable {
     } else if (data.incomplete) {
       shell = getDeleteIncompleteText(locale).title;
     }
-    const title = incomplete?.title ?? `${shell} - ${localizeCronSessionTitle(sessionTitle, locale)}`;
+    const name = !failed && data.subTaskName?.trim();
+    const title = incomplete?.title ?? `${shell} - ${localizeCronSessionTitle(sessionTitle, locale)}${name ? `·${name}` : ''}`;
     this.enqueueBudgeted({
       intent,
       urgent: options?.urgent,

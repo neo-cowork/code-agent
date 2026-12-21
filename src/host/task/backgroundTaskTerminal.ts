@@ -53,7 +53,7 @@ export interface BackgroundRunErrorRecord {
 export async function settleBackgroundOnTaskComplete(
   sessionId: string,
   eventKey: string,
-  data: { summary?: string; duration?: number; toolsUsed?: string[] },
+  data: { summary?: string; duration?: number; toolsUsed?: string[]; subTaskName?: string },
   isPrimaryRunActive?: () => boolean,
   runId?: string,
   error?: BackgroundRunErrorRecord,
@@ -90,7 +90,10 @@ export async function settleBackgroundOnTaskComplete(
     logger.info('sub-task completion banner deferred to parent wake', { sessionId, eventKey });
     return;
   }
+  const child = isSubTask && !data.subTaskName ? getBackgroundSubagentRegistry().getStatus(eventKey) : undefined;
+  const registryName = child?.sessionId === sessionId ? child.displayName ?? child.title : undefined;
   await notifyForegroundTaskComplete(sessionId, {
+    ...(isSubTask ? { subTask: true, subTaskName: data.subTaskName ?? registryName } : {}),
     summary: group?.failureSummary ?? data.summary,
     duration,
     toolsUsed: data.toolsUsed,
@@ -100,7 +103,7 @@ export async function settleBackgroundOnTaskComplete(
 
 export async function notifyForegroundTaskComplete(
   sessionId: string,
-  data: { summary?: string; duration?: number; toolsUsed?: string[]; succeeded?: boolean },
+  data: { summary?: string; duration?: number; toolsUsed?: string[]; succeeded?: boolean; subTask?: boolean; subTaskName?: string },
 ): Promise<void> {
   // A running role wake publishes its own summary; do not spend its notice budget here.
   if (isRoleWakeRunActive(sessionId)) {
@@ -112,10 +115,11 @@ export async function notifyForegroundTaskComplete(
     logger.info('Foreground completion notice skipped', { sessionId, reason: 'session-missing' });
     return;
   }
-  const userInitiated = isUserInitiatedCompletion(session.origin);
+  const userInitiated = !data.subTask && isUserInitiatedCompletion(session.origin);
   notificationService.notifyTaskComplete({
     sessionId: session.id,
     sessionTitle: session.title,
+    ...(data.subTaskName ? { subTaskName: data.subTaskName } : {}),
     summary: data.summary,
     ...(data.duration !== undefined ? { duration: data.duration } : {}),
     toolsUsed: data.toolsUsed || [],
@@ -123,7 +127,7 @@ export async function notifyForegroundTaskComplete(
   }, { userInitiated });
   const wake = backgroundWakeForSession(sessionId);
   if (wake?.taskId && data.succeeded === false) wake.failureNotified = true;
-  logger.info('Foreground completion notice processed', { sessionId, userInitiated });
+  logger.info('Foreground completion notice processed', { sessionId, userInitiated, ...(data.subTask ? { subTask: true } : {}) });
 }
 
 /**

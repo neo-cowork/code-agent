@@ -69,9 +69,10 @@ vi.mock('../../../src/host/services/serviceRegistry', () => ({
   getServiceRegistry: () => ({ register: vi.fn() }),
 }));
 
+const ui = vi.hoisted(() => ({ language: 'en' }));
 vi.mock('../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({
-    getSettings: () => ({ ui: { language: 'en' } }),
+    getSettings: () => ({ ui }),
   }),
 }));
 
@@ -293,6 +294,7 @@ describe('background subagent completion banner timing', () => {
   let clockNow = Date.UTC(2026, 0, 1);
 
   beforeEach(() => {
+    ui.language = 'en';
     clockNow += 10_000;
     vi.useFakeTimers({ now: clockNow });
     vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
@@ -339,6 +341,64 @@ describe('background subagent completion banner timing', () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllEnvs();
+  });
+
+  it('holds two late helpers of a manual session while the parent stays immediate', async () => {
+    const sessionId = 'late-manual';
+    const registry = getBackgroundSubagentRegistry();
+    const agentId = registry.spawn(async () => completionOutput('risks'), {
+      sessionId, displayName: 'Risks', title: 'Review the risks section',
+    });
+    await registry.await(agentId);
+    notificationService.notifyTaskComplete({ sessionId: 'ordinary', sessionTitle: 'Daily', toolsUsed: [] });
+    await settleBackgroundOnTaskComplete(sessionId, sessionId, {});
+    await settleBackgroundOnTaskComplete(sessionId, 'progress', { subTaskName: 'Progress' });
+    await settleBackgroundOnTaskComplete(sessionId, agentId, {});
+
+    const title = 'Task completed - Three text file summaries';
+    expect(notificationService.getRecentNotifications().map(item => item.title)).toEqual([
+      'Task completed - Daily', title,
+    ]);
+    expect(loggerIncludes('Foreground completion notice processed', { sessionId, subTask: true, userInitiated: false })).toBe(true);
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    const notices = notificationService.getRecentNotifications();
+    expect(notices).toHaveLength(3);
+    expect(notices[2]).toMatchObject({
+      type: 'digest', title: '2 more notifications',
+      body: `2 notifications:\n${title}·Progress\n${title}·Risks`,
+    });
+  });
+
+  it('opens the window with a registry title and holds an unnamed child without changing its title', async () => {
+    const sessionId = 'late-unnamed';
+    const registry = getBackgroundSubagentRegistry();
+    const agentId = registry.spawn(async () => completionOutput('plan'), { sessionId, title: 'Plan' });
+    await registry.await(agentId);
+    await settleBackgroundOnTaskComplete(sessionId, agentId, {});
+    await settleBackgroundOnTaskComplete(sessionId, 'unnamed', {});
+    const title = 'Task completed - Three text file summaries';
+    expect(notificationService.getRecentNotifications().map(item => item.title)).toEqual([`${title}·Plan`]);
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    expect(notificationService.getRecentNotifications().map(item => item.title)).toEqual([`${title}·Plan`, title]);
+  });
+
+  it('counts distinct digest rows across sessions with duplicate titles', () => {
+    ui.language = 'zh';
+    for (const [index, subTaskName] of ['进展', '风险', '计划', '风险'].entries()) {
+      notificationService.notifyTaskComplete({
+        sessionId: `weekly-${index}`, sessionTitle: '周报', subTaskName, toolsUsed: [],
+      });
+    }
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    const notices = notificationService.getRecentNotifications();
+    expect(notices).toHaveLength(2);
+    expect(notices[0].title).toBe('任务完成 - 周报·进展');
+    expect(notices[1]).toMatchObject({
+      type: 'digest', title: '另有 2 条通知',
+      body: '共 2 条通知：\n任务完成 - 周报·风险\n任务完成 - 周报·计划',
+      sessionIds: ['weekly-1', 'weekly-2', 'weekly-3'],
+    });
+    expect(loggerIncludes('Notification folded into digest', { count: 2 })).toBe(true);
   });
 
   it('defers the helper banner and records the wake completion after the wake report', async () => {

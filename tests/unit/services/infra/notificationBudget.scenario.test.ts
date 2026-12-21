@@ -140,7 +140,7 @@ describe('notification budget one-hour replay', () => {
     });
   });
 
-  it('counts distinct held notifications and lists identical titles once across their sessions', () => {
+  it('counts identical titles once and retains both held sessions', () => {
     notificationService.notifyPlugin({ title: 'First', body: '' });
     for (const sessionId of ['a', 'a', 'b', 'b']) {
       notificationService.notifyTaskComplete({ sessionId, sessionTitle: 'Meeting notes', toolsUsed: [] });
@@ -148,8 +148,8 @@ describe('notification budget one-hour replay', () => {
     vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
     expect(notificationService.getRecentNotifications().at(-1)).toMatchObject({
       type: 'digest',
-      title: '另有 2 条通知',
-      body: '共 2 条通知： 任务完成 - Meeting notes',
+      title: '另有 1 条通知',
+      body: '共 1 条通知：\n任务完成 - Meeting notes',
       sessionIds: ['a', 'b'],
     });
   });

@@ -992,7 +992,7 @@ export class SessionCommandCenter {
     // Only then release any waiting parent.
     const startable = this.ledger(task.sessionId).settle(task.id, status);
     if (!backgroundChildSettled(task, status) && trackedDelete && status === 'completed' && !task.browserTakeoverWaiting) {
-      void settleBackgroundOnTaskComplete(task.sessionId, task.id, {}, () => (
+      void settleBackgroundOnTaskComplete(task.sessionId, task.id, { subTaskName: task.shortName }, () => (
         this.manager.getSessionState(task.sessionId).status === 'running' || this.manager.hasActivePrimaryRun(task.sessionId)
       )).catch((error: unknown) => {
         logger.warn('Unable to send completion notice', { taskId: task.id, message: String(error) });
