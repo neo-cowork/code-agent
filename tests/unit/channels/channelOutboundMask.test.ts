@@ -207,6 +207,16 @@ describe('ChannelManager outbound sensitive guard', () => {
       '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): [key fragment hidden]\nSuffix: [key fragment hidden]',
     ],
     [
+      'empty annotated suffix with a colon before a new field',
+      '**Suffix** (40 chars):\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): sk-proj-',
+      '**Suffix** (40 chars):\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): [key fragment hidden]',
+    ],
+    [
+      'filename rule with a labeled mixed run',
+      'Prefix: Invoice202612, Suffix: pdf',
+      'Prefix: Invoice202612, Suffix: pdf',
+    ],
+    [
       'prose after an unpaired labeled prefix',
       'Prefix: sk-proj- please review reconciliation notes',
       'Prefix: [key fragment hidden] please review reconciliation notes',

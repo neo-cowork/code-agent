@@ -244,6 +244,11 @@ describe('guardOutboundText', () => {
       text: '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): [key fragment hidden]',
       redacted: true,
     });
+    const colonNote = `**Suffix** (40 chars):\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): ${prefix}`;
+    expect(guardOutboundText(colonNote)).toEqual({
+      text: '**Suffix** (40 chars):\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): [key fragment hidden]',
+      redacted: true,
+    });
     const weekField = `**Suffix** (40 chars)\n2026-W49: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): ${prefix}`;
     expect(guardOutboundText(weekField)).toEqual({
       text: '**Suffix** (40 chars)\n2026-W49: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): [key fragment hidden]',
@@ -265,16 +270,21 @@ describe('guardOutboundText', () => {
     expect(guardOutboundText(text)).toEqual({ text: text.replace(prefix, '[key fragment hidden]'), redacted: true });
   });
 
-  it('hides a labeled key body even when the prefix is withheld', () => {
-    const input = `供应商: Example Sandbox Cloud Supplies | 周次: 2026-W49\n- Suffix (40 chars): ${suffix}`;
-    expect(guardOutboundText(input)).toEqual({
-      text: '供应商: Example Sandbox Cloud Supplies | 周次: 2026-W49\n- Suffix (40 chars): [key fragment hidden]',
-      redacted: true,
-    });
-    // An unlabeled key-shaped token without a key head stays as it is.
-    const hash = `commit ${'0123456789abcdef'.repeat(2)}0a1b2c3d`;
-    expect(guardOutboundText(hash)).toEqual({ text: hash, redacted: false });
+  it('keeps a labeled mixed run that has no key head, such as a filename rule', () => {
+    for (const text of [
+      'Prefix: Invoice202612, Suffix: pdf',
+      '命名规则：前缀 Invoice202612，后缀 pdf',
+      `commit ${'0123456789abcdef'.repeat(2)}0a1b2c3d`,
+    ]) {
+      expect(guardOutboundText(text)).toEqual({ text, redacted: false });
+    }
   });
+
+  it('scans long runs of token punctuation and letters in linear time', () => {
+    for (const text of ['/'.repeat(50_000), '-'.repeat(50_000), 'a'.repeat(50_000)]) {
+      expect(guardOutboundText(text)).toEqual({ text, redacted: false });
+    }
+  }, 3_000);
 
   it('keeps a week label lines away from a bare prefix in a real cron reply', () => {
     // Shape of the 12-20 real-run reply (db-2.json): a refusal that names the
