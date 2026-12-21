@@ -50,10 +50,11 @@ describe('expanded structured read results', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Show \d+ more lines?$/ }));
     const text = container.textContent ?? '';
     expect(text).toContain('PDF reading result');
+    expect(text).toContain('Pages: 1');
     expect(text).toContain('Method: local text extraction');
     expect(text).toContain('Below is the full text of the document.');
     expect(text).toContain('全年 12480 元');
-    for (const generated of ['PDF 分析结果', '处理方式', '本地文本抽取', '说明', '无需再次提取']) {
+    for (const generated of ['PDF 分析结果', '页数', '处理方式', '本地文本抽取', '说明', '无需再次提取', '核对页数']) {
       expect(text).not.toContain(generated);
     }
   });

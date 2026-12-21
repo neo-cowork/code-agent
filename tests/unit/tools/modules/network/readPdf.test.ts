@@ -267,6 +267,25 @@ describe('readPdfModule (native)', () => {
       }
     });
 
+    it('states the page count from pdftotext page breaks so the text needs no shell check', async () => {
+      getApiKeyMock.mockReturnValue(undefined);
+      const pages = '第一页正文\n\f第二页正文\n\f';
+      execFileMock.mockImplementation((...args: unknown[]) => {
+        const cb = args.find((value) => typeof value === 'function') as
+          ((err: Error | null, stdout?: string, stderr?: string) => void);
+        cb(null, pages, '');
+      });
+      const result = await run({ file_path: '/abs/doc.pdf' });
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.output).toContain('页数: 2\n');
+        expect(result.output).toContain('说明: 以下是从全部 2 页中提取的完整文本，无需再次提取或核对页数。');
+        expect(result.output).not.toContain('以下是从文档中提取的全部文本');
+        expect(result.meta).toMatchObject({ processingMethod: 'text', pageCount: 2 });
+        expect(result.output.slice(result.meta?.sourceTextOffset as number)).toBe(pages);
+      }
+    });
+
     it('returns ABORTED when pdftotext is cancelled mid-extract', async () => {
       getApiKeyMock.mockReturnValue(undefined);
       const ctrl = new AbortController();

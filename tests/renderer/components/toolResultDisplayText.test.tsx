@@ -160,12 +160,13 @@ describe('tool result display text', () => {
     it('rebuilds the PDF header in the UI language and keeps the document text', () => {
       const { output, metadata } = READ_PDF_TEXT_RESULT;
       expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, metadata)).toBe(
-        'PDF reading result\nFile: 合同.pdf (0.07 MB)\nMethod: local text extraction\nBelow is the full text of the document.\n\n' + PDF_SOURCE_TEXT,
+        'PDF reading result\nFile: 合同.pdf (0.07 MB)\nPages: 1\nMethod: local text extraction\nBelow is the full text of the document.\n\n' + PDF_SOURCE_TEXT,
       );
       expect(cleanToolResultDisplayText('read_pdf', output, zhCopy, metadata)).toBe(
-        'PDF 读取结果\n文件：合同.pdf（0.07 MB）\n读取方式：本地文字提取\n以下是文档中的全部文字。\n\n' + PDF_SOURCE_TEXT,
+        'PDF 读取结果\n文件：合同.pdf（0.07 MB）\n页数：1\n读取方式：本地文字提取\n以下是文档中的全部文字。\n\n' + PDF_SOURCE_TEXT,
       );
-      const vision = { ...metadata, processingMethod: 'vision', visionModel: 'vendor/model:free' };
+      const { pageCount: _pages, ...textOnly } = metadata;
+      const vision = { ...textOnly, processingMethod: 'vision', visionModel: 'vendor/model:free' };
       expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, vision).split('\n').slice(0, 4)).toEqual([
         'PDF reading result', 'File: 合同.pdf (0.07 MB)', 'Method: vision model (vendor/model:free)', '',
       ]);

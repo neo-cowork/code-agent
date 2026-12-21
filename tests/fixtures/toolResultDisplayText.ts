@@ -51,19 +51,21 @@ ${ARCHIVE_NOTICE}
 export const PDF_SOURCE_TEXT = `家庭保洁服务合同
 甲方：陈小雨
 乙方：晴好家政服务有限公司
-费用：每次 260 元，每月 1040 元，全年 12480 元。`;
+费用：每次 260 元，每月 1040 元，全年 12480 元。
+\f`;
 
 // Same header as finishPdfResult writes for the model, with the metadata it records beside it.
 const PDF_TEXT_HEADER = `📄 PDF 分析结果
 文件: 合同.pdf (0.07 MB)
+页数: 1
 处理方式: 本地文本抽取
-说明: 以下是从文档中提取的全部文本，无需再次提取。
+说明: 以下是从全部 1 页中提取的完整文本，无需再次提取或核对页数。
 
 `;
 
 export const READ_PDF_TEXT_RESULT = {
   output: PDF_TEXT_HEADER + PDF_SOURCE_TEXT,
-  metadata: { processingMethod: 'text', fileSizeMB: 0.07, fileName: '合同.pdf', sourceTextOffset: PDF_TEXT_HEADER.length },
+  metadata: { processingMethod: 'text', fileSizeMB: 0.07, fileName: '合同.pdf', pageCount: 1, sourceTextOffset: PDF_TEXT_HEADER.length },
 };
 
 // Built by the same host functions that feed tool_call_end, so the preview shape cannot drift from production.

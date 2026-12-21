@@ -11,6 +11,7 @@ interface ToolResultDisplayCopy {
   longFileReadPreview: string;
   pdfReadTitle: string;
   pdfFileLine: string;
+  pdfPagesLine: string;
   pdfMethodLine: string;
   pdfMethodText: string;
   pdfMethodVision: string;
@@ -238,7 +239,7 @@ function localizePdfReadResult(
   metadata: Record<string, unknown>,
   copy: ToolResultDisplayCopy,
 ): string | undefined {
-  const { processingMethod: method, fileName, fileSizeMB, sourceTextOffset: offset, visionModel } = metadata;
+  const { processingMethod: method, fileName, fileSizeMB, pageCount, sourceTextOffset: offset, visionModel } = metadata;
   if (method !== 'text' && method !== 'vision') return;
   if (typeof fileName !== 'string' || typeof fileSizeMB !== 'number' || typeof offset !== 'number') return;
   if (!Number.isInteger(offset) || offset < 1 || offset > text.length || text[offset - 1] !== '\n') return;
@@ -248,6 +249,7 @@ function localizePdfReadResult(
   return [
     copy.pdfReadTitle,
     interpolate(copy.pdfFileLine, { name: fileName, size: fileSizeMB.toFixed(2) }),
+    ...(typeof pageCount === 'number' && pageCount > 0 ? [interpolate(copy.pdfPagesLine, { count: pageCount })] : []),
     interpolate(copy.pdfMethodLine, { method: methodText }),
     ...(method === 'text' ? [copy.pdfFullText] : []),
     '',

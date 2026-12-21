@@ -219,10 +219,15 @@ async function finishPdfResult(
   visionModel?: string,
 ): Promise<ToolResult<string>> {
   const methodLabel = method === 'vision' ? `视觉模型 (${visionModel})` : '本地文本抽取';
+  // pdftotext ends every page with a form feed. Stating the count keeps the model from checking pages with shell tools.
+  const pageCount = method === 'text' ? content.split('\f').length - 1 : 0;
   let output = `📄 PDF 分析结果\n`;
   output += `文件: ${path.basename(filePath)} (${fileSizeMB} MB)\n`;
+  if (pageCount > 0) output += `页数: ${pageCount}\n`;
   output += `处理方式: ${methodLabel}\n`;
-  if (method === 'text') {
+  if (pageCount > 0) {
+    output += `说明: 以下是从全部 ${pageCount} 页中提取的完整文本，无需再次提取或核对页数。\n`;
+  } else if (method === 'text') {
     output += `说明: 以下是从文档中提取的全部文本，无需再次提取。\n`;
   }
   output += `\n`;
@@ -247,6 +252,7 @@ async function finishPdfResult(
       fileSizeMB: parseFloat(fileSizeMB),
       // The generated header above is for the model. The renderer rebuilds it in the UI language and keeps the text from here on.
       fileName: path.basename(filePath),
+      ...(pageCount > 0 ? { pageCount } : {}),
       sourceTextOffset: output.length - content.length,
       ...(visionModel ? { visionModel } : {}),
     },

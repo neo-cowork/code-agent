@@ -187,7 +187,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v230: judge material changes between scheduled reports before delivery.
 // sys-v231: teach explicit preview targets and describe design fixes and motion effects in plain language.
 // sys-v232: delegate PDF reads in plain language and confirm extracted text.
-export const PROMPT_VERSION = 'sys-v232' as const;
+// sys-v233: state the page count of locally extracted PDF text.
+export const PROMPT_VERSION = 'sys-v233' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
