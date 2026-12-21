@@ -6,7 +6,7 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NOTIFICATION_BUDGET } from '../../../../src/shared/constants';
 
-const state = vi.hoisted(() => ({ dir: '', warn: vi.fn(), info: vi.fn() }));
+const state = vi.hoisted(() => ({ dir: '', language: 'en', warn: vi.fn(), info: vi.fn() }));
 
 vi.mock('../../../../src/host/platform', () => ({
   Notification: { isSupported: () => true },
@@ -21,7 +21,7 @@ vi.mock('../../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: state.info, warn: state.warn, error: vi.fn() }),
 }));
 vi.mock('../../../../src/host/services/core/configService', () => ({
-  getConfigService: () => ({ getSettings: () => ({ ui: { language: 'en' } }) }),
+  getConfigService: () => ({ getSettings: () => ({ ui: { language: state.language } }) }),
 }));
 
 type Svc = typeof import('../../../../src/host/services/infra/notificationService').notificationService;
@@ -41,6 +41,7 @@ const loggedReasons = () => state.info.mock.calls.map((c) => (c[1] as { reason?:
 describe('预算暂存队列落盘与重启补发', () => {
   beforeEach(() => {
     state.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'held-notif-'));
+    state.language = 'en';
     state.warn.mockClear();
     state.info.mockClear();
     vi.useFakeTimers();
@@ -86,6 +87,41 @@ describe('预算暂存队列落盘与重启补发', () => {
     const [header, ...rows] = digest.body.split('\n');
     expect(header).toBe('4 notifications:');
     expect(rows.map(row => row.slice(-6))).toEqual(names.map(name => `·${name}`));
+  });
+
+  it('keeps rows distinct when fitting would remove the only difference', async () => {
+    const service = await boot();
+    complete(service, 'first');
+    const names = ['East', 'West', 'North', 'South'].map(region => 'Weekly '.repeat(12) + region);
+    names.forEach(name => complete(service, name));
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    const [, digest] = service.getRecentNotifications();
+    const [header, ...rows] = digest.body.split('\n');
+    expect(header).toBe('2 notifications (2 more not shown):');
+    expect(rows).toEqual(names.slice(0, 2).map(name => `Task completed - ${name}`));
+    expect(digest.sessionIds).toEqual(names);
+  });
+
+  it.each(['zh', 'en'])('accounts for every distinct helper when the digest cannot fit all rows (%s)', async language => {
+    state.language = language;
+    const service = await boot();
+    complete(service, 'first');
+    const names = Array.from({ length: 120 }, (_, i) => `Region ${i + 1}`);
+    for (const subTaskName of names) {
+      service.notifyTaskComplete({ sessionId: 'weekly', sessionTitle: 'Weekly', subTaskName, toolsUsed: [] });
+    }
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    const [, digest] = service.getRecentNotifications();
+    const [header, ...rows] = digest.body.split('\n');
+    const omitted = names.length - rows.length;
+    expect(header).toBe(language === 'zh'
+      ? `列出 ${rows.length} 条通知（另有 ${omitted} 条未列出）：`
+      : `${rows.length} notifications (${omitted} more not shown):`);
+    expect(digest.title).toBe(language === 'zh' ? `另有 ${rows.length} 条通知` : `${rows.length} more notifications`);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.map(row => row.split('·').at(-1))).toEqual(names.slice(0, rows.length));
+    expect(digest.body.length).toBeLessThanOrEqual(320);
+    expect(digest.sessionIds).toEqual(['weekly']);
   });
 
   it('窗口内退出（dispose）：暂存项留在磁盘，重启后补发一条汇总，且不再补发第二次', async () => {

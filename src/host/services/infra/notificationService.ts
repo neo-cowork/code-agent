@@ -411,12 +411,29 @@ class NotificationService implements Disposable {
       return false;
     }
     const available = 320 - text.body([], unique.size).length;
-    const rowLimit = Math.max(2, Math.floor((available + 1) / unique.size) - 1);
-    const rows = [...unique].slice(0, Math.floor((available + 1) / (rowLimit + 1)));
-    const titles = rows.map(([title, suffix]) => fitNotificationTitle(title, rowLimit, suffix));
+    const rowLimit = Math.floor((available + 1) / unique.size) - 1;
+    const titles: string[] = [];
+    const visible = new Set<string>();
+    for (const [title, suffix] of unique) {
+      if (rowLimit < 2) break;
+      const row = fitNotificationTitle(title, rowLimit, suffix);
+      if (visible.has(row) || (suffix && !row.endsWith(suffix))) break;
+      visible.add(row);
+      titles.push(row);
+    }
+    // If fitting obscures distinct tasks, show intact titles and account for the rest in the header.
+    if (titles.length < unique.size) {
+      titles.length = 0;
+      for (const title of unique.keys()) {
+        const count = titles.length + 1;
+        if (text.body([...titles, title], count, unique.size - count).length > 320) break;
+        titles.push(title);
+      }
+    }
+    const omitted = unique.size - titles.length;
     const digestNotificationId = `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     logger.info('Notification folded into digest', {
-      reason: 'budget-digest', count: titles.length,
+      reason: 'budget-digest', count: titles.length, ...(omitted ? { omitted } : {}),
       digestNotificationId, heldNotificationIds: items.map((item) => item.id),
     });
     for (const item of items) this.rememberCompletion(item);
@@ -426,7 +443,7 @@ class NotificationService implements Disposable {
       type: 'digest',
       sessionId: '',
       title: text.title(titles.length),
-      body: text.body(titles, titles.length),
+      body: text.body(titles, titles.length, omitted),
       delivery: { sessionIds },
     }, 'digest', sessionIds.at(-1));
     return true;
