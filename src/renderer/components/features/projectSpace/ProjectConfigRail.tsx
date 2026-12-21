@@ -28,6 +28,7 @@ import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
 import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import { getJobDisplayName } from '../cron/builtinJobDisplay';
 import * as projectClient from '../../../services/projectClient';
+import { resolveRoleName } from '../../../stores/roleLabelsStore';
 import * as rolesClient from '../../../services/rolesClient';
 import { cronClient } from '../../../services/cronClient';
 import ipcService from '../../../services/ipcService';
@@ -115,14 +116,14 @@ export const ProjectConfigRail: React.FC<ProjectConfigRailProps> = ({
         const localized = localizeRole(entry.roleId, { name: entry.displayName ?? '', profession: entry.profession });
         return {
           id: entry.roleId,
-          label: entry.displayName ? localized.name : entry.roleId,
+          label: resolveRoleName(entry.roleId, language),
           description: localizeBuiltinRoleCopy(entry.roleId, { description: entry.description }, language).description || undefined,
           icon: entry.icon,
           profession: localized.profession || undefined,
         };
       })))
       .catch(() => setRoleOptions([]));
-  }, [localizeRole]);
+  }, [localizeRole, language]);
 
   const nativeConnectorDescriptions = ps.nativeConnectorDescriptions as Record<string, string | undefined>;
   const loadConnectors = useCallback(() => {
@@ -179,7 +180,7 @@ export const ProjectConfigRail: React.FC<ProjectConfigRailProps> = ({
   // 已选 chip 也用 displayName（roles 目录未加载到时回落裸 roleId）
   const expertSelected = (detail?.roles ?? []).map((link) => ({
     id: link.roleId,
-    label: roleOptions.find((option) => option.id === link.roleId)?.label ?? link.roleId,
+    label: roleOptions.find((option) => option.id === link.roleId)?.label ?? resolveRoleName(link.roleId, language),
   }));
   const expertOptions = roleOptions.filter((option) => !selectedRoleIds.has(option.id));
   const handleAddExpert = (roleId: string) => {
