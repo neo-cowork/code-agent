@@ -6,7 +6,7 @@ const TOOL_CATALOG_LINE = /\b(?:tools available|available tools|tool list)\b.*(?
 // A model may quote the numbered receipt inside a fence, or echo just one
 // check. Limit incomplete streaming blocks to check rows, preserving prose.
 const VALIDATION_BLOCK = /^(?:[ \t]*\x60{3}\w*[ \t]*\r?\n)?[ \t]*["']?<artifact-validation-[\w-]+[^>\n]*>(?:\r?\n[ \t]*\d+\.[^\n]*)*(?:\r?\n[ \t]*<\/artifact-validation-[\w-]+>["']?(?:\r?\n[ \t]*\x60{3})?)?/gim;
-const VALIDATION_STATUS = /\b(?:artifact-validation-[\w-]+|light playability smoke|interactive runtime smoke probe)\b/i;
+const VALIDATION_STATUS = /\b(?:artifact-validation-[\w-]+|light playability smoke|interactive runtime smoke probe|preview smoke check|validation (?:block|passed message))\b/i;
 
 export function stripValidationReceipts(text: string): string {
   return text.replace(VALIDATION_BLOCK, '');
@@ -14,7 +14,8 @@ export function stripValidationReceipts(text: string): string {
 
 const PREVIEW_DIRECTIVE = /!preview\b|\binline_actions\b/i;
 const INTERNAL_PATH = /\/(?:Users|home|workspace|private\/var|var\/folders|tmp)\/|[A-Za-z]:\\Users\\|~\//i;
-const TOOL_IDENTIFIER = /\b(?:task_create|task_update|declare_deliverables|docx_generate|excel_generate|ListDirectory|Grep|Bash|old_text)\b/;
+const TOOL_IDENTIFIER = /\b(?:ListDirectory|Grep|Bash)\b/;
+const INTERNAL_IDENTIFIER = /\b(?:task_create|task_update|delegate_task|declare_deliverables|docx_generate|excel_generate|old_text|copy_format|output_style|non_programmer_communication_contract)\b/i;
 
 // Read, Write and Edit can also be ordinary English imperatives. Only treat
 // them as tool names in call descriptions, file plans and mid-sentence usage.
@@ -22,5 +23,6 @@ const FILE_TOOL = /\b(?:Read|Write|Edit)\b(?= (?:tool|call|result|operations?|di
 
 export function isInternalThinkingLine(line: string): boolean {
   return line.startsWith('[runtime]') || TOOL_LOOKUP_LINE.test(line) || TOOL_CATALOG_LINE.test(line)
-    || VALIDATION_STATUS.test(line) || PREVIEW_DIRECTIVE.test(line) || INTERNAL_PATH.test(line) || TOOL_IDENTIFIER.test(line) || FILE_TOOL.test(line);
+    || VALIDATION_STATUS.test(line) || PREVIEW_DIRECTIVE.test(line) || INTERNAL_PATH.test(line) || TOOL_IDENTIFIER.test(line)
+    || INTERNAL_IDENTIFIER.test(line) || FILE_TOOL.test(line);
 }

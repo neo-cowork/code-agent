@@ -68,6 +68,8 @@ describe.each(['zh', 'en'])('HTML preview process (%s)', (language) => {
       'Path: workspace-relative checkin.html → /workspace/checkin.html.',
       'I should just say the page is ready with an [打开预览](!preview:checkin.html) link.',
       'I provide the !preview link.',
+      '3. Delegate_task for browser smoke validation.',
+      'Careful: the copy_format rule is about poster/notice previews.',
       'Keep it short.',
     ].join('\n');
     const turn: TraceTurn = {
@@ -78,7 +80,7 @@ describe.each(['zh', 'en'])('HTML preview process (%s)', (language) => {
       activeSegmentId={null} hasNonThinkingContentAfterThinking turnEndTime={turn.endTime} />);
     expect(html).toContain('Read the instructions carefully.');
     expect(html).toContain('Keep it short.');
-    expect(html).not.toMatch(/!preview|task_create|After writing, Read|Write tool|\/workspace\//);
+    expect(html).not.toMatch(/!preview|task_create|Delegate_task|copy_format|After writing, Read|Write tool|\/workspace\//);
     expect(turn.nodes[0]).toMatchObject({ content, thinking });
   });
 
@@ -95,7 +97,8 @@ describe.each(['zh', 'en'])('HTML preview process (%s)', (language) => {
       "</artifact-validation-passed>",
       "```",
       "For safety and honesty, I could just deliver the preview. The validation block says \"light playability smoke passed\". But that was pre-edit. My edits were purely color values, no structural change. I'll mention the preview.",
-      "Let me keep the response short: done, preview link.",
+      'But the system-injected validation block says a light smoke test passed.',
+      'Let me keep the response short: done, preview link.',
     ].join('\n');
     const turn: TraceTurn = {
       turnId: 'receipt', turnNumber: 1, status: 'completed', startTime: 1, endTime: 4,
@@ -104,7 +107,7 @@ describe.each(['zh', 'en'])('HTML preview process (%s)', (language) => {
     const html = renderToStaticMarkup(<ThinkingDigestBanner segments={getTurnThinkingSegments(turn)}
       activeSegmentId={null} hasNonThinkingContentAfterThinking turnEndTime={turn.endTime} />);
     expect(html).toContain('Let me keep the response short: done, preview link.');
-    expect(html).not.toMatch(/artifact-validation|light playability smoke|user input entry detected|smoke probe|html document looks complete/);
+    expect(html).not.toMatch(/artifact-validation|light playability smoke|user input entry detected|smoke probe|html document looks complete|validation block/);
     expect(html).not.toMatch(forbidden);
     expect(turn.nodes[0].thinking).toBe(thinking);
   });
