@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatInput, type ChatInputHandle } from '../../../src/renderer/components/features/chat/ChatInput';
 import { AttachmentBar } from '../../../src/renderer/components/features/chat/ChatInput/AttachmentBar';
 import { AttachmentDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/AttachmentPreview';
+import { chatInputEn } from '../../../src/renderer/i18n/chatInput';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import type { MessageAttachment } from '../../../src/shared/contract';
 import ipcService from '../../../src/renderer/services/ipcService';
@@ -128,6 +129,24 @@ describe('PDF page sentence on the composer chip and the sent card', () => {
     expect(full?.classList.contains('hidden')).toBe(true);
     expect(full?.classList.contains('sm:inline')).toBe(true);
     expect(chip.getAttribute('aria-describedby')).toBe(full?.id);
+  });
+
+  it('uses the shared page plural template for the compact PDF count', () => {
+    useAppStore.setState({ language: 'en' });
+    const pages = chatInputEn.chatInput.attachPages;
+    const original = pages.other;
+    try {
+      pages.other = '{count} pp.';
+      const ref = createRef<ChatInputHandle>();
+      render(<ChatInput ref={ref} onSend={() => true} />);
+      act(() => { ref.current?.addAttachments([pdf(12)]); });
+
+      const chip = screen.getByRole('group', { name: 'contract.pdf' });
+      expect(chip.querySelector('[data-chip-description-short]')?.textContent).toBe('12 pp.');
+      expect(chip.querySelector('[data-chip-description]')?.textContent).toBe('PDF · 12 pages');
+    } finally {
+      pages.other = original;
+    }
   });
 
   it('shows only the file name when a PDF has no page count', () => {

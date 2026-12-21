@@ -1,3 +1,4 @@
+import { interpolatePlural } from '../../../../i18n/interpolate';
 import type { chatInputZh } from '../../../../i18n/chatInput';
 
 type ChatInputCopy = (typeof chatInputZh)['chatInput'];
@@ -16,6 +17,5 @@ export function compactPdfPageSentence(
   pageCount: number | undefined,
 ): string | undefined {
   if (pageCount == null || pageCount < 1) return undefined;
-  if (pageCount === 1) return copy.attachPdfOnePageShort;
-  return copy.attachPdfPagesShort.replace('{count}', String(pageCount));
+  return interpolatePlural(copy.attachPages, pageCount);
 }
