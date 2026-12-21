@@ -26,7 +26,7 @@ function translationSentenceCount(header: string): number {
 function hasDirectQuietRequest(text: string): boolean {
   const unquoted = text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'/g, ' ');
   // Skip only the requested source sentences. A later sentence can be a direct request.
-  const translation = /(?:[一二两三四五六七八九十\d]{1,9}\s*句(?:话)?\s*)?(?:翻译|译成|译为|translate\b)[^。！？!?；;：:\n]{0,40}[：:\s]\s*/gi;
+  const translation = /(?:[一二两三四五六七八九十\d]{1,9}\s*句(?:话)?[^。！？!?；;：:\n]{0,20}?)?(?:翻译|译成|译为|translate\b)[^。！？!?；;：:\n]{0,40}[：:\s]\s*/gi;
   const sentence = /[^。！？!?；;\n]+[。！？!?；;\n]*\s*/y;
   let direct = '';
   let start = 0;
