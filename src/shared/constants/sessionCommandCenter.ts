@@ -192,11 +192,16 @@ export function composeSessionCommandTaskDisplayText(value: string | undefined):
  * metadata.backgroundTaskResult.status 仍保持机器可读原值，渲染端/账本不受影响。
  */
 const SESSION_TASK_RESULT_STATUS_WORDS = {
-  zh: { completed: '已完成', failed: '已失败', cancelled: '已取消' },
-  en: { completed: 'finished', failed: 'failed', cancelled: 'cancelled' },
+  zh: { completed: '已完成', failed: '已失败', cancelled: '已取消', unverified: '未核实' },
+  en: { completed: 'finished', failed: 'failed', cancelled: 'cancelled', unverified: 'not verified' },
 } as const;
 
 export type SessionTaskResultStatusWordLocale = keyof typeof SESSION_TASK_RESULT_STATUS_WORDS;
+
+export const formatSessionTaskResultLine = {
+  zh: (name: string, status: string, result: string) => `[任务结果] ${name}｜${status}｜${result}`,
+  en: (name: string, status: string, result: string) => `[Task result] ${name} | ${status} | ${result}`,
+};
 
 const UNSAFE_OUTCOME_REASON = /[`$\n]|&&|\|\||;|\bexit(?:ed)?\b|exit code|退出码|stderr|stdout|No such file|Permission denied|COMMAND_FAILED|\b(?:cp|mv|rm|mkdir|cd|ls|cat|sudo|chmod|curl|git|npm|sh|bash)\s|(?:^|[\s("'“「])(?:\/[\w.-]+\/|~\/|[A-Za-z]:\\)/i;
 const OUTCOME_REASON_MAX_CHARS = 100;
@@ -289,7 +294,7 @@ export function formatMailSendBlockedReceipt(locale: SessionTaskResultStatusWord
 }
 
 export function formatSessionTaskResultStatusWord(
-  status: 'completed' | 'failed' | 'cancelled',
+  status: keyof typeof SESSION_TASK_RESULT_STATUS_WORDS[SessionTaskResultStatusWordLocale],
   locale: SessionTaskResultStatusWordLocale,
 ): string {
   return SESSION_TASK_RESULT_STATUS_WORDS[locale][status];

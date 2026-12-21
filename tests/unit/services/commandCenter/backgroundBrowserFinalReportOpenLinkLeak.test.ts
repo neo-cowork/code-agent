@@ -148,7 +148,7 @@ describe('N-FIX-BG-BROWSER-FINAL-REPORT-OPEN-LINK-LEAK', () => {
         'en',
       );
       const enSummary = enMsg.metadata?.backgroundTaskResult?.summary ?? '';
-      expect(enMsg.content).toContain('｜finished｜');
+      expect(enMsg.content).toMatch(/^\[Task result\] Signup \| finished \| /);
       expect(enSummary).toContain('Screenshots: while filling, result page, missing.png');
       expect(enSummary).toContain('Saved file: [signup-summary.md](!open)');
       expect(enSummary).toContain('Confirmation page: Result Page (http://127.0.0.1:18080/result.html)');

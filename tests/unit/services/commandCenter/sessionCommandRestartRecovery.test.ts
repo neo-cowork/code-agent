@@ -114,7 +114,7 @@ describe('指挥台任务：宿主重启后的收口', () => {
 
   async function transcript(): Promise<Message[]> {
     const session = await getSessionManager().getSession(SESSION_ID, 100);
-    return (session?.messages ?? []).filter((m) => m.content.startsWith('[任务结果]'));
+    return (session?.messages ?? []).filter((m) => m.content.startsWith(uiLanguage.value === 'en' ? '[Task result] ' : '[任务结果]'));
   }
 
   async function spawnHangingTask(wake = vi.fn().mockResolvedValue(undefined)): Promise<SessionCommandCenter> {

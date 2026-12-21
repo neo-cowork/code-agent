@@ -19,7 +19,7 @@ import { getDatabase } from '../core';
 import { closeInterruptedCommandTaskChild } from '../../agent/parkedApprovalRunClosure';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { SqliteBackgroundTaskStore } from '../../task/backgroundTaskStore';
-import { formatSessionTaskOutcomeNotDone, formatSessionTaskResultStatusWord } from '../../../shared/constants/sessionCommandCenter';
+import { formatSessionTaskOutcomeNotDone, formatSessionTaskResultLine, formatSessionTaskResultStatusWord } from '../../../shared/constants/sessionCommandCenter';
 import type { SessionTaskResultStatusWordLocale } from '../../../shared/constants/sessionCommandCenter';
 import { createSessionAccessRetry, isSessionNotAccessibleError } from './sessionAccessRetry';
 import { buildSensitiveStepTaskReply, clampTaskResultCardSummary } from './taskResultHandback';
@@ -198,7 +198,11 @@ export function buildSessionTaskResultMessage(
   return {
     id,
     role: 'system',
-    content: `[任务结果] ${task.shortName}｜${task.browserTakeoverWaiting ? BROWSER_TAKEOVER_TASK_COPY[locale].label : formatSessionTaskResultStatusWord(status, locale)}｜${cleanResultText}`,
+    content: formatSessionTaskResultLine[locale](
+      task.shortName,
+      task.browserTakeoverWaiting ? BROWSER_TAKEOVER_TASK_COPY[locale].label : formatSessionTaskResultStatusWord(status, locale),
+      cleanResultText,
+    ),
     timestamp: Date.now(),
     metadata: {
       backgroundTaskResult: {
