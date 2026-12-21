@@ -22,6 +22,7 @@ const TagDomainRequestSchema = z.object({
     'createAndRun',
     'createDraft',
     'get',
+    'grantFile',
     'list',
     'listAll',
     'listByProject',
