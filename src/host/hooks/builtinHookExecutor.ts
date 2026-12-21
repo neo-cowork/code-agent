@@ -163,6 +163,7 @@ export class BuiltinHookExecutor {
         logger.error(`Failed to execute builtin hook ${config.templateId}`, { error });
         results.push({
           action: 'error',
+          failureKind: 'unknown',
           error: error instanceof Error ? error.message : 'Unknown error',
           duration: 0,
         });
