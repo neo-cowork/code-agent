@@ -260,3 +260,4 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 - 2026-12-20 / N-FIX-BG-PREANNOUNCE-TRUNCATED-QUOTE-AND-RETRY-DUP-EN-ANY-CMD / Rework r4: requests without CJK text always use the generic background preview and store no title. npm run acceptance:snapshot-replay:record re-recorded 8 sessions and 17 turns with zero corpus diff.
 - 2026-12-20 / N-FIX-ROLE-PROACTIVITY-ZH-DONT-DISTURB-INTENT / 调整角色免打扰追问与按轮工具预载。重录 8 条会话 17 轮，自验通过，现有语料未触发角色主动性设置，请求快照无差异。
 - 2026-12-21 / N-FIX-WRITE-COPY-HISTORY-TRUNCATED-CLAIMS-IDENTICAL / 重录 8 条会话 17 轮，自验通过，快照零差异。write-file 和 read-then-write 回放的 Write 正文均为 34 字符，未触发历史摘要。超过阈值的请求变化由 messageBuild.microcompact.test.ts 的 544 字符用例覆盖。
+- 2026-12-21 / N-CONNECTOR-AGENTMAIL-PHASE2-WAIT-REPLY / sys-v257 adds mail_send.waitForReply for explicit inquiries. Re-recorded 8 conversations (17 turns) with zero drift; these fixtures do not load the direct mailbox schema. The isolated mailbox Web run exercises that schema separately.
