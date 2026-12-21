@@ -28,6 +28,8 @@ import { routeExternalSubagentExecution } from './subagentExecutionRouter';
 import { attachGuiTakeoverDisclosures } from './runtime/guiTakeoverDisclosure';
 import { compactSubagentMessages } from './subagentCompaction';
 import { SubagentContextProjection } from './subagentContextProjection';
+import { VISION_IMAGE } from '../../shared/constants/vision';
+import { flattenTransparentImagesInModelMessages } from '../services/media/visionImageAlpha';
 import { SUBAGENT_COMPACTION } from '../../shared/constants';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
 import { getPlanApprovalGate } from './planApproval';
@@ -604,6 +606,12 @@ export class SubagentExecutor {
         }
 
         const inferenceMessages = projectReadSubagentMessages(projectedMessages);
+        // Read projection copies the message envelope but shares its parts with history.
+        for (const message of inferenceMessages) {
+          if (Array.isArray(message.content)) message.content = message.content.map(part => ({ ...part }));
+        }
+        const prep = await flattenTransparentImagesInModelMessages(inferenceMessages, VISION_IMAGE.MAX_BYTES);
+        if (prep.total) logger.info(`[${config.name}] vision prep flattened ${prep.flattened}/${prep.total} images`);
         const providerMessages = buildInferenceMessages(inferenceMessages);
         const telemetryTurnStartedAt = Date.now();
         const currentTelemetryTurnNumber = ++telemetryTurnNumber;

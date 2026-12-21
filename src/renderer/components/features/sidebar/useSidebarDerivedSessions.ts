@@ -5,6 +5,7 @@ import type { AdminReviewQueueItem } from '@shared/contract/productClosure';
 import type { ProjectDetail } from '@shared/contract/project';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import type { CrossSessionSearchProjectScope, CrossSessionSearchResults, SessionReviewItemsRequest } from '@shared/ipc/types';
+import { useProjectNameStore } from '../../../stores/projectNameStore';
 import { isBlankNewSession, useSessionStore, type SessionWithMeta } from '../../../stores/sessionStore';
 import { useSessionUIStore, type TrajectoryReviewFilter } from '../../../stores/sessionUIStore';
 import { useAppStore } from '../../../stores/appStore';
@@ -652,6 +653,9 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
     () => overlaySpaceCatalogMeta(projectMetaById, collaborationSpaces),
     [collaborationSpaces, projectMetaById],
   );
+  useEffect(() => {
+    useProjectNameStore.getState().remember(projectMetaForDisplay);
+  }, [projectMetaForDisplay]);
   // 已归档空间的目录行只用在这里：详情没到也能认出它已归档，组连同会话一起隐藏；不进展示用的 meta。
   const workspaceGroupedSessions = useMemo(
     () => hideArchivedCollaborationSpaces(
