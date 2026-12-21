@@ -79,6 +79,45 @@ describe.each([true, false])('first delegated signal with collapsed=%s', collaps
   }));
 
   it.each([
+    ['请对照价格：https://vercel.com 和 https://netlify.com，只给我报价表', 'inline'],
+    ['请用托管浏览器调研三家供应商的官网并对照套餐价格，只给我报价表', 'inline'],
+    ['请用托管浏览器调研三家供应商的官网并对照各家的月费，只给我报价表', 'inline'],
+    ['请委派助手去官网修改通知设置', 'inline'],
+    ['请委派助手在后台调研三家供应商的官网并整理报价', 'inline'],
+    ['请把这两个页面并排对照给我看', 'show'],
+    ['请打开管理后台页面让我验收', 'show'],
+    ['请对照分析这两个页面给我看', 'show'],
+    ['请对照两家供应商的官网', 'show'],
+    ['请对照 https://vercel.com 和 https://netlify.com', 'inline'],
+    ['请对照价格：Vercel 和 Netlify，只给我报价表', 'inline'],
+    ['请在后台调研并把这两个页面并排给我看', 'show'],
+    ['请对照两个官网，只给我表格', 'inline'],
+    ['请在后台调研，打开两个页面让我看，再整理报价', 'show'],
+    ['Compare prices: https://vercel.com and https://netlify.com', 'inline'],
+    ['Please show these two pages side by side', 'show'],
+  ] as const)('routes first activity and managed startup for %s to %s', (content, expected) => {
+    const id = `activity-${collapsed}-${content}`;
+    useSessionStore.setState({ isHydratingSession: false, messages: [{ id, role: 'user', content, timestamp: 500 }] });
+    const reveal = shouldRevealBackgroundActivity(useSessionStore.getState());
+    useAppStore.getState().syncTaskWorkbenchForActivity(conversationId, reveal ? id : null);
+    const initial = { workbenchCollapsed: collapsed, activeWorkbenchTab: collapsed ? null : 'preview:slides.pptx' };
+    expect(useAppStore.getState()).toMatchObject(initial);
+
+    publish(surfaceSession({ id: 'activity', title: 'Activity' }));
+    const intent = { artifact: { kind: 'managed-browser' as const }, artifactSessionId: conversationId };
+    const show = expected === 'show';
+    expect(openSurfaceForArtifact(intent)).toEqual(show ? { view: 'browser' } : null);
+    expect(openSurfaceForArtifact(intent)).toBeNull();
+    expect(useAppStore.getState()).toMatchObject(show
+      ? { workbenchCollapsed: false, activeWorkbenchTab: 'browser' } : initial);
+    if (!show) {
+      const current: TraceTurn = { ...turn, turnId: id, nodes: [{ id, type: 'user', content, timestamp: 500 }] };
+      render(<TurnBrowserActivity turn={current} turns={[current]} conversationId={conversationId} />);
+      expect(screen.getByTestId('browser-activity')).toBeTruthy();
+    }
+  });
+
+  it.each([
     '请委派助手去官网修改通知设置',
     '请委派助手在后台调研三家供应商的官网并整理报价',
     '麻烦把管理后台的通知设置改成每周一次',
@@ -111,7 +150,7 @@ describe.each([true, false])('first delegated signal with collapsed=%s', collaps
     expect(useAppStore.getState().activeWorkbenchTab).toBe(collapsed ? null : 'preview:slides.pptx');
   });
 
-  it.each(['请委派助手在后台整理本地表格', '设计一个官网标志'])('reveals the ordinary task for %s', content => {
+  it.each(['请委派助手在后台整理本地表格', '设计一个官网标志', '请委派助手整理本地文件 deck.pptx'])('reveals the ordinary task for %s', content => {
     useAppStore.getState().syncTaskWorkbenchForActivity(conversationId, isBrowserTask(content) ? null : content);
     expect(useAppStore.getState().activeWorkbenchTab).toBe('overview');
     expect(useAppStore.getState().workbenchCollapsed).toBe(false);

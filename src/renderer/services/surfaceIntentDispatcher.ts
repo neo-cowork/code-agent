@@ -18,28 +18,49 @@ export function shouldRevealBackgroundActivity(state: Pick<ReturnType<typeof use
   return !prompt || browserIntent(prompt.content) === 'none';
 }
 
+// URLs identify sources. Mask their contents before looking for instructions or page nouns.
+const source = /https?:\/\/[^\s，。！？；、\u4e00-\u9fff]+|\b[\w-]+(?:\.[\w-]+)*\.(?!(?:pptx?|xlsx?|docx?|pdf|md|csv|txt)\b)[a-z]{2,}\b/gi;
+const page = /网页|页面|链接|网站|主页|首页|\b(?:pages?|links?|websites?|sites?|tabs?|admin portal)\b/i;
+const background = /后台|\bin the background\b|without opening/i;
+const delegated = /委派|委托|派助手|\bdelegate\b/i;
+const negated = /(?:不要|不用|无需|别|don't|do not|never|no need to)\s*(?:再|自动|auto[- ]?)?(?:打开|展示|显示|查看|并排|对照|比较|对比|标注|验收|给我看|让我看|open|show|compare|annotate|inspect|review)/i;
+const compare = /对照|比较|对比|\bcompare\b/i;
+const comparisonData = /价格|月费|报价|费用|条款|套餐|\b(?:prices?|costs?|fees?|quotes?|terms|plans?)\b/i;
+const derivedOutput = /(?:只给我|给我|整理|生成|输出).{0,12}(?:报价|表格|清单|报告)|\b(?:only|just|prepare|return)\b.{0,32}\b(?:table|quotes?|report)\b/i;
+
+function hasBrowserTarget(text: string): boolean {
+  return page.test(text) || /<url>|浏览器|\bbrowser\b/i.test(text);
+}
+
+function requestsView(clause: string): boolean {
+  // “Open in the background” describes an operation, not a request for focus.
+  if (negated.test(clause)) return false;
+  if (/给我看|让我看|并排.*(?:看|对照|比较|对比)|\bside by side\b/i.test(clause)) return true;
+  if (background.test(clause) || !hasBrowserTarget(clause)) return false;
+  if (/打开|标注|验收|\b(?:open|annotate|inspect|review)\b/i.test(clause)) return true;
+  // Showing a value taken from a page doesn't require exposing the browser.
+  return /展示|显示|查看|\bshow\b/i.test(clause) && !comparisonData.test(clause);
+}
+
 // Both the early task signal and the later managed session must agree on who owns focus.
 function browserIntent(prompt: string): 'none' | 'inline' | 'show' {
-  // A named admin console is the destination. Keep any separate background instruction intact.
-  const text = prompt.replace(/(?:管理|商家|商户|卖家|运营|店铺|网站|系统|管理员)后台|后台(?=页面|首页|(?:管理|演示|登录|设置|详情)页)|官方网站|官网/g, 'website');
-  const background = /后台|in the background|without opening/i.test(text);
-  const requests = text.split(/[,，。！？;；!?]|\.\s+|\bbut\b/i).filter(clause =>
-    !/(?:不要|不用|无需|别|don't|do not|never|no need to)\s*(?:再|自动|auto[- ]?)?(?:打开|展示|显示|查看|对照|标注|验收|open|show|compare|annotate|inspect|review)/i.test(clause),
-  );
-  const asksToView = /(?:打开|展示|显示|查看|标注|验收).{0,32}(?:https?:\/\/|网页|页面|链接|网站|website|浏览器|主页|首页|[\w-]+\.[a-z]{2,})|(?:网页|网站|website|页面).{0,16}(?:标注|验收)|\b(?:open|show|annotate|inspect|review)\b.{0,48}(?:https?:\/\/|\b(?:pages?|links?|websites?|sites?|browser|tabs?)\b|[\w-]+\.[a-z]{2,})/i;
-  // A site can be the source of a comparison. Require the page itself as the
-  // object, or a trailing request to compare the pages already named.
-  const pageComparison = /对照.{0,24}(?:(?:网页|页面|链接|网站|website|主页|首页)(?=\s*(?:$|和|与|并|再|吧|一下|给我看|让我看|供我|展示|的布局|的设计))|https?:\/\/|[\w-]+\.[a-z]{2,})|(?:网页|网站|website|页面|首页).{0,16}对照(?:分析)?(?:一下)?[吧\s]*$/i;
-  const englishPageComparison = /\bcompare\s+(?:(?!(?:on|from|at|across|between|via|using|of|for|in)\b)[\w-]+\s+){0,6}(?:(?:pages?|links?|websites?|sites?|tabs?)\b(?=\s*(?:[.]?$|and\b|with\b|of\b|side by side))|https?:\/\/|[\w-]+\.[a-z]{2,})/i;
-  if (!background && requests.some(clause =>
-    asksToView.test(clause) || pageComparison.test(clause) || englishPageComparison.test(clause),
-  )) return 'show';
-  // Even a suppressed viewing request must not cause the task tab to open instead.
-  const siteTask = /(?:用|启动|通过|在|去).{0,8}(?:浏览器|网页|网站|website)|(?:调研|浏览|访问|查找|核对|修改|调整|更改).{0,60}(?:浏览器|网页|网站|website|https?:\/\/)|(?:网页|网站|website).{0,24}(?:设置|配置|报价|价格|订单|调研)/i;
-  const englishSiteTask = /\b(?:research|visit|change|update|adjust|configure)\b.{0,60}(?:https?:\/\/|\b(?:websites?|sites?|admin portal)\b)|\b(?:websites?|sites?|admin portal)\b.{0,32}\bsettings\b/i;
+  const text = prompt.replace(source, '<url>')
+    .replace(/(?:管理|商家|商户|卖家|运营|店铺|网站|系统|管理员)后台|后台(?=页面|首页|(?:管理|演示|登录|设置|详情)页)|官方网站|官网/g, '网站');
+  const clauses = text.split(/[,，。！？;；!?]|\.\s+|\bbut\b/i);
+  const hasSource = hasBrowserTarget(text);
+  if (hasSource && clauses.some(requestsView)) return 'show';
+  const comparesData = compare.test(text) && comparisonData.test(text);
+  if ((hasSource || comparesData) && derivedOutput.test(text)) return 'inline';
+  if (hasSource && comparesData) return 'inline';
+  if (hasSource && (background.test(text) || delegated.test(text))) return 'inline';
+
+  // A plain comparison needs a page as its object. Bare source lists stay inline.
+  if (clauses.some(clause => !negated.test(clause) && compare.test(clause) && page.test(clause)
+    && !/\b(?:on|from|at|across|via|using)\b.*\b(?:sites?|websites?|pages?)\b/i.test(clause))) return 'show';
+  const siteTask = /(?:用|启动|通过|在|去).{0,8}(?:浏览器|网页|网站|website)|(?:调研|浏览|访问|查找|核对|修改|调整|更改).{0,60}(?:浏览器|网页|网站|website|<url>)|(?:网页|网站|website).{0,24}(?:设置|配置|报价|价格|订单|调研)/i;
+  const englishSiteTask = /\b(?:research|visit|change|update|adjust|configure)\b.{0,60}(?:<url>|\b(?:websites?|sites?|admin portal)\b)|\b(?:websites?|sites?|admin portal)\b.{0,32}\bsettings\b/i;
   const operation = /下载|填(?:写|报)?.{0,8}表|查(?:看|询)?订单|\b(?:download|fill (?:in |out )?(?:the |a )?form|check (?:my )?orders?|(?:use|using|via|in) (?:the |a )?(?:neo )?(?:managed )?(?:browser|chrome))/i;
-  const siteComparison = /(?:网页|网站|website|页面|首页).{0,16}对照|对照.{0,32}(?:网页|网站|website|页面|链接|主页|首页|https?:\/\/|[\w-]+\.[a-z]{2,})|\bcompare\b.{0,48}(?:https?:\/\/|\b(?:pages?|links?|websites?|sites?|tabs?)\b|[\w-]+\.[a-z]{2,})/i;
-  return asksToView.test(text) || siteComparison.test(text) || siteTask.test(text) || englishSiteTask.test(text) || operation.test(text)
+  return (hasSource && (compare.test(text) || negated.test(text))) || siteTask.test(text) || englishSiteTask.test(text) || operation.test(text)
     ? 'inline' : 'none';
 }
 
