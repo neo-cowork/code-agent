@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { createSwarmTraceStorageId } from '@shared/contract/swarm';
+import { createSwarmTraceStorageId, parseSwarmTraceStorageId } from '@shared/contract/swarm';
 import type { SwarmRunDetail } from '@shared/contract/swarmTrace';
 import { IPC_CHANNELS } from '@shared/ipc';
 import ipcService from '../services/ipcService';
@@ -19,7 +19,6 @@ export function useDurableSwarmRunDetail(sessionId: string | null): SwarmRunDeta
   useEffect(() => {
     let current = true;
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
-    setDetail(null);
     if (!sessionId) return () => { current = false; };
 
     const load = async (): Promise<void> => {
@@ -38,7 +37,8 @@ export function useDurableSwarmRunDetail(sessionId: string | null): SwarmRunDeta
         });
         storageRunId = runs[0]?.id;
       }
-      if (!storageRunId) return;
+      if (!current) return;
+      if (!storageRunId) { setDetail(null); return; }
       const next = await ipcService.invoke(IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL, {
         sessionId,
         runId: storageRunId,
@@ -65,5 +65,8 @@ export function useDurableSwarmRunDetail(sessionId: string | null): SwarmRunDeta
     };
   }, [activeRunId, activeSessionId, activeTreeId, refreshSignal, sessionId]);
 
+  if (!sessionId || detail?.run.sessionId !== sessionId) return null;
+  if (parseSwarmTraceStorageId(detail.run.id) && activeSessionId === sessionId && activeRunId && activeTreeId
+    && detail.run.id !== createSwarmTraceStorageId({ sessionId, runId: activeRunId, treeId: activeTreeId })) return null;
   return detail;
 }
