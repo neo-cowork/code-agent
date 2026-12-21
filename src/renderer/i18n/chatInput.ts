@@ -446,6 +446,8 @@ export const chatInputZh = {
     localMissingSelectedModel: '本机识别还缺你选的语音模型，「一键准备」只会下载默认模型。点「去换模型」，把「转写模型」换回默认的或已下载的，再试一次。', // copy-allow: ticket-specified button label 一键准备
     changeModelButton: '去换模型',
     localMissingFfmpeg: '这台电脑暂时没法在本机识别语音：缺少音频转换组件。可点「去配置语音转文字」改用云端识别。',
+    missingGroqKey: '说完再转写需要 Groq 密钥，你还没有填写。',
+    localUnavailableMissingGroqKey: '本机识别不可用，也还没有填写 Groq 密钥。',
     networkError: '网络连接失败，请检查网络后重试',
     genericError: '语音转文字失败，请重试',
     retryButton: '重试',
@@ -932,6 +934,8 @@ export const chatInputEn: typeof chatInputZh = {
     localMissingSelectedModel: 'Local recognition is missing the speech model you picked, and “Prepare” only downloads the default one. Click “Change model”, switch “Transcription model” back to the default or to one you already have, then try again.',
     changeModelButton: 'Change model',
     localMissingFfmpeg: 'Local recognition can’t run on this computer: an audio conversion component is missing. Click “Set up voice to text” to switch to cloud recognition.',
+    missingGroqKey: 'Transcribe after speaking needs a Groq API key, and none is saved yet.',
+    localUnavailableMissingGroqKey: "Local transcription isn't available and no Groq API key is saved yet.",
     networkError: 'Network connection failed — check your connection and retry',
     genericError: 'Voice to text failed — please retry',
     retryButton: 'Retry',

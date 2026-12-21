@@ -8,6 +8,8 @@
 // 内部 helpers (themes/parser/layouts/...) 保留在 src/host/tools/media/ppt/。
 // ============================================================================
 
+import { flattenImageAlphaForVision } from '../../../services/media/visionImageAlpha';
+import { getMimeTypeFromPath } from '../../../utils/imageUtils';
 import * as fs from 'fs';
 import * as path from 'path';
 import { resolveInputPath } from '../../utils/resolveInputPath';
@@ -302,9 +304,8 @@ export async function executePptGenerate(
     const vlmCallback: VlmCallback | undefined = zhipuApiKey
       ? async (prompt: string, imagePath: string): Promise<string> => {
           const imageData = fs.readFileSync(imagePath);
-          const base64 = imageData.toString('base64');
-          const ext = path.extname(imagePath).toLowerCase();
-          const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png';
+          const { bytes, mimeType: mime } = await flattenImageAlphaForVision(imageData, getMimeTypeFromPath(imagePath));
+          const base64 = bytes.toString('base64');
 
           ctx.logger.debug(
             `VLM request: file=${path.basename(imagePath)}, mime=${mime}, b64len=${base64.length}`,

@@ -1,7 +1,6 @@
 import { readFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
-import type { Route } from 'playwright';
 import { ARTIFACT_PREVIEW_HEALTH } from '../../../../shared/constants/previewHealth';
 import { WEB_SERVER_DEFAULTS } from '../../../../shared/constants/webServer';
 import { CONFIG_DIR_NEW } from '../../../../shared/constants/configDir';
@@ -10,7 +9,13 @@ import { createLogger } from '../../../services/infra/logger';
 import { getBrowserService } from '../../../services/infra/browserPool';
 import type { BrowserService } from '../../../services/infra/browserService';
 import {
-  collectArtifactPreviewHealthDiagnosticsFromPage,
+  buildWorkspaceFileUrl,
+  createWorkspaceResourceResolver,
+  isPathWithinBase,
+  normalizeBaseUrl,
+  type WebServerAccess,
+} from './workspaceResourceResolver';
+import {
   normalizeArtifactPreviewHealthDiagnostics,
   type ArtifactPreviewHealthOptions,
 } from './artifactPreviewHealthProbe';
@@ -22,7 +27,7 @@ import type { ArtifactPreviewHealthSummary } from './artifactPreviewHealth';
 const logger = createLogger('ArtifactPreviewHealth', { lane: 'browser' });
 
 export interface InAppArtifactPreviewHealthOptions extends ArtifactPreviewHealthOptions {
-  browserService?: Pick<BrowserService, 'withIsolatedPage'>;
+  browserService?: Pick<BrowserService, 'dispatchSessionCommand'>;
 }
 
 export class InAppArtifactPreviewHealthUnavailableError extends Error {
@@ -34,23 +39,6 @@ export class InAppArtifactPreviewHealthUnavailableError extends Error {
     super(message);
     this.name = 'InAppArtifactPreviewHealthUnavailableError';
   }
-}
-
-export interface WebServerAccess {
-  baseUrl: string;
-  token: string;
-  artifactUrl: string;
-  redactedArtifactUrl: string;
-  syntheticResourceBasePath: string;
-}
-
-function isPathWithinBase(targetPath: string, basePath: string): boolean {
-  const relativePath = path.relative(basePath, targetPath);
-  return relativePath === '' || (!relativePath.startsWith('..') && !path.isAbsolute(relativePath));
-}
-
-function normalizeBaseUrl(value: string): string {
-  return value.replace(/\/+$/, '');
 }
 
 function resolveWebServerBaseUrl(options: InAppArtifactPreviewHealthOptions): string {
@@ -88,13 +76,6 @@ async function readWebServerToken(options: InAppArtifactPreviewHealthOptions): P
     'webserver_token_missing',
     'webServer auth token is missing',
   );
-}
-
-export function buildWorkspaceFileUrl(baseUrl: string, filePath: string, token: string): string {
-  const url = new URL(WEB_SERVER_DEFAULTS.WORKSPACE_FILE_PATH, normalizeBaseUrl(baseUrl));
-  url.searchParams.set('path', filePath);
-  url.searchParams.set('token', token);
-  return url.href;
 }
 
 export function redactPreviewHealthUrl(value: string): string {
@@ -209,39 +190,6 @@ async function resolveWebServerAccess(
   return access;
 }
 
-export function createWorkspaceResourceRoute(args: {
-  artifactPath: string;
-  access: WebServerAccess;
-}): (route: Route) => Promise<boolean> {
-  const artifactDir = path.dirname(path.resolve(args.artifactPath));
-  const base = new URL(args.access.baseUrl);
-  const syntheticBasePath = args.access.syntheticResourceBasePath;
-
-  return async (route: Route): Promise<boolean> => {
-    let requestUrl: URL;
-    try {
-      requestUrl = new URL(route.request().url());
-    } catch {
-      return false;
-    }
-
-    if (requestUrl.origin !== base.origin) return false;
-    if (requestUrl.pathname === WEB_SERVER_DEFAULTS.WORKSPACE_FILE_PATH) return false;
-    const requestPath = decodeURIComponent(requestUrl.pathname);
-    if (requestPath !== syntheticBasePath && !requestPath.startsWith(`${syntheticBasePath}/`)) {
-      return false;
-    }
-
-    const relativeUrlPath = path.posix.relative(syntheticBasePath, requestPath);
-    const resourcePath = path.resolve(artifactDir, relativeUrlPath);
-    if (!isPathWithinBase(resourcePath, artifactDir)) return false;
-    await route.continue({
-      url: buildWorkspaceFileUrl(args.access.baseUrl, resourcePath, args.access.token),
-    });
-    return true;
-  };
-}
-
 export function isInAppArtifactPreviewHealthUnavailable(error: unknown): error is InAppArtifactPreviewHealthUnavailableError {
   return error instanceof InAppArtifactPreviewHealthUnavailableError;
 }
@@ -266,25 +214,20 @@ export async function runInAppArtifactPreviewHealth(
     url: access.redactedArtifactUrl,
   });
 
-  const diagnostics = await browserService.withIsolatedPage({
+  const raw = await browserService.dispatchSessionCommand({
+    op: 'isolatedPreviewDiagnostics',
+    url: access.artifactUrl,
+    timeoutMs,
+    viewports,
+    mainElementSelectors,
     viewport: { width: initialViewport.width, height: initialViewport.height },
     leaseOwner: 'artifact-preview-health',
     leaseTtlMs: ARTIFACT_PREVIEW_HEALTH.IN_APP_BROWSER_LEASE_TTL_MS,
-    route: createWorkspaceResourceRoute({ artifactPath: filePath, access }),
-    run: async (page) => normalizeArtifactPreviewHealthDiagnostics(
-      await collectArtifactPreviewHealthDiagnosticsFromPage({
-        page,
-        url: access.artifactUrl,
-        timeoutMs,
-        viewports,
-        mainElementSelectors,
-      }),
-      {
-        artifactPath: filePath,
-        webServerBaseUrl: access.baseUrl,
-        syntheticResourceBasePath: access.syntheticResourceBasePath,
-      },
-    ),
+  }, createWorkspaceResourceResolver({ artifactPath: filePath, access }));
+  const diagnostics = normalizeArtifactPreviewHealthDiagnostics(raw, {
+    artifactPath: filePath,
+    webServerBaseUrl: access.baseUrl,
+    syntheticResourceBasePath: access.syntheticResourceBasePath,
   });
 
   const findings = evaluateArtifactPreviewHealthDiagnostics(diagnostics);
