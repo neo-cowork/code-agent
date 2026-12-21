@@ -150,6 +150,8 @@ describe('AgentRunController 前台 needs-input 横幅', () => {
     [undefined, '需要授权'],
     ['   ', '需要授权'],
     ['New Session', '需要授权'],
+    ['Quarterly close', '需要授权'],
+    ['Q4 季度结算', '需要授权：Q4 季度结算'],
     [' **季度结算** ', '需要授权：季度结算'],
     ['账'.repeat(41), `需要授权：${'账'.repeat(39)}…`],
   ])('uses the fallback or cleans the local task title %s', (title, expected) => {

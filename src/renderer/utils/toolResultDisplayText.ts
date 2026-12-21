@@ -251,7 +251,13 @@ export function cleanToolResultDisplayText(
     }
   } else if (DIRECTORY_TOOL_NAMES.has(normalizedName)) {
     cleaned = cleanPaginationText(text, copy, true);
-    if (cleaned === '(empty page)') cleaned = copy.directoryEmpty;
+    if (
+      cleaned === '(empty page)'
+      || cleaned === '(empty — this task folder has no files yet)'
+      || cleaned === '(empty — this folder has no files yet)'
+    ) {
+      cleaned = copy.directoryEmpty;
+    }
   } else if (GREP_TOOL_NAMES.has(normalizedName)) {
     cleaned = cleanPaginationText(text, copy, true);
   }
