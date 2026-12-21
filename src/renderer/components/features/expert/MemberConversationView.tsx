@@ -16,6 +16,8 @@ import { ArrowLeft, Bot, Clock, Square, Wrench, Zap } from 'lucide-react';
 import { useSwarmStore } from '../../../stores/swarmStore';
 import { useMemberViewStore } from '../../../stores/memberViewStore';
 import { useAppStore } from '../../../stores/appStore';
+import { Button } from '../../primitives/Button';
+import { useTeamReadingStore } from '../../../stores/teamReadingStore';
 import { taskTeamScope, useTeamRecord } from '../../../hooks/useTeamRecord';
 import { useDurableSwarmRunDetail } from '../../../hooks/useDurableSwarmRunDetail';
 import { useAgentTreeSnapshot } from '../../../hooks/useAgentTreeSnapshot';
@@ -284,7 +286,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   const member = viewingNode?.background && standalone ? undefined : tracedMember;
   const team = taskTeamScope(sessionId, member?.record?.runId);
   const record = useTeamRecord(sessionId, member?.record?.runId, member?.record);
-  const last = record?.posts.findLast(post => post.memberId === viewingMemberId);
+  const last = record?.posts.filter(post => post.memberId === viewingMemberId).at(-1);
   const agent = member?.agent;
   // useSessionMembers 以持久化账本为状态真相源，而 contextSnapshot 只活在 stream 里
   // （账本不落它）。最近动作要的是「他此刻在干嘛」，所以这一项单独从 store 取实时的。
@@ -607,14 +609,20 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
 
       <div className="mx-auto max-w-3xl space-y-4 py-4 text-sm">
         {team && <section className="text-xs leading-6 text-zinc-300">
+          <p>{t.expert.teamRecord.duty} · {title}</p>
+          {member.record && <p>{t.expert.teamRecord.activity} · {t.expert.teamRecord.states[member.record.status]}</p>}
           <p>{t.expert.teamRecord.last} · {last ? t.expert.teamRecord.kinds[last.kind] + ' · ' + last.seq : t.expert.teamRecord.none}</p>
           <p>{t.expert.teamRecord.model}</p>
+          {record && last && <Button size="sm" variant="secondary" onClick={() => {
+            useTeamReadingStore.getState().jump(record.key, last.seq);
+            useAppStore.getState().openWorkbenchTab('experts', { source: 'user' });
+          }}>{t.expert.teamRecord.original} {last.seq}</Button>}
         </section>}
         <GuiTakeoverDisclosureRows disclosures={liveContextSnapshot?.guiDisclosures
           ?? agent.contextSnapshot?.guiDisclosures
           ?? snapshot?.nodes?.find((node) => node.id === viewingMemberId)?.guiDisclosures} />
         {/* 当前动作置顶高亮（S3）：最近一条动作 = 他此刻在干嘛 */}
-        {recentActions.length > 0 && (
+        {!team && recentActions.length > 0 && (
           <section data-testid="member-current-action">
             <div className="rounded-lg border border-badge-accent/40 bg-violet-500/10 px-3 py-2 text-xs text-zinc-200">
               {recentActions[0].label}
@@ -622,15 +630,15 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           </section>
         )}
 
-        <section data-testid="member-dispatched-task">
+        {!team && <section data-testid="member-dispatched-task">
           <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.receivedTask}</h3>
           <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
             {keepMarkdownImageLabels(agent.dispatchedTask ?? '') || text.noTask}
           </div>
-        </section>
+        </section>}
 
         {/* 过程可见（D2）：不再是「下发任务 → 黑箱 → 终局产出」，中间这段能滚动看见 */}
-        {(recentActions.length > 0 || !isTerminal) && (
+        {!team && (recentActions.length > 0 || !isTerminal) && (
           <section data-testid="member-recent-actions">
             <h3 className="mb-1 text-xs font-medium text-zinc-400">{memberText.recentActions}</h3>
             {recentActions.length === 0 ? (
@@ -689,12 +697,12 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           </section>
         )}
 
-        <section data-testid="member-final-output">
+        {!team && <section data-testid="member-final-output">
           <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.output}</h3>
           <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
             <MemberOutputMarkdown output={agent.finalOutput} fallback={text.noOutput} />
           </div>
-        </section>
+        </section>}
 
         <section data-testid="member-usage" className="flex items-center gap-3 text-[11px] text-zinc-500">
           <span className="inline-flex items-center gap-1"><Wrench className="h-3.5 w-3.5" />{interpolatePlural(text.tools, agent.toolCalls ?? 0)}</span>

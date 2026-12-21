@@ -20,14 +20,13 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
   const position = useTeamReadingStore(s => s.positions[key]) ?? initialReading;
   const save = useTeamReadingStore(s => s.save);
   const list = useRef<HTMLOListElement>(null);
-  const target = useRef<number | null>(null);
+  const target = position.target;
   const { member, sender, recipient, task, search, following, seen, top, back } = position;
   const latest = posts.at(-1)?.seq ?? 0;
   const filtered = Boolean(member || sender || recipient || task || search);
   const update = (patch: Partial<typeof position>) => save(key, { ...position, ...patch });
   const jump = (seq: number) => {
-    target.current = seq;
-    save(key, { ...initialReading, seen, following: false, back: back ?? position });
+    useTeamReadingStore.getState().jump(key, seq);
   };
   const describe = (post: TeamPost) => [
     titles.get(post.taskId), c.kinds[post.kind],
@@ -46,13 +45,13 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
   useLayoutEffect(() => {
     const node = list.current;
     if (!node) return;
-    if (target.current !== null) {
-      const item = node.querySelector<HTMLElement>(`[data-seq="${target.current}"]`);
-      target.current = null;
+    if (target !== undefined) {
+      const item = node.querySelector<HTMLElement>(`[data-seq="${target}"]`);
+
       if (item) {
-        item.focus({ preventScroll: true });
+        item.focus();
         node.scrollTop = item.offsetTop;
-        update({ top: node.scrollTop });
+        update({ top: node.scrollTop, target: undefined });
       }
     } else if (following) {
       node.scrollTop = node.scrollHeight;

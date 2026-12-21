@@ -1,0 +1,206 @@
+// @vitest-environment jsdom
+import React from 'react';
+import Database from 'better-sqlite3';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { applyDurableRunMigrationDraft } from '../../../src/host/services/core/database/migrations/durableRun';
+import { TeamRecordRepository } from '../../../src/host/services/core/repositories/TeamRecordRepository';
+import { createScopedSwarmAgentId, createScopedSwarmMessageId, createSwarmTraceStorageId, getSwarmRunScopeKey } from '../../../src/shared/contract/swarm';
+import type { TeamRecordQuery, TeamPost } from '../../../src/shared/contract/teamRecord';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { SessionAgentsPanel } from '../../../src/renderer/components/TaskPanel/SessionAgentsPanel';
+import { DecisionSlot } from '../../../src/renderer/components/features/chat/DecisionSlot';
+import { SessionMemberBar } from '../../../src/renderer/components/features/expert/SessionMemberBar';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useSwarmStore } from '../../../src/renderer/stores/swarmStore';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useTeamReadingStore } from '../../../src/renderer/stores/teamReadingStore';
+
+vi.unmock('better-sqlite3');
+const scope = (sessionId: string) => ({ sessionId, treeId: 'shared', runId: 'team_' + (sessionId === 'a' ? 'a' : 'b').repeat(32) });
+const roles = ['plan', 'explore', 'tester', 'documenter', 'distill', 'reviewer'];
+const id = (index: number, session = 'a') => createScopedSwarmAgentId(scope(session), 'agent_' + roles[index] + '_' + index);
+const ref = (seq: number, session = 'a') => createScopedSwarmMessageId(scope(session), 'public-' + seq);
+let db: Database.Database;
+let host: TeamRecordRepository;
+let broken = false;
+let plain = false;
+let otherRun = '';
+let reads: number[];
+function append(seq: number, patch: Partial<TeamPost> = {}, session = 'a') {
+  const target = scope(session);
+  const key = getSwarmRunScopeKey(target);
+  const owner = id((seq - 1) % 4 + 1, session);
+  const post: TeamPost = { seq, postId: ref(seq, session), kind: 'assign', memberId: undefined, taskId: owner,
+    workstreamId: target.runId, goalId: 'goal', audience: [owner], originalPostIds: [], recordedAt: seq, ...patch };
+  db.prepare('INSERT INTO team_handoffs VALUES(?,?,?,?)').run(target.runId, key, seq, String(seq));
+  db.prepare('INSERT INTO team_posts VALUES(?,?,?,?)').run(key, seq, post.postId, JSON.stringify(post));
+  db.prepare('UPDATE team_records SET last_seq=? WHERE scope=?').run(seq, key);
+}
+function seed() {
+  for (let seq = 1; seq <= 4; seq++) append(seq);
+  append(5, { kind: 'submit', memberId: id(1), audience: [id(2)], version: 'v1', originalPostIds: [ref(1)] });
+  append(6, { kind: 'return', memberId: id(2), taskId: id(1), audience: [id(1)], version: 'v1', originalPostIds: [ref(5)] });
+}
+const api = async (channel: string, query: TeamRecordQuery) => {
+  if (!query?.sessionId) return null;
+  const session = query.sessionId;
+  const storage = createSwarmTraceStorageId(otherRun ? { ...scope(session), runId: otherRun } : scope(session));
+  const run = { id: storage, sessionId: session, status: 'running', startedAt: Date.now(), totalTokensIn: 0, totalTokensOut: 0 };
+  if (channel === IPC_CHANNELS.SWARM_LIST_TRACE_RUNS) return plain ? [] : [run];
+  if (channel === IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL) return { run, events: [], agents: (otherRun.startsWith('single_') ? roles.slice(0, 1) : roles).map((role, i) => ({
+    agentId: id(i, session), runId: storage, name: role, role, status: i === 5 ? 'pending' : 'running',
+    toolCalls: 0, tokensIn: 0, tokensOut: 0, filesChanged: [],
+  })) };
+  if (channel === IPC_CHANNELS.SWARM_GET_TEAM_RECORD) {
+    reads.push(query.after ?? 0);
+    if (broken) throw new Error('private-note');
+    return host.read({ ...query, limit: 2 });
+  }
+  return null;
+};
+beforeEach(() => {
+  db = new Database(':memory:');
+  applyDurableRunMigrationDraft(db);
+  host = new TeamRecordRepository(db);
+  for (const session of ['a', 'b']) {
+    const target = scope(session);
+    db.prepare("INSERT INTO durable_runs(run_id,session_id,engine_kind,status,attempt,envelope_json,created_at,updated_at) VALUES(?,?,'agent_team','running',1,'{}',1,1)").run(target.runId, session);
+    db.prepare('INSERT INTO team_records VALUES(?,?,0,0)').run(getSwarmRunScopeKey(target), target.runId);
+  }
+  reads = [];
+  broken = plain = false;
+  otherRun = '';
+  vi.stubGlobal('codeAgentAPI', { invoke: api, on: () => () => {} });
+  useTeamReadingStore.setState({ positions: {} });
+  useAppStore.setState({ language: 'en', pendingPermissionRequest: null, queuedPermissionRequests: {} });
+  useSwarmStore.setState({ activeSessionId: undefined, activeRunId: undefined, activeTreeId: undefined, eventLog: [], agents: [] });
+  useSessionStore.setState({ currentSessionId: 'a', sessions: ['a','b'].map(session => ({
+    id: session, title: 'Brief', metadata: { teamLead: { roleId: 'plan', recipeId: 'brief', setAt: 1 } },
+  })) as ReturnType<typeof useSessionStore.getState>['sessions'] });
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); db.close(); });
+const history = () => screen.getByRole('region', { name: 'Public history' });
+const sequences = () => Array.from(history().querySelectorAll('li'), li => Number(li.dataset.seq));
+const sync = () => fireEvent(window, new Event('online'));
+const select = (label: string, value: string) => fireEvent.change(screen.getByRole('combobox', { name: label }), { target: { value } });
+
+it('drives the conversation and panel with six members, waiting distinct from active, and scoped totals', async () => {
+  seed();
+  useAppStore.setState({ language: 'zh' });
+  render(<><SessionMemberBar sessionId="a" /><SessionAgentsPanel /></>);
+  const summary = '0/5 · 4 人执行 · 1 人待命 · 6 条记录';
+  expect(await screen.findByText('全局 ' + summary)).toBeTruthy();
+  expect(screen.getByTestId('session-member-bar-collapsed').textContent).toContain(summary);
+  expect(screen.getByTestId('agents-panel-status-' + id(5)).textContent).toContain('待命');
+  select('成员', id(5));
+  expect(screen.getByText(/审阅员 6 · 0\/1/)).toBeTruthy();
+  expect(screen.getByText('全局 ' + summary)).toBeTruthy();
+  fireEvent.click(screen.getByText('清空筛选'));
+  expect(screen.queryByText(/审阅员 6 · 0\/1/)).toBeNull();
+  expect(document.body.textContent).not.toMatch(/swarm-agent|team_|private-note|submit|running/);
+});
+it('filters all four fields, restores the original position, reconciles dropped and reordered pushes and restart', async () => {
+  seed();
+  const view = render(<SessionAgentsPanel />);
+  await screen.findByText(/6 posts/);
+  expect(reads).toEqual(expect.arrayContaining([0, 2, 4]));
+  select('Sender', id(2));
+  select('Recipient', id(1));
+  select('Task', id(1));
+  const search = screen.getByRole('searchbox');
+  fireEvent.change(search, { target: { value: 'revision' } });
+  expect(sequences()).toEqual([6]);
+  fireEvent.click(screen.getByText('Original post 5'));
+  expect(document.activeElement?.getAttribute('data-seq')).toBe('5');
+  fireEvent.click(screen.getByText('Back to reading position'));
+  expect(sequences()).toEqual([6]);
+  fireEvent.click(screen.getByText('Clear filters'));
+  const list = within(history()).getByRole('list');
+  Object.defineProperties(list, { scrollHeight: { value: 400 }, clientHeight: { value: 80 } });
+  fireEvent.scroll(list, { target: { scrollTop: 25 } });
+  for (let i = 7; i <= 55; i++) append(i);
+  sync();
+  await screen.findByText(/55 posts/);
+  for (const lastEventAt of [90, 70]) act(() => useSwarmStore.setState({ activeSessionId: 'a', lastEventAt }));
+  expect(list.scrollTop).toBe(25);
+  expect(screen.getByText('First unread').closest('li')?.dataset.seq).toBe('7');
+  const expected = host.read(scope('a'));
+  expect(sequences().slice(0, 50)).toEqual(expected.posts.map(p => p.seq));
+  view.unmount();
+  render(<SessionAgentsPanel />);
+  await screen.findByText(/55 posts/);
+  expect(sequences()).toEqual(host.read({ ...scope('a'), limit: 100 }).posts.map(p => p.seq));
+  expect(within(history()).getByRole('list').scrollTop).toBe(25);
+});
+it('cross-session return rejects a foreign post even at the expected sequence', async () => {
+  seed();
+  append(1, { postId: ref(1) }, 'b');
+  render(<SessionAgentsPanel />);
+  await screen.findByText(/6 posts/);
+  select('Recipient', id(1));
+  act(() => useSessionStore.setState({ currentSessionId: 'b' }));
+  await screen.findByRole('region', { name: 'Public history' });
+  await waitFor(() => expect(screen.queryByText(/6 posts/)).toBeNull());
+  expect(sequences()).toEqual([]);
+  expect(screen.getByText('Some records are missing')).toBeTruthy();
+  act(() => useSessionStore.setState({ currentSessionId: 'a' }));
+  await screen.findByText(/6 posts/);
+  expect(sequences()).toEqual([1, 6]);
+});
+it('recomputes by revision, keeps separate tasks per owner, pins a return and an approval', async () => {
+  seed();
+  append(7, { taskId: 'second', audience: [id(1)] });
+  const request = { id: 'request', agentId: id(3), sessionId: 'a', tool: 'Read', type: 'file_read', details: { path: 'metrics.md' }, timestamp: 2 } as const;
+  useAppStore.setState({ pendingPermissionSessionId: 'a',
+    pendingPermissionRequest: { ...request, id: 'other', agentId: 'other', timestamp: 1 },
+    queuedPermissionRequests: { a: [request] } });
+  render(<><SessionAgentsPanel /><DecisionSlot /></>);
+  await screen.findByText(/0\/6 · 3 executing/);
+  const slot = screen.getByTestId('decision-slot');
+  expect(slot.dataset.permissionRequestId).toBe('other');
+  fireEvent.click(within(history()).getByRole('button', { name: /Needs your approval/ }));
+  expect(slot.dataset.permissionRequestId).toBe('request');
+  expect(document.activeElement?.closest('[data-permission-request-id]')).toBe(slot);
+  expect(document.activeElement?.tagName).toBe('BUTTON');
+  expect(within(history()).getByRole('button', { name: /Returned for revision/ })).toBeTruthy();
+  select('Member', id(1));
+  expect(screen.getByText(/Researcher 2 · 0\/2/)).toBeTruthy();
+  append(8, { kind: 'submit', taskId: id(1), memberId: id(1), audience: [id(2)], version: 'v2' });
+  append(9, { kind: 'accept', taskId: id(1), memberId: id(2), version: 'v2', originalPostIds: [ref(8)] });
+  sync();
+  await screen.findByText(/Researcher 2 · 1\/2/);
+  append(10, { kind: 'submit', taskId: id(1), memberId: id(1), audience: [id(2)], version: 'v3' });
+  append(11, { kind: 'accept', taskId: id(1), memberId: id(2), version: 'v2', originalPostIds: [ref(8)] });
+  sync();
+  await screen.findByText(/Researcher 2 · 0\/2/);
+  expect(screen.queryByRole('button', { name: /Returned for revision/ })).toBeNull();
+  expect(document.body.textContent).not.toMatch(/swarm-agent|private-note|v3|team_|复核/);
+});
+it('distinguishes empty, interrupted and missing history without exposing errors', async () => {
+  render(<SessionAgentsPanel />);
+  await screen.findByText('No public posts yet');
+  broken = true;
+  sync();
+  await screen.findByText('History interrupted');
+  expect(document.body.textContent).not.toContain('private-note');
+  broken = false;
+  append(2);
+  fireEvent.click(screen.getByText('Retry'));
+  await screen.findByText('Some records are missing');
+  expect(sequences()).toEqual([2]);
+});
+it('does not create a history for plain chat', async () => {
+  plain = true;
+  await act(async () => { render(<SessionAgentsPanel />); });
+  expect(screen.queryByRole('region', { name: 'Public history' })).toBeNull();
+  expect(reads).toEqual([]);
+});
+
+it.each(['single_helper', 'recipe'])('keeps %s on the ordinary member path', async run => {
+  otherRun = run;
+  render(<SessionAgentsPanel />);
+  await screen.findByTestId('agents-panel-open-' + id(0));
+  expect(screen.queryByRole('region', { name: 'Public history' })).toBeNull();
+  expect(reads).toEqual([]);
+});

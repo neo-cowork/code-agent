@@ -8,10 +8,14 @@ import { IPC_CHANNELS } from '@shared/ipc';
 import ipcService from '../services/ipcService';
 import { useSwarmStore } from '../stores/swarmStore';
 
+export function isTaskTeamRun(runId: string) {
+  return /^team_[a-f0-9]{32}$/.test(runId);
+}
+
 export function taskTeamScope(session: string | null, storageId?: string) {
   const scope = storageId && parseSwarmTraceStorageId(storageId);
   // Only stableAgentTeamRunId runs have a public record. Recipe and single traces do not.
-  return scope && scope.sessionId === session && /^team_[a-f0-9]{32}$/.test(scope.runId) ? scope : null;
+  return scope && scope.sessionId === session && isTaskTeamRun(scope.runId) ? scope : null;
 }
 
 interface Snapshot {
@@ -42,7 +46,7 @@ export function useTeamRecord(session: string | null, storageId: string | undefi
       busy = true;
       try {
         let after = cursor;
-        let next = new Map(committed);
+        let next = cursor ? new Map(committed) : new Map<number, TeamPost>();
         let incomplete = false;
         for (;;) {
           const page = await ipcService.invoke(IPC_CHANNELS.SWARM_GET_TEAM_RECORD, { ...target, after });
@@ -68,7 +72,7 @@ export function useTeamRecord(session: string | null, storageId: string | undefi
         const posts = [...next.values()].sort((a, b) => a.seq - b.seq);
         setSnapshot(old => old?.key === key && !old.failed && !incomplete && !old.incomplete
           && old.posts.length === posts.length ? old : { key, posts, incomplete, failed: false });
-        if (incomplete) committed.clear();
+
       } catch {
         if (!disposed) setSnapshot(old => ({ key, posts: old?.key === key ? old.posts : [], incomplete: true, failed: true }));
       } finally {

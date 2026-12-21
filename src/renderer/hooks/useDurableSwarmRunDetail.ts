@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { createSwarmTraceStorageId } from '@shared/contract/swarm';
+import { createSwarmTraceStorageId, parseSwarmTraceStorageId } from '@shared/contract/swarm';
 import type { SwarmRunDetail } from '@shared/contract/swarmTrace';
 import { IPC_CHANNELS } from '@shared/ipc';
 import ipcService from '../services/ipcService';
@@ -66,7 +66,7 @@ export function useDurableSwarmRunDetail(sessionId: string | null): SwarmRunDeta
   }, [activeRunId, activeSessionId, activeTreeId, refreshSignal, sessionId]);
 
   if (!sessionId || detail?.run.sessionId !== sessionId) return null;
-  if (activeSessionId === sessionId && activeRunId && activeTreeId
+  if (parseSwarmTraceStorageId(detail.run.id) && activeSessionId === sessionId && activeRunId && activeTreeId
     && detail.run.id !== createSwarmTraceStorageId({ sessionId, runId: activeRunId, treeId: activeTreeId })) return null;
   return detail;
 }
