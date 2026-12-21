@@ -401,6 +401,44 @@ describe('background subagent completion banner timing', () => {
     expect(loggerIncludes('Notification folded into digest', { count: 2 })).toBe(true);
   });
 
+  it('budgets the report wake and preserves six helper names under a long shared title', async () => {
+    const sessionId = 'weekly-wake';
+    const title = 'Weekly'.repeat(10);
+    sessionManagerHarness.getSession.mockResolvedValue({ id: sessionId, title, origin: { kind: 'manual' }, messages: [] });
+    mockSuccessfulWake('Weekly report ready.');
+    await settleBackgroundOnTaskComplete(sessionId, sessionId, {});
+    const registry = getBackgroundSubagentRegistry();
+    const names = ['Progress', 'Risks', 'Plan', 'Events', 'Costs', 'Owners', 'Dates'];
+    for (const displayName of names) {
+      const agentId = registry.spawn(async () => completionOutput(displayName), {
+        sessionId, title: 'Read the weekly report', displayName, completionKind: 'user_visible',
+        onComplete: scheduleBackgroundSubagentIdleWake,
+      });
+      await registry.await(agentId);
+      await settleBackgroundOnTaskComplete(sessionId, agentId, {}, () => false);
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    expect(notificationService.getRecentNotifications().map(item => item.title)).toEqual([
+      `Task completed - ${title}`, `Task completed - ${title}·Progress`,
+    ]);
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    const digest = notificationService.getRecentNotifications().at(-1);
+    expect(digest).toMatchObject({ type: 'digest', title: '6 more notifications', sessionIds: [sessionId] });
+    expect(digest?.body.length).toBeLessThanOrEqual(320);
+    const rows = digest?.body.split('\n') ?? [];
+    expect(rows[0]).toBe('6 notifications:');
+    expect(rows.slice(1).map(row => row.split('·').at(-1))).toEqual(names.slice(1));
+    expect(loggerIncludes('Notification folded into digest', { count: 6 })).toBe(true);
+  });
+
+  it('keeps the short name within the immediate title limit', async () => {
+    sessionManagerHarness.getSession.mockResolvedValue({ id: 'long', title: 'Weekly'.repeat(30), origin: { kind: 'manual' } });
+    await settleBackgroundOnTaskComplete('long', 'helper', { subTaskName: 'Risks' });
+    const [notice] = notificationService.getRecentNotifications();
+    expect(notice.title.length).toBeLessThanOrEqual(120);
+    expect(notice.title.endsWith('·Risks')).toBe(true);
+  });
+
   it('defers the helper banner and records the wake completion after the wake report', async () => {
     await runDeferredSuccessScenario('ordering');
 

@@ -795,7 +795,8 @@ export function createForegroundWake(
       });
       try {
         await withBackgroundCompletionWake(sessionId, () =>
-          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)), status === 'failed', task.id);
+          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)),
+        status === 'failed', task.id, status === 'completed' ? [{ id: task.id, name: task.shortName }] : undefined);
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;

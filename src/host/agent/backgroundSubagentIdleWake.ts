@@ -133,6 +133,12 @@ async function flushWake(sessionId: string): Promise<void> {
     });
     logger.info('Background subagent completion wake starting', { sessionId, agentIds: records.map((record) => record.agentId) });
     try {
+      const helpers = records.every(record => record.status === 'completed')
+        ? records.map(record => {
+          const agent = registry.getStatus(record.agentId);
+          return { id: record.agentId, name: agent?.displayName ?? agent?.title ?? record.title };
+        })
+        : undefined;
       await withBackgroundCompletionWake(sessionId, () => taskManager.startTask(
         sessionId,
         content,
@@ -153,7 +159,7 @@ async function flushWake(sessionId: string): Promise<void> {
         },
         messageMetadata,
         `background-subagent:${sessionId}:${Date.now()}`,
-      ));
+      ), false, undefined, helpers);
     } catch (error) {
       if (!(error instanceof RunSessionConflictError)) throw error;
       // The parent run that won admission reads these records and owns their report.

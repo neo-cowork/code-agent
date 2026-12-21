@@ -90,10 +90,21 @@ export async function settleBackgroundOnTaskComplete(
     logger.info('sub-task completion banner deferred to parent wake', { sessionId, eventKey });
     return;
   }
+  // A report-only wake runs on the parent session, but owns the helpers' notices.
+  const helpers = !isSubTask && !wakeFailed ? backgroundWakeForSession(sessionId)?.helpers : undefined;
+  if (helpers?.length) {
+    for (const helper of helpers) {
+      await notifyForegroundTaskComplete(sessionId, {
+        subTask: true, subTaskId: helper.id, subTaskName: helper.name, toolsUsed: data.toolsUsed,
+        summary: data.summary,
+      });
+    }
+    return;
+  }
   const child = isSubTask && !data.subTaskName ? getBackgroundSubagentRegistry().getStatus(eventKey) : undefined;
   const registryName = child?.sessionId === sessionId ? child.displayName ?? child.title : undefined;
   await notifyForegroundTaskComplete(sessionId, {
-    ...(isSubTask ? { subTask: true, subTaskName: data.subTaskName ?? registryName } : {}),
+    ...(isSubTask ? { subTask: true, subTaskId: eventKey, subTaskName: data.subTaskName ?? registryName } : {}),
     summary: group?.failureSummary ?? data.summary,
     duration,
     toolsUsed: data.toolsUsed,
@@ -103,7 +114,7 @@ export async function settleBackgroundOnTaskComplete(
 
 export async function notifyForegroundTaskComplete(
   sessionId: string,
-  data: { summary?: string; duration?: number; toolsUsed?: string[]; succeeded?: boolean; subTask?: boolean; subTaskName?: string },
+  data: { summary?: string; duration?: number; toolsUsed?: string[]; succeeded?: boolean; subTask?: boolean; subTaskId?: string; subTaskName?: string },
 ): Promise<void> {
   // A running role wake publishes its own summary; do not spend its notice budget here.
   if (isRoleWakeRunActive(sessionId)) {
@@ -127,7 +138,7 @@ export async function notifyForegroundTaskComplete(
   }, { userInitiated });
   const wake = backgroundWakeForSession(sessionId);
   if (wake?.taskId && data.succeeded === false) wake.failureNotified = true;
-  logger.info('Foreground completion notice processed', { sessionId, userInitiated, ...(data.subTask ? { subTask: true } : {}) });
+  logger.info('Foreground completion notice processed', { sessionId, userInitiated, ...(data.subTask ? { subTask: true, subTaskId: data.subTaskId } : {}) });
 }
 
 /**
