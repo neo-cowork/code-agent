@@ -6,9 +6,8 @@ export const setRoleProactivitySchema: ToolSchema = {
   description:
     "Change how often and about what a persistent role proactively reaches out to the user " +
     "(proactivity level, daily-brief schedule, quiet hours, include/exclude topics). " +
-    'Call this when the user says things like "以后每天只跟我说一次" / "别再提天气了". ' +
-    'For quiet hours, both times must come from the user. For "晚上十点后别打扰我", ask for the missing end time ' +
-    'by replying ONLY "免打扰到几点结束？" in plain chat. Do not guess, give examples or options, or call any tool. ' +
+    'Call this for "以后每天只跟我说一次" / "别再提天气了". For "晚上十点后别打扰我", ask for the missing end time with ONLY "免打扰到几点结束？" in plain chat. ' +
+    'Both times must come from the user. Do not guess, give examples or options, or call any tool while a time is missing. ' +
     'Once the user supplies the end time, combine it with the start from the conversation and call this tool. ' +
     'The change ALWAYS shows the user a confirmation card restating old -> new before anything is written. ' +
     'Ambiguous complaints such as "少烦我" / "太吵了" WITHOUT a concrete direction are NOT a change: ' +
@@ -43,12 +42,12 @@ export const setRoleProactivitySchema: ToolSchema = {
       add_exclude: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Topics the role must NEVER mention again (e.g. ["weather"]). Appended to existing exclusions.',
+        description: 'Topics the role must NEVER mention again (e.g. ["天气"]). Appended to existing exclusions.',
       },
       remove_exclude: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Topics to lift from the never-mention list (e.g. ["weather"]). Existing others are kept.',
+        description: 'Topics to lift from the never-mention list (e.g. ["天气"]). Existing others are kept.',
       },
       add_include: {
         type: 'array',
