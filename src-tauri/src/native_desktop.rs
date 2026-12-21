@@ -110,6 +110,7 @@ pub struct DesktopActivityEvent {
     battery_percent: Option<u8>,
     battery_charging: Option<bool>,
     screenshot_path: Option<String>,
+    screenshot_status: Option<String>,
     analyze_text: Option<String>,
     fingerprint: String,
 }
@@ -1580,6 +1581,47 @@ fn capture_screenshot_to_path(output_path: &PathBuf, silent: bool) -> Result<Scr
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScreenshotDecision {
+    Capture,
+    SkippedAway,
+    SkippedSensitive,
+    Paused,
+    Disabled,
+}
+
+fn collector_screenshot_decision(
+    capture_screenshots: bool,
+    is_sensitive: bool,
+    paused: bool,
+    session_state: Option<&str>,
+) -> ScreenshotDecision {
+    if !capture_screenshots {
+        ScreenshotDecision::Disabled
+    } else if is_sensitive {
+        ScreenshotDecision::SkippedSensitive
+    } else if paused {
+        ScreenshotDecision::Paused
+    } else if matches!(session_state, Some("idle" | "locked")) {
+        ScreenshotDecision::SkippedAway
+    } else {
+        ScreenshotDecision::Capture
+    }
+}
+
+impl ScreenshotDecision {
+    fn status(self, captured: bool) -> &'static str {
+        match self {
+            Self::Capture if captured => "captured",
+            Self::Capture => "failed",
+            Self::SkippedAway => "skipped_away",
+            Self::SkippedSensitive => "skipped_sensitive",
+            Self::Paused => "paused",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
 #[derive(Default)]
 struct ScreenshotBackoff {
     failures: u32,
@@ -1613,6 +1655,7 @@ impl ScreenshotBackoff {
 fn build_activity_event(
     snapshot: FrontmostContextSnapshot,
     fingerprint: String,
+    decision: ScreenshotDecision,
     screenshot_path: Option<String>,
 ) -> DesktopActivityEvent {
     DesktopActivityEvent {
@@ -1630,6 +1673,7 @@ fn build_activity_event(
         on_ac_power: snapshot.on_ac_power,
         battery_percent: snapshot.battery_percent,
         battery_charging: snapshot.battery_charging,
+        screenshot_status: Some(decision.status(screenshot_path.is_some()).to_owned()),
         screenshot_path,
         analyze_text: None,
         fingerprint,
@@ -2093,10 +2137,14 @@ pub fn desktop_start_collector(
             };
 
             if should_persist {
-                let screenshot_currently_paused = screenshot_backoff.is_paused(now_ms());
-                let should_capture = capture_screenshots && !is_sensitive && !screenshot_currently_paused;
+                let decision = collector_screenshot_decision(
+                    capture_screenshots,
+                    is_sensitive,
+                    screenshot_backoff.is_paused(now_ms()),
+                    snapshot.session_state.as_deref(),
+                );
 
-                let screenshot_path = if should_capture {
+                let screenshot_path = if decision == ScreenshotDecision::Capture {
                     // P0-1: Enforce disk quota before capturing
                     enforce_screenshot_disk_quota(&screenshot_dir_for_thread, max_screenshot_disk_mb);
 
@@ -2133,7 +2181,7 @@ pub fn desktop_start_collector(
                     None
                 };
 
-                let event = build_activity_event(snapshot.clone(), fingerprint.clone(), screenshot_path);
+                let event = build_activity_event(snapshot.clone(), fingerprint.clone(), decision, screenshot_path);
                 let events_file = match collector_event_file_for_date(&event_dir_for_thread) {
                     Ok(file) => file,
                     Err(error) => {
@@ -3371,6 +3419,68 @@ mod privacy_tests {
 #[cfg(test)]
 mod collector_screenshot_tests {
     use super::*;
+    use ScreenshotDecision::*;
+
+    fn decide(state: Option<&str>) -> ScreenshotDecision {
+        collector_screenshot_decision(true, false, false, state)
+    }
+
+    #[test]
+    fn active_captures() {
+        assert_eq!(decide(Some("active")), Capture);
+    }
+
+    #[test]
+    fn idle_skips_away() {
+        assert_eq!(decide(Some("idle")), SkippedAway);
+    }
+
+    #[test]
+    fn locked_skips_away() {
+        assert_eq!(decide(Some("locked")), SkippedAway);
+    }
+
+    #[test]
+    fn returning_from_idle_resumes_without_reset() {
+        let decisions = ["active", "idle", "active"].map(|state| decide(Some(state)));
+        assert_eq!(decisions, [Capture, SkippedAway, Capture]);
+    }
+
+    #[test]
+    fn missing_state_captures() {
+        assert_eq!(decide(None), Capture);
+    }
+
+    #[test]
+    fn existing_guards_apply_in_every_session_state() {
+        for state in [Some("active"), Some("idle"), Some("locked"), None] {
+            assert_eq!(collector_screenshot_decision(false, false, false, state), Disabled);
+            assert_eq!(collector_screenshot_decision(true, true, false, state), SkippedSensitive);
+            assert_eq!(collector_screenshot_decision(true, false, true, state), Paused);
+        }
+    }
+
+    #[test]
+    fn status_distinguishes_capture_results_and_skip_reasons() {
+        assert_eq!(Capture.status(true), "captured");
+        assert_eq!(Capture.status(false), "failed");
+        assert_eq!(SkippedAway.status(false), "skipped_away");
+        assert_eq!(SkippedSensitive.status(false), "skipped_sensitive");
+        assert_eq!(Paused.status(false), "paused");
+        assert_eq!(Disabled.status(false), "disabled");
+    }
+
+    #[test]
+    fn screenshot_status_is_camel_case_and_optional_on_old_events() {
+        let old = r#"{"id":"evt-1","capturedAtMs":1,"appName":"Test","fingerprint":"a"}"#;
+        let mut event: DesktopActivityEvent = serde_json::from_str(old).unwrap();
+        assert_eq!(event.screenshot_status, None);
+        event.screenshot_status = Some("skipped_away".to_owned());
+        let line = serde_json::to_string(&event).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(json["screenshotStatus"], "skipped_away");
+        assert!(json.get("screenshot_status").is_none());
+    }
 
     #[test]
     fn fifth_failure_pauses_for_one_hour_then_restarts_backoff() {
