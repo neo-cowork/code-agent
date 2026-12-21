@@ -54,6 +54,20 @@ describe('tool result display text', () => {
       .toBe('This folder is empty.');
   });
 
+  it.each([
+    '(empty — this task folder has no files yet)',
+    '(empty — this folder has no files yet)',
+  ])('localizes ListDirectory result %s after pagination cleanup', (message) => {
+    const input = `${message}\n\nnextOffset: null`;
+    expect(cleanToolResultDisplayText('ListDirectory', input, zhCopy)).toBe('这个文件夹是空的。');
+    expect(cleanToolResultDisplayText('ListDirectory', input, enCopy)).toBe('This folder is empty.');
+  });
+
+  it('preserves ListDirectory entries starting with an empty-looking filename', () => {
+    const listing = '(empty — this folder has no files yet).txt\nnotes.md';
+    expect(cleanToolResultDisplayText('ListDirectory', listing, zhCopy)).toBe(listing);
+  });
+
   it('humanizes pagination and drops only discovery next-read hints', () => {
     expect(cleanToolResultDisplayText('Glob', GLOB_PAGED_RESULT, enCopy)).toBe(
       GLOB_PAGED_RESULT
