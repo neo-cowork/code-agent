@@ -8,6 +8,7 @@ import { applySessionDelegationsSchema } from './schemaSessionDelegations';
 import { applyCloudRunLedgerSchema } from './schemaCloudRunLedger';
 import { applyCloudCronSchedulesSchema } from './schemaCloudCronSchedules';
 import { applyMailboxForwardRedoSchema } from './schemaMailboxForwardRedo';
+import { applyMailboxWaitsSchema } from './schemaMailboxWaits';
 import { applyMailboxFollowUpsSchema } from './schemaMailboxFollowUps';
 import { applyMailboxDigestSchema } from './schemaMailboxDigest';
 import { applyMailboxFollowUpMigrations } from './migrations';
@@ -774,6 +775,7 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
   // N-TRIGGER-OBSERVE-MODE：事件自动化执行档（带一次性迁移戳）+ 逐事件决策台账。
   applyCronEventDecisionsSchema(db, logger);
   applyMailboxFollowUpsSchema(db);
+  applyMailboxWaitsSchema(db);
   applyMailboxForwardRedoSchema(db);
   applyMailboxDigestSchema(db);
   applyMailboxFollowUpMigrations(db, logger);
