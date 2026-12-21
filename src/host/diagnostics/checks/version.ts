@@ -51,12 +51,13 @@ export async function checkAppVersion(): Promise<DoctorItem> {
     const language = readUiLanguage();
     const copy = doctorCopy(language);
     const cause = err instanceof Error ? err.message : String(err);
+    const showInDetails = language === 'zh' || /\b[A-Z][A-Z0-9]*(_[A-Z0-9]+)+\b/.test(cause);
     return {
       category: 'version',
       name: copy.names.appVersion,
       status: 'warn',
-      message: copy.version.checkFailed(cause),
-      ...(language === 'zh' && { details: cause, includeDetailsInText: true }),
+      message: copy.version.checkFailed(showInDetails ? '' : cause),
+      ...(showInDetails && { details: cause, includeDetailsInText: true }),
       suggestion: copy.version.checkFailedSuggestion(currentVersion),
       fix: { code: DOCTOR_FIX_CODES.OPEN_PROXY_HELP },
     };

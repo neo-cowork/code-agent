@@ -202,6 +202,13 @@ it('keeps the English version failure inline without duplicating the cause', asy
     expect(item.suggestion).toBe('Probably a network issue; safe to ignore. Current version v1.2.3');
     expect(item.details).toBeUndefined();
     expect(item.includeDetailsInText).toBeUndefined();
+
+    const code = 'NEO_UPDATE_ENDPOINT_BLOCKED';
+    updates.checkForUpdates.mockRejectedValueOnce(new Error(code));
+    const blocked = await checkAppVersion();
+    expect(blocked.message).toBe('Update check failed');
+    expect(blocked.details).toBe(code);
+    expect(formatDoctorMessage(blocked)).toContain(code);
   } finally {
     updates.language.mockReturnValue('zh');
   }

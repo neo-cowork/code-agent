@@ -335,7 +335,7 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       updateAvailable: (current, latest) => `Update available: ${current} → ${latest}`,
       updateSuggestion: 'Select "Check for updates" in Settings, or download the new version.',
       upToDate: (current) => `Up to date (v${current})`,
-      checkFailed: (message) => `Update check failed: ${message}`,
+      checkFailed: (message) => message ? `Update check failed: ${message}` : 'Update check failed',
       checkFailedSuggestion: (current) => `Probably a network issue; safe to ignore. Current version v${current}`,
     },
     mcp: {
