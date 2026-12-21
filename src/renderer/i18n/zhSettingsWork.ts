@@ -760,6 +760,8 @@ export const zhSettingsWork = {
           },
         },
         backgroundWriteBadge: '后台写入',
+        hiddenByFilter: '当前结果中没有所选记忆。清空搜索或调整筛选条件即可继续编辑。',
+        detailUpdated: '更新：{time}',
         selectToEdit: '选择一条记忆后编辑。',
         batchReview: {
           selection: '选择',

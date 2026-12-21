@@ -576,13 +576,7 @@ export const MemoryEntriesManager: React.FC<{
                 <input
                   type="checkbox"
                   checked={showArchived}
-                  onChange={(event) => {
-                    const checked = event.target.checked;
-                    setShowArchived(checked);
-                    if (!checked && selectedEntry?.status === 'archived') {
-                      setSelectedEntryId(entries.find((entry) => entry.status !== 'archived')?.id ?? null);
-                    }
-                  }}
+                  onChange={(event) => setShowArchived(event.target.checked)}
                   data-testid="memory-entry-show-archived"
                 />
                 {memoryText.entries.filters.showArchived}
@@ -713,7 +707,9 @@ export const MemoryEntriesManager: React.FC<{
                         </td>
                         <td className="px-3 py-3 align-top">
                           <div className="max-w-[340px] truncate text-sm font-medium text-zinc-200">{row.title}</div>
-                          <div className="mt-1 max-w-[380px] truncate text-zinc-500">{row.summary || row.id}</div>
+                          {row.summary && (
+                            <div className="mt-1 max-w-[380px] truncate text-zinc-500">{row.summary}</div>
+                          )}
                           {row.replacementHint && <div className="mt-1 max-w-[380px] text-zinc-400">{row.replacementHint}</div>}
                           {(() => {
                             const entry = entries.find((item) => item.id === row.id);
@@ -757,7 +753,7 @@ export const MemoryEntriesManager: React.FC<{
           </div>
 
           <div className="min-w-0 p-3">
-            {selectedEntry && draft ? (
+            {selectedEntry && draft && rows.some((row) => row.selected) ? (
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -770,7 +766,10 @@ export const MemoryEntriesManager: React.FC<{
                       <span className="truncate">{selectedEntry.source.kind === 'manual' ? MEMORY_ENTRY_ADD_COPY[language === 'en' ? 'en' : 'zh'].addedManually : getMemoryEntrySourceLabel(selectedEntry.source.sourceOfTruth, memoryText.sourceLabels)}</span>
                     </div>
                     <div className="mt-1 text-xs text-zinc-500" data-testid="memory-entry-detail-updated">
-                      {memoryText.entries.table.updated}: {formatMemoryEntryUpdatedAt(selectedEntry.updatedAt, Date.now(), memoryText.relativeDate, localeForLanguage(language))}
+                      {memoryText.entries.detailUpdated.replace(
+                        '{time}',
+                        formatMemoryEntryUpdatedAt(selectedEntry.updatedAt, Date.now(), memoryText.relativeDate, localeForLanguage(language)),
+                      )}
                     </div>
                   </div>
                   <button
@@ -962,7 +961,7 @@ export const MemoryEntriesManager: React.FC<{
               </div>
             ) : (
               <div className="flex h-40 items-center justify-center text-xs text-zinc-500">
-                {memoryText.entries.selectToEdit}
+                {selectedEntry ? memoryText.entries.hiddenByFilter : memoryText.entries.selectToEdit}
               </div>
             )}
           </div>

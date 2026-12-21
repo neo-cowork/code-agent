@@ -758,6 +758,8 @@ export const enSettingsWork = {
           },
         },
         backgroundWriteBadge: 'Background write',
+        hiddenByFilter: 'The selected memory is outside the current results. Clear the search or change filters to continue editing.',
+        detailUpdated: 'Updated: {time}',
         selectToEdit: 'Select a memory entry to edit.',
         batchReview: {
           selection: 'Selection',
