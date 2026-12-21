@@ -74,6 +74,50 @@ describe('TurnCard work detail policy', () => {
     useAppStore.setState({ disclosureLevel: 'standard', language: 'zh' });
   });
 
+  it.each([
+    ['numbers', '请把一至二十的中文数字逐行列出，不用工具。', '一 二 三 四 五 六 七 八 九 十 十一 十二 十三 十四 十五 十六 十七 十八 十九 二十'.split(' ').join('\n'), '最后单独回复「收到了」', '收到了'],
+    ['fruit', '请再逐行列出20种不同的水果，编号即可，不使用工具。', '苹果 梨 香蕉 葡萄 桃 杏 西瓜 草莓 蓝莓 柚子 橙子 芒果 荔枝 龙眼 樱桃 李子 椰子 木瓜 榴莲 菠萝'.split(' ').map((name, i) => `${i + 1}、${name}`).join('\n'), '另一个问题，3加5是多少？只答数字。', '8'],
+    ['single', '帮我看一下', '看完了。', '', ''],
+  ])('keeps %s answers in order on mount, history restore and fold changes', (kind, question, answer, followUp, reply) => {
+    const turn = completedTurn();
+    turn.nodes[0].content = question;
+    turn.nodes[2].content = answer;
+    const tools = kind !== 'numbers';
+    if (!tools) turn.nodes.splice(1, 1);
+    if (followUp) {
+      turn.nodes.push({
+        id: 'queued', type: 'user', content: followUp, timestamp: 30_100,
+        attachments: tools ? [{ id: 'file', name: 'notes.txt', type: 'file', category: 'text', mimeType: 'text/plain', size: 12 }] : [],
+      }, { id: 'reply', type: 'assistant_text', content: reply, timestamp: 30_200 });
+    }
+    for (const snapshot of [turn, structuredClone(turn)]) {
+      const view = renderLastTurn('simple', snapshot, false);
+      const checkPairs = () => {
+        const messages = view.container.querySelectorAll('[data-trace-node-type="user"], [data-trace-node-type="assistant_text"]');
+        const expected = [question, answer, followUp, reply].filter(Boolean);
+        expect(messages).toHaveLength(expected.length);
+        expected.forEach((part, index) => {
+          expect(messages[index].textContent?.replace(/\s/g, '')).toContain(part.replace(/\s/g, ''));
+        });
+        if (kind === 'fruit') expect(screen.getByText('notes.txt')).toBeTruthy();
+      };
+      checkPairs();
+      if (tools) {
+        expect(foldRow().getAttribute('aria-expanded')).toBe('false');
+        expect(screen.queryByTestId('tool-group-head-label')).toBeNull();
+        fireEvent.click(foldRow());
+        expect(toolGroupLabel()).toBeTruthy();
+        checkPairs();
+        fireEvent.click(foldRow());
+        expect(screen.queryByTestId('tool-group-head-label')).toBeNull();
+        checkPairs();
+      } else {
+        expect(screen.queryByRole('button', { name: /用时/ })).toBeNull();
+      }
+      view.unmount();
+    }
+  });
+
   it('a completed 3-node turn folds under simple but not standard', () => {
     const turn = completedTurn();
     expect(turn.nodes).toHaveLength(3);

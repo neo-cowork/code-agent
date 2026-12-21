@@ -147,7 +147,7 @@ export function ToolHeader({
         toolCall.stepLabel,
         {
           notRun: terminal.notRun,
-          skipped: toolCall.result?.userMessage !== undefined && terminal.skipped,
+          skipped: terminal.skipped,
           handedOff: terminal.handedOff,
           handoffTask,
           helperOutcomes: readHelperOutcomes(toolCall.result?.metadata),

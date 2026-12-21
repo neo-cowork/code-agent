@@ -104,12 +104,18 @@ export const TurnRail: React.FC<TurnRailProps> = ({ items, activeTurnId, onJump,
           <div
             id={previewId}
             role="tooltip"
-            className="pointer-events-none absolute right-8 top-1/2 w-64 -translate-y-1/2 rounded-lg border border-zinc-700/60 bg-zinc-900/95 px-3 py-2 text-xs shadow-lg backdrop-blur-sm"
+            className="pointer-events-none absolute right-8 top-1/2 max-h-[75vh] w-64 overflow-hidden break-words -translate-y-1/2 rounded-lg border border-zinc-700/60 bg-zinc-900/95 px-3 py-2 text-xs shadow-lg backdrop-blur-sm"
           >
             <div className="mb-0.5 text-[11px] tabular-nums text-badge-accent">{turnLabel(preview)}</div>
             <div className="text-zinc-100">{preview.prompt || turnLabel(preview)}</div>
-            {preview.queuedMessages.length > 0 && <div className="mt-1 text-zinc-400">{interpolatePlural(text.includesAdded, preview.queuedMessages.length, { n: preview.queuedMessages.length })}</div>}
             {preview.response && <div className="mt-1 text-zinc-400">{preview.response}</div>}
+            {preview.queuedMessages.length > 0 && <div className="mt-1 text-zinc-400">{interpolatePlural(text.includesAdded, preview.queuedMessages.length, { n: preview.queuedMessages.length })}</div>}
+            {preview.queuedMessages.map((message) => (
+              <div key={message.nodeId} className="mt-2">
+                <div className="text-zinc-100">{message.prompt || text.added}</div>
+                {message.response && <div className="text-zinc-400">{message.response}</div>}
+              </div>
+            ))}
           </div>
         )}
       </nav>
@@ -163,6 +169,7 @@ export const TurnRail: React.FC<TurnRailProps> = ({ items, activeTurnId, onJump,
                           >
                             <span className="shrink-0">{text.added} ·{' '}</span>
                             <span className="truncate">{message.prompt}</span>
+                            {message.response && <span className="truncate text-zinc-400">{message.response}</span>}
                           </Button>
                         </li>
                       ))}
