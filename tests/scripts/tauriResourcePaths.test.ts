@@ -43,6 +43,7 @@ const tauriConfigPath = join(repoRoot, 'src-tauri/tauri.conf.json');
 const BUILD_ARTIFACT_SOURCES = new Map<string, string>([
   ['../dist/web/webServer.cjs', 'npm run build:web'],
   ['../dist/web/webServer.bundle.cjs', 'npm run build:web'],
+  ['../dist/web/browserHost.cjs', 'npm run build:web'],
   ['../dist/web/control-plane-public-keys.json', 'npm run build:web'],
   ['../dist/native', 'npm run rebuild-native:system'],
   ['../dist/bundled-node', 'npm run rebuild-native:system'],

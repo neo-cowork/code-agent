@@ -42,11 +42,47 @@ export interface ReferenceScanOptions {
    * 死者自己的引用不应保住文件；分叉子会话复制去的同路径文本是活引用，照常计入）。
    */
   excludeSessionId?: string;
+  excludeDeletedSessions?: boolean;
 }
 
 /** 单引号转义（会话 id 是内部生成的形状，此处只做防御性转义） */
 function escapeSqlStringLiteral(value: string): string {
   return value.replace(/'/g, "''");
+}
+
+async function readRows(dbPath: string, sql: string): Promise<unknown[]> {
+  // 惰性 promisify：部分消费方测试对 child_process 做局部 vi.mock（不含 execFile），
+  // 在模块加载期解析该绑定会当场炸——只有真正扫描时才碰它。
+  const execFileAsync = promisify(execFile);
+  const { stdout } = await execFileAsync('sqlite3', ['-readonly', '-json', dbPath, sql], {
+    encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  const trimmed = stdout.trim();
+  if (!trimmed) return [];
+  const rows = JSON.parse(trimmed) as unknown;
+  if (!Array.isArray(rows)) {
+    throw new Error(`Retention query did not return a JSON array`);
+  }
+  return rows as unknown[];
+}
+
+// UNION 去重防止异常环路；沿完整父链走，只返回已删除的祖先。
+export async function getDeletedAncestorIds(dbPath: string, sessionId: string): Promise<string[]> {
+  const rows = await readRows(dbPath, `
+    WITH RECURSIVE ancestors(id) AS (
+      SELECT parent_session_id FROM sessions WHERE id = '${escapeSqlStringLiteral(sessionId)}'
+      UNION
+      SELECT s.parent_session_id FROM sessions s JOIN ancestors a ON s.id = a.id
+    )
+    SELECT s.id FROM sessions s JOIN ancestors a ON s.id = a.id WHERE s.is_deleted = 1
+  `);
+  return rows.map((row) => {
+    if (!row || typeof row !== 'object' || !('id' in row) || typeof row.id !== 'string') {
+      throw new Error('Invalid ancestor row');
+    }
+    return row.id;
+  });
 }
 
 /**
@@ -60,29 +96,20 @@ export async function collectReferenceText(
 ): Promise<string> {
   const chunks: string[] = [];
   const excludeSessionId = options?.excludeSessionId;
-  // 惰性 promisify：部分消费方测试对 child_process 做局部 vi.mock（不含 execFile），
-  // 在模块加载期解析该绑定会当场炸——只有真正扫描时才碰它。
-  const execFileAsync = promisify(execFile);
   for (const source of REFERENCE_SOURCES) {
     // 列名是本文件维护的白名单；needle 见文件头注释的约束。
     const like = source.columns
       .flatMap((column) => likeNeedles.map((needle) => `${column} LIKE '%${needle}%'`))
       .join(' OR ');
-    const exclusion = excludeSessionId !== undefined && source.sessionColumn
-      ? ` AND ${source.sessionColumn} <> '${escapeSqlStringLiteral(excludeSessionId)}'`
+    let exclusion = excludeSessionId !== undefined && source.sessionColumn
+      ? ` AND ${source.sessionColumn} IS NOT '${escapeSqlStringLiteral(excludeSessionId)}'`
       : '';
+    if (options?.excludeDeletedSessions && source.sessionColumn) {
+      exclusion += ` AND NOT EXISTS (SELECT 1 FROM sessions AS dead WHERE dead.id = ${source.table}.${source.sessionColumn} AND dead.is_deleted = 1)`;
+    }
     // LIKE 组必须括起来：AND 优先级高于 OR，裸拼会把排除条件只挂到最后一支 LIKE 上
     const sql = `SELECT ${source.columns.join(', ')} FROM ${source.table} WHERE (${like})${exclusion};`;
-    const { stdout } = await execFileAsync('sqlite3', ['-readonly', '-json', dbPath, sql], {
-      encoding: 'utf8',
-      maxBuffer: 256 * 1024 * 1024,
-    });
-    const trimmed = stdout.trim();
-    if (!trimmed) continue;
-    const rows = JSON.parse(trimmed) as unknown;
-    if (!Array.isArray(rows)) {
-      throw new Error(`${source.table} query did not return a JSON array`);
-    }
+    const rows = await readRows(dbPath, sql);
     for (const row of rows) {
       if (typeof row !== 'object' || row === null) continue;
       for (const value of Object.values(row as Record<string, unknown>)) {
