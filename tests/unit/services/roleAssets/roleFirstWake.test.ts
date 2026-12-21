@@ -576,7 +576,9 @@ describe('失败终态：runner 抛错 / 前置步骤抛错', () => {
       sourcesMode: 'connected',
       suggestions: [],
     });
-    expect(harness.automationRecordEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'failed' }));
+    await vi.waitFor(() => {
+      expect(harness.automationRecordEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'failed' }));
+    });
     // 快照（IPC 读路径）能区分失败与进行中
     expect(await getFirstWakeSnapshot('boom-role')).toMatchObject({
       state: 'failed',
@@ -652,7 +654,9 @@ describe('失败终态：runner 抛错 / 前置步骤抛错', () => {
       suggestions: [],
       failureReason: 'empty_first_wake_output',
     });
-    expect(harness.automationRecordEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'failed' }));
+    await vi.waitFor(() => {
+      expect(harness.automationRecordEvent).toHaveBeenCalledWith(expect.objectContaining({ event: 'failed' }));
+    });
 
     // 失败态可走既有 retryFirstWake 恢复动作重看
     expect(await retryFirstWake('empty-output-role', {
