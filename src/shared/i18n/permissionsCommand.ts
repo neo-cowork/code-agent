@@ -126,6 +126,7 @@ function permissionTraceLabel(language: Language, finalOutcome: string): string 
 
 function permissionReasonLabel(language: Language, reason: string): string {
   const table: Record<string, string> = reasonLabels[language];
+  if (reason === reasonLabels.zh['safe-command']) return table['safe-command'];
   if (has(table, reason)) return table[reason];
   const generic = language === 'zh' ? '按系统规则' : 'system rule';
   const looksLikeId = /^[a-z0-9_:.-]+$/i.test(reason);
