@@ -151,6 +151,30 @@ describe('undelivered note never shows machine absolute paths', () => {
     }
   });
 
+  it.each([
+    ['../out/report.md', 'report.md'],
+    ['draft/../../out/report.md', 'report.md'],
+    ['draft/../reports/report.md', 'reports/report.md'],
+    ['..\\out\\report.md', 'report.md'],
+  ])('displays %s as %s after resolving parent segments', async (claimed, expected) => {
+    const workingDirectory = path.join(workRoot, 'workspace');
+    mkdirSync(workingDirectory, { recursive: true });
+    const file = path.resolve(workingDirectory, claimed);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, '');
+    const result = await runDeliverableDiskCheckGate({
+      workingDirectory,
+      messages: [userRequest('整理成报告'), writeActivity(file, false)],
+      finalText: `已生成 \`${claimed}\`，请查收。`,
+      repairsUsed: 1,
+    });
+    if (result.action !== 'pass') throw new Error('expected pass');
+    expect(result.check.claims[0].claimed).toBe(claimed);
+    expect(result.content).not.toContain(claimed);
+    expect(result.content).toContain(`- ${expected}（文件为空）`);
+    expectNoPathLeak(result.content);
+  });
+
   it('relative claim and bare file name are shown unchanged', async () => {
     const result = await runDeliverableDiskCheckGate({
       workingDirectory: workRoot,

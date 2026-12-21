@@ -861,13 +861,13 @@ function sanitizeNoteFragment(fragment: string): string {
 }
 
 /**
- * 用户可见说明里的文件显示名：相对路径/裸文件名原样；绝对、`~`、盘符路径改成工作区相对路径，
+ * 用户可见说明里的文件显示名：相对路径/裸文件名原样；绝对、`~`、盘符及含 `..` 段的路径改成工作区相对路径，
  * 工作区外只留文件名——不外露机器目录结构。
  */
 function noteDisplayName(claim: { claimed: string; resolved: string }, workingDirectory: string): string {
-  if (!/^(?:[/\\~]|[A-Za-z]:[\\/])/.test(claim.claimed)) return claim.claimed;
-  const rel = relative(workingDirectory, claim.resolved);
-  if (rel && !rel.startsWith('..') && !isAbsolute(rel) && !/^[A-Za-z]:/.test(rel)) return rel.replace(/\\/g, '/');
+  if (!/^(?:[/\\~]|[A-Za-z]:[\\/])/.test(claim.claimed) && !claim.claimed.split(/[\\/]/).includes('..')) return claim.claimed;
+  const rel = relative(workingDirectory, claim.resolved.replace(/\\/g, '/')).replace(/\\/g, '/');
+  if (rel && rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel) && !/^[A-Za-z]:/.test(rel)) return rel;
   return claim.resolved.split(/[\\/]/).filter(Boolean).pop() ?? claim.claimed;
 }
 
