@@ -577,7 +577,7 @@ interface SessionTitleLog {
 }
 
 const META_OPENER = /^(?:(?:today['’]s date|today is|the user|user wants|i need|i will|let me|okay)\b|好的|用户|今天是)/i;
-const TITLE_DATE = /(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{4}\/\d{2}\/\d{2})(?!\d)|\d{4}年\d{1,2}月\d{1,2}日|\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?!\d)/gi;
+const TITLE_DATE = /(?<!\d)(?:\d{4}-\d{1,2}-\d{1,2}|\d{4}\/\d{1,2}\/\d{1,2})(?!\d)|\d{4}年\d{1,2}月\d{1,2}日|\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?!\d)/gi;
 
 function titleRejection(title: string, source: string): string | undefined {
   if (stripShellCommandFragments(title) !== title) return 'title contains shell command';

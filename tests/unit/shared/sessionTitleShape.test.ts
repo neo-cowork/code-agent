@@ -24,6 +24,20 @@ describe('session title shape', () => {
     expect(warn).toHaveBeenCalledWith('title not title-shaped -> rule summary', { title: reasoning });
   });
 
+  it.each(['2026-5-21', '2026-05-2', '2026/5/2', '2026/05/2'])('checks literal date %s even without padding', async date => {
+    const title = `Report reminder ${date}`;
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const ask = vi.fn(async (strict: boolean) => ({ title: strict ? valid : title }));
+    expect(await resolveSessionTitle(source, 'en', ask, log)).toBe(valid);
+    expect(ask.mock.calls).toEqual([[false], [true]]);
+    const repeat = vi.fn(async () => ({ title }));
+    expect(await resolveSessionTitle(source, 'en', repeat, log)).toBe('add a reminder');
+    expect(repeat).toHaveBeenCalledTimes(2);
+    repeat.mockClear();
+    expect(await resolveSessionTitle(`Send a report on ${date}`, 'en', repeat, log)).toBe(title);
+    expect(repeat).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     "Today's date", 'Today is Friday', 'The user asks', 'User wants reports', 'I need reports',
     'I will check', 'Let me check', 'Okay, reports', '好的，周报', '用户想看周报', '今天是周五',
