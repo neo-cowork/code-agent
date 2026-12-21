@@ -206,7 +206,7 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v251: answer in place after skipped read-only shell checks.
 // sys-v252: ground task notification guidance in settings lookup results.
 // sys-v253: ask for missing quiet hours and keep Chinese topic examples for literal exclusion matching.
-export const PROMPT_VERSION = 'sys-v253' as const;
+export const PROMPT_VERSION = 'sys-v254' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
