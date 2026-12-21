@@ -630,7 +630,8 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           </section>
         )}
 
-        {!team && <section data-testid="member-dispatched-task">
+        {/* Task Team rows are metadata only, so hide empty placeholders there, never delivered text. */}
+        {(!team || agent.dispatchedTask) && <section data-testid="member-dispatched-task">
           <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.receivedTask}</h3>
           <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
             {keepMarkdownImageLabels(agent.dispatchedTask ?? '') || text.noTask}
@@ -697,7 +698,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           </section>
         )}
 
-        {!team && <section data-testid="member-final-output">
+        {(!team || agent.finalOutput) && <section data-testid="member-final-output">
           <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.output}</h3>
           <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
             <MemberOutputMarkdown output={agent.finalOutput} fallback={text.noOutput} />

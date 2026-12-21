@@ -11,6 +11,8 @@ import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import { SessionAgentsPanel } from '../../../src/renderer/components/TaskPanel/SessionAgentsPanel';
 import { DecisionSlot } from '../../../src/renderer/components/features/chat/DecisionSlot';
 import { SessionMemberBar } from '../../../src/renderer/components/features/expert/SessionMemberBar';
+import { MemberConversationView } from '../../../src/renderer/components/features/expert/MemberConversationView';
+import { useMemberViewStore } from '../../../src/renderer/stores/memberViewStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useSwarmStore } from '../../../src/renderer/stores/swarmStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -26,6 +28,7 @@ let host: TeamRecordRepository;
 let broken = false;
 let plain = false;
 let otherRun = '';
+let report = '';
 let reads: number[];
 function append(seq: number, patch: Partial<TeamPost> = {}, session = 'a') {
   const target = scope(session);
@@ -50,7 +53,7 @@ const api = async (channel: string, query: TeamRecordQuery) => {
   if (channel === IPC_CHANNELS.SWARM_LIST_TRACE_RUNS) return plain ? [] : [run];
   if (channel === IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL) return { run, events: [], agents: (otherRun.startsWith('single_') ? roles.slice(0, 1) : roles).map((role, i) => ({
     agentId: id(i, session), runId: storage, name: role, role, status: i === 5 ? 'pending' : 'running',
-    toolCalls: 0, tokensIn: 0, tokensOut: 0, filesChanged: [],
+    toolCalls: 0, tokensIn: 0, tokensOut: 0, filesChanged: [], ...(i === 1 && report ? { finalOutput: report } : {}),
   })) };
   if (channel === IPC_CHANNELS.SWARM_GET_TEAM_RECORD) {
     reads.push(query.after ?? 0);
@@ -70,7 +73,7 @@ beforeEach(() => {
   }
   reads = [];
   broken = plain = false;
-  otherRun = '';
+  otherRun = report = '';
   vi.stubGlobal('codeAgentAPI', { invoke: api, on: () => () => {} });
   useTeamReadingStore.setState({ positions: {} });
   useAppStore.setState({ language: 'en', pendingPermissionRequest: null, queuedPermissionRequests: {} });
@@ -304,4 +307,17 @@ it('clears a hand-off once the downstream task finishes without returning it', a
   await screen.findByText(/6 posts/);
   expect(within(history()).getByRole('status').textContent).toContain('2/5');
   expect(screen.getByText('Deliverables · 2/5').parentElement?.textContent).toContain('Task 1 · Researcher 2 · Submitted');
+});
+
+it('keeps a delivered member report on the team path and drops only empty placeholders', async () => {
+  seed();
+  report = 'Median visits: 7, from metrics.md';
+  useMemberViewStore.setState({ viewingMemberId: id(1) });
+  render(<MemberConversationView sessionId="a" />);
+  expect((await screen.findByTestId('member-final-output')).textContent).toContain(report);
+  expect(screen.queryByTestId('member-dispatched-task')).toBeNull();
+  act(() => useMemberViewStore.setState({ viewingMemberId: id(3) }));
+  await screen.findByText(/Last public statement/);
+  expect(screen.queryByTestId('member-final-output')).toBeNull();
+  expect(screen.queryByTestId('member-dispatched-task')).toBeNull();
 });
