@@ -115,6 +115,8 @@ describe('wake advance signals', () => {
 
   it.each([
     '周报仍列着未完成事项。这些待办由其他人负责，不是我能本地完成或验证的动作。',
+    '周报留有未完成事项。这些待办都指派给具体的人，不是我在本地能完成或验证的动作。',
+    '这些待办由项目组负责，我这边没有可以在本地一步做完并验证的动作。',
     'These TODOs are assigned to the team. There is no action for me.',
   ])('distinguishes a reported backlog from a separate assignment: %s', (reply) => {
     expect(infer(reply, '无遗留 TODO')).toBeNull();
