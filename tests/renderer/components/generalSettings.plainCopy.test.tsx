@@ -92,6 +92,22 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe.each(['zh', 'en'] as const)('Permissions & Safety copy (%s)', (language) => {
+  it('shows the default isolation condition in the first cell and wraps both summary captions', async () => {
+    await renderPermissions(language);
+    const mode = copy[language].permissionModes.default;
+    const cell = screen.getByText(mode.title, { selector: 'td div' }).closest('td')!;
+    expect(cell.cellIndex).toBe(0);
+    expect(within(cell).getByText(mode.description).textContent).toContain(
+      language === 'zh' ? '不能隔离时先问你' : "If a command can't be isolated, Neo asks first",
+    );
+    for (const text of [mode.operationScope, mode.description]) {
+      const caption = screen.getByTitle(text);
+      expect(caption.textContent).toBe(text);
+      expect(caption.classList.contains('truncate')).toBe(false);
+      expect(caption.classList.contains('break-words')).toBe(true);
+    }
+  });
+
   it.each(diagnosticCases)('renders the sandbox pack copy when $name', async ({ state, item }) => {
     useDoctorStore.setState({
       report: {

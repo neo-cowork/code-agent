@@ -45,6 +45,13 @@ const CASES = [
 afterEach(cleanup);
 
 describe.each(CASES)('default tier menu line ($language)', (c) => {
+  it('keeps the same three conditions in the default settings description', () => {
+    const { description } = c.bundle.settings.general.permissions.permissionModes.default;
+    expect(description).toContain(c.language === 'zh'
+      ? '运行安全的只读命令不打扰你。其他命令仅在能隔离、只影响这个文件夹且符合安全规则时直接做，不能隔离时先问你'
+      : "runs safe read-only commands in the work folder without asking. Other commands run without asking only when they can be isolated, affect only this folder and pass the safety rules. If a command can't be isolated, Neo asks first");
+  });
+
   it('shows the read-only, isolated-command and no-isolation conditions under the default tier title', async () => {
     useAppStore.setState({ language: c.language });
     useSessionStore.setState({ currentSessionId: 's1' });
