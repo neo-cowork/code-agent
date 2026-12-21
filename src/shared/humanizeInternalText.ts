@@ -164,7 +164,8 @@ const ABBREVIATED_HOME_PATH_RE =
   /(?<![\w./~:-])\/(?:Users|home)\/(?:\.\.\.|…)\/(?:[^\s"'`<>|,;:=，。；：、（）()[\]{}!?！？/]+\/)*([^\s"'`<>|,;:=，。；：、（）()[\]{}!?！？/]+?)(?=\/?\.?(?:[\s"'`<>|,;:=，。；：、（）()[\]{}!?！？]|$))/g;
 // Tools named after ordinary verbs are relabelled only where the text says it calls them.
 const VERB_TOOL_IN_TOOL_PHRASE_RE = /\b(Read|Edit|Write)(?=[ \t]+tool\b)/g;
-const VERB_TOOL_AFTER_CALL_RE = /\b((?:[Uu]s(?:e|ing)|[Cc]all(?:ing)?|[Vv]ia|[Ww]ith)[ \t]+)(Read|Edit|Write)\b(?=[ \t]+(?:to|on|for|again|once)\b|[ \t]*(?:[.,;:!?)]|$))/gm;
+// A capitalised word or hyphen after the name (`Use Read Receipts`, `with Read-only`) keeps it as ordinary prose.
+const VERB_TOOL_AFTER_CALL_RE = /\b((?:[Uu]s(?:e|ing)|[Cc]all(?:ing)?|[Vv]ia|[Ww]ith)[ \t]+)(Read|Edit|Write)\b(?!-|[ \t]+[A-Z])/g;
 const PATH_SPAN_DELIMITERS = new Set([
   '"', "'", '`', '<', '>', '|',
   ',', ':', ';', '=',
