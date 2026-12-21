@@ -49,7 +49,7 @@ async function failedBoot() {
   expect(useSessionListLoadStore.getState().error).toBe(true);
   expect(useSessionStore.getState().currentSessionId).toBeNull();
   load.mockClear();
-  const original = transport.fetchMock.getMockImplementation()!;
+  const original = transport.fetchMock.getMockImplementation() as typeof fetch;
   transport.fetchMock.mockImplementation(async (input, init) => {
     const url = String(input);
     const ok = (data: unknown) => new Response(JSON.stringify({ success: true, data }));
