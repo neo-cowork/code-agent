@@ -43,8 +43,12 @@ async function seedDeclinedTask() {
   manager.startBackgroundTask.mockClear();
 }
 
-async function settle(commands: string[], prior?: { turnId: string; traceId?: string }) {
-  const prompt = '请简要说明我刚才拒绝的下载发生了什么';
+async function settle(
+  commands: string[],
+  prior?: { turnId: string; traceId?: string },
+  prompt = '请简要说明我刚才拒绝的下载发生了什么',
+  lookup = 'task_status',
+) {
   const turn = TurnState.forTest({} as never);
   turn.beginRun(prompt);
   turn.beginTurn('follow-up', 'iteration');
@@ -52,13 +56,14 @@ async function settle(commands: string[], prior?: { turnId: string; traceId?: st
     { id: 'question', role: 'user', content: prompt, timestamp: 1 },
   ];
   if (prior) {
+    const output = lookup === 'task_status' ? detail : 'notes.txt';
     messages.push({
       id: 'lookup', role: 'assistant', content: '', timestamp: 2,
-      toolCalls: [{ id: 'lookup-call', name: 'task_status', arguments: {} }],
+      toolCalls: [{ id: 'lookup-call', name: lookup, arguments: {} }],
     }, {
-      id: 'status', role: 'tool', content: detail, timestamp: 3,
+      id: 'status', role: 'tool', content: output, timestamp: 3,
       metadata: { correlation: prior },
-      toolResults: [{ toolCallId: 'lookup-call', success: true, output: detail, duration: 1 }],
+      toolResults: [{ toolCallId: 'lookup-call', success: true, output, duration: 1 }],
     });
   }
   const ctx = {
@@ -129,6 +134,15 @@ describe('foreground read-only shell checks', () => {
     expect(tasks.map((task) => task.status)).toEqual(['cancelled', 'running']);
     expect(manager.startBackgroundTask).toHaveBeenCalledTimes(1);
     expect(injectSystemMessage).not.toHaveBeenCalled();
+  });
+
+  it('hands off an explicit read after an unrelated lookup despite an old cancellation', async () => {
+    await seedDeclinedTask();
+    expect(isKnownSafeCommand('cat notes.txt')).toBe(true);
+    const { result, tasks } = await settle(['cat notes.txt'], { turnId: 'follow-up' }, 'Run cat notes.txt', 'Glob');
+    expect(result).toBe('break');
+    expect(tasks.map((task) => task.status)).toEqual(['cancelled', 'running']);
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(1);
   });
 
   it('does not classify deletion as a check', () => {
