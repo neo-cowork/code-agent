@@ -1,3 +1,6 @@
+import type { TeamWakeNotices } from './teamWakeNotices';
+import type { RunRehydrationPlan } from '../runtime/durableRunStores';
+import type { RunRegistry } from '../runtime/runRegistry';
 import { createLogger } from '../services/infra/logger';
 import { createHash } from 'node:crypto';
 import type { PendingOperation, RunOwnerLease } from '../../shared/contract/durableRun';
@@ -91,6 +94,7 @@ class Controller implements AgentTeamDurableController {
   private readonly terminalWrites = new Map<string, Promise<void>>();
   private serial: Promise<void> = Promise.resolve();
   private generation = 0;
+  private notices?: TeamWakeNotices;
   private committed?: { state: AgentTeamCheckpointState; operations: PendingOperation[] };
   private terminalized = false;
   private terminalPromise?: Promise<void>;
@@ -105,7 +109,7 @@ class Controller implements AgentTeamDurableController {
     private readonly parentHost: AgentTeamDurableParentHost,
     private state: AgentTeamCheckpointState,
     traceContext?: RunTraceContext,
-    private readonly recovered?: import('../runtime/runRegistry').RunRegistry,
+    private readonly recovered?: RunRegistry,
     operations?: PendingOperation[],
   ) {
     this.ownerEpoch = owner?.epoch ?? 0;
@@ -191,6 +195,15 @@ class Controller implements AgentTeamDurableController {
         throw error;
       });
       this.committed = { state, operations: pendingOperations };
+      if (state.revisions) {
+        try {
+          const { TeamWakeNotices } = await import('./teamWakeNotices');
+          this.notices ??= new TeamWakeNotices(state.scope);
+          this.notices.project(state, status);
+        } catch (error) {
+          logger.warn('Team progress notification failed', { error: String(error) });
+        }
+      }
     });
   }
 
@@ -461,6 +474,7 @@ class Controller implements AgentTeamDurableController {
       if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = undefined;
       this.terminalized = true;
+      this.notices?.clear();
     })();
     return this.terminalPromise;
   }
@@ -500,8 +514,8 @@ export class AgentTeamDurableRuntime implements AgentTeamDurableRuntimePort {
     private readonly parentHost: AgentTeamDurableParentHost,
   ) {}
 
-  resume(plan: import('../runtime/durableRunStores').RunRehydrationPlan, state: AgentTeamCheckpointState,
-    registry: import('../runtime/runRegistry').RunRegistry): AgentTeamDurableController {
+  resume(plan: RunRehydrationPlan, state: AgentTeamCheckpointState,
+    registry: RunRegistry): AgentTeamDurableController {
     const { owner, attempt, runId } = plan.envelope;
     if (!owner || registry.getTraceContext(runId)?.ownerEpoch !== owner.epoch) throw new Error('STALE_TEAM_OWNER');
     return new Controller(state.scope, state.parentRunId, owner, attempt, this.kernel, this.parentHost,

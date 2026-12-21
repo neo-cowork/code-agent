@@ -81,7 +81,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
   private taskDefinitions: Map<string, AgentTask> = new Map();
   private messageQueues: Map<string, AgentMessage[]> = new Map();
   private wake?: TeamWakeScheduler;
-  private drained = new Map<string, string[]>();
+  private drained = new Map<string, AgentMessage[]>();
   private cancelled = false;
   private cancelReason = 'cancelled';
   private sharedContext: SharedContext;
@@ -109,6 +109,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
     this.sharedContext = createEmptySharedContext();
   }
 
+  /** Initialize coordinator with execution context */
   initialize(context: {
     background?: boolean;
     waiterAgentId?: string;
@@ -171,6 +172,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
     return getSubagentExecutor();
   }
 
+  /** Execute multiple agent tasks in parallel with dependency resolution */
   async executeParallel(
     tasks: AgentTask[],
     compatibilitySink: GraphEventCompatibilityAdapter = new GraphEventCompatibilityAdapter({}),
@@ -349,6 +351,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
     };
   }
 
+  /** Execute a single task with timeout */
   private async executeTask(
     task: AgentTask,
     onProgress?: (snapshot: TaskProgressEvent['snapshot']) => void | Promise<void>,
@@ -555,6 +558,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
     }
   }
 
+  /** Update shared context from task result */
   private updateSharedContext(result: AgentTaskResult, at: number = Date.now()): void {
     // Extract findings from output (simple heuristic)
     const output = result.output.toLowerCase();
@@ -616,6 +620,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
     this.emit('discovery', { key, value });
   }
 
+  /** 取某个 key 的最后更新时间戳（无记录返回 undefined）。 */
   getLastUpdated(key: string): number | undefined {
     return this.sharedContext.lastUpdated.get(key);
   }
@@ -631,10 +636,12 @@ export class ParallelAgentCoordinator extends EventEmitter {
     return now - ts > maxAgeMs;
   }
 
+  /** Get shared context */
   getSharedContext(): SharedContext {
     return this.sharedContext;
   }
 
+  /** Export shared context for persistence */
   exportSharedContext(): {
     findings: Record<string, unknown>;
     files: Record<string, string>;
@@ -651,6 +658,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
     };
   }
 
+  /** Import shared context from persistence */
   importSharedContext(data: {
     findings?: Record<string, unknown>;
     files?: Record<string, string>;
@@ -684,14 +692,17 @@ export class ParallelAgentCoordinator extends EventEmitter {
     }
   }
 
+  /** Clear shared context */
   clearSharedContext(): void {
     this.sharedContext = createEmptySharedContext();
   }
 
+  /** Get running task status */
   getRunningTasks(): string[] {
     return Array.from(this.runningTasks.keys());
   }
 
+  /** Get completed task results */
   getCompletedTasks(): AgentTaskResult[] {
     return Array.from(this.completedTasks.values());
   }
@@ -793,6 +804,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
     }
   }
 
+  /** ADR-067 D1: only the host mints origin. Treat absent origin as peer input and from as display only. */
   async sendMessage(taskId: string, message: string, origin?: AgentMessageOrigin): Promise<boolean> {
     if (this.scope && ((origin?.sessionId && origin.sessionId !== this.scope.sessionId)
       || (origin?.senderKind === 'user' && origin.runId && origin.runId !== this.scope.runId))) return false;
@@ -834,19 +846,23 @@ export class ParallelAgentCoordinator extends EventEmitter {
 
   private async drainMessages(taskId: string): Promise<AgentMessage[]> {
     const queue = this.messageQueues.get(taskId);
-    if (!queue || queue.length === 0) return [];
-    const messages = [...queue];
-    this.drained.set(taskId, messages.flatMap(m => m.id ? [m.id] : []));
+    if (!queue || (!queue.length && !this.drained.has(taskId))) return [];
+    const messages = [...(this.drained.get(taskId) ?? []), ...queue];
+    if (this.durableController?.getState().revisions) this.drained.set(taskId, messages);
     queue.length = 0;
     return messages;
   }
 
   private async ackDrainedMessages(taskId: string): Promise<void> {
-    const ids = this.drained.get(taskId);
-    this.drained.delete(taskId);
-    if (!ids?.length || !this.durableController) return;
-    if (this.durableController.getState().revisions) await this.durableController.consumeMessages(taskId, Date.now(), ids);
-    else await this.durableController.consumeMessages(taskId);
+    if (!this.durableController) return;
+    if (!this.durableController.getState().revisions) {
+      await this.durableController.consumeMessages(taskId);
+      return;
+    }
+    const batch = this.drained.get(taskId);
+    if (!batch) return;
+    await this.durableController.consumeMessages(taskId, Date.now(), batch.flatMap(m => m.id ? [m.id] : []));
+    if (this.drained.get(taskId) === batch) this.drained.delete(taskId);
   }
 
   /**
@@ -919,14 +935,17 @@ export class ParallelAgentCoordinator extends EventEmitter {
     return retried;
   }
 
+  /** Update configuration */
   updateConfig(config: Partial<CoordinatorConfig>): void {
     this.config = { ...this.config, ...config };
   }
 
+  /** Get current configuration */
   getConfig(): CoordinatorConfig {
     return { ...this.config };
   }
 
+  /** Abort all running tasks (graceful shutdown trigger) */
   abortAllRunning(reason = 'coordinator_shutdown'): void {
     this.cancelled = true;
     this.cancelReason = reason;
@@ -941,6 +960,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
     }
   }
 
+  /** Reset coordinator state */
   reset(): void {
     this.abortAllRunning('reset');
     this.runningTasks.clear();
@@ -948,6 +968,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
     this.abortControllers.clear();
     this.taskDefinitions.clear();
     this.messageQueues.clear();
+    this.drained.clear();
     this.cancelled = false;
     this.cancelReason = 'cancelled';
     this.clearSharedContext();

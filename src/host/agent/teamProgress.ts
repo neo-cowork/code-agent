@@ -1,0 +1,24 @@
+import type { TeamRecordPage } from '../../shared/contract/teamRecord';
+import type { AgentTeamCheckpointState } from './agentTeamDurableTypes';
+
+export function teamProgress(state: AgentTeamCheckpointState, filter?: string): Partial<TeamRecordPage> {
+  const members = state.taskGraph.filter(n => !filter || n.id === filter).map(n => ({
+    memberId: n.id, status: n.definition?.waitFor === 'observe' ? 'observing' : n.status,
+    received: n.received ?? 0, applied: n.applied ?? 0, revision: n.revision ?? 0,
+  }));
+  if (state.cancelled || filter) return { members };
+  if (state.pendingApprovalRefs.some(a => a.status === 'waiting')) return { members, waiting: 'approval' };
+  if (!state.pendingApprovalRefs.length || state.pendingApprovalRefs.some(a => a.status !== 'approved')
+    || state.runningChildRefs.length) return { members };
+  const ready = state.taskGraph.filter(n => n.status === 'prepared' && n.definition?.waitFor !== 'observe'
+    && n.dependsOn.every(id => state.taskGraph.some(d => d.id === id && d.status === 'completed')));
+  if (!ready.length || ready.some(n => !n.definition?.waitFor
+    || (n.definition.waitFor === 'handoff' && n.dependsOn.length)
+    || (n.definition.waitFor !== 'input' && n.revision)
+    || (n.definition.waitFor === 'input' && state.mailbox.pending.some(m =>
+      m.agentId === n.id && m.origin?.senderKind === 'user' && !m.revision)))) return { members };
+  if (ready.some(n => n.definition?.waitFor === 'input')) return { members, waiting: 'input' };
+  const task = ready[0];
+  return { members, stall: { taskId: task.id, owner: state.parentRunId,
+    blocker: task.definition?.waitFor === 'assignment' ? 'assignment' : 'handoff' } };
+}

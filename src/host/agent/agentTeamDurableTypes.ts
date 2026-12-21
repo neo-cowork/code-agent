@@ -1,3 +1,5 @@
+import type { SubagentExecutionContext } from './subagentExecutorTypes';
+import type { AgentMessageOrigin } from './messageOrigin';
 import type { RunStatus } from '../../shared/contract/durableRun';
 import type { SwarmRunScope } from '../../shared/contract/swarm';
 import type { AgentTask, AgentTaskResult } from './parallelAgentCoordinatorTypes';
@@ -46,7 +48,7 @@ export interface AgentTeamMailboxMessage {
   from: string;
   type: string;
   body: string;
-  origin?: import('./messageOrigin').AgentMessageOrigin;
+  origin?: AgentMessageOrigin;
   revision?: number;
   createdAt: number;
 }
@@ -57,7 +59,7 @@ export interface AgentTeamApprovalRef {
   status: 'waiting' | 'approved' | 'rejected' | 'cancelled';
 }
 
-type ResumeContext = Pick<import('./subagentExecutorTypes').SubagentExecutionContext,
+type ResumeContext = Pick<SubagentExecutionContext,
   'cwd' | 'workspace' | 'currentToolCallId' | 'sourceMessageId' | 'spawnDepth' | 'spawnMaxDepth' | 'spawnQueueTimeoutMs' | 'spawnParentStartedAt' | 'spawnParentTimeoutMs'
   | 'parentRemainingBudget' | 'workspaceScope' | 'toolScope' | 'capabilityManifest' | 'executionTopology'>;
 

@@ -6,7 +6,7 @@ import {
   agentTeamTaskPermissionProfile,
   getAgentTeamDurableRuntime,
 } from './agentTeamDurableAdapter';
-import type { AgentTeamDurableController } from './agentTeamDurableTypes';
+import type { AgentTeamDurableController, AgentTeamDurableStartInput } from './agentTeamDurableTypes';
 import type { AgentTask } from './parallelAgentCoordinatorTypes';
 import type { ModelConfig } from '../../shared/contract';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
@@ -61,7 +61,7 @@ export function startAgentTeamDurableController(input: {
   logicalOperationId: string;
   tasks: AgentTask[];
   modelConfig: ModelConfig;
-  resume?: import('./agentTeamDurableTypes').AgentTeamDurableStartInput['resume'];
+  resume?: AgentTeamDurableStartInput['resume'];
 }): Promise<AgentTeamDurableController> {
   return getAgentTeamDurableRuntime().start({
     scope: input.scope,
@@ -83,7 +83,7 @@ export async function prepareAgentTeamDurableController(input: {
   logicalOperationId: string;
   tasks: AgentTask[];
   modelConfig: ModelConfig;
-  resume?: import('./agentTeamDurableTypes').AgentTeamDurableStartInput['resume'];
+  resume?: AgentTeamDurableStartInput['resume'];
 }): Promise<
   | { controller: AgentTeamDurableController }
   | { result: MultiagentExecutionResult }

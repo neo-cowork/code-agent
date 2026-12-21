@@ -31,6 +31,10 @@ import type { TeamRecordPage } from '../../../src/shared/contract/teamRecord';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import { ConversationRuntime } from '../../../src/host/agent/runtime/conversationRuntime';
 import { ControlState } from '../../../src/host/agent/runtime/controlState';
+import { getEventBus } from '../../../src/host/services/eventing/bus';
+import { notificationService } from '../../../src/host/services/infra/notificationService';
+import { useSwarmStore } from '../../../src/renderer/stores/swarmStore';
+import type { SwarmEvent } from '../../../src/shared/contract/swarm';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 
 vi.unmock('better-sqlite3');
@@ -46,6 +50,7 @@ let db: Database.Database;
 let repository: DurableRunRepository;
 let kernel: DurableRunKernel;
 let registry: RunRegistry;
+let unsubscribe: () => void;
 
 function open(processInstanceId: string) {
   db = new Database(join(workspace, 'team.sqlite'));
@@ -62,6 +67,10 @@ beforeEach(async () => {
   execFileSync('sh', ['-ec', String.raw`printf '%s\n' 'Median visits: 7. Mean unknown.' > "$workspace/metrics.md"
 printf '%s\n' 'Trial sites excluded.' > "$workspace/rules.md"`], { env: { workspace } });
   open('first');
+  vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
+  notificationService.clearRecentNotifications();
+  useSwarmStore.getState().reset();
+  unsubscribe = getEventBus().subscribe<SwarmEvent>('swarm', event => useSwarmStore.getState().handleEvent(event.data));
   vi.spyOn(getDatabase(), 'getDurableRunRepository').mockImplementation(() => repository);
   vi.spyOn(getSessionManager(), 'getSession').mockResolvedValue({ workingDirectory: workspace, modelConfig: model } as never);
   vi.spyOn(getSessionManager(), 'addMessageToSession').mockResolvedValue(undefined as never);
@@ -75,10 +84,12 @@ printf '%s\n' 'Trial sites excluded.' > "$workspace/rules.md"`], { env: { worksp
 });
 
 afterEach(() => {
+  unsubscribe();
   teams.clear();
   resetSwarmServices();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   db.close();
   rmSync(workspace, { recursive: true, force: true });
 });
@@ -86,6 +97,7 @@ afterEach(() => {
 function fixture(currentToolCallId: string) {
   const runId = stableAgentTeamRunId(parentRunId, currentToolCallId);
   const scope = { runId, sessionId, treeId: runId, parentNativeRunId: parentRunId };
+  useSwarmStore.getState().activateScope(sessionId, runId);
   const id = (index: number, role = 'explore') => createScopedSwarmAgentId(scope, 'agent_' + role + '_' + index);
   const read = async (memberId?: string) => await handlers.get(IPC_CHANNELS.SWARM_GET_TEAM_RECORD)?.({}, { ...scope, memberId }) as TeamRecordPage;
   const spawn = (agents: unknown[]) => executeSpawnAgent({ parallel: true, agents }, {
@@ -245,6 +257,27 @@ it('accepts lead redirect while parked, distinguishes private receipt and cancel
   next.resolve();
   await vi.waitFor(async () => expect((await read()).members?.[0]).toMatchObject({ applied: 2, status: 'completed' }));
   expect(seen).toEqual(['private-note', '只交附表']);
+  const timeline = useSwarmStore.getState().eventLog;
+  const { JSDOM } = await vi.importActual<{ JSDOM: new () => { window: Window } }>('jsdom');
+  const dom = new JSDOM();
+  vi.stubGlobal('window', dom.window);
+  vi.stubGlobal('document', dom.window.document);
+  const { createElement } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { flushSync } = await import('react-dom');
+  const { DiscussionStream } = await import('../../../src/renderer/components/features/swarm/DiscussionStream');
+  const root = createRoot(document.body);
+  flushSync(() => root.render(createElement(DiscussionStream)));
+  flushSync(() => document.querySelector<HTMLButtonElement>('[data-testid="discussion-stream-toggle"]')?.click());
+  expect(document.body.textContent).toContain('已按新范围开始处理');
+  expect(document.body.textContent).toContain('已收到调整，尚未执行');
+  root.unmount();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  dom.window.close();
+  vi.unstubAllGlobals();
+  expect(timeline.filter(e => e.summary === '已收到调整，尚未执行').map(e => e.agentId)).toEqual([id(0), id(1)]);
+  expect(timeline.filter(e => e.summary === '已按新范围开始处理').map(e => e.agentId)).toEqual([id(0)]);
+  expect(notificationService.getRecentNotifications()).toHaveLength(0);
   expect(await handlers.get('swarm:cancel-run')?.({}, scope)).toBe(true);
   await run;
   expect((await repository.get(scope.runId))?.status).toBe('cancelled');
@@ -264,20 +297,27 @@ it('separates pending approval from one team stall and clears it on progress', a
     { role: 'coder', task: request, waitFor: 'assignment' },
     { role: 'explore', task: 'review', waitFor: 'assignment' },
   ]);
+  const retract = vi.spyOn(notificationService, 'retractNeedsInput');
   const requestId = stableAgentTeamApprovalId(scope.runId);
   await vi.waitFor(() => expect(getSwarmLaunchApprovalGate().getRequest(requestId)?.status).toBe('pending'));
   expect(await read()).toMatchObject({ waiting: 'approval' });
   expect((await read()).stall).toBeUndefined();
+  expect(notificationService.getRecentNotifications()).toHaveLength(0);
   expect(await handlers.get('swarm:approve-launch')?.({}, { ...scope, requestId })).toBe(true);
   const stall = { blocker: 'assignment', owner: parentRunId, taskId: id(0, 'coder') };
   await vi.waitFor(async () => expect((await read()).stall).toEqual(stall));
   expect((await read()).stall).toEqual(stall);
   expect((await read()).through).toBe(0);
+  expect(notificationService.getRecentNotifications()).toMatchObject([{
+    sessionId, title: '团队在等你重新分工', body: '请在主对话中调整任务范围，让负责人继续派工。',
+  }]);
   expect(getSpawnGuard().getReservedCount(scope)).toBe(0);
   expect(calls).toEqual([]);
   await redirect();
   await run;
   expect((await read()).stall).toBeUndefined();
+  expect(retract).toHaveBeenCalledTimes(1);
+  expect(notificationService.getRecentNotifications()).toHaveLength(1);
   expect(calls.sort()).toEqual([id(0, 'coder'), id(1)].sort());
 });
 
@@ -335,4 +375,16 @@ it('keeps an uncertain external write for human review without starting a model'
   expect(await handler.recover(plans[0], Date.now())).toMatchObject({ status: 'requires_review' });
   expect(execute).not.toHaveBeenCalled();
   expect((await repository.get(scope.runId))?.status).toBe('waiting');
+});
+
+it('keeps the lead steer receipt when the Team revision transaction fails', async () => {
+  const { spawn, scope, read } = fixture('rollback');
+  const run = spawn([{ role: 'explore', task: request, waitFor: 'assignment' }]);
+  await vi.waitFor(async () => expect((await read()).stall).toBeDefined());
+  db.exec("CREATE TRIGGER fail_revision BEFORE INSERT ON team_posts BEGIN SELECT RAISE(ABORT, 'revision failure'); END");
+  await expect(redirect()).resolves.toBeUndefined();
+  expect((await read()).posts).toEqual([]);
+  db.exec('DROP TRIGGER fail_revision');
+  await handlers.get('swarm:cancel-run')?.({}, scope);
+  await run;
 });
