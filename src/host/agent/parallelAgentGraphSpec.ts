@@ -45,9 +45,9 @@ export function buildParallelGraphSpec(tasks: AgentTask[], executionContext: Sub
         executorRef: 'parallel-subagent',
         input: {
           role: task.role,
-          task: task.task,
+          ...(!durableController ? { task: task.task } : {}),
           tools: [...task.tools],
-          ...(task.systemPrompt ? { systemPrompt: task.systemPrompt } : {}),
+          ...(!durableController && task.systemPrompt ? { systemPrompt: task.systemPrompt } : {}),
         },
         dependencies: [...(task.dependsOn ?? [])],
         permissionProfile: durable?.permissionProfile ?? 'readonly',
