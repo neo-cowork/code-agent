@@ -1,3 +1,4 @@
+import './runtime/browser/smokeHostBundle';
 import { mkdtemp, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';

@@ -1,3 +1,6 @@
+import type { PlaywrightLoadOptions } from '../playwrightRuntime';
+import type { BrowserInteractionStep, BrowserVisualSmokeSummary } from '../../agent/runtime/browser/types';
+import type { RuntimeSmokeSummary } from '../../agent/runtime/gameArtifactRuntimeSmoke';
 import type { ArtifactPreviewHealthSummary } from '../../agent/runtime/browser/artifactPreviewHealth';
 import type { ArtifactPreviewHealthProbeRunOptions } from '../../agent/runtime/browser/artifactPreviewHealthProbe';
 import type { BrowserProviderResolution } from '../../services/infra/browserProvider';
@@ -8,7 +11,18 @@ export type PreviewPayload = Pick<ArtifactPreviewHealthProbeRunOptions, 'timeout
   resolution: BrowserProviderResolution;
 };
 
+export interface SmokeContext {
+  options: PlaywrightLoadOptions;
+  signal: AbortSignal;
+  resolution: BrowserProviderResolution;
+}
+
+export type SmokePayload = { filePath: string; timeoutMs: number };
+
 export interface BrowserOperations {
+  runtimeSmoke: { payload: SmokePayload; result: RuntimeSmokeSummary };
+  lightPlayabilitySmoke: { payload: SmokePayload; result: RuntimeSmokeSummary };
+  visualSmoke: { payload: SmokePayload & { interactions: BrowserInteractionStep[] }; result: BrowserVisualSmokeSummary };
   htmlToPdf: { payload: { html: string }; result: Buffer };
   artifactPreviewHealth: { payload: PreviewPayload; result: ArtifactPreviewHealthSummary };
 }
@@ -26,6 +40,7 @@ export type BrowserRequest = Job & {
   version: number;
   requestId: string;
   deadline: number;
+  smokeResolution?: BrowserProviderResolution;
   resolver: {
     cwd: string;
     dirname: string;

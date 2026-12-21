@@ -1,3 +1,7 @@
+import type { BrowserInteractionStep } from '../../agent/runtime/browser/types';
+import { runtimeSmoke } from './runtimeSmoke';
+import { lightPlayabilitySmoke } from './lightPlayabilitySmoke';
+import { visualSmoke } from './visualSmoke';
 import { previewArtifact } from './previewArtifact';
 import { BROWSER_HOST_TIMEOUTS } from '../../../shared/constants/timeouts';
 import { ASSET, VERSION, diagnostic, type BrowserRequest, type ChildMessage, type ParentMessage } from './protocol';
@@ -19,13 +23,47 @@ function send(message: ChildMessage, terminal = false) {
   });
 }
 
+function validStep(step: BrowserInteractionStep): boolean {
+  if (!step?.action || (step.label !== undefined && typeof step.label !== 'string')
+    || (step.viewport !== undefined && !['desktop', 'mobile', 'both'].includes(step.viewport))) return false;
+  if (step.expect !== undefined) {
+    const e = step.expect;
+    if (!e || typeof e !== 'object' || Array.isArray(e)
+      || ![e.textVisible, e.textHidden, e.selectorVisible, e.selectorHidden].every(v => v === undefined || typeof v === 'string')
+      || ![e.nonblankCanvasMin, e.timeoutMs].every(v => v === undefined || Number.isFinite(v))) return false;
+  }
+  const action = step.action;
+  switch (action.type) {
+    case 'click':
+    case 'hover': return Number.isFinite(action.x) && Number.isFinite(action.y);
+    case 'click-selector': return typeof action.selector === 'string';
+    case 'type': return typeof action.text === 'string';
+    case 'press': return typeof action.key === 'string';
+    case 'wait': return Number.isFinite(action.ms);
+    default: return false;
+  }
+}
+
+function validPayload(request: BrowserRequest): boolean {
+  switch (request.operation) {
+    case 'htmlToPdf': return typeof request.payload?.html === 'string';
+    case 'artifactPreviewHealth': return typeof request.payload?.filePath === 'string';
+    case 'runtimeSmoke':
+    case 'lightPlayabilitySmoke':
+    case 'visualSmoke':
+      return !!request.smokeResolution && typeof request.payload?.filePath === 'string'
+        && request.payload.filePath.length > 0 && Number.isFinite(request.payload.timeoutMs)
+        && request.payload.timeoutMs > 0 && (request.operation !== 'visualSmoke'
+          || (Array.isArray(request.payload.interactions) && request.payload.interactions.every(validStep)));
+    default: return false;
+  }
+}
+
 async function run(request: BrowserRequest) {
   const { requestId, resolver, deadline } = request;
   const { signal } = controller;
   try {
-    if (request.version !== VERSION || !(request.operation === 'htmlToPdf'
-      ? typeof request.payload?.html === 'string'
-      : request.operation === 'artifactPreviewHealth' && typeof request.payload?.filePath === 'string') || !Number.isFinite(deadline)) {
+    if (request.version !== VERSION || !validPayload(request) || !Number.isFinite(deadline)) {
       send({ type: 'error', requestId, code: 'host-job-failed' }, true);
       return;
     }
@@ -41,9 +79,20 @@ async function run(request: BrowserRequest) {
         send({ type: 'prepare', requestId, assetId: ASSET });
       }),
     };
-    const value = request.operation === 'htmlToPdf'
-      ? await renderPdf(request.payload.html, options, signal)
-      : await previewArtifact(request.payload, options, signal);
+    let value;
+    if (request.operation === 'htmlToPdf') {
+      value = await renderPdf(request.payload.html, options, signal);
+    } else if (request.operation === 'artifactPreviewHealth') {
+      value = await previewArtifact(request.payload, options, signal);
+    } else {
+      if (!request.smokeResolution) throw new Error('Missing smoke resolution');
+      const context = { options, signal, resolution: request.smokeResolution };
+      switch (request.operation) {
+        case 'runtimeSmoke': value = await runtimeSmoke(request.payload, context); break;
+        case 'lightPlayabilitySmoke': value = await lightPlayabilitySmoke(request.payload, context); break;
+        case 'visualSmoke': value = await visualSmoke(request.payload, context); break;
+      }
+    }
     signal.throwIfAborted();
     send({ type: 'result', requestId, value }, true);
   } catch (error) {

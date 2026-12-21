@@ -1,3 +1,4 @@
+import { resolveBrowserProvider } from '../../services/infra/browserProvider';
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -20,16 +21,39 @@ function childEnvironment(): NodeJS.ProcessEnv {
     allowed.has(process.platform === 'win32' ? key.toUpperCase() : key) || /^AGENT_NEO_.*RUNTIME.*(?:ROOT|MANIFEST)$/.test(key)));
 }
 
-function isPreviewSummary(value: BrowserResult): value is BrowserOperations['artifactPreviewHealth']['result'] {
+function isRuntimeSummary(value: BrowserResult): value is BrowserOperations['runtimeSmoke']['result'] {
   return !!value && typeof value === 'object' && !Buffer.isBuffer(value)
     && typeof value.attempted === 'boolean' && typeof value.passed === 'boolean'
     && (value.skipped === undefined || typeof value.skipped === 'boolean')
+    && Array.isArray(value.failures) && value.failures.every(item => typeof item === 'string')
+    && Array.isArray(value.checks) && value.checks.every(item => typeof item === 'string');
+}
+
+function isVisualSummary(value: BrowserResult): value is BrowserOperations['visualSmoke']['result'] {
+  if (!isRuntimeSummary(value)) return false;
+  if (!('diagnostics' in value) || value.diagnostics === undefined) return true;
+  const diagnostics = value.diagnostics;
+  return !!diagnostics && typeof diagnostics === 'object' && !Array.isArray(diagnostics)
+    && (!('viewports' in diagnostics) || Array.isArray(diagnostics.viewports))
+    && (!('interactions' in diagnostics) || diagnostics.interactions === undefined || Array.isArray(diagnostics.interactions));
+}
+
+function validResult(operation: BrowserRequest['operation'], value: BrowserResult): boolean {
+  switch (operation) {
+    case 'htmlToPdf': return Buffer.isBuffer(value);
+    case 'artifactPreviewHealth': return isPreviewSummary(value);
+    case 'visualSmoke': return isVisualSummary(value);
+    case 'runtimeSmoke':
+    case 'lightPlayabilitySmoke': return isRuntimeSummary(value);
+  }
+}
+
+function isPreviewSummary(value: BrowserResult): value is BrowserOperations['artifactPreviewHealth']['result'] {
+  return !!value && typeof value === 'object' && 'findings' in value && isRuntimeSummary(value)
     && (value.checkerFailed === undefined || typeof value.checkerFailed === 'boolean')
     && (value.route === undefined || typeof value.route === 'string')
     && Array.isArray(value.findings) && value.findings.every(item =>
-      item && typeof item.code === 'string' && typeof item.message === 'string')
-    && Array.isArray(value.failures) && value.failures.every(item => typeof item === 'string')
-    && Array.isArray(value.checks) && value.checks.every(item => typeof item === 'string');
+      item && typeof item.code === 'string' && typeof item.message === 'string');
 }
 
 function execute(request: BrowserRequest, signal: AbortSignal): Promise<BrowserResult> {
@@ -93,7 +117,7 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<BrowserR
           });
           break;
         case 'result':
-          if (request.operation === 'htmlToPdf' ? !Buffer.isBuffer(message.value) : !isPreviewSummary(message.value)) return crash();
+          if (!validResult(request.operation, message.value)) return crash();
           result = message.value;
           break;
         case 'error':
@@ -156,6 +180,8 @@ export function runBrowserJob(
       busy = true;
       const request = {
         type: 'request', version: VERSION, requestId: randomUUID(), operation, payload, deadline,
+        smokeResolution: operation === 'htmlToPdf' || operation === 'artifactPreviewHealth'
+          ? undefined : resolveBrowserProvider(),
         resolver: {
           cwd: process.cwd(), dirname: __dirname, userDataPath: getUserDataPath(),
           resourcesPath: (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath,

@@ -1,3 +1,4 @@
+import type { SmokeContext } from '../../../runtime/browserHost/protocol';
 // 产物冒烟共用的 headless 页面启动脚手架（从 gameArtifactRuntimeSmoke.ts 平移，
 // 供 runRuntimeSmoke 与 runLightPlayabilitySmoke 复用；行为与原内联版本等价）。
 import { spawn, type ChildProcess } from 'child_process';
@@ -8,7 +9,6 @@ import { GAME_VALIDATION_TIMEOUTS } from '../../../../shared/constants/game';
 import {
   buildSystemChromeCdpArgs,
   findAvailablePort,
-  resolveBrowserProvider,
   resolveCdpEndpointUrl,
 } from '../../../services/infra/browserProvider';
 import { acquireLaunchSlot, type LaunchSlot } from '../../../services/infra/playwrightLaunchSemaphore';
@@ -34,13 +34,18 @@ export type OpenArtifactPageResult =
  * 启动异常抛给 smoke 的 catch，让 known-good 产物被误判 not_runnable）。
  * 启动阶段使用自有预算 ARTIFACT_PAGE_LAUNCH_MS，不占用调用方的 smoke deadline。
  */
-export async function openArtifactPage(): Promise<OpenArtifactPageResult> {
+export async function openArtifactPage({ options, signal, resolution }: SmokeContext): Promise<OpenArtifactPageResult> {
   let browser: import('playwright').Browser | null = null;
   let chromeProcess: ChildProcess | null = null;
   let profileDir: string | null = null;
   let launchSlot: LaunchSlot | null = null;
 
+  const cancel = () => {
+    void browser?.close().catch(() => undefined);
+    void stopChromeProcess(chromeProcess).catch(() => undefined);
+  };
   const close = async () => {
+    signal.removeEventListener('abort', cancel);
     await (browser as import('playwright').Browser | null)?.close().catch(() => undefined);
     await stopChromeProcess(chromeProcess).catch(() => undefined);
     if (profileDir) {
@@ -52,13 +57,15 @@ export async function openArtifactPage(): Promise<OpenArtifactPageResult> {
   const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
   try {
-    const playwright = await loadPlaywrightChromium();
+    const playwright = await loadPlaywrightChromium(options);
+    signal.throwIfAborted();
     if (!playwright.ok || !playwright.chromium) {
       return { ok: false, skippedReason: playwright.error || 'Playwright package unavailable.' };
     }
+    signal.addEventListener('abort', cancel, { once: true });
     launchSlot = await acquireLaunchSlot();
+    signal.throwIfAborted();
     const { chromium } = playwright;
-    const resolution = resolveBrowserProvider();
     let page: import('playwright').Page | null = null;
     const launchChecks: string[] = [];
     // 降级留痕：每条启动腿失败都记下「哪条腿、为什么」，终止时并入 skippedReason。
@@ -81,6 +88,7 @@ export async function openArtifactPage(): Promise<OpenArtifactPageResult> {
       }
       const port = await findAvailablePort();
       profileDir = await mkdtemp(path.join(tmpdir(), 'code-agent-game-runtime-'));
+      signal.throwIfAborted();
       chromeProcess = spawn(
         launchResolution.systemExecutable,
         [
@@ -91,9 +99,10 @@ export async function openArtifactPage(): Promise<OpenArtifactPageResult> {
             viewport: { width: 900, height: 700 },
             mockKeychain: true,
           }),
+          ...(process.platform === 'win32' ? [] : ['--remote-debugging-pipe']),
           'about:blank',
         ],
-        { stdio: ['ignore', 'ignore', 'ignore'] },
+        { stdio: process.platform === 'win32' ? 'ignore' : ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] },
       );
       await waitForCdpEndpoint(port, chromeProcess, GAME_VALIDATION_TIMEOUTS.ARTIFACT_PAGE_LAUNCH_MS);
       browser = await chromium.connectOverCDP(await resolveCdpEndpointUrl(port));
@@ -115,6 +124,7 @@ export async function openArtifactPage(): Promise<OpenArtifactPageResult> {
 
     if (!page) {
       try {
+        signal.throwIfAborted();
         browser = await chromium.launch({ headless: true });
         page = await browser.newPage({ viewport: { width: 900, height: 700 } });
       } catch (error) {
@@ -122,9 +132,8 @@ export async function openArtifactPage(): Promise<OpenArtifactPageResult> {
         await browser?.close().catch(() => undefined);
         browser = null;
         if (resolution.provider === 'playwright-bundled') {
-          const fallbackResolution = resolveBrowserProvider({ requestedProvider: 'system-chrome-cdp' });
           try {
-            await launchSystemChromePage(fallbackResolution);
+            await launchSystemChromePage(resolution);
             launchChecks.push('runtime smoke fell back to system Chrome CDP because Playwright bundled Chromium is unavailable');
           } catch (fallbackError) {
             launchFailures.push(`system Chrome CDP fallback: ${describeError(fallbackError)}`);
@@ -153,6 +162,7 @@ export async function openArtifactPage(): Promise<OpenArtifactPageResult> {
       }
     }
 
+    signal.throwIfAborted();
     return { ok: true, session: { page, launchChecks, close } };
   } catch (error) {
     await close();
