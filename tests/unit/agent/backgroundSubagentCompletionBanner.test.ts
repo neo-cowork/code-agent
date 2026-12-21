@@ -382,7 +382,7 @@ describe('background subagent completion banner timing', () => {
     expect(notificationService.getRecentNotifications().map(item => item.title)).toEqual([`${title}·Plan`, title]);
   });
 
-  it('counts distinct digest rows across sessions with duplicate titles', () => {
+  it('counts all held notifications and groups repeated helper titles', () => {
     ui.language = 'zh';
     for (const [index, subTaskName] of ['进展', '风险', '计划', '风险'].entries()) {
       notificationService.notifyTaskComplete({
@@ -394,11 +394,11 @@ describe('background subagent completion banner timing', () => {
     expect(notices).toHaveLength(2);
     expect(notices[0].title).toBe('任务完成 - 周报·进展');
     expect(notices[1]).toMatchObject({
-      type: 'digest', title: '另有 2 条通知',
-      body: '共 2 条通知：\n任务完成 - 周报·风险\n任务完成 - 周报·计划',
+      type: 'digest', title: '另有 3 条通知',
+      body: '共 3 条通知：\n任务完成 - 周报·风险 ×2\n任务完成 - 周报·计划',
       sessionIds: ['weekly-1', 'weekly-2', 'weekly-3'],
     });
-    expect(loggerIncludes('Notification folded into digest', { count: 2 })).toBe(true);
+    expect(loggerIncludes('Notification folded into digest', { count: 3 })).toBe(true);
   });
 
   it('budgets the report wake and preserves six helper names under a long shared title', async () => {

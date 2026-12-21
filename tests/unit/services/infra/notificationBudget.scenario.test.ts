@@ -140,7 +140,37 @@ describe('notification budget one-hour replay', () => {
     });
   });
 
-  it('counts identical titles once and retains both held sessions', () => {
+  it('counts three held completions of the same helper in one row', () => {
+    notificationService.notifyPlugin({ title: 'First', body: '' });
+    for (const sessionId of ['a', 'b', 'c']) {
+      notificationService.notifyTaskComplete({ sessionId, sessionTitle: '周报', subTaskName: '风险', toolsUsed: [] });
+    }
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    expect(notificationService.getRecentNotifications().at(-1)).toMatchObject({
+      type: 'digest', title: '另有 3 条通知', body: '共 3 条通知：\n任务完成 - 周报·风险 ×3',
+      sessionIds: ['a', 'b', 'c'],
+    });
+  });
+
+  it('counts hidden copies as well as visible copies when helper rows exceed 320 characters', () => {
+    notificationService.notifyPlugin({ title: 'First', body: '' });
+    for (let i = 0; i < 40; i++) {
+      for (const sessionId of ['a', 'b']) {
+        notificationService.notifyTaskComplete({ sessionId, sessionTitle: '周报', subTaskName: `区域·风险 ${i}`, toolsUsed: [] });
+      }
+    }
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    const [, digest] = notificationService.getRecentNotifications();
+    const [header, ...rows] = digest.body.split('\n');
+    expect(digest.title).toBe('另有 80 条通知');
+    expect(digest.body.length).toBeLessThanOrEqual(320);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.length).toBeLessThan(40);
+    expect(rows).toEqual(rows.map((_, i) => `任务完成 - 周报·区域·风险 ${i} ×2`));
+    expect(header).toBe(`列出 ${rows.length * 2} 条通知（另有 ${80 - rows.length * 2} 条未列出）：`);
+  });
+
+  it('counts distinct held notifications and lists identical titles once across their sessions', () => {
     notificationService.notifyPlugin({ title: 'First', body: '' });
     for (const sessionId of ['a', 'a', 'b', 'b']) {
       notificationService.notifyTaskComplete({ sessionId, sessionTitle: 'Meeting notes', toolsUsed: [] });
@@ -148,8 +178,8 @@ describe('notification budget one-hour replay', () => {
     vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
     expect(notificationService.getRecentNotifications().at(-1)).toMatchObject({
       type: 'digest',
-      title: '另有 1 条通知',
-      body: '共 1 条通知：\n任务完成 - Meeting notes',
+      title: '另有 2 条通知',
+      body: '共 2 条通知： 任务完成 - Meeting notes',
       sessionIds: ['a', 'b'],
     });
   });

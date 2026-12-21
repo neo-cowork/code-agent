@@ -400,40 +400,59 @@ class NotificationService implements Disposable {
     }
     const text = getNotificationDigestText(readNotificationLocale());
     const sessionIds = [...new Set(items.map((item) => item.sessionId).filter(Boolean))];
-    const unique = new Map<string, string | undefined>();
+    const unique = new Map<string, { suffix?: string; count: number }>();
     for (const item of items) {
       const title = sanitizeNotificationText(item.title, 120, { omitIds: true });
-      if (title && !unique.has(title)) unique.set(title, item.helperSuffix);
+      if (!title) continue;
+      const group = unique.get(title);
+      if (group) {
+        group.count++;
+        group.suffix ??= item.helperSuffix;
+      } else {
+        unique.set(title, { suffix: item.helperSuffix, count: 1 });
+      }
     }
     // Share the banner's 320 characters across rows so a long title cannot hide later rows.
     if (!unique.size) {
       for (const item of items) logger.info('Notification dropped', { notificationId: item.id, reason: 'empty-digest' });
       return false;
     }
-    const available = 320 - text.body([], unique.size).length;
-    const rowLimit = Math.floor((available + 1) / unique.size) - 1;
+    const groups = Array.from(unique, ([title, { suffix, count }]) => ({
+      title, suffix, count, marker: suffix && count > 1 ? text.multiplicity(count) : '',
+    }));
+    const available = 320 - text.body([], items.length).length;
+    const rowLimit = Math.floor((available + 1) / groups.length) - 1;
     const titles: string[] = [];
     const visible = new Set<string>();
-    for (const [title, suffix] of unique) {
-      if (rowLimit < 2) break;
-      const row = fitNotificationTitle(title, rowLimit, suffix);
-      if (visible.has(row) || (suffix && !row.endsWith(suffix))) break;
+    let shown = 0;
+    for (const { title, suffix, count, marker } of groups) {
+      const limit = rowLimit - marker.length;
+      if (limit < 2) break;
+      const fitted = fitNotificationTitle(title, limit, suffix);
+      const row = fitted + marker;
+      if (visible.has(row) || (suffix && !fitted.endsWith(suffix))) break;
       visible.add(row);
       titles.push(row);
+      shown += count;
     }
-    // If fitting obscures distinct tasks, show intact titles and account for the rest in the header.
-    if (titles.length < unique.size) {
+    // If fitting obscures distinct tasks, reserve the overflow hint before accepting each intact row.
+    if (shown < items.length) {
       titles.length = 0;
-      for (const title of unique.keys()) {
-        const count = titles.length + 1;
-        if (text.body([...titles, title], count, unique.size - count).length > 320) break;
-        titles.push(title);
+      shown = 0;
+      for (const { title, count, marker } of groups) {
+        const next = shown + count;
+        const row = title + marker;
+        if (text.body([...titles, row], next, items.length - next).length > 320) break;
+        titles.push(row);
+        shown = next;
       }
     }
-    const omitted = unique.size - titles.length;
+    const omitted = items.length - shown;
+    // Preserve the inline summary for repeated ordinary (non-helper) notifications.
+    const body = text.body(titles, shown, omitted);
     const digestNotificationId = `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     logger.info('Notification folded into digest', {
-      reason: 'budget-digest', count: titles.length, ...(omitted ? { omitted } : {}),
+      reason: 'budget-digest', count: items.length, ...(omitted ? { omitted } : {}),
       digestNotificationId, heldNotificationIds: items.map((item) => item.id),
     });
     for (const item of items) this.rememberCompletion(item);
@@ -442,8 +461,8 @@ class NotificationService implements Disposable {
       intent: 'task_complete',
       type: 'digest',
       sessionId: '',
-      title: text.title(titles.length),
-      body: text.body(titles, titles.length, omitted),
+      title: text.title(items.length),
+      body: !omitted && groups.length === 1 && !groups[0].suffix ? body.replace('\n', ' ') : body,
       delivery: { sessionIds },
     }, 'digest', sessionIds.at(-1));
     return true;

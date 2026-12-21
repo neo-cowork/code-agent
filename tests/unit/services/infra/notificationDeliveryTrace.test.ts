@@ -82,7 +82,7 @@ describe('通知未送达/折叠的日志留痕', () => {
     vi.clearAllTimers();
   });
 
-  it('同一名称定时任务 15 分钟窗内三次完成（+0s/+42s/+112s）：首条投递，后两条暂存不广播，窗尾合为 count=1 摘要；task_failed 绕过预算对比', async () => {
+  it('同一名称定时任务 15 分钟窗内三次完成（+0s/+42s/+112s）：首条投递，后两条暂存不广播，窗尾合为 count=2 摘要；task_failed 绕过预算对比', async () => {
     const sessionTitle = '[定时] 回复四个字：定时完成';
     vi.setSystemTime(new Date('2026-11-07T07:46:25.425Z'));
 
@@ -129,15 +129,15 @@ describe('通知未送达/折叠的日志留痕', () => {
     // Advance past remaining window to reach +15m (08:01:25.425Z)
     vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS - 42_006 - 69_938);
     expect(infoCalls('Notification folded into digest')).toEqual([
-      ['Notification folded into digest', expect.objectContaining({ reason: 'budget-digest', count: 1, digestNotificationId: expect.any(String), heldNotificationIds: expect.arrayContaining([expect.any(String), expect.any(String)]) })],
+      ['Notification folded into digest', expect.objectContaining({ reason: 'budget-digest', count: 2, digestNotificationId: expect.any(String), heldNotificationIds: expect.arrayContaining([expect.any(String), expect.any(String)]) })],
     ]);
     expect(mocks.broadcast.mock.calls).toHaveLength(2);
     expect(mocks.broadcast.mock.calls[1][0]).toBe(IPC_CHANNELS.NOTIFICATION_SHOW);
     expect(mocks.broadcast.mock.calls[1][1]).toMatchObject({
       sessionId: '',
       sessionIds: ['run-2', 'run-3'],
-      title: '另有 1 条通知',
-      body: '共 1 条通知：\n任务完成 - [定时] 回复四个字：定时完成',
+      title: '另有 2 条通知',
+      body: '共 2 条通知： 任务完成 - [定时] 回复四个字：定时完成',
     });
     vi.clearAllTimers();
 

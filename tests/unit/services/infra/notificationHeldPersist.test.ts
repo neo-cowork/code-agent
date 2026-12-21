@@ -89,6 +89,22 @@ describe('预算暂存队列落盘与重启补发', () => {
     expect(rows.map(row => row.slice(-6))).toEqual(names.map(name => `·${name}`));
   });
 
+  it('replays repeated helper names with their multiplicity and all destinations', async () => {
+    const service = await boot();
+    complete(service, 'first');
+    const sessionIds = ['weekly-a', 'weekly-b', 'weekly-c'];
+    for (const sessionId of sessionIds) {
+      service.notifyTaskComplete({ sessionId, sessionTitle: 'Weekly', subTaskName: 'East·Risks', toolsUsed: [] });
+    }
+    await service.dispose();
+    const restarted = await boot();
+    restarted.replayPersistedHeld();
+    expect(restarted.getRecentNotifications()).toMatchObject([{
+      type: 'digest', title: '3 more notifications', sessionIds,
+      body: '3 notifications:\nTask completed - Weekly·East·Risks ×3',
+    }]);
+  });
+
   it('keeps rows distinct when fitting would remove the only difference', async () => {
     const service = await boot();
     complete(service, 'first');
@@ -117,7 +133,7 @@ describe('预算暂存队列落盘与重启补发', () => {
     expect(header).toBe(language === 'zh'
       ? `列出 ${rows.length} 条通知（另有 ${omitted} 条未列出）：`
       : `${rows.length} notifications (${omitted} more not shown):`);
-    expect(digest.title).toBe(language === 'zh' ? `另有 ${rows.length} 条通知` : `${rows.length} more notifications`);
+    expect(digest.title).toBe(language === 'zh' ? `另有 ${names.length} 条通知` : `${names.length} more notifications`);
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.map(row => row.split('·').at(-1))).toEqual(names.slice(0, rows.length));
     expect(digest.body.length).toBeLessThanOrEqual(320);
