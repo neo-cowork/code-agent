@@ -58,8 +58,8 @@ const UNFINISHED = /没(?:有)?(?:做完|完成|处理完|解决|办结|清[零�
 // A report can describe someone else's backlog and explicitly say the role has no action.
 // Only discount descriptive mentions in that reply, never a separate instruction or history.
 const NO_ROLE_ACTION = /(?:不是我(?:在本地)?能|我(?:这边)?(?:没法|无法|不能)|没有(?:一项是)?我能|没有可(?:以|自动|执行|验证)|无可执行|不做推进|不适合我).{0,24}(?:推进|本地|完成|验证|修复|动作|做完|改文件|汇报)|\b(?:nothing (?:for me|I can)|no (?:local )?action (?:for me|I can))\b/i;
-const BACKLOG_REFERENCE = /(?:这些|上述|那些|这几条|[一二三四五六七八九十两\d]+[条个项][\u4e00-\u9fff]{0,10})待办|未完成(?:的)?(?:事项|待办|依赖)|待办(?:都|全部|分别)|\b(?:those|these|their) to-?dos?\b/i;
-const DIRECT_STEP = /\bto-?dos?\s*[:：]|待办\s*[:：]|下一步(?:需要|要)|还没做|尚未|未验证|test\s+-f/i;
+const BACKLOG_REFERENCE = /(?:这些|上述|那些|这几条|[一二三四五六七八九十两\d]+[条个项][\u4e00-\u9fff]{0,10})待办|(?:有|着|在|属|仍|是|为)未完成|未完成的?(?:事?项|待办|依赖)|待办(?:都|全部|分别)|\b(?:those|these|their) to-?dos?\b/i;
+const DIRECT_STEP = /\bto-?dos?\s*[:：]|(?:待办|未完成)\s*[:：]|下一步(?:需要|要)|还没做|尚未|未验证|test\s+-f/i;
 
 function openWakeText(source: string, isReply = false): string {
   const noRoleAction = isReply && NO_ROLE_ACTION.test(source);
