@@ -7,7 +7,7 @@ import { CONNECTOR_REQUIRED_POLL } from '../../../src/shared/constants';
 const ipcMock = vi.hoisted(() => ({
   oauth: [] as Array<{ id: string; connected: boolean }>,
   invokeDomain: vi.fn(),
-  on: vi.fn(() => () => undefined),
+  on: vi.fn((_channel: string, _listener: (event: unknown) => void) => () => undefined),
 }));
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: { invokeDomain: ipcMock.invokeDomain, on: ipcMock.on },
@@ -76,6 +76,94 @@ describe('ConnectorRequiredCards + watcher', () => {
     expect(sendPrompt).toHaveBeenCalledTimes(1);
     expect(sendPrompt).toHaveBeenCalledWith('飞书 已连接，请继续刚才的任务');
     expect(screen.getByTestId('connector-required-card-feishu').textContent).toContain('飞书 已连接，正在继续');
+    act(() => { setSession('s1'); });
+    expect(screen.getByTestId('connector-required-card-feishu').textContent).toContain('正在继续');
+    act(() => { setSession('s1', true); });
+    expect(screen.getByTestId('connector-required-card-feishu').textContent).toContain('正在继续');
+    act(() => { setSession('s1'); });
+    expect(screen.queryByTestId('connector-required-card-feishu')).toBeNull();
+    expect(sendPrompt).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it.each(['cli_not_logged_in', 'cli_missing_configuration'] as const)(
+    'external sign-in after %s asks for a resend without replaying',
+    async (lostCode) => {
+      useConnectorRequiredStore.getState().report('s1', [
+        { ...feishu, reason: 'lost_login', lostCode },
+        { ...feishu, id: 'other' }, // keep polling after recovery
+      ]);
+      render(<ConnectorRequiredCards />);
+      const stop = startConnectorRequiredWatcher();
+      try {
+        await act(async () => { await vi.advanceTimersByTimeAsync(CONNECTOR_REQUIRED_POLL.INTERVAL_MS); });
+        const card = screen.getByTestId('connector-required-card-feishu');
+        expect(card.textContent).toContain('飞书 当前未登录');
+        ipcMock.oauth = [{ id: 'feishu', connected: true }];
+        await act(async () => { await vi.advanceTimersByTimeAsync(CONNECTOR_REQUIRED_POLL.INTERVAL_MS); });
+        expect(card.textContent).toContain('飞书 已重新连接，请重新发送刚才的请求');
+        expect(screen.getByTestId('connector-required-dismiss').textContent).toBe('知道了');
+        expect(sendPrompt).not.toHaveBeenCalled();
+        const done = useConnectorRequiredStore.getState().entries['s1::feishu'];
+        await act(async () => { await vi.advanceTimersByTimeAsync(CONNECTOR_REQUIRED_POLL.INTERVAL_MS * 3); });
+        expect(useConnectorRequiredStore.getState().entries['s1::feishu']).toBe(done);
+        expect(sendPrompt).not.toHaveBeenCalled();
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it('does not treat connected status as recovery from MCP 401 or override running reauth', async () => {
+    const store = useConnectorRequiredStore.getState();
+    store.report('s1', [
+      { ...feishu, id: 'notion', reason: 'lost_login', lostCode: 'mcp_oauth_authorization_required' },
+      { ...feishu, reason: 'lost_login', lostCode: 'cli_not_logged_in' },
+      { ...feishu, id: 'other' },
+    ]);
+    store.setReauth('s1', 'feishu', { state: 'running' });
+    ipcMock.oauth = [{ id: 'notion', connected: true }, { id: 'feishu', connected: true }];
+    render(<ConnectorRequiredCards />);
+    const stop = startConnectorRequiredWatcher();
+    await act(async () => { await vi.advanceTimersByTimeAsync(CONNECTOR_REQUIRED_POLL.INTERVAL_MS); });
+    expect(screen.getByTestId('connector-required-card-notion').textContent).toContain('它的服务端要求重新授权');
+    expect(screen.getByTestId('connector-required-card-feishu').textContent).toContain('正在连接');
+    expect(sendPrompt).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('a new lost-login report supersedes a queued continuation and needs fresh native status', async () => {
+    setSession('s1', true);
+    const store = useConnectorRequiredStore.getState();
+    store.report('s1', [feishu]);
+    ipcMock.oauth = [{ id: 'feishu', connected: true }];
+    render(<ConnectorRequiredCards />);
+    const stop = startConnectorRequiredWatcher();
+    const push = ipcMock.on.mock.calls.at(-1)![1];
+    await act(async () => { await vi.advanceTimersByTimeAsync(CONNECTOR_REQUIRED_POLL.INTERVAL_MS); });
+    act(() => {
+      store.report('s1', [{ ...feishu, reason: 'lost_login', lostCode: 'cli_not_logged_in' }]);
+      setSession('s1');
+      push({ data: [] });
+    });
+    expect(screen.getByTestId('connector-required-card-feishu').textContent).toContain('当前未登录');
+    act(() => { push({ data: [{ id: 'feishu', connected: true, readiness: 'ready' }] }); });
+    expect(screen.getByTestId('connector-required-card-feishu').textContent).toContain('请重新发送刚才的请求');
+    expect(sendPrompt).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('clears after a web turn with processing updates alone', async () => {
+    useConnectorRequiredStore.getState().report('s1', [feishu]);
+    ipcMock.oauth = [{ id: 'feishu', connected: true }];
+    render(<ConnectorRequiredCards />);
+    const stop = startConnectorRequiredWatcher();
+    await act(async () => { await vi.advanceTimersByTimeAsync(CONNECTOR_REQUIRED_POLL.INTERVAL_MS); });
+    const { setSessionProcessing } = useAppStore.getState();
+    act(() => { setSessionProcessing('s1', true); });
+    expect(screen.getByTestId('connector-required-card-feishu').textContent).toContain('正在继续');
+    act(() => { setSessionProcessing('s1', false); });
+    expect(screen.queryByTestId('connector-required-card-feishu')).toBeNull();
     stop();
   });
 
