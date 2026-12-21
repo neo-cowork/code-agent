@@ -178,7 +178,7 @@ const TOOL_TOKEN = `(?:(?:Read|Edit|Write)(?![ \\t]+file\\b)|Grep|Bash|${[...lea
 const TOOL_JOIN = '(?:,[ \\t]*|[ \\t]+(?:and|or)[ \\t]+)';
 const TOOL_JOIN_RE = new RegExp(TOOL_JOIN);
 const VERB_TOOL_AFTER_CALL_RE = new RegExp(
-  `\\b((?:[Uu]s(?:e|ing)|[Cc]all(?:ing)?|[Vv]ia|[Ww]ith)[ \\t]+)(${TOOL_TOKEN}(?:${TOOL_JOIN}${TOOL_TOKEN})*)(?!-|[ \\t]+[A-Z])`,
+  `\\b((?:[Uu]s(?:e|ing)|[Cc]all(?:ing)?|[Vv]ia|[Ww]ith)[ \\t]+)(${TOOL_TOKEN}(?:(?:${TOOL_JOIN}|/)${TOOL_TOKEN})*)(?![-/]|\\.\\w|[ \\t]+[A-Z])`,
   'g',
 );
 // A list of two or more tool names that includes one that is not an ordinary verb names tools anywhere.
@@ -344,7 +344,7 @@ export function humanizeInternalText(
 
   input = input.replace(VERB_TOOL_NOUN_RE, (name) => toolUserLabel(name, lang));
   input = input.replace(VERB_TOOL_AFTER_CALL_RE, (_, call: string, tools: string) =>
-    call + tools.replace(VERB_TOOL_RE, (name) => toolUserLabel(name, lang)));
+    call + tools.replaceAll('/', ' / ').replace(VERB_TOOL_RE, (name) => toolUserLabel(name, lang)));
   input = input.replace(TOOL_LIST_RE, (tools) => (tools.split(TOOL_JOIN_RE).some((name) => !/^(?:Read|Edit|Write)$/.test(name))
     ? tools.replace(VERB_TOOL_RE, (name) => toolUserLabel(name, lang))
     : tools));

@@ -24,6 +24,11 @@ describe('humanizeInternalText', () => {
     // final2/zh and final2/en thinking: a call noun, and a verb-named tool listed after another tool.
     const chunk = 'I need to read the file in one Read call (no chunk splitting) and then report.';
     expect(humanizeInternalText(chunk, lang).text).toBe(chunk.replace('one Read call', `one ${label} call`));
+    expect(humanizeInternalText('Check with ListDirectory/Read.', lang).text).toBe(lang === 'en'
+      ? 'Check with View directory / Read file.' : 'Check with 查看目录 / 读取文件.');
+    for (const path of ['ListDirectory/Read.md', 'docs/ListDirectory/Read', 'https://example.org/ListDirectory/Read']) {
+      expect(humanizeInternalText(`Open with ${path}`, lang).text).toBe(`Open with ${path}`);
+    }
     const listed = humanizeInternalText('I verified it with ListDirectory and Read.', lang).text;
     expect(listed).toBe(lang === 'en' ? 'I verified it with View directory and Read file.' : 'I verified it with 查看目录 and 读取文件.');
     expect(humanizeInternalText('Use Read and Edit to update it.', lang).text).toBe(lang === 'en'
