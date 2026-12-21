@@ -138,9 +138,10 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const taskRef = useRef<HTMLTextAreaElement>(null);
 
+  const hasTask = Boolean(task.trim());
   const handleClose = () => {
     if (creating) return;
-    if (task.trim() || fileName?.trim()) {
+    if (hasTask || fileName?.trim()) {
       // Modal restores the previously focused element when the confirmation closes.
       taskRef.current?.focus();
       setConfirmDiscard(true);
@@ -302,7 +303,7 @@ const NewNeoWorkCardModal: React.FC<NewNeoWorkCardModalProps> = ({
         isOpen={confirmDiscard}
         variant="warning"
         title={t.neoTopics.newWorkCardDiscardTitle}
-        message={t.neoTopics.newWorkCardDiscardMessage}
+        message={hasTask ? t.neoTopics.newWorkCardDiscardMessage : t.neoTopics.newWorkCardDiscardFileMessage}
         cancelText={t.neoTopics.newWorkCardKeepEditing}
         confirmText={t.neoTopics.newWorkCardDiscard}
         onCancel={() => setConfirmDiscard(false)}

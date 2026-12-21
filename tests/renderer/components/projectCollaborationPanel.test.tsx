@@ -329,12 +329,15 @@ describe('ProjectCollaborationPanel = @neo topic 目录', () => {
     fireEvent.change(fileField(), { target: { value: 'report.md' } });
     fireEvent.click(consent());
     escape();
+    expect(screen.getByRole('dialog', { name: discardTitle }).textContent)
+      .toContain('你填写的文件名还没提交，放弃后不能找回。');
     fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
     expect(fileField().value).toBe('report.md');
     expect(consent().checked).toBe(true);
     fireEvent.change(taskField(), { target: { value: '整理周报' } });
     escape();
     expect(screen.getByText(discardTitle)).toBeTruthy();
+    expect(screen.getByText('「要 Neo 做什么」里还有没提交的内容，放弃后不能找回。')).toBeTruthy();
     rerender(panel('project-2'));
     expect(screen.queryByRole('dialog')).toBeNull();
     openForm();
