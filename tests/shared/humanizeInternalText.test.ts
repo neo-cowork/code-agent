@@ -58,6 +58,22 @@ describe('humanizeInternalText', () => {
     expect(humanizeInternalText(input, 'en').text).toBe('Read: Read document / Read document / View directory');
   });
 
+  it.each(['zh', 'en'] as const)('hides isolated task roots and retains relative filenames in %s', (lang) => {
+    const root = '/home/example/.ship/collect/work/test run/ui-shots/after/neo-data-work';
+    const label = lang === 'en' ? 'Current task folder' : '当前任务文件夹';
+    for (const task of ['任务_1221_合同 风险说明', 'Task_1221_delegate a background review']) {
+      const dir = `${root}/${task}`;
+      expect(humanizeInternalText(`Working directory: ${dir}. Save it there.`, lang).text)
+        .toBe(`Working directory: ${label}. Save it there.`);
+      expect(humanizeInternalText(`保存到${dir}/合同要点.md，见 "${dir}/key terms.md"`, lang).text)
+        .toBe('保存到合同要点.md，见 "key terms.md"');
+    }
+    for (const value of [`${root}/Contracts/a.pdf`, 'https://example.org/home/me/neo-data-work/Task_1221_review/a.md',
+      'notes/neo-data-work/任务_1221_合同', '/home/me/neo-data-work/Task_notes/report.md']) {
+      expect(humanizeInternalText(value, lang).text).toBe(value);
+    }
+  });
+
   it('keeps generated task paths relative without rewriting user directories or URLs', () => {
     const root = '/home/example/workspace/Neo';
     const relative = 'Task_1220_Contract review/terms.md';

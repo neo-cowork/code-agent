@@ -72,6 +72,16 @@ function getContent(): HTMLElement {
 }
 
 describe('TurnCard 思考展示状态机', () => {
+  it('shortens isolated working directories only in expanded reasoning', () => {
+    const dir = '/home/example/neo-data-work/Task_1221_contract review';
+    const turn = makeTurn([reasoningNode('reasoning-1', `Working directory: ${dir}. See ${dir}/terms.md`)], 'completed');
+    turn.nodes[0].content = dir;
+    render(<TurnCard turn={turn} />);
+    fireEvent.click(getThinkingToggle());
+    expect(getContent().textContent).toBe('Working directory: 当前任务文件夹. See terms.md');
+    expect(screen.getByText(dir)).toBeTruthy();
+  });
+
   it('流式 reasoning 期间默认收起，只显示「正在思考」一行，思考块独占该信号', () => {
     vi.setSystemTime(baseTime + 2_300);
     render(<TurnCard turn={makeTurn([reasoningNode('reasoning-1', '正在核对文件结构。')])} />);

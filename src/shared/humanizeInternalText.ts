@@ -159,6 +159,10 @@ const INTERNAL_DIRECTORY_IN_TEXT_RE = new RegExp(
 // Keep the task title and any relative file path. Match the generated folder
 // shape from sessionWorkDirectory, not arbitrary home paths or URL components.
 const TASK_WORKSPACE_PREFIX = /(?<![\w./~:-])\/(?:Users|home)\/(?:[^/\s"'`<>]+\/)+Neo(?:-[\w-]+)?\/(?=(?:任务|Task)_\d{4}_)/g;
+// Isolated data directories have a sibling workspace. Stop at sentence
+// punctuation for bare folders, or consume the slash before a relative file.
+const ISOLATED_TASK_FOLDER =
+  /(?<![\w./~:-])\/(?:[^/\s"'`<>:]+(?: [^/\s"'`<>:]+)*\/)*neo-data-work\/(?:任务|Task)_\d{4}_[^/\r\n"'`<>.,;:!?，。；：！？、()[\]{}]+(\/(?=\S))?/g;
 // A model may shorten a local path to `/Users/.../folder/file`. The `...` marks it as an abbreviation, never a
 // path a user typed, so only the file (or last folder) name is shown. Full paths and URLs are left alone.
 const ABBREVIATED_HOME_PATH_RE =
@@ -345,6 +349,8 @@ export function humanizeInternalText(
     ? tools.replace(VERB_TOOL_RE, (name) => toolUserLabel(name, lang))
     : tools));
 
+  input = input.replace(ISOLATED_TASK_FOLDER, (_, slash: string | undefined) =>
+    slash ? '' : lang === 'en' ? 'Current task folder' : '当前任务文件夹');
   input = input.replace(TASK_WORKSPACE_PREFIX, '');
   input = input.replace(ABBREVIATED_HOME_PATH_RE, (_, name: string) => name);
   const leaks = detectInternalTextLeaks(input);
