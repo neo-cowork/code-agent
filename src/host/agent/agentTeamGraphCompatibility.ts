@@ -18,7 +18,7 @@ export function createAgentTeamGraphCompatibility(input: {
   let terminalProjection: AgentTeamTerminalProjection | undefined;
   const adapter = new GraphEventCompatibilityAdapter({
     graph: (event) => {
-      if (event.type === 'graph_started') input.emitter.started(input.scope, input.tasks.length);
+      if (event.type === 'graph_started') input.emitter.started(input.scope, input.tasks.length, 'AgentTeam', 'metadata');
       if (event.type === 'node_queued' && event.nodeId) {
         const task = input.tasks.find((candidate) => candidate.id === event.nodeId);
         if (task) {

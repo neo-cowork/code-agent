@@ -1,13 +1,30 @@
+import type { ArtifactPreviewHealthSummary } from '../../agent/runtime/browser/artifactPreviewHealth';
+import type { ArtifactPreviewHealthProbeRunOptions } from '../../agent/runtime/browser/artifactPreviewHealthProbe';
+import type { BrowserProviderResolution } from '../../services/infra/browserProvider';
+
+export type PreviewPayload = Pick<ArtifactPreviewHealthProbeRunOptions, 'timeoutMs' | 'viewports' | 'mainElementSelectors'> & {
+  filePath: string;
+  locale: string | null;
+  resolution: BrowserProviderResolution;
+};
+
+export interface BrowserOperations {
+  htmlToPdf: { payload: { html: string }; result: Buffer };
+  artifactPreviewHealth: { payload: PreviewPayload; result: ArtifactPreviewHealthSummary };
+}
+
+type Operation = keyof BrowserOperations;
+type Job = { [K in Operation]: { operation: K; payload: BrowserOperations[K]['payload'] } }[Operation];
+export type BrowserResult = BrowserOperations[Operation]['result'];
+
 export const BROWSER_HOST_BUNDLE = 'browserHost.cjs';
 export const VERSION = 1;
 export const ASSET = 'playwright-browser-runtime';
 
-export type BrowserRequest = {
+export type BrowserRequest = Job & {
   type: 'request';
   version: number;
   requestId: string;
-  operation: 'htmlToPdf';
-  payload: { html: string };
   deadline: number;
   resolver: {
     cwd: string;
@@ -25,7 +42,7 @@ export type ParentMessage = BrowserRequest
 export type ChildMessage =
   | { type: 'ready'; version: number }
   | { type: 'prepare'; requestId: string; assetId: typeof ASSET }
-  | { type: 'result'; requestId: string; value: Buffer }
+  | { type: 'result'; requestId: string; value: BrowserResult }
   | { type: 'error'; requestId: string; detail?: string; code: 'host-cancelled' | 'host-timeout' | 'browser-unavailable' | 'browser-load-failed' | 'host-job-failed' };
 
 // Keep the first diagnostic line for local logs only. Never return paths or stacks via the API.
