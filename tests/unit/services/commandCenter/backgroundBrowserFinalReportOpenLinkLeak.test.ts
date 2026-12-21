@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { join, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, Message } from '../../../../src/shared/contract';
 import type { WorkspaceScope } from '../../../../src/shared/contract/project';
@@ -105,6 +105,59 @@ describe('N-FIX-BG-BROWSER-FINAL-REPORT-OPEN-LINK-LEAK', () => {
   });
 
   describe('inline (!open) / (!preview) normalization in background task reports', () => {
+    async function relay(conclusion: string) {
+      const sessionId = 's-relay';
+      const spawned = await center.spawn({
+        sessionId, title: 'Trip summary', shortName: 'Trip', laneKey: 'trip', submissionKey: 'trip',
+        prompt: 'Summarize trip notes.', workspaceScope: makeWorkspaceScope(workspaceDir),
+      });
+      expect(spawned.outcome).toBe('started');
+      if (spawned.outcome !== 'started') throw new Error('Expected a new task');
+      fakeManager.emit('task_completed', {
+        type: 'task_completed', sessionId, data: { taskId: spawned.task.id, conclusion },
+      });
+      await vi.waitFor(() => expect(harness.added).toHaveLength(1));
+      const row = harness.added[0].message;
+      return {
+        texts: [center.list(sessionId)[0].resultText, row.content, row.metadata?.backgroundTaskResult?.summary],
+        ledger: getBackgroundTaskLedger().getTask(spawned.task.id)?.summary,
+      };
+    }
+
+    it('relays plain choices and short paths while preserving file targets', async () => {
+      const file = join(workspaceDir, 'trip (1).md');
+      writeFileSync(file, '# Trip');
+      const report = [
+        '[Try it in a temp folder](!send) [Add](!add) [Ticket](!ticket)',
+        join(workspaceDir, 'out', 'summary.md'), join(homedir(), 'Documents', 'x.md'), '/etc/hosts',
+        `[${file}](!open:${file}) [Preview](!preview:${file})`,
+      ];
+      const { texts, ledger } = await relay(report.join(' '));
+      const plain = `Try it in a temp folder Add Ticket ${join('out', 'summary.md')} ~${sep}${join('Documents', 'x.md')} /etc/hosts`;
+      for (const text of texts) {
+        expect(text).toContain(`${plain} [trip (1).md](!open:${file}) [Preview](!preview:${file})`);
+        expect(text).not.toMatch(/\]\(!(send|add|ticket)\)/);
+      }
+      expect(ledger).toContain(`${plain} trip (1).md Preview`);
+    });
+
+    it('keeps an absolute destination when the file label itself supplied the target', async () => {
+      const file = join(workspaceDir, 'trip.md');
+      writeFileSync(file, '# Trip');
+      const { texts } = await relay(`[${file}](!open)`);
+      for (const text of texts) expect(text).toContain(`[trip.md](!open:${encodeURI(file)})`);
+    });
+
+    it('shortens standalone paths but leaves sibling prefixes, URLs and fenced examples intact', async () => {
+      const example = `[Try](!send) ${workspaceDir}/demo`;
+      const untouched = [
+        `${homedir()}-other/example`, `https://example.org${homedir()}/example`,
+        `\`\`\`md\n${example}\n\`\`\``, `~~~md\n${example}\n~~~`,
+      ].join('\n');
+      const { texts } = await relay(`保存到：\`${join(workspaceDir, 'report.md')}\`\n${untouched}`);
+      for (const text of texts) expect(text).toContain(`保存到：\`report.md\`\n${untouched}`);
+    });
+
     it('normalizes non-path labels, real file paths, and URL targets in buildSessionTaskResultMessage (zh & en)', () => {
       const realReportPath = join(workspaceDir, 'signup-summary.md');
       writeFileSync(realReportPath, '# Confirmed\n');
