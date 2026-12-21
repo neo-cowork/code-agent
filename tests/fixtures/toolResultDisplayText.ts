@@ -65,7 +65,7 @@ const PDF_TEXT_HEADER = `📄 PDF 分析结果
 
 export const READ_PDF_TEXT_RESULT = {
   output: PDF_TEXT_HEADER + PDF_SOURCE_TEXT,
-  metadata: { processingMethod: 'text', fileSizeMB: 0.07, fileName: '合同.pdf', pageCount: 1, sourceTextOffset: PDF_TEXT_HEADER.length },
+  metadata: { processingMethod: 'text', fileSizeMB: 0.07, fileName: '合同.pdf', pageCount: 1, textComplete: true, sourceTextOffset: PDF_TEXT_HEADER.length },
 };
 
 // Built by the same host functions that feed tool_call_end, so the preview shape cannot drift from production.

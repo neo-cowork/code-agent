@@ -84,6 +84,7 @@ export const renderHumanPipeZh = {
       pdfMethodText: '本地文字提取',
       pdfMethodVision: '看图模型（{model}）',
       pdfFullText: '以下是文档中的全部文字。',
+      pdfTextlessPages: '第 {pages} 页没有可提取的文字，以下不含这些页。',
       recovery: {
         launchBrowserTitle: '启动隔离浏览器',
         launchBrowserDetail: '只启动受管浏览器，不执行点击或输入。',
@@ -282,6 +283,7 @@ export const renderHumanPipeEn: typeof renderHumanPipeZh = {
       pdfMethodText: 'local text extraction',
       pdfMethodVision: 'vision model ({model})',
       pdfFullText: 'Below is the full text of the document.',
+      pdfTextlessPages: 'No text could be extracted from page {pages}; the text below leaves it out.',
       recovery: {
         launchBrowserTitle: 'Start isolated browser',
         launchBrowserDetail: 'Starts the managed browser without clicking or typing.',

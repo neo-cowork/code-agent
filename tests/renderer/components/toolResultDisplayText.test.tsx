@@ -165,11 +165,17 @@ describe('tool result display text', () => {
       expect(cleanToolResultDisplayText('read_pdf', output, zhCopy, metadata)).toBe(
         'PDF 读取结果\n文件：合同.pdf（0.07 MB）\n页数：1\n读取方式：本地文字提取\n以下是文档中的全部文字。\n\n' + PDF_SOURCE_TEXT,
       );
-      const { pageCount: _pages, ...textOnly } = metadata;
+      const { pageCount: _pages, textComplete: _complete, ...textOnly } = metadata;
       const vision = { ...textOnly, processingMethod: 'vision', visionModel: 'vendor/model:free' };
       expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, vision).split('\n').slice(0, 4)).toEqual([
         'PDF reading result', 'File: 合同.pdf (0.07 MB)', 'Method: vision model (vendor/model:free)', '',
       ]);
+      // A page without a text layer is named and the full-text line is withheld.
+      const partial = { ...metadata, pageCount: 2, textComplete: false, textlessPages: [2] };
+      expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, partial).split('\n').slice(2, 6)).toEqual([
+        'Pages: 2', 'Method: local text extraction', 'No text could be extracted from page 2; the text below leaves it out.', '',
+      ]);
+      expect(cleanToolResultDisplayText('ReadDocument', output, zhCopy, partial)).not.toContain(zhCopy.pdfFullText);
       // An offset that does not end the generated header leaves the text as the host wrote it.
       expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, { ...metadata, sourceTextOffset: 5 })).toBe(output);
     });
