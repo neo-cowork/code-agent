@@ -67,6 +67,7 @@ describe('cadence wakeRole', { timeout: 120_000 }, () => {
     ['无遗留 TODO', '周报已读。<rationale>需要确认。</rationale><basis></basis><rationale>未完成的动作属于他人职责。</rationale>'],
     ...[
       '无遗留待办（“no remaining TODOs”是否定表述，不是待办）。', 'This is a status update, not a TODO.',
+      'TODO: that task is completed.', 'TODO: delivery of that report is completed.',
       '待办：上传任务已完成。', 'TODO: upload of the weekly report is completed.',
       '待办：同步流程已完成。', 'TODO: report export has been completed.',
       '待办：检查周报这一项已完成。', 'TODO: verify upload — task completed.',
@@ -85,6 +86,16 @@ describe('cadence wakeRole', { timeout: 120_000 }, () => {
     expect(result.advanceGoalStatus).toBeUndefined();
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage.mock.calls[0][2].turnSystemContext.join('\n')).toContain(summary);
+  });
+
+  it.each(['reply', 'history'])('keeps the email instruction in %s', async (source) => {
+    const task = 'TODO: email the team confirming the upload is completed.';
+    const result = await runCadence(source === 'history' ? task : 'Weekly report reviewed.', source === 'reply' ? task : 'Reviewed.');
+
+    expect(result.decision).toBe('advance');
+    expect(result.advanceGoalStatus).toBeDefined();
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(sendMessage.mock.calls[1][2].goal.goal).toBe(task);
   });
 
   it.each([

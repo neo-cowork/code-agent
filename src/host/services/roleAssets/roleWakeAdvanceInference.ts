@@ -59,7 +59,10 @@ function startsInstruction(body: string): boolean {
 // the subject begins with an action word. Only a nested proposition (what
 // to check, communicate, or wait for) leaves the outer action open.
 function isEmbeddedStatus(subject: string): boolean {
-  if (/\b(?:when|once|if|after|until|whether|that)\b|是否|等到|之后/i.test(subject)) return true;
+  if (/\b(?:when|once|if|after|until|whether)\b|是否|等到|之后/i.test(subject)) return true;
+  // "that" can point to the subject itself. Require a communication
+  // action before treating the following proposition as message content.
+  if (/^(?:please\s+)?(?:email|send|report|reply|message|write)\b.*\b(?:that|confirming|stating|explaining|saying|reporting)\s+\S/i.test(subject)) return true;
   if (/(?:[这该]一?项(?:任务|工作)?|这个任务)$/.test(subject)) return false;
   return /^(?:please\s+)?(?:verify|ensure|validate|check|confirm|notify|tell|inform)\s+(?!of\b)\S/i.test(subject)
     || /^请?(?:通知|告知|告诉|检查|验证|确认|核对|确保).+/.test(subject);
