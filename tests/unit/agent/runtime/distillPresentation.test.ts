@@ -21,6 +21,7 @@ import { ModelRouter } from '../../../../src/host/model/modelRouter';
 import { stampAssistantMessageCorrelation } from '../../../../src/host/session/assistantCorrelation';
 import { executeDistillRun } from '../../../../src/host/services/skills/distillExecutor';
 import { registerSkillExecutor, runRegisteredSkillExecutor, unregisterSkillExecutor } from '../../../../src/host/services/skills/skillExecutorRegistry';
+import * as workspaceServices from '../../../../src/host/agent/orchestrator/workspaceServices';
 import * as locale from '../../../../src/host/config/hostUiLocale';
 
 const store = vi.hoisted(() => ({
@@ -55,6 +56,8 @@ describe('manual distill presentation through normal chat', () => {
   let writes: Promise<void>[];
 
   beforeEach(() => {
+    // Reopening the session can start external language servers that outlive this chat fixture.
+    vi.spyOn(workspaceServices, 'initializeLSP').mockResolvedValue(undefined);
     vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
     vi.stubEnv('EVAL_DISABLED', 'true');
     vi.spyOn(console, 'error').mockImplementation(() => {});
