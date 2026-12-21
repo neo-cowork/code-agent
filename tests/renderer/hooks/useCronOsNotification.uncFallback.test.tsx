@@ -279,3 +279,34 @@ describe('UNC authorization denial through useCronOsNotification', () => {
     expect(useToastStore.getState().toasts.some((t) => t.id === notice.id)).toBe(false);
   });
 });
+
+describe('ordinary chat notifications', () => {
+  const chat = { ...completion, chatNotice: { kind: 'completed', title: 'Weekly', duration: '1 min' } } as const;
+
+  it('keeps native denials and missed failures out of the chat toast stack', async () => {
+    await mount();
+    await deliver(chat, denialReport);
+    await deliver({ ...failure, chatNotice: { kind: 'failed' } }, denialReport);
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    window.dispatchEvent(new Event('focus'));
+    expect(useToastStore.getState().toasts).toEqual([]);
+  });
+
+  it('only shows successful results from other conversations in the composer', async () => {
+    const { useTaskNoticeStore } = await import('../../../src/renderer/stores/taskNoticeStore');
+    await mount();
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    invoke.mockClear();
+    await act(async () => {
+      show!({ ...chat, sessionId: 'current-session' });
+      show!({ ...failure, chatNotice: { kind: 'failed' } });
+      show!({ ...meeting, sessionId: 'current-session', chatNotice: { kind: 'decision' } });
+    });
+    expect(useTaskNoticeStore.getState().items).toEqual([]);
+    await act(async () => { show!(chat); });
+    expect(useTaskNoticeStore.getState().items).toMatchObject([{ sessionId: chat.sessionId, title: 'Weekly' }]);
+    expect(useToastStore.getState().toasts).toEqual([]);
+    expect(invoke.mock.calls.some(([name]) => name === 'post_system_notification')).toBe(false);
+    useTaskNoticeStore.getState().dismiss();
+  });
+});

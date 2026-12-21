@@ -2,6 +2,8 @@
 // Thinking 展示净化与进度摘要（原工具分组合并逻辑 groupToolCalls 已随孤儿清理删除）
 // ============================================================================
 
+import { isInternalThinkingLine, stripValidationReceipts } from './internalThinkingLine';
+
 export function sanitizeThinkingForDisplay(text: string | undefined): string | undefined {
   if (!text?.trim()) return undefined;
 
@@ -52,9 +54,9 @@ export function sanitizeThinkingForDisplay(text: string | undefined): string | u
       .trim()
   );
 
-  for (const rawLine of text.split('\n')) {
+  for (const rawLine of stripValidationReceipts(text).split('\n')) {
     const line = compactRepeatedSentences(rawLine.trim());
-    if (line.startsWith('[runtime]')) continue;
+    if (isInternalThinkingLine(line)) continue;
 
     if (!line) {
       previousWasBlank = true;

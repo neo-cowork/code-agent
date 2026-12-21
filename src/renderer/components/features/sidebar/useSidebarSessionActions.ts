@@ -1,4 +1,5 @@
 import React, { useCallback, type Dispatch, type SetStateAction } from 'react';
+import { deferOfflineNewTask } from '../../../stores/sessionListReconnect';
 import { useAppStore } from '../../../stores/appStore';
 import type { CreateSessionOptions, SessionWithMeta } from '../../../stores/sessionStore';
 import type { PendingSessionSearchJump } from '../../../stores/sessionUIStore';
@@ -152,6 +153,10 @@ export function useSidebarSessionActions(
     // draft 态先选专家再发第一条的主动选择继承不经过这里，不受影响。
     if (!currentSessionId) {
       useAppStore.getState().setActiveAgentId(null);
+      if (deferOfflineNewTask(t.sidebar.newSessionTitle)) {
+        clearPlanningState();
+        return;
+      }
     }
 
     setCreatingSessionMode('current');
