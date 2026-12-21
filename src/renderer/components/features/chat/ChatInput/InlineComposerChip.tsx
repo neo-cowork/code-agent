@@ -136,7 +136,6 @@ export function InlineComposerChip({
   const widthCap = chip.kind === 'file'
     ? 'max-w-[9.5rem] sm:max-w-[220px]'
     : 'max-w-[220px]';
-  const spacing = chip.compactDescription ? 'gap-0.5 px-1 sm:gap-1 sm:px-1.5' : 'gap-1 px-1.5';
   const chipTitle = chip.description
     ? `${chip.title ?? chip.label} · ${chip.description}`
     : chip.title;
@@ -154,7 +153,7 @@ export function InlineComposerChip({
         event.preventDefault();
         onRemove(chip);
       }}
-      className={`group mx-px inline-flex ${widthCap} cursor-default select-none items-center ${spacing} overflow-hidden rounded-full border py-0.5 align-baseline text-xs transition-colors ${palette}`}
+      className={`group mx-px inline-flex ${widthCap} cursor-default select-none items-center ${chip.compactDescription ? 'gap-0.5 px-1 sm:gap-1 sm:px-1.5' : 'gap-1 px-1.5'} overflow-hidden rounded-full border py-0.5 align-baseline text-xs transition-colors ${palette}`}
     >
       {chip.kind === 'command' && CommandIcon ? (
         <CommandIcon className="h-3.5 w-3.5 shrink-0" aria-hidden />
