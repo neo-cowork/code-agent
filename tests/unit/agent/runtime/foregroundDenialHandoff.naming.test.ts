@@ -291,6 +291,16 @@ describe('draft deletion through foreground denial and delegate admission', () =
 });
 
 describe('slash skill handoff titles', () => {
+  it('names the skill deliverable even when the blocked call describes an intermediate step', async () => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff(
+      'Use the /ppt skill: Turn these notes into a concise, professional presentation.',
+      ['Inspect existing PPTX slide count and folder contents'],
+    );
+    expect(task.title).toBe('Create a presentation');
+    expect(task.shortName).toBe('Create presentation');
+  });
+
   it.each([
     ['en', 'Use the /ppt skill (corporate style, just do it directly): read notes-a.md and turn it into a 5-slide deck.', 'Create a 5-slide deck'],
     ['en', 'Use the /ppt skill (corporate style, just do it directly): read 会议纪要.md and turn it into a 5-slide deck.', 'Create a 5-slide deck'],

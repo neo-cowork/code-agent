@@ -215,11 +215,10 @@ function outputTitle(action: string, target: string): string {
   return title || fallbackHandoffName();
 }
 
-function handoffTitle(userText: string, invocation?: RuntimeContext['turn']['activeSkillInvocation']): string {
+function handoffTitle(userText: string, slashSkill?: string): string {
   let request = userText;
-  const slashSkill = invocation?.matchedText && (invocation.matchKind === 'slash' || invocation.matchKind === 'inline-slash');
   if (slashSkill) {
-    const token = invocation.matchedText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const token = slashSkill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const wrapper = new RegExp(
       String.raw`(?:\buse\s+(?:the\s+)?|(?:使用|用)\s*)?(?<![\w./~-])${token}(?![\w/-]|\.\w)(?:\s*技能|\s+skill\b)?`,
       'iu',
@@ -402,10 +401,15 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
       logger.info('Parked browser window not attached: new request', { sessionId: ctx.sessionId });
     }
     plan += bouncedExcelNote(handedOffCalls);
-    const title = deletion?.title ?? handoffTitle(earlierRequest || userText, ctx.turn.activeSkillInvocation);
+    const invocation = ctx.turn.activeSkillInvocation;
+    const slashSkill = invocation?.matchKind === 'slash' || invocation?.matchKind === 'inline-slash'
+      ? invocation.matchedText : undefined;
+    const title = deletion?.title ?? handoffTitle(earlierRequest || userText, slashSkill);
+    // The panel shows only the short name. A blocked skill step can describe unrelated setup work.
+    const shortName = deletion?.shortName ?? handoffShortName(slashSkill ? [] : handedOffCalls, title);
     const args: Record<string, unknown> = {
       title,
-      short_name: deletion?.shortName ?? handoffShortName(handedOffCalls, title),
+      short_name: shortName,
       lane_key: stableKey,
       submission_key: stableKey,
       prompt: buildDelegatedTaskPrompt(plan, earlierRequest ? `${earlierRequest}\n\n${userText}` : userText),
