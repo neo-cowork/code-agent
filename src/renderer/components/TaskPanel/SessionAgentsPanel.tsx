@@ -33,6 +33,7 @@ import type { AgentRow } from '../../utils/agentRows';
 import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { Button } from '../primitives/Button';
 import { isTaskTeamRun, usePanelRecord } from '../../hooks/useTeamRecord';
+import { teamMemberModelText } from '../../utils/teamMemberModel';
 import { TeamHistory } from '../features/swarm/TeamHistory';
 import { DiscussionStream } from '../features/swarm/DiscussionStream';
 
@@ -52,9 +53,10 @@ function formatPanelDuration(ms: number, copy: { seconds: string; minutes: strin
 }
 
 export const SessionAgentsPanel: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const text = t.expert.memberBar;
   const sessionId = useSessionStore((state) => state.currentSessionId);
+  const providerNames = useAppStore((state) => state.providerDisplayNames);
   const { rows, conflicts } = useSessionAgentRows(sessionId);
   const team = usePanelRecord(sessionId, rows, t);
   const copy = t.expert.teamRecord;
@@ -312,7 +314,7 @@ export const SessionAgentsPanel: React.FC = () => {
                   {name && <span className="mt-1 space-y-1 text-[11px] text-zinc-400">
                     <span className="block">{copy.duty} · {duties?.join(', ') || name}</span>
                     <span className="block">{copy.last} · {last ? copy.kinds[last.kind] + ' · ' + last.seq : copy.none}</span>
-                    <span className="block">{copy.model}</span>
+                    <span className="block">{teamMemberModelText(team?.record?.models, row.key, row.member?.record?.status, t, language, providerNames)}</span>
                   </span>}
                   <span className="flex min-w-0 items-baseline gap-1">
                     <span

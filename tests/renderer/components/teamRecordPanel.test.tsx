@@ -45,6 +45,18 @@ function seed() {
   append(5, { kind: 'submit', memberId: id(1), audience: [id(2)], version: 'v1', originalPostIds: [ref(1)] });
   append(6, { kind: 'return', memberId: id(2), taskId: id(1), audience: [id(1)], version: 'v1', originalPostIds: [ref(5)] });
 }
+/** The host checkpoint of one run. Seeded assign posts 1–4 become the dispatch receipts of members 1–4. */
+function checkpoint(session: string, model: { provider: string; model: string }, dispatched: number[], seq = 1, receipts = dispatched) {
+  const target = scope(session);
+  const taskGraph = roles.map((role, i) => ({ id: id(i, session), role, task: 'brief', dependsOn: [], model, tools: [],
+    permissionProfile: 'readonly', sideEffect: false, status: dispatched.includes(i) ? 'dispatched' : 'prepared',
+    operationId: 'node:' + i, artifactRefs: [] }));
+  const state = { schemaVersion: 1, kind: 'agent_team', teamId: target.runId, treeId: target.treeId, scope: target,
+    parentRunId: 'goal', taskGraph, mailbox: { nextSeq: 1, committedCursor: 0, pending: [], consumedMessageIds: [] } };
+  db.prepare("INSERT INTO durable_run_checkpoints VALUES(?,?,1,?,'running','{}',?,'x',1)").run(target.runId, seq, seq, JSON.stringify(state));
+  for (const i of receipts) db.prepare('UPDATE team_handoffs SET event_key=? WHERE scope=? AND seq=?')
+    .run(JSON.stringify(['assign', id(i, session)]), getSwarmRunScopeKey(target), i);
+}
 const api = async (channel: string, query: TeamRecordQuery) => {
   if (!query?.sessionId) return null;
   const session = query.sessionId;
@@ -355,4 +367,39 @@ it('keeps a delivered member report on the team path and drops only empty placeh
   await screen.findByText(/Last public statement/);
   expect(screen.queryByTestId('member-final-output')).toBeNull();
   expect(screen.queryByTestId('member-dispatched-task')).toBeNull();
+});
+
+it.each([
+  ['zh', '实际模型 · 小米 MiMo / MiMo v2.6 Pro · 来源：本次运行记录', '实际模型 · DeepSeek / DeepSeek Chat · 来源：本次运行记录',
+    '实际模型 · 尚未开始运行', '实际模型 · 未记录'],
+  ['en', "Actual model · Xiaomi MiMo / MiMo v2.6 Pro · source: this run's record", "Actual model · DeepSeek / DeepSeek Chat · source: this run's record",
+    'Actual model · Not started yet', 'Actual model · Not recorded'],
+] as const)('shows each member the model its own run dispatched it on in %s', async (language, xiaomi, deepseek, waiting, unrecorded) => {
+  seed();
+  checkpoint('a', { provider: 'xiaomi', model: 'mimo-v2.6-pro' }, [1, 2, 3, 4]);
+  append(1, {}, 'b');
+  checkpoint('b', { provider: 'deepseek', model: 'deepseek-chat' }, [1]);
+  useAppStore.setState({ language });
+  render(<SessionAgentsPanel />);
+  const row = (i: number, session = 'a') => screen.getByTestId('agents-panel-row-' + id(i, session)).textContent;
+  await waitFor(() => expect(row(1)).toContain(xiaomi));
+  for (const i of [2, 3, 4]) expect(row(i)).toContain(xiaomi);
+  expect(row(5)).toContain(waiting);
+  expect(row(0)).toContain(unrecorded);
+  act(() => useSessionStore.setState({ currentSessionId: 'b' }));
+  await waitFor(() => expect(row(1, 'b')).toContain(deepseek));
+  expect(row(2, 'b')).toContain(unrecorded);
+  expect(document.body.textContent).not.toMatch(/MiMo/);
+  act(() => useSessionStore.setState({ currentSessionId: 'a' }));
+  await waitFor(() => expect(row(1)).toContain(xiaomi));
+  expect(document.body.textContent).not.toMatch(/DeepSeek|xiaomi|deepseek-chat|mimo-v2/);
+  checkpoint('a', { provider: 'xiaomi', model: 'mimo-v2.6-pro' }, [1, 2, 3, 4, 5], 2, []);
+  append(7, { taskId: id(5), audience: [id(5)] });
+  db.prepare('UPDATE team_handoffs SET event_key=? WHERE seq=7').run(JSON.stringify(['assign', id(5)]));
+  sync();
+  await waitFor(() => expect(row(5)).toContain(xiaomi));
+  useMemberViewStore.setState({ viewingMemberId: id(1) });
+  cleanup();
+  render(<MemberConversationView sessionId="a" />);
+  expect(await screen.findByText(xiaomi)).toBeTruthy();
 });
