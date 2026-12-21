@@ -16,6 +16,8 @@ import ipcService from '../services/ipcService';
 import { languages } from '../i18n';
 import { interpolate } from '../i18n/interpolate';
 import { useAppStore } from '../stores/appStore';
+import { isSessionTurnActiveNow } from '../hooks/useSessionTurnActive';
+import { useTaskStore } from '../stores/taskStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { useMessageActionStore } from '../stores/messageActionStore';
 import { connectorRequiredKey, useConnectorRequiredStore, type ConnectorRequiredEntry } from '../stores/connectorRequiredStore';
@@ -44,17 +46,20 @@ function connectedIds(native: ConnectorStatusSummary[], oauth: OAuthStatusItem[]
 }
 
 function pendingEntries(): ConnectorRequiredEntry[] {
-  // insufficient_scope 的连接器本来就是「已连接」，按连接态自动续跑会让卡片瞬间消失——由卡片自己的重新授权驱动，不进 watcher。
-  // lost_login 同理由卡片的「重新连接」驱动，且不自动重放：连上后让用户自己重发请求（写操作绝不自动重放）。
-  return Object.values(useConnectorRequiredStore.getState().entries)
-    .filter((entry) => entry.status === 'pending' && entry.reason !== 'insufficient_scope' && entry.reason !== 'lost_login');
+  return Object.values(useConnectorRequiredStore.getState().entries).filter((entry) => {
+    if (entry.status !== 'pending' || entry.reason === 'insufficient_scope') return false;
+    if (entry.reason !== 'lost_login') return true;
+    // MCP 401 时连接态可能仍为真，只有 CLI 探测结果能确认恢复。
+    return (entry.lostCode === 'cli_not_logged_in' || entry.lostCode === 'cli_missing_configuration')
+      && entry.reauth?.state !== 'running' && entry.reauth?.state !== 'done';
+  });
 }
 
 /** 追加续跑消息。条件不满足返回 false（保持 pending）；抢到 resuming 才发，保证只发一次。 */
 export function resumeConnectorTask(entry: ConnectorRequiredEntry, nativeStatuses: ConnectorStatusSummary[] = []): boolean {
   const session = useSessionStore.getState();
   if (session.currentSessionId !== entry.sessionId) return false;
-  if (session.isSessionRunning(entry.sessionId)) return false;
+  if (isSessionTurnActiveNow(entry.sessionId)) return false;
   const messageActions = useMessageActionStore.getState();
   if (!messageActions._send) return false;
   if (!useConnectorRequiredStore.getState().claimResume(entry.sessionId, entry.connectorId)) return false;
@@ -74,12 +79,18 @@ export function startConnectorRequiredWatcher(): () => void {
   // 只由新鲜数据（轮询结果、原生推送）重算，避免拿陈旧缓存给后来重新掉线的卡误发。
   let waiting = new Set<string>();
 
-  const evaluate = (countPoll: boolean) => {
+  const evaluate = (countPoll: boolean, fresh: Set<string>) => {
     const connected = connectedIds(lastNative, lastOAuth);
     waiting = new Set();
     for (const entry of pendingEntries()) {
-      if (connected.has(entry.connectorId)) {
-        if (!resumeConnectorTask(entry, lastNative)) waiting.add(connectorRequiredKey(entry.sessionId, entry.connectorId));
+      // 掉登录卡只看本次探测或推送，不能复用缓存的 OAuth 结果。
+      const lostLogin = entry.reason === 'lost_login';
+      if ((lostLogin ? fresh : connected).has(entry.connectorId)) {
+        if (lostLogin) {
+          useConnectorRequiredStore.getState().setReauth(entry.sessionId, entry.connectorId, { state: 'done' });
+        } else if (!resumeConnectorTask(entry, lastNative)) {
+          waiting.add(connectorRequiredKey(entry.sessionId, entry.connectorId));
+        }
       } else if (countPoll) {
         useConnectorRequiredStore.getState().recordPoll(entry.sessionId, entry.connectorId, CONNECTOR_REQUIRED_POLL.MAX_POLLS);
       }
@@ -91,7 +102,8 @@ export function startConnectorRequiredWatcher(): () => void {
     const entries = useConnectorRequiredStore.getState().entries;
     for (const key of waiting) {
       const entry = entries[key];
-      if (entry?.status === 'pending' && resumeConnectorTask(entry, lastNative)) waiting.delete(key);
+      if (entry?.status === 'pending' && entry.reason !== 'lost_login' && entry.reason !== 'insufficient_scope'
+        && resumeConnectorTask(entry, lastNative)) waiting.delete(key);
     }
   };
 
@@ -101,6 +113,7 @@ export function startConnectorRequiredWatcher(): () => void {
     timer = null;
     if (stopped || inFlight || !hasPollable()) return;
     inFlight = true;
+    let fresh: Set<string>;
     try {
       const [native, oauth] = await Promise.all([
         ipcService.invokeDomain<ConnectorStatusSummary[]>(IPC_DOMAINS.CONNECTOR, 'listStatuses').catch(() => null),
@@ -108,11 +121,12 @@ export function startConnectorRequiredWatcher(): () => void {
       ]);
       if (native) lastNative = Array.isArray(native) ? native : [];
       if (oauth) lastOAuth = parseOAuth(oauth);
+      fresh = connectedIds(native ? lastNative : [], oauth ? lastOAuth : []);
     } finally {
       inFlight = false;
     }
     if (stopped) return;
-    evaluate(true);
+    evaluate(true, fresh);
     schedule();
   };
 
@@ -123,13 +137,31 @@ export function startConnectorRequiredWatcher(): () => void {
 
   const unsubscribeNative = ipcService.on(IPC_CHANNELS.CONNECTOR_EVENT, (event: ConnectorEvent) => {
     lastNative = Array.isArray(event?.data) ? event.data : [];
-    evaluate(false);
+    evaluate(false, connectedIds(lastNative, []));
   });
 
-  // 新卡出现 / 会话切换 / 会话跑完 / 聊天 sender 重新注册（能力中心关掉回到聊天）都重估一次
+  // Web 端可能只有 processing / task 状态。按卡片实例记住已开跑的续跑，
+  // 防止发送前的空闲通知或同一连接器后续的新卡被误清。
+  const started = new WeakSet<ConnectorRequiredEntry>();
+  const onRunChange = () => {
+    const store = useConnectorRequiredStore.getState();
+    for (const entry of Object.values(store.entries)) {
+      if (entry.status !== 'resuming') continue;
+      if (isSessionTurnActiveNow(entry.sessionId)) started.add(entry);
+      else if (started.has(entry)) store.resolve(entry.sessionId, entry.connectorId);
+    }
+    retryWaiting();
+  };
+
   const unsubscribeStores = [
     useConnectorRequiredStore.subscribe(() => { schedule(); }),
-    useSessionStore.subscribe(retryWaiting),
+    useSessionStore.subscribe(onRunChange),
+    useAppStore.subscribe((state, prev) => {
+      if (state.processingSessionIds !== prev.processingSessionIds) onRunChange();
+    }),
+    useTaskStore.subscribe((state, prev) => {
+      if (state.sessionStates !== prev.sessionStates) onRunChange();
+    }),
     useMessageActionStore.subscribe(retryWaiting),
   ];
   schedule();
