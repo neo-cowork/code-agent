@@ -256,6 +256,35 @@ describe('contextAssembly inference —— B2 诚实分段与重发收编（ADR-
     else process.env.CODE_AGENT_MODEL_ENGINE = prevEngine;
   });
 
+  it.each([
+    ['\n\nPreparing for a job interview', 'Preparing for a job interview'],
+    [' \t\r\n\n  Preparing\n\nnext ', '  Preparing\n\nnext '],
+    ['\n\n \t', ''],
+  ])('stream_break saves only nonblank text and retains the delta sequence: %j', async (content, expected) => {
+    const persistMessage = vi.fn().mockResolvedValue(undefined);
+    const ctx = buildCtx({ persistMessage });
+    let seq = 0;
+    ctx.runtime.modelRouter.inference = vi.fn(async (_messages, _tools, _cfg, onStream?: StreamCallback) => {
+      await onStream?.({ type: 'reasoning', content: 'Thinking' });
+      await onStream?.({ type: 'text', content });
+      seq = ctx.runtime.turn.messageDeltaSeq;
+      await onStream?.({ type: 'stream_break', error: 'ECONNRESET' });
+      return { type: 'text' as const, content: 'continued', finishReason: 'stop' };
+    });
+
+    await inference(ctx);
+
+    if (!expected) {
+      expect(persistMessage).not.toHaveBeenCalled();
+      return;
+    }
+    expect(seq).toBeGreaterThan(0);
+    expect(persistMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      content: expected + '\n\n[连接中断 — 部分回答已保留]',
+      metadata: { streamBreakDeltaSeq: seq },
+    }));
+  });
+
   it('stream_break：断点 partial 带中断标记落库，续答另起一段不 append 拼缝，partial 不进重发上下文', async () => {
     const ctx = buildCtx({ persistMessage: vi.fn().mockResolvedValue(undefined) } as any);
     ctx.runtime.modelRouter.inference = vi.fn((_messages, _tools, _cfg, onStream?: StreamCallback) => {

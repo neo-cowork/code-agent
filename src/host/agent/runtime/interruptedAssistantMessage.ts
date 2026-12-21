@@ -53,10 +53,11 @@ export async function persistInterruptedAssistantMessage(
 ): Promise<InputRedirectReceiptMetadata['partial']> {
   const streamedContent = ctx.turn.lastStreamedContent;
   if (!streamedContent && !options.persistMarkerWithoutText) return { charCount: 0 };
+  const content = streamedContent.trim() ? streamedContent.replace(/^(?:[ \t]*\r?\n)+/, '') : streamedContent;
   const partialMessage: Message = {
     id: generateMessageId(),
     role: 'assistant',
-    content: streamedContent ? streamedContent + suffix : suffix.trim(),
+    content: content ? content + suffix : suffix.trim(),
     ...(options.metadata ? { metadata: options.metadata } : {}),
     timestamp: Date.now(),
   };

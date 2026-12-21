@@ -497,11 +497,11 @@ export const INFERENCE_ERROR_PARTIAL_MARKER = '\n\n[生成中断 — 部分回�
  */
 export async function persistStreamedPartialBeforeResend(ctx: ContextAssemblyCtx, marker: string, reason: string): Promise<void> {
   const streamed = ctx.runtime.turn.lastStreamedContent;
-  if (!streamed) return;
+  if (!streamed.trim()) return;
   const partialMessage: Message = {
     id: ctx.generateId(),
     role: 'assistant',
-    content: streamed + marker,
+    content: streamed.replace(/^(?:[ \t]*\r?\n)+/, '') + marker,
     timestamp: Date.now(),
     // 这段已发给界面的增量到哪个序号为止；半句还压在叙述缓冲里时 host 段号不变，只能靠它对齐。
     metadata: { streamBreakDeltaSeq: ctx.runtime.turn.messageDeltaSeq },
