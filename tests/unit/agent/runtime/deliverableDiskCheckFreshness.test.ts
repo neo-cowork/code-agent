@@ -135,3 +135,30 @@ it('accepts a tracked script write that preserves mtime, but not an unrelated ch
   expect((await gate({ command, tracked: [report] })).action).toBe('pass');
   expect((await gate({ command, changedFiles: ['其他.md'] })).action).toBe('repair');
 });
+
+it.each([true, false])('requires the output of a combined analysis and save request, declared=%s', async (declared) => {
+  const prompt = '请分析本周销售数据并生成一份新周报保存为 周报.md';
+  expect((await gate({ prompt, declared })).action).toBe('repair');
+  const settled = await gate({ prompt, declared, repairsUsed: 1 });
+  if (settled.action !== 'pass') throw new Error('expected settled delivery');
+  expect(settled.content).toContain('交付尚未完成。');
+  expect(settled.content).not.toContain('18 万元');
+});
+
+it.each([
+  '已将 `周报.md` 汇总并保存到 `摘要.md`。',
+  '把 `周报.md` 转换后保存到 `摘要.md`。',
+  'Read `周报.md` and created `摘要.md`.',
+])('does not require rewriting an input before the creation verb: %s', async (finalText) => {
+  writeFileSync(join(workingDirectory, '摘要.md'), '本周销售摘要');
+  const result = await gate({ prompt: '请根据周报生成一份摘要', finalText });
+  expect(result.action).toBe('pass');
+  expect(result.missing).toEqual([]);
+});
+
+it.each(['我已经将周报保存到 `周报.md`。', '会议纪要保存到 `周报.md`。', '`周报.md` 已生成。'])(
+  'checks an old output in %s',
+  async (finalText) => {
+    expect((await gate({ finalText })).action).toBe('repair');
+  },
+);

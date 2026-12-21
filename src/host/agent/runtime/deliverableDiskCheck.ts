@@ -138,9 +138,11 @@ const HISTORICAL_DELIVERY = /(?:上次|之前|此前|先前|昨日|昨天|上轮
 function newOutputClause(clause: string, verb: RegExpMatchArray): string {
   const prefix = clause.slice(0, verb.index);
   if (HISTORICAL_DELIVERY.test(prefix)) return '';
-  const completed = verb[0].startsWith('已') || verb[0].endsWith('了') || prefix.includes('已将');
-  if (!completed && /会|将|可以|\b(?:would|will|can be)\b/i.test(prefix)) return '';
-  const output = /根据|基于|使用|参考|\b(?:from|using)\b/i.test(prefix) ? clause.slice(verb.index) : clause;
+  const completed = verb[0].startsWith('已') || verb[0].endsWith('了') || /已(?:经)?将/.test(prefix);
+  if (!completed && /会(?!议)|将|可以|\b(?:would|will|can be)\b/i.test(prefix)) return '';
+  // 有明确宾语时只核对动词后的输出；“周报.md 已生成”则保留主语。
+  const suffix = clause.slice(verb.index);
+  const output = /\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/.test(suffix) ? suffix : clause;
   return output.split(/\s+(?:from|using)\s+(?=[`"'「『])/i, 1)[0];
 }
 
@@ -373,7 +375,9 @@ function requestsNewOutput(clause: string): boolean {
 function productionStart(messages: readonly Message[]): number {
   const user = messages.findLast((message) => message.role === 'user' && !isBackgroundWakeMessage(message));
   if (!user || typeof user.content !== 'string') return 0;
-  return user.content.split(CLAUSE_BOUNDARY).some(requestsNewOutput) ? user.timestamp : 0;
+  // “分析数据并生成报告”含两个动作，前一个动作的阅读意图不否定后一个。
+  const actions = user.content.split(CLAUSE_BOUNDARY).flatMap((part) => part.split(/并且?|然后|\band\b/i));
+  return actions.some(requestsNewOutput) ? user.timestamp : 0;
 }
 
 function hasConcreteFileFormat(text: string): boolean {
@@ -764,6 +768,7 @@ export async function checkDeliverablesOnDisk(
       continue;
     }
     // 脚本可保留原 mtime。只接受本轮同一路径的写入账，不能把回复或 ls 提到的路径当作写入。
+    // 若写入保留旧时间且没有变更账，单凭现存文件无法确认交付。
     if (since && stat.stat.mtimeMs < since && claim.source !== 'written') {
       writes ??= new Set(runTouchedPathValues(messages, options?.nudgeManager)
         .map((path) => normalizeDeliverablePath(path, workingDirectory)));
