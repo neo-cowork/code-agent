@@ -359,7 +359,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
         ? copy.failedGeneric
         : status.kind === 'cancelled'
           ? copy.cancelled
-          : copy.interrupted;
+          : status.wakeRestart ? copy.wakeRestart : copy.interrupted;
     return (<>
       <div
         className="flex flex-wrap items-center gap-2 py-1 text-[13px] text-zinc-400"
