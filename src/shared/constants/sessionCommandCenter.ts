@@ -199,8 +199,8 @@ const SESSION_TASK_RESULT_STATUS_WORDS = {
 export type SessionTaskResultStatusWordLocale = keyof typeof SESSION_TASK_RESULT_STATUS_WORDS;
 
 export const formatSessionTaskResultLine = {
-  zh: (name: string, status: string, result: string) => `[任务结果] ${name}｜${status}｜${result}`,
-  en: (name: string, status: string, result: string) => `[Task result] ${name} | ${status} | ${result}`,
+  zh: (name: string, status: string, result: string | undefined) => `[任务结果] ${name}｜${status}｜${result}`,
+  en: (name: string, status: string, result: string | undefined) => `[Task result] ${name} | ${status} | ${result}`,
 };
 
 const UNSAFE_OUTCOME_REASON = /[`$\n]|&&|\|\||;|\bexit(?:ed)?\b|exit code|退出码|stderr|stdout|No such file|Permission denied|COMMAND_FAILED|\b(?:cp|mv|rm|mkdir|cd|ls|cat|sudo|chmod|curl|git|npm|sh|bash)\s|(?:^|[\s("'“「])(?:\/[\w.-]+\/|~\/|[A-Za-z]:\\)/i;
