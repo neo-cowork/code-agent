@@ -65,6 +65,8 @@ describe('humanizeInternalText', () => {
       const dir = `${root}/${task}`;
       expect(humanizeInternalText(`Working directory: ${dir}. Save it there.`, lang).text)
         .toBe(`Working directory: ${label}. Save it there.`);
+      expect(humanizeInternalText(`${dir} — note "review"\n${dir}/summary.md`, lang).text)
+        .toBe(`${label} — note "review"\nsummary.md`);
       expect(humanizeInternalText(`保存到${dir}/合同要点.md，见 "${dir}/key terms.md"`, lang).text)
         .toBe('保存到合同要点.md，见 "key terms.md"');
     }

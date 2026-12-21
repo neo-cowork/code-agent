@@ -162,7 +162,7 @@ const TASK_WORKSPACE_PREFIX = /(?<![\w./~:-])\/(?:Users|home)\/(?:[^/\s"'`<>]+\/
 // Isolated data directories have a sibling workspace. Stop at sentence
 // punctuation for bare folders, or consume the slash before a relative file.
 const ISOLATED_TASK_FOLDER =
-  /(?<![\w./~:-])\/(?:[^/\s"'`<>:]+(?: [^/\s"'`<>:]+)*\/)*neo-data-work\/(?:任务|Task)_\d{4}_[^/\r\n"'`<>.,;:!?，。；：！？、()[\]{}]+(\/(?=\S))?/g;
+  /(?<![\w./~:-])\/(?:[^/\s"'`<>:]+(?: [^/\s"'`<>:]+)*\/)*neo-data-work\/(?:任务|Task)_\d{4}_[^/\r\n"'`<>.,;:!?，。；：！？、()[\]{}—–]+(?<!\s)(\/(?=\S))?/g;
 // A model may shorten a local path to `/Users/.../folder/file`. The `...` marks it as an abbreviation, never a
 // path a user typed, so only the file (or last folder) name is shown. Full paths and URLs are left alone.
 const ABBREVIATED_HOME_PATH_RE =
