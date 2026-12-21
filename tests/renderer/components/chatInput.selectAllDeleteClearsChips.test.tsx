@@ -70,6 +70,7 @@ const FILE: MessageAttachment = {
 };
 const FILE_KEY = `file:${FILE.id}`;
 const SKILL_ID = 'meeting-summary';
+const SKILL_LABEL = '整理会议纪要';
 const SKILL_KEY = `skill:${SKILL_ID}`;
 const LIB_ITEM_ID = 'lib-weekly';
 const LIB_ITEM_TITLE = '本周周报模板';
@@ -318,6 +319,7 @@ describe('FB-3308 skill chip：全选删除 / 剪切随文字一起清掉', () =
     expect(mocks.inlineChipsEdited).toHaveBeenCalledWith({ deletedBySelection: [SKILL_KEY], historyUndo: false });
     await waitFor(() => expect(chipMounts('skill:')).toHaveLength(0));
     expect(screen.queryByRole('group', { name: SKILL_ID })).toBeNull();
+    expect(screen.queryByRole('group', { name: SKILL_LABEL })).toBeNull();
     expect(useComposerStore.getState().selectedSkillIds).toEqual([]);
     expect(sendDisabled()).toBe(true);
     typeText(NEW_DRAFT);
@@ -354,7 +356,8 @@ describe('FB-3308 skill chip：全选删除 / 剪切随文字一起清掉', () =
     expect(mocks.inlineChipsEdited).toHaveBeenCalledWith({ deletedBySelection: [SKILL_KEY, FILE_KEY], historyUndo: false });
     await waitFor(() => expect(allChipMounts()).toHaveLength(0));
     nativeHistory('historyUndo', restoreNodes(removed));
-    await waitFor(() => expect(screen.getByRole('group', { name: SKILL_ID })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('group', { name: SKILL_LABEL })).toBeTruthy());
+    expect(screen.queryByRole('group', { name: SKILL_ID })).toBeNull();
     expect(useComposerStore.getState().selectedSkillIds).toEqual([SKILL_ID]);
     expect([...chipMounts('skill:'), ...chipMounts('file:')]).toEqual(originalMounts);
     const envelope = await sendAndGetEnvelope(onSend);
@@ -439,6 +442,7 @@ describe('FB-3308 撤销快照只留一步', () => {
     expect(useComposerStore.getState().selectedSkillIds).toEqual([]);
     expect(screen.queryByRole('button', { name: REMOVE_FILE })).toBeNull();
     expect(screen.queryByRole('group', { name: SKILL_ID })).toBeNull();
+    expect(screen.queryByRole('group', { name: SKILL_LABEL })).toBeNull();
   });
 
   it('⌘Z 后 ⌘⇧Z 重做：chip 再次随文字删掉；再 ⌘Z 又回来', async () => {
