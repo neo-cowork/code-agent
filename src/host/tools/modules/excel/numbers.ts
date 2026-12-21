@@ -73,7 +73,7 @@ async function invoke(bundle: string, payload: Args): Promise<Reply> {
   const output = await runAppleScript([NUMBERS_SCRIPT], {
     language: 'JavaScript', permissionTarget: bundle, argv: [JSON.stringify({ bundle, ...payload })],
   });
-  return JSON.parse(output);
+  return JSON.parse(output) as Reply;
 }
 
 function unavailable(reason: string): ToolResult<string> {

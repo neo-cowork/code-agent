@@ -6,6 +6,8 @@ import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 
 const NEW_CODES = [
+  'NUMBERS_UNAVAILABLE',
+  'NUMBERS_AUTOMATION_DENIED',
   'BINARY_FILE_NOT_TEXT',
   'CONNECTOR_FAILED',
   'NOT_INITIALIZED',
@@ -25,6 +27,15 @@ describe('newly registered tool error codes', () => {
       expect(humanized?.detail).toBe(bundle[code].detail);
       expect(humanized?.summary.length).toBeGreaterThan(0);
       expect(`${humanized?.summary}${humanized?.detail}`).not.toMatch(/[{}]|read_pdf|Read\b|undefined|rephras|换个说法/);
+    }
+  });
+
+  it('shows open Numbers names and the automation settings path in both languages', () => {
+    for (const [t, path] of [[zh, '系统设置 > 隐私与安全性 > 自动化'], [en, 'System Settings > Privacy & Security > Automation']] as const) {
+      expect(humanizeToolError('missing', 'ExcelAutomate', t, {
+        code: 'NUMBERS_NO_OPEN_DOCUMENT', documents: '["Family"]',
+      })?.detail).toContain('Family');
+      expect(humanizeToolError('-1743', 'ExcelAutomate', t, { code: 'NUMBERS_AUTOMATION_DENIED' })?.detail).toContain(path);
     }
   });
 
