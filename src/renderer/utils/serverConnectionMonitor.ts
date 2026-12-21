@@ -6,7 +6,7 @@
 //   - 任一传输路径出现「网络层失败」（fetch 拒绝、无 HTTP 响应）→ 开始探测 /api/health
 //   - 连续 WEB_SERVER_CONNECTION_MONITOR.FAILURES_BEFORE_BANNER 次探测失败 → recovering（出横幅）
 //   - 出事超过 UNAVAILABLE_AFTER_MS 仍不可达 → unavailable（横幅升级 + 重试按钮）
-//   - 横幅出过之后的第一次探测成功 → ok + 每次故障恰好一次 location.reload()
+//   - 横幅出过之后的第一次探测成功 → ok + 每次故障恰好一次 location.reload()（Web 列表启动失败时原地恢复）
 //     （刷新拿新 boot/auth 状态，与壳恢复后的导航同口径；用页内标记防刷新环）
 //   - 横幅阈值之前就成功 → 静默回 ok，不出横幅、不刷新（短抖动不打扰用户）
 //
@@ -20,7 +20,7 @@ import {
   WEB_SERVER_DEFAULTS,
 } from '@shared/constants';
 import { getCurrentKeybindingPlatform } from '@shared/keybindings/defaults';
-import { isTauriMode } from './platform';
+import { isTauriMode, isWebMode } from './platform';
 import { getApiBaseUrl } from '../api/transport';
 import { languages } from '../i18n';
 import { useAppStore } from '../stores/appStore';
@@ -32,6 +32,7 @@ import {
 const RELOAD_HOLD_MS = 1_500;
 /** 本轮故障内是否已经刷新过一次——「每次故障恰好一次 reload」的防环标记。 */
 let reloadedForOutage = false;
+let recoveringWebBoot = false;
 let reloadScheduledAt = 0;
 /** 探测循环是否在跑（ok 态不打扰，也不该有定时器）。 */
 let probing = false;
@@ -46,6 +47,12 @@ function clearProbeTimer(): void {
     clearTimeout(probeTimer);
     probeTimer = null;
   }
+}
+
+// A failed web boot already has a list retry. Reloading on the same probe
+// would abort that read and discard any New task selection made offline.
+export function recoverWebBootInPlace(): void {
+  if (probing && isWebMode()) recoveringWebBoot = true;
 }
 
 function reloadPageOnce(): void {
@@ -88,7 +95,7 @@ function handleProbeOutcome(reachable: boolean): void {
     const bannerWasShown = getServerConnectionStatus() !== 'ok';
     stopProbing();
     useServerConnectionStore.getState().setStatus('ok');
-    if (bannerWasShown) {
+    if (bannerWasShown && !recoveringWebBoot) {
       if (!reloadedForOutage) {
         reloadedForOutage = true;
         reloadPageOnce();
@@ -130,6 +137,7 @@ function runProbe(): void {
 function startProbing(): void {
   probing = true;
   reloadedForOutage = false;
+  recoveringWebBoot = false;
   reloadScheduledAt = 0;
   consecutiveProbeFailures = 0;
   outageStartedAt = Date.now();
