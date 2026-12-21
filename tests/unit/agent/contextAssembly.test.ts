@@ -12,7 +12,7 @@ import { compactModelSummarizeWithMetadata } from '../../../src/host/context/com
 import * as compactionService from '../../../src/host/context/compactionService';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { ContextHealthState } from '../../../src/host/agent/runtime/contextHealthState';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 
 vi.mock('fs/promises', async (importOriginal) => ({ ...await importOriginal<typeof import('fs/promises')>(), readFile: vi.fn() }));
@@ -362,6 +362,7 @@ vi.mock('../../../src/host/agent/runtime/contextAssembly/modeInjection', () => (
   maybeInjectThinking: vi.fn(),
 }));
 
+import * as dateChangeNote from '../../../src/host/agent/runtime/contextAssembly/dateChangeNote';
 import { ContextAssembly, MAX_SYSTEM_PROMPT_TOKENS } from '../../../src/host/agent/runtime/contextAssembly';
 import { CHANNEL_REPLY_STYLE_INSTRUCTION } from '../../../src/host/channels/channelReplyBrevity';
 import { estimateTokens } from '../../../src/host/context/tokenOptimizer';
@@ -557,6 +558,60 @@ beforeEach(() => {
       compression: {},
     }),
   } as never);
+});
+
+describe('local date changes in buildModelMessages', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  function build(messages: Message[]) {
+    return new ContextAssembly(buildRuntimeContext({ messages }) as never).buildModelMessages();
+  }
+
+  it.each([
+    ['4(a)', 'Asia/Shanghai', '+08:00'],
+    ['4(d)', 'America/Los_Angeles', '-08:00'],
+  ])('%s appends the local midnight change only to the transient tail in %s', async (_, zone, offset) => {
+    vi.stubEnv('TZ', zone);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(`2026-12-15T23:50:00${offset}`));
+    const previous = buildMessage('previous', 'assistant', 'Yesterday’s plan');
+    vi.setSystemTime(new Date(`2026-12-16T00:05:00${offset}`));
+    const result = await build([
+      previous,
+      buildMessage('current', 'user', 'What is due tomorrow?'),
+      buildMessage('in-progress', 'assistant', 'Checking the plan'),
+    ]);
+    const index = result.modelMessageSourceIds.indexOf('__dynamic_tail__');
+    expect(result[index]?.content).toContain('<date_change>\nThe previous turn of this conversation was on 2026-12-15; today is 2026-12-16. Time has passed since then.');
+    expect(result[index]).toMatchObject({ role: 'system', transient: true });
+    expect(JSON.stringify(result.slice(0, index))).not.toContain('<date_change>');
+  });
+
+  it('4(b) preserves system, history and tail bytes on the same Shanghai day', async () => {
+    vi.stubEnv('TZ', 'Asia/Shanghai');
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-15T00:01:00+08:00'));
+    const previous = buildMessage('previous', 'assistant', 'Plan');
+    vi.setSystemTime(new Date('2026-12-15T23:58:00+08:00'));
+    const messages = [previous, buildMessage('current', 'user', 'What is due tomorrow?')];
+    const bypass = vi.spyOn(dateChangeNote, 'appendDateChangeNote').mockImplementationOnce(prompt => prompt);
+    const baseline = await build(structuredClone(messages)).finally(() => bypass.mockRestore());
+    const result = await build(messages);
+    expect(result.modelMessageSourceIds).toEqual(expect.arrayContaining(['__system_prompt__', 'previous', 'current']));
+    expect(JSON.stringify(result)).toBe(JSON.stringify(baseline));
+    expect(JSON.stringify(result)).not.toContain('<date_change>');
+  });
+
+  it('4(c) omits the note on the first turn', async () => {
+    vi.stubEnv('TZ', 'Asia/Shanghai');
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-16T00:05:00+08:00'));
+    const result = await build([buildMessage('first', 'user', 'What is due tomorrow?')]);
+    expect(JSON.stringify(result)).not.toContain('<date_change>');
+  });
 });
 
 describe('ContextAssembly.buildModelMessages()', () => {
