@@ -65,6 +65,7 @@ describe('cadence wakeRole', { timeout: 120_000 }, () => {
     ['Weekly report reviewed.', 'No TODOs left.'],
     ['无遗留 TODO', '周报已读。<rationale>需要确认。</rationale><basis></basis><rationale>未完成的动作属于他人职责。</rationale>'],
     ...[
+      '待办：周报已完成。', 'TODO: the report is completed.',
       '待办：发送周报（已完成）。', 'TODO: send the report — completed.',
       '待办列表为空。', 'All TODOs were completed yesterday.', '待办已清零。', 'There aren’t any TODOs left.', "There aren't any TODOs left.",
     ].flatMap((text) => [
@@ -82,6 +83,9 @@ describe('cadence wakeRole', { timeout: 120_000 }, () => {
   });
 
   it.each([
+    ['尚未提交周报，附件归档（已完成）。', '尚未提交周报'],
+    ['待办：周报已完成。待办：提交附件。', '待办：提交附件'],
+    ['TODO: the report is completed. TODO: send B', 'TODO: send B'],
     ['TODO: compile the data, chart it, and email it', 'TODO: compile the data, chart it, and email it'],
     ['待办：整理A、B、C', '待办：整理A、B、C'],
     ['待办：发送已完成的周报。', '待办：发送已完成的周报'],
@@ -118,6 +122,10 @@ describe('wake advance signals', () => {
   });
 
   it.each([
+    ['TODO: send B once the report is completed.', 'TODO: send B once the report is completed.'],
+    ['Upload not yet done, archive (completed).', 'Upload not yet done'],
+    ['待办：检查周报已完成。', '待办：检查周报已完成'],
+    ['TODO: send the completed report.', 'TODO: send the completed report.'],
     ['no TODOs left in A; TODO: send B', 'TODO: send B'],
     ['待办：发送周报（已完成），尚未提交附件', '尚未提交附件'],
     ['待办：发送周报（已完成）。待办：整理A、B、C', '待办：整理A、B、C'],

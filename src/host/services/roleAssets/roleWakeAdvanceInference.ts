@@ -44,13 +44,23 @@ const COMPLETION_ZH = /清[零空]了|(?:已|均|都|全部|全都)(?:于\S{1,12
 // “verify the upload is completed” remains part of the instruction.
 const TRAILING_STATUS = /(?:[（(【[—–]|\s-)\s*(?:已?(?:完成|解决|办结|处理完毕)|done|completed|resolved|finished|closed|cleared)\s*[）)】\]]?\s*[。；，、！？.,;!?]?\s*$/i;
 
+const VERIFY_INSTRUCTION = /^(?:(?:please\s+)?(?:verify|check|confirm|ensure|validate)\b|请?(?:核对|检查|验证|确认|确保))/i;
+const NAMED_STATUS_EN = /\b(?:is|are|was|were|has been|have been)\s+(?:(?:already|now|fully|successfully)\s+)*(?:done|completed|resolved|finished|closed|cleared)\b/i;
+
 function describesCompletion(clause: string): boolean {
-  // After a task label, only a leading status describes the task itself.
   const label = /(?:待办|\bto-?dos?)\s*[:：]\s*/i.exec(clause);
   if (label) {
     const task = clause.slice(label.index);
-    return TASK_STATUS_EN.exec(task)?.index === 0 || EMPTY_LIST_ZH.exec(task)?.index === 0
-      || COMPLETION_ZH.exec(task.slice(label[0].length))?.index === 0;
+    const body = task.slice(label[0].length);
+    if (VERIFY_INSTRUCTION.test(body) || /\b(?:when|once|if|after|until)\b.*\b(?:is|are|was|were|has|have)\b|是否/i.test(body)) return false;
+    // A named task can precede its status. Keep attributive completion
+    // ("send the completed report", "发送已完成的周报") inside the goal.
+    if (TASK_STATUS_EN.exec(task)?.index === 0 || EMPTY_LIST_ZH.exec(task)?.index === 0) return true;
+    if (NAMED_STATUS_EN.test(body)) return true;
+    const status = COMPLETION_ZH.exec(body);
+    if (!status) return false;
+    const rest = body.slice(status.index + status[0].length);
+    return status.index === 0 || /^了?\s*[。；，、！？.,;!?]?\s*$/.test(rest);
   }
   if (/^(?:verify\b|核对|检查|验证|确认)/i.test(clause.trim())) return false;
   if (TASK_STATUS_EN.test(clause) || EMPTY_LIST_ZH.test(clause)) return true;
@@ -73,7 +83,13 @@ function openWakeText(source: string, isReply = false): string {
     // A trailing annotation may close a whole list. A new task label starts
     // its own scope even when separated from the previous one by a comma.
     .split(/(?<=[。；;！？!?\n])|(?<=\.)(?=\s|$)|(?<=[，,、])(?=\s*(?:待办|to-?do)\s*[:：])/i)
-    .flatMap((task) => TRAILING_STATUS.test(task) ? ['\n'] : task.split(CLAUSE_BOUNDARY))
+    .flatMap((task) => {
+      const clauses = task.split(CLAUSE_BOUNDARY);
+      // An annotation closes a list, but cannot close an earlier clause
+      // that independently says work is unfinished.
+      if (TRAILING_STATUS.test(task) && !clauses.slice(0, -1).some((part) => UNFINISHED.test(part))) return ['\n'];
+      return clauses;
+    })
     .map((clause) => {
       if (TRAILING_STATUS.test(clause) || ABSENCE_EN.test(clause) || ABSENCE_ZH.test(clause)) return '\n';
       if (noRoleAction && BACKLOG_REFERENCE.test(clause) && !DIRECT_STEP.test(clause)) return '\n';
