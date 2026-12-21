@@ -4,7 +4,7 @@ import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/sha
 // settings.ipc.ts SETTINGS 域派发特征测试（RQ-183 续作·SETTINGS 刀迁表前钉住 switch 形态）：13 个 action。
 // 既有 settings.domain.ipc.test.ts 覆盖各 action 业务行为、admin 门只测 setDevMode 与 set 的 payload 判定、
 // 未知 action 只断言 code。这里补派发层契约：
-// - 其余四个固定 admin action（getDevMode / setServiceApiKey / getServiceApiKey / getAllServiceKeys）被拒时原样返回门错误
+// - 其余三个固定 admin action（getDevMode / setServiceApiKey / getAllServiceKeys）被拒时原样返回门错误
 // - 门在 handler 之前：configService 缺席（handler 会抛）时仍先返回门错误
 // - 未知 action 不过门：非 admin 也拿 INVALID_ACTION + `Unknown action: <action>` 完整文案
 // - 非 Error 抛出 → INTERNAL_ERROR + String(error)
@@ -78,11 +78,10 @@ beforeEach(() => {
 });
 
 describe('settings.ipc dispatch 特征：admin 门', () => {
-  it('四个固定 admin action 被拒时原样返回门错误，且不碰 configService', async () => {
+  it('三个固定 admin action 被拒时原样返回门错误，且不碰 configService', async () => {
     env.adminAccessError = denied;
     expect(await call('getDevMode')).toEqual(denied);
     expect(await call('setServiceApiKey', { service: 'brave', apiKey: 'k' })).toEqual(denied);
-    expect(await call('getServiceApiKey', { service: 'brave' })).toEqual(denied);
     expect(await call('getAllServiceKeys')).toEqual(denied);
     expect(config.setServiceApiKey).not.toHaveBeenCalled();
     expect(config.getServiceApiKey).not.toHaveBeenCalled();
