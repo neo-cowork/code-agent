@@ -10,6 +10,8 @@
 // 显式携带完整 scope；缺字段或 tree 不匹配时 fail closed，不猜测当前 run。
 // ============================================================================
 
+import { isAbsolute } from 'node:path';
+import { redactSecrets } from '../security/secretRedaction';
 import type { BusEvent } from '../protocol/events/busTypes';
 import type {
   SwarmEvent,
@@ -79,6 +81,9 @@ function teamTraceMetadata(event: SwarmEvent): SwarmEvent {
     const { id, role, status, startTime, endTime, iterations, tokenUsage, toolCalls, cost } = agentState;
     data.agentState = {
       id, name: role, role, status, startTime, endTime, iterations, toolCalls, cost,
+      // Preserve host mutation paths (subagentTurnTrace), never parse paths from member text.
+      filesChanged: agentState.filesChanged?.filter(path =>
+        isAbsolute(path) && !/[\r\n]/.test(path) && redactSecrets(path) === path),
       tokenUsage: tokenUsage && { input: tokenUsage.input, output: tokenUsage.output },
     };
   }
