@@ -212,6 +212,11 @@ describe('ChannelManager outbound sensitive guard', () => {
       '**Suffix** (40 chars):\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): [key fragment hidden]',
     ],
     [
+      'labeled values alone on the next lines',
+      `Prefix (8 chars):\nsk-proj-\nSuffix (40 chars):\n${['Demo1234', 'Test5678', 'Mock9012', 'Fake3456', 'Ab78'].join('-')}`,
+      'Prefix (8 chars):\n[key fragment hidden]\nSuffix (40 chars):\n[key fragment hidden]',
+    ],
+    [
       'filename rule with a labeled mixed run',
       'Prefix: Invoice202612, Suffix: pdf',
       'Prefix: Invoice202612, Suffix: pdf',

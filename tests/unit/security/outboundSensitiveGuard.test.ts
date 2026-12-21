@@ -249,6 +249,10 @@ describe('guardOutboundText', () => {
       text: '**Suffix** (40 chars):\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): [key fragment hidden]',
       redacted: true,
     });
+    const weekColonField = `**Suffix** (40 chars):\n2026-W49: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): ${prefix}`;
+    expect(guardOutboundText(weekColonField).text).toBe(
+      '**Suffix** (40 chars):\n2026-W49: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): [key fragment hidden]',
+    );
     const weekField = `**Suffix** (40 chars)\n2026-W49: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): ${prefix}`;
     expect(guardOutboundText(weekField)).toEqual({
       text: '**Suffix** (40 chars)\n2026-W49: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): [key fragment hidden]',
@@ -303,6 +307,32 @@ describe('guardOutboundText', () => {
       '- 账期：2026-W49',
     ].join('\n');
     expect(guardOutboundText(text)).toEqual({ text, redacted: false });
+  });
+
+  it('pairs labeled values that sit alone on the line after their labels', () => {
+    const body = ['Demo1234', 'Test5678', 'Mock9012', 'Fake3456', 'Ab78'].join('-');
+    // Control: the two pieces really join into a detected key.
+    expect(guardOutboundText(prefix + body).text).not.toContain(body);
+    const input = `Prefix (8 chars):\n${prefix}\nSuffix (40 chars):\n${body}`;
+    expect(guardOutboundText(input)).toEqual({
+      text: 'Prefix (8 chars):\n[key fragment hidden]\nSuffix (40 chars):\n[key fragment hidden]',
+      redacted: true,
+    });
+  });
+
+  it('keeps many ordinary labeled filename rules and still finds the one key row', () => {
+    const rows = Array.from({ length: 65 }, (_, index) => {
+      const n = String(index + 1).padStart(2, '0');
+      return `Prefix: pre${n}, Suffix: end${n}`;
+    });
+    const ordinary = rows.join('\n');
+    expect(guardOutboundText(ordinary)).toEqual({ text: ordinary, redacted: false });
+    const keyRow = `Prefix: ${prefix}, Suffix: 2026-W49`;
+    const mixed = [...rows.slice(0, 30), keyRow, ...rows.slice(30)].join('\n');
+    expect(guardOutboundText(mixed)).toEqual({
+      text: mixed.replace(keyRow, 'Prefix: [key fragment hidden], Suffix: [key fragment hidden]'),
+      redacted: true,
+    });
   });
 
   it('masks values on the line after a label that ends with a colon', () => {

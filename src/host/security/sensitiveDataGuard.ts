@@ -316,7 +316,7 @@ function isLikelyChinaResidentId(value: string): boolean {
 const FRAGMENT_MASK = '[key fragment hidden]';
 const FRAGMENT_WINDOW = 8;
 const MIN_SUBSTRING_LENGTH = 8;
-// Distinct pairs checked per pass; beyond this the text is a key dump, not prose.
+// Join checks per pairing pass; past this the text is a key dump, not prose.
 const MAX_PAIR_CHECKS = 4096;
 // Synthetic bodies (mixed alphanumeric, AWS-style upper case, lower-case hex)
 // that complete every detector key shape; they only find key-head tokens.
@@ -371,10 +371,10 @@ function separatorFollows(text: string, from: number): boolean {
   return SEPARATOR_PATTERN.test(text[pos] ?? '') || COPULA_PATTERN.test(text);
 }
 
-// The value of a label is the first token after it on the same line; a value
-// on the next line may be a new field ("Vendor:"), so key heads and bodies
-// there are paired by shape instead. Only punctuation, emphasis, quotes, a
-// length note and a copula may sit in between.
+// The value of a label is the first token after it on the same line, or alone
+// on the next line after "Label:" unless that line starts a new field
+// ("Vendor: ...") or prose. Only punctuation, emphasis, quotes, a length note
+// and a copula may sit in between.
 function labelValue(
   text: string,
   from: number,
@@ -384,6 +384,7 @@ function labelValue(
   let pos = from;
   let marked = false;
   let separated = false;
+  let crossedLine = false;
   while (pos < text.length) {
     COPULA_PATTERN.lastIndex = pos;
     if (COPULA_PATTERN.test(text)) {
@@ -394,12 +395,15 @@ function labelValue(
     const token = tokenAt.get(pos);
     if (token) {
       if (LABEL_WORD_PATTERN.test(token[0])) return undefined;
+      const plain = PLAIN_WORD_PATTERN.test(token[0]);
+      if (crossedLine && (plain || separatorFollows(text, pos + token[0].length))) return undefined;
       // Without ':' or a quote, a plain word is prose ("suffix without spaces").
-      return marked || !PLAIN_WORD_PATTERN.test(token[0]) ? token : undefined;
+      return marked || !plain ? token : undefined;
     }
     const char = text[pos];
     if (char === '\n') {
-      return undefined;
+      if (!separated || crossedLine) return undefined;
+      crossedLine = true;
     } else if (!separated && (char === '(' || char === '（')) {
       NOTE_PATTERN.lastIndex = pos;
       const note = NOTE_PATTERN.exec(text);
@@ -428,6 +432,23 @@ function isKeyBody(text: string): boolean {
     if (run.length >= 24 || (run.length >= 12 && /\d/.test(run) && /[A-Za-z]/.test(run))) return true;
   }
   return false;
+}
+
+function firstStartAfter(pieces: Piece[], position: number): number {
+  let low = 0;
+  let high = pieces.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (pieces[middle].start <= position) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+// Same line first (a row's own suffix), then by characters.
+function closerTo(anchor: Piece, a: Piece, b: Piece): number {
+  return Math.abs(a.line - anchor.line) - Math.abs(b.line - anchor.line)
+    || Math.abs(a.start - anchor.start) - Math.abs(b.start - anchor.start);
 }
 
 function groupByText(pieces: Piece[]): Map<string, Piece[]> {
@@ -519,33 +540,48 @@ function maskOutboundSecrets(value: string): string {
       }
     }
   }
-  // Every distinct left text against every distinct right text, anywhere in
-  // the message and in either textual order; fail closed past the budget.
-  const pairAll = (lefts: Piece[], rights: Piece[]): void => {
-    const leftGroups = groupByText(lefts);
-    const rightGroups = groupByText(rights);
-    if (leftGroups.size * rightGroups.size > MAX_PAIR_CHECKS) {
-      hideAll(lefts);
-      hideAll(rights);
-      return;
-    }
-    for (const [leftText, leftPieces] of leftGroups) {
-      for (const [rightText, rightPieces] of rightGroups) {
-        if (!joinsIntoKey(leftText, rightText)) continue;
-        hideAll(leftPieces);
-        hideAll(rightPieces);
-      }
-    }
-  };
-  // B: key heads with key bodies.
+  // B: key heads with key bodies, anywhere and in either textual order. Both
+  // sides are key-shaped, so past the budget hiding all of them hides no prose.
   const heads = new Set(Array.from(candidateGroups.values())
     .filter(([piece]) => KEY_HEAD_PROBES.some(probe => joinsIntoKey(piece.text, probe)))
     .flat());
-  pairAll([...heads], candidates.filter(piece => isKeyBody(piece.text)));
+  const bodies = candidates.filter(piece => isKeyBody(piece.text));
+  const headGroups = groupByText([...heads]);
+  const bodyGroups = groupByText(bodies);
+  if (headGroups.size * bodyGroups.size > MAX_PAIR_CHECKS) {
+    hideAll([...heads]);
+    hideAll(bodies);
+  } else {
+    for (const [headText, headPieces] of headGroups) {
+      for (const [bodyText, bodyPieces] of bodyGroups) {
+        if (!joinsIntoKey(headText, bodyText)) continue;
+        hideAll(headPieces);
+        hideAll(bodyPieces);
+      }
+    }
+  }
   // A labeled key head is a key segment even when its other half is withheld.
-  hideAll(candidates.filter(piece => piece.role && heads.has(piece)));
-  // B: explicitly labeled prefix and suffix values.
-  pairAll(candidates.filter(piece => piece.role === 'prefix'), candidates.filter(piece => piece.role === 'suffix'));
+  const labeledHeads = candidates.filter(piece => piece.role === 'prefix' && heads.has(piece));
+  hideAll(labeledHeads);
+  // B: a labeled key head and its nearest joinable labeled suffix, in either
+  // direction. Labels come in pairs, so one key row does not claim the
+  // suffixes of every other row; the budget bounds work on label-heavy text.
+  // Lines only grow with start, so walking outward from the head is ordered.
+  const suffixes = candidates.filter(piece => piece.role === 'suffix');
+  let budget = MAX_PAIR_CHECKS;
+  for (const prefix of labeledHeads) {
+    let after = firstStartAfter(suffixes, prefix.start);
+    let before = after - 1;
+    while (budget > 0 && (before >= 0 || after < suffixes.length)) {
+      budget--;
+      const useAfter = before < 0
+        || (after < suffixes.length && closerTo(prefix, suffixes[after], suffixes[before]) <= 0);
+      const suffix = useAfter ? suffixes[after++] : suffixes[before--];
+      if (!joinsIntoKey(prefix.text, suffix.text)) continue;
+      hidden.add(suffix);
+      break;
+    }
+  }
   // B: an unlabeled piece and its nearest joinable piece among the next 8 on
   // its line (Chinese prose has no tokens, so 8 tokens can reach far down).
   // A labeled or already paired value is a whole piece; the prose after it is not.
