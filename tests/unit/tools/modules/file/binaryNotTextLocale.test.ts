@@ -65,9 +65,10 @@ describe.each(['zh', 'en'] as const)('ui.language=%s binary refusal stays user-f
 
   const expectedUserMessage = locale === 'zh' ? ZH : EN;
 
-  it('Read refuses .png, .mp4 and .wasm with a plain userMessage and model guidance', async () => {
+  it('Read refuses .pdf, .png, .mp4 and .wasm with a plain userMessage and model guidance', async () => {
     const handler = await readModule.createHandler();
     const cases = [
+      ['draft.pdf', ['read_pdf']],
       ['receipt.png', ['image_analyze']],
       ['clip.mp4', ['ffprobe', 'Blob stat']],
       ['mod.wasm', ['read_base64', 'Blob stat']],
@@ -76,7 +77,7 @@ describe.each(['zh', 'en'] as const)('ui.language=%s binary refusal stays user-f
       const file = await writeSample(name);
       const result = await handler.execute(
         { file_path: file },
-        makeCtx(tmpDir, ['Read', 'Blob', 'image_analyze', 'Bash']),
+        makeCtx(tmpDir, ['Read', 'Blob', 'image_analyze', 'Bash', 'read_pdf']),
         allowAll,
       );
       expect(result.ok).toBe(false);
