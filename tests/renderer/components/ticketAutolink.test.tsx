@@ -13,6 +13,8 @@ afterEach(() => {
 
 describe('ticket boundaries', () => {
   it.each([
+    'R7/AB-1234/45', 'T8/XY-7890/99', 'AB-1234/45', 'R7/AB-1234',
+    '完整取件确认码 R7/AB-1234/45 和 T8/XY-7890/99，斜杠是码的一部分。',
     'BD-2026-088', 'X-BD-12', 'AB-12-CD', 'AB-12-c', '9BD-12', '-BD-12', 'aBD-12',
     '`BD-2026-088`', '`JIRA-42`', '```\nBD-2026-088 JIRA-42\n```',
     '[JIRA-42](https://example.com)', '`JIRA-42', 'JIRA-42`', 'UTC-8',
@@ -50,4 +52,19 @@ it('MemberOutputMarkdown opts the final report into text selection and keeps the
   expect(paragraph?.textContent).toBe(line);
   expect(paragraph?.closest('.select-text')).not.toBeNull();
   expect(ticket.tagName).toBe('BUTTON');
+});
+
+it('MessageContent preserves slash and hyphen codes and copies only standalone JIRA-42', async () => {
+  const input = 'Codes R7/AB-1234/45, T8/XY-7890/99 and ABC-1234-5678; ticket JIRA-42.';
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  const view = render(<MessageContent content={input} isStreaming={false} />);
+  const ticket = await view.findByRole('button', { name: 'JIRA-42' });
+  for (const name of ['AB-1234', 'XY-7890', 'ABC-1234']) {
+    expect(view.queryByRole('button', { name })).toBeNull();
+  }
+  expect(view.container.querySelector('p')?.textContent).toBe(input);
+  expect(ticket.title).toBe('点击复制 JIRA-42');
+  fireEvent.click(ticket);
+  expect(writeText).toHaveBeenCalledExactlyOnceWith('JIRA-42');
 });

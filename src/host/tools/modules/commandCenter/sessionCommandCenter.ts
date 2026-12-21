@@ -75,6 +75,16 @@ export function normalizeSessionTaskShortName(value: string, title: string): str
       /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3099\u309A]|(?=\p{Modifier_Letter})[\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]/gu,
     );
     if (cjkChars) {
+      if (cjkChars.length > 4 && cjkChars.every(char => /\p{Script=Han}/u.test(char))) {
+        const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+        let length = 0;
+        for (const { segment } of segmenter.segment(cjkChars.join(''))) {
+          const next = length + Array.from(segment).length;
+          if (next > 4) break;
+          length = next;
+        }
+        if (length >= 2) return cjkChars.slice(0, length).join('');
+      }
       if (cjkChars.length >= 2) return cjkChars.slice(0, 4).join('');
       chars = cjkChars;
     } else {
