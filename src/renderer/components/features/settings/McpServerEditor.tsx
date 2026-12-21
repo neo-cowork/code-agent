@@ -351,7 +351,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
     setJsonError(null);
     let parsed: Partial<McpServerConfig>;
     try {
-      parsed = JSON.parse(text);
+      parsed = JSON.parse(text) as Partial<McpServerConfig>;
     } catch {
       return;
     }

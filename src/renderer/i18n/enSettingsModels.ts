@@ -763,7 +763,7 @@ export const enSettingsModels = {
         commandPlaceholder: 'e.g. npx, node, python',
         args: 'Arguments',
         onePerLine: '(one per line)',
-        argsPlaceholder: '-y\n@modelcontextprotocol/server-filesystem\n/tmp',
+        argsPlaceholder: '-y\n@modelcontextprotocol/server-filesystem\n./files',
         env: 'Environment variables',
         headers: 'Request headers',
         urlPlaceholderSse: 'http://localhost:3001/sse',

@@ -765,7 +765,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         commandPlaceholder: '例如: npx, node, python',
         args: '参数',
         onePerLine: '（每行一个）',
-        argsPlaceholder: '-y\n@modelcontextprotocol/server-filesystem\n/tmp',
+        argsPlaceholder: '-y\n@modelcontextprotocol/server-filesystem\n./files',
         env: '环境变量',
         headers: '请求头',
         urlPlaceholderSse: 'http://localhost:3001/sse',
