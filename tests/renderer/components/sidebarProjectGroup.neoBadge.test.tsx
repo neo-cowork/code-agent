@@ -167,7 +167,6 @@ describe('SidebarProjectGroup Neo badge', () => {
         handleSetSidebarProjectStatus={vi.fn()}
         handleSetSidebarProjectDescription={vi.fn()}
         createWorkspaceChat={vi.fn()}
-        openWorkspacePreview={vi.fn()}
         buildProjectDrawerSessions={() => []}
         sessionItemProps={sharedSessionProps()}
       />,

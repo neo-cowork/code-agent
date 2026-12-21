@@ -316,7 +316,7 @@ describe('mail, reminders and Calendar read receipts', () => {
 
   const reads = [
     [calendarModule, { action: 'list_calendars' }, ['Work'], 'Available calendars (1)', '可用日历 (1)：\n- Work'],
-    [calendarModule, { action: 'list_events', from_ms: args.start_ms, to_ms: args.end_ms }, [event], 'Calendar events (1)', `日历事件 (1)：\n- [Work] Project Review\n  ${formatConnectorTime(event.startAtMs)} -> ${formatConnectorTime(event.endAtMs)} | Meeting Room\n  uid: opaque-event-42`],
+    [calendarModule, { action: 'list_events', from_ms: args.start_ms, to_ms: args.end_ms }, [event], 'Calendar events (1)', `日历事件 (1)：\n- [Work] Project Review\n  ${formatConnectorTime(event.startAtMs, undefined, 'zh')} -> ${formatConnectorTime(event.endAtMs, undefined, 'zh')} | Meeting Room\n  uid: opaque-event-42`],
     [remindersModule, { action: 'list_lists' }, ['Work'], 'Available reminder lists (1)', '可用提醒列表 (1)：\n- Work'],
     [remindersModule, { action: 'list_reminders' }, [reminder], 'Reminders (1)', '提醒事项 (1)：\n- #opaque-reminder-42 [Work] Project Review | 无提醒时间'],
   ] as const;

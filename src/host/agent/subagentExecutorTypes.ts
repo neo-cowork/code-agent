@@ -18,6 +18,7 @@ import type { TelemetryCollector } from '../telemetry/telemetryCollector';
 
 export interface SubagentConfig {
   name: string;
+  explicitName?: string | null;
   /** 声明式角色的执行引擎；缺省由角色装备解析，再缺省走 native。 */
   engine?: AgentEngineKind;
   /**

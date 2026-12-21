@@ -140,7 +140,6 @@ function renderSidebar(cronTitles = false): string {
     handleSetSidebarProjectStatus: vi.fn(),
     handleSetSidebarProjectDescription: vi.fn(),
     createWorkspaceChat: vi.fn(),
-    openWorkspacePreview: vi.fn(),
     sessionItemProps: {
       unreadSessionIds: new Set(),
       automationSummariesBySessionId: {},
