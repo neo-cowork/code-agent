@@ -114,6 +114,22 @@ describe('incomplete cron runs', () => {
     expect(screen.getByTestId('cron-execution-incomplete-reason').textContent).toBe(reason);
   });
 
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['a string', 'corrupt'],
+  ])('renders an incomplete row whose stored result is %s', (_label, result) => {
+    const run = execution({ status: 'incomplete', error: 'cron_not_done', result });
+    render(<>
+      <CronExecutionList executions={[run]} selectedExecutionId={null} onSelectExecution={() => undefined} />
+      <CronExecutionDetail execution={run} />
+    </>);
+    const badges = screen.getAllByText('未完成');
+    expect(badges).toHaveLength(2);
+    for (const badge of badges) expect(badge.className).toContain('text-badge-warning');
+    expect(screen.queryByTestId('cron-execution-incomplete-reason')).toBeNull();
+  });
+
   it('shows the incomplete badge and reason in the inbox', async () => {
     const reason = '还没有选择工作文件夹。';
     listPendingReview.mockResolvedValue([makeRecord({

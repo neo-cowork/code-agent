@@ -105,7 +105,7 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
               : undefined;
             const deniedSentence = deniedMarker ? cronPermissionDeniedRunSentence(deniedMarker, language) : undefined;
             const incompleteReason = isIncompleteCronExecution(execution)
-              ? readCronDigestReason((execution.result as { digest?: unknown }).digest)
+              ? readCronDigestReason((execution.result as { digest?: unknown } | null | undefined)?.digest)
               : undefined;
             const classified = execution.status === 'failed' && execution.error
               ? classifyCronFailure(execution.error)
