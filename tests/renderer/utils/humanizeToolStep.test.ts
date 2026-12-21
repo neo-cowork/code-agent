@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  usableBashDescription,
   humanizeToolStep,
   humanizeToolGroupLabel,
   isInternalStreamTool,
@@ -8,6 +9,20 @@ import {
 import { humanizeInterruptedToolAction } from '../../../src/renderer/utils/streamInterruptionPresentation';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
+
+describe('usableBashDescription', () => {
+  it('filters rm after cd but keeps plain copy', () => {
+    const command = 'cd /tmp && rm -v a.tmp b.tmp';
+    expect(usableBashDescription('Bash', { command, description: '用 rm 删除临时文件' }, zh)).toBeUndefined();
+    const description = '删除两个临时文件';
+    expect(usableBashDescription('Bash', { command, description }, zh)).toBe(description);
+  });
+
+  it.each(['||', ';', '|', '|&', '&', '\n'])('checks basenames after %j', separator => {
+    const command = 'cd /tmp' + separator + '/bin/rm a.tmp';
+    expect(usableBashDescription('bash', { command, description: 'Delete with rm' }, en)).toBeUndefined();
+  });
+});
 
 describe('project-memory draft step', () => {
   it.each([
