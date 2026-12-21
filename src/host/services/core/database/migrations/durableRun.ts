@@ -34,15 +34,18 @@ export function applyDurableRunMigrationDraft(db: BetterSqlite3.Database): void 
       missing_prefix INTEGER NOT NULL,
       last_seq INTEGER NOT NULL DEFAULT 0
     );
+    -- Keep idempotency keys and issued sequences for the lifetime of the execution.
     CREATE TABLE IF NOT EXISTS team_handoffs (
-      scope TEXT NOT NULL REFERENCES team_records(scope) ON DELETE CASCADE,
+      run_id TEXT NOT NULL REFERENCES durable_runs(run_id) ON DELETE CASCADE,
+      scope TEXT NOT NULL,
       seq INTEGER NOT NULL CHECK(seq > 0),
       event_key TEXT NOT NULL,
       PRIMARY KEY(scope, seq),
       UNIQUE(scope, event_key)
     );
+    CREATE INDEX IF NOT EXISTS idx_team_handoffs_run ON team_handoffs(run_id);
     CREATE TABLE IF NOT EXISTS team_posts (
-      scope TEXT NOT NULL,
+      scope TEXT NOT NULL REFERENCES team_records(scope) ON DELETE CASCADE,
       seq INTEGER NOT NULL,
       post_id TEXT NOT NULL,
       body TEXT NOT NULL,

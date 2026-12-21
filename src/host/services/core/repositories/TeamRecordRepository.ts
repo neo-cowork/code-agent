@@ -38,8 +38,9 @@ export class TeamRecordRepository {
       throw new Error('TEAM_SCOPE_MISMATCH');
     }
     // A pre-upgrade run can continue, but its missing prefix must remain visible forever.
-    this.db.prepare(`INSERT INTO team_records(scope, run_id, missing_prefix) VALUES (?, ?, ?)
-      ON CONFLICT(scope) DO NOTHING`).run(scope, envelope.runId, checkpointSeq === 1 ? 0 : 1);
+    this.db.prepare(`INSERT INTO team_records(scope, run_id, missing_prefix, last_seq)
+      VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) FROM team_handoffs WHERE scope=?))
+      ON CONFLICT(scope) DO NOTHING`).run(scope, envelope.runId, checkpointSeq === 1 ? 0 : 1, scope);
     for (const handoff of input.teamHandoffs ?? []) {
       this.append(scope, state, handoff, createdAt);
     }
@@ -111,7 +112,8 @@ export class TeamRecordRepository {
       kind, taskId, goalId: state.parentRunId, workstreamId: state.teamId,
       memberId, version, audience, originalPostIds, recordedAt,
     };
-    this.db.prepare('INSERT INTO team_handoffs(scope, seq, event_key) VALUES (?,?,?)').run(scope, seq, identity);
+    this.db.prepare('INSERT INTO team_handoffs(run_id, scope, seq, event_key) VALUES (?,?,?,?)')
+      .run(state.scope.runId, scope, seq, identity);
     this.db.prepare('INSERT INTO team_posts(scope, seq, post_id, body) VALUES (?,?,?,?)')
       .run(scope, seq, post.postId, JSON.stringify(post));
     const deliver = this.db.prepare('INSERT INTO team_deliveries(scope, seq, member_id) VALUES (?,?,?)');
@@ -127,7 +129,9 @@ export class TeamRecordRepository {
       const head = this.db.prepare(`SELECT last_seq, missing_prefix, count(p.seq) AS total FROM team_records r
         LEFT JOIN team_posts p ON p.scope=r.scope WHERE r.scope=? GROUP BY r.scope`)
         .get(scope) as { last_seq: number; missing_prefix: number; total: number } | undefined;
-      const through = head?.last_seq ?? 0;
+      const through = head?.last_seq ?? (this.db.prepare(
+        'SELECT COALESCE(MAX(seq), 0) AS issued FROM team_handoffs WHERE scope=?',
+      ).get(scope) as { issued: number }).issued;
       const rows = this.db.prepare(`SELECT body FROM team_posts p WHERE scope=? AND seq>?
         AND (? IS NULL OR json_extract(body,'$.memberId')=? OR EXISTS (
           SELECT 1 FROM team_deliveries d WHERE d.scope=p.scope AND d.seq=p.seq AND d.member_id=?))

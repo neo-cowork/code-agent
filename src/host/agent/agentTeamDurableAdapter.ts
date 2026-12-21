@@ -85,6 +85,7 @@ class Controller implements AgentTeamDurableController {
   readonly ownerEpoch: number;
   readonly traceContext?: RunTraceContext;
   private readonly operations = new Map<string, PendingOperation>();
+  private readonly terminalWrites = new Map<string, Promise<void>>();
   private serial: Promise<void> = Promise.resolve();
   private generation = 0;
   private committed?: { state: AgentTeamCheckpointState; operations: PendingOperation[] };
@@ -278,10 +279,8 @@ class Controller implements AgentTeamDurableController {
     const node = this.requireNode(task.id);
     if (result.taskId !== task.id) throw new Error('TEAM_RESULT_ID_MISMATCH');
     if (TERMINAL_NODE_STATUSES.has(node.status)) {
-      if (node.status === 'completed' && node.resultRef === resultRef(this.scope.runId, task.id, result)) {
-        await this.persist('running', [{ kind: 'submit', taskId: node.id }]);
-      }
-      return;
+      // A duplicate joins the original commit. A settled node never issues a new handoff.
+      return this.terminalWrites.get(node.id);
     }
     node.status = result.cancelled ? 'cancelled' : result.blocked ? 'blocked' : result.success ? 'completed' : 'failed';
     node.result = { ...result, toolsUsed: [...result.toolsUsed] };
@@ -305,10 +304,16 @@ class Controller implements AgentTeamDurableController {
       updatedAt: now,
     });
     this.state.updatedAt = now;
-    await this.persist('running', [{
+    const write = this.persist('running', [{
       kind: node.status === 'completed' ? 'submit' : node.status === 'cancelled' ? 'cancel' : 'block',
       taskId: node.id,
     }]);
+    this.terminalWrites.set(node.id, write);
+    try {
+      await write;
+    } finally {
+      this.terminalWrites.delete(node.id);
+    }
   }
 
   async enqueueMessage(agentId: string, body: string, from = 'parent', type = 'text', now = Date.now()): Promise<AgentTeamMailboxMessage> {

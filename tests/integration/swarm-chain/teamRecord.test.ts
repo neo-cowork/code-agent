@@ -269,6 +269,60 @@ it('keeps execution content out of GraphRunner checkpoints, graph events and ses
   expect(JSON.stringify([page, graph, events, telemetry])).not.toMatch(/private-note|raw-output|hidden-context|synthetic-credential/);
 });
 
+it('reports the original failed commit to concurrent terminal retries', async () => {
+  const team = await start();
+  await team.markNodeDispatched(author);
+  db.exec(`CREATE TRIGGER fail_commit BEFORE INSERT ON team_deliveries
+    BEGIN SELECT RAISE(ABORT, 'delivery failure'); END`);
+  const firstWrite = team.markNodeTerminal(author, result());
+  const concurrentReplay = team.markNodeTerminal(author, result());
+  await Promise.all([
+    expect(firstWrite).rejects.toThrow('delivery failure'),
+    expect(concurrentReplay).rejects.toThrow('delivery failure'),
+  ]);
+  expect(await read(team.scope)).toMatchObject({ through: 1, incomplete: false });
+});
+
+it('never republishes an acknowledged multicast after losing the record header', async () => {
+  const team = await start();
+  const { scope } = team;
+  const completed = result();
+  await team.markNodeDispatched(author);
+  await team.markNodeTerminal(author, completed);
+  const before = await read(scope);
+  const submission = before.posts[1];
+  expect(submission).toMatchObject({ kind: 'submit', audience: ['left', 'right'], version: expect.any(String) });
+  expect(repository.teamRecord.acknowledge(scope, 'right', submission.postId)).toBe(true);
+  expect(repository.teamRecord.pending(scope, 'right')).toEqual([]);
+  const checkpoint = await repository.getLatest(scope.runId);
+  expect(checkpoint?.state).toMatchObject({
+    completedNodeResultRefs: { [author.id]: submission.version },
+    taskGraph: expect.arrayContaining([expect.objectContaining({
+      id: author.id, status: 'completed', resultRef: submission.version,
+    })]),
+  });
+
+  expect(db.prepare('DELETE FROM team_records WHERE scope=?').run(getSwarmRunScopeKey(scope)).changes).toBe(1);
+  expect(await read(scope)).toMatchObject({ incomplete: true, posts: [] });
+  await team.markNodeTerminal(author, completed);
+  expect(repository.teamRecord.pending(scope, 'right')).toEqual([]);
+  expect(repository.teamRecord.pending(scope, 'left')).toEqual([]);
+  expect(await read(scope)).toMatchObject({ incomplete: true, posts: [] });
+  expect(await repository.getLatest(scope.runId)).toEqual(checkpoint);
+  expect(await read(scope)).toMatchObject({ through: before.through, nextAfter: before.through });
+
+  await team.markNodeDispatched(reviewers[0]);
+  const next = await read({ ...scope, after: before.through });
+  expect(next).toMatchObject({
+    incomplete: true, through: 3, posts: [{ seq: 3, kind: 'assign', taskId: 'left', originalPostIds: [] }],
+  });
+  expect(repository.teamRecord.pending(scope, 'left')).toEqual(next.posts);
+  expect(repository.teamRecord.pending(scope, 'right')).toEqual([]);
+  expect((await repository.getLatest(scope.runId))?.state).toMatchObject({
+    completedNodeResultRefs: { [author.id]: submission.version },
+  });
+});
+
 it('continues an older checkpoint without inventing missing posts', async () => {
   const team = await start();
   await team.markNodeDispatched(author);
