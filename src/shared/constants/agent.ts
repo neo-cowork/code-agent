@@ -202,8 +202,9 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v246: compact recon and one-shot script guidance to stay within the fixed prompt budget.
 // sys-v247: keep eyebrow, header, footer and signature lines out of design copy and layouts.
 // sys-v248: limit that ban to lines the model adds, so user-given titles and confirmed signatures stay.
-// sys-v249: answer in place after skipped read-only shell checks.
-export const PROMPT_VERSION = 'sys-v249' as const;
+// sys-v249: direct file consent to the work card, never chat.
+// sys-v250: answer in place after skipped read-only shell checks.
+export const PROMPT_VERSION = 'sys-v250' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
