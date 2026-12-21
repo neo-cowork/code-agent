@@ -79,6 +79,13 @@ describe.each([true, false])('first delegated signal with collapsed=%s', collaps
   }));
 
   it.each([
+    ['Compare prices between the two websites', 'inline'],
+    ['Compare subscription costs among the three sites', 'inline'],
+    ['Compare the layouts of the two pages and their colors', 'show'],
+    ['请对照分析这两个页面的布局和配色', 'show'],
+    ['请对照分析这两个页面的布局有何不同', 'show'],
+    ['请对照两个页面的配色和排版有何区别', 'show'],
+    ['请比较两个页面的月费和年费有何不同', 'inline'],
     ['请并排看这两个页面', 'show'],
     ['请查看官网上的布局设计报告', 'inline'],
     ['请查看官网并整理一份报告', 'show'],

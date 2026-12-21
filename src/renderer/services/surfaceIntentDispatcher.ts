@@ -32,7 +32,7 @@ const derivedOutput = /(?:只给我|给我|整理|生成|输出).{0,12}(?:报价
 // trailing prepositional phrase, describes where to work, not what to show.
 const instructionBoundary = /[,，。！？;；!?]|\.\s+|\b(?:but|then)\b|(?:并且|并|再|然后|\band\s+)(?=打开|比较|对照|对比|查看|展示|标注|验收|整理|生成|输出|return\b|prepare\b|compare\b|show\b|open\b|view\b)/i;
 const pageObject = /(?:<page>|<url>|浏览器|\bbrowser)(?:之间)?(?:放在一起|并排|一起|给我看|让我看|看看|一下|吧|吗|呢|please|\s)*$/i;
-const visualObject = /(?:布局|排版|版式|样式|界面|外观)(?:差异|区别|异同)?$|\b(?:layouts?|appearance|designs?|styling)\b/i;
+const visualObject = /布局|排版|版式|样式|界面|外观|配色|\b(?:layouts?|appearance|designs?|styling)\b/i;
 
 function instructionIntent(clause: string): 'view' | 'compare-pages' | 'other' {
   if (negated.test(clause)) return 'other';
@@ -47,11 +47,14 @@ function instructionIntent(clause: string): 'view' | 'compare-pages' | 'other' {
   // Chinese topicalization ("把…给我看", "…放在一起对照") puts the object first.
   const object = (after || before)
     .replace(/^[:：]\s*/, '').split(/[:：]/, 1)[0]
-    .replace(/\s+\b(?:on|from|at|across|via|using)\b.*$/i, '')
+    .replace(/\s+\b(?:on|from|at|across|via|using|between|among|for)\b.*$/i, '')
     .replace(/\s+side by side$/i, '').trim();
   const sideBySide = /并排|\bside by side\b/i.test(clause);
   if (passive && !sideBySide) return 'other';
-  if (hasBrowserTarget(object) && visualObject.test(object) && !/(?:报告|表格|清单|结果|\b(?:report|table|summary|results?)\b)$/i.test(object)) return 'view';
+  // Visual attributes may be coordinated or followed by a question. Only
+  // classify them inside this object, excluding derived documents.
+  const report = /报告|表格|清单|结果|\b(?:reports?|tables?|summary|results?)\b/i.test(object);
+  if (hasBrowserTarget(object) && visualObject.test(object) && !report) return 'view';
   if (!pageObject.test(object)) return 'other';
   if (sideBySide || /给我看|让我看/.test(clause) || !compare.test(action[0])) return 'view';
   return object.includes('<page>') ? 'compare-pages' : 'other';
