@@ -475,6 +475,13 @@ describe('file selection patterns use plain step copy', () => {
       expect(humanizeToolStep('Glob', { pattern: '**/项目周报.md' }, en, description)).toBe('Looked for 项目周报.md');
     },
   );
+  it.each([
+    ['项目周报.md', '查找了 项目周报.md'],
+    ['*.md', '查找了 .md 文件'],
+  ])('keeps %s beyond the preview limit in zh Glob steps with a host description', (target, expected) => {
+    const pattern = `**/${'directory/'.repeat(9)}${target}`;
+    expect(humanizeToolStep('Glob', { pattern }, zh, `Find files matching ${pattern}`)).toBe(expected);
+  });
   it('distinguishes bare queries from file selections without a description', () => {
     expect(humanizeToolStep('Glob', { pattern: '周报' }, zh)).toBe('搜索了 周报');
     expect(humanizeToolStep('Glob', { pattern: 'report' }, en)).toBe('Searched for report');

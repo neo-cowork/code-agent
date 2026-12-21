@@ -590,11 +590,12 @@ function buildToolStep(
   }
 
   if (isHtmlMarkupSearch(name, args)) return (status === 'completed' ? t.toolStepHumanize : t.toolStepHumanize.statusForms[status]).searchFallback;
+  const pattern = typeof args?.pattern === 'string' ? args.pattern.trim() : '';
   // Stored and live rows can carry an English host default with a Chinese query.
   // The query's script must not make that English sentence eligible as a zh title.
   if (status === 'completed' && !matchesUiScript('Search in files', t)) {
     if (name === 'Glob' && /^(?:Find files(?: matching .+)?)$/s.test(shortDescription ?? '')) {
-      return fileGlobStepLabel(firstString(args ?? {}, ['pattern']) ?? '', t.automationPresentation, true)
+      return fileGlobStepLabel(pattern, t.automationPresentation, true)
         ?? t.automationPresentation.browseFiles;
     }
     if (name === 'Grep' && /^(?:Search in files|Search for ".*")$/s.test(shortDescription ?? '')) {
@@ -604,7 +605,6 @@ function buildToolStep(
   }
 
   if (toolKind === 'search') {
-    const pattern = typeof args?.pattern === 'string' ? args.pattern.trim() : '';
     const completedGlob = status === 'completed' && (name === 'Glob' || name === 'glob');
     const label = fileGlobStepLabel(pattern, t.automationPresentation, completedGlob);
     if (label) return label;
