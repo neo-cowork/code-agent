@@ -18,7 +18,6 @@ export interface DesktopActivityEvent {
   batteryPercent?: number | null;
   batteryCharging?: boolean | null;
   screenshotPath?: string | null;
-  screenshotStatus?: string | null;
   analyzeText?: string | null;
   fingerprint: string;
 }
