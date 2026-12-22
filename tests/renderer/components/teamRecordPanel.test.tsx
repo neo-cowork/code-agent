@@ -27,6 +27,7 @@ let db: Database.Database;
 let host: TeamRecordRepository;
 let broken = false;
 let plain = false;
+let members = true;
 let otherRun = '';
 let report = '';
 let reads: number[];
@@ -63,7 +64,7 @@ const api = async (channel: string, query: TeamRecordQuery) => {
   const storage = createSwarmTraceStorageId(otherRun ? { ...scope(session), runId: otherRun } : scope(session));
   const run = { id: storage, sessionId: session, status: 'running', startedAt: Date.now(), totalTokensIn: 0, totalTokensOut: 0 };
   if (channel === IPC_CHANNELS.SWARM_LIST_TRACE_RUNS) return plain ? [] : [run];
-  if (channel === IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL) return { run, events: [], agents: (otherRun.startsWith('single_') ? roles.slice(0, 1) : roles).map((role, i) => ({
+  if (channel === IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL) return { run, events: [], agents: (!members ? [] : otherRun.startsWith('single_') ? roles.slice(0, 1) : roles).map((role, i) => ({
     agentId: id(i, session), runId: storage, name: role, role, status: i === 5 ? 'pending' : 'running',
     toolCalls: 0, tokensIn: 0, tokensOut: 0, filesChanged: [], ...(i === 1 && report ? { finalOutput: report } : {}),
   })) };
@@ -85,6 +86,7 @@ beforeEach(() => {
   }
   reads = [];
   broken = plain = false;
+  members = true;
   otherRun = report = '';
   vi.stubGlobal('codeAgentAPI', { invoke: api, on: () => () => {} });
   useTeamReadingStore.setState({ positions: {} });
@@ -402,4 +404,32 @@ it.each([
   cleanup();
   render(<MemberConversationView sessionId="a" />);
   expect(await screen.findByText(xiaomi)).toBeTruthy();
+});
+
+it.each([
+  ['team_' + 'a'.repeat(32), 'Needs your approval · Start team'],
+  ['single_helper', null],
+] as const)('reaches a launch of %s waiting for approval before any member exists', async (runId, label) => {
+  members = false;
+  useSwarmStore.setState({ activeSessionId: 'a', activeRunId: runId, activeTreeId: 'shared', launchRequests: [{
+    id: 'launch', sessionId: 'a', runId, treeId: 'shared', status: 'pending', requestedAt: 1, summary: '',
+    agentCount: 3, dependencyCount: 0, writeAgentCount: 1, tasks: [],
+  }] });
+  render(<><SessionMemberBar sessionId="a" /><SessionAgentsPanel /></>);
+  if (!label) {
+    await screen.findByTestId('agents-panel-empty');
+    expect(screen.queryByTestId('session-member-bar-collapsed')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Needs your approval/ })).toBeNull();
+    return;
+  }
+  const chip = await screen.findByTestId('session-member-bar-collapsed');
+  expect(chip.textContent).toContain(label);
+  useAppStore.setState({ activeWorkbenchTab: null });
+  fireEvent.click(chip);
+  expect(useAppStore.getState().activeWorkbenchTab).toBe('experts');
+  expect(screen.queryByTestId('agents-panel-empty')).toBeNull();
+  fireEvent.click(within(screen.getByTestId('session-agents-panel')).getByRole('button', { name: label }));
+  expect(useMemberViewStore.getState().launchReveal).toMatchObject({ sessionId: 'a', launchId: 'launch' });
+  act(() => useSwarmStore.setState({ launchRequests: [] }));
+  await waitFor(() => expect(screen.queryByTestId('session-member-bar-collapsed')).toBeNull());
 });

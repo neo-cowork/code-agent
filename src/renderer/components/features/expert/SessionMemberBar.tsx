@@ -28,7 +28,7 @@ import { readPersistedTeamLead, teamRecipeMemberKey } from '@shared/contract/tea
 import { useMemberViewStore } from '../../../stores/memberViewStore';
 import { useSwarmStore } from '../../../stores/swarmStore';
 import { RoleInitialAvatar } from './RoleInitialAvatar';
-import { usePanelRecord } from '../../../hooks/useTeamRecord';
+import { usePanelRecord, usePendingTeamLaunch } from '../../../hooks/useTeamRecord';
 import { useDurableSwarmRunDetail } from '../../../hooks/useDurableSwarmRunDetail';
 import { useSessionAgentRows } from '../../../hooks/useSessionAgentRows';
 import { deriveAgentMergeState } from '../../../utils/agentMergeState';
@@ -210,6 +210,7 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
   const setViewingMemberId = useMemberViewStore((state) => state.setViewingMemberId);
   const { rows, conflicts } = useSessionAgentRows(sessionId);
   const team = usePanelRecord(sessionId, rows, t);
+  const launch = usePendingTeamLaunch(sessionId);
   // 定时任务运行记录会话（origin cron/heartbeat 且带 origin.id → CronRunSessionStatusBar 已挂载）：
   // 终态下的「1 个代理 · 完成/失败」与第一条气泡下的运行状态行重复，且带内部术语，隐藏 chip；
   // 若确实还有超出主运行的后台代理仍在工作/等待，保留 chip。普通会话不改动。
@@ -229,7 +230,7 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
   const cancelled = rows.filter((row) => row.status === 'cancelled');
   const mergeState = standby ? null : deriveAgentMergeState(rows, conflicts);
 
-  if (rows.length === 0) return null;
+  if (rows.length === 0 && !launch) return null;
   if (hasCronRunStatusLine && working.length === 0 && waiting.length === 0) return null;
 
   // 「N 个代理工作中 · 名字」。名字说明谁在干活；工具步人话不进折叠条。
@@ -267,7 +268,8 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
               : cancelled.length > 0
                 ? `${interpolatePlural(text.collapsedCancelled, cancelled.length)} · ${cancelled[0].displayName ?? cancelled[0].name}`
                 : interpolatePlural(text.collapsedDone, rows.length);
-  const visibleSummary = team?.record ? team.progress.summary : outcome === 'delete-incomplete' && outcomeRow?.failureReason
+  const visibleSummary = rows.length === 0 ? t.expert.teamRecord.approval + ' · ' + t.decisionCard.swarm.title
+    : team?.record ? team.progress.summary : outcome === 'delete-incomplete' && outcomeRow?.failureReason
     ? t.chat.delegationReceipt.failureDetail.replace('{status}', outcomeSummary ?? summary).replace('{reason}', outcomeRow.failureReason)
     : summary;
   const failureTitle = [...failed, ...cancelled].map((row) => row.failureReason

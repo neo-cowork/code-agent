@@ -32,7 +32,7 @@ import { isStandaloneSpawnTrace } from '../../utils/agentNodeLifecycle';
 import type { AgentRow } from '../../utils/agentRows';
 import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { Button } from '../primitives/Button';
-import { isTaskTeamRun, usePanelRecord } from '../../hooks/useTeamRecord';
+import { usePanelRecord, usePendingTeamLaunch } from '../../hooks/useTeamRecord';
 import { teamMemberModelText } from '../../utils/teamMemberModel';
 import { TeamHistory } from '../features/swarm/TeamHistory';
 import { DiscussionStream } from '../features/swarm/DiscussionStream';
@@ -60,9 +60,7 @@ export const SessionAgentsPanel: React.FC = () => {
   const { rows, conflicts } = useSessionAgentRows(sessionId);
   const team = usePanelRecord(sessionId, rows, t);
   const copy = t.expert.teamRecord;
-  const launch = useSwarmStore(state => state.launchRequests?.find(request =>
-    request.status === 'pending' && request.sessionId === sessionId && request.runId === state.activeRunId
-    && request.treeId === state.activeTreeId && isTaskTeamRun(request.runId)));
+  const launch = usePendingTeamLaunch(sessionId);
   const durableDetail = useDurableSwarmRunDetail(sessionId);
   const activeRunId = useSwarmStore((state) => state.activeRunId);
   const eventLogLength = useSwarmStore((state) => (state.eventLog ?? []).length);

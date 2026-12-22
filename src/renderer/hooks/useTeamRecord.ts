@@ -8,8 +8,15 @@ import { IPC_CHANNELS } from '@shared/ipc';
 import ipcService from '../services/ipcService';
 import { useSwarmStore } from '../stores/swarmStore';
 
-export function isTaskTeamRun(runId: string) {
+function isTaskTeamRun(runId: string) {
   return /^team_[a-f0-9]{32}$/.test(runId);
+}
+
+/** A Task Team waiting for its launch approval has no members yet, so this is its only trace. */
+export function usePendingTeamLaunch(sessionId: string | null) {
+  return useSwarmStore(state => state.launchRequests?.find(request =>
+    request.status === 'pending' && request.sessionId === sessionId && request.runId === state.activeRunId
+    && request.treeId === state.activeTreeId && isTaskTeamRun(request.runId)));
 }
 
 export function taskTeamScope(session: string | null, storageId?: string) {
