@@ -344,3 +344,10 @@ export const APPROVAL_REQUEST_JUDGE = {
   MAX_TOKENS: 512,
   MAX_PROMPT_CHARS: 60_000,
 } as const;
+
+/** 「这件后台任务是不是 PPT 样张 / 选定风格后的合成」的快模型判断。超时或没答上来就沿用前台模型写的计划。 */
+export const PPT_STEP_JUDGE = {
+  TIMEOUT_MS: 10_000,
+  MAX_TOKENS: 512,
+  MAX_FIELD_CHARS: 6_000,
+} as const;

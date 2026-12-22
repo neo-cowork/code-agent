@@ -726,6 +726,18 @@ describe('ConversationRuntime', () => {
       expect(ctx.turn.lastStreamedContent).toBe('');
     });
 
+    it.each([
+      ['\n\n \t\r\n  Preparing', '  Preparing'],
+      ['\n\n  ', '\n\n  '],
+    ])('Stop strips leading blank lines only before text: %j', async (input, expected) => {
+      ctx.turn.appendStreamedContent(input);
+      ctx.persistMessage = vi.fn();
+      await runtime.cancel('user');
+      expect(ctx.persistMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        role: 'assistant', content: expected + '\n\n[cancelled]',
+      }));
+    });
+
     it('persists partial streamed assistant content as cancelled marker', async () => {
       const persistMessage = vi.fn();
       ctx.turn.appendStreamedContent('partial response');

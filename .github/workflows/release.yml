@@ -66,6 +66,9 @@ jobs:
       - name: Block release without fresh Stability evidence
         run: npm run check:provider-runtime-release-evidence -- --mode full
 
+      - name: Export the verified prompt receipt for this release
+        run: npx tsx scripts/check-prompt-gate-evidence.ts --export-current
+
       - name: Freeze Stability release evidence
         if: matrix.arch == 'arm64'
         uses: actions/upload-artifact@v6

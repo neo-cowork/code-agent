@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { promptReceipt } from '../../scripts/lib/promptGateScope.ts';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 
@@ -41,7 +42,12 @@ describe('prompt gate evidence workflow', () => {
   it('keeps full release bootstrap enabled once the first paid evidence is committed', () => {
     const registrySource = fs.readFileSync(path.join(REPO_ROOT, 'scripts/lib/releaseEvidenceRegistry.ts'), 'utf8');
     const releaseSource = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/release.yml'), 'utf8');
-    expect(fs.existsSync(path.join(REPO_ROOT, 'docs/eval/prompt-gate-latest.json'))).toBe(true);
+    expect(fs.existsSync(path.join(REPO_ROOT, promptReceipt(REPO_ROOT)))).toBe(true);
+    expect(releaseSource).toContain('check-prompt-gate-evidence.ts --export-current');
+    const flow = fs.readFileSync(path.join(REPO_ROOT, WORKFLOW_PATH), 'utf8');
+    expect(flow).toContain('merge_group:');
+    expect(flow).toContain('actions/upload-artifact');
+    expect(flow).toContain('docs/eval/prompt-receipts/**');
     expect(registrySource).toContain('bootstrapped: true');
     expect(registrySource).not.toContain('bootstrapped: false');
     expect(releaseSource).toContain('docs/eval/prompt-gate-latest.json');

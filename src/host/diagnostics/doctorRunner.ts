@@ -104,10 +104,11 @@ export async function runDoctor(opts?: RunDoctorOptions): Promise<DoctorReport> 
   const skipNetwork = !!opts?.skipNetwork;
 
   // 顺序与 DOCTOR_CATEGORIES 保持一致 — 影响 CLI 输出顺序
+  const { names, mcp } = doctorCopy();
   const jobs: CheckJob[] = [
     {
       category: 'environment',
-      name: 'Node.js',
+      name: names.nodeVersion,
       run: async () => [checkNodeVersion()],
     },
     {
@@ -117,53 +118,53 @@ export async function runDoctor(opts?: RunDoctorOptions): Promise<DoctorReport> 
     },
     {
       category: 'database',
-      name: 'SQLite database',
+      name: names.database,
       run: async () => [await checkDatabase()],
     },
     {
       category: 'config',
-      name: 'Config directory',
+      name: names.configDir,
       run: async () => [checkConfigDir()],
     },
     {
       category: 'disk',
-      name: 'Disk usage',
+      name: names.diskUsage,
       run: async () => [await checkDiskUsage()],
     },
     {
       category: 'network',
-      name: 'Provider connectivity',
+      name: names.providerConnectivity,
       network: true,
       run: checkProviderConnectivity,
     },
     {
       category: 'provider_health',
-      name: 'Provider health',
+      name: names.providerHealth,
       run: async () => checkProviderHealth(),
     },
     {
       category: 'provider_health',
-      name: doctorCopy().names.quickModelAuth,
+      name: names.quickModelAuth,
       run: async () => checkQuickModelAuth(),
     },
     {
       category: 'provider_health',
-      name: 'Browser Relay V2',
+      name: names.browserRelay,
       run: checkCurrentBrowserRelay,
     },
     {
       category: 'mcp',
-      name: 'MCP servers',
+      name: mcp.listName,
       run: async () => checkMcpServers(),
     },
     {
       category: 'hooks',
-      name: doctorCopy().names.hooksConfig,
+      name: names.hooksConfig,
       run: async () => checkHooksConfig(process.cwd()),
     },
     {
       category: 'version',
-      name: doctorCopy().names.appVersion,
+      name: names.appVersion,
       network: true,
       run: async () => [await checkAppVersion()],
     },

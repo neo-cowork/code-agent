@@ -207,7 +207,9 @@ describe('deriveCronPermissionDenied ② 判据矩阵', () => {
     expect(deriveCronPermissionDenied(messages, false)).toBeUndefined();
   });
 
-  it.each(['ListDirectory', 'list_directory', 'Read', 'read_file', 'Glob', 'glob', 'Grep', 'grep', 'SearchFiles', 'search_files', 'ToolSearch'])(
+  it.each(['ListDirectory', 'list_directory', 'Read', 'read_file', 'Glob', 'glob', 'Grep', 'grep', 'SearchFiles', 'search_files', 'ToolSearch',
+    'mcp__lark__calendar.v4.calendar.primary',
+  ])(
     'user deny followed by %s success retains the denied marker', (name) => {
       const messages = [
         assistantWithCalls([bashCall('denied', 'mv Downloads/notes.txt Documents/')]),
