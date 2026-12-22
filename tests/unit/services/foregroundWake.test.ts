@@ -744,6 +744,34 @@ describe('foreground task-result wake', () => {
     }
   });
 
+  it('I1: treats stale pre-existing deliverables predating the user request as still missing on wake', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-wake-stale-'));
+    try {
+      const stalePath = path.join(tempDir, 'reading.pptx');
+      fs.writeFileSync(stalePath, 'stale-previous-pptx');
+      const oldTime = new Date(Date.now() - 120_000);
+      fs.utimesSync(stalePath, oldTime, oldTime);
+
+      const now = Date.now();
+      const deps = dependencies();
+      vi.mocked(deps.loadSession).mockResolvedValue({
+        ...session,
+        workingDirectory: tempDir,
+        messages: [{ ...session.messages[0], content: '请做一页 16:9 的中文投屏页 reading.pptx。', timestamp: now }],
+      });
+      await createForegroundWake(deps)({ ...task(), createdAt: now + 10, resultText: '环境检查完成。' }, 'completed');
+      const [, , options] = sendMessage.mock.calls[0];
+      expect(options.allowedToolNames).toContain('delegate_task');
+      expect(options.deniedToolNames).not.toContain('delegate_task');
+      expect(options.turnSystemContext.join('\n')).toContain('reading.pptx');
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it('NEO-086: reports missing earlier-turn original deliverables during a multi-turn revision wake', async () => {
     const fs = await import('node:fs');
     const os = await import('node:os');

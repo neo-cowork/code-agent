@@ -71,7 +71,7 @@ import {
 import { isStartupAborted, raceStartupStep, startupStepAbandoned } from './startupAssemblyGuard';
 import { watchFirstModelRequest, noteFirstModelRequestPhase } from './firstModelRequestWatch';
 import { resolveStickyStrictSkillInvocation, resolveNaturalLanguageCreateRoleInvocation, dropDelegatedPromptAliasHit } from './conversationRuntimeStickySkill';
-import { isBackgroundWakeMessage } from './backgroundWakeMessage';
+import { isBackgroundWakeMessage } from './backgroundWakeMessage'; import { resolveRuntimeTelemetryTurnSource } from './telemetryTurnSource';
 import { buildStrictToolsetNotice } from '../../tools/skillBoundaryScope';
 import { extractUserRequest } from '../turnScaffold';
 import { TOOL_ARGS_REPAIR_MAX_ATTEMPTS } from '../../../shared/constants/repair';
@@ -526,8 +526,8 @@ export class ConversationRuntime {
         // Telemetry: record turn start (only first iteration has the real user prompt)
         // 存的必须是用户原话：这一列会被 sessionManager.backfillUserPromptsFromTelemetry
         // 反向写回用户可见的消息流，存模型面拼装体等于把脚手架直接讲给用户听。
-        // turnSource：带外委托标记在（ADR-072 K1C）→ 该轮遥测记 'delegation'。
-        this.ctx.telemetryAdapter?.onTurnStart(this.ctx.turn.currentTurnId, iterations, iterations === 1 ? (displayPrompt ?? userMessage) : '', iterations > 1 ? userTurnId : undefined, this.ctx.delegationOrigin ? 'delegation' : undefined);
+        // turnSource：显式区分真实用户（'user'）与委托/后台任务/唤醒/元轮，绝不留 NULL 混同。
+        this.ctx.telemetryAdapter?.onTurnStart(this.ctx.turn.currentTurnId, iterations, iterations === 1 ? (displayPrompt ?? userMessage) : '', iterations > 1 ? userTurnId : undefined, resolveRuntimeTelemetryTurnSource(this.ctx, userMessage));
 
         // Debug snapshot: 记录 turn 起始时的 messages 快照，post-inference 直接从 response.usage 取 token
         const turnStartMessageSnapshot = this.ctx.messages.slice();

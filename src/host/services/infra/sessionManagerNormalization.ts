@@ -3,13 +3,19 @@ import { homedir } from 'node:os';
 import type { ModelConfig } from '../../../shared/contract';
 import type { DatabaseService } from '../core/databaseService';
 import { shouldKeepLocalTitleOverCloud } from '../../../shared/sessionTitlePlaceholder';
+import { guardSensitiveText } from '../../security/sensitiveDataGuard';
 import { isBackgroundWakeMessage } from '../../agent/runtime/backgroundWakeMessage';
-import { DELEGATED_TASK_PLAN_TAG, isDelegatedTaskPrompt } from '../commandCenter/delegationGuidance';
+import {
+  DELEGATED_TASK_PLAN_TAG,
+  delegatedPlanText,
+  isDelegatedTaskPrompt,
+} from '../commandCenter/delegationGuidance';
 
 const TELEMETRY_PROMPT_CORRELATION_WINDOW_MS = 60_000;
-const META_PROMPT_CORRELATION_WINDOW_MS = 10 * 60_000;
+const DELEGATED_PREFIX_MATCH_MIN_CHARS = 80;
 
 const INTERNAL_TELEMETRY_PROMPT_MARKER_RE = /<(?:drafted_task_plan|original_user_request\b|background_task_hidden_wake|failed-run-continuation-context)>/i;
+const REDACTION_TOKEN_RE = /\[[^\]]*(?:hidden|redacted)[^\]]*\]/gi;
 const POSIX_USER_HOME_PREFIX_RE = /\/(?:Users|home)\/[^/\s"'`<>]+\//g;
 const WINDOWS_USER_HOME_PREFIX_RE = /[A-Za-z]:\\Users\\[^\\\s"'`<>]+\\/g;
 
@@ -35,38 +41,85 @@ function isSameTurnByTimestamp(
     && telemetryTime - messageTime <= windowMs;
 }
 
-function findClosestPromptTurnIndex(
-  existingRows: Array<{ timestamp?: number | string; isMeta?: boolean }>,
-  telemetryStartTime: number | string,
-): number {
-  let closestIndex = -1;
-  let closestTimestamp = Number.NEGATIVE_INFINITY;
-  for (let index = 0; index < existingRows.length; index++) {
-    const timestamp = Number(existingRows[index].timestamp);
-    const windowMs = existingRows[index].isMeta
-      ? META_PROMPT_CORRELATION_WINDOW_MS
-      : TELEMETRY_PROMPT_CORRELATION_WINDOW_MS;
-    if (
-      isSameTurnByTimestamp(existingRows[index].timestamp, telemetryStartTime, windowMs)
-      && timestamp > closestTimestamp
-    ) {
-      closestIndex = index;
-      closestTimestamp = timestamp;
-    }
+/**
+ * 仅在 telemetry 副本含脱敏占位符且未脱敏字面片段按顺序覆盖原消息时视为同一条消息的脱敏副本，
+ * 禁止仅凭时间窗口无视正文差异吞掉真实用户消息。
+ */
+function matchesRedactedPromptSkeleton(existingNormalized: string, telemetryNormalized: string): boolean {
+  if (!REDACTION_TOKEN_RE.test(telemetryNormalized)) return false;
+  REDACTION_TOKEN_RE.lastIndex = 0;
+  const literalParts = telemetryNormalized.split(REDACTION_TOKEN_RE).filter((part) => part.length > 0);
+  if (literalParts.length === 0) return false;
+  const literalChars = literalParts.reduce((sum, part) => sum + part.length, 0);
+  if (literalChars < Math.max(8, Math.floor(telemetryNormalized.length * 0.4))) return false;
+  let cursor = 0;
+  for (const part of literalParts) {
+    const found = existingNormalized.indexOf(part, cursor);
+    if (found < 0) return false;
+    cursor = found + part.length;
   }
-  return closestIndex;
+  return true;
+}
+
+function buildDelegatedPromptIndex(prompts: readonly string[] | undefined): {
+  exactKeys: Set<string>;
+  truncatedPrefixes: string[];
+} {
+  const exactKeys = new Set<string>();
+  const truncatedPrefixes: string[] = [];
+  if (!prompts?.length) return { exactKeys, truncatedPrefixes };
+
+  const addCandidate = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const normalized = normalizePromptForBackfill(trimmed);
+    if (normalized) exactKeys.add(normalized);
+    const guarded = normalizePromptForBackfill(
+      guardSensitiveText(trimmed, { surface: 'telemetry', mode: 'diagnostic' }),
+    );
+    if (guarded) exactKeys.add(guarded);
+  };
+
+  for (const prompt of prompts) {
+    const trimmed = prompt.trim();
+    if (!trimmed) continue;
+    if (trimmed.endsWith('...[truncated]') || trimmed.endsWith('…')) {
+      const stripped = trimmed.replace(/(?:\.\.\.\[truncated\]|…)+$/, '').trim();
+      const normalizedPrefix = normalizePromptForBackfill(delegatedPlanText(stripped));
+      if (normalizedPrefix.length >= DELEGATED_PREFIX_MATCH_MIN_CHARS) {
+        truncatedPrefixes.push(normalizedPrefix);
+      }
+      continue;
+    }
+    addCandidate(trimmed);
+    const plan = delegatedPlanText(trimmed);
+    if (plan !== trimmed) addCandidate(plan);
+  }
+  return { exactKeys, truncatedPrefixes };
+}
+
+export interface FindMissingTelemetryPromptOptions {
+  /** 同会话内通过 delegate_task / spawn_task / steer_task 派发过的内部指令正文（用于 R3 turn_source IS NULL 遗留库去重）。 */
+  delegatedPrompts?: readonly string[];
+  /** 已通过关联表明确识别为非用户/后台 run 产出的 turn_id 集合。 */
+  nonUserTurnIds?: ReadonlySet<string>;
 }
 
 export function findMissingTelemetryPromptRows<
-  T extends { user_prompt: string; start_time: number | string; turn_source?: string | null },
+  T extends { id?: string; user_prompt: string; start_time: number | string; turn_source?: string | null },
 >(
   telemetryRows: T[],
   existingRows: Array<{ content: string; timestamp?: number | string; isMeta?: boolean }>,
+  options?: FindMissingTelemetryPromptOptions,
 ): T[] {
   const unmatchedExistingRows = existingRows.map((row) => ({
     ...row,
     normalizedContent: normalizePromptForBackfill(row.content),
+    guardedNormalizedContent: normalizePromptForBackfill(
+      guardSensitiveText(row.content, { surface: 'telemetry', mode: 'diagnostic' }),
+    ),
   }));
+  const delegatedIndex = buildDelegatedPromptIndex(options?.delegatedPrompts);
   // Prompts already paired to a persisted user message. A later telemetry row
   // with the same normalized text is a resumed attempt, not a missing message.
   const matchedPromptKeys = new Set<string>();
@@ -74,11 +127,17 @@ export function findMissingTelemetryPromptRows<
   return telemetryRows.filter((row) => {
     const turnSource = typeof row.turn_source === 'string' ? row.turn_source.trim() : '';
     if (turnSource && turnSource !== 'user') return false;
+    if (row.id && options?.nonUserTurnIds?.has(row.id)) return false;
     if (isInternalNonUserTelemetryPrompt(row.user_prompt)) return false;
 
     const key = normalizePromptForBackfill(row.user_prompt);
+    if (!turnSource) {
+      if (delegatedIndex.exactKeys.has(key)) return false;
+      if (delegatedIndex.truncatedPrefixes.some((prefix) => key.startsWith(prefix))) return false;
+    }
+
     const exactMatchIndex = unmatchedExistingRows.findIndex(
-      (existing) => existing.normalizedContent === key,
+      (existing) => existing.normalizedContent === key || existing.guardedNormalizedContent === key,
     );
     if (exactMatchIndex >= 0) {
       unmatchedExistingRows.splice(exactMatchIndex, 1);
@@ -90,14 +149,15 @@ export function findMissingTelemetryPromptRows<
       return false;
     }
 
-    // telemetry user_prompt is guarded diagnostic data. Its path/PII masking is lossy,
-    // so correlate the already-persisted original by turn time before declaring it absent.
-    const timestampMatchIndex = findClosestPromptTurnIndex(
-      unmatchedExistingRows,
-      row.start_time,
+    // 脱敏规则跨版本微调兜底：仅在 60s 同轮窗且未脱敏字面骨架一致时配对，绝不盲按时间吞消息。
+    const redactedMatchIndex = unmatchedExistingRows.findIndex(
+      (existing) =>
+        isSameTurnByTimestamp(existing.timestamp, row.start_time, TELEMETRY_PROMPT_CORRELATION_WINDOW_MS)
+        && matchesRedactedPromptSkeleton(existing.normalizedContent, key),
     );
-    if (timestampMatchIndex >= 0) {
-      unmatchedExistingRows.splice(timestampMatchIndex, 1);
+    if (redactedMatchIndex >= 0) {
+      unmatchedExistingRows.splice(redactedMatchIndex, 1);
+      matchedPromptKeys.add(key);
       return false;
     }
     return true;

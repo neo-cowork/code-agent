@@ -14,7 +14,7 @@ import type {
 } from '../../shared/contract';
 import type { AgentRunOptions, ResearchUserSettings } from '../research/types';
 import { shouldDeliverAgentEvent } from '../protocol/events/eventFilter';
-import { consumeSystemRunTerminalError } from './runtime/systemInitiatedRun';
+import { consumeSystemRunTerminalError } from './runtime/systemInitiatedRun'; import { withOrchestratorTelemetryTurnSource } from './runtime/telemetryTurnSource';
 import { AgentLoop } from './agentLoop';
 import { buildGoalContract } from './goalModeController';
 import { getPromptForTask } from '../prompts/builder';
@@ -322,7 +322,7 @@ export class AgentOrchestrator {
     }
 
     // K2：IM 通道/带外部载荷的消息没有可信的用户原话，来源随 options 下传到 run 盖章处。
-    runOptions = stampInputProvenance(runOptions, messageMetadata);
+    runOptions = withOrchestratorTelemetryTurnSource(stampInputProvenance(runOptions, messageMetadata), content, messageMetadata, this.backgroundTaskId);
 
     // Route to appropriate mode
     const mode = options?.mode ?? 'normal';
@@ -1098,7 +1098,7 @@ export class AgentOrchestrator {
       includeSessionRecovery: options?.includeSessionRecovery,
       // ADR-068 D4 断流续接分档：调用方显式声明（loop 轮）或会话已标无人值守（cron/heartbeat/channel）
       unattendedTurn: options?.unattended === true || getPermissionModeManager().isUnattendedSession(sessionId ?? undefined),
-      auxiliaryRun,
+      auxiliaryRun, telemetryTurnSource: options?.telemetryTurnSource,
       approvalQuoteMessageId: options?.approvalQuoteMessageId,
       deniedToolNames,
       allowedToolNames: boundaryAllowedToolNames,

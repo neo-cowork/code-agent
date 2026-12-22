@@ -963,6 +963,44 @@ function appendUndeliveredNote(content: string, missing: readonly DeliverableMis
   ].join('\n');
 }
 
+function appendMissingNamedRequestedOutputs(
+  check: DeliverableDiskCheckResult,
+  input: {
+    messages: readonly Message[];
+    workingDirectory: string;
+    nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
+    reported: readonly string[];
+    activeRequestText: string;
+  },
+): DeliverableDiskCheckResult {
+  if (!input.activeRequestText) return check;
+  const touchedPaths = runTouchedPathValues(input.messages, input.nudgeManager, input.reported)
+    .map((raw) => normalizeDeliverablePath(raw, input.workingDirectory));
+  const turnStartedAt = lastUserTimestamp(input.messages);
+  const hasProducingAction = runHasProducingActivity(input.messages) || nudgeTouchedPaths(input.messages, input.nudgeManager);
+  const missingNamed = findMissingRequestedOutputsOnDisk(
+    input.activeRequestText,
+    input.workingDirectory,
+    touchedPaths,
+    {
+      turnStartedAt: turnStartedAt > 0 ? turnStartedAt : undefined,
+      hasProducingAction,
+    },
+  );
+  if (missingNamed.length === 0) return check;
+  const alreadyMissing = new Set(check.missing.map((item) => item.claim.resolved));
+  const extraMissing: DeliverableMissing[] = [];
+  for (const name of missingNamed) {
+    const resolved = normalizeDeliverablePath(name, input.workingDirectory);
+    if (alreadyMissing.has(resolved)) continue;
+    alreadyMissing.add(resolved);
+    extraMissing.push({ claim: { claimed: name, resolved, source: 'inferred' }, kind: 'not_on_disk' });
+  }
+  return extraMissing.length > 0
+    ? { ...check, missing: [...check.missing, ...extraMissing] }
+    : check;
+}
+
 /**
  * 声明/声称都为空、本 run 没写出非脚本文件、也没有成功的非 Write/Edit/Bash 产物工具时，
  * 把“请求了但没产出”并入同一 missing 账。
@@ -981,7 +1019,6 @@ export function appendRequestedNoneProduced(
     runBaseline?: WorkspaceSnapshot; runStartEvidence?: RunStartFileEvidence; taskId?: string;
   },
 ): DeliverableDiskCheckResult {
-  if (check.claims.some((claim) => claim.source !== 'written') || check.missing.some((item) => item.kind === 'none_produced')) return check;
   const producerPaths = input.delegatedRequest ? runTouchedPathValues(input.messages, undefined, [], true) : [];
   const requestedFormat = requestedDeliverableFormat(input.messages, input.delegatedRequest)
     ?? (input.delegatedPlan ? requestedDeliverableFormat(input.messages, input.delegatedPlan) : undefined)
@@ -989,7 +1026,25 @@ export function appendRequestedNoneProduced(
   const finalText = input.finalText ?? finalReplyText(input.messages);
   const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
   const activeRequestText = input.delegatedRequest ?? latestCurrentUserText(input.messages);
-  // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（函数开头已返回）。
+  const hasExplicitClaim = check.claims.some((claim) => claim.source !== 'written');
+  const hasNoneProduced = check.missing.some((item) => item.kind === 'none_produced');
+
+  if (hasExplicitClaim || hasNoneProduced) {
+    // 组合交付清点不得因模型已声称/声明了部分文件（declared/inferred）而提前返回绕开：
+    // 只要用户原始请求明确要求交付文件且点名了目标集合，必须核出其余未产出的目标文件。
+    if (requestedFormat && activeRequestText) {
+      return appendMissingNamedRequestedOutputs(check, {
+        messages: input.messages,
+        workingDirectory: input.workingDirectory,
+        nudgeManager: input.nudgeManager,
+        reported,
+        activeRequestText,
+      });
+    }
+    return check;
+  }
+
+  // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（上方已按完整目标集合核对）。
   const outcome = !requestedFormat
     ? 'no_requested_format'
     : runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager, reported, activeRequestText)
@@ -1016,7 +1071,15 @@ export function appendRequestedNoneProduced(
   if (outcome === 'written_this_run' && requestedFormat && input.delegatedRequest) {
     const files = verifyRequestedWrites(input.delegatedRequest, input.delegatedPlan, requestedFormat, input.workingDirectory,
       lastUserTimestamp(input.messages), producerPaths, input.runBaseline, input.runStartEvidence, input.taskId);
-    if (files.length) return { ...check, requestedWrite: { outcome, files } };
+    if (files.length) {
+      return appendMissingNamedRequestedOutputs({ ...check, requestedWrite: { outcome, files } }, {
+        messages: input.messages,
+        workingDirectory: input.workingDirectory,
+        nudgeManager: input.nudgeManager,
+        reported,
+        activeRequestText,
+      });
+    }
   }
   if (!requestedFormat || outcome !== 'missing') {
     // 组合/显式命名目标兜底（NEO-090 / NEO-050）：用户明确点名多个目标文件（如 moon.png、moon.mp4、game.html），
@@ -1027,22 +1090,13 @@ export function appendRequestedNoneProduced(
       && (outcome === 'written_this_run' || outcome === 'artifact_tool' || outcome === 'named_file_written')
       && activeRequestText
     ) {
-      const touchedPaths = runTouchedPathValues(input.messages, input.nudgeManager, reported)
-        .map((raw) => normalizeDeliverablePath(raw, input.workingDirectory));
-      const missingNamed = findMissingRequestedOutputsOnDisk(activeRequestText, input.workingDirectory, touchedPaths);
-      if (missingNamed.length > 0) {
-        const alreadyMissing = new Set(check.missing.map((item) => item.claim.resolved));
-        const extraMissing: DeliverableMissing[] = [];
-        for (const name of missingNamed) {
-          const resolved = normalizeDeliverablePath(name, input.workingDirectory);
-          if (alreadyMissing.has(resolved)) continue;
-          alreadyMissing.add(resolved);
-          extraMissing.push({ claim: { claimed: name, resolved, source: 'inferred' }, kind: 'not_on_disk' });
-        }
-        if (extraMissing.length > 0) {
-          return { ...check, missing: [...check.missing, ...extraMissing] };
-        }
-      }
+      return appendMissingNamedRequestedOutputs(check, {
+        messages: input.messages,
+        workingDirectory: input.workingDirectory,
+        nudgeManager: input.nudgeManager,
+        reported,
+        activeRequestText,
+      });
     }
     return check;
   }

@@ -1,15 +1,27 @@
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import type { Message } from '../../../shared/contract';
+import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artifactBlob';
 import { statSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import { basename, extname, resolve } from 'node:path';
 import { TURN_OUTCOME } from '../../../shared/constants/agent';
-import { SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
+import { isReadOnlyArtifactTool, SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
+import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../shared/i18n/sessionTaskClosingCopy';
+import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { runTouchedPathValues } from './deliverableDiskCheck';
 import type { RuntimeContext } from './runtimeContext';
 
 const DELIVERABLE_NAME_RE = /(?<![\p{L}\p{N}_./\\-])[\p{L}\p{N}_-]+\.(?:mp4|mov|webm|png|jpe?g|svg|pptx|html?|pdf|docx|xlsx|zip)\b/giu;
 const REVISION_REQUEST_RE = /改稿|修订|二稿|新版|另存|保留原|原件不变|原稿不变|不改原|不要改原|v2\b|revise|revision|keep\s+originals?|without\s+modifying\s+the\s+original/i;
+const DELIVERABLE_PRODUCING_TOOLS: ReadonlySet<string> = new Set([
+  'write', 'write_file', 'edit', 'edit_file', 'append', 'append_file', 'multiedit',
+  'bash', 'notebookedit', 'notebook_edit',
+  'ppt_generate', 'docx_generate', 'excel_generate', 'pdf_generate', 'chart_generate',
+  'excelautomate', 'pdfautomate', 'docedit',
+  'image_generate', 'qrcode_generate', 'mermaid_export', 'text_to_speech', 'image_process',
+  'proposecanvasops', 'proposeslidesops', 'proposevideoops',
+]);
+const FAILED_WAKE_PROMPT_RE = /^后台任务 [^\n]* 已失败，结果摘要：/u;
 const PROCESS_SCRIPT_EXTRA_EXTENSIONS: ReadonlySet<string> = new Set([
   '.swift', '.rb', '.go', '.rs', '.c', '.cc', '.cpp', '.h', '.java',
   '.ps1', '.bat', '.cmd', '.command', '.applescript', '.scpt', '.log',
@@ -20,6 +32,15 @@ const PROCESS_DIRECTORY_SEGMENTS: ReadonlySet<string> = new Set([
   'slides_preview', 'theme-samples', 'contact-sheets', 'ocr', 'ocr-up',
 ]);
 const PROCESS_BASENAME_RE = /^(?:outline\.md|slides\.json|prompts\.json|.*contact[-_]?sheet.*\.(?:png|jpe?g|webp))$/i;
+
+export interface FindMissingRequestedOutputsOptions {
+  /** 本轮请求起始时间戳（ms）；盘上文件未进 producedPaths 时必须 mtimeMs >= turnStartedAt 才可归属本轮。 */
+  turnStartedAt?: number;
+  /** 仅当本轮实际执行过真实产出动作（Bash/生成工具/已完成后台任务）时为 true。 */
+  hasProducingAction?: boolean;
+  /** 显式允许核对历史轮次已存在原件（如多轮改稿的 prior-turn originals）；绝不用于本轮新产物。 */
+  allowPreexistingOnDisk?: boolean;
+}
 
 export function namedDeliverableFiles(request: string): string[] {
   return [...new Set(request.match(DELIVERABLE_NAME_RE) ?? [])];
@@ -36,13 +57,15 @@ function isInputReferenceInRequest(request: string, filename: string): boolean {
 }
 
 /**
- * 核对用户请求中明确点名的目标交付物在盘上的缺失项（仅在工作目录真实存在时核对）。
- * 不把盘上已存在且非空的输入/已完成文件（或本轮已在子目录/指定目录落盘的同名文件）当缺失。
+ * 核对用户请求中明确点名的目标交付物在本轮是否缺失（仅在工作目录真实存在时核对）。
+ * 本轮目标必须具备本轮产出归属证据（producedPaths，或本轮执行过真实产出动作且 mtimeMs >= turnStartedAt）；
+ * 绝不因目录里已有旧文件而误判为本轮已交付。
  */
 export function findMissingRequestedOutputsOnDisk(
   request: string,
   workingDirectory: string | undefined,
   producedPaths: readonly string[] = [],
+  options?: FindMissingRequestedOutputsOptions,
 ): string[] {
   if (!request.trim() || !workingDirectory?.trim()) return [];
   try {
@@ -53,21 +76,44 @@ export function findMissingRequestedOutputsOnDisk(
   const names = namedDeliverableFiles(request).filter((name) => !isInputReferenceInRequest(request, name));
   if (names.length === 0) return [];
   const producedBasenames = new Set<string>();
+  const producedResolved = new Set<string>();
   for (const p of producedPaths) {
+    const resolvedPath = resolve(workingDirectory, p);
     try {
-      const info = statSync(p);
-      if (info.isFile() && info.size > 0) producedBasenames.add(basename(p).normalize('NFC').toLowerCase());
+      const info = statSync(resolvedPath);
+      if (info.isFile() && info.size > 0) {
+        producedResolved.add(resolvedPath.normalize('NFC'));
+        producedBasenames.add(basename(resolvedPath).normalize('NFC').toLowerCase());
+      }
     } catch {
       // ignore missing produced path
     }
   }
+  const allowPreexisting = options?.allowPreexistingOnDisk === true;
+  const allowFreshProducerDisk = options?.hasProducingAction === true
+    && typeof options.turnStartedAt === 'number'
+    && Number.isFinite(options.turnStartedAt)
+    && options.turnStartedAt > 0;
   const missing: string[] = [];
   for (const name of names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS)) {
-    if (producedBasenames.has(name.normalize('NFC').toLowerCase())) continue;
     const filePath = resolve(workingDirectory, name);
+    if (
+      producedResolved.has(filePath.normalize('NFC'))
+      || producedBasenames.has(name.normalize('NFC').toLowerCase())
+    ) {
+      continue;
+    }
+    if (!allowPreexisting && !allowFreshProducerDisk) {
+      missing.push(name);
+      continue;
+    }
     try {
       const info = statSync(filePath);
-      if (!info.isFile() || info.size <= 0) missing.push(name);
+      if (!info.isFile() || info.size <= 0) {
+        missing.push(name);
+      } else if (!allowPreexisting && info.mtimeMs < (options?.turnStartedAt ?? Number.POSITIVE_INFINITY)) {
+        missing.push(name);
+      }
     } catch {
       missing.push(name);
     }
@@ -78,7 +124,7 @@ export function findMissingRequestedOutputsOnDisk(
 /**
  * 多轮改稿场景（NEO-086）：当本轮要求修订/保留原件时，检查此前轮次用户明确请求的原稿是否也在盘上齐全。
  */
-export function findMissingPriorTurnOriginals(
+function findMissingPriorTurnOriginals(
   messages: readonly Pick<Message, 'role' | 'content' | 'isMeta' | 'visibility'>[],
   workingDirectory: string | undefined,
   currentRequest: string,
@@ -97,7 +143,7 @@ export function findMissingPriorTurnOriginals(
   if (priorVisibleUsers.length === 0) return [];
   const missing = new Set<string>();
   for (const priorText of priorVisibleUsers) {
-    for (const name of findMissingRequestedOutputsOnDisk(priorText, workingDirectory)) {
+    for (const name of findMissingRequestedOutputsOnDisk(priorText, workingDirectory, [], { allowPreexistingOnDisk: true })) {
       if (!currentNames.has(name.toLowerCase())) missing.add(name);
     }
   }
@@ -150,33 +196,166 @@ export function isSubstituteOrProcessFileForRequest(filePath: string, request: s
   return false;
 }
 
+function lastRealUserIndex(
+  messages: readonly Pick<Message, 'role' | 'content' | 'isMeta' | 'visibility' | 'timestamp' | 'metadata'>[],
+): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (
+      message.role === 'user'
+      && !message.isMeta
+      && message.visibility !== 'rewound'
+      && typeof message.content === 'string'
+      && !isBackgroundWakeMessage(message)
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function isCompletedBackgroundWake(message: Pick<Message, 'role' | 'content' | 'metadata'>): boolean {
+  if (message.role !== 'user') return false;
+  const isWake = isBackgroundWakeMessage(message) || message.metadata?.relayedInput?.source === 'background-wake';
+  if (!isWake) return false;
+  const content = typeof message.content === 'string' ? message.content.trim() : '';
+  if (!content || FAILED_WAKE_PROMPT_RE.test(content)) return false;
+  const unverifiedLeads = Object.values(SESSION_TASK_UNVERIFIED_REPORT_LEAD);
+  return !unverifiedLeads.some((lead) => content.includes(lead));
+}
+
+function collectCurrentTurnOutputAttribution(ctx: RuntimeContext): {
+  written: Set<string>;
+  writtenBasenames: Set<string>;
+  hasProducingAction: boolean;
+  turnStartedAt: number | undefined;
+} {
+  const messages = ctx.messages ?? [];
+  const userIndex = lastRealUserIndex(messages);
+  const turnMessages = userIndex >= 0 ? messages.slice(userIndex) : messages;
+  const userTimestamp = userIndex >= 0 ? messages[userIndex]?.timestamp : undefined;
+  const ctxTurnStart = ctx.turn?.turnStartTime;
+  const turnStartedAt = typeof userTimestamp === 'number' && Number.isFinite(userTimestamp) && userTimestamp > 0
+    ? userTimestamp
+    : typeof ctxTurnStart === 'number' && Number.isFinite(ctxTurnStart) && ctxTurnStart > 0
+      ? ctxTurnStart
+      : undefined;
+
+  const written = new Set<string>();
+  const addWritten = (raw: unknown) => {
+    if (typeof raw !== 'string' || !raw.trim()) return;
+    written.add(resolve(ctx.workingDirectory, raw.trim()).normalize('NFC'));
+  };
+
+  for (const file of runTouchedPathValues(messages, ctx.nudgeManager, [], true)) {
+    addWritten(file);
+  }
+  if (turnStartedAt !== undefined && typeof ctx.nudgeManager?.getModifiedFilesSince === 'function') {
+    for (const file of ctx.nudgeManager.getModifiedFilesSince(turnStartedAt)) {
+      addWritten(file);
+    }
+  }
+
+  const toolNamesById = new Map<string, string>();
+  for (const message of turnMessages) {
+    for (const call of message.toolCalls ?? []) {
+      toolNamesById.set(call.id, call.name.toLowerCase());
+    }
+  }
+
+  let hasProducingToolCall = false;
+  let hasBackgroundWake = false;
+  for (let i = 0; i < turnMessages.length; i++) {
+    const message = turnMessages[i];
+    if (i > 0 && isCompletedBackgroundWake(message)) {
+      hasBackgroundWake = true;
+    }
+    for (const call of message.toolCalls ?? []) {
+      if (DELIVERABLE_PRODUCING_TOOLS.has(call.name.toLowerCase())) {
+        hasProducingToolCall = true;
+      }
+    }
+    for (const result of message.toolResults ?? []) {
+      if (!result.success) continue;
+      const toolName = toolNamesById.get(result.toolCallId);
+      if (toolName && DELIVERABLE_PRODUCING_TOOLS.has(toolName)) {
+        hasProducingToolCall = true;
+      }
+      if (Array.isArray(result.metadata?.changedFiles)) result.metadata.changedFiles.forEach(addWritten);
+      addWritten(result.outputPath);
+      addWritten(result.metadata?.outputPath);
+      if (toolName && DELIVERABLE_PRODUCING_TOOLS.has(toolName)) {
+        addWritten(result.metadata?.filePath);
+      }
+      if (!isReadOnlyArtifactTool(toolName)) {
+        for (const artifact of collectToolArtifactsFromMetadata(result.metadata)) {
+          if (!isReadOnlyArtifactTool(artifact.sourceTool)) {
+            addWritten(artifact.path);
+          }
+        }
+      }
+    }
+    if (message.role !== 'user' && Array.isArray(message.artifacts)) {
+      for (const artifact of message.artifacts) {
+        const candidatePath = (artifact as { path?: unknown }).path;
+        addWritten(candidatePath);
+      }
+    }
+  }
+
+  const writtenBasenames = new Set<string>();
+  for (const resolvedPath of written) {
+    try {
+      const info = statSync(resolvedPath);
+      if (info.isFile() && info.size > 0) {
+        writtenBasenames.add(basename(resolvedPath).normalize('NFC').toLowerCase());
+      }
+    } catch {
+      // ignore non-existent written path
+    }
+  }
+
+  return {
+    written,
+    writtenBasenames,
+    hasProducingAction: written.size > 0 || hasProducingToolCall || hasBackgroundWake,
+    turnStartedAt,
+  };
+}
+
 export async function stoppedFileSummary(
   ctx: RuntimeContext,
   request: string,
   english: boolean,
   reply = '',
-  options?: { trustNonEmptyDiskFiles?: boolean },
+  options?: { trustAttributedFreshDiskFiles?: boolean },
 ): Promise<string> {
   if (ctx.channelGuest || !ctx.workingDirectory) return '';
   const names = namedDeliverableFiles(request).filter((name) => !isInputReferenceInRequest(request, name));
   if (names.length === 0) return '';
-  const written = new Set(runTouchedPathValues(ctx.messages, ctx.nudgeManager, [], true)
-    .map(file => resolve(ctx.workingDirectory, file)));
-  const trustDisk = options?.trustNonEmptyDiskFiles === true;
+  const { written, writtenBasenames, hasProducingAction, turnStartedAt } = collectCurrentTurnOutputAttribution(ctx);
+  const trustFreshAttributed = options?.trustAttributedFreshDiskFiles === true;
   const lines = (await Promise.all(names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS).map(async name => {
     const file = resolve(ctx.workingDirectory, name);
+    const normalizedFile = file.normalize('NFC');
     const unverified = english ? 'not verified' : '未核实';
     const stat = await lstat(file).catch(() => undefined);
     const existsNonEmpty = Boolean(stat?.isFile() && stat.size > 0);
-    if (trustDisk && existsNonEmpty) {
-      // 文件确实已在盘上非空生成（如经 Bash/Python/ffmpeg 或后台任务写出），绝不误标「未核实」
+    const inWritten = written.has(normalizedFile) || writtenBasenames.has(name.normalize('NFC').toLowerCase());
+    const freshFromCurrentTurnProducer = trustFreshAttributed
+      && existsNonEmpty
+      && hasProducingAction
+      && turnStartedAt !== undefined
+      && (stat?.mtimeMs ?? 0) >= turnStartedAt;
+    if (trustFreshAttributed && (inWritten || freshFromCurrentTurnProducer) && (existsNonEmpty || writtenBasenames.has(name.normalize('NFC').toLowerCase()))) {
+      // 仅在具备本轮真实写入归属证据（本轮写入账/产物路径，或本轮执行过真实生成工具/后台任务且 mtimeMs >= turnStartedAt）时确认交付
       if (reply.includes(name)) return '';
       return '- [' + name + '](!open:' + name + ')';
     }
-    const alreadyCovered = reply.includes(name) && (written.has(file) || reply.includes(name + ' · '));
+    const alreadyCovered = reply.includes(name) && (inWritten || reply.includes(name + ' · '));
     if (alreadyCovered) return '';
-    if (!written.has(file)) return '- ' + name + ' · ' + unverified;
-    if (!existsNonEmpty) return '- ' + name + ' · ' + unverified;
+    if (!inWritten) return '- ' + name + ' · ' + unverified;
+    if (!existsNonEmpty && !writtenBasenames.has(name.normalize('NFC').toLowerCase())) return '- ' + name + ' · ' + unverified;
     return '- [' + name + '](!open:' + name + ') · ' + (english ? 'written, checks incomplete' : '已写入，未完成检查');
   }))).filter(Boolean);
   const missingOriginals = findMissingPriorTurnOriginals(ctx.messages, ctx.workingDirectory, request);
@@ -255,7 +434,7 @@ export async function reconcileFinalOutputs(ctx: RuntimeContext, message: Messag
   const names = namedDeliverableFiles(request).filter((name) => !isInputReferenceInRequest(request, name));
   const missingOriginals = findMissingPriorTurnOriginals(ctx.messages, ctx.workingDirectory, request);
   if (names.length < 2 && missingOriginals.length === 0) return;
-  const extra = await stoppedFileSummary(ctx, request, !/[一-鿿]/.test(request), message.content, { trustNonEmptyDiskFiles: true });
+  const extra = await stoppedFileSummary(ctx, request, !/[一-鿿]/.test(request), message.content, { trustAttributedFreshDiskFiles: true });
   if (!extra) return;
   message.content += extra;
   if (message.contentParts?.length) message.contentParts = [...message.contentParts, { type: 'text', text: extra }];

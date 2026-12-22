@@ -18,6 +18,17 @@ interface ExistingUserMessageRow {
   metadata?: string | null;
 }
 
+interface AssistantToolCallsRow {
+  tool_calls?: string | null;
+}
+
+interface TelemetryDelegationToolCallRow {
+  arguments?: string | null;
+  actual_arguments?: string | null;
+}
+
+const DELEGATION_TOOL_NAMES = new Set(['delegate_task', 'spawn_task', 'steer_task']);
+
 const logger = createLogger('SessionManager');
 
 function hasInternalMessageMetadata(raw: unknown): boolean {
@@ -35,6 +46,112 @@ function hasInternalMessageMetadata(raw: unknown): boolean {
   }
   if (!parsed) return false;
   return Boolean(parsed.relayedInput || parsed.memberInput || parsed.runtimeSteer || parsed.automation);
+}
+
+function collectDelegatedPromptFromArgs(args: unknown, out: string[]): void {
+  if (!args) return;
+  if (typeof args === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(args);
+      collectDelegatedPromptFromArgs(parsed, out);
+      return;
+    } catch {
+      // Truncated JSON from telemetry_tool_calls.arguments: extract string prefix for prefix matching
+      const match = /"(?:prompt|instruction)"\s*:\s*"((?:\\.|[^"\\])*)/u.exec(args);
+      if (match?.[1]) {
+        try {
+          const decoded = JSON.parse(`"${match[1]}"`) as string;
+          if (decoded.trim()) out.push(`${decoded.trim()}...[truncated]`);
+        } catch {
+          const unescaped = match[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim();
+          if (unescaped) out.push(`${unescaped}...[truncated]`);
+        }
+      }
+      return;
+    }
+  }
+  if (typeof args !== 'object') return;
+  const record = args as Record<string, unknown>;
+  if (typeof record.prompt === 'string' && record.prompt.trim()) out.push(record.prompt);
+  if (typeof record.instruction === 'string' && record.instruction.trim()) out.push(record.instruction);
+}
+
+function collectLegacyDelegatedPrompts(
+  rawDb: NonNullable<ReturnType<ReturnType<typeof getDatabase>['getDb']>>,
+  sessionId: string,
+  authoritativeMessages?: readonly Message[],
+): string[] {
+  const prompts: string[] = [];
+
+  for (const message of authoritativeMessages ?? []) {
+    if (message.role !== 'assistant' || !Array.isArray(message.toolCalls)) continue;
+    for (const call of message.toolCalls) {
+      if (DELEGATION_TOOL_NAMES.has(call.name)) {
+        collectDelegatedPromptFromArgs(call.arguments, prompts);
+      }
+    }
+  }
+
+  try {
+    const assistantRows = rawDb.prepare(`
+      SELECT tool_calls
+      FROM messages
+      WHERE session_id = ? AND role = 'assistant' AND tool_calls IS NOT NULL
+    `).all(sessionId) as AssistantToolCallsRow[];
+    for (const row of assistantRows) {
+      if (typeof row.tool_calls !== 'string' || !row.tool_calls.trim()) continue;
+      try {
+        const parsed: unknown = JSON.parse(row.tool_calls);
+        if (!Array.isArray(parsed)) continue;
+        for (const call of parsed) {
+          if (!call || typeof call !== 'object') continue;
+          const record = call as { name?: unknown; arguments?: unknown };
+          if (typeof record.name === 'string' && DELEGATION_TOOL_NAMES.has(record.name)) {
+            collectDelegatedPromptFromArgs(record.arguments, prompts);
+          }
+        }
+      } catch {
+        // ignore malformed tool_calls JSON
+      }
+    }
+  } catch {
+    // ignore if messages.tool_calls is unavailable in minimal test doubles
+  }
+
+  try {
+    const telemetryToolRows = rawDb.prepare(`
+      SELECT arguments, actual_arguments
+      FROM telemetry_tool_calls
+      WHERE session_id = ?
+        AND name IN ('delegate_task', 'spawn_task', 'steer_task')
+    `).all(sessionId) as TelemetryDelegationToolCallRow[];
+    for (const row of telemetryToolRows) {
+      if (typeof row.arguments === 'string') collectDelegatedPromptFromArgs(row.arguments, prompts);
+      if (typeof row.actual_arguments === 'string') collectDelegatedPromptFromArgs(row.actual_arguments, prompts);
+    }
+  } catch {
+    // ignore if telemetry_tool_calls table is absent in legacy/mock DB
+  }
+
+  try {
+    const rawPayloadRows = rawDb.prepare(`
+      SELECT p.content
+      FROM telemetry_raw_payloads p
+      INNER JOIN telemetry_tool_calls tc
+        ON tc.id = p.ref_id
+      WHERE p.session_id = ?
+        AND p.ref_kind = 'tool_call'
+        AND p.field IN ('arguments', 'actual_arguments')
+        AND tc.name IN ('delegate_task', 'spawn_task', 'steer_task')
+    `).all(sessionId) as Array<{ content?: string | null }>;
+    for (const row of rawPayloadRows) {
+      if (typeof row.content === 'string') collectDelegatedPromptFromArgs(row.content, prompts);
+    }
+  } catch {
+    // ignore if telemetry_raw_payloads table is absent in legacy/mock DB
+  }
+
+  return prompts;
 }
 
 export function backfillMissingTelemetryUserPrompts(
@@ -80,7 +197,13 @@ export function backfillMissingTelemetryUserPrompts(
           ...mappedDbRows.filter((row) => row.isMeta),
         ]
       : mappedDbRows;
-    const missingTelemetryRows = findMissingTelemetryPromptRows(telemetryRows, existingRows);
+    const hasLegacyNullTurnSource = telemetryRows.some((row) => !row.turn_source?.trim());
+    const delegatedPrompts = hasLegacyNullTurnSource
+      ? collectLegacyDelegatedPrompts(rawDb, sessionId, authoritativeMessages)
+      : [];
+    const missingTelemetryRows = findMissingTelemetryPromptRows(telemetryRows, existingRows, {
+      delegatedPrompts,
+    });
 
     for (const row of missingTelemetryRows) {
       const timestamp = Number(row.start_time);

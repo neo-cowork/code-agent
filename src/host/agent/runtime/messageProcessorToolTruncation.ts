@@ -21,25 +21,25 @@ import { userFacingMessage } from './narrationSuppression';
 
 const logger = createLogger('MessageProcessor');
 
-const WRITE_TOOLS_REQUIRING_PATH_AND_CONTENT = new Set([
+const FILE_MUTATING_TOOLS = new Set([
   'write_file',
   'Write',
   'append_file',
   'Append',
   'edit_file',
   'Edit',
+  'multi_edit',
+  'MultiEdit',
+  'notebook_edit',
+  'NotebookEdit',
 ]);
 
-function isTruncatedEmptyWriteCall(tc: ToolCall): boolean {
-  if (!WRITE_TOOLS_REQUIRING_PATH_AND_CONTENT.has(tc.name)) return false;
-  const args = tc.arguments;
-  if (!args || Object.keys(args).length === 0) return true;
-  const hasPath = typeof args.file_path === 'string' || typeof args.path === 'string';
-  if (!hasPath) return true;
-  if (tc.name === 'write_file' || tc.name === 'Write' || tc.name === 'append_file' || tc.name === 'Append') {
-    return typeof args.content !== 'string';
-  }
-  return false;
+function isTruncatedUnverifiedFileMutationCall(tc: ToolCall): boolean {
+  if (!FILE_MUTATING_TOOLS.has(tc.name)) return false;
+  // When response.truncated === true, the model hit the output token limit during this batch.
+  // Any file-mutating tool call (empty arguments, content === '', missing required fields, or
+  // cut-off partial content) cannot be proven complete and risks overwriting/corrupting files.
+  return true;
 }
 
 export async function handleTruncatedToolCalls(
@@ -60,7 +60,12 @@ export async function handleTruncatedToolCalls(
     logger.info(`[AgentLoop] Tool truncation: boosted maxTokens ${currentMax} → ${boostedMax}`);
   }
 
-  if (toolCalls.some(tc => tc.arguments?.__parseError === true || isTruncatedEmptyWriteCall(tc))) {
+  if (toolCalls.some(tc => tc.arguments?.__parseError === true || isTruncatedUnverifiedFileMutationCall(tc))) {
+    const blockedWrite = toolCalls.find(tc => isTruncatedUnverifiedFileMutationCall(tc));
+    if (blockedWrite) {
+      const contentLen = typeof blockedWrite.arguments?.content === 'string' ? blockedWrite.arguments.content.length : 0;
+      logger.warn(`[AgentLoop] Blocking truncated ${blockedWrite.name} call (content length: ${contentLen}) to prevent incomplete/empty file write`);
+    }
     await persistSkippedBatch(ctx, contextAssembly, response, toolCalls, () =>
       'A tool call was cut off at the output limit. Nothing was written or run. ' +
       'Resend all calls in this batch. For large files, Write a concise skeleton first, then use Append or Edit to add remaining sections.',
@@ -69,54 +74,40 @@ export async function handleTruncatedToolCalls(
     return 'continue';
   }
 
-  const writeFileCall = toolCalls.find((tc: ToolCall) =>
-    tc.name === 'write_file' ||
-    tc.name === 'Write' ||
-    tc.name === 'append_file' ||
-    tc.name === 'Append'
+  // 检测截断的 bash heredoc
+  const truncatedBashHeredocs = toolCalls.filter((tc: ToolCall) =>
+    (tc.name === 'bash' || tc.name === 'Bash') &&
+    typeof tc.arguments?.command === 'string' &&
+    /<<\s*['"]?\w+['"]?/.test(tc.arguments.command as string)
   );
-  if (writeFileCall) {
-    const content = writeFileCall.arguments?.content as string;
-    if (content) {
-      logger.warn(`${writeFileCall.name} content length: ${content.length} chars - may be truncated!`);
-      contextAssembly.injectSystemMessage?.(generateTruncationWarning(), 'truncation-recovery');
-    }
-  } else {
-    // 检测截断的 bash heredoc
-    const truncatedBashHeredocs = toolCalls.filter((tc: ToolCall) =>
-      (tc.name === 'bash' || tc.name === 'Bash') &&
-      typeof tc.arguments?.command === 'string' &&
-      /<<\s*['"]?\w+['"]?/.test(tc.arguments.command as string)
+
+  if (truncatedBashHeredocs.length > 0) {
+    logger.warn(`[AgentLoop] Skipping ${truncatedBashHeredocs.length} truncated bash heredoc(s) to avoid SyntaxError`);
+
+    await persistSkippedBatch(ctx, contextAssembly, response, toolCalls, (tc) =>
+      (tc.name === 'bash' || tc.name === 'Bash') && /<<\s*['"]?\w+['"]?/.test((tc.arguments?.command as string) || '')
+        ? '⚠️ 此 bash heredoc 命令因 max_tokens 截断而不完整，已跳过执行以避免 SyntaxError。请重新生成完整命令。'
+        : '⚠️ 此工具调用因同批次存在截断的 heredoc 而被跳过。',
     );
-
-    if (truncatedBashHeredocs.length > 0) {
-      logger.warn(`[AgentLoop] Skipping ${truncatedBashHeredocs.length} truncated bash heredoc(s) to avoid SyntaxError`);
-
-      await persistSkippedBatch(ctx, contextAssembly, response, toolCalls, (tc) =>
-        (tc.name === 'bash' || tc.name === 'Bash') && /<<\s*['"]?\w+['"]?/.test((tc.arguments?.command as string) || '')
-          ? '⚠️ 此 bash heredoc 命令因 max_tokens 截断而不完整，已跳过执行以避免 SyntaxError。请重新生成完整命令。'
-          : '⚠️ 此工具调用因同批次存在截断的 heredoc 而被跳过。',
-      );
-
-      contextAssembly.injectSystemMessage(
-        `<truncation-recovery>\n` +
-        `上一次的 bash 命令包含 heredoc（<<EOF...EOF），但因 max_tokens 限制被截断，命令不完整。\n` +
-        `已跳过执行以避免 SyntaxError。请重新生成完整的命令。\n` +
-        `提示：如果内联脚本很长，考虑先用 write_file 写入临时文件再用 bash 执行，而不是使用 heredoc。\n` +
-        `</truncation-recovery>`,
-        'truncation-recovery',
-      );
-
-      return 'continue';
-    }
 
     contextAssembly.injectSystemMessage(
       `<truncation-recovery>\n` +
-      `上一次输出因 max_tokens 限制被截断。请继续完成未完成的操作。\n` +
+      `上一次的 bash 命令包含 heredoc（<<EOF...EOF），但因 max_tokens 限制被截断，命令不完整。\n` +
+      `已跳过执行以避免 SyntaxError。请重新生成完整的命令。\n` +
+      `提示：如果内联脚本很长，考虑先用 write_file 写入临时文件再用 bash 执行，而不是使用 heredoc。\n` +
       `</truncation-recovery>`,
       'truncation-recovery',
     );
+
+    return 'continue';
   }
+
+  contextAssembly.injectSystemMessage(
+    `<truncation-recovery>\n` +
+    `上一次输出因 max_tokens 限制被截断。请继续完成未完成的操作。\n` +
+    `</truncation-recovery>`,
+    'truncation-recovery',
+  );
   return undefined;
 }
 

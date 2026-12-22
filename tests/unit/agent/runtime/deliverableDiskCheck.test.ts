@@ -1182,3 +1182,69 @@ it('NEO-090: does not accept substitute moon.svg + script as satisfying moon.png
   expect(gate.action).toBe('repair');
   expect(gate.missing.length).toBeGreaterThan(0);
 });
+
+it('I2: does not bypass missing composite deliverables when reply claims only a subset (inferred claim)', async () => {
+  mkdirSync(workRoot, { recursive: true });
+  const htmlPath = path.join(workRoot, 'game.html');
+  writeFileSync(htmlPath, '<!doctype html><html><body><h1>Play</h1></body></html>');
+  const runMessages = [
+    message({ role: 'user', content: '请生成 game.html 和 absent.mp4 两件交付物。' }),
+    message({
+      role: 'assistant',
+      content: '',
+      toolCalls: [
+        { id: 'tc-html', name: 'Write', arguments: { file_path: htmlPath, content: '<!doctype html><html><body><h1>Play</h1></body></html>' } },
+      ],
+    }),
+    message({
+      role: 'tool',
+      content: '',
+      toolResults: [
+        { toolCallId: 'tc-html', success: true, output: 'ok', metadata: { filePath: htmlPath } },
+      ],
+    }),
+  ];
+  const gate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: runMessages,
+    finalText: '已生成 `game.html`。',
+    repairsUsed: 0,
+  });
+  expect(gate.action).toBe('repair');
+  expect(gate.missing.some((item) => item.claim.claimed === 'absent.mp4' && item.kind === 'not_on_disk')).toBe(true);
+});
+
+it('I2: does not bypass missing composite deliverables when declare_deliverables declares only a subset', async () => {
+  mkdirSync(workRoot, { recursive: true });
+  const htmlPath = path.join(workRoot, 'game.html');
+  writeFileSync(htmlPath, '<!doctype html><html><body><h1>Play</h1></body></html>');
+  const now = Date.now();
+  const runMessages = [
+    message({ role: 'user', content: '请生成 game.html 和 absent.mp4 两件交付物。', timestamp: now - 100 }),
+    message({
+      role: 'assistant',
+      content: '',
+      timestamp: now - 50,
+      toolCalls: [
+        { id: 'tc-html', name: 'Write', arguments: { file_path: htmlPath, content: '<!doctype html><html><body><h1>Play</h1></body></html>' } },
+      ],
+    }),
+    message({
+      role: 'tool',
+      content: '',
+      timestamp: now - 20,
+      toolResults: [
+        { toolCallId: 'tc-html', success: true, output: 'ok', metadata: { filePath: htmlPath } },
+      ],
+    }),
+  ];
+  const gate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: runMessages,
+    declaredDeliverables: { finalArtifacts: ['game.html'], declaredAtMs: now },
+    finalText: '已完成。',
+    repairsUsed: 0,
+  });
+  expect(gate.action).toBe('repair');
+  expect(gate.missing.some((item) => item.claim.claimed === 'absent.mp4' && item.kind === 'not_on_disk')).toBe(true);
+});

@@ -104,6 +104,8 @@ export interface RuntimeContext {
   readonly neoTag?: import('../../../shared/contract/tag').NeoTagRunContext;
   /** ADR-072 K1C：投递层校验过的委托来源标记；存在时本轮铸 orchestrator 起源。 */
   readonly delegationOrigin?: import('../../../shared/contract/queuedInput').DelegationOriginMarker;
+  /** 显式遥测轮来源标记（写入 telemetry_turns.turn_source）。 */
+  readonly telemetryTurnSource?: import('../../../shared/contract/telemetry').TelemetryTurnSource;
 
   // --- Services / modules ---
   readonly circuitBreaker: CircuitBreaker;

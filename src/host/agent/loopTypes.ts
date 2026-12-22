@@ -154,6 +154,8 @@ export interface AgentLoopConfig {
    * 起源而非 user，遥测记 turn_source='delegation'；普通用户轮恒为 undefined。
    */
   delegationOrigin?: import('../../shared/contract/queuedInput').DelegationOriginMarker;
+  /** 显式遥测轮来源标记（'user' / 'delegation' / 'delegated_task' / 'background_task' / 'wake' / 'meta'）。 */
+  telemetryTurnSource?: import('../../shared/contract/telemetry').TelemetryTurnSource;
   /** GAP-013: 启用 Generator-Critic 交付前自动验证（默认读 CODE_AGENT_DELIVERY_CRITIC 环境变量） */
   enableDeliveryCritic?: boolean;
   /** Max Mode（best-of-N，roadmap 3.3）显式开关，默认关（缺省读 CODE_AGENT_MAX_MODE=1 环境变量）。

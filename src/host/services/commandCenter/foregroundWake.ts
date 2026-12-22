@@ -788,9 +788,14 @@ export function createForegroundWake(
       manager.setSessionContext(sessionId, session.messages);
       if (session.workingDirectory) manager.setWorkingDirectory(sessionId, session.workingDirectory);
 
-      const originalUserRequest = extractUserRequest(
-        session.messages.findLast((m) => m.role === 'user' && !m.isMeta && m.visibility !== 'rewound' && m.timestamp <= task.createdAt)?.content ?? task.prompt,
+      const originalUserMessage = session.messages.findLast(
+        (m) => m.role === 'user' && !m.isMeta && m.visibility !== 'rewound' && m.timestamp <= task.createdAt,
       );
+      const originalUserRequest = extractUserRequest(originalUserMessage?.content ?? task.prompt);
+      const turnStartedAt = originalUserMessage?.timestamp ?? task.createdAt;
+      const taskProducedPaths = (task.deliverableArtifacts ?? [])
+        .map((artifact) => artifact.path)
+        .filter((filePath): filePath is string => typeof filePath === 'string' && filePath.trim().length > 0);
       const rawTaskResultText = task.resultText ?? task.summary ?? task.detail ?? '';
       const isUnverifiedNoActionReport = Object.values(SESSION_TASK_UNVERIFIED_REPORT_LEAD).some((lead) => rawTaskResultText.startsWith(lead));
       const missingRequestedOutputs = status === 'completed'
@@ -799,7 +804,10 @@ export function createForegroundWake(
         && !isUnverifiedNoActionReport
         && !hasUserDeclinedBackground(originalUserRequest, session.messages)
         && consecutive + 1 < MAX_CONSECUTIVE_WAKES
-        ? findMissingRequestedOutputsOnDisk(originalUserRequest, session.workingDirectory)
+        ? findMissingRequestedOutputsOnDisk(originalUserRequest, session.workingDirectory, taskProducedPaths, {
+            turnStartedAt,
+            hasProducingAction: true,
+          })
         : [];
       const allowContinuationDelegate = missingRequestedOutputs.length > 0;
 

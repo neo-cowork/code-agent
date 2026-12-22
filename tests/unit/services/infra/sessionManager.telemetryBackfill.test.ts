@@ -343,4 +343,119 @@ describe('SessionManager telemetry user prompt backfill', () => {
     expect(dbMock.addMessage).not.toHaveBeenCalled();
     expect(insertedMessages).toHaveLength(0);
   });
+
+  it('I3: never swallows a real user prompt just because an unrelated meta message occurred 119s earlier', async () => {
+    const metaTimestamp = 1_798_000_000_000;
+    existingRows.push({
+      content: '后台委派指令：请先检查环境并生成月升短片与小游戏。',
+      timestamp: metaTimestamp,
+      is_meta: 1,
+      metadata: JSON.stringify({ relayedInput: { source: 'delegated-task', taskId: 'session-work-1' } }),
+    } as unknown as { content: string; timestamp?: number });
+
+    telemetryRows.push({
+      id: 'turn-real-user-119s',
+      user_prompt: '请帮我把刚才的图表配色改成高对比度深色主题。',
+      start_time: metaTimestamp + 119_000,
+      turn_source: 'user',
+    } as unknown as { id: string; user_prompt: string; start_time: number });
+
+    await expect(backfill('session-no-swallow-119s')).resolves.toBe(1);
+    expect(insertedMessages).toEqual([{
+      sessionId: 'session-no-swallow-119s',
+      message: expect.objectContaining({
+        id: 'telemetry-user-turn-real-user-119s',
+        role: 'user',
+        content: '请帮我把刚才的图表配色改成高对比度深色主题。',
+        metadata: { telemetryRecovered: true },
+      }),
+    }]);
+  });
+
+  it('I3: excludes background_task, delegated_task, wake and meta turn_source rows from backfill', async () => {
+    const baseTime = 1_798_100_000_000;
+    telemetryRows.push(
+      {
+        id: 'turn-bg',
+        user_prompt: '在工作区执行构建并验证输出产物。',
+        start_time: baseTime,
+        turn_source: 'background_task',
+      } as unknown as { id: string; user_prompt: string; start_time: number },
+      {
+        id: 'turn-delegated',
+        user_prompt: '生成 WEB-01 单文件网页并完成多视口检查。',
+        start_time: baseTime + 1_000,
+        turn_source: 'delegated_task',
+      } as unknown as { id: string; user_prompt: string; start_time: number },
+      {
+        id: 'turn-wake',
+        user_prompt: '请汇总后台任务结果并告知用户。',
+        start_time: baseTime + 2_000,
+        turn_source: 'wake',
+      } as unknown as { id: string; user_prompt: string; start_time: number },
+      {
+        id: 'turn-meta',
+        user_prompt: '内部转向指令。',
+        start_time: baseTime + 3_000,
+        turn_source: 'meta',
+      } as unknown as { id: string; user_prompt: string; start_time: number },
+    );
+
+    await expect(backfill('session-non-user-sources')).resolves.toBe(0);
+    expect(dbMock.addMessage).not.toHaveBeenCalled();
+    expect(insertedMessages).toHaveLength(0);
+  });
+
+  it('I3: blocks R3 legacy turn_source=NULL delegated instructions even when the original meta user row is removed', async () => {
+    const legacyDelegatedInstruction =
+      '请在 /Users/tester/Downloads/work/WEB-01 生成完整的手冲咖啡冲煮计时器单文件网页 index.html，支持 390px 与 1280px 双视口无水平溢出，并在完成后使用本地无头浏览器验证三步注水累计重量 45g、135g、225g，确保离线可用且无任何外部 CDN 依赖。';
+    const scrubbedLegacyInstruction =
+      '请在 ~/Downloads/work/WEB-01 生成完整的手冲咖啡冲煮计时器单文件网页 index.html，支持 390px 与 1280px 双视口无水平溢出，并在完成后使用本地无头浏览器验证三步注水累计重量 45g、135g、225g，确保离线可用且无任何外部 CDN 依赖。';
+    const missingRealUserPrompt = '请把按钮文字放大一点并增加声音提示开关。';
+
+    const assistantToolCallsRows = [{
+      tool_calls: JSON.stringify([{
+        id: 'tc-delegate-r3',
+        name: 'delegate_task',
+        arguments: {
+          title: '制作 WEB-01',
+          prompt: legacyDelegatedInstruction,
+        },
+      }]),
+    }];
+
+    rawDb.prepare.mockImplementation((sql: string) => ({
+      all: vi.fn(() => {
+        if (sql.includes('FROM telemetry_turns')) return telemetryRows;
+        if (sql.includes("role = 'assistant'")) return assistantToolCallsRows;
+        if (sql.includes('FROM telemetry_tool_calls') || sql.includes('FROM telemetry_raw_payloads')) return [];
+        return existingRows;
+      }),
+    }));
+
+    // Note: original is_meta user row is intentionally ABSENT from existingRows
+    existingRows.push({
+      content: '帮我做一个手冲咖啡计时器网页 index.html。',
+      timestamp: 1_798_200_000_000,
+    });
+    telemetryRows.push(
+      {
+        id: 'turn-r3-bg-null-source',
+        user_prompt: scrubbedLegacyInstruction,
+        start_time: 1_798_200_020_000,
+        turn_source: null,
+      } as unknown as { id: string; user_prompt: string; start_time: number },
+      {
+        id: 'turn-r3-missing-real-user',
+        user_prompt: missingRealUserPrompt,
+        start_time: 1_798_200_090_000,
+        turn_source: null,
+      } as unknown as { id: string; user_prompt: string; start_time: number },
+    );
+
+    await expect(backfill('session-r3-legacy')).resolves.toBe(1);
+    expect(insertedMessages).toHaveLength(1);
+    expect(insertedMessages[0].message.content).toBe(missingRealUserPrompt);
+    expect(insertedMessages[0].message.id).toBe('telemetry-user-turn-r3-missing-real-user');
+  });
 });

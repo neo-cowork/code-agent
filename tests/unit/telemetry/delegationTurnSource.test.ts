@@ -133,6 +133,24 @@ describe('telemetry turn_source（ADR-072 K1C）', () => {
         turnSource: 'delegation',
       }));
     });
+
+    it('detached 后台轮（并发于其他会话）经 adapter.onTurnStart 同样持久化 turnSource=background_task', () => {
+      collector = new TelemetryCollector();
+      collector.startSession('other-active-session', {
+        title: 'other',
+        modelProvider: 'test',
+        modelName: 'test-model',
+        workingDirectory: '/tmp/workbench',
+      });
+      const adapter = collector.createAdapter('session-bg-detached', 'main');
+      adapter.onTurnStart('turn-bg-1', 1, '后台任务指令正文', undefined, 'background_task');
+      adapter.onTurnEnd('turn-bg-1', 'done');
+      expect(storageMocks.storage.insertTurn).toHaveBeenCalledWith(expect.objectContaining({
+        id: 'turn-bg-1',
+        sessionId: 'session-bg-detached',
+        turnSource: 'background_task',
+      }));
+    });
   });
 
   describe('storage：turn_source 列端到端', () => {
@@ -205,6 +223,43 @@ describe('telemetry turn_source（ADR-072 K1C）', () => {
         .toMatchObject({ id: 'turn-src-1', turn_source: 'delegation' });
       expect(buildTelemetryTurnUploadRow(turnFixture(), 's', 'u', '/home/leo'))
         .toMatchObject({ id: 'turn-src-1', turn_source: null });
+    });
+  });
+
+  describe('I3: telemetryTurnSource 写入来源解析（user vs background/delegated/wake/meta）', () => {
+    it('stamps explicit turn_source for user, background_task, delegated_task, wake, meta and delegation turns', async () => {
+      const {
+        resolveRuntimeTelemetryTurnSource,
+        withOrchestratorTelemetryTurnSource,
+      } = await import('../../../src/host/agent/runtime/telemetryTurnSource');
+
+      expect(withOrchestratorTelemetryTurnSource({ mode: 'normal' }, '帮我画一张海报', undefined, undefined).telemetryTurnSource).toBe('user');
+      expect(withOrchestratorTelemetryTurnSource(
+        { mode: 'normal', runRegistration: 'auxiliary', historyVisibility: 'meta' },
+        '执行后台构建',
+        { relayedInput: { source: 'delegated-task', taskId: 'session-work-1' } },
+        'session-work-1',
+      ).telemetryTurnSource).toBe('delegated_task');
+      expect(withOrchestratorTelemetryTurnSource(
+        { mode: 'normal', runRegistration: 'auxiliary', historyVisibility: 'meta' },
+        '执行后台巡检',
+        undefined,
+        'session-work-2',
+      ).telemetryTurnSource).toBe('background_task');
+      expect(withOrchestratorTelemetryTurnSource(
+        { mode: 'normal', inputHistoryVisibility: 'meta', runRegistration: 'auxiliary' },
+        '后台任务 作品制作 已完成，结果摘要：已完成。',
+        { relayedInput: { source: 'background-wake', taskId: 'session-work-1' } },
+        undefined,
+      ).telemetryTurnSource).toBe('wake');
+
+      expect(resolveRuntimeTelemetryTurnSource({}, '普通用户提问')).toBe('user');
+      expect(resolveRuntimeTelemetryTurnSource({ auxiliaryRun: true }, '后台任务指令')).toBe('background_task');
+      expect(resolveRuntimeTelemetryTurnSource({ historyVisibility: 'meta' }, '隐藏元轮')).toBe('meta');
+      expect(resolveRuntimeTelemetryTurnSource(
+        { delegationOrigin: { delegationId: 'd-1' } as never, telemetryTurnSource: 'user' },
+        '委托任务',
+      )).toBe('delegation');
     });
   });
 });

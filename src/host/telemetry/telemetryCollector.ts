@@ -297,7 +297,7 @@ export class TelemetryCollector {
   // Turn Lifecycle
   // --------------------------------------------------------------------------
 
-  startTurn(sessionId: string, turnId: string, turnNumber: number, userPrompt: string, agentId?: string, parentTurnId?: string, turnSource?: 'delegation'): void {
+  startTurn(sessionId: string, turnId: string, turnNumber: number, userPrompt: string, agentId?: string, parentTurnId?: string, turnSource?: import('../../shared/contract/telemetry').TelemetryTurnSource): void {
     if (this.activeSession?.id !== sessionId) return;
 
     // 如果上一 turn 还没 endTurn 就开了新 turn（messageProcessor 多个 return
@@ -379,6 +379,7 @@ export class TelemetryCollector {
       userPrompt?: string;
       agentId?: string;
       parentTurnId?: string;
+      turnSource?: import('../../shared/contract/telemetry').TelemetryTurnSource;
       startTime?: number;
     } = {}
   ): DetachedTurnBuffer {
@@ -392,6 +393,7 @@ export class TelemetryCollector {
         userPrompt: options.userPrompt ?? '',
         agentId: options.agentId,
         parentTurnId: options.parentTurnId,
+        ...(options.turnSource ? { turnSource: options.turnSource } : {}),
         startTime: options.startTime ?? Date.now(),
         modelCalls: [],
         toolCalls: [],
@@ -406,6 +408,7 @@ export class TelemetryCollector {
     if (options.userPrompt !== undefined) buffer.userPrompt = options.userPrompt;
     if (options.agentId !== undefined) buffer.agentId = options.agentId;
     if (options.parentTurnId !== undefined) buffer.parentTurnId = options.parentTurnId;
+    if (options.turnSource !== undefined) buffer.turnSource = options.turnSource;
     if (options.startTime !== undefined) buffer.startTime = Math.min(buffer.startTime, options.startTime);
     return buffer;
   }
@@ -587,6 +590,7 @@ export class TelemetryCollector {
       systemPromptHash,
       agentId: buffer.agentId ?? agentId,
       parentTurnId: buffer.parentTurnId,
+      ...(buffer.turnSource ? { turnSource: buffer.turnSource } : {}),
       startTime: buffer.startTime,
       endTime: now,
       modelCalls: buffer.modelCalls,
@@ -816,7 +820,8 @@ export class TelemetryCollector {
       iterationCount: input.turnNumber,
       agentId: effectiveAgentId,
       turnType: isMainLoopAgent && !input.parentTurnId ? 'user' : 'iteration',
-      parentTurnId: input.parentTurnId
+      parentTurnId: input.parentTurnId,
+      ...(input.turnSource ? { turnSource: input.turnSource } : {})
     };
 
     this.storage.insertTurn(turn);
@@ -1036,7 +1041,7 @@ export class TelemetryCollector {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const collector = this;
     return {
-      onTurnStart(turnId: string, turnNumber: number, userPrompt: string, parentTurnId?: string, turnSource?: 'delegation') {
+      onTurnStart(turnId: string, turnNumber: number, userPrompt: string, parentTurnId?: string, turnSource?: import('../../shared/contract/telemetry').TelemetryTurnSource) {
         collector.startTurn(sessionId, turnId, turnNumber, userPrompt, agentId, parentTurnId, turnSource);
         if (!collector.hasActiveTurn(sessionId, turnId)) {
           collector.ensureDetachedTurnBuffer(sessionId, turnId, {
@@ -1044,6 +1049,7 @@ export class TelemetryCollector {
             userPrompt,
             agentId,
             parentTurnId,
+            ...(turnSource ? { turnSource } : {}),
             startTime: Date.now()
           });
         }
