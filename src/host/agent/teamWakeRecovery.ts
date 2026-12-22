@@ -41,6 +41,9 @@ export async function recoveryContext(state: AgentTeamCheckpointState, plan: Run
   // Dispatch drops the model of an external-engine member. A member that has not started still has it.
   const model = taskGraph.find(n => n.model)?.model;
   const unreachable = unreachableMembers(taskGraph);
+  // A recovered graph has no live lead settlement to publish the checked file.
+  // Preserve the private checkpoint for review; never replay a paid correction.
+  if (taskGraph.some(n => n.definition?.check)) return;
   if (!resume?.workspace || !resume.currentToolCallId || !model || !plan.envelope.owner
     || !registry.hasDurableOwner(parentRunId) || registry.get(parentRunId)?.cancellationRequested
     || (resume.parentRemainingBudget !== undefined && resume.parentRemainingBudget <= 0)

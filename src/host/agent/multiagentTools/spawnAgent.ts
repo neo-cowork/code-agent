@@ -1,3 +1,5 @@
+import { TEAM_CHECK_MEMBER_USD } from '../../../shared/constants/teamCheck';
+import { checkedOutcome, validateCheckedGraph } from '../teamCheck';
 import { executeSingleSpawnAgent } from './spawnSingleAgent';
 import { withWorkdirPrefix } from '../workdirPrefix';
 // ============================================================================
@@ -32,6 +34,7 @@ import { bindFileOwnershipReleaseHook } from '../../services/infra/fileOwnership
 import { createLogger } from '../../services/infra/logger';
 import { withRunTraceContext } from '../../telemetry/runTraceContext';
 import {
+  getAgentMaxBudget,
   getAgentMaxIterations,
   getAgentPrompt,
   getAgentTools,
@@ -153,12 +156,20 @@ export async function executeSpawnAgent(
 // dispatch to executeSpawnAgent above.
 
 // Execute multiple agents in parallel using the ParallelAgentCoordinator
-export async function launchAgentTeam(agents: Array<{ role: string; task: string; name?: string; maxBudget?: number; waitFor?: AgentTask['waitFor']; dependsOn?: string[]; ownedPaths?: string[] }>, context: SubagentExecutionContext): Promise<MultiagentExecutionResult> { return executeParallelAgents(agents, context); }
+interface TeamCheckPlan {
+  sources: (string | undefined)[];
+  openBrief(text: string): boolean;
+}
+
+export async function launchAgentTeam(agents: Array<{ role: string; task: string; name?: string; maxBudget?: number; waitFor?: AgentTask['waitFor']; dependsOn?: string[]; ownedPaths?: string[] }>, context: SubagentExecutionContext, checks?: TeamCheckPlan): Promise<MultiagentExecutionResult> {
+  return executeParallelAgents(agents, context, false, checks);
+}
 
 async function executeParallelAgents(
   agents: Array<{ role: string; task: string; name?: string; maxBudget?: number; waitFor?: AgentTask['waitFor']; dependsOn?: string[]; ownedPaths?: string[] }>,
   context: SubagentExecutionContext,
   background = false,
+  checks?: TeamCheckPlan,
 ): Promise<MultiagentExecutionResult> {
   if (!background && agents.some(agent => asksHelperToQuestionUser(agent))) {
     return helperCannotAskUser();
@@ -333,6 +344,32 @@ async function executeParallelAgents(
     }
   }
 
+  // Only host-compiled recipes supply this argument. Never trust a model's tool parameters for review authority.
+  if (checks) {
+    const lead = tasks[tasks.length - 1];
+    lead.check = { kind: 'lead' };
+    lead.dependsOn = [];
+    checks.sources.forEach((source, index) => {
+      if (!source) return;
+      const reviewer = tasks[index];
+      const author = tasks.find(t => t.id === reviewer.dependsOn?.[0]);
+      if (!author) throw new Error('INVALID_TEAM_CHECK_GRAPH');
+      author.check = { kind: 'author', source };
+      reviewer.check = { kind: 'review', source, authorId: author.id };
+      reviewer.waitFor = 'handoff';
+      lead.dependsOn?.push(reviewer.id);
+    });
+    for (const task of tasks) {
+      const config = getPredefinedAgent(task.role);
+      if (!config) throw new Error('INVALID_TEAM_CHECK_GRAPH');
+      task.systemPrompt = String(getAgentPrompt(config));
+      task.tools = task.check?.kind === 'author' ? task.tools.filter(t => t === 'Read') : [];
+      toolReadonlyRoleNames.add(task.role.toLowerCase());
+      task.maxBudget = Math.min(TEAM_CHECK_MEMBER_USD, task.maxBudget ?? Infinity, getAgentMaxBudget(config) ?? Infinity);
+    }
+    validateCheckedGraph(tasks);
+  }
+
   const durablePreparation = await prepareAgentTeamDurableController({
     scope: runScope, parentRunId: parentNativeRunId, logicalOperationId, tasks,
     modelConfig: context.modelConfig,
@@ -468,6 +505,7 @@ async function executeParallelAgents(
     context.abortSignal?.addEventListener('abort', onRunAbort, { once: true });
   }
 
+  let pauseReason: string | undefined;
   let terminalStatus: ParallelCoordinatorTerminalStatus | undefined;
   try {
     const result = durableController.traceContext
@@ -483,6 +521,27 @@ async function executeParallelAgents(
       || result.errors.some((error) => isCancelledTaskError(error.error));
     compatibility.setTerminalProjection({ cancelled: wasCancelled, result, aggregation });
 
+    if (checks) {
+      const outcome = checkedOutcome(tasks, result.results, wasCancelled);
+      const ready = result.success && !!outcome.output;
+      const success = ready && !!outcome.output && checks.openBrief(outcome.output);
+      if (ready && !success) outcome.reason = 'file';
+      compatibility.setTerminalProjection({ cancelled: wasCancelled, result: { ...result, success }, aggregation,
+        verification: {
+          passed: outcome.checks.every(c => c.passed), taskType: 'attribution',
+          score: outcome.checks.filter(c => c.passed).length / outcome.checks.length,
+          checks: outcome.checks.map((c, i) => ({ ...c, name: String(i + 1) })), durationMs: result.totalDuration,
+        },
+      });
+      terminalStatus = wasCancelled ? 'cancelled' : success ? 'completed' : 'failed';
+      if (!success && !wasCancelled) pauseReason = outcome.reason;
+      await compatibility.adapter.flushTerminals();
+      return {
+        success, output: success ? outcome.output : undefined, error: success ? undefined : outcome.reason,
+        metadata: { ...runScope, cost: aggregation.totalCost, tokensUsed: totalTokensUsed,
+          drafts: outcome.drafts, outstanding: outcome.checks.filter(c => !c.passed).map(c => c.name) },
+      };
+    }
     if (wasCancelled) {
       terminalStatus = 'cancelled';
       await compatibility.adapter.flushTerminals();
@@ -662,7 +721,8 @@ ${agentSummaries}${coordSession ? '\n\n---\n\n' + coordSession.synthesize() : ''
       await durableController.cancel('parent-cancel').catch(() => undefined);
     }
     try {
-      await durableController.terminal(terminalStatus ?? 'failed', terminalStatus ? undefined : 'Agent Team exited without terminal classification');
+      if (pauseReason && durableController.requireReview) await durableController.requireReview(pauseReason);
+      else await durableController.terminal(terminalStatus ?? 'failed', terminalStatus ? undefined : 'Agent Team exited without terminal classification');
     } finally {
       coordinatorRegistry.finalize(runScope, terminalStatus ?? 'failed');
     }

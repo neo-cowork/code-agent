@@ -9,6 +9,8 @@ import { AGENT_TIMEOUTS } from '../../shared/constants';
 import type { SubagentResult } from './subagentExecutorTypes';
 
 export interface AgentTask {
+  check?: import('./teamCheck').CheckStep;
+  previous?: AgentTaskResult;
   id: string;
   role: string;
   /** 该成员实际跑的引擎。缺省按角色注册表，再缺省 native。 */
@@ -28,6 +30,7 @@ export interface AgentTask {
 }
 
 export interface AgentTaskResult extends SubagentResult {
+  receipt?: import('./teamCheck').CheckReceipt;
   taskId: string;
   role: string;
   startTime: number;

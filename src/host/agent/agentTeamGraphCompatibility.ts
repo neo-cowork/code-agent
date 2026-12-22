@@ -1,5 +1,5 @@
 import type { EventEmitter } from 'node:events';
-import type { SwarmAgentContextSnapshot, SwarmRunScope } from '../../shared/contract/swarm';
+import type { SwarmVerificationResult, SwarmAgentContextSnapshot, SwarmRunScope } from '../../shared/contract/swarm';
 import { teamWakeCopy } from '../../shared/i18n/teamWake';
 import { getHostUiLocale } from '../config/hostUiLocale';
 import { GraphEventCompatibilityAdapter } from '../orchestration/graphEventCompatibilityAdapter';
@@ -15,6 +15,7 @@ export interface AgentTeamTerminalProjection {
   cancelled: boolean;
   result: ParallelExecutionResult;
   aggregation: AggregatedTeamResult;
+  verification?: SwarmVerificationResult;
 }
 
 export function createAgentTeamGraphCompatibility(input: {
@@ -28,6 +29,7 @@ export function createAgentTeamGraphCompatibility(input: {
 }) {
   const { emitter, scope, tasks, coordinator, coordSession } = input;
   // Display labels never replace routing names or the approved task definitions.
+  const checked = tasks.some(t => t.check);
   const wakeCopy = tasks.some(task => task.waitFor) ? teamWakeCopy[getHostUiLocale()] : undefined;
   const labels = new Map<string, string>();
   if (wakeCopy) tasks.forEach((task, index) => {
@@ -80,7 +82,7 @@ export function createAgentTeamGraphCompatibility(input: {
         speedup: aggregation.speedup,
         successRate: aggregation.successRate,
         totalIterations: aggregation.totalIterations,
-      });
+      }, ...(terminalProjection.verification ? [{ verification: terminalProjection.verification, success: result.success }] : []));
     },
     diagnostic: (error, event, target) => console.warn(
       `[SpawnAgent] Graph compatibility projection failed (${target}, ${event.graphId})`,
@@ -104,6 +106,7 @@ export function createAgentTeamGraphCompatibility(input: {
     role: string;
     snapshot: SwarmAgentContextSnapshot;
   }) => {
+    if (checked) return;
     emitter.agentUpdated(scope, evt.taskId, {
       status: 'running',
       contextSnapshot: evt.snapshot,
@@ -111,6 +114,11 @@ export function createAgentTeamGraphCompatibility(input: {
     });
   };
   const onTaskComplete = (evt: { taskId: string; result: { success: boolean; duration: number; output?: string; error?: string; filesChanged?: string[] } }) => {
+    if (checked) {
+      if (evt.result.success) emitter.agentCompleted(scope, evt.taskId);
+      else emitter.agentFailed(scope, evt.taskId, 'TEAM_TASK_FAILED');
+      return;
+    }
     if (evt.result.success) {
       emitter.agentCompleted(scope, evt.taskId, evt.result.output, evt.result.filesChanged);
       coordSession?.complete(evt.taskId, evt.result.output ?? '');
@@ -146,13 +154,14 @@ export function createAgentTeamGraphCompatibility(input: {
         error: 'Cancelled',
       });
     } else {
-      emitter.agentFailed(scope, evt.taskId, evt.error);
+      emitter.agentFailed(scope, evt.taskId, checked ? 'TEAM_TASK_FAILED' : evt.error);
     }
     coordSession?.fail(evt.taskId, evt.error);
   };
 
   // 协作可见性（P1-3）：SharedContext 发现（discovery）桥接成讨论流事件
   const onDiscovery = (evt: { taskId?: string; role?: string; finding?: string; key?: string; value?: unknown; at?: number }) => {
+    if (checked) return;
     const content = evt.finding ?? (typeof evt.value === 'string' ? evt.value : evt.key);
     if (!content) return;
     emitter.contextUpdate(scope, {
