@@ -2581,4 +2581,21 @@ it('R9-I1/I2/I3/I4/I5/I6/M2: post-positioned protection, split-clause naming, ne
   await assertCreateCase('生成 game.html 和 absent.mp4，完成后不要修改 game.html 并且不要修改 absent.mp4。', ['absent.mp4']);
   await assertCreateCase('生成 game.html 和 absent.mp4，完成后不要覆盖原文件 moon.mp4，也不要修改 absent.mp4。', ['absent.mp4']);
   await assertCreateCase('生成 game.html 和 absent.mp4，完成后不要改 game.html，也不要改 absent.mp4。', ['absent.mp4']);
+
+  // R12-I1~I5: close cross-sentence report/pronoun backref, existing-asset post-preserve, 再生成 split, and cross-sentence chained post-preserve
+  await assertCreateCase('生成 game.html，不要生成测试报告。报告文件名为 draft.pdf。', []);
+  await assertCreateCase('生成 game.html，不要生成报告。报告文件名为 draft.pdf。', []);
+  await assertCreateCase('生成 game.html，不要覆盖原文件。它的文件名为 moon.mp4。', []);
+  await assertCreateCase('生成 game.html，检查原视频。它的文件名为 moon.mp4。', []);
+  await assertCreateCase('生成 game.html。原视频是 moon.mp4。完成后不要覆盖 moon.mp4。', []);
+  await assertCreateCase('生成 game.html。背景素材是 moon.mp4。完成后不要覆盖 moon.mp4。', []);
+  await assertCreateCase('原视频是 moon.mp4。生成 game.html，完成后不要覆盖原视频 moon.mp4。', []);
+  await assertCreateCase('生成 game.html。已有文件列表（moon.mp4，moon.png）。完成后不要修改 moon.mp4，也不要覆盖 moon.png。', []);
+  await assertCreateCase('生成 game.html，检查文件（moon.mp4，moon.png）再生成2026.pdf。', ['2026.pdf']);
+  await assertCreateCase('生成 game.html 和 absent.mp4。完成后不要修改 game.html。也不要覆盖 absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('生成 game.html 和 absent.mp4。完成后不要修改 game.html；也不要覆盖 absent.mp4。', ['absent.mp4']);
+  await assertVerifyCase('验证 firefly.html，不要改原文件，输出测试报告。报告文件名为 report.pdf。', ['report.pdf'], false);
+  await assertVerifyCase('验证 firefly.html，不要修改原文件，输出测试报告。报告文件名为 report.pdf。', ['report.pdf'], false);
+  await assertVerifyCase('验证页面交互，不要改文件。页面是 firefly.html。输出测试报告。报告文件名为 report.pdf。', ['report.pdf'], false);
+  await assertVerifyCase('验证页面交互，不要改文件。页面是 firefly.html。只输出测试结论，不要生成报告。报告文件名为 draft.pdf。', [], true);
 });
