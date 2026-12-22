@@ -202,12 +202,14 @@ describe('direct mailbox reply waits', () => {
     await register();
     const old = Date.now() - 31 * 24 * 60 * 60 * 1000;
     database().prepare('UPDATE mailbox_reply_waits SET created_at = ?').run(old);
+    const recoveryStarted = Date.now();
     mockInbox([reply]);
     await new MailboxReplyPoll().tick();
     expect(fixture.execute.mock.calls.filter(([action]) => action === 'list_reply_candidates')).toHaveLength(0);
     expect(isWaitOwnedReply(account, reply)).toBe(false);
     expect(waitRow()?.continuation_id).toBeNull();
     expect(fixture.sessions.get(`${waitRow()?.id}-ended`)?.metadata?.mailboxWait?.kind).toBe('expired');
+    expect(fixture.sessions.get(`${waitRow()?.id}-ended`)?.timestamp).toBeGreaterThanOrEqual(recoveryStarted);
     database().prepare('UPDATE mailbox_reply_waits SET created_at = ?').run(Date.now());
     const wait = waitRow();
     if (!wait) throw new Error('Wait was not persisted');

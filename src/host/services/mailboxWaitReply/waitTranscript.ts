@@ -1,5 +1,4 @@
 import type { Message } from '../../../shared/contract';
-import { MAILBOX_REPLY_POLL } from '../../../shared/constants';
 import { mailboxWaitReplyCopy } from '../../../shared/i18n/mailboxWaitReply';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { getDatabase } from '../core/databaseService';
@@ -16,7 +15,7 @@ export async function publishWaitingReceipt(wait: MailboxReplyWait, ended = fals
     role: 'assistant',
     source: 'automation',
     isMeta: true,
-    timestamp: ended ? (wait.cancelled_at ?? wait.created_at + MAILBOX_REPLY_POLL.lifetimeMs) : wait.created_at,
+    timestamp: Date.now(),
     content: mailboxWaitReplyCopy[getHostUiLocale()][kind],
     metadata: { mailboxWait: { kind, id: wait.id } },
   };
