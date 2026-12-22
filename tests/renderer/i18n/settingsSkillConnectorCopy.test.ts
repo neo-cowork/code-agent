@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
 
 // 中文设置里的技能 / 连接器 / 授权文案不许再混进这些英文词。
@@ -67,6 +68,24 @@ describe('zh settings skills / mcp / plugins copy', () => {
     collectForbidden(zh.settings.search.externalSources, 'settings.search.externalSources', hits, matchers, MODELS_EXEMPTIONS);
     collectForbidden(zh.settings.search.shareService, 'settings.search.shareService', hits, matchers, MODELS_EXEMPTIONS);
     collectForbidden(zh.settings.soul, 'settings.soul', hits, matchers, MODELS_EXEMPTIONS);
+    expect(hits, hits.join('\n')).toEqual([]);
+  });
+});
+
+describe('composer skill copy', () => {
+  it('uses Chinese terms for skills in drafts, slash commands and ZIP installation', () => {
+    const hits: string[] = [];
+    collectForbidden(zh.skillDraft, 'zh.skillDraft', hits);
+    collectForbidden(zh.slashSelect, 'zh.slashSelect', hits);
+    collectForbidden(zh.confirmPrompts.installSkill, 'zh.confirmPrompts.installSkill', hits);
+    expect(hits, hits.join('\n')).toEqual([]);
+  });
+
+  it('describes draft origins without internal terminology in either language', () => {
+    const hits: string[] = [];
+    const jargon = [/沉淀|蒸馏|distill/i];
+    collectForbidden(zh.skillDraft, 'zh.skillDraft', hits, jargon);
+    collectForbidden(en.skillDraft, 'en.skillDraft', hits, jargon);
     expect(hits, hits.join('\n')).toEqual([]);
   });
 });
