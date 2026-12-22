@@ -4,9 +4,10 @@ import { useI18n } from '../../../hooks/useI18n';
 import { toast } from '../../../hooks/useToast';
 import ipcService from '../../../services/ipcService';
 import { replaceMissingProjectFolder } from '../../../services/projectClient';
-import { pickWorkingDirectory, showWebDirectoryPickerHint } from '../../../services/workingDirectoryPicker';
+import { pickNativeDirectory } from '../../../services/tauriPluginFacade';
+import { showWebDirectoryPickerHint } from '../../../services/workingDirectoryPicker';
 import { useAppStore } from '../../../stores/appStore';
-import { isWebMode } from '../../../utils/platform';
+import { isTauriMode, isWebMode } from '../../../utils/platform';
 import { FolderTrustDialog, type FolderTrustEvaluationView } from '../../FolderTrustDialog';
 import { Button } from '../../primitives/Button';
 
@@ -36,12 +37,14 @@ export function SidebarMissingFolder({ projectId, onRestore, onArchive }: Props)
   const restore = async (path: string) => {
     const updated = await replaceMissingProjectFolder(projectId, path);
     const primary = updated.sources.find(source => source.role === 'primary');
-    if (!primary || primary.trustFailureKind) throw new Error('Invalid primary folder');
+    if (!primary?.path || primary.trustFailureKind) throw new Error('Invalid primary folder');
+    await ipcService.invokeDomain(IPC_DOMAINS.WORKSPACE, 'setCurrent', { dir: primary.path });
     onRestore(primary.path);
   };
 
   const choose = async () => {
-    const path = await pickWorkingDirectory(copy.chooseFolderAgain);
+    // The workspace picker switches directories before trust can be checked.
+    const path = isTauriMode() ? await pickNativeDirectory({ title: copy.chooseFolderAgain }) : null;
     if (!path) {
       if (isWebMode()) showWebDirectoryPickerHint(t.settings.workspace.actions.reselectWebHint);
       return;
