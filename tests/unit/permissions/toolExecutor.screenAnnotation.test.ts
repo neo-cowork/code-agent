@@ -20,8 +20,13 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
-import { CuaStateAdapter, type CuaDriverCallContext, type CuaDriverCallResult, type CuaDriverPort } from '../../../src/host/mcp/cuaStateAdapter';
-import { screenAnnotationModule } from '../../../src/host/plugins/builtin/computerUse/screenAnnotation';
+import type { CuaStateAdapter, CuaDriverCallContext, CuaDriverCallResult, CuaDriverPort } from '../../../src/host/mcp/cuaStateAdapter';
+import * as stateful from '../../../src/host/plugins/builtin/computerUse/cuaStatefulComputerUse';
+import * as nativeBridge from '../../../src/host/plugins/builtin/computerUse/screenAnnotationBridge';
+import * as stateConfig from '../../../src/host/mcp/cuaStateConfig';
+import { CuaMcpDriverPort } from '../../../src/host/mcp/cuaMcpDriverPort';
+import { activate } from '../../../src/host/plugins/builtin/computerUse';
+import type { screenAnnotationModule } from '../../../src/host/plugins/builtin/computerUse/screenAnnotation';
 import { SCREEN_ANNOTATION_ACK_MS } from '../../../src/shared/constants';
 import { createScreenAnnotationBridge, type ScreenAnnotationRequest } from '../../../src/host/plugins/builtin/computerUse/screenAnnotationBridge';
 import type { ToolContext, ToolResult } from '../../../src/host/protocol/tools';
@@ -121,13 +126,25 @@ describe('point_on_screen through ToolExecutor', () => {
   let dispatched: string[];
   let executor: ToolExecutor;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     resetPermissionModeManager();
     driver = new FakeDriver();
-    adapter = new CuaStateAdapter(driver);
     bridge = new RecordingBridge();
     dispatched = [];
-    const tool = screenAnnotationModule(adapter, bridge);
+    vi.spyOn(stateConfig, 'isCuaStateV2Enabled').mockReturnValue(true);
+    vi.spyOn(CuaMcpDriverPort.prototype, 'call').mockImplementation(driver.call.bind(driver));
+    vi.spyOn(CuaMcpDriverPort.prototype, 'getGeneration').mockImplementation(() => driver.generation);
+    vi.spyOn(nativeBridge, 'createScreenAnnotationBridge').mockReturnValueOnce(bridge);
+    const computer = vi.spyOn(stateful, 'cuaStatefulComputerUseModuleFor');
+    const registerToolModule = vi.fn();
+    await activate({ registerToolModule, log: vi.fn() } as unknown as Parameters<typeof activate>[0]);
+    const shared = computer.mock.calls[0]?.[1];
+    if (!shared) throw new Error('Missing observation adapter');
+    adapter = shared;
+    const registration = registerToolModule.mock.calls.find(([entry]) => entry.schema.name === 'point_on_screen');
+    if (!registration) throw new Error('Missing teaching tool');
+    expect(registration[1]).toEqual({ prefixWithPluginId: false });
+    const tool = registration[0] as ReturnType<typeof screenAnnotationModule>;
     resolverState.getDefinition.mockReset();
     resolverState.execute.mockReset();
     resolverState.getDefinition.mockImplementation((name: string) => (
@@ -166,6 +183,7 @@ describe('point_on_screen through ToolExecutor', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     resetPermissionModeManager();
   });
 
