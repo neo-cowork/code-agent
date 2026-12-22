@@ -312,10 +312,12 @@ function isLikelyChinaResidentId(value: string): boolean {
 // word, so a join counts only when the key it reports starts at the left
 // piece's first character, and the right piece must earn the pairing: a
 // key-shaped body or an explicit suffix label (any distance), or being the
-// nearest joinable neighbour of an unlabeled piece on its line.
+// nearest joinable neighbour of an unlabeled piece on its line. An unlabeled
+// left piece that is an ordinary word must earn it too (isProse).
 const FRAGMENT_MASK = '[key fragment hidden]';
 const FRAGMENT_WINDOW = 8;
 const MIN_SUBSTRING_LENGTH = 8;
+const LONG_RUN_LENGTH = 24;
 // Join checks per pairing pass; past this the text is a key dump, not prose.
 const MAX_PAIR_CHECKS = 4096;
 // Synthetic bodies (mixed alphanumeric, AWS-style upper case, lower-case hex)
@@ -446,9 +448,32 @@ function labelValue(
 // mixes letters and digits. Prose words, week labels and units are not bodies.
 function isKeyBody(text: string): boolean {
   for (const run of text.match(ALNUM_RUN_PATTERN) ?? []) {
-    if (run.length >= 24 || (run.length >= 12 && /\d/.test(run) && /[A-Za-z]/.test(run))) return true;
+    if (run.length >= LONG_RUN_LENGTH || (run.length >= 12 && /\d/.test(run) && /[A-Za-z]/.test(run))) return true;
   }
   return false;
+}
+
+// "sk-learn", "sk-SK": some key rules accept any short word after the marker,
+// so a plain hyphenated word joins with whatever stands near it. Without a
+// label it is a cut key only if the other piece shows the cut: it starts at a
+// separator ("sk-proj" + "-Ab1") or does not read as a name, number or hash.
+const HYPHENATED_WORD_PATTERN = /^([a-z]+-)([A-Z]?[a-z]+|[A-Z]+)$/;
+const SHORT_WORD_PROBE = 'abcdefghij';
+const CLASS_NAME_PATTERN = /^(?:[A-Z][a-z]+|[A-Z]?\d{1,2}(?!\d))+$/;
+const HASH_PATTERN = /^(?=.*\d)(?=.*[a-f])[\da-f-]+$/;
+
+function readsAsProse(word: string, right: string): boolean {
+  if (/^[-_][A-Za-z0-9]/.test(right)) return false;
+  return right.split(/[./+]/).every(part => {
+    if (CLASS_NAME_PATTERN.test(part)) return true;
+    // One key has one alphabet: a hex tail continues "abcde" but not "learn".
+    if (HASH_PATTERN.test(part)) return /[g-z]/i.test(word);
+    if (isKeyBody(part)) return false;
+    // Digits between mixed-case letters ("oB7GcQhf"), or a long mixed run.
+    if (part.length >= LONG_RUN_LENGTH) return !/[A-Za-z]\d|\d[A-Za-z]/.test(part);
+    return part.length < MIN_SUBSTRING_LENGTH
+      || !(/[A-Za-z]\d+[A-Za-z]/.test(part) && /[a-z]/.test(part) && /[A-Z]/.test(part));
+  });
 }
 
 function firstStartAfter(pieces: Piece[], position: number): number {
@@ -502,6 +527,11 @@ function maskOutboundSecrets(value: string): string {
       ));
     }
     return joins.get(cacheKey) ?? false;
+  };
+
+  const isProse = (left: string, right: string): boolean => {
+    const [, marker, word] = HYPHENATED_WORD_PATTERN.exec(left) ?? [];
+    return Boolean(marker) && joinsIntoKey(marker, SHORT_WORD_PROBE) && readsAsProse(word, right);
   };
 
   const tokens = Array.from(value.matchAll(TOKEN_PATTERN)).filter(token => /[A-Za-z0-9]/.test(token[0]));
@@ -571,7 +601,8 @@ function maskOutboundSecrets(value: string): string {
   } else {
     for (const [headText, headPieces] of headGroups) {
       for (const [bodyText, bodyPieces] of bodyGroups) {
-        if (!joinsIntoKey(headText, bodyText)) continue;
+        const labeled = headPieces.some(piece => piece.role) || bodyPieces.some(piece => piece.role);
+        if ((!labeled && isProse(headText, bodyText)) || !joinsIntoKey(headText, bodyText)) continue;
         hideAll(headPieces);
         hideAll(bodyPieces);
       }
@@ -595,7 +626,8 @@ function maskOutboundSecrets(value: string): string {
   let extraChecks = MAX_PAIR_CHECKS;
   for (const [index, prefix] of pieces.entries()) {
     const next = pieces[index + 1];
-    if (next && /^[\s`'"*]*[+＋][\s`'"*]*$/u.test(value.slice(prefix.end, next.start))) {
+    if (next && /^[\s`'"*]*[+＋][\s`'"*]*$/u.test(value.slice(prefix.end, next.start))
+      && (prefix.role || next.role || !isProse(prefix.text, next.text))) {
       maskPair(prefix, next);
     }
     if (prefix.role !== 'prefix' || !suffixes.length) continue;
@@ -621,7 +653,8 @@ function maskOutboundSecrets(value: string): string {
     for (let next = index + 1; next < pieces.length && next <= index + FRAGMENT_WINDOW; next++) {
       const right = pieces[next];
       if (right.line !== left.line) break;
-      if (right.sensitive || right.role === 'prefix' || !joinsIntoKey(left.text, right.text)) continue;
+      if (right.sensitive || right.role === 'prefix' || isProse(left.text, right.text)) continue;
+      if (!joinsIntoKey(left.text, right.text)) continue;
       hidden.add(left).add(right);
       break;
     }

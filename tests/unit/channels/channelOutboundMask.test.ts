@@ -105,6 +105,19 @@ describe('ChannelManager outbound sensitive guard', () => {
     expect(editMessage).toHaveBeenCalledWith('om_edit', masked);
   });
 
+  it.each([
+    '推荐用 sk-learn、pytorch、xgboost 建模',
+    '推荐用 `sk-learn` + `pytorch` 建模',
+  ])('delivers an ordinary library list unchanged on sendText and editMessage: %s', async text => {
+    const sendText = vi.fn(async () => ({ success: true }));
+    const editMessage = vi.fn(async () => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    await callback.sendText(text);
+    await callback.editMessage!('om_edit', text);
+    expect(sendText).toHaveBeenCalledWith(text);
+    expect(editMessage).toHaveBeenCalledWith('om_edit', text);
+  });
+
   it('masks quoted reverse-order fragments in both sendText and editMessage', async () => {
     const sendText = vi.fn(async () => ({ success: true }));
     const editMessage = vi.fn(async () => ({ success: true }));

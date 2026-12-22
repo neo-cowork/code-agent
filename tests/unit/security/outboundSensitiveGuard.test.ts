@@ -317,6 +317,78 @@ describe('guardOutboundText', () => {
     expect(guardOutboundText(ninth)).toEqual({ text: ninth, redacted: false });
   });
 
+  it('keeps an ordinary list of modelling libraries byte-identical', () => {
+    const text = '推荐用 sk-learn、pytorch、xgboost 建模';
+    expect(guardOutboundText(text)).toEqual({ text, redacted: false });
+  });
+
+  // The detector's sk- rule takes any eight characters, so every hyphenated
+  // word after "sk-" joins with the text around it.
+  const commitHash = `${'0123456789abcdef'.repeat(2)}0a1b2c3d`;
+  it.each([
+    'We recommend sk-learn, pytorch and xgboost for the baseline.',
+    '推荐用 sk-learn + pytorch 建模',
+    '推荐用 `sk-learn` + `pytorch` 建模',
+    'pip install sk-learn --upgrade',
+    '升级到 sk-learn 1.5.2，结果见 report.csv',
+    '用 sk-learn 跑了 2026-W49 的 src/train.py，导出 weekly-reconciliation-report-2026.csv',
+    '用 sk-learn 的 RandomForestClassifier 和 sklearn.ensemble.GradientBoostingClassifier',
+    '推荐用 sk-learn、EfficientNetB7 建模',
+    '推荐用 sk-learn、word2vec、LightGBM、gpt-4o、YOLOv8n 和 all-MiniLM-L6-v2',
+    `推荐用 sk-learn 建模，代码在提交 ${commitHash}`,
+    `sk-learn 示例见 https://example.com/commit/${commitHash}`,
+    '用 sk-learn 训练，文件后缀：parquet',
+    'Translate the sk-SK locale strings and screenshots',
+    '把 xoxb-token 换成 xapp-token',
+  ])('keeps an ordinary hyphenated word and its neighbours byte-identical: %s', text => {
+    expect(guardOutboundText(text)).toEqual({ text, redacted: false });
+  });
+
+  it('still hides unlabeled key pieces whose head reads as a hyphenated word', () => {
+    const hexBody = '0a1b2c3d'.repeat(4);
+    const dashedBody = ['Demo1234', 'Test5678', 'Mock9012', 'Fake3456', 'Ab78'].join('-');
+    for (const [left, right] of [
+      ...[4, 5, 6, 7].map(cut => [key.slice(0, cut), key.slice(cut)]),
+      ...[4, 5, 6, 7].map(cut => [TEST_SK_KEY.slice(0, cut), TEST_SK_KEY.slice(cut)]),
+      ['sk-proj', '-abc'],
+      ['sk-test', suffix],
+      ['sk-test', 'Synth2026Key0009X7Q'],
+      ['sk-test', 'a'.repeat(40)],
+      ['sk-test', dashedBody],
+      ['sk-pro', `j-${'TestSynth'.repeat(5)}`],
+      // A hex tail can belong to a hex head, unlike to "sk-learn".
+      ['sk-abcde', hexBody],
+      // The glpat- rule needs a long body, so no ordinary word completes it.
+      ['glpat-Xa', 'PKfDKadUIJ-RpvsO3CM'],
+    ]) {
+      for (const format of [
+        (a: string, b: string) => `${a} ${b}`,
+        (a: string, b: string) => `推荐用 ${a}、${b}、xgboost 建模`,
+        (a: string, b: string) => `\`${a}\` + \`${b}\``,
+      ]) {
+        expect(guardOutboundText(format(left, right)), format(left, right)).toEqual({
+          text: format('[key fragment hidden]', '[key fragment hidden]'),
+          redacted: true,
+        });
+      }
+    }
+  });
+
+  it('still breaks a key cut into eight-character pieces after a word-like head', () => {
+    const { text } = guardOutboundText('sk-Huckq oB7GcQhf RPP6odmX cXZxiwnE');
+    expect(text).toBe('[key fragment hidden] [key fragment hidden] RPP6odmX cXZxiwnE');
+    expect(guardOutboundText('sk-abcde、12f4a9c3、7e0b55d1').text)
+      .toBe('[key fragment hidden]、[key fragment hidden]、7e0b55d1');
+  });
+
+  it('takes an explicit label as evidence even for a hyphenated word', () => {
+    const hidden = '[key fragment hidden]';
+    for (const [left, right] of [['sk-test', commitHash], ['sk-test', 'TestSynth'.repeat(5)], ['sk-test', 'abcdefgh']]) {
+      expect(guardOutboundText(`Prefix: ${left}\nSuffix: ${right}`).text).toBe(`Prefix: ${hidden}\nSuffix: ${hidden}`);
+    }
+    expect(guardOutboundText(`开头是 sk-test，后缀：${commitHash}`).text).toBe(`开头是 ${hidden}，后缀：${hidden}`);
+  });
+
   it('pairs a key head with a key-shaped body at any distance, in either order, without labels', () => {
     const hidden = '[key fragment hidden]';
     for (const filler of ['x '.repeat(8), 'x '.repeat(40)]) {
