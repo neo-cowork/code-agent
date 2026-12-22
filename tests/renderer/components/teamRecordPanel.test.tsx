@@ -17,7 +17,7 @@ import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useSwarmStore } from '../../../src/renderer/stores/swarmStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useTeamReadingStore } from '../../../src/renderer/stores/teamReadingStore';
-import { useNarrowConversationHandoff } from '../../../src/renderer/hooks/useNarrowConversationHandoff';
+import { useMemberViewNavigation } from '../../../src/renderer/hooks/useMemberViewNavigation';
 
 vi.unmock('better-sqlite3');
 const scope = (sessionId: string) => ({ sessionId, treeId: 'shared', runId: 'team_' + (sessionId === 'a' ? 'a' : 'b').repeat(32) });
@@ -452,7 +452,7 @@ it.each([
 });
 
 function Layout({ narrow }: { narrow: boolean }) {
-  useNarrowConversationHandoff(narrow);
+  useMemberViewNavigation(narrow);
   return null;
 }
 it.each([true, false])('hands the chat column back from the member panel only in the narrow layout (%s)', async narrow => {
@@ -500,6 +500,26 @@ it('keeps the open member and the chosen decision when the narrow chat column mo
   expect(useMemberViewStore.getState().approvalReveal).toBeNull();
   act(() => useMemberViewStore.getState().setViewingMemberId(id(1)));
   act(() => useSessionStore.setState({ currentSessionId: 'b' }));
-  render(<SessionMemberBar sessionId="b" />);
   expect(useMemberViewStore.getState().viewingMemberId).toBeNull();
+  // Switched while the workbench covered the chat column: the next member opened in b stays open.
+  act(() => useMemberViewStore.getState().setViewingMemberId(id(2, 'b')));
+  render(<SessionMemberBar sessionId="b" />);
+  expect(useMemberViewStore.getState().viewingMemberId).toBe(id(2, 'b'));
+});
+
+it('opens the same member again from the panel after following its original post', async () => {
+  seed();
+  useAppStore.setState({ language: 'en', workbenchCollapsed: false });
+  render(<><Layout narrow /><SessionAgentsPanel /><MemberConversationView sessionId="a" /></>);
+  const panel = screen.getByTestId('session-agents-panel');
+  await within(panel).findByText(/6 posts/, undefined, { timeout: 5000 });
+  fireEvent.click(within(panel).getByTestId('agents-panel-open-' + id(1)));
+  expect(useAppStore.getState().workbenchCollapsed).toBe(true);
+  const view = await screen.findByTestId('member-conversation-view');
+  fireEvent.click(within(view).getByRole('button', { name: 'Original post 5' }));
+  expect(useAppStore.getState()).toMatchObject({ workbenchCollapsed: false, activeWorkbenchTab: 'experts' });
+  expect(useMemberViewStore.getState().viewingMemberId).toBe(id(1));
+  fireEvent.click(within(panel).getByTestId('agents-panel-open-' + id(1)));
+  expect(useAppStore.getState().workbenchCollapsed).toBe(true);
+  expect(useMemberViewStore.getState().viewingMemberId).toBe(id(1));
 });

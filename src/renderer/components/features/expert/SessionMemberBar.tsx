@@ -11,7 +11,7 @@ import { resolveUnattendedRunIdentity } from '@shared/unattendedRunIdentity';
 // 停止全部 / token / 成员 pill 都留在原专家内容面板。
 // ============================================================================
 
-import React, { useEffect, useMemo } from 'react';
+import React, { useMemo } from 'react';
 import { Bot } from 'lucide-react';
 import { useAppStore } from '../../../stores/appStore';
 import { useComposerStore } from '../../../stores/composerStore';
@@ -25,7 +25,6 @@ import type { SwarmAgentState } from '@shared/contract/swarm';
 import type { SwarmRunAgentRecord } from '@shared/contract/swarmTrace';
 import { isAgentFailureCode } from '@shared/contract/agentFailure';
 import { readPersistedTeamLead, teamRecipeMemberKey } from '@shared/contract/teamRecipe';
-import { useMemberViewStore } from '../../../stores/memberViewStore';
 import { useSwarmStore } from '../../../stores/swarmStore';
 import { RoleInitialAvatar } from './RoleInitialAvatar';
 import { usePanelRecord, usePendingTeamLaunch } from '../../../hooks/useTeamRecord';
@@ -219,11 +218,6 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
     return resolveUnattendedRunIdentity(session) !== null;
   });
 
-  // 换会话必须退出成员视图，否则会拿上一个会话的成员去渲染这一个
-  useEffect(() => {
-    const view = useMemberViewStore.getState();
-    if (view.memberSessionId !== sessionId) view.enterSession(sessionId);
-  }, [sessionId]);
 
   const standby = rows.length > 0 && rows.every((row) => row.status === 'standby');
   const working = rows.filter((row) => row.status === 'working');

@@ -6,7 +6,7 @@ import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { useAppStore } from './stores/appStore';
 import { listRoles } from './services/rolesClient';
 import { useWorkbenchFocusStore } from './stores/workbenchFocusStore';
-import { useNarrowConversationHandoff } from './hooks/useNarrowConversationHandoff';
+import { useMemberViewNavigation } from './hooks/useMemberViewNavigation';
 import { useAuthStore, initializeAuthStore } from './stores/authStore';
 import { initializeAgentRegistryStore, useAgentRegistryStore } from './stores/agentRegistryStore';
 import { useSessionStore } from './stores/sessionStore';
@@ -233,7 +233,7 @@ export const App: React.FC = () => {
     if (workbenchFocused && !showWorkbench) setWorkbenchFocused(false);
   }, [workbenchFocused, showWorkbench, setWorkbenchFocused]);
   const autoCollapsedByNarrowRef = useRef(false);
-  useNarrowConversationHandoff(showNarrowWorkbench);
+  useMemberViewNavigation(showNarrowWorkbench);
 
   const [mcpElicitation, setMcpElicitation] = useState<MCPElicitationRequest | null>(null);
   const [mcpOAuthConsent, setMcpOAuthConsent] = useState<MCPOAuthConsentRequest | null>(null);
