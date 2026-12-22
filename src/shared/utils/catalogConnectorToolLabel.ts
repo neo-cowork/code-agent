@@ -133,10 +133,3 @@ export function catalogConnectorDisplayName(connectorId: string, language: Langu
   const entry = CONNECTORS.get(connectorId);
   return entry ? (language === 'en' ? entry.displayNameEn ?? entry.name : entry.name) : fallback;
 }
-
-/** 所有目录连接器在界面语言下的显示名（id → 名称），给 i18n 标签表用。 */
-export function catalogConnectorDisplayNames(language: Language): Record<string, string> {
-  return Object.fromEntries([...CONNECTORS.values()].map((entry) => (
-    [entry.id, catalogConnectorDisplayName(entry.id, language, entry.name)]
-  )));
-}

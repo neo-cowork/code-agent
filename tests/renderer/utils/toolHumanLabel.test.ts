@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { en, zh } from '../../../src/renderer/i18n';
 import { CONNECTOR_TOOL_NAMES } from '../../../src/shared/contract/workbenchTools';
+import { toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
 import { getHumanToolLabel } from '../../../src/renderer/utils/toolHumanLabel';
 
 describe('getHumanToolLabel', () => {
@@ -42,10 +43,23 @@ describe('getHumanToolLabel', () => {
     ['mcp__kdocs__sheet.update_range_data', '金山文档', 'Kingsoft Docs'],
     ['mcp_kdocs_search_files', '金山文档', 'Kingsoft Docs'],
     ['mcp__lark__calendar_v4_calendarEvent_list', '飞书', 'Feishu'],
+    ['mcp__tencent-docs__create_doc', '腾讯文档', 'Tencent Docs'],
+    ['mcp__amap__maps_weather', '高德地图', 'Amap'],
+    ['mcp__github__search_code', 'GitHub', 'GitHub'],
     ['mcp__my-server__run', 'My Server', 'My Server'],
-  ])('%s：目录连接器用目录里的双语名，不在目录里的保持原样', (toolName, expectedZh, expectedEn) => {
+  ])('%s：目录连接器用目录里的双语名，已登记和不在目录里的保持原样', (toolName, expectedZh, expectedEn) => {
     expect(getHumanToolLabel({ toolName, labels: zh.receiptPresentation.humanToolLabels })).toBe(expectedZh);
     expect(getHumanToolLabel({ toolName, labels: en.receiptPresentation.humanToolLabels })).toBe(expectedEn);
+  });
+
+  it.each([
+    ['zh', zh, '写入金山文档'],
+    ['en', en, 'Write to Kingsoft Docs'],
+  ] as const)('%s：调用方自带更具体的说法时不被目录名盖掉（权限列表的授权行）', (language, t, expected) => {
+    const toolName = 'mcp__kdocs__sheet.update_range_data';
+    expect(getHumanToolLabel({
+      toolName, labels: t.receiptPresentation.humanToolLabels, fallback: () => toolUserLabel(toolName, language),
+    })).toBe(expected);
   });
 
   it('未知工具复用 getToolDisplayName 兜底且永不空白', () => {
