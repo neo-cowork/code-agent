@@ -2,12 +2,14 @@ import { resolveBrowserProvider } from '../../services/infra/browserProvider';
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { BROWSER_HOST_TIMEOUTS as limits } from '../../../shared/constants/timeouts';
 import { getUserDataPath } from '../../platform/appPaths';
 import { createLogger } from '../../services/infra/logger';
 import { prepareAsset } from './assetBridge';
 import { ASSET, BROWSER_HOST_BUNDLE, VERSION, type BrowserOperations, type BrowserResult, type BrowserRequest, type ChildMessage, type ParentMessage } from './protocol';
 
+const moduleDir = typeof __dirname === 'string' ? __dirname : path.dirname(fileURLToPath(import.meta.url));
 const logger = createLogger('BrowserHost');
 const queue = new Set<() => void>();
 let busy = false;
@@ -60,7 +62,7 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<BrowserR
   return new Promise((resolve, reject) => {
     if (Date.now() >= request.deadline) return reject(new Error('host-timeout', { cause: 'queue' }));
     const startedAt = Date.now();
-    const child = fork(path.join(__dirname, BROWSER_HOST_BUNDLE), [], {
+    const child = fork(path.join(moduleDir, BROWSER_HOST_BUNDLE), [], {
       execPath: process.execPath,
       execArgv: [],
       serialization: 'advanced',
@@ -190,7 +192,7 @@ export function runBrowserJob(
         smokeResolution: operation === 'htmlToPdf' || operation === 'artifactPreviewHealth'
           ? undefined : resolveBrowserProvider(),
         resolver: {
-          cwd: process.cwd(), dirname: __dirname, userDataPath: getUserDataPath(),
+          cwd: process.cwd(), dirname: moduleDir, userDataPath: getUserDataPath(),
           resourcesPath: (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath,
           allowBareModule: true,
         },
