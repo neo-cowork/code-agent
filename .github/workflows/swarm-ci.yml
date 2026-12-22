@@ -816,7 +816,7 @@ jobs:
     # Ubuntu 22.04 permits unprivileged user namespaces; the Playwright container
     # lacks bwrap and cannot exercise nested network namespaces. Keep the real jail.
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -828,7 +828,29 @@ jobs:
       - uses: ./.github/actions/isolate-neo-cloud
 
       - name: Install dependencies
-        run: npm ci --ignore-scripts
+        # Bound registry retries after ECONNRESET in run 51011640755.
+        run: |
+          failures=()
+          for attempt in 1 2 3; do
+            echo "npm ci: attempt $attempt/3"
+            if timeout 180 npm ci --ignore-scripts; then
+              for failure in "${failures[@]}"; do
+                echo "::warning::npm ci $failure; recovered on attempt $attempt/3"
+              done
+              exit 0
+            else
+              code=$?
+            fi
+            failure="attempt $attempt/3 failed (exit code $code)"
+            echo "$failure"
+            failures+=("$failure")
+            if [ "$attempt" -eq 3 ]; then
+              echo "npm ci: all 3 attempts failed"
+              exit "$code"
+            fi
+            rm -rf node_modules
+            sleep 15
+          done
       - name: Expose only Node.js to the sandbox
         # Keep setup-node on PATH and the runner's existing npm tree intact.
         run: sudo install -m 0755 "$(command -v node)" /usr/local/bin/node

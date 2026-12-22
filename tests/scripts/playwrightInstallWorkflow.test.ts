@@ -17,6 +17,7 @@ type WorkflowStep = {
 };
 
 type WorkflowJob = {
+  'timeout-minutes'?: number;
   steps?: WorkflowStep[];
 };
 
@@ -321,6 +322,58 @@ printf '%s\n' "$1" >> "$RETRY_TEST_DIR/sleeps"
       expect(result.stdout.match(/::warning::/g) ?? []).toHaveLength(failures < 3 ? failures : 0);
       if (failures >= 3) expect(result.stdout).toContain('all 3 attempts failed');
       else expect(result.stdout).toContain('Playwright install succeeded');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('linux-sandbox install retries the real workflow script', () => {
+  it.each([[], [41], [41, 42], [41, 42, 43], [124]].map((codes) => ({
+    codes, failures: codes.length,
+  })))('$failures failures ($codes)', ({ codes, failures }) => {
+    const job = loadWorkflow(path.join(workflowsDir, 'swarm-ci.yml')).jobs!['linux-sandbox'];
+    expect(job['timeout-minutes']).toBeGreaterThanOrEqual(15);
+    const run = job.steps?.find((step) => step.name === 'Install dependencies')?.run;
+    expect(typeof run).toBe('string');
+    expect(run).not.toContain('npm install');
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'sandbox-install-'));
+    try {
+      const stubs = {
+        timeout: `echo "timeout $1" >> events
+shift
+"$@"
+code=$?
+if [[ $code == 124 ]]; then echo 'timeout expired' >> events; fi
+exit "$code"`,
+        npm: `printf 'npm %s <%s> <%s>\\n' "$#" "$1" "$2" >> events
+mkdir node_modules || exit 99
+attempt=$(grep -c '^npm ' events)
+codes=(${codes.join(' ')} 0)
+exit "\${codes[attempt-1]}"`,
+        sleep: 'echo "sleep $*" >> events',
+      };
+      for (const [name, body] of Object.entries(stubs)) {
+        writeFileSync(path.join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+      }
+      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', String(run)], {
+        cwd: dir, encoding: 'utf8', timeout: 10_000,
+        env: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}` },
+      });
+      expect(result.error).toBeUndefined();
+      const events = readFileSync(path.join(dir, 'events'), 'utf8').trim().split('\n');
+      const warnings = result.stdout.match(/^::warning::/gm) ?? [];
+      console.log(`linux-sandbox failures=${failures} codes=[${codes}] ${events.join(' -> ')} exit=${result.status} warnings=${warnings.length}`);
+      expect(result.status).toBe(failures === 3 ? codes[2] : 0);
+      const calls = Math.min(failures + 1, 3);
+      const expected: string[] = [];
+      for (let i = 0; i < calls; i++) {
+        if (i) expected.push('sleep 15');
+        expected.push('timeout 180', 'npm 2 <ci> <--ignore-scripts>');
+        if (codes[i] === 124) expected.push('timeout expired');
+      }
+      expect(events).toEqual(expected);
+      expect(warnings).toHaveLength(failures === 3 ? 0 : failures);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
