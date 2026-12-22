@@ -37,7 +37,6 @@ import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { findMissingRequestedOutputsOnDisk, isCompletedBackgroundWake, isSubstituteOrProcessFileForRequest } from './requestedOutputs';
 import {
-  collectExplicitDirectWritePaths,
   inspectFileEvidenceBoundary,
   readbackFileEvidence,
 } from './fileEvidenceReadback';
@@ -494,11 +493,18 @@ function closestRequestedFileFormat(text: string, verbIndexes: readonly number[]
   return distanceToVerb(phraseAt) <= 120 ? 'file' : undefined;
 }
 
+function isReadOnlyVerificationRequest(text: string): boolean {
+  const forbidsModify = /(?:不要修改(?:文件|原文件|原稿)?|不修改(?:文件|原文件|原稿)?|不要改(?:动)?(?:文件|原文件)?|只做验证|仅做验证|仅验证|只验证|do\s+not\s+modify(?:\s+the\s+file)?|read[- ]?only\s+verif)/iu.test(text);
+  if (!forbidsModify) return false;
+  const asksNewOutput = /(?:另存为?|保存为|输出到|导出为|新建|生成新|save\s+as|export\s+to|write\s+new)/iu.test(text);
+  return !asksNewOutput;
+}
+
 function requestedDeliverableFormat(messages: readonly Message[], delegatedRequest?: string): string | undefined {
   if (!delegatedRequest && userRequestExemptsPlaceholderScan(messages)) return undefined;
   const text = delegatedRequest ?? latestCurrentUserText(messages);
   if (!text || HOW_TO_QUESTION_PATTERN.test(text) || NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)) return undefined;
-  if (isConversationalReadRequest(text)) return undefined;
+  if (isConversationalReadRequest(text) || isReadOnlyVerificationRequest(text)) return undefined;
   const verbIndexes = [...text.matchAll(new RegExp(REQUESTED_DELIVERABLE_VERB_PATTERN.source, 'gi'))]
     .map((match) => match.index ?? -1).filter((index) => index >= 0);
   if (verbIndexes.length === 0) return undefined;
@@ -756,10 +762,6 @@ export async function checkDeliverablesOnDisk(
   let readbackBytes = 0;
   // written 来源的文件可能已被后续脚本删掉/为空：静默跳过，也不进返回的 claims 账。
   const skippedWritten = new Set<DeliverableClaim>();
-  const explicitDirectWrites = collectExplicitDirectWritePaths(
-    options?.messages,
-    (raw) => normalizeDeliverablePath(raw, workingDirectory),
-  );
 
   for (const claim of claims.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS)) {
     const candidates = [...new Set([claim.resolved, claim.resolved.normalize('NFD')])];
@@ -796,9 +798,7 @@ export async function checkDeliverablesOnDisk(
         seenRefs.add(boundary.canonicalPath);
         evidenceRefs.push(makeEvidenceRef({ kind: 'file', ref: boundary.canonicalPath, source: 'deliverable_disk_check', state: 'not_run' }));
       }
-      if (!boundary.isSymlink && explicitDirectWrites.has(claim.resolved)) {
-        scanned.push({ claimed: claim.claimed, resolved: claim.resolved, path: stat.hit, size: stat.stat.size });
-      }
+      // 严禁把工作区外文件送入正文占位符扫描或补轮回传（即使本轮曾有直接写入记录，也不得越界读取正文回传模型）。
       continue;
     }
     scanned.push({ claimed: claim.claimed, resolved: claim.resolved, path: stat.hit, size: stat.stat.size });

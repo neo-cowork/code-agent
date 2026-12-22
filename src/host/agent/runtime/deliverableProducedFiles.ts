@@ -87,6 +87,8 @@ function collectCommandProducedPaths(input: ProducedFileInput): string[] {
         cwd: commandWorkingDirectory(result, input.workingDirectory),
         sinceMs,
       })) {
+        // 严格要求命令输出中命中的盘上文件 mtime >= sinceMs，禁止 ls 等只读命令靠时钟容差把请求前已存在的旧文件带过
+        if (sinceMs > 0 && file.mtimeMs < sinceMs) continue;
         if (!paths.includes(file.path)) paths.push(file.path);
       }
     }

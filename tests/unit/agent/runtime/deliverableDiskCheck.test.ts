@@ -1587,3 +1587,131 @@ it('R2-I4: PPT-05 real 3-stage foreground wake replay passes with zero false mis
     expect(legacyGate.content).not.toContain('deck.pptx（文件不存在）');
   }
 });
+
+it('B1-R3: out-of-workspace Markdown with a direct Write record is never read into placeholder scan or repair prompt', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  mkdirSync(workRoot, { recursive: true });
+  const outsideDir = mkdtempSync(path.join(tmpdir(), 'neo-outside-md-'));
+  const outsideMd = path.join(outsideDir, 'secret-note.md');
+  writeFileSync(outsideMd, '# 内部记录\n结论：待补充\n');
+  try {
+    const now = Date.now();
+    const runMessages: Message[] = [
+      message({ role: 'user', content: `请生成 ${outsideMd}`, timestamp: now - 100 }),
+      message({
+        role: 'assistant',
+        content: '',
+        timestamp: now - 50,
+        toolCalls: [{ id: 'tc-out-md', name: 'Write', arguments: { file_path: outsideMd, content: '# 内部记录\n结论：待补充\n' } }],
+      }),
+      message({
+        role: 'tool',
+        content: '',
+        timestamp: now - 20,
+        toolResults: [{ toolCallId: 'tc-out-md', success: true, output: 'ok', metadata: { filePath: outsideMd } }],
+      }),
+    ];
+    const gate = await runDeliverableDiskCheckGate({
+      workingDirectory: workRoot,
+      messages: runMessages,
+      declaredDeliverables: { finalArtifacts: [outsideMd], declaredAtMs: now },
+      finalText: `已生成 \`${outsideMd}\`。`,
+      repairsUsed: 0,
+    });
+    expect(gate.missing.some((item) => item.kind === 'placeholder')).toBe(false);
+    if (gate.action === 'repair') {
+      expect(gate.repairPrompt).not.toContain('待补充');
+    }
+    const ref = gate.check.evidenceRefs.find((r) => r.ref.endsWith('secret-note.md'));
+    expect(ref?.freshness.state).toBe('not_run');
+    expect(ref?.digest).toBeUndefined();
+  } finally {
+    rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+it('R3-I1: ls output on a pre-existing file 1s older than request cannot pass as current-turn output', async () => {
+  const { utimesSync } = await import('node:fs');
+  mkdirSync(workRoot, { recursive: true });
+  const turnStart = Date.now();
+  const stalePath = path.join(workRoot, 'stored.png');
+  writeFileSync(stalePath, Buffer.from('\x89PNG\r\n\x1a\nstale'));
+  const oneSecBefore = new Date(turnStart - 1_000);
+  utimesSync(stalePath, oneSecBefore, oneSecBefore);
+
+  const runMessages: Message[] = [
+    message({ role: 'user', content: '请生成 stored.png。', timestamp: turnStart }),
+    message({
+      role: 'assistant',
+      content: '',
+      timestamp: turnStart + 20,
+      toolCalls: [{ id: 'tc-ls', name: 'Bash', arguments: { command: 'ls -l stored.png' } }],
+    }),
+    message({
+      role: 'tool',
+      content: '',
+      timestamp: turnStart + 40,
+      toolResults: [{ toolCallId: 'tc-ls', success: true, output: `-rw-r--r-- 1 user staff 13 Dec 22 20:00 stored.png` }],
+    }),
+  ];
+
+  const gate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: runMessages,
+    finalText: '已生成 `stored.png`。',
+    repairsUsed: 0,
+  });
+  expect(gate.action).toBe('repair');
+});
+
+it('R3-I2: backup preserve rule does not prefix-exempt absent target and CJK-adjacent subpaths are cleanly extracted', async () => {
+  const { namedDeliverableFiles } = await import('../../../../src/host/agent/runtime/requestedOutputs');
+  expect(namedDeliverableFiles('请生成 game.html 和dist/absent.mp4')).toEqual(['game.html', 'dist/absent.mp4']);
+
+  mkdirSync(workRoot, { recursive: true });
+  const htmlPath = path.join(workRoot, 'game.html');
+  writeFileSync(htmlPath, '<!doctype html><html><body>ok</body></html>');
+  const now = Date.now();
+  const runMessages: Message[] = [
+    message({ role: 'user', content: '生成 game.html 和 absent.mp4，不要覆盖 absent.mp4.bak。', timestamp: now - 100 }),
+    message({
+      role: 'assistant',
+      content: '',
+      timestamp: now - 50,
+      toolCalls: [{ id: 'tc-g', name: 'Write', arguments: { file_path: htmlPath, content: '<!doctype html><html><body>ok</body></html>' } }],
+    }),
+    message({
+      role: 'tool',
+      content: '',
+      timestamp: now - 20,
+      toolResults: [{ toolCallId: 'tc-g', success: true, output: 'ok', metadata: { filePath: htmlPath } }],
+    }),
+  ];
+  const gate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: runMessages,
+    finalText: '已生成 `game.html`。',
+    repairsUsed: 0,
+  });
+  expect(gate.action).toBe('repair');
+  expect(gate.missing.some((item) => item.claim.claimed === 'absent.mp4')).toBe(true);
+});
+
+it('R3-I3: read-only verification task forbidding file modification does not trigger none_produced html repair', async () => {
+  mkdirSync(workRoot, { recursive: true });
+  const gamePath = path.join(workRoot, 'firefly.html');
+  writeFileSync(gamePath, '<!doctype html><html><body>game</body></html>');
+  const now = Date.now();
+  const gate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    delegatedRequest: '验证现有单文件游戏 firefly.html，不要修改文件。检查点击计数、过关和重玩逻辑。',
+    messages: [
+      message({ role: 'user', content: '验证现有单文件游戏 firefly.html，不要修改文件。', timestamp: now - 100 }),
+    ],
+    finalText: '验证通过：点击计数、抓满 5 只过关及重玩逻辑正常，文件未修改。',
+    repairsUsed: 0,
+  });
+  expect(gate.action).toBe('pass');
+  expect(gate.missing).toEqual([]);
+});

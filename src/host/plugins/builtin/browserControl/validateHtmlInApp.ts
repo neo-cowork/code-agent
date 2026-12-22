@@ -319,9 +319,15 @@ export async function executeValidateHtmlInApp(
     if (runKey && validationFingerprint) {
       lastValidationByRun.set(runKey, { fingerprint: validationFingerprint, summary: output.split('\n')[0] ?? '' });
     }
+    const passedSteps = results.filter((r) => r.passed).length;
     return {
       ok: true,
       output,
+      meta: {
+        passedAll,
+        passedSteps,
+        totalSteps: results.length,
+      },
       ...(passedAll ? {} : { warnings: results.filter((r) => !r.passed).flatMap((r) => r.failures) }),
     };
   } catch (error) {
