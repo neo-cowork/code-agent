@@ -1,3 +1,4 @@
+import { parseAdvanceGoalProposal, type AdvanceGoalProposal } from './roleWakeAdvanceInference';
 import { resolveExplicitAgentOverride } from '../../agent/explicitAgentOverride';
 import { UNATTENDED_TRUST_NOTICE } from '../../../shared/unattendedTrust';
 import {
@@ -134,10 +135,14 @@ export function buildWakePrompt(
     '2. 逐个检查这些产物的现状（文件还在吗、内容有没有需要跟进的）',
     '3. 四选一决策并执行：',
     '   - 【推进 advance】产物有明确的下一步：',
-    '       · 履历或产物里出现 TODO、未完成待办、"下一步需要"、可验证的本地修复/创建/修改动作时，必须选择 advance',
-    '       · 一步就能做完 → 直接做，做完汇报',
-    '       · 需要多步推进（修复+验证、重构+测试等）→ 不要自己零散地做，改为给出一个目标提案，',
-    '         系统会为它发起一个带完成判定的正式 goal run（干完必须过验证闸才算数）：',
+    ...(trigger === 'cadence' ? [
+      '       · 履历或产物里出现 TODO 时，先核实状态和归属。孤立的 TODO、自然语言描述或已完成的事项都不能作为推进依据。仅在确认有明确、未完成且属于你的下一步时，才可选择 advance，并给出以下目标提案：',
+    ] : [
+      '       · 履历或产物里出现 TODO、未完成待办、"下一步需要"、可验证的本地修复/创建/修改动作时，必须选择 advance',
+      '       · 一步就能做完 → 直接做，做完汇报',
+      '       · 需要多步推进（修复+验证、重构+测试等）→ 不要自己零散地做，改为给出一个目标提案，',
+      '         系统会为它发起一个带完成判定的正式 goal run（干完必须过验证闸才算数）：',
+    ]),
     '           <goal>用一句话写清要达成什么</goal>',
     '           <verify>验收用的 shell 命令，退出码 0 即达成（能写就写，写不出可省略）</verify>',
     '   - 【汇报 report】发现了值得用户知道的变化/问题 → 写简报',
@@ -165,67 +170,6 @@ export function parseWakeDecision(finalOutput: string): RoleWakeDecision {
     return match[1].toLowerCase() as RoleWakeDecision;
   }
   return ROLE_PROACTIVITY.FALLBACK_DECISION as RoleWakeDecision;
-}
-
-/** advance 多步推进时模型给出的 goal 提案（内部文档 §3.2） */
-export interface AdvanceGoalProposal {
-  goal: string;
-  /** 可选的闸1 验证命令；缺省时把 goal 文本作为闸2 软评审条件 */
-  verify?: string;
-}
-
-/** 从 advance 醒来产出解析 goal 提案。 有 <goal> 标记 → 返回提案（含可选 <verify>）；无 → 返回 null（按普通 advance 处理，不发起 goal run）。 */
-export function parseAdvanceGoalProposal(finalOutput: string): AdvanceGoalProposal | null {
-  const goalMatch = finalOutput.match(SWARM_GOAL.GOAL_TAG_PATTERN);
-  const goal = goalMatch?.[1]?.trim();
-  if (!goal) return null;
-  const verifyMatch = finalOutput.match(SWARM_GOAL.VERIFY_TAG_PATTERN);
-  const verify = verifyMatch?.[1]?.trim();
-  return verify ? { goal, verify } : { goal };
-}
-
-const ADVANCE_SIGNAL_PATTERN = /(?:TODO|待办|未完成|下一步(?:需要|要)|还没做|尚未|待处理|待推进|未验证|verify|test\s+-f)/i;
-const VERIFY_COMMAND_PATTERN = /(?:^|[\s，。；;])((?:test\s+-f\s+(?:"[^"]+"|'[^']+'|[^\s，。；;]+))|(?:npx\s+vitest\s+run[^\n，。；;]*)|(?:npm\s+(?:run\s+)?test[^\n，。；;]*)|(?:pnpm\s+test[^\n，。；;]*)|(?:yarn\s+test[^\n，。；;]*))/im;
-
-function cleanInferredText(text: string): string {
-  return text
-    .replace(/^[\s\-*[\]\d.)]+/, '')
-    .replace(/^下一步(?:需要|要)[:：]?\s*/, '')
-    .replace(/^目标是[:：]?\s*/, '')
-    .replace(/[。；;，,]+$/g, '')
-    .trim();
-}
-
-function inferVerifyCommand(text: string): string | undefined {
-  const command = text.match(VERIFY_COMMAND_PATTERN)?.[1]?.trim();
-  return command ? cleanInferredText(command) : undefined;
-}
-
-function inferGoalText(text: string, verify?: string): string {
-  const explicitGoal = text.match(/(?:目标是|下一步(?:需要|要))[:：]?\s*([^\n。]+)/)?.[1];
-  if (explicitGoal) return cleanInferredText(explicitGoal);
-
-  const todoLine = text
-    .split('\n')
-    .map((line) => cleanInferredText(line))
-    .find((line) => ADVANCE_SIGNAL_PATTERN.test(line) && line.length > 0 && !line.includes(ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX));
-  if (todoLine) return todoLine.slice(0, 160);
-
-  const changedFile = text.match(/(?:创建|生成|写入|修改)\s+([A-Za-z0-9_.-]+\.(?:md|txt|json|tsx?|jsx?|html|css|xlsx?|pptx?))/)?.[1];
-  if (changedFile && verify) return `完成 ${changedFile} 并通过 ${verify} 验证`;
-  if (verify) return `完成履历中的未完成待办，并通过 ${verify} 验证`;
-  return '推进履历中的未完成待办';
-}
-
-/** 模型偶尔会把明确的可验证下一步误标为 report。这里只在产出/角色资产里出现 强推进信号时做确定性兜底，避免把普通巡检简报伪装成 advance。 */
-export function inferAdvanceGoalProposalFromWake(finalOutput: string, contextBlock?: string | null): AdvanceGoalProposal | null {
-  const explicitProposal = parseAdvanceGoalProposal(finalOutput);
-  if (explicitProposal) return explicitProposal;
-  const source = [stripWakeMarkup(finalOutput), contextBlock ?? ''].filter((s) => s.trim().length > 0).join('\n');
-  if (!ADVANCE_SIGNAL_PATTERN.test(source)) return null;
-  const verify = inferVerifyCommand(source);
-  const goal = inferGoalText(source, verify);
-  return verify ? { goal, verify } : { goal };
 }
 
 // 醒来循环（设计 §3）
@@ -417,10 +361,8 @@ export async function wakeRole(
     const finalOutput = assistantMessages.length > 0 ? assistantMessages[assistantMessages.length - 1].content : '';
 
     const parsedDecision = parseWakeDecision(finalOutput);
-    const inferredAdvanceProposal = parsedDecision === 'advance' || advanceSuppressed
-      ? null
-      : inferAdvanceGoalProposalFromWake(finalOutput, instantiation.contextBlock);
-    let decision = inferredAdvanceProposal ? 'advance' : parsedDecision;
+    const proposal = advanceSuppressed ? null : parseAdvanceGoalProposal(finalOutput);
+    let decision = proposal ? 'advance' : parsedDecision;
     const parsedRationale = parseWakeRationale(finalOutput);
     // exclude 是硬约束：命中则压成 silence。rationale 解析失败不影响原决策。
     const excludeSource = [finalOutput, parsedRationale.rationale ?? ''].join('\n');
@@ -433,36 +375,24 @@ export async function wakeRole(
     await storeWakeProposalsFromWake({ roleId, finalOutput, config });
     const wakeText = stripWakeMarkup(finalOutput);
     let summary = plainWakeSummary(wakeText, parsedRationale.rationale);
-    if (inferredAdvanceProposal && !excluded) {
-      logger.info('Wake decision inferred as advance from verifiable next-step signals', {
-        roleId,
-        trigger,
-        parsedDecision,
-        hasVerify: !!inferredAdvanceProposal.verify,
-      });
-    }
-
     // ---- 步骤 6.5：advance 合流（P4）——多步推进升级为带完成判定的 goal run ----
     // 醒来实例是侦察兵（便宜，判断要不要推进/推进什么）；goal run 是执行者（带闸，干完过验证）。
     // 仅当 advance 且模型给出 <goal> 提案时升级；提案缺省 → 按普通 advance（侦察兵已自己做完）处理。
     let advanceGoal: Pick<RoleWakeResult, 'advanceGoalStatus' | 'advanceGoalPauseReason'> = { advanceGoalStatus: undefined };
-    if (decision === 'advance' && !excluded && !advanceSuppressed) {
-      const proposal = parseAdvanceGoalProposal(finalOutput) ?? inferredAdvanceProposal;
-      if (proposal) {
-        logger.info('Advance → goal run', { roleId, goal: proposal.goal, hasVerify: !!proposal.verify });
-        assertUnattendedBudgetAvailable();
-        advanceGoal = await launchAdvanceGoalRun({
-          sessionId: session.id,
-          roleId,
-          proposal,
-          contextBlock: instantiation.contextBlock,
-          workspacePath,
-          orchestrator: tm.getOrCreateCurrentOrchestrator(session.id),
-          taskManager: tm,
-          timeoutMs: wakeTimeoutMs,
-        });
-        summary = `[goal:${advanceGoal.advanceGoalStatus}] ${proposal.goal}`.slice(0, ROLE_PROACTIVITY.HISTORY_SUMMARY_MAX_CHARS);
-      }
+    if (decision === 'advance' && proposal) {
+      logger.info('Advance → goal run', { roleId, goal: proposal.goal, hasVerify: !!proposal.verify });
+      assertUnattendedBudgetAvailable();
+      advanceGoal = await launchAdvanceGoalRun({
+        sessionId: session.id,
+        roleId,
+        proposal,
+        contextBlock: instantiation.contextBlock,
+        workspacePath,
+        orchestrator: tm.getOrCreateCurrentOrchestrator(session.id),
+        taskManager: tm,
+        timeoutMs: wakeTimeoutMs,
+      });
+      summary = `[goal:${advanceGoal.advanceGoalStatus}] ${proposal.goal}`.slice(0, ROLE_PROACTIVITY.HISTORY_SUMMARY_MAX_CHARS);
     }
 
     const committedDecision = await recordDecision({
