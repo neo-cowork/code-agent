@@ -460,6 +460,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
   };
 
   it.each(['unconfirmed zh context', 'background unconfirmed en context', 'missing status en context',
+    'two-line en', 'background two-line en', 'two-line zh', 'background two-line zh',
     'report wrong receipt', 'background report wrong receipt', 'report follow-up', 'background report follow-up',
     'background missing status zh context', 'unknown status zh context', 'background unknown status en context',
     'doubtful follow-up', 'background doubtful follow-up', 'duplicate zh context', 'direct-close', 'already observed', 'follow-up', 'inconclusive', 'failed write', 'hand-back', 'cancel', 'background', 'background en', 'background follow-up',
@@ -473,7 +474,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     'result target', 'conflicting target', 'empty read', 'wrong window', 'failed read', 'unknown', 'bookkeeping', 'forced', 'missing declaration', 'wrong quote', 'wrong receipt'])('TextEdit %s', async scenario => {
     const prompt = 'Center the line in the current TextEdit document, then tell me what you see in that window that confirms it.';
     const bg = scenario.startsWith('background');
-    const language = scenario === 'background en' || scenario.endsWith(' en context') ? 'en' : 'zh';
+    const language = scenario.endsWith('two-line en') || scenario === 'background en' || scenario.endsWith(' en context') ? 'en' : 'zh';
     const settings = config.getSettings();
     settings.ui.language = language;
     vi.spyOn(getConfigService(), 'getSettings').mockReturnValue(settings);
@@ -508,7 +509,9 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const status = scenario.includes('missing status') ? '' : scenario.includes('unknown status') ? 'unknown|'
       : qualified && !scenario.includes('duplicate') ? 'unconfirmed|' : 'confirmed|';
     const marker = '<!--neo-look:after|' + status + confirm + '-->';
-    const report = scenario.includes('report ') ? '本周进度\n项目已进入评审阶段。' : '';
+    const twoLine = scenario.includes('two-line');
+    const unsupported = language === 'en' ? 'The title is centered.' : '标题已居中。';
+    const report = twoLine ? (language === 'en' ? 'Weekly progress' : '本周进度') : scenario.includes('report ') ? '本周进度\n项目已进入评审阶段。' : '';
     const answer = (report ? report + '\n' : '') + confirm + (chineseTitle ? '。' : '.') + '\n' + marker + (scenario.includes('duplicate') ? '\n' + marker : '');
     if (seen || ['conflicting target', 'empty read'].includes(scenario)) call('after', read);
     if (scenario === 'wrong window') call('other', read, { ...target, window_id: 48 });
@@ -522,7 +525,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const expected = !seen && !['failed write', 'hand-back', 'cancel', 'forced'].includes(scenario);
     if (expected) steps.push('Done.');
     if (follow || qualified || titleOnly || scenario === 'inconclusive') call('after', read);
-    steps.push(scenario === 'inconclusive' ? 'I cannot confirm.\n<!--neo-look:after|unconfirmed-->'
+    steps.push(twoLine ? report + '\n' + unsupported
+      : scenario === 'inconclusive' ? 'I cannot confirm.\n<!--neo-look:after|unconfirmed-->'
       : scenario === 'wrong quote' ? answer.replaceAll(confirm, 'The title is blue')
       : scenario.endsWith('repeated success') ? confirm + '.'
       : titleOnly ? confirm + '.\n<!--neo-look:after|confirmed|Weekly progress-->'
@@ -652,11 +656,13 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       expect(result?.summary ?? '').not.toContain(confirm);
       expect(messages.filter(m => m.role === 'assistant').some(m => m.content.includes(confirm))).toBe(false);
     }
-    if (qualified) {
+    if (qualified || twoLine) {
       for (const transcript of [live, messages]) {
         const replies = transcript.filter(m => m.role === 'assistant' && !m.toolCalls?.length);
+        const warning = language === 'en' ? 'Neo could not confirm the result in the original window.' : 'Neo 未能在原窗口中确认操作结果。';
+        if (twoLine) expect(JSON.stringify(replies)).not.toContain(unsupported);
         expect(replies.at(-1)).toMatchObject({
-          content: language === 'en' ? 'Neo could not confirm the result in the original window.' : 'Neo 未能在原窗口中确认操作结果。',
+          content: twoLine ? warning + '\n\n' + report : warning,
           metadata: { desktopVerification: 'unverified' },
         });
         expect(replies.at(-1)?.metadata?.desktopEvidence).toBeUndefined();

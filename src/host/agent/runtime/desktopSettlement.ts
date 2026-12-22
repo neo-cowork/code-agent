@@ -50,10 +50,8 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
       message.content = [message.content, warning].join('\n\n');
     } else {
       const marker = report.outcome ? message.content.trimStart().split('\n', 1)[0] : '';
-      const lines = report.text.trim().split(/\r?\n/);
-      const lastLine = lines.at(-1)?.trim().replace(/[.。!！]$/u, '');
-      if (lines.length === 1 || (quote && lastLine === quote.replace(/[.。!！]$/u, ''))) lines.pop();
-      const body = lines.join('\n').trim();
+      // The final visible line is reserved for the effect, even when the declaration is missing.
+      const body = report.text.trimEnd().split(/\r?\n/).slice(0, -1).join('\n').trim();
       message.content = (marker ? marker + '\n' : '') + [warning, body].filter(Boolean).join('\n\n');
     }
     message.contentParts = [{ type: 'text', text: message.content }];
