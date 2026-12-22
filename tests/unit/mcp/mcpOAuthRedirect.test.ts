@@ -58,10 +58,12 @@ function setup(options: { silent?: boolean; decline?: boolean; timeoutMs?: numbe
       location = response.headers.get('location');
     },
   });
+  const onInvalidateTokens = vi.fn();
   const begin = vi.spyOn(coordinator, 'beginFlow');
   const provider = createOAuthProviderForServer({
     name: 'local', type: 'http-streamable', serverUrl: server.url, enabled: true, auth: 'oauth',
   }, identity, coordinator, {
+    onInvalidateTokens,
     allowInteractiveRedirect: () => !options.silent,
     onAuthorizationStarted: pending => {
       callback = pending;
@@ -75,7 +77,7 @@ function setup(options: { silent?: boolean; decline?: boolean; timeoutMs?: numbe
     const { code } = await callback;
     return auth(provider, { serverUrl: server.url, authorizationCode: code });
   };
-  return { provider, run, begin, complete, callback: () => callback };
+  return { provider, run, begin, complete, onInvalidateTokens, callback: () => callback };
 }
 
 beforeEach(async () => {
@@ -124,6 +126,32 @@ describe('exact OAuth callback registration', () => {
     expect(JSON.parse(storage.get(clientKey) ?? '{}')).toMatchObject({ client_id: server.authorizeClientIds[0] });
     expect(JSON.parse(storage.get(tokenKey) ?? '{}')).toMatchObject({ access_token: 'at-1' });
     expect(JSON.parse(storage.get(tokenKey) ?? '{}')).not.toHaveProperty('refresh_token');
+  });
+
+  it.each(['busy', 'legacy'])('uses the invalid_grant retry to replace a %s registration', async kind => {
+    await seed(kind === 'legacy' ? legacy : await occupy(), true);
+    storage.set(tokenKey, JSON.stringify({ ...JSON.parse(storage.get(tokenKey) ?? '{}'), refresh_token: 'revoked' }));
+    const old = credentials();
+    const { run, callback } = setup();
+    await expect(run()).resolves.toBe('REDIRECT');
+    expect(server.refreshCount).toBe(1);
+    expect(server.registerCount).toBe(2);
+    expect(server.registeredRedirectUris[1]).toEqual(server.authorizeRedirectUris);
+    coordinator.cancelFlowForServerIdentity(identity);
+    await expect(callback()).rejects.toThrow(/cancelled/);
+    expect(credentials()).toEqual(old);
+  });
+
+  it('reports silent invalid_grant without deleting credentials or binding', async () => {
+    await seed(legacy, true);
+    storage.set(tokenKey, JSON.stringify({ ...JSON.parse(storage.get(tokenKey) ?? '{}'), refresh_token: 'revoked' }));
+    const old = credentials();
+    const { run, begin, onInvalidateTokens } = setup({ silent: true });
+    await expect(run()).rejects.toBeInstanceOf(UnauthorizedError);
+    expect(onInvalidateTokens).toHaveBeenCalledTimes(1);
+    expect(begin).not.toHaveBeenCalled();
+    expect(server.registerCount).toBe(1);
+    expect(credentials()).toEqual(old);
   });
 
   it('refreshes silently with the legacy registration', async () => {

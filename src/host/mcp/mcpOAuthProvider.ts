@@ -60,6 +60,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
   private readonly allowInteractiveRedirect: () => boolean;
   private replacement: RegistrationAttempt | undefined;
   private cancelled = false;
+  private rejectedTokens: string | undefined;
   private readonly serverIdentity: string;
   private readonly redirectUrlResolver: () => string;
   private readonly stateResolver: () => string | Promise<string>;
@@ -111,10 +112,16 @@ export class McpOAuthProvider implements OAuthClientProvider {
 
   clientInformation(): OAuthClientInformationMixed | undefined | Promise<OAuthClientInformationMixed | undefined> {
     const clientInformation = this.readClientInformation();
-    if (clientInformation || !this.beforeClientMetadata) return clientInformation;
+    if (!this.beforeClientMetadata || (clientInformation && !this.rejectedTokens)) return clientInformation;
 
     return Promise.resolve(this.beforeClientMetadata()).then(() => {
       this.redirects[0] = this.redirectUrl;
+      if (this.rejectedTokens) {
+        const key = this.keyFor('tokens');
+        if (this.secureStorage.get(key) !== this.rejectedTokens) throw new UnauthorizedError('OAuth credentials changed during refresh');
+        if (!this.replacement) this.secureStorage.delete(key);
+        this.rejectedTokens = undefined;
+      }
       return this.readClientInformation();
     });
   }
@@ -133,7 +140,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
     return Array.isArray(uris) ? uris : [];
   }
 
-  checkRegistration(flow: McpOAuthFlow, coordinator: McpOAuthCoordinator): void {
+  checkRegistration(flow: McpOAuthFlow, coordinator: McpOAuthCoordinator, phase: 'registration' | 'authorize'): void {
     const uris = this.registeredRedirects();
     if (!uris.length || uris.includes(flow.redirectUrl) || uris.includes(OAUTH_LOOPBACK_REDIRECT.address())) return;
     if (this.replacement || this.cancelled) throw new UnauthorizedError('OAuth redirect URI mismatch after registration');
@@ -164,7 +171,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
         }
       },
     );
-    throw new OAuthError(OAuthErrorCode.InvalidClient, 'OAuth redirect URI mismatch');
+    if (phase === 'authorize') throw new OAuthError(OAuthErrorCode.InvalidClient, 'OAuth redirect URI mismatch');
   }
 
   private restoreRegistration(attempt: RegistrationAttempt): void {
@@ -202,7 +209,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   tokens(): OAuthTokens | undefined {
-    return this.replacement ? undefined : this.readJson<OAuthTokens>('tokens');
+    return this.replacement || this.rejectedTokens ? undefined : this.readJson<OAuthTokens>('tokens');
   }
 
   saveTokens(tokens: OAuthTokens): void {
@@ -219,6 +226,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
       throw error;
     }
     this.replacement = undefined;
+    this.rejectedTokens = undefined;
     this.onSaveTokens?.(tokens);
   }
 
@@ -278,8 +286,18 @@ export class McpOAuthProvider implements OAuthClientProvider {
 
   invalidateCredentials(scope: McpOAuthCredentialScope): void {
     if (scope === 'client' || scope === 'tokens') {
-      if (!this.allowInteractiveRedirect()) throw new UnauthorizedError('Interactive OAuth recovery deferred');
+      if (!this.allowInteractiveRedirect()) {
+        if (scope === 'tokens') this.onInvalidateTokens?.();
+        throw new UnauthorizedError('Interactive OAuth recovery deferred');
+      }
       if (this.replacement || this.cancelled) return;
+      // invalid_grant consumes the SDK's only retry. On that pass bind and
+      // validate before returning clientInformation, while DCR is still possible.
+      if (scope === 'tokens' && this.beforeClientMetadata && this.tokens()?.refresh_token && this.readClientInformation()) {
+        this.rejectedTokens = this.secureStorage.get(this.keyFor('tokens'));
+        this.onInvalidateTokens?.();
+        return;
+      }
     }
     const issuer = this.authorizationServerIssuer();
     const kinds = scope === 'all' ? ['tokens', 'client-info', 'code-verifier', 'discovery'] as const : [this.kindForScope(scope)];
@@ -436,7 +454,7 @@ export function createOAuthProviderForServer(
         throw new UnauthorizedError('Interactive OAuth authorization deferred until user initiates sign-in');
       }
       const flow = await ensureFlow(provider.authorizationServerIssuer());
-      provider.checkRegistration(flow, coordinator);
+      provider.checkRegistration(flow, coordinator, 'authorize');
       return flow.state;
     },
     onRedirectToAuthorization: async (authUrl) => {
@@ -455,7 +473,8 @@ export function createOAuthProviderForServer(
       if (options?.allowInteractiveRedirect && !options.allowInteractiveRedirect()) {
         throw new UnauthorizedError('Interactive OAuth registration deferred until user initiates sign-in');
       }
-      await ensureFlow(provider.authorizationServerIssuer());
+      const flow = await ensureFlow(provider.authorizationServerIssuer());
+      provider.checkRegistration(flow, coordinator, 'registration');
     },
     ...(options?.onSaveTokens ? { onSaveTokens: options.onSaveTokens } : {}),
     ...(options?.onInvalidateTokens ? { onInvalidateTokens: options.onInvalidateTokens } : {}),

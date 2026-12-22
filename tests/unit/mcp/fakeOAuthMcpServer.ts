@@ -164,7 +164,9 @@ export async function startFakeOAuthMcpServer(
       const refreshing = form.get('grant_type') === 'refresh_token';
       if (refreshing) refreshCount += 1;
       if (failTokenEndpoint) return json(res, 503, { error: 'server_error' });
-      const scope = refreshing && form.has('refresh_token') ? 'read' : codes.get(form.get('code') ?? '');
+      const scope = refreshing
+        ? form.get('refresh_token') === 'refresh' ? 'read' : undefined
+        : codes.get(form.get('code') ?? '');
       if (scope === undefined) return json(res, 400, { error: 'invalid_grant' });
       const accessToken = `at-${tokens.size + 1}`;
       tokens.set(accessToken, scope);
