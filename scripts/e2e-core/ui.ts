@@ -136,6 +136,20 @@ export async function currentPermissionCard(page: Page): Promise<CardLocator | n
     : null;
 }
 
+/** Keep every lookup on the request pinned by currentPermissionCard. */
+export async function openCommandDetails(card: CardLocator): Promise<Locator | undefined> {
+  const selector = '[data-testid="permission-command-details"]';
+  const details = card.locator(selector);
+  if (!await details.count()) return;
+  if (await details.getAttribute('open', { timeout: 10_000 }) === null) {
+    await details.locator(':scope > summary').click({ timeout: 10_000 });
+  }
+  await card.locator(`${selector}[open]`).waitFor({ state: 'attached', timeout: 10_000 });
+  // React removes truncation on toggle, after the browser sets open.
+  await details.getByTestId('permission-command-fold').waitFor({ state: 'detached', timeout: 10_000 });
+  return details;
+}
+
 /** 「允许」「不允许」要整词匹配：按子串找「允许」会同时命中「不允许」。 */
 function cardButton(card: CardLocator, label: string): ReturnType<CardLocator['getByRole']> {
   return card.getByRole('button', { name: label, exact: label === '允许' || label === '不允许' });
@@ -160,6 +174,7 @@ export const realDataDir = (): string => path.join(os.homedir(), '.code-agent');
 export async function clickCardButton(page: Page, label: string, card?: CardLocator): Promise<void> {
   card ??= (await currentPermissionCard(page)) ?? undefined;
   if (!card) throw new Error('审批卡已离开页面');
+  await openCommandDetails(card);
   const before = await card.innerText({ timeout: 10_000 });
   if (!DENY_LABELS.includes(label) && before.includes(realDataDir())) {
     for (const deny of DENY_LABELS) {
