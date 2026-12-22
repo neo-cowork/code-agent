@@ -177,6 +177,7 @@ export interface TraceEventDataMap {
         finalArtifacts: string[];
       };
   request_manifest: {
+    programmatic?: import('./contextAssembly/programmaticToolPlan').PlanDiagnostics;
     requestId: string;
     messageRefs: RequestManifestMessageRef[];
     toolSchemaHash: string;

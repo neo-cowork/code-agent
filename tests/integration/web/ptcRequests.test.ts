@@ -33,8 +33,8 @@ const model = { provider: 'custom', model: 'stub-history' };
 const digest = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
 const prompt = 'Summarize the weekly review.';
 
-it.each(['desktop', 'web', 'chat', 'run'])(
-  'captures the closed %s request at HTTP egress',
+it.each(['desktop', 'web', 'chat', 'run', 'role', 'strict', 'guest', 'background'])(
+  'preserves the closed %s request byte for byte at HTTP egress in shadow mode',
   async (surface) => {
     const root = process.env.PTC_CAPTURE_ROOT
       ? path.join(process.env.PTC_CAPTURE_ROOT, 'isolated-' + surface)
@@ -131,6 +131,38 @@ it.each(['desktop', 'web', 'chat', 'run'])(
         const app = new AgentAppServiceImpl(()=>tm,()=>configService,()=>id,()=>{});
         await app.sendMessage({sessionId:id,content:process.env.TEST_PROMPT,context:{workingDirectory}});
       }`;
+      const scoped = `
+      import { AgentLoop } from './src/host/agent/agentLoop';
+      import { ToolExecutor } from './src/host/tools/toolExecutor';
+      import { initConfigService } from './src/host/services/core/configService';
+      import { initDatabase } from './src/host/services/core/databaseService';
+      import { getProtocolRegistry } from './src/host/tools/protocolRegistry';
+      async function main() {
+        const service = initConfigService();
+        await service.initialize();
+        await initDatabase();
+        getProtocolRegistry();
+        const { SURFACE, TEST_PROMPT, CODE_AGENT_WORKING_DIR: workingDirectory } = process.env;
+        const loop = new AgentLoop({
+          sessionId: 'ptc-scope', workingDirectory, onEvent: observe,
+          modelConfig: { ...${JSON.stringify(model)}, ...service.getSettings().models.providers.custom },
+          toolExecutor: new ToolExecutor({ workingDirectory, requestPermission: async () => false }),
+          messages: [{ id:'user-1', role:'user', content:TEST_PROMPT, timestamp:Date.now() }],
+          enableToolDeferredLoading: true,
+          agentId: SURFACE === 'role' ? 'explore' : undefined,
+          unattendedTurn: SURFACE === 'background',
+          ...(SURFACE === 'guest' ? {channelGuest:{senderId:'test-guest'}, allowedToolNames:['Read']} : {}),
+        });
+        loop.ctx.turn.beginRun(TEST_PROMPT);
+        loop.ctx.turn.beginTurn('iteration-1','span-1');
+        if (SURFACE === 'strict') loop.ctx.turn.setSkillToolBoundary({
+          skillName:'fixture', strict:true, allowedTools:['Read','Glob'],
+        });
+        await loop.contextAssembly.inference();
+        const manifest=loop.ctx.turnTrace.getEvents().find(event=>event.type==='request_manifest');
+        console.log('SCOPE',manifest?.data.programmatic?.mode,manifest?.data.programmatic?.offReason);
+      }`;
+      const isScoped = ['role','strict','guest','background'].includes(surface);
       const cli = `
       import {initializeCLIServices} from './src/cli/bootstrap';
       import {createCLIAgent} from './src/cli/adapter';
@@ -148,7 +180,7 @@ it.each(['desktop', 'web', 'chat', 'run'])(
               stdin: {
                 resolveDir: repo,
                 contents:
-                  (surface === 'desktop' ? desktop : cli) +
+                  (surface === 'desktop' ? desktop : isScoped ? scoped : cli) +
                   `
       function observe(event) {
         const strategy=event.data?.modelDecision?.toolStrategy;
@@ -163,152 +195,173 @@ it.each(['desktop', 'web', 'chat', 'run'])(
         outfile: bundle,
         banner: { js: "require('node:test').mock.timers.enable({apis:['Date'],now:1797552000000});" },
       });
-      mkdirSync(data, { recursive: true });
-      mkdirSync(workspace);
-      const folder = realpathSync(workspace);
       const providerUrl = `http://127.0.0.1:${await listen(provider)}`;
       const portProbe = createServer();
       const port = await listen(portProbe);
       await close(portProbe);
 
-      writeFileSync(
-        path.join(data, 'config.json'),
-        JSON.stringify({
-          models: {
-            default: model.provider,
-            defaultProvider: model.provider,
-            providers: {
-              custom: {
-                enabled: true,
-                apiKey: 'local-test-key',
-                model: model.model,
-                baseUrl: `${providerUrl}/v1`,
+      let baseline: Buffer | undefined;
+      for (const mode of [undefined, '0', 'shadow']) {
+        captures.length = 0;
+        decisions = '';
+        mkdirSync(data, { recursive: true });
+        mkdirSync(workspace);
+        const folder = realpathSync(workspace);
+        writeFileSync(
+          path.join(data, 'config.json'),
+          JSON.stringify({
+            models: {
+              default: model.provider,
+              defaultProvider: model.provider,
+              providers: {
+                custom: {
+                  enabled: true,
+                  apiKey: 'local-test-key',
+                  model: model.model,
+                  baseUrl: `${providerUrl}/v1`,
+                },
+              },
+              routing: { code: model, fast: model, vision: model },
+              taskStrategy: {
+                mode: 'manual',
+                defaultProfile: 'main',
+                profiles: { main: model },
+                fallback: { enabled: false, allowCrossProvider: false },
               },
             },
-            routing: { code: model, fast: model, vision: model },
-            taskStrategy: {
-              mode: 'manual',
-              defaultProfile: 'main',
-              profiles: { main: model },
-              fallback: { enabled: false, allowCrossProvider: false },
+            cloud: { enabled: false, warmupOnInit: false },
+            cloudApi: { url: providerUrl },
+            connectors: { enabledNative: [] },
+            // Override the default remote MCPs so their availability cannot delay run startup.
+            mcp: {
+              servers: ['deepwiki', 'context7', 'firecrawl'].map((name) => ({
+                name,
+                enabled: false,
+                type: 'http-streamable',
+                serverUrl: providerUrl,
+              })),
             },
-          },
-          cloud: { enabled: false, warmupOnInit: false },
-          cloudApi: { url: providerUrl },
-          connectors: { enabledNative: [] },
-          // Override the default remote MCPs so their availability cannot delay run startup.
-          mcp: {
-            servers: ['deepwiki', 'context7', 'firecrawl'].map((name) => ({
-              name,
-              enabled: false,
-              type: 'http-streamable',
-              serverUrl: providerUrl,
-            })),
-          },
-        }),
-      );
-      writeFileSync(path.join(data, '.env'), '');
-      for (const name of ['.last-db-backup', '.last-integrity-check', '.last-vacuum']) {
-        writeFileSync(path.join(data, name), String(Date.now()));
-      }
-      const token = randomUUID();
-      writeFileSync(path.join(root, '.dev-token'), token, { mode: 0o600 });
-      const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, SURFACE: surface, TEST_PROMPT: prompt };
-      Object.assign(env, {
-        HOME: home,
-        CODE_AGENT_HOME: home,
-        CODE_AGENT_DATA_DIR: data,
-        CODE_AGENT_WORKING_DIR: folder,
-        NODE_PATH: path.join(repo, 'node_modules'),
-        AGENT_NEO_BUNDLED_RUNTIME_ROOT: repo,
-        NODE_ENV: 'development',
-        VITEST: 'false',
-        CODE_AGENT_E2E: '0',
-        CODE_AGENT_E2E_LOCAL_AGENT_MODEL: '0',
-        CODE_AGENT_CLI_MODE: 'true',
-        CODE_AGENT_WEB_MODE: surface === 'web' ? 'true' : 'false',
-        CODE_AGENT_BOOT_SMOKE: '1',
-        CODE_AGENT_NOTIFICATION_DRY_RUN: '1',
-        CODE_AGENT_DISABLE_RENDERER_HOT_UPDATE: '1',
-        // Use the shell-spawn path so the test server never kills an existing port holder.
-        CODE_AGENT_SERVICE_MODE: '0',
-        CODE_AGENT_TAURI_BOOT_TOKEN: randomUUID(),
-        WEB_HOST: '127.0.0.1',
-        WEB_PORT: String(port),
-        CUSTOM_PROVIDER_API_KEY: 'local-test-key',
-        SUPABASE_URL: 'http://127.0.0.1:1',
-        SUPABASE_ANON_KEY: 'local-test-anon',
-        NEO_DISABLE_TELEMETRY: '1',
-      });
-      const base = `http://127.0.0.1:${port}/api`;
-      const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-      const post = async (route: string, body: unknown): Promise<Response> =>
-        fetch(base + route, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(body),
-          signal: AbortSignal.any([requests.signal, AbortSignal.timeout(budget * 6)]),
-        });
-      async function start() {
-        child = spawn(process.execPath, [bundle], {
-          cwd: root,
-          env,
-          stdio: ['pipe', 'pipe', 'pipe'],
-        });
-        child.stdout?.on('data', (chunk: Buffer) => {
-          decisions += String(chunk);
-        });
-        child.stderr?.resume();
-
-        if (surface !== 'web') return;
-        await vi.waitFor(
-          async () => {
-            const response = await fetch(base + '/health', { headers, signal: AbortSignal.timeout(budget) });
-            expect(response.ok).toBe(true);
-          },
-          { timeout: budget * 6 },
+          }),
         );
-      }
+        writeFileSync(path.join(data, '.env'), '');
+        for (const name of ['.last-db-backup', '.last-integrity-check', '.last-vacuum']) {
+          writeFileSync(path.join(data, name), String(Date.now()));
+        }
+        const token = randomUUID();
+        writeFileSync(path.join(root, '.dev-token'), token, { mode: 0o600 });
+        const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, SURFACE: surface, TEST_PROMPT: prompt };
+        Object.assign(env, {
+          HOME: home,
+          CODE_AGENT_HOME: home,
+          CODE_AGENT_DATA_DIR: data,
+          CODE_AGENT_WORKING_DIR: folder,
+          NODE_PATH: path.join(repo, 'node_modules'),
+          AGENT_NEO_BUNDLED_RUNTIME_ROOT: repo,
+          NODE_ENV: 'development',
+          VITEST: 'false',
+          CODE_AGENT_E2E: '0',
+          CODE_AGENT_E2E_LOCAL_AGENT_MODEL: '0',
+          CODE_AGENT_CLI_MODE: 'true',
+          CODE_AGENT_WEB_MODE: surface === 'web' ? 'true' : 'false',
+          CODE_AGENT_BOOT_SMOKE: '1',
+          CODE_AGENT_NOTIFICATION_DRY_RUN: '1',
+          CODE_AGENT_DISABLE_RENDERER_HOT_UPDATE: '1',
+          // Use the shell-spawn path so the test server never kills an existing port holder.
+          CODE_AGENT_SERVICE_MODE: '0',
+          CODE_AGENT_TAURI_BOOT_TOKEN: randomUUID(),
+          WEB_HOST: '127.0.0.1',
+          WEB_PORT: String(port),
+          CUSTOM_PROVIDER_API_KEY: 'local-test-key',
+          SUPABASE_URL: 'http://127.0.0.1:1',
+          SUPABASE_ANON_KEY: 'local-test-anon',
+          NEO_DISABLE_TELEMETRY: '1',
+        });
+        const base = `http://127.0.0.1:${port}/api`;
+        const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+        const post = async (route: string, body: unknown): Promise<Response> =>
+          fetch(base + route, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body),
+            signal: AbortSignal.any([requests.signal, AbortSignal.timeout(budget * 6)]),
+          });
+        async function start() {
+          child = spawn(process.execPath, [bundle], {
+            cwd: root,
+            env,
+            stdio: ['pipe', 'pipe', 'pipe'],
+          });
+          child.stdout?.on('data', (chunk: Buffer) => {
+            decisions += String(chunk);
+          });
+          child.stderr?.resume();
 
-      await start();
-      if (surface === 'web') {
-        const response = await post('/run', { sessionId: randomUUID(), prompt, disableAutoAgent: true });
-        expect(response.status).toBe(200);
-        const events = await response.text();
-        expect(events.includes('event: agent_complete')).toBe(true);
-        expect(events.includes('"programmaticToolCalling":"unavailable","programmaticToolCount":0,"programmaticEvidence":{"workflowExperiment":false}')).toBe(true);
+          if (surface !== 'web') return;
+          await vi.waitFor(
+            async () => {
+              const response = await fetch(base + '/health', { headers, signal: AbortSignal.timeout(budget) });
+              expect(response.ok).toBe(true);
+            },
+            { timeout: budget * 6 },
+          );
+        }
+
+        if (mode) env.CODE_AGENT_PTC_ENABLED = mode;
+        await start();
+        if (surface === 'web') {
+          const response = await post('/run', { sessionId: randomUUID(), prompt, disableAutoAgent: true });
+          expect(response.status).toBe(200);
+          const events = await response.text();
+          expect(events.includes('event: agent_complete')).toBe(true);
+          expect(events.includes('"programmaticToolCalling":"unavailable","programmaticToolCount":0,"programmaticEvidence":{"workflowExperiment":false}')).toBe(true);
+        }
+        await vi.waitFor(
+          () => {
+            if (child?.exitCode) return;
+            expect(captures.length).toBeGreaterThan(0);
+            if (isScoped) expect(decisions.includes('SCOPE ' + (mode === 'shadow'
+              ? 'shadow ' + (surface === 'guest' || surface === 'background' ? 'scope' : 'parent')
+              : 'off configuration'))).toBe(true);
+            if (surface === 'desktop') expect(decisions.includes('STRATEGY unavailable 0 false')).toBe(true);
+          },
+          { timeout: budget * 4 },
+        );
+        if (child?.exitCode) throw new Error('isolated host failed');
+        await stop();
+        const raw = captures[0];
+        expect(captures).toHaveLength(1);
+        if (baseline) expect(raw.equals(baseline)).toBe(true);
+        expect(raw.includes('run_code') || raw.includes('ReadPage') || raw.includes('GlobPage')).toBe(false);
+        baseline = raw;
+        const body = JSON.parse(raw.toString());
+        const tools = body.tools.map((t: { function: { name: string } }) => t.function.name);
+        expect(tools).toContain('Read');
+        expect(tools).not.toContain('run_code');
+        expect(tools).not.toContain('workflow');
+        if (surface === 'guest') expect(tools).toEqual(['Read']);
+        if (surface === 'strict') expect(tools).toEqual(['Glob','Read']);
+        if (surface === 'role') expect(tools).not.toContain('Write');
+        if (surface === 'background') expect(tools).not.toContain('AskUserQuestion');
+        if (surface === 'chat') expect(tools).toContain('AskUserQuestion');
+        if (surface === 'run') expect(tools).not.toContain('AskUserQuestion');
+        const summary = {
+          surface,
+          bytes: raw.length,
+          sha256: digest(raw),
+          tools,
+          toolHash: digest(JSON.stringify(body.tools)),
+          cacheFields: [...new Set([...raw.toString().matchAll(/"(\w*cache\w*)":/gi)].map((m) => m[1]))],
+        };
+        if (process.env.PTC_CAPTURE_ROOT && !mode)
+          writeFileSync(path.join(process.env.PTC_CAPTURE_ROOT, surface + '.json'), JSON.stringify(summary) + '\n');
+        rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+        rmSync(workspace, { recursive: true, force: true, maxRetries: 5 });
       }
-      await vi.waitFor(
-        () => {
-          if (child?.exitCode) throw new Error('isolated host failed');
-          expect(captures.length).toBeGreaterThan(0);
-          if (surface === 'desktop') expect(decisions.includes('STRATEGY unavailable 0 false')).toBe(true);
-        },
-        { timeout: budget * 4 },
-      );
-      const raw = captures[0];
-      const body = JSON.parse(raw.toString());
-      const tools = body.tools.map((t: { function: { name: string } }) => t.function.name);
-      expect(tools).toContain('Read');
-      expect(tools).not.toContain('run_code');
-      expect(tools).not.toContain('workflow');
-      if (surface === 'chat') expect(tools).toContain('AskUserQuestion');
-      if (surface === 'run') expect(tools).not.toContain('AskUserQuestion');
-      const summary = {
-        surface,
-        bytes: raw.length,
-        sha256: digest(raw),
-        tools,
-        toolHash: digest(JSON.stringify(body.tools)),
-        cacheFields: [...new Set([...raw.toString().matchAll(/"(\w*cache\w*)":/gi)].map((m) => m[1]))],
-      };
-      if (process.env.PTC_CAPTURE_ROOT)
-        writeFileSync(path.join(process.env.PTC_CAPTURE_ROOT, surface + '.json'), JSON.stringify(summary) + '\n');
     } finally {
       requests.abort();
       await stop();
       await close(provider);
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     }
   },
   budget * 12,

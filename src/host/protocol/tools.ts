@@ -101,6 +101,14 @@ export interface ToolDescriptionContext extends SharedToolDescriptionContext {
 }
 
 export interface ToolSchema {
+  /** Host-only. Omitted means direct calls only. */
+  readonly programmatic?: {
+    readonly caller: 'run_code';
+    readonly version: number;
+    readonly scope: 'workspace';
+    readonly effect: 'read';
+    readonly signature: string;
+  };
   readonly name: string;
   readonly description: string;
   /** 动态描述，运行时计算（例如注入当前日期）。有则优先于 description */

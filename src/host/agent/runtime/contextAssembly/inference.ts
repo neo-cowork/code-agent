@@ -1,6 +1,7 @@
 import { cloudBudgetReason } from '../../../../shared/i18n/cloudBudget';
 import { CloudBudgetError } from '../../../services/cloudRun/cloudBudget';
 import { createInferenceStream } from './inferenceStream';
+import { beginToolPlanning } from './programmaticToolPlan';
 import { assertInputTokenBudget } from './inferenceInputBudget';
 import { cloudSingleRequestOptions, observeCloudRequest, trackCloudRequest } from '../../../services/cloudRun/cloudObservation';
 import { noteFirstModelRequestPhase } from '../firstModelRequestWatch';
@@ -114,7 +115,7 @@ const ARTIFACT_REPAIR_COMPACT_WRITE_RETRY_MAX_TOKENS = 8_192;
 
 // Main chat, vision and Max Mode share this gate. Default to AI SDK, falling back to
 // modelRouter for unsupported engines or an explicit CODE_AGENT_MODEL_ENGINE=legacy.
-async function runEngineInference(
+async function dispatchEngine(
   ctx: ContextAssemblyCtx,
   messages: ModelMessage[],
   tools: ToolDefinition[],
@@ -326,6 +327,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   // 事件回复工具（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：只有绑定了本批入站事件
   // 目的地的事件 run 会话注入 reply_to_event；其余会话剥掉（'all' 模式兜底），零污染。
   tools = withEventReplyTools(tools, ctx.runtime.sessionId);
+  const planning = beginToolPlanning(ctx, tools);
   tools = filterToolDefinitionsByWorkbenchScope(tools, ctx.runtime.toolScope);
   // opt-in 严格工具集：strict-toolset skill（edit-role/create-role）激活时，把可见工具集
   // 硬收缩到其 allowedTools，防止模型抓 core 的 Edit/Write 绕过 skill 流程。非 strict 不受影响。
@@ -399,6 +401,17 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
 
   const langfuse = getLangfuseService();
   const llmCallId = `llm-${ctx.runtime.stats.traceId}-${Date.now()}`;
+  const runEngineInference: typeof dispatchEngine = !planning.shadow ? dispatchEngine
+    : async (context, messages, definitions, config, stream, signal, options) => {
+      const { provider, model } = config;
+      const attempt = planning.observe({
+        requestId: llmCallId, provider, model, messages, tools: definitions,
+        supportsTool: context.runtime.modelRouter.getModelInfo(provider, model)?.supportsTool !== false,
+      }, options);
+      const result = await dispatchEngine(context, messages, definitions, config, stream, signal, attempt.options);
+      attempt.bind(result.toolCalls ?? []);
+      return result;
+    };
   const startTime = new Date();
 
   const inputSummary = modelMessages.map(m => ({
@@ -672,6 +685,12 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       capArtifactRepairMaxTokens(ctx, effectiveConfig),
       ctx.runtime.inferenceOptions,
     );
+    const toolPlan = planning.plan({
+      requestId: llmCallId, provider: requestConfig.provider, model: requestConfig.model,
+      messages: modelMessages, tools: effectiveTools,
+      supportsTool: ctx.runtime.modelRouter.getModelInfo(requestConfig.provider, requestConfig.model)?.supportsTool !== false,
+    });
+    effectiveTools = toolPlan.tools;
     assertInputTokenBudget(modelMessages, effectiveTools, ctx.runtime.inferenceOptions);
     requestConfigForRetry = requestConfig;
     const stopArtifactProgress = startArtifactModelWaitProgress(ctx, {
@@ -695,7 +714,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         ...(streamReconnectMax !== undefined ? { streamReconnectMax } : {}),
       };
       if (ctx.runtime.cachePromptSample) ctx.runtime.cachePromptSample.toolsFingerprint = fingerprintToolTable(effectiveTools);
-      requestManifestData = recordRequestManifest(ctx, { requestId: llmCallId, messages: modelMessages, assembledMessages: builtModelMessages, tools: effectiveTools, requestConfig });
+      requestManifestData = recordRequestManifest(ctx, { requestId: llmCallId, messages: modelMessages, assembledMessages: builtModelMessages, tools: effectiveTools, requestConfig, programmatic: toolPlan.diagnostics });
       // 这次模型调用的整个生命周期（prepared → dispatched → succeeded/abandoned）
       // 收在一处：没跑完也必须给终态，否则轮次收尾时 Durable Run 会因为「留着未了结
       // 的操作」把一次成功的轮次报成运行失败。

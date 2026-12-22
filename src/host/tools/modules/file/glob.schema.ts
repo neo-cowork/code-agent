@@ -1,8 +1,16 @@
 // Schema-only file (P0-7 方案 A — single source of truth)
+import { SCRIPT_RUNTIME } from '../../../../shared/constants/scriptRuntime';
 import type { ToolSchema } from '../../../protocol/tools';
 
 export const globSchema: ToolSchema = {
   name: 'Glob',
+  programmatic: {
+    caller: SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
+    version: SCRIPT_RUNTIME.PROGRAMMATIC_VERSION,
+    scope: 'workspace',
+    effect: 'read',
+    signature: 'Glob(input: { pattern: string, path?: string, offset?: number, limit?: number }): Promise<GlobPage>',
+  },
   description:
     'Discover unknown paths by pattern. Skip Glob when target files are already named or read. ' +
     "Returns matched paths. " +

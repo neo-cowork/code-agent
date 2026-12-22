@@ -32,6 +32,7 @@ import { isBashToolName } from '../toolNames';
 import { getConfigService } from '../../services/core/configService';
 import { hasConfiguredExternalSearchCredential } from '../../services/search/searchSourceRegistry';
 import { estimateTokens } from '../../context/tokenEstimator';
+import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
 import { DEFERRED_TOOL_LOADING } from '../../../shared/constants/tools';
 import type { InjectedToolSchema } from '../../services/toolSearch/singleInjectionCeiling';
 import { measureSentToolTokens } from '../../services/toolSearch/sentToolSchema';
@@ -75,11 +76,17 @@ function resolveToolDescription(
   return cloudDescription || dynamicDescription || staticDescription;
 }
 
+const origins = new WeakMap<ToolDefinition, ToolSchema>();
+
+export function definitionOrigin(definition: ToolDefinition): ToolSchema | undefined {
+  return origins.get(definition);
+}
+
 /**
  * 把 protocol ToolSchema 映射成 ToolDefinition，合并 cloud meta。
  * description 优先级: cloud || dynamicDescription(context) || static schema.description
  */
-function schemaToDefinition(
+export function schemaToDefinition(
   schema: ToolSchema,
   cloudMeta: Record<string, { description?: string }>,
   descriptionContext?: ToolDescriptionContext,
@@ -90,7 +97,7 @@ function schemaToDefinition(
     schema.dynamicDescription?.(descriptionContext),
     schema.description,
   );
-  return {
+  const definition: ToolDefinition = {
     name: schema.name,
     description,
     inputSchema: schema.inputSchema as unknown as ToolDefinition['inputSchema'],
@@ -106,6 +113,8 @@ function schemaToDefinition(
     requiresUserPresence: schema.requiresUserPresence === true,
     aliases: schema.aliases ? [...schema.aliases] : undefined,
   };
+  origins.set(definition, schema);
+  return definition;
 }
 
 /**
@@ -184,7 +193,7 @@ export function getLoadedDeferredToolDefinitions(
 
   const mcpDefinitions = getMCPClient()
     .getToolDefinitions()
-    .filter((definition) => loadedNames.has(definition.name));
+    .filter((definition) => loadedNames.has(definition.name) && definition.name.trim().toLowerCase() !== SCRIPT_RUNTIME.PROGRAMMATIC_PARENT);
 
   return [...protocolDefinitions, ...mcpDefinitions];
 }
@@ -471,6 +480,7 @@ export function getDeferredToolsSummary(
  * @returns ToolDefinition 或 undefined（未注册）
  */
 export function getToolDefinitionWithCloudMeta(name: string): ToolDefinition | undefined {
+  if (name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT) return undefined;
   const schemas = getProtocolToolSchemas();
   const schema = findSchemaByName(schemas, name);
   if (!schema) {
@@ -489,7 +499,7 @@ export function getAllToolDefinitions(
   const cloudToolMeta = getCloudConfigService().getAllToolMeta();
   return [
     ...getProtocolToolSchemas().map((schema) => schemaToDefinition(schema, cloudToolMeta, descriptionContext)),
-    ...getMCPClient().getToolDefinitions(),
+    ...getMCPClient().getToolDefinitions().filter(tool => tool.name.trim().toLowerCase() !== SCRIPT_RUNTIME.PROGRAMMATIC_PARENT),
   ];
 }
 

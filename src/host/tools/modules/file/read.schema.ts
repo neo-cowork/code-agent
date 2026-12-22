@@ -1,8 +1,16 @@
 // Schema-only file (P0-7 方案 A — single source of truth)
+import { SCRIPT_RUNTIME } from '../../../../shared/constants/scriptRuntime';
 import type { ToolSchema } from '../../../protocol/tools';
 
 export const readSchema: ToolSchema = {
   name: 'Read',
+  programmatic: {
+    caller: SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
+    version: SCRIPT_RUNTIME.PROGRAMMATIC_VERSION,
+    scope: 'workspace',
+    effect: 'read',
+    signature: 'Read(input: { file_path: string, offset?: number, limit?: number }): Promise<ReadPage>',
+  },
   description:
     'Read named files directly by workspace-relative or absolute path. No Glob first. Never Bash cat/head/tail. Count lines excluding the empty row added by a final newline. ' +
     'One value/version: limit=20, default 2000 is wrong. Grep this file, never the repo. ' +
