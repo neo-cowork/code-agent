@@ -27,6 +27,19 @@ const REPLAYED: Array<[string, string]> = [
   [`读一下${u}/的标题是什么？`, `${u}/`],
 ];
 
+/** Each pairs with a background request below: the same words name part of the page here. */
+const NAMED_PARTS: string[] = [
+  `${u} 上的按钮写了什么？`, `${u} 登录按钮在哪？`, `${u} 下载报告要钱吗？`, `${u} 说点击按钮后会怎样？`,
+  `Tell me the title and submit button text on ${u}`, `Tell me the author and research findings on ${u}`,
+];
+
+/** The whole host is kept: full-width letters are part of it, and so is a later label. */
+const HOSTS: Array<[string, string]> = [
+  ['What is the title of https://example.co\uFF4D/article?', `${u}/article`],
+  ['What is the title of https://example.co\u4E2D\u6587.\u4E2D\u56FD/article?', new URL('https://example.co\u4E2D\u6587.\u4E2D\u56FD/article').href],
+  [`读一下${u}的第1.2节写了什么？`, u],
+];
+
 /** Written before the decision was rewritten. What they ask about appears nowhere in the source. */
 const UNSEEN: string[] = [
   `${u} 推荐了几本书？`, `请翻译 ${u} 的配料表。`, `${u} 写的保修期有多长？`, `概括一下 ${u} 的获奖名单`,
@@ -38,7 +51,7 @@ const UNSEEN: string[] = [
 ];
 
 export const PAGE_QUESTIONS: Array<[string, string]> = [
-  ...REPLAYED, ...UNSEEN.map((question): [string, string] => [question, u]),
+  ...REPLAYED, ...HOSTS, ...[...UNSEEN, ...NAMED_PARTS].map((question): [string, string] => [question, u]),
 ];
 
 /** Work beyond one static read. These stay on the background route. */
@@ -46,4 +59,8 @@ export const BACKGROUND_REQUESTS: string[] = [
   `请总结 ${u} 列出的前三个网页的内容`, `看看 ${u} 的标题和所有子页面的第一段`,
   `What is the name of the author of ${u} and sign in for me`, `打开 ${u} 点击登录`,
   `看看 ${u} 里有没有“登录”这个词，有的话点击它`, `Does ${u} contain the word "submit"? If it does, submit the form.`,
+  `打开 ${u}，点击按钮后告诉我出现了什么`, `打开 ${u}，点击会员中心，告诉我写了什么`, `打开 ${u}，刷新页面，告诉我标题`,
+  `打开 ${u}，填写地址后告诉我运费`, `打开 ${u}，下载报告，告诉我结论`, `看看 ${u}，核实是否准确`,
+  `Open ${u}, click links and tell me what they say`, `Open ${u}, refresh page and tell me the title`,
+  `Open ${u}, submit form and tell me the result`, `Read ${u} and send results to my boss`,
 ];

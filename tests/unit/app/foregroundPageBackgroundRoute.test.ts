@@ -51,6 +51,7 @@ afterEach(() => {
 
 it.each([
   ['clicks', 'Open ' + url + ' and click the "Learn more" link, then tell me where it goes.'],
+  ['a click named only by its control', '打开 ' + url + '，点击按钮后告诉我出现了什么'],
   ['form input', 'Go to ' + url + ' and fill in the contact form with my name.'],
   ['login', 'Log in to ' + url + ' with my account and tell me my order status.'],
   ['live rendering', 'Render ' + url + ' with JavaScript and tell me what appears after it loads.'],
