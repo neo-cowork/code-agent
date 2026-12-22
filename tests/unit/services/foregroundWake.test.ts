@@ -1139,6 +1139,21 @@ describe('foreground task-result wake', () => {
       await runWakeCase('生成 game.html，禁止新建 draft.pdf。', true, [], ['draft.pdf']);
       await runWakeCase('生成 game.html 和 absent.mp4，不要同时生成 draft.pdf。', true, ['absent.mp4'], ['draft.pdf']);
       await runWakeCase('生成 game.html 和 absent.mp4 和 `report.pdf`。', true, ['absent.mp4', 'report.pdf']);
+
+      // R10-I1~I6 wake parity
+      await runWakeCase('生成 game.html，不要覆盖原文件，文件名为 moon.mp4。', true, [], ['moon.mp4']);
+      await runWakeCase('生成 game.html，不要修改原视频，视频路径为 moon.mp4。', true, [], ['moon.mp4']);
+      await runWakeCase('生成 game.html，检查原视频，文件名为 moon.mp4。', true, [], ['moon.mp4']);
+      await runWakeCase('验证 ./guide.html，不修改原文件，输出测试报告。文件名为 report.pdf。', false, ['report.pdf'], ['guide.html']);
+      await runWakeCase('生成 game.html，检查文件 moon.mp4，不修改原文件。', true, [], ['moon.mp4']);
+      await runWakeCase('生成 game.html，检查文件（moon.mp4，moon.png），不要修改。', true, [], ['moon.mp4', 'moon.png']);
+      await runWakeCase('生成 game.html，不要生成2026.pdf。', true, [], ['2026.pdf']);
+      await runWakeCase('生成 game.html 并生成2026.pdf。', true, ['2026.pdf'], ['并生成2026.pdf']);
+      await runWakeCase('生成 game.html 和 absent.mp4，生成后请不要修改 absent.mp4。', true, ['absent.mp4']);
+      await runWakeCase('生成 game.html 和 absent.mp4，生成后不要修改原文件（moon.mp4，moon.png）。', true, ['absent.mp4'], ['moon.mp4', 'moon.png']);
+      await runWakeCase('生成 game.html，moon.mp4 也不要覆盖。', true, [], ['moon.mp4']);
+      await runWakeCase('生成 game.html 和 absent.mp4，禁止覆盖 moon.mp4。', true, ['absent.mp4'], ['moon.mp4']);
+      await runWakeCase('生成 game.html，另附测试报告 report.pdf，不要附上草稿 draft.pdf。', true, ['report.pdf'], ['draft.pdf']);
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
