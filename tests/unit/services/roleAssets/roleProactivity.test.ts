@@ -1,4 +1,3 @@
-import { inferAdvanceGoalProposalFromWake } from '../../../../src/host/services/roleAssets/roleWakeAdvanceInference';
 import { UNATTENDED_TRUST_NOTICE } from '../../../../src/shared/unattendedTrust';
 // ============================================================================
 // Role Proactivity Tests — 醒来循环 / 预算护栏 / 空产物守卫 / event 触发链
@@ -26,7 +25,9 @@ const mockOrchestrator = vi.hoisted(() => {
   };
 });
 const mockDb = vi.hoisted(() => ({ appendUsageRecord: vi.fn() }));
-vi.mock('../../../../src/host/services/core/databaseService', () => ({ getDatabase: () => mockDb }));
+vi.mock('../../../../src/host/services/core/databaseService', () => ({
+  getDatabase: () => mockDb,
+}));
 const mockLogger = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
 const mockSessionManager = vi.hoisted(() => ({
   getCurrentSessionId: vi.fn(() => null),
@@ -46,6 +47,7 @@ const mockSessionAutomation = vi.hoisted(() => ({
   recordCreated: vi.fn(async () => undefined),
   recordEvent: vi.fn(async () => undefined),
 }));
+
 vi.mock('../../../../src/host/config/configPaths', () => ({
   getUserConfigDir: () => mockConfigDir.dir,
   getAgentsMdDir: () => ({ user: path.join(mockConfigDir.dir, 'agents') }),
@@ -56,20 +58,26 @@ vi.mock('../../../../src/host/platform', () => ({
   Notification: { isSupported: () => false },
   broadcastToRenderer: vi.fn(),
 }));
+
 vi.mock('../../../../src/host/services/infra/logger', () => ({
   createLogger: () => mockLogger,
   logger: mockLogger,
 }));
-vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => mockSessionManager }));
+
+vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
+  getSessionManager: () => mockSessionManager,
+}));
 
 // settings 可变 mock：默认空（= 出厂 silent），各测试按需 opt-in
 const mockSettings = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
+
 vi.mock('../../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({ onSettingsUpdated: vi.fn(),
     getSettings: () => mockSettings.value,
     getApiKey: () => '',
   }),
 }));
+
 vi.mock('../../../../src/host/services/core/sessionDefaults', () => ({
   resolveSessionDefaultModelConfig: () => ({
     provider: 'xiaomi',
@@ -79,6 +87,7 @@ vi.mock('../../../../src/host/services/core/sessionDefaults', () => ({
     maxTokens: 4096,
   }),
 }));
+
 vi.mock('../../../../src/host/task', () => ({
   getTaskManager: () => ({
     getOrCreateCurrentOrchestrator: () => mockOrchestrator,
@@ -86,12 +95,23 @@ vi.mock('../../../../src/host/task', () => ({
     cleanup: vi.fn(),
   }),
 }));
-vi.mock('../../../../src/host/services/roleAssets/roleWriteBack', () => ({ runRoleWriteBack: mockRunRoleWriteBack }));
-vi.mock('../../../../src/host/services/sessionAutomation', () => ({ getSessionAutomationService: () => mockSessionAutomation }));
-vi.mock('@host/session/sessionEventService', () => ({ getSessionEventService: () => mockSessionEvents }));
+
+vi.mock('../../../../src/host/services/roleAssets/roleWriteBack', () => ({
+  runRoleWriteBack: mockRunRoleWriteBack,
+}));
+
+vi.mock('../../../../src/host/services/sessionAutomation', () => ({
+  getSessionAutomationService: () => mockSessionAutomation,
+}));
+
+vi.mock('@host/session/sessionEventService', () => ({
+  getSessionEventService: () => mockSessionEvents,
+}));
 
 // agentRegistry：测试角色无 frontmatter 配置 → 走 settings / 出厂默认
-vi.mock('../../../../src/host/agent/agentRegistry', () => ({ resolveAgent: () => undefined }));
+vi.mock('../../../../src/host/agent/agentRegistry', () => ({
+  resolveAgent: () => undefined,
+}));
 // 能力中心：默认无已连接源（外部增量段不进 prompt；带源行为见 roleWakeFindWork.test.ts）
 vi.mock('../../../../src/host/services/capabilities/capabilityCenterService', () => ({
   getCapabilityCenterService: () => ({ listCapabilities: async () => ({ items: [] }) }),
@@ -140,22 +160,25 @@ function freezeClockAt(hhmm: string): void {
 }
 
 /** 让 mock 会话管理器返回一次"模型醒来产出" */
-function primeWakeRun(decision: string, sessionId = 'wake-session-1', reply = '检查完毕。'): void {
+function primeWakeRun(decision: string, sessionId = 'wake-session-1'): void {
   mockSessionManager.createSession.mockResolvedValue({ id: sessionId, workingDirectory: undefined });
   mockSessionManager.getSession.mockResolvedValue({
     id: sessionId,
     messages: [
       { id: 'm1', role: 'user', content: 'wake prompt', timestamp: 1 },
-      { id: 'm2', role: 'assistant', content: `${reply}<decision>${decision}</decision>`, timestamp: 2 },
+      { id: 'm2', role: 'assistant', content: `检查完毕。<decision>${decision}</decision>`, timestamp: 2 },
     ],
   });
   mockOrchestrator.sendMessage.mockResolvedValue(undefined);
 }
 
 /** 给角色预埋一条产物履历（绕过空产物守卫） */
-async function seedProductHistory(roleId: string, summary = '完成初稿'): Promise<void> {
+async function seedProductHistory(roleId: string): Promise<void> {
   await appendRoleHistory(roleId, {
-    date: TODAY, artifactLabel: '调研报告', artifactRef: '/tmp/report.md', summary,
+    date: TODAY,
+    artifactLabel: '调研报告',
+    artifactRef: '/tmp/report.md',
+    summary: '完成初稿',
   });
 }
 
@@ -290,31 +313,6 @@ describe('roleProactivity', () => {
       expect(block).toContain('用户想听：项目进度');
       expect(block).toContain('永远别提');
       expect(stripWakeMarkup('正文。<rationale>理由</rationale><decision>suggest</decision>')).toBe('正文。');
-    });
-
-    it('从可验证待办信号推断 advance goal 提案', () => {
-      const proposal = inferAdvanceGoalProposalFromWake(
-        '我先汇报现状。<decision>report</decision>',
-        [
-          '- 2026-06-04 | 待办清单 | 下一步需要创建 DONE.md，内容写 done，并用 test -f DONE.md 验证',
-        ].join('\n'),
-      );
-
-      expect(proposal).toEqual({
-        goal: '创建 DONE.md，内容写 done，并用 test -f DONE.md 验证',
-        verify: 'test -f DONE.md',
-      });
-    });
-
-    it('模型给了 goal 提案但误标 report 时仍可升级', () => {
-      const proposal = inferAdvanceGoalProposalFromWake(
-        '需要继续推进。<goal>创建 DONE.md</goal><verify>test -f DONE.md</verify><decision>report</decision>',
-      );
-
-      expect(proposal).toEqual({
-        goal: '创建 DONE.md',
-        verify: 'test -f DONE.md',
-      });
     });
   });
 
@@ -506,29 +504,6 @@ describe('roleProactivity', () => {
       }
     });
 
-    it.each(([
-      ['待办：发票已完成。', null], ['TODO: email delivery is completed.', null],
-      ['无遗留 TODO', null], ['No remaining TODOs', null],
-      ['待办列表为空。', null], ['All TODOs were completed yesterday.', null],
-      ['待办：周报已完成。', null], ['TODO: the report is completed.', null],
-      ['待办：发送已完成的周报。', '待办：发送已完成的周报'],
-      ['TODO: verify the upload is completed.', 'TODO: verify the upload is completed.'],
-      ['尚未提交周报，附件归档（已完成）。', '尚未提交周报'],
-      ['待办：通知团队周报已完成。', '待办：通知团队周报已完成'],
-      ['TODO: notify the team that the report is completed.', 'TODO: notify the team that the report is completed.'],
-    ] as const).flatMap(([line, goal]) => ['reply', 'history'].map(source => ({ source, line, goal }))))(
-      'cadence task status in $source: $line', async ({ source, line, goal }) => {
-        await seedProductHistory(RESEARCHER, source === 'history' ? line : undefined);
-        primeWakeRun('report', 'wake-status', source === 'reply' ? line : undefined);
-        mockSessionEvents.getEventsByType.mockReturnValue([{ eventData: { status: 'met' } }]);
-        const result = await wakeRole(RESEARCHER, 'cadence');
-        expect(result.decision).toBe(goal ? 'advance' : 'report');
-        expect(mockOrchestrator.sendMessage).toHaveBeenCalledTimes(goal ? 2 : 1);
-        if (goal) expect(mockOrchestrator.sendMessage.mock.calls[1][2].goal.goal).toBe(goal);
-        else expect(result.advanceGoalStatus).toBeUndefined();
-      },
-    );
-
     it('cadence reconnect report does not advance because its diagnostic rationale says no pending work', async () => {
       await seedProductHistory(RESEARCHER);
       primeWakeRun('report', 'reconnect-report');
@@ -560,8 +535,8 @@ describe('roleProactivity', () => {
       expect(callOptions.systemInstructions).toContain(UNATTENDED_TRUST_NOTICE);
       expect(callOptions.systemInstructions.join('\n')).toContain('不可逆动作必须走审批并停车等待');
       const wakePrompt = mockOrchestrator.sendMessage.mock.calls[0][0];
-      expect(wakePrompt).toContain('出现 TODO');
-      expect(wakePrompt).toContain('必须选择 advance');
+      expect(wakePrompt).toContain('孤立的 TODO、自然语言描述或已完成的事项都不能作为推进依据');
+      expect(wakePrompt).not.toContain('必须选择 advance');
       // r2 回归钉：巡检醒来的提示词按「逐个检查产物」的多步工作流设计，15 轮是它的完整预算。
       // 字面量钉死，防止首次醒来的小预算（ROLE_ASSETS.FIRST_WAKE_MAX_ITERATIONS）再次通过共享常量砍到这里。
       expect(callOptions.maxIterations).toBe(15);
@@ -606,14 +581,14 @@ describe('roleProactivity', () => {
       expect(history.some((l) => l.includes('[goal:met]'))).toBe(true);
     });
 
-    it('report 误判但履历有可验证下一步 → 确定性升级为 advance goal run', async () => {
-      await appendRoleHistory(RESEARCHER, {
-        date: TODAY,
-        artifactLabel: '待办清单',
-        artifactRef: '/tmp/todo-list.md',
-        summary: '下一步需要创建 DONE.md，内容写 done，并用 test -f DONE.md 验证，还没做',
+    it('report 带明确目标提案 → 升级为 advance goal run', async () => {
+      await seedProductHistory(RESEARCHER);
+      primeWakeRun('report', 'wake-explicit-goal');
+      mockSessionManager.getSession.mockResolvedValue({
+        id: 'wake-explicit-goal',
+        messages: [{ id: 'm2', role: 'assistant', timestamp: 2,
+          content: '需要继续推进。<goal>创建 DONE.md</goal><verify>test -f DONE.md</verify><decision>report</decision>' }],
       });
-      primeWakeRun('report', 'wake-inferred-advance-1');
       mockSessionEvents.getEventsByType.mockReturnValue([{ eventData: { status: 'met' } }]);
 
       const result = await wakeRole(RESEARCHER, 'cadence');
@@ -622,6 +597,7 @@ describe('roleProactivity', () => {
       expect(result.advanceGoalStatus).toBe('met');
       expect(mockOrchestrator.sendMessage).toHaveBeenCalledTimes(2);
       const goalCallOptions = mockOrchestrator.sendMessage.mock.calls[1][2];
+      expect(goalCallOptions.goal.goal).toBe('创建 DONE.md');
       expect(goalCallOptions.goal.verify).toBe('test -f DONE.md');
       expect(goalCallOptions.goal.allowSwarm).toBe(false);
       const history = await loadRoleHistory(RESEARCHER, 100);

@@ -1,4 +1,4 @@
-import { inferAdvanceGoalProposalFromWake, parseAdvanceGoalProposal, type AdvanceGoalProposal } from './roleWakeAdvanceInference';
+import { parseAdvanceGoalProposal, type AdvanceGoalProposal } from './roleWakeAdvanceInference';
 import { resolveExplicitAgentOverride } from '../../agent/explicitAgentOverride';
 import { UNATTENDED_TRUST_NOTICE } from '../../../shared/unattendedTrust';
 import {
@@ -135,10 +135,14 @@ export function buildWakePrompt(
     '2. 逐个检查这些产物的现状（文件还在吗、内容有没有需要跟进的）',
     '3. 四选一决策并执行：',
     '   - 【推进 advance】产物有明确的下一步：',
-    '       · 履历或产物里出现 TODO、未完成待办、"下一步需要"、可验证的本地修复/创建/修改动作时，必须选择 advance',
-    '       · 一步就能做完 → 直接做，做完汇报',
-    '       · 需要多步推进（修复+验证、重构+测试等）→ 不要自己零散地做，改为给出一个目标提案，',
-    '         系统会为它发起一个带完成判定的正式 goal run（干完必须过验证闸才算数）：',
+    ...(trigger === 'cadence' ? [
+      '       · 孤立的 TODO、自然语言描述或已完成的事项都不能作为推进依据。仅在确认有明确、未完成且属于你的下一步时，才可选择 advance，并给出以下目标提案：',
+    ] : [
+      '       · 履历或产物里出现 TODO、未完成待办、"下一步需要"、可验证的本地修复/创建/修改动作时，必须选择 advance',
+      '       · 一步就能做完 → 直接做，做完汇报',
+      '       · 需要多步推进（修复+验证、重构+测试等）→ 不要自己零散地做，改为给出一个目标提案，',
+      '         系统会为它发起一个带完成判定的正式 goal run（干完必须过验证闸才算数）：',
+    ]),
     '           <goal>用一句话写清要达成什么</goal>',
     '           <verify>验收用的 shell 命令，退出码 0 即达成（能写就写，写不出可省略）</verify>',
     '   - 【汇报 report】发现了值得用户知道的变化/问题 → 写简报',
@@ -357,10 +361,8 @@ export async function wakeRole(
     const finalOutput = assistantMessages.length > 0 ? assistantMessages[assistantMessages.length - 1].content : '';
 
     const parsedDecision = parseWakeDecision(finalOutput);
-    const inferredAdvanceProposal = parsedDecision === 'advance' || advanceSuppressed
-      ? null
-      : inferAdvanceGoalProposalFromWake(finalOutput, instantiation.contextBlock);
-    let decision = inferredAdvanceProposal ? 'advance' : parsedDecision;
+    const proposal = advanceSuppressed ? null : parseAdvanceGoalProposal(finalOutput);
+    let decision = proposal ? 'advance' : parsedDecision;
     const parsedRationale = parseWakeRationale(finalOutput);
     // exclude 是硬约束：命中则压成 silence。rationale 解析失败不影响原决策。
     const excludeSource = [finalOutput, parsedRationale.rationale ?? ''].join('\n');
@@ -373,36 +375,24 @@ export async function wakeRole(
     await storeWakeProposalsFromWake({ roleId, finalOutput, config });
     const wakeText = stripWakeMarkup(finalOutput);
     let summary = plainWakeSummary(wakeText, parsedRationale.rationale);
-    if (inferredAdvanceProposal && !excluded) {
-      logger.info('Wake decision inferred as advance from verifiable next-step signals', {
-        roleId,
-        trigger,
-        parsedDecision,
-        hasVerify: !!inferredAdvanceProposal.verify,
-      });
-    }
-
     // ---- 步骤 6.5：advance 合流（P4）——多步推进升级为带完成判定的 goal run ----
     // 醒来实例是侦察兵（便宜，判断要不要推进/推进什么）；goal run 是执行者（带闸，干完过验证）。
     // 仅当 advance 且模型给出 <goal> 提案时升级；提案缺省 → 按普通 advance（侦察兵已自己做完）处理。
     let advanceGoal: Pick<RoleWakeResult, 'advanceGoalStatus' | 'advanceGoalPauseReason'> = { advanceGoalStatus: undefined };
-    if (decision === 'advance' && !excluded && !advanceSuppressed) {
-      const proposal = parseAdvanceGoalProposal(finalOutput) ?? inferredAdvanceProposal;
-      if (proposal) {
-        logger.info('Advance → goal run', { roleId, goal: proposal.goal, hasVerify: !!proposal.verify });
-        assertUnattendedBudgetAvailable();
-        advanceGoal = await launchAdvanceGoalRun({
-          sessionId: session.id,
-          roleId,
-          proposal,
-          contextBlock: instantiation.contextBlock,
-          workspacePath,
-          orchestrator: tm.getOrCreateCurrentOrchestrator(session.id),
-          taskManager: tm,
-          timeoutMs: wakeTimeoutMs,
-        });
-        summary = `[goal:${advanceGoal.advanceGoalStatus}] ${proposal.goal}`.slice(0, ROLE_PROACTIVITY.HISTORY_SUMMARY_MAX_CHARS);
-      }
+    if (decision === 'advance' && proposal) {
+      logger.info('Advance → goal run', { roleId, goal: proposal.goal, hasVerify: !!proposal.verify });
+      assertUnattendedBudgetAvailable();
+      advanceGoal = await launchAdvanceGoalRun({
+        sessionId: session.id,
+        roleId,
+        proposal,
+        contextBlock: instantiation.contextBlock,
+        workspacePath,
+        orchestrator: tm.getOrCreateCurrentOrchestrator(session.id),
+        taskManager: tm,
+        timeoutMs: wakeTimeoutMs,
+      });
+      summary = `[goal:${advanceGoal.advanceGoalStatus}] ${proposal.goal}`.slice(0, ROLE_PROACTIVITY.HISTORY_SUMMARY_MAX_CHARS);
     }
 
     const committedDecision = await recordDecision({
