@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { APPROVAL_ANSWER_RESULT_GRACE_MS } from '@shared/constants';
-import type { StreamInterruptionReason, ToolCall } from '@shared/contract';
+import { AgentFailureCode, HostReasonCode, type PermissionRequest, type StreamInterruptionReason, type ToolCall } from '@shared/contract';
+import type { TraceNode } from '@shared/contract/trace';
+import { isDelegationTool } from '../utils/agentActivity';
+import { isToolInterruptionPlaceholder } from '../utils/toolExecutionPresentation';
 import { useAppStore } from '../stores/appStore';
 import { useParkedToolCallIds } from '../stores/parkedApprovalStore';
 import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
@@ -33,12 +36,17 @@ export function useToolCallTerminalResolver(
   // 宽限到点要让行重算一次，否则没有任何状态变化去触发重渲染。
   const [graceTick, setGraceTick] = useState(0);
   useEffect(() => {
-    const latest = Math.max(0, ...(answeredRequests ?? []).map(request => request.answeredAt ?? 0));
-    const remaining = latest + APPROVAL_ANSWER_RESULT_GRACE_MS - Date.now();
-    if (remaining <= 0) return undefined;
-    const timer = setTimeout(() => setGraceTick(tick => tick + 1), remaining + 50);
+    const now = Date.now();
+    let next = Infinity;
+    for (const { answeredAt } of answeredRequests ?? []) {
+      if (answeredAt === undefined) continue;
+      const deadline = answeredAt + APPROVAL_ANSWER_RESULT_GRACE_MS;
+      if (deadline > now && deadline < next) next = deadline;
+    }
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => setGraceTick(tick => tick + 1), next - now);
     return () => clearTimeout(timer);
-  }, [answeredRequests]);
+  }, [answeredRequests, graceTick]);
   const parkedToolCallIdsBySession = useParkedToolCallIds(sessionId, calls.some(call => call.toolCall?.result === undefined));
   return useCallback((toolCall: ToolCall, interruptionReason?: StreamInterruptionReason, agentId?: string, sessionLive?: boolean,
     delegatedWork?: 'working' | 'completed' | 'failed' | 'cancelled') =>
@@ -50,4 +58,50 @@ export function useToolCallTerminalResolver(
       awaitingApproval: isToolCallAwaitingApproval(toolCall.id, sessionId, {
         pendingPermissionRequest, pendingPermissionSessionId, queuedPermissionRequests, parkedToolCallIdsBySession,
       }) }), [sessionId, tasks, rows, live, pendingPermissionRequest, pendingPermissionSessionId, queuedPermissionRequests, parkedToolCallIdsBySession, answeredRequests, graceTick]);
+}
+
+/** Project confirmed decisions only into the trace being rendered. Never mutate the transcript. */
+export function useApprovalPresentation(
+  sessionId: string | null | undefined, sessionLive: boolean, nodes: TraceNode[],
+) {
+  const answers = useAppStore(state => sessionId ? state.resolvedPermissionRequests?.[sessionId] : undefined);
+  const pendingPermissionRequest = useAppStore(state => state.pendingPermissionRequest);
+  const pendingPermissionSessionId = useAppStore(state => state.pendingPermissionSessionId);
+  const queuedPermissionRequests = useAppStore(state => state.queuedPermissionRequests);
+  const tasks = useBackgroundTaskStore(state => state.tasks);
+  const parkedToolCallIdsBySession = useParkedToolCallIds(sessionId, Boolean(answers?.length && nodes.some(
+    ({ toolCall }) => toolCall && (toolCall.result === undefined || isToolInterruptionPlaceholder(toolCall.result)),
+  )));
+  return useMemo(() => {
+    if (!sessionId || sessionLive || !answers?.length) return nodes;
+    const latest = new Map<string, PermissionRequest>();
+    for (const answer of answers) {
+      const id = answer.parentToolUseId;
+      if (id && (answer.answeredAt ?? 0) >= (latest.get(id)?.answeredAt ?? 0)) latest.set(id, answer);
+    }
+    return nodes.map(node => {
+      const call = node.toolCall;
+      if (!call) return node;
+      const decision = latest.get(call.id)?.decision;
+      if (decision !== 'deny' && decision !== 'never' && decision !== 'timeout') return node;
+      const placeholder = call.success !== true && isToolInterruptionPlaceholder(call.result);
+      if (!placeholder && (call.result !== undefined || call.success !== undefined)) return node;
+      if (isDelegationTool(call.name) || call.metadata?.code === 'HANDED_OFF_TO_BACKGROUND'
+        || tasks.some(task => task.sessionId === sessionId && task.toolCallId === call.id)) return node;
+      if (isToolCallAwaitingApproval(call.id, sessionId, {
+        pendingPermissionRequest, pendingPermissionSessionId, queuedPermissionRequests, parkedToolCallIdsBySession,
+      })) {
+        return placeholder ? { ...node, toolCall: { ...call, success: undefined, result: undefined } } : node;
+      }
+      const code = decision === 'timeout' ? HostReasonCode.PermissionDeniedTimeout : HostReasonCode.PermissionDeniedByUser;
+      return {
+        ...node,
+        toolCall: {
+          ...call, success: false, result: '', recovered: false,
+          metadata: { failureCode: AgentFailureCode.PermissionDenied, executionStarted: false, hostReason: { code, modelText: '' } },
+        },
+      };
+    });
+  }, [sessionId, sessionLive, nodes, answers, tasks, pendingPermissionRequest, pendingPermissionSessionId,
+    queuedPermissionRequests, parkedToolCallIdsBySession]);
 }
