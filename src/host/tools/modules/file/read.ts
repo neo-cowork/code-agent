@@ -18,6 +18,8 @@
 //   * ENOENT 明确错误码
 // ============================================================================
 
+import { READ_SCAN } from '../../../../shared/constants/readScan';
+import { scanText } from './scanText';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import type {
@@ -81,6 +83,49 @@ function incompleteReadNotice(
   );
 }
 
+async function scanRead(
+  file: string, args: Record<string, unknown>, ctx: ToolContext, encoding: 'utf-8' | 'gbk',
+  start: number, limit: number | undefined,
+): Promise<ToolResult<string>> {
+  const options = args.scan as Record<string, unknown>;
+  const literal = options?.literal;
+  const cursor = options?.cursor;
+  const end = limit === undefined ? null : start - 1 + limit;
+  if (!ctx.sessionId?.trim() || typeof literal !== 'string' || !literal || literal.length > READ_SCAN.literalLength ||
+      /[\r\n]/.test(literal) || /[\uD800-\uDFFF]/u.test(literal) ||
+      Object.keys(options).some(key => key !== 'literal' && key !== 'cursor') ||
+      (cursor !== undefined && (typeof cursor !== 'string' || !cursor)) ||
+      !Number.isSafeInteger(start) || start < 1 ||
+      (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(end)))) {
+    return { ok: false, code: 'INVALID_ARGS', error: 'Scan incomplete: invalid literal, cursor, session or line range' };
+  }
+  try {
+    const { hits, ...coverage } = await scanText({ file, encoding, start, end, literal, cursor }, ctx);
+    ctx.abortSignal.throwIfAborted();
+    // Never put raw lines in metadata or grant an Edit read receipt for a search.
+    const output = JSON.stringify({
+      kind: 'matching_lines', ...coverage,
+      counting: 'case-sensitive, non-overlapping, 1-based UTF-16 columns',
+      positionsTruncated: hits.some(hit => hit.occurrences > READ_SCAN.previewColumns),
+      hits: hits.map(hit => {
+        const columns: number[] = [];
+        for (const column of hit.columns()) {
+          columns.push(column);
+          if (columns.length === READ_SCAN.previewColumns) break;
+        }
+        return { line: hit.line, columns, occurrences: hit.occurrences };
+      }),
+    });
+    return { ok: true, output };
+  } catch (err) {
+    const code = ctx.abortSignal.aborted ? 'ABORTED' :
+      err instanceof Error && /^SCAN_[A-Z_]+$/.test(err.message) ? err.message : 'SCAN_IO_ERROR';
+    return { ok: false, code, error: JSON.stringify({
+      state: 'incomplete', code, unreadRanges: [[start, end]], restart: true,
+    }) };
+  }
+}
+
 class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
   readonly schema = schema;
 
@@ -95,12 +140,16 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
       return { ok: false, error: 'file_path is required and must be a string', code: 'INVALID_ARGS' };
     }
 
+    const scanning = args.scan !== undefined;
+    if (scanning && [args.offset, args.limit].some(n => n !== undefined && (!Number.isSafeInteger(n) || Number(n) < 1))) {
+      return { ok: false, code: 'INVALID_ARGS', error: 'Scan requires positive integer line bounds' };
+    }
     const parsed = parseEmbeddedParams(
       rawPath,
       (args.offset as number) || DEFAULT_OFFSET,
-      (args.limit as number) || DEFAULT_LIMIT,
+      (args.limit as number) || (scanning ? NaN : DEFAULT_LIMIT),
     );
-    const encoding = args.encoding || 'utf-8';
+    const encoding = scanning && args.encoding !== undefined ? args.encoding : args.encoding || 'utf-8';
     if (encoding !== 'utf-8' && encoding !== 'gbk') {
       return { ok: false, error: "encoding must be 'utf-8' or 'gbk'", code: 'INVALID_ARGS' };
     }
@@ -137,9 +186,20 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
       }
       return refusal;
     }
+    if (scanning) {
+      // Avoid blocking on a FIFO even in the magic-byte probe.
+      const stat = await fs.stat(filePath).catch(() => undefined);
+      if (!stat?.isFile()) return { ok: false, code: 'SCAN_UNSUPPORTED_SOURCE', error: 'Scan incomplete: regular file required' };
+    }
     // 无后缀/改名的图片、PDF：魔数兜底
     const sniffed = await guardBinaryNotText(filePath, '', ctx.requestToolNames);
     if (sniffed) return sniffed;
+    if (scanning) {
+      const result = await scanRead(filePath, args, ctx, encoding, parsed.offset,
+        Number.isNaN(parsed.limit) ? undefined : parsed.limit);
+      if (result.ok) onProgress?.({ stage: 'completing', percent: 100 });
+      return result;
+    }
 
     try {
       const stats = await fs.stat(filePath);
