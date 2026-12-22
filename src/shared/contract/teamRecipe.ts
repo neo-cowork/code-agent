@@ -1,3 +1,4 @@
+import { TEAM_CHECK_GRAPH_INVALID } from '../constants/teamCheck';
 import type { SkillCategory } from './skillRepository';
 
 export const TEAM_LEAD_METADATA_KEY = 'teamLead';
@@ -133,7 +134,7 @@ export function validateTeamRecipe(
         || m.dependsOn?.length !== 1)
       || authors.some(a => a.dependsOn?.length || reviews.filter(r =>
         r.dependsOn?.[0] === teamRecipeMemberKey(a) && r.roleId !== a.roleId).length !== 1)) {
-      err('invalid-check', 'INVALID_TEAM_CHECK_GRAPH');
+      err('invalid-check', TEAM_CHECK_GRAPH_INVALID);
     }
   }
 

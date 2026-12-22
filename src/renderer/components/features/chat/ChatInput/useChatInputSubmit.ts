@@ -36,6 +36,7 @@ import { enqueueQueuedInput } from '../../../../services/queuedInputClient';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useTeamRecipeStore } from '../../../../stores/teamRecipeStore';
 import { launchTeamRecipe } from '../../../../utils/launchTeamRecipe';
+import { teamRecipeErrorText } from '../../../../utils/teamRecipeError';
 import { launchRecipe } from '../../../../services/teamClient';
 import { buildGoalNoticeMessage } from '../goalNotice';
 import { useDoomLoopHandbackStore } from '../DoomLoopHandbackBar';
@@ -491,7 +492,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         if (!result.ok) {
           // 启动失败要把话还给用户，别让他重打一遍
           setValue(trimmedValue);
-          toast.error(result.error || t.chatInputSubmit.teamRecipeLaunchFailed);
+          toast.error(teamRecipeErrorText(result.error ?? '', t.team.checkGraphInvalid) || t.chatInputSubmit.teamRecipeLaunchFailed);
         }
         return;
       }

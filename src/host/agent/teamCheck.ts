@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { TEAM_CHECK_GRAPH_INVALID } from '../../shared/constants/teamCheck';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
 import { createLogger } from '../services/infra/logger';
 import type { AgentTask, AgentTaskResult } from './parallelAgentCoordinatorTypes';
@@ -119,7 +120,7 @@ export function validateCheckedGraph(tasks: AgentTask[]) {
         && r.role !== a.role && r.check.source === (a.check?.kind === 'author' && a.check.source)).length !== 1)
     || reviewers.some(r => !lead.dependsOn?.includes(r.id) || r.waitFor !== 'handoff'
       || r.dependsOn?.length !== 1 || r.check?.kind !== 'review' || r.dependsOn[0] !== r.check.authorId)) {
-    throw new Error('INVALID_TEAM_CHECK_GRAPH');
+    throw new Error(TEAM_CHECK_GRAPH_INVALID);
   }
 }
 

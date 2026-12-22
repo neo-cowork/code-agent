@@ -1,4 +1,4 @@
-import { TEAM_CHECK_MEMBER_USD } from '../../../shared/constants/teamCheck';
+import { TEAM_CHECK_GRAPH_INVALID, TEAM_CHECK_MEMBER_USD } from '../../../shared/constants/teamCheck';
 import { checkedOutcome, validateCheckedGraph } from '../teamCheck';
 import { executeSingleSpawnAgent } from './spawnSingleAgent';
 import { withWorkdirPrefix } from '../workdirPrefix';
@@ -353,7 +353,7 @@ async function executeParallelAgents(
       if (!source) return;
       const reviewer = tasks[index];
       const author = tasks.find(t => t.id === reviewer.dependsOn?.[0]);
-      if (!author) throw new Error('INVALID_TEAM_CHECK_GRAPH');
+      if (!author) throw new Error(TEAM_CHECK_GRAPH_INVALID);
       author.check = { kind: 'author', source };
       reviewer.check = { kind: 'review', source, authorId: author.id };
       reviewer.waitFor = 'handoff';
@@ -361,7 +361,7 @@ async function executeParallelAgents(
     });
     for (const task of tasks) {
       const config = getPredefinedAgent(task.role);
-      if (!config) throw new Error('INVALID_TEAM_CHECK_GRAPH');
+      if (!config) throw new Error(TEAM_CHECK_GRAPH_INVALID);
       task.systemPrompt = String(getAgentPrompt(config));
       task.tools = task.check?.kind === 'author' ? task.tools.filter(t => t === 'Read') : [];
       toolReadonlyRoleNames.add(task.role.toLowerCase());
