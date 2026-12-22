@@ -1,3 +1,4 @@
+import { readSlideText } from './readSlideText';
 // ============================================================================
 // Read (P0-6.3 Batch 1 — file-core: native ToolModule rewrite)
 //
@@ -126,6 +127,16 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
     // 二进制/结构化格式拦截 — 防止读到乱码后幻觉
     const refusal = binaryRefusalForExtension(filePath, undefined, '', ctx.requestToolNames);
     if (refusal) {
+      if (path.extname(filePath).toLowerCase() === '.pptx') {
+        const lines = await readSlideText(filePath).catch(() => undefined);
+        if (lines) {
+          const start = Math.max(0, parsed.offset - 1);
+          const end = Math.min(lines.length, start + parsed.limit);
+          const text = lines.slice(start, end).map((line, i) => formatReadLine(line, start + i + 1)).join('\n');
+          const more = end < lines.length ? incompleteReadNotice(start + 1, end, lines.length, encoding) : '';
+          return { ok: true, output: 'Slide text only, by part name. Layout and images not inspected.\n' + text + more };
+        }
+      }
       if (isChatUploadPath(filePath)) {
         try {
           await fs.access(filePath);

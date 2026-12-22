@@ -377,7 +377,9 @@ async function extractPptxSegments(buffer: Buffer): Promise<TextSegment[]> {
     const xml = await zip.files[name].async('string');
     const runs = [...xml.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)].map((run) => decodeXmlEntities(run[1]));
     const invalidBackground = /<p:spTree\b[^>]*>(?:(?!<\/p:spTree>)[\s\S])*?<p:bg\b/.test(xml);
-    if (invalidBackground || runs.length) slides.push({ page: Number(match[1]), text: runs.join(' '), invalidBackground });
+    if (invalidBackground || runs.length) slides.push({ page: Number(match[1]), text: runs.map((run, i) =>
+      /^待办\s*[/／·]\s*待补齐$/.test(run.trim()) && runs.slice(i + 1).some(item => /[一-鿿]{3}/.test(item))
+        ? '待办' : run).join(' '), invalidBackground });
   }
   slides.sort((left, right) => left.page - right.page);
   return slides.map((slide) => ({ location: `第 ${slide.page} 页`, locationEn: `slide ${slide.page}`, text: slide.text, invalidBackground: slide.invalidBackground }));

@@ -463,6 +463,22 @@ describe('readModule (native)', () => {
       }
     });
 
+    it('reads slide text only, without registering an editable text version', async () => {
+      const { default: JSZip } = await import('jszip');
+      const file = path.join(tmpDir, 'sample.pptx');
+      const zip = new JSZip();
+      zip.file('ppt/presentation.xml', '<p:presentation/>');
+      zip.file('ppt/slides/slide2.xml', '<a:t>甲&amp;乙</a:t>');
+      zip.file('ppt/notesSlides/notesSlide2.xml', '<a:t>private note</a:t>');
+      const data = await zip.generateAsync({ type: 'nodebuffer' });
+      await fs.writeFile(file, data);
+      const handler = await readModule.createHandler();
+      const result = await handler.execute({ file_path: file }, makeCtx(), allowAll);
+      expect(result.ok && result.output).toContain('甲&乙');
+      expect(result.ok && result.output).not.toContain('private note');
+      expect(await fs.readFile(file)).toEqual(data);
+    });
+
     it('rejects .pptx without naming a fake text reader', async () => {
       const file = path.join(tmpDir, 'deck.pptx');
       const handler = await readModule.createHandler();

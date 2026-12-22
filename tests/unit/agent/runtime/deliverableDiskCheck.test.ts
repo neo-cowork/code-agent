@@ -1094,3 +1094,16 @@ it('flags an ignored background inside a shape tree, but accepts a sibling', asy
     expect(checked.missing.map(m => m.kind)).toEqual(invalid ? ['slide_background'] : []);
   }
 });
+
+it('distinguishes populated pending-action headings from empty presentation placeholders', async () => {
+  const { default: JSZip } = await import('jszip');
+  mkdirSync(workRoot, { recursive: true });
+  const resolved = path.join(workRoot, 'pending.pptx');
+  for (const item of ['', '餐费等待报价', '餐费等待报价，负责人【待补】']) {
+    const zip = new JSZip();
+    zip.file('ppt/slides/slide1.xml', '<a:t>待办 / 待补齐</a:t><a:t>' + item + '</a:t>');
+    writeFileSync(resolved, await zip.generateAsync({ type: 'nodebuffer' }));
+    const check = await checkDeliverablesOnDisk([{ claimed: 'pending.pptx', resolved, source: 'declared' }], workRoot, { messages: [message({})] });
+    expect(check.missing.map(m => m.kind)).toEqual(item === '餐费等待报价' ? [] : ['placeholder']);
+  }
+});
