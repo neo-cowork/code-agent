@@ -398,6 +398,30 @@ describe('ManagedBrowserProviderAdapter', () => {
     expect(binding?.target.documentRevision).not.toBe(previous?.documentRevision);
   });
 
+  it('keeps the opened scene on the latest capture when the page redirects during observation', async () => {
+    const { identity, fake, adapter } = createHarness();
+    await adapter.execute({
+      identity,
+      operationId: 'open-scene',
+      action: 'get_dom_snapshot',
+      params: { action: 'get_dom_snapshot' },
+      async executeProvider(_signal, browserService) {
+        return { success: true, metadata: { domSnapshot: await browserService.getDomSnapshot() } };
+      },
+    });
+    const snapshot = fake.raw.getDomSnapshot;
+    const page = await snapshot();
+    snapshot.mockClear();
+    snapshot.mockResolvedValueOnce({ ...page, captureRevision: 'loading' })
+      .mockResolvedValueOnce({ ...page, captureRevision: 'redirected' });
+    fake.raw.emitSessionChangedForTest('page_load');
+    fake.raw.emitSessionChangedForTest('history');
+    fake.raw.emitSessionChangedForTest('page_load');
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(adapter.getBinding(identity)?.target.captureRevision).toBe('redirected'));
+    expect(snapshot).toHaveBeenCalledTimes(2);
+  });
+
   it('binds the returned DOM target refs to the current Surface observation', async () => {
     const { identity, fake, adapter } = createHarness();
     const observed = await adapter.execute({
