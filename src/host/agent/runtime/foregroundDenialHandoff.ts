@@ -195,7 +195,7 @@ function fallbackHandoffName(): string {
   return resolveSessionTaskResultLocale() === 'en' ? 'Background task' : '后台任务';
 }
 
-const OUTPUT_NOUN = /\b(?:deck|presentation|slides?|slideshow|pptx?|report|summary|document|spreadsheet|workbook|pdf|outline|proposal|brief|memo|chart|table|file|video|poster|page|website|dashboard)(?=$| (?:on|about|of|covering|regarding|concerning|focused on|based on) )/i;
+const OUTPUT_NOUN = /\b(?:deck|presentation|slides?|slideshow|pptx?|report|summary|document|spreadsheet|workbook|pdf|outline|proposal|brief|memo|chart|table|file|video|poster|page|website|dashboard)(?=$| (?:on|about|of|[a-z]+ing|focused on|based on|that|which|where) )/i;
 
 // Only split a topic after an output noun, so modifiers like "state of the art" survive.
 function withoutOutputTopic(text: string): string {
@@ -205,7 +205,7 @@ function withoutOutputTopic(text: string): string {
 
 // Preserve the output noun when the conversion target has more modifiers than fit.
 function outputTitle(action: string, target: string): string {
-  const phrase = withoutOutputTopic(target).split(/[;.!?]|\s+(?:from|with|for|to|in|using|on|about|covering|regarding|concerning|focused on|based on)\s+/i, 1)[0].trim();
+  const phrase = withoutOutputTopic(target).split(/[;.!?]|\s+(?:from|with|for|to|in|using|on|about|covering|regarding|concerning|focused on|based on|that|which|where)\s+/i, 1)[0].trim();
   // Commas and "and" can join modifiers ("concise, professional presentation",
   // "sales and marketing deck") or start a new instruction after the output.
   const parts = phrase.split(/(, *| and )/i);
@@ -213,7 +213,7 @@ function outputTitle(action: string, target: string): string {
   for (let i = 1; i < parts.length; i += 2) {
     const next = parts[i + 1];
     if (OUTPUT_NOUN.test(parts[i - 1])
-      || /^(?:[a-z]+ (?:it|them|its|their|this|these|that|those)|then|please|keep|add|include|send|share|save|write|export|email|publish|upload|show|give|return)\b/i.test(next)) break;
+      || /^(?:[a-z]+ (?:it|them|its|their|this|these|that|those|a|an|the|my|your)|then|please|use|apply|make|set|style|format|keep|add|include|send|share|save|write|export|email|publish|upload|show|give|return)\b/i.test(next)) break;
     targetName += parts[i] + next;
   }
   const words = targetName.split(' ');
@@ -258,13 +258,18 @@ function handoffTitle(userText: string, slashSkill?: string): string {
   let cleaned = body;
   if (slashSkill && Array.from(body).length > SKILL_TITLE_MAX_CODE_POINTS) {
     // The construction identifies the output even for previously unseen formats.
-    // "Change X to Y" is ambiguous: keep the edit action for property values.
-    const conversion = body.match(/(?:^|\band )(?:(?:turn|convert|transform|change|make) (?:.+? )?into|convert (?:.+? )?to) (.+)$/i);
-    const change = body.match(/(?:^|\band )change (?:.+? )?to (.+)$/i);
+    const conversion = body.match(/(?:^|\band )(?:turn|convert|transform|change|make) (?:.+? )?into (.+)$/i);
+    const toTarget = body.match(/(?:^|\band )(convert|change) (.+?) to (.+)$/i);
     const direct = body.match(/^(create|make|build|draft|generate|prepare|design|produce|write)\s+(.+)$/i);
     if (conversion) cleaned = outputTitle('Create', conversion[1]);
-    else if (change && (/^(?:a|an|the) /i.test(change[1]) || OUTPUT_NOUN.test(change[1]))) {
-      cleaned = outputTitle('Create', change[1]);
+    else if (toTarget) {
+      // A property edit keeps its original action and object. An article can
+      // introduce a value ("a larger size") just as easily as an output.
+      const [, verb, source, target] = toTarget;
+      const property = /\b(?:fonts?|sizes?|colou?rs?|styles?|weights?|spacing|alignment|case)$/i.test(source)
+        || /^(?:uppercase|lowercase|upper case|lower case|title case|sentence case|bold|italic)\b/i.test(target);
+      const createsOutput = !property && (/^convert$/i.test(verb) || OUTPUT_NOUN.test(target));
+      cleaned = createsOutput ? outputTitle('Create', target) : `${verb} ${source}`;
     } else if (direct) cleaned = outputTitle(direct[1], direct[2]);
   }
   // Keep the offset in UTF-16 units for slice and Intl.Segmenter.

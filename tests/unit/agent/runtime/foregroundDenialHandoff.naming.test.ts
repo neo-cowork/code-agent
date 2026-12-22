@@ -323,6 +323,22 @@ describe('slash skill handoff titles', () => {
     expect(task.shortName).toBe(`Create ${noun}`);
   });
 
+  it.each([
+    ['Turn the attached meeting notes into a PowerPoint and use a blue theme', 'Create a PowerPoint', 'Create PowerPoint'],
+    ['Turn notes into a sales and marketing PowerPoint', 'Create a PowerPoint', 'Create PowerPoint'],
+    ['Create a deck summarizing the quarterly results', 'Create a deck', 'Create deck'],
+    ['Create a presentation that explains our roadmap', 'Create a presentation', 'Create presentation'],
+    ['Change all headings to a larger font size', 'Change all headings', 'Change headings'],
+    ['Change all headings to a lighter shade of blue', 'Change all headings', 'Change headings'],
+    ['Change the title font to a darker blue', 'Change the title font', 'Change font'],
+    ['Convert all the headings to uppercase', 'Convert all the headings', 'Convert headings'],
+  ])('keeps action and object for %s', async (request, title, shortName) => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff(`/ppt ${request}`);
+    expect(task.title).toBe(title);
+    expect(task.shortName).toBe(shortName);
+  });
+
   it('keeps the edit action when the conversion target is a color', async () => {
     settings.ui.language = 'en';
     const task = await taskFromHandoff('/ppt Change all headings to blue');
