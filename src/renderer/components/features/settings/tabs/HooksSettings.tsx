@@ -4,31 +4,15 @@
 
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { Plug, FolderOpen, FileText, ChevronDown, ChevronRight, RefreshCw } from 'lucide-react';
+import type { HookListItem, HookSummary } from '@shared/ipc/schemas/hook';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { createLogger } from '../../../../utils/logger';
 import { formatPathForDisplay } from '../../../../utils/formatPathForDisplay';
+import { getHookEventLabel } from '../../../../i18n/hookEventLabels';
+import { hookSettingsZh } from '../../../../i18n/hookSettingsZh';
 import { useI18n } from '../../../../hooks/useI18n';
 
 const logger = createLogger('HooksSettings');
-
-interface HookListItem {
-  event: string;
-  description: string;
-  matcher: string | null;
-  type: 'command' | 'prompt' | 'agent' | 'http';
-  hint: string;
-  sources: Array<'global' | 'project'>;
-  hookType: 'decision' | 'observer';
-  parallel: boolean;
-  disabled: boolean;
-  key: string;
-}
-
-interface HookSummary {
-  enabled: HookListItem[];
-  unused: Array<{ event: string; description: string }>;
-  configPaths: { global: string; project: string | null };
-}
 
 class HookInvokeError extends Error {
   constructor(message: string, readonly code?: string) {
@@ -58,7 +42,15 @@ const HOOK_TYPE_BADGE: Record<HookListItem['type'], { color: string }> = {
 };
 
 export const HooksSettings: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const zh = language === 'zh' ? hookSettingsZh : undefined;
+  const eventLabel = (event: string) => zh ? getHookEventLabel(t.turnHooks, event) : event;
+  const eventDescription = (event: string, description: string) => {
+    if (!zh) return description;
+    return Object.hasOwn(zh.descriptions, event)
+      ? zh.descriptions[event as keyof typeof zh.descriptions]
+      : '';
+  };
   const hooksText = t.settings.hooks;
   const [summary, setSummary] = useState<HookSummary | null>(null);
   const [loading, setLoading] = useState(false);
@@ -145,7 +137,9 @@ export const HooksSettings: React.FC = () => {
             {hooksText.title}
           </h3>
           <p className="text-xs text-zinc-500 mt-1">
-            {hooksText.descriptionPrefix}<code className="text-zinc-400">~/.code-agent/hooks/hooks.json</code>{hooksText.descriptionSuffix}
+            {hooksText.descriptionPrefix}
+            {zh ? zh.file : <code className="text-zinc-400">~/.code-agent/hooks/hooks.json</code>}
+            {hooksText.descriptionSuffix}
           </p>
         </div>
         <button
@@ -168,6 +162,7 @@ export const HooksSettings: React.FC = () => {
             onOpen={() => handleOpenConfig(summary.configPaths.global)}
             onReveal={() => handleReveal(summary.configPaths.global)}
             actionsText={hooksText.configActions}
+            locationLabel={zh?.location}
           />
           {summary.configPaths.project && (
             <ConfigPathRow
@@ -176,6 +171,7 @@ export const HooksSettings: React.FC = () => {
               onOpen={() => handleOpenConfig(summary.configPaths.project!)}
               onReveal={() => handleReveal(summary.configPaths.project!)}
               actionsText={hooksText.configActions}
+              locationLabel={zh?.location}
             />
           )}
         </div>
@@ -207,13 +203,14 @@ export const HooksSettings: React.FC = () => {
             {enabledByEvent.map(([event, items]) => (
               <div key={event} className="rounded-lg border border-zinc-800 overflow-hidden">
                 <div className="px-3 py-2 bg-zinc-900/60 border-b border-zinc-800 flex items-center justify-between">
-                  <span className="text-sm font-mono text-zinc-200">{event}</span>
-                  <span className="text-[11px] text-zinc-500">{items[0]?.description}</span>
+                  <span className="text-sm font-mono text-zinc-200">{eventLabel(event)}</span>
+                  <span className="text-[11px] text-zinc-500">{eventDescription(event, items[0].description)}</span>
                 </div>
                 <div className="divide-y divide-zinc-800">
                   {items.map((item, idx) => (
                     <HookRow
-                      key={`${event}-${idx}`}
+                      key={`${item.key}-${idx}`}
+                      zh={zh}
                       item={item}
                       typeLabels={hooksText.typeLabels}
                       toggleText={hooksText.toggle}
@@ -244,8 +241,8 @@ export const HooksSettings: React.FC = () => {
               {summary.unused.map((u) => (
                 <div key={u.event} className="px-3 py-2 flex items-center justify-between gap-3">
                   <div className="min-w-0 flex-1">
-                    <div className="text-sm font-mono text-zinc-300">{u.event}</div>
-                    <div className="text-[11px] text-zinc-500 mt-0.5 truncate" title={u.description}>{u.description}</div>
+                    <div className="text-sm font-mono text-zinc-300">{eventLabel(u.event)}</div>
+                    <div className="text-[11px] text-zinc-500 mt-0.5 truncate" title={eventDescription(u.event, u.description)}>{eventDescription(u.event, u.description)}</div>
                   </div>
                 </div>
               ))}
@@ -260,6 +257,7 @@ export const HooksSettings: React.FC = () => {
 const ConfigPathRow: React.FC<{
   label: string;
   path: string;
+  locationLabel?: string;
   onOpen: () => void;
   onReveal: () => void;
   actionsText: {
@@ -268,41 +266,53 @@ const ConfigPathRow: React.FC<{
     revealTitle: string;
     locate: string;
   };
-}> = ({ label, path, onOpen, onReveal, actionsText }) => (
-  <div className="flex items-center gap-3 px-3 py-2.5">
-    <span className="text-xs text-zinc-500 w-16 flex-shrink-0">{label}</span>
-    <code className="flex-1 min-w-0 truncate text-xs text-zinc-300 font-mono" title={formatPathForDisplay(path)}>
-      {formatPathForDisplay(path)}
+}> = ({ label, path, locationLabel, onOpen, onReveal, actionsText }) => {
+  const displayPath = formatPathForDisplay(path);
+  const file = (
+    <code className="flex-1 min-w-0 truncate text-xs text-zinc-300 font-mono" title={displayPath}>
+      {displayPath}
     </code>
-    <div className="flex items-center gap-1 flex-shrink-0">
-      <button
-        type="button"
-        onClick={onOpen}
-        className="flex items-center gap-1 px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
-        title={actionsText.openTitle}
-      >
-        <FileText className="w-3.5 h-3.5" />
-        {actionsText.open}
-      </button>
-      <button
-        type="button"
-        onClick={onReveal}
-        className="flex items-center gap-1 px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
-        title={actionsText.revealTitle}
-      >
-        <FolderOpen className="w-3.5 h-3.5" />
-        {actionsText.locate}
-      </button>
+  );
+  return (
+    <div className="flex items-center gap-3 px-3 py-2.5">
+      <span className="text-xs text-zinc-500 w-16 flex-shrink-0">{label}</span>
+      {locationLabel ? (
+        <details className="min-w-0 flex-1 break-all text-xs text-zinc-400">
+          <summary className="cursor-pointer">{locationLabel}</summary>
+          {file}
+        </details>
+      ) : file}
+      <div className="flex items-center gap-1 flex-shrink-0">
+        <button
+          type="button"
+          onClick={onOpen}
+          className="flex items-center gap-1 px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
+          title={actionsText.openTitle}
+        >
+          <FileText className="w-3.5 h-3.5" />
+          {actionsText.open}
+        </button>
+        <button
+          type="button"
+          onClick={onReveal}
+          className="flex items-center gap-1 px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
+          title={actionsText.revealTitle}
+        >
+          <FolderOpen className="w-3.5 h-3.5" />
+          {actionsText.locate}
+        </button>
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 const HookRow: React.FC<{
   item: HookListItem;
+  zh?: typeof hookSettingsZh;
   typeLabels: Record<HookListItem['type'], string>;
   toggleText: { enable: string; disable: string; disabledBadge: string };
   onToggle: (item: HookListItem, enabled: boolean) => void;
-}> = ({ item, typeLabels, toggleText, onToggle }) => {
+}> = ({ item, zh, typeLabels, toggleText, onToggle }) => {
   const badge = HOOK_TYPE_BADGE[item.type];
   return (
     <div className={`px-3 py-2.5 ${item.disabled ? 'opacity-50' : ''}`}>
@@ -310,14 +320,15 @@ const HookRow: React.FC<{
         <span className={`text-[10px] px-1.5 py-0.5 rounded border ${badge.color}`}>
           {typeLabels[item.type]}
         </span>
-        {item.matcher && (
+        {zh && <span className="min-w-0 break-words text-xs text-zinc-200">{item.name || zh.summary[item.type]}</span>}
+        {!zh && item.matcher && (
           <code className="text-[11px] text-zinc-400 font-mono px-1.5 py-0.5 bg-zinc-800/60 rounded">
             {item.matcher}
           </code>
         )}
         <span className="text-[10px] text-zinc-500">
-          {item.hookType === 'observer' ? 'observer' : 'decision'}
-          {item.parallel && ' · parallel'}
+          {zh ? zh[item.hookType] : item.hookType}
+          {item.parallel && (zh ? ` · ${zh.parallel}` : ' · parallel')}
         </span>
         {item.disabled && (
           <span className="text-[10px] px-1.5 py-0.5 rounded border border-zinc-600 text-zinc-400">
@@ -325,7 +336,7 @@ const HookRow: React.FC<{
           </span>
         )}
         <span className="text-[10px] text-zinc-500 ml-auto">
-          {item.sources.join(' + ')}
+          {zh ? item.sources.map(source => zh[source]).join('、') : item.sources.join(' + ')}
         </span>
         <button
           type="button"
@@ -335,7 +346,18 @@ const HookRow: React.FC<{
           {item.disabled ? toggleText.enable : toggleText.disable}
         </button>
       </div>
-      <div className="text-xs text-zinc-300 font-mono break-all">{item.hint}</div>
+      {zh ? (
+        <details className="text-xs text-zinc-400">
+          <summary className="cursor-pointer">{zh.details}</summary>
+          <div className="mt-1 space-y-1 break-all font-mono">
+            <div>{item.event}</div>
+            {item.matcher && <div>{item.matcher}</div>}
+            <div>{item.hint}</div>
+          </div>
+        </details>
+      ) : (
+        <div className="text-xs text-zinc-300 font-mono break-all">{item.hint}</div>
+      )}
     </div>
   );
 };

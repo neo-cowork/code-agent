@@ -69,3 +69,39 @@ describe.each([['zh', zh], ['en', en]] as const)('HooksSettings load failure (%s
     expect(container.textContent).toContain('~/.code-agent/hooks/hooks.json');
   });
 });
+
+it('中文规则页默认用聊天中的规则名，按需查看命令和配置位置', async () => {
+  setup('zh');
+  const command = '/nonexistent/archive-meeting';
+  invoke.mockResolvedValue({
+    success: true,
+    data: {
+      ...okList.data,
+      enabled: [{
+        ...okList.data.enabled[0], event: 'PostToolUse', description: 'Triggered after a tool executes successfully.',
+        name: '会议归档', hint: command, hookType: 'observer', parallel: true,
+      }],
+    },
+  });
+  const { container } = render(<HooksSettings />);
+  await screen.findByText('会议归档');
+  fireEvent.click(screen.getByRole('button', { name: /未启用/ }));
+  const visible = container.cloneNode(true) as HTMLElement;
+  for (const node of visible.querySelectorAll('details:not([open])')) {
+    node.replaceWith(node.querySelector('summary')!);
+  }
+  expect(visible.textContent).toContain('操作完成后');
+  expect(visible.textContent).toContain('操作成功后执行这条规则。');
+  expect(visible.textContent).toContain('仅观察 · 并行执行');
+  expect(visible.textContent).toContain('全局');
+  expect(visible.textContent).toContain('完成前');
+  expect(visible.textContent).toContain('在 Neo 准备结束回复时执行。');
+  expect(visible.textContent).not.toMatch(/PostToolUse|Triggered|observer|parallel|global|Bash|archive-meeting|hooks\.json|stop/i);
+  for (const [label, value] of [['规则详情', command], ['查看位置', '~/.code-agent/hooks/hooks.json']]) {
+    const summary = screen.getByText(label);
+    fireEvent.click(summary);
+    const details = summary.closest('details')!;
+    expect(details.open).toBe(true);
+    expect(details.textContent).toContain(value);
+  }
+});
