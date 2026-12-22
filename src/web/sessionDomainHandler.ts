@@ -49,6 +49,7 @@ async function createSessionApplicationService(deps: WebSessionContextDependenci
     deps.setCurrentSessionId,
     undefined,
     deps.getDurableRunReadService(),
+    deps.hasActiveRun,
   );
 }
 

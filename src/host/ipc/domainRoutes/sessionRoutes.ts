@@ -63,6 +63,7 @@ import type { HistoricalSessionRecoveryRequest } from '../../../shared/contract/
 import type { CrossSessionSearchOptions } from '../../../shared/ipc/types';
 import type { DomainRouteHandlers, DomainRouteTable } from '../../../shared/ipc/domainRoutes';
 import { SessionSchemas, type SessionDomainRequest } from '../../../shared/ipc/schemas/session';
+import { createKeyedSerializer } from '../../runtime/keyedSerializer';
 import { defineDomainRoutes } from './registry';
 import { createLogger } from '../../services/infra/logger';
 
@@ -74,6 +75,7 @@ export type SessionCommandService = Pick<
   | 'listSessions'
   | 'createSession'
   | 'loadSession'
+  | 'closeSession'
   | 'findExpertThreadSession'
   | 'getMessages'
   | 'sessionExists'
@@ -174,6 +176,10 @@ function requireTrimmed(value: unknown, message: string): string {
   if (!trimmed) invalidPayload(message);
   return trimmed;
 }
+
+// Web constructs services lazily per request. Order activation and release here,
+// before either request awaits backend setup or session restoration.
+const serializeSessionView = createKeyedSerializer();
 
 const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommandContext> = {
   archive: async (ctx, payload) =>
@@ -356,9 +362,17 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
       requireTrimmed((payload as { sessionId?: string } | undefined)?.sessionId, 'sessionId is required'),
     ),
 
+  close: async (ctx, payload) => {
+    const sessionId = requireTrimmed((payload as { sessionId?: string } | undefined)?.sessionId, 'sessionId is required');
+    return serializeSessionView(sessionId, async () => {
+      await (await ctx.sessions()).closeSession(sessionId);
+      return null;
+    });
+  },
+
   load: async (ctx, payload) => {
     const sessionId = (payload as { sessionId?: string } | undefined)?.sessionId as string;
-    const session = await ctx.loadSession(sessionId);
+    const session = await serializeSessionView(sessionId, () => ctx.loadSession(sessionId));
     if (session) {
       await ctx.decorateLoadedSession(session);
       // 用户回到会话 = 环境恢复等待的武装时机（ADR-090 §7：重启后不在启动时武装；

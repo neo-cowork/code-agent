@@ -12,6 +12,7 @@ import type {
   ModelTaskClass,
   ModelToolPolicy,
 } from '@shared/contract';
+import { resolveModelDecisionReason } from '@shared/contract/modelDecision';
 import { Button } from '../../primitives/Button';
 import { useI18n } from '../../../hooks/useI18n';
 import type { Language, Translations } from '../../../i18n';
@@ -224,7 +225,8 @@ function isFallbackDecision(decision: ModelDecisionEventData): boolean {
     || decision.fallbackKind
     || decision.fallbackCapability
     || decision.reason === 'fallback-availability'
-    || decision.reason === 'capability-vision',
+    || decision.reason === 'capability-vision'
+    || decision.reason === 'capability-fallback',
   );
 }
 
@@ -586,7 +588,8 @@ export const RouteTraceChip: React.FC<{
   const resolved = `${formatRouteProvider(decision.resolvedProvider, identity, language, providerNames)}/${decision.resolvedModel}`;
   const changed = decision.requestedProvider !== decision.resolvedProvider
     || decision.requestedModel !== decision.resolvedModel;
-  const label = routeCopy.reasons[decision.reason];
+  const reason = resolveModelDecisionReason(decision);
+  const label = routeCopy.reasons[reason];
   const summary = resolveRouteSummary(decision, routeCopy, language, providerNames, requested, resolved, changed);
   const capabilityLabels = decision.capabilityNeeds?.map((need) => CAPABILITY_LABELS[need]).join(' / ');
   const complexityScore = formatComplexityScore(decision.complexityScore);
@@ -611,7 +614,7 @@ export const RouteTraceChip: React.FC<{
     <div className="max-w-full min-w-0">
       <button
         type="button"
-        className={`inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] leading-none transition-colors hover:border-border-hover ${getToneClass(decision.reason)}`}
+        className={`inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] leading-none transition-colors hover:border-border-hover ${getToneClass(reason)}`}
         title={summary}
         aria-expanded={expanded}
         onClick={() => setExpanded((value) => !value)}
@@ -620,7 +623,7 @@ export const RouteTraceChip: React.FC<{
         {expanded
           ? <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
           : <ChevronRight className="h-3 w-3 shrink-0 opacity-70" />}
-        {decision.reason === 'fallback-availability'
+        {reason === 'fallback-availability'
           ? <AlertTriangle className="h-3 w-3 shrink-0" />
           : <GitBranch className="h-3 w-3 shrink-0" />}
         <span className="shrink-0">{label}</span>

@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 
 const composerState = {
   selectedSkillIds: [] as string[],
@@ -188,6 +188,11 @@ describe('MountedConnectorIcons（底栏挂载连接器 chip）', () => {
     registryState.connectors = [makeConnector('tmeet', true, false)];
     render(<MountedConnectorIcons />);
 
+    const status = screen.getByTestId('mounted-capability-status-tmeet');
+    expect(status.textContent).toBe('未连接');
+    fireEvent.click(status);
+    expect(openCapabilitySettingsTarget).toHaveBeenCalledWith({ kind: 'connector', id: 'tmeet' });
+    openCapabilitySettingsTarget.mockClear();
     fireEvent.mouseEnter(screen.getByTestId('mounted-capability-connector-tmeet').parentElement!);
     const card = screen.getByTestId('mounted-capability-source-connector-tmeet');
     expect(card.textContent).toContain('未连接');
@@ -328,6 +333,25 @@ describe('MountedConnectorIcons（底栏挂载连接器 chip）', () => {
     expect(screen.queryByRole('button', { name: /去能力中心连接/ })).toBeNull();
   });
 
+  it('无需悬停即可从停用状态跳转，重新启用后 lazy 和 connected 都不显示警告', () => {
+    composerState.selectedConnectorIds = [];
+    composerState.selectedMcpServerIds = ['lark'];
+    const server = { kind: 'mcp', key: 'mcp:lark', id: 'lark', label: 'lark', selected: true, status: 'lazy', enabled: false, available: false };
+    registryState.mcpServers = [server];
+    const { rerender } = render(<MountedConnectorIcons />);
+    const status = screen.getByTestId('mounted-capability-status-lark');
+    expect(status.textContent).toBe('已停用');
+    expect(screen.getByRole('button', { name: '飞书：已在能力中心关闭，本轮不会用。去能力中心' })).toBe(status);
+    fireEvent.click(status);
+    expect(openCapabilitySettingsTarget).toHaveBeenCalledWith({ kind: 'mcp', id: 'lark' });
+    for (const state of ['lazy', 'connected']) {
+      registryState.mcpServers = [{ ...server, status: state, enabled: true, available: state === 'connected' }];
+      rerender(<MountedConnectorIcons />);
+      expect(screen.getByTestId('mounted-capability-mcp-lark').textContent).toContain('飞书');
+      expect(screen.queryByTestId('mounted-capability-status-lark')).toBeNull();
+    }
+  });
+
   // ai-review 第九轮 Important：被能力中心关掉的 stdio 状态恒 lazy——手选这颗不看 enabled
   // 就会误写「已装好」还不给出口，与专家那颗的 hub_off 口径打架
   it('手选后被能力中心关掉：写「已在能力中心关闭」，给「去能力中心」出口，不冒充「已装好」', () => {
@@ -341,7 +365,7 @@ describe('MountedConnectorIcons（底栏挂载连接器 chip）', () => {
     const card = screen.getByTestId('mounted-capability-source-mcp-lark');
     expect(card.textContent).toContain('已在能力中心关闭，本轮不会用');
     expect(card.textContent).not.toContain('已装好');
-    fireEvent.click(screen.getByRole('button', { name: /去能力中心/ }));
+    fireEvent.click(within(card).getByRole('button', { name: /去能力中心/ }));
     expect(openCapabilitySettingsTarget).toHaveBeenCalledWith({ kind: 'mcp', id: 'lark' });
   });
 

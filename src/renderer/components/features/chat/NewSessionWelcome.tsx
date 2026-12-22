@@ -2,12 +2,15 @@ import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, CalendarCheck, ClipboardList, FileSpreadsheet, Radar } from 'lucide-react';
+import { UNSORTED_PROJECT_ID } from '@shared/contract/project';
+import { getProjectDetail } from '../../../services/projectClient';
 import type { SessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
 import { isPlainChatSummary } from '@shared/i18n/sessionWorkbenchLabels';
 import { useI18n } from '../../../hooks/useI18n';
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 import type { Translations } from '../../../i18n';
 import { formatRelativeTime } from '../../../utils/i18nTime';
+import { useProjectNameStore } from '../../../stores/projectNameStore';
 import { isBlankNewSession, type SessionWithMeta } from '../../../stores/sessionStore';
 import { DomainInvokeError } from '../../../services/ipcService';
 import { acceptWakeProposal, listRoles, listWakeProposals } from '../../../services/rolesClient';
@@ -18,7 +21,7 @@ import { resolveBannerRoleId } from './RoleFirstWakeCard';
 
 type ResumableSession = Pick<
   SessionWithMeta,
-  'id' | 'title' | 'updatedAt' | 'messageCount' | 'turnCount' | 'isArchived' | 'status' | 'metadata' | 'origin'
+  'id' | 'title' | 'updatedAt' | 'messageCount' | 'turnCount' | 'isArchived' | 'status' | 'metadata' | 'origin' | 'projectId'
 >;
 
 interface SuggestionItem {
@@ -187,7 +190,7 @@ export const NewSessionWelcome: React.FC<{
   // 有上下文就直接不摆。
   const showSuggestions = pinnedItems.length === 0 && !hasWorkspaceContext;
   const ordinarySubtitle = showSuggestions ? t.chat.welcomeSubtitle : t.chat.welcomeDirectInputSubtitle;
-  const contextLabel = hasWorkspaceContext ? formatNewSessionContextLabel(t, workingDirectory) : null;
+  const projectId = session?.projectId === UNSORTED_PROJECT_ID ? undefined : session?.projectId;
   const contextDetails = hasWorkspaceContext
     ? buildNewSessionContextDetails(t, workbenchSnapshot)
     : null;
@@ -266,13 +269,7 @@ export const NewSessionWelcome: React.FC<{
           </div>
           {/* 上下文标签只读展示（2026-07-29：目录 chip 入口已删——
               目录选择收进侧栏「项目」区的新建项目流程与项目行 ⋯ 菜单）。 */}
-          {contextLabel && (
-            <span
-              className="shrink-0 rounded-md border border-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] bg-[color-mix(in_srgb,var(--text-primary)_3%,transparent)] px-2 py-1 text-[11px] font-medium text-zinc-400"
-            >
-              {contextLabel}
-            </span>
-          )}
+          <SessionContextLabel key={projectId} projectId={projectId} workingDirectory={workingDirectory} t={t} />
         </div>
         {contextDetails && (
           <div className="mb-4 truncate text-[11px] text-zinc-500">
@@ -313,14 +310,37 @@ export const NewSessionWelcome: React.FC<{
   );
 };
 
-function formatNewSessionContextLabel(t: Translations, workingDirectory?: string | null): string {
-  const trimmed = workingDirectory?.trim();
-  if (!trimmed) {
-    return t.chat.blankSession;
-  }
-  const parts = trimmed.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean);
-  const name = parts[parts.length - 1] || trimmed;
-  return t.chat.projectSession.replace('{name}', name);
+function SessionContextLabel({ projectId, workingDirectory, t }: {
+  projectId?: string | null;
+  workingDirectory?: string | null;
+  t: Translations;
+}) {
+  // Keyed by projectId so a previous lookup cannot label the next project.
+  const [projectName, setProjectName] = useState<string | null>();
+  const knownName = useProjectNameStore(state => projectId ? state.names.get(projectId) : undefined);
+  useEffect(() => {
+    if (!projectId) return;
+    void getProjectDetail(projectId)
+      .then(({ project }) => setProjectName(project.name))
+      .catch((error) => {
+        console.warn('[NewSessionWelcome] Failed to load project name', error);
+        setProjectName(null);
+      });
+  }, [projectId]);
+
+  // Only a failed lookup (null) may use the last known name. Hide the label while loading.
+  const folder = workingDirectory?.trim();
+  const name = projectId
+    ? (projectName === null ? knownName : projectName)
+    : (folder?.split(/[\\/]/).filter(Boolean).pop() || folder);
+  if (!name) return null;
+  return (
+    <span
+      className="shrink-0 rounded-md border border-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] bg-[color-mix(in_srgb,var(--text-primary)_3%,transparent)] px-2 py-1 text-[11px] font-medium text-zinc-400"
+    >
+      {t.chat.projectSession.replace('{name}', () => name)}
+    </span>
+  );
 }
 
 function buildNewSessionContextDetails(t: Translations, snapshot?: SessionWorkbenchSnapshot | null): string | null {

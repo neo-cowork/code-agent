@@ -126,7 +126,16 @@ function buildWorkbenchCapabilityAssessment(args: {
     };
   }
 
-  if (/(file|search|ripgrep|grep|glob|read_file|planning-with-files)/i.test(text)) {
+  if (/\b(brave(-search)?|tavily|exa|firecrawl|web[ -]?search)\b/i.test(text)) {
+    return {
+      priority: 'P1',
+      portability: 'native',
+      recommendedUse: recommend.web,
+      evidenceRefs,
+    };
+  }
+
+  if (/(file|ripgrep|grep|glob|read_file|planning-with-files)/i.test(text)) {
     return {
       priority: 'P1',
       portability: 'native',

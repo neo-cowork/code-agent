@@ -3,10 +3,10 @@
 // ============================================================================
 
 import type { ModelConfig, ToolDefinition } from '../../../shared/contract';
-import type { ModelMessage } from '../types';
+import type { InferenceOptions, ModelMessage } from '../types';
 import { BaseOpenAIProvider } from './baseOpenAIProvider';
 import { convertToolsToOpenAI, convertToOpenAIMessages, convertToTextOnlyMessages } from './shared';
-import { getDefaultModelForProvider, getModelMaxOutputTokens } from '../../../shared/constants';
+import { getDefaultModelForProvider, getModelMaxOutputTokens, QUICK_LANE_NO_REASONING_EFFORT_MODELS } from '../../../shared/constants';
 import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
 import { resolveModelCapabilities } from '../modelCapabilityMatrix';
 import { resolveProviderBaseUrl, resolveProviderApiKey } from './providerResolution';
@@ -38,7 +38,8 @@ export class XiaomiProvider extends BaseOpenAIProvider {
   protected buildRequestBody(
     messages: ModelMessage[],
     tools: ToolDefinition[],
-    config: ModelConfig
+    config: ModelConfig,
+    options?: InferenceOptions,
   ): Record<string, unknown> {
     const modelInfo = this.getModelInfo(config);
     const useToolCalling = modelInfo?.supportsTool !== false;
@@ -66,6 +67,11 @@ export class XiaomiProvider extends BaseOpenAIProvider {
           : 'disabled',
       },
     };
+
+    // This endpoint can emit reasoning even with thinking.type=disabled.
+    if (options?.disableSummaryReasoning && QUICK_LANE_NO_REASONING_EFFORT_MODELS.includes(model)) {
+      body.reasoning_effort = 'none';
+    }
 
     if (useToolCalling && openaiTools.length > 0) {
       body.tools = openaiTools;

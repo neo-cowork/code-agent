@@ -87,7 +87,6 @@ function renderEntries({ mountPage = true, closeOnClick = false } = {}) {
             handleSetSidebarProjectStatus={vi.fn()}
             handleSetSidebarProjectDescription={vi.fn()}
             createWorkspaceChat={vi.fn()}
-            openWorkspacePreview={noop}
             sessionItemProps={{} as React.ComponentProps<typeof SidebarSessionList>['sessionItemProps']}
             handleNewChat={noop}
             handleNewIndependentSpace={noop}

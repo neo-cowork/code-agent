@@ -365,7 +365,7 @@ describe('审批卡编辑参数经 web 投递链抵达工具调用（FB-2606）'
         receipt.output,
         '',
         'The user edited these fields on the approval card. Report the executed values below in place of the ones you proposed.',
-        '- Start time: 2026-11-24 15:00 (UTC-8)',
+        '- Start time: 2026-11-24 周二 15:00 (UTC-8)',
         `- Notes: ${JSON.stringify(EDITED_NOTES)}`,
       ].join('\n'),
     });

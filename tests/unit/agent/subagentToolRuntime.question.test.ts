@@ -1,6 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import type { UserQuestionRequest, UserQuestionResponse } from '../../../src/shared/contract';
+import { executeSpawnAgent } from '../../../src/host/agent/multiagentTools/spawnAgent';
+import type { SubagentExecutionRequest, SubagentExecutionContext } from '../../../src/host/agent/subagentExecutorTypes';
 import { getSpawnGuard } from '../../../src/host/agent/spawnGuard';
 import { getSubagentPipeline } from '../../../src/host/agent/subagentPipeline';
 import { createSubagentToolRuntime } from '../../../src/host/agent/subagentToolRuntime';
@@ -18,6 +20,16 @@ import { askUserQuestionModule } from '../../../src/host/tools/modules/planning/
 import { setProtocolToolRegistryPort } from '../../../src/host/tools/protocolToolRegistration';
 import { ToolRegistry } from '../../../src/host/tools/registry';
 import { listPendingUserQuestions } from '../../../src/host/tools/utils/userQuestionPrompt';
+
+const executeHelper = vi.hoisted(() => vi.fn<(request: SubagentExecutionRequest) => Promise<unknown>>());
+vi.mock('../../../src/host/agent/subagentExecutor', () => ({
+  getSubagentExecutor: () => ({ execute: executeHelper }),
+}));
+vi.mock('../../../src/host/agent/multiagentTools/spawnAgentForegroundBackground', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/host/agent/multiagentTools/spawnAgentForegroundBackground')>()),
+  publishBackgroundSubagentVisibility: vi.fn(),
+  registerDetachedSubagent: vi.fn(),
+}));
 
 const sessionId = 'parent-session';
 const agentId = 'background-helper';
@@ -43,6 +55,7 @@ describe('background helper question through its tool runtime', () => {
   beforeEach(() => {
     controller = new AbortController();
     window = new AppWindow();
+    executeHelper.mockReset();
     push.mockClear();
     unsubscribe = onRendererPush((channel, request) => push(channel, request as UserQuestionRequest));
   });
@@ -53,25 +66,36 @@ describe('background helper question through its tool runtime', () => {
     window.destroy();
   });
 
-  function ask() {
-    const allowedTools = [toolName].filter((name) => !getSpawnGuard().getDisabledTools(true).includes(name));
+  function makeContext(): SubagentExecutionContext {
+    return {
+      sessionId,
+      cwd: process.cwd(),
+      abortSignal: controller.signal,
+      events: { emit: vi.fn() },
+      modelConfig: { provider: 'xiaomi', model: 'model-for-test' },
+      resolver: getToolResolver(),
+      permission: { request: vi.fn(async () => false) },
+    };
+  }
+
+  function ask(
+    questionsForHelper = questions,
+    { context, config }: Pick<SubagentExecutionRequest, 'context' | 'config'> = {
+      context: { ...makeContext(), spawnGuardId: agentId, events: { detached: true, emit: vi.fn() } },
+      config: { name: 'Tone Helper', systemPrompt: 'Ask about tone', availableTools: [toolName] },
+    },
+  ) {
+    const agentId = context.spawnGuardId;
+    if (!agentId) throw new Error('Missing helper identity');
+    const allowedTools = config.availableTools.filter((name) => !getSpawnGuard().getDisabledTools(true).includes(name));
     const pipeline = getSubagentPipeline();
     const pipelineContext = pipeline.createContext({
-      name: 'Tone Helper',
-      systemPrompt: 'Ask about tone',
+      name: config.name,
+      systemPrompt: config.systemPrompt,
       tools: allowedTools,
-    }, process.cwd());
+    }, context.cwd);
     const { executor, policy } = createSubagentToolRuntime({
-      context: {
-        sessionId,
-        cwd: process.cwd(),
-        abortSignal: controller.signal,
-        spawnGuardId: agentId,
-        events: { detached: true, emit: vi.fn() },
-        modelConfig: { provider: 'xiaomi', model: 'model-for-test' },
-        resolver: getToolResolver(),
-        permission: { request: vi.fn(async () => false) },
-      },
+      context,
       identity: { agentId, runId: 'helper-run' },
       sessionId,
       effectiveMode: 'default',
@@ -79,15 +103,15 @@ describe('background helper question through its tool runtime', () => {
       checkToolExecution: (request) => pipeline.checkToolExecution(pipelineContext, request),
     });
     executor.setAuditEnabled(false);
-    return executor.execute(toolName, { questions }, {
-      sessionId, agentId, abortSignal: controller.signal, subagentPolicy: policy,
+    return executor.execute(toolName, { questions: questionsForHelper }, {
+      sessionId, agentId, abortSignal: context.abortSignal, subagentPolicy: policy,
     });
   }
 
-  async function requestFromRun() {
+  async function requestFromRun(expectedId = agentId, expectedQuestions = questions) {
     await vi.waitFor(() => expect(push).toHaveBeenCalledWith(
       IPC_CHANNELS.USER_QUESTION_ASK,
-      expect.objectContaining({ sessionId, agentId, questions }),
+      expect.objectContaining({ sessionId, agentId: expectedId, questions: expectedQuestions }),
     ));
     const request = push.mock.calls.find(([channel]) => channel === IPC_CHANNELS.USER_QUESTION_ASK)?.[1];
     if (!request) throw new Error('Question request missing');
@@ -100,6 +124,35 @@ describe('background helper question through its tool runtime', () => {
     if (!handler) throw new Error('Question handler missing');
     await handler({ sender: window.webContents }, response);
   }
+
+  it('returns the dinner card answer to the spawned background helper with customTools Read', async () => {
+    const dinner = [{
+      header: '聚餐',
+      question: '明天团队聚餐。你能参加吗？',
+      options: [{ label: '能', description: '参加' }, { label: '不能', description: '不参加' }],
+    }];
+    executeHelper.mockImplementationOnce(request => ask(dinner, request));
+    const result = await executeSpawnAgent({
+      task: '给用户发一条消息：「明天团队聚餐。你能参加吗？」',
+      customPrompt: 'Ask about dinner.',
+      customTools: ['Read'],
+      waitForCompletion: false,
+    }, makeContext());
+
+    expect(result.success).toBe(true);
+    expect(executeHelper).toHaveBeenCalledOnce();
+    const [{ config, context }] = executeHelper.mock.calls[0];
+    expect(config.availableTools).toEqual(['Read', 'AskUserQuestion']);
+    expect(context.events.detached).toBe(true);
+    expect(result.metadata).toMatchObject({ agentId: context.spawnGuardId, background: true });
+    const request = await requestFromRun(context.spawnGuardId, dinner);
+    await respond({ requestId: request.id, answers: { 聚餐: '能' } });
+    await expect(executeHelper.mock.results[0].value).resolves.toMatchObject({
+      success: true, output: 'User responses:\n[聚餐]: 能',
+    });
+    expect(listPendingUserQuestions()).toEqual([]);
+    expect(push).toHaveBeenCalledWith(IPC_CHANNELS.USER_QUESTION_CLOSED, { id: request.id, sessionId });
+  });
 
   it('returns the parent chat answer to the helper and closes the live card', async () => {
     const result = ask();

@@ -151,7 +151,7 @@ function getCopyReference(asset: SessionMediaAsset): string {
 
 export function getMediaAssetAvailableActions(
   asset: SessionMediaAsset,
-  options: { hasLightbox?: boolean } = {},
+  options: { hasLightbox?: boolean; previewFailed?: boolean } = {},
 ): MediaAssetAction[] {
   const hasRenderableSource = Boolean(getRenderableMediaSrc(asset));
   const actions: MediaAssetAction[] = ['copy'];
@@ -159,7 +159,7 @@ export function getMediaAssetAvailableActions(
   if (hasRenderableSource) actions.push('open', 'save');
   if (asset.path) actions.push('reveal');
   // 批注只给能渲染出来的就绪图片：失败/生成中、视频音频、无可读来源的都没有。
-  if (asset.kind === 'image' && asset.state === 'ready' && hasRenderableSource) actions.push('annotate');
+  if (asset.kind === 'image' && asset.state === 'ready' && hasRenderableSource && !options.previewFailed) actions.push('annotate');
   return actions;
 }
 
@@ -273,10 +273,12 @@ export function MediaAssetActionBar({
   asset,
   onOpenLightbox,
   compact = false,
+  previewFailed = false,
 }: {
   asset: SessionMediaAsset;
   onOpenLightbox?: () => void;
   compact?: boolean;
+  previewFailed?: boolean;
 }) {
   const buttonClass = compact
     ? 'inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-700/70 hover:text-zinc-100'
@@ -293,17 +295,18 @@ export function MediaAssetActionBar({
   const [annotateOpen, setAnnotateOpen] = useState(false);
   const { t } = useI18n();
 
-  const itemIds = useMemo<readonly MediaAssetOverflowId[]>(() => {
-    const available = getMediaAssetAvailableActions(asset, { hasLightbox: Boolean(onOpenLightbox) });
-    return MEDIA_ASSET_OVERFLOW_IDS.filter((id) => available.includes(id));
-  }, [asset, onOpenLightbox]);
+  const available = useMemo(
+    () => getMediaAssetAvailableActions(asset, { hasLightbox: Boolean(onOpenLightbox), previewFailed }),
+    [asset, onOpenLightbox, previewFailed],
+  );
+  const canAnnotate = available.includes('annotate');
 
   // 恒定折叠：可折叠域里在场的项全部进 ⋯。
-  const overflowed = useMemo(() => new Set<MediaAssetOverflowId>(itemIds), [itemIds]);
-  const canAnnotate = useMemo(
-    () => getMediaAssetAvailableActions(asset).includes('annotate'),
-    [asset],
+  const itemIds = useMemo(
+    () => MEDIA_ASSET_OVERFLOW_IDS.filter((id) => available.includes(id)),
+    [available],
   );
+  const overflowed = useMemo(() => new Set<MediaAssetOverflowId>(itemIds), [itemIds]);
 
   // 外点关菜单（document 级监听，不铺全屏背板，避免 handrolled-modal 门）。
   useEffect(() => {

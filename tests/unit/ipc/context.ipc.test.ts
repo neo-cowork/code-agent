@@ -48,6 +48,7 @@ function makeAppService(
     getWorkingDirectory: () => undefined,
     setWorkingDirectory: () => {},
     createSession: async () => { throw new Error('not implemented'); },
+    closeSession: async () => { throw new Error('not implemented'); },
     loadSession: async () => { throw new Error('not implemented'); },
     deleteSession: async () => { throw new Error('not implemented'); },
     listSessions: async () => [],

@@ -10,6 +10,9 @@
 // buildAgentTreeSnapshot 的节点数（mergeContextRecord 的唯一入口）。
 // ============================================================================
 
+import sharp from 'sharp';
+import type { ModelMessage } from '../../../src/host/agent/loopTypes';
+import { expectWhiteLogo, transparentLogo } from './visionLogo';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const contextStoreHolder = vi.hoisted(() => ({ instance: undefined as unknown }));
@@ -29,7 +32,7 @@ vi.mock('../../../src/host/context/subagentContextStore', async (importOriginal)
 
 const mocks = vi.hoisted(() => {
   const responses: Array<Record<string, unknown>> = [];
-  const inference = vi.fn(async () => {
+  const inference = vi.fn(async (_messages: ModelMessage[]) => {
     const response = responses.shift();
     if (!response) throw new Error('Missing mocked inference response');
     return response;
@@ -281,6 +284,31 @@ describe('SubagentExecutor context publishing (side chat stays out of agent acti
 
   afterEach(() => {
     delete process.env.CODE_AGENT_MODEL_ENGINE;
+  });
+
+  it.each(['png', 'webp', 'opaque', 'jpeg'])('prepares %s on the inference copy only', async format => {
+    const logo = await transparentLogo();
+    const bytes = format === 'webp' ? await sharp(logo).webp({ lossless: true }).toBuffer()
+      : format === 'opaque' ? await sharp(logo).removeAlpha().png().toBuffer()
+      : format === 'jpeg' ? await sharp(logo).jpeg().toBuffer() : logo;
+    const mimeType = 'image/' + (format === 'opaque' ? 'png' : format);
+    const data = bytes.toString('base64');
+    const attachment = { type: 'image', name: 'logo', mimeType, data };
+    const request = sideChatRequest();
+    mocks.responses.push(textResponse('done'));
+    await new SubagentExecutor().execute({
+      ...request, context: { ...request.context, attachments: [attachment] },
+    });
+    const sent = mocks.inference.mock.calls[0][0];
+    const source = sent.flatMap(message => Array.isArray(message.content) ? message.content : [])
+      .find(part => part.type === 'image')!.source!;
+    expect(attachment).toMatchObject({ mimeType, data });
+    if (format === 'opaque' || format === 'jpeg') {
+      expect(source).toMatchObject({ media_type: mimeType, data });
+    } else {
+      expect(source.media_type).toBe('image/png');
+      await expectWhiteLogo(source.data);
+    }
   });
 
   it('still publishes context records for ordinary subagents (unchanged default)', async () => {

@@ -14,6 +14,7 @@ import {
   type SwarmRunRef,
   type SwarmRunScope,
 } from '../../shared/contract/swarm';
+import type { TeamRecordQuery, TeamRecordPage } from '../../shared/contract/teamRecord';
 import type { CompletedAgentRun } from '../../shared/contract/agentHistory';
 import type { AgentApplicationService } from '../../shared/contract/appService';
 import type { Message } from '../../shared/contract';
@@ -337,6 +338,11 @@ export function registerSwarmHandlers(
 
   // 用户发送消息给 Agent
   ipcHost.handle('swarm:send-user-message', (_, payload: SwarmSendUserMessagePayload) => sendSwarmUserMessage(payload));
+
+  ipcHost.handle(IPC_CHANNELS.SWARM_GET_TEAM_RECORD, async (_, query: TeamRecordQuery): Promise<TeamRecordPage> => {
+    const { getDatabase } = await import('../services/core/databaseService');
+    return getDatabase().getDurableRunRepository().teamRecord.read(query);
+  });
 
   // 获取 Agent 消息历史
   ipcHost.handle('swarm:get-agent-messages', async (_, payload: SwarmAgentRef) => {

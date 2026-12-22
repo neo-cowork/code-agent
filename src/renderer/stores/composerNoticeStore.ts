@@ -47,6 +47,7 @@ export type ComposerSlotOccupantId =
   | 'goal-confirm'
   | 'seed-composer'
   | 'member-bar'
+  | 'task-notice'
   | 'loop-status'
   | 'meeting-status'
   | 'rejected-uploads'
@@ -67,6 +68,7 @@ export const COMPOSER_SLOT_LAYER: Readonly<Record<ComposerSlotOccupantId, Compos
   voice: 2,
   upload: 2,
   'member-bar': 3,
+  'task-notice': 3,
   'loop-status': 3,
   'meeting-status': 3,
   'rejected-uploads': 3,

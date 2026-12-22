@@ -141,6 +141,7 @@ export function normalizeTranscribeResult(value: unknown): TranscribeSpeechResul
     error: getStringField(value, 'error'),
     code: getStringField(value, 'code'),
     missingComponent: getSpeechMissingComponent(value),
+    missingCredential: value.missingCredential === 'groq' ? 'groq' : undefined,
     recoverable: typeof value.recoverable === 'boolean' ? value.recoverable : undefined,
     hallucination: typeof value.hallucination === 'boolean' ? value.hallucination : undefined,
     engine: getStringField(value, 'engine') as TranscribeSpeechResult['engine'],

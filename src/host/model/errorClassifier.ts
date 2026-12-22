@@ -186,6 +186,16 @@ export type AvailabilityFailure = { scope: AvailabilityScope; kind: Availability
 
 /** 把一次调用失败分成「只标这个模型」还是「标整家供应商」，给健康监控用。 */
 export function resolveAvailabilityFailure(error: unknown): AvailabilityFailure | undefined {
+  try {
+    return classifyAvailabilityFailure(error);
+  } catch {
+    // Provider accessors in the cause chain may throw. Count the failure
+    // without a scope marker and let the original error reach the caller.
+    return undefined;
+  }
+}
+
+function classifyAvailabilityFailure(error: unknown): AvailabilityFailure | undefined {
   if (error == null) return undefined;
   // 余额/额度耗尽是供应商级，但不是密钥问题：标 quota（「余额或额度用完了」），别误导用户重填 key。
   if (classifyError(error) === 'quota_exhaustion') {

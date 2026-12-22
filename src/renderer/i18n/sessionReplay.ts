@@ -163,6 +163,9 @@ export const sessionReplayZh = {
   },
   sessionActionsMenu: {
     menuAria: '会话动作',
+    closeLabel: '关闭会话',
+    closeBusy: '任务仍在进行或等待你回复。任务结束后就可以关闭会话。',
+    closeFailed: '未能关闭会话，请重试。',
     resumeLabel: '恢复执行',
     resumeFailed: `恢复${outcomeWordsZh.outcomeWords['failed-tool'].timeline.label}：{message}`,
     moveToBackgroundLabel: '移到后台',
@@ -315,6 +318,9 @@ export const sessionReplayEn: typeof sessionReplayZh = {
   },
   sessionActionsMenu: {
     menuAria: 'Session actions',
+    closeLabel: 'Close conversation',
+    closeBusy: 'Work is in progress or waiting for your input. You can close this conversation when it finishes.',
+    closeFailed: 'Could not close this conversation. Please try again.',
     resumeLabel: 'Resume',
     resumeFailed: 'Failed to resume: {message}',
     moveToBackgroundLabel: 'Move to background',

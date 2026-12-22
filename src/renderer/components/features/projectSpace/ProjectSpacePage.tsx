@@ -20,14 +20,27 @@ export interface ProjectSpacePageProps {
 
 export const ProjectSpacePage: React.FC<ProjectSpacePageProps> = () => {
   const { t } = useI18n();
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const target = useAppStore((state) => state.projectSpaceTarget);
+  const [selection, setSelection] = useState<{ destination: { projectId: string; tab?: 'assets' }; revision: number } | null>(
+    () => target ? { destination: target, revision: 0 } : null,
+  );
+  const selectedProjectId = selection?.destination.projectId;
+  useEffect(() => {
+    if (!target || useAppStore.getState().projectSpaceTarget !== target) return;
+    // A repeated click must reopen Assets even after switching tabs in the same project.
+    setSelection((previous) => previous?.destination === target ? previous : {
+      destination: target,
+      revision: (previous?.revision ?? 0) + 1,
+    });
+    useAppStore.getState().clearProjectSpaceTarget();
+  }, [target]);
   const listRef = useRef<ProjectListViewHandle>(null);
   const createRequested = useAppStore((state) => state.projectSpaceCreateRequested);
 
   useEffect(() => {
     if (!createRequested || !useAppStore.getState().projectSpaceCreateRequested) return;
     if (selectedProjectId) {
-      setSelectedProjectId(null);
+      setSelection(null);
       return;
     }
     const list = listRef.current;
@@ -40,8 +53,10 @@ export const ProjectSpacePage: React.FC<ProjectSpacePageProps> = () => {
     <FullScreenPage testId="project-space-page" variant="inline">
       {selectedProjectId ? (
         <ProjectSpaceView
+          key={selection.revision}
+          initialTab={selection.destination.tab}
           projectId={selectedProjectId}
-          onBackToList={() => setSelectedProjectId(null)}
+          onBackToList={() => setSelection(null)}
         />
       ) : (
         <>
@@ -63,7 +78,7 @@ export const ProjectSpacePage: React.FC<ProjectSpacePageProps> = () => {
             )}
           />
           <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
-            <ProjectListView ref={listRef} onSelect={setSelectedProjectId} />
+            <ProjectListView ref={listRef} onSelect={(projectId) => setSelection({ destination: { projectId }, revision: 0 })} />
           </div>
         </>
       )}

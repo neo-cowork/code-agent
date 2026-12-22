@@ -147,7 +147,7 @@ export function hasRecordedCronAction(jobId: string, executionId: string, sessio
     return Boolean(getDatabase().getDb()?.prepare(`
       SELECT 1 FROM cron_executions e
       JOIN cron_event_decisions d ON d.job_id = e.job_id AND d.run_id = e.id
-      WHERE e.job_id = ? AND e.id = ? AND e.session_id = ? AND e.status = 'completed'
+      WHERE e.job_id = ? AND e.id = ? AND e.session_id = ? AND e.status IN ('completed', 'incomplete')
         AND d.kind = 'action' AND d.decision = 'would_act'
       LIMIT 1
     `).get(jobId, executionId, sessionId));

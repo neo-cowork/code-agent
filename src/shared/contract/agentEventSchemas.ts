@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { hookFailuresSchema } from './hookFailures';
 import type { EnvAssistNotice } from './envAssist';
 import { EnvAssistNoticeSchema } from './envAssistSchema';
 
@@ -399,7 +400,7 @@ const modelDecisionSchema = typed<ModelDecisionEventData>(z.object({
   resolvedProvider: z.string(),
   resolvedModel: z.string(),
   role: z.string().nullable(),
-  reason: z.enum(['user-selected', 'default-model', 'role-tier', 'simple-task-free', 'billing-gate-skip', 'strategy-fast', 'strategy-main', 'strategy-deep', 'strategy-vision', 'capability-vision', 'fallback-availability']),
+  reason: z.enum(['user-selected', 'default-model', 'role-tier', 'simple-task-free', 'billing-gate-skip', 'strategy-fast', 'strategy-main', 'strategy-deep', 'strategy-vision', 'capability-vision', 'capability-fallback', 'fallback-availability']),
   billingMode: z.enum(['free', 'plan', 'payg', 'unknown']),
   fallbackFrom: z.string().nullable(),
   fallbackRoute: modelFallbackRouteSchema.optional(),
@@ -607,6 +608,7 @@ const ModelDecisionEventSchema = event('model_decision', modelDecisionSchema);
 const HookTriggerEventSchema = event('hook_trigger', typed<HookTriggerEventData>(z.object({
   timestamp: z.number(), event: z.string(), action: z.enum(['allow', 'block']), durationMs: z.number(), hookCount: z.number(), modified: z.boolean(),
   sources: z.array(z.enum(['global', 'project'])), hookType: z.enum(['decision', 'observer']), names: stringArraySchema.optional(), errorCount: z.number().optional(),
+  failures: hookFailuresSchema.optional(),
   message: z.string().optional(), reason: z.string().optional(), sessionId: z.string().optional(), turnId: z.string().optional(), toolName: z.string().optional(), matcher: z.string().optional(),
 })));
 const HookStartedEventSchema = event('hook_started', typed<HookStartedEventData>(z.object({

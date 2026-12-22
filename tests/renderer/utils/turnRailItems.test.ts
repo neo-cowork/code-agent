@@ -41,14 +41,29 @@ describe('buildTurnRailItems', () => {
     ]);
   });
 
+  it('pairs the first response and each queued preview with its own question', () => {
+    const second = node('user', '最后单独回复「收到了」');
+    const third = node('user', '3加5是多少？');
+    const [item] = railItems([turn(1, [
+      node('user', '列出数字'), node('assistant_text', '准备中'), node('assistant_text', '一 二 三'),
+      node('assistant_text', '  '), second, node('assistant_text', '收到了'),
+      third, node('tool_call', ''), node('assistant_text', '8'),
+    ])]);
+    expect(item.response).toBe('一 二 三');
+    expect(item.queuedMessages).toEqual([
+      { nodeId: second.id, prompt: second.content, response: '收到了' },
+      { nodeId: third.id, prompt: third.content, response: '8' },
+    ]);
+  });
+
   it('keeps added messages in order, excludes the first user and uses the same preview rule', () => {
     const first = node('user', 'Summarize the notes');
     const added = [node('user', 'Also add\n risks'), node('user', 'Shorten it'), node('user', 'x'.repeat(60))];
     const [item] = railItems([turn(1, [first, node('assistant_text', 'Working'), ...added])]);
     expect(item.queuedMessages).toEqual([
-      { nodeId: added[0].id, prompt: 'Also add risks' },
-      { nodeId: added[1].id, prompt: 'Shorten it' },
-      { nodeId: added[2].id, prompt: `${'x'.repeat(50)}…` },
+      { response: '', nodeId: added[0].id, prompt: 'Also add risks' },
+      { response: '', nodeId: added[1].id, prompt: 'Shorten it' },
+      { response: '', nodeId: added[2].id, prompt: `${'x'.repeat(50)}…` },
     ]);
     expect(item.prompt).toBe(first.content);
   });

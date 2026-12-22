@@ -1,4 +1,5 @@
 import React from 'react';
+import { OAUTH_LOOPBACK_REDIRECT } from '@shared/constants/oauthLoopback';
 import { Button, Input, Select } from '../../../primitives';
 import { useI18n } from '../../../../hooks/useI18n';
 
@@ -30,6 +31,7 @@ export const CustomOAuthConnectorForm: React.FC<Props> = ({
   onSave,
 }) => {
   const { t } = useI18n();
+  const helpId = React.useId();
   const text = t.settings.saasConnectors;
 
   return (
@@ -85,9 +87,21 @@ export const CustomOAuthConnectorForm: React.FC<Props> = ({
                 { value: 'pending-verification', label: text.customOAuth.loopbackPending },
                 { value: 'unsupported', label: text.customOAuth.loopbackUnsupported },
               ]}
+              aria-describedby={helpId}
               data-testid="saas-custom-loopback-support"
             />
           </label>
+          <div
+            id={helpId}
+            data-testid="saas-custom-loopback-help"
+            className="col-span-full space-y-1 break-words text-xs leading-relaxed text-zinc-400"
+          >
+            <p>
+              {text.customOAuth.loopbackRegister}{' '}
+              <code className="select-all text-zinc-100">{OAUTH_LOOPBACK_REDIRECT.address()}</code>
+            </p>
+            <p>{text.customOAuth.loopbackCheck.replace('{example}', OAUTH_LOOPBACK_REDIRECT.address(51234))}</p>
+          </div>
           <label className="flex items-center gap-2 text-xs text-zinc-300">
             <input
               type="checkbox"

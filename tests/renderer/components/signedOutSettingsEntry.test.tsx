@@ -18,8 +18,9 @@ import type { AppSettings } from '../../../src/shared/contract';
 vi.mock('../../../src/renderer/services/ipcService', () => ({ default: { invoke: vi.fn(), invokeDomain: vi.fn() } }));
 const emptySettings = { models: { default: DEFAULT_PROVIDER, providers: {} } };
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 beforeEach(() => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
   vi.mocked(ipcService.invokeDomain).mockReset().mockResolvedValue(emptySettings);
   useToastStore.setState({ toasts: [] });
   useAuthStore.setState({ isAuthenticated: false, user: null, showAuthModal: false, signInSkipped: false, isLoading: false, error: null });

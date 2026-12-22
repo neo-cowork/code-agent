@@ -1,6 +1,7 @@
 import type { Message } from '../../../src/shared/contract';
 // @vitest-environment jsdom
 import { emitCommandCenterToolStart, finishCommandCenterPreannounce } from '../../../src/host/agent/runtime/contextAssembly/sessionCommandCenterPreannounce';
+import { BACKGROUND_TASK_PREANNOUNCE } from '../../../src/shared/constants/backgroundTaskPreannounce';
 // Real host producers -> registry completion -> agent tree -> both display surfaces.
 import React from 'react';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
@@ -651,7 +652,9 @@ it.each(['en', 'zh'] as const)('keeps generated preannounce metadata and localiz
     submissionCommandCenterPreannouncePublished: false,
     markSubmissionCommandCenterPreannouncePublished() {},
   }, []);
-  expect(response.backgroundTaskPreannounce).toEqual({ text: preview, title: userMessage });
+  expect(preview).toBe(BACKGROUND_TASK_PREANNOUNCE[locale].generic);
+  expect(response.backgroundTaskPreannounce).toEqual({ text: preview });
+  expect(response.backgroundTaskPreannounce?.title).toBeUndefined();
   if (locale === 'en') expect(preview).not.toMatch(cjk);
   const view = render(<TraceNodeRenderer node={{ id: 'preannounce', type: 'assistant_text', timestamp: 1,
     content: preview, metadata: { backgroundTaskPreannounce: response.backgroundTaskPreannounce },

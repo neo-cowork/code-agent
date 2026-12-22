@@ -1604,6 +1604,7 @@
             "strategy-deep",
             "strategy-vision",
             "capability-vision",
+            "capability-fallback",
             "fallback-availability"
           ]
         },
@@ -1745,6 +1746,42 @@
         },
         "errorCount": {
           "type": "number"
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "timeout",
+                  "not_found",
+                  "exit_error",
+                  "invalid_config",
+                  "access_denied",
+                  "request_rejected",
+                  "request_failed",
+                  "unknown"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "global",
+                  "project"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "source"
+            ],
+            "additionalProperties": false
+          }
         },
         "message": {
           "type": "string"

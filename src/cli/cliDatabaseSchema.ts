@@ -5,6 +5,7 @@
 
 import { applyTranscriptFtsSchema, runTranscriptFtsBackfill } from '../shared/transcriptFts.sql';
 import { applyMemoriesFtsSchema, runMemoriesFtsBackfill } from '../shared/memoriesFts.sql';
+import { applyTelemetryTurnsMigrations } from '../host/services/core/database/migrations';
 import { applyTelemetrySchema } from '../host/services/core/database/schemaTelemetry';
 import { createLogger } from '../host/services/infra/logger';
 import { loopInternalMessageWhere } from './cliDatabaseSql';
@@ -424,9 +425,7 @@ export function createCliTables(db: CliDb): void {
   // dbOverride 绑定到本连接写入这些表（此前 CLI 遥测因主 DatabaseService 未初始化
   // 全部静默丢弃，`neo session timeline` 的 Telemetry turns 恒为 0）。
   applyTelemetrySchema(db, schemaLogger);
-  // 与桌面 migrations.ts 同款补列：telemetry_turns.agent_id（schemaTelemetry 的
-  // CREATE 尚未内嵌该列，先建后补两侧幂等）。
-  addColumnIfMissing(db, `ALTER TABLE telemetry_turns ADD COLUMN agent_id TEXT DEFAULT 'main'`);
+  applyTelemetryTurnsMigrations(db, schemaLogger);
 }
 
 export function createCliIndexes(db: CliDb): void {

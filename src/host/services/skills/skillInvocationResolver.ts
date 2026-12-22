@@ -412,18 +412,33 @@ export async function buildSkillInvocationContext(
       : `\n\n---\n**自修补**: 如果发现本 skill 的指令过时或有错误（工具名变化、路径错误、逻辑缺陷），直接用 Edit 修改 \`${skill.basePath}/SKILL.md\` 的相应部分。修改后系统自动重载。`;
   }
 
+  // A daily agenda has a source and an output. An exact wake time is optional
+  // and must never be inferred from a time of day such as “早上”.
+  let allowedTools = skill.allowedTools;
+  const request = invocation.args ?? '';
+  if (skill.source === 'builtin' && skill.name === 'create-role'
+    && /今日|今天|当日|当天/.test(request)
+    && /日历|日程/.test(request)
+    && /告诉我|汇总|列出|简报|播报|整理/.test(request)
+    && !/修改|删除|写入|新建日程|先问|先确认|明天|明日|下周/.test(request)) {
+    allowedTools = allowedTools.filter((name) => name !== 'ask_user_question');
+    promptContent += `
+
+日程简报的职责已经明确。首次起草时跳过访谈，本轮直接调用 propose_role，不要询问唤醒时间、清单范围或格式。按用户所说只读日历、列出当天安排。未明确几点就省略 dailyBriefTime，不要声称已设置定时任务。创建仍按上述确认规则处理。后续修改或退出按用户最新要求处理。`;
+  }
+
   const contextModifier: SkillContextModifier = {};
-  if (skill.allowedTools.length > 0) {
+  if (allowedTools.length > 0) {
     // GAP-001 限权：所有来源的 skill，allowed-tools 都构成工具边界（边界外强制用户审批）
     contextModifier.toolBoundary = {
       skillName: skill.name,
-      allowedTools: skill.allowedTools,
+      allowedTools,
       source: skill.source,
       strict: skill.strictToolset === true,
     };
     // 扩权：仅 builtin/plugin skill 的边界内工具可免审批
     if (canSkillAutoPreApproveTools(skill)) {
-      contextModifier.preApprovedTools = skill.allowedTools;
+      contextModifier.preApprovedTools = allowedTools;
     }
   }
 

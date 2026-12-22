@@ -499,3 +499,24 @@ describe('N-FIX-GOAL-EVIDENCE-GATE-IGNORES-BROWSER-CALLS：Browser 族调用证�
     expect(result.feedback).not.toContain('先把产物做出来/把验证跑起来');
   });
 });
+
+describe('current-session recall evidence', () => {
+  const call = assistantMsg([{ id: 'r', name: 'EpisodicRecall', arguments: { query: 'incident' } }]);
+  const completion = makeCall({ commands: ['EpisodicRecall query=incident session_scope=current'] });
+
+  it('accepts a successful lookup, without authorizing compound commands', () => {
+    const ctx = makeCtx({ messages: [call, resultsMsg([okResult('r')])] });
+    expect(runGoalEvidenceGate(ctx, completion).verdict).toBe('pass');
+    expect(runGoalEvidenceGate(ctx, makeCall({ commands: ['EpisodicRecall && ls'] })).verdict).toBe('bounce');
+  });
+
+  it.each([
+    { scenario: 'missing', messages: [] },
+    { scenario: 'failed', messages: [call, resultsMsg([failedResult('r')])] },
+    { scenario: 'unpaired', messages: [call, resultsMsg([okResult('other')])] },
+  ])('bounces $scenario recall', ({ messages }) => {
+    const result = runGoalEvidenceGate(makeCtx({ messages }), completion);
+    expect(result.verdict).toBe('bounce');
+    expect(result.feedback).toContain('EpisodicRecall');
+  });
+});

@@ -9,7 +9,7 @@ import { getDatabase, type StoredSession } from '../core';
 import { getToolCache } from './toolCache';
 import { sanitizeModelConfigForSession, resolveCloudSessionTitle } from './sessionManagerNormalization';
 import { backfillMissingTelemetryUserPrompts } from './sessionManagerTelemetryBackfill';
-import { restoreLocalMessageContent } from './sessionMessagePresentation';
+import { isSessionForkAnchorCandidate, restoreLocalMessageContent } from './sessionMessagePresentation';
 import { getAuthService } from '../auth/authService';
 import { getSupabase, isSupabaseInitialized } from './supabaseService';
 import { IPC_CHANNELS } from '../../../shared/ipc';
@@ -56,16 +56,6 @@ export interface SessionWithMessages extends Session {
 
 function isVisibleHistoryMessage(message: Message): boolean {
   return !message.isMeta && message.visibility !== 'rewound';
-}
-
-function isSessionForkAnchorCandidate(message: Message): boolean {
-  return message.role === 'assistant'
-    && !message.isMeta
-    && message.subtype !== 'tool_use'
-    && message.visibility !== 'rewound'
-    && message.content.trim().length > 0
-    && (!message.toolCalls || message.toolCalls.length === 0)
-    && !message.contentParts?.some((part) => part.type === 'tool_call');
 }
 
 export interface SessionCreateOptions {
@@ -627,6 +617,15 @@ export class SessionManager implements Disposable {
     const windows = AppWindow.getAllWindows();
     for (const win of windows) {
       win.webContents.send(IPC_CHANNELS.SESSION_LIST_UPDATED);
+    }
+  }
+
+  backfillChannelChatName(sessionId: string, accountId: string, chatId: string, name: string, updatedAt?: number): void {
+    this.assertAccessibleSession(sessionId, this.currentOwnerUserId());
+    if (!getDatabase().backfillChannelChatName(sessionId, accountId, chatId, name, updatedAt)) return;
+    const cached = this.sessionCache.get(sessionId);
+    if (cached?.origin) {
+      cached.origin.metadata = { ...cached.origin.metadata, chatName: name };
     }
   }
 

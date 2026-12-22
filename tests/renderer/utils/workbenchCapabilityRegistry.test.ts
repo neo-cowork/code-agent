@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import {
   buildWorkbenchCapabilityRegistry,
   buildWorkbenchMcpRegistryItem,
@@ -211,6 +212,52 @@ describe('buildWorkbenchCapabilityRegistry', () => {
       turnReadiness: 'blocked_high_risk',
       autoAllowed: false,
     });
+  });
+});
+
+describe('MCP capability assessments', () => {
+  const initialLanguage = useAppStore.getState().language;
+  afterEach(() => {
+    useAppStore.setState({ language: initialLanguage });
+  });
+
+  it.each([
+    ['zh', '适合搜索网页、查找最新的公开信息。', '适合读取、查找和总结文件内容。'],
+    ['en', 'Use to search the web and find up-to-date public information.', 'Use to read, search and summarize files.'],
+  ] as const)('distinguishes web and file purposes in %s', (language, web, files) => {
+    useAppStore.setState({ language });
+    const { mcpServers } = buildWorkbenchCapabilityRegistry({
+      mountedSkills: [], availableSkills: [], selectedSkillIds: [],
+      connectorStatuses: [], selectedConnectorIds: [], selectedMcpServerIds: [],
+      mcpServerStates: ['brave-search', 'filesystem'].map((name) => ({
+        config: { name, type: 'stdio', enabled: false },
+        status: 'disconnected', toolCount: 0, resourceCount: 0,
+      })),
+    });
+
+    expect(mcpServers.find(server => server.id === 'brave-search')?.assessment).toMatchObject({
+      priority: 'P1', portability: 'native', recommendedUse: web,
+    });
+    expect(mcpServers.find(server => server.id === 'filesystem')?.assessment).toMatchObject({
+      priority: 'P1', portability: 'native', recommendedUse: files,
+    });
+  });
+
+  const assess = (id: string) => buildWorkbenchMcpRegistryItem({
+    kind: 'mcp', id, label: id, selected: false, enabled: true,
+    status: 'lazy', transport: 'stdio', toolCount: 0, resourceCount: 0,
+  }).assessment;
+
+  it.each(['brave', 'tavily', 'exa', 'firecrawl', 'Web Search', 'web-search', 'websearch', 'exa-files'])(
+    'recognizes %s as web search',
+    (id) => {
+      useAppStore.setState({ language: 'en' });
+      expect(assess(id)?.recommendedUse).toBe('Use to search the web and find up-to-date public information.');
+    },
+  );
+
+  it.each(['notes-search', 'example'])('leaves %s unclassified', (id) => {
+    expect(assess(id)).toBeUndefined();
   });
 });
 

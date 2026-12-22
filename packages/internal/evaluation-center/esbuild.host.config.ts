@@ -1,3 +1,4 @@
+import { loadPromptChangePaths, resolvePromptVersion } from '../../../scripts/lib/promptGateScope';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as esbuild from 'esbuild';
@@ -25,7 +26,10 @@ export async function buildHostBundle(): Promise<void> {
     platform: 'node',
     format: 'cjs',
     outfile: 'dist/host/index.cjs',
-    define: { 'import.meta.url': 'undefined' },
+    define: {
+      'import.meta.url': 'undefined',
+      __NEO_PROMPT_VERSION__: JSON.stringify(resolvePromptVersion(repositoryRoot, loadPromptChangePaths(repositoryRoot).versionFile)),
+    },
     external: NATIVE_EXTERNALS,
     plugins: [hostSdkStubPlugin({ repositoryRoot })],
   });

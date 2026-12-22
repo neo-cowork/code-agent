@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FEISHU_CHAT_NAME_LOOKUP_TIMEOUT_MS } from '../../../src/shared/constants/feishu';
 import type { ChannelMessage } from '../../../src/shared/contract/channel';
 
 const state = vi.hoisted(() => ({
@@ -46,6 +47,7 @@ import { ChannelAgentBridge } from '../../../src/host/channels/channelAgentBridg
 
 const sessionManager = vi.hoisted(() => ({
   createSession: vi.fn(),
+  backfillChannelChatName: vi.fn(),
   getSession: vi.fn(),
   updateSession: vi.fn(async () => undefined),
 }));
@@ -60,7 +62,9 @@ const sendText = vi.hoisted(() => vi.fn<(content: string) => Promise<{ success: 
 const startTyping = vi.hoisted(() => vi.fn(async () => undefined));
 const stopTyping = vi.hoisted(() => vi.fn(async () => undefined));
 
+const listConversations = vi.hoisted(() => vi.fn<() => Promise<Array<{ id: string; name: string }>>>());
 const channelManager = vi.hoisted(() => ({
+  getActiveChannel: () => ({ listConversations }),
   getAccount: vi.fn(() => ({ id: 'account-1', name: 'Telegram', type: 'telegram', config: {} })),
   getResponseCallback: vi.fn(() => ({ sendText, startTyping, stopTyping })),
   sendErrorResponse: vi.fn(async () => ({ success: true })),
@@ -139,6 +143,84 @@ describe('channel fallback replies through the installed ChannelManager callback
     await vi.runOnlyPendingTimersAsync();
     await vi.waitFor(() => expect(sendText).toHaveBeenCalledTimes(2));
   }
+
+  describe('group session names through the installed message handler', () => {
+    beforeEach(() => {
+      listConversations.mockReset();
+      sessionManager.backfillChannelChatName.mockClear();
+      channelManager.getAccount.mockReturnValue({ id: 'account', type: 'feishu', name: 'Neo', config: {} });
+    });
+    afterEach(() => { channelManager.getAccount.mockReset(); });
+
+    async function install(accountId: string, restored?: string) {
+      const bindingStore = { get: () => restored, set: vi.fn(), delete: vi.fn() };
+      const bridge = new ChannelAgentBridge({ configService, bindingStore } as never);
+      bridges.push(bridge);
+      await bridge.initialize();
+      const handler = channelManager.setMessageHandler.mock.lastCall![0];
+      let sequence = 0;
+      return async (chatId = 'oc_first') => {
+        await handler(accountId, {
+          ...message(String(++sequence)), channelId: accountId, context: { chatType: 'group', chatId },
+        });
+        await vi.runOnlyPendingTimersAsync();
+      };
+    }
+
+    it('caches one directory and binds same-name groups by raw ID', async () => {
+      listConversations.mockResolvedValue([{ id: 'oc_first', name: 'Team' }, { id: 'oc_second', name: 'Team' }]);
+      const receive = await install('hit');
+      await receive();
+      await receive('oc_second');
+      expect(listConversations).toHaveBeenCalledTimes(1);
+      expect(sessionManager.createSession).toHaveBeenCalledTimes(2);
+      for (const [index, chatId] of ['oc_first', 'oc_second'].entries()) {
+        expect(sessionManager.createSession.mock.calls[index][0]).toMatchObject({
+          title: '[Channel] Neo · Team',
+          origin: { name: 'Team', metadata: { chatId, chatName: 'Team' } },
+        });
+      }
+    });
+
+    it.each(['miss', 'failure', 'timeout'])('replies despite a directory %s', async (scenario) => {
+      if (scenario === 'timeout') listConversations.mockReturnValue(new Promise(() => {}));
+      else if (scenario === 'failure') listConversations.mockRejectedValue(new Error('offline'));
+      else listConversations.mockResolvedValue([{ id: 'oc_first', name: 'oc_first' }]);
+      const receive = await install(scenario);
+      await receive();
+      if (scenario === 'timeout') {
+        expect(sessionManager.createSession).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(FEISHU_CHAT_NAME_LOOKUP_TIMEOUT_MS);
+      }
+      expect(listConversations).toHaveBeenCalledOnce();
+      expect(sessionManager.createSession.mock.calls[0][0].origin.metadata.chatName).toBeUndefined();
+      expect(state.orchestrator?.sendMessage).toHaveBeenCalledOnce();
+      expect(sendText).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['mapped', 'restored'])('backfills a %s Lark session without waiting for the directory', async (mode) => {
+      channelManager.getAccount.mockReturnValue({ id: mode, type: 'lark', name: 'Neo', config: {} });
+      const id = 'session-1';
+      const receive = await install(mode, mode === 'restored' ? id : undefined);
+      if (mode === 'mapped') {
+        listConversations.mockRejectedValueOnce(new Error('offline'));
+        await receive();
+      }
+      sessionManager.getSession.mockResolvedValue({ id, messages: [], origin: { kind: 'channel', metadata: {} } });
+      let finishLookup!: () => void;
+      listConversations.mockReturnValue(new Promise((resolve) => {
+        finishLookup = () => resolve([{ id: 'oc_first', name: 'Team' }]);
+      }));
+      sendText.mockClear();
+      await receive();
+      expect(sendText).toHaveBeenCalledTimes(2);
+      expect(sessionManager.backfillChannelChatName).not.toHaveBeenCalled();
+      finishLookup();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessionManager.backfillChannelChatName).toHaveBeenCalledWith(id, mode, 'oc_first', 'Team');
+      expect(sessionManager.createSession).toHaveBeenCalledTimes(mode === 'mapped' ? 1 : 0);
+    });
+  });
 
   describe.each([
     {

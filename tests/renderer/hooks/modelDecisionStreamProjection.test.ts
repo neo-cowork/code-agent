@@ -6,7 +6,7 @@ import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 const reasons: ModelDecisionReason[] = [
   'user-selected', 'default-model', 'role-tier', 'simple-task-free', 'billing-gate-skip',
   'strategy-fast', 'strategy-main', 'strategy-deep', 'strategy-vision',
-  'capability-vision', 'fallback-availability',
+  'capability-vision', 'capability-fallback', 'fallback-availability',
 ];
 const cases = reasons.flatMap((reason) => ['model_decision', 'message'].map((type) => ({ reason, type })));
 

@@ -235,7 +235,11 @@ export function permissionNotice(
   sessionTitle?: string,
 ): { title: string; body: string } {
   const copy = APPROVAL_NOTIFICATION_TEXT[language];
-  const title = sessionTitle ? copy.namedTitle(sessionTitle) : copy.title;
+  // Keep Chinese titles with product names, but avoid appending an English chat title to a Chinese banner.
+  const omitEnglishTitle = language === 'zh' && !!sessionTitle
+    && /\p{Script=Latin}/u.test(sessionTitle)
+    && !/\p{Script=Han}/u.test(sessionTitle);
+  const title = sessionTitle && !omitEnglishTitle ? copy.namedTitle(sessionTitle) : copy.title;
   const label = resolveToolUserLabel(toolName, language);
   const body = label
     ? WAITING_ON_USER_LABELS[language].approvalWithLabel.replace('{label}', () => label)

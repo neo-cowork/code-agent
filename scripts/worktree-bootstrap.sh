@@ -207,6 +207,16 @@ link_item() {
   LINKED=$((LINKED + 1))
 }
 
+# Preserve independent writable files. Darwin cp -c falls back to a normal
+# copy across volumes or on filesystems without clonefile support.
+copy_private() {
+  if [[ "${OSTYPE:-}" == darwin* ]]; then
+    /bin/cp -cR "$1" "$2"
+  else
+    cp -R "$1" "$2"
+  fi
+}
+
 copy_item() {
   local rel="$1"
   local src="${SOURCE_REAL}/${rel}"
@@ -215,7 +225,7 @@ copy_item() {
     # 拷贝项上挂软链 = 写穿透污染主树的活雷（构建期会写这些路径），必须拆掉换实体。
     rm "${dst}"
     mkdir -p "$(dirname "${dst}")"
-    cp -R "${src}" "${dst}"
+    copy_private "${src}" "${dst}"
     echo "[copy] ${rel}（拆除软链改实体拷贝：构建期会写这里，软链会写穿透污染主树）"
     COPIED=$((COPIED + 1))
     return 0
@@ -226,7 +236,7 @@ copy_item() {
     return 0
   fi
   mkdir -p "$(dirname "${dst}")"
-  cp -R "${src}" "${dst}"
+  copy_private "${src}" "${dst}"
   echo "[copy] ${rel}"
   COPIED=$((COPIED + 1))
 }

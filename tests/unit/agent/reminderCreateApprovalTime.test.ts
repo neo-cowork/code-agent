@@ -109,7 +109,7 @@ describe('reminder wall-clock normalization before executor approval', () => {
     mocks.connectorExecute.mockResolvedValue({ data: { id: 'actual', list: '提醒事项', title: 'Report', completed: false, remindAtMs: ms } });
     const args = { title: 'Report', remind_at_local: '2026-11-09 09:00' };
     const result = await executor(requestPermission).execute('reminders_create', args, { sessionId: `local-${++session}` });
-    expect(result).toMatchObject({ success: true, output: expect.stringContaining('提醒时间：2026-11-09 09:00 (UTC+8)（明天，周一，Asia/Shanghai）') });
+    expect(result).toMatchObject({ success: true, output: expect.stringContaining('提醒时间：2026-11-09 周一 09:00 (UTC+8)（明天，Asia/Shanghai）') });
     expect(requestPermission).toHaveBeenCalledOnce();
     expect(mocks.connectorExecute).toHaveBeenCalledWith('create_reminder', { title: 'Report', remind_at_ms: ms });
     expect(args).not.toHaveProperty('remind_at_ms');
@@ -123,7 +123,7 @@ describe('reminder wall-clock normalization before executor approval', () => {
       return { approved: true, updatedArgs: { remind_at_ms: editedMs } };
     });
     const result = await executor(requestPermission).execute('reminders_create', { list: 'Work', title: 'Report', remind_at_local: '2026-11-09 09:00' }, { sessionId: `edit-${++session}` });
-    expect(result).toMatchObject({ success: true, output: expect.stringContaining('2026-11-09 10:15') });
+    expect(result).toMatchObject({ success: true, output: expect.stringContaining('2026-11-09 周一 10:15') });
     expect(requestPermission).toHaveBeenCalledOnce();
     expect(mocks.connectorExecute).toHaveBeenCalledWith('create_reminder', { list: 'Work', title: 'Report', remind_at_ms: editedMs });
   });
@@ -143,7 +143,7 @@ describe('reminder wall-clock normalization before executor approval', () => {
       return true;
     });
     mocks.connectorExecute.mockResolvedValue({ data: { id: 'epoch', list: 'Work', title: 'Epoch', completed: false, remindAtMs: ms } });
-    expect(await executor(requestPermission).execute('reminders_create', args, { sessionId: `epoch-${++session}` })).toMatchObject({ success: true, output: expect.stringContaining('2026-11-09 09:00') });
+    expect(await executor(requestPermission).execute('reminders_create', args, { sessionId: `epoch-${++session}` })).toMatchObject({ success: true, output: expect.stringContaining('2026-11-09 周一 09:00') });
     expect(mocks.connectorExecute).toHaveBeenCalledWith('create_reminder', args);
   });
 

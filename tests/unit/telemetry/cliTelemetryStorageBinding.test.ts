@@ -39,8 +39,7 @@ const schemaLogger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.f
 
 function createTelemetryDb(): Database.Database {
   const db = new Database(':memory:');
-  applyTelemetrySchema(db, schemaLogger as never);
-  db.exec(`ALTER TABLE telemetry_turns ADD COLUMN agent_id TEXT DEFAULT 'main'`);
+  createCliTables(db);
   return db;
 }
 
@@ -66,6 +65,62 @@ describe('CLI telemetry schema（cliDatabaseSchema 建 telemetry 表）', () => 
     createCliTables(db);
     createCliTables(db);
     db.close();
+  });
+});
+
+describe('CLI model-call telemetry', () => {
+  let db: Database.Database;
+
+  beforeEach(() => {
+    db = new Database(':memory:');
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  function writeAndReadModelCall() {
+    new TelemetryStorage(db).batchInsert({
+      modelCalls: [{
+        id: 'new', turnId: 'turn', sessionId: 'session', timestamp: 2,
+        provider: 'test', model: 'test-model', inputTokens: 20, outputTokens: 5,
+        latencyMs: 12, responseType: 'text', toolCallCount: 0, truncated: false,
+        prompt: 'Summarize progress', completion: 'Tests passed',
+        cacheReadTokens: 7, cacheCreationTokens: 3,
+      }],
+    });
+
+    const row = db.prepare("SELECT * FROM telemetry_model_calls WHERE id = 'new'").get();
+    expect(row).toMatchObject({
+      prompt: 'Summarize progress',
+      completion: 'Tests passed',
+      cache_read_tokens: 7,
+      cache_creation_tokens: 3,
+    });
+  }
+
+  it('persists a model call on an empty database after CLI init', () => {
+    createCliTables(db);
+    writeAndReadModelCall();
+  });
+
+  it('preserves an old model call and writes a new one after CLI upgrade', () => {
+    applyTelemetrySchema(db, schemaLogger as never);
+    db.prepare(`
+      INSERT INTO telemetry_model_calls (id, turn_id, session_id, timestamp, provider, model, output_tokens)
+      VALUES ('old', 'turn', 'session', 1, 'test', 'old-model', 42)
+    `).run();
+
+    createCliTables(db);
+    writeAndReadModelCall();
+    expect(db.prepare("SELECT model, output_tokens FROM telemetry_model_calls WHERE id = 'old'").get())
+      .toEqual({ model: 'old-model', output_tokens: 42 });
+  });
+
+  it('persists a model call after repeated CLI init', () => {
+    createCliTables(db);
+    createCliTables(db);
+    writeAndReadModelCall();
   });
 });
 

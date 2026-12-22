@@ -712,7 +712,7 @@ describe('custom provider names in the route chip fallback sentence', () => {
       reason: 'reasoning',
       category: 'capability',
     });
-    expect(decision).toMatchObject({ reason: 'fallback-availability', fallbackKind: 'capability', fallbackCapability: 'reasoning' });
+    expect(decision).toMatchObject({ reason: 'capability-fallback', fallbackKind: 'capability', fallbackCapability: 'reasoning' });
     const { chip } = renderChip(decision);
     expect(chip.title).toBe(language === 'zh'
       ? '原模型 自定义模型服务/relay-model 缺少推理能力，切到 自定义模型服务 2/reasoning-model 完成当前任务。'
@@ -730,6 +730,7 @@ describe('custom provider names in the route chip fallback sentence', () => {
     });
     const legacy = {
       ...current,
+      reason: 'fallback-availability' as const,
       strategySummary: '原模型 custom-provider/relay-model 缺少 reasoning 能力，切到 custom-provider-2/reasoning-model 完成当前任务。',
     };
     expect(legacy).toMatchObject({ reason: 'fallback-availability' });

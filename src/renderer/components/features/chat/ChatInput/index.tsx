@@ -22,6 +22,7 @@ import { UI } from '@shared/constants';
 import { IPC_DOMAINS } from '@shared/ipc';
 
 import { InputArea, InputAreaRef } from './InputArea';
+import { TaskNotice } from './TaskNotice';
 import { ComposerSlot, SlotEntry } from './ComposerSlot';
 import { InputAddMenu } from './InputAddMenu';
 import { SuggestionBar, keepRenderableSuggestions } from './SuggestionBar';
@@ -118,7 +119,7 @@ import { notifyAttachmentMerge } from './attachmentDiscard';
 import { getTrailingSlashToken } from './slashPickerModel';
 import type { InlineChipRef } from './composerRichTextModel';
 import type { InlineChipView } from './InlineComposerChip';
-import { pdfPageSentence } from './pdfPageSentence';
+import { compactPdfPageSentence, pdfPageSentence } from './pdfPageSentence';
 import { usePinnedLibraryItems } from './PinnedLibraryChips';
 import { useSelectionChipDelete } from './useSelectionChipDelete';
 import { buildMentionAttachment } from './mentionAttachment';
@@ -129,6 +130,7 @@ import { MountedConnectorIcons } from './MountedConnectorIcons';
 import { ComposerUploadStatus } from './ComposerUploadStatus';
 import { ComposerRejectedUploadsNotice } from './ComposerRejectedUploadsNotice';
 import { ComposerAttachmentLimitNotice } from './ComposerAttachmentLimitNotice';
+import { useQueuedEditStatus } from './useQueuedEditStatus';
 import { QueuedInputTray } from './QueuedInputTray';
 import { composerEditModeState } from './composerEditMode';
 import { useBundledCapabilityStore } from '../../../../stores/bundledCapabilityStore';
@@ -625,6 +627,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
         thumbnail: attachment.category === 'image' ? attachment.thumbnail : undefined,
         description: attachment.category === 'pdf'
           ? pdfPageSentence(t.chatInput, attachment.pageCount)
+          : undefined,
+        compactDescription: attachment.category === 'pdf'
+          ? compactPdfPageSentence(t.chatInput, attachment.pageCount)
           : undefined,
       });
     }
@@ -1178,25 +1183,20 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     replayRef: pendingUploadReplayRef,
   });
 
-  const activeEdit = useRef(editingQueuedInputId);
-  React.useLayoutEffect(() => {
-    activeEdit.current = editingQueuedInputId;
-    return () => { activeEdit.current = null; };
-  }, [editingQueuedInputId]);
-
-  const leaveQueuedEdit = useCallback((reason: 'withdrawn' | 'gone' | 'staleUpdate') => {
-    if (!activeEdit.current) return;
-    activeEdit.current = null;
+  const finishQueuedEdit = useCallback((reason: 'withdrawn' | 'gone') => {
     setEditingQueuedInputId(null);
     clearPendingResendClientMessageId();
     inputAreaRef.current?.focus();
-    if (reason === 'staleUpdate') setQueuedInputRevision(current => current + 1);
     if (reason !== 'withdrawn') editNotice.current = toast.info(t.waitingInputTray.editGone);
   }, [clearPendingResendClientMessageId, t.waitingInputTray.editGone]);
+
+  const { activeEdit, sending: editSending, recheckEdit, leaveEdit, onEditingStatus } =
+    useQueuedEditStatus(editingQueuedInputId, finishQueuedEdit, setQueuedInputRevision);
 
   const submitWithRuntimeChoice = useCallback(async (event?: React.FormEvent, opts?: { steer?: boolean; content?: string; clientMessageId?: string; replayAttachments?: MessageAttachment[] }) => {
     event?.preventDefault();
     if (editingQueuedInputId) {
+      if (editSending) return;
       const content = (opts?.content ?? value).trim();
       if (!content) return;
       try {
@@ -1204,7 +1204,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           IPC_DOMAINS.QUEUED_INPUT, 'update', { id: editingQueuedInputId, content },
         );
         if (activeEdit.current !== editingQueuedInputId) return;
-        if (!result.updated) return leaveQueuedEdit('staleUpdate');
+        if (!result.updated) return recheckEdit();
         activeEdit.current = null;
         markUserDraftEdit();
         setEditingQueuedInputId(null);
@@ -1213,7 +1213,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
         inputAreaRef.current?.focus();
       } catch (error) {
         if (activeEdit.current !== editingQueuedInputId) return;
-        if (error instanceof DomainInvokeError && error.code === 'INVALID_STATE') return leaveQueuedEdit('staleUpdate');
+        if (error instanceof DomainInvokeError && error.code === 'INVALID_STATE') return recheckEdit();
         toast.error(t.waitingInputTray.editFailed);
         inputAreaRef.current?.focus();
       }
@@ -1229,7 +1229,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     if (sent && notice) useToastStore.getState().removeToast(notice);
     if (sent && editNotice.current === notice) editNotice.current = null;
     return sent;
-  }, [editingQueuedInputId, handleSubmit, isUploading, leaveQueuedEdit, markUserDraftEdit, parkUploadSend, t.waitingInputTray.editFailed, value]);
+  }, [activeEdit, editingQueuedInputId, editSending, handleSubmit, isUploading, recheckEdit, markUserDraftEdit, parkUploadSend, t.waitingInputTray.editFailed, value]);
   // 重放入口给 effect 用 ref 拿最新闭包：重放当刻的 value / attachments / isUploading 都是最新的。
   pendingUploadReplayRef.current = (replayOpts) => {
     void submitWithRuntimeChoice(undefined, replayOpts);
@@ -1575,6 +1575,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
               </React.Suspense>
             )}
           </SlotEntry>
+          <SlotEntry id="task-notice"><TaskNotice currentSessionId={currentSessionId} /></SlotEntry>
         </ComposerSlot>
 
         {/* 拖放提示：盖在输入区上的绝对定位遮罩，不是堆叠占用者，不进 ComposerSlot。
@@ -1589,11 +1590,15 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           </div>
         )}
 
+        {editSending && (
+          <div role="status" className="px-3 py-2 text-xs text-text-secondary">{t.waitingInputTray.editSending}</div>
+        )}
         <QueuedInputTray
           sessionId={currentSessionId}
           revision={queuedInputRevision}
           editingId={editingQueuedInputId}
-          onEditingGone={leaveQueuedEdit}
+          onEditingStatus={onEditingStatus}
+          onEditingGone={leaveEdit}
           onEdit={(input) => {
             markUserDraftEdit();
             const mode = composerEditModeState({ kind: 'queued-edit', queuedInputId: input.id });

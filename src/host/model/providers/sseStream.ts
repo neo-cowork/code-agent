@@ -482,6 +482,8 @@ export function openAISSEStream(options: SSEStreamOptions): Promise<ModelRespons
 
             logger.info(`[${providerName}] stream complete:`, {
               contentLength: content.length,
+              reasoningLength: reasoning.length,
+              ...(truncated && reasoning && !content.trim() ? { reason: 'reasoning-exhausted' } : {}),
               toolCallCount: toolCalls.size,
               finishReason,
             });

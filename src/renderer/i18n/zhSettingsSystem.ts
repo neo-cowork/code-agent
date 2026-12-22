@@ -682,6 +682,8 @@ export const zhSettingsSystem = {
         clientId: 'Client ID',
         requiresClientSecret: '连接时需要 Client Secret',
         loopbackSupport: '登录后，这项服务能带你回到 Neo 吗？',
+        loopbackRegister: '在服务商的开发者设置中，将以下地址填入“回调地址”',
+        loopbackCheck: 'Neo 每次登录都会选用新端口，例如 {example}。查看服务商的桌面应用说明，确认允许任意端口后选“能”。如果只允许固定端口，选“不能”。',
         loopbackConfirmed: '能，我已确认',
         loopbackPending: '还没确认（暂时无法连接）',
         loopbackUnsupported: '不能（无法保存）',

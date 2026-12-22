@@ -24,6 +24,7 @@ type CronExpertThreadReceiptInput = {
   executionId?: string;
   startedAt: number;
   succeeded: boolean;
+  notDone?: boolean;
   finalAssistantText: string;
   error?: unknown;
   automationType: SessionAutomationType;
@@ -50,7 +51,7 @@ function formatReceiptContent(input: CronExpertThreadReceiptInput): string {
   const ranAt = new Date(input.startedAt).toLocaleString(locale === 'en' ? 'en-US' : 'zh-CN');
   const summary = truncateText(readableCronRunText(input.finalAssistantText), RECEIPT_SUMMARY_MAX_CHARS);
   const resultLine = input.succeeded
-    ? copy.succeeded
+    ? (input.notDone ? copy.notDone : copy.succeeded)
     : copy.failed(truncateText(errorText(input.error, locale), RECEIPT_ERROR_MAX_CHARS));
   const conclusion = summary || (input.succeeded
     ? copy.noConclusion

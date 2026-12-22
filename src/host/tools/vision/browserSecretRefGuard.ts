@@ -102,8 +102,7 @@ const CATEGORY_NEXT_STEP: Record<FailureCategory, string> = {
 };
 
 interface SecretTypeBrowser {
-  getLiveTabUrl?(tabId?: string): string;
-  getActiveTab(): { url: string; page?: { url?: () => string } } | null;
+  dispatchSessionCommand(command: { op: 'liveTabUrl'; tabId?: string }): Promise<string>;
   getElementBoundingBox(selector: string, tabId?: string): Promise<unknown>;
   type(selector: string, text: string, tabId?: string): Promise<void>;
   typeTargetRef(targetRef: unknown, text: string, tabId?: string): Promise<BrowserTargetRef>;
@@ -115,12 +114,6 @@ export interface SecretTypeInput {
   targetRef?: unknown;
   selector?: string;
   tabId?: string;
-}
-
-function currentUrl(browser: SecretTypeBrowser, tabId?: string): string {
-  if (typeof browser.getLiveTabUrl === 'function') return browser.getLiveTabUrl(tabId);
-  const tab = browser.getActiveTab();
-  return tab?.page?.url?.() ?? tab?.url ?? '';
 }
 
 function refLabel(targetRef: unknown): string {
@@ -139,7 +132,7 @@ export async function typeSecret(input: SecretTypeInput): Promise<ToolExecutionR
   const refTabId = tabId ?? (typeof targetRef === 'object' && targetRef ? (targetRef as { tabId?: string }).tabId : undefined);
   let url = '';
   try {
-    url = currentUrl(browserService, refTabId);
+    url = await browserService.dispatchSessionCommand({ op: 'liveTabUrl', tabId: refTabId });
   } catch {
     // unreadable page => treated as mismatch below
   }
