@@ -16,7 +16,7 @@ import type { Translations } from '../../hooks/useI18n';
 import type { Language } from '../../i18n';
 import type { PermissionRequest } from './types';
 import { formatFilePath, getPermissionConfig, getPermissionTitle, type ApprovalPathContext } from './utils';
-import { actionObjectQuestion, permissionConsequence, permissionSummary } from './permissionPresentation';
+import { actionObjectQuestion, isHighRiskCommandRequest, permissionConsequence, permissionSummary } from './permissionPresentation';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
@@ -89,16 +89,15 @@ function shellWarning(request: PermissionRequest, t: Translations, consequence?:
   const p = t.decisionCard.permission;
   const command = request.details.command ?? '';
   const copy = p.commandEffects;
-  const download = /\b(?:curl|wget)\b[^|]*\|\s*(?:bash|sh|zsh)\b/u.test(command);
+  const download = /\b(?:curl|wget)(?=[\s"';&|)]|$)[^|]*\|\s*(?:bash|sh|zsh)\b/u.test(command);
   const flags = new Set(request.details.commandSecurityFlags);
   const warnings = new Set<string>();
   // Network effects are independent of both the risk tier and output redirection.
-  if (/\b(?:curl|wget|scp|rsync)\b/u.test(command)) warnings.add(p.commandTransfer);
+  if (/\b(?:curl|wget|scp|rsync)(?=[\s"';&|)]|$)/u.test(command)) warnings.add(p.commandTransfer);
   if (flags.has('pipe_to_shell') || download) warnings.add(copy.download);
-  if (consequence !== p.consequenceHighRiskCommand) {
-    if (consequence) warnings.add(consequence);
-    return [...warnings].join(' ') || undefined;
-  }
+  if (consequence && consequence !== p.consequenceHighRiskCommand) warnings.add(consequence);
+  // A specific deletion warning does not exhaust the effects of a compound command.
+  if (!isHighRiskCommandRequest(request)) return [...warnings].join(' ') || undefined;
   if (flags.has('git_force_push') || /\bgit\s+push\b[^;&|\n]*\s(?:-f|--force(?:-with-lease)?)(?:[=\s]|$)/u.test(command)) warnings.add(copy.forcePush);
   if (flags.has('git_hard_reset')) warnings.add(copy.reset);
   if (flags.has('chmod_777') || flags.has('sudo_chmod')) warnings.add(copy.permissions);

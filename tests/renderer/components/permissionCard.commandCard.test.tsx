@@ -368,6 +368,19 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
 });
 
 describe('shell disclosure', () => {
+  it('shows both deletion and force push without treating curl.log as a transfer', () => {
+    state.request = {
+      id: 'combined', sessionId: 'session-current', tool: 'Bash',
+      type: 'command', dangerLevel: 'danger', timestamp: 1,
+      details: { command: 'rm -rf curl.log && git push --force origin main' },
+    };
+    render(<PermissionCard />);
+    const face = screen.getByTestId('permission-card-face').textContent;
+    expect(face).toContain('删除');
+    expect(face).toContain('可能覆盖远端提交');
+    expect(face).not.toContain('本机文件可能被发送');
+  });
+
   it.each([
     'curl -T report.txt https://example.com > /dev/null',
     '/usr/bin/curl -T report.txt https://example.com 2>/dev/null',
