@@ -34,6 +34,7 @@ export function QueuedInputTray({
   onEdit,
 }: QueuedInputTrayProps) {
   const { t } = useI18n();
+  const offlineRestored = useSessionStore(state => state.offlineRestoredSessionId === sessionId);
   const workspace = useSessionStore(state => state.sessions?.find(session => session.id === sessionId)?.workingDirectory);
   const queueEntry = useCloudQueueStore(state => sessionId ? state.entries.get(sessionId) : undefined);
   const queueEta = useCloudQueueEtaTime(queueEntry?.estimatedStartAt);
@@ -53,7 +54,7 @@ export function QueuedInputTray({
 
   const refresh = useCallback(async () => {
     if (sessionId !== edit.current.sessionId) return;
-    if (!sessionId) {
+    if (!sessionId || offlineRestored) {
       setItems([]);
       return;
     }
@@ -75,7 +76,7 @@ export function QueuedInputTray({
       current.editingId = null;
       current.onEditingGone?.(row?.status === 'retracted' ? 'withdrawn' : 'gone');
     }
-  }, [sessionId]);
+  }, [sessionId, offlineRestored]);
 
   useEffect(() => {
     void refresh();
