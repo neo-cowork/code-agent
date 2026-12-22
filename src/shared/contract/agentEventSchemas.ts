@@ -197,6 +197,7 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     path: z.string().optional(),
     filePath: z.string().optional(),
     command: z.string().optional(),
+    description: z.string().optional(),
     url: z.string().optional(),
     changes: z.string().optional(),
     oldContent: z.string().optional(),

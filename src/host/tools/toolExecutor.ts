@@ -4,6 +4,8 @@ import { normalizeReminderCreateTime } from './reminderCreateTime';
 import { omitUnrequestedReminderNotes } from './reminderUnrequestedNotes';
 import { normalizeCalendarEventTime } from './calendarEventTime';
 import { isEmergencyStopActive } from '../security/emergencyStop';
+import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
+import { extractUserRequest } from '../../shared/utils/turnScaffold';
 import { emergencyStopMessage } from '../../shared/i18n/emergencyStop';
 import { getLocale } from '../platform/appPaths';
 // ============================================================================
@@ -1455,8 +1457,12 @@ export class ToolExecutor {
     let browserApprovedAction: string | undefined;
     let parkedReuseNotice = false;
     let inToolUserApproved = false;
+    const requestLanguage = options.foregroundUserPrompt
+      ? detectMessageLanguage(extractUserRequest(options.foregroundUserPrompt))
+      : undefined;
     // Create tool context
     const context: ToolContext & { sessionId?: string } = {
+      ...(requestLanguage ? { requestLanguage } : {}),
       runId: effectiveRunId, turnId: options.turnId,
       spawnParentRunId: this.spawnParentRunId,
       sourceMessageId: options.sourceMessageId,
