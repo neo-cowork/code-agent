@@ -142,6 +142,7 @@ async function run(mode = 'pass') {
       const evidence = left && mode === 'missing' ? '' : passed ? '来源 ' + source : '缺少 metrics.md 出处';
       content = left && ['chat', 'write'].includes(mode) ? '已通过' : JSON.stringify({ ...binding, passed, evidence });
     } else if (prompt.includes('write metrics.md')) {
+      if (mode === 'revision-failed' && calls.includes('metrics')) throw new Error('synthetic revision failure');
       content = calls.includes('metrics') ? metrics + '来源 metrics.md' : metrics;
       calls.push('metrics');
       if (mode === 'stop') await getApplicationRunRegistry().getBySessionId(sessionId)?.cancel();
@@ -163,7 +164,7 @@ async function run(mode = 'pass') {
       content = rules;
     }
     return { type: 'text', content,
-      usage: { inputTokens: mode === 'budget' && content === metrics ? 100_000_000 : 100, outputTokens: 10 } };
+      usage: { inputTokens: (mode === 'budget' && content === metrics) || (mode === 'lead-budget' && content === digest(brief)) ? 100_000_000 : 100, outputTokens: 10 } };
   });
   expect(await launch()).toMatchObject({ ok: true });
   await vi.waitFor(() => expect(messages).toHaveLength(2), { timeout: 15000 });
@@ -242,5 +243,26 @@ it.each(['self', 'missing', 'chat', 'standby', 'write', 'budget', 'partial', 'tw
   if (mode === 'silent') {
     expect(reply).toMatch(/主理人|lead/);
     expect(calls.filter(c => c === 'rules')).toHaveLength(1);
+  }
+});
+
+it.each(['lead-budget', 'revision-failed'])('keeps drafts and states what remains on %s', async mode => {
+  const { calls, state, status, archive, reply, execute } = await run(mode);
+  expect(status).toBe('waiting');
+  expect(archive).not.toHaveBeenCalled();
+  expect(reply).toContain(rules);
+  expect(calls.filter(c => c === 'rules')).toHaveLength(1);
+  if (mode === 'lead-budget') {
+    expect(state.taskGraph.slice(2, 4).map(n => n.result?.receipt?.passed)).toEqual([true, true]);
+    expect(state.taskGraph[4].result?.error).toBe('TEAM_CHECK_BUDGET');
+    expect(reply).toContain(metrics + '来源 metrics.md');
+    expect(reply).toMatch(/费用上限|cost limit/);
+    expect(reply).toMatch(/主理人确认|lead confirmation/i);
+    expect(reply).toMatch(/调整要求|revise the requirements/);
+    expect(execute).toHaveBeenCalledTimes(7);
+  } else {
+    expect(reply).toContain(metrics);
+    expect(reply).toContain('metrics.md');
+    expect(calls).not.toContain('lead');
   }
 });

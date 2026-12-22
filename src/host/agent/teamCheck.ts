@@ -172,7 +172,9 @@ export function checkedOutcome(tasks: AgentTask[], results: AgentTaskResult[], s
     checks,
     drafts: tasks.flatMap(t => {
       if (t.check?.kind !== 'author') return [];
-      const text = byId.get(t.id)?.output;
+      const latest = byId.get(t.id);
+      // Retain the last submitted draft for the user only. It cannot satisfy a new check.
+      const text = latest?.success ? latest.output : t.previous?.output || latest?.output;
       return text ? [text] : [];
     }),
   };

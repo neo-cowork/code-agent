@@ -75,7 +75,7 @@ function isLogicalRunConflict(message: string): boolean {
 
 export class ParallelAgentCoordinator extends EventEmitter {
   private config: CoordinatorConfig;
-  private runningTasks: Map<string, Promise<AgentTaskResult>> = new Map();
+  private runningTasks = new Set<string>();
   private completedTasks: Map<string, AgentTaskResult> = new Map();
   private abortControllers: Map<string, AbortController> = new Map();
   private taskDefinitions: Map<string, AgentTask> = new Map();
@@ -487,14 +487,9 @@ export class ParallelAgentCoordinator extends EventEmitter {
       slotLease = undefined;
 
       // Execute with timeout (auto-cleanup of timer)
-      this.runningTasks.set(task.id, executionPromise.then((result) => ({
-        ...result,
-        taskId: task.id,
-        role: task.role,
-        startTime,
-        endTime: Date.now(),
-        duration: Date.now() - startTime,
-      })));
+      // Only membership is observed. A second, unawaited promise would reject
+      // independently when the executor throws during a correction.
+      this.runningTasks.add(task.id);
 
       const result = await withTimeout(
         executionPromise,

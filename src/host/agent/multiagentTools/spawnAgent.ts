@@ -522,7 +522,9 @@ async function executeParallelAgents(
     compatibility.setTerminalProjection({ cancelled: wasCancelled, result, aggregation });
 
     if (checks) {
-      const outcome = checkedOutcome(tasks, result.results, wasCancelled);
+      // Corrections carry the prior draft in the durable definition, never in the new result.
+      const definitions = new Map(durableController.getState().taskGraph.map(n => [n.id, n.definition]));
+      const outcome = checkedOutcome(tasks.map(t => definitions.get(t.id) ?? t), result.results, wasCancelled);
       const ready = result.success && !!outcome.output;
       const success = ready && !!outcome.output && checks.openBrief(outcome.output);
       if (ready && !success) outcome.reason = 'file';
