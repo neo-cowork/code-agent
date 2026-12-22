@@ -55,11 +55,11 @@ export async function replayDemo(active: Page, draft: DemoDraft, dir: string, va
   current: () => boolean, progress: (step: number) => void): Promise<DemoTrial> {
   const result: DemoTrial = { passed: false, results: [], intercepted: 0 };
   const week = lastWeek();
-  const inputs = draft.steps.map(({ value }, i) => {
+  const inputs = draft.steps.map<string[]>(({ value }, i) => {
     if (!value) return [];
     if (value.source === 'ask') return values[i];
     if (value.source === 'lastWeek') return week.slice(0, value.type === 'period' ? 2 : 1);
-    return value.fixed ?? [value.candidate];
+    return value.fixed ?? (value.candidate === undefined ? [] : [value.candidate]);
   });
   if (draft.steps.some(({ kind, targets }, i) => kind === 'field' &&
       (!Array.isArray(inputs[i]) || inputs[i].length !== targets.length ||
