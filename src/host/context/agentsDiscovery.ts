@@ -193,7 +193,8 @@ export async function discoverAgentFiles(
     visitedDirectories += 1;
 
     try {
-      const entries = await fs.readdir(dir, { withFileTypes: true });
+      // Ancestors only need the fixed filenames. Listing them can scan a shared temp directory.
+      const entries = recurse ? await fs.readdir(dir, { withFileTypes: true }) : null;
 
       // First, check for agent files in current directory
       async function loadAgentFile(fileName: string): Promise<string | null> {
@@ -231,7 +232,7 @@ export async function discoverAgentFiles(
         break;
       }
 
-      if (!recurse) return;
+      if (!entries) return;
 
       // 打包态工作目录会 fallback 到家目录(cwd 在 .app 内)。家目录不是项目根,
       // 不该为找 AGENTS.md 递归扫遍它——下钻会触碰 ~/Desktop、~/Documents、

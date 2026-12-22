@@ -155,7 +155,7 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
     fireEvent.click(screen.getByRole('button', { name: /自动规则/ }));
     const lines = screen.getAllByTestId('hook-failure-detail').map(node => node.textContent);
     expect(lines[0]).toMatch(/报告发送检查.*拒绝.*项目维护者.*访问权限/);
-    expect(lines[1]).toMatch(/拒绝.*设置 → 高级 → Hook.*访问权限/);
+    expect(lines[1]).toMatch(/拒绝.*设置 → 高级 → 自动规则.*访问权限/);
     expect(lines.slice(0, 2).join('')).not.toMatch(/重试|access_denied/);
     expect(lines[2]).toContain('稍后重试');
   });
