@@ -1,3 +1,4 @@
+import { defaultLaunchSummary } from '../../shared/constants/pendingApproval';
 import type { SwarmRunScope } from '../../shared/contract/swarm';
 import { normalizeCancellationReason } from '../../shared/contract/cancellation';
 import { stableAgentTeamApprovalId } from './agentTeamDurableAdapter';
@@ -37,7 +38,9 @@ export async function requestDurableAgentTeamLaunchApproval(input: {
     const approval = await launchGate.requestApproval({
       scope: input.scope,
       requestId: approvalId,
-      summary: input.tasks.some(t => t.division === 'library') ? divisionCopy[getHostUiLocale()].save : `准备并行启动 ${input.tasks.length} 个 agent`,
+      summary: input.tasks.some(t => t.division === 'library')
+        ? divisionCopy[getHostUiLocale()].save
+        : defaultLaunchSummary(input.tasks.length),
       tasks: input.tasks.map((task) => ({
         id: task.id,
         role: task.role,

@@ -20,7 +20,7 @@ vi.mock('../../../src/renderer/stores/appStore', () => ({
 }));
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ t: zh }) };
+  return { useI18n: () => ({ t: zh, language: 'zh' as const }) };
 });
 import { InputAddMenu } from '../../../src/renderer/components/features/chat/ChatInput/InputAddMenu';
 
@@ -59,6 +59,7 @@ describe('InputAddMenu narrow dock', () => {
     fireEvent.mouseMove(menu, { clientX: 81, clientY: 351 });
     advance(100);
     expect(expanded('teams')).toBe('true');
+    expect(screen.getByRole('button', { name: '按任务分工' })).toBeTruthy();
   });
 
   it('cancels a pending switch on panel entry and switches immediately on click', () => {
