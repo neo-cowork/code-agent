@@ -564,7 +564,7 @@ export class MessageProcessor {
       ? continueList(this.ctx.stoppedListPrefix, deliverableCheckedContent, 'final') : deliverableCheckedContent;
     const assistantMessage = this.buildAssistantMessageFromResponse(response, merged);
     if (replyFileArtifacts || deliverableExhaustion) assistantMessage.metadata = { ...assistantMessage.metadata, ...(replyFileArtifacts ? { replyFileArtifacts } : {}), ...(deliverableExhaustion ? { taskOutcome: deliverableExhaustion.taskOutcome } : {}) };
-    desktop.settle(assistantMessage);
+    desktop.settle(assistantMessage, strippedContent);
     const finalContent = assistantMessage.content;
     const replacement = limitHandoffReplacement(this.ctx, finalContent)
       ?? (isForcedFinalTextPass && !finalContent.trim() ? buildForcedFinalAssistantContent(this.ctx.control.forceFinalResponseReason ?? '', this.ctx) : undefined);

@@ -1,4 +1,4 @@
-import { reviewDesktopReceipt } from './desktopClose';
+import { declaredDesktopReport, reviewDesktopReceipt } from './desktopClose';
 import type { Message } from '../../../shared/contract';
 import { getAttachmentId } from '../../../shared/utils/messageAttachments';
 import { hasDesktopAppshotBlock } from '../../../shared/contract/appshot';
@@ -7,7 +7,7 @@ import { desktopVerification } from '../../../shared/i18n/desktopVerification';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { parseCronRunDigest } from '../../../shared/cronRunDigest';
 import { extractTaskOutcome } from '../../task/taskOutcomeMarkerStrip';
-import { desktopWrite } from '../../task/desktopVerification';
+import { desktopReportRule, desktopWrite } from '../../task/desktopVerification';
 import type { RuntimeContext } from './runtimeContext';
 import { createLogger } from '../../services/infra/logger';
 
@@ -24,9 +24,9 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
   const window = write?.window;
   const reminder = write && !ctx.control.isCancelled && !write.observation && !ctx.control.forceFinalResponseReason
     && !ctx.control.isInterrupted && !ctx.control.runAbortController?.signal.aborted && ctx.turn.claimDesktopLook()
-    ? `Look at the same window after the last desktop change (${window ? `window_id=${window.id}, pid=${window.pid ?? 'unknown'}` : 'target unknown, do not guess'}). Use a read only. Describe the visible effect that confirms it, or say you cannot confirm. Declare the status in a final <!--neo-look:readId|confirmed|exact quote--> or <!--neo-look:readId|unconfirmed--> line using the observation call ID. Do not ask the user or repeat the action.`
+    ? `Look at the same window after the last desktop change (${window ? `window_id=${window.id}, pid=${window.pid ?? 'unknown'}` : 'target unknown, do not guess'}). Use a read only. Describe the visible effect that confirms it, or say you cannot confirm. Declare the status in a final <!--neo-look:readId|confirmed|exact quote--> or <!--neo-look:readId|unconfirmed--> line using the observation call ID.${desktopReportRule(write)} Do not ask the user or repeat the action.`
     : undefined;
-  return { content, reminder, settle(message: Message) {
+  return { content, reminder, settle(message: Message, modelText = message.content) {
     if (content !== raw || write) delete message.responsesOutput;
     if (content !== raw) {
       message.content = stripDesktopDeclaration(message.content);
@@ -45,14 +45,19 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
     logger.warn('Desktop result left unverified', { rule: verdict, writeId: write.id, readId: write.observation?.id });
     message.metadata = { ...message.metadata, desktopVerification: 'unverified' };
     const warning = desktopVerification[getHostUiLocale()].explanation;
-    // Keep structured failure/cron signals intact, but never publish an unsupported success claim.
-    if ((report.outcome && report.outcome.status !== 'done') || parseCronRunDigest(message.content).notDone) {
+    // Host gates either wrap the model text or replace it. Their notices stay, and so do failure accounts and
+    // cron signals. A partial outcome already carries its reason in the marker.
+    const own = stripDesktopDeclaration(modelText);
+    const at = message.content.indexOf(own);
+    const { status: outcome, reason } = report.outcome ?? {};
+    if (at < 0 || outcome === 'failed' || (outcome === 'partial' && !reason) || parseCronRunDigest(message.content).notDone) {
       message.content = [message.content, warning].join('\n\n');
     } else {
       const marker = report.outcome ? message.content.trimStart().split('\n', 1)[0] : '';
-      // The final visible line is reserved for the effect, even when the declaration is missing.
-      const body = report.text.trimEnd().split(/\r?\n/).slice(0, -1).join('\n').trim();
-      message.content = (marker ? marker + '\n' : '') + [warning, body].filter(Boolean).join('\n\n');
+      // No other model text is published, wherever it stands, because the host cannot tell a claim by its wording.
+      const body = declaredDesktopReport(write, raw);
+      message.content = (marker ? marker + '\n' : '') + [warning, message.content.slice(0, at).trim(),
+        report.text.includes(body) ? body : '', message.content.slice(at + own.length).trim()].filter(Boolean).join('\n\n');
     }
     message.contentParts = [{ type: 'text', text: message.content }];
   } };
