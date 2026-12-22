@@ -39,6 +39,8 @@ export interface TeamMemberModel {
 export interface TeamRecordPage {
   members?: Array<{
     memberId: string;
+    role?: string;
+    explicitName?: string;
     status: string;
     received: number;
     applied: number;

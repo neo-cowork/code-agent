@@ -1,6 +1,6 @@
 import { capabilitySheetZh } from './capabilitySheet';
 import { connectorRecoveryZh } from './connectorRecovery';
-import { toolCreateConfirmZh } from './toolCreateConfirm'; import { authModalZh } from './authModal'; import { modelSetupZh } from './modelSetup'; import { agentRoleLabelsZh } from './agentRoleLabels'; import { authZh } from './auth';
+import { toolCreateConfirmZh } from './toolCreateConfirm'; import { authModalZh } from './authModal'; import { modelSetupZh } from './modelSetup'; import { agentRoleLabelsZh } from '@shared/i18n/agentRoleLabels'; import { authZh } from './auth';
 // ============================================================================
 // Chinese (Simplified) Translations - 简体中文
 // ============================================================================

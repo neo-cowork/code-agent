@@ -136,6 +136,18 @@ export interface PermissionRequestDetails {
   /** 审批卡一句话摘要所需的对象字段（非可编辑工具不背整份 rawArgs，只透传安全对象名） */
   title?: string;
   subject?: string;
+  status?: string;
+  tasks?: unknown;
+  taskId?: string;
+  completionEvidence?: string;
+  blockedReason?: string;
+  cancelReason?: string;
+  owner?: string;
+  addBlockedBy?: unknown;
+  addBlocks?: unknown;
+  parentTaskId?: string;
+  taskTitles?: ReadonlyMap<string, string>;
+  memberNames?: ReadonlyMap<string, string>;
   to?: unknown;
   name?: string;
   /** ExcelAutomate 卡：automate 的具体操作、宏名与工作簿路径（问句按它们说人话，原名不上卡）。 */

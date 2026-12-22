@@ -3,7 +3,8 @@ import type { AgentTeamCheckpointState } from './agentTeamDurableTypes';
 
 export function teamProgress(state: AgentTeamCheckpointState, filter?: string): Partial<TeamRecordPage> {
   const members = state.taskGraph.filter(n => !filter || n.id === filter).map(n => ({
-    memberId: n.id, status: n.definition?.waitFor === 'observe' ? 'observing' : n.status,
+    memberId: n.id, role: n.role, explicitName: n.definition?.explicitName ?? undefined,
+    status: n.definition?.waitFor === 'observe' ? 'observing' : n.status,
     received: n.received ?? 0, applied: n.applied ?? 0, revision: n.revision ?? 0,
   }));
   if (state.cancelled || filter) return { members };
