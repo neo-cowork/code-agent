@@ -260,6 +260,7 @@ export const SessionAgentsPanel: React.FC = () => {
           const name = team?.progress.names.get(row.key);
           const last = team?.progress.last.get(row.key);
           const duties = team?.progress.all.filter(item => item.owner === row.key).map(item => item.title);
+          const model = teamMemberModelText(team?.record?.models, row.key, row.member?.record?.status, t, language, providerNames);
           const toolSteps = row.task?.progress?.toolSteps;
           return (
             <div
@@ -312,7 +313,7 @@ export const SessionAgentsPanel: React.FC = () => {
                   {name && <span className="mt-1 space-y-1 text-[11px] text-zinc-400">
                     <span className="block">{copy.duty} · {duties?.join(', ') || name}</span>
                     <span className="block">{copy.last} · {last ? copy.kinds[last.kind] + ' · ' + last.seq : copy.none}</span>
-                    <span className="block">{teamMemberModelText(team?.record?.models, row.key, row.member?.record?.status, t, language, providerNames)}</span>
+                    {model && <span className="block">{model}</span>}
                   </span>}
                   <span className="flex min-w-0 items-baseline gap-1">
                     <span

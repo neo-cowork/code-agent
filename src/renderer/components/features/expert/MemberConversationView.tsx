@@ -614,7 +614,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           <p>{t.expert.teamRecord.duty} · {title}</p>
           {member.record && <p>{t.expert.teamRecord.activity} · {t.expert.teamRecord.states[member.record.status]}</p>}
           <p>{t.expert.teamRecord.last} · {last ? t.expert.teamRecord.kinds[last.kind] + ' · ' + last.seq : t.expert.teamRecord.none}</p>
-          <p>{teamMemberModelText(record?.models, member.key, member.record?.status, t, language, providerNames)}</p>
+          {record && <p>{teamMemberModelText(record.models, member.key, member.record?.status, t, language, providerNames)}</p>}
           {record && last && <Button size="sm" variant="secondary" onClick={() => {
             useTeamReadingStore.getState().jump(record.key, last.seq);
             useAppStore.getState().openWorkbenchTab('experts', { source: 'user' });

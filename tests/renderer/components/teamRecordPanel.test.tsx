@@ -28,6 +28,7 @@ let host: TeamRecordRepository;
 let broken = false;
 let plain = false;
 let members = true;
+let gate: Promise<void> | null = null;
 let otherRun = '';
 let report = '';
 let reads: number[];
@@ -70,6 +71,7 @@ const api = async (channel: string, query: TeamRecordQuery) => {
   })) };
   if (channel === IPC_CHANNELS.SWARM_GET_TEAM_RECORD) {
     reads.push(query.after ?? 0);
+    await gate;
     if (broken) throw new Error('private-note');
     return host.read({ ...query, limit: 2 });
   }
@@ -87,6 +89,7 @@ beforeEach(() => {
   reads = [];
   broken = plain = false;
   members = true;
+  gate = null;
   otherRun = report = '';
   vi.stubGlobal('codeAgentAPI', { invoke: api, on: () => () => {} });
   useTeamReadingStore.setState({ positions: {} });
@@ -382,8 +385,16 @@ it.each([
   append(1, {}, 'b');
   checkpoint('b', { provider: 'deepseek', model: 'deepseek-chat' }, [1]);
   useAppStore.setState({ language });
+  let release = () => {};
+  gate = new Promise(resolve => { release = resolve; });
   render(<SessionAgentsPanel />);
   const row = (i: number, session = 'a') => screen.getByTestId('agents-panel-row-' + id(i, session)).textContent;
+  const modelLabel = xiaomi.split(' · ')[0];
+  await screen.findByTestId('agents-panel-row-' + id(1));
+  expect(reads).not.toEqual([]);
+  expect(document.body.textContent).not.toContain(modelLabel);
+  gate = null;
+  release();
   await waitFor(() => expect(row(1)).toContain(xiaomi));
   for (const i of [2, 3, 4]) expect(row(i)).toContain(xiaomi);
   expect(row(5)).toContain(waiting);
@@ -402,7 +413,12 @@ it.each([
   await waitFor(() => expect(row(5)).toContain(xiaomi));
   useMemberViewStore.setState({ viewingMemberId: id(1) });
   cleanup();
+  gate = new Promise(resolve => { release = resolve; });
   render(<MemberConversationView sessionId="a" />);
+  await screen.findByText(new RegExp('^' + (language === 'zh' ? '职责' : 'Duties')));
+  expect(document.body.textContent).not.toContain(modelLabel);
+  gate = null;
+  release();
   expect(await screen.findByText(xiaomi)).toBeTruthy();
 });
 
