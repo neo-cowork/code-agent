@@ -20,7 +20,7 @@ vi.mock('../../../src/host/platform/nativeShell', () => ({ openExternal: fixture
 import { registerMcpHandlers } from '../../../src/host/ipc/mcp.ipc';
 import { getMCPClient } from '../../../src/host/mcp/mcpClient';
 import { getConfigService } from '../../../src/host/services/core/configService';
-import { WPS_PERSONAL } from '../../../src/shared/constants';
+import { WPS_PERSONAL, WPS_PERSONAL_SIGN_IN_ERRORS } from '../../../src/shared/constants';
 import { findRecommendedMcpServer } from '../../../src/shared/constants/mcpCatalog';
 import { startFakeWpsServices, type FakeWpsServices } from './fakeWpsServices';
 
@@ -214,6 +214,33 @@ describe('the stored Kingsoft Docs sign-in', () => {
     expect(client.isConnected('kdocs')).toBe(true);
   });
 
+  it('switching off stops a sign-in that Reconnect started and ignores a later token', async () => {
+    await signedIn();
+    await invoke('signOutServer', { serverName: 'kdocs' });
+    wps.answerExchangeWith({ body: { code: 202 } });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const reconnect = invoke('reconnectServer', { serverName: 'kdocs' });
+    await vi.waitFor(() => expect(fixture.open).toHaveBeenCalledTimes(1));
+
+    await invoke('setServerEnabled', { serverName: 'kdocs', enabled: false });
+    wps.answerExchangeWith({ body: { code: 200, data: { token: TOKEN } } });
+    await vi.advanceTimersByTimeAsync(WPS_PERSONAL.POLL_INTERVAL_MS * 3);
+
+    await expect(reconnect).resolves.toMatchObject({ data: { success: false, error: WPS_PERSONAL_SIGN_IN_ERRORS.NOT_COMPLETED } });
+    expect(storedToken()).toBeUndefined();
+    await expectSwitch(false);
+  });
+
+  it('a business account on Reconnect is reported as such', async () => {
+    await signedIn();
+    await invoke('signOutServer', { serverName: 'kdocs' });
+    wps.answerExchangeWith({ body: { code: 403 } });
+    await expect(throughPolls(() => invoke('reconnectServer', { serverName: 'kdocs' }), 1)).resolves.toMatchObject({
+      data: { success: false, error: WPS_PERSONAL_SIGN_IN_ERRORS.ENTERPRISE_ACCOUNT },
+    });
+    expect(storedToken()).toBeUndefined();
+  });
+
   it('removeServer deletes the token and the config entry', async () => {
     await signedIn();
     await expect(invoke('removeServer', { serverName: 'kdocs' })).resolves.toMatchObject({ success: true });
@@ -226,7 +253,7 @@ describe('the stored Kingsoft Docs sign-in', () => {
     await signedIn();
     wps.answerExchangeWith({ body: { code: 409 } });
     await expect(throughPolls(() => invoke('reauthorizeServer', { serverName: 'kdocs' }), 1)).resolves.toMatchObject({
-      success: true, data: { success: false, error: 'wps-sign-in-cancelled' },
+      success: true, data: { success: false, error: WPS_PERSONAL_SIGN_IN_ERRORS.NOT_COMPLETED },
     });
     expect(fixture.open).toHaveBeenCalledTimes(1);
     expect(storedToken()).toBeUndefined();

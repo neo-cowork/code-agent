@@ -21,6 +21,7 @@ import { getMcpOAuthCoordinator } from '../mcp/mcpOAuthCoordinator';
 import { reauthorizeMcpServer } from '../mcp/mcpReauthorize';
 import {
   assertWpsPersonalEndpoint,
+  cancelWpsPersonalSignIn,
   forgetWpsPersonalSignIn,
   hasWpsPersonalToken,
   isWpsPersonalManagedHeader,
@@ -646,6 +647,8 @@ async function handleSetServerEnabled(
   const client = getMCPClient();
   const state = client.getServerState(serverName);
   const config = state?.config;
+  // Covers a sign-in started by Reconnect or a chat card, which this route's own signal does not reach.
+  if (!enabled) cancelWpsPersonalSignIn(serverName);
   const enablingSignIn = enabled && config && isHttpStreamableConfig(config)
     && (config.auth === 'oauth' || isWpsPersonalServer(config));
   try {

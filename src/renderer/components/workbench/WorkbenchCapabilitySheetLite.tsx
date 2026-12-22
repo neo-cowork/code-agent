@@ -7,6 +7,7 @@ import { Button } from '../primitives/Button';
 import { useI18n } from '../../hooks/useI18n';
 import { getRegisteredServiceName } from '../../utils/getRegisteredServiceName';
 import { getConnectorDeniedRecovery } from '../../utils/connectorDeniedRecovery';
+import { describeWpsSignInError } from '../../utils/describeWpsSignInError';
 import { WorkbenchPill, type WorkbenchPillTone } from './WorkbenchPrimitives';
 import {
   formatWorkbenchHistoryActionSummary,
@@ -307,7 +308,7 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
                 </div>
               )}
               {actionError && (
-                <div role="alert" className="text-[11px] text-badge-danger">{actionError}</div>
+                <div role="alert" className="text-[11px] text-badge-danger">{describeWpsSignInError(actionError, t)}</div>
               )}
               {feedback && !actionError && (
                 <div className={`text-[11px] ${feedback.tone === 'success' ? 'text-badge-success' : 'text-badge-info'}`}>

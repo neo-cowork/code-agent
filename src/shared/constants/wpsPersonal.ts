@@ -30,6 +30,12 @@ export const WPS_PERSONAL_EXCHANGE_CODES = {
   CANCELLED: 409,
 } as const;
 
+/** Why "Reconnect" / "sign in again" ended without a token. The capability sheet turns these into words. */
+export const WPS_PERSONAL_SIGN_IN_ERRORS = {
+  NOT_COMPLETED: 'wps-sign-in-not-completed',
+  ENTERPRISE_ACCOUNT: 'wps-sign-in-enterprise-account',
+} as const;
+
 /**
  * `code` in a tool result when the token is missing or rejected. The service answers
  * HTTP 200 without `isError`, and still accepts `initialize` and `tools/list`.

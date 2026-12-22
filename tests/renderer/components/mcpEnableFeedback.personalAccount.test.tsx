@@ -11,6 +11,9 @@ vi.mock('../../../src/renderer/hooks/useI18n', () => ({
 }));
 vi.mock('../../../src/renderer/services/ipcService', () => ({ default: { invokeDomain: mocks.invokeDomain } }));
 
+import { WorkbenchCapabilitySheetLite } from '../../../src/renderer/components/workbench/WorkbenchCapabilitySheetLite';
+import { buildWorkbenchMcpRegistryItem } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
+import { WPS_PERSONAL_SIGN_IN_ERRORS } from '../../../src/shared/constants';
 import { McpEnableFeedback, useMcpEnable } from '../../../src/renderer/components/features/settings/tabs/McpEnableFeedback';
 
 const onComplete = vi.fn();
@@ -43,5 +46,24 @@ describe('signing in to Kingsoft Docs with a business account', () => {
 
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: copy.settings.mcp.management.enableSignInRetry })); });
     expect(mocks.invokeDomain).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('a Reconnect that ends without a sign-in', () => {
+  it.each([
+    ['zh', zh, WPS_PERSONAL_SIGN_IN_ERRORS.NOT_COMPLETED, 'reconnectIncomplete'],
+    ['en', en, WPS_PERSONAL_SIGN_IN_ERRORS.NOT_COMPLETED, 'reconnectIncomplete'],
+    ['zh', zh, WPS_PERSONAL_SIGN_IN_ERRORS.ENTERPRISE_ACCOUNT, 'reconnectRequired'],
+    ['en', en, WPS_PERSONAL_SIGN_IN_ERRORS.ENTERPRISE_ACCOUNT, 'reconnectRequired'],
+  ] as const)('is explained in %s, without the internal code', (language, copy, error, key) => {
+    mocks.language = language;
+    const capability = buildWorkbenchMcpRegistryItem({
+      kind: 'mcp', id: 'kdocs', label: 'kdocs', selected: false, enabled: true,
+      transport: 'http-streamable', status: 'disconnected', toolCount: 0, resourceCount: 0,
+    });
+    render(<WorkbenchCapabilitySheetLite isOpen capability={capability} runningActionKey={null} actionError={error}
+      onQuickAction={async () => undefined} onClose={() => undefined} />);
+    expect(screen.getByRole('alert').textContent).toBe(copy.settings.mcpPersonalAccount[key]);
+    expect(screen.getByRole('dialog').textContent).not.toContain('wps-sign-in');
   });
 });

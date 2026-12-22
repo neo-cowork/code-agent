@@ -13,6 +13,7 @@ import {
   WPS_PERSONAL,
   WPS_PERSONAL_AUTH_MODE,
   WPS_PERSONAL_EXCHANGE_CODES,
+  WPS_PERSONAL_SIGN_IN_ERRORS,
   WPS_PERSONAL_SIGN_IN_REQUIRED_CODE,
 } from '../../shared/constants';
 import { openExternal } from '../platform/nativeShell';
@@ -91,12 +92,18 @@ async function storeToken(serverName: string, token: string): Promise<void> {
   });
 }
 
+/** Stop a sign-in that is still waiting for the browser, whoever started it. */
+export function cancelWpsPersonalSignIn(serverName: string): boolean {
+  const active = activeSignIns.get(serverName);
+  active?.abort();
+  return Boolean(active);
+}
+
 /** Stop a sign-in in progress and forget the token. Reports what was there. */
 export async function forgetWpsPersonalSignIn(
   serverName: string,
 ): Promise<{ hadToken: boolean; cancelledSignIn: boolean }> {
-  const active = activeSignIns.get(serverName);
-  active?.abort();
+  const cancelledSignIn = cancelWpsPersonalSignIn(serverName);
   const hadToken = hasWpsPersonalToken(serverName);
   if (hadToken) {
     const service = getConfigService();
@@ -105,7 +112,7 @@ export async function forgetWpsPersonalSignIn(
     if (Object.keys(rest).length > 0) await service.setIntegration(integrationId, rest);
     else await service.deleteIntegration(integrationId);
   }
-  return { hadToken, cancelledSignIn: Boolean(active) };
+  return { hadToken, cancelledSignIn };
 }
 
 /**
@@ -262,7 +269,8 @@ export async function reauthorizeWpsPersonalServer(
   await forgetWpsPersonalSignIn(serverName);
   await client.disconnect(serverName);
   const status = await signInWpsPersonalServer(config);
-  if (status !== 'signed_in') return { success: false, error: `wps-sign-in-${status.replace('_', '-')}` };
+  if (status === 'enterprise_account') return { success: false, error: WPS_PERSONAL_SIGN_IN_ERRORS.ENTERPRISE_ACCOUNT };
+  if (status !== 'signed_in') return { success: false, error: WPS_PERSONAL_SIGN_IN_ERRORS.NOT_COMPLETED };
   const reconnected = await client.reconnect(serverName);
   return client.isConnected(serverName)
     ? { success: true }
