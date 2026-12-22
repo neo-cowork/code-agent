@@ -22,7 +22,7 @@ export const sidebarZh = {
     roster: { neo: 'Neo', title: '同事', lead: '主理人', search: '搜索同事', empty: '没有叫这个名字的同事', working: '正在工作', orphan: '角色资料待补' },
     cronTitlePrefixes: cronSessionTitlePrefixes.zh,
     scheduleSessionPrefix: cronSessionTitlePrefixes.zh.schedule,
-    heartbeatSessionPrefix: '[心跳]',
+    heartbeatSessionPrefix: cronSessionTitlePrefixes.zh.heartbeat,
     // 顶部 / 搜索
     newTask: '新任务',
     collapseSidebar: '收起侧栏',
@@ -462,7 +462,7 @@ export const sidebarEn: typeof sidebarZh = {
     roster: { neo: 'Neo', title: 'Teammates', lead: 'Lead', search: 'Search teammates', empty: 'No teammate with that name', working: 'Working', orphan: 'Role details needed' },
     cronTitlePrefixes: cronSessionTitlePrefixes.en,
     scheduleSessionPrefix: cronSessionTitlePrefixes.en.schedule,
-    heartbeatSessionPrefix: '[Heartbeat]',
+    heartbeatSessionPrefix: cronSessionTitlePrefixes.en.heartbeat,
     newTask: 'New task',
     collapseSidebar: 'Collapse sidebar',
     expandSidebar: 'Expand sidebar',
