@@ -31,9 +31,9 @@ const NOUN_BEFORE = /(?<!真)的\s*$/;
 const DISPOSAL_BEFORE = /[把将][^，。；！？,.;!?\n]*$/;
 const NOUN = /^(?:输出|导出|产出)\s*(?:$|[，。；！？,.;!?、）)]|是|有|结果|内容|格式)|^(?:输出|导出|产出|保存|生成)\s*(?:位置|路径|目录|方式|流程|格式|结果)/;
 
-/** 请求任意位置有一个产出动词，它既没被直接否定、也不是在指已有文件或发问。别处的分析词、疑问词不参与。 */
-function requestsProduction(text: string): boolean {
-  return [...text.matchAll(PRODUCTION_VERB)].some((verb) => {
+/** 请求里的产出动词：既没被直接否定、也不是在指已有文件或发问的那些。有一个就是产出请求；别处的分析词、疑问词不参与。 */
+function producingVerbs(text: string): RegExpMatchArray[] {
+  return [...text.matchAll(PRODUCTION_VERB)].filter((verb) => {
     const before = text.slice(0, verb.index);
     const after = text.slice(verb.index + verb[0].length);
     return !NEGATED.test(before) && !DONE_OR_HOW_BEFORE.test(before) && !ASKED_AFTER.test(after)
@@ -42,14 +42,47 @@ function requestsProduction(text: string): boolean {
   });
 }
 
+/** 一个文件：引号里的，或不带引号、以扩展名结尾的一段。 */
+const FILE = '(?:[`"\'「『][^`"\'」』\\n]*\\.[A-Za-z0-9]{1,8}[`"\'」』]|[^\\s，。；,;`"\'「『」』（）()\\[\\]]+\\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9]))';
+/**
+ * 成文的东西和文件格式：要周报 / 报告 / 纪要 / 方案，或要一份 PDF / Excel，就是要一份文件或文档，没给文件名也算。
+ * 「表格 / 文档 / 说明 / 总结」也指对话里的呈现，不收。
+ */
+const DOCUMENT = /周报|日报|月报|季报|年报|报告|报表|纪要|方案|简报|提案|手册|合同|简历|讲稿|演示稿|演示文稿|幻灯片|电子表格|\b(?:reports?|minutes|proposals?|memos?|handover notes?|decks?|xlsx|excel|docx|pptx|ppt|pdf|csv)\b/gi;
+/** 「一份 / 一篇」后面是成文的东西（出一份销售总结）；动词后紧跟「一段 / 一句 / 几条」的不是（写一段说明）。 */
+const DOCUMENT_COUNT = /[一这两三几]\s*[份篇]/;
+const PROSE_COUNT = /^\s*[一几两]\s*[段句行点些条]/;
+/** 宾语提前时，动词前要有「把 / 将」带着它，或请求词紧贴动词（周报帮我生成一下）。「帮我看看周报写完没有」不是。 */
+const REQUEST_MARK = /(?:请|帮我|给我|替我|麻烦你?|\b(?:please|can you|could you|help me(?: to)?))\s*[^\s，。；,;]{0,2}$/i;
+
+/**
+ * 要的是一份文件或文档：某个产出动词在自己那一小句里带着文档名或「一份」（生成本周周报、出一份销售总结、把周报更新一下）。
+ * 「这份周报写得怎么样」「周报是谁写的」是在问已有的东西，「写个脚本，把周报里的数字加起来」要的是脚本，都不算。
+ * blanked 是把文件名换成等长空白的请求：文件名里的「周报」不算点了文档名。
+ */
+function asksForDocument(text: string, blanked: string): boolean {
+  const named = (part: string) => new RegExp(DOCUMENT.source, 'i').test(part) || DOCUMENT_COUNT.test(part);
+  return producingVerbs(text).some((verb) => {
+    const at = verb.index ?? 0;
+    const clause = blanked.slice(at).split(/[，,。！？!?；;\n]/, 1)[0];
+    if (!PROSE_COUNT.test(clause.slice(verb[0].length)) && named(clause)) return true;
+    const lead = blanked.slice(0, at).split(/[，,。！？!?；;\n]/).pop() ?? '';
+    const disposal = lead.search(/[把将]/);
+    return disposal >= 0 ? named(lead.slice(disposal)) : named(lead) && REQUEST_MARK.test(lead);
+  });
+}
+
 /**
  * 本轮起点和它是不是产出请求；起点之后才写的文件算新产出。
  * 后台唤醒消息是宿主注入的、晚于后台任务落盘，本轮从用户自己的最近一条请求算起。
+ * document：要的是一份文件或文档；nouns：请求里出现的文档名（小写，英文去掉复数）。
  */
-export function requestTurn(messages: readonly Message[]): { since: number; production: boolean; text: string } | undefined {
+export function requestTurn(messages: readonly Message[]): { since: number; production: boolean; text: string; document: boolean; nouns: string[] } | undefined {
   const user = messages.findLast((message) => message.role === 'user' && !isBackgroundWakeMessage(message));
   const text = typeof user?.content === 'string' ? user.content.normalize('NFC') : '';
-  return user && { since: user.timestamp, production: requestsProduction(text), text };
+  const blanked = text.replace(new RegExp(FILE, 'g'), (name) => ' '.repeat(name.length));
+  const nouns = [...new Set([...blanked.matchAll(DOCUMENT)].map((noun) => noun[0].toLowerCase().replace(/(?<=[a-z])s$/, '')))];
+  return user && { since: user.timestamp, production: producingVerbs(text).length > 0, text, document: asksForDocument(text, blanked), nouns };
 }
 
 /**
@@ -136,4 +169,74 @@ export function readClaimClause(sentence: string, claimVerb: RegExp): ClaimClaus
   // 有明确宾语时只核对动词后的输出；「周报.md 已生成」则保留主语。
   const after = clause.slice(at).split(/\s+(?:from|using|based on)\s+|[（(\s](?:(?:数据)?来源\s*[:：]|来自|基于)/i, 1)[0];
   return { output: /\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/.test(after) ? after : before + after, completed, listed: claimed !== null, claim: true, exempt };
+}
+
+/**
+ * 请求把这个文件点成输入或要沿用：来源词、「上次的 / 已有的」紧贴文件名（根据 数据.csv、沿用上次的 周报.md、the data in x），
+ * 或文件名后面紧跟「的格式 / 里的数据」。被点成产出去向的不算；只是提到、认不出是输入的也不算。
+ */
+export function namesInputFile(request: string, claimed: string): boolean {
+  const name = (claimed.normalize('NFC').split(/[\\/]/).pop() ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!name || namesOutputFile(request, claimed)) return false;
+  const file = `[\`"'「『《]?\\s*(?:[^\\s，。；,;]*[\\\\/])?${name}(?![A-Za-z0-9])`;
+  return new RegExp(
+    `(?:根据|基于|依据|按照|参照|参考|对照|沿用|复用|仿照|结合|利用|使用|来自|关于|针对|读取|阅读|查看|打开|分析|总结|翻译|润色|校对|检查`
+    + `|上次的|之前的|此前的|原来的|原有的|已有的|现有的|旧的`
+    + `|\\b(?:from|using|based on|according to|reuse|(?:read|open|analy[sz]e|summari[sz]e|review|translate|use)\\b[^.,;\\n，。；]{0,40}?|(?:data|contents?|figures|numbers|text|format|style|structure|template) (?:in|of|from)))`
+    + `\\s*(?:[^\\s，。；,;\`"'「『]{1,6}的)?\\s*(?:the\\s+)?${file}`
+    + `|${file}[\`"'」』》]?\\s*[里中]?\\s*的?(?:格式|模板|结构|样式|数据|内容|口径|写法)`, 'i',
+  ).test(request);
+}
+
+/**
+ * 以下三条只用在「要文件或文档、整轮却没有任何新产出」的读法里（见 deliverableDiskCheck 的 presentedStaleFiles）。
+ * 那时回复摆出来的每个文件默认都算在交付，只有紧贴文件名说它是以前的 / 是材料，或这一句是打算、是问话、说没做成，才不算。
+ * 来源词要贴着文件：「根据销售数据，新周报在 x」「基于销售数据的新周报在 x」里的 x 照样算。
+ */
+const MATERIAL_BEFORE = new RegExp(
+  `(?:(?:参考|参照|对照|沿用|仿照|数据来源|来源|出自|取自|源文件|原文件|原始数据|\\b(?:source|reference))\\s*(?:是|为|于)?\\s*[:：]?\\s*(?:[^\\s，。；,;\`"'「『]{1,6}的)?`
+  + `|(?:上次的|之前的|此前的|先前的|以前的|原来的|原有的|原先的|现有的|已有的|旧的|旧版|上周的|昨天的|\\b(?:previous|existing|old|original))\\s*[^\\s，。；,;\`"'「『.]{0,4})\\s*(?:the\\s+)?${FILE}`, 'gi',
+);
+const MATERIAL_AFTER = new RegExp(`${FILE}\\s*[里中]?\\s*(?:(?:是|为|还是|仍是)\\s*(?:上次|之前|上周|此前|以前|原来|原有|已有|现有|旧)的|已存在|已经存在|还在|仍在|\\b(?:already|still) exists)`, 'gi');
+/** 产出动词一路贴到文件名：保存为 x、写进 x、覆盖 x。 */
+const MAKES = '(?:保存|另存|存[为成到入]|导出|输出|命名|取名|写[入到进]?|生成|新建|创建|覆盖|更新|放[到在入]|\\b(?:save|write|export|create|generate|name|overwrite|update|put))\\s*(?:为|到|成|入|在|进|it|as|to|into|in|\\s)*$';
+/** 打算或征求意见：整词之后跟着产出动词（可以把新周报保存为 x、要不要覆盖 x）。「你可以打开 x 查看」不是。 */
+const PROPOSAL = new RegExp(`(?:建议|可以|打算|准备|计划|将会|我会|我将|需要我|要我|要不要|是否|能否|接下来|稍后|\\b(?:can|could|will|would|shall|should i|want me to|plan to|going to))[^，。；,;]{0,12}?${MAKES}`, 'i');
+const MAKES_BEFORE = new RegExp(MAKES, 'i');
+/**
+ * 如实说没做成，否定词要管着这个文件：尚未生成 x、还没有 x、x 还没写完、x 没有改。
+ * 同一句别处的「没有问题，文件在 x」「x 里没有遗漏」不算。
+ */
+const NOT_MADE = '还没有|没有|没能|没法|还没|尚未|还未|仍未|并未|未能|无法|不能';
+const NOT_DONE_BEFORE = new RegExp(`(?:${NOT_MADE}|\\b(?:not|never|didn['’]?t|couldn['’]?t|cannot|failed to|unable to))\\s*(?:(?:把它|将其|能|再|被|去|重新|yet|been|be|able to)\\s*)*(?:${MAKES.slice(0, -1)})?$`, 'i');
+const NOT_DONE_AFTER = new RegExp(`${FILE}\\s*(?:${NOT_MADE})\\s*(?:被|能)?(?:生成|写|做|改|更新|修改|完成|开始|覆盖|保存|导出|动过)`, 'i');
+/**
+ * 把文件说成新的或做好的成品，方向都是更严。NEW 是说它是新的（新的 / 最新 / 新周报 / 终稿）：同一句里有它，
+ * 「上次的 / 参考」这类贴着文件的词也不再算数（新周报请参考 x）。POINTED 是把它指给用户看（请打开 / 请查看、文件名后面的「了」）。
+ * 这两样加上请求里要的那个文档名（周报在 x），压过「请求点它当输入」「本轮读过它」和问话。
+ */
+const NEW = /最新|全新|新版|新的|新生成|新建|成品|终稿|定稿|成稿|最终版|交付物|新(?=周报|日报|月报|季报|年报|报告|报表|纪要|方案|简报|提案|文档|文件|版本)|\b(?:new|latest|updated|final|finished|deliverable)\b/i;
+const POINTED = /请(?:打开|查看|查收|查阅|过目|验收|参阅)|详见|\uE002\s*了|\b(?:here is|here's|please (?:see|open|find|check))\b/i;
+
+/**
+ * 读回复里的一句（asked：这一句以问号结尾；nouns：请求里要的文档名）。
+ * 有声称动词或完成说法的句子照 readClaimClause 读，一字不改。只是提到文件的句子先去掉材料文件，
+ * 再看是不是说原来就有、没做成、举例起名、打算或问话；问话里把文件说成成品、又不是在问要不要写的（新周报在 x 可以吗？）不算问话。
+ * result：这一句把剩下的文件说成了成品。
+ */
+export function readPresentedClause(sentence: string, claimVerb: RegExp, asked: boolean, nouns: readonly string[]): { output: string; exempt?: string; result: boolean } {
+  const claim = readClaimClause(sentence, claimVerb);
+  if (claim.claim) return { output: claim.output, exempt: claim.exempt, result: true };
+  const files = new RegExp(FILE, 'g');
+  const fresh = NEW.test(claim.output.replace(files, ' '));
+  const output = fresh ? claim.output : claim.output.replace(MATERIAL_BEFORE, ' ').replace(MATERIAL_AFTER, ' ');
+  const head = output.split(files, 1)[0].replace(/[`"'「『《\s]+$/, '');
+  const around = output.replace(files, '\uE002').toLowerCase();
+  const result = fresh || POINTED.test(around) || nouns.some((noun) => around.includes(noun));
+  const exempt = !fresh && EXISTING.test(output) ? 'existing'
+    : NOT_DONE_BEFORE.test(head) || NOT_DONE_AFTER.test(output) ? 'not_done'
+      : EXAMPLE_NAME.test(head) ? 'example'
+        : PROPOSAL.test(head) ? 'proposal'
+          : asked && (!result || MAKES_BEFORE.test(head)) ? 'question' : undefined;
+  return { output, exempt, result };
 }

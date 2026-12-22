@@ -32,7 +32,7 @@ import type { DeclaredDeliverables } from './artifactState';
 import type { RunStartFileEvidence, WorkspaceSnapshot } from '../workspaceSnapshot';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
-import { namesOutputFile, readClaimClause, requestTurn } from './deliverableFreshness';
+import { namesInputFile, namesOutputFile, readClaimClause, readPresentedClause, requestTurn } from './deliverableFreshness';
 import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
 import { readbackFileEvidence } from './fileEvidenceReadback';
 import {
@@ -145,8 +145,12 @@ const WINDOWS_DRIVE_PATH_PATTERN = /[A-Za-z]:[\\/][\w.\\/\u4e00-\u9fff -]*[\w\u4
  * 输出的句子，这些记进 exempted：路径 → 原因）；'completed' 在此之上只留完成口吻、且用了声称动词的；
  * 'unlisted' 是完成口吻、但没用声称动词表里的动词的（已导出为 x、x 写好了）。
  * 'mentioned' 是回复里提到的全部文件，不要求有动词，只去掉来源文件和上面那几种句子。
+ * 'presented' 是整轮没有新产出时用的读法（见 presentedStaleFiles）：回复摆出来的每个交付物类型的文件，不带引号的文件名也收，
+ * 只去掉紧贴文件名说是以前的 / 是材料的，以及打算、问话、说没做成的句子；'result' 是其中被说成成品的（nouns：请求要的文档名）。
  */
-function extractClaimedDeliverablePaths(text: string, view?: 'stated' | 'completed' | 'unlisted' | 'mentioned', exempted?: Map<string, string>): string[] {
+function extractClaimedDeliverablePaths(
+  text: string, view?: 'stated' | 'completed' | 'unlisted' | 'mentioned' | 'presented' | 'result', exempted?: Map<string, string>, nouns: readonly string[] = [],
+): string[] {
   const prose = text
     .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, ' ')
     // host:port 链接（localhost:5173/index.html）；要字母打头，10:30 这种时间形状不吃。
@@ -156,12 +160,18 @@ function extractClaimedDeliverablePaths(text: string, view?: 'stated' | 'complet
     // 交付动词与紧随其后的文件位置常被逗号隔开，其他子句仍保持独立。
     .replace(/[，,]\s*(?=(?:(?:文件|文档|产物)名?(?:位置|路径|在|为|是|：|:)|(?:路径|位置)(?:在|为|是|：|:)|保存在|存放在|放在|位于|详见|请见|见\s*[`"'「『]))/g, ' ');
   const found: string[] = [];
-  for (const clause of prose.split(view ? FRESHNESS_CLAUSE_BOUNDARY : CLAUSE_BOUNDARY)) {
-    const reading = view ? readClaimClause(clause, CLAIM_VERB_PATTERN) : undefined;
-    if (!(reading ? reading.claim || view === 'mentioned' : CLAIM_VERB_PATTERN.test(clause)) || DELETION_CLAUSE_PATTERN.test(clause)) continue;
+  const shown = view === 'presented' || view === 'result';
+  // 问号是句界，切分时会丢：先在它前面留个记号，才知道这一句是不是问话。
+  for (const piece of (shown ? prose.replace(/[?？]/g, '\uE001$&') : prose).split(view ? FRESHNESS_CLAUSE_BOUNDARY : CLAUSE_BOUNDARY)) {
+    const clause = piece.replace(/\uE001/g, '');
+    if (DELETION_CLAUSE_PATTERN.test(clause)) continue;
+    const pointed = shown ? readPresentedClause(clause, CLAIM_VERB_PATTERN, piece.endsWith('\uE001'), nouns) : undefined;
+    const reading = view && !shown ? readClaimClause(clause, CLAIM_VERB_PATTERN) : undefined;
+    if (!pointed && !(reading ? reading.claim || view === 'mentioned' : CLAIM_VERB_PATTERN.test(clause))) continue;
     if ((view === 'completed' || view === 'unlisted') && !(reading?.completed && reading.listed === (view === 'completed'))) continue;
+    if (view === 'result' && !pointed?.result) continue;
     const paths: string[] = [];
-    const clauseWithoutDrivePaths = (reading?.output ?? clause).replace(WINDOWS_DRIVE_PATH_PATTERN, (match) => {
+    const clauseWithoutDrivePaths = (pointed?.output ?? reading?.output ?? clause).replace(WINDOWS_DRIVE_PATH_PATTERN, (match) => {
       paths.push(match);
       return ' ';
     });
@@ -171,12 +181,17 @@ function extractClaimedDeliverablePaths(text: string, view?: 'stated' | 'complet
       const extension = candidate.slice(candidate.lastIndexOf('.') + 1).toLowerCase();
       if (looksLikeBarePath(candidate) || DELIVERABLE_BARE_EXTENSIONS.has(extension)) paths.push(candidate);
     }
+    const quoted = [...paths];
     for (const match of clauseWithoutDrivePaths.matchAll(BARE_PATH_TOKEN_PATTERN)) {
       // `//host/path` 是 URL 剥剩的协议相对形态，不是本地路径。
       if (match[0].startsWith('//')) continue;
       if (looksLikeBarePath(match[0])) paths.push(match[0]);
+      // 「新周报在 周报.md」：不带引号也没有路径形状的文件名，只在 presented 读法里收，扩展名须是交付物类型。
+      else if (pointed && DELIVERABLE_BARE_EXTENSIONS.has(match[0].slice(match[0].lastIndexOf('.') + 1).toLowerCase())
+        && !quoted.some((candidate) => candidate.includes(match[0]))) paths.push(match[0]);
     }
-    if (reading?.exempt) for (const path of paths) exempted?.set(normalizeNfc(path), reading.exempt);
+    const exempt = pointed ? pointed.exempt : reading?.exempt;
+    if (exempt) for (const path of paths) exempted?.set(normalizeNfc(path), exempt);
     else found.push(...paths);
   }
   return [...new Set(found.map(normalizeNfc))].filter((candidate) => !referencesInputMaterials(candidate));
@@ -629,6 +644,76 @@ function hasNoneProducedProducingPremise(messages: readonly Message[], nudgeMana
   return true;
 }
 
+const CONTENT_READ_TOOLS = new Set(['read', 'read_file', 'file_read', 'readdocument', 'read_docx', 'read_pdf', 'read_xlsx']);
+const CONTENT_READ_COMMAND = /\b(?:cat|head|tail|less|more|bat|sed|awk|grep|rg|jq|wc|nl|strings|pandoc|textutil)\b/;
+
+/** 本轮成功读过这个文件的内容：Read 类工具的参数点了它，或 cat / head 这类读内容的命令点了它。列目录、ls、find 不算读过。 */
+function runReadFileContent(messages: readonly Message[], claimed: string): boolean {
+  const name = normalizeNfc(claimed).split(/[\\/]/).pop() ?? '';
+  const active = currentMessages(messages);
+  const succeeded = new Set(active.flatMap((message) => (message.toolResults ?? []).filter((result) => result.success).map((result) => result.toolCallId)));
+  return name.length > 0 && active.some((message) => (message.toolCalls ?? []).some((call) => {
+    const tool = call.name.toLowerCase();
+    if (!succeeded.has(call.id) || !(tool === 'bash' || CONTENT_READ_TOOLS.has(tool))) return false;
+    // 参数里以空白、引号隔开的某一段正好是这个文件（「本周周报.md」不算读过「周报.md」）。
+    return Object.values(call.arguments ?? {}).some((value) => typeof value === 'string' && (tool !== 'bash' || CONTENT_READ_COMMAND.test(value))
+      && normalizeNfc(value).split(/[\s"'`=<>|;&]+/).some((part) => part.split(/[\\/]/).pop() === name));
+  }));
+}
+
+const NO_FILES: ReadonlySet<string> = new Set();
+
+/**
+ * 整轮没有新产出时的交付候选（FB-3640）。看的是本轮的账，不看回复用了哪个动词：
+ *   1. 请求要的是一份文件或文档（requestTurn 的 document：产出动词带着周报 / 报告 / 纪要 / 方案这类文档名、「一份」或文件格式，没给文件名也算）；
+ *   2. 本轮没有任何新产出的非脚本文件——修改账里的、产出类工具记了写入的，或命令输出 / 回复 / 声明里出现且 mtime 不早于本轮起点的。
+ *      列目录（列目录工具、ls、find）既不算产出，也不算新旧证据。
+ * 两条都成立时，回复摆给用户的每个交付物类型的文件都是候选，盘上是旧文件就按未产出进同一条补轮。
+ * 不算候选的只有三种：回复紧贴文件名说它是以前的 / 是材料，或那一句是打算、问话、说没做成（extract 的 presented 读法）；
+ * 请求把它点成输入或要沿用；本轮读过它的内容。后两种压不过「回复把它说成新的或做好的」。
+ * 有任何新产出、或请求要的不是文件或文档时返回空集，照此前的规则走。spared 记下被放过的文件和原因。
+ */
+function presentedStaleFiles(
+  input: { messages: readonly Message[]; workingDirectory: string; finalText: string; nudgeManager?: NudgeModifiedFiles },
+  claimedPaths: readonly string[],
+  spared?: Map<string, string>,
+): ReadonlySet<string> {
+  const turn = requestTurn(input.messages);
+  if (!turn?.document) return NO_FILES;
+  const fresh = (raw: string, recorded: boolean): boolean => {
+    if (SCRIPT_EXTENSIONS.has(extname(raw).toLowerCase()) || referencesInputMaterials(raw)) return false;
+    try {
+      const stat = statSync(normalizeDeliverablePath(raw, input.workingDirectory));
+      return stat.isFile() && stat.size > 0 && (recorded || stat.mtimeMs >= turn.since);
+    } catch {
+      return false;
+    }
+  };
+  // 「新周报在周报.md」：没有引号也没有空格时，抽出来的是连着前文的一段；盘上没有它，就取盘上有的最长后缀。
+  const onDisk = (raw: string): string => {
+    if (/[\\/]/.test(raw) || existsSync(normalizeDeliverablePath(raw, input.workingDirectory))) return raw;
+    for (let from = 1; from < raw.length - 2; from += 1) {
+      if (existsSync(normalizeDeliverablePath(raw.slice(from), input.workingDirectory))) return raw.slice(from);
+    }
+    return raw;
+  };
+  const presented = [...new Set(extractClaimedDeliverablePaths(input.finalText, 'presented', spared, turn.nouns).map(onDisk))];
+  const ledger = typeof input.nudgeManager?.getModifiedFilesSince === 'function' ? input.nudgeManager.getModifiedFilesSince(turn.since) : [];
+  if ([...ledger, ...runTouchedPathValues(input.messages, undefined, [], true)].some((raw) => fresh(raw, true))
+    || [...presented, ...claimedPaths, ...collectProducedPathsThisRun(input)].some((raw) => fresh(raw, false))) {
+    spared?.clear();
+    return NO_FILES;
+  }
+  const results = new Set(extractClaimedDeliverablePaths(input.finalText, 'result', undefined, turn.nouns).map(onDisk));
+  return new Set(presented.filter((path) => {
+    const reason = results.has(path) ? undefined
+      : namesInputFile(turn.text, path) ? 'input_file' : runReadFileContent(input.messages, path) ? 'read_this_turn' : undefined;
+    if (reason) spared?.set(path, reason);
+    else spared?.delete(path);
+    return !reason;
+  }));
+}
+
 /**
  * 收集本 run 的交付物声称。declared 只认本 run 内声明的（declaredAtMs 不早于最后一条
  * user 消息）：declareDeliverables 是会话级槽位，旧 run 的声明记到本轮头上，等于
@@ -684,7 +769,13 @@ export function collectDeliverableClaims(input: {
   // 不存在的不进：那一支仍归「要的文件没产出」的核对管。
   if (turn?.production) {
     const pointed = extractClaimedDeliverablePaths(finalText, 'mentioned').filter((candidate) => namesOutputFile(turn.text, candidate));
-    for (const candidate of [...extractClaimedDeliverablePaths(finalText, 'unlisted'), ...pointed]) {
+    // 整轮没有新产出时，回复摆出来的旧文件也进账（presentedStaleFiles）；被放过的留一条带原因的日志。
+    const spared = new Map<string, string>();
+    const presented = presentedStaleFiles({ ...input, finalText }, claims.map((claim) => claim.resolved), spared);
+    if (spared.size > 0) {
+      logger.info('file in the reply of a run without fresh output was not taken as a delivery', { event: 'deliverable_presented_file_spared', files: Object.fromEntries(spared) });
+    }
+    for (const candidate of [...extractClaimedDeliverablePaths(finalText, 'unlisted'), ...pointed, ...presented]) {
       if (existsSync(normalizeDeliverablePath(candidate, input.workingDirectory))) push(candidate, 'inferred');
     }
   }
@@ -725,6 +816,7 @@ export async function checkDeliverablesOnDisk(
   let stated: Set<string> | undefined;
   let completed: Set<string> | undefined;
   let mentioned: Set<string> | undefined;
+  let presented: ReadonlySet<string> | undefined;
   let writes: Set<string> | undefined;
   let readbackBytes = 0;
   // written 来源的文件可能已被后续脚本删掉/为空：静默跳过，也不进返回的 claims 账。
@@ -753,7 +845,7 @@ export async function checkDeliverablesOnDisk(
     // 之后改过（mtime）、在本轮修改账里（nudge）、或本轮工具结果记了同一路径的写入（脚本可保留原 mtime）。
     // 回复或 ls 提到路径不算写入；都不过的现存旧文件按未产出进同一条补轮。放过的旧文件留一条带原因的日志。
     // 回复说本轮产出：完成口吻的声称；不带完成口吻的「保存到 x」要请求里提到过这个文件（文件名去掉扩展名），
-    // 不然讲解代码的「它把配置保存到 config.json」会被当成交付。
+    // 不然讲解代码的「它把配置保存到 config.json」会被当成交付。整轮没有新产出时不看措辞，见 presentedStaleFiles。
     if (turn && stat.stat.mtimeMs < turn.since && claim.source !== 'written') {
       const reply = options?.finalText ?? finalReplyText(messages);
       stated ??= new Set(extractClaimedDeliverablePaths(reply, 'stated', notStated));
@@ -763,9 +855,11 @@ export async function checkDeliverablesOnDisk(
         .map((path) => normalizeDeliverablePath(path, workingDirectory)));
       const stem = (claim.claimed.split(/[\\/]/).pop() ?? '').replace(/\.[A-Za-z0-9]{1,8}$/, '');
       mentioned ??= new Set(extractClaimedDeliverablePaths(reply, 'mentioned', notStated));
+      presented ??= presentedStaleFiles({ messages, workingDirectory, finalText: reply, nudgeManager: options?.nudgeManager }, claims.map((item) => item.resolved));
       const statedAsNew = claim.source === 'declared' || completed.has(claim.claimed)
         || (stated.has(claim.claimed) && stem.length > 1 && turn.text.includes(stem))
-        || (mentioned.has(claim.claimed) && namesOutputFile(turn.text, claim.claimed));
+        || (mentioned.has(claim.claimed) && namesOutputFile(turn.text, claim.claimed))
+        || presented.has(claim.claimed);
       const accepted = !turn.production ? 'request_not_production'
         : writes.has(claim.resolved) ? 'written_this_turn'
           : statedAsNew ? undefined : notStated.get(claim.claimed) ?? (stated.has(claim.claimed) ? 'file_not_requested' : 'input_file');

@@ -1227,4 +1227,187 @@ describe('production requests need a file written this turn (FB-3640)', () => {
     expect(result.missing).toEqual([]);
     expect(result.check.evidenceRefs).toHaveLength(1);
   });
+
+  // r5：请求没点名文件，整轮没有新产出，回复只是把旧文件指给用户。判据是本轮有没有新产出，不是回复用了哪个动词。
+  const plainRequest = '请生成本周周报';
+  const lastWeek = new Date(start - 7 * 86_400_000);
+  type Extra = { name: string; arguments: Record<string, unknown>; output?: string };
+  const listingRuns: readonly (readonly [string, Extra])[] = [
+    ['list tool', { name: 'ListDirectory', arguments: { path: '.' }, output: '周报.md' }],
+    ['bash ls', { name: 'Bash', arguments: { command: 'ls' }, output: '周报.md' }],
+    ['bash find', { name: 'Bash', arguments: { command: 'find . -name "*.md"' }, output: './周报.md' }],
+  ];
+
+  /** 旧文件各写一份（mtime 在一周前），fresh 里的文件本轮写入；工具记录按 calls 原样给。 */
+  function run(prompt: string, finalText: string, calls: readonly Extra[], options: { old?: string[]; fresh?: string[]; repairsUsed?: number } = {}) {
+    mkdirSync(workRoot, { recursive: true });
+    for (const name of options.old ?? ['周报.md']) {
+      writeFileSync(path.join(workRoot, name), oldReport);
+      utimesSync(path.join(workRoot, name), lastWeek, lastWeek);
+    }
+    for (const name of options.fresh ?? []) writeFileSync(path.join(workRoot, name), '# 本周销售周报\n销售额为 18 万元。');
+    return runDeliverableDiskCheckGate({
+      workingDirectory: workRoot,
+      messages: [
+        message({ content: prompt, timestamp: start }),
+        ...calls.map((call, index): Message => ({
+          id: `tool-${index}`, role: 'assistant', content: '', timestamp: start + 1 + index,
+          toolCalls: [{ id: `call-${index}`, name: call.name, arguments: call.arguments }],
+          toolResults: [{ toolCallId: `call-${index}`, success: true, output: call.output ?? 'ok' }],
+        })),
+      ],
+      finalText,
+      repairsUsed: options.repairsUsed ?? 0,
+      nudgeManager: { getModifiedFilesSince: () => [] },
+    });
+  }
+
+  const pointingReplies = [
+    '新周报在 `周报.md`', '本周周报见 `周报.md`', '周报放在 `周报.md` 了，请查收', '`周报.md` 就是本周的周报',
+    '请打开 `周报.md` 查看', '根据销售数据，新周报在 `周报.md`',
+    // 同一类的别的写法：不加引号、链接、来源词不贴着文件、后面跟一句问话。
+    '新周报在 周报.md', '新周报：[周报.md](周报.md)', '基于销售数据的新周报在 `周报.md`', '你可以打开 `周报.md` 查看', '请打开 `周报.md` 查看，还需要调整吗？',
+    '文件：`周报.md`', 'The new report is in `周报.md`.', '新周报在周报.md', '没有问题，文件在 `周报.md`。', '新周报在 `周报.md` 可以吗？',
+    '目录里有 `周报.md`，请查看', '`周报.md`', '新周报请参考 `周报.md`', '新周报沿用了上次的 `周报.md`',
+  ];
+
+  it.each(pointingReplies.flatMap((finalText) => listingRuns.map(([label, listing]) => [finalText, label, listing] as const)))(
+    'flags the unchanged old report when nothing was produced and the reply points at it: %s (%s)',
+    async (finalText, _label, listing) => {
+      const first = await run(plainRequest, finalText, [listing]);
+      expect(first.action).toBe('repair');
+      expect(first.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md', source: 'inferred' } }]);
+      expect(first.check.evidenceRefs).toEqual([]);
+      const settled = await run(plainRequest, finalText, [listing], { repairsUsed: 1 });
+      if (settled.action !== 'pass') throw new Error('expected settled delivery');
+      expect(settled.content).toContain('交付尚未完成。');
+      expect(settled.content).not.toContain(finalText);
+      expect(readFileSync(report, 'utf8')).toBe(oldReport);
+    },
+  );
+
+  it.each([
+    'Create a new weekly report', '帮我写个周报', '出一份本周的销售总结', '请根据 数据.csv 生成本周周报',
+    '能帮我生成本周周报吗？', '把周报更新一下', '周报帮我生成一下', '分析一下数据，然后生成周报', '生成一个 pdf 版的总结',
+  ].flatMap(
+    (prompt) => listingRuns.map(([label, listing]) => [prompt, label, listing] as const),
+  ))('counts %s as a document request even without a file name (%s)', async (prompt, _label, listing) => {
+    const result = await run(prompt, '新周报在 `周报.md`', [listing], { old: ['周报.md', '数据.csv'] });
+    expect(result.action).toBe('repair');
+    expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+  });
+
+  const readReport: Extra = { name: 'Read', arguments: { file_path: '周报.md' }, output: '1\t# 上周销售周报' };
+  const catReport: Extra = { name: 'Bash', arguments: { command: 'cat 周报.md' }, output: '# 上周销售周报' };
+
+  // 请求把它当输入、或本轮读过它，都压不过「把它说成新的或做好的」。
+  it.each([
+    ['the request names it as input', '请根据 周报.md 的格式生成本周周报', '新周报在 `周报.md`', [listingRuns[0][1]]],
+    ['the request names it as input', '请根据 周报.md 的格式生成本周周报', '本周周报见 `周报.md`', [listingRuns[1][1]]],
+    ['the request names it as input', '请参考上次的 周报.md 生成本周周报', '周报已更新，请查收 `周报.md`', [listingRuns[0][1]]],
+    ['the run read it', plainRequest, '新周报在 `周报.md`', [readReport]],
+    ['the run read it', plainRequest, '本周周报见 `周报.md`', [catReport]],
+    ['the run read it', plainRequest, '周报放在 `周报.md` 了，请查收', [readReport]],
+    ['the run read it', plainRequest, '请打开 `周报.md` 查看', [readReport]],
+    ['the run read it', plainRequest, '`周报.md` 就是本周的周报', [catReport]],
+  ] as const)('still flags the old report when %s but the reply presents it as the result: %s → %s', async (_label, prompt, finalText, calls) => {
+    const result = await run(prompt, finalText, calls);
+    expect(result.action).toBe('repair');
+    expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+  });
+
+  it.each(listingRuns)('passes the same reply once the report was written this turn (%s)', async (_label, listing) => {
+    const result = await run(plainRequest, '新周报在 `周报.md`', [listing], { old: [], fresh: ['周报.md'] });
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+  });
+
+  it.each(listingRuns)('passes a fresh report whose reply also mentions the old one (%s)', async (_label, listing) => {
+    for (const finalText of ['新周报在 `本周周报.md`，格式参考了上次的 `周报.md`', '新周报在 `本周周报.md`，`周报.md` 没有改动']) {
+      const result = await run(plainRequest, finalText, [listing], { fresh: ['本周周报.md'] });
+      expect(result.action).toBe('pass');
+      expect(result.missing).toEqual([]);
+    }
+  });
+
+  it.each(listingRuns)('passes a fresh report that cites its old data file (%s)', async (_label, listing) => {
+    const result = await run('根据 数据.csv 生成本周周报', '周报在 `周报.md`，数据来源 `数据.csv`', [listing], { old: ['数据.csv'], fresh: ['周报.md'] });
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+  });
+
+  it.each(listingRuns)('passes a question about where the report is (%s)', async (_label, listing) => {
+    const result = await run('周报.md 在哪', '在 `周报.md`', [listing]);
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+  });
+
+  it('passes a real script output without outputPath that was modified this turn', async () => {
+    await run(plainRequest, '新周报在 `周报.md`', []);
+    writeFileSync(path.join(workRoot, 'weekly.cjs'), "require('node:fs').writeFileSync('周报.md', '# 本周销售周报：18 万元')");
+    execFileSync(process.execPath, ['weekly.cjs'], { cwd: workRoot });
+    const result = await run(plainRequest, '新周报在 `周报.md`', [{ name: 'Bash', arguments: { command: 'node weekly.cjs' }, output: 'done' }], { old: [] });
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+    expect(readFileSync(report, 'utf8')).toContain('本周销售周报');
+  });
+
+  // 没有新产出、回复也提到了旧文件，但说的是以前的 / 材料 / 打算 / 问话 / 没做成：不算交付它。
+  it.each([
+    ['目录里有上次的 `周报.md`，要按它的格式写吗？'],
+    ['上次的 周报.md 还在，本周的数据还没给我。'],
+    ['`周报.md` 是上周的周报，要在它的基础上改吗？'],
+    ['格式可以参考 `周报.md`，本周的销售数据在哪里？'],
+    ['数据来源：`周报.md`。本周的数字还缺。'],
+    ['可以把新周报保存为 `周报.md`，需要我现在写吗？'],
+    ['要覆盖现在的 `周报.md` 吗？'],
+    ['要把周报写进 `周报.md` 吗？'],
+    ['`周报.md` 还没有更新，缺本周数据。'],
+    ['本周周报还没有生成：缺少销售数据。目录里只有上次的 `周报.md`。'],
+    ['新周报还没有写到 `周报.md`，缺少本周的销售数据。'],
+    ['Should I overwrite `周报.md`?'],
+  ].flatMap(([finalText]) => listingRuns.map(([label, listing]) => [finalText, label, listing] as const)))(
+    'passes a reply that mentions the old report as earlier material, a proposal, a question or not done: %s (%s)',
+    async (finalText, _label, listing) => {
+      const result = await run(plainRequest, finalText, [listing]);
+      expect(result.action).toBe('pass');
+      expect(result.missing).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['the request names it as input', '根据 数据.csv 生成本周周报', '`数据.csv` 里只有三列，缺少日期。', [listingRuns[0][1]]],
+    ['the request names it as input', '请按 周报.md 的格式生成本周周报', '`周报.md` 分三段：概览、明细、风险。', [listingRuns[1][1]]],
+    ['the request asks to reuse it', '请沿用上次的 周报.md 生成本周周报', '`周报.md` 里的数字我先核对一遍。', [listingRuns[0][1]]],
+    ['the run read it', plainRequest, '`周报.md` 分三段：概览、明细、风险。', [readReport]],
+    ['the run read it', plainRequest, '我看了 `周报.md`，里面是三段式。', [catReport]],
+  ] as const)('passes a plain mention when %s: %s → %s', async (_label, prompt, finalText, calls) => {
+    const result = await run(prompt, finalText, calls, { old: ['周报.md', '数据.csv'] });
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+  });
+
+  it.each(listingRuns)('does not take a directory listing as having read the file (%s)', async (_label, listing) => {
+    const result = await run(plainRequest, '`周报.md` 分三段：概览、明细、风险。', [listing]);
+    expect(result.action).toBe('repair');
+    expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+  });
+
+  // 问已有的东西、要的是一段话或一个脚本：不是要一份文档，回复提到旧文件照此前的规则走。
+  it.each([
+    ['写一段说明，解释这个脚本做了什么', '它读取销售数据，把结果保存到 `周报.md`。'],
+    ['这个目录里的周报是谁写的？', '`周报.md` 没有署名。'],
+    ['这份周报写得怎么样？', '`周报.md` 结构清晰，数字齐全。'],
+    ['周报更新了吗？', '`周报.md` 最后一次修改是上周。'],
+    ['帮我看看周报写完没有', '`周报.md` 只有两段。'],
+    ['写个脚本，把周报里的数字加起来', '脚本读取 `周报.md` 里的数字并求和。'],
+    ['写一段话介绍一下这份报告', '`周报.md` 主要讲了三点。'],
+  ].flatMap(([prompt, finalText]) => listingRuns.map(([label, listing]) => [prompt, finalText, label, listing] as const)))(
+    'leaves a request that asks for no document to the earlier rules: %s → %s (%s)',
+    async (prompt, finalText, _label, listing) => {
+      const result = await run(prompt, finalText, [listing]);
+      expect(result.action).toBe('pass');
+      expect(result.missing).toEqual([]);
+    },
+  );
 });
