@@ -44,11 +44,6 @@ function renderSection(row = model, provider: 'moonshot' | 'openrouter' = 'moons
       onDiscoverModels={vi.fn()}
       modelSearch=""
       onModelSearchChange={vi.fn()}
-      manualModelId=""
-      onManualModelIdChange={vi.fn()}
-      manualModelLabel=""
-      onManualModelLabelChange={vi.fn()}
-      onAddManualModel={vi.fn()}
       defaultSelection={{ provider: 'moonshot', model: 'some-other-model' }}
       settingDefaultModelId={null}
       onSetDefaultModel={vi.fn()}

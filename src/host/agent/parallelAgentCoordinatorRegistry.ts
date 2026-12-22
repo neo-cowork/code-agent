@@ -12,6 +12,7 @@ import {
   type CoordinatorConfig,
   type ParallelCoordinatorTerminalStatus,
 } from './parallelAgentCoordinatorTypes';
+import { createLogger } from '../services/infra/logger';
 import { getSwarmEventEmitter } from './swarmEventPublisher';
 
 /** Explicit scope container. The container is process-wide; mutable run state is not. */
@@ -91,6 +92,20 @@ export class ParallelAgentCoordinatorRegistry {
     const coordinator = new ParallelAgentCoordinator(config, scope);
     this.coordinators.set(key, coordinator);
     return coordinator;
+  }
+
+  async reviseTeam(sessionId: string, parentRunId: string, id: string, body: string): Promise<void> {
+    const candidates = [...this.coordinators.values()].filter(c => {
+      const scope = c.getScope();
+      return scope?.sessionId === sessionId && scope.parentNativeRunId === parentRunId && c.isExecuting();
+    });
+    if (candidates.length !== 1) return;
+    try {
+      await candidates[0].reviseScope(id, body);
+    } catch (error) {
+      // The conversation has already accepted the steer. A failed child commit has no receipt.
+      createLogger('TeamSteer').warn('Team revision was not delivered', { error: String(error) });
+    }
   }
 
   abortRun(ref: SwarmRunRef, reason = 'run_cancelled'): boolean {

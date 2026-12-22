@@ -4317,6 +4317,24 @@
                 "programmaticToolCount": {
                   "type": "number"
                 },
+                "programmaticEvidence": {
+                  "type": "object",
+                  "properties": {
+                    "workflowExperiment": {
+                      "type": "boolean"
+                    },
+                    "selected": {
+                      "type": "boolean"
+                    },
+                    "succeeded": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "workflowExperiment"
+                  ],
+                  "additionalProperties": false
+                },
                 "tokenSavings": {
                   "$ref": "#/$defs/__schema5"
                 }

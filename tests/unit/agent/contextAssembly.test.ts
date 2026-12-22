@@ -5,7 +5,7 @@ import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 // ============================================================================
 
 const TELEMETRY_RECOVERY_NOTICE = '【历史恢复提示】';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { compactModelSummarizeWithMetadata } from '../../../src/host/context/compactModel';
@@ -615,6 +615,31 @@ describe('local date changes in buildModelMessages', () => {
 });
 
 describe('ContextAssembly.buildModelMessages()', () => {
+  it('keeps the host weekday when project SYSTEM.md replaces the default date anchor', async () => {
+    const env = await vi.importActual<typeof import('../../../src/host/agent/messageHandling/contextBuilder')>(
+      '../../../src/host/agent/messageHandling/contextBuilder',
+    );
+    const workingDirectory = mkdtempSync(path.join(tmpdir(), 'ca-project-date-'));
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-22T07:59:00Z'));
+      mkdirSync(path.join(workingDirectory, '.code-agent'));
+      writeFileSync(path.join(workingDirectory, '.code-agent', 'SYSTEM.md'), 'You are a helpful assistant for this project.');
+      vi.mocked(injectWorkingDirectoryContext).mockImplementationOnce(env.injectWorkingDirectoryContext);
+      const assembly = new ContextAssembly(buildRuntimeContext({ workingDirectory, isDefaultWorkingDirectory: false }) as never);
+      const [system] = await assembly.buildModelMessages();
+      expect(system.content).toContain('You are a helpful assistant for this project.');
+      expect(system.content).toContain("Today's date: 2026-12-21 (Monday)\nLocal timezone: America/Los_Angeles");
+      expect(getPromptForTask).not.toHaveBeenCalled();
+    } finally {
+      env.resetEnvironmentBlockCache();
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      rmSync(workingDirectory, { recursive: true, force: true });
+    }
+  });
+
   it('rebuilds both dates if midnight falls immediately after the anchor', async () => {
     const env = await vi.importActual<typeof import('../../../src/host/agent/messageHandling/contextBuilder')>(
       '../../../src/host/agent/messageHandling/contextBuilder',

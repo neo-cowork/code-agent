@@ -19,6 +19,7 @@ function decision(reason: ModelDecisionReason): ModelDecisionEventData {
     toolStrategy: {
       visibleToolCount: 1, mcpToolCount: 0,
       programmaticToolCalling: 'available', programmaticToolCount: 1,
+      programmaticEvidence: { workflowExperiment: false, selected: true, succeeded: false },
       tokenSavings: {
         status: 'estimated', savedTokens: 28,
         detail: '估算值：这 1 个工具的名称、说明和参数若写进普通对话上下文，约占 28 tokens；真实账单以服务商用量为准。',
