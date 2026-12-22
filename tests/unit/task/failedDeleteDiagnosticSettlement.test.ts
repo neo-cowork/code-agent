@@ -17,6 +17,7 @@ import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { AgentEvent, Message, ToolCall, ToolResult } from '../../../src/shared/contract';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
+import { deleteIncompleteRetryTargets } from '../../../src/renderer/utils/agentFailureCopy';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
@@ -588,6 +589,38 @@ describe('a web run moved to background whose delete program reported a failure'
   const blocked = { success: false, error: 'Denied: 危险命令', metadata: { executionStarted: false } };
   const bracket = 'report[1].csv';
   const sibling = 'report1.csv';
+  const redirected = [
+    "rm 'report[1].csv' 2>/dev/null",
+    "rm 'report[1].csv' 2>&1",
+    "rm 'report[1].csv' >/dev/null 2>&1",
+    "rm 'report[1].csv' &>/dev/null",
+    "rm 'report[1].csv' 2>err.log",
+    "rm 2>err.log 'report[1].csv'",
+    "rm 'report[1].csv' <err.log",
+  ];
+  it.each(redirected)('self-report not deleted: redirected %s retries only the literal file', async (command) => {
+    const target = join(workspace, bracket);
+    const keep = [sibling, 'err.log', '1', '2'].map(name => join(workspace, name));
+    await writeFile(target, 'old');
+    for (const file of keep) await writeFile(file, 'keep');
+    const row = await runWeb(command, blocked, undefined, '没删掉，文件还在原处。');
+    for (const file of keep) expect(existsSync(file)).toBe(true);
+    await expectIncomplete(row, target);
+    expect(deleteIncompleteRetryTargets(row?.leftoverPaths, workspace)).toBe(bracket);
+  });
+
+  it.each(redirected)('later removal after redirected %s leaves the sibling alone', async (command) => {
+    const target = join(workspace, bracket);
+    await writeFile(target, 'old');
+    await writeFile(join(workspace, sibling), 'keep');
+    await writeFile(join(workspace, 'err.log'), 'keep');
+    const row = await runWeb(command, blocked, () => rm(target), '没删掉，文件还在原处。');
+    expect(existsSync(target)).toBe(false);
+    expect(existsSync(join(workspace, sibling))).toBe(true);
+    expect(existsSync(join(workspace, 'err.log'))).toBe(true);
+    expectCompleted(row);
+  });
+
   const attempts: [string, Omit<ToolResult, 'toolCallId'>, string?][] = [
     ["rm 'report[1].csv'", { success: false, error: blocked.error }],
     ['rm "report[1].csv"', blocked],
