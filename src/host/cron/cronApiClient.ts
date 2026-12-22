@@ -224,6 +224,7 @@ function actionToCronApiPayload(definition: CronJobDefinition): Record<string, u
       throw new Error('Cloud cron does not support the role-wake action type: not wired yet.');
     }
     case 'ipc':
+    case 'demonstration':
     case 'memory-consolidation':
       throw new Error(`Cloud cron does not support the ${action.type} action type.`);
   }
