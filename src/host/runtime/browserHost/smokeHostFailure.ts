@@ -4,7 +4,8 @@ export function smokeHostFailure(
   name: 'runtime' | 'light playability' | 'browser visual',
   error: unknown,
 ): RuntimeSmokeSummary {
-  if (error instanceof Error && error.message === 'host-timeout') {
+  if (error instanceof Error && error.message === 'host-timeout'
+    && error.cause !== 'queue' && error.cause !== 'asset-preparation') {
     return { attempted: true, passed: false, failures: [`${name} smoke timed out`], checks: [] };
   }
   return {

@@ -30,10 +30,11 @@ function build() {
   const mock = path.join(root, 'update.cjs');
   fs.writeFileSync(mock, 'module.exports = globalThis.mockUpdateService');
   globalThis.mockUpdateService = {
-    isUpdateServiceInitialized: () => scenario === 'install',
+    isUpdateServiceInitialized: () => scenario === 'install' || scenario === 'playability-prepare-missing',
     prepareRuntimeAssetOnDemand: async id => {
       assert.equal(id, 'playwright-browser-runtime');
       installs++;
+      if (scenario === 'playability-prepare-missing') return new Promise(() => {});
       const runtime = path.join(root, 'runtime');
       const installed = path.join(runtime, 'browser');
       fs.mkdirSync(path.join(installed, 'node_modules'), { recursive: true });
@@ -198,6 +199,42 @@ async function preview({ runArtifactPreviewHealth, BROWSER_HOST_TIMEOUTS }) {
 }
 
 async function smoke(api) {
+  if (scenario === 'playability-prepare-missing') {
+    api.BROWSER_HOST_TIMEOUTS.job = 2000;
+    const preparing = api.runLightPlayabilitySmoke('game.html', 6000);
+    api.BROWSER_HOST_TIMEOUTS.job = 100;
+    const queued = await api.runRuntimeSmoke('game.html', 7000);
+    const summaries = [queued, await preparing];
+    console.log(JSON.stringify({ scenario, summaries }));
+    assert.equal(installs, 1);
+    assert.equal(hosts.length, 1);
+    for (const summary of summaries) {
+      assert.equal(summary.attempted, false);
+      assert.equal(summary.skipped, true);
+      assert.equal(summary.passed, true);
+    }
+    return;
+  }
+  if (scenario === 'mixed-steps-smoke') {
+    const file = path.join(root, 'steps.html');
+    fs.writeFileSync(file, '<button id="start">Start</button>');
+    // The selector gets its own wait budget even with a short host deadline.
+    api.BROWSER_HOST_TIMEOUTS.job = 250;
+    const result = await api.runBrowserVisualSmoke(file, {
+      allowComputerUseFallback: false,
+      interactions: [
+        { viewport: 'desktop', action: { type: 'click', selector: '#start' } },
+        { viewport: 'desktop', action: { type: 'click-selector', selector: '#start' }, expect: { textVisible: 'Start' } },
+      ],
+    });
+    assert.equal(result.attempted, true);
+    assert.equal(result.passed, false);
+    const steps = result.diagnostics.interactions;
+    assert.deepEqual(steps.map(step => step.passed), [false, true]);
+    assert.match(steps[0].failures[0], /Invalid action arguments/);
+    assert.deepEqual(loads, []);
+    return;
+  }
   if (scenario === 'visual-missing' || scenario === 'visual-invalid') {
     const invalid = scenario === 'visual-invalid';
     if (invalid) {

@@ -1,3 +1,4 @@
+import { BROWSER_HOST_TIMEOUTS as limits } from '../../../../shared/constants/timeouts';
 import { GAME_VALIDATION_TIMEOUTS } from '../../../../shared/constants/game';
 import { runBrowserJob } from '../../../runtime/browserHost/client';
 import { smokeHostFailure } from '../../../runtime/browserHost/smokeHostFailure';
@@ -23,6 +24,18 @@ function normalizeVisualSmokeOptions(
     interactions: optionsOrTimeout.interactions ?? [],
     allowComputerUseFallback: optionsOrTimeout.allowComputerUseFallback !== false,
   };
+}
+
+// Each expectation waits independently, on desktop and mobile unless scoped.
+function interactionBudget(steps: BrowserInteractionStep[]): number {
+  return steps.reduce((total, { action, expect, viewport }) => {
+    const runs = !viewport || viewport === 'both' ? 2 : 1;
+    const waits = [expect?.textVisible, expect?.textHidden, expect?.selectorVisible, expect?.selectorHidden,
+      action?.type === 'click-selector'].filter(Boolean).length;
+    const timeout = Math.max(0, expect?.timeoutMs ?? limits.interactionExpect);
+    const pause = action?.type === 'wait' && Number.isFinite(action.ms) ? Math.max(0, action.ms) : 0;
+    return total + runs * (waits * timeout + pause + limits.interactionSettle);
+  }, 0);
 }
 
 function skippedVisualSmoke(reason: string): BrowserVisualSmokeSummary {
@@ -87,7 +100,9 @@ export async function runBrowserVisualSmoke(
     return unavailable(resolution.recommendedAction || 'System Chrome executable is missing.');
   }
   try {
-    return await runBrowserJob('visualSmoke', { filePath, timeoutMs, interactions });
+    // Keep the timer within Node's signed 32-bit range even for untrusted step durations.
+    const duration = Math.min(0x7fffffff, limits.job + interactionBudget(interactions));
+    return await runBrowserJob('visualSmoke', { filePath, timeoutMs, interactions }, { deadline: Date.now() + duration });
   } catch (error) {
     if (error instanceof Error && ['browser-unavailable', 'browser-load-failed'].includes(error.message)) {
       return unavailable(typeof error.cause === 'string' && error.cause ? error.cause : 'Playwright package unavailable.');

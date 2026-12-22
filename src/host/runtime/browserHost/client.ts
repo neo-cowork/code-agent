@@ -58,7 +58,7 @@ function isPreviewSummary(value: BrowserResult): value is BrowserOperations['art
 
 function execute(request: BrowserRequest, signal: AbortSignal): Promise<BrowserResult> {
   return new Promise((resolve, reject) => {
-    if (Date.now() >= request.deadline) return reject(new Error('host-timeout'));
+    if (Date.now() >= request.deadline) return reject(new Error('host-timeout', { cause: 'queue' }));
     const startedAt = Date.now();
     const child = fork(path.join(__dirname, BROWSER_HOST_BUNDLE), [], {
       execPath: process.execPath,
@@ -74,6 +74,7 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<BrowserR
     let visualLoadReason: string | undefined;
     let started = false;
     let asked = false;
+    let preparing = false;
     let escalation: NodeJS.Timeout | undefined;
 
     function terminate() {
@@ -113,8 +114,11 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<BrowserR
         case 'prepare':
           if (asked || message.assetId !== ASSET) return crash();
           asked = true;
+          preparing = true;
           void prepareAsset(message.assetId).then((available) => {
-            if (!failure && !result) send({ type: 'prepared', requestId, available });
+            if (failure || result) return;
+            preparing = false;
+            send({ type: 'prepared', requestId, available });
           });
           break;
         case 'result':
@@ -142,7 +146,8 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<BrowserR
       if (failure || code !== 0 || !result) {
         const reason = failure ?? 'host-crashed';
         logger.warn('Browser job failed', { operation: request.operation, reason, detail, code, exitSignal });
-        reject(new Error(reason, visualLoadReason ? { cause: visualLoadReason } : undefined));
+        const cause = reason === 'host-timeout' && preparing ? 'asset-preparation' : visualLoadReason;
+        reject(new Error(reason, cause ? { cause } : undefined));
       } else resolve(result);
     });
   });
@@ -165,7 +170,7 @@ export function runBrowserJob(
     function stop(reason: string) {
       if (queue.delete(start)) {
         cleanup();
-        reject(new Error(reason));
+        reject(new Error(reason, { cause: 'queue' }));
       } else {
         controller.abort(reason);
       }

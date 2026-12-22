@@ -21,8 +21,7 @@ import { acquireLaunchSlot, type LaunchSlot } from '../../services/infra/playwri
 import { isPrimaryGameCanvasUndersizedForViewport, hasGameCanvasAspectRatioMismatch } from '../../agent/runtime/browser/canvasLayout';
 import type { BrowserOperations, SmokeContext } from './protocol';
 
-const DEFAULT_BROWSER_INTERACTION_EXPECT_TIMEOUT_MS = 5000;
-const INTERACTION_POST_ACTION_SETTLE_MS = 200;
+import { BROWSER_HOST_TIMEOUTS as limits } from '../../../shared/constants/timeouts';
 
 const BROWSER_VISUAL_SMOKE_VIEWPORTS = [
   { name: 'desktop', width: 1280, height: 720 },
@@ -71,6 +70,19 @@ function wideCanvasRepairHint(): string {
   return 'Repair hint: keep internal drawing resolution if needed, but let the game shell/canvas scale up on wide desktop previews with viewport-relative width and height. Avoid a fixed 800px/900px max-width that leaves the game small in a large black preview.';
 }
 
+function validAction(step: BrowserInteractionStep): boolean {
+  const action = step.action;
+  switch (action.type) {
+    case 'click':
+    case 'hover': return Number.isFinite(action.x) && Number.isFinite(action.y);
+    case 'click-selector': return typeof action.selector === 'string';
+    case 'type': return typeof action.text === 'string';
+    case 'press': return typeof action.key === 'string';
+    case 'wait': return Number.isFinite(action.ms);
+    default: return false;
+  }
+}
+
 async function runInteractionStep(
   page: import('playwright').Page,
   step: BrowserInteractionStep,
@@ -79,10 +91,11 @@ async function runInteractionStep(
   const startedAt = Date.now();
   const failures: string[] = [];
   const checks: string[] = [];
-  const expectTimeout = step.expect?.timeoutMs ?? DEFAULT_BROWSER_INTERACTION_EXPECT_TIMEOUT_MS;
+  const expectTimeout = step.expect?.timeoutMs ?? limits.interactionExpect;
   const labelPrefix = `[${viewport}${step.label ? ` · ${step.label}` : ''}]`;
 
   try {
+    if (!validAction(step)) throw new Error('Invalid action arguments');
     switch (step.action.type) {
       case 'click':
         await page.mouse.click(step.action.x, step.action.y);
@@ -110,7 +123,7 @@ async function runInteractionStep(
         break;
     }
 
-    await page.waitForTimeout(INTERACTION_POST_ACTION_SETTLE_MS);
+    await page.waitForTimeout(limits.interactionSettle);
 
     if (step.expect) {
       if (step.expect.textVisible) {

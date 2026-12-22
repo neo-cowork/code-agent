@@ -908,6 +908,8 @@ export const DEMO_OBSERVATION = { limitMs: 10 * 60_000, refreshMs: 400 } as cons
 
 export const BROWSER_HOST_TIMEOUTS = {
   job: 120_000,
+  interactionExpect: 5000,
+  interactionSettle: 200,
   cancelGrace: 2_000,
   terminateGrace: 1_000,
 } as const;

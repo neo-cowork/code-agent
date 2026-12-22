@@ -32,16 +32,8 @@ function validStep(step: BrowserInteractionStep): boolean {
       || ![e.textVisible, e.textHidden, e.selectorVisible, e.selectorHidden].every(v => v === undefined || typeof v === 'string')
       || ![e.nonblankCanvasMin, e.timeoutMs].every(v => v === undefined || Number.isFinite(v))) return false;
   }
-  const action = step.action;
-  switch (action.type) {
-    case 'click':
-    case 'hover': return Number.isFinite(action.x) && Number.isFinite(action.y);
-    case 'click-selector': return typeof action.selector === 'string';
-    case 'type': return typeof action.text === 'string';
-    case 'press': return typeof action.key === 'string';
-    case 'wait': return Number.isFinite(action.ms);
-    default: return false;
-  }
+  // Validate the envelope here. Bad action arguments belong to the individual step.
+  return ['click', 'hover', 'click-selector', 'type', 'press', 'wait'].includes(step.action.type);
 }
 
 function validPayload(request: BrowserRequest): boolean {
