@@ -9,9 +9,9 @@ describe('today anchor consumers', () => {
   });
 
   it.each([
-    ['America/Los_Angeles', '2026-12-13T08:00:00.001Z'],
-    ['Asia/Shanghai', '2026-12-12T16:00:00.001Z'],
-  ])('pins the scheduled date just after midnight in %s across async prompt builds', async (zone, instant) => {
+    ['America/Los_Angeles', '2026-12-13T08:00:00.001Z', '2026-12-13'],
+    ['Asia/Shanghai', '2026-12-12T16:00:00.001Z', '2026-12-12'],
+  ])('pins the scheduled date just after midnight in %s across async prompt builds', async (zone, instant, hostDate) => {
     const { buildPrompt } = await import('../../../src/host/prompts/builder');
     const { buildCronAgentPrompt } = await import('../../../src/host/cron/cronAgentPrompt');
     const { withScheduledPromptClock } = await import('../../../src/host/prompts/promptClock');
@@ -25,8 +25,8 @@ describe('today anchor consumers', () => {
       await Promise.resolve();
       const system = injectWorkingDirectoryContext(buildPrompt(), '.', true);
       expect(system).toContain('今天的日期：2026-12-13（星期日）。');
-      expect(system).toContain("Today's date: 2026-12-13");
-      expect(system).toContain(`Local timezone: ${zone} (`);
+      expect(system).toContain(`Today's date: ${hostDate}\nLocal timezone: America/Los_Angeles (UTC-08:00)`);
+      expect(system.includes('Host clock for local tool inputs')).toBe(zone !== 'America/Los_Angeles');
     });
     vi.setSystemTime(new Date('2026-12-14T08:00:00Z'));
     expect(buildPrompt()).toContain('今天的日期：2026-12-14（星期一）。');
