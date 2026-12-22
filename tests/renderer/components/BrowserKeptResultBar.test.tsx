@@ -225,3 +225,26 @@ describe('BrowserKeptResultBar', () => {
     expect(screen.queryByTestId('browser-kept-result-snapshot-note')).toBeNull();
   });
 });
+
+for (const language of ['zh', 'en'] as const) {
+  for (const state of ['kept', 'closed']) {
+    const site = language === 'zh' ? 'example.test 的页面' : 'Page on example.test';
+    const unnamed = language === 'zh' ? '没有标题的页面' : 'Untitled page';
+    const address = 'https://example.test/private?secret=123';
+    it.each([
+      ['  Result  ', address, 'Result'],
+      ['', address, site],
+      ['   ', address, site],
+      ['', 'invalid/private?secret=123', unnamed],
+    ])(`safe label ${language} ${state} [%s] %s`, async (title, url, expected) => {
+      useAppStore.getState().setLanguage(language);
+      getKeptResultPage.mockResolvedValue({ state, url, title });
+      render(<BrowserKeptResultBar conversationId="label" workspace="/tmp/w" />);
+      const bar = await screen.findByTestId(`browser-kept-result-bar-${state}`);
+      const label = bar.querySelector('[title]');
+      expect(label?.textContent).toBe(expected);
+      expect(label?.getAttribute('title')).toBe(expected);
+      expect(bar.textContent).not.toMatch(/http|\/private|\?secret/);
+    });
+  }
+}
