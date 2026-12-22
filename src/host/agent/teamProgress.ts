@@ -9,6 +9,7 @@ export function teamProgress(state: AgentTeamCheckpointState, filter?: string): 
     received: n.received ?? 0, applied: n.applied ?? 0, revision: n.revision ?? 0,
   }));
   if (state.cancelled || filter) return { members };
+  if (state.brief) return { members, brief: state.brief };
   if (state.pendingApprovalRefs.some(a => a.status === 'waiting')) return { members, waiting: 'approval' };
   if (!state.pendingApprovalRefs.length || state.pendingApprovalRefs.some(a => a.status !== 'approved')
     || state.runningChildRefs.length) return { members };

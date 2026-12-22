@@ -1,6 +1,6 @@
 export const divisionCopy = {
   zh: {
-    title: '按任务分工', hint: '只用于本轮，不保存团队', goal: '本轮目标', cancel: '取消', start: '发起分工',
+    open: '打开定稿', title: '按任务分工', hint: '只用于本轮，不保存团队', goal: '本轮目标', cancel: '取消', start: '发起分工',
     remove: '移除', restore: '恢复', gap: '缺少独立复核人。请恢复复核人后再发起。',
     missing: '请至少保留一条调查线。', limit: '本轮最多核对两份 Markdown 文件，请缩小目标。',
     duty: (source: string) => '只读调查，注明来源 · ' + source,
@@ -12,7 +12,7 @@ export const divisionCopy = {
     stopped: '已请求停止这项任务', stoppedAll: '已请求停止团队',
   },
   en: {
-    title: 'Divide by task', hint: 'One run only. No team is saved.', goal: 'Goal for this run', cancel: 'Cancel', start: 'Request team',
+    open: 'Open final brief', title: 'Divide by task', hint: 'One run only. No team is saved.', goal: 'Goal for this run', cancel: 'Cancel', start: 'Request team',
     remove: 'Remove', restore: 'Restore', gap: 'An independent reviewer is required. Restore the reviewer to continue.',
     missing: 'Keep at least one investigation.', limit: 'Narrow the goal to at most two Markdown files.',
     duty: (source: string) => 'Read only, cite the source · ' + source,

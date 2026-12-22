@@ -155,20 +155,25 @@ export async function correctOnce(
   execute: (task: AgentTask) => Promise<AgentTaskResult>,
 ) {
   if (!controller.prepareCorrection || !review.receipt) throw new Error('INVALID_TEAM_RETURN');
-  const [author, reviewer] = await controller.prepareCorrection(review.taskId);
-  if (!author.previous) throw new Error('INVALID_TEAM_RETURN');
-  results.delete(author.id);
+  const authors = await controller.prepareCorrection(review.taskId);
+  const reviewer = authors.pop();
+  if (reviewer?.id !== review.taskId || !authors.length) throw new Error('INVALID_TEAM_RETURN');
   results.delete(reviewer.id);
-  const updated = await execute({ ...author, task: appendDependencyResultsToPrompt(
-    author.task + '\nRevise your submission once to address the review.',
-    [{ ...review, output: review.receipt.evidence }, author.previous],
-  ) });
-  if (!updated.success) {
-    // There is nothing new to check. Close the reviewer too, or its checkpoint stays prepared
-    // and its end is never reported. The first receipt remains on the previous round.
+  let failed: AgentTaskResult | undefined;
+  for (const author of authors) {
+    const receipt = (review.reviews ?? [review.receipt]).find(r => r.authorId === author.id && !r.passed);
+    if (!author.previous || !receipt) throw new Error('INVALID_TEAM_RETURN');
+    results.delete(author.id);
+    const updated = await execute({ ...author, task: appendDependencyResultsToPrompt(
+      author.task + '\nRevise your submission once to address the review.',
+      [{ ...review, output: receipt.evidence }, author.previous],
+    ) });
+    if (!updated.success) failed = updated;
+  }
+  if (failed) {
     const unchecked: AgentTaskResult = {
-      ...review, receipt: undefined, reviews: undefined, error: updated.error,
-      cancelled: updated.cancelled, blocked: !updated.cancelled, failureCode: updated.failureCode,
+      ...review, receipt: undefined, reviews: undefined, error: failed.error,
+      cancelled: failed.cancelled, blocked: !failed.cancelled, failureCode: failed.failureCode,
     };
     await controller.markNodeTerminal(reviewer, unchecked);
     results.set(reviewer.id, unchecked);

@@ -6,6 +6,13 @@ import { initialReading, useTeamReadingStore } from '../../../stores/teamReading
 import { useMemberViewStore } from '../../../stores/memberViewStore';
 import { formatDateTime } from '../../../utils/formatDateTime';
 import type { teamProgress } from '../../../utils/teamProgress';
+import { IPC_DOMAINS } from '@shared/ipc';
+import type { LibraryItem } from '@shared/contract/library';
+import { divisionCopy } from '@shared/i18n/taskDivision';
+import ipcService from '../../../services/ipcService';
+import { useAppStore } from '../../../stores/appStore';
+import { useSessionStore } from '../../../stores/sessionStore';
+import { toast } from '../../../hooks/useToast';
 import { Button } from '../../primitives/Button';
 import { Select } from '../../primitives/Select';
 import { Input } from '../../primitives/Input';
@@ -23,6 +30,17 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
   const list = useRef<HTMLOListElement>(null);
   const target = position.target;
   const { member, sender, recipient, task, search, following, seen, top, back } = position;
+  const brief = record.progress.brief;
+  const openBrief = async () => {
+    const sessionId = useSessionStore.getState().currentSessionId;
+    if (!brief || !sessionId) return;
+    try {
+      const item = await ipcService.invokeDomain<LibraryItem>(IPC_DOMAINS.LIBRARY, 'get', { itemId: brief.itemId });
+      if (sessionId !== useSessionStore.getState().currentSessionId) return;
+      if (item.kind !== 'artifact' || item.id !== brief.itemId) throw new Error();
+      useAppStore.getState().openPreview(item.pathOrUri);
+    } catch { toast.error(t.library.previewUnavailable); }
+  };
   const latest = posts.at(-1)?.seq ?? 0;
   const filtered = Boolean(member || sender || recipient || task || search);
   const update = (patch: Partial<typeof position>) => save(key, { ...position, ...patch });
@@ -74,6 +92,9 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
         {member && <div>{names.get(member)} · {ratio(mine)}</div>}
         {c.global} {progress.summary}
       </div>
+      {brief && titles.has(brief.taskId) && <Button size="sm" variant="secondary" onClick={() => void openBrief()}>
+        {titles.get(brief.taskId)} · {divisionCopy[language].open}
+      </Button>}
       {(record.failed || record.incomplete) && <div role="alert" className="text-badge-warning">
         {record.failed ? c.failed : c.missing}
         <Button size="sm" variant="ghost" onClick={record.retry}>{c.retry}</Button>

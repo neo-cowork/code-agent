@@ -13,6 +13,7 @@ export const taskDivision = z.object({
 });
 
 export function divisionSources(goal: string): string[] {
-  const files = [...new Set(goal.match(/[\p{L}\p{N}_-][\p{L}\p{N}._-]*\.md\b/giu))];
+  // An ASCII filename can touch Chinese verbs and conjunctions on either side.
+  const files = [...new Set(goal.replace(/([\p{Script=Han}])(?=[a-z0-9_-])/giu, '$1 ').match(/[a-z0-9_-][a-z0-9._-]*\.md\b|[\p{L}\p{N}_-]+\.md\b/giu))];
   return files.length ? files : ['1', '2'];
 }

@@ -70,6 +70,7 @@ type ResumeContext = Pick<SubagentExecutionContext,
 export interface AgentTeamCheckpointState {
   resume?: ResumeContext;
   revisions?: string[];
+  brief?: { taskId: string; itemId: string };
   schemaVersion: typeof AGENT_TEAM_CHECKPOINT_SCHEMA_VERSION;
   kind: 'agent_team';
   teamId: string;
@@ -111,6 +112,7 @@ export type TeamHandoff =
   | TeamReview;
 
 export interface AgentTeamDurableController {
+  recordBrief?(itemId: string): Promise<void>;
   prepareCorrection?(reviewerId: string, now?: number): Promise<AgentTask[]>;
   recordReview?(review: TeamReview, now?: number): Promise<void>;
   readonly scope: SwarmRunScope;

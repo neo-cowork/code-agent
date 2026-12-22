@@ -199,7 +199,16 @@ describe('预选团队配方的发送链路', () => {
     expect(mocks.launchRecipe).not.toHaveBeenCalled();
   });
 
-  it.each(['平均值是多少？', '请分工核对每个文件，批量改名', '请批量处理 10 份文档'])('keeps ordinary and fixed requests in chat: %s', async value => {
+  it('splits two unspaced Chinese source mentions once each', async () => {
+    useComposerStore.getState().setSelectedTeamRecipeId(null);
+    render(React.createElement(DivisionPreview, { sessionId: 'session-1', disabled: false, onStarted: vi.fn() }));
+    await submit(makeParams({ value: '请分工核对metrics.md和rules.md，以metrics.md为准' }));
+    expect(screen.getAllByText(/只读调查/).map(el => el.textContent)).toEqual([
+      '只读调查，注明来源 · metrics.md', '只读调查，注明来源 · rules.md',
+    ]);
+  });
+
+  it.each(['按任务分工是什么意思', '组个团队需要几个人', '平均值是多少？', '请分工核对每个文件，批量改名', '请批量处理 10 份文档'])('keeps ordinary and fixed requests in chat: %s', async value => {
     useComposerStore.getState().setSelectedTeamRecipeId(null);
     const onSend = vi.fn().mockResolvedValue(true);
     await submit(makeParams({ value, onSend, buildEnvelope: vi.fn(() => ({ content: value })) as never }));

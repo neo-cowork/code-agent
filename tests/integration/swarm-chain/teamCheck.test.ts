@@ -33,7 +33,7 @@ import { AppWindow, onRendererPush, overrideBrowserWindowInteractionProbe } from
 import { resetParallelAgentCoordinators } from '../../../src/host/agent/parallelAgentCoordinator';
 import { stableAgentTeamRunId } from '../../../src/host/agent/agentTeamDurableAdapter';
 import type { AgentEvent, Message } from '../../../src/shared/contract';
-import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
 
 vi.unmock('better-sqlite3');
 vi.unmock('electron');
@@ -397,7 +397,7 @@ it('rejects untrusted edits before starting a run', async () => {
   expect(messages).toHaveLength(0);
 });
 
-it.each(['approve', 'trim', 'chat', 'return-second', 'overspend', 'attempt-write', 'reject', 'cancel', 'revise', 'stop-one', 'stop-all'])('launches one division through the host gate: %s', async mode => {
+it.each(['approve', 'trim', 'chat', 'return-both', 'return-second', 'overspend', 'attempt-write', 'reject', 'cancel', 'revise', 'stop-one', 'stop-all'])('launches one division through the host gate: %s', async mode => {
   restore();
   restore = overrideBrowserWindowInteractionProbe(() => true);
   vi.spyOn(AppWindow, 'getAllWindows').mockReturnValue([{ isDestroyed: () => false, webContents: { send() {} } }] as never);
@@ -431,15 +431,16 @@ it.each(['approve', 'trim', 'chat', 'return-second', 'overspend', 'attempt-write
         return { type: 'tool_use', usage: { inputTokens: 100, outputTokens: 10 },
           toolCalls: [{ id: 'read-' + file, name: 'Read', arguments: { file_path: join(workspace, file) } }] };
       }
-      content = file === 'metrics.md' ? metrics + '来源 metrics.md'
+      content = mode === 'return-both' && !returned ? 'draft ' + file : file === 'metrics.md' ? metrics + '来源 metrics.md'
         : mode === 'return-second' && !returned ? 'missing citation' : rules;
     } else if (prompt.includes('To publish this exact brief')) content = digest(expected);
     else {
       const bindings = JSON.parse(prompt.match(/echoing these (?:bindings|fields): (.+?)\. (?:For|Add)/)![1]);
+      const both = mode === 'return-both' && !returned;
       const answer = (binding: { source: string }) => {
-        if (mode === 'return-second' && binding.source === 'rules.md' && !returned) {
+        if (both || (mode === 'return-second' && binding.source === 'rules.md' && !returned)) {
           returned = true;
-          return { ...binding, passed: false, evidence: 'missing rules citation' };
+          return { ...binding, passed: false, evidence: 'missing citation for ' + binding.source };
         }
         return { ...binding, passed: true, evidence: '来源 ' + binding.source };
       };
@@ -450,7 +451,7 @@ it.each(['approve', 'trim', 'chat', 'return-second', 'overspend', 'attempt-write
   registerSwarmServices({
     parallelCoordinators: getParallelAgentCoordinatorRegistry(), spawnGuard: getSpawnGuard(), launchApproval: gate,
     planApproval: getPlanApprovalGate(), teammateService: getTeammateService(),
-    swarmTraceRepo: null, agentHistory: { async persistAgentRun() {}, async getRecentAgentHistory() { return []; } },
+    swarmTraceRepo: trace, agentHistory: { async persistAgentRun() {}, async getRecentAgentHistory() { return []; } },
   });
   registerSwarmHandlers(() => null);
   const actions = registerTeamHandlers.routes.actions;
@@ -530,7 +531,10 @@ it.each(['approve', 'trim', 'chat', 'return-second', 'overspend', 'attempt-write
     expect(ids.slice(2)).toEqual([tasks[2].id, tasks[1].id, tasks[2].id, tasks[3].id]);
     expect(posts.filter(p => p.kind === 'return').map(p => p.taskId)).toEqual([tasks[1].id]);
   }
-  if (mode !== 'return-second') expect(ids.sort()).toEqual(tasks.map(t => t.id).sort());
+  if (mode === 'return-both') {
+    expect(ids.slice(2)).toEqual([tasks[2].id, tasks[0].id, tasks[1].id, tasks[2].id, tasks[3].id]);
+    expect(posts.filter(p => p.kind === 'return').map(p => p.taskId)).toEqual([tasks[0].id, tasks[1].id]);
+  } else if (mode !== 'return-second') expect(ids.sort()).toEqual(tasks.map(t => t.id).sort());
   expect([...new Set(ids)].sort()).toEqual(tasks.map(t => t.id).sort());
   if (mode === 'approve' || mode === 'trim') {
     const storage = createSwarmTraceStorageId(scope);
@@ -566,4 +570,69 @@ it.each(['approve', 'trim', 'chat', 'return-second', 'overspend', 'attempt-write
   expect(posts.filter(p => p.kind === 'accept').map(p => p.taskId)).toEqual(tasks.slice(0, plan.lines.length).map(t => t.id));
   expect(archive).toHaveBeenCalledTimes(Number(plan.saveBrief));
   if (plan.saveBrief) expect(readFileSync(archive.mock.results[0].value.pathOrUri, 'utf8')).toBe(expected);
+  if (mode === 'approve') {
+    const run = new SwarmTraceRepository(db).listRuns(10).find(row => row.sessionId === sessionId)!;
+    const { parseSwarmTraceStorageId } = await import('../../../src/shared/contract/swarm');
+    const target = parseSwarmTraceStorageId(run.id)!;
+    const page = await handlers.get(IPC_CHANNELS.SWARM_GET_TEAM_RECORD)?.({}, target) as import('../../../src/shared/contract/teamRecord').TeamRecordPage;
+    expect(page.brief?.taskId).toBe(tasks.at(-1)?.id);
+    expect(page.posts.some(post => post.taskId === page.brief?.taskId && post.kind === 'submit')).toBe(true);
+    const { registerLibraryHandlers } = await import('../../../src/host/ipc/library.ipc');
+    const lookup = await registerLibraryHandlers.routes.actions.get(undefined, { itemId: page.brief?.itemId }) as { data: { pathOrUri: string } };
+    const content = readFileSync(lookup.data.pathOrUri, 'utf8');
+    expect(content).toBe(expected);
+    await clickRecoveredBrief(expected);
+    console.info('reopened brief', JSON.stringify({ sessionId, run: target.runId, task: tasks.findIndex(t => t.id === page.brief?.taskId),
+      item: page.brief?.itemId, content }));
+  }
 });
+
+async function clickRecoveredBrief(expected: string) {
+  const { JSDOM } = await vi.importActual<{ JSDOM: new () => { window: Window } }>('jsdom');
+  const dom = new JSDOM();
+  vi.stubGlobal('window', dom.window);
+  vi.stubGlobal('document', dom.window.document);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const { registerLibraryHandlers } = await import('../../../src/host/ipc/library.ipc');
+  Object.assign(window, {
+    codeAgentAPI: { invoke: (channel: string, payload: unknown) => handlers.get(channel)?.({}, payload), on: () => () => {} },
+    codeAgentDomainAPI: { invoke: (domain: string, action: string, payload: { itemId: string }) =>
+      domain === IPC_DOMAINS.LIBRARY && action === 'get' && registerLibraryHandlers.routes.actions.get(undefined, payload) },
+  });
+  const { act, createElement } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { SessionAgentsPanel } = await import('../../../src/renderer/components/TaskPanel/SessionAgentsPanel');
+  const { SessionMemberBar } = await import('../../../src/renderer/components/features/expert/SessionMemberBar');
+  const { useAppStore } = await import('../../../src/renderer/stores/appStore');
+  const { useSessionStore } = await import('../../../src/renderer/stores/sessionStore');
+  const session = await getSessionManager().getSession(sessionId);
+  useSessionStore.setState({ currentSessionId: sessionId, sessions: [{ ...session!, messageCount: session!.messages.length, turnCount: 1 }] });
+  const database = getDatabase();
+  const previous = Reflect.get(database, 'swarmTraceRepo');
+  Reflect.set(database, 'swarmTraceRepo', new SwarmTraceRepository(db));
+  try {
+    for (const language of ['zh', 'en'] as const) {
+      useAppStore.setState({ language, activeWorkbenchTab: null, previewTabs: [] });
+      const root = createRoot(document.body);
+      try {
+        await act(async () => root.render(createElement(SessionMemberBar, { sessionId })));
+        const chip = document.querySelector<HTMLButtonElement>('[data-testid="session-member-bar-collapsed"]');
+        expect(chip?.textContent).toContain('4/4');
+        await act(async () => chip!.click());
+        expect(useAppStore.getState().activeWorkbenchTab).toBe('experts');
+        await act(async () => root.render(createElement(SessionAgentsPanel)));
+        const button = Array.from(document.querySelectorAll('button')).find(b =>
+          b.textContent?.includes(language === 'zh' ? '打开定稿' : 'Open final brief'));
+        expect(button, document.body.textContent ?? '').toBeDefined();
+        await act(async () => button!.click());
+        const tab = useAppStore.getState().previewTabs[0];
+        expect(readFileSync(tab.path, 'utf8')).toBe(expected);
+        console.info('session progress click', language, chip?.textContent, button?.textContent, 'matched final bytes');
+      } finally { await act(async () => root.unmount()); }
+    }
+  } finally {
+    Reflect.set(database, 'swarmTraceRepo', previous);
+    dom.window.close();
+    vi.unstubAllGlobals();
+  }
+}

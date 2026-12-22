@@ -159,7 +159,7 @@ export async function executeSpawnAgent(
 interface TeamCheckPlan {
   division?: { sources: string[]; saveBrief: boolean };
   sources: (string | undefined)[];
-  openBrief(text: string): boolean;
+  openBrief(text: string, onVerified?: (itemId: string) => void): boolean;
 }
 
 export async function launchAgentTeam(agents: Array<{ role: string; task: string; name?: string; maxBudget?: number; waitFor?: AgentTask['waitFor']; dependsOn?: string[]; ownedPaths?: string[] }>, context: SubagentExecutionContext, checks?: TeamCheckPlan): Promise<MultiagentExecutionResult> {
@@ -538,7 +538,9 @@ async function executeParallelAgents(
       const definitions = new Map(durableController.getState().taskGraph.map(n => [n.id, n.definition]));
       const outcome = checkedOutcome(tasks.map(t => definitions.get(t.id) ?? t), result.results, wasCancelled);
       const ready = result.success && !!outcome.output;
-      const success = ready && !!outcome.output && checks.openBrief(outcome.output);
+      let itemId: string | undefined;
+      const success = ready && !!outcome.output && checks.openBrief(outcome.output, id => { itemId = id; });
+      if (success && checks.division?.saveBrief && itemId) await durableController.recordBrief?.(itemId);
       if (ready && !success) outcome.reason = 'file';
       compatibility.setTerminalProjection({ cancelled: wasCancelled, result: { ...result, success }, aggregation,
         verification: {

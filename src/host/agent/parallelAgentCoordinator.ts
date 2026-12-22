@@ -289,7 +289,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
           );
           if (task.check?.kind === 'review' && taskResult.receipt?.passed === false && !task.previous
             && !this.cancelled && this.durableController) {
-            const returnedId = taskResult.receipt.authorId;
+            const returned = (taskResult.reviews ?? [taskResult.receipt]).filter(r => !r.passed);
             taskResult = await correctOnce(taskResult, this.durableController, this.completedTasks, async next => {
               if (next.id === task.id) return this.executeTask(next);
               // The author's own graph node has already ended, so report its second round here.
@@ -298,7 +298,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
               this.emit('task:complete', { taskId: next.id, result });
               return result;
             });
-            executionResults.delete(returnedId);
+            for (const r of returned) executionResults.delete(r.authorId);
           }
           executionResults.set(task.id, taskResult);
           await progressQueue;

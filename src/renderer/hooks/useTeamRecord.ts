@@ -25,7 +25,7 @@ export function taskTeamScope(session: string | null, storageId?: string) {
   return scope && scope.sessionId === session && isTaskTeamRun(scope.runId) ? scope : null;
 }
 
-type Progress = Pick<TeamRecordPage, 'members' | 'stallBlockers' | 'waiting'>;
+type Progress = Pick<TeamRecordPage, 'brief' | 'members' | 'stallBlockers' | 'waiting'>;
 
 interface Snapshot {
   progress: Progress;
@@ -76,7 +76,7 @@ export function useTeamRecord(session: string | null, storageId: string | undefi
             next.set(post.seq, post);
           }
           models = page.models;
-          progress = { members: page.members, stallBlockers: page.stallBlockers, waiting: page.waiting };
+          progress = { brief: page.brief, members: page.members, stallBlockers: page.stallBlockers, waiting: page.waiting };
           if (page.hasMore && page.nextAfter <= after) throw new Error('TEAM_PAGE_STALLED');
           after = page.nextAfter;
           if (!page.hasMore) break;

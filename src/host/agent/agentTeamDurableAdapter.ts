@@ -228,8 +228,12 @@ class Controller implements AgentTeamDurableController {
     const step = reviewer.definition?.check;
     if (step?.kind !== 'review' || reviewer.result?.error !== 'TEAM_CHECK_RETURN'
       || reviewer.result.receipt?.passed !== false || !this.owner || this.state.cancelled) throw new Error('INVALID_TEAM_RETURN');
-    const author = this.requireNode(reviewer.result.receipt.authorId);
-    const tasks = [author, reviewer].map(node => {
+    const returned = (reviewer.result.reviews ?? [reviewer.result.receipt]).filter(r => !r.passed);
+    const authors = returned.map(r => {
+      if (r.reviewerId !== reviewerId || !reviewer.dependsOn.includes(r.authorId)) throw new Error('INVALID_TEAM_RETURN');
+      return this.requireNode(r.authorId);
+    });
+    const tasks = [...authors, reviewer].map(node => {
       const task = node.definition;
       const previous = node.result;
       if (!task || !previous || task.previous || !task.maxBudget || task.maxBudget <= (previous.cost ?? 0)) {
@@ -254,6 +258,14 @@ class Controller implements AgentTeamDurableController {
     this.state.updatedAt = now;
     await this.checkpoint();
     return structuredClone(tasks);
+  }
+
+  async recordBrief(itemId: string) {
+    this.assertMutable();
+    const lead = this.state.taskGraph.find(n => n.definition?.division === 'library' && n.definition.check?.kind === 'lead');
+    if (lead?.status !== 'completed' || this.state.cancelled || !itemId) throw new Error('INVALID_TEAM_BRIEF');
+    this.state.brief = { taskId: lead.id, itemId };
+    await this.checkpoint();
   }
 
   async recordReview(review: TeamReview, now = Date.now()): Promise<void> {

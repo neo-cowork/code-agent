@@ -603,8 +603,8 @@ async function launchTeamRecipeDeterministic(
   const run = checks ? launchAgentTeam(agents, context, {
     sources: checks,
     division: input.division && { sources: input.division.sources, saveBrief: input.division.plan.saveBrief },
-    openBrief(text) {
-      return !stop.signal.aborted && (input.division?.plan.saveBrief === false || archiveReadable({ ...archiveEntry, text }));
+    openBrief(text, onVerified) {
+      return !stop.signal.aborted && (input.division?.plan.saveBrief === false || archiveReadable({ ...archiveEntry, text }, onVerified));
     },
   }) : launchAgentTeam(agents, context);
   void run.then(result => settleDeterministic(result), async (error) => {
