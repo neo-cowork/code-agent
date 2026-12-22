@@ -11,6 +11,7 @@ import {
   loadPromptChangePaths,
   resolvePromptInputsHash,
   resolvePromptVersion,
+  promptReceipt,
 } from './lib/promptGateScope.ts';
 
 const PROMPT_EVIDENCE = (() => {
@@ -33,6 +34,7 @@ function validateEvidenceShape(value: unknown, errors: string[]): value is Recor
   }
   const allowed = [
     'schemaVersion',
+    'evaluationKey',
     'generatedAt',
     'gitHead',
     'promptVersion',
@@ -67,8 +69,10 @@ function validateEvidenceShape(value: unknown, errors: string[]): value is Recor
 
 export function checkPromptGateEvidence(root: string): string[] {
   const errors: string[] = [];
-  const evidencePath = path.join(root, PROMPT_EVIDENCE.evidence);
-  if (!fs.existsSync(evidencePath)) return [`missing evidence file: ${PROMPT_EVIDENCE.evidence}`];
+  const managed = loadPromptChangePaths(root).receipts;
+  const relative = managed ? promptReceipt(root) : PROMPT_EVIDENCE.evidence;
+  const evidencePath = path.join(root, relative);
+  if (!fs.existsSync(evidencePath)) return [`missing evidence file: ${relative}`];
 
   let evidence: unknown;
   try {
@@ -81,6 +85,9 @@ export function checkPromptGateEvidence(root: string): string[] {
   let scope: ReturnType<typeof loadPromptChangePaths>;
   try {
     scope = loadPromptChangePaths(root);
+    if (managed && evidence.evaluationKey !== path.basename(relative, '.json')) {
+      errors.push('receipt evaluation key mismatch');
+    }
     const currentVersion = resolvePromptVersion(root, scope.versionFile);
     if (evidence.promptVersion !== currentVersion) {
       errors.push(`promptVersion mismatch: evidence=${String(evidence.promptVersion)} current=${currentVersion}`);
@@ -103,7 +110,7 @@ export function checkPromptGateEvidence(root: string): string[] {
     // ship merge uses squash, so a feature-branch evidence commit is not reachable from main.
     // The content hash below proves that the evaluated prompt inputs survived unchanged.
   }
-  if (isAncestor) {
+  if (isAncestor && !managed) {
     try {
       const relevant = changedFiles(root, gitHead).filter((file) => isPromptInputPath(file, scope));
       if (relevant.length > 0) {
@@ -123,8 +130,10 @@ export function checkPromptGateEvidence(root: string): string[] {
 
 function changedForThisGate(root: string, baseRef: string): boolean {
   const scope = loadPromptChangePaths(root);
+  if (scope.receipts) return true;
   return changedFiles(root, baseRef).some((file) => (
     isPromptInputPath(file, scope)
+    || file.startsWith('docs/eval/prompt-receipts/')
     || file === scope.versionFile
     || file === PROMPT_EVIDENCE.evidence
   ));
@@ -142,8 +151,14 @@ function parseArgs(argv: string[]): { root: string; baseRef?: string } {
 }
 
 function main(): void {
-  const { root, baseRef } = parseArgs(process.argv.slice(2));
-  if (baseRef && !changedForThisGate(root, baseRef)) {
+  const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === '--receipt-path') {
+    console.log(promptReceipt(process.cwd()));
+    return;
+  }
+  const publish = args.includes('--export-current');
+  const { root, baseRef } = parseArgs(args.filter(arg => arg !== '--export-current'));
+  if (!publish && baseRef && !changedForThisGate(root, baseRef)) {
     console.log(`Prompt gate evidence check not required: no prompt inputs changed since ${baseRef}.`);
     return;
   }
@@ -151,9 +166,12 @@ function main(): void {
   if (errors.length > 0) {
     console.error('Prompt gate evidence gate failed:');
     for (const error of errors) console.error(`- ${error}`);
-    console.error(`修法：${REPAIR}`);
+    console.error(loadPromptChangePaths(root).receipts ? 'Run npm run eval:prompt-gate and stage the new receipt.' : REPAIR);
     process.exitCode = 1;
     return;
+  }
+  if (publish) {
+    fs.copyFileSync(path.join(root, promptReceipt(root)), path.join(root, PROMPT_EVIDENCE.evidence));
   }
   console.log('Prompt gate evidence gate passed.');
 }
