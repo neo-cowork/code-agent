@@ -76,12 +76,21 @@ describe('standing app grant integrity during a parked password hand-back', () =
         { ...accountFile, id: 'photo', type: 'image' as const, category: 'image' as const, data: address },
       ],
     } },
+    { name: 'member input supplied', window: plain, allowed: true, supplied: {
+      isMeta: true, source: 'system' as const, content: address,
+      metadata: { memberInput: { memberId: 'shop', memberName: 'Shop', mode: 'supplement' as const } },
+    } },
+    { name: 'system input excluded', window: plain, allowed: false, supplied: {
+      isMeta: true, source: 'system' as const, content: address,
+    } },
+    { name: 'phone punctuation is not inferred', window: plain.replace('Email', 'Phone'), allowed: false,
+      user: '555-0100', proposed: '5550100' },
     { name: 'relayed guess excluded', window: plain, allowed: false, supplied: {
       metadata: { relayedInput: { source: 'delegated-task' as const, taskId: 'delegate' } },
       content: address, attachments: [{ ...accountFile, data: address }],
     } },
     { name: 'earlier tool output', window: plain, allowed: true, prior: address, tool: 'set_value' },
-  ])('login provenance $name', async ({ window, allowed, user, search, prior, supplied, tool = 'type_text' }) => {
+  ])('login provenance $name', async ({ window, allowed, user, search, prior, supplied, proposed, tool = 'type_text' }) => {
     const db = new Database(':memory:');
     const sessionId = 'shop-login';
     const target = { pid: SHOP_PID, window_id: SHOP_WINDOW_ID };
@@ -139,7 +148,7 @@ describe('standing app grant integrity during a parked password hand-back', () =
       }
       const before = approvals.all();
       requestPermission.mockClear();
-      const value = search ? 'winter boots' : ' ' + address + ' ';
+      const value = search ? 'winter boots' : proposed ?? ' ' + address + ' ';
       const args = { ...target, element_index: 2, ...(tool === 'set_value' ? { value } : { text: value }) };
       const name = 'mcp__cua-driver__' + tool;
       const result = await executor.execute(name, args, {
@@ -155,6 +164,7 @@ describe('standing app grant integrity during a parked password hand-back', () =
         expect(result.metadata).toMatchObject({ executionStarted: false, code: 'CUA_INPUT_NOT_PROVIDED_BY_USER' });
         expect(result.error).toContain('login did not happen');
         expect(JSON.stringify({ result, events, before })).not.toContain(address);
+        expect(JSON.stringify({ result, events, before })).not.toContain(value.trim());
       }
     } finally {
       island.drainPendingPermissions();

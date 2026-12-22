@@ -17,7 +17,10 @@ async function appearedInSession(sessionId: string | undefined, value: string): 
     const contains = (text?: string) => text?.toLowerCase().includes(value);
     return messages.some(message => {
       if (message.role === 'user') {
-        if (message.isMeta || isRelayedInputMessage(message) || (message.source && message.source !== 'user')) return false;
+        if (isRelayedInputMessage(message)) return false;
+        // Direct user follow-ups to a member are stored as hidden system-sourced rows.
+        const directUser = !message.isMeta && (!message.source || message.source === 'user');
+        if (!directUser && !message.metadata?.memberInput) return false;
         // Only text supplied in the message. Never open paths or search image payloads.
         return contains(message.content) || message.attachments?.some(attachment =>
           attachment.type === 'file' && (contains(attachment.data)
