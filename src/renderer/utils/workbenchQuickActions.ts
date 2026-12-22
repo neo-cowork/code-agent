@@ -1,3 +1,4 @@
+import { WPS_PERSONAL_AUTH_MODE } from '@shared/constants/wpsPersonal';
 import { languages } from '../i18n';
 import { useAppStore } from '../stores/appStore';
 import { getConnectorDeniedRecovery } from './connectorDeniedRecovery';
@@ -198,7 +199,8 @@ function buildMcpQuickActions(
   } else if (blockedReason?.code === 'mcp_disconnected' || blockedReason?.code === 'mcp_error') {
     if (isMcpAuthenticationFailure(server, blockedReason)) {
       actions.push({
-        kind: 'open_mcp_settings',
+        // Only WPS reconnect waits for browser confirmation. Standard OAuth starts in settings.
+        kind: server.configuredAuth === WPS_PERSONAL_AUTH_MODE ? 'retry_mcp' : 'open_mcp_settings',
         label: quick.authorize,
         emphasis: 'primary',
       });

@@ -3,6 +3,7 @@
 // 自动起标题、遥测回填、CLI 回填只允许覆盖这一档。
 // ============================================================================
 
+import { EXACT_PLACEHOLDER_TITLES, fileCount } from './i18n/titleLabels';
 import { stripAppshotBlocks } from './contract/appshot';
 import { isConnectorToolName } from './contract/workbenchTools';
 import leakPatterns from './internalTextLeakPatterns.json';
@@ -173,7 +174,7 @@ function consumeBarePathBody(input: string): string {
     }
 
     if (!isBarePathTokenChar(char)) break;
-    if ((char === '和' || char === '与') && isTitlePathPrefixAt(input.slice(end + 1))) break;
+    if (/[和与]/.test(char) && isTitlePathPrefixAt(input.slice(end + 1))) break;
     if ((char === '/' || char === '\\') && input[end + 1] !== ' ') {
       segmentStart = end + 1;
     }
@@ -313,7 +314,7 @@ function rewriteTitlePaths(text: string, hidePrefixByRange: boolean): string {
   const [firstSpan] = spans;
   const lastSpan = spans[spans.length - 1];
   if (!firstSpan || !lastSpan) return text;
-  const countPhrase = detectTitleLanguage(text) === 'zh' ? `${spans.length} 个文件` : `${spans.length} files`;
+  const countPhrase = fileCount[detectTitleLanguage(text)](spans.length);
   let out = `${text.slice(0, firstSpan.start)}${countPhrase}`;
   for (let i = 0; i < spans.length - 1; i += 1) {
     const cur = spans[i];
@@ -352,15 +353,6 @@ export function localizeAppshotSessionTitle(title: string, language: TitleLangua
     ? APPSHOT_SESSION_TITLE[language]
     : title;
 }
-
-const EXACT_PLACEHOLDER_TITLES = new Set([
-  'New Chat',
-  'New Session',
-  'New conversation',
-  '新对话',
-  '新会话',
-  'CLI Session',
-]);
 
 /** 空白、默认档、以及 `Session ` / `CLI Session ` 前缀都还没被命过名。 */
 export function isPlaceholderSessionTitle(title: string | null | undefined): boolean {

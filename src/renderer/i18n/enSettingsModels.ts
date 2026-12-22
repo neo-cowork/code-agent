@@ -574,6 +574,7 @@ export const enSettingsModels = {
           connectionFailed: 'Connection failed',
           connecting: 'Connecting',
           notConnected: 'Not connected',
+          signInRequired: 'Sign in again to reconnect.',
           registrationRejected: "This service doesn't let Neo connect automatically, so it can't be connected from here for now. Use the service's own website or another option it offers.",
         },
         sections: {
