@@ -73,11 +73,9 @@ import { isWebMode } from '../utils/platform';
 import { toast } from '../hooks/useToast';
 import { ensureModelConfiguredForSend, readSessionRuntimeModelState, validateOfflineRetry } from '../utils/ensureModelConfigured';
 import {
-  finishOfflineAutoReplayAttempt,
-  getOfflineAutoReplaySurface,
+  finishOfflineAutoReplayAttempt, getOfflineAutoReplaySurface,
   isOfflineSendFailureCode,
-  markLastSendOfflineFailure,
-  offlinePreflightError,
+  markLastSendOfflineFailure, offlinePreflightError,
 } from '../utils/offlineSend';
 import { useOfflineOutboxReplay } from '../hooks/agent/useOfflineOutboxReplay';
 import { buildGoalSeedTodos } from '@shared/utils/goalTodos';
@@ -674,7 +672,10 @@ export const ChatView: React.FC = () => {
         const sendConfiguredMessage = async () => {
           const modelState = await checkModelForSend(feedbackSessionId);
           if (modelState === 'unconfigured') return false;
-          if (modelState === 'offline') {
+          // Web 刷新时回环服务仍可返回模型配置。已有会话的附件先进入 outbox，等浏览器复网再投递。
+          const holdWebAttachment = !isBlankOrNewSession && !!envelope.attachments?.length
+            && isWebMode() && navigator.onLine === false;
+          if (modelState === 'offline' || holdWebAttachment) {
             if (isBlankOrNewSession) {
               markLastSendOfflineFailure(clientMessageId);
               return false;

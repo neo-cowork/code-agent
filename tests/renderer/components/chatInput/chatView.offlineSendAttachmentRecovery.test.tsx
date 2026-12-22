@@ -71,6 +71,37 @@ describe('Offline send recovery (Variants A & B) and stale error stripping', { t
     expect((await screen.findByTestId('offline-send-card')).getAttribute('data-offline-card-state')).toBe('waiting');
   });
 
+  it('holds a web attachment across an offline reload even with reachable loopback, then sends once', async () => {
+    vi.stubGlobal('__CODE_AGENT_TOKEN__', '');
+    const sessionId = 'sess-existing';
+    seedExistingSession(sessionId);
+    const view = render(<ChatView />);
+    await screen.findByTestId('chat-composer-textarea');
+    await attach49ByteNotes(view.container);
+    const editor = typeIntoComposer('Read notes');
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    await act(async () => { fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' }); });
+    expect(transport.runPayloads).toHaveLength(0);
+    const clientMessageId = useSessionStore.getState().messages.find(m => m.metadata?.sendFailed && m.role === 'user')?.id;
+    expect(clientMessageId).toBeTruthy();
+
+    view.unmount();
+    hydrateSessionAfterRecoveryReload(sessionId);
+    render(<ChatView />);
+    act(() => { useServerConnectionStore.getState().markEventStreamConnected(); });
+    expect((await screen.findByTestId('offline-send-card')).getAttribute('data-offline-card-state')).toBe('waiting');
+    expect(transport.runPayloads).toHaveLength(0);
+
+    online.mockReturnValue(true);
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    await waitFor(() => expect(screen.queryByTestId('offline-send-card')).toBeNull());
+    expect(transport.runPayloads).toHaveLength(1);
+    expect(transport.runPayloads[0]).toMatchObject({
+      sessionId, clientMessageId, prompt: 'Read notes',
+      attachments: [expect.objectContaining({ name: 'notes.txt', data: NOTES_49B })],
+    });
+  });
+
   it('Variant A (49 B TXT attachment): survives unload-aborted preflight on recovery reload, auto-resends once with same clientMessageId and attachment, and leaves no error card', async () => {
     const sessionId = 'sess-existing';
     const prompt = 'Please confirm you got the attached notes and list the action items.';
