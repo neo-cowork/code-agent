@@ -86,7 +86,7 @@ interface ShellWord {
  * `'report[1].csv'`, `"a*"` and `\*` reach the program as typed. A `-c`/`eval` script's own words
  * follow it, as the shell running it reads them.
  */
-function shellWords(command: string, words: ShellWord[] = []): ShellWord[] {
+function shellWords(command: string, words: ShellWord[] = [], globOffsets?: number[]): ShellWord[] {
   let value = '';
   let started = false;
   let pattern = '';
@@ -136,7 +136,10 @@ function shellWords(command: string, words: ShellWord[] = []): ShellWord[] {
     if (char === "'" || char === '"') quote = char;
     else if (char === '\\') literal(command[++index] ?? '');
     else {
-      glob ||= /[*?[]/.test(char);
+      if (/[*?[]/.test(char)) {
+        glob = true;
+        globOffsets?.push(index);
+      }
       value += char;
       pattern += char;
     }
@@ -151,16 +154,27 @@ function refusedBracketTargets(command: string, cwd: string, result: ToolResult)
   if (!command.includes('[')) return [];
   const parsed = parseShellCommand(command);
   const [first] = parsed.segments;
-  if (parsed.parsingFailed || !first || !['rm', '/bin/rm', '/usr/bin/rm'].includes(first.words[0])
-    || first.redirects.length || first.reads.length) return [];
-  // A following && or || gates the next segment, never this leading rm.
-  const words = shellWords(command).slice(0, first.words.length);
-  if (words.length !== first.words.length || words.some(({ value }, index) => value !== first.words[index])) return [];
-  const endOptions = words[1]?.value === '--';
+  if (parsed.parsingFailed || !first || !['rm', '/bin/rm', '/usr/bin/rm'].includes(first.words[0])) return [];
+  // Only the parser's leading argv can name targets. Redirects (including fd numbers)
+  // can occur between operands. Mask unquoted glob characters and compare by argv
+  // position so even a redirect with the same spelling cannot supply an operand's quoting.
+  const globOffsets: number[] = [];
+  const typed = shellWords(command, [], globOffsets);
+  if (!/[<>]/.test(command) && first.words.some((value, i) => typed[i]?.value !== value)) return [];
+  let words = first.words;
+  if (globOffsets.length) {
+    const masked = command.split('');
+    for (const offset of globOffsets) masked[offset] = 'x';
+    const comparison = parseShellCommand(masked.join(''));
+    const literal = comparison.segments[0]?.words;
+    if (comparison.parsingFailed || literal?.length !== words.length) return [];
+    words = words.filter((value, index) => value === literal[index]);
+  }
+  const endOptions = first.words[1] === '--';
   const operands = words.slice(endOptions ? 2 : 1);
-  if (!operands.some(({ value, glob }) => !glob && value.includes('['))) return [];
-  return operands.filter(({ value, glob }) => value && !glob && (!value.startsWith('-') || endOptions) && !/^~|[$`{}]/.test(value))
-    .map(({ value }) => path.resolve(cwd, value));
+  if (!operands.some(value => value.includes('['))) return [];
+  return operands.filter(value => value && (!value.startsWith('-') || endOptions) && !/^~|[$`{}]/.test(value))
+    .map(value => path.resolve(cwd, value));
 }
 
 /** Operands of rm/unlink/rmdir; a variable operand (a loop's `"$f"`) can name anything. */

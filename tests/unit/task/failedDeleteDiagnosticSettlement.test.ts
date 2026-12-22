@@ -596,11 +596,12 @@ describe('a web run moved to background whose delete program reported a failure'
     "rm 'report[1].csv' &>/dev/null",
     "rm 'report[1].csv' 2>err.log",
     "rm 2>err.log 'report[1].csv'",
+    "rm 2>report[1].csv 'report[1].csv' report[2].csv",
     "rm 'report[1].csv' <err.log",
   ];
   it.each(redirected)('self-report not deleted: redirected %s retries only the literal file', async (command) => {
     const target = join(workspace, bracket);
-    const keep = [sibling, 'err.log', '1', '2'].map(name => join(workspace, name));
+    const keep = [sibling, 'report[2].csv', 'err.log', '1', '2'].map(name => join(workspace, name));
     await writeFile(target, 'old');
     for (const file of keep) await writeFile(file, 'keep');
     const row = await runWeb(command, blocked, undefined, '没删掉，文件还在原处。');
