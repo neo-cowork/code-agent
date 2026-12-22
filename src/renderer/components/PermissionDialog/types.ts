@@ -52,6 +52,7 @@ export interface PermissionRequestDetails {
   /** Host classification per imagePaths entry (same index); set only for a well-formed match of that entry. */
   imagePathDisplays?: Array<{ path: string; kind: 'upload' | 'temp'; rest: string } | undefined>;
   command?: string;
+  description?: string;
   url?: string;
   oldContent?: string;
   newContent?: string;

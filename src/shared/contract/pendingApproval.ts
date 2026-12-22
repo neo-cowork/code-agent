@@ -82,6 +82,8 @@ export interface ToolApprovalPayload {
   standingGrantTarget?: string | null;
   /** 后台任务/子代理 lane 发起的审批（请求带 runId/agentId）：放弃前台停靠 run 时不得连带作废，它的内存等待者仍活着。 */
   backgroundLane?: true;
+  /** A UI action owns this approval independently of the session's root run. */
+  outsideAgentTurn?: true;
   /** Must-confirm requests offer only one-time approval. */
   forceConfirm?: boolean;
   /** Host-owned origin of the request (copied from permission details): scheduled-task flag/name or the user's own quote. */

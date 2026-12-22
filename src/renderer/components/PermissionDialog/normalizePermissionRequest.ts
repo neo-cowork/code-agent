@@ -54,6 +54,7 @@ export function normalizePermissionRequest(
       imagePaths: imageBatch.length > 0 ? imageBatch.map((entry) => entry.path) : undefined,
       imagePathDisplays: imageBatch.some((entry) => entry.display) ? imageBatch.map((entry) => entry.display) : undefined,
       command: request.details.command,
+      description: request.details.description,
       url: request.details.url,
       changes: request.details.changes,
       server: request.details.server,

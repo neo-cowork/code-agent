@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { NeedsInputNativeFallback } from './needsInputNativeFallback';
 import type { ApprovalNotificationContext } from '../../../shared/i18n/approvalNotification';
 import { roleWakeFallbackBody } from '../../../shared/i18n/roleWakeNotificationCopy';
-import { localizeCronSessionTitle } from '../../../shared/cronSessionTitle';
+import { notificationSessionTitle } from '../../../shared/notificationSessionTitle';
 // ============================================================================
 // Notification Service
 // 桌面通知服务 - 在 App 非焦点时发送任务完成通知
@@ -83,7 +83,7 @@ async function resolveNotificationSessionTitle(sessionId: string): Promise<strin
   const { getAuthService } = await import('../auth/authService');
   // Read only the local session row; loading a conversation can restore cloud history.
   const userId = getAuthService().getCurrentUser()?.id ?? null;
-  return getDatabase().getSession(sessionId, { userId })?.title;
+  return notificationSessionTitle(getDatabase().getSession(sessionId, { userId })?.title ?? '', readNotificationLocale()) || undefined;
 }
 
 /**
@@ -646,7 +646,7 @@ class NotificationService implements Disposable {
     } else if (data.incomplete) {
       shell = getDeleteIncompleteText(locale).title;
     }
-    const title = incomplete?.title ?? `${shell} - ${localizeCronSessionTitle(sessionTitle, locale)}`;
+    const title = incomplete?.title ?? `${shell} - ${notificationSessionTitle(sessionTitle, locale)}`;
     this.enqueueBudgeted({
       intent,
       urgent: options?.urgent,
@@ -659,7 +659,7 @@ class NotificationService implements Disposable {
         ...(chatTurn ? {
           chatNotice: failed ? { kind: 'failed' as const } : {
             kind: 'completed' as const,
-            title: sanitizeNotificationText(localizeCronSessionTitle(sessionTitle, locale), 120, { omitIds: true }),
+            title: sanitizeNotificationText(notificationSessionTitle(sessionTitle, locale), 120, { omitIds: true }),
             ...(duration && Number.isFinite(duration) && duration > 0 ? { duration: this.formatDuration(duration, locale) } : {}),
           },
         } : {}),
@@ -681,7 +681,7 @@ class NotificationService implements Disposable {
     if (!this.shouldNotify(true)) return;
     const text = getDurableResumeNotificationText(readNotificationLocale());
     // 兜底会话名必须与通知同语言，所以在这里（知道 locale 的一方）落兜底，调用方传原始标题。
-    const title = text.resumingTitle(localizeCronSessionTitle(data.sessionTitle, readNotificationLocale()) || text.untitledSession);
+    const title = text.resumingTitle(notificationSessionTitle(data.sessionTitle, readNotificationLocale()) || text.untitledSession);
     const body = text.resumingBody(data.autoResumeCount);
     const disposition = this.enqueueBudgeted({
       intent: 'task_resuming',
@@ -711,7 +711,7 @@ class NotificationService implements Disposable {
       intent: 'task_complete',
       type: 'task_complete',
       sessionId: data.sessionId,
-      title: sanitizeNotificationText(localizeCronSessionTitle(data.title, en ? 'en' : 'zh'), 120, { omitIds: true }),
+      title: sanitizeNotificationText(notificationSessionTitle(data.title, en ? 'en' : 'zh'), 120, { omitIds: true }),
       body: sanitizeNotificationText(body, 320),
       delivery: {},
     });
