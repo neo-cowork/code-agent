@@ -204,8 +204,14 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v248: limit that ban to lines the model adds, so user-given titles and confirmed signatures stay.
 // sys-v249: direct file consent to the work card, never chat.
 // sys-v251: answer in place after skipped read-only shell checks.
-// sys-v252: allow explicit wait modes for parallel Team members.
-export const PROMPT_VERSION = 'sys-v252' as const;
+// sys-v252: ground task notification guidance in settings lookup results.
+// sys-v253: ask for missing quiet hours and keep Chinese topic examples for literal exclusion matching.
+// sys-v254: include query-directed page fetches in deep research report inputs.
+// sys-v255: explain local date changes in the transient tail.
+// sys-v256: main bump.
+// sys-v257: carry role proactivity quiet-hours guidance on top of main.
+// sys-v258: allow explicit wait modes for parallel Team members.
+export const PROMPT_VERSION = 'sys-v258' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

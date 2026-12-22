@@ -11,7 +11,7 @@ import { isImageAttachmentMissingData } from '@shared/utils/messageAttachments';
 import { MAX_FILE_SIZE } from '../components/features/chat/ChatInput/utils';
 import ipcService from '../services/ipcService';
 import { clearFailedSend } from '../stores/failedSendOutbox';
-import { getServerConnectionStatus, useServerConnectionStore } from '../stores/serverConnectionStore';
+import { useServerConnectionStore } from '../stores/serverConnectionStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { captureOfflineSendRecovery } from './offlineSendOnline';
 import { getServerReconnectingMessage } from './serverConnectionMonitor';
@@ -51,12 +51,6 @@ export function isOfflineTransportError(error: unknown): boolean {
     if (error instanceof TypeError && NETWORK_TYPE_ERROR_RE.test(msg)) return true;
   }
   return false;
-}
-
-/** 当前是否已知后台不可达（连接监视器非 ok 或浏览器明确 offline）。 */
-export function isBackendCurrentlyOffline(): boolean {
-  if (getServerConnectionStatus() !== 'ok') return true;
-  return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
 // Surface A 预检返回 false 时记下「这一次是离线导致的」，供 useChatInputSubmit 区分离线与普通拦截。

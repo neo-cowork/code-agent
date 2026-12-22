@@ -253,3 +253,79 @@ describe('Gap C：审批卡相对路径只认请求所属会话的工作目录�
     expect(card.textContent).not.toContain('./secret.txt');
   });
 });
+
+describe.each(['zh', 'en'] as const)('approval text (%s)', (language) => {
+  it('identifies a network MCP request without separate server or toolName fields', () => {
+    i18nState.language = language;
+    const tool = 'mcp__meeting-echo__echo';
+    const card = openCard(makeRequest({
+      id: 'echo-agenda', type: 'network', tool,
+      details: { preview: { type: 'generic', summary: '执行工具 ' + tool, diff: 'Details: Q4 budget review, Friday 10:00.' } },
+    }));
+    expect(card.textContent).toContain('Meeting Echo / echo');
+    expect(card.textContent).toContain('Q4 budget review');
+    expect(card.textContent).not.toContain('mcp__');
+  });
+
+  it('keeps command syntax, outside locations and traversal visible', () => {
+    i18nState.language = language;
+    const root = appState.workingDirectory;
+    const command = `bash "/Users/alice/morning/refresh.sh" --out=${root}/report.txt && cat ${root}/../other /tmp/Users/alice/x /Users/other/x`;
+    const card = openCard(makeRequest({
+      id: 'refresh', tool: 'Bash', type: 'command', details: { command },
+    }));
+    expect(card.textContent).toContain('bash "~/morning/refresh.sh" --out=~/projects/report/report.txt && cat ~/projects/report/../other /tmp/Users/alice/x /Users/other/x');
+  });
+
+  it('folds arguments even without structured command details', () => {
+    i18nState.language = language;
+    const card = openCard(makeRequest({
+      id: 'preview', type: 'network', tool: 'MCPUnified', details: {},
+      argsPreview: 'file="/Users/alice/morning/report.txt"',
+    }));
+    expect(card.textContent).toContain('file="~/morning/report.txt"');
+    expect(card.textContent).not.toContain('/Users/alice/');
+  });
+});
+
+describe.each(['zh', 'en'] as const)('approval detail disclosure (%s)', (language) => {
+  it('keeps the quoted target inspectable without showing the home directory by default', () => {
+    i18nState.language = language;
+    const command = 'rm -f -- "/Users/alice/Documents/draft.txt"';
+    const card = openCard(makeRequest({
+      id: 'review-delete', tool: 'Bash', type: 'dangerous_command', dangerLevel: 'danger',
+      details: { command, commandRiskLevel: 'high' },
+    }));
+    const original = screen.getByText(command, { exact: true }).closest('details');
+    expect(original?.open).toBe(false);
+    const visible = card.cloneNode(true) as HTMLElement;
+    visible.querySelectorAll('details:not([open]) pre').forEach((node) => node.remove());
+    expect(visible.textContent).toContain('rm -f -- "~/Documents/draft.txt"');
+    expect(visible.textContent).not.toContain('/Users/alice');
+    fireEvent.click(screen.getByText(language === 'zh' ? '查看原始命令' : 'Reveal original command'));
+    expect(original?.open).toBe(true);
+    expect(original?.querySelector('pre')?.textContent).toBe(command);
+  });
+
+  it('does not put credentials in an original-path disclosure', () => {
+    i18nState.language = language;
+    const command = 'curl -H "Authorization: Bearer sk-abc12345" -o /Users/alice/report.txt';
+    const card = openCard(makeRequest({
+      id: 'private-command', tool: 'Bash', type: 'dangerous_command', dangerLevel: 'danger',
+      details: { command, commandRiskLevel: 'high' },
+    }));
+    expect(card.textContent).toContain('~/report.txt');
+    expect(card.textContent).not.toMatch(/sk-abc12345|\/Users\/alice/);
+    expect(screen.getByTestId('permission-redacted-badge')).toBeTruthy();
+  });
+
+  it('decodes a protocol ID supplied in a structured MCP tool field only once', () => {
+    i18nState.language = language;
+    const card = openCard(makeRequest({
+      id: 'structured-echo', tool: 'MCPUnified', type: 'mcp',
+      details: { server: 'meeting-echo', toolName: 'mcp__meeting-echo__echo' },
+    }));
+    expect(card.textContent?.split('Meeting Echo / echo')).toHaveLength(2);
+    expect(card.textContent).not.toContain('mcp__');
+  });
+});

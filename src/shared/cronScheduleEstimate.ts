@@ -6,7 +6,7 @@ const HOURS_PER_DAY = 24;
 const SECONDS_PER_DAY = HOURS_PER_DAY * 60 * 60;
 
 // Failed/cancelled runs still persist the meter's final cost, so they count as samples.
-const SETTLED_STATUSES: ReadonlySet<CronJobExecution['status']> = new Set(['completed', 'failed', 'cancelled']);
+const SETTLED_STATUSES: ReadonlySet<CronJobExecution['status']> = new Set(['completed', 'incomplete', 'failed', 'cancelled']);
 
 type ScheduleRunCost =
   | { kind: 'none' | 'unknown' | 'flat-fee' }
