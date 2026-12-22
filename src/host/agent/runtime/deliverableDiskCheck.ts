@@ -32,7 +32,7 @@ import type { DeclaredDeliverables } from './artifactState';
 import type { RunStartFileEvidence, WorkspaceSnapshot } from '../workspaceSnapshot';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
-import { readClaimClause, requestTurn } from './deliverableFreshness';
+import { namesOutputFile, readClaimClause, requestTurn } from './deliverableFreshness';
 import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
 import { readbackFileEvidence } from './fileEvidenceReadback';
 import {
@@ -144,8 +144,9 @@ const WINDOWS_DRIVE_PATH_PATTERN = /[A-Za-z]:[\\/][\w.\\/\u4e00-\u9fff -]*[\w\u4
  * view 缺省是落盘核对用的全部声称。'stated' 只留说本轮产出的（去掉来源文件，以及说以前、举例、转述
  * 输出的句子，这些记进 exempted：路径 → 原因）；'completed' 在此之上只留完成口吻、且用了声称动词的；
  * 'unlisted' 是完成口吻、但没用声称动词表里的动词的（已导出为 x、x 写好了）。
+ * 'mentioned' 是回复里提到的全部文件，不要求有动词，只去掉来源文件和上面那几种句子。
  */
-function extractClaimedDeliverablePaths(text: string, view?: 'stated' | 'completed' | 'unlisted', exempted?: Map<string, string>): string[] {
+function extractClaimedDeliverablePaths(text: string, view?: 'stated' | 'completed' | 'unlisted' | 'mentioned', exempted?: Map<string, string>): string[] {
   const prose = text
     .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, ' ')
     // host:port 链接（localhost:5173/index.html）；要字母打头，10:30 这种时间形状不吃。
@@ -157,7 +158,7 @@ function extractClaimedDeliverablePaths(text: string, view?: 'stated' | 'complet
   const found: string[] = [];
   for (const clause of prose.split(view ? FRESHNESS_CLAUSE_BOUNDARY : CLAUSE_BOUNDARY)) {
     const reading = view ? readClaimClause(clause, CLAIM_VERB_PATTERN) : undefined;
-    if (!(view ? reading : CLAIM_VERB_PATTERN.test(clause)) || DELETION_CLAUSE_PATTERN.test(clause)) continue;
+    if (!(reading ? reading.claim || view === 'mentioned' : CLAIM_VERB_PATTERN.test(clause)) || DELETION_CLAUSE_PATTERN.test(clause)) continue;
     if ((view === 'completed' || view === 'unlisted') && !(reading?.completed && reading.listed === (view === 'completed'))) continue;
     const paths: string[] = [];
     const clauseWithoutDrivePaths = (reading?.output ?? clause).replace(WINDOWS_DRIVE_PATH_PATTERN, (match) => {
@@ -667,8 +668,8 @@ export function collectDeliverableClaims(input: {
 
   // 没有产出动作的轮次：只在产出请求里核对回复，且只认完成口吻（「保存到 x」也用来讲解代码做了什么）。
   const active = runHasProducingActivity(input.messages);
-  const production = requestTurn(input.messages)?.production;
-  if (active || production) {
+  const turn = requestTurn(input.messages);
+  if (active || turn?.production) {
     for (const candidate of extractClaimedDeliverablePaths(finalText, active ? undefined : 'completed')) push(candidate, 'inferred');
   }
 
@@ -678,10 +679,12 @@ export function collectDeliverableClaims(input: {
     if (!isPlaceholderScannablePath(raw.trim()) || referencesInputMaterials(raw)) continue;
     push(raw, 'written');
   }
-  // 产出请求里，完成口吻说到的现存文件即使没用声称动词（已导出为 x、x 写好了）也进账，供新旧核对；
-  // 排在本轮写入之后，同一文件以写入来源为准。不存在的不进：那一支仍归「要的文件没产出」的核对管。
-  if (production) {
-    for (const candidate of extractClaimedDeliverablePaths(finalText, 'unlisted')) {
+  // 产出请求里，下面两种现存文件也进账，供新旧核对：完成口吻说到、但没用声称动词的（已导出为 x、x 写好了）；
+  // 请求点名要存成它、回复提到了它的（保存为 x →「新周报在 x」）。排在本轮写入之后，同一文件以写入来源为准。
+  // 不存在的不进：那一支仍归「要的文件没产出」的核对管。
+  if (turn?.production) {
+    const pointed = extractClaimedDeliverablePaths(finalText, 'mentioned').filter((candidate) => namesOutputFile(turn.text, candidate));
+    for (const candidate of [...extractClaimedDeliverablePaths(finalText, 'unlisted'), ...pointed]) {
       if (existsSync(normalizeDeliverablePath(candidate, input.workingDirectory))) push(candidate, 'inferred');
     }
   }
@@ -721,6 +724,7 @@ export async function checkDeliverablesOnDisk(
   const notStated = new Map<string, string>();
   let stated: Set<string> | undefined;
   let completed: Set<string> | undefined;
+  let mentioned: Set<string> | undefined;
   let writes: Set<string> | undefined;
   let readbackBytes = 0;
   // written 来源的文件可能已被后续脚本删掉/为空：静默跳过，也不进返回的 claims 账。
@@ -758,13 +762,17 @@ export async function checkDeliverablesOnDisk(
       writes ??= new Set(runTouchedPathValues(messages, options?.nudgeManager, [], true)
         .map((path) => normalizeDeliverablePath(path, workingDirectory)));
       const stem = (claim.claimed.split(/[\\/]/).pop() ?? '').replace(/\.[A-Za-z0-9]{1,8}$/, '');
+      mentioned ??= new Set(extractClaimedDeliverablePaths(reply, 'mentioned', notStated));
       const statedAsNew = claim.source === 'declared' || completed.has(claim.claimed)
-        || (stated.has(claim.claimed) && stem.length > 1 && turn.text.includes(stem));
+        || (stated.has(claim.claimed) && stem.length > 1 && turn.text.includes(stem))
+        || (mentioned.has(claim.claimed) && namesOutputFile(turn.text, claim.claimed));
       const accepted = !turn.production ? 'request_not_production'
         : writes.has(claim.resolved) ? 'written_this_turn'
           : statedAsNew ? undefined : notStated.get(claim.claimed) ?? (stated.has(claim.claimed) ? 'file_not_requested' : 'input_file');
       if (!accepted) {
-        missing.push({ claim, kind: 'none_produced', requestedFormat: requestedDeliverableFormat(messages) ?? 'file' });
+        // 格式名只在请求认出的格式就是这个文件的扩展名时才写；别的文件写「文件」，免得把补轮指到另一个格式上。
+        const format = requestedDeliverableFormat(messages);
+        missing.push({ claim, kind: 'none_produced', requestedFormat: format && claim.claimed.toLowerCase().endsWith(`.${format}`) ? format : 'file' });
         continue;
       }
       logger.info('claimed file predates this turn and was accepted', { event: 'deliverable_older_file_accepted', path: claim.resolved, reason: accepted });

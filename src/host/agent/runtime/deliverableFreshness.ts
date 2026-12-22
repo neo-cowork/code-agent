@@ -52,6 +52,20 @@ export function requestTurn(messages: readonly Message[]): { since: number; prod
   return user && { since: user.timestamp, production: requestsProduction(text), text };
 }
 
+/**
+ * 请求把这个文件名点成了产出去向：保存为 周报.md、文件名用 周报.md、生成一份 周报.md、save it as report.md。
+ * 去向词紧贴文件名。这样的文件，回复只是指一下（新周报在 `周报.md`）也算在交付它。
+ */
+export function namesOutputFile(request: string, claimed: string): boolean {
+  const name = (claimed.normalize('NFC').split(/[\\/]/).pop() ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return name.length > 0 && new RegExp(
+    `(?:保存[为到成在]|另存为|存[为成到入]|命名为|取名为|文件名[为是用叫]?|名为|叫做?|导出[为到成]|输出[为到成]|写[入到进]|放[到在入]`
+    + `|(?:生成|新建|创建|制作|起草|写|更新|做|产出|填充)\\s*(?:一?[个份张套]|新的?)?`
+    + `|\\b(?:saved? (?:it |this |that )?(?:as|to|in)|named?|call(?:ed)? it|(?:write|export|output) (?:it |this |that )?(?:as|to|into)))`
+    + `\\s*[:：]?\\s*[\`"'「『《]?\\s*(?:[^\\s，。；,;]*[\\\\/])?${name}(?![A-Za-z0-9])`, 'i',
+  ).test(request);
+}
+
 /** 句子在动词之前只说了「什么时候」（前面可以带文件名）：上次已生成、我之前已保存到。 */
 const EARLIER = /^\s*(?:我们?|I|we)?\s*(?:上次|之前|此前|先前|以前|早先|昨天|昨日|上周|上轮|previously|earlier|yesterday|last (?:time|week))\s*(?:我们?|就|曾经?|I|we)?\s*$/i;
 /** 举例、假设和「可以」的整词紧贴动词，中间只容「你 / 也」这类虚词。「举例 / 示例」也当名词用，带冒号才算。 */
@@ -81,6 +95,12 @@ const PRODUCED = new RegExp([
 const SOURCE_FILE = /(?:根据|基于|依据|按照|参照|来自|关于|针对|(?:读取|阅读|查看|打开|分析|参考|读)了|\b(?:from|using|based on))\s*(?:[^\s，。；,;`"'「『]{1,6}的)?\s*(?:the\s+)?(?:[`"'「『][^`"'」』\n]*[`"'」』]|\S+\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9]))/gi;
 /** 如实说没做成：还没写好、尚未生成、was not saved。整词紧贴动词，中间只容「把 / 能」这类虚词。 */
 const NOT_DONE = /(?:没有|没能|没法|还没|尚未|还未|仍未|并未|未能|无法|不能|\b(?:not|never|didn['’]?t|couldn['’]?t|cannot|failed to|unable to))\s*(?:(?:把它|将其|能|再|被|yet|been|be)\s*)*$/i;
+/** 没有动词、只是提到文件的一句里，紧贴文件名说它是原来就有的：旧的 `周报.md`、`周报.md` 已存在。 */
+const EXISTING = /(?:旧的|旧版|旧文件|原来的|原有的|原先的|现有的|已有的|已存在的|上周的|上次的|之前的|\b(?:existing|old|previous))\s*[^\s，。；,;`"'「『]{0,4}\s*[`"'「『]|[`"'」』]\s*(?:已存在|已经存在|还在|仍在|already exists|still exists)/i;
+/** 没有动词、只是提到文件的一句里，同一句有这些词就是在说没做成：尚未生成 `周报.md`、I failed to update it。 */
+const NOT_DONE_MENTION = /没有|没能|没法|还没|尚未|还未|仍未|并未|未能|无法|不能|\b(?:not|never|didn['’]?t|couldn['’]?t|cannot|failed to|unable to)\b/i;
+/** 没有动词的一句里举例怎么起名：例如可以导出为 `周报.md`。举例词、虚词、起名的词一路紧贴到文件名；「假设检验报告见 x」不算。 */
+const EXAMPLE_NAME = /(?:例如|比如|譬如|如果|假如|假设|\be\.g\.|\bfor example)[\s,:：]*(?:(?:你|您|我们?|可以|也|就|把它|将其|you|can|could)\s*)*(?:保存|另存|存|导出|输出|命名|取名|叫|写|save|name|call|export)\s*(?:为|到|成|入|作|做|it|as|to|\s)*$/i;
 
 interface ClaimClause {
   /** 这一句里算作产出的那一段：动词之后有文件时只取动词之后，来源文件不算。 */
@@ -89,17 +109,23 @@ interface ClaimClause {
   completed: boolean;
   /** 这一句里有声称动词表里的动词；false 是只靠上面更宽的完成说法认出来的。 */
   listed: boolean;
-  /** 不是在说本轮产出：earlier 说的是以前，example 是举例或假设，quoted 是转述将来的输出，not_done 是如实说没做成。 */
-  exempt?: 'earlier' | 'example' | 'quoted' | 'not_done';
+  /** 这一句里有声称动词或完成口吻的产出说法；false 是只提到了文件。 */
+  claim: boolean;
+  /** 不是在说本轮产出：earlier 说的是以前，example 是举例或假设，quoted 是转述将来的输出，not_done 是如实说没做成，existing 是说原来就有。 */
+  exempt?: 'earlier' | 'example' | 'quoted' | 'not_done' | 'existing';
 }
 
-/** 读回复里的一句（claimVerb 是声称动词表）；去掉来源文件后既没有声称动词、也没有完成口吻的产出说法，就不算声称。 */
-export function readClaimClause(sentence: string, claimVerb: RegExp): ClaimClause | undefined {
+/** 读回复里的一句（claimVerb 是声称动词表）。来源文件先去掉；没有声称动词、也没有完成口吻的产出说法时 claim 为 false。 */
+export function readClaimClause(sentence: string, claimVerb: RegExp): ClaimClause {
   const clause = sentence.replace(SOURCE_FILE, ' ');
   const claimed = clause.match(claimVerb);
   const produced = clause.match(PRODUCED);
   const verb = produced && (!claimed || (produced.index ?? 0) < (claimed.index ?? 0)) ? produced : claimed;
-  if (!verb) return undefined;
+  if (!verb) {
+    const exempt = EXISTING.test(clause) ? 'existing' : NOT_DONE_MENTION.test(clause) ? 'not_done'
+      : EXAMPLE_NAME.test(clause.split(/[`"'「『]/, 1)[0]) ? 'example' : undefined;
+    return { output: clause, completed: false, listed: false, claim: false, exempt };
+  }
   const at = verb.index ?? 0;
   const before = clause.slice(0, at);
   const exempt = EARLIER.test(before.replace(/[`"'「『][^`"'」』]*[`"'」』]/g, '')) ? 'earlier'
@@ -108,5 +134,5 @@ export function readClaimClause(sentence: string, claimVerb: RegExp): ClaimClaus
     || clause.startsWith('了', at + verb[0].length) || DONE_BEFORE.test(before);
   // 有明确宾语时只核对动词后的输出；「周报.md 已生成」则保留主语。
   const after = clause.slice(at).split(/\s+(?:from|using|based on)\s+|[（(\s](?:(?:数据)?来源\s*[:：]|来自|基于)/i, 1)[0];
-  return { output: /\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/.test(after) ? after : before + after, completed, listed: claimed !== null, exempt };
+  return { output: /\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/.test(after) ? after : before + after, completed, listed: claimed !== null, claim: true, exempt };
 }

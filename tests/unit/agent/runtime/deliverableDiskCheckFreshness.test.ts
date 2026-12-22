@@ -462,3 +462,52 @@ it('does not take a read-only diff listing the old report as a write', async () 
   expect(result.action).toBe('repair');
   expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
 });
+
+it.each([
+  [request, '新周报在 `周报.md`。'],
+  [request, '请查看 `周报.md`。'],
+  [request, '文件：`周报.md`'],
+  ['请生成一份新周报，文件名用 周报.md', '新周报在 `周报.md`。'],
+  ['请更新 `周报.md`', '最新内容见 `周报.md`。'],
+  ['生成新周报，保存到 ./周报.md', '新周报在 `./周报.md`。'],
+  ['Write a new weekly report and save it as 周报.md', 'The new report is in `周报.md`.'],
+  [request, '本周假设检验报告见 `周报.md`。'],
+  [request, '例会纪要和新周报都在 `周报.md`。'],
+].flatMap(([prompt, finalText]) => listings.map((listing) => [prompt, finalText, listing] as const)))(
+  'a reply that only points at the file the request asked to save still needs it written: %s → %s',
+  async (prompt, finalText, listing) => {
+    const result = await listed(prompt, finalText, listing);
+    expect(result.action).toBe('repair');
+    expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { source: 'inferred' } }]);
+  },
+);
+
+it.each([
+  [request, '旧的 `周报.md` 还在，新的还没有开始。'],
+  [request, '`周报.md` 已存在，要覆盖吗？'],
+  [request, '现有的 `周报.md` 是上周的内容。'],
+  [request, '上次已保存到 `周报.md`。'],
+  [request, '例如可以导出为 `周报.md`。'],
+  [request, '比如你可以命名为 `周报.md`。'],
+  ['请根据 周报.md 生成一张图表，保存为 图表.md', '数据取自 `周报.md`。'],
+  ['分析一下 周报.md 里节后销售为何下滑', '结论在 `周报.md` 第二段。'],
+].flatMap(([prompt, finalText]) => listings.map((listing) => [prompt, finalText, listing] as const)))(
+  'a reply that mentions the existing file without presenting it passes: %s → %s',
+  async (prompt, finalText, listing) => {
+    const result = await listed(prompt, finalText, listing);
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+  },
+);
+
+it('names the stale file by its own format, not by another format the request asked for', async () => {
+  writeFileSync(join(workingDirectory, '本周.csv'), '品类,金额\n饮料,18');
+  const result = await gate({
+    prompt: '请把本周销售数据导出成 CSV 表格 本周.csv，再生成一份周报保存为 `周报.md`。',
+    finalText: '已导出 `本周.csv`，已生成 `周报.md`。', repairsUsed: 1,
+  });
+  if (result.action !== 'pass') throw new Error('expected settled delivery');
+  expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+  expect(result.content).toContain('文件没有生成');
+  expect(result.content).not.toContain('csv 文件没有生成');
+});
