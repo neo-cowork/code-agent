@@ -77,13 +77,15 @@ export function DemoRunBar({ conversationId }: { conversationId: string }) {
 
   const last = skills.find(s => s.id === state?.skill);
   const draft = selected?.draft;
+  const summary = state?.status === 'denied' && state.delivery === 'sent' ? c.partial :
+    state && c[state.status] + ' · ' + c[state.delivery ?? 'none'];
   return <>
     {!live && !!skills.length && <Button size="sm" variant="secondary" onClick={() => {
       select(skills[0]);
       setDialog('start');
     }}>{c.offer}</Button>}
     {state && <span role="status">{live ? c.running.replace('{n}', String(state.step)) :
-      c[state.status] + ' · ' + c[state.delivery ?? 'none']}</span>}
+      summary}</span>}
     {live && <Button size="sm" onClick={() => void invoke('demoRunStop', conversationId)
       .catch(() => toast.error(d.failed))}>{c.stop}</Button>}
     {!live && last?.draft && !!state?.result?.results.length &&
@@ -100,6 +102,8 @@ export function DemoRunBar({ conversationId }: { conversationId: string }) {
         </label>)}
         <ol className="list-decimal space-y-2 pl-5">
           {draft?.steps.map((row, i) => <li key={i}>{row.cells.action.text}
+            {row.value?.source === 'lastWeek' && ' · ' + d.lastWeek}
+            {row.value?.source === 'fixed' && ' · ' + (row.value.candidate ?? row.value.fixed?.join(' – '))}
             {values[i]?.map((v, j) => <label className="block" key={j}>
               {row.value?.type === 'period' ? [d.start, d.end][j] : row.value?.label}
               <Input type={row.value?.type === 'text' ? 'text' : 'date'} value={v}
@@ -111,7 +115,7 @@ export function DemoRunBar({ conversationId }: { conversationId: string }) {
             </label>)}
           </li>)}
         </ol>
-      </div> : draft && selected?.last?.result && <DemoResultTable draft={draft} result={selected.last.result} />}
+      </div> : draft && selected?.last?.result && <DemoResultTable formal draft={draft} result={selected.last.result} />}
     </Modal>}
   </>;
 }

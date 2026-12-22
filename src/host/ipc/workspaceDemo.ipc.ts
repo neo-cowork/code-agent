@@ -63,12 +63,17 @@ type TrialContext = {
 type RunAction = 'demoSkills' | 'demoRun' | 'demoRunState' | 'demoRunStop';
 
 function runHandler(action: RunAction) {
-  return ({ getUserBrowserLinks }: { getUserBrowserLinks: () => Pick<UserBrowserLinkService, RunAction> }, payload: unknown) => {
+  return ({ getUserBrowserLinks }: { getUserBrowserLinks: () => Pick<UserBrowserLinkService, 'demo'> & Partial<Pick<UserBrowserLinkService, RunAction>> }, payload: unknown) => {
     const input = payload as { conversationId: string; skill: string; values?: string[][] };
     if (typeof input?.conversationId !== 'string' || !input.conversationId.trim()) throw new Error('DEMO_SESSION_REQUIRED');
     const links = getUserBrowserLinks();
     const id = input.conversationId.trim();
-    return action === 'demoRun' ? links.demoRun(id, input.skill, input.values) : links[action](id);
+    if (action === 'demoRun') {
+      if (!links.demoRun) throw new Error('DEMO_UNAVAILABLE');
+      return links.demoRun(id, input.skill, input.values);
+    }
+    if (!links[action]) throw new Error('DEMO_UNAVAILABLE');
+    return links[action](id);
   };
 }
 

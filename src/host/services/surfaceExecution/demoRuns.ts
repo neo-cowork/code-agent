@@ -10,6 +10,7 @@ import type { BrowserService } from '../infra/browserService';
 const logger = createLogger('DemoRuns');
 
 export class DemoRuns {
+  private readonly starting = new Set<string>();
   private readonly active = new Map<string, DemoOutbound>();
   private readonly latest = new Map<string, DemoRunState>();
 
@@ -44,6 +45,21 @@ export class DemoRuns {
 
   async start(id: string, skillId: string, values: string[][], browser: BrowserService | undefined,
     busy: () => 'DEMO_RECORDING' | 'DEMO_BUSY' | undefined) {
+    if (this.starting.has(skillId) || this.busy(id) ||
+        [...this.active.values()].some(g => g.journal.entry.skill === skillId)) return { error: 'DEMO_BUSY' };
+    // Reserve before reading history so a slow start cannot overwrite a newer claim.
+    this.starting.add(skillId);
+    try {
+      return await this.prepare(id, skillId, values, browser, busy);
+    } catch {
+      return { error: 'DEMO_UNAVAILABLE' };
+    } finally {
+      this.starting.delete(skillId);
+    }
+  }
+
+  private async prepare(id: string, skillId: string, values: string[][], browser: BrowserService | undefined,
+    busy: () => 'DEMO_RECORDING' | 'DEMO_BUSY' | undefined) {
     const page = browser?.getActiveTab()?.page;
     if (!browser || !page || page.isClosed()) return { error: 'DEMO_NO_TAB' };
     if (!skillId || typeof skillId !== 'string') return { error: 'DEMO_UNAVAILABLE' };
@@ -67,7 +83,7 @@ export class DemoRuns {
         new URL(page.url()).origin !== origin) return { error: 'DEMO_NO_TAB' };
     const error = busy();
     if (error) return { error };
-    if (this.busy(id) || [...this.active.values()].some(g => g.journal.entry.skill === skillId)) return { error: 'DEMO_BUSY' };
+    if (this.busy(id)) return { error: 'DEMO_BUSY' };
     const gate = new DemoOutbound(dir, id, owner, journal);
     this.active.set(id, gate);
     try {

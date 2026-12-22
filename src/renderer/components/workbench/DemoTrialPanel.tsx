@@ -1,3 +1,4 @@
+import { runCopy } from '../../i18n/demoRun';
 import React, { useEffect, useState } from 'react';
 import type { DemoDraft, DemoTrial } from '@shared/contract/demoDraft';
 import { DEMO_OBSERVATION } from '@shared/constants/timeouts';
@@ -104,16 +105,19 @@ export function DemoTrialPanel({ draft, conversationId, draftId, onBack, onClose
   </Modal>;
 }
 
-export function DemoResultTable({ draft, result }: { draft: DemoDraft; result: DemoTrial }) {
-  const c = demoCopy(useI18n().language);
+export function DemoResultTable({ draft, result, formal }: { draft: DemoDraft; result: DemoTrial; formal?: boolean }) {
+  const { language } = useI18n();
+  const c = demoCopy(language);
   return <table className="w-full table-fixed text-left">
         <thead><tr>{[c.step, c.expected, c.actual, c.verdict].map(label =>
           <th className="p-2" key={label}>{label}</th>)}</tr></thead>
         <tbody>{result.results.map(({ step: n, verdict, pageRows, fileRows, count }) => {
           const row = draft.steps[n - 1];
+          if (!row) return null;
           const target = row.targets[0];
           const ok = verdict === 'ok';
-          const actual = ok ? (row.kind === 'field' ? c.fieldOk : row.kind === 'click' ? c.clickOk :
+          const actual = formal && (verdict === 'unsafe' || verdict === 'intercepted') ? runCopy(language).halted :
+            ok ? (row.kind === 'field' ? c.fieldOk : row.kind === 'click' ? c.clickOk :
             row.kind === 'navigation' ? c.navOk : c.rows) :
             verdict === 'mismatch' ? (row.kind === 'field' ? c.fieldMismatch : c.rowMismatch) : c[verdict];
           return <tr key={n} className="border-t border-zinc-700/30 align-top break-words">

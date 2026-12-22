@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import type { DemoOutbound } from './demoOutbound';
 import { constants } from 'node:fs';
 import { copyFile, mkdir, readFile, rm } from 'node:fs/promises';
@@ -130,8 +131,12 @@ async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: stri
     const req = handler.request();
     const method = req.method();
     const origin = new URL(req.url()).origin;
-    if (gate && click && !['GET', 'HEAD'].includes(method) && current() && !unsafe &&
-        req.frame().page() === page && allowed(req.url())) {
+    if (gate && click && !['GET', 'HEAD'].includes(method)) {
+      if (!current() || unsafe || req.frame().page() !== page || !allowed(req.url())) {
+        stop();
+        await handler.abort();
+        return;
+      }
       await gate.hold(handler, click);
       return;
     }
@@ -165,7 +170,7 @@ async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: stri
       completed++;
     } catch {
       stop();
-      await handler.abort().catch(() => undefined);
+      await Promise.resolve(handler.abort()).catch(() => undefined);
     } finally {
       pending--;
     }
@@ -183,7 +188,7 @@ async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: stri
     if (pending && !await until(() => unsafe || pending === 0, gate)) return false;
     return pending === 0 && sameSample();
   }
-  const folder = join(dir, 'trial-' + crypto.randomUUID());
+  const folder = join(gate ? tmpdir() : dir, 'trial-' + crypto.randomUUID());
   async function run(row: DemoRow, step: number): Promise<TrialStep> {
     if (row.kind === 'download') {
       if (!await until(() => !!downloads.length || unsafe) || !downloads.length) return { step, verdict: 'noDownload' };
@@ -275,7 +280,7 @@ async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: stri
     }
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
     if (!await settled()) return { ...result, error: 'DEMO_UNSAFE' as const };
-    await mkdir(folder);
+    await mkdir(folder, { mode: 0o700 });
     for (const [index, row] of draft.steps.entries()) {
       const step = index + 1;
       progress(step);
@@ -287,6 +292,7 @@ async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: stri
         outcome = { step, verdict: 'failed' };
       }
       if (!await settled().catch(() => false)) outcome = { step, verdict: 'unsafe' };
+      else if (gate && result.intercepted > blocked) outcome = { step, verdict: 'unsafe' };
       else if (row.kind === 'click' && outcome.verdict === 'ok' && result.intercepted > blocked) {
         outcome = { step, verdict: 'intercepted' };
       }

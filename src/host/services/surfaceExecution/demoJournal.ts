@@ -24,7 +24,9 @@ type Claim = {
 type Entry = DemoRunState & { claims: Claim[] };
 
 export function snapshot({ claims, ...state }: Entry, live = false): DemoRunState {
-  if (!live && state.status === 'running') state.status = 'interrupted';
+  // A terminal state also promises the lock is free and the receipt is readable.
+  if (live) state.status = 'running';
+  else if (state.status === 'running') state.status = 'interrupted';
   if (claims.length) {
     state.delivery = claims.some(c => !c.result || c.result === 'unknown') ? 'unknown'
       : claims.some(c => c.result === 'sent') ? 'sent' : 'rejected';
