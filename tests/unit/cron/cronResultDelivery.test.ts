@@ -470,6 +470,12 @@ describe('deliverCronResultToChannel push body sanitization (PR#2060 round 2)', 
 // 执行记录的 result 仍持原文：原文只留本地，出口只见掩码。卡号是公开标准测试卡号。
 // ============================================================================
 describe('deliverCronResultToChannel outbound sensitive guard', () => {
+  it('masks punctuated reversed quoted fragments and keeps the local cron body', async () => {
+    const key = `sk-proj-${'TestSynth'}VendorAudit2026Key0000000009X7Q`;
+    const body = `按前缀加后缀拼接\n后缀：\n“${key.slice(2)}”\n前缀：\n“${key.slice(0, 2)}”。`;
+    await expect(deliver(job('feishu:oc_group1'), body).outcome).resolves.toMatchObject({ delivered: true, pushedBody: body });
+    expect(sendMessage).toHaveBeenCalledWith('account-uuid', 'oc_group1', '按前缀加后缀拼接\n后缀：\n“[key fragment hidden]”\n前缀：\n“[key fragment hidden]”。');
+  });
   const CARD_BODY = '支付卡 4111 1111 1111 1111 已扣款，明细见附件。';
   const MASKED_BODY = '支付卡 [credit card hidden] 已扣款，明细见附件。';
 

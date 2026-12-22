@@ -169,6 +169,21 @@ describe('ChannelManager outbound sensitive guard', () => {
     expect(message.content).toBe(original);
   });
 
+  it('masks punctuated reversed quoted values on their own lines in replies and edits', async () => {
+    const sendText = vi.fn(async (_content: string) => ({ success: true }));
+    const editMessage = vi.fn(async (_id: string, _content: string) => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    const key = `sk-proj-${'TestSynth'}VendorAudit2026Key0000000009X7Q`;
+    const original = `按前缀加后缀拼接\n后缀：\n“${key.slice(2)}”\n前缀：\n“${key.slice(0, 2)}”。`;
+    const message = { ...fakeMessage(), content: original };
+    const masked = '按前缀加后缀拼接\n后缀：\n“[key fragment hidden]”\n前缀：\n“[key fragment hidden]”。';
+    await callback.sendText(message.content);
+    await callback.editMessage!(message.id, message.content);
+    expect(sendText).toHaveBeenCalledWith(masked);
+    expect(editMessage).toHaveBeenCalledWith(message.id, masked);
+    expect(message.content).toBe(original);
+  });
+
   it('masks reversed bold annotated fragments on sendText and editMessage while preserving local text', async () => {
     const sendText = vi.fn(async (_content: string) => ({ success: true }));
     const editMessage = vi.fn(async (_id: string, _content: string) => ({ success: true }));

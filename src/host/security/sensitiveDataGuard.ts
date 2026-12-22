@@ -346,23 +346,40 @@ interface Piece extends Span {
   text: string;
   role?: 'prefix' | 'suffix';
   sensitive: boolean;
+  trailingDot: boolean;
 }
 
-function toPiece(match: RegExpMatchArray): Omit<Piece, 'sensitive' | 'line'> {
+// Parse once for both label layouts and for the final replacement span.
+// A closing quote ends a quoted value even when prose follows it.
+const VALUE_TAIL = /^[\t *_"'`\p{Pe}\p{Pf}。，、；：！？.,;:!?…]*\r?(?:\n|$)/u;
+const CLOSERS: Record<string, string> = {
+  '"': '"', "'": "'", '`': '`', '“': '”', '‘': '’', '«': '»', '‹': '›',
+  '「': '」', '『': '』', '【': '】', '(': ')', '（': '）', '[': ']',
+};
+
+function valueBoundary(source: string, match: RegExpMatchArray) {
   const tokenStart = match.index ?? 0;
-  let text = match[0];
-  let start = tokenStart;
-  // `__value__` / `_value_` emphasis: the underscores belong to Markdown.
+  const raw = match[0];
+  const after = source.slice(tokenStart + raw.length);
+  let text = raw.replace(/\.+$/, '');
+  // Markdown may close either side of a sentence mark. Strip only paired
+  // underscores, retaining a literal underscore on either side of a cut.
   const lead = /^_+/.exec(text)?.[0].length ?? 0;
-  const trail = /_+$/.exec(text)?.[0].length ?? 0;
-  if (lead && trail && lead + trail < text.length) {
-    text = text.slice(lead, -trail);
-    start += lead;
-  }
-  const dots = /\.+$/.exec(text)?.[0].length ?? 0;
-  if (dots && dots < text.length) text = text.slice(0, -dots);
-  return { tokenStart, start, end: start + text.length, text };
+  const trail = lead ? /_+$/.exec(text)?.[0].length ?? 0 : 0;
+  const outside = lead ? /^[。，、；：！？,;:!?…\p{Pe}]+(_+)/u.exec(after)?.[1].length ?? 0 : 0;
+  const emphasis = Math.min(lead, outside || trail);
+  const start = tokenStart + emphasis;
+  text = text.slice(emphasis, text.length - (outside ? 0 : emphasis)).replace(/\.+$/, '');
+  const end = start + text.length;
+  const quoted = after.length > 0 && CLOSERS[source[tokenStart - 1]] === after[0];
+  return {
+    tokenStart, start, end, text,
+    standalone: quoted || VALUE_TAIL.test(after),
+    trailingDot: source[end] === '.',
+  };
 }
+
+type ValueToken = ReturnType<typeof valueBoundary>;
 
 function separatorFollows(text: string, from: number): boolean {
   let pos = from;
@@ -378,9 +395,9 @@ function separatorFollows(text: string, from: number): boolean {
 function labelValue(
   text: string,
   from: number,
-  tokenAt: Map<number, RegExpMatchArray>,
+  tokenAt: Map<number, ValueToken>,
   notes: Span[],
-): RegExpMatchArray | undefined {
+): ValueToken | undefined {
   let pos = from;
   let marked = false;
   let separated = false;
@@ -394,13 +411,9 @@ function labelValue(
     }
     const token = tokenAt.get(pos);
     if (token) {
-      if (LABEL_WORD_PATTERN.test(token[0])) return undefined;
-      const plain = PLAIN_WORD_PATTERN.test(token[0]);
-      if (crossedLine) {
-        const end = pos + token[0].length;
-        if (separatorFollows(text, end)) return undefined;
-        if (plain && !/^[\t *_"'`\p{Pe}\p{Pf}]*\r?(?:\n|$)/u.test(text.slice(end))) return undefined;
-      }
+      if (LABEL_WORD_PATTERN.test(token.text)) return undefined;
+      const plain = PLAIN_WORD_PATTERN.test(token.text);
+      if (crossedLine && !token.standalone && (plain || separatorFollows(text, token.end))) return undefined;
       // Without ':' or a quote, a plain word is prose ("suffix without spaces").
       return marked || !plain ? token : undefined;
     }
@@ -492,13 +505,14 @@ function maskOutboundSecrets(value: string): string {
   };
 
   const tokens = Array.from(value.matchAll(TOKEN_PATTERN)).filter(token => /[A-Za-z0-9]/.test(token[0]));
-  const tokenAt = new Map(tokens.map(token => [token.index ?? 0, token]));
+  const values = tokens.map(token => valueBoundary(value, token));
+  const tokenAt = new Map(values.map(token => [token.tokenStart, token]));
   const roles = new Map<number, Piece['role']>();
   const notes: Span[] = [];
   for (const label of value.matchAll(LABEL_PATTERN)) {
     const token = labelValue(value, (label.index ?? 0) + label[0].length, tokenAt, notes);
     const role = /prefix|前缀/i.test(label[0]) ? 'prefix' : 'suffix';
-    if (token && !roles.has(token.index ?? 0)) roles.set(token.index ?? 0, role);
+    if (token && !roles.has(token.tokenStart)) roles.set(token.tokenStart, role);
   }
 
   // Cards, IDs and SSNs keep their own whole-value masks below.
@@ -512,9 +526,8 @@ function maskOutboundSecrets(value: string): string {
   ]) excluded.fill(1, start, end);
   let line = 0;
   let scanned = 0;
-  const pieces: Piece[] = tokens
-    .filter(token => !LABEL_WORD_PATTERN.test(token[0]))
-    .map(toPiece)
+  const pieces: Piece[] = values
+    .filter(token => !LABEL_WORD_PATTERN.test(token.text))
     .filter(piece => !excluded.subarray(piece.start, piece.end).includes(1))
     .map(piece => {
       for (; scanned < piece.start; scanned++) if (value[scanned] === '\n') line++;
@@ -571,7 +584,10 @@ function maskOutboundSecrets(value: string): string {
   // the marker or leave a prefix that already matches on its own. Test the
   // actual concatenation before mapping the match back to both original spans.
   const maskPair = (prefix: Piece, suffix: Piece): boolean => {
-    if (!joinsIntoKey(prefix.text, suffix.text)) return false;
+    // A dot may also be a separator inside a detector shape (e.g. SendGrid).
+    const left = prefix.trailingDot ? [prefix.text, prefix.text + '.'] : [prefix.text];
+    const right = suffix.trailingDot ? [suffix.text, suffix.text + '.'] : [suffix.text];
+    if (!left.some(a => right.some(b => joinsIntoKey(a, b)))) return false;
     hidden.add(prefix).add(suffix);
     return true;
   };
@@ -614,9 +630,15 @@ function maskOutboundSecrets(value: string): string {
   // Apply all spans against the original input. Replacing a token first could
   // break a contextual match (e.g. a password assignment) and expose its rest.
   // Prefer the complete fragment mask over a partial mask at the same span.
+  // A detector may consume closing Markdown as key material. Keep the
+  // fragment span when the only extra characters are trailing decoration.
+  const hiddenEnds = new Map(Array.from(hidden, piece => [piece.start, piece.end]));
   const spans = [
     ...Array.from(hidden, ({ start, end }) => ({ start, end, masked: FRAGMENT_MASK })),
-    ...matches.map(({ start, end, masked }) => ({ start, end, masked })),
+    ...matches.filter(({ start, end }) => {
+      const fragmentEnd = hiddenEnds.get(start);
+      return fragmentEnd === undefined || !/^[._*]*$/.test(value.slice(fragmentEnd, end));
+    }),
   ];
   if (!spans.length) return value;
   spans.sort((a, b) => a.start - b.start || b.end - a.end);

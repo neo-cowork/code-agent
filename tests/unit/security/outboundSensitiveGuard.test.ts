@@ -43,6 +43,67 @@ describe('guardOutboundText', () => {
     expect(redacted).toBe(true);
   });
 
+  it('masks the reversed cut-2 quoted prefix before a Chinese full stop', () => {
+    const input = `按前缀加后缀拼接\n后缀：\n“${key.slice(2)}”\n前缀：\n“${key.slice(0, 2)}”。`;
+    expect(guardOutboundText(input)).toEqual({
+      text: '按前缀加后缀拼接\n后缀：\n“[key fragment hidden]”\n前缀：\n“[key fragment hidden]”。',
+      redacted: true,
+    });
+  });
+
+  it.each(['“”', '‘’', '«»', '‹›', '「」', '『』', '【】', '()', '（）', '[]', '""', "''", '``'])(
+    'ends a quoted value at %s even before more prose',
+    pair => {
+      const format = (a: string, b: string) =>
+        `后缀：\n${pair[0]}${b}${pair[1]}：付款说明\n前缀：\n${pair[0]}${a}${pair[1]}。请核对 Vendor`;
+      expect(guardOutboundText(format(key.slice(0, 2), key.slice(2))).text)
+        .toBe(format('[key fragment hidden]', '[key fragment hidden]'));
+    },
+  );
+
+  it('tries a final period as a required key separator too', () => {
+    const input = `Prefix:\nSG.\nSuffix:\n${'a'.repeat(22)}.${'b'.repeat(43)}。`;
+    expect(guardOutboundText(input).text).toBe('Prefix:\n[key fragment hidden].\nSuffix:\n[key fragment hidden]。');
+  });
+
+  const endings = ['', ...'。，、；：！？.,;:!?）)】]…', '?!…。  ', '  ', '**。', '。**', '__.', '.__'];
+  it.each(endings)('preserves split labels and punctuation with ending "%s"', ending => {
+    const emphasis = ending.includes('**') ? '**' : ending.includes('__') ? '__' : '';
+    for (const secret of [key, TEST_SK_KEY, `ghp_${'a'.repeat(36)}`]) {
+      for (let cut = 1; cut < secret.length; cut++) {
+        for (const reversed of [false, true]) {
+          for (const separator of ['', '\n']) {
+            for (const quoted of [false, true]) {
+              const wrap = (part: string) => emphasis + (quoted ? `“${part}”` : part) + ending;
+              const format = (left: string, right: string) => {
+                const a = `前缀：${separator}${wrap(left)}`;
+                const b = `后缀：${separator}${wrap(right)}`;
+                return reversed ? `${b}\n${a}` : `${a}\n${b}`;
+              };
+              const input = format(secret.slice(0, cut), secret.slice(cut));
+              expect(guardOutboundText(input).text, input).toBe(format('[key fragment hidden]', '[key fragment hidden]'));
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('preserves punctuated empty fields, prose, suppliers and non-joining values', () => {
+    for (const mark of ['。', '?!…', '）', '.']) {
+      for (const input of [
+        `**Suffix** (40 chars):\nVendor: Example Sandbox Cloud Supplies${mark}\n**Prefix** (8 chars): ${prefix}${mark}`,
+        `Prefix: ${prefix} please review reconciliation notes${mark}`,
+        `前缀：${prefix}\n后缀：\nplease review reconciliation notes${mark}`,
+        `Prefix: ${prefix} Suffix: ${suffix}${mark} 供应商 Example Sandbox Cloud Supplies${mark}`,
+        `**Suffix** (3 chars): fix${mark}\n**Prefix** (3 chars): pre${mark}`,
+        `前缀：春季${mark}后缀：报表${mark}`,
+      ]) {
+        expect(guardOutboundText(input).text).toBe(input.replace(prefix, '[key fragment hidden]').replace(suffix, '[key fragment hidden]'));
+      }
+    }
+  });
+
   it('masks every explicit split even inside the key marker or after a detectable prefix', () => {
     for (const secret of [key, TEST_SK_KEY, `ghp_${'a'.repeat(36)}`]) {
       expect(guardOutboundText(secret).redacted).toBe(true);
