@@ -48,3 +48,33 @@ describe('reply egress execution details from dogfood feedback', () => {
       .toEqual(['raw_execution_detail']);
   });
 });
+
+describe('FB-3729 raw execution details', () => {
+  it.each([
+    ['/opt/homebrew/bin/ffmpeg', '/opt/'],
+    ['getaddrinfo ENOTFOUND api.example.com', 'ENOTFOUND'],
+    ['curl -v https://example.com', 'curl'],
+    ['curl --verbose', 'curl'],
+    ['curl http://example.com', 'curl'],
+    ['curl https://example.com', 'curl'],
+    ['curl: (6) Could not resolve host: files.example.com', 'curl'],
+    ['/var/tmp/report/q3.md', '/var/tmp/'],
+    ['/var/tmp', '/var/tmp'],
+    ['connect ETIMEDOUT', 'ETIMEDOUT'],
+    ['read ECONNRESET', 'ECONNRESET'],
+    ['connect EHOSTUNREACH', 'EHOSTUNREACH'],
+  ])('samples only the prefix or code in %s', (reply, token) => {
+    const result = detectReplyEgressLeaks(reply);
+    expect(result.categories).toContain('raw_execution_detail');
+    expect(result.matchedTokens).toEqual([token]);
+  });
+
+  it.each([
+    'Do three sets of bicep curls, then curl up and rest.',
+    'https://example.com/opt/guide',
+    '/var/tmpfiles',
+    'Try a curl - keep your back straight.',
+  ])('leaves ordinary text alone: %s', (reply) => {
+    expect(detectReplyEgressLeaks(reply).categories).not.toContain('raw_execution_detail');
+  });
+});
