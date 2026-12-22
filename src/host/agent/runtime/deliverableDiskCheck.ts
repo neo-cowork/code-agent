@@ -668,7 +668,7 @@ const NO_FILES: ReadonlySet<string> = new Set();
  *   1. 请求要的是一份文件或文档（requestTurn 的 document：产出动词带着周报 / 报告 / 纪要 / 方案这类文档名、「一份」或文件格式，没给文件名也算）；
  *   2. 本轮没有任何新产出的非脚本文件——修改账里的、产出类工具记了写入的，或命令输出 / 回复 / 声明里出现且 mtime 不早于本轮起点的。
  *      列目录（列目录工具、ls、find）既不算产出，也不算新旧证据。
- * 两条都成立时，回复摆给用户的每个交付物类型的文件都是候选，盘上是旧文件就按未产出进同一条补轮。
+ * 两条都成立时，回复摆给用户的每个交付物类型的文件都是候选，盘上是非空的旧文件就按未产出进同一条补轮。
  * 不算候选的只有三种：回复紧贴文件名说它是以前的 / 是材料，或那一句是打算、问话、说没做成（extract 的 presented 读法）；
  * 请求把它点成输入或要沿用；本轮读过它的内容。后两种压不过「回复把它说成新的或做好的」。
  * 有任何新产出、或请求要的不是文件或文档时返回空集，照此前的规则走。spared 记下被放过的文件和原因。
@@ -680,15 +680,17 @@ function presentedStaleFiles(
 ): ReadonlySet<string> {
   const turn = requestTurn(input.messages);
   if (!turn?.document) return NO_FILES;
-  const fresh = (raw: string, recorded: boolean): boolean => {
+  /** 盘上非空的非脚本文件，并且过了 passes 这一条（缺省：只要在）。 */
+  const onDiskFile = (raw: string, passes: (mtimeMs: number) => boolean = () => true): boolean => {
     if (SCRIPT_EXTENSIONS.has(extname(raw).toLowerCase()) || referencesInputMaterials(raw)) return false;
     try {
       const stat = statSync(normalizeDeliverablePath(raw, input.workingDirectory));
-      return stat.isFile() && stat.size > 0 && (recorded || stat.mtimeMs >= turn.since);
+      return stat.isFile() && stat.size > 0 && passes(stat.mtimeMs);
     } catch {
       return false;
     }
   };
+  const fresh = (raw: string, recorded: boolean): boolean => onDiskFile(raw, (mtimeMs) => recorded || mtimeMs >= turn.since);
   // 「新周报在周报.md」：没有引号也没有空格时，抽出来的是连着前文的一段；盘上没有它，就取盘上有的最长后缀。
   const onDisk = (raw: string): string => {
     if (/[\\/]/.test(raw) || existsSync(normalizeDeliverablePath(raw, input.workingDirectory))) return raw;
@@ -705,7 +707,8 @@ function presentedStaleFiles(
     return NO_FILES;
   }
   const results = new Set(extractClaimedDeliverablePaths(input.finalText, 'result', undefined, turn.nouns).map(onDisk));
-  return new Set(presented.filter((path) => {
+  // 只收盘上非空的旧文件；不存在或 0 字节的仍归「要的文件没产出」那一支核对。
+  return new Set(presented.filter((path) => onDiskFile(path)).filter((path) => {
     const reason = results.has(path) ? undefined
       : namesInputFile(turn.text, path) ? 'input_file' : runReadFileContent(input.messages, path) ? 'read_this_turn' : undefined;
     if (reason) spared?.set(path, reason);
