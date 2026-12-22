@@ -3775,12 +3775,6 @@
       "status": "todo"
     },
     {
-      "file": "src/renderer/components/features/chat/lostLoginCard.tsx",
-      "symbol": "LostLoginCard",
-      "literal": "`：${error}`",
-      "status": "todo"
-    },
-    {
       "file": "src/renderer/components/features/chat/neoTagSubmit.ts",
       "symbol": "buildNeoWorkCardDraftRequest",
       "literal": "'写一下 Neo 要做什么。'",

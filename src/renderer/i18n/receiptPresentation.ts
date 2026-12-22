@@ -1,5 +1,14 @@
+import { RECOMMENDED_MCP_SERVERS } from '@shared/constants/mcpCatalog';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
+import { CATALOG_TEXT_EN } from './catalogTextEn';
 import { roleEditReceiptZh, roleEditReceiptEn } from './roleEditReceipt';
+
+/** 目录里每个连接器的界面名（id → 名称），与能力中心卡片同源。 */
+function catalogConnectorNames(language: 'zh' | 'en'): Record<string, string> {
+  return Object.fromEntries(RECOMMENDED_MCP_SERVERS.map(({ id, name, displayNameEn }) => (
+    [id, language === 'en' ? displayNameEn ?? CATALOG_TEXT_EN.get(name) ?? name : name]
+  )));
+}
 
 export const receiptPresentationZh = {
   ...roleEditReceiptZh,
@@ -18,6 +27,8 @@ export const receiptPresentationZh = {
         tmeet: '腾讯会议',
         feishu: '飞书',
       },
+      // mcp__<id>__<tool> 的连接器名直接取目录里的双语名，不用 id 拼（kdocs → 金山文档）。
+      catalogConnectors: catalogConnectorNames('zh'),
       tools: {
         runCommand: toolUserLabel('bash', 'zh'),
         writeFile: toolUserLabel('write', 'zh'),
@@ -71,6 +82,7 @@ export const receiptPresentationEn: typeof receiptPresentationZh = {
         tmeet: 'Tencent Meeting',
         feishu: 'Feishu',
       },
+      catalogConnectors: catalogConnectorNames('en'),
       tools: {
         runCommand: toolUserLabel('bash', 'en'),
         writeFile: toolUserLabel('write', 'en'),

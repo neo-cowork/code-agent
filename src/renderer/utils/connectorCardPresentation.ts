@@ -1,4 +1,4 @@
-import { MCP_OAUTH_REGISTRATION_REJECTED_ERROR } from '@shared/ipc/schemas/mcp';
+import { MCP_OAUTH_REGISTRATION_REJECTED_ERROR, MCP_SIGN_IN_REQUIRED_ERROR_PREFIX } from '@shared/ipc/schemas/mcp';
 import type { WorkbenchMcpRegistryItem } from './workbenchCapabilityRegistry';
 import type { zh } from '../i18n/zh';
 
@@ -47,6 +47,7 @@ export function localizeMcpServerError(
   error: string | undefined,
   labels: ConnectorCardStatusLabels,
 ): string | undefined {
+  if (error?.startsWith(MCP_SIGN_IN_REQUIRED_ERROR_PREFIX)) return labels.signInRequired;
   return error === MCP_OAUTH_REGISTRATION_REJECTED_ERROR ? labels.registrationRejected : error;
 }
 

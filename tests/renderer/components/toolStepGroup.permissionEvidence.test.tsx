@@ -361,4 +361,36 @@ describe('ToolStepGroup resolved permission evidence', () => {
       expect(screen.getByTestId('permission-decision-evidence').textContent).toContain('你已允许 · 邮件 · 保存了邮件草稿');
     });
   });
+
+  // 回执里的连接器名来自目录，不是由 mcp__kdocs__… 的 id 拼出来的 "Kdocs"。
+  describe('目录连接器的回执', () => {
+    const read = { tool: 'mcp__kdocs__search_files', access: 'read', decision: 'always', args: { keyword: 'Neo 金山文档验收', file_exts: ['xlsx'] } } as const;
+    const write = { tool: 'mcp__kdocs__sheet.update_range_data', access: 'write', decision: 'once', args: { rangeData: [{ colFrom: 0, colTo: 0, rowFrom: 0, rowTo: 0, opType: 'formula', formula: '已确认' }] } } as const;
+
+    it.each([
+      ['zh', '读取', read, '你已允许 · 已读取金山文档'],
+      ['zh', '写入', write, '你已允许 · 已写入金山文档'],
+      ['en', '读取', read, 'You allowed · Read from Kingsoft Docs'],
+      ['en', '写入', write, 'You allowed · Wrote to Kingsoft Docs'],
+    ] as const)('%s：金山文档%s回执只用目录名，保存的标识和授权范围不变', (language, _action, call, expected) => {
+      state.language = language;
+      const request = {
+        id: 'perm-kdocs', sessionId: 'session-1', parentToolUseId: 'call-kdocs', tool: call.tool, type: 'mcp',
+        details: { ...call.args, connectorAccess: { connectorId: 'kdocs', connectorName: '金山文档', access: call.access } },
+        timestamp: 1, resolved: true, decision: call.decision,
+      } as unknown as PermissionRequest;
+      state.resolved = [request];
+      const before = structuredClone(request);
+      const node: TraceNode = {
+        id: 'node-kdocs', type: 'tool_call', content: '', timestamp: 1,
+        toolCall: { id: 'call-kdocs', name: call.tool, args: call.args, result: 'ok', success: true },
+      };
+      const { container } = render(<ToolStepGroup nodes={[node]} sessionId="session-1" />);
+
+      expect(screen.getByTestId('permission-decision-evidence').querySelector('summary')?.textContent).toBe(expected);
+      expect(container.textContent).not.toContain('Kdocs');
+      expect(screen.getByTestId('permission-decision-details').textContent).toContain('"connectorId": "kdocs"');
+      expect(request).toEqual(before);
+    });
+  });
 });

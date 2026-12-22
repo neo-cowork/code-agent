@@ -29,6 +29,7 @@ export * from './memory';
 export * from './scriptRuntime';
 export * from './skillCatalog';
 export * from './mcpCatalog';
+export * from './wpsPersonal';
 export * from './mcpPermissionPages';
 export * from './mcpApps';
 export * from './feishu';
