@@ -37,7 +37,7 @@ import { getFileMutationActorId } from './fileMutationIdentity';
 import { extractFileFacts, dataFingerprintStore } from '../../dataFingerprint';
 import { createFileArtifact } from '../../artifacts/artifactMeta';
 import { readSchema as schema } from './read.schema';
-import { binaryRefusalForExtension, guardBinaryNotText } from './binaryNotText';
+import { binaryRefusalForExtension, guardBinaryNotText, isMediaPath } from './binaryNotText';
 import { decodeGb18030, decodeUtf8, TextDecodeError } from '../../../utils/decodeText';
 
 /** 默认按 UTF-8 读；坏字节显示为 U+FFFD 时在结果顶部告知，由模型决定是否用 encoding: 'gbk' 重读（不做编码猜测） */
@@ -137,12 +137,15 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
           return { ok: true, output: 'Slide text only, by part name. Layout and images not inspected.\n' + text + more };
         }
       }
-      if (isChatUploadPath(filePath)) {
+      // A media extension alone is not evidence that a requested output exists.
+      if (isChatUploadPath(filePath) || isMediaPath(filePath)) {
         try {
           await fs.access(filePath);
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-            return buildExpiredChatUploadResult(filePath);
+            return isChatUploadPath(filePath)
+              ? buildExpiredChatUploadResult(filePath)
+              : { ok: false, error: `File not found: ${filePath}`, code: 'ENOENT' };
           }
         }
       }

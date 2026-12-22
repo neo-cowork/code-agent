@@ -441,6 +441,13 @@ describe('readModule (native)', () => {
       expect(result.error).not.toContain('附件已失效');
     });
 
+    it.each(['missing.PNG', 'missing.mp4', 'missing.wav'])('reports missing media before format hints for %s', async name => {
+      const file = path.join(tmpDir, name);
+      const handler = await readModule.createHandler();
+      const result = await handler.execute({ file_path: file }, makeCtx(), allowAll);
+      expect(result).toMatchObject({ ok: false, code: 'ENOENT', error: `File not found: ${file}` });
+    });
+
     it('rejects .xlsx with redirect hint', async () => {
       const file = path.join(tmpDir, 'data.xlsx');
       const handler = await readModule.createHandler();
