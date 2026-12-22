@@ -41,10 +41,18 @@ const ZH_OTHER_ITEM = `${ZH_MANY}(?:文章|帖子|新闻|博客|博文|链接)`;
 /** 列出的前三个网页是哪些 only names the pages, which the listing page answers. */
 const ZH_NAMED_ONLY = '(?!的?(?:名称|名字|标题|作者|网址|链接)|(?:分别)?(?:是|叫)(?:哪|什么|啥|谁))';
 
+/** Reading other pages the linked page leads to, and nothing else. */
+const ZH_LINKED_PAGES = any(
+  `(?<!哪些|哪几个)${ZH_OTHER_PAGE}${ZH_NAMED_ONLY}|(?:多少|几)个?子?(?:页面|网页)|(?:列出|链接|指向)的#的?(?:内容|正文)|详情页`,
+  `(?:总结|概括|归纳|阅读|读|看看|看完|翻译|打开|点开)${IN}{0,16}?${ZH_OTHER_ITEM}${ZH_NAMED_ONLY}|${ZH_OTHER_ITEM}${ZH_NAMED_ONLY}${IN}{0,6}(?:内容|讲|说|写|正文|摘要|全文)`,
+);
+
 const ZH_BEYOND = any(
   // Page actions, sign-in and transactions.
-  zhVerb('点击|单击|双击|点[一]?下|点开|点进|点选|点(?=[第那这])|按下|按一下|勾选|选中|拖动|翻到|切换|展开'),
-  zhVerb('填写|填一?下|填[好上入完表]|输入|滚动|下拉(?!菜单|列表|选项)|翻页|刷新', ZH_FORM_PART),
+  zhVerb('点击|单击|双击|(?<![一二两三四五六七八九十几\\d要重优缺特观])点(?![击评名缀心出明题子滴状阵亮火燃餐菜单歌播数赞的])|按下|按(?=按钮|[一那这第]|确[定认]|提交|回车)|长按|摁|戳|轻触|敲(?=回车|一下)|勾选|选中|选(?=[第那这中一个])|拖动|翻到|切换|展开'),
+  zhVerb('滑动|(?:往|向)[上下左右](?:滑|拉|翻|滚)|[滑滚拉](?:到|至)|(?:关[掉闭]|接受|同意|允许)(?=所有|全部|条款|协议|隐私|cookies?|弹窗|弹出|提示|广告|横幅)|登(?=上|一下|进)'),
+  zhVerb('选择', `${ZH_FORM_PART}|标准|条件|题|权|理由|原因`),
+  zhVerb('填写|填(?![空充补写报平满房料])|输入|滚动|下拉(?!菜单|列表|选项)|翻页|刷新', ZH_FORM_PART),
   '点击?一下|按一下|(?:点击?|点开)它|点进去|(?<![一两三几有差缺优重要观])点#|登进去|和点击(?!率|量|数|的)',
   zhService('登录|登陆|登入|注册|签到|打卡|提交|上传|下载|安装|购买|买|下单|付款|支付|结账|预订|预约|订(?=[一两三四\\d]?[个张份间桌]|票|餐|房|座|酒店|阅)|抢购?|关注|点赞|评论|留言|回复|投票|报名|申请', ZH_SERVICE_PART),
   zhService('收藏|转发|分享|发送|发布|发(?:给|到|邮件|[一个封条]|帖)|寄|打印|保存|存(?=到|成|为|进|入|下)|另存|导出|导入|写(?=入|进|到)|记(?=到|在|进|下)|加(?=到|入|进)|添加|放(?=到|进|入)|复制到|粘贴|同步|删除|删掉|修改|编辑|改成|运行|执行|启动|部署|编译|克隆|联系|打电话|配置|设置|搭建'),
@@ -55,9 +63,7 @@ const ZH_BEYOND = any(
   `截(?:个|张|一张)[图屏]|(?:等|待)${IN}{0,8}加载|等待?[\\d一二两三四五六七八九十几]+(?:秒|分钟)|加载(?:完|出|好|后(?!的))|长(?:什么|啥)样|实时(?=价|行情|汇率|股价|比分|数据|状态|画面|看|查|显示|监控)`,
   '(?:现在|还|正常)(?:能|可以)?(?:打开|访问)|(?:能|可以)(?:正常)?(?:打开|访问)[吗么]|@(?:是不是|是否)?(?:挂了|宕机|打不开|上不去)|变没变|有没有变化?|变了[吗没]',
   `(?:^|[${END}])(?:以后)?(?:每[天日周月晚早]|每个?(?:小时|工作日|星期)|每隔|每[\\d一二两三四五六七八九十]+个?(?:分钟|小时|天)|定期|定时|(?:明天|后天|今晚|下周|稍后|待会儿?)${IN}{0,6}(?:看|读|查|打开|总结))|(?:更新|变化?|降价|上新|补货)${IN}{0,4}(?:就|时|后)?(?:通知|提醒|告诉|叫)`,
-  // Other or linked pages, whole sites and other sources.
-  `(?<!哪些|哪几个)${ZH_OTHER_PAGE}${ZH_NAMED_ONLY}|(?:多少|几)个?子?(?:页面|网页)|(?:列出|链接|指向)的#的?(?:内容|正文)|详情页`,
-  `(?:总结|概括|归纳|阅读|读|看看|看完|翻译|打开|点开)${IN}{0,16}?${ZH_OTHER_ITEM}${ZH_NAMED_ONLY}|${ZH_OTHER_ITEM}${ZH_NAMED_ONLY}${IN}{0,6}(?:内容|讲|说|写|正文|摘要|全文)`,
+  // Whole sites and other sources.
   `(?:第[一二三四五六七八九十\\d]+个?|每个?|里的|其中的)链接${IN}{0,3}(?:内容|讲|说|写|打开|点开)|整个网站|全站|整站|遍历|逐个|挨个`,
   zhVerb('抓取|爬取?|查证|核实|验证', '码|人|方法|方式|按钮|规则'),
   zhVerb('调研|研究|搜索|搜(?=一下|搜|出)', '者|人|所|框|栏(?!目)|按钮|功能|对象|方法|方式|条件|过程|目的|背景|结果|结论|报告|记录|历史|建议'),
@@ -88,12 +94,20 @@ const EN_MANY = '(?:each|every|all(?: of)?(?: the| its)?|other|another|both|mult
 const EN_ITEM = '(?:articles?|posts?|stories|links?|items?|entries)\\b';
 const EN_PAGES = '(?:(?:web ?)?pages?|(?:web ?)?sites?)\\b';
 
+const EN_LINKED_PAGES = any(
+  "\\b(?!(?:web|home|landing|front|main|this|that|the|whole|entire|full|same|single|current|start|title|one|a) )(?:[a-z'-]+|#) page (?:of|on|from)\\b|\\band (?:the|its) (?!web|home|landing|main|whole|entire)(?:[a-z'-]+|#) page\\b",
+  `\\b(?:pages?|sites?|articles?|links?|that|which) (?:it|@|this page|this site|the page) links? to\\b|\\b(?:articles?|posts?|stories|pages?|sites?) linked (?:from|on|to|in|by)\\b|\\bsub-?pages?\\b|\\bhow many (?:web ?)?pages\\b|\\bbehind (?:the |each )?(?:\\w+ )?links?\\b`,
+  `\\b(?:summari[sz]e|read|open|explain|translate|review)\\b${IN}{0,30}?\\b${EN_MANY}${EN_ITEM}|\\b(?:contents?|summary|text) of (?:the )?${EN_MANY}${EN_ITEM}|\\bdo (?:the )?${EN_MANY}${EN_ITEM}${IN}*\\b(?:say|cover|discuss)\\b`,
+  '\\b(?:summari[sz]e|read|visit|translate) (?:each|all|both|every one)(?: one| of them)?(?=$|[,.;!?\\n])|\\b(?:whole|entire) (?:web ?)?site\\b|\\bsite-?wide\\b|\\b(?:on|across|throughout) the site\\b(?! ?@)',
+);
+
 const EN_BEYOND = any(
   // Page actions, sign-in and transactions.
-  enVerb('click|tap|double-click|right-click|hover|scroll|fill|tick|curl', EN_MEASURE),
+  enVerb('click|tap|double-click|right-click|hover|scroll|swipe|drag|dismiss|fill|tick|uncheck|curl', EN_MEASURE),
+  enVerb('hit (?:submit|enter|return|search|play|next|ok|save|send|go)|(?:accept|reject|allow|close) (?:all )?(?:cookies?|pop-?ups?|banners?)|check (?:the |that |this )?(?:\\w+ )?(?:check)?box(?:es)?|pick (?:the |an? )?(?:\\w+ )?(?:option|button|tab|item|date|size|colou?r)|proceed'),
   enVerb('submit|buy|purchase|send|delete|deploy', EN_CONTROL),
   enVerb('log ?(?:(?:me|us|back) )?(?:in|on|out|into)|login(?= (?:to|at|on|with)\\b)|sign (?:(?:me|us|back) )?(?:in|into|up|on|out)|register|authenticate|enrol+|subscribe|unsubscribe|install'),
-  enVerb(`(?:press|select|choose|enter|type|run|execute|e-?mail|text|message|watch|track|pay|save|download|upload|book|order|reserve|rent|post|publish|tweet|reply|share|forward|print|call|move|add|update|edit|change|store|schedule|export|import|contact|like|follow|play|attach|insert|put(?!.* (?:in|into) an? (?:table|list))|paste|rename|remove|accept|agree|close|cancel|toggle|expand|switch|join|donate|claim|redeem|leave)${EN_OBJECT}`),
+  enVerb(`(?:press|hit|push|select|choose|enter|type|run|execute|e-?mail|text|message|watch|track|pay|save|download|upload|book|order|reserve|rent|post|publish|tweet|reply|share|forward|print|call|move|add|update|edit|change|store|schedule|export|import|contact|like|follow|play|attach|insert|put(?!.* (?:in|into) an? (?:table|list))|paste|rename|remove|accept|agree|close|cancel|toggle|expand|switch|join|donate|claim|redeem|leave)${EN_OBJECT}`),
   enVerb('(?:press|select|choose|enter|type|toggle|expand|switch) (?:buttons?|links?|options?|items?|tabs?|menus?|text|numbers?|dates?|values?)'),
   enVerb('(?:save|download|upload|print|post|publish|e-?mail|share|forward|export|import|store|edit|remove) (?:results|findings|files|images|links|pages|numbers|text|content|data|answers|everything)|(?:save|print) page'),
   enVerb('(?:apply|pay|vote|reply|respond|watch|search) (?:for|to|on)|type \\w+ into|order \\w+ from|get me (?:a |some |\\w+ )?tickets?|(?:message|text|ping|slack|dm) [a-z]+ (?:the|that|about|an?|it)|do (?:what|it|this|that|the same)'),
@@ -110,13 +124,9 @@ const EN_BEYOND = any(
   '\\bhow (?:fast|quickly|slowly?) (?:does|is) @|\\b(?:status|headers?|response code) (?:code )?(?:does|did) @ (?:return|send|give|respond)',
   `\\bknow (?:when|once|whenever|if) ${IN}*\\b(?:changes|updates|is updated|drops|is back|is available)\\b|\\b(?:tell me|let me know) (?:if|when|once|whenever) (?:@|it|the \\w+(?: (?:of|on) @)?) (?:ever )?(?:changes|updates|is updated|drops|is back)\\b`,
   '\\b(?:check|read|look at|open|visit|fetch) @ (?:again|tomorrow|later|tonight|in an? )',
-  // Other or linked pages, whole sites and other sources.
-  "\\b(?!(?:web|home|landing|front|main|this|that|the|whole|entire|full|same|single|current|start|title|one|a) )(?:[a-z'-]+|#) page (?:of|on|from)\\b|\\band (?:the|its) (?!web|home|landing|main|whole|entire)(?:[a-z'-]+|#) page\\b",
-  `\\b(?:pages?|sites?|articles?|links?|that|which) (?:it|@|this page|this site|the page) links? to\\b|\\b(?:articles?|posts?|stories|pages?|sites?) linked (?:from|on|to|in|by)\\b|\\bsub-?pages?\\b|\\bhow many (?:web ?)?pages\\b|\\bbehind (?:the |each )?(?:\\w+ )?links?\\b`,
-  `\\b(?:summari[sz]e|read|open|explain|translate|review)\\b${IN}{0,30}?\\b${EN_MANY}${EN_ITEM}|\\b(?:contents?|summary|text) of (?:the )?${EN_MANY}${EN_ITEM}|\\bdo (?:the )?${EN_MANY}${EN_ITEM}${IN}*\\b(?:say|cover|discuss)\\b`,
-  '\\b(?:summari[sz]e|read|visit|translate) (?:each|all|both|every one)(?: one| of them)?(?=$|[,.;!?\\n])|\\b(?:whole|entire) (?:web ?)?site\\b|\\bsite-?wide\\b|\\b(?:on|across|throughout) the site\\b(?! ?@)',
+  // Whole sites and other sources.
   enVerb('crawl|scrape|spider|traverse|navigate|verify|validate|fact-?check|cross-?check|double-?check', EN_MEASURE),
-  enVerb('research|investigate|google|search the (?:web|internet)|search @ for(?! (?:the |any |an? )?(?:mentions?|words?|phrases?|#))'),
+  enVerb('(?:scan|test|probe|audit) @ for (?:security|vulnerabilit\\w*|malware|virus\\w*|exploits?)|research|investigate|google|search the (?:web|internet)|search @ for(?! (?:the |any |an? )?(?:mentions?|words?|phrases?|#))'),
   '\\b(?:other|another|additional|more|multiple|independent|external) (?:sources?|references)\\b|\\bcompare (?:@|it|this) (?:with|to|against|and)\\b|@ (?:vs\\.?|versus)\\b',
   '\\bis @ (?:an? )?(?:safe|legit\\w*|trustworthy|reliable|credible|secure|scam|fake)\\b|\\b(?:what @|it) says is (?:true|accurate|correct|right)\\b',
   // The address itself, a raw HTTP request or the user's own code, not the page.
@@ -145,12 +155,17 @@ const EN_NAMED_ONLY = any(
 const ANOTHER_SITE = /(?:\b(?:and|with|or|to|vs\.?|versus)|[和与跟同及、]) ?(?:www\.)?[a-z0-9-]+\.(?:com|org|net|edu|gov|io|ai|co|cn|dev|app|info)\b/;
 
 /**
+ * What the request needs besides one static read: only other pages it leads to,
+ * or any other kind of work.
+ *
  * @param text the request with English spacing
  * @param zh the same request without spaces around Chinese, with "»" and "›"
  * @param instructions the sentences of `text` that are not questions
  */
-export function needsMoreThanOnePageRead(text: string, zh: string, instructions: string[]): boolean {
-  return ZH_BEYOND.test(zh.replace(/›/g, '')) || EN_BEYOND.test(text) || ANOTHER_SITE.test(text)
-    || (EN_PAGE_SET.test(text) && !EN_NAMED_ONLY.test(text))
-    || instructions.some(sentence => EN_INSTRUCTION_BEYOND.test(sentence));
+export function workBeyondOnePageRead(text: string, zh: string, instructions: string[]): 'linked-pages' | 'other' | undefined {
+  const plainZh = zh.replace(/›/g, '');
+  if (ZH_BEYOND.test(plainZh) || EN_BEYOND.test(text) || ANOTHER_SITE.test(text)
+    || instructions.some(sentence => EN_INSTRUCTION_BEYOND.test(sentence))) return 'other';
+  if (ZH_LINKED_PAGES.test(plainZh) || EN_LINKED_PAGES.test(text)
+    || (EN_PAGE_SET.test(text) && !EN_NAMED_ONLY.test(text))) return 'linked-pages';
 }

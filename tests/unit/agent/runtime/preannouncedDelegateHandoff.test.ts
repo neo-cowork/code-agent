@@ -448,6 +448,51 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
     expect(events.filter(e => e.type === 'turn_end')).toHaveLength(1);
   });
 
+  // A model that answers "I cannot reach the web" must not be able to drop this request.
+  const pages = '请总结 https://example.com 列出的前三个网页的内容';
+  it.each([
+    { locale: 'zh' as const, prompt: pages, reply: '已在后台开始读取这些网页' },
+    { locale: 'zh' as const, prompt: '看看 https://example.com 的标题和所有子页面的第一段', reply: '已在后台开始读取这些网页' },
+    { locale: 'en' as const, prompt: 'Summarize the first three pages listed on https://example.com', reply: 'started reading those pages in the background' },
+  ])('hands linked pages to one background task without asking the model: $prompt', async ({ locale, prompt, reply }) => {
+    const { runtime, persisted, inferenceMock } = buildRuntimeHarness({
+      locale, userPrompt: prompt, scriptedTurns: [{ response: { type: 'text', content: '我这一轮没法联网，读不到这个网页。' } }],
+    });
+    await runtime.run(prompt);
+    expect(taskManager.startBackgroundTask).toHaveBeenCalledOnce();
+    expect(inferenceMock).not.toHaveBeenCalled();
+    expect(persisted.find(m => m.toolCalls)?.toolCalls?.[0]).toMatchObject({ name: 'delegate_task', arguments: { prompt } });
+    expect(persisted.find(m => m.toolResults)?.toolResults?.[0].metadata?.sessionTask).toMatchObject({ outcome: 'accepted' });
+    expect(persisted.at(-1)?.content).toContain(reply);
+  });
+
+  it('does not claim the linked pages are being read when no task starts', async () => {
+    const { runtime, persisted } = buildRuntimeHarness({
+      locale: 'zh', userPrompt: pages, withWorkspace: false, scriptedTurns: [],
+    });
+    await runtime.run(pages);
+    expect(taskManager.startBackgroundTask).not.toHaveBeenCalled();
+    expect(persisted.at(-1)?.content).toContain('没能确认');
+  });
+
+  it.each([
+    'https://example.com 的标题是什么？',
+    '请总结 https://example.com 列出的前三个网页的内容，别交给后台',
+    '先让我确认，再总结 https://example.com 列出的前三个网页的内容',
+    '按刚才的格式总结 https://example.com 列出的前三个网页',
+    '让溯真总结 https://example.com 列出的前三个网页的内容',
+    '总结 https://example.com 列出的前三个网页，做成 PPT',
+    '打开 https://example.com，点按钮后告诉我出现了什么',
+    'Ask me before you summarize the first three pages listed on https://example.com',
+  ])('leaves the decision to the model for %s', async (prompt) => {
+    const { runtime, inferenceMock } = buildRuntimeHarness({
+      locale: 'zh', userPrompt: prompt, scriptedTurns: [{ response: { type: 'text', content: '好的。' } }],
+    });
+    await runtime.run(prompt);
+    expect(inferenceMock).toHaveBeenCalled();
+    expect(taskManager.startBackgroundTask).not.toHaveBeenCalled();
+  });
+
   it('reports a repeated online check as still running without starting another task', async () => {
     const options = { locale: 'en' as const, userPrompt: verify, scriptedTurns: [] };
     await buildRuntimeHarness(options).runtime.run(verify);

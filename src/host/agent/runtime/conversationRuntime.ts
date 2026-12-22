@@ -1,5 +1,5 @@
 import type { RunCancelReason } from '../../runtime/runContext';
-import { onlineVerification } from './foregroundNetworkTurn';
+import { networkHandoff } from './foregroundNetworkTurn';
 // ConversationRuntime — main loop, step execution, cancellation and steering.
 import { HostReasonCode, type MessageAttachment, type MessageMetadata } from '../../../shared/contract';
 import { type StructuredOutputConfig, type StructuredOutputResult, generateFormatCorrectionPrompt } from '../../agent/structuredOutput';
@@ -538,7 +538,7 @@ export class ConversationRuntime {
 
         if (this.ctx.control.isCancelled || this.ctx.control.isInterrupted) break;
         const verification = iterations === 1 && !this.isPlanMode() && !resourceFinalAttempted && !this.ctx.turn.needsReinference
-          ? onlineVerification(this.ctx) : undefined;
+          ? networkHandoff(this.ctx) : undefined;
         let response: ModelResponse;
         if (verification) {
           response = { type: 'tool_use', toolCalls: [verification], content: '' };

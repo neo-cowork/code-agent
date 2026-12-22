@@ -30,6 +30,7 @@ const REPLAYED: Array<[string, string]> = [
 /** Each pairs with a background request below: the same words name part of the page here. */
 const NAMED_PARTS: string[] = [
   `${u} 上的按钮写了什么？`, `${u} 登录按钮在哪？`, `${u} 下载报告要钱吗？`, `${u} 说点击按钮后会怎样？`,
+  `${u} 按钮文字是什么？`, `${u} 点什么能注册？`, `${u} 选择标准是什么？`,
   `Tell me the title and submit button text on ${u}`, `Tell me the author and research findings on ${u}`,
 ];
 
@@ -61,6 +62,8 @@ export const BACKGROUND_REQUESTS: string[] = [
   `看看 ${u} 里有没有“登录”这个词，有的话点击它`, `Does ${u} contain the word "submit"? If it does, submit the form.`,
   `打开 ${u}，点击按钮后告诉我出现了什么`, `打开 ${u}，点击会员中心，告诉我写了什么`, `打开 ${u}，刷新页面，告诉我标题`,
   `打开 ${u}，填写地址后告诉我运费`, `打开 ${u}，下载报告，告诉我结论`, `看看 ${u}，核实是否准确`,
+  `打开 ${u}，点按钮后告诉我出现了什么`, `打开 ${u}，选第二个，告诉我价格`, `打开 ${u}，滑到底部，告诉我写了什么`,
+  `Open ${u}, hit the button and tell me what happens`,
   `Open ${u}, click links and tell me what they say`, `Open ${u}, refresh page and tell me the title`,
   `Open ${u}, submit form and tell me the result`, `Read ${u} and send results to my boss`,
 ];

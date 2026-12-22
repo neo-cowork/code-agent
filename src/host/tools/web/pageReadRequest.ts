@@ -8,7 +8,7 @@
 // Do not list what users may ask about. A missed refusal stays contained: the
 // host binds web_fetch to this one URL, and the turn rule hands anything
 // beyond the static text to delegate_task.
-import { needsMoreThanOnePageRead } from './beyondOnePageRead';
+import { workBeyondOnePageRead } from './beyondOnePageRead';
 
 /** Longer text is pasted material rather than a question about a page. */
 const MAX_REQUEST_LENGTH = 400;
@@ -110,22 +110,29 @@ function asksAboutPage(sentences: string[]): boolean {
     || (HANDS_OVER.some(form => form.test(withoutQuestionMark(clauses[at]))) && split.flat().some(asks));
 }
 
-/** @param request the user's message with its only link replaced by "@" */
-export function isPageReadRequest(request: string): boolean {
-  if (request.length > MAX_REQUEST_LENGTH) return false;
+/**
+ * "page": one static read answers it. "linked-pages": it also reads other pages
+ * the linked one leads to. Undefined: anything else, or the intent is unclear.
+ *
+ * @param request the user's message with its only link replaced by "@"
+ */
+export function pageRequestKind(request: string): 'page' | 'linked-pages' | undefined {
+  if (request.length > MAX_REQUEST_LENGTH) return;
   // A link inside pasted markup such as <attachment> is material, not a request.
-  if (/<([a-z][\w-]*)\b[^>]*>[^]*@[^]*<\/\1/i.test(request)) return false;
+  if (/<([a-z][\w-]*)\b[^>]*>[^]*@[^]*<\/\1/i.test(request)) return;
   const bare = request.toLowerCase().replace(/[“"「『《(（] ?@ ?[”"」』》)）]/g, ' @ ');
   const plain = MENTIONS.reduce((text, mention) => text.replace(mention, ' # '), bare)
     .replace(/’/g, "'").replace(/\btl;dr\b/g, 'tldr').replace(/[»›]/g, ' ')
     .replace(/\s*\n\s*/g, '\n').replace(/[^\S\n]+/g, ' ').trim();
-  if (PAGE_RULED_OUT.some(form => form.test(plain))) return false;
+  if (PAGE_RULED_OUT.some(form => form.test(plain))) return;
   const text = RULED_OUT.reduce((value, form) => value.replace(form, ' # '), plain)
     .replace(/ +/g, ' ').replace(COURTESY, '$1').trim();
   const zh = markChinese(text);
   const steps = parts(zh, /[，。,!?！？；;\n]/).filter(clause => /^[»›]/.test(clause));
-  if (steps.some(step => !ZH_STEP_READS.test(step)) || EN_STEP.test(text)) return false;
+  if (steps.some(step => !ZH_STEP_READS.test(step)) || EN_STEP.test(text)) return;
   const sentences = parts(text, SENTENCE_END);
   const instructions = sentences.filter(sentence => !EN_QUESTION.test(sentence));
-  return !needsMoreThanOnePageRead(text, zh, instructions) && asksAboutPage(sentences);
+  const beyond = workBeyondOnePageRead(text, zh, instructions);
+  if (beyond === 'other' || !asksAboutPage(sentences)) return;
+  return beyond ?? 'page';
 }
