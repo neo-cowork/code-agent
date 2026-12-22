@@ -19,6 +19,11 @@ const epochs = (p: string) => ({
 });
 
 describe('cron prompt uses the job timezone', () => {
+  it('names Sunday next to the local date in the current-time sentence', () => {
+    const prompt = build('UTC', '2026-12-13T17:00:03Z', 'America/Los_Angeles');
+    expect(prompt).toContain('当地时间 2026-12-13 09:00，今天本地日期是 2026-12-13（星期日）。');
+  });
+
   it('00:10 Beijing (UTC 16:10 previous day) is the next local date, same under any host TZ', () => {
     const iso = '2026-10-25T16:10:00Z';
     const a = build('UTC', iso, 'Asia/Shanghai');
