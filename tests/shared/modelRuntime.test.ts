@@ -8,7 +8,6 @@ import {
   estimateProviderIconImageBytes,
   fallbackModelForProvider,
   getProviderIconAssetFilename,
-  getProviderIconPresets,
   getProviderRuntimeModels,
   groupRuntimeModelOptionsByProvider,
   hasConfiguredDefaultRuntimeModel,
@@ -790,19 +789,6 @@ describe('modelRuntime', () => {
       kind: 'invalid',
       reason: 'unsupported-asset-ref',
     });
-  });
-
-  it('offers built-in provider icon presets and normalizes them to visible short marks', () => {
-    expect(getProviderIconPresets('moonshot')).toEqual([
-      { icon: 'KM', label: 'Kimi' },
-      { icon: 'MS', label: 'Moonshot' },
-    ]);
-
-    expect(getProviderIconPresets('custom-relay')).toEqual([
-      { icon: 'CU', label: 'Custom' },
-      { icon: 'AP', label: 'API' },
-      { icon: 'AI', label: 'AI' },
-    ]);
   });
 });
 

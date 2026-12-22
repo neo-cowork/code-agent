@@ -2,18 +2,10 @@
 // Jev browser step assertions — rule extraction + page evidence (no model)
 // ============================================================================
 
+import { JEV_ASSERTION_KINDS } from '../../../../shared/constants/jevQuestions';
 import { extractTaskUrls } from './taskUrlText';
 
-type JevAssertionKind =
-  | 'url_includes'
-  | 'url_equals'
-  | 'title_includes'
-  | 'heading_includes'
-  | 'element_text_includes'
-  | 'form_value_equals'
-  | 'element_exists'
-  | 'download_artifact_present'
-  | 'url_not_includes';
+type JevAssertionKind = typeof JEV_ASSERTION_KINDS[number];
 
 export interface JevPageAssertion {
   id: string;
@@ -38,23 +30,21 @@ export interface JevAssertionEvidence {
     selectorHint?: string;
   }>;
   formValues: Record<string, string>;
+  /** Live editable fields with a unique form key, for named form_value_equals checks. */
+  fields?: readonly JevFieldValue[];
+  /** Values this run typed, read back exactly and saw sent in an accepted request. */
+  submittedFields?: readonly JevFieldValue[];
   downloads: Array<{ name: string; sha256: string }>;
+}
+
+export interface JevFieldValue {
+  name: string;
+  selector?: string;
+  value: string;
 }
 
 const QUOTE_RE = /[“”«»『』「」]([^“”«»『』「」]{1,80})[“”«»『』「」]|"([^"]{1,80})"|'([^']{1,80})'|‘([^’]{1,80})’/g;
 const PATH_RE = /(?:^|[\s,;:（(])(\/[\w\-./]+)(?=$|[\s,;:)）])/g;
-
-const JEV_ASSERTION_KINDS: readonly JevAssertionKind[] = [
-  'url_includes',
-  'url_equals',
-  'title_includes',
-  'heading_includes',
-  'element_text_includes',
-  'form_value_equals',
-  'element_exists',
-  'download_artifact_present',
-  'url_not_includes',
-];
 
 function isAssertionKind(value: unknown): value is JevAssertionKind {
   return typeof value === 'string' && (JEV_ASSERTION_KINDS as readonly string[]).includes(value);
@@ -209,18 +199,27 @@ function sameOriginAndPath(left: string, right: string): boolean {
   }
 }
 
+/** Caller checks that survive sanitizing; undefined when none were given or every one was dropped. */
+export function sanitizeJevOverrides(
+  override?: Array<JevPageAssertion | Record<string, unknown>>,
+): JevPageAssertion[] | undefined {
+  if (!override?.length) return undefined;
+  const kept: JevPageAssertion[] = [];
+  override.forEach((assertion, index) => {
+    const sanitized = sanitizeOverrideAssertion(assertion, index);
+    if (sanitized) kept.push(sanitized);
+  });
+  if (kept.length) return kept;
+  console.warn(`[jevBrowserAssertions] dropped all ${override.length} assertions; extracting from task`);
+  return undefined;
+}
+
 export function extractJevAssertions(
   task: string,
   override?: Array<JevPageAssertion | Record<string, unknown>>,
 ): JevPageAssertion[] {
-  if (override && override.length > 0) {
-    const kept: JevPageAssertion[] = [];
-    override.forEach((assertion, index) => {
-      const sanitized = sanitizeOverrideAssertion(assertion, index);
-      if (sanitized) kept.push(sanitized);
-    });
-    return kept;
-  }
+  const explicit = sanitizeJevOverrides(override);
+  if (explicit) return explicit;
 
   const found: JevPageAssertion[] = [];
   const byKey = new Map<string, JevPageAssertion>();
@@ -302,15 +301,24 @@ function matchAssertion(assertion: JevPageAssertion, evidence: JevAssertionEvide
     case 'heading_includes':
       return evidence.headings.some((heading) => includesInsensitive(heading.text, assertion.needle));
     case 'element_text_includes':
+      // Page copy: title, visible headings (the loop drops hidden ones) and control text.
       // name is the targeting accessible name (label-for text, submit value). It is
       // not page copy: a field labeled 「姓名」 must not satisfy 「直到新页面出现「姓名」」.
-      return evidence.elements.some((element) => (
-        includesInsensitive(element.text || '', assertion.needle)
-        || includesInsensitive(element.ariaLabel || '', assertion.needle)
-        || includesInsensitive(element.placeholder || '', assertion.needle)
-      ));
-    case 'form_value_equals':
-      return Object.values(evidence.formValues).some((value) => normalize(value) === normalize(assertion.needle));
+      return includesInsensitive(evidence.title, assertion.needle)
+        || evidence.headings.some((heading) => includesInsensitive(heading.text, assertion.needle))
+        || evidence.elements.some((element) => (
+          includesInsensitive(element.text || '', assertion.needle)
+          || includesInsensitive(element.ariaLabel || '', assertion.needle)
+          || includesInsensitive(element.placeholder || '', assertion.needle)
+        ));
+    case 'form_value_equals': {
+      // Exact value. A submitted form no longer has live inputs, so a value this run
+      // read back and saw sent also counts; the caller's claim never does.
+      const holds = (field: JevFieldValue) => field.value === assertion.needle && fieldMatches(assertion, field);
+      if (evidence.submittedFields?.some(holds)) return true;
+      if (assertion.name || assertion.selectorHint) return Boolean(evidence.fields?.some(holds));
+      return Object.values(evidence.formValues).includes(assertion.needle);
+    }
     case 'element_exists':
       // 只按 name（文本/aria-label）匹配：element.role 是页面显式 role= 属性，
       // 原生 button/input 恒为 null，role 相等条件生产恒不成立，已砍。
@@ -329,6 +337,35 @@ function matchAssertion(assertion: JevPageAssertion, evidence: JevAssertionEvide
     default:
       return false;
   }
+}
+
+function collapsed(value: string): string {
+  return normalize(value).replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Headings whose text the page actually renders. CDP snapshot headings include
+ * display:none nodes; innerText (with CSS text-transform) does not.
+ */
+export function visibleHeadings<T extends { text: string }>(headings: readonly T[], visibleText: string): T[] {
+  const rendered = collapsed(visibleText);
+  return headings.filter((heading) => {
+    const text = collapsed(heading.text);
+    return Boolean(text) && rendered.includes(text);
+  });
+}
+
+function fieldLabel(value: string): string {
+  return normalize(value).replace(/\s+/g, ' ').replace(/[\s*:：]+$/, '').trim();
+}
+
+/** name / selectorHint narrow a form_value_equals check to one field. */
+export function fieldMatches(
+  assertion: Pick<JevPageAssertion, 'name' | 'selectorHint'>,
+  field: JevFieldValue,
+): boolean {
+  if (assertion.selectorHint && field.selector !== assertion.selectorHint) return false;
+  return !assertion.name || fieldLabel(field.name) === fieldLabel(assertion.name);
 }
 
 export function pageFingerprint(evidence: JevAssertionEvidence, inViewNames: string[]): string {

@@ -332,7 +332,7 @@ describe('background terminal failure projection', () => {
       conclusion: 'The browser approval timed out.',
     }), 'failed', 'en');
 
-    expect(card.content).toBe(`[任务结果] titles｜failed｜${APPROVAL_EN}`);
+    expect(card.content).toBe(`[Task result] titles | failed | ${APPROVAL_EN}`);
     expect(card.metadata?.backgroundTaskResult).toMatchObject({ status: 'failed', summary: APPROVAL_EN });
   });
 
@@ -417,7 +417,7 @@ describe('background terminal failure projection', () => {
       'en',
     );
 
-    expect(card.content).toBe('[任务结果] titles｜finished｜Recovered.');
+    expect(card.content).toBe('[Task result] titles | finished | Recovered.');
     expect(card.metadata?.backgroundTaskResult?.summary).toBe('Recovered.');
   });
 

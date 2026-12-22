@@ -3,6 +3,7 @@ import type { SwarmRunScope } from './swarm';
 export interface TeamPost {
   seq: number;
   postId: string;
+  revision?: number;
   kind: 'assign' | 'submit' | 'return' | 'accept' | 'block' | 'cancel';
   goalId: string;
   workstreamId: string;
@@ -22,10 +23,36 @@ export interface TeamRecordQuery extends SwarmRunScope {
   limit?: number;
 }
 
+interface TeamBlocker {
+  blocker: 'assignment' | 'handoff';
+  owner: string;
+  taskId: string;
+}
+
+/** The provider and model a member was dispatched on, from its own run checkpoint. */
+export interface TeamMemberModel {
+  memberId: string;
+  provider: string;
+  model: string;
+}
+
 export interface TeamRecordPage {
+  members?: Array<{
+    memberId: string;
+    status: string;
+    received: number;
+    applied: number;
+    revision: number;
+  }>;
+  waiting?: 'approval' | 'input';
+  stall?: TeamBlocker;
+  /** All actionable waits in roster order, including the primary stall. */
+  stallBlockers?: TeamBlocker[];
   posts: TeamPost[];
   through: number;
   nextAfter: number;
   hasMore: boolean;
   incomplete: boolean;
+  /** Only members that were dispatched. A member that has not started has no actual model yet. */
+  models: TeamMemberModel[];
 }
