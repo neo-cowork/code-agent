@@ -9,6 +9,7 @@ import type { AgentTeamCheckpointState } from './agentTeamDurableTypes';
 import type { SubagentExecutionContext } from './subagentExecutorTypes';
 import { getParallelAgentCoordinatorRegistry, type ParallelAgentCoordinator } from './parallelAgentCoordinator';
 import { stableAgentTeamApprovalId, stableAgentTeamRunId } from './agentTeamDurableAdapter';
+import { awaitsLeadRevision } from './teamWake';
 import { createAgentTeamGraphCompatibility } from './agentTeamGraphCompatibility';
 import { aggregateTeamResults } from './resultAggregator';
 import { getSwarmEventEmitter } from './swarmEventPublisher';
@@ -35,6 +36,8 @@ export async function recoveryContext(state: AgentTeamCheckpointState, plan: Run
     || registry.getTraceContext(runId)?.ownerEpoch !== plan.envelope.owner.epoch
     || pendingApprovalRefs.length !== 1 || pendingApprovalRefs[0].approvalId !== stableAgentTeamApprovalId(runId)
     || pendingApprovalRefs[0].status !== 'approved' || plan.requiresHumanConfirmation.length
+    // The launching run cannot be steered after a restart: its next message starts a new run. Resuming would wait forever.
+    || taskGraph.some(awaitsLeadRevision)
     || taskGraph.some(n => n.definition?.id !== n.id || n.status === 'dispatched'
       || n.status === 'cancelled' || (n.status === 'completed' && !n.result))) return;
   const session = await getSessionManager().getSession(sessionId);

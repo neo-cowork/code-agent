@@ -158,6 +158,7 @@ export class TeamRecordRepository {
       if (row && row.status !== 'running') {
         delete progress.stall;
         delete progress.stallBlockers;
+        if (progress.waiting === 'input') delete progress.waiting;
       }
       return { ...progress, posts, through, hasMore, nextAfter: hasMore ? posts[posts.length - 1].seq : through,
         incomplete: head?.missing_prefix !== 0 || head.total !== through || after > through,

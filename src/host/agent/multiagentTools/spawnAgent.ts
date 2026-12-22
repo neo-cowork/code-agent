@@ -340,6 +340,7 @@ async function executeParallelAgents(
       spawnQueueTimeoutMs: context.spawnQueueTimeoutMs, spawnParentStartedAt: context.spawnParentStartedAt,
       spawnParentTimeoutMs: context.spawnParentTimeoutMs, parentRemainingBudget: context.parentRemainingBudget,
       workspaceScope: context.workspaceScope, toolScope: context.toolScope, capabilityManifest: context.capabilityManifest,
+      allowedToolNames: context.allowedToolNames, deniedToolNames: context.deniedToolNames,
       executionTopology: context.executionTopology,
       cwd: context.cwd, workspace: context.workspace ?? context.cwd, sourceMessageId: context.sourceMessageId,
       spawnDepth: context.spawnDepth, spawnMaxDepth: context.spawnMaxDepth, currentToolCallId: logicalOperationId,

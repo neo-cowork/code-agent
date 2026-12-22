@@ -120,8 +120,8 @@ function fixture(currentToolCallId: string) {
   useSwarmStore.getState().activateScope(sessionId, runId);
   const id = (index: number, role = 'explore') => createScopedSwarmAgentId(scope, 'agent_' + role + '_' + index);
   const read = async (memberId?: string) => await handlers.get(IPC_CHANNELS.SWARM_GET_TEAM_RECORD)?.({}, { ...scope, memberId }) as TeamRecordPage;
-  const spawn = (agents: unknown[]) => executeSpawnAgent({ parallel: true, agents }, {
-    sessionId, runId: parentRunId, currentToolCallId, cwd: workspace, modelConfig: model,
+  const spawn = (agents: unknown[], limits: { allowedToolNames?: string[]; deniedToolNames?: string[] } = {}) => executeSpawnAgent({ parallel: true, agents }, {
+    ...limits, sessionId, runId: parentRunId, currentToolCallId, cwd: workspace, modelConfig: model,
     resolver: getToolResolver(), permission: { request: async () => false },
     abortSignal: new AbortController().signal, events: { emit() {} },
   } as never);
@@ -194,6 +194,14 @@ it('only dispatches the addressed reviewer and acknowledges the exact busy drain
   expect((await repository.getLatest(scope.runId))?.state).toMatchObject({ mailbox: { committedCursor: 2, pending: [] } });
 });
 
+function restart(scope: SwarmRunScope) {
+  open('second');
+  const dispatcher = new DurableRecoveryDispatcher();
+  dispatcher.registerEngineHandler(createAgentTeamRecoveryHandler({ registry }));
+  const recover = async () => (await registry.recoverDurable(Date.now() + 120_000)).filter(p => p.envelope.runId === scope.runId);
+  return { dispatcher, recover };
+}
+
 async function crash(key: string, engine?: 'claude_code') {
   const { scope, id } = fixture(key);
   const base = { id: id(0), role: 'explore', task: request, tools: ['Read'] };
@@ -217,13 +225,10 @@ async function crash(key: string, engine?: 'claude_code') {
   await team.markNodeTerminal(done, { ...result(), taskId: done.id, role: done.role });
   expect(repository.teamRecord.pending(scope, done.id).some(p => p.kind === 'submit')).toBe(false);
   const previous = db;
-  open('second');
+  const { dispatcher, recover } = restart(scope);
   vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
   const inference = vi.spyOn(ModelRouter.prototype, 'inference').mockResolvedValue({ type: 'text', content: result().output });
   const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute');
-  const dispatcher = new DurableRecoveryDispatcher();
-  dispatcher.registerEngineHandler(createAgentTeamRecoveryHandler({ registry }));
-  const recover = async () => (await registry.recoverDurable(Date.now() + 120_000)).filter(p => p.envelope.runId === scope.runId);
   return { scope, a, b, done, team, previous, inference, execute, dispatcher, recover };
 }
 
@@ -252,6 +257,67 @@ it('resumes the native member when the first member ran on an engine that picks 
   expect((await dispatcher.dispatch(await recover()))[0]).toMatchObject({ status: 'recovered' });
   await vi.waitFor(async () => expect((await repository.get(scope.runId))?.status).toBe('completed'));
   expect(execute.mock.calls.map(([input]) => input.context.agentId)).toEqual([b.id]);
+  await dispatcher.shutdown();
+});
+
+it('keeps the tool limits of the launching run when a waiting member resumes after a restart', async () => {
+  const { spawn, scope, id, read, send } = fixture('tool-limits');
+  vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
+  const tools: string[][] = [];
+  vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async (_messages, definitions) => {
+    tools.push(definitions.map(tool => tool.name));
+    return { type: 'text', content: result().output };
+  });
+  const run = spawn([{ role: 'explore', task: request, waitFor: 'input' }], {
+    allowedToolNames: ['Read', 'Glob'], deniedToolNames: ['Read'],
+  });
+  await vi.waitFor(async () => expect((await read()).waiting).toBe('input'));
+  db.close();
+  teams.clear();
+  await run.catch(() => undefined);
+  const { dispatcher, recover } = restart(scope);
+  expect((await dispatcher.dispatch(await recover()))[0]).toMatchObject({ status: 'recovered' });
+  await vi.waitFor(() => expect(teams.get(scope)?.isExecuting()).toBe(true));
+  expect(tools).toEqual([]);
+  expect(await send(id(0), 'read sources')).toMatchObject({ delivered: true });
+  await vi.waitFor(async () => expect((await repository.get(scope.runId))?.status).toBe('completed'));
+  expect(tools).toEqual([['Glob']]);
+  await dispatcher.shutdown();
+});
+
+it.each([
+  { waitFor: 'assignment' as const, revised: false }, { waitFor: 'handoff' as const, revised: false },
+  { waitFor: 'assignment' as const, revised: true },
+])('resumes a restarted $waitFor wait only if the lead already revised it ($revised)', async ({ waitFor, revised }) => {
+  const { scope, id, read } = fixture('lead-wait');
+  const task = { id: id(0), role: 'explore', task: request, tools: ['Read'], waitFor };
+  const other = { ...task, id: id(1), waitFor: 'input' as const };
+  const team = await new AgentTeamDurableRuntime(kernel, registry).start({
+    parentRunId, logicalOperationId: 'lead-wait', scope, tasks: revised ? [task] : [task, other], sideEffect: false, model,
+    resume: { cwd: workspace, workspace, currentToolCallId: 'lead-wait' },
+  });
+  const approval = stableAgentTeamApprovalId(scope.runId);
+  await team.markApprovalWaiting(approval);
+  await team.resolveApproval(approval, 'approved');
+  if (revised) await team.revise?.('revision', '只交附表');
+  db.close();
+  const { dispatcher, recover } = restart(scope);
+  const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute').mockResolvedValue(result());
+  const outcome = (await dispatcher.dispatch(await recover()))[0];
+  if (revised) {
+    expect(outcome).toMatchObject({ status: 'recovered' });
+    await vi.waitFor(async () => expect((await repository.get(scope.runId))?.status).toBe('completed'));
+    expect(execute).toHaveBeenCalledTimes(1);
+  } else {
+    // The original lead conversation is gone, so nothing could ever deliver the revision.
+    expect(outcome).toMatchObject({ status: 'requires_review', reason: 'TEAM_RESUME_UNSAFE' });
+    expect((await repository.get(scope.runId))?.status).toBe('waiting');
+    expect(teams.get(scope)).toBeUndefined();
+    expect(execute).not.toHaveBeenCalled();
+    expect(notificationService.getRecentNotifications()).toHaveLength(0);
+    const page = await read();
+    expect([page.waiting, page.stall, page.stallBlockers]).toEqual([undefined, undefined, undefined]);
+  }
   await dispatcher.shutdown();
 });
 

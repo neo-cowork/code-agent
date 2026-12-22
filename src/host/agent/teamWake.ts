@@ -1,10 +1,15 @@
 import type { AgentTask } from './parallelAgentCoordinatorTypes';
-import type { AgentTeamMailboxMessage } from './agentTeamDurableTypes';
+import type { AgentTeamCheckpointNode, AgentTeamMailboxMessage } from './agentTeamDurableTypes';
 import type { AgentMessage } from './messageOrigin';
 
 export function needsTeamInput(task: AgentTask): boolean {
   return task.waitFor === 'input' || task.waitFor === 'assignment'
     || (task.waitFor === 'handoff' && !task.dependsOn?.length);
+}
+
+/** Only a redirect in the conversation that launched the Team can lift this wait. A private message cannot. */
+export function awaitsLeadRevision(node: AgentTeamCheckpointNode): boolean {
+  return node.definition !== undefined && node.definition.waitFor !== 'input' && needsTeamInput(node.definition) && !node.revision;
 }
 
 // DAG readiness remains necessary. Only trusted, committed inputs can lift an additional hold.

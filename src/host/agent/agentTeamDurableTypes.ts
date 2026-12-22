@@ -59,9 +59,11 @@ export interface AgentTeamApprovalRef {
   status: 'waiting' | 'approved' | 'rejected' | 'cancelled';
 }
 
+/** Everything a restarted Team must inherit from its launching run, including every limit that run was given. */
 type ResumeContext = Pick<SubagentExecutionContext,
   'cwd' | 'workspace' | 'currentToolCallId' | 'sourceMessageId' | 'spawnDepth' | 'spawnMaxDepth' | 'spawnQueueTimeoutMs' | 'spawnParentStartedAt' | 'spawnParentTimeoutMs'
-  | 'parentRemainingBudget' | 'workspaceScope' | 'toolScope' | 'capabilityManifest' | 'executionTopology'>;
+  | 'parentRemainingBudget' | 'workspaceScope' | 'toolScope' | 'capabilityManifest' | 'executionTopology'
+  | 'allowedToolNames' | 'deniedToolNames'>;
 
 export interface AgentTeamCheckpointState {
   resume?: ResumeContext;
