@@ -556,6 +556,11 @@ export async function executeImageAnalyze(
 
       const matched = results.filter((r) => r.success && r.matched);
       const failed = results.filter((r) => !r.success);
+      if (ctx.abortSignal.aborted) return { ok: false, error: 'aborted', code: 'ABORTED' };
+      // No completed checks means there is no evidence for a zero-match result.
+      if (failed.length === imagePaths.length) {
+        return { ok: false, error: 'IMAGE_ANALYSIS_BATCH_FAILED', meta: { total: imagePaths.length, failed: failed.length } };
+      }
 
       let output = `✅ 筛选完成：找到 ${matched.length} 张匹配的图片\n\n`;
       if (matched.length > 0) {

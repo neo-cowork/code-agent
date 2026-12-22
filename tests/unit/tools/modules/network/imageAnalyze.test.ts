@@ -155,6 +155,21 @@ describe('image_analyze — execute', () => {
     }
   });
 
+  it('distinguishes failed batch analysis from a successful filter with zero matches', async () => {
+    const request = { paths: ['/abs/one.jpg', '/abs/two.jpg'], filter: 'cat' };
+    readFileMock.mockRejectedValueOnce(new Error('unreadable')).mockRejectedValueOnce(new Error('unreadable'));
+    expect(await executeImageAnalyze(request, makeCtx(), allowAll)).toMatchObject({
+      ok: false, error: 'IMAGE_ANALYSIS_BATCH_FAILED', meta: { total: 2, failed: 2 },
+    });
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'NO' } }] }),
+    });
+    expect(await executeImageAnalyze(request, makeCtx(), allowAll)).toMatchObject({
+      ok: true, meta: { total: 2, failed: 0, matched: 0 },
+    });
+  });
+
   it('batch mode returns FS_ERROR when no matches', async () => {
     globMock.mockResolvedValue([]);
     const result = await executeImageAnalyze(
