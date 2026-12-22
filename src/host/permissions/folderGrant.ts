@@ -1,6 +1,7 @@
 // 关在沙盒里的普通命令直接跑、不问；要联网的在每个文件夹问一次，可以「始终允许」。
 // 存到工作文件夹之外也按文件夹记。删除和往外发不在承诺里，仍逐次问；
 // 命令想写到文件夹外，走原有的沙盒扩权卡。
+import * as fs from 'node:fs';
 import * as os from 'node:os';
 import path from 'node:path';
 import { isKnownToolPath, resolveSandboxNetworkPolicy } from '../sandbox/networkPolicy';
@@ -12,6 +13,7 @@ import { isPathWithinRoot } from '../runtime/workspaceScope';
 import { parseShellCommand, type ShellExecution } from '../security/commandParse';
 import { allowOnlyOnce, programName, withoutHeredocBody } from '../security/commandReach';
 import { classifyCommand, splitCompoundCommand, validateCommand } from '../security/commandSafety';
+import { expandTilde } from '../tools/utils/resolveInputPath';
 
 // 用登录凭据操作远端的命令行：沙盒管不到远端后果，不并进文件夹授权（仍可按命令前缀记住）。
 const REMOTE_CLIS = new Set(['ssh', 'lark-cli', 'tmeet', 'gh', 'glab', 'aws', 'gcloud', 'az', 'kubectl', 'vercel', 'wrangler', 'netlify', 'kill', 'killall', 'pkill']);
@@ -191,19 +193,19 @@ function systemTempRoots(): string[] {
   return [...roots];
 }
 
-function isOutsideWorkspaceSystemTempFolder(folder: string, workingDirectory: string): boolean {
+function isOutsideWorkspaceSystemTempFolder(target: string, folder: string, workingDirectory: string): boolean {
   let canonicalCwd: string;
   try {
     canonicalCwd = resolveCanonicalRunPath(workingDirectory);
   } catch {
     canonicalCwd = path.resolve(workingDirectory);
   }
-  for (const tempRoot of systemTempRoots()) {
-    if (isPathWithinRoot(folder, tempRoot) && !isPathWithinRoot(canonicalCwd, tempRoot)) {
-      return true;
-    }
-  }
-  return false;
+  const inTempRoot = systemTempRoots().some(
+    (tempRoot) => isPathWithinRoot(folder, tempRoot) || isPathWithinRoot(target, tempRoot),
+  );
+  if (!inTempRoot) return false;
+  // 只要目标路径或目标文件夹本身不位于当前工作区内，任何系统临时目录一律禁止长期授权。
+  return !isPathWithinRoot(target, canonicalCwd) || !isPathWithinRoot(folder, canonicalCwd);
 }
 
 /** 存到工作文件夹之外时，可以长期允许的目标文件夹。主目录本身、系统临时目录、数据目录和钩子/凭据类文件名不给。 */
@@ -214,11 +216,136 @@ export function saveFolder(filePath: unknown, workingDirectory: string): string 
     const folder = containWriteFenceWorkspaceRoot(path.dirname(target));
     // 隐藏目录（.git、.husky、.ssh…）、Library 和系统临时目录（/tmp/...）不发跨会话永久文件夹授权，逐次问。
     if (!folder || target.split(path.sep).some((part) => part.startsWith('.') || part === 'Library')) return undefined;
-    if (isOutsideWorkspaceSystemTempFolder(folder, workingDirectory)) return undefined;
+    if (isOutsideWorkspaceSystemTempFolder(target, folder, workingDirectory)) return undefined;
     return isForbiddenWriteNameUnderRoot(target, folder) || isGuardedProjectWrite(target, workingDirectory, folder) ? undefined : folder;
   } catch {
     return undefined;
   }
+}
+
+interface HtmlValidationPathResolution {
+  readonly candidatePath: string;
+  readonly canonicalPath: string | null;
+  readonly inWorkspace: boolean;
+  readonly canonicalWorkspace: string | null;
+  readonly reason?: 'missing_path' | 'not_found' | 'outside_workspace' | 'symlink_escape' | 'sensitive_path';
+}
+
+/**
+ * Resolve and validate an HTML path for `validate_html_in_app` using `realpathSync`.
+ * Shared by authorization (`ToolExecutor` / `permissionRequestBuilder` / `folderGrant`)
+ * and execution (`validateHtmlInApp`) so approval and file reads bind the exact same canonical target.
+ */
+export function resolveHtmlValidationPath(
+  rawPath: unknown,
+  cwd: string,
+  workspaceRoot: string | undefined,
+): HtmlValidationPathResolution {
+  const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!trimmed) {
+    return {
+      candidatePath: '',
+      canonicalPath: null,
+      inWorkspace: false,
+      canonicalWorkspace: null,
+      reason: 'missing_path',
+    };
+  }
+
+  const candidatePath = path.resolve(cwd, expandTilde(trimmed));
+  let lexicalWorkspace: string | null = null;
+  let canonicalWorkspace: string | null = null;
+  if (workspaceRoot) {
+    lexicalWorkspace = path.resolve(workspaceRoot);
+    try {
+      canonicalWorkspace = fs.realpathSync(lexicalWorkspace);
+    } catch {
+      try {
+        canonicalWorkspace = resolveCanonicalRunPath(lexicalWorkspace);
+      } catch {
+        canonicalWorkspace = lexicalWorkspace;
+      }
+    }
+  }
+
+  const lexicallyInside = Boolean(
+    canonicalWorkspace
+    && lexicalWorkspace
+    && (isPathWithinRoot(candidatePath, lexicalWorkspace) || isPathWithinRoot(candidatePath, canonicalWorkspace)),
+  );
+
+  let canonicalPath: string;
+  try {
+    canonicalPath = fs.realpathSync(candidatePath);
+  } catch {
+    return {
+      candidatePath,
+      canonicalPath: null,
+      inWorkspace: false,
+      canonicalWorkspace,
+      reason: canonicalWorkspace && !lexicallyInside ? 'outside_workspace' : 'not_found',
+    };
+  }
+
+  let canonicalHome: string;
+  try {
+    canonicalHome = fs.realpathSync(os.homedir());
+  } catch {
+    canonicalHome = path.resolve(os.homedir());
+  }
+
+  if (canonicalWorkspace) {
+    const canonicallyInside = isPathWithinRoot(canonicalPath, canonicalWorkspace);
+    if (!canonicallyInside) {
+      return {
+        candidatePath,
+        canonicalPath,
+        inWorkspace: false,
+        canonicalWorkspace,
+        reason: lexicallyInside ? 'symlink_escape' : 'outside_workspace',
+      };
+    }
+    if (!lexicallyInside) {
+      return {
+        candidatePath,
+        canonicalPath,
+        inWorkspace: false,
+        canonicalWorkspace,
+        reason: 'outside_workspace',
+      };
+    }
+    if (isSensitiveCredentialPath(canonicalPath, { homeDir: canonicalHome, projectRoot: canonicalWorkspace })) {
+      return {
+        candidatePath,
+        canonicalPath,
+        inWorkspace: false,
+        canonicalWorkspace,
+        reason: 'sensitive_path',
+      };
+    }
+    return {
+      candidatePath,
+      canonicalPath,
+      inWorkspace: true,
+      canonicalWorkspace,
+    };
+  }
+
+  if (isSensitiveCredentialPath(canonicalPath, { homeDir: canonicalHome })) {
+    return {
+      candidatePath,
+      canonicalPath,
+      inWorkspace: false,
+      canonicalWorkspace: null,
+      reason: 'sensitive_path',
+    };
+  }
+  return {
+    candidatePath,
+    canonicalPath,
+    inWorkspace: false,
+    canonicalWorkspace: null,
+  };
 }
 
 /**
@@ -232,21 +359,6 @@ export function resolveInWorkspaceHtmlValidationTarget(
   workspaceRoot: string | undefined,
 ): string | null {
   if (toolName !== 'validate_html_in_app') return null;
-  const rawPath = typeof params.htmlPath === 'string' ? params.htmlPath.trim() : '';
-  if (!rawPath || !workspaceRoot) return null;
-  try {
-    const lexicalWorkspace = path.resolve(workspaceRoot);
-    const canonicalWorkspace = resolveCanonicalRunPath(lexicalWorkspace);
-    const candidate = path.resolve(cwd, rawPath);
-    if (!isPathWithinRoot(candidate, lexicalWorkspace)) return null;
-    const resolved = resolveCanonicalRunPath(candidate);
-    if (!isPathWithinRoot(resolved, canonicalWorkspace)) return null;
-    const canonicalHome = resolveCanonicalRunPath(os.homedir());
-    if (isSensitiveCredentialPath(resolved, { homeDir: canonicalHome, projectRoot: canonicalWorkspace })) {
-      return null;
-    }
-    return resolved;
-  } catch {
-    return null;
-  }
+  const resolved = resolveHtmlValidationPath(params.htmlPath, cwd, workspaceRoot);
+  return resolved.inWorkspace ? resolved.canonicalPath : null;
 }

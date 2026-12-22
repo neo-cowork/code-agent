@@ -18,6 +18,7 @@ import { resolveToolPermissionClassification } from '../../src/host/tools/toolPe
 import { classifyUserBrowserTabAccess } from '../../src/host/permissions/shellDesktopAutomation';
 import { resolveBrowserActionEngine } from '../../src/host/tools/vision/browserEngineRouter';
 import {
+  resolveHtmlValidationPath,
   resolveInWorkspaceHtmlValidationTarget,
   saveFolder,
 } from '../../src/host/permissions/folderGrant';
@@ -30,15 +31,21 @@ import {
 } from '../../src/host/permissions/toolGrantStore';
 import { releaseRunGrantScope, resolveRunGrantScopeForLookup } from '../../src/host/permissions/runGrantScope';
 import { buildPermissionRequest } from '../../src/host/tools/permissionRequestBuilder';
+import { ToolExecutor } from '../../src/host/tools/toolExecutor';
+import { validateToolInputSchema } from '../../src/host/tools/toolSchemaValidator';
+import { convertToolsToClaude, convertToolsToOpenAI } from '../../src/host/model/providers/shared';
+import { jsonSchema } from 'ai';
 import { createTask, clearTasks } from '../../src/host/services/planning/taskStore';
 import { isHiddenParamEntry, getToolParamLabel } from '../../src/shared/i18n/toolParamLabels';
 import {
   executeValidateHtmlInApp,
   resetValidateHtmlLoopGuardForTests,
+  validateHtmlInAppModule,
 } from '../../src/host/plugins/builtin/browserControl/validateHtmlInApp';
+import { validateHtmlInAppSchema } from '../../src/host/plugins/builtin/browserControl/validateHtmlInApp.schema';
 import { OrchestratorPermissionIsland } from '../../src/host/agent/orchestratorPermissions';
 import { notificationService } from '../../src/host/services/infra/notificationService';
-import type { AppSettings, PermissionRequest, ToolDefinition } from '../../src/shared/contract';
+import type { AppSettings, PermissionRequest, RequestPermissionResult, ToolDefinition } from '../../src/shared/contract';
 
 vi.mock('../../src/host/services/inAppValidationService', () => ({
   IN_APP_VALIDATION_UNAVAILABLE: 'IN_APP_VALIDATION_UNAVAILABLE',
@@ -260,6 +267,46 @@ describe('P1-A Approval semantics, permission classification, and safety boundar
           `echo hi > ${realWriteTarget}`,
         ),
       ).toBe(realWriteTarget);
+
+      // M2 regression: same basename in a DIFFERENT directory must NEVER match /bin/ps or another target
+      expect(
+        sandboxDeniedWritePath(
+          'bash: /bin/ps: Operation not permitted',
+          `ps -axo pid,command > ${path.join(tempRoot, 'ps')}`,
+          workspaceDir,
+        ),
+      ).toBeUndefined();
+      expect(
+        sandboxDeniedWritePath(
+          'bash: /bin/ps: Operation not permitted',
+          'echo ok > ./ps && /bin/ps',
+          workspaceDir,
+        ),
+      ).toBeUndefined();
+      const sameBasenameDiagnosis = diagnoseSandboxDenial({
+        failureText: 'bash: /bin/ps: Operation not permitted',
+        sandboxed: true,
+        workingDirectory: workspaceDir,
+        command: `ps > ${path.join(tempRoot, 'ps')}`,
+      });
+      expect(sameBasenameDiagnosis).toContain('/bin/ps');
+      expect(sameBasenameDiagnosis).toContain('并非写入');
+      expect(
+        sandboxDeniedWritePath(
+          `bash: ${path.join(tempRoot, 'b', 'out.txt')}: Operation not permitted`,
+          `echo hi > ${path.join(tempRoot, 'a', 'out.txt')}`,
+          workspaceDir,
+        ),
+      ).toBeUndefined();
+      // Relative redirect resolves against workingDirectory and matches full canonical path
+      const relTarget = path.join(workspaceDir, 'rel-out.txt');
+      expect(
+        sandboxDeniedWritePath(
+          `bash: ${relTarget}: Operation not permitted`,
+          'echo hi > ./rel-out.txt',
+          workspaceDir,
+        ),
+      ).toBe(relTarget);
     });
   });
 
@@ -354,7 +401,8 @@ describe('P1-A Approval semantics, permission classification, and safety boundar
         ),
       ).toBeNull();
 
-      // Approving once mints run-scoped grant for that exact file (never permanent)
+      // B2: plain `allow` is strictly single-use and NEVER mints a run grant.
+      // Only an explicit `allow_run` on a verified in-workspace target mints `tool_grant:run`.
       const fullReq: PermissionRequest = {
         id: 'perm-html-1',
         tool: 'validate_html_in_app',
@@ -367,15 +415,29 @@ describe('P1-A Approval semantics, permission classification, and safety boundar
       expect(canAlwaysAllow(fullReq)).toBe(false);
       recordHumanGrant('allow', fullReq);
       const scopeKey = resolveRunGrantScopeForLookup({ sessionId: 'html-session', runId: 'run-1' });
-      expect(scopeKey).toBe('run:run-1');
-      expect(matchToolGrant('html-session', 'validate_html_in_app', target!, undefined, undefined, scopeKey)).toBe('run');
-      expect(matchToolGrant('html-session', 'validate_html_in_app', path.join(workspaceDir, 'other.html'), undefined, undefined, scopeKey)).toBeNull();
+      expect(matchToolGrant('html-session', 'validate_html_in_app', target!, undefined, undefined, scopeKey)).toBeNull();
+      expect(listToolGrants()).toEqual([]);
+
+      // Untargeted / outside-workspace / forceConfirm / 24h tier must NEVER mint any grant
+      recordHumanGrant('allow_run', { ...fullReq, details: {} });
+      recordHumanGrant('allow_run', { ...fullReq, forceConfirm: true });
+      recordHumanGrant('allow_24h', fullReq);
+      expect(listToolGrants()).toEqual([]);
+
+      // Explicit `allow_run` mints run-scoped grant for that exact canonical file only
+      recordHumanGrant('allow_run', fullReq);
+      const boundScopeKey = resolveRunGrantScopeForLookup({ sessionId: 'html-session', runId: 'run-1' });
+      expect(boundScopeKey).toBe('run:run-1');
+      expect(matchToolGrant('html-session', 'validate_html_in_app', target!, undefined, undefined, boundScopeKey)).toBe('run');
+      expect(matchToolGrant('html-session', 'validate_html_in_app', path.join(workspaceDir, 'other.html'), undefined, undefined, boundScopeKey)).toBeNull();
       expect(listToolGrants().every((g) => g.tier === 'run')).toBe(true);
 
       // Consecutive identical repeat on unmodified file is short-circuited
       const ctx = {
         sessionId: 'html-session',
         runId: 'run-1',
+        workspace: workspaceDir,
+        workingDir: workspaceDir,
         abortSignal: new AbortController().signal,
         logger: { debug() {}, info() {}, warn() {}, error() {} },
       } as never;
@@ -396,6 +458,269 @@ describe('P1-A Approval semantics, permission classification, and safety boundar
       const third = await executeValidateHtmlInApp({ htmlPath: htmlFile, steps }, ctx, canUseTool);
       expect(third.ok).toBe(true);
       expect(canUseTool).toHaveBeenCalledTimes(2);
+    });
+
+    it('B2: enforces single-use allow vs explicit allow_run through ToolExecutor and blocks symlink/path swaps at read time', async () => {
+      const htmlFile = path.join(workspaceDir, 'app.html');
+      const otherHtml = path.join(workspaceDir, 'other.html');
+      const outsideHtml = path.join(tempRoot, 'secret-outside.html');
+      fs.writeFileSync(htmlFile, '<html><body><h1>App v1</h1></body></html>');
+      fs.writeFileSync(otherHtml, '<html><body><h1>Other</h1></body></html>');
+      fs.writeFileSync(outsideHtml, '<html><body><h1>SECRET</h1></body></html>');
+
+      const asked: PermissionRequest[] = [];
+      let nextDecision: 'allow' | 'allow_run' = 'allow';
+      const dispatchedArgs: Array<Record<string, unknown>> = [];
+
+      const executor = new ToolExecutor({
+        workingDirectory: workspaceDir,
+        forcePermissionHandler: false,
+        ledgerOrigin: 'desktop',
+        appToolDefinition: {
+          name: validateHtmlInAppSchema.name,
+          description: validateHtmlInAppSchema.description,
+          inputSchema: validateHtmlInAppSchema.inputSchema,
+          requiresPermission: true,
+          permissionLevel: validateHtmlInAppSchema.permissionLevel,
+        } as ToolDefinition,
+        dispatchTool: async (_name, params, context) => {
+          dispatchedArgs.push({ ...params });
+          const protoResult = await executeValidateHtmlInApp(
+            params,
+            {
+              sessionId: context.sessionId ?? 'html-session',
+              runId: context.runId,
+              workspace: workspaceDir,
+              workingDir: workspaceDir,
+              abortSignal: new AbortController().signal,
+              logger: { debug() {}, info() {}, warn() {}, error() {} },
+            } as never,
+            async () => ({ allow: true as const }),
+          );
+          return protoResult.ok
+            ? { success: true, output: protoResult.output }
+            : { success: false, error: protoResult.error, metadata: { code: protoResult.code } };
+        },
+        requestPermission: (async (request: PermissionRequest) => {
+          asked.push(request);
+          recordHumanGrant(nextDecision, {
+            ...request,
+            id: `req-${asked.length}`,
+            timestamp: Date.now(),
+            runId: 'run-1',
+          });
+          return { approved: true, approvalSource: 'user' } satisfies RequestPermissionResult;
+        }) as never,
+      });
+      executor.setAuditEnabled(false);
+
+      const step1 = [{ label: 'step 1', action: { type: 'wait', ms: 10 } }];
+      const step2 = [{ label: 'step 2', action: { type: 'wait', ms: 20 } }];
+      const step3 = [{ label: 'step 3', action: { type: 'wait', ms: 30 } }];
+
+      // 1) Relative path resolves against executionCwd (NOT process.cwd()) to the exact canonical path
+      nextDecision = 'allow';
+      const firstRun = await executor.execute(
+        'validate_html_in_app',
+        { htmlPath: 'app.html', steps: step1 },
+        { sessionId: 'html-session', runId: 'run-1' },
+      );
+      expect(firstRun.success).toBe(true);
+      expect(asked).toHaveLength(1);
+      expect(asked[0].details.htmlPath).toBe(htmlFile);
+      expect(asked[0].details.path).toBe(htmlFile);
+      expect(asked[0].details.standingGrantTarget).toBe(htmlFile);
+      expect(dispatchedArgs[0].htmlPath).toBe(htmlFile);
+
+      // 2) Because user clicked plain `allow` (once), a second call MUST ask again
+      nextDecision = 'allow_run';
+      const secondRun = await executor.execute(
+        'validate_html_in_app',
+        { htmlPath: 'app.html', steps: step2 },
+        { sessionId: 'html-session', runId: 'run-1' },
+      );
+      expect(secondRun.success).toBe(true);
+      expect(asked).toHaveLength(2);
+
+      // 3) Because the second call chose explicit `allow_run`, a third call on the SAME file reuses the run grant
+      const thirdRun = await executor.execute(
+        'validate_html_in_app',
+        { htmlPath: 'app.html', steps: step3 },
+        { sessionId: 'html-session', runId: 'run-1' },
+      );
+      expect(thirdRun.success).toBe(true);
+      expect(asked).toHaveLength(2);
+
+      // 4) A different file in workspace still requires approval
+      nextDecision = 'allow';
+      const otherRun = await executor.execute(
+        'validate_html_in_app',
+        { htmlPath: otherHtml, steps: step1 },
+        { sessionId: 'html-session', runId: 'run-1' },
+      );
+      expect(otherRun.success).toBe(true);
+      expect(asked).toHaveLength(3);
+
+      // 5) Outside-workspace file and symlink escape are rejected before asking
+      const escapeLink = path.join(workspaceDir, 'escape-exec.html');
+      fs.symlinkSync(outsideHtml, escapeLink);
+      const outsideRes = await executor.execute(
+        'validate_html_in_app',
+        { htmlPath: outsideHtml, steps: step1 },
+        { sessionId: 'html-session', runId: 'run-1' },
+      );
+      expect(outsideRes.success).toBe(false);
+      expect(outsideRes.metadata?.code).toBe('RUN_WORKSPACE_BOUNDARY');
+      const escapeRes = await executor.execute(
+        'validate_html_in_app',
+        { htmlPath: escapeLink, steps: step1 },
+        { sessionId: 'html-session', runId: 'run-1' },
+      );
+      expect(escapeRes.success).toBe(false);
+      expect(escapeRes.metadata?.code).toBe('RUN_WORKSPACE_BOUNDARY');
+      expect(asked).toHaveLength(3);
+
+      // 6) TOCTOU symlink swap DURING approval is caught before reading the file
+      const swapTarget = path.join(workspaceDir, 'toctou.html');
+      fs.writeFileSync(swapTarget, '<html><body>safe</body></html>');
+      const ctx = {
+        sessionId: 'html-session',
+        runId: 'run-toctou',
+        workspace: workspaceDir,
+        workingDir: workspaceDir,
+        abortSignal: new AbortController().signal,
+        logger: { debug() {}, info() {}, warn() {}, error() {} },
+      } as never;
+      const toctouOutside = await executeValidateHtmlInApp(
+        { htmlPath: 'toctou.html', steps: step1 },
+        ctx,
+        async (_tool, approvedInput) => {
+          expect(approvedInput.htmlPath).toBe(swapTarget);
+          // Attacker swaps the approved file with a symlink pointing outside workspace
+          fs.unlinkSync(swapTarget);
+          fs.symlinkSync(outsideHtml, swapTarget);
+          return { allow: true as const };
+        },
+      );
+      expect(toctouOutside.ok).toBe(false);
+      expect(toctouOutside.code).toBe('PERMISSION_DENIED');
+
+      // 7) TOCTOU swap of an in-workspace symlink to a DIFFERENT in-workspace file is also blocked
+      const inWsLink = path.join(workspaceDir, 'link-in-ws.html');
+      fs.symlinkSync(htmlFile, inWsLink);
+      expect(resolveHtmlValidationPath(inWsLink, workspaceDir, workspaceDir).canonicalPath).toBe(htmlFile);
+      const toctouRedirect = await executeValidateHtmlInApp(
+        { htmlPath: inWsLink, steps: step1 },
+        ctx,
+        async (_tool, approvedInput) => {
+          expect(approvedInput.htmlPath).toBe(htmlFile);
+          fs.unlinkSync(inWsLink);
+          fs.symlinkSync(otherHtml, inWsLink);
+          return { allow: true as const };
+        },
+      );
+      expect(toctouRedirect.ok).toBe(false);
+      expect(toctouRedirect.code).toBe('PERMISSION_DENIED');
+    });
+
+    it('I8: serializes complete validate_html_in_app action schema across OpenAI/StepCanvas/Anthropic/AI SDK and blocks repeated invalid calls', async () => {
+      const toolDef: ToolDefinition = {
+        name: validateHtmlInAppModule.schema.name,
+        description: validateHtmlInAppModule.schema.description,
+        inputSchema: validateHtmlInAppModule.schema.inputSchema,
+        requiresPermission: true,
+        permissionLevel: validateHtmlInAppModule.schema.permissionLevel,
+      };
+
+      // OpenAI / StepCanvas / OpenRouter normalization must expose action properties and required ['type']
+      const [openAiTool] = convertToolsToOpenAI([toolDef]);
+      const openAiAction = (openAiTool.function.parameters as {
+        properties: { steps: { items: { properties: { action: Record<string, unknown> } } } };
+      }).properties.steps.items.properties.action;
+      expect(openAiAction.type).toBe('object');
+      expect(openAiAction.required).toEqual(['type']);
+      expect(openAiAction.additionalProperties).toBe(false);
+      const openAiActionProps = openAiAction.properties as Record<string, { type?: string; enum?: string[] }>;
+      expect(openAiActionProps.type?.enum).toEqual(['click', 'click-selector', 'hover', 'type', 'press', 'wait']);
+      expect(Object.keys(openAiActionProps).sort()).toEqual(['key', 'ms', 'selector', 'text', 'type', 'x', 'y']);
+
+      // Anthropic serialization preserves the full action schema
+      const [claudeTool] = convertToolsToClaude([toolDef]);
+      const claudeAction = (claudeTool.input_schema as {
+        properties: { steps: { items: { properties: { action: Record<string, unknown> } } } };
+      }).properties.steps.items.properties.action;
+      expect(claudeAction.required).toEqual(['type']);
+      expect(Object.keys(claudeAction.properties as Record<string, unknown>).sort()).toEqual([
+        'key', 'ms', 'selector', 'text', 'type', 'x', 'y',
+      ]);
+
+      // AI SDK jsonSchema wrapper (used by aiSdkAdapter.buildTools) preserves full properties
+      const aiSdkSchema = jsonSchema(
+        openAiTool.function.parameters as unknown as Parameters<typeof jsonSchema>[0],
+      );
+      const aiSdkAction = (aiSdkSchema.jsonSchema as {
+        properties: { steps: { items: { properties: { action: Record<string, unknown> } } } };
+      }).properties.steps.items.properties.action;
+      expect(aiSdkAction.required).toEqual(['type']);
+      expect(Object.keys(aiSdkAction.properties as Record<string, unknown>).sort()).toEqual([
+        'key', 'ms', 'selector', 'text', 'type', 'x', 'y',
+      ]);
+
+      // Schema validator catches empty `{}` action and accepts all 6 valid action shapes
+      const emptyActionIssues = validateToolInputSchema(validateHtmlInAppSchema.inputSchema, {
+        htmlPath: '/ws/game.html',
+        steps: [{ label: 'broken', action: {} }],
+      });
+      expect(emptyActionIssues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ field_path: 'steps[0].action.type', category: 'missing_required' }),
+        ]),
+      );
+      const validIssues = validateToolInputSchema(validateHtmlInAppSchema.inputSchema, {
+        htmlPath: '/ws/game.html',
+        steps: [
+          { action: { type: 'click', x: 100, y: 200 } },
+          { action: { type: 'click-selector', selector: '#start' } },
+          { action: { type: 'hover', x: 50, y: 60 } },
+          { action: { type: 'type', text: 'hello' } },
+          { action: { type: 'press', key: 'ArrowRight' } },
+          { action: { type: 'wait', ms: 150 } },
+        ],
+      });
+      expect(validIssues).toEqual([]);
+
+      // Repeated identical invalid args are circuit-broken so empty `{}` action cannot spin 3 times
+      const htmlFile = path.join(workspaceDir, 'game.html');
+      fs.writeFileSync(htmlFile, '<html><body><button id="start">Go</button></body></html>');
+      const ctx = {
+        sessionId: 'html-session',
+        runId: 'run-invalid-loop',
+        workspace: workspaceDir,
+        workingDir: workspaceDir,
+        abortSignal: new AbortController().signal,
+        logger: { debug() {}, info() {}, warn() {}, error() {} },
+      } as never;
+      const canUseTool = vi.fn(async () => ({ allow: true as const }));
+
+      const badPayload = { htmlPath: htmlFile, steps: [{ label: 'empty action', action: {} }] };
+      const firstBad = await executeValidateHtmlInApp(badPayload, ctx, canUseTool);
+      expect(firstBad.ok).toBe(false);
+      expect(firstBad.code).toBe('INVALID_ARGS');
+
+      const secondBad = await executeValidateHtmlInApp(badPayload, ctx, canUseTool);
+      expect(secondBad.ok).toBe(false);
+      expect(secondBad.code).toBe('DUPLICATE_INVALID_ARGS');
+      expect(canUseTool).not.toHaveBeenCalled();
+
+      // Missing action-specific operand (e.g. click-selector without selector) is also rejected & loop-guarded
+      const missingSelector = { htmlPath: htmlFile, steps: [{ action: { type: 'click-selector' } }] };
+      const miss1 = await executeValidateHtmlInApp(missingSelector, ctx, canUseTool);
+      expect(miss1.ok).toBe(false);
+      expect(miss1.code).toBe('INVALID_ARGS');
+      const miss2 = await executeValidateHtmlInApp(missingSelector, ctx, canUseTool);
+      expect(miss2.ok).toBe(false);
+      expect(miss2.code).toBe('DUPLICATE_INVALID_ARGS');
+      expect(canUseTool).not.toHaveBeenCalled();
     });
   });
 
@@ -472,10 +797,19 @@ describe('P1-A Approval semantics, permission classification, and safety boundar
   });
 
   describe('5. System temp folder grant guard and terminal pending-approval cleanup (NEO-083/033)', () => {
-    it('refuses permanent folderGrant for /tmp paths when workspace is outside /tmp, while keeping outside-workspace ask', async () => {
+    it('refuses permanent folderGrant for any outside-workspace /tmp path even when workspace itself is under /tmp (M1)', async () => {
       const homeWorkspace = path.join(os.homedir(), '.neo-test-workspace-nonexistent');
       expect(saveFolder('/tmp/tide-archive-work/render_tide.py', homeWorkspace)).toBeUndefined();
       expect(saveFolder(path.join(os.tmpdir(), 'tide-archive-work', 'render_tide.py'), homeWorkspace)).toBeUndefined();
+
+      // M1 regression: when workspace is /tmp/a, another temp dir /tmp/b MUST NOT receive a permanent folderGrant
+      expect(saveFolder('/tmp/b/render_tide.py', '/tmp/a')).toBeUndefined();
+      expect(saveFolder('/tmp/a-sibling/render_tide.py', '/tmp/a')).toBeUndefined();
+      expect(saveFolder(path.join(os.tmpdir(), 'b', 'render_tide.py'), path.join(os.tmpdir(), 'a'))).toBeUndefined();
+      expect(saveFolder(path.join(tempRoot, 'other', 'file.py'), workspaceDir)).toBeUndefined();
+      // Inside the current /tmp workspace itself is not blocked as outside-workspace temp
+      const inWorkspaceSub = path.join(workspaceDir, 'sub');
+      expect(saveFolder(path.join(inWorkspaceSub, 'file.py'), workspaceDir)).toBe(inWorkspaceSub);
 
       // Still asks (never auto-approves /tmp write in default mode)
       const classifier = new PermissionClassifier({ enableLlm: false });

@@ -36,7 +36,7 @@ import {
 } from '../permissions/cuaSensitiveStep';
 import { resolveBrowserSessionGrant, stripBrowserGrantFields } from '../permissions/browserSessionGrant';
 import { commandGrantKey, commandGrantTarget } from '../permissions/commandGrantTarget';
-import { commandFolder, resolveInWorkspaceHtmlValidationTarget, saveFolder } from '../permissions/folderGrant';
+import { commandFolder, resolveHtmlValidationPath, resolveInWorkspaceHtmlValidationTarget, saveFolder } from '../permissions/folderGrant';
 import { resolveSandboxNetworkPolicy } from '../sandbox/networkPolicy';
 import { isLocalConnectorCreate, isNativeReadOnlyConnectorTool } from '../permissions/connectorToolAccess';
 import { CONNECTOR_EXTERNAL_WRITE_RULE } from './connectorTokenWrite';
@@ -999,6 +999,24 @@ export class ToolExecutor {
         toolCallId: options.currentToolCallId,
       });
       params = stripped.params as Record<string, unknown>;
+    }
+
+    if (executionToolName === 'validate_html_in_app' && typeof params.htmlPath === 'string' && params.htmlPath.trim()) {
+      const htmlWorkspaceRoot = this.writeWorkspaceRoot ?? this.runtimeWorkspace;
+      const htmlResolution = resolveHtmlValidationPath(params.htmlPath, this.executionCwd, htmlWorkspaceRoot);
+      if (
+        htmlResolution.reason === 'outside_workspace'
+        || htmlResolution.reason === 'symlink_escape'
+        || htmlResolution.reason === 'sensitive_path'
+      ) {
+        return {
+          success: false,
+          error: `validate_html_in_app cannot read HTML outside the current workspace: ${params.htmlPath}`,
+          metadata: { code: 'RUN_WORKSPACE_BOUNDARY' },
+        };
+      }
+      const boundHtmlPath = htmlResolution.canonicalPath ?? htmlResolution.candidatePath;
+      if (boundHtmlPath) params = { ...params, htmlPath: boundHtmlPath };
     }
 
     // Bash 的 working_directory 是命令真实执行基准；所有相对路径安全判断必须复用它。

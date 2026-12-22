@@ -57,7 +57,7 @@ export function classifyShellDesktopAutomation(
   return null;
 }
 
-export interface UserBrowserTabAccessMatch {
+interface UserBrowserTabAccessMatch {
   semantic: 'user-browser-tab-automation';
   browser: string;
 }

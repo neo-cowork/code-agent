@@ -408,6 +408,26 @@ describe('sandboxDeniedWritePath', () => {
     expect(sandboxDeniedWritePath("chmod: changing permissions of '/x': Read-only file system")).toBeUndefined();
     expect(sandboxDeniedWritePath('chmod: Unable to change file mode on foo: Operation not permitted')).toBeUndefined();
   });
+
+  it('matches shell redirection targets by full normalized path rather than basename alone', () => {
+    // Same basename in a different directory must not misclassify /bin/ps exec denial as a redirect write
+    expect(
+      sandboxDeniedWritePath('bash: /bin/ps: Operation not permitted', 'ps -axo pid,command > /tmp/output/ps', '/work'),
+    ).toBeUndefined();
+    expect(
+      sandboxDeniedWritePath('bash: /bin/ps: Operation not permitted', 'echo ok > ./ps && /bin/ps', '/work'),
+    ).toBeUndefined();
+    expect(
+      sandboxDeniedWritePath('bash: /tmp/b/out.txt: Operation not permitted', 'echo hi > /tmp/a/out.txt', '/work'),
+    ).toBeUndefined();
+    // Exact full path or canonical /tmp -> /private/tmp match still recognizes real redirects
+    expect(
+      sandboxDeniedWritePath('bash: /work/out.txt: Operation not permitted', 'echo hi > ./out.txt', '/work'),
+    ).toBe('/work/out.txt');
+    expect(
+      sandboxDeniedWritePath('bash: /private/tmp/real-out.txt: Operation not permitted', 'echo hi > /tmp/real-out.txt', '/work'),
+    ).toBe('/private/tmp/real-out.txt');
+  });
 });
 
 // Raw stderr from the in-repo real fixtures (screenshotFailureCause / appleScriptFailure tests)

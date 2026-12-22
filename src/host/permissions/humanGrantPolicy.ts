@@ -94,12 +94,14 @@ export function recordHumanGrant(
   if (response === 'allow_run') noteRunScopedApproval(request);
   // 与聊天卡 hideStandingGrants 等价的收口：可编辑写回工具 / forceConfirm / 无 target 的 external
   // 只能一次性放行，两档工具授权（run/24h）一律不铸，避免收件箱点击放大成全局免审。
+  // validate_html_in_app 仅允许显式 allow_run 且必须绑定工作区内规范目标（绝不铸 24h 或无目标通配授权）。
   if (
     (response === 'allow_run' || response === 'allow_24h')
     && (
       isEditableTool(request.tool)
       || request.forceConfirm === true
       || (isExternalSideEffectTool(request.tool) && !request.details?.standingGrantTarget)
+      || (request.tool === 'validate_html_in_app' && (response === 'allow_24h' || !request.details?.standingGrantTarget))
     )
   ) {
     logger.warn('Tier grant refused for editable/forceConfirm/untargeted-external request: treated as allow once', {
@@ -120,22 +122,6 @@ export function recordHumanGrant(
   }
   const identity = connectorToolGrantIdentity(request.tool, request.details?.standingGrantTarget ?? null);
   if (!identity) return;
-  // In-app isolated HTML validation: once the user explicitly approves validating a specific
-  // in-workspace HTML file, remember it for the remainder of the current run only (never permanent,
-  // never outside workspace) so repeated validation passes on the same file do not nag the user.
-  if (
-    request.tool === 'validate_html_in_app'
-    && response === 'allow'
-    && request.forceConfirm !== true
-    && request.sessionId
-    && identity.target
-  ) {
-    const scope = resolveOrBindRunGrantScopeForRequest(request);
-    if (scope) {
-      mintToolRunGrant(request.sessionId, identity.tool, identity.target, now, scope);
-    }
-    return;
-  }
   const app = request.details?.targetApp;
   const cuaBundleBound = Boolean(app && isCuaBundleTarget(request.tool, app));
   if (response === 'allow_session' && request.sessionId) {
@@ -158,7 +144,7 @@ export function recordHumanGrant(
         requestId: request.id,
       });
     } else {
-      mintToolRunGrant(request.sessionId, identity.tool, identity.target, undefined, scope);
+      mintToolRunGrant(request.sessionId, identity.tool, identity.target, now, scope);
     }
   } else if (response === 'allow_24h' && !app?.name) {
     const scoped = usesCommand24hGrant(request.tool);

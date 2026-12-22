@@ -12,6 +12,7 @@ import { aggregateEditArgsText } from '../../shared/utils/editToolArgs';
 import type { ValidationResult } from '../security';
 import { isRunPathInsideWorkspace, type RunContext } from '../runtime/runContext';
 import { resolveWorkspacePath } from '../runtime/workspaceScope';
+import { resolveHtmlValidationPath } from '../permissions/folderGrant';
 import { connectorWritePermissionRequest } from './connectorTokenWrite';
 import { eventReplyPermissionRequest } from './eventReplySession';
 import { buildTerminalApprovalPreview } from './modules/terminal/terminalApprovalPreview';
@@ -198,9 +199,9 @@ export function buildPermissionRequest(
       };
 
     case 'validate_html_in_app': {
-      const htmlPath = typeof params.htmlPath === 'string' && params.htmlPath.trim()
-        ? params.htmlPath.trim()
-        : undefined;
+      const workspaceRoot = context.runContext?.workspaceScope?.primaryRoot ?? context.runtimeWorkspace;
+      const resolvedHtml = resolveHtmlValidationPath(params.htmlPath, context.executionCwd, workspaceRoot);
+      const htmlPath = resolvedHtml.canonicalPath ?? (resolvedHtml.candidatePath || undefined);
       const stepCount = Array.isArray(params.steps) ? params.steps.length : 0;
       const targetName = htmlPath ? nodePath.basename(htmlPath) : 'HTML';
       return {
@@ -208,14 +209,16 @@ export function buildPermissionRequest(
         tool: tool.name,
         details: {
           ...params,
-          ...(htmlPath ? { path: htmlPath } : {}),
+          ...(htmlPath ? { htmlPath, path: htmlPath } : {}),
           action: 'validate_html_in_app',
           stepCount,
           ...sourceAttribution(htmlPath),
         },
         reason: `在应用内隔离预览框验证 ${targetName}（共 ${stepCount} 步交互检查）`,
         boundary: {
-          id: getFileBoundaryId(context, htmlPath, false, tool.name),
+          id: !htmlPath
+            ? 'file.project_read'
+            : (resolvedHtml.inWorkspace ? 'file.project_read' : 'file.external_read'),
           reason: '在应用内隔离预览中只读加载网页并验证交互。',
         },
       };
