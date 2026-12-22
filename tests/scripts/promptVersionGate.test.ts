@@ -42,7 +42,7 @@ beforeEach(() => {
   mkdirSync(join(builtinSchemaFile, '..'), { recursive: true });
   mkdirSync(join(versionFile, '..'), { recursive: true });
   copyFileSync(gateSource, join(scratch, 'scripts/check-prompt-version-bump.sh'));
-  copyFileSync(pathsSource, join(scratch, 'scripts/lib/prompt-change-paths.sh'));
+  writeFileSync(join(scratch, 'scripts/lib/prompt-change-paths.sh'), readFileSync(pathsSource, 'utf8').replace('PROMPT_RECEIPTS=1', 'PROMPT_RECEIPTS=0'));
 
   writeFileSync(
     schemaFile,
@@ -157,4 +157,27 @@ describe('check-prompt-version-bump.sh', () => {
     expect(result.status).toBe(1);
     expect(result.output).toContain('src/host/plugins/builtin/example/example.schema.ts');
   });
+});
+
+it('requires a new nonempty note in managed mode even with a legacy version bump', () => {
+  copyFileSync(pathsSource, join(scratch, 'scripts/lib/prompt-change-paths.sh'));
+  writeFileSync(schemaFile, "export const exampleSchema = { description: 'new' };");
+  writeFileSync(versionFile, "export const PROMPT_VERSION = 'sys-v2' as const;");
+  mkdirSync(join(scratch, 'docs/prompt-changes'), { recursive: true });
+  const note = join(scratch, 'docs/prompt-changes/ticket.md');
+  writeFileSync(note, '  ');
+  git('add', '.');
+  expect(runGate().status).toBe(1);
+  writeFileSync(note, 'Change visible tool description');
+  git('add', '.');
+  expect(runGate().status).toBe(0);
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git('commit', '-qm', 'update');
+  writeFileSync(schemaFile, "export const exampleSchema = { description: 'revised' };");
+  writeFileSync(note, 'Explain revised tool description');
+  git('add', '.');
+  expect(runGate().status).toBe(0);
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  expect(runGate().status).toBe(1);
+  expect(runGate('--base', 'HEAD~1', '--head', 'HEAD').status).toBe(0);
 });

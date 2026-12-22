@@ -53,7 +53,7 @@ export interface MemberRowSource {
   error?: string | null;
   failureCategory?: string | null;
   agent?: { error?: string | null };
-  record?: { runId?: string; error?: string | null; failureCategory?: string | null };
+  record?: { status?: import('@shared/contract/swarmTrace').SwarmRunAgentRecord['status']; runId?: string; error?: string | null; failureCategory?: string | null };
 }
 
 export interface AgentRow {
