@@ -9,6 +9,7 @@ const logger = createLogger('ApprovedRmSettlementTargets');
 interface RunTargets {
   files: Set<string>;
   directories: Set<string>;
+  uncertain?: string[][];
   privacyBlockedFiles?: Map<string, DeletePrivacyFolder>;
 }
 
@@ -19,9 +20,9 @@ export function recordApprovedRmSettlementTargets(
   runId: string | undefined,
   paths: readonly string[],
   source: 'approval' | 'unfinished_rm' | 'delete_failure' = 'approval',
-  options?: { includeDirectories?: boolean },
+  options?: { includeDirectories?: boolean; uncertain?: string[][] },
 ): void {
-  if (!sessionId || paths.length === 0) return;
+  if (!sessionId || (!paths.length && !options?.uncertain?.length)) return;
   const runs = targetsBySession.get(sessionId) ?? new Map<string | undefined, RunTargets>();
   const targets = runs.get(runId) ?? { files: new Set<string>(), directories: new Set<string>() };
   let otherRunFileCount = 0;
@@ -45,8 +46,18 @@ export function recordApprovedRmSettlementTargets(
       // Only track paths whose presence at record time is known.
     }
   }
+  // A relative failure after a conditional chdir has no safe retry path. Only a
+  // present-to-absent transition can show a subsequent removal, never an absent sibling.
+  const groups = targets.uncertain ??= [];
+  const before = groups.length;
+  for (const group of options?.uncertain ?? []) {
+    if (groups.length >= BACKGROUND_TASK_MAX_LEFTOVER_PATHS) break;
+    groups.push(group.filter((file) => {
+      try { return Boolean(lstatSync(file, { throwIfNoEntry: false })); } catch { return false; }
+    }));
+  }
   // Nothing new (no target left, already tracked, or at the cap): an already tracked run keeps its record.
-  if (targets.files.size + targets.directories.size === trackedBefore) return;
+  if (targets.files.size + targets.directories.size === trackedBefore && groups.length === before) return;
   runs.set(runId, targets);
   targetsBySession.set(sessionId, runs);
   logger.info('Approved rm settlement targets recorded', {
@@ -81,14 +92,14 @@ export function takeApprovedRmLeftovers(
   entry: 'web' | 'desktop' | 'delegated',
   check: boolean,
   includeDeleted = false,
-): { leftoverPaths: string[]; deletedPaths?: string[]; deletePrivacyFolder?: DeletePrivacyFolder } {
+): { unresolvedDelete?: boolean; leftoverPaths: string[]; deletedPaths?: string[]; deletePrivacyFolder?: DeletePrivacyFolder } {
   const runs = targetsBySession.get(sessionId);
   const targets = runs?.get(runId);
   if (!targets) return { leftoverPaths: [] };
   runs?.delete(runId);
   if (!runs?.size) targetsBySession.delete(sessionId);
   const candidates = new Set([...targets.files, ...(targets.privacyBlockedFiles?.keys() ?? []), ...targets.directories]);
-  const leftovers = check ? [...candidates].filter((path) => {
+  const remains = (path: string) => {
     try {
       lstatSync(path);
       return true;
@@ -96,13 +107,16 @@ export function takeApprovedRmLeftovers(
       const code = (error as NodeJS.ErrnoException).code;
       return code !== 'ENOENT' && code !== 'ENOTDIR';
     }
-  }) : [];
+  };
+  const leftovers = check ? [...candidates].filter(remains) : [];
+  const unresolvedDelete = check && targets.uncertain?.some((group) => group.every(remains));
   logger.info('Approved rm settlement targets consumed', { sessionId, runId, entry, checked: check, leftoverCount: leftovers.length });
   const deletePrivacyFolder = leftovers.slice(0, BACKGROUND_TASK_MAX_LEFTOVER_PATHS)
     .map((path) => targets.privacyBlockedFiles?.get(path)).find((folder) => folder !== undefined);
-  const deletedPaths = includeDeleted && check && leftovers.length === 0 && candidates.size > 0 ? [...candidates] : undefined;
+  const deletedPaths = includeDeleted && check && !unresolvedDelete && leftovers.length === 0 && candidates.size > 0 ? [...candidates] : undefined;
   return {
     leftoverPaths: leftovers,
+    ...(unresolvedDelete ? { unresolvedDelete } : {}),
     ...(deletedPaths ? { deletedPaths } : {}),
     ...(deletePrivacyFolder ? { deletePrivacyFolder } : {}),
   };

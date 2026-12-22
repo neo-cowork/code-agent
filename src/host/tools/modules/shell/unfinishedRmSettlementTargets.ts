@@ -51,21 +51,25 @@ interface DeleteInvocation {
   program: string;
   directory: string | undefined;
   anchors: Anchor[] | 'any';
+  possibleDirectories?: string[];
 }
 
 /** `glob`: the shell expands this word (see `shellWords`); any other word is the path itself, brackets and all. */
-function anchorFor(operand: string, directory: string | undefined, glob: boolean): Anchor | undefined {
+function anchorFor(operand: string, directory: string | undefined, glob: string | undefined): Anchor | undefined {
   const literal = operand.replace(/^~(?=\/|$)/, () => homedir());
   if (/[$`]/.test(literal) || (!path.isAbsolute(literal) && !directory)) return undefined;
   const resolved = path.resolve(directory ?? path.sep, literal);
-  if (glob && /[*?[]/.test(literal)) {
-    const source = resolved.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]').replace(/\[!/g, '[^');
-    try {
-      const pattern = new RegExp(`^${source}(?:/.*)?$`);
-      return (candidate) => pattern.test(candidate);
-    } catch {
-      // Not a pattern the shell can match either (an unmatched `[`): it passes the word on as typed.
-    }
+  if (glob) {
+    // The working directory itself is never part of the shell pattern.
+    const pattern = path.posix.normalize(glob);
+    return (candidate) => {
+      let relative = path.isAbsolute(glob) ? candidate : path.relative(directory ?? path.sep, candidate);
+      while (relative && relative !== path.dirname(relative)) {
+        if (path.posix.matchesGlob(relative, pattern)) return true;
+        relative = path.dirname(relative);
+      }
+      return false;
+    };
   }
   return (candidate) => candidate === resolved || candidate.startsWith(`${resolved}${path.sep}`);
 }
@@ -73,7 +77,7 @@ function anchorFor(operand: string, directory: string | undefined, glob: boolean
 interface ShellWord {
   value: string;
   /** Holds a glob character outside quotes; only such a word is expanded by the shell. */
-  glob: boolean;
+  glob: string | undefined;
 }
 
 /**
@@ -84,13 +88,19 @@ interface ShellWord {
 function shellWords(command: string, words: ShellWord[] = []): ShellWord[] {
   let value = '';
   let started = false;
+  let pattern = '';
   let glob = false;
+  const literal = (char: string) => {
+    value += char;
+    pattern += /[*?[\]]/.test(char) ? `[${char}]` : char;
+  };
   let script = false;
   let scriptNext = false;
   let quote: string | undefined;
   const end = () => {
     if (!started) return;
-    words.push({ value, glob });
+    words.push({ value, glob: glob ? pattern : undefined });
+    pattern = '';
     if (script) shellWords(value, words);
     scriptNext = /^(?:-[A-Za-z]*c|eval)$/.test(value);
     value = '';
@@ -106,7 +116,7 @@ function shellWords(command: string, words: ShellWord[] = []): ShellWord[] {
     }
     if (quote) {
       if (char === quote) quote = undefined;
-      else value += quote === '"' && char === '\\' && /[$`"\\]/.test(command[index + 1] ?? '') ? command[++index] : char;
+      else literal(quote === '"' && char === '\\' && /[$`"\\]/.test(command[index + 1] ?? '') ? command[++index] : char);
       continue;
     }
     if (!started && char === '#') {
@@ -123,38 +133,55 @@ function shellWords(command: string, words: ShellWord[] = []): ShellWord[] {
       script = scriptNext;
     }
     if (char === "'" || char === '"') quote = char;
-    else if (char === '\\') value += command[++index] ?? '';
+    else if (char === '\\') literal(command[++index] ?? '');
     else {
       glob ||= /[*?[]/.test(char);
       value += char;
+      pattern += char;
     }
   }
   end();
   return words;
 }
 
+/** Only a denied direct rm has no utility diagnostic. Keep approval parsing unchanged. */
+function refusedBracketTargets(command: string, cwd: string, result: ToolResult): string[] {
+  if (result.success || !(result.metadata?.executionStarted === false || /^(?:Denied|Blocked):/i.test(result.error ?? ''))) return [];
+  if (!command.includes('[')) return [];
+  const parsed = parseShellCommand(command);
+  const [first] = parsed.segments;
+  if (parsed.parsingFailed || !first || !['rm', '/bin/rm', '/usr/bin/rm'].includes(first.words[0])
+    || first.redirects.length || first.reads.length || ![null, ';', '\n'].includes(first.terminator)) return [];
+  const words = shellWords(command).slice(0, first.words.length);
+  if (words.length !== first.words.length || words.some(({ value }, index) => value !== first.words[index])) return [];
+  const operands = words.slice(words[1]?.value === '--' ? 2 : 1);
+  if (!operands.some(({ value, glob }) => !glob && value.includes('['))) return [];
+  return operands.filter(({ value, glob }) => value && !glob && !/^[-~]|[$`{}]/.test(value))
+    .map(({ value }) => path.resolve(cwd, value));
+}
+
 /** Operands of rm/unlink/rmdir; a variable operand (a loop's `"$f"`) can name anything. */
-function operandAnchors(args: readonly string[], directory: string | undefined, globs: readonly boolean[]): Anchor[] | 'any' {
+function operandAnchors(args: readonly string[], directory: string | undefined, globs: readonly (string | undefined)[]): Anchor[] | 'any' {
   const anchors: Anchor[] = [];
   let options = true;
   for (const [index, arg] of args.entries()) {
     if (options && arg === '--') { options = false; continue; }
     if (options && arg.startsWith('-') && arg !== '-') continue;
     if (/[$`]/.test(arg)) return 'any';
-    const anchor = anchorFor(arg, directory, globs[index] === true);
+    const anchor = anchorFor(arg, directory, globs[index]);
     if (anchor) anchors.push(anchor);
   }
   return anchors;
 }
 
 /** find's search roots (`.` when none is given); everything it reports lies under one of them. */
-function findRootAnchors(args: readonly string[], directory: string | undefined, globs: readonly boolean[]): Anchor[] {
+function findRootAnchors(args: readonly string[], directory: string | undefined, globs: readonly (string | undefined)[]): Anchor[] {
   const start = args.findIndex((arg) => !/^-[HLPEXdsx]+$/.test(arg));
   const rest = start < 0 ? [] : args.slice(start);
   const end = rest.findIndex((arg) => arg.startsWith('-') || arg === '(' || arg === '!');
   const roots = end < 0 ? rest : rest.slice(0, end);
   return (roots.length ? roots : ['.'])
-    .map((root, index) => anchorFor(root, directory, roots.length > 0 && globs[start + index] === true))
+    .map((root, index) => anchorFor(root, directory, roots.length ? globs[start + index] : undefined))
     .filter((anchor) => anchor !== undefined);
 }
 
@@ -217,7 +244,7 @@ function scriptAnchors(script: string, deletes: readonly RegExpExecArray[], dire
     .map((call) => callLiteral(script, call))
     .filter((literal): literal is string => literal !== undefined)
     // A string literal of the script is never expanded: `os.unlink('report[1].csv')` names that file.
-    .map((literal) => anchorFor(literal, directory, false))
+    .map((literal) => anchorFor(literal, directory, undefined))
     .filter((anchor) => anchor !== undefined);
 }
 
@@ -257,8 +284,29 @@ function commandDirectory(parsed: ParsedShellCommand, cwd: string): string | und
   return opens ? changeDirectory(cwd, first.words[1]) : undefined;
 }
 
+/** A bare top-level Python statement is the only proof of a directory change.
+ * Never infer the branch from a marker's state after the command finished. */
+function inlineDelete(script: string, node: boolean, directory: string | undefined): DeleteInvocation {
+  const code = scriptCode(script, node);
+  const deletes = [...code.matchAll(node ? NODE_DELETES : PYTHON_DELETES)];
+  const where = scriptDirectory(script, code, deletes, directory);
+  const change = !node && code.matchAll(SCRIPT_CHDIRS).next().value;
+  if (change && directory && where) {
+    const line = code.slice(code.lastIndexOf('\n', change.index) + 1, change.index);
+    const suffix = code.slice(change.index + change[0].length).split('\n', 1)[0];
+    if (!/^(?:\S[^:]*;\s*)?os\.$/.test(line) || !/^\s*(?:;|$)/.test(suffix)) {
+      const possibleDirectories = [directory, where];
+      return { program: 'python', directory: undefined, possibleDirectories,
+        anchors: possibleDirectories.flatMap((base) => scriptAnchors(script, deletes, base)) };
+    }
+  }
+  return { program: node ? 'node' : 'python', directory: where, anchors: scriptAnchors(script, deletes, where) };
+}
+
 /** Every run of a delete program in the command, read from the same parse the approval rules use. */
 function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
+  const heredoc = /^\s*(?:\S*\/)?python[\d.]*\s+(?:-\s*)?<<\s*(['"]?)(\w+)\1[ \t]*\n([\s\S]*?)\n\2\s*$/.exec(command);
+  if (heredoc) return [inlineDelete(heredoc[3], false, cwd)];
   const parsed = parseShellCommand(command);
   const directory = commandDirectory(parsed, cwd);
   const typed = shellWords(command);
@@ -270,7 +318,7 @@ function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
     // unlink 'report[1].csv'` lists a pattern, then unlinks the file). A word the parse rewrote is read as typed.
     let globs = words.map((word) => {
       const index = typed.findIndex((candidate, at) => at >= cursor && candidate.value === word);
-      if (index < 0) return false;
+      if (index < 0) return undefined;
       cursor = index + 1;
       return typed[index].glob;
     });
@@ -298,11 +346,7 @@ function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
       const script = args[args.findIndex((arg) => SCRIPT_FLAGS.has(arg)) + 1];
       const node = program === 'node';
       if (script && args.some((arg) => SCRIPT_FLAGS.has(arg))) {
-        const code = scriptCode(script, node);
-        const deletes = [...code.matchAll(node ? NODE_DELETES : PYTHON_DELETES)];
-        // A script that changes its own folder (`os.chdir`, `process.chdir`) names paths from there, not from the shell's.
-        const where = scriptDirectory(script, code, deletes, directory);
-        invocations.push({ program: node ? 'node' : 'python', directory: where, anchors: scriptAnchors(script, deletes, where) });
+        invocations.push(inlineDelete(script, node, directory));
       }
     }
   }
@@ -315,7 +359,7 @@ function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
  * none), only for a path that program was handed (a log line naming another file is not its failure),
  * and a relative path only where the program's directory is certain.
  */
-function reportedDeleteFailures(command: string, result: ToolResult, cwd: string): string[] {
+function reportedDeleteFailures(command: string, result: ToolResult, cwd: string, uncertain: string[][]): string[] {
   const invocations = deleteInvocations(command, cwd);
   if (invocations.length === 0) return [];
   const text = [result.output, result.error].filter((part): part is string => typeof part === 'string').join('\n');
@@ -329,6 +373,14 @@ function reportedDeleteFailures(command: string, result: ToolResult, cwd: string
     if (!failure || /no such file or directory/i.test(failure.reason)) continue;
     for (const invocation of invocations) {
       if (invocation.program !== failure.program) continue;
+      if (invocation.possibleDirectories && !path.isAbsolute(failure.reported)) {
+        const candidates = invocation.possibleDirectories.map((dir) => path.resolve(dir, failure.reported));
+        const anchors = invocation.anchors;
+        if (anchors !== 'any' && candidates.every((file) => anchors.some((anchor) => anchor(file)))) {
+          uncertain.push(candidates);
+          break;
+        }
+      }
       const resolved = path.isAbsolute(failure.reported)
         ? path.resolve(failure.reported)
         : invocation.directory && path.resolve(invocation.directory, failure.reported);
@@ -369,15 +421,17 @@ export function recordUnfinishedRmSettlementTargets(
   const workdir = call.arguments.working_directory;
   const cwd = typeof workdir === 'string' && workdir.trim() ? path.resolve(runCwd, workdir) : runCwd;
   if (/\brm\b/.test(command)) {
-    const { targets } = extractApprovedRmTargets(command.replace(RM_OPTION_WORDS, '$1$2'), cwd);
+    const normalized = command.replace(RM_OPTION_WORDS, '$1$2');
+    const targets = extractApprovedRmTargets(normalized, cwd).targets ?? refusedBracketTargets(normalized, cwd, result);
     if (targets?.length) {
       recordApprovedRmSettlementTargets(sessionId, runId, targets, 'unfinished_rm', {
         includeDirectories: result.success === false,
       });
     }
   }
-  const failed = reportedDeleteFailures(command, result, cwd);
-  if (failed.length) {
-    recordApprovedRmSettlementTargets(sessionId, runId, failed, 'delete_failure', { includeDirectories: true });
+  const uncertain: string[][] = [];
+  const failed = reportedDeleteFailures(command, result, cwd, uncertain);
+  if (failed.length || uncertain.length) {
+    recordApprovedRmSettlementTargets(sessionId, runId, failed, 'delete_failure', { includeDirectories: true, uncertain });
   }
 }
