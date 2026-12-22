@@ -54,7 +54,7 @@ vi.mock('../../../src/host/agent/runtime/contextAssembly', () => ({
 
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { createInferenceStream } from '../../../src/host/agent/runtime/contextAssembly/inferenceStream';
-import { addAndPersistMessage } from '../../../src/host/agent/runtime/contextAssembly/systemContextStack';
+import { addAndPersistMessage, STREAM_BREAK_SEGMENT_MARKER } from '../../../src/host/agent/runtime/contextAssembly/systemContextStack';
 
 function makeCtx(sessionId: string): any {
   return {
@@ -108,6 +108,36 @@ describe('systemContextStack.addAndPersistMessage', () => {
     expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
       type: 'message_delta', data: expect.objectContaining({ path: 'content', text: expect.stringContaining('[Next](!send)') }),
     }));
+  });
+
+  it('publishes and saves only the clean wake segment before B2 resumes, retaining a clean partial on error', async () => {
+    const ctx = makeCtx('wake-break');
+    const onEvent = vi.fn();
+    const turn = new TurnState();
+    ctx.generateId = () => 'partial';
+    Object.assign(ctx.runtime, { workingDirectory: '/trip', control: {}, turn, onEvent });
+    ctx.runtime.messages.push({
+      role: 'user', content: 'Report',
+      metadata: { relayedInput: { source: 'background-wake', taskId: 'trip' } },
+    });
+    const stream = createInferenceStream(ctx, [], new AbortController());
+    await stream.streamCallback('/trip/out.md [Next](!se');
+    await stream.streamCallback({ type: 'reconnecting', segment: 'b1', attempt: 1 });
+    await stream.streamCallback('nd)');
+    await stream.streamCallback({ type: 'reconnecting', segment: 'b2', attempt: 2 });
+    await stream.streamCallback({ type: 'stream_break' });
+    expect(onEvent.mock.calls.map(([event]) => event.type)).toEqual([
+      'stream_reconnecting', 'message_delta', 'stream_reconnecting',
+    ]);
+    expect(onEvent.mock.calls[1][0].data.text).toBe('out.md Next');
+    expect(sessionManagerState.addMessageToSession).toHaveBeenCalledWith('wake-break', expect.objectContaining({
+      content: 'out.md Next' + STREAM_BREAK_SEGMENT_MARKER,
+    }));
+    expect(turn.lastStreamedContent).toBe('');
+    await stream.streamCallback('/trip/more.md [Save](!add)');
+    stream.settle(false);
+    expect(turn.lastStreamedContent).toBe('more.md Save');
+    expect(onEvent).toHaveBeenCalledTimes(3);
   });
 
   it('cleans wake narration around tool calls without rewriting tool arguments or order', async () => {
