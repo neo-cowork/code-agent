@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SURFACE_USER_BROWSER_AGENT_ID, type SurfaceLiveFrameV1 } from '../../../../src/shared/contract/surfaceExecution';
 import { BROWSER_STAGE_VIEWPORT } from '../../../../src/shared/constants';
+import { SurfaceEventHub } from '../../../../src/host/services/surfaceExecution/SurfaceEventHub';
 import { SurfaceLiveStreamService } from '../../../../src/host/services/surfaceExecution/SurfaceLiveStreamService';
 
 const { startPageScreencast, warn } = vi.hoisted(() => ({ startPageScreencast: vi.fn(), warn: vi.fn() }));
@@ -26,7 +27,7 @@ let publishStep: ((event: { startedAt: number }) => void) | undefined;
 
 function buildRuntime(session: Record<string, unknown> | null) {
   return { sessions: { get: () => session }, events: {
-    subscribeOwned: (_subject: unknown, listener: typeof publishStep) => {
+    subscribe: (_sessionId: string, listener: typeof publishStep) => {
       publishStep = listener;
       return () => { publishStep = undefined; };
     },
@@ -400,6 +401,21 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
     expect(refresh).toHaveBeenCalledTimes(1);
     await service.stop(REQUEST.surfaceSessionId);
     expect(publishStep).toBeUndefined();
+  });
+
+  it('streams a page kept open after its run was cancelled, and still releases the capture', async () => {
+    const sessions = {
+      get: () => RUNNING_BROWSER_SESSION,
+      requireOwned: () => { throw new Error('Surface execution owner is not the active RunRegistry handle.'); },
+    } as never;
+    const service = new SurfaceLiveStreamService(
+      { sessions, events: new SurfaceEventHub(sessions) } as never, buildAdapter(), (frame) => published.push(frame),
+    );
+    expect(await service.start(REQUEST)).toMatchObject({ streaming: true });
+    emitFrame({ base64: 'KEPT', width: 320, height: 600, capturedAtMs: Date.now() });
+    expect(published.at(-1)?.dataUrl).toContain('KEPT');
+    await service.stop(REQUEST.surfaceSessionId);
+    expect(stop).toHaveBeenCalledTimes(1);
   });
 
   it('renews the picture of a quiet page before the card would call it expired', async () => {

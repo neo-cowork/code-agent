@@ -49,6 +49,20 @@ it('stays inline when the comparison runs in the background, stated or implied',
   ])))).toEqual([]);
 });
 
+it('stays inline when looking at the pages is work assigned to Neo or an assistant', () => {
+  const verbs = ['浏览', '访问', '看看', '看一下', '查看'];
+  expect(mismatches('inline', combine((tool, page) => verbs.flatMap(verb => [
+    `请委派助手${tool}${verb}${page}`,
+    `请委派助手${tool}${verb}${page}，只给我报价表`,
+    `请帮我${tool}${verb}${page}，整理套餐价格，只给我报价表`,
+    `请${tool}${verb}${page}，做完告诉我`,
+  ])))).toEqual([]);
+  expect(mismatches('show', combine((tool, page) => verbs.flatMap(verb => [
+    `请委派助手${tool}${verb}${page}，再把页面给我看`,
+    `请${tool}${verb}${page}，打开页面让我看，再整理报价表`,
+  ])))).toEqual([]);
+});
+
 it('reads English objects and places the same way', () => {
   const pages = ['these two pages', 'the two websites', 'both pricing pages'];
   const tools = ['', ' in my Chrome', ' using the Neo managed browser'];

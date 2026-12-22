@@ -24,7 +24,6 @@ import {
   getSurfaceExecutionRuntime,
   type SurfaceExecutionRuntime,
 } from './SurfaceExecutionRuntime';
-import { subjectFor } from './surfaceRuntimeHelpers';
 
 // B1-R·R1：把 agent 正在操作的托管浏览器页面实时画面推给 renderer。
 //
@@ -234,7 +233,7 @@ export class SurfaceLiveStreamService {
       renewing = true;
       void handle.refresh().finally(() => { renewing = false; });
     };
-    const unsubscribe = this.runtime.events.subscribeOwned(subjectFor(session), (event) => {
+    const unsubscribe = this.runtime.events.subscribe(request.surfaceSessionId, (event) => {
       stepStartedAtMs = event.startedAt;
       renew();
     });

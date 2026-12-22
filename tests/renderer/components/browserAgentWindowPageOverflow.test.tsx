@@ -64,7 +64,7 @@ beforeEach(() => {
   }) }) };
   service = new SurfaceLiveStreamService(
     { sessions: { get: () => ({ conversationId: 'session-a', surface: 'browser' }) },
-      events: { subscribeOwned: () => () => undefined } } as never,
+      events: { subscribe: () => () => undefined } } as never,
     { findBindingBySurfaceSessionId: () => ({ browserService: {
       isRunning: () => true, getActiveTab: () => ({ page }),
     } }) } as never,

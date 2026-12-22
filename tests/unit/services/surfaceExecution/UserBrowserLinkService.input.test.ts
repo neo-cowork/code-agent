@@ -257,7 +257,7 @@ describe('SurfaceLiveStreamService.start first-frame buffer', () => {
             state: 'running',
           }),
         },
-        events: { subscribeOwned: () => () => undefined },
+        events: { subscribe: () => () => undefined },
       } as never,
       {
         findBindingBySurfaceSessionId: () => ({

@@ -6,7 +6,7 @@ export type BrowserIntent = 'none' | 'inline' | 'show';
 // asked for in another clause, never answers for a different verb's object.
 
 type ObjectKind = 'page' | 'link' | 'aspect' | 'data' | 'unknown';
-type Wish = 'view' | 'arrange' | 'visual-compare' | 'analysis' | 'compare' | 'declined' | 'other';
+type Wish = 'view' | 'look' | 'arrange' | 'visual-compare' | 'analysis' | 'compare' | 'declined' | 'other';
 
 const union = (...parts: RegExp[]) => new RegExp(parts.map(part => part.source).join('|'), 'i');
 
@@ -26,12 +26,17 @@ const CLAUSE_BREAK = /[,，。！？;；!?\n]|\.(?=\s|$)|\b(?:but|then)\b|(?:并
 const SIDE_BY_SIDE = /并排|并列|一左一右|(?:放|摆|排)(?:在|到|成)?(?:一起|一块儿?|一排)|[同分]屏|同时(?:看到?|展示|显示|打开)|side[ -]by[ -]side(?: of)?|next to each other|\btile\b|\bon screen at once/i;
 const FOR_USER = /(?:给|让|供)我(?:自己|再|先|来)?(?:确认|核对|检查|过目|过一遍|[看瞧瞅](?:一眼|一下|[看瞧瞅])?)/i;
 const OPEN = /打开|点开|调出来?|(?:拉|弹|亮|开)出来|标注|批注|验收|\bopen(?! (?:tabs|pages|links)\b)|\bannotate|\binspect|\bpull up|\bbring up|\bsign off(?: on)?/i;
-const SHOW = /展示|显示|呈现|查看|浏览(?!器)|[看瞧瞅](?:一下|一眼|一看|[看瞧瞅])|[看瞧瞅](?!板|法|来|起来|到|好)|\bshow|\bview(?!s\b)|\bdisplay|\blook at|\bsee\b|\breview/i;
+const SHOW = /展示|显示|呈现|\bshow|\bdisplay/i;
+// Whoever is told to look may be the assistant doing its work, so LOOK asks for less than SHOW.
+// “浏览” and “访问” are always the work itself, so they are not listed.
+const LOOK = /查看|[看瞧瞅](?:一下|一眼|一看|[看瞧瞅])|[看瞧瞅](?!板|法|来|起来|到|好)|\bview(?!s\b)|\blook at|\bsee\b|\breview/i;
+const VIEWS = /查看|\b(?:re)?view\b/i;
+const USER_LOOKS = /(?<![帮给替为])我(?:们|自己|想要?|要|也|再|就|先|来|还|能|可以|亲自|\s)*$|\bi(?:'d| would)? (?:want|need|like) to\s*$|\b(?:let me|can i|i'll)\s*$/i;
 const COMPARE = /(?:对照|对比|比较|比对|对着|比(?:一比|一下|比|着))着?(?:分析)?|\bcompare|\bcontrast|\b(?:comparative analysis|comparison) of/i;
 const ANALYZE = /分析|\banaly[sz]e/i;
 const EXPLICIT_COMPARE = /分析|\banaly[sz]/i;
 // In “打开的页面” or “tabs I have open” the verb describes the noun and asks for nothing.
-const VERB = new RegExp(`(?:${union(SIDE_BY_SIDE, FOR_USER, OPEN, SHOW, COMPARE, ANALYZE).source})(?!的|过的|了的|着的)`, 'gi');
+const VERB = new RegExp(`(?:${union(SIDE_BY_SIDE, FOR_USER, OPEN, SHOW, LOOK, COMPARE, ANALYZE).source})(?!的|过的|了的|着的)`, 'gi');
 const DESCRIBES_NOUN = /(?:have|had|currently|already|is|are|left|kept|my|the|these|those|two|both|all)\s+$/i;
 const NEGATOR = /(?:不要|不用|不必|无需|别|不需要|没必要|\b(?:don't|do not|never|no need to|without))\s*(?:再|自动|直接|急着|为我|auto[- ]?)?$/i;
 const IN_BACKGROUND = /后台|\bin the background\b|without opening/i;
@@ -65,7 +70,7 @@ function nounKind(noun: string): ObjectKind {
 }
 
 function readObject(raw: string): { kind: ObjectKind; relation: boolean; namesPage: boolean } {
-  let text = trimFiller(raw).replace(/(?<=>.*)\s+(?:that|which|i|you|we|they|so)\s.*$/i, '');
+  let text = trimFiller(raw).replace(/(?<=>.*)\s+(?:that|which|i|you|we|they|so|while|before|after)\s.*$/i, '');
   const namesPage = /<(?:page|url)>/.test(text);
   let relation = false;
   // English names the object before its place: “prices on the pages”, “differences between the pages”.
@@ -131,6 +136,8 @@ function readClause(clause: string, topic: string): Wish[] {
     const { kind, relation, namesPage } = readObject(object);
     const sideBySide = SIDE_BY_SIDE.test(run.text);
     const compares = COMPARE.test(run.text);
+    const forUser = SHOW.test(run.text) || FOR_USER.test(run.text)
+      || (LOOK.test(run.text) && USER_LOOKS.test(clause.slice(0, run.start)));
     const page = kind === 'page' || kind === 'link';
     const pagePart = page || (kind === 'unknown' && namesPage);
     if (negated) return compares || kind === 'data' ? 'other' : 'declined';
@@ -141,15 +148,16 @@ function readClause(clause: string, topic: string): Wish[] {
     }
     // Pages put side by side stay the object even when a data point follows the verb.
     if (sideBySide && (pagePart || kind === 'aspect' || readObject(preposed).kind === 'page')) {
-      return SHOW.test(run.text) || FOR_USER.test(run.text) ? 'view' : 'arrange';
+      return forUser || LOOK.test(run.text) ? 'view' : 'arrange';
     }
-    if (kind === 'aspect') return compares || ANALYZE.test(run.text) ? 'visual-compare' : 'view';
+    if (kind === 'aspect') return compares || ANALYZE.test(run.text) ? 'visual-compare' : forUser ? 'view' : 'look';
     if (compares) {
-      if (page && (FOR_USER.test(run.text) || SHOW.test(run.text))) return 'view';
+      if (page && forUser) return 'view';
+      if (page && LOOK.test(run.text)) return 'look';
       if (pagePart && (relation || EXPLICIT_COMPARE.test(run.text))) return 'analysis';
       return kind === 'page' ? 'compare' : 'other';
     }
-    if (SHOW.test(run.text) || FOR_USER.test(run.text)) return page ? 'view' : 'other';
+    if (forUser || LOOK.test(run.text)) return !page ? 'other' : forUser ? 'view' : 'look';
     return page && relation ? 'analysis' : 'other';
   });
 }
@@ -170,7 +178,7 @@ const SITE_TASK = /(?:用|启动|通过|在|去|上|到|从).{0,12}<(?:browser|p
 // “去京东查”, “在 12306 上看看”: a named platform. Local containers are excluded.
 const PLATFORM_TASK = /(?<![\u4e00-\u9fff])(?:请|帮我|麻烦|你)*(?:去|上|到|从|在)\s*(?!.{0,10}(?:文件|目录|桌面|本地|电脑|表格|合同|项目|代码|仓库|ppt|幻灯|图片|相册|日历|邮[件箱]|笔记|附件|群|会议|知识库|上面|下面|这里|草稿|word|excel))[^，。,\s的]{1,6}\s*[^，。,\s的]{0,8}?(?:查|搜|核实|(?<=上)(?:看|找|填|订|买|抢|比))/i;
 const OPERATION = /下载(?!文件夹|目录|好的|下来的)|填(?:写|报)?.{0,8}表|查(?:看|询)?.{0,4}订单|\b(?:download|fill (?:in |out )?(?:the |a )?form|check (?:my )?orders?|(?:use|using|via|in) (?:the |a |my )?(?:neo )?(?:managed )?<browser>)/i;
-const TOUCHES_PLACE = union(COMPARE, SHOW, OPEN, /整理|汇总|提取|列出/);
+const TOUCHES_PLACE = union(COMPARE, SHOW, LOOK, OPEN, /整理|汇总|提取|列出/);
 
 export function browserIntent(prompt: string): BrowserIntent {
   const text = prompt.replace(URL_NAME, '<url>').replace(CHROME_NAME, '<browser>')
@@ -187,18 +195,21 @@ export function browserIntent(prompt: string): BrowserIntent {
   });
 
   const background = IN_BACKGROUND.test(text) || DELEGATED.test(text);
+  const wantsResult = RESULT.test(text) || ONLY_RESULT.test(text);
   if (namesPlace && !KEEP_VIEW.test(text)) {
     if (wishes.includes('view')) return 'show';
     const busy = KEEPS_WORKING.test(text);
     if (!busy && wishes.includes('arrange')) return 'show';
+    const stepInOtherWork = background || RESEARCH.test(text) || TELL_LATER.test(text);
+    // “看看官网，整理报价” describes how to gather the result, while “查看” names viewing as the task.
+    const gathers = ONLY_RESULT.test(text) || (RESULT.test(text) && !VIEWS.test(text));
+    if (!busy && !stepInOtherWork && !gathers && wishes.includes('look')) return 'show';
     // A comparison is a request to look only while the user asks for the comparison itself.
     if (!busy && !wishes.includes('declined') && !ONLY_RESULT.test(text)) {
       if (wishes.includes('visual-compare')) return 'show';
-      const stepInOtherWork = background || RESEARCH.test(text) || TELL_LATER.test(text);
       if (!stepInOtherWork && (wishes.includes('analysis') || (wishes.includes('compare') && !RESULT.test(text)))) return 'show';
     }
   }
-  const wantsResult = RESULT.test(text) || ONLY_RESULT.test(text);
   if (namesPlace && (wantsResult || background || TOUCHES_PLACE.test(text))) return 'inline';
   if (COMPARE.test(text) && PRICE.test(text) && wantsResult) return 'inline';
   return SITE_TASK.test(text) || PLATFORM_TASK.test(text) || OPERATION.test(text) ? 'inline' : 'none';

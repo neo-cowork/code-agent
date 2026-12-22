@@ -189,6 +189,14 @@ export const SHOW_REQUESTS = [
   'I need to annotate the press page, so open it up',
   'View our profile page in the browser with me',
   'May I see the finished blog page?',
+  // Browsing assigned to Neo is work. Looking is a request only when the user is the one who looks.
+  '请打开官网给我看，再整理报价表',
+  '请委派助手打开官网，我想看一下页面',
+  '我想看看这个页面，再给我一份总结',
+  '对比看看这两个页面',
+  '请浏览官网，再把页面给我看',
+  'Let me see the page, then give me a summary',
+  'I want to see the page while the assistant works',
 ];
 
 /** The browser is a means. The card stays in the conversation and the right rail is untouched. */
@@ -347,6 +355,20 @@ export const INLINE_REQUESTS = [
   'Get a sub-agent to compare course fees across three university sites',
   'I\'m busy with payroll, so handle the comparison of the two bank sites on your own',
   'Compare how both sites describe the refund process, summary only, nothing on my screen',
+  // Browsing assigned to Neo is work. Looking is a request only when the user is the one who looks.
+  '请委派助手浏览三家供应商的官网，只给我报价表',
+  '请帮我浏览官网，整理套餐价格，只给我报价表',
+  '请委派助手浏览这两个页面',
+  '请浏览三家供应商的官网',
+  '请委派助手看看这两个页面，完成后告诉我',
+  '请委派助手查看三家供应商的官网，整理报价',
+  '请委派助手查看官网的布局，写成报告',
+  '帮我看看这两个官网，整理成一份报价表',
+  '调研时看看这三个网站，给我结论',
+  '对比查看这两个网站，只给我结论',
+  'Have an assistant review the three vendor sites and return only a price table',
+  'Delegate to an assistant to look at these two pages',
+  'Look at the two vendor websites and give me a price table',
 ];
 
 /** No browser involved. Ordinary background work may still reveal its task tab. */
