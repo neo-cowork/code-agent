@@ -80,6 +80,14 @@ describe('standing app grant integrity during a parked password hand-back', () =
       isMeta: true, source: 'system' as const, content: address,
       metadata: { memberInput: { memberId: 'shop', memberName: 'Shop', mode: 'supplement' as const } },
     } },
+    { name: 'loop body provided', window: plain, allowed: true, supplied: {
+      isMeta: true, source: 'system' as const, content: task + ' ' + address + '\n\nGenerated directives',
+      metadata: { loopUserPromptLength: (task + ' ' + address).length },
+    } },
+    { name: 'loop directives excluded', window: plain, allowed: false, supplied: {
+      isMeta: true, source: 'system' as const, content: task + '\n\n' + address,
+      metadata: { loopUserPromptLength: task.length },
+    } },
     { name: 'system input excluded', window: plain, allowed: false, supplied: {
       isMeta: true, source: 'system' as const, content: address,
     } },

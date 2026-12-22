@@ -25,6 +25,12 @@ async function appearedInSession(sessionId: string | undefined, value: string): 
             && automation.sourceSessionId === sessionId && automation.handoffPrompt === message.content
             && contains(message.content);
         }
+        const length = message.metadata?.loopUserPromptLength;
+        if (length !== undefined) {
+          // Loop turns stay hidden. Never search instructions appended by buildTurnPrompt.
+          return message.isMeta && Number.isSafeInteger(length) && length > 0
+            && message.content.startsWith('\n\n', length) && contains(message.content.slice(0, length));
+        }
         // Direct user follow-ups to a member are stored as hidden system-sourced rows.
         const directUser = !message.isMeta && (!message.source || message.source === 'user');
         if (!directUser && !message.metadata?.memberInput) return false;
