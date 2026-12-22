@@ -31,6 +31,10 @@ afterEach(async () => {
   await rm(config.root, { recursive: true, force: true });
 });
 
+function routeResponse(status: number) {
+  return { status: () => status, dispose: vi.fn() };
+}
+
 async function setup(exportRole = 'button') {
   const conversationId = 'sample';
   const siteOrigin = 'https://example.org';
@@ -58,7 +62,7 @@ async function setup(exportRole = 'button') {
   const abort = vi.fn();
   const fulfill = vi.fn();
   const fallback = vi.fn();
-  const fetchRequest = vi.fn(async () => ({ status: () => 302, dispose: vi.fn() }));
+  const fetchRequest = vi.fn(async () => routeResponse(302));
   let route: (r: Route) => Promise<void>;
   const settings = { rows: 9, origin: siteOrigin, socket: false, method: 'POST', destination: siteOrigin, allowed: true, mixed: false };
   const page = Object.assign(new EventEmitter(), {
@@ -177,7 +181,7 @@ it.each([
   fetchRequest.mockImplementationOnce(async () => {
     await delay(DEMO_TRIAL.pollMs * 3);
     if (mode === 'failure') throw new Error('offline');
-    return { status: () => 302, dispose: vi.fn() };
+    return routeResponse(302);
   });
   const result = await run();
   expect(result.passed).toBe(false);
@@ -189,7 +193,7 @@ it.each([
 it('reports a blocked POST even alongside a successful GET', async () => {
   const { run, settings, fetchRequest, fulfill, abort } = await setup();
   settings.mixed = true;
-  fetchRequest.mockResolvedValueOnce({ status: () => 200, dispose: vi.fn() });
+  fetchRequest.mockResolvedValueOnce(routeResponse(200));
   const result = await run();
   expect(fulfill).toHaveBeenCalledOnce();
   expect(abort).toHaveBeenCalledOnce();
