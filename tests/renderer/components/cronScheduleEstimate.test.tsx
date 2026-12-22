@@ -98,6 +98,7 @@ const cases = [
 afterEach(() => {
   cleanup();
   getRecentExecutions.mockReset();
+  vi.useRealTimers();
 });
 
 function EditableChatCard({ initialDraft }: { initialDraft: PendingScheduleDraft }) {
@@ -165,7 +166,7 @@ it('updates the estimate when the chat time edit is applied without refetching h
   expect(getRecentExecutions).toHaveBeenCalledTimes(1);
 });
 
-function EditableCronFields({ runsOn }: { runsOn: CronJobDraft['runsOn'] }) {
+function EditableCronFields({ runsOn, initial }: { runsOn: CronJobDraft['runsOn']; initial?: Partial<CronJobDraft> }) {
   const [fields, setFields] = useState<CronJobDraft>({
     ...createDefaultCronJobDraft(),
     scheduleType: 'cron',
@@ -173,6 +174,7 @@ function EditableCronFields({ runsOn }: { runsOn: CronJobDraft['runsOn'] }) {
     cronTimezone: 'UTC',
     runsOn,
     actionType: 'agent',
+    ...initial,
   });
   const setField = <K extends keyof CronJobDraft,>(key: K, value: CronJobDraft[K]) => {
     setFields((current) => ({ ...current, [key]: value }));
@@ -201,5 +203,97 @@ it('preserves the high-frequency highlight for shell actions without claiming mo
     label: 'Run estimate',
     value: 'About 720 runs/day',
     hint: 'Shorter intervals make this task run more often.',
+  });
+});
+
+// Daylight saving: croner enumerates real run times, so in a zone that changes its clocks the gaps
+// around the change differ by an hour. The estimate must describe the wall-clock pattern instead.
+const LOS_ANGELES = 'America/Los_Angeles';
+const UNKNOWN_COST = 'cost cannot be estimated up front. Any charges are based on actual usage';
+const SHORTEST_GAP_NOTE = 'based on the shortest gap between runs';
+const losAngeles = (expression: string) => ({ type: 'cron', expression, timezone: LOS_ANGELES }) as const;
+
+const daylightSavingCases = [
+  { name: 'weekly Monday 09:00 before the spring change', now: '2026-12-22T12:00:00Z', expression: '0 9 * * 1', history: [], value: `Less than one run/day · ${UNKNOWN_COST}` },
+  { name: 'daily 09:00 across the spring change', now: '2027-03-10T12:00:00Z', expression: '0 9 * * *', history: [], value: `About 1 run/day · ${UNKNOWN_COST}` },
+  { name: 'daily 09:00 across the autumn change', now: '2027-11-03T12:00:00Z', expression: '0 9 * * *', history: [], value: `About 1 run/day · ${UNKNOWN_COST}` },
+  { name: 'twice daily across the spring change', now: '2027-03-10T12:00:00Z', expression: '0 9,21 * * *', history: [], value: `About 2 runs/day · ${UNKNOWN_COST}` },
+  { name: 'every four hours across the spring change', now: '2027-03-13T12:00:00Z', expression: '0 */4 * * *', history: [], value: `About 6 runs/day · ${UNKNOWN_COST}` },
+  { name: 'every six hours across the spring change', now: '2027-03-13T12:00:00Z', expression: '0 */6 * * *', history: [], value: `About 4 runs/day · ${UNKNOWN_COST}` },
+  // paidHistory's median run cost is $0.20, so six runs a day cost $1.20.
+  { name: 'every four hours costs six times the median run cost', now: '2027-03-13T12:00:00Z', expression: '0 */4 * * *', history: paidHistory, value: 'About 6 runs/day · about $1.2000/day' },
+  { name: 'every five hours keeps the note because its gaps really alternate', now: '2027-03-13T12:00:00Z', expression: '0 */5 * * *', history: [], value: `At most about 6 runs/day, ${SHORTEST_GAP_NOTE} · ${UNKNOWN_COST}` },
+  { name: 'weekdays keep the note because the weekend gap is longer', now: '2026-12-22T12:00:00Z', expression: '0 9 * * 1-5', history: [], value: `At most about 1 run/day, ${SHORTEST_GAP_NOTE} · ${UNKNOWN_COST}` },
+  { name: 'monthly keeps the note because months differ in length', now: '2026-12-22T12:00:00Z', expression: '0 9 1 * *', history: [], value: `Less than one run/day, ${SHORTEST_GAP_NOTE} · ${UNKNOWN_COST}` },
+];
+
+const confirmationCards = [
+  { path: 'chat confirmation', attr: 'data-schedule-row', card: (pending: PendingScheduleDraft) =>
+    <ScheduleConfirmCard draft={pending} confirming={false} onConfirm={noop} onDismiss={noop} /> },
+  { path: 'form confirmation', attr: 'data-pending-routine-row', card: (pending: PendingScheduleDraft) =>
+    <PendingRoutineRestate input={{ ...pending.input, runsOn: pending.input.runsOn ?? 'local' }} confirming={false} onConfirm={noop} onBack={noop} /> },
+];
+
+function pinClock(now: string) {
+  // Only Date is faked, so React's scheduler and testing-library polling keep running.
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(now) });
+}
+
+describe('schedule estimate in a daylight-saving time zone', () => {
+  it.each(daylightSavingCases)('confirmation rows: $name', ({ now, expression, history, value }) => {
+    pinClock(now);
+    const estimate = buildScheduleConfirmRows(draft(losAngeles(expression)), en.scheduleConfirm, 'en', undefined, history)
+      .find((row) => row.key === 'estimate');
+    expect(estimate?.value).toBe(value);
+    expect(estimate?.hint).toBeUndefined();
+  });
+
+  it('confirmation rows: Chinese copy for weekly Monday 09:00 carries no shortest-gap note', () => {
+    pinClock('2026-12-22T12:00:00Z');
+    const estimate = buildScheduleConfirmRows(draft(losAngeles('0 9 * * 1')), zh.scheduleConfirm, 'zh', undefined, [])
+      .find((row) => row.key === 'estimate');
+    expect(estimate?.value).toBe('不到每天一次 · 无法提前估算费用，如需付费则按实际用量计');
+  });
+
+  it.each(confirmationCards.flatMap((entry) => daylightSavingCases.map((scenario) => ({ ...entry, ...scenario }))))(
+    '$path: $name', async ({ attr, card, now, expression, history, value }) => {
+      pinClock(now);
+      getRecentExecutions.mockResolvedValue(history);
+      const view = render(card(draft(losAngeles(expression))));
+      await act(async () => {});
+      const row = view.container.querySelector<HTMLElement>(`[${attr}="estimate"]`);
+      expect(row).not.toBeNull();
+      expect(await within(row!).findByText(value)).toBeTruthy();
+      expect(row!.classList.contains('bg-amber-500/10')).toBe(false);
+    },
+  );
+
+  it.each(confirmationCards)('$path: an unknown time zone shows no estimate and does not throw', async ({ attr, card }) => {
+    pinClock('2026-12-22T12:00:00Z');
+    getRecentExecutions.mockResolvedValue(paidHistory);
+    const pending = draft({ type: 'cron', expression: '0 9 * * 1', timezone: 'Nope/Zone' });
+    expect(buildScheduleConfirmRows(pending, en.scheduleConfirm, 'en', undefined, paidHistory)
+      .find((row) => row.key === 'estimate')).toBeUndefined();
+    const view = render(card(pending));
+    await act(async () => {});
+    expect(view.container.querySelector(`[${attr}="estimate"]`)).toBeNull();
+  });
+
+  it('custom cron preview: weekly has no note, monthly keeps it, an unknown time zone shows no estimate', () => {
+    pinClock('2026-12-22T12:00:00Z');
+    const view = render(<EditableCronFields runsOn="local" initial={{ cronExpression: '0 9 * * 1', cronTimezone: LOS_ANGELES }} />);
+    fireEvent.click(view.getByTestId('cron-use-custom'));
+    const preview = view.getByTestId('cron-custom-preview');
+    expect(within(preview).getByText('Less than one run/day')).toBeTruthy();
+    expect(preview.textContent).not.toContain(SHORTEST_GAP_NOTE);
+
+    fireEvent.change(view.getByDisplayValue('0 9 * * 1'), { target: { value: '0 9 1 * *' } });
+    expect(within(preview).getByText(`Less than one run/day, ${SHORTEST_GAP_NOTE}`)).toBeTruthy();
+
+    fireEvent.change(view.getByDisplayValue('0 9 1 * *'), { target: { value: '0 */4 * * *' } });
+    expect(within(preview).getByText('About 6 runs/day')).toBeTruthy();
+
+    fireEvent.change(view.getByDisplayValue(LOS_ANGELES), { target: { value: 'Nope/Zone' } });
+    expect(view.getByTestId('cron-custom-preview').textContent).not.toMatch(/runs?\/day/);
   });
 });
