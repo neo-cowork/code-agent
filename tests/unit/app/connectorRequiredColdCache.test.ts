@@ -7,6 +7,7 @@
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
+import { buildWorkbenchCapabilityContextLines } from '../../../src/host/app/workbenchTurnContext';
 import { AgentAppServiceImpl } from '../../../src/host/app/agentAppService';
 import { getSessionManager } from '../../../src/host/services';
 import {
@@ -203,6 +204,19 @@ describe('agentAppService.sendMessage → connector_required（真实缓存模�
       type: 'connector_required',
       data: { connectors: [{ id: 'feishu', source: 'selected', reason: 'not_connected' }] },
     });
+    const guidance = taskManager.startTask.mock.calls[0][3].turnSystemContext.join('\n');
+    expect(guidance).toContain('连接完成后应用会自动继续');
+    expect(guidance).not.toContain('重新发送刚才的请求');
+  });
+
+  it('keeps the two recovery instructions separate in a mixed Web turn', () => {
+    replaceCliConnectorConnectionStatusCache([
+      { id: 'feishu', connected: false, lostReason: 'cli_not_logged_in' },
+      { id: 'tmeet', connected: false },
+    ]);
+    const lines = buildWorkbenchCapabilityContextLines({ selectedConnectorIds: ['feishu', 'tmeet'] });
+    expect(lines.find(line => line.includes('feishu'))).toContain('重新发送刚才的请求');
+    expect(lines.find(line => line.includes('tmeet'))).toContain('连接完成后应用会自动继续');
   });
 
   it.each([
@@ -222,6 +236,22 @@ describe('agentAppService.sendMessage → connector_required（真实缓存模�
       type: 'connector_required',
       data: { connectors: [{ id: 'feishu', source: 'selected', reason: 'lost_login', lostCode: lostReason }] },
     });
+    const guidance = taskManager.startTask.mock.calls[0][3].turnSystemContext.join('\n');
+    expect(guidance).toContain('重新发送刚才的请求');
+    expect(guidance).not.toContain('连接完成后应用会自动继续');
+  });
+
+  it('uses resend guidance for a lost expert connector too', async () => {
+    replaceCliConnectorConnectionStatusCache([{ id: 'feishu', connected: false, lostReason: 'cli_not_logged_in' }]);
+    resolveAgentMock.mockReturnValue({ id: 'writer', connectors: [{ id: 'feishu', level: 'core' }] });
+    await createService().sendMessage({
+      sessionId: 'session-1',
+      content: '读一下我最新的飞书消息',
+      context: { preferredAgentId: 'writer' },
+    });
+    const guidance = taskManager.startTask.mock.calls[0][3].turnSystemContext.join('\n');
+    expect(guidance).toContain('重新发送刚才的请求');
+    expect(guidance).not.toContain('连接完成后应用会自动继续');
   });
 
   it('stale 探测（超时/未分类失败复用旧值）→ 绝不出 lost_login，保持通用 not_connected', async () => {

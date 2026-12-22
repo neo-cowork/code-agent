@@ -1,3 +1,4 @@
+import { dispatchSessionCommand } from './jevFakeSession';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerBrowserJevRouteProbe } from '../../../../../src/shared/constants/jevQuestions';
 
@@ -1336,6 +1337,7 @@ function makePoolStubService() {
     navigate: vi.fn(async () => undefined),
     click: vi.fn(async () => undefined),
     getElementBoundingBox: vi.fn(async () => ({ x: 0, y: 0, width: 10, height: 10 })),
+    dispatchSessionCommand,
     captureJevPage: vi.fn(async () => emptySnapshot),
     getPageContent: vi.fn(async (): Promise<PageContent> => ({ url: 'http://127.0.0.1/page', title: 'Page', text: '' })),
     getDialogState: vi.fn(() => ({ pending: false })),
