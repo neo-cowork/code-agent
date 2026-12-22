@@ -54,7 +54,7 @@ import {
 } from '../../runtime/workspaceScope';
 import { resolveBackgroundWorkspaceAuthority } from '../../runtime/workspaceAuthority';
 import { ProjectSourceTrustError } from './projectSourceTrustError';
-import { ProjectUpdateError, healthyRemovedGitScope, sourceTrustFailureKind } from './projectUpdateError';
+import { ProjectUpdateError, healthyRemovedGitScope, requireSpaceDirectory, sourceTrustFailureKind } from './projectUpdateError';
 import { evaluateFolderTrust, setFolderTrust } from '../../security/folderTrustService';
 import { getProjectSourceGitStates } from '../git/gitStatusService';
 
@@ -468,6 +468,7 @@ export class ProjectService {
 
     if (requestedWorkspacePath) {
       requireProjectWorkspaceAuthority(requestedWorkspacePath, 'create a Project Space');
+      await requireSpaceDirectory(requestedWorkspacePath);
       const workspacePath = canonicalizeWorkspacePath(requestedWorkspacePath);
       // 创建即信任：信任门先行，撞已有项目的早退分支同样先过门再升级
       await this.ensureFolderTrustForSpaceCreation(workspacePath, 'create-space', input.trustAcknowledged);

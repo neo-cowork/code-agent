@@ -88,6 +88,7 @@ export interface PrepareToolOperationInput {
 }
 
 export interface DurableCheckpointInput {
+  teamHandoffs?: readonly import('../agent/agentTeamDurableTypes').TeamHandoff[];
   runId: string;
   attempt: number;
   owner: RunOwnerLease;
@@ -347,6 +348,7 @@ export class DurableRunKernel implements RunKernelAdapter {
       createdAt: input.now,
     };
     return stores.commit({
+      teamHandoffs: input.teamHandoffs,
       runId: input.runId,
       attempt: input.attempt,
       expectedOwnerEpoch: input.owner.epoch,

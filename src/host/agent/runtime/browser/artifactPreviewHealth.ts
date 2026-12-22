@@ -1,25 +1,18 @@
-import { spawn, type ChildProcess } from 'child_process';
-import { mkdtemp, readFile, rm } from 'fs/promises';
-import { tmpdir } from 'os';
-import path from 'path';
-import {
-  buildSystemChromeCdpArgs,
-  findAvailablePort,
-  resolveBrowserProvider,
-  resolveCdpEndpointUrl,
-} from '../../../services/infra/browserProvider';
+import { readFile } from 'fs/promises';
+import { resolveBrowserProvider } from '../../../services/infra/browserProvider';
+import { runBrowserJob } from '../../../runtime/browserHost/client';
+import type { PreviewPayload } from '../../../runtime/browserHost/protocol';
+import { skippedArtifactPreviewHealth } from '../../../runtime/browserHost/previewSummary';
+import { BROWSER_HOST_TIMEOUTS } from '../../../../shared/constants/timeouts';
+import { diagnostic } from '../../../runtime/browserHost/protocol';
 import { acquireLaunchSlot, type LaunchSlot } from '../../../services/infra/playwrightLaunchSemaphore';
 import { ARTIFACT_PREVIEW_HEALTH } from '../../../../shared/constants/previewHealth';
 import { formatPreviewHealthMessage } from '../../../../shared/i18n/previewHealth';
 import { createLogger } from '../../../services/infra/logger';
 import { readPreviewHealthLocale } from './previewHealthLocale';
-import { waitForCdpEndpoint, stopChromeProcess } from './chromeProcess';
-import {
-  artifactFileUrl,
-  collectArtifactPreviewHealthDiagnosticsFromPage,
-  normalizeArtifactPreviewHealthDiagnostics,
-  type ArtifactPreviewHealthDiagnostics,
-  type ArtifactPreviewHealthOptions,
+import type {
+  ArtifactPreviewHealthDiagnostics,
+  ArtifactPreviewHealthOptions,
 } from './artifactPreviewHealthProbe';
 import {
   createArtifactPreviewHealthFinding,
@@ -30,7 +23,6 @@ import {
   isInAppArtifactPreviewHealthUnavailable,
   runInAppArtifactPreviewHealth,
 } from './inAppArtifactPreviewHealth';
-import { loadPlaywrightChromium } from './playwrightRuntime';
 
 const logger = createLogger('ArtifactPreviewHealth', { lane: 'browser' });
 
@@ -66,191 +58,40 @@ function getPreviewHealthLocale(options?: ArtifactPreviewHealthOptions): string 
   return options?.locale ?? readPreviewHealthLocale();
 }
 
-function skippedArtifactPreviewHealth(reason: string, locale?: string | null): ArtifactPreviewHealthSummary {
-  return {
-    attempted: false,
-    skipped: true,
-    passed: true,
-    findings: [],
-    failures: [],
-    checks: [formatPreviewHealthMessage('skipped', { reason }, locale)],
-  };
-}
-
 export async function runSelfStartedArtifactPreviewHealth(
   filePath: string,
   options: ArtifactPreviewHealthOptions = {},
+  run: (payload: PreviewPayload) => Promise<ArtifactPreviewHealthSummary> = payload =>
+    runBrowserJob('artifactPreviewHealth', payload, {
+      deadline: Date.now() + BROWSER_HOST_TIMEOUTS.job + payload.timeoutMs,
+    }),
 ): Promise<ArtifactPreviewHealthSummary> {
   const timeoutMs = options.timeoutMs ?? ARTIFACT_PREVIEW_HEALTH.TIMEOUT_MS;
   const viewports = options.viewports?.length ? options.viewports : ARTIFACT_PREVIEW_HEALTH.VIEWPORTS;
-  const initialViewport = viewports[0] ?? ARTIFACT_PREVIEW_HEALTH.VIEWPORTS[0];
   const mainElementSelectors = options.mainElementSelectors ?? ARTIFACT_PREVIEW_HEALTH.MAIN_ELEMENT_SELECTORS;
   const locale = getPreviewHealthLocale(options);
   const resolution = resolveBrowserProvider();
   if (resolution.provider === 'system-chrome-cdp' && (resolution.missingExecutable || !resolution.systemExecutable)) {
-    return skippedArtifactPreviewHealth(resolution.recommendedAction || 'System Chrome executable is missing.', locale);
+    return skippedArtifactPreviewHealth('System Chrome executable is missing.', locale);
   }
 
-  const checks: string[] = [];
-  let browser: import('playwright').Browser | null = null;
-  let chromeProcess: ChildProcess | null = null;
-  let profileDir: string | null = null;
-  let stderr = '';
-  let launchSlot: LaunchSlot | null = null;
-
+  let launchSlot: LaunchSlot | undefined;
   try {
-    const playwright = await loadPlaywrightChromium();
-    if (!playwright.ok || !playwright.chromium) {
-      return skippedArtifactPreviewHealth(playwright.error || 'Playwright package unavailable.', locale);
-    }
-
     launchSlot = await acquireLaunchSlot();
-    const { chromium } = playwright;
-    const startedAt = Date.now();
-    const remaining = () => Math.max(1200, timeoutMs - (Date.now() - startedAt));
-    let page: import('playwright').Page | null = null;
-
-    const cleanupSystemChromeAttempt = async () => {
-      await browser?.close().catch(() => undefined);
-      browser = null;
-      await stopChromeProcess(chromeProcess).catch(() => undefined);
-      chromeProcess = null;
-      if (profileDir) {
-        await rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
-        profileDir = null;
-      }
-    };
-
-    const launchSystemChromePage = async (launchResolution: typeof resolution) => {
-      const port = await findAvailablePort();
-      const healthProfileDir = await mkdtemp(path.join(tmpdir(), 'code-agent-artifact-preview-health-'));
-      profileDir = healthProfileDir;
-      const executable = launchResolution.systemExecutable;
-      if (launchResolution.missingExecutable || !executable) {
-        throw new Error(launchResolution.recommendedAction || 'System Chrome executable is missing.');
-      }
-      const chromeArgs = [
-        ...buildSystemChromeCdpArgs({
-          cdpPort: port,
-          profileDir: healthProfileDir,
-          headless: true,
-          viewport: { width: initialViewport.width, height: initialViewport.height },
-          mockKeychain: true,
-        }),
-        artifactFileUrl(filePath),
-      ];
-
-      const spawnedChrome = spawn(executable, chromeArgs, {
-        stdio: ['ignore', 'ignore', 'pipe'],
-      });
-      chromeProcess = spawnedChrome;
-      spawnedChrome.stderr?.on('data', (chunk) => {
-        stderr += String(chunk);
-        if (stderr.length > ARTIFACT_PREVIEW_HEALTH.STDERR_LIMIT) {
-          stderr = stderr.slice(-ARTIFACT_PREVIEW_HEALTH.STDERR_LIMIT);
-        }
-      });
-
-      await waitForCdpEndpoint(
-        port,
-        spawnedChrome,
-        Math.min(remaining(), ARTIFACT_PREVIEW_HEALTH.CDP_CONNECT_TIMEOUT_MS),
-      );
-      browser = await chromium.connectOverCDP(await resolveCdpEndpointUrl(port));
-      const context = browser.contexts()[0] || await browser.newContext({
-        viewport: { width: initialViewport.width, height: initialViewport.height },
-      });
-      page = context.pages()[0] || await context.newPage();
-    };
-
-    if (resolution.provider === 'system-chrome-cdp') {
-      await launchSystemChromePage(resolution);
-    } else {
-      try {
-        browser = await chromium.launch({ headless: true });
-        const context = await browser.newContext({
-          viewport: { width: initialViewport.width, height: initialViewport.height },
-        });
-        page = await context.newPage();
-      } catch (error) {
-        await browser?.close().catch(() => undefined);
-        browser = null;
-        if (resolution.provider === 'playwright-bundled') {
-          const fallbackResolution = resolveBrowserProvider({ requestedProvider: 'system-chrome-cdp' });
-          try {
-            await launchSystemChromePage(fallbackResolution);
-            checks.push('artifact preview health fell back to system Chrome CDP because Playwright bundled Chromium is unavailable');
-          } catch {
-            await cleanupSystemChromeAttempt();
-          }
-        }
-        if (!page) throw error;
-      }
-    }
-
-    if (!page) {
-      throw new Error('Browser page was not created for artifact preview health.');
-    }
-
-    const diagnostics = normalizeArtifactPreviewHealthDiagnostics(
-      await collectArtifactPreviewHealthDiagnosticsFromPage({
-        page,
-        url: artifactFileUrl(filePath),
-        timeoutMs,
-        viewports,
-        mainElementSelectors,
-      }),
-      { artifactPath: filePath },
-    );
-    const findings = evaluateArtifactPreviewHealthDiagnostics(diagnostics);
-    if (findings.length === 0) {
-      checks.unshift(
-        formatPreviewHealthMessage('routeSelfStartedPassed', {
-          provider: resolution.provider === 'playwright-bundled'
-            ? 'Playwright bundled Chromium'
-            : 'system Chrome CDP',
-        }, locale),
-      );
-    }
-    checks.push(formatPreviewHealthMessage('inspectedViewports', { count: diagnostics.viewports.length }, locale));
-
-    return {
-      attempted: true,
-      passed: findings.length === 0,
-      findings,
-      failures: findings.map((item) => item.message),
-      checks,
-      diagnostics,
-      route: ARTIFACT_PREVIEW_HEALTH.ROUTES.SELF_STARTED_CHROME,
-    };
+    return await run({ filePath, timeoutMs, viewports, mainElementSelectors, locale, resolution });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    logger.warn('Self-started preview failed', { reason: diagnostic(error) });
+    const message = formatPreviewHealthMessage('unableToRun', { reason: 'Browser unavailable.' }, locale);
     return {
       attempted: true,
-      // 检查器自崩 ≠ 页面缺陷：标记 checkerFailed 让调用方降级而不是把合成的
-      // page_error 当成页面问题去触发修复。
       checkerFailed: true,
       passed: false,
-      findings: [
-        createArtifactPreviewHealthFinding(
-          'page_error',
-          formatPreviewHealthMessage('unableToRun', { reason: message }, locale),
-          undefined,
-          stderr ? { stderr: stderr.slice(-ARTIFACT_PREVIEW_HEALTH.STDERR_LIMIT) } : undefined,
-        ),
-      ],
-      failures: [
-        `${formatPreviewHealthMessage('unableToRun', { reason: message }, locale)}${stderr ? `\n${stderr.slice(-ARTIFACT_PREVIEW_HEALTH.STDERR_LIMIT)}` : ''}`,
-      ],
-      checks,
+      findings: [createArtifactPreviewHealthFinding('page_error', message)],
+      failures: [message],
+      checks: [],
       route: ARTIFACT_PREVIEW_HEALTH.ROUTES.SELF_STARTED_CHROME,
     };
   } finally {
-    await browser?.close().catch(() => undefined);
-    await stopChromeProcess(chromeProcess).catch(() => undefined);
-    if (profileDir) {
-      await rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
-    }
     launchSlot?.release();
   }
 }

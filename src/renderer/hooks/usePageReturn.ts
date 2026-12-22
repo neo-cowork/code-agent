@@ -1,4 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
+import { composerDraftStorageKey } from '../components/features/chat/ChatInput/composerDraftStore';
+import { readOfflinePendingSend } from '../components/features/chat/ChatInput/offlinePendingSendStore';
+import { getOfflineAutoReplaySurface } from '../utils/offlineSend';
 import { UI } from '@shared/constants';
 import { useAppStore } from '../stores/appStore';
 import { useSessionStore, whenInitialSessionStateSettled } from '../stores/sessionStore';
@@ -9,18 +12,34 @@ import { createLogger } from '../utils/logger';
 const STORAGE_KEY = 'neo:page-return';
 const logger = createLogger('PageReturn');
 type Page = { page: 'chat' } | { page: 'automation'; runs: boolean }
-  | { page: 'settings'; tab: SettingsTab };
+  | { page: 'settings'; tab: SettingsTab }
+  | { page: 'pendingProject'; projectId: string; clientMessageId: string };
 type Snapshot = { version: 1; sessionId: string | null; position: Page };
 let automationRuns = false;
 let settingsTab = DEFAULT_SETTINGS_TAB;
 
 /** Request flags are consumed by the panels; retain their actual visible selection separately. */
-export function usePageReturnPosition(position: Exclude<Page, { page: 'chat' }>): void {
+export function usePageReturnPosition(position: Exclude<Page, { page: 'chat' | 'pendingProject' }>): void {
   const tab = position.page === 'settings' ? position.tab : position.runs;
   useLayoutEffect(() => {
     if (typeof tab === 'boolean') automationRuns = tab;
     else settingsTab = tab;
   }, [tab]);
+}
+
+let visibleProjectId: string | undefined;
+
+export function useProjectComposerReturn(projectId: string | undefined): void {
+  useLayoutEffect(() => {
+    visibleProjectId = projectId;
+    return () => { visibleProjectId = undefined; };
+  }, [projectId]);
+}
+
+function pendingProject(projectId: string) {
+  const record = readOfflinePendingSend(composerDraftStorageKey(null, true, projectId));
+  if (!record || record.hasAttachments || getOfflineAutoReplaySurface(record.clientMessageId)) return null;
+  return { page: 'pendingProject', projectId, clientMessageId: record.clientMessageId } as const;
 }
 
 function consume(): Snapshot | null {
@@ -40,11 +59,15 @@ function consume(): Snapshot | null {
       throw new Error('invalid session id');
     }
     const p = snapshot.position;
-    if (!p || !(['chat', 'automation', 'settings'] as string[]).includes(p.page)) {
+    if (!p || !(['chat', 'automation', 'settings', 'pendingProject'] as string[]).includes(p.page)) {
       throw new Error('unknown page');
     }
     if (p.page === 'automation' && typeof p.runs !== 'boolean') throw new Error('invalid runs view');
     if (p.page === 'settings' && !SETTINGS_TAB_IDS.includes(p.tab)) throw new Error('unknown settings tab');
+    if (p.page === 'pendingProject' && (
+      snapshot.sessionId !== null || typeof p.projectId !== 'string' || !p.projectId.trim()
+      || typeof p.clientMessageId !== 'string' || !p.clientMessageId.trim()
+    )) throw new Error('invalid pending project');
     return snapshot;
   } catch (error) {
     logger.warn('Snapshot ignored', { reason: String(error) });
@@ -54,19 +77,21 @@ function consume(): Snapshot | null {
 
 function write(): void {
   const app = useAppStore.getState();
+  const project = app.showProjectSpacePage && visibleProjectId ? pendingProject(visibleProjectId) : null;
   const position: Page = app.showSettings
     ? { page: 'settings', tab: app.settingsInitialTab ?? settingsTab }
     : app.showCronCenter
       ? { page: 'automation', runs: app.cronCenterRunsRequested || automationRuns }
-      : { page: 'chat' };
+      : project ?? { page: 'chat' };
   try {
     const secondaryKeys = Object.keys(SECONDARY_PAGES_CLOSED) as (keyof typeof SECONDARY_PAGES_CLOSED)[];
-    if (!app.showSettings && !app.showCronCenter && secondaryKeys.some((key) => Boolean(app[key]))) {
+    if (position.page === 'chat' && secondaryKeys.some((key) => Boolean(app[key]))) {
       window.sessionStorage.removeItem(STORAGE_KEY);
       return; // Unsupported secondary pages retain the existing cold-boot behaviour.
     }
     window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
-      version: 1, sessionId: useSessionStore.getState().currentSessionId, position,
+      version: 1, position,
+      sessionId: position.page === 'pendingProject' ? null : useSessionStore.getState().currentSessionId,
     } satisfies Snapshot));
   } catch (error) {
     logger.warn('Snapshot storage write failed', { reason: String(error) });
@@ -115,6 +140,16 @@ export function usePageReturn(): void {
         if (!active || applying || Date.now() > deadline) return;
         const session = useSessionStore.getState();
         if (session.isHydratingSession || session.isLoading) return;
+        // Restore the composer once. Its own replay switches sessions and must
+        // not trigger startup reapplication of this secondary page.
+        const target = snapshot.position;
+        if (target.page === 'pendingProject') {
+          stop();
+          if (pendingProject(target.projectId)?.clientMessageId === target.clientMessageId) {
+            useAppStore.getState().openProjectSpacePage(target.projectId);
+          }
+          return;
+        }
         if (snapshot.sessionId && !session.sessions.some((s) => s.id === snapshot.sessionId)) {
           logger.warn('Snapshot session missing from loaded list', { reason: 'session not available' });
           stop();

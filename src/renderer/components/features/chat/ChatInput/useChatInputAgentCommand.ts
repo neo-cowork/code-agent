@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { selectComposerExpert } from './selectComposerExpert';
 import type React from 'react';
 import type { ComposerAgentSelection } from '@shared/contract/conversationEnvelope';
 import type { InputAreaRef } from './InputArea';
@@ -135,7 +136,7 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
     const row = agentMentionAutocomplete?.matches.find((item) => item.id === rowId);
     if (row?.kind === 'expert' && row.expertId) {
       // 专家行：与 /agent 面板同口径——chip 立即生效，@query 文本清掉，不写 swarm token / targetAgentIds
-      setActiveAgentId(row.expertId);
+      selectComposerExpert(row.expertId, setActiveAgentId);
       setPendingAgentSelection({
         id: row.expertId,
         name: row.expertName ?? row.name,
@@ -182,7 +183,7 @@ export function useChatInputAgentCommand(params: UseChatInputAgentCommandParams)
     if (!option) return;
     // 面板已无 Default 项（2026-07-29 起）；恢复默认路由 = 删掉底栏专家 chip。
     if (!option.id) return;
-    setActiveAgentId(option.id);
+    selectComposerExpert(option.id, setActiveAgentId);
     setPendingAgentSelection({
       id: option.id,
       name: agentEntries.find((entry) => entry.id === option.id)?.displayName || option.name || option.id,

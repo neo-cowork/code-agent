@@ -61,6 +61,64 @@ function expectNoVisibleJargon(text: string): void {
 }
 
 describe('PrivacySettings 评测反馈池钩子命令', () => {
+  it('管理员未配置时可展开高级说明，输入命令后离焦保存', async () => {
+    mockIpc({});
+    render(<PrivacySettings />);
+
+    const input = await screen.findByTestId<HTMLInputElement>('eval-feedback-hook-command');
+    expect(input.value).toBe('');
+    expect(input.disabled).toBe(false);
+    expect(screen.getByTestId('eval-feedback-hook-advanced-toggle').getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.change(input, { target: { value: '  fb add  ' } });
+    fireEvent.blur(input);
+    expect(await screen.findByText(zh.settings.privacy.evaluation.savedHint)).toBeTruthy();
+    expect(invokeDomain).toHaveBeenCalledWith(
+      IPC_DOMAINS.SETTINGS, 'set', { evaluation: { feedbackHookCommand: 'fb add' } },
+    );
+  });
+
+  it.each([
+    ['zh', zh],
+    ['en', en],
+  ] as const)('%s：管理员已配置时回显命令，展开后显示完整技术说明', async (language, translations) => {
+    uiLanguage.value = language;
+    mockIpc({ evaluation: { feedbackHookCommand: 'fb add' } });
+    render(<PrivacySettings />);
+
+    const input = await screen.findByDisplayValue<HTMLInputElement>('fb add');
+    expect(input.disabled).toBe(false);
+    const toggle = screen.getByTestId('eval-feedback-hook-advanced-toggle');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('eval-feedback-hook-advanced-body').textContent)
+      .toBe(translations.settings.privacy.evaluation.advancedBody);
+  });
+
+  it.each([
+    ['zh', zh],
+    ['en', en],
+  ] as const)('%s：非管理员已配置时只读且没有高级入口和技术说明', async (language, translations) => {
+    isWebMode.mockReturnValue(true);
+    isAdmin.value = false;
+    uiLanguage.value = language;
+    mockIpc({ evaluation: { feedbackHookCommand: 'fb add' } });
+    render(<PrivacySettings />);
+
+    const input = await screen.findByTestId<HTMLInputElement>('eval-feedback-hook-command');
+    await waitFor(() => expect(input.value).toBe('fb add'));
+    expect(input.disabled).toBe(true);
+    const section = screen.getByTestId('eval-feedback-hook-section');
+    const { evaluation } = translations.settings.privacy;
+    expect(section.textContent).toContain(evaluation.title);
+    expect(section.textContent).toContain(evaluation.body);
+    expect(section.textContent).toContain(evaluation.adminHint);
+    expect(screen.queryByTestId('eval-feedback-hook-advanced-toggle')).toBeNull();
+    expect(screen.queryByTestId('eval-feedback-hook-advanced-body')).toBeNull();
+    expect(section.textContent).not.toContain('NEO_EVAL_FEEDBACK_DIR');
+    expect(section.textContent).not.toContain('--from-dir');
+  });
+
   it('没配过时为空，填完离焦落进 settings.evaluation.feedbackHookCommand', async () => {
     mockIpc({});
     render(<PrivacySettings />);

@@ -1,4 +1,6 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import sharp from 'sharp';
+import { expectWhiteLogo, expectWhiteRequest, transparentLogo } from '../../../agent/visionLogo';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,6 +44,23 @@ describe.each(['executeImageAnnotate', 'executeScreenshotPage'])('%s', (name) =>
   const run = () => name === 'executeImageAnnotate'
     ? executeImageAnnotate({ image_path: 'receipt.png', query: 'total', draw_annotations: false }, ctx, allow)
     : executeScreenshotPage({ url: 'https://example.invalid', output_path: 'shot.png', analyze: true }, ctx, allow);
+
+  it('sends a white recognition copy and keeps the file intact', async () => {
+    config.key = 'dummy';
+    const logo = await transparentLogo();
+    writeFileSync(join(ctx.workingDir, 'receipt.png'), logo);
+    const bodies: string[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (url.startsWith('https://image.thum.io/')) return new Response(new Uint8Array(logo));
+      bodies.push(String(init.body));
+      return Response.json({ choices: [{ message: { content: 'total' } }] });
+    });
+    expect((await run()).ok).toBe(true);
+    expect(bodies).toHaveLength(1);
+    await expectWhiteRequest(bodies[0]);
+    const file = name === 'executeScreenshotPage' ? 'shot.png' : 'receipt.png';
+    expect(readFileSync(join(ctx.workingDir, file))).toEqual(logo);
+  });
 
   it.each([
     ['official', '  ' + official + '/// ', official],
@@ -91,4 +110,23 @@ describe.each(['executeImageAnnotate', 'executeScreenshotPage'])('%s', (name) =>
       expect(requests).toEqual([`POST ${base}/chat/completions Bearer ${key} error`]);
     }
   });
+});
+
+it('sends Baidu a white OCR copy but draws annotations on the transparent original', async () => {
+  vi.stubEnv('BAIDU_OCR_API_KEY', 'dummy');
+  vi.stubEnv('BAIDU_OCR_SECRET_KEY', 'dummy');
+  writeFileSync(join(ctx.workingDir, 'receipt.png'), await transparentLogo());
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ access_token: 'dummy' }))
+    .mockResolvedValueOnce(Response.json({
+      words_result: [{ words: 'MAPLE', location: { left: 10, top: 10, width: 90, height: 30 } }],
+    }));
+  vi.stubGlobal('fetch', request);
+  const output = join(ctx.workingDir, 'marked.png');
+  const result = await executeImageAnnotate({
+    image_path: 'receipt.png', query: 'MAPLE', output_path: output, show_labels: false,
+  }, ctx, allow);
+  expect(result.ok).toBe(true);
+  await expectWhiteLogo(new URLSearchParams(request.mock.calls[1][1].body).get('image')!);
+  expect((await sharp(output).metadata()).hasAlpha).toBe(true);
+  expect((await sharp(output).raw().toBuffer())[3]).toBe(0);
 });

@@ -98,10 +98,10 @@ export function buildProductionCompareArm(input: {
   model: string;
   provider: string;
   baselineName?: string;
-}): EvalCompareArm {
+}, promptVersion: string = PROMPT_VERSION): EvalCompareArm {
   const shape = resolveProductionShape(input.model);
   return {
-    name: input.baselineName?.trim() || `production-default@${PROMPT_VERSION}`,
+    name: input.baselineName?.trim() || `production-default@${promptVersion}`,
     model: input.model,
     provider: input.provider,
     harness: shape.harness ?? undefined,
@@ -135,7 +135,7 @@ function describeOrchestration(
   return `${orchestration.allowSwarm ? '编排引导开' : '编排引导关'}，${depth}`;
 }
 
-export function describeEvalCompareDiff(baseline: EvalCompareArm, candidate: EvalCompareArm): string[] {
+export function describeEvalCompareDiff(baseline: EvalCompareArm, candidate: EvalCompareArm, promptVersion: string = PROMPT_VERSION): string[] {
   const before = resolveEffectiveEvalCompareArm(baseline, baseline);
   const after = resolveEffectiveEvalCompareArm(candidate, baseline);
   const labels: Record<(typeof CONSUMED_COMPARE_FIELDS)[number], string> = {
@@ -153,7 +153,7 @@ export function describeEvalCompareDiff(baseline: EvalCompareArm, candidate: Eva
     const right = JSON.stringify(value(after, key));
     if (left === right) return [];
     if (key === 'systemPrompt') {
-      return [`systemPrompt: ${PROMPT_VERSION} → ${candidate.systemPrompt ? candidate.name : '相同'}`];
+      return [`systemPrompt: ${promptVersion} → ${candidate.systemPrompt ? candidate.name : '相同'}`];
     }
     if (key === 'orchestration') {
       return [`子代理：${describeOrchestration(before.orchestration)} → ${describeOrchestration(after.orchestration)}`];

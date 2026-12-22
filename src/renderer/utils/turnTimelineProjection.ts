@@ -136,6 +136,7 @@ function buildHookActivity(
       hookType: event.hookType,
       ...(event.names?.length ? { names: event.names } : {}),
       ...(event.modified ? { modified: true } : {}),
+      ...(event.failures?.length ? { failures: event.failures } : {}),
       ...(event.errorCount ? { errorCount: event.errorCount } : {}),
       ...(event.reason ? { reason: event.reason } : {}),
       ...(event.toolName ? { toolName: event.toolName } : {}),

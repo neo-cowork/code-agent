@@ -400,7 +400,6 @@ function mergeSpawnAgent(
   addSource(node, 'spawnGuard');
   node.background = agent.background ?? false;
   node.role = agent.role;
-  node.displayName = agent.completion?.title ?? node.displayName;
   node.task = shortenDisplayPaths(stripWorkdirPrefix(agent.task), workspaceRoot);
   if (agent.parentId) node.parentId = agent.parentId;
   if (agent.createdAt) node.createdAt = agent.createdAt;
@@ -447,6 +446,7 @@ function mergeParallelTask(
 ): void {
   const node = ensureNode(nodes, task.taskId, task.role);
   addSource(node, 'parallelCoordinator');
+  node.explicitName = task.explicitName;
   if (!node.task && task.task) node.task = shortenDisplayPaths(stripWorkdirPrefix(task.task), workspaceRoot);
   if (task.startedAt && !node.createdAt) node.createdAt = task.startedAt;
   if (task.completedAt) node.completedAt = task.completedAt;
@@ -493,6 +493,7 @@ function mergeContextRecord(
       : record.lifecycleStatus ?? (record.updatedAt < HOST_PROCESS_BOOT_MS ? 'cancelled' : 'unknown'));
   if (lifecycle) {
     node.displayName = lifecycle.displayName;
+    if (lifecycle.explicitName !== undefined) node.explicitName = lifecycle.explicitName;
     node.role = lifecycle.role ?? node.role;
     node.background = lifecycle.background || node.background;
     node.backgroundAgentId ??= lifecycle.backgroundAgentId;
@@ -537,6 +538,8 @@ function mergeBackgroundAgent(
   node.background = true;
   node.backgroundAgentId = backgroundAgentId;
   node.displayName ||= handle.displayName;
+  // Recovered handles can lack name provenance. Keep the context or ledger authoritative.
+  if (handle.displayName) node.explicitName = handle.displayName;
   node.task ??= handle.title ? shortenDisplayPaths(stripWorkdirPrefix(handle.title), workspaceRoot) : handle.title;
   if (node.role === 'background' && handle.role) node.role = handle.role;
   if (handle.startedAt && !node.createdAt) node.createdAt = handle.startedAt;

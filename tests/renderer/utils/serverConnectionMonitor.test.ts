@@ -131,6 +131,21 @@ describe('serverConnectionMonitor 状态机', () => {
     expect(reloadSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a failed web boot in place only for the active outage', async () => {
+    for (const recoveringBoot of [true, false]) {
+      fetchMock.mockRejectedValueOnce(new TypeError('offline'))
+        .mockRejectedValueOnce(new TypeError('offline'))
+        .mockResolvedValueOnce(new Response());
+      monitor.reportServerUnreachable();
+      if (recoveringBoot) monitor.recoverWebBootInPlace();
+      await advance(WEB_SERVER_CONNECTION_MONITOR.PROBE_INTERVAL_MS);
+      expect(statusOf(store)).toBe('recovering');
+      await advance(WEB_SERVER_CONNECTION_MONITOR.PROBE_INTERVAL_MS);
+      expect(statusOf(store)).toBe('ok');
+      expect(reloadSpy).toHaveBeenCalledTimes(recoveringBoot ? 0 : 1);
+    }
+  });
+
   it('第二轮故障恢复会再次 reload（按故障计次，不是每页一生一次）', async () => {
     fetchMock.mockRejectedValue(new TypeError('Load failed'));
     monitor.reportServerUnreachable();

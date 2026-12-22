@@ -294,7 +294,6 @@ function settingsActionRequiresAdmin(action: string, payload: unknown): boolean 
   return action === 'getDevMode'
     || action === 'setDevMode'
     || action === 'setServiceApiKey'
-    || action === 'getServiceApiKey'
     || action === 'getAllServiceKeys';
 }
 
@@ -407,15 +406,6 @@ async function handleSetServiceApiKey(
   await configService.setServiceApiKey(payload.service, payload.apiKey);
 }
 
-async function handleGetServiceApiKey(
-  getConfigService: () => ConfigService | null,
-  payload: { service: ServiceApiKey }
-): Promise<string | undefined> {
-  const configService = getConfigService();
-  if (!configService) throw new Error('Config service not initialized');
-  return configService.getServiceApiKey(payload.service);
-}
-
 async function handleGetAllServiceKeys(
   getConfigService: () => ConfigService | null
 ): Promise<MaskedServiceKeyMap> {
@@ -436,15 +426,6 @@ async function handleGetAllServiceKeys(
   }
 
   return result;
-}
-
-async function handleGetIntegration(
-  getConfigService: () => ConfigService | null,
-  integration: string
-): Promise<Record<string, string> | null> {
-  const configService = getConfigService();
-  if (!configService) throw new Error('Config service not initialized');
-  return configService.getIntegration(integration);
 }
 
 async function handleSetIntegration(
@@ -592,9 +573,6 @@ const settingsHandlers: DomainRouteHandlers<SettingsDomainRequest, SettingsRoute
     await handleSetServiceApiKey(getConfigService, payload as { service: ServiceApiKey; apiKey: string });
     return null;
   },
-  getServiceApiKey: async (getConfigService, payload) => {
-    return await handleGetServiceApiKey(getConfigService, payload as { service: ServiceApiKey });
-  },
   getAllServiceKeys: async (getConfigService) => {
     return await handleGetAllServiceKeys(getConfigService);
   },
@@ -653,12 +631,6 @@ export function registerSettingsHandlers(
   installDomainRoutes(ipcMain, windowRoutes, undefined);
 
   // ========== Legacy Handlers (Deprecated) ==========
-
-  /** Integration config handlers */
-  ipcMain.handle(IPC_CHANNELS.SETTINGS_GET_INTEGRATION, async (_, integration: string) => {
-    assertAdminAccess('Integration settings');
-    return handleGetIntegration(getConfigService, integration);
-  });
 
   ipcMain.handle(IPC_CHANNELS.SETTINGS_SET_INTEGRATION, async (_, payload: { integration: string; config: Record<string, string> }) => {
     assertAdminAccess('Integration settings');

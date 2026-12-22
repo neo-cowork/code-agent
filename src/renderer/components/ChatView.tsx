@@ -574,9 +574,7 @@ export const ChatView: React.FC = () => {
   }, [projection, streamingMessageEntries]);
 
   useEffect(() => {
-    if (pendingSearchJump?.sessionId !== currentSessionId) {
-      return;
-    }
+    if (pendingSearchJump?.sessionId !== currentSessionId) return;
 
     const match = findSearchMatchForPendingJump(projection, pendingSearchJump);
     if (match) {
@@ -589,20 +587,20 @@ export const ChatView: React.FC = () => {
       return;
     }
 
-    if (projection.turns.length > 0) {
-      const remaining = 3000 - (Date.now() - pendingSearchJump.createdAt);
-      if (remaining <= 0) {
-        setSearchSeedQuery(pendingSearchJump.query);
-        setShowSearch(true);
-        setPendingSearchJump(null);
-        return;
-      }
-      // 投影不再变化时（如只命中工具输出、对话里没有对应节点），没有别的依赖会重跑本 effect：
-      // 到点自己重跑一次，才能真正落到「打开会话内搜索」兜底。
+    if (!projection.turns.length) {
+      if (!isHydratingSession && !isSessionLoading && !pendingSearchJump.query.trim()) setPendingSearchJump(null);
+      return;
+    }
+    const remaining = 3000 - (Date.now() - pendingSearchJump.createdAt);
+    if (remaining > 0) {
       const timer = setTimeout(() => setSearchJumpTick((tick) => tick + 1), remaining);
       return () => clearTimeout(timer);
     }
-  }, [currentSessionId, pendingSearchJump, projection, setPendingSearchJump, searchJumpTick]);
+    setPendingSearchJump(null);
+    if (!pendingSearchJump.query.trim()) return;
+    setSearchSeedQuery(pendingSearchJump.query);
+    setShowSearch(true);
+  }, [currentSessionId, isHydratingSession, isSessionLoading, pendingSearchJump, projection, setPendingSearchJump, searchJumpTick]);
 
   // Global drop zone state（N-MAXLINES-MINEFIELD-2-FU1-S10 抽到 features/chat/useChatGlobalDragState，
   // 回调体与依赖数组逐字保留；drop 处理仍走 useChatGlobalFileDrop）

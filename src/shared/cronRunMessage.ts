@@ -6,6 +6,7 @@
 
 import { CRON_EVENT_DECISIONS } from './constants/cronEventTrigger';
 import { MAILBOX_DIGEST } from './constants/mailbox';
+import { hideReceiptUrgency } from './cronReceiptPresentation';
 import { cleanCronSummary, stripCronOutcomeLine } from './cronRunDigest';
 
 interface CronRunMessageSegment {
@@ -61,6 +62,13 @@ function summarySegment(body: string): CronRunMessageSegment {
  * the body typed so far). Text with no machine tags comes back as one segment.
  */
 export function splitCronRunMessage(source: string): CronRunMessageSegment[] {
+  // The host also flattens these segments for archival. Keep display cleanup out of stored text.
+  return parseCronRunMessage(source)
+    .map(segment => ({ ...segment, text: hideReceiptUrgency(segment.text) }))
+    .filter(segment => segment.text || segment.artifacts.length);
+}
+
+function parseCronRunMessage(source: string): CronRunMessageSegment[] {
   source = stripCronOutcomeLine(
     source.replace(EVENT_DECISION_BLOCK, '').replace(MAILBOX_DIGEST_SUMMARY_BLOCK, ''),
   );
@@ -94,7 +102,7 @@ export function splitCronRunMessage(source: string): CronRunMessageSegment[] {
 
 /** Flatten a cron reply into user-facing prose without machine metadata. */
 export function readableCronRunText(source: string): string {
-  return splitCronRunMessage(source).map((segment) => (
+  return parseCronRunMessage(source).map((segment) => (
     cleanCronSummary(segment.text)
       .split(/\r?\n/)
       .filter((line) => !URGENCY_LINE.test(line) && !ARTIFACT_HEADER.test(line))

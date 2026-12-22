@@ -9,7 +9,7 @@ import {
   cronPermissionDeniedRunSentence,
   isCronPermissionDeniedMarker,
 } from '@shared/cronPermissionDenied';
-import { readableCronRunText } from '@shared/cronRunMessage';
+import { displayCronResultText } from './displayCronResultText';
 import {
   isReplayableUnattendedDenial,
   readDeniedApprovalReplays,
@@ -157,7 +157,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const cloudSummaryText = !resultView.summaryText
     && typeof execution.result === 'object' && execution.result !== null
     && typeof (execution.result as { summary?: unknown }).summary === 'string'
-    ? readableCronRunText((execution.result as { summary: string }).summary) || undefined
+    ? displayCronResultText((execution.result as { summary: string }).summary) || undefined
     : undefined;
   const fallbackResultText = resultView.isAgentResult
     ? execution.sessionId ? cc.resultNoSummary : cc.resultNoSummaryNoSession
@@ -176,7 +176,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const unattendedDenials = readUnattendedApprovalDenials(execution.result);
   const showPermissionDeniedSection = permissionDenied != null
     && !(permissionDenied.partialReport && unattendedDenials.some(isReplayableUnattendedDenial));
-  const memoryOutcome = execution.status === 'completed' && runsOn !== 'cloud'
+  const memoryOutcome = (execution.status === 'completed' || execution.status === 'incomplete') && runsOn !== 'cloud'
     ? resultView.memoryOutcome : undefined;
   const wakeSkip = wakeSkipSentence(execution, {
     silentLevel: cc.wakeSkipSilentLevel,
@@ -191,6 +191,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const pushNoteText = execution.pushNote && {
     pushed: cc.pushNotePushed,
     duplicate: cc.pushNoteDuplicate,
+    unchanged: cc.pushNoteUnchanged,
     'empty-body': cc.pushNoteEmptyBody,
     'empty-result': cc.pushNoteEmptyResult,
     'observe-mode': disposition,
@@ -210,7 +211,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             ? cc.runBudgetStopped.replace('{spent}', budgetMatch[2]).replace('{cap}', budgetMatch[1])
             : budgetMatch?.[1] ? cc.runBudgetExceeded.replace('{amount}', budgetMatch[1])
               : timeLimitSeconds ? cc.runTimeExceeded.replace('{seconds}', timeLimitSeconds) : undefined);
-  const classified = preservedError || !execution.error ? undefined : classifyCronFailure(execution.error);
+  const classified = execution.status === 'incomplete' || preservedError || !execution.error ? undefined : classifyCronFailure(execution.error);
   const failureSentence = classified
     ? cronFailureSentence(classified.kind, classified, cc, language)
     : undefined;
@@ -554,16 +555,26 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             onDeniedReplayed?.();
           }}
         />
-        {!disposition && !recorded.loading && <details className="mt-3" data-testid="cron-result-technical">
-          <summary className="cursor-pointer text-xs text-zinc-400">{cc.failureTechnical}</summary>
-          <pre className="mt-2 max-h-56 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-300 whitespace-pre-wrap">
-            {prettyJson(execution.result)}
-          </pre>
-        </details>}
+        {!disposition && !recorded.loading && (
+          <ResultDetails label={cc.failureTechnical} result={execution.result} />
+        )}
       </section>
     </div>
   );
 };
+
+function ResultDetails({ label, result }: { label: string; result: unknown }) {
+  const [expanded, setExpanded] = useState(false);
+  // Native toggle fires after opening. Keep the folded record hidden until the display copy is ready.
+  return (
+    <details className="mt-3" data-testid="cron-result-technical" onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-xs text-zinc-400">{label}</summary>
+      <pre hidden={!expanded} className="mt-2 max-h-56 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-300 whitespace-pre-wrap">
+        {prettyJson(result, expanded ? 'display' : 'folded')}
+      </pre>
+    </details>
+  );
+}
 
 const Info: React.FC<{ label: string; value: string; testId?: string }> = ({ label, value, testId }) => (
   <div className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-3" data-testid={testId}>

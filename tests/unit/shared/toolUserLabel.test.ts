@@ -3,6 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { permissionNotice, toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
 
 describe('toolUserLabel', () => {
+  it.each(['approval', 'parked', 'first_wake', 'role_wake'] as const)(
+    'omits English session names from Chinese %s notices without losing the action or instructions',
+    context => {
+      const name = 'Review Q4 budget';
+      expect(permissionNotice('Bash', 'zh', context, name)).toEqual(permissionNotice('Bash', 'zh', context));
+      expect(permissionNotice('Bash', 'en', context, name).title).toBe('Approval needed: Review Q4 budget');
+    },
+  );
+
   it.each([
     ['DocEdit', '编辑文档', 'Edit document'],
     ['excel_generate', '导出表格', 'Export spreadsheet'],

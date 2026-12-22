@@ -433,7 +433,7 @@ async function transcribeWithGroq(
 ): Promise<{ text: string; segments?: SpeechAsrSegment[] }> {
   const apiKey = getConfigService().getApiKey('groq');
   if (!apiKey) {
-    throw new LocalSpeechTranscriptionError('NOT_INITIALIZED', '未配置 Groq API Key');
+    throw new LocalSpeechTranscriptionError('NOT_INITIALIZED', 'Groq credential missing');
   }
 
   const proxyUrl = getProviderProxyUrl(process.env.GROQ_BASE_URL || MODEL_API_ENDPOINTS.groq, 'groq');
@@ -509,14 +509,7 @@ async function transcribeAudioFile(
       model: 'whisper-large-v3-turbo',
     }, postProcessingEnabled), keepAudioOnFailure, failureAudioPath);
   } catch (error) {
-    // 没配 key 是配置问题，不是这段音频的问题：拿同一段音频重试永远是同一个结果，
-    // 所以 recoverable=false（UI 据此收掉那个点了没用的「重试」按钮）。
-    // 「本地优先」跌到这里说明两条通道都断了——只报云端那半句会把用户指到错的地方
-    // （真机反馈：报「未配置 Groq API Key」，而本地 whisper.cpp 压根没装过）。
-    // 本地那半句不再原样贴进来（旧文案带 curl 命令和家目录绝对路径）：缺件时只带结构化的
-    // missingComponent，人话由 renderer i18n 生成；缺件以外的本地失败（静音、跑崩）仍给
-    // 本地化句子，因为 renderer 对不带 missingComponent 的 SPEECH_NO_CHANNEL 还按
-    // 「消息是否本地化」区分配置问题和网络失败，换成英文会被误判成网络问题。
+    // Preserve both causes so local setup can take priority over cloud configuration.
     if (error instanceof LocalSpeechTranscriptionError && error.code === 'NOT_INITIALIZED') {
       const localMissing = localFailure?.error instanceof LocalSpeechTranscriptionError
         ? localFailure.error.missingComponent
@@ -529,6 +522,7 @@ async function transcribeAudioFile(
             ? '语音转文字没有可用通道：本地识别不可用，云端识别未配置 Groq API Key。'
             : error.message,
         code: 'SPEECH_NO_CHANNEL',
+        missingCredential: 'groq',
         ...(localMissing ? { missingComponent: localMissing } : {}),
         recoverable: false,
         audioPath: keepAudioOnFailure ? failureAudioPath : undefined,

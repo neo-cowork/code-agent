@@ -2,10 +2,13 @@ import { cloudBudgetBlockSchema } from '@shared/ipc/schemas/cloudQueue';
 import { EXCEL_READ_ACTIONS, EXCEL_WRITE_ACTIONS } from '@shared/constants/excelActions';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '@shared/constants/tools';
 import { describeHelperOutcomes, type HelperOutcome } from './helperOutcomeCopy';
+import { bashCommandNames } from './bashCommandNames';
 import { skillDisplayName } from './skillDisplayName';
 import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
-import { agentRoleLabel } from './agentRoleLabel';
+import { fileGlobStepLabel } from './fileGlobStepLabel';
+import { isHtmlMarkupSearch } from './htmlPreviewSearch';
+import { spawnLabel } from './agentRoleLabel';
 import { SELF_WAKE_TOOL_NAMES, selfWakeStepSentence } from './selfWakeCopy';
 import { toolStepPhraseZh } from '../i18n/toolStepPhraseCopy';
 import { storedDescriptionUsableInUi } from './storedToolDescriptionLanguage';
@@ -470,8 +473,7 @@ export function usableBashDescription(
     const loweredCommand = command.toLowerCase();
     if (lowered.length >= 3 && loweredCommand.includes(lowered)) return undefined;
     if (loweredCommand.length >= 3 && lowered.includes(loweredCommand)) return undefined;
-    const firstWord = command.split(/\s+/)[0];
-    if (firstWord && mentionsRawToolName(text, firstWord.replace(/^.*[\\/]/, ''))) return undefined;
+    if (bashCommandNames(command).some(word => mentionsRawToolName(text, word))) return undefined;
   }
   return text;
 }
@@ -515,17 +517,17 @@ function handedOffExcelWriteDone(name: string, args: Record<string, unknown> | u
 export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): string {
   const t = args[2];
   const language = CJK_PATTERN.test(t.toolStepHumanize.writeFallback) ? 'zh' : 'en';
-  // 被自动收口、从未执行的步骤：用「请求…」词表加「未执行 ·」前缀，不走任何 failed 词表。
+  const skipped = args[6]?.skipped === true;
   const notRun = args[4] === 'failed' && args[6]?.notRun === true;
-  const skippedBash = args[6]?.skipped === true && classifyToolName(args[0]) === 'bash';
+  const actionStatus = skipped && args[6]?.resultMetadata?.executionStarted === false ? 'failed' : 'pending-approval';
   const step = args[6]?.handedOff === true
     ? handedOffExcelWriteDone(args[0], args[1], args[6].handoffTask)
       ? buildToolStep(args[0], args[1], t, args[3], 'completed', args[5])
       : t.toolStepHumanize.handedOffStep
-    : skippedBash
+    : skipped && classifyToolName(args[0]) === 'bash'
     ? t.toolStepHumanize.skippedCommands.one
-    : notRun
-    ? `${t.toolStepHumanize.notRunPrefix} · ${buildToolStep(args[0], args[1], t, args[3], 'pending-approval', args[5], args[6])}`
+    : notRun || skipped
+    ? `${t.toolStepHumanize.notRunPrefix} · ${buildToolStep(args[0], args[1], t, args[3], actionStatus, args[5], args[6])}`
     : buildToolStep(...args);
   return humanizeInternalText(step, language).text;
 }
@@ -587,34 +589,25 @@ function buildToolStep(
       : t.toolStepHumanize.statusForms[status].declared[stepLabel];
   }
 
+  if (isHtmlMarkupSearch(name, args)) return (status === 'completed' ? t.toolStepHumanize : t.toolStepHumanize.statusForms[status]).searchFallback;
+  const pattern = typeof args?.pattern === 'string' ? args.pattern.trim() : '';
   // Stored and live rows can carry an English host default with a Chinese query.
   // The query's script must not make that English sentence eligible as a zh title.
   if (status === 'completed' && !matchesUiScript('Search in files', t)) {
     if (name === 'Glob' && /^(?:Find files(?: matching .+)?)$/s.test(shortDescription ?? '')) {
-      const extension = /(?:^|\/)\*\.([a-z\d]+)$/i.exec(firstString(args ?? {}, ['pattern']) ?? '')?.[1];
-      return extension
-        ? t.automationPresentation.findExtension.replace('{extension}', extension)
-        : t.automationPresentation.browseFiles;
+      return fileGlobStepLabel(pattern, t.automationPresentation, true)
+        ?? t.automationPresentation.browseFiles;
     }
     if (name === 'Grep' && /^(?:Search in files|Search for ".*")$/s.test(shortDescription ?? '')) {
       const query = firstString(args ?? {}, ['pattern', 'query']);
-      return query
-        ? t.toolStepHumanize.search.replace('{query}', () => query)
-        : t.toolStepHumanize.searchFallback;
+      return query ? t.toolStepHumanize.search.replace('{query}', () => query) : t.toolStepHumanize.searchFallback;
     }
   }
 
   if (toolKind === 'search') {
-    const pattern = typeof args?.pattern === 'string' ? args.pattern.trim() : '';
-    // Recognize file selection syntax, not ordinary words or content regexes.
-    const fileGlob = /[*?]/.test(pattern) && /^[\w./{}[\],?*!-]+$/.test(pattern)
-      && !/[^/]\.\*[^/]/.test(pattern);
-    if (fileGlob || /^(?:\.\*|\^\.\*\$)$/.test(pattern)) {
-      const extension = /(?:^|\/)\*\.([a-z\d]+)$/i.exec(pattern)?.[1];
-      return extension
-        ? t.automationPresentation.findExtension.replace('{extension}', extension)
-        : t.automationPresentation.browseFiles;
-    }
+    const completedGlob = status === 'completed' && (name === 'Glob' || name === 'glob');
+    const label = fileGlobStepLabel(pattern, t.automationPresentation, completedGlob);
+    if (label) return label;
   }
 
   if (toolKind === 'bash') {
@@ -728,12 +721,8 @@ function buildToolStep(
         ? a.agents.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x))
         : [];
       if (name !== 'Task' && name !== 'Explore' && parallelEntries.length > 0) {
-        const labels = parallelEntries.map((entry) => {
-          const given = typeof entry.name === 'string' ? entry.name.trim() : '';
-          if (given) return given;
-          const entryRole = typeof entry.role === 'string' ? entry.role.trim() : '';
-          return entryRole ? agentRoleLabel(entryRole, t.agentRoleLabels) : '';
-        }).filter(Boolean);
+        const labels = parallelEntries.map((entry) =>
+          spawnLabel(entry.name, entry.role, t.agentRoleLabels) || t.agentRoleLabels.assistant);
         if (parallelEntries.length === 1) {
           if (labels[0]) return h.subagentSpawn.replace('{description}', labels[0]);
         } else if (labels.length > 0) {
@@ -747,7 +736,8 @@ function buildToolStep(
       const roleArg = name === 'Task' ? a.subagent_type : a.role;
       const role = name === 'Explore' ? 'explore' : typeof roleArg === 'string' ? roleArg.trim() : '';
       const description = (name === 'Task' ? firstString(a, ['description']) : '')
-        || (role ? agentRoleLabel(role, t.agentRoleLabels) : firstString(a, ['description']));
+        || spawnLabel(name === 'Task' || name === 'Explore' ? undefined : a.name, role, t.agentRoleLabels)
+        || firstString(a, ['description']);
       return description
         ? h.subagentSpawn.replace('{description}', description)
         : h.subagentSpawnFallback;

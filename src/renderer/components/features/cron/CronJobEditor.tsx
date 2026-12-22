@@ -106,7 +106,7 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
   );
   const [draft, setDraft] = useState<CronJobDraft>(createDefaultCronJobDraft());
   const [errors, setErrors] = useState<FieldErrors>({});
-  const { cloud, gated: webhookGated, gotoSettings: gotoCloudSettings } = useCronWebhookGate(draft);
+  const { cloud, gated: webhookGated, gotoSettings: gotoCloudSettings } = useCronWebhookGate(draft, job?.id);
   // event 护栏提示的显示闸门：只在提交过或动过事件相关字段之后才亮——
   // 光选「通道消息」不填任何东西不挨红框（r2）。
   const [eventValidationArmed, setEventValidationArmed] = useState(false);
@@ -176,23 +176,21 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
   };
   const { pending: pendingSave, gateOrPersist, confirm: confirmPending, back: backToEdit, reset: resetPending } =
     usePendingRoutineGate(persistPending);
-  // savedJob 只在弹窗「关→开」转换时清：保存成功后 store 的 createJob/updateJob
-  // 会 await refresh()，jobs 数组被 IPC 新对象整体替换，CronCenterPanel 派生的
-  // job/copySource prop 随之换身份并重跑下面的 reset effect——若每次重跑都清，
-  // update/copy 路径刚设上的复述视图会被立即重置回编辑表单（r2）。ref 记上一次
-  // isOpen，身份抖动不碰 savedJob。
-  const wasOpenRef = useRef(false);
+  // 同一编辑器打开期间，任务列表刷新或 effect 重放不能重置已恢复的草稿。
+  const openTarget = useRef<string | null>(null);
   // 副本草稿自动生成的位置后缀名：记住最近一次自动名与剥掉后缀的基名，runsOn
   // 变化时（任一控件或 event 护栏）只重写仍等于自动名的名字框，用户改过的名不碰。
   const autoCopyNameRef = useRef<{ name: string; base: string } | null>(null);
   useEffect(() => {
-    const reopened = !wasOpenRef.current;
-    wasOpenRef.current = isOpen;
-    if (!isOpen) return;
-    if (reopened) { setSavedJob(null); setWebhookJobId(null); resetPending(); }
+    const target = job ? `edit:${job.id}` : copySource ? `copy:${copySource.id}` : 'create';
+    if (!isOpen) { openTarget.current = null; return; }
+    if (openTarget.current === target) return;
+    openTarget.current = target;
+    setSavedJob(null); setWebhookJobId(null); resetPending();
+    const stashed = takeCronEditorDraft(job?.id);
     if (job) {
       autoCopyNameRef.current = null;
-      setDraft(buildDraftFromJob(job));
+      setDraft(stashed ?? buildDraftFromJob(job));
       setStep('manual');
     } else if (copySource) {
       // 后缀由副本自己的 runsOn 决定（来源位置的反面），先剥来源名上旧的位置后缀，
@@ -216,7 +214,6 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
     } else {
       autoCopyNameRef.current = null;
       // 从「去设置」回来：取回暂存草稿，不让用户重填整张表单。
-      const stashed = takeCronEditorDraft();
       setDraft(stashed ?? createDefaultCronJobDraft());
       setStep(stashed ? 'manual' : 'simple');
       setSelectedTemplate(null);
@@ -414,7 +411,7 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
     onSwitchLocal={() => { setDraft((current) => ({ ...current, runsOn: 'local' })); setErrors({}); }}
     onSettings={() => {
       const filled = step === 'fill' && selectedTemplate ? selectedTemplate.generate(templateValues, templateLanguage) : draft;
-      stashCronEditorDraft({ ...filled, runsOn: draft.runsOn });
+      stashCronEditorDraft({ ...filled, runsOn: draft.runsOn }, job?.id);
       gotoCloudSettingsForCreate();
     }}
   />;

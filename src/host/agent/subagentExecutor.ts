@@ -28,6 +28,8 @@ import { routeExternalSubagentExecution } from './subagentExecutionRouter';
 import { attachGuiTakeoverDisclosures } from './runtime/guiTakeoverDisclosure';
 import { compactSubagentMessages } from './subagentCompaction';
 import { SubagentContextProjection } from './subagentContextProjection';
+import { VISION_IMAGE } from '../../shared/constants/vision';
+import { flattenTransparentImagesInModelMessages } from '../services/media/visionImageAlpha';
 import { SUBAGENT_COMPACTION } from '../../shared/constants';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
 import { getPlanApprovalGate } from './planApproval';
@@ -39,6 +41,7 @@ import { getSubagentContextStore } from '../context/subagentContextStore';
 import { getConfigService } from '../services/core/configService';
 import { applyInterventionsToMessages } from '../context/contextInterventionHelpers';
 import { getContextInterventionState } from '../context/contextInterventionState';
+import { projectToolCallForModel } from './messageHandling/converter';
 import { projectReadSubagentMessages } from '../context/readResultProjection';
 import { getTelemetryCollector } from '../telemetry/telemetryCollector';
 import {
@@ -604,6 +607,13 @@ export class SubagentExecutor {
         }
 
         const inferenceMessages = projectReadSubagentMessages(projectedMessages);
+        // Read projection copies the message envelope but shares its parts with history.
+        for (const message of inferenceMessages) {
+          if (message.toolCalls) message.toolCalls = message.toolCalls.map(projectToolCallForModel);
+          if (Array.isArray(message.content)) message.content = message.content.map(part => ({ ...part }));
+        }
+        const prep = await flattenTransparentImagesInModelMessages(inferenceMessages, VISION_IMAGE.MAX_BYTES);
+        if (prep.total) logger.info(`[${config.name}] vision prep flattened ${prep.flattened}/${prep.total} images`);
         const providerMessages = buildInferenceMessages(inferenceMessages);
         const telemetryTurnStartedAt = Date.now();
         const currentTelemetryTurnNumber = ++telemetryTurnNumber;

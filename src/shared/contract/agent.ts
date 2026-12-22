@@ -281,6 +281,9 @@ export interface TaskStatsData {
 export type HookActivitySource = 'global' | 'project';
 export type HookActivityType = 'decision' | 'observer';
 
+export type HookFailure = import('zod').infer<typeof import('./hookFailures').hookFailuresSchema>[number];
+export type HookFailureKind = HookFailure['kind'];
+
 export interface HookTriggerEventData {
   timestamp: number;
   event: string;
@@ -293,6 +296,7 @@ export interface HookTriggerEventData {
   /** 触发的 hook 各自的名字（配置里的 name，没写就退回脚本名）。 */
   names?: string[];
   errorCount?: number;
+  failures?: HookFailure[];
   message?: string;
   /**
    * block/modify 的决策原因摘要（首行截断、host 侧已脱敏）。渲染层只允许看到这个

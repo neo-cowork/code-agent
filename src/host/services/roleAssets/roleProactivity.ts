@@ -6,6 +6,7 @@ import {
   isFactoryRoleCadenceName,
 } from '../../../shared/localizeBuiltinRole';
 // Role proactivity: cadence/event → budget → wake → decision → history.
+import { resolveBackgroundSessionWorkspace } from '../../config/backgroundSessionWorkspace';
 import { createLogger } from '../infra/logger';
 import { ROLE_ASSETS, ROLE_PROACTIVITY, SWARM_GOAL } from '../../../shared/constants';
 import type {
@@ -293,14 +294,8 @@ export async function wakeRole(
   const settings = configService.getSettings();
   const currentSessionId = sessionManager.getCurrentSessionId();
   const currentSession = currentSessionId ? await sessionManager.getSession(currentSessionId) : null;
-  // workspace 解析链（与 webServer/desktop bootstrap 同序）：显式传入 > 当前会话 >
-  // CODE_AGENT_WORKING_DIR > 用户工作区偏好。不能落到 process.cwd()——那是应用安装目录，角色会跑去巡检应用自己的代码（E2E 实测踩坑）。
   const workspacePath = options?.workspacePath
-    ?? currentSession?.workingDirectory
-    ?? process.env.CODE_AGENT_WORKING_DIR?.trim()
-    ?? settings.workspace?.pinnedDirectory
-    ?? settings.workspace?.recentDirectories?.[0]
-    ?? settings.workspace?.defaultDirectory;
+    ?? await resolveBackgroundSessionWorkspace(currentSession?.workingDirectory, settings, roleId, 'role-wake');
 
   const now = new Date();
   const recordDecision = (input: Parameters<typeof recordWakeDecision>[4]) =>

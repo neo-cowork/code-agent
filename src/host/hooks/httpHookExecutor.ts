@@ -37,6 +37,13 @@ function parseHookResponse(text: string): Pick<HookExecutionResult, 'action' | '
   }
 }
 
+function httpFailureKind(status: number): HookExecutionResult['failureKind'] {
+  if (status === 401 || status === 403) return 'access_denied';
+  if (status === 408) return 'timeout';
+  if ([425, 429, 500, 502, 503, 504].includes(status)) return 'request_failed';
+  return 'request_rejected';
+}
+
 export interface HttpHookOptions {
   /** Target URL to POST to */
   url: string;
@@ -61,16 +68,25 @@ export async function executeHttpHook(
   const startTime = Date.now();
   const { url, headers = {}, timeout = 10000, allowedEnvVars = [] } = options;
 
+  const endpoint = URL.parse(url);
+  if (!endpoint || !['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password) {
+    return {
+      action: 'error',
+      failureKind: 'invalid_config',
+      error: 'Invalid HTTP hook URL',
+      duration: Date.now() - startTime,
+    };
+  }
+
   // Interpolate env vars in headers
   const resolvedHeaders: Record<string, string> = {};
   for (const [key, value] of Object.entries(headers)) {
     resolvedHeaders[key] = interpolateEnvVars(value, allowedEnvVars);
   }
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeout);
-
     const response = await fetch(url, {
       method: 'POST',
       headers: {
@@ -86,7 +102,8 @@ export async function executeHttpHook(
     if (!response.ok) {
       return {
         action: 'error',
-        error: `HTTP hook returned ${response.status}: ${response.statusText}`,
+        failureKind: httpFailureKind(response.status),
+        error: `HTTP hook returned ${response.status}`,
         duration: Date.now() - startTime,
       };
     }
@@ -97,6 +114,7 @@ export async function executeHttpHook(
     if (result) {
       return {
         action: result.action,
+        ...(result.action === 'error' && { failureKind: 'unknown' as const }),
         message: result.message,
         modifiedInput: result.modifiedInput,
         duration: Date.now() - startTime,
@@ -114,9 +132,12 @@ export async function executeHttpHook(
     logger.warn(`HTTP hook failed: ${url} — ${msg}`);
     return {
       action: 'error',
+      failureKind: controller.signal.aborted ? 'timeout' : 'request_failed',
       error: `HTTP hook error: ${msg}`,
       duration: Date.now() - startTime,
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

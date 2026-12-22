@@ -76,11 +76,11 @@ describe('calendar connector time output', () => {
     if (result.ok) {
       const lines = result.output.split('\n');
       expect(lines[0]).toMatch(
-        /^现在：\d{4}-\d{2}-\d{2} \d{2}:\d{2} \(UTC-[78]\)；时区：America\/Los_Angeles。以下时间均按该时区显示。$/,
+        /^现在：\d{4}-\d{2}-\d{2} 周[一二三四五六日] \d{2}:\d{2} \(UTC-[78]\)；时区：America\/Los_Angeles。以下时间均按该时区显示。$/,
       );
-      expect(result.output).toContain('2026-11-08 09:00 (UTC-8) -> 2026-11-08 10:00 (UTC-8)');
-      expect(result.output).toContain('2026-11-08 23:30 (UTC-8) -> 2026-11-09 00:30 (UTC-8)');
-      expect(result.output).toContain('2026-03-08 01:30 (UTC-8) -> 2026-03-08 03:30 (UTC-7)');
+      expect(result.output).toContain('2026-11-08 周日 09:00 (UTC-8) -> 2026-11-08 周日 10:00 (UTC-8)');
+      expect(result.output).toContain('2026-11-08 周日 23:30 (UTC-8) -> 2026-11-09 周一 00:30 (UTC-8)');
+      expect(result.output).toContain('2026-03-08 周日 01:30 (UTC-8) -> 2026-03-08 周日 03:30 (UTC-7)');
       if (process.env.PRINT_CONNECTOR_EVIDENCE === '1') console.log(result.output);
     }
     expect(execute).toHaveBeenCalledWith('list_events', { action: 'list_events' });

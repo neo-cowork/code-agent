@@ -438,6 +438,7 @@ const AttachmentItem: React.FC<{
             {mediaAsset && (
               <MediaAssetActionBar
                 asset={mediaAsset}
+                previewFailed={Boolean(failedSrc)}
                 compact
                 onOpenLightbox={() => onMediaOpen(mediaAsset)}
               />

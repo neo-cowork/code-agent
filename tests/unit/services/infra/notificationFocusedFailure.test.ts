@@ -181,3 +181,27 @@ describe('focus bypass and unread marking remain unchanged', () => {
     expect(payloads[2].markSessionUnread).toBeUndefined();
   });
 });
+
+it('passes structured manual completions to the renderer even when another session has focus', () => {
+  reportFocus(true);
+  notificationService.notifyTaskComplete({ ...task, duration: 71000 }, { userInitiated: true });
+  expect(broadcastToRenderer).toHaveBeenCalledWith(IPC_CHANNELS.NOTIFICATION_SHOW, expect.objectContaining({
+    sessionId: 's', chatNotice: { kind: 'completed', title: 'Weekly report', duration: '1 分 11 秒' },
+  }));
+});
+
+it('distinguishes inline failures and decisions from system-only alerts', () => {
+  reportFocus(true);
+  notificationService.notifyTaskComplete({ ...task, succeeded: false }, { userInitiated: true });
+  notificationService.notifyNeedsInput({ sessionId: 's', title: 'Approve', body: 'Read' });
+  expect(broadcastToRenderer.mock.calls.map(([, event]) => event.chatNotice.kind)).toEqual(['failed', 'decision']);
+});
+
+it('keeps forced loop failures urgent and only routes manual background failures to chat', () => {
+  reportFocus(true);
+  notificationService.notifyTaskComplete({ ...task, succeeded: false }, { force: true });
+  notificationService.notifyTaskComplete({ ...task, sessionId: 'manual', succeeded: false, backgroundChatFailure: true }, { force: true });
+  expect(broadcastToRenderer.mock.calls[0][1]).toMatchObject({ urgent: true, failure: true });
+  expect(broadcastToRenderer.mock.calls[0][1].chatNotice).toBeUndefined();
+  expect(broadcastToRenderer.mock.calls[1][1].chatNotice).toEqual({ kind: 'failed' });
+});

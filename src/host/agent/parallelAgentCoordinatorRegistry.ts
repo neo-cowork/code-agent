@@ -131,6 +131,7 @@ export class ParallelAgentCoordinatorRegistry {
 
     const tasks = coordinator.getTaskSnapshots().map((task) => Object.freeze({
       taskId: task.taskId,
+      explicitName: task.explicitName,
       role: task.role,
       status: task.status,
       ...(task.error ? { error: task.error } : {}),

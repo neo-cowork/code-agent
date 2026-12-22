@@ -1,3 +1,4 @@
+import './previewHostInProcess';
 import { createServer, type Server } from 'http';
 import { createReadStream } from 'fs';
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'fs/promises';

@@ -19,6 +19,7 @@ export const sidebarZh = {
   },
 
   sidebar: {
+    roster: { neo: 'Neo', title: '同事', lead: '主理人', search: '搜索同事', empty: '没有叫这个名字的同事', working: '正在工作', orphan: '角色资料待补' },
     cronTitlePrefixes: cronSessionTitlePrefixes.zh,
     scheduleSessionPrefix: cronSessionTitlePrefixes.zh.schedule,
     heartbeatSessionPrefix: '[心跳]',
@@ -117,6 +118,8 @@ export const sidebarZh = {
     reSignIn: '重新登录',
     modelLoading: '正在加载模型…',
     skipSignInSetup: '先不登录，去配置模型/通道',
+    skipSignInWeb: '先不登录',
+    skipSignInWebNote: '网页版不能添加模型或通道。要添加，请打开桌面版 Agent Neo，在「设置 → 通用模型」或「设置 → 通道」里添加。',
     // 数据集标记 toast
     markedAsDataset: '已标记为 {role}',
     updateDatasetFailed: '更新数据集标记失败：{message}',
@@ -456,6 +459,7 @@ export const sidebarEn: typeof sidebarZh = {
   },
 
   sidebar: {
+    roster: { neo: 'Neo', title: 'Teammates', lead: 'Lead', search: 'Search teammates', empty: 'No teammate with that name', working: 'Working', orphan: 'Role details needed' },
     cronTitlePrefixes: cronSessionTitlePrefixes.en,
     scheduleSessionPrefix: cronSessionTitlePrefixes.en.schedule,
     heartbeatSessionPrefix: '[Heartbeat]',
@@ -543,6 +547,8 @@ export const sidebarEn: typeof sidebarZh = {
     reSignIn: 'Sign in again',
     modelLoading: 'Loading model…',
     skipSignInSetup: 'Skip sign-in and set up a model or channel',
+    skipSignInWeb: 'Continue without signing in',
+    skipSignInWebNote: "The web app can't add models or channels. To add one, open the desktop Agent Neo app and go to Settings → General model or Settings → Channels.",
     markedAsDataset: 'Marked as {role}',
     updateDatasetFailed: 'Failed to update dataset label: {message}',
     newSessionTitle: 'New conversation',

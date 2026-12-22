@@ -1,5 +1,5 @@
 // ============================================================================
-// 轮次导航条目（N-TURNRAIL）：每轮一项，预览取「用户那句 + 本轮最后一条有正文的
+// 轮次导航条目（N-TURNRAIL）：每轮一项，预览取「用户那句 + 下一问前最后一条有正文的
 // Neo 回复」——与 TurnCard 折叠视图同一口径（取法抽到这里，两处共用不复制）。
 // 历史是整段加载的（restoreSession 走账本全量回放），所以没有「未加载」态；
 // 跳转直接 scrollToIndex。
@@ -15,10 +15,10 @@ export interface TurnRailItem {
   turnNumber: number;
   /** 用户那句的一行预览（≤ 50 字，超出加「…」）；没有文字的轮为空串 */
   prompt: string;
-  /** 本轮结论的一行预览（≤ 120 字）；轮未结束或没有文字为空串 */
+  /** 首问答案的一行预览（≤ 120 字）；轮未结束或没有文字为空串 */
   response: string;
   /** Additional user messages within this run, in transcript order. */
-  queuedMessages: { nodeId: string; prompt: string }[];
+  queuedMessages: { nodeId: string; prompt: string; response: string }[];
 }
 
 /** 爸 09-02 定：短会话不需要导航。1440×900 下一轮约 250–400px，8 轮 ≈ 3 屏，是需要位置感的起点。 */
@@ -38,16 +38,29 @@ export function getTurnUserNode(turn: TraceTurn): TraceNode | null {
 export function getTurnFinalTextNode(turn: TraceTurn, isVoiceTurn: boolean): TraceNode | null {
   for (let index = turn.nodes.length - 1; index >= 0; index -= 1) {
     const node = turn.nodes[index];
-    if (
-      node.type === 'assistant_text'
-      && typeof node.content === 'string'
-      && node.content.trim().length > 0
-      && !(isVoiceTurn && node.metadata?.voiceDispatch)
-    ) {
+    if (isAnswerText(node, isVoiceTurn)) {
       return node;
     }
   }
   return null;
+}
+
+function isAnswerText(node: TraceNode, voice: boolean): boolean {
+  return node.type === 'assistant_text' && typeof node.content === 'string'
+    && node.content.trim().length > 0 && !(voice && node.metadata?.voiceDispatch);
+}
+
+/** Each user starts a new answer range, even if the previous question went unanswered. */
+export function getTurnSegments(turn: TraceTurn, voice: boolean) {
+  const segments: { user: TraceNode; answer: TraceNode | null }[] = [];
+  for (const node of turn.nodes) {
+    if (node.type === 'user') {
+      segments.push({ user: node, answer: null });
+    } else if (segments.length && isAnswerText(node, voice)) {
+      segments[segments.length - 1].answer = node;
+    }
+  }
+  return segments;
 }
 
 /**
@@ -94,14 +107,20 @@ export function buildTurnRailItems(
     const raw = getTurnUserNode(turn)?.content;
     return Boolean(raw) && stripLegacyTeamRecipeSeed(extractUserRequest(raw as string)) === '';
   };
-  return turns.filter((turn) => !turn.standalone && !isLegacySeedTurn(turn)).map((turn) => ({
-    turnId: turn.turnId,
-    turnNumber: turn.turnNumber,
-    prompt: previewText(projectPrompt(getTurnUserNode(turn)?.content), PROMPT_PREVIEW_MAX),
-    response: previewText(getTurnFinalTextNode(turn, isVoiceTurn(turn))?.content, RESPONSE_PREVIEW_MAX),
-    queuedMessages: turn.nodes.filter((node) => node.type === 'user').slice(1).map((node) => ({
-      nodeId: node.id,
-      prompt: previewText(projectPrompt(node.content), PROMPT_PREVIEW_MAX),
-    })),
-  }));
+  return turns.filter((turn) => !turn.standalone && !isLegacySeedTurn(turn)).map((turn) => {
+    const voice = isVoiceTurn(turn);
+    const [first, ...queued] = getTurnSegments(turn, voice);
+    const answer = first && !voice ? first.answer : getTurnFinalTextNode(turn, voice);
+    return {
+      turnId: turn.turnId,
+      turnNumber: turn.turnNumber,
+      prompt: previewText(projectPrompt(first?.user.content), PROMPT_PREVIEW_MAX),
+      response: previewText(answer?.content, RESPONSE_PREVIEW_MAX),
+      queuedMessages: queued.map(({ user, answer }) => ({
+        nodeId: user.id,
+        prompt: previewText(projectPrompt(user.content), PROMPT_PREVIEW_MAX),
+        response: previewText(answer?.content, RESPONSE_PREVIEW_MAX),
+      })),
+    };
+  });
 }
