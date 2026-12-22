@@ -1,6 +1,7 @@
 export const mailboxWaitReplyCopy = {
   en: {
     approval: 'Send this email and bring the reply back to this task.',
+    originalTaskRequired: 'Nothing was sent. Ask the original task to send this email and wait for the reply. Do not send it separately.',
     waiting: 'Waiting for a reply',
     stopped: 'Stopped waiting for a reply. Check your inbox for any replies.',
     expired: 'The wait for a reply has ended. Check your inbox for any replies.',
@@ -13,6 +14,7 @@ export const mailboxWaitReplyCopy = {
   },
   zh: {
     approval: '发送这封邮件，并把对方的回复带回当前任务。',
+    originalTaskRequired: '邮件尚未发送。请交回原任务发送并等待回信，不要单独发送。',
     waiting: '正在等待回复',
     stopped: '已停止等待回复。请到邮箱查看回信。',
     expired: '等待回复已到期。请到邮箱查看回信。',
