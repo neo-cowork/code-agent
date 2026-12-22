@@ -585,6 +585,68 @@ describe('a web run moved to background whose delete program reported a failure'
 
   // A quoted name is the file itself: its brackets are no pattern, and a "cd" inside it changes no folder.
   // The refusal is stubbed because CI runs as root, where a chmod would not refuse the unlink.
+  const blocked = { success: false, error: 'Denied: 危险命令', metadata: { executionStarted: false } };
+  const bracket = 'report[1].csv';
+  const sibling = 'report1.csv';
+  const attempts: [string, Omit<ToolResult, 'toolCallId'>, string?][] = [
+    ["rm 'report[1].csv'", { success: false, error: blocked.error }],
+    ['rm "report[1].csv"', blocked],
+    ['rm report\\[1\\].csv', blocked],
+    ['unlink "report[1]"*.csv', failedCommand('unlink: report[1].csv: Permission denied')],
+    ["unlink 'report[1]'?.csv", failedCommand('unlink: report[1]a.csv: Permission denied'), 'report[1]a.csv'],
+  ];
+  it.each(attempts)('self-report not deleted: %s names only its surviving operand', async (command, result, name = bracket) => {
+    const target = join(workspace, name);
+    await writeFile(target, 'old');
+    await writeFile(join(workspace, sibling), 'keep');
+    const row = await runWeb(command, result, undefined, '没删掉，文件还在原处。');
+    await expectIncomplete(row, target);
+    expect(existsSync(join(workspace, sibling))).toBe(true);
+  });
+
+  it.each(attempts)('later removal after %s leaves the sibling alone', async (command, result, name = bracket) => {
+    const target = join(workspace, name);
+    await writeFile(target, 'old');
+    await writeFile(join(workspace, sibling), 'keep');
+    const row = await runWeb(command, result, () => rm(target));
+    expect(existsSync(target)).toBe(false);
+    expect(existsSync(join(workspace, sibling))).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('a mixed glob rejects a diagnostic for the unbracketed sibling', async () => {
+    await writeFile(join(workspace, sibling), 'keep');
+    expectCompleted(await runWeb('cat log; unlink "report[1]"*.csv', completedCommand('unlink: report1.csv: Permission denied')));
+  });
+
+  const conditional = "import os\nif os.path.exists('marker'): os.chdir('sub')\nos.unlink('cache.json')";
+  const pythonFailure = failedCommand("PermissionError: [Errno 13] Permission denied: 'cache.json'");
+  it.each([
+    [false, false], [true, false], [false, true], [true, true],
+  ])('self-report not deleted: conditional chdir marker=%s heredoc=%s never guesses a namesake', async (taken, heredoc) => {
+    await mkdir(join(workspace, 'sub'));
+    await writeFile(join(workspace, 'sub', 'cache.json'), 'other');
+    if (taken) await writeFile(join(workspace, 'marker'), '');
+    const command = heredoc ? `python3 - <<'PY'\n${conditional}\nPY` : `python3 -c "${conditional}"`;
+    const row = await runWeb(command, pythonFailure, undefined, '没删掉，文件还在原处。');
+    expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE });
+    expect(row?.leftoverPaths ?? []).toEqual([]);
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+  });
+
+  it.each([false, true])('later removal after conditional chdir marker=%s leaves the other file alone', async (taken) => {
+    const other = join(workspace, 'sub', 'cache.json');
+    await mkdir(join(workspace, 'sub'));
+    await writeFile(other, 'other');
+    if (taken) await writeFile(join(workspace, 'marker'), '');
+    const target = taken ? other : cache;
+    const row = await runWeb(`python3 -c "${conditional}"`, pythonFailure, () => rm(target));
+    expect(existsSync(target)).toBe(false);
+    expect(existsSync(taken ? cache : other)).toBe(true);
+    expectCompleted(row);
+  });
+
   const quotedNames = ['report[1].csv', 'report[1.csv', 'report-cd.csv'];
 
   it.each(quotedNames)('a refused unlink of the quoted file %s settles DELETE_INCOMPLETE with only that file', async (name) => {
