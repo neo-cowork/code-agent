@@ -707,7 +707,7 @@ const LaunchRequestNode: React.FC<{ node: TraceNode }> = ({ node }) => {
   if (!node.launchRequest) return null;
 
   return (
-    <div className="py-1">
+    <div className="py-1" tabIndex={-1} id={`team-launch-${node.launchRequest.id}`}>
       <LaunchRequestCard request={node.launchRequest} />
     </div>
   );

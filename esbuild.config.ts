@@ -1,3 +1,4 @@
+import { loadPromptChangePaths, resolvePromptVersion } from './scripts/lib/promptGateScope.ts';
 /**
  * Unified esbuild configuration for all Node.js bundles.
  *
@@ -185,12 +186,10 @@ function buildDevFaultModule(isDev: boolean): void {
   });
 }
 
-function writeWebServerArtifacts(isDev: boolean): void {
-  copyFileSync('src/web/webServerBootstrap.cjs', 'dist/web/webServer.cjs');
-  buildDevFaultModule(isDev);
+function buildBrowserHost(directory: string, isDev: boolean): void {
   esbuild.buildSync({
     entryPoints: ['src/host/runtime/browserHost/child.ts'],
-    outfile: path.join('dist/web', BROWSER_HOST_BUNDLE),
+    outfile: path.join(directory, BROWSER_HOST_BUNDLE),
     bundle: true,
     platform: 'node',
     format: 'cjs',
@@ -199,6 +198,12 @@ function writeWebServerArtifacts(isDev: boolean): void {
     minify: !isDev,
     logLevel: 'error',
   });
+}
+
+function writeWebServerArtifacts(isDev: boolean): void {
+  copyFileSync('src/web/webServerBootstrap.cjs', 'dist/web/webServer.cjs');
+  buildDevFaultModule(isDev);
+  buildBrowserHost('dist/web', isDev);
   writeControlPlanePublicKeysFile();
   // 生产产物里出现 Dev 故障注入入口 → 构建失败（脚本非 0 退出会抛）
   execFileSync(process.execPath, ['scripts/ci/check-no-dev-fault-in-release.mjs'], { stdio: 'inherit' });
@@ -297,6 +302,7 @@ function defineTargets(isDev: boolean): Record<string, BuildTarget> {
       // 所以必须走 esbuild banner 注入。
       banner: 'process.env.CODE_AGENT_CLI_MODE="true";process.env.DOTENV_CONFIG_QUIET="true";',
       postBuild() {
+        buildBrowserHost('dist/cli', isDev);
         // Inject shebang for npm bin
         const content = readFileSync('dist/cli/index.cjs', 'utf-8');
         if (!content.startsWith('#!')) {
@@ -371,6 +377,7 @@ async function build(target: BuildTarget): Promise<void> {
   await esbuild.build({
     entryPoints: [target.entry],
     define: {
+      __NEO_PROMPT_VERSION__: JSON.stringify(resolvePromptVersion(process.cwd(), loadPromptChangePaths(process.cwd()).versionFile)),
       NEO_WINDOWS_REALRUN_ATTACH_BUILD: JSON.stringify(
         target.entry === 'src/web/webServer.ts' && process.env.NEO_WINDOWS_TEST_FEATURE === 'windows-realrun-attach',
       ),

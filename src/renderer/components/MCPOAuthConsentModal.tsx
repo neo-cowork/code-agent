@@ -41,7 +41,13 @@ function consentValues(request: MCPOAuthConsentRequest, copy: Translations['sett
   if (hasUnknown) {
     permissions.push(copy.otherPermissions);
   }
-  return { source, scope: permissions.join(copy.separator) || copy.defaultAccess };
+  const { redirectHost } = request;
+  const isLoopback = /^(?:127\.0\.0\.1|localhost|::1|\[::1\])(?::\d+)?$/i.test(redirectHost);
+  return {
+    source,
+    redirectHost: isLoopback ? copy.thisComputer.replace('{host}', redirectHost) : redirectHost,
+    scope: permissions.join(copy.separator) || copy.defaultAccess,
+  };
 }
 
 export const MCPOAuthConsentModal: React.FC<Props> = ({ request, onClose }) => {
@@ -51,14 +57,14 @@ export const MCPOAuthConsentModal: React.FC<Props> = ({ request, onClose }) => {
     : t.settings.mcp.oauthConsent;
   const [submitting, setSubmitting] = useState(false);
 
-  const { source, scope } = consentValues(request, t.settings.mcp.oauthConsent);
+  const { source, scope, redirectHost } = consentValues(request, t.settings.mcp.oauthConsent);
   const rows = [
     [text.fields.serverName, request.serverName],
     [text.fields.serverUrl, request.serverUrl],
     [text.fields.configSource, source],
     [text.fields.scope, scope],
     [text.fields.authorizationServer, request.authorizationServer],
-    [text.fields.redirectHost, request.redirectHost],
+    [text.fields.redirectHost, redirectHost],
   ] as const;
 
   const sendResponse = useCallback(async (action: ConsentAction) => {

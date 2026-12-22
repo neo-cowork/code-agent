@@ -4,6 +4,8 @@ import cp from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import Module, { createRequire } from 'node:module';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -51,6 +53,8 @@ function build() {
     stdin: {
       resolveDir: repo,
       contents: `
+        export { runArtifactPreviewHealth } from './src/host/agent/runtime/browser/artifactPreviewHealth';
+        export { BROWSER_HOST_TIMEOUTS } from './src/shared/constants/timeouts';
         export { htmlToPdf } from './src/host/services/design/pdfExport';
         export { runBrowserJob } from './src/host/runtime/browserHost/client';
       `,
@@ -58,10 +62,14 @@ function build() {
     external: ['playwright', 'playwright-core'],
     alias: { pdfkit: 'pdfkit/js/pdfkit.standalone.js' },
     outfile: entry,
-    // Only the parent update service is replaced.
+    // No token and explicit locale. Fail if either unused service gets called.
     plugins: [{
       name: 'mock-update',
       setup(api) {
+        api.onResolve({ filter: /services\/(infra\/browserPool|core\/configService)$/ }, () => ({ path: 'unused', namespace: 'probe' }));
+        api.onLoad({ filter: /.*/, namespace: 'probe' }, () => ({
+          contents: 'export function getBrowserService(){throw Error("unexpected pool")} export const getConfigService=getBrowserService;',
+        }));
         api.onResolve({ filter: /services\/cloud\/updateService$/ }, () => ({ path: mock }));
       },
     }],
@@ -81,7 +89,7 @@ function instrument() {
     assert.equal(args[2].env.NODE_OPTIONS, undefined);
     assert.equal(args[2].env.CODE_AGENT_WEB_AUTH_TOKEN, undefined);
     assert.deepEqual(args[2].execArgv, []);
-    if (scenario === 'hang' || scenario === 'queue') child.kill('SIGSTOP');
+    if (scenario === 'preview-hang' || scenario === 'hang' || scenario === 'queue') child.kill('SIGSTOP');
     if (scenario === 'hang') {
       // Darwin terminates stopped processes on TERM. Simulate lost TERM to require escalation.
       const kill = child.kill.bind(child);
@@ -126,6 +134,59 @@ async function isolation(htmlToPdf) {
   }
 }
 
+async function preview({ runArtifactPreviewHealth, BROWSER_HOST_TIMEOUTS }) {
+  delete process.env.CODE_AGENT_WEB_AUTH_TOKEN;
+  process.env.CODE_AGENT_BROWSER_PROVIDER = 'playwright-bundled';
+  const hang = scenario === 'preview-hang';
+  const kill = scenario === 'preview-kill';
+  const missing = scenario === 'preview-missing';
+  if (hang) BROWSER_HOST_TIMEOUTS.job = 250;
+  const server = http.createServer((_req, res) => {
+    hosts[0].kill('SIGKILL');
+    res.end();
+  });
+  const delay = monitorEventLoopDelay({ resolution: 10 });
+  try {
+    if (kill) await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const img = kill ? `<img src="http://127.0.0.1:${server.address().port}/loaded">` : '';
+    const file = path.join(root, 'index.html');
+    fs.writeFileSync(file, `<!doctype html><html><body><main>Spring book club meets on Saturday.${img}</main></body></html>`);
+    delay.enable();
+    await sleep(1000);
+    const start = Date.now();
+    const summary = await runArtifactPreviewHealth(file, { locale: 'en', timeoutMs: hang ? 100 : undefined });
+    const elapsed = Date.now() - start;
+    await sleep(1000);
+    delay.disable();
+    const cache = Object.keys(loadModule.cache).filter(key => pattern.test(key));
+    const { route, passed, checkerFailed, skipped, attempted, failures, checks } = summary;
+    console.log(JSON.stringify({
+      scenario, pid: process.pid, children: hosts.map(h => h.pid), loads, cache,
+      route, passed, checkerFailed, skipped, attempted, failures, checks, elapsed,
+      maxMs: delay.max / 1e6, medianMs: delay.percentile(50) / 1e6, p95Ms: delay.percentile(95) / 1e6,
+    }));
+    assert.equal(loads.length, 0, 'Playwright loaded on main thread');
+    assert.deepEqual(cache, []);
+    assert.equal(hosts.length, 1);
+    assert.equal(route, 'self-started-chrome');
+    assert.match(summary.fallbackReason, /webServer auth token is missing/);
+    assert.equal(attempted, !missing);
+    assert.equal(passed, !kill && !hang);
+    assert.equal(skipped, missing || undefined);
+    assert.equal(checkerFailed, (kill || hang) || undefined);
+    if (kill || hang) assert.deepEqual(failures, ['Unable to run artifact preview health: Browser unavailable.']);
+    if (kill) assert.equal(hosts[0].signalCode, 'SIGKILL');
+    if (hang) assert.ok(elapsed >= 350);
+    if (missing) {
+      assert.match(checks.join(' '), /Playwright package is unavailable/);
+      assert.equal(installs, 0);
+    }
+  } finally {
+    delay.disable();
+    if (kill) server.close();
+  }
+}
+
 async function main() {
   await build();
   process.chdir(root);
@@ -133,12 +194,13 @@ async function main() {
     if (key.startsWith('AGENT_NEO_')) delete process.env[key];
   }
   process.env.CODE_AGENT_DATA_DIR = root;
-  process.env.AGENT_NEO_BUNDLED_RUNTIME_ROOT = ['isolation', 'launch'].includes(scenario) ? repo : root;
+  process.env.AGENT_NEO_BUNDLED_RUNTIME_ROOT = ['isolation', 'launch', 'preview', 'preview-kill'].includes(scenario) ? repo : root;
   if (scenario === 'launch') process.env.PLAYWRIGHT_BROWSERS_PATH = root;
   process.env.NODE_OPTIONS = '--require=must-not-be-inherited';
   process.env.CODE_AGENT_WEB_AUTH_TOKEN = 'sentinel';
   instrument();
-  const { htmlToPdf, runBrowserJob } = loadModule(entry);
+  const api = loadModule(entry);
+  const { htmlToPdf, runBrowserJob } = api;
   const expectError = async (promise, pattern) => {
     await assert.rejects(promise, error => {
       console.log(error.message);
@@ -146,7 +208,9 @@ async function main() {
     });
   };
   const job = options => runBrowserJob('htmlToPdf', { html: 'test' }, options);
-  if (scenario === 'isolation') {
+  if (scenario.startsWith('preview')) {
+    await preview(api);
+  } else if (scenario === 'isolation') {
     await isolation(htmlToPdf);
   } else if (scenario === 'launch') {
     await expectError(htmlToPdf('test'), /^host-job-failed$/);

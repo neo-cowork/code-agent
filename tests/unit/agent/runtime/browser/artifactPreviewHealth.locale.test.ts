@@ -1,3 +1,4 @@
+import './previewHostInProcess';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { runArtifactPreviewHealth } from '../../../../../src/host/agent/runtime/browser/artifactPreviewHealth';
 

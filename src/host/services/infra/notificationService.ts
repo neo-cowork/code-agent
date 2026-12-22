@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { NeedsInputNativeFallback } from './needsInputNativeFallback';
 import type { ApprovalNotificationContext } from '../../../shared/i18n/approvalNotification';
 import { roleWakeFallbackBody } from '../../../shared/i18n/roleWakeNotificationCopy';
-import { localizeCronSessionTitle } from '../../../shared/cronSessionTitle';
+import { notificationSessionTitle } from '../../../shared/notificationSessionTitle';
 // ============================================================================
 // Notification Service
 // 桌面通知服务 - 在 App 非焦点时发送任务完成通知
@@ -99,7 +99,7 @@ async function resolveNotificationSessionTitle(sessionId: string): Promise<strin
   const { getAuthService } = await import('../auth/authService');
   // Read only the local session row; loading a conversation can restore cloud history.
   const userId = getAuthService().getCurrentUser()?.id ?? null;
-  return getDatabase().getSession(sessionId, { userId })?.title;
+  return notificationSessionTitle(getDatabase().getSession(sessionId, { userId })?.title ?? '', readNotificationLocale()) || undefined;
 }
 
 /**
@@ -128,6 +128,8 @@ export interface TaskNotificationData {
   toolsUsed: string[];
   /** false 表示任务失败——通知标题用「任务失败」而非「任务完成」。缺省视为成功。 */
   succeeded?: boolean;
+  /** Failure of a manual chat moved into the background, distinct from automation failures. */
+  backgroundChatFailure?: boolean;
   incomplete?: boolean;
   code?: string;
   deletePrivacyFolder?: DeletePrivacyFolder;
@@ -165,7 +167,7 @@ export interface RecordedNotification extends Pick<NotificationShowEvent, 'sessi
   delivery: 'sent' | 'dry_run';
 }
 
-interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessionIds'> {
+interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessionIds' | 'chatNotice'> {
   id: string;
   title: string;
   body: string;
@@ -624,6 +626,7 @@ class NotificationService implements Disposable {
       delivery: {
         urgent: true,
         markSessionUnread: true,
+        chatNotice: { kind: 'decision' },
         ...(data.dedupeKey ? { dedupeKey: data.dedupeKey } : {}),
         ...(data.tool ? { tool: data.tool } : {}),
       },
@@ -674,8 +677,10 @@ class NotificationService implements Disposable {
       logger.info('Notification not delivered', { reason: 'intent-blocked-by-policy', intent });
       return;
     }
-    // 失败类通知不受焦点门限制：用户盯着别的会话时也不能错过失败。
-    if (!this.shouldNotify(options?.force || intent === 'task_failed')) return;
+    // A focused window may be showing a different conversation. The renderer owns that check.
+    const chatTurn = !!data.sessionId && !data.jobId && !data.code && !data.incomplete
+      && (options?.userInitiated === true || data.backgroundChatFailure === true);
+    if (!this.shouldNotify(options?.force || chatTurn || intent === 'task_failed')) return;
 
     const { sessionTitle, summary, duration, toolsUsed } = data;
 
@@ -710,7 +715,7 @@ class NotificationService implements Disposable {
     } else if (data.incomplete) {
       shell = getDeleteIncompleteText(locale).title;
     }
-    const title = incomplete?.title ?? `${shell} - ${localizeCronSessionTitle(sessionTitle, locale)}`;
+    const title = incomplete?.title ?? `${shell} - ${notificationSessionTitle(sessionTitle, locale)}`;
     this.enqueueBudgeted({
       intent,
       urgent: options?.urgent,
@@ -721,6 +726,13 @@ class NotificationService implements Disposable {
       ...(helperSuffix ? { helperSuffix } : {}),
       body: body.trim(),
       delivery: {
+        ...(chatTurn ? {
+          chatNotice: failed ? { kind: 'failed' as const } : {
+            kind: 'completed' as const,
+            title: sanitizeNotificationText(notificationSessionTitle(sessionTitle, locale), 120, { omitIds: true }),
+            ...(duration && Number.isFinite(duration) && duration > 0 ? { duration: this.formatDuration(duration, locale) } : {}),
+          },
+        } : {}),
         ...(data.jobId ? { jobId: data.jobId } : {}),
         ...(data.code ? { code: data.code } : {}),
         ...(data.siteOrigin ? { siteOrigin: data.siteOrigin } : {}),
@@ -739,7 +751,7 @@ class NotificationService implements Disposable {
     if (!this.shouldNotify(true)) return;
     const text = getDurableResumeNotificationText(readNotificationLocale());
     // 兜底会话名必须与通知同语言，所以在这里（知道 locale 的一方）落兜底，调用方传原始标题。
-    const title = text.resumingTitle(localizeCronSessionTitle(data.sessionTitle, readNotificationLocale()) || text.untitledSession);
+    const title = text.resumingTitle(notificationSessionTitle(data.sessionTitle, readNotificationLocale()) || text.untitledSession);
     const body = text.resumingBody(data.autoResumeCount);
     const disposition = this.enqueueBudgeted({
       intent: 'task_resuming',
@@ -769,7 +781,7 @@ class NotificationService implements Disposable {
       intent: 'task_complete',
       type: 'task_complete',
       sessionId: data.sessionId,
-      title: sanitizeNotificationText(localizeCronSessionTitle(data.title, en ? 'en' : 'zh'), 120, { omitIds: true }),
+      title: sanitizeNotificationText(notificationSessionTitle(data.title, en ? 'en' : 'zh'), 120, { omitIds: true }),
       body: sanitizeNotificationText(body, 320),
       delivery: {},
     });

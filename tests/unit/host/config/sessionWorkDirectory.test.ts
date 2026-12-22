@@ -207,6 +207,16 @@ describe('planSessionWorkDirectory (lazy planning)', () => {
     expect(body.endsWith('r')).toBe(false);
   });
 
+  it('keeps the unit after a numeric cut in mixed-language task folders', async () => {
+    const dir = await planSessionWorkDirectory({
+      userMessage: 'Write about 500 words on 远程办公的优缺点，分三段说明',
+      now: fixedNow,
+      language: 'zh',
+      env,
+    });
+    expect(path.basename(dir)).toBe('任务_1011_Write about 500 words');
+  });
+
   it('falls back to the first clause of the user message, not a mid-sentence cut', async () => {
     // 句子在 20 字符之后才出现逗号：旧口径会拦腰截到「…并输出一份」，新口径到分句符为止
     const dir = await planSessionWorkDirectory({

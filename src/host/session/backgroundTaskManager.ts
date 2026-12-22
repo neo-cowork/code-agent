@@ -280,7 +280,8 @@ class BackgroundTaskManager extends EventEmitter {
     error?: string,
     duration?: number,
   ): Promise<void> {
-    if (!(await this.refreshLiveTitle(sessionId, task))) return;
+    const source = await this.refreshLiveTitle(sessionId, task);
+    if (!source) return;
 
     // 发送系统通知。succeeded:false → 标题「任务失败」；MAX_ITERATIONS code 就地翻人话。
     notificationService.notifyTaskComplete({
@@ -293,6 +294,7 @@ class BackgroundTaskManager extends EventEmitter {
       duration,
       toolsUsed: [],
       succeeded: false,
+      ...(source.userInitiated ? { backgroundChatFailure: true } : {}),
     }, { force: true });
   }
 

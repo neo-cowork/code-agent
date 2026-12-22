@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
+import { cronSourceSessionIdFromDefinition } from '@shared/cronWriteScope';
 import { CRON_AGENT_TYPES, CRON_URGENCY_CRITERIA } from '@shared/constants';
 import { FormField } from '../../composites/FormField';
 import { Input } from '../../primitives/Input';
@@ -86,6 +87,10 @@ export const CronAgentActionFields: React.FC<CronAgentActionFieldsProps> = ({ dr
       <CronWorkingFolderRow
         runsOn={draft.runsOn}
         locationLocked={isEditing}
+        sourceSessionId={cronSourceSessionIdFromDefinition({
+          metadata: draft.metadata,
+          action: { type: 'agent', agentType: draft.agentType, prompt: draft.agentPrompt, context },
+        })}
         metadata={draft.metadata}
         onMetadataChange={(metadata) => setField('metadata', metadata)}
       />

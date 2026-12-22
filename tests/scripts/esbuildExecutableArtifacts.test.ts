@@ -7,6 +7,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 const repoRoot = path.resolve(import.meta.dirname, '../..');
 const artifacts = {
   cli: 'dist/cli/index.cjs',
+  cliBrowserHost: 'dist/cli/browserHost.cjs',
+  webBrowserHost: 'dist/web/browserHost.cjs',
   workerSandbox: 'dist/cli/worker-sandbox.cjs',
   webServer: 'dist/web/webServer.cjs',
   mcp: 'dist/mcp-server.js',
@@ -91,6 +93,12 @@ describe.skipIf(process.platform === 'win32')('esbuild artifact executable modes
   it('makes the CLI executable because its post-build artifact has a shebang', () => {
     expect(firstLine(artifacts.cli)).toBe('#!/usr/bin/env node');
     expect(mode(artifacts.cli)).toBe(0o755);
+  });
+
+  it('ships the same browser host beside both callers', () => {
+    const cliHost = readFileSync(artifactPath(artifacts.cliBrowserHost));
+    expect(cliHost.length).toBeGreaterThan(0);
+    expect(cliHost.equals(readFileSync(artifactPath(artifacts.webBrowserHost)))).toBe(true);
   });
 
   it('keeps worker-sandbox non-executable because it has no shebang', () => {
