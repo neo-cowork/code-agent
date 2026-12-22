@@ -2480,4 +2480,105 @@ it('R9-I1/I2/I3/I4/I5/I6/M2: post-positioned protection, split-clause naming, ne
   await assertCreateCase('生成 game.html，另附报告 report.pdf，但不要附上 draft.pdf。', ['report.pdf']);
   await assertCreateCase('生成 game.html，另附报告 report.pdf，不要附带 draft.pdf。', ['report.pdf']);
   await assertCreateCase('生成 game.html，另附测试报告 report.pdf，不要附上草稿 draft.pdf。', ['report.pdf']);
+
+  // R11-I1 & R11-I6: 「不要改文件/原文件/任何文件」read-only protection + standalone target-page sentences (with/without parent plan & fallback)
+  const assertVerifyCase = async (prompt: string, expectedMissing: readonly string[], expectReadOnly: boolean) => {
+    expect(isReadOnlyVerificationRequest(prompt), prompt).toBe(expectReadOnly);
+    expect(
+      findMissingRequestedOutputsOnDisk(prompt, workRoot, [], {
+        turnStartedAt: now - 500,
+        hasProducingAction: true,
+      }),
+      prompt,
+    ).toEqual([...expectedMissing]);
+    for (const withParent of [false, true]) {
+      const msgs: Message[] = [
+        ...(withParent ? [message({ role: 'user', content: '做一个能离线打开的单文件小游戏 firefly.html。', timestamp: now - 2000 })] : []),
+        message({ role: 'user', isMeta: withParent, content: prompt, timestamp: now - 500 }),
+        message({
+          role: 'assistant',
+          isMeta: withParent,
+          content: '',
+          timestamp: now - 400,
+          toolCalls: [{ id: 'tc-r11-v', name: 'Write', arguments: { file_path: scriptPath, content: 'console.log("ok")' } }],
+        }),
+        message({
+          role: 'tool',
+          isMeta: withParent,
+          content: '',
+          timestamp: now - 300,
+          toolResults: [{ toolCallId: 'tc-r11-v', success: true, output: 'ok', metadata: { filePath: scriptPath } }],
+        }),
+      ];
+      const gate = await runDeliverableDiskCheckGate({
+        workingDirectory: workRoot,
+        messages: msgs,
+        finalText: '验证通过。',
+        repairsUsed: 0,
+      });
+      const fallback = appendRequestedNoneProduced(
+        { claims: [], evidenceRefs: [], missing: [] },
+        {
+          messages: msgs,
+          workingDirectory: workRoot,
+          finalText: '验证通过。',
+          delegatedRequest: prompt,
+          delegatedPlan: withParent ? '做一个能离线打开的单文件小游戏 firefly.html。' : undefined,
+        },
+      );
+      if (expectedMissing.length === 0) {
+        expect(gate.action, `${prompt} parent=${withParent}`).toBe('pass');
+        expect(gate.missing, `${prompt} parent=${withParent}`).toEqual([]);
+        expect(fallback.missing, `${prompt} fallback parent=${withParent}`).toEqual([]);
+      } else {
+        expect(gate.action, `${prompt} parent=${withParent}`).toBe('repair');
+        expect(gate.missing, `${prompt} parent=${withParent}`).toMatchObject([{ kind: 'none_produced', requestedFormat: 'pdf' }]);
+        expect(fallback.missing, `${prompt} fallback parent=${withParent}`).toMatchObject([{ kind: 'none_produced', requestedFormat: 'pdf' }]);
+      }
+    }
+  };
+
+  await assertVerifyCase('验证 firefly.html，不要改文件，输出测试结论。', [], true);
+  await assertVerifyCase('验证 firefly.html，不要改原文件，输出测试结论。', [], true);
+  await assertVerifyCase('验证 firefly.html，不要改任何文件，只输出测试结论。', [], true);
+  await assertVerifyCase('验证页面能否打开。目标文件是 firefly.html。不要改文件，只输出测试结论。', [], true);
+  await assertVerifyCase('验证页面能否打开。目标文件是 firefly.html。不要改任何文件，只输出测试结论。', [], true);
+  await assertVerifyCase('验证页面交互，不要改文件。页面是 firefly.html。只输出测试结论。', [], true);
+  await assertVerifyCase('验证页面能否打开，只输出测试结论。目标文件是 firefly.html。不要修改文件。', [], true);
+  await assertVerifyCase('验证 firefly.html，不要改文件，输出测试报告。文件名为 report.pdf。', ['report.pdf'], false);
+  await assertVerifyCase('验证页面交互，不要改文件。页面是 firefly.html。输出测试报告，文件名为 report.pdf。', ['report.pdf'], false);
+  await assertVerifyCase('验证页面交互，不要修改文件。页面是 firefly.html。输出测试报告，文件名为 report.pdf。', ['report.pdf'], false);
+
+  // R11-I2: new deliverable report subject is not swallowed by preceding preserve clause (cross-sentence & comma-separated)
+  await assertCreateCase('生成 game.html，检查文件 moon.mp4，不要覆盖原文件。报告文件名为 report.pdf，请另附报告。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，不要覆盖原文件。报告文件名为 report.pdf，请附上该报告。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，不要覆盖原文件。测试报告文件名为 report.pdf，务必交付这份报告。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，不要覆盖原文件。新报告的文件名为 report.pdf，请交付该报告。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，不要覆盖原文件，测试报告文件名为 report.pdf，请另附报告。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，不要覆盖原文件。原视频文件名为 moon.mp4。', []);
+
+  // R11-I3: parenthetical comma lists keep all items bound to their leading verb before inline action switch
+  await assertCreateCase('生成 game.html，检查文件（moon.mp4，moon.png）并附上 report.pdf。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，检查文件（moon.mp4，moon.png）并交付 report.pdf。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，检查文件（moon.mp4，moon.png）并生成 report.pdf。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，不要生成以下文件（draft.pdf，other.pdf）并附上报告 report.pdf。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，不要覆盖原文件（moon.mp4，moon.png）并附上报告 report.pdf。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，验证文件（moon.mp4，moon.png）并生成报告 report.pdf。', ['report.pdf']);
+
+  // R11-I4: closing paren directly followed by action + numeric/version path separates cleanly
+  await assertCreateCase('生成 game.html，检查文件（moon.mp4，moon.png）并生成2026.pdf。', ['2026.pdf']);
+  await assertCreateCase('生成 game.html，检查文件（moon.mp4）并生成2026.pdf。', ['2026.pdf']);
+  await assertCreateCase('生成 game.html（不要生成其他网页）并生成2026.pdf。', ['2026.pdf']);
+  await assertCreateCase('生成 game.html（不要生成其他网页）不要生成2026.pdf。', []);
+  await assertCreateCase('生成 game.html，不要改2026.pdf。', []);
+  await assertCreateCase('生成 game.html，另附2026.pdf。', ['2026.pdf']);
+
+  // R11-I5: cross-sentence/newline lists and chained post-creation preserves keep requested targets while excluding originals
+  await assertCreateCase('生成 game.html 和 absent.mp4，完成后不要修改 game.html，也不要覆盖 absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('生成以下两项。game.html 和 absent.mp4，完成后不要修改 absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('生成以下两项\ngame.html 和 absent.mp4，完成后不要修改 absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('生成以下两项。game.html 和 absent.mp4。完成后请不要修改 absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('生成 game.html 和 absent.mp4，完成后不要修改 game.html 并且不要修改 absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('生成 game.html 和 absent.mp4，完成后不要覆盖原文件 moon.mp4，也不要修改 absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('生成 game.html 和 absent.mp4，完成后不要改 game.html，也不要改 absent.mp4。', ['absent.mp4']);
 });
