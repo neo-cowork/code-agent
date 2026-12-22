@@ -6,6 +6,7 @@
 // unread files and warn about external modifications.
 // ============================================================================
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'crypto';
 import fs from 'fs/promises';
 import type { EvidenceRef } from '../../shared/contract/evidence';
@@ -60,6 +61,22 @@ class FileReadTracker {
   private readFiles: Map<string, FileReadRecord> = new Map();
   private scopedReadFiles: Map<string, Map<string, FileReadRecord>> = new Map();
 
+  // Per-dispatch staging prevents even a transient grant during a post hook.
+  // A child keeps only its own receipts. Only model delivery can publish them.
+  private readonly staged = new AsyncLocalStorage<Map<string, FileReadRecord & { actorId?: string }>>();
+
+  stageReads<T>(dispatch: () => T) {
+    const receipts = new Map<string, FileReadRecord & { actorId?: string }>();
+    const execution = this.staged.run(receipts, dispatch);
+    return {
+      execution,
+      publish: () => {
+        for (const [path, { actorId, ...record }] of receipts) this.publishRead(path, record, actorId);
+        receipts.clear();
+      },
+    };
+  }
+
   private constructor() {}
 
   static getInstance(): FileReadTracker {
@@ -84,13 +101,22 @@ class FileReadTracker {
       ...(options.evidenceRef ? { evidenceRef: options.evidenceRef } : {}),
       ...(options.shownRange ? { shownRange: options.shownRange } : {}),
     };
+    const staged = this.staged.getStore();
+    if (staged) {
+      staged.set(filePath, { ...record, actorId: options.actorId });
+      return;
+    }
+    this.publishRead(filePath, record, options.actorId);
+  }
+
+  private publishRead(filePath: string, record: FileReadRecord, actorId?: string): void {
     this.readFiles.set(filePath, record);
-    if (options.actorId) {
+    if (actorId) {
       const actorRecords = this.scopedReadFiles.get(filePath) ?? new Map<string, FileReadRecord>();
-      actorRecords.set(options.actorId, record);
+      actorRecords.set(actorId, record);
       this.scopedReadFiles.set(filePath, actorRecords);
     }
-    logger.debug('Recorded file read', { filePath, mtime, size, digest: options.digest });
+    logger.debug('Recorded file read', { filePath, mtime: record.mtime, size: record.size, digest: record.digest });
   }
 
   /**
@@ -118,6 +144,13 @@ class FileReadTracker {
    */
   hasBeenRead(filePath: string): boolean {
     return this.readFiles.has(filePath);
+  }
+
+  /** Prefer the current actor. An unscoped record must not borrow another actor's read. */
+  hasCurrentRead(filePath: string, actorId: string, stats: { mtimeMs: number; size: number }): boolean {
+    const actors = this.scopedReadFiles.get(filePath);
+    const record = actors ? actors.get(actorId) : this.readFiles.get(filePath);
+    return !!record && stats.size === record.size && Math.abs(stats.mtimeMs - record.mtime) <= 1;
   }
 
   /**

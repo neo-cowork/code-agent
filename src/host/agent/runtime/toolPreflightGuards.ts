@@ -1,3 +1,4 @@
+import { getFileMutationActorId } from '../../tools/modules/file/fileMutationIdentity';
 import type { ToolCall, ToolResult } from '../../../shared/contract';
 import { existsSync, statSync } from 'fs';
 import path from 'path';
@@ -118,22 +119,18 @@ export function getSearchToReadPreflightBlock(
   const targetPath = getToolFilePath(toolCall, ctx.workingDirectory);
   if (!targetPath) return null;
 
-  if (toolCall.name === 'Write') {
-    try {
-      const stats = statSync(targetPath);
-      if (!stats.isFile()) return null;
-    } catch {
-      // New files and missing targets are not constrained by search-to-read.
-      return null;
-    }
-  } else if (!existsSync(targetPath)) {
-    return null;
-  }
-
-  if (fileReadTracker.hasBeenRead(targetPath)) return null;
-
   const candidate = searchCandidatesBySession.get(sessionKey(ctx))?.get(targetPath);
   if (!candidate) return null;
+
+  try {
+    const stats = statSync(targetPath);
+    if (toolCall.name === 'Write' && !stats.isFile()) return null;
+    // Only compare stat here. The executing mutation also checks the content digest.
+    const actorId = getFileMutationActorId({ sessionId: ctx.sessionId, agentId: ctx.agentId?.trim() || 'primary' });
+    if (actorId && fileReadTracker.hasCurrentRead(targetPath, actorId, stats)) return null;
+  } catch {
+    if (!existsSync(targetPath)) return null;
+  }
 
   return {
     code: 'READ_REQUIRED_AFTER_SEARCH',
