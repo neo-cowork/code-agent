@@ -191,6 +191,7 @@
         {
           "id": "gemini-3.8-flash",
           "label": "Gemini 3.8 Flash",
+          "pricingOverride": { "input": 0.75, "output": 3.75, "cacheRead": 0.075 },
           "desc": "1M · 快速多模态"
         },
         {

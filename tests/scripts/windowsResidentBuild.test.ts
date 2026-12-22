@@ -44,7 +44,7 @@ it.each(['', 'build-only', 'resident-host-quit-cim-baseline', 'resident-host-att
 
       // Run the actual bundler in isolation, with a small web entry exposing the production constant.
       for (const sub of ['src/web', 'scripts/ci']) fs.mkdirSync(path.join(dir, sub), { recursive: true });
-      for (const input of ['node_modules', 'src/host', 'src/shared']) {
+      for (const input of ['node_modules', 'src/host', 'src/shared', 'scripts/lib']) {
         fs.symlinkSync(path.resolve(input), path.join(dir, input), 'junction');
       }
       for (const file of ['esbuild.config.ts', 'src/web/webServerBootstrap.cjs', 'scripts/ci/check-no-dev-fault-in-release.mjs']) {
@@ -53,8 +53,11 @@ it.each(['', 'build-only', 'resident-host-quit-cim-baseline', 'resident-host-att
       fs.writeFileSync(path.join(dir, 'scripts/generate-game-skill-content.mjs'), '');
       fs.writeFileSync(path.join(dir, 'src/web/devFaultInject.ts'), '');
       fs.copyFileSync('src/shared/constants/webServer.ts', path.join(dir, 'src/web/constants.ts'));
-      fs.writeFileSync(path.join(dir, 'src/web/webServer.ts'), "export { WEB_DAEMON } from './constants'");
+      fs.writeFileSync(path.join(dir, 'src/web/webServer.ts'), "export { WEB_DAEMON } from './constants'; export { PROMPT_VERSION } from '../shared/constants/agent'");
       execFileSync(process.execPath, ['--import', 'tsx', 'esbuild.config.ts', 'web'], { cwd: dir, env });
+      const bundled = fs.readFileSync(path.join(dir, 'dist/web/webServer.bundle.cjs'), 'utf8');
+      expect(bundled).toMatch(/sys-[0-9a-f]{16}/);
+      expect(bundled).not.toContain('__NEO_PROMPT_VERSION__');
       const host = 'dist/web/browserHost.cjs';
       expect(fs.statSync(path.join(dir, host)).size).toBeGreaterThan(0);
       expect(JSON.parse(read('src-tauri/tauri.conf.json')).bundle.resources['../' + host]).toBe(host);
