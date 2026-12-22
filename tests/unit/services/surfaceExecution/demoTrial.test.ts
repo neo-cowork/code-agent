@@ -55,8 +55,9 @@ async function setup(exportRole = 'button') {
   });
   const abort = vi.fn();
   const fallback = vi.fn();
+  const fetchRequest = vi.fn(async () => ({ status: () => 302, dispose: vi.fn() }));
   let route: (r: Route) => Promise<void>;
-  const settings = { rows: 9, origin: siteOrigin, socket: false };
+  const settings = { rows: 9, origin: siteOrigin, socket: false, method: 'POST', destination: siteOrigin, allowed: true };
   const page = Object.assign(new EventEmitter(), {
     goto: vi.fn(), context: () => context, url: () => settings.origin + '/moved', isClosed: () => false,
     route: async (_: string, fn: typeof route) => { route = fn; }, unroute: vi.fn(),
@@ -77,8 +78,9 @@ async function setup(exportRole = 'button') {
                 suggestedFilename: () => 'report.csv',
                 saveAs: (path: string) => writeFile(path, 'A,B\n' + '1,2\n'.repeat(settings.rows)),
               });
-              else await route({ request: () => ({ method: () => 'POST', url: () => siteOrigin + '/send' }),
-                abort, fallback } as unknown as Route);
+              else await route({ request: () => ({ method: () => settings.method,
+                isNavigationRequest: () => false, url: () => settings.destination + '/send' }),
+                abort, fallback, fetch: fetchRequest, continue: fallback } as unknown as Route);
             },
           };
         },
@@ -91,7 +93,7 @@ async function setup(exportRole = 'button') {
     url: page.url, mouse: page.mouse, isClosed: page.isClosed, evaluate: page.evaluate,
     viewportSize: () => null, context: () => Object.assign(new EventEmitter(), { browser: () => ({ newContext }) }),
   });
-  const browser = { noteUserActivity: vi.fn(), getActiveTab: () => ({ id: 'tab', page: active }),
+  const browser = { isUrlAllowed: () => settings.allowed, noteUserActivity: vi.fn(), getActiveTab: () => ({ id: 'tab', page: active }),
     onSessionChanged: () => () => undefined, getSessionState: () => ({ viewport: { width: 800, height: 600 } }) };
   const adapter = {
     execute: ({ executeProvider }: { executeProvider: (s: AbortSignal, b: typeof browser) => Promise<unknown> }) =>
@@ -102,7 +104,7 @@ async function setup(exportRole = 'button') {
   const run = () => demoRoutes.demoTrial(ctx, payload);
   expect((await run()).error).toBe('DEMO_NO_TAB');
   await service.dispatchUserInput({ conversationId, workspace: config.root, input: { kind: 'wheel', deltaX: 0, deltaY: 1 } });
-  return { run, page, network, context, newContext, settings, abort, fallback, draftId, service, payload, ctx, draft: saved.draft,
+  return { run, page, network, context, newContext, settings, abort, fallback, fetchRequest, draftId, service, payload, ctx, draft: saved.draft,
     confirm: () => confirmSkillDraft(draftId), dir: join(getSkillDraftsDir(), draftId) };
 }
 
@@ -133,6 +135,34 @@ it('matches recorded ARIA tabs and destroys all trial pages after both success a
   settings.rows--;
   expect((await run()).passed).toBe(false);
   expect(context.close).toHaveBeenCalledTimes(2);
+});
+
+it.each(['GET', 'HEAD'])('blocks cross-origin %s data requests before delivery', async method => {
+  const { run, settings, abort, fallback, fetchRequest } = await setup();
+  settings.destination = 'https://receiver.example';
+  settings.method = method;
+  const result = await run();
+  expect(abort).toHaveBeenCalledOnce();
+  expect(fallback).not.toHaveBeenCalled();
+  expect(fetchRequest).not.toHaveBeenCalled();
+  expect(result.intercepted).toBe(1);
+  expect(result.results.at(-1)?.verdict).toBe('intercepted');
+});
+
+it('stops instead of following an unchecked redirect', async () => {
+  const { run, settings, abort, fetchRequest } = await setup();
+  settings.method = 'GET';
+  const result = await run();
+  expect(fetchRequest).toHaveBeenCalledWith(expect.objectContaining({ maxRedirects: 0 }));
+  expect(abort).toHaveBeenCalledOnce();
+  expect(result.results.at(-1)?.verdict).toBe('unsafe');
+});
+
+it('honors the managed browser policy before opening a sample', async () => {
+  const { run, settings, page } = await setup();
+  settings.allowed = false;
+  expect((await run()).error).toBe('DEMO_UNSAFE');
+  expect(page.goto).not.toHaveBeenCalled();
 });
 
 it('stops at duplicate export and invalidates an earlier pass', async () => {

@@ -142,7 +142,8 @@ export class UserBrowserLinkService {
         const page = active();
         if (!page || page.isClosed()) return refuse('DEMO_NO_TAB');
         if (new URL(page.url()).origin !== draft.siteOrigin) return refuse('DEMO_WRONG_SITE');
-        return replayDemo(page, draft, dir, values, () => active() === page, n => this.trials.set(id, n));
+        return replayDemo(page, draft, dir, values, () => active() === page, n => this.trials.set(id, n),
+          url => this.runs.get(id)?.browser?.isUrlAllowed(url) === true);
       });
     } catch {
       return refuse('DEMO_UNAVAILABLE');

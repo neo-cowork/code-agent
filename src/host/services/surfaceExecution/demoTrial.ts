@@ -52,7 +52,7 @@ async function until(test: () => boolean | Promise<boolean>) {
 }
 
 export async function replayDemo(active: Page, draft: DemoDraft, dir: string, values: string[][],
-  current: () => boolean, progress: (step: number) => void): Promise<DemoTrial> {
+  current: () => boolean, progress: (step: number) => void, allowed: (url: string) => boolean): Promise<DemoTrial> {
   const result: DemoTrial = { passed: false, results: [], intercepted: 0 };
   const week = lastWeek();
   const inputs = draft.steps.map<string[]>(({ value }, i) => {
@@ -70,14 +70,14 @@ export async function replayDemo(active: Page, draft: DemoDraft, dir: string, va
   const browser = active.context().browser();
   const sample = new URL(active.url());
   const refused = { ...result, error: 'DEMO_UNSAFE' as const };
-  if (!browser || sample.username || sample.password || sample.origin !== draft.siteOrigin) return refused;
+  if (!browser || !allowed(sample.href) || sample.username || sample.password || sample.origin !== draft.siteOrigin) return refused;
   const context = await browser.newContext({
     serviceWorkers: 'block', acceptDownloads: true, viewport: active.viewportSize(),
   });
   try {
     const page = await context.newPage();
     return await runSample(page, draft, dir, inputs, result, sample.href,
-      () => current() && !active.isClosed() && active.url() === sample.href, progress, active);
+      () => current() && !active.isClosed() && active.url() === sample.href, progress, active, allowed);
   } finally {
     // The context guard remains installed through destruction, even on failure.
     await context.close();
@@ -85,7 +85,7 @@ export async function replayDemo(active: Page, draft: DemoDraft, dir: string, va
 }
 
 async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: string[][],
-  result: DemoTrial, url: string, current: () => boolean, progress: (step: number) => void, active: Page) {
+  result: DemoTrial, url: string, current: () => boolean, progress: (step: number) => void, active: Page, allowed: (url: string) => boolean) {
   const context = page.context();
   let unsafe = false;
   let requests = 0;
@@ -99,13 +99,27 @@ async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: stri
     const method = req.method();
     const origin = new URL(req.url()).origin;
     requests++;
-    if (!['GET', 'HEAD'].includes(method) || (req.isNavigationRequest() && origin !== draft.siteOrigin)) {
-      result.intercepted++;
-      logger.info(`intercepted method=${method} origin=${origin}`);
-      await handler.abort();
-    } else {
-      await handler.continue();
+    if (['GET', 'HEAD'].includes(method) && origin === draft.siteOrigin && allowed(req.url())) {
+      // A continued request's redirects bypass Playwright routing. Never follow
+      // a redirect with the trial page's data outside this policy.
+      try {
+        const response = await handler.fetch({ maxRedirects: 0, timeout });
+        try {
+          if (response.status() < 300 || response.status() >= 400) {
+            await handler.fulfill({ response });
+            return;
+          }
+          stop();
+        } finally {
+          await response.dispose();
+        }
+      } catch {
+        stop();
+      }
     }
+    result.intercepted++;
+    logger.info(`intercepted method=${method} origin=${origin}`);
+    await handler.abort();
   };
   async function isolated() {
     return !unsafe && current() && !page.isClosed() && new URL(page.url()).origin === draft.siteOrigin &&
