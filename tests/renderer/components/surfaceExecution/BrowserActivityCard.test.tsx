@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TraceTurn } from '../../../../src/shared/contract/trace';
 import { TurnBrowserActivity } from '../../../../src/renderer/components/features/surfaceExecution/TurnBrowserActivity';
@@ -8,8 +8,11 @@ import { useSurfaceExecutionStore } from '../../../../src/renderer/stores/surfac
 import { useSessionStore } from '../../../../src/renderer/stores/sessionStore';
 import { useAppStore } from '../../../../src/renderer/stores/appStore';
 import { shouldRevealBackgroundActivity, openSurfaceForArtifact } from '../../../../src/renderer/services/surfaceIntentDispatcher';
+import { browserIntent } from '../../../../src/renderer/utils/browserIntent';
+import { useWorkbenchBrowserSession } from '../../../../src/renderer/hooks/useWorkbenchBrowserSession';
 import { buildSurfaceExecutionProjectionV1, surfaceExecutionScopeKeyV1 } from '../../../../src/renderer/utils/surfaceExecutionProjection';
 import { surfaceSession } from './fixtures';
+import { INLINE_REQUESTS, OTHER_REQUESTS, SHOW_REQUESTS } from './browserIntentCorpus';
 
 const bridge = vi.hoisted(() => ({
   invokeDomain: vi.fn(), on: vi.fn(),
@@ -137,6 +140,8 @@ describe.each([true, false])('first delegated signal with collapsed=%s', collaps
     ['Show me the two plan pages', 'show'],
     ['Compare the layouts of the two pricing pages', 'show'],
     ['Compare prices on the two pricing pages and show me a report', 'inline'],
+    ...SHOW_REQUESTS.map(content => [content, 'show'] as const),
+    ...INLINE_REQUESTS.map(content => [content, 'inline'] as const),
   ] as const)('routes first activity and managed startup for %s to %s', (content, expected) => {
     const id = `activity-${collapsed}-${content}`;
     useSessionStore.setState({ isHydratingSession: false, messages: [{ id, role: 'user', content, timestamp: 500 }] });
@@ -192,7 +197,7 @@ describe.each([true, false])('first delegated signal with collapsed=%s', collaps
     expect(useAppStore.getState().activeWorkbenchTab).toBe(collapsed ? null : 'preview:slides.pptx');
   });
 
-  it.each(['比较两个本地文件并输出报告', '请委派助手在后台整理本地表格', '设计一个官网标志', '请委派助手整理本地文件 deck.pptx'])('reveals the ordinary task for %s', content => {
+  it.each(['比较两个本地文件并输出报告', '请委派助手在后台整理本地表格', '设计一个官网标志', '请委派助手整理本地文件 deck.pptx', ...OTHER_REQUESTS])('reveals the ordinary task for %s', content => {
     useAppStore.getState().syncTaskWorkbenchForActivity(conversationId, isBrowserTask(content) ? null : content);
     expect(useAppStore.getState().activeWorkbenchTab).toBe('overview');
     expect(useAppStore.getState().workbenchCollapsed).toBe(false);
@@ -249,6 +254,28 @@ it('leaves the deck alone for research, search and fetch, opens only for page vi
     });
     expect(useAppStore.getState().activeWorkbenchTab).toBe('browser');
   }
+});
+
+it.each([
+  ['请在 Chrome 里把这两个页面并排展示给我', '请把这两个页面并排展示给我'],
+  ['请用我的 Chrome 对照分析这两个页面的异同', '请对照分析这两个页面的异同'],
+  ['请用我的 Chrome 去官网查看订单', '请去官网查看订单'],
+  ['请用我的 Chrome 对照这两个页面，我继续看 PPT', '请对照这两个页面，我继续看 PPT'],
+])('judges %s like the managed request and never opens a substitute page for the Chrome tab', async (content, managedRequest) => {
+  expect(browserIntent(content)).toBe(browserIntent(managedRequest));
+  useSessionStore.setState({ isHydratingSession: false, messages: [{ id: content, role: 'user', content, timestamp: 500 }] });
+  useAppStore.getState().syncTaskWorkbenchForActivity(conversationId, isBrowserTask(content) ? null : content);
+  publish(surfaceSession({ id: 'tab', title: 'Plans', provider: 'browser-relay' }));
+  renderHook(() => useWorkbenchBrowserSession());
+  const current: TraceTurn = { ...turn, turnId: content, nodes: [{ id: content, type: 'user', content, timestamp: 500 }] };
+  render(<TurnBrowserActivity turn={current} turns={[current]} conversationId={conversationId} />);
+  expect(useAppStore.getState()).toMatchObject({ workbenchCollapsed: false, activeWorkbenchTab: 'preview:slides.pptx' });
+  expect(screen.getByTestId('browser-activity').textContent).toContain('你的 Chrome');
+  // The user approved this tab inside Chrome. Neo brings it forward only on request.
+  expect(bridge.invokeDomain.mock.calls.some(call => call[1] === 'focusRelayTab')).toBe(false);
+  fireEvent.click(screen.getByText('定位原标签页'));
+  await waitFor(() => expect(bridge.invokeDomain).toHaveBeenCalledWith(expect.anything(), 'focusRelayTab',
+    { version: 1, conversationId, surfaceSessionId: 'surface-tab' }));
 });
 
 it('updates the original card, discards stale and foreign frames and hands off to the rail', async () => {
