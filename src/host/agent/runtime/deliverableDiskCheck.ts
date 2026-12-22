@@ -35,7 +35,8 @@ import { currentMessages } from './documentEvidenceBoundary';
 import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
-import { analyzeRequestedOutputs, findMissingRequestedOutputsOnDisk, isCompletedBackgroundWake, isReadOnlyVerificationRequest, isSubstituteOrProcessFileForRequest } from './requestedOutputs';
+import { analyzeRequestedOutputs, findMissingRequestedOutputsOnDisk, isCompletedBackgroundWake, isReadOnlyVerificationRequest, isSubstituteOrProcessFileForRequest, resolveRequestedOutputs } from './requestedOutputs';
+import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 import {
   inspectFileEvidenceBoundary,
   readbackFileEvidence,
@@ -353,7 +354,7 @@ const REQUESTED_FILE_FORMATS: readonly { format: string; pattern: RegExp }[] = [
   { format: 'html', pattern: /\bhtml\b|网页文件/i },
   { format: 'zip', pattern: /\bzip\b|压缩包/i },
 ];
-const REQUESTED_DELIVERABLE_VERB_PATTERN = /\b(?:create|make|produce|generate|fill|export|save|deliver)\b|创建|制作|生成|做(?!验证|校验|核验|核对|检查|测试|审查|排查)|填充|导出|保存|另存|存为|输出|交付(?!物|标准|清单|状态|情况)|另附|附上|附带/i;
+const REQUESTED_DELIVERABLE_VERB_PATTERN = /\b(?:create|make|produce|generate|fill|export|save|deliver)\b|创建|制作|生成|做(?!验证|校验|核验|核对|检查|测试|审查|排查)|填充|导出|保存|另存|存为|输出|交付(?!物|标准|清单|状态|情况|方式)|另附|附上|附带/i;
 const HOW_TO_QUESTION_PATTERN = /^\s*(?:(?:how|what|why|when|where)\b|请问|如何|怎么|怎样|什么是|能否解释|可以解释)[\s\S]*[?？]?\s*$/i;
 const FILE_FORMAT_SOURCE = REQUESTED_FILE_FORMATS.map(({ pattern }) => `(?:${pattern.source})`).join('|');
 const PRODUCE_VERB_SOURCE = '创建|制作|生成|做|填充|导出|保存|输出';
@@ -501,7 +502,12 @@ function closestRequestedFileFormat(text: string, verbIndexes: readonly number[]
   return distanceToVerb(phraseAt) <= 120 ? 'file' : undefined;
 }
 
-function requestedDeliverableFormat(messages: readonly Message[], delegatedRequest?: string): string | undefined {
+function requestedDeliverableFormat(messages: readonly Message[], delegatedRequest?: string, contract?: RequestedOutputs): string | undefined {
+  if (contract) {
+    const resolved = resolveRequestedOutputs(delegatedRequest ?? '', contract);
+    if (resolved.isReadOnlyVerification) return undefined;
+    if (resolved.primaryExpectedFormat) return resolved.primaryExpectedFormat;
+  }
   if (!delegatedRequest && userRequestExemptsPlaceholderScan(messages)) return undefined;
   const text = delegatedRequest ?? latestCurrentUserText(messages);
   if (!text || HOW_TO_QUESTION_PATTERN.test(text) || isConversationalReadRequest(text)) return undefined;
@@ -541,6 +547,7 @@ function runWroteNonScriptFile(
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] },
   reported: readonly string[] = [],
   requestText?: string,
+  requestedOutputs?: RequestedOutputs,
 ): boolean {
   const tempRoot = normalizeNfc(resolve(os.tmpdir())).replace(/[\\/]$/, '');
   const root = normalizeNfc(resolve(workingDirectory));
@@ -557,7 +564,7 @@ function runWroteNonScriptFile(
     if (underTmp) return false;
     if (SCRIPT_EXTENSIONS.has(extname(normalizedRaw).toLowerCase())) return false;
     // 同名异格式替代稿（如要求 moon.png 却只写了 moon.svg）或过程目录/脚本文件不算已交付目标文件（NEO-090）
-    if (requestText && isSubstituteOrProcessFileForRequest(resolved, requestText)) return false;
+    if ((requestText || requestedOutputs) && isSubstituteOrProcessFileForRequest(resolved, requestText, requestedOutputs)) return false;
     return true;
   });
 }
@@ -1052,9 +1059,10 @@ function appendMissingNamedRequestedOutputs(
     nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
     reported: readonly string[];
     activeRequestText: string;
+    requestedOutputs?: RequestedOutputs;
   },
 ): DeliverableDiskCheckResult {
-  if (!input.activeRequestText) return check;
+  if (!input.activeRequestText && !input.requestedOutputs) return check;
   const touchedPaths = runTouchedPathValues(input.messages, input.nudgeManager, input.reported)
     .map((raw) => normalizeDeliverablePath(raw, input.workingDirectory));
   const turnStartedAt = activeRequestAnchorTimestamp(input.messages);
@@ -1062,15 +1070,9 @@ function appendMissingNamedRequestedOutputs(
   const hasProducingAction = runHasProducingActivity(input.messages)
     || nudgeTouchedPaths(input.messages, input.nudgeManager)
     || Boolean(latestUser && isCompletedBackgroundWake(latestUser));
-  const missingNamed = findMissingRequestedOutputsOnDisk(
-    input.activeRequestText,
-    input.workingDirectory,
-    touchedPaths,
-    {
-      turnStartedAt: turnStartedAt > 0 ? turnStartedAt : undefined,
-      hasProducingAction,
-    },
-  );
+  const missingNamed = findMissingRequestedOutputsOnDisk(input.activeRequestText, input.workingDirectory, touchedPaths, {
+    turnStartedAt: turnStartedAt > 0 ? turnStartedAt : undefined, hasProducingAction, requestedOutputs: input.requestedOutputs,
+  });
   if (missingNamed.length === 0) return check;
   const alreadyMissing = new Set(check.missing.map((item) => item.claim.resolved));
   const extraMissing: DeliverableMissing[] = [];
@@ -1100,16 +1102,19 @@ export function appendRequestedNoneProduced(
     finalText?: string;
     delegatedRequest?: string;
     delegatedPlan?: string;
+    requestedOutputs?: RequestedOutputs;
     runBaseline?: WorkspaceSnapshot; runStartEvidence?: RunStartFileEvidence; taskId?: string;
   },
 ): DeliverableDiskCheckResult {
+  if (input.requestedOutputs && resolveRequestedOutputs(input.delegatedRequest ?? '', input.requestedOutputs).isReadOnlyVerification) return check;
   const producerPaths = input.delegatedRequest ? runTouchedPathValues(input.messages, undefined, [], true) : [];
-  const delegatedIsReadOnly = Boolean(input.delegatedRequest && isReadOnlyVerificationRequest(input.delegatedRequest));
-  const requestedFormat = requestedDeliverableFormat(input.messages, input.delegatedRequest)
-    ?? (!delegatedIsReadOnly && input.delegatedPlan ? requestedDeliverableFormat(input.messages, input.delegatedPlan) : undefined)
-    ?? (input.delegatedRequest && !delegatedIsReadOnly
-      ? namedCreatedFormat(`${input.delegatedRequest}\n${input.delegatedPlan ?? ''}`, input.workingDirectory, producerPaths, input.runBaseline, input.runStartEvidence)
-      : undefined);
+  const delegatedIsReadOnly = Boolean(input.delegatedRequest && !input.requestedOutputs && isReadOnlyVerificationRequest(input.delegatedRequest));
+  const rawRequestedFormat = requestedDeliverableFormat(input.messages, input.delegatedRequest, input.requestedOutputs)
+    ?? (!delegatedIsReadOnly && input.delegatedPlan ? requestedDeliverableFormat(input.messages, input.delegatedPlan) : undefined);
+  const concreteNamedFormat = input.delegatedRequest && !delegatedIsReadOnly && (!rawRequestedFormat || rawRequestedFormat === 'file')
+    ? namedCreatedFormat(`${input.delegatedRequest}\n${input.delegatedPlan ?? ''}`, input.workingDirectory, producerPaths, input.runBaseline, input.runStartEvidence)
+    : undefined;
+  const requestedFormat = concreteNamedFormat ?? rawRequestedFormat;
   const finalText = input.finalText ?? finalReplyText(input.messages);
   const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
   const activeRequestText = input.delegatedRequest ?? latestCurrentUserText(input.messages);
@@ -1119,14 +1124,8 @@ export function appendRequestedNoneProduced(
   if (hasExplicitClaim || hasNoneProduced) {
     // 组合交付清点不得因模型已声称/声明了部分文件（declared/inferred）而提前返回绕开：
     // 只要用户原始请求明确要求交付文件且点名了目标集合，必须核出其余未产出的目标文件。
-    if (requestedFormat && activeRequestText) {
-      return appendMissingNamedRequestedOutputs(check, {
-        messages: input.messages,
-        workingDirectory: input.workingDirectory,
-        nudgeManager: input.nudgeManager,
-        reported,
-        activeRequestText,
-      });
+    if (requestedFormat && (activeRequestText || input.requestedOutputs)) {
+      return appendMissingNamedRequestedOutputs(check, { ...input, reported, activeRequestText });
     }
     return check;
   }
@@ -1134,7 +1133,7 @@ export function appendRequestedNoneProduced(
   // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（上方已按完整目标集合核对）。
   const outcome = !requestedFormat
     ? 'no_requested_format'
-    : runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager, reported, activeRequestText)
+    : runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager, reported, activeRequestText, input.requestedOutputs)
       ? 'written_this_run'
       : runSucceededWithDeliveredArtifactTool(input.messages)
         ? 'artifact_tool'
@@ -1159,13 +1158,7 @@ export function appendRequestedNoneProduced(
     const files = verifyRequestedWrites(input.delegatedRequest, input.delegatedPlan, requestedFormat, input.workingDirectory,
       lastUserTimestamp(input.messages), producerPaths, input.runBaseline, input.runStartEvidence, input.taskId);
     if (files.length) {
-      return appendMissingNamedRequestedOutputs({ ...check, requestedWrite: { outcome, files } }, {
-        messages: input.messages,
-        workingDirectory: input.workingDirectory,
-        nudgeManager: input.nudgeManager,
-        reported,
-        activeRequestText,
-      });
+      return appendMissingNamedRequestedOutputs({ ...check, requestedWrite: { outcome, files } }, { ...input, reported, activeRequestText });
     }
   }
   if (!requestedFormat || outcome !== 'missing') {
@@ -1175,15 +1168,9 @@ export function appendRequestedNoneProduced(
     if (
       requestedFormat
       && (outcome === 'written_this_run' || outcome === 'artifact_tool' || outcome === 'named_file_written')
-      && activeRequestText
+      && (activeRequestText || input.requestedOutputs)
     ) {
-      return appendMissingNamedRequestedOutputs(check, {
-        messages: input.messages,
-        workingDirectory: input.workingDirectory,
-        nudgeManager: input.nudgeManager,
-        reported,
-        activeRequestText,
-      });
+      return appendMissingNamedRequestedOutputs(check, { ...input, reported, activeRequestText });
     }
     return check;
   }
@@ -1225,6 +1212,7 @@ export async function runDeliverableDiskCheckGate(input: {
   workingDirectory: string;
   messages: readonly Message[];
   declaredDeliverables?: DeclaredDeliverables;
+  requestedOutputs?: RequestedOutputs;
   finalText: string;
   repairsUsed: number;
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
@@ -1251,6 +1239,7 @@ export async function runDeliverableDiskCheckGate(input: {
       workingDirectory: input.workingDirectory,
       nudgeManager: input.nudgeManager,
       finalText: input.finalText,
+      requestedOutputs: input.requestedOutputs,
     },
   );
   // Owner decision B（realrun105）：用户本轮亲手批准写入的文件，正文残留（placeholder /

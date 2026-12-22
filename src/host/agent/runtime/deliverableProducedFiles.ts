@@ -168,6 +168,7 @@ function latestRealUserRequestText(messages: readonly Message[]): string | undef
 export async function collectReplyFileArtifacts(input: ProducedFileInput & {
   finalText: string;
   excludedPaths?: readonly string[];
+  requestedOutputs?: import('../../task/requestedOutputSlots').RequestedOutputs;
 }): Promise<ToolArtifact[] | undefined> {
   const carried = toolCarriedFilePaths(input.messages);
   for (const excluded of input.excludedPaths ?? []) carried.add(resolve(excluded).normalize('NFC'));
@@ -179,7 +180,7 @@ export async function collectReplyFileArtifacts(input: ProducedFileInput & {
     'assistant',
     undefined,
     {
-      role: isSubstituteOrProcessFileForRequest(filePath, userRequest)
+      role: isSubstituteOrProcessFileForRequest(filePath, userRequest, input.requestedOutputs)
         ? 'material'
         : resolveWrittenFileArtifactRole(filePath),
     },

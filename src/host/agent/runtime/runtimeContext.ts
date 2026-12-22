@@ -140,6 +140,8 @@ export interface RuntimeContext {
    * 用户行是任务书 meta，不能当引用）。工具执行挂在审批请求上，缺省回落 sourceMessageId。
    */
   readonly approvalQuoteMessageId?: string;
+  /** 结构化交付契约（可选）：下游收尾核对优先消费，缺失时回落纯文本解析。 */
+  readonly requestedOutputs?: import('../../task/requestedOutputSlots').RequestedOutputs;
   readonly deniedToolNames?: string[];
   readonly allowedToolNames?: string[];
   readonly foregroundToolFace?: boolean;

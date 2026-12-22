@@ -13,8 +13,180 @@ import { runTouchedPathValues } from './deliverableDiskCheck';
 import type { RuntimeContext } from './runtimeContext';
 
 import { analyzeRequestedOutputs, extractRawExternalPathTokens } from './requestedOutputParser';
+import { resolveStructuredDeliverableContract, type RequestedOutputs } from '../../task/requestedOutputSlots';
 
 export { analyzeRequestedOutputs };
+
+const CONTRACT_FORMAT_EXTENSION_GROUPS: Record<string, ReadonlySet<string>> = {
+  image: new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg']),
+  png: new Set(['png']),
+  jpg: new Set(['jpg', 'jpeg']),
+  jpeg: new Set(['jpg', 'jpeg']),
+  video: new Set(['mp4', 'mov', 'webm']),
+  mp4: new Set(['mp4']),
+  mov: new Set(['mov']),
+  webm: new Set(['webm']),
+  audio: new Set(['wav', 'mp3']),
+  pptx: new Set(['pptx', 'ppt']),
+  ppt: new Set(['pptx', 'ppt']),
+  html: new Set(['html', 'htm']),
+  htm: new Set(['html', 'htm']),
+};
+
+function normalizeContractComparablePath(filePath: string): string {
+  return filePath.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').normalize('NFC').toLowerCase();
+}
+
+function matchesContractPath(candidatePath: string, contractPath: string): boolean {
+  const normalizedCandidate = normalizeContractComparablePath(candidatePath);
+  const normalizedContract = normalizeContractComparablePath(contractPath);
+  if (!normalizedCandidate || !normalizedContract) return false;
+  if (normalizedContract.includes('/')) {
+    return normalizedCandidate === normalizedContract || normalizedCandidate.endsWith(`/${normalizedContract}`);
+  }
+  return basename(normalizedCandidate) === normalizedContract;
+}
+
+function formatMatchesFileExtension(format: string, filePath: string): boolean {
+  const ext = extname(filePath).slice(1).toLowerCase();
+  if (!ext) return false;
+  const normalizedFormat = format.replace(/^\./, '').toLowerCase();
+  const group = CONTRACT_FORMAT_EXTENSION_GROUPS[normalizedFormat];
+  return group ? group.has(ext) : ext === normalizedFormat;
+}
+
+function canonicalContractFormat(rawFormat: string): string {
+  const format = rawFormat.replace(/^\./, '').toLowerCase();
+  if (format === 'png' || format === 'jpg' || format === 'jpeg' || format === 'webp' || format === 'gif' || format === 'svg') return 'image';
+  if (format === 'mp4' || format === 'mov' || format === 'webm') return 'video';
+  if (format === 'wav' || format === 'mp3') return 'audio';
+  if (format === 'ppt') return 'pptx';
+  if (format === 'htm') return 'html';
+  return format;
+}
+
+export interface ResolvedRequestedOutputs {
+  source: 'structured' | 'structured_with_fallback' | 'parser_fallback';
+  allFiles: string[];
+  targetFiles: string[];
+  preservedInputs: string[];
+  expectedFormats: string[];
+  primaryExpectedFormat?: string;
+  isReadOnlyVerification: boolean;
+  hasNewOutputObligation: boolean;
+  allDeliverablesNegated: boolean;
+  parserAnalysis?: ReturnType<typeof analyzeRequestedOutputs>;
+}
+
+/**
+ * 统一解析交付目标：优先消费结构化契约（`RequestedOutputs`），仅在缺失或存在匿名格式槽位时回落到保守文本解析。
+ * - `scope: 'task'`（默认）：代表当前 run 自身的交付契约；`readOnly: true` 或全量具名 `outputs` 时完全短路，不再跑正则解析。
+ * - `scope: 'user_request'`（前台唤醒续派）：`readOnly: true` 仅代表前置子任务只读，仍核查用户原话中除 `preservedInputs` 外是否还缺全新交付物。
+ */
+export function resolveRequestedOutputs(
+  request: string,
+  contract?: RequestedOutputs,
+  options?: { scope?: 'task' | 'user_request' },
+): ResolvedRequestedOutputs {
+  if (!contract) {
+    const analysis = analyzeRequestedOutputs(request);
+    return {
+      source: 'parser_fallback',
+      allFiles: analysis.allFiles,
+      targetFiles: analysis.targetFiles,
+      preservedInputs: [...analysis.excludedFiles],
+      expectedFormats: [],
+      isReadOnlyVerification: analysis.isReadOnlyVerification,
+      hasNewOutputObligation: analysis.hasNewOutputObligation,
+      allDeliverablesNegated: analysis.allDeliverablesNegated,
+      parserAnalysis: analysis,
+    };
+  }
+
+  const view = resolveStructuredDeliverableContract(contract);
+  const scope = options?.scope ?? 'task';
+
+  if (view.readOnly) {
+    if (scope === 'task') {
+      return {
+        source: 'structured',
+        allFiles: view.preservedInputs,
+        targetFiles: [],
+        preservedInputs: view.preservedInputs,
+        expectedFormats: [],
+        isReadOnlyVerification: true,
+        hasNewOutputObligation: false,
+        allDeliverablesNegated: false,
+      };
+    }
+    const analysis = analyzeRequestedOutputs(request);
+    const remainingTargets = analysis.targetFiles.filter(
+      (file) => !view.preservedInputs.some((input) => matchesContractPath(file, input)),
+    );
+    if (remainingTargets.length === 0) {
+      return {
+        source: 'structured',
+        allFiles: [...new Set([...view.preservedInputs, ...analysis.allFiles])],
+        targetFiles: [],
+        preservedInputs: view.preservedInputs,
+        expectedFormats: [],
+        isReadOnlyVerification: true,
+        hasNewOutputObligation: false,
+        allDeliverablesNegated: analysis.allDeliverablesNegated,
+        parserAnalysis: analysis,
+      };
+    }
+    return {
+      source: 'structured_with_fallback',
+      allFiles: [...new Set([...remainingTargets, ...view.preservedInputs, ...analysis.allFiles])],
+      targetFiles: remainingTargets,
+      preservedInputs: view.preservedInputs,
+      expectedFormats: [],
+      isReadOnlyVerification: false,
+      hasNewOutputObligation: true,
+      allDeliverablesNegated: false,
+      parserAnalysis: analysis,
+    };
+  }
+
+  if (view.expectedOutputs.length > 0 && !view.hasUnnamedFormatSlot) {
+    return {
+      source: 'structured',
+      allFiles: [...new Set([...view.expectedOutputs, ...view.preservedInputs])],
+      targetFiles: view.expectedOutputs,
+      preservedInputs: view.preservedInputs,
+      expectedFormats: view.expectedFormats,
+      primaryExpectedFormat: view.expectedFormats[0] ? canonicalContractFormat(view.expectedFormats[0]) : undefined,
+      isReadOnlyVerification: false,
+      hasNewOutputObligation: true,
+      allDeliverablesNegated: false,
+    };
+  }
+
+  const analysis = analyzeRequestedOutputs(request);
+  const unnamedFormats = contract.outputs
+    .filter((slot) => !slot.file)
+    .map((slot) => slot.format.replace(/^\./, '').toLowerCase())
+    .filter(Boolean);
+  const extraTargets = analysis.targetFiles.filter((file) => {
+    if (view.preservedInputs.some((input) => matchesContractPath(file, input))) return false;
+    if (view.expectedOutputs.some((expected) => matchesContractPath(file, expected))) return false;
+    return unnamedFormats.some((format) => formatMatchesFileExtension(format, file));
+  });
+  const targetFiles = [...view.expectedOutputs, ...extraTargets];
+  return {
+    source: 'structured_with_fallback',
+    allFiles: [...new Set([...targetFiles, ...view.preservedInputs])],
+    targetFiles,
+    preservedInputs: view.preservedInputs,
+    expectedFormats: view.expectedFormats,
+    primaryExpectedFormat: view.expectedFormats[0] ? canonicalContractFormat(view.expectedFormats[0]) : undefined,
+    isReadOnlyVerification: false,
+    hasNewOutputObligation: true,
+    allDeliverablesNegated: false,
+    parserAnalysis: analysis,
+  };
+}
 
 const REVISION_REQUEST_RE = /改稿|修订|二稿|新版|另存|保留原|原件不变|原稿不变|不改原|不要改原|v2\b|revise|revision|keep\s+originals?|without\s+modifying\s+the\s+original/i;
 const DELIVERABLE_PRODUCING_TOOLS: ReadonlySet<string> = new Set([
@@ -44,6 +216,10 @@ export interface FindMissingRequestedOutputsOptions {
   hasProducingAction?: boolean;
   /** 显式允许核对历史轮次已存在原件（如多轮改稿的 prior-turn originals）；绝不用于本轮新产物。 */
   allowPreexistingOnDisk?: boolean;
+  /** 可选结构化交付契约；存在时优先消费，缺失时回落纯文本解析。 */
+  requestedOutputs?: RequestedOutputs;
+  /** 契约作用域：task（默认，当前 run 自身）或 user_request（前台唤醒续派检查整轮用户原请求）。 */
+  contractScope?: 'task' | 'user_request';
 }
 
 function safeRealpath(filePath: string): string | undefined {
@@ -122,19 +298,21 @@ export function findMissingRequestedOutputsOnDisk(
   producedPaths: readonly string[] = [],
   options?: FindMissingRequestedOutputsOptions,
 ): string[] {
-  if (!request.trim() || !workingDirectory?.trim()) return [];
-  const analysis = analyzeRequestedOutputs(request);
-  if (analysis.isReadOnlyVerification) return [];
+  if ((!request.trim() && !options?.requestedOutputs) || !workingDirectory?.trim()) return [];
+  const resolved = resolveRequestedOutputs(request, options?.requestedOutputs, {
+    scope: options?.contractScope ?? 'task',
+  });
+  if (resolved.isReadOnlyVerification) return [];
   try {
     if (!statSync(workingDirectory).isDirectory()) return [];
   } catch {
     return [];
   }
-  const names = analysis.targetFiles;
+  const names = resolved.targetFiles;
   if (names.length === 0) return [];
   const resolvedRoot = resolve(workingDirectory).normalize('NFC');
   const realRoot = safeRealpath(resolvedRoot);
-  const externalRoots = extractExplicitExternalRoots(request, resolvedRoot, realRoot);
+  const externalRoots = request.trim() ? extractExplicitExternalRoots(request, resolvedRoot, realRoot) : [];
   const targetRoots = [
     { resolved: resolvedRoot, real: realRoot },
     ...externalRoots.map((dir) => ({ resolved: dir, real: safeRealpath(dir) })),
@@ -239,7 +417,11 @@ function findMissingPriorTurnOriginals(
  * 判别一个落盘文件相对于用户原始请求是否属于过程脚本、检查目录产物或同名异格式替代稿（NEO-090 / NEO-062 / NEO-088）。
  * 被判为 true 时，宿主侧应将其降级为 `role: 'material'`，避免占据正式交付区。
  */
-export function isSubstituteOrProcessFileForRequest(filePath: string, request: string | undefined): boolean {
+export function isSubstituteOrProcessFileForRequest(
+  filePath: string,
+  request: string | undefined,
+  contract?: RequestedOutputs,
+): boolean {
   const normalized = filePath.replace(/\\/g, '/');
   const segments = normalized.split('/').filter(Boolean);
   const fileName = segments.at(-1) ?? basename(filePath);
@@ -248,7 +430,22 @@ export function isSubstituteOrProcessFileForRequest(filePath: string, request: s
   const stem = ext ? lowerName.slice(0, -ext.length) : lowerName;
 
   const normalizedLower = normalized.toLowerCase();
-  const requestedNames = request ? namedDeliverableFiles(request) : [];
+  const contractView = contract ? resolveStructuredDeliverableContract(contract) : undefined;
+  if (contractView) {
+    // 结构化契约显式点名的预期产出绝不降级；显式声明的保留输入绝不占正式交付区
+    if (contractView.expectedOutputs.some((req) => matchesContractPath(normalized, req))) {
+      return false;
+    }
+    if (contractView.preservedInputs.some((inp) => matchesContractPath(normalized, inp))) {
+      return true;
+    }
+  }
+
+  const requestedNames = contractView && contractView.expectedOutputs.length > 0 && !contractView.hasUnnamedFormatSlot
+    ? contractView.expectedOutputs
+    : request
+      ? namedDeliverableFiles(request)
+      : [];
   const requestedLower = new Set(requestedNames.map((name) => name.toLowerCase()));
   // 用户明确点名要这个文件本身时，绝不降级
   for (const req of requestedLower) {
@@ -269,7 +466,7 @@ export function isSubstituteOrProcessFileForRequest(filePath: string, request: s
   // 3. 常见过程提纲 / 联系表 / 诊断报告文件（未点名）
   if (PROCESS_BASENAME_RE.test(lowerName)) return true;
 
-  if (!request) return false;
+  if (!request && !contractView) return false;
 
   // 4. 同名异格式替代稿：用户明确要 moon.png，模型却写了 moon.svg（且没要 moon.svg）
   for (const requested of requestedLower) {
@@ -282,8 +479,17 @@ export function isSubstituteOrProcessFileForRequest(filePath: string, request: s
   }
 
   // 5. 演示稿导出中间 PDF：用户明确要求 .pptx 且未提 PDF，转换生成的 .pdf 属于过程文件
-  if (ext === '.pdf' && requestedNames.some((name) => /\.pptx?$/i.test(name)) && !/\bpdf\b/i.test(request)) {
-    return true;
+  if (ext === '.pdf') {
+    if (contractView && contractView.expectedFormats.length > 0) {
+      if (
+        contractView.expectedFormats.some((format) => format === 'pptx' || format === 'ppt')
+        && !contractView.expectedFormats.includes('pdf')
+      ) {
+        return true;
+      }
+    } else if (request && requestedNames.some((name) => /\.pptx?$/i.test(name)) && !/\bpdf\b/i.test(request)) {
+      return true;
+    }
   }
 
   return false;
@@ -410,12 +616,12 @@ export async function stoppedFileSummary(
   request: string,
   english: boolean,
   reply = '',
-  options?: { trustAttributedFreshDiskFiles?: boolean },
+  options?: { trustAttributedFreshDiskFiles?: boolean; requestedOutputs?: RequestedOutputs },
 ): Promise<string> {
   if (ctx.channelGuest || !ctx.workingDirectory) return '';
-  const analysis = analyzeRequestedOutputs(request);
-  if (analysis.isReadOnlyVerification) return '';
-  const names = analysis.targetFiles;
+  const resolved = resolveRequestedOutputs(request, options?.requestedOutputs ?? ctx.requestedOutputs);
+  if (resolved.isReadOnlyVerification) return '';
+  const names = resolved.targetFiles;
   if (names.length === 0) return '';
   const { written, hasProducingAction, turnStartedAt } = collectCurrentTurnOutputAttribution(ctx);
   const resolvedRoot = resolve(ctx.workingDirectory).normalize('NFC');
@@ -471,10 +677,14 @@ export function requestedOutputs(
   options?: {
     workingDirectory?: string;
     messages?: readonly Pick<Message, 'role' | 'content' | 'isMeta' | 'visibility'>[];
+    contract?: RequestedOutputs;
+    contractScope?: 'task' | 'user_request';
   },
 ): string {
-  const analysis = analyzeRequestedOutputs(request);
-  const files = analysis.isReadOnlyVerification ? [] : analysis.targetFiles;
+  const resolved = resolveRequestedOutputs(request, options?.contract, {
+    scope: options?.contractScope ?? 'task',
+  });
+  const files = resolved.isReadOnlyVerification ? [] : resolved.targetFiles;
   const missingOriginals = options?.messages
     ? findMissingPriorTurnOriginals(options.messages, options.workingDirectory, request)
     : [];
@@ -513,10 +723,11 @@ function isReadOnlyMention(analysis: ReturnType<typeof analyzeRequestedOutputs>)
 export async function failedOutputSummary(ctx: RuntimeContext): Promise<string> {
   if (!ctx.workingDirectory || ctx.channelGuest || ctx.unattendedTurn || !ctx.messages?.length) return '';
   const request = lastUserText(ctx);
-  if (!request) return '';
-  const analysis = analyzeRequestedOutputs(request);
-  if (isReadOnlyMention(analysis)) return '';
-  const names = analysis.targetFiles;
+  if (!request && !ctx.requestedOutputs) return '';
+  const resolved = resolveRequestedOutputs(request, ctx.requestedOutputs);
+  if (resolved.isReadOnlyVerification) return '';
+  if (resolved.source === 'parser_fallback' && resolved.parserAnalysis && isReadOnlyMention(resolved.parserAnalysis)) return '';
+  const names = resolved.targetFiles;
   if (names.length < 1) return '';
   return (await stoppedFileSummary(ctx, request, !/[一-鿿]/.test(request))).trim();
 }
@@ -524,10 +735,11 @@ export async function failedOutputSummary(ctx: RuntimeContext): Promise<string> 
 export async function reconcileFinalOutputs(ctx: RuntimeContext, message: Message): Promise<void> {
   if (!message.content.trim() || !ctx.workingDirectory || ctx.channelGuest) return;
   const request = lastUserText(ctx);
-  if (!request) return;
-  const analysis = analyzeRequestedOutputs(request);
-  if (isReadOnlyMention(analysis)) return;
-  const names = analysis.targetFiles;
+  if (!request && !ctx.requestedOutputs) return;
+  const resolved = resolveRequestedOutputs(request, ctx.requestedOutputs);
+  if (resolved.isReadOnlyVerification) return;
+  if (resolved.source === 'parser_fallback' && resolved.parserAnalysis && isReadOnlyMention(resolved.parserAnalysis)) return;
+  const names = resolved.targetFiles;
   const missingOriginals = findMissingPriorTurnOriginals(ctx.messages, ctx.workingDirectory, request);
   if (names.length < 2 && missingOriginals.length === 0) return;
   const extra = await stoppedFileSummary(ctx, request, !/[一-鿿]/.test(request), message.content, { trustAttributedFreshDiskFiles: true });

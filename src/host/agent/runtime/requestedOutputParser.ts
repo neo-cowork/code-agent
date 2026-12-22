@@ -55,13 +55,13 @@ const PRESERVE_CORE_SOURCE = `(?:(?:不要|不|勿|请勿|切勿|禁止|${NEGATE
 // 规则 A1：明确禁止/保护短语、带连接/副词前缀的动作短语、以及不可作文件名前缀的动作短语（只做/仅做/保存为/另存为/导出为/存为/新建/写入/另附/附上/附带），
 // 紧贴任意 ASCII 路径/文件名（含数字 2026.pdf 与版本路径 v2/...）时均补空格（左界含闭合括号，修复 R10-I3 / R11-I4）。
 const CJK_STRONG_ACTION_BEFORE_PATH_RE = new RegExp(
-  `(^|[\\s，,、。；;！!：:？?（()）\\[\\]\\n])${NAMING_PREFIX_GUARD}((?:(?:并|且|并且|而且|但是?|不过|而是|改为|另外|再|然后|以及|同时|也|请|帮我|帮忙|另|另请)\\s*)*(?:${PRESERVE_CORE_SOURCE}|${NEGATION_HEAD_SOURCE}\\s*${NEGATION_ADVERB_SOURCE}${NEGATABLE_PRODUCE_VERBS_SOURCE}|(?:只|仅)做(?!验证|校验|核验|核对|检查|测试|审查|排查)|(?:保存为|另存为?|导出为|存为|新建|写入|写出|另附|附上|附带))|(?:(?:并|且|并且|而且|但是?|不过|而是|改为|另外|再|然后|以及|同时|也|请|帮我|帮忙|另|另请)\\s*)+要?(?:生成|制作|创建|输出|导出|保存|交付(?!物|标准|清单|状态|情况)|另附|附上|附带))(${ASCII_PATH_OR_FILE_BODY})`,
+  `(^|[\\s，,、。；;！!：:？?（()）\\[\\]\\n])${NAMING_PREFIX_GUARD}((?:(?:并|且|并且|而且|但是?|不过|而是|改为|另外|再|然后|以及|同时|也|请|帮我|帮忙|另|另请)\\s*)*(?:${PRESERVE_CORE_SOURCE}|${NEGATION_HEAD_SOURCE}\\s*${NEGATION_ADVERB_SOURCE}${NEGATABLE_PRODUCE_VERBS_SOURCE}|(?:只|仅)做(?!验证|校验|核验|核对|检查|测试|审查|排查)|(?:保存为|另存为?|导出为|存为|新建|写入|写出|另附|附上|附带))|(?:(?:并|且|并且|而且|但是?|不过|而是|改为|另外|再|然后|以及|同时|也|请|帮我|帮忙|另|另请)\\s*)+要?(?:生成|制作|创建|输出|导出|保存|交付(?!物|标准|清单|状态|情况|方式)|另附|附上|附带))(${ASCII_PATH_OR_FILE_BODY})`,
   'giu',
 );
 // 规则 A2：裸双字动作词（生成/制作/创建/输出/导出/保存/交付/另附）仅在非命名语境且后续非数字/非版本号开头时分离，
 // 保护 输出2026.pdf / 生成2026.pdf / 生成v2/absent.mp4 等混排原名（R9-I5）。
 const CJK_BARE_ACTION_BEFORE_PATH_RE = new RegExp(
-  `(^|[\\s，,、。；;！!：:？?（()）\\[\\]\\n])${NAMING_PREFIX_GUARD}(要?(?:生成|制作|创建|输出|导出|保存|交付(?!物|标准|清单|状态|情况)|另附|附上|附带))(${ASCII_NON_NUMERIC_PATH_BODY})`,
+  `(^|[\\s，,、。；;！!：:？?（()）\\[\\]\\n])${NAMING_PREFIX_GUARD}(要?(?:生成|制作|创建|输出|导出|保存|交付(?!物|标准|清单|状态|情况|方式)|另附|附上|附带))(${ASCII_NON_NUMERIC_PATH_BODY})`,
   'giu',
 );
 // 规则 B：只读/验证类动词仅在句首或标点后、且紧贴目标非数字/版本号开头时分离（保护 测试2026.pdf / 设计验证v2.pdf）
@@ -97,7 +97,7 @@ const POST_CREATION_PRESERVE_RE = new RegExp(
   `${TEMPORAL_POST_ACTION_HEAD_RE.source}[\\s请也务必千万都]*(?:不要|不|勿|请勿|切勿|禁止|${NEGATED_BIE})\\s*${NEGATION_ADVERB_SOURCE}(?:${MODIFY_VERB_SOURCE}|动)`,
   'iu',
 );
-const EXPLICIT_NEW_OUTPUT_VERB_RE = /(?:(?<![已原旧刚])(?<!已经|之前|先前|此前)(?:生成|制作|创建|交付(?!物|标准|清单|状态|情况)|另附|附上|附带)|新建|另存为?|保存为|存为|导出为?|写出|写入新|\b(?:(?<!already\s)(?:create|make|produce|generate|deliver)|export)\b|save\s+as|write\s+new)/iu;
+const EXPLICIT_NEW_OUTPUT_VERB_RE = /(?:(?<![已原旧刚])(?<!已经|之前|先前|此前)(?:生成|制作|创建|交付(?!物|标准|清单|状态|情况|方式)|另附|附上|附带)|新建|另存为?|保存为|存为|导出为?|写出|写入新|\b(?:(?<!already\s)(?:create|make|produce|generate|deliver)|export)\b|save\s+as|write\s+new)/iu;
 const PRODUCE_ONLY_DO_VERB_RE = /(?:只做|仅做)(?!验证|校验|核验|核对|检查|测试|审查|排查|任何修改|任何改动|修改|改动|更改)/iu;
 const PRODUCE_QUANTIFIED_DO_VERB_RE = /(?<![已原旧刚照])(?:做成|做(?:出|成)?\s*一[个份张段支条])/iu;
 const PRODUCE_BARE_DO_VERB_RE = /(?<![已原旧刚照])做(?!验证|校验|核验|核对|检查|测试|审查|排查|任何修改|任何改动|修改|改动|更改)/iu;
@@ -128,7 +128,7 @@ const CHAINED_POST_PRESERVE_START_RE = new RegExp(
   'iu',
 );
 const BULLET_LIST_ITEM_START_RE = /^\s*(?:[-*•]|\d+[.)、])\s*/;
-const INLINE_ACTION_HEAD_SOURCE = `(?:${NEGATION_HEAD_SOURCE}|原样保留|保留原(?:件|稿|文件|视频|片)?|keep|preserve|(?:(?:要|需|需要|请|另|另请|仅|只)\\s*)*(?:生成|制作|创建|新建|输出|导出|保存|另存|存为|写入|写出|交付(?!物|标准|清单|状态|情况)|另附|附上|附带|做(?!验证|校验|核验|核对|检查|测试|审查|排查)|create|make|produce|generate|export|save|output|write|deliver)|只做验证|仅做验证|验证(?!报告)|校验(?!报告)|核验|核对|检查(?!报告)|测试(?!报告|用途)|verify|check|inspect)`;
+const INLINE_ACTION_HEAD_SOURCE = `(?:${NEGATION_HEAD_SOURCE}|原样保留|保留原(?:件|稿|文件|视频|片)?|keep|preserve|(?:(?:要|需|需要|请|另|另请|仅|只)\\s*)*(?:生成|制作|创建|新建|输出|导出|保存|另存|存为|写入|写出|交付(?!物|标准|清单|状态|情况|方式)|另附|附上|附带|做(?!验证|校验|核验|核对|检查|测试|审查|排查)|create|make|produce|generate|export|save|output|write|deliver)|只做验证|仅做验证|验证(?!报告)|校验(?!报告)|核验|核对|检查(?!报告)|测试(?!报告|用途)|verify|check|inspect)`;
 const INLINE_ACTION_SWITCH_RE = new RegExp(
   `(?<=\\S)\\s*(?<!(?:不要|不|勿|请勿|切勿|无需|不用|不需要|禁止|${NEGATED_BIE})\\s*)(?=${INLINE_CONNECTOR_SOURCE}\\s*${INLINE_ACTION_HEAD_SOURCE})`,
   'giu',

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeliverableArtifact } from '../../../shared/contract/artifactRoleRegistry';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
 import { isSubstituteOrProcessFileForRequest } from '../../agent/runtime/requestedOutputs';
+import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { delegatedOriginalUserRequest, isDelegatedTaskPrompt } from './delegationGuidance';
 
@@ -331,12 +332,13 @@ export function syncBackgroundTaskScreenshotPolicy(
 
 export function collectBackgroundTaskDeliverables(
   artifacts: readonly NormalizedToolArtifactMeta[] | undefined,
-  task: { id?: string; prompt: string; options?: { browserShellDetourUserPrompt?: string } },
+  task: { id?: string; prompt: string; options?: { browserShellDetourUserPrompt?: string; requestedOutputs?: RequestedOutputs } },
 ): NormalizedToolArtifactMeta[] {
   return filterBackgroundTaskDeliverables(
     artifacts,
     shouldKeepBackgroundTaskScreenshots(task),
     extractOriginalUserRequest(task),
+    task.options?.requestedOutputs,
   );
 }
 
@@ -344,7 +346,7 @@ export function prepareSettledBackgroundTaskReport(
   task: {
     id: string;
     prompt: string;
-    options?: { browserShellDetourUserPrompt?: string };
+    options?: { browserShellDetourUserPrompt?: string; requestedOutputs?: RequestedOutputs };
     workspaceScope?: { primaryRoot?: string };
     rawDetail?: string;
     conclusion?: string;
@@ -447,14 +449,19 @@ function filterBackgroundTaskDeliverables<
     path?: string;
     metadata?: Record<string, unknown>;
   },
->(artifacts: readonly T[] | undefined, keepScreenshots: boolean, originalUserRequest?: string): T[] {
+>(
+  artifacts: readonly T[] | undefined,
+  keepScreenshots: boolean,
+  originalUserRequest?: string,
+  requestedOutputs?: RequestedOutputs,
+): T[] {
   if (!artifacts?.length) return [];
   const adjusted = artifacts.map((artifact) => {
     if (!keepScreenshots && isBrowserOrComputerScreenshotArtifact(artifact)) {
       return { ...artifact, role: 'material' };
     }
     const fileRef = artifact.path || artifact.name || artifact.label;
-    if (fileRef && isSubstituteOrProcessFileForRequest(fileRef, originalUserRequest)) {
+    if (fileRef && isSubstituteOrProcessFileForRequest(fileRef, originalUserRequest, requestedOutputs)) {
       return { ...artifact, role: 'material' };
     }
     return artifact;

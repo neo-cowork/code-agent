@@ -878,6 +878,7 @@ export async function applyDeliverableCloseGates(input: {
   workingDirectory: string;
   messages: readonly Message[];
   declaredDeliverables?: DeclaredDeliverables;
+  requestedOutputs?: import('../../task/requestedOutputSlots').RequestedOutputs;
   finalText: string;
   diskRepairsUsed: number;
   visualRepairsUsed: number;
@@ -899,6 +900,7 @@ export async function applyDeliverableCloseGates(input: {
     workingDirectory: input.workingDirectory,
     messages: input.messages,
     declaredDeliverables: input.declaredDeliverables,
+    requestedOutputs: input.requestedOutputs,
     finalText: input.finalText,
     repairsUsed: input.diskRepairsUsed,
     nudgeManager: input.nudgeManager,

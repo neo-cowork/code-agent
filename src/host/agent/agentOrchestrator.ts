@@ -1100,6 +1100,7 @@ export class AgentOrchestrator {
       unattendedTurn: options?.unattended === true || getPermissionModeManager().isUnattendedSession(sessionId ?? undefined),
       auxiliaryRun, telemetryTurnSource: options?.telemetryTurnSource,
       approvalQuoteMessageId: options?.approvalQuoteMessageId,
+      requestedOutputs: options?.requestedOutputs,
       deniedToolNames,
       allowedToolNames: boundaryAllowedToolNames,
       foregroundToolFace: options?.foregroundToolFace === true && !roleToolBoundary,

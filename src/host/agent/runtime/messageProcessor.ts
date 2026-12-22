@@ -541,7 +541,7 @@ export class MessageProcessor {
     if (!isForcedFinalTextPass) {
       const gate = await applyDeliverableCloseGates({
         workingDirectory: this.ctx.workingDirectory, messages: this.ctx.messages,
-        declaredDeliverables: this.ctx.artifact?.declaredDeliverables, finalText: gated.content,
+        declaredDeliverables: this.ctx.artifact?.declaredDeliverables, requestedOutputs: this.ctx.requestedOutputs, finalText: gated.content,
         diskRepairsUsed: this.guardState.deliverableRepairCount, visualRepairsUsed: this.guardState.artifactRenderRepairCount,
         nudgeManager: this.ctx.nudgeManager, artifact: this.ctx.artifact, abortSignal: this.ctx.control.runAbortController?.signal,
       });
@@ -559,7 +559,7 @@ export class MessageProcessor {
       replyFileArtifacts = await collectReplyFileArtifacts({
         messages: this.ctx.messages, workingDirectory: this.ctx.workingDirectory,
         finalText: gate.exhaustedContentFindings ? gated.content : gate.content,
-        excludedPaths: gate.exhaustedContentFindings?.map(item => item.claim.resolved),
+        excludedPaths: gate.exhaustedContentFindings?.map(item => item.claim.resolved), requestedOutputs: this.ctx.requestedOutputs,
       });
       deliverableExhaustion = resolveDeliverableContentExhaustion(gate.exhaustedContentFindings, {
         originalContent: gated.content, otherMissing: gate.otherMissing, replyFileArtifacts, workingDirectory: this.ctx.workingDirectory,

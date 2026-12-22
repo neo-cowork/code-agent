@@ -1183,4 +1183,101 @@ describe('foreground task-result wake', () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('prefers task.options.requestedOutputs over regex parsing on foreground wake while preserving pre-check continuation', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wake-structured-contract-'));
+    try {
+      const gamePath = path.join(tempDir, 'game.html');
+      const moonPath = path.join(tempDir, 'moon.mp4');
+      const fireflyPath = path.join(tempDir, 'firefly.html');
+      fs.writeFileSync(gamePath, '<html>game</html>');
+      fs.writeFileSync(moonPath, 'old-moon');
+      fs.writeFileSync(fireflyPath, '<html>firefly</html>');
+
+      const invokeWake = async (
+        id: string,
+        userContent: string,
+        requestedOutputs: NonNullable<SessionCommandTask['options']>['requestedOutputs'],
+        producedArtifacts: SessionCommandTask['deliverableArtifacts'] = [],
+      ) => {
+        sendMessage.mockClear();
+        const wake = createForegroundWake(dependencies({
+          loadSession: vi.fn(async () => ({
+            ...session,
+            workingDirectory: tempDir,
+            messages: [{ id: `user-${id}`, role: 'user' as const, content: userContent, timestamp: 1 }],
+          })),
+        }));
+        await wake({
+          ...task(id),
+          createdAt: 10,
+          options: { mode: 'normal', requestedOutputs },
+          deliverableArtifacts: producedArtifacts,
+        }, 'completed');
+        const [promptSent, , runOptions] = sendMessage.mock.calls[0] as [
+          string,
+          unknown,
+          { allowedToolNames?: string[]; deniedToolNames?: string[]; turnSystemContext?: string[] },
+        ];
+        return { promptSent, runOptions };
+      };
+
+      // 1) Structured named outputs: only checks absent.mp4 and never treats preserved input moon.mp4 or ambiguous draft.pdf as missing
+      const named = await invokeWake(
+        'struct-named',
+        '参考 moon.mp4 和 draft.pdf，完成后把两个成品交齐。',
+        {
+          outputs: [
+            { format: 'html', file: 'game.html' },
+            { format: 'mp4', file: 'absent.mp4' },
+          ],
+          inputs: ['moon.mp4', 'draft.pdf'],
+        },
+        [{ kind: 'file', path: gamePath, label: 'game.html' }],
+      );
+      expect(named.runOptions.allowedToolNames).toContain('delegate_task');
+      expect(named.runOptions.turnSystemContext?.[0]).toContain('absent.mp4');
+      expect(named.runOptions.turnSystemContext?.[0]).not.toContain('moon.mp4');
+      expect(named.runOptions.turnSystemContext?.[0]).not.toContain('draft.pdf');
+      expect(named.promptSent).toContain('game.html, absent.mp4');
+      expect(named.promptSent).not.toContain('moon.mp4');
+
+      // 2) Structured named outputs all satisfied on disk -> closes wake without re-opening delegate_task
+      const satisfied = await invokeWake(
+        'struct-done',
+        '参考 moon.mp4 和 draft.pdf，做好 game.html。',
+        {
+          outputs: [{ format: 'html', file: 'game.html' }],
+          inputs: ['moon.mp4', 'draft.pdf'],
+        },
+        [{ kind: 'file', path: gamePath, label: 'game.html' }],
+      );
+      expect(satisfied.runOptions.deniedToolNames).toContain('delegate_task');
+
+      // 3) Read-only contract with preserved input firefly.html suppresses continuation on tricky inspection wording
+      const readOnly = await invokeWake(
+        'struct-ro',
+        '检查 firefly.html 里的生成按钮逻辑，输出结论。',
+        { outputs: [], inputs: ['firefly.html'], readOnly: true },
+      );
+      expect(readOnly.runOptions.deniedToolNames).toContain('delegate_task');
+
+      // 4) Pre-check read-only child task still allows wake continuation for user-requested unproduced outputs (excluding preserved inputs)
+      fs.utimesSync(gamePath, 0, 0);
+      const precheck = await invokeWake(
+        'struct-precheck',
+        '先检查环境，然后基于 moon.mp4 生成 game.html 和 absent.mp4。',
+        { outputs: [], inputs: ['moon.mp4'], readOnly: true },
+      );
+      expect(precheck.runOptions.allowedToolNames).toContain('delegate_task');
+      expect(precheck.runOptions.turnSystemContext?.[0]).toContain('game.html');
+      expect(precheck.runOptions.turnSystemContext?.[0]).toContain('absent.mp4');
+      expect(precheck.runOptions.turnSystemContext?.[0]).not.toContain('moon.mp4');
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

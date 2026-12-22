@@ -2599,3 +2599,133 @@ it('R9-I1/I2/I3/I4/I5/I6/M2: post-positioned protection, split-clause naming, ne
   await assertVerifyCase('验证页面交互，不要改文件。页面是 firefly.html。输出测试报告。报告文件名为 report.pdf。', ['report.pdf'], false);
   await assertVerifyCase('验证页面交互，不要改文件。页面是 firefly.html。只输出测试结论，不要生成报告。报告文件名为 draft.pdf。', [], true);
 });
+
+it('prefers structured RequestedOutputs contract over regex parsing and falls back only when absent', async () => {
+  const {
+    findMissingRequestedOutputsOnDisk,
+    isSubstituteOrProcessFileForRequest,
+    reconcileFinalOutputs,
+    requestedOutputs,
+    resolveRequestedOutputs,
+  } = await import('../../../../src/host/agent/runtime/requestedOutputs');
+
+  const contractWorkRoot = path.join(workRoot, 'structured-contract-priority');
+  mkdirSync(contractWorkRoot, { recursive: true });
+  const now = Date.now();
+  const gamePath = path.join(contractWorkRoot, 'game.html');
+  const moonPath = path.join(contractWorkRoot, 'moon.mp4');
+  const fireflyPath = path.join(contractWorkRoot, 'firefly.html');
+  writeFileSync(gamePath, '<!doctype html><html><body>game</body></html>');
+  writeFileSync(moonPath, 'original-moon');
+  writeFileSync(fireflyPath, '<!doctype html><html><body>firefly</body></html>');
+
+  // 1) Explicit named outputs + preserved input: bypasses ambiguous long-tail phrasing completely
+  const ambiguousPrompt = '先看下参考文件 moon.mp4 顺便回顾 draft.pdf 的旧版写法，最终只要把两个成品交齐就好。';
+  const namedContract = {
+    outputs: [
+      { format: 'html', file: 'game.html' },
+      { format: 'mp4', file: 'absent.mp4' },
+    ],
+    inputs: ['moon.mp4', 'draft.pdf'],
+  };
+  const resolvedNamed = resolveRequestedOutputs(ambiguousPrompt, namedContract);
+  expect(resolvedNamed.source).toBe('structured');
+  expect(resolvedNamed.targetFiles).toEqual(['game.html', 'absent.mp4']);
+  expect(resolvedNamed.preservedInputs).toEqual(['moon.mp4', 'draft.pdf']);
+  expect(findMissingRequestedOutputsOnDisk(ambiguousPrompt, contractWorkRoot, [gamePath], {
+    turnStartedAt: now - 500,
+    hasProducingAction: true,
+    requestedOutputs: namedContract,
+  })).toEqual(['absent.mp4']);
+  expect(requestedOutputs(ambiguousPrompt, { contract: namedContract })).toContain('game.html, absent.mp4');
+  expect(requestedOutputs(ambiguousPrompt, { contract: namedContract })).not.toContain('moon.mp4');
+  expect(requestedOutputs(ambiguousPrompt, { contract: namedContract })).not.toContain('draft.pdf');
+
+  // isSubstituteOrProcessFileForRequest respects contract expectedOutputs & preservedInputs
+  expect(isSubstituteOrProcessFileForRequest(gamePath, ambiguousPrompt, namedContract)).toBe(false);
+  expect(isSubstituteOrProcessFileForRequest(moonPath, ambiguousPrompt, namedContract)).toBe(true);
+  expect(isSubstituteOrProcessFileForRequest(path.join(contractWorkRoot, 'game.svg'), ambiguousPrompt, namedContract)).toBe(true);
+
+  // Deliverable disk check gate enforces structured outputs without treating preserved inputs as missing
+  const gateMissing = await runDeliverableDiskCheckGate({
+    workingDirectory: contractWorkRoot,
+    messages: [
+      message({ role: 'user', content: ambiguousPrompt, timestamp: now - 500 }),
+      message({
+        role: 'assistant',
+        content: '',
+        timestamp: now - 400,
+        toolCalls: [{ id: 'tc-struct-1', name: 'Write', arguments: { file_path: gamePath, content: 'html' } }],
+      }),
+      message({
+        role: 'tool',
+        content: '',
+        timestamp: now - 300,
+        toolResults: [{ toolCallId: 'tc-struct-1', success: true, output: 'ok', metadata: { filePath: gamePath } }],
+      }),
+    ],
+    requestedOutputs: namedContract,
+    finalText: '已生成 `game.html`。',
+    repairsUsed: 0,
+  });
+  expect(gateMissing.action).toBe('repair');
+  expect(gateMissing.missing.map((item) => item.claim.claimed)).toEqual(['absent.mp4']);
+
+  // 2) Explicit readOnly contract suppresses none_produced / missing checks in task scope even with tricky wording
+  const readOnlyContract = { outputs: [], inputs: ['firefly.html'], readOnly: true as const };
+  const trickyReadOnlyPrompt = '帮我检查 firefly.html 里生成按钮和导出 PDF 的交互逻辑，输出结论即可。';
+  expect(resolveRequestedOutputs(trickyReadOnlyPrompt, readOnlyContract).isReadOnlyVerification).toBe(true);
+  expect(findMissingRequestedOutputsOnDisk(trickyReadOnlyPrompt, contractWorkRoot, [], {
+    turnStartedAt: now - 500,
+    hasProducingAction: true,
+    requestedOutputs: readOnlyContract,
+  })).toEqual([]);
+  const readOnlyGate = await runDeliverableDiskCheckGate({
+    workingDirectory: contractWorkRoot,
+    messages: [
+      message({ role: 'user', content: trickyReadOnlyPrompt, timestamp: now - 500 }),
+      message({
+        role: 'assistant',
+        content: '',
+        timestamp: now - 400,
+        toolCalls: [{ id: 'tc-ro-1', name: 'Write', arguments: { file_path: path.join(contractWorkRoot, 'check.mjs'), content: 'console.log(1)' } }],
+      }),
+      message({
+        role: 'tool',
+        content: '',
+        timestamp: now - 300,
+        toolResults: [{ toolCallId: 'tc-ro-1', success: true, output: 'ok', metadata: { filePath: path.join(contractWorkRoot, 'check.mjs') } }],
+      }),
+    ],
+    requestedOutputs: readOnlyContract,
+    finalText: '检查完成，按钮交互正常。',
+    repairsUsed: 0,
+  });
+  expect(readOnlyGate.action).toBe('pass');
+  expect(readOnlyGate.missing).toEqual([]);
+
+  // reconcileFinalOutputs honors ctx.requestedOutputs (skips readOnly, enforces named outputs)
+  const readOnlyReply = message({ role: 'assistant', content: '已验证完成。' });
+  await reconcileFinalOutputs({
+    workingDirectory: contractWorkRoot,
+    messages: [message({ role: 'user', content: trickyReadOnlyPrompt, timestamp: now - 500 })],
+    requestedOutputs: readOnlyContract,
+  } as never, readOnlyReply);
+  expect(readOnlyReply.content).toBe('已验证完成。');
+
+  const namedReply = message({ role: 'assistant', content: '已完成。' });
+  await reconcileFinalOutputs({
+    workingDirectory: contractWorkRoot,
+    messages: [message({ role: 'user', content: '短指令', timestamp: now - 500 })],
+    requestedOutputs: namedContract,
+  } as never, namedReply);
+  expect(namedReply.content).toContain('absent.mp4 · 未核实');
+  expect(namedReply.content).not.toContain('moon.mp4');
+
+  // 3) Format-only contract filters fallback parser targets by declared format and excludes preservedInputs
+  const formatOnlyContract = { outputs: [{ format: 'xlsx' }], inputs: ['data.csv'] };
+  const resolvedFormatOnly = resolveRequestedOutputs('把 data.csv 导出成 summary.xlsx，附带参考 notes.pdf。', formatOnlyContract);
+  expect(resolvedFormatOnly.source).toBe('structured_with_fallback');
+  expect(resolvedFormatOnly.targetFiles).toEqual(['summary.xlsx']);
+  expect(resolvedFormatOnly.preservedInputs).toEqual(['data.csv']);
+});

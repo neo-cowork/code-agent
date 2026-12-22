@@ -807,6 +807,8 @@ export function createForegroundWake(
         ? findMissingRequestedOutputsOnDisk(originalUserRequest, session.workingDirectory, taskProducedPaths, {
             turnStartedAt,
             hasProducingAction: true,
+            requestedOutputs: task.options?.requestedOutputs,
+            contractScope: 'user_request',
           })
         : [];
       const allowContinuationDelegate = missingRequestedOutputs.length > 0;
@@ -890,6 +892,8 @@ export function createForegroundWake(
           orchestrator.sendMessage(wakePrompt(task, status) + requestedOutputs(originalUserRequest, {
             workingDirectory: session.workingDirectory,
             messages: session.messages,
+            contract: task.options?.requestedOutputs,
+            contractScope: 'user_request',
           }), undefined, options, relayedInputMetadata('background-wake', task)), status === 'failed', task.id);
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);

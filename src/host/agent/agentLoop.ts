@@ -250,6 +250,7 @@ export class AgentLoop {
       unattendedTurn: config.unattendedTurn,
       auxiliaryRun: config.auxiliaryRun,
       approvalQuoteMessageId: config.approvalQuoteMessageId,
+      requestedOutputs: config.requestedOutputs,
       deniedToolNames: config.deniedToolNames,
       allowedToolNames: config.allowedToolNames,
       foregroundToolFace: config.foregroundToolFace,

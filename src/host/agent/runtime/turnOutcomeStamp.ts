@@ -43,6 +43,7 @@ export interface TurnOutcomeStampContext {
     readonly lastDeliverableCheck?: LastDeliverableCheck;
     readonly renderReview?: ArtifactRenderReviewStamp;
   };
+  readonly requestedOutputs?: RuntimeContext['requestedOutputs'];
 }
 
 function successfulToolResults(messages: readonly Message[]): ToolResult[] {
@@ -285,7 +286,7 @@ async function buildTurnOutcome(
     ?? (workingDirectory
       ? appendRequestedNoneProduced(
         await checkDeliverablesOnDisk(deliverableClaims, workingDirectory, { messages: ctx.messages }),
-        { messages: ctx.messages, workingDirectory, nudgeManager: ctx.nudgeManager },
+        { messages: ctx.messages, workingDirectory, nudgeManager: ctx.nudgeManager, requestedOutputs: ctx.requestedOutputs },
       )
       : { claims: [], evidenceRefs: [], missing: [] });
   problems.push(...formatDeliverableProblems(deliverableCheck.missing));

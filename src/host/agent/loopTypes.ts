@@ -108,6 +108,8 @@ export interface AgentLoopConfig {
    * 用户行是任务书 meta，不能当引用）。随 AgentRunOptions 透传，工具执行挂到审批请求上。
    */
   approvalQuoteMessageId?: string;
+  /** 结构化交付契约（可选）：下游交付核对优先消费，缺失时回落纯文本解析。 */
+  requestedOutputs?: import('../task/requestedOutputSlots').RequestedOutputs;
   /** 当前 run 禁用的工具名。 */
   deniedToolNames?: string[];
   /** 当前 run 的严格工具允许清单。 */
