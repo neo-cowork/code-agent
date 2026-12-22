@@ -5,7 +5,7 @@ import { BUILTIN_MAINTENANCE_JOB_TAGS } from '../../../../src/shared/constants/m
 
 const { listJobs, listAllAgents } = vi.hoisted(() => ({ listJobs: vi.fn(), listAllAgents: vi.fn() }));
 vi.mock('../../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: () => 'en' }));
-vi.mock('../../../../src/host/cron/cronService', () => ({ getCronService: () => ({ listJobs }) }));
+vi.mock('../../../../src/host/cron/cronService', () => ({ getCronService: () => ({ listJobs, isInventoryAvailable: true }) }));
 vi.mock('../../../../src/host/agent/agentRegistry', () => ({ listAllAgents }));
 
 const registry = new ToolRegistry();

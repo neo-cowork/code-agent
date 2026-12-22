@@ -40,7 +40,9 @@ export const listScheduledTasksModule: ToolModule<Record<string, unknown>, strin
         const labels = new Map(roles.map(role => [role.id, localizeBuiltinRole(role.id, { name: savedName(role) }, language).name]));
         const roleId = matches[0]?.id;
         source = 'schedules';
-        const tasks = getCronService().listJobs()
+        const service = getCronService();
+        if (!service.isInventoryAvailable) throw new Error('INVENTORY_UNAVAILABLE');
+        const tasks = service.listJobs()
           .filter(job => !job.tags?.some(isMaintenanceTag))
           .filter(job => !roleId || cronJobBoundRoleId(job) === roleId)
           .map(job => {
