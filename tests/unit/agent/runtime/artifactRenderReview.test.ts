@@ -3,8 +3,8 @@
 // ============================================================================
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
@@ -43,6 +43,8 @@ vi.mock('child_process', async (importOriginal) => {
 
 import { applyDeliverableCloseGates, type ArtifactRenderReviewDeps } from '../../../../src/host/agent/runtime/artifactRenderReview';
 import { ArtifactState, type ArtifactRenderReviewStamp } from '../../../../src/host/agent/runtime/artifactState';
+import { runDeliverableDiskCheckGate } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
+import { readbackFileEvidence } from '../../../../src/host/agent/runtime/fileEvidenceReadback';
 import { rasterizePdfToImages } from '../../../../src/host/tools/media/officeRaster';
 import { ARTIFACT_RENDER_REVIEW, TURN_OUTCOME } from '../../../../src/shared/constants/agent';
 import type { Message } from '../../../../src/shared/contract';
@@ -958,6 +960,79 @@ describe('B1 security boundary: never inspect or send outside-workspace images t
     expect(receivedSourceRef).toBeUndefined();
     expect(artifact.renderReview?.status).toBe('passed');
   });
+
+  it('B1-R2: blocks outside-workspace file read BEFORE first byte in deliverableDiskCheck & readbackFileEvidence (0 bytes read, no SHA-256, state != read)', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    mkdirSync(outsideRoot, { recursive: true });
+    const inWorkspaceHtml = path.join(workRoot, 'game.html');
+    const outsidePng = path.join(outsideRoot, 'ppt-slide-1.png');
+    const outsideSecretPng = path.join(outsideRoot, 'ppt-slide-locked.png');
+    const symlinkPng = path.join(workRoot, 'escaped-shot.png');
+    writeFileSync(inWorkspaceHtml, '<!doctype html><html><body><h1>MIX-04</h1></body></html>');
+    writeFileSync(outsidePng, VALID_1X1_PNG);
+    writeFileSync(outsideSecretPng, VALID_1X1_PNG);
+    symlinkSync(outsidePng, symlinkPng);
+    const outsideSha256 = createHash('sha256').update(VALID_1X1_PNG).digest('hex');
+
+    // Direct readbackFileEvidence checks boundary before any readFileSync (absolute, .., symlink)
+    const relEscape = path.relative(workRoot, outsidePng);
+    for (const target of [outsidePng, relEscape, symlinkPng]) {
+      const rb = readbackFileEvidence(target, workRoot, 'test');
+      expect(rb.boundaryBlocked).toBe(true);
+      expect(rb.evidence.freshness.state).toBe('not_run');
+      expect(rb.evidence.freshness.state).not.toBe('read');
+      expect(rb.evidence.freshness.digest).toBeUndefined();
+      expect(rb.documentText).toBeUndefined();
+    }
+
+    // OS-level proof that 0 bytes are read: chmod 0o000 would throw EACCES if readFileSync ran
+    chmodSync(outsideSecretPng, 0o000);
+    try {
+      const diskGate = await runDeliverableDiskCheckGate({
+        workingDirectory: workRoot,
+        messages: [message(), producingActivity(inWorkspaceHtml)],
+        finalText: `已生成 \`${outsidePng}\` 与 \`${outsideSecretPng}\` 与 \`escaped-shot.png\`。`,
+        repairsUsed: 0,
+      });
+      expect(diskGate.action).toBe('pass');
+      const outsideRefs = diskGate.check.evidenceRefs.filter((ref) => !ref.ref.endsWith('game.html'));
+      expect(outsideRefs.length).toBeGreaterThanOrEqual(2);
+      for (const ref of outsideRefs) {
+        expect(ref.freshness.state).toBe('not_run');
+        expect(ref.freshness.state).not.toBe('read');
+        expect(ref.freshness.digest).toBeUndefined();
+        expect(ref.freshness.digest).not.toBe(outsideSha256);
+      }
+
+      // Full close gate (disk + visual) reproduces Codex B1-R2 probe end-to-end
+      const vlmMock = vi.fn(async () => JSON.stringify({ passed: true, issues: [] }));
+      const checkImageMock = vi.fn(async () => ({ issues: [] }));
+      const artifact = ArtifactState.forTest();
+      const closeGate = await applyDeliverableCloseGates({
+        workingDirectory: workRoot,
+        messages: [message(), producingActivity(inWorkspaceHtml)],
+        finalText: `已生成 \`${outsidePng}\`。`,
+        diskRepairsUsed: 0,
+        visualRepairsUsed: 0,
+        artifact,
+        deps: { vlm: vlmMock, checkImage: checkImageMock },
+      });
+
+      expect(closeGate.action).toBe('pass');
+      expect(vlmMock).not.toHaveBeenCalled();
+      expect(checkImageMock).not.toHaveBeenCalled();
+      expect(artifact.renderReview?.status).toBe('skipped_boundary');
+      const outsideDiskRefs = (artifact.lastDeliverableCheck?.result.evidenceRefs ?? [])
+        .filter((ref) => !ref.ref.endsWith('game.html'));
+      expect(outsideDiskRefs).toHaveLength(1);
+      expect(outsideDiskRefs[0].freshness.state).toBe('not_run');
+      expect(outsideDiskRefs[0].freshness.state).not.toBe('read');
+      expect(outsideDiskRefs[0].freshness.digest).toBeUndefined();
+      expect(outsideDiskRefs[0].freshness.digest).not.toBe(outsideSha256);
+    } finally {
+      chmodSync(outsideSecretPng, 0o644);
+    }
+  });
 });
 
 describe('I6 combined-delivery aggregation: never false-pass when any required file is skipped', () => {
@@ -1067,6 +1142,130 @@ describe('I6 combined-delivery aggregation: never false-pass when any required f
     expect(stamp?.fileResults).toEqual([
       { file: htmlPath, status: 'passed' },
       { file: pngPath, status: 'failed' },
+      { file: mp4Path, status: 'skipped', reason: 'skipped_render_failed' },
+    ]);
+  });
+
+  it('R2-I2: repair round after HTML fix preserves prior skipped_no_vlm image and NEVER flips overall status to passed', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const htmlPath = path.join(workRoot, 'game.html');
+    const pngPath = path.join(workRoot, 'poster.png');
+    writeFileSync(htmlPath, '<!doctype html><html><body><h1>Game</h1></body></html>');
+    writeFileSync(pngPath, VALID_1X1_PNG);
+
+    const artifact = ArtifactState.forTest();
+    const runMessages = [message(), producingActivity(htmlPath), producingActivity(pngPath)];
+    const finalText = '已生成 `game.html` 和 `poster.png`。';
+
+    // Round 0: HTML fails deterministic check; PNG skipped (no VLM)
+    const round0 = await applyDeliverableCloseGates({
+      workingDirectory: workRoot,
+      messages: runMessages,
+      finalText,
+      diskRepairsUsed: 0,
+      visualRepairsUsed: 0,
+      artifact,
+      deps: {
+        checkHtml: async () => ({
+          issues: [{ file: htmlPath, page: 1, kind: 'overflow', description: '移动端横向溢出', severity: 'high' }],
+          browserChecked: true,
+        }),
+        checkImage: async () => ({ issues: [] }),
+        vlm: async () => '',
+      },
+    });
+
+    expect(round0.action).toBe('repair');
+    expect(artifact.renderReview?.status).toBe('failed');
+    expect(artifact.renderReview?.fileResults).toEqual([
+      { file: htmlPath, status: 'failed' },
+      { file: pngPath, status: 'skipped', reason: 'skipped_no_vlm' },
+    ]);
+
+    // Round 1: HTML is fixed and passes; PNG was skipped in Round 0 -> overall MUST stay skipped_no_vlm
+    const round1 = await applyDeliverableCloseGates({
+      workingDirectory: workRoot,
+      messages: runMessages,
+      finalText,
+      diskRepairsUsed: 0,
+      visualRepairsUsed: 1,
+      artifact,
+      deps: {
+        checkHtml: async () => ({ issues: [], browserChecked: true }),
+        checkImage: async () => ({ issues: [] }),
+        vlm: async () => '',
+      },
+    });
+
+    expect(round1.action).toBe('pass');
+    expect(artifact.renderReview?.status).toBe('skipped_no_vlm');
+    expect(artifact.renderReview?.status).not.toBe('passed');
+    expect(artifact.renderReview?.skippedFiles).toEqual([pngPath]);
+    expect(artifact.renderReview?.filesReviewed).toEqual(expect.arrayContaining([htmlPath, pngPath]));
+    expect(artifact.renderReview?.fileResults).toEqual([
+      { file: htmlPath, status: 'passed' },
+      { file: pngPath, status: 'skipped', reason: 'skipped_no_vlm' },
+    ]);
+  });
+
+  it('R2-I2: repair round after HTML fix preserves prior skipped_render_failed video and NEVER flips overall status to passed', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const htmlPath = path.join(workRoot, 'game.html');
+    const mp4Path = path.join(workRoot, 'clip.mp4');
+    writeFileSync(htmlPath, '<!doctype html><html><body><h1>Game</h1></body></html>');
+    writeFileSync(mp4Path, Buffer.from('fake-mp4-bytes'));
+
+    const artifact = ArtifactState.forTest();
+    const runMessages = [message(), producingActivity(htmlPath), producingActivity(mp4Path)];
+    const finalText = '已生成 `game.html` 和 `clip.mp4`。';
+
+    // Round 0: HTML fails; video ffprobe unavailable -> skipped_render_failed
+    const round0 = await applyDeliverableCloseGates({
+      workingDirectory: workRoot,
+      messages: runMessages,
+      finalText,
+      diskRepairsUsed: 0,
+      visualRepairsUsed: 0,
+      artifact,
+      deps: {
+        checkHtml: async () => ({
+          issues: [{ file: htmlPath, page: 1, kind: 'overflow', description: '标题孤字断行', severity: 'medium' }],
+          browserChecked: true,
+        }),
+        checkVideo: async () => ({ issues: [], framesSampled: 0, skippedReason: 'ffprobe_unavailable' }),
+        vlm: async () => JSON.stringify({ passed: true, issues: [] }),
+      },
+    });
+
+    expect(round0.action).toBe('repair');
+    expect(artifact.renderReview?.status).toBe('failed');
+    expect(artifact.renderReview?.fileResults).toEqual([
+      { file: htmlPath, status: 'failed' },
+      { file: mp4Path, status: 'skipped', reason: 'skipped_render_failed' },
+    ]);
+
+    // Round 1: HTML fixed -> overall MUST stay skipped_render_failed and preserve clip.mp4
+    const round1 = await applyDeliverableCloseGates({
+      workingDirectory: workRoot,
+      messages: runMessages,
+      finalText,
+      diskRepairsUsed: 0,
+      visualRepairsUsed: 1,
+      artifact,
+      deps: {
+        checkHtml: async () => ({ issues: [], browserChecked: true }),
+        checkVideo: async () => ({ issues: [], framesSampled: 0, skippedReason: 'ffprobe_unavailable' }),
+        vlm: async () => JSON.stringify({ passed: true, issues: [] }),
+      },
+    });
+
+    expect(round1.action).toBe('pass');
+    expect(artifact.renderReview?.status).toBe('skipped_render_failed');
+    expect(artifact.renderReview?.status).not.toBe('passed');
+    expect(artifact.renderReview?.skippedFiles).toEqual([mp4Path]);
+    expect(artifact.renderReview?.filesReviewed).toEqual(expect.arrayContaining([htmlPath, mp4Path]));
+    expect(artifact.renderReview?.fileResults).toEqual([
+      { file: htmlPath, status: 'passed' },
       { file: mp4Path, status: 'skipped', reason: 'skipped_render_failed' },
     ]);
   });

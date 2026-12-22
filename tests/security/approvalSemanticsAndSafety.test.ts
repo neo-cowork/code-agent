@@ -721,6 +721,49 @@ describe('P1-A Approval semantics, permission classification, and safety boundar
       expect(miss2.ok).toBe(false);
       expect(miss2.code).toBe('DUPLICATE_INVALID_ARGS');
       expect(canUseTool).not.toHaveBeenCalled();
+
+      // R2-I5: Real ToolExecutor entry point must circuit-break repeated identical invalid schema args
+      // instead of spinning with ARG_VALIDATION_FAILED three times in a row.
+      const permMock = vi.fn(async (): Promise<RequestPermissionResult> => ({ approved: true }));
+      const executor = new ToolExecutor({
+        workingDirectory: workspaceDir,
+        requestPermission: permMock,
+        appToolDefinition: toolDef,
+      });
+
+      const exec1 = await executor.execute('validate_html_in_app', badPayload, {
+        sessionId: 'html-session',
+        runId: 'run-r2-i5',
+      });
+      expect(exec1.success).toBe(false);
+      expect(exec1.metadata?.code).toBe('ARG_VALIDATION_FAILED');
+
+      const exec2 = await executor.execute('validate_html_in_app', badPayload, {
+        sessionId: 'html-session',
+        runId: 'run-r2-i5',
+      });
+      expect(exec2.success).toBe(false);
+      expect(exec2.metadata?.code).toBe('DUPLICATE_INVALID_ARGS');
+      expect(exec2.metadata?.duplicateAttempt).toBe(2);
+      expect(exec2.error).toContain('steps[0].action.type');
+      expect(exec2.error).toContain('click-selector');
+
+      const exec3 = await executor.execute('validate_html_in_app', badPayload, {
+        sessionId: 'html-session',
+        runId: 'run-r2-i5',
+      });
+      expect(exec3.success).toBe(false);
+      expect(exec3.metadata?.code).toBe('DUPLICATE_INVALID_ARGS');
+      expect(exec3.metadata?.duplicateAttempt).toBe(3);
+      expect(permMock).not.toHaveBeenCalled();
+
+      // Isolated per run/session: a fresh run starts at attempt 1 (ARG_VALIDATION_FAILED)
+      const freshRun = await executor.execute('validate_html_in_app', badPayload, {
+        sessionId: 'html-session',
+        runId: 'run-r2-i5-other',
+      });
+      expect(freshRun.success).toBe(false);
+      expect(freshRun.metadata?.code).toBe('ARG_VALIDATION_FAILED');
     });
   });
 

@@ -66,16 +66,39 @@ function skipQuotedTagEnd(html: string, startIndex: number): number {
   return -1;
 }
 
+const HTML_VOID_ELEMENTS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+  'link', 'meta', 'param', 'source', 'track', 'wbr',
+]);
+
+const HTML_RAWTEXT_ELEMENTS = new Set([
+  'script', 'style', 'textarea', 'title',
+]);
+
+// Non-void paired structural & container elements whose open/close balance must hold.
+const TRACKED_PAIRED_ELEMENTS = new Set([
+  'html', 'head', 'body', 'noscript', 'template',
+  'div', 'section', 'main', 'article', 'header', 'footer', 'nav', 'aside',
+  'form', 'fieldset', 'legend', 'label', 'button', 'select',
+  'table', 'thead', 'tbody', 'tfoot', 'ul', 'ol', 'dl',
+  'figure', 'figcaption', 'details', 'summary', 'dialog',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'span', 'a', 'strong', 'em', 'code', 'pre', 'blockquote',
+  'canvas', 'svg', 'iframe', 'video', 'audio', 'picture',
+]);
+
 /**
- * Structural HTML closure check: scans comments, rawtext elements (<script>/<style>),
- * and tags so trailing comments/whitespace after a real `</html>` do not false-positive
- * as truncation, while `</html>` hidden inside a comment/script or an unclosed tag/comment
- * is still caught as truncated.
+ * Structural HTML closure check: scans comments, rawtext elements (<script>/<style>/<textarea>/<title>),
+ * and maintains a real LIFO tag stack for paired structural/container elements so:
+ * - trailing comments/whitespace after a real `</html>` do not false-positive as truncation;
+ * - `</html>` hidden inside comments/scripts, unclosed comments/tags, OR unclosed paired containers
+ *   such as `<div>`/`<section>`/`<main>`/`<article>`/`<body>`/`<html>` are reliably caught.
  */
 function hasStructuralHtmlClosure(html: string): boolean {
   let i = 0;
   const len = html.length;
   let closedHtmlAt = -1;
+  const tagStack: string[] = [];
 
   while (i < len) {
     if (html.startsWith('<!--', i)) {
@@ -110,7 +133,14 @@ function hasStructuralHtmlClosure(html: string): boolean {
     if (closingMatch) {
       const tagName = closingMatch[1].toLowerCase();
       i += closingMatch[0].length;
+      if (TRACKED_PAIRED_ELEMENTS.has(tagName)) {
+        if (tagStack.length === 0 || tagStack[tagStack.length - 1] !== tagName) {
+          return false;
+        }
+        tagStack.pop();
+      }
       if (tagName === 'html') {
+        if (tagStack.length !== 0) return false;
         closedHtmlAt = i;
       }
       continue;
@@ -124,12 +154,16 @@ function hasStructuralHtmlClosure(html: string): boolean {
       const selfClosing = html[tagEnd - 2] === '/';
       i = tagEnd;
 
-      if (!selfClosing && (tagName === 'script' || tagName === 'style')) {
-        const closeRe = new RegExp(`<\\/${tagName}\\s*>`, 'i');
-        const rest = html.slice(i);
-        const rawClose = closeRe.exec(rest);
-        if (!rawClose) return false;
-        i += rawClose.index + rawClose[0].length;
+      if (!selfClosing && !HTML_VOID_ELEMENTS.has(tagName)) {
+        if (HTML_RAWTEXT_ELEMENTS.has(tagName)) {
+          const closeRe = new RegExp(`<\\/${tagName}\\s*>`, 'i');
+          const rest = html.slice(i);
+          const rawClose = closeRe.exec(rest);
+          if (!rawClose) return false;
+          i += rawClose.index + rawClose[0].length;
+        } else if (TRACKED_PAIRED_ELEMENTS.has(tagName)) {
+          tagStack.push(tagName);
+        }
       }
       continue;
     }
@@ -138,7 +172,7 @@ function hasStructuralHtmlClosure(html: string): boolean {
     i += 1;
   }
 
-  return closedHtmlAt >= 0;
+  return closedHtmlAt >= 0 && tagStack.length === 0;
 }
 
 function remainingHostBudgetMs(deadlineMs: number, capMs: number, stepLabel: string): number {
@@ -250,8 +284,27 @@ export async function inspectHtmlQuality(
   const timeoutMs = options.timeoutMs ?? HTML_QUALITY_CHECK_TIMEOUTS.TOTAL_MS;
   const deadlineMs = Date.now() + timeoutMs;
   let session: ArtifactPageSession | null = null;
+  let timedOutOpening = false;
   try {
-    const opened = await openArtifactPage();
+    const openPromise = openArtifactPage();
+    openPromise.then((res) => {
+      if (timedOutOpening && res.ok) {
+        void res.session.close().catch(() => undefined);
+      }
+    }).catch(() => undefined);
+
+    let opened: Awaited<ReturnType<typeof openArtifactPage>>;
+    try {
+      opened = await runWithHostDeadline(
+        openPromise,
+        deadlineMs,
+        timeoutMs,
+        'openArtifactPage',
+      );
+    } catch (err) {
+      timedOutOpening = true;
+      throw err;
+    }
     if (!opened.ok) {
       return {
         issues,
@@ -280,7 +333,12 @@ export async function inspectHtmlQuality(
         HTML_QUALITY_CHECK_TIMEOUTS.NAVIGATION_MAX_MS,
         `goto:${vp.name}`,
       );
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: navTimeout });
+      await runWithHostDeadline(
+        page.goto(url, { waitUntil: 'domcontentloaded', timeout: navTimeout }),
+        deadlineMs,
+        HTML_QUALITY_CHECK_TIMEOUTS.NAVIGATION_MAX_MS,
+        `goto:${vp.name}`,
+      );
       await runWithHostDeadline(
         page.waitForTimeout(260),
         deadlineMs,
@@ -637,6 +695,23 @@ export async function inspectHtmlQuality(
       skippedReason: message,
     };
   } finally {
-    await session?.close().catch(() => undefined);
+    if (session) {
+      const closePromise = session.close().catch(() => undefined);
+      const remaining = deadlineMs - Date.now();
+      const closeBudgetMs = remaining > 0
+        ? Math.min(remaining, 1000)
+        : Math.min(20, Math.max(5, Math.floor(timeoutMs / 4)));
+      let closeTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          closePromise,
+          new Promise<void>((resolve) => {
+            closeTimer = setTimeout(resolve, closeBudgetMs);
+          }),
+        ]);
+      } finally {
+        if (closeTimer !== undefined) clearTimeout(closeTimer);
+      }
+    }
   }
 }

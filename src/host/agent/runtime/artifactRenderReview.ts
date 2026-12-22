@@ -45,7 +45,18 @@ import {
 import { collectProducedPathsThisRun } from './deliverableProducedFiles';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { currentMessages } from './documentEvidenceBoundary';
-import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
+import {
+  authorizeVlmImagePath,
+  canonicalizeExistingDir,
+  inspectWorkspaceFileBoundary,
+  mergeRepairRoundStamp,
+  needsRevision,
+  resolveAggregateSkipStatus,
+  stampOf,
+  uniquePaths,
+  type ArtifactRenderIssue,
+  type ArtifactRenderReviewStatus,
+} from './artifactRenderReviewBoundary';
 import type {
   ArtifactRenderReviewFileResult,
   ArtifactRenderReviewStamp,
@@ -88,23 +99,7 @@ const OPAQUE_PRODUCING_TOOLS = new Set([
   'video_generate', 'proposecanvasops', 'proposeslidesops', 'proposevideoops',
 ]);
 
-type ArtifactRenderIssueKind =
-  | 'overflow'
-  | 'overlap'
-  | 'cramped'
-  | 'low_contrast'
-  | 'template_residue'
-  | 'other';
-
-type ArtifactRenderIssue = {
-  file: string;
-  page: number;
-  kind: ArtifactRenderIssueKind;
-  description: string;
-  severity: 'high' | 'medium' | 'low';
-};
-
-type ArtifactRenderReviewStatus = ArtifactRenderReviewStamp['status'];
+type ArtifactRenderIssueKind = ArtifactRenderIssue['kind'];
 
 type ArtifactRenderVlm = (prompt: string, imagePath: string) => Promise<string>;
 
@@ -126,10 +121,6 @@ export function formatVisualReviewProblems(stamp: ArtifactRenderReviewStamp): st
   }
   return stamp.issues.map((issue) =>
     `VISUAL_REVIEW_ISSUE: ${issue.file} p.${issue.page} ${issue.kind}: ${issue.description}`);
-}
-
-function needsRevision(issues: readonly ArtifactRenderIssue[]): boolean {
-  return issues.some((issue) => issue.severity === 'high' || issue.severity === 'medium');
 }
 
 function isAbortError(error: unknown): boolean {
@@ -250,83 +241,6 @@ function parsePageReview(text: string): { parsed: boolean; issues: Array<Omit<Ar
   };
 }
 
-type WorkspaceBoundaryCheck =
-  | { status: 'ok'; canonicalPath: string }
-  | { status: 'missing' }
-  | { status: 'not_file' }
-  | { status: 'outside_boundary'; reason: string };
-
-function isStrictlyWithinRoot(canonicalTarget: string, canonicalRoot: string): boolean {
-  const rel = path.relative(canonicalRoot, canonicalTarget);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-}
-
-function canonicalizeExistingDir(dirPath: string | undefined): string | null {
-  if (typeof dirPath !== 'string' || !dirPath.trim()) return null;
-  try {
-    const resolved = fs.realpathSync(dirPath);
-    return fs.statSync(resolved).isDirectory() ? resolved : null;
-  } catch {
-    return null;
-  }
-}
-
-function errorCodeOf(err: unknown): string {
-  return err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
-}
-
-function checkMissingOrSymlinkEscape(
-  filePath: string,
-  canonicalWorkRoot: string,
-  outsideReason: string,
-): WorkspaceBoundaryCheck {
-  try {
-    const canonicalCandidate = canonicalizeWorkspacePath(filePath);
-    return isStrictlyWithinRoot(canonicalCandidate, canonicalWorkRoot)
-      ? { status: 'missing' }
-      : { status: 'outside_boundary', reason: outsideReason };
-  } catch {
-    return { status: 'outside_boundary', reason: outsideReason };
-  }
-}
-
-function inspectWorkspaceFileBoundary(
-  filePath: string,
-  canonicalWorkRoot: string | null,
-): WorkspaceBoundaryCheck {
-  if (!canonicalWorkRoot) return { status: 'outside_boundary', reason: 'invalid_working_directory' };
-  let lstat: fs.Stats;
-  try {
-    lstat = fs.lstatSync(filePath);
-  } catch (err: unknown) {
-    const code = errorCodeOf(err);
-    if (code === 'ENOENT' || code === 'ENOTDIR') {
-      return checkMissingOrSymlinkEscape(filePath, canonicalWorkRoot, 'outside_working_directory');
-    }
-    return { status: 'outside_boundary', reason: 'lstat_failed' };
-  }
-
-  let canonicalTarget: string;
-  try {
-    canonicalTarget = fs.realpathSync(filePath);
-  } catch (err: unknown) {
-    if (lstat.isSymbolicLink()) return checkMissingOrSymlinkEscape(filePath, canonicalWorkRoot, 'symlink_escape');
-    const code = errorCodeOf(err);
-    return (code === 'ENOENT' || code === 'ENOTDIR')
-      ? { status: 'missing' }
-      : { status: 'outside_boundary', reason: 'realpath_failed' };
-  }
-
-  if (!isStrictlyWithinRoot(canonicalTarget, canonicalWorkRoot)) {
-    return { status: 'outside_boundary', reason: lstat.isSymbolicLink() ? 'symlink_escape' : 'outside_working_directory' };
-  }
-  try {
-    return fs.statSync(canonicalTarget).isFile() ? { status: 'ok', canonicalPath: canonicalTarget } : { status: 'not_file' };
-  } catch {
-    return { status: 'missing' };
-  }
-}
-
 function resolveTurnStartMs(messages: readonly Message[]): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
@@ -420,27 +334,6 @@ function isAuthorizedCurrentTurnOutput(
   } catch {
     return false;
   }
-}
-
-function authorizeVlmImagePath(
-  imagePath: string,
-  canonicalWorkRoot: string | null,
-  allowedTempDirCanonical: string | null,
-): string | null {
-  let canonicalImage: string;
-  try {
-    canonicalImage = fs.realpathSync(imagePath);
-    if (!fs.statSync(canonicalImage).isFile()) return null;
-  } catch {
-    return null;
-  }
-  if (allowedTempDirCanonical && isStrictlyWithinRoot(canonicalImage, allowedTempDirCanonical)) {
-    return canonicalImage;
-  }
-  if (canonicalWorkRoot && isStrictlyWithinRoot(canonicalImage, canonicalWorkRoot)) {
-    return canonicalImage;
-  }
-  return null;
 }
 
 async function defaultVlm(prompt: string, imagePath: string): Promise<string> {
@@ -573,35 +466,6 @@ function extractUserIntentHints(
     }
   }
   return { requireTransparency, sourceReferenceImages };
-}
-
-function stampOf(
-  status: ArtifactRenderReviewStatus,
-  issues: ArtifactRenderIssue[],
-  filesReviewed: string[],
-  vlmCallsUsed: number,
-  fileResults?: ArtifactRenderReviewFileResult[],
-): ArtifactRenderReviewStamp {
-  const skippedFiles = fileResults
-    ? fileResults.filter((entry) => entry.status === 'skipped').map((entry) => entry.file)
-    : undefined;
-  return {
-    status,
-    issues,
-    filesReviewed,
-    vlmCallsUsed,
-    ...(fileResults ? { fileResults } : {}),
-    ...(skippedFiles ? { skippedFiles } : {}),
-  };
-}
-
-function resolveAggregateSkipStatus(
-  skippedEntries: readonly ArtifactRenderReviewFileResult[],
-): ArtifactRenderReviewStatus {
-  if (skippedEntries.some((entry) => entry.reason === 'skipped_boundary')) return 'skipped_boundary';
-  if (skippedEntries.some((entry) => entry.reason === 'skipped_render_failed')) return 'skipped_render_failed';
-  if (skippedEntries.some((entry) => entry.reason === 'skipped_no_libreoffice')) return 'skipped_no_libreoffice';
-  return 'skipped_no_vlm';
 }
 
 function normalizeIssueFile(rawIssues: readonly ArtifactRenderIssue[], displayFile: string): ArtifactRenderIssue[] {
@@ -909,10 +773,6 @@ type ArtifactRenderReviewGateResult =
   | { action: 'pass'; content: string; stamp: ArtifactRenderReviewStamp }
   | { action: 'repair'; prompt: string; stamp: ArtifactRenderReviewStamp };
 
-function uniquePaths(paths: readonly string[]): string[] {
-  return [...new Set(paths)];
-}
-
 async function runArtifactRenderReviewGate(input: {
   workingDirectory: string;
   messages: readonly Message[];
@@ -933,9 +793,26 @@ async function runArtifactRenderReviewGate(input: {
   }).filter((claim) => claim.source !== 'written' && isRenderableClaim(claim));
 
   const claimedFiles = claims.map((claim) => claim.resolved);
-  const previousIssues = input.repairsUsed > 0 ? (input.previousStamp?.issues ?? []) : [];
-  const files = previousIssues.length > 0
-    ? uniquePaths(previousIssues.map((issue) => issue.file))
+  const previousStamp = input.repairsUsed > 0 ? input.previousStamp : undefined;
+  const previousFailedFiles = previousStamp
+    ? uniquePaths([
+      ...previousStamp.issues.map((issue) => issue.file),
+      ...(previousStamp.fileResults ?? [])
+        .filter((entry) => entry.status === 'failed')
+        .map((entry) => entry.file),
+    ])
+    : [];
+  const previousTrackedFiles = previousStamp
+    ? new Set([
+      ...(previousStamp.fileResults ?? []).map((entry) => entry.file),
+      ...previousStamp.filesReviewed,
+    ])
+    : undefined;
+  const newlyClaimedFiles = previousTrackedFiles
+    ? claimedFiles.filter((filePath) => !previousTrackedFiles.has(filePath))
+    : [];
+  const files = previousFailedFiles.length > 0
+    ? uniquePaths([...previousFailedFiles, ...newlyClaimedFiles])
     : claimedFiles;
 
   const priorCalls = input.previousStamp?.vlmCallsUsed ?? input.deps?.vlmCallsUsed ?? 0;
@@ -948,11 +825,14 @@ async function runArtifactRenderReviewGate(input: {
     messages: input.messages,
     nudgeManager: input.nudgeManager,
   });
-  const stamp = await reviewRenderableDeliverables(files, ownership, {
+  const rawStamp = await reviewRenderableDeliverables(files, ownership, {
     ...input.deps,
     abortSignal,
     vlmCallsUsed: priorCalls,
   }, hints);
+  const stamp = previousStamp
+    ? mergeRepairRoundStamp(previousStamp, rawStamp, files)
+    : rawStamp;
 
   if (abortSignal?.aborted) {
     return { action: 'pass', content: input.finalText, stamp };

@@ -179,6 +179,29 @@ describe('HTML responsive typography & game runtime checks (NEO-075, NEO-011, NE
     writeFileSync(unclosedScript, '<!doctype html><html><body><script>const x = "</html>";');
     const res3 = await inspectHtmlQuality(unclosedScript, { skipBrowser: true });
     expect(res3.issues.some((i) => i.severity === 'high' && i.description.includes('截断'))).toBe(true);
+
+    // M3: real tag stack catches unclosed paired container elements such as <div>/<section>/<body>
+    const unclosedDiv = path.join(workRoot, 'unclosed-div.html');
+    writeFileSync(unclosedDiv, '<!doctype html><html><body><div><p>hello</p></body></html>');
+    const res4 = await inspectHtmlQuality(unclosedDiv, { skipBrowser: true });
+    expect(res4.issues.some((i) => i.severity === 'high' && i.description.includes('未闭合'))).toBe(true);
+
+    const unclosedSection = path.join(workRoot, 'unclosed-section.html');
+    writeFileSync(unclosedSection, '<!doctype html><html><body><section><main><div>ok</div></section></body></html>');
+    const res5 = await inspectHtmlQuality(unclosedSection, { skipBrowser: true });
+    expect(res5.issues.some((i) => i.severity === 'high' && i.description.includes('未闭合'))).toBe(true);
+
+    // Valid HTML5 with void elements, self-closing SVG children, and tag-like strings inside <script> must still pass
+    const validHtml5 = path.join(workRoot, 'valid-html5.html');
+    writeFileSync(
+      validHtml5,
+      '<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"></head>'
+      + '<body><main><div><img src="data:,"><br><hr><input type="text">'
+      + '<svg width="10" height="10"><path d="M0 0"/><circle cx="5" cy="5" r="4"/></svg>'
+      + '</div></main><script>const tmpl = "<div>unclosed in js";</script></body></html>',
+    );
+    const res6 = await inspectHtmlQuality(validHtml5, { skipBrowser: true });
+    expect(res6.issues).toEqual([]);
   });
 });
 
