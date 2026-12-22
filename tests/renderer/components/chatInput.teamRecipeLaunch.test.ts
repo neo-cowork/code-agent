@@ -238,12 +238,21 @@ describe('预选团队配方的发送链路', () => {
     ]);
   });
 
-  it.each(['按任务分工有哪些好处', '组个团队要多久', '帮我组个团队建设活动方案', '按任务分工是什么意思', '组个团队需要几个人', '平均值是多少？', '请分工核对每个文件，批量改名', '请批量处理 10 份文档'])('keeps ordinary and fixed requests in chat: %s', async value => {
+  it.each([
+    '按任务分工有哪些好处', '组个团队要多久', '帮我组个团队建设活动方案', '按任务分工是什么意思',
+    '组个团队需要几个人', '平均值是多少？', '请分工核对每个文件，批量改名', '请批量处理 10 份文档',
+    '分工调查与独立调查有什么区别', '请分工处理这 10 份文件，按顺序逐份转成 PDF',
+    '分工核对和单人核对有何不同', '请分工处理这些图片，逐张缩小',
+    'Please divide this task: convert each document to PDF',
+  ])('keeps ordinary and fixed requests in chat: %s', async value => {
     useComposerStore.getState().setSelectedTeamRecipeId(null);
     const onSend = vi.fn().mockResolvedValue(true);
     await submit(makeParams({ value, onSend, buildEnvelope: vi.fn(() => ({ content: value })) as never }));
     expect(onSend).toHaveBeenCalledOnce();
     expect(useComposerStore.getState().divisionGoal).toBeNull();
+    expect(mocks.invokeDomain).not.toHaveBeenCalled();
+    expect(mocks.launchRecipe).not.toHaveBeenCalled();
+    expect(mocks.launchTeamRecipe).not.toHaveBeenCalled();
   });
 
   it('last explicit expert owns submit even when the message asks for division', async () => {
