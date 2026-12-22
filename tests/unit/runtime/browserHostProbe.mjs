@@ -14,6 +14,9 @@ import { buildSync, build as bundle } from 'esbuild';
 
 const loadModule = createRequire(import.meta.url);
 const scenario = process.argv[2];
+// Standalone latency measurements need a full second on each side. Functional
+// tests only need to prime the 10 ms histogram and drain it after the job.
+const samplePaddingMs = process.argv.includes('--functional') ? 50 : 1000;
 const isSmoke = scenario.endsWith('-smoke') || scenario.startsWith('playability-') || scenario === 'visual-missing' || scenario === 'visual-invalid';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdf-probe-'));
 const repo = process.cwd();
@@ -159,11 +162,11 @@ async function preview({ runArtifactPreviewHealth, BROWSER_HOST_TIMEOUTS }) {
     const file = path.join(root, 'index.html');
     fs.writeFileSync(file, `<!doctype html><html><body><main>Spring book club meets on Saturday.${img}</main></body></html>`);
     delay.enable();
-    await sleep(1000);
+    await sleep(samplePaddingMs);
     const start = Date.now();
     const summary = await runArtifactPreviewHealth(file, { locale: 'en', timeoutMs: hang ? 100 : undefined });
     const elapsed = Date.now() - start;
-    await sleep(1000);
+    await sleep(samplePaddingMs);
     delay.disable();
     const cache = Object.keys(loadModule.cache).filter(key => pattern.test(key));
     const { route, passed, checkerFailed, skipped, attempted, failures, checks } = summary;
@@ -254,7 +257,7 @@ async function smoke(api) {
     const file = path.join(root, 'arkanoid.html');
     fs.writeFileSync(file, html);
     delay.enable();
-    await sleep(1000);
+    await sleep(samplePaddingMs);
     const start = Date.now();
     let result;
     if (validator) {
@@ -273,7 +276,7 @@ async function smoke(api) {
       result = await api.runLightPlayabilitySmoke(file, 6000);
     }
     const elapsed = Date.now() - start;
-    await sleep(1000);
+    await sleep(samplePaddingMs);
     delay.disable();
     const cache = Object.keys(loadModule.cache).filter(key => pattern.test(key));
     const summaries = validator ? [result.runtimeSmoke, result.browserVisualSmoke, result.playabilitySmoke] : [result];
