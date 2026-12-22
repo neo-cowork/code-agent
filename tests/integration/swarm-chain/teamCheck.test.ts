@@ -98,7 +98,9 @@ async function run(mode = 'pass') {
   const calls: string[] = [];
   const tools: string[][] = [];
   const events: SwarmEvent[] = [];
-  const unsubscribe = getEventBus().subscribe<SwarmEvent>('swarm', event => events.push(event.data));
+  const unsubscribe = getEventBus().subscribe<SwarmEvent>('swarm', event => {
+    events.push(event.data);
+  });
   const reads: string[] = [];
   let standby = false;
   let attemptedWrite = false;
