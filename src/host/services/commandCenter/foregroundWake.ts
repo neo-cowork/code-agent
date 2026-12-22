@@ -1,4 +1,6 @@
 import { desktopVerification } from '../../../shared/i18n/desktopVerification';
+import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
+import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import type { AgentEvent, Message, TaskProgressData } from '../../../shared/contract';
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
 import {
@@ -695,10 +697,12 @@ export function createForegroundWake(
           ?? resolveSessionTaskResultLocale();
       };
       if (status === 'completed' && task.desktopVerification === 'unverified') {
+        const warning = desktopVerification[resolveSessionTaskResultLocale()].explanation;
+        const report = normalizeBackgroundTaskReportText(stripCardToolCallMarkup(task.resultDisplayText ?? task.detail ?? ''), task.workspaceScope?.primaryRoot);
         await manager.deliverForegroundReply(sessionId, {
           id: `session-desktop-check-${task.id}`,
           role: 'assistant',
-          content: desktopVerification[resolveSessionTaskResultLocale()].explanation,
+          content: report?.startsWith(warning) ? report : warning,
           timestamp: Date.now(),
           metadata: { desktopVerification: task.desktopVerification,
             ...(task.parentTurnId ? withTurnCorrelation(undefined, task.parentTurnId) : {}) },

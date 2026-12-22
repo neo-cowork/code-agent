@@ -27,7 +27,11 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
     ? `Look at the same window after the last desktop change (${window ? `window_id=${window.id}, pid=${window.pid ?? 'unknown'}` : 'target unknown, do not guess'}). Use a read only. Describe the visible effect that confirms it, or say you cannot confirm. Declare the status in a final <!--neo-look:readId|confirmed|exact quote--> or <!--neo-look:readId|unconfirmed--> line using the observation call ID. Do not ask the user or repeat the action.`
     : undefined;
   return { content, reminder, settle(message: Message) {
-    if (content !== raw) message.contentParts = [{ type: 'text', text: message.content }];
+    if (content !== raw || write) delete message.responsesOutput;
+    if (content !== raw) {
+      message.content = stripDesktopDeclaration(message.content);
+      message.contentParts = [{ type: 'text', text: message.content }];
+    }
     if (!write) return;
     const report = extractTaskOutcome(message.content);
     const declaration = /(?:^|\n)<!--neo-look:([\w.:-]{1,128})\|([a-z]{1,16})(?:\|([^|\r\n]{4,160}))?-->\s*$/.exec(raw);
@@ -46,7 +50,11 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
       message.content = [message.content, warning].join('\n\n');
     } else {
       const marker = report.outcome ? message.content.trimStart().split('\n', 1)[0] : '';
-      message.content = marker ? marker + '\n' + warning : warning;
+      const lines = report.text.trim().split(/\r?\n/);
+      const lastLine = lines.at(-1)?.trim().replace(/[.。!！]$/u, '');
+      if (lines.length === 1 || (quote && lastLine === quote.replace(/[.。!！]$/u, ''))) lines.pop();
+      const body = lines.join('\n').trim();
+      message.content = (marker ? marker + '\n' : '') + [warning, body].filter(Boolean).join('\n\n');
     }
     message.contentParts = [{ type: 'text', text: message.content }];
   } };

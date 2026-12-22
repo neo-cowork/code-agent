@@ -460,6 +460,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
   };
 
   it.each(['unconfirmed zh context', 'background unconfirmed en context', 'missing status en context',
+    'report wrong receipt', 'background report wrong receipt', 'report follow-up', 'background report follow-up',
     'background missing status zh context', 'unknown status zh context', 'background unknown status en context',
     'doubtful follow-up', 'background doubtful follow-up', 'duplicate zh context', 'direct-close', 'already observed', 'follow-up', 'inconclusive', 'failed write', 'hand-back', 'cancel', 'background', 'background en', 'background follow-up',
     'uncertain context', 'background uncertain context', 'positive context follow-up', 'background positive context follow-up',
@@ -507,7 +508,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const status = scenario.includes('missing status') ? '' : scenario.includes('unknown status') ? 'unknown|'
       : qualified && !scenario.includes('duplicate') ? 'unconfirmed|' : 'confirmed|';
     const marker = '<!--neo-look:after|' + status + confirm + '-->';
-    const answer = confirm + (chineseTitle ? '。' : '.') + '\n' + marker + (scenario.includes('duplicate') ? '\n' + marker : '');
+    const report = scenario.includes('report ') ? '本周进度\n项目已进入评审阶段。' : '';
+    const answer = (report ? report + '\n' : '') + confirm + (chineseTitle ? '。' : '.') + '\n' + marker + (scenario.includes('duplicate') ? '\n' + marker : '');
     if (seen || ['conflicting target', 'empty read'].includes(scenario)) call('after', read);
     if (scenario === 'wrong window') call('other', read, { ...target, window_id: 48 });
     if (scenario === 'failed read') call('failed', read);
@@ -598,7 +600,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       if (scenario === 'cancel' && calls === 2) void mainRun?.cancel();
       calls++;
       const step = steps.shift() ?? 'Finished.';
-      if (typeof step === 'string') return { type: 'text', content: step, finishReason: 'stop' } as never;
+      if (typeof step === 'string') return { type: 'text', content: step, finishReason: 'stop',
+        ...(report ? { responsesOutput: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: step }] }] } : {}) } as never;
       return { type: 'tool_use', toolCalls: [step], finishReason: 'tool_calls', usage: { inputTokens: 10, outputTokens: 1 } } as never;
     });
     if (bg) {
@@ -632,6 +635,14 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const uncertain = !follow && !['result target', 'already observed', 'failed write', 'hand-back'].includes(scenario);
     expect(terminal?.desktopVerification).toBe(uncertain ? 'unverified' : undefined);
     expect(JSON.stringify(reply)).not.toContain('neo-look');
+    if (report) {
+      expect(bg ? result?.summary : reply?.content).toContain(report);
+      if (!bg) {
+        expect(reply?.responsesOutput).toBeUndefined();
+        expect(mainRun!.getMessages().at(-1)?.responsesOutput).toBeUndefined();
+        expect(live.some(message => message.content.includes(report))).toBe(true);
+      }
+    }
     if (follow || scenario === 'already observed') expect(bg ? result?.summary : reply?.content).toContain(confirm);
     if (!bg && (follow || seen) && !uncertain) {
       expect(reply?.metadata?.desktopEvidence).toEqual({ writeId: 'write', readId: 'after', status: 'confirmed' });
@@ -680,7 +691,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       expect(text + result?.summary).not.toMatch(/neo-look|cua-driver|task_status|AXText|__NEO|[*/#]/);
       const liveCard = finalizeSessionTaskStatus(poll, [row, ...live]);
       expect(formatSessionTaskOutput(liveCard.result?.metadata, '', languages[language])).toEqual(text);
-      expect(reply?.content).toBe(language === 'en' ? 'Neo could not confirm the result in the original window.' : 'Neo 未能在原窗口中确认操作结果。');
+      const warning = language === 'en' ? 'Neo could not confirm the result in the original window.' : 'Neo 未能在原窗口中确认操作结果。';
+      expect(reply?.content).toBe(report ? warning + '\n\n' + report : warning);
       expect(live.some(message => message.content === reply?.content)).toBe(true);
       console.info('Rendered', language, text, reply?.content);
     }

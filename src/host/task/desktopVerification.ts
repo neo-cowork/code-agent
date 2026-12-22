@@ -87,7 +87,7 @@ export function guideDesktopObservation(messages: readonly Message[], tool: Mess
   const result = tool.toolResults.find(item => item.toolCallId === observation?.id);
   if (!result || result.metadata?.modelGuidance || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(result.toolCallId)) return;
   result.metadata = { ...result.metadata, modelGuidance:
-    `Describe what you saw. End with one separate line <!--neo-look:${result.toolCallId}|confirmed|exact quote--> only if you can confirm the effect. Use one whole visible value from this window (4–160 characters, no pipes or line breaks) as both quote and user-facing answer. Otherwise say you cannot confirm and end with <!--neo-look:${result.toolCallId}|unconfirmed-->.` };
+    `Give the requested report first. Put the visible effect on its own last line. End with one separate line <!--neo-look:${result.toolCallId}|confirmed|exact quote--> only if you can confirm the effect. Use one whole visible value from this window (4–160 characters, no pipes or line breaks) as both quote and last visible line. Otherwise say you cannot confirm and end with <!--neo-look:${result.toolCallId}|unconfirmed-->.` };
 }
 
 export function desktopConclusion(messages: readonly Message[], final?: Message) {

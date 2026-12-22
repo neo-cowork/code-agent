@@ -473,7 +473,7 @@ export class MessageProcessor {
     });
     const desktopReminder = desktop.reminder ?? desktopClaimGate.repairPrompt;
     if (desktopReminder) {
-      logger.warn('[DesktopActionClaimGate] retrying text response without desktop tool evidence', {
+      logger.warn('[DesktopActionClaimGate] retrying text response for missing desktop evidence', {
         reason: desktopClaimGate.reason ?? 'missing_window_observation',
         sessionId: this.ctx.sessionId,
       });
@@ -895,8 +895,7 @@ export class MessageProcessor {
         })
       : sanitizedResults;
 
-    // 保留完整观察结果。
-    // 模型看不到完整结果 → 重复调用 + 自述"被截断"）。
+    // 不提前截断观察结果，否则模型会因信息不全重复调用。
     // 超大文本结果统一由管线的窗口派生 L1 toolResultBudget（+ GAP-009 落盘提示）
     // 在 API view 投影时处理；bash/MCP 在工具层已有 30K/50K 字符上限。
     const toolMessage: Message = {
