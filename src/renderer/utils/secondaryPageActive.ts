@@ -7,7 +7,7 @@ export type SecondaryPageFlags = Pick<
   AppState,
   | 'expertDetailRoleId' | 'showLibraryPanel' | 'showCapabilityHub' | 'showCronCenter'
   | 'showLocalOpsPanel' | 'showInAppValidation' | 'activeInternalFeatureId'
-  | 'showProjectSpacePage' | 'showSettings' | 'showPromptManager' | 'showLab'
+  | 'showRosterPage' | 'showProjectSpacePage' | 'showSettings' | 'showPromptManager' | 'showLab'
   | 'showTimeCapabilityCenter' | 'showActivityPanel' | 'showProjectCollaborationPage'
   | 'showDesktopPanel'
 >;
@@ -17,7 +17,7 @@ export function isSecondaryPageActive(s: SecondaryPageFlags): boolean {
     s.expertDetailRoleId || s.showLibraryPanel
     || s.showCapabilityHub || s.showCronCenter || s.showLocalOpsPanel || s.showInAppValidation
     || s.activeInternalFeatureId
-    || s.showProjectSpacePage
+    || s.showRosterPage || s.showProjectSpacePage
     || s.showSettings || s.showPromptManager || s.showLab || s.showTimeCapabilityCenter
     || s.showActivityPanel || s.showProjectCollaborationPage || s.showDesktopPanel,
   );

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RolePanelEntry } from '../../../src/shared/contract/roleAssets';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
-import { SidebarRoster } from '../../../src/renderer/components/features/sidebar/SidebarRoster';
+import { RosterPage } from '../../../src/renderer/components/features/expert/RosterPage';
 import { SidebarProjectDetail } from '../../../src/renderer/components/features/sidebar/SidebarProjectDetail';
 import { TeamRecipeDetailPage } from '../../../src/renderer/components/features/expert/TeamRecipeDetailPage';
 import { formatAgentNoticeToast } from '../../../src/renderer/components/AgentNoticeToast';
@@ -31,9 +31,9 @@ async function mount(entries: RolePanelEntry[], onNewChat = vi.fn()) {
     if (action === 'findExpertThread') return { sessionId: 'existing' };
     return null;
   });
-  render(<SidebarRoster onNewChat={onNewChat} />);
-  await screen.findByTestId(`sidebar-roster-${entries[0].roleId}`);
-  return within(screen.getByTestId('sidebar-roster'));
+  render(<RosterPage onNewChat={onNewChat} />);
+  await screen.findByTestId(`roster-page-${entries[0].roleId}`);
+  return within(screen.getByTestId('roster-page'));
 }
 
 afterEach(() => {
@@ -45,13 +45,13 @@ afterEach(() => {
   useSessionStore.setState(useSessionStore.getInitialState());
 });
 
-describe('SidebarRoster', () => {
+describe('RosterPage', () => {
   it('keeps the lead first and Mine order, then calls goToExpertThread with the clicked id and name', async () => {
     const go = vi.spyOn(invite, 'goToExpertThread');
     useSessionStore.setState({ currentSessionId: 'existing' });
     const rows = await mount([role('zulu'), role('alpha', { displayName: 'Alice' })]);
     expect(rows.getAllByRole('button').map((row) => row.dataset.testid)).toEqual([
-      'sidebar-roster-lead', 'sidebar-roster-zulu', 'sidebar-roster-alpha',
+      'roster-page-lead', 'roster-page-zulu', 'roster-page-alpha',
     ]);
     expect(rows.queryByRole('searchbox')).toBeNull();
     await act(async () => { fireEvent.click(rows.getByText('Alice')); });
@@ -63,7 +63,7 @@ describe('SidebarRoster', () => {
     const go = vi.spyOn(invite, 'goToExpertThread');
     const newTask = vi.fn();
     const rows = await mount([role('alpha')], newTask);
-    fireEvent.click(rows.getByTestId('sidebar-roster-lead'));
+    fireEvent.click(rows.getByTestId('roster-page-lead'));
     expect(newTask).toHaveBeenCalledOnce();
     expect(go).not.toHaveBeenCalled();
   });
@@ -73,7 +73,7 @@ describe('SidebarRoster', () => {
     const input = rows.getByRole('searchbox');
     for (const value of ['pErSoN 49', 'ROLE-49']) {
       fireEvent.change(input, { target: { value } });
-      expect(rows.getAllByRole('button')).toEqual([rows.getByTestId('sidebar-roster-role-49')]);
+      expect(rows.getAllByRole('button')).toEqual([rows.getByTestId('roster-page-role-49')]);
     }
     fireEvent.change(input, { target: { value: 'absent' } });
     expect(rows.queryAllByRole('button')).toHaveLength(0);
@@ -89,7 +89,7 @@ describe('SidebarRoster', () => {
       metadata: { expertThread: { roleId: 'b', setAt: 1 } },
     };
     act(() => useSessionStore.setState({ sessions: [session] }));
-    expect(rows.getByTestId('sidebar-roster-b').contains(rows.getByTitle('正在工作'))).toBe(true);
+    expect(rows.getByTestId('roster-page-b').contains(rows.getByTitle('正在工作'))).toBe(true);
     act(() => useSessionStore.setState({ sessions: [{ ...session, status: 'idle' }] }));
     expect(rows.queryByTitle('正在工作')).toBeNull();
   });
@@ -119,7 +119,7 @@ describe('SidebarRoster', () => {
       const name = expected[i];
       expect(within(project.container).getByText(name)).toBeTruthy();
       expect(within(team.container).getByText(name)).toBeTruthy();
-      expect(within(rows.getByTestId('sidebar-roster-' + roleId)).getByText(name)).toBeTruthy();
+      expect(within(rows.getByTestId('roster-page-' + roleId)).getByText(name)).toBeTruthy();
       expect(formatAgentNoticeToast({ reasonCode: 'agent_routed', params: { agentName: roleId } }, languages[language]))
         .toBe(language === 'zh' ? `已交给「${name}」处理` : `Handed this to "${name}"`);
     });

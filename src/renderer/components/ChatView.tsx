@@ -31,6 +31,7 @@ import { PreMountEntryWheel, usePreMountEntryWheel } from './features/chat/preMo
 import { TurnBasedTraceView } from './features/chat/TurnBasedTraceView';
 import { AssistantFeedbackIndicator } from './features/chat/AssistantFeedbackIndicator';
 import { NewSessionWelcome } from './features/chat/NewSessionWelcome';
+import { OfflineHistoryNotice } from './features/chat/OfflineHistoryNotice';
 import { EmptySessionArea } from './features/chat/SessionSwitchSkeleton';
 import { MemberConversationView } from './features/expert/MemberConversationView';
 import { useMemberViewStore } from '../stores/memberViewStore';
@@ -522,6 +523,7 @@ export const ChatView: React.FC = () => {
   const forkSourceHint = React.useMemo(
     () => (
       <>
+        <OfflineHistoryNotice />
         <CronRunSessionIntro sessionId={currentSessionId} />
         <ForkSourceHint sessionId={currentSessionId} />
       </>
