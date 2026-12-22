@@ -77,7 +77,7 @@ vi.mock('../../../../src/host/services/auth/authService', () => ({
 }));
 vi.mock('../../../../src/host/services/infra/notificationService', () => ({
   notificationService: {
-    notifyTaskComplete: () => undefined,
+    notifyTaskComplete: vi.fn(),
     notifyNeedsInput: () => undefined,
     retractNeedsInput: () => undefined,
     notifyMailboxFollowUpDue: () => undefined,
@@ -265,6 +265,9 @@ it('binds local only, refuses generic writes, delivers fresh files before indivi
   orchestrator.handlePermissionResponse(pending.id, 'deny');
   expect(await first).toMatchObject({ result: { digest: { notDone: true, artifacts: [file] } } });
   expect(sent).not.toHaveBeenCalled();
+  const { notificationService } = await import('../../../../src/host/services/infra/notificationService');
+  expect(notificationService.notifyTaskComplete).toHaveBeenCalledWith(
+    expect.objectContaining({ summary: expect.stringMatching(/Not sent|未发送/) }), expect.anything());
   flags.rows = 17;
   const second = trigger();
   orchestrator.handlePermissionResponse((await card()).id, 'allow');
