@@ -489,11 +489,11 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
           await refreshContextHealthForSession(sessionId, switchVersion);
         } else {
           // 后端返回 null/undefined — 仍然切换到该会话（显示空状态）
+          if (get().offlineRestoredSessionId === sessionId) throw new Error('Session unavailable during offline recovery');
           logger.warn('switchSession: backend returned null session', { sessionId });
           useAppStore.getState().setWorkingDirectory(null);
           set({
             currentSessionId: sessionId,
-            offlineRestoredSessionId: null,
             messages: [],
             todos: [],
             sessionTasks: [],

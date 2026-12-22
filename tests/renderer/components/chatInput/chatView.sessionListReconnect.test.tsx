@@ -98,6 +98,26 @@ describe('failed offline session boot', { timeout: 60_000 }, () => {
     expect(transport.runPayloads).toHaveLength(1);
   });
 
+  it.each(['network', 'missing'])('keeps unsent turns and offers history retry on %s load failure', async failure => {
+    const { regenerate } = await failedBoot();
+    const original = transport.fetchMock.getMockImplementation() as typeof fetch;
+    transport.fetchMock.mockImplementation(async (input, init) => {
+      if (!String(input).endsWith('/session/load')) return original(input, init);
+      if (failure === 'network') throw new TypeError('Failed to fetch');
+      return new Response(JSON.stringify({ success: true, data: null }));
+    });
+    await act(async () => { online(); stream(); });
+    expect(regenerate).not.toHaveBeenCalled();
+    expect(screen.getByTestId('offline-send-card').getAttribute('data-offline-card-state')).toBe('waiting');
+    const error = screen.getByTestId('session-load-error');
+    expect(error.textContent).toContain(zh.sidebar.loadSessionFailed);
+    transport.fetchMock.mockImplementation(original);
+    await act(async () => { fireEvent.click(within(error).getByRole('button')); });
+    await waitFor(() => expect(transport.runPayloads).toHaveLength(1));
+    expect(screen.queryByTestId('session-load-error')).toBeNull();
+    expect(regenerate).toHaveBeenCalledExactlyOnceWith('held-card');
+  });
+
   it('reconciles an already accepted id before any replay', async () => {
     const { regenerate } = await failedBoot();
     const original = transport.fetchMock.getMockImplementation() as typeof fetch;
