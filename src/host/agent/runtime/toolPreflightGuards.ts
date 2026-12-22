@@ -1,3 +1,4 @@
+import { requestedOutputs } from './requestedOutputs';
 import type { ToolCall, ToolResult } from '../../../shared/contract';
 import { existsSync, statSync } from 'fs';
 import path from 'path';
@@ -173,6 +174,7 @@ export function activateForceFinalResponse(ctx: RuntimeContext, reason: string):
     'Do not emit tool-call markup or function-call syntax of any kind (no <longcat_tool_call>, <tool_call>, or JSON call blocks) — plain prose only.',
     'If exact evidence is missing, say which evidence is missing instead of inventing it.',
     readLoopEvidenceRequirement,
+    requestedOutputs(ctx.messages?.findLast(message => message.role === 'user' && !message.isMeta)?.content ?? ''),
     'Produce the final answer now.',
     '</force-final-response>',
   ].filter(Boolean).join('\n'));
