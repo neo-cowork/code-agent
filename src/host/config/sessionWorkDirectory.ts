@@ -207,14 +207,14 @@ const ZH_LEADING_DANGLING_CHARS = new Set(Array.from('的了着过吗呢吧及�
 const ZH_CONTENT_WORDS = new Set(('目的 的确 合同 共同 相同 不同 协同 如同 认同 赞同 陪同 通过 经过 超过 不过 错过 过滤 过期 过程 过去 过往 过渡 '
   + '存在 现在 实在 正在 所在 潜在 核对 校对 比对 派对 面对 针对 应对 相对 绝对 反对 配对 供给 补给 方向 导向 转向 面向 走向 意向 '
   + '行为 作为 认为 成为 称为 视为 参与 普及 涉及 及时 及格 或许 或者 总和 温和 平和 缓和 服从 签到 收到 得到 达到 做到 找到 提到 报到 '
-  + '为了 除了 了解 着手 着重 酒吧 网吧 贴吧 不对').split(' '));
+  + '为了 除了 了解 着手 着重 着陆 过年 酒吧 网吧 贴吧 氧吧 不对').split(' '));
 /** 与 sessionTitlePlaceholder 的 FUNCTION_WORDS 同表：英文名停在/起在这些词上是半截。 */
 const EN_FUNCTION_WORDS = new Set([
   'the', 'a', 'an', 'of', 'to', 'for', 'and', 'or', 'in', 'on', 'at',
   'with', 'by', 'from', 'into', 'about', 'as', 'is', 'are', 'be',
 ]);
-/** 英文开头放过冠词与 to（The contracts need… / to build a site 是完整短语）。 */
-const EN_LEADING_DANGLING_WORDS = new Set(Array.from(EN_FUNCTION_WORDS).filter((word) => !['the', 'a', 'an', 'to'].includes(word)));
+/** 冠词、to 和 about 可引出完整标题（to build a site / About us page）。 */
+const EN_LEADING_DANGLING_WORDS = new Set(Array.from(EN_FUNCTION_WORDS).filter((word) => !['the', 'a', 'an', 'to', 'about'].includes(word)));
 
 function endsDangling(text: string, truncated = true): boolean {
   const last = text.split(' ').filter(Boolean).pop() ?? '';

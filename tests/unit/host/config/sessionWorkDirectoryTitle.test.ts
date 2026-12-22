@@ -66,6 +66,7 @@ describe('first-turn task folder title through planSessionWorkDirectory', () => 
 
   it.each([
     '整理本周会议纪要', '推荐上海的酒吧', '统计迟到', '附近网吧', '浏览贴吧',
+    '着陆页文案', '过年活动方案', 'About us page', '附近的氧吧',
   ])('FB-3056 ③ keeps %s without asking the model', async (userMessage) => {
     const askTitle = vi.fn();
     const result = await planSessionWorkDirectory({ userMessage, now, env, askTitle });
