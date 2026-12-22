@@ -4,6 +4,8 @@ import { normalizeReminderCreateTime } from './reminderCreateTime';
 import { omitUnrequestedReminderNotes } from './reminderUnrequestedNotes';
 import { normalizeCalendarEventTime } from './calendarEventTime';
 import { isEmergencyStopActive } from '../security/emergencyStop';
+import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
+import { extractUserRequest } from '../../shared/utils/turnScaffold';
 import { emergencyStopMessage } from '../../shared/i18n/emergencyStop';
 import { getLocale } from '../platform/appPaths';
 // ============================================================================
@@ -77,6 +79,7 @@ import { lookupMcpToolAfterReapedReconnect } from './mcpReapedToolLookup';
 import type { ConversationExecutionIntent, WorkbenchToolScope } from '../../shared/contract/conversationEnvelope';
 import { isBashToolName, normalizeToolName } from './toolNames';
 import { callOpensUserQuestionCard } from '../../shared/constants/tools';
+import { SCRIPT_RUNTIME } from '../../shared/constants/scriptRuntime';
 import { isToolDeniedByRunPolicy } from './runToolPolicy';
 import { formatRunPolicyDenial, isForegroundExcelNonReadParams } from './runPolicyBounceText';
 import { evaluateSubagentPolicyDenial, type SubagentToolPolicy } from '../agent/subagentToolRuntime';
@@ -719,6 +722,9 @@ export class ToolExecutor {
     }
     const requestedToolName = toolName;
     const normalizedRequestedToolName = normalizeToolName(requestedToolName);
+    if (normalizedRequestedToolName.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT) {
+      return { success: false, error: 'TOOL_DISABLED_FOR_RUN', metadata: { code: 'TOOL_DISABLED_FOR_RUN' } };
+    }
     const boundParams = this.bindRunScopedParams(
       normalizedRequestedToolName,
       // 先裁路径键再做 workspace 边界检查：判定、授权、执行看到同一个值（command 不裁，!run 逐字节）
@@ -1455,8 +1461,12 @@ export class ToolExecutor {
     let browserApprovedAction: string | undefined;
     let parkedReuseNotice = false;
     let inToolUserApproved = false;
+    const requestLanguage = options.foregroundUserPrompt
+      ? detectMessageLanguage(extractUserRequest(options.foregroundUserPrompt))
+      : undefined;
     // Create tool context
     const context: ToolContext & { sessionId?: string } = {
+      ...(requestLanguage ? { requestLanguage } : {}),
       runId: effectiveRunId, turnId: options.turnId,
       spawnParentRunId: this.spawnParentRunId,
       sourceMessageId: options.sourceMessageId,

@@ -182,6 +182,9 @@ export class OrchestratorPermissionIsland {
       });
       return 'unknown_request';
     }
+    if (pending.request?.tool === 'browser_action.demo_send' && (response !== 'allow' || updatedArgs)) {
+      response = 'deny';
+    }
     // B2: 停车挂起的审批走 repo-changes 裁决口（会话卡 / 收件箱两口共用）。
     if (pending.parked) {
       if (updatedArgs) {
@@ -811,7 +814,7 @@ export class OrchestratorPermissionIsland {
       });
       const { id: requestId, sessionId, parentToolUseId, tool } = fullRequest;
       // The explicit legacy unattended terminal mode still times out without a ledger row.
-      if (sessionId && parentToolUseId && !approvalTerminal) {
+      if (sessionId && !approvalTerminal && (parentToolUseId || forceConfirm)) {
         try {
           const repo = this.getPendingApprovalRepo();
           if (repo) {

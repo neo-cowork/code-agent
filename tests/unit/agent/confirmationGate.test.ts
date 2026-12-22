@@ -16,6 +16,18 @@ import {
 describe('ConfirmationGate', () => {
   let gate: ConfirmationGate;
 
+  it('distinguishes a JavaScript regexp terminator from output redirection', () => {
+    const command = String.raw`node -e 'html.match(/<script>([\s\S]*?)<\/script>/)[1]'`;
+    const risk = (value: string) => gate.assessRiskLevel('Bash', { command: value });
+    expect(risk(command)).toBe('medium');
+    expect(risk(`node -e 'execSync("echo value >/../tmp/out")'`)).toBe('high');
+    expect(risk(`node -e 'const pattern = /x>/g; execSync("echo value >/i; echo done")'`)).toBe('high');
+    expect(risk(`node -e 'invalid(/x>/); {'`)).toBe('high');
+    expect(risk(command + ' > /tmp/report')).toBe('high');
+    expect(risk("sh -c 'echo output >/tmp/report'")).toBe('high');
+    expect(risk("node -e 'run(\"sudo chmod 777 /tmp/file\")'")).toBe('high');
+  });
+
   beforeEach(() => {
     resetConfirmationGate();
     gate = new ConfirmationGate();
@@ -502,6 +514,21 @@ describe('ConfirmationGate', () => {
       const spy = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue(loc);
       try { fn(); } finally { spy.mockRestore(); }
     };
+    it.each([
+      ['en', 'Edit file'],
+      ['zh', '编辑文件'],
+    ] as const)('localizes both Edit preview summaries in %s', (locale, action) => {
+      withLocale(locale, () => {
+        const file = 'weekly-update.md';
+        const summary = `${action} ${file}`;
+        expect(getConfirmationGate().buildPreview('Edit', {
+          file_path: file, edits: [{ old_text: 'A', new_text: 'B' }],
+        })).toMatchObject({ type: 'diff', summary });
+        expect(getConfirmationGate().buildPreview('edit_file', { path: file }))
+          .toMatchObject({ type: 'generic', summary });
+      });
+    });
+
     const excelArgs = {
       title: 'Sales', sheet_name: 'Sales', theme: 'blue', dry_run: 'false',
       data: '[["a",1],["b",2]]', output_path: 'exports/sales.xlsx',

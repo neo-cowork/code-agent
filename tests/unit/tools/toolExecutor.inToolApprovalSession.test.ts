@@ -57,6 +57,7 @@ vi.mock('../../../src/host/services/sessionAutomation/sessionAutomationService',
 }));
 
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
+import { isAttendedApprovalLive } from '../../../src/host/agent/attendedLiveApprovals';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { getDenialRegistry } from '../../../src/host/security/denialRegistry';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
@@ -312,7 +313,8 @@ describe('chain: in-tool approval reaches OrchestratorPermissionIsland with sess
     dbState.session = { title: 'foreground chat' };
     dbState.recentMessages = [{ role: 'user', content: 'upload the receipt photo to the form', isMeta: false }];
     const insert = vi.fn();
-    const repo = { insert, resolve: () => 1 } as unknown as PendingApprovalRepository;
+    const resolve = vi.fn(() => 1);
+    const repo = { insert, resolve } as unknown as PendingApprovalRepository;
     const cards: PermissionRequest[] = [];
     const island = new OrchestratorPermissionIsland({
       getSettings: settings as never,
@@ -323,6 +325,7 @@ describe('chain: in-tool approval reaches OrchestratorPermissionIsland with sess
       onEvent: (event) => {
         if (event.type !== 'permission_request' || event.data.resolved) return;
         cards.push(event.data as PermissionRequest);
+        expect(isAttendedApprovalLive(event.data.id)).toBe(true);
         island.handlePermissionResponse((event.data as PermissionRequest).id, 'allow');
       },
     });
@@ -343,7 +346,14 @@ describe('chain: in-tool approval reaches OrchestratorPermissionIsland with sess
     expect(result.success).toBe(true);
     // 前台 upload_file 是当场确认：带上 runId 会被 backgroundExactFile 改判停车，
     // 横幅指向「自动化→运行记录」（只收 cron/heartbeat），请求挂到 24h 兜底才拒。
-    expect(insert).not.toHaveBeenCalled();
+    expect(insert).toHaveBeenCalledTimes(1);
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({
+      id: cards[0].id, kind: 'tool_approval', coordinatorId: sessionId,
+      payload: expect.objectContaining({ tool: 'browser_action.upload_file', forceConfirm: true }),
+    }));
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ id: cards[0].id, status: 'approved' }));
+    expect(isAttendedApprovalLive(cards[0].id)).toBe(false);
     expect(cards).toHaveLength(1);
     expect(cards[0].sessionId).toBe(sessionId);
     expect(cards[0].runId).toBeUndefined();

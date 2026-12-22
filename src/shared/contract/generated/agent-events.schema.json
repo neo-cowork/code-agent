@@ -632,6 +632,7 @@
             "feishuMinutesSearch",
             "feishuMinutesRead",
             "meetingRecords",
+            "listScheduledTasks",
             "viewSettings",
             "changeSetting"
           ]
@@ -1165,6 +1166,56 @@
         "details": {
           "type": "object",
           "properties": {
+            "demoSend": {
+              "type": "object",
+              "properties": {
+                "host": {
+                  "type": "string"
+                },
+                "step": {
+                  "type": "string"
+                },
+                "preview": {
+                  "type": "string"
+                },
+                "attachments": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "size": {
+                        "type": "number"
+                      },
+                      "rows": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "size"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "prior": {
+                  "type": "string",
+                  "enum": [
+                    "sent",
+                    "unknown"
+                  ]
+                }
+              },
+              "required": [
+                "host",
+                "step",
+                "preview",
+                "attachments"
+              ],
+              "additionalProperties": false
+            },
             "calendarApprovalSnapshotFields": {
               "type": "array",
               "items": {
@@ -1210,6 +1261,9 @@
               "type": "string"
             },
             "command": {
+              "type": "string"
+            },
+            "description": {
               "type": "string"
             },
             "url": {
@@ -4310,6 +4364,24 @@
                 },
                 "programmaticToolCount": {
                   "type": "number"
+                },
+                "programmaticEvidence": {
+                  "type": "object",
+                  "properties": {
+                    "workflowExperiment": {
+                      "type": "boolean"
+                    },
+                    "selected": {
+                      "type": "boolean"
+                    },
+                    "succeeded": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "workflowExperiment"
+                  ],
+                  "additionalProperties": false
                 },
                 "tokenSavings": {
                   "$ref": "#/$defs/__schema5"

@@ -54,7 +54,7 @@ export interface BackgroundRunErrorRecord {
 export async function settleBackgroundOnTaskComplete(
   sessionId: string,
   eventKey: string,
-  data: { summary?: string; duration?: number; toolsUsed?: string[] },
+  data: { summary?: string; duration?: number; toolsUsed?: string[]; subTaskName?: string },
   isPrimaryRunActive?: () => boolean,
   runId?: string,
   error?: BackgroundRunErrorRecord,
@@ -91,7 +91,21 @@ export async function settleBackgroundOnTaskComplete(
     logger.info('sub-task completion banner deferred to parent wake', { sessionId, eventKey });
     return;
   }
+  // A report-only wake runs on the parent session, but owns the helpers' notices.
+  const helpers = !isSubTask && !wakeFailed ? backgroundWakeForSession(sessionId)?.helpers : undefined;
+  if (helpers?.length) {
+    for (const helper of helpers) {
+      await notifyForegroundTaskComplete(sessionId, {
+        subTask: true, subTaskId: helper.id, subTaskName: helper.name, toolsUsed: data.toolsUsed,
+        summary: data.summary,
+      });
+    }
+    return;
+  }
+  const child = isSubTask && !data.subTaskName ? getBackgroundSubagentRegistry().getStatus(eventKey) : undefined;
+  const registryName = child?.sessionId === sessionId ? child.displayName ?? child.title : undefined;
   await notifyForegroundTaskComplete(sessionId, {
+    ...(isSubTask ? { subTask: true, subTaskId: eventKey, subTaskName: data.subTaskName ?? registryName } : {}),
     summary: group?.failureSummary ?? data.summary,
     duration,
     toolsUsed: data.toolsUsed,
@@ -101,7 +115,7 @@ export async function settleBackgroundOnTaskComplete(
 
 export async function notifyForegroundTaskComplete(
   sessionId: string,
-  data: { summary?: string; duration?: number; toolsUsed?: string[]; succeeded?: boolean },
+  data: { summary?: string; duration?: number; toolsUsed?: string[]; succeeded?: boolean; subTask?: boolean; subTaskId?: string; subTaskName?: string },
 ): Promise<void> {
   // A running role wake publishes its own summary; do not spend its notice budget here.
   if (isRoleWakeRunActive(sessionId)) {
@@ -113,10 +127,12 @@ export async function notifyForegroundTaskComplete(
     logger.info('Foreground completion notice skipped', { sessionId, reason: 'session-missing' });
     return;
   }
-  const userInitiated = isUserInitiatedCompletion(session.origin);
+  // #5168: eligibility follows the main result. A report wake still represents its helpers.
+  const userInitiated = !data.subTask && isUserInitiatedCompletion(session.origin);
   notificationService.notifyTaskComplete({
     sessionId: session.id,
     sessionTitle: session.title,
+    ...(data.subTaskName ? { subTaskName: data.subTaskName } : {}),
     summary: data.summary,
     ...(data.duration !== undefined ? { duration: data.duration } : {}),
     toolsUsed: data.toolsUsed || [],
@@ -124,7 +140,7 @@ export async function notifyForegroundTaskComplete(
   }, { userInitiated });
   const wake = backgroundWakeForSession(sessionId);
   if (wake?.taskId && data.succeeded === false) wake.failureNotified = true;
-  logger.info('Foreground completion notice processed', { sessionId, userInitiated });
+  logger.info('Foreground completion notice processed', { sessionId, userInitiated, ...(data.subTask ? { subTask: true, subTaskId: data.subTaskId } : {}) });
 }
 
 /**

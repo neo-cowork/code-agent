@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import {
+  Archive,
   ChevronRight,
   Folder,
   FolderOpen,
@@ -12,6 +13,7 @@ import {
   Settings2,
   SquarePen,
 } from 'lucide-react';
+import { toast } from '../../../hooks/useToast';
 import { isWebMode } from '../../../utils/platform';
 import { pickWorkingDirectory, showWebDirectoryPickerHint } from '../../../services/workingDirectoryPicker';
 import { useCronStore } from '../../../stores/cronStore';
@@ -214,6 +216,7 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
     workspacePaths: group.paths,
     language,
   });
+  const missingProjectId = summary.folderMissing ? groupProjectId : undefined;
   const title = group.isUncategorized
     ? p.plainChatTitle
     : formatGroupHoverTitle(summary.displayName, group.paths);
@@ -245,7 +248,7 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
     >
       {!hideHeader && (
       <div
-        className={`group sticky top-0 ${menuOpen ? 'z-30' : 'z-20'} flex items-center gap-1.5 w-full px-1.5 py-1.5 bg-[var(--sidebar-bg)] text-left hover:bg-zinc-800/40 transition-colors`}
+        className={`group sticky top-0 ${menuOpen ? 'z-30' : 'z-20'} flex items-center gap-2.5 w-full px-1.5 py-1.5 bg-[var(--sidebar-bg)] text-left hover:bg-zinc-800/40 transition-colors`}
         title={title}
       >
         {/* 组头底色制度（批P 第五波③）：非选中组头不给常驻底色——--sidebar-bg 是栏面本色
@@ -265,6 +268,17 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
             四边 padding 全等 16 —— 改任一处要把**所有区块**一起对：工作目录行 / 新任务行 /
             能力区 / 会话列表 / 更新横幅 / 会话类型筛选条 / doctor 提示 / 账号区，一个都不能漏
             （2026-07-28 就漏了工作目录行与新任务行，产品负责人一眼看出「新任务样式不对」）。 */}
+        {missingProjectId && (
+          <SidebarMissingFolder
+            projectId={missingProjectId}
+            onRestore={(primaryPath) => {
+              const id = missingProjectId;
+              setProjectMetaById(current => ({
+                ...current, [id]: { ...current[id], primaryPath, folderMissing: false },
+              }));
+            }}
+          />
+        )}
         <button
           type="button"
           title={expansionView.toggleTitle}
@@ -273,8 +287,8 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
           onClick={() => handleToggleWorkspaceGroup(group.key, expansionView)}
           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
         >
-          <IconComponent className="w-4 h-4 shrink-0 text-zinc-400" />
-          <span className={`${summary.folderMissing ? 'min-w-0 wrap-anywhere' : 'truncate'} text-[13px] font-medium leading-5 text-zinc-200`}>
+          {!missingProjectId && <IconComponent className="w-4 h-4 shrink-0 text-zinc-400" />}
+          <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-zinc-200">
             {summary.displayName}
           </span>
           <ChevronRight
@@ -385,6 +399,21 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
                   <FolderOpen className="h-3.5 w-3.5 shrink-0" />
                   <span>{t.sidebar.selectDirectoryTitle}</span>
                 </button>
+                {missingProjectId && (
+                  <button /* ds-allow:button: 下拉菜单行 */
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void handleSetSidebarProjectStatus(missingProjectId, 'archived')
+                        .catch(() => toast.error(p.folderActionFailed));
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-zinc-400 transition-colors hover:bg-zinc-700 hover:text-zinc-200"
+                  >
+                    <Archive className="h-3.5 w-3.5 shrink-0" />
+                    <span>{p.removeFromSidebar}</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -415,18 +444,6 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
           />
         )}
       </div>
-      )}
-      {!hideHeader && summary.folderMissing && groupProjectId && (
-        <SidebarMissingFolder
-          projectId={groupProjectId}
-          onRestore={(primaryPath) => {
-            const id = groupProjectId;
-            setProjectMetaById(current => ({
-              ...current, [id]: { ...current[id], primaryPath, folderMissing: false },
-            }));
-          }}
-          onArchive={async () => { await handleSetSidebarProjectStatus(groupProjectId, 'archived'); }}
-        />
       )}
       {detailsExpanded && !group.isUncategorized && (
         <SidebarProjectDetail

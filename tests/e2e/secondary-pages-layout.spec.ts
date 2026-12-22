@@ -39,6 +39,26 @@ async function waitForAppReady(page: Page, sensor?: GeometrySensor): Promise<voi
   await sensor?.markInteractive();
 }
 
+test('同事名册只在点击入口后出现在右侧，切换页面后退出', async ({ page }) => {
+  await waitForAppReady(page);
+  const entry = page.getByTestId('sidebar-capability-roster');
+  const roster = page.getByTestId('roster-page');
+  await expect(entry).toBeVisible();
+  await expect(roster).toHaveCount(0);
+  await expect(page.getByPlaceholder('搜索同事')).toHaveCount(0);
+  await entry.click();
+  await expect(entry).toHaveAttribute('aria-current', 'page');
+  await expect(roster).toHaveAttribute('data-page-variant', 'inline');
+  await expect(roster.getByTestId('roster-page-lead')).toBeVisible();
+  const search = roster.getByRole('searchbox');
+  await search.fill('万卷');
+  await expect(roster.getByRole('button', { name: /万卷/ })).toBeVisible();
+  await expect(roster.getByTestId('roster-page-lead')).toHaveCount(0);
+  await page.getByTestId('sidebar-capability-hub').click();
+  await expect(roster).toHaveCount(0);
+  await expect(page.getByTestId('capability-hub-page')).toBeVisible();
+});
+
 test('三个二级页可达，且都不接管整窗——侧栏常驻可见', async ({ page, geometrySensor }) => {
   await waitForAppReady(page, geometrySensor);
   const sidebar = page.getByTestId('sidebar-capability-zone');

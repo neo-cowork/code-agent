@@ -56,6 +56,10 @@ const NO_RETRY_CATEGORIES: ReadonlySet<AgentErrorCategory> = new Set([
   'insufficient_balance',
   'usage_limit',
   'image_payload',
+  // 活已经干完或停下，丢的只是写进会话的那段话。重试会把原话当新任务再发一遍。
+  'team_brief_unsaved',
+  'team_notice_archived',
+  'team_notice_unsaved',
 ]);
 
 /**
@@ -304,7 +308,7 @@ const AgentErrorCard: React.FC<{
         </details>
       )}
 
-      <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-[22px]">
+      <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-[22px] empty:hidden">
         {shouldShowRetry(error.category) && (
           <button /* ds-allow:button: 报错卡操作行是紧凑小按钮组，Button primitive 无此紧凑变体 */
             type="button"

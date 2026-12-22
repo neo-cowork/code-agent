@@ -9,6 +9,8 @@ function fakeAttempt() {
   const ui = { status: '', reply: '', composerStop: true, card: false, onAllow: () => {} };
   const hidden = { first: () => ({ isVisible: async () => false }) };
   const card = {
+    // File approvals have no command disclosure.
+    locator: () => ({ count: async () => 0 }),
     isVisible: async () => ui.card,
     innerText: async () => '要写入文件 周报.md',
     getByRole: (_role: string, { name }: { name: string }) => ({

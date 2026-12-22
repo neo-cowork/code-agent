@@ -1,3 +1,4 @@
+import { isBackgroundWakeRun } from '../backgroundWakeMessage';
 // ContextAssembly - Persistent system context stack and context event ledger.
 import type { Message } from '../../../../shared/contract';
 import { callOpensUserQuestionCard } from '../../../../shared/constants/tools';
@@ -283,6 +284,21 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
   }
 
   if (message.role === 'assistant' && !message.isMeta && typeof message.content === 'string') {
+    // The foreground model can regenerate paths and choices even after a clean handback.
+    if (isBackgroundWakeRun(ctx.runtime)) {
+      const { normalizeBackgroundTaskReportText } = await import('../../../services/commandCenter/backgroundTaskReportCleanup');
+      if (message.thinking) message.thinking = normalizeBackgroundTaskReportText(message.thinking, ctx.runtime.workingDirectory);
+      const clean = normalizeBackgroundTaskReportText(message.content, ctx.runtime.workingDirectory);
+      if (clean !== undefined && clean !== message.content) {
+        message.content = clean;
+        message.contentParts = message.toolCalls?.length
+          ? message.contentParts?.map(part => part.type === 'text'
+            ? { ...part, text: normalizeBackgroundTaskReportText(part.text, ctx.runtime.workingDirectory) ?? '' }
+            : part)
+          : [{ type: 'text', text: clean }];
+        delete message.responsesOutput;
+      }
+    }
     try {
       const leak = detectReplyEgressLeaks(message.content, ctx.runtime.turn?.runUserPrompt ?? '', {
         hasToolCalls: (message.toolCalls?.length ?? 0) > 0,

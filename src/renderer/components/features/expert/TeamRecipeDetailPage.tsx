@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Plus, Trash2 } from 'lucide-react';
-import type { TeamRecipe, TeamRecipeMember } from '@shared/contract/teamRecipe';
+import { teamRecipeMemberKey, type TeamRecipe, type TeamRecipeMember } from '@shared/contract/teamRecipe';
 import type { RolePanelEntry } from '@shared/contract/roleAssets';
 import type { SkillCategory } from '@shared/contract/skillRepository';
 import { Button } from '../../primitives/Button';
@@ -10,17 +10,34 @@ import { useRoleName } from '../../../stores/roleLabelsStore';
 import { updateTeamRecipe, type TeamRecipeWrite } from '../../../services/teamRecipeClient';
 import { translateCatalogText } from '../../../utils/catalogText';
 import { interpolatePlural } from '../../../i18n/interpolate';
+import { teamRecipeErrorText } from '../../../utils/teamRecipeError';
 
 const CATEGORIES: SkillCategory[] = ['docs-office', 'data-analysis', 'design-creative', 'content-marketing', 'product', 'research', 'automation', 'development'];
 
-function writeFrom(recipe: TeamRecipe): TeamRecipeWrite {
+/** While editing, dependsOn keeps naming members by the key they had when the recipe was opened. */
+type DraftMember = TeamRecipeMember & { openedKey?: string };
+type RecipeDraft = Omit<TeamRecipeWrite, 'members'> & { members: DraftMember[] };
+
+function draftFrom(recipe: TeamRecipe): RecipeDraft {
   return {
     name: recipe.name,
     description: recipe.description,
     category: recipe.category,
-    members: recipe.members.map((member) => ({ ...member, dependsOn: undefined })),
+    members: recipe.members.map((member) => ({ ...member, openedKey: teamRecipeMemberKey(member) })),
     lead: recipe.lead ? { ...recipe.lead } : undefined,
     tags: recipe.tags,
+  };
+}
+
+/** Dependencies are not editable here: follow members whose id or role changed, drop the removed ones. */
+function writeFrom(draft: RecipeDraft): TeamRecipeWrite {
+  const currentKeys = new Map(draft.members.map((member) => [member.openedKey, teamRecipeMemberKey(member)]));
+  return {
+    ...draft,
+    members: draft.members.map(({ openedKey: _openedKey, ...member }) => ({
+      ...member,
+      dependsOn: member.dependsOn?.flatMap((key) => currentKeys.get(key) ?? []),
+    })),
   };
 }
 
@@ -36,14 +53,14 @@ interface Props {
 export const TeamRecipeDetailPage: React.FC<Props> = ({ recipe, entries, editable, onBack, onCopied, onSaved }) => {
   const { t, language } = useI18n();
   const text = t.team;
-  const [draft, setDraft] = useState<TeamRecipeWrite>(() => writeFrom(recipe));
+  const [draft, setDraft] = useState<RecipeDraft>(() => draftFrom(recipe));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 提出来给 JSX 用：闭包里 TS 收窄不到 draft.lead，直接引用会逼出非空断言（棘轮 +1）
   const lead = draft.lead;
 
   useEffect(() => {
-    setDraft(writeFrom(recipe));
+    setDraft(draftFrom(recipe));
     setError(null);
   }, [recipe]);
 
@@ -66,10 +83,10 @@ export const TeamRecipeDetailPage: React.FC<Props> = ({ recipe, entries, editabl
     setSaving(true);
     setError(null);
     try {
-      const saved = await updateTeamRecipe(recipe.id, draft);
+      const saved = await updateTeamRecipe(recipe.id, writeFrom(draft));
       onSaved(saved);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(teamRecipeErrorText(reason instanceof Error ? reason.message : String(reason), text.checkGraphInvalid));
     } finally {
       setSaving(false);
     }

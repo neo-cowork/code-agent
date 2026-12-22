@@ -11,6 +11,7 @@ import type { ContextAssemblyCtx, ModelMessagesWithSources } from './shared';
 import { logger } from './shared';
 
 interface RecordRequestManifestInput {
+  programmatic?: TraceEventDataMap['request_manifest']['programmatic'];
   requestId: string;
   messages: ModelMessage[];
   assembledMessages: ModelMessagesWithSources;
@@ -70,6 +71,7 @@ export function recordRequestManifest(
       degraded: true,
     };
   }
+  if (input.programmatic) manifest.programmatic = input.programmatic;
   if (toolSchemaSnapshot.cacheStored === false) manifest.degraded = true;
   ctx.runtime.turnTrace?.record('request_manifest', manifest);
   return manifest;

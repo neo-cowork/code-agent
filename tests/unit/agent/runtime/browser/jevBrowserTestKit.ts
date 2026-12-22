@@ -111,6 +111,7 @@ export class FakeHost implements JevBrowserHost {
     this.launched = false;
   }
   currentUrl() { return this.url; }
+  async waitForLoad() { return 'complete'; }
   async capture() {
     this.captureCount += 1;
     const current = this.pages[0] || snapshot('Empty', []);
@@ -118,7 +119,10 @@ export class FakeHost implements JevBrowserHost {
     this.lastCaptured = shot;
     return shot;
   }
-  async clickTargetRef(ref: BrowserTargetRef) {
+  async clickTargetRef(
+    ref: BrowserTargetRef,
+    _onCommit?: Parameters<JevBrowserHost['clickTargetRef']>[1],
+  ): Promise<void | 'navigated'> {
     this.clicks.push(ref.refId);
     if (ref.refId === 'captcha' || /captcha|not a robot/i.test(ref.name || '')) {
       this.captchaClicked = true;
@@ -126,7 +130,7 @@ export class FakeHost implements JevBrowserHost {
   }
   async typeTargetRef(ref: BrowserTargetRef, text: string) { this.types.push({ id: ref.refId, text }); }
   async scroll(direction: 'up' | 'down') { this.scrolls.push(direction); }
-  async pressEnter() {}
+  async pressEnter(_onCommit?: Parameters<JevBrowserHost['pressEnter']>[0]) {}
   async wait() {}
   getDialogState() { return this.dialog; }
   async getFormValues() { return this.formValues; }
@@ -166,7 +170,7 @@ export async function runLoop(
     mutate?: 'done1' | 'empty-window';
     jevBudgetUsd?: number;
   },
-  ctx: ToolContext = context(),
+  ctx: Parameters<NonNullable<ReturnType<typeof resolveBrowserJevStep>>['run']>[1] = context(),
   extra?: { quickType?: ((prompt: string) => Promise<string | JevTypeValueMiss>) | null },
 ) {
   vi.stubEnv('CODE_AGENT_BROWSER_JEV_STEP', '1');

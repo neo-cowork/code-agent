@@ -148,9 +148,12 @@ describe('RoleFirstWakeCard', () => {
     });
     expect(skipFirstWake).not.toHaveBeenCalled();
     expect(consumeFirstWakeSuggestion.mock.invocationCallOrder[0]).toBeLessThan(goToExpertThread.mock.invocationCallOrder[0]!);
-    expect(screen.queryByRole('button', { name: '总结本周日历' })).toBeNull();
-    expect(screen.getByRole('button', { name: '第二条' })).toBeTruthy();
-    expect(screen.getByTestId('role-first-wake-card')).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: '总结本周日历' })).toBeNull();
+      expect(screen.getByRole('button', { name: '第二条' })).toBeTruthy();
+      expect(screen.getByTestId('role-first-wake-card')).toBeTruthy();
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: '第二条' }).disabled).toBe(false);
+    });
     fireEvent.click(screen.getByRole('button', { name: '第二条' }));
     await waitFor(() => expect(consumeFirstWakeSuggestion).toHaveBeenCalledWith('role-1', '第二条'));
   });
@@ -177,7 +180,7 @@ describe('RoleFirstWakeCard', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '最后一条' })).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: '最后一条' }));
     await waitFor(() => expect(screen.queryByTestId('role-first-wake-card')).toBeNull());
-    expect(useAppStore.getState().firstWakeCardRoleId).toBeNull();
+    await waitFor(() => expect(useAppStore.getState().firstWakeCardRoleId).toBeNull());
     await waitFor(() => expect(screen.getByTestId('role-wake-proposals-card')).toBeTruthy());
     expect(screen.getAllByText('每日提议')).toHaveLength(1);
   });
@@ -187,7 +190,7 @@ describe('RoleFirstWakeCard', () => {
     const view = render(<RoleFirstWakeCard roleId="role-1" />);
     fireEvent.click(await screen.findByRole('button', { name: '先不用' }));
     await waitFor(() => expect(skipFirstWake).toHaveBeenCalledWith('role-1'));
-    expect(screen.queryByTestId('role-first-wake-card')).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId('role-first-wake-card')).toBeNull());
 
     view.unmount();
     getFirstWake.mockResolvedValue({
@@ -277,7 +280,7 @@ describe('RoleFirstWakeCard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '先不用' }));
     await waitFor(() => expect(skipFirstWake).toHaveBeenCalledWith('role-1'));
-    expect(screen.queryByTestId('role-first-wake-card')).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId('role-first-wake-card')).toBeNull());
   });
 
   it('进行中只显示单行收起的「正在思考… · Ns」，不再叠加等待句；「先不用」同排右对齐', async () => {
@@ -329,7 +332,7 @@ describe('RoleFirstWakeCard', () => {
     emitDraft({ id: 'd1', roleId: 'role-1', description: '整理日程', tools: ['Read'] });
     fireEvent.click(screen.getByRole('button', { name: '确认创建' }));
     expect(await screen.findByTestId('role-first-wake-card')).toBeTruthy();
-    expect(getFirstWake).toHaveBeenCalledWith('role-1');
+    await waitFor(() => expect(getFirstWake).toHaveBeenCalledWith('role-1'));
 
     view.unmount();
     getFirstWake.mockClear();
@@ -440,7 +443,7 @@ describe('RoleFirstWakeCard', () => {
     });
     const view = render(<RoleFirstWakeThreadBanner />);
     expect(await screen.findByTestId('role-first-wake-card')).toBeTruthy();
-    expect(getFirstWake).toHaveBeenCalledWith('role-1');
+    await waitFor(() => expect(getFirstWake).toHaveBeenCalledWith('role-1'));
 
     view.unmount();
     getFirstWake.mockClear();
@@ -490,18 +493,22 @@ describe('RoleFirstWakeCard', () => {
       fireEvent.click(await screen.findByRole('button', { name: '总结本周日历' }));
       await waitFor(() => expect(consumeFirstWakeSuggestion).toHaveBeenCalledWith('role-1', '总结本周日历'));
       expect(skipFirstWake).not.toHaveBeenCalled();
-      expect(screen.getByTestId('role-first-wake-card')).toBeTruthy();
-      expect(screen.queryByRole('button', { name: '总结本周日历' })).toBeNull();
-      expect(screen.getByRole('button', { name: '第二条' })).toBeTruthy();
+      await waitFor(() => {
+        expect(screen.getByTestId('role-first-wake-card')).toBeTruthy();
+        expect(screen.queryByRole('button', { name: '总结本周日历' })).toBeNull();
+        expect(screen.getByRole('button', { name: '第二条' })).toBeTruthy();
+      });
 
       view.unmount();
       getFirstWake.mockClear();
       getFirstWake.mockResolvedValue(currentWake);
       render(<RoleFirstWakeThreadBanner />);
       await waitFor(() => expect(getFirstWake).toHaveBeenCalledWith('role-1'));
-      expect(screen.getByTestId('role-first-wake-card')).toBeTruthy();
-      expect(screen.queryByRole('button', { name: '总结本周日历' })).toBeNull();
-      expect(screen.getByRole('button', { name: '第二条' })).toBeTruthy();
+      await waitFor(() => {
+        expect(screen.getByTestId('role-first-wake-card')).toBeTruthy();
+        expect(screen.queryByRole('button', { name: '总结本周日历' })).toBeNull();
+        expect(screen.getByRole('button', { name: '第二条' })).toBeTruthy();
+      });
     });
 
     it('跳过后卡片消失', async () => {
@@ -510,7 +517,7 @@ describe('RoleFirstWakeCard', () => {
       render(<RoleFirstWakeThreadBanner />);
       fireEvent.click(await screen.findByRole('button', { name: '先不用' }));
       await waitFor(() => expect(skipFirstWake).toHaveBeenCalledWith('role-1'));
-      expect(screen.queryByTestId('role-first-wake-card')).toBeNull();
+      await waitFor(() => expect(screen.queryByTestId('role-first-wake-card')).toBeNull());
     });
 
     it('其他 trigger 的 cron 会话与普通会话不渲染也不查询', () => {
@@ -685,6 +692,8 @@ describe('RoleFirstWakeCard 返修 r2', () => {
   });
 
   it('C：换模型后（override 事件）自动重看一次', async () => {
+    const addListener = vi.spyOn(window, 'addEventListener');
+    onTestFinished(() => { addListener.mockRestore(); });
     getFirstWake.mockResolvedValue({
       state: 'failed',
       sourcesMode: 'connected',
@@ -693,6 +702,7 @@ describe('RoleFirstWakeCard 返修 r2', () => {
     });
     render(<RoleFirstWakeCard roleId="role-1" />);
     await waitFor(() => expect(screen.getByTestId('role-first-wake-card').getAttribute('data-state')).toBe('failed'));
+    await waitFor(() => expect(addListener).toHaveBeenCalledWith('code-agent:model-override-change', expect.any(Function)));
     window.dispatchEvent(new CustomEvent('code-agent:model-override-change', { detail: { sessionId: 'sess-1' } }));
     await waitFor(() => expect(retryFirstWake).toHaveBeenCalledWith('role-1'));
   });

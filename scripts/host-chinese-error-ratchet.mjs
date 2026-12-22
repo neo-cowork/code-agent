@@ -3,6 +3,7 @@
 // host-chinese-error-ratchet — host 用户文案 error 字面量棘轮
 // ============================================================================
 //
+// 聊天恢复提示（agentRecoveryNotice）由 scripts/ci/host-user-copy-cjk-ratchet.mjs 检查。
 // P2 扫描口径（2026-08-08，基于 origin/main 2498aa02b 实测）：
 //   - 扫描 src/host/tools/**/*.{ts,tsx} 与 src/host/memory/**/*.{ts,tsx}。
 //   - 排除 __tests__、*.test.*、*.spec.*、*.d.ts；这些不是发行版 host 实现。

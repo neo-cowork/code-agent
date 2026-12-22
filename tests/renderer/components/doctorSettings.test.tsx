@@ -128,7 +128,7 @@ describe('DoctorSettings（设置页形态）', () => {
     expect(screen.getByText('AI 服务的密钥还没配置')).toBeTruthy();
   });
 
-  it('中文诊断页钩子检查行渲染中文状态徽标（警告/跳过/通过/失败），且不混出英文徽标', () => {
+  it('中文诊断页自动规则检查行渲染中文状态徽标（警告/跳过/通过/失败），且不混出英文徽标', () => {
     useAppStore.setState({ language: 'zh' });
     useDoctorStore.setState({
       report: {
@@ -149,16 +149,16 @@ describe('DoctorSettings（设置页形态）', () => {
           },
           {
             category: 'hooks',
-            name: '全局钩子配置',
+            name: '全局自动规则配置',
             status: 'warn',
             message: 'JSON 解析失败',
             fix: { code: 'open-hooks-settings' },
           },
           {
             category: 'hooks',
-            name: '项目钩子配置',
+            name: '项目自动规则配置',
             status: 'skip',
-            message: '文件可解析但无钩子',
+            message: '文件可解析但没有自动规则',
           },
         ],
         summary: { pass: 1, warn: 1, fail: 1, skip: 1 },
@@ -166,12 +166,12 @@ describe('DoctorSettings（设置页形态）', () => {
     });
     render(<DoctorSettings />);
 
-    expect(screen.getByText('钩子配置')).toBeTruthy();
+    expect(screen.getByText('自动规则配置')).toBeTruthy();
     expect(screen.getByText('通过')).toBeTruthy();
     expect(screen.getByText('失败')).toBeTruthy();
     expect(screen.getByText('警告')).toBeTruthy();
     expect(screen.getByText('跳过')).toBeTruthy();
-    expect(screen.getByTestId('doctor-fix-open-hooks-settings').textContent).toContain('打开钩子设置');
+    expect(screen.getByTestId('doctor-fix-open-hooks-settings').textContent).toContain('打开自动规则设置');
     for (const enBadge of ['PASS', 'WARN', 'FAIL', 'SKIP']) {
       expect(screen.queryByText(enBadge)).toBeNull();
     }

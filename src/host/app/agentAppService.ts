@@ -823,6 +823,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
         : envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
     );
 
+    await this.emitConnectorRequired(tm, resolvedSessionId, envelope.options as AppServiceRunOptions | undefined, envelope.context);
     const workbenchOptions = withMissingAttachmentTurnSystemContext(
       withWorkbenchTurnSystemContext(
         envelope.options as AppServiceRunOptions | undefined,
@@ -837,7 +838,6 @@ export class AgentAppServiceImpl implements AgentApplicationService {
         workingDirectory: envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
       },
     );
-    await this.emitConnectorRequired(tm, resolvedSessionId, envelope.options as AppServiceRunOptions | undefined, envelope.context);
     const optionsWithTurnSettings = {
       ...(workbenchOptions ?? {}),
       foregroundAutoMcpServerIds: undefined,
@@ -1084,6 +1084,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       resolvedSessionId,
       envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
     );
+    await this.emitConnectorRequired(tm, resolvedSessionId, envelope.options as AppServiceRunOptions | undefined, envelope.context);
     const workbenchOptions = withMissingAttachmentTurnSystemContext(
       withWorkbenchTurnSystemContext(
         envelope.options as AppServiceRunOptions | undefined,
@@ -1098,7 +1099,6 @@ export class AgentAppServiceImpl implements AgentApplicationService {
         workingDirectory: envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
       },
     );
-    await this.emitConnectorRequired(tm, resolvedSessionId, envelope.options as AppServiceRunOptions | undefined, envelope.context);
     const options = isSessionCommandCenterTurn({
       prompt: envelope.content,
       hasGoal: Boolean(workbenchOptions?.goal),
