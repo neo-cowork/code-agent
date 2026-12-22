@@ -100,9 +100,9 @@ export async function runBrowserVisualSmoke(
     return unavailable(resolution.recommendedAction || 'System Chrome executable is missing.');
   }
   try {
-    // Keep the timer within Node's signed 32-bit range even for untrusted step durations.
-    const duration = Math.min(0x7fffffff, limits.job + interactionBudget(interactions));
-    return await runBrowserJob('visualSmoke', { filePath, timeoutMs, interactions }, { deadline: Date.now() + duration });
+    return await runBrowserJob('visualSmoke', { filePath, timeoutMs, interactions }, {
+      interactionBudgetMs: interactionBudget(interactions),
+    });
   } catch (error) {
     if (error instanceof Error && ['browser-unavailable', 'browser-load-failed'].includes(error.message)) {
       return unavailable(typeof error.cause === 'string' && error.cause ? error.cause : 'Playwright package unavailable.');

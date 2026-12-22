@@ -279,18 +279,24 @@ async function smoke(api) {
     // The contract fixture normally exercises the simulation only. Paint a visible playfield too.
     const html = fs.readFileSync(path.join(repo, 'tests/unit/agent/breakout.html'), 'utf8')
       .replace('min(100vw - 16px, 800px)', 'min(100vw - 16px, 125dvh)')
-      .replace('</body>', `<script>
-        // Use a readback canvas and redraw each frame, including after a context reset.
+      // Draw the first frame synchronously with the canvas, before the simulation
+      // script. A slow first navigation must never expose an unpainted playfield.
+      .replace('</canvas>', `</canvas><script>
         const ctx = document.querySelector('canvas').getContext('2d', { willReadFrequently: true });
         function paint() {
-          const { paddleX } = window.__GAME_TEST__.snapshot();
+          const paddleX = window.__GAME_TEST__?.snapshot().paddleX ?? 350;
           ctx.fillStyle = 'navy'; ctx.fillRect(0, 0, 800, 600);
           ctx.fillStyle = 'yellow'; ctx.fillRect(100, 100, 600, 100);
           ctx.fillRect(paddleX % 700, 540, 100, 16);
-          requestAnimationFrame(paint);
         }
+        ctx.canvas.addEventListener('contextrestored', paint);
         paint();
-      </script>${img}</body>`);
+        requestAnimationFrame(function redraw() {
+          paint();
+          requestAnimationFrame(redraw);
+        });
+      </script>`)
+      .replace('</body>', `${img}</body>`);
     const file = path.join(root, 'arkanoid.html');
     fs.writeFileSync(file, html);
     delay.enable();

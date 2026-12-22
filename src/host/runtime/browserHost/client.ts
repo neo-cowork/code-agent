@@ -58,7 +58,7 @@ function isPreviewSummary(value: BrowserResult): value is BrowserOperations['art
       item && typeof item.code === 'string' && typeof item.message === 'string');
 }
 
-function execute(request: BrowserRequest, signal: AbortSignal): Promise<BrowserResult> {
+function execute(request: BrowserRequest, signal: AbortSignal, renewSmokeTimer: () => void): Promise<BrowserResult> {
   return new Promise((resolve, reject) => {
     if (Date.now() >= request.deadline) return reject(new Error('host-timeout', { cause: 'queue' }));
     const startedAt = Date.now();
@@ -117,9 +117,11 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<BrowserR
           if (asked || message.assetId !== ASSET) return crash();
           asked = true;
           preparing = true;
+          renewSmokeTimer();
           void prepareAsset(message.assetId).then((available) => {
             if (failure || result) return;
             preparing = false;
+            renewSmokeTimer();
             send({ type: 'prepared', requestId, available });
           });
           break;
@@ -155,16 +157,28 @@ function execute(request: BrowserRequest, signal: AbortSignal): Promise<BrowserR
   });
 }
 
+interface JobOptions {
+  signal?: AbortSignal;
+  deadline?: number;
+  interactionBudgetMs?: number;
+}
+
 export function runBrowserJob<K extends keyof BrowserOperations>(
   operation: K,
   payload: BrowserOperations[NoInfer<K>]['payload'],
-  options?: { signal?: AbortSignal; deadline?: number },
+  options?: JobOptions,
 ): Promise<BrowserOperations[K]['result']>;
 export function runBrowserJob(
   operation: BrowserRequest['operation'],
   payload: BrowserRequest['payload'],
-  { signal, deadline = Date.now() + limits.job }: { signal?: AbortSignal; deadline?: number } = {},
+  { signal, deadline: absoluteDeadline, interactionBudgetMs = 0 }: JobOptions = {},
 ): Promise<BrowserResult> {
+  const smoke = operation !== 'htmlToPdf' && operation !== 'artifactPreviewHealth';
+  // Explicit deadlines and PDF/preview retain their end-to-end limit. For default
+  // smoke jobs bound queueing, one asset preparation and execution separately.
+  const renew = smoke && absoluteDeadline === undefined;
+  const duration = Math.min(0x7fffffff, limits.job + (operation === 'visualSmoke' ? interactionBudgetMs : 0));
+  let deadline = absoluteDeadline ?? Date.now() + duration;
   if (signal?.aborted) return Promise.reject(new Error('host-cancelled'));
   if (!Number.isFinite(deadline) || deadline <= Date.now()) return Promise.reject(new Error('host-timeout'));
   const controller = new AbortController();
@@ -178,6 +192,11 @@ export function runBrowserJob(
       }
     }
     const timer = setTimeout(() => stop('host-timeout'), deadline - Date.now());
+    function renewSmokeTimer() {
+      if (!renew) return;
+      deadline = Date.now() + duration;
+      timer.refresh();
+    }
     const abort = () => stop('host-cancelled');
     signal?.addEventListener('abort', abort, { once: true });
     function cleanup() {
@@ -187,17 +206,17 @@ export function runBrowserJob(
     function start() {
       queue.delete(start);
       busy = true;
+      renewSmokeTimer();
       const request = {
         type: 'request', version: VERSION, requestId: randomUUID(), operation, payload, deadline,
-        smokeResolution: operation === 'htmlToPdf' || operation === 'artifactPreviewHealth'
-          ? undefined : resolveBrowserProvider(),
+        smokeResolution: smoke ? resolveBrowserProvider() : undefined,
         resolver: {
           cwd: process.cwd(), dirname: moduleDir, userDataPath: getUserDataPath(),
           resourcesPath: (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath,
           allowBareModule: true,
         },
       } as BrowserRequest;
-      execute(request, controller.signal).then(resolve, reject).finally(() => {
+      execute(request, controller.signal, renewSmokeTimer).then(resolve, reject).finally(() => {
         cleanup();
         busy = false;
         queue.values().next().value?.();
