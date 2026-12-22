@@ -65,6 +65,21 @@ interface ActiveStream {
   maxHeight: number;
 }
 
+// A modal dialog can suspend CDP indefinitely. Never let one page own the queue forever.
+async function bounded<T>(work: Promise<T>, expire?: () => void): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([work, new Promise<undefined>(resolve => {
+      timer = setTimeout(() => {
+        expire?.();
+        resolve(undefined);
+      }, BROWSER_STAGE_VIEWPORT.STREAM_OPERATION_TIMEOUT_MS);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class SurfaceLiveStreamService {
   private active: ActiveStream | null = null;
   private overflowSample: {
@@ -146,6 +161,7 @@ export class SurfaceLiveStreamService {
     const isPrivate = (context: string) => Boolean(classifyBrowserComputerManualTakeover(context))
       || /login|sign[-_ ]?in|captcha|oauth|two.factor|verify|qr.?code|扫码|二维码/i.test(context);
     let privateDocument = isPrivate([url, target?.title].join(' '));
+    const startup = new AbortController();
     let handle: PageScreencastHandle;
     type Frame = Parameters<Parameters<typeof startPageScreencast>[2]>[0];
     const initial: { frame?: Frame } = {};
@@ -154,6 +170,7 @@ export class SurfaceLiveStreamService {
     let pageOverflowX: boolean | undefined;
     let latestFrame: Frame | undefined;
     const deliverFrame = (frame: Frame, live = false) => {
+      if (startup.signal.aborted) return;
       const current = this.runtime.sessions.get(request.surfaceSessionId);
       const currentTarget = current?.activeTarget?.kind === 'browser' ? current.activeTarget : undefined;
       const revision = currentTarget?.captureRevision ?? currentTarget?.documentRevision;
@@ -193,11 +210,17 @@ export class SurfaceLiveStreamService {
       });
     };
     try {
-      handle = await startPageScreencast(
+      const capture = await bounded(startPageScreencast(
         page,
         { ...DEFAULT_PAGE_SCREENCAST_OPTIONS, ...bounds },
         frame => deliverFrame(frame, true),
-      );
+        startup.signal,
+      ), () => {
+        initial.frame = undefined;
+        startup.abort();
+      });
+      if (!capture) return this.refused(request.surfaceSessionId, 'unsupported');
+      handle = capture;
     } catch {
       return this.refused(request.surfaceSessionId, 'unsupported');
     }
@@ -265,7 +288,8 @@ export class SurfaceLiveStreamService {
       overflowReady = true;
       deliverFrame(operatorFrame);
     }
-    await overflowProbe.start();
+    // Layout is optional. A slow sample can still update this handle while it remains current.
+    await bounded(overflowProbe.start());
     overflowReady = true;
     if (initial.frame) deliverFrame(initial.frame);
     initial.frame = undefined;
@@ -308,15 +332,14 @@ export class SurfaceLiveStreamService {
       sessionState: session?.state,
       reason,
     });
-    await active.overflowProbe.stop();
-    await active.handle.stop().catch((error) => {
+    await bounded(Promise.all([active.overflowProbe.stop(), active.handle.stop().catch((error) => {
       logger.warn('Surface live stream teardown failed', {
         conversationId: active.conversationId,
         surfaceSessionId: active.surfaceSessionId,
         reason,
         message: error instanceof Error ? error.message : String(error),
       });
-    });
+    })]));
   }
 
   private refused(

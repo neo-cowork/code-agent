@@ -448,6 +448,36 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
     expect(refresh).not.toHaveBeenCalled();
   });
 
+  it.each(['capture', 'layout', 'stop'])('releases the queue after a stalled %s', async phase => {
+    vi.useFakeTimers();
+    const blocked = new Promise<never>(() => {});
+    const send = vi.fn().mockResolvedValue({
+      cssContentSize: { width: 320 }, cssLayoutViewport: { clientWidth: 320 },
+    });
+    if (phase === 'layout') send.mockReturnValueOnce(blocked);
+    const page = { context: () => ({ newCDPSession: async () => ({ send, detach: async () => undefined }) }) };
+    const service = build({ adapter: buildAdapter({ page }) });
+    let stale: FrameEmitter | undefined;
+    startPageScreencast.mockImplementationOnce((_page: unknown, _options: unknown, emit: FrameEmitter) => {
+      stale = emit;
+      return phase === 'capture' ? blocked : { refresh, stop: phase === 'stop' ? () => blocked : stop };
+    });
+    const first = service.start(REQUEST);
+    const closing = service.stop(REQUEST.surfaceSessionId);
+    const second = service.start({ ...REQUEST, surfaceSessionId: 'surface-2' });
+    await vi.advanceTimersByTimeAsync(BROWSER_STAGE_VIEWPORT.STREAM_OPERATION_TIMEOUT_MS);
+    expect(service.isStreaming('surface-2')).toBe(true);
+    expect((await first).streaming).toBe(phase !== 'capture');
+    expect((await closing).streaming).toBe(false);
+    expect((await second).streaming).toBe(true);
+    const frame = { base64: 'AAAA', width: 320, height: 600, capturedAtMs: Date.now() };
+    stale?.(frame);
+    expect(published).toHaveLength(0);
+    emitFrame(frame);
+    expect(published.map(item => item.surfaceSessionId)).toEqual(['surface-2']);
+    await service.stop('surface-2');
+  });
+
   it('serializes concurrent card and rail starts and rejects foreign reuse', async () => {
     const service = build();
     await Promise.all([service.start(REQUEST), service.start(REQUEST)]);

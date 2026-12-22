@@ -3,6 +3,26 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PAGE_SCREENCAST_OPTIONS, startPageScreencast } from '../../../../../src/host/services/infra/browser/pageScreencast';
 
 describe('startPageScreencast startup capture', () => {
+  it('detaches during a blocked screenshot and discards its late result', async () => {
+    const controller = new AbortController();
+    const capture = Promise.withResolvers<{ data: string }>();
+    const entered = Promise.withResolvers<void>();
+    const detach = vi.fn(async () => undefined);
+    const send = async (method: string) => {
+      if (method !== 'Page.captureScreenshot') return {};
+      entered.resolve();
+      return capture.promise;
+    };
+    const page = { on: vi.fn(), context: () => ({ newCDPSession: async () => ({ on: vi.fn(), send, detach }) }) };
+    const result = startPageScreencast(page as never, DEFAULT_PAGE_SCREENCAST_OPTIONS, vi.fn(), controller.signal);
+    await entered.promise;
+    controller.abort();
+    expect(detach).toHaveBeenCalledOnce();
+    capture.resolve({ data: 'late' });
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    expect(page.on).not.toHaveBeenCalled();
+  });
+
   it('retains the already captured viewport image when a static page emits no frame event', async () => {
     const send = vi.fn(async (method: string) => method === 'Page.captureScreenshot' ? { data: 'ACTUAL_WIDE_IMAGE' } : {});
     const detach = vi.fn(async () => undefined);
