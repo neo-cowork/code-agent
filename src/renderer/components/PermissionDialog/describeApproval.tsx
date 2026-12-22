@@ -8,6 +8,7 @@
 // ============================================================================
 
 import React from 'react';
+import { commandEffects } from '@shared/security/commandEffects';
 import { AlarmClock, Bot, CalendarDays, FilePenLine, FileSpreadsheet, Globe, HardDrive, Image, Settings2, Shield, Terminal } from 'lucide-react';
 import { getProposeProjectMemoryPreviewMessages } from '@shared/i18n/proposeProjectMemoryPreview';
 import { redactCredentialText } from '@shared/security/secretPatterns';
@@ -15,7 +16,7 @@ import type { Translations } from '../../hooks/useI18n';
 import type { Language } from '../../i18n';
 import type { PermissionRequest } from './types';
 import { formatFilePath, getPermissionConfig, getPermissionTitle, type ApprovalPathContext } from './utils';
-import { actionObjectQuestion, permissionConsequence, permissionSummary } from './permissionPresentation';
+import { actionObjectQuestion, isHighRiskCommandRequest, permissionConsequence, permissionSummary } from './permissionPresentation';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
@@ -83,6 +84,46 @@ const WEB_OPEN_ACTIONS = new Set(['open', 'navigate', 'new_tab', 'newTab']);
 const PAGE_INTERACTION_ACTIONS = new Set([
   'click', 'click_text', 'type', 'press_key', 'scroll', 'hover', 'drag', 'fill_form', 'execute_goal',
 ]);
+
+function shellWarning(request: PermissionRequest, t: Translations, consequence?: string) {
+  const p = t.decisionCard.permission;
+  const command = request.details.command ?? '';
+  const copy = p.commandEffects;
+  const download = /\b(?:curl|wget)(?=[\s"';&|)]|$)[^|]*\|\s*(?:bash|sh|zsh)\b/u.test(command);
+  const flags = new Set(request.details.commandSecurityFlags);
+  const warnings = new Set<string>();
+  // Network effects are independent of both the risk tier and output redirection.
+  if (/\b(?:curl|wget|scp|rsync)(?=[\s"';&|)]|$)/u.test(command)) warnings.add(p.commandTransfer);
+  if (flags.has('pipe_to_shell') || download) warnings.add(copy.download);
+  if (consequence && consequence !== p.consequenceHighRiskCommand) warnings.add(consequence);
+  // A specific deletion warning does not exhaust the effects of a compound command.
+  if (!isHighRiskCommandRequest(request)) return [...warnings].join(' ') || undefined;
+  if (flags.has('git_force_push') || /\bgit\s+push\b[^;&|\n]*\s(?:-f|--force(?:-with-lease)?)(?:[=\s]|$)/u.test(command)) warnings.add(copy.forcePush);
+  if (flags.has('git_hard_reset')) warnings.add(copy.reset);
+  if (flags.has('chmod_777') || flags.has('sudo_chmod')) warnings.add(copy.permissions);
+  if (flags.has('kill_all') || flags.has('killall')) warnings.add(copy.stop);
+  if (flags.has('system_shutdown')) warnings.add(copy.shutdown);
+  if (flags.has('shadow_access')) warnings.add(copy.credentials);
+  if (flags.has('fork_bomb')) warnings.add(copy.overload);
+  if (flags.has('disk_overwrite') || flags.has('format_disk') || flags.has('dd_to_device') || flags.has('disk_wipe')) warnings.add(copy.disk);
+  for (const effect of commandEffects(command)) {
+    if (effect === 'push' && warnings.has(copy.forcePush)) continue;
+    if (effect === 'redirect') {
+      const target = /^[^'"\x60<>;&|\n]+>\s*(\/[\p{L}\p{N}._/-]+)\s*$/u.exec(command)?.[1];
+      if (target === '/dev/null') {
+        if (!warnings.size) warnings.add(copy.unknown);
+        warnings.add(copy.discard);
+        continue;
+      }
+      if (target) {
+        warnings.add(copy.overwrite.replace('{target}', () => redactCredentialText(target)));
+        continue;
+      }
+    }
+    warnings.add(copy[effect]);
+  }
+  return [...warnings].join(' ') || copy.unknown;
+}
 
 function isShellRequest(request: PermissionRequest): boolean {
   if (request.type === 'dangerous_command') return true;
@@ -321,6 +362,7 @@ function describeKind(
     case 'file_edit':
     case 'file_delete':
     case 'network': {
+      const consequence = permissionConsequence(request, t, language, pathContext);
       const title = kind === 'shell' || kind === 'network'
         ? getPermissionTitle(request.type, p)
         : p[FILE_TITLE_KEY[kind]];
@@ -332,7 +374,7 @@ function describeKind(
         question: connector
           ? (connector.access === 'read' ? p.connectorRead : p.connectorWrite).replace('{connector}', connectorName)
           : permissionSummary(request, t, language),
-        consequence: permissionConsequence(request, t, language, pathContext),
+        consequence: kind === 'shell' ? shellWarning(request, t, consequence) : consequence,
         icon,
       };
     }

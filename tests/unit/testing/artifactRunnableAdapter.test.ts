@@ -1,3 +1,4 @@
+import '../agent/runtime/browser/smokeHostBundle';
 // artifact_runnable 断言家族的纯函数 adapter 测试（批 3 · B3①）。
 // 浏览器类检查沿用仓库惯例：真跑 headless Chromium/系统 Chrome，零 mock；
 // 环境没有浏览器 provider 时 verdict='skipped' 优雅放过（与生产语义一致）。

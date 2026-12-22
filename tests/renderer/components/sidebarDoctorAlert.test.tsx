@@ -39,12 +39,18 @@ describe('SidebarDoctorAlert 徽标逻辑', () => {
     expect(hasDoctorFailures(undefined)).toBe(false);
   });
 
-  it('报告有 fail 项时显示徽标行与红点', () => {
-    useDoctorStore.setState({ report: makeReport(2) });
+  it.each([
+    ['zh', 1, '系统诊断：1 项未通过'],
+    ['zh', 2, '系统诊断：2 项未通过'],
+    ['en', 1, 'Diagnostics: 1 issue'],
+    ['en', 2, 'Diagnostics: 2 issues'],
+  ] as const)('报告有 fail 项时显示徽标行与红点 (%s, %i)', (language, count, label) => {
+    useAppStore.setState({ language });
+    useDoctorStore.setState({ report: makeReport(count) });
     render(<SidebarDoctorAlert />);
     expect(screen.getByTestId('sidebar-doctor-alert')).toBeTruthy();
     expect(screen.getByTestId('sidebar-doctor-alert-dot')).toBeTruthy();
-    expect(screen.getByText('2 checks failing')).toBeTruthy();
+    expect(screen.getByText(label)).toBeTruthy();
   });
 
   it('全绿报告不渲染任何东西（不打扰原则）', () => {
