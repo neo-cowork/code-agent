@@ -86,7 +86,7 @@ describe('诊断报告文案跟随界面语言（FB-1291）', () => {
       'server-3', '未连接', '若希望立即可用，可在 MCP 面板手动连接',
       'server-4', '连接错误', '检查服务器命令、网络、依赖；详细错误见详情',
     ]);
-    expect(zh.hooks).toEqual(['项目钩子配置', '未配置（不存在）']);
+    expect(zh.hooks).toEqual(['项目自动规则配置', '未配置（不存在）']);
   });
 
   it('英文没有中文，且每条都换成了英文', async () => {
@@ -110,7 +110,7 @@ describe('诊断报告文案跟随界面语言（FB-1291）', () => {
     const broken = filterProjectHook(await checkHooksConfig(workDir));
     state.language = 'en';
     const brokenEn = filterProjectHook(await checkHooksConfig(workDir));
-    expect(texts(broken)).toEqual(['项目钩子配置', 'JSON 解析失败', '检查 JSON 语法（引号、逗号、括号匹配）']);
+    expect(texts(broken)).toEqual(['项目自动规则配置', 'JSON 解析失败', '检查 JSON 语法（引号、逗号、括号匹配）']);
     expect(texts(brokenEn)).toEqual([
       'project hooks configuration',
       'JSON could not be parsed',
@@ -119,13 +119,13 @@ describe('诊断报告文案跟随界面语言（FB-1291）', () => {
     expect(brokenEn[0]?.status).toBe(broken[0]?.status);
   });
 
-  it('hooks 文件可解析但无钩子时，中英文各用本地化术语（中文不混 global/project/hook）', async () => {
+  it('hooks 文件可解析但没有自动规则时，中英文各用本地化术语（中文不混 global/project/hook）', async () => {
     writeFileSync(join(workDir, '.code-agent', 'hooks', 'hooks.json'), '{}', 'utf8');
     const zhItems = await checkHooksConfig(workDir);
     const zhGlobal = zhItems[0];
     const zhProject = zhItems[1];
-    expect(zhGlobal?.name).toBe('全局钩子配置');
-    expect(texts([zhProject!])).toEqual(['项目钩子配置', '文件可解析但无钩子']);
+    expect(zhGlobal?.name).toBe('全局自动规则配置');
+    expect(texts([zhProject!])).toEqual(['项目自动规则配置', '文件可解析但没有自动规则']);
     for (const text of texts(zhItems)) {
       expect(text).not.toMatch(/\b(?:global|project|hooks?)\b/i);
     }
