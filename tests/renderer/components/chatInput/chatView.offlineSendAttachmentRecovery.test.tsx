@@ -10,7 +10,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../../../../src/renderer/components/ChatView';
 import { useAuthStore } from '../../../../src/renderer/stores/authStore';
-import { mergeFailedSendOutbox } from '../../../../src/renderer/stores/failedSendOutbox';
+import { shouldHoldOfflineWebAttachment } from '../../../../src/renderer/utils/offlineSend';
+import { clearFailedSend, mergeFailedSendOutbox } from '../../../../src/renderer/stores/failedSendOutbox';
 import { useServerConnectionStore } from '../../../../src/renderer/stores/serverConnectionStore';
 import { useSessionStore } from '../../../../src/renderer/stores/sessionStore';
 
@@ -71,6 +72,16 @@ describe('Offline send recovery (Variants A & B) and stale error stripping', { t
     expect((await screen.findByTestId('offline-send-card')).getAttribute('data-offline-card-state')).toBe('waiting');
   });
 
+  it('keeps per-turn instructions out of attachment-only replay', () => {
+    vi.stubGlobal('__CODE_AGENT_TOKEN__', '');
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const base = { content: 'Read notes', attachments: [{ id: 'file', type: 'file' as const, category: 'text' as const, name: 'notes.txt', size: 49, mimeType: 'text/plain', data: NOTES_49B }] };
+    expect(shouldHoldOfflineWebAttachment(base)).toBe(true);
+    expect(shouldHoldOfflineWebAttachment({ ...base, options: { goal: { goal: 'Read notes', maxTurns: 2 } } })).toBe(false);
+    expect(shouldHoldOfflineWebAttachment({ ...base, context: { preferredAgentId: 'reviewer' } })).toBe(false);
+    expect(shouldHoldOfflineWebAttachment({ ...base, context: { memoryTainted: true } })).toBe(false);
+  });
+
   it('holds a web attachment across an offline reload even with reachable loopback, then sends once', async () => {
     vi.stubGlobal('__CODE_AGENT_TOKEN__', '');
     const sessionId = 'sess-existing';
@@ -86,6 +97,11 @@ describe('Offline send recovery (Variants A & B) and stale error stripping', { t
     expect(clientMessageId).toBeTruthy();
 
     view.unmount();
+    const key = 'neo-failed-send-outbox:' + sessionId;
+    const persisted = localStorage.getItem(key);
+    expect(persisted).toContain(clientMessageId);
+    clearFailedSend(sessionId);
+    localStorage.setItem(key, persisted!);
     hydrateSessionAfterRecoveryReload(sessionId);
     render(<ChatView />);
     act(() => { useServerConnectionStore.getState().markEventStreamConnected(); });
