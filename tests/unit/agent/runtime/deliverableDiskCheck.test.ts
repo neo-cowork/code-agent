@@ -1399,7 +1399,7 @@ describe('production requests need a file written this turn (FB-3640)', () => {
     ['the run read it', plainRequest, '请打开 `周报.md` 查看', [readReport]],
   ] as const)('passes a reply that only asks the user to look at the file when %s: %s → %s', async (_label, prompt, finalText, calls) => {
     const result = await run(prompt, finalText, calls, { old: ['周报.md', 'sales.csv'] });
-    expect(result.action).toBe('pass');
+    if (result.action !== 'pass') throw new Error(`expected pass, got a repair for ${result.missing.map((item) => item.claim.claimed).join(', ')}`);
     expect(result.missing).toEqual([]);
     expect(result.content).toBe(finalText);
   });
