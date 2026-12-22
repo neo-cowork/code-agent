@@ -532,6 +532,8 @@ function hasExplicitBackgroundRequest(message: string): boolean {
 export function backgroundPreferenceOf(message: string): 'requested' | 'refused' | null {
   if (!message) return null;
   if (hasExplicitBackgroundRequest(message)) return 'requested';
+  // A request to work alone is distinct from proxy configuration.
+  if (/(?:^|[，,。；;！!、\n])\s*(?:请)?(?:不用|不要|禁止|不许|无需|别)(?:再)?(?:使用|调用|派出|启动|用)?(?:其他|其它|别的|任何|子)(?:代理|智能体|agent[s]?)(?=\s*(?:$|[，,。；;！!、\n]))/i.test(message)) return 'refused';
   for (const m of message.matchAll(BACKGROUND_REFUSAL_MENTION_RE)) {
     if (isBackgroundClauseNegated(message, m.index ?? 0)) return 'refused';
   }

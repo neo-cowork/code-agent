@@ -225,9 +225,10 @@ export function filterToolsByRunPolicy(
   const askUnattended = ctx.unattendedTurn === true;
   const oneTurnFileDeliverable = detectTaskFeatures(latestUserPrompt(ctx)).isOneTurnFileDeliverable === true;
   const boundedComparison = isBoundedComparisonTurn(ctx);
+  const noDelegation = ctx.foregroundToolFace === true && userDeclinedBackground(ctx);
   const role = ctx.agentId ? resolveAgent(ctx.agentId) : undefined;
   const hasPolicy = ctx.channelGuest || (ctx.deniedToolNames?.length ?? 0) > 0 || (ctx.allowedToolNames?.length ?? 0) > 0;
-  if (!hasPolicy && !askUnattended && !oneTurnFileDeliverable && !boundedComparison && !role?.tools?.length) return tools;
+  if (!hasPolicy && !noDelegation && !askUnattended && !oneTurnFileDeliverable && !boundedComparison && !role?.tools?.length) return tools;
   const policy = runtimeToolPolicy(ctx);
   const names = resolveTurnToolFace({
     baseToolNames: tools.filter((tool) => !isOneTurnDelegationBypassTool(tool.name, ctx)).map((tool) => tool.name),
@@ -238,6 +239,7 @@ export function filterToolsByRunPolicy(
     roleId: role?.id,
     foreground: ctx.foregroundToolFace,
     hardBoundary: (name) => !(askUnattended && ASK_USER_QUESTION_TOOL_NAMES.some((ask) => ask === name))
+      && !(noDelegation && ONE_TURN_DELEGATION_TOOLS.has(name.trim().toLowerCase()))
       && !isToolDeniedByRunPolicy(policy, name),
   });
   const allowed = new Set(names?.map((name) => name.toLowerCase()));
