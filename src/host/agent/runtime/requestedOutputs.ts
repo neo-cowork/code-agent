@@ -1,9 +1,10 @@
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import type { Message } from '../../../shared/contract';
 import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artifactBlob';
-import { statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
-import { basename, extname, resolve } from 'node:path';
+import os from 'node:os';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { TURN_OUTCOME } from '../../../shared/constants/agent';
 import { isReadOnlyArtifactTool, SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
 import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../shared/i18n/sessionTaskClosingCopy';
@@ -11,7 +12,15 @@ import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { runTouchedPathValues } from './deliverableDiskCheck';
 import type { RuntimeContext } from './runtimeContext';
 
-const DELIVERABLE_NAME_RE = /(?<![\p{L}\p{N}_./\\-])[\p{L}\p{N}_-]+\.(?:mp4|mov|webm|png|jpe?g|svg|pptx|html?|pdf|docx|xlsx|zip)\b/giu;
+const DELIVERABLE_NAME_RE = /(?<![\p{L}\p{N}_./\\-])(?:\.[\\/])?(?:[\p{L}\p{N}_-]+[\\/])*[\p{L}\p{N}_-]+\.(?:mp4|mov|webm|png|jpe?g|svg|pptx|html?|pdf|docx|xlsx|zip)(?![\p{L}\p{N}_/\\-]|\.[A-Za-z0-9_])/giu;
+const STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY = String.raw`[^\s"'` + '`' + String.raw`<>()[\]{}，。；：！？、：「」『』【】《》（）]`;
+const STRIP_URL_RE = new RegExp(`[a-zA-Z][a-zA-Z0-9+.-]*:\\/\\/${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'g');
+const STRIP_PROTOCOL_RELATIVE_RE = new RegExp(`(?<![\\p{L}\\p{N}_-])\\/\\/${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'gu');
+const STRIP_HOST_PORT_RE = new RegExp(`[a-zA-Z][\\w.-]*:\\d+\\/${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}*`, 'g');
+const STRIP_WINDOWS_DRIVE_RE = new RegExp(`[A-Za-z]:[\\\\/]${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'g');
+const STRIP_HOME_PATH_RE = new RegExp(`(?<![\\p{L}\\p{N}_.-])~[\\\\/]${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'gu');
+const STRIP_ABS_POSIX_PATH_RE = new RegExp(`(?<![\\p{L}\\p{N}_./\\\\-])\\/${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'gu');
+const STRIP_TRAVERSAL_PATH_RE = new RegExp(`(?:[\\p{L}\\p{N}_.-]+[\\\\/])*\\.\\.(?:[\\\\/]${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}*)*`, 'gu');
 const REVISION_REQUEST_RE = /改稿|修订|二稿|新版|另存|保留原|原件不变|原稿不变|不改原|不要改原|v2\b|revise|revision|keep\s+originals?|without\s+modifying\s+the\s+original/i;
 const DELIVERABLE_PRODUCING_TOOLS: ReadonlySet<string> = new Set([
   'write', 'write_file', 'edit', 'edit_file', 'append', 'append_file', 'multiedit',
@@ -42,19 +51,99 @@ export interface FindMissingRequestedOutputsOptions {
   allowPreexistingOnDisk?: boolean;
 }
 
+function safeRealpath(filePath: string): string | undefined {
+  try {
+    return realpathSync(filePath).normalize('NFC');
+  } catch {
+    return undefined;
+  }
+}
+
+function isWithinDirectory(candidatePath: string, rootDir: string): boolean {
+  const normalizedRoot = rootDir.normalize('NFC');
+  const normalizedCandidate = candidatePath.normalize('NFC');
+  return normalizedCandidate === normalizedRoot || normalizedCandidate.startsWith(`${normalizedRoot}${sep}`);
+}
+
+/**
+ * 提取请求文本中明确写出的、位于工作目录之外且真实存在的目标目录（如「输出到 /Users/.../记账/ 下」）。
+ * 仅用于把显式外部目标目录拼成精确规范路径（resolve(externalDir, name)），
+ * 绝不放宽工作目录内的跨子目录 basename 匹配（preview/absent.mp4 仍绝不能冒充根目录 absent.mp4）。
+ */
+function extractExplicitExternalRoots(request: string, resolvedRoot: string, realRoot: string | undefined): string[] {
+  const cleaned = request
+    .replace(STRIP_URL_RE, ' ')
+    .replace(STRIP_PROTOCOL_RELATIVE_RE, ' ')
+    .replace(STRIP_HOST_PORT_RE, ' ');
+  const rawTokens = [
+    ...(cleaned.match(STRIP_WINDOWS_DRIVE_RE) ?? []),
+    ...(cleaned.match(STRIP_HOME_PATH_RE) ?? []),
+    ...(cleaned.match(STRIP_ABS_POSIX_PATH_RE) ?? []),
+  ];
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  const tryAddDir = (dirPath: string) => {
+    const resolvedDir = resolve(dirPath).normalize('NFC');
+    if (seen.has(resolvedDir)) return;
+    if (isWithinDirectory(resolvedDir, resolvedRoot)) return;
+    const realDir = safeRealpath(resolvedDir);
+    if (realRoot && realDir && isWithinDirectory(realDir, realRoot)) return;
+    seen.add(resolvedDir);
+    dirs.push(resolvedDir);
+  };
+  for (const raw of rawTokens) {
+    const expanded = raw.startsWith('~/') || raw.startsWith('~\\')
+      ? join(os.homedir(), raw.slice(2))
+      : raw;
+    const normalized = expanded.replace(/[\\/]+$/, '');
+    if (!normalized) continue;
+    try {
+      const info = statSync(normalized);
+      if (info.isDirectory()) {
+        tryAddDir(normalized);
+      } else if (info.isFile()) {
+        tryAddDir(dirname(normalized));
+      }
+    } catch {
+      // 忽略不存在的路径
+    }
+  }
+  return dirs;
+}
+
 export function namedDeliverableFiles(request: string): string[] {
-  return [...new Set(request.match(DELIVERABLE_NAME_RE) ?? [])];
+  const sanitized = request
+    .replace(STRIP_URL_RE, ' ')
+    .replace(STRIP_PROTOCOL_RELATIVE_RE, ' ')
+    .replace(STRIP_HOST_PORT_RE, ' ')
+    .replace(STRIP_WINDOWS_DRIVE_RE, ' ')
+    .replace(STRIP_HOME_PATH_RE, ' ')
+    .replace(STRIP_ABS_POSIX_PATH_RE, ' ')
+    .replace(STRIP_TRAVERSAL_PATH_RE, ' ');
+  const results: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of sanitized.match(DELIVERABLE_NAME_RE) ?? []) {
+    const normalized = raw.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+    if (!normalized || normalized.startsWith('/')) continue;
+    const segments = normalized.split('/');
+    if (segments.some((segment) => !segment || segment === '.' || segment === '..')) continue;
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      results.push(normalized);
+    }
+  }
+  return results;
 }
 
 function isInputReferenceInRequest(request: string, filename: string): boolean {
   const escaped = filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // 明确要求不要覆盖/不修改/保留原样的文件，必为输入文件而非待新生成的产物
-  const preserveBefore = new RegExp(`(?:不要覆盖|不覆盖|勿覆盖|不要修改|不修改|不要改动|不改动|原样保留|保留原(?:件|稿)?|do\\s+not\\s+(?:overwrite|modify|edit)|keep|preserve)\\s*[\`"'「『(（]?${escaped}`, 'iu');
-  const preserveAfter = new RegExp(`${escaped}[\`"'」』)）]?\\s*(?:不变|未修改|保持不变|原样保留|unchanged)`, 'iu');
+  const preserveBefore = new RegExp(`(?:不要覆盖|不覆盖|勿覆盖|不要修改|不修改|不要改动|不改动|原样保留|保留原(?:件|稿)?|do\\s+not\\s+(?:overwrite|modify|edit)|keep|preserve)\\s*(?:原(?:件|稿|文件|片)?\\s*)?[\`"'「『(（]?${escaped}`, 'iu');
+  const preserveAfter = new RegExp(`${escaped}[\`"'」』)）]?\\s*(?:不变|未修改|保持不变|原样保留|不要覆盖|不覆盖|勿覆盖|不要修改|不修改|unchanged)`, 'iu');
   if (preserveBefore.test(request) || preserveAfter.test(request)) return true;
 
   // 紧跟在「原片/原件/原文件/源文件/素材/附件/工作目录中的/对照」或「把/将/从/convert/from ... 转成/into」后的源文件名，视为输入而非待生成产物
-  const inputCue = new RegExp(`(?:原片|原件|原文件|源文件|源素材|素材|附件|输入文件|已有|现有|工作目录(?:中|里)?的|当前目录(?:中|里)?的|把|将|从|读取|检查|分析|基于|根据|existing|source|original|attachment|attached|in\\s+the\\s+working\\s+directory|convert|turn|transform|from|read|inspect|based\\s+on|using)\\s*[\`"'「『(（]?${escaped}`, 'iu');
+  const inputCue = new RegExp(`(?:原片|原件|原文件|源文件|源素材|素材|附件(?:中|里)?的?|输入文件|已有|现有|工作目录(?:中|里)?的|当前目录(?:中|里)?的|把|将|从|读取|检查|分析|基于|根据|existing|source|original|attachment|attached|in\\s+the\\s+working\\s+directory|convert|turn|transform|from|read|inspect|based\\s+on|using)\\s*[\`"'「『(（]?${escaped}`, 'iu');
   const redirectAfter = new RegExp(`${escaped}[\`"'」』)）]?\\s*(?:转成|转为|转换成|转换为|做成|导出成|导出为|改成|另存为|into|to)\\b`, 'iu');
   const outputCue = new RegExp(`(?:生成|制作|输出|导出|交付|另存为?|保存为|写入|做成|产出|create|make|produce|generate|export|save|deliver|into|as)\\s*(?:一份|一个|一张|一段|a|an|the)?\\s*[\`"'「『(（]?${escaped}`, 'iu');
   if (redirectAfter.test(request)) return true;
@@ -63,8 +152,8 @@ function isInputReferenceInRequest(request: string, filename: string): boolean {
 
 /**
  * 核对用户请求中明确点名的目标交付物在本轮是否缺失（仅在工作目录真实存在时核对）。
- * 本轮目标必须具备本轮产出归属证据（producedPaths，或本轮执行过真实产出动作且 mtimeMs >= turnStartedAt）；
- * 绝不因目录里已有旧文件而误判为本轮已交付。
+ * 本轮目标必须具备精确规范路径的本轮产出归属证据（producedPaths，或本轮执行过真实产出动作且 mtimeMs >= turnStartedAt）；
+ * 严禁用裸 basename 跨目录冒充，绝不因目录里已有旧文件而误判为本轮已交付。
  */
 export function findMissingRequestedOutputsOnDisk(
   request: string,
@@ -80,7 +169,13 @@ export function findMissingRequestedOutputsOnDisk(
   }
   const names = namedDeliverableFiles(request).filter((name) => !isInputReferenceInRequest(request, name));
   if (names.length === 0) return [];
-  const producedBasenames = new Set<string>();
+  const resolvedRoot = resolve(workingDirectory).normalize('NFC');
+  const realRoot = safeRealpath(resolvedRoot);
+  const externalRoots = extractExplicitExternalRoots(request, resolvedRoot, realRoot);
+  const targetRoots = [
+    { resolved: resolvedRoot, real: realRoot },
+    ...externalRoots.map((dir) => ({ resolved: dir, real: safeRealpath(dir) })),
+  ];
   const producedResolved = new Set<string>();
   for (const p of producedPaths) {
     const resolvedPath = resolve(workingDirectory, p);
@@ -88,7 +183,8 @@ export function findMissingRequestedOutputsOnDisk(
       const info = statSync(resolvedPath);
       if (info.isFile() && info.size > 0) {
         producedResolved.add(resolvedPath.normalize('NFC'));
-        producedBasenames.add(basename(resolvedPath).normalize('NFC').toLowerCase());
+        const realProduced = safeRealpath(resolvedPath);
+        if (realProduced) producedResolved.add(realProduced);
       }
     } catch {
       // ignore missing produced path
@@ -101,10 +197,26 @@ export function findMissingRequestedOutputsOnDisk(
     && options.turnStartedAt > 0;
   const missing: string[] = [];
   for (const name of names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS)) {
-    const filePath = resolve(workingDirectory, name);
+    const candidateFiles: Array<{ filePath: string; normalizedFile: string; realFilePath: string | undefined }> = [];
+    for (const root of targetRoots) {
+      const filePath = resolve(root.resolved, name);
+      if (!isWithinDirectory(filePath, root.resolved)) continue;
+      candidateFiles.push({
+        filePath,
+        normalizedFile: filePath.normalize('NFC'),
+        realFilePath: root.real ? resolve(root.real, name).normalize('NFC') : undefined,
+      });
+    }
+    if (candidateFiles.length === 0) {
+      missing.push(name);
+      continue;
+    }
     if (
-      producedResolved.has(filePath.normalize('NFC'))
-      || producedBasenames.has(name.normalize('NFC').toLowerCase())
+      candidateFiles.some(
+        ({ normalizedFile, realFilePath }) =>
+          producedResolved.has(normalizedFile)
+          || (realFilePath !== undefined && producedResolved.has(realFilePath)),
+      )
     ) {
       continue;
     }
@@ -112,14 +224,19 @@ export function findMissingRequestedOutputsOnDisk(
       missing.push(name);
       continue;
     }
-    try {
-      const info = statSync(filePath);
-      if (!info.isFile() || info.size <= 0) {
-        missing.push(name);
-      } else if (!allowPreexisting && info.mtimeMs < (options?.turnStartedAt ?? Number.POSITIVE_INFINITY)) {
-        missing.push(name);
+    const satisfiedOnDisk = candidateFiles.some(({ filePath }) => {
+      try {
+        const info = statSync(filePath);
+        if (!info.isFile() || info.size <= 0) return false;
+        if (!allowPreexisting && info.mtimeMs < (options?.turnStartedAt ?? Number.POSITIVE_INFINITY)) {
+          return false;
+        }
+        return true;
+      } catch {
+        return false;
       }
-    } catch {
+    });
+    if (!satisfiedOnDisk) {
       missing.push(name);
     }
   }
@@ -167,10 +284,17 @@ export function isSubstituteOrProcessFileForRequest(filePath: string, request: s
   const ext = extname(lowerName);
   const stem = ext ? lowerName.slice(0, -ext.length) : lowerName;
 
+  const normalizedLower = normalized.toLowerCase();
   const requestedNames = request ? namedDeliverableFiles(request) : [];
   const requestedLower = new Set(requestedNames.map((name) => name.toLowerCase()));
   // 用户明确点名要这个文件本身时，绝不降级
-  if (requestedLower.has(lowerName)) return false;
+  for (const req of requestedLower) {
+    if (req.includes('/')) {
+      if (normalizedLower === req || normalizedLower.endsWith(`/${req}`)) return false;
+    } else if (lowerName === req) {
+      return false;
+    }
+  }
 
   // 1. 过程/脚本/日志文件（未点名）
   if (SCRIPT_EXTENSIONS.has(ext) || PROCESS_SCRIPT_EXTRA_EXTENSIONS.has(ext)) return true;
@@ -186,8 +310,9 @@ export function isSubstituteOrProcessFileForRequest(filePath: string, request: s
 
   // 4. 同名异格式替代稿：用户明确要 moon.png，模型却写了 moon.svg（且没要 moon.svg）
   for (const requested of requestedLower) {
-    const reqExt = extname(requested);
-    const reqStem = reqExt ? requested.slice(0, -reqExt.length) : requested;
+    const reqBase = basename(requested);
+    const reqExt = extname(reqBase);
+    const reqStem = reqExt ? reqBase.slice(0, -reqExt.length) : reqBase;
     if (reqStem && reqStem === stem && reqExt !== ext) {
       return true;
     }
@@ -219,7 +344,7 @@ function lastRealUserIndex(
   return -1;
 }
 
-function isCompletedBackgroundWake(message: Pick<Message, 'role' | 'content' | 'metadata'>): boolean {
+export function isCompletedBackgroundWake(message: Pick<Message, 'role' | 'content' | 'metadata'>): boolean {
   if (message.role !== 'user') return false;
   const isWake = isBackgroundWakeMessage(message) || message.metadata?.relayedInput?.source === 'background-wake';
   if (!isWake) return false;
@@ -231,7 +356,6 @@ function isCompletedBackgroundWake(message: Pick<Message, 'role' | 'content' | '
 
 function collectCurrentTurnOutputAttribution(ctx: RuntimeContext): {
   written: Set<string>;
-  writtenBasenames: Set<string>;
   hasProducingAction: boolean;
   turnStartedAt: number | undefined;
 } {
@@ -249,7 +373,10 @@ function collectCurrentTurnOutputAttribution(ctx: RuntimeContext): {
   const written = new Set<string>();
   const addWritten = (raw: unknown) => {
     if (typeof raw !== 'string' || !raw.trim()) return;
-    written.add(resolve(ctx.workingDirectory, raw.trim()).normalize('NFC'));
+    const resolvedPath = resolve(ctx.workingDirectory, raw.trim());
+    written.add(resolvedPath.normalize('NFC'));
+    const realPath = safeRealpath(resolvedPath);
+    if (realPath) written.add(realPath);
   };
 
   for (const file of runTouchedPathValues(messages, ctx.nudgeManager, [], true)) {
@@ -308,21 +435,8 @@ function collectCurrentTurnOutputAttribution(ctx: RuntimeContext): {
     }
   }
 
-  const writtenBasenames = new Set<string>();
-  for (const resolvedPath of written) {
-    try {
-      const info = statSync(resolvedPath);
-      if (info.isFile() && info.size > 0) {
-        writtenBasenames.add(basename(resolvedPath).normalize('NFC').toLowerCase());
-      }
-    } catch {
-      // ignore non-existent written path
-    }
-  }
-
   return {
     written,
-    writtenBasenames,
     hasProducingAction: written.size > 0 || hasProducingToolCall || hasBackgroundWake,
     turnStartedAt,
   };
@@ -338,29 +452,35 @@ export async function stoppedFileSummary(
   if (ctx.channelGuest || !ctx.workingDirectory) return '';
   const names = namedDeliverableFiles(request).filter((name) => !isInputReferenceInRequest(request, name));
   if (names.length === 0) return '';
-  const { written, writtenBasenames, hasProducingAction, turnStartedAt } = collectCurrentTurnOutputAttribution(ctx);
+  const { written, hasProducingAction, turnStartedAt } = collectCurrentTurnOutputAttribution(ctx);
+  const resolvedRoot = resolve(ctx.workingDirectory).normalize('NFC');
+  const realRoot = safeRealpath(resolvedRoot);
   const trustFreshAttributed = options?.trustAttributedFreshDiskFiles === true;
   const lines = (await Promise.all(names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS).map(async name => {
     const file = resolve(ctx.workingDirectory, name);
-    const normalizedFile = file.normalize('NFC');
     const unverified = english ? 'not verified' : '未核实';
+    if (!isWithinDirectory(file, resolvedRoot)) {
+      if (reply.includes(name + ' · ')) return '';
+      return '- ' + name + ' · ' + unverified;
+    }
+    const normalizedFile = file.normalize('NFC');
+    const realFile = realRoot ? resolve(realRoot, name).normalize('NFC') : undefined;
     const stat = await lstat(file).catch(() => undefined);
     const existsNonEmpty = Boolean(stat?.isFile() && stat.size > 0);
-    const inWritten = written.has(normalizedFile) || writtenBasenames.has(name.normalize('NFC').toLowerCase());
+    const inWritten = written.has(normalizedFile) || (realFile !== undefined && written.has(realFile));
     const freshFromCurrentTurnProducer = trustFreshAttributed
       && existsNonEmpty
       && hasProducingAction
       && turnStartedAt !== undefined
       && (stat?.mtimeMs ?? 0) >= turnStartedAt;
-    if (trustFreshAttributed && (inWritten || freshFromCurrentTurnProducer) && (existsNonEmpty || writtenBasenames.has(name.normalize('NFC').toLowerCase()))) {
-      // 仅在具备本轮真实写入归属证据（本轮写入账/产物路径，或本轮执行过真实生成工具/后台任务且 mtimeMs >= turnStartedAt）时确认交付
+    if (trustFreshAttributed && existsNonEmpty && (inWritten || freshFromCurrentTurnProducer)) {
+      // 仅在目标规范路径真实落盘非空且具备本轮归属证据（本轮写入账/产物路径，或本轮执行过真实生成工具/后台任务且 mtimeMs >= turnStartedAt）时确认交付
       if (reply.includes(name)) return '';
       return '- [' + name + '](!open:' + name + ')';
     }
-    const alreadyCovered = reply.includes(name) && (inWritten || reply.includes(name + ' · '));
+    const alreadyCovered = reply.includes(name) && ((inWritten && existsNonEmpty) || reply.includes(name + ' · '));
     if (alreadyCovered) return '';
-    if (!inWritten) return '- ' + name + ' · ' + unverified;
-    if (!existsNonEmpty && !writtenBasenames.has(name.normalize('NFC').toLowerCase())) return '- ' + name + ' · ' + unverified;
+    if (!inWritten || !existsNonEmpty) return '- ' + name + ' · ' + unverified;
     return '- [' + name + '](!open:' + name + ') · ' + (english ? 'written, checks incomplete' : '已写入，未完成检查');
   }))).filter(Boolean);
   const missingOriginals = findMissingPriorTurnOriginals(ctx.messages, ctx.workingDirectory, request);
@@ -388,7 +508,7 @@ export function requestedOutputs(
     messages?: readonly Pick<Message, 'role' | 'content' | 'isMeta' | 'visibility'>[];
   },
 ): string {
-  const files = namedDeliverableFiles(request);
+  const files = namedDeliverableFiles(request).filter((name) => !isInputReferenceInRequest(request, name));
   const missingOriginals = options?.messages
     ? findMissingPriorTurnOriginals(options.messages, options.workingDirectory, request)
     : [];

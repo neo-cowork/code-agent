@@ -800,4 +800,84 @@ describe('foreground task-result wake', () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('R2-I4: PPT-05 real foregroundWake omits preserved input deck.pptx from wake checklist and passes deliverable gate', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { runDeliverableDiskCheckGate } = await import('../../../src/host/agent/runtime/deliverableDiskCheck');
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-wake-ppt05-'));
+    try {
+      const turnStart = Date.now() - 20_000;
+      const oldTime = new Date(turnStart - 120_000);
+      const freshTime = new Date(turnStart + 5_000);
+      const deckPath = path.join(tempDir, 'deck.pptx');
+      const repairedPath = path.join(tempDir, 'repaired.pptx');
+      fs.writeFileSync(deckPath, Buffer.from('PK\x03\x04deck-src'));
+      fs.utimesSync(deckPath, oldTime, oldTime);
+      fs.writeFileSync(repairedPath, Buffer.from('PK\x03\x04repaired-out'));
+      fs.utimesSync(repairedPath, freshTime, freshTime);
+
+      const originalUserRequest = '附件 deck.pptx 背景发白，请修成深蓝底并另存为 repaired.pptx，不要覆盖 deck.pptx。';
+      const delegatedInstruction = '修复当前工作目录中的 deck.pptx（3页夜跑赞助提案）。统一为深蓝背景，输出 repaired.pptx 到同一目录。不要覆盖 deck.pptx。';
+      const deps = dependencies();
+      vi.mocked(deps.loadSession).mockResolvedValue({
+        ...session,
+        workingDirectory: tempDir,
+        messages: [
+          { id: 'u-ppt-05', role: 'user', content: originalUserRequest, timestamp: turnStart },
+          {
+            id: 'a-delegate',
+            role: 'assistant',
+            content: '',
+            timestamp: turnStart + 1_000,
+            toolCalls: [{ id: 'tc-del', name: 'delegate_task', arguments: { title: '修复PPT', prompt: delegatedInstruction } }],
+          },
+          {
+            id: 't-delegate',
+            role: 'tool',
+            content: '',
+            timestamp: turnStart + 1_500,
+            toolResults: [{ toolCallId: 'tc-del', success: true, output: 'ok' }],
+          },
+        ],
+      });
+
+      await createForegroundWake(deps)({
+        ...task(),
+        prompt: delegatedInstruction,
+        createdAt: turnStart + 1_500,
+        resultText: '已将 3 页背景修复为深蓝，输出 repaired.pptx，未覆盖 deck.pptx。',
+        deliverableArtifacts: [
+          { artifactId: 'a-repaired', kind: 'document', role: 'deliverable', sourceTool: 'Bash', label: 'repaired.pptx', path: repairedPath },
+        ],
+      }, 'completed');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const [wakePrompt, , options, metadata] = sendMessage.mock.calls[0];
+      expect(wakePrompt).not.toContain('Check these filenames from the request: deck.pptx');
+      expect(options.deniedToolNames).toContain('delegate_task');
+
+      const gate = await runDeliverableDiskCheckGate({
+        workingDirectory: tempDir,
+        messages: [
+          { id: 'u-ppt-05', role: 'user', content: originalUserRequest, timestamp: turnStart },
+          {
+            id: 'u-wake',
+            role: 'user',
+            isMeta: true,
+            content: wakePrompt,
+            timestamp: turnStart + 10_000,
+            metadata,
+          },
+        ],
+        finalText: '已修复完成并另存为 `repaired.pptx`，原文件 `deck.pptx` 未修改。',
+        repairsUsed: 0,
+      });
+      expect(gate.action).toBe('pass');
+      expect(gate.missing).toEqual([]);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

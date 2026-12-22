@@ -1289,3 +1289,301 @@ it('does not treat preserved input file (不要覆盖 / 工作目录中的) as m
   });
   expect(gate.missing.some((item) => item.claim.claimed === 'deck.pptx')).toBe(false);
 });
+
+it('R2-I1: rejects same-basename file in subdirectory (preview/absent.mp4) when root absent.mp4 is requested', async () => {
+  const {
+    findMissingRequestedOutputsOnDisk,
+    reconcileFinalOutputs,
+  } = await import('../../../../src/host/agent/runtime/requestedOutputs');
+
+  mkdirSync(path.join(workRoot, 'preview'), { recursive: true });
+  const gamePath = path.join(workRoot, 'game.html');
+  const decoyPath = path.join(workRoot, 'preview', 'absent.mp4');
+  const turnStart = Date.now() - 200;
+  writeFileSync(gamePath, '<!doctype html><html><body><h1>Game</h1></body></html>');
+  writeFileSync(decoyPath, 'decoy-video-bytes');
+
+  const request = '请生成 game.html 和 absent.mp4 两件交付物。';
+  expect(findMissingRequestedOutputsOnDisk(request, workRoot, [gamePath, decoyPath], {
+    turnStartedAt: turnStart,
+    hasProducingAction: true,
+  })).toEqual(['absent.mp4']);
+
+  const runMessages = [
+    message({ role: 'user', content: request, timestamp: turnStart }),
+    message({
+      role: 'assistant',
+      content: '',
+      timestamp: turnStart + 20,
+      toolCalls: [
+        { id: 'tc-game', name: 'Write', arguments: { file_path: gamePath, content: '<html/>' } },
+        { id: 'tc-decoy', name: 'Write', arguments: { file_path: decoyPath, content: 'decoy' } },
+      ],
+    }),
+    message({
+      role: 'tool',
+      content: '',
+      timestamp: turnStart + 30,
+      toolResults: [
+        { toolCallId: 'tc-game', success: true, output: 'ok', metadata: { filePath: gamePath } },
+        { toolCallId: 'tc-decoy', success: true, output: 'ok', metadata: { filePath: decoyPath } },
+      ],
+    }),
+  ];
+
+  const gate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: runMessages,
+    finalText: '已生成 `game.html` 和 `absent.mp4`。',
+    repairsUsed: 0,
+  });
+  expect(gate.action).toBe('repair');
+  expect(gate.missing.some((item) => item.claim.claimed === 'absent.mp4' && item.kind === 'not_on_disk')).toBe(true);
+
+  const finalReply = message({
+    role: 'assistant',
+    content: '已交付 game.html 和 absent.mp4。',
+    timestamp: turnStart + 100,
+  });
+  await reconcileFinalOutputs(
+    {
+      workingDirectory: workRoot,
+      messages: runMessages,
+      nudgeManager: { getModifiedFiles: () => new Set(), getModifiedFilesSince: () => [gamePath, decoyPath] },
+    } as never,
+    finalReply,
+  );
+  expect(finalReply.content).toContain('- absent.mp4 · 未核实');
+  expect(finalReply.content).not.toContain('!open:absent.mp4');
+});
+
+it('R2-I1: rejects pre-existing file 1 second older than the user request even when claimed in the reply', async () => {
+  const { utimesSync } = await import('node:fs');
+  const { reconcileFinalOutputs } = await import('../../../../src/host/agent/runtime/requestedOutputs');
+
+  mkdirSync(workRoot, { recursive: true });
+  const turnStart = Date.now();
+  const oneSecondEarlier = new Date(turnStart - 1_000);
+  const stalePng = path.join(workRoot, 'moon.png');
+  const freshGame = path.join(workRoot, 'game.html');
+  writeFileSync(stalePng, Buffer.from('stale-png-bytes'));
+  utimesSync(stalePng, oneSecondEarlier, oneSecondEarlier);
+  writeFileSync(freshGame, '<!doctype html><html><body><h1>Game</h1></body></html>');
+  const afterStart = new Date(turnStart + 500);
+  utimesSync(freshGame, afterStart, afterStart);
+
+  const request = '请生成 game.html 和 moon.png 两件交付物。';
+  const runMessages = [
+    message({ role: 'user', content: request, timestamp: turnStart }),
+    message({
+      role: 'assistant',
+      content: '',
+      timestamp: turnStart + 100,
+      toolCalls: [{ id: 'tc-game', name: 'Write', arguments: { file_path: freshGame, content: '<html/>' } }],
+    }),
+    message({
+      role: 'tool',
+      content: '',
+      timestamp: turnStart + 200,
+      toolResults: [{ toolCallId: 'tc-game', success: true, output: 'ok', metadata: { filePath: freshGame } }],
+    }),
+  ];
+
+  const gate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: runMessages,
+    finalText: '已生成 `game.html` 和 `moon.png`。',
+    repairsUsed: 0,
+  });
+  expect(gate.action).toBe('repair');
+  expect(gate.missing.some((item) => item.claim.claimed === 'moon.png' && item.kind === 'not_on_disk')).toBe(true);
+
+  const finalReply = message({
+    role: 'assistant',
+    content: '已生成 game.html 和 moon.png。',
+    timestamp: turnStart + 600,
+  });
+  await reconcileFinalOutputs(
+    {
+      workingDirectory: workRoot,
+      messages: runMessages,
+      nudgeManager: { getModifiedFiles: () => new Set(), getModifiedFilesSince: () => [freshGame] },
+    } as never,
+    finalReply,
+  );
+  expect(finalReply.content).toContain('- moon.png · 未核实');
+  expect(finalReply.content).not.toContain('!open:moon.png');
+});
+
+it('I2-subpath: extracts relative subdirectory deliverable targets, excludes URLs/absolute/traversal, and gates dist/absent.mp4', async () => {
+  const { namedDeliverableFiles } = await import('../../../../src/host/agent/runtime/requestedOutputs');
+
+  expect(namedDeliverableFiles(
+    '请参考 https://cdn.example.com/a/ref.png、http://x.test/b.mp4、/tmp/abs/file.mp4、../escape.mp4 和 dist/../escape2.mp4，生成 game.html、dist/absent.mp4 和 ./out/poster.png。',
+  )).toEqual(['game.html', 'dist/absent.mp4', 'out/poster.png']);
+
+  mkdirSync(workRoot, { recursive: true });
+  const gamePath = path.join(workRoot, 'game.html');
+  const rootDecoy = path.join(workRoot, 'absent.mp4');
+  const turnStart = Date.now() - 200;
+  writeFileSync(gamePath, '<!doctype html><html><body><h1>Game</h1></body></html>');
+  writeFileSync(rootDecoy, 'wrong-location-video');
+
+  const request = '请生成 game.html 和 dist/absent.mp4 两件交付物。';
+  const runMessages = [
+    message({ role: 'user', content: request, timestamp: turnStart }),
+    message({
+      role: 'assistant',
+      content: '',
+      timestamp: turnStart + 20,
+      toolCalls: [
+        { id: 'tc-game', name: 'Write', arguments: { file_path: gamePath, content: '<html/>' } },
+        { id: 'tc-decoy', name: 'Write', arguments: { file_path: rootDecoy, content: 'wrong-location-video' } },
+      ],
+    }),
+    message({
+      role: 'tool',
+      content: '',
+      timestamp: turnStart + 30,
+      toolResults: [
+        { toolCallId: 'tc-game', success: true, output: 'ok', metadata: { filePath: gamePath } },
+        { toolCallId: 'tc-decoy', success: true, output: 'ok', metadata: { filePath: rootDecoy } },
+      ],
+    }),
+  ];
+
+  const gateMissing = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: runMessages,
+    finalText: '已生成 `game.html`。',
+    repairsUsed: 0,
+  });
+  expect(gateMissing.action).toBe('repair');
+  expect(gateMissing.missing.some(
+    (item) => item.claim.claimed === 'dist/absent.mp4'
+      && item.claim.resolved === path.resolve(workRoot, 'dist/absent.mp4')
+      && item.kind === 'not_on_disk',
+  )).toBe(true);
+
+  const targetPath = path.join(workRoot, 'dist', 'absent.mp4');
+  mkdirSync(path.dirname(targetPath), { recursive: true });
+  writeFileSync(targetPath, 'real-video-bytes');
+  const gatePass = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: [
+      ...runMessages,
+      message({
+        role: 'assistant',
+        content: '',
+        timestamp: turnStart + 50,
+        toolCalls: [{ id: 'tc-dist', name: 'Write', arguments: { file_path: targetPath, content: 'real-video-bytes' } }],
+      }),
+      message({
+        role: 'tool',
+        content: '',
+        timestamp: turnStart + 60,
+        toolResults: [{ toolCallId: 'tc-dist', success: true, output: 'ok', metadata: { filePath: targetPath } }],
+      }),
+    ],
+    finalText: '已生成 `game.html` 和 `dist/absent.mp4`。',
+    repairsUsed: 0,
+  });
+  expect(gatePass.action).toBe('pass');
+  expect(gatePass.missing).toEqual([]);
+});
+
+it('R2-I4: PPT-05 real 3-stage foreground wake replay passes with zero false missing on preserved deck.pptx', async () => {
+  const { utimesSync } = await import('node:fs');
+  const { requestedOutputs } = await import('../../../../src/host/agent/runtime/requestedOutputs');
+  const { TURN_OUTCOME } = await import('../../../../src/shared/constants/agent');
+
+  mkdirSync(workRoot, { recursive: true });
+  const turnStart = Date.now() - 20_000;
+  const oldTime = new Date(turnStart - 120_000);
+  const repairedTime = new Date(turnStart + 5_000);
+  const deckPath = path.join(workRoot, 'deck.pptx');
+  const repairedPath = path.join(workRoot, 'repaired.pptx');
+  writeFileSync(deckPath, Buffer.from('PK\x03\x04original-deck'));
+  utimesSync(deckPath, oldTime, oldTime);
+  writeFileSync(repairedPath, Buffer.from('PK\x03\x04repaired-deck'));
+  utimesSync(repairedPath, repairedTime, repairedTime);
+
+  const originalUserRequest = '附件 deck.pptx（3页夜跑赞助提案）背景位置不对导致文字发白看不清，请统一修复为深蓝背景并另存为 repaired.pptx，不要覆盖 deck.pptx。';
+  const delegatedInstruction = '修复当前工作目录中的 deck.pptx（3页夜跑赞助提案）。统一为深蓝背景，输出 repaired.pptx 到同一目录。不要覆盖 deck.pptx。';
+
+  // 1) requestedOutputs MUST filter out input file deck.pptx so foregroundWake never appends it to wake prompt
+  const checklistHint = requestedOutputs(originalUserRequest, { workingDirectory: workRoot });
+  expect(checklistHint).not.toContain('deck.pptx');
+
+  // 2) Full 3-stage replay (original user request + delegated task dispatch + foreground wake message)
+  const wakePromptText = [
+    '后台任务 修复夜跑赞助提案PPT 已完成，结果摘要：已修复 3 页背景位置并输出 repaired.pptx，原文件 deck.pptx 保持未修改。',
+    '（该后台任务已经结束，如有需要请基于结果直接汇报给用户。）',
+    checklistHint,
+  ].join('\n');
+
+  const messages: Message[] = [
+    message({ id: 'u-ppt-05', role: 'user', content: originalUserRequest, timestamp: turnStart }),
+    message({
+      id: 'a-delegate',
+      role: 'assistant',
+      content: '',
+      timestamp: turnStart + 1_000,
+      toolCalls: [{ id: 'tc-del', name: 'delegate_task', arguments: { title: '修复夜跑赞助提案PPT', prompt: delegatedInstruction } }],
+    }),
+    message({
+      id: 't-delegate',
+      role: 'tool',
+      content: '',
+      timestamp: turnStart + 1_500,
+      toolResults: [{ toolCallId: 'tc-del', success: true, output: '已派发后台任务' }],
+    }),
+    message({
+      id: 'u-wake-ppt-05',
+      role: 'user',
+      isMeta: true,
+      content: wakePromptText,
+      timestamp: turnStart + 10_000,
+      metadata: { relayedInput: { source: 'background-wake', taskId: 'task-ppt-05' } },
+    }),
+  ];
+
+  const gate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages,
+    finalText: '已将 3 页背景修复为深蓝并另存为 `repaired.pptx`，原文件 `deck.pptx` 未做修改。',
+    repairsUsed: 0,
+  });
+  expect(gate.action).toBe('pass');
+  expect(gate.missing).toEqual([]);
+  if (gate.action === 'pass') {
+    expect(gate.content).not.toContain('交付尚未完成');
+    expect(gate.content).not.toContain('deck.pptx（文件不存在）');
+  }
+
+  // 3) Defense-in-depth: even if a wake meta message carries a legacy "Check these filenames: deck.pptx, repaired.pptx." suffix,
+  //    deliverableDiskCheck skips the wake meta text and resolves activeRequestText from the real user request.
+  const legacyWakeMessages: Message[] = [
+    ...messages.slice(0, 3),
+    message({
+      id: 'u-wake-legacy',
+      role: 'user',
+      isMeta: true,
+      content: `${wakePromptText}\nCheck these filenames from the request: deck.pptx, repaired.pptx.`,
+      timestamp: turnStart + 10_000,
+      metadata: { relayedInput: { source: 'background-wake', taskId: 'task-ppt-05' } },
+    }),
+  ];
+  const legacyGate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: legacyWakeMessages,
+    finalText: '已另存为 `repaired.pptx`，原文件 `deck.pptx` 未修改。',
+    repairsUsed: TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS,
+  });
+  expect(legacyGate.action).toBe('pass');
+  expect(legacyGate.missing).toEqual([]);
+  if (legacyGate.action === 'pass') {
+    expect(legacyGate.content).not.toContain('交付尚未完成');
+    expect(legacyGate.content).not.toContain('deck.pptx（文件不存在）');
+  }
+});

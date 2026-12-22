@@ -33,8 +33,14 @@ import type { RunStartFileEvidence, WorkspaceSnapshot } from '../workspaceSnapsh
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
 import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
-import { findMissingRequestedOutputsOnDisk, isSubstituteOrProcessFileForRequest } from './requestedOutputs';
-import { readbackFileEvidence } from './fileEvidenceReadback';
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
+import { isBackgroundWakeMessage } from './backgroundWakeMessage';
+import { findMissingRequestedOutputsOnDisk, isCompletedBackgroundWake, isSubstituteOrProcessFileForRequest } from './requestedOutputs';
+import {
+  collectExplicitDirectWritePaths,
+  inspectFileEvidenceBoundary,
+  readbackFileEvidence,
+} from './fileEvidenceReadback';
 import {
   generateBoundaryNonce,
   stripBoundaryNonce,
@@ -175,6 +181,38 @@ function extractClaimedDeliverablePaths(text: string): string[] {
 
 function lastUserTimestamp(messages: readonly Message[]): number {
   return [...messages].reverse().find((message) => message.role === 'user')?.timestamp ?? 0;
+}
+
+function isInternalWakeUserMessage(message: Message): boolean {
+  return message.role === 'user'
+    && (isBackgroundWakeMessage(message) || message.metadata?.relayedInput?.source === 'background-wake');
+}
+
+function latestRealUserMessage(messages: readonly Message[]): Message | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (
+      message.role === 'user'
+      && !message.isMeta
+      && message.visibility !== 'rewound'
+      && typeof message.content === 'string'
+      && !isInternalWakeUserMessage(message)
+    ) {
+      return message;
+    }
+  }
+  return undefined;
+}
+
+function activeRequestAnchorTimestamp(messages: readonly Message[]): number {
+  const latestUser = currentMessages(messages).find((message) => message.role === 'user');
+  if (latestUser && isInternalWakeUserMessage(latestUser)) {
+    const realUser = latestRealUserMessage(messages);
+    if (realUser && typeof realUser.timestamp === 'number' && realUser.timestamp > 0) {
+      return realUser.timestamp;
+    }
+  }
+  return lastUserTimestamp(messages);
 }
 
 /** 与 postLaunchSignals.expandUserPath 同口径展开 ~——模型写 ~/Desktop/x.md 并声称时，不展开会误判 not_on_disk。 */
@@ -337,7 +375,17 @@ const NAMED_PRODUCING_TOOL = /\b(?:write_file|excel_generate|ExcelAutomate|ppt_g
 
 function latestCurrentUserText(messages: readonly Message[]): string {
   const latestUser = currentMessages(messages).find((message) => message.role === 'user');
-  return typeof latestUser?.content === 'string' ? latestUser.content.trim() : '';
+  if (!latestUser) return '';
+  if (isInternalWakeUserMessage(latestUser) || latestUser.isMeta) {
+    const realUser = latestRealUserMessage(messages);
+    if (realUser && typeof realUser.content === 'string' && realUser.content.trim()) {
+      return extractUserRequest(realUser.content).trim();
+    }
+    if (isInternalWakeUserMessage(latestUser)) {
+      return '';
+    }
+  }
+  return typeof latestUser.content === 'string' ? extractUserRequest(latestUser.content).trim() : '';
 }
 
 function hasConcreteFileFormat(text: string): boolean {
@@ -690,6 +738,8 @@ async function docxHasMarkdownResidue(filePath: string): Promise<boolean> {
  * IO 有界（ai-review #2007 Important）：最多处理 TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS
  * 条声称；回读总字节超过 TURN_OUTCOME.MAX_DELIVERABLE_READBACK_BYTES 后降级为 stat
  * 存在性检查（candidate 证据，无 digest）——幻觉拦截不降级，回读哈希降级。
+ * 工作区外路径（绝对越界、`..` 穿越、符号链接逃逸）在第一次文件内容读取之前拦截：
+ * 0 字节回读、不计算外部文件 SHA-256、证据状态记 `not_run`。
  * 存在且非空的文档/表格/演示/网页/数据类交付物再抽正文扫占位符（词表与扫描
  * 细节见 deliverablePlaceholderScan / placeholderMarkers），命中与缺漏同路进
  * missing——同一条补轮，不另起闸。
@@ -706,6 +756,10 @@ export async function checkDeliverablesOnDisk(
   let readbackBytes = 0;
   // written 来源的文件可能已被后续脚本删掉/为空：静默跳过，也不进返回的 claims 账。
   const skippedWritten = new Set<DeliverableClaim>();
+  const explicitDirectWrites = collectExplicitDirectWritePaths(
+    options?.messages,
+    (raw) => normalizeDeliverablePath(raw, workingDirectory),
+  );
 
   for (const claim of claims.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS)) {
     const candidates = [...new Set([claim.resolved, claim.resolved.normalize('NFD')])];
@@ -724,6 +778,27 @@ export async function checkDeliverablesOnDisk(
     if (stat.stat.size === 0) {
       if (claim.source === 'written') skippedWritten.add(claim);
       else missing.push({ claim, kind: 'empty' });
+      continue;
+    }
+    let boundary: ReturnType<typeof inspectFileEvidenceBoundary>;
+    try {
+      boundary = inspectFileEvidenceBoundary(stat.hit, workingDirectory);
+    } catch {
+      if (claim.source === 'written') skippedWritten.add(claim);
+      else missing.push({ claim, kind: 'not_on_disk' });
+      continue;
+    }
+    if (boundary.status === 'outside_workspace') {
+      logger.warn('Deliverable disk check blocked content readback outside workspace boundary', {
+        path: claim.resolved, canonicalPath: boundary.canonicalPath, isSymlink: boundary.isSymlink,
+      });
+      if (!seenRefs.has(boundary.canonicalPath)) {
+        seenRefs.add(boundary.canonicalPath);
+        evidenceRefs.push(makeEvidenceRef({ kind: 'file', ref: boundary.canonicalPath, source: 'deliverable_disk_check', state: 'not_run' }));
+      }
+      if (!boundary.isSymlink && explicitDirectWrites.has(claim.resolved)) {
+        scanned.push({ claimed: claim.claimed, resolved: claim.resolved, path: stat.hit, size: stat.stat.size });
+      }
       continue;
     }
     scanned.push({ claimed: claim.claimed, resolved: claim.resolved, path: stat.hit, size: stat.stat.size });
@@ -976,8 +1051,11 @@ function appendMissingNamedRequestedOutputs(
   if (!input.activeRequestText) return check;
   const touchedPaths = runTouchedPathValues(input.messages, input.nudgeManager, input.reported)
     .map((raw) => normalizeDeliverablePath(raw, input.workingDirectory));
-  const turnStartedAt = lastUserTimestamp(input.messages);
-  const hasProducingAction = runHasProducingActivity(input.messages) || nudgeTouchedPaths(input.messages, input.nudgeManager);
+  const turnStartedAt = activeRequestAnchorTimestamp(input.messages);
+  const latestUser = currentMessages(input.messages).find((message) => message.role === 'user');
+  const hasProducingAction = runHasProducingActivity(input.messages)
+    || nudgeTouchedPaths(input.messages, input.nudgeManager)
+    || Boolean(latestUser && isCompletedBackgroundWake(latestUser));
   const missingNamed = findMissingRequestedOutputsOnDisk(
     input.activeRequestText,
     input.workingDirectory,
@@ -1055,7 +1133,7 @@ export function appendRequestedNoneProduced(
           latestCurrentUserText(input.messages),
           input.workingDirectory,
           requestedFormat,
-          lastUserTimestamp(input.messages),
+          activeRequestAnchorTimestamp(input.messages),
         )
           ? 'named_file_written'
           : hasNoneProducedProducingPremise(input.messages, input.nudgeManager) ? 'missing' : 'no_producing_premise';

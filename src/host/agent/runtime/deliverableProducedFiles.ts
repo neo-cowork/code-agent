@@ -115,9 +115,9 @@ function collectReplyProducedPaths(input: ProducedFileInput & { finalText: strin
     sinceMs,
     forReplyArtifacts,
   })
-    // A reply can mention input files. The command collector's clock tolerance
-    // is too broad to decide which of those paths should get an artifact card.
-    .filter((file) => !forReplyArtifacts || file.mtimeMs >= sinceMs)
+    // A reply can mention input or pre-existing files. Never apply command-level
+    // clock tolerance to verbal mentions in the reply — require strict mtime >= sinceMs.
+    .filter((file) => file.mtimeMs >= sinceMs)
     .map((file) => file.path);
 }
 
@@ -195,17 +195,15 @@ export function namedRequestedFileWrittenThisTurn(text: string, workingDirectory
   const root = resolve(workingDirectory);
   for (const match of text.matchAll(re)) {
     const raw = match[1];
-    const base = raw.split(/[/\\:：]/).pop();
-    if (!base) continue;
-    const candidates = isAbsolute(raw) ? [resolve(raw), resolve(root, base)] : [resolve(root, base)];
-    for (const candidate of candidates) {
-      if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) continue;
-      try {
-        const info = statSync(candidate);
-        if (info.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt) return true;
-      } catch {
-        // 点名的文件还不在盘上。
-      }
+    const trimmed = /^[A-Za-z]:[\\/]/.test(raw) ? raw : raw.replace(/^.*[:：]/, '');
+    if (!trimmed) continue;
+    const candidate = isAbsolute(trimmed) ? resolve(trimmed) : resolve(root, trimmed);
+    if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) continue;
+    try {
+      const info = statSync(candidate);
+      if (info.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt) return true;
+    } catch {
+      // 点名的文件还不在盘上。
     }
   }
   return false;

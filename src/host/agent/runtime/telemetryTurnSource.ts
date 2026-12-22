@@ -41,6 +41,6 @@ export function resolveRuntimeTelemetryTurnSource(
   if (isBackgroundWakeMessage({ content: userMessage })) return 'wake';
   if (isDelegatedTaskPrompt(userMessage)) return 'delegated_task';
   if (ctx.auxiliaryRun) return 'background_task';
-  if (ctx.historyVisibility === 'meta') return 'meta';
+  if (ctx.historyVisibility === 'meta' || !userMessage.trim()) return 'meta';
   return 'user';
 }

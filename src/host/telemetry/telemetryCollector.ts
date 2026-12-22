@@ -314,13 +314,18 @@ export class TelemetryCollector {
       this.endTurn(sessionId, this.activeTurn.id!, '', undefined, undefined);
     }
 
+    const effectiveAgentId = agentId || 'main';
+    const resolvedTurnSource: import('../../shared/contract/telemetry').TelemetryTurnSource | undefined = turnSource
+      ?? (!userPrompt.trim()
+        ? (effectiveAgentId === 'main' || effectiveAgentId === 'cli' ? 'meta' : 'background_task')
+        : undefined);
     this.activeTurn = {
       id: turnId,
       sessionId,
       turnNumber,
       startTime: Date.now(),
       userPrompt,
-      agentId: agentId || 'main',
+      agentId: effectiveAgentId,
       userPromptTokens: Math.ceil(userPrompt.length / 3.5), // rough estimate
       hasAttachments: false,
       attachmentCount: 0,
@@ -336,7 +341,7 @@ export class TelemetryCollector {
       iterationCount: 1,
       turnType: parentTurnId ? 'iteration' : 'user',
       parentTurnId: parentTurnId ?? undefined,
-      ...(turnSource ? { turnSource } : {})
+      ...(resolvedTurnSource ? { turnSource: resolvedTurnSource } : {})
     };
 
     // Reset per-turn counters
@@ -574,12 +579,14 @@ export class TelemetryCollector {
     assistantResponse: string,
     thinking?: string,
     systemPromptHash?: string,
-    agentId?: string
+    agentId?: string,
+    fallbackTurnSource?: import('../../shared/contract/telemetry').TelemetryTurnSource,
   ): boolean {
     const key = this.detachedTurnKey(sessionId, turnId);
     const buffer = this.ensureDetachedTurnBuffer(sessionId, turnId, { agentId });
     const now = Date.now();
     this.closePendingDetachedToolCalls(buffer, now);
+    const resolvedTurnSource = buffer.turnSource ?? fallbackTurnSource;
     const recorded = this.recordDetachedTurn({
       sessionId,
       turnId,
@@ -590,7 +597,7 @@ export class TelemetryCollector {
       systemPromptHash,
       agentId: buffer.agentId ?? agentId,
       parentTurnId: buffer.parentTurnId,
-      ...(buffer.turnSource ? { turnSource: buffer.turnSource } : {}),
+      ...(resolvedTurnSource ? { turnSource: resolvedTurnSource } : {}),
       startTime: buffer.startTime,
       endTime: now,
       modelCalls: buffer.modelCalls,
@@ -789,6 +796,8 @@ export class TelemetryCollector {
     const totalOutput = modelCalls.reduce((sum, call) => sum + call.outputTokens, 0);
     const effectiveAgentId = input.agentId || 'subagent';
     const isMainLoopAgent = effectiveAgentId === 'main' || effectiveAgentId === 'cli';
+    const effectiveTurnSource: import('../../shared/contract/telemetry').TelemetryTurnSource = input.turnSource
+      ?? (isMainLoopAgent ? 'meta' : 'background_task');
     const turn: TelemetryTurn = {
       id: input.turnId,
       sessionId: input.sessionId,
@@ -821,7 +830,7 @@ export class TelemetryCollector {
       agentId: effectiveAgentId,
       turnType: isMainLoopAgent && !input.parentTurnId ? 'user' : 'iteration',
       parentTurnId: input.parentTurnId,
-      ...(input.turnSource ? { turnSource: input.turnSource } : {})
+      turnSource: effectiveTurnSource
     };
 
     this.storage.insertTurn(turn);
@@ -1040,16 +1049,25 @@ export class TelemetryCollector {
   createAdapter(sessionId: string, agentId?: string): TelemetryAdapter {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const collector = this;
+    const isMainAdapter = !agentId || agentId === 'main' || agentId === 'cli';
+    const turnSourcesByTurnId = new Map<string, import('../../shared/contract/telemetry').TelemetryTurnSource>();
+    let lastTurnSource: import('../../shared/contract/telemetry').TelemetryTurnSource | undefined;
     return {
       onTurnStart(turnId: string, turnNumber: number, userPrompt: string, parentTurnId?: string, turnSource?: import('../../shared/contract/telemetry').TelemetryTurnSource) {
-        collector.startTurn(sessionId, turnId, turnNumber, userPrompt, agentId, parentTurnId, turnSource);
+        const resolvedTurnSource: import('../../shared/contract/telemetry').TelemetryTurnSource | undefined = turnSource
+          ?? (!userPrompt.trim() ? (isMainAdapter ? 'meta' : 'background_task') : (!isMainAdapter ? 'background_task' : undefined));
+        if (resolvedTurnSource) {
+          turnSourcesByTurnId.set(turnId, resolvedTurnSource);
+          lastTurnSource = resolvedTurnSource;
+        }
+        collector.startTurn(sessionId, turnId, turnNumber, userPrompt, agentId, parentTurnId, resolvedTurnSource);
         if (!collector.hasActiveTurn(sessionId, turnId)) {
           collector.ensureDetachedTurnBuffer(sessionId, turnId, {
             turnNumber,
             userPrompt,
             agentId,
             parentTurnId,
-            ...(turnSource ? { turnSource } : {}),
+            ...(resolvedTurnSource ? { turnSource: resolvedTurnSource } : {}),
             startTime: Date.now()
           });
         }
@@ -1078,11 +1096,13 @@ export class TelemetryCollector {
         collector.recordDetachedToolCallEnd(sessionId, turnId, toolCallId, success, error, durationMs, output, metadata, agentId);
       },
       onTurnEnd(turnId: string, assistantResponse: string, thinking?: string, systemPromptHash?: string) {
+        const knownSource = turnSourcesByTurnId.get(turnId) ?? lastTurnSource;
+        turnSourcesByTurnId.delete(turnId);
         if (collector.hasActiveTurn(sessionId, turnId) || collector.hasDifferentActiveTurnInSession(sessionId, turnId)) {
           collector.endTurn(sessionId, turnId, assistantResponse, thinking, systemPromptHash);
           return;
         }
-        collector.endDetachedTurn(sessionId, turnId, assistantResponse, thinking, systemPromptHash, agentId);
+        collector.endDetachedTurn(sessionId, turnId, assistantResponse, thinking, systemPromptHash, agentId, knownSource);
       }
     };
   }
