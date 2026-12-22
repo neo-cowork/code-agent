@@ -107,7 +107,7 @@ export function DemoTrialPanel({ draft, conversationId, draftId, onBack, onClose
           const ok = verdict === 'ok';
           const actual = ok ? (row.kind === 'field' ? c.fieldOk : row.kind === 'click' ? c.clickOk :
             row.kind === 'navigation' ? c.navOk : c.rows) :
-            verdict === 'mismatch' && row.kind === 'field' ? c.fieldMismatch : c[verdict];
+            verdict === 'mismatch' ? (row.kind === 'field' ? c.fieldMismatch : c.rowMismatch) : c[verdict];
           return <tr key={n} className="border-t border-zinc-700/30 align-top break-words">
             <td className="p-2">{n}. {row.cells.action.text}</td>
             <td className="p-2">{row.kind === 'download' ? c.checkRows : row.cells.after.text}</td>

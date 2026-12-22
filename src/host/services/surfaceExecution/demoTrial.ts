@@ -128,15 +128,26 @@ export async function replayDemo(page: Page, draft: DemoDraft, dir: string, valu
             el.selectedOptions[0]?.text : (el as HTMLInputElement).value);
           if (actual !== text) return { step, verdict: 'mismatch' };
         } else {
-          const before = await page.evaluate(() => document.body.innerHTML);
+          // Keep DOM contents in the page. Detect even a re-render of identical rows.
+          const changes = await page.evaluateHandle(() => {
+            let changed = false;
+            const observer = new MutationObserver(() => { changed = true; });
+            observer.observe(document.body, { subtree: true, attributes: true, childList: true, characterData: true });
+            return { changed: () => changed, stop: () => observer.disconnect() };
+          });
           const sent = requests;
           const blocked = result.intercepted;
           const nav = navigations;
           const files = downloads.length;
-          await handle.click({ timeout });
-          const responded = await until(async () => unsafe || requests > sent || navigations > nav ||
-            downloads.length > files || await page.evaluate(() => document.body.innerHTML) !== before);
-          if (!responded) return { step, verdict: 'noResponse' };
+          try {
+            await handle.click({ timeout });
+            const responded = await until(async () => unsafe || requests > sent || navigations > nav ||
+              downloads.length > files || await changes.evaluate(watch => watch.changed()));
+            if (!responded) return { step, verdict: 'noResponse' };
+          } finally {
+            await changes.evaluate(watch => watch.stop()).catch(() => undefined);
+            await changes.dispose();
+          }
           if (requests > sent && requests - sent === result.intercepted - blocked) return { step, verdict: 'intercepted' };
         }
       } finally {
@@ -147,10 +158,16 @@ export async function replayDemo(page: Page, draft: DemoDraft, dir: string, valu
   }
 
   const context = page.context();
+  // Playwright's WebSocket routes cannot be removed individually. Keep the
+  // network block scoped to this page and to this disposable CDP session.
+  const network = await context.newCDPSession(page);
   page.on('download', download).on('websocket', stop).on('framenavigated', navigate);
   context.on('page', stop).on('serviceworker', stop);
   try {
     await page.route('**/*', route);
+    network.on('Network.webSocketCreated', stop);
+    await network.send('Network.enable');
+    await network.send('Network.setBlockedURLs', { urls: ['ws://*', 'wss://*'] });
     if (!await isolated()) return { ...result, error: 'DEMO_UNSAFE' };
     await mkdir(folder);
     for (const [index, row] of draft.steps.entries()) {
@@ -172,6 +189,10 @@ export async function replayDemo(page: Page, draft: DemoDraft, dir: string, valu
   } finally {
     page.off('download', download).off('websocket', stop).off('framenavigated', navigate);
     context.off('page', stop).off('serviceworker', stop);
-    await page.unroute('**/*', route);
+    try {
+      await page.unroute('**/*', route);
+    } finally {
+      await network.detach();
+    }
   }
 }

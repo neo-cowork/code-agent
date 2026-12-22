@@ -86,7 +86,7 @@ export function DemoDraftEditor({ conversationId, recordingId, draftId, onSaved,
     footer={<div className="flex w-full items-center gap-3 text-xs">
       <div className="min-w-0 flex-1">
         {draft && <p data-testid="demo-readiness" role="status" className="font-medium break-words">
-          {!draft.steps.length ? c.empty : !missing.length ? c.complete :
+          {!draft.siteOrigin ? c.missingSite : !draft.steps.length ? c.empty : !missing.length ? c.complete :
             [(missing.length === 1 ? c.one : c.left.replace('{n}', String(missing.length))), ...labels].join(' · ')}
         </p>}
         {error ? <p role="alert">{c.error}</p> :

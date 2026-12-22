@@ -47,7 +47,8 @@ async function setup() {
   const payload = { conversationId, draftId };
   document.body.innerHTML = '<main><button aria-label="Export">Export</button><input type="date" aria-label="Date"><button aria-label="Send">Send</button>' +
     '<table><tbody>' + '<tr><td>row</td></tr>'.repeat(9) + '</tbody></table></main>';
-  const context = new EventEmitter();
+  const network = Object.assign(new EventEmitter(), { send: vi.fn(), detach: vi.fn() });
+  const context = Object.assign(new EventEmitter(), { newCDPSession: async () => network });
   const abort = vi.fn();
   const fallback = vi.fn();
   let route: (r: Route) => Promise<void>;
@@ -60,7 +61,7 @@ async function setup() {
     evaluateHandle: (fn: (arg: unknown) => unknown, arg: unknown) => {
       const result = fn(arg);
       return {
-        dispose: vi.fn(), evaluate: (f: typeof fn) => f(result),
+        dispose: vi.fn(), evaluate: async (f: typeof fn) => f(result),
         evaluateHandle: (f: (r: unknown) => HTMLInputElement) => {
           const el = f(result);
           return {
@@ -91,7 +92,7 @@ async function setup() {
   const run = () => demoRoutes.demoTrial(ctx, payload);
   expect((await run()).error).toBe('DEMO_NO_TAB');
   await service.dispatchUserInput({ conversationId, workspace: config.root, input: { kind: 'wheel', deltaX: 0, deltaY: 1 } });
-  return { run, page, settings, abort, fallback, draftId, service, payload, ctx, draft: saved.draft,
+  return { run, page, network, settings, abort, fallback, draftId, service, payload, ctx, draft: saved.draft,
     confirm: () => confirmSkillDraft(draftId), dir: join(getSkillDraftsDir(), draftId) };
 }
 
@@ -122,13 +123,21 @@ it('stops at duplicate export and invalidates an earlier pass', async () => {
 });
 
 it('stops on a missing row and refuses wrong site, recording and lost isolation', async () => {
-  const { settings, run, confirm, service, page } = await setup();
+  const { settings, run, confirm, service, page, network } = await setup();
   settings.rows--;
   expect((await run()).results.at(-1)).toMatchObject({ verdict: 'mismatch', pageRows: 9, fileRows: 8 });
   expect((await confirm()).error).toBe('DEMO_TRIAL_REQUIRED');
   settings.socket = true;
   expect((await run()).results.at(-1)?.verdict).toBe('unsafe');
   expect(page.unroute).toHaveBeenCalledTimes(2);
+  expect(network.detach).toHaveBeenCalledTimes(2);
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { controller: {} } });
+  try {
+    expect((await run()).error).toBe('DEMO_UNSAFE');
+    expect(page.unroute).toHaveBeenCalledTimes(3);
+  } finally {
+    Reflect.deleteProperty(navigator, 'serviceWorker');
+  }
   settings.origin = 'https://other.example';
   expect((await run()).error).toBe('DEMO_WRONG_SITE');
   service.demo('sample', 'start');
