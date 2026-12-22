@@ -8,6 +8,8 @@ type Face = { allowedToolNames?: string[]; foregroundToolFace?: boolean };
 
 export function foregroundPageCases(baseUrl: () => string, mockRun: ReturnType<typeof vi.fn>, config: () => Face) {
   it.each([
+    ['What is the date of publication on https://example.com?', 'https://example.com'],
+    ['What is the name of the author of https://example.com?', 'https://example.com'],
     ['看看 https://example.com 的标题和第一段', 'https://example.com'],
     ['What is the first paragraph of https://example.com?', 'https://example.com'],
     ['请问 https://example.com/的士服务 的标题是什么？', 'https://example.com/的士服务'],
@@ -22,7 +24,7 @@ export function foregroundPageCases(baseUrl: () => string, mockRun: ReturnType<t
     expect(response.ok).toBe(true);
     const desktop = withSessionCommandCenterBrain(undefined, prompt);
     const outbound = vi.fn<typeof fetch>().mockImplementation(async () => new Response(
-      '<title>Page title</title><p>First paragraph.</p>', { headers: { 'content-type': 'text/html' } },
+      '<title>Page title</title><p>First paragraph.</p><p>Published 2026-12-20 by Alex Example</p>', { headers: { 'content-type': 'text/html' } },
     ));
     vi.stubGlobal('fetch', outbound);
     try {
@@ -41,6 +43,7 @@ export function foregroundPageCases(baseUrl: () => string, mockRun: ReturnType<t
         const result = await read(url);
         expect(result).toMatchObject({ success: true, output: expect.stringContaining('Title: Page title') });
         expect(result.output).toContain('First paragraph.');
+        expect(result.output).toContain('Published 2026-12-20 by Alex Example');
         expect(outbound).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ redirect: 'manual' }));
         outbound.mockClear();
         expect(getSessionCommandCenter().list(sessionId)).toHaveLength(0);

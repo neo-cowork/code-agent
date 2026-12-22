@@ -11,6 +11,8 @@ import { VOICE_TOOL_DEFINITIONS } from '../../../src/host/services/voice/voiceTo
 
 const url = 'https://example.com';
 it.each([
+  'What is the date of publication on https://example.com?',
+  'What is the name of the author of https://example.com?',
   'Show me the title and the opening sentence of https://example.com',
   '请引用 https://example.com 的第二段。', 'https://example.com 的第一段写了什么？',
   'What does the second paragraph of https://example.com say?',
@@ -32,6 +34,7 @@ it.each([
 );
 
 it.each([
+  'What is the name of the author of https://example.com and sign in for me',
   '请问 https://example.com 的标题是什么，再点击登录', '请问能否调研 https://example.com 和其他网站？',
   '请问 https://example.com 和 https://example.org 的标题是什么？', '请问 http://localhost/ 的标题是什么？',
   '看看 https://example.com 的标题和所有子页面的第一段',

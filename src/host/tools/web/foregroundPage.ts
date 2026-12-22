@@ -8,7 +8,8 @@ const EN_LINK = String.raw`(?:(?:this|the) )?(?:(?:web ?)?page |article |link |u
 // cannot occupy a field slot, even after a valid first item.
 const EN_PASSAGE = String.raw`(?:(?:first|second|third|last|opening|closing|[0-9]+(?:st|nd|rd|th)) )?(?:paragraph|sentence|line|section)`;
 const EN_FIELD = String.raw`(?:(?:the|its|a|this page's|the page's) )?(?:(?:web ?)?page |article |site )?`
-  + `(?:title|headline|heading|author|date|summary|main points|key points|publication date|${EN_PASSAGE})`;
+  + `(?:title|headline|heading|(?:name of (?:the )?)?author|date(?: of (?:the )?publication)?|publication date|`
+  + `summary|main points|key points|${EN_PASSAGE})`;
 const EN_FIELDS = `${EN_FIELD}(?: (?:and|&) ${EN_FIELD})*`;
 const EN_FIELD_ASK = String.raw`(?:(?:tell|give|show) me|what(?: is|'s| are)|find|extract|quote|read|summari[sz]e) ${EN_FIELDS}`;
 const EN_ASK = String.raw`(?:${EN_FIELD_ASK}|summari[sz]e (?:it|this|the (?:page|article))`
