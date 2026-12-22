@@ -349,6 +349,7 @@ function defineTargets(isDev: boolean): Record<string, BuildTarget> {
       name: 'Test Runner',
       entry: 'scripts/real-test-entry.ts',
       outfile: 'dist/test-runner.cjs',
+      postBuild: () => buildBrowserHost('dist', isDev),
       format: 'cjs',
       external: NATIVE_EXTERNALS,
       alias: BUILD_ALIAS,
