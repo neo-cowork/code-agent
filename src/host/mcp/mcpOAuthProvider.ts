@@ -1,5 +1,7 @@
 import { randomInt } from 'node:crypto';
 import {
+  OAuthError,
+  OAuthErrorCode,
   UnauthorizedError,
   type OAuthClientProvider,
   type OAuthDiscoveryState,
@@ -14,6 +16,7 @@ import { getMcpOAuthCoordinator, type McpOAuthCallbackResult, type McpOAuthCoord
 import { MCP_OAUTH_CLIENT_METADATA_URL } from '../../shared/constants';
 import { createLogger } from '../services/infra/logger';
 import { oauthLoopbackPortOf, oauthLoopbackRedirectUrl } from '../connectors/oauth/oauthCoordinator';
+import { OAUTH_LOOPBACK_REDIRECT } from '../../shared/constants/oauthLoopback';
 
 const PRODUCT_CLIENT_NAME = 'Agent Neo';
 const logger = createLogger('McpOAuthProvider', { lane: 'mcp' });
@@ -31,18 +34,39 @@ type McpOAuthStorageKey = `mcp-oauth:${string}:${string}`;
 type McpOAuthCredentialScope = 'all' | 'client' | 'tokens' | 'verifier' | 'discovery';
 type NativeOAuthClientMetadata = OAuthClientMetadata & { application_type: 'native' };
 
+interface RegistrationAttempt {
+  key: McpOAuthStorageKey;
+  previous: string;
+  tokens: string | undefined;
+  client?: OAuthClientInformationMixed;
+  /** Listener still waiting for this attempt's callback; cleared once it settles. */
+  flowId?: string;
+}
+
+// A transport retry can join the same listener while consent is still pending. Holds only
+// attempts whose new client is already stored: a failed registration must not block the retry.
+const pendingRegistrations = new Map<string, RegistrationAttempt>();
+
 export interface McpOAuthProviderOptions {
   serverIdentity: string;
   serverName: string;
   redirectUrl: () => string;
   state: () => string | Promise<string>;
   onRedirectToAuthorization: (authUrl: URL) => void | Promise<void>;
+  allowInteractiveRedirect?: () => boolean;
   beforeClientMetadata?: () => void | Promise<void>;
   onSaveTokens?: (tokens: OAuthTokens) => void;
   onInvalidateTokens?: () => void;
 }
 
 export class McpOAuthProvider implements OAuthClientProvider {
+  // SDK v2 shallow-copies metadata before discovery. Keep the array shared until
+  // clientInformation has bound the listener and registration can actually run.
+  private readonly redirects: string[] = [];
+  private readonly allowInteractiveRedirect: () => boolean;
+  private replacement: RegistrationAttempt | undefined;
+  private cancelled = false;
+  private rejectedTokens: string | undefined;
   private readonly serverIdentity: string;
   private readonly redirectUrlResolver: () => string;
   private readonly stateResolver: () => string | Promise<string>;
@@ -57,6 +81,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
       throw new Error('MCP OAuth serverIdentity is required');
     }
 
+    this.allowInteractiveRedirect = options.allowInteractiveRedirect ?? (() => true);
     this.serverIdentity = options.serverIdentity;
     this.redirectUrlResolver = options.redirectUrl;
     this.stateResolver = options.state;
@@ -72,8 +97,9 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   get clientMetadata(): NativeOAuthClientMetadata {
+    this.redirects[0] = this.redirectUrl;
     return {
-      redirect_uris: [this.redirectUrl],
+      redirect_uris: this.redirects,
       client_name: PRODUCT_CLIENT_NAME,
       application_type: 'native',
       token_endpoint_auth_method: 'none',
@@ -91,10 +117,19 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   clientInformation(): OAuthClientInformationMixed | undefined | Promise<OAuthClientInformationMixed | undefined> {
-    const clientInformation = this.readUsableClientInformation();
-    if (clientInformation || !this.beforeClientMetadata) return clientInformation;
+    const clientInformation = this.readClientInformation();
+    if (!this.beforeClientMetadata || (clientInformation && !this.rejectedTokens)) return clientInformation;
 
-    return Promise.resolve(this.beforeClientMetadata()).then(() => this.readUsableClientInformation());
+    return Promise.resolve(this.beforeClientMetadata()).then(() => {
+      this.redirects[0] = this.redirectUrl;
+      if (this.rejectedTokens) {
+        const key = this.keyFor('tokens');
+        if (this.secureStorage.get(key) !== this.rejectedTokens) throw new UnauthorizedError('OAuth credentials changed during refresh');
+        if (!this.replacement) this.secureStorage.delete(key);
+        this.rejectedTokens = undefined;
+      }
+      return this.readClientInformation();
+    });
   }
 
   /**
@@ -102,13 +137,73 @@ export class McpOAuthProvider implements OAuthClientProvider {
    * 所以回环监听要固定在这个端口上。CIMD 客户端与旧占位登记没有可用值，返回 undefined。
    */
   registeredLoopbackRedirectUrl(): string | undefined {
-    const clientInformation = this.readClientInformation();
-    const redirectUris = clientInformation && 'redirect_uris' in clientInformation
-      ? clientInformation.redirect_uris
-      : undefined;
-    return Array.isArray(redirectUris)
-      ? redirectUris.find((uri): uri is string => typeof uri === 'string' && oauthLoopbackPortOf(uri) !== undefined)
-      : undefined;
+    return this.registeredRedirects().find(uri => oauthLoopbackPortOf(uri) !== undefined);
+  }
+
+  private registeredRedirects(): string[] {
+    const client = this.readClientInformation();
+    const uris = client && 'redirect_uris' in client ? client.redirect_uris : undefined;
+    return Array.isArray(uris) ? uris : [];
+  }
+
+  checkRegistration(flow: McpOAuthFlow, coordinator: McpOAuthCoordinator, phase: 'registration' | 'authorize'): void {
+    const key = this.clientInformationKey(flow.authorizationServerIssuer);
+    const pending = pendingRegistrations.get(flow.flowId);
+    if (!this.replacement && pending) {
+      if (pending.key !== key || !pending.client || this.secureStorage.get(key) !== JSON.stringify(pending.client)) {
+        throw new UnauthorizedError('OAuth replacement registration unavailable');
+      }
+      this.trackRegistration(flow, coordinator, pending);
+    }
+    const uris = this.registeredRedirects();
+    if (!uris.length || uris.includes(flow.redirectUrl) || uris.includes(OAUTH_LOOPBACK_REDIRECT.address())) return;
+    if (this.replacement || this.cancelled) throw new UnauthorizedError('OAuth redirect URI mismatch after registration');
+
+    const previous = this.secureStorage.get(key);
+    if (!previous) throw new UnauthorizedError('OAuth registration changed during sign-in');
+    const legacy = uris.includes(LEGACY_PENDING_REDIRECT_URL);
+    logger.warn(legacy
+      ? 'Discarding MCP OAuth client registered with the legacy pending redirect; registering again'
+      : 'Re-registering MCP OAuth client for bound loopback port', {
+      reason: legacy ? 'legacy-pending-redirect' : 'pinned-loopback-port-unavailable',
+    });
+
+    // Hide the old pair from the SDK retry without deleting it during network I/O.
+    const attempt: RegistrationAttempt = { key, previous, tokens: this.secureStorage.get(this.keyFor('tokens')) };
+    this.trackRegistration(flow, coordinator, attempt);
+    if (phase === 'authorize') throw new OAuthError(OAuthErrorCode.InvalidClient, 'OAuth redirect URI mismatch');
+  }
+
+  private trackRegistration(flow: McpOAuthFlow, coordinator: McpOAuthCoordinator, attempt: RegistrationAttempt): void {
+    this.replacement = attempt;
+    const callback = coordinator.waitForCallback?.(flow.flowId);
+    if (!callback) return;
+    attempt.flowId = flow.flowId;
+    const restore = () => {
+      attempt.flowId = undefined;
+      if (pendingRegistrations.get(flow.flowId) === attempt) pendingRegistrations.delete(flow.flowId);
+      this.restoreRegistration(attempt);
+    };
+    // Even a successful callback can fail at token exchange. Keep the replacement
+    // in memory for finishAuth, and commit it only when saveTokens succeeds.
+    void callback.then(
+      restore,
+      () => {
+        restore();
+        if (this.replacement === attempt) {
+          this.replacement = undefined;
+          this.cancelled = true;
+        }
+      },
+    );
+  }
+
+  private restoreRegistration(attempt: RegistrationAttempt): void {
+    if (this.replacement === attempt && attempt.client && this.secureStorage.get(attempt.key) === JSON.stringify(attempt.client)
+      && this.secureStorage.get(this.keyFor('tokens')) === undefined) {
+      this.secureStorage.set(attempt.key, attempt.previous);
+      if (attempt.tokens !== undefined) this.secureStorage.set(this.keyFor('tokens'), attempt.tokens);
+    }
   }
 
   saveClientInformation(clientInformation: OAuthClientInformationMixed): void {
@@ -116,26 +211,71 @@ export class McpOAuthProvider implements OAuthClientProvider {
     if (!issuer) {
       throw new Error('MCP OAuth authorization server issuer is not available');
     }
+    if (this.cancelled) throw new UnauthorizedError('OAuth registration cancelled');
     const registration =
       clientInformation.client_id === this.clientMetadataUrl
         ? 'client-metadata-document'
         : this.readClientInformation() !== undefined
           ? 'stored-reused'
           : 'dynamic-registration';
+    // The SDK stamps pre-upgrade registrations on read. Leave the original
+    // bytes intact while the pending redirect may still be refreshed or replaced.
+    if (registration === 'stored-reused' && this.beforeClientMetadata && this.registeredRedirects().length
+      && this.readClientInformation()?.client_id === clientInformation.client_id) return;
     logger.info('Saving MCP OAuth client information', { issuer, registration });
+    if (this.replacement) {
+      if (this.replacement.key !== this.clientInformationKey(issuer)) throw new UnauthorizedError('OAuth issuer changed');
+      this.replacement.client = clientInformation;
+      return;
+    }
+    if (!this.allowInteractiveRedirect()) return;
     this.secureStorage.set(this.clientInformationKey(issuer), JSON.stringify(clientInformation));
   }
 
   tokens(): OAuthTokens | undefined {
-    return this.readJson<OAuthTokens>('tokens');
+    return this.replacement || this.rejectedTokens ? undefined : this.readJson<OAuthTokens>('tokens');
   }
 
   saveTokens(tokens: OAuthTokens): void {
-    this.writeJson('tokens', tokens);
+    if (this.cancelled) throw new UnauthorizedError('OAuth registration cancelled');
+    // SDK issuer stamping is not a refresh or a completed sign-in.
+    const existing = this.beforeClientMetadata && this.tokens();
+    if (existing && !('issuer' in existing) && 'issuer' in tokens
+      && JSON.stringify({ ...existing, issuer: tokens.issuer }) === JSON.stringify(tokens)) return;
+    this.publishRegistration();
+    try {
+      this.writeJson('tokens', tokens);
+    } catch (error) {
+      if (this.replacement) this.restoreRegistration(this.replacement);
+      throw error;
+    }
+    this.replacement = undefined;
+    this.rejectedTokens = undefined;
     this.onSaveTokens?.(tokens);
   }
 
+  private publishRegistration(): void {
+    const attempt = this.replacement;
+    if (!attempt) return;
+    const issuer = this.authorizationServerIssuer();
+    if (!attempt.client || !issuer || attempt.key !== this.clientInformationKey(issuer)) {
+      throw new UnauthorizedError('OAuth replacement registration missing or issuer changed');
+    }
+    const stored = this.secureStorage.get(attempt.key);
+    const next = JSON.stringify(attempt.client);
+    const tokensKey = this.keyFor('tokens');
+    const tokens = this.secureStorage.get(tokensKey);
+    if (stored === next && tokens === undefined) return;
+    if (stored !== attempt.previous || tokens !== attempt.tokens) {
+      throw new UnauthorizedError('OAuth credentials changed during sign-in');
+    }
+    this.secureStorage.set(attempt.key, next);
+    if (tokens !== undefined) this.secureStorage.delete(tokensKey);
+    if (attempt.flowId) pendingRegistrations.set(attempt.flowId, attempt);
+  }
+
   redirectToAuthorization(authorizationUrl: URL): void | Promise<void> {
+    this.publishRegistration();
     return this.redirectHandler(authorizationUrl);
   }
 
@@ -170,6 +310,20 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   invalidateCredentials(scope: McpOAuthCredentialScope): void {
+    if (scope === 'client' || scope === 'tokens') {
+      if (!this.allowInteractiveRedirect()) {
+        if (scope === 'tokens') this.onInvalidateTokens?.();
+        throw new UnauthorizedError('Interactive OAuth recovery deferred');
+      }
+      if (this.replacement || this.cancelled) return;
+      // invalid_grant consumes the SDK's only retry. On that pass bind and
+      // validate before returning clientInformation, while DCR is still possible.
+      if (scope === 'tokens' && this.beforeClientMetadata && this.tokens()?.refresh_token && this.readClientInformation()) {
+        this.rejectedTokens = this.secureStorage.get(this.keyFor('tokens'));
+        this.onInvalidateTokens?.();
+        return;
+      }
+    }
     const issuer = this.authorizationServerIssuer();
     const kinds = scope === 'all' ? ['tokens', 'client-info', 'code-verifier', 'discovery'] as const : [this.kindForScope(scope)];
     for (const kind of kinds) {
@@ -216,32 +370,10 @@ export class McpOAuthProvider implements OAuthClientProvider {
     return `mcp-oauth:${this.serverIdentity}:issuer:${encodeURIComponent(issuer)}:client-info`;
   }
 
-  /**
-   * 旧占位地址登记的客户端一走交互授权就会被严格比对的授权方拒绝：丢掉它，让 SDK 按真实回调地址重新登记。
-   * SDK 只在令牌被拒（401/403）、没有令牌或回调换码时才读客户端信息；令牌仍有效的普通重连根本不走到这里。
-   * 只有带 refresh_token 时 SDK 会先静默刷新（不带 redirect_uri，旧登记仍可用），所以只在这时保留它；
-   * 否则下一步必然是 /authorize——过期或被撤销的旧令牌还在存储里也一样。
-   */
-  private readUsableClientInformation(): OAuthClientInformationMixed | undefined {
-    const clientInformation = this.readClientInformation();
-    const redirectUris = clientInformation && 'redirect_uris' in clientInformation
-      ? clientInformation.redirect_uris
-      : undefined;
-    if (!Array.isArray(redirectUris) || !redirectUris.includes(LEGACY_PENDING_REDIRECT_URL) || this.tokens()?.refresh_token) {
-      return clientInformation;
-    }
-    const issuer = this.authorizationServerIssuer();
-    logger.warn('Discarding MCP OAuth client registered with the legacy pending redirect; registering again', {
-      issuer,
-      reason: 'legacy-pending-redirect',
-    });
-    if (issuer) this.secureStorage.delete(this.clientInformationKey(issuer));
-    return undefined;
-  }
-
   private readClientInformation(): OAuthClientInformationMixed | undefined {
     const issuer = this.authorizationServerIssuer();
     if (!issuer) return undefined;
+    if (this.replacement?.key === this.clientInformationKey(issuer)) return this.replacement.client;
     const raw = this.secureStorage.get(this.clientInformationKey(issuer));
     if (!raw) return undefined;
 
@@ -314,7 +446,7 @@ export function createOAuthProviderForServer(
     try {
       activeFlow = await coordinator.beginFlow({ ...flowInput, loopbackPort });
     } catch (error) {
-      // 端口被别的程序占了：退回随机端口能继续，但与已登记地址不一致，严格比对的授权方会拒绝。
+      // Keep the random listener open across the SDK retry.
       logger.warn('MCP OAuth pinned loopback port is unavailable; falling back to a random port', {
         serverName: config.name,
         loopbackPort,
@@ -327,12 +459,14 @@ export function createOAuthProviderForServer(
       coordinator.cancelFlow(activeFlow.flowId);
       options.enableSignal.throwIfAborted();
     }
+    pinnedRedirectUrl = activeFlow.redirectUrl;
     return activeFlow;
   };
 
   const provider: McpOAuthProvider = new McpOAuthProvider({
     serverIdentity,
     serverName: config.name,
+    ...(options?.allowInteractiveRedirect ? { allowInteractiveRedirect: options.allowInteractiveRedirect } : {}),
     redirectUrl: () => {
       return (
         activeFlow?.redirectUrl ??
@@ -344,13 +478,15 @@ export function createOAuthProviderForServer(
       if (options?.allowInteractiveRedirect && !options.allowInteractiveRedirect()) {
         throw new UnauthorizedError('Interactive OAuth authorization deferred until user initiates sign-in');
       }
-      return (await ensureFlow(provider.authorizationServerIssuer())).state;
+      const flow = await ensureFlow(provider.authorizationServerIssuer());
+      provider.checkRegistration(flow, coordinator, 'authorize');
+      return flow.state;
     },
     onRedirectToAuthorization: async (authUrl) => {
       if (options?.allowInteractiveRedirect && !options.allowInteractiveRedirect()) {
         throw new UnauthorizedError('Interactive OAuth authorization deferred until user initiates sign-in');
       }
-      const flow = await ensureFlow(provider.authorizationServerIssuer());
+      const flow = activeFlow ?? await ensureFlow(provider.authorizationServerIssuer());
       options?.onAuthorizationStarted?.(coordinator.waitForCallback(flow.flowId));
       await coordinator.handleAuthorizationRedirect({
         serverIdentity,
@@ -362,7 +498,8 @@ export function createOAuthProviderForServer(
       if (options?.allowInteractiveRedirect && !options.allowInteractiveRedirect()) {
         throw new UnauthorizedError('Interactive OAuth registration deferred until user initiates sign-in');
       }
-      await ensureFlow(provider.authorizationServerIssuer());
+      const flow = await ensureFlow(provider.authorizationServerIssuer());
+      provider.checkRegistration(flow, coordinator, 'registration');
     },
     ...(options?.onSaveTokens ? { onSaveTokens: options.onSaveTokens } : {}),
     ...(options?.onInvalidateTokens ? { onInvalidateTokens: options.onInvalidateTokens } : {}),

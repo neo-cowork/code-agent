@@ -1,5 +1,15 @@
+import type { RuntimeContext } from './runtimeContext';
+
 // 后台任务终态唤醒消息的识别：宿主注入的隐藏用户消息，正文是子任务结果，不是用户自己的请求。
 // 判据必须只认唤醒消息本身，不能按 isMeta 一刀切（后台任务指令、改道、循环、计划执行也是 isMeta）。
+
+/**
+ * 这一轮是后台任务结束后的隐藏汇报轮：本轮输入是 foregroundWake 落库的 relayedInput 'background-wake'。
+ * 开跑 prompt 已被 turnSystemContext 包装，不能按正文判；同 interruptedAssistantMessage 取本轮最后一条 user。
+ */
+export function isBackgroundWakeRun(ctx: Pick<RuntimeContext, 'messages'>): boolean {
+  return (ctx.messages ?? []).findLast((message) => message.role === 'user')?.metadata?.relayedInput?.source === 'background-wake';
+}
 
 export function backgroundWakePromptHead(shortName: string, outcome: '完成' | '失败'): string {
   return `后台任务 ${shortName} 已${outcome}，结果摘要：`;

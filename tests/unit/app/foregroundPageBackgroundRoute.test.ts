@@ -55,6 +55,7 @@ it.each([
   ['login', 'Log in to ' + url + ' with my account and tell me my order status.'],
   ['live rendering', 'Render ' + url + ' with JavaScript and tell me what appears after it loads.'],
   ['online verification without a URL', 'Verify online whether IANA still manages the example domains.'],
+  ['listed pages', '请总结 https://example.com 列出的前三个网页的内容'],
   ['multi-page research', 'Research ' + url + ' and every page it links to, then compare them.'],
 ])('%s starts a background task and never reads the page in the foreground', async (_label, prompt) => {
   const sessionId = 'page-background-' + _label.replace(/\W+/g, '-');
