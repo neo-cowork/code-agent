@@ -60,7 +60,7 @@ const QUOTED = /(?:^|时|后|它|脚本|程序|终端|命令|屏幕|控制台|�
 /** 「保存到 / 写到」本身不带完成口吻，前面有这些才算做完了。 */
 const DONE_BEFORE = /已经|已将|已把|已为[你您]|已帮[你您]|\b(?:has|have|had|was|were|is|are)\s+(?:been\s+)?(?:successfully\s+)?$/i;
 
-export interface ClaimClause {
+interface ClaimClause {
   /** 这一句里算作产出的那一段：动词之后有文件时只取动词之后，来源文件不算。 */
   output: string;
   /** 完成口吻：已生成 / 生成了 / 已将…保存到 / created。 */
