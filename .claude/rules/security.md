@@ -5,21 +5,7 @@ globs: "src/**/*.ts,.env*,**/*.json"
 
 # 安全规范
 
-## 密钥管理
-
-- `.env` 通过 tauri.conf.json resources 自动打包，无需手动拷贝
-- API Key 不得硬编码在源文件中
-- Codex 沙箱和交叉验证功能默认关闭（需环境变量 `CODEX_SANDBOX_ENABLED`, `CROSS_VERIFY_ENABLED` 显式启用）
-
-## 代理配置
-
-- **需要代理**（国际 API）: OpenAI, Anthropic, Google, Groq, xAI — `HTTPS_PROXY=http://127.0.0.1:7897`
-- **不需要代理**（国内 API）: 智谱, Kimi, MiniMax, DeepSeek, 火山引擎, 百度, 阿里云
-- 系统代理不自动继承到 subprocess，脚本中调国际 API 需显式设置
-
-## 提交前安全自检
-
-```bash
-grep -rn "|| 'deepseek'" src/host/ --include="*.ts"
-grep -rn "Date.now()" src/host/services/core/repositories/ --include="*.ts"
-```
+- 禁止硬编码密钥或写入报告、日志和截图。凭据来源按目标构建、槽位和运行时配置核对，不能假定 .env 会自动打包。见 docs/dev/local-dev-reference.md。
+- Codex 沙箱与交叉验证默认关闭，仅通过 CODEX_SANDBOX_ENABLED 和 CROSS_VERIFY_ENABLED 显式启用，保持现有隔离与授权边界。
+- 代理遵循机器和席位配置。本机常用 7897，mini 常用 7890。国内模型遵循直连策略，国际 API 检查子进程实际继承的环境。不得覆盖已有分流或擅改系统代理。
+- 常量、时间戳自检见 typescript.md。
