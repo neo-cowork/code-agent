@@ -162,6 +162,14 @@ describe('foreground task-result wake', () => {
     stateChangeListener = undefined;
   });
 
+  it('keeps the full file request visible when only one background result arrives', async () => {
+    const deps = dependencies();
+    vi.mocked(deps.loadSession).mockResolvedValue({ ...session, messages: [{ ...session.messages[0], content: '制作 cover.png 和 movie.mp4、game.html' }] });
+    await createForegroundWake(deps)({ ...task(), resultText: 'cover.png' }, 'completed');
+    expect(sendMessage.mock.calls[0][0]).toContain('movie.mp4');
+    expect(sendMessage.mock.calls[0][0]).toContain('game.html');
+  });
+
   it('reports three PPT images with spaces before a single foreground style choice', async () => {
     const directory = '/tmp/Q3 report';
     const resultText = ['corporate', 'minimal', 'bold-editorial'].map(theme =>

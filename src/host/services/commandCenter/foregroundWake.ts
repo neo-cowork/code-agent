@@ -257,6 +257,15 @@ function latestVisibleUserMessageId(messages: Message[]): string | null {
     ?.id ?? null;
 }
 
+function requestedOutputs(request: string): string {
+  const files = new Set(request.match(/[\p{L}\p{N}_-]+\.(?:mp4|mov|png|jpe?g|svg|pptx|html?|pdf|docx|xlsx)\b/giu));
+  if (files.size < 2) return '';
+  return '\nReconcile the entire user request, including prior turns and any interrupted work. '
+    + 'For each requested output (including originals requested for comparison), report a verified link or explicitly say missing, failed or pending. '
+    + 'Do not count inputs as outputs. This result covers only one task. Check these filenames from the request: '
+    + [...files].join(', ') + '.';
+}
+
 function wakePrompt(task: SessionCommandTask, status: Extract<WakeStatus, 'completed' | 'failed'>): string {
   const outcome = status === 'completed' ? '完成' : '失败';
   // 用户绕过团长直接给这个任务补过话（N-SUBAGENT-INPUT）：收工汇总要知道，免得漏掉用户改过的要求
@@ -834,7 +843,9 @@ export function createForegroundWake(
       });
       try {
         await withBackgroundCompletionWake(sessionId, () =>
-          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)), status === 'failed', task.id);
+          orchestrator.sendMessage(wakePrompt(task, status) + requestedOutputs(extractUserRequest(
+            session.messages.findLast((m) => m.role === 'user' && !m.isMeta && m.visibility !== 'rewound' && m.timestamp <= task.createdAt)?.content ?? task.prompt,
+          )), undefined, options, relayedInputMetadata('background-wake', task)), status === 'failed', task.id);
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;
