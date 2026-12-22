@@ -948,7 +948,6 @@ export class ToolExecutionEngine {
 
       let preservedToolResult = markFileEvidenceResult(toolCall, toolResult);
       preservedToolResult = await attachDocumentOrigin(toolCall, preservedToolResult, this.ctx.messages, this.ctx.workingDirectory);
-      preservedToolResult = this.appendBackgroundCompletionReminder(preservedToolResult);
 
       const delivered = await lifecycle.after(toolCall, preservedToolResult, result.result);
       if (delivered !== preservedToolResult) {
@@ -1045,6 +1044,9 @@ export class ToolExecutionEngine {
       }
 
       await lifecycle.planAfter(toolCall, preservedToolResult);
+      // Drain only after the filter has settled. Failed deliveries leave the
+      // notification in the registry for the next successful result.
+      if (preservedToolResult.success) preservedToolResult = this.appendBackgroundCompletionReminder(preservedToolResult);
 
       langfuse.endSpan(toolSpanId, {
         success: preservedToolResult.success,

@@ -125,7 +125,7 @@ export function getSearchToReadPreflightBlock(
   try {
     const stats = statSync(targetPath);
     if (toolCall.name === 'Write' && !stats.isFile()) return null;
-    // Only compare stat here. The executing mutation also checks the content digest.
+    // Use identity and observed versions here. The mutation also checks the full content digest.
     const actorId = getFileMutationActorId({ sessionId: ctx.sessionId, agentId: ctx.agentId?.trim() || 'primary' });
     if (actorId && fileReadTracker.hasCurrentRead(targetPath, actorId, stats)) return null;
   } catch {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { getBackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSubagentRegistry';
 import { ToolExecutionEngine } from '../../../src/host/agent/runtime/toolExecutionEngine';
 import { createRunContext } from '../../../src/host/runtime/runContext';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
@@ -209,6 +210,8 @@ it('statistics never grant or refresh model edit evidence', async () => {
   const f = await fixture();
   recordSearchCandidatesFromResult(f.ctx, { name: 'Glob' }, { success: true, metadata: { searchPath: dir, matches: ['sample.txt'] } });
   const guard = () => getSearchToReadPreflightBlock(f.ctx, { name: 'Edit', arguments: { file_path: target } });
+  const fixed = new Date(1_700_000_000_000);
+  await fs.utimes(target, fixed, fixed);
   const stats = await f.run(true);
   expect(stats.output, stats.error).toBe('2');
   expect(f.children[0].result).toContain('two');
@@ -221,11 +224,29 @@ it('statistics never grant or refresh model edit evidence', async () => {
   expect(guard()).toBeNull();
   await f.run(true);
   expect(fileReadTracker.getReadRecord(target, actor)).toBe(record);
+  expect(guard()).toBeNull();
   await fs.writeFile(target, 'one\nnew');
-  await fs.utimes(target, new Date(0), new Date(0));
+  await fs.utimes(target, fixed, fixed);
+  const changed = await fs.stat(target);
+  expect(changed.mtimeMs).toBe(record?.mtime);
+  expect(changed.size).toBe(record?.size);
   await f.run(true);
   expect(f.children[2].result).toContain('new');
   expect(fileReadTracker.getReadRecord(target, actor)).toBe(record);
   expect(guard()?.code).toBe('READ_REQUIRED_AFTER_SEARCH');
   expect((await checkExternalModification(target, actor)).modified).toBe(true);
+});
+
+it.each(['replace', 'reject'])('delivers a background completion exactly once after filter %s', async mode => {
+  const f = await fixture({ post: { modifiedOutput: mode === 'replace' ? 'filtered' : {} } });
+  const registry = getBackgroundSubagentRegistry();
+  const id = registry.spawn(async () => ({ success: true, output: 'done', toolsUsed: [], iterations: 1 }),
+    { sessionId, runId: 'previous-run', role: 'coder' });
+  await registry.await(id);
+  const first = await f.run(false);
+  expect(first.success).toBe(mode === 'replace');
+  const delivery = mode === 'replace' ? first : await f.run(true);
+  expect(delivery.metadata?.backgroundCompletionReminderCount).toBe(1);
+  expect(delivery.output).toContain(id);
+  expect((await f.run(true)).output).not.toContain(id);
 });

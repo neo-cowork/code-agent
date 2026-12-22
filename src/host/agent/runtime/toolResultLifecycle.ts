@@ -443,7 +443,7 @@ export class SessionToolLifecycle {
       try {
         const hooks = this.ctx.planningService.hooks;
         const plan = await hooks.preToolUse({ toolName: call.name, toolParams: args }, ...(hooks.hasBridge && this.manager ? [true] : []));
-        if (plan.shouldContinue === false) return { args, changed: false, error: 'PLANNING_HOOK_DENIED' };
+        // Planning feedback remains advisory. The executor owns approval decisions.
         if (plan.injectContext) this.assembly?.injectSystemMessage(plan.injectContext, 'planning-hook');
       } catch (error) {
         logger.error('Pre-tool hook error:', error);

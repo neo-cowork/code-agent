@@ -2976,6 +2976,8 @@ export class ToolExecutor {
           || ((options.nestedToolCall || options.hookChangedInput) && (isEmergencyStopActive()
             || resolveSessionPermissionMode(this.permissionModeOverride, effectiveSessionId, this.permissionModeOverrideIsInheritedCeiling) !== sessionPermissionMode
             || resolveUserRuleOutcomeForTool(effectiveSessionId, policyToolName, params, effectiveRunId).kind === 'denied'))) {
+        executionLedger.complete('error', 'TOOL_AUTHORIZATION_REVOKED');
+        await durableCheckpoint.complete(false);
         return { success: false, error: 'TOOL_AUTHORIZATION_REVOKED' };
       }
       executionStarted = true;
