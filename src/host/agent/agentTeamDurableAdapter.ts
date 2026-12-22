@@ -240,9 +240,9 @@ class Controller implements AgentTeamDurableController {
     for (const node of checkpoint.nodes) {
       if (node.status === 'skipped' || node.status === 'cancelled') {
         const member = this.requireNode(node.nodeId);
-        if (member.definition && !TERMINAL_NODE_STATUSES.has(member.status)) {
+        // A dispatched member is still finishing. Its own terminal result carries the partial output and usage.
+        if (member.definition && member.status !== 'dispatched' && !TERMINAL_NODE_STATUSES.has(member.status)) {
           member.status = node.status === 'skipped' ? 'blocked' : 'cancelled';
-          this.state.runningChildRefs = this.state.runningChildRefs.filter(id => id !== member.id);
         }
         skipped.push({ kind: node.status === 'skipped' ? 'block' : 'cancel', taskId: node.nodeId });
       }

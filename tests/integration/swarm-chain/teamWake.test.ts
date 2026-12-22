@@ -248,7 +248,9 @@ async function openHistory(scope: SwarmRunScope, members: { id: string; status: 
   vi.spyOn(database, 'appendSwarmLedgerEvent').mockImplementation(input => { ledger.append(input); });
   vi.spyOn(database, 'getSwarmRunDetailPreferLedger').mockImplementation(id => repo.getRunDetail(id));
   const record = () => {
-    const writer = new SwarmTraceWriter(repo, { appendLedger: input => ledger.append(input) });
+    const writer = new SwarmTraceWriter(repo, {
+      appendLedger: input => ledger.append(input), ledgerEvents: id => ledger.getByRun(id),
+    });
     writer.install();
     return writer;
   };
@@ -265,7 +267,15 @@ async function openHistory(scope: SwarmRunScope, members: { id: string; status: 
   useSwarmStore.getState().reset();
   useSwarmStore.getState().activateScope(sessionId, scope.runId);
   const storageId = createSwarmTraceStorageId(scope);
-  return { record, saved: () => repo.getRunDetail(storageId), ledger: () => rebuildRunDetail(ledger.getByRun(storageId)), timestamp };
+  return { record, saved: () => repo.getRunDetail(storageId), ledger: () => rebuildRunDetail(ledger.getByRun(storageId)), timestamp,
+    /** Snapshots the timeline dropped at its cap. The ledger keeps every one. */
+    pastTimelineCap(agentId: string, count: number) {
+      const { events } = repo.getRunDetail(storageId) ?? { events: [] };
+      for (let i = 0; i < count; i++) ledger.append({
+        runId: storageId, sessionId, seq: events.length + i, kind: 'agent_snapshot', agentId, recordedAt: timestamp,
+        payload: { agentId, name: 'explore', role: 'explore', status: 'running', startTime: timestamp },
+      });
+    } };
 }
 
 it('continues member progress and saved history when a restarted Team finishes', async () => {
@@ -274,6 +284,7 @@ it('continues member progress and saved history when a restarted Team finishes',
   const history = await openHistory(scope, [
     { id: a.id, status: 'completed' }, { id: b.id, status: 'running' }, { id: done.id, status: 'completed' },
   ]);
+  history.pastTimelineCap(b.id, 20);
   await runSwarmTraceStartupRecovery(true);
   expect(history.saved()?.run.status).toBe('running');
   const writer = history.record();
@@ -575,7 +586,10 @@ it.each(['assignment', 'handoff'])('reports both blockers once with %s first', a
   expect((await read()).stallBlockers).toBeUndefined();
 });
 
-it.each([false, true])('retains partial output and usage on member cancellation without handing off (late success %s)', async success => {
+it.each([
+  { target: 'member', success: false }, { target: 'member', success: true },
+  { target: 'team', success: false }, { target: 'team', success: true },
+])('retains partial output and usage on $target cancellation without handing off (late success $success)', async ({ target, success }) => {
   const { spawn, scope, id } = fixture('partial-cancel');
   const finish = deferred();
   const partial = { output: 'Median visits: 7', cost: 0.25, tokensUsed: 23, toolCallCount: 1, filesChanged: ['metrics.md'] };
@@ -588,7 +602,14 @@ it.each([false, true])('retains partial output and usage on member cancellation 
     { role: 'explore', task: 'review', dependsOn: ['explore-0'], waitFor: 'handoff' },
   ]);
   await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
-  expect(teams.get(scope)?.abortTask(id(0))).toBe(true);
+  if (target === 'team') {
+    expect(await handlers.get('swarm:cancel-run')?.({}, scope)).toBe(true);
+    // The graph has recorded the cancellation before the member reports back.
+    await vi.waitFor(async () => expect((await repository.getLatest(scope.runId))?.state)
+      .toMatchObject({ graphCheckpoint: { scheduler: { cancelled: true } } }));
+  } else {
+    expect(teams.get(scope)?.abortTask(id(0))).toBe(true);
+  }
   finish.resolve();
   const response = await run;
   expect(response.metadata).toMatchObject({ cost: partial.cost, tokensUsed: partial.tokensUsed });
@@ -598,5 +619,6 @@ it.each([false, true])('retains partial output and usage on member cancellation 
       id: id(0), status: 'cancelled', result: expect.objectContaining({ ...partial, success: false, cancelled: true }),
     })]),
   });
+  expect((await repository.get(scope.runId))?.status).toBe('cancelled');
   expect(execute).toHaveBeenCalledTimes(1);
 });
