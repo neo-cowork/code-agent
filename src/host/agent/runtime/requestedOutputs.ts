@@ -111,6 +111,8 @@ function extractExplicitExternalRoots(request: string, resolvedRoot: string, rea
   return dirs;
 }
 
+const CJK_CONNECTOR_BEFORE_PATH_RE = /(^|[\s，,、。；;！!：:（(「『"'])(和|与|及|以及|还有|并|并且|或|或者|再|输出|生成|保存为?|另存为?|创建|制作|导出为?|写入|把|将|从|为|到)((?:\.[\\/])?[A-Za-z0-9_.-]+[\\/][A-Za-z0-9_./\\-]+|[A-Za-z0-9_-]+\.(?:mp4|mov|webm|png|jpe?g|svg|pptx|html?|pdf|docx|xlsx|zip)\b)/giu;
+
 export function namedDeliverableFiles(request: string): string[] {
   const sanitized = request
     .replace(STRIP_URL_RE, ' ')
@@ -120,9 +122,9 @@ export function namedDeliverableFiles(request: string): string[] {
     .replace(STRIP_HOME_PATH_RE, ' ')
     .replace(STRIP_ABS_POSIX_PATH_RE, ' ')
     .replace(STRIP_TRAVERSAL_PATH_RE, ' ')
-    // 分离紧邻 ASCII 相对路径前的中文连接词（如「和dist/absent.mp4」→「和 dist/absent.mp4」），同时保留纯中文文件名「报告.pdf」
-    .replace(/([\p{Script=Han}])((?:\.[\\/])?[A-Za-z0-9_.-]+[\\/][A-Za-z0-9_./\\-]+)/gu, '$1 $2')
-    .replace(/([\p{Script=Han}])([A-Za-z0-9_-]+\.(?:mp4|mov|webm|png|jpe?g|svg|pptx|html?|pdf|docx|xlsx|zip)\b)/giu, '$1 $2');
+    // 仅剥离紧邻 ASCII 相对路径/文件名前的明确中文连接/动作词（如「和dist/absent.mp4」→「和 dist/absent.mp4」），
+    // 完整保留「报告2026.pdf」「版本v2/absent.mp4」等中英混合文件名与目录名。
+    .replace(CJK_CONNECTOR_BEFORE_PATH_RE, '$1$2 $3');
   const results: string[] = [];
   const seen = new Set<string>();
   for (const raw of sanitized.match(DELIVERABLE_NAME_RE) ?? []) {
@@ -140,17 +142,18 @@ export function namedDeliverableFiles(request: string): string[] {
 
 function isInputReferenceInRequest(request: string, filename: string): boolean {
   const escaped = filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // 严格边界：禁止「不要覆盖 absent.mp4.bak」前缀误匹配「absent.mp4」
+  // 双向边界：禁止「oldabsent.mp4 不要覆盖」左邻接或「不要覆盖 absent.mp4.bak」右前缀误匹配「absent.mp4」
+  const startBound = '(?<![\\p{L}\\p{N}_./\\\\-])';
   const endBound = '(?![\\p{L}\\p{N}_.-])';
   // 明确要求不要覆盖/不修改/保留原样的文件，必为输入文件而非待新生成的产物
-  const preserveBefore = new RegExp(`(?:不要覆盖|不覆盖|勿覆盖|不要修改|不修改|不要改动|不改动|原样保留|保留原(?:件|稿)?|do\\s+not\\s+(?:overwrite|modify|edit)|keep|preserve)\\s*(?:原(?:件|稿|文件|片)?\\s*)?[\`"'「『(（]?${escaped}${endBound}`, 'iu');
-  const preserveAfter = new RegExp(`${escaped}${endBound}[\`"'」』)）]?\\s*(?:不变|未修改|保持不变|原样保留|不要覆盖|不覆盖|勿覆盖|不要修改|不修改|unchanged)`, 'iu');
+  const preserveBefore = new RegExp(`(?:不要覆盖|不覆盖|勿覆盖|不要修改|不修改|不要改动|不改动|原样保留|保留原(?:件|稿)?|do\\s+not\\s+(?:overwrite|modify|edit)|keep|preserve)\\s*(?:原(?:件|稿|文件|片)?\\s*)?[\`"'「『(（]?${startBound}${escaped}${endBound}`, 'iu');
+  const preserveAfter = new RegExp(`${startBound}${escaped}${endBound}[\`"'」』)）]?\\s*(?:不变|未修改|保持不变|原样保留|不要覆盖|不覆盖|勿覆盖|不要修改|不修改|unchanged)`, 'iu');
   if (preserveBefore.test(request) || preserveAfter.test(request)) return true;
 
   // 紧跟在「原片/原件/原文件/源文件/素材/附件/工作目录中的/对照」或「把/将/从/convert/from ... 转成/into」后的源文件名，视为输入而非待生成产物
-  const inputCue = new RegExp(`(?:原片|原件|原文件|源文件|源素材|素材|附件(?:中|里)?的?|输入文件|已有|现有|工作目录(?:中|里)?的|当前目录(?:中|里)?的|把|将|从|读取|检查|分析|基于|根据|existing|source|original|attachment|attached|in\\s+the\\s+working\\s+directory|convert|turn|transform|from|read|inspect|based\\s+on|using)\\s*[\`"'「『(（]?${escaped}${endBound}`, 'iu');
-  const redirectAfter = new RegExp(`${escaped}${endBound}[\`"'」』)）]?\\s*(?:转成|转为|转换成|转换为|做成|导出成|导出为|改成|另存为|into|to)\\b`, 'iu');
-  const outputCue = new RegExp(`(?:生成|制作|输出|导出|交付|另存为?|保存为|写入|做成|产出|create|make|produce|generate|export|save|deliver|into|as)\\s*(?:一份|一个|一张|一段|a|an|the)?\\s*[\`"'「『(（]?${escaped}${endBound}`, 'iu');
+  const inputCue = new RegExp(`(?:原片|原件|原文件|源文件|源素材|素材|附件(?:中|里)?的?|输入文件|已有|现有|工作目录(?:中|里)?的|当前目录(?:中|里)?的|把|将|从|读取|检查|分析|基于|根据|existing|source|original|attachment|attached|in\\s+the\\s+working\\s+directory|convert|turn|transform|from|read|inspect|based\\s+on|using)\\s*[\`"'「『(（]?${startBound}${escaped}${endBound}`, 'iu');
+  const redirectAfter = new RegExp(`${startBound}${escaped}${endBound}[\`"'」』)）]?\\s*(?:转成|转为|转换成|转换为|做成|导出成|导出为|改成|另存为?|into|to)\\b`, 'iu');
+  const outputCue = new RegExp(`(?:生成|制作|输出|导出|交付|另存为?|保存为|写入|做成|产出|create|make|produce|generate|export|save|deliver|into|as)\\s*(?:一份|一个|一张|一段|a|an|the)?\\s*[\`"'「『(（]?${startBound}${escaped}${endBound}`, 'iu');
   if (redirectAfter.test(request)) return true;
   return inputCue.test(request) && !outputCue.test(request);
 }

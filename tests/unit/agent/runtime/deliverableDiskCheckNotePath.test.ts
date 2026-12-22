@@ -106,6 +106,25 @@ describe('undelivered note never shows machine absolute paths', () => {
   describe('budget-exhausted branch (repairsUsed: 1)', () => {
     for (const style of STYLES) {
       for (const kind of KINDS) {
+        const outsideContentScan = style !== 'abs-in-workspace' && (kind === 'placeholder' || kind === 'markdown_residue');
+        if (outsideContentScan) {
+          it(`${kind} claimed as ${style} → skips outside-workspace content scan (B1 zero-read) without path leak`, async () => {
+            const { file, claimed } = await prepare(kind, style);
+            const messages = [userRequest(`整理成 ${path.basename(file)}`), writeActivity(file, false)];
+            const result = await runDeliverableDiskCheckGate({
+              workingDirectory: workRoot,
+              messages,
+              finalText: `已生成 \`${claimed}\`，请查收。`,
+              repairsUsed: 1,
+            });
+            expect(result.action).toBe('pass');
+            if (result.action !== 'pass') throw new Error('expected pass');
+            expect(result.missing).toEqual([]);
+            expect(result.check.evidenceRefs.some((ref) => ref.freshness.state === 'not_run' && !ref.digest)).toBe(true);
+            expect(result.content).not.toContain('待补充');
+          });
+          continue;
+        }
         it(`${kind} claimed as ${style} → file name / workspace-relative path only`, async () => {
           const { file, claimed, expectedName } = await prepare(kind, style);
           const messages = [userRequest(`整理成 ${path.basename(file)}`)];
@@ -131,6 +150,23 @@ describe('undelivered note never shows machine absolute paths', () => {
   describe('user-approved exemption branch (repairsUsed: 0)', () => {
     for (const style of STYLES) {
       for (const kind of ['placeholder', 'markdown_residue'] as const) {
+        if (style !== 'abs-in-workspace') {
+          it(`${kind} claimed as ${style} → skips outside-workspace content scan (B1 zero-read)`, async () => {
+            const { file, claimed } = await prepare(kind, style);
+            const result = await runDeliverableDiskCheckGate({
+              workingDirectory: workRoot,
+              messages: [userRequest('整理成周报文件'), writeActivity(file, true)],
+              finalText: `已生成 \`${claimed}\`，请查收。`,
+              repairsUsed: 0,
+            });
+            expect(result.action).toBe('pass');
+            if (result.action !== 'pass') throw new Error('expected pass');
+            expect(result.missing).toEqual([]);
+            expect(result.check.evidenceRefs.some((ref) => ref.freshness.state === 'not_run' && !ref.digest)).toBe(true);
+            expect(result.content).not.toContain('待补充');
+          });
+          continue;
+        }
         it(`${kind} claimed as ${style} → file name / workspace-relative path only`, async () => {
           const { file, claimed, expectedName } = await prepare(kind, style);
           const result = await runDeliverableDiskCheckGate({

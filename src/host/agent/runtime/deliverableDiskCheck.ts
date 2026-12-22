@@ -353,7 +353,7 @@ const REQUESTED_FILE_FORMATS: readonly { format: string; pattern: RegExp }[] = [
   { format: 'html', pattern: /\bhtml\b|网页文件/i },
   { format: 'zip', pattern: /\bzip\b|压缩包/i },
 ];
-const REQUESTED_DELIVERABLE_VERB_PATTERN = /\b(?:create|make|produce|generate|fill|export|save)\b|创建|制作|生成|做|填充|导出|保存|存为|输出/i;
+const REQUESTED_DELIVERABLE_VERB_PATTERN = /\b(?:create|make|produce|generate|fill|export|save)\b|创建|制作|生成|做|填充|导出|保存|另存|存为|输出/i;
 const NEGATED_REQUESTED_DELIVERABLE_PATTERN = /(?:不要|无需|不用|不需要|don't|do not|never)\s*(?:帮我)?\s*(?:创建|制作|生成|做|填充|导出|保存|存为|输出|create|make|produce|generate|fill|export|save)/i;
 const HOW_TO_QUESTION_PATTERN = /^\s*(?:(?:how|what|why|when|where)\b|请问|如何|怎么|怎样|什么是|能否解释|可以解释)[\s\S]*[?？]?\s*$/i;
 const FILE_FORMAT_SOURCE = REQUESTED_FILE_FORMATS.map(({ pattern }) => `(?:${pattern.source})`).join('|');
@@ -505,7 +505,9 @@ function closestRequestedFileFormat(text: string, verbIndexes: readonly number[]
 function isReadOnlyVerificationRequest(text: string): boolean {
   const forbidsModify = /(?:不要修改(?:文件|原文件|原稿)?|不修改(?:文件|原文件|原稿)?|不要改(?:动)?(?:文件|原文件)?|只做验证|仅做验证|仅验证|只验证|do\s+not\s+modify(?:\s+the\s+file)?|read[- ]?only\s+verif)/iu.test(text);
   if (!forbidsModify) return false;
-  const asksNewOutput = /(?:另存为?|保存为|输出到|导出为|新建|生成新|save\s+as|export\s+to|write\s+new)/iu.test(text);
+  const hasVerificationIntent = /(?:验证|校验|核验|核对|检查|测试|审查|排查|只读|verify|verif(?:y|ication)|check|inspect|test|validate|audit|read[- ]?only)/iu.test(text);
+  if (!hasVerificationIntent) return false;
+  const asksNewOutput = /(?:生成|制作|创建|新建|另存为?|保存为|存为|输出到?|导出为?|写出|写入新|\b(?:create|make|produce|generate|export)\b|save\s+as|write\s+new)/iu.test(text);
   return !asksNewOutput;
 }
 
@@ -1107,9 +1109,10 @@ export function appendRequestedNoneProduced(
   },
 ): DeliverableDiskCheckResult {
   const producerPaths = input.delegatedRequest ? runTouchedPathValues(input.messages, undefined, [], true) : [];
+  const delegatedIsReadOnly = Boolean(input.delegatedRequest && isReadOnlyVerificationRequest(input.delegatedRequest));
   const requestedFormat = requestedDeliverableFormat(input.messages, input.delegatedRequest)
-    ?? (input.delegatedPlan ? requestedDeliverableFormat(input.messages, input.delegatedPlan) : undefined)
-    ?? (input.delegatedRequest && !isReadOnlyVerificationRequest(input.delegatedRequest)
+    ?? (!delegatedIsReadOnly && input.delegatedPlan ? requestedDeliverableFormat(input.messages, input.delegatedPlan) : undefined)
+    ?? (input.delegatedRequest && !delegatedIsReadOnly
       ? namedCreatedFormat(`${input.delegatedRequest}\n${input.delegatedPlan ?? ''}`, input.workingDirectory, producerPaths, input.runBaseline, input.runStartEvidence)
       : undefined);
   const finalText = input.finalText ?? finalReplyText(input.messages);

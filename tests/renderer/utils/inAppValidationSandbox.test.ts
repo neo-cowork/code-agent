@@ -101,10 +101,74 @@ describe('inAppValidationSandbox', () => {
     expect(wrapped.slice(commentInner, wrapped.indexOf('-->', commentInner) + 3)).not.toContain('data-neo-in-app-driver');
   });
 
-  it('注入的验证驱动拦截 #fragment 页内锚点点击，避免 srcdoc 跳转导致 unique-origin driver timed out', () => {
+  it('注入的验证驱动拦截 #fragment 页内锚点点击并对齐预览滚动/聚焦行为，不拦截外链', async () => {
+    const vm = await import('node:vm');
     const wrapped = wrapInAppValidationHtml('<html><body><nav><a href="#steps">步骤</a></nav><section id="steps">内容</section></body></html>');
-    expect(wrapped).toContain("href.charAt(0) !== '#'");
-    expect(wrapped).toContain('event.preventDefault()');
-    expect(wrapped).toContain('target.scrollIntoView');
+    const scriptMatch = wrapped.match(/<script data-neo-in-app-driver="1">([\s\S]*?)<\/script>/);
+    expect(scriptMatch).toBeTruthy();
+
+    let clickHandler: ((event: Record<string, unknown>) => void) | undefined;
+    const scrolledTo: Array<[number, number]> = [];
+    const targetCalls: string[] = [];
+    class FakeElement {
+      private attrs: Record<string, string>;
+      constructor(attrs: Record<string, string>) { this.attrs = attrs; }
+      closest(sel: string) { return sel === 'a[href]' && this.attrs.href ? this : null; }
+      getAttribute(k: string) { return this.attrs[k] ?? null; }
+      hasAttribute(k: string) { return k in this.attrs; }
+    }
+    const sectionTarget = {
+      scrollIntoView: () => { targetCalls.push('scrollIntoView'); },
+      focus: (opts?: { preventScroll?: boolean }) => { targetCalls.push(`focus:${opts?.preventScroll}`); },
+    };
+    const sandbox: Record<string, unknown> = {
+      Element: FakeElement,
+      HTMLElement: FakeElement,
+      HTMLInputElement: class {},
+      HTMLTextAreaElement: class {},
+      MouseEvent: class {},
+      document: {
+        querySelector: () => null,
+        getElementById: (id: string) => (id === 'steps' ? sectionTarget : null),
+        getElementsByName: () => [],
+      },
+      window: {
+        addEventListener: (type: string, fn: (ev: Record<string, unknown>) => void) => {
+          if (type === 'click') clickHandler = fn;
+        },
+        scrollTo: (x: number, y: number) => { scrolledTo.push([x, y]); },
+      },
+    };
+    vm.runInNewContext(scriptMatch![1], sandbox);
+    expect(clickHandler).toBeTypeOf('function');
+
+    // 1. Clicking #steps prevents default, scrolls into view, and focuses without scroll
+    let prevented = false;
+    clickHandler!({
+      defaultPrevented: false, button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false,
+      target: new FakeElement({ href: '#steps' }),
+      preventDefault: () => { prevented = true; },
+    });
+    expect(prevented).toBe(true);
+    expect(targetCalls).toEqual(['scrollIntoView', 'focus:true']);
+
+    // 2. Clicking #top without an id="top" scrolls to (0, 0)
+    prevented = false;
+    clickHandler!({
+      defaultPrevented: false, button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false,
+      target: new FakeElement({ href: '#top' }),
+      preventDefault: () => { prevented = true; },
+    });
+    expect(prevented).toBe(true);
+    expect(scrolledTo).toEqual([[0, 0]]);
+
+    // 3. External link is not intercepted
+    prevented = false;
+    clickHandler!({
+      defaultPrevented: false, button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false,
+      target: new FakeElement({ href: 'https://example.com' }),
+      preventDefault: () => { prevented = true; },
+    });
+    expect(prevented).toBe(false);
   });
 });

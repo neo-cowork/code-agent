@@ -1760,3 +1760,60 @@ it('V4 GAM-01 regression: delegated read-only verification task with isMeta=true
   expect(gate.action).toBe('pass');
   expect(gate.missing).toEqual([]);
 });
+
+it('R4-I1/I2: preserves left boundary, CJK mixed filenames, and does not exempt creation/save-as when forbidding source modification', async () => {
+  const { namedDeliverableFiles } = await import('../../../../src/host/agent/runtime/requestedOutputs');
+  expect(namedDeliverableFiles('生成 game.html 和 报告2026.pdf')).toEqual(['game.html', '报告2026.pdf']);
+  expect(namedDeliverableFiles('生成 game.html 和 版本v2/absent.mp4')).toEqual(['game.html', '版本v2/absent.mp4']);
+  expect(namedDeliverableFiles('生成 game.html 和dist/absent.mp4')).toEqual(['game.html', 'dist/absent.mp4']);
+
+  mkdirSync(workRoot, { recursive: true });
+  const htmlPath = path.join(workRoot, 'game.html');
+  writeFileSync(htmlPath, '<!doctype html><html><body>ok</body></html>');
+  const now = Date.now();
+  const buildMessages = (promptText: string): Message[] => [
+    message({ role: 'user', content: promptText, timestamp: now - 100 }),
+    message({
+      role: 'assistant',
+      content: '',
+      timestamp: now - 50,
+      toolCalls: [{ id: 'tc-r4', name: 'Write', arguments: { file_path: htmlPath, content: '<!doctype html><html><body>ok</body></html>' } }],
+    }),
+    message({
+      role: 'tool',
+      content: '',
+      timestamp: now - 20,
+      toolResults: [{ toolCallId: 'tc-r4', success: true, output: 'ok', metadata: { filePath: htmlPath } }],
+    }),
+  ];
+
+  // I-1: oldabsent.mp4 不要覆盖 must NOT exempt absent.mp4
+  const leftBoundGate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: buildMessages('生成 game.html 和 absent.mp4，oldabsent.mp4 不要覆盖。'),
+    finalText: '已生成 `game.html`。',
+    repairsUsed: 0,
+  });
+  expect(leftBoundGate.action).toBe('repair');
+  expect(leftBoundGate.missing.some((item) => item.claim.claimed === 'absent.mp4')).toBe(true);
+
+  // I-2a: 不要修改原文件，生成 game.html 和 absent.mp4 must NOT be exempted as read-only verification
+  const createWithPreserveGate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: buildMessages('不要修改原文件，生成 game.html 和 absent.mp4。'),
+    finalText: '已生成 `game.html`。',
+    repairsUsed: 0,
+  });
+  expect(createWithPreserveGate.action).toBe('repair');
+  expect(createWithPreserveGate.missing.some((item) => item.claim.claimed === 'absent.mp4')).toBe(true);
+
+  // I-2b: 不要修改原文件，另存 absent.mp4 must NOT be exempted
+  const saveAsWithPreserveGate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: buildMessages('不要修改原文件，另存 absent.mp4。'),
+    finalText: '已生成 `game.html`。',
+    repairsUsed: 0,
+  });
+  expect(saveAsWithPreserveGate.action).toBe('repair');
+  expect(saveAsWithPreserveGate.missing.some((item) => item.claim.claimed === 'absent.mp4')).toBe(true);
+});

@@ -56,7 +56,8 @@ const DRIVER_SCRIPT = `<script ${IN_APP_VALIDATION_DRIVER_FLAG}="1">
     var target = name ? (document.getElementById(name) || Array.prototype.find.call(document.getElementsByName(name), function (node) { return node.tagName === 'A'; })) : null;
     if (target && typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ behavior: 'auto', block: 'start' });
-    } else if (!name && typeof window.scrollTo === 'function') {
+      if (typeof target.focus === 'function') target.focus({ preventScroll: true });
+    } else if ((!name || name.toLowerCase() === 'top') && typeof window.scrollTo === 'function') {
       window.scrollTo(0, 0);
     }
   });
