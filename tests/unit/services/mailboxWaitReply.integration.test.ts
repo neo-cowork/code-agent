@@ -158,6 +158,23 @@ describe('direct mailbox reply waits', () => {
     expect(fixture.sessions.size).toBe(1);
   });
 
+  it.each([false, true])('closes an overlapping CC follow-up without forwarding a wait reply (allowed=%s)', async (allowed) => {
+    const { classifyMailboxFollowUp } = await import('../../../src/host/cron/cronMailboxFollowUp');
+    const { insertMailboxFollowUp } = await import('../../../src/host/cron/mailboxFollowUpStore');
+    await register();
+    insertMailboxFollowUp({
+      account, sessionId, eventKey: 'older', initiator: 'organizer@example.com',
+      subject: 'Workshop', messageIds: ['older@example.com'], counterpartyAddresses: [recipient],
+      counterparty: null, promise: null, dueDate: null,
+    });
+    expect(classifyMailboxFollowUp({
+      ...reply, messageId: '<3@example.com>', from: recipient, to: [account], subject: 'Re: Workshop', dateMs: null,
+    }, account, recipient, allowed, Date.now())).toBe('closed');
+    expect(database().prepare('SELECT status, closed_reason FROM mailbox_follow_ups').get())
+      .toEqual({ status: 'closed', closed_reason: 'reply' });
+    expect(isWaitOwnedReply(account, reply)).toBe(true);
+  });
+
   it('shares one scan across 20 waits and resumes at the saved UID after restart', async () => {
     await register();
     const store = getMailboxWaitStore();
