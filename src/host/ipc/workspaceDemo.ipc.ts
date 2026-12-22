@@ -55,7 +55,19 @@ function handler(action: DemoAction) {
   };
 }
 
+type TrialContext = { getUserBrowserLinks: () => Pick<UserBrowserLinkService, 'demoTrial' | 'demoTrialProgress'> };
+
 export const demoRoutes = {
+  demoTrial: ({ getUserBrowserLinks }: TrialContext, payload: unknown) => {
+    const input = payload as { conversationId: string; draftId: string; values?: string[][] };
+    if (typeof input?.conversationId !== 'string') throw new Error('DEMO_SESSION_REQUIRED');
+    return getUserBrowserLinks().demoTrial(input.conversationId, input.draftId, input.values);
+  },
+  demoTrialProgress: ({ getUserBrowserLinks }: TrialContext, payload: unknown) => {
+    const id = (payload as { conversationId?: string })?.conversationId;
+    if (typeof id !== 'string') throw new Error('DEMO_SESSION_REQUIRED');
+    return getUserBrowserLinks().demoTrialProgress(id);
+  },
   demoSynthesize: draftHandler('demoSynthesize'),
   demoSave: draftHandler('demoSave'),
   demoRead: draftHandler('demoRead'),

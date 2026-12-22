@@ -47,3 +47,19 @@ export function demoReadiness(draft: DemoDraft) {
   }
   return { trialReady: missing.length === 0, missing };
 }
+
+export type TrialStep = {
+  step: number;
+  verdict: 'ok' | 'intercepted' | 'ambiguous' | 'notFound' | 'noResponse' | 'mismatch' |
+    'noTable' | 'badFile' | 'noDownload' | 'wrongPage' | 'failed' | 'unsafe';
+  count?: number;
+  pageRows?: number;
+  fileRows?: number;
+};
+export type DemoTrial = {
+  passed: boolean;
+  results: TrialStep[];
+  intercepted: number;
+  error?: 'DEMO_NOT_READY' | 'DEMO_RECORDING' | 'DEMO_NO_TAB' | 'DEMO_WRONG_SITE' |
+    'DEMO_UNSAFE' | 'DEMO_BUSY' | 'DEMO_VALUES' | 'DEMO_UNAVAILABLE';
+};

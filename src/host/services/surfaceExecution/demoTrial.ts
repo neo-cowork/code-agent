@@ -1,0 +1,177 @@
+import { mkdir, readFile } from 'node:fs/promises';
+import { join, extname } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Download, Page, Route } from 'playwright';
+import { DEMO_TRIAL } from '../../../shared/constants/timeouts';
+import type { DemoDraft, DemoRow, DemoTrial, TrialStep } from '../../../shared/contract/demoDraft';
+import { createLogger } from '../infra/logger';
+import { probeDemoTarget } from './demoTarget';
+
+const logger = createLogger('DemoTrial');
+const timeout = DEMO_TRIAL.responseMs;
+
+function lastWeek() {
+  const monday = new Date();
+  monday.setHours(12, 0, 0, 0);
+  monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7 - 7);
+  return [0, 6].map(offset => {
+    const date = new Date(monday);
+    date.setDate(date.getDate() + offset);
+    return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+      .map(n => String(n).padStart(2, '0')).join('-');
+  });
+}
+
+async function fileRows(file: Download, dir: string, step: number) {
+  const ext = extname(file.suggestedFilename()).toLowerCase();
+  if (ext !== '.csv' && ext !== '.xlsx') return -1;
+  const path = join(dir, String(step) + ext);
+  await file.saveAs(path);
+  const bytes = await readFile(path);
+  if (ext === '.csv') {
+    const papa = await import('papaparse');
+    const { data, errors } = papa.default.parse<string[]>(bytes.toString('utf8'), {
+      delimiter: ',', skipEmptyLines: 'greedy',
+    });
+    if (errors.length || data.some(row => row.length !== data[0].length)) return -1;
+    return data.length - 1;
+  }
+  if (bytes.readUInt16LE() !== 0x4b50) return -1;
+  const { read, utils } = await import('xlsx');
+  const book = read(bytes, { type: 'buffer' });
+  return utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1, blankrows: false }).length - 1;
+}
+
+async function until(test: () => boolean | Promise<boolean>) {
+  const end = Date.now() + timeout;
+  do {
+    await delay(DEMO_TRIAL.pollMs);
+    if (await test()) return true;
+  } while (Date.now() < end);
+  return false;
+}
+
+export async function replayDemo(page: Page, draft: DemoDraft, dir: string, values: string[][],
+  current: () => boolean, progress: (step: number) => void): Promise<DemoTrial> {
+  const result: DemoTrial = { passed: false, results: [], intercepted: 0 };
+  const week = lastWeek();
+  const inputs = draft.steps.map(({ value }, i) => {
+    if (!value) return [];
+    if (value.source === 'ask') return values[i];
+    if (value.source === 'lastWeek') return week.slice(0, value.type === 'period' ? 2 : 1);
+    return value.fixed ?? [value.candidate];
+  });
+  if (draft.steps.some(({ kind, targets }, i) => kind === 'field' &&
+      (!Array.isArray(inputs[i]) || inputs[i].length !== targets.length ||
+       inputs[i].some(v => typeof v !== 'string' || !v.trim())))) return { ...result, error: 'DEMO_VALUES' };
+
+  let unsafe = false;
+  let requests = 0;
+  let navigations = 0;
+  const downloads: Download[] = [];
+  const download = (file: Download) => { downloads.push(file); };
+  const stop = () => { unsafe = true; };
+  const navigate = () => { navigations++; };
+  const route = async (handler: Route) => {
+    const req = handler.request();
+    const method = req.method();
+    const origin = new URL(req.url()).origin;
+    requests++;
+    if (!['GET', 'HEAD'].includes(method) || (req.isNavigationRequest() && origin !== draft.siteOrigin)) {
+      result.intercepted++;
+      logger.info(`intercepted method=${method} origin=${origin}`);
+      await handler.abort();
+    } else {
+      await handler.fallback();
+    }
+  };
+  async function isolated() {
+    return !unsafe && current() && !page.isClosed() && new URL(page.url()).origin === draft.siteOrigin &&
+      !await page.evaluate(() => !!navigator.serviceWorker?.controller);
+  }
+  const folder = join(dir, 'trial-' + crypto.randomUUID());
+  async function run(row: DemoRow, step: number): Promise<TrialStep> {
+    if (row.kind === 'download') {
+      if (!await until(() => !!downloads.length || unsafe) || !downloads.length) return { step, verdict: 'noDownload' };
+      const pageRows = await page.evaluate(() => Math.max(-1, ...Array.from(document.querySelectorAll('table'))
+        .filter(t => t.getClientRects().length && getComputedStyle(t).visibility === 'visible')
+        .map(table => Array.from(table.tBodies).flatMap(body => Array.from(body.rows))
+          .filter(r => r.querySelector('td') && r.getClientRects().length && getComputedStyle(r).visibility === 'visible').length)));
+      if (pageRows < 0) return { step, verdict: 'noTable' };
+      const count = await fileRows(downloads.shift()!, folder, step).catch(() => -1);
+      if (count < 0) return { step, verdict: 'badFile' };
+      return { step, pageRows, fileRows: count, verdict: count === pageRows ? 'ok' : 'mismatch' };
+    }
+    if (row.kind === 'navigation') {
+      const target = row.targets[0];
+      const ok = 'path' in target && await until(() => new URL(page.url()).pathname === target.path);
+      if (ok) await page.waitForLoadState('domcontentloaded', { timeout });
+      return { step, verdict: ok ? 'ok' : 'wrongPage' };
+    }
+    for (const [i, match] of row.targets.entries()) {
+      if (!('role' in match) || !match.name || !await isolated()) return { step, verdict: 'unsafe' };
+      const found = await page.evaluateHandle(probeDemoTarget, { match });
+      const count = await found.evaluate(value => value?.count ?? 0);
+      if (count !== 1) {
+        await found.dispose();
+        return { step, count, verdict: count ? 'ambiguous' : 'notFound' };
+      }
+      const handle = await found.evaluateHandle(value => value!.element!);
+      await found.dispose();
+      try {
+        if (!await isolated()) return { step, verdict: 'unsafe' };
+        if (row.kind === 'field') {
+          const text = inputs[step - 1][i]!;
+          if (match.role === 'select') await handle.selectOption({ label: text }, { timeout });
+          else await handle.fill(text, { timeout });
+          const actual = await handle.evaluate(el => el instanceof HTMLSelectElement ?
+            el.selectedOptions[0]?.text : (el as HTMLInputElement).value);
+          if (actual !== text) return { step, verdict: 'mismatch' };
+        } else {
+          const before = await page.evaluate(() => document.body.innerHTML);
+          const sent = requests;
+          const blocked = result.intercepted;
+          const nav = navigations;
+          const files = downloads.length;
+          await handle.click({ timeout });
+          const responded = await until(async () => unsafe || requests > sent || navigations > nav ||
+            downloads.length > files || await page.evaluate(() => document.body.innerHTML) !== before);
+          if (!responded) return { step, verdict: 'noResponse' };
+          if (requests > sent && requests - sent === result.intercepted - blocked) return { step, verdict: 'intercepted' };
+        }
+      } finally {
+        await handle.dispose();
+      }
+    }
+    return { step, verdict: 'ok' };
+  }
+
+  const context = page.context();
+  page.on('download', download).on('websocket', stop).on('framenavigated', navigate);
+  context.on('page', stop).on('serviceworker', stop);
+  try {
+    await page.route('**/*', route);
+    if (!await isolated()) return { ...result, error: 'DEMO_UNSAFE' };
+    await mkdir(folder);
+    for (const [index, row] of draft.steps.entries()) {
+      const step = index + 1;
+      progress(step);
+      let outcome: TrialStep;
+      try {
+        outcome = await run(row, step);
+      } catch {
+        outcome = { step, verdict: 'failed' };
+      }
+      if (!await isolated().catch(() => false)) outcome = { step, verdict: 'unsafe' };
+      result.results.push(outcome);
+      logger.info(`step=${step} kind=${row.kind} verdict=${outcome.verdict} count=${outcome.count ?? '-'} page=${outcome.pageRows ?? '-'} file=${outcome.fileRows ?? '-'}`);
+      if (outcome.verdict !== 'ok' && outcome.verdict !== 'intercepted') return result;
+    }
+    result.passed = true;
+    return result;
+  } finally {
+    page.off('download', download).off('websocket', stop).off('framenavigated', navigate);
+    context.off('page', stop).off('serviceworker', stop);
+    await page.unroute('**/*', route);
+  }
+}

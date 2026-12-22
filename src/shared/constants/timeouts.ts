@@ -904,6 +904,7 @@ export const LIVE_MODEL_CATALOG_TIMEOUTS = {
   SHORT_LISTING_RECHECK_MS: 5 * 60_000,
 } as const;
 
+export const DEMO_TRIAL = { responseMs: 3000, pollMs: 80 } as const;
 export const DEMO_OBSERVATION = { limitMs: 10 * 60_000, refreshMs: 400 } as const;
 
 export const BROWSER_HOST_TIMEOUTS = {
