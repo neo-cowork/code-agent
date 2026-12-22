@@ -11,6 +11,9 @@ import { VOICE_TOOL_DEFINITIONS } from '../../../src/host/services/voice/voiceTo
 
 const url = 'https://example.com';
 it.each([
+  'Show me the title and the opening sentence of https://example.com',
+  '请引用 https://example.com 的第二段。', 'https://example.com 的第一段写了什么？',
+  'What does the second paragraph of https://example.com say?',
   'Please use web_fetch to tell me the title of https://example.com.', '总结一下这个网页：https://example.com',
   'https://example.com 的标题是什么？', '请问 https://example.com 的标题是什么？',
   '请问一下，https://example.com 的标题是什么呢？', '想问一下 https://example.com 的标题叫什么？',
@@ -31,6 +34,10 @@ it.each([
 it.each([
   '请问 https://example.com 的标题是什么，再点击登录', '请问能否调研 https://example.com 和其他网站？',
   '请问 https://example.com 和 https://example.org 的标题是什么？', '请问 http://localhost/ 的标题是什么？',
+  '看看 https://example.com 的标题和所有子页面的第一段',
+  'What is the first paragraph of https://example.com and click the link?',
+  'Read https://example.com and quote the first paragraph then submit the form',
+  '看看 https://example.com 的标题和第一段，再登录',
   'Click a link on ' + url, 'Fill the form on ' + url, 'Log in to ' + url, 'Render ' + url + ' with JavaScript',
   'Verify this online', 'Research multiple pages starting at ' + url, 'Read ' + url + ' and send a report',
   'Read ' + url + ' and https://example.org', url, 'Read http://localhost/', 'Read http://10.0.0.1/',

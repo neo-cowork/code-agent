@@ -8,6 +8,8 @@ type Face = { allowedToolNames?: string[]; foregroundToolFace?: boolean };
 
 export function foregroundPageCases(baseUrl: () => string, mockRun: ReturnType<typeof vi.fn>, config: () => Face) {
   it.each([
+    ['看看 https://example.com 的标题和第一段', 'https://example.com'],
+    ['What is the first paragraph of https://example.com?', 'https://example.com'],
     ['请问 https://example.com/的士服务 的标题是什么？', 'https://example.com/的士服务'],
     ['Please use web_fetch to tell me the title of https://example.com.', 'https://example.com'],
   ])('Web and desktop bind the complete page URL for %s', async (prompt, url) => {
@@ -20,7 +22,7 @@ export function foregroundPageCases(baseUrl: () => string, mockRun: ReturnType<t
     expect(response.ok).toBe(true);
     const desktop = withSessionCommandCenterBrain(undefined, prompt);
     const outbound = vi.fn<typeof fetch>().mockImplementation(async () => new Response(
-      '<title>Page title</title>', { headers: { 'content-type': 'text/html' } },
+      '<title>Page title</title><p>First paragraph.</p>', { headers: { 'content-type': 'text/html' } },
     ));
     vi.stubGlobal('fetch', outbound);
     try {
@@ -36,7 +38,9 @@ export function foregroundPageCases(baseUrl: () => string, mockRun: ReturnType<t
         const replacement = url === 'https://example.com' ? url + '/other' : 'https://example.com/';
         expect((await read(replacement)).error).toBe('FOREGROUND_PAGE_MISMATCH');
         expect(outbound).not.toHaveBeenCalled();
-        expect(await read(url)).toMatchObject({ success: true, output: expect.stringContaining('Title: Page title') });
+        const result = await read(url);
+        expect(result).toMatchObject({ success: true, output: expect.stringContaining('Title: Page title') });
+        expect(result.output).toContain('First paragraph.');
         expect(outbound).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ redirect: 'manual' }));
         outbound.mockClear();
         expect(getSessionCommandCenter().list(sessionId)).toHaveLength(0);
