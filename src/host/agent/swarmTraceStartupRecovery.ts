@@ -19,8 +19,11 @@ import type {
 } from '../../shared/contract/swarmTrace';
 import type { SwarmLedgerAppendInput, SwarmLedgerEvent } from '../../shared/contract/swarmLedger';
 import { SWARM_TRACE } from '../../shared/constants/storage';
+import { getRunInterruptCause, MAX_AUTO_RESUME_COUNT } from '../../shared/contract/durableRun';
+import { createSwarmTraceStorageId, parseSwarmTraceStorageId, type SwarmRunScope } from '../../shared/contract/swarm';
 import { getDatabase } from '../services/core/databaseService';
 import { createLogger } from '../services/infra/logger';
+import { isAgentTeamCheckpointState } from './agentTeamDurableTypes';
 
 const logger = createLogger('SwarmTraceStartupRecovery');
 
@@ -178,14 +181,35 @@ export function applySwarmTraceStartupRecovery(
   return result;
 }
 
+/**
+ * A parked Team is still owned by durable recovery, which continues or closes its row later.
+ * Closing it here would be final: the ledger and the rollup both reject writes after a close.
+ */
+async function listResumableTeamRuns(): Promise<ReadonlySet<string>> {
+  const db = getDatabase();
+  const durable = db.getDurableRunRepository();
+  const resumable = new Set<string>();
+  for (const { id, status } of db.getSwarmTraceRepo().listRuns(SWARM_TRACE.MAX_LIST_LIMIT)) {
+    const scope = status === 'running' ? parseSwarmTraceStorageId(id) : null;
+    const envelope = scope && await durable.get(scope.runId);
+    if (envelope?.engine.kind !== 'agent_team'
+      || (envelope.status !== 'running' && envelope.status !== 'recovering')
+      || (getRunInterruptCause(envelope) ?? 'crash_or_quit') !== 'crash_or_quit'
+      || (envelope.autoResumeCount ?? 0) >= MAX_AUTO_RESUME_COUNT) continue;
+    const state = (await durable.getLatest(envelope.runId))?.state;
+    if (isAgentTeamCheckpointState(state) && state.revisions && !state.cancelled) resumable.add(id);
+  }
+  return resumable;
+}
+
 /** 启动收口入口：接真 DB/仓。 */
-function markInterruptedSwarmRuns(now = Date.now()): SwarmTraceStartupRecoveryResult {
+function markInterruptedSwarmRuns(include: (runId: string) => boolean, now = Date.now()): SwarmTraceStartupRecoveryResult {
   const db = getDatabase();
   const repo: SwarmTraceRepo = db.getSwarmTraceRepo();
   return applySwarmTraceStartupRecovery({
     now,
     bootMs: Date.now() - process.uptime() * 1000,
-    listRuns: () => repo.listRuns(SWARM_TRACE.MAX_LIST_LIMIT),
+    listRuns: () => repo.listRuns(SWARM_TRACE.MAX_LIST_LIMIT).filter((run) => include(run.id)),
     getRunDetail: (runId) => db.getSwarmRunDetailPreferLedger(runId),
     upsertAgent: (input) => repo.upsertAgent(input),
     closeRun: (input) => repo.closeRun(input),
@@ -195,10 +219,21 @@ function markInterruptedSwarmRuns(now = Date.now()): SwarmTraceStartupRecoveryRe
   });
 }
 
-/** webServer 启动挂钩：自兜错误，绝不阻塞启动（与 loop 收口同一形态）。 */
-export function runSwarmTraceStartupRecovery(): void {
+/** Durable recovery decided not to resume this Team, so its saved row must stop reading as running. */
+export function closeInterruptedSwarmRun(scope: SwarmRunScope): void {
   try {
-    const closed = markInterruptedSwarmRuns();
+    const id = createSwarmTraceStorageId(scope);
+    markInterruptedSwarmRuns((runId) => runId === id);
+  } catch (error) {
+    logger.warn('Interrupted Team trace close failed (non-blocking):', (error as Error).message);
+  }
+}
+
+/** webServer 启动挂钩：自兜错误，绝不阻塞启动（与 loop 收口同一形态）。 */
+export async function runSwarmTraceStartupRecovery(durableActivation: boolean): Promise<void> {
+  try {
+    const resumable = durableActivation ? await listResumableTeamRuns() : new Set<string>();
+    const closed = markInterruptedSwarmRuns((runId) => !resumable.has(runId));
     if (closed.runsClosed > 0) {
       logger.info(
         `Swarm trace startup recovery: ${closed.runsClosed} run(s) closed as cancelled, ${closed.agentsCancelled} agent(s) settled`,

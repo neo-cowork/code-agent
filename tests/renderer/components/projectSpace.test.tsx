@@ -955,7 +955,7 @@ describe('ProjectComposer 底部输入框', () => {
     fireEvent.change(input, { target: { value: '帮我解释这段长文本' } });
     fireEvent.click(screen.getByTestId('project-space-composer-send'));
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('挂载 Skill 失败：explain'));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('挂载技能失败：explain'));
     // 已打的字不能丢：发送照常完成（seed + 切会话）
     await waitFor(() => expect(switchSessionMock).toHaveBeenCalledWith('sess-new'));
     const seed = useProjectChatSeedStore.getState().pendingProjectChatSeed;
