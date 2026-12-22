@@ -140,29 +140,35 @@ describe('kept result page claim path (real chromium)', () => {
     });
     const cross = await listen(second);
     const first = createServer((req, res) => {
-      if (req.url === '/css/main.css' || req.url === '/css/sub.css') {
+      if (req.url === '/css/font.css?w=400;700') {
+        res.writeHead(200, { 'Content-Type': 'text/css' }).end('p{margin-left:13px}');
+      } else if (req.url === '/css/main.css' || req.url === '/css/sub.css') {
         res.writeHead(200, { 'Content-Type': 'text/css' }).end(req.url.endsWith('main.css')
           ? '@import "sub.css" screen; body {color:#123;background-image:url(../bg.svg)}'
           : 'p { color:#789 }');
       } else if (req.url?.endsWith('.svg')) {
         res.writeHead(200, { 'Content-Type': 'image/svg+xml' })
-          .end('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle r="8"/></svg>');
+          .end(`<svg xmlns="http://www.w3.org/2000/svg" width="${req.url === '/logo.svg' ? 16 : 32}" height="16"><circle r="8"/></svg>`);
       } else {
         req.resume();
         res.writeHead(200, { 'Content-Type': 'text/html' }).end(req.method === 'POST'
-          ? `<link rel="stylesheet" href="css/main.css"><link rel="stylesheet" href="${cross}other.css">
+          ? `<link rel="stylesheet" href="css/main.css"><style>@import url(css/font.css?w=400;700); p{padding:7px}</style><link rel="stylesheet" href="${cross}other.css">
             <h1>Done</h1><p>Saved</p><img src="logo.svg">
-            <picture><source srcset="chosen.svg 1x"><img src="fallback.svg" srcset="other.svg 1x" sizes="16px"></picture>`
+            <picture><source media="print" srcset="logo.svg 1x"><source srcset="  chosen,screen.svg 1x"><img src="fallback.svg" srcset="other.svg 1x" sizes="16px"></picture>`
           : FORM_PAGE);
       }
     });
     const local = await listen(first);
     const conversationId = 'offline-result';
     const links = new UserBrowserLinkService();
+    let liveWidths: number[];
     try {
       await submitAndKeep(conversationId, local);
       const adopted = await adoptKeptResultPageHandler(links, { conversationId, workspace: process.cwd() });
-      await adoptedService(conversationId, adopted.runId)!.close();
+      const service = adoptedService(conversationId, adopted.runId)!;
+      liveWidths = await service.getActiveTab()!.page.$$eval('img', images => images.map(img => img.naturalWidth));
+      expect(liveWidths).toEqual([16, 32]);
+      await service.close();
     } finally {
       await Promise.all([first, second].map(site => new Promise<void>(resolve => {
         site.close(() => resolve());
@@ -192,10 +198,14 @@ describe('kept result page claim path (real chromium)', () => {
         colors: [node, node.querySelector('h1')!, node.querySelector('p')!].map(el => getComputedStyle(el).color),
         widths: Array.from(node.querySelectorAll('img'), img => img.naturalWidth),
         background: getComputedStyle(node).backgroundImage,
+        margin: getComputedStyle(node.querySelector('p')!).marginLeft,
+        padding: getComputedStyle(node.querySelector('p')!).paddingTop,
       }));
       expect.soft(appearance.colors).toEqual(['rgb(17, 34, 51)', 'rgb(68, 85, 102)', 'rgb(119, 136, 153)']);
-      expect.soft(appearance.widths).toEqual([16, 16]);
+      expect.soft(appearance.widths).toEqual(liveWidths);
       expect.soft(appearance.background).toContain('data:image/');
+      expect.soft(appearance.margin).toBe('13px');
+      expect.soft(appearance.padding).toBe('7px');
       expect(requests).toEqual([]);
     } finally {
       await browser.close();

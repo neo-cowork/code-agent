@@ -16,7 +16,34 @@ function absolute(value: string, base: string): string {
 }
 
 // Keep quoted strings and comments opaque. Imports are expanded before asset substitution.
-const cssTokens = /\/\*[\s\S]*?\*\/|@import\s*(?:url\(\s*)?(?:"([^"]*)"|'([^']*)'|([^\s);]+))\s*\)?\s*([^;]*);|url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gi;
+const cssTokens = /\/\*[\s\S]*?\*\/|@import\s*(?:url\(\s*)?(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|((?:\\.|[^\s)"'\\])+))\s*\)?\s*([^;]*);|url\(\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|((?:\\.|[^)"'\\])*))\s*\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gi;
+
+// A srcset URL runs to whitespace. Only trailing commas separate descriptorless
+// candidates, so a comma within a path or a data URI belongs to the URL.
+function resolveSrcset(value: string, base: string, candidates: string[]) {
+  let result = '';
+  let pos = 0;
+  while (pos < value.length) {
+    const start = pos;
+    while (pos < value.length && /[\s,]/.test(value[pos])) pos++;
+    result += value.slice(start, pos);
+    if (pos === value.length) break;
+    const urlStart = pos;
+    while (pos < value.length && !/\s/.test(value[pos])) pos++;
+    const token = value.slice(urlStart, pos);
+    const ref = token.replace(/,+$/, '');
+    const url = absolute(ref, base);
+    candidates.push(url);
+    result += url + token.slice(ref.length);
+    if (token === ref) {
+      const comma = value.indexOf(',', pos);
+      const end = comma < 0 ? value.length : comma + 1;
+      result += value.slice(pos, end);
+      pos = end;
+    }
+  }
+  return result;
+}
 
 async function rewriteCss(css: string, replace: (match: RegExpMatchArray) => Promise<string>): Promise<string> {
   let out = '';
@@ -33,7 +60,7 @@ function escapeStyle(css: string): string {
   return css.replace(/<\/style/gi, value => '<\\/' + value.slice(2));
 }
 
-async function collect(session: CDPSession, raw: string, counts: Counts, check: () => void) {
+async function collect(page: Page, session: CDPSession, raw: string, counts: Counts, check: () => void) {
   await session.send('Page.enable');
   check();
   const { frameTree: { frame, resources } } = await session.send('Page.getResourceTree');
@@ -88,11 +115,21 @@ async function collect(session: CDPSession, raw: string, counts: Counts, check: 
       if (ref != null && (name !== 'data' || node.tagName === 'object')) el.attr(name, absolute(ref, base));
     }
   });
+  const images = $('img').toArray();
+  const selected = $('img[srcset],picture source[srcset]').length
+    ? await page.$$eval('img', nodes => nodes.map(img => img.currentSrc)).catch(() => {
+      counts.readFailed++;
+      return [];
+    })
+    : [];
+  const candidateSets = new Map<typeof images[number], string[]>();
   $('[srcset],[imagesrcset]').each((_, node) => {
     for (const attr of ['srcset', 'imagesrcset']) {
       const set = $(node).attr(attr);
-      if (set) $(node).attr(attr, set.replace(/(^|,\s*)(data:\S+|[^\s,]+)/gi,
-        (_, prefix: string, ref: string) => prefix + absolute(ref, base)));
+      if (!set) continue;
+      const candidates: string[] = [];
+      $(node).attr(attr, resolveSrcset(set, base, candidates));
+      if (attr === 'srcset') candidateSets.set(node, candidates);
     }
   });
 
@@ -110,7 +147,9 @@ async function collect(session: CDPSession, raw: string, counts: Counts, check: 
     return rewriteCss(css, async match => {
       check();
       const [, a, b, c, condition, d, e, f] = match;
-      const url = absolute((a ?? b ?? c ?? d ?? e ?? f).trim(), origin);
+      const ref = (a ?? b ?? c ?? d ?? e ?? f).trim();
+      if (/^data:/i.test(ref)) return match[0];
+      const url = absolute(ref.replace(/\\(["'()\\ ])/g, '$1'), origin);
       const reference = 'url("' + url.replace(/"/g, '%22') + '")';
       if (condition === undefined) return reference;
       if (ancestors.has(url)) return '';
@@ -155,18 +194,21 @@ async function collect(session: CDPSession, raw: string, counts: Counts, check: 
   }
 
   remaining = CAP - $.html().length;
-  for (const node of $('img').toArray()) {
+  for (const [index, node] of images.entries()) {
     check();
     const img = $(node);
     const sources = img.parent('picture').children('source');
-    const candidates = [...sources.toArray(), node].flatMap(item =>
-      Array.from(($(item).attr('srcset') ?? '').matchAll(/(?:^|,\s*)(data:\S+|[^\s,]+)/gi), match => match[1]));
+    const candidates = [...sources.toArray(), node].flatMap(item => candidateSets.get(item) ?? []);
     const src = img.attr('src');
     if (src) candidates.push(src);
-    if (src && /^https?:/i.test(src) && !candidates.some(url => loaded.has(url.split('#')[0]))) {
+    // The tree describes the entire frame. A different element may have loaded
+    // a print-only source. Only trust a live selection that belongs to this img.
+    const current = selected.length === images.length ? selected[index] : '';
+    const choices = current && candidates.includes(current) ? [current] : candidates;
+    if (choices.length && choices.every(url => /^https?:/i.test(url) && !loaded.has(url.split('#')[0]))) {
       counts.readFailed++;
     }
-    for (const url of new Set(candidates.filter(Boolean))) {
+    for (const url of new Set(choices)) {
       const data = await read(url, false);
       if (!data) continue;
       const replacement = img.clone().attr('src', data + url.slice(url.split('#')[0].length)).removeAttr('srcset sizes');
@@ -201,10 +243,13 @@ async function collect(session: CDPSession, raw: string, counts: Counts, check: 
   return raw;
 }
 
-export async function inlineKeptPageResources(page: Page, raw: string): Promise<string> {
+export async function inlineKeptPageResources(page: Page, raw: string, started: number): Promise<string> {
   if (!raw.trim() || raw.length > CAP) return raw;
   const counts = { readFailed: 0, overBudget: 0, timedOut: 0 };
-  const limit = BROWSER_TIMEOUTS.KEPT_RESULT_SNAPSHOT_RESOURCES;
+  const available = BROWSER_TIMEOUTS.KEPT_RESULT_SNAPSHOT_CAPTURE - (performance.now() - started);
+  // Leave time for the outer capture to store raw HTML after a slow content read.
+  const limit = Math.min(BROWSER_TIMEOUTS.KEPT_RESULT_SNAPSHOT_RESOURCES, available * 0.9);
+  if (limit <= 0) return raw;
   const deadline = performance.now() + limit;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let session: CDPSession | undefined;
@@ -221,7 +266,7 @@ export async function inlineKeptPageResources(page: Page, raw: string): Promise<
       return raw;
     }
     session = opened;
-    return collect(opened, raw, counts, check);
+    return collect(page, opened, raw, counts, check);
   }
   try {
     return await Promise.race([capture(), new Promise<string>(resolve => {

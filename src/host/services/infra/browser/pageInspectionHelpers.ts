@@ -49,8 +49,9 @@ export async function getBrowserPageContent(tab: BrowserTab): Promise<PageConten
 }
 
 export async function getBrowserPageHtml(tab: BrowserTab): Promise<string> {
+  const started = performance.now();
   const html = await tab.page.content();
-  return inlineKeptPageResources(tab.page, html);
+  return inlineKeptPageResources(tab.page, html, started);
 }
 
 export async function getBrowserElementBoundingBox(
