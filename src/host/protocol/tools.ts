@@ -100,15 +100,18 @@ export interface ToolDescriptionContext extends SharedToolDescriptionContext {
   readonly model?: string;
 }
 
-export interface ToolSchema {
-  /** Host-only. Omitted means direct calls only. */
-  readonly programmatic?: {
-    readonly caller: 'run_code';
+/** Host-only planning declaration. Ordinary schemas grant no programmatic access. */
+export interface ProgrammaticDeclaration extends ToolSchema {
+  readonly children: readonly {
+    readonly schema: ToolSchema;
     readonly version: number;
     readonly scope: 'workspace';
     readonly effect: 'read';
     readonly signature: string;
-  };
+  }[];
+}
+
+export interface ToolSchema {
   readonly name: string;
   readonly description: string;
   /** 动态描述，运行时计算（例如注入当前日期）。有则优先于 description */

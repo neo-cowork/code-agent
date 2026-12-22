@@ -7,9 +7,7 @@ import { getSandboxManager } from '../../../sandbox/manager';
 import { getToolSearchService } from '../../../services/toolSearch/toolSearchService';
 import { resolveToolAlias } from '../../../services/toolSearch/deferredTools';
 import { definitionOrigin, schemaToDefinition } from '../../../tools/dispatch/toolDefinitions';
-import { readSchema } from '../../../tools/modules/file/read.schema';
-import { globSchema } from '../../../tools/modules/file/glob.schema';
-import { runCodeSchema } from '../../../tools/modules/multiagent/runCode.schema';
+import { runCodeDeclaration } from '../../../tools/programmaticDeclaration';
 import { getProtocolDeclaration, getProtocolToolSchemas } from '../../../tools/protocolToolRegistration';
 import { filterToolDefinitionsByStrictSkillBoundary } from '../../../tools/skillBoundaryScope';
 import { filterToolDefinitionsByWorkbenchScope, isToolNameAllowedByWorkbenchScope } from '../../../tools/workbenchToolScope';
@@ -60,20 +58,20 @@ function claims(tool: Pick<ToolSchema, 'name' | 'aliases'>, name: string) {
 
 function candidates(ctx: ContextAssemblyCtx, tools: ToolDefinition[], original: ToolDefinition[]) {
   const schemas = getProtocolToolSchemas();
-  const trusted = [globSchema, readSchema].filter(schema => {
-    const policy = schema.programmatic;
+  const trusted = runCodeDeclaration.children.filter(policy => {
+    const { schema } = policy;
     const selected = tools.find(tool => tool.name === schema.name);
-    return policy?.caller === parent && policy.version === version && policy.scope === 'workspace'
+    return policy.version === version && policy.scope === 'workspace'
       && policy.effect === 'read' && schema.permissionLevel === 'read'
       && selected && !selected.mcpServer && definitionOrigin(selected) === schema && schemas.includes(schema)
       && selected.inputSchema === schema.inputSchema && selected.outputSchema === schema.outputSchema
       && original.filter(tool => claims(tool, schema.name)).length === 1
       && !schemas.some(other => other !== schema && claims(other, schema.name));
   });
-  const allowed = admitted(ctx, tools.filter(tool => trusted.some(schema => schema.name === tool.name)));
-  return trusted.flatMap(schema => schema.programmatic && allowed.some(tool => tool.name === schema.name) ? [{
+  const allowed = admitted(ctx, tools.filter(tool => trusted.some(child => child.schema.name === tool.name)));
+  return trusted.flatMap(({schema, signature}) => allowed.some(tool => tool.name === schema.name) ? [{
     schema, identity: `builtin:local:${schema.name}:v${version}`,
-    signature: schema.programmatic.signature,
+    signature,
   }] : []);
 }
 
@@ -98,13 +96,13 @@ function assemble(ctx: ContextAssemblyCtx, input: Input, original: ToolDefinitio
     workspace: runtime.workingDirectory, provider, model,
   };
   const declaration = mode === 'shadow' && getProtocolDeclaration(parent);
-  const parentAllowed = declaration === runCodeSchema && !original.some(tool => claims(tool, parent))
+  const parentAllowed = declaration === runCodeDeclaration && !original.some(tool => claims(tool, parent))
     && admitted(ctx, [schemaToDefinition(declaration, {})]).length === 1;
-  const selected = mode === 'shadow' && supportsTool && tools.length ? candidates(ctx, tools, original) : [];
+  const selected = declaration === runCodeDeclaration && supportsTool && tools.length ? candidates(ctx, tools, original) : [];
   // These signatures are for a local cost estimate only. Never attach them
   // to the direct definitions or persist them alongside request diagnostics.
-  const estimate = { ...runCodeSchema, description: [
-    runCodeSchema.description, ...selected.map(child => child.signature),
+  const estimate = { ...runCodeDeclaration, description: [
+    runCodeDeclaration.description, ...selected.map(child => child.signature),
   ].join('\n') };
   const limit = runtime.inferenceOptions?.maxInputTokens;
   const overBudget = limit && limit > 0 && selected.length > 0

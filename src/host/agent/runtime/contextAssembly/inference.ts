@@ -115,7 +115,7 @@ const ARTIFACT_REPAIR_COMPACT_WRITE_RETRY_MAX_TOKENS = 8_192;
 
 // Main chat, vision and Max Mode share this gate. Default to AI SDK, falling back to
 // modelRouter for unsupported engines or an explicit CODE_AGENT_MODEL_ENGINE=legacy.
-async function dispatchEngine(
+async function runEngineInference(
   ctx: ContextAssemblyCtx,
   messages: ModelMessage[],
   tools: ToolDefinition[],
@@ -401,14 +401,14 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
 
   const langfuse = getLangfuseService();
   const llmCallId = `llm-${ctx.runtime.stats.traceId}-${Date.now()}`;
-  const runEngineInference: typeof dispatchEngine = !planning.shadow ? dispatchEngine
+  const inferWithPlan: typeof runEngineInference = !planning.shadow ? runEngineInference
     : async (context, messages, definitions, config, stream, signal, options) => {
       const { provider, model } = config;
       const attempt = planning.observe({
         requestId: llmCallId, provider, model, messages, tools: definitions,
         supportsTool: context.runtime.modelRouter.getModelInfo(provider, model)?.supportsTool !== false,
       }, options);
-      const result = await dispatchEngine(context, messages, definitions, config, stream, signal, attempt.options);
+      const result = await runEngineInference(context, messages, definitions, config, stream, signal, attempt.options);
       attempt.bind(result.toolCalls ?? []);
       return result;
     };
@@ -490,7 +490,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
           if (capability === 'vision' && !needsToolForImage) {
             const visionCandidates = ctx.runtime.modelRouter.getVisionPreflightCandidates(ctx.runtime.modelConfig);
             const preflightResult = await runVisionPreflightCandidates(
-              ctx, modelMessages, visionCandidates, userRequestText, runEngineInference,
+              ctx, modelMessages, visionCandidates, userRequestText, inferWithPlan,
               builtModelMessages.modelMessageSourceIds?.[lastUserIndex],
             );
             modelMessages = preflightResult.modelMessages;
@@ -722,8 +722,8 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         // 收尾轮（步数/预算/墙钟耗尽后的 forceFinalResponse）只许一次推理：
         // Max Mode 的 N 候选 + judge 会把已经超支的资源再放大 N+1 倍。
         ctx.runtime.maxMode && !ctx.runtime.control.forceFinalResponseReason && maxModeBudgetHeadroomOk(ctx)
-          ? runMaxModeInference(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, engineOptions, runEngineInference)
-          : runEngineInference(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, inferenceAbortController.signal, engineOptions)
+          ? runMaxModeInference(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, engineOptions, inferWithPlan)
+          : inferWithPlan(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, inferenceAbortController.signal, engineOptions)
       ));
       roundSucceeded = true;
     } finally {
@@ -918,7 +918,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       await writeAgentRecoveryNotice(ctx, 'artifact_stream_retry', hostRecoveryNotice[locale].artifactStreamRetry);
       ctx.taskProgress.emitTaskProgress('generating', getHostTurnProgress(locale).modelConnectionDropped);
       try {
-        const retryResult = await runEngineInference(
+        const retryResult = await inferWithPlan(
           ctx,
           modelMessages,
           effectiveTools,
@@ -961,7 +961,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         };
         const compactAbortController = new AbortController();
         ctx.runtime.control.setInferenceAbortController(compactAbortController);
-        const retryResult = await runEngineInference(
+        const retryResult = await inferWithPlan(
           ctx,
           compactMessages,
           effectiveTools,

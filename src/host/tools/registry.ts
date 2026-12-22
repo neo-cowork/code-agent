@@ -13,6 +13,7 @@
 
 import type {
   ToolRegistry as IToolRegistry,
+  ProgrammaticDeclaration,
   ToolSchema,
   ToolHandler,
   ToolLoader,
@@ -27,14 +28,14 @@ export class ToolRegistry implements IToolRegistry {
   /** 正在进行的加载（并发调用合并成同一个 Promise）*/
   private readonly inflight = new Map<string, Promise<ToolHandler>>();
 
-  private readonly declarations = new Map<string, ToolSchema>();
+  private readonly declarations = new Map<string, ProgrammaticDeclaration>();
 
-  registerDeclaration(schema: ToolSchema): void {
+  registerDeclaration(schema: ProgrammaticDeclaration): void {
     assertSupportedJsonSchema(schema.outputSchema, schema.name);
     this.declarations.set(schema.name, schema);
   }
 
-  getDeclaration(name: string): ToolSchema | undefined {
+  getDeclaration(name: string): ProgrammaticDeclaration | undefined {
     return this.declarations.get(name);
   }
 

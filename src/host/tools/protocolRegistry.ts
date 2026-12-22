@@ -8,7 +8,7 @@
 // 和 legacy toolRegistry.ts 完全独立，不互相 import。
 // ============================================================================
 
-import { runCodeSchema } from './modules/multiagent/runCode.schema';
+import { runCodeDeclaration } from './programmaticDeclaration';
 import { ToolRegistry } from './registry';
 import { registerMigratedTools } from './modules';
 import { setProtocolToolRegistryPort } from './protocolToolRegistration';
@@ -20,7 +20,7 @@ let singleton: ToolRegistry | null = null;
 export function getProtocolRegistry(): ToolRegistry {
   if (!singleton) {
     singleton = new ToolRegistry();
-    singleton.registerDeclaration(runCodeSchema);
+    singleton.registerDeclaration(runCodeDeclaration);
     registerMigratedTools(singleton);
   }
   return singleton;
