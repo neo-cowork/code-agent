@@ -5,7 +5,7 @@
 // External binaries are invoked with execFile argument arrays (no shell).
 // ============================================================================
 
-import { MAC_FONT_CONFIGS } from '../../../shared/constants/presentationPreview';
+import { resolveOfficeFontConfig } from '../../runtime/libreOffice/fontConfig';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import * as fs from 'fs';
@@ -123,8 +123,7 @@ export async function convertOfficeToPdf(inputPath: string, pdfDir: string, sign
     fs.mkdirSync(pdfDir, { recursive: true });
   }
   const soffice = getLibreOfficePath();
-  const fontConfig = process.platform === 'darwin' && !process.env.FONTCONFIG_FILE
-    ? MAC_FONT_CONFIGS.find((file) => fs.existsSync(file)) : undefined;
+  const fontConfig = resolveOfficeFontConfig(process.env);
   // A running GUI instance would handle the conversion with its own font environment.
   const profile = await fs.promises.mkdtemp(path.join(tmpdir(), 'neo-office-'));
   try {

@@ -18,6 +18,7 @@ import type { ToolContext } from '../../../protocol/tools';
 import { pathToFileURL } from 'node:url';
 import { LIBREOFFICE_SEARCH_PATHS } from '../../media/ppt/constants';
 import { LIBREOFFICE_MANAGED_ONLY_ENV } from '../../../runtime/libreOffice/constants';
+import { resolveOfficeFontConfig } from '../../../runtime/libreOffice/fontConfig';
 import { ensureLibreOffice } from '../../../runtime/libreOffice/ensure';
 import { managedLibreOfficePath, resolveLibreOfficeRoot } from '../../../runtime/libreOffice/layout';
 import { getLibreOfficeCandidates } from '../../../runtime/libreOffice/lookup';
@@ -329,6 +330,9 @@ export function applyManagedLibreOffice(
   if (bareMissing.length + fixedMissing.length === 0
     && !(fs.existsSync(managedPath) && bare.length > 0 && bare.every((word) => (pathLookup(env.PATH, word) ?? '').startsWith(`${managedRoot}${path.sep}`)))) {
     // 用户自己装的 LibreOffice 同样在沙箱里启动，不给这两个位置就起不来、转换无声失败。
+    // System LibreOffice may lack a font config. Leave managed runtime defaults intact.
+    const fontConfig = resolveOfficeFontConfig(env);
+    if (fontConfig) env.FONTCONFIG_FILE = fontConfig;
     prepareLibreOfficeEnv(env, logger);
     return null;
   }
