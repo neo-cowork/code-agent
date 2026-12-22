@@ -3,21 +3,6 @@ import { AgentFailureCode } from '../../shared/contract/agentFailure';
 import type { AgentTask, AgentTaskResult } from './parallelAgentCoordinatorTypes';
 import { appendDependencyResultsToPrompt } from './parallelAgentDependencyPrompt';
 
-export type CheckStep =
-  | { kind: 'author'; source: string }
-  | { kind: 'review'; source: string; authorId: string }
-  | { kind: 'lead' };
-
-export interface CheckReceipt {
-  authorId: string;
-  reviewerId: string;
-  artifact: string;
-  revision: string;
-  source: string;
-  passed: boolean;
-  evidence: string;
-}
-
 function revision(text: string) {
   return createHash('sha256').update(text).digest('hex');
 }
@@ -98,8 +83,8 @@ export function checkResult(task: AgentTask, result: AgentTaskResult, results: M
     return;
   }
   const { binding, author } = submitted(task, results);
-  let answer: CheckReceipt;
-  try { answer = JSON.parse(reply) as CheckReceipt; } catch { return reject(result, 'TEAM_CHECK_MISSING'); }
+  let answer: NonNullable<AgentTaskResult['receipt']>;
+  try { answer = JSON.parse(reply) as typeof answer; } catch { return reject(result, 'TEAM_CHECK_MISSING'); }
   if (answer?.authorId !== binding.authorId || answer.reviewerId !== binding.reviewerId
     || answer.artifact !== binding.artifact || answer.source !== binding.source
     || answer.revision !== binding.revision

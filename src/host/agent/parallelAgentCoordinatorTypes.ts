@@ -8,8 +8,23 @@ import {
 import { AGENT_TIMEOUTS } from '../../shared/constants';
 import type { SubagentResult } from './subagentExecutorTypes';
 
+type CheckStep =
+  | { kind: 'author'; source: string }
+  | { kind: 'review'; source: string; authorId: string }
+  | { kind: 'lead' };
+
+interface CheckReceipt {
+  authorId: string;
+  reviewerId: string;
+  artifact: string;
+  revision: string;
+  source: string;
+  passed: boolean;
+  evidence: string;
+}
+
 export interface AgentTask {
-  check?: import('./teamCheck').CheckStep;
+  check?: CheckStep;
   previous?: AgentTaskResult;
   id: string;
   role: string;
@@ -30,7 +45,7 @@ export interface AgentTask {
 }
 
 export interface AgentTaskResult extends SubagentResult {
-  receipt?: import('./teamCheck').CheckReceipt;
+  receipt?: CheckReceipt;
   taskId: string;
   role: string;
   startTime: number;
