@@ -1116,6 +1116,29 @@ describe('foreground task-result wake', () => {
       await runWakeCase('生成 game.html 并生成absent.mp4。', true, ['absent.mp4'], ['并生成absent.mp4']);
       await runWakeCase('只做game.html 和 absent.mp4。', true, ['absent.mp4'], ['只做game.html']);
       await runWakeCase('仅做game.html 和 absent.mp4。', true, ['absent.mp4'], ['仅做game.html']);
+
+      // R9-I1: post-positioned protection/negation must never enter wake production list
+      await runWakeCase('生成 game.html 和 absent.mp4，oldabsent.mp4 不要覆盖。', true, ['absent.mp4'], ['oldabsent.mp4']);
+      await runWakeCase('生成 game.html，moon.mp4 不要覆盖。', true, [], ['moon.mp4']);
+      await runWakeCase('生成 game.html，moon.mp4不要覆盖。', true, [], ['moon.mp4']);
+      await runWakeCase('生成 game.html，moon.mp4 不要修改。', true, [], ['moon.mp4']);
+      await runWakeCase('生成 game.html，absent.mp4 不要生成。', true, [], ['absent.mp4']);
+
+      // R9-I2/I3/I4/I5/I6/M2 wake parity
+      await runWakeCase('请生成游戏和视频，分别命名为 game.html 和 absent.mp4。', true, ['absent.mp4']);
+      await runWakeCase('生成 game.html，不要生成以下文件（absent.mp4，draft.pdf）。', true, [], ['absent.mp4', 'draft.pdf']);
+      await runWakeCase('生成 game.html 和 absent.mp4，不要覆盖原文件（moon.mp4，moon.png）。', true, ['absent.mp4'], ['moon.mp4', 'moon.png']);
+      await runWakeCase('生成 game.html 和 absent.mp4（不生成其他文件（如 draft.pdf））。', true, ['absent.mp4'], ['draft.pdf']);
+      await runWakeCase('生成 game.html，不要生成 absent.mp4，但请交付 report.pdf。', true, ['report.pdf'], ['absent.mp4']);
+      await runWakeCase('生成 game.html，另附测试报告 report.pdf。', true, ['report.pdf']);
+      await runWakeCase('验证 ./guide.html，不修改原文件，输出测试报告，文件名为 report.pdf。', false, ['report.pdf'], ['guide.html']);
+      await runWakeCase('生成 game.html 和一个 PDF，文件名固定为 输出2026.pdf。', true, ['输出2026.pdf']);
+      await runWakeCase('生成 game.html 和一段视频，视频路径指定为 生成v2/absent.mp4。', true, ['生成v2/absent.mp4']);
+      await runWakeCase('生成 game.html 和 absent.mp4 不生成其他文件。', true, ['absent.mp4']);
+      await runWakeCase('生成一个网页和一段动画，分别保存为 game.html 和 absent.mp4。', true, ['absent.mp4']);
+      await runWakeCase('生成 game.html，禁止新建 draft.pdf。', true, [], ['draft.pdf']);
+      await runWakeCase('生成 game.html 和 absent.mp4，不要同时生成 draft.pdf。', true, ['absent.mp4'], ['draft.pdf']);
+      await runWakeCase('生成 game.html 和 absent.mp4 和 `report.pdf`。', true, ['absent.mp4', 'report.pdf']);
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }

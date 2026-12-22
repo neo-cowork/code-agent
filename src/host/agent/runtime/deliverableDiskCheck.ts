@@ -353,7 +353,7 @@ const REQUESTED_FILE_FORMATS: readonly { format: string; pattern: RegExp }[] = [
   { format: 'html', pattern: /\bhtml\b|网页文件/i },
   { format: 'zip', pattern: /\bzip\b|压缩包/i },
 ];
-const REQUESTED_DELIVERABLE_VERB_PATTERN = /\b(?:create|make|produce|generate|fill|export|save)\b|创建|制作|生成|做(?!验证|校验|核验|核对|检查|测试|审查|排查)|填充|导出|保存|另存|存为|输出/i;
+const REQUESTED_DELIVERABLE_VERB_PATTERN = /\b(?:create|make|produce|generate|fill|export|save|deliver)\b|创建|制作|生成|做(?!验证|校验|核验|核对|检查|测试|审查|排查)|填充|导出|保存|另存|存为|输出|交付(?!物|标准|清单|状态|情况)|另附|附上|附带/i;
 const HOW_TO_QUESTION_PATTERN = /^\s*(?:(?:how|what|why|when|where)\b|请问|如何|怎么|怎样|什么是|能否解释|可以解释)[\s\S]*[?？]?\s*$/i;
 const FILE_FORMAT_SOURCE = REQUESTED_FILE_FORMATS.map(({ pattern }) => `(?:${pattern.source})`).join('|');
 const PRODUCE_VERB_SOURCE = '创建|制作|生成|做|填充|导出|保存|输出';
@@ -509,8 +509,12 @@ function requestedDeliverableFormat(messages: readonly Message[], delegatedReque
   if (analysis.isReadOnlyVerification || analysis.allDeliverablesNegated || !analysis.affirmativeFormatText.trim()) return undefined;
   const verbIndexes = [...analysis.affirmativeFormatText.matchAll(new RegExp(REQUESTED_DELIVERABLE_VERB_PATTERN.source, 'gi'))]
     .map((match) => match.index ?? -1).filter((index) => index >= 0);
-  if (verbIndexes.length === 0) return undefined;
-  return closestRequestedFileFormat(analysis.affirmativeFormatText, verbIndexes);
+  const closest = verbIndexes.length > 0 ? closestRequestedFileFormat(analysis.affirmativeFormatText, verbIndexes) : undefined;
+  if (closest) return closest;
+  if (analysis.hasNewOutputObligation && analysis.targetFiles.length > 0) {
+    return requestedFormatMentions(analysis.targetFiles[0])[0]?.format ?? 'file';
+  }
+  return undefined;
 }
 
 function taskClearlyAskedForProducingTool(text: string): boolean {

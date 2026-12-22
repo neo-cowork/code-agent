@@ -131,16 +131,23 @@ const NON_RELATIVE_PATH_RES: readonly { re: RegExp; isLocalPath: boolean }[] = [
 const ASCII_PATH_OR_FILE_BODY = `(?:(?:\\.[\\\\/])+[A-Za-z0-9_.-]+(?:[\\\\/][A-Za-z0-9_./\\\\-]+)?|[A-Za-z0-9_.-]+[\\\\/][A-Za-z0-9_./\\\\-]+|[A-Za-z0-9_-]+\\.(?:${DELIVERABLE_EXTENSIONS_SOURCE})\\b)`;
 const ASCII_NON_NUMERIC_PATH_BODY = `(?:(?:\\.[\\\\/])+[A-Za-z0-9_.-]+(?:[\\\\/][A-Za-z0-9_./\\\\-]+)?|(?![0-9]+(?:\\.|[\\\\/])|v[0-9]+(?:\\.|[\\\\/]))[A-Za-z][A-Za-z0-9_.-]*(?:[\\\\/][A-Za-z0-9_./\\\\-]+|\\.(?:${DELIVERABLE_EXTENSIONS_SOURCE})\\b))`;
 
+const NAMING_PREFIX_GUARD = '(?<!(?:文件名(?:固定|指定)?为|文件名为|文件名必须是|路径(?:固定|指定)?为|路径为|命名为|分别命名为|叫做?)\\s*)';
+const NEGATED_BIE = '(?<!分|个|特|区|识|鉴|告|离|辨|差|类|级|性|国|派|各)别';
+const NEGATION_HEAD_SOURCE = `(?:不要|不|勿|无需|不用|不需要|禁止|${NEGATED_BIE}|don't|do\\s+not|never)`;
+const NEGATION_ADVERB_SOURCE = '(?:(?:再|再次|帮我|帮忙|同时|额外|顺带|顺便|自动|另外|另行|擅自|主动|直接|一起|一并|重复|多|提前)\\s*)*';
+const NEGATABLE_PRODUCE_VERBS_SOURCE = '(?:生成|制作|创建|新建|做|输出|导出|保存|另存为?|存为|写入|写出|填充|交付|另附|create|make|produce|generate|export|save|fill|write|deliver)';
+
 // 第一步（边界分离）：
-// 规则 A：句首、标点、括号或空白后，明确动作/保护/禁止短语（含可选连接词/礼貌前缀与「只做/仅做/不要做/并生成」）紧贴 ASCII 路径/文件名时补空格。
-// 绝不包含「测试/验证/检查/报告/版本」等可能作为混排文件名前缀的词（保护 测试2026.pdf / 设计验证v2.pdf / 报告2026.pdf / 版本v2/absent.mp4）。
+// 规则 A：句首、标点、括号或空白后，明确动作/保护/禁止短语紧贴非数字/非版本号开头的 ASCII 路径/文件名时补空格。
+// 跳过明确命名语境（如「文件名固定为 输出2026.pdf」「路径指定为 生成v2/absent.mp4」），
+// 同时继续保护 测试2026.pdf / 设计验证v2.pdf / 报告2026.pdf / 版本v2/absent.mp4 / 输出2026.pdf / 生成v2/absent.mp4。
 const CJK_ACTION_BEFORE_PATH_RE = new RegExp(
-  `(^|[\\s，,、。；;！!：:？?（(\\[\\n])((?:(?:并|且|并且|而且|但是?|不过|而是|改为|再|然后|以及|同时|也|请|帮我|帮忙)\\s*)*(?:不要覆盖|不覆盖|勿覆盖|别覆盖|不要修改|不修改|勿修改|别修改|不要改动|不改动|原样保留|保留原(?:件|稿|文件)?|(?:不要|不|勿|无需|不用|不需要|禁止|别)\\s*(?:再|帮我)?\\s*(?:生成|制作|创建|输出|导出|保存|另存为?|存为|写入|填充|做)|(?:只|仅)做(?!验证|校验|核验|核对|检查|测试|审查|排查)|要?(?:生成|制作|创建|新建|输出|导出为?|保存为?|另存为?|存为|写入|写出)))(${ASCII_PATH_OR_FILE_BODY})`,
+  `(^|[\\s，,、。；;！!：:？?（(\\[\\n])${NAMING_PREFIX_GUARD}((?:(?:并|且|并且|而且|但是?|不过|而是|改为|再|然后|以及|同时|也|请|帮我|帮忙|另|另请)\\s*)*(?:不要覆盖|不覆盖|勿覆盖|${NEGATED_BIE}覆盖|不要修改|不修改|勿修改|${NEGATED_BIE}修改|不要改动|不改动|原样保留|保留原(?:件|稿|文件)?|${NEGATION_HEAD_SOURCE}\\s*${NEGATION_ADVERB_SOURCE}${NEGATABLE_PRODUCE_VERBS_SOURCE}|(?:只|仅)做(?!验证|校验|核验|核对|检查|测试|审查|排查)|要?(?:生成|制作|创建|新建|输出|导出为?|保存为?|另存为?|存为|写入|写出|交付(?!物|标准|清单|状态|情况)|另附)))(${ASCII_NON_NUMERIC_PATH_BODY})`,
   'giu',
 );
-// 规则 B：只读/验证类动词仅在句首或标点后、且紧贴目标非数字/版本号开头时分离（保护 测试2026.pdf / 测试2026/absent.mp4 / 设计验证v2.pdf）
+// 规则 B：只读/验证类动词仅在句首或标点后、且紧贴目标非数字/版本号开头时分离
 const CJK_VERIFY_LEAD_BEFORE_PATH_RE = new RegExp(
-  `(^|[，,。；;！!：:？?（(\\n]\\s*)((?:(?:并|且|并且|而且|但是?|不过|再|然后|以及|同时|请|帮我|帮忙)\\s*)*(?:验证|校验|核验|核对|检查|测试|读取|查看|打开))(${ASCII_NON_NUMERIC_PATH_BODY})`,
+  `(^|[，,。；;！!：:？?（(\\n]\\s*)${NAMING_PREFIX_GUARD}((?:(?:并|且|并且|而且|但是?|不过|再|然后|以及|同时|请|帮我|帮忙)\\s*)*(?:验证|校验|核验|核对|检查|测试|读取|查看|打开))(${ASCII_NON_NUMERIC_PATH_BODY})`,
   'giu',
 );
 // 规则 C：纯连接词在空白或标点后分离紧邻 ASCII 路径/文件名（如「和dist/absent.mp4」）
@@ -148,39 +155,64 @@ const CJK_CONJUNCTION_BEFORE_PATH_RE = new RegExp(
   `(^|[\\s，,、。；;！!：:？?\\n])(和|与|及|以及|还有|并|并且|或|或者)(${ASCII_PATH_OR_FILE_BODY})`,
   'giu',
 );
-// 规则 D：已闭合的交付扩展名紧贴汉字（如「game.html并生成absent.mp4」「game.html和absent.mp4」）时在扩展名后补空格
+// 规则 D：已闭合的交付扩展名紧贴汉字（如「game.html并生成absent.mp4」「moon.mp4不要覆盖」）时在扩展名后补空格
 const EXT_BEFORE_CJK_RE = new RegExp(
   `(?<=\\.(?:${DELIVERABLE_EXTENSIONS_SOURCE}))(?=[\\u4e00-\\u9fff])`,
   'giu',
 );
 
-const READ_ONLY_FORBIDS_MODIFY_RE = /(?:不要修改(?:文件|原文件|原稿|任何文件)?|不修改(?:文件|原文件|原稿|任何文件)?|勿修改(?:文件|原文件|原稿|任何文件)?|别修改(?:文件|原文件|原稿|任何文件)?|不要改(?:动)?(?:文件|原文件|任何文件)?|不做(?:任何)?(?:修改|改动|更改)|只做验证|仅做验证|仅验证|只验证|do\s+not\s+modify(?:\s+(?:the|any)\s+files?)?|read[- ]?only\s+verif)/iu;
-const READ_ONLY_VERIFICATION_INTENT_RE = /(?:验证|校验|核验|核对|检查|测试|审查|排查|只读|verify|verif(?:y|ication)|check|inspect|test|validate|audit|read[- ]?only)/iu;
-const NEGATED_PRODUCE_CLAUSE_RE = /(?:不要|不|勿|无需|不用|不需要|禁止|别|don't|do\s+not|never)\s*(?:再|帮我)?\s*(?:生成|制作|创建|做|输出|导出|保存|另存为?|存为|写入|填充|create|make|produce|generate|export|save|fill)/iu;
-const PRESERVE_CLAUSE_RE = /(?:不要覆盖|不覆盖|勿覆盖|别覆盖|不要修改|不修改|勿修改|别修改|不要改动|不改动|不做(?:任何)?(?:修改|改动|更改)|原样保留|保留原(?:件|稿|文件)?|保持不变|不要动|别动|do\s+not\s+(?:overwrite|modify|edit)|keep\s+(?:original|unchanged)|preserve)/iu;
-const EXPLICIT_NEW_OUTPUT_VERB_RE = /(?:(?<![已原旧刚])(?<!已经|之前|先前|此前)(?:生成|制作|创建)|新建|另存为?|保存为|存为|导出为?|写出|写入新|\b(?:(?<!already\s)(?:create|make|produce|generate)|export)\b|save\s+as|write\s+new)/iu;
+const READ_ONLY_FORBIDS_MODIFY_RE = new RegExp(
+  `(?:不要修改(?:文件|原文件|原稿|任何文件)?|不修改(?:文件|原文件|原稿|任何文件)?|勿修改(?:文件|原文件|原稿|任何文件)?|${NEGATED_BIE}修改(?:文件|原文件|原稿|任何文件)?|不要改(?:动)?(?:文件|原文件|任何文件)?|不做(?:任何)?(?:修改|改动|更改)|只做验证|仅做验证|仅验证|只验证|do\\s+not\\s+modify(?:\\s+(?:the|any)\\s+files?)?|read[- ]?only\\s+verif)`,
+  'iu',
+);
+const READ_ONLY_VERIFICATION_INTENT_RE = /(?:验证(?!报告|文档|文件|表格|脚本)|校验(?!报告|文档|文件)|核验|核对|检查(?!报告|文档|文件)|测试(?!报告|文档|文件|表格|脚本|用途|数据|用例)|审查(?!报告)|排查|只读|verify|verif(?:y|ication)|check|inspect|test(?!\s+report)|validate|audit|read[- ]?only)/iu;
+const NEGATED_PRODUCE_CLAUSE_RE = new RegExp(
+  `${NEGATION_HEAD_SOURCE}\\s*${NEGATION_ADVERB_SOURCE}${NEGATABLE_PRODUCE_VERBS_SOURCE}`,
+  'iu',
+);
+const PRESERVE_CLAUSE_RE = new RegExp(
+  `(?:不要覆盖|不覆盖|勿覆盖|${NEGATED_BIE}覆盖|不要修改|不修改|勿修改|${NEGATED_BIE}修改|不要改动|不改动|不做(?:任何)?(?:修改|改动|更改)|原样保留|保留原(?:件|稿|文件)?|保持不变|不要动|${NEGATED_BIE}动|do\\s+not\\s+(?:overwrite|modify|edit)|keep\\s+(?:original|unchanged)|preserve)`,
+  'iu',
+);
+const POST_CREATION_PRESERVE_RE = new RegExp(
+  `(?:(?:生成|制作|创建|新建|输出|导出|写入|写完|做好|完成|产出)(?:完|好)?(?:后|之后|以后)|(?:验证|检查|测试|核验)时)\\s*(?:不要|不|勿|${NEGATED_BIE})\\s*(?:再|再次)?\\s*(?:覆盖|修改|改动|更改)`,
+  'iu',
+);
+const EXPLICIT_NEW_OUTPUT_VERB_RE = /(?:(?<![已原旧刚])(?<!已经|之前|先前|此前)(?:生成|制作|创建|交付(?!物|标准|清单|状态|情况)|另附|附上|附带)|新建|另存为?|保存为|存为|导出为?|写出|写入新|\b(?:(?<!already\s)(?:create|make|produce|generate|deliver)|export)\b|save\s+as|write\s+new)/iu;
 const PRODUCE_ONLY_DO_VERB_RE = /(?:只做|仅做)(?!验证|校验|核验|核对|检查|测试|审查|排查|任何修改|任何改动|修改|改动|更改)/iu;
 const PRODUCE_QUANTIFIED_DO_VERB_RE = /(?<![已原旧刚照])(?:做成|做(?:出|成)?\s*一[个份张段支条])/iu;
 const PRODUCE_BARE_DO_VERB_RE = /(?<![已原旧刚照])做(?!验证|校验|核验|核对|检查|测试|审查|排查|任何修改|任何改动|修改|改动|更改)/iu;
 const OUTPUT_ACTION_VERB_RE = /(?:输出|\boutput\b|\bwrite\b)/iu;
+const NAMING_COMPLEMENT_RE = /(?:文件名(?:固定|指定)?为|文件名为|文件名必须是|路径(?:固定|指定)?为|路径为|分别命名为|命名为|保存路径为|输出路径为|\bnamed\b|\bcalled\b)/iu;
 const OUTPUT_FILE_FORMAT_RE = /(?:文件(?!夹)|\b(?:pdf|docx|pptx|xlsx|html?|mp4|mov|webm|png|jpe?g|svg|csv|zip|json|md|txt)\b|表格文件|文档文件|视频文件|图片文件|演示文稿|幻灯片)/iu;
 
 const FILE_TOKEN_RE = /__REQFILE_(\d+)__/g;
 const EXT_TOKEN_RE = /__REQEXT_(\d+)__/g;
 const HARD_SENTENCE_SPLIT_RE = /[。！？；!?;；\n]+/;
 const COMMA_CLAUSE_SPLIT_RE = /[，,]+/;
-const PAREN_SPAN_RE = /（([^（）\n]+)）|\(([^()\n]+)\)/g;
+// 仅当括注内部含明确动作/否定/保护/只读谓词时才独立拆出；纯列表/同位语（如「（absent.mp4，draft.pdf）」「（如 draft.pdf）」「（report.pdf）」）脱括号并入父句
 const PAREN_CLAUSE_PREDICATE_RE = new RegExp(
-  `${NEGATED_PRODUCE_CLAUSE_RE.source}|${PRESERVE_CLAUSE_RE.source}|${READ_ONLY_FORBIDS_MODIFY_RE.source}|${READ_ONLY_VERIFICATION_INTENT_RE.source}|${EXPLICIT_NEW_OUTPUT_VERB_RE.source}|${PRODUCE_ONLY_DO_VERB_RE.source}|${OUTPUT_ACTION_VERB_RE.source}|[，,。；;！？!?]`,
+  `${NEGATED_PRODUCE_CLAUSE_RE.source}|${PRESERVE_CLAUSE_RE.source}|${READ_ONLY_FORBIDS_MODIFY_RE.source}|${READ_ONLY_VERIFICATION_INTENT_RE.source}|${EXPLICIT_NEW_OUTPUT_VERB_RE.source}|${PRODUCE_ONLY_DO_VERB_RE.source}|${OUTPUT_ACTION_VERB_RE.source}`,
   'iu',
 );
 const INLINE_CONNECTOR_SOURCE = '(?:(?<![并而])且|并且|而且|但是?|不过|而是|改为|同时|(?<!合)并|以及|然后|也|\\b(?:but|however|while|and)\\b)';
-const INLINE_ACTION_HEAD_SOURCE = '(?:不要|不|勿|无需|不用|不需要|禁止|别|don\'t|do\\s+not|never|原样保留|保留原(?:件|稿|文件)?|keep|preserve|(?:(?:要|需|需要|请|仅|只)\\s*)?(?:生成|制作|创建|新建|输出|导出|保存|另存|存为|写入|写出|做(?!验证|校验|核验|核对|检查|测试|审查|排查)|create|make|produce|generate|export|save|output|write)|只做验证|仅做验证|验证|校验|核验|核对|检查|测试|verify|check|inspect)';
+const INLINE_ACTION_HEAD_SOURCE = `(?:${NEGATION_HEAD_SOURCE}|原样保留|保留原(?:件|稿|文件)?|keep|preserve|(?:(?:要|需|需要|请|另|另请|仅|只)\\s*)*(?:生成|制作|创建|新建|输出|导出|保存|另存|存为|写入|写出|交付(?!物|标准|清单|状态|情况)|另附|做(?!验证|校验|核验|核对|检查|测试|审查|排查)|create|make|produce|generate|export|save|output|write|deliver)|只做验证|仅做验证|验证(?!报告|文档|文件)|校验(?!报告)|核验|核对|检查(?!报告)|测试(?!报告|文档|文件|用途)|verify|check|inspect)`;
 const INLINE_ACTION_SWITCH_RE = new RegExp(
-  `(?<=\\S)\\s*(?<!(?:不要|不|勿|无需|不用|不需要|禁止|别)\\s*)(?=${INLINE_CONNECTOR_SOURCE}\\s*${INLINE_ACTION_HEAD_SOURCE})`,
+  `(?<=\\S)\\s*(?<!(?:不要|不|勿|无需|不用|不需要|禁止|${NEGATED_BIE})\\s*)(?=${INLINE_CONNECTOR_SOURCE}\\s*${INLINE_ACTION_HEAD_SOURCE})`,
   'giu',
 );
-const INLINE_SPACE_NEGATION_SPLIT_RE = /\s+(?=(?:不要|勿|无需|不用|不需要|禁止|别|don't|do\s+not|never)\s*(?:再|帮我)?\s*(?:生成|制作|创建|做|输出|导出|保存|另存|存为|写入|覆盖|修改|改动|create|make|produce|generate|export|save|overwrite|modify))/giu;
+const INLINE_SPACE_NEGATION_HEAD_RE = new RegExp(
+  `\\s+(?=(?:不要|不|勿|无需|不用|不需要|禁止|${NEGATED_BIE}|don't|do\\s+not|never)\\s*${NEGATION_ADVERB_SOURCE}(?:生成|制作|创建|新建|做|输出|导出|保存|另存|存为|写入|写出|交付|另附|覆盖|修改|改动|create|make|produce|generate|export|save|overwrite|modify))`,
+  'giu',
+);
+const NEGATION_HAS_OBJECT_AFTER_RE = new RegExp(
+  `^(?:不要|不|勿|无需|不用|不需要|禁止|${NEGATED_BIE}|don't|do\\s+not|never)\\s*${NEGATION_ADVERB_SOURCE}(?:生成|制作|创建|新建|做|输出|导出|保存|另存为?|存为|写入|写出|交付|另附|覆盖|修改|改动|create|make|produce|generate|export|save|overwrite|modify)\\s*\\S`,
+  'iu',
+);
+const ANY_CLAUSE_VERB_RE = new RegExp(
+  `${EXPLICIT_NEW_OUTPUT_VERB_RE.source}|${PRODUCE_ONLY_DO_VERB_RE.source}|${PRODUCE_QUANTIFIED_DO_VERB_RE.source}|${PRODUCE_BARE_DO_VERB_RE.source}|${OUTPUT_ACTION_VERB_RE.source}|${NEGATED_PRODUCE_CLAUSE_RE.source}|${PRESERVE_CLAUSE_RE.source}|${READ_ONLY_VERIFICATION_INTENT_RE.source}`,
+  'iu',
+);
 
 const NON_FILE_QUOTED_PROSE_RE = /「[^」\n]+」|『[^』\n]+』|“[^”\n]+”|‘[^’\n]+’|"[^"\n]+"/g;
 
@@ -300,22 +332,65 @@ function maskAndNormalizeRequest(request: string): MaskedRequestState {
   return { maskedText: working, fileTokens, extTokens };
 }
 
-/** 将带动作/否定/保护谓词的括号注释（如「（不生成其他文件）」）独立拆出，保留纯同位语括注（如「（report.pdf）」）。 */
+/**
+ * 平衡括号栈扫描（由内向外）：
+ * - 不含谓词的纯列表/同位语括注（如「（absent.mp4，draft.pdf）」「（如 draft.pdf）」「（report.pdf）」）脱去括号并入父句，
+ *   既让外层否定/保护延续到列表全部目标，也避免内层括注阻挡外层限制括注匹配；
+ * - 含明确动作/否定/保护谓词的括注（如「（不生成其他文件）」「（不生成其他文件（如 draft.pdf））」）独立拆出为单独子句单元。
+ */
 function extractParentheticalUnits(maskedText: string): string[] {
   const detached: string[] = [];
-  let host = maskedText;
-  for (let pass = 0; pass < 3; pass += 1) {
-    let changed = false;
-    host = host.replace(PAREN_SPAN_RE, (full, fullWidth?: string, halfWidth?: string) => {
-      const inner = (fullWidth ?? halfWidth ?? '').trim();
-      if (!inner || !PAREN_CLAUSE_PREDICATE_RE.test(inner)) return full;
+  let current = maskedText;
+  for (let pass = 0; pass < 6; pass += 1) {
+    const stack: Array<{ idx: number; close: string }> = [];
+    let match: { start: number; end: number } | undefined;
+    for (let i = 0; i < current.length; i += 1) {
+      const ch = current[i];
+      if (ch === '\n') {
+        stack.length = 0;
+        continue;
+      }
+      if (ch === '（') {
+        stack.push({ idx: i, close: '）' });
+      } else if (ch === '(') {
+        stack.push({ idx: i, close: ')' });
+      } else if (stack.length > 0 && ch === stack[stack.length - 1].close) {
+        const open = stack.pop();
+        if (open) match = { start: open.idx, end: i };
+        break;
+      }
+    }
+    if (!match) break;
+    const inner = current.slice(match.start + 1, match.end).trim();
+    const innerWithoutQuoted = inner.replace(NON_FILE_QUOTED_PROSE_RE, ' ');
+    if (inner && PAREN_CLAUSE_PREDICATE_RE.test(innerWithoutQuoted)) {
       detached.push(inner);
-      changed = true;
-      return ' ';
-    });
-    if (!changed) break;
+      current = `${current.slice(0, match.start)} ${current.slice(match.end + 1)}`;
+    } else {
+      current = `${current.slice(0, match.start)} ${inner} ${current.slice(match.end + 1)}`;
+    }
   }
-  return [host, ...detached];
+  return [current, ...detached];
+}
+
+function splitSpaceNegationIfIndependent(part: string): string[] {
+  const results: string[] = [];
+  let cursor = 0;
+  for (const m of part.matchAll(INLINE_SPACE_NEGATION_HEAD_RE)) {
+    const splitAt = m.index ?? -1;
+    if (splitAt <= cursor) continue;
+    const before = part.slice(cursor, splitAt).trim();
+    const after = part.slice(splitAt + m[0].length).trim();
+    // 只有前半句本身已有动作动词、且后半句否定动词带明确宾语时才切分，
+    // 绝不把后置保护/否定主谓结构（如「oldabsent.mp4 不要覆盖」「absent.mp4 不要生成」）拆成两段。
+    if (before && ANY_CLAUSE_VERB_RE.test(before.replace(NON_FILE_QUOTED_PROSE_RE, ' ')) && NEGATION_HAS_OBJECT_AFTER_RE.test(after)) {
+      results.push(before);
+      cursor = splitAt + m[0].length;
+    }
+  }
+  const tail = part.slice(cursor).trim();
+  if (tail) results.push(tail);
+  return results;
 }
 
 function splitSentenceIntoClauses(sentence: string): string[] {
@@ -324,7 +399,7 @@ function splitSentenceIntoClauses(sentence: string): string[] {
     const trimmedPart = commaPart.trim();
     if (!trimmedPart) continue;
     for (const actionPart of trimmedPart.split(INLINE_ACTION_SWITCH_RE)) {
-      for (const spaceNegPart of actionPart.split(INLINE_SPACE_NEGATION_SPLIT_RE)) {
+      for (const spaceNegPart of splitSpaceNegationIfIndependent(actionPart)) {
         const cleaned = spaceNegPart.trim();
         if (cleaned) clauses.push(cleaned);
       }
@@ -337,18 +412,21 @@ type TokenRoleInClause = 'output' | 'strong_excluded' | 'read_input';
 
 function classifyTokenInClause(clauseMasked: string, tokenId: number): TokenRoleInClause {
   const token = `__REQFILE_${tokenId}__`;
-  const preserveBefore = new RegExp(`(?:不要覆盖|不覆盖|勿覆盖|不要修改|不修改|不要改动|不改动|原样保留|保留原(?:件|稿|文件)?|do\\s+not\\s+(?:overwrite|modify|edit)|keep|preserve)\\s*(?:原(?:件|稿|文件|片)?\\s*)?${token}\\b`, 'iu');
-  const preserveAfter = new RegExp(`\\b${token}\\s*(?:不变|未修改|保持不变|原样保留|不要覆盖|不覆盖|勿覆盖|不要修改|不修改|unchanged)`, 'iu');
-  if (preserveBefore.test(clauseMasked) || preserveAfter.test(clauseMasked)) return 'strong_excluded';
+  const preserveBefore = new RegExp(`(?:不要覆盖|不覆盖|勿覆盖|${NEGATED_BIE}覆盖|不要修改|不修改|勿修改|${NEGATED_BIE}修改|不要改动|不改动|原样保留|保留原(?:件|稿|文件)?|do\\s+not\\s+(?:overwrite|modify|edit)|keep|preserve)\\s*(?:原(?:件|稿|文件|片)?\\s*)?${token}\\b`, 'iu');
+  const preserveAfter = new RegExp(`\\b${token}\\s*(?:不变|未修改|保持不变|原样保留|不要覆盖|不覆盖|勿覆盖|${NEGATED_BIE}覆盖|不要修改|不修改|勿修改|${NEGATED_BIE}修改|unchanged)`, 'iu');
+  if (!POST_CREATION_PRESERVE_RE.test(clauseMasked) && (preserveBefore.test(clauseMasked) || preserveAfter.test(clauseMasked))) {
+    return 'strong_excluded';
+  }
 
-  const negatedBefore = new RegExp(`(?:不要|不|勿|无需|不用|不需要|禁止|别|don't|do\\s+not|never)\\s*(?:再|帮我)?\\s*(?:生成|制作|创建|做|输出|导出|保存|另存为?|存为|写入|create|make|produce|generate|export|save)\\s*(?:任何|其他|其它|别的)?\\s*${token}\\b`, 'iu');
-  if (negatedBefore.test(clauseMasked)) return 'strong_excluded';
+  const negatedBefore = new RegExp(`${NEGATION_HEAD_SOURCE}\\s*${NEGATION_ADVERB_SOURCE}${NEGATABLE_PRODUCE_VERBS_SOURCE}\\s*(?:任何|其他|其它|别的)?\\s*${token}\\b`, 'iu');
+  const negatedAfter = new RegExp(`\\b${token}\\s*(?:也|都)?\\s*${NEGATION_HEAD_SOURCE}\\s*${NEGATION_ADVERB_SOURCE}${NEGATABLE_PRODUCE_VERBS_SOURCE}`, 'iu');
+  if (negatedBefore.test(clauseMasked) || negatedAfter.test(clauseMasked)) return 'strong_excluded';
 
   const redirectAfter = new RegExp(`\\b${token}\\s*(?:（[^（）\\n]*）\\s*|\\([^()\\n]*\\)\\s*)?(?:转成|转为|转换成|转换为|做成|导出成|导出为|改成|另存为?|into|to\\b)`, 'iu');
   if (redirectAfter.test(clauseMasked)) return 'read_input';
 
-  const inputCue = new RegExp(`(?:原片|原件|原文件|源文件|源素材|素材|附件(?:中|里)?的?|输入文件|已有的?|已生成的?|现有|工作目录(?:中|里)?的|当前目录(?:中|里)?的|把|将|从|读取|检查|验证|校验|核验|核对|测试|查看|分析|基于|根据|existing|source|original|attachment|attached|in\\s+the\\s+working\\s+directory|convert|turn|transform|from|read|inspect|verify|validate|test|based\\s+on|using)\\s*${token}\\b`, 'iu');
-  const outputCue = new RegExp(`(?:(?<![已原旧刚])(?:生成|制作|创建)|输出|导出|交付|另存为?|保存为|存为|写入|做成|产出|只做|仅做|create|make|produce|generate|export|save|deliver|into|as)\\s*(?:一份|一个|一张|一段|测试报告|报告|结果到|结论到|到|a|an|the)?\\s*${token}\\b`, 'iu');
+  const inputCue = new RegExp(`(?:原片|原件|原文件|源文件|源素材|素材|附件(?:中|里)?的?|输入文件|已有的?|已生成的?|现有|工作目录(?:中|里)?的|当前目录(?:中|里)?的|把|将|从|读取|检查|验证|校验|核验|核对|测试(?!报告|文档|文件)|查看|分析|基于|根据|existing|source|original|attachment|attached|in\\s+the\\s+working\\s+directory|convert|turn|transform|from|read|inspect|verify|validate|test|based\\s+on|using)\\s*${token}\\b`, 'iu');
+  const outputCue = new RegExp(`(?:(?<![已原旧刚])(?:生成|制作|创建|交付|另附)|输出|导出|另存为?|保存为|存为|写入|做成|产出|只做|仅做|create|make|produce|generate|export|save|deliver|into|as)\\s*(?:一份|一个|一张|一段|测试报告|报告|结果到|结论到|到|a|an|the)?\\s*${token}\\b`, 'iu');
   if (inputCue.test(clauseMasked) && !outputCue.test(clauseMasked)) return 'read_input';
   return 'output';
 }
@@ -357,29 +435,41 @@ function classifyClauseOwnPolarity(
   clauseMasked: string,
   nonInputTokenCount: number,
   hasFormatWord: boolean,
-): { ownPolarity: RequestClausePolarity; hasNewOutputObligation: boolean } {
+  hasPendingOutputAction: boolean,
+): { ownPolarity: RequestClausePolarity; hasNewOutputObligation: boolean; isPostCreationPreserve: boolean } {
   const withoutQuotedProse = clauseMasked.replace(NON_FILE_QUOTED_PROSE_RE, ' ');
+  if (POST_CREATION_PRESERVE_RE.test(withoutQuotedProse)) {
+    return { ownPolarity: 'neutral', hasNewOutputObligation: false, isPostCreationPreserve: true };
+  }
   if (NEGATED_PRODUCE_CLAUSE_RE.test(withoutQuotedProse)) {
-    return { ownPolarity: 'negated_produce', hasNewOutputObligation: false };
+    return { ownPolarity: 'negated_produce', hasNewOutputObligation: false, isPostCreationPreserve: false };
   }
   const hasExplicitNewVerb = EXPLICIT_NEW_OUTPUT_VERB_RE.test(withoutQuotedProse);
   const hasOnlyDoVerb = PRODUCE_ONLY_DO_VERB_RE.test(withoutQuotedProse);
   const hasQuantifiedDoVerb = PRODUCE_QUANTIFIED_DO_VERB_RE.test(withoutQuotedProse);
   const hasBareDoWithTarget = (nonInputTokenCount > 0 || hasFormatWord) && PRODUCE_BARE_DO_VERB_RE.test(withoutQuotedProse);
   const hasOutputWithTarget = OUTPUT_ACTION_VERB_RE.test(withoutQuotedProse) && (nonInputTokenCount > 0 || hasFormatWord);
-
   const hasContrastiveReplacement = (nonInputTokenCount > 0 || hasFormatWord) && /^\s*(?:而是|改为|改做)/.test(withoutQuotedProse);
+  const hasNamingForPendingOutput = hasPendingOutputAction && nonInputTokenCount > 0 && NAMING_COMPLEMENT_RE.test(withoutQuotedProse);
 
-  if (hasExplicitNewVerb || hasOnlyDoVerb || hasQuantifiedDoVerb || hasBareDoWithTarget || hasOutputWithTarget || hasContrastiveReplacement) {
-    return { ownPolarity: 'produce', hasNewOutputObligation: true };
+  if (
+    hasExplicitNewVerb
+    || hasOnlyDoVerb
+    || hasQuantifiedDoVerb
+    || hasBareDoWithTarget
+    || hasOutputWithTarget
+    || hasContrastiveReplacement
+    || hasNamingForPendingOutput
+  ) {
+    return { ownPolarity: 'produce', hasNewOutputObligation: true, isPostCreationPreserve: false };
   }
   if (PRESERVE_CLAUSE_RE.test(withoutQuotedProse)) {
-    return { ownPolarity: 'preserve', hasNewOutputObligation: false };
+    return { ownPolarity: 'preserve', hasNewOutputObligation: false, isPostCreationPreserve: false };
   }
   if (READ_ONLY_VERIFICATION_INTENT_RE.test(withoutQuotedProse)) {
-    return { ownPolarity: 'read_input', hasNewOutputObligation: false };
+    return { ownPolarity: 'read_input', hasNewOutputObligation: false, isPostCreationPreserve: false };
   }
-  return { ownPolarity: 'neutral', hasNewOutputObligation: false };
+  return { ownPolarity: 'neutral', hasNewOutputObligation: false, isPostCreationPreserve: false };
 }
 
 /**
@@ -401,10 +491,12 @@ export function analyzeRequestedOutputs(request: string): RequestedOutputsAnalys
     };
   }
   const { maskedText, fileTokens, extTokens } = maskAndNormalizeRequest(request);
+  // 按原文首次出现顺序收集全部点名文件（修复混用引号与裸写时首次出现顺序错乱，R9-M2）
   const allFiles: string[] = [];
   const seenAll = new Set<string>();
-  for (const name of fileTokens) {
-    if (!seenAll.has(name)) {
+  for (const m of maskedText.matchAll(FILE_TOKEN_RE)) {
+    const name = fileTokens[Number(m[1])];
+    if (name && !seenAll.has(name)) {
       seenAll.add(name);
       allFiles.push(name);
     }
@@ -421,21 +513,38 @@ export function analyzeRequestedOutputs(request: string): RequestedOutputsAnalys
       const trimmedSentence = sentence.trim();
       if (!trimmedSentence) continue;
       let activePolarity: RequestClausePolarity = 'neutral';
+      let hasPendingOutputAction = false;
       for (const clauseMasked of splitSentenceIntoClauses(trimmedSentence)) {
         const tokenIds = [...clauseMasked.matchAll(FILE_TOKEN_RE)].map((m) => Number(m[1]));
         const tokenRoles = tokenIds.map((id) => ({ id, name: fileTokens[id], role: classifyTokenInClause(clauseMasked, id) }));
         const nonInputCount = tokenRoles.filter((t) => t.role === 'output').length;
         const hasFormatWord = OUTPUT_FILE_FORMAT_RE.test(clauseMasked);
-        const { ownPolarity, hasNewOutputObligation } = classifyClauseOwnPolarity(clauseMasked, nonInputCount, hasFormatWord);
-        const effectivePolarity: RequestClausePolarity = ownPolarity !== 'neutral' ? ownPolarity : activePolarity;
-        if (ownPolarity !== 'neutral') {
+        const { ownPolarity, hasNewOutputObligation, isPostCreationPreserve } = classifyClauseOwnPolarity(
+          clauseMasked,
+          nonInputCount,
+          hasFormatWord,
+          hasPendingOutputAction,
+        );
+        const effectivePolarity: RequestClausePolarity = isPostCreationPreserve
+          ? 'neutral'
+          : (ownPolarity !== 'neutral' ? ownPolarity : activePolarity);
+        if (!isPostCreationPreserve && ownPolarity !== 'neutral') {
           activePolarity = ownPolarity;
+        }
+        if (ownPolarity === 'negated_produce') {
+          hasPendingOutputAction = false;
+        } else if (
+          hasNewOutputObligation
+          || (ownPolarity !== 'preserve' && OUTPUT_ACTION_VERB_RE.test(clauseMasked.replace(NON_FILE_QUOTED_PROSE_RE, ' ')))
+        ) {
+          hasPendingOutputAction = true;
         }
 
         const clauseFiles: string[] = [];
         const clauseExcludedTokenIds = new Set<number>();
         for (const { id, name, role } of tokenRoles) {
           clauseFiles.push(name);
+          if (isPostCreationPreserve) continue;
           if (effectivePolarity === 'negated_produce' || effectivePolarity === 'preserve' || role === 'strong_excluded') {
             strongExcluded.add(name);
             clauseExcludedTokenIds.add(id);
@@ -490,7 +599,13 @@ export function analyzeRequestedOutputs(request: string): RequestedOutputsAnalys
         && clause.effectivePolarity !== 'preserve'
         && (clause.hasNewOutputObligation || /填充|\bfill\b/i.test(clause.maskedText)),
     );
-  const affirmativeClauses = analyzedClauses.filter((clause) => clause.hasNewOutputObligation);
+  // 保留所有肯定极性子句及含目标文件名的分句（如「请生成游戏和视频，分别命名为 game.html 和 absent.mp4」），
+  // 避免收尾闸因下一分句才出现目标扩展名而漏掉格式判断（R9-I2）
+  const affirmativeClauses = analyzedClauses.filter(
+    (clause) => clause.hasNewOutputObligation
+      || clause.effectivePolarity === 'produce'
+      || (hasNewOutputObligation && clause.effectivePolarity === 'neutral' && clause.files.some((f) => targetSet.has(f))),
+  );
   const formatClauses = affirmativeClauses.length > 0
     ? affirmativeClauses
     : analyzedClauses.filter(

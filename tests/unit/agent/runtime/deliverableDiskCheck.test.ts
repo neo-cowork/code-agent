@@ -1796,6 +1796,7 @@ it('R4-I1/I2: preserves left boundary, CJK mixed filenames, and does not exempt 
   });
   expect(leftBoundGate.action).toBe('repair');
   expect(leftBoundGate.missing.some((item) => item.claim.claimed === 'absent.mp4')).toBe(true);
+  expect(leftBoundGate.missing.map((item) => item.claim.claimed)).toEqual(['absent.mp4']);
 
   // I-2a: 不要修改原文件，生成 game.html 和 absent.mp4 must NOT be exempted as read-only verification
   const createWithPreserveGate = await runDeliverableDiskCheckGate({
@@ -2230,4 +2231,159 @@ it('R8-I1/I2/I3/I4: structured clause polarity, quoted-name masking, coordinated
   await assertCreateCase('生成game.html并生成absent.mp4。', ['absent.mp4']);
   await assertCreateCase('只做game.html和absent.mp4。', ['absent.mp4']);
   await assertCreateCase('生成 game.html 不要做absent.mp4。', []);
+});
+
+it('R9-I1/I2/I3/I4/I5/I6/M2: post-positioned protection, split-clause naming, nested/list parens, delivery verbs, mixed names, negation/verb alignment, and quote order', async () => {
+  const { appendRequestedNoneProduced } = await import('../../../../src/host/agent/runtime/deliverableDiskCheck');
+  const {
+    findMissingRequestedOutputsOnDisk,
+    isReadOnlyVerificationRequest,
+    namedDeliverableFiles,
+  } = await import('../../../../src/host/agent/runtime/requestedOutputs');
+
+  mkdirSync(workRoot, { recursive: true });
+  const now = Date.now();
+  const gamePath = path.join(workRoot, 'game.html');
+  const fireflyPath = path.join(workRoot, 'firefly.html');
+  const moonPath = path.join(workRoot, 'moon.mp4');
+  const scriptPath = path.join(workRoot, 'verify.cjs');
+  writeFileSync(gamePath, '<!doctype html><html><body>game</body></html>');
+  writeFileSync(fireflyPath, '<!doctype html><html><body>firefly</body></html>');
+  writeFileSync(moonPath, 'old-moon');
+  writeFileSync(scriptPath, 'console.log("ok")');
+
+  const buildCreateMessages = (promptText: string): Message[] => [
+    message({ role: 'user', content: promptText, timestamp: now - 500 }),
+    message({
+      role: 'assistant',
+      content: '',
+      timestamp: now - 400,
+      toolCalls: [{ id: 'tc-r9', name: 'Write', arguments: { file_path: gamePath, content: 'html' } }],
+    }),
+    message({
+      role: 'tool',
+      content: '',
+      timestamp: now - 300,
+      toolResults: [{ toolCallId: 'tc-r9', success: true, output: 'ok', metadata: { filePath: gamePath } }],
+    }),
+  ];
+
+  const assertCreateCase = async (promptText: string, expectedMissing: readonly string[]) => {
+    expect(
+      findMissingRequestedOutputsOnDisk(promptText, workRoot, [gamePath], {
+        turnStartedAt: now - 500,
+        hasProducingAction: true,
+      }),
+      `direct: ${promptText}`,
+    ).toEqual(expectedMissing);
+
+    for (const finalText of ['已生成 `game.html`。', '已完成。']) {
+      const gate = await runDeliverableDiskCheckGate({
+        workingDirectory: workRoot,
+        messages: buildCreateMessages(promptText),
+        finalText,
+        repairsUsed: 0,
+      });
+      if (expectedMissing.length === 0) {
+        expect(gate.action, `${promptText} (${finalText})`).toBe('pass');
+        expect(gate.missing, `${promptText} (${finalText})`).toEqual([]);
+      } else {
+        expect(gate.action, `${promptText} (${finalText})`).toBe('repair');
+        expect(gate.missing.map((item) => item.claim.claimed), `${promptText} (${finalText})`).toEqual(expectedMissing);
+        expect(gate.missing.every((item) => item.kind === 'not_on_disk'), `${promptText} (${finalText})`).toBe(true);
+      }
+    }
+  };
+
+  // R9-I1: post-positioned protection and negation bind to their subject file (never demand creating protected files)
+  await assertCreateCase('生成 game.html 和 absent.mp4，oldabsent.mp4 不要覆盖。', ['absent.mp4']);
+  await assertCreateCase('生成 game.html，moon.mp4 不要覆盖。', []);
+  await assertCreateCase('生成 game.html，moon.mp4不要覆盖。', []);
+  await assertCreateCase('生成 game.html，moon.mp4 不要修改。', []);
+  await assertCreateCase('生成 game.html，absent.mp4 不要生成。', []);
+
+  // R9-I2: split-clause naming / multi-line target lists still inventory missing named deliverables on close-out
+  await assertCreateCase('请生成游戏和视频，分别命名为 game.html 和 absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('生成以下两项，game.html 和 absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('生成以下两项。game.html 和 absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('生成以下两项\ngame.html 和 absent.mp4。', ['absent.mp4']);
+
+  // R9-I3: parenthetical comma-lists inherit outer negation/preserve; nested restriction parens do not erase outer targets
+  await assertCreateCase('生成 game.html，不要生成以下文件（absent.mp4，draft.pdf）。', []);
+  await assertCreateCase('生成 game.html，不要生成测试报告（report.pdf，draft.pdf）。', []);
+  await assertCreateCase('生成 game.html 和 absent.mp4，不要覆盖原文件（moon.mp4，moon.png）。', ['absent.mp4']);
+  await assertCreateCase('生成 game.html 和 absent.mp4（不生成其他文件（如 draft.pdf））。', ['absent.mp4']);
+  await assertCreateCase('生成 game.html 和 absent.mp4（不生成其他文件（例如 draft.pdf））。', ['absent.mp4']);
+
+  // R9-I4: 交付 / 另附测试报告 terminate prior negation and never falsely trigger read_input; split-clause naming keeps PDF obligation
+  await assertCreateCase('生成 game.html，不要生成 absent.mp4，但请交付 report.pdf。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，不要生成 absent.mp4 但要交付 report.pdf。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，另附测试报告 report.pdf。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，另交付测试报告（report.pdf）。', ['report.pdf']);
+  await assertCreateCase('生成 game.html 和 absent.mp4，测试报告 report.pdf 也要交付。', ['absent.mp4', 'report.pdf']);
+
+  const verifySplitNaming = '验证 firefly.html，不修改原文件，输出测试报告，文件名为 report.pdf。';
+  expect(isReadOnlyVerificationRequest(verifySplitNaming)).toBe(false);
+  expect(findMissingRequestedOutputsOnDisk(verifySplitNaming, workRoot, [], {
+    turnStartedAt: now - 500,
+    hasProducingAction: true,
+  })).toEqual(['report.pdf']);
+  for (const withParent of [false, true]) {
+    const msgs: Message[] = [
+      ...(withParent ? [message({ role: 'user', content: '做一个能离线打开的单文件小游戏 firefly.html。', timestamp: now - 2000 })] : []),
+      message({ role: 'user', isMeta: withParent, content: verifySplitNaming, timestamp: now - 500 }),
+      message({
+        role: 'assistant',
+        isMeta: withParent,
+        content: '',
+        timestamp: now - 400,
+        toolCalls: [{ id: 'tc-r9-v', name: 'Write', arguments: { file_path: scriptPath, content: 'console.log("ok")' } }],
+      }),
+      message({
+        role: 'tool',
+        isMeta: withParent,
+        content: '',
+        timestamp: now - 300,
+        toolResults: [{ toolCallId: 'tc-r9-v', success: true, output: 'ok', metadata: { filePath: scriptPath } }],
+      }),
+    ];
+    const gate = await runDeliverableDiskCheckGate({
+      workingDirectory: workRoot,
+      messages: msgs,
+      finalText: '验证通过。',
+      repairsUsed: 0,
+    });
+    expect(gate.action, `verifySplitNaming parent=${withParent}`).toBe('repair');
+    expect(gate.missing, `verifySplitNaming parent=${withParent}`).toMatchObject([{ kind: 'none_produced', requestedFormat: 'pdf' }]);
+    const fallback = appendRequestedNoneProduced(
+      { claims: [], evidenceRefs: [], missing: [] },
+      {
+        messages: msgs,
+        workingDirectory: workRoot,
+        finalText: '验证通过。',
+        delegatedRequest: verifySplitNaming,
+        delegatedPlan: withParent ? '做一个能离线打开的单文件小游戏 firefly.html。' : undefined,
+      },
+    );
+    expect(fallback.missing, `verifySplitNaming fallback parent=${withParent}`).toMatchObject([{ kind: 'none_produced', requestedFormat: 'pdf' }]);
+  }
+
+  // R9-I5: explicit naming contexts and numeric/version-prefixed mixed names stay intact
+  await assertCreateCase('生成 game.html 和一个 PDF，文件名固定为 输出2026.pdf。', ['输出2026.pdf']);
+  await assertCreateCase('生成 game.html 和一段视频，视频路径指定为 生成v2/absent.mp4。', ['生成v2/absent.mp4']);
+  await assertCreateCase('生成 game.html 和报告，报告文件名必须是 输出2026.pdf。', ['输出2026.pdf']);
+  await assertCreateCase('生成 game.html，生成2026.pdf 也要交付。', ['生成2026.pdf']);
+
+  // R9-I6: unified negation verbs/adverbs, intra-word 分别保存, space-joined 不生成其他文件, and post-creation preserve
+  await assertCreateCase('生成 game.html 和 absent.mp4 不生成其他文件。', ['absent.mp4']);
+  await assertCreateCase('生成一个网页和一段动画，分别保存为 game.html 和 absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('生成 game.html，禁止新建 draft.pdf。', []);
+  await assertCreateCase('生成 game.html 和 absent.mp4，不要同时生成 draft.pdf。', ['absent.mp4']);
+  await assertCreateCase('生成 game.html 和 absent.mp4，生成后不要修改 absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('生成 game.html 和 absent.mp4，完成后不要覆盖 absent.mp4。', ['absent.mp4']);
+
+  // R9-M2: mixed bare and quoted filenames preserve first-appearance order
+  const mixedOrderPrompt = '生成 game.html 和 absent.mp4 和 `report.pdf`。';
+  expect(namedDeliverableFiles(mixedOrderPrompt)).toEqual(['game.html', 'absent.mp4', 'report.pdf']);
+  await assertCreateCase(mixedOrderPrompt, ['absent.mp4', 'report.pdf']);
 });
