@@ -177,7 +177,8 @@ describe('kept result page claim path (real chromium)', () => {
     }
     const result = getKeptResultPageHandler(links, { conversationId, includeSnapshot: true });
     expect(result.state).toBe('closed');
-    expect(result.snapshotHtml).toBeTruthy();
+    const snapshotHtml = result.state === 'closed' ? result.snapshotHtml : undefined;
+    expect(snapshotHtml).toBeTruthy();
     const csp = readFileSync('src/renderer/index.html', 'utf8').match(/<meta http-equiv="Content-Security-Policy"[^>]+>/)?.[0];
     expect(csp).toBeTruthy();
     const browser = await chromium.launch();
@@ -192,7 +193,7 @@ describe('kept result page claim path (real chromium)', () => {
       await host.locator('iframe').evaluate((frame, html) => new Promise<void>(resolve => {
         frame.onload = () => resolve();
         (frame as HTMLIFrameElement).srcdoc = html;
-      }), result.snapshotHtml!);
+      }), snapshotHtml!);
       const body = host.frameLocator('iframe').locator('body');
       const appearance = await body.evaluate(node => ({
         colors: [node, node.querySelector('h1')!, node.querySelector('p')!].map(el => getComputedStyle(el).color),
