@@ -141,6 +141,7 @@ export const RoleRoutinesSection: React.FC<RoleRoutinesSectionProps> = ({
                 ),
               )
               : text.automationNoNextRun;
+            const active = job.enabled && !job.loginPaused;
             const toggling = busy?.id === job.id && busy.action === 'toggle';
             const running = busy?.id === job.id && busy.action === 'run';
             const failed = job.lastStatus === 'failed';
@@ -153,7 +154,7 @@ export const RoleRoutinesSection: React.FC<RoleRoutinesSectionProps> = ({
                     <div data-testid={`role-bound-automation-last-${job.id}`} className={`mt-1 text-xs ${failed ? 'text-badge-danger' : 'text-zinc-500'}`}>{lastRunLine(job, text, statusWords, recordWords, language)}</div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span className={`rounded px-1.5 py-0.5 ${job.enabled ? 'bg-emerald-500/10 text-badge-success' : 'bg-zinc-700/60 text-zinc-400'}`}>{job.enabled ? text.automationStatusEnabled : text.automationStatusDisabled}</span>
+                    <span className={`rounded px-1.5 py-0.5 ${active ? 'bg-emerald-500/10 text-badge-success' : 'bg-zinc-700/60 text-zinc-400'}`}>{active ? text.automationStatusEnabled : text.automationStatusDisabled}</span>
                     <span className="rounded bg-violet-500/10 px-1.5 py-0.5 text-badge-accent">{job.actionType !== 'role_wake' ? text.automationTypeAgent : text.automationTypeRoleWake}</span>
                   </div>
                 </div>
@@ -168,9 +169,11 @@ export const RoleRoutinesSection: React.FC<RoleRoutinesSectionProps> = ({
                       data-testid={`role-bound-automation-toggle-${job.id}`}
                       loading={toggling}
                       disabled={toggling || running}
-                      onClick={() => void runRowAction(job, 'toggle', () => cronClient.updateJob(job.id, { enabled: !job.enabled }))}
+                      onClick={() => void runRowAction(job, 'toggle', () => job.loginPaused
+                        ? cronClient.resumeJob(job.id)
+                        : cronClient.updateJob(job.id, { enabled: !job.enabled }))}
                     >
-                      {job.enabled ? text.automationPause : text.automationResume}
+                      {active ? text.automationPause : text.automationResume}
                     </Button>
                   ) : null}
                   <Button
@@ -178,7 +181,7 @@ export const RoleRoutinesSection: React.FC<RoleRoutinesSectionProps> = ({
                     size="sm"
                     data-testid={`role-bound-automation-run-${job.id}`}
                     loading={running}
-                    disabled={running || toggling || (job.actionType === 'demonstration' && !job.enabled)}
+                    disabled={running || toggling || (job.actionType === 'demonstration' && !active)}
                     onClick={() => void runRowAction(job, 'run', () => cronClient.triggerJob(job.id))}
                   >
                     {running ? text.automationRunning : text.automationRunNow}
