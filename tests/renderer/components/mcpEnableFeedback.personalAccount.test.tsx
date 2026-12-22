@@ -135,6 +135,16 @@ describe('browser sign-in recovery', () => {
     expect(onQuickAction).toHaveBeenCalledWith(capability, expect.objectContaining({ kind: 'open_mcp_settings' }));
   });
 
+  it('keeps untranslated Chinese reconnect details out of the English card', () => {
+    mocks.language = 'en';
+    render(<LostLoginCard name="Kingsoft Docs" entry={{
+      sessionId: 'session', connectorId: 'kdocs', source: 'selected', reason: 'lost_login', status: 'pending',
+      gaveUp: false, polls: 0, lostCode: 'mcp_oauth_authorization_required',
+      reauth: { state: 'failed', error: '用户取消了授权' },
+    }} />);
+    expect(screen.getByTestId('connector-required-reauth-error').textContent).toBe(en.connectorRequired.reconnectFailed);
+  });
+
   it.each([['zh', zh], ['en', en]] as const)('explains failed reauthorization in chat and settings in %s', (language, copy) => {
     mocks.language = language;
     render(<LostLoginCard name="Kingsoft Docs" entry={{

@@ -27,13 +27,13 @@ async function reconnectConnector(entry: ConnectorRequiredEntry): Promise<void> 
 }
 
 export function LostLoginCard({ entry, name }: { entry: ConnectorRequiredEntry; name: string }): React.ReactElement {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const state = entry.reauth?.state;
   const error = entry.reauth?.error;
   const localizedError = error && describeWpsSignInError(error, t);
   const failureMessage = localizedError && localizedError !== error
     ? localizedError
-    : t.connectorRequired.reconnectFailed + (error && /[\u4e00-\u9fff]/.test(error) ? `：${error}` : '');
+    : t.connectorRequired.reconnectFailed + (language === 'zh' && error && /[\u4e00-\u9fff]/.test(error) ? t.punctuation.colon + error : '');
   const reason = entry.lostCode === 'cli_not_logged_in'
     ? t.connectorRequired.lostReasonNotLoggedIn
     : entry.lostCode === 'cli_missing_configuration'
