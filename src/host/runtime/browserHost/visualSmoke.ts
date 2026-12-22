@@ -225,8 +225,9 @@ async function runInteractionStep(
 
 export async function visualSmoke(
   { filePath, timeoutMs, interactions }: BrowserOperations['visualSmoke']['payload'],
-  { options, signal, resolution }: SmokeContext,
+  { options, signal, resolveProvider }: SmokeContext,
 ): Promise<BrowserVisualSmokeSummary> {
+  const resolution = resolveProvider();
   const playwright = await loadPlaywrightChromium(options);
   signal.throwIfAborted();
   if (!playwright.ok || !playwright.chromium) {

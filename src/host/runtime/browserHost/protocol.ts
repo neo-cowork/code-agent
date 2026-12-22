@@ -14,7 +14,8 @@ export type PreviewPayload = Pick<ArtifactPreviewHealthProbeRunOptions, 'timeout
 export interface SmokeContext {
   options: PlaywrightLoadOptions;
   signal: AbortSignal;
-  resolution: BrowserProviderResolution;
+  /** Throws the parent's error when the configured provider is not supported. */
+  resolveProvider: () => BrowserProviderResolution;
 }
 
 export type SmokePayload = { filePath: string; timeoutMs: number };
@@ -40,7 +41,7 @@ export type BrowserRequest = Job & {
   version: number;
   requestId: string;
   deadline: number;
-  smokeResolution?: BrowserProviderResolution;
+  smokeResolution?: BrowserProviderResolution | { error: string };
   resolver: {
     cwd: string;
     dirname: string;

@@ -77,8 +77,15 @@ async function run(request: BrowserRequest) {
     } else if (request.operation === 'artifactPreviewHealth') {
       value = await previewArtifact(request.payload, options, signal);
     } else {
-      if (!request.smokeResolution) throw new Error('Missing smoke resolution');
-      const context = { options, signal, resolution: request.smokeResolution };
+      const { smokeResolution } = request;
+      if (!smokeResolution) throw new Error('Missing smoke resolution');
+      const context = {
+        options, signal,
+        resolveProvider: () => {
+          if ('error' in smokeResolution) throw new Error(smokeResolution.error);
+          return smokeResolution;
+        },
+      };
       switch (request.operation) {
         case 'runtimeSmoke': value = await runtimeSmoke(request.payload, context); break;
         case 'lightPlayabilitySmoke': value = await lightPlayabilitySmoke(request.payload, context); break;

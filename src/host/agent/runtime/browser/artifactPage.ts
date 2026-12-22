@@ -34,7 +34,7 @@ export type OpenArtifactPageResult =
  * 启动异常抛给 smoke 的 catch，让 known-good 产物被误判 not_runnable）。
  * 启动阶段使用自有预算 ARTIFACT_PAGE_LAUNCH_MS，不占用调用方的 smoke deadline。
  */
-export async function openArtifactPage({ options, signal, resolution }: SmokeContext): Promise<OpenArtifactPageResult> {
+export async function openArtifactPage({ options, signal, resolveProvider }: SmokeContext): Promise<OpenArtifactPageResult> {
   let browser: import('playwright').Browser | null = null;
   let chromeProcess: ChildProcess | null = null;
   let profileDir: string | null = null;
@@ -66,6 +66,7 @@ export async function openArtifactPage({ options, signal, resolution }: SmokeCon
     launchSlot = await acquireLaunchSlot();
     signal.throwIfAborted();
     const { chromium } = playwright;
+    const resolution = resolveProvider();
     let page: import('playwright').Page | null = null;
     const launchChecks: string[] = [];
     // 降级留痕：每条启动腿失败都记下「哪条腿、为什么」，终止时并入 skippedReason。

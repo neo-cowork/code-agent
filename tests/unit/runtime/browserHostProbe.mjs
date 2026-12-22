@@ -216,7 +216,6 @@ async function smoke(api) {
     return;
   }
   if (scenario === 'playability-bad-provider') {
-    // Rejected settings must release the serial slot, for the running job and a queued one.
     api.BROWSER_HOST_TIMEOUTS.job = 15_000;
     const file = path.join(root, 'page.html');
     fs.writeFileSync(file, '<p>Ready</p>');
@@ -225,11 +224,24 @@ async function smoke(api) {
       api.runLightPlayabilitySmoke(file, 6000), api.runRuntimeSmoke(file, 7000),
     ]);
     delete process.env.CODE_AGENT_BROWSER_PROVIDER;
+    // A request that cannot be built must release the serial slot.
+    const gone = path.join(root, 'gone');
+    fs.mkdirSync(gone);
+    process.chdir(gone);
+    fs.rmdirSync(gone);
+    const unbuilt = await api.runLightPlayabilitySmoke(file, 6000);
+    process.chdir(root);
     const recovered = await api.runLightPlayabilitySmoke(file, 6000);
-    console.log(JSON.stringify({ scenario, children: hosts.map(h => h.pid), rejected, recovered }));
-    assert.equal(recovered.attempted, true, 'browser queue stayed blocked after a rejected setting');
+    console.log(JSON.stringify({ scenario, children: hosts.map(h => h.pid), rejected, unbuilt, recovered }));
+    // Same summaries as the in-process smokes returned for an unsupported setting.
+    const reason = 'Unsupported managed browser provider: chromium';
+    assert.deepEqual(rejected, [`无法运行可玩性冒烟: ${reason}`, `无法运行交互 smoke 验收: ${reason}`]
+      .map(failure => ({ attempted: true, passed: false, failures: [failure], checks: [] })));
+    assert.equal(unbuilt.skipped, true);
+    assert.equal(recovered.attempted, true, 'browser queue stayed blocked after an unbuilt request');
     assert.equal(recovered.passed, true, JSON.stringify(recovered.failures));
-    assert.equal(hosts.length, 1);
+    assert.equal(hosts.length, 3);
+    assert.deepEqual(loads, []);
     return;
   }
   if (scenario === 'mixed-steps-smoke') {

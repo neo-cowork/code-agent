@@ -58,6 +58,16 @@ function isPreviewSummary(value: BrowserResult): value is BrowserOperations['art
       item && typeof item.code === 'string' && typeof item.message === 'string');
 }
 
+// Only the parent sees the provider setting. A rejected one travels to the child, where the
+// smoke reports it as a failure. A thrown error here would read as an unavailable browser.
+function resolveSmokeProvider(): BrowserRequest['smokeResolution'] {
+  try {
+    return resolveBrowserProvider();
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 function execute(request: BrowserRequest, signal: AbortSignal, renewSmokeTimer: () => void): Promise<BrowserResult> {
   return new Promise((resolve, reject) => {
     if (Date.now() >= request.deadline) return reject(new Error('host-timeout', { cause: 'queue' }));
@@ -203,12 +213,12 @@ export function runBrowserJob(
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
     }
-    // Resolving settings and paths can throw. Async turns that into a rejection,
+    // Reading the paths can throw. Async turns that into a rejection,
     // so start() always reaches the cleanup that releases the serial slot.
     async function runRequest() {
       const request = {
         type: 'request', version: VERSION, requestId: randomUUID(), operation, payload, deadline,
-        smokeResolution: smoke ? resolveBrowserProvider() : undefined,
+        smokeResolution: smoke ? resolveSmokeProvider() : undefined,
         resolver: {
           cwd: process.cwd(), dirname: moduleDir, userDataPath: getUserDataPath(),
           resourcesPath: (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath,
