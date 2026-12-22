@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { isLanPeer } from '../../../shared/companion/lanProtocol';
 import type { ModelConfig } from '../../../shared/contract/model';
 import type { ToolContext } from '../../tools/types';
+import { applyOutboundSecretMask } from '../../security/outboundSecretMask';
 import { getConfigService } from '../core/configService';
 import { resolveModelCapabilities } from '../../model/modelCapabilityMatrix';
 import { resolveProviderBaseUrl } from '../../model/providers/providerResolution';
@@ -97,7 +98,11 @@ export async function approveScreenshot(
       ] }];
       if (isResponses) {
         const { ResponsesProvider } = await import('../../model/providers/responsesProvider');
-        return new ResponsesProvider().inference(messages, [], config, undefined, signal, { searchEnabled: false, checkScreenshot });
+        const mask = applyOutboundSecretMask(messages, undefined, { provider, model });
+        const response = await new ResponsesProvider().inference(
+          mask?.messages ?? messages, [], config, undefined, signal, { searchEnabled: false, checkScreenshot },
+        );
+        return mask ? mask.restore(response) : response;
       }
       const { inferenceViaAiSdk } = await import('../../model/adapters/aiSdkAdapter');
       return inferenceViaAiSdk(messages, [], config, undefined, signal, { disableProviderTransientRetry: true, checkScreenshot });

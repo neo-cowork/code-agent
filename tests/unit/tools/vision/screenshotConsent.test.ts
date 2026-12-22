@@ -17,6 +17,7 @@ import { screenshotModule } from '../../../../src/host/plugins/builtin/computerU
 
 const h = vi.hoisted(() => ({
   wire: vi.fn(),
+  mask: false,
   capture: vi.fn(),
   candidates: vi.fn(),
   configuredUrl: undefined as string | undefined,
@@ -33,7 +34,7 @@ vi.mock('node:child_process', async (original) => ({
 }));
 vi.mock('../../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({
-    getSettings: () => ({ ui: { language: h.language }, models: {
+    getSettings: () => ({ privacy: { outboundSecretMask: h.mask }, ui: { language: h.language }, models: {
       providers: { xiaomi: { baseUrl: h.configuredUrl } },
       taskStrategy: { mode: 'manual', defaultProfile: 'main', profiles: { main: { provider: 'openai', model: 'gpt-4o' } } },
     } }),
@@ -76,6 +77,7 @@ describe('built-in screenshot delivery', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     h.configuredUrl = undefined;
+    h.mask = false;
     h.language = 'en';
     controller = new AbortController();
     dir = mkdtempSync(join(tmpdir(), 'vision-test-'));
@@ -347,6 +349,29 @@ describe('built-in screenshot delivery', () => {
     expect(request.data.model).toBe('gpt-4o');
     expect(JSON.stringify(request.data)).toContain('data:image/png;base64,' + windowBytes.toString('base64'));
     expect(JSON.stringify(result)).toContain('Weekly review');
+  });
+
+  it('masks the Responses prompt before sending and restores the reply locally', async () => {
+    h.mask = true;
+    h.candidates.mockReturnValue([{ ...second, protocol: 'responses' }]);
+    const email = 'fixture@quill.dev';
+    h.wire.mockImplementationOnce(({ data }) => ({
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      data: {
+        id: 'resp_mask',
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: data.input[0].content[0].text }] }],
+      },
+    }));
+    const result = await run(async () => allow, { prompt: 'Find ' + email });
+    expect(h.wire).toHaveBeenCalledTimes(1);
+    const body = JSON.stringify(h.wire.mock.calls[0][0].data);
+    expect(body.includes(email)).toBe(false);
+    expect(body).toMatch(/Find \{\{SECRET_EMAIL_[0-9a-f]{8}\}\}/);
+    expect(body).toContain(windowBytes.toString('base64'));
+    expect(result).toMatchObject({ ok: true });
+    expect(JSON.stringify(result)).toContain('Find ' + email);
   });
 
   it('never captures the desktop for a missing or unresolved window and keeps capture-only local', async () => {
