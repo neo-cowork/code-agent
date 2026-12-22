@@ -123,6 +123,7 @@ export async function runInteractiveCommand(
     const result = await orchestrator.requestExternalEnginePermission({
       ...request,
       forceConfirm: true,
+      outsideAgentTurn: true,
     } as Omit<PermissionRequest, 'id' | 'timestamp'>);
     // updatedArgs 一律丢弃：执行的命令必须就是 payload。
     return result.updatedArgs === undefined ? result : { ...result, updatedArgs: undefined };
