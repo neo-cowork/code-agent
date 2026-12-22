@@ -1087,29 +1087,35 @@ describe('production requests need a file written this turn (FB-3640)', () => {
   const start = Date.now() - 10_000;
   const report = path.join(workRoot, '周报.md');
 
-  /** 同一份没动过的旧 周报.md；工具记录是一次真实的目录列表或脚本执行。 */
-  function gate(prompt: string, options: { declared?: boolean; repairsUsed?: number; command?: string; output?: string } = {}) {
-    if (!existsSync(report)) {
+  type GateOptions = {
+    declared?: boolean; repairsUsed?: number; command?: string; output?: string;
+    finalText?: string; file?: string; tool?: 'Bash' | 'ListDirectory';
+  };
+
+  /** 同一份没动过的旧周报；工具记录是一次真实的目录列表（Bash ls 或 ListDirectory）或脚本执行。 */
+  function gate(prompt: string, options: GateOptions = {}) {
+    const file = options.file ?? '周报.md';
+    if (!existsSync(path.join(workRoot, file))) {
       mkdirSync(workRoot, { recursive: true });
-      writeFileSync(report, oldReport);
+      writeFileSync(path.join(workRoot, file), oldReport);
       const lastWeek = new Date(start - 7 * 86_400_000);
-      utimesSync(report, lastWeek, lastWeek);
+      utimesSync(path.join(workRoot, file), lastWeek, lastWeek);
     }
-    const command = options.command ?? 'ls';
+    const tool = options.tool ?? 'Bash';
     return runDeliverableDiskCheckGate({
       workingDirectory: workRoot,
       messages: [
         message({ content: prompt, timestamp: start }),
         {
           id: 'tool', role: 'assistant', content: '', timestamp: start + 1,
-          toolCalls: [{ id: 'run', name: 'Bash', arguments: { command } }],
-          toolResults: [{ toolCallId: 'run', success: true, output: options.output ?? '周报.md' }],
+          toolCalls: [{ id: 'run', name: tool, arguments: tool === 'Bash' ? { command: options.command ?? 'ls' } : { path: '.' } }],
+          toolResults: [{ toolCallId: 'run', success: true, output: options.output ?? file }],
         },
       ],
-      finalText: reply,
+      finalText: options.finalText ?? reply,
       repairsUsed: options.repairsUsed ?? 0,
       nudgeManager: { getModifiedFilesSince: () => [] },
-      declaredDeliverables: options.declared ? { finalArtifacts: ['周报.md'], declaredAtMs: start + 1 } : undefined,
+      declaredDeliverables: options.declared ? { finalArtifacts: [file], declaredAtMs: start + 1 } : undefined,
     });
   }
 
@@ -1176,5 +1182,47 @@ describe('production requests need a file written this turn (FB-3640)', () => {
     const result = await gate(flagged[0], { declared });
     expect(result.action).toBe('pass');
     expect(result.missing).toEqual([]);
+  });
+
+  // r4：唯一的工具调用是一次目录列表，没有写入也没有声明；回复里的「例会 / 如期」不是假设。
+  const meetingFile = '本周周报.md';
+  const meetingRequest = `请分析本周销售数据后生成一份新周报保存为 ${meetingFile}`;
+  const meetingReplies = [`本周例会周报已生成：\`${meetingFile}\`。`, `例会纪要已保存为 \`${meetingFile}\``, `如期生成了 \`${meetingFile}\``];
+  const listings = ['ListDirectory', 'Bash'] as const;
+
+  it.each(meetingReplies.flatMap((finalText) => listings.map((tool) => [finalText, tool] as const)))(
+    'flags the unchanged old report for the reply %s after a %s listing',
+    async (finalText, tool) => {
+      const options = { finalText, tool, file: meetingFile };
+      const first = await gate(meetingRequest, options);
+      expect(first.action).toBe('repair');
+      expect(first.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: meetingFile, source: 'inferred' } }]);
+      const settled = await gate(meetingRequest, { ...options, repairsUsed: 1 });
+      if (settled.action !== 'pass') throw new Error('expected settled delivery');
+      expect(settled.content).toContain('交付尚未完成。');
+      expect(settled.content).not.toContain(finalText);
+      expect(readFileSync(path.join(workRoot, meetingFile), 'utf8')).toBe(oldReport);
+    },
+  );
+
+  it.each([
+    ['a question that asks for no file', '周报一般用什么文件名比较好？', '例如你可以保存为 `周报.md`'],
+    ['an analysis-only request', '分析一下 周报.md 里节后销售为何下滑', '假设保存为 `周报.md`，结构会是三段。'],
+  ].flatMap(([label, prompt, finalText]) => listings.map((tool) => [label, prompt, finalText, tool] as const)))(
+    'passes an example file name in the reply to %s: %s → %s (%s listing)',
+    async (_label, prompt, finalText, tool) => {
+      const result = await gate(prompt, { finalText, tool });
+      expect(result.action).toBe('pass');
+      expect(result.missing).toEqual([]);
+    },
+  );
+
+  it.each(listings)('passes the 例会 reply once the report was written this turn (%s listing)', async (tool) => {
+    await gate(meetingRequest, { file: meetingFile });
+    writeFileSync(path.join(workRoot, meetingFile), '# 本周销售周报\n销售额为 18 万元。');
+    const result = await gate(meetingRequest, { finalText: meetingReplies[0], tool, file: meetingFile });
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+    expect(result.check.evidenceRefs).toHaveLength(1);
   });
 });

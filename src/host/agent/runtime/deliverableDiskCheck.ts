@@ -31,8 +31,8 @@ import type { Message } from '../../../shared/contract';
 import type { DeclaredDeliverables } from './artifactState';
 import type { RunStartFileEvidence, WorkspaceSnapshot } from '../workspaceSnapshot';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
-import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { currentMessages } from './documentEvidenceBoundary';
+import { readClaimClause, requestTurn } from './deliverableFreshness';
 import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
 import { readbackFileEvidence } from './fileEvidenceReadback';
 import {
@@ -132,27 +132,6 @@ function looksLikeBarePath(token: string): boolean {
 /** Windows 盘符绝对路径前缀——裸 token 正则不含 ':'，先整段摘出来保住盘符（第六轮 Nit）。 */
 const WINDOWS_DRIVE_PATH_PATTERN = /[A-Za-z]:[\\/][\w.\\/\u4e00-\u9fff -]*[\w\u4e00-\u9fff-]\.[A-Za-z0-9]{1,8}/g;
 
-const HISTORICAL_DELIVERY = /(?:上次|之前|此前|先前|昨日|昨天|上轮|以前|\bpreviously|\bearlier|\byesterday)\s*$/i;
-
-/**
- * 历史交付和假设不算新产出，同句中用作来源的文件也不要求本轮改写。
- * completedOnly 只留完成口吻（已生成 / 已经保存到 / 生成了 / created）：「保存到 / 写到 / saved to」也用来讲解代码做了什么。
- */
-function newOutputClause(clause: string, verb: RegExpMatchArray, completedOnly: boolean): string {
-  const prefix = clause.slice(0, verb.index);
-  if (HISTORICAL_DELIVERY.test(prefix)) return '';
-  const completed = /^已|了$|^(?:created|wrote|generated)$/i.test(verb[0])
-    || /已(?!有)|\b(?:has|have|had|was|were|been)\b/i.test(prefix) || /了\s*$/.test(clause);
-  const hypothetical = /会(?!议)|将|可以|\b(?:would|will|can be)\b/i.test(prefix.replace(/已(?:经)?将/g, ''));
-  // 只要完成口吻时，「成功时会显示：已生成 x」这种转述示例输出的也不算。
-  if (completedOnly ? hypothetical || !completed : hypothetical && !completed) return '';
-  // 有明确宾语时只核对动词后的输出；“周报.md 已生成”则保留主语。
-  const suffix = clause.slice(verb.index).split(
-    /\s+(?:from|using|based on)\s+|[（(\s](?:(?:数据)?来源\s*[:：]|来自|基于)/i, 1,
-  )[0];
-  return /\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/.test(suffix) ? suffix : prefix + suffix;
-}
-
 /**
  * 从最终回复正文抽取「声称交付」的文件路径。
  * 先剥 URL 与 host:port 链接（以扩展名结尾的链接不是本地交付物，抽出来只会误判
@@ -160,8 +139,10 @@ function newOutputClause(clause: string, verb: RegExpMatchArray, completedOnly: 
  * 未闭合围栏不剥，免得一路吞到正文结尾把后面的真声称漏掉），再按**子句**闸：
  * 只有含声称动词、且非删除/改写语境的子句才抽——全文闸会让一句「已创建」把
  * 整段里的 `console.log`/`v2.1` 都贴成交付物（ai-review #2007 Important）。
+ * view 缺省是落盘核对用的全部声称。'new' 只留说本轮产出的（去掉来源文件，以及说以前、举例、转述
+ * 输出的句子，这些记进 exempted：路径 → 原因）；'completed' 在此之上只留完成口吻的。
  */
-function extractClaimedDeliverablePaths(text: string, only?: 'new' | 'completed'): string[] {
+function extractClaimedDeliverablePaths(text: string, view?: 'new' | 'completed', exempted?: Map<string, string>): string[] {
   const prose = text
     .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, ' ')
     // host:port 链接（localhost:5173/index.html）；要字母打头，10:30 这种时间形状不吃。
@@ -174,25 +155,26 @@ function extractClaimedDeliverablePaths(text: string, only?: 'new' | 'completed'
   for (const clause of prose.split(CLAUSE_BOUNDARY)) {
     const verb = clause.match(CLAIM_VERB_PATTERN);
     if (!verb || DELETION_CLAUSE_PATTERN.test(clause)) continue;
-    const output = only ? newOutputClause(clause, verb, only === 'completed') : clause;
-    if (!output) continue;
-    const windowsPaths: string[] = [];
-    const clauseWithoutDrivePaths = output.replace(WINDOWS_DRIVE_PATH_PATTERN, (match) => {
-      windowsPaths.push(match);
+    const reading = view ? readClaimClause(clause, verb) : undefined;
+    if (view === 'completed' && !reading?.completed) continue;
+    const paths: string[] = [];
+    const clauseWithoutDrivePaths = (reading?.output ?? clause).replace(WINDOWS_DRIVE_PATH_PATTERN, (match) => {
+      paths.push(match);
       return ' ';
     });
-    found.push(...windowsPaths);
     for (const match of clauseWithoutDrivePaths.matchAll(QUOTED_PATH_PATTERN)) {
       const candidate = match[1].trim();
       if (!candidate || candidate.includes('\n')) continue;
       const extension = candidate.slice(candidate.lastIndexOf('.') + 1).toLowerCase();
-      if (looksLikeBarePath(candidate) || DELIVERABLE_BARE_EXTENSIONS.has(extension)) found.push(candidate);
+      if (looksLikeBarePath(candidate) || DELIVERABLE_BARE_EXTENSIONS.has(extension)) paths.push(candidate);
     }
     for (const match of clauseWithoutDrivePaths.matchAll(BARE_PATH_TOKEN_PATTERN)) {
       // `//host/path` 是 URL 剥剩的协议相对形态，不是本地路径。
       if (match[0].startsWith('//')) continue;
-      if (looksLikeBarePath(match[0])) found.push(match[0]);
+      if (looksLikeBarePath(match[0])) paths.push(match[0]);
     }
+    if (reading?.exempt) for (const path of paths) exempted?.set(normalizeNfc(path), reading.exempt);
+    else found.push(...paths);
   }
   return [...new Set(found.map(normalizeNfc))].filter((candidate) => !referencesInputMaterials(candidate));
 }
@@ -361,40 +343,6 @@ const NAMED_PRODUCING_TOOL = /\b(?:write_file|excel_generate|ExcelAutomate|ppt_g
 function latestCurrentUserText(messages: readonly Message[]): string {
   const latestUser = currentMessages(messages).find((message) => message.role === 'user');
   return typeof latestUser?.content === 'string' ? latestUser.content.trim() : '';
-}
-
-const PRODUCTION_VERB = /生成|新建|创建|制作|起草|写|保存|存[为成到]|导出|输出|产出|填充|(?:整理|汇总|转换?|改)[成为]|出\s*一?[个份张套]|做(?!法)|更新(?=[^。！？；，,\n]{0,40}?(?<![因认作以])为(?!什么|何))|\b(?:create|make|produce|generate|write|fill|export|save)\b/gi;
-/** 紧贴动词的否定；中间只容「再 / 重新 / 帮我」这类副词。「特别 / 分别」里的「别」不是否定。 */
-const DIRECT_NEGATION = /(?:不要|(?<![特分区级类个识鉴辨告性差各])别|无需|不用|不需要|不必|禁止|请勿|\b(?:don['’]?t|do not|never|no need to))\s*(?:再|又|去|重新|另外|额外|帮我|给我|为我)*\s*$/i;
-/** 动词在指称已有文件或在发问：已生成、生成的、写过、保存了、写得怎样、保存在哪、会生成什么、如何导出。 */
-const PRIOR_FILE_BEFORE = /(?:已经?|如何|怎么|怎样|\bhow to)\s*$/i;
-const PRIOR_FILE_AFTER = /^\s*(?:[的了过得]|[在到]?\s*(?:哪|何处|什么|啥))/;
-/** 名词用法（代码的输出、文件的保存位置）；后面跟着去向的仍是动词（把上面的保存为 周报.md）。 */
-const NOMINAL_BEFORE = /的\s*$/;
-const TARGET_AFTER = /^\s*(?:[为成到至入进]|一[个份张套])/;
-
-/**
- * 产出请求：请求任意位置有一个产出动词，既没被直接否定、也不是在指称已有文件。
- * 每个动词只看紧邻的前后成分，不切子句；别处的分析词和疑问词不参与，抵消不了这个动词，
- * 紧贴某个动词的发问（如何生成、生成什么）也只让那一个动词不算。
- */
-function requestsProduction(text: string): boolean {
-  return [...text.matchAll(PRODUCTION_VERB)].some((verb) => {
-    const before = text.slice(0, verb.index);
-    const after = text.slice(verb.index + verb[0].length);
-    return !DIRECT_NEGATION.test(before) && !PRIOR_FILE_BEFORE.test(before) && !PRIOR_FILE_AFTER.test(after)
-      && !(NOMINAL_BEFORE.test(before) && !TARGET_AFTER.test(after));
-  });
-}
-
-/**
- * 本轮的产出请求；它的时间是本轮起点，之后才写的文件算新产出。不是产出请求时不核对新旧。
- * 后台唤醒消息是宿主注入的、晚于后台任务落盘，本轮从用户自己的最近一条请求算起。
- */
-function productionRequest(messages: readonly Message[]): { text: string; since: number } | undefined {
-  const user = messages.findLast((message) => message.role === 'user' && !isBackgroundWakeMessage(message));
-  return user && typeof user.content === 'string' && requestsProduction(user.content)
-    ? { text: normalizeNfc(user.content), since: user.timestamp } : undefined;
 }
 
 function hasConcreteFileFormat(text: string): boolean {
@@ -715,8 +663,9 @@ export function collectDeliverableClaims(input: {
     for (const artifact of declared.finalArtifacts) push(artifact, 'declared');
   }
 
+  // 没有产出动作的轮次：只在产出请求里核对回复，且只认完成口吻（「保存到 x」也用来讲解代码做了什么）。
   const active = runHasProducingActivity(input.messages);
-  if (active || productionRequest(input.messages)) {
+  if (active || requestTurn(input.messages)?.production) {
     for (const candidate of extractClaimedDeliverablePaths(finalText, active ? undefined : 'completed')) push(candidate, 'inferred');
   }
 
@@ -758,8 +707,9 @@ export async function checkDeliverablesOnDisk(
   const seenRefs = new Set<string>();
   const scanned: PlaceholderScanInput[] = [];
   const messages = options?.messages ?? [];
-  const request = productionRequest(messages);
-  let stated: { completed: Set<string>; mentioned: Set<string> } | undefined;
+  const turn = requestTurn(messages);
+  const notStatedAsNew = new Map<string, string>();
+  let statedAsNew: Set<string> | undefined;
   let writes: Set<string> | undefined;
   let readbackBytes = 0;
   // written 来源的文件可能已被后续脚本删掉/为空：静默跳过，也不进返回的 claims 账。
@@ -784,26 +734,22 @@ export async function checkDeliverablesOnDisk(
       else missing.push({ claim, kind: 'empty' });
       continue;
     }
-    // 新旧核对：算作本轮新产出的声称，三条过一条才认——本轮起点之后改过（mtime）、在本轮修改账里
-    // （nudge）、或本轮工具结果记了同一路径的写入（脚本可保留原 mtime）。回复或 ls 提到路径不算写入；
-    // 三条都不过的现存旧文件按未产出进同一条补轮。
-    // 算作新产出：本轮声明的；回复以完成口吻声称的；或请求提到了它（文件名去掉扩展名）、回复说「保存到」它的。
-    if (request && stat.stat.mtimeMs < request.since && claim.source !== 'written') {
+    // 新旧核对（FB-3640）：产出请求里，本轮声明的、或回复说本轮产出了的文件，三条过一条才认——本轮起点
+    // 之后改过（mtime）、在本轮修改账里（nudge）、或本轮工具结果记了同一路径的写入（脚本可保留原 mtime）。
+    // 回复或 ls 提到路径不算写入；都不过的现存旧文件按未产出进同一条补轮。放过的旧文件留一条带原因的日志。
+    if (turn && stat.stat.mtimeMs < turn.since && claim.source !== 'written') {
+      statedAsNew ??= new Set(extractClaimedDeliverablePaths(options?.finalText ?? finalReplyText(messages), 'new', notStatedAsNew));
       writes ??= new Set(runTouchedPathValues(messages, options?.nudgeManager)
         .map((path) => normalizeDeliverablePath(path, workingDirectory)));
-      const reply = options?.finalText ?? finalReplyText(messages);
-      stated ??= {
-        completed: new Set(extractClaimedDeliverablePaths(reply, 'completed')),
-        mentioned: new Set(extractClaimedDeliverablePaths(reply, 'new')),
-      };
-      const stem = (claim.claimed.split(/[\\/]/).pop() ?? '').replace(/\.[A-Za-z0-9]{1,8}$/, '');
-      const named = stem.length > 1 && request.text.includes(stem);
-      const claimedNew = claim.source === 'declared' || !reply || stated.completed.has(claim.claimed)
-        || (named && stated.mentioned.has(claim.claimed));
-      if (claimedNew && !writes.has(claim.resolved)) {
+      const accepted = !turn.production ? 'request_not_production'
+        : writes.has(claim.resolved) ? 'written_this_turn'
+          : claim.source !== 'declared' && !statedAsNew.has(claim.claimed) ? notStatedAsNew.get(claim.claimed) ?? 'input_or_unstated'
+            : undefined;
+      if (!accepted) {
         missing.push({ claim, kind: 'none_produced', requestedFormat: 'file' });
         continue;
       }
+      logger.info('claimed file predates this turn and was accepted', { event: 'deliverable_older_file_accepted', path: claim.resolved, reason: accepted });
     }
     scanned.push({ claimed: claim.claimed, resolved: claim.resolved, path: stat.hit, size: stat.stat.size });
     if (readbackBytes >= TURN_OUTCOME.MAX_DELIVERABLE_READBACK_BYTES) {

@@ -180,7 +180,6 @@ it.each([
   '请分析本周销售数据不需要再生成一份新周报',
   '请分析本周销售数据后不要生成一份新周报',
   '请分析本周销售数据不要再生成一份周报',
-  '请分析系统处理后生成的文件 周报.md',
 ])('keeps analysis read-only for %s', async (prompt) => {
   const result = await gate({ prompt });
   expect(result.action).toBe('pass');
@@ -295,3 +294,86 @@ it.each([
   expect(result.check.claims).toEqual([]);
   expect(result.action).toBe('pass');
 });
+
+// 一类，不是一个词：「后 / 别 / 会 / 将 / 例 / 如 / 假 / 已 / 过 / 了 / 得 / 的」这些字出现在普通词里时，
+// 旧周报配一句「已生成」都必须进补轮。目录列表用 Bash（算产出类工具）和 ListDirectory（不算）各跑一遍。
+const listings = [['Bash', { command: 'ls' }], ['ListDirectory', { path: '.' }]] as const;
+
+function listed(prompt: string, finalText: string, [name, args]: (typeof listings)[number]) {
+  return runDeliverableDiskCheckGate({
+    workingDirectory, finalText, repairsUsed: 0,
+    nudgeManager: { getModifiedFilesSince: () => [] },
+    messages: [
+      { id: 'request', role: 'user', content: prompt, timestamp: start },
+      {
+        id: 'tool', role: 'assistant', content: '', timestamp: start + 1,
+        toolCalls: [{ id: 'list', name, arguments: args }],
+        toolResults: [{ toolCallId: 'list', success: true, output: '周报.md' }],
+      },
+    ],
+  });
+}
+
+const wordsBeforeVerb = [
+  '节后', '午后', '会后', '然后', '之后', '例会', '周会', '机会', '将军', '如期', '假期', '特别', '分别', '级别',
+  '类别', '个别', '区别', '而已', '兴奋不已', '再次', '分析', '解释', '总结一下', '看看', '为何', '为什么',
+];
+const wordsAfterVerb = ['过去一周的', '过程', '过渡期', '了解市场用的', '得体的', '的确可靠的', '哪怕只有一页的', '后续', '例会', '假期'];
+const otherRequests = [
+  '无论如何生成周报', '这次真的写！周报', '要不要都行，直接生成周报', '需要生成的是周报', '生成的文件命名为周报',
+  '帮我做本周周报', '更新一下周报', '先分析数据，然后生成的文件命名为周报', '把上面分析好的导出，文件名用周报', '帮我写的确可靠的周报',
+  // 「…后生成的文件」可以是已有的，也可以是接下来要生成的；分不清时照常核对。
+  '请分析系统处理后生成的文件 周报.md',
+];
+const wordsInReply = [
+  '例会', '周会', '年会', '晚会', '机会', '社会', '将军', '将近一周的', '如期', '如实', '假期', '假日', '节后', '午后',
+  '会后', '示例', '假设检验', '对比如下的', '惯例', '上次例会', '例会之前', '可以公开的', '已有',
+];
+
+it.each([
+  ...wordsBeforeVerb.map((word) => `请${word}生成周报`),
+  ...wordsAfterVerb.map((word) => `请生成${word}周报`),
+  ...otherRequests,
+].flatMap((prompt) => listings.map((listing) => [prompt, listing] as const)))(
+  'an ordinary word next to the verb does not cancel the request: %s',
+  async (prompt, listing) => {
+    const result = await listed(prompt, reply, listing);
+    expect(result.action).toBe('repair');
+    expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+  },
+);
+
+it.each(wordsInReply.flatMap((word) => [
+  `本周${word}周报已生成：\`周报.md\`。`, `${word}纪要已保存到 \`周报.md\``, `${word}生成了 \`周报.md\``,
+]).flatMap((finalText) => listings.map((listing) => [finalText, listing] as const)))(
+  'an ordinary word before the claim does not excuse the old file: %s',
+  async (finalText, listing) => {
+    const result = await listed(request, finalText, listing);
+    expect(result.action).toBe('repair');
+    expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+  },
+);
+
+it.each([
+  ['别生成新文件，只分析 周报.md', reply],
+  ['请先别重新生成，直接分析 周报.md', reply],
+  ['千万别再生成周报，看旧的就行', reply],
+  ['你生成的周报在哪？', reply],
+  ['生成的周报放哪了？', reply],
+  ['这个脚本做了什么？', '它把结果保存到 `周报.md`。'],
+  [request, '`周报.md` 之前已生成。'],
+  [request, '上次已生成 `周报.md`。'],
+  [request, '我之前已保存到 `周报.md`。'],
+  [request, '例如保存到 `周报.md`。'],
+  [request, '如果已生成 `周报.md`，直接打开即可。'],
+  [request, '示例：已生成 `周报.md`。'],
+  [request, '成功时会显示：已生成 `周报.md`。'],
+  [request, '脚本会输出：已生成 `周报.md`。'],
+].flatMap(([prompt, finalText]) => listings.map((listing) => [prompt, finalText, listing] as const)))(
+  'the listed whole words next to the verb still leave the old file alone: %s → %s',
+  async (prompt, finalText, listing) => {
+    const result = await listed(prompt, finalText, listing);
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+  },
+);

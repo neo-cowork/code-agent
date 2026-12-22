@@ -1,0 +1,83 @@
+// ============================================================================
+// Deliverable Freshness — 「旧文件冒充本轮新产出」要读的两处文字（FB-3640）
+//
+// 文件本轮写没写过，由 deliverableDiskCheck 看盘和本轮写入账来定。这里只回答两个读文字的问题：
+// 这条请求是不是在要产出；回复里这一句是不是在说本轮产出了它。
+//
+// 三条规矩（此前几轮都栽在同一处：「后 / 别 / 会」这类单字出现在「节后 / 特别 / 例会」里，
+// 一命中，核对就不声不响地关掉了）：
+//   1. 默认核对。只有下面列出的写法能免核对，认不出的照常核对；多核对一次的代价是一轮补轮。
+//   2. 免核对的词是多字整词，并且紧贴它管的那个动词，不在整段文字里找单字。
+//      语法助词「已 / 的 / 别」只认紧贴动词的，并且要旁边另有整词作证（见各条注释）。
+//   3. 单字只用在让核对更严的方向：「写 / 做」算产出动词，「已」开头算完成口吻。
+// ============================================================================
+
+import type { Message } from '../../../shared/contract';
+import { isBackgroundWakeMessage } from './backgroundWakeMessage';
+
+const PRODUCTION_VERB = /生成|新建|创建|制作|起草|写|保存|存[为成到]|导出|输出|产出|填充|更新|(?:整理|汇总|转换?|改)[成为]|出\s*一?[个份张套]|做|\b(?:create|make|produce|generate|write|fill|export|save|update)\b/gi;
+
+/** 否定词紧贴动词，中间只容副词。「别」在词首才是否定，「特别 / 分别」里的不是；「要不要 / 用不用」是在问。 */
+const NEGATED = /(?:(?<!要)不要|(?<!用)不用|无需|不需要|不必|禁止|请勿|(?:^|[^\u4e00-\u9fff]|请|先|你|您|就|也|可|都|千万|暂时)别|\b(?:don['’]?t|do not|never|no need to))\s*(?:(?:再|又|去|重新|另外|额外|帮我|给我|为我)\s*)*$/i;
+/** 动词前紧贴「已 / 已经」是在说已有的文件，紧贴「如何 / 怎么」是在问做法（「无论如何」不是）。 */
+const DONE_OR_HOW_BEFORE = /(?:(?<![而不])已经?|(?<!无论|不论|不管)(?:如何|怎么|怎样)|\bhow to)\s*$/i;
+/** 动词后紧跟发问：生成什么、做了哪些、保存在哪。 */
+const ASKED_AFTER = /^\s*(?:了\s*)?(?:[在到]?\s*(?:什么|何处|哪里|哪儿|哪个|哪些)|[在到]\s*哪)/;
+/** 「生成的周报」指已有的文件，要有一头作证：动词前是过去的时间或施事（「帮我」里的不是），或「的」后面在问它在哪。 */
+const MADE_BEFORE = /(?:上次|之前|此前|先前|以前|早先|刚才|刚刚|昨天|昨日|上周|(?<![帮给为替])[你我他她它]们?)\s*$/;
+const WHERE_AFTER = /^的[^，。？！,.?!\n]{0,8}?[在放到是]哪/;
+/** 名词用法：代码的输出、文件的保存位置。「真的写」和「把整理好的导出」里的是动词。 */
+const NOUN_BEFORE = /(?<!真)的\s*$/;
+const DISPOSAL_BEFORE = /[把将][^，。；！？,.;!?\n]*$/;
+const NOUN = /^(?:输出|导出|产出)\s*(?:$|[，。；！？,.;!?、）)]|是|有|结果|内容|格式)|^(?:输出|导出|产出|保存|生成)\s*(?:位置|路径|目录|方式|流程|格式|结果)/;
+
+/** 请求任意位置有一个产出动词，它既没被直接否定、也不是在指已有文件或发问。别处的分析词、疑问词不参与。 */
+function requestsProduction(text: string): boolean {
+  return [...text.matchAll(PRODUCTION_VERB)].some((verb) => {
+    const before = text.slice(0, verb.index);
+    const after = text.slice(verb.index + verb[0].length);
+    return !NEGATED.test(before) && !DONE_OR_HOW_BEFORE.test(before) && !ASKED_AFTER.test(after)
+      && !(after.startsWith('的') && (MADE_BEFORE.test(before) || WHERE_AFTER.test(after)))
+      && !(NOUN_BEFORE.test(before) && !DISPOSAL_BEFORE.test(before) && NOUN.test(text.slice(verb.index)));
+  });
+}
+
+/**
+ * 本轮起点和它是不是产出请求；起点之后才写的文件算新产出。
+ * 后台唤醒消息是宿主注入的、晚于后台任务落盘，本轮从用户自己的最近一条请求算起。
+ */
+export function requestTurn(messages: readonly Message[]): { since: number; production: boolean } | undefined {
+  const user = messages.findLast((message) => message.role === 'user' && !isBackgroundWakeMessage(message));
+  return user && { since: user.timestamp, production: typeof user.content === 'string' && requestsProduction(user.content) };
+}
+
+/** 句子在动词之前只说了「什么时候」（前面可以带文件名）：上次已生成、我之前已保存到。 */
+const EARLIER = /^\s*(?:我们?|I|we)?\s*(?:上次|之前|此前|先前|以前|早先|昨天|昨日|上周|上轮|previously|earlier|yesterday|last (?:time|week))\s*(?:我们?|就|曾经?|I|we)?\s*$/i;
+/** 举例和假设的整词紧贴动词，中间只容「你 / 可以」这类虚词。「举例 / 示例」也当名词用，带冒号才算。 */
+const EXAMPLE = /(?:例如|比如|譬如|如果|假如|假设|\be\.g\.|\bfor example|(?:举例|示例)\s*[:：])[\s,:：]*(?:(?:你|您|我们?|可以|也|就|把它|将其|you|can|could)\s*)*$/i;
+/** 转述将来会看到的输出：成功时会显示：已生成 x。「会 / 将」前面得是句首或列出的词，「例会显示」不算。 */
+const QUOTED = /(?:^|时|后|它|脚本|程序|终端|命令|屏幕|控制台|系统)\s*(?:就|则|便)?(?:会|将)(?:显示|输出|提示|打印|看到|返回)\s*[:：]\s*["'“「『]?\s*$|\b(?:will|would|should)\s+(?:show|print|display|output|say|read)\s*[:：]?\s*["'“]?\s*$/i;
+/** 「保存到 / 写到」本身不带完成口吻，前面有这些才算做完了。 */
+const DONE_BEFORE = /已经|已将|已把|已为[你您]|已帮[你您]|\b(?:has|have|had|was|were|is|are)\s+(?:been\s+)?(?:successfully\s+)?$/i;
+
+export interface ClaimClause {
+  /** 这一句里算作产出的那一段：动词之后有文件时只取动词之后，来源文件不算。 */
+  output: string;
+  /** 完成口吻：已生成 / 生成了 / 已将…保存到 / created。 */
+  completed: boolean;
+  /** 不是在说本轮产出：earlier 说的是以前，example 是举例或假设，quoted 是转述将来的输出。 */
+  exempt?: 'earlier' | 'example' | 'quoted';
+}
+
+/** 读回复里含声称动词的一句（verb 是这一句里匹配到的声称动词）。 */
+export function readClaimClause(clause: string, verb: RegExpMatchArray): ClaimClause {
+  const at = verb.index ?? 0;
+  const before = clause.slice(0, at);
+  const exempt = EARLIER.test(before.replace(/[`"'「『][^`"'」』]*[`"'」』]/g, '')) ? 'earlier'
+    : EXAMPLE.test(before) ? 'example' : QUOTED.test(before) ? 'quoted' : undefined;
+  const completed = /^已|了$|^(?:created|wrote|generated)$/i.test(verb[0])
+    || clause.startsWith('了', at + verb[0].length) || DONE_BEFORE.test(before);
+  // 有明确宾语时只核对动词后的输出；「周报.md 已生成」则保留主语。
+  const after = clause.slice(at).split(/\s+(?:from|using|based on)\s+|[（(\s](?:(?:数据)?来源\s*[:：]|来自|基于)/i, 1)[0];
+  return { output: /\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/.test(after) ? after : before + after, completed, exempt };
+}
