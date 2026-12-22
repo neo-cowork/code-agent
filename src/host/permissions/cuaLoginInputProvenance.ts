@@ -17,8 +17,14 @@ async function appearedInSession(sessionId: string | undefined, value: string): 
     const contains = (text?: string) => text?.toLowerCase().includes(value);
     return messages.some(message => {
       if (message.role === 'user') {
-        // Delegation and automation handoffs can be visible user rows without a source.
-        if (message.metadata?.delegationSource || message.metadata?.automation || isRelayedInputMessage(message)) return false;
+        if (message.metadata?.delegationSource || isRelayedInputMessage(message)) return false;
+        const automation = message.metadata?.automation;
+        if (automation) {
+          // Only the original handoff text, never generated context or attachments.
+          return automation.userAuthoredHandoff === true && automation.event === 'stage_ready'
+            && automation.sourceSessionId === sessionId && automation.handoffPrompt === message.content
+            && contains(message.content);
+        }
         // Direct user follow-ups to a member are stored as hidden system-sourced rows.
         const directUser = !message.isMeta && (!message.source || message.source === 'user');
         if (!directUser && !message.metadata?.memberInput) return false;

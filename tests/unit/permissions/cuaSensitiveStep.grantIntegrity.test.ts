@@ -93,6 +93,22 @@ describe('standing app grant integrity during a parked password hand-back', () =
       metadata: { delegationSource: { sessionId: 'other', title: 'Schedule' } },
       content: address, attachments: [{ ...accountFile, data: address }],
     } },
+    ...(['cron', 'loop'] as const).map(automationType => ({
+      name: 'user handoff ' + automationType, window: plain, allowed: true, supplied: {
+        metadata: { automation: {
+          automationId: 'schedule', automationType, event: 'stage_ready' as const,
+          sourceSessionId: 'shop-login', handoffPrompt: task + ' ' + address, userAuthoredHandoff: true,
+        } },
+        content: task + ' ' + address,
+      },
+    })),
+    { name: 'handoff appended guess excluded', window: plain, allowed: false, supplied: {
+      metadata: { automation: {
+        automationId: 'schedule', automationType: 'cron' as const, event: 'stage_ready' as const,
+        sourceSessionId: 'shop-login', handoffPrompt: task, userAuthoredHandoff: true,
+      } },
+      content: task + ' ' + address,
+    } },
     { name: 'automation handoff excluded', window: plain, allowed: false, supplied: {
       metadata: { automation: {
         automationId: 'schedule', automationType: 'loop' as const, event: 'stage_ready' as const,
