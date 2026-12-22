@@ -52,6 +52,12 @@ const OPENERS: Array<{
     expected: true,
   },
   {
+    key: 'showRosterPage',
+    label: '同事',
+    open: () => useAppStore.getState().openRosterPage(),
+    expected: true,
+  },
+  {
     key: 'showCapabilityHub',
     label: '能力中心',
     open: () => useAppStore.getState().openCapabilityHub('experts'),

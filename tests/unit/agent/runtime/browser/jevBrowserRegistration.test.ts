@@ -1,5 +1,5 @@
+import type { JevCommitEvidence } from '../../../../../src/host/services/infra/browser/jevSessionCommands';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { JevCommitEvidence } from '../../../../../src/host/agent/runtime/browser/jevBrowserHost';
 import type { JevCapturedSnapshot } from '../../../../../src/host/services/infra/browser/jevBrowserSnapshotPrep';
 import { answers, button, context, FakeHost, runLoop, snapshot, stubSystemOne } from './jevBrowserTestKit';
 

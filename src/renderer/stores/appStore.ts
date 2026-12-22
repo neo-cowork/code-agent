@@ -148,6 +148,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   pendingInAppValidationRequest: null,
   showProjectCollaborationPage: false,
   projectCollaborationPageProjectId: null,
+  showRosterPage: false,
   showProjectSpacePage: false,
   projectSpaceCreateRequested: false,
   projectSpaceTarget: null,
@@ -402,6 +403,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     showProjectCollaborationPage: false,
     projectCollaborationPageProjectId: null,
   }),
+  openRosterPage: () => set({ ...SECONDARY_PAGES_CLOSED, showRosterPage: true }),
   openProjectSpacePage: (projectId) => set({
     ...SECONDARY_PAGES_CLOSED, showProjectSpacePage: true, projectSpaceTarget: projectId ? { projectId } : null,
   }),
