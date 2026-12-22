@@ -220,6 +220,16 @@ describe('delivered approval without a result', () => {
     expect(view.container.textContent).toEqual(original);
   });
 
+  it.each(['Task', 'workflow_orchestrate', 'Bash', 'Write'])('does not turn a nested %s denial into a refused parent', name => {
+    const node = writeNode({ name, success: false, result: 'Tool call was cancelled before a result was recorded' });
+    state.resolved = [{
+      ...answer('deny', 20000),
+      tool: name === 'Bash' ? 'Read' : name,
+      ...(name === 'Write' ? { sourceMessageId: 'in-tool-ask' } : {}),
+    }];
+    expect(render(group(node)).getByTestId('interrupt-timeline-step').textContent).toContain(WORDS.interrupted);
+  });
+
   it('a task row owns its outcome', () => {
     state.resolved = [answer('deny', 20000)];
     useBackgroundTaskStore.setState({ tasks: [{

@@ -69,31 +69,43 @@ export function useApprovalPresentation(
   const pendingPermissionSessionId = useAppStore(state => state.pendingPermissionSessionId);
   const queuedPermissionRequests = useAppStore(state => state.queuedPermissionRequests);
   const tasks = useBackgroundTaskStore(state => state.tasks);
-  const parkedToolCallIdsBySession = useParkedToolCallIds(sessionId, Boolean(answers?.length && nodes.some(
-    ({ toolCall }) => toolCall && (toolCall.result === undefined || isToolInterruptionPlaceholder(toolCall.result)),
-  )));
-  return useMemo(() => {
-    if (!sessionId || sessionLive || !answers?.length) return nodes;
+  const refusals = useMemo(() => {
+    if (!sessionId || sessionLive || !answers?.length) return undefined;
     const latest = new Map<string, PermissionRequest>();
     for (const answer of answers) {
       const id = answer.parentToolUseId;
       if (id && (answer.answeredAt ?? 0) >= (latest.get(id)?.answeredAt ?? 0)) latest.set(id, answer);
     }
+    const matching = new Map<string, HostReasonCode>();
+    for (const { toolCall: call } of nodes) {
+      if (!call) continue;
+      const answer = latest.get(call.id);
+      if (!answer || (answer.decision !== 'deny' && answer.decision !== 'never' && answer.decision !== 'timeout')) continue;
+      // Tool bodies and foreground agents can forward a child ask under the outer call id
+      // (toolExecutor). Only the pre-execution gate attaches a decision trace to its own ask.
+      if (isDelegationTool(call.name) || /^(task|workflow_orchestrate)$/i.test(call.name)
+        || answer.tool !== call.name || (answer.sourceMessageId && !answer.decisionTrace)
+        || call.metadata?.code === 'HANDED_OFF_TO_BACKGROUND'
+        || tasks.some(task => task.sessionId === sessionId && task.toolCallId === call.id)) continue;
+      if (call.success === true || ((call.result !== undefined || call.success !== undefined)
+        && !isToolInterruptionPlaceholder(call.result))) continue;
+      matching.set(call.id, answer.decision === 'timeout'
+        ? HostReasonCode.PermissionDeniedTimeout : HostReasonCode.PermissionDeniedByUser);
+    }
+    return matching.size ? matching : undefined;
+  }, [sessionId, sessionLive, nodes, answers, tasks]);
+  const parkedToolCallIdsBySession = useParkedToolCallIds(sessionId, Boolean(refusals));
+  return useMemo(() => {
+    if (!refusals) return nodes;
     return nodes.map(node => {
       const call = node.toolCall;
-      if (!call) return node;
-      const decision = latest.get(call.id)?.decision;
-      if (decision !== 'deny' && decision !== 'never' && decision !== 'timeout') return node;
-      const placeholder = call.success !== true && isToolInterruptionPlaceholder(call.result);
-      if (!placeholder && (call.result !== undefined || call.success !== undefined)) return node;
-      if (isDelegationTool(call.name) || call.metadata?.code === 'HANDED_OFF_TO_BACKGROUND'
-        || tasks.some(task => task.sessionId === sessionId && task.toolCallId === call.id)) return node;
+      const code = call && refusals.get(call.id);
+      if (!call || !code) return node;
       if (isToolCallAwaitingApproval(call.id, sessionId, {
         pendingPermissionRequest, pendingPermissionSessionId, queuedPermissionRequests, parkedToolCallIdsBySession,
       })) {
-        return placeholder ? { ...node, toolCall: { ...call, success: undefined, result: undefined } } : node;
+        return isToolInterruptionPlaceholder(call.result) ? { ...node, toolCall: { ...call, success: undefined, result: undefined } } : node;
       }
-      const code = decision === 'timeout' ? HostReasonCode.PermissionDeniedTimeout : HostReasonCode.PermissionDeniedByUser;
       return {
         ...node,
         toolCall: {
@@ -102,6 +114,6 @@ export function useApprovalPresentation(
         },
       };
     });
-  }, [sessionId, sessionLive, nodes, answers, tasks, pendingPermissionRequest, pendingPermissionSessionId,
+  }, [sessionId, nodes, refusals, pendingPermissionRequest, pendingPermissionSessionId,
     queuedPermissionRequests, parkedToolCallIdsBySession]);
 }
