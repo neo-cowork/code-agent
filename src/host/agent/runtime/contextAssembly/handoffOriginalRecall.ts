@@ -35,7 +35,7 @@ const EPISODIC_RECALL_NAME = 'EpisodicRecall';
 
 /**
  * Evaluate whether the current run can actually discover/load and invoke
- * EpisodicRecall via ToolSearch when delivering an auto-compaction handoff.
+ * EpisodicRecall directly or via ToolSearch when delivering an auto-compaction handoff.
  * Runs the same runtime policy gates as inference so a stored handoff never
  * advertises tools after memory turns off or the tool face narrows.
  */

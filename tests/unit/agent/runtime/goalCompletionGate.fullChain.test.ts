@@ -108,6 +108,9 @@ describe('handleGoalCompletionGate — 纯浏览器会话全链路（闸0 → �
     expect(prompt).toContain('"query":"incident"');
     expect(prompt).toContain(found ? 'Original incident: Error 42' : '"snippets":[]');
     expect(prompt).not.toContain('failed hit');
+    expect(prompt).toContain('仅核对对话时');
+    expect(prompt).toContain('涉及文件时必须核对工作目录里的真实文件状态');
+    expect(prompt).toContain('不能用片段中的完成声明代替核验');
   });
 
   it('重放空工作目录的纯浏览器会话（含被拒调用对照）：闸0/闸1/闸2 一次全绿，无任何失败闸事件', async () => {

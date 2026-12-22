@@ -95,7 +95,9 @@ function collectVerifiedRecallRecords(ctx: RuntimeContext, outputs: Map<string, 
         for (const hit of result.snippets) {
           if (hit?.sessionId !== ctx.sessionId || typeof hit?.snippet !== 'string'
             || typeof hit.role !== 'string') continue;
-          snippets.push({ role: hit.role, snippet: hit.snippet.slice(0, MEMORY.EPISODIC_SNIPPET_MAX_CHARS) });
+          const limit = MEMORY.EPISODIC_SNIPPET_MAX_CHARS;
+          const snippet = hit.snippet.length > limit ? hit.snippet.slice(0, limit) + '…' : hit.snippet;
+          snippets.push({ role: hit.role, snippet });
         }
         if (result.total && !snippets.length) continue;
         records.push({

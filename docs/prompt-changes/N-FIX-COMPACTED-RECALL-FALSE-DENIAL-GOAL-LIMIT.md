@@ -8,3 +8,5 @@ also distinguishes missing summary details from missing conversation history.
 
 Goal review receives excerpts from successful lookups, including empty
 results, so it can check both quotations and reports of unsuccessful searches.
+
+File tasks still require workspace verification, even after a successful lookup.
