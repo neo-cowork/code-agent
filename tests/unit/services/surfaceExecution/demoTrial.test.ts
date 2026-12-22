@@ -62,7 +62,7 @@ async function setup() {
       const result = fn(arg);
       return {
         dispose: vi.fn(), evaluate: async (f: typeof fn) => f(result),
-        evaluateHandle: (f: (r: unknown) => HTMLInputElement) => {
+        evaluateHandle: async (f: (r: unknown) => HTMLInputElement) => {
           const el = f(result);
           return {
             dispose: vi.fn(), fill: (v: string) => { el.value = v; },

@@ -82,7 +82,8 @@ export function DemoTrialPanel({ draft, conversationId, draftId, onBack, onClose
     <div className="space-y-4 text-sm" data-testid="demo-trial">
       <p>{c.prepare}</p>
       {values.map((fields, i) => fields.map((v, j) => {
-        const value = draft.steps[i].value!;
+        const value = draft.steps[i].value;
+        if (!value) return null;
         return <label className="block" key={[i,j].join('-')}>
           {value.type === 'period' ? [c.start, c.end][j] : value.label}
           <Input type={value.type === 'text' ? 'text' : 'date'} value={v} disabled={busy}

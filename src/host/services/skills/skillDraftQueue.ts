@@ -572,9 +572,14 @@ export async function confirmSkillDraft(
     if (demonstration) {
       try {
         const raw = await fs.readFile(path.join(draftDir, demoFile), 'utf8');
-        const draft: DemoDraft = JSON.parse(raw);
-        const { passed, hash, revision, trialTime } = JSON.parse(await fs.readFile(path.join(draftDir, 'trial.json'), 'utf8'));
-        if (passed !== true || revision !== draft.revision || hash !== hashSteps(raw) ||
+        const draft = JSON.parse(raw) as DemoDraft;
+        const receipt = JSON.parse(await fs.readFile(path.join(draftDir, 'trial.json'), 'utf8')) as
+          DemoTrial & { hash: string; revision: number; trialTime: number };
+        const { passed, hash, revision, trialTime } = receipt;
+        if (passed !== true || receipt.error || !Array.isArray(receipt.results) ||
+            receipt.results.length !== draft.steps.length || receipt.results.some((r, index) =>
+              r.step !== index + 1 || (r.verdict !== 'ok' && r.verdict !== 'intercepted')) ||
+            revision !== draft.revision || hash !== hashSteps(raw) ||
             !Number.isFinite(trialTime) || !demoReadiness(draft).trialReady ||
             skillContent !== demoMarkdown(meta, draft)) return required;
         promotion = { raw, version: { version: 1, revision, hash, trialTime } };

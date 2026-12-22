@@ -98,7 +98,9 @@ export async function replayDemo(page: Page, draft: DemoDraft, dir: string, valu
         .map(table => Array.from(table.tBodies).flatMap(body => Array.from(body.rows))
           .filter(r => r.querySelector('td') && r.getClientRects().length && getComputedStyle(r).visibility === 'visible').length)));
       if (pageRows < 0) return { step, verdict: 'noTable' };
-      const count = await fileRows(downloads.shift()!, folder, step).catch(() => -1);
+      const file = downloads.shift();
+      if (!file) return { step, verdict: 'noDownload' };
+      const count = await fileRows(file, folder, step).catch(() => -1);
       if (count < 0) return { step, verdict: 'badFile' };
       return { step, pageRows, fileRows: count, verdict: count === pageRows ? 'ok' : 'mismatch' };
     }
@@ -116,12 +118,15 @@ export async function replayDemo(page: Page, draft: DemoDraft, dir: string, valu
         await found.dispose();
         return { step, count, verdict: count ? 'ambiguous' : 'notFound' };
       }
-      const handle = await found.evaluateHandle(value => value!.element!);
-      await found.dispose();
+      const handle = await found.evaluateHandle(value => {
+        if (!value?.element) throw new Error('DEMO_UNAVAILABLE');
+        return value.element;
+      }).finally(() => found.dispose());
       try {
         if (!await isolated()) return { step, verdict: 'unsafe' };
         if (row.kind === 'field') {
-          const text = inputs[step - 1][i]!;
+          const text = inputs[step - 1][i];
+          if (typeof text !== 'string') return { step, verdict: 'mismatch' };
           if (match.role === 'select') await handle.selectOption({ label: text }, { timeout });
           else await handle.fill(text, { timeout });
           const actual = await handle.evaluate(el => el instanceof HTMLSelectElement ?
