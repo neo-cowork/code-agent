@@ -105,6 +105,27 @@ describe('divertDroppedSkillZips', () => {
     expect(invokeSkillIPC).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['SKILL_CONTENT_SCAN_BLOCKED', 'zipScanBlocked'],
+    ['SKILL_ZIP_MULTIPLE_SKILL_MD', 'zipMultipleSkillMd'],
+    ['SKILL_ZIP_TOO_LARGE', 'zipTooLarge'],
+    ['SKILL_ZIP_INVALID_FRONTMATTER', 'zipInvalidFrontmatter'],
+    ['SKILL_ZIP_UNSAFE_SOURCE', 'zipUnsafe'],
+    ['SKILL_ZIP_UNSAFE_ENTRY', 'zipUnsafe'],
+  ] as const)('explains %s without exposing technical details', async (code, key) => {
+    vi.mocked(requestConfirm).mockResolvedValue(true);
+    invokeSkillIPCOrThrow.mockRejectedValueOnce(new Error(code + ': internal details'));
+    const t = languages[useAppStore.getState().language];
+    const leftover = await divertDroppedSkillZips([new File(['PK'], 'demo.zip')], {
+      successPrefix: t.slashSelect.skillZipInstalledPrefix,
+      failPrefix: t.slashSelect.skillZipInstallFailedPrefix,
+      confirmPrompt: t.slashSelect.skillZipInstallConfirm,
+    });
+    expect(leftover).toEqual([]);
+    expect(toast.error.mock.calls).toEqual([[t.slashSelect.skillZipInstallFailedPrefix + t.settings.skills.main[key]]]);
+    expect(invokeSkillIPC).not.toHaveBeenCalled();
+  });
+
   it('fail-closed on a caution confirmation-required answer: error toast, no attachment, no mount', async () => {
     vi.mocked(requestConfirm).mockResolvedValue(true);
     // 拖拽路径没有确认面可弹：SKILL_CAUTION_CONFIRMATION_REQUIRED 按失败收口

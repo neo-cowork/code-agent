@@ -3,7 +3,7 @@ import type { SkillCautionConfirmationRequired } from '@shared/contract/skillIns
 import { toast } from '../hooks/useToast';
 import { invokeSkillIPC, invokeSkillIPCOrThrow } from './invokeSkillIPC';
 import { installWithSkillCautionConfirm } from './skillCautionPrompt';
-import { languages } from '../i18n';
+import { languages, type Translations } from '../i18n';
 import { useAppStore } from '../stores/appStore';
 import { requestConfirm } from './confirmPrompt';
 
@@ -46,6 +46,21 @@ export async function fileToLocalZipPayload(file: File): Promise<{ zipPath?: str
 
 export function unwrapSkillZipError(error?: string): string {
   return (error ?? '').trim().replace(/^["']+|["']+$/g, '');
+}
+
+export function knownSkillZipErrorMessage(
+  text: string,
+  skillsText: Translations['settings']['skills']['main'],
+): string | undefined {
+  if (text.includes('SKILL_ZIP_MISSING_SKILL_MD')) return skillsText.zipMissingSkillMd;
+  if (text.includes('SKILL_ZIP_MULTIPLE_SKILL_MD')) return skillsText.zipMultipleSkillMd;
+  if (text.includes('SKILL_ZIP_UNSAFE_SOURCE') || text.includes('SKILL_ZIP_UNSAFE_ENTRY')) {
+    return skillsText.zipUnsafe;
+  }
+  if (text.includes('SKILL_ZIP_TOO_LARGE')) return skillsText.zipTooLarge;
+  if (text.includes('SKILL_ZIP_INVALID_FRONTMATTER')) return skillsText.zipInvalidFrontmatter;
+  if (text.includes('SKILL_CONTENT_SCAN_BLOCKED')) return skillsText.zipScanBlocked;
+  return undefined;
 }
 
 function isNotASkillPackError(error?: string): boolean {
@@ -94,8 +109,12 @@ export async function divertDroppedSkillZips(
 ): Promise<File[]> {
   const leftover: File[] = [];
   for (const file of files) {
-    const copy = languages[useAppStore.getState().language].confirmPrompts;
-    const showFailure = () => toast.error(args.failPrefix + copy.skillZipRetry);
+    const t = languages[useAppStore.getState().language];
+    const copy = t.confirmPrompts;
+    const showFailure = (error?: string) => {
+      const reason = knownSkillZipErrorMessage(error ?? '', t.settings.skills.main);
+      toast.error(args.failPrefix + (reason ?? copy.skillZipRetry));
+    };
     try {
       const confirmed = await requestConfirm({
         title: copy.installSkill,
@@ -118,7 +137,7 @@ export async function divertDroppedSkillZips(
             return true;
           }
           if (!result.success) {
-            showFailure();
+            showFailure(result.error);
             return true;
           }
           if (args.sessionId && result.skillName) {
@@ -134,8 +153,8 @@ export async function divertDroppedSkillZips(
         // 收口——不装也不当普通附件回流，留一声可区分的失败提示
         onUnavailable: () => toast.error(`${args.failPrefix}${file.name}`),
       });
-    } catch {
-      showFailure();
+    } catch (error) {
+      showFailure(error instanceof Error ? error.message : String(error));
     }
   }
   return leftover;
