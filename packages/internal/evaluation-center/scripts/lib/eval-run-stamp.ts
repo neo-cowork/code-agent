@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AiReviewDimension, EvalRunStamp } from '@shared/contract/evaluation';
-import { loadPromptChangePaths, resolvePromptVersion } from '../../../../../scripts/lib/promptGateScope.ts';
+import { loadPromptChangePaths, resolvePromptVersion } from '../../../../../scripts/lib/promptGateScope';
 import { CONFIG_DIR_NEW } from '@shared/constants/configDir';
 import { AGGREGATION_RULES } from '@host/testing/ci/baselineManager';
 import { resolveProductionShape } from '../../src/host/evaluation/productionShape';
