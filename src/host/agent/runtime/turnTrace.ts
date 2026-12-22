@@ -21,6 +21,7 @@ import type {
   PlanExitFallbackNotApplicableData,
 } from './planExitFallback';
 import type { PlanExitFallbackSynthesizedData } from './planExitFallbackCard';
+import type { PlanDiagnostics } from './contextAssembly/programmaticToolPlan';
 import type { JevWardenTraceData } from './jevWarden';
 
 const logger = createLogger('TurnTrace');
@@ -177,7 +178,7 @@ export interface TraceEventDataMap {
         finalArtifacts: string[];
       };
   request_manifest: {
-    programmatic?: import('./contextAssembly/programmaticToolPlan').PlanDiagnostics;
+    programmatic?: PlanDiagnostics;
     requestId: string;
     messageRefs: RequestManifestMessageRef[];
     toolSchemaHash: string;
