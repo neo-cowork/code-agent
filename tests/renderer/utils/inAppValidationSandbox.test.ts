@@ -100,4 +100,11 @@ describe('inAppValidationSandbox', () => {
     const commentInner = wrapped.indexOf('<!--');
     expect(wrapped.slice(commentInner, wrapped.indexOf('-->', commentInner) + 3)).not.toContain('data-neo-in-app-driver');
   });
+
+  it('注入的验证驱动拦截 #fragment 页内锚点点击，避免 srcdoc 跳转导致 unique-origin driver timed out', () => {
+    const wrapped = wrapInAppValidationHtml('<html><body><nav><a href="#steps">步骤</a></nav><section id="steps">内容</section></body></html>');
+    expect(wrapped).toContain("href.charAt(0) !== '#'");
+    expect(wrapped).toContain('event.preventDefault()');
+    expect(wrapped).toContain('target.scrollIntoView');
+  });
 });
