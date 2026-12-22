@@ -363,6 +363,29 @@ describe('mail list_messages on Mac Mail: refresh first', () => {
   });
 });
 
+describe('accounts without IMAP sync activity', () => {
+  it('a successful POP check settles and lists without requiring an IMAP inbox or log', async () => {
+    syncReplies = ['POP|checked'];
+    const list = await runMail({ action: 'list_messages', account: 'POP', mailbox: 'INBOX' });
+    expect(list.ok && list.meta?.mailSync).toEqual({ ok: true, accounts: ['POP'], failures: [], reused: false });
+    expect(kinds()).toEqual(['sync', 'list']);
+    expect(runLog).not.toHaveBeenCalled();
+    expect(syncCalls()[0].script).toContain('set end of outputLines to accName & "|checked"');
+    expect(syncLogs('info')[0][1]).toMatchObject({ settleMs: MAIL_APP_SYNC.SETTLE_MS });
+  });
+
+  it('a successful Exchange check cannot confirm an IMAP inbox, and a POP error still fails', async () => {
+    syncReplies = ['Exchange|checked\n163|ok\nPOP|error|-10000|check failed'];
+    inboxReplies = [`163|${localIso(clock - HOUR_MS)}`];
+    logReplies = [logReply()];
+    const list = await runMail({ action: 'list_messages', mailbox: 'INBOX' });
+    expect(list.ok && list.meta?.mailSync).toEqual({
+      ok: false, accounts: ['Exchange'], reused: false,
+      failures: [{ account: 'POP', reason: 'script_error' }, { account: '163', reason: 'not_fetched' }],
+    });
+  });
+});
+
 describe('Mail took the refresh, but is the inbox on this Mac current?', () => {
   const STALE_AT = () => clock - MAIL_APP_SYNC.STALE_AFTER_MS - HOUR_MS;
 
@@ -464,7 +487,7 @@ describe('Mail took the refresh, but is the inbox on this Mac current?', () => {
 
 const UNCONFIRMED_163 = `Mail took the refresh request for the account "163", but did not confirm that it compared the inbox with the mail server while this read waited (Mail may have the account offline), so it is not confirmed that the list below matches the server: mail already moved or deleted elsewhere can still appear here. ${ADVICE}`;
 
-describe('Mail took the refresh and the inbox has recent mail: did Mail actually fetch the inbox from the server?', () => {
+describe('Mail took the refresh: did Mail actually fetch the inbox from the server?', () => {
   // realrun149 run 3: the contract arrived last night, then Mail lost the server; the server moved it, the
   // copy on this Mac still has it, and Mail answers the sync commands with "ok".
   const LAST_NIGHT = () => clock - 10 * HOUR_MS;

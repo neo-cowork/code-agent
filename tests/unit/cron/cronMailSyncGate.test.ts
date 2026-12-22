@@ -475,6 +475,15 @@ describe('morning triage: a newer failed check of an account cancels its earlier
 });
 
 describe('morning triage: the mailbox sync is confirmed', () => {
+  it('a successful Exchange check keeps the deadline without IMAP log events', async () => {
+    scriptRun({ lists: [{ account: 'Exchange', mailbox: 'INBOX' }], syncReplies: ['Exchange|checked'], answer: MUST_TODAY_ANSWER });
+    const { result } = await runNow(morningTriageInput('zh'), 1);
+    expect(result.urgency).toBe('must_today');
+    expect(result).not.toHaveProperty('mailSyncFailed');
+    expect(state.runLog).not.toHaveBeenCalled();
+    expect(state.notifyTaskComplete.mock.calls[0]?.[1]).toEqual({ force: true, urgent: true });
+  });
+
   it('a Friday contract due Monday alerts after a confirmed refresh even with no weekend mail', async () => {
     const account = '163-quiet';
     const read = {
