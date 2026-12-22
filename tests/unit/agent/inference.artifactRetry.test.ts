@@ -269,8 +269,9 @@ describe('contextAssembly inference artifact retry', () => {
         visibleToolCount: 7,
         mcpToolCount: 1,
         mcpServerIds: ['github'],
-        programmaticToolCalling: 'available',
-        programmaticToolCount: 7,
+        programmaticToolCalling: 'unavailable',
+        programmaticToolCount: 0,
+        programmaticEvidence: { workflowExperiment: false },
         tokenSavings: {
           status: 'estimated',
           savedTokens: 35,

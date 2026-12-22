@@ -9,8 +9,8 @@ describe('today anchor consumers', () => {
   });
 
   it.each([
-    ['America/Los_Angeles', '2026-12-13T08:00:00.001Z', '2026-12-13'],
-    ['Asia/Shanghai', '2026-12-12T16:00:00.001Z', '2026-12-12'],
+    ['America/Los_Angeles', '2026-12-13T08:00:00.001Z', '2026-12-13 (Sunday)'],
+    ['Asia/Shanghai', '2026-12-12T16:00:00.001Z', '2026-12-12 (Saturday)'],
   ])('pins the scheduled date just after midnight in %s across async prompt builds', async (zone, instant, hostDate) => {
     const { buildPrompt } = await import('../../../src/host/prompts/builder');
     const { buildCronAgentPrompt } = await import('../../../src/host/cron/cronAgentPrompt');
