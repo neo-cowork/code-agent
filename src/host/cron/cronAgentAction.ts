@@ -277,7 +277,7 @@ export async function executeCronAgentAction(
   let result: unknown; let finalAssistantText = '';
   let runError: unknown; let runFailed = false;
   let permissionDenied: CronPermissionDeniedMarker | undefined;
-  let mailSyncFailed = false;
+  let mailSyncFailed: ReturnType<typeof cronRunReadStaleMail>;
   let artifactContext: CronRunArtifactContext | undefined;
 
   orchestrator.setExecutionTopology('async_agent');
@@ -571,7 +571,7 @@ export async function executeCronAgentAction(
   await appendRoleReceipt(actionResult.digest?.notDone === true);
 
   if (!quietWatchRound && !notifyQuietRound) {
-    const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action) : finalAssistantText;
+    const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action, mailSyncFailed) : finalAssistantText;
     const pushText = sourceChatUnavailable ? withCronSourceChatUnavailablePushNotice(mailPushText, action) : mailPushText;
     const incomplete = leftNoResult || isIncompleteCronResult(actionResult);
     await host.deliverCronResult(definition, pushText || result, executionId, incomplete ? { incomplete } : undefined);

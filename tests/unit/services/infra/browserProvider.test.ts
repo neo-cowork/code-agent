@@ -150,7 +150,8 @@ describe('system Chrome keychain policy', () => {
   it.each(['artifactPage', 'artifactPreviewHealth', 'visualSmoke'])('%s pins its temporary-profile launch to mock keychain', (name) => {
     const file = name === 'artifactPreviewHealth'
       ? 'src/host/runtime/browserHost/previewArtifact.ts'
-      : `src/host/agent/runtime/browser/${name}.ts`;
+      : name === 'visualSmoke' ? 'src/host/runtime/browserHost/visualSmoke.ts'
+        : `src/host/agent/runtime/browser/${name}.ts`;
     const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
     const calls: ts.CallExpression[] = [];
     const visit = (node: ts.Node) => {

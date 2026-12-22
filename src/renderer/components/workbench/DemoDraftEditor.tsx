@@ -1,3 +1,4 @@
+import { DemoTrialPanel } from './DemoTrialPanel';
 import React, { useEffect, useState } from 'react';
 import { demoColumns, demoReadiness, type DemoDraft, type DemoValue } from '@shared/contract/demoDraft';
 import { WorkspaceSchemas } from '@shared/ipc/schemas/workspace';
@@ -27,6 +28,7 @@ export function DemoDraftEditor({ conversationId, recordingId, draftId, onSaved,
   const c = demoCopy(language);
   const [draft, setDraft] = useState<DemoDraft>();
   const [savedId, setSavedId] = useState(draftId);
+  const [trial, setTrial] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -77,17 +79,21 @@ export function DemoDraftEditor({ conversationId, recordingId, draftId, onSaved,
   const labels = missing.map(item => 'source' in item ? item.source :
     'step' in item ? [c.step, item.step].join(' ') : c.success);
   const blocked = busy || (!!savedId && dirty && !error);
+  if (trial && savedId && draft) return <DemoTrialPanel {...{ draft, conversationId, onClose }} draftId={savedId}
+    onBack={() => setTrial(false)} />;
   return <Modal isOpen portal size="full" title={c.title} closeOnBackdropClick={false}
     onClose={blocked ? undefined : onClose} showCloseButton={!blocked}
     footer={<div className="flex w-full items-center gap-3 text-xs">
       <div className="min-w-0 flex-1">
         {draft && <p data-testid="demo-readiness" role="status" className="font-medium break-words">
-          {!draft.steps.length ? c.empty : !missing.length ? c.complete :
+          {!draft.siteOrigin ? c.missingSite : !draft.steps.length ? c.empty : !missing.length ? c.complete :
             [(missing.length === 1 ? c.one : c.left.replace('{n}', String(missing.length))), ...labels].join(' · ')}
         </p>}
         {error ? <p role="alert">{c.error}</p> :
           <p className="text-zinc-400">{busy ? c.saving : savedId ? (draftId ? c.savedEdit : c.saved) : c.clear}</p>}
       </div>
+      {savedId && <Button size="sm" disabled={blocked || error || !!missing.length || !draft}
+        onClick={() => setTrial(true)}>{c.trySample}</Button>}
       {error ? <Button size="sm" onClick={() => {
         if (draft) void save();
         else { setError(false); setAttempt(n => n + 1); }
