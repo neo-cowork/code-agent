@@ -21,10 +21,8 @@ import {
   buildProviderInfoFromSettings,
   getCapacityProbeKind,
   resolveCapacityBaseUrl,
-  getProviderIconPresets,
   getProviderRuntimeModels,
   isDynamicCustomProviderId,
-  normalizeProviderIcon,
   resolveProviderProtocol,
   type RuntimeProviderModel,
 } from '@shared/modelRuntime';
@@ -57,7 +55,6 @@ import {
   createCustomProviderId,
   getModelLabel,
   hasCustomEndpointOverride,
-  isProviderIdentityManaged,
   mergeDiscoveredModelEntry,
   orderProviderManagementRows,
   providerRequiresApiKey,
@@ -326,15 +323,10 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
     handleProxyModeChange,
     handleCapacityAutoSwitchChange,
     handleResetOfficialEndpoint,
-    handleDisplayNameChange,
-    handleProviderIconChange,
-    handleProviderIconImageUpload,
-    handleProviderFavoriteChange,
     handleProviderProtocolChange,
   } = useModelSettingsProviderHandlers({
     config,
     onChange,
-    currentProviderConfig,
     registryEndpoint,
     markDirty,
     patchCurrentProviderConfig,
@@ -759,8 +751,6 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
   }, [config, effectiveBaseUrl, effectiveProtocol, hasStoredApiKey, manualModelId, manualModelLabel, markDirty, modelText.toast.modelAdded, modelText.toast.modelIdRequired, onChange]);
 
   const providerTitle = selectedProviderRow?.name || resolveProviderLabel(config.provider, currentProviderConfig?.displayName, language);
-  const providerIconPresets = getProviderIconPresets(config.provider);
-  const providerIdentityManaged = isProviderIdentityManaged(currentProviderConfig);
 
   return (
     <SettingsPage
@@ -836,12 +826,6 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
 
               {/* ── ① 连接 ── */}
               <ProviderConnectionSection
-                providerDisplayName={currentProviderConfig?.displayName ?? ''}
-                providerIcon={normalizeProviderIcon(currentProviderConfig?.icon) ?? ''}
-                providerIconPresets={providerIconPresets}
-                providerFavorite={currentProviderConfig?.favorite === true}
-                providerIdentityManaged={providerIdentityManaged}
-                providerNamePlaceholder={resolveProviderLabel(config.provider, currentProviderInfo?.name, language)}
                 effectiveProtocol={effectiveProtocol}
                 isCustomProviderProtocolEditable={isCustomProviderProtocolEditable}
                 showOfficialEndpointReset={showOfficialEndpointReset}
@@ -852,11 +836,6 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
                 hasStoredApiKey={hasStoredApiKey}
                 isTesting={isTesting}
                 canTestConnection={!needsApiKey || Boolean(config.apiKey) || hasStoredApiKey}
-                onDisplayNameChange={handleDisplayNameChange}
-                onProviderIconChange={handleProviderIconChange}
-                onProviderIconImageUpload={handleProviderIconImageUpload}
-                onProviderIconUploadError={(message) => toast.warning(message)}
-                onProviderFavoriteChange={handleProviderFavoriteChange}
                 onProviderProtocolChange={handleProviderProtocolChange}
                 onResetOfficialEndpoint={handleResetOfficialEndpoint}
                 onBaseUrlChange={handleBaseUrlChange}
