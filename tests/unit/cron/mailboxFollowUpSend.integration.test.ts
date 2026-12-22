@@ -70,6 +70,11 @@ vi.mock('../../../src/host/services/roleAssets/roleAssetService', async (importO
   listPersistentRoles: async () => ['writer', 'reader'],
 }));
 
+import { hydrateApprovalGatesAtBoot } from '../../../src/host/agent/parkedApprovalHydration';
+import { DurableRunKernel } from '../../../src/host/runtime/durableRunKernel';
+import { RunRegistry } from '../../../src/host/runtime/runRegistry';
+import { DurableRunRepository } from '../../../src/host/services/core/repositories/DurableRunRepository';
+import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { messageIds } from '../../../src/host/connectors/mailbox/messageHeaders';
 import { createMailboxConnector } from '../../../src/host/connectors/mailbox/mailboxConnector';
 import type { MailboxStore } from '../../../src/host/connectors/mailbox/store';
@@ -307,6 +312,34 @@ describe('mailboxFollowUpSend through ToolExecutor and the orchestrator', () => 
     expect(sendMailCalls).toBe(0);
     expect(messages).toHaveLength(0);
     expect(row(id)).toMatchObject({ status: 'open', nudge_sent_at: null });
+  }, 30000);
+
+  it('rejects an unanswered mailbox card at boot without cancelling a parked root run', async () => {
+    const runs = new DurableRunRepository(state.db!);
+    runs.migrate();
+    const registry = new RunRegistry();
+    registry.configureDurableKernel(new DurableRunKernel({
+      stores: runs, ownerId: 'mail-test', processInstanceId: 'before-restart', leaseDurationMs: 100,
+    }));
+    const runId = 'unrelated-root';
+    await registry.startDurable({ runId, sessionId: SESSION_ID, workspace: dataDir, cwd: dataDir }, 1000);
+    await registry.parkDurable(runId, { reason: 'user_stop', now: 1010 });
+    registry.clear();
+    const parked = await runs.get(runId);
+    expect(parked).toMatchObject({ status: 'waiting', interruptCause: 'user_stop' });
+
+    const { request, pending } = await raise({ sessionId: SESSION_ID, id: seed() });
+    const approvals = new PendingApprovalRepository(state.db!);
+    hydrateApprovalGatesAtBoot(approvals, Date.now(), {
+      durableRunRepository: runs, loadSessionMessages: () => [],
+    });
+    expectApproval(request.id, 'rejected', 'Auto-rejected after restart: args_unavailable');
+    expect(await runs.get(runId)).toEqual(parked);
+    expect(JSON.parse(approvals.getById(request.id)!.payloadJson)).toMatchObject({ outsideAgentTurn: true });
+    // Release the pre-restart in-memory waiter left alive by this simulation.
+    orchestrator.handlePermissionResponse(request.id, 'deny');
+    await pending;
+    expect(sendMailCalls).toBe(0);
   }, 30000);
 
   it('rejects the forced mailbox approval on timeout without sending', async () => {
