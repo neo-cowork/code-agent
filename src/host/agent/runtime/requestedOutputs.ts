@@ -111,28 +111,63 @@ function extractExplicitExternalRoots(request: string, resolvedRoot: string, rea
   return dirs;
 }
 
-const CJK_BOUNDARY_PHRASE_BEFORE_PATH_RE = /(不要覆盖|不覆盖|勿覆盖|不要修改|不修改|不要改动|不改动|原样保留|保留原(?:件|稿|文件)?|保留|请生成|请制作|请创建|请输出|请导出|请保存|请另存|请验证|请检查|生成|制作|创建|输出|导出为?|保存为?|另存为?|写入|验证|校验|核验|核对|检查|测试|读取|查看|打开|已有的|现有的|工作目录(?:中|里)?的|当前目录(?:中|里)?的|附件(?:中|里)?的|和|与|及|以及|还有|并|并且|或|或者|再|把|将|从)((?:\.[\\/])+[A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_./\\-]+)?|[A-Za-z0-9_.-]+[\\/][A-Za-z0-9_./\\-]+|[A-Za-z0-9_-]+\.(?:mp4|mov|webm|png|jpe?g|svg|pptx|html?|pdf|docx|xlsx|zip)\b)/giu;
+const QUOTED_SPAN_SPLIT_RE = /(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|「[^」\n]+」|『[^』\n]+』)/g;
+const ASCII_PATH_OR_FILE_BODY = '(?:(?:\\.[\\\\/])+[A-Za-z0-9_.-]+(?:[\\\\/][A-Za-z0-9_./\\\\-]+)?|[A-Za-z0-9_.-]+[\\\\/][A-Za-z0-9_./\\\\-]+|[A-Za-z0-9_-]+\\.(?:mp4|mov|webm|png|jpe?g|svg|pptx|html?|pdf|docx|xlsx|zip)\\b)';
+// 规则 A：仅在句首或标点之后的明确动作/保护短语后分离紧邻 ASCII 路径/文件名（绝不拆分「测试2026.pdf」「设计验证v2.pdf」内部汉字）
+const CJK_CLAUSE_LEAD_ACTION_BEFORE_PATH_RE = new RegExp(
+  `(^|[，,。；;！!：:？?\\n])((?:请|帮我|帮忙)?(?:不要覆盖|不覆盖|勿覆盖|不要修改|不修改|不要改动|不改动|原样保留|保留原(?:件|稿|文件)?|生成|制作|创建|输出|导出为?|保存为?|另存为?|写入|验证|校验|核验|核对|检查|测试|读取|查看|打开))(${ASCII_PATH_OR_FILE_BODY})`,
+  'giu',
+);
+// 规则 B：仅允许纯连接词在空白或标点之后分离紧邻 ASCII 路径/文件名（如「和dist/absent.mp4」）
+const CJK_CONJUNCTION_BEFORE_PATH_RE = new RegExp(
+  `(^|[\\s，,、。；;！!：:？?\\n])(和|与|及|以及|还有|并|并且|或|或者)(${ASCII_PATH_OR_FILE_BODY})`,
+  'giu',
+);
 
+const CLAUSE_SPLIT_RE = /[。！？；!?\n，,；;]+/;
 const READ_ONLY_FORBIDS_MODIFY_RE = /(?:不要修改(?:文件|原文件|原稿|任何文件)?|不修改(?:文件|原文件|原稿|任何文件)?|不要改(?:动)?(?:文件|原文件|任何文件)?|只做验证|仅做验证|仅验证|只验证|do\s+not\s+modify(?:\s+(?:the|any)\s+files?)?|read[- ]?only\s+verif)/iu;
 const READ_ONLY_VERIFICATION_INTENT_RE = /(?:验证|校验|核验|核对|检查|测试|审查|排查|只读|verify|verif(?:y|ication)|check|inspect|test|validate|audit|read[- ]?only)/iu;
-const READ_ONLY_NEW_OUTPUT_RE = /(?:(?<![已原旧刚])(?<!已经|之前|先前|此前)(?:生成|制作|创建)|新建|另存为?|保存为|存为|导出为?|写出|写入新|输出(?:到|为|成)?\s*[^\s，,。；;！!]{0,16}(?:\.(?:mp4|mov|webm|png|jpe?g|svg|pptx|html?|pdf|docx|xlsx|csv|zip|json|md|txt)\b|文件|图片|视频|表格|文档|演示|网页|音频)|\b(?:(?<!already\s)(?:create|make|produce|generate)|export)\b|save\s+as|write\s+new)/iu;
+const NEGATED_PRODUCE_CLAUSE_RE = /(?:不要|不|勿|无需|不用|不需要|禁止|别|don't|do\s+not|never)\s*(?:再|帮我)?\s*(?:生成|制作|创建|输出|导出|保存|另存为?|写入|create|make|produce|generate|export|save)/iu;
+const EXPLICIT_NEW_OUTPUT_VERB_RE = /(?:(?<![已原旧刚])(?<!已经|之前|先前|此前)(?:生成|制作|创建)|新建|另存为?|保存为|存为|导出为?|写出|写入新|\b(?:(?<!already\s)(?:create|make|produce|generate)|export)\b|save\s+as|write\s+new)/iu;
+const OUTPUT_ACTION_VERB_RE = /(?:输出|\boutput\b|\bwrite\b)/iu;
+const OUTPUT_FILE_FORMAT_RE = /(?:文件(?!夹)|\b(?:pdf|docx|pptx|xlsx|html?|mp4|mov|webm|png|jpe?g|svg|csv|zip|json|md|txt)\b|表格文件|文档文件|视频文件|图片文件|演示文稿|幻灯片)/iu;
+
+function separateCjkPathBoundaries(text: string): string {
+  // 严格保护引号与反引号内部内容不被改写（如 `测试2026.pdf`）
+  return text
+    .split(QUOTED_SPAN_SPLIT_RE)
+    .map((part, idx) => (idx % 2 === 1
+      ? part
+      : part
+          .replace(CJK_CLAUSE_LEAD_ACTION_BEFORE_PATH_RE, '$1$2 $3')
+          .replace(CJK_CONJUNCTION_BEFORE_PATH_RE, '$1$2 $3')))
+    .join('');
+}
+
+function clauseHasNewOutputObligation(clause: string): boolean {
+  const trimmed = clause.trim();
+  if (!trimmed) return false;
+  // 否定生成子句（如「不要生成任何文件」「不要生成 absent.mp4」）不构成新建交付义务
+  if (NEGATED_PRODUCE_CLAUSE_RE.test(trimmed)) return false;
+  if (EXPLICIT_NEW_OUTPUT_VERB_RE.test(trimmed)) return true;
+  if (OUTPUT_ACTION_VERB_RE.test(trimmed)) {
+    // 「输出测试结论」等纯文字输出不含文件/格式目标；「输出测试报告 report.pdf」或「输出测试结论到 report.pdf」包含明确文件目标
+    const clauseFiles = namedDeliverableFiles(trimmed).filter((name) => !isInputReferenceInRequest(trimmed, name));
+    if (clauseFiles.length > 0 || OUTPUT_FILE_FORMAT_RE.test(trimmed)) return true;
+  }
+  return false;
+}
 
 /**
- * 识别只读验证类请求（同时满足禁止修改、存在验证意图且未要求新建/另存/导出新文件）。
+ * 识别只读验证类请求（同时满足禁止修改、存在验证意图且没有任何肯定子句要求新建/另存/导出/输出新文件）。
  * 交付收尾闸与前台唤醒续派共用此单一真源，防止只读验证被误判为缺件或续派制作。
  */
 export function isReadOnlyVerificationRequest(text: string): boolean {
   if (!text.trim()) return false;
   if (!READ_ONLY_FORBIDS_MODIFY_RE.test(text)) return false;
   if (!READ_ONLY_VERIFICATION_INTENT_RE.test(text)) return false;
-  return !READ_ONLY_NEW_OUTPUT_RE.test(text);
-}
-
-function separateCjkPathBoundaries(text: string): string {
-  // 重复展开一次可覆盖相邻短语，如「和不要覆盖moon.mp4」→「和 不要覆盖 moon.mp4」
-  return text
-    .replace(CJK_BOUNDARY_PHRASE_BEFORE_PATH_RE, '$1 $2')
-    .replace(CJK_BOUNDARY_PHRASE_BEFORE_PATH_RE, '$1 $2');
+  const clauses = separateCjkPathBoundaries(text).split(CLAUSE_SPLIT_RE);
+  return !clauses.some((clause) => clauseHasNewOutputObligation(clause));
 }
 
 export function namedDeliverableFiles(request: string): string[] {
@@ -174,6 +209,10 @@ function isInputReferenceInRequest(request: string, filename: string): boolean {
   const preserveBefore = new RegExp(`(?:不要覆盖|不覆盖|勿覆盖|不要修改|不修改|不要改动|不改动|原样保留|保留原(?:件|稿)?|do\\s+not\\s+(?:overwrite|modify|edit)|keep|preserve)\\s*(?:原(?:件|稿|文件|片)?\\s*)?[\`"'「『(（]?${fileToken}`, 'iu');
   const preserveAfter = new RegExp(`${fileToken}[\`"'」』)）]?\\s*(?:不变|未修改|保持不变|原样保留|不要覆盖|不覆盖|勿覆盖|不要修改|不修改|unchanged)`, 'iu');
   if (preserveBefore.test(normalizedRequest) || preserveAfter.test(normalizedRequest)) return true;
+
+  // 明确点名禁止生成/输出的文件（如「不要生成 absent.mp4」），不得进入待交付集合
+  const negatedOutputBefore = new RegExp(`(?:不要|不|勿|无需|不用|不需要|禁止|别|don't|do\\s+not|never)\\s*(?:再|帮我)?\\s*(?:生成|制作|创建|输出|导出|保存|另存为?|写入|create|make|produce|generate|export|save)\\s*(?:任何|其他|其它|别的)?\\s*[\`"'「『(（]?${fileToken}`, 'iu');
+  if (negatedOutputBefore.test(normalizedRequest)) return true;
 
   // 紧跟在「原片/原件/原文件/源文件/素材/附件/工作目录中的/已有的/验证/检查」或「把/将/从 ... 转成/into」后的源文件名，视为输入而非待生成产物
   const inputCue = new RegExp(`(?:原片|原件|原文件|源文件|源素材|素材|附件(?:中|里)?的?|输入文件|已有的?|已生成的?|现有|工作目录(?:中|里)?的|当前目录(?:中|里)?的|把|将|从|读取|检查|验证|校验|核验|核对|测试|查看|分析|基于|根据|existing|source|original|attachment|attached|in\\s+the\\s+working\\s+directory|convert|turn|transform|from|read|inspect|verify|validate|test|based\\s+on|using)\\s*[\`"'「『(（]?${fileToken}`, 'iu');

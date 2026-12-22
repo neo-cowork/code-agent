@@ -7,7 +7,7 @@
 // ============================================================================
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -122,7 +122,8 @@ describe('undelivered note never shows machine absolute paths', () => {
             if (result.action !== 'pass') throw new Error('expected pass');
             expect(result.missing).toEqual([]);
             expect(result.content).toBe(finalText);
-            const targetRef = result.check.evidenceRefs.find((ref) => ref.ref.endsWith(path.basename(file)));
+            const canonicalFile = realpathSync(file).normalize('NFC');
+            const targetRef = result.check.evidenceRefs.find((ref) => ref.kind === 'file' && ref.ref === canonicalFile);
             expect(targetRef?.freshness.state).toBe('not_run');
             expect(targetRef?.freshness.digest).toBeUndefined();
             expect(result.content).not.toContain('待补充');
@@ -168,7 +169,8 @@ describe('undelivered note never shows machine absolute paths', () => {
             if (result.action !== 'pass') throw new Error('expected pass');
             expect(result.missing).toEqual([]);
             expect(result.content).toBe(finalText);
-            const targetRef = result.check.evidenceRefs.find((ref) => ref.ref.endsWith(path.basename(file)));
+            const canonicalFile = realpathSync(file).normalize('NFC');
+            const targetRef = result.check.evidenceRefs.find((ref) => ref.kind === 'file' && ref.ref === canonicalFile);
             expect(targetRef?.freshness.state).toBe('not_run');
             expect(targetRef?.freshness.digest).toBeUndefined();
             expect(result.content).not.toContain('待补充');

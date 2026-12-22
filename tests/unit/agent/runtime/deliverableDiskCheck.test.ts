@@ -1899,4 +1899,89 @@ it('R4-I1/I2: preserves left boundary, CJK mixed filenames, and does not exempt 
     expect(roGate.action, subPrompt).toBe('pass');
     expect(roGate.missing, subPrompt).toEqual([]);
   }
+
+  // R6-I1: quoted & CJK-prefixed real filenames with 测试/验证 must stay intact and be reported missing
+  for (const [promptText, expectedMissing] of [
+    ['生成 game.html 和 测试2026.pdf。', '测试2026.pdf'],
+    ['生成 game.html 和 `测试2026.pdf`。', '测试2026.pdf'],
+    ['生成 game.html 和 测试2026/absent.mp4。', '测试2026/absent.mp4'],
+    ['生成 game.html 和 设计验证v2.pdf。', '设计验证v2.pdf'],
+  ] as const) {
+    const r6i1Gate = await runDeliverableDiskCheckGate({
+      workingDirectory: workRoot,
+      messages: buildMessages(promptText),
+      finalText: '已生成 `game.html`。',
+      repairsUsed: 0,
+    });
+    expect(r6i1Gate.action, promptText).toBe('repair');
+    expect(r6i1Gate.missing.map((item) => item.claim.claimed), promptText).toEqual([expectedMissing]);
+  }
+
+  // R6-I2: descriptive output report with spaces must preserve PDF obligation
+  for (const subPrompt of [
+    '验证 game.html，不修改原文件，输出测试报告 report.pdf。',
+    '验证 game.html，不修改原文件，输出测试结论到 report.pdf。',
+  ]) {
+    const r6i2Gate = await runDeliverableDiskCheckGate({
+      workingDirectory: workRoot,
+      messages: [
+        message({ role: 'user', content: '做一个单文件小游戏 game.html。', timestamp: now - 2000 }),
+        message({ role: 'user', isMeta: true, content: subPrompt, timestamp: now - 500 }),
+        message({
+          role: 'assistant',
+          isMeta: true,
+          content: '',
+          timestamp: now - 400,
+          toolCalls: [{ id: 'tc-r6i2', name: 'Write', arguments: { file_path: scriptPath, content: 'console.log("ok")' } }],
+        }),
+        message({
+          role: 'tool',
+          isMeta: true,
+          content: '',
+          timestamp: now - 300,
+          toolResults: [{ toolCallId: 'tc-r6i2', success: true, output: 'ok', metadata: { filePath: scriptPath } }],
+        }),
+      ],
+      finalText: '验证通过。',
+      repairsUsed: 0,
+    });
+    expect(r6i2Gate.action, subPrompt).toBe('repair');
+    expect(r6i2Gate.missing.some((item) => item.kind === 'none_produced' && item.requestedFormat === 'pdf'), subPrompt).toBe(true);
+  }
+
+  // R6-I3: explicitly negated file target and pure read-only with "不要生成任何文件" must NOT demand production
+  const negatedTargetGate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: buildMessages('生成 game.html，不要生成 absent.mp4。'),
+    finalText: '已生成 `game.html`。',
+    repairsUsed: 0,
+  });
+  expect(negatedTargetGate.action).toBe('pass');
+  expect(negatedTargetGate.missing).toEqual([]);
+
+  const readOnlyNegatedGate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: [
+      message({ role: 'user', content: '做一个单文件小游戏 game.html。', timestamp: now - 2000 }),
+      message({ role: 'user', isMeta: true, content: '验证 game.html，只做验证，不修改文件，不要生成任何文件。', timestamp: now - 500 }),
+      message({
+        role: 'assistant',
+        isMeta: true,
+        content: '',
+        timestamp: now - 400,
+        toolCalls: [{ id: 'tc-r6i3', name: 'Write', arguments: { file_path: scriptPath, content: 'console.log("ok")' } }],
+      }),
+      message({
+        role: 'tool',
+        isMeta: true,
+        content: '',
+        timestamp: now - 300,
+        toolResults: [{ toolCallId: 'tc-r6i3', success: true, output: 'ok', metadata: { filePath: scriptPath } }],
+      }),
+    ],
+    finalText: '验证通过。',
+    repairsUsed: 0,
+  });
+  expect(readOnlyNegatedGate.action).toBe('pass');
+  expect(readOnlyNegatedGate.missing).toEqual([]);
 });

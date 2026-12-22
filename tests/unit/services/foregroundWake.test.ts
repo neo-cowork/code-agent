@@ -936,4 +936,65 @@ describe('foreground task-result wake', () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('R6-I2/I3: wake keeps only report.pdf on mixed verification+report and denies delegate_task on negated target', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-wake-r6-'));
+    try {
+      const guidePath = path.join(tempDir, 'guide.html');
+      const gamePath = path.join(tempDir, 'game.html');
+      fs.writeFileSync(guidePath, '<!doctype html><html><body>guide</body></html>');
+      fs.writeFileSync(gamePath, '<!doctype html><html><body>game</body></html>');
+      const oldTime = new Date(Date.now() - 120_000);
+      fs.utimesSync(guidePath, oldTime, oldTime);
+
+      const turnStart = Date.now() - 5_000;
+      const deps = dependencies();
+
+      // Case 1 (R6-I2): mixed verification + report.pdf keeps delegate_task ONLY for report.pdf, not guide.html
+      vi.mocked(deps.loadSession).mockResolvedValue({
+        ...session,
+        workingDirectory: tempDir,
+        messages: [
+          { id: 'u-mix', role: 'user', content: '验证 ./guide.html，不修改原文件，输出测试报告 report.pdf。', timestamp: turnStart },
+        ],
+      });
+      await createForegroundWake(deps)({
+        ...task(),
+        createdAt: turnStart + 500,
+        resultText: '已完成页面检查。',
+        deliverableArtifacts: [],
+      }, 'completed');
+      const [, , mixedOpts] = sendMessage.mock.calls[0];
+      expect(mixedOpts.allowedToolNames).toContain('delegate_task');
+      expect((mixedOpts.turnSystemContext ?? []).join('\n')).toContain('report.pdf');
+      expect((mixedOpts.turnSystemContext ?? []).join('\n')).not.toContain('guide.html');
+
+      // Case 2 (R6-I3): negated target absent.mp4 must NOT trigger continuation when game.html is already produced
+      sendMessage.mockClear();
+      vi.mocked(deps.loadSession).mockResolvedValue({
+        ...session,
+        workingDirectory: tempDir,
+        messages: [
+          { id: 'u-neg', role: 'user', content: '生成 game.html，不要生成 absent.mp4。', timestamp: turnStart },
+        ],
+      });
+      await createForegroundWake(deps)({
+        ...task(),
+        createdAt: turnStart + 500,
+        resultText: '已生成 game.html。',
+        deliverableArtifacts: [
+          { artifactId: 'a-g', kind: 'html', role: 'deliverable', sourceTool: 'Write', label: 'game.html', path: gamePath },
+        ],
+      }, 'completed');
+      const [, , negOpts] = sendMessage.mock.calls[0];
+      expect(negOpts.deniedToolNames).toContain('delegate_task');
+      expect(negOpts.allowedToolNames).not.toContain('delegate_task');
+      expect((negOpts.turnSystemContext ?? []).join('\n')).not.toContain('absent.mp4');
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
