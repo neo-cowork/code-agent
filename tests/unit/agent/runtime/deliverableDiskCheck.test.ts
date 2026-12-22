@@ -1984,4 +1984,98 @@ it('R4-I1/I2: preserves left boundary, CJK mixed filenames, and does not exempt 
   });
   expect(readOnlyNegatedGate.action).toBe('pass');
   expect(readOnlyNegatedGate.missing).toEqual([]);
+
+  // R7-I1: "只做/仅做 <files>" without verification intent must NOT be excluded as a verb
+  for (const promptText of ['只做 game.html 和 absent.mp4。', '仅做 game.html 和 absent.mp4。']) {
+    const onlyDoWithClaim = await runDeliverableDiskCheckGate({
+      workingDirectory: workRoot,
+      messages: buildMessages(promptText),
+      finalText: '已生成 `game.html`。',
+      repairsUsed: 0,
+    });
+    expect(onlyDoWithClaim.action, promptText).toBe('repair');
+    expect(onlyDoWithClaim.missing.map((item) => item.claim.claimed), promptText).toEqual(['absent.mp4']);
+
+    const onlyDoNoClaim = await runDeliverableDiskCheckGate({
+      workingDirectory: workRoot,
+      messages: buildMessages(promptText),
+      finalText: '已完成。',
+      repairsUsed: 0,
+    });
+    expect(onlyDoNoClaim.action, `${promptText} (no claim)`).toBe('repair');
+    expect(onlyDoNoClaim.missing.map((item) => item.claim.claimed), `${promptText} (no claim)`).toEqual(['absent.mp4']);
+  }
+
+  // R7-I2: optional space after punctuation, chained connectors, and adjacent negated verbs
+  for (const passPrompt of ['生成 game.html， 不要覆盖moon.mp4。', '生成 game.html，不要生成absent.mp4。']) {
+    const gatePass = await runDeliverableDiskCheckGate({
+      workingDirectory: workRoot,
+      messages: buildMessages(passPrompt),
+      finalText: '已生成 `game.html`。',
+      repairsUsed: 0,
+    });
+    expect(gatePass.action, passPrompt).toBe('pass');
+    expect(gatePass.missing, passPrompt).toEqual([]);
+  }
+  for (const repairPrompt of ['生成 game.html， 请生成absent.mp4。', '生成 game.html，并生成absent.mp4。']) {
+    const gateRepair = await runDeliverableDiskCheckGate({
+      workingDirectory: workRoot,
+      messages: buildMessages(repairPrompt),
+      finalText: '已生成 `game.html`。',
+      repairsUsed: 0,
+    });
+    expect(gateRepair.action, repairPrompt).toBe('repair');
+    expect(gateRepair.missing.map((item) => item.claim.claimed), repairPrompt).toEqual(['absent.mp4']);
+  }
+
+  // R7-I3: inline "且/但 + 禁止/不要生成其他文件" must NOT cancel report.pdf obligation
+  for (const tail of [
+    '输出测试报告 report.pdf 且不生成其他文件。',
+    '输出 report.pdf 但禁止生成其他文件。',
+    '输出 report.pdf 但不要生成其他文件。',
+    '输出测试报告 report.pdf 但不要生成其他文件。',
+    '输出 report.pdf，不要生成其他文件。',
+  ]) {
+    const subPrompt = `验证 game.html，不修改原文件，${tail}`;
+    const r7i3Gate = await runDeliverableDiskCheckGate({
+      workingDirectory: workRoot,
+      messages: [
+        message({ role: 'user', content: '做一个单文件小游戏 game.html。', timestamp: now - 2000 }),
+        message({ role: 'user', isMeta: true, content: subPrompt, timestamp: now - 500 }),
+        message({
+          role: 'assistant',
+          isMeta: true,
+          content: '',
+          timestamp: now - 400,
+          toolCalls: [{ id: 'tc-r7i3', name: 'Write', arguments: { file_path: scriptPath, content: 'console.log("ok")' } }],
+        }),
+        message({
+          role: 'tool',
+          isMeta: true,
+          content: '',
+          timestamp: now - 300,
+          toolResults: [{ toolCallId: 'tc-r7i3', success: true, output: 'ok', metadata: { filePath: scriptPath } }],
+        }),
+      ],
+      finalText: '验证通过。',
+      repairsUsed: 0,
+    });
+    expect(r7i3Gate.action, subPrompt).toBe('repair');
+    expect(r7i3Gate.missing.some((item) => item.kind === 'none_produced' && item.requestedFormat === 'pdf'), subPrompt).toBe(true);
+  }
+
+  // R7-I4: coordinated negated targets (和 / 、) exclude ALL listed targets
+  for (const coordNegPrompt of [
+    '生成 game.html，不要生成 absent.mp4 和 draft.pdf。',
+    '生成 game.html，不要生成 absent.mp4、draft.pdf。',
+  ]) {
+    const coordGate = await runDeliverableDiskCheckGate({
+      workingDirectory: workRoot,
+      messages: buildMessages(coordNegPrompt),
+      finalText: '已生成 `game.html`。',
+      repairsUsed: 0,
+    });
+    expect(coordGate.action, coordNegPrompt).toBe('pass');
+    expect(coordGate.missing, coordNegPrompt).toEqual([]);
+  }
 });

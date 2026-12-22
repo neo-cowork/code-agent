@@ -993,6 +993,51 @@ describe('foreground task-result wake', () => {
       expect(negOpts.deniedToolNames).toContain('delegate_task');
       expect(negOpts.allowedToolNames).not.toContain('delegate_task');
       expect((negOpts.turnSystemContext ?? []).join('\n')).not.toContain('absent.mp4');
+
+      // Case 3 (R7-I3): inline "且不生成其他文件" / "但不要生成其他文件" still keeps ONLY report.pdf on wake
+      for (const inlineNeg of [
+        '验证 ./guide.html，不修改原文件，输出测试报告 report.pdf 且不生成其他文件。',
+        '验证 ./guide.html，不修改原文件，输出 report.pdf 但不要生成其他文件。',
+      ]) {
+        sendMessage.mockClear();
+        vi.mocked(deps.loadSession).mockResolvedValue({
+          ...session,
+          workingDirectory: tempDir,
+          messages: [{ id: 'u-r7i3', role: 'user', content: inlineNeg, timestamp: turnStart }],
+        });
+        await createForegroundWake(deps)({
+          ...task(),
+          createdAt: turnStart + 500,
+          resultText: '已完成检查。',
+          deliverableArtifacts: [],
+        }, 'completed');
+        const [, , opts] = sendMessage.mock.calls[0];
+        expect(opts.allowedToolNames, inlineNeg).toContain('delegate_task');
+        expect((opts.turnSystemContext ?? []).join('\n'), inlineNeg).toContain('report.pdf');
+        expect((opts.turnSystemContext ?? []).join('\n'), inlineNeg).not.toContain('guide.html');
+      }
+
+      // Case 4 (R7-I4): coordinated negated targets exclude BOTH absent.mp4 and draft.pdf on wake
+      sendMessage.mockClear();
+      vi.mocked(deps.loadSession).mockResolvedValue({
+        ...session,
+        workingDirectory: tempDir,
+        messages: [
+          { id: 'u-r7i4', role: 'user', content: '生成 game.html，不要生成 absent.mp4 和 draft.pdf。', timestamp: turnStart },
+        ],
+      });
+      await createForegroundWake(deps)({
+        ...task(),
+        createdAt: turnStart + 500,
+        resultText: '已生成 game.html。',
+        deliverableArtifacts: [
+          { artifactId: 'a-g', kind: 'html', role: 'deliverable', sourceTool: 'Write', label: 'game.html', path: gamePath },
+        ],
+      }, 'completed');
+      const [, , coordOpts] = sendMessage.mock.calls[0];
+      expect(coordOpts.deniedToolNames).toContain('delegate_task');
+      expect(coordOpts.allowedToolNames).not.toContain('delegate_task');
+      expect((coordOpts.turnSystemContext ?? []).join('\n')).not.toContain('draft.pdf');
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }

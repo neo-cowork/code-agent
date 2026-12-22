@@ -113,9 +113,10 @@ function extractExplicitExternalRoots(request: string, resolvedRoot: string, rea
 
 const QUOTED_SPAN_SPLIT_RE = /(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|「[^」\n]+」|『[^』\n]+』)/g;
 const ASCII_PATH_OR_FILE_BODY = '(?:(?:\\.[\\\\/])+[A-Za-z0-9_.-]+(?:[\\\\/][A-Za-z0-9_./\\\\-]+)?|[A-Za-z0-9_.-]+[\\\\/][A-Za-z0-9_./\\\\-]+|[A-Za-z0-9_-]+\\.(?:mp4|mov|webm|png|jpe?g|svg|pptx|html?|pdf|docx|xlsx|zip)\\b)';
-// 规则 A：仅在句首或标点之后的明确动作/保护短语后分离紧邻 ASCII 路径/文件名（绝不拆分「测试2026.pdf」「设计验证v2.pdf」内部汉字）
+// 规则 A：句首或标点（允许标点后可选空白及连接/礼貌前缀）之后的明确动作/保护/禁止短语后分离紧邻 ASCII 路径/文件名
+// （绝不拆分「测试2026.pdf」「设计验证v2.pdf」内部汉字）
 const CJK_CLAUSE_LEAD_ACTION_BEFORE_PATH_RE = new RegExp(
-  `(^|[，,。；;！!：:？?\\n])((?:请|帮我|帮忙)?(?:不要覆盖|不覆盖|勿覆盖|不要修改|不修改|不要改动|不改动|原样保留|保留原(?:件|稿|文件)?|生成|制作|创建|输出|导出为?|保存为?|另存为?|写入|验证|校验|核验|核对|检查|测试|读取|查看|打开))(${ASCII_PATH_OR_FILE_BODY})`,
+  `(^|[，,。；;！!：:？?\\n]\\s*)((?:(?:并|且|并且|而且|但是?|再|然后|以及|同时|请|帮我|帮忙)\\s*)*(?:不要覆盖|不覆盖|勿覆盖|不要修改|不修改|不要改动|不改动|原样保留|保留原(?:件|稿|文件)?|不要生成|不生成|勿生成|禁止生成|不要创建|不要制作|不要输出|生成|制作|创建|输出|导出为?|保存为?|另存为?|写入|验证|校验|核验|核对|检查|测试|读取|查看|打开))(${ASCII_PATH_OR_FILE_BODY})`,
   'giu',
 );
 // 规则 B：仅允许纯连接词在空白或标点之后分离紧邻 ASCII 路径/文件名（如「和dist/absent.mp4」）
@@ -124,10 +125,12 @@ const CJK_CONJUNCTION_BEFORE_PATH_RE = new RegExp(
   'giu',
 );
 
-const CLAUSE_SPLIT_RE = /[。！？；!?\n，,；;]+/;
+// 子句切分：除标点与换行外，也在「且/但/不过 + 否定生成」转折边界切开，防止同句尾的「且不生成其他文件」抹掉前半句的明确报告输出
+const CLAUSE_SPLIT_RE = /(?:[。！？；!?\n，,；;]+|(?=\s*(?:且|并且|而且|但是?|不过)\s*(?:不要|不|勿|禁止|无需|不用|不需要|别)))/;
 const READ_ONLY_FORBIDS_MODIFY_RE = /(?:不要修改(?:文件|原文件|原稿|任何文件)?|不修改(?:文件|原文件|原稿|任何文件)?|不要改(?:动)?(?:文件|原文件|任何文件)?|只做验证|仅做验证|仅验证|只验证|do\s+not\s+modify(?:\s+(?:the|any)\s+files?)?|read[- ]?only\s+verif)/iu;
 const READ_ONLY_VERIFICATION_INTENT_RE = /(?:验证|校验|核验|核对|检查|测试|审查|排查|只读|verify|verif(?:y|ication)|check|inspect|test|validate|audit|read[- ]?only)/iu;
 const NEGATED_PRODUCE_CLAUSE_RE = /(?:不要|不|勿|无需|不用|不需要|禁止|别|don't|do\s+not|never)\s*(?:再|帮我)?\s*(?:生成|制作|创建|输出|导出|保存|另存为?|写入|create|make|produce|generate|export|save)/iu;
+const PRESERVE_CLAUSE_RE = /(?:不要覆盖|不覆盖|勿覆盖|不要修改|不修改|不要改动|不改动|原样保留|保留原(?:件|稿)?|do\s+not\s+(?:overwrite|modify|edit)|keep|preserve)/iu;
 const EXPLICIT_NEW_OUTPUT_VERB_RE = /(?:(?<![已原旧刚])(?<!已经|之前|先前|此前)(?:生成|制作|创建)|新建|另存为?|保存为|存为|导出为?|写出|写入新|\b(?:(?<!already\s)(?:create|make|produce|generate)|export)\b|save\s+as|write\s+new)/iu;
 const OUTPUT_ACTION_VERB_RE = /(?:输出|\boutput\b|\bwrite\b)/iu;
 const OUTPUT_FILE_FORMAT_RE = /(?:文件(?!夹)|\b(?:pdf|docx|pptx|xlsx|html?|mp4|mov|webm|png|jpe?g|svg|csv|zip|json|md|txt)\b|表格文件|文档文件|视频文件|图片文件|演示文稿|幻灯片)/iu;
@@ -144,10 +147,39 @@ function separateCjkPathBoundaries(text: string): string {
     .join('');
 }
 
+export function splitRequestClauses(text: string): string[] {
+  return separateCjkPathBoundaries(text)
+    .split(CLAUSE_SPLIT_RE)
+    .map((clause) => clause.trim())
+    .filter(Boolean);
+}
+
+function collectClauseExcludedTargets(request: string): Set<string> {
+  const excluded = new Set<string>();
+  const affirmative = new Set<string>();
+  for (const clause of splitRequestClauses(request)) {
+    const files = namedDeliverableFiles(clause);
+    if (files.length === 0) continue;
+    if (NEGATED_PRODUCE_CLAUSE_RE.test(clause)) {
+      for (const f of files) excluded.add(f);
+      continue;
+    }
+    if (PRESERVE_CLAUSE_RE.test(clause) && !EXPLICIT_NEW_OUTPUT_VERB_RE.test(clause) && !OUTPUT_ACTION_VERB_RE.test(clause)) {
+      for (const f of files) excluded.add(f);
+      continue;
+    }
+    if (EXPLICIT_NEW_OUTPUT_VERB_RE.test(clause) || OUTPUT_ACTION_VERB_RE.test(clause)) {
+      for (const f of files) affirmative.add(f);
+    }
+  }
+  for (const f of affirmative) excluded.delete(f);
+  return excluded;
+}
+
 function clauseHasNewOutputObligation(clause: string): boolean {
   const trimmed = clause.trim();
   if (!trimmed) return false;
-  // 否定生成子句（如「不要生成任何文件」「不要生成 absent.mp4」）不构成新建交付义务
+  // 否定生成子句（如「不要生成任何文件」「不要生成 absent.mp4」「且不生成其他文件」）不构成新建交付义务
   if (NEGATED_PRODUCE_CLAUSE_RE.test(trimmed)) return false;
   if (EXPLICIT_NEW_OUTPUT_VERB_RE.test(trimmed)) return true;
   if (OUTPUT_ACTION_VERB_RE.test(trimmed)) {
@@ -166,8 +198,7 @@ export function isReadOnlyVerificationRequest(text: string): boolean {
   if (!text.trim()) return false;
   if (!READ_ONLY_FORBIDS_MODIFY_RE.test(text)) return false;
   if (!READ_ONLY_VERIFICATION_INTENT_RE.test(text)) return false;
-  const clauses = separateCjkPathBoundaries(text).split(CLAUSE_SPLIT_RE);
-  return !clauses.some((clause) => clauseHasNewOutputObligation(clause));
+  return !splitRequestClauses(text).some((clause) => clauseHasNewOutputObligation(clause));
 }
 
 export function namedDeliverableFiles(request: string): string[] {
@@ -240,7 +271,8 @@ export function findMissingRequestedOutputsOnDisk(
   } catch {
     return [];
   }
-  const names = namedDeliverableFiles(request).filter((name) => !isInputReferenceInRequest(request, name));
+  const clauseExcluded = collectClauseExcludedTargets(request);
+  const names = namedDeliverableFiles(request).filter((name) => !clauseExcluded.has(name) && !isInputReferenceInRequest(request, name));
   if (names.length === 0) return [];
   const resolvedRoot = resolve(workingDirectory).normalize('NFC');
   const realRoot = safeRealpath(resolvedRoot);
@@ -523,7 +555,8 @@ export async function stoppedFileSummary(
   options?: { trustAttributedFreshDiskFiles?: boolean },
 ): Promise<string> {
   if (ctx.channelGuest || !ctx.workingDirectory) return '';
-  const names = namedDeliverableFiles(request).filter((name) => !isInputReferenceInRequest(request, name));
+  const clauseExcluded = collectClauseExcludedTargets(request);
+  const names = namedDeliverableFiles(request).filter((name) => !clauseExcluded.has(name) && !isInputReferenceInRequest(request, name));
   if (names.length === 0) return '';
   const { written, hasProducingAction, turnStartedAt } = collectCurrentTurnOutputAttribution(ctx);
   const resolvedRoot = resolve(ctx.workingDirectory).normalize('NFC');
@@ -620,7 +653,8 @@ export async function failedOutputSummary(ctx: RuntimeContext): Promise<string> 
   if (!ctx.workingDirectory || ctx.channelGuest || ctx.unattendedTurn || !ctx.messages?.length) return '';
   const request = lastUserText(ctx);
   if (!request || isReadOnlyMention(request)) return '';
-  const names = namedDeliverableFiles(request).filter((name) => !isInputReferenceInRequest(request, name));
+  const clauseExcluded = collectClauseExcludedTargets(request);
+  const names = namedDeliverableFiles(request).filter((name) => !clauseExcluded.has(name) && !isInputReferenceInRequest(request, name));
   if (names.length < 1) return '';
   return (await stoppedFileSummary(ctx, request, !/[一-鿿]/.test(request))).trim();
 }
@@ -629,7 +663,8 @@ export async function reconcileFinalOutputs(ctx: RuntimeContext, message: Messag
   if (!message.content.trim() || !ctx.workingDirectory || ctx.channelGuest) return;
   const request = lastUserText(ctx);
   if (!request || isReadOnlyMention(request)) return;
-  const names = namedDeliverableFiles(request).filter((name) => !isInputReferenceInRequest(request, name));
+  const clauseExcluded = collectClauseExcludedTargets(request);
+  const names = namedDeliverableFiles(request).filter((name) => !clauseExcluded.has(name) && !isInputReferenceInRequest(request, name));
   const missingOriginals = findMissingPriorTurnOriginals(ctx.messages, ctx.workingDirectory, request);
   if (names.length < 2 && missingOriginals.length === 0) return;
   const extra = await stoppedFileSummary(ctx, request, !/[一-鿿]/.test(request), message.content, { trustAttributedFreshDiskFiles: true });
