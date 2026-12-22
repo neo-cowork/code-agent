@@ -478,3 +478,28 @@ it.each([true, false])('hands the chat column back from the member panel only in
   expect(useMemberViewStore.getState().launchReveal).toMatchObject({ launchId: 'launch' });
   expect(collapsed()).toBe(narrow);
 });
+it('keeps the open member and the chosen decision when the narrow chat column mounts again', async () => {
+  seed();
+  const first = { id: 'first', agentId: id(3), sessionId: 'a', tool: 'Read', type: 'file_read', details: { path: 'metrics.md' }, timestamp: 1 } as const;
+  const second = { ...first, id: 'second', agentId: id(4), timestamp: 2 };
+  useAppStore.setState({ pendingPermissionSessionId: 'a', pendingPermissionRequest: first, queuedPermissionRequests: { a: [second] } });
+  render(<><Layout narrow /><SessionMemberBar sessionId="a" /><SessionAgentsPanel /></>);
+  await within(screen.getByTestId('session-agents-panel')).findByText(/6 posts/, undefined, { timeout: 5000 });
+  fireEvent.click(screen.getByTestId('agents-panel-open-' + id(1)));
+  expect(useAppStore.getState().workbenchCollapsed).toBe(true);
+  // Only now does the chat column mount again, with its own member bar.
+  const column = render(<SessionMemberBar sessionId="a" />);
+  expect(useMemberViewStore.getState().viewingMemberId).toBe(id(1));
+  column.unmount();
+  const holds = within(history()).getAllByRole('button', { name: /^Needs your approval · / });
+  expect(holds).toHaveLength(2);
+  fireEvent.click(holds[1]);
+  expect(useMemberViewStore.getState()).toMatchObject({ approvalReveal: id(4), viewingMemberId: null });
+  render(<DecisionSlot />);
+  expect(screen.getByTestId('decision-slot').dataset.permissionRequestId).toBe('second');
+  expect(useMemberViewStore.getState().approvalReveal).toBeNull();
+  act(() => useMemberViewStore.getState().setViewingMemberId(id(1)));
+  act(() => useSessionStore.setState({ currentSessionId: 'b' }));
+  render(<SessionMemberBar sessionId="b" />);
+  expect(useMemberViewStore.getState().viewingMemberId).toBeNull();
+});

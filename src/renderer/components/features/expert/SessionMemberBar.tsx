@@ -207,7 +207,6 @@ const ChipAvatar: React.FC<{ row: AgentRow }> = ({ row }) => {
 export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessionId }) => {
   const { t } = useI18n();
   const text = t.expert.memberBar;
-  const setViewingMemberId = useMemberViewStore((state) => state.setViewingMemberId);
   const { rows, conflicts } = useSessionAgentRows(sessionId);
   const team = usePanelRecord(sessionId, rows, t);
   const launch = usePendingTeamLaunch(sessionId);
@@ -221,7 +220,10 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
   });
 
   // 换会话必须退出成员视图，否则会拿上一个会话的成员去渲染这一个
-  useEffect(() => { setViewingMemberId(null); }, [sessionId, setViewingMemberId]);
+  useEffect(() => {
+    const view = useMemberViewStore.getState();
+    if (view.memberSessionId !== sessionId) view.enterSession(sessionId);
+  }, [sessionId]);
 
   const standby = rows.length > 0 && rows.every((row) => row.status === 'standby');
   const working = rows.filter((row) => row.status === 'working');
