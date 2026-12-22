@@ -272,20 +272,19 @@ it.each([
   const dom = new JSDOM();
   vi.stubGlobal('window', dom.window);
   vi.stubGlobal('document', dom.window.document);
-  const { createElement } = await import('react');
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const { act, createElement } = await import('react');
   const { createRoot } = await import('react-dom/client');
-  const { flushSync } = await import('react-dom');
   const { DiscussionStream } = await import('../../../src/renderer/components/features/swarm/DiscussionStream');
   const root = createRoot(document.body);
-  flushSync(() => root.render(createElement(DiscussionStream)));
-  flushSync(() => document.querySelector<HTMLButtonElement>('[data-testid="discussion-stream-toggle"]')?.click());
+  await act(async () => root.render(createElement(DiscussionStream)));
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="discussion-stream-toggle"]')?.click());
   expect(document.body.textContent).toContain('已按新范围开始处理');
   expect(document.body.textContent).toContain('已收到调整，尚未执行');
   const entries = Array.from(document.querySelectorAll('[data-context-kind="status"]'), el => [
     el.querySelector('span')?.textContent, el.lastElementChild?.textContent,
   ]);
-  root.unmount();
-  await new Promise<void>(resolve => setImmediate(resolve));
+  await act(async () => root.unmount());
   dom.window.close();
   vi.unstubAllGlobals();
   expect(timeline.filter(e => e.summary === '已收到调整，尚未执行').map(e => e.agentId)).toEqual([id(0), id(1)]);
@@ -437,4 +436,30 @@ it.each(['assignment', 'handoff'])('reports both blockers once with %s first', a
   expect(notices[0].body).toContain('主对话');
   expect(page.stallBlockers).toEqual(roster.map((task, i) => ({ taskId: id(i), owner: parentRunId, blocker: task.waitFor })));
   expect((await read()).stallBlockers).toBeUndefined();
+});
+
+it.each([false, true])('retains partial output and usage on member cancellation without handing off (late success %s)', async success => {
+  const { spawn, scope, id } = fixture('partial-cancel');
+  const finish = deferred();
+  const partial = { output: 'Median visits: 7', cost: 0.25, tokensUsed: 23, toolCallCount: 1, filesChanged: ['metrics.md'] };
+  const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute').mockImplementation(async () => {
+    await finish.promise;
+    return { ...result(), ...partial, success, error: success ? undefined : 'Task cancelled' };
+  });
+  const run = spawn([
+    { role: 'explore', task: request },
+    { role: 'explore', task: 'review', dependsOn: ['explore-0'], waitFor: 'handoff' },
+  ]);
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+  expect(teams.get(scope)?.abortTask(id(0))).toBe(true);
+  finish.resolve();
+  const response = await run;
+  expect(response.metadata).toMatchObject({ cost: partial.cost, tokensUsed: partial.tokensUsed });
+  expect(response.output).toContain(partial.output);
+  expect((await repository.getLatest(scope.runId))?.state).toMatchObject({
+    taskGraph: expect.arrayContaining([expect.objectContaining({
+      id: id(0), status: 'cancelled', result: expect.objectContaining({ ...partial, success: false, cancelled: true }),
+    })]),
+  });
+  expect(execute).toHaveBeenCalledTimes(1);
 });

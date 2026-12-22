@@ -491,7 +491,9 @@ export class ParallelAgentCoordinator extends EventEmitter {
         'Task timeout'
       );
 
-      if (this.cancelled || taskAbortController.signal.aborted) throw new Error('Task cancelled during execution');
+      const aborted = this.cancelled || taskAbortController.signal.aborted;
+      const success = result.success && !aborted;
+      const error = result.error ?? (aborted ? 'Task cancelled during execution' : undefined);
       const endTime = Date.now();
 
       const taskResult: AgentTaskResult = {
@@ -501,13 +503,14 @@ export class ParallelAgentCoordinator extends EventEmitter {
         startTime,
         endTime,
         duration: endTime - startTime,
-        cancelled: this.isCancellationError(result.error),
-        failureCode: result.success
+        success, error,
+        cancelled: aborted || this.isCancellationError(error),
+        failureCode: success
           ? undefined
           : inferAgentFailureCode({
               failureCode: result.failureCode,
-              cancellationReason: result.cancellationReason,
-              error: result.error,
+              cancellationReason: result.cancellationReason ?? taskAbortController.signal.reason,
+              error,
             }),
       };
 
