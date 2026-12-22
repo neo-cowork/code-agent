@@ -545,6 +545,12 @@ export class SessionCommandCenter {
         slotTimeoutMs: resolveSessionCommandTaskIdleTimeoutMs(undefined, SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS),
         shouldSkipExpiry: (slot) => this.waitHold.shouldSkipIdleExpiry(slot),
         ...this.slotLedgerOptions,
+        onCapacityAvailable: (slots) => {
+          for (const slot of slots) {
+            const next = this.tasks(sessionId).get(slot.workItemId);
+            if (next && !TERMINAL.has(next.status)) this.launch(next);
+          }
+        },
         onRecovery: (recovery) => this.handleSlotRecovery(sessionId, recovery),
       });
       this.ledgers.set(sessionId, ledger);
