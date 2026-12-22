@@ -138,7 +138,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
     : undefined);
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;
-  const { kind, question, consequence, dedicatedBrowserCard, formSubmit } = describeApproval(request, t, language, resolvedPathContext);
+  const { kind, question, consequence, dedicatedBrowserCard, formSubmit, taskRows } = describeApproval(request, t, language, resolvedPathContext);
 
   const browser = details.browserSessionGrant;
   const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
@@ -332,6 +332,9 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         <DetailItem label={imageReadApproval[language].prompt} value={details.imagePrompt} collapsible />
       )}
 
+      {taskRows?.map(({ label, value }, index) => (
+        <DetailItem key={index} label={label} value={formatApprovalText(value, resolvedPathContext)} collapsible />
+      ))}
       {/* 自唤醒卡：问句已说何时回来；这里只列等的自动化与回来后要做的事，不出逐参数预览（ISO 时间 / PT2H / 两行「详情」） */}
       {kind === 'self_wake' && selfWakeDetailRows(request, t).map((row) => (
         <DetailItem key={row.label} label={row.label} value={row.value} />
@@ -344,7 +347,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
 
       {/* 确认门控 非 diff 预览（命令/网络/通用） */}
       {/* Excel 卡的问句与「文件」行已说清楚，通用逐参数预览会把内部动作名（automate / run_macro）带上卡。 */}
-      {details.preview && details.preview.type !== 'diff' && kind !== 'excel_workbook' && kind !== 'image_read' && kind !== 'self_wake' && kind !== 'local_connector' && !(details.preview.type === 'command' && details.command) && (
+      {details.preview && details.preview.type !== 'diff' && kind !== 'session_task' && kind !== 'excel_workbook' && kind !== 'image_read' && kind !== 'self_wake' && kind !== 'local_connector' && !(details.preview.type === 'command' && details.command) && (
         <div className="mt-4">
           {!(details.connectorAccess && details.preview.type === 'generic')
             && details.preview.summary !== question
