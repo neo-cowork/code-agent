@@ -12,7 +12,7 @@ import { useMessageActionStore } from '../../../../src/renderer/stores/messageAc
 import { useServerConnectionStore } from '../../../../src/renderer/stores/serverConnectionStore';
 import { rememberLastViewedSession } from '../../../../src/renderer/stores/sessionBootDraft';
 import { registerBootSettingsRetry } from '../../../../src/renderer/stores/sessionListReconnect';
-import { useSessionListLoadStore } from '../../../../src/renderer/stores/sessionListPagination';
+import { resetSessionListLoadState, useSessionListLoadStore } from '../../../../src/renderer/stores/sessionListPagination';
 import { initializeSessionStore, reloadSessionsForAuthChange, useSessionStore } from '../../../../src/renderer/stores/sessionStore';
 import {
   clearOfflineOutboxFailureRevision, OFFLINE_SEND_PENDING_CODE, recordOfflineOutboxPendingRevisionIfNeeded,
@@ -48,7 +48,6 @@ async function failedBoot() {
   if (!load.mock.calls.length) await reloadSessionsForAuthChange();
   expect(load).toHaveBeenCalledOnce();
   expect(useSessionListLoadStore.getState().error).toBe(true);
-  expect(useSessionStore.getState().currentSessionId).toBeNull();
   load.mockClear();
   const original = transport.fetchMock.getMockImplementation() as typeof fetch;
   transport.fetchMock.mockImplementation(async (input, init) => {
@@ -59,6 +58,8 @@ async function failedBoot() {
     return original(input, init);
   });
   await act(async () => { render(<ChatView />); });
+  expect(screen.queryByTestId('offline-send-card')?.getAttribute('data-offline-card-state')).toBe('waiting');
+  expect(useSessionStore.getState()).toMatchObject({ currentSessionId: sessionId, offlineRestoredSessionId: sessionId });
   const regenerate = vi.spyOn(useMessageActionStore.getState(), 'regenerateMessage');
   expect(transport.runPayloads).toHaveLength(0);
   browser.mockReturnValue(true);
@@ -68,7 +69,16 @@ async function failedBoot() {
 
 describe('failed offline session boot', { timeout: 60_000 }, () => {
   registerOfflineSendHarness({ healthReachable: true });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => { resetSessionListLoadState(); vi.restoreAllMocks(); });
+
+  it('keeps the waiting card visible after reload with the original text and attachment', async () => {
+    await failedBoot();
+    expect(screen.getByTestId('offline-send-card').getAttribute('data-offline-card-state')).toBe('waiting');
+    expect(screen.getByText(zh.chatInput.offlineHistoryNotice)).toBeTruthy();
+    expect(document.body.textContent).toContain('Read notes');
+    expect(document.body.textContent).toContain('notes.txt');
+    expect(transport.fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/run'))).toHaveLength(0);
+  });
 
   it.each(['(a) stream', '(b) online', '(c) both'])('%s restores and replays once', async (trigger) => {
     const { load, regenerate } = await failedBoot();
@@ -79,11 +89,30 @@ describe('failed offline session boot', { timeout: 60_000 }, () => {
     expect(load).toHaveBeenCalledOnce();
     await waitFor(() => expect(transport.runPayloads).toHaveLength(1));
     expect(useSessionStore.getState().currentSessionId).toBe(sessionId);
+    expect(screen.queryByText(zh.chatInput.offlineHistoryNotice)).toBeNull();
+    expect(useSessionStore.getState().messages.map(message => message.id)).toContain('u-prev');
     expect(transport.runPayloads[0]).toMatchObject({ clientMessageId, sessionId, attachments: [{ name: 'notes.txt' }] });
     await act(async () => { stream(); online(); });
     expect(load).toHaveBeenCalledOnce();
     expect(regenerate).toHaveBeenCalledExactlyOnceWith('held-card');
     expect(transport.runPayloads).toHaveLength(1);
+  });
+
+  it('reconciles an already accepted id before any replay', async () => {
+    const { regenerate } = await failedBoot();
+    const original = transport.fetchMock.getMockImplementation() as typeof fetch;
+    transport.fetchMock.mockImplementation(async (input, init) => {
+      const response = await original(input, init);
+      if (!String(input).endsWith('/session/load')) return response;
+      const result = await response.json();
+      result.data.messages.push({ id: clientMessageId, role: 'user', content: 'Read notes', timestamp: 30 });
+      return new Response(JSON.stringify(result));
+    });
+    await act(async () => { stream(); online(); });
+    expect(regenerate).not.toHaveBeenCalled();
+    expect(mergeFailedSendOutbox(sessionId, [], [])).toHaveLength(0);
+    expect(screen.queryByTestId('offline-send-card')).toBeNull();
+    expect(useSessionStore.getState().messages.filter(message => message.id === clientMessageId)).toHaveLength(1);
   });
 
   it('(d) keeps another chat and its outbox separate', async () => {
@@ -109,7 +138,7 @@ describe('failed offline session boot', { timeout: 60_000 }, () => {
     expect(screen.queryByTestId('sidebar-list-error')).toBeNull();
   });
 
-  it('waits for boot settings before opening the chat and replaying', async () => {
+  it('waits for boot settings before hydrating the chat and replaying', async () => {
     const { regenerate } = await failedBoot();
     let finish!: () => void;
     const settings = new Promise<void>((resolve) => { finish = resolve; });
@@ -119,7 +148,7 @@ describe('failed offline session boot', { timeout: 60_000 }, () => {
       await act(async () => { stream(); online(); });
       expect(retry).toHaveBeenCalledOnce();
       expect(useSessionListLoadStore.getState().loading).toBe(false);
-      expect(useSessionStore.getState().currentSessionId).toBeNull();
+      expect(useSessionStore.getState()).toMatchObject({ currentSessionId: sessionId, offlineRestoredSessionId: sessionId });
       expect(regenerate).not.toHaveBeenCalled();
       await act(async () => { finish(); });
       await waitFor(() => expect(transport.runPayloads).toHaveLength(1));
@@ -167,10 +196,13 @@ describe('failed offline session boot', { timeout: 60_000 }, () => {
     transport.mode = 'offline';
     const createSession = vi.spyOn(useSessionStore.getState(), 'createSession');
     const actions = renderHook(() => useSidebarSessionActions({
-      currentSessionId: null, createSession, clearPlanningState: vi.fn(), t: zh,
+      currentSessionId: sessionId, createSession, clearPlanningState: vi.fn(), t: zh,
     } as unknown as UseSidebarSessionActionsParams));
     await act(async () => actions.result.current.handleNewChat());
     expect(createSession).not.toHaveBeenCalled();
+    expect(useSessionStore.getState()).toMatchObject({ currentSessionId: null, messages: [] });
+    expect(screen.queryByTestId('offline-send-card')).toBeNull();
+    expect(mergeFailedSendOutbox(sessionId, [], []).map(message => message.id)).toContain(clientMessageId);
     browser.mockReturnValue(true);
     transport.mode = 'online';
     const unregister = registerBootSettingsRetry(async (canRestoreSession) => {
