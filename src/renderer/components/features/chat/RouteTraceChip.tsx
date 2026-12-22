@@ -425,23 +425,51 @@ function formatMcpTools(decision: ModelDecisionEventData, computerUseLabel: stri
   return `${strategy.mcpToolCount} 个外部工具${servers}`;
 }
 
-function formatProgrammaticTools(decision: ModelDecisionEventData): string | null {
+function ToolDiagnostics({ decision, copy }: {
+  decision: ModelDecisionEventData;
+  copy: typeof routeTraceDiagnosticsZh;
+}) {
   const strategy = decision.toolStrategy;
   if (!strategy) return null;
-  const status = strategy.programmaticToolCalling === 'available' ? '可用' : '不可用';
-  const savings = (() => {
-    if (strategy.tokenSavings?.status === 'provider-reported' && strategy.tokenSavings.savedTokens !== undefined) {
-      return ` · 服务商回传节省 ${strategy.tokenSavings.savedTokens} tokens`;
-    }
-    if (strategy.tokenSavings?.status === 'estimated' && strategy.tokenSavings.savedTokens !== undefined) {
-      return ` · 本地估算少占 ${strategy.tokenSavings.savedTokens} tokens 上下文`;
-    }
-    if (strategy.tokenSavings?.status === 'not-measured') {
-      return ' · 节省量未计量';
-    }
-    return '';
-  })();
-  return `${status} · ${strategy.programmaticToolCount} 个程序化工具${savings}`;
+  const { programmaticEvidence: evidence, tokenSavings: savings } = strategy;
+  const offered = strategy.programmaticToolCalling === 'available' && strategy.programmaticToolCount > 0;
+  const status = !offered ? copy.off : !evidence ? copy.unknown : [
+    copy.offered.replace('{count}', String(strategy.programmaticToolCount)),
+    evidence.selected === undefined ? null : evidence.selected ? copy.selected : copy.unused,
+    evidence.selected && evidence.succeeded !== undefined ? evidence.succeeded ? copy.ok : copy.failed : null,
+  ].filter(Boolean).join(' · ');
+  const usage = savings?.providerUsage;
+  const estimate = savings?.status === 'estimated' && savings.savedTokens !== undefined
+    ? copy.spec.replace('{count}', String(savings.savedTokens))
+    : null;
+  const basis = savings?.basis;
+  const measurement = savings?.measurement;
+  const source = savings?.providerReport ? copy.reported : estimate ? copy.estimated : copy.missing;
+  return (
+    <div className="grid gap-1 sm:col-span-2" data-testid="route-tool-diagnostics">
+      <DetailRow label={copy.program} value={status} />
+      {evidence?.workflowExperiment && <DetailRow label={copy.program} value={copy.workflow} />}
+      {usage && <DetailRow label={copy.usage} value={copy.amount
+        .replace('{input}', String(usage.inputTokens))
+        .replace('{output}', String(usage.outputTokens))
+        .replace('{total}', String(usage.totalTokens ?? usage.inputTokens + usage.outputTokens))} />}
+      {estimate && <DetailRow label={copy.estimate} value={estimate} />}
+      {estimate && basis && <DetailRow label={copy.source} value={[
+        copy.basis.replace('{count}', String(basis.toolCount)),
+        basis.fields.map(field => copy.fields[field]).join('/'),
+        basis.previewToolCount !== undefined && copy.preview.replace('{count}', String(basis.previewToolCount)),
+      ].filter(Boolean).join(' · ')} />}
+      {estimate && measurement && <DetailRow label={copy.estimate} value={copy.boundary} />}
+      {savings?.providerReport && <DetailRow label={copy.report}
+        value={copy.overall.replace('{count}', String(savings.providerReport.savedTokens))} />}
+      {!evidence && savings?.status === 'not-measured' && <DetailRow label={copy.report} value={copy.unmeasured} />}
+      {measurement && <DetailRow label={copy.source} value={[
+        source,
+        copy.usage + '=' + (usage ? copy.providerUsage : copy.noUsage),
+        savings?.providerReport ? copy.confirmed : copy.absent,
+      ].join(' · ')} />}
+    </div>
+  );
 }
 
 function formatToolPolicyDetail(decision: ModelDecisionEventData): string | null {
@@ -450,70 +478,6 @@ function formatToolPolicyDetail(decision: ModelDecisionEventData): string | null
   }
   if (decision.toolPolicy === 'unknown') {
     return '工具能力未知；以运行时实际下发工具为准。';
-  }
-  return null;
-}
-
-// host 生成的诊断句仍带英文内部词（改 host 串要重录 request-replay 快照，只能在 mini 录），展示时在这里映射成用户语义。
-function localizeDiagnosticDetail(text: string, copy: typeof routeTraceDiagnosticsZh): string {
-  return text
-    .replace(/\s*provider usage\s*/g, copy.providerUsage)
-    .replace(/provider 已回传/g, copy.providerReported)
-    .replace(/\s*(?:saved tokens|token saved)\s*/g, copy.savedTokens);
-}
-
-function formatToolTokenSavingsDetail(decision: ModelDecisionEventData, copy: typeof routeTraceDiagnosticsZh): string | null {
-  const detail = decision.toolStrategy?.tokenSavings?.detail;
-  return detail ? localizeDiagnosticDetail(detail, copy) : null;
-}
-
-function formatToolTokenSavingsBasis(decision: ModelDecisionEventData): string | null {
-  const basis = decision.toolStrategy?.tokenSavings?.basis;
-  if (!basis) return null;
-  if (basis.source !== 'tool-spec-local-estimate') return null;
-  const fields = basis.fields.join('/');
-  const preview = basis.previewToolCount !== undefined
-    ? ` · 预览 ${basis.previewToolCount} 个`
-    : '';
-  return `本地工具规格估算 · ${basis.toolCount} 个工具 · 字段 ${fields}${preview}`;
-}
-
-function formatToolProviderUsage(decision: ModelDecisionEventData): string | null {
-  const usage = decision.toolStrategy?.tokenSavings?.providerUsage;
-  if (!usage) return null;
-  const total = usage.totalTokens ?? (usage.inputTokens + usage.outputTokens);
-  return `服务商用量 · 输入 ${usage.inputTokens} / 输出 ${usage.outputTokens} tokens · 合计 ${total}`;
-}
-
-function formatToolProviderReport(decision: ModelDecisionEventData): string | null {
-  const report = decision.toolStrategy?.tokenSavings?.providerReport;
-  if (!report) return null;
-  return `服务商回传的节省量 · ${report.savedTokens} tokens`;
-}
-
-function formatToolTokenSavingsMeasurement(decision: ModelDecisionEventData): string | null {
-  const measurement = decision.toolStrategy?.tokenSavings?.measurement;
-  if (!measurement) return null;
-  const savingsSource = (() => {
-    if (measurement.savingsSource === 'tool-spec-local-estimate') return '上下文少占=本地估算';
-    if (measurement.savingsSource === 'provider-reported') return '节省=服务商回传';
-    return '节省=未计量';
-  })();
-  const usageSource = measurement.usageSource === 'model-response-usage'
-    ? '用量=服务商用量'
-    : '用量=未回传';
-  const reported = measurement.providerReportedSavings
-    ? '服务商已回传节省量'
-    : '无服务商回传的节省量';
-  return `${savingsSource} · ${usageSource} · ${reported}`;
-}
-
-function formatToolTokenSavingsBoundary(decision: ModelDecisionEventData): string | null {
-  const savings = decision.toolStrategy?.tokenSavings;
-  if (!savings?.measurement) return null;
-  if (savings.measurement.providerReportedSavings) return null;
-  if (savings.status === 'estimated' || savings.measurement.savingsSource === 'tool-spec-local-estimate') {
-    return '节省量是工具规格少占上下文的本地估算，不等同服务商账单节省；真实成本看服务商用量。';
   }
   return null;
 }
@@ -597,14 +561,7 @@ export const RouteTraceChip: React.FC<{
   const providerIdentity = formatProviderIdentity(decision, language);
   const visibleTools = formatVisibleTools(decision);
   const mcpTools = formatMcpTools(decision, t.receiptPresentation.humanToolLabels.tools.computerUse);
-  const programmaticTools = formatProgrammaticTools(decision);
   const toolPolicyDetail = formatToolPolicyDetail(decision);
-  const toolTokenSavingsDetail = formatToolTokenSavingsDetail(decision, diagnosticCopy);
-  const toolTokenSavingsBasis = formatToolTokenSavingsBasis(decision);
-  const toolProviderUsage = formatToolProviderUsage(decision);
-  const toolProviderReport = formatToolProviderReport(decision);
-  const toolTokenMeasurement = formatToolTokenSavingsMeasurement(decision);
-  const toolTokenBoundary = formatToolTokenSavingsBoundary(decision);
   const externalEngineRuntime = formatExternalEngineRuntime(decision.externalEngine);
   const externalEngineReliability = formatExternalEngineReliability(decision.externalEngine);
   const externalEngineTranscript = formatExternalEngineTranscript(decision.externalEngine);
@@ -668,13 +625,7 @@ export const RouteTraceChip: React.FC<{
                 {toolPolicyDetail && <DetailRow label="工具策略" value={toolPolicyDetail} />}
                 {visibleTools && <DetailRow label="工具数" value={<span className="font-mono text-[10px]">{visibleTools}</span>} />}
                 {mcpTools && <DetailRow label="MCP" value={<span className="font-mono text-[10px]">{mcpTools}</span>} />}
-                {programmaticTools && <DetailRow label="程序化" value={programmaticTools} />}
-                {toolTokenSavingsBasis && <DetailRow label="估算" value={toolTokenSavingsBasis} />}
-                {toolProviderUsage && <DetailRow label="用量" value={toolProviderUsage} />}
-                {toolProviderReport && <DetailRow label="回传" value={toolProviderReport} />}
-                {toolTokenMeasurement && <DetailRow label="计量" value={toolTokenMeasurement} />}
-                {toolTokenBoundary && <DetailRow label="边界" value={toolTokenBoundary} />}
-                {toolTokenSavingsDetail && <DetailRow label="口径" value={toolTokenSavingsDetail} />}
+                <ToolDiagnostics decision={decision} copy={diagnosticCopy} />
                 {capabilityLabels && <DetailRow label="能力" value={capabilityLabels} />}
                 {providerHealth && <DetailRow label="状态" value={providerHealth} />}
                 {externalEngineRuntime && <DetailRow label="引擎" value={externalEngineRuntime} />}
