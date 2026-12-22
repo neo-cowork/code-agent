@@ -10,6 +10,7 @@ import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../ba
 import { appleScriptFailureLogDetail, probeFailureDetailCode } from './appleScriptFailure';
 import { createLogger } from '../../services/infra/logger';
 import { readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
+import { mailWriteBudget } from './mailWriteBudget';
 import { syncMailAccountsBeforeRead } from './mailSync';
 import {
   describeAppleScriptFailure,
@@ -26,11 +27,15 @@ let mailScriptChain: Promise<unknown> = Promise.resolve();
 
 function runMailScript(
   lines: string[],
-  options?: { permissionTarget?: string; timeoutMs?: number },
+  options?: { write?: boolean; permissionTarget?: string; timeoutMs?: number },
 ): Promise<string> {
-  const next = mailScriptChain.then(() => (options ? runAppleScript(lines, options) : runAppleScript(lines)));
+  const budget = options?.write ? mailWriteBudget() : undefined;
+  const next = mailScriptChain.then(() => {
+    budget?.remaining();
+    return options ? runAppleScript(lines, { ...options, beforeLaunch: budget?.beforeLaunch }) : runAppleScript(lines);
+  });
   mailScriptChain = next.then(() => undefined, () => undefined);
-  return next;
+  return budget ? budget.wait(next) : next;
 }
 
 interface MailAccountItem {
@@ -702,6 +707,7 @@ async function draftMessage(payload: Record<string, unknown>): Promise<MailDraft
 
   const output = await runMailScript(lines, {
     permissionTarget: AUTOMATION_BUNDLE_IDS.mail,
+    write: true,
     timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS,
   });
   return {
@@ -756,6 +762,7 @@ async function sendMessage(payload: Record<string, unknown>): Promise<MailSentIt
     'end tell',
   ], {
     permissionTarget: AUTOMATION_BUNDLE_IDS.mail,
+    write: true,
     timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS,
   });
 

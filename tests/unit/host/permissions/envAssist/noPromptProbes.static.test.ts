@@ -78,7 +78,7 @@ const legacyLines: Record<string, string[]> = {
   // Exempt only while the "pre-read Mail refresh" contract below holds.
   "src/host/connectors/native/mailSync.ts": ["} from './osascript';"],
   // Mail connector execution/failure translation (S4).
-  "src/host/connectors/native/mail.ts": ["runAppleScript,", "} from './osascript';", "function runMailScript(", "const next = mailScriptChain.then(() => (options ? runAppleScript(lines, options) : runAppleScript(lines)));", "return await runMailScript(lines);", "const output = await runMailScript([", "const output = await runMailScript(lines);", "const output = await runMailScript(lines);", "const output = await runMailScript(lines);", "const output = await runMailScript(lines, {", "await runMailScript([", "return { data: await syncMailAccountsBeforeRead(account, runMailScript) };"],
+  "src/host/connectors/native/mail.ts": ["runAppleScript,", "} from './osascript';", "function runMailScript(", "return options ? runAppleScript(lines, { ...options, beforeLaunch: budget?.beforeLaunch }) : runAppleScript(lines);", "return await runMailScript(lines);", "const output = await runMailScript([", "const output = await runMailScript(lines);", "const output = await runMailScript(lines);", "const output = await runMailScript(lines);", "const output = await runMailScript(lines, {", "await runMailScript([", "return { data: await syncMailAccountsBeforeRead(account, runMailScript) };"],
 };
 
 function files(dir: string): string[] {

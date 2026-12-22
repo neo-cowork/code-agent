@@ -26,6 +26,8 @@ type HostConnectorCopy = {
     read_failed: string;
   };
   mail: {
+    draftBusy: string;
+    sendBusy: string;
     sent: string;
     drafted: string;
     sendFailed: string;
@@ -95,6 +97,8 @@ const copy: Record<Locale, HostConnectorCopy> = {
       read_failed: '应用未能完成此操作。',
     },
     mail: {
+      draftBusy: '邮件应用正忙，草稿未保存。请稍后重试。',
+      sendBusy: '邮件应用正忙，邮件未发送。请稍后重试。',
       sent: '已发送邮件',
       drafted: '已创建邮件草稿',
       sendFailed: '发送邮件失败',
@@ -192,6 +196,8 @@ const copy: Record<Locale, HostConnectorCopy> = {
       read_failed: 'The app could not complete the request.',
     },
     mail: {
+      draftBusy: 'Mail is busy. Nothing was saved. Please try again shortly.',
+      sendBusy: 'Mail is busy. Nothing was sent. Please try again shortly.',
       sent: 'Email sent',
       drafted: 'Email draft created',
       sendFailed: 'Could not send email',
