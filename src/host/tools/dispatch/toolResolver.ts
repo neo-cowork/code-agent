@@ -207,7 +207,7 @@ class ProtocolToolResolver implements ToolResolver {
       if (dispatchName === 'calendar') {
         setCalendarAutoRecoveryToolCallId(ctx.runId, ctx.currentToolCallId);
       }
-      let protoResult = withConnectorReconnectGuidance(dispatchName, await handler.execute(args, protoCtx, recordingCanUseTool));
+      let protoResult = withConnectorReconnectGuidance(dispatchName, await handler.execute(args, protoCtx, recordingCanUseTool), ctx.requestLanguage);
       // ADR-090 修订：用户本人前台这一轮碰到日历「未决定」→ 直接弹一次系统框；允许了就当轮重做这次调用，不出卡
       if (!protoResult.ok && protoResult.code === 'not_authorized' && CALENDAR_TOOLS.has(dispatchName) && isUserPresentForegroundTurn(ctx)) {
         const { grantCalendarForForegroundRequest } = await import('../../ipc/envAssist.ipc');
@@ -218,7 +218,7 @@ class ProtocolToolResolver implements ToolResolver {
         if (access === 'granted') {
           const permit = firstPermit;
           const reuseCanUseTool: typeof canUseTool = permit?.allow ? async () => permit : canUseTool;
-          protoResult = withConnectorReconnectGuidance(dispatchName, await handler.execute(args, protoCtx, reuseCanUseTool));
+          protoResult = withConnectorReconnectGuidance(dispatchName, await handler.execute(args, protoCtx, reuseCanUseTool), ctx.requestLanguage);
         }
       }
       if (!protoResult.ok && !ctx.abortSignal?.aborted) {
@@ -228,7 +228,7 @@ class ProtocolToolResolver implements ToolResolver {
           if (recovered.recovered && !ctx.abortSignal?.aborted) {
             const permit = firstPermit;
             const reuseCanUseTool: typeof canUseTool = permit?.allow ? async () => permit : canUseTool;
-            protoResult = withConnectorReconnectGuidance(dispatchName, await handler.execute(args, protoCtx, reuseCanUseTool));
+            protoResult = withConnectorReconnectGuidance(dispatchName, await handler.execute(args, protoCtx, reuseCanUseTool), ctx.requestLanguage);
           }
         }
       }

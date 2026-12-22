@@ -81,6 +81,12 @@ export class DurableRunReadService {
       && this.reader?.hasSessionErrorAfter?.(sessionId, run.updatedAt)) {
       view.sessionFailedAfterChild = true;
     }
+    // A paused team keeps its checkpoint waiting for review after its parent has settled as failed.
+    // Nothing is running, so the parent decides. Recovery may re-stamp the child, never the parent.
+    if (consumer === 'session_replay' && run.parentRunId && run.status === 'waiting' && run.engine.kind === 'agent_team'
+      && (await this.reader?.get?.(run.parentRunId))?.status === 'failed') {
+      view.sessionFailedAfterChild = true;
+    }
     if (consumer === 'session_replay' && this.hasActionablePendingInput) {
       view.hasActionablePendingInput = this.hasActionablePendingInput(sessionId);
     }

@@ -416,6 +416,7 @@ describe('无人值守 / 断线会话撞上用户 ask 规则会停车', () => {
     const previous = modes.getEffectiveMode();
     expect(modes.setMode('bypassPermissions', true)).toBe(true);
     const sessionId = 'ask-foreground-bypass';
+    let requestId: string | undefined;
     const raised: Array<{ tool?: string; forceConfirm?: boolean }> = [];
     try {
       const island = new OrchestratorPermissionIsland({
@@ -428,6 +429,10 @@ describe('无人值守 / 断线会话撞上用户 ask 规则会停车', () => {
         injectedPendingApprovalRepo: repo,
         onEvent: (event) => {
           if (event.type !== 'permission_request' || event.data.resolved) return;
+          requestId = event.data.id;
+          expect(repo.listByKindAndStatus('tool_approval', 'pending')).toMatchObject([
+            { id: requestId, coordinatorId: sessionId },
+          ]);
           raised.push({ tool: event.data.tool, forceConfirm: event.data.forceConfirm });
           island.handlePermissionResponse(event.data.id, 'deny');
         },
@@ -440,7 +445,9 @@ describe('无人值守 / 断线会话撞上用户 ask 规则会停车', () => {
       const result = await executor.execute('Read', { file_path: path.join(dir, 'missing-not-created.txt') }, { sessionId });
       expect(raised).toEqual([{ tool: 'Read', forceConfirm: true }]);
       expect(result.success).toBe(false);
-      expect(db.prepare('SELECT COUNT(*) AS n FROM pending_approvals').get()).toEqual({ n: 0 });
+      expect(db.prepare('SELECT id, kind, status FROM pending_approvals').all()).toEqual([
+        { id: requestId, kind: 'tool_approval', status: 'rejected' },
+      ]);
     } finally {
       modes.setMode(previous, true);
     }

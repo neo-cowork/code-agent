@@ -18,6 +18,7 @@
 // - action 'restoreDeletedRole' -> 从回收站整份还原（roleId 被重新占用时拒绝且不覆盖）
 // ============================================================================
 
+import { isCronJobLoginWallPaused } from '../../shared/utils/cronLoginWallPause';
 import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -69,7 +70,7 @@ import type { RoleMemoryFile } from '../services/roleAssets/roleAssetService';
 import { handleSaveTextToDownloads } from './workspaceSaveExport';
 import { getDatabase } from '../services/core/databaseService';
 import { getCronService } from '../cron/cronService';
-import { normalizeSchedule, parseJsonValue, isRecord } from '../cron/cronNormalizers';
+import { normalizeSchedule, parseJsonValue, isRecord, isCronJobStatus } from '../cron/cronNormalizers';
 import { listAllAgents } from '../agent/agentRegistry';
 import { parseAgentMd, parseAgentMdVisual, updateAgentMdBody, updateAgentMdEquipment, updateAgentMdVisual, type AgentMdEquipment } from '../agent/hybrid/agentMdLoader';
 import { getAgentsMdDir } from '../config/configPaths';
@@ -153,14 +154,7 @@ type CronBindingRow = {
   last_error?: string | null;
 };
 
-const BOUND_EXECUTION_STATUSES = ['pending', 'running', 'completed', 'failed', 'cancelled', 'paused', 'interrupted'] as const;
 const LAST_ERROR_MAX = 120;
-
-function boundExecutionStatus(raw: unknown): RoleBoundCronJob['lastStatus'] {
-  return typeof raw === 'string' && (BOUND_EXECUTION_STATUSES as readonly string[]).includes(raw)
-    ? raw as RoleBoundCronJob['lastStatus']
-    : undefined;
-}
 
 /** 详情行只展示一句原因：丢掉堆栈帧，超长首行截断。 */
 function shortExecutionError(raw: unknown): string | undefined {
@@ -175,6 +169,7 @@ function shortExecutionError(raw: unknown): string | undefined {
 
 function getBoundActionType(action: unknown, roleId: string): RoleBoundCronJob['actionType'] | null {
   if (!isRecord(action) || action.roleId !== roleId) return null;
+  if (action.type === 'demonstration') return action.type;
   if (action.type === 'agent') return 'agent';
   if (action.type === 'role-wake') return 'role_wake';
   return null;
@@ -199,23 +194,24 @@ function handleListBoundCronJobs(roleId: string): RoleBoundCronJob[] {
       LIMIT 1
     )
   `).all() as CronBindingRow[];
-  const nextRuns = new Map(getCronService().listJobs().map((job) => [job.id, job.nextRunAt]));
+  const jobs = new Map(getCronService().listJobs().map((job) => [job.id, job]));
   const bindings: RoleBoundCronJob[] = [];
   for (const row of rows) {
     const actionType = getBoundActionType(parseJsonValue(row.action), roleId);
     const schedule = normalizeSchedule(parseJsonValue(row.schedule));
     if (!actionType || !schedule) continue;
-    const lastStatus = boundExecutionStatus(row.last_status);
+    const lastStatus = isCronJobStatus(row.last_status) ? row.last_status : undefined;
     const lastError = shortExecutionError(row.last_error);
     bindings.push({
       id: row.id,
       name: row.name,
       schedule,
       enabled: Boolean(row.enabled),
-      ...(nextRuns.get(row.id) !== undefined ? { nextRunAt: nextRuns.get(row.id) } : {}),
+      ...(jobs.get(row.id)?.nextRunAt !== undefined ? { nextRunAt: jobs.get(row.id)?.nextRunAt } : {}),
       ...(typeof row.last_run_at === 'number' ? { lastRunAt: row.last_run_at } : {}),
       ...(lastStatus ? { lastStatus } : {}),
       ...(lastError ? { lastError } : {}),
+      ...(actionType === 'demonstration' && isCronJobLoginWallPaused(jobs.get(row.id)) ? { loginPaused: true } : {}),
       actionType,
     });
   }

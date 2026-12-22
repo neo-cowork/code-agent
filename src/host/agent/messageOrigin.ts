@@ -34,6 +34,7 @@ export interface AgentMessage {
   id?: string;
   /** Monotonic sequence within one Agent Team tree. */
   seq?: number;
+  teamRevision?: number;
   type: AgentMessageType;
   /** 展示用路由标签（ADR-067：安全/路由消费方一律读 origin，不许读它）。 */
   from: string;

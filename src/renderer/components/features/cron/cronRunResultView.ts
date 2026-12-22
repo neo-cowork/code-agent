@@ -1,5 +1,5 @@
 import type { CronUrgency } from '@shared/contract/sessionAutomation';
-import { readableCronRunText } from '@shared/cronRunMessage';
+import { displayCronResultText } from './displayCronResultText';
 import { isCronPermissionDeniedMarker, isUserOnlyCronDenial } from '@shared/cronPermissionDenied';
 import { declaresCronUrgencyQuiet, isCronUrgency, parseUrgencyHeader } from '@shared/cronUrgency';
 
@@ -16,14 +16,14 @@ export function cronRunResultView(value: unknown): {
   artifacts: string[];
   alertReason?: string;
 } {
-  if (!isRecord(value) || typeof value.agentType !== 'string'
-    || typeof value.prompt !== 'string' || typeof value.sessionId !== 'string') {
+  if (!isRecord(value) || typeof value.sessionId !== 'string' ||
+      (value.actionType !== 'demonstration' && (typeof value.agentType !== 'string' || typeof value.prompt !== 'string'))) {
     return { isAgentResult: false, artifacts: [] };
   }
   const digest = isRecord(value.digest) ? value.digest : undefined;
   const source = typeof digest?.fullSummary === 'string' ? digest.fullSummary
     : typeof digest?.summary === 'string' ? digest.summary : '';
-  const summaryText = readableCronRunText(source) || undefined;
+  const summaryText = displayCronResultText(source) || undefined;
   const parsed = parseUrgencyHeader(source);
   const declaredInDigest = parsed.urgency !== 'fyi' || declaresCronUrgencyQuiet(source);
   // A user-only denial was capped to the persisted tier by the host; the digest header must not override it.
@@ -42,7 +42,7 @@ export function cronRunResultView(value: unknown): {
       .map((artifact) => artifact.trim()))]
     : [];
   const alertReason = typeof value.alertReason === 'string'
-    ? readableCronRunText(value.alertReason) || undefined
+    ? displayCronResultText(value.alertReason) || undefined
     : undefined;
   return {
     isAgentResult: true,

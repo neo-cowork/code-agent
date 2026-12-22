@@ -55,6 +55,26 @@ const CJK_BOUND_MECHANISM_TALK_REGEXES: readonly RegExp[] = [
   /(?<![A-Za-z0-9_./-])Explorer(?![A-Za-z0-9_/-])/g,
 ];
 
+// Quoted status labels still count as candidates, but titles and code don't vote on language.
+const QUOTED_OR_INLINE_RE = /`[^`]*`|「[^」]*」|《[^》]*》|“[^”]*”|‘[^’]*’|"[^"]*"|(?<!\w)'[^']*'(?!\w)/g;
+
+function cjkMechanismTokens(sentence: string): string[] {
+  if (!CJK_CHAR_RE.test(sentence)) return [];
+  const tokens: string[] = [];
+  let context = sentence;
+  for (const regex of CJK_BOUND_MECHANISM_TALK_REGEXES) {
+    context = context.replace(regex, (token) => {
+      tokens.push(token);
+      return ' ';
+    });
+  }
+  if (!tokens.length) return [];
+  context = context.replace(QUOTED_OR_INLINE_RE, ' ');
+  const cjkCount = context.split(CJK_CHAR_RE).length - 1;
+  const latinCount = context.match(LATIN_WORD_RE)?.length ?? 0;
+  return cjkCount > 0 && cjkCount >= latinCount ? tokens : [];
+}
+
 // Match a causal explanation about the assistant's attempted action, not permission documentation.
 const OWN_ACTION_RE = /我|这边|刚才|尝试|操作|动作|命令|执行|删除|清理|打包|查询|检查|读取|备份|运行|压缩|\b(?:I|we|my|our|action|command|attempt|deletion|execution)\b/i;
 const INVENTED_CAUSE_REGEXES: readonly RegExp[] = [
@@ -76,9 +96,10 @@ const PERMISSION_SETTINGS_QUESTION_RE = /(?:权限|授权)[^。！？\n]{0,12}(?
 
 const RAW_EXECUTION_DETAIL_REGEXES: readonly RegExp[] = [
   // Log only the directory prefix: a full match could include a local account or filename.
-  /(?<![\w/.-])\/(?:Users\/|private\/|var\/folders\/|tmp(?:\/|(?=[\s`"'，。]|$)))/g,
+  /(?<![\w/.-])\/(?:Users\/|private\/|opt\/|var\/folders\/|(?:var\/)?tmp(?:\/|(?=[\s`"'，。]|$)))/g,
+  /\bcurl(?=[ \t]+(?:--?[a-z0-9#]|https?:\/\/)|:[ \t]*\(\d+\))/gi,
   /(?:退出码|\bexit code)\s*[:：]?\s*\d+\b/gi,
-  /\b(?:No such file or directory|fetch failed|ENOENT|ECONNREFUSED|SSL_ERROR_SYSCALL|command not found)\b/gi,
+  /\b(?:No such file or directory|fetch failed|ENOENT|ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|SSL_ERROR_SYSCALL|command not found)\b/gi,
 ];
 
 export function matchRawExecutionDetails(text: string): string[] {
@@ -175,21 +196,13 @@ export function detectReplyEgressLeaks(
     regex.lastIndex = 0;
   }
 
-  if (CJK_CHAR_RE.test(outsideFences)) {
-    for (const regex of CJK_BOUND_MECHANISM_TALK_REGEXES) {
-      regex.lastIndex = 0;
-      for (const match of outsideFences.matchAll(regex)) {
-        if (match[0]) {
-          addCategory('mechanism_talk');
-          addToken(match[0]);
-        }
-      }
-      regex.lastIndex = 0;
-    }
-  }
-
   // Keep causal shapes tied to an attempted action. Code examples have already been removed.
   for (const sentence of outsideFences.split(/[。！？\n]|(?<=[.!?])\s+/)) {
+    for (const token of cjkMechanismTokens(sentence)) {
+      addCategory('mechanism_talk');
+      addToken(token);
+    }
+
     // A generic reference can also describe a road in the background of a picture.
     const queueLane = QUEUE_LANE_RE.test(sentence);
     if ((queueLane && /\bbackground\b/i.test(sentence))

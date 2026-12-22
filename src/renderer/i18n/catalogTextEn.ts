@@ -10,6 +10,8 @@
 // tests/renderer/utils/catalogText.test.ts 会把各份内置目录逐条过一遍，缺了会点名。
 // ============================================================================
 
+import { KDOCS_CATALOG_COPY } from '@shared/i18n/kdocsCatalog';
+
 // 写成「[中文原句, 英文]」的数组再建 Map：中文原句是数据不是字段名
 // （有的句子里带 FIRECRAWL_API_KEY 这类字样，当字段名会被凭据边界门当成凭据形状的成员名）。
 const CATALOG_TEXT_EN_ENTRIES: ReadonlyArray<readonly [string, string]> = [
@@ -232,6 +234,8 @@ const CATALOG_TEXT_EN_ENTRIES: ReadonlyArray<readonly [string, string]> = [
   ['腾讯官方', 'Official from Tencent'],
   ['腾讯文档企业版', 'Tencent Docs Enterprise'],
   ['读写腾讯文档企业版的文档与协作内容', 'Read and write documents and shared content in Tencent Docs Enterprise'],
+  [KDOCS_CATALOG_COPY.name.zh, KDOCS_CATALOG_COPY.name.en],
+  [KDOCS_CATALOG_COPY.description.zh, KDOCS_CATALOG_COPY.description.en],
   ['腾讯问卷', 'Tencent Survey'],
   ['创建、读取和管理腾讯问卷与答卷', 'Create, read and manage Tencent surveys and responses'],
   ['腾讯微云', 'Tencent Weiyun'],

@@ -1,22 +1,23 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { useI18n } from '../../../hooks/useI18n';
 import { toast } from '../../../hooks/useToast';
 import ipcService from '../../../services/ipcService';
 import { replaceMissingProjectFolder } from '../../../services/projectClient';
-import { pickWorkingDirectory, showWebDirectoryPickerHint } from '../../../services/workingDirectoryPicker';
+import { pickNativeDirectory } from '../../../services/tauriPluginFacade';
+import { showWebDirectoryPickerHint } from '../../../services/workingDirectoryPicker';
 import { useAppStore } from '../../../stores/appStore';
-import { isWebMode } from '../../../utils/platform';
+import { isTauriMode, isWebMode } from '../../../utils/platform';
 import { FolderTrustDialog, type FolderTrustEvaluationView } from '../../FolderTrustDialog';
-import { Button } from '../../primitives/Button';
+import { FolderX } from 'lucide-react';
 
 interface Props {
   projectId: string;
   onRestore: (primaryPath: string) => void;
-  onArchive: () => Promise<void>;
 }
 
-export function SidebarMissingFolder({ projectId, onRestore, onArchive }: Props) {
+export function SidebarMissingFolder({ projectId, onRestore }: Props) {
   const { t } = useI18n();
   const copy = t.sidebarProject;
   const [busy, setBusy] = useState(false);
@@ -36,12 +37,14 @@ export function SidebarMissingFolder({ projectId, onRestore, onArchive }: Props)
   const restore = async (path: string) => {
     const updated = await replaceMissingProjectFolder(projectId, path);
     const primary = updated.sources.find(source => source.role === 'primary');
-    if (!primary || primary.trustFailureKind) throw new Error('Invalid primary folder');
+    if (!primary?.path || primary.trustFailureKind) throw new Error('Invalid primary folder');
+    await ipcService.invokeDomain(IPC_DOMAINS.WORKSPACE, 'setCurrent', { dir: primary.path });
     onRestore(primary.path);
   };
 
   const choose = async () => {
-    const path = await pickWorkingDirectory(copy.chooseFolderAgain);
+    // The workspace picker switches directories before trust can be checked.
+    const path = isTauriMode() ? await pickNativeDirectory({ title: copy.chooseFolderAgain }) : null;
     if (!path) {
       if (isWebMode()) showWebDirectoryPickerHint(t.settings.workspace.actions.reselectWebHint);
       return;
@@ -66,21 +69,30 @@ export function SidebarMissingFolder({ projectId, onRestore, onArchive }: Props)
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-x-1 px-1.5 pb-1">
-      <span data-testid="sidebar-folder-missing" className="w-full text-[11px] font-medium leading-5 text-mark-warning">
-        {copy.folderMissing}
-      </span>
-      <Button variant="secondary" size="sm" className="px-1.5!" disabled={busy} onClick={() => void run(choose)}>
-        {copy.chooseFolderAgain}
-      </Button>
-      <Button variant="ghost" size="sm" className="px-1.5!" disabled={busy} onClick={() => void run(onArchive)}>
-        {copy.removeFromSidebar}
-      </Button>
-      <FolderTrustDialog evaluation={pending} isBusy={busy} requireDangerousItems={false}
-        onTrust={() => void run(() => decide('trusted'))}
-        onBlock={() => void run(() => decide('blocked'))}
-        onOpenSettings={() => { setPending(null); useAppStore.getState().openSettingsTab('workspace'); }}
-      />
-    </div>
+    <>
+      <button /* ds-allow:button: 与普通文件夹图标同宽，扩大点击区域 */
+        type="button"
+        data-testid="sidebar-folder-missing"
+        aria-label={copy.chooseFolderAgain}
+        aria-description={copy.folderMissing}
+        title={`${copy.folderMissing} · ${copy.chooseFolderAgain}`}
+        className="-m-1 flex h-6 w-6 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-700/40 hover:text-zinc-200"
+        disabled={busy}
+        onClick={() => void run(choose)}
+      >
+        <FolderX className="h-4 w-4" />
+      </button>
+      {pending && createPortal(
+        <FolderTrustDialog
+          evaluation={pending}
+          isBusy={busy}
+          requireDangerousItems={false}
+          onTrust={() => void run(() => decide('trusted'))}
+          onBlock={() => void run(() => decide('blocked'))}
+          onOpenSettings={() => { setPending(null); useAppStore.getState().openSettingsTab('workspace'); }}
+        />,
+        document.body,
+      )}
+    </>
   );
 }

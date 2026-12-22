@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-18",
+  "updated": "2026-12-22",
   "source": "https://models.dev/api.json",
   "defaults": {
     "openai": "gpt-6.2-sol",
@@ -856,12 +856,12 @@
       "cacheWrite": 0.083333
     },
     "deepseek/deepseek-v4.1-flash": {
-      "input": 0.05,
-      "output": 0.48,
-      "cacheRead": 0.018
+      "input": 0.13,
+      "output": 0.59,
+      "cacheRead": 0.002
     },
     "deepseek/deepseek-v4-pro": {
-      "input": 0.881228,
+      "input": 0.888188,
       "output": 1.5082,
       "cacheRead": 0.2
     },
@@ -1451,6 +1451,7 @@
     "claude-opus-4-7",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
+    "doubao-seed-2-2-turbo-261215",
     "gpt-5.5-pro",
     "gpt-6.1-sol",
     "gpt-6.2-sol",

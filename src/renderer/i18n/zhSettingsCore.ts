@@ -48,7 +48,7 @@ export const zhSettingsCore = {
       privacy: '隐私防线',
       mcp: 'MCP',
       plugins: '插件',
-      hooks: 'Hook',
+      hooks: '自动规则',
       appshots: '应用截图',
       cache: '数据与存储',
       // users/invites/controlPlane 已随管理面重构下线（2026-07 方案 9C）；
@@ -129,7 +129,7 @@ export const zhSettingsCore = {
       pluginVisibility: '插件可见性',
       pluginPermissions: '插件权限',
       marketplaceSource: '插件市场源',
-      hookConfig: 'Hook 配置',
+      hookConfig: '自动规则配置',
       mcpServers: '连接器',
       mcpOAuth: '连接器授权',
       mcpCredentialBoundary: 'MCP 凭证边界',
@@ -449,7 +449,7 @@ export const zhSettingsCore = {
     },
     conversation: {
       title: '上下文压缩',
-      description: '配置长对话接近上限时的自动整理方式；摘要模型在「通用模型」tab 真正配置。模型路由（自动/直连/并行）已移到对话输入框的能力菜单，按需即时切换。',
+      description: '配置长对话接近上限时的自动整理方式；摘要模型在「通用模型」页 真正配置。模型路由（自动/直连/并行）已移到对话输入框的能力菜单，按需即时切换。',
       unknownError: '未知错误',
       notSet: '未设置',
       loadFailedPrefix: '加载上下文整理设置失败: ',
@@ -491,7 +491,7 @@ export const zhSettingsCore = {
         triggerTokensAuto: '留空则随模型窗口',
         auditPrefix: '整理留痕 ',
       },
-      info: '上下文整理是会话级配置，多数人配一次后无需再调。摘要模型的真正配置在「通用模型」tab，模型路由在对话输入框的能力菜单里随时切换。',
+      info: '上下文整理是会话级配置，多数人配一次后无需再调。摘要模型的真正配置在「通用模型」页，模型路由在对话输入框的能力菜单里随时切换。',
     },
     keybindings: {
       loadError: '快捷键设置加载失败',

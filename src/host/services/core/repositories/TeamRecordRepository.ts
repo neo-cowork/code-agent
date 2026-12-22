@@ -1,6 +1,7 @@
+import { teamProgress } from '../../../agent/teamProgress';
 import type Database from 'better-sqlite3';
 import { createScopedSwarmMessageId, getSwarmRunScopeKey, type SwarmRunScope } from '../../../../shared/contract/swarm';
-import type { TeamPost, TeamRecordPage, TeamRecordQuery } from '../../../../shared/contract/teamRecord';
+import type { TeamMemberModel, TeamPost, TeamRecordPage, TeamRecordQuery } from '../../../../shared/contract/teamRecord';
 import type { RunEnvelope } from '../../../../shared/contract/durableRun';
 import { isAgentTeamCheckpointState, type AgentTeamCheckpointState, type TeamHandoff } from '../../../agent/agentTeamDurableTypes';
 import type { CheckpointCommit } from '../../../runtime/durableRunStores';
@@ -53,7 +54,26 @@ export class TeamRecordRepository {
   }
 
   private append(scope: string, state: AgentTeamCheckpointState, command: TeamHandoff, recordedAt: number): void {
+    if (command.kind === 'revise') {
+      for (const taskId of command.audience) {
+        this.append(scope, state, { kind: 'assign', taskId, revision: command.revision }, recordedAt);
+      }
+      return;
+    }
+    if (command.kind === 'checked') {
+      const reviewer = state.taskGraph.find(n => n.id === command.reviewerId);
+      const receipt = reviewer?.result?.receipt;
+      const author = state.taskGraph.find(n => n.id === command.taskId);
+      const source = this.find(scope, eventKey('submit', command.taskId, ...(command.round === 2 ? ['correction'] : [])));
+      if (!receipt || !source || source.version !== author?.resultRef || receipt.authorId !== command.taskId
+        || receipt.reviewerId !== command.reviewerId || receipt.authorId === receipt.reviewerId) throw new Error('INVALID_TEAM_REVIEW');
+      this.append(scope, state, { kind: receipt.passed ? 'accept' : 'return', reviewerId: command.reviewerId,
+        submissionId: source.postId }, recordedAt);
+      return;
+    }
     const { kind } = command;
+    const suffix = 'correction' in command && command.correction ? ['correction'] : [];
+    const revision = 'revision' in command ? command.revision : undefined;
     let taskId: string;
     let memberId: string | undefined;
     let version: string | undefined;
@@ -65,7 +85,10 @@ export class TeamRecordRepository {
       const submission = row && decode(row);
       const reviewer = state.taskGraph.find(node => node.id === command.reviewerId);
       if ((kind !== 'return' && kind !== 'accept') || submission?.kind !== 'submit'
-        || !reviewer || !submission.audience.includes(reviewer.id)
+        || !reviewer || reviewer.id === submission.taskId
+        || (reviewer.definition?.check && (state.completedNodeResultRefs[submission.taskId] !== submission.version
+          || reviewer.result?.receipt?.passed !== (kind === 'accept')))
+        || !submission.audience.includes(reviewer.id)
         || !this.find(scope, eventKey('assign', reviewer.id))) throw new Error('INVALID_TEAM_REVIEW');
       taskId = submission.taskId;
       version = submission.version;
@@ -80,11 +103,16 @@ export class TeamRecordRepository {
       if (kind === 'assign') {
         audience = [taskId];
         for (const dependency of new Set(task.dependsOn)) {
-          const source = this.find(scope, eventKey('submit', dependency));
+          const corrected = state.taskGraph.find(n => n.id === dependency)?.definition?.previous;
+          const source = this.find(scope, eventKey('submit', dependency, ...(corrected ? ['correction'] : [])));
           if (source) originalPostIds.push(source.postId);
+          if (!revision && task.definition?.waitFor === 'handoff'
+            && (!source || !this.acknowledge(state.scope, taskId, source.postId))) {
+            throw new Error('TEAM_HANDOFF_UNAVAILABLE');
+          }
         }
       } else {
-        const assignment = this.find(scope, eventKey('assign', taskId));
+        const assignment = this.find(scope, eventKey('assign', taskId, ...suffix));
         if (assignment) originalPostIds.push(assignment.postId);
         if (kind === 'submit') {
           if (task.status !== 'completed' || !task.resultRef) throw new Error('INVALID_TEAM_RESULT');
@@ -100,7 +128,7 @@ export class TeamRecordRepository {
     }
     const identity = 'submissionId' in command
       ? eventKey(kind, command.submissionId, command.reviewerId)
-      : eventKey(kind, taskId);
+      : revision ? eventKey(kind, taskId, String(revision)) : eventKey(kind, taskId, ...suffix);
     // The receipt lives for the run, even if a post and its delivery rows have been lost.
     if (this.db.prepare('SELECT 1 FROM team_handoffs WHERE scope=? AND event_key=?').get(scope, identity)) return;
     const counter = this.db.prepare('UPDATE team_records SET last_seq=last_seq+1 WHERE scope=? RETURNING last_seq')
@@ -109,7 +137,7 @@ export class TeamRecordRepository {
     const seq = counter.last_seq;
     const post: TeamPost = {
       seq, postId: createScopedSwarmMessageId(state.scope, 'public-' + seq),
-      kind, taskId, goalId: state.parentRunId, workstreamId: state.teamId,
+      kind, revision, taskId, goalId: state.parentRunId, workstreamId: state.teamId,
       memberId, version, audience, originalPostIds, recordedAt,
     };
     this.db.prepare('INSERT INTO team_handoffs(run_id, scope, seq, event_key) VALUES (?,?,?,?)')
@@ -138,9 +166,35 @@ export class TeamRecordRepository {
         ORDER BY seq LIMIT ?`).all(scope, after, memberId ?? null, memberId ?? null, memberId ?? null, limit + 1) as { body: string }[];
       const hasMore = rows.length > limit;
       const posts = rows.slice(0, limit).map(decode);
-      return { posts, through, hasMore, nextAfter: hasMore ? posts[posts.length - 1].seq : through,
-        incomplete: head?.missing_prefix !== 0 || head.total !== through || after > through };
+      const row = head && this.db.prepare(`SELECT c.state_json, r.status FROM durable_run_checkpoints c
+        JOIN durable_runs r USING(run_id) WHERE c.run_id=? ORDER BY c.checkpoint_seq DESC LIMIT 1`).get(query.runId) as { state_json: string; status: string } | undefined;
+      const state: unknown = row && JSON.parse(row.state_json);
+      const progress = isAgentTeamCheckpointState(state) && key(state.scope) === scope && state.revisions
+        ? teamProgress(state, memberId) : {};
+      if (row && row.status !== 'running') {
+        delete progress.stall;
+        delete progress.stallBlockers;
+        if (progress.waiting === 'input') delete progress.waiting;
+      }
+      return { ...progress, posts, through, hasMore, nextAfter: hasMore ? posts[posts.length - 1].seq : through,
+        incomplete: head?.missing_prefix !== 0 || head.total !== through || after > through,
+        models: this.models(scope, query.runId) };
     })();
+  }
+
+  /**
+   * Subagents strip adaptive routing and never fall back to another model, so a dispatched
+   * node runs on the model its checkpoint names. The assign receipt marks the dispatch.
+   */
+  private models(scope: string, runId: string): TeamMemberModel[] {
+    const row = this.db.prepare('SELECT state_json FROM durable_run_checkpoints WHERE run_id=? ORDER BY checkpoint_seq DESC LIMIT 1')
+      .get(runId) as { state_json: string } | undefined;
+    const state: unknown = row && JSON.parse(row.state_json);
+    if (!isAgentTeamCheckpointState(state) || !state.scope || getSwarmRunScopeKey(state.scope) !== scope) return [];
+    const dispatched = this.db.prepare('SELECT 1 FROM team_handoffs WHERE scope=? AND event_key=?');
+    return state.taskGraph.flatMap(({ id, model }) => typeof model?.provider === 'string' && model.provider
+      && typeof model.model === 'string' && model.model && dispatched.get(scope, eventKey('assign', id))
+      ? [{ memberId: id, provider: model.provider, model: model.model }] : []);
   }
 
   pending(scope: SwarmRunScope, memberId: string): TeamPost[] {

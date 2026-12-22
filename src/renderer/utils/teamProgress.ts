@@ -1,7 +1,8 @@
-import type { TeamPost } from '@shared/contract/teamRecord';
+import { teamWakeCopy } from '@shared/i18n/teamWake';
+import type { TeamPost, TeamRecordPage } from '@shared/contract/teamRecord';
 import type { Translations } from '../i18n';
 import type { AgentRow } from './agentRows';
-import { agentRoleLabel } from './agentRoleLabel';
+import { languages } from '../i18n';
 
 interface Deliverable {
   id: string;
@@ -15,7 +16,14 @@ interface Deliverable {
   done: boolean;
 }
 
-export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPost[], t: Translations) {
+export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPost[], t: Translations, roster?: TeamRecordPage['members']) {
+  const label = teamWakeCopy[t.agentRoleLabels === languages.en.agentRoleLabels ? 'en' : 'zh'].member;
+  const visible = roster?.filter(member => member.status !== 'observing');
+  const fullNames = new Map<string, string>();
+  visible?.forEach(({ memberId, role, explicitName }, index) => {
+    const row = rows.find(candidate => candidate.key === memberId);
+    fullNames.set(memberId, label(role ?? row?.roleId ?? '', index + 1, explicitName));
+  });
   const copy = t.expert.teamRecord;
   const members = rows.filter(row => row.member?.record?.runId === storageId);
   const names = new Map<string, string>();
@@ -36,8 +44,9 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
   members.forEach((row, index) => {
     const status = row.member?.record?.status;
     const role = row.roleId ?? '';
-    const label = Object.hasOwn(t.agentRoleLabels.roles, role) ? agentRoleLabel(role, t.agentRoleLabels) : copy.member;
-    names.set(row.key, row.isLead ? copy.lead : label + ' ' + (index + 1));
+    const position = visible?.findIndex(member => member.memberId === row.key) ?? -1;
+    const number = (position >= 0 ? position : index) + 1;
+    names.set(row.key, row.isLead ? copy.lead : label(role, number));
     activity.set(row.key, row.hold ? copy.approval : status ? copy.states[status] : copy.none);
     if (!row.isLead) {
       if (status === 'running' && !row.hold) executing++;
@@ -92,5 +101,5 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
   const titles = new Map(all.map(task => [task.id, task.title]));
   const ratio = (list: Deliverable[]) => list.filter(task => task.done).length + '/' + list.length;
   const summary = [ratio(all), executing + ' ' + copy.executing, waiting + ' ' + copy.waiting, posts.length + ' ' + copy.posts].join(' · ');
-  return { all, names, titles, summary, ratio, last, activity, members };
+  return { all, names, fullNames, titles, summary, ratio, last, activity, members };
 }

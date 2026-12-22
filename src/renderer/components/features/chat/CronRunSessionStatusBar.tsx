@@ -16,7 +16,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CronJobExecution } from '@shared/contract/cron';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
 import type { ResolvedParkedApprovalReceipt, RoleWakeRunStatus } from '@shared/contract/sessionAutomation';
-import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { isIncompleteCronExecution } from '@shared/cronRunDigest';
 import { getLatestExecutionStatus } from '../cron/types';
 import { resolveUnattendedRunIdentity } from '@shared/unattendedRunIdentity';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
@@ -71,7 +71,7 @@ function findParkedApprovalForSession(
     : undefined;
   const label = pending.kind === 'launch'
     ? t.decisionCard.swarm.title
-    : approvalMcpLabel(pending.tool) ?? (args ? humanizeToolStep(pending.tool, args, t, undefined, 'pending-approval') : toolUserLabel(pending.tool, language));
+    : approvalMcpLabel(pending.tool, t.receiptPresentation.humanToolLabels) ?? (args ? humanizeToolStep(pending.tool, args, t, undefined, 'pending-approval') : toolUserLabel(pending.tool, language));
   return {
     id: pending.id,
     requestedAt: pending.requestedAt,
@@ -468,8 +468,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
 
   if (status?.kind === 'finished') {
     // Execution has stopped polling, but the task may still be incomplete.
-    const verdict = !isWake && execution?.status === 'completed' && execution.runsOn !== 'cloud'
-      && isIncompleteCronResult(execution.result)
+    const verdict = !isWake && execution && isIncompleteCronExecution(execution)
       ? getLatestExecutionStatus(execution, t.cronCenter)
       : null;
     return (<>

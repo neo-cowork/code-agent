@@ -2,6 +2,7 @@ import type { Message, StreamInterruptionReason, ToolCall } from '@shared/contra
 import type { Translations } from '../i18n';
 import { resolveStreamInterruptionOutcomeKey } from '../i18n/outcomeWords';
 import {
+  memoryActionForTool,
   getToolFilePath,
   humanizeApprovedToolAction,
   humanizeToolStep,
@@ -81,6 +82,9 @@ export function humanizeInterruptedToolAction(
   renderContext: { connectorPrefixRendered?: boolean } = {},
 ): string {
   const args = toolCall.arguments as Record<string, unknown> | undefined;
+  if (memoryActionForTool(toolCall.name, args)) {
+    return humanizeToolStep(toolCall.name, args, t, undefined, 'running');
+  }
   if (WRITE_TOOLS.has(toolCall.name)) {
     const filePath = getToolFilePath(toolCall.name, args);
     const fileName = filePath ? basename(filePath) : '';

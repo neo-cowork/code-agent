@@ -158,8 +158,8 @@ describe('scheduled-task notifications follow ui.language', () => {
     [
       'not_trusted',
       'zh',
-      '定时任务失败：项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。',
-      '连续失败 5 次已自动停用。最后错误：项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。可在「自动化 → 自动化任务」重新启用。',
+      '定时任务失败：项目文件夹“notes-proj”尚未获得信任，请在「编辑空间」中确认。',
+      '连续失败 5 次已自动停用。最后错误：项目文件夹“notes-proj”尚未获得信任，请在「编辑空间」中确认。可在「自动化 → 自动化任务」重新启用。',
     ],
     [
       'identity_changed',
@@ -176,8 +176,8 @@ describe('scheduled-task notifications follow ui.language', () => {
     [
       'not_trusted',
       'en',
-      'Scheduled task failed: Project folder “notes-proj” is not trusted. Confirm it in project settings.',
-      'The task was disabled after 5 consecutive failures. Re-enable it under Automations → Automation tasks. Last error: Project folder “notes-proj” is not trusted. Confirm it in project settings.',
+      'Scheduled task failed: Project folder “notes-proj” is not trusted. Confirm it in “Edit space”.',
+      'The task was disabled after 5 consecutive failures. Re-enable it under Automations → Automation tasks. Last error: Project folder “notes-proj” is not trusted. Confirm it in “Edit space”.',
     ],
   ] as const)('project_trust (%s, %s): broadcasts trustKind/folderName and names the folder in host & disabled notices', (trustKind, lang, expectedSummary, expectedDisabled) => {
     delete process.env.CODE_AGENT_NOTIFICATION_DRY_RUN;

@@ -1,10 +1,11 @@
-import type { ToolHandler, ToolLoader, ToolSchema } from '../protocol/tools';
+import type { ProgrammaticDeclaration, ToolHandler, ToolLoader, ToolSchema } from '../protocol/tools';
 import type { ToolStepLabelKey } from '@shared/contract';
 
 type ProtocolToolRegistryPort = {
   register(schema: ToolSchema, loader: ToolLoader): void;
   unregister(name: string): boolean;
   has(name: string): boolean;
+  getDeclaration?(name: string): ProgrammaticDeclaration | undefined;
   getSchemas(): readonly ToolSchema[];
   resolve(name: string): Promise<ToolHandler>;
 };
@@ -28,6 +29,10 @@ export function unregisterProtocolTool(name: string): boolean {
 
 export function hasProtocolTool(name: string): boolean {
   return registryPort?.has(name) ?? false;
+}
+
+export function getProtocolDeclaration(name: string): ProgrammaticDeclaration | undefined {
+  return registryPort?.getDeclaration?.(name);
 }
 
 export function getProtocolToolSchemas(): readonly ToolSchema[] {

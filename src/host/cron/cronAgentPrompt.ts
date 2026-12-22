@@ -3,19 +3,8 @@ import { CRON_AGENT_SNAPSHOT } from '../../shared/constants';
 import { formatTodayAnchor } from '../../shared/todayAnchor';
 import { detectMessageLanguage, type SessionTitleLanguage } from '../../shared/sessionTitlePrompt';
 import { readUiLanguage } from '../session/sessionTitleHostPrompt';
+import { resolveTimeZone } from '../prompts/promptClock';
 import type { CronSourceChatPromptContext } from './cronSourceChatContext';
-
-function resolveTimeZone(timeZone?: string): string {
-  if (timeZone) {
-    try {
-      new Intl.DateTimeFormat(undefined, { timeZone });
-      return timeZone;
-    } catch {
-      // 非法 IANA 名：回落宿主时区（保持旧行为）
-    }
-  }
-  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-}
 
 function zonedParts(date: Date, timeZone: string): Record<string, number> {
   const out: Record<string, number> = {};
@@ -95,6 +84,37 @@ export const CRON_MAIL_SYNC_FAILED_NOTICE = '邮箱这次没能同步，下面�
 
 export const CRON_MAIL_SYNC_FAILED_NOTICE_EN = 'Your mailbox couldn\'t sync this time, so the emails below come from an older copy on this Mac and may no longer be in your inbox.';
 
+/**
+ * 本轮未确认从服务器取回清单，且这台电脑上收件箱里最新的一封也是一天多以前的（MAIL_APP_SYNC.STALE_AFTER_MS）：
+ * 说「可能没有同步」而不是「没能同步」。运行详情里的同一句在 renderer i18n/cronMailSync 的 staleNotice。
+ */
+export const CRON_MAIL_SYNC_STALE_NOTICE = '邮箱可能没有同步：这台电脑上的收件箱已经一天多没进新邮件，下面的邮件来自本机的旧副本，可能已经不在收件箱里了。';
+
+export const CRON_MAIL_SYNC_STALE_NOTICE_EN = 'Your mailbox may not have synced: the inbox on this Mac hasn\'t received anything new in over a day, so the emails below come from an older copy and may no longer be in your inbox.';
+
+/**
+ * 同步命令「邮件」照收了，收件箱也有近期的信，但等待期间「邮件」自己的同步记录里没有这个账号收件箱向服务器
+ * 取信件清单的记录，或记着账号已离线（mailSyncLog）：没法确认这次真的同步过。运行详情里的同一句在
+ * renderer i18n/cronMailSync 的 unconfirmedNotice。
+ */
+export const CRON_MAIL_SYNC_UNCONFIRMED_NOTICE = '邮箱可能没有同步：这次没能确认这台电脑上的“邮件”连上了邮件服务器，下面的邮件来自本机的副本，可能已经不在收件箱里了。';
+
+export const CRON_MAIL_SYNC_UNCONFIRMED_NOTICE_EN = 'Your mailbox may not have synced: this run couldn\'t confirm that Mail on this Mac reached your mail server, so the emails below come from the copy on this Mac and may no longer be in your inbox.';
+
+/**
+ * 同步没确认时（cronMailSyncGate），模型标成今天必须办的事项行（「今日必办：」「今天必须处理：」“Must do today: ”等），
+ * 除非写明来自本轮读成功的日历 / 提醒事项且没提邮件，一律改标「可以稍后」：先说它可能出自已经不在收件箱里的邮件、
+ * 先核对，再把原来的说法放进引号，免得读起来像现在就要去做的事。
+ */
+export const CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX = '可以稍后：（邮箱没能确认已同步，这一条可能出自已经不在收件箱里的邮件，先到邮箱核对，再决定今天要不要处理）原来写的是：';
+
+export const CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX_EN = 'Can wait: (your mailbox is not confirmed in sync, so this may come from an email that is no longer in your inbox; check your inbox before deciding whether anything is due today) Originally written as: ';
+
+/** 同上，用在只有标签的标题行（例如「## 今日必办」），下面几条事项都按这句话理解。 */
+export const CRON_MAIL_SYNC_CAPPED_HEADING = '可以稍后（邮箱没能确认已同步，下面几条可能出自已经不在收件箱里的邮件，先到邮箱核对，再决定今天要不要处理）';
+
+export const CRON_MAIL_SYNC_CAPPED_HEADING_EN = 'Can wait (your mailbox is not confirmed in sync, so the items below may come from emails that are no longer in your inbox; check your inbox before deciding whether anything is due today)';
+
 /** 摘要语言：没做成的原因会进通知、运行记录和待过目，必须和任务语言一致。 */
 const CRON_SUMMARY_LANGUAGE_RULE: Record<SessionTitleLanguage, string> = {
   zh: '摘要和没有完成的原因都用中文写。',
@@ -132,7 +152,7 @@ export function buildCronAgentPrompt(
   const next = new Date(Date.UTC(todayAnchor.year, todayAnchor.month - 1, todayAnchor.day + 1));
   const tomorrowEpoch = zonedMidnightEpoch(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), zone);
   const timeAnchor =
-    `【当前时间】${now.toISOString()}（UTC）。时区 ${zone}，当地时间 ${formatZonedMinute(now, zone)}，今天本地日期是 ${todayAnchor.isoDate}。`
+    `【当前时间】${now.toISOString()}（UTC）。时区 ${zone}，当地时间 ${formatZonedMinute(now, zone)}，今天本地日期是 ${todayAnchor.isoDate}（${todayAnchor.weekday}）。`
     + `若要按「今天/本地当天」查询时间戳，直接用这两个算好的值，不要自己换算年份：`
     + `今天本地 00:00 = ${todayEpoch}（Unix 秒），次日本地 00:00 = ${tomorrowEpoch}（Unix 秒）。`
     + '其他相对时间以【当前时间】为基准，不要用你训练时的日期。';
@@ -155,7 +175,7 @@ export function buildCronAgentPrompt(
     '最后请在回复末尾追加简短的 <cron_summary>...</cron_summary> 块：先写结果摘要；只列出本次运行创建或修改的文件或产物，绝不列出仅读取的文件；每个产物另起一行，格式为 artifact: <path>。'
     + `摘要的第一行可以标注紧急程度，格式为 urgency: must_today|can_wait|fyi（${mustTodayDefinition}，can_wait = 可以稍后处理，fyi = 仅供参考）。`
     + '如果本次没有完成任务（例如缺少必要条件、必要步骤未获同意，或没有做出任务要求的结果），请在摘要中用日常用语说明原因，并在块内另起一行写 outcome: not_done。按要求检查后确认没有新情况属于完成任务，不要写这一行。'
-    + '每日前瞻、每日回顾、每周回顾等多来源汇总默认「有什么用什么」，用户明确要求必读的来源除外。对允许「有什么用什么」的任务，若没有成功读取任何来源，或任一已连接来源读取失败（包括邮箱同步失败），仍须写 outcome: not_done。若已成功读取至少一个来源并按要求汇总，其他来源只是未连接或默认不读取（如个人聊天），则任务已完成，摘要中只需逐一点名并说明去哪里连接或开启，不写任何 outcome 行，也不要解释完成状态的判定。例如日历已读、提醒事项未连接的每日前瞻，以及邮箱已读、日历和提醒事项未连接的晨间分诊，都算完成。'
+    + '凡是从两个或更多来源（日历、邮件、待办、消息、文件、网页等）收集信息并汇总的任务，无论名称、语言、来自模板还是用户自写，默认「有什么用什么」，应继续读取可用来源并交付汇总；提到某个来源不代表必读，只有用户明确说缺少它就不能继续或不算完成时才是必读，未读到必读来源须写 outcome: not_done。对允许「有什么用什么」的任务，若没有成功读取任何来源，或任一已连接来源读取失败（包括邮箱同步失败），仍须写 outcome: not_done。若已成功读取至少一个来源并按要求汇总，其他来源只是未连接或默认不读取（如个人聊天），则任务已完成，摘要中只需逐一点名并说明去哪里连接或开启，不写任何 outcome 行，也不要解释完成状态的判定。例如日历已读、提醒事项未连接的每日前瞻，以及邮箱已读、日历和提醒事项未连接的晨间分诊，都算完成。'
     + '结果摘要正文请用非技术读者也能看懂的日常用语，不要提及工具名、函数名、参数名、字段名、内部标识符或文件系统内部细节，只说明实际发生了什么，例如「你拒绝了创建提醒的请求，因此没有创建提醒」。'
     + CRON_SUMMARY_LANGUAGE_RULE[replyLanguage]
     + (trimmedCriteria || notifyWhen?.trim()

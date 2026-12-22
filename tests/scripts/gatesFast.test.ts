@@ -361,6 +361,10 @@ describe('fast gate fail-closed contracts', () => {
       expect(() => execFileSync('bash', [script], { cwd: dir, stdio: 'pipe' })).not.toThrow();
       fs.writeFileSync(path.join(dir, 'src/shared/constants/agent.ts'), "export const PROMPT_VERSION = 'sys-v2';\n");
       git('add', '.'); git('commit', '-qm', 'bump');
+      expect(() => execFileSync('bash', [script, '--base', base, '--head', 'HEAD'], { cwd: dir, stdio: 'pipe' })).toThrow();
+      fs.mkdirSync(path.join(dir, 'docs/prompt-changes'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs/prompt-changes/change.md'), 'Replace before with after');
+      git('add', '.'); git('commit', '-qm', 'explain change');
       expect(() => execFileSync('bash', [script, '--base', base, '--head', 'HEAD'], { cwd: dir, stdio: 'pipe' })).not.toThrow();
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });

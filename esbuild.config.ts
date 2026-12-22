@@ -1,3 +1,4 @@
+import { loadPromptChangePaths, resolvePromptVersion } from './scripts/lib/promptGateScope.ts';
 /**
  * Unified esbuild configuration for all Node.js bundles.
  *
@@ -348,6 +349,7 @@ function defineTargets(isDev: boolean): Record<string, BuildTarget> {
       name: 'Test Runner',
       entry: 'scripts/real-test-entry.ts',
       outfile: 'dist/test-runner.cjs',
+      postBuild: () => buildBrowserHost('dist', isDev),
       format: 'cjs',
       external: NATIVE_EXTERNALS,
       alias: BUILD_ALIAS,
@@ -376,6 +378,7 @@ async function build(target: BuildTarget): Promise<void> {
   await esbuild.build({
     entryPoints: [target.entry],
     define: {
+      __NEO_PROMPT_VERSION__: JSON.stringify(resolvePromptVersion(process.cwd(), loadPromptChangePaths(process.cwd()).versionFile)),
       NEO_WINDOWS_REALRUN_ATTACH_BUILD: JSON.stringify(
         target.entry === 'src/web/webServer.ts' && process.env.NEO_WINDOWS_TEST_FEATURE === 'windows-realrun-attach',
       ),

@@ -127,7 +127,7 @@ function searchHits(query: string): string[] {
 
 /** 落库正文只有结果本身；审批不下结论的约束只出现在投给模型的两条投影里（实时请求与账本重建一致）。 */
 function expectRuleOnlyOnModelSide(row: Message | undefined, storedContent: string, queries: string[]): void {
-  expect(searchHits('任务结果')).toContain(row?.id);
+  expect(searchHits(harness.locale === 'en' ? 'Task result' : '任务结果')).toContain(row?.id);
   for (const query of queries) {
     expect(searchHits(query)).not.toContain(row?.id);
   }
@@ -446,7 +446,7 @@ describe('delegate_task completion path forbids invented approval claims across 
     });
     await recoverInterruptedSessionCommandTasks();
     const recoveredRow = harness.messages.find((m) => m.id === 'session-task-result-task-recovered-en');
-    expectRuleOnlyOnModelSide(recoveredRow, '[任务结果] notes｜finished｜Summary complete.', ['approval', '审批']);
+    expectRuleOnlyOnModelSide(recoveredRow, '[Task result] notes | finished | Summary complete.', ['approval', '审批']);
     expect(recoveredRow?.metadata?.backgroundTaskResult?.summary).toBe('Summary complete.');
   });
 });

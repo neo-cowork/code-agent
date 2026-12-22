@@ -1,5 +1,5 @@
 // ContextAssembly - 模型决策的工具策略诊断（从 inference.ts 纯结构性抽出，零行为改动）。
-// programmatic tool calling 的 token savings 估算/provider usage 快照/fallback 结果回填决策。
+import { SCRIPT_RUNTIME } from '../../../../shared/constants/scriptRuntime';
 import type { ToolDefinition } from '../../../../shared/contract';
 import type { ModelResponse } from '../../../agent/loopTypes';
 import type {
@@ -129,11 +129,29 @@ function applyFallbackResultToModelDecision(
   };
 }
 
+// Only a host observation of this dispatch can attest execution policy. Never
+// derive it from descriptions, workflow SDK projection, or replayed events.
+interface ProgrammaticDispatch {
+  parentSent: boolean;
+  parentExecutable: boolean;
+  sentChildren: readonly string[];
+  allowedChildren: ReadonlySet<string>;
+  selected?: boolean;
+  succeeded?: boolean;
+}
+
 export function buildToolStrategyDiagnostics(
   tools: ToolDefinition[],
   usage?: ModelResponse['usage'],
+  dispatch?: ProgrammaticDispatch,
 ): ModelToolStrategyDiagnostics {
   const toolNames = tools.map((tool) => tool.name);
+  const enabled = process.env.CODE_AGENT_PTC_ENABLED === '1';
+  const parent = SCRIPT_RUNTIME.PROGRAMMATIC_PARENT;
+  const callable = enabled && dispatch?.parentSent && dispatch.parentExecutable && toolNames.includes(parent)
+    ? new Set(dispatch.sentChildren.filter(name =>
+        name !== parent && name !== 'workflow' && toolNames.includes(name) && dispatch.allowedChildren.has(name)))
+    : new Set<string>();
   const toolNamesPreview = toolNames.slice(0, 8);
   const mcpServerIds = Array.from(new Set(
     tools
@@ -156,8 +174,14 @@ export function buildToolStrategyDiagnostics(
     ...(toolNames.length > 0 ? { toolNamesPreview } : {}),
     mcpToolCount,
     ...(mcpServerIds.length > 0 ? { mcpServerIds } : {}),
-    programmaticToolCalling: tools.length > 0 ? 'available' : 'unavailable',
-    programmaticToolCount: tools.length,
+    programmaticToolCalling: callable.size > 0 ? 'available' : 'unavailable',
+    programmaticToolCount: callable.size,
+    programmaticEvidence: {
+      workflowExperiment: enabled && toolNames.includes('workflow'),
+      ...(callable.size && dispatch?.selected !== undefined ? { selected: dispatch.selected } : {}),
+      ...(callable.size && dispatch?.selected && dispatch.succeeded !== undefined
+        ? { succeeded: dispatch.succeeded } : {}),
+    },
     tokenSavings: tools.length > 0
       ? providerReport
         ? {
@@ -209,9 +233,10 @@ export function buildModelDecisionWithToolStrategy(
   tools: ToolDefinition[],
   usage?: ModelResponse['usage'],
   response?: ModelResponse,
+  dispatch?: ProgrammaticDispatch,
 ): ModelDecisionEventData | undefined {
   if (!decision) return undefined;
-  const toolStrategy = buildToolStrategyDiagnostics(tools, usage);
+  const toolStrategy = buildToolStrategyDiagnostics(tools, usage, dispatch);
   const decisionWithTools = {
     ...decision,
     toolPolicy: tools.length > 0 ? decision.toolPolicy ?? 'runtime-checked' : 'disabled-by-model',

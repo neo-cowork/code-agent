@@ -266,6 +266,25 @@ describe('ordered tool faces through production inference', () => {
     await fs.rm(roles.dir, { recursive: true, force: true });
   });
 
+  it('exposes only current-session recall to the compacted foreground and respects hard restrictions', async () => {
+    const prompt = 'What was my earlier error?';
+    const allowedToolNames = [...getTextForegroundToolNamesForPrompt(prompt), 'EpisodicRecall'];
+    const ctx = turn(prompt, { allowedToolNames });
+    Object.assign(ctx.runtime, { foregroundToolFace: true, memoryMode: 'auto' });
+    expect(await finalNames(ctx)).not.toContain('ToolSearch');
+    expect(sentTools(ctx).find(tool => tool.name === 'EpisodicRecall')?.inputSchema).toMatchObject({
+      properties: { session_scope: { enum: ['current'] } },
+      required: expect.arrayContaining(['query', 'session_scope']),
+    });
+
+    for (const restriction of [{ memoryMode: 'off' }, { deniedToolNames: ['EpisodicRecall'] }, { unattendedTurn: true }]) {
+      const restricted = turn(prompt, { allowedToolNames });
+      Object.assign(restricted.runtime, { foregroundToolFace: true, memoryMode: 'auto', ...restriction });
+      expect(await finalNames(restricted)).not.toContain('EpisodicRecall');
+    }
+    expect(resolveRoleChatToolFace(prompt, allowedToolNames, ['Read'], 'reader', true)).not.toContain('EpisodicRecall');
+  });
+
   it('role chat keeps every declared schema, rather than intersecting the foreground face', async () => {
     const declared = ['calendar', 'MemoryRead', 'MemoryWrite'];
     roles.values.set('calendar-expert', { id: 'calendar-expert', tools: declared });

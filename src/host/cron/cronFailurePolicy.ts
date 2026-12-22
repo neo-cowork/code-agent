@@ -17,7 +17,7 @@ import { countTrailingCronFailures } from './cronFailureStreak';
 import { hasRecordedCronAction } from './cronEventDecisionLedger';
 import { cronRecordedAction } from '../../shared/i18n/cronRecordedAction';
 import { CRON_RUN_INCOMPLETE_SUMMARY } from '../../shared/i18n/cronRunIncomplete';
-import { isIncompleteCronResult, readCronDigestReason } from '../../shared/cronRunDigest';
+import { hasCronRunResult, isIncompleteCronExecution, readCronDigestReason } from '../../shared/cronRunDigest';
 import { CRON_GUARDRAILS } from '../../shared/constants';
 import type { AgentAction, CronJobDefinition, CronJobExecution } from '../../shared/contract/cron';
 import { normalizeErrorMessage } from '../lightMemory/failureJournal';
@@ -328,11 +328,12 @@ export function notifyCronAgentExecution(
   const allowSessionlessFailure = sessionlessKind === 'cloud_unavailable'
     || sessionlessKind === 'runtime_starting'
     || (options?.manual === true && execution.status === 'failed');
-  if (definition.action.type !== 'agent' || (!execution.sessionId && !allowSessionlessFailure)) return;
+  if ((definition.action.type !== 'agent' && definition.action.type !== 'demonstration') || (!execution.sessionId && !allowSessionlessFailure)) return;
   // cancelled = 等容量被中断，不是失败，不发失败告警
-  if (execution.status !== 'completed' && execution.status !== 'failed') return;
+  // Transport succeeded for an incomplete run. Keep quiet-round and budget rules.
+  const succeeded = hasCronRunResult(execution.status);
+  if (!succeeded && execution.status !== 'failed') return;
   try {
-    const succeeded = execution.status === 'completed';
     if (succeeded && isNotifySuppressedResult(execution.result)) {
       return; // notifyWhen 未满足：本轮不打扰（留痕在 cronNotifyQuietRound）
     }
@@ -350,11 +351,12 @@ export function notifyCronAgentExecution(
       : undefined;
     // 需处理标记：被拒且无产出的完成轮，正文说没获批准与原因，不带被拒命令原文。
     const permissionDenied = succeeded ? readCronPermissionDenied(execution.result) : undefined;
-    const incomplete = succeeded && definition.runsOn !== 'cloud' && isIncompleteCronResult(execution.result);
+    const incomplete = definition.runsOn !== 'cloud' && isIncompleteCronExecution(execution);
     const digest = (execution.result as { digest?: unknown } | undefined)?.digest;
     // 模型写的原因（未完成时先摘要原因、再打扰原因）进系统通知前，过与被拒步骤摘要同一套脱敏。
     const digestReason = incomplete ? readCronDigestReason(digest) : undefined;
-    const sentence = digestReason === undefined ? undefined : firstCronReasonSentence(digestReason);
+    const sentence = definition.action.type === 'demonstration' || digestReason === undefined
+      ? digestReason : firstCronReasonSentence(digestReason);
     const modelReason = sentence === undefined
       ? readCronAlertReason(execution.result)
       : sentence || CRON_RUN_INCOMPLETE_SUMMARY[locale];

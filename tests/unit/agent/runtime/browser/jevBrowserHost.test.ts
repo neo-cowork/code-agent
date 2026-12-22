@@ -1,3 +1,4 @@
+import { dispatchSessionCommand } from './jevFakeSession';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createManagedJevBrowserHost } from '../../../../../src/host/agent/runtime/browser/jevBrowserHost';
 import { redactBrowserWorkbenchTraceParams } from '../../../../../src/host/services/infra/browser/managedBrowserHelpers';
@@ -62,6 +63,7 @@ function makeTracedService(overrides: Partial<{
     navigate: vi.fn(async () => undefined),
     newTab: vi.fn(async () => undefined),
     launch: vi.fn(async () => undefined),
+    dispatchSessionCommand,
     captureJevPage: vi.fn(async () => ({})),
     getDialogState: vi.fn(() => ({ pending: false })),
     getPageContent: vi.fn(async () => ({ url: 'http://127.0.0.1/page', title: 'Page', text: '' })),
@@ -104,6 +106,21 @@ describe('createManagedJevBrowserHost', () => {
     await expectation;
     expect(service.lastTrace()?.success).toBe(false);
     expect(service.lastTrace()?.error).toBe('timeout');
+  });
+
+  it('waits for load and reports the initial readyState', async () => {
+    const service = makeTracedService();
+    const page = {
+      url: () => 'http://127.0.0.1/register/1',
+      evaluate: async () => 'loading',
+      waitForURL: vi.fn(async () => undefined),
+      waitForLoadState: vi.fn(async () => undefined),
+    };
+    service.getActiveTab = vi.fn(() => ({ id: 'tab', url: page.url(), title: '', page }));
+    const host = createManagedJevBrowserHost(service as unknown as BrowserService);
+    await expect(host.waitForLoad()).resolves.toBe('loading');
+    expect(page.waitForURL).not.toHaveBeenCalled();
+    expect(page.waitForLoadState).toHaveBeenCalledWith('load', expect.any(Object));
   });
 
   it('clickTargetRef awaits domcontentloaded when mainFrame navigates and fails closed on load timeout', async () => {

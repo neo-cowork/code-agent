@@ -115,7 +115,7 @@ describe('cron 项目文件夹信任失败落库为稳定标记', () => {
     [
       'not_trusted',
       'PROJECT_SOURCE_TRUST:not_trusted:notes-proj',
-      '定时任务失败：项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。',
+      '定时任务失败：项目文件夹“notes-proj”尚未获得信任，请在「编辑空间」中确认。',
     ],
   ] as const)('触发路径（executeJob catch）：%s 落 %s，通知带文件夹名与具体原因且无路径无英文句', async (kind, marker, expectedSummary) => {
     const service = new CronService();

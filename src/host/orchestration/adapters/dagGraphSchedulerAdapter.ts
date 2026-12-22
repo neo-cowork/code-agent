@@ -18,6 +18,8 @@ const TERMINAL = new Set<GraphNodeStatus>([
  * DAGScheduler's agent/shell executors; GraphRunner owns executor selection.
  */
 export class DAGGraphSchedulerAdapter implements GraphSchedulerPort {
+  constructor(private readonly eligible?: (nodeId: string) => boolean) {}
+
   private spec?: GraphRunSpec;
   private dag?: TaskDAG;
   private cancelled = false;
@@ -41,7 +43,8 @@ export class DAGGraphSchedulerAdapter implements GraphSchedulerPort {
     const spec = this.requireSpec();
     const readyIds = new Set(this.requireDAG().getReadyTasks().map((task) => task.id));
     return spec.nodes
-      .filter((node) => readyIds.has(node.nodeId) && !this.extendedStatuses.has(node.nodeId))
+      .filter((node) => readyIds.has(node.nodeId) && !this.extendedStatuses.has(node.nodeId)
+        && (this.eligible?.(node.nodeId) ?? true))
       .sort((left, right) => (right.priority ?? 0) - (left.priority ?? 0))
       .slice(0, Math.max(0, limit));
   }

@@ -21,9 +21,12 @@ import { formatLocalDateTime } from '../../../src/renderer/utils/i18nTime';
 import type { CronJobExecution } from '../../../src/shared/contract/cron';
 
 import ipcService, { DomainInvokeError } from '../../../src/renderer/services/ipcService';
-import * as picker from '../../../src/renderer/services/workingDirectoryPicker';
+import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
 import { CronRunSessionStatusBar } from '../../../src/renderer/components/features/chat/CronRunSessionStatusBar';
+
+const openDirectory = vi.hoisted(() => vi.fn());
+vi.mock('@tauri-apps/plugin-dialog', () => ({ open: openDirectory }));
 
 afterEach(() => {
   useAppStore.setState({ language: 'zh' });
@@ -86,6 +89,17 @@ function heartbeat(id: string, title: string, updatedAt: number) {
   return { ...session(id, title, updatedAt), origin: { kind: 'heartbeat', id: 'job-1' } };
 }
 
+function projectGroup() {
+  return {
+    key: 'project:p1',
+    name: 'code-agent',
+    path: '/repo/code-agent',
+    paths: ['/repo/code-agent'],
+    projectId: 'p1',
+    isUncategorized: false,
+  };
+}
+
 function renderGroup(overrides: Partial<Parameters<typeof SidebarProjectGroup>[0]> = {}, run = session) {
   return render(groupElement(overrides, run));
 }
@@ -94,12 +108,7 @@ function groupElement(overrides: Partial<Parameters<typeof SidebarProjectGroup>[
   return (
     <SidebarProjectGroup
       group={{
-        key: 'project:p1',
-        name: 'code-agent',
-        path: '/repo/code-agent',
-        paths: ['/repo/code-agent'],
-        projectId: 'p1',
-        isUncategorized: false,
+        ...projectGroup(),
         sessions: [
           run('run-new', '最新运行', 3),
           run('run-old-1', '较早运行一', 2),
@@ -137,11 +146,21 @@ function groupElement(overrides: Partial<Parameters<typeof SidebarProjectGroup>[
 
 describe('missing project folder', () => {
   afterEach(() => {
+    openDirectory.mockReset();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
   const copy = languages.zh.sidebarProject;
+  it('keeps removal in the missing folder menu and archives only that project', () => {
+    const archive = vi.fn().mockResolvedValue(undefined);
+    renderGroup({ projectMetaById: { p1: { name: 'Reports', folderMissing: true } }, handleSetSidebarProjectStatus: archive });
+    expect(screen.queryByText(copy.removeFromSidebar)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: copy.moreActions.replace('{name}', 'Reports') }));
+    fireEvent.click(screen.getByRole('menuitem', { name: copy.removeFromSidebar }));
+    expect(archive).toHaveBeenCalledWith('p1', 'archived');
+  });
+
   const show = () => {
     const setProjectMetaById = vi.fn();
     renderGroup({ projectMetaById: { p1: { name: 'Reports', folderMissing: true } }, setProjectMetaById });
@@ -151,10 +170,10 @@ describe('missing project folder', () => {
 
   it('shows the web hint when the picker returns null', async () => {
     vi.stubGlobal('__CODE_AGENT_TOKEN__', null);
-    vi.spyOn(picker, 'pickWorkingDirectory').mockResolvedValue(null);
     show();
     await waitFor(() => expect(useToastStore.getState().toasts.at(-1)?.message)
       .toBe(languages.zh.settings.workspace.actions.reselectWebHint));
+    expect(openDirectory).not.toHaveBeenCalled();
     expect(screen.getByTestId('sidebar-folder-missing')).toBeTruthy();
   });
 
@@ -162,9 +181,11 @@ describe('missing project folder', () => {
     const old = { id: 'old', role: 'primary', path: '/old', trustFailureKind: 'source_missing' };
     const next = { id: 'new', role: 'primary', path: '/reports' };
     const detail = (sourceRevision: number, sources: unknown[]) => ({ project: { name: 'Reports', sourceRevision }, sources });
-    vi.spyOn(picker, 'pickWorkingDirectory').mockResolvedValue(next.path);
-    const calls: unknown[] = [];
-    vi.spyOn(ipcService, 'invokeDomain').mockImplementation(async (_domain, action, payload) => {
+    vi.stubGlobal('__TAURI_INTERNALS__', {});
+    openDirectory.mockResolvedValueOnce(next.path);
+    const calls: unknown[][] = [];
+    const invoke = vi.spyOn(ipcService, 'invokeDomain').mockImplementation(async (domain, action, payload) => {
+      if (domain === IPC_DOMAINS.WORKSPACE && action === 'setCurrent') return next.path;
       if (action === 'get') return { state: 'trusted' };
       if (action === 'detail') return detail(3, [old]);
       calls.push([action, payload]);
@@ -187,6 +208,13 @@ describe('missing project folder', () => {
       expect(update.mock.calls[0][0]({ p1: { folderMissing: true } }).p1)
         .toEqual({ folderMissing: false, primaryPath: next.path });
     }
+    expect(openDirectory).toHaveBeenCalledWith({ directory: true, multiple: false, title: copy.chooseFolderAgain });
+    expect(invoke.mock.calls).toEqual([
+      [IPC_DOMAINS.FOLDER_TRUST, 'get', { workingDirectory: next.path }],
+      [IPC_DOMAINS.PROJECT, 'detail', { projectId: 'p1' }],
+      ...calls.map(call => [IPC_DOMAINS.PROJECT, ...call]),
+      ...(mode === 'failed' ? [] : [[IPC_DOMAINS.WORKSPACE, 'setCurrent', { dir: next.path }]]),
+    ]);
     expect(calls[0]).toEqual(['addSource', { projectId: 'p1', revision: 3, path: next.path }]);
     expect(calls.slice(1)).toEqual(mode === 'atomic' || mode === 'missing' ? [
       ['updateProject', { projectId: 'p1', revision: 3, name: 'Reports', sources: [{ path: next.path, role: 'primary', access: 'read_write' }] }],
@@ -344,12 +372,7 @@ describe('SidebarProjectGroup cron run folding', () => {
     });
     renderGroup({
       group: {
-        key: 'project:p1',
-        name: 'code-agent',
-        path: '/repo/code-agent',
-        paths: ['/repo/code-agent'],
-        projectId: 'p1',
-        isUncategorized: false,
+        ...projectGroup(),
         sessions: [
           job('a-new', 'job-a', '周报最新', 10),
           job('b-new', 'job-b', '新闻最新', 9),
@@ -442,12 +465,7 @@ describe('SidebarProjectGroup cron run folding', () => {
     });
     renderGroup({
       group: {
-        key: 'project:p1',
-        name: 'code-agent',
-        path: '/repo/code-agent',
-        paths: ['/repo/code-agent'],
-        projectId: 'p1',
-        isUncategorized: false,
+        ...projectGroup(),
         sessions: [
           plain('plain-1', 15),
           plain('plain-2', 14),
@@ -502,12 +520,7 @@ describe('SidebarProjectGroup cron run folding', () => {
     }));
     const cronView = renderGroup({
       group: {
-        key: 'project:p1',
-        name: 'code-agent',
-        path: '/repo/code-agent',
-        paths: ['/repo/code-agent'],
-        projectId: 'p1',
-        isUncategorized: false,
+        ...projectGroup(),
         sessions: [
           ...plain,
           session('run-new', '[Schedule] Notes digest', 3),
@@ -539,12 +552,7 @@ describe('SidebarProjectGroup cron run folding', () => {
     });
     renderGroup({
       group: {
-        key: 'project:p1',
-        name: 'code-agent',
-        path: '/repo/code-agent',
-        paths: ['/repo/code-agent'],
-        projectId: 'p1',
-        isUncategorized: false,
+        ...projectGroup(),
         sessions: [
           job('a-new', 'job-a', '[Schedule] 周报', 10),
           job('a-old', 'job-a', '[Schedule] 周报', 9),
@@ -895,12 +903,7 @@ describe('SidebarSessionItem scheduled run terminal badge', () => {
 
     renderGroup({
       group: {
-        key: 'project:p1',
-        name: 'code-agent',
-        path: '/repo/code-agent',
-        paths: ['/repo/code-agent'],
-        projectId: 'p1',
-        isUncategorized: false,
+        ...projectGroup(),
         sessions: [completedCron, overwrittenIdleCron, failedCron, interruptedCron, manualCompleted],
         latestActivityAt: 10,
       },
@@ -929,12 +932,7 @@ describe('SidebarSessionItem scheduled run terminal badge', () => {
     });
     renderGroup({
       group: {
-        key: 'project:p1',
-        name: 'code-agent',
-        path: '/repo/code-agent',
-        paths: ['/repo/code-agent'],
-        projectId: 'p1',
-        isUncategorized: false,
+        ...projectGroup(),
         sessions: [{ ...session('cron-unresolved', '[Schedule] 周会行动项', 10), type: 'schedule', status: 'completed' }],
         latestActivityAt: 10,
       },
@@ -957,12 +955,7 @@ describe('SidebarSessionItem scheduled run terminal badge', () => {
     });
     renderGroup({
       group: {
-        key: 'project:p1',
-        name: 'code-agent',
-        path: '/repo/code-agent',
-        paths: ['/repo/code-agent'],
-        projectId: 'p1',
-        isUncategorized: false,
+        ...projectGroup(),
         sessions: [job('a-new', 10), job('a-old', 9)],
         latestActivityAt: 10,
       },

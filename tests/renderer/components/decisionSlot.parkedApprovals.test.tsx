@@ -132,6 +132,16 @@ describe('DecisionSlot persisted decisions after restart', () => {
     expect(api.invoke).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['zh', 'mcp__kdocs__sheet.update_range_data', '金山文档 / sheet.update_range_data'],
+    ['en', 'mcp__kdocs__sheet.update_range_data', 'Kingsoft Docs / sheet.update_range_data'],
+    ['zh', 'mcp__my-server__run', 'My Server / run'],
+  ] as const)('names a catalog connector as the catalog does (%s, %s)', async (language, tool, title) => {
+    useAppStore.setState({ language });
+    await open([row({ tool })]);
+    expect(screen.getByTestId('parked-approval-card').firstElementChild?.textContent).toBe(title);
+  });
+
   it('updates the preview when the ids have not changed', async () => {
     await open();
     api.list.mockResolvedValue([row({ argsPreview: 'rm notes/another-export.csv' })]);
