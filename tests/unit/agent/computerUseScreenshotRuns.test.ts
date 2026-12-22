@@ -460,6 +460,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
   };
 
   it.each(['unconfirmed zh context', 'background unconfirmed en context', 'missing status en context',
+    'structured static follow-up', 'background structured static follow-up', 'structured static partial', 'unknown with read',
     'two-line en', 'background two-line en', 'two-line zh', 'background two-line zh',
     'report wrong receipt', 'background report wrong receipt', 'report follow-up', 'background report follow-up',
     'background missing status zh context', 'unknown status zh context', 'background unknown status en context',
@@ -484,7 +485,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const call = (id: string, name: string, args: Record<string, unknown> = target) =>
       steps.push({ id, name: 'mcp__cua-driver__' + name, arguments: args });
     call('before', read);
-    call('write', 'click', ['unknown', 'result target'].includes(scenario) ? { pid: 101 } : target);
+    call('write', 'click', ['unknown', 'unknown with read', 'result target'].includes(scenario) ? { pid: 101 } : target);
     const titleOnly = scenario.endsWith('title only');
     const seen = scenario.endsWith('wrong receipt') || ['result target', 'already observed', 'missing declaration', 'wrong quote'].includes(scenario);
     const chineseTitle = scenario.endsWith(' zh context') || scenario.endsWith('uncertain context') || scenario.endsWith('positive context follow-up');
@@ -524,9 +525,10 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const follow = scenario.endsWith('follow-up');
     const expected = !seen && !['failed write', 'hand-back', 'cancel', 'forced'].includes(scenario);
     if (expected) steps.push('Done.');
-    if (follow || qualified || titleOnly || scenario === 'inconclusive') call('after', read);
+    if (follow || qualified || titleOnly || ['inconclusive', 'structured static partial', 'unknown with read'].includes(scenario)) call('after', read);
     steps.push(twoLine ? report + '\n' + unsupported
       : scenario === 'inconclusive' ? 'I cannot confirm.\n<!--neo-look:after|unconfirmed-->'
+      : ['structured static partial', 'unknown with read'].includes(scenario) ? answer
       : scenario === 'wrong quote' ? answer.replaceAll(confirm, 'The title is blue')
       : scenario.endsWith('repeated success') ? confirm + '.'
       : titleOnly ? confirm + '.\n<!--neo-look:after|confirmed|Weekly progress-->'
@@ -564,6 +566,12 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
         if (scenario === 'empty read' && id === 'after') return { toolCallId: id, success: true, output: '' };
         if (scenario.includes('structured') && tool === read) {
           // The native driver's shape after MCP flattening: element JSON, image placeholder, structured metadata.
+          if (scenario.includes('static')) {
+            const value = scenario.endsWith('partial') ? state + ' (pending)' : state;
+            const tree = '- [0] AXWindow "TextEdit"\n  - AXStaticText = "' + value + '"';
+            return { toolCallId: id, success: true, output: tree,
+              metadata: { mcpStructuredContent: { tree_markdown: tree, elements: [{ role: 'AXWindow', label: 'TextEdit' }] } } };
+          }
           const content = { snapshot_id: 'snapshot-' + id, screenshot_width: 200, screenshot_height: 100, elements: [
             { element_index: 1, element_token: id + '-1', role: 'AXWindow', label: 'Untitled — Edited' },
             { element_index: 2, element_token: id + '-2', role: 'AXTextArea', label: 'Document', value: state, parent_index: 1 },

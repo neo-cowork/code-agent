@@ -36,10 +36,19 @@ function target(call: ToolCall, result: ToolResult) {
 
 // Whole element values and labels of a structured window state; a plain-text state is one value.
 function observedValues(result: ToolResult, text: string): string[] {
-  const elements = record(result.metadata?.mcpStructuredContent).elements;
+  const { elements, tree_markdown: tree } = record(result.metadata?.mcpStructuredContent);
   if (!Array.isArray(elements)) return [text.replace(/^AX(?:TextArea|TextField|StaticText)[ \t]+/, '')];
-  return elements.flatMap(element => [record(element).value, record(element).label])
+  const values = elements.flatMap(element => [record(element).value, record(element).label])
     .filter((value): value is string => typeof value === 'string' && value.trim() !== '');
+  // Non-interactive static text can appear only in the native accessibility tree.
+  if (typeof tree === 'string') {
+    for (const row of tree.split('\n')) {
+      const match = /^\s*-\s+(?:\[\d+\]\s+)?AXStaticText\s+(?:=\s*)?(?:"([^"]+)"|\(([^()]+)\))(?:\s+\[.*\])?\s*$/.exec(row);
+      const value = match?.[1] ?? match?.[2];
+      if (value && text.includes(row.trim())) values.push(value);
+    }
+  }
+  return values;
 }
 
 export interface DesktopWrite {
