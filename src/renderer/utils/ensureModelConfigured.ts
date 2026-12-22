@@ -1,4 +1,5 @@
 import type { AppSettings, ModelProvider } from '@shared/contract';
+import type { ConversationEnvelope } from '@shared/contract/conversationEnvelope';
 import { DEFAULT_PROVIDER } from '@shared/constants';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { resolveConfiguredDefaultProvider } from '@shared/modelDefaults';
@@ -12,6 +13,7 @@ import { useAuthStore } from '../stores/authStore';
 import { createLogger } from './logger';
 import {
   isOfflineTransportError,
+  shouldHoldOfflineWebAttachment,
   OFFLINE_SEND_FAILED_CODE,
   OFFLINE_SEND_PENDING_CODE,
 } from './offlineSend';
@@ -110,6 +112,7 @@ export async function ensureModelConfiguredForSend(
   t: Translations,
   language: Language,
   currentSessionId: string | null,
+  existingChatSend?: ConversationEnvelope,
 ): Promise<PreSendModelReadiness> {
   try {
     const { settings, provider, configured } = await readModelReadiness(currentSessionId, { propagateOffline: true });
@@ -117,6 +120,7 @@ export async function ensureModelConfiguredForSend(
       notifyUnconfiguredModel(settings, provider, t, language, false);
       return 'unconfigured';
     }
+    if (existingChatSend && provider !== 'local' && shouldHoldOfflineWebAttachment(existingChatSend)) return 'offline';
     return 'ready';
   } catch (error) {
     if (isOfflineTransportError(error)) return 'offline';
