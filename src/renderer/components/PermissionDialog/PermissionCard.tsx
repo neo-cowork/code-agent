@@ -631,7 +631,7 @@ export function PermissionCard({
       testId="permission-card"
       className={scope?.category === 'mail' ? 'w-full animate-slideUp [overflow-wrap:anywhere]' : 'w-full animate-slideUp'}
       pinActions
-      tone={safeDefaultDeny && !editable ? 'danger' : 'amber'}
+      tone={safeDefaultDeny && !editable && (described.kind !== 'shell' || showDangerBadge || faceConsequence) ? 'danger' : 'amber'}
       icon={icon}
       title={formatApprovalText(read?.title ?? title, pathContext)}
       headerEnd={headerEnd}

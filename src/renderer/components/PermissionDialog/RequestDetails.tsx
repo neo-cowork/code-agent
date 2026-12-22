@@ -268,15 +268,18 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
 
       {/* 命令 */}
       {details.command && (
-        <DetailItem
-          key={`command-${request.id}`}
-          label={labels.detailCommand}
-          value={details.command}
-          pathContext={resolvedPathContext}
-          isCode
-          isDangerous={isSafeDefaultDeny(request)}
-          collapsible={type === 'command' && !(isDangerousRequestShape(request) || isSafeDefaultDeny(request))}
-        />
+        <details key={request.id} className="text-xs text-zinc-400" data-testid="permission-command-details">
+          <summary className="cursor-pointer py-1 hover:text-zinc-200">{labels.commandDetails}</summary>
+          <DetailItem
+            key={`command-${request.id}`}
+            label={labels.detailCommand}
+            value={details.command}
+            pathContext={resolvedPathContext}
+            isCode
+            isDangerous={isSafeDefaultDeny(request)}
+            collapsible={type === 'command' && !(isDangerousRequestShape(request) || isSafeDefaultDeny(request))}
+          />
+        </details>
       )}
 
       {/* 沙盒正常生效不用说，只在没有生效时提醒。 */}

@@ -172,7 +172,7 @@ export function isDangerousRequestShape(request: PermissionRequest): boolean {
     || (request.type === 'command' && isDangerousCommand(request.details.command));
 }
 
-/** 高危命令：卡面必须让人看见命令本身与危险标识，不能藏进折叠详情。 */
+/** 高危命令：卡面保留风险后果和危险标识，命令原文可展开核对。 */
 export function isHighRiskCommandRequest(request: PermissionRequest): boolean {
   const risk = request.details.commandRiskLevel;
   return request.type === 'dangerous_command'
@@ -313,8 +313,17 @@ export function permissionSummary(request: PermissionRequest, t: Translations, l
         ? p.questionFileDelete.replace('{target}', `${compactTarget}${qualifier}`)
         : (actionObjectQuestion(request, t, language) ?? p.questionFallback);
     case 'command':
-    case 'dangerous_command':
+    case 'dangerous_command': {
+      const { command, description } = request.details;
+      if (command && request.tool.toLowerCase() === 'bash' && !isHighRiskCommandRequest(request)) {
+        const purpose = description && sanitizeObjectLabel(description);
+        if (purpose && !command.includes(purpose) && !description.includes(command) && !/[\n`{};]/u.test(description)) {
+          return p.commandPurpose.replace('{purpose}', () => purpose);
+        }
+        if (/^\s*(?:node|python3?|ruby)\s/u.test(command)) return p.commandScript;
+      }
       return p.questionCommand;
+    }
     case 'network': {
       // N-HTTPREQ-CONNECTOR-CARD-DISCLOSE：连接器令牌写不是普通「访问 URL」——请求会以
       // 用户已连接应用的身份发出，问句必须点名连接器与「以你的身份」，URL 详情交给披露块。

@@ -16,6 +16,15 @@ import {
 describe('ConfirmationGate', () => {
   let gate: ConfirmationGate;
 
+  it('distinguishes a JavaScript regexp terminator from output redirection', () => {
+    const command = String.raw`node -e 'html.match(/<script>([\s\S]*?)<\/script>/)[1]'`;
+    const risk = (value: string) => gate.assessRiskLevel('Bash', { command: value });
+    expect(risk(command)).toBe('medium');
+    expect(risk(command + ' > /tmp/report')).toBe('high');
+    expect(risk("sh -c 'echo output >/tmp/report'")).toBe('high');
+    expect(risk("node -e 'run(\"sudo chmod 777 /tmp/file\")'")).toBe('high');
+  });
+
   beforeEach(() => {
     resetConfirmationGate();
     gate = new ConfirmationGate();

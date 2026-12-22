@@ -5,6 +5,7 @@
 // 写操作前展示 before/after 预览 + 确认对话框，策略可配置。
 // 复用现有 requestPermission 回调，扩展 PermissionRequest 类型。
 
+import { commandEffects } from '../../shared/security/commandEffects';
 import { catalogConnectorToolPhrase } from '../../shared/utils/catalogConnectorToolLabel';
 import * as Diff from 'diff';
 import type {
@@ -58,18 +59,6 @@ const DANGEROUS_TOOLS = new Set([
   'calendar_delete_event',
   'reminders_delete',
 ]);
-
-// 高风险 bash 命令模式
-const HIGH_RISK_PATTERNS = [
-  /git\s+(push|reset|rebase|merge)/,
-  /sudo\s/,
-  /chmod\s/,
-  /chown\s/,
-  /mv\s.*\//,
-  />\s*\//,
-  /npm\s+(publish|deprecate)/,
-  /docker\s+(rm|rmi|stop|kill)/,
-];
 
 function normalizeString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -441,7 +430,7 @@ export class ConfirmationGate {
       if (
         canonical.parsingFailed
         || hasRmRecursiveOrForce(canonical.command)
-        || HIGH_RISK_PATTERNS.some(p => p.test(canonical.command))
+        || commandEffects(canonical.command, command).length > 0
       ) {
         return 'high';
       }
