@@ -130,3 +130,31 @@ describe('English lane terminology', () => {
     expect(detectReplyEgressLeaks(reply).categories).not.toContain('mechanism_talk');
   });
 });
+
+describe('FB-4264 sentence language', () => {
+  it.each([
+    'The task for 王女士 is still running, so nothing is stuck.',
+    'It shows as 进行中, which means it is still running.',
+    'I translated 《小王子》 and the export is running now.',
+    '王女士 accepted the invitation, so I moved the meeting to Friday.',
+    'Open File Explorer to see 海报.pdf.',
+    'The export of 「本季度全公司各部门重点项目执行进展与下季度行动计划」 is running.',
+    'The export of `本季度全公司各部门重点项目执行进展` is running.',
+    '王女士 is in the fast lane.',
+    '翻译已经开始。The export is running.',
+  ])('keeps English prose: %s', (reply) => {
+    expect(detectReplyEgressLeaks(reply).categories).not.toContain('mechanism_talk');
+  });
+
+  it.each([
+    ['任务已经 accepted，稍后返回结果', 'accepted'],
+    ['Weekly Report 还在 running', 'running'],
+    ['lane 已满', 'lane'],
+    ['状态是「running」', 'running'],
+    ['I have already finished the first part of the report. 任务还在 running。', 'running'],
+  ])('flags jargon within its own sentence: %s', (reply, token) => {
+    const result = detectReplyEgressLeaks(reply);
+    expect(result.categories).toContain('mechanism_talk');
+    expect(result.matchedTokens).toContain(token);
+  });
+});

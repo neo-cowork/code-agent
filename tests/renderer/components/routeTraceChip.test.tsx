@@ -114,20 +114,21 @@ describe('RouteTraceChip', () => {
     expect(html).toContain('不代表模型质量评分');
 	    expect(html).toContain('MCP');
     expect(html).toContain('github');
-    expect(html).toContain('本地估算少占 128 tokens 上下文');
+    expect(html).toContain('工具说明约占 128 个词元');
     expect(html).toContain('本地工具规格估算');
-    expect(html).toContain('字段 name/description/inputSchema');
+    expect(html).toContain('名称/说明/参数');
     expect(html).toContain('预览 3 个');
     expect(html).toContain('服务商用量');
-    expect(html).toContain('输入 1200 / 输出 80 tokens');
+    expect(html).toContain('输入 1200 / 输出 80 个词元');
     expect(html).toContain('合计 1280');
-    expect(html).toContain('上下文少占=本地估算');
+    expect(html).toContain('工具说明=本地估算');
     expect(html).toContain('用量=服务商用量');
     expect(html).toContain('无服务商回传的节省量');
-    expect(html).toContain('节省量是工具规格少占上下文的本地估算');
+    expect(html).toContain('工具说明的估算大小不等同服务商账单节省');
     expect(html).toContain('不等同服务商账单节省');
     expect(html).toContain('真实账单以服务商用量为准');
-    // host 原串仍是英文工程词，渲染层必须映射掉
+    expect(html).not.toContain('少占');
+    expect(html).not.toContain('inputSchema');
     expect(html).not.toContain('provider usage');
     expect(html).not.toContain('saved tokens');
 	  });
@@ -182,11 +183,12 @@ describe('RouteTraceChip', () => {
 	      }),
 	    );
 
-	    expect(html).toContain('服务商回传节省 42 tokens');
-	    expect(html).toContain('服务商回传的节省量');
+	    expect(html).toContain('服务商回传节省 42 个词元');
+	    expect(html).toContain('旧记录未确认是否提供');
+        expect(html).not.toContain('programmatic tool');
 	    expect(html).toContain('节省=服务商回传');
 	    expect(html).toContain('服务商已回传节省量');
-	    expect(html).toContain('输入 500 / 输出 50 tokens');
+	    expect(html).toContain('输入 500 / 输出 50 个词元');
 	    expect(html).not.toContain('不等同服务商账单节省');
 	  });
 
@@ -472,5 +474,40 @@ describe('RouteTraceChip', () => {
     // server id 不上屏：cua-driver → 「电脑操作」（与右栏 MCP 行同词），已知 server → 友好名
     expect(html).toContain('2 个外部工具 · 电脑操作, Exa');
     expect(html).not.toContain('cua-driver');
+  });
+});
+
+describe.each(['zh', 'en'] as const)('programmatic evidence %s', language => {
+  it('separates offered, selected and completed from usage, estimates and old records', () => {
+    useAppStore.setState({ language });
+    const zh = language === 'zh';
+    const show = (programmaticEvidence?: { workflowExperiment: boolean; selected?: boolean; succeeded?: boolean }) => {
+      const { getByTestId, unmount } = render(<RouteTraceChip defaultExpanded defaultDiagnosticsExpanded decision={{
+        requestedProvider: 'test', requestedModel: 'source', resolvedProvider: 'test', resolvedModel: 'target',
+        role: null, billingMode: 'unknown', fallbackFrom: null, reason: 'strategy-main',
+        toolStrategy: {
+          visibleToolCount: 5, mcpToolCount: 0, programmaticToolCalling: 'available', programmaticToolCount: 2,
+          programmaticEvidence,
+          tokenSavings: {
+            status: 'estimated', savedTokens: 45,
+            providerUsage: { source: 'model-response-usage', inputTokens: 80, outputTokens: 17 },
+          },
+        },
+      }} />);
+      const panel = getByTestId('route-tool-diagnostics');
+      const text = panel.textContent;
+      expect(panel.firstElementChild?.textContent).not.toMatch(/45|80|17|节省|saved/i);
+      unmount();
+      return text;
+    };
+    expect(show()).toContain(zh ? '旧记录未确认' : 'Availability unknown');
+    const offered = show({ workflowExperiment: false });
+    expect(offered).toContain(zh ? '可调用 2 个工具' : '2 callable tools');
+    expect(offered).toContain(zh ? '输入 80 / 输出 17' : '80 input / 17 output');
+    expect(offered).toContain(zh ? '工具说明约占 45' : 'definitions take about 45');
+    expect(offered).not.toMatch(/已选择|成功|节省|Selected|Succeeded|saved/i);
+    expect(show({ workflowExperiment: false, selected: true })).toContain(zh ? '已选择' : 'Selected');
+    expect(show({ workflowExperiment: false, selected: true, succeeded: false })).toContain(zh ? '未成功' : 'Failed');
+    expect(show({ workflowExperiment: false, selected: true, succeeded: true })).toContain(zh ? '已成功' : 'Succeeded');
   });
 });
