@@ -485,14 +485,14 @@ function isFunctionWord(word: string): boolean {
   return FUNCTION_WORDS.has(word.toLowerCase());
 }
 
-/** 无空格（中文）不算碎片。有空格时，停在功能词上或实词不足两个，侧栏读起来像半截。 */
+/** 无空格（中文）不算碎片。有空格时，停在功能词或裸数字上或实词不足两个，侧栏读起来像半截。 */
 function isTitleFragment(title: string): boolean {
   if (!title.includes(' ')) return false;
   const words = title.split(' ').filter((word) => word.length > 0);
   const last = words[words.length - 1];
   if (!last) return false;
   const contentWords = words.filter((word) => !isFunctionWord(word)).length;
-  return isFunctionWord(last) || contentWords < 2;
+  return isFunctionWord(last) || /^\d+(?:[.,]\d+)*%?$/.test(last) || contentWords < 2;
 }
 
 /**
