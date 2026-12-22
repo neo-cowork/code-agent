@@ -436,7 +436,7 @@ it.each(['没有遗漏，已写好 `周报.md`。', '无法更好了，新周报
   expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
 });
 
-it.each(listings)('reads English sentences one by one (%s listing)', async (...listing) => {
+it.each(listings.map((listing) => ({ listing })))('reads English sentences one by one ($listing.0 listing)', async ({ listing }) => {
   writeFileSync(join(workingDirectory, 'weekly.md'), '# Weekly report\nSales were 180k.');
   const earlier = await listed(request, 'Created `weekly.md`. Previously created `周报.md`.', listing);
   expect(earlier.action).toBe('pass');
