@@ -76,8 +76,11 @@ function SessionSkillDraftNotifications({ sessionId }: { sessionId: string }) {
       // Live draft notifications remain available if the queue cannot be listed.
     });
     refresh();
+    const enabled = (event: Event) => setDrafts(prev => prev.filter(d => d.id !== (event as CustomEvent).detail));
+    window.addEventListener('demo-enabled', enabled);
     window.addEventListener('demo-draft-saved', refresh);
     return () => {
+      window.removeEventListener('demo-enabled', enabled);
       window.removeEventListener('demo-draft-saved', refresh);
       active = false;
       unsubscribe?.();
@@ -145,16 +148,13 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
   };
 
   const handleConfirm = async (draftId: string) => {
-    if (drafts.some(draft => draft.id === draftId && draft.origin === 'demonstration')) {
-      toast.info(copy.trial);
-      return;
-    }
+    const demonstration = drafts.some(draft => draft.id === draftId && draft.origin === 'demonstration');
     setBusyId(draftId);
     try {
       const result = await ipcService.invoke(SKILL_CHANNELS.DRAFT_CONFIRM, draftId);
       if (result?.success) {
         onResolved(draftId);
-        toast.success(s.savedToast);
+        toast.success(demonstration ? copy.enabled : s.savedToast);
       } else {
         toast.error(result?.error === 'DEMO_TRIAL_REQUIRED' ? copy.trial : s.acceptFailedToast);
       }
@@ -189,7 +189,7 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
       <div className="flex items-center gap-2 mb-1">
         <FlaskConical className="w-4 h-4 text-badge-info flex-shrink-0" />
         <span className="text-xs text-badge-info flex-1">
-          {drafts.every(draft => draft.origin === 'demonstration') ? copy.trial : interpolatePlural(s.banner, drafts.length)}
+          {drafts.every(draft => draft.origin === 'demonstration') ? copy.review : interpolatePlural(s.banner, drafts.length)}
         </span>
         <Button variant="ghost" size="sm" type="button" onClick={onDismiss} title={s.laterTitle} aria-label={s.laterTitle}>
           <X className="w-3.5 h-3.5" />

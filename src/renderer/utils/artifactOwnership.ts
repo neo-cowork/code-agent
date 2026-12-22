@@ -1,3 +1,4 @@
+import { isInternalMemoryPath } from './internalMemoryPath';
 import type { TraceTurn } from '@shared/contract/trace';
 import {
   collectToolArtifactsFromMetadata,
@@ -100,7 +101,7 @@ export function buildArtifactOwnershipItems(
   };
 
   const addItem = (item: TurnArtifactOwnershipItem, dedupeKey: string) => {
-    if (isAbsentFileItem(item)) return;
+    if (isInternalMemoryPath(item.path) || isAbsentFileItem(item)) return;
     const existingIndex = itemIndexByKey.get(dedupeKey);
     if (existingIndex !== undefined) {
       const existing = items[existingIndex];
