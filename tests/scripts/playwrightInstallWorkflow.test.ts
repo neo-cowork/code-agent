@@ -22,6 +22,7 @@ type WorkflowJob = {
 };
 
 type WorkflowFile = {
+  on?: string | string[] | Record<string, unknown>;
   jobs?: Record<string, WorkflowJob>;
 };
 
@@ -378,4 +379,29 @@ exit "\${codes[attempt-1]}"`,
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+it('disables automatic npm caching in CI jobs without a root npm ci', () => {
+  const offenders: string[] = [];
+  for (const file of workflowPaths()) {
+    const { on, jobs } = loadWorkflow(file);
+    const triggers = typeof on === 'string' ? [on] : Array.isArray(on) ? on : Object.keys(on ?? {});
+    if (!triggers.some((event) => ['push', 'pull_request', 'merge_group'].includes(event))) continue;
+    for (const [name, { steps = [] }] of Object.entries(jobs ?? {})) {
+      // This workflow watches its own path. Editing it triggers a production deploy.
+      if (path.basename(file) === 'vercel-control-plane.yml' && name === 'deploy') continue;
+      const installsRoot = steps.some(({ run }) => typeof run === 'string' &&
+        run.replace(/\\\r?\n/g, ' ').split(/[\n;&|]/).some((command) =>
+          /^\s*(?:if\s+)?(?:timeout\s+\d+\s+)?npm\s+ci(?:\s|$)/.test(command) &&
+          !/\s--prefix(?:=|\s|$)/.test(command)));
+      if (installsRoot) continue;
+      for (const step of steps) {
+        const version = /^actions\/setup-node@v(\d+)\b/.exec(String(step.uses));
+        if (version && Number(version[1]) >= 5 && step.with?.['package-manager-cache'] !== false) {
+          offenders.push(`${path.basename(file)}: ${name}`);
+        }
+      }
+    }
+  }
+  expect(offenders, offenders.join('\n')).toEqual([]);
 });
