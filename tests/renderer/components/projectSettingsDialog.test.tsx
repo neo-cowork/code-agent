@@ -226,7 +226,7 @@ describe('ProjectSettingsDialog', () => {
   it('renders English copy and adds an Additional Source as read-only by default', async () => {
     render(<><ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} /><ConfirmPromptHost /></>);
 
-    const dialog = await screen.findByRole('dialog', { name: 'Edit project' });
+    const dialog = await screen.findByRole('dialog', { name: 'Edit space' });
     expect(dialog.parentElement).toBe(document.body);
     fireEvent.click(screen.getByRole('button', { name: /Add folder/i }));
 
@@ -257,7 +257,7 @@ describe('ProjectSettingsDialog', () => {
     await screen.findByRole('dialog', { name: en.sidebarProject.settings.title }).catch(
       () => screen.findByRole('dialog', { name: zh.sidebarProject.settings.title }),
     );
-    const name = screen.getByLabelText(mocks.language.value === 'zh' ? zh.sidebarProject.settings.name : 'Project name') as HTMLInputElement;
+    const name = screen.getByLabelText(mocks.language.value === 'zh' ? zh.sidebarProject.settings.name : 'Space name') as HTMLInputElement;
     fireEvent.change(name, { target: { value: 'Neo changed' } });
     fireEvent.click(screen.getByRole('button', { name: mocks.language.value === 'zh' ? zh.sidebarProject.settings.save : 'Save' }));
     const alert = await screen.findByRole('alert');
@@ -335,7 +335,7 @@ describe('ProjectSettingsDialog', () => {
   it('saves with exactly one updateProject call (no separate Source writes before Save)', async () => {
     mocks.updateProject.mockResolvedValueOnce(detail());
     render(<ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} />);
-    await screen.findByRole('dialog', { name: 'Edit project' });
+    await screen.findByRole('dialog', { name: 'Edit space' });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mocks.updateProject).toHaveBeenCalledTimes(1));
     expect(mocks.invokeDomain).not.toHaveBeenCalled();
@@ -344,7 +344,7 @@ describe('ProjectSettingsDialog', () => {
   it('accepts an explicit Source path in web mode', async () => {
     mocks.isWebMode.mockReturnValue(true);
     render(<ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} />);
-    await screen.findByRole('dialog', { name: 'Edit project' });
+    await screen.findByRole('dialog', { name: 'Edit space' });
 
     fireEvent.change(screen.getByLabelText('Folder path'), {
       target: { value: '/repo/web-docs' },

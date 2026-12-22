@@ -189,7 +189,9 @@ describe('RouteTraceChip diagnostics fold', () => {
     fireEvent.click(screen.getByTestId('route-trace-diagnostics-toggle'));
     const panel = screen.getByTestId('route-trace-diagnostics');
     expect(panel.textContent).toMatch(/provider/i);
-    expect(panel.textContent).toMatch(/token/i);
+    expect(before).not.toContain('工具说明约占');
+    expect(panel.textContent).toContain('工具说明约占 128 个词元');
+    expect(panel.textContent).not.toContain('少占');
     expect(panel.textContent).toContain("地址 https://relay.example/v1");
     expect(panel.textContent).toMatch(/stream-json/i);
   });

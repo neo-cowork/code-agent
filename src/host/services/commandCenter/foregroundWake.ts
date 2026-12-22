@@ -1,3 +1,4 @@
+import { composedDeck, pptSampleReport } from './pptSample';
 import type { AgentEvent, Message, TaskProgressData } from '../../../shared/contract';
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
 import {
@@ -20,7 +21,7 @@ import { getPermissionModeManager } from '../../permissions/modes';
 import { getTaskManager } from '../../task/TaskManager';
 import { releaseFailedChildWithoutWake } from '../../session/backgroundSettlementHold';
 import { withBackgroundCompletionWake } from '../../task/backgroundCompletionWakeScope';
-import { moveWithheldCompletionNotice, settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
+import { moveWithheldCompletionNotice, reportedCompletionHelpers, settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
 import { truncateObserveText } from '../../tools/observeModeGate';
 import { withSessionCommandCenterBrain } from '../../app/sessionCommandCenterBrain';
 import { getDatabase } from '../core/databaseService';
@@ -38,9 +39,11 @@ import { BROWSER_CAPACITY_WAIT_REPLY } from '../../../shared/constants/circuitBr
 import { getReapedSystemPromptReply } from '../../../shared/i18n/sessionTaskSlot';
 import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../shared/i18n/sessionTaskClosingCopy';
 import { formatDeleteCompleteReply } from '../../../shared/i18n/deleteIncomplete';
+import { formatPptComposedReply } from '../../../shared/i18n/pptComposedReply';
 import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
 import { withTurnCorrelation } from '../../session/assistantCorrelation';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
+import { browserFormReply } from '../../../shared/i18n/sessionTaskDeliveryFailure';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 import { WAKE_NOOP_TOOL_NAME } from '../../../shared/constants/agent';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
@@ -259,7 +262,8 @@ function wakePrompt(task: SessionCommandTask, status: Extract<WakeStatus, 'compl
   // 用户绕过团长直接给这个任务补过话（N-SUBAGENT-INPUT）：收工汇总要知道，免得漏掉用户改过的要求
   const supplement = task.userInputCount ? `期间用户直接给它补了 ${task.userInputCount} 句。` : '';
   // resultText 优先：240 字 summary 会截断「改走 Bash curl 审批」这类可执行提示（FB-577）
-  const resultText = task.resultText ?? task.summary ?? task.detail ?? '无摘要';
+  const resultText = (task.resultText ?? task.summary ?? task.detail ?? '无摘要')
+    + (status === 'completed' ? pptSampleReport(task) : '');
   // 宿主判了失败（如写文件没成功），摘要却是任务自己写的「已保存」：唤醒轮曾照摘要说成「已完成」，与任务卡的「已失败」打架
   const failedRule = status === 'failed'
     ? '结局以「已失败」为准：摘要是任务自己写的，即使里面说已完成或已保存，汇报时也要说明这个任务没有完成，不要说成已完成。'
@@ -267,6 +271,13 @@ function wakePrompt(task: SessionCommandTask, status: Extract<WakeStatus, 'compl
   // 摘要带「没有完成任何实际操作」的提示句时，唤醒轮真机上 6 次里有 1 次丢掉它，把编造的输出当成真跑过转述
   const unverifiedRule = Object.values(SESSION_TASK_UNVERIFIED_REPORT_LEAD).some((lead) => resultText.startsWith(lead))
     ? '摘要开头说明了这个任务没有完成任何实际操作：除非任务本来就只要一段文字，否则里面写的执行过程、输出和结果都不能当真，汇报时先说明这件事没有真的做，不要转述成已经做了。'
+    : '';
+  // Preserve requested page details (e.g. a confirmation number) from the task summary.
+  const formRule = status === 'completed' && task.browserFormReceipt
+    ? (task.browserFormReceipt === 'verified'
+      ? '本次表单已提交，页面已确认该表单目标。'
+      : '本次已发送表单数据，但未核实最终结果，不能报告成功。')
+      + '不要再次提交或建议重提。保留用户要求的页面结果，不复述输入值、工具名或内部标识。'
     : '';
   const approvalRule = '本通知不提供审批统计，子任务自身也看不到是否弹过确认卡（摘要里若有审批说法切勿采信）；除结果已明确写出的停止原因外，汇报时不要对是否请求过审批、是否获批或由谁批准做任何说法，即使原消息问及审批也只汇报实际动作与产出。';
   // 汇总模型看不到子任务里的工具结果，也看不到用户用的是哪种客户端（桌面版能给新对话选文件夹，
@@ -278,9 +289,9 @@ function wakePrompt(task: SessionCommandTask, status: Extract<WakeStatus, 'compl
   // 还让用户重发文件或重新告知文件夹位置。
   const pathRule = '结果摘要里的文件位置常是省略前缀的简写：核对成品前先按派单时或用户消息里给过的完整路径补全，不要按当前工作目录找不到就下结论；';
   if (task.resultDisplayText !== undefined) {
-    return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}\n${failedRule}${unverifiedRule}${supplement}${approvalRule}`;
+    return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}\n${failedRule}${unverifiedRule}${supplement}${formRule}${approvalRule}`;
   }
-  return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}。${failedRule}${unverifiedRule}${supplement}${approvalRule}没有成功时，只说哪一步没做成、下一步怎么做，用用户的语言；${nextStepRule}${pathRule}不要写退出码，也不要照抄英文报错原文。用户自己写过的命令可以点名。汇报时不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径；改动在分支里时只写分支名。`;
+  return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}。${failedRule}${unverifiedRule}${supplement}${formRule}${approvalRule}没有成功时，只说哪一步没做成、下一步怎么做，用用户的语言；${nextStepRule}${pathRule}不要写退出码，也不要照抄英文报错原文。用户自己写过的命令可以点名。汇报时不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径；改动在分支里时只写分支名。`;
 }
 
 export function createForegroundWake(
@@ -391,13 +402,13 @@ export function createForegroundWake(
       // flush 等待 loadSession 时可能已来了更新的结果；保留「最新一次」的既有语义。
       clearPendingTimer(resumedPending);
       resumedPending.flushing = false;
-      moveWithheldCompletionNotice(task.id, existing.task.id);
+      moveWithheldCompletionNotice(task.id, existing.task.id, status === 'completed' ? task.shortName : undefined);
       pending = existing;
     } else {
       if (existing) {
         dropPending(existing);
         releaseFailedChildWithoutWake(existing.task.sessionId, existing.task.id);
-        moveWithheldCompletionNotice(existing.task.id, task.id);
+        moveWithheldCompletionNotice(existing.task.id, task.id, existing.status === 'completed' ? existing.task.shortName : undefined);
       }
       pending = resumedPending ?? {
         task,
@@ -693,6 +704,19 @@ export function createForegroundWake(
         return detectMessageLanguage(extractUserRequest(userRequest?.content ?? task.prompt))
           ?? resolveSessionTaskResultLocale();
       };
+      if (status === 'failed' && task.browserFormInterrupted && task.browserFormReceipt && !task.leftoverPaths) {
+        const content = browserFormReply[resolveFixedReplyLocale()][task.browserFormReceipt];
+        await manager.deliverForegroundReply(sessionId, {
+          id: `session-form-receipt-${task.id}`,
+          role: 'assistant',
+          content,
+          timestamp: Date.now(),
+          ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
+        });
+        turnRan = true;
+        noticeReason = 'wake_fixed_reply';
+        return;
+      }
       if (status === 'failed' && (task.verdict === 'browser_capacity' || task.reapedAtSystemPrompt)) {
         const locale = resolveFixedReplyLocale();
         const capacity = task.verdict === 'browser_capacity';
@@ -723,6 +747,21 @@ export function createForegroundWake(
           timestamp: Date.now(),
           ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
         });
+        turnRan = true;
+        noticeReason = 'wake_fixed_reply';
+        return;
+      }
+      // The foreground still holds its drafted file name and page list: the host states what the delivered deck holds.
+      const deck = status === 'completed' ? await composedDeck(task) : undefined;
+      if (deck) {
+        await manager.deliverForegroundReply(sessionId, {
+          id: `session-ppt-composed-${task.id}`,
+          role: 'assistant',
+          content: formatPptComposedReply(resolveFixedReplyLocale(), deck),
+          timestamp: Date.now(),
+          ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
+        });
+        dependencies.logger.info('Foreground wake delivered the composed PPT', { sessionId, taskId: task.id, slides: deck.titles.length });
         turnRan = true;
         noticeReason = 'wake_fixed_reply';
         return;
@@ -794,8 +833,10 @@ export function createForegroundWake(
           && !message.toolCalls?.length) reportedToUser = true;
       });
       try {
+        const helpers = status === 'completed' ? reportedCompletionHelpers(sessionId, task.id, task.shortName) : undefined;
         await withBackgroundCompletionWake(sessionId, () =>
-          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)), status === 'failed', task.id);
+          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)),
+        status === 'failed', task.id, helpers);
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;

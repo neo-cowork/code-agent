@@ -1,7 +1,8 @@
+import './runtime/browser/smokeHostBundle';
 import { executeHooks } from '../../../src/host/hooks/hookExecutionEngine';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setProtocolToolRegistryPort } from '../../../src/host/tools/protocolToolRegistration';
-import type { ToolCall, ToolResult } from '../../../src/shared/contract';
+import type { Message, ToolCall, ToolResult } from '../../../src/shared/contract';
 import { ToolExecutionEngine } from '../../../src/host/agent/runtime/toolExecutionEngine';
 import { AntiPatternDetector } from '../../../src/host/agent/antiPattern/detector';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
@@ -10,7 +11,6 @@ import { fileReadTracker } from '../../../src/host/tools/fileReadTracker';
 import { mkdtemp, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
-import type { Message } from '../../../src/shared/contract';
 import { ControlState } from '../../../src/host/agent/runtime/controlState';
 import { ContextHealthState } from '../../../src/host/agent/runtime/contextHealthState';
 import { RunStatsState } from '../../../src/host/agent/runtime/runStatsState';

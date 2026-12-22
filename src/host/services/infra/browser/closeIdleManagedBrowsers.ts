@@ -20,31 +20,36 @@ function collectIdleManagedBrowsers(bundledCloses?: Map<string, Promise<void>>) 
   let closed = 0;
   const skipped: SkippedBrowser[] = [];
   for (const { key, service, inUse } of browserPool.managedServices()) {
-    const guards: InUseGuard[] = [];
-    if (inUse) guards.push('pool-in-use');
-    if (hasManagedBrowserActivity(service)) guards.push('activity');
-    if (service.isLeaseInUse()) guards.push('lease');
-    const [guard] = guards;
-    if (guard) {
-      const bindingKinds = guards.includes('lease')
-        ? getManagedBrowserProviderAdapter().getLeaseBindingKinds(service)
-        : undefined;
-      skipped.push({ key, reason: guard, guards, ...(bindingKinds && { bindingKinds }) });
-      continue;
-    }
-    const outcome = service.terminateIdleManagedProcess();
-    if (outcome === 'terminated') {
-      closed += 1;
-      continue;
-    }
-    if (outcome === 'no-managed-process' && bundledCloses) {
-      const closing = service.closeIdleBundledBrowser();
-      if (closing) {
-        bundledCloses.set(key, closing);
+    try {
+      const guards: InUseGuard[] = [];
+      if (inUse) guards.push('pool-in-use');
+      if (hasManagedBrowserActivity(service)) guards.push('activity');
+      if (service.isLeaseInUse()) guards.push('lease');
+      const [guard] = guards;
+      if (guard) {
+        const bindingKinds = guards.includes('lease')
+          ? getManagedBrowserProviderAdapter().getLeaseBindingKinds(service)
+          : undefined;
+        skipped.push({ key, reason: guard, guards, ...(bindingKinds && { bindingKinds }) });
         continue;
       }
+      const outcome = service.terminateIdleManagedProcess();
+      if (outcome === 'terminated') {
+        closed += 1;
+        continue;
+      }
+      if (outcome === 'no-managed-process' && bundledCloses) {
+        const closing = service.closeIdleBundledBrowser();
+        if (closing) {
+          bundledCloses.set(key, closing);
+          continue;
+        }
+      }
+      skipped.push({ key, reason: outcome === 'in-use' ? 'lease' : outcome });
+    } catch (error) {
+      skipped.push({ key, reason: 'close-failed' });
+      logger.warn('Failed to close idle managed browser', { key, error });
     }
-    skipped.push({ key, reason: outcome === 'in-use' ? 'lease' : outcome });
   }
   return { closed, skipped };
 }
@@ -62,7 +67,11 @@ export function closeIdleManagedBrowsers(reason: CloseReason) {
 
 /** Release panel runs, then wait for Playwright-owned Chromium before the daemon rechecks exit. */
 export async function closeDetachedManagedBrowsers(reason: 'shell-exit-resident' | 'residency-idle') {
-  await getUserBrowserLinkService().endAll('shell-exit');
+  try {
+    await getUserBrowserLinkService().endAll('shell-exit');
+  } catch (error) {
+    logger.warn('Failed to release browser panels on shell exit', { error });
+  }
   const bundledCloses = new Map<string, Promise<void>>();
   const result = collectIdleManagedBrowsers(bundledCloses);
   await Promise.all(Array.from(bundledCloses, async ([key, closing]) => {

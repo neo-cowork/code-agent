@@ -53,7 +53,7 @@ import {
   resolveBrowserJevStep,
 } from '../../agent/runtime/browser/jevBrowserStep';
 import type { JevPageAssertion } from '../../agent/runtime/browser/jevBrowserAssertions';
-import { browserJevStepDescriptionSuffix, withBrowserJevStepActionEnum } from '../../../shared/constants/jevQuestions';
+import { browserJevAssertionsSchema, browserJevStepDescriptionSuffix, withBrowserJevStepActionEnum } from '../../../shared/constants/jevQuestions';
 
 const logger = createLogger('BrowserAction', { lane: 'browser' });
 
@@ -310,11 +310,7 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
         type: 'string',
         description: 'Natural-language goal for execute_goal',
       },
-      assertions: {
-        type: 'array',
-        items: { type: 'object', additionalProperties: true },
-        description: 'Optional frozen gold assertions for execute_goal',
-      },
+      assertions: browserJevAssertionsSchema,
       jevBudgetUsd: {
         type: 'number',
         description: 'Optional per-task Jev USD budget for execute_goal',

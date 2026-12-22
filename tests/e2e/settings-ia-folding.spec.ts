@@ -4,11 +4,12 @@
 //
 // 验证：
 //   1. 默认 5 组 + 「高级」组头可见，组序正确
-//   2. 「高级」默认折叠：agentEngine/MCP/插件/Hook 不渲染
-//   3. 点组头展开：技术项出现且可点入（普通用户可自行配置）
+//   2. 「高级」默认折叠：agentEngine/MCP/插件/自动规则 不渲染
+//   3. 点组头展开：技术项出现且可点入
 //   4. 再点收起
 // ============================================================================
 
+import { dismissFirstRunDialogs } from './firstRunDialogs';
 import { test, expect, type Page } from './fixtures/axeTest';
 
 test.setTimeout(60_000);
@@ -22,6 +23,7 @@ async function openSettings(page: Page) {
   await page.goto('/');
   await expect(page.locator('.h-screen')).toBeVisible({ timeout: 15_000 });
 
+  await dismissFirstRunDialogs(page);
   await page.keyboard.press('ControlOrMeta+Comma');
   const settingsDialog = page.getByRole('dialog', { name: '设置' });
   await expect(settingsDialog).toBeVisible({ timeout: 10_000 });
@@ -30,7 +32,7 @@ async function openSettings(page: Page) {
 }
 
 test('设置侧栏默认 5 组 + 高级组折叠', async ({ page }) => {
-  const { dialog, nav } = await openSettings(page);
+  const { nav } = await openSettings(page);
 
   for (const label of ['模型与能力', '基础偏好', '工作与协作', '记忆与隐私', '系统']) {
     await expect(nav.getByText(label, { exact: true })).toBeVisible();
@@ -49,7 +51,7 @@ test('设置侧栏默认 5 组 + 高级组折叠', async ({ page }) => {
   await expect(nav.getByRole('button', { name: '隐私防线', exact: true })).toBeVisible();
 });
 
-test('高级组展开后普通用户可进 MCP/插件/Hook', async ({ page }) => {
+test('高级组展开后普通用户可进自动规则', async ({ page }) => {
   const { dialog, nav } = await openSettings(page);
 
   const advancedHeader = nav.getByRole('button', { name: '高级' });
@@ -58,13 +60,13 @@ test('高级组展开后普通用户可进 MCP/插件/Hook', async ({ page }) =>
 
   // MCP / 插件管理已按 ADR-049 搬进能力中心（连接器 / 插件 tab），设置侧栏里不再有；
   // 「高级」组现在剩下这三项（2026-08-18 实测）。
-  for (const label of ['Hook', '应用截图', '数据与存储']) {
+  for (const label of ['自动规则', '应用截图', '数据与存储']) {
     await expect(nav.getByRole('button', { name: label, exact: true })).toBeVisible();
   }
 
-  // 点入 Hook 验证内容区切换（可自行配置，非只读）
-  await nav.getByRole('button', { name: 'Hook', exact: true }).click();
-  await expect(dialog.locator('main')).toContainText('Hook', { timeout: 10_000 });
+  // 点入 自动规则 验证内容区切换
+  await nav.getByRole('button', { name: '自动规则', exact: true }).click();
+  await expect(dialog.locator('main')).toContainText('自动规则', { timeout: 10_000 });
 
   // 再点组头收起
   await advancedHeader.click();

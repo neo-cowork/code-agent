@@ -8,6 +8,12 @@ import {
   type BrowserTargetRefRecord,
 } from './types';
 
+class InputTimeout extends Error {}
+
+function checkDeadline(deadline?: number): void {
+  if (deadline !== undefined && performance.now() >= deadline) throw new InputTimeout('timeout');
+}
+
 interface ResolvedNodeIdentity {
   connected: boolean;
   documentUrl: string | null;
@@ -60,6 +66,19 @@ export class BrowserTargetRefRegistry {
     }
   }
 
+  // Session commands alone can recover the canonical object after a Surface snapshot.
+  jevRef(input: BrowserTargetRef): BrowserTargetRef {
+    this.prune();
+    const { refId, snapshotId } = input;
+    const ref = this.jevRecords.get(refId)?.targetRef;
+    if (!ref) throw new MissingBrowserTargetRefError(`TargetRef ${refId} is stale or unknown. Refresh the DOM snapshot and retry.`, refId, snapshotId);
+    if (ref.snapshotId !== snapshotId || ref.tabId !== input.tabId || ref.backendNodeId !== input.backendNodeId
+      || ref.frameId !== input.frameId || ref.documentRevision !== input.documentRevision) {
+      throw new BrowserTargetRefError(`TargetRef ${refId} does not match its captured identity.`, refId, snapshotId);
+    }
+    return ref;
+  }
+
   async resolve(
     targetRefInput: unknown,
     getTab: (tabId: string) => BrowserTab,
@@ -74,8 +93,10 @@ export class BrowserTargetRefRegistry {
     targetRefInput: unknown,
     getTab: (tabId: string) => BrowserTab,
     overrideTabId?: string,
+    deadline?: number,
   ): Promise<BrowserTargetRef> {
     const resolved = await this.resolveBounds(targetRefInput, getTab, overrideTabId);
+    checkDeadline(deadline);
     await getTab(resolved.targetRef.tabId).page.mouse.click(
       resolved.bounds.x + (resolved.bounds.width / 2),
       resolved.bounds.y + (resolved.bounds.height / 2),
@@ -88,8 +109,10 @@ export class BrowserTargetRefRegistry {
     text: string,
     getTab: (tabId: string) => BrowserTab,
     overrideTabId?: string,
+    deadline?: number,
   ): Promise<BrowserTargetRef> {
     return await this.withResolvedNode(targetRefInput, getTab, overrideTabId, async (session, objectId, targetRef) => {
+      checkDeadline(deadline);
       const filled = await session.send('Runtime.callFunctionOn', {
         objectId,
         functionDeclaration: `function(value) {
@@ -209,7 +232,7 @@ export class BrowserTargetRefRegistry {
       }
       return await action(session, objectId, targetRef);
     } catch (error) {
-      if (error instanceof BrowserTargetRefError) throw error;
+      if (error instanceof InputTimeout || error instanceof BrowserTargetRefError) throw error;
       throw this.stale(targetRef, 'cannot be safely resolved from its Host-captured backend identity');
     } finally {
       if (session && objectId) {

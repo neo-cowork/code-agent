@@ -19,6 +19,7 @@ import { useAppStore } from '../../../stores/appStore';
 import { Button } from '../../primitives/Button';
 import { useTeamReadingStore } from '../../../stores/teamReadingStore';
 import { taskTeamScope, useTeamRecord } from '../../../hooks/useTeamRecord';
+import { teamMemberModelText } from '../../../utils/teamMemberModel';
 import { useDurableSwarmRunDetail } from '../../../hooks/useDurableSwarmRunDetail';
 import { useAgentTreeSnapshot } from '../../../hooks/useAgentTreeSnapshot';
 import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
@@ -279,6 +280,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   const pendingPermissionRequest = useAppStore((state) => state.pendingPermissionRequest);
   const pendingPermissionSessionId = useAppStore((state) => state.pendingPermissionSessionId);
   const queuedPermissionRequests = useAppStore((state) => state.queuedPermissionRequests);
+  const providerNames = useAppStore((state) => state.providerDisplayNames);
   const permissionState = useMemo(() => (
     { pendingPermissionRequest, pendingPermissionSessionId, queuedPermissionRequests }
   ), [pendingPermissionRequest, pendingPermissionSessionId, queuedPermissionRequests]);
@@ -615,7 +617,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           <p>{t.expert.teamRecord.duty} · {title}</p>
           {member.record && <p>{t.expert.teamRecord.activity} · {t.expert.teamRecord.states[member.record.status]}</p>}
           <p>{t.expert.teamRecord.last} · {last ? t.expert.teamRecord.kinds[last.kind] + ' · ' + last.seq : t.expert.teamRecord.none}</p>
-          <p>{t.expert.teamRecord.model}</p>
+          {record && <p>{teamMemberModelText(record.models, member.key, member.record?.status, t, language, providerNames)}</p>}
           {record && last && <Button size="sm" variant="secondary" onClick={() => {
             useTeamReadingStore.getState().jump(record.key, last.seq);
             useAppStore.getState().openWorkbenchTab('experts', { source: 'user' });

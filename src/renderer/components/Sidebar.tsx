@@ -30,7 +30,6 @@ import { useSidebarAttention } from './features/sidebar/useSidebarAttention';
 import { useClearCurrentUnreadOnReturn } from './features/sidebar/useClearCurrentUnreadOnReturn';
 import { SessionContextMenu, type ContextMenuItem } from './features/sidebar/SessionContextMenu';
 import { SidebarSessionList } from './features/sidebar/SidebarSessionList';
-import { SidebarRoster } from './features/sidebar/SidebarRoster';
 import { SidebarCapabilityZone } from './features/sidebar/SidebarCapabilityZone';
 import type { SidebarSessionItemSharedProps } from './features/sidebar/SidebarSessionItem';
 import type { SessionAutomationSessionSummary } from '@shared/contract';
@@ -83,7 +82,7 @@ export function isAccountMenuEventOutside(
   if (!accountMenuElement || !target) return false;
   return !accountMenuElement.contains(target as Node);
 }
-export const Sidebar: React.FC = () => {
+export const Sidebar: React.FC<{ newChatRef?: React.Ref<() => Promise<void>> }> = ({ newChatRef }) => {
   const { t } = useI18n();
   // 原生标题栏撤掉后 macOS 红绿灯浮在侧栏头行左端，得给它留死区（Windows/Linux 无此约束）。
   // 红绿灯只存在于「Tauri 壳 + macOS + 非全屏」：全屏时系统把它藏起来，浏览器里根本没有——
@@ -434,6 +433,7 @@ export const Sidebar: React.FC = () => {
     setProjectMetaById,
     t,
   });
+  React.useImperativeHandle(newChatRef, () => handleNewChat, [handleNewChat]);
 
   const showToast = toast.show;
 
@@ -761,7 +761,6 @@ export const Sidebar: React.FC = () => {
 
       {/* 能力区：自动化 / 专家 / 资料库（三件套，逐批点亮） */}
       <SidebarCapabilityZone />
-      <SidebarRoster onNewChat={handleNewChat} />
 
       {/* Session List - Project Grouped（整块已抽成 SidebarSessionList：Sidebar 逼近 god-file 门。
           滚动条/右轨对齐的完整推导随之迁走，见该文件头注释。） */}
