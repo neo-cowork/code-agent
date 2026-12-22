@@ -575,7 +575,8 @@ function buildToolStep(
 ): string {
   const memory = memoryActionForTool(name, args);
   if (memory === 'read') return t.memorySource.read[status];
-  if (memory === 'store') {
+  // Native MemoryWrite failures without a file target keep their existing error copy.
+  if (memory === 'store' && (name !== 'MemoryWrite' || status !== 'failed' || args?.file_path || args?.path)) {
     return (status === 'completed' ? t.toolStepHumanize : t.toolStepHumanize.statusForms[status]).memoryStore;
   }
   // Both an observed reply and a sent reply can complete this step.
