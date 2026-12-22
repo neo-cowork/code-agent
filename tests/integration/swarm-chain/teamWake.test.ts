@@ -198,19 +198,24 @@ function restart(scope: SwarmRunScope) {
   open('second');
   const dispatcher = new DurableRecoveryDispatcher();
   dispatcher.registerEngineHandler(createAgentTeamRecoveryHandler({ registry }));
-  const recover = async () => (await registry.recoverDurable(Date.now() + 120_000)).filter(p => p.envelope.runId === scope.runId);
+  const recover = async (at = Date.now() + 120_000) => (await registry.recoverDurable(at)).filter(p => p.envelope.runId === scope.runId);
   return { dispatcher, recover };
 }
 
-async function crash(key: string, engine?: 'claude_code') {
+async function crash(key: string, { engine, awaitsLead, beforeRestart }: {
+  engine?: 'claude_code'; awaitsLead?: boolean; beforeRestart?: () => Promise<unknown>;
+} = {}) {
   const { scope, id } = fixture(key);
   const base = { id: id(0), role: 'explore', task: request, tools: ['Read'] };
   // An external engine cannot read messages, so that member starts without waiting.
   const a = engine ? { ...base, engine } : { ...base, waitFor: 'input' as const };
   const b = { ...base, id: id(1), waitFor: 'handoff' as const, dependsOn: [a.id] };
   const done = { ...b, id: id(2) };
+  // Independent of A and B. Only a redirect in the lead conversation could start c, and d needs c.
+  const c = { ...base, id: id(3), waitFor: 'assignment' as const };
+  const d = { ...b, id: id(4), dependsOn: [c.id] };
   const team = await new AgentTeamDurableRuntime(kernel, registry).start({
-    parentRunId, logicalOperationId: key, scope, tasks: [a, b, done], sideEffect: false, model,
+    parentRunId, logicalOperationId: key, scope, tasks: awaitsLead ? [a, b, done, c, d] : [a, b, done], sideEffect: false, model,
     resume: { cwd: workspace, workspace, currentToolCallId: key },
   });
   const approval = stableAgentTeamApprovalId(scope.runId);
@@ -224,12 +229,13 @@ async function crash(key: string, engine?: 'claude_code') {
   await team.markNodeDispatched(done);
   await team.markNodeTerminal(done, { ...result(), taskId: done.id, role: done.role });
   expect(repository.teamRecord.pending(scope, done.id).some(p => p.kind === 'submit')).toBe(false);
+  await beforeRestart?.();
   const previous = db;
   const { dispatcher, recover } = restart(scope);
   vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
   const inference = vi.spyOn(ModelRouter.prototype, 'inference').mockResolvedValue({ type: 'text', content: result().output });
   const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute');
-  return { scope, a, b, done, team, previous, inference, execute, dispatcher, recover };
+  return { scope, a, b, c, d, done, team, previous, inference, execute, dispatcher, recover };
 }
 
 it('restores one committed handoff through production recovery and fences the previous owner', async () => {
@@ -252,7 +258,7 @@ it('restores one committed handoff through production recovery and fences the pr
 });
 
 it('resumes the native member when the first member ran on an engine that picks its own model', async () => {
-  const { scope, b, previous, execute, dispatcher, recover } = await crash('external-first', 'claude_code');
+  const { scope, b, previous, execute, dispatcher, recover } = await crash('external-first', { engine: 'claude_code' });
   previous.close();
   expect((await dispatcher.dispatch(await recover()))[0]).toMatchObject({ status: 'recovered' });
   await vi.waitFor(async () => expect((await repository.get(scope.runId))?.status).toBe('completed'));
@@ -291,7 +297,7 @@ it.each([
 ])('resumes a restarted $waitFor wait only if the lead already revised it ($revised)', async ({ waitFor, revised }) => {
   const { scope, id, read } = fixture('lead-wait');
   const task = { id: id(0), role: 'explore', task: request, tools: ['Read'], waitFor };
-  const other = { ...task, id: id(1), waitFor: 'input' as const };
+  const other = { ...task, id: id(1), waitFor: 'handoff' as const, dependsOn: [task.id] };
   const team = await new AgentTeamDurableRuntime(kernel, registry).start({
     parentRunId, logicalOperationId: 'lead-wait', scope, tasks: revised ? [task] : [task, other], sideEffect: false, model,
     resume: { cwd: workspace, workspace, currentToolCallId: 'lead-wait' },
@@ -301,6 +307,7 @@ it.each([
   await team.resolveApproval(approval, 'approved');
   if (revised) await team.revise?.('revision', '只交附表');
   db.close();
+  notificationService.clearRecentNotifications(); // The first process could still reach its lead.
   const { dispatcher, recover } = restart(scope);
   const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute').mockResolvedValue(result());
   const outcome = (await dispatcher.dispatch(await recover()))[0];
@@ -397,6 +404,83 @@ it('continues member progress and saved history when a restarted Team finishes',
     await writer.dispose();
     await dispatcher.shutdown();
   }
+});
+
+it('finishes a committed handoff after a restart while an unrelated member still needs the lost lead', async () => {
+  const { scope, a, b, c, d, done, team, previous, inference, execute, dispatcher, recover } = await crash('lead-wait-peer', { awaitsLead: true });
+  const history = await openHistory(scope, [
+    { id: a.id, status: 'completed' }, { id: b.id, status: 'running' }, { id: done.id, status: 'completed' },
+    { id: c.id, status: 'pending' }, { id: d.id, status: 'pending' },
+  ]);
+  const writer = history.record();
+  const { read, send } = fixture('lead-wait-peer');
+  const working = deferred();
+  inference.mockImplementation(async () => { await working.promise; return { type: 'text', content: result().output }; });
+  const plans = await recover();
+  await expect(team.markNodeTerminal(b, { ...result(), taskId: b.id, role: b.role })).rejects.toThrow(/owner|fenc|lease/i);
+  previous.close();
+  expect((await dispatcher.dispatch(plans))[0]).toMatchObject({ status: 'recovered' });
+  await dispatcher.dispatch(plans);
+  await vi.waitFor(() => expect(inference).toHaveBeenCalledTimes(1));
+  expect(await send(c.id, 'start now')).toMatchObject({ delivered: false });
+  working.resolve();
+  await vi.waitFor(async () => expect((await repository.get(scope.runId))?.status).toBe('waiting'));
+  await vi.waitFor(() => expect(teams.get(scope)).toBeUndefined());
+  expect(execute.mock.calls.map(([input]) => input.context.agentId)).toEqual([b.id]);
+  expect(inference).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(inference.mock.calls[0][0])).toContain('Trial sites excluded.');
+  expect(repository.teamRecord.pending(scope, b.id).some(p => p.kind === 'submit')).toBe(false);
+  const page = await read();
+  expect(page.members?.map(member => [member.memberId, member.status, member.received])).toEqual([
+    [a.id, 'completed', 1], [b.id, 'completed', 0], [done.id, 'completed', 0], [c.id, 'prepared', 0], [d.id, 'prepared', 0],
+  ]);
+  // The user cannot answer for the lost lead, so nothing may ask them to.
+  expect([page.waiting, page.stall, page.stallBlockers]).toEqual([undefined, undefined, undefined]);
+  expect(notificationService.getRecentNotifications()).toHaveLength(0);
+  expect(db.prepare('SELECT event_type FROM durable_run_events WHERE run_id=? ORDER BY seq DESC LIMIT 1').pluck().get(scope.runId))
+    .toBe('agent_team_requires_review');
+  await writer.drain();
+  expect(history.saved()?.run.status).toBe('cancelled');
+  expect(Object.fromEntries(history.saved()?.agents.map(agent => [agent.agentId, agent.status]) ?? [])).toEqual({
+    [a.id]: 'completed', [b.id]: 'completed', [done.id]: 'completed', [c.id]: 'cancelled', [d.id]: 'cancelled',
+  });
+  await writer.dispose();
+  await dispatcher.shutdown();
+  db.close();
+  const again = restart(scope);
+  expect((await again.dispatcher.dispatch(await again.recover(Date.now() + 240_000)))[0])
+    .toMatchObject({ status: 'requires_review', reason: 'TEAM_RESUME_UNSAFE' });
+  expect(execute).toHaveBeenCalledTimes(1);
+  await again.dispatcher.shutdown();
+});
+
+it.each([
+  { lead: 'expires later', status: 'recovered' }, { lead: 'stays alive elsewhere', status: 'requires_review' },
+])('waits for the lead lease before judging a Team whose lead $lead', async ({ status }) => {
+  const start = Date.now();
+  const at = (seconds: number) => start + seconds * 1000;
+  const owner = registry;
+  const { scope, b, previous, execute, dispatcher, recover } = await crash('lead-lease', {
+    beforeRestart: () => owner.heartbeatDurable(parentRunId, at(30)),
+  });
+  const history = await openHistory(scope, [{ id: b.id, status: 'running' }]);
+  // The Team lease has run out. The lead lease lasts until 90 s.
+  expect((await dispatcher.dispatch(await recover(at(70)), at(70)))[0]).toMatchObject({ status: 'observing', reason: 'TEAM_LEAD_NOT_CLAIMED' });
+  expect((await repository.get(scope.runId))?.status).toBe('recovering');
+  expect(history.saved()?.run.status).toBe('running');
+  expect(execute).not.toHaveBeenCalled();
+  expect(await recover(at(80))).toEqual([]);
+  if (status === 'requires_review') await owner.heartbeatDurable(parentRunId, at(80));
+  previous.close();
+  expect((await dispatcher.dispatch(await recover(at(95)), at(95)))[0]).toMatchObject({ status });
+  if (status === 'recovered') {
+    await vi.waitFor(async () => expect((await repository.get(scope.runId))?.status).toBe('completed'));
+    expect(execute.mock.calls.map(([input]) => input.context.agentId)).toEqual([b.id]);
+  } else {
+    expect(history.saved()?.run.status).toBe('cancelled');
+    expect(execute).not.toHaveBeenCalled();
+  }
+  await dispatcher.shutdown();
 });
 
 it.each(['durable recovery is off', 'the session no longer matches'])('closes saved history when %s', async reason => {

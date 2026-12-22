@@ -10,7 +10,7 @@ export function teamProgress(state: AgentTeamCheckpointState, filter?: string): 
   if (state.pendingApprovalRefs.some(a => a.status === 'waiting')) return { members, waiting: 'approval' };
   if (!state.pendingApprovalRefs.length || state.pendingApprovalRefs.some(a => a.status !== 'approved')
     || state.runningChildRefs.length) return { members };
-  const ready = state.taskGraph.filter(n => n.status === 'prepared' && n.definition?.waitFor !== 'observe'
+  const ready = state.taskGraph.filter(n => n.status === 'prepared' && !n.unreachable && n.definition?.waitFor !== 'observe'
     && n.dependsOn.every(id => state.taskGraph.some(d => d.id === id && d.status === 'completed')));
   if (!ready.length || ready.some(n => !n.definition?.waitFor
     || (n.definition.waitFor === 'handoff' && n.dependsOn.length)

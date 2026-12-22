@@ -7,9 +7,16 @@ export function needsTeamInput(task: AgentTask): boolean {
     || (task.waitFor === 'handoff' && !task.dependsOn?.length);
 }
 
-/** Only a redirect in the conversation that launched the Team can lift this wait. A private message cannot. */
-export function awaitsLeadRevision(node: AgentTeamCheckpointNode): boolean {
-  return node.definition !== undefined && node.definition.waitFor !== 'input' && needsTeamInput(node.definition) && !node.revision;
+/**
+ * Members nobody can start once the launching run is gone. Only a redirect in that conversation lifts an
+ * assignment or bare handoff wait, and its next message starts a new run. Their dependents are stuck too.
+ */
+export function unreachableMembers(graph: AgentTeamCheckpointNode[]): ReadonlySet<string> {
+  const stuck = new Set(graph.filter(n => n.status === 'prepared' && n.definition && n.definition.waitFor !== 'input'
+    && needsTeamInput(n.definition) && !n.revision).map(n => n.id));
+  // A Set also visits entries added during the walk, which reaches indirect dependents.
+  for (const id of stuck) for (const n of graph) if (n.dependsOn.includes(id)) stuck.add(n.id);
+  return stuck;
 }
 
 // DAG readiness remains necessary. Only trusted, committed inputs can lift an additional hold.

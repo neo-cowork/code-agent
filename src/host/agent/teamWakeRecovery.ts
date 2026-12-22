@@ -1,6 +1,8 @@
 import type { RunRehydrationPlan } from '../runtime/durableRunStores';
 import type { RunRegistry } from '../runtime/runRegistry';
 import { isRunPathInsideWorkspace, resolveCanonicalRunPath } from '../runtime/runContext';
+import { isTerminalRunStatus } from '../../shared/contract/durableRun';
+import { getDatabase } from '../services/core/databaseService';
 import { getSessionManager } from '../services/infra/sessionManager';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
 import { getToolResolver } from '../tools/dispatch/toolResolver';
@@ -9,7 +11,7 @@ import type { AgentTeamCheckpointState } from './agentTeamDurableTypes';
 import type { SubagentExecutionContext } from './subagentExecutorTypes';
 import { getParallelAgentCoordinatorRegistry, type ParallelAgentCoordinator } from './parallelAgentCoordinator';
 import { stableAgentTeamApprovalId, stableAgentTeamRunId } from './agentTeamDurableAdapter';
-import { awaitsLeadRevision } from './teamWake';
+import { unreachableMembers } from './teamWake';
 import { createAgentTeamGraphCompatibility } from './agentTeamGraphCompatibility';
 import { aggregateTeamResults } from './resultAggregator';
 import { getSwarmEventEmitter } from './swarmEventPublisher';
@@ -18,12 +20,27 @@ import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('TeamWakeRecovery');
 
+/**
+ * The lead run and its Team hold separate leases, so after a crash the Team can be claimed first.
+ * Returns when the lead becomes claimable, or undefined if it is claimed, has ended or is alive elsewhere.
+ * Only the process that lost this Team can still hold a lapsing lead lease, so a Team waits at most once.
+ */
+export async function leadClaimableAt(state: AgentTeamCheckpointState, plan: RunRehydrationPlan,
+  registry: RunRegistry, now: number): Promise<number | undefined> {
+  if (registry.hasDurableOwner(state.parentRunId)) return;
+  const lead = await getDatabase().getDurableRunRepository().get(state.parentRunId);
+  if (!lead?.owner || isTerminalRunStatus(lead.status) || lead.owner.leaseExpiresAt <= now
+    || lead.owner.processInstanceId !== plan.previousAttempt.processInstanceId) return;
+  return lead.owner.leaseExpiresAt;
+}
+
 export async function recoveryContext(state: AgentTeamCheckpointState, plan: RunRehydrationPlan,
   registry: RunRegistry): Promise<SubagentExecutionContext | undefined> {
   const { scope, resume, parentRunId, taskGraph, pendingApprovalRefs } = state;
   const { runId, sessionId, treeId } = scope;
   // Dispatch drops the model of an external-engine member. A member that has not started still has it.
   const model = taskGraph.find(n => n.model)?.model;
+  const unreachable = unreachableMembers(taskGraph);
   if (!resume?.workspace || !resume.currentToolCallId || !model || !plan.envelope.owner
     || !registry.hasDurableOwner(parentRunId) || registry.get(parentRunId)?.cancellationRequested
     || (resume.parentRemainingBudget !== undefined && resume.parentRemainingBudget <= 0)
@@ -36,8 +53,8 @@ export async function recoveryContext(state: AgentTeamCheckpointState, plan: Run
     || registry.getTraceContext(runId)?.ownerEpoch !== plan.envelope.owner.epoch
     || pendingApprovalRefs.length !== 1 || pendingApprovalRefs[0].approvalId !== stableAgentTeamApprovalId(runId)
     || pendingApprovalRefs[0].status !== 'approved' || plan.requiresHumanConfirmation.length
-    // The launching run cannot be steered after a restart: its next message starts a new run. Resuming would wait forever.
-    || taskGraph.some(awaitsLeadRevision)
+    // Nobody else is left to continue.
+    || (unreachable.size && !taskGraph.some(n => n.status === 'prepared' && n.definition?.waitFor !== 'observe' && !unreachable.has(n.id)))
     || taskGraph.some(n => n.definition?.id !== n.id || n.status === 'dispatched'
       || n.status === 'cancelled' || (n.status === 'completed' && !n.result))) return;
   const session = await getSessionManager().getSession(sessionId);
@@ -65,8 +82,18 @@ export async function resumeTeam(coordinator: ParallelAgentCoordinator, registry
   const emitter = getSwarmEventEmitter();
   let compatibility: ReturnType<typeof createAgentTeamGraphCompatibility> | undefined;
   let projected = false;
+  const standDown = () => {
+    if (teams.get(scope) === coordinator) teams.delete(scope);
+    if (projected) return;
+    // Nothing executes any more. Do not leave members shown as working.
+    emitter.cancelled(scope);
+    closeInterruptedSwarmRun(scope);
+  };
   try {
-    const controller = registry.resumeAgentTeam(plan, state);
+    const unreachable = unreachableMembers(state.taskGraph);
+    const controller = registry.resumeAgentTeam(plan, {
+      ...state, taskGraph: state.taskGraph.map(n => unreachable.has(n.id) ? { ...n, unreachable: true } : n),
+    });
     coordinator.initialize({ executionContext, scope, durableController: controller });
     const tasks = state.taskGraph.flatMap(n => n.definition ? [n.definition] : []);
     // Same projection as the launch path, so the panel and saved history follow the resumed members.
@@ -74,9 +101,13 @@ export async function resumeTeam(coordinator: ParallelAgentCoordinator, registry
       emitter, scope, tasks, coordinator,
       settled: state.taskGraph.filter(n => n.definition?.waitFor !== 'observe' && n.status !== 'prepared' && n.status !== 'pending'),
     });
-    const result = await coordinator.executeParallel(tasks, compatibility.adapter);
+    const result = await coordinator.executeParallel(tasks.filter(t => !unreachable.has(t.id)), compatibility.adapter);
     const status = executionContext.abortSignal.aborted || result.results.some(r => r.cancelled)
       ? 'cancelled' : result.success ? 'completed' : 'failed';
+    if (unreachable.size && status !== 'cancelled') {
+      await controller.requireReview?.('TEAM_LEAD_UNREACHABLE');
+      return standDown();
+    }
     compatibility.setTerminalProjection({
       cancelled: status === 'cancelled', result, aggregation: aggregateTeamResults(result.results, result.totalDuration),
     });
@@ -87,12 +118,7 @@ export async function resumeTeam(coordinator: ParallelAgentCoordinator, registry
     if (teams.get(scope) === coordinator) teams.finalize(scope, status);
   } catch (error) {
     logger.error('Team recovery interrupted', { error: String(error) });
-    if (teams.get(scope) === coordinator) teams.delete(scope);
-    if (!projected) {
-      // Nothing executes any more. Do not leave members shown as working.
-      emitter.cancelled(scope);
-      closeInterruptedSwarmRun(scope);
-    }
+    standDown();
   } finally {
     compatibility?.dispose();
   }

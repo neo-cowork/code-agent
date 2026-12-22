@@ -109,8 +109,17 @@ export function createAgentTeamRecoveryHandler(input: {
       if (wake && getParallelAgentCoordinatorRegistry().get(wake.scope)?.isExecuting()) {
         return { status: 'duplicate', reason: 'TEAM_ALREADY_RUNNING' };
       }
-      let resumed = false;
+      let keepHistoryOpen = false;
       try {
+        if (wake && decision.classification === 'retry_safe') {
+          const retryAt = await (await import('../agent/teamWakeRecovery')).leadClaimableAt(wake, plan, input.registry, now);
+          if (retryAt !== undefined) {
+            // Give the claim back, or this process's own heartbeat would keep the Team from being reclaimed with its lead.
+            await input.registry.releaseDurable(plan.envelope.runId, undefined, retryAt);
+            keepHistoryOpen = true;
+            return { status: 'observing', reason: 'TEAM_LEAD_NOT_CLAIMED' };
+          }
+        }
         const resume = wake && decision.classification === 'retry_safe'
           ? await (await import('../agent/teamWakeRecovery')).recoveryContext(wake, plan, input.registry)
           : undefined;
@@ -133,7 +142,7 @@ export function createAgentTeamRecoveryHandler(input: {
         if (wake && resume && result.coordinator) {
           const coordinator = result.coordinator;
           const { resumeTeam } = await import('../agent/teamWakeRecovery');
-          resumed = true;
+          keepHistoryOpen = true;
           void resumeTeam(coordinator, input.registry, wake, plan, resume).finally(() => recoveredCoordinators.delete(coordinator));
         }
         if (result.decision.classification === 'requires_review' || result.decision.classification === 'failed') {
@@ -160,7 +169,7 @@ export function createAgentTeamRecoveryHandler(input: {
           detail: result.decision,
         };
       } finally {
-        if (wake && !resumed) {
+        if (wake && !keepHistoryOpen) {
           const { closeInterruptedSwarmRun } = await import('../agent/swarmTraceStartupRecovery');
           closeInterruptedSwarmRun(wake.scope);
         }

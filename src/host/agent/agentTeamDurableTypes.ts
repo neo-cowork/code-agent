@@ -38,6 +38,8 @@ export interface AgentTeamCheckpointNode {
   received?: number;
   applied?: number;
   revision?: number;
+  /** Set on recovery when nobody can start this member any more. It stays parked for review. */
+  unreachable?: true;
 }
 
 export interface AgentTeamMailboxMessage {
@@ -124,6 +126,8 @@ export interface AgentTeamDurableController {
   enqueueMessage(agentId: string, body: string, from?: string, type?: string, now?: number, origin?: AgentTeamMailboxMessage['origin']): Promise<AgentTeamMailboxMessage>;
   consumeMessages(agentId: string, now?: number, ids?: string[]): Promise<AgentTeamMailboxMessage[]>;
   cancel(reason: string, now?: number): Promise<void>;
+  /** Stop without a terminal status. A person decides what happens to the members left over. */
+  requireReview?(reason: string, now?: number): Promise<void>;
   terminal(status: 'completed' | 'failed' | 'cancelled', reason?: string, now?: number): Promise<void>;
 }
 

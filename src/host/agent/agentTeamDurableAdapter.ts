@@ -155,7 +155,7 @@ class Controller implements AgentTeamDurableController {
     return this.persist(status, []);
   }
 
-  private persist(status: 'running' | 'waiting' | 'paused' | 'recovering', teamHandoffs: TeamHandoff[]): Promise<void> {
+  private persist(status: 'running' | 'waiting' | 'paused' | 'recovering', teamHandoffs: TeamHandoff[], reviewReason?: string): Promise<void> {
     // Parallel members may advance while an earlier checkpoint is waiting for SQLite.
     const state = structuredClone(this.state);
     const pendingOperations = [...this.operations.values()];
@@ -191,7 +191,9 @@ class Controller implements AgentTeamDurableController {
             mailboxCursor: state.mailbox.committedCursor,
           },
           recordedAt: state.updatedAt,
-        }],
+        }, ...(reviewReason ? [{
+          type: 'agent_team_requires_review', payload: { reason: reviewReason }, recordedAt: state.updatedAt,
+        }] : [])],
       }).catch(error => {
         // Reject later snapshots derived from this failed mutation, including concurrent dispatches.
         this.generation++;
@@ -447,6 +449,12 @@ class Controller implements AgentTeamDurableController {
     await this.persist('recovering', this.state.taskGraph
       .filter(node => node.status === 'cancelled')
       .map(node => ({ kind: 'cancel', taskId: node.id })));
+  }
+
+  requireReview(reason: string, now = Date.now()): Promise<void> {
+    this.assertMutable();
+    this.state.updatedAt = now;
+    return this.persist('waiting', [], reason);
   }
 
   terminal(status: 'completed' | 'failed' | 'cancelled', reason?: string, now = Date.now()): Promise<void> {
