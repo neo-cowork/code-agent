@@ -363,7 +363,8 @@ it('reports the model each member executor received through the spawn entry', as
   try {
     const { getSubagentExecutor } = await import('../../../src/host/agent/subagentExecutor');
     const received = new Map<string, { provider: string; model: string }>();
-    vi.spyOn(getSubagentExecutor(), 'execute').mockImplementation(async ({ context }) => {
+    const executor: SubagentExecutorPort = getSubagentExecutor();
+    vi.spyOn(executor, 'execute').mockImplementation(async ({ context }) => {
       received.set(context.executionAgentId!, { provider: context.modelConfig.provider, model: context.modelConfig.model });
       return result();
     });
