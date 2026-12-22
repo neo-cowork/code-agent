@@ -222,11 +222,11 @@ describe('env local date agrees with the system today anchor', () => {
       .split('\n').find(line => line.startsWith("Today's date:"));
 
     vi.setSystemTime(new Date(before));
-    expect(dateLine()).toBe("Today's date: 2026-12-15");
+    expect(dateLine()).toBe("Today's date: 2026-12-15 (Tuesday)");
     vi.setSystemTime(new Date(after));
     const next = dateLine();
-    expect(next).toBe("Today's date: 2026-12-16");
-    expect(next).toBe(`Today's date: ${formatTodayAnchor().isoDate}`);
+    expect(next).toBe("Today's date: 2026-12-16 (Wednesday)");
+    expect(next).toBe(`Today's date: ${formatTodayAnchor().isoDate} (Wednesday)`);
     expect(formatTodayAnchor(new Date(), undefined, 'en').prompt).toContain('Tomorrow: 2026-12-17');
   });
 
@@ -251,7 +251,8 @@ describe('env local date agrees with the system today anchor', () => {
     resetEnvironmentBlockCache();
     const prompt = injectWorkingDirectoryContext('BASE', process.cwd(), false);
     expect(formatTodayAnchor().isoDate).toBe(date);
-    expect(prompt).toContain(`Today's date: ${formatTodayAnchor().isoDate}`);
+    const anchor = formatTodayAnchor(new Date(), undefined, 'en');
+    expect(prompt).toContain(`Today's date: ${anchor.isoDate} (${anchor.weekday})\nLocal timezone:`);
     expect(prompt).toContain(`Local timezone: ${zone} (${offset})`);
     expect(prompt).not.toContain(new Date().toISOString());
     vi.advanceTimersByTime(60_000);
