@@ -310,6 +310,7 @@ export class SessionManager implements Disposable {
     let storedSession = db.getSession(sessionId, { userId: ownerId });
     if (!storedSession) return null;
 
+    await applySessionOriginPermissionMarks(storedSession);
     const replayBoundary = {
       ownerUserId: storedSession.userId ?? null,
       projectId: storedSession.projectId ?? null,
@@ -373,7 +374,6 @@ export class SessionManager implements Disposable {
       workbenchSnapshot: this.buildWorkbenchSnapshot(storedSession, messages)
     };
 
-    await applySessionOriginPermissionMarks(storedSession);
     // 缓存（LRU: 超过上限时淘汰最早的条目）
     if (this.sessionCache.size >= SessionManager.MAX_CACHE_SIZE) {
       const oldestKey = this.sessionCache.keys().next().value;
