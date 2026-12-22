@@ -38,7 +38,10 @@ export function moveWithheldCompletionNotice(fromTaskId: string, toTaskId: strin
 /** Read the report's helpers without consuming the mark needed for fallback settlement. */
 export function reportedCompletionHelpers(sessionId: string, taskId: string, shortName: string) {
   const withheld = withheldBySessionTask.get(taskId);
-  const helpers = new Map(withheld?.sessionId === sessionId ? withheld.inherited : undefined);
+  const helpers = new Map(parallelWakeOutcome(sessionId, taskId)?.deferredHelpers);
+  if (withheld?.sessionId === sessionId) {
+    for (const [id, name] of withheld.inherited) helpers.set(id, name);
+  }
   helpers.set(taskId, shortName);
   return Array.from(helpers, ([id, name]) => ({ id, name }));
 }

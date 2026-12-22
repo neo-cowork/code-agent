@@ -913,31 +913,34 @@ describe('background subagent completion banner timing', () => {
     })).toBe(true);
   });
 
-  it('budgets both successful helpers once when one queued wake replaces the other', async () => {
-    const sessionId = 'replacement-report';
-    let queued = true;
+  it.each(['replacement', 'parallel'])('budgets both successful helpers once for %s wakes', async (mode) => {
+    const sessionId = `${mode}-report`;
+    const parentRunId = `wake-run-${sessionId}`;
+    let queued = mode === 'replacement';
     const wake = await testForegroundWake(sessionId, () => queued);
     mockSuccessfulWake('The weekly report is ready.');
     notificationService.notifyTaskComplete({ sessionId: 'ordinary', sessionTitle: 'Daily', toolsUsed: [] });
-    const workspaceScope = createWorkspaceScope('wake-project', [{
-      sourceId: 'wake-source', path: process.cwd(), role: 'primary', access: 'read_write',
-    }]);
-    for (const shortName of ['华东·风险', '华南·风险']) {
-      const id = `review-${shortName}`;
-      const child = { id, sessionId, parentRunId: 'weekly' };
-      backgroundChildAdmitted(child);
+    const source = { sourceId: 'wake-source', path: process.cwd(), role: 'primary', access: 'read_write' } as const;
+    const workspaceScope = createWorkspaceScope('wake-project', [source]);
+    const children = ['华东·风险', '华南·风险'].map(shortName => ({
+      id: `review-${shortName}`, shortName, sessionId, parentRunId,
+    }));
+    if (!queued) await withBackgroundPrimaryRun(sessionId, parentRunId, async () => children.forEach(backgroundChildAdmitted));
+    for (const child of children) {
+      const { id, shortName } = child;
+      if (queued) backgroundChildAdmitted(child);
       await settleBackgroundOnTaskComplete(sessionId, id, {}, () => false);
       expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: id })).toBe(true);
-      backgroundChildSettled(child);
+      backgroundChildSettled(child, 'completed');
       await wake({
-        ...child, title: shortName, shortName, laneKey: id, submissionKey: id, prompt: 'Review weekly risks',
+        ...child, title: shortName, laneKey: id, submissionKey: id, prompt: 'Review weekly risks',
         workspaceScope, status: 'completed', attempt: 1, createdAt: Date.now(), updatedAt: Date.now(),
       }, 'completed');
     }
-    expect(orchestration.send).not.toHaveBeenCalled();
+    if (queued) expect(orchestration.send).not.toHaveBeenCalled();
     queued = false;
     await vi.advanceTimersByTimeAsync(BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS + 50);
-    expect(orchestration.send).toHaveBeenCalledTimes(1);
+    expect(orchestration.send).toHaveBeenCalledTimes(mode === 'replacement' ? 1 : 2);
     expect(notificationService.getRecentNotifications()).toHaveLength(1);
     vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
     const notices = notificationService.getRecentNotifications();
