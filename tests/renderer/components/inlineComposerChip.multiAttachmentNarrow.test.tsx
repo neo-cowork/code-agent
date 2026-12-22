@@ -135,7 +135,7 @@ describe('InlineComposerChip multi-attachment narrow layout', () => {
       ],
     },
   ])(
-    'fits PDF chips into narrow 2-column cap by moving page count to title/aria below sm and keeping sm+ inline ($language)',
+    'fits PDF chips into narrow 2-column cap with full title/aria and sm+ inline description ($language)',
     ({ language, description, cases }) => {
       lang.current = language;
       const { container } = render(
@@ -287,6 +287,7 @@ describe('InlineComposerChip multi-attachment narrow layout', () => {
           label: `dept-weekly-report-${num}.pdf`,
           category: 'pdf',
           description,
+          compactDescription: language === 'zh' ? '3 页' : '3 pages',
         };
       });
 
@@ -310,6 +311,13 @@ describe('InlineComposerChip multi-attachment narrow layout', () => {
         expect(el.className).toContain('sm:max-w-[220px]');
         expect(el.getAttribute('aria-label')).toBe(chips[idx].label);
         expect(el.getAttribute('title')).toBe(`${chips[idx].label} · ${description}`);
+        const short = el.querySelector('[data-chip-description-short]');
+        expect(short?.textContent).toBe(chips[idx].compactDescription);
+        expect(short?.classList.contains('hidden')).toBe(false);
+        expect(short?.classList.contains('sm:hidden')).toBe(true);
+        expect(short?.classList.contains('shrink-0')).toBe(true);
+        expect(short?.classList.contains('whitespace-nowrap')).toBe(true);
+        expect(short?.getAttribute('aria-hidden')).toBe('true');
         const descEl = el.querySelector('[data-chip-description]');
         expect(descEl?.textContent).toBe(description);
         expect(descEl?.className).toContain('hidden');
