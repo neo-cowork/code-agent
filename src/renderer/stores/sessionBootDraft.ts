@@ -38,8 +38,7 @@ function readLastViewedId(): string | null {
 // Never guess a session from another outbox when the list is unavailable.
 export function offlineBootRestore(set: (state: {
   currentSessionId: string; offlineRestoredSessionId: string; messages: Message[];
-}) => void): void {
-  const id = readLastViewedId();
+}) => void, id = readLastViewedId()): void {
   if (!id) return;
   const messages = mergeFailedSendOutbox(id, [], []);
   if (!messages.length) return;

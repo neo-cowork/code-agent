@@ -98,7 +98,7 @@ describe('failed offline session boot', { timeout: 60_000 }, () => {
     expect(transport.runPayloads).toHaveLength(1);
   });
 
-  it.each(['network', 'missing'])('keeps unsent turns and offers history retry on %s load failure', async failure => {
+  it.each(['network', 'missing', 'auth reset'])('keeps unsent turns and offers history retry on %s load failure', async failure => {
     const { regenerate } = await failedBoot();
     const original = transport.fetchMock.getMockImplementation() as typeof fetch;
     transport.fetchMock.mockImplementation(async (input, init) => {
@@ -106,7 +106,14 @@ describe('failed offline session boot', { timeout: 60_000 }, () => {
       if (failure === 'network') throw new TypeError('Failed to fetch');
       return new Response(JSON.stringify({ success: true, data: null }));
     });
-    await act(async () => { online(); stream(); });
+    const unregister = registerBootSettingsRetry(async () => {
+      if (failure === 'auth reset') await reloadSessionsForAuthChange({ principalChanged: true });
+    });
+    try {
+      await act(async () => { online(); stream(); });
+    } finally {
+      unregister();
+    }
     expect(regenerate).not.toHaveBeenCalled();
     expect(screen.getByTestId('offline-send-card').getAttribute('data-offline-card-state')).toBe('waiting');
     const error = screen.getByTestId('session-load-error');

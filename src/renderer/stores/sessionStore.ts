@@ -29,7 +29,7 @@ import { groupRunsByTask, type CronRunGroups } from '@shared/cronRunDigest';
 import { recoveryLoadLightsTurn, runtimeStatusCountsAsRunning } from './parkedContinueTurn';
 import { hostStampPredatesTerminal, useTerminalRunGuardStore } from './terminalRunGuardStore';
 import { bindInitializedSessionBroadcasts } from './sessionStoreBroadcasts';
-import { bindSessionListReconnect } from './sessionListReconnect';
+import { bindSessionListReconnect, switchBootSession } from './sessionListReconnect';
 import { offlineBootRestore, openInitialSession } from './sessionBootDraft';
 import { useSessionArchiveUndoStore } from './sessionArchiveUndoStore';
 import { composerDraftStorageKey, removeComposerDraft } from '../components/features/chat/ChatInput/composerDraftStore';
@@ -1130,6 +1130,7 @@ export async function reloadSessionsForAuthChange(options?: { principalChanged?:
   if (options?.principalChanged === false) {
     return useSessionStore.getState().loadSessions({ silent: true });
   }
+  const { offlineRestoredSessionId } = useSessionStore.getState();
   resetSessionListLoadState();
   useSessionLoadRecoveryStore.setState({ sessionId: null, errorCode: null });
   clearSessionStateForAuthChange();
@@ -1138,10 +1139,10 @@ export async function reloadSessionsForAuthChange(options?: { principalChanged?:
   }
 
   await useSessionStore.getState().loadSessions();
-  await openBootSession(options?.principalChanged !== true);
+  await openBootSession(options?.principalChanged !== true, offlineRestoredSessionId);
 }
 
-async function openBootSession(allowOfflineRestore = true): Promise<void> {
+async function openBootSession(allowOfflineRestore = true, restoredId?: string | null): Promise<void> {
   const store = useSessionStore.getState();
   const { sessions, currentSessionId, isCreatingSession } = store;
   const { settled, loading, error } = useSessionListLoadStore.getState();
@@ -1151,7 +1152,7 @@ async function openBootSession(allowOfflineRestore = true): Promise<void> {
   return openInitialSession({
     sessions,
     isBlank: isBlankNewSession,
-    switchSession: (id) => store.switchSession(id, { preserveSecondaryPages: true }),
+    switchSession: (id) => switchBootSession(id, restoredId),
     createSession: () => store.createSession('新对话', { workingDirectory: null, preserveSecondaryPages: true }),
   });
 }

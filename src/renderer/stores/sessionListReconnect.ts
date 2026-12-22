@@ -1,4 +1,5 @@
 import { recoverWebBootInPlace } from '../utils/serverConnectionMonitor';
+import { offlineBootRestore } from './sessionBootDraft';
 import { useServerConnectionStore } from './serverConnectionStore';
 import { useSessionListLoadStore } from './sessionListPagination';
 import { useSessionStore } from './sessionStore';
@@ -8,6 +9,14 @@ type BootRetry = (canRestoreSession: () => boolean) => Promise<void>;
 let retryBootSettings: BootRetry | undefined;
 let inFlight: Promise<void> | undefined;
 let newTaskTitle: string | undefined;
+
+// Auth initialization can reset the store during reconnect. Only reattach the
+// pending turns if the newly loaded list selected that same remembered chat.
+export async function switchBootSession(id: string, restoredId?: string | null): Promise<void> {
+  const store = useSessionStore.getState();
+  if (id === restoredId) offlineBootRestore(useSessionStore.setState, id);
+  await store.switchSession(id, { preserveSecondaryPages: true, force: id === restoredId });
+}
 
 function restoredChat() {
   const { currentSessionId, offlineRestoredSessionId } = useSessionStore.getState();
