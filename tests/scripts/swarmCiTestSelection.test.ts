@@ -60,9 +60,9 @@ const preMergeRunCommands = readdirSync(workflowsRoot, { withFileTypes: true })
   .filter((run) => run.includes('vitest'));
 
 describe('pre-merge Vitest selection', () => {
-  it('keeps all four shards independent with room for slow merge groups', () => {
+  it('keeps all six shards independent with room for slow merge groups', () => {
     const unit = readWorkflow('swarm-ci.yml').jobs?.unit;
-    expect(unit?.strategy?.matrix?.shard).toEqual([1, 2, 3, 4]);
+    expect(unit?.strategy?.matrix?.shard).toEqual([1, 2, 3, 4, 5, 6]);
     expect(unit?.strategy?.['fail-fast']).toBe(false);
     expect(unit?.['timeout-minutes']).toBe(35);
   });
