@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DoomLoopGuard } from '../../../src/host/agent/runtime/doomLoopGuard';
 import {
@@ -126,6 +129,30 @@ describe('doom loop handback', () => {
     expect(onEvent).toHaveBeenCalledWith({ type: 'doom_loop_handback', data: { sessionId: 'desk-1' } });
     controller.abort();
     await expect(pending).resolves.toBe('stop');
+  });
+
+  it('reports only this turn’s nonempty written files on a multi-file stop', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'neo-stopped-'));
+    try {
+      await writeFile(join(dir, 'intro.mp4'), 'sample');
+      await writeFile(join(dir, 'old.html'), 'old');
+      const persist = vi.fn();
+      const ctx = {
+        workingDirectory: dir,
+        messages: [{ role: 'user', content: '参考 old.html 做 intro.mp4 和 welcome.html，参考 ../hidden.html', timestamp: 20 }],
+        nudgeManager: { getModifiedFilesSince: () => ['intro.mp4', 'welcome.html'] },
+        turn: {}, onEvent: vi.fn(),
+      } as unknown as RuntimeContext;
+      await emitDoomLoopStopNotice(ctx, { generateId: () => 'm', addAndPersistMessage: persist } as never);
+      const text = persist.mock.calls[0][0].content;
+      expect(text).toContain('!open:intro.mp4');
+      expect(text).toContain('welcome.html · 未核实');
+      expect(text).toContain('old.html · 未核实');
+      expect(text).not.toContain('hidden.html');
+      expect(text).not.toContain(dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('stop 后留一条助手消息：按用户语言说明卡住并提示可以回复换思路', async () => {

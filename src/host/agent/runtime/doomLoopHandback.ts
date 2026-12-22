@@ -1,3 +1,5 @@
+import { stoppedFileSummary } from './requestedOutputs';
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { INTERACTION_TIMEOUTS } from '../../../shared/constants/timeouts';
 import { HostReasonCode } from '../../../shared/contract';
 import { hasInteractiveUi } from '../../platform/windowBridge';
@@ -129,7 +131,7 @@ const NOTICE_EN = 'I got stuck repeating the same step without making progress, 
 function lastUserText(ctx: RuntimeContext): string {
   for (let i = ctx.messages.length - 1; i >= 0; i--) {
     const message = ctx.messages[i];
-    if (message.role === 'user' && typeof message.content === 'string') return message.content;
+    if (message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && typeof message.content === 'string') return extractUserRequest(message.content);
   }
   return '';
 }
@@ -140,7 +142,7 @@ export async function emitDoomLoopStopNotice(ctx: RuntimeContext, contextAssembl
   const message: Message = {
     id: contextAssembly.generateId(),
     role: 'assistant',
-    content: english ? NOTICE_EN : NOTICE_ZH,
+    content: (english ? NOTICE_EN : NOTICE_ZH) + await stoppedFileSummary(ctx, text, english),
     timestamp: Date.now(),
     effortLevel: ctx.turn.effortLevel,
     ...(ctx.historyVisibility === 'meta' ? { isMeta: true } : {}),
