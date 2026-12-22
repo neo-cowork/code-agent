@@ -1,7 +1,9 @@
+import type { JevCommitEvidence } from '../../../../../src/host/services/infra/browser/jevSessionCommands';
+import { dispatchSessionCommand } from './jevFakeSession';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { chromium, type Browser, type Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createManagedJevBrowserHost, type JevCommitEvidence } from '../../../../../src/host/agent/runtime/browser/jevBrowserHost';
+import { createManagedJevBrowserHost } from '../../../../../src/host/agent/runtime/browser/jevBrowserHost';
 import { resolveBrowserJevStep } from '../../../../../src/host/agent/runtime/browser/jevBrowserStep';
 import { captureJevPageFromTab, type JevCapturedSnapshot } from '../../../../../src/host/services/infra/browser/jevBrowserSnapshotPrep';
 import { BrowserTargetRefRegistry } from '../../../../../src/host/services/infra/browser/targetRefRegistry';
@@ -145,6 +147,7 @@ async function open(path: string) {
     logger: { log: vi.fn() },
     beginTrace: vi.fn(),
     finishTrace: vi.fn(),
+    dispatchSessionCommand,
     captureJevPage: async () => (snapshot = await captureJevPageFromTab({ tab, registry })),
     clickTargetRef: (target: unknown) => registry.click(target, () => tab),
     typeTargetRef: (target: unknown, value: string) => registry.fill(target, value, () => tab),
@@ -249,7 +252,7 @@ describe('Jev browser host commit evidence (real Chromium)', () => {
     const page: Page = await browser.newPage();
     try {
       const tab = { id: 'main', title: '', url: page.url(), page };
-      const host = createManagedJevBrowserHost({ getActiveTab: () => tab } as unknown as BrowserService);
+      const host = createManagedJevBrowserHost({ dispatchSessionCommand, getActiveTab: () => tab } as unknown as BrowserService);
       const opened = new Promise<void>((resolve) => {
         setTimeout(() => {
           void page.goto(`${origin}/search`).then(() => resolve());

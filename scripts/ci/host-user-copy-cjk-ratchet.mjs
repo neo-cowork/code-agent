@@ -9,8 +9,9 @@
 //   - 计数目标（TypeScript AST）：含 CJK 的字符串 / 无替换模板 / 带替换模板，且是
 //       · 用户可见属性的初始值：error / message / summary / title / label / body / reason /
 //         description / text / hint（属性名为标识符或字符串键；初始值外层的括号、as、! 会剥掉）；
-//       · 或 `throw new XxxError(...)` 的实参（构造器名以 Error 结尾，含 Error 本身）。
-//     三元/|| 兜底的分支、变量、函数入参里的字符串不计。
+//       · 或 `throw new XxxError(...)` 的实参（构造器名以 Error 结尾，含 Error 本身）；
+//       · metadata.agentRecoveryNotice 消息的 content，及按函数名跨文件匹配的转发参数位。
+//     三元/|| 兜底的分支、变量、嵌套调用里的字符串不计。
 //   - 基线：scripts/ci/host-user-copy-cjk-baseline.json（按文件计数，只降不升；例外写成
 //     { count, reason }；不支持行内豁免注释）。迁移方式：zh/en 目录放 src/shared/i18n/，
 //     host 侧用 getHostUiLocale()（src/host/config/hostUiLocale.ts）取当前语言。
@@ -160,10 +161,54 @@ function isHanCopy(node) {
   return node !== undefined && (isHanPlainString(node) || isHanTemplate(node));
 }
 
-function scanHostFile(sourceFile, relPosix) {
+function objectValue(object, key) {
+  const prop = object.properties.find((p) =>
+    (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && propertyKeyName(p.name) === key);
+  return prop && unwrap(prop.initializer ?? prop.name);
+}
+
+function registerForwarder(object, content, forwarders) {
+  const fn = ts.findAncestor(object, ts.isFunctionLike);
+  if (!fn) return;
+  const name = ts.isVariableDeclaration(fn.parent) ? fn.parent.name : fn.name;
+  if (!name || !ts.isIdentifier(name)) return;
+
+  // 两种转发：content 简写或显式赋值，以及带文件名前缀的模板插值。
+  const parts = ts.isTemplateExpression(content)
+    ? content.templateSpans.map((span) => unwrap(span.expression))
+    : [content];
+  const params = fn.parameters.filter((p) => !ts.isIdentifier(p.name) || p.name.text !== 'this');
+  params.forEach((param, index) => {
+    if (!ts.isIdentifier(param.name)) return;
+    if (!parts.some((part) => ts.isIdentifier(part) && part.text === param.name.text)) return;
+    if (!forwarders.has(name.text)) forwarders.set(name.text, new Set());
+    forwarders.get(name.text).add(index);
+  });
+}
+
+function scanHostFile(sourceFile, relPosix, notices) {
   const findings = [];
   const visit = (node) => {
-    if (ts.isPropertyAssignment(node)) {
+    if (ts.isObjectLiteralExpression(node)) {
+      const metadata = objectValue(node, 'metadata');
+      if (metadata && ts.isObjectLiteralExpression(metadata) && objectValue(metadata, 'agentRecoveryNotice')) {
+        notices.objects++;
+        const content = objectValue(node, 'content');
+        if (isHanCopy(content)) findings.push(makeFinding(sourceFile, relPosix, content, 'recovery-notice'));
+        if (content) registerForwarder(node, content, notices.forwarders);
+      }
+    } else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+      // 调用文件可能先于声明文件。只缓存字面量的位置和预览，不保留整棵 AST。
+      node.arguments.forEach((arg, index) => {
+        const value = unwrap(arg);
+        if (isHanCopy(value)) {
+          notices.calls.push({
+            name: node.expression.text, index,
+            finding: makeFinding(sourceFile, relPosix, value, 'recovery-notice'),
+          });
+        }
+      });
+    } else if (ts.isPropertyAssignment(node)) {
       const key = propertyKeyName(node.name);
       const value = unwrap(node.initializer);
       if (key && USER_COPY_KEYS.has(key) && isHanCopy(value)) {
@@ -195,15 +240,23 @@ function scanAll(rootDir) {
   }
 
   const findingsByFile = new Map();
+  const notices = { objects: 0, forwarders: new Map(), calls: [] };
   let totalTargets = 0;
   for (const { absPath, relPosix } of hostFiles) {
     const sourceFile = parseSourceFile(absPath, relPosix);
-    const findings = scanHostFile(sourceFile, relPosix);
+    const findings = scanHostFile(sourceFile, relPosix, notices);
     if (findings.length > 0) {
       findingsByFile.set(relPosix, findings);
       totalTargets += findings.length;
     }
   }
+  for (const { name, index, finding } of notices.calls) {
+    if (!notices.forwarders.get(name)?.has(index)) continue;
+    if (!findingsByFile.has(finding.file)) findingsByFile.set(finding.file, []);
+    findingsByFile.get(finding.file).push(finding);
+    totalTargets++;
+  }
+  console.log(`[host-user-copy-cjk-ratchet] recovery-notice objects=${notices.objects} forwarders=${notices.forwarders.size}`);
   if (totalTargets === 0) {
     throw new Error(`扫描 ${hostFiles.length} 个源文件但命中 0 个 CJK 用户文案字面量；扫描器或口径可能已失效`);
   }
