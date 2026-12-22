@@ -11,6 +11,8 @@ const fixture = vi.hoisted(() => {
   process.env.CODE_AGENT_DATA_DIR = directory;
   return { directory, open: vi.fn(async (_url: string) => {}) };
 });
+// The shared setup points encrypted storage at one folder for every test file; use this file's own directory.
+vi.unmock('electron');
 vi.mock('../../../src/host/platform/nativeShell', () => ({ openExternal: fixture.open }));
 
 import { MCPClient, type MCPServerConfig } from '../../../src/host/mcp/mcpClient';
