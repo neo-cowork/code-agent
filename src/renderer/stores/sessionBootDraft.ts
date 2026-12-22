@@ -10,6 +10,9 @@ import {
 } from '../components/features/chat/ChatInput/composerDraftStore';
 import { UNSORTED_PROJECT_ID } from '@shared/contract/project';
 import { DRAFT_SCOPE_KEY } from './composerScopeModel';
+import { mergeFailedSendOutbox } from './failedSendOutbox';
+import { createLogger } from '../utils/logger';
+import type { Message } from '@shared/contract';
 import { useComposerStore } from './composerStore';
 
 const LAST_VIEWED_SESSION_KEY = 'neo:last-viewed-session';
@@ -24,13 +27,23 @@ export function rememberLastViewedSession(sessionId: string | null): void {
   }
 }
 
-function readLastViewedSession<T extends { id: string }>(sessions: T[]): T | null {
+function readLastViewedId(): string | null {
   try {
-    const id = window.localStorage.getItem(LAST_VIEWED_SESSION_KEY);
-    return id ? sessions.find((session) => session.id === id) ?? null : null;
+    return window.localStorage.getItem(LAST_VIEWED_SESSION_KEY);
   } catch {
     return null;
   }
+}
+
+// Never guess a session from another outbox when the list is unavailable.
+export function offlineBootRestore(set: (state: {
+  currentSessionId: string; offlineRestoredSessionId: string; messages: Message[];
+}) => void, id = readLastViewedId()): void {
+  if (!id) return;
+  const messages = mergeFailedSendOutbox(id, [], []);
+  if (!messages.length) return;
+  createLogger('SessionBoot').info('Offline boot restored unsent turns', { sessionId: id, count: messages.length / 2 });
+  set({ currentSessionId: id, offlineRestoredSessionId: id, messages });
 }
 
 /** First blank new-task session (list order = most recent first) that holds an unsent draft. */
@@ -91,7 +104,8 @@ export async function openInitialSession<T extends { id: string }>(deps: {
   createSession: () => Promise<{ id: string } | null>;
 }): Promise<void> {
   const { sessions, isBlank, switchSession, createSession } = deps;
-  const restore = findBlankSessionWithDraft(sessions, isBlank) ?? readLastViewedSession(sessions);
+  const id = readLastViewedId();
+  const restore = findBlankSessionWithDraft(sessions, isBlank) ?? sessions.find(session => session.id === id);
   if (restore) {
     await switchSession(restore.id);
     return;
