@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
+import { createLogger } from '../services/infra/logger';
 import type { AgentTask, AgentTaskResult } from './parallelAgentCoordinatorTypes';
 import { appendDependencyResultsToPrompt } from './parallelAgentDependencyPrompt';
+
+const logger = createLogger('TeamCheck');
 
 function revision(text: string) {
   return createHash('sha256').update(text).digest('hex');
@@ -84,13 +87,18 @@ export function checkResult(task: AgentTask, result: AgentTaskResult, results: M
   }
   const { binding, author } = submitted(task, results);
   let answer: NonNullable<AgentTaskResult['receipt']>;
-  try { answer = JSON.parse(reply) as typeof answer; } catch { return reject(result, 'TEAM_CHECK_MISSING'); }
+  // Never log the reply itself: it quotes the submission.
+  const unusable = (stage: 'parse' | 'binding') => {
+    logger.warn('Reviewer reply is not a usable receipt', { taskId: task.id, stage, replyLength: reply.length });
+    reject(result, 'TEAM_CHECK_MISSING');
+  };
+  try { answer = JSON.parse(reply) as typeof answer; } catch { return unusable('parse'); }
   if (answer?.authorId !== binding.authorId || answer.reviewerId !== binding.reviewerId
     || answer.artifact !== binding.artifact || answer.source !== binding.source
     || answer.revision !== binding.revision
     || typeof answer.passed !== 'boolean' || typeof answer.evidence !== 'string' || !answer.evidence.trim()
     || (answer.passed && (!answer.evidence.includes(binding.source) || !author.output.includes(answer.evidence)))) {
-    return reject(result, 'TEAM_CHECK_MISSING');
+    return unusable('binding');
   }
   result.receipt = { ...binding, passed: answer.passed, evidence: answer.evidence };
   if (!answer.passed) reject(result, task.previous ? 'TEAM_CHECK_ROUNDS' : 'TEAM_CHECK_RETURN');

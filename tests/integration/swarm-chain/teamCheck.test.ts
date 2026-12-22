@@ -319,10 +319,24 @@ it.each([
   expect(archive).toHaveBeenCalledTimes(1);
 });
 
-it('shows that work is unfinished when the gap notice cannot be saved either', async () => {
-  const { visible, rejected, parentStatus, archive } = await run('twice', Infinity);
+it.each(['twice', 'budget', 'revision-failed', 'partial'])('keeps the drafts readable and marked undelivered when the %s notice is rejected', async mode => {
+  const { visible, rejected, parentStatus, archive, calls } = await run(mode, Infinity);
   expect(rejected[0]).toMatch(/暂停|Paused/);
+  expect(visible.filter(e => e.type === 'error').map(e => e.data)).toEqual([expect.objectContaining({ code: 'TEAM_NOTICE_ARCHIVED' })]);
+  expect(parentStatus).toBe('failed');
+  // One file holding the whole notice: why it paused, what is pending, the choices and the drafts.
+  expect(archive).toHaveBeenCalledTimes(1);
+  expect(archive.mock.calls[0][0].title).toMatch(/^(未交付|Not delivered) · /);
+  const kept = readFileSync(archive.mock.results[0].value.pathOrUri, 'utf8');
+  expect(kept).toBe(rejected[0]);
+  expect(kept).toContain(rules);
+  if (mode !== 'partial') expect(kept).toContain(metrics);
+  expect(calls).not.toContain('lead');
+});
+
+it('does not point to a saved copy when the drafts cannot be stored either', async () => {
+  vi.mocked(getLibraryService().libraryDir).mockImplementation(() => { throw new Error('synthetic disk failure'); });
+  const { visible, parentStatus } = await run('twice', Infinity);
   expect(visible.filter(e => e.type === 'error').map(e => e.data)).toEqual([expect.objectContaining({ code: 'TEAM_NOTICE_UNSAVED' })]);
   expect(parentStatus).toBe('failed');
-  expect(archive).not.toHaveBeenCalled();
 });

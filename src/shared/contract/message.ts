@@ -290,7 +290,9 @@ export type AgentErrorCategory =
   | 'interrupted'
   /** 组队总稿已复核并存进资料库，但结论没能写进会话。 */
   | 'team_brief_unsaved'
-  /** 组队的其他收尾说明（缺口、失败、汇总）没能写进会话。 */
+  /** 组队的其他收尾说明没能写进会话，但连同已有内容存进了资料库，标为未交付。 */
+  | 'team_notice_archived'
+  /** 组队的其他收尾说明（缺口、失败、汇总）没能写进会话，也没有可看的留存。 */
   | 'team_notice_unsaved'
   | 'generic';
 

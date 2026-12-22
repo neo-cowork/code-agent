@@ -1,9 +1,8 @@
-import { readFileSync } from 'node:fs';
-import { teamCheckGap } from '@shared/i18n/teamCheck';
+import { teamCheckGap, teamUndeliveredTitle } from '@shared/i18n/teamCheck';
 import { selectPostTeamAssistantSummary } from './teamLeadSummary';
-import { emitRendererAgentEvent, emitTeamPublication, publishTeamMessage } from './teamMessagePublication';
+import { archiveReadable, emitRendererAgentEvent, emitTeamPublication, publishTeamMessage } from './teamMessagePublication';
 import type { Message, SessionStatus } from '@shared/contract';
-import { TEAM_BRIEF_UNSAVED } from '@shared/constants/teamCheck';
+import { TEAM_BRIEF_UNSAVED, TEAM_NOTICE_ARCHIVED, TEAM_NOTICE_UNSAVED } from '@shared/constants/teamCheck';
 import { TEAM_RECIPES } from '@shared/constants/teamRecipeCatalog';
 import { SERVICE_TIMEOUTS } from '@shared/constants/timeouts';
 import {
@@ -513,6 +512,10 @@ async function launchTeamRecipeDeterministic(
   };
 
   const title = `${input.recipe.name}·${input.topic}`.slice(0, 120);
+  const archiveEntry = {
+    projectId: input.session.projectId ?? null, title,
+    sourceSessionId: input.sessionId, sourceRoleId: input.recipe.lead?.roleId,
+  };
 
   const settleDeterministic = async (
     result: MultiagentExecutionResult | null,
@@ -530,14 +533,20 @@ async function launchTeamRecipeDeterministic(
       });
     }
 
+    const drafts = (result?.metadata?.drafts as string[] | undefined) ?? [];
     const reply = checks ? {
       content: result?.success && result.output ? result.output : teamCheckGap(getHostUiLocale(), result?.error,
         (result?.metadata?.outstanding as string[] | undefined) ?? checks.filter((s): s is string => !!s),
-        (result?.metadata?.drafts as string[] | undefined) ?? []),
-      hasMemberOutput: !!result?.success,
+        drafts),
+      hasMemberOutput: !!result?.success || drafts.length > 0,
     } : formatDeterministicTeamReply(result, getHostUiLocale());
-    const publication = await publishTeamMessage(input.sessionId, reply.content,
-      checks && result?.success ? TEAM_BRIEF_UNSAVED : undefined);
+    const publication = await publishTeamMessage(input.sessionId, reply.content, () => {
+      if (checks && result?.success) return TEAM_BRIEF_UNSAVED;
+      // The conversation cannot hold the work so far, so keep it where the user can still open it.
+      return reply.hasMemberOutput && archiveReadable({
+        ...archiveEntry, title: teamUndeliveredTitle(getHostUiLocale(), title), text: reply.content,
+      }) ? TEAM_NOTICE_ARCHIVED : TEAM_NOTICE_UNSAVED;
+    });
 
     // A result the user cannot see in this conversation is not a completed delivery.
     const delivered = !!result?.success && !publication.unsaved;
@@ -584,16 +593,7 @@ async function launchTeamRecipeDeterministic(
   const run = checks ? launchAgentTeam(agents, context, {
     sources: checks,
     openBrief(text) {
-      if (stop.signal.aborted) return false;
-      try {
-        const item = getLibraryService().archiveText({
-          projectId: input.session.projectId ?? null, title, text,
-          sourceSessionId: input.sessionId, sourceRoleId: input.recipe.lead?.roleId,
-        });
-        return readFileSync(item.pathOrUri).equals(Buffer.from(text));
-      } catch {
-        return false;
-      }
+      return !stop.signal.aborted && archiveReadable({ ...archiveEntry, text });
     },
   }) : launchAgentTeam(agents, context);
   void run.then(result => settleDeterministic(result), async (error) => {

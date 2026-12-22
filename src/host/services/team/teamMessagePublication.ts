@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { AgentEvent, Message } from '@shared/contract';
 import { TEAM_NOTICE_UNSAVED, type TeamUnsavedCode } from '@shared/constants/teamCheck';
 import { IPC_CHANNELS } from '@shared/ipc';
@@ -6,6 +7,7 @@ import { broadcastToRenderer } from '../../platform';
 import { envelopeRendererAgentEvent } from '../../protocol/rendererAgentStreamCursor';
 import { createLogger } from '../infra/logger';
 import { getSessionManager } from '../infra/sessionManager';
+import { getLibraryService } from '../library/libraryService';
 import { generateMessageId } from '../../../shared/utils/id';
 
 const logger = createLogger('TeamMessagePublication');
@@ -30,23 +32,41 @@ async function saveAssistantMessage(sessionId: string, content: string, metadata
   return message;
 }
 
+/** Save text to the library, then confirm the saved file opens with exactly that text. */
+export function archiveReadable(entry: Parameters<ReturnType<typeof getLibraryService>['archiveText']>[0]): boolean {
+  let stage = 'archive';
+  let reason = 'content_changed';
+  try {
+    const item = getLibraryService().archiveText(entry);
+    stage = 'reopen';
+    if (readFileSync(item.pathOrUri).equals(Buffer.from(entry.text))) return true;
+  } catch (error) {
+    // The message can carry a full path, so keep only the code or the error type.
+    reason = (error as NodeJS.ErrnoException | undefined)?.code ?? (error instanceof Error ? error.name : 'unknown');
+  }
+  logger.warn('Team text is not readable in the library', { sessionId: entry.sourceSessionId, stage, reason });
+  return false;
+}
+
 /**
  * Save the team's closing message. The text is written at most once, so a write that failed
  * late can never put the conclusion in the conversation twice. If it is rejected, leave a
  * failure card for the next load where possible. emitTeamPublication shows the live one.
+ * onRejected says which card is true, after keeping a readable copy elsewhere if there is one.
  */
 export async function publishTeamMessage(
   sessionId: string,
   content: string,
-  unsaved: TeamUnsavedCode = TEAM_NOTICE_UNSAVED,
+  onRejected: () => TeamUnsavedCode = () => TEAM_NOTICE_UNSAVED,
 ): Promise<TeamPublication> {
   try {
     return { message: await saveAssistantMessage(sessionId, content) };
   } catch (error) {
     logger.warn('Failed to save team closing message', {
-      sessionId, unsaved, error: error instanceof Error ? error.message : String(error),
+      sessionId, error: error instanceof Error ? error.message : String(error),
     });
   }
+  const unsaved = onRejected();
   const agentError = classifyAgentError({ code: unsaved, message: unsaved });
   if (agentError) {
     await saveAssistantMessage(sessionId, '', { agentError }).catch((error: unknown) => {

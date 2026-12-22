@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.unmock('better-sqlite3');
@@ -533,10 +536,16 @@ describe('launchTeamRecipe main-session settlement after staggered member comple
   });
 
   it.each([
-    ['plain recipe', 'leadless-spec', 2],
-    ['lead that wrote nothing', 'product-spec', 0],
-  ])('shows an unsaved closing message instead of finishing silently: %s', async (_name, recipeId, memberRuns) => {
+    ['plain recipe', 'leadless-spec', 2, 'TEAM_NOTICE_ARCHIVED'],
+    ['lead that wrote nothing', 'product-spec', 0, 'TEAM_NOTICE_UNSAVED'],
+  ])('shows an unsaved closing message instead of finishing silently: %s', async (_name, recipeId, memberRuns, code) => {
     const sessionId = `session-unsaved-${recipeId}`;
+    const library = mkdtempSync(join(tmpdir(), 'team-library-'));
+    mocks.archiveText.mockImplementation((entry: { title: string; text: string }) => {
+      const pathOrUri = join(library, `${mocks.archiveText.mock.calls.length}.md`);
+      writeFileSync(pathOrUri, entry.text);
+      return { pathOrUri };
+    });
     mocks.addMessageToSession.mockImplementation(async (_sessionId: string, msg: Message) => {
       if (msg.role === 'assistant') throw new Error('synthetic insert failure');
       storedMessages.push(msg);
@@ -553,7 +562,13 @@ describe('launchTeamRecipe main-session settlement after staggered member comple
       .map((item) => item.data as { type: string; data?: unknown });
     await eventually(() => expect(agentEvents().at(-1)?.type).toBe('agent_complete'));
     expect(agentEvents().filter((evt) => evt.type === 'error').map((evt) => evt.data))
-      .toEqual([{ code: 'TEAM_NOTICE_UNSAVED', message: 'TEAM_NOTICE_UNSAVED' }]);
+      .toEqual([{ code, message: code }]);
+    const kept = mocks.archiveText.mock.calls.map(([entry]) => entry as { title: string; text: string })
+      .filter((entry) => entry.title.startsWith('未交付 · '));
+    expect(kept).toHaveLength(memberRuns ? 1 : 0);
+    if (memberRuns) expect(kept[0].text).toContain('成员要点');
+    mocks.archiveText.mockReset();
+    rmSync(library, { recursive: true, force: true });
     expect(sessionStatus).toBe('error');
     expect(storedMessages.map((msg) => msg.role)).toEqual(['user']);
     expect(mocks.executeSubagent).toHaveBeenCalledTimes(memberRuns);

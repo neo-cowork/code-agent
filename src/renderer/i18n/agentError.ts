@@ -147,6 +147,7 @@ export const agentErrorZh = {
       request_feature_rejected: '服务商拒绝了请求里的某项功能',
       interrupted: '运行被中断',
       team_brief_unsaved: '结论没能写进会话',
+      team_notice_archived: '团队的收尾说明没能写进会话',
       team_notice_unsaved: '团队的收尾说明没能写进会话',
       generic: '运行失败',
     },
@@ -214,11 +215,15 @@ export const agentErrorZh = {
       },
       team_brief_unsaved: {
         title: '最终结论没能写进这个会话',
-        suggestion: '各来源都已复核通过，成稿存在资料库里，可以直接打开。团队没有重新执行，也不用再跑一遍。',
+        suggestion: '各来源都已复核通过，成稿存在资料库里，可以直接打开。如果列表里没有，在资料库右上角切换到这个会话所在的空间。团队没有重新执行，也不用再跑一遍。',
+      },
+      team_notice_archived: {
+        title: '团队的收尾说明没能写进这个会话',
+        suggestion: '团队已经停下，没有重新执行。收尾说明和已有内容存在资料库里，标题以「未交付」开头。如果列表里没有，在资料库右上角切换到这个会话所在的空间。看过之后再告诉我接下来怎么处理。',
       },
       team_notice_unsaved: {
         title: '团队的收尾说明没能写进这个会话',
-        suggestion: '团队已经停下，没有重新执行。可以在右侧「专家」面板查看各成员已有的产出，再告诉我接下来怎么处理。',
+        suggestion: '团队已经停下，没有重新执行，也没有交付结论。可以调整要求后再发一次，或者告诉我接下来怎么处理。',
       },
       generic: {
         title: '运行失败',
@@ -290,6 +295,7 @@ export const agentErrorEn: typeof agentErrorZh = {
       request_feature_rejected: 'the provider rejected a request feature',
       interrupted: 'run interrupted',
       team_brief_unsaved: 'the conclusion could not be saved here',
+      team_notice_archived: 'the team\'s closing note could not be saved here',
       team_notice_unsaved: 'the team\'s closing note could not be saved here',
       generic: 'run failed',
     },
@@ -355,11 +361,15 @@ export const agentErrorEn: typeof agentErrorZh = {
       },
       team_brief_unsaved: {
         title: 'The final conclusion could not be saved to this conversation',
-        suggestion: 'Every source passed its check and the finished brief is in your Library, ready to open. The team did not run again and does not need to.',
+        suggestion: 'Every source passed its check and the finished brief is in your Library, ready to open. If it is not listed, switch to this conversation’s space at the top right of the Library. The team did not run again and does not need to.',
+      },
+      team_notice_archived: {
+        title: 'The team\'s closing note could not be saved to this conversation',
+        suggestion: 'The team has stopped and did not run again. Its closing note and the work so far are in your Library, under a title starting with “Not delivered”. If it is not listed, switch to this conversation’s space at the top right of the Library. Read it, then tell me how to proceed.',
       },
       team_notice_unsaved: {
         title: 'The team\'s closing note could not be saved to this conversation',
-        suggestion: 'The team has stopped and did not run again. Review what each member produced in the Specialists panel, then tell me how to proceed.',
+        suggestion: 'The team has stopped, did not run again and delivered no conclusion. Adjust the request and send it again, or tell me how to proceed.',
       },
       generic: {
         title: 'Run failed',

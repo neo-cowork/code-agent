@@ -25,6 +25,11 @@ const messages = {
   },
 };
 
+/** Library title for text that never reached the conversation, so nobody takes it for a finished delivery. */
+export function teamUndeliveredTitle(locale: 'zh' | 'en', title: string) {
+  return (locale === 'zh' ? '未交付 · ' : 'Not delivered · ') + title;
+}
+
 export function teamCheckGap(locale: 'zh' | 'en', reason: string | undefined, pending: string[], drafts: string[]) {
   const copy = messages[locale];
   const notice = reason === 'stopped' || reason === 'lead' || reason === 'file' || reason === 'rounds' || reason === 'budget'

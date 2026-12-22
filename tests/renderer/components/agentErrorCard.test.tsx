@@ -437,10 +437,13 @@ describe('unsaved team message card', () => {
   afterEach(() => { cleanup(); i18nState.language = 'zh'; });
 
   it.each([
-    ['TEAM_BRIEF_UNSAVED', 'zh', '最终结论没能写进这个会话', /资料库/],
-    ['TEAM_BRIEF_UNSAVED', 'en', 'The final conclusion could not be saved to this conversation', /in your Library/],
-    ['TEAM_NOTICE_UNSAVED', 'zh', '团队的收尾说明没能写进这个会话', /「专家」面板/],
-    ['TEAM_NOTICE_UNSAVED', 'en', "The team's closing note could not be saved to this conversation", /Specialists panel/],
+    ['TEAM_BRIEF_UNSAVED', 'zh', '最终结论没能写进这个会话', /资料库里.*切换到这个会话所在的空间/],
+    ['TEAM_BRIEF_UNSAVED', 'en', 'The final conclusion could not be saved to this conversation', /in your Library.*switch to this conversation’s space/],
+    ['TEAM_NOTICE_ARCHIVED', 'zh', '团队的收尾说明没能写进这个会话', /资料库里，标题以「未交付」开头.*切换到这个会话所在的空间/],
+    ['TEAM_NOTICE_ARCHIVED', 'en', "The team's closing note could not be saved to this conversation", /in your Library, under a title starting with “Not delivered”.*switch to this conversation’s space/],
+    // Nothing was kept, so the card must not send anyone looking for it.
+    ['TEAM_NOTICE_UNSAVED', 'zh', '团队的收尾说明没能写进这个会话', /^(?!.*(资料库|面板)).*没有交付结论/s],
+    ['TEAM_NOTICE_UNSAVED', 'en', "The team's closing note could not be saved to this conversation", /^(?!.*(Library|panel)).*delivered no conclusion/s],
   ] as const)('explains %s in %s and never offers to run the request again', (code, language, title, where) => {
     i18nState.language = language;
     const error = classifyAgentError({ code, message: code });
