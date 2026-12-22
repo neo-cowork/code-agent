@@ -195,7 +195,7 @@ function fallbackHandoffName(): string {
   return resolveSessionTaskResultLocale() === 'en' ? 'Background task' : '后台任务';
 }
 
-const OUTPUT_NOUN = /\b(?:deck|presentation|slides?|slideshow|pptx?|report|summary|document|spreadsheet|workbook|pdf|outline|proposal|brief|memo|chart|table|file|video|poster|page|website|dashboard)(?=$| (?:on|about|of|[a-z]+ing|focused on|based on|that|which|where) )/i;
+const OUTPUT_NOUN = /\b(?:deck|presentations?|powerpoint|storyboards?|handouts?|slides?|slideshow|pptx?|report|summary|document|spreadsheet|workbook|pdf|outline|proposal|brief|memo|chart|table|file|video|poster|page|website|dashboard)(?=$| (?:on|about|of|[a-z]+ing|focused on|based on|that|which|where) )/i;
 
 // Only split a topic after an output noun, so modifiers like "state of the art" survive.
 function withoutOutputTopic(text: string): string {
@@ -203,8 +203,7 @@ function withoutOutputTopic(text: string): string {
   return noun ? text.slice(0, noun.index + noun[0].length) : text;
 }
 
-// Preserve the output noun when the conversion target has more modifiers than fit.
-function outputTitle(action: string, target: string): string {
+function outputPhrase(target: string): string {
   const phrase = withoutOutputTopic(target).split(/[;.!?]|\s+(?:from|with|for|to|in|using|on|about|covering|regarding|concerning|focused on|based on|that|which|where)\s+/i, 1)[0].trim();
   // Commas and "and" can join modifiers ("concise, professional presentation",
   // "sales and marketing deck") or start a new instruction after the output.
@@ -216,6 +215,11 @@ function outputTitle(action: string, target: string): string {
       || /^(?:[a-z]+ (?:it|them|its|their|this|these|that|those|a|an|the|my|your)|then|please|use|apply|make|set|style|format|keep|add|include|send|share|save|write|export|email|publish|upload|show|give|return)\b/i.test(next)) break;
     targetName += parts[i] + next;
   }
+  return targetName;
+}
+
+// Preserve the output noun when the conversion target has more modifiers than fit.
+function outputTitle(action: string, targetName: string): string | undefined {
   const words = targetName.split(' ');
   const article = /^(?:a|an|the)$/i.test(words[0]) ? words.shift() : undefined;
   let title = '';
@@ -225,10 +229,36 @@ function outputTitle(action: string, target: string): string {
     if (!words[start] || Array.from(candidate).length > SKILL_TITLE_MAX_CODE_POINTS) break;
     title = candidate;
   }
-  return title || fallbackHandoffName();
+  return title || undefined;
 }
 
-function handoffTitle(userText: string, slashSkill?: string): string {
+function completeSkillAction(phrase: string): string | undefined {
+  if (Array.from(phrase).length > SKILL_TITLE_MAX_CODE_POINTS
+    || HANDOFF_TRAILING_WORD.test(phrase)
+    || /\b(?:about|by|under|over|before|after|this|that|these|those|all|my|your|attached|following|\d+-slide)$/i.test(phrase)) return undefined;
+  return phrase;
+}
+
+// Only return whole phrases. An unrecognized long request may describe an edit.
+function longSkillTitle(body: string): string | undefined {
+  const conversion = body.match(/(?:^|\band )(turn|convert|transform|change|make) (.+?) (?:into|to) (.+)$/i);
+  if (conversion) {
+    const [, verb, source, target] = conversion;
+    const output = outputPhrase(target);
+    if (OUTPUT_NOUN.test(output)) return outputTitle('Create', output);
+    return completeSkillAction(`${verb} ${source}`);
+  }
+  const direct = body.match(/^(create|make|build|draft|generate|prepare|design|produce|write) (.+)$/i);
+  if (direct) {
+    const output = outputPhrase(direct[2]);
+    if (OUTPUT_NOUN.test(output)) return outputTitle(direct[1], output);
+  }
+  const clause = body.split(/[,;:]|\s+(?:and|with|from|for|about|then)\s+/i, 1)[0].trim();
+  return /^(?:read|summarize|review|check|edit|update) .+/i.test(clause)
+    ? completeSkillAction(clause) : undefined;
+}
+
+function handoffTitle(userText: string, slashSkill?: string): string | undefined {
   let request = userText;
   if (slashSkill) {
     const token = slashSkill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -255,23 +285,9 @@ function handoffTitle(userText: string, slashSkill?: string): string {
   const sentence = sentenceEnd > 0 ? text.slice(0, sentenceEnd) : text;
   const phrase = sentence.replace(HANDOFF_FILLER, '').replace(CJK_SPACE, '');
   const body = slashSkill ? phrase.replace(/^[\s:：,，]+/u, '').replace(/^to\s+/i, '') : phrase;
-  let cleaned = body;
-  if (slashSkill && Array.from(body).length > SKILL_TITLE_MAX_CODE_POINTS) {
-    // The construction identifies the output even for previously unseen formats.
-    const conversion = body.match(/(?:^|\band )(?:turn|convert|transform|change|make) (?:.+? )?into (.+)$/i);
-    const toTarget = body.match(/(?:^|\band )(convert|change) (.+?) to (.+)$/i);
-    const direct = body.match(/^(create|make|build|draft|generate|prepare|design|produce|write)\s+(.+)$/i);
-    if (conversion) cleaned = outputTitle('Create', conversion[1]);
-    else if (toTarget) {
-      // A property edit keeps its original action and object. An article can
-      // introduce a value ("a larger size") just as easily as an output.
-      const [, verb, source, target] = toTarget;
-      const property = /\b(?:fonts?|sizes?|colou?rs?|styles?|weights?|spacing|alignment|case)$/i.test(source)
-        || /^(?:uppercase|lowercase|upper case|lower case|title case|sentence case|bold|italic)\b/i.test(target);
-      const createsOutput = !property && (/^convert$/i.test(verb) || OUTPUT_NOUN.test(target));
-      cleaned = createsOutput ? outputTitle('Create', target) : `${verb} ${source}`;
-    } else if (direct) cleaned = outputTitle(direct[1], direct[2]);
-  }
+  const cleaned = slashSkill && /^[a-z]/i.test(body) && Array.from(body).length > SKILL_TITLE_MAX_CODE_POINTS
+    ? longSkillTitle(body) : body;
+  if (!cleaned) return undefined;
   // Keep the offset in UTF-16 units for slice and Intl.Segmenter.
   let end = 0;
   let width = 0;
@@ -438,10 +454,12 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
     const invocation = ctx.turn.activeSkillInvocation;
     const slashSkill = invocation?.matchKind === 'slash' || invocation?.matchKind === 'inline-slash'
       ? invocation.matchedText : undefined;
-    const title = deletion?.title ?? handoffTitle(earlierRequest || userText, slashSkill);
+    const requestTitle = deletion?.title ?? handoffTitle(earlierRequest || userText, slashSkill);
+    const neutralPresentation = !requestTitle && invocation?.skillName === 'ppt';
+    const title = requestTitle ?? (neutralPresentation ? 'Presentation task' : fallbackHandoffName());
     // The panel shows only the short name. A blocked skill step can describe unrelated setup work.
     const shortName = deletion?.shortName ?? (slashSkill
-      ? handoffShortName([], withoutOutputTopic(title))
+      ? handoffShortName([], neutralPresentation ? 'Presentation' : withoutOutputTopic(title))
       : handoffShortName(handedOffCalls, title));
     const args: Record<string, unknown> = {
       title,

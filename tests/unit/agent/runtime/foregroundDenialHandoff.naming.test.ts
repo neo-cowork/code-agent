@@ -305,6 +305,40 @@ describe('draft deletion through foreground denial and delegate admission', () =
 });
 
 describe('slash skill handoff titles', () => {
+  it.each([
+    ['Change the attached meeting notes to a PowerPoint', 'Create a PowerPoint', 'Create PowerPoint'],
+    ['Turn the attached meeting notes into a PowerPoint', 'Create a PowerPoint', 'Create PowerPoint'],
+    ['Convert the attached meeting notes to a PowerPoint', 'Create a PowerPoint', 'Create PowerPoint'],
+    ['Convert the attached meeting notes into a PowerPoint', 'Create a PowerPoint', 'Create PowerPoint'],
+    ['Transform the attached meeting notes into a PowerPoint', 'Create a PowerPoint', 'Create PowerPoint'],
+    ['Make the attached meeting notes into a presentation', 'Create a presentation', 'Create presentation'],
+    ['Change the attached meeting notes to a slide deck', 'Create a slide deck', 'Create deck'],
+    ['Change the attached meeting notes to a 5-slide presentation', 'Create a presentation', 'Create presentation'],
+    ['Change the attached meeting notes to a 5-slide presentation on AI', 'Create a presentation', 'Create presentation'],
+    ['Change the attached meeting notes to a 5-slide presentation about AI', 'Create a presentation', 'Create presentation'],
+    ['Change the attached meeting notes to PPT', 'Create PPT', 'Create PPT'],
+    ['Change the attached meeting notes to slides', 'Create slides', 'Create slides'],
+    ['Change the attached meeting notes to a deck', 'Create a deck', 'Create deck'],
+    ['Change all headings to blue', 'Change all headings', 'Change headings'],
+    ['Change the title font to Arial', 'Change the title font', 'Change font'],
+    ['Change all headings to title case', 'Change all headings', 'Change headings'],
+    ['Change the font size to 18pt', 'Change the font size', 'Change size'],
+    ['Change all headings to blue in the presentation', 'Change all headings', 'Change headings'],
+    ['Create a presentation from 会议纪要.md', 'Create a presentation', 'Create presentation'],
+    ['Review the attached and recently revised meeting materials', 'Presentation task', 'Presentation'],
+    ['Review the attached meeting notes carefully before deciding what to do', 'Presentation task', 'Presentation'],
+    ['Could we revisit those unusually detailed quarterly planning materials together', 'Presentation task', 'Presentation'],
+  ])('names /ppt %s as %s and %s', async (request, title, shortName) => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff(`/ppt ${request}`);
+    expect(task.title).toBe(title);
+    expect(task.shortName).toBe(shortName);
+    for (const name of [task.title, task.shortName]) {
+      expect(Array.from(name).length).toBeLessThanOrEqual(24);
+      expect(name).not.toMatch(/\b(?:a|an|the|to|of|with|for|on|about|from|into|and|this|that|those|all|attached|meeting|5-slide)$/i);
+    }
+  });
+
   it('keeps a short topic in the title but names the deliverable in the panel', async () => {
     settings.ui.language = 'en';
     const task = await taskFromHandoff('/ppt Create a deck about AI');
