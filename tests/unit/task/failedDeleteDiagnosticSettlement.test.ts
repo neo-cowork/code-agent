@@ -589,6 +589,24 @@ describe('a web run moved to background whose delete program reported a failure'
   const blocked = { success: false, error: 'Denied: 危险命令', metadata: { executionStarted: false } };
   const bracket = 'report[1].csv';
   const sibling = 'report1.csv';
+  it.each([
+    ['2>/dev/null', false], ['2>/dev/null', true], ['3>&2', false], ['3>&2', true],
+  ] as const)('self-report not deleted: redirected rm report.csv %s, later removal=%s', async (redirect, removed) => {
+    const target = join(workspace, 'report.csv');
+    await writeFile(target, 'old');
+    await writeFile(join(workspace, '2'), 'keep');
+    await writeFile(join(workspace, '3'), 'keep');
+    const row = await runWeb(`rm report.csv ${redirect}`, blocked, removed ? () => rm(target) : undefined, '没删掉，文件还在原处。');
+    expect(existsSync(join(workspace, '2'))).toBe(true);
+    if (removed) {
+      expect(existsSync(target)).toBe(false);
+      expectCompleted(row);
+    } else {
+      await expectIncomplete(row, target);
+      expect(deleteIncompleteRetryTargets(row?.leftoverPaths, workspace)).toBe('report.csv');
+    }
+  });
+
   const redirected = [
     "rm 'report[1].csv' 2>/dev/null",
     "rm 'report[1].csv' 2>&1",

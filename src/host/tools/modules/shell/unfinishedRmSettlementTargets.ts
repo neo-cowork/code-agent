@@ -81,12 +81,17 @@ interface ShellWord {
   glob: string | undefined;
 }
 
+interface ShellSyntax {
+  globOffsets: number[];
+  firstOperator?: string;
+}
+
 /**
  * The command's words in order, each marked when it holds a glob character outside quotes:
  * `'report[1].csv'`, `"a*"` and `\*` reach the program as typed. A `-c`/`eval` script's own words
  * follow it, as the shell running it reads them.
  */
-function shellWords(command: string, words: ShellWord[] = [], globOffsets?: number[]): ShellWord[] {
+function shellWords(command: string, words: ShellWord[] = [], syntax?: ShellSyntax): ShellWord[] {
   let value = '';
   let started = false;
   let pattern = '';
@@ -126,6 +131,7 @@ function shellWords(command: string, words: ShellWord[] = [], globOffsets?: numb
       continue;
     }
     if (/[\s;&|()<>]/.test(char)) {
+      if (syntax && /[;&|()<>\n]/.test(char)) syntax.firstOperator ??= char;
       end();
       continue;
     }
@@ -138,7 +144,7 @@ function shellWords(command: string, words: ShellWord[] = [], globOffsets?: numb
     else {
       if (/[*?[]/.test(char)) {
         glob = true;
-        globOffsets?.push(index);
+        syntax?.globOffsets.push(index);
       }
       value += char;
       pattern += char;
@@ -149,18 +155,21 @@ function shellWords(command: string, words: ShellWord[] = [], globOffsets?: numb
 }
 
 /** Only a denied direct rm has no utility diagnostic. Keep approval parsing unchanged. */
-function refusedBracketTargets(command: string, cwd: string, result: ToolResult): string[] {
+function refusedLiteralRmTargets(command: string, cwd: string, result: ToolResult): string[] {
   if (result.success || !(result.metadata?.executionStarted === false || /^(?:Denied|Blocked):/i.test(result.error ?? ''))) return [];
-  if (!command.includes('[')) return [];
+  if (!command.includes('[') && !/[<>]/.test(command)) return [];
   const parsed = parseShellCommand(command);
   const [first] = parsed.segments;
   if (parsed.parsingFailed || !first || !['rm', '/bin/rm', '/usr/bin/rm'].includes(first.words[0])) return [];
   // Only the parser's leading argv can name targets. Redirects (including fd numbers)
   // can occur between operands. Mask unquoted glob characters and compare by argv
   // position so even a redirect with the same spelling cannot supply an operand's quoting.
-  const globOffsets: number[] = [];
-  const typed = shellWords(command, [], globOffsets);
-  if (!/[<>]/.test(command) && first.words.some((value, i) => typed[i]?.value !== value)) return [];
+  const syntax: ShellSyntax = { globOffsets: [] };
+  const typed = shellWords(command, [], syntax);
+  // A descriptor duplication consumes words but adds no file to redirects or reads.
+  const redirected = first.redirects.length || first.reads.length || syntax.firstOperator === '<' || syntax.firstOperator === '>';
+  if (!redirected && first.words.some((value, i) => typed[i]?.value !== value)) return [];
+  const { globOffsets } = syntax;
   let words = first.words;
   if (globOffsets.length) {
     const masked = command.split('');
@@ -172,7 +181,7 @@ function refusedBracketTargets(command: string, cwd: string, result: ToolResult)
   }
   const endOptions = first.words[1] === '--';
   const operands = words.slice(endOptions ? 2 : 1);
-  if (!operands.some(value => value.includes('['))) return [];
+  if (!redirected && !operands.some(value => value.includes('['))) return [];
   return operands.filter(value => value && (!value.startsWith('-') || endOptions) && !/^~|[$`{}]/.test(value))
     .map(value => path.resolve(cwd, value));
 }
@@ -451,7 +460,7 @@ export function recordUnfinishedRmSettlementTargets(
   const cwd = typeof workdir === 'string' && workdir.trim() ? path.resolve(runCwd, workdir) : runCwd;
   if (/\brm\b/.test(command)) {
     const normalized = command.replace(RM_OPTION_WORDS, '$1$2');
-    const targets = extractApprovedRmTargets(normalized, cwd).targets ?? refusedBracketTargets(normalized, cwd, result);
+    const targets = extractApprovedRmTargets(normalized, cwd).targets ?? refusedLiteralRmTargets(normalized, cwd, result);
     if (targets?.length) {
       recordApprovedRmSettlementTargets(sessionId, runId, targets, 'unfinished_rm', {
         includeDirectories: result.success === false,
