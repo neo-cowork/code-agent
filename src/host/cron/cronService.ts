@@ -9,20 +9,13 @@ import { promisify } from 'util';
 import { CRON_GUARDRAILS } from '../../shared/constants';
 import { CRON_CLOUD_UNAVAILABLE_MESSAGE_EN, CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH } from '../../shared/utils/cronCloudUnavailable';
 import type {
-  CronJobDefinition,
-  CronJobExecution,
-  CronJobAction,
-  CronExecutionTrigger,
-  CronServiceStats,
-  CronMissedEvent,
-  CronMissedReason,
-  CreateCronJobDefinition,
-  CronEventActionMode,
-  CronEventDecision,
+  CronJobDefinition, CronJobExecution, CronJobAction, CronExecutionTrigger, CronServiceStats,
+  CronMissedEvent, CronMissedReason, CreateCronJobDefinition, CronEventActionMode, CronEventDecision,
 } from '../../shared/contract/cron';
 import { getDatabase } from '../services/core/databaseService';
 import { readWakeSkipFromResult } from '../../shared/cronRunLedger';
 import { getConfigService } from '../services/core/configService';
+import { hasCronRunResult } from '../../shared/cronRunDigest';
 import type { Disposable } from '../services/serviceRegistry';
 import { getServiceRegistry } from '../services/serviceRegistry';
 import {
@@ -128,6 +121,13 @@ export class CronService implements Disposable {
   private jobs: Map<string, ActiveJob> = new Map();
   private executions: Map<string, CronJobExecution[]> = new Map();
   private isInitialized = false;
+  private jobsLoaded = false;
+
+  // The scheduler can start without a database. Only a complete read establishes inventory.
+  get isInventoryAvailable(): boolean {
+    return this.isInitialized && this.jobsLoaded;
+  }
+
   private disposed = false;
   private jobsReconcileTimer?: ReturnType<typeof setInterval>;
   private jobsReconcileInFlight = false;
@@ -253,6 +253,7 @@ export class CronService implements Disposable {
       }
     }
 
+    this.jobsLoaded = false;
     this.jobs.clear();
     this.unsubscribeCronMissed?.();
     this.unsubscribeCronMissed = undefined;
@@ -990,7 +991,7 @@ export class CronService implements Disposable {
    */
   private async notifyWakeOnJobCompleted(definition: CronJobDefinition, execution: CronJobExecution): Promise<void> {
     const isExternalWatch = getCronAutomationType(definition) === 'external_event';
-    if (isExternalWatch && (execution.status !== 'completed' || isSkippedResult(execution.result))) return;
+    if (isExternalWatch && (!hasCronRunResult(execution.status) || isSkippedResult(execution.result))) return;
     try {
       const { getWakeService } = await import('../services/wake/wakeService');
       const service = getWakeService();
@@ -1168,6 +1169,7 @@ export class CronService implements Disposable {
   }
 
   private async loadJobsFromDatabase(): Promise<void> {
+    this.jobsLoaded = false;
     try {
       const db = getDatabase().getDb();
       if (!db) {
@@ -1246,6 +1248,7 @@ export class CronService implements Disposable {
         }
         loadedCount += 1;
       }
+      this.jobsLoaded = true;
       console.error(`[CronService] Loaded ${loadedCount} jobs from database`);
     } catch (error) {
       console.error('[CronService] Failed to load jobs from database:', error);
@@ -1256,6 +1259,7 @@ export class CronService implements Disposable {
   private async reconcileJobsFromDatabase(): Promise<void> {
     if (!this.isInitialized || this.jobsReconcileInFlight) return;
     this.jobsReconcileInFlight = true;
+    this.jobsLoaded = false;
     let changed = false;
     try {
       const db = getDatabase().getDb();
@@ -1285,6 +1289,7 @@ export class CronService implements Disposable {
         changed = true;
         console.error(`[CronService] Removed job deleted from database: ${jobId}`);
       }
+      this.jobsLoaded = true;
     } catch (error) {
       console.error('[CronService] Failed to reconcile jobs from database:', error);
     } finally {

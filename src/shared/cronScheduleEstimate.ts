@@ -6,7 +6,9 @@ const HOURS_PER_DAY = 24;
 const SECONDS_PER_DAY = HOURS_PER_DAY * 60 * 60;
 
 // Failed/cancelled runs still persist the meter's final cost, so they count as samples.
-const SETTLED_STATUSES: ReadonlySet<CronJobExecution['status']> = new Set(['completed', 'failed', 'cancelled']);
+// An interrupted run's process died midway, so its partial cost would pull the per-run median down;
+// the daily subtotal still counts it because that money was already spent.
+const SETTLED_STATUSES: ReadonlySet<CronJobExecution['status']> = new Set(['completed', 'incomplete', 'failed', 'cancelled']);
 
 type ScheduleRunCost =
   | { kind: 'none' | 'unknown' | 'flat-fee' }
@@ -29,6 +31,18 @@ function estimateCost(executions: readonly CronJobExecution[], runsPerDay: numbe
   return { kind: 'usd', perRunUsd, perDayUsd: perRunUsd * runsPerDay };
 }
 
+// Croner enumerates runs in real time, so in a daylight-saving zone the gaps around a clock change
+// differ by an hour. The estimate describes the wall-clock pattern the user chose, so it measures the
+// gaps on a calendar without daylight saving.
+function wallClockIntervalRangeSeconds(
+  schedule: CronJobDefinition['schedule'],
+): ReturnType<typeof cronScheduleIntervalRangeSeconds> {
+  if (schedule.type !== 'cron') return undefined;
+  // The UTC override would hide an invalid time zone, so let croner reject the real one first.
+  cronScheduleIntervalRangeSeconds(schedule);
+  return cronScheduleIntervalRangeSeconds({ ...schedule, timezone: 'UTC' });
+}
+
 export function estimateScheduleRuns(
   schedule: CronJobDefinition['schedule'],
   runsOn: CreateCronJobDefinition['runsOn'],
@@ -39,7 +53,7 @@ export function estimateScheduleRuns(
 
   let range: ReturnType<typeof cronScheduleIntervalRangeSeconds>;
   try {
-    range = cronScheduleIntervalRangeSeconds(schedule);
+    range = wallClockIntervalRangeSeconds(schedule);
   } catch {
     // Invalid drafts can reach the preview before save-time validation.
     return undefined;

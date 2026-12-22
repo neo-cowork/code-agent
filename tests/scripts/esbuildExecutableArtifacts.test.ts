@@ -14,6 +14,7 @@ const artifacts = {
   mcp: 'dist/mcp-server.js',
   bridge: 'dist/bridge/code-agent-bridge.cjs',
   testRunner: 'dist/test-runner.cjs',
+  testBrowserHost: 'dist/browserHost.cjs',
 } as const;
 
 function artifactPath(relativePath: string): string {
@@ -95,8 +96,9 @@ describe.skipIf(process.platform === 'win32')('esbuild artifact executable modes
     expect(mode(artifacts.cli)).toBe(0o755);
   });
 
-  it('ships the same browser host beside both callers', () => {
+  it('ships the same browser host beside all callers', () => {
     const cliHost = readFileSync(artifactPath(artifacts.cliBrowserHost));
+    expect(cliHost.equals(readFileSync(artifactPath(artifacts.testBrowserHost)))).toBe(true);
     expect(cliHost.length).toBeGreaterThan(0);
     expect(cliHost.equals(readFileSync(artifactPath(artifacts.webBrowserHost)))).toBe(true);
   });

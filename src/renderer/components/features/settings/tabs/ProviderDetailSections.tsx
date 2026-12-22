@@ -2,7 +2,7 @@
 // ProviderDetailSections - Provider 详情面板的「连接」与「高级」区块
 //
 // Master-Detail 重构（由 CurrentModelConfigurationSection 重组而来）：
-//   连接 = 显示名 / 协议 / 地址(+恢复官方) / API Key / 测试连接
+//   连接 = 协议 / 地址(+恢复官方) / API Key / 测试连接
 //   高级 = 并发 / 代理 / 温度（默认折叠，1% 用户才碰的配置）
 // 「模型」区块（发现/手动添加/启用/默认）依赖 handler 多，留在 ModelSettings 内联。
 // ============================================================================
@@ -15,7 +15,6 @@ import { useI18n } from '../../../../hooks/useI18n';
 import { isWebMode } from '../../../../utils/platform';
 import { Button, Input, Select } from '../../../primitives';
 import { getProtocolLabel } from './ModelSettings.helpers';
-import { type ProviderIconPreset } from '@shared/modelRuntime';
 
 // ── 区块外壳：编号 + 标题 + 右侧动作 ──
 export const ProviderDetailCard: React.FC<{
@@ -45,12 +44,6 @@ export const ProviderDetailCard: React.FC<{
 // ============================================================================
 
 interface ProviderConnectionSectionProps {
-  providerDisplayName: string;
-  providerIcon: string;
-  providerIconPresets: ProviderIconPreset[];
-  providerFavorite: boolean;
-  providerIdentityManaged?: boolean;
-  providerNamePlaceholder: string;
   effectiveProtocol: ModelProviderProtocol;
   isCustomProviderProtocolEditable: boolean;
   showOfficialEndpointReset: boolean;
@@ -61,11 +54,6 @@ interface ProviderConnectionSectionProps {
   hasStoredApiKey: boolean;
   isTesting: boolean;
   canTestConnection: boolean;
-  onDisplayNameChange: (value: string) => void;
-  onProviderIconChange: (value: string) => void;
-  onProviderIconImageUpload?: (dataUrl: string) => Promise<string | undefined>;
-  onProviderIconUploadError?: (message: string) => void;
-  onProviderFavoriteChange: (value: boolean) => void;
   onProviderProtocolChange: (protocol: ModelProviderProtocol) => void;
   onResetOfficialEndpoint: () => void;
   onBaseUrlChange: (value: string) => void;

@@ -1,3 +1,4 @@
+import { isBackgroundWakeRun } from '../backgroundWakeMessage';
 // ContextAssembly - Persistent system context stack and context event ledger.
 import type { Message } from '../../../../shared/contract';
 import { callOpensUserQuestionCard } from '../../../../shared/constants/tools';
@@ -283,6 +284,21 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
   }
 
   if (message.role === 'assistant' && !message.isMeta && typeof message.content === 'string') {
+    // The foreground model can regenerate paths and choices even after a clean handback.
+    if (isBackgroundWakeRun(ctx.runtime)) {
+      const { normalizeBackgroundTaskReportText } = await import('../../../services/commandCenter/backgroundTaskReportCleanup');
+      if (message.thinking) message.thinking = normalizeBackgroundTaskReportText(message.thinking, ctx.runtime.workingDirectory);
+      const clean = normalizeBackgroundTaskReportText(message.content, ctx.runtime.workingDirectory);
+      if (clean !== undefined && clean !== message.content) {
+        message.content = clean;
+        message.contentParts = message.toolCalls?.length
+          ? message.contentParts?.map(part => part.type === 'text'
+            ? { ...part, text: normalizeBackgroundTaskReportText(part.text, ctx.runtime.workingDirectory) ?? '' }
+            : part)
+          : [{ type: 'text', text: clean }];
+        delete message.responsesOutput;
+      }
+    }
     try {
       const leak = detectReplyEgressLeaks(message.content, ctx.runtime.turn?.runUserPrompt ?? '', {
         hasToolCalls: (message.toolCalls?.length ?? 0) > 0,
@@ -492,21 +508,23 @@ export const INFERENCE_ERROR_PARTIAL_MARKER = '\n\n[生成中断 — 部分回�
  * 1. 只落库、不 push 进 runtime.messages——重发请求必须与原请求逐字一致（D4 prompt
  *    cache 前提；末条 assistant 部分模型直接 400，见 ADR D1 表），断点片段不进重发上下文；
  * 2. persistMessage 失败只 warn 不抛——「保片段」落库失败不应反过来打断重发本身。
- * 落库后 resetStreamedContent：续答（重发输出）另起一段累积，不 append 进 partial
+ * 取出片段后 resetStreamedContent：续答（重发输出）另起一段累积，不 append 进 partial
  * 冒充单次生成（D2 边界）。空片段 no-op（首字节前失败没有可保的内容）。
  */
 export async function persistStreamedPartialBeforeResend(ctx: ContextAssemblyCtx, marker: string, reason: string): Promise<void> {
   const streamed = ctx.runtime.turn.lastStreamedContent;
   if (!streamed) return;
+  // 纯空白也要结束本段，否则续答会继承缩进，Stop 也会误判已有正文。
+  ctx.runtime.turn.resetStreamedContent();
+  if (!streamed.trim()) return;
   const partialMessage: Message = {
     id: ctx.generateId(),
     role: 'assistant',
-    content: streamed + marker,
+    content: streamed.replace(/^(?:[ \t]*\r?\n)+/, '') + marker,
     timestamp: Date.now(),
     // 这段已发给界面的增量到哪个序号为止；半句还压在叙述缓冲里时 host 段号不变，只能靠它对齐。
     metadata: { streamBreakDeltaSeq: ctx.runtime.turn.messageDeltaSeq },
   };
-  ctx.runtime.turn.resetStreamedContent();
   logger.info('[AgentLoop] 断点 partial 已分段落库（ADR-068 刀 3）', { reason, charCount: streamed.length });
   // 持久化链路对齐 addAndPersistMessage：persistMessage callback 缺失或失败时降级
   // sessionManager.addMessageToSession（idempotent），全失败只 warn 不抛——「保片段」

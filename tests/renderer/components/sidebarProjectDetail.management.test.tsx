@@ -76,11 +76,62 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('SidebarProjectDetail project management', () => {
+  it('preserves distinct same-time diagrams when a new document is prepended', () => {
+    const diagrams = ['diagram-a', 'diagram-b'].map(id => ({
+      id, kind: 'mermaid' as const, title: 'mermaid', createdAt: 2, sessionId: 'flow',
+    }));
+    const first = {
+      id: 'weekly', kind: 'document' as const, title: '周会清单.md', createdAt: 1, sessionId: 'weekly',
+    };
+    const latest = { ...first, id: 'delivery', title: 'Delivery.md', createdAt: 3, sessionId: 'delivery' };
+    const onOpen = vi.fn();
+    const detail = (recentArtifacts: (typeof first | typeof diagrams[number])[]) => (
+      <SidebarProjectDetail
+        fallbackSessionCount={3}
+        meta={{ ...meta, artifactCount: recentArtifacts.length, recentArtifacts }}
+        onOpenArtifactSession={onOpen}
+      />
+    );
+    const { rerender } = render(detail([...diagrams, first]));
+    const expected = [latest, ...diagrams, first];
+    rerender(detail(expected));
+
+    const rows = screen.getAllByRole('button', { name: /^打开产物 .* 的来源会话$/ });
+    expect(rows.map(row => row.getAttribute('aria-label'))).toEqual(
+      expected.map(item => `打开产物 ${item.title} 的来源会话`),
+    );
+    rows.forEach(row => fireEvent.click(row));
+    expect(onOpen.mock.calls.map(([item]) => item.id)).toEqual(expected.map(item => item.id));
+  });
+
+  it('shows the localized kind and source title but keeps the tool name only in click metadata', () => {
+    const artifact = {
+      id: 'doc-1', kind: 'document' as const, title: '清单.md', createdAt: 1,
+      sessionId: 'source-1', sessionTitle: '周会', toolName: 'Write',
+    };
+    const onOpenArtifactSession = vi.fn();
+    render(
+      <SidebarProjectDetail
+        fallbackSessionCount={2}
+        meta={{ ...meta, artifactCount: 1, recentArtifacts: [artifact] }}
+        onOpenArtifactSession={onOpenArtifactSession}
+      />,
+    );
+
+    const row = screen.getByRole('button', { name: '打开产物 清单.md 的来源会话' });
+    expect(row.textContent).not.toContain('Write');
+    expect(row.textContent).toContain('文档 · 周会');
+    fireEvent.click(row);
+    expect(onOpenArtifactSession).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'source-1', toolName: 'Write',
+    }));
+  });
+
   it('renames the project through projectClient', async () => {
     renderDetail();
 
-    fireEvent.click(screen.getByRole('button', { name: '修改项目名称' }));
-    const input = screen.getByRole('textbox', { name: '修改项目名称' });
+    fireEvent.click(screen.getByRole('button', { name: '修改空间名称' }));
+    const input = screen.getByRole('textbox', { name: '修改空间名称' });
     fireEvent.change(input, { target: { value: '新项目' } });
     fireEvent.keyDown(input, { key: 'Enter' });
 
@@ -94,7 +145,7 @@ describe('SidebarProjectDetail project management', () => {
     renderDetail();
 
     fireEvent.click(screen.getByRole('button', { name: '新增目标' }));
-    fireEvent.change(screen.getByPlaceholderText('输入项目目标'), {
+    fireEvent.change(screen.getByPlaceholderText('输入空间目标'), {
       target: { value: '补齐验收' },
     });
     fireEvent.click(screen.getByRole('button', { name: '添加' }));
@@ -122,7 +173,7 @@ describe('SidebarProjectDetail project management', () => {
   it('archives the project through projectClient', async () => {
     renderDetail();
 
-    fireEvent.click(screen.getByRole('button', { name: '归档项目' }));
+    fireEvent.click(screen.getByRole('button', { name: '归档空间' }));
 
     await waitFor(() => expect(projectClient.setProjectStatus).toHaveBeenCalledWith(
       'project-1',

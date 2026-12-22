@@ -1,6 +1,6 @@
 import type { ToolResult } from '../../protocol/tools';
 import { findConnectorIdForToolName } from '../../../shared/contract/workbenchTools';
-import { CONNECTOR_EXIT_PREFIX, getConnectorReconnectCopy, getSpecificConnectorStatusCopy } from '../../../shared/i18n/connectorReconnect';
+import { CALENDAR_DISCONNECTED_ANSWER_EN, CONNECTOR_EXIT_PREFIX, getConnectorReconnectCopy, getSpecificConnectorStatusCopy } from '../../../shared/i18n/connectorReconnect';
 import type { NativeConnectorDetailCode } from '../../../shared/ipc/types';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createLogger } from '../../services/infra/logger';
@@ -45,14 +45,15 @@ function connectorAccessExit(
 // A disabled connector is unavailable data, rather than an empty calendar or mailbox.
 const EMPTY_NOUN = { calendar: 'events', mail: 'emails', reminders: 'reminders' } as const;
 
-function notConnectedExit(connectorId: string, copy: ReconnectCopy): ConnectorExit {
+function notConnectedExit(connectorId: string, copy: ReconnectCopy, locale: 'en' | 'zh'): ConnectorExit {
   if (connectorId !== 'calendar' && connectorId !== 'mail' && connectorId !== 'reminders') {
     return reconnectExit(copy.reconnect);
   }
   const userMessage = copy[connectorId];
+  const answer = connectorId === 'calendar' && locale === 'en' ? CALENDAR_DISCONNECTED_ANSWER_EN : userMessage;
   return {
     userMessage,
-    error: `${CONNECTOR_EXIT_PREFIX}${userMessage}” Translate only that sentence for another user language (navigation: ${ENTRY_EN}). `
+    error: `${CONNECTOR_EXIT_PREFIX}${answer}” Translate only that sentence for another user language (navigation: ${ENTRY_EN}). `
       + `Do not answer this question from other sources (for example meeting records or files), and never state that there are no ${EMPTY_NOUN[connectorId]}. `
       + 'Wait for the user to connect it before trying again; connector authorization cannot be replaced with shell commands or background execution.',
   };
@@ -88,7 +89,11 @@ function platformUnsupportedExit(connectorId: string, locale: 'en' | 'zh'): Conn
 }
 
 /** Both protocol dispatch paths preserve the failure and add its missing exit. */
-export function withConnectorReconnectGuidance<T>(toolName: string, result: ToolResult<T>): ToolResult<T> {
+export function withConnectorReconnectGuidance<T>(
+  toolName: string,
+  result: ToolResult<T>,
+  requestLanguage?: 'zh' | 'en',
+): ToolResult<T> {
   const connectorId = findConnectorIdForToolName(toolName);
   if (!connectorId) return result;
   const status = result.meta?.status as { connected?: boolean; unavailable?: boolean; readiness?: string; detailCode?: NativeConnectorDetailCode } | undefined;
@@ -120,12 +125,20 @@ export function withConnectorReconnectGuidance<T>(toolName: string, result: Tool
       : 'Connector call needs reconnection',
     { connectorId, toolName, reason },
   );
-  const locale = getHostUiLocale();
+  const uiLocale = getHostUiLocale();
   const notConnected = reason === 'not-enabled-or-registered' || (reason === 'status-not-connected' && status?.unavailable === true);
-  const copy = getConnectorReconnectCopy(locale);
-  const exit = reason === 'platform-unsupported' ? platformUnsupportedExit(connectorId, locale)
-    : reason === 'status-unchecked' || reason === 'access-probe-denied' ? connectorAccessExit(connectorId, reason, copy)
-    : notConnected ? notConnectedExit(connectorId, copy) : reconnectExit(copy.reconnect);
+  const exitFor = (locale: 'zh' | 'en'): ConnectorExit => {
+    if (reason === 'platform-unsupported') return platformUnsupportedExit(connectorId, locale);
+    const copy = getConnectorReconnectCopy(locale);
+    if (reason === 'status-unchecked' || reason === 'access-probe-denied') {
+      return connectorAccessExit(connectorId, reason, copy);
+    }
+    return notConnected ? notConnectedExit(connectorId, copy, locale) : reconnectExit(copy.reconnect);
+  };
+  const uiExit = exitFor(uiLocale);
+  const exit = requestLanguage && requestLanguage !== uiLocale
+    ? { userMessage: uiExit.userMessage, error: exitFor(requestLanguage).error }
+    : uiExit;
   if (result.ok) {
     // 输出只留事实；给模型的指引放 meta.modelGuidance（经 serializeToolResultsForModel 仍进模型 JSON）。
     if (typeof result.output !== 'string' || (typeof existing === 'string' && hasGuidance(existing))) return result;

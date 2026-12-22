@@ -1,10 +1,13 @@
+import { isInternalMemoryPath } from './internalMemoryPath';
 import { cloudBudgetBlockSchema } from '@shared/ipc/schemas/cloudQueue';
 import { EXCEL_READ_ACTIONS, EXCEL_WRITE_ACTIONS } from '@shared/constants/excelActions';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '@shared/constants/tools';
 import { describeHelperOutcomes, type HelperOutcome } from './helperOutcomeCopy';
+import { bashCommandNames } from './bashCommandNames';
 import { skillDisplayName } from './skillDisplayName';
 import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
+import { fileGlobStepLabel } from './fileGlobStepLabel';
 import { isHtmlMarkupSearch } from './htmlPreviewSearch';
 import { spawnLabel } from './agentRoleLabel';
 import { SELF_WAKE_TOOL_NAMES, selfWakeStepSentence } from './selfWakeCopy';
@@ -87,6 +90,16 @@ export function getToolFilePath(
     }
   }
   return null;
+}
+
+export function memoryActionForTool(name: string, args: Record<string, unknown> | undefined) {
+  if (name === 'MemoryRead') return 'read';
+  if (name === 'MemoryWrite') return args?.action === 'delete' ? 'delete' : 'store';
+  const category = classifyToolName(name);
+  if (!['read', 'write', 'edit', 'append'].includes(category)) return null;
+  const path = category === 'append' ? args?.file_path ?? args?.path : getToolFilePath(name, args);
+  if (typeof path !== 'string' || !isInternalMemoryPath(path)) return null;
+  return category === 'read' ? 'read' : 'store';
 }
 
 /**
@@ -471,8 +484,7 @@ export function usableBashDescription(
     const loweredCommand = command.toLowerCase();
     if (lowered.length >= 3 && loweredCommand.includes(lowered)) return undefined;
     if (loweredCommand.length >= 3 && lowered.includes(loweredCommand)) return undefined;
-    const firstWord = command.split(/\s+/)[0];
-    if (firstWord && mentionsRawToolName(text, firstWord.replace(/^.*[\\/]/, ''))) return undefined;
+    if (bashCommandNames(command).some(word => mentionsRawToolName(text, word))) return undefined;
   }
   return text;
 }
@@ -561,6 +573,22 @@ function buildToolStep(
   stepLabel?: ToolStepLabelKey,
   renderContext: { notRun?: boolean; skipped?: boolean; handedOff?: boolean; handoffTask?: HandoffTaskOutcome; helperOutcomes?: HelperOutcome[]; connectorPrefixRendered?: boolean; delegationReceipt?: ReturnType<typeof parseDelegateSessionReceipt>; resultMetadata?: Record<string, unknown> } = {},
 ): string {
+  const memory = memoryActionForTool(name, args);
+  if (memory === 'read') return t.memorySource.read[status];
+  if (memory === 'delete') return t.toolStepHumanize.domainActions[status].tool.delete;
+  if (memory === 'store') {
+    if (name === 'MemoryWrite') {
+      if (status === 'failed' && !args?.file_path && !args?.path) {
+        return buildDomainActionSentence('tool', firstString(args ?? {}, ['action']) || name, status, args ?? {}, t);
+      }
+      if (status === 'completed') {
+        const outcome = renderContext.resultMetadata?.outcome;
+        if (outcome === 'diverted-to-candidate' || outcome === 'skipped-known') return t.memorySource.pendingReview;
+        if (outcome === 'skipped-equivalent' || outcome === 'skipped-closed') return t.memorySource.unchanged;
+      }
+    }
+    return (status === 'completed' ? t.toolStepHumanize : t.toolStepHumanize.statusForms[status]).memoryStore;
+  }
   // Both an observed reply and a sent reply can complete this step.
   if (name === 'reply_to_event') return t.toolStepHumanize.eventReply[status];
   if (SELF_WAKE_TOOL_NAMES.has(name)) return selfWakeStepSentence(name, args, t, status);
@@ -589,14 +617,13 @@ function buildToolStep(
   }
 
   if (isHtmlMarkupSearch(name, args)) return (status === 'completed' ? t.toolStepHumanize : t.toolStepHumanize.statusForms[status]).searchFallback;
+  const pattern = typeof args?.pattern === 'string' ? args.pattern.trim() : '';
   // Stored and live rows can carry an English host default with a Chinese query.
   // The query's script must not make that English sentence eligible as a zh title.
   if (status === 'completed' && !matchesUiScript('Search in files', t)) {
     if (name === 'Glob' && /^(?:Find files(?: matching .+)?)$/s.test(shortDescription ?? '')) {
-      const extension = /(?:^|\/)\*\.([a-z\d]+)$/i.exec(firstString(args ?? {}, ['pattern']) ?? '')?.[1];
-      return extension
-        ? t.automationPresentation.findExtension.replace('{extension}', extension)
-        : t.automationPresentation.browseFiles;
+      return fileGlobStepLabel(pattern, t.automationPresentation, true)
+        ?? t.automationPresentation.browseFiles;
     }
     if (name === 'Grep' && /^(?:Search in files|Search for ".*")$/s.test(shortDescription ?? '')) {
       const query = firstString(args ?? {}, ['pattern', 'query']);
@@ -605,16 +632,9 @@ function buildToolStep(
   }
 
   if (toolKind === 'search') {
-    const pattern = typeof args?.pattern === 'string' ? args.pattern.trim() : '';
-    // Recognize file selection syntax, not ordinary words or content regexes.
-    const fileGlob = /[*?]/.test(pattern) && /^[\w./{}[\],?*!-]+$/.test(pattern)
-      && !/[^/]\.\*[^/]/.test(pattern);
-    if (fileGlob || /^(?:\.\*|\^\.\*\$)$/.test(pattern)) {
-      const extension = /(?:^|\/)\*\.([a-z\d]+)$/i.exec(pattern)?.[1];
-      return extension
-        ? t.automationPresentation.findExtension.replace('{extension}', extension)
-        : t.automationPresentation.browseFiles;
-    }
+    const completedGlob = status === 'completed' && (name === 'Glob' || name === 'glob');
+    const label = fileGlobStepLabel(pattern, t.automationPresentation, completedGlob);
+    if (label) return label;
   }
 
   if (toolKind === 'bash') {
@@ -993,6 +1013,7 @@ export function deriveToolTargetContext(
   name: string,
   args: Record<string, unknown> | undefined,
 ): ToolCallTargetContext | undefined {
+  if (memoryActionForTool(name, args)) return { kind: 'memory' };
   const kind = TOOL_CATEGORY_TO_TARGET_KIND[classifyToolName(name)];
   if (!kind) return undefined;
   const label = targetLabelFor(kind, name, args);

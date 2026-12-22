@@ -53,10 +53,11 @@ export async function persistInterruptedAssistantMessage(
 ): Promise<InputRedirectReceiptMetadata['partial']> {
   const streamedContent = ctx.turn.lastStreamedContent;
   if (!streamedContent && !options.persistMarkerWithoutText) return { charCount: 0 };
+  const content = streamedContent.trim() ? streamedContent.replace(/^(?:[ \t]*\r?\n)+/, '') : streamedContent;
   const partialMessage: Message = {
     id: generateMessageId(),
     role: 'assistant',
-    content: streamedContent ? streamedContent + suffix : suffix.trim(),
+    content: content ? content + suffix : suffix.trim(),
     ...(options.metadata ? { metadata: options.metadata } : {}),
     timestamp: Date.now(),
   };
@@ -67,7 +68,11 @@ export async function persistInterruptedAssistantMessage(
     logger.warn('[ConversationRuntime] persist partial before abort failed:', err);
   }
   if (options.broadcast && (ctx.turn.currentTurnId || options.metadata?.workbench?.runCancellation?.userMessageId)) {
-    ctx.onEvent({ type: 'message', data: partialMessage });
+    // Keep the live event aligned with the original deltas, including leading blank lines.
+    const liveMessage = content === streamedContent
+      ? partialMessage
+      : { ...partialMessage, content: streamedContent + suffix };
+    ctx.onEvent({ type: 'message', data: liveMessage });
   }
   ctx.turn.resetStreamedContent();
   const trailingText = streamedContent.slice(-80).trim();

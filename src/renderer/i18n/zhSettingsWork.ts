@@ -760,6 +760,8 @@ export const zhSettingsWork = {
           },
         },
         backgroundWriteBadge: '后台写入',
+        hiddenByFilter: '当前结果中没有所选记忆。清空搜索或调整筛选条件即可继续编辑。',
+        detailUpdated: '更新：{time}',
         selectToEdit: '选择一条记忆后编辑。',
         batchReview: {
           selection: '选择',
@@ -908,15 +910,15 @@ export const zhSettingsWork = {
       hotkeyPermissionHint: '如果没有出现系统提示，请点击“打开「输入监控」权限设置”，用“+”按钮添加 Agent Neo 并将开关打开。',
     },
     hooks: {
-      title: 'Hook',
-      descriptionPrefix: 'Hook 在对话生命周期事件触发时执行命令、Prompt 或 Agent，可用来做权限拦截、日志、自动化。写在 ',
+      title: '自动规则',
+      descriptionPrefix: '自动规则会在开始任务、使用工具这些时候执行命令、Prompt 或 Agent，可用来做权限拦截、日志、自动化。写在 ',
       descriptionSuffix: '，保存后下次会话生效。',
       refresh: '刷新',
       globalConfig: '全局配置',
       projectConfig: '项目配置',
       ...hooksLoadStateZh,
       enabledTitle: '已启用',
-      emptyEnabled: '没有任何 Hook 注册。点击上方"打开"按钮新建配置。',
+      emptyEnabled: '没有任何自动规则。点击上方"打开"按钮新建配置。',
       unusedTitle: '未启用',
       configActions: {
         openTitle: '用默认编辑器打开（不存在则创建空模板）',

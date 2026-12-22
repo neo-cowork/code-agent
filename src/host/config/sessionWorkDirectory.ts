@@ -11,7 +11,7 @@
 // 纯问答会话不产生任何目录；首个非只读工具派发前才补 mkdir
 // （materializeSessionWorkDirectory，幂等）。目录只创建、永不删除/改名；标题洗掉
 // 文件系统非法字符，撞名追加 -2/-3 后缀。首轮智能标题还没算完，目录名回退到
-// 短而干净的首个分句；长/脏请求先限时取小模型摘要，失败用规则名。标题就位后可重规划
+// 通过质量检查的干净短首句；其余请求允许时限时取小模型摘要，失败用规则名。标题就位后可重规划
 // （maybeReplanSessionWorkDirectory），盘上零改动。标题本身也先按分句切再截 40 字
 // （截断停在分句/词边界）；降级标题（消息前缀 / 以 `...` 结尾）不重规划。
 //
@@ -190,8 +190,7 @@ function sanitizeFolderTitle(raw: string): string | undefined {
 }
 
 /** 先判原始分句，避免清掉括号/URL 后把脏请求误当短标题。 */
-function needsShortTaskTitle(message: string): boolean {
-  const clause = firstClause(message.trim());
+function needsShortTaskTitle(clause: string): boolean {
   return Array.from(clause).length > 16
     || /[（）()［］[\]【】{}｛｝：:、`/\\]/.test(clause)
     || deriveRuleSummaryTitle(clause) !== clause;
@@ -208,14 +207,14 @@ const ZH_LEADING_DANGLING_CHARS = new Set(Array.from('的了着过吗呢吧及�
 const ZH_CONTENT_WORDS = new Set(('目的 的确 合同 共同 相同 不同 协同 如同 认同 赞同 陪同 通过 经过 超过 不过 错过 过滤 过期 过程 过去 过往 过渡 '
   + '存在 现在 实在 正在 所在 潜在 核对 校对 比对 派对 面对 针对 应对 相对 绝对 反对 配对 供给 补给 方向 导向 转向 面向 走向 意向 '
   + '行为 作为 认为 成为 称为 视为 参与 普及 涉及 及时 及格 或许 或者 总和 温和 平和 缓和 服从 签到 收到 得到 达到 做到 找到 提到 报到 '
-  + '为了 除了 了解 着手 着重 酒吧 不对').split(' '));
+  + '为了 除了 了解 着手 着重 着陆 过年 酒吧 网吧 贴吧 氧吧 不对').split(' '));
 /** 与 sessionTitlePlaceholder 的 FUNCTION_WORDS 同表：英文名停在/起在这些词上是半截。 */
 const EN_FUNCTION_WORDS = new Set([
   'the', 'a', 'an', 'of', 'to', 'for', 'and', 'or', 'in', 'on', 'at',
   'with', 'by', 'from', 'into', 'about', 'as', 'is', 'are', 'be',
 ]);
-/** 英文开头放过冠词与 to（The contracts need… / to build a site 是完整短语）。 */
-const EN_LEADING_DANGLING_WORDS = new Set(Array.from(EN_FUNCTION_WORDS).filter((word) => !['the', 'a', 'an', 'to'].includes(word)));
+/** 冠词、to 和 about 可引出完整标题（to build a site / About us page）。 */
+const EN_LEADING_DANGLING_WORDS = new Set(Array.from(EN_FUNCTION_WORDS).filter((word) => !['the', 'a', 'an', 'to', 'about'].includes(word)));
 
 function endsDangling(text: string, truncated = true): boolean {
   const last = text.split(' ').filter(Boolean).pop() ?? '';
@@ -266,7 +265,12 @@ function acceptableRuleFolderTitle(segment: string, language?: 'zh' | 'en'): str
   if (hasDanglingHole(derived)) return undefined;
   const truncated = !segment.endsWith(derived);
   // 完整问句（结论合理吗）只收掉句末语气词，不当半句；了仍按悬空拒，未截断的完整实词收尾不误杀。
-  const name = sanitizeFolderTitle(derived.replace(REMOVED_TOKEN_RUN, ' ').replace(/(?<=\S{2})[吗呢吧]+$/u, ''));
+  let phrase = derived.replace(REMOVED_TOKEN_RUN, ' ');
+  // 逐字收尾，避免「酒吧吗」去掉语气词后继续吃掉名词里的「吧」。
+  while (/\S{2}[吗呢吧]$/u.test(phrase) && !ZH_CONTENT_WORDS.has(phrase.slice(-2))) {
+    phrase = phrase.slice(0, -1);
+  }
+  const name = sanitizeFolderTitle(phrase);
   if (!name || endsDangling(name, truncated) || isFolderTitleFragment(name)
     || startsDangling(name, ZH_LEADING_DANGLING_CHARS, EN_LEADING_DANGLING_WORDS)) return undefined;
   return name;
@@ -309,9 +313,13 @@ async function chooseFirstTurnFolderTitle(options: SessionWorkDirectoryOptions):
   const logDecision = (source: 'model' | 'rule' | 'short-clean', reason: string) => {
     logger.info(`Task folder title source=${source} elapsedMs=${Date.now() - started} reason=${reason}`);
   };
-  if (!needsShortTaskTitle(message)) {
-    logDecision('short-clean', 'clean-first-clause');
-    return sanitizeFolderTitle(message);
+  const clause = firstClause(message);
+  if (!needsShortTaskTitle(clause)) {
+    const title = acceptableRuleFolderTitle(clause, options.language);
+    if (title) {
+      logDecision('short-clean', 'clean-first-clause');
+      return title;
+    }
   }
   let reason = options.deferModelTitle ? 'deferred-native-turn' : 'unavailable';
   const askTitle = options.deferModelTitle ? undefined : options.askTitle;

@@ -10,6 +10,7 @@ import { needsArtifactTaskBrief } from '../../../prompts/builder';
 import { getNativeConnectorToolNamesForIntent } from '../../../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from '../../../app/skillDraftChatIntent';
 import { isScheduleTaskChatIntent } from '../../../app/scheduleTaskChatIntent';
+import { isScheduledTaskInventoryTurn } from '../../../app/scheduledTaskInventoryIntent';
 import { isRoleProactivityChatIntent } from '../../../app/roleProactivityChatIntent';
 import { isSettingsChatIntent } from '../../../app/settingsChatIntent';
 import { hasProtocolTool } from '../../../tools/protocolToolRegistration';
@@ -145,7 +146,10 @@ export function getDeferredToolsToPreloadForTurn(
 
   // 用户通常只会说“每天一次”或“少烦我”，不会点名 deferred 工具。执行层仍负责
   // attended-only 与 force-confirm；这里与前台 allowlist 共用同一判据，只送 schema。
-  if (isRoleProactivityChatIntent(userText)) {
+  const priorMessages = runtime.foregroundToolFace && !runtime.unattendedTurn
+    ? runtime.messages.slice(0, runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound'))
+    : undefined;
+  if (isRoleProactivityChatIntent(userText, priorMessages)) {
     tools.add('set_role_proactivity');
   }
 
@@ -155,6 +159,8 @@ export function getDeferredToolsToPreloadForTurn(
   }
 
   if (isScheduleTaskChatIntent(userText)) tools.add('schedule_task');
+  const latestUserIndex = runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound');
+  if (isScheduledTaskInventoryTurn(userText, runtime.messages.slice(0, Math.max(latestUserIndex, 0)))) tools.add('list_scheduled_tasks');
   if (isSkillDraftChatIntent(userText)) tools.add('propose_skill');
 
   for (const connectorId of runtime.toolScope?.allowedConnectorIds ?? []) {
@@ -166,9 +172,7 @@ export function getDeferredToolsToPreloadForTurn(
   for (const toolName of getNativeConnectorToolNamesForIntent({
     userText,
     allowedConnectorIds: runtime.toolScope?.allowedConnectorIds,
-    priorMessages: runtime.foregroundToolFace && !runtime.unattendedTurn
-      ? runtime.messages.slice(0, runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound'))
-      : undefined,
+    priorMessages,
   })) {
     tools.add(toolName);
   }

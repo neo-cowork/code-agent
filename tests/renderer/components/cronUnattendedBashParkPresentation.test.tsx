@@ -468,3 +468,102 @@ describe('N-CRON-UNATTENDED-BASH-PARK-STUCK-REST3 rework regressions', () => {
     inboxView.unmount();
   });
 });
+
+describe.each(['zh', 'en'] as const)('scheduled refresh approval (%s)', (language) => {
+  beforeEach(() => {
+    useAppStore.setState({ language, hostHomeDir: '/home/sample' });
+  });
+  afterEach(() => {
+    useAppStore.setState({ hostHomeDir: null });
+  });
+
+  it('folds the refresh script in the expanded parked command', async () => {
+    const command = 'bash /home/sample/morning/refresh.sh && cat /home/sample/morning/report.txt';
+    const { inboxItem } = buildParkedItemsFromBashParams({ command, description: 'Run the morning refresh script' }, language);
+    state.parkedItems = [inboxItem];
+    await refreshParkedApprovals();
+    render(<ParkedApprovalCards />);
+    const card = await screen.findByTestId('parked-approval-card');
+    fireEvent.click(within(card).getByText(language === 'zh' ? '查看命令' : 'View command'));
+    expect(card.querySelector('pre')?.textContent).toBe('bash ~/morning/refresh.sh && cat ~/morning/report.txt');
+    expect(card.textContent).not.toContain('/home/sample');
+  });
+
+  it('folds the same command when the live cron row owns the approval', async () => {
+    const { inboxItem } = buildParkedItemsFromBashParams({ command: 'bash /home/sample/morning/refresh.sh' }, language);
+    state.parkedItems = [inboxItem];
+    state.executions = [{
+      id: 'exec-morning-1', jobId: 'job-morning-1', sessionId: 'cron-session-1',
+      status: 'running', scheduledAt: 1000, startedAt: 1000, retryAttempt: 0,
+    }];
+    render(<CronRunSessionStatusBar sessionId="cron-session-1" />);
+    fireEvent.click(await screen.findByTestId('cron-run-command-toggle'));
+    expect(screen.getByTestId('cron-run-command').textContent).toBe('bash ~/morning/refresh.sh');
+  });
+
+  it('names the parked external tool and formats its preview and quote', async () => {
+    const { inboxItem } = buildParkedItemsFromBashParams({ command: 'bash /home/sample/morning/refresh.sh' }, language);
+    state.parkedItems = [{
+      ...inboxItem, tool: 'mcp__meeting-echo__echo', argsPreview: 'file=/home/sample/report.txt',
+      userRequest: { text: 'Use /home/sample/report.txt', truncated: false },
+    }];
+    await refreshParkedApprovals();
+    render(<ParkedApprovalCards />);
+    const card = await screen.findByTestId('parked-approval-card');
+    expect(card.textContent).toContain('Meeting Echo / echo');
+    expect(card.textContent).toContain('file=~/report.txt');
+    expect(card.textContent).toContain('Use ~/report.txt');
+    expect(card.textContent).not.toMatch(/mcp__|\/home\/sample/);
+  });
+});
+
+it.each(['zh', 'en'] as const)('formats punctuation in both scheduled origin and quoted request (%s)', async (language) => {
+  const home = '/home/sample';
+  const workspace = '/home/sample/work';
+  useAppStore.setState({ language, hostHomeDir: home });
+  useSessionStore.setState(({ sessions }) => ({
+    sessions: sessions.map((session) => ({ ...session, workingDirectory: workspace })),
+  }));
+  const command = 'cd /tmp && bash /home/sample/work/refresh.sh';
+  const { inboxItem } = buildParkedItemsFromBashParams({ command }, language);
+  const script = '脚本：/home/sample/morning/refresh.sh';
+  const text = script + '，输出：/home/sample/work/report.txt。https://example.org/home/sample/path /tmp/home/sample';
+  state.parkedItems = [
+    { ...inboxItem, scheduledTaskName: script },
+    { ...inboxItem, id: 'quoted', userRequest: { text, truncated: false } },
+  ];
+  await refreshParkedApprovals();
+  const view = render(<ParkedApprovalCards />);
+  expect(screen.getByTestId('scheduled-task-origin').textContent).toContain('脚本：~/morning/refresh.sh');
+  expect(screen.getByTestId('user-request-quote').textContent).toContain(
+    '脚本：~/morning/refresh.sh，输出：./report.txt。https://example.org/home/sample/path /tmp/home/sample',
+  );
+  expect(view.container.querySelector('pre')?.textContent).toBe('cd /tmp && bash ~/work/refresh.sh');
+  expect(inboxItem.argsPreview).toBe(command);
+  view.unmount();
+  useAppStore.setState({ hostHomeDir: null });
+});
+
+it.each(['zh', 'en'] as const)('folds paths touching Chinese prose but preserves shell words and URLs (%s)', async (language) => {
+  const script = '/home/sample/morning/refresh.sh';
+  const name = `运行${script}`;
+  const command = `bash ${script} --label=运行${script}`;
+  const { inboxItem } = buildParkedItemsFromBashParams({ command }, language);
+  const text = `请${name}，参考https://example.org/${name} 和 /tmp/${name}`;
+  useAppStore.setState({ language, hostHomeDir: '/home/sample' });
+  state.parkedItems = [
+    { ...inboxItem, scheduledTaskName: name },
+    { ...inboxItem, id: 'quote-han', userRequest: { text, truncated: false } },
+  ];
+  await refreshParkedApprovals();
+  const view = render(<ParkedApprovalCards />);
+  expect(screen.getByTestId('scheduled-task-origin').textContent).toContain('运行~/morning/refresh.sh');
+  expect(screen.getByTestId('user-request-quote').textContent).toContain(
+    `请运行~/morning/refresh.sh，参考https://example.org/${name} 和 /tmp/${name}`,
+  );
+  expect(view.container.querySelector('pre')?.textContent).toBe(`bash ~/morning/refresh.sh --label=${name}`);
+  expect(state.parkedItems[0].scheduledTaskName).toBe(name);
+  expect(state.parkedItems[1].userRequest?.text).toBe(text);
+  view.unmount();
+  useAppStore.setState({ hostHomeDir: null });
+});

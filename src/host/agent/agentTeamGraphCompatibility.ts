@@ -1,5 +1,12 @@
-import type { SwarmRunScope } from '../../shared/contract/swarm';
+import type { EventEmitter } from 'node:events';
+import type { SwarmAgentContextSnapshot, SwarmRunScope } from '../../shared/contract/swarm';
+import { teamWakeCopy } from '../../shared/i18n/teamWake';
+import { getHostUiLocale } from '../config/hostUiLocale';
 import { GraphEventCompatibilityAdapter } from '../orchestration/graphEventCompatibilityAdapter';
+import type { AgentTeamCheckpointNode } from './agentTeamDurableTypes';
+import type { createCoordinatorSession } from './coordinatorMode';
+import { isCancelledTaskError } from './multiagentTools/parallelCancellation';
+import { parseStatusReport } from './multiagentTools/statusReport';
 import type { AggregatedTeamResult } from './resultAggregator';
 import type { AgentTask, ParallelExecutionResult } from './parallelAgentCoordinatorTypes';
 import type { SwarmEventEmitter } from './swarmEventPublisher';
@@ -14,34 +21,53 @@ export function createAgentTeamGraphCompatibility(input: {
   emitter: SwarmEventEmitter;
   scope: SwarmRunScope;
   tasks: AgentTask[];
+  coordinator: Pick<EventEmitter, 'on' | 'off'>;
+  coordSession?: ReturnType<typeof createCoordinatorSession>;
+  /** Members a previous process already finished. The graph never queues them again. */
+  settled?: AgentTeamCheckpointNode[];
 }) {
+  const { emitter, scope, tasks, coordinator, coordSession } = input;
+  // Display labels never replace routing names or the approved task definitions.
+  const wakeCopy = tasks.some(task => task.waitFor) ? teamWakeCopy[getHostUiLocale()] : undefined;
+  const labels = new Map<string, string>();
+  if (wakeCopy) tasks.forEach((task, index) => {
+    labels.set(task.id, wakeCopy.member(index + 1, task.explicitName));
+  });
+  const addMember = (taskId: string) => {
+    const task = tasks.find((candidate) => candidate.id === taskId);
+    if (task) emitter.agentAdded(scope, {
+      id: task.id,
+      name: labels.get(task.id) ?? task.name ?? task.role,
+      role: task.role,
+      dispatchedTask: task.task,
+    });
+  };
   let terminalProjection: AgentTeamTerminalProjection | undefined;
   const adapter = new GraphEventCompatibilityAdapter({
     graph: (event) => {
-      if (event.type === 'graph_started') input.emitter.started(input.scope, input.tasks.length, 'AgentTeam', 'metadata');
-      if (event.type === 'node_queued' && event.nodeId) {
-        const task = input.tasks.find((candidate) => candidate.id === event.nodeId);
-        if (task) {
-          input.emitter.agentAdded(input.scope, {
-            id: task.id,
-            name: task.name ?? task.role,
-            role: task.role,
-            dispatchedTask: task.task,
+      if (event.type === 'graph_started') {
+        emitter.started(scope, tasks.length, 'AgentTeam', 'metadata');
+        for (const { id, status, result, error } of input.settled ?? []) {
+          addMember(id);
+          emitter.agentUpdated(scope, id, {
+            status: status === 'completed' || status === 'cancelled' ? status : 'failed',
+            startTime: result?.startTime, endTime: result?.endTime, toolCalls: result?.toolCallCount, error,
           });
         }
       }
+      if (event.type === 'node_queued' && event.nodeId) addMember(event.nodeId);
       if (
         event.type !== 'graph_completed'
         && event.type !== 'graph_failed'
         && event.type !== 'graph_cancelled'
       ) return;
       if (!terminalProjection || terminalProjection.cancelled || event.type === 'graph_cancelled') {
-        input.emitter.cancelled(input.scope);
+        emitter.cancelled(scope);
         return;
       }
       const { result, aggregation } = terminalProjection;
-      input.emitter.completedWithAggregation(input.scope, {
-        total: input.tasks.length,
+      emitter.completedWithAggregation(scope, {
+        total: tasks.length,
         completed: result.results.filter((entry) => entry.success).length,
         failed: result.results.filter((entry) => !entry.success).length,
         parallelPeak: result.parallelism,
@@ -62,8 +88,98 @@ export function createAgentTeamGraphCompatibility(input: {
     ),
   }, { deferTerminals: true });
 
+  // Bridge coordinator events to swarm events + coordinator session tracking
+  const onTaskStart = (evt: { taskId: string; role: string }) => {
+    emitter.agentUpdated(scope, evt.taskId, { status: 'running', startTime: Date.now() });
+    // Coordinator mode: 标记任务分配
+    if (coordSession) {
+      const coordTask = coordSession.getTask(evt.taskId);
+      if (coordTask?.status === 'pending') {
+        coordSession.assign(evt.taskId, evt.taskId);
+      }
+    }
+  };
+  const onTaskProgress = (evt: {
+    taskId: string;
+    role: string;
+    snapshot: SwarmAgentContextSnapshot;
+  }) => {
+    emitter.agentUpdated(scope, evt.taskId, {
+      status: 'running',
+      contextSnapshot: evt.snapshot,
+      toolCalls: evt.snapshot.tools.length,
+    });
+  };
+  const onTaskComplete = (evt: { taskId: string; result: { success: boolean; duration: number; output?: string; error?: string; filesChanged?: string[] } }) => {
+    if (evt.result.success) {
+      emitter.agentCompleted(scope, evt.taskId, evt.result.output, evt.result.filesChanged);
+      coordSession?.complete(evt.taskId, evt.result.output ?? '');
+      // 协作可见性（P1-3）：解析子代理自报的人话状态 / 决策 → 讨论流
+      const report = parseStatusReport(evt.result.output ?? '');
+      const reportRole = labels.get(evt.taskId) ?? tasks.find((t) => t.id === evt.taskId)?.role;
+      const reportAt = Date.now();
+      if (report.status) {
+        emitter.contextUpdate(scope, { kind: 'status', agentId: evt.taskId, role: reportRole, content: report.status, at: reportAt });
+      }
+      if (report.decision) {
+        emitter.contextUpdate(scope, { kind: 'decision', agentId: evt.taskId, role: reportRole, content: report.decision, at: reportAt });
+      }
+    } else {
+      const errorMessage = evt.result.error || 'Unknown error';
+      if (isCancelledTaskError(errorMessage)) {
+        emitter.agentUpdated(scope, evt.taskId, {
+          status: 'cancelled',
+          endTime: Date.now(),
+          error: 'Cancelled',
+        });
+      } else {
+        emitter.agentFailed(scope, evt.taskId, errorMessage);
+      }
+      coordSession?.fail(evt.taskId, errorMessage);
+    }
+  };
+  const onTaskError = (evt: { taskId: string; error: string }) => {
+    if (isCancelledTaskError(evt.error)) {
+      emitter.agentUpdated(scope, evt.taskId, {
+        status: 'cancelled',
+        endTime: Date.now(),
+        error: 'Cancelled',
+      });
+    } else {
+      emitter.agentFailed(scope, evt.taskId, evt.error);
+    }
+    coordSession?.fail(evt.taskId, evt.error);
+  };
+
+  // 协作可见性（P1-3）：SharedContext 发现（discovery）桥接成讨论流事件
+  const onDiscovery = (evt: { taskId?: string; role?: string; finding?: string; key?: string; value?: unknown; at?: number }) => {
+    const content = evt.finding ?? (typeof evt.value === 'string' ? evt.value : evt.key);
+    if (!content) return;
+    emitter.contextUpdate(scope, {
+      kind: 'finding',
+      agentId: evt.taskId,
+      role: (evt.taskId && labels.get(evt.taskId)) ?? evt.role ?? (evt.taskId ? tasks.find((t) => t.id === evt.taskId)?.role : undefined),
+      content,
+      key: evt.key,
+      at: evt.at ?? Date.now(),
+    });
+  };
+
+  coordinator.on('task:start', onTaskStart);
+  coordinator.on('task:progress', onTaskProgress);
+  coordinator.on('task:complete', onTaskComplete);
+  coordinator.on('task:error', onTaskError);
+  coordinator.on('discovery', onDiscovery);
+
   return {
     adapter,
+    dispose(): void {
+      coordinator.off('task:start', onTaskStart);
+      coordinator.off('task:progress', onTaskProgress);
+      coordinator.off('task:complete', onTaskComplete);
+      coordinator.off('task:error', onTaskError);
+      coordinator.off('discovery', onDiscovery);
+    },
     setTerminalProjection(projection: AgentTeamTerminalProjection): void {
       terminalProjection = projection;
     },

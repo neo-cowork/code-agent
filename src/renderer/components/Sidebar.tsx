@@ -82,7 +82,7 @@ export function isAccountMenuEventOutside(
   if (!accountMenuElement || !target) return false;
   return !accountMenuElement.contains(target as Node);
 }
-export const Sidebar: React.FC = () => {
+export const Sidebar: React.FC<{ newChatRef?: React.Ref<() => Promise<void>> }> = ({ newChatRef }) => {
   const { t } = useI18n();
   // 原生标题栏撤掉后 macOS 红绿灯浮在侧栏头行左端，得给它留死区（Windows/Linux 无此约束）。
   // 红绿灯只存在于「Tauri 壳 + macOS + 非全屏」：全屏时系统把它藏起来，浏览器里根本没有——
@@ -433,6 +433,7 @@ export const Sidebar: React.FC = () => {
     setProjectMetaById,
     t,
   });
+  React.useImperativeHandle(newChatRef, () => handleNewChat, [handleNewChat]);
 
   const showToast = toast.show;
 
