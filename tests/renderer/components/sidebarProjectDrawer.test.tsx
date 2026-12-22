@@ -86,15 +86,15 @@ describe('SidebarProjectDrawer', () => {
       />,
     );
 
-    expect(html).toContain('aria-label="code-agent 项目控制台"');
-    expect(html).toContain('aria-label="编辑 code-agent 项目"');
+    expect(html).toContain('aria-label="code-agent 空间控制台"');
+    expect(html).toContain('aria-label="编辑 code-agent 空间"');
     expect(html).toContain('Alma 对标项目');
-    expect(html).toContain('新建项目会话');
-    expect(html).toContain('打开项目产物');
+    expect(html).toContain('新建空间会话');
+    expect(html).toContain('打开空间产物');
     expect(html).toContain('2');
     expect(html).toContain('补齐会话组织');
     expect(html).toContain('aria-label="打开目标 补齐会话组织 的上次会话"');
-    expect(html).toContain('aria-label="从目标 补齐会话组织 新建项目会话"');
+    expect(html).toContain('aria-label="从目标 补齐会话组织 新建空间会话"');
     expect(html).toContain('研究文档');
     expect(html).toContain('文档 · Alma 研究');
     expect(html).toContain('Session Native Workspace');
