@@ -26,7 +26,7 @@ export function sessionHasPendingToolApproval(
   return repo.listByKindAndStatus('tool_approval', 'pending').some((row) => {
     const payload = parseParkedApprovalPayload(row.payloadJson);
     const rowSession = payload?.argsRef?.sessionId ?? payload?.sessionId ?? row.coordinatorId;
-    return rowSession === sessionId;
+    return rowSession === sessionId && payload?.outsideAgentTurn !== true;
   });
 }
 
