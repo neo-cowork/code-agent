@@ -23,6 +23,7 @@ import type {
 import { getDatabase } from '../services/core/databaseService';
 import { readWakeSkipFromResult } from '../../shared/cronRunLedger';
 import { getConfigService } from '../services/core/configService';
+import { hasCronRunResult } from '../../shared/cronRunDigest';
 import type { Disposable } from '../services/serviceRegistry';
 import { getServiceRegistry } from '../services/serviceRegistry';
 import {
@@ -990,7 +991,7 @@ export class CronService implements Disposable {
    */
   private async notifyWakeOnJobCompleted(definition: CronJobDefinition, execution: CronJobExecution): Promise<void> {
     const isExternalWatch = getCronAutomationType(definition) === 'external_event';
-    if (isExternalWatch && (execution.status !== 'completed' || isSkippedResult(execution.result))) return;
+    if (isExternalWatch && (!hasCronRunResult(execution.status) || isSkippedResult(execution.result))) return;
     try {
       const { getWakeService } = await import('../services/wake/wakeService');
       const service = getWakeService();

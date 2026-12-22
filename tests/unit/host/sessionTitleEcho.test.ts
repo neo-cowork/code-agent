@@ -139,6 +139,16 @@ describe('rule summary', () => {
     assertReadableTitle(plan);
   });
 
+  it.each([
+    ['Explain in about 300 words how to prepare for a job interview. Answer directly in plain English prose, without a title or a list. Start your answer with this exact sentence: Preparing for a job interview starts with understanding what the employer needs.', 'Explain in about 300 words'],
+    ['Write about 500 words on remote work', 'Write about 500 words'],
+    ['Estimate the 50% discount for members', 'Estimate the 50% discount'],
+    ['Describe the 3.5 million users', 'Describe the 3.5 million'],
+    ['整理面试准备材料并列出常见问题和回答技巧供参考', '整理面试准备材料并列出常见问题和回答技巧'],
+  ])('keeps the unit after a numeric cut and preserves Chinese titles: %s', async (source, expected) => {
+    expect(await ruleSummary(source)).toBe(expected);
+  });
+
   it('retry still echo -> rule summary also avoids a function-word fragment', async () => {
     const echo = 'Write the sample-mean formula in LaTeX';
     const warn = vi.fn();

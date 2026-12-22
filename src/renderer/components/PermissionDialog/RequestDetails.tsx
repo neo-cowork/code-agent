@@ -2,6 +2,7 @@
 // RequestDetails - 权限请求详情组件
 // ============================================================================
 
+import { approvalMcpLabel, formatApprovalCommand, formatApprovalText } from './approvalText';
 import React, { useState } from 'react';
 import type { PermissionRequest } from './types';
 import { getPermissionBoundary, permissionReasonText, type DecisionTrace, type PermissionBoundary } from '@shared/contract';
@@ -129,6 +130,11 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
     homeDir: appStore.hostHomeDir ?? null,
   };
   const { type, details } = request;
+  const formatPreview = details.preview?.type === 'command' ? formatApprovalCommand : formatApprovalText;
+  // Structured requests already carry the configured server name. Only decode protocol IDs.
+  const mcpLabel = approvalMcpLabel(request.tool) ?? (details.server && details.toolName
+    ? approvalMcpLabel(details.toolName) ?? `${details.server} / ${details.toolName}`
+    : undefined);
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;
   const { kind, question, consequence, dedicatedBrowserCard, formSubmit } = describeApproval(request, t, language, resolvedPathContext);
@@ -266,6 +272,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
           key={`command-${request.id}`}
           label={labels.detailCommand}
           value={details.command}
+          pathContext={resolvedPathContext}
           isCode
           isDangerous={isSafeDefaultDeny(request)}
           collapsible={type === 'command' && !(isDangerousRequestShape(request) || isSafeDefaultDeny(request))}
@@ -303,8 +310,8 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       )}
 
       {/* MCP 工具 */}
-      {!details.connectorAccess && !details.localConnector && details.server && details.toolName && (
-        <DetailItem label={labels.detailMcpTool} value={`${details.server} / ${details.toolName}`} />
+      {!details.connectorAccess && !details.localConnector && mcpLabel && (
+        <DetailItem label={labels.detailMcpTool} value={mcpLabel} />
       )}
 
       {/* 确认门控 Diff 预览（E2） */}
@@ -339,7 +346,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
             && details.preview.summary !== question
             && !(details.preview.type === 'generic' && details.preview.summary.includes(request.tool)) && (
             <div className="text-xs text-zinc-400 mb-2 whitespace-pre-line">
-              {(kind === 'role_setting' && describeRoleSettingChange(details as unknown as Record<string, unknown>, t, language)) || details.preview.summary}
+              {(kind === 'role_setting' && describeRoleSettingChange(details as unknown as Record<string, unknown>, t, language)) || formatPreview(details.preview.summary, resolvedPathContext)}
             </div>
           )}
           {kind === 'web_action' && webActionRows(details.preview.diff, details.action, labels.detailWebSavedSecret)
@@ -360,7 +367,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
           {details.preview.diff && kind !== 'web_open' && kind !== 'web_action'
             && !(details.connectorAccess && details.preview.type === 'generic') && (
             <pre className="text-xs p-2 rounded bg-zinc-700 border border-zinc-700 text-zinc-400 overflow-x-auto max-h-32 whitespace-pre-wrap break-all">
-              {details.preview.type === 'generic' ? humanizeParamLabels(details.preview.diff) : details.preview.diff}
+              {formatPreview(details.preview.type === 'generic' ? humanizeParamLabels(details.preview.diff) : details.preview.diff, resolvedPathContext)}
             </pre>
           )}
         </div>
@@ -578,7 +585,7 @@ function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, is
   const fullPathText = isPath
     ? presentApprovalPath(value, language === 'en' ? 'en' : 'zh', pathDisplay, pathContext)
     : visibleValue;
-  const rawDisplayValue = fullPathText;
+  const rawDisplayValue = isCode && pathContext && !revealed ? formatApprovalCommand(fullPathText, pathContext) : fullPathText;
 
   const lines = rawDisplayValue.split('\n');
   const shouldFold = Boolean(
@@ -620,6 +627,14 @@ function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, is
       >
         {displayValue}
       </div>
+      {/* Default-deny operations need an exact target for inspection, even inside quotes
+          where the shell would not expand ~. Credentials use the separate reveal control. */}
+      {isCode && isDangerous && !hasRedaction && rawDisplayValue !== value && (
+        <details className="mt-1.5 text-xs text-zinc-400">
+          <summary className="cursor-pointer">{t.decisionCard.permission.revealOriginalCommand}</summary>
+          <pre className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-all">{value}</pre>
+        </details>
+      )}
       {shouldFold && (
         <div className="mt-1.5 flex items-center gap-2 text-[10px] text-zinc-400" data-testid="permission-command-fold">
           {!expanded && <span>{foldHint}</span>}

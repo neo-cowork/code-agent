@@ -45,7 +45,7 @@ function applyRunToLimit(
     && readWakeSkipFromResult(execution.result)?.info?.kind === 'connector_lost') {
     return { runCount, limitReached: false };
   }
-  const counted = execution.status === 'completed' || execution.status === 'failed';
+  const counted = execution.status === 'completed' || execution.status === 'incomplete' || execution.status === 'failed';
   if (!counted) return { runCount, limitReached: false };
   const next = runCount + 1;
   return {

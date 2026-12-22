@@ -6,7 +6,7 @@ import { resolveToolResultBudget } from '../../../context/layers/toolResultBudge
 import { resolveTriggerTokens } from '../../../context/triggerTokens';
 import { withTelemetryRecoveryNoticeForModel } from '../../../../shared/telemetryRecovery';
 import type { ModelMessage } from '../../../agent/loopTypes';
-import { formatToolCallForHistory, buildMultimodalContent } from '../../../agent/messageHandling/converter';
+import { projectToolCallForModel, formatToolCallForHistory, buildMultimodalContent } from '../../../agent/messageHandling/converter';
 import {
   injectWorkingDirectoryContext,
   buildEnhancedSystemPrompt,
@@ -72,6 +72,7 @@ import { createHash } from 'crypto';
 import type { ContextAssemblyCtx, ContextTranscriptEntry, ModelMessagesWithSources } from './shared';
 import { isMainSessionCheckpointAgent } from '../../../context/checkpoint/runtimeBoundary';
 import { logger } from './shared';
+import { appendDateChangeNote } from './dateChangeNote';
 import { persistRuntimeState } from '../runtimeStatePersistence';
 import { appendNativeGenerativeUIPromptBlocks } from './nativeGenerativeUIPrompt';
 import { getPluginRegistry } from '../../../plugins/pluginRegistry';
@@ -98,7 +99,7 @@ import { applyHistoricalImageBudget } from './imageBudget';
 import { projectReadTranscriptEntries } from '../../../context/readResultProjection';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
 import { flattenTransparentImagesInModelMessages } from '../../../services/media/visionImageAlpha';
-import { applyAutoHandoffOriginalRecall, canUseOriginalRecallForRun } from './handoffOriginalRecall';
+import { applyAutoHandoffOriginalRecall, canUseOriginalRecallForRun, recallAnswerReminder } from './handoffOriginalRecall';
 
 export { formatArtifactRepairToolResultContent } from './artifactRepairProjection';
 export {
@@ -734,6 +735,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
   if (gitStatusBlock) {
     tailWorking = appendPromptBlockWithinBudget(tailWorking, gitStatusBlock, 'git status', ctx);
   }
+  tailWorking = appendDateChangeNote(tailWorking, ctx);
 
   // 注入活跃子代理上下文（Phase 3: 让主 Agent 感知当前 team 状态）
   const activeAgentScope = resolveActiveAgentScopeFilter(
@@ -810,6 +812,9 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
   for (const advisoryBlock of ctx.runtime.turn.advisoryTailBlocks) {
     tailWorking = appendPromptBlockWithinBudget(tailWorking, advisoryBlock, 'advisory turn note', ctx);
   }
+
+  const recallNote = recallAnswerReminder(ctx);
+  if (recallNote) tailWorking = appendPromptBlockWithinBudget(tailWorking, recallNote, 'recall answer', ctx);
 
   // 尾巴内容 = 合并视图里稳定前缀之后的部分（trim 前切出，稳定前缀字节不动）
   const dynamicTailContent = tailWorking.slice(stableSystemPrompt.length).trim();
@@ -1091,7 +1096,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
         if (REMOVED_TOOLS.has(tc.name)) return false;
         if (!repairHistoryAllowlist) return true;
         return repairHistoryAllowedToolCallIds?.has(tc.id) ?? repairHistoryAllowlist.has(tc.name);
-      });
+      }).map(projectToolCallForModel);
       if (tcs.length === 0 && !entry.content) continue;
       modelMessages.push({
         role: 'assistant',
@@ -1119,7 +1124,11 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
       modelMessages.push({
         role: entry.role,
         content: entry.role === 'system' && entry.compactionSource === 'auto_threshold'
-          ? applyAutoHandoffOriginalRecall(entry.content, entry.compactionSource, originalRecallAvailable ??= canUseOriginalRecallForRun(ctx))
+          ? applyAutoHandoffOriginalRecall(
+            entry.content, entry.compactionSource,
+            originalRecallAvailable ??= canUseOriginalRecallForRun(ctx),
+            Boolean(ctx.runtime.goalMode || ctx.runtime.foregroundToolFace) || !ctx.runtime.enableToolDeferredLoading,
+          )
           : entry.content,
         ...(entry.responsesOutput ? { responsesOutput: entry.responsesOutput } : {}),
       });

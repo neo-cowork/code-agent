@@ -75,6 +75,28 @@ describe('agentRowStatus 九态→四态全表（经 buildAgentRows）', () => {
 });
 
 describe('buildAgentRows 三源合并去重', () => {
+  it.each(['en', 'zh'] as const)('keeps the user’s handoff subject in the %s panel', (language) => {
+    useAppStore.setState({ language });
+    const title = 'What time is it on the server';
+    const handoff = task({
+      source: 'session_command_center', toolCallId: 'host-handoff:turn', title,
+      metadata: { shortName: 'What is', titleFromUser: true },
+    });
+    const rows = buildAgentRows({ members: [], nodes: [], tasks: [handoff] });
+    expect(rows[0].displayName ?? rows[0].name).toBe(title);
+  });
+
+  it('keeps localized short names for model tasks and draft deletion', () => {
+    useAppStore.setState({ language: 'en' });
+    const tasks = [
+      task({ source: 'session_command_center', title: 'Review quarterly totals', metadata: { shortName: 'Review totals' } }),
+      task({ id: 'draft', source: 'session_command_center', toolCallId: 'host-handoff:turn',
+        title: 'Delete notes.md', metadata: { shortName: 'Delete draft' } }),
+    ];
+    expect(buildAgentRows({ members: [], nodes: [], tasks }).map(row => row.name))
+      .toEqual(['Review totals', 'Delete draft']);
+  });
+
   it.each(['shell', 'pty'] as const)('shows the %s process once when its helper launched it', (source) => {
     const helper = task({
       id: 'helper-task', source: 'session_command_center', title: '准备本地预览',

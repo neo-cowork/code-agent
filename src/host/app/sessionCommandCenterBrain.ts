@@ -19,7 +19,7 @@ import { resolveModelInfo } from '../model/modelInfo';
 import { getConfigService } from '../services/core/configService';
 import { resolveRunModelConfig } from '../agent/orchestrator/modelConfigResolver';
 import { hasFolderPdf } from '../agent/messageHandling/folderPdf';
-import type { MessageAttachment } from '../../shared/contract/message';
+import type { Message, MessageAttachment } from '../../shared/contract/message';
 import type { ConversationModelSpec } from '../../shared/contract/conversationEnvelope';
 import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
 import { extractUserRequest } from '../../shared/utils/turnScaffold';
@@ -233,11 +233,15 @@ export function getTextForegroundToolNamesForPrompt(
   prompt: string,
   allowedConnectorIds?: readonly string[],
   imageTurn?: ForegroundImageTurn,
-  priorMessages?: NativeConnectorIntentInput['priorMessages'],
+  priorMessages?: readonly Pick<Message, 'role' | 'content' | 'isMeta' | 'visibility' | 'source' | 'compaction'>[],
   designCanvasActive?: boolean,
 ): string[] {
   const base = getTextForegroundToolNames();
   const extras: string[] = [];
+  // The foreground has no ToolSearch. Preload just the scoped read for an
+  // active automatic handoff, subject to the usual run and memory denials.
+  if (priorMessages?.some(m => m.role === 'system' && !m.isMeta && m.visibility !== 'rewound'
+    && m.compaction?.source === 'auto_threshold')) extras.push('EpisodicRecall');
   if (!designCanvasActive && foregroundPageUrl(prompt)) extras.push('web_fetch');
   // 本会话开着设计画布：inference 会把画布工具提进工具表，这里不放行就会被 run policy 又剔掉。
   // 同时放行只读的 image_analyze（deferredToolPreload 按 allowlist 预载），让画布出图后模型能看图核验。
@@ -258,7 +262,7 @@ export function getTextForegroundToolNamesForPrompt(
   if (morningBriefSaveDraft) extras.push('mail_draft');
   // 角色主动性写入必须留在用户亲自参与的前台轮次，并继续走工具内 force-confirm。
   // 只在相关请求命中时进 allowlist，避免每轮挂载写工具 schema。
-  const roleProactivity = isRoleProactivityChatIntent(prompt);
+  const roleProactivity = isRoleProactivityChatIntent(prompt, priorMessages);
   if (roleProactivity) extras.push('set_role_proactivity');
   if (isSettingsChatIntent(prompt)) extras.push('view_settings', 'change_setting');
   if (isScheduleTaskChatIntent(prompt)) extras.push('schedule_task');
