@@ -38,6 +38,8 @@ export interface FakeOAuthMcpServer {
   toolCallStatuses: number[];
   /** 服务端丢弃所有已签发 token：此后带旧 token 的请求回 401（过期与撤销在线上不可区分）。 */
   revokeAllTokens(): void;
+  failTokenEndpoint: boolean;
+  readonly refreshCount: number;
   close(): Promise<void>;
 }
 
@@ -51,6 +53,8 @@ export async function startFakeOAuthMcpServer(
   const authorizeClientIds: string[] = [];
   const toolCallStatuses: number[] = [];
   let registerCount = 0;
+  let refreshCount = 0;
+  let failTokenEndpoint = false;
   const registeredRedirectUris: string[][] = [];
   const authorizeRedirectUris: string[] = [];
   const registeredClients = new Map<string, string[]>();
@@ -81,7 +85,7 @@ export async function startFakeOAuthMcpServer(
         token_endpoint: `${base}/token`,
         registration_endpoint: `${base}/register`,
         response_types_supported: ['code'],
-        grant_types_supported: ['authorization_code'],
+        grant_types_supported: ['authorization_code', 'refresh_token'],
         code_challenge_methods_supported: ['S256'],
         token_endpoint_auth_methods_supported: ['none'],
         ...(options.clientIdMetadataDocumentSupported
@@ -98,8 +102,10 @@ export async function startFakeOAuthMcpServer(
         res.writeHead(registrationRejection.status, { 'content-type': 'text/plain' });
         return res.end(registrationRejection.body);
       }
-      registeredClients.set('fake-client', redirectUris);
-      return json(res, 201, { ...body, client_id: 'fake-client' });
+      const id = !registeredClients.has('fake-client') && !redirectUris.includes('http://127.0.0.1/oauth-flow-pending')
+        ? 'fake-client' : `fake-client-${registerCount}`;
+      registeredClients.set(id, redirectUris);
+      return json(res, 201, { ...body, client_id: id });
     }
     if (url.pathname === '/authorize') {
       const redirectUri = url.searchParams.get('redirect_uri') ?? '';
@@ -155,7 +161,10 @@ export async function startFakeOAuthMcpServer(
     }
     if (url.pathname === '/token') {
       const form = new URLSearchParams(await readBody(req));
-      const scope = codes.get(form.get('code') ?? '');
+      const refreshing = form.get('grant_type') === 'refresh_token';
+      if (refreshing) refreshCount += 1;
+      if (failTokenEndpoint) return json(res, 503, { error: 'server_error' });
+      const scope = refreshing && form.has('refresh_token') ? 'read' : codes.get(form.get('code') ?? '');
       if (scope === undefined) return json(res, 400, { error: 'invalid_grant' });
       const accessToken = `at-${tokens.size + 1}`;
       tokens.set(accessToken, scope);
@@ -196,6 +205,9 @@ export async function startFakeOAuthMcpServer(
     issuer: base,
     authorizeScopes,
     authorizeClientIds,
+    get refreshCount() { return refreshCount; },
+    get failTokenEndpoint() { return failTokenEndpoint; },
+    set failTokenEndpoint(value) { failTokenEndpoint = value; },
     get registerCount() { return registerCount; },
     registeredRedirectUris,
     authorizeRedirectUris,
