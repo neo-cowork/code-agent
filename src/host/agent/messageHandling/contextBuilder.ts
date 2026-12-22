@@ -161,7 +161,7 @@ function buildEnvironmentBlock(workingDirectory: string, foregroundToolFace: boo
   const { now, timeZone: promptZone } = readPromptClock();
   const timeZone = resolveTimeZone();
   const clockLabel = promptZone === timeZone ? '' : 'Host clock for local tool inputs only (use the scheduled date for the report):\n';
-  const today = formatTodayAnchor(now, timeZone).isoDate;
+  const { isoDate: today, weekday } = formatTodayAnchor(now, timeZone, 'en');
   const caps = foregroundToolFace ? null : getEnvCapabilities();
   const cacheKey = `${today}\0${timeZone}\0${clockLabel}\0${workingDirectory}\0${caps ? caps.map((c) => c.name).join(',') : '\x01caps-pending'}`;
   const cached = environmentBlockCache.get(cacheKey);
@@ -180,7 +180,7 @@ Platform: ${platform}
 OS Version: ${osVersion}
 Default Shell: ${shell}
 Home Directory: ${os.homedir()}
-${clockLabel}Today's date: ${today}
+${clockLabel}Today's date: ${today} (${weekday})
 Local timezone: ${timeZone} (${utcOffset})
 </env>`;
 

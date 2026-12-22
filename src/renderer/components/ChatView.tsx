@@ -623,7 +623,7 @@ export const ChatView: React.FC = () => {
     onDropStart: clearGlobalDragState,
     onAttachments: (attachments) => chatInputRef.current?.addAttachments(attachments),
   });
-  const checkModelForSend = useCallback((sessionId: string | null) => ensureModelConfiguredForSend(t, language, sessionId), [t, language]);
+  const checkModelForSend = useCallback((sessionId: string | null, envelope?: ConversationEnvelope) => ensureModelConfiguredForSend(t, language, sessionId, envelope), [t, language]);
   useOfflineOutboxReplay({ currentSessionId, effectiveIsProcessing });
   const handleSendEnvelope = useCallback(async (envelope: ConversationEnvelope): Promise<boolean> => {
     const clientMessageId = envelope.clientMessageId ?? generateMessageId();
@@ -672,7 +672,7 @@ export const ChatView: React.FC = () => {
           return true;
         };
         const sendConfiguredMessage = async () => {
-          const modelState = await checkModelForSend(feedbackSessionId);
+          const modelState = await checkModelForSend(feedbackSessionId, isBlankOrNewSession ? undefined : envelope);
           if (modelState === 'unconfigured') return false;
           if (modelState === 'offline') {
             if (isBlankOrNewSession) {
