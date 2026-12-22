@@ -135,6 +135,12 @@ export interface ModelToolStrategyDiagnostics {
   mcpServerIds?: string[];
   programmaticToolCalling: ProgrammaticToolCallingStatus;
   programmaticToolCount: number;
+  /** Missing on historic, tool-count-based diagnostics. Absence of outcome is unknown. */
+  programmaticEvidence?: {
+    workflowExperiment: boolean;
+    selected?: boolean;
+    succeeded?: boolean;
+  };
   tokenSavings?: ModelToolTokenSavings;
 }
 

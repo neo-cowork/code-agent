@@ -84,6 +84,37 @@ export const CRON_MAIL_SYNC_FAILED_NOTICE = '邮箱这次没能同步，下面�
 
 export const CRON_MAIL_SYNC_FAILED_NOTICE_EN = 'Your mailbox couldn\'t sync this time, so the emails below come from an older copy on this Mac and may no longer be in your inbox.';
 
+/**
+ * 本轮未确认从服务器取回清单，且这台电脑上收件箱里最新的一封也是一天多以前的（MAIL_APP_SYNC.STALE_AFTER_MS）：
+ * 说「可能没有同步」而不是「没能同步」。运行详情里的同一句在 renderer i18n/cronMailSync 的 staleNotice。
+ */
+export const CRON_MAIL_SYNC_STALE_NOTICE = '邮箱可能没有同步：这台电脑上的收件箱已经一天多没进新邮件，下面的邮件来自本机的旧副本，可能已经不在收件箱里了。';
+
+export const CRON_MAIL_SYNC_STALE_NOTICE_EN = 'Your mailbox may not have synced: the inbox on this Mac hasn\'t received anything new in over a day, so the emails below come from an older copy and may no longer be in your inbox.';
+
+/**
+ * 同步命令「邮件」照收了，收件箱也有近期的信，但等待期间「邮件」自己的同步记录里没有这个账号收件箱向服务器
+ * 取信件清单的记录，或记着账号已离线（mailSyncLog）：没法确认这次真的同步过。运行详情里的同一句在
+ * renderer i18n/cronMailSync 的 unconfirmedNotice。
+ */
+export const CRON_MAIL_SYNC_UNCONFIRMED_NOTICE = '邮箱可能没有同步：这次没能确认这台电脑上的“邮件”连上了邮件服务器，下面的邮件来自本机的副本，可能已经不在收件箱里了。';
+
+export const CRON_MAIL_SYNC_UNCONFIRMED_NOTICE_EN = 'Your mailbox may not have synced: this run couldn\'t confirm that Mail on this Mac reached your mail server, so the emails below come from the copy on this Mac and may no longer be in your inbox.';
+
+/**
+ * 同步没确认时（cronMailSyncGate），模型标成今天必须办的事项行（「今日必办：」「今天必须处理：」“Must do today: ”等），
+ * 除非写明来自本轮读成功的日历 / 提醒事项且没提邮件，一律改标「可以稍后」：先说它可能出自已经不在收件箱里的邮件、
+ * 先核对，再把原来的说法放进引号，免得读起来像现在就要去做的事。
+ */
+export const CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX = '可以稍后：（邮箱没能确认已同步，这一条可能出自已经不在收件箱里的邮件，先到邮箱核对，再决定今天要不要处理）原来写的是：';
+
+export const CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX_EN = 'Can wait: (your mailbox is not confirmed in sync, so this may come from an email that is no longer in your inbox; check your inbox before deciding whether anything is due today) Originally written as: ';
+
+/** 同上，用在只有标签的标题行（例如「## 今日必办」），下面几条事项都按这句话理解。 */
+export const CRON_MAIL_SYNC_CAPPED_HEADING = '可以稍后（邮箱没能确认已同步，下面几条可能出自已经不在收件箱里的邮件，先到邮箱核对，再决定今天要不要处理）';
+
+export const CRON_MAIL_SYNC_CAPPED_HEADING_EN = 'Can wait (your mailbox is not confirmed in sync, so the items below may come from emails that are no longer in your inbox; check your inbox before deciding whether anything is due today)';
+
 /** 摘要语言：没做成的原因会进通知、运行记录和待过目，必须和任务语言一致。 */
 const CRON_SUMMARY_LANGUAGE_RULE: Record<SessionTitleLanguage, string> = {
   zh: '摘要和没有完成的原因都用中文写。',
