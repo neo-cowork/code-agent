@@ -25,6 +25,8 @@ export function readPersistedTeamLead(
 }
 
 export interface TeamRecipeMember {
+  /** Independent attribution check on this member's sole dependency. */
+  checkSource?: string;
   /** member-local 唯一键，dependsOn 引用它（同角色多实例时区分）；缺省视为 roleId */
   id?: string;
   /** 可解析的持久化角色 id（roles/<id>/ 目录名，内置或用户建） */
@@ -68,6 +70,7 @@ type TeamRecipeValidationErrorCode =
   | 'lead-member-collision'
   | 'unknown-dependency'
   | 'cycle'
+  | 'invalid-check'
   | 'empty-task';
 
 /** 每个 member 的解析键（dependsOn 的引用目标） */
@@ -119,6 +122,18 @@ export function validateTeamRecipe(
       if (!keys.includes(dependency)) {
         err('unknown-dependency', `member ${teamRecipeMemberKey(member)} 依赖不存在的 ${dependency}`);
       }
+    }
+  }
+
+  const reviews = recipe.members.filter(m => m.checkSource !== undefined);
+  if (reviews.length) {
+    const authors = recipe.members.filter(m => m.checkSource === undefined);
+    if (!recipe.lead || authors.length !== reviews.length
+      || reviews.some(m => typeof m.checkSource !== 'string' || !/^[\p{L}\p{N}_-][\p{L}\p{N}._ -]{0,100}\.md$/u.test(m.checkSource)
+        || m.dependsOn?.length !== 1)
+      || authors.some(a => a.dependsOn?.length || reviews.filter(r =>
+        r.dependsOn?.[0] === teamRecipeMemberKey(a) && r.roleId !== a.roleId).length !== 1)) {
+      err('invalid-check', 'INVALID_TEAM_CHECK_GRAPH');
     }
   }
 
