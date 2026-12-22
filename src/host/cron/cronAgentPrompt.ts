@@ -3,19 +3,8 @@ import { CRON_AGENT_SNAPSHOT } from '../../shared/constants';
 import { formatTodayAnchor } from '../../shared/todayAnchor';
 import { detectMessageLanguage, type SessionTitleLanguage } from '../../shared/sessionTitlePrompt';
 import { readUiLanguage } from '../session/sessionTitleHostPrompt';
+import { resolveTimeZone } from '../prompts/promptClock';
 import type { CronSourceChatPromptContext } from './cronSourceChatContext';
-
-function resolveTimeZone(timeZone?: string): string {
-  if (timeZone) {
-    try {
-      new Intl.DateTimeFormat(undefined, { timeZone });
-      return timeZone;
-    } catch {
-      // 非法 IANA 名：回落宿主时区（保持旧行为）
-    }
-  }
-  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-}
 
 function zonedParts(date: Date, timeZone: string): Record<string, number> {
   const out: Record<string, number> = {};
@@ -132,7 +121,7 @@ export function buildCronAgentPrompt(
   const next = new Date(Date.UTC(todayAnchor.year, todayAnchor.month - 1, todayAnchor.day + 1));
   const tomorrowEpoch = zonedMidnightEpoch(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), zone);
   const timeAnchor =
-    `【当前时间】${now.toISOString()}（UTC）。时区 ${zone}，当地时间 ${formatZonedMinute(now, zone)}，今天本地日期是 ${todayAnchor.isoDate}。`
+    `【当前时间】${now.toISOString()}（UTC）。时区 ${zone}，当地时间 ${formatZonedMinute(now, zone)}，今天本地日期是 ${todayAnchor.isoDate}（${todayAnchor.weekday}）。`
     + `若要按「今天/本地当天」查询时间戳，直接用这两个算好的值，不要自己换算年份：`
     + `今天本地 00:00 = ${todayEpoch}（Unix 秒），次日本地 00:00 = ${tomorrowEpoch}（Unix 秒）。`
     + '其他相对时间以【当前时间】为基准，不要用你训练时的日期。';
