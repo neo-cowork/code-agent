@@ -53,12 +53,21 @@ function resultRef(runId: string, taskId: string, result: AgentTaskResult): stri
 
 const TERMINAL_NODE_STATUSES = new Set(['completed', 'failed', 'cancelled', 'blocked']);
 
+/** External engines run one prompt to the end and never drain the Team mailbox. */
+function readsMailbox(task?: AgentTask): boolean {
+  return !task?.engine || task.engine === 'native';
+}
+
 function assertValidTaskGraph(tasks: AgentTask[]): void {
   const ids = new Set<string>();
   for (const task of tasks) {
     if (ids.has(task.id)) throw new Error(`DUPLICATE_TASK_KEY: ${task.id}`);
     if (task.maxBudget !== undefined && (!Number.isFinite(task.maxBudget) || task.maxBudget <= 0)) throw new Error('INVALID_TEAM_BUDGET');
     if (task.waitFor && !['handoff', 'input', 'assignment', 'observe'].includes(task.waitFor)) throw new Error('INVALID_TEAM_WAIT');
+    if (!readsMailbox(task) && (task.waitFor === 'input' || task.waitFor === 'assignment'
+      || (task.waitFor === 'handoff' && !task.dependsOn?.length))) {
+      throw new Error(`TEAM_WAIT_ENGINE_UNSUPPORTED: ${task.role} runs on ${task.engine} and cannot receive messages while waiting. Remove waitFor or give it a dependsOn handoff.`);
+    }
     if (task.dependsOn?.some(id => tasks.find(t => t.id === id)?.waitFor === 'observe')) throw new Error('INVALID_TEAM_OBSERVER');
     ids.add(task.id);
   }
@@ -359,7 +368,8 @@ class Controller implements AgentTeamDurableController {
     const { revisions, taskGraph, pendingApprovalRefs } = this.state;
     if (!id || !body.trim() || !revisions || revisions.includes(id) || this.state.cancelled || !pendingApprovalRefs.length
       || pendingApprovalRefs.some(ref => ref.status !== 'approved')) return [];
-    const recipients = taskGraph.filter(n => !TERMINAL_NODE_STATUSES.has(n.status) && n.definition?.waitFor !== 'observe');
+    const recipients = taskGraph.filter(n => !TERMINAL_NODE_STATUSES.has(n.status) && n.definition?.waitFor !== 'observe'
+      && readsMailbox(n.definition));
     if (!recipients.length) return [];
     const revision = revisions.push(id);
     const messages = recipients.map(node => {

@@ -109,53 +109,62 @@ export function createAgentTeamRecoveryHandler(input: {
       if (wake && getParallelAgentCoordinatorRegistry().get(wake.scope)?.isExecuting()) {
         return { status: 'duplicate', reason: 'TEAM_ALREADY_RUNNING' };
       }
-      const resume = wake && decision.classification === 'retry_safe'
-        ? await (await import('../agent/teamWakeRecovery')).recoveryContext(wake, plan, input.registry)
-        : undefined;
-      if (wake && decision.classification === 'retry_safe' && !resume) {
-        await input.registry.checkpointDurable(plan.envelope.runId, {
-          now, status: 'waiting', state: wake, engineCursor: plan.envelope.cursor.engineCursor,
-          pendingOperations: plan.pendingOperations, childRuns: plan.childRuns,
-          events: [{ type: 'agent_team_requires_review', payload: { reason: 'TEAM_RESUME_UNSAFE' }, recordedAt: now }],
-        });
-        return { status: 'requires_review', reason: 'TEAM_RESUME_UNSAFE' };
-      }
-      const result = await rehydrateAgentTeam(plan, {
-        createCoordinator: (state) => {
-          const coordinator = getParallelAgentCoordinatorRegistry().getOrCreate(state.scope);
-          coordinator.setSubagentExecutor(getSubagentExecutor());
-          recoveredCoordinators.add(coordinator);
-          return coordinator;
-        },
-      });
-      if (wake && resume && result.coordinator) {
-        const coordinator = result.coordinator;
-        const { resumeTeam } = await import('../agent/teamWakeRecovery');
-        void resumeTeam(coordinator, input.registry, wake, plan, resume).finally(() => recoveredCoordinators.delete(coordinator));
-      }
-      if (result.decision.classification === 'requires_review' || result.decision.classification === 'failed') {
-        if (result.decision.checkpoint) {
+      let resumed = false;
+      try {
+        const resume = wake && decision.classification === 'retry_safe'
+          ? await (await import('../agent/teamWakeRecovery')).recoveryContext(wake, plan, input.registry)
+          : undefined;
+        if (wake && decision.classification === 'retry_safe' && !resume) {
           await input.registry.checkpointDurable(plan.envelope.runId, {
-            now,
-            status: 'waiting',
-            state: result.decision.checkpoint,
-            engineCursor: plan.checkpoint?.cursor.engineCursor ?? plan.envelope.cursor.engineCursor,
-            pendingOperations: plan.pendingOperations,
-            childRuns: plan.childRuns,
-            events: [{
-              type: 'agent_team_requires_review',
-              payload: { classification: result.decision.classification },
-              recordedAt: now,
-            }],
+            now, status: 'waiting', state: wake, engineCursor: plan.envelope.cursor.engineCursor,
+            pendingOperations: plan.pendingOperations, childRuns: plan.childRuns,
+            events: [{ type: 'agent_team_requires_review', payload: { reason: 'TEAM_RESUME_UNSAFE' }, recordedAt: now }],
           });
+          return { status: 'requires_review', reason: 'TEAM_RESUME_UNSAFE' };
         }
-        return { status: 'requires_review', reason: result.decision.classification, detail: result.decision };
+        const result = await rehydrateAgentTeam(plan, {
+          createCoordinator: (state) => {
+            const coordinator = getParallelAgentCoordinatorRegistry().getOrCreate(state.scope);
+            coordinator.setSubagentExecutor(getSubagentExecutor());
+            recoveredCoordinators.add(coordinator);
+            return coordinator;
+          },
+        });
+        if (wake && resume && result.coordinator) {
+          const coordinator = result.coordinator;
+          const { resumeTeam } = await import('../agent/teamWakeRecovery');
+          resumed = true;
+          void resumeTeam(coordinator, input.registry, wake, plan, resume).finally(() => recoveredCoordinators.delete(coordinator));
+        }
+        if (result.decision.classification === 'requires_review' || result.decision.classification === 'failed') {
+          if (result.decision.checkpoint) {
+            await input.registry.checkpointDurable(plan.envelope.runId, {
+              now,
+              status: 'waiting',
+              state: result.decision.checkpoint,
+              engineCursor: plan.checkpoint?.cursor.engineCursor ?? plan.envelope.cursor.engineCursor,
+              pendingOperations: plan.pendingOperations,
+              childRuns: plan.childRuns,
+              events: [{
+                type: 'agent_team_requires_review',
+                payload: { classification: result.decision.classification },
+                recordedAt: now,
+              }],
+            });
+          }
+          return { status: 'requires_review', reason: result.decision.classification, detail: result.decision };
+        }
+        return {
+          status: result.decision.classification === 'waiting_for_approval' ? 'observing' : 'recovered',
+          reason: result.decision.classification,
+          detail: result.decision,
+        };
+      } finally {
+        if (wake && !resumed) {
+          const { closeInterruptedSwarmRun } = await import('../agent/swarmTraceStartupRecovery');
+          closeInterruptedSwarmRun(wake.scope);
+        }
       }
-      return {
-        status: result.decision.classification === 'waiting_for_approval' ? 'observing' : 'recovered',
-        reason: result.decision.classification,
-        detail: result.decision,
-      };
     },
     shutdown() {
       for (const coordinator of recoveredCoordinators) coordinator.abortAllRunning('coordinator_shutdown');

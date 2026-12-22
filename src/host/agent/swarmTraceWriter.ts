@@ -27,6 +27,7 @@ import type {
   SwarmRunTrigger,
   SwarmEventLevel,
   SwarmRunAgentRecord,
+  SwarmRunDetail,
   SwarmTraceRepo,
 } from '../../shared/contract/swarmTrace';
 import type { SwarmLedgerAppendInput } from '../../shared/contract/swarmLedger';
@@ -246,20 +247,23 @@ export class SwarmTraceWriter {
       return;
     }
 
+    const storageRunId = createSwarmTraceStorageId(event);
+    const open = this.readOpenRun(storageRunId);
+    const seq = open ? open.events.reduce((max, entry) => Math.max(max, entry.seq), -1) + 1 : 0;
     const state: RunState = {
       metadataOnly: event.traceDetail === 'metadata',
       runId,
-      storageRunId: createSwarmTraceStorageId(event),
+      storageRunId,
       sessionId,
       treeId: event.treeId,
       key,
-      startedAt: event.timestamp,
+      startedAt: open?.run.startedAt ?? event.timestamp,
       publisher: event.publisher ?? 'unknown',
       totalAgents,
-      parallelPeak: 0,
-      agents: new Map(),
-      seq: 0,
-      ledgerSeq: 0,
+      parallelPeak: open?.run.parallelPeak ?? 0,
+      agents: new Map(open?.agents.map((agent) => [agent.agentId, agent])),
+      seq,
+      ledgerSeq: seq,
       trigger: this.options.defaultTrigger,
       coordinator: this.options.defaultCoordinator,
     };
@@ -283,6 +287,17 @@ export class SwarmTraceWriter {
       totalAgents: state.totalAgents,
       trigger: state.trigger,
     }, event.timestamp);
+  }
+
+  /** A Team resumed after a restart continues its own open row instead of restarting the sequence. */
+  private readOpenRun(storageRunId: string): SwarmRunDetail | null {
+    try {
+      const stored = this.repo.getRunDetail(storageRunId);
+      return stored?.run.status === 'running' ? stored : null;
+    } catch (error) {
+      logger.warn('Open swarm run lookup failed; recording it as a new run', error);
+      return null;
+    }
   }
 
   private onAgentEvent(event: SwarmEvent): void {

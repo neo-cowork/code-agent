@@ -36,6 +36,7 @@ import {
   getAgentPrompt,
   getAgentTools,
   getPredefinedAgent,
+  getSubagentEngine,
   listPredefinedAgents,
 } from '../agentDefinition';
 import {
@@ -46,8 +47,6 @@ import {
   requestDurableAgentTeamLaunchApproval,
 } from '../agentTeamDurableLaunch';
 import type { AgentTeamDurableController } from '../agentTeamDurableTypes';
-import { teamWakeCopy } from '../../../shared/i18n/teamWake';
-import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createAgentTeamGraphCompatibility } from '../agentTeamGraphCompatibility';
 import {
   createCoordinatorSession,
@@ -72,7 +71,7 @@ import type { SubagentExecutionContext } from '../subagentExecutorTypes';
 import { getSwarmEventEmitter } from '../swarmEventPublisher';
 import { detectCycles, validateNoCycles } from '../taskDag.js';
 import { getParallelCancellationResult, isCancelledTaskError } from './parallelCancellation';
-import { SWARM_STATUS_REPORT_SUFFIX, parseStatusReport } from './statusReport';
+import { SWARM_STATUS_REPORT_SUFFIX } from './statusReport';
 
 const logger = createLogger('SpawnAgent');
 
@@ -316,6 +315,7 @@ async function executeParallelAgents(
       maxIterations: getAgentMaxIterations(agentConfig),
       dependsOn: agent.dependsOn,
       waitFor: agent.waitFor,
+      engine: getSubagentEngine(agent.role),
       maxBudget: agent.maxBudget,
       ownedPaths: agent.ownedPaths,
     };
@@ -458,99 +458,7 @@ async function executeParallelAgents(
     }
   }
 
-  // Display labels never replace routing names or the approved task definitions.
-  const wakeCopy = tasks.some(task => task.waitFor) ? teamWakeCopy[getHostUiLocale()] : undefined;
-  const labels = new Map<string, string>();
-  if (wakeCopy) tasks.forEach((task, index) => {
-    labels.set(task.id, wakeCopy.member(index + 1, task.explicitName));
-  });
-  const compatibility = createAgentTeamGraphCompatibility({
-    emitter, scope: runScope,
-    tasks: wakeCopy ? tasks.map(task => ({ ...task, name: labels.get(task.id) })) : tasks,
-  });
-
-  // Bridge coordinator events to swarm events + coordinator session tracking
-  const onTaskStart = (evt: { taskId: string; role: string }) => {
-    emitter.agentUpdated(runScope, evt.taskId, { status: 'running', startTime: Date.now() });
-    // Coordinator mode: 标记任务分配
-    if (coordSession) {
-      const coordTask = coordSession.getTask(evt.taskId);
-      if (coordTask?.status === 'pending') {
-        coordSession.assign(evt.taskId, evt.taskId);
-      }
-    }
-  };
-  const onTaskProgress = (evt: {
-    taskId: string;
-    role: string;
-    snapshot: import('../../../shared/contract/swarm').SwarmAgentContextSnapshot;
-  }) => {
-    emitter.agentUpdated(runScope, evt.taskId, {
-      status: 'running',
-      contextSnapshot: evt.snapshot,
-      toolCalls: evt.snapshot.tools.length,
-    });
-  };
-  const onTaskComplete = (evt: { taskId: string; result: { success: boolean; duration: number; output?: string; error?: string; filesChanged?: string[] } }) => {
-    if (evt.result.success) {
-      emitter.agentCompleted(runScope, evt.taskId, evt.result.output, evt.result.filesChanged);
-      coordSession?.complete(evt.taskId, evt.result.output ?? '');
-      // 协作可见性（P1-3）：解析子代理自报的人话状态 / 决策 → 讨论流
-      const report = parseStatusReport(evt.result.output ?? '');
-      const reportRole = labels.get(evt.taskId) ?? tasks.find((t) => t.id === evt.taskId)?.role;
-      const reportAt = Date.now();
-      if (report.status) {
-        emitter.contextUpdate(runScope, { kind: 'status', agentId: evt.taskId, role: reportRole, content: report.status, at: reportAt });
-      }
-      if (report.decision) {
-        emitter.contextUpdate(runScope, { kind: 'decision', agentId: evt.taskId, role: reportRole, content: report.decision, at: reportAt });
-      }
-    } else {
-      const errorMessage = evt.result.error || 'Unknown error';
-      if (isCancelledTaskError(errorMessage)) {
-        emitter.agentUpdated(runScope, evt.taskId, {
-          status: 'cancelled',
-          endTime: Date.now(),
-          error: 'Cancelled',
-        });
-      } else {
-        emitter.agentFailed(runScope, evt.taskId, errorMessage);
-      }
-      coordSession?.fail(evt.taskId, errorMessage);
-    }
-  };
-  const onTaskError = (evt: { taskId: string; error: string }) => {
-    if (isCancelledTaskError(evt.error)) {
-      emitter.agentUpdated(runScope, evt.taskId, {
-        status: 'cancelled',
-        endTime: Date.now(),
-        error: 'Cancelled',
-      });
-    } else {
-      emitter.agentFailed(runScope, evt.taskId, evt.error);
-    }
-    coordSession?.fail(evt.taskId, evt.error);
-  };
-
-  // 协作可见性（P1-3）：SharedContext 发现（discovery）桥接成讨论流事件
-  const onDiscovery = (evt: { taskId?: string; role?: string; finding?: string; key?: string; value?: unknown; at?: number }) => {
-    const content = evt.finding ?? (typeof evt.value === 'string' ? evt.value : evt.key);
-    if (!content) return;
-    emitter.contextUpdate(runScope, {
-      kind: 'finding',
-      agentId: evt.taskId,
-      role: (evt.taskId && labels.get(evt.taskId)) ?? evt.role ?? (evt.taskId ? tasks.find((t) => t.id === evt.taskId)?.role : undefined),
-      content,
-      key: evt.key,
-      at: evt.at ?? Date.now(),
-    });
-  };
-
-  coordinator.on('task:start', onTaskStart);
-  coordinator.on('task:progress', onTaskProgress);
-  coordinator.on('task:complete', onTaskComplete);
-  coordinator.on('task:error', onTaskError);
-  coordinator.on('discovery', onDiscovery);
+  const compatibility = createAgentTeamGraphCompatibility({ emitter, scope: runScope, tasks, coordinator, coordSession });
 
   const onRunAbort = () => coordinator.abortAllRunning('run_cancelled');
   if (context.abortSignal?.aborted) {
@@ -747,12 +655,7 @@ ${agentSummaries}${coordSession ? '\n\n---\n\n' + coordSession.synthesize() : ''
       error: `Parallel execution failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
     };
   } finally {
-    // Cleanup event listeners
-    coordinator.off('task:start', onTaskStart);
-    coordinator.off('task:progress', onTaskProgress);
-    coordinator.off('task:complete', onTaskComplete);
-    coordinator.off('task:error', onTaskError);
-    coordinator.off('discovery', onDiscovery);
+    compatibility.dispose();
     context.abortSignal?.removeEventListener('abort', onRunAbort);
     if (terminalStatus === 'cancelled') {
       await durableController.cancel('parent-cancel').catch(() => undefined);

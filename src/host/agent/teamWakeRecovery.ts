@@ -9,6 +9,10 @@ import type { AgentTeamCheckpointState } from './agentTeamDurableTypes';
 import type { SubagentExecutionContext } from './subagentExecutorTypes';
 import { getParallelAgentCoordinatorRegistry, type ParallelAgentCoordinator } from './parallelAgentCoordinator';
 import { stableAgentTeamApprovalId, stableAgentTeamRunId } from './agentTeamDurableAdapter';
+import { createAgentTeamGraphCompatibility } from './agentTeamGraphCompatibility';
+import { aggregateTeamResults } from './resultAggregator';
+import { getSwarmEventEmitter } from './swarmEventPublisher';
+import { closeInterruptedSwarmRun } from './swarmTraceStartupRecovery';
 import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('TeamWakeRecovery');
@@ -54,18 +58,38 @@ export async function resumeTeam(coordinator: ParallelAgentCoordinator, registry
   state: AgentTeamCheckpointState, plan: RunRehydrationPlan, executionContext: SubagentExecutionContext) {
   const scope = state.scope;
   const teams = getParallelAgentCoordinatorRegistry();
+  const emitter = getSwarmEventEmitter();
+  let compatibility: ReturnType<typeof createAgentTeamGraphCompatibility> | undefined;
+  let projected = false;
   try {
     const controller = registry.resumeAgentTeam(plan, state);
     coordinator.initialize({ executionContext, scope, durableController: controller });
     const tasks = state.taskGraph.flatMap(n => n.definition ? [n.definition] : []);
-    const result = await coordinator.executeParallel(tasks);
+    // Same projection as the launch path, so the panel and saved history follow the resumed members.
+    compatibility = createAgentTeamGraphCompatibility({
+      emitter, scope, tasks, coordinator,
+      settled: state.taskGraph.filter(n => n.definition?.waitFor !== 'observe' && n.status !== 'prepared' && n.status !== 'pending'),
+    });
+    const result = await coordinator.executeParallel(tasks, compatibility.adapter);
     const status = executionContext.abortSignal.aborted || result.results.some(r => r.cancelled)
       ? 'cancelled' : result.success ? 'completed' : 'failed';
+    compatibility.setTerminalProjection({
+      cancelled: status === 'cancelled', result, aggregation: aggregateTeamResults(result.results, result.totalDuration),
+    });
+    await compatibility.adapter.flushTerminals();
+    projected = true;
     if (status === 'cancelled') await controller.cancel('parent-cancel');
     await controller.terminal(status);
     if (teams.get(scope) === coordinator) teams.finalize(scope, status);
   } catch (error) {
     logger.error('Team recovery interrupted', { error: String(error) });
     if (teams.get(scope) === coordinator) teams.delete(scope);
+    if (!projected) {
+      // Nothing executes any more. Do not leave members shown as working.
+      emitter.cancelled(scope);
+      closeInterruptedSwarmRun(scope);
+    }
+  } finally {
+    compatibility?.dispose();
   }
 }

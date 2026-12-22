@@ -26,7 +26,14 @@ import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { getDatabase } from '../../../src/host/services/core/databaseService';
 import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
 import { DurableRunRepository } from '../../../src/host/services/core/repositories/DurableRunRepository';
-import { createScopedSwarmAgentId } from '../../../src/shared/contract/swarm';
+import { createScopedSwarmAgentId, createSwarmTraceStorageId, type SwarmRunScope } from '../../../src/shared/contract/swarm';
+import { rebuildRunDetail } from '../../../src/host/services/core/swarmRollupProjection';
+import { SwarmTraceWriter } from '../../../src/host/agent/swarmTraceWriter';
+import { runSwarmTraceStartupRecovery } from '../../../src/host/agent/swarmTraceStartupRecovery';
+import { applySchema } from '../../../src/host/services/core/database/schema';
+import { SwarmLedgerRepository } from '../../../src/host/services/core/repositories/SwarmLedgerRepository';
+import { SwarmTraceRepository } from '../../../src/host/services/core/repositories/SwarmTraceRepository';
+import { createLogger } from '../../../src/host/services/infra/logger';
 import type { TeamRecordPage } from '../../../src/shared/contract/teamRecord';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import { ConversationRuntime } from '../../../src/host/agent/runtime/conversationRuntime';
@@ -39,6 +46,12 @@ import { TurnState } from '../../../src/host/agent/runtime/turnState';
 
 vi.unmock('better-sqlite3');
 vi.unmock('electron');
+
+const engines = vi.hoisted(() => new Map<string, string>());
+vi.mock('../../../src/host/agent/agentDefinition', async load => {
+  const actual = await load<typeof import('../../../src/host/agent/agentDefinition')>();
+  return { ...actual, getSubagentEngine: (role: string) => engines.get(role) ?? actual.getSubagentEngine(role) };
+});
 
 const request = '请分工核对 metrics.md 和 rules.md，分别标注来源，独立复核后交一份中文简报。';
 const teams = getParallelAgentCoordinatorRegistry();
@@ -84,6 +97,7 @@ printf '%s\n' 'Trial sites excluded.' > "$workspace/rules.md"`], { env: { worksp
 });
 
 afterEach(() => {
+  engines.clear();
   unsubscribe();
   teams.clear();
   resetSwarmServices();
@@ -173,14 +187,14 @@ it('only dispatches the addressed reviewer and acknowledges the exact busy drain
   expect((await repository.getLatest(scope.runId))?.state).toMatchObject({ mailbox: { committedCursor: 2, pending: [] } });
 });
 
-it('restores one committed handoff through production recovery and fences the previous owner', async () => {
-  const { scope, id } = fixture('crash');
+async function crash(key: string) {
+  const { scope, id } = fixture(key);
   const a = { id: id(0), role: 'explore', task: request, tools: ['Read'], waitFor: 'input' as const };
   const b = { ...a, id: id(1), waitFor: 'handoff' as const, dependsOn: [a.id] };
   const done = { ...b, id: id(2) };
   const team = await new AgentTeamDurableRuntime(kernel, registry).start({
-    parentRunId, logicalOperationId: 'crash', scope, tasks: [a, b, done], sideEffect: false, model,
-    resume: { cwd: workspace, workspace, currentToolCallId: 'crash' },
+    parentRunId, logicalOperationId: key, scope, tasks: [a, b, done], sideEffect: false, model,
+    resume: { cwd: workspace, workspace, currentToolCallId: key },
   });
   const approval = stableAgentTeamApprovalId(scope.runId);
   await team.markApprovalWaiting(approval);
@@ -200,7 +214,13 @@ it('restores one committed handoff through production recovery and fences the pr
   const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute');
   const dispatcher = new DurableRecoveryDispatcher();
   dispatcher.registerEngineHandler(createAgentTeamRecoveryHandler({ registry }));
-  const plans = (await registry.recoverDurable(Date.now() + 120_000)).filter(p => p.envelope.runId === scope.runId);
+  const recover = async () => (await registry.recoverDurable(Date.now() + 120_000)).filter(p => p.envelope.runId === scope.runId);
+  return { scope, a, b, done, team, previous, inference, execute, dispatcher, recover };
+}
+
+it('restores one committed handoff through production recovery and fences the previous owner', async () => {
+  const { scope, b, team, previous, inference, execute, dispatcher, recover } = await crash('crash');
+  const plans = await recover();
   expect(plans).toHaveLength(1);
   expect(plans[0].envelope.owner?.epoch).toBeGreaterThan(team.ownerEpoch);
   await expect(team.markNodeTerminal(b, { ...result(), taskId: b.id, role: b.role })).rejects.toThrow(/owner|fenc|lease/i);
@@ -215,6 +235,123 @@ it('restores one committed handoff through production recovery and fences the pr
   expect((await repository.getLatest(scope.runId))?.state).toMatchObject({ mailbox: { committedCursor: 1 } });
   expect(repository.teamRecord.pending(scope, b.id).some(p => p.kind === 'submit')).toBe(false);
   await dispatcher.shutdown();
+});
+
+/** Saved history as the previous process left it: the row was opened before this process started. */
+async function openHistory(scope: SwarmRunScope, members: { id: string; status: string }[]) {
+  applySchema(db, createLogger('TeamWakeHistory'));
+  const repo = new SwarmTraceRepository(db);
+  const ledger = new SwarmLedgerRepository(db);
+  const database = getDatabase();
+  vi.spyOn(database, 'getSwarmTraceRepo').mockReturnValue(repo);
+  vi.spyOn(database, 'getSwarmLedgerByRun').mockImplementation(id => ledger.getByRun(id));
+  vi.spyOn(database, 'appendSwarmLedgerEvent').mockImplementation(input => { ledger.append(input); });
+  vi.spyOn(database, 'getSwarmRunDetailPreferLedger').mockImplementation(id => repo.getRunDetail(id));
+  const record = () => {
+    const writer = new SwarmTraceWriter(repo, { appendLedger: input => ledger.append(input) });
+    writer.install();
+    return writer;
+  };
+  const timestamp = Date.now() - process.uptime() * 1000 - 60_000;
+  const publish = (type: string, data: object) => getEventBus().publish('swarm', type, {
+    ...scope, type: 'swarm:' + type, timestamp, traceDetail: 'metadata', data,
+  }, { sessionId, bridgeToRenderer: false });
+  const before = record();
+  publish('started', { statistics: { total: members.length } });
+  for (const { id, status } of members) publish('agent:updated', {
+    agentId: id, agentState: { id, name: 'explore', role: 'explore', status, iterations: 0, startTime: timestamp },
+  });
+  await before.dispose();
+  useSwarmStore.getState().reset();
+  useSwarmStore.getState().activateScope(sessionId, scope.runId);
+  const storageId = createSwarmTraceStorageId(scope);
+  return { record, saved: () => repo.getRunDetail(storageId), ledger: () => rebuildRunDetail(ledger.getByRun(storageId)), timestamp };
+}
+
+it('continues member progress and saved history when a restarted Team finishes', async () => {
+  const { scope, a, b, done, previous, execute, dispatcher, recover } = await crash('history');
+  previous.close();
+  const history = await openHistory(scope, [
+    { id: a.id, status: 'completed' }, { id: b.id, status: 'running' }, { id: done.id, status: 'completed' },
+  ]);
+  await runSwarmTraceStartupRecovery(true);
+  expect(history.saved()?.run.status).toBe('running');
+  const writer = history.record();
+  try {
+    await dispatcher.dispatch(await recover());
+    await vi.waitFor(async () => expect((await repository.get(scope.runId))?.status).toBe('completed'));
+    await writer.drain();
+    expect(execute).toHaveBeenCalledTimes(1);
+    const saved = history.saved();
+    expect(saved?.run).toMatchObject({ status: 'completed', completedCount: 3, failedCount: 0, startedAt: history.timestamp });
+    expect(Object.fromEntries(saved?.agents.map(agent => [agent.agentId, agent.status]) ?? []))
+      .toEqual({ [a.id]: 'completed', [b.id]: 'completed', [done.id]: 'completed' });
+    const seqs = saved?.events.map(event => event.seq) ?? [];
+    expect(seqs).toEqual(seqs.map((_, i) => i));
+    expect(saved?.events.map(event => event.eventType)).toEqual(expect.arrayContaining(['swarm:agent:completed', 'swarm:completed']));
+    expect(history.ledger()?.run.status).toBe('completed');
+    expect(history.ledger()?.agents.map(agent => agent.status)).toEqual(['completed', 'completed', 'completed']);
+    const live = useSwarmStore.getState();
+    expect(live.isRunning).toBe(false);
+    expect(live.agents.map(agent => [agent.id, agent.name, agent.status]).sort()).toEqual([
+      [a.id, '成员 1', 'completed'], [b.id, '成员 2', 'completed'], [done.id, '成员 3', 'completed'],
+    ].sort());
+  } finally {
+    await writer.dispose();
+    await dispatcher.shutdown();
+  }
+});
+
+it.each(['durable recovery is off', 'the session no longer matches'])('closes saved history when %s', async reason => {
+  const { scope, a, b, done, previous, execute, dispatcher, recover } = await crash('closed');
+  previous.close();
+  const history = await openHistory(scope, [
+    { id: a.id, status: 'completed' }, { id: b.id, status: 'running' }, { id: done.id, status: 'completed' },
+  ]);
+  const active = reason === 'the session no longer matches';
+  await runSwarmTraceStartupRecovery(active);
+  if (active) {
+    expect(history.saved()?.run.status).toBe('running');
+    vi.spyOn(getSessionManager(), 'getSession').mockResolvedValue({ workingDirectory: tmpdir(), modelConfig: model } as never);
+    expect((await dispatcher.dispatch(await recover()))[0]).toMatchObject({ status: 'requires_review', reason: 'TEAM_RESUME_UNSAFE' });
+  }
+  expect(history.saved()?.run.status).toBe('cancelled');
+  expect(history.saved()?.agents.find(agent => agent.agentId === b.id)?.status).toBe('cancelled');
+  expect(execute).not.toHaveBeenCalled();
+  await dispatcher.shutdown();
+});
+
+it.each(['input', 'assignment', 'handoff'])('refuses to park a member on %s when its engine cannot read messages', async waitFor => {
+  engines.set('plan', 'claude_code');
+  const { spawn, scope } = fixture('external-' + waitFor);
+  const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute');
+  const response = await spawn([{ role: 'explore', task: request }, { role: 'plan', task: 'review', waitFor }]);
+  expect(response).toMatchObject({ success: false, error: expect.stringContaining('TEAM_WAIT_ENGINE_UNSUPPORTED') });
+  expect(await repository.get(scope.runId)).toBeNull();
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it('does not report a revised scope as received by a member whose engine cannot read it', async () => {
+  engines.set('plan', 'claude_code');
+  const { spawn, scope, id, read } = fixture('external-revision');
+  const drained: string[] = [];
+  vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute').mockImplementation(async ({ context }) => {
+    for (const message of await context.messageDrain?.() ?? []) drained.push([context.agentId, message.payload].join(' '));
+    await context.ackMessageDrain?.();
+    return result();
+  });
+  const run = spawn([
+    { role: 'explore', task: request, waitFor: 'assignment' },
+    { role: 'plan', task: 'review', dependsOn: ['explore-0'], waitFor: 'handoff' },
+  ]);
+  await vi.waitFor(async () => expect((await read()).stall).toBeDefined());
+  await redirect();
+  expect((await run).success).toBe(true);
+  expect(drained).toEqual([id(0) + ' 只交附表']);
+  expect((await read()).members).toMatchObject([
+    { memberId: id(0), received: 1, applied: 1, revision: 1 }, { memberId: id(1, 'plan'), received: 0, applied: 0, revision: 0 },
+  ]);
+  expect((await repository.getLatest(scope.runId))?.state).toMatchObject({ mailbox: { pending: [] } });
 });
 
 async function redirect() {
