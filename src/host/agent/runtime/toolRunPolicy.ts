@@ -241,7 +241,21 @@ export function filterToolsByRunPolicy(
       && !isToolDeniedByRunPolicy(policy, name),
   });
   const allowed = new Set(names?.map((name) => name.toLowerCase()));
-  return tools.filter((tool) => allowed.has(tool.name.toLowerCase()));
+  const filtered = tools.filter((tool) => allowed.has(tool.name.toLowerCase()));
+  if (!ctx.foregroundToolFace) return filtered;
+  return filtered.flatMap((tool): ToolDefinition[] => {
+    if (tool.name !== 'EpisodicRecall') return [tool];
+    if (ctx.memoryMode !== 'auto' || ctx.channelGuest || ctx.unattendedTurn) return [];
+    return [{
+      ...tool,
+      description: 'Search original messages in this session only. Plain queries match literal phrases.',
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: { ...tool.inputSchema.properties, session_scope: { type: 'string', enum: ['current'] } },
+        required: [...new Set([...(tool.inputSchema.required ?? []), 'session_scope'])],
+      },
+    }];
+  });
 }
 
 /**
