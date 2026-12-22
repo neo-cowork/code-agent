@@ -18,6 +18,7 @@ import { registerSwarmHandlers, sendSwarmUserMessage } from '../../../src/host/i
 import { handlers } from '../../../src/host/platform/ipcRegistry';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { getToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
+import { overrideBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
 import { AppWindow } from '../../../src/host/platform';
 import { DurableRunKernel } from '../../../src/host/runtime/durableRunKernel';
 import { DurableRecoveryDispatcher } from '../../../src/host/runtime/durableRecoveryDispatcher';
@@ -63,6 +64,8 @@ let db: Database.Database;
 let repository: DurableRunRepository;
 let kernel: DurableRunKernel;
 let registry: RunRegistry;
+let interactive: boolean;
+let restoreUi: () => void;
 let unsubscribe: () => void;
 
 function open(processInstanceId: string) {
@@ -80,6 +83,8 @@ beforeEach(async () => {
   execFileSync('sh', ['-ec', String.raw`printf '%s\n' 'Median visits: 7. Mean unknown.' > "$workspace/metrics.md"
 printf '%s\n' 'Trial sites excluded.' > "$workspace/rules.md"`], { env: { workspace } });
   open('first');
+  interactive = true;
+  restoreUi = overrideBrowserWindowInteractionProbe(() => interactive);
   vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
   notificationService.clearRecentNotifications();
   useSwarmStore.getState().reset();
@@ -97,6 +102,7 @@ printf '%s\n' 'Trial sites excluded.' > "$workspace/rules.md"`], { env: { worksp
 });
 
 afterEach(() => {
+  restoreUi();
   engines.clear();
   unsubscribe();
   teams.clear();
@@ -135,6 +141,7 @@ function result() {
 }
 
 it('only dispatches the addressed reviewer and acknowledges the exact busy drain', async () => {
+  interactive = false; // Dependency handoffs and observers need no interactive launch.
   const { scope, id, read, spawn, send } = fixture('address');
   const author = deferred();
   const busy = deferred();
@@ -341,6 +348,17 @@ it.each(['durable recovery is off', 'the session no longer matches'])('closes sa
   expect(history.saved()?.agents.find(agent => agent.agentId === b.id)?.status).toBe('cancelled');
   expect(execute).not.toHaveBeenCalled();
   await dispatcher.shutdown();
+});
+
+it.each(['input', 'assignment', 'handoff'])('rejects %s before creating a Team without an interactive recipient', async waitFor => {
+  interactive = false;
+  const { spawn, scope } = fixture('headless-' + waitFor);
+  const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute').mockResolvedValue(result());
+  const response = await spawn([{ role: 'explore', task: request }, { role: 'plan', task: 'review', waitFor }]);
+  expect(response).toMatchObject({ success: false, error: expect.stringContaining('TEAM_WAIT_REQUIRES_INTERACTIVE_UI') });
+  expect(await repository.get(scope.runId)).toBeNull();
+  expect(getSpawnGuard().getReservedCount(scope)).toBe(0);
+  expect(execute).not.toHaveBeenCalled();
 });
 
 it.each(['input', 'assignment', 'handoff'])('refuses to park a member on %s when its engine cannot read messages', async waitFor => {

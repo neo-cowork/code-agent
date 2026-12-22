@@ -1,3 +1,5 @@
+import { hasInteractiveUi } from '../platform';
+import { needsTeamInput } from './teamWake';
 import type { TeamWakeNotices } from './teamWakeNotices';
 import type { RunRehydrationPlan } from '../runtime/durableRunStores';
 import type { RunRegistry } from '../runtime/runRegistry';
@@ -64,8 +66,7 @@ function assertValidTaskGraph(tasks: AgentTask[]): void {
     if (ids.has(task.id)) throw new Error(`DUPLICATE_TASK_KEY: ${task.id}`);
     if (task.maxBudget !== undefined && (!Number.isFinite(task.maxBudget) || task.maxBudget <= 0)) throw new Error('INVALID_TEAM_BUDGET');
     if (task.waitFor && !['handoff', 'input', 'assignment', 'observe'].includes(task.waitFor)) throw new Error('INVALID_TEAM_WAIT');
-    if (!readsMailbox(task) && (task.waitFor === 'input' || task.waitFor === 'assignment'
-      || (task.waitFor === 'handoff' && !task.dependsOn?.length))) {
+    if (!readsMailbox(task) && needsTeamInput(task)) {
       throw new Error(`TEAM_WAIT_ENGINE_UNSUPPORTED: ${task.role} runs on ${task.engine} and cannot receive messages while waiting. Remove waitFor or give it a dependsOn handoff.`);
     }
     if (task.dependsOn?.some(id => tasks.find(t => t.id === id)?.waitFor === 'observe')) throw new Error('INVALID_TEAM_OBSERVER');
@@ -540,6 +541,10 @@ export class AgentTeamDurableRuntime implements AgentTeamDurableRuntimePort {
       throw new Error('Agent Team run identity must be stable for its parent logical operation');
     }
     assertValidTaskGraph(input.tasks);
+    // A headless launch can auto-approve, but nobody can supply a subsequent assignment.
+    if (input.tasks.some(needsTeamInput) && !hasInteractiveUi()) {
+      throw new Error('TEAM_WAIT_REQUIRES_INTERACTIVE_UI');
+    }
     const parentDurable = this.parentHost.hasDurableOwner(input.parentRunId);
     if (!parentDurable) {
       logger.info('Parent run is not durable, starting agent team without durable child', {

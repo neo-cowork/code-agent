@@ -2,6 +2,11 @@ import type { AgentTask } from './parallelAgentCoordinatorTypes';
 import type { AgentTeamMailboxMessage } from './agentTeamDurableTypes';
 import type { AgentMessage } from './messageOrigin';
 
+export function needsTeamInput(task: AgentTask): boolean {
+  return task.waitFor === 'input' || task.waitFor === 'assignment'
+    || (task.waitFor === 'handoff' && !task.dependsOn?.length);
+}
+
 // DAG readiness remains necessary. Only trusted, committed inputs can lift an additional hold.
 export class TeamWakeScheduler {
   private readonly held = new Map<string, 'input' | 'assignment'>();
@@ -10,8 +15,7 @@ export class TeamWakeScheduler {
 
   constructor(tasks: AgentTask[], queues: Map<string, AgentMessage[]>) {
     for (const task of tasks) {
-      if (task.waitFor === 'input' || task.waitFor === 'assignment'
-        || (task.waitFor === 'handoff' && !task.dependsOn?.length)) {
+      if (needsTeamInput(task)) {
         this.held.set(task.id, task.waitFor === 'input' ? 'input' : 'assignment');
         for (const message of queues.get(task.id) ?? []) this.delivered(task.id, message);
       }
