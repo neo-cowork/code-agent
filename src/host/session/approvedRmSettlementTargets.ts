@@ -52,9 +52,17 @@ export function recordApprovedRmSettlementTargets(
   const before = groups.length;
   for (const group of options?.uncertain ?? []) {
     if (groups.length >= BACKGROUND_TASK_MAX_LEFTOVER_PATHS) break;
-    groups.push(group.filter((file) => {
-      try { return Boolean(lstatSync(file, { throwIfNoEntry: false })); } catch { return false; }
-    }));
+    const present = group.filter((file) => {
+      try {
+        return Boolean(lstatSync(file, { throwIfNoEntry: false }));
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+        logger.warn('Cannot confirm delete candidate state', { sessionId, runId, code });
+        return true;
+      }
+    });
+    if (present.length) groups.push(present);
   }
   // Nothing new (no target left, already tracked, or at the cap): an already tracked run keeps its record.
   if (targets.files.size + targets.directories.size === trackedBefore && groups.length === before) return;

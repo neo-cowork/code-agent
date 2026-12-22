@@ -647,6 +647,42 @@ describe('a web run moved to background whose delete program reported a failure'
     expectCompleted(row);
   });
 
+  it.each([false, true])('self-report not deleted: rm -- keeps a leading dash, later removal=%s', async (removed) => {
+    const target = join(workspace, '-report[1].csv');
+    const keep = join(workspace, '-report1.csv');
+    await writeFile(target, 'old');
+    await writeFile(keep, 'keep');
+    const row = await runWeb("rm -- '-report[1].csv'", blocked, removed ? () => rm(target) : undefined, '没删掉，文件还在原处。');
+    expect(existsSync(keep)).toBe(true);
+    if (removed) {
+      expect(existsSync(target)).toBe(false);
+      expectCompleted(row);
+    } else {
+      await expectIncomplete(row, target);
+    }
+  });
+
+  it.each([
+    ['rm -f *', 'rm: nested: Is a directory'],
+    ['find . -type d -exec rmdir {} \\;', 'rmdir: ./nested: Directory not empty'],
+    ['find . -type d -delete', 'find: -delete: rmdir(./nested): Directory not empty'],
+  ])('bulk cleanup does not offer a retained folder for retry: %s', async (command, diagnostic) => {
+    const row = await runWeb(command, failedCommand(diagnostic));
+    expect(existsSync(nested)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it('a literal directory next to a glob remains an explicit target', async () => {
+    const row = await runWeb('rmdir nested *.tmp', failedCommand('rmdir: nested: Directory not empty'));
+    await expectIncomplete(row, join(workspace, 'nested'));
+  });
+
+  it('conditional chdir followed by a successful fallback in the same call leaves no candidates', async () => {
+    const row = await runWeb(`python3 -c "${conditional.replace('unlink', 'rmdir').replace('cache.json', 'cache')}" || rm -rf cache`,
+      maskedCommand('', "OSError: [Errno 39] Directory not empty: 'cache'"));
+    expectCompleted(row);
+  });
+
   const quotedNames = ['report[1].csv', 'report[1.csv', 'report-cd.csv'];
 
   it.each(quotedNames)('a refused unlink of the quoted file %s settles DELETE_INCOMPLETE with only that file', async (name) => {

@@ -302,12 +302,12 @@ describe('incomplete delete retry in the task panel', () => {
   it.each(LANGUAGES)('retries the literal bracket file or leaves an uncertain directory unnamed in %s', (language) => {
     const send = vi.spyOn(useMessageActionStore.getState(), 'sendPrompt').mockResolvedValue(undefined);
     const copy = languages[language].delegationFailedActions;
-    for (const leftoverPaths of [['/tmp/report[1].csv'], []]) {
+    for (const leftoverPaths of [['/tmp/report[1].csv'], ['/tmp/-report[1].csv'], []]) {
       cleanup();
       const row = within(renderRow({ ...task, leftoverPaths }, language));
       fireEvent.click(row.getByRole('button', { name: copy.retry }));
       expect(send).toHaveBeenLastCalledWith(
-        copy.deleteRetryDraft.replace('{files}', leftoverPaths.length ? 'report[1].csv' : copy.remainingFiles),
+        copy.deleteRetryDraft.replace('{files}', leftoverPaths[0]?.slice('/tmp/'.length) ?? copy.remainingFiles),
         { clientMessageId: expect.stringMatching(/^delete-incomplete-retry-agent:quotes-.+/) },
       );
     }

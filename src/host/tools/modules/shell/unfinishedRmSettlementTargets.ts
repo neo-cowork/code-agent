@@ -52,6 +52,7 @@ interface DeleteInvocation {
   directory: string | undefined;
   anchors: Anchor[] | 'any';
   possibleDirectories?: string[];
+  bulk?: boolean;
 }
 
 /** `glob`: the shell expands this word (see `shellWords`); any other word is the path itself, brackets and all. */
@@ -154,9 +155,10 @@ function refusedBracketTargets(command: string, cwd: string, result: ToolResult)
     || first.redirects.length || first.reads.length || ![null, ';', '\n'].includes(first.terminator)) return [];
   const words = shellWords(command).slice(0, first.words.length);
   if (words.length !== first.words.length || words.some(({ value }, index) => value !== first.words[index])) return [];
-  const operands = words.slice(words[1]?.value === '--' ? 2 : 1);
+  const endOptions = words[1]?.value === '--';
+  const operands = words.slice(endOptions ? 2 : 1);
   if (!operands.some(({ value, glob }) => !glob && value.includes('['))) return [];
-  return operands.filter(({ value, glob }) => value && !glob && !/^[-~]|[$`{}]/.test(value))
+  return operands.filter(({ value, glob }) => value && !glob && (!value.startsWith('-') || endOptions) && !/^~|[$`{}]/.test(value))
     .map(({ value }) => path.resolve(cwd, value));
 }
 
@@ -332,15 +334,24 @@ function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
     if (program === 'rm' || program === 'unlink' || program === 'rmdir') {
       // xargs hands over paths read from stdin: they are not in the command.
       const stdin = execution.wrappers.some((wrapper) => path.posix.basename(wrapper) === 'xargs');
-      invocations.push({ program, directory, anchors: stdin ? 'any' : operandAnchors(args, directory, argGlobs) });
+      if (stdin) {
+        invocations.push({ program, directory, bulk: true, anchors: 'any' });
+      } else {
+        // A wildcard elsewhere in the command must not hide an explicit directory operand.
+        const literals = args.filter((_, index) => !argGlobs[index]);
+        invocations.push({ program, directory, anchors: operandAnchors(literals, directory, []) });
+        if (argGlobs.some(Boolean)) {
+          invocations.push({ program, directory, bulk: true, anchors: operandAnchors(args, directory, argGlobs) });
+        }
+      }
     } else if (program === 'find') {
       const roots = findRootAnchors(args, directory, argGlobs);
-      if (args.includes('-delete')) invocations.push({ program, directory, anchors: roots });
+      if (args.includes('-delete')) invocations.push({ program, directory, anchors: roots, bulk: true });
       args.forEach((arg, index) => {
         const flag = args[index - 1] ?? '';
         if (!EXEC_FLAGS.has(flag) || !['rm', 'unlink', 'rmdir'].includes(path.posix.basename(arg))) return;
         // -execdir runs in each match's own directory and passes `./name`.
-        invocations.push({ program: path.posix.basename(arg), directory: flag.endsWith('dir') ? undefined : directory, anchors: roots });
+        invocations.push({ program: path.posix.basename(arg), directory: flag.endsWith('dir') ? undefined : directory, anchors: roots, bulk: true });
       });
     } else if (/^(?:python[\d.]*|node)$/.test(program)) {
       const script = args[args.findIndex((arg) => SCRIPT_FLAGS.has(arg)) + 1];
@@ -373,6 +384,9 @@ function reportedDeleteFailures(command: string, result: ToolResult, cwd: string
     if (!failure || /no such file or directory/i.test(failure.reason)) continue;
     for (const invocation of invocations) {
       if (invocation.program !== failure.program) continue;
+      // A bulk cleanup can deliberately leave directories and non-empty ancestors.
+      // Never turn those diagnostics into a request to delete the whole folder.
+      if (invocation.bulk && /^(?:is a directory|directory not empty)$/i.test(failure.reason)) continue;
       if (invocation.possibleDirectories && !path.isAbsolute(failure.reported)) {
         const candidates = invocation.possibleDirectories.map((dir) => path.resolve(dir, failure.reported));
         const anchors = invocation.anchors;
