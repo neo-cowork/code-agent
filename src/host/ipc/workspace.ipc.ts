@@ -766,7 +766,7 @@ interface WorkspaceRouteCtx {
   getConfigService: () => ConfigService | null;
   getUserBrowserLinks: () => Pick<
     UserBrowserLinkService,
-    'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState' | 'demo' | 'demoTrial' | 'demoTrialProgress'
+    'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState' | 'demo'
   >;
 }
 
