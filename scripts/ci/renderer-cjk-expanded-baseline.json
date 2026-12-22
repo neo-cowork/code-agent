@@ -345,18 +345,6 @@
       "status": "todo"
     },
     {
-      "file": "src/renderer/components/PermissionDialog/RequestDetails.tsx",
-      "symbol": "ConfirmationDiffPreview",
-      "literal": "'展开 Diff'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/PermissionDialog/RequestDetails.tsx",
-      "symbol": "ConfirmationDiffPreview",
-      "literal": "'收起'",
-      "status": "todo"
-    },
-    {
       "file": "src/renderer/components/PresentationPagePicker.tsx",
       "symbol": "PresentationPagePicker",
       "literal": "'截图转换失败，已切换为可选文字大纲。'",

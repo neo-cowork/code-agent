@@ -551,6 +551,8 @@ interface ConfirmationDiffPreviewProps {
 }
 
 function ConfirmationDiffPreview({ before, after, summary, filePath }: ConfirmationDiffPreviewProps) {
+  const { t } = useI18n();
+  const labels = t.decisionCard.permission;
   const [expanded, setExpanded] = useState(false);
 
   return (
@@ -561,7 +563,7 @@ function ConfirmationDiffPreview({ before, after, summary, filePath }: Confirmat
           onClick={() => setExpanded(!expanded)}
           className="text-[10px] text-badge-info hover:text-badge-info"
         >
-          {expanded ? '收起' : '展开 Diff'}
+          {expanded ? labels.collapseDiff : labels.expandDiff}
         </button>
       </div>
       {expanded && (
