@@ -5,6 +5,7 @@ import { vi, expect, it, beforeEach, afterEach } from 'vitest';
 import { demoRoutes } from '../../../../src/host/ipc/workspaceDemo.ipc';
 import { UserBrowserLinkService } from '../../../../src/host/services/surfaceExecution/UserBrowserLinkService';
 import type { ManagedBrowserProviderAdapter } from '../../../../src/host/services/surfaceExecution/ManagedBrowserProviderAdapter';
+import { generateDraftSkillMd } from '../../../../src/host/services/skills/skillDraftQueue';
 import { demoBody, synthesizeDemo } from '../../../../src/host/services/surfaceExecution/demoDraft';
 import type { DemoSkill } from '../../../../src/shared/contract/demoRun';
 import fs from 'node:fs/promises';
@@ -123,11 +124,14 @@ beforeEach(async () => {
   await fs.mkdir(dir);
   const draft = synthesizeDemo([{ kind: 'click', name: 'Send', role: 'button', region: 'main' }], 'en');
   draft.siteOrigin = origin;
-  draft.success = 'Sent';
+  draft.success = 'Sent  \n';
   const raw = JSON.stringify(draft);
   await fs.writeFile(path.join(dir, 'steps.json'), raw);
   await fs.writeFile(path.join(dir, 'version.json'), JSON.stringify({ hash: hash(raw), revision: 1, version: 1 }));
-  await fs.writeFile(path.join(dir, 'SKILL.md'), 'user-invocable: false\ndisable-model-invocation: true\n' + demoBody(draft));
+  await fs.writeFile(path.join(dir, 'SKILL.md'), generateDraftSkillMd({
+    name: skill, description: 'Report', origin: 'demonstration', sessionId: SESSION_ID,
+    createdAt: now, body: demoBody(draft),
+  }));
   service = await connect();
 });
 
@@ -210,6 +214,15 @@ async function done() {
   await vi.waitFor(() => expect(service.demoRunState(SESSION_ID)?.status).not.toBe('running'));
   return service.demoRunState(SESSION_ID);
 }
+
+it('matches the installed Markdown after trimming trailing whitespace but rejects changed success text', async () => {
+  expect((await service.demoSkills(SESSION_ID))[0].draft?.success).toBe('Sent  \n');
+  const file = path.join(dir, 'SKILL.md');
+  const markdown = await fs.readFile(file, 'utf8');
+  await fs.writeFile(file, markdown.replace('Sent', 'Cancelled'));
+  expect(await run()).toMatchObject({ error: 'DEMO_CHANGED' });
+  expect(sent).not.toHaveBeenCalled();
+});
 
 it('asks even with auto approval, forgets a refusal and sends only the held bytes once', async () => {
   expect(await run()).toMatchObject({ status: 'running' });
