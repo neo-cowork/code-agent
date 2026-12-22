@@ -126,6 +126,7 @@ export async function notifyForegroundTaskComplete(
     logger.info('Foreground completion notice skipped', { sessionId, reason: 'session-missing' });
     return;
   }
+  // #5168: eligibility follows the main result. A report wake still represents its helpers.
   const userInitiated = !data.subTask && isUserInitiatedCompletion(session.origin);
   notificationService.notifyTaskComplete({
     sessionId: session.id,

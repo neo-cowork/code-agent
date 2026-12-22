@@ -343,7 +343,7 @@ describe('background subagent completion banner timing', () => {
     vi.unstubAllEnvs();
   });
 
-  it('holds two late helpers of a manual session while the parent stays immediate', async () => {
+  it.each(['before', 'after'])('holds both helpers while the manual parent stays immediate (%s helpers)', async (order) => {
     const sessionId = 'late-manual';
     const registry = getBackgroundSubagentRegistry();
     const agentId = registry.spawn(async () => completionOutput('risks'), {
@@ -351,10 +351,15 @@ describe('background subagent completion banner timing', () => {
     });
     await registry.await(agentId);
     notificationService.notifyTaskComplete({ sessionId: 'ordinary', sessionTitle: 'Daily', toolsUsed: [] });
-    await settleBackgroundOnTaskComplete(sessionId, sessionId, {});
+    if (order === 'before') await settleBackgroundOnTaskComplete(sessionId, sessionId, {});
     await settleBackgroundOnTaskComplete(sessionId, 'progress', { subTaskName: 'Progress' });
     await settleBackgroundOnTaskComplete(sessionId, agentId, {});
 
+    if (order === 'after') {
+      expect(notificationService.getRecentNotifications()).toHaveLength(1);
+      await settleBackgroundOnTaskComplete(sessionId, sessionId, {});
+    }
+    expect(loggerIncludes('Foreground completion notice processed', { sessionId, userInitiated: true })).toBe(true);
     const title = 'Task completed - Three text file summaries';
     expect(notificationService.getRecentNotifications().map(item => item.title)).toEqual([
       'Task completed - Daily', title,
@@ -936,7 +941,6 @@ describe('background subagent completion banner timing', () => {
     expect(notificationService.getRecentNotifications()).toHaveLength(1);
     vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
     const notices = notificationService.getRecentNotifications();
-    console.log('REPLACEMENT_REPORT', JSON.stringify(notices));
     expect(notices).toHaveLength(2);
     expect(notices[1]).toMatchObject({
       type: 'digest', title: '2 more notifications', sessionIds: [sessionId],
