@@ -373,6 +373,7 @@ export const MemoryEntriesManager: React.FC<{
 
   /** 打开指定会话：条目来源会话与历史行唤醒会话共用（N-MEM-JOURNAL-SOURCEJUMP-FU1-FU1-FIX） */
   const openSession = async (sessionId: string, messageId: string | null) => {
+    const jump = { sessionId, ...(messageId ? { messageId } : {}), query: '', createdAt: Date.now() };
     setOpeningSourceSession(true);
     try {
       // 设置是 overlay：secondaryPages 的排除清单明确不含 showSettings，switchSession
@@ -381,16 +382,14 @@ export const MemoryEntriesManager: React.FC<{
       // 跳聊天同款；不用 closeSettings，它带 cronCenter 返回落点时会改开自动化页）。
       useAppStore.getState().setShowSettings(false);
       // 有 messageId 就落点消息（沿用聊天搜索的 pendingSearchJump 机制），否则会话顶部
-      useSessionUIStore.getState().setPendingSearchJump({
-        sessionId,
-        ...(messageId ? { messageId } : {}),
-        query: '',
-        createdAt: Date.now(),
-      });
+      useSessionUIStore.getState().setPendingSearchJump(jump);
       await useSessionStore.getState().switchSession(sessionId);
-    } finally {
-      setOpeningSourceSession(false);
-    }
+      if (useSessionStore.getState().currentSessionId === sessionId) return;
+    } catch (error) {
+      console.warn('Failed to open memory source session', error);
+    } finally { setOpeningSourceSession(false); }
+    const ui = useSessionUIStore.getState();
+    if (ui.pendingSearchJump === jump) ui.setPendingSearchJump(null);
   };
 
   const openSourceSession = async () => {
@@ -577,13 +576,7 @@ export const MemoryEntriesManager: React.FC<{
                 <input
                   type="checkbox"
                   checked={showArchived}
-                  onChange={(event) => {
-                    const checked = event.target.checked;
-                    setShowArchived(checked);
-                    if (!checked && selectedEntry?.status === 'archived') {
-                      setSelectedEntryId(entries.find((entry) => entry.status !== 'archived')?.id ?? null);
-                    }
-                  }}
+                  onChange={(event) => setShowArchived(event.target.checked)}
                   data-testid="memory-entry-show-archived"
                 />
                 {memoryText.entries.filters.showArchived}
@@ -714,7 +707,9 @@ export const MemoryEntriesManager: React.FC<{
                         </td>
                         <td className="px-3 py-3 align-top">
                           <div className="max-w-[340px] truncate text-sm font-medium text-zinc-200">{row.title}</div>
-                          <div className="mt-1 max-w-[380px] truncate text-zinc-500">{row.summary || row.id}</div>
+                          {row.summary && (
+                            <div className="mt-1 max-w-[380px] truncate text-zinc-500">{row.summary}</div>
+                          )}
                           {row.replacementHint && <div className="mt-1 max-w-[380px] text-zinc-400">{row.replacementHint}</div>}
                           {(() => {
                             const entry = entries.find((item) => item.id === row.id);
@@ -758,7 +753,7 @@ export const MemoryEntriesManager: React.FC<{
           </div>
 
           <div className="min-w-0 p-3">
-            {selectedEntry && draft ? (
+            {selectedEntry && draft && rows.some((row) => row.selected) ? (
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -771,7 +766,10 @@ export const MemoryEntriesManager: React.FC<{
                       <span className="truncate">{selectedEntry.source.kind === 'manual' ? MEMORY_ENTRY_ADD_COPY[language === 'en' ? 'en' : 'zh'].addedManually : getMemoryEntrySourceLabel(selectedEntry.source.sourceOfTruth, memoryText.sourceLabels)}</span>
                     </div>
                     <div className="mt-1 text-xs text-zinc-500" data-testid="memory-entry-detail-updated">
-                      {memoryText.entries.table.updated}: {formatMemoryEntryUpdatedAt(selectedEntry.updatedAt, Date.now(), memoryText.relativeDate, localeForLanguage(language))}
+                      {memoryText.entries.detailUpdated.replace(
+                        '{time}',
+                        formatMemoryEntryUpdatedAt(selectedEntry.updatedAt, Date.now(), memoryText.relativeDate, localeForLanguage(language)),
+                      )}
                     </div>
                   </div>
                   <button
@@ -963,7 +961,7 @@ export const MemoryEntriesManager: React.FC<{
               </div>
             ) : (
               <div className="flex h-40 items-center justify-center text-xs text-zinc-500">
-                {memoryText.entries.selectToEdit}
+                {selectedEntry ? memoryText.entries.hiddenByFilter : memoryText.entries.selectToEdit}
               </div>
             )}
           </div>

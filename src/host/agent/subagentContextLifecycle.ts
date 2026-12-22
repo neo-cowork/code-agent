@@ -18,6 +18,7 @@ export async function withPersistedSubagentLifecycle(
   const lifecycle = {
     status: 'running' as const,
     displayName: config.name,
+    explicitName: config.explicitName,
     role: config.roleId,
     task: stripWorkdirPrefix(prompt),
     background: Boolean(context.events.detached),

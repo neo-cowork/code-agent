@@ -195,6 +195,7 @@ const CRON_JOB_STATUSES: readonly CronJobStatus[] = [
   'pending',
   'running',
   'completed',
+  'incomplete',
   'failed',
   'cancelled',
   'paused',

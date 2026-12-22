@@ -477,10 +477,16 @@ describe('command and path fragments stay out of the quoted preannounce', () => 
 
   it.each([
     ['zh', '整理周报'],
-    ['en', 'Review CRM notes'],
   ] as const)('keeps a complete short %s title', async (locale, request) => {
     expect(previewFor(request, locale)).toBe(BACKGROUND_TASK_PREANNOUNCE[locale].named.replace('{title}', request));
     expect(await metadataTitleFor(request)).toBe(request);
+  });
+
+  it('uses generic copy for the complete short en title Review CRM notes', async () => {
+    const request = 'Review CRM notes';
+    expect(previewFor(request, 'en')).toBe(BACKGROUND_TASK_PREANNOUNCE.en.generic);
+    expect(previewFor(request, 'en')).not.toContain(request);
+    expect(await metadataTitleFor(request)).toBeUndefined();
   });
 });
 
@@ -556,6 +562,19 @@ describe('short command requests and safe titles', () => {
     { language: 'en', request: 'Please git status then report', command: 'git status' },
     { language: 'en', request: 'Run npm test in background', command: 'npm test' },
     { language: 'zh', request: '帮我在后台跑 git status 看看', command: 'git status' },
+    // Former named English list (#5088): each also reads as a same-named executable with arguments.
+    ...[
+      'Compare notes', 'Please compare digits', 'please compare digits', 'Please delete the test file',
+      'Summarize my notes', 'Explain Git branching to me', 'Explain Python syntax', 'Review CRM notes',
+      'Kindly Review CRM notes', 'Draft a short report',
+      'COMPARE NOTES', 'compare notes', 'PLEASE DELETE THE TEST FILE', 'please delete the test file',
+      'summarize my notes', 'Explain git branching to me', 'review crm notes', 'DRAFT A SHORT REPORT',
+      'PLEASE MAKE LINT', 'please mycli sync',
+    ].map((request) => ({ language: 'en', request, command: request })),
+    { language: 'en', request: 'Please zeta digits', command: 'zeta' },
+    { language: 'en', request: 'Please mycli the test file', command: 'mycli' },
+    { language: 'en', request: 'Explain mycli syntax', command: 'mycli' },
+    { language: 'en', request: 'Draft a short fooctl report', command: 'fooctl' },
   ])('$language request $request emits only generic copy without $command', async ({ request, command }) => {
     for (const locale of ['en', 'zh'] as const) {
       const generic = BACKGROUND_TASK_PREANNOUNCE[locale].generic;
@@ -599,16 +618,6 @@ describe('short command requests and safe titles', () => {
 
   it.each([
     '整理三份笔记',
-    'Compare notes',
-    'Please delete the test file',
-    'Summarize my notes',
-    'Explain Git branching to me',
-    'Explain Python syntax',
-    'please compare digits',
-    'Review CRM notes',
-    'Draft a short report',
-    'Kindly Review CRM notes',
-    'Please compare digits',
     '对比 Apple Notes、Notion、Obsidian',
   ])('keeps the complete safe title %j in the named sentence', async (request) => {
     for (const locale of ['zh', 'en'] as const) {
@@ -629,10 +638,10 @@ describe('short command requests and safe titles', () => {
     }
   });
 
-  it('keeps an English title whose lowercase words sit inside the sentence', async () => {
+  it('uses generic copy for an English title whose lowercase words sit inside the sentence', async () => {
     const request = 'Summarize my notes';
-    expect(emit(request, 'en').returned).toBe(BACKGROUND_TASK_PREANNOUNCE.en.named.replace('{title}', request));
-    expect(await metadataTitleFor(request)).toBe(request);
+    expect(emit(request, 'en').returned).toBe(BACKGROUND_TASK_PREANNOUNCE.en.generic);
+    expect(await metadataTitleFor(request)).toBeUndefined();
   });
 
   it('uses generic copy for a clean request one code point over the 30-code-point budget', async () => {

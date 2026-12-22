@@ -8,6 +8,7 @@
 // Shift+N=永不允许 作为隐藏直发保留；授权记忆命中仍 100ms 自动执行、不弹卡。
 // ============================================================================
 
+import { formatApprovalCommand, formatApprovalText } from './approvalText';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -592,7 +593,7 @@ export function PermissionCard({
         icon={icon}
         title={title}
         headerMeta={w.editingBadge}
-        headerLine={requesterLine}
+        headerLine={requesterLine && formatApprovalText(requesterLine, pathContext)}
         headerEnd={pendingHeaderEnd}
         question={isMeetingCreate
           ? w.tmeetWriteWarning
@@ -632,17 +633,17 @@ export function PermissionCard({
       pinActions
       tone={safeDefaultDeny && !editable ? 'danger' : 'amber'}
       icon={icon}
-      title={read?.title ?? title}
+      title={formatApprovalText(read?.title ?? title, pathContext)}
       headerEnd={headerEnd}
-      headerLine={requesterLine}
-      question={readQuestion ?? question}
+      headerLine={requesterLine && formatApprovalText(requesterLine, pathContext)}
+      question={formatApprovalText(readQuestion ?? question, pathContext)}
       quietFace={!read && quietFace && described.kind !== 'image_read'}
       faceContent={<>
         {/* 只说明自动任务 / 专家首见这类来源；用户自己发起的步骤不引用原话，也不标成自动任务。 */}
-        {(editable || !request.details.userRequest) && <UserRequestQuote details={{ ...request.details, userRequest: undefined }} labels={p} />}
+        {(editable || !request.details.userRequest) && <UserRequestQuote pathContext={pathContext} details={{ ...request.details, userRequest: undefined }} labels={p} />}
         {/* 价格紧跟问句，先看到张数和总价再决定批不批 */}
         <MediaPriceNotice request={displayRequest} />
-        {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{fullAccessReason}</p>}
+        {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{formatApprovalText(fullAccessReason, pathContext)}</p>}
         {canCheckName && (
           <Button
             type="button"
@@ -653,7 +654,7 @@ export function PermissionCard({
             {showingName ? p.privateRead.showDomain : p.privateRead.checkName}
           </Button>
         )}
-        {faceConsequence && <p className="whitespace-pre-line break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{faceConsequence}</p>}
+        {faceConsequence && <p className="whitespace-pre-line break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{formatApprovalText(faceConsequence, pathContext)}</p>}
         {request.details.approvedBeforeRestart === true && <OutboundMaskNotice message={w.approvedBeforeRestartNote} testId="approved-before-restart-notice" />}
       </>}
       details={read ? undefined :
@@ -676,7 +677,9 @@ export function PermissionCard({
           {/* 停车审批参数预览（host 已脱敏 + 截断）：一眼看清这步要干什么，缺省或 RequestDetails 已展示同源字段时不重复渲染 */}
           {request.argsPreview && !hasDetailFields && !question.includes(request.argsPreview) && (
             <div className="rounded-lg bg-zinc-900/60 px-2.5 py-1.5" data-testid="permission-args-preview">
-              <p className="break-all text-xs leading-5 text-zinc-300">{request.argsPreview}</p>
+              <p className="break-all text-xs leading-5 text-zinc-300">{request.type === 'command' || request.type === 'dangerous_command'
+                ? formatApprovalCommand(request.argsPreview, pathContext)
+                : formatApprovalText(request.argsPreview, pathContext)}</p>
             </div>
           )}
           {connector

@@ -1,3 +1,4 @@
+import { CRON_NOT_DONE, trackCronTerminalVerdict } from '../task/cronTerminalVerdict';
 import { withTrackedAutomationRun } from '../task/automationRunTracker';
 import { cronRunPreapproval } from './cronPreapproval';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
@@ -55,7 +56,7 @@ import {
 import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
 import { recordCronConnectorLost, refreshLostCoreCliConnectors, scanLostMcpConnectors } from './cronConnectorLost';
 import { alignTriageSummary } from './cronTriageSummary';
-import { parseCronRunDigest } from '../../shared/cronRunDigest';
+import { isIncompleteCronResult, parseCronRunDigest } from '../../shared/cronRunDigest';
 import { readableCronRunText } from '../../shared/cronRunMessage';
 import type { CronPermissionDeniedMarker } from '../../shared/contract/sessionAutomation';
 import type { Message } from '../../shared/contract/message';
@@ -272,6 +273,12 @@ export async function executeCronAgentAction(
   ].join('\n\n');
   const hasUntrustedData = eventPayloadBlock !== undefined || Boolean(mailboxDigestRun?.promptSuffix);
   let lastAssistantMessage: Message | undefined;
+  let result: unknown; let finalAssistantText = '';
+  let runError: unknown; let runFailed = false;
+  let permissionDenied: CronPermissionDeniedMarker | undefined;
+  let mailSyncFailed = false;
+  let artifactContext: CronRunArtifactContext | undefined;
+
   orchestrator.setExecutionTopology('async_agent');
   if (cronSession.workingDirectory) {
     tm.setWorkingDirectory(cronSession.id, cronSession.workingDirectory);
@@ -289,11 +296,6 @@ export async function executeCronAgentAction(
     ...(cronSession.workingDirectory ? [] : [noWorkingFolderNotice]),
   ];
 
-  let result: unknown; let finalAssistantText = '';
-  let runError: unknown; let runFailed = false;
-  let permissionDenied: CronPermissionDeniedMarker | undefined;
-  let mailSyncFailed = false;
-  let artifactContext: CronRunArtifactContext | undefined;
   // 常设刷新（metadata.artifactRefresh）：跑前建快照记基线；非刷新任务返回 undefined 零扰动
   // N-CRON-RUN-LEDGER-VISIBLE：单次运行成本计量（maxRunBudget 有值时计量器兼任预算闸，见 cronRunCostMeter 头注）。
   const costMeter = createCronRunCostMeterForExecution(definition.maxRunBudget, executionId);
@@ -305,6 +307,7 @@ export async function executeCronAgentAction(
     chatName: eventReplyTargets?.find((target) => target.chatName?.trim())?.chatName,
     accountName: eventReplyAccountName,
   });
+  const terminal = trackCronTerminalVerdict(cronSession.id);
   try {
     try {
       // 事件触发时通道载荷只以 untrusted 定界块追加在 prompt 尾部，并给该条
@@ -445,11 +448,15 @@ export async function executeCronAgentAction(
       console.warn('[CronService] Failed to scan connector-lost tool results after cron run', lostScanError);
     }
   } finally {
-    leaveEventReply?.();
-    leaveObserveMode();
-    // 终态事件的落库是异步的。先等它写完，再放运行时资源，避免清理把还没落定的终态盖掉。
-    await tm.whenAgentEventsSettled(cronSession.id);
-    tm.releaseSettledSession(cronSession.id);
+    try {
+      leaveEventReply?.();
+      leaveObserveMode();
+      // 终态事件的落库是异步的。先等它写完，再放运行时资源，避免清理把还没落定的终态盖掉。
+      await tm.whenAgentEventsSettled(cronSession.id);
+      tm.releaseSettledSession(cronSession.id);
+    } finally {
+      terminal.release();
+    }
   }
 
   let leftNoResult = !runFailed && !finalAssistantText.trim() && await cronRunLeftNoResult(runMessages);
@@ -565,7 +572,8 @@ export async function executeCronAgentAction(
   if (!quietWatchRound && !notifyQuietRound) {
     const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action) : finalAssistantText;
     const pushText = sourceChatUnavailable ? withCronSourceChatUnavailablePushNotice(mailPushText, action) : mailPushText;
-    await host.deliverCronResult(definition, pushText || result, executionId);
+    const incomplete = leftNoResult || isIncompleteCronResult(actionResult);
+    await host.deliverCronResult(definition, pushText || result, executionId, incomplete ? { incomplete } : undefined);
   } else {
     // 不投递，但配了推送目标时在运行记录里留一条「为什么没推」（N-FIX-CRON-RESULT-PUSH-SILENT-SKIP）。
     await host.deliverCronResult(definition, undefined, executionId, { skip: quietWatchRound ? 'quiet-watch-round' : 'notify-quiet-round' });
@@ -585,6 +593,7 @@ export async function executeCronAgentAction(
   const costUsd = costMeter.getCostUsd();
   return {
     ...actionResult,
+    ...(terminal.verdict.notDone && actionResult.digest?.notDone ? { [CRON_NOT_DONE]: true } : {}),
     ...(leftNoResult ? { digest: { artifacts: [], ...actionResult.digest, notDone: true as const } } : {}),
     ...(sourceChatContextReadOnly ? { sourceChatContextReadOnly: true } : {}),
     ...(mailboxDigestResult ? { mailboxDigest: mailboxDigestResult } : {}),

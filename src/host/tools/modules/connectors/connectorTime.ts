@@ -33,10 +33,13 @@ function formatUtcOffset(value: Date | number, timeZone: string): string {
   return `UTC${match[1]}${match[2]}${match[3] ? `:${match[3]}` : ''}`;
 }
 
-export function formatConnectorTime(ms: number, timeZone = readProcessTimeZone()): string {
+export function formatConnectorTime(ms: number, timeZone = readProcessTimeZone(), locale = getHostUiLocale()): string {
   const parts = formatParts(ms, timeZone);
   const offset = formatUtcOffset(ms, timeZone);
-  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} (${offset})`;
+  const date = `${parts.year}-${parts.month}-${parts.day}`;
+  // UTC midnight preserves the zoned calendar date regardless of the process time zone.
+  const weekday = getHostConnectorCopy(locale).weekdays[new Date(`${date}T00:00:00Z`).getUTCDay()];
+  return `${date} ${weekday} ${parts.hour}:${parts.minute} (${offset})`;
 }
 
 export function formatConnectorNow(
@@ -44,5 +47,5 @@ export function formatConnectorNow(
   timeZone = readProcessTimeZone(),
   locale = getHostUiLocale(),
 ): string {
-  return getHostConnectorCopy(locale).now(formatConnectorTime(toDate(now).getTime(), timeZone), timeZone);
+  return getHostConnectorCopy(locale).now(formatConnectorTime(toDate(now).getTime(), timeZone, locale), timeZone);
 }

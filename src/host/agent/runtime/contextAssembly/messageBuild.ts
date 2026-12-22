@@ -6,7 +6,7 @@ import { resolveToolResultBudget } from '../../../context/layers/toolResultBudge
 import { resolveTriggerTokens } from '../../../context/triggerTokens';
 import { withTelemetryRecoveryNoticeForModel } from '../../../../shared/telemetryRecovery';
 import type { ModelMessage } from '../../../agent/loopTypes';
-import { formatToolCallForHistory, buildMultimodalContent } from '../../../agent/messageHandling/converter';
+import { projectToolCallForModel, formatToolCallForHistory, buildMultimodalContent } from '../../../agent/messageHandling/converter';
 import {
   injectWorkingDirectoryContext,
   buildEnhancedSystemPrompt,
@@ -72,6 +72,7 @@ import { createHash } from 'crypto';
 import type { ContextAssemblyCtx, ContextTranscriptEntry, ModelMessagesWithSources } from './shared';
 import { isMainSessionCheckpointAgent } from '../../../context/checkpoint/runtimeBoundary';
 import { logger } from './shared';
+import { appendDateChangeNote } from './dateChangeNote';
 import { persistRuntimeState } from '../runtimeStatePersistence';
 import { appendNativeGenerativeUIPromptBlocks } from './nativeGenerativeUIPrompt';
 import { getPluginRegistry } from '../../../plugins/pluginRegistry';
@@ -734,6 +735,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
   if (gitStatusBlock) {
     tailWorking = appendPromptBlockWithinBudget(tailWorking, gitStatusBlock, 'git status', ctx);
   }
+  tailWorking = appendDateChangeNote(tailWorking, ctx);
 
   // 注入活跃子代理上下文（Phase 3: 让主 Agent 感知当前 team 状态）
   const activeAgentScope = resolveActiveAgentScopeFilter(
@@ -1091,7 +1093,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
         if (REMOVED_TOOLS.has(tc.name)) return false;
         if (!repairHistoryAllowlist) return true;
         return repairHistoryAllowedToolCallIds?.has(tc.id) ?? repairHistoryAllowlist.has(tc.name);
-      });
+      }).map(projectToolCallForModel);
       if (tcs.length === 0 && !entry.content) continue;
       modelMessages.push({
         role: 'assistant',

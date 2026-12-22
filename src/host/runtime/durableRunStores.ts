@@ -115,6 +115,7 @@ export interface EventStore {
 }
 
 export interface CheckpointCommit {
+  teamHandoffs?: readonly import('../agent/agentTeamDurableTypes').TeamHandoff[];
   runId: string;
   attempt: number;
   expectedOwnerEpoch: number;

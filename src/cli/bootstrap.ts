@@ -389,6 +389,13 @@ export async function initializeCLIServices(options: InitializeCLIServicesOption
       const msg = error instanceof Error ? error.message.split('\n')[0] : String(error);
       console.warn('Loop startup recovery failed (CLI mode):', msg);
     }
+    try {
+      const { markInterruptedRoleWakes } = await import('../host/services/roleAssets/roleWakeStartupRecovery');
+      const lost = markInterruptedRoleWakes(databaseService.getDb());
+      if (lost > 0) console.warn(`Marked ${lost} interrupted role wake(s) at startup`);
+    } catch (error) {
+      console.warn('Role wake startup recovery failed:', (error as Error).message);
+    }
   }
 
   // 初始化会话管理器

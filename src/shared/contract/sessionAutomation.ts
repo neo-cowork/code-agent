@@ -123,6 +123,7 @@ export interface SessionAutomationConfig extends Record<string, unknown> {
   runsOn?: 'local' | 'cloud';
   /** 进程归属戳（见 SessionAutomationOwnerStamp）；进入终态时清除。 */
   ownerProcess?: SessionAutomationOwnerStamp;
+  interruptedByRestart?: boolean;
   sourceMessageId?: string;
   handoffPrompt?: string;
   nextStage?: SessionAutomationNextStageConfig;

@@ -94,6 +94,99 @@ describe('SessionManager.deleteSession 工具截图目录回收', () => {
     return dir;
   }
 
+  function reference(id: string, files: string[], parent?: string): void {
+    createSession(id);
+    if (parent) coreConnection.prepare('UPDATE sessions SET parent_session_id = ? WHERE id = ?').run(parent, id);
+    coreConnection.prepare(
+      "INSERT INTO messages (id, session_id, role, content, tool_results, timestamp) VALUES (?, ?, 'tool', '', ?, 1)",
+    ).run(`m-${id}`, id, JSON.stringify([{ toolCallId: 'shot', success: true, output: files.join('\n') }]));
+  }
+
+  function screenshots(fork = true) {
+    const dir = makeScreenshotDir('parent');
+    const first = path.join(dir, 'screenshot_1.png');
+    const second = path.join(dir, 'screenshot_2.png');
+    fs.writeFileSync(second, 'y');
+    reference('parent', [first, second]);
+    if (fork) reference('fork', [first, second], 'parent');
+    return { first, second, state: () => [first, second, dir].map(file => fs.existsSync(file)) };
+  }
+
+  it('(a) keeps both parent screenshots while the fork is live', async () => {
+    const { state } = screenshots();
+    await sessionManager.deleteSession('parent');
+    expect(state()).toEqual([true, true, true]);
+  });
+
+  it('(b) deleting the last fork removes both screenshots and the parent directory', async () => {
+    const { state } = screenshots();
+    await sessionManager.deleteSession('parent');
+    expect(state()).toEqual([true, true, true]);
+    await sessionManager.deleteSession('fork');
+    expect(state()).toEqual([false, false, false]);
+  });
+
+  it('(c) deleting the fork first allows parent deletion to reclaim both files and directory', async () => {
+    const { state } = screenshots();
+    await sessionManager.deleteSession('fork');
+    expect(state()).toEqual([true, true, true]);
+    await sessionManager.deleteSession('parent');
+    expect(state()).toEqual([false, false, false]);
+  });
+
+  it('(d) keeps only the screenshot referenced by a third live session', async () => {
+    const { first, state } = screenshots();
+    reference('third', [first]);
+    await sessionManager.deleteSession('parent');
+    await sessionManager.deleteSession('fork');
+    expect(state()).toEqual([true, false, true]);
+  });
+
+  it('a live path in another session does not pin a same-named parent screenshot', async () => {
+    const { state } = screenshots();
+    const other = path.join(makeScreenshotDir('third'), 'screenshot_1.png');
+    reference('third', [other]);
+    await sessionManager.deleteSession('parent');
+    await sessionManager.deleteSession('fork');
+    expect(state()).toEqual([false, false, false]);
+    expect(fs.existsSync(other)).toBe(true);
+  });
+
+  it('a bare name still protects the parent even after a different explicit path', async () => {
+    const { state } = screenshots();
+    const other = path.join(makeScreenshotDir('third'), 'screenshot_1.png');
+    reference('third', [other, 'screenshot_1.png']);
+    await sessionManager.deleteSession('parent');
+    await sessionManager.deleteSession('fork');
+    expect(state()).toEqual([true, false, true]);
+  });
+
+  it('(e) reclaims both screenshots and directory for an unforked session', async () => {
+    const { state } = screenshots(false);
+    await sessionManager.deleteSession('parent');
+    expect(state()).toEqual([false, false, false]);
+  });
+
+  it('(f) scan failure preserves both ancestor and fork files', async () => {
+    const { state } = screenshots();
+    await sessionManager.deleteSession('parent');
+    const own = makeScreenshotDir('fork');
+    coreConnection.exec('DROP TABLE workflow_run_calls');
+    await sessionManager.deleteSession('fork');
+    expect(state()).toEqual([true, true, true]);
+    expect(fs.existsSync(path.join(own, 'screenshot_1.png'))).toBe(true);
+  });
+
+  it('walks past a directory-less fork to reclaim a deleted grandparent', async () => {
+    const { first, second, state } = screenshots();
+    reference('leaf', [first, second], 'fork');
+    await sessionManager.deleteSession('parent');
+    await sessionManager.deleteSession('fork');
+    expect(state()).toEqual([true, true, true]);
+    await sessionManager.deleteSession('leaf');
+    expect(state()).toEqual([false, false, false]);
+  });
+
   it('deleteSession 后该会话的工具截图目录被清掉，别的会话不受影响', async () => {
     createSession('session-a');
     createSession('session-b');

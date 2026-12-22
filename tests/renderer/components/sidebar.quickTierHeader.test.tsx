@@ -49,7 +49,7 @@ function renderList(groups: unknown[], currentSessionId: string | null = null, e
     handleStartProjectGoal: vi.fn(), handleSelectSession: vi.fn(),
     handleRenameSidebarProject: vi.fn(), handleSetSidebarProjectStatus: vi.fn(),
     handleSetSidebarProjectDescription: vi.fn(), createWorkspaceChat: vi.fn(),
-    openWorkspacePreview: vi.fn(), buildProjectDrawerSessions: () => [],
+    buildProjectDrawerSessions: () => [],
     sessionItemProps: {
       unreadSessionIds: new Set(), automationSummariesBySessionId: {}, currentSessionId,
       selectedSessionIds: new Set(), pinnedSessionIds: new Set(), renamingId: null,

@@ -133,6 +133,7 @@ export async function executePromptHook(
     logger.error('Prompt hook execution failed', { error: message });
     return {
       action: 'error',
+      failureKind: 'request_failed',
       error: message || 'Prompt hook execution failed',
       duration,
     };

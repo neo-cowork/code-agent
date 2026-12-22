@@ -7,6 +7,8 @@
 import React, { useMemo, useState } from 'react';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { RolePanelDetail } from '@shared/contract/roleAssets';
+import { resolveSkillName } from '@shared/resolveSkillName';
+import { builtinSkillNames } from '../../../i18n/builtinSkillNames';
 import ipcService from '../../../services/ipcService';
 import { useI18n } from '../../../hooks/useI18n';
 import { interpolatePlural } from '../../../i18n/interpolate';
@@ -50,7 +52,7 @@ export const RoleSkillsEditor: React.FC<{
   equipment: Equipment;
   onSaved: () => void;
 }> = ({ roleId, equipment, onSaved }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const text = t.expert.roleDetail;
   const skillsText = t.expert.roleSkills;
   const capabilityLabels = t.receiptPresentation.roleCapabilityLabels;
@@ -228,16 +230,22 @@ export const RoleSkillsEditor: React.FC<{
         <fieldset>
           <legend className="mb-1 text-xs text-zinc-400">{text.skills}</legend>
           <div className="grid max-h-40 grid-cols-2 gap-1 overflow-auto rounded border border-zinc-800 p-2">
-            {equipment.availableSkills.map((skill) => (
-              <label key={skill} className="flex items-center gap-1.5 text-xs text-zinc-300">
-                <input
-                  type="checkbox"
-                  checked={draft.skills.includes(skill)}
-                  onChange={() => toggle('skills', skill)}
-                />
-                {skill}
-              </label>
-            ))}
+            {equipment.availableSkills.map((skill) => {
+              const name = builtinSkillNames[language].get(skill) || resolveSkillName(skill, language, skill) || skill;
+              return (
+                <label key={skill} className="flex items-center gap-1.5 text-xs text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={draft.skills.includes(skill)}
+                    onChange={() => toggle('skills', skill)}
+                  />
+                  {name}
+                  {developerMode && name !== skill && (
+                    <small className="break-all text-zinc-400"> {skill}</small>
+                  )}
+                </label>
+              );
+            })}
           </div>
         </fieldset>
 

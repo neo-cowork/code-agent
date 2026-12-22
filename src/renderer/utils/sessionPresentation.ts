@@ -1,6 +1,7 @@
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 import { mailboxFollowUpReceiptCopy } from '@shared/i18n/mailboxFollowUp';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
+import { displayChannelSessionTitle } from '@shared/channelSessionTitle';
 import { localizeCronSessionTitle, parseCronSessionTitle } from '@shared/cronSessionTitle';
 import type { CronJobExecution } from '@shared/contract';
 import type { SessionOriginKind, SessionStatus, SessionType } from '@shared/contract/session';
@@ -9,7 +10,7 @@ import type { SessionRuntimeSummary } from '@shared/ipc';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '@shared/constants';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
-import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { isIncompleteCronExecution } from '@shared/cronRunDigest';
 import { readWakeSkipFromResult } from '@shared/cronRunLedger';
 import { stripPastedContentTitle } from '@shared/pastedContentTitle';
 import { localizeAppshotSessionTitle, rewriteSessionTitlePaths } from '@shared/sessionTitlePlaceholder';
@@ -86,14 +87,6 @@ function resolveAutomatedExecutionPresentation(
       showBadge: sessionStatus === 'completed',
     };
   }
-  if (execution.status === 'completed' && execution.runsOn !== 'cloud' && isIncompleteCronResult(execution.result)) {
-    return {
-      kind: 'incomplete',
-      label: verdict.label,
-      toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20',
-      showBadge: true,
-    };
-  }
   switch (execution.status) {
     case 'failed':
       return localizeStatusPresentation(PRESENTATION.error, language);
@@ -112,7 +105,14 @@ function resolveAutomatedExecutionPresentation(
     case 'pending':
       return localizeStatusPresentation(PRESENTATION.live, language);
     case 'completed':
-      return null;
+    case 'incomplete':
+      if (!isIncompleteCronExecution(execution)) return null;
+      return {
+        kind: 'incomplete',
+        label: verdict.label,
+        toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20',
+        showBadge: true,
+      };
   }
 }
 
@@ -225,8 +225,6 @@ export function getDisplaySessionTitle(title: string | null | undefined, languag
 const channelTitleLabels = Object.fromEntries(
   Object.entries(languages).map(([language, t]) => [language, `[${t.automationPresentation.channel}]`]),
 );
-const opaqueChannelId = /^(?:[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|(?:oc|ou|chat|ch)_[\w-]+|(?=[a-z\d_-]*\d)[a-z\d_-]{24,}|\d{8,})$/i;
-
 function localizeDisplaySessionTitle(title: string, language: Language): string {
   const rawTitle = title?.trim() ?? '';
   if (rawTitle === mailboxFollowUpReceiptCopy.zh.thread || rawTitle === mailboxFollowUpReceiptCopy.en.thread) {
@@ -236,19 +234,8 @@ function localizeDisplaySessionTitle(title: string, language: Language): string 
   if (placeholder !== null) return placeholder;
   const stripped = stripAppshotBlocks(rawTitle);
   if (stripped && !stripped.trim().startsWith('<appshot')) {
-    const channelMatch = /^\[Channel\]\s*(.*)$/i.exec(stripped);
-    if (channelMatch) {
-      const tail = channelMatch[1].trim();
-      // The producer puts the account first. Keep all subsequent separators in the group name.
-      const separator = tail.indexOf(' · ');
-      const group = separator === -1 ? '' : tail.slice(separator + 3).trim();
-      const legacySeparator = tail.lastIndexOf('·');
-      const fallback = legacySeparator !== -1 && opaqueChannelId.test(tail.slice(legacySeparator + 1).trim())
-        ? tail.slice(0, legacySeparator).trim() : tail;
-      const name = group && !opaqueChannelId.test(group) ? group : fallback;
-      const prefix = channelTitleLabels[language];
-      return name && !opaqueChannelId.test(name) ? `${prefix} ${name}` : prefix;
-    }
+    const channelTitle = displayChannelSessionTitle(stripped, channelTitleLabels[language]);
+    if (channelTitle) return channelTitle;
     return localizeCronSessionTitle(
       localizeRoleChatSessionTitle(localizeAppshotSessionTitle(stripped, language), language),
       language,

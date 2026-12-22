@@ -29,6 +29,35 @@ export function runPreviewFrameDriver(
 
   const { attachHtmlLocalitySelection } = makeSelection();
   const reply = (message: object) => window.parent.postMessage({ ...message, revision }, '*');
+  const reportScroll = (type: string) => reply({ type, x: window.scrollX, y: window.scrollY });
+  let scrollPending = false;
+  window.addEventListener('scroll', () => {
+    if (scrollPending) return;
+    scrollPending = true;
+    window.requestAnimationFrame(() => {
+      scrollPending = false;
+      reportScroll('neo-preview-scroll');
+    });
+  }, { passive: true });
+
+  function restoreScroll(x: number, y: number) {
+    const apply = () => window.scrollTo({ left: x, top: y, behavior: 'instant' });
+    const finish = () => {
+      apply();
+      reportScroll('neo-preview-scroll-restored');
+    };
+    window.requestAnimationFrame(() => {
+      apply();
+      if (window.scrollY < y || window.scrollX < x) {
+        const retry = () => window.requestAnimationFrame(finish);
+        if (document.readyState === 'complete') retry();
+        else window.addEventListener('load', retry, { once: true });
+      } else {
+        reportScroll('neo-preview-scroll-restored');
+      }
+    });
+  }
+
   const target = window as Window & { __neoPreviewCapture?: Capture };
   let capture = target.__neoPreviewCapture;
   delete target.__neoPreviewCapture;
@@ -60,6 +89,12 @@ export function runPreviewFrameDriver(
     if (!event.data || typeof event.data !== 'object') return;
     const message = event.data as Record<string, unknown>;
     switch (message.type) {
+      case 'neo-preview-restore-scroll': {
+        const { x, y } = message;
+        if (message.revision === revision && typeof x === 'number' && Number.isFinite(x)
+          && typeof y === 'number' && Number.isFinite(y)) restoreScroll(x, y);
+        break;
+      }
       case 'neo-preview-select':
         if (message.on === false) {
           selection?.destroy();

@@ -109,6 +109,18 @@ describe('ProjectService 创建即信任（folder-trust 门）', () => {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it.each(['missing', 'file', 'file/child'])('createSpace rejects %s before writing projects or sources', async (suffix) => {
+    const { projects, sources, repo } = createRepoFixture();
+    const svc = new ProjectService(() => repo);
+    await fs.writeFile(path.join(tmpRoot, 'file'), '');
+    const workspacePath = path.join(tmpRoot, suffix);
+
+    await expect(svc.createSpace({ name: 'Weekly report', workspacePath }, NOW))
+      .rejects.toMatchObject({ code: 'PROJECT_SPACE_FOLDER_MISSING' });
+    expect(projects.size).toBe(0);
+    expect(sources).toHaveLength(0);
+  });
+
   it('createSpace 干净目录：创建成功且 folder_trust 静默落库为 trusted', async () => {
     const { projects, repo } = createRepoFixture();
     const svc = new ProjectService(() => repo);

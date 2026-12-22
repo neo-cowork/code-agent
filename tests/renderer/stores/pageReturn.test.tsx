@@ -210,3 +210,43 @@ describe('app startup return-to through useLedgerDeepLink and real session initi
     expect(sessionStorage.getItem(key)).toBeNull();
   });
 });
+
+function VisibleProject() {
+  position.useProjectComposerReturn('proj-visible');
+  return null;
+}
+
+describe('project composer return after connection recovery', () => {
+  it.each(['pending', 'cancelled', 'replaced', 'attachments', 'expired'])(
+    'restores only the visible project with the same eligible send (%s)', async (state) => {
+      const { composerDraftStorageKey } = await import('../../../src/renderer/components/features/chat/ChatInput/composerDraftStore');
+      const { writeOfflinePendingSend, clearOfflinePendingSend } = await import('../../../src/renderer/components/features/chat/ChatInput/offlinePendingSendStore');
+      const { OFFLINE_AUTO_REPLAY_MAX_AGE_MS } = await import('../../../src/renderer/utils/offlineSend');
+      await boot();
+      const record = {
+        composerKey: composerDraftStorageKey(null, true, 'proj-visible')!,
+        text: 'Summarize the report', clientMessageId: 'original', at: Date.now(),
+        hasAttachments: state === 'attachments',
+      };
+      writeOfflinePendingSend(record);
+      writeOfflinePendingSend({
+        ...record, composerKey: composerDraftStorageKey(null, true, 'proj-other')!, clientMessageId: 'other',
+      });
+      app.useAppStore.getState().openProjectSpacePage();
+      render(<VisibleProject />);
+      window.dispatchEvent(new Event('pagehide'));
+      cleanup();
+      app.useAppStore.getState().closeProjectSpacePage();
+      if (state === 'cancelled') clearOfflinePendingSend(record.composerKey);
+      if (state === 'replaced') writeOfflinePendingSend({ ...record, clientMessageId: 'new' });
+      if (state === 'expired') vi.spyOn(Date, 'now').mockReturnValue(record.at + OFFLINE_AUTO_REPLAY_MAX_AGE_MS + 1);
+      await boot();
+      const restored = app.useAppStore.getState();
+      expect(restored.showProjectSpacePage).toBe(state === 'pending');
+      expect(restored.projectSpaceTarget).toEqual(state === 'pending' ? { projectId: 'proj-visible' } : null);
+      expect(sessionStorage.getItem(key)).toBeNull();
+      await act(async () => { await sessions.useSessionStore.getState().switchSession('latest'); });
+      expect(app.useAppStore.getState().showProjectSpacePage).toBe(false);
+    },
+  );
+});

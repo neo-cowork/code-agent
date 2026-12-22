@@ -162,6 +162,35 @@ describe('foreground task-result wake', () => {
     stateChangeListener = undefined;
   });
 
+  it('reports three PPT images with spaces before a single foreground style choice', async () => {
+    const directory = '/tmp/Q3 report';
+    const resultText = ['corporate', 'minimal', 'bold-editorial'].map(theme =>
+      `![${theme}](<${directory}/theme-samples/${theme}.png>)`).join('\n\n');
+    await createForegroundWake(dependencies())({
+      ...task(), resultText, options: { mode: 'normal', pptSample: { stage: 'preview', directory } },
+    }, 'completed');
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    const [prompt, , options] = sendMessage.mock.calls[0];
+    expect(prompt).toContain(resultText);
+    expect(prompt).toContain('AskUserQuestion once');
+    expect(prompt).toContain('After the user answers, call no more tools.');
+    expect(prompt).toContain('[用 <theme> 合成整套 PPT](!send)');
+    expect(options.allowedToolNames).toContain('AskUserQuestion');
+    expect(options.allowedToolNames).not.toContain('delegate_task');
+  });
+
+  it('does not let the wake claim a composed PPT the host cannot find', async () => {
+    const directory = '/tmp/Q3 report missing';
+    await createForegroundWake(dependencies())({
+      ...task(), resultText: `[PPTX](<${directory}/deck.pptx>)`, options: { mode: 'normal', pptSample: { stage: 'compose', directory, theme: 'minimal' } },
+    }, 'completed');
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    const [prompt] = sendMessage.mock.calls[0];
+    expect(prompt).toContain(`The host found no deck written by this task at <${directory}/Q3 report missing.pptx>.`);
+    expect(prompt).toContain("In the user's language, say that the minimal deck was not delivered this time.");
+    expect(prompt).toContain('Do not describe slides, figures or files');
+  });
+
   it.each(['completed', 'failed'] as const)('wakes for %s with hidden input, a read-only tool face and no foreground brain block', async (status) => {
     const wake = createForegroundWake(dependencies());
 

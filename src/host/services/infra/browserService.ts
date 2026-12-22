@@ -26,6 +26,7 @@ import {
   resolveBrowserProvider,
   type BrowserProviderResolution,
 } from './browserProvider';
+import { runSessionCommand, type BrowserSessionCommand, type ResourceResolver, type SessionResult } from './browser/browserSessionCommands';
 import { BrowserLogger } from './browser/logger';
 import { PostResultReloadGuard } from './browser/postResultReloadGuard';
 import { refreshBrowserTabLiveTitle, refreshBrowserTabMetadata as refreshBrowserTabMetadataFields } from './browser/tabHistoryMetadata';
@@ -566,6 +567,18 @@ export class BrowserService implements Disposable {
     } else {
       this.logger.log('WARN', `Cannot switch - tab not found: ${tabId}`);
     }
+  }
+
+  dispatchSessionCommand<C extends BrowserSessionCommand>(
+    command: C, resolveResource?: ResourceResolver,
+  ): Promise<SessionResult<C>> {
+    return runSessionCommand({
+      browser: this,
+      tabs: this.tabs,
+      context: () => this.context,
+      ensureBrowser: (options) => this.ensureBrowser(options),
+      emitSessionChanged: (reason) => this.emitSessionChanged(reason),
+    }, command, resolveResource);
   }
 
   /** Live page URL of the target tab (tab.url is only refreshed on load events). */

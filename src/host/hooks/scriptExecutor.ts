@@ -193,6 +193,7 @@ export async function executeScript(
       });
       return {
         action: 'error',
+        failureKind: 'timeout',
         error: `Hook script timed out after ${timeout}ms`,
         duration,
       };
@@ -227,6 +228,8 @@ export async function executeScript(
 
     return {
       action: 'error',
+      failureKind: errorRecord.code === 'ENOENT' || errorRecord.code === 126 || errorRecord.code === 127
+        ? 'not_found' : typeof errorRecord.code === 'number' ? 'exit_error' : 'unknown',
       error: errMsg || 'Hook script execution failed',
       duration,
     };
@@ -267,6 +270,7 @@ function parseScriptOutput(
       const message = readString(json, 'message') ?? additionalContext;
       return {
         action,
+        ...(action === 'error' && { failureKind: 'unknown' as const }),
         message: message === undefined ? undefined : applyHookOutputBudget(message, context),
         modifiedInput: readString(json, 'modifiedInput'),
         duration,

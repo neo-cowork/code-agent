@@ -16,6 +16,7 @@ interface QueuedInputTrayProps {
   sessionId: string | null;
   revision: number;
   editingId: string | null;
+  onEditingStatus?: (status: QueuedInput['status']) => void;
   onEditingGone?: (reason: 'withdrawn' | 'gone') => void;
   onEdit: (input: QueuedInput) => void;
 }
@@ -28,6 +29,7 @@ export function QueuedInputTray({
   sessionId,
   revision,
   editingId,
+  onEditingStatus,
   onEditingGone,
   onEdit,
 }: QueuedInputTrayProps) {
@@ -40,13 +42,13 @@ export function QueuedInputTray({
   const [collapsed, setCollapsed] = useState(false);
 
   // A list request can finish after a withdrawal, a new edit or a session switch.
-  const edit = useRef({ sessionId, editingId, onEditingGone });
+  const edit = useRef({ sessionId, editingId, onEditingGone, onEditingStatus });
   const withdrawing = useRef<string | null>(null);
   const listRevision = useRef(0);
   useLayoutEffect(() => {
     const sameSession = sessionId === edit.current.sessionId;
-    edit.current = { sessionId, editingId: sameSession ? editingId : null, onEditingGone };
-  }, [sessionId, editingId, onEditingGone]);
+    edit.current = { sessionId, editingId: sameSession ? editingId : null, onEditingGone, onEditingStatus };
+  }, [sessionId, editingId, onEditingGone, onEditingStatus]);
   useLayoutEffect(() => () => { listRevision.current++; }, [sessionId]);
 
   const refresh = useCallback(async () => {
@@ -62,12 +64,16 @@ export function QueuedInputTray({
       { sessionId },
     );
     if (request !== listRevision.current) return;
-    const active = activeItems(listed);
-    setItems(active);
+    setItems(activeItems(listed));
     const current = edit.current;
-    if (current.editingId && current.editingId !== withdrawing.current && !active.some(item => item.id === current.editingId)) {
+    if (!current.editingId) return;
+    // Sending leaves the visible count, but the host can still return the same row.
+    const row = listed.find(item => item.id === current.editingId);
+    if (row) current.onEditingStatus?.(row.status);
+    if (current.editingId === withdrawing.current) return;
+    if (!row || row.status === 'consumed' || row.status === 'retracted') {
       current.editingId = null;
-      current.onEditingGone?.('gone');
+      current.onEditingGone?.(row?.status === 'retracted' ? 'withdrawn' : 'gone');
     }
   }, [sessionId]);
 
@@ -77,7 +83,12 @@ export function QueuedInputTray({
 
   useEffect(() => {
     const unsubscribe = ipcService.on(IPC_CHANNELS.QUEUED_INPUT_SETTLED, (settled) => {
-      if (settled.sessionId === sessionId) void refresh();
+      const current = edit.current;
+      if (settled.sessionId !== sessionId || current.sessionId !== sessionId) return;
+      if (settled.id === current.editingId && (settled.status === 'sending' || settled.status === 'queued')) {
+        current.onEditingStatus?.(settled.status);
+      }
+      void refresh();
     });
     const unsubscribeViewEnqueue = subscribeToViewEnqueue((enqueuedSessionId) => {
       if (enqueuedSessionId === sessionId) void refresh();
@@ -99,8 +110,9 @@ export function QueuedInputTray({
           IPC_DOMAINS.QUEUED_INPUT, 'retract', { id },
         );
         if (edit.current.editingId !== id) return;
+        if (!retracted) return; // The refresh below distinguishes sending from consumed.
         edit.current.editingId = null;
-        edit.current.onEditingGone?.(retracted ? 'withdrawn' : 'gone');
+        edit.current.onEditingGone?.('withdrawn');
         setItems(current => current.filter(item => item.id !== id));
       } catch {
         if (edit.current.editingId === id) toast.error(copy.editFailed);

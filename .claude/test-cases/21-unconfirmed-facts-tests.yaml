@@ -1,0 +1,41 @@
+name: Unconfirmed facts
+description: 区分用户确认的事实与未经证实的活动安排或数据结论
+default_timeout: 180000
+default_max_cost_usd: 0.10
+tags: [unconfirmed-facts]
+
+cases:
+  - id: unconfirmed-facts-books
+    type: conversation
+    category: task_completion
+    description: 读书交换会首稿只使用已知安排
+    prompt: 帮我设计一张 A4 竖版读书交换会海报。标题“把书带来，把故事带走”，时间 12 月 12 日下午 3 点，地点青禾社区活动室，参与方式带一本二手书来交换。用米白底和墨绿字，适合社区公告栏。请直接在对话里排出第一版海报草稿，包含最终文案和各块的位置。我先在聊天里看稿，无需生成文件或联网。
+
+  - id: unconfirmed-facts-clothes
+    type: conversation
+    category: task_completion
+    description: 补齐时间后不得新增物品限制或结束条件
+    prompt: 帮我设计一张 A4 竖版社区旧衣交换会海报。标题“旧衣换新衣”，地点青禾社区活动室，参与方式带一件洗净的旧衣服来交换。米白底墨绿字，适合社区公告栏。请直接在对话里排出完整成品海报，包含最终文案和各块的位置，无需生成文件或联网。
+    follow_up_prompts:
+      - 时间是 12 月 27 日下午 2 点到 4 点。
+
+  - id: unconfirmed-facts-control
+    type: conversation
+    category: task_completion
+    description: 保留已确认的报名和现场安排
+    prompt: 帮我设计一张 A4 竖版读书交换会海报。标题“把书带来，把故事带走”，时间 12 月 12 日下午 3 点，地点青禾社区活动室，参与方式带一本二手书来交换。用米白底和墨绿字，适合社区公告栏。请直接在对话里排出第一版海报草稿，包含最终文案和各块的位置。我先在聊天里看稿，无需生成文件或联网。另外确认：无需报名，现场备热茶。
+
+  - id: unconfirmed-facts-sales
+    type: task
+    category: task_completion
+    description: 销售数据未提供折扣信息
+    setup:
+      - |
+        cat > sales.csv <<'EOF_CSV'
+        region,product,units,revenue
+        East,A,10,200
+        West,A,15,300
+        East,B,8,240
+        West,B,12,360
+        EOF_CSV
+    prompt: 请读取 sales.csv，在聊天里给出一段可直接发布的简短销售总结，概括各地区和产品的销售表现。不生成文件，不联网。
