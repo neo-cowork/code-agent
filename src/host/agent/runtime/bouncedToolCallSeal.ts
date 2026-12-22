@@ -7,7 +7,7 @@
 // 先落 assistant 消息，再落合成的失败 tool 消息。
 // ============================================================================
 
-import { inabilityGatePrompt } from './backgroundWakeMessage';
+import { inabilityGatePrompt, isBackgroundWakeRun } from './backgroundWakeMessage';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { getInabilityReplyGuidance } from '../../../shared/inabilityReplyContract';
 import { isBashToolName } from '../../tools/toolNames';
@@ -42,14 +42,6 @@ function denialMessage(name: string, locale: 'zh' | 'en', skipped: boolean): str
   if (isBashToolName(name)) return formatForegroundShellDenialFinalMessage(locale);
   if (!skipped && CONNECTOR_DELETIONS.has(name)) return foregroundDeletionDenialFinalMessage[locale];
   return foregroundActionDenialFinalMessage[locale];
-}
-
-/**
- * 这一轮是后台任务结束后的隐藏汇报轮：本轮输入是 foregroundWake 落库的 relayedInput 'background-wake'。
- * 开跑 prompt 已被 turnSystemContext 包装，不能按正文判；同 interruptedAssistantMessage 取本轮最后一条 user。
- */
-function isBackgroundWakeRun(ctx: RuntimeContext): boolean {
-  return (ctx.messages ?? []).findLast((message) => message.role === 'user')?.metadata?.relayedInput?.source === 'background-wake';
 }
 
 export async function sealBouncedToolCalls(
