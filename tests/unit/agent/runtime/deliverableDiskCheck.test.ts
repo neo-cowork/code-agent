@@ -1816,4 +1816,87 @@ it('R4-I1/I2: preserves left boundary, CJK mixed filenames, and does not exempt 
   });
   expect(saveAsWithPreserveGate.action).toBe('repair');
   expect(saveAsWithPreserveGate.missing.some((item) => item.claim.claimed === 'absent.mp4')).toBe(true);
+
+  // R5-I1: polite unspaced phrases, unspaced protection phrases, ./ prefix, and right-side slash boundary
+  expect(namedDeliverableFiles('请生成game.html。')).toEqual(['game.html']);
+  expect(namedDeliverableFiles('生成 game.html，不要覆盖moon.mp4。')).toEqual(['game.html', 'moon.mp4']);
+  const politeUnspacedGate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: buildMessages('请生成game.html。'),
+    finalText: '已生成 `game.html`。',
+    repairsUsed: 0,
+  });
+  expect(politeUnspacedGate.action).toBe('pass');
+  expect(politeUnspacedGate.missing).toEqual([]);
+
+  const unspacedProtectGate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: buildMessages('生成 game.html，不要覆盖moon.mp4。'),
+    finalText: '已生成 `game.html`。',
+    repairsUsed: 0,
+  });
+  expect(unspacedProtectGate.action).toBe('pass');
+  expect(unspacedProtectGate.missing).toEqual([]);
+
+  const dotSlashProtectGate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: buildMessages('生成 game.html，不要覆盖 ./moon.mp4。'),
+    finalText: '已生成 `game.html`。',
+    repairsUsed: 0,
+  });
+  expect(dotSlashProtectGate.action).toBe('pass');
+  expect(dotSlashProtectGate.missing).toEqual([]);
+
+  const slashSubpathProtectGate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: buildMessages('生成 game.html 和 absent.mp4，不要覆盖 absent.mp4/old.png。'),
+    finalText: '已生成 `game.html`。',
+    repairsUsed: 0,
+  });
+  expect(slashSubpathProtectGate.action).toBe('repair');
+  expect(slashSubpathProtectGate.missing.some((item) => item.claim.claimed === 'absent.mp4')).toBe(true);
+
+  // R5-I2: clause-scoped negation must not cancel affirmative missing deliverable
+  const partialNegationGate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: buildMessages('生成 game.html 和 absent.mp4，不要生成其他文件。'),
+    finalText: '已生成 `game.html`。',
+    repairsUsed: 0,
+  });
+  expect(partialNegationGate.action).toBe('repair');
+  expect(partialNegationGate.missing.some((item) => item.claim.claimed === 'absent.mp4')).toBe(true);
+
+  // R5-I2: past-tense "已生成的" and plain text conclusion "输出测试结论" keep read-only verification exempted
+  const scriptPath = path.join(workRoot, 'verify_game.cjs');
+  writeFileSync(scriptPath, 'console.log("ok")');
+  for (const subPrompt of [
+    '验证已生成的 game.html，只做验证，不修改文件。',
+    '对 game.html 只做验证，不修改文件，输出测试结论。',
+  ]) {
+    const roGate = await runDeliverableDiskCheckGate({
+      workingDirectory: workRoot,
+      messages: [
+        message({ role: 'user', content: '做一个单文件小游戏 game.html。', timestamp: now - 2000 }),
+        message({ role: 'user', isMeta: true, content: subPrompt, timestamp: now - 500 }),
+        message({
+          role: 'assistant',
+          isMeta: true,
+          content: '',
+          timestamp: now - 400,
+          toolCalls: [{ id: 'tc-ro', name: 'Write', arguments: { file_path: scriptPath, content: 'console.log("ok")' } }],
+        }),
+        message({
+          role: 'tool',
+          isMeta: true,
+          content: '',
+          timestamp: now - 300,
+          toolResults: [{ toolCallId: 'tc-ro', success: true, output: 'ok', metadata: { filePath: scriptPath } }],
+        }),
+      ],
+      finalText: '验证通过。',
+      repairsUsed: 0,
+    });
+    expect(roGate.action, subPrompt).toBe('pass');
+    expect(roGate.missing, subPrompt).toEqual([]);
+  }
 });

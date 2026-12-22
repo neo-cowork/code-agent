@@ -35,7 +35,7 @@ import { currentMessages } from './documentEvidenceBoundary';
 import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
-import { findMissingRequestedOutputsOnDisk, isCompletedBackgroundWake, isSubstituteOrProcessFileForRequest } from './requestedOutputs';
+import { findMissingRequestedOutputsOnDisk, isCompletedBackgroundWake, isReadOnlyVerificationRequest, isSubstituteOrProcessFileForRequest } from './requestedOutputs';
 import {
   inspectFileEvidenceBoundary,
   readbackFileEvidence,
@@ -502,19 +502,24 @@ function closestRequestedFileFormat(text: string, verbIndexes: readonly number[]
   return distanceToVerb(phraseAt) <= 120 ? 'file' : undefined;
 }
 
-function isReadOnlyVerificationRequest(text: string): boolean {
-  const forbidsModify = /(?:不要修改(?:文件|原文件|原稿)?|不修改(?:文件|原文件|原稿)?|不要改(?:动)?(?:文件|原文件)?|只做验证|仅做验证|仅验证|只验证|do\s+not\s+modify(?:\s+the\s+file)?|read[- ]?only\s+verif)/iu.test(text);
-  if (!forbidsModify) return false;
-  const hasVerificationIntent = /(?:验证|校验|核验|核对|检查|测试|审查|排查|只读|verify|verif(?:y|ication)|check|inspect|test|validate|audit|read[- ]?only)/iu.test(text);
-  if (!hasVerificationIntent) return false;
-  const asksNewOutput = /(?:生成|制作|创建|新建|另存为?|保存为|存为|输出到?|导出为?|写出|写入新|\b(?:create|make|produce|generate|export)\b|save\s+as|write\s+new)/iu.test(text);
-  return !asksNewOutput;
+function isAllRequestedDeliverablesNegated(text: string): boolean {
+  if (!NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)) return false;
+  const clauses = text.split(CLAUSE_BOUNDARY).map((clause) => clause.trim()).filter(Boolean);
+  let hasAffirmativeProduceClause = false;
+  for (const clause of clauses) {
+    if (NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(clause)) continue;
+    if (REQUESTED_DELIVERABLE_VERB_PATTERN.test(clause)) {
+      hasAffirmativeProduceClause = true;
+      break;
+    }
+  }
+  return !hasAffirmativeProduceClause;
 }
 
 function requestedDeliverableFormat(messages: readonly Message[], delegatedRequest?: string): string | undefined {
   if (!delegatedRequest && userRequestExemptsPlaceholderScan(messages)) return undefined;
   const text = delegatedRequest ?? latestCurrentUserText(messages);
-  if (!text || HOW_TO_QUESTION_PATTERN.test(text) || NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)) return undefined;
+  if (!text || HOW_TO_QUESTION_PATTERN.test(text) || isAllRequestedDeliverablesNegated(text)) return undefined;
   if (isConversationalReadRequest(text) || isReadOnlyVerificationRequest(text)) return undefined;
   const verbIndexes = [...text.matchAll(new RegExp(REQUESTED_DELIVERABLE_VERB_PATTERN.source, 'gi'))]
     .map((match) => match.index ?? -1).filter((index) => index >= 0);

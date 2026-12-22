@@ -880,4 +880,60 @@ describe('foreground task-result wake', () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('R5-I3: read-only validation wake for existing ./guide.html denies delegate_task and does not request creation', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-wake-readonly-'));
+    try {
+      const guidePath = path.join(tempDir, 'guide.html');
+      fs.writeFileSync(guidePath, '<!doctype html><html><body>guide</body></html>');
+      const oldTime = new Date(Date.now() - 120_000);
+      fs.utimesSync(guidePath, oldTime, oldTime);
+
+      const originalUserRequest = '只做验证，不要修改文件。请派后台任务用应用内预览验证工具 validate_html_in_app（先用 ToolSearch 加载）验证当前目录中已有的 ./guide.html，在一次调用中依次执行以下 3 步：1) 等待 500ms；2) 点击 a[href="#steps"]；3) 点击 a[href="#top"]。如实汇报每一步的通过情况。';
+      const delegatedInstruction = '只做验证，绝对不要修改任何文件。验证 guide.html 并汇报三步结果。';
+      const turnStart = Date.now() - 5_000;
+      const deps = dependencies();
+
+      vi.mocked(deps.loadSession).mockResolvedValue({
+        ...session,
+        workingDirectory: tempDir,
+        messages: [
+          { id: 'u-ro', role: 'user', content: originalUserRequest, timestamp: turnStart },
+          {
+            id: 'a-del',
+            role: 'assistant',
+            content: '',
+            timestamp: turnStart + 500,
+            toolCalls: [{ id: 'tc-del', name: 'delegate_task', arguments: { title: '验证页面', prompt: delegatedInstruction } }],
+          },
+          {
+            id: 't-del',
+            role: 'tool',
+            content: '',
+            timestamp: turnStart + 1_000,
+            toolResults: [{ toolCallId: 'tc-del', success: true, output: 'ok' }],
+          },
+        ],
+      });
+
+      await createForegroundWake(deps)({
+        ...task(),
+        prompt: delegatedInstruction,
+        createdAt: turnStart + 1_000,
+        resultText: 'validate_html_in_app 三步全部通过，未修改 guide.html。',
+        deliverableArtifacts: [],
+      }, 'completed');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const [, , options] = sendMessage.mock.calls[0];
+      expect(options.deniedToolNames).toContain('delegate_task');
+      expect(options.allowedToolNames).not.toContain('delegate_task');
+      expect((options.turnSystemContext ?? []).join('\n')).not.toContain('guide.html');
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

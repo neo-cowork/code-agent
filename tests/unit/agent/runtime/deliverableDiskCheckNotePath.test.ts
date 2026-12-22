@@ -111,16 +111,20 @@ describe('undelivered note never shows machine absolute paths', () => {
           it(`${kind} claimed as ${style} → skips outside-workspace content scan (B1 zero-read) without path leak`, async () => {
             const { file, claimed } = await prepare(kind, style);
             const messages = [userRequest(`整理成 ${path.basename(file)}`), writeActivity(file, false)];
+            const finalText = `已生成 \`${claimed}\`，请查收。`;
             const result = await runDeliverableDiskCheckGate({
               workingDirectory: workRoot,
               messages,
-              finalText: `已生成 \`${claimed}\`，请查收。`,
+              finalText,
               repairsUsed: 1,
             });
             expect(result.action).toBe('pass');
             if (result.action !== 'pass') throw new Error('expected pass');
             expect(result.missing).toEqual([]);
-            expect(result.check.evidenceRefs.some((ref) => ref.freshness.state === 'not_run' && !ref.digest)).toBe(true);
+            expect(result.content).toBe(finalText);
+            const targetRef = result.check.evidenceRefs.find((ref) => ref.ref.endsWith(path.basename(file)));
+            expect(targetRef?.freshness.state).toBe('not_run');
+            expect(targetRef?.freshness.digest).toBeUndefined();
             expect(result.content).not.toContain('待补充');
           });
           continue;
@@ -153,16 +157,20 @@ describe('undelivered note never shows machine absolute paths', () => {
         if (style !== 'abs-in-workspace') {
           it(`${kind} claimed as ${style} → skips outside-workspace content scan (B1 zero-read)`, async () => {
             const { file, claimed } = await prepare(kind, style);
+            const finalText = `已生成 \`${claimed}\`，请查收。`;
             const result = await runDeliverableDiskCheckGate({
               workingDirectory: workRoot,
               messages: [userRequest('整理成周报文件'), writeActivity(file, true)],
-              finalText: `已生成 \`${claimed}\`，请查收。`,
+              finalText,
               repairsUsed: 0,
             });
             expect(result.action).toBe('pass');
             if (result.action !== 'pass') throw new Error('expected pass');
             expect(result.missing).toEqual([]);
-            expect(result.check.evidenceRefs.some((ref) => ref.freshness.state === 'not_run' && !ref.digest)).toBe(true);
+            expect(result.content).toBe(finalText);
+            const targetRef = result.check.evidenceRefs.find((ref) => ref.ref.endsWith(path.basename(file)));
+            expect(targetRef?.freshness.state).toBe('not_run');
+            expect(targetRef?.freshness.digest).toBeUndefined();
             expect(result.content).not.toContain('待补充');
           });
           continue;
