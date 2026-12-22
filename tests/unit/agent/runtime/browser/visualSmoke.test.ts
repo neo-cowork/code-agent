@@ -1,3 +1,4 @@
+import './smokeHostBundle';
 import { mkdtemp, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';

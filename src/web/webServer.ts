@@ -20,7 +20,8 @@ import { hydrateUserQuestionsAtBoot } from '../host/tools/utils/userQuestionProm
 // Platform 模块替代 electron mock
 import { handlers, ipcHost as mockIpcMain, AppWindow, onRendererPush, setBrowserWindowInteractionProbe } from '../host/platform';
 
-import http from 'http'; import { devFaultAfterListen, devFaultAtBoot } from '../host/services/infra/devFaultLoader';
+import http from 'http';
+import { devFaultAfterListen, devFaultAtBoot } from '../host/services/infra/devFaultLoader';
 import os from 'os';
 import path from 'path';
 import fs from 'fs';
@@ -52,6 +53,7 @@ import { kickoffCloudPrompts } from './webStartupCloudPrompts';
 import { registerMemoryConsolidationJob } from './webStartupMemoryJobs';
 import { startEventLoopWatchdog } from './eventLoopWatchdog';
 import { setupWebLogBridge } from './webLogBridgeSetup';
+import { bootMark, dumpBootTiming } from './webBootTiming';
 import { kickoffWebStartupServices } from './webStartupServices';
 import { cleanupPortBeforeStandaloneStart } from './standalonePortCleanup';
 import { writeWebServerOwnerRecord } from './webServerOwner';
@@ -59,29 +61,6 @@ import { setDelegationEnqueueSignal } from '../host/services/delegation/delegati
 
 const logger = createLogger('WebServer');
 let configService: import('../host/services/core/configService').ConfigService;
-
-// ── Boot timing instrumentation ─────────────────────────────────────
-// 结构化启动分段耗时。每段边界打点，listen 时输出一张 delta 表，用于对账
-// 「体感慢的大头在页外」这一诊断（对应 renderer 的 boot:* mark）。
-// 关：CODE_AGENT_BOOT_TIMING=0。
-const bootMarks: Array<{ label: string; t: number }> = [];
-function bootMark(label: string): void {
-  if (process.env.CODE_AGENT_BOOT_TIMING === '0') return;
-  bootMarks.push({ label, t: performance.now() });
-}
-function dumpBootTiming(): void {
-  if (bootMarks.length < 2) return;
-  const t0 = bootMarks[0].t;
-  const segments = bootMarks.map((m, i) => ({
-    seg: m.label,
-    at_ms: +(m.t - t0).toFixed(1),
-    delta_ms: i === 0 ? 0 : +(m.t - bootMarks[i - 1].t).toFixed(1),
-  }));
-  logger.info('[boot-timing] webServer startup segments', {
-    total_ms: +(bootMarks[bootMarks.length - 1].t - t0).toFixed(1),
-    segments,
-  });
-}
 
 startEventLoopWatchdog();
 
@@ -596,7 +575,7 @@ async function initializeServices(): Promise<void> {
   await runStartupSweeps(logger);
   bootMark('loop-recovery');
   // 4.5b Swarm trace 启动收口（N-STALE-AGENT-CHIP-AFTER-QUIT A）：上一进程遗留的 running run 收 cancelled，细节见 swarmTraceStartupRecovery。
-  await import('../host/agent/swarmTraceStartupRecovery').then(({ runSwarmTraceStartupRecovery }) => runSwarmTraceStartupRecovery());
+  await import('../host/agent/swarmTraceStartupRecovery').then(({ runSwarmTraceStartupRecovery }) => runSwarmTraceStartupRecovery(durableRunRolloutPolicy.durableActivation));
 
   // Capability migration needs initialized settings and message history. Activation still
   // finishes before IPC registration and before the agent runtime can settle a turn.
@@ -654,7 +633,8 @@ async function initializeServices(): Promise<void> {
   // Skills and MCP are useful immediately after launch, but remote connections
   // must not sit in front of /api/health or Tauri's first window navigation.
   const capabilityBootstrap = startWebCapabilityBootstrap(configService);
-  bootMark('capability-bootstrap-kickoff'); void rendererWindowReady.then(() => notificationService.replayPersistedHeld()); // 非阻塞；首个 renderer 就绪后补发上次遗留的暂存通知
+  bootMark('capability-bootstrap-kickoff');
+  void rendererWindowReady.then(() => notificationService.replayPersistedHeld()); // 非阻塞；首个 renderer 就绪后补发上次遗留的暂存通知
   if (databaseForDurableRun) {
     startDurableRunStartup({
       capabilityBootstrap,
@@ -1092,7 +1072,8 @@ async function main(): Promise<void> {
   if (process.env.CODE_AGENT_COMPILE_WARMUP === '1') {
     return runCompileWarmup();
   }
-  bootMark('main:start'); devFaultAtBoot();
+  bootMark('main:start');
+  devFaultAtBoot();
   const port = parseInt(process.env.WEB_PORT || String(WEB_SERVER_DEFAULTS.PORT), 10);
   const host = process.env.WEB_HOST || WEB_SERVER_DEFAULTS.HOST;
   const serviceMode = isWebServiceMode();
@@ -1180,7 +1161,8 @@ async function main(): Promise<void> {
   });
 
   server.listen(port, host, () => {
-    bootMark('listen'); devFaultAfterListen();
+    bootMark('listen');
+    devFaultAfterListen();
     writeWebServerOwnerRecord(dataDir, port, process.argv[1], (message, error) => logger.warn(message, error));
     dumpBootTiming();
     // Service secrets remain memory-only. Desktop/dev retains the existing mirror

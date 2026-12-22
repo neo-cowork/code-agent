@@ -235,6 +235,7 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 - 2026-12-15 / PR #4867 (canvas proposal reference images) / Self-verified 8 sessions and 17 turns with `npm run acceptance:snapshot-replay`: byte-identical, no corpus changes. Only the ProposeCanvasOps description changed, and no corpus session loads that tool.
 - 2026-12-15 / N-FIX-ENV-BLOCK-TODAY-DATE-STALE-PAST-MIDNIGHT / Re-recorded 8 sessions and 17 turns with no byte changes. The env cache key now rolls over at host-local midnight. Cross-day behavior is covered by contextBuilder.test.ts.
 - 2026-12-16 / PR #4869 (two-button approval card, sandboxed commands run without a card) / Self-verified 8 sessions and 17 turns with `npm run acceptance:snapshot-replay`: byte-identical, no corpus changes. ProposeCanvasOps only changes where the confirmation is shown, and no corpus session loads that tool.
+- N-ROUTINE-LIST-IN-CHAT / 合入 3bd4154fa3 后重录 8 条会话 17 轮。清单工具仅在清单意图轮预载，不进入默认摘要。
 - 2026-12-15 / N-CLOUD-CONCURRENCY-COSTGATE2 / Re-recorded 8 sessions and 17 turns with npm run acceptance:snapshot-replay:record. Observing provider usage after inference left the default corpus byte-identical.
 - 2026-12-15 / N-FG-READ-PUBLIC-URL / Re-recorded and self-verified 8 sessions and 17 turns with no byte changes. Single-page foreground chat is covered separately by the Web runs and desktop assembly tests.
 - 2026-12-15 / N-FIX-ROUTE-TRACE-STRATEGY-SUMMARY-CUSTOM-RAW-ID（分支 mq/fix-route-trace-strategy-summary-custom-raw-id，未开 PR）/ 敏感变更：src/host/agent/runtime/contextAssembly/inferenceToolStrategy.ts（回落后的路由决策记录新增可选 `fallbackRoute` 结构化端点，并让 `strategySummary` 保留通用路由说明；这些只进 model_decision 事件和消息元数据，供界面按语言组句，不进请求字节）。本机 `npm run acceptance:snapshot-replay:record` 重录 8 会话 17 轮并自验通过，快照目录 `git status` 零 diff。以本行作为同 PR 快照目录更新。
@@ -261,5 +262,9 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 - 2026-12-20 / N-FIX-ROLE-PROACTIVITY-ZH-DONT-DISTURB-INTENT / 调整角色免打扰追问与按轮工具预载。重录 8 条会话 17 轮，自验通过，现有语料未触发角色主动性设置，请求快照无差异。
 - 2026-12-21 / N-P3-1220-REALRUN-B2-RETRY-DB-1-JS-629640-SYSTEMIC / 只调整标题和响应片段持久化，不改变模型请求。重录 8 会话 17 轮并自验通过，差异仅为跨日日期、周历及派生哈希。保留原快照，回放通过。
 - 2026-12-21 / N-FIX-WRITE-COPY-HISTORY-TRUNCATED-CLAIMS-IDENTICAL / 重录 8 条会话 17 轮，自验通过，快照零差异。write-file 和 read-then-write 回放的 Write 正文均为 34 字符，未触发历史摘要。超过阈值的请求变化由 messageBuild.microcompact.test.ts 的 544 字符用例覆盖。
+- 2026-12-21 / N-TEAM-WAKE / 合入 main 后运行 npm run acceptance:snapshot-replay:record，8 条会话 17 轮自验通过。2026-12-22 跨日重录的 42 个文件逐个比对，差异仅为日期、星期及派生哈希，保留原快照，回放通过。新增的并行 Team 待命参数在该语料中未触发，由 teamWake.test.ts 单独覆盖。
+- 2026-12-21 / N-P3-1220-DB-13-JSON-4A2BDC-SYSTEMIC-RESULTRELAY / 后台唤醒后的最终回复在持久化前清理。重录 8 条会话 17 轮并自验通过，42 个文件归一化跨日日期、日历及哈希后无差异，保留原快照。
 - 2026-12-21 / N-P3-1220-DB-13-JSON-4A2BDC-SYSTEMIC-WEEKDAY / 定时运行的日期与星期共用任务时钟。重录 8 条会话 17 轮，自验通过，普通请求快照零差异。定时请求的星期变化另由跨夜实跑和时区测试覆盖。
 - 2026-12-21 / N-FIX-COMPACTED-RECALL-FALSE-DENIAL-GOAL-LIMIT / 自动压缩后的原文检索提示和当前会话工具预载有变化。合并主干后运行 npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮并自验通过，现有语料未触发该路径，请求快照无差异。压缩场景由 contextAssembly.originalRecall.test.ts 和 compactedChatRecall.mjs 覆盖。
+- 2026-12-22 / N-P3-1220-DB-13-JSON-4A2BDC-SYSTEMIC-RESULTRELAY / 后台唤醒轮推迟到完整消息才发布，工具旁白与思考文本同步清理。重录 8 条会话 17 轮自验通过，42 个文件排除日期、日历和派生哈希后无差异。唤醒由专测和前端 SSE 订阅覆盖。
+- 2026-12-21 / N-PTC-00 / 修正响应后的程序化工具诊断。npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮，自验通过，快照零差异。四个入口的本地供应商请求体也与改前逐项一致。

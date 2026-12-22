@@ -182,11 +182,6 @@ export interface ProviderModelsSectionProps {
   liveRefreshStatus?: string | null;
   modelSearch: string;
   onModelSearchChange: (value: string) => void;
-  manualModelId: string;
-  onManualModelIdChange: (value: string) => void;
-  manualModelLabel: string;
-  onManualModelLabelChange: (value: string) => void;
-  onAddManualModel: () => void;
   defaultSelection: DefaultModelSelection;
   settingDefaultModelId: string | null;
   onSetDefaultModel: (modelId: string) => void;

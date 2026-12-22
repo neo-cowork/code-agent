@@ -69,9 +69,10 @@ vi.mock('../../../src/host/services/serviceRegistry', () => ({
   getServiceRegistry: () => ({ register: vi.fn() }),
 }));
 
+const ui = vi.hoisted(() => ({ language: 'en' }));
 vi.mock('../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({
-    getSettings: () => ({ ui: { language: 'en' } }),
+    getSettings: () => ({ ui }),
   }),
 }));
 
@@ -293,6 +294,7 @@ describe('background subagent completion banner timing', () => {
   let clockNow = Date.UTC(2026, 0, 1);
 
   beforeEach(() => {
+    ui.language = 'en';
     clockNow += 10_000;
     vi.useFakeTimers({ now: clockNow });
     vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
@@ -339,6 +341,107 @@ describe('background subagent completion banner timing', () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllEnvs();
+  });
+
+  it.each(['before', 'after'])('holds both helpers while the manual parent stays immediate (%s helpers)', async (order) => {
+    const sessionId = 'late-manual';
+    const registry = getBackgroundSubagentRegistry();
+    const agentId = registry.spawn(async () => completionOutput('risks'), {
+      sessionId, displayName: 'Risks', title: 'Review the risks section',
+    });
+    await registry.await(agentId);
+    notificationService.notifyTaskComplete({ sessionId: 'ordinary', sessionTitle: 'Daily', toolsUsed: [] });
+    if (order === 'before') await settleBackgroundOnTaskComplete(sessionId, sessionId, {});
+    await settleBackgroundOnTaskComplete(sessionId, 'progress', { subTaskName: 'Progress' });
+    await settleBackgroundOnTaskComplete(sessionId, agentId, {});
+
+    if (order === 'after') {
+      expect(notificationService.getRecentNotifications()).toHaveLength(1);
+      await settleBackgroundOnTaskComplete(sessionId, sessionId, {});
+    }
+    expect(loggerIncludes('Foreground completion notice processed', { sessionId, userInitiated: true })).toBe(true);
+    const title = 'Task completed - Three text file summaries';
+    expect(notificationService.getRecentNotifications().map(item => item.title)).toEqual([
+      'Task completed - Daily', title,
+    ]);
+    expect(loggerIncludes('Foreground completion notice processed', { sessionId, subTask: true, userInitiated: false })).toBe(true);
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    const notices = notificationService.getRecentNotifications();
+    expect(notices).toHaveLength(3);
+    expect(notices[2]).toMatchObject({
+      type: 'digest', title: '2 more notifications',
+      body: `2 notifications:\n${title}·Progress\n${title}·Risks`,
+    });
+  });
+
+  it('opens the window with a registry title and holds an unnamed child without changing its title', async () => {
+    const sessionId = 'late-unnamed';
+    const registry = getBackgroundSubagentRegistry();
+    const agentId = registry.spawn(async () => completionOutput('plan'), { sessionId, title: 'Plan' });
+    await registry.await(agentId);
+    await settleBackgroundOnTaskComplete(sessionId, agentId, {});
+    await settleBackgroundOnTaskComplete(sessionId, 'unnamed', {});
+    const title = 'Task completed - Three text file summaries';
+    expect(notificationService.getRecentNotifications().map(item => item.title)).toEqual([`${title}·Plan`]);
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    expect(notificationService.getRecentNotifications().map(item => item.title)).toEqual([`${title}·Plan`, title]);
+  });
+
+  it('counts all held notifications and groups repeated helper titles', () => {
+    ui.language = 'zh';
+    for (const [index, subTaskName] of ['进展', '风险', '计划', '风险'].entries()) {
+      notificationService.notifyTaskComplete({
+        sessionId: `weekly-${index}`, sessionTitle: '周报', subTaskName, toolsUsed: [],
+      });
+    }
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    const notices = notificationService.getRecentNotifications();
+    expect(notices).toHaveLength(2);
+    expect(notices[0].title).toBe('任务完成 - 周报·进展');
+    expect(notices[1]).toMatchObject({
+      type: 'digest', title: '另有 3 条通知',
+      body: '共 3 条通知：\n任务完成 - 周报·风险 ×2\n任务完成 - 周报·计划',
+      sessionIds: ['weekly-1', 'weekly-2', 'weekly-3'],
+    });
+    expect(loggerIncludes('Notification folded into digest', { count: 3 })).toBe(true);
+  });
+
+  it('budgets the report wake and preserves six helper names under a long shared title', async () => {
+    const sessionId = 'weekly-wake';
+    const title = 'Weekly'.repeat(10);
+    sessionManagerHarness.getSession.mockResolvedValue({ id: sessionId, title, origin: { kind: 'manual' }, messages: [] });
+    mockSuccessfulWake('Weekly report ready.');
+    await settleBackgroundOnTaskComplete(sessionId, sessionId, {});
+    const registry = getBackgroundSubagentRegistry();
+    const names = ['Progress', 'Risks', 'Plan', 'Events', 'Costs', 'Owners', 'Dates'];
+    for (const displayName of names) {
+      const agentId = registry.spawn(async () => completionOutput(displayName), {
+        sessionId, title: 'Read the weekly report', displayName, completionKind: 'user_visible',
+        onComplete: scheduleBackgroundSubagentIdleWake,
+      });
+      await registry.await(agentId);
+      await settleBackgroundOnTaskComplete(sessionId, agentId, {}, () => false);
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    expect(notificationService.getRecentNotifications().map(item => item.title)).toEqual([
+      `Task completed - ${title}`, `Task completed - ${title}·Progress`,
+    ]);
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    const digest = notificationService.getRecentNotifications().at(-1);
+    expect(digest).toMatchObject({ type: 'digest', title: '6 more notifications', sessionIds: [sessionId] });
+    expect(digest?.body.length).toBeLessThanOrEqual(320);
+    const rows = digest?.body.split('\n') ?? [];
+    expect(rows[0]).toBe('6 notifications:');
+    expect(rows.slice(1).map(row => row.split('·').at(-1))).toEqual(names.slice(1));
+    expect(loggerIncludes('Notification folded into digest', { count: 6 })).toBe(true);
+  });
+
+  it('keeps the short name within the immediate title limit', async () => {
+    sessionManagerHarness.getSession.mockResolvedValue({ id: 'long', title: 'Weekly'.repeat(30), origin: { kind: 'manual' } });
+    await settleBackgroundOnTaskComplete('long', 'helper', { subTaskName: 'Risks' });
+    const [notice] = notificationService.getRecentNotifications();
+    expect(notice.title.length).toBeLessThanOrEqual(120);
+    expect(notice.title.endsWith('·Risks')).toBe(true);
   });
 
   it('defers the helper banner and records the wake completion after the wake report', async () => {
@@ -635,29 +738,29 @@ describe('background subagent completion banner timing', () => {
     expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: agentId })).toBe(true);
   });
 
-  it.each(['wake_noop', 'report', 'background wake_noop'] as const)('records exactly one command-center banner after %s', async (outcome) => {
-    const sessionId = `banner-command-${outcome}`;
-    const taskId = `helper-command-${outcome}`;
+  async function testForegroundWake(sessionId: string, hasQueuedUserInput = () => false) {
     const session = {
       ...await sessionManagerHarness.getSession(sessionId),
-      type: 'chat',
-      modelConfig: { provider: 'openai', model: 'test' },
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      messageCount: 0,
-      todos: [],
+      type: 'chat', modelConfig: { provider: 'openai', model: 'test' },
+      createdAt: Date.now(), updatedAt: Date.now(), messageCount: 0, todos: [],
     };
-    const wake = createForegroundWake({
+    return createForegroundWake({
       getTaskManager,
       loadSession: async () => session,
-      hasQueuedUserInput: () => false,
+      hasQueuedUserInput,
       isVoiceSession: () => false,
-      recordWakeFailureNote: vi.fn(),
-      recordWakeDeferredNote: vi.fn(),
+      recordWakeFailureNote: vi.fn().mockResolvedValue(undefined),
+      recordWakeDeferredNote: vi.fn().mockResolvedValue(undefined),
       setTimeout,
       clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
       logger: createLogger('ForegroundWake'),
     });
+  }
+
+  it.each(['wake_noop', 'report', 'background wake_noop'] as const)('records exactly one command-center banner after %s', async (outcome) => {
+    const sessionId = `banner-command-${outcome}`;
+    const taskId = `helper-command-${outcome}`;
+    const wake = await testForegroundWake(sessionId);
     const backgroundOwned = outcome === 'background wake_noop';
     const wakeFinishedAt = Date.now() + (backgroundOwned ? NOTIFICATION_BUDGET.COMPLETION_DEDUPE_MS + 1 : 1);
     if (outcome !== 'report') {
@@ -736,22 +839,7 @@ describe('background subagent completion banner timing', () => {
     orchestration.send.mockImplementation(async (_sid, onEvent) => {
       await onEvent({ type: 'turn_end', data: { turnId: 'silent-wake-turn' } });
     });
-    const session = {
-      ...await sessionManagerHarness.getSession(sessionId),
-      type: 'chat', modelConfig: { provider: 'openai', model: 'test' },
-      createdAt: Date.now(), updatedAt: Date.now(), messageCount: 0, todos: [],
-    };
-    const wake = createForegroundWake({
-      getTaskManager,
-      loadSession: async () => session,
-      hasQueuedUserInput: () => false,
-      isVoiceSession: () => false,
-      recordWakeFailureNote: vi.fn().mockResolvedValue(undefined),
-      recordWakeDeferredNote: vi.fn().mockResolvedValue(undefined),
-      setTimeout,
-      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-      logger: createLogger('ForegroundWake'),
-    });
+    const wake = await testForegroundWake(sessionId);
 
     const woke = wake({
       id: taskId, sessionId, title: 'Read three text files', shortName: 'File summaries',
@@ -809,22 +897,7 @@ describe('background subagent completion banner timing', () => {
     orchestration.send.mockImplementation(async (_sid, onEvent) => {
       await onEvent({ type: 'turn_end', data: { turnId: 'silent-wake-turn' } });
     });
-    const session = {
-      ...await sessionManagerHarness.getSession(sessionId),
-      type: 'chat', modelConfig: { provider: 'openai', model: 'test' },
-      createdAt: Date.now(), updatedAt: Date.now(), messageCount: 0, todos: [],
-    };
-    const wake = createForegroundWake({
-      getTaskManager,
-      loadSession: async () => session,
-      hasQueuedUserInput: () => queuedInput,
-      isVoiceSession: () => false,
-      recordWakeFailureNote: vi.fn().mockResolvedValue(undefined),
-      recordWakeDeferredNote: vi.fn().mockResolvedValue(undefined),
-      setTimeout,
-      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-      logger: createLogger('ForegroundWake'),
-    });
+    const wake = await testForegroundWake(sessionId, () => queuedInput);
 
     await wake(task('helper-first', 'completed'), 'completed');
     await wake(task('helper-second', 'failed'), 'failed');
@@ -838,6 +911,50 @@ describe('background subagent completion banner timing', () => {
     expect(loggerIncludes('Background wake completion fallback banner', {
       sessionId, taskId: 'helper-second', reason: 'wake_no_report',
     })).toBe(true);
+  });
+
+  it.each(['replacement', 'parallel'])('budgets both successful helpers once for %s wakes', async (mode) => {
+    const sessionId = `${mode}-report`;
+    const parentRunId = `wake-run-${sessionId}`;
+    let queued = mode === 'replacement';
+    const wake = await testForegroundWake(sessionId, () => queued);
+    mockSuccessfulWake('The weekly report is ready.');
+    notificationService.notifyTaskComplete({ sessionId: 'ordinary', sessionTitle: 'Daily', toolsUsed: [] });
+    const source = { sourceId: 'wake-source', path: process.cwd(), role: 'primary', access: 'read_write' } as const;
+    const workspaceScope = createWorkspaceScope('wake-project', [source]);
+    const children = ['华东·风险', '华南·风险'].map(shortName => ({
+      id: `review-${shortName}`, shortName, sessionId, parentRunId,
+    }));
+    if (!queued) await withBackgroundPrimaryRun(sessionId, parentRunId, async () => children.forEach(backgroundChildAdmitted));
+    for (const child of children) {
+      const { id, shortName } = child;
+      if (queued) backgroundChildAdmitted(child);
+      await settleBackgroundOnTaskComplete(sessionId, id, {}, () => false);
+      expect(loggerIncludes('sub-task completion banner deferred to parent wake', { sessionId, eventKey: id })).toBe(true);
+      backgroundChildSettled(child, 'completed');
+      await wake({
+        ...child, title: shortName, laneKey: id, submissionKey: id, prompt: 'Review weekly risks',
+        workspaceScope, status: 'completed', attempt: 1, createdAt: Date.now(), updatedAt: Date.now(),
+      }, 'completed');
+    }
+    if (queued) expect(orchestration.send).not.toHaveBeenCalled();
+    queued = false;
+    await vi.advanceTimersByTimeAsync(BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS + 50);
+    expect(orchestration.send).toHaveBeenCalledTimes(mode === 'replacement' ? 1 : 2);
+    expect(notificationService.getRecentNotifications()).toHaveLength(1);
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    const notices = notificationService.getRecentNotifications();
+    expect(notices).toHaveLength(2);
+    expect(notices[1]).toMatchObject({
+      type: 'digest', title: '2 more notifications', sessionIds: [sessionId],
+      body: '2 notifications:\nTask completed - Three text file summaries·华东·风险\nTask completed - Three text file summaries·华南·风险',
+    });
+    expect(loggerHarness.entries.filter(entry => entry.message === 'Notification held by budget')).toHaveLength(2);
+    for (const subTaskId of ['review-华东·风险', 'review-华南·风险']) {
+      expect(loggerIncludes('Foreground completion notice processed', {
+        sessionId, subTaskId, subTask: true, userInitiated: false,
+      })).toBe(true);
+    }
   });
 
   it('keeps the helper completion silent while the primary run is active', async () => {
