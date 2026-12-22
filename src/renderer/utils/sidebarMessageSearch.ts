@@ -1,5 +1,8 @@
+import { parseCronSessionTitle } from '@shared/cronSessionTitle';
+import { ASK_USER_QUESTION_UNANSWERED_PREFIX } from '@shared/contract/askUserQuestion';
+import { hideReceiptUrgency } from '@shared/cronReceiptPresentation';
 import type { CrossSessionSearchResultItem } from '@shared/ipc/types';
-import { defaultLanguage, type Language } from '../i18n';
+import { languages, defaultLanguage, type Language } from '../i18n';
 import { SIDEBAR_MESSAGE_SEARCH_COPY } from '../i18n/sidebarUtilsCopy';
 
 export type SidebarSearchScope = 'current-project' | 'all';
@@ -29,6 +32,24 @@ export interface SidebarMessageSearchHitGroup {
   bestHit: SidebarMessageSearchHit;
   hits: SidebarMessageSearchHit[];
   totalHitCount: number;
+}
+
+/** Keep match offsets and navigation bound to the original message. */
+export function displaySearchSnippet(item: CrossSessionSearchResultItem, language: Language): string {
+  const text = item.snippet.replace(/\*\*/g, '');
+  const copy = languages[language];
+  if (item.role === 'tool' && text.trimStart().startsWith(ASK_USER_QUESTION_UNANSWERED_PREFIX)) {
+    return copy.deliveryExperience.questionUnavailable;
+  }
+  if (!parseCronSessionTitle(item.sessionTitle ?? '')) return text;
+  // The host appends this machine instruction to the scheduled user prompt.
+  if (item.role === 'user' && /摘要的第一行可以标注紧急程度，格式为 urgency: must_today\|can_wait\|fyi/.test(text)) {
+    return copy.cronRunRecord.kindLabel;
+  }
+  if (item.role !== 'assistant') return text;
+  // Search windows can begin or end inside a block. Keep the surrounding prose.
+  return hideReceiptUrgency(text.replace(/<\/?cron_(?:summary|alert|snapshot)>/gi, '\n'))
+    || copy.cronRunRecord.kindLabel;
 }
 
 export function stripSearchHighlightMarkers(snippet: string): string {
@@ -139,7 +160,7 @@ function normalizeSidebarMessageSearchHit(
     messageId: result.messageId,
     messageIndex: result.messageIndex,
     turnNumber: result.turnNumber,
-    snippet: stripSearchHighlightMarkers(result.snippet),
+    snippet: stripSearchHighlightMarkers(displaySearchSnippet(result, language)),
     messagePositionLabel: formatMessagePositionLabel(result.messageIndex, result.turnNumber, language),
     role: result.role,
     timestamp: result.timestamp,
