@@ -60,25 +60,53 @@ const EXAMPLE = /(?:例如|比如|譬如|如果|假如|假设|可以|\be\.g\.|\b
 const QUOTED = /(?:^|时|后|它|脚本|程序|终端|命令|屏幕|控制台|系统)\s*(?:就|则|便)?(?:会|将)(?:显示|输出|提示|打印|看到|返回)\s*[:：]\s*["'“「『]?\s*$|\b(?:will|would|should)\s+(?:show|print|display|output|say|read)\s*[:：]?\s*["'“]?\s*$/i;
 /** 「保存到 / 写到」本身不带完成口吻，前面有这些才算做完了。 */
 const DONE_BEFORE = /已经|已将|已把|已为[你您]|已帮[你您]|\b(?:has|have|had|was|were|is|are)\s+(?:been\s+)?(?:successfully\s+)?$/i;
+/**
+ * 完成口吻的产出说法，不限于声称动词表里那几个。只会让核对变多：
+ * 「已」后四个字内接产出动词（已导出为、已为你重新整理成）；「已将 / 已把」之后同一句里的产出动词（已将结果汇总成）；
+ * 产出动词接「了 / 好 / 完」（写好、做完了）；已完成 / 已就绪 / 请查收；英文过去式和 is ready。
+ */
+const MADE = '生成|新建|创建|制作|起草|写|保存|存[为成到入放]|导出|输出|产出|填充|更新|整理|汇总|转换?[成为]|改[成为]|做|落盘|交付|放[到在入]';
+const PRODUCED = new RegExp([
+  `已经?[^，。；：:,.;\`"'「『]{0,4}?(?:${MADE})`,
+  `(?<=已经?[将把][^，。；,;]{0,40})(?:${MADE})`,
+  `(?:${MADE}|存|转换?|改)\\s*(?:好|完成?|完毕|出来?)?了`,
+  `(?:${MADE}|转换?|改)(?:好|完)`,
+  '已经?(?:完成|就绪|备好|准备好)|请(?:查收|查阅|过目|验收)',
+  '\\b(?:created|wrote|written|generated|exported|saved|produced|updated|(?:is|are) (?:ready|done))\\b',
+].join('|'), 'i');
+/**
+ * 紧贴文件名的来源词：根据 `数据.csv`、基于上周的 `周报.md`、from `data.csv`。这样的文件是输入，不是产出。
+ * 只收介词和带「了」的动词；「分析 / 参考」也当名词用（已生成销售分析 `销售分析.md`），不收。
+ */
+const SOURCE_FILE = /(?:根据|基于|依据|按照|参照|来自|关于|针对|(?:读取|阅读|查看|打开|分析|参考|读)了|\b(?:from|using|based on))\s*(?:[^\s，。；,;`"'「『]{1,6}的)?\s*(?:the\s+)?(?:[`"'「『][^`"'」』\n]*[`"'」』]|\S+\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9]))/gi;
+/** 如实说没做成：还没写好、尚未生成、was not saved。整词紧贴动词，中间只容「把 / 能」这类虚词。 */
+const NOT_DONE = /(?:没有|没能|没法|还没|尚未|还未|仍未|并未|未能|无法|不能|\b(?:not|never|didn['’]?t|couldn['’]?t|cannot|failed to|unable to))\s*(?:(?:把它|将其|能|再|被|yet|been|be)\s*)*$/i;
 
 interface ClaimClause {
   /** 这一句里算作产出的那一段：动词之后有文件时只取动词之后，来源文件不算。 */
   output: string;
-  /** 完成口吻：已生成 / 生成了 / 已将…保存到 / created。 */
+  /** 完成口吻：已生成 / 生成了 / 已将…保存到 / 已导出为 / 写好 / created。 */
   completed: boolean;
-  /** 不是在说本轮产出：earlier 说的是以前，example 是举例或假设，quoted 是转述将来的输出。 */
-  exempt?: 'earlier' | 'example' | 'quoted';
+  /** 这一句里有声称动词表里的动词；false 是只靠上面更宽的完成说法认出来的。 */
+  listed: boolean;
+  /** 不是在说本轮产出：earlier 说的是以前，example 是举例或假设，quoted 是转述将来的输出，not_done 是如实说没做成。 */
+  exempt?: 'earlier' | 'example' | 'quoted' | 'not_done';
 }
 
-/** 读回复里含声称动词的一句（verb 是这一句里匹配到的声称动词）。 */
-export function readClaimClause(clause: string, verb: RegExpMatchArray): ClaimClause {
+/** 读回复里的一句（claimVerb 是声称动词表）；去掉来源文件后既没有声称动词、也没有完成口吻的产出说法，就不算声称。 */
+export function readClaimClause(sentence: string, claimVerb: RegExp): ClaimClause | undefined {
+  const clause = sentence.replace(SOURCE_FILE, ' ');
+  const claimed = clause.match(claimVerb);
+  const produced = clause.match(PRODUCED);
+  const verb = produced && (!claimed || (produced.index ?? 0) < (claimed.index ?? 0)) ? produced : claimed;
+  if (!verb) return undefined;
   const at = verb.index ?? 0;
   const before = clause.slice(0, at);
   const exempt = EARLIER.test(before.replace(/[`"'「『][^`"'」』]*[`"'」』]/g, '')) ? 'earlier'
-    : EXAMPLE.test(before) ? 'example' : QUOTED.test(before) ? 'quoted' : undefined;
-  const completed = /^已|了$|^(?:created|wrote|generated)$/i.test(verb[0])
+    : EXAMPLE.test(before) ? 'example' : QUOTED.test(before) ? 'quoted' : NOT_DONE.test(before) ? 'not_done' : undefined;
+  const completed = produced !== null || /^已|了$|^(?:created|wrote|generated)$/i.test(verb[0])
     || clause.startsWith('了', at + verb[0].length) || DONE_BEFORE.test(before);
   // 有明确宾语时只核对动词后的输出；「周报.md 已生成」则保留主语。
   const after = clause.slice(at).split(/\s+(?:from|using|based on)\s+|[（(\s](?:(?:数据)?来源\s*[:：]|来自|基于)/i, 1)[0];
-  return { output: /\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/.test(after) ? after : before + after, completed, exempt };
+  return { output: /\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/.test(after) ? after : before + after, completed, listed: claimed !== null, exempt };
 }

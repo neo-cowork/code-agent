@@ -1188,9 +1188,11 @@ describe('production requests need a file written this turn (FB-3640)', () => {
   const meetingFile = '本周周报.md';
   const meetingRequest = `请分析本周销售数据后生成一份新周报保存为 ${meetingFile}`;
   const meetingReplies = [`本周例会周报已生成：\`${meetingFile}\`。`, `例会纪要已保存为 \`${meetingFile}\``, `如期生成了 \`${meetingFile}\``];
+  // r4 预审：完成口吻不限于「已生成 / 已保存」。
+  const exportedReplies = [`新周报已导出为 \`${meetingFile}\`。`, `新周报已写好：\`${meetingFile}\`。`];
   const listings = ['ListDirectory', 'Bash'] as const;
 
-  it.each(meetingReplies.flatMap((finalText) => listings.map((tool) => [finalText, tool] as const)))(
+  it.each([...meetingReplies, ...exportedReplies].flatMap((finalText) => listings.map((tool) => [finalText, tool] as const)))(
     'flags the unchanged old report for the reply %s after a %s listing',
     async (finalText, tool) => {
       const options = { finalText, tool, file: meetingFile };

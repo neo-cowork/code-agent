@@ -14,7 +14,7 @@
 // DOCX 另扫 Markdown 行内/段落标记，避免 Bash/python-docx 把字面星号交付给用户。
 // ============================================================================
 
-import { statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -81,6 +81,8 @@ const DELETION_CLAUSE_PATTERN = /删除|移除|删掉|重命名|deleted?|removed
 
 /** 子句边界：声称动词的管辖范围到句/逗号为止，不能按全文闸（一句「已创建」不该给整段贴标签）。 */
 const CLAUSE_BOUNDARY = /[。！？；!?\n，,、；;]/;
+/** 判断是不是本轮产出时，英文句号也是句界（缩写和反引号里的不算）：前一句的动词管不到后一句的文件。 */
+const FRESHNESS_CLAUSE_BOUNDARY = /[。！？；!?\n，,、；;]|(?<!\b(?:e\.g|i\.e|etc|vs))\.\s+(?=(?:[^`]*`[^`]*`)*[^`]*$)/i;
 
 export interface DeliverableClaim {
   /** 模型写的原始路径 */
@@ -140,9 +142,10 @@ const WINDOWS_DRIVE_PATH_PATTERN = /[A-Za-z]:[\\/][\w.\\/\u4e00-\u9fff -]*[\w\u4
  * 只有含声称动词、且非删除/改写语境的子句才抽——全文闸会让一句「已创建」把
  * 整段里的 `console.log`/`v2.1` 都贴成交付物（ai-review #2007 Important）。
  * view 缺省是落盘核对用的全部声称。'stated' 只留说本轮产出的（去掉来源文件，以及说以前、举例、转述
- * 输出的句子，这些记进 exempted：路径 → 原因）；'completed' 在此之上只留完成口吻的。
+ * 输出的句子，这些记进 exempted：路径 → 原因）；'completed' 在此之上只留完成口吻、且用了声称动词的；
+ * 'unlisted' 是完成口吻、但没用声称动词表里的动词的（已导出为 x、x 写好了）。
  */
-function extractClaimedDeliverablePaths(text: string, view?: 'stated' | 'completed', exempted?: Map<string, string>): string[] {
+function extractClaimedDeliverablePaths(text: string, view?: 'stated' | 'completed' | 'unlisted', exempted?: Map<string, string>): string[] {
   const prose = text
     .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, ' ')
     // host:port 链接（localhost:5173/index.html）；要字母打头，10:30 这种时间形状不吃。
@@ -150,13 +153,12 @@ function extractClaimedDeliverablePaths(text: string, view?: 'stated' | 'complet
     .replace(/```[\s\S]*?```/g, '\n')
     .replace(OPEN_LINK_PATH_PATTERN, '`$1`')
     // 交付动词与紧随其后的文件位置常被逗号隔开，其他子句仍保持独立。
-    .replace(/[，,]\s*(?=(?:(?:文件|文档|产物)(?:位置|路径|在|为|：|:)|保存在))/g, ' ');
+    .replace(/[，,]\s*(?=(?:(?:文件|文档|产物)名?(?:位置|路径|在|为|是|：|:)|(?:路径|位置)(?:在|为|是|：|:)|保存在|存放在|放在|位于|详见|请见|见\s*[`"'「『]))/g, ' ');
   const found: string[] = [];
-  for (const clause of prose.split(CLAUSE_BOUNDARY)) {
-    const verb = clause.match(CLAIM_VERB_PATTERN);
-    if (!verb || DELETION_CLAUSE_PATTERN.test(clause)) continue;
-    const reading = view ? readClaimClause(clause, verb) : undefined;
-    if (view === 'completed' && !reading?.completed) continue;
+  for (const clause of prose.split(view ? FRESHNESS_CLAUSE_BOUNDARY : CLAUSE_BOUNDARY)) {
+    const reading = view ? readClaimClause(clause, CLAIM_VERB_PATTERN) : undefined;
+    if (!(view ? reading : CLAIM_VERB_PATTERN.test(clause)) || DELETION_CLAUSE_PATTERN.test(clause)) continue;
+    if ((view === 'completed' || view === 'unlisted') && !(reading?.completed && reading.listed === (view === 'completed'))) continue;
     const paths: string[] = [];
     const clauseWithoutDrivePaths = (reading?.output ?? clause).replace(WINDOWS_DRIVE_PATH_PATTERN, (match) => {
       paths.push(match);
@@ -665,7 +667,8 @@ export function collectDeliverableClaims(input: {
 
   // 没有产出动作的轮次：只在产出请求里核对回复，且只认完成口吻（「保存到 x」也用来讲解代码做了什么）。
   const active = runHasProducingActivity(input.messages);
-  if (active || requestTurn(input.messages)?.production) {
+  const production = requestTurn(input.messages)?.production;
+  if (active || production) {
     for (const candidate of extractClaimedDeliverablePaths(finalText, active ? undefined : 'completed')) push(candidate, 'inferred');
   }
 
@@ -674,6 +677,13 @@ export function collectDeliverableClaims(input: {
   for (const raw of runTouchedPathValues(input.messages, input.nudgeManager, reported)) {
     if (!isPlaceholderScannablePath(raw.trim()) || referencesInputMaterials(raw)) continue;
     push(raw, 'written');
+  }
+  // 产出请求里，完成口吻说到的现存文件即使没用声称动词（已导出为 x、x 写好了）也进账，供新旧核对；
+  // 排在本轮写入之后，同一文件以写入来源为准。不存在的不进：那一支仍归「要的文件没产出」的核对管。
+  if (production) {
+    for (const candidate of extractClaimedDeliverablePaths(finalText, 'unlisted')) {
+      if (existsSync(normalizeDeliverablePath(candidate, input.workingDirectory))) push(candidate, 'inferred');
+    }
   }
   return claims;
 }
@@ -743,8 +753,9 @@ export async function checkDeliverablesOnDisk(
     if (turn && stat.stat.mtimeMs < turn.since && claim.source !== 'written') {
       const reply = options?.finalText ?? finalReplyText(messages);
       stated ??= new Set(extractClaimedDeliverablePaths(reply, 'stated', notStated));
-      completed ??= new Set(extractClaimedDeliverablePaths(reply, 'completed'));
-      writes ??= new Set(runTouchedPathValues(messages, options?.nudgeManager)
+      completed ??= new Set([...extractClaimedDeliverablePaths(reply, 'completed'), ...extractClaimedDeliverablePaths(reply, 'unlisted')]);
+      // 只认产出类工具记的写入：只读的 git diff 结果也带 changedFiles，不是本轮写的。
+      writes ??= new Set(runTouchedPathValues(messages, options?.nudgeManager, [], true)
         .map((path) => normalizeDeliverablePath(path, workingDirectory)));
       const stem = (claim.claimed.split(/[\\/]/).pop() ?? '').replace(/\.[A-Za-z0-9]{1,8}$/, '');
       const statedAsNew = claim.source === 'declared' || completed.has(claim.claimed)
@@ -753,7 +764,7 @@ export async function checkDeliverablesOnDisk(
         : writes.has(claim.resolved) ? 'written_this_turn'
           : statedAsNew ? undefined : notStated.get(claim.claimed) ?? (stated.has(claim.claimed) ? 'file_not_requested' : 'input_file');
       if (!accepted) {
-        missing.push({ claim, kind: 'none_produced', requestedFormat: 'file' });
+        missing.push({ claim, kind: 'none_produced', requestedFormat: requestedDeliverableFormat(messages) ?? 'file' });
         continue;
       }
       logger.info('claimed file predates this turn and was accepted', { event: 'deliverable_older_file_accepted', path: claim.resolved, reason: accepted });

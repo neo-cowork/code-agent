@@ -380,3 +380,85 @@ it.each([
     expect(result.missing).toEqual([]);
   },
 );
+
+const plainVerbs = ['生成', '新建', '创建', '制作', '起草', '写', '保存', '导出', '输出', '产出', '填充', '更新', '整理', '汇总', '做'];
+const verbsWithTarget = ['存为', '存到', '转成', '改成', '放到', '整理成', '汇总成', '落盘', '交付'];
+const completedReplies = [
+  ...[...plainVerbs, ...verbsWithTarget].flatMap((verb) => [
+    `新周报已${verb} \`周报.md\`。`, `已经为你重新${verb} \`周报.md\`。`, `已将本周销售数据${verb} \`周报.md\``,
+  ]),
+  ...plainVerbs.flatMap((verb) => [
+    `新周报${verb}好了：\`周报.md\``, `新周报${verb}完了，见 \`周报.md\`。`, `${verb}了 \`周报.md\``,
+  ]),
+  '新周报已导出为 `周报.md`。', '新周报已写好：`周报.md`。', '周报已做好，文件是 `周报.md`。', '已完成 `周报.md`。',
+  '`周报.md` 已就绪。', '请查收 `周报.md`。', '已根据 `数据.csv` 生成周报，保存在 `周报.md`。',
+  'Exported the report to `周报.md`.', 'The new report was saved as `周报.md`.', 'The report is ready: `周报.md`.',
+];
+
+it.each(completedReplies.flatMap((finalText) => listings.map((listing) => [finalText, listing] as const)))(
+  'any completed-output wording counts as a claim for the old file: %s',
+  async (finalText, listing) => {
+    const result = await listed('请生成本周周报', finalText, listing);
+    expect(result.action).toBe('repair');
+    expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+  },
+);
+
+it.each([
+  '已根据 `周报.md` 生成了图表。', '已基于上周的 `周报.md` 写好了摘要。', '关于 `周报.md` 的说明已写好。',
+  '读取了 `周报.md`，摘要已写好。', 'Created the summary from `周报.md`.', 'e.g. saved to `周报.md`.',
+].flatMap((finalText) => listings.map((listing) => [finalText, listing] as const)))(
+  'a file named next to a source word is an input, not this turn’s output: %s',
+  async (finalText, listing) => {
+    const result = await listed(request, finalText, listing);
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+  },
+);
+
+it.each([
+  '还没有写好 `周报.md`，缺少本周的销售数据。', '尚未生成 `周报.md`。', '`周报.md` 还没写完。',
+  'The report was not saved to `周报.md`.', 'I failed to update `周报.md`.',
+].flatMap((finalText) => listings.map((listing) => [finalText, listing] as const)))(
+  'a reply that says the file is not done is not a claim: %s',
+  async (finalText, listing) => {
+    const result = await listed(request, finalText, listing);
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+  },
+);
+
+it.each(['没有遗漏，已写好 `周报.md`。', '无法更好了，新周报已导出为 `周报.md`。', '不能再拖，写好了 `周报.md`。'].flatMap(
+  (finalText) => listings.map((listing) => [finalText, listing] as const),
+))('a negative word elsewhere in the reply does not excuse the old file: %s', async (finalText, listing) => {
+  const result = await listed(request, finalText, listing);
+  expect(result.action).toBe('repair');
+  expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+});
+
+it.each(listings)('reads English sentences one by one (%s listing)', async (...listing) => {
+  writeFileSync(join(workingDirectory, 'weekly.md'), '# Weekly report\nSales were 180k.');
+  const earlier = await listed(request, 'Created `weekly.md`. Previously created `周报.md`.', listing);
+  expect(earlier.action).toBe('pass');
+  expect(earlier.missing).toEqual([]);
+  const both = await listed(request, 'Created `weekly.md`. Created `周报.md`.', listing);
+  expect(both.action).toBe('repair');
+  expect(both.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+});
+
+it('does not take a read-only diff listing the old report as a write', async () => {
+  const result = await runDeliverableDiskCheckGate({
+    workingDirectory, finalText: reply, repairsUsed: 0,
+    nudgeManager: { getModifiedFilesSince: () => [] },
+    messages: [
+      { id: 'request', role: 'user', content: request, timestamp: start },
+      {
+        id: 'tool', role: 'assistant', content: '', timestamp: start + 1,
+        toolCalls: [{ id: 'diff', name: 'git_diff', arguments: { action: 'diff' } }],
+        toolResults: [{ toolCallId: 'diff', success: true, output: '周报.md | 2 +-', metadata: { changedFiles: ['周报.md'] } }],
+      },
+    ],
+  });
+  expect(result.action).toBe('repair');
+  expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+});
