@@ -471,6 +471,8 @@ it.each([
   ['请更新 `周报.md`', '最新内容见 `周报.md`。'],
   ['生成新周报，保存到 ./周报.md', '新周报在 `./周报.md`。'],
   ['Write a new weekly report and save it as 周报.md', 'The new report is in `周报.md`.'],
+  ['Rewrite the sales notes as a weekly report and save the result as a new file at ./周报.md', 'The report is at `./周报.md`.'],
+  ['Write up the week. Acceptance: the new file 周报.md exists.', 'See `周报.md`.'],
   [request, '本周假设检验报告见 `周报.md`。'],
   [request, '例会纪要和新周报都在 `周报.md`。'],
 ].flatMap(([prompt, finalText]) => listings.map((listing) => [prompt, finalText, listing] as const)))(
@@ -490,6 +492,8 @@ it.each([
   [request, '例如可以导出为 `周报.md`。'],
   [request, '比如你可以命名为 `周报.md`。'],
   ['请根据 周报.md 生成一张图表，保存为 图表.md', '数据取自 `周报.md`。'],
+  ['Read the report at ./周报.md and write a summary of it to 摘要.md', 'The figures come from `周报.md`.'],
+  ['Write a summary of the data in 周报.md', 'The figures are in `周报.md`.'],
   ['分析一下 周报.md 里节后销售为何下滑', '结论在 `周报.md` 第二段。'],
 ].flatMap(([prompt, finalText]) => listings.map((listing) => [prompt, finalText, listing] as const)))(
   'a reply that mentions the existing file without presenting it passes: %s → %s',

@@ -53,7 +53,7 @@ export function requestTurn(messages: readonly Message[]): { since: number; prod
 }
 
 /**
- * 请求把这个文件名点成了产出去向：保存为 周报.md、文件名用 周报.md、生成一份 周报.md、save it as report.md。
+ * 请求把这个文件名点成了产出去向：保存为 周报.md、文件名用 周报.md、生成一份 周报.md、save it as report.md、a new file at out/report.md。
  * 去向词紧贴文件名。这样的文件，回复只是指一下（新周报在 `周报.md`）也算在交付它。
  */
 export function namesOutputFile(request: string, claimed: string): boolean {
@@ -61,7 +61,8 @@ export function namesOutputFile(request: string, claimed: string): boolean {
   return name.length > 0 && new RegExp(
     `(?:保存[为到成在]|另存为|存[为成到入]|命名为|取名为|文件名[为是用叫]?|名为|叫做?|导出[为到成]|输出[为到成]|写[入到进]|放[到在入]`
     + `|(?:生成|新建|创建|制作|起草|写|更新|做|产出|填充)\\s*(?:一?[个份张套]|新的?)?`
-    + `|\\b(?:saved? (?:it |this |that )?(?:as|to|in)|named?|call(?:ed)? it|(?:write|export|output) (?:it |this |that )?(?:as|to|into)))`
+    + `|\\b(?:(?:sav(?:e|ed|ing)|writ(?:e|ten|ing)|export(?:ed|ing)?|output|stor(?:e|ed|ing))\\b[^.\\n，。；;]{0,40}?\\b(?:as|to|into)(?: an?| the)?(?: new| separate)?(?: file| document)?(?: at| named| called)?`
+    + `|(?:new|output|resulting|target|separate) (?:file|document)(?: at| named| called)?|named?|call(?:ed)? it))`
     + `\\s*[:：]?\\s*[\`"'「『《]?\\s*(?:[^\\s，。；,;]*[\\\\/])?${name}(?![A-Za-z0-9])`, 'i',
   ).test(request);
 }
