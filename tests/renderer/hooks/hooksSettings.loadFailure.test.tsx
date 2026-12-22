@@ -79,7 +79,7 @@ it('中文规则页默认用聊天中的规则名，按需查看命令和配置�
       ...okList.data,
       enabled: [{
         ...okList.data.enabled[0], event: 'PostToolUse', description: 'Triggered after a tool executes successfully.',
-        name: '会议归档', hint: command, hookType: 'observer', parallel: true,
+        sources: ['global', 'project'], name: '会议归档', hint: command, hookType: 'observer', parallel: true,
       }],
     },
   });
@@ -94,6 +94,7 @@ it('中文规则页默认用聊天中的规则名，按需查看命令和配置�
   expect(visible.textContent).toContain('操作成功后执行这条规则。');
   expect(visible.textContent).toContain('仅观察 · 并行执行');
   expect(visible.textContent).toContain('全局');
+  expect(visible.textContent).toContain('全局、当前项目');
   expect(visible.textContent).toContain('完成前');
   expect(visible.textContent).toContain('在 Neo 准备结束回复时执行。');
   expect(visible.textContent).not.toMatch(/PostToolUse|Triggered|observer|parallel|global|Bash|archive-meeting|hooks\.json|stop/i);
@@ -103,5 +104,8 @@ it('中文规则页默认用聊天中的规则名，按需查看命令和配置�
     const details = summary.closest('details')!;
     expect(details.open).toBe(true);
     expect(details.textContent).toContain(value);
+    if (label === '查看位置') {
+      expect(details.querySelector('code')?.title).toBe(value);
+    }
   }
 });

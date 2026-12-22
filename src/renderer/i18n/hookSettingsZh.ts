@@ -34,6 +34,7 @@ export const hookSettingsZh = {
   observer: '仅观察',
   decision: '参与决策',
   parallel: '并行执行',
+  sourceSeparator: '、',
   global: '全局',
   project: '当前项目',
   summary: {

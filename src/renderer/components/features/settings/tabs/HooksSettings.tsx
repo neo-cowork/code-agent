@@ -267,10 +267,9 @@ const ConfigPathRow: React.FC<{
     locate: string;
   };
 }> = ({ label, path, locationLabel, onOpen, onReveal, actionsText }) => {
-  const displayPath = formatPathForDisplay(path);
   const file = (
-    <code className="flex-1 min-w-0 truncate text-xs text-zinc-300 font-mono" title={displayPath}>
-      {displayPath}
+    <code className="flex-1 min-w-0 truncate text-xs text-zinc-300 font-mono" title={formatPathForDisplay(path)}>
+      {formatPathForDisplay(path)}
     </code>
   );
   return (
@@ -336,7 +335,7 @@ const HookRow: React.FC<{
           </span>
         )}
         <span className="text-[10px] text-zinc-500 ml-auto">
-          {zh ? item.sources.map(source => zh[source]).join('、') : item.sources.join(' + ')}
+          {zh ? item.sources.map(source => zh[source]).join(zh.sourceSeparator) : item.sources.join(' + ')}
         </span>
         <button
           type="button"
