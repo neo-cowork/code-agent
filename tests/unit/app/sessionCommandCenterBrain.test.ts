@@ -105,6 +105,32 @@ describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
     }
   });
 
+  it.each([
+    '请用浏览器打开 http://127.0.0.1:53362/board 并告诉我开放地点和入场核验码',
+    'Click the login button on https://example.com',
+    'Summarize our conversation.',
+  ])('keeps web_fetch out of delegated URL instructions and tools: %s', (prompt) => {
+    const brain = withSessionCommandCenterBrain(undefined, prompt);
+    const blocks = getSessionCommandCenterBrainContextForPrompt(prompt);
+    expect(brain.allowedToolNames).toContain('delegate_task');
+    expect(brain.allowedToolNames).not.toContain('web_fetch');
+    expect(brain.turnSystemContext).toEqual(blocks);
+    expect(blocks.join(' ')).not.toContain('web_fetch');
+    expect(blocks[0]).toContain('用户要打开或读取 URL、使用浏览器时，直接调用 delegate_task');
+  });
+
+  it('gives a direct public page read precedence over URL delegation for that turn', () => {
+    const prompt = 'Could you please tell me the title of https://example.com?';
+    const brain = withSessionCommandCenterBrain(undefined, prompt);
+    const [standing, ...rules] = getSessionCommandCenterBrainContextForPrompt(prompt);
+    expect(brain.allowedToolNames).toContain('web_fetch');
+    expect(brain.turnSystemContext).toEqual([standing, ...rules]);
+    expect(standing).not.toContain('web_fetch');
+    expect(rules).toContainEqual(expect.stringMatching(
+      /When web_fetch is available, call it once with the exact supplied URL\. For this page only, this direct read takes precedence over the general rule to delegate URLs to a background task/,
+    ));
+  });
+
   it('routes opening a URL or using the browser directly to delegate_task', () => {
     const [context] = getSessionCommandCenterBrainContextForPrompt('用浏览器打开 https://example.com');
     expect(context).toContain(
