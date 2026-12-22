@@ -1147,7 +1147,7 @@ async function openBootSession(allowOfflineRestore = true): Promise<void> {
   const { settled, loading, error } = useSessionListLoadStore.getState();
   if (currentSessionId !== null || isCreatingSession || !settled || loading) return;
   // A known identity change cannot rely on the previous user's remembered id.
-  if (error) return;
+  if (error) return allowOfflineRestore ? offlineBootRestore(useSessionStore.setState) : undefined;
   return openInitialSession({
     sessions,
     isBlank: isBlankNewSession,
