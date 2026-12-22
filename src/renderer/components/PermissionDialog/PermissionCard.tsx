@@ -39,7 +39,7 @@ import {
   validateWritebackDraft,
   type WritebackDraft,
 } from './WritebackFields';
-import { isDangerousRequestShape, isHighRiskCommandRequest, isSafeDefaultDeny, permissionSummary, singleFileDeleteName } from './permissionPresentation';
+import { commandPurpose, isDangerousRequestShape, isHighRiskCommandRequest, isSafeDefaultDeny, permissionSummary, singleFileDeleteName } from './permissionPresentation';
 import { isSandboxEscalation, sandboxEscalationDeniedPath, sandboxEscalationQuestion } from './sandboxEscalationPresentation';
 import { resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
@@ -537,6 +537,7 @@ export function PermissionCard({
     // 长期记住的是这个连接器的所有只读工具，范围要写在卡面上。
     : allowLevel === 'always' && connector?.access === 'read' ? p.connectorReadScope.replace('{connector}', connectorName)
     : quietFace && FACE_CONSEQUENCE_KINDS.has(described.kind) ? described.consequence : undefined;
+  const purpose = described.kind === 'shell' && !sandboxEscalation ? commandPurpose(request) : undefined;
   const showDangerBadge = safeDefaultDeny && (!quietFace || (request !== null && isHighRiskCommandRequest(request)));
   const headerEnd = showDangerBadge || pendingHeaderEnd ? (
     <span className="flex items-center gap-2">
@@ -631,7 +632,7 @@ export function PermissionCard({
       testId="permission-card"
       className={scope?.category === 'mail' ? 'w-full animate-slideUp [overflow-wrap:anywhere]' : 'w-full animate-slideUp'}
       pinActions
-      tone={safeDefaultDeny && !editable ? 'danger' : 'amber'}
+      tone={safeDefaultDeny && !editable && (described.kind !== 'shell' || showDangerBadge || faceConsequence) ? 'danger' : 'amber'}
       icon={icon}
       title={formatApprovalText(read?.title ?? title, pathContext)}
       headerEnd={headerEnd}
@@ -654,6 +655,12 @@ export function PermissionCard({
             {showingName ? p.privateRead.showDomain : p.privateRead.checkName}
           </Button>
         )}
+        {purpose && (
+          <p className="break-words text-xs leading-5 text-zinc-400">
+            {p.commandPurpose.replace('{purpose}', () => formatApprovalText(purpose, pathContext))}
+          </p>
+        )}
+        {purpose && !faceConsequence && <p className="text-xs text-badge-warning">{p.checkCommand}</p>}
         {faceConsequence && <p className="whitespace-pre-line break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{formatApprovalText(faceConsequence, pathContext)}</p>}
         {request.details.approvedBeforeRestart === true && <OutboundMaskNotice message={w.approvedBeforeRestartNote} testId="approved-before-restart-notice" />}
       </>}
