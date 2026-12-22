@@ -22,10 +22,19 @@ export interface TeamRecordQuery extends SwarmRunScope {
   limit?: number;
 }
 
+/** The provider and model a member was dispatched on, from its own run checkpoint. */
+export interface TeamMemberModel {
+  memberId: string;
+  provider: string;
+  model: string;
+}
+
 export interface TeamRecordPage {
   posts: TeamPost[];
   through: number;
   nextAfter: number;
   hasMore: boolean;
   incomplete: boolean;
+  /** Only members that were dispatched. A member that has not started has no actual model yet. */
+  models: TeamMemberModel[];
 }
