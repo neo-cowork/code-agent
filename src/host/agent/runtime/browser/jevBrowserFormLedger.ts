@@ -9,7 +9,7 @@
 
 import type { JevCandidate } from '../../../services/infra/browser/jevBrowserSnapshotPrep';
 import { fieldMatches, type JevFieldValue, type JevPageAssertion } from './jevBrowserAssertions';
-import type { JevCommitEvidence, JevSentRequest } from './jevBrowserHost';
+import type { JevCommitEvidence, JevSentRequest } from '../../../services/infra/browser/jevSessionCommands';
 
 interface TypedField extends JevFieldValue {
   key: string;

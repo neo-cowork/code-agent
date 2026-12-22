@@ -1,3 +1,4 @@
+import { dispatchSessionCommand } from './jevFakeSession';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
@@ -59,6 +60,7 @@ it('reobserves Email after a delayed same-URL 303 and a competing surface snapsh
       getDialogState: () => ({ pending: false }),
       getPageContent: async () => ({ title: '', text: await page.innerText('body') }),
       logger: { log: vi.fn() }, beginTrace: vi.fn(), finishTrace: vi.fn(),
+      dispatchSessionCommand,
       captureJevPage: async () => (snapshot = await captureJevPageFromTab({ tab, registry })),
       clickTargetRef: (target: unknown) => registry.click(target, () => tab),
       typeTargetRef: (target: unknown, value: string) => registry.fill(target, value, () => tab),
