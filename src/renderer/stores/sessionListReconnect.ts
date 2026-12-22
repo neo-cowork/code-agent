@@ -9,6 +9,17 @@ let retryBootSettings: BootRetry | undefined;
 let inFlight: Promise<void> | undefined;
 let newTaskTitle: string | undefined;
 
+function restoredChat() {
+  const { currentSessionId, offlineRestoredSessionId } = useSessionStore.getState();
+  return currentSessionId !== null && currentSessionId === offlineRestoredSessionId;
+}
+
+export function leaveOfflineRestoredChat(): boolean {
+  if (!restoredChat() || useSessionStore.getState().isHydratingSession) return false;
+  useSessionStore.setState({ currentSessionId: null, offlineRestoredSessionId: null, messages: [] });
+  return true;
+}
+
 // With the API offline New task cannot get an id yet. Keep that explicit choice
 // in this renderer only, instead of switching back to the remembered chat.
 export function deferOfflineNewTask(title: string): boolean {
@@ -30,7 +41,7 @@ async function recoverSessionList(): Promise<void> {
   // and never restart identity resolution over a user's new selection.
   if (retryBootSettings) await retryBootSettings(() => {
     const current = useSessionStore.getState();
-    return newTaskTitle === undefined && current.currentSessionId === null && !current.isCreatingSession;
+    return newTaskTitle === undefined && (current.currentSessionId === null || restoredChat()) && !current.isCreatingSession;
   });
   if (useSessionListLoadStore.getState().error) await useSessionStore.getState().loadSessions();
   // A newer silent refresh can supersede our list request and inherit loading.
@@ -49,7 +60,11 @@ async function recoverSessionList(): Promise<void> {
   const store = useSessionStore.getState();
   const title = newTaskTitle;
   newTaskTitle = undefined;
-  if (store.currentSessionId !== null || store.isCreatingSession) return;
+  if (store.isCreatingSession || store.isHydratingSession) return;
+  if (store.currentSessionId !== null) {
+    if (restoredChat()) await store.switchSession(store.currentSessionId, { force: true, preserveSecondaryPages: true });
+    return;
+  }
   if (title !== undefined) {
     await store.createSession(title, { workingDirectory: null, preserveSecondaryPages: true });
   } else {
@@ -59,7 +74,7 @@ async function recoverSessionList(): Promise<void> {
 
 export function retrySessionList(): Promise<void> {
   if (inFlight) return inFlight;
-  if (!useSessionListLoadStore.getState().error) return Promise.resolve();
+  if (!useSessionListLoadStore.getState().error && !restoredChat()) return Promise.resolve();
   inFlight = recoverSessionList().finally(() => { inFlight = undefined; });
   return inFlight;
 }
@@ -82,7 +97,7 @@ export function bindSessionListReconnect(open: () => Promise<void>): void {
     }
   });
   globalThis.window?.addEventListener?.('online', () => {
-    if (!useSessionListLoadStore.getState().error) return;
+    if (!useSessionListLoadStore.getState().error && !restoredChat()) return;
     waitingForHealth = useServerConnectionStore.getState().status !== 'ok';
     if (!waitingForHealth) void retrySessionList();
   });
