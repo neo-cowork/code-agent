@@ -4,3 +4,5 @@ PROMPTS_DIR="src/host/prompts/"
 TOOL_MODULES_DIR="src/host/tools/modules/"
 BUILTIN_PLUGINS_DIR="src/host/plugins/builtin/"
 VERSION_FILE="src/shared/constants/agent.ts"
+
+PROMPT_RECEIPTS=1

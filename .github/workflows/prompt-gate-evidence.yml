@@ -8,6 +8,12 @@ on:
       - '**/*.schema.ts'
       - 'src/shared/constants/agent.ts'
       - 'docs/eval/prompt-gate-latest.json'
+      - 'docs/eval/prompt-receipts/**'
+      - 'src/shared/constants/jevQuestions.ts'
+      - 'packages/internal/evaluation-center/scripts/eval-ci.ts'
+      - 'packages/internal/evaluation-center/scripts/acceptance/real-agent-replay-eval-smoke.ts'
+      - '.claude/test-cases/20-prompt-real-smoke-tests.yaml'
+      - 'scripts/prompt-stale-scan.ts'
       - 'scripts/check-prompt-gate-evidence.ts'
       - 'scripts/run-prompt-gate.ts'
       - 'scripts/lib/prompt-change-paths.sh'
@@ -24,6 +30,12 @@ on:
       - '**/*.schema.ts'
       - 'src/shared/constants/agent.ts'
       - 'docs/eval/prompt-gate-latest.json'
+      - 'docs/eval/prompt-receipts/**'
+      - 'src/shared/constants/jevQuestions.ts'
+      - 'packages/internal/evaluation-center/scripts/eval-ci.ts'
+      - 'packages/internal/evaluation-center/scripts/acceptance/real-agent-replay-eval-smoke.ts'
+      - '.claude/test-cases/20-prompt-real-smoke-tests.yaml'
+      - 'scripts/prompt-stale-scan.ts'
       - 'scripts/check-prompt-gate-evidence.ts'
       - 'scripts/run-prompt-gate.ts'
       - 'scripts/lib/prompt-change-paths.sh'
@@ -33,6 +45,7 @@ on:
       - 'tests/scripts/runPromptGate.test.ts'
       - 'package.json'
       - '.github/workflows/prompt-gate-evidence.yml'
+  merge_group:
   workflow_dispatch:
 
 concurrency:
@@ -67,4 +80,12 @@ jobs:
       - name: Verify fresh prompt evaluation evidence
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: npx tsx scripts/check-prompt-gate-evidence.ts --base-ref "$BASE_REF"
+        run: npx tsx scripts/check-prompt-gate-evidence.ts --base-ref "$BASE_REF" --export-current
+
+      - name: Archive verified prompt evidence
+        uses: actions/upload-artifact@v6
+        with:
+          name: prompt-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: docs/eval/prompt-gate-latest.json
+          if-no-files-found: error
+          retention-days: 90
