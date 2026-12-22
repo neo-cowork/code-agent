@@ -38,7 +38,10 @@ export type McpDomainRequest = z.infer<typeof McpDomainRequestSchema>;
 
 const McpEnableOutcomeSchema = z.object({
   // registration_rejected：授权方拒绝 Neo 自动登记（动态客户端注册被拒），重新登录也没用。
-  status: z.enum(['connected', 'disabled', 'unchanged', 'authorization_not_completed', 'registration_rejected']),
+  // personal_account_required：浏览器里登录的是企业账号，这项服务只收个人账号，换号后可以再登录。
+  status: z.enum([
+    'connected', 'disabled', 'unchanged', 'authorization_not_completed', 'registration_rejected', 'personal_account_required',
+  ]),
 });
 export type McpEnableOutcome = z.infer<typeof McpEnableOutcomeSchema>;
 

@@ -232,6 +232,8 @@ const CATALOG_TEXT_EN_ENTRIES: ReadonlyArray<readonly [string, string]> = [
   ['腾讯官方', 'Official from Tencent'],
   ['腾讯文档企业版', 'Tencent Docs Enterprise'],
   ['读写腾讯文档企业版的文档与协作内容', 'Read and write documents and shared content in Tencent Docs Enterprise'],
+  ['金山文档', 'Kingsoft Docs'],
+  ['用 WPS 个人账号读取和编辑金山在线文档与表格', 'Read and edit online documents and sheets in Kingsoft Docs with a personal WPS account'],
   ['腾讯问卷', 'Tencent Survey'],
   ['创建、读取和管理腾讯问卷与答卷', 'Create, read and manage Tencent surveys and responses'],
   ['腾讯微云', 'Tencent Weiyun'],

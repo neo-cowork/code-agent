@@ -22,6 +22,7 @@ import {
   FEISHU_READONLY_TOOLS,
   LARK_MCP_PINNED_VERSION,
 } from './feishu';
+import { WPS_PERSONAL, WPS_PERSONAL_AUTH_MODE } from './wpsPersonal';
 
 // ----------------------------------------------------------------------------
 // 用途分类
@@ -194,6 +195,30 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
     requiredCredentials: [MCP_OAUTH_CREDENTIAL],
     badge: '腾讯官方',
     chinaDirect: true,
+  },
+  {
+    id: 'kdocs',
+    name: '金山文档',
+    displayNameEn: 'Kingsoft Docs',
+    description: '用 WPS 个人账号读取和编辑金山在线文档与表格',
+    category: 'office-collab',
+    builtin: false,
+    connection: {
+      type: 'http',
+      url: WPS_PERSONAL.MCP_ENDPOINT,
+      auth: WPS_PERSONAL_AUTH_MODE,
+      headers: { [WPS_PERSONAL.SKILL_VERSION_HEADER]: WPS_PERSONAL.SKILL_VERSION },
+    },
+    requiredCredentials: [MCP_OAUTH_CREDENTIAL],
+    chinaDirect: true,
+    // 服务端把 242 个工具里的 241 个标成 destructive（含纯读），读写只认这份清单。
+    readOnlyTools: [
+      'search_files',
+      'get_file_info',
+      'read_file',
+      'sheet.get_sheets_info',
+      'sheet.get_range_data',
+    ],
   },
   {
     id: 'tencent-survey',

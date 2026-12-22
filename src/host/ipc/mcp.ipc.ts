@@ -6,6 +6,7 @@ import fs from 'fs/promises';
 import type { IpcMain } from '../platform';
 import type { DomainRouteHandlers } from '../../shared/ipc/domainRoutes';
 import { McpSchemas, type McpDomainRequest, type McpEnableOutcome } from '../../shared/ipc/schemas/mcp';
+import { WPS_PERSONAL_AUTH_MODE } from '../../shared/constants';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import {
   getMCPClient,
@@ -18,6 +19,17 @@ import { McpOAuthProvider } from '../mcp/mcpOAuthProvider';
 import { createKeyedSerializer } from '../runtime/keyedSerializer';
 import { getMcpOAuthCoordinator } from '../mcp/mcpOAuthCoordinator';
 import { reauthorizeMcpServer } from '../mcp/mcpReauthorize';
+import {
+  assertWpsPersonalEndpoint,
+  forgetWpsPersonalSignIn,
+  hasWpsPersonalToken,
+  isWpsPersonalManagedHeader,
+  isWpsPersonalServer,
+  needsWpsPersonalSignIn,
+  reauthorizeWpsPersonalServer,
+  signInWpsPersonalServer,
+  withWpsPersonalAuthorization,
+} from '../mcp/wpsPersonalSignIn';
 import {
   ensureConfigDir,
   ensureUserConfigDir,
@@ -95,6 +107,7 @@ interface RegisterMcpHandlersOptions {
 }
 
 type McpServerStateSummary = MCPServerState & {
+  /** The connector signs in through the browser, whichever protocol runs behind it. */
   authMode?: 'oauth';
   hasOAuthTokens?: boolean;
 };
@@ -217,6 +230,9 @@ function getOAuthProviderForState(state: MCPServerState): McpOAuthProvider | und
 }
 
 function summarizeMcpServerState(state: MCPServerState): McpServerStateSummary {
+  if (isWpsPersonalServer(state.config)) {
+    return { ...state, authMode: 'oauth', hasOAuthTokens: hasWpsPersonalToken(state.config.name) };
+  }
   const oauthProvider = getOAuthProviderForState(state);
   if (!oauthProvider) {
     return state;
@@ -260,8 +276,8 @@ export function normalizeMcpSettingsServerConfig(input: unknown): MCPServerConfi
     validateHttpUrl(serverUrl);
     const headers = optionalStringMap(config.headers, 'headers');
     const auth = typeof config.auth === 'string' ? config.auth.trim() : undefined;
-    if (auth && (type !== 'http' || auth !== 'oauth')) {
-      throw new Error("auth must be 'oauth' for http MCP servers");
+    if (auth && (type !== 'http' || (auth !== 'oauth' && auth !== WPS_PERSONAL_AUTH_MODE))) {
+      throw new Error(`auth must be 'oauth' or '${WPS_PERSONAL_AUTH_MODE}' for http MCP servers`);
     }
     if (type === 'sse') {
       const serverConfig = {
@@ -271,6 +287,17 @@ export function normalizeMcpSettingsServerConfig(input: unknown): MCPServerConfi
         enabled: false,
       };
       return headers ? { ...serverConfig, headers } : serverConfig;
+    }
+    if (auth === WPS_PERSONAL_AUTH_MODE) {
+      assertWpsPersonalEndpoint(serverUrl);
+      return {
+        name,
+        type: 'http-streamable',
+        serverUrl,
+        enabled: false,
+        auth: WPS_PERSONAL_AUTH_MODE,
+        headers: withWpsPersonalAuthorization(name, headers),
+      };
     }
     const serverConfig = {
       name,
@@ -470,7 +497,9 @@ async function handleRemoveServer(serverName: string, workingDirectory?: string)
   for (const configPath of candidates) {
     await removeMcpServerConfigFromPath(configPath, serverName);
   }
-  await getMCPClient().removeServer(serverName);
+  const client = getMCPClient();
+  if (isWpsPersonalServer(client.getServerState(serverName)?.config)) await forgetWpsPersonalSignIn(serverName);
+  await client.removeServer(serverName);
 }
 
 async function handleAddServer(
@@ -487,7 +516,9 @@ async function handleAddServer(
   }
 
   const secretEnvKeys = optionalStringArray(payloadRecord.secretEnvKeys, 'secretEnvKeys') || [];
-  const secretHeaderKeys = optionalStringArray(payloadRecord.secretHeaderKeys, 'secretHeaderKeys') || [];
+  // The WPS sign-in writes its own token later; its reference in the config is not a secret to store.
+  const secretHeaderKeys = (optionalStringArray(payloadRecord.secretHeaderKeys, 'secretHeaderKeys') || [])
+    .filter((key) => !isWpsPersonalServer(serverConfig) || !isWpsPersonalManagedHeader(key));
   const integrationId = `mcp_${serverConfig.name}`;
   const extractedSecrets: Record<string, string> = {};
   const configService = getConfigService();
@@ -613,9 +644,17 @@ async function handleSetServerEnabled(
   signal?: AbortSignal,
 ): Promise<McpEnableOutcome> {
   const client = getMCPClient();
-  const config = client.getServerState(serverName)?.config;
-  const enablingOAuth = enabled && config && isHttpStreamableConfig(config) && config.auth === 'oauth';
+  const state = client.getServerState(serverName);
+  const config = state?.config;
+  const enablingSignIn = enabled && config && isHttpStreamableConfig(config)
+    && (config.auth === 'oauth' || isWpsPersonalServer(config));
   try {
+    // A bad WPS token still connects, so signing in has to come before the connection.
+    if (enabled && state && isWpsPersonalServer(config) && !config.enabled && needsWpsPersonalSignIn(state)) {
+      const signIn = await signInWpsPersonalServer(config, signal);
+      if (signIn === 'enterprise_account') return { status: 'personal_account_required' };
+      if (signIn !== 'signed_in') return { status: 'authorization_not_completed' };
+    }
     const result = await client.setServerEnabled(serverName, enabled, signal);
     if (result.status !== 'authorization_not_completed') signal?.throwIfAborted();
     if (result.status !== 'unchanged') {
@@ -624,11 +663,11 @@ async function handleSetServerEnabled(
     if (result.status !== 'authorization_not_completed') signal?.throwIfAborted();
     return result;
   } catch (error) {
-    if (enablingOAuth || signal?.aborted || isAbortError(error)) {
+    if (enablingSignIn || signal?.aborted || isAbortError(error)) {
       await client.disconnect(serverName).catch(() => {});
       await Promise.resolve(client.setServerEnabled(serverName, false)).catch(() => {});
       await updateMcpServerEnabledInConfigFiles(serverName, false, workingDirectory, config);
-      if (enablingOAuth && (signal?.aborted || isAbortError(error))) {
+      if (enablingSignIn && (signal?.aborted || isAbortError(error))) {
         return { status: 'authorization_not_completed' };
       }
     }
@@ -637,7 +676,12 @@ async function handleSetServerEnabled(
 }
 
 async function handleReconnectServer(serverName: string): Promise<{ success: boolean; error?: string }> {
-  return getMCPClient().reconnect(serverName);
+  const client = getMCPClient();
+  const state = client.getServerState(serverName);
+  // An OAuth reconnect opens the sign-in page by itself when needed; the WPS sign-in has to be started here.
+  return state && isWpsPersonalServer(state.config) && needsWpsPersonalSignIn(state)
+    ? reauthorizeWpsPersonalServer(client, serverName)
+    : client.reconnect(serverName);
 }
 
 async function handleSignOutServer(serverName: string): Promise<{
@@ -650,6 +694,11 @@ async function handleSignOutServer(serverName: string): Promise<{
   const state = client.getServerState(serverName);
   if (!state) {
     throw new Error(`MCP server "${serverName}" not found`);
+  }
+  if (isWpsPersonalServer(state.config)) {
+    const { hadToken, cancelledSignIn } = await forgetWpsPersonalSignIn(serverName);
+    await client.disconnect(serverName);
+    return { success: true, serverName, hadOAuthTokens: hadToken, cancelledFlow: cancelledSignIn };
   }
   if (!isHttpStreamableConfig(state.config) || state.config.auth !== 'oauth') {
     throw new Error(`MCP server "${serverName}" is not configured for OAuth`);
@@ -748,7 +797,10 @@ const mcpHandlers: DomainRouteHandlers<McpDomainRequest, RegisterMcpHandlersOpti
   },
   reauthorizeServer: async (_ctx, requestPayload) => {
     const payload = requestPayload as { serverName: string; requiredScope?: string };
-    return await reauthorizeMcpServer(getMCPClient(), payload.serverName, payload.requiredScope);
+    const client = getMCPClient();
+    return isWpsPersonalServer(client.getServerState(payload.serverName)?.config)
+      ? await reauthorizeWpsPersonalServer(client, payload.serverName)
+      : await reauthorizeMcpServer(client, payload.serverName, payload.requiredScope);
   },
   signOutServer: async (_ctx, requestPayload) => {
     const payload = requestPayload as { serverName: string };
