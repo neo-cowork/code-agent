@@ -110,7 +110,7 @@ export async function projectTerminalResult(
   }
   // Close the originating turn with the verified failure instead of a system-only stop
   // note. The stable id also covers projection retries after session access returns.
-  if (task.leftoverPaths?.length && task.stopped) {
+  if (task.leftoverPaths && task.stopped) {
     const { getTaskManager } = await import('../../task/TaskManager');
     await getTaskManager().deliverForegroundReply(task.sessionId, {
       id: `session-delete-incomplete-${task.id}`,

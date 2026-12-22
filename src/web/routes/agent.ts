@@ -1876,7 +1876,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         errorCode: typeof errorData?.code === 'string' ? errorData.code : terminalConclusion.code,
       });
       const browserTakeoverServiceKey = isBackground && !runEventCollector.runCancelled && !approvedRmOnError
-        && settlementInput.errorCode !== RUN_ERROR_CODE_MAX_ITERATIONS && !settlementInput.leftoverPaths?.length
+        && settlementInput.errorCode !== RUN_ERROR_CODE_MAX_ITERATIONS && !leftovers.unresolvedDelete && !settlementInput.leftoverPaths?.length
         ? heldHandoff ?? await readStoredBrowserTakeoverTaskHandoff(sessionId)
         : undefined;
       const closeResult = await closeBackgroundRunAtTerminal(

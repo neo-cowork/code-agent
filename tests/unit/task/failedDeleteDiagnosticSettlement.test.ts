@@ -591,6 +591,8 @@ describe('a web run moved to background whose delete program reported a failure'
   const attempts: [string, Omit<ToolResult, 'toolCallId'>, string?][] = [
     ["rm 'report[1].csv'", { success: false, error: blocked.error }],
     ['rm "report[1].csv"', blocked],
+    ["rm 'report[1].csv' && ls", blocked],
+    ["rm 'report[1].csv' && rm 'report1.csv'", blocked],
     ['rm report\\[1\\].csv', blocked],
     ['unlink "report[1]"*.csv', failedCommand('unlink: report[1].csv: Permission denied')],
     ["unlink 'report[1]'?.csv", failedCommand('unlink: report[1]a.csv: Permission denied'), 'report[1]a.csv'],
@@ -612,6 +614,11 @@ describe('a web run moved to background whose delete program reported a failure'
     expect(existsSync(target)).toBe(false);
     expect(existsSync(join(workspace, sibling))).toBe(true);
     expectCompleted(row);
+  });
+
+  it('a skipped conditional bracket delete after a false condition stays untracked', async () => {
+    await writeFile(join(workspace, bracket), 'keep');
+    expectCompleted(await runWeb("false && rm 'report[1].csv'", failedCommand('')));
   });
 
   it('a mixed glob rejects a diagnostic for the unbracketed sibling', async () => {
@@ -663,6 +670,8 @@ describe('a web run moved to background whose delete program reported a failure'
   });
 
   it.each([
+    ['for d in */; do rmdir "$d"; done', 'rmdir: nested/: Directory not empty'],
+    ['for f in *; do rm "$f"; done', 'rm: nested: Is a directory'],
     ['rm -f *', 'rm: nested: Is a directory'],
     ['find . -type d -exec rmdir {} \\;', 'rmdir: ./nested: Directory not empty'],
     ['find . -type d -delete', 'find: -delete: rmdir(./nested): Directory not empty'],

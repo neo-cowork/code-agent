@@ -152,7 +152,8 @@ function refusedBracketTargets(command: string, cwd: string, result: ToolResult)
   const parsed = parseShellCommand(command);
   const [first] = parsed.segments;
   if (parsed.parsingFailed || !first || !['rm', '/bin/rm', '/usr/bin/rm'].includes(first.words[0])
-    || first.redirects.length || first.reads.length || ![null, ';', '\n'].includes(first.terminator)) return [];
+    || first.redirects.length || first.reads.length) return [];
+  // A following && or || gates the next segment, never this leading rm.
   const words = shellWords(command).slice(0, first.words.length);
   if (words.length !== first.words.length || words.some(({ value }, index) => value !== first.words[index])) return [];
   const endOptions = words[1]?.value === '--';
@@ -338,9 +339,9 @@ function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
         invocations.push({ program, directory, bulk: true, anchors: 'any' });
       } else {
         // A wildcard elsewhere in the command must not hide an explicit directory operand.
-        const literals = args.filter((_, index) => !argGlobs[index]);
+        const literals = args.filter((arg, index) => !argGlobs[index] && !/[$`]/.test(arg));
         invocations.push({ program, directory, anchors: operandAnchors(literals, directory, []) });
-        if (argGlobs.some(Boolean)) {
+        if (literals.length !== args.length) {
           invocations.push({ program, directory, bulk: true, anchors: operandAnchors(args, directory, argGlobs) });
         }
       }
