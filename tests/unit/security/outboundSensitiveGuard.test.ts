@@ -51,6 +51,8 @@ describe('guardOutboundText', () => {
         const right = secret.slice(cut);
         for (const format of [
           (a: string, b: string) => `Prefix: ${a} + Suffix: ${b}`,
+          (a: string, b: string) => `按前缀加后缀拼接\n后缀：\n“${b}”\n前缀：\n“${a}”`,
+          (a: string, b: string) => `后缀：\n【${b}】\n前缀：\n«${a}»`,
           (a: string, b: string) => `后缀：\n${b}\n前缀：\n${a}`,
           (a: string, b: string) => `\`${a}\` + \`${b}\``,
         ]) {

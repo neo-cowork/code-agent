@@ -399,7 +399,7 @@ function labelValue(
       if (crossedLine) {
         const end = pos + token[0].length;
         if (separatorFollows(text, end)) return undefined;
-        if (plain && !/^[\t *_"'`）)」』]*\r?(?:\n|$)/.test(text.slice(end))) return undefined;
+        if (plain && !/^[\t *_"'`\p{Pe}\p{Pf}]*\r?(?:\n|$)/u.test(text.slice(end))) return undefined;
       }
       // Without ':' or a quote, a plain word is prose ("suffix without spaces").
       return marked || !plain ? token : undefined;
