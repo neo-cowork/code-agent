@@ -364,20 +364,36 @@ describe('mail list_messages on Mac Mail: refresh first', () => {
 });
 
 describe('accounts without IMAP sync activity', () => {
-  it('a successful POP check settles and lists without requiring an IMAP inbox or log', async () => {
+  const checkLog = (name: string, ...steps: string[]) => logReply(...steps.map(step =>
+    JSON.stringify({ timestamp: logTime(Date.now()), eventMessage: `[${redacted(name)}] ${step}` })));
+  const begin = 'Beginning to check for mail with progress 0x1';
+  const end = 'Finished checking for mail';
+
+  it.each([[begin], [begin, end], [begin, 'Connected to server', 'Failed to connect to server', end]])(
+    'an incomplete or failed POP check never vouches for a quiet inbox (%s)', async (...steps) => {
+      syncReplies = ['POP|checked'];
+      inboxReplies = [`POP|${localIso(clock - 72 * HOUR_MS)}`];
+      logReplies = [checkLog('POP', ...steps)];
+      const list = await runMail({ action: 'list_messages', account: 'POP', mailbox: 'INBOX' });
+      expect(list.ok && list.meta?.mailSync).toMatchObject({ ok: false, accounts: [], reused: false });
+      expect(syncCalls()[0].script).toContain('set end of outputLines to accName & "|checked"');
+    });
+
+  it('a connected and completed POP check confirms a quiet inbox without IMAP logs', async () => {
     syncReplies = ['POP|checked'];
+    inboxReplies = [`POP|${localIso(clock - 72 * HOUR_MS)}`];
+    logReplies = [checkLog('POP', begin, 'Connected to server', end)];
     const list = await runMail({ action: 'list_messages', account: 'POP', mailbox: 'INBOX' });
     expect(list.ok && list.meta?.mailSync).toEqual({ ok: true, accounts: ['POP'], failures: [], reused: false });
-    expect(kinds()).toEqual(['sync', 'list']);
-    expect(runLog).not.toHaveBeenCalled();
-    expect(syncCalls()[0].script).toContain('set end of outputLines to accName & "|checked"');
+    expect(kinds()).toEqual(['sync', 'inbox', 'list']);
+    expect(runLog).toHaveBeenCalledTimes(1);
     expect(syncLogs('info')[0][1]).toMatchObject({ settleMs: MAIL_APP_SYNC.SETTLE_MS });
   });
 
   it('a successful Exchange check cannot confirm an IMAP inbox, and a POP error still fails', async () => {
     syncReplies = ['Exchange|checked\n163|ok\nPOP|error|-10000|check failed'];
-    inboxReplies = [`163|${localIso(clock - HOUR_MS)}`];
-    logReplies = [logReply()];
+    inboxReplies = [`163|${localIso(clock - HOUR_MS)}\nExchange|${localIso(clock - 72 * HOUR_MS)}`];
+    logReplies = [checkLog('Exchange', begin, 'Connected to server', end)];
     const list = await runMail({ action: 'list_messages', mailbox: 'INBOX' });
     expect(list.ok && list.meta?.mailSync).toEqual({
       ok: false, accounts: ['Exchange'], reused: false,

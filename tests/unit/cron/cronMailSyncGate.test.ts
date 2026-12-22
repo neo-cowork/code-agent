@@ -8,7 +8,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, ToolCall } from '../../../src/shared/contract';
 import {
-  state, fake, LIST_OUTPUT, MAIL_ITEM_ZH, CALENDAR_ITEM_ZH, TRIAGE_ANSWER_ZH, TRIAGE_ANSWER_ZH_WITH_BODY, MAIL_ITEM_EN, CALENDAR_ITEM_EN, TRIAGE_ANSWER_EN, MUST_TODAY_ANSWER, R1_ITEM, R1_ANSWER, R1_ITEM_EN, R1_ANSWER_EN,
+  state, fake, logTime, LIST_OUTPUT, MAIL_ITEM_ZH, CALENDAR_ITEM_ZH, TRIAGE_ANSWER_ZH, TRIAGE_ANSWER_ZH_WITH_BODY, MAIL_ITEM_EN, CALENDAR_ITEM_EN, TRIAGE_ANSWER_EN, MUST_TODAY_ANSWER, R1_ITEM, R1_ANSWER, R1_ITEM_EN, R1_ANSWER_EN,
 } from './cronMailSyncFixtures';
 import { sanitizeToolResultsForHistoryWithCalls } from '../../../src/host/agent/messageHandling/converter';
 import { getConnectorRegistry } from '../../../src/host/connectors';
@@ -54,6 +54,7 @@ interface ScriptedRun {
    * What Mail's sync log shows for each inbox after the commands (default: fetched from the server).
    * 'fetched_before_start': the only fetch was logged 500 ms before this refresh started.
    */
+  completedCheck?: string;
   fetchedAccounts?: string[];
   inboxSyncLog?: 'offline' | 'not_fetched' | 'fetched_before_start';
   /** Before the mail lists, the model reads Reminders (real reminders tool) and it holds these open reminders. */
@@ -67,14 +68,6 @@ interface ScriptedRun {
 
 const HOUR_MS = 60 * 60 * 1000;
 const TWO_DAYS_MS = 48 * HOUR_MS;
-
-/** How `log show` stamps an event: local wall clock with microseconds and the UTC offset. */
-function logTime(ms: number): string {
-  const d = new Date(ms);
-  const pad = (value: number, size = 2) => String(value).padStart(size, '0');
-  const offset = -d.getTimezoneOffset();
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}200${offset >= 0 ? '+' : '-'}${pad(Math.floor(Math.abs(offset) / 60))}${pad(Math.abs(offset) % 60)}`;
-}
 
 /** The local wall-clock text Mail's isoDateText handler prints for an instant. */
 function localIso(ms: number): string {
@@ -111,6 +104,11 @@ function scriptRun(run: ScriptedRun): void {
     const lines = lastInboxAccounts.filter(name => !run.fetchedAccounts || run.fetchedAccounts.includes(name)).map((name) => JSON.stringify({
       category: 'IMAPSyncActivity', timestamp: logTime(at), eventMessage: `["${name.slice(0, 2)}..."<${name.length} chars, hash=9d61> - Inbox] <Sync> ${text}`,
     }));
+    if (run.completedCheck) {
+      for (const step of ['Beginning to check for mail with progress 0x1', 'Connected to server', 'Finished checking for mail']) {
+        lines.push(JSON.stringify({ timestamp: logTime(at), eventMessage: `[${run.completedCheck}] ${step}` }));
+      }
+    }
     return { stdout: [...lines, JSON.stringify({ count: lines.length, finished: 1 })].join('\n'), stderr: '' };
   });
   fake.reset();
@@ -475,12 +473,19 @@ describe('morning triage: a newer failed check of an account cancels its earlier
 });
 
 describe('morning triage: the mailbox sync is confirmed', () => {
-  it('a successful Exchange check keeps the deadline without IMAP log events', async () => {
-    scriptRun({ lists: [{ account: 'Exchange', mailbox: 'INBOX' }], syncReplies: ['Exchange|checked'], answer: MUST_TODAY_ANSWER });
+  it('an offline Exchange check caps cached mail until a completed check without IMAP logs', async () => {
+    const read = { lists: [{ account: 'Exchange', mailbox: 'INBOX' }], syncReplies: ['Exchange|checked'], inboxAgesMs: [TWO_DAYS_MS], answer: MUST_TODAY_ANSWER };
+    scriptRun({ ...read, inboxSyncLog: 'not_fetched' });
+    const offline = await runNow(morningTriageInput('zh'), 1);
+    expect(toolOutputs[0]).toContain('今天11:00前必须本人到场签合同');
+    expect(offline.result).toMatchObject({ urgency: 'can_wait', mailSyncFailed: true, notifySuppressed: true });
+    expect(readableCronRunText(offline.result.digest.summary).split('\n')[0]).toBe(CRON_MAIL_SYNC_STALE_NOTICE);
+    expect(state.notifyTaskComplete).not.toHaveBeenCalled();
+    scriptRun({ ...read, completedCheck: 'Exchange' });
     const { result } = await runNow(morningTriageInput('zh'), 1);
     expect(result.urgency).toBe('must_today');
     expect(result).not.toHaveProperty('mailSyncFailed');
-    expect(state.runLog).not.toHaveBeenCalled();
+    expect(state.runLog).toHaveBeenCalledTimes(1);
     expect(state.notifyTaskComplete.mock.calls[0]?.[1]).toEqual({ force: true, urgent: true });
   });
 

@@ -44,6 +44,34 @@ function eventTime(timestamp: unknown): number {
   return match ? Date.parse(`${match[1]}T${match[2]}${match[3] ?? ''}${match[4]}:${match[5]}`) : Number.NaN;
 }
 
+// POP and Exchange only accept "check for new mail". Mail.framework logs the check lifecycle
+// separately from IMAPSyncActivity. A finish alone can also follow a failed connection.
+const IMAP_FILTER = 'category == "IMAPSyncActivity" AND composedMessage CONTAINS " - Inbox]"';
+const CHECK_EVENTS = [
+  'Beginning to check for mail with progress', 'Finished checking for mail',
+  'Connected to server', 'Connected:', 'Could not connect:', 'Failed to connect to server',
+  'Error fetching', '<< Error:', 'went offline',
+];
+const CHECK_FILTER = CHECK_EVENTS.map(text => `composedMessage CONTAINS "${text}"`).join(' OR ');
+
+function recordCheck(
+  name: string, step: string, phases: Map<string, 'started' | 'connected'>,
+  states: Map<string, InboxSyncLogState>,
+): void {
+  if (states.get(name) === 'offline') return;
+  if (/^(Could not connect:|Failed to connect to server|Error fetching|<< Error:)/.test(step) || step.includes(WENT_OFFLINE)) {
+    states.set(name, 'offline');
+  } else if (step.startsWith('Beginning to check for mail with progress')) {
+    phases.set(name, 'started');
+    states.set(name, 'none');
+  } else if (phases.get(name) === 'started' && (step === 'Connected to server' || step.startsWith('Connected:'))) {
+    phases.set(name, 'connected');
+  } else if (step === 'Finished checking for mail') {
+    if (phases.get(name) === 'connected') states.set(name, 'fetched');
+    phases.delete(name);
+  }
+}
+
 /**
  * For each target account, what Mail's sync log says about its inbox since `sinceMs`; undefined when
  * the log could not be read. `enabled` is every enabled account, so an ambiguous label is left out.
@@ -52,18 +80,21 @@ export async function readInboxSyncLog(
   targets: readonly string[],
   enabled: readonly string[],
   sinceMs: number,
+  checkedOnly: readonly string[] = [],
 ): Promise<Map<string, InboxSyncLogState> | undefined> {
   let stdout: string;
   try {
     const seconds = Math.max(1, Math.ceil((Date.now() - sinceMs) / 1000) + 1);
+    const filter = checkedOnly.length ? `((${IMAP_FILTER}) OR (${CHECK_FILTER}))` : IMAP_FILTER;
     ({ stdout } = await execFileAsync('log', [
       'show', '--last', `${seconds}s`, '--style', 'ndjson',
-      '--predicate', 'process == "Mail" AND category == "IMAPSyncActivity" AND composedMessage CONTAINS " - Inbox]"',
+      '--predicate', `process == "Mail" AND ${filter}`,
     ], { timeout: MAIL_APP_SYNC.SYNC_LOG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }));
   } catch {
     return undefined;
   }
   const states = new Map<string, InboxSyncLogState>(targets.map((name) => [name, 'none']));
+  const phases = new Map<string, 'started' | 'connected'>();
   for (const line of String(stdout).split('\n')) {
     if (!line.startsWith('{"')) continue;
     let event: { eventMessage?: unknown; timestamp?: unknown };
@@ -73,11 +104,18 @@ export async function readInboxSyncLog(
       continue;
     }
     const message = typeof event.eventMessage === 'string' ? event.eventMessage : '';
-    const label = message.match(INBOX_LABEL)?.[1];
+    const inbox = message.match(INBOX_LABEL);
+    const check = !inbox && checkedOnly.length ? message.match(/^\[(.+?)(?::(?:0x[\da-f]+|<private>))?\] (.+)$/i) : null;
+    const label = inbox?.[1] ?? check?.[1];
     // Only what Mail logged after this refresh started: an earlier fetch says nothing about this one.
     if (!label || !(eventTime(event.timestamp) >= sinceMs)) continue;
     const owners = enabled.filter((name) => labelFits(label, name));
     if (owners.length !== 1 || !states.has(owners[0])) continue;
+    if (checkedOnly.includes(owners[0])) {
+      if (check) recordCheck(owners[0], check[2], phases, states);
+      continue;
+    }
+    if (!inbox) continue;
     if (message.includes(WENT_OFFLINE)) states.set(owners[0], 'offline');
     else if (message.includes(FETCHED) && states.get(owners[0]) === 'none') states.set(owners[0], 'fetched');
   }

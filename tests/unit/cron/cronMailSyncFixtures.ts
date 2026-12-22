@@ -192,3 +192,11 @@ afterEach(() => {
 });
 
 export { state, fake, SCHEMA, LIST_OUTPUT, MAIL_ITEM_ZH, CALENDAR_ITEM_ZH, TRIAGE_ANSWER_ZH, TRIAGE_ANSWER_ZH_WITH_BODY, MAIL_ITEM_EN, CALENDAR_ITEM_EN, TRIAGE_ANSWER_EN, MUST_TODAY_ANSWER, R1_ITEM, R1_ANSWER, R1_ITEM_EN, R1_ANSWER_EN };
+
+/** How `log show` stamps an event: local wall clock with microseconds and the UTC offset. */
+export function logTime(ms: number): string {
+  const d = new Date(ms);
+  const pad = (value: number, size = 2) => String(value).padStart(size, '0');
+  const offset = -d.getTimezoneOffset();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}200${offset >= 0 ? '+' : '-'}${pad(Math.floor(Math.abs(offset) / 60))}${pad(Math.abs(offset) % 60)}`;
+}

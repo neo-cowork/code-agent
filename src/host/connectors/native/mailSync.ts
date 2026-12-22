@@ -46,7 +46,7 @@ interface MailSyncFailure {
 
 export interface MailSyncResult {
   ok: boolean;
-  /** IMAP/iCloud inbox fetches and successful checks for other account types, including reused results. */
+  /** IMAP/iCloud inbox fetches and completed checks for other account types, including reused results. */
   accounts: string[];
   /** account is '' when the whole every-account call failed before naming one. */
   failures: MailSyncFailure[];
@@ -73,7 +73,7 @@ function targetAccountLines(account: string | undefined): string[] {
 }
 
 // Only accounts that support synchronize produce IMAPSyncActivity. For the others Mail offers
-// check for new mail only. Keep their command result and settle delay without requiring IMAP logs.
+// check for new mail only. Require a completed check with a server connection for those accounts.
 const IMAP_ACCOUNT = 'account type of acc is imap or account type of acc is iCloud';
 
 function syncScript(account: string | undefined): string[] {
@@ -118,7 +118,7 @@ function inboxNewestScript(account: string | undefined): string[] {
     'set outputLines to {}',
     ...targetAccountLines(account),
     'repeat with acc in targetAccounts',
-    `if enabled of acc and (${IMAP_ACCOUNT}) then`,
+    'if enabled of acc then',
     'set newestText to ""',
     'try',
     'set inboxRef to mailbox "INBOX" of acc',
@@ -160,21 +160,21 @@ function parseScriptOutput(account: string | undefined, output: string): ScriptO
   const disabled: string[] = [];
   for (const line of output.split('\n').map((item) => item.trim()).filter(Boolean)) {
     const [name, state, errorNumber, errorText] = line.split('|');
-    if (state === 'ok') outcome.synced.push(name);
-    else if (state === 'checked') (outcome.checkedOnly ??= []).push(name);
-    else if (state === 'disabled') disabled.push(name);
+    if (state === 'ok' || state === 'checked') {
+      outcome.synced.push(name);
+      if (state === 'checked') (outcome.checkedOnly ??= []).push(name);
+    } else if (state === 'disabled') disabled.push(name);
     else {
       outcome.failures.push({ account: name, reason: errorNumber === APPLE_SCRIPT_NOT_FOUND_ERROR ? 'not_found' : 'script_error' });
       outcome.errors.push(`${name}: ${errorNumber ?? ''} ${errorText ?? ''}`.trim());
     }
   }
-  const noSuccess = !outcome.synced.length && !outcome.checkedOnly?.length;
   // A named account that is turned off, or no account turned on at all, leaves only the old copy to read.
-  if (account || (noSuccess && outcome.failures.length === 0)) {
+  if (account || (outcome.synced.length === 0 && outcome.failures.length === 0)) {
     outcome.failures.push(...disabled.map((name) => ({ account: name, reason: 'disabled' as const })));
   }
   // Nothing came back: Mail has no account at all, or the script for a named account answered nothing.
-  if (noSuccess && outcome.failures.length === 0) {
+  if (outcome.synced.length === 0 && outcome.failures.length === 0) {
     outcome.failures.push(account ? { account, reason: 'script_error' } : { account: '', reason: 'not_found' });
   }
   return outcome;
@@ -257,7 +257,7 @@ async function confirmFreshness(
       readable.push(name);
     }
   }
-  const syncLog = readable.length > 0 ? await readInboxSyncLog(readable, enabled, syncedAt) : undefined;
+  const syncLog = readable.length > 0 ? await readInboxSyncLog(readable, enabled, syncedAt, outcome.checkedOnly) : undefined;
   for (const name of readable) {
     const reading = readings.get(name);
     const state = syncLog?.get(name);
@@ -298,14 +298,11 @@ async function runSync(account: string | undefined, startedAt: number, runScript
   }
   // Nothing was asked to sync after a total failure, so there is nothing to wait for or confirm.
   const checkedOnly = outcome.checkedOnly ?? [];
-  const settleMs = outcome.synced.length || checkedOnly.length ? MAIL_APP_SYNC.SETTLE_MS : 0;
+  const settleMs = outcome.synced.length > 0 ? MAIL_APP_SYNC.SETTLE_MS : 0;
   let inboxNewestAt: InboxNewest | undefined;
   if (settleMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, settleMs));
-    if (outcome.synced.length) {
-      ({ outcome, inboxNewestAt } = await confirmFreshness(account, outcome, runScript, syncedAt));
-    }
-    outcome.synced.push(...checkedOnly);
+    ({ outcome, inboxNewestAt } = await confirmFreshness(account, outcome, runScript, syncedAt));
   }
   const confirmedAt = Date.now();
   forgetSuperseded(outcome.failures);
