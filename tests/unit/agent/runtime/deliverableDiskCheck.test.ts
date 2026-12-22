@@ -2079,3 +2079,155 @@ it('R4-I1/I2: preserves left boundary, CJK mixed filenames, and does not exempt 
     expect(coordGate.missing, coordNegPrompt).toEqual([]);
   }
 });
+
+it('R8-I1/I2/I3/I4: structured clause polarity, quoted-name masking, coordinated negation, and glued CJK boundaries', async () => {
+  const { appendRequestedNoneProduced } = await import('../../../../src/host/agent/runtime/deliverableDiskCheck');
+  const {
+    findMissingRequestedOutputsOnDisk,
+    isReadOnlyVerificationRequest,
+    namedDeliverableFiles,
+  } = await import('../../../../src/host/agent/runtime/requestedOutputs');
+
+  mkdirSync(workRoot, { recursive: true });
+  const now = Date.now();
+  const gamePath = path.join(workRoot, 'game.html');
+  const fireflyPath = path.join(workRoot, 'firefly.html');
+  const moonPath = path.join(workRoot, 'moon.mp4');
+  const scriptPath = path.join(workRoot, 'verify.cjs');
+  writeFileSync(gamePath, '<!doctype html><html><body>game</body></html>');
+  writeFileSync(fireflyPath, '<!doctype html><html><body>firefly</body></html>');
+  writeFileSync(moonPath, 'old-moon');
+  writeFileSync(scriptPath, 'console.log("ok")');
+
+  const buildCreateMessages = (promptText: string): Message[] => [
+    message({ role: 'user', content: promptText, timestamp: now - 500 }),
+    message({
+      role: 'assistant',
+      content: '',
+      timestamp: now - 400,
+      toolCalls: [{ id: 'tc-r8', name: 'Write', arguments: { file_path: gamePath, content: 'html' } }],
+    }),
+    message({
+      role: 'tool',
+      content: '',
+      timestamp: now - 300,
+      toolResults: [{ toolCallId: 'tc-r8', success: true, output: 'ok', metadata: { filePath: gamePath } }],
+    }),
+  ];
+
+  const assertCreateCase = async (promptText: string, expectedMissing: readonly string[]) => {
+    expect(
+      findMissingRequestedOutputsOnDisk(promptText, workRoot, [gamePath], {
+        turnStartedAt: now - 500,
+        hasProducingAction: true,
+      }),
+      `direct: ${promptText}`,
+    ).toEqual(expectedMissing);
+
+    for (const finalText of ['已生成 `game.html`。', '已完成。']) {
+      const gate = await runDeliverableDiskCheckGate({
+        workingDirectory: workRoot,
+        messages: buildCreateMessages(promptText),
+        finalText,
+        repairsUsed: 0,
+      });
+      if (expectedMissing.length === 0) {
+        expect(gate.action, `${promptText} (${finalText})`).toBe('pass');
+        expect(gate.missing, `${promptText} (${finalText})`).toEqual([]);
+      } else {
+        expect(gate.action, `${promptText} (${finalText})`).toBe('repair');
+        expect(gate.missing.map((item) => item.claim.claimed), `${promptText} (${finalText})`).toEqual(expectedMissing);
+        expect(gate.missing.every((item) => item.kind === 'not_on_disk'), `${promptText} (${finalText})`).toBe(true);
+      }
+    }
+  };
+
+  // R8-I1: parenthetical limits & reversed contrast must NOT erase affirmative targets
+  await assertCreateCase('生成 game.html 和 absent.mp4（不生成其他文件）。', ['absent.mp4']);
+  await assertCreateCase('生成 game.html 和 absent.mp4 并禁止生成其他文件。', ['absent.mp4']);
+  await assertCreateCase('生成 game.html，不要生成 absent.mp4 但要生成 report.pdf。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，不要生成 absent.mp4 但是生成 report.pdf。', ['report.pdf']);
+  await assertCreateCase('生成 game.html（不要生成 absent.mp4）。', []);
+  await assertCreateCase('生成 game.html 和测试报告（report.pdf）。', ['report.pdf']);
+
+  // R8-I1 mixed verification + parenthetical limit (with and without parent plan + explicit delegated fallback)
+  const verifyWithParen = '验证 firefly.html，不修改原文件，输出测试报告 report.pdf（不生成其他文件）。';
+  expect(isReadOnlyVerificationRequest(verifyWithParen)).toBe(false);
+  expect(findMissingRequestedOutputsOnDisk(verifyWithParen, workRoot, [], {
+    turnStartedAt: now - 500,
+    hasProducingAction: true,
+  })).toEqual(['report.pdf']);
+  for (const withParent of [false, true]) {
+    const msgs: Message[] = [
+      ...(withParent ? [message({ role: 'user', content: '做一个能离线打开的单文件小游戏 firefly.html。', timestamp: now - 2000 })] : []),
+      message({ role: 'user', isMeta: withParent, content: verifyWithParen, timestamp: now - 500 }),
+      message({
+        role: 'assistant',
+        isMeta: withParent,
+        content: '',
+        timestamp: now - 400,
+        toolCalls: [{ id: 'tc-r8-v', name: 'Write', arguments: { file_path: scriptPath, content: 'console.log("ok")' } }],
+      }),
+      message({
+        role: 'tool',
+        isMeta: withParent,
+        content: '',
+        timestamp: now - 300,
+        toolResults: [{ toolCallId: 'tc-r8-v', success: true, output: 'ok', metadata: { filePath: scriptPath } }],
+      }),
+    ];
+    const gate = await runDeliverableDiskCheckGate({
+      workingDirectory: workRoot,
+      messages: msgs,
+      finalText: '验证通过。',
+      repairsUsed: 0,
+    });
+    expect(gate.action, `verifyWithParen parent=${withParent}`).toBe('repair');
+    expect(gate.missing, `verifyWithParen parent=${withParent}`).toMatchObject([{ kind: 'none_produced', requestedFormat: 'pdf' }]);
+
+    const fallback = appendRequestedNoneProduced(
+      { claims: [], evidenceRefs: [], missing: [] },
+      {
+        messages: msgs,
+        workingDirectory: workRoot,
+        finalText: '验证通过。',
+        delegatedRequest: verifyWithParen,
+        delegatedPlan: withParent ? '做一个能离线打开的单文件小游戏 firefly.html。' : undefined,
+      },
+    );
+    expect(fallback.missing, `fallback parent=${withParent}`).toMatchObject([{ kind: 'none_produced', requestedFormat: 'pdf' }]);
+  }
+
+  // R8-I2: negation words inside backticks/quotes must NOT trigger prohibition, while negation outside quotes still excludes
+  await assertCreateCase('生成 game.html 和 `禁止生成说明.pdf`。', ['禁止生成说明.pdf']);
+  await assertCreateCase('生成 game.html 和 `不生成示例.pdf`。', ['不生成示例.pdf']);
+  await assertCreateCase('生成 game.html 和 “禁止生成说明.pdf”。', ['禁止生成说明.pdf']);
+  await assertCreateCase('生成 game.html，不要生成 `draft.pdf`。', []);
+  await assertCreateCase('生成 game.html，不要生成 `禁止生成说明.pdf`。', []);
+
+  // R8-I3: "不要做" and comma-chained negated targets exclude all listed prohibited files until a new affirmative verb appears
+  await assertCreateCase('生成 game.html，不要做 absent.mp4 和 draft.pdf。', []);
+  await assertCreateCase('生成 game.html，不要做 absent.mp4、draft.pdf。', []);
+  await assertCreateCase('生成 game.html，不要生成 absent.mp4，draft.pdf。', []);
+  await assertCreateCase('生成 game.html，不要生成 absent.mp4 和 draft.pdf，但生成 report.pdf。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，不要做 absent.mp4，draft.pdf，但要生成 report.pdf。', ['report.pdf']);
+  await assertCreateCase('生成 game.html，absent.mp4，不要生成 draft.pdf。', ['absent.mp4']);
+
+  // R8-I4: space-joined glued actions and glued "只做/仅做" split cleanly while protecting CJK-mixed filenames
+  expect(namedDeliverableFiles('生成 game.html 并生成absent.mp4。')).toEqual(['game.html', 'absent.mp4']);
+  expect(namedDeliverableFiles('只做game.html 和 absent.mp4。')).toEqual(['game.html', 'absent.mp4']);
+  expect(namedDeliverableFiles('仅做game.html 和 absent.mp4。')).toEqual(['game.html', 'absent.mp4']);
+  expect(namedDeliverableFiles('生成 game.html 和 测试2026.pdf 和 设计验证v2.pdf 和 报告2026.pdf 和 版本v2/absent.mp4。')).toEqual([
+    'game.html',
+    '测试2026.pdf',
+    '设计验证v2.pdf',
+    '报告2026.pdf',
+    '版本v2/absent.mp4',
+  ]);
+  await assertCreateCase('生成 game.html 并生成absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('只做game.html 和 absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('仅做game.html 和 absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('生成game.html并生成absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('只做game.html和absent.mp4。', ['absent.mp4']);
+  await assertCreateCase('生成 game.html 不要做absent.mp4。', []);
+});

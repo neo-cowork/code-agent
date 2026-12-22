@@ -1042,4 +1042,82 @@ describe('foreground task-result wake', () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('R8-I1/I2/I3/I4: wake keeps affirmative targets across parentheticals/contrasts/quoted names and blocks negated targets', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-wake-r8-'));
+    try {
+      const guidePath = path.join(tempDir, 'guide.html');
+      const gamePath = path.join(tempDir, 'game.html');
+      fs.writeFileSync(guidePath, '<!doctype html><html><body>guide</body></html>');
+      fs.writeFileSync(gamePath, '<!doctype html><html><body>game</body></html>');
+      const oldTime = new Date(Date.now() - 120_000);
+      fs.utimesSync(guidePath, oldTime, oldTime);
+
+      const turnStart = Date.now() - 5_000;
+      const deps = dependencies();
+
+      const runWakeCase = async (
+        prompt: string,
+        deliveredGame: boolean,
+        expectedMissing: readonly string[],
+        forbiddenInSys: readonly string[] = [],
+      ) => {
+        sendMessage.mockClear();
+        vi.mocked(deps.loadSession).mockResolvedValue({
+          ...session,
+          workingDirectory: tempDir,
+          messages: [{ id: 'u-r8', role: 'user', content: prompt, timestamp: turnStart }],
+        });
+        await createForegroundWake(deps)({
+          ...task(),
+          createdAt: turnStart + 500,
+          resultText: deliveredGame ? '已生成 game.html。' : '已完成页面检查。',
+          deliverableArtifacts: deliveredGame
+            ? [{ artifactId: 'a-g', kind: 'html', role: 'deliverable', sourceTool: 'Write', label: 'game.html', path: gamePath }]
+            : [],
+        }, 'completed');
+        expect(sendMessage, prompt).toHaveBeenCalledTimes(1);
+        const [, , opts] = sendMessage.mock.calls[0];
+        const sys = (opts.turnSystemContext ?? []).join('\n');
+        if (expectedMissing.length === 0) {
+          expect(opts.deniedToolNames, prompt).toContain('delegate_task');
+          expect(opts.allowedToolNames, prompt).not.toContain('delegate_task');
+          expect(sys, prompt).not.toContain('仍未生成');
+        } else {
+          expect(opts.allowedToolNames, prompt).toContain('delegate_task');
+          expect(opts.deniedToolNames, prompt).not.toContain('delegate_task');
+          expect(sys, prompt).toContain(`仍未生成：${expectedMissing.join('、')}。`);
+        }
+        for (const forbidden of forbiddenInSys) {
+          expect(sys, `${prompt} should not mention ${forbidden}`).not.toContain(forbidden);
+        }
+      };
+
+      // R8-I1
+      await runWakeCase('生成 game.html 和 absent.mp4（不生成其他文件）。', true, ['absent.mp4']);
+      await runWakeCase('生成 game.html 和 absent.mp4 并禁止生成其他文件。', true, ['absent.mp4']);
+      await runWakeCase('生成 game.html，不要生成 absent.mp4 但要生成 report.pdf。', true, ['report.pdf'], ['absent.mp4']);
+      await runWakeCase('验证 ./guide.html，不修改原文件，输出测试报告 report.pdf（不生成其他文件）。', false, ['report.pdf'], ['guide.html']);
+
+      // R8-I2
+      await runWakeCase('生成 game.html 和 `禁止生成说明.pdf`。', true, ['禁止生成说明.pdf']);
+      await runWakeCase('生成 game.html 和 `不生成示例.pdf`。', true, ['不生成示例.pdf']);
+      await runWakeCase('生成 game.html，不要生成 `draft.pdf`。', true, [], ['draft.pdf']);
+
+      // R8-I3
+      await runWakeCase('生成 game.html，不要做 absent.mp4 和 draft.pdf。', true, [], ['absent.mp4', 'draft.pdf']);
+      await runWakeCase('生成 game.html，不要生成 absent.mp4，draft.pdf。', true, [], ['absent.mp4', 'draft.pdf']);
+      await runWakeCase('生成 game.html，不要生成 absent.mp4 和 draft.pdf，但生成 report.pdf。', true, ['report.pdf'], ['absent.mp4', 'draft.pdf']);
+
+      // R8-I4
+      await runWakeCase('生成 game.html 并生成absent.mp4。', true, ['absent.mp4'], ['并生成absent.mp4']);
+      await runWakeCase('只做game.html 和 absent.mp4。', true, ['absent.mp4'], ['只做game.html']);
+      await runWakeCase('仅做game.html 和 absent.mp4。', true, ['absent.mp4'], ['仅做game.html']);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

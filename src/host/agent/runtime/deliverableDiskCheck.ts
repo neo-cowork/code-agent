@@ -35,7 +35,7 @@ import { currentMessages } from './documentEvidenceBoundary';
 import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
-import { findMissingRequestedOutputsOnDisk, isCompletedBackgroundWake, isReadOnlyVerificationRequest, isSubstituteOrProcessFileForRequest, splitRequestClauses } from './requestedOutputs';
+import { analyzeRequestedOutputs, findMissingRequestedOutputsOnDisk, isCompletedBackgroundWake, isReadOnlyVerificationRequest, isSubstituteOrProcessFileForRequest } from './requestedOutputs';
 import {
   inspectFileEvidenceBoundary,
   readbackFileEvidence,
@@ -354,7 +354,6 @@ const REQUESTED_FILE_FORMATS: readonly { format: string; pattern: RegExp }[] = [
   { format: 'zip', pattern: /\bzip\b|压缩包/i },
 ];
 const REQUESTED_DELIVERABLE_VERB_PATTERN = /\b(?:create|make|produce|generate|fill|export|save)\b|创建|制作|生成|做(?!验证|校验|核验|核对|检查|测试|审查|排查)|填充|导出|保存|另存|存为|输出/i;
-const NEGATED_REQUESTED_DELIVERABLE_PATTERN = /(?:不要|不|勿|无需|不用|不需要|禁止|别|don't|do not|never)\s*(?:再|帮我)?\s*(?:创建|制作|生成|做|填充|导出|保存|另存|存为|输出|create|make|produce|generate|fill|export|save)/i;
 const HOW_TO_QUESTION_PATTERN = /^\s*(?:(?:how|what|why|when|where)\b|请问|如何|怎么|怎样|什么是|能否解释|可以解释)[\s\S]*[?？]?\s*$/i;
 const FILE_FORMAT_SOURCE = REQUESTED_FILE_FORMATS.map(({ pattern }) => `(?:${pattern.source})`).join('|');
 const PRODUCE_VERB_SOURCE = '创建|制作|生成|做|填充|导出|保存|输出';
@@ -502,29 +501,16 @@ function closestRequestedFileFormat(text: string, verbIndexes: readonly number[]
   return distanceToVerb(phraseAt) <= 120 ? 'file' : undefined;
 }
 
-function isAllRequestedDeliverablesNegated(text: string): boolean {
-  if (!NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)) return false;
-  const clauses = splitRequestClauses(text);
-  let hasAffirmativeProduceClause = false;
-  for (const clause of clauses) {
-    if (NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(clause)) continue;
-    if (REQUESTED_DELIVERABLE_VERB_PATTERN.test(clause)) {
-      hasAffirmativeProduceClause = true;
-      break;
-    }
-  }
-  return !hasAffirmativeProduceClause;
-}
-
 function requestedDeliverableFormat(messages: readonly Message[], delegatedRequest?: string): string | undefined {
   if (!delegatedRequest && userRequestExemptsPlaceholderScan(messages)) return undefined;
   const text = delegatedRequest ?? latestCurrentUserText(messages);
-  if (!text || HOW_TO_QUESTION_PATTERN.test(text) || isAllRequestedDeliverablesNegated(text)) return undefined;
-  if (isConversationalReadRequest(text) || isReadOnlyVerificationRequest(text)) return undefined;
-  const verbIndexes = [...text.matchAll(new RegExp(REQUESTED_DELIVERABLE_VERB_PATTERN.source, 'gi'))]
+  if (!text || HOW_TO_QUESTION_PATTERN.test(text) || isConversationalReadRequest(text)) return undefined;
+  const analysis = analyzeRequestedOutputs(text);
+  if (analysis.isReadOnlyVerification || analysis.allDeliverablesNegated || !analysis.affirmativeFormatText.trim()) return undefined;
+  const verbIndexes = [...analysis.affirmativeFormatText.matchAll(new RegExp(REQUESTED_DELIVERABLE_VERB_PATTERN.source, 'gi'))]
     .map((match) => match.index ?? -1).filter((index) => index >= 0);
   if (verbIndexes.length === 0) return undefined;
-  return closestRequestedFileFormat(text, verbIndexes);
+  return closestRequestedFileFormat(analysis.affirmativeFormatText, verbIndexes);
 }
 
 function taskClearlyAskedForProducingTool(text: string): boolean {
