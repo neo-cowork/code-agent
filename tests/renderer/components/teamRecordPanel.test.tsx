@@ -17,6 +17,7 @@ import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useSwarmStore } from '../../../src/renderer/stores/swarmStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useTeamReadingStore } from '../../../src/renderer/stores/teamReadingStore';
+import { useNarrowConversationHandoff } from '../../../src/renderer/hooks/useNarrowConversationHandoff';
 
 vi.unmock('better-sqlite3');
 const scope = (sessionId: string) => ({ sessionId, treeId: 'shared', runId: 'team_' + (sessionId === 'a' ? 'a' : 'b').repeat(32) });
@@ -448,4 +449,32 @@ it.each([
   expect(useMemberViewStore.getState().launchReveal).toMatchObject({ sessionId: 'a', launchId: 'launch' });
   act(() => useSwarmStore.setState({ launchRequests: [] }));
   await waitFor(() => expect(screen.queryByTestId('session-member-bar-collapsed')).toBeNull());
+});
+
+function Layout({ narrow }: { narrow: boolean }) {
+  useNarrowConversationHandoff(narrow);
+  return null;
+}
+it.each([true, false])('hands the chat column back from the member panel only in the narrow layout (%s)', async narrow => {
+  seed();
+  const request = { id: 'request', agentId: id(3), sessionId: 'a', tool: 'Read', type: 'file_read', details: { path: 'metrics.md' }, timestamp: 2 } as const;
+  useAppStore.setState({ pendingPermissionSessionId: 'a', pendingPermissionRequest: request, queuedPermissionRequests: {} });
+  render(<><Layout narrow={narrow} /><SessionAgentsPanel /></>);
+  await screen.findByText(/6 posts/);
+  const collapsed = () => useAppStore.getState().workbenchCollapsed;
+  const open = () => act(() => useAppStore.setState({ workbenchCollapsed: false }));
+  open();
+  fireEvent.click(screen.getByTestId('agents-panel-open-' + id(1)));
+  expect(collapsed()).toBe(narrow);
+  open();
+  fireEvent.click(within(history()).getByRole('button', { name: /^Needs your approval · / }));
+  expect(collapsed()).toBe(narrow);
+  open();
+  act(() => useSwarmStore.setState({ activeSessionId: 'a', activeRunId: scope('a').runId, activeTreeId: 'shared', launchRequests: [{
+    id: 'launch', sessionId: 'a', runId: scope('a').runId, treeId: 'shared', status: 'pending', requestedAt: 1, summary: '',
+    agentCount: 3, dependencyCount: 0, writeAgentCount: 1, tasks: [],
+  }] }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Needs your approval · Start team' }));
+  expect(useMemberViewStore.getState().launchReveal).toMatchObject({ launchId: 'launch' });
+  expect(collapsed()).toBe(narrow);
 });
