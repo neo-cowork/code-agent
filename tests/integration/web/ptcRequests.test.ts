@@ -152,7 +152,7 @@ it.each(['desktop', 'web', 'chat', 'run'])(
                   `
       function observe(event) {
         const strategy=event.data?.modelDecision?.toolStrategy;
-        if (strategy) console.log('STRATEGY',strategy.programmaticToolCalling,strategy.programmaticToolCount);
+        if (strategy) console.log('STRATEGY',strategy.programmaticToolCalling,strategy.programmaticToolCount,strategy.programmaticEvidence?.workflowExperiment);
       }
       main().catch(e=>{console.error(e);process.exit(1)});`,
               },
@@ -276,13 +276,13 @@ it.each(['desktop', 'web', 'chat', 'run'])(
         expect(response.status).toBe(200);
         const events = await response.text();
         expect(events.includes('event: agent_complete')).toBe(true);
-        expect(events.includes('"programmaticToolCalling":"available"')).toBe(true);
+        expect(events.includes('"programmaticToolCalling":"unavailable","programmaticToolCount":0,"programmaticEvidence":{"workflowExperiment":false}')).toBe(true);
       }
       await vi.waitFor(
         () => {
           if (child?.exitCode) throw new Error('isolated host failed');
           expect(captures.length).toBeGreaterThan(0);
-          if (surface === 'desktop') expect(decisions.includes('STRATEGY available')).toBe(true);
+          if (surface === 'desktop') expect(decisions.includes('STRATEGY unavailable 0 false')).toBe(true);
         },
         { timeout: budget * 4 },
       );
@@ -291,6 +291,9 @@ it.each(['desktop', 'web', 'chat', 'run'])(
       const tools = body.tools.map((t: { function: { name: string } }) => t.function.name);
       expect(tools).toContain('Read');
       expect(tools).not.toContain('run_code');
+      expect(tools).not.toContain('workflow');
+      if (surface === 'chat') expect(tools).toContain('AskUserQuestion');
+      if (surface === 'run') expect(tools).not.toContain('AskUserQuestion');
       const summary = {
         surface,
         bytes: raw.length,

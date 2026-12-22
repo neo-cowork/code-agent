@@ -390,6 +390,11 @@ const modelToolStrategyDiagnosticsSchema = typed<ModelToolStrategyDiagnostics>(z
   mcpServerIds: stringArraySchema.optional(),
   programmaticToolCalling: z.enum(['available', 'unavailable']),
   programmaticToolCount: z.number(),
+  programmaticEvidence: z.object({
+    workflowExperiment: z.boolean(),
+    selected: z.boolean().optional(),
+    succeeded: z.boolean().optional(),
+  }).optional(),
   tokenSavings: unknownRecordSchema.optional(),
 }));
 
