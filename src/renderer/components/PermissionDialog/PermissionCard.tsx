@@ -1,3 +1,5 @@
+import { runCopy } from '../../i18n/demoRun';
+import { Button as SendButton } from '../primitives';
 // ============================================================================
 // PermissionCard - DecisionSlot 当前待决权限的卡片
 // 固定在 ChatInput 上方；裁决后由对应工具步骤展示一行结果，不生成时间线历史卡
@@ -338,7 +340,7 @@ export function PermissionCard({
   // 数字键 1-N / Enter / Esc 由 DecisionCard 统一处理。交回卡不参与字母直发：它的
   // 「完成后继续」要求用户真的做完这一步，一次误触 y 不该等价于已完成。
   useEffect(() => {
-    if (!request || settled || sensitiveHandback) return;
+    if (!request || request.details.demoSend || settled || sensitiveHandback) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       // 含 contentEditable（neo composer）：输入时不吃字母快捷键
@@ -573,6 +575,29 @@ export function PermissionCard({
 
   // 已决请求不再由 PermissionCard 渲染；结果归属到对应工具步骤旁的一行存证。
   if (settled) return null;
+
+  const send = request.details.demoSend;
+  if (described.kind === 'demo_send' && send) {
+    const c = runCopy(language);
+    return <section key={request.id} data-testid="demo-send" aria-label={c.title}
+      className="space-y-2 rounded-xl border border-amber-500/40 p-3 text-sm">
+      <strong className="block break-all">{described.question}</strong>
+      <div className="max-h-48 space-y-1 overflow-auto break-words">
+        <p>{send.step}</p>
+        {send.attachments.map(({ name, size, rows }, i) => <p key={i}>
+          <bdi>{name}</bdi> · {size} B {rows !== undefined && ' · ' + c.rows.replace('{n}', String(rows))}
+        </p>)}
+        {send.preview && <p><bdi>{send.preview}</bdi></p>}
+      </div>
+      {send.prior && <strong className="block">{send.prior === 'unknown' ? c.unknown : c.prior}</strong>}
+      <div className="flex justify-end gap-2">
+        <SendButton size="sm" variant="secondary" onClick={e => {
+          if (!isActivationClick(e.nativeEvent)) void handleApproval('once');
+        }}>{c.allow}</SendButton>
+        <SendButton size="sm" onClick={() => void handleApproval('deny')}>{c.deny}</SendButton>
+      </div>
+    </section>;
+  }
 
   // ADR-088 敏感步骤交回卡：整卡换成交回状态机（三个按钮、无任何「记住」选项），
   // 应答仍走下方 handleApproval 既有投递链（once=一次性 allow / deny），无新应答值。

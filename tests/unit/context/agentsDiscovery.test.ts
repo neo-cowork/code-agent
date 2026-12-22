@@ -1,5 +1,5 @@
 import { isProjectConfigTrusted } from '../../../src/host/security/folderTrustService';
-import { mkdtemp, mkdir, rm, writeFile } from 'fs/promises';
+import fs, { mkdtemp, mkdir, rm, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,7 @@ vi.mock('../../../src/host/security/folderTrustService', () => ({
 
 import {
   clearAgentsDiscoveryCache,
+  discoverAgentFiles,
   discoverAgentFilesCached,
 } from '../../../src/host/context/agentsDiscovery';
 
@@ -38,6 +39,27 @@ describe('agentsDiscovery', () => {
     expect(result.files.map(f => f.content)).toEqual(['# Ancestor', '# Middle', '# Leaf']);
     const noParents = await discoverAgentFilesCached(leaf, { includeParents: false });
     expect(noParents.files.map(f => f.content)).toEqual(['# Leaf']);
+  });
+
+  it('reads trusted ancestor instructions without listing workspace siblings', async () => {
+    await writeFile(join(rootDir, '.git'), 'gitdir: worktree');
+    await writeFile(join(rootDir, 'AGENTS.md'), '# Ancestor');
+    await Promise.all(Array.from({ length: 100 }, (_, i) => mkdir(join(rootDir, `sibling-${i}`))));
+    const workspace = join(rootDir, 'workspace');
+    await mkdir(join(workspace, 'child'), { recursive: true });
+    await writeFile(join(workspace, 'AGENTS.md'), '# Workspace');
+    await writeFile(join(workspace, 'child', 'AGENTS.md'), '# Child');
+
+    const readdir = vi.spyOn(fs, 'readdir');
+    try {
+      const result = await discoverAgentFiles(workspace, { includeParents: true });
+      const listed = readdir.mock.calls.map(([dir]) => dir);
+      expect(listed).not.toContain(rootDir);
+      expect(listed).toContain(workspace);
+      expect(result.files.map(file => file.content)).toEqual(['# Ancestor', '# Workspace', '# Child']);
+    } finally {
+      readdir.mockRestore();
+    }
   });
 
   it('still inherits a trusted ancestor when the leaf itself has no trust record', async () => {

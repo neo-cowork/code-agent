@@ -1,3 +1,4 @@
+import { runCopy } from '../../i18n/demoRun';
 // ============================================================================
 // describeApproval - 审批卡标题 / 图标 / 问句 / 后果行的唯一解析点
 //
@@ -38,6 +39,7 @@ type ApprovalKind =
   | 'folder_access'
   | 'web_open'
   | 'web_action'
+  | 'demo_send'
   | 'web_upload'
   | 'web_clipboard'
   | 'memory_draft'
@@ -166,6 +168,7 @@ function classify(request: PermissionRequest, t: Translations): Exclude<Approval
   if (/^browser(?:$|[_.])/u.test(lower)) {
     const action = String(request.details.action ?? '');
     if (action === 'write_clipboard') return 'web_clipboard';
+    if (request.details.demoSend) return 'demo_send';
     if (lower === 'browser_action.upload_file' && uploadFileName(request)) return 'web_upload';
     return request.details.url && (!action || WEB_OPEN_ACTIONS.has(action)) ? 'web_open' : 'web_action';
   }
@@ -272,6 +275,7 @@ function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactEle
       return getPermissionConfig('directory_access').icon as React.ReactElement;
     case 'web_open':
     case 'web_action':
+    case 'demo_send':
     case 'web_upload':
     case 'web_clipboard':
       return React.createElement(Globe, { size: 20 });
@@ -406,6 +410,10 @@ function describeKind(
       const question = formSubmit?.site ? copy.formSubmitQuestion.replace('{site}', formSubmit.site)
         : formSubmit ? copy.formSubmitUnknownQuestion : p.questionWebAction;
       return { kind, title: p.titleWebAction, question, consequence: p.consequenceWebAction, icon, formSubmit };
+    }
+    case 'demo_send': {
+      const copy = runCopy(language);
+      return { kind, title: copy.title, question: copy.destination + ' ' + request.details.demoSend?.host, consequence: '', icon };
     }
     case 'web_upload': {
       const file = uploadFileName(request) ?? '';

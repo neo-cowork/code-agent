@@ -44,6 +44,8 @@ export function normalizePermissionRequest(
     handback: request.handback,
     boundary: request.boundary,
     details: {
+      demoSend: request.tool === 'browser_action.demo_send' && request.outsideAgentTurn && request.forceConfirm
+        ? request.details.demoSend : undefined,
       pluginId: request.details.pluginId,
       pluginName: request.details.pluginName,
       outboundMasked: request.details.outboundMasked,
