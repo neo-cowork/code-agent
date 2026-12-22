@@ -111,7 +111,7 @@ export async function executeDemo(host: CronService, job: CronJobDefinition, act
   }).catch(() => logger.warn('Receipt unavailable'));
   if (guard.login && current()) throw new Error(buildCronLoginWallStopCode(origin));
   logger.info('job=' + job.id + ' ' + summary);
-  return { sessionId: session.id, readFinding: summary, digest: {
+  return { actionType: 'demonstration', sessionId: session.id, readFinding: summary, digest: {
     summary, artifacts: guard.files.map(f => f.name), ...(!done && { notDone: true }),
   }, ...(!done && { [CRON_NOT_DONE]: true }) };
 }

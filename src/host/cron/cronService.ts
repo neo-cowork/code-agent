@@ -889,7 +889,8 @@ export class CronService implements Disposable {
           execution.result = receipt; execution.status = 'completed';
         }
       } else {
-        const result = await this.executeAction(definition, definition.action, definition.timeout ?? undefined, execution.id, eventPayloadBlock, trigger, manual ? undefined : execution.scheduledAt);
+        const result = await this.executeAction(definition, definition.action, definition.timeout ?? undefined, execution.id, eventPayloadBlock, trigger,
+          ...(definition.action.type === 'demonstration' && !manual ? [execution.scheduledAt] as const : []));
         if (isCronAgentActionResult(result)) {
           execution.sessionId = result.sessionId;
         }

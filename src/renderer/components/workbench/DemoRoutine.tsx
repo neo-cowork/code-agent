@@ -77,6 +77,7 @@ export function DemoRoutineDialog({ conversationId, job, close, saved }: Props) 
           value: s.id, label: (i + 1) + '. ' + s.summary + ' ' + (s.draft?.steps.map(r => r.value?.candidate).filter(Boolean).join(' ') ?? ''),
         }))} onChange={e => { select(e.target.value); setTexts([]); }} />
       </label>
+      {skill && <p className="break-words text-xs">{skill.summary}</p>}
       {asks.map((row, i) => <label key={i} className="block">{row.value?.label}
         {row.value?.type === 'text' ? <Input value={texts[i] ?? ''} onChange={e => {
           const next = [...texts]; next[i] = e.target.value; setTexts(next);

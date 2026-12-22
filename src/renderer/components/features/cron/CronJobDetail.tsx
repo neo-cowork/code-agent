@@ -221,7 +221,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             )}
             {(job.maxRunBudget ?? 0) > 0 && <div className="mt-2"><FlatFeeBudgetNote variant="center" /></div>}
             <div className="mt-2 max-w-3xl text-sm">
-              {displayDescription ? (
+              {job.action.type === 'demonstration' ? new URL(job.action.startUrl).host : displayDescription ? (
                 <p className="text-zinc-400">{displayDescription}</p>
               ) : (
                 // 引导文案 + 入口样式（不接功能）：虚线描边 = 可补全的占位，不是报错
