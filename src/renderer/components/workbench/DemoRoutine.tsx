@@ -8,7 +8,8 @@ import { listRoles } from '../../services/rolesClient';
 import { useLocalizeRole } from '../../hooks/useLocalizeRole';
 import { useI18n } from '../../hooks/useI18n';
 import { useCronStore } from '../../stores/cronStore';
-import { Button, Input, Modal } from '../primitives';
+import { formatDateTime } from '../../utils/formatDateTime';
+import { Button, Input, Modal, TimeInput24 } from '../primitives';
 import { Select } from '../primitives/Select';
 import { compileSimpleSchedule, decompileSimpleSchedule } from '../features/cron/CronSimpleCreate';
 
@@ -21,7 +22,8 @@ async function request<T>(payload: object) {
 type Props = { conversationId?: string; job?: CronJobDefinition; close: () => void; saved?: () => void };
 
 export function DemoRoutineDialog({ conversationId, job, close, saved }: Props) {
-  const { language } = useI18n();
+  const { language, t } = useI18n();
+  const cc = t.cronCenter;
   const c = routineCopy[language];
   const localize = useLocalizeRole();
   const old = job?.action.type === 'demonstration' ? job.action : undefined;
@@ -91,14 +93,14 @@ export function DemoRoutineDialog({ conversationId, job, close, saved }: Props) 
         <Select value={schedule.freq} aria-label={c.next} options={(['daily','weekdays','weekly'] as const)
           .map(value => ({ value, label: c[value] }))} onChange={e => setSchedule({ ...schedule, freq: e.target.value as typeof schedule.freq })} />
         {schedule.freq === 'weekly' && <Select value={schedule.weekday} aria-label={c.weekly}
-          options={Array.from({ length: 7 }, (_, i) => ({ value: String(i),
-            label: new Date(2023, 0, 1 + i).toLocaleDateString(language, { weekday: 'long' }) }))}
+          options={cc.weekdays.map((label, index) => ({ value: String(index), label }))}
           onChange={e => setSchedule({ ...schedule, weekday: e.target.value })} />}
-        <input type="time" aria-label={c.next} className="rounded-md bg-transparent px-2" value={schedule.time}
-          onChange={e => setSchedule({ ...schedule, time: e.target.value })} />
+        <TimeInput24 testId="demo-routine-time" value={schedule.time}
+          hourLabel={cc.simpleHourLabel} minuteLabel={cc.simpleMinuteLabel}
+          onChange={time => setSchedule({ ...schedule, time })} />
       </div>
       {preview && <div className="space-y-2 rounded-lg border border-zinc-700 p-3">
-        <p>{c.next} · {new Date(preview.next).toLocaleString(language, { timeZone: preview.timezone })} ({preview.timezone})</p>
+        <p>{c.next} · {formatDateTime(preview.next, language, preview.timezone)} ({preview.timezone})</p>
         {usesWeek && <p>{c.week} · {preview.week.join(' – ')}</p>}
         <p>{c.folderLabel} · {preview.folder}</p>
         <p>{preview.site} · {c.notice}</p>
