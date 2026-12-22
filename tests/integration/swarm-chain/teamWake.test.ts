@@ -288,10 +288,12 @@ async function openHistory(scope: SwarmRunScope, members: { id: string; status: 
   return { record, saved: () => repo.getRunDetail(storageId), ledger: () => rebuildRunDetail(ledger.getByRun(storageId)), timestamp,
     /** Snapshots the timeline dropped at its cap. The ledger keeps every one. */
     pastTimelineCap(agentId: string, count: number) {
-      const { events } = repo.getRunDetail(storageId) ?? { events: [] };
+      const detail = repo.getRunDetail(storageId);
+      const member = detail?.agents.find(agent => agent.agentId === agentId);
+      if (!detail || !member) throw new Error('Missing saved Team member');
+      const { runId, ...payload } = member;
       for (let i = 0; i < count; i++) ledger.append({
-        runId: storageId, sessionId, seq: events.length + i, kind: 'agent_snapshot', agentId, recordedAt: timestamp,
-        payload: { agentId, name: 'explore', role: 'explore', status: 'running', startTime: timestamp },
+        runId, sessionId, seq: detail.events.length + i, kind: 'agent_snapshot', agentId, recordedAt: timestamp, payload,
       });
     } };
 }
