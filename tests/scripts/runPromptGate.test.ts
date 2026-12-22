@@ -1,3 +1,5 @@
+import { promptReceipt } from '../../scripts/lib/promptGateScope';
+import { checkPromptGateEvidence } from '../../scripts/check-prompt-gate-evidence';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -124,4 +126,23 @@ describe('prompt gate evidence producer', () => {
       realSmoke: { count: 10, passed: true },
     });
   });
+});
+
+it('isolates managed receipts and rejects copied receipts after evaluator or prompt changes', () => {
+  const root = createWorkspace();
+  fs.appendFileSync(path.join(root, 'scripts/lib/prompt-change-paths.sh'), 'PROMPT_RECEIPTS=1\n');
+  for (const file of ['scripts/run-prompt-gate.ts', 'scripts/lib/promptGateScope.ts', 'scripts/prompt-stale-scan.ts']) write(root, file, 'fixture');
+  const first = promptReceipt(root);
+  const result = run(root);
+  expect(result.status, result.output).toBe(0);
+  expect(checkPromptGateEvidence(root)).toEqual([]);
+  expect(fs.existsSync(path.join(root, EVIDENCE))).toBe(false);
+  write(root, 'scripts/prompt-stale-scan.ts', 'changed');
+  const second = promptReceipt(root);
+  expect(second).not.toBe(first);
+  fs.copyFileSync(path.join(root, first), path.join(root, second));
+  expect(checkPromptGateEvidence(root)).toContain('receipt evaluation key mismatch');
+  write(root, 'src/host/prompts/new.ts', 'new');
+  expect(promptReceipt(root)).not.toBe(second);
+  expect(checkPromptGateEvidence(root).join()).toContain('missing evidence');
 });

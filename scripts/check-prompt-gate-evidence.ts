@@ -130,6 +130,7 @@ export function checkPromptGateEvidence(root: string): string[] {
 
 function changedForThisGate(root: string, baseRef: string): boolean {
   const scope = loadPromptChangePaths(root);
+  if (scope.receipts) return true;
   return changedFiles(root, baseRef).some((file) => (
     isPromptInputPath(file, scope)
     || file.startsWith('docs/eval/prompt-receipts/')
@@ -151,6 +152,10 @@ function parseArgs(argv: string[]): { root: string; baseRef?: string } {
 
 function main(): void {
   const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === '--receipt-path') {
+    console.log(promptReceipt(process.cwd()));
+    return;
+  }
   const publish = args.includes('--export-current');
   const { root, baseRef } = parseArgs(args.filter(arg => arg !== '--export-current'));
   if (!publish && baseRef && !changedForThisGate(root, baseRef)) {
