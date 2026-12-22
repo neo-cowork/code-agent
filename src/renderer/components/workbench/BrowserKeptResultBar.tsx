@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
+import { extractBrowserHostname } from '../../utils/browserAddressDisplay';
 import { useI18n } from '../../hooks/useI18n';
 import { Button, Modal } from '../primitives';
 import { useSurfaceExecutionStore } from '../../stores/surfaceExecutionStore';
@@ -171,6 +172,8 @@ export const BrowserKeptResultBar: React.FC<BrowserKeptResultBarProps> = ({
   const openedLivePage = kept.state === openedState && (kept.state === 'kept' || pageRunning);
   if (turnActive || openedLivePage || kept.state === 'none' || kept.reason === 'takeover') return null;
 
+  const host = extractBrowserHostname(kept.url);
+  const label = kept.title?.trim() || (host ? formatTemplate(copy.pageOnSite, { host }) : copy.untitledPage);
   const closedHint = kept.state === 'closed' && reopenMode === 'snapshot'
     ? copy.keptClosedSnapshotHint
     : copy.keptClosedHint;
@@ -192,8 +195,8 @@ export const BrowserKeptResultBar: React.FC<BrowserKeptResultBarProps> = ({
         <ExternalLink className="h-3.5 w-3.5 shrink-0 text-badge-info" />
         {kept.state === 'kept' ? copy.keptTitle : copy.closedTitle}
       </div>
-      <div className="max-w-full truncate text-[11px] text-zinc-400" title={kept.url ?? undefined}>
-        {kept.title || kept.url}
+      <div className="max-w-full truncate text-[11px] text-zinc-400" title={label}>
+        {label}
       </div>
       <div className="max-w-full text-[11px] leading-relaxed text-zinc-500" data-testid="browser-kept-result-hint">
         {kept.state === 'kept' ? copy.keptHint : closedHint}
