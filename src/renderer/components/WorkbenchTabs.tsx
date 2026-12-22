@@ -47,6 +47,7 @@ import { RailTabShell } from './composites/RailTabShell';
 import { IconButton } from './primitives/IconButton';
 import { artifactFollowKey, useArtifactFollowStore } from '../stores/artifactFollowStore';
 import { useSessionAgentRows } from '../hooks/useSessionAgentRows';
+import { usePendingTeamLaunch } from '../hooks/useTeamRecord';
 import { useRightPanelTabsStore } from '../stores/rightPanelTabsStore';
 import { toolScreenshotDisplayName } from '../utils/toolScreenshotLabel';
 
@@ -249,7 +250,8 @@ export const WorkbenchTabs: React.FC<{ children?: React.ReactNode; focusable?: b
   const setWorkbenchFocused = useWorkbenchFocusStore((s) => s.setWorkbenchFocused);
   const currentSessionId = useSessionStore((s) => s.currentSessionId);
   const { rows: expertRows } = useSessionAgentRows(currentSessionId);
-  const hasExperts = expertRows.length > 0;
+  const pendingLaunch = usePendingTeamLaunch(currentSessionId);
+  const hasExperts = expertRows.length > 0 || Boolean(pendingLaunch);
   const artifactFollowEntries = useArtifactFollowStore((s) => s.entries);
   const clearArtifactFollowAttention = useArtifactFollowStore((s) => s.clearAttention);
   // 二期 N2：浏览器页签动态显示当前页标题（无页面回落「浏览器」）。

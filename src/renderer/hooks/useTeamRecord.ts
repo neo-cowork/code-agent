@@ -3,13 +3,20 @@ import type { Translations } from '../i18n';
 import { teamProgress } from '../utils/teamProgress';
 import { useEffect, useRef, useState } from 'react';
 import { getSwarmRunScopeKey, parseScopedSwarmMessageId, parseSwarmTraceStorageId } from '@shared/contract/swarm';
-import type { TeamPost } from '@shared/contract/teamRecord';
+import type { TeamMemberModel, TeamPost } from '@shared/contract/teamRecord';
 import { IPC_CHANNELS } from '@shared/ipc';
 import ipcService from '../services/ipcService';
 import { useSwarmStore } from '../stores/swarmStore';
 
-export function isTaskTeamRun(runId: string) {
+function isTaskTeamRun(runId: string) {
   return /^team_[a-f0-9]{32}$/.test(runId);
+}
+
+/** A Task Team waiting for its launch approval has no members yet, so this is its only trace. */
+export function usePendingTeamLaunch(sessionId: string | null) {
+  return useSwarmStore(state => state.launchRequests?.find(request =>
+    request.status === 'pending' && request.sessionId === sessionId && request.runId === state.activeRunId
+    && request.treeId === state.activeTreeId && isTaskTeamRun(request.runId)));
 }
 
 export function taskTeamScope(session: string | null, storageId?: string) {
@@ -21,6 +28,7 @@ export function taskTeamScope(session: string | null, storageId?: string) {
 interface Snapshot {
   key: string;
   posts: TeamPost[];
+  models: TeamMemberModel[];
   incomplete: boolean;
   failed: boolean;
 }
@@ -48,6 +56,7 @@ export function useTeamRecord(session: string | null, storageId: string | undefi
         let after = cursor;
         let next = cursor ? new Map(committed) : new Map<number, TeamPost>();
         let incomplete = false;
+        let models: TeamMemberModel[] = [];
         for (;;) {
           const page = await ipcService.invoke(IPC_CHANNELS.SWARM_GET_TEAM_RECORD, { ...target, after });
           if (disposed) return;
@@ -62,6 +71,7 @@ export function useTeamRecord(session: string | null, storageId: string | undefi
             if (!origin || getSwarmRunScopeKey(origin.scope) !== key) { incomplete = true; continue; }
             next.set(post.seq, post);
           }
+          models = page.models;
           if (page.hasMore && page.nextAfter <= after) throw new Error('TEAM_PAGE_STALLED');
           after = page.nextAfter;
           if (!page.hasMore) break;
@@ -71,10 +81,11 @@ export function useTeamRecord(session: string | null, storageId: string | undefi
         cursor = incomplete ? 0 : after;
         const posts = [...next.values()].sort((a, b) => a.seq - b.seq);
         setSnapshot(old => old?.key === key && !old.failed && !incomplete && !old.incomplete
-          && old.posts.length === posts.length ? old : { key, posts, incomplete, failed: false });
-
+          && old.posts.length === posts.length && JSON.stringify(old.models) === JSON.stringify(models)
+          ? old : { key, posts, models, incomplete, failed: false });
       } catch {
-        if (!disposed) setSnapshot(old => ({ key, posts: old?.key === key ? old.posts : [], incomplete: true, failed: true }));
+        if (!disposed) setSnapshot(old => ({ key, posts: old?.key === key ? old.posts : [],
+          models: old?.key === key ? old.models : [], incomplete: true, failed: true }));
       } finally {
         busy = false;
         if (dirty && !disposed) { dirty = false; void read(); }
