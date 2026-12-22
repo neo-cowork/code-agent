@@ -188,7 +188,10 @@ it('refreshes blockers without posts and drops old notices on resume', async () 
 
 it.each(['en', 'zh'] as const)('preserves the target and update details without exposing identifiers in %s', async language => {
   storeState.language = language;
-  const base = { taskId: 'private-id' };
+  const base = {
+    taskId: 'private-id',
+    preview: { type: 'generic' as const, summary: 'task_update', diff: 'taskId: private-id' },
+  };
   const request: PermissionRequest = { id: 'first', sessionId, tool: 'task_update', agentId: 'Review',
     type: 'file_write', timestamp: 1, details: { ...base, description: 'Compare medians' } };
   const deletion = { ...request, id: 'second', details: { ...base, status: 'deleted' } };
@@ -201,7 +204,13 @@ it.each(['en', 'zh'] as const)('preserves the target and update details without 
   fireEvent.click(screen.getByText(text => text.includes(target) && text.includes('Weekly brief')));
   expect(card()).toContain(target);
   expect(card()).toContain('Weekly brief');
-  expect(card()).not.toMatch(/private-id|deleted/);
+  expect(card()).not.toMatch(/task_update|private-id|deleted/);
+  const blocked = { ...base, status: 'blocked', blockedReason: 'Awaiting source data', addBlockedBy: ['other-id'] };
+  storeState.queuedPermissionRequests[sessionId] = [{ ...request, details: blocked }];
+  view.rerender(<DecisionSlot />);
+  expect(card()).toContain('Awaiting source data');
+  expect(card()).toContain(language === 'en' ? 'Task title unavailable' : '未找到任务标题');
+  expect(card()).not.toMatch(/private-id|other-id/);
   const update = { ...base, subject: 'Checked report', completionEvidence: 'Checked both files', owner: 'Appendix', status: 'completed' };
   storeState.queuedPermissionRequests[sessionId] = [{ ...request, details: { ...update } }];
   view.rerender(<DecisionSlot />);
