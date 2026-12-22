@@ -262,3 +262,4 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 - 2026-12-21 / N-P3-1220-REALRUN-B2-RETRY-DB-1-JS-629640-SYSTEMIC / 只调整标题和响应片段持久化，不改变模型请求。重录 8 会话 17 轮并自验通过，差异仅为跨日日期、周历及派生哈希。保留原快照，回放通过。
 - 2026-12-21 / N-FIX-WRITE-COPY-HISTORY-TRUNCATED-CLAIMS-IDENTICAL / 重录 8 条会话 17 轮，自验通过，快照零差异。write-file 和 read-then-write 回放的 Write 正文均为 34 字符，未触发历史摘要。超过阈值的请求变化由 messageBuild.microcompact.test.ts 的 544 字符用例覆盖。
 - 2026-12-21 / N-FIX-COMPACTED-RECALL-FALSE-DENIAL-GOAL-LIMIT / 自动压缩后的原文检索提示和当前会话工具预载有变化。合并主干后运行 npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮并自验通过，现有语料未触发该路径，请求快照无差异。压缩场景由 contextAssembly.originalRecall.test.ts 和 compactedChatRecall.mjs 覆盖。
+- 2026-12-21 / N-PTC-00 / 修正响应后的程序化工具诊断。npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮，自验通过，快照零差异。四个入口的本地供应商请求体也与改前逐项一致。
