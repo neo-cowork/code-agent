@@ -10,6 +10,16 @@ function run(argv) {
   if (!app.running()) return JSON.stringify({ status: 'stopped' });
 
   function name(item) { return item.name(); }
+  function readCell(cell) {
+    var value = cell.value();
+    if (Object.prototype.toString.call(value) !== '[object Date]') return value;
+    // Keep the local calendar day and the instant, even at a DST boundary.
+    var offset = -value.getTimezoneOffset();
+    var local = new Date(value.getTime() + offset * 60000);
+    var minutes = Math.abs(offset);
+    return local.toISOString().slice(0, -1) + (offset < 0 ? '-' : '+') +
+      ('0' + Math.floor(minutes / 60)).slice(-2) + ':' + ('0' + minutes % 60).slice(-2);
+  }
   function select(items, wanted) {
     var matches = wanted === undefined ? items : items.filter(function (item) { return name(item) === wanted; });
     return matches.length === 1 ? matches[0] : null;
@@ -47,7 +57,7 @@ function run(argv) {
       var row = [];
       for (var c = box.left; c <= box.right; c++) {
         var cell = table.rows[r - 1].cells[c - 1];
-        if (p.operation === 'read') row.push(cell.value());
+        if (p.operation === 'read') row.push(readCell(cell));
         else cell.value = p.data[r - box.top][c - box.left];
       }
       if (p.operation === 'read') data.push(row);

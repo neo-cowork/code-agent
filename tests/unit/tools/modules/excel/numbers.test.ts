@@ -118,6 +118,22 @@ describe('Numbers through ExcelAutomate automate', () => {
     expect(read.ok && JSON.parse(read.output)).toEqual({ data: values });
   });
 
+  it('preserves local dates across month boundaries and includes the cell date offset', async () => {
+    const original = values[0];
+    values[0] = [
+      Object.assign(new Date('2026-12-01T00:00:00+08:00'), { getTimezoneOffset: () => -480 }),
+      Object.assign(new Date('2026-11-30T23:15:00-03:30'), { getTimezoneOffset: () => 210 }),
+    ];
+    try {
+      const read = await call('read', { range: 'A1:B1' });
+      expect(read.ok && JSON.parse(read.output)).toEqual({
+        data: [['2026-12-01T00:00:00.000+08:00', '2026-11-30T23:15:00.000-03:30']],
+      });
+    } finally {
+      values[0] = original;
+    }
+  });
+
   it('keeps script bytes identical and payload only in JSON argv', async () => {
     const baseline = await call('list_documents');
     expect(baseline.ok).toBe(true);
