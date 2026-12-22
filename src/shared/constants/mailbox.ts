@@ -93,6 +93,16 @@ export const MAIL_APP_SYNC = {
   MIN_INTERVAL_MS: 120_000,
   /** Longest the sync script may run before it is stopped and counted as a timeout. */
   COMMAND_TIMEOUT_MS: 15_000,
+  /**
+   * Only when a fetch is unconfirmed, use the newest message age to choose the notice. The stale
+   * notice copy says "over a day" (CRON_MAIL_SYNC_STALE_NOTICE, renderer cronMailSync.staleNotice).
+   */
+  STALE_AFTER_MS: 24 * 60 * 60 * 1_000,
+  /**
+   * Longest the read of Mail's own sync log (`log show`, about 3 s) may take; past it there is no
+   * evidence that Mail compared the inbox with the server, and the refresh is not confirmed.
+   */
+  SYNC_LOG_TIMEOUT_MS: 10_000,
 } as const;
 
 /** Sent with the IMAP ID command. NetEase 163 rejects SELECT INBOX without it. */

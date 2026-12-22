@@ -1,5 +1,5 @@
 import React from 'react';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Browser, Page } from 'playwright';
@@ -62,10 +62,13 @@ describe('MessageContent ordered-list marker width', () => {
     let cacheDir: string;
 
     async function layout(markup: string): Promise<void> {
+      // CSS only: Vite's close() does not wait for an in-flight dependency pre-bundle,
+      // so deleting cacheDir would race with it. Keep pre-bundling off.
       vite ??= await createServer({
-        configFile: 'vite.config.ts',
+        configFile: false,
         root: 'src/renderer',
         cacheDir,
+        optimizeDeps: { noDiscovery: true },
         server: { host: '127.0.0.1', port: 0, strictPort: false },
         logLevel: 'error',
       });
@@ -84,6 +87,7 @@ describe('MessageContent ordered-list marker width', () => {
         { waitUntil: 'networkidle' },
       );
       await waitForGlobalCss(page!);
+      expect(readdirSync(cacheDir).filter((entry) => entry.startsWith('deps'))).toEqual([]);
     }
 
     beforeAll(async () => {
