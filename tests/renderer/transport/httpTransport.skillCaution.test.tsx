@@ -134,6 +134,13 @@ describe('httpTransport keeps the skill caution confirmation envelope intact', (
     window.codeAgentAPI = undefined;
   });
 
+  it('preserves the trial refusal for the draft card', async () => {
+    const refusal = { success: false, error: 'DEMO_TRIAL_REQUIRED' };
+    globalThis.fetch = vi.fn(async () => jsonResponse(refusal)) as unknown as typeof fetch;
+    const api = createHttpCodeAgentAPI(new URL(LOCAL_ZIP_URL).origin);
+    expect(await api.invoke(SKILL_CHANNELS.DRAFT_CONFIRM, 'sample')).toEqual(refusal);
+  });
+
   it('a confirmation-required answer (200 + success:false + code) survives the transport', async () => {
     const wireJson = await realConfirmationRequiredJson();
     expect(wireJson).toMatchObject({ success: false, code: 'SKILL_CAUTION_CONFIRMATION_REQUIRED' });
