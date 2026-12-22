@@ -27,3 +27,16 @@ export type DemoSkill = {
   draft?: DemoDraft;
   last?: DemoRunState;
 };
+
+export interface RoutinePreview {
+  skills: DemoSkill[];
+  folder: string;
+  site: string;
+  next: number;
+  timezone: string;
+  week: string[];
+  revision: string;
+  replace?: string;
+  job?: import('./cron').CronJobDefinition;
+  last?: string;
+}

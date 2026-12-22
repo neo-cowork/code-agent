@@ -1,0 +1,26 @@
+export const routineCopy = {
+  zh: {
+    offer: '交给专家定期做', save: '开始定期做', edit: '编辑', revoke: '收回权限',
+    notice: '使用这台电脑上该网站的登录状态。每次发送前都会请你确认。',
+    role: '专家', empty: '请先在专家页创建一位专家。', steps: '示范步骤', folderLabel: '保存到',
+    weekly: '每周', weekdays: '工作日', daily: '每天', next: '下次运行', week: '上周',
+    replace: '将替换这位专家在该网站的原任务。原步骤将停止运行。', failed: '请检查步骤、专家、时间和保存文件夹。',
+    revoked: '已收回权限，任务已停止。', changed: '步骤已更改，请重新选择示范。', disabled: '示范技能已停用或移除。',
+    folder: '找不到保存文件夹。', expert: '找不到这位专家。', stopped: '任务已停止。', login: '请重新登录网站后恢复任务。',
+    ready: (name: string, count: number) => name + ' 已保存，' + (count ? count + ' 行。' : '没有记录。'),
+    missing: '本次未能生成新表。', refused: '未发送。', sent: '已发送。', unknown: '请核实是否已送达。',
+    busy: '这组步骤正在运行，本次未重复执行。', duplicate: '这个时间的任务已经执行过。',
+  },
+  en: {
+    offer: 'Hand to an expert', save: 'Start routine', edit: 'Edit', revoke: 'Revoke access',
+    notice: 'Uses this site’s sign-in on this computer. Every send requires your confirmation.',
+    role: 'Expert', empty: 'Create an expert on the Experts page first.', steps: 'Demonstration', folderLabel: 'Save to',
+    weekly: 'Weekly', weekdays: 'Weekdays', daily: 'Daily', next: 'Next run', week: 'Last week',
+    replace: 'Replaces this expert’s routine on this site. The old steps will stop running.', failed: 'Check the steps, expert, time and destination folder.',
+    revoked: 'Access revoked. The routine has stopped.', changed: 'Steps changed. Select a demonstration again.', disabled: 'The skill was disabled or removed.',
+    folder: 'Destination folder missing.', expert: 'Expert no longer available.', stopped: 'Routine stopped.', login: 'Sign in again to resume this routine.',
+    ready: (name: string, count: number) => name + ' saved with ' + (count ? count + ' rows.' : 'no records.'),
+    missing: 'No new table was produced.', refused: 'Not sent.', sent: 'Sent.', unknown: 'Check whether the send succeeded.',
+    busy: 'These steps are already running. This run was skipped.', duplicate: 'This occurrence already ran.',
+  },
+};

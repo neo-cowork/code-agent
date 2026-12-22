@@ -78,6 +78,11 @@ function runHandler(action: RunAction) {
 }
 
 export const demoRoutes = {
+  demoRoutine: async ({ getUserBrowserLinks }: Context, payload: unknown) => {
+    const { routineRequest } = await import('./demoRoutine');
+    const links = getUserBrowserLinks() as Partial<UserBrowserLinkService>;
+    return routineRequest(payload, id => links.demoStartUrl?.(id));
+  },
   demoSkills: runHandler('demoSkills'),
   demoRun: runHandler('demoRun'),
   demoRunState: runHandler('demoRunState'),
