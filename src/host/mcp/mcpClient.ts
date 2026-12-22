@@ -547,7 +547,10 @@ export class MCPClient extends EventEmitter {
           state.error = undefined;
         } else if (!options?.enableSignal) {
           state.status = 'error';
-          state.error = formatMcpConnectionError(error);
+          // Silent invalid_grant sets a more specific error before the SDK defers authorization.
+          if (state.error !== MCP_REFRESH_REJECTED_ERROR) {
+            state.error = formatMcpConnectionError(error);
+          }
         }
       }
       throw error;
