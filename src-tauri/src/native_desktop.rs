@@ -1088,9 +1088,59 @@ fn parse_numeric_value(haystack: &str, key: &str) -> Option<u64> {
         })
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn session_or_default(
+    result: Result<SessionSnapshot, String>,
+    previous: &Mutex<Option<String>>,
+    warn: impl FnOnce(&str),
+) -> SessionSnapshot {
+    let mut last = previous.lock().unwrap_or_else(|error| error.into_inner());
+    match result {
+        Ok(session) => {
+            *last = None;
+            session
+        }
+        Err(reason) => {
+            if last.as_ref() != Some(&reason) {
+                warn(&reason);
+                *last = Some(reason);
+            }
+            SessionSnapshot::default()
+        }
+    }
+}
+
+#[test]
+fn session_warnings_follow_failure_changes() {
+    let previous = Mutex::new(None);
+    let mut warnings = Vec::new();
+    let console = || probe_session("Finder", |_| Err("ioreg failed".into()));
+    let idle = || probe_session("Finder", |args| match args[0] {
+        "-n" => Ok(String::new()),
+        _ => Err("ioreg failed".into()),
+    });
+    for result in [console(), console(), idle(), idle(), Ok(SessionSnapshot::default()), idle()] {
+        session_or_default(result, &previous, |reason| warnings.push(reason.to_owned()));
+    }
+    assert_eq!(warnings, [
+        "console state: ioreg failed",
+        "idle time: ioreg failed",
+        "idle time: ioreg failed",
+    ]);
+}
+
 fn session_snapshot(app_name: &str) -> Result<SessionSnapshot, String> {
-    let console_output = run_command("ioreg", &["-n", "Root", "-d1"])?;
-    let idle_output = run_command("ioreg", &["-c", "IOHIDSystem"])?;
+    probe_session(app_name, |args| run_command("ioreg", args))
+}
+
+fn probe_session(
+    app_name: &str,
+    ioreg: impl Fn(&[&str]) -> Result<String, String>,
+) -> Result<SessionSnapshot, String> {
+    let console_output = ioreg(&["-n", "Root", "-d1"])
+        .map_err(|error| format!("console state: {error}"))?;
+    let idle_output = ioreg(&["-c", "IOHIDSystem"])
+        .map_err(|error| format!("idle time: {error}"))?;
 
     let on_console = parse_bool_marker(&console_output, "kCGSSessionOnConsoleKey");
     let login_done = parse_bool_marker(&console_output, "kCGSessionLoginDoneKey");
@@ -1485,6 +1535,7 @@ fn cleanup_native_desktop_storage(
 // 返回 Err 走调用方既有降级（IPC 报不支持 / 采集循环跳过），与本文件截图函数同风格
 #[cfg(not(target_os = "macos"))]
 fn capture_frontmost_context_snapshot(
+    _app: &AppHandle,
     _include_document_path: bool,
 ) -> Result<FrontmostContextSnapshot, String> {
     Err("Desktop activity capture is only implemented on macOS.".to_string())
@@ -1492,6 +1543,7 @@ fn capture_frontmost_context_snapshot(
 
 #[cfg(target_os = "macos")]
 fn capture_frontmost_context_snapshot(
+    app: &AppHandle,
     include_document_path: bool,
 ) -> Result<FrontmostContextSnapshot, String> {
     let (app_name, bundle_id, window_title) = frontmost_app_triplet()?;
@@ -1504,7 +1556,10 @@ fn capture_frontmost_context_snapshot(
     } else {
         None
     };
-    let session = session_snapshot(&app_name).unwrap_or_default();
+    static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
+    let session = session_or_default(session_snapshot(&app_name), &LAST_FAILURE, |reason| {
+        crate::log_shell_line(app, "warn", "desktop-session-probe-failed", reason);
+    });
     let power = power_snapshot().unwrap_or_default();
 
     Ok(FrontmostContextSnapshot {
@@ -1977,8 +2032,8 @@ pub async fn desktop_get_permission_status() -> Result<NativePermissionSnapshot,
 }
 
 #[tauri::command]
-pub async fn desktop_get_frontmost_context() -> Result<FrontmostContextSnapshot, String> {
-    capture_frontmost_context_snapshot(false)
+pub async fn desktop_get_frontmost_context(app: AppHandle) -> Result<FrontmostContextSnapshot, String> {
+    capture_frontmost_context_snapshot(&app, false)
 }
 
 #[tauri::command]
@@ -2108,7 +2163,7 @@ pub fn desktop_start_collector(
                 }
             }
 
-            let snapshot = match capture_frontmost_context_snapshot(true) {
+            let snapshot = match capture_frontmost_context_snapshot(&app, true) {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
                     if let Ok(mut shared) = shared.lock() {
