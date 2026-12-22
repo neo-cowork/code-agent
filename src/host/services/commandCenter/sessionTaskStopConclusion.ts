@@ -14,9 +14,11 @@ import type { MessageMetadata } from '../../../shared/contract';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 import { formatBackgroundTaskStop } from '../../../shared/i18n/backgroundTaskStop';
 import { describeSubagentStopReason } from '../../agent/subagentFailureReason';
-import { formatSessionTaskDeliveryFailure, isSessionTaskCommandFailedDetail } from '../../../shared/constants/sessionCommandCenter';
+import { formatSessionTaskCancelledClosing, formatSessionTaskDeliveryFailure, isSessionTaskCommandFailedDetail } from '../../../shared/constants/sessionCommandCenter';
+import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../shared/i18n/sessionTaskClosingCopy';
+import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 
-type StoppedTaskStatus = 'completed' | 'failed';
+type StoppedTaskStatus = 'completed' | 'failed' | 'cancelled';
 
 interface StoppedTaskOutcome {
   status: StoppedTaskStatus;
@@ -24,6 +26,16 @@ interface StoppedTaskOutcome {
   /** 没做完就停下时给用户看的那一句（确定性、不依赖模型转述）；正常结束为 undefined。 */
   notice?: string;
   kind?: Exclude<NonNullable<MessageMetadata['backgroundTaskStopped']>['kind'], 'cancelled'>;
+}
+
+const CANCELLED_MARKER_RE = /^\[(?:cancelled|approval-withdrawn)\]$/i;
+const INTERRUPTED_RESIDUE_RE = /\[(?:连接中断[^\]]*|未完成\s*[—-][^\]]*|已被新消息打断)\]\s*$/;
+
+function stripUnverifiedLead(text: string): string {
+  for (const lead of Object.values(SESSION_TASK_UNVERIFIED_REPORT_LEAD)) {
+    if (text.startsWith(lead)) return text.slice(lead.length).trim();
+  }
+  return text;
 }
 
 /** 结论开头就承认没做成的措辞（封闭列表）。只认第一行行首，正文后面再出现不算。 */
@@ -96,6 +108,20 @@ export function resolveStoppedTaskOutcome(input: {
     if (!detail) {
       const notice = formatBackgroundTaskStop({ lastPage: input.lastUrl });
       return { status: 'failed', detail: notice, notice, kind: 'no_conclusion' };
+    }
+    const unwrapped = stripUnverifiedLead(detail);
+    if (CANCELLED_MARKER_RE.test(unwrapped)) {
+      return { status: 'cancelled', detail: formatSessionTaskCancelledClosing(resolveSessionTaskResultLocale()) };
+    }
+    if (INTERRUPTED_RESIDUE_RE.test(unwrapped)) {
+      const plain = toPlainText(unwrapped.replace(INTERRUPTED_RESIDUE_RE, '').trim());
+      const head = formatBackgroundTaskStop({ lastPage: input.lastUrl });
+      return {
+        status: 'failed',
+        detail: plain ? `${head}\n\n${plain}` : head,
+        notice: head,
+        kind: 'error',
+      };
     }
     if (opensWithUnfinished(detail)) {
       // notice → task.stopped.content → 对话里的红色失败块（只放首行）；detail → [任务结果] 行 / 查看详情（全文）。

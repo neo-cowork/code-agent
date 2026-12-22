@@ -294,4 +294,53 @@ describe('SessionManager telemetry user prompt backfill', () => {
       }),
     }]);
   });
+
+  it('NEO-087: never backfills delegated-task or background-wake internal prompts into user bubbles', async () => {
+    const delegatedPrompt =
+      '请在 /Users/tester/Downloads/work/MIX-06 完成原创「珊瑚快递」试玩包，包含 Playwright 录屏与文件校验。';
+    const telemetryScrubbedPrompt =
+      '请在 ~/Downloads/work/MIX-06 完成原创「珊瑚快递」试玩包，包含 Playwright 录屏与文件校验。';
+    const metaRow = {
+      content: delegatedPrompt,
+      timestamp: 1_797_930_211_175,
+      is_meta: 1,
+      metadata: JSON.stringify({ relayedInput: { source: 'delegated-task', taskId: 'task-1' } }),
+    };
+    existingRows.push(metaRow as unknown as { content: string; timestamp?: number });
+    telemetryRows.push(
+      {
+        id: 'turn-delegated-isolated-home',
+        user_prompt: telemetryScrubbedPrompt,
+        // >60s gap between relayed meta persistence and delegated turn start (real MIX-06 was 70.5s)
+        start_time: 1_797_930_281_662,
+      },
+      {
+        id: 'turn-delegated-wrapped',
+        user_prompt: '<drafted_task_plan>\nBuild demo.mp4\n</drafted_task_plan>',
+        start_time: 1_797_930_290_000,
+      },
+      {
+        id: 'turn-background-wake',
+        user_prompt: '后台任务 珊瑚快递 已完成，结果摘要：尚未生成任何文件。',
+        start_time: 1_797_930_298_842,
+      },
+      {
+        id: 'turn-explicit-delegation-source',
+        user_prompt: '一段带 turn_source=delegation 的内部委派提示词',
+        start_time: 1_797_930_305_000,
+        turn_source: 'delegation',
+      } as unknown as { id: string; user_prompt: string; start_time: number },
+    );
+
+    // Even when authoritativeMessages from ledger omits is_meta rows, DB is_meta rows still block backfill
+    await expect(backfill('session-mix-06', [{
+      id: 'u-visible',
+      role: 'user',
+      content: '给海洋科普日做一套原创「珊瑚快递」试玩包。',
+      timestamp: 1_797_930_155_145,
+    }])).resolves.toBe(0);
+
+    expect(dbMock.addMessage).not.toHaveBeenCalled();
+    expect(insertedMessages).toHaveLength(0);
+  });
 });

@@ -587,4 +587,49 @@ describe('RunFinalizer 失败事件', () => {
     }));
     expect(buildCompletionSummaryRecord).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }));
   });
+
+  it('NEO-004: failed multi-file creative task lists every unverified deliverable even without the magic word 逐件', async () => {
+    const events: AgentEvent[] = [];
+    const persisted: Array<{ role: string; content: string }> = [];
+    const finalizer = new RunFinalizer({
+      sessionId: 'sess-mix-06-failed',
+      workingDirectory: '/tmp/nonexistent-mix-06-dir',
+      onEvent: (event: AgentEvent) => events.push(event),
+      modelConfig: { provider: 'openai', model: 'step-canvas-internal' },
+      messages: [
+        {
+          id: 'u1',
+          role: 'user',
+          content: '给海洋科普日做试玩包：离线 reef.html、8 秒无声视频 demo.mp4、两页中文 rules.pptx。',
+          timestamp: 1,
+        },
+      ],
+      maxIterations: 10,
+      stats: { traceId: 't-mix-06', totalInputTokens: 0, totalOutputTokens: 0, queueDiagnostic: vi.fn() },
+      control: { isCancelled: false, isInterrupted: false },
+      circuitBreaker: { isTripped: () => false, reset: vi.fn() },
+      turn: { currentTurnId: null },
+      nudgeManager: { getModifiedFiles: () => new Set(), getModifiedFilesSince: () => [] },
+    } as never);
+    finalizer.setModules(
+      {
+        generateId: () => 'msg-mix-06-summary',
+        addAndPersistMessage: vi.fn(async (msg: { role: string; content: string }) => { persisted.push(msg); }),
+      } as never,
+      { runPostRun: vi.fn(), runSessionEndLearning: vi.fn(async () => undefined) } as never,
+    );
+
+    await finalizer.finalizeRun(
+      1,
+      '给海洋科普日做试玩包：离线 reef.html、8 秒无声视频 demo.mp4、两页中文 rules.pptx。',
+      { endTrace: vi.fn(), flush: vi.fn(async () => undefined) } as never,
+      1,
+      { status: 'failed', error: new Error('stream inactivity timeout') },
+    ).catch(() => undefined);
+
+    const summaryMsg = persisted.find((msg) => msg.role === 'assistant');
+    expect(summaryMsg?.content).toContain('- reef.html · 未核实');
+    expect(summaryMsg?.content).toContain('- demo.mp4 · 未核实');
+    expect(summaryMsg?.content).toContain('- rules.pptx · 未核实');
+  });
 });

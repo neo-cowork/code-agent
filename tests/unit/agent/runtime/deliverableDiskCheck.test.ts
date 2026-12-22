@@ -1107,3 +1107,78 @@ it('distinguishes populated pending-action headings from empty presentation plac
     expect(check.missing.map(m => m.kind)).toEqual(item === '餐费等待报价' ? [] : ['placeholder']);
   }
 });
+
+it('NEO-061: generalizes populated pending-action headings such as 待确认/待补充/TODO when followed by substantive items', async () => {
+  const { default: JSZip } = await import('jszip');
+  mkdirSync(workRoot, { recursive: true });
+  const resolved = path.join(workRoot, 'pending-general.pptx');
+  for (const heading of ['待办 / 待补充', '待确认 / 待定', 'TODO / 待办']) {
+    const zip = new JSZip();
+    zip.file('ppt/slides/slide1.xml', `<a:t>${heading}</a:t><a:t>场地预约安排与餐费报价确认</a:t>`);
+    writeFileSync(resolved, await zip.generateAsync({ type: 'nodebuffer' }));
+    const check = await checkDeliverablesOnDisk([{ claimed: 'pending-general.pptx', resolved, source: 'declared' }], workRoot, { messages: [message({})] });
+    expect(check.missing).toEqual([]);
+  }
+});
+
+it('NEO-013: flags none_produced when a video (.mp4) is requested but only a build script is written', async () => {
+  mkdirSync(workRoot, { recursive: true });
+  const scriptPath = path.join(workRoot, 'build_video.py');
+  writeFileSync(scriptPath, 'print("encode")');
+  const runMessages = [
+    message({ role: 'user', content: '制作一段 5 秒 H.264 短片 moon.mp4，展示月升动画。' }),
+    message({
+      role: 'assistant',
+      content: '',
+      toolCalls: [{ id: 'tc-script', name: 'Write', arguments: { file_path: scriptPath, content: 'print("encode")' } }],
+    }),
+    message({
+      role: 'tool',
+      content: '',
+      toolResults: [{ toolCallId: 'tc-script', success: true, output: 'ok', metadata: { filePath: scriptPath } }],
+    }),
+  ];
+  const gate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: runMessages,
+    finalText: '脚本已写好，尚未编码。',
+    repairsUsed: 0,
+  });
+  expect(gate.action).toBe('repair');
+  expect(gate.missing.some((item) => item.kind === 'none_produced' && item.requestedFormat === 'video')).toBe(true);
+});
+
+it('NEO-090: does not accept substitute moon.svg + script as satisfying moon.png, moon.mp4, game.html', async () => {
+  mkdirSync(workRoot, { recursive: true });
+  const svgPath = path.join(workRoot, 'moon.svg');
+  const scriptPath = path.join(workRoot, 'inspect_assets.py');
+  writeFileSync(svgPath, '<svg width="800" height="600"></svg>');
+  writeFileSync(scriptPath, 'print("check")');
+  const runMessages = [
+    message({ role: 'user', content: '制作三件作品：800×600 插画 moon.png、5 秒短片 moon.mp4 和离线小游戏 game.html。' }),
+    message({
+      role: 'assistant',
+      content: '',
+      toolCalls: [
+        { id: 'tc-svg', name: 'Write', arguments: { file_path: svgPath, content: '<svg/>' } },
+        { id: 'tc-py', name: 'Write', arguments: { file_path: scriptPath, content: 'print(1)' } },
+      ],
+    }),
+    message({
+      role: 'tool',
+      content: '',
+      toolResults: [
+        { toolCallId: 'tc-svg', success: true, output: 'ok', metadata: { filePath: svgPath } },
+        { toolCallId: 'tc-py', success: true, output: 'ok', metadata: { filePath: scriptPath } },
+      ],
+    }),
+  ];
+  const gate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: runMessages,
+    finalText: '先交付了矢量源文件与检查脚本。',
+    repairsUsed: 0,
+  });
+  expect(gate.action).toBe('repair');
+  expect(gate.missing.length).toBeGreaterThan(0);
+});

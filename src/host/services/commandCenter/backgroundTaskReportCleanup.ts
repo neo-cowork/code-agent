@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeliverableArtifact } from '../../../shared/contract/artifactRoleRegistry';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
+import { isSubstituteOrProcessFileForRequest } from '../../agent/runtime/requestedOutputs';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { delegatedOriginalUserRequest, isDelegatedTaskPrompt } from './delegationGuidance';
 
@@ -332,7 +333,11 @@ export function collectBackgroundTaskDeliverables(
   artifacts: readonly NormalizedToolArtifactMeta[] | undefined,
   task: { id?: string; prompt: string; options?: { browserShellDetourUserPrompt?: string } },
 ): NormalizedToolArtifactMeta[] {
-  return filterBackgroundTaskDeliverables(artifacts, shouldKeepBackgroundTaskScreenshots(task));
+  return filterBackgroundTaskDeliverables(
+    artifacts,
+    shouldKeepBackgroundTaskScreenshots(task),
+    extractOriginalUserRequest(task),
+  );
 }
 
 export function prepareSettledBackgroundTaskReport(
@@ -442,12 +447,17 @@ function filterBackgroundTaskDeliverables<
     path?: string;
     metadata?: Record<string, unknown>;
   },
->(artifacts: readonly T[] | undefined, keepScreenshots: boolean): T[] {
+>(artifacts: readonly T[] | undefined, keepScreenshots: boolean, originalUserRequest?: string): T[] {
   if (!artifacts?.length) return [];
-  const adjusted = keepScreenshots
-    ? artifacts
-    : artifacts.map((artifact) => (
-        isBrowserOrComputerScreenshotArtifact(artifact) ? { ...artifact, role: 'material' } : artifact
-      ));
+  const adjusted = artifacts.map((artifact) => {
+    if (!keepScreenshots && isBrowserOrComputerScreenshotArtifact(artifact)) {
+      return { ...artifact, role: 'material' };
+    }
+    const fileRef = artifact.path || artifact.name || artifact.label;
+    if (fileRef && isSubstituteOrProcessFileForRequest(fileRef, originalUserRequest)) {
+      return { ...artifact, role: 'material' };
+    }
+    return artifact;
+  });
   return adjusted.filter((artifact) => isDeliverableArtifact(artifact));
 }

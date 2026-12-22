@@ -28,7 +28,7 @@ import {
   type RunToolPolicy,
 } from '../../tools/runToolPolicy';
 import { canonicalStrictBoundaryToolNames } from '../../tools/skillBoundaryScope';
-import { backgroundPreferenceOf, detectTaskFeatures } from '../../prompts/systemReminders';
+import { asksToWorkAlone, backgroundPreferenceOf, detectTaskFeatures } from '../../prompts/systemReminders';
 
 const logger = createLogger('AgentLoop');
 
@@ -148,6 +148,15 @@ function userDeclinedBackground(ctx: RuntimeContext): boolean {
   return hasUserDeclinedBackground(ctx.turn?.runUserPrompt, ctx.messages);
 }
 
+function userAsksToWorkAlone(ctx: RuntimeContext): boolean {
+  if (!userDeclinedBackground(ctx)) return false;
+  const runPrompt = ctx.turn?.runUserPrompt;
+  if (runPrompt && !isBackgroundWakeMessage({ content: runPrompt }) && asksToWorkAlone(cleanUserMessageText(runPrompt))) {
+    return true;
+  }
+  return realUserMessagesNewestFirst(ctx.messages).some((text) => asksToWorkAlone(text));
+}
+
 function canForegroundDelegateToBackground(ctx: RuntimeContext): boolean {
   return ctx.foregroundToolFace === true
     && !ctx.unattendedTurn
@@ -226,6 +235,7 @@ export function filterToolsByRunPolicy(
   const oneTurnFileDeliverable = detectTaskFeatures(latestUserPrompt(ctx)).isOneTurnFileDeliverable === true;
   const boundedComparison = isBoundedComparisonTurn(ctx);
   const noDelegation = ctx.foregroundToolFace === true && userDeclinedBackground(ctx);
+  const workAlone = noDelegation && userAsksToWorkAlone(ctx);
   const role = ctx.agentId ? resolveAgent(ctx.agentId) : undefined;
   const hasPolicy = ctx.channelGuest || (ctx.deniedToolNames?.length ?? 0) > 0 || (ctx.allowedToolNames?.length ?? 0) > 0;
   if (!hasPolicy && !noDelegation && !askUnattended && !oneTurnFileDeliverable && !boundedComparison && !role?.tools?.length) return tools;
@@ -237,7 +247,7 @@ export function filterToolsByRunPolicy(
     declaredToolNames: role?.tools,
     turnExtraToolNames: role ? ctx.allowedToolNames : undefined,
     roleId: role?.id,
-    foreground: ctx.foregroundToolFace,
+    foreground: ctx.foregroundToolFace && !workAlone,
     hardBoundary: (name) => !(askUnattended && ASK_USER_QUESTION_TOOL_NAMES.some((ask) => ask === name))
       && !(noDelegation && ONE_TURN_DELEGATION_TOOLS.has(name.trim().toLowerCase()))
       && !isToolDeniedByRunPolicy(policy, name),

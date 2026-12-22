@@ -695,4 +695,81 @@ describe('foreground task-result wake', () => {
     await wake({ ...task(), summary: 'x'.repeat(240) }, 'completed');
     expect(sendMessage.mock.calls[0][0]).toContain('x'.repeat(240));
   });
+
+  it('NEO-072/NEO-050: keeps delegate_task available on wake when an intermediate check completes with requested deliverables still missing on disk', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-wake-missing-'));
+    try {
+      const deps = dependencies();
+      vi.mocked(deps.loadSession).mockResolvedValue({
+        ...session,
+        workingDirectory: tempDir,
+        messages: [{ ...session.messages[0], content: '请做一页 16:9 的中文投屏页 reading.pptx。' }],
+      });
+      await createForegroundWake(deps)({ ...task(), resultText: '环境检查完成：python3 与 python-pptx 均可用。' }, 'completed');
+      const [prompt, , options] = sendMessage.mock.calls[0];
+      expect(options.allowedToolNames).toContain('delegate_task');
+      expect(options.deniedToolNames).not.toContain('delegate_task');
+      expect(options.deniedToolNames).toContain('spawn_agent');
+      expect(options.allowedToolNames).not.toContain('Write');
+      expect(options.turnSystemContext.join('\n')).toContain('reading.pptx');
+      expect(prompt).toContain('严禁改写成参数不兼容');
+      expect(prompt).toContain('该后台任务已经结束');
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('NEO-072: keeps delegate_task denied once requested deliverables exist on disk or when user declined background', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-wake-done-'));
+    try {
+      fs.writeFileSync(path.join(tempDir, 'reading.pptx'), 'non-empty-pptx');
+      const deps = dependencies();
+      vi.mocked(deps.loadSession).mockResolvedValue({
+        ...session,
+        workingDirectory: tempDir,
+        messages: [{ ...session.messages[0], content: '请做一页 16:9 的中文投屏页 reading.pptx。' }],
+      });
+      await createForegroundWake(deps)({ ...task(), resultText: '已生成 reading.pptx。' }, 'completed');
+      const [, , options] = sendMessage.mock.calls[0];
+      expect(options.allowedToolNames).not.toContain('delegate_task');
+      expect(options.deniedToolNames).toContain('delegate_task');
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('NEO-086: reports missing earlier-turn original deliverables during a multi-turn revision wake', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-wake-revise-'));
+    try {
+      fs.writeFileSync(path.join(tempDir, 'invite.svg'), '<svg/>');
+      fs.writeFileSync(path.join(tempDir, 'invite-v2.svg'), '<svg/>');
+      fs.writeFileSync(path.join(tempDir, 'event-v2.html'), '<html/>');
+      fs.writeFileSync(path.join(tempDir, 'slides-v2.pptx'), 'pptx');
+      const deps = dependencies();
+      vi.mocked(deps.loadSession).mockResolvedValue({
+        ...session,
+        workingDirectory: tempDir,
+        messages: [
+          { id: 'u1', role: 'user', content: '请制作 invite.svg、event.html 和 slides.pptx 三件套。', timestamp: 1 },
+          { id: 'u2', role: 'user', content: '现在改稿，保留原件不变，另存为 invite-v2.svg、event-v2.html 和 slides-v2.pptx。', timestamp: 2 },
+        ],
+      });
+      await createForegroundWake(deps)({ ...task(), createdAt: 3, resultText: '三件 v2 已完成。' }, 'completed');
+      const [prompt] = sendMessage.mock.calls[0];
+      expect(prompt).toContain('event.html');
+      expect(prompt).toContain('slides.pptx');
+      expect(prompt).toContain('Earlier-turn originals missing on disk');
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

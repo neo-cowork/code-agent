@@ -33,6 +33,7 @@ import type { RunStartFileEvidence, WorkspaceSnapshot } from '../workspaceSnapsh
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
 import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
+import { findMissingRequestedOutputsOnDisk, isSubstituteOrProcessFileForRequest } from './requestedOutputs';
 import { readbackFileEvidence } from './fileEvidenceReadback';
 import {
   generateBoundaryNonce,
@@ -310,6 +311,7 @@ const REQUESTED_FILE_FORMATS: readonly { format: string; pattern: RegExp }[] = [
   { format: 'pdf', pattern: /\bpdf\b/i },
   { format: 'csv', pattern: /\bcsv\b/i },
   { format: 'image', pattern: /\b(?:png|jpe?g|image)\b|图片文件|图像文件/i },
+  { format: 'video', pattern: /\b(?:mp4|mov|webm)\b|视频文件|短片|动画视频/i },
   { format: 'audio', pattern: /\b(?:wav|mp3|audio)\b|音频/i },
   { format: 'html', pattern: /\bhtml\b|网页文件/i },
   { format: 'zip', pattern: /\bzip\b|压缩包/i },
@@ -320,16 +322,16 @@ const HOW_TO_QUESTION_PATTERN = /^\s*(?:(?:how|what|why|when|where)\b|请问|如
 const FILE_FORMAT_SOURCE = REQUESTED_FILE_FORMATS.map(({ pattern }) => `(?:${pattern.source})`).join('|');
 const PRODUCE_VERB_SOURCE = '创建|制作|生成|做|填充|导出|保存|输出';
 /** 量化交付（生成一个/一份）才算要文件；「生成 pdf 的流程」这种紧挨着的提及不算。 */
-const QUANTIFIED_FILE_REQUEST = new RegExp(`(?:${PRODUCE_VERB_SOURCE})\\s*(?:出|成|为)?\\s*一[个份张]`, 'i');
+const QUANTIFIED_FILE_REQUEST = new RegExp(`(?:${PRODUCE_VERB_SOURCE})\\s*(?:出|成|为)?\\s*一[个份张段支条]`, 'i');
 /** 动词和格式连写（生成xlsx、输出图片文件）。中间隔了空格或「关于」不算。 */
 const GLUED_FILE_REQUEST = new RegExp(`(?:${PRODUCE_VERB_SOURCE})(?:出|成|为)?(?:${FILE_FORMAT_SOURCE}|文件(?!夹))`, 'i');
-const ENGLISH_FILE_REQUEST = /\b(?:create|make|produce|generate|fill|export|save)\s+(?:an?\s+)?(?:[\w.-]+\s+){0,3}?(?:xlsx|excel|spreadsheet|docx|pptx|powerpoint|ppt|pdf|csv|png|jpe?g|html|wav|mp3|zip|file)\b/i;
+const ENGLISH_FILE_REQUEST = /\b(?:create|make|produce|generate|fill|export|save)\s+(?:an?\s+)?(?:[\w.-]+\s+){0,3}?(?:xlsx|excel|spreadsheet|docx|pptx|powerpoint|ppt|pdf|csv|png|jpe?g|mp4|mov|webm|video|html|wav|mp3|zip|file)\b/i;
 const EXPLICIT_SAVE_REQUEST = /导出|保存为|存为|\bexport\b|\bsave\s+as\b/i;
 const EXPLICIT_FILE_PHRASE = /文件(?!夹)|保存为|存为|\bsave\s+as\b|\bexport\b|导出/i;
 const FILE_NOUN = /文件(?!夹)|\bfile\b/i;
 const CONVERSATIONAL_READ_REQUEST = /(?:读|阅读|看看|查看)|summarize|summarise|生成摘要|总结一下|帮我总结/i;
 const QUESTION_CUE = /[?？]|什么|为何|为什么|怎么|如何/;
-const TOPICAL_FORMAT_MENTION = /(?:关于|对于|有关|about|regarding)\s*(?:[\w\u4e00-\u9fff]{0,8}\s*)?(?:pdf|xlsx|excel|docx|word|pptx|powerpoint|html|csv|png|jpe?g|image)\b/i;
+const TOPICAL_FORMAT_MENTION = /(?:关于|对于|有关|about|regarding)\s*(?:[\w\u4e00-\u9fff]{0,8}\s*)?(?:pdf|xlsx|excel|docx|word|pptx|powerpoint|html|csv|png|jpe?g|image|mp4|mov|webm|video)\b/i;
 /** 点名产物工具。needsArtifactTaskBrief 把裸「生成」也算产物任务，「生成摘要」会误伤，不用它。 */
 const NAMED_PRODUCING_TOOL = /\b(?:write_file|excel_generate|ExcelAutomate|ppt_generate|docx_generate|pdf_generate|PdfAutomate|DocEdit|image_generate|chart_generate|ProposeCanvasOps|ProposeSlidesOps|ProposeVideoOps)\b|(?:用|使用|调用)\s*(?:Write|Excel|PPT|PowerPoint|Design)\b/i;
 
@@ -478,6 +480,7 @@ function runWroteNonScriptFile(
   workingDirectory: string,
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] },
   reported: readonly string[] = [],
+  requestText?: string,
 ): boolean {
   const tempRoot = normalizeNfc(resolve(os.tmpdir())).replace(/[\\/]$/, '');
   const root = normalizeNfc(resolve(workingDirectory));
@@ -492,7 +495,10 @@ function runWroteNonScriptFile(
     const underTmp = (normalizedRaw === '/tmp' || normalizedRaw.startsWith('/tmp/')
       || (rawIsAbsolute && (resolved === tempRoot || resolved.startsWith(`${tempRoot}/`)))) && !insideRoot;
     if (underTmp) return false;
-    return !SCRIPT_EXTENSIONS.has(extname(normalizedRaw).toLowerCase());
+    if (SCRIPT_EXTENSIONS.has(extname(normalizedRaw).toLowerCase())) return false;
+    // 同名异格式替代稿（如要求 moon.png 却只写了 moon.svg）或过程目录/脚本文件不算已交付目标文件（NEO-090）
+    if (requestText && isSubstituteOrProcessFileForRequest(resolved, requestText)) return false;
+    return true;
   });
 }
 
@@ -982,10 +988,11 @@ export function appendRequestedNoneProduced(
     ?? (input.delegatedRequest ? namedCreatedFormat(`${input.delegatedRequest}\n${input.delegatedPlan ?? ''}`, input.workingDirectory, producerPaths, input.runBaseline, input.runStartEvidence) : undefined);
   const finalText = input.finalText ?? finalReplyText(input.messages);
   const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
+  const activeRequestText = input.delegatedRequest ?? latestCurrentUserText(input.messages);
   // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（函数开头已返回）。
   const outcome = !requestedFormat
     ? 'no_requested_format'
-    : runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager, reported)
+    : runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager, reported, activeRequestText)
       ? 'written_this_run'
       : runSucceededWithDeliveredArtifactTool(input.messages)
         ? 'artifact_tool'
@@ -1011,7 +1018,34 @@ export function appendRequestedNoneProduced(
       lastUserTimestamp(input.messages), producerPaths, input.runBaseline, input.runStartEvidence, input.taskId);
     if (files.length) return { ...check, requestedWrite: { outcome, files } };
   }
-  if (!requestedFormat || outcome !== 'missing') return check;
+  if (!requestedFormat || outcome !== 'missing') {
+    // 组合/显式命名目标兜底（NEO-090 / NEO-050）：用户明确点名多个目标文件（如 moon.png、moon.mp4、game.html），
+    // 本轮已有产出动作（例如只交了其中 1 件或只交了替代 SVG/过程脚本），仍须核出盘上尚未生成的其余目标文件。
+    // 仅在已命中真实产出动作的 outcome 上检查，避免重复调用 hasNoneProducedProducingPremise 打双倍日志。
+    if (
+      requestedFormat
+      && (outcome === 'written_this_run' || outcome === 'artifact_tool' || outcome === 'named_file_written')
+      && activeRequestText
+    ) {
+      const touchedPaths = runTouchedPathValues(input.messages, input.nudgeManager, reported)
+        .map((raw) => normalizeDeliverablePath(raw, input.workingDirectory));
+      const missingNamed = findMissingRequestedOutputsOnDisk(activeRequestText, input.workingDirectory, touchedPaths);
+      if (missingNamed.length > 0) {
+        const alreadyMissing = new Set(check.missing.map((item) => item.claim.resolved));
+        const extraMissing: DeliverableMissing[] = [];
+        for (const name of missingNamed) {
+          const resolved = normalizeDeliverablePath(name, input.workingDirectory);
+          if (alreadyMissing.has(resolved)) continue;
+          alreadyMissing.add(resolved);
+          extraMissing.push({ claim: { claimed: name, resolved, source: 'inferred' }, kind: 'not_on_disk' });
+        }
+        if (extraMissing.length > 0) {
+          return { ...check, missing: [...check.missing, ...extraMissing] };
+        }
+      }
+    }
+    return check;
+  }
   const claim: DeliverableClaim = { claimed: requestedFormat, resolved: '', source: 'inferred' };
   return {
     ...check,

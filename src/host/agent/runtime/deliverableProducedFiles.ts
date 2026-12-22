@@ -26,6 +26,8 @@ import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
 import { isUnlistedInSnapshot, type RunStartFileEvidence, type RunStartPathProbeState, type WorkspaceSnapshot } from '../workspaceSnapshot';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { currentMessages } from './documentEvidenceBoundary';
+import { isSubstituteOrProcessFileForRequest } from './requestedOutputs';
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { createLogger } from '../../services/infra/logger';
 
 const logger = createLogger('DeliverableDiskCheck');
@@ -151,6 +153,16 @@ function toolCarriedFilePaths(messages: readonly Message[]): Set<string> {
  * 典型来源：派出去的后台任务在别的记录里跑，文件路径只随结果摘要回到这条回复里。
  * 没有这样的文件时返回 undefined。
  */
+function latestRealUserRequestText(messages: readonly Message[]): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && typeof message.content === 'string' && !isBackgroundWakeMessage(message)) {
+      return extractUserRequest(message.content);
+    }
+  }
+  return undefined;
+}
+
 export async function collectReplyFileArtifacts(input: ProducedFileInput & {
   finalText: string;
   excludedPaths?: readonly string[];
@@ -159,8 +171,16 @@ export async function collectReplyFileArtifacts(input: ProducedFileInput & {
   for (const excluded of input.excludedPaths ?? []) carried.add(resolve(excluded).normalize('NFC'));
   const paths = collectReplyProducedPaths(input, true).filter((filePath) => !carried.has(filePath.normalize('NFC')));
   if (paths.length === 0) return undefined;
+  const userRequest = latestRealUserRequestText(input.messages);
   const artifacts = await Promise.all(paths.map((filePath) => createFileArtifact(
-    filePath, 'assistant', undefined, { role: resolveWrittenFileArtifactRole(filePath) },
+    filePath,
+    'assistant',
+    undefined,
+    {
+      role: isSubstituteOrProcessFileForRequest(filePath, userRequest)
+        ? 'material'
+        : resolveWrittenFileArtifactRole(filePath),
+    },
   ).catch(() => undefined)));
   return artifacts.filter((artifact): artifact is ToolArtifact => artifact !== undefined);
 }
@@ -170,7 +190,7 @@ export async function collectReplyFileArtifacts(input: ProducedFileInput & {
  * 只看存在不够：上一轮留下的同名旧文件会盖掉「这轮没交付」，用户以为文件已更新。
  */
 export function namedRequestedFileWrittenThisTurn(text: string, workingDirectory: string, format: string, turnStartedAt: number): boolean {
-  const extension = format === 'image' ? 'png|jpe?g' : format === 'pptx' ? 'pptx|ppt' : format;
+  const extension = format === 'image' ? 'png|jpe?g' : format === 'video' ? 'mp4|mov|webm' : format === 'pptx' ? 'pptx|ppt' : format;
   const re = new RegExp(String.raw`([^\s"'「」]+\.(?:${extension}))`, 'gi');
   const root = resolve(workingDirectory);
   for (const match of text.matchAll(re)) {
@@ -204,7 +224,7 @@ function coversName(prefix: string, name: string, plan = ''): boolean {
   return index >= 0 && !/\p{Script=Han}$/u.test(plan.slice(0, index));
 }
 
-const FORMAT_EXTENSIONS: Record<string, string> = { image: 'png|jpe?g', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
+const FORMAT_EXTENSIONS: Record<string, string> = { image: 'png|jpe?g', video: 'mp4|mov|webm', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
 
 /** A path as the run's starting listing keys it: workspace-relative, `/`-separated, NFC. */
 function baselineKey(root: string, workspace: string, path: string): string {

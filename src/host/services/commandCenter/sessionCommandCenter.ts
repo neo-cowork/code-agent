@@ -690,7 +690,7 @@ export class SessionCommandCenter {
       });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
       await this.settle(task, stopped.status, stopped.detail, stopped.status === 'completed' ? artifacts : undefined,
-        stopped.kind !== 'step_cap');
+        stopped.status === 'completed' && stopped.kind !== 'step_cap');
       return;
     }
     if (event.type === 'task_error') {

@@ -366,6 +366,8 @@ function decodeXmlEntities(value: string): string {
     .replace(/&amp;/g, '&');
 }
 
+const PENDING_SECTION_HEADING_RE = /^(?:(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|TODO|TBD|Open\s+Items|Next\s+Steps)(?:\s*[/／·|、&与和]\s*(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|事项|清单|TODO|TBD|Open\s+Items))?)$/i;
+
 /** pptx 抽正文：ppt/slides/slideN.xml 的 <a:t> 文本游程（pptEdit 替换标题/内容同款口径）。 */
 async function extractPptxSegments(buffer: Buffer): Promise<TextSegment[]> {
   const { default: JSZip } = await import('jszip');
@@ -378,7 +380,8 @@ async function extractPptxSegments(buffer: Buffer): Promise<TextSegment[]> {
     const runs = [...xml.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)].map((run) => decodeXmlEntities(run[1]));
     const invalidBackground = /<p:spTree\b[^>]*>(?:(?!<\/p:spTree>)[\s\S])*?<p:bg\b/.test(xml);
     if (invalidBackground || runs.length) slides.push({ page: Number(match[1]), text: runs.map((run, i) =>
-      /^待办\s*[/／·]\s*待补齐$/.test(run.trim()) && runs.slice(i + 1).some(item => /[一-鿿]{3}/.test(item))
+      PENDING_SECTION_HEADING_RE.test(run.trim())
+      && runs.slice(i + 1).some((item) => /[\u4e00-\u9fff]{3}|[A-Za-z]{4,}\s+[A-Za-z]{3,}/.test(item))
         ? '待办' : run).join(' '), invalidBackground });
   }
   slides.sort((left, right) => left.page - right.page);

@@ -3,31 +3,51 @@ import { homedir } from 'node:os';
 import type { ModelConfig } from '../../../shared/contract';
 import type { DatabaseService } from '../core/databaseService';
 import { shouldKeepLocalTitleOverCloud } from '../../../shared/sessionTitlePlaceholder';
+import { isBackgroundWakeMessage } from '../../agent/runtime/backgroundWakeMessage';
+import { DELEGATED_TASK_PLAN_TAG, isDelegatedTaskPrompt } from '../commandCenter/delegationGuidance';
 
 const TELEMETRY_PROMPT_CORRELATION_WINDOW_MS = 60_000;
+const META_PROMPT_CORRELATION_WINDOW_MS = 10 * 60_000;
+
+const INTERNAL_TELEMETRY_PROMPT_MARKER_RE = /<(?:drafted_task_plan|original_user_request\b|background_task_hidden_wake|failed-run-continuation-context)>/i;
+const POSIX_USER_HOME_PREFIX_RE = /\/(?:Users|home)\/[^/\s"'`<>]+\//g;
+const WINDOWS_USER_HOME_PREFIX_RE = /[A-Za-z]:\\Users\\[^\\\s"'`<>]+\\/g;
+
+function isInternalNonUserTelemetryPrompt(content: string): boolean {
+  const trimmed = content.trim();
+  if (!trimmed) return true;
+  if (isBackgroundWakeMessage({ content: trimmed })) return true;
+  if (isDelegatedTaskPrompt(trimmed)) return true;
+  if (trimmed.includes(DELEGATED_TASK_PLAN_TAG)) return true;
+  return INTERNAL_TELEMETRY_PROMPT_MARKER_RE.test(trimmed);
+}
 
 function isSameTurnByTimestamp(
   messageTimestamp: number | string | undefined,
   telemetryStartTime: number | string,
+  windowMs: number = TELEMETRY_PROMPT_CORRELATION_WINDOW_MS,
 ): boolean {
   const messageTime = Number(messageTimestamp);
   const telemetryTime = Number(telemetryStartTime);
   return Number.isFinite(messageTime)
     && Number.isFinite(telemetryTime)
     && messageTime <= telemetryTime
-    && telemetryTime - messageTime <= TELEMETRY_PROMPT_CORRELATION_WINDOW_MS;
+    && telemetryTime - messageTime <= windowMs;
 }
 
 function findClosestPromptTurnIndex(
-  existingRows: Array<{ timestamp?: number | string }>,
+  existingRows: Array<{ timestamp?: number | string; isMeta?: boolean }>,
   telemetryStartTime: number | string,
 ): number {
   let closestIndex = -1;
   let closestTimestamp = Number.NEGATIVE_INFINITY;
   for (let index = 0; index < existingRows.length; index++) {
     const timestamp = Number(existingRows[index].timestamp);
+    const windowMs = existingRows[index].isMeta
+      ? META_PROMPT_CORRELATION_WINDOW_MS
+      : TELEMETRY_PROMPT_CORRELATION_WINDOW_MS;
     if (
-      isSameTurnByTimestamp(existingRows[index].timestamp, telemetryStartTime)
+      isSameTurnByTimestamp(existingRows[index].timestamp, telemetryStartTime, windowMs)
       && timestamp > closestTimestamp
     ) {
       closestIndex = index;
@@ -38,10 +58,10 @@ function findClosestPromptTurnIndex(
 }
 
 export function findMissingTelemetryPromptRows<
-  T extends { user_prompt: string; start_time: number | string },
+  T extends { user_prompt: string; start_time: number | string; turn_source?: string | null },
 >(
   telemetryRows: T[],
-  existingRows: Array<{ content: string; timestamp?: number | string }>,
+  existingRows: Array<{ content: string; timestamp?: number | string; isMeta?: boolean }>,
 ): T[] {
   const unmatchedExistingRows = existingRows.map((row) => ({
     ...row,
@@ -52,6 +72,10 @@ export function findMissingTelemetryPromptRows<
   const matchedPromptKeys = new Set<string>();
 
   return telemetryRows.filter((row) => {
+    const turnSource = typeof row.turn_source === 'string' ? row.turn_source.trim() : '';
+    if (turnSource && turnSource !== 'user') return false;
+    if (isInternalNonUserTelemetryPrompt(row.user_prompt)) return false;
+
     const key = normalizePromptForBackfill(row.user_prompt);
     const exactMatchIndex = unmatchedExistingRows.findIndex(
       (existing) => existing.normalizedContent === key,
@@ -90,11 +114,16 @@ export function sanitizeModelConfigForSession(config: ModelConfig): ModelConfig 
 
 // 仅本模块内部使用：对外只暴露 findMissingTelemetryPromptRows（导出它会被 knip 死导出棘轮判红）
 function normalizePromptForBackfill(content: string): string {
+  const currentHome = homedir().replace(/[\\/]+$/, '');
+  const escapedHome = currentHome.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return content
     .replace(/\r\n/g, '\n')
     .trim()
-    // 消息表可能已把 ~/ 展开成绝对主目录，而 telemetry 保留模型原文。
-    .replace(/~\//g, `${homedir()}/`)
+    // 统一将本机主目录与跨环境/隔离 HOME 下的 /Users/<name>/、/home/<name>/ 折叠为 ~/，
+    // 防止隔离 HOME 下 telemetry 脱敏后的 ~/ 与原消息绝对路径失配而把内部指令回灌成用户气泡。
+    .replace(new RegExp(`${escapedHome}/`, 'g'), '~/')
+    .replace(POSIX_USER_HOME_PREFIX_RE, '~/')
+    .replace(WINDOWS_USER_HOME_PREFIX_RE, '~/')
     .replace(/\bhttps?:\/\/[^\s<>"'`]+/giu, (rawUrl) => {
       // 两侧统一走 WHATWG URL canonicalization；解析失败则保持原文。
       try {
