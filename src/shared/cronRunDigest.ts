@@ -1,6 +1,7 @@
 import { CRON_AGENT_SNAPSHOT, EXTERNAL_WATCH } from './constants';
 import { isCronPermissionDeniedMarker } from './cronPermissionDenied';
 import { truncateSummaryAtBoundary } from './truncateSummary';
+import type { CronJobExecution } from './contract/cron';
 import type { SessionOriginKind } from './contract/session';
 
 // Use the opening delimiter to select the closing tag while keeping the body in capture 1.
@@ -89,6 +90,16 @@ export function isIncompleteCronResult(result: unknown): boolean {
   if (typeof result !== 'object' || result === null) return false;
   const { permissionDenied, digest } = result as { permissionDenied?: unknown; digest?: Partial<CronRunDigest> };
   return isCronPermissionDeniedMarker(permissionDenied) || digest?.notDone === true;
+}
+
+// Both terminal states carry agent results, including alert and denial markers.
+export function hasCronRunResult(status: CronJobExecution['status']): boolean {
+  return status === 'completed' || status === 'incomplete';
+}
+
+export function isIncompleteCronExecution(execution: CronJobExecution): boolean {
+  return execution.status === 'incomplete'
+    || (execution.status === 'completed' && execution.runsOn !== 'cloud' && isIncompleteCronResult(execution.result));
 }
 
 export function readCronDigestReason(digest: unknown): string | undefined {

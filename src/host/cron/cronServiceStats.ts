@@ -15,6 +15,9 @@ export function buildCronServiceStats(
 ): CronServiceStats {
   const completedExecutions = executions.filter((e) => e.status === 'completed');
   const successfulOutcomes = completedExecutions.filter((e) => e.runsOn === 'cloud' || !isIncompleteCronResult(e.result)).length;
+  const incomplete = executions.filter((e) => e.status === 'incomplete').length;
+  // The scheduler finished these runs, but they earned no outcome success.
+  const successfulExecutions = completedExecutions.length + incomplete;
   const failedExecutions = executions.filter((e) => e.status === 'failed').length;
 
   return {
@@ -24,15 +27,16 @@ export function buildCronServiceStats(
       pending: 0,
       running: executions.filter((e) => e.status === 'running').length,
       completed: completedExecutions.length,
+      incomplete,
       failed: failedExecutions,
       cancelled: executions.filter((e) => e.status === 'cancelled').length,
       paused: definitions.filter((definition) => !isCronJobRunnable(definition)).length,
       interrupted: executions.filter((e) => e.status === 'interrupted').length,
     },
     totalExecutions: executions.length,
-    successfulExecutions: completedExecutions.length,
+    successfulExecutions,
     failedExecutions,
-    successRate: executions.length > 0 ? (completedExecutions.length / executions.length) * 100 : 0,
+    successRate: executions.length > 0 ? (successfulExecutions / executions.length) * 100 : 0,
     outcomeSuccessRate: executions.length > 0 ? (successfulOutcomes / executions.length) * 100 : 0,
     totalHeartbeats: 0, // Heartbeats are handled separately
     healthyHeartbeats: 0,
