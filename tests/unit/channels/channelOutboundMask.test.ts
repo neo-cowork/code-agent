@@ -137,6 +137,23 @@ describe('ChannelManager outbound sensitive guard', () => {
     expect(message.content).toBe(original);
   });
 
+  it('masks every labeled split on sendText and editMessage and keeps local content intact', async () => {
+    const sendText = vi.fn(async (_content: string) => ({ success: true }));
+    const editMessage = vi.fn(async (_id: string, _content: string) => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    const key = `sk-proj-${'TestSynth'}VendorAudit2026Key0000000009X7Q`;
+    for (let cut = 1; cut < key.length; cut++) {
+      const original = `Suffix: ${key.slice(cut)}\nPrefix: ${key.slice(0, cut)}`;
+      const message = { ...fakeMessage(), content: original };
+      await callback.sendText(message.content);
+      await callback.editMessage!(message.id, message.content);
+      const masked = 'Suffix: [key fragment hidden]\nPrefix: [key fragment hidden]';
+      expect(sendText).toHaveBeenLastCalledWith(masked);
+      expect(editMessage).toHaveBeenLastCalledWith(message.id, masked);
+      expect(message.content).toBe(original);
+    }
+  });
+
   it('masks reversed bold annotated fragments on sendText and editMessage while preserving local text', async () => {
     const sendText = vi.fn(async (_content: string) => ({ success: true }));
     const editMessage = vi.fn(async (_id: string, _content: string) => ({ success: true }));

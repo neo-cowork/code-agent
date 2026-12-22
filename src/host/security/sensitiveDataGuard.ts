@@ -396,7 +396,11 @@ function labelValue(
     if (token) {
       if (LABEL_WORD_PATTERN.test(token[0])) return undefined;
       const plain = PLAIN_WORD_PATTERN.test(token[0]);
-      if (crossedLine && (plain || separatorFollows(text, pos + token[0].length))) return undefined;
+      if (crossedLine) {
+        const end = pos + token[0].length;
+        if (separatorFollows(text, end)) return undefined;
+        if (plain && !/^[\t *_"'`）)」』]*\r?(?:\n|$)/.test(text.slice(end))) return undefined;
+      }
       // Without ':' or a quote, a plain word is prose ("suffix without spaces").
       return marked || !plain ? token : undefined;
     }
@@ -563,23 +567,34 @@ function maskOutboundSecrets(value: string): string {
   // A labeled key head is a key segment even when its other half is withheld.
   const labeledHeads = candidates.filter(piece => piece.role === 'prefix' && heads.has(piece));
   hideAll(labeledHeads);
-  // B: a labeled key head and its nearest joinable labeled suffix, in either
-  // direction. Labels come in pairs, so one key row does not claim the
-  // suffixes of every other row; the budget bounds work on label-heavy text.
-  // Lines only grow with start, so walking outward from the head is ordered.
-  const suffixes = candidates.filter(piece => piece.role === 'suffix');
-  let budget = MAX_PAIR_CHECKS;
-  for (const prefix of labeledHeads) {
+  // Explicit pairs are evidence in their own right. A cut may fall inside
+  // the marker or leave a prefix that already matches on its own. Test the
+  // actual concatenation before mapping the match back to both original spans.
+  const maskPair = (prefix: Piece, suffix: Piece): boolean => {
+    if (!joinsIntoKey(prefix.text, suffix.text)) return false;
+    hidden.add(prefix).add(suffix);
+    return true;
+  };
+  const suffixes = pieces.filter(piece => piece.role === 'suffix');
+  let extraChecks = MAX_PAIR_CHECKS;
+  for (const [index, prefix] of pieces.entries()) {
+    const next = pieces[index + 1];
+    if (next && /^[\s`'"*]*[+＋][\s`'"*]*$/u.test(value.slice(prefix.end, next.start))) {
+      maskPair(prefix, next);
+    }
+    if (prefix.role !== 'prefix' || !suffixes.length) continue;
+    // Always try the closest label for each row. Bound the extra search
+    // for a joinable suffix when intervening labels belong to other fields.
     let after = firstStartAfter(suffixes, prefix.start);
     let before = after - 1;
-    while (budget > 0 && (before >= 0 || after < suffixes.length)) {
-      budget--;
+    let first = true;
+    while (before >= 0 || after < suffixes.length) {
+      if (!first && extraChecks <= 0) break;
+      if (!first) extraChecks--;
+      first = false;
       const useAfter = before < 0
         || (after < suffixes.length && closerTo(prefix, suffixes[after], suffixes[before]) <= 0);
-      const suffix = useAfter ? suffixes[after++] : suffixes[before--];
-      if (!joinsIntoKey(prefix.text, suffix.text)) continue;
-      hidden.add(suffix);
-      break;
+      if (maskPair(prefix, useAfter ? suffixes[after++] : suffixes[before--])) break;
     }
   }
   // B: an unlabeled piece and its nearest joinable piece among the next 8 on
@@ -598,9 +613,10 @@ function maskOutboundSecrets(value: string): string {
 
   // Apply all spans against the original input. Replacing a token first could
   // break a contextual match (e.g. a password assignment) and expose its rest.
+  // Prefer the complete fragment mask over a partial mask at the same span.
   const spans = [
-    ...matches.map(({ start, end, masked }) => ({ start, end, masked })),
     ...Array.from(hidden, ({ start, end }) => ({ start, end, masked: FRAGMENT_MASK })),
+    ...matches.map(({ start, end, masked }) => ({ start, end, masked })),
   ];
   if (!spans.length) return value;
   spans.sort((a, b) => a.start - b.start || b.end - a.end);

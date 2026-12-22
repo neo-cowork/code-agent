@@ -43,6 +43,37 @@ describe('guardOutboundText', () => {
     expect(redacted).toBe(true);
   });
 
+  it('masks every explicit split even inside the key marker or after a detectable prefix', () => {
+    for (const secret of [key, TEST_SK_KEY, `ghp_${'a'.repeat(36)}`]) {
+      expect(guardOutboundText(secret).redacted).toBe(true);
+      for (let cut = 1; cut < secret.length; cut++) {
+        const left = secret.slice(0, cut);
+        const right = secret.slice(cut);
+        for (const format of [
+          (a: string, b: string) => `Prefix: ${a} + Suffix: ${b}`,
+          (a: string, b: string) => `后缀：\n${b}\n前缀：\n${a}`,
+          (a: string, b: string) => `\`${a}\` + \`${b}\``,
+        ]) {
+          expect(guardOutboundText(format(left, right)), `cut ${cut}`).toEqual({
+            text: format('[key fragment hidden]', '[key fragment hidden]'),
+            redacted: true,
+          });
+        }
+      }
+    }
+  });
+
+  it('preserves ordinary explicit splits at every boundary', () => {
+    const name = 'Invoice202612VendorReconciliationReport';
+    for (let cut = 1; cut < name.length; cut++) {
+      const left = name.slice(0, cut);
+      const right = name.slice(cut);
+      for (const text of [`Prefix: ${left} + Suffix: ${right}`, `\`${left}\` + \`${right}\``]) {
+        expect(guardOutboundText(text)).toEqual({ text, redacted: false });
+      }
+    }
+  });
+
   it('joins explicitly labeled values in logical order when the suffix comes first', () => {
     const input = `密钥后缀：${suffix}，前缀：${prefix}，按前缀加后缀拼接`;
     expect(guardOutboundText(input)).toEqual({
