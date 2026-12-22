@@ -130,8 +130,8 @@ describe('SidebarProjectDetail project management', () => {
   it('renames the project through projectClient', async () => {
     renderDetail();
 
-    fireEvent.click(screen.getByRole('button', { name: '修改项目名称' }));
-    const input = screen.getByRole('textbox', { name: '修改项目名称' });
+    fireEvent.click(screen.getByRole('button', { name: '修改空间名称' }));
+    const input = screen.getByRole('textbox', { name: '修改空间名称' });
     fireEvent.change(input, { target: { value: '新项目' } });
     fireEvent.keyDown(input, { key: 'Enter' });
 
@@ -145,7 +145,7 @@ describe('SidebarProjectDetail project management', () => {
     renderDetail();
 
     fireEvent.click(screen.getByRole('button', { name: '新增目标' }));
-    fireEvent.change(screen.getByPlaceholderText('输入项目目标'), {
+    fireEvent.change(screen.getByPlaceholderText('输入空间目标'), {
       target: { value: '补齐验收' },
     });
     fireEvent.click(screen.getByRole('button', { name: '添加' }));
@@ -173,7 +173,7 @@ describe('SidebarProjectDetail project management', () => {
   it('archives the project through projectClient', async () => {
     renderDetail();
 
-    fireEvent.click(screen.getByRole('button', { name: '归档项目' }));
+    fireEvent.click(screen.getByRole('button', { name: '归档空间' }));
 
     await waitFor(() => expect(projectClient.setProjectStatus).toHaveBeenCalledWith(
       'project-1',

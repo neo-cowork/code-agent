@@ -15,6 +15,10 @@ export const CONNECTOR_RECONNECT_ZH = {
 
 export const CONNECTOR_EXIT_PREFIX = 'The complete user-facing answer is exactly this single everyday sentence: “';
 
+// The model must receive one sentence even when the English status card uses two.
+export const CALENDAR_DISCONNECTED_ANSWER_EN =
+  'Calendar is disconnected, so I cannot see your events until you connect it in Capability Hub > Connectors.';
+
 const CONNECTOR_RECONNECT_EN: Record<keyof typeof CONNECTOR_RECONNECT_ZH, string> = {
   reconnect: 'I could not retrieve the data. Reconnect in Capability Hub > Connectors and try again.',
   remindersUnchecked: 'Neo has not checked access to Reminders. Select Check in Capability Hub > Connectors and follow the prompts.',
