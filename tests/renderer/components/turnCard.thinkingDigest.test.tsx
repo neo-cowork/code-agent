@@ -25,6 +25,7 @@ vi.mock('../../../src/renderer/components/features/chat/ToolStepGroup', () => ({
   ToolStepGroup: () => React.createElement('div', null, 'tool group'),
 }));
 
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
 
 afterEach(() => {
@@ -72,6 +73,33 @@ function getContent(): HTMLElement {
 }
 
 describe('TurnCard 思考展示状态机', () => {
+  it.each(['zh', 'en'] as const)('renders known resumed PDF checks in expanded thinking (%s)', (language) => {
+    const original = useAppStore.getState().language;
+    useAppStore.setState({ language });
+    try {
+      const dir = '/home/example/neo-data-work/Task_1221_contract review';
+      const turn = makeTurn([
+        reasoningNode('start', 'Let me read the PDF with ReadDocument. Read limit=15'),
+        toolNode('list', baseTime + 100),
+        reasoningNode('location', `Working directory: ${dir}. Check /tmp/neo-run-98123/report.pdf`, baseTime + 200),
+        toolNode('read', baseTime + 300),
+        reasoningNode('resume', 'Verified by Read.', baseTime + 400),
+      ], 'completed');
+      render(<TurnCard turn={turn} />);
+      fireEvent.click(getThinkingToggle());
+      expect(getContent().getAttribute('aria-hidden')).toBe('false');
+      const paragraphs = Array.from(getContent().querySelectorAll('p'), p => p.textContent);
+      const en = language === 'en';
+      expect(paragraphs[0]).toContain(en ? 'Read document. read only the first 15 lines' : '读取文档. 只读取前 15 行');
+      expect(paragraphs[1]).toContain(en ? 'Current task folder. Check temporary file (report.pdf)' : '当前任务文件夹. Check 临时文件（report.pdf）');
+      expect(paragraphs[2]).toContain(en ? 'Verified by reading the file.' : 'Verified by 读取文件.');
+      expect(getContent().textContent).not.toMatch(/ReadDocument|Read limit|by Read\b|neo-data-work|\/tmp\//);
+    } finally {
+      cleanup();
+      useAppStore.setState({ language: original });
+    }
+  });
+
   it('shortens isolated working directories only in expanded reasoning', () => {
     const dir = '/home/example/neo-data-work/Task_1221_contract review';
     const turn = makeTurn([reasoningNode('reasoning-1', `Working directory: ${dir}. See ${dir}/terms.md`)], 'completed');
