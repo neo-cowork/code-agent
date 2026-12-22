@@ -82,13 +82,8 @@ function buildRemindersCreateSuccessResult(
   let remindAtText: string;
   if (remindAtMs !== null) {
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const parts = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'zh-CN', {
-      timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'short',
-    }).formatToParts(new Date(remindAtMs));
-    const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? '';
     const relativeDay = relativeReminderDay(remindAtMs, timeZone, copy.days);
-    remindAtText = copy.timeContext(formatConnectorTime(remindAtMs, timeZone), [...(relativeDay ? [relativeDay] : []), part('weekday'), timeZone]);
+    remindAtText = copy.timeContext(formatConnectorTime(remindAtMs, timeZone, locale), relativeDay ? [relativeDay, timeZone] : [timeZone]);
   } else {
     remindAtText = reminder.remindAtMs === null ? copy.notSet : copy.unknownTime;
   }

@@ -3,6 +3,7 @@
 // ChatInput 工具栏只露真正高频的（权限模式 / 上下文 / 模型 / 语音 / 发送）。
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { selectComposerExpert } from './selectComposerExpert';
 import { Plus, Image as ImageIcon, MonitorUp, Bot, ChevronRight, Plug, Sparkles, UsersRound, BookX, Mic } from 'lucide-react';
 import type { AppSettings } from '@shared/contract';
 import { findRecommendedMcpServer } from '@shared/constants/mcpCatalog';
@@ -551,7 +552,7 @@ export const InputAddMenu: React.FC<Props> = ({
                       onDismiss={() => dismissSubmenu(kind)}
                       onSelect={(item) => {
                         if (kind === 'experts') {
-                          setActiveAgentId(item.id);
+                          selectComposerExpert(item.id, setActiveAgentId);
                           focusComposer();
                         } else if (kind === 'teams') {
                           // 选中只是预选：成员条先把名单铺出来，真启动等发第一句话

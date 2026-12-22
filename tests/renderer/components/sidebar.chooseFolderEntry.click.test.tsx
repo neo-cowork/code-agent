@@ -109,7 +109,6 @@ function mountList(options: { groups: unknown[]; hasAnySessions: boolean }) {
       handleSetSidebarProjectStatus: vi.fn(),
       handleSetSidebarProjectDescription: vi.fn(),
       createWorkspaceChat: actions.createWorkspaceChat,
-      openWorkspacePreview: vi.fn(),
       sessionItemProps: {},
       cloudBadge: false,
       handleNewChat: vi.fn(),

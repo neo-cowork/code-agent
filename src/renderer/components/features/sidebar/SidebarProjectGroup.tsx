@@ -86,7 +86,6 @@ export interface SidebarProjectGroupProps {
   handleSetSidebarProjectStatus: SidebarSessionActions['handleSetSidebarProjectStatus'];
   handleSetSidebarProjectDescription: SidebarSessionActions['handleSetSidebarProjectDescription'];
   createWorkspaceChat: SidebarSessionActions['createWorkspaceChat'];
-  openWorkspacePreview: () => void;
   buildProjectDrawerSessions: (groupSessions: SessionWithMeta[]) => SidebarProjectDrawerSession[];
   sessionItemProps: SidebarSessionItemSharedProps;
 }
@@ -119,7 +118,6 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
   handleSetSidebarProjectStatus,
   handleSetSidebarProjectDescription,
   createWorkspaceChat,
-  openWorkspacePreview,
   buildProjectDrawerSessions,
   sessionItemProps,
 }) => {
@@ -367,8 +365,10 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
                   type="button"
                   role="menuitem"
                   onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
                     setMenuOpen(false);
-                    handleOpenWorkspaceAssets(e);
+                    handleOpenWorkspaceAssets(groupProjectId);
                   }}
                   className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-zinc-400 transition-colors hover:bg-zinc-700 hover:text-zinc-200"
                 >
@@ -474,7 +474,7 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
             setProjectDrawerKey(null);
           }}
           onOpenWorkspaceAssets={() => {
-            openWorkspacePreview();
+            handleOpenWorkspaceAssets(groupProjectId);
             setProjectDrawerKey(null);
           }}
           onNewSession={async () => {

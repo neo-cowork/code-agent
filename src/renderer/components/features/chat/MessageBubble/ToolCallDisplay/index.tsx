@@ -64,6 +64,19 @@ import { finalizeSessionTaskStatus } from '../../../../../utils/sessionTaskStatu
 const BRAILLE_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const SPINNER_FRAME_INTERVAL_MS = 240;
 
+function WaitingIndicator({ label }: { label?: string }) {
+  return (
+    <span
+      className="w-4 flex-shrink-0 grid place-items-center self-center text-[var(--cc-muted)]"
+      data-testid="env-waiting-icon"
+      role={label ? 'img' : undefined}
+      aria-label={label}
+    >
+      <Hourglass className="h-3 w-3" aria-hidden="true" />
+    </span>
+  );
+}
+
 // quietError: 探索性失败（agent 试错，非用户需介入的错误）——用中性、非加粗样式，
 // 与成功行视觉权重接近，别让每一次试错都喊得像出了大事。
 function StatusIndicator({ status, quietError, envWaiting }: { status: ToolStatus; quietError?: boolean; envWaiting?: boolean }) {
@@ -111,13 +124,7 @@ function StatusIndicator({ status, quietError, envWaiting }: { status: ToolStatu
       );
     case 'interrupted':
       // 停车等授权不是中断：用等待的沙漏，不用禁止符号。
-      if (envWaiting) {
-        return (
-          <span className="w-4 flex-shrink-0 grid place-items-center self-center text-[var(--cc-muted)]" data-testid="env-waiting-icon">
-            <Hourglass className="h-3 w-3" aria-hidden="true" />
-          </span>
-        );
-      }
+      if (envWaiting) return <WaitingIndicator />;
       return (
         <span className={`w-4 flex-shrink-0 text-center ${statusColor.dot}`}>
           ⊘
@@ -223,6 +230,7 @@ export function ToolCallDisplay({
   const resolveToolCallTerminalState = useToolCallTerminalResolver(sessionId, [{ toolCall, agentId }]);
   // Local queued tasks are live. Cloud delivery receipts only report a dispatch snapshot.
   const state = delegationPresentation?.state;
+  const waitingForStart = state === 'awaitingStart' || (state === 'queued' && toolCall.name !== 'delegate_task');
   const declined = state === 'declined';
   const terminal = resolveToolCallTerminalState(toolCall, interruptionReason, agentId, sessionLive,
     state === 'queued' && toolCall.name === 'delegate_task' ? 'working'
@@ -243,7 +251,7 @@ export function ToolCallDisplay({
   if (terminalStatusRef.current.toolCallId !== toolCall.id) {
     terminalStatusRef.current = { toolCallId: toolCall.id, status: null };
   }
-  if (receipt && terminalStatusRef.current.status === null && (derivedStatus === 'success' || derivedStatus === 'error')) {
+  if (receipt && !waitingForStart && terminalStatusRef.current.status === null && (derivedStatus === 'success' || derivedStatus === 'error')) {
     terminalStatusRef.current.status = derivedStatus;
   }
   const status = terminalStatusRef.current.status ?? derivedStatus;
@@ -368,7 +376,9 @@ export function ToolCallDisplay({
       >
         {declined
           ? <span aria-hidden="true" className="w-4 shrink-0 text-center text-zinc-500">–</span>
-          : <StatusIndicator status={status} quietError={quietError} envWaiting={Boolean(envWaiting)} />}
+          : waitingForStart
+            ? <WaitingIndicator label={t.chat.delegationReceipt.waitingForStart} />
+            : <StatusIndicator status={status} quietError={quietError} envWaiting={Boolean(envWaiting)} />}
         {delegationPresentation
           ? <DelegationHeader presentation={delegationPresentation} />
           : <ToolHeader

@@ -307,6 +307,7 @@ async function executeParallelAgents(
       id: taskId,
       role: agent.role,
       name: displayNames[index],
+      explicitName: typeof agent.name === 'string' ? agent.name.trim() || null : null,
       task: withWorkdirPrefix(cwd, agent.task),
       systemPrompt,
       tools,

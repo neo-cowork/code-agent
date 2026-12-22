@@ -2,6 +2,8 @@
 // 走 browserActionTool.execute + 真 SurfaceExecutionRuntime / ManagedBrowserProviderAdapter +
 // 生产 createToolExecutionWatchdog；只有浏览器本体是假的。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { selectBrowserWaitForUserV1 } from '../../../../src/renderer/utils/surfaceExecutionProjection';
+import { BROWSER_HUMAN_TAKEOVER_WAIT } from '../../../../src/shared/constants/timeouts';
 import type { BrowserService } from '../../../../src/host/services/infra/browserService';
 import { RunRegistry } from '../../../../src/host/runtime/runRegistry';
 import type { BrowserResumeStateStore } from '../../../../src/host/services/surfaceExecution/BrowserResumeStateStore';
@@ -230,5 +232,105 @@ describe('browser_action wait_for_user', () => {
     const result = await browserActionTool.execute({ action: 'wait_for_user', reason: '请完成验证' }, ctx());
     expect(result.success).toBe(false);
     expect(result.metadata?.code).toBe('WAIT_FOR_USER_UNAVAILABLE');
+  });
+
+  it.each(['user first', 'model first', 'model only', 'retry after timeout', 'overlapping calls'])(
+    'shares one browser wait: %s',
+    async (order) => {
+      process.env.CODE_AGENT_BROWSER_WAIT_FOR_USER_MS = '5000';
+      const h = setup();
+      const { subject, sessionId } = await openPage(h);
+      const { runtime } = h;
+      const projection = () => runtime.snapshotConversation(IDS.conversationId).sessions
+        .find((entry) => entry.session.sessionId === sessionId)!;
+      const bar = () => selectBrowserWaitForUserV1(projection());
+      const controls = vi.spyOn(runtime, 'control');
+      const lastRequest = () => controls.mock.results.at(-1)?.value;
+      const takeover = () => runtime.control(subject, 'takeover', { reason: 'user takeover' });
+      const user = order === 'user first' || order === 'overlapping calls' ? takeover() : undefined;
+      if (order === 'user first') {
+        await user;
+        expect(projection().session.state).toBe('waiting_human');
+        expect(bar()).toBeNull();
+        await vi.advanceTimersByTimeAsync(40_000);
+      }
+      let expiredId;
+      if (order === 'retry after timeout') {
+        const first = startWatchedWait('tc-expire', '请登录');
+        await vi.advanceTimersByTimeAsync(1);
+        expiredId = (await lastRequest())?.requestId;
+        expect(expiredId).toBeTruthy();
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(await first.result).toMatchObject({
+          success: false, metadata: { code: 'WAIT_FOR_USER_TIMEOUT', recoverable: true },
+        });
+        first.watchdog.stop();
+        expect(projection().session.state).toBe('waiting_human');
+        expect(bar()).toEqual({ reason: '请登录', timedOut: true });
+      }
+      const reason = '请完成页面上的验证';
+      const wait = startWatchedWait('tc-share', reason);
+      const settled = vi.fn();
+      void wait.result.then(settled);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled.mock.calls[0]?.[0]?.error).toBeUndefined();
+      expect(settled).not.toHaveBeenCalled();
+      expect(projection().session.state).toBe('waiting_human');
+      expect(bar()).toEqual({ reason, timedOut: false });
+      if (order === 'user first') console.log('selectBrowserWaitForUserV1', bar());
+      const current = await lastRequest();
+      expect(current?.requestId).toBeTruthy();
+      if (user) expect(current).toBe(await user);
+      if (expiredId) expect(current?.requestId).not.toBe(expiredId);
+      if (order === 'model first') {
+        const again = await takeover();
+        expect(again?.requestId).toBe(current?.requestId);
+        expect(again?.wait).toBe(current?.wait);
+        await expect(runtime.controlConversation({
+          conversationId: IDS.conversationId, surfaceSessionId: sessionId, action: 'takeover',
+        })).rejects.toMatchObject({ surfaceError: { code: 'SURFACE_POLICY_BLOCKED' } });
+      }
+      expect(bar()).toEqual({ reason, timedOut: false });
+      await vi.advanceTimersByTimeAsync(4900);
+      expect(settled).not.toHaveBeenCalled();
+      await runtime.control(subject, 'resume');
+      expect(await current?.wait).toBe('continue');
+      const result = await wait.result;
+      wait.watchdog.stop();
+      expect(result).toMatchObject({ success: true, metadata: { waitForUser: { outcome: 'done' } } });
+      expect(result.output).toContain('Call get_dom_snapshot to re-read it');
+      expect(projection().session.state).toBe('running');
+      const events = projection().events;
+      await vi.advanceTimersByTimeAsync(2 * BROWSER_HUMAN_TAKEOVER_WAIT.TIMER_MS + 1);
+      expect(projection().events).toEqual(events);
+      expect(projection().session.state).toBe('running');
+      expect(h.fake.close).not.toHaveBeenCalled();
+    },
+  );
+
+  it('renews the user timer and times out the upgraded wait recoverably', async () => {
+    process.env.CODE_AGENT_BROWSER_WAIT_FOR_USER_MS = '5000';
+    const h = setup();
+    const { subject } = await openPage(h);
+    const user = await h.runtime.control(subject, 'takeover', { timeoutMs: 2000 });
+    await vi.advanceTimersByTimeAsync(1500);
+    const reason = '请登录';
+    const wait = startWatchedWait('tc-upgrade', reason);
+    const snapshot = () => h.runtime.snapshotConversation(IDS.conversationId).sessions[0];
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(selectBrowserWaitForUserV1(snapshot())).toEqual({ reason, timedOut: false });
+    expect(snapshot().session.state).toBe('waiting_human');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await user?.wait).toBe('timed_out');
+    expect(await wait.result).toMatchObject({
+      success: false, metadata: { code: 'WAIT_FOR_USER_TIMEOUT', recoverable: true },
+    });
+    wait.watchdog.stop();
+    expect(snapshot().session.state).toBe('waiting_human');
+    expect(selectBrowserWaitForUserV1(snapshot())).toEqual({ reason, timedOut: true });
+    expect(h.fake.close).not.toHaveBeenCalled();
+    await h.runtime.control(subject, 'resume');
+    await vi.advanceTimersByTimeAsync(2 * BROWSER_HUMAN_TAKEOVER_WAIT.TIMER_MS + 1);
+    expect(snapshot().session.state).toBe('running');
   });
 });

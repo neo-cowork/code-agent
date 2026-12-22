@@ -426,6 +426,11 @@ export interface CreateNeoWorkCardDraftResult {
 }
 
 /** @neo 跨会话续接（ADR-035）：在任意会话把一轮追加到既有 topic。 */
+export interface GrantNeoWorkCardFileRequest {
+  workCardId: string;
+  path: string;
+}
+
 export interface ContinueNeoWorkCardRequest {
   workCardId: string;
   /** 续接发生的会话 = 本轮执行落点。 */

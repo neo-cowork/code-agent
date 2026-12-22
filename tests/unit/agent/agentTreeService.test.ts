@@ -33,6 +33,35 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
 }));
 
 describe('agentTreeService', () => {
+  it('does not promote the completion task to a name and preserves named parallel snapshots', () => {
+    const task = '请阅读所有文档，逐份整理摘要并汇总。'.repeat(12);
+    const tree = buildAgentTreeSnapshot({
+      spawnAgents: [{ id: 'notes', role: 'explore', status: 'running', task, background: true, completion: { title: task } }],
+      parallelTasks: [{ taskId: 'peer', role: 'explore', task, tools: [], status: 'pending', explicitName: '周报整理' }],
+    });
+    expect(tree.nodes.find(node => node.id === 'notes')?.displayName).toBeUndefined();
+    expect(tree.nodes.find(node => node.id === 'peer')?.explicitName).toBe('周报整理');
+  });
+
+  it.each(['文档主题整理', null])('preserves explicit name %s across persisted context reload', (explicitName) => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-naming-'));
+    const file = join(dir, 'context.json');
+    try {
+      const store = new SubagentContextStore(file);
+      store.upsert({
+        sessionId: 'notes', agentId: 'helper', messages: [], updatedAt: Date.now(),
+        lifecycle: {
+          status: 'completed', role: 'explore', background: true, startedAt: 1,
+          task: '请整理文档并报告数量。', displayName: 'Explorer', explicitName,
+        },
+      });
+      const contextRecords = new SubagentContextStore(file).list('notes');
+      expect(buildAgentTreeSnapshot({ contextRecords }).nodes[0].explicitName).toBe(explicitName);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('builds a read-only tree while keeping SpawnGuard as lifecycle truth', () => {
     const snapshot = buildAgentTreeSnapshot({
       now: 1000,

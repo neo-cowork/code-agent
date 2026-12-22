@@ -24,8 +24,7 @@ const ALLOWLIST: Record<string, number> = {
   'components/UpdateNotification.tsx': 2,
   // 单选/多选项的选中指示圆点，不是按钮
   'components/MCPElicitationModal.tsx': 1,
-  'components/UserQuestionCard.tsx': 1,
-  // DecisionCard 决策卡统一骨架的选项行选中指示圆点（同 UserQuestionCard 形态），不是按钮
+  // DecisionCard 决策卡统一骨架的选项行选中指示圆点，不是按钮
   'components/DecisionCard.tsx': 1,
   // 下载进度条填充色
   'components/features/background/BackgroundSessionPanel.tsx': 1,
@@ -38,7 +37,7 @@ const ALLOWLIST: Record<string, number> = {
 };
 
 function grepPrimaryColorSites(): Map<string, number> {
-  let out = '';
+  let out: string;
   try {
     out = execFileSync('grep', [
       '-rnE',
@@ -51,7 +50,7 @@ function grepPrimaryColorSites(): Map<string, number> {
     const e = err as { status?: number; stdout?: string };
     // grep exit 1 = 零命中（合法）；其他一律 fail-loud，不许静默当通过
     if (e.status === 1) return new Map();
-    throw new Error(`主操作色收敛门自身故障（grep exit ${e.status}）：${String(err)}`);
+    throw new Error(`主操作色收敛门自身故障（grep exit ${e.status}）：${String(err)}`, { cause: err });
   }
   const counts = new Map<string, number>();
   for (const line of out.trim().split('\n')) {

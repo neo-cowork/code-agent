@@ -858,6 +858,7 @@ export const CRON_RUN_OUTCOME_TIMEOUTS = {
 
 /** 渲染端系统通知投递超时 */
 export const OS_NOTIFICATION_TIMEOUTS = {
+  COMPLETION_NOTICE_MS: 4_000,
   FOCUS_READ_MS: 500,
   /** 读取系统通知权限（聚合 native 探测）的上限，超时按 unknown 继续发送 */
   PERMISSION_READ_MS: 3_000,

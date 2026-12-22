@@ -191,6 +191,22 @@ describe('AgentOrchestrator Stop before first model packet', () => {
     expect(store.sessions?.getMessages('cancel-session').filter((m) => m.content.includes('[cancelled]'))).toHaveLength(1);
   });
 
+  it('Stop after a whitespace-only break keeps user cancellation metadata before retry text', async () => {
+    const run = orchestrator.sendMessage('Write a long picnic checklist.', undefined, { mode: 'normal', disableAutoAgent: true });
+    await vi.waitFor(() => expect(requestStarted).toBe(true));
+    await onStream?.({ type: 'text', content: '\n\n \t' });
+    await onStream?.({ type: 'stream_break', error: 'ECONNRESET' });
+    await orchestrator.cancel('user');
+    await run;
+    await Promise.all(writes);
+
+    const replies = store.sessions?.getMessages('cancel-session').filter((message) => message.role === 'assistant');
+    expect(replies).toMatchObject([{
+      content: '[cancelled]',
+      metadata: { workbench: { runCancellation: { status: 'cancelled', reason: 'user_cancelled' } } },
+    }]);
+  });
+
   it('Stop mid-stream keeps one partial through live events and session reload', async () => {
     const run = orchestrator.sendMessage('Write a long picnic checklist.', undefined, { mode: 'normal', disableAutoAgent: true });
     await vi.waitFor(() => expect(requestStarted).toBe(true));

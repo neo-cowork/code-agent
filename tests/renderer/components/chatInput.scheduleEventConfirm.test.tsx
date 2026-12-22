@@ -197,6 +197,23 @@ function mockChannelCatalog(): void {
   });
 }
 
+async function waitForFeishuAccount(mode: 'select' | 'preselect' | 'switch'): Promise<void> {
+  // Wait for the in-flight catalog request before checking the rendered options.
+  const request = ipc.invoke.mock.calls.map(([channel]) => channel).lastIndexOf(IPC_CHANNELS.CHANNEL_LIST_ACCOUNTS);
+  expect(request).toBeGreaterThanOrEqual(0);
+  await act(async () => { await ipc.invoke.mock.results[request].value; });
+  const account = await waitFor(() => {
+    const select = screen.getByLabelText<HTMLSelectElement>(/^触发账号/);
+    expect(select.disabled).toBe(false);
+    expect(Array.from(select.options, option => option.value)).toContain(feishuAccount.id);
+    return select;
+  });
+  // Re-selecting the same account clears the group. Only the switch test needs that event.
+  if (mode === 'switch' || (mode === 'select' && account.value !== feishuAccount.id)) {
+    fireEvent.change(account, { target: { value: feishuAccount.id } });
+  }
+}
+
 describe('event schedule draft normalization', () => {
   it('accepts a channel event draft: empty accountId, groupName stripped to a hint, defaults applied', () => {
     const normalized = normalizeScheduleDraft(eventDraftFromModel);
@@ -380,7 +397,7 @@ describe('event schedule confirm card', () => {
     expect(screen.getByText(cronCenterZh.cronCenter.eventValidation['invalid-schedule'])).toBeTruthy();
 
     // 选账号 → 目录加载 → 按用户原话群名「发布群」预选群 → 校验通过、确认启用。
-    fireEvent.change(await screen.findByLabelText(/^触发账号/), { target: { value: feishuAccount.id } });
+    await waitForFeishuAccount('select');
     const chatSelect = await screen.findByLabelText('限定会话 / 群（可选）') as HTMLSelectElement;
     await waitFor(() => expect(chatSelect.value).toBe('oc_release'));
     await waitFor(() => expect(confirmButton().disabled).toBe(false));
@@ -389,6 +406,7 @@ describe('event schedule confirm card', () => {
   it('budget is editable: changing it updates the row and a non-positive value disables confirm', async () => {
     render(<DraftHost initial={makeEventPending()} />);
 
+    await waitForFeishuAccount('preselect');
     // 单账号会被确认卡自动预选（N-CRON-EVENT-CONFIRM-PRESELECT）；等它落定再改预算，
     // 否则预选写回与预算编辑会在同一帧交错，不是本用例要测的东西。
     await waitFor(() => expect((screen.getByLabelText(/^触发账号/) as HTMLSelectElement).value).toBe(feishuAccount.id));
@@ -555,6 +573,7 @@ describe('event confirm card — rework r1 regressions', () => {
       panelStore?.(makeEventPending());
     });
 
+    await waitForFeishuAccount('preselect');
     // 第一份草案：选账号 → 按名预选发布群，预算改 2（制造有编辑态的现场），确认可用。
     await waitFor(() => expect((screen.getByLabelText(/^触发账号/) as HTMLSelectElement).value).toBe(feishuAccount.id));
     const chatSelect = await screen.findByLabelText('限定会话 / 群（可选）') as HTMLSelectElement;
@@ -573,6 +592,7 @@ describe('event confirm card — rework r1 regressions', () => {
     // 摘要行回到新草案的原话提示（无绑定可陈述）。
     expect(groupRowValue()).toBe('发布群');
 
+    await waitForFeishuAccount('preselect');
     // 新草案按自己的群名重新自动预选（换草案即重置，不沿用旧草案的「已尝试」记录）；
     // 旧草案的 chatId/accountId 没有残进新草案，预选完成后确认可用。
     await waitFor(() => expect((screen.getByLabelText(/^触发账号/) as HTMLSelectElement).value).toBe(feishuAccount.id));
@@ -584,7 +604,7 @@ describe('event confirm card — rework r1 regressions', () => {
   it('Important 2: 用户把群改回「任意会话」后，按名预选不会把选择弹回同名群', async () => {
     render(<DraftHost initial={makeEventPending()} />);
 
-    fireEvent.change(await screen.findByLabelText(/^触发账号/), { target: { value: feishuAccount.id } });
+    await waitForFeishuAccount('select');
     const chatSelect = await screen.findByLabelText('限定会话 / 群（可选）') as HTMLSelectElement;
     await waitFor(() => expect(chatSelect.value).toBe('oc_release'));
 
@@ -598,7 +618,7 @@ describe('event confirm card — rework r1 regressions', () => {
   it('Important 3: 卡内改选群 / 改回任意会话后，「监听哪个群」行摘要跟着实际绑定走', async () => {
     render(<DraftHost initial={makeEventPending()} />);
 
-    fireEvent.change(await screen.findByLabelText(/^触发账号/), { target: { value: feishuAccount.id } });
+    await waitForFeishuAccount('select');
     const chatSelect = await screen.findByLabelText('限定会话 / 群（可选）') as HTMLSelectElement;
     await waitFor(() => expect(chatSelect.value).toBe('oc_release'));
     // 预选后行值 = 选中的群（目录名），与原话提示同名是巧合，值来自绑定。
@@ -916,7 +936,7 @@ describe('event draft prefilter + hourly cap (chat create path)', () => {
     };
     let latest = initial;
     render(<CaptureHost initial={initial} onLatest={(d) => { latest = d; }} />);
-    fireEvent.change(await screen.findByLabelText(/^触发账号/), { target: { value: feishuAccount.id } });
+    await waitForFeishuAccount('switch');
     await waitFor(() => expect(scheduleOf(latest).accountId).toBe(feishuAccount.id));
     expect(scheduleOf(latest)).toMatchObject({ prefilter: '只处理催款的消息', maxRunsPerHour: 10 });
   });

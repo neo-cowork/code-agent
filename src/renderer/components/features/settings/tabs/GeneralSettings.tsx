@@ -688,7 +688,7 @@ export const GeneralSettings: React.FC = () => {
               <div key={label} className="bg-zinc-900/80 px-3 py-3">
                 <div className="text-[11px] font-medium uppercase tracking-[0.08em] text-zinc-500">{label}</div>
                 <div className="mt-1 truncate text-lg font-semibold text-zinc-100">{value}</div>
-                <div className="mt-0.5 truncate text-[11px] text-zinc-500" title={caption}>
+                <div className="mt-0.5 break-words text-[11px] text-zinc-500" title={caption}>
                   {caption}
                 </div>
               </div>

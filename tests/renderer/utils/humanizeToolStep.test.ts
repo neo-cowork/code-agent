@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  usableBashDescription,
   humanizeToolStep,
   humanizeToolGroupLabel,
   isInternalStreamTool,
@@ -8,6 +9,20 @@ import {
 import { humanizeInterruptedToolAction } from '../../../src/renderer/utils/streamInterruptionPresentation';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
+
+describe('usableBashDescription', () => {
+  it('filters rm after cd but keeps plain copy', () => {
+    const command = 'cd /tmp && rm -v a.tmp b.tmp';
+    expect(usableBashDescription('Bash', { command, description: '用 rm 删除临时文件' }, zh)).toBeUndefined();
+    const description = '删除两个临时文件';
+    expect(usableBashDescription('Bash', { command, description }, zh)).toBe(description);
+  });
+
+  it.each(['||', ';', '|', '|&', '&', '\n'])('checks basenames after %j', separator => {
+    const command = 'cd /tmp' + separator + '/bin/rm a.tmp';
+    expect(usableBashDescription('bash', { command, description: 'Delete with rm' }, en)).toBeUndefined();
+  });
+});
 
 describe('project-memory draft step', () => {
   it.each([
@@ -463,6 +478,42 @@ describe('isInternalStreamTool / getToolFilePath', () => {
 
 
 describe('file selection patterns use plain step copy', () => {
+  it.each([undefined, 'Find files matching **/项目周报.md'])(
+    'Glob **/项目周报.md zh with description %s',
+    (description) => {
+      expect(humanizeToolStep('Glob', { pattern: '**/项目周报.md' }, zh, description)).toBe('查找了 项目周报.md');
+    },
+  );
+  it.each([undefined, 'Find files matching **/项目周报.md'])(
+    'Glob **/项目周报.md en with description %s',
+    (description) => {
+      expect(humanizeToolStep('Glob', { pattern: '**/项目周报.md' }, en, description)).toBe('Looked for 项目周报.md');
+    },
+  );
+  it.each([
+    ['项目周报.md', '查找了 项目周报.md'],
+    ['*.md', '查找了 .md 文件'],
+  ])('keeps %s beyond the preview limit in zh Glob steps with a host description', (target, expected) => {
+    const pattern = `**/${'directory/'.repeat(9)}${target}`;
+    expect(humanizeToolStep('Glob', { pattern }, zh, `Find files matching ${pattern}`)).toBe(expected);
+  });
+  it('distinguishes bare queries from file selections without a description', () => {
+    expect(humanizeToolStep('Glob', { pattern: '周报' }, zh)).toBe('搜索了 周报');
+    expect(humanizeToolStep('Glob', { pattern: 'report' }, en)).toBe('Searched for report');
+    expect(humanizeToolStep('Glob', { pattern: '周报.md' }, zh)).toBe('查找了 周报.md');
+    expect(humanizeToolStep('Glob', { pattern: '**/README' }, en)).toBe('Looked for README');
+  });
+  it('names concrete files and keeps dollar replacements literal', () => {
+    expect(humanizeToolStep('Glob', { pattern: '**/report.md' }, en)).toBe('Looked for report.md');
+    expect(humanizeToolStep('glob', { pattern: '交接/**/$& 周报.md' }, zh)).toBe('查找了 $& 周报.md');
+  });
+  it('uses extension and browse copy under Unicode folders', () => {
+    expect(humanizeToolStep('Glob', { pattern: '交接/**/*.md' }, zh)).toBe('查找了 .md 文件');
+    expect(humanizeToolStep('Glob', { pattern: '**/交接/**' }, en)).toBe('Viewed files in the folder');
+  });
+  it('keeps Unicode content regexes in Grep searches', () => {
+    expect(humanizeToolStep('Grep', { pattern: '错误.*超时' }, zh)).toBe('搜索了 错误.*超时');
+  });
   it.each(['Glob', 'glob', 'Grep', 'grep'])('%s humanizes wildcard and file-glob patterns', (tool) => {
     expect(humanizeToolStep(tool, { pattern: '**/*' }, zh)).toBe('查看了文件夹里的文件');
     expect(humanizeToolStep(tool, { pattern: '**/*' }, en)).toBe('Viewed files in the folder');
