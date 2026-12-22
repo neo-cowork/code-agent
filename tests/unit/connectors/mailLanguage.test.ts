@@ -7,7 +7,7 @@ import { getConfigService } from '../../../src/host/services/core/configService'
 import { mailModule } from '../../../src/host/tools/modules/connectors/mail';
 import { mailDraftModule } from '../../../src/host/tools/modules/connectors/mailDraft';
 import { mailSendModule } from '../../../src/host/tools/modules/connectors/mailSend';
-import type { ToolContext } from '../../../src/host/protocol/tools';
+import type { CanUseToolFn, ToolContext } from '../../../src/host/protocol/tools';
 
 const exec = vi.hoisted(() => vi.fn());
 vi.mock('child_process', async importOriginal => ({
@@ -22,7 +22,7 @@ const ctx = {
   sessionId: 'mail-language', workingDir: process.cwd(), abortSignal: new AbortController().signal,
   logger: console, emit: () => {},
 } as unknown as ToolContext;
-const allow = async () => ({ allow: true });
+const allow: CanUseToolFn = async () => ({ allow: true });
 const registry = getConnectorRegistry();
 const config = getConfigService();
 const original = config['settings'];
