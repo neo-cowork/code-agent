@@ -63,7 +63,7 @@ staged=$(git diff "${diff_args[@]}" --name-only --diff-filter=ACMRD)
 prompt_changed=false
 while IFS= read -r f; do
   case "$f" in
-    "$PROMPTS_DIR"*) prompt_changed=true; break ;;
+    "$PROMPTS_DIR"*|src/shared/constants/jevQuestions.ts) prompt_changed=true; break ;;
   esac
 done <<< "$staged"
 
@@ -174,6 +174,19 @@ fi
 
 if [ "$prompt_changed" = false ] && [ "$schema_changed" = false ]; then
   exit 0
+fi
+
+# Managed versions derive from the prompt inputs. Keep a separate change note per branch.
+if [[ ${PROMPT_RECEIPTS:-0} == 1 ]]; then
+  while IFS= read -r file; do
+    [[ "$file" =~ ^docs/prompt-changes/[A-Za-z0-9_-]+\.md$ ]] || continue
+    if [[ -n $(git show "${after_ref}:$file" | tr -d '[:space:]') ]]; then
+      echo "✓ content version + $file"
+      exit 0
+    fi
+  done < <(git diff "${diff_args[@]}" --name-only --diff-filter=A)
+  echo 'FAIL: add an independent docs/prompt-changes/<ticket>.md with the reason for the prompt change' >&2
+  exit 1
 fi
 
 # 动了 prompt：检查 PROMPT_VERSION 是否在本次 staged 改动里变更

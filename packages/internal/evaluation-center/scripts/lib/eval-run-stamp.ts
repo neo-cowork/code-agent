@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AiReviewDimension, EvalRunStamp } from '@shared/contract/evaluation';
-import { PROMPT_VERSION } from '@shared/constants/agent';
+import { loadPromptChangePaths, resolvePromptVersion } from '../../../../../scripts/lib/promptGateScope.ts';
 import { CONFIG_DIR_NEW } from '@shared/constants/configDir';
 import { AGGREGATION_RULES } from '@host/testing/ci/baselineManager';
 import { resolveProductionShape } from '../../src/host/evaluation/productionShape';
@@ -90,6 +90,8 @@ export function resolveEvalApiKey(provider: string, workingDir: string): LoadedA
     ? { value: injected, source: 'env:AUTO_TEST_API_KEY' }
     : loadApiKey(provider, workingDir);
 }
+
+const sourceRoot = path.resolve(import.meta.dirname, '../../../../..');
 
 function gitOutput(repoDir: string, args: string[]): string | undefined {
   try {
@@ -262,7 +264,7 @@ export function buildRunStamp(opts: {
     aggregationRuleVersion: AGGREGATION_RULES[
       (opts.trialsPerCase ?? 1) > 1 ? 'pass_caret_k' : 'pass_rate_k1'
     ].version,
-    promptVersion: PROMPT_VERSION,
+    promptVersion: resolvePromptVersion(sourceRoot, loadPromptChangePaths(sourceRoot).versionFile),
     shape: opts.shape,
     divergesFromProduction: divergentShapeKeys(opts.shape, productionShape),
     keySource,

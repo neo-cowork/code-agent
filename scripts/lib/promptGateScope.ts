@@ -8,6 +8,7 @@ interface PromptChangePaths {
   toolModulesDir: string;
   builtinPluginsDir: string;
   versionFile: string;
+  receipts: boolean;
 }
 
 const SCOPE_FILE = 'scripts/lib/prompt-change-paths.sh';
@@ -32,6 +33,7 @@ export function loadPromptChangePaths(root: string): PromptChangePaths {
     promptsDir: assignment(source, 'PROMPTS_DIR'),
     toolModulesDir: assignment(source, 'TOOL_MODULES_DIR'),
     builtinPluginsDir: assignment(source, 'BUILTIN_PLUGINS_DIR'),
+    receipts: source.includes('PROMPT_RECEIPTS=1'),
     versionFile: assignment(source, 'VERSION_FILE'),
   };
 }
@@ -59,6 +61,8 @@ export function changedFiles(root: string, fromRef: string): string[] {
 }
 
 export function resolvePromptVersion(root: string, versionFile: string): string {
+  const scope = loadPromptChangePaths(root);
+  if (scope.receipts) return promptLabel(resolvePromptInputsHash(root, scope));
   const source = fs.readFileSync(path.join(root, versionFile), 'utf8');
   const match = source.match(/export const PROMPT_VERSION\s*=\s*['"]([^'"]+)['"]/);
   if (!match?.[1]) throw new Error(`${versionFile} is missing PROMPT_VERSION`);
@@ -106,4 +110,18 @@ export function resolvePromptInputsHash(root: string, scope: PromptChangePaths):
 
 export function assertAncestor(root: string, ancestor: string): void {
   git(root, ['merge-base', '--is-ancestor', ancestor, 'HEAD']);
+}
+
+// A single version is shared by the renderer-independent host bundles and eval tools.
+export function promptLabel(hash: string): string {
+  return 'sys-' + hash.slice(0, 16);
+}
+
+export function promptReceipt(root: string): string {
+  const scope = loadPromptChangePaths(root);
+  const key = createHash('sha256').update(resolvePromptInputsHash(root, scope));
+  for (const file of ['scripts/run-prompt-gate.ts','scripts/lib/promptGateScope.ts','scripts/lib/prompt-change-paths.sh','scripts/prompt-stale-scan.ts']) {
+    key.update(file).update(fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n'));
+  }
+  return 'docs/eval/prompt-receipts/' + key.digest('hex') + '.json';
 }
