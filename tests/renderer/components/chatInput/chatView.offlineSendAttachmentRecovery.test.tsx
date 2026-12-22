@@ -57,7 +57,9 @@ describe('Offline send recovery (Variants A & B) and stale error stripping', { t
   registerOfflineSendHarness({ healthReachable: true });
   afterEach(() => vi.restoreAllMocks());
 
-  it('holds an existing chat attachment before any /api/run attempt, including rejected requests', async () => {
+  it.each(['offline', 'run-500'] as const)('holds an existing chat attachment before any /api/run attempt, including rejected requests (%s)', async mode => {
+    // With reachable loopback, settings must succeed so only the attachment guard prevents /api/run.
+    vi.stubGlobal('__CODE_AGENT_TOKEN__', '');
     seedExistingSession('sess-existing');
     useAuthStore.setState({ isAuthenticated: true });
     const view = render(<ChatView />);
@@ -65,7 +67,7 @@ describe('Offline send recovery (Variants A & B) and stale error stripping', { t
     await attach49ByteNotes(view.container);
     const editor = typeIntoComposer('Read notes');
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
-    transport.mode = 'offline';
+    transport.mode = mode;
     await act(async () => { fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' }); });
     const attempts = transport.fetchMock.mock.calls.map(([url]) => String(url)).filter(url => url.includes('/api/run'));
     expect(attempts, '/api/run submitted before reconnect').toHaveLength(0);
