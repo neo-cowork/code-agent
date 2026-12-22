@@ -17,6 +17,7 @@ export type DemoRow = {
   value?: DemoValue;
 };
 export type DemoDraft = {
+  siteOrigin?: string;
   language: 'zh' | 'en';
   revision: number;
   steps: DemoRow[];
@@ -40,7 +41,7 @@ export function demoReadiness(draft: DemoDraft) {
     }
     if (demoColumns.some(key => !cells[key].text.trim())) missing.push({ step: index + 1 });
   });
-  if (!draft.steps.length || !draft.success.trim() || (downloadEvent !== undefined &&
+  if (!draft.siteOrigin || !/^https?:\/\//.test(draft.siteOrigin) || !draft.steps.length || !draft.success.trim() || (downloadEvent !== undefined &&
     !draft.steps.some(row => row.kind === 'download' && row.events.includes(downloadEvent)))) {
     missing.push({ success: true });
   }

@@ -131,7 +131,7 @@ export function generateDraftSkillMd(input: {
     `description: ${descriptionYaml}`,
     'depends: []',
     `provides: [skill:${input.name}]`,
-    'user-invocable: true',
+    ...(origin === 'demonstration' ? ['user-invocable: false', 'disable-model-invocation: true'] : ['user-invocable: true']),
   ];
   // 只有 telemetry 草稿带可执行工具序列才声明 allowed-tools
   if (input.toolSequence && input.toolSequence.length > 0) {
@@ -446,8 +446,13 @@ async function writePendingDraft(input: SkillDraftInput): Promise<SkillDraftMeta
 const demoFile = 'steps.json';
 const updating = new Set<string>();
 
+function demoMarkdown(meta: SkillDraftMeta, draft: DemoDraft) {
+  const boundary = draft.siteOrigin ? '[IF page origin = ' + draft.siteOrigin + ']\n\n' : '';
+  return generateDraftSkillMd({ ...meta, body: boundary + demoBody(draft) });
+}
+
 async function writeDemoFiles(dir: string, meta: SkillDraftMeta, draft: DemoDraft) {
-  const skill = generateDraftSkillMd({ ...meta, body: demoBody(draft) });
+  const skill = demoMarkdown(meta, draft);
   const data = JSON.stringify({ ...draft, readiness: demoReadiness(draft) }, null, 2);
   // Publish metadata last so the queue never lists a half-created draft.
   await fs.writeFile(path.join(dir, demoFile + '.tmp'), data);
@@ -467,8 +472,8 @@ export async function pendingDemo(id: string, sessionId: string, edits?: DemoDra
         meta.status !== 'pending') throw new Error('DEMO_UNAVAILABLE');
     const stored = JSON.parse(await fs.readFile(path.join(dir, demoFile), 'utf8')) as DemoDraft;
     // Readiness is a derived disk snapshot, never a second source of truth in an edit.
-    const { language, revision, steps, success, downloadEvent } = stored;
-    const current = { language, revision, steps, success, downloadEvent };
+    const { language, revision, steps, success, downloadEvent, siteOrigin } = stored;
+    const current = { language, revision, steps, success, downloadEvent, siteOrigin };
     if (!edits) return current;
     const draft = editDemo(current, edits);
     draft.revision++;

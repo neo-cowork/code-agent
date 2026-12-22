@@ -26,6 +26,7 @@ function draftHandler(action: 'demoSynthesize' | 'demoSave' | 'demoRead' | 'demo
       if (recording.state !== 'stopped' || recording.recordingId !== input.recordingId ||
           !recording.steps.length) throw new Error('DEMO_STOPPED_REQUIRED');
       draft = synthesizeDemo(recording.steps, input.language === 'en' ? 'en' : 'zh');
+      draft.siteOrigin = recording.siteOrigin;
       if (action === 'demoSave') {
         if (!input.draft) throw new Error('DEMO_REQUIRED');
         draft = editDemo(draft, input.draft);
