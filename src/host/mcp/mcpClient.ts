@@ -86,6 +86,7 @@ import {
   formatMcpConnectionError,
   formatMcpConnectorErrorExit,
   MCP_AUTHORIZATION_REQUIRED_METADATA_KEY,
+  MCP_REFRESH_REJECTED_ERROR,
   mcpAuthorizationRequiredMetadata,
   mcpInsufficientScopeMetadata,
   isOAuthAuthorizationRequiredError,
@@ -454,7 +455,7 @@ export class MCPClient extends EventEmitter {
             },
             onInvalidateTokens: () => {
               if (!interactiveOAuthAllowed && state) {
-                state.error = 'oauth-authorization-required: refresh_token rejected (invalid_grant)';
+                state.error = MCP_REFRESH_REJECTED_ERROR;
               }
             },
           })
@@ -1111,14 +1112,12 @@ export class MCPClient extends EventEmitter {
         ? (mcpInsufficientScopeMetadata(error) ?? mcpAuthorizationRequiredMetadata(error))
         : undefined;
       if (oauthMeta?.[MCP_AUTHORIZATION_REQUIRED_METADATA_KEY]) {
-        const refreshRejected = this.serverStates.get(serverName)?.error?.includes('refresh_token rejected');
+        const refreshRejected = this.serverStates.get(serverName)?.error === MCP_REFRESH_REJECTED_ERROR;
         await this.disconnect(serverName).catch(() => undefined);
         const state = this.serverStates.get(serverName);
         if (state) {
           state.status = 'error';
-          state.error = refreshRejected
-            ? 'oauth-authorization-required: refresh_token rejected (invalid_grant)'
-            : formatMcpConnectionError(error);
+          state.error = refreshRejected ? MCP_REFRESH_REJECTED_ERROR : formatMcpConnectionError(error);
         }
       }
       return {
