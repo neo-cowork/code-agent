@@ -60,7 +60,28 @@ type TrialContext = {
     Partial<Pick<UserBrowserLinkService, 'demoTrial' | 'demoTrialProgress'>>;
 };
 
+type RunAction = 'demoSkills' | 'demoRun' | 'demoRunState' | 'demoRunStop';
+
+function runHandler(action: RunAction) {
+  return ({ getUserBrowserLinks }: { getUserBrowserLinks: () => Pick<UserBrowserLinkService, 'demo'> & Partial<Pick<UserBrowserLinkService, RunAction>> }, payload: unknown) => {
+    const input = payload as { conversationId: string; skill: string; values?: string[][] };
+    if (typeof input?.conversationId !== 'string' || !input.conversationId.trim()) throw new Error('DEMO_SESSION_REQUIRED');
+    const links = getUserBrowserLinks();
+    const id = input.conversationId.trim();
+    if (action === 'demoRun') {
+      if (!links.demoRun) throw new Error('DEMO_UNAVAILABLE');
+      return links.demoRun(id, input.skill, input.values);
+    }
+    if (!links[action]) throw new Error('DEMO_UNAVAILABLE');
+    return links[action](id);
+  };
+}
+
 export const demoRoutes = {
+  demoSkills: runHandler('demoSkills'),
+  demoRun: runHandler('demoRun'),
+  demoRunState: runHandler('demoRunState'),
+  demoRunStop: runHandler('demoRunStop'),
   demoTrial: ({ getUserBrowserLinks }: TrialContext, payload: unknown) => {
     const input = payload as { conversationId: string; draftId: string; values?: string[][] };
     if (typeof input?.conversationId !== 'string') throw new Error('DEMO_SESSION_REQUIRED');

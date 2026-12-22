@@ -95,6 +95,7 @@ export const sidebarZh = {
     viewUpdateContent: '查看 Agent Neo {version} 更新内容',
     // 账号菜单
     userMenu: '用户菜单',
+    testAccount: '本地测试账号',
     adminBadge: '管理员',
     adminPendingBadge: '管理员待验证',
     adminPendingLoginFailed: '登录服务启动失败，管理员身份暂时不能验证',
@@ -524,6 +525,7 @@ export const sidebarEn: typeof sidebarZh = {
     newVersion: 'New version',
     viewUpdateContent: 'See what’s new in Agent Neo {version}',
     userMenu: 'Account menu',
+    testAccount: 'Test account',
     adminBadge: 'Admin',
     adminPendingBadge: 'Admin pending',
     adminPendingLoginFailed: 'Login service failed to start; admin status can’t be verified for now',

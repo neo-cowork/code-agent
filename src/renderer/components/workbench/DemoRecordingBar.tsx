@@ -1,3 +1,4 @@
+import { DemoRunBar } from './DemoRunBar';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { DEMO_OBSERVATION } from '@shared/constants/timeouts';
 import type { DemoState, DemoStep } from '@shared/contract/demoObservation';
@@ -88,6 +89,7 @@ export function DemoRecordingBar({ conversationId, running, afterInputs }: {
         {button(copy.start, 'demoStart', true)}
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => setNotice(false)}>{copy.cancel}</Button>
       </> : <Button size="sm" variant="secondary" onClick={() => setNotice(true)}>{copy.offer}</Button>)}
+      {snapshot?.state === 'idle' && <DemoRunBar key={conversationId} conversationId={conversationId} />}
       {active && snapshot && <>
         <span role="status" className="font-medium">{snapshot.state === 'paused' ? copy[snapshot.reason] : copy.recording}</span>
         <span className="mr-auto">{copy.remaining.replace('{n}', String(Math.ceil(snapshot.remainingMs / 60_000)))}</span>
