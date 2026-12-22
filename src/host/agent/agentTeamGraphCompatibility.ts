@@ -30,6 +30,21 @@ export function createAgentTeamGraphCompatibility(input: {
   const { emitter, scope, tasks, coordinator, coordSession } = input;
   // Display labels never replace routing names or the approved task definitions.
   const checked = tasks.some(t => t.check);
+  // A checked author can still be called back, and the ledger keeps the first terminal state it sees.
+  // Hold the author open after it submits, then end it once, when its reviewer has settled.
+  const submitted = new Set<string>();
+  const holdAuthor = (authorId: string) => {
+    submitted.add(authorId);
+    emitter.agentUpdated(scope, authorId, { status: 'ready' });
+  };
+  const endAuthor = (authorId?: string) => {
+    if (authorId && submitted.delete(authorId)) emitter.agentCompleted(scope, authorId);
+  };
+  const checkOf = (taskId: string) => tasks.find(t => t.id === taskId)?.check;
+  const reviewedBy = (taskId: string) => {
+    const check = checkOf(taskId);
+    return check?.kind === 'review' ? check.authorId : undefined;
+  };
   const wakeCopy = tasks.some(task => task.waitFor) ? teamWakeCopy[getHostUiLocale()] : undefined;
   const labels = new Map<string, string>();
   if (wakeCopy) tasks.forEach((task, index) => {
@@ -51,8 +66,11 @@ export function createAgentTeamGraphCompatibility(input: {
         emitter.started(scope, tasks.length, 'AgentTeam', 'metadata');
         for (const { id, status, result, error } of input.settled ?? []) {
           addMember(id);
+          const held = status === 'completed' && checkOf(id)?.kind === 'author'
+            && !input.settled?.some(node => reviewedBy(node.id) === id);
+          if (held) submitted.add(id);
           emitter.agentUpdated(scope, id, {
-            status: status === 'completed' || status === 'cancelled' ? status : 'failed',
+            status: held ? 'ready' : status === 'completed' || status === 'cancelled' ? status : 'failed',
             startTime: result?.startTime, endTime: result?.endTime, toolCalls: result?.toolCallCount, error,
           });
         }
@@ -63,6 +81,7 @@ export function createAgentTeamGraphCompatibility(input: {
         && event.type !== 'graph_failed'
         && event.type !== 'graph_cancelled'
       ) return;
+      submitted.forEach(id => endAuthor(id));
       if (!terminalProjection || terminalProjection.cancelled || event.type === 'graph_cancelled') {
         emitter.cancelled(scope);
         return;
@@ -92,6 +111,7 @@ export function createAgentTeamGraphCompatibility(input: {
 
   // Bridge coordinator events to swarm events + coordinator session tracking
   const onTaskStart = (evt: { taskId: string; role: string }) => {
+    submitted.delete(evt.taskId);
     emitter.agentUpdated(scope, evt.taskId, { status: 'running', startTime: Date.now() });
     // Coordinator mode: 标记任务分配
     if (coordSession) {
@@ -115,6 +135,8 @@ export function createAgentTeamGraphCompatibility(input: {
   };
   const onTaskComplete = (evt: { taskId: string; result: { success: boolean; duration: number; output?: string; error?: string; filesChanged?: string[] } }) => {
     if (checked) {
+      if (evt.result.success && checkOf(evt.taskId)?.kind === 'author') return holdAuthor(evt.taskId);
+      endAuthor(reviewedBy(evt.taskId));
       if (evt.result.success) emitter.agentCompleted(scope, evt.taskId);
       else emitter.agentFailed(scope, evt.taskId, 'TEAM_TASK_FAILED');
       return;
@@ -147,6 +169,7 @@ export function createAgentTeamGraphCompatibility(input: {
     }
   };
   const onTaskError = (evt: { taskId: string; error: string }) => {
+    endAuthor(reviewedBy(evt.taskId));
     if (isCancelledTaskError(evt.error)) {
       emitter.agentUpdated(scope, evt.taskId, {
         status: 'cancelled',

@@ -1,6 +1,10 @@
 import { getPlanApprovalGate } from '../../../src/host/agent/planApproval';
 import { getEventBus } from '../../../src/host/services/eventing/bus';
-import type { SwarmEvent } from '../../../src/shared/contract/swarm';
+import { createSwarmTraceStorageId, type SwarmEvent } from '../../../src/shared/contract/swarm';
+import { SwarmTraceWriter } from '../../../src/host/agent/swarmTraceWriter';
+import { SwarmTraceRepository } from '../../../src/host/services/core/repositories/SwarmTraceRepository';
+import { SwarmLedgerRepository } from '../../../src/host/services/core/repositories/SwarmLedgerRepository';
+import { rebuildRunDetail } from '../../../src/host/services/core/swarmRollupProjection';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -119,6 +123,10 @@ async function run(mode = 'pass', rejectedReplies = 0) {
   const unsubscribe = getEventBus().subscribe<SwarmEvent>('swarm', event => {
     events.push(event.data);
   });
+  const trace = new SwarmTraceRepository(db);
+  const ledger = new SwarmLedgerRepository(db);
+  const writer = new SwarmTraceWriter(trace, { appendLedger: entry => ledger.append(entry) });
+  writer.install();
   const reads: string[] = [];
   let standby = false;
   let attemptedWrite = false;
@@ -163,6 +171,7 @@ async function run(mode = 'pass', rejectedReplies = 0) {
       content = left && ['chat', 'write'].includes(mode) ? '已通过' : JSON.stringify({ ...binding, passed, evidence });
     } else if (prompt.includes('write metrics.md')) {
       if (mode === 'revision-failed' && calls.includes('metrics')) throw new Error('synthetic revision failure');
+      if (mode === 'revision-stopped' && calls.includes('metrics')) await getApplicationRunRegistry().getBySessionId(sessionId)?.cancel();
       content = calls.includes('metrics') ? metrics + '来源 metrics.md' : metrics;
       calls.push('metrics');
       if (mode === 'stop') await getApplicationRunRegistry().getBySessionId(sessionId)?.cancel();
@@ -191,6 +200,7 @@ async function run(mode = 'pass', rejectedReplies = 0) {
   if (!rejectedReplies) expect(messages).toHaveLength(2);
   unsubscribe();
   stopWatching();
+  await writer.dispose();
   if (mode === 'write') expect(attemptedWrite).toBe(true);
   if (mode === 'standby') expect(standby).toBe(true);
   const parent = execute.mock.calls[0][0].context.runId!;
@@ -203,12 +213,20 @@ async function run(mode = 'pass', rejectedReplies = 0) {
   expect(readFileSync(join(workspace, 'metrics.md'), 'utf8')).toBe('Median visits: 7. Mean unknown.\n');
   expect(readFileSync(join(workspace, 'rules.md'), 'utf8')).toBe('Trial sites excluded.\n');
   const final = events.find(e => e.type === 'swarm:completed')?.data.result;
-  if (mode !== 'stop') expect(final?.success).toBe(mode === 'pass');
+  if (!mode.includes('stop')) expect(final?.success).toBe(mode === 'pass');
+  const traceId = createSwarmTraceStorageId(state.scope);
+  // One member as the panel saw it live, then as the table and the ledger replay it.
+  const member = (index: number) => {
+    const { id } = state.taskGraph[index];
+    const live = events.flatMap(e => e.data.agentState?.id === id ? [e.data.agentState.status] : []);
+    return { live: live.filter((status, i) => status !== live[i - 1]), stored: [trace.getRunDetail(traceId), rebuildRunDetail(ledger.getByRun(traceId))]
+      .map(run => run?.agents.find(a => a.agentId === id)?.status) };
+  };
   // What reopening the conversation reports, read back from the same durable rows.
   const reopen = async () => projectDurableRunToSessionPayload(await new DurableRunReadService(
     resolveDurableRunRollout({ CODE_AGENT_DURABLE_RUN_MODE: 'durable_preferred' }), repo,
   ).readSessionReplay(sessionId, () => ({})));
-  return { reopen, reads, final, state, calls, status, tools, posts, archive, execute, visible, rejected,
+  return { member, reopen, reads, final, state, calls, status, tools, posts, archive, execute, visible, rejected,
     parentStatus: (await repo.get(parent))?.status, reply: messages[1]?.content };
 }
 
@@ -294,6 +312,22 @@ it.each(['lead-budget', 'revision-failed'])('keeps drafts and states what remain
     expect(reply).toContain('metrics.md');
     expect(calls).not.toContain('lead');
   }
+});
+
+it.each([
+  ['pass', 'completed', 'completed', 'completed'],
+  ['twice', 'completed', 'failed', 'failed'],
+  ['revision-failed', 'failed', 'blocked', 'failed'],
+  ['revision-stopped', 'cancelled', 'cancelled', 'failed'],
+])('ends the returned author and its reviewer once, with the real outcome, on %s', async (mode, author, reviewer, shownReviewer) => {
+  const { state, member, execute } = await run(mode);
+  expect([state.taskGraph[0].status, state.taskGraph[2].status]).toEqual([author, reviewer]);
+  const shownAuthor = author === 'completed' ? 'completed' : 'failed';
+  expect(member(0)).toEqual({ live: ['pending', 'running', 'ready', 'running', ...(author === 'completed' ? ['ready'] : []), shownAuthor], stored: [shownAuthor, shownAuthor] });
+  expect(member(2)).toEqual({ live: ['pending', 'running', shownReviewer], stored: [shownReviewer, shownReviewer] });
+  // The other author is settled by its own reviewer and never called back.
+  expect(member(1)).toEqual({ live: ['pending', 'running', 'ready', 'completed'], stored: ['completed', 'completed'] });
+  expect(execute.mock.calls.filter(([req]) => req.context.agentId === state.taskGraph[1].id)).toHaveLength(1);
 });
 
 it.each([

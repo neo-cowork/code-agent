@@ -138,7 +138,17 @@ export async function correctOnce(
     author.task + '\nRevise your submission once to address the review.',
     [{ ...review, output: review.receipt.evidence }, author.previous],
   ) });
-  if (!updated.success) return { ...review, error: updated.error, cancelled: updated.cancelled };
+  if (!updated.success) {
+    // There is nothing new to check. Close the reviewer too, or its checkpoint stays prepared
+    // and its end is never reported. The first receipt remains on the previous round.
+    const unchecked: AgentTaskResult = {
+      ...review, receipt: undefined, error: updated.error,
+      cancelled: updated.cancelled, blocked: !updated.cancelled, failureCode: updated.failureCode,
+    };
+    await controller.markNodeTerminal(reviewer, unchecked);
+    results.set(reviewer.id, unchecked);
+    return unchecked;
+  }
   return execute(reviewer);
 }
 
