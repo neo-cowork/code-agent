@@ -126,8 +126,17 @@ export class MailboxReplyPoll {
     this.polling = true;
     try {
       const store = getMailboxWaitStore();
-      const waits = store?.listOpen(Date.now());
-      if (!store || !waits?.length) return;
+      if (!store) return;
+      const now = Date.now();
+      for (const wait of store.missingEndReceipts(now)) {
+        try {
+          await publishWaitingReceipt(wait, true);
+        } catch {
+          logger.warn('Mailbox end receipt deferred', { waitId: wait.id });
+        }
+      }
+      const waits = store.listOpen(now);
+      if (!waits.length) return;
       const pending: PollWait[] = [];
       for (const wait of waits) {
         try {

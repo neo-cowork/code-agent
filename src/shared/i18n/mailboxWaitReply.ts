@@ -2,6 +2,8 @@ export const mailboxWaitReplyCopy = {
   en: {
     approval: 'Send this email and bring the reply back to this task.',
     waiting: 'Waiting for a reply',
+    stopped: 'Stopped waiting for a reply. Check your inbox for any replies.',
+    expired: 'The wait for a reply has ended. Check your inbox for any replies.',
     received: 'Reply received',
     replyFrom: 'Reply from',
     noText: 'This email has no readable text.',
@@ -12,6 +14,8 @@ export const mailboxWaitReplyCopy = {
   zh: {
     approval: '发送这封邮件，并把对方的回复带回当前任务。',
     waiting: '正在等待回复',
+    stopped: '已停止等待回复。请到邮箱查看回信。',
+    expired: '等待回复已到期。请到邮箱查看回信。',
     received: '已收到回复',
     replyFrom: '回复来自',
     noText: '这封邮件没有可读的正文。',

@@ -182,6 +182,22 @@ describe('direct mailbox reply waits', () => {
     expect(waitRow()?.reply_json).toContain('USD 480');
   });
 
+  it('recovers a stopped receipt after interruption without reading mail or restarting the wait', async () => {
+    await register();
+    const store = getMailboxWaitStore();
+    expect(store?.cancelForSession(sessionId, Date.now())).toHaveLength(1);
+    expect(store?.cancelForSession(sessionId, Date.now())).toHaveLength(0);
+    database().close();
+    fixture.db = new Database(path.join(directory, 'waits.db'));
+    boot();
+    await vi.waitFor(() => expect(fixture.sessions.get(`${waitRow()?.id}-ended`)).toMatchObject({
+      isMeta: true, metadata: { mailboxWait: { kind: 'stopped' } },
+    }));
+    expect(fixture.execute).not.toHaveBeenCalled();
+    expect(fixture.admit).not.toHaveBeenCalled();
+    expect(isWaitOwnedReply(account, reply)).toBe(false);
+  });
+
   it('expires unanswered waits without suppressing forwarding or losing a claimed continuation', async () => {
     await register();
     const old = Date.now() - 31 * 24 * 60 * 60 * 1000;
@@ -191,6 +207,7 @@ describe('direct mailbox reply waits', () => {
     expect(fixture.execute.mock.calls.filter(([action]) => action === 'list_reply_candidates')).toHaveLength(0);
     expect(isWaitOwnedReply(account, reply)).toBe(false);
     expect(waitRow()?.continuation_id).toBeNull();
+    expect(fixture.sessions.get(`${waitRow()?.id}-ended`)?.metadata?.mailboxWait?.kind).toBe('expired');
     database().prepare('UPDATE mailbox_reply_waits SET created_at = ?').run(Date.now());
     const wait = waitRow();
     if (!wait) throw new Error('Wait was not persisted');

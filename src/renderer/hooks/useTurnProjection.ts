@@ -228,9 +228,9 @@ export function projectTurns(
   // 连续段——那一轮可能还会失败。
   const lastFailureId = messages.findLast(msg => msg.role === 'assistant' && msg.metadata?.agentError)?.id ?? null;
 
-  const receivedMailWaits = new Set(messages.flatMap((message) => {
+  const closedMailWaits = new Set(messages.flatMap((message) => {
     const receipt = message.metadata?.mailboxWait;
-    return receipt?.kind === 'reply' ? [receipt.id] : [];
+    return receipt && receipt.kind !== 'waiting' ? [receipt.id] : [];
   }));
 
   for (const msg of messages) {
@@ -347,8 +347,8 @@ export function projectTurns(
     }
 
     const mailboxWait = msg.metadata?.mailboxWait;
-    if (mailboxWait?.kind === 'waiting' && receivedMailWaits.has(mailboxWait.id)) continue;
-    const mailboxReceipt = msg.role === 'assistant' && (mailboxWait?.kind === 'waiting'
+    if (mailboxWait?.kind === 'waiting' && closedMailWaits.has(mailboxWait.id)) continue;
+    const mailboxReceipt = msg.role === 'assistant' && (Boolean(mailboxWait)
       || (!msg.isMeta && Boolean(msg.metadata?.mailboxFollowUp)));
     if (mailboxReceipt || msg.metadata?.memberInput || (msg.isMeta && msg.metadata?.automation)) {
       let noticeTurn: TraceTurn | null = mailboxReceipt ? null : currentTurn;

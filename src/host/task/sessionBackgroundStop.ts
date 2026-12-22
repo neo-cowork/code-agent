@@ -14,7 +14,12 @@ const logger = createLogger('SessionBackgroundStop');
 export function interruptSessionWaits(sessionId: string): void {
   interruptHeldBackgroundRuns(sessionId);
   try {
-    getMailboxWaitStore()?.cancelForSession(sessionId, Date.now());
+    const stopped = getMailboxWaitStore()?.cancelForSession(sessionId, Date.now());
+    if (stopped?.length) {
+      void import('../services/mailboxWaitReply/waitTranscript')
+        .then(({ publishWaitingReceipt }) => Promise.all(stopped.map(wait => publishWaitingReceipt(wait, true))))
+        .catch(() => logger.warn('Mailbox stop receipt deferred', { sessionId }));
+    }
   } catch (error) {
     logger.warn('Mailbox reply wait cancellation could not be recorded', { sessionId, error: String(error) });
   }

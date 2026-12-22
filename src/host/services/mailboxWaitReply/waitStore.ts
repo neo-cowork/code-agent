@@ -140,12 +140,24 @@ export class MailboxWaitStore {
     return result as MailboxReplyWait | undefined;
   }
 
-  cancelForSession(sessionId: string, now: number): void {
-    this.db.prepare(`
+  missingEndReceipts(now: number): MailboxReplyWait[] {
+    return this.db.prepare(`
+      SELECT w.* FROM mailbox_reply_waits w JOIN sessions s ON s.id = w.session_id
+      WHERE s.is_deleted = 0 AND w.admitted_at IS NULL
+        AND (w.cancelled_at IS NOT NULL OR (w.reply_json IS NULL AND w.created_at <= ?))
+        AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = w.id || '-ended' AND m.session_id = w.session_id)
+      ORDER BY w.created_at LIMIT ?
+    `).all(now - MAILBOX_REPLY_POLL.lifetimeMs, MAILBOX_REPLY_POLL.batchSize) as MailboxReplyWait[];
+  }
+
+  cancelForSession(sessionId: string, now: number): MailboxReplyWait[] {
+    return this.db.prepare(`
       UPDATE mailbox_reply_waits SET cancelled_at = ?
       WHERE session_id = ? AND cancelled_at IS NULL AND admitted_at IS NULL
+        AND (reply_json IS NOT NULL OR created_at > ?)
         AND NOT EXISTS (SELECT 1 FROM durable_runs WHERE run_id = continuation_id)
-    `).run(now, sessionId);
+      RETURNING *
+    `).all(now, sessionId, now - MAILBOX_REPLY_POLL.lifetimeMs) as MailboxReplyWait[];
   }
 
   markAdmitted(id: string, now: number): void {

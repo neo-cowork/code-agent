@@ -333,7 +333,7 @@ export interface InputRedirectReceiptMetadata {
 }
 
 export interface MessageMetadata {
-  mailboxWait?: { kind: 'waiting'; id: string } | { kind: 'reply'; id: string; sender: string; text: string };
+  mailboxWait?: { kind: 'waiting' | 'stopped' | 'expired'; id: string } | { kind: 'reply'; id: string; sender: string; text: string };
   /** Structured helper outcome preserved when the marker itself is stripped before persistence. */
   taskOutcome?: TaskOutcome & { remainingWork?: true; otherWork?: string };
   /** Host-verified provenance of a delivered cross-session delegation. */
