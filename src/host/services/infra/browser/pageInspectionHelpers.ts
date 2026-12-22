@@ -3,6 +3,7 @@ import type {
   ElementInfo,
   PageContent,
 } from './types';
+import { inlineKeptPageResources } from './keptPageResources';
 import { pageHasLoginForm } from '../../../../shared/utils/browserLoginWall';
 
 export async function getBrowserPageContent(tab: BrowserTab): Promise<PageContent> {
@@ -48,7 +49,8 @@ export async function getBrowserPageContent(tab: BrowserTab): Promise<PageConten
 }
 
 export async function getBrowserPageHtml(tab: BrowserTab): Promise<string> {
-  return await tab.page.content();
+  const html = await tab.page.content();
+  return inlineKeptPageResources(tab.page, html);
 }
 
 export async function getBrowserElementBoundingBox(
