@@ -193,7 +193,10 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   }), [turn, isVoiceTurn, afterUserMessage]);
   const observedCronRunStatus = useSyncExternalStore(subscribeObservedCronRunStatus, () => getObservedCronRunStatusForSession(sessionId), () => null);
   const hasExternalStatusLine = Boolean(afterUserMessage) && !hasParkedApprovalClosure(turn); const hasLiveExternalStatusLine = hasExternalStatusLine && isLiveCronRunStatusKind(observedCronRunStatus?.kind);
-  const canFold = isVoiceTurn ? turn.nodes.length > 0
+  const needsRecovery = isLastTurn && !turnActive && turn.nodes.some(node =>
+    node.toolCall && (node.metadata?.streamInterruptionReason || node.metadata?.streamRecovery ||
+      (node.toolCall.result === undefined && node.toolCall.success !== true)));
+  const canFold = needsRecovery ? false : isVoiceTurn ? turn.nodes.length > 0
     : hasExternalStatusLine
       ? !hasLiveExternalStatusLine
       : turn.status === 'completed' &&

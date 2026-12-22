@@ -448,7 +448,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     [toolCalls],
   );
   const forceExpandOnFailure = (status === 'error' || status === 'partial') && hasEscalatedError;
-  const [expanded, setExpanded] = useState(defaultExpanded || forceExpandOnFailure);
+  const [expanded, setExpanded] = useState(defaultExpanded || forceExpandOnFailure || Boolean(interruptedNode));
   // 用户手动点过展开/收起后冻结自动档，不再被流式中间档/流式收尾自动切换抢走（ADR-043 决策 2/3）。
   const [userToggled, setUserToggled] = useState(false);
   useEffect(() => {
