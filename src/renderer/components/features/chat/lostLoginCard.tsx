@@ -1,6 +1,7 @@
 import React from 'react';
 import { Button } from '../../primitives/Button';
 import { useI18n } from '../../../hooks/useI18n';
+import { describeWpsSignInError } from '../../../utils/describeWpsSignInError';
 import { interpolate } from '../../../i18n/interpolate';
 import { useConnectorRequiredStore, type ConnectorRequiredEntry } from '../../../stores/connectorRequiredStore';
 import ipcService from '../../../services/ipcService';
@@ -29,6 +30,10 @@ export function LostLoginCard({ entry, name }: { entry: ConnectorRequiredEntry; 
   const { t } = useI18n();
   const state = entry.reauth?.state;
   const error = entry.reauth?.error;
+  const localizedError = error && describeWpsSignInError(error, t);
+  const failureMessage = localizedError && localizedError !== error
+    ? localizedError
+    : t.connectorRequired.reconnectFailed + (error && /[\u4e00-\u9fff]/.test(error) ? `：${error}` : '');
   const reason = entry.lostCode === 'cli_not_logged_in'
     ? t.connectorRequired.lostReasonNotLoggedIn
     : entry.lostCode === 'cli_missing_configuration'
@@ -41,7 +46,7 @@ export function LostLoginCard({ entry, name }: { entry: ConnectorRequiredEntry; 
       <span className="min-w-0">
         <span className="block">{interpolate(state === 'done' ? t.connectorRequired.reconnected : t.connectorRequired.lostTitle, { name })}</span>
         {state === 'running' && <span className="block text-xs text-zinc-500">{t.connectorRequired.reconnecting}</span>}
-        {state === 'failed' && <span data-testid="connector-required-reauth-error" className="block text-xs text-badge-danger">{t.connectorRequired.reconnectFailed + (error && /[\u4e00-\u9fff]/.test(error) ? `：${error}` : '')}</span>}
+        {state === 'failed' && <span data-testid="connector-required-reauth-error" className="block text-xs text-badge-danger">{failureMessage}</span>}
         {reason && state !== 'done' && state !== 'running' && <span className="block text-xs text-zinc-500">{reason}</span>}
       </span>
       <span className="flex shrink-0 gap-2">

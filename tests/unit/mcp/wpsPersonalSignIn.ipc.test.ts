@@ -122,7 +122,7 @@ describe('turning on Kingsoft Docs through setServerEnabled', () => {
     expect(storedToken()).toBe(`Bearer ${TOKEN}`);
     expect(wps.mcpHeaders[0]).toEqual({ authorization: `Bearer ${TOKEN}`, skillVersion: '1.6.14' });
     const state = await summary();
-    expect(state).toMatchObject({ authMode: 'oauth', hasOAuthTokens: true });
+    expect(state).toMatchObject({ authMode: 'oauth', hasOAuthTokens: true, config: { auth: 'wps-personal' } });
     expect(JSON.stringify(state)).not.toContain(TOKEN);
 
     // Off and on again: the stored sign-in is reused.

@@ -56,6 +56,7 @@ export interface WorkbenchMcpCapability {
   /** 与能力中心「连接器」页同源的目录描述（MCP catalog）；目录外的自建 server 没有 */
   description?: string;
   authMode?: MCPServerStateSummary['authMode'];
+  configuredAuth?: MCPServerStateSummary['config']['auth'];
   hasOAuthTokens?: boolean;
 }
 
@@ -233,6 +234,7 @@ export function buildWorkbenchCapabilities(args: {
       resourceCount: server?.resourceCount || 0,
       error: server?.error,
       description: getMcpCatalogDescription(serverId),
+      configuredAuth: server?.config.auth,
       authMode: server?.authMode,
       hasOAuthTokens: server?.hasOAuthTokens,
     };

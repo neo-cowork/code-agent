@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { LostLoginCard } from '../../../src/renderer/components/features/chat/lostLoginCard';
+import { localizeMcpServerError } from '../../../src/renderer/utils/connectorCardPresentation';
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -105,6 +107,7 @@ describe('a connector whose browser sign-in is gone', () => {
     const onQuickAction = vi.fn(async () => undefined);
     const capability = buildWorkbenchMcpRegistryItem({
       kind: 'mcp', id: 'kdocs', label: 'kdocs', selected: false, enabled: true, authMode: 'oauth', hasOAuthTokens: false,
+      configuredAuth: 'wps-personal',
       transport: 'http-streamable', status: 'error', toolCount: 0, resourceCount: 0,
       error: `${MCP_SIGN_IN_REQUIRED_ERROR_PREFIX}: Unauthorized`,
     });
@@ -113,5 +116,34 @@ describe('a connector whose browser sign-in is gone', () => {
     expect(screen.getByRole('dialog').textContent).not.toMatch(/oauth-authorization-required|Unauthorized/);
     fireEvent.click(screen.getByRole('button', { name: copy.capabilitySheet.quick.authorize }));
     expect(onQuickAction).toHaveBeenCalledWith(capability, expect.objectContaining({ kind: 'retry_mcp' }));
+  });
+});
+
+describe('browser sign-in recovery', () => {
+  it('keeps standard OAuth on the settings path even if the server is named kdocs', () => {
+    mocks.language = 'en';
+    useAppStore.setState({ language: 'en' });
+    const onQuickAction = vi.fn(async () => undefined);
+    const capability = buildWorkbenchMcpRegistryItem({
+      kind: 'mcp', id: 'kdocs', label: 'kdocs', selected: false, enabled: true,
+      authMode: 'oauth', configuredAuth: 'oauth', transport: 'http-streamable',
+      status: 'error', toolCount: 0, resourceCount: 0, error: `${MCP_SIGN_IN_REQUIRED_ERROR_PREFIX}: Unauthorized`,
+    });
+    render(<WorkbenchCapabilitySheetLite isOpen capability={capability} runningActionKey={null}
+      onQuickAction={onQuickAction} onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole('button', { name: en.capabilitySheet.quick.authorize }));
+    expect(onQuickAction).toHaveBeenCalledWith(capability, expect.objectContaining({ kind: 'open_mcp_settings' }));
+  });
+
+  it.each([['zh', zh], ['en', en]] as const)('explains failed reauthorization in chat and settings in %s', (language, copy) => {
+    mocks.language = language;
+    render(<LostLoginCard name="Kingsoft Docs" entry={{
+      sessionId: 'session', connectorId: 'kdocs', source: 'selected', reason: 'lost_login', status: 'pending',
+      gaveUp: false, polls: 0, lostCode: 'mcp_oauth_authorization_required',
+      reauth: { state: 'failed', error: WPS_PERSONAL_SIGN_IN_ERRORS.ENTERPRISE_ACCOUNT },
+    }} />);
+    expect(screen.getByTestId('connector-required-reauth-error').textContent).toBe(copy.settings.mcpPersonalAccount.reconnectRequired);
+    const labels = copy.settings.mcp.grid.cardStatus;
+    expect(localizeMcpServerError(`${MCP_SIGN_IN_REQUIRED_ERROR_PREFIX}: Unauthorized`, labels)).toBe(labels.signInRequired);
   });
 });
