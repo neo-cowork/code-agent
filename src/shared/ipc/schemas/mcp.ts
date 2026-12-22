@@ -48,6 +48,9 @@ export type McpEnableOutcome = z.infer<typeof McpEnableOutcomeSchema>;
 /** MCP 服务器状态里的稳定错误码：授权方拒绝自动登记。用户文案在 renderer i18n。 */
 export const MCP_OAUTH_REGISTRATION_REJECTED_ERROR = 'mcp-oauth-registration-rejected';
 
+/** Start of a server state error that means "the user has to sign in through the browser again". */
+export const MCP_SIGN_IN_REQUIRED_ERROR_PREFIX = 'oauth-authorization-required';
+
 export const McpSchemas = {
   ENABLE_OUTCOME: McpEnableOutcomeSchema,
   REQUEST: channelSchema({ channel: IPC_DOMAINS.MCP, payload: McpDomainRequestSchema }),

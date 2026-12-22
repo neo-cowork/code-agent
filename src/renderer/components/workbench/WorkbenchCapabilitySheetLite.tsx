@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, CheckCircle2, Plug, Sparkles, Wrench } from 'lucide-react';
 import type { BlockedCapabilityReason } from '@shared/contract/turnTimeline';
+import { MCP_SIGN_IN_REQUIRED_ERROR_PREFIX } from '@shared/ipc/schemas/mcp';
 import type { WorkbenchHistoryItem } from '../../hooks/useWorkbenchCapabilities';
 import { Modal } from '../primitives/Modal';
 import { Button } from '../primitives/Button';
@@ -157,7 +158,7 @@ function renderCapabilityMeta(capability: WorkbenchCapabilityRegistryItem, t: Tr
     <div className="space-y-1 text-[11px] text-zinc-400">
       <div>{capability.enabled ? sheet.enabled : sheet.disabled}</div>
       <div className="leading-relaxed">{getMcpTrustSummary(capability, t.settings.mcp.trustSummary)}</div>
-      {capability.error && (
+      {capability.error && !capability.error.startsWith(MCP_SIGN_IN_REQUIRED_ERROR_PREFIX) && (
         <div className="leading-relaxed text-zinc-300">{capability.error}</div>
       )}
       {renderCapabilityAssessment(capability, sheet)}

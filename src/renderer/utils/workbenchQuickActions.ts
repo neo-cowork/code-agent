@@ -198,7 +198,8 @@ function buildMcpQuickActions(
   } else if (blockedReason?.code === 'mcp_disconnected' || blockedReason?.code === 'mcp_error') {
     if (isMcpAuthenticationFailure(server, blockedReason)) {
       actions.push({
-        kind: 'open_mcp_settings',
+        // A browser sign-in can be redone from here; a key has to be typed again in settings.
+        kind: server.authMode === 'oauth' ? 'retry_mcp' : 'open_mcp_settings',
         label: quick.authorize,
         emphasis: 'primary',
       });

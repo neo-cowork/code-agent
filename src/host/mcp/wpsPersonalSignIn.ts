@@ -16,6 +16,7 @@ import {
   WPS_PERSONAL_SIGN_IN_ERRORS,
   WPS_PERSONAL_SIGN_IN_REQUIRED_CODE,
 } from '../../shared/constants';
+import { MCP_SIGN_IN_REQUIRED_ERROR_PREFIX } from '../../shared/ipc/schemas/mcp';
 import { openExternal } from '../platform/nativeShell';
 import { getConfigService } from '../services/core/configService';
 import { createLogger } from '../services/infra/logger';
@@ -147,7 +148,7 @@ export function throwIfWpsPersonalSignInRequired(
 /** No token, or the service already told us this one is dead (a dead token still connects). */
 export function needsWpsPersonalSignIn(state: MCPServerState): boolean {
   return !hasWpsPersonalToken(state.config.name)
-    || Boolean(state.error?.startsWith('oauth-authorization-required'));
+    || Boolean(state.error?.startsWith(MCP_SIGN_IN_REQUIRED_ERROR_PREFIX));
 }
 
 function waitForNextPoll(signal: AbortSignal): Promise<void> {

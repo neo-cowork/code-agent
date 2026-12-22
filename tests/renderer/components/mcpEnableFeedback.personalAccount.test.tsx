@@ -13,7 +13,9 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({ default: { invokeD
 
 import { WorkbenchCapabilitySheetLite } from '../../../src/renderer/components/workbench/WorkbenchCapabilitySheetLite';
 import { buildWorkbenchMcpRegistryItem } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { WPS_PERSONAL_SIGN_IN_ERRORS } from '../../../src/shared/constants';
+import { MCP_SIGN_IN_REQUIRED_ERROR_PREFIX } from '../../../src/shared/ipc/schemas/mcp';
 import { McpEnableFeedback, useMcpEnable } from '../../../src/renderer/components/features/settings/tabs/McpEnableFeedback';
 
 const onComplete = vi.fn();
@@ -65,5 +67,23 @@ describe('a Reconnect that ends without a sign-in', () => {
       onQuickAction={async () => undefined} onClose={() => undefined} />);
     expect(screen.getByRole('alert').textContent).toBe(copy.settings.mcpPersonalAccount[key]);
     expect(screen.getByRole('dialog').textContent).not.toContain('wps-sign-in');
+  });
+});
+
+describe('a connector whose browser sign-in is gone', () => {
+  it.each([['zh', zh], ['en', en]] as const)('offers a new sign-in in %s and hides the internal error', async (language, copy) => {
+    mocks.language = language;
+    useAppStore.setState({ language });
+    const onQuickAction = vi.fn(async () => undefined);
+    const capability = buildWorkbenchMcpRegistryItem({
+      kind: 'mcp', id: 'kdocs', label: 'kdocs', selected: false, enabled: true, authMode: 'oauth', hasOAuthTokens: false,
+      transport: 'http-streamable', status: 'error', toolCount: 0, resourceCount: 0,
+      error: `${MCP_SIGN_IN_REQUIRED_ERROR_PREFIX}: Unauthorized`,
+    });
+    render(<WorkbenchCapabilitySheetLite isOpen capability={capability} runningActionKey={null}
+      onQuickAction={onQuickAction} onClose={() => undefined} />);
+    expect(screen.getByRole('dialog').textContent).not.toMatch(/oauth-authorization-required|Unauthorized/);
+    fireEvent.click(screen.getByRole('button', { name: copy.capabilitySheet.quick.authorize }));
+    expect(onQuickAction).toHaveBeenCalledWith(capability, expect.objectContaining({ kind: 'retry_mcp' }));
   });
 });
