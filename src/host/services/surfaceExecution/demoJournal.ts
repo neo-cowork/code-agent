@@ -96,18 +96,20 @@ export async function installedDemos(origin: string, workspace: string, only?: s
     const path = join(dir, 'runs.json');
     try {
       const raw = await readFile(join(dir, 'steps.json'));
-      const draft: DemoDraft = JSON.parse(raw.toString());
+      const draft = JSON.parse(raw.toString()) as DemoDraft;
       if (draft.siteOrigin !== origin) continue;
       const skill: DemoSkill = { id, version: 0, summary: '' };
-      const history: Entry[] = JSON.parse(await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      const history = JSON.parse(await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'ENOENT') throw error;
         return '[]';
-      }));
-      if (!Array.isArray(history)) continue;
+      })) as Entry[];
+      if (!Array.isArray(history) || history.some(run => run.skill !== id || !Array.isArray(run.claims))) continue;
       if (history.length) skill.last = snapshot(history[history.length - 1]);
       found.push({ skill, journal: new DemoJournal(path, history, id) });
-      const version = JSON.parse(await readFile(join(dir, 'version.json'), 'utf8'));
-      skill.version = version.version;
+      const version = JSON.parse(await readFile(join(dir, 'version.json'), 'utf8')) as {
+        version: number; revision: number; hash: string;
+      };
+      if (Number.isSafeInteger(version.version)) skill.version = version.version;
       const md = await readFile(join(dir, 'SKILL.md'), 'utf8');
       if (version.version !== 1 || version.hash !== digest(raw) || version.revision !== draft.revision ||
           !demoReadiness(draft).trialReady || !md.includes(demoBody(draft)) ||

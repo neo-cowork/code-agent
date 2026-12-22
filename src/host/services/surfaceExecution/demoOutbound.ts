@@ -45,7 +45,7 @@ async function describe(bytes: Buffer, type: string, url: URL, step: string) {
     if (bytes.length) {
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       if (/json/i.test(type)) {
-        const body = JSON.parse(text);
+        const body: unknown = JSON.parse(text);
         if (body && typeof body === 'object') {
           for (const [key, value] of Object.entries(body)) field(key, JSON.stringify(value));
         } else field('', text);
