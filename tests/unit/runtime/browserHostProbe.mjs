@@ -215,6 +215,23 @@ async function smoke(api) {
     }
     return;
   }
+  if (scenario === 'playability-bad-provider') {
+    // Rejected settings must release the serial slot, for the running job and a queued one.
+    api.BROWSER_HOST_TIMEOUTS.job = 15_000;
+    const file = path.join(root, 'page.html');
+    fs.writeFileSync(file, '<p>Ready</p>');
+    process.env.CODE_AGENT_BROWSER_PROVIDER = 'chromium';
+    const rejected = await Promise.all([
+      api.runLightPlayabilitySmoke(file, 6000), api.runRuntimeSmoke(file, 7000),
+    ]);
+    delete process.env.CODE_AGENT_BROWSER_PROVIDER;
+    const recovered = await api.runLightPlayabilitySmoke(file, 6000);
+    console.log(JSON.stringify({ scenario, children: hosts.map(h => h.pid), rejected, recovered }));
+    assert.equal(recovered.attempted, true, 'browser queue stayed blocked after a rejected setting');
+    assert.equal(recovered.passed, true, JSON.stringify(recovered.failures));
+    assert.equal(hosts.length, 1);
+    return;
+  }
   if (scenario === 'mixed-steps-smoke') {
     const file = path.join(root, 'steps.html');
     fs.writeFileSync(file, '<button id="start">Start</button>');

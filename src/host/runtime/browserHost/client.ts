@@ -203,10 +203,9 @@ export function runBrowserJob(
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
     }
-    function start() {
-      queue.delete(start);
-      busy = true;
-      renewSmokeTimer();
+    // Resolving settings and paths can throw. Async turns that into a rejection,
+    // so start() always reaches the cleanup that releases the serial slot.
+    async function runRequest() {
       const request = {
         type: 'request', version: VERSION, requestId: randomUUID(), operation, payload, deadline,
         smokeResolution: smoke ? resolveBrowserProvider() : undefined,
@@ -216,7 +215,13 @@ export function runBrowserJob(
           allowBareModule: true,
         },
       } as BrowserRequest;
-      execute(request, controller.signal, renewSmokeTimer).then(resolve, reject).finally(() => {
+      return execute(request, controller.signal, renewSmokeTimer);
+    }
+    function start() {
+      queue.delete(start);
+      busy = true;
+      renewSmokeTimer();
+      runRequest().then(resolve, reject).finally(() => {
         cleanup();
         busy = false;
         queue.values().next().value?.();

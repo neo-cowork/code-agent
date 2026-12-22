@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 describe('built browser host', () => {
   for (const scenario of [
     'runtime-smoke', 'playability-smoke', 'visual-smoke', 'validator-smoke',
-    'mixed-steps-smoke', 'playability-prepare-missing',
+    'mixed-steps-smoke', 'playability-prepare-missing', 'playability-bad-provider',
     'playability-kill', 'playability-hang', 'playability-missing', 'visual-missing', 'visual-invalid']) {
     it(scenario, () => {
       const output = execFileSync(process.execPath, [
