@@ -323,7 +323,6 @@ export function permissionSummary(request: PermissionRequest, t: Translations, l
     case 'dangerous_command': {
       const { command } = request.details;
       if (command && request.tool.toLowerCase() === 'bash' && !isHighRiskCommandRequest(request)) {
-        if (/(?:^|[\s;&|])(?:curl|wget|scp|rsync)\b/u.test(command)) return p.commandTransfer;
         if (/^\s*(?:node|python3?|ruby)\s/u.test(command)) return p.commandScript;
       }
       return p.questionCommand;
