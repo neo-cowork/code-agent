@@ -93,5 +93,8 @@ let copied = 0;
 for (const [source, target] of Object.entries(mergedDevResources())) {
   copied += copyResource(source, target, resourcesRoot);
 }
+if (process.env.NEO_WK_PROBE === '1') {
+  execFileSync('/usr/bin/plutil', ['-replace', 'LSUIElement', '-bool', 'true', path.join(appPath, 'Contents/Info.plist')]);
+}
 resign(appPath);
 console.log(`[tauri-finalize-dev-bundle] synchronized ${copied} declared resources and resigned ${appPath}`);
