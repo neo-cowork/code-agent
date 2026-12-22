@@ -517,6 +517,7 @@ export const remindersConnector: Connector = {
     return buildRemindersStatus(this.capabilities);
   },
   async execute(action: string, payload: Record<string, unknown>): Promise<ConnectorExecutionResult> {
+    const summary = getHostConnectorCopy(getHostUiLocale()).reminders.summary;
     switch (action) {
       case 'get_status':
         return { data: await this.getStatus() };
@@ -524,9 +525,7 @@ export const remindersConnector: Connector = {
         const lists = await probeRemindersAccess();
         return {
           data: await this.getStatus(),
-          summary: lists.length > 0
-            ? `Reminders 授权/可用性检查通过，可访问 ${lists.length} 个列表`
-            : 'Reminders 授权/可用性检查通过，但没有找到可访问的提醒列表',
+          summary: summary.access(lists.length, false),
         };
       }
       case 'repair_permissions': {
@@ -534,9 +533,7 @@ export const remindersConnector: Connector = {
         const lists = await probeRemindersAccess();
         return {
           data: await this.getStatus(),
-          summary: lists.length > 0
-            ? `Reminders 权限修复检查通过，可访问 ${lists.length} 个列表`
-            : 'Reminders 权限修复检查通过，但没有找到可访问的提醒列表',
+          summary: summary.access(lists.length, true),
         };
       }
       case 'disconnect':
@@ -544,14 +541,14 @@ export const remindersConnector: Connector = {
         resetRemindersConnectorReadiness();
         return {
           data: await this.getStatus(),
-          summary: action === 'disconnect' ? 'Reminders connector 已断开。' : 'Reminders connector 已移除。',
+          summary: summary[action],
         };
       case 'list_lists': {
         const lists = await readWithPermissionStatus(listReminderLists);
         markRemindersReadReady(lists.length === 0);
         return {
           data: lists,
-          summary: lists.length > 0 ? `找到 ${lists.length} 个提醒列表` : '没有找到可访问的提醒列表',
+          summary: summary.collections(lists.length),
         };
       }
       case 'list_reminders': {
@@ -559,7 +556,7 @@ export const remindersConnector: Connector = {
         markRemindersReadReady();
         return {
           data: reminders,
-          summary: reminders.length > 0 ? `找到 ${reminders.length} 条提醒` : '没有找到匹配的提醒',
+          summary: summary.items(reminders.length),
         };
       }
       case 'get_reminder': {
@@ -567,7 +564,7 @@ export const remindersConnector: Connector = {
         markRemindersReadReady();
         return {
           data: reminder,
-          summary: `找到提醒：${reminder.title}`,
+          summary: summary.detail(reminder.title),
         };
       }
       case 'create_reminder': {

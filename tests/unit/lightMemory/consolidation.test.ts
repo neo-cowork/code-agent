@@ -604,9 +604,9 @@ describe('user-flagged sources (N-MEM-SOURCE-WRONG-FEEDBACK)', () => {
   it('aborts memoryTask signal immediately when MEMORY_CONSOLIDATION.TIMEOUT_MS elapses', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      let receivedSignal: AbortSignal | undefined;
+      const taskStarted = Promise.withResolvers<AbortSignal | undefined>();
       mocks.memoryTask.mockImplementationOnce((_prompt: string, _maxTokens?: number, signal?: AbortSignal) => {
-        receivedSignal = signal;
+        taskStarted.resolve(signal);
         return new Promise(() => {});
       });
 
@@ -615,10 +615,7 @@ describe('user-flagged sources (N-MEM-SOURCE-WRONG-FEEDBACK)', () => {
         force: true,
         instructionFiles: [{ path: instructionsPath, content: instructions }],
       });
-      for (let i = 0; i < 50 && !receivedSignal; i += 1) {
-        await Promise.resolve();
-        await new Promise((resolve) => setImmediate(resolve));
-      }
+      const receivedSignal = await taskStarted.promise;
       expect(receivedSignal).toBeInstanceOf(AbortSignal);
       await vi.advanceTimersByTimeAsync(MEMORY_CONSOLIDATION.TIMEOUT_MS);
       const report = await pending;

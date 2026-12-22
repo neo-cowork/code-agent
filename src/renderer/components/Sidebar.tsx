@@ -20,6 +20,7 @@ import {
   PanelLeftClose,
   Download,
 } from 'lucide-react';
+import { LOCAL_WEB_TEST_USER_ID } from '@shared/constants';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { getCurrentKeybindingPlatform } from '@shared/keybindings/defaults';
 import { toast } from '../hooks/useToast';
@@ -870,7 +871,7 @@ export const Sidebar: React.FC<{ newChatRef?: React.Ref<() => Promise<void>> }> 
                 <User className="w-4 h-4 shrink-0 text-zinc-500" />
               )}
               <span className="flex-1 text-left text-sm font-medium text-zinc-400 truncate">
-                {user.nickname || user.email?.split('@')[0]}
+                {user.id === LOCAL_WEB_TEST_USER_ID ? sb.testAccount : user.nickname || user.email?.split('@')[0]}
               </span>
               {isVerifiedAdmin ? (
                 <span className="shrink-0 rounded border border-badge-warning/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-badge-warning">

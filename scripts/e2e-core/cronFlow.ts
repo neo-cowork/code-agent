@@ -1,3 +1,4 @@
+import { hasCronRunResult, readCronDigestReason } from '../../src/shared/cronRunDigest';
 import { expectDb } from './db';
 import type { AttemptEnv, FlowDef, ServerInfo } from './types';
 import { sleep } from './ui';
@@ -11,6 +12,23 @@ import { sleep } from './ui';
 const GOAL = '每周一早上 9 点帮我整理周报';
 const CREATE_TIMEOUT_MS = 60_000;
 const RUN_TIMEOUT_MS = 600_000;
+
+function isTerminalRun({ status }: Record<string, unknown>): boolean {
+  return hasCronRunResult(status as Parameters<typeof hasCronRunResult>[0])
+    || status === 'failed' || status === 'interrupted';
+}
+
+function incompleteReason(result: unknown): string | undefined {
+  if (typeof result !== 'string') return undefined;
+  try {
+    const parsed = JSON.parse(result) as { digest?: { notDone?: unknown; summary?: unknown } } | null;
+    const digest = parsed?.digest;
+    if (digest?.notDone === true) return readCronDigestReason({ summary: digest.summary });
+  } catch {
+    // Missing or malformed digests are reported with the execution row below.
+  }
+  return undefined;
+}
 
 async function cronDomain<T>(server: ServerInfo, action: string, payload: unknown): Promise<T> {
   const res = await fetch(`http://127.0.0.1:${server.port}/api/domain/cron/${action}`, {
@@ -127,7 +145,7 @@ export const f15: FlowDef = {
           const mine = data.cronJobs.filter((j) => String(j.name ?? '') === GOAL)
             .sort((a, b) => Number(b.created_at ?? 0) - Number(a.created_at ?? 0));
           const execs = mine.length ? data.cronExecutions.filter((e) => String(e.job_id) === String(mine[0].id)) : [];
-          const terminal = execs.find((e) => ['completed', 'failed', 'interrupted'].includes(String(e.status)));
+          const terminal = execs.find(isTerminalRun);
           if (mine.length && terminal) break;
           if (Date.now() > deadline) break;
           await sleep(5_000);
@@ -142,10 +160,18 @@ export const f15: FlowDef = {
           if (Number(job.enabled) !== 1) return `新任务 enabled=${String(job.enabled)}，应为 1`;
           const execs = d.cronExecutions.filter((e) => String(e.job_id) === String(job.id));
           if (!execs.length) return `任务 ${String(job.id)} 没有执行记录（cron_executions 没有行）`;
-          const terminal = execs.find((e) => ['completed', 'failed', 'interrupted'].includes(String(e.status)));
+          const terminal = execs.find(isTerminalRun);
           if (!terminal) return `执行记录还不是终态：\n${execs.map((e) => `${e.id}|${e.status}|session=${String(e.session_id)}`).join('\n')}`;
           if (!terminal.session_id) return `终态执行 ${String(terminal.id)} 的 session_id 是空的`;
-          env.note(`执行 ${String(terminal.id)} status=${String(terminal.status)} session=${String(terminal.session_id)}`);
+          let detail = '';
+          if (terminal.status === 'incomplete') {
+            const reason = incompleteReason(terminal.result);
+            if (terminal.error !== 'cron_not_done' || !reason) {
+              return `未完成记录应有 cron_not_done、notDone=true 和原因：${JSON.stringify(terminal)}`;
+            }
+            detail = `（未完成：${reason}）`;
+          }
+          env.note(`执行 ${String(terminal.id)} status=${String(terminal.status)}${detail} session=${String(terminal.session_id)}`);
           return null;
         });
       },

@@ -277,7 +277,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         disk: '磁盘存储',
         provider_health: `${v.provider}健康`,
         mcp: 'MCP 服务器',
-        hooks: '钩子配置',
+        hooks: '自动规则配置',
         version: '应用版本',
       },
       summary: {
@@ -301,7 +301,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         'open-proxy-help': '查看代理设置',
         'open-mcp-settings': '打开 MCP 设置',
         'open-browser-relay-settings': '打开浏览器接力设置',
-        'open-hooks-settings': '打开钩子设置',
+        'open-hooks-settings': '打开自动规则设置',
         'open-update-settings': '打开更新设置',
       },
     },
@@ -576,6 +576,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
           connectionFailed: '连接失败',
           connecting: '连接中',
           notConnected: '未连接',
+          signInRequired: '请重新登录以恢复连接。',
           registrationRejected: '这项服务不允许 Neo 自动接入，暂时没法在这里连接。可以改用该服务的官网或它提供的其他方式。',
         },
         sections: {

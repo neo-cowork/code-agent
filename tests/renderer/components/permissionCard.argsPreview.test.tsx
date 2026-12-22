@@ -6,7 +6,7 @@
 // ============================================================================
 
 import React from 'react';
-import { cleanup, render as mount } from '@testing-library/react';
+import { cleanup, fireEvent, render as mount } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { PermissionRequest as ContractPermissionRequest } from '../../../src/shared/contract/permission';
 
@@ -130,6 +130,26 @@ describe('PermissionCard argsPreview 呈现', () => {
     expect(html).toContain('实时介入 -&gt; 每日简报（每天 09:00）');
     expect(html).toContain('永远别提：+ 天气');
   });
+});
+
+it.each([
+  ['en', 'Expand diff', 'Collapse'],
+  ['zh', '展开 Diff', '收起'],
+] as const)('toggles the Edit diff in %s', (language, expand, collapse) => {
+  cleanup();
+  storeState.language = language;
+  storeState.request = baseRequest({
+    tool: 'Edit',
+    type: 'file_edit',
+    details: {
+      filePath: 'weekly-update.md',
+      preview: { type: 'diff', before: 'A', after: 'B', summary: 'weekly-update.md' },
+    },
+  });
+  const card = mount(<PermissionCard />);
+  fireEvent.click(card.getByRole('button', { name: expand }));
+  fireEvent.click(card.getByRole('button', { name: collapse }));
+  expect(card.getByRole('button', { name: expand })).toBeTruthy();
 });
 
 function renderDetails(): string {

@@ -14,6 +14,7 @@ import type {
   ConfirmationContext,
   ToolConfirmationConfig,
 } from '../../shared/contract/confirmation';
+import { toolUserLabel } from '../../shared/utils/toolUserLabel';
 import { aggregateEditArgsText } from '../../shared/utils/editToolArgs';
 import { getHostConnectorCopy } from '../../shared/i18n/hostConnectorCopy';
 import { getDelegateSessionPreviewMessages } from '../../shared/i18n/delegateSessionPreview';
@@ -191,6 +192,7 @@ export class ConfirmationGate {
         const newStr = editText.newText;
         const filePath = (params.file_path || params.path) as string | undefined;
 
+        const summary = `${toolUserLabel(toolName, getHostUiLocale())} ${filePath || '(unknown)'}`;
         if (oldStr && newStr) {
           const diff = Diff.createPatch(
             filePath || 'file',
@@ -204,12 +206,12 @@ export class ConfirmationGate {
             before: oldStr.substring(0, 500),
             after: newStr.substring(0, 500),
             diff,
-            summary: `编辑文件 ${filePath || '(unknown)'}`,
+            summary,
           };
         }
         return {
           type: 'generic',
-          summary: `编辑文件 ${filePath || '(unknown)'}`,
+          summary,
         };
       }
 
