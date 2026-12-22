@@ -51,6 +51,9 @@ describe('standing app grant integrity during a parked password hand-back', () =
 
   const address = 'shift-worker@example.test';
   const plain = LOGIN_WINDOW.replace('AXSecureTextField', 'AXTextField');
+  const accountFile = {
+    id: 'account', type: 'file', category: 'text', name: 'shop.txt', size: address.length, mimeType: 'text/plain',
+  } as const;
   const task = 'log in to the shop app and read my next shift';
   it.each([
     { name: 'a secure missing', window: LOGIN_WINDOW, allowed: false },
@@ -59,14 +62,32 @@ describe('standing app grant integrity during a parked password hand-back', () =
     { name: 'd ordinary search', window: plain.replace('Password', 'Notes').replace('Email', 'Search'), allowed: true, search: true },
     { name: 'set_value missing', window: plain.replace('Email', '手机号'), allowed: false, tool: 'set_value' },
     { name: 'chars missing', window: plain.replace('Email', 'User Name'), allowed: false, tool: 'type_text_chars' },
+    { name: 'attached text', window: plain, allowed: true, supplied: {
+      attachments: [{ ...accountFile, data: address.toUpperCase() }],
+    } },
+    { name: 'attached file content', window: plain, allowed: true, supplied: {
+      attachments: [{ ...accountFile, category: 'folder' as const, files: [
+        { path: 'shop.txt', size: address.length, content: address },
+      ] }],
+    } },
+    { name: 'attachment paths and image data excluded', window: plain, allowed: false, supplied: {
+      attachments: [
+        { ...accountFile, name: address, path: address },
+        { ...accountFile, id: 'photo', type: 'image' as const, category: 'image' as const, data: address },
+      ],
+    } },
+    { name: 'relayed guess excluded', window: plain, allowed: false, supplied: {
+      metadata: { relayedInput: { source: 'delegated-task' as const, taskId: 'delegate' } },
+      content: address, attachments: [{ ...accountFile, data: address }],
+    } },
     { name: 'earlier tool output', window: plain, allowed: true, prior: address, tool: 'set_value' },
-  ])('login provenance $name', async ({ window, allowed, user, search, prior, tool = 'type_text' }) => {
+  ])('login provenance $name', async ({ window, allowed, user, search, prior, supplied, tool = 'type_text' }) => {
     const db = new Database(':memory:');
     const sessionId = 'shop-login';
     const target = { pid: SHOP_PID, window_id: SHOP_WINDOW_ID };
     const events: unknown[] = [];
     const messages: Message[] = [
-      { id: 'task', role: 'user', timestamp: 1, content: user ? task + ' ' + user : task },
+      { id: 'task', role: 'user', timestamp: 1, content: user ? task + ' ' + user : task, ...supplied },
       { id: 'window', role: 'tool', timestamp: 2, content: window },
       { id: 'guess', role: 'assistant', timestamp: 3, content: address },
     ];

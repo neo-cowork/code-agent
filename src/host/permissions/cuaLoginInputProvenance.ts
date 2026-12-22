@@ -1,4 +1,5 @@
 import { CUA_LOGIN_IDENTIFIER_WORDS, CUA_TEXT_INPUT_TOOLS } from '../../shared/constants';
+import { isRelayedInputMessage } from '../../shared/contract/message';
 import { readCuaClickTargets, readCuaInputFields, readCuaWindowSecureField } from '../mcp/cuaNarration';
 import { createLogger } from '../services/infra/logger';
 import type { ToolExecutionResult } from '../tools/types';
@@ -16,7 +17,12 @@ async function appearedInSession(sessionId: string | undefined, value: string): 
     const contains = (text?: string) => text?.toLowerCase().includes(value);
     return messages.some(message => {
       if (message.role === 'user') {
-        return !message.isMeta && (!message.source || message.source === 'user') && contains(message.content);
+        if (message.isMeta || isRelayedInputMessage(message) || (message.source && message.source !== 'user')) return false;
+        // Only text supplied in the message. Never open paths or search image payloads.
+        return contains(message.content) || message.attachments?.some(attachment =>
+          attachment.type === 'file' && (contains(attachment.data)
+            || attachment.files?.some(file => !file.binary && contains(file.content))),
+        );
       }
       if (message.role !== 'tool') return false;
       // Structured results keep model-proposed arguments and call IDs out of the search.
