@@ -8,7 +8,7 @@ import { foregroundPageUrl } from '../tools/web/foregroundPage';
 import { getTextForegroundToolNames } from '../tools/protocolRegistry';
 import { DESIGN_CANVAS_TOOL_NAMES } from '../tools/dispatch/toolDefinitions';
 import { isEnglishDeliverableRequest } from '../prompts/artifactGeneration';
-import { detectTaskFeatures } from '../prompts/systemReminders';
+import { asksToWorkAlone, detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from './skillDraftChatIntent';
 import { isDirectScheduleTaskCreationIntent, isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
@@ -139,7 +139,11 @@ export function getSessionCommandCenterTurnRulesForPrompt(
   );
   const { isOneTurnFileDeliverable, isWordFileDeliverable, isPPTTask } = detectTaskFeatures(prompt);
   if (hasUserDeclinedBackground(prompt, priorMessages)) {
-    rules.push(BACKGROUND_REFUSED_GUIDANCE);
+    rules.push(asksToWorkAlone(prompt)
+      ? 'Work on the requested deliverables yourself with available foreground tools. Do not delegate or spawn another agent. '
+        + 'Keep all approval and folder restrictions. Complete the steps you can, verify the resulting files and report each missing item. '
+        + 'Declining other agents does not mean the user wants to do the work themselves.'
+      : BACKGROUND_REFUSED_GUIDANCE);
   } else if (isPPTTask && SPREADSHEET_TOKEN_RE.test(prompt)
     && /做成|制成|转成|转换为|生成|制作|导出|\b(?:create|make|convert|turn|generate|export)\b/i.test(prompt)) {
     rules.push('For a workbook-to-presentation request, call delegate_task first with the source filename, slide count, destination and user constraints. '

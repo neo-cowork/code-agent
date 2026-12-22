@@ -1,3 +1,4 @@
+import { failedOutputSummary } from './requestedOutputs';
 import { peekEnvBlockedNote } from './envBlockedTurn';
 // ============================================================================
 // RunFinalizer — Session end processing, trace, telemetry, budget, todos
@@ -399,7 +400,14 @@ export class RunFinalizer {
       status: terminalStatus,
     });
 
-    // Handle loop exit conditions
+    if (terminalStatus === 'failed' || terminalStatus === 'interrupted') {
+      const content = await failedOutputSummary(this.ctx);
+      if (content && this.ctx.messages.at(-1)?.content !== content) {
+        const report: Message = { id: this.messageWriter.generateId(), role: 'assistant', content, timestamp: Date.now() };
+        await this.persistTerminalMessage(report);
+        this.ctx.onEvent({ type: 'message', data: report });
+      }
+    }
     if (terminalStatus === 'failed') {
       const errorMessage = formatTerminalError(terminalError);
       const httpStatus = getModelErrorStatus(terminalError);

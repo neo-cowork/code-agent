@@ -48,6 +48,8 @@ describe('backgroundPreferenceOf and foreground refusal policy', () => {
   it('withholds delegation on an explicit request to work alone, without changing proxy or file permissions', () => {
     const prompt = '只在当前工作目录制作，不用其他代理。最后附上原稿。';
     expect(backgroundPreferenceOf(prompt)).toBe('refused');
+    expect(getSessionCommandCenterTurnRulesForPrompt(prompt)).not.toContain(BACKGROUND_REFUSED_GUIDANCE);
+    expect(backgroundPreferenceOf('请逐件交付，不要再委派其他代理。')).toBe('refused');
     expect(backgroundPreferenceOf('不要使用其他代理服务器。')).toBeNull();
     expect(backgroundPreferenceOf('不使用其他代理地址')).toBeNull();
     const names = ['Read', 'Write', 'delegate_task', 'spawn_agent'];

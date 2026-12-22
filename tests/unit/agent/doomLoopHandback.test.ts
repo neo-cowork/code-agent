@@ -174,3 +174,19 @@ describe('doom loop handback', () => {
     expect(onEvent).toHaveBeenCalledWith({ type: 'message', data: persisted[0] });
   });
 });
+
+it('reconciles ordinary incomplete multi-output replies, including replay parts, only once', async () => {
+  const { reconcileFinalOutputs } = await import('../../../src/host/agent/runtime/requestedOutputs');
+  const ctx = {
+    workingDirectory: tmpdir(),
+    messages: [{ role: 'user', content: '逐件交付 illustration.png、movie.mp4、play.html，附上原网页和原 PPTX 供对照' }],
+  } as unknown as RuntimeContext;
+  const message = { role: 'assistant', content: '未生成。', contentParts: [{ type: 'text', text: '未生成。' }] } as RuntimeContext['messages'][number];
+  await reconcileFinalOutputs(ctx, message);
+  await reconcileFinalOutputs(ctx, message);
+  for (const name of ['illustration.png', 'movie.mp4', 'play.html', '原网页', '原PPTX']) {
+    expect(message.content.split(name)).toHaveLength(2);
+  }
+  expect(message.contentParts?.map(part => part.type === 'text' && part.text).join('')).toBe(message.content);
+  expect(message.content).not.toContain('!open:');
+});

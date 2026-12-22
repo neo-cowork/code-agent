@@ -1,3 +1,4 @@
+import { reconcileFinalOutputs } from './requestedOutputs';
 import { continueList } from '../../../shared/utils/continuedList';
 import { getHostTurnProgress } from '../../../shared/i18n/hostTurnProgress';
 import { peekEnvBlockedNote, envBlockedCancelledClosures } from './envBlockedTurn';
@@ -599,7 +600,7 @@ export class MessageProcessor {
       return 'break';
     }
 
-    // Artifact extraction
+    await reconcileFinalOutputs(this.ctx, assistantMessage);
     const artifacts = extractArtifacts(assistantMessage.content);
     if (artifacts.length > 0) assistantMessage.artifacts = artifacts;
 

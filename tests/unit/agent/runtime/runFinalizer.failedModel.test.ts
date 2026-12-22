@@ -78,6 +78,34 @@ describe('RunFinalizer 失败事件', () => {
     expect(buildCompletionSummaryRecord).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }));
   });
 
+  it('多文件空响应逐项回报，仍保留失败事件', async () => {
+    const events: AgentEvent[] = [];
+    const finalizer = new RunFinalizer({
+      workingDirectory: '.', sessionId: 'empty-multiple', persistLongTermMemory: false,
+      nudgeManager: { getModifiedFiles: () => new Set() },
+      onEvent: (event: AgentEvent) => events.push(event),
+      modelConfig: { provider: 'claude', model: 'test' },
+      messages: [{ id: 'u1', role: 'user', content: '逐件交付 a.png、b.mp4、c.html，附上原网页和原 PPTX 供对照', timestamp: 1 }],
+      maxIterations: 10,
+      stats: { traceId: 'empty', totalInputTokens: 0, totalOutputTokens: 0, queueDiagnostic: vi.fn() },
+      control: { isCancelled: false, isInterrupted: false },
+      circuitBreaker: { isTripped: () => false, reset: vi.fn() },
+      turn: { currentTurnId: null },
+    } as never);
+    finalizer.setModules({ generateId: () => 'a1', addAndPersistMessage: vi.fn() } as never,
+      { runPostRun: vi.fn(), runSessionEndLearning: vi.fn() } as never);
+    await finalizer.finalizeRun(1, 'hello', { endTrace: vi.fn(), flush: vi.fn(async () => undefined) } as never, 1, { status: 'completed' });
+    const summaries = events.filter(event => event.type === 'message');
+    expect(summaries).toHaveLength(1);
+    for (const file of ['a.png', 'b.mp4', 'c.html', '原网页', '原PPTX']) {
+      expect(summaries[0].data).toMatchObject({ content: expect.stringContaining(file + ' · 未核实') });
+    }
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'error', data: expect.objectContaining({ code: 'RUN_FAILED' }),
+    }));
+    expect(buildCompletionSummaryRecord).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }));
+  });
+
   it.each([
     ['纯问答模型连续空输出（L3 续接用尽）', [] as never[], '模型这次没有返回任何内容'],
     ['跑过工具但没有总结', [{ id: 'tc1', name: 'bash', arguments: {} }] as never[], '请直接查看上面的工具结果'],
