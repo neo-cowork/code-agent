@@ -76,9 +76,10 @@ const PERMISSION_SETTINGS_QUESTION_RE = /(?:权限|授权)[^。！？\n]{0,12}(?
 
 const RAW_EXECUTION_DETAIL_REGEXES: readonly RegExp[] = [
   // Log only the directory prefix: a full match could include a local account or filename.
-  /(?<![\w/.-])\/(?:Users\/|private\/|var\/folders\/|tmp(?:\/|(?=[\s`"'，。]|$)))/g,
+  /(?<![\w/.-])\/(?:Users\/|private\/|opt\/|var\/folders\/|(?:var\/)?tmp(?:\/|(?=[\s`"'，。]|$)))/g,
+  /\bcurl(?=[ \t]+(?:--?[a-z0-9#]|https?:\/\/)|:[ \t]*\(\d+\))/gi,
   /(?:退出码|\bexit code)\s*[:：]?\s*\d+\b/gi,
-  /\b(?:No such file or directory|fetch failed|ENOENT|ECONNREFUSED|SSL_ERROR_SYSCALL|command not found)\b/gi,
+  /\b(?:No such file or directory|fetch failed|ENOENT|ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|SSL_ERROR_SYSCALL|command not found)\b/gi,
 ];
 
 export function matchRawExecutionDetails(text: string): string[] {
