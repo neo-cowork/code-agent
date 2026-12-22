@@ -573,7 +573,7 @@ export class ResearchExecutor {
       const urls = this.extractUrls(searchOutput).slice(0, this.config.maxFetchPerSearch);
 
       if (urls.length > 0) {
-        const fetchPromises = urls.map(url => this.fetchUrl(url));
+        const fetchPromises = urls.map(url => this.fetchUrl(url, query));
         const fetchSettled = await Promise.allSettled(fetchPromises);
 
         for (let i = 0; i < fetchSettled.length; i++) {
@@ -596,15 +596,20 @@ export class ResearchExecutor {
   /**
    * 抓取单个 URL 内容
    */
-  private async fetchUrl(url: string): Promise<string | null> {
+  private async fetchUrl(url: string, query: string): Promise<string | null> {
     try {
       const fetchResult = await this.toolExecutor.execute(
         webFetchSchema.name,
-        { url },
+        { url, prompt: `Key facts relevant to: ${query}` },
         {}
       );
 
-      if (fetchResult.success && fetchResult.result) {
+      if (!fetchResult.success) {
+        logger.warn('Failed to fetch URL', { url, error: fetchResult.error });
+        return null;
+      }
+
+      if (fetchResult.result) {
         const content = typeof fetchResult.result === 'string'
           ? fetchResult.result
           : JSON.stringify(fetchResult.result);

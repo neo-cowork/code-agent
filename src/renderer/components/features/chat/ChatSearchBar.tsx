@@ -1,3 +1,4 @@
+import { displaySearchSnippet } from '../../../utils/sidebarMessageSearch';
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 // ============================================================================
 // ChatSearchBar - In-session + Cross-session message search (Cmd/Ctrl+F)
@@ -357,8 +358,7 @@ const CrossSessionResultRow: React.FC<{
     ? t.chatSearch.turnNumber.replace('{n}', String(item.turnNumber))
     : null;
 
-  // Strip markdown bold markers from snippet for display
-  const strippedSnippet = item.snippet.replace(/\*\*/g, '');
+  const strippedSnippet = displaySearchSnippet(item, language);
   const cleanSnippet = item.role === 'user'
     ? (isSkillStatusMessage({ role: 'user', content: strippedSnippet })
       ? (formatSkillStatusText(strippedSnippet, t, language) ?? filterSystemTags(strippedSnippet))

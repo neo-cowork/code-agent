@@ -1,3 +1,4 @@
+import { CRON_NOT_DONE } from '../task/cronTerminalVerdict';
 // ============================================================================
 // cronRunCostMeter —— 单次 cron 运行的成本计量器（N-CRON-RUN-LEDGER-VISIBLE）。
 // 用 scoped cost limit 充当纯计量：BudgetService 每落一条真实 usage 就记入当前
@@ -117,6 +118,14 @@ export async function markWakeFlatFee<T extends { sessionId?: string }>(result: 
  * 有任何正成本即以美元为准、清掉标记；cloud/无模型调用的行两者都不写。
  */
 export function applyCronRunOutcome(execution: CronJobExecution, source: unknown): void {
+  // Both first attempts and retries come through here before persistence.
+  // Synthetic notDone digests alone do not imply a cron_not_done verdict.
+  if (execution.status === 'completed' && execution.runsOn === 'local'
+    && isCronAgentActionResult(source) && source.sessionId === execution.sessionId
+    && CRON_NOT_DONE in source && source[CRON_NOT_DONE] === true) {
+    execution.status = 'incomplete';
+    execution.error = 'cron_not_done';
+  }
   execution.cost = addCronRunCostUsd(execution.cost, readCronRunCostUsd(source));
   const flagged = source instanceof Error
     ? (source as Error & { cronRunFlatFee?: unknown }).cronRunFlatFee === true

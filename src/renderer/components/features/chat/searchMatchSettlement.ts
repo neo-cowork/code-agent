@@ -24,6 +24,8 @@ export interface SearchMatchSettlementArgs {
   findTurnElement: (scroller: HTMLElement, turnId: string) => HTMLElement | null;
   /** 命中在工具卡片内时，定位揭示元素（优先 mark[data-search-hit]，否则卡片本身）。 */
   findRevealElement?: (scroller: HTMLElement) => HTMLElement | null;
+  /** 落定、作废或被取消时都会调用（可能多次）。 */
+  onEnd?: () => void;
 }
 
 function turnsSignature(turns: TraceTurn[]): string {
@@ -67,6 +69,7 @@ export function startSearchMatchSettlement(args: SearchMatchSettlementArgs): () 
     }
     frame = null;
     if (args.cancelSlotRef.current === cancel) args.cancelSlotRef.current = null;
+    args.onEnd?.();
   };
 
   const elementCentered = (el: HTMLElement, scroller: HTMLElement) => {
