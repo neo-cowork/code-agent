@@ -30,6 +30,7 @@ import {
   installLocalSkillZip,
   pickWebZipFile,
   mountInstalledSkill,
+  knownSkillZipErrorMessage,
   unwrapSkillZipError,
 } from '../../../../services/skillLocalZip';
 import { toast } from '../../../../hooks/useToast';
@@ -482,14 +483,8 @@ export const SkillsSettings: React.FC = () => {
   const describeZipInstallError = (error?: string): string => {
     const text = unwrapSkillZipError(error);
     if (!text) return skillsText.zipInstallFailed;
-    if (text.includes('SKILL_ZIP_MISSING_SKILL_MD')) return skillsText.zipMissingSkillMd;
-    if (text.includes('SKILL_ZIP_MULTIPLE_SKILL_MD')) return skillsText.zipMultipleSkillMd;
-    if (text.includes('SKILL_ZIP_UNSAFE_SOURCE') || text.includes('SKILL_ZIP_UNSAFE_ENTRY')) {
-      return skillsText.zipUnsafe;
-    }
-    if (text.includes('SKILL_ZIP_TOO_LARGE')) return skillsText.zipTooLarge;
-    if (text.includes('SKILL_ZIP_INVALID_FRONTMATTER')) return skillsText.zipInvalidFrontmatter;
-    if (text.includes('SKILL_CONTENT_SCAN_BLOCKED')) return skillsText.zipScanBlocked;
+    const known = knownSkillZipErrorMessage(text, skillsText);
+    if (known) return known;
     // 未识别的 SKILL_* 机器码（含兜底的 SKILL_ZIP_INSTALL_FAILED）对用户没有信息量，
     // 统一退本地化通用文案，别把裸码糊上界面
     if (text.includes('SKILL_ZIP_INSTALL_FAILED') || text.startsWith('SKILL_')) {
