@@ -76,6 +76,7 @@ let dir: string;
 let service: UserBrowserLinkService;
 const ctx = { getUserBrowserLinks: () => service };
 const sent = vi.fn();
+let omitFile = false;
 let extra = false;
 let status = 200;
 let pause: Promise<void> | undefined;
@@ -83,6 +84,7 @@ let release: (() => void) | undefined;
 const hash = (bytes: string) => createHash('sha256').update(bytes).digest('hex');
 
 beforeEach(async () => {
+  omitFile = false;
   extra = false;
   status = 200;
   pause = undefined;
@@ -147,7 +149,7 @@ async function connect() {
     route: vi.fn(), routeWebSocket: vi.fn(), close: vi.fn(),
   });
   const post = (rows: number) => {
-    const csv = 'a,b\r\n' + '1,2\r\n'.repeat(rows);
+    const csv = omitFile ? '' : 'a,b\r\n' + '1,2\r\n'.repeat(rows);
     const bytes = Buffer.from('--demo\r\nContent-Disposition: form-data; name="file"; filename="report.csv"\r\n' +
       'Content-Type: text/csv\r\n\r\n' + csv + '\r\n--demo--\r\n');
     void route({
@@ -291,4 +293,22 @@ it('treats 5xx as unknown and warns on the next manual attempt', async () => {
   orchestrator.handlePermissionResponse(retry.id, 'deny');
   await done();
   expect(sent).toHaveBeenCalledTimes(1);
+});
+
+it('aborts a missing file segment even when the MIME envelope still parses and no length is available', async () => {
+  omitFile = true;
+  expect(await run()).toMatchObject({ status: 'running' });
+  expect((await done())?.status).toBe('failed');
+  expect(orchestrator.getPendingPermissionRequests()).toHaveLength(0);
+  expect((await history())[0].claims).toEqual([]);
+  expect(sent).not.toHaveBeenCalled();
+});
+
+it('records a redirect as sent without following it and flags the need to verify receipt', async () => {
+  status = 307;
+  expect(await run()).toMatchObject({ status: 'running' });
+  orchestrator.handlePermissionResponse((await card()).id, 'allow');
+  expect(await done()).toMatchObject({ delivery: 'sent', redirected: true });
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(sent.mock.calls[0][0]).toMatchObject({ maxRedirects: 0 });
 });

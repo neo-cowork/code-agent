@@ -14,6 +14,7 @@ export type DemoRunState = {
   started: number;
   step: number;
   status: 'running' | 'completed' | 'failed' | 'stopped' | 'denied' | 'interrupted';
+  redirected?: boolean;
   delivery?: 'sent' | 'unknown' | 'rejected';
   result?: DemoTrial;
 };

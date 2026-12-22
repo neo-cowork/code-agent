@@ -78,7 +78,7 @@ export function DemoRunBar({ conversationId }: { conversationId: string }) {
   const last = skills.find(s => s.id === state?.skill);
   const draft = selected?.draft;
   const summary = state?.status === 'denied' && state.delivery === 'sent' ? c.partial :
-    state && c[state.status] + ' · ' + c[state.delivery ?? 'none'];
+    state && c[state.status] + ' · ' + (state.redirected && state.delivery === 'sent' ? c.redirected : c[state.delivery ?? 'none']);
   return <>
     {!live && !!skills.length && <Button size="sm" variant="secondary" onClick={() => {
       select(skills[0]);

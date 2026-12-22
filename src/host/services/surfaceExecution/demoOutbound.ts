@@ -28,6 +28,10 @@ async function describe(bytes: Buffer, type: string, url: URL, step: string) {
         parts.push(digest(value));
         field(key, value);
       } else {
+        // Chromium may omit a file-backed segment while keeping the MIME
+        // headers and boundaries. Without a length even a valid empty file
+        // cannot be distinguished from that case.
+        if (value.size === 0) throw new Error('DEMO_BODY');
         const buffer = Buffer.from(await value.arrayBuffer());
         parts.push(digest(buffer));
         const file: DemoSend['attachments'][number] = { name: clean(value.name), size: buffer.length };
@@ -105,7 +109,7 @@ export class DemoOutbound {
     const request = route.request();
     const url = new URL(request.url());
     const bytes = request.postDataBuffer();
-    if (!bytes || url.username || url.password || !/^https?:$/.test(url.protocol)) return false;
+    if (!bytes?.length || url.username || url.password || !/^https?:$/.test(url.protocol)) return false;
     const headers = request.headers();
     if (headers['content-length'] && Number(headers['content-length']) !== bytes.length) return false;
     const { demoSend, parts } = await describe(bytes, headers['content-type'] ?? '', url, step);
@@ -138,7 +142,9 @@ export class DemoOutbound {
     }
     const response = await route.fetch({ maxRedirects: 0, postData: bytes }).catch(() => undefined);
     const status = response?.status() ?? 0;
+    // A 3xx acknowledges this POST only. Never follow it with the user's bytes.
     claim.result = status >= 200 && status < 400 ? 'sent' : status >= 400 && status < 500 ? 'rejected' : 'unknown';
+    if (status >= 300 && status < 400) entry.redirected = true;
     logger.info(claim.result + ' ' + trace + ' status=' + status);
     try {
       await this.journal.save();
