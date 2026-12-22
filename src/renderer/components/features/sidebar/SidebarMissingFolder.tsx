@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { useI18n } from '../../../hooks/useI18n';
 import { toast } from '../../../hooks/useToast';
@@ -81,11 +82,17 @@ export function SidebarMissingFolder({ projectId, onRestore }: Props) {
       >
         <FolderX className="h-4 w-4" />
       </button>
-      <FolderTrustDialog evaluation={pending} isBusy={busy} requireDangerousItems={false}
-        onTrust={() => void run(() => decide('trusted'))}
-        onBlock={() => void run(() => decide('blocked'))}
-        onOpenSettings={() => { setPending(null); useAppStore.getState().openSettingsTab('workspace'); }}
-      />
+      {pending && createPortal(
+        <FolderTrustDialog
+          evaluation={pending}
+          isBusy={busy}
+          requireDangerousItems={false}
+          onTrust={() => void run(() => decide('trusted'))}
+          onBlock={() => void run(() => decide('blocked'))}
+          onOpenSettings={() => { setPending(null); useAppStore.getState().openSettingsTab('workspace'); }}
+        />,
+        document.body,
+      )}
     </>
   );
 }

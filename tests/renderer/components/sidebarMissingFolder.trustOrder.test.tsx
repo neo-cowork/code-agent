@@ -69,9 +69,10 @@ async function click(name: string) {
 }
 
 async function choose() {
-  render(<SidebarMissingFolder projectId={projectId} onRestore={onRestore} />);
+  const { container } = render(<SidebarMissingFolder projectId={projectId} onRestore={onRestore} />);
   await click(sidebarProject.chooseFolderAgain);
   expect(open).toHaveBeenCalledWith({ directory: true, multiple: false, title: sidebarProject.chooseFolderAgain });
+  return container;
 }
 
 function checkCalls(expected: unknown[][]) {
@@ -81,8 +82,9 @@ function checkCalls(expected: unknown[][]) {
 }
 
 it('untrusted pick shows trust dialog without switching', async () => {
-  await choose();
+  const header = await choose();
   expect(screen.getByText(folderTrust.title)).toBeTruthy();
+  expect(header.contains(screen.getByText(folderTrust.title))).toBe(false);
   checkCalls([get]);
 });
 
