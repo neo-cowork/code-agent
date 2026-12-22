@@ -1,11 +1,10 @@
 // ============================================================================
 // SidebarCapabilityZone —— 侧栏能力区（会话列表上方的一等能力入口）。
-// 三个槽位：能力中心、资料库与自动化。
 // 数据只读复用 cronStore，不新增数据通道。
 // ============================================================================
 
 import React, { useEffect, useMemo } from 'react';
-import { Clock3, BookOpen, Boxes, FolderKanban, MonitorSmartphone } from 'lucide-react';
+import { Users, Clock3, BookOpen, Boxes, FolderKanban, MonitorSmartphone } from 'lucide-react';
 import { useCronStore } from '../../../stores/cronStore';
 import { useAppStore } from '../../../stores/appStore';
 import { useI18n } from '../../../hooks/useI18n';
@@ -17,16 +16,17 @@ import { interpolatePlural } from '../../../i18n/interpolate';
 export const SidebarCapabilityZone: React.FC = () => {
   const { t, language } = useI18n();
   const cz = t.sidebar.capabilityZone;
-  const { showCronCenter, showLocalOpsPanel, showCapabilityHub, showLibraryPanel, showProjectSpacePage, expertDetailRoleId, openCapabilityHub, openProjectSpacePage, openLocalOpsPanel, setShowCronCenter, setShowLibraryPanel } = useAppStore();
+  const { showRosterPage, openRosterPage, showCronCenter, showLocalOpsPanel, showCapabilityHub, showLibraryPanel, showProjectSpacePage, expertDetailRoleId, openCapabilityHub, openProjectSpacePage, openLocalOpsPanel, setShowCronCenter, setShowLibraryPanel } = useAppStore();
   // 二级页迁入右侧内容区后，返回语义 = 侧栏直接切换，所以这三行要能读出「我现在在哪」。
   // 专家详情是能力中心的下钻页，归到能力中心一栏亮。
   const activeRow = expertDetailRoleId || showCapabilityHub ? 'hub'
     : showLibraryPanel ? 'library'
     : showCronCenter ? 'automation'
+    : showRosterPage ? 'roster'
     : showProjectSpacePage ? 'projects'
     : showLocalOpsPanel ? 'localOps'
     : null;
-  const rowClass = (key: 'hub' | 'library' | 'automation' | 'projects' | 'localOps') => (
+  const rowClass = (key: 'roster' | 'hub' | 'library' | 'automation' | 'projects' | 'localOps') => (
     `group flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left transition-colors ${
       activeRow === key ? 'bg-zinc-700/60 text-zinc-100' : 'hover:bg-zinc-800/70'
     }`
@@ -103,6 +103,18 @@ export const SidebarCapabilityZone: React.FC = () => {
         <FolderKanban className="h-4 w-4 flex-shrink-0 text-zinc-500" />
         <span className="min-w-0 flex-1 truncate text-sm text-zinc-300 group-hover:text-zinc-100">
           {t.projectSpace.sidebarEntry}
+        </span>
+      </button>
+      <button /* ds-allow:button: 侧栏单行导航，图标和标题左对齐 */
+        type="button"
+        onClick={openRosterPage}
+        data-testid="sidebar-capability-roster"
+        aria-current={activeRow === 'roster' ? 'page' : undefined}
+        className={rowClass('roster')}
+      >
+        <Users className="h-4 w-4 flex-shrink-0 text-zinc-500" />
+        <span className="min-w-0 flex-1 truncate text-sm text-zinc-300 group-hover:text-zinc-100">
+          {t.sidebar.roster.title}
         </span>
       </button>
       {/* Batch 2 L3: 资料库槽位点亮 */}
