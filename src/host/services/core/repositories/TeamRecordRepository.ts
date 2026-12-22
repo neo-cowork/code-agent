@@ -1,3 +1,4 @@
+import { teamProgress } from '../../../agent/teamProgress';
 import type Database from 'better-sqlite3';
 import { createScopedSwarmMessageId, getSwarmRunScopeKey, type SwarmRunScope } from '../../../../shared/contract/swarm';
 import type { TeamMemberModel, TeamPost, TeamRecordPage, TeamRecordQuery } from '../../../../shared/contract/teamRecord';
@@ -53,7 +54,14 @@ export class TeamRecordRepository {
   }
 
   private append(scope: string, state: AgentTeamCheckpointState, command: TeamHandoff, recordedAt: number): void {
+    if (command.kind === 'revise') {
+      for (const taskId of command.audience) {
+        this.append(scope, state, { kind: 'assign', taskId, revision: command.revision }, recordedAt);
+      }
+      return;
+    }
     const { kind } = command;
+    const revision = 'revision' in command ? command.revision : undefined;
     let taskId: string;
     let memberId: string | undefined;
     let version: string | undefined;
@@ -82,6 +90,10 @@ export class TeamRecordRepository {
         for (const dependency of new Set(task.dependsOn)) {
           const source = this.find(scope, eventKey('submit', dependency));
           if (source) originalPostIds.push(source.postId);
+          if (!revision && task.definition?.waitFor === 'handoff'
+            && (!source || !this.acknowledge(state.scope, taskId, source.postId))) {
+            throw new Error('TEAM_HANDOFF_UNAVAILABLE');
+          }
         }
       } else {
         const assignment = this.find(scope, eventKey('assign', taskId));
@@ -100,7 +112,7 @@ export class TeamRecordRepository {
     }
     const identity = 'submissionId' in command
       ? eventKey(kind, command.submissionId, command.reviewerId)
-      : eventKey(kind, taskId);
+      : revision ? eventKey(kind, taskId, String(revision)) : eventKey(kind, taskId);
     // The receipt lives for the run, even if a post and its delivery rows have been lost.
     if (this.db.prepare('SELECT 1 FROM team_handoffs WHERE scope=? AND event_key=?').get(scope, identity)) return;
     const counter = this.db.prepare('UPDATE team_records SET last_seq=last_seq+1 WHERE scope=? RETURNING last_seq')
@@ -109,7 +121,7 @@ export class TeamRecordRepository {
     const seq = counter.last_seq;
     const post: TeamPost = {
       seq, postId: createScopedSwarmMessageId(state.scope, 'public-' + seq),
-      kind, taskId, goalId: state.parentRunId, workstreamId: state.teamId,
+      kind, revision, taskId, goalId: state.parentRunId, workstreamId: state.teamId,
       memberId, version, audience, originalPostIds, recordedAt,
     };
     this.db.prepare('INSERT INTO team_handoffs(run_id, scope, seq, event_key) VALUES (?,?,?,?)')
@@ -138,7 +150,17 @@ export class TeamRecordRepository {
         ORDER BY seq LIMIT ?`).all(scope, after, memberId ?? null, memberId ?? null, memberId ?? null, limit + 1) as { body: string }[];
       const hasMore = rows.length > limit;
       const posts = rows.slice(0, limit).map(decode);
-      return { posts, through, hasMore, nextAfter: hasMore ? posts[posts.length - 1].seq : through,
+      const row = head && this.db.prepare(`SELECT c.state_json, r.status FROM durable_run_checkpoints c
+        JOIN durable_runs r USING(run_id) WHERE c.run_id=? ORDER BY c.checkpoint_seq DESC LIMIT 1`).get(query.runId) as { state_json: string; status: string } | undefined;
+      const state: unknown = row && JSON.parse(row.state_json);
+      const progress = isAgentTeamCheckpointState(state) && key(state.scope) === scope && state.revisions
+        ? teamProgress(state, memberId) : {};
+      if (row && row.status !== 'running') {
+        delete progress.stall;
+        delete progress.stallBlockers;
+        if (progress.waiting === 'input') delete progress.waiting;
+      }
+      return { ...progress, posts, through, hasMore, nextAfter: hasMore ? posts[posts.length - 1].seq : through,
         incomplete: head?.missing_prefix !== 0 || head.total !== through || after > through,
         models: this.models(scope, query.runId) };
     })();

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { useI18n } from '../../../hooks/useI18n';
 import { toast } from '../../../hooks/useToast';
@@ -9,15 +10,14 @@ import { showWebDirectoryPickerHint } from '../../../services/workingDirectoryPi
 import { useAppStore } from '../../../stores/appStore';
 import { isTauriMode, isWebMode } from '../../../utils/platform';
 import { FolderTrustDialog, type FolderTrustEvaluationView } from '../../FolderTrustDialog';
-import { Button } from '../../primitives/Button';
+import { FolderX } from 'lucide-react';
 
 interface Props {
   projectId: string;
   onRestore: (primaryPath: string) => void;
-  onArchive: () => Promise<void>;
 }
 
-export function SidebarMissingFolder({ projectId, onRestore, onArchive }: Props) {
+export function SidebarMissingFolder({ projectId, onRestore }: Props) {
   const { t } = useI18n();
   const copy = t.sidebarProject;
   const [busy, setBusy] = useState(false);
@@ -69,21 +69,30 @@ export function SidebarMissingFolder({ projectId, onRestore, onArchive }: Props)
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-x-1 px-1.5 pb-1">
-      <span data-testid="sidebar-folder-missing" className="w-full text-[11px] font-medium leading-5 text-mark-warning">
-        {copy.folderMissing}
-      </span>
-      <Button variant="secondary" size="sm" className="px-1.5!" disabled={busy} onClick={() => void run(choose)}>
-        {copy.chooseFolderAgain}
-      </Button>
-      <Button variant="ghost" size="sm" className="px-1.5!" disabled={busy} onClick={() => void run(onArchive)}>
-        {copy.removeFromSidebar}
-      </Button>
-      <FolderTrustDialog evaluation={pending} isBusy={busy} requireDangerousItems={false}
-        onTrust={() => void run(() => decide('trusted'))}
-        onBlock={() => void run(() => decide('blocked'))}
-        onOpenSettings={() => { setPending(null); useAppStore.getState().openSettingsTab('workspace'); }}
-      />
-    </div>
+    <>
+      <button /* ds-allow:button: 与普通文件夹图标同宽，扩大点击区域 */
+        type="button"
+        data-testid="sidebar-folder-missing"
+        aria-label={copy.chooseFolderAgain}
+        aria-description={copy.folderMissing}
+        title={`${copy.folderMissing} · ${copy.chooseFolderAgain}`}
+        className="-m-1 flex h-6 w-6 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-700/40 hover:text-zinc-200"
+        disabled={busy}
+        onClick={() => void run(choose)}
+      >
+        <FolderX className="h-4 w-4" />
+      </button>
+      {pending && createPortal(
+        <FolderTrustDialog
+          evaluation={pending}
+          isBusy={busy}
+          requireDangerousItems={false}
+          onTrust={() => void run(() => decide('trusted'))}
+          onBlock={() => void run(() => decide('blocked'))}
+          onOpenSettings={() => { setPending(null); useAppStore.getState().openSettingsTab('workspace'); }}
+        />,
+        document.body,
+      )}
+    </>
   );
 }

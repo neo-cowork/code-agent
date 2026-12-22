@@ -3,7 +3,7 @@ import type { SkillCautionConfirmationRequired } from '@shared/contract/skillIns
 import { toast } from '../hooks/useToast';
 import { invokeSkillIPC, invokeSkillIPCOrThrow } from './invokeSkillIPC';
 import { installWithSkillCautionConfirm } from './skillCautionPrompt';
-import { languages } from '../i18n';
+import { languages, type Translations } from '../i18n';
 import { useAppStore } from '../stores/appStore';
 import { requestConfirm } from './confirmPrompt';
 
@@ -46,6 +46,35 @@ export async function fileToLocalZipPayload(file: File): Promise<{ zipPath?: str
 
 export function unwrapSkillZipError(error?: string): string {
   return (error ?? '').trim().replace(/^["']+|["']+$/g, '');
+}
+
+export function knownSkillZipErrorMessage(
+  text: string,
+  skillsText: Translations['settings']['skills']['main'],
+): string | undefined {
+  if (text.includes('SKILL_ZIP_MISSING_SKILL_MD')) return skillsText.zipMissingSkillMd;
+  if (text.includes('SKILL_ZIP_MULTIPLE_SKILL_MD')) return skillsText.zipMultipleSkillMd;
+  if (text.includes('SKILL_ZIP_UNSAFE_SOURCE') || text.includes('SKILL_ZIP_UNSAFE_ENTRY')) {
+    return skillsText.zipUnsafe;
+  }
+  if (text.includes('SKILL_ZIP_TOO_LARGE')) return skillsText.zipTooLarge;
+  if (text.includes('SKILL_ZIP_INVALID_FRONTMATTER')) return skillsText.zipInvalidFrontmatter;
+  if (text.includes('SKILL_CONTENT_SCAN_BLOCKED')) return skillsText.zipScanBlocked;
+  return undefined;
+}
+
+function droppedZipFailure(error: string, t: Translations): string {
+  const known = knownSkillZipErrorMessage(error, t.settings.skills.main);
+  if (known) return known;
+  const copy = t.confirmPrompts;
+  if (error.includes('SKILL_CONTENT_SCAN_FAILED')) return copy.skillZipScanFailed;
+  if (error.includes('SKILL_ZIP_INVALID_SOURCE')) return copy.skillZipReadFailed;
+  if (error.includes('SKILL_ZIP_INVALID_SHAPE')) return copy.skillZipLayout;
+  if (/ENOSPC|disk full/i.test(error)) return copy.skillZipDiskFull;
+  if (/end of central directory|corrupted zip|invalid zip|encrypted zip|unsupported compression|not a zip/i.test(error)) {
+    return copy.skillZipRetry;
+  }
+  return copy.skillZipTryLater;
 }
 
 function isNotASkillPackError(error?: string): boolean {
@@ -94,8 +123,12 @@ export async function divertDroppedSkillZips(
 ): Promise<File[]> {
   const leftover: File[] = [];
   for (const file of files) {
+    const t = languages[useAppStore.getState().language];
+    const copy = t.confirmPrompts;
+    const showFailure = (error?: string) => {
+      toast.error(args.failPrefix + droppedZipFailure(error ?? '', t));
+    };
     try {
-      const copy = languages[useAppStore.getState().language].confirmPrompts;
       const confirmed = await requestConfirm({
         title: copy.installSkill,
         message: args.confirmPrompt.replace('{name}', file.name),
@@ -117,7 +150,7 @@ export async function divertDroppedSkillZips(
             return true;
           }
           if (!result.success) {
-            toast.error(`${args.failPrefix}${result.error || file.name}`);
+            showFailure(result.error);
             return true;
           }
           if (args.sessionId && result.skillName) {
@@ -134,7 +167,7 @@ export async function divertDroppedSkillZips(
         onUnavailable: () => toast.error(`${args.failPrefix}${file.name}`),
       });
     } catch (error) {
-      toast.error(`${args.failPrefix}${error instanceof Error ? error.message : String(error)}`);
+      showFailure(error instanceof Error ? error.message : String(error));
     }
   }
   return leftover;

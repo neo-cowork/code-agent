@@ -71,7 +71,7 @@ const FALLBACK_ALLOWLIST = new Set<string>([
   'exit_plan_mode', 'exit_role_flow', 'ExternalSearch', 'git_commit', 'git_diff',
   'git_worktree', 'github_pr', 'History', 'image_analyze', 'jira',
   'local_speech_to_text', 'lsp', 'mail', 'mcp', 'MCPUnified', 'memory_amend',
-  'MemoryRead', 'MemoryWrite', 'mermaid_export', 'pdf_compress',
+  'mermaid_export', 'pdf_compress',
   'plan_recover_recent_work', 'plan_review', 'propose_role', 'propose_team_recipe',
   'qrcode_generate', 'recommend_capability', 'reminders', 'request_directory',
   'RequestDesignAutonomy', 'schedule_task', 'SessionManager', 'SkillCreate',

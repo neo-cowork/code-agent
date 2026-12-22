@@ -1,3 +1,4 @@
+import { isInternalMemoryPath } from './internalMemoryPath';
 // ============================================================================
 // turnDiffSummary - 从 turn 聚合 Edit/Write 变更（供 TurnDiffSummary 卡片消费）
 //
@@ -41,7 +42,7 @@ function resolveFileChangePath(tc: ToolCallLike): string | null {
   if (!filePath && typeof tc.outputPath === 'string') {
     filePath = tc.outputPath;
   }
-  return filePath || null;
+  return filePath && !isInternalMemoryPath(filePath) ? filePath : null;
 }
 
 /**
@@ -83,7 +84,9 @@ export function buildTurnFileChanges(turn: TraceTurn): FileChange[] {
   // 新会话优先用后端在 run 收尾时从磁盘聚合的权威结果。字段存在即承重：
   // files=[] 也表示后端确认无净改动，不能再从有损 args 反推出一张假卡。
   // 缺文件通告在没有权威 diff 时 filesAuthoritative 为 false，仍走下面的工具节点。
-  if (turn.turnDiff && turn.turnDiff.filesAuthoritative !== false) return turn.turnDiff.files;
+  if (turn.turnDiff && turn.turnDiff.filesAuthoritative !== false) {
+    return turn.turnDiff.files.filter((file) => !isInternalMemoryPath(file.filePath));
+  }
 
   const byPath = new Map<string, FileChange>();
 

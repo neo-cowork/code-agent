@@ -29,7 +29,7 @@ import type {
   SwarmRunAgentRecord,
   SwarmTraceRepo,
 } from '../../shared/contract/swarmTrace';
-import type { SwarmLedgerAppendInput } from '../../shared/contract/swarmLedger';
+import type { SwarmLedgerAppendInput, SwarmLedgerEvent } from '../../shared/contract/swarmLedger';
 import type { LibraryItem } from '../../shared/contract/library';
 import { isChineseRateLimitMessage } from '../../shared/utils/agentErrorClassification';
 import { getEventBus } from '../services/eventing/bus';
@@ -127,6 +127,8 @@ export interface SwarmTraceWriterOptions {
    * 现有写入路径一行不改。
    */
   appendLedger?: (input: SwarmLedgerAppendInput) => void;
+  /** Stored ledger events of a run. The timeline is capped, so a continued run numbers its ledger from these. */
+  ledgerEvents?: (runId: string) => SwarmLedgerEvent[];
   /** 超限成员任务/产出的资料库归档；测试可注入失败或返回值。 */
   archiveText?: (args: {
     projectId: null;
@@ -138,10 +140,15 @@ export interface SwarmTraceWriterOptions {
   }) => LibraryItem;
 }
 
+function nextSeq(events: readonly { seq: number }[]): number {
+  return events.reduce((max, event) => Math.max(max, event.seq), -1) + 1;
+}
+
 export class SwarmTraceWriter {
   private readonly repo: SwarmTraceRepo;
-  private readonly options: Required<Omit<SwarmTraceWriterOptions, 'appendLedger' | 'archiveText'>>;
+  private readonly options: Required<Omit<SwarmTraceWriterOptions, 'appendLedger' | 'ledgerEvents' | 'archiveText'>>;
   private readonly appendLedger?: (input: SwarmLedgerAppendInput) => void;
+  private readonly ledgerEvents: SwarmTraceWriterOptions['ledgerEvents'];
   private readonly archiveText: NonNullable<SwarmTraceWriterOptions['archiveText']>;
   private runs = new Map<string, RunState>();
   /** fire-and-forget 串行写入链，drain() 时 await 这条链 */
@@ -156,6 +163,7 @@ export class SwarmTraceWriter {
       defaultCoordinator: options.defaultCoordinator ?? 'hybrid',
     };
     this.appendLedger = options.appendLedger;
+    this.ledgerEvents = options.ledgerEvents;
     this.archiveText = options.archiveText ?? ((args) => getLibraryService().archiveText(args));
   }
 
@@ -246,20 +254,22 @@ export class SwarmTraceWriter {
       return;
     }
 
+    const storageRunId = createSwarmTraceStorageId(event);
+    const open = this.readOpenRun(storageRunId);
     const state: RunState = {
       metadataOnly: event.traceDetail === 'metadata',
       runId,
-      storageRunId: createSwarmTraceStorageId(event),
+      storageRunId,
       sessionId,
       treeId: event.treeId,
       key,
-      startedAt: event.timestamp,
+      startedAt: open?.run.startedAt ?? event.timestamp,
       publisher: event.publisher ?? 'unknown',
       totalAgents,
-      parallelPeak: 0,
-      agents: new Map(),
-      seq: 0,
-      ledgerSeq: 0,
+      parallelPeak: open?.run.parallelPeak ?? 0,
+      agents: new Map(open?.agents.map((agent) => [agent.agentId, agent])),
+      seq: open?.seq ?? 0,
+      ledgerSeq: open?.ledgerSeq ?? 0,
       trigger: this.options.defaultTrigger,
       coordinator: this.options.defaultCoordinator,
     };
@@ -283,6 +293,23 @@ export class SwarmTraceWriter {
       totalAgents: state.totalAgents,
       trigger: state.trigger,
     }, event.timestamp);
+  }
+
+  /** A Team resumed after a restart continues its own open row instead of restarting the sequence. */
+  private readOpenRun(storageRunId: string) {
+    try {
+      const stored = this.repo.getRunDetail(storageRunId);
+      if (stored?.run.status !== 'running') return null;
+      return {
+        run: stored.run,
+        agents: stored.agents,
+        seq: nextSeq(stored.events),
+        ledgerSeq: nextSeq(this.ledgerEvents?.(storageRunId) ?? stored.events),
+      };
+    } catch (error) {
+      logger.warn('Open swarm run lookup failed; recording it as a new run', error);
+      return null;
+    }
   }
 
   private onAgentEvent(event: SwarmEvent): void {

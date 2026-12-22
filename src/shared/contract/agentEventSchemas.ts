@@ -197,6 +197,7 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     path: z.string().optional(),
     filePath: z.string().optional(),
     command: z.string().optional(),
+    description: z.string().optional(),
     url: z.string().optional(),
     changes: z.string().optional(),
     oldContent: z.string().optional(),
@@ -390,6 +391,11 @@ const modelToolStrategyDiagnosticsSchema = typed<ModelToolStrategyDiagnostics>(z
   mcpServerIds: stringArraySchema.optional(),
   programmaticToolCalling: z.enum(['available', 'unavailable']),
   programmaticToolCount: z.number(),
+  programmaticEvidence: z.object({
+    workflowExperiment: z.boolean(),
+    selected: z.boolean().optional(),
+    succeeded: z.boolean().optional(),
+  }).optional(),
   tokenSavings: unknownRecordSchema.optional(),
 }));
 

@@ -11,11 +11,6 @@ interface ResolvedProviderIconAsset {
   dataUrl: string;
 }
 
-interface SavedProviderIconAsset {
-  icon: string;
-  imageBytes: number;
-}
-
 const resolvedIconCache = new Map<string, string>();
 
 function getProviderIconImageSource(icon?: string): string | undefined {
@@ -23,21 +18,6 @@ function getProviderIconImageSource(icon?: string): string | undefined {
   if (parsed) return parsed.normalized;
   if (icon && isProviderIconAssetRef(icon)) return resolvedIconCache.get(icon);
   return undefined;
-}
-
-export async function saveProviderIconAssetFromDataUrl(args: {
-  provider: string;
-  dataUrl: string;
-}): Promise<SavedProviderIconAsset> {
-  const result = await ipcService.invokeDomain<SavedProviderIconAsset>(
-    IPC_DOMAINS.SETTINGS,
-    'saveProviderIconAsset',
-    args,
-  );
-  if (result.icon) {
-    resolvedIconCache.set(result.icon, args.dataUrl);
-  }
-  return result;
 }
 
 export function useProviderIconImageSource(icon?: string): string | undefined {

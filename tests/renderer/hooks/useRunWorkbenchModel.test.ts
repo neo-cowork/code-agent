@@ -677,8 +677,8 @@ describe('buildLedgerTaskRecords — 失败原因语义化清洗（FB-746）', (
 
 describe('useRunWorkbenchModel project-folder failure', () => {
   it.each([
-    ['zh', '记账', '项目文件夹“记账”已被替换，请重新选择并确认。', '请打开项目设置，重新确认这个文件夹，然后再运行一次。'],
-    ['en', 'Expenses', 'Project folder “Expenses” has been replaced. Re-select and confirm it.', "Open the project's settings, re-confirm the folder, then run again."],
+    ['zh', '记账', '项目文件夹“记账”已被替换，请重新选择并确认。', '请打开「编辑空间」，重新确认这个文件夹，然后再运行一次。'],
+    ['en', 'Expenses', 'Project folder “Expenses” has been replaced. Re-select and confirm it.', "Open “Edit space”, re-confirm the folder, then run again."],
   ] as const)('gives the folder and recovery instruction in %s', (language, folder, reason, nextStep) => {
     const { language: previousLanguage } = useAppStore.getState();
     const { tasks: previousTasks } = useBackgroundTaskStore.getState();

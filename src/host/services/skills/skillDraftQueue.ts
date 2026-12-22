@@ -5,7 +5,8 @@
 // 严禁自动入库：只有用户通过 IPC 确认后才移入 skills 目录。
 // ============================================================================
 
-import { demoReadiness, type DemoDraft } from '../../../shared/contract/demoDraft';
+import { createHash } from 'node:crypto';
+import { demoReadiness, type DemoDraft, type DemoTrial } from '../../../shared/contract/demoDraft';
 import { demoBody, editDemo } from '../surfaceExecution/demoDraft';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -131,7 +132,7 @@ export function generateDraftSkillMd(input: {
     `description: ${descriptionYaml}`,
     'depends: []',
     `provides: [skill:${input.name}]`,
-    'user-invocable: true',
+    ...(origin === 'demonstration' ? ['user-invocable: false', 'disable-model-invocation: true'] : ['user-invocable: true']),
   ];
   // 只有 telemetry 草稿带可执行工具序列才声明 allowed-tools
   if (input.toolSequence && input.toolSequence.length > 0) {
@@ -446,8 +447,13 @@ async function writePendingDraft(input: SkillDraftInput): Promise<SkillDraftMeta
 const demoFile = 'steps.json';
 const updating = new Set<string>();
 
+function demoMarkdown(meta: SkillDraftMeta, draft: DemoDraft) {
+  const boundary = draft.siteOrigin ? '[IF page origin = ' + draft.siteOrigin + ']\n\n' : '';
+  return generateDraftSkillMd({ ...meta, body: boundary + demoBody(draft) });
+}
+
 async function writeDemoFiles(dir: string, meta: SkillDraftMeta, draft: DemoDraft) {
-  const skill = generateDraftSkillMd({ ...meta, body: demoBody(draft) });
+  const skill = demoMarkdown(meta, draft);
   const data = JSON.stringify({ ...draft, readiness: demoReadiness(draft) }, null, 2);
   // Publish metadata last so the queue never lists a half-created draft.
   await fs.writeFile(path.join(dir, demoFile + '.tmp'), data);
@@ -458,6 +464,36 @@ async function writeDemoFiles(dir: string, meta: SkillDraftMeta, draft: DemoDraf
 }
 
 export async function pendingDemo(id: string, sessionId: string, edits?: DemoDraft): Promise<DemoDraft> {
+  return withPendingDemo(id, sessionId, async (current, dir, meta) => {
+    if (!edits) return current;
+    const draft = editDemo(current, edits);
+    draft.revision++;
+    await writeDemoFiles(dir, meta, draft);
+    return draft;
+  });
+}
+
+function hashSteps(raw: string) {
+  return createHash('sha256').update(raw).digest('hex');
+}
+
+export function trialPendingDemo(id: string, sessionId: string,
+  run: (draft: DemoDraft, dir: string) => Promise<DemoTrial>) {
+  return withPendingDemo(id, sessionId, async (draft, dir, _meta, raw) => {
+    const file = path.join(dir, 'trial.json');
+    await fs.rm(file, { force: true });
+    const result: DemoTrial = demoReadiness(draft).trialReady
+      ? await run(draft, dir)
+      : { passed: false, results: [], intercepted: 0, error: 'DEMO_NOT_READY' };
+    const receipt = { ...result, revision: draft.revision, hash: hashSteps(raw), trialTime: Date.now() };
+    await fs.writeFile(file + '.tmp', JSON.stringify(receipt, null, 2));
+    await fs.rename(file + '.tmp', file);
+    return result;
+  });
+}
+
+async function withPendingDemo<T>(id: string, sessionId: string,
+  use: (draft: DemoDraft, dir: string, meta: SkillDraftMeta, raw: string) => Promise<T>) {
   if (!/^[a-z0-9-]+$/.test(id) || updating.has(id)) throw new Error('DEMO_UNAVAILABLE');
   updating.add(id);
   try {
@@ -465,15 +501,12 @@ export async function pendingDemo(id: string, sessionId: string, edits?: DemoDra
     const meta = JSON.parse(await fs.readFile(path.join(dir, DRAFT_META_FILENAME), 'utf8')) as SkillDraftMeta;
     if (meta.id !== id || meta.sessionId !== sessionId || meta.origin !== 'demonstration' ||
         meta.status !== 'pending') throw new Error('DEMO_UNAVAILABLE');
-    const stored = JSON.parse(await fs.readFile(path.join(dir, demoFile), 'utf8')) as DemoDraft;
+    const raw = await fs.readFile(path.join(dir, demoFile), 'utf8');
+    const stored = JSON.parse(raw) as DemoDraft;
     // Readiness is a derived disk snapshot, never a second source of truth in an edit.
-    const { language, revision, steps, success, downloadEvent } = stored;
-    const current = { language, revision, steps, success, downloadEvent };
-    if (!edits) return current;
-    const draft = editDemo(current, edits);
-    draft.revision++;
-    await writeDemoFiles(dir, meta, draft);
-    return draft;
+    const { language, revision, steps, success, downloadEvent, siteOrigin } = stored;
+    const current = { language, revision, steps, success, downloadEvent, siteOrigin };
+    return await use(current, dir, meta, raw);
   } finally {
     updating.delete(id);
   }
@@ -525,10 +558,35 @@ export async function confirmSkillDraft(
     return { success: false, error: `Draft not found: ${id}` };
   }
 
-  if (meta.origin === 'demonstration') return { success: false, error: 'DEMO_TRIAL_REQUIRED' };
+  const demonstration = meta.origin === 'demonstration';
+  const required = { success: false, error: 'DEMO_TRIAL_REQUIRED' };
+  if (demonstration) {
+    if (id !== meta.id || meta.status !== 'pending' || updating.has(id)) return required;
+    updating.add(id);
+  }
 
   try {
     const skillContent = await fs.readFile(path.join(draftDir, 'SKILL.md'), 'utf-8');
+
+    let promotion;
+    if (demonstration) {
+      try {
+        const raw = await fs.readFile(path.join(draftDir, demoFile), 'utf8');
+        const draft = JSON.parse(raw) as DemoDraft;
+        const receipt = JSON.parse(await fs.readFile(path.join(draftDir, 'trial.json'), 'utf8')) as
+          DemoTrial & { hash: string; revision: number; trialTime: number };
+        const { passed, hash, revision, trialTime } = receipt;
+        if (passed !== true || receipt.error || !Array.isArray(receipt.results) ||
+            receipt.results.length !== draft.steps.length || receipt.results.some((r, index) =>
+              r.step !== index + 1 || (r.verdict !== 'ok' && r.verdict !== 'intercepted')) ||
+            revision !== draft.revision || hash !== hashSteps(raw) ||
+            !Number.isFinite(trialTime) || !demoReadiness(draft).trialReady ||
+            skillContent !== demoMarkdown(meta, draft)) return required;
+        promotion = { raw, version: { version: 1, revision, hash, trialTime } };
+      } catch {
+        return required;
+      }
+    }
 
     // ADR-034 层③：没有机器元数据，也没有语义 [IF] 边界的草稿不得转正。
     // 在确认时检查，允许用户先在待确认目录补写边界再重试。
@@ -542,7 +600,7 @@ export async function confirmSkillDraft(
     }
 
     // 2026-12-02 owner decision A1: a user-described draft relies on explicit confirmation.
-    const requiresUsageEvidence = meta.origin !== 'user-described';
+    const requiresUsageEvidence = meta.origin !== 'user-described' && !demonstration;
     if (requiresUsageEvidence) {
       // ADR-034 层④：草稿照常生成和保留，但转正必须拿到 N 个不同真实会话的正向证据。
       // DB 不可用时 fail-closed，不能把“无法核验”当成“证据足够”。
@@ -592,7 +650,14 @@ export async function confirmSkillDraft(
 
     const skillsDir = getSkillsDir(workingDirectory);
     const targetDir = path.join(skillsDir.user.new, meta.name);
-    await fs.mkdir(targetDir, { recursive: true });
+    if (promotion) {
+      await fs.mkdir(skillsDir.user.new, { recursive: true });
+      await fs.mkdir(targetDir);
+      await fs.writeFile(path.join(targetDir, demoFile), promotion.raw, { flag: 'wx' });
+      await fs.writeFile(path.join(targetDir, 'version.json'), JSON.stringify(promotion.version, null, 2), { flag: 'wx' });
+    } else {
+      await fs.mkdir(targetDir, { recursive: true });
+    }
 
     const skillPath = path.join(targetDir, 'SKILL.md');
     await fs.writeFile(skillPath, skillContent, { encoding: 'utf-8', flag: requiresUsageEvidence ? 'w' : 'wx' });
@@ -606,6 +671,8 @@ export async function confirmSkillDraft(
     const message = error instanceof Error ? error.message : 'Unknown error';
     logger.error('Failed to confirm skill draft', { id, error: message });
     return { success: false, error: message };
+  } finally {
+    if (demonstration) updating.delete(id);
   }
 }
 

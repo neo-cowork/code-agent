@@ -2847,24 +2847,6 @@
     {
       "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
       "symbol": "RouteTraceChip",
-      "literal": "\"估算\"",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "RouteTraceChip",
-      "literal": "\"口径\"",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "RouteTraceChip",
-      "literal": "\"回传\"",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "RouteTraceChip",
       "literal": "\"复杂度\"",
       "status": "todo"
     },
@@ -2925,18 +2907,6 @@
     {
       "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
       "symbol": "RouteTraceChip",
-      "literal": "\"用量\"",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "RouteTraceChip",
-      "literal": "\"程序化\"",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "RouteTraceChip",
       "literal": "\"能力\"",
       "status": "todo"
     },
@@ -2949,12 +2919,6 @@
     {
       "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
       "symbol": "RouteTraceChip",
-      "literal": "\"计量\"",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "RouteTraceChip",
       "literal": "\"请求\"",
       "status": "todo"
     },
@@ -2962,12 +2926,6 @@
       "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
       "symbol": "RouteTraceChip",
       "literal": "\"转写\"",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "RouteTraceChip",
-      "literal": "\"边界\"",
       "status": "todo"
     },
     {
@@ -3152,12 +3110,6 @@
     },
     {
       "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "formatProgrammaticTools",
-      "literal": "`${status} · ${strategy.programmaticToolCount} 个程序化工具${savings}`",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
       "symbol": "formatProviderHealth",
       "literal": "`${provider} · 最近窗口 ${HEALTH_LABELS.unknown} · ${formatSampleAge(snapshot.sampledAt)} · 非实时 SLA`",
       "status": "todo"
@@ -3196,30 +3148,6 @@
       "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
       "symbol": "formatToolPolicyDetail",
       "literal": "'当前执行模型不支持工具调用；本轮按纯文本执行，外部工具和程序化工具不会启用。'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "formatToolProviderReport",
-      "literal": "`服务商回传的节省量 · ${report.savedTokens} tokens`",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "formatToolProviderUsage",
-      "literal": "`服务商用量 · 输入 ${usage.inputTokens} / 输出 ${usage.outputTokens} tokens · 合计 ${total}`",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "formatToolTokenSavingsBasis",
-      "literal": "`本地工具规格估算 · ${basis.toolCount} 个工具 · 字段 ${fields}${preview}`",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "formatToolTokenSavingsBoundary",
-      "literal": "'节省量是工具规格少占上下文的本地估算，不等同服务商账单节省；真实成本看服务商用量。'",
       "status": "todo"
     },
     {
@@ -3380,12 +3308,6 @@
     },
     {
       "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "preview",
-      "literal": "` · 预览 ${basis.previewToolCount} 个`",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
       "symbol": "raw_terminal",
       "literal": "'原始终端 transcript'",
       "status": "todo"
@@ -3410,54 +3332,6 @@
     },
     {
       "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "reported",
-      "literal": "'无服务商回传的节省量'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "reported",
-      "literal": "'服务商已回传节省量'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "savings",
-      "literal": "' · 节省量未计量'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "savings",
-      "literal": "` · 服务商回传节省 ${strategy.tokenSavings.savedTokens} tokens`",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "savings",
-      "literal": "` · 本地估算少占 ${strategy.tokenSavings.savedTokens} tokens 上下文`",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "savingsSource",
-      "literal": "'上下文少占=本地估算'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "savingsSource",
-      "literal": "'节省=服务商回传'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "savingsSource",
-      "literal": "'节省=未计量'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
       "symbol": "search",
       "literal": "'检索'",
       "status": "todo"
@@ -3478,18 +3352,6 @@
       "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
       "symbol": "simple",
       "literal": "'简单快答'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "status",
-      "literal": "'不可用'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "status",
-      "literal": "'可用'",
       "status": "todo"
     },
     {
@@ -3551,18 +3413,6 @@
       "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
       "symbol": "unknown",
       "literal": "'登录未知'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "usageSource",
-      "literal": "'用量=服务商用量'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/RouteTraceChip.tsx",
-      "symbol": "usageSource",
-      "literal": "'用量=未回传'",
       "status": "todo"
     },
     {
