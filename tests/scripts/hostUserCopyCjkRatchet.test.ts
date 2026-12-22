@@ -70,6 +70,67 @@ describe('host-user-copy-cjk-ratchet', () => {
     expect(runCli().status).toBe(0);
   });
 
+  describe('recovery notices', () => {
+    beforeEach(() => {
+      // Keep one known hit so a clean notice cannot trip the empty-scan guard.
+      writeFileSync(join(hostRoot, 'seed.ts'), "const seed = { title: '已有标题' };");
+      writeBaseline({ 'src/host/services/seed.ts': 1 });
+    });
+
+    it('rejects a recovery template and accepts its English replacement', () => {
+      const file = join(hostRoot, 'notice.ts');
+      const source = [
+        "const notice = { role: 'system', content: `重试 ${attempt}`,",
+        "  metadata: { agentRecoveryNotice: { kind: 'retry' } } satisfies Metadata };",
+      ].join('\n');
+      writeFileSync(file, source);
+      const red = runCli();
+      expect(red.status).toBe(1);
+      expect(red.stderr).toContain('[recovery-notice] `重试 ${attempt}`');
+      writeFileSync(file, source.replace('重试', 'Retry'));
+      const green = runCli();
+      expect(green.status, green.stderr).toBe(0);
+    });
+
+    it('rejects forwarded recovery arguments in the calling file before the writer', () => {
+      writeFileSync(join(hostRoot, 'writer.ts'), [
+        'export function publish(kind: string, content: string) {',
+        '  return { content, metadata: { agentRecoveryNotice: { kind } } as Metadata };',
+        '}',
+        'export function preview(copy: string) {',
+        '  return { content: `Preview: ${copy}`, metadata: { agentRecoveryNotice: {} } };',
+        '}',
+      ].join('\n'));
+      writeFileSync(join(hostRoot, 'caller.ts'), [
+        "import { publish, preview } from './writer';",
+        "publish('retry', '请重试');",
+        'preview(`预览 ${file}`);',
+      ].join('\n'));
+      const red = runCli();
+      expect(red.status).toBe(1);
+      expect(red.stderr).toContain('src/host/services/caller.ts: current=2 > baseline=0');
+      expect(red.stderr).toContain("[recovery-notice] '请重试'");
+      expect(red.stderr).toContain('[recovery-notice] `预览 ${file}`');
+      expect(red.stdout).toContain('objects=2 forwarders=2');
+    });
+
+    it('ignores other system content, localized notices and indirect or unrelated arguments', () => {
+      writeFileSync(join(hostRoot, 'clean.ts'), [
+        "const other = { role: 'system', content: '其他事件', metadata: { roleFlowStalled: {} } };",
+        "const localized = { role: 'system', content: copy[locale].retry, metadata: { agentRecoveryNotice: {} } };",
+        'function send(kind: string, value: string) {',
+        '  return { content: value, metadata: { agentRecoveryNotice: { kind } } };',
+        '}',
+        "send('分类', copy[locale].retry);",
+        "send('retry', format('参数'));",
+        "send('retry', flag ? '分支' : 'branch');",
+      ].join('\n'));
+      const green = runCli();
+      expect(green.status, green.stderr).toBe(0);
+      expect(green.stdout).toContain('objects=2 forwarders=1');
+    });
+  });
+
   it('fails on a new file outside the baseline and on a stale (too-high) baseline', () => {
     writeFileSync(join(hostRoot, 'sample.ts'), SAMPLE);
     writeBaseline({ 'src/host/services/sample.ts': 5 });

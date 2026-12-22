@@ -31,6 +31,7 @@ import { PreMountEntryWheel, usePreMountEntryWheel } from './features/chat/preMo
 import { TurnBasedTraceView } from './features/chat/TurnBasedTraceView';
 import { AssistantFeedbackIndicator } from './features/chat/AssistantFeedbackIndicator';
 import { NewSessionWelcome } from './features/chat/NewSessionWelcome';
+import { OfflineHistoryNotice } from './features/chat/OfflineHistoryNotice';
 import { EmptySessionArea } from './features/chat/SessionSwitchSkeleton';
 import { MemberConversationView } from './features/expert/MemberConversationView';
 import { useMemberViewStore } from '../stores/memberViewStore';
@@ -522,6 +523,7 @@ export const ChatView: React.FC = () => {
   const forkSourceHint = React.useMemo(
     () => (
       <>
+        <OfflineHistoryNotice />
         <CronRunSessionIntro sessionId={currentSessionId} />
         <ForkSourceHint sessionId={currentSessionId} />
       </>
@@ -621,7 +623,7 @@ export const ChatView: React.FC = () => {
     onDropStart: clearGlobalDragState,
     onAttachments: (attachments) => chatInputRef.current?.addAttachments(attachments),
   });
-  const checkModelForSend = useCallback((sessionId: string | null) => ensureModelConfiguredForSend(t, language, sessionId), [t, language]);
+  const checkModelForSend = useCallback((sessionId: string | null, envelope?: ConversationEnvelope) => ensureModelConfiguredForSend(t, language, sessionId, envelope), [t, language]);
   useOfflineOutboxReplay({ currentSessionId, effectiveIsProcessing });
   const handleSendEnvelope = useCallback(async (envelope: ConversationEnvelope): Promise<boolean> => {
     const clientMessageId = envelope.clientMessageId ?? generateMessageId();
@@ -670,7 +672,7 @@ export const ChatView: React.FC = () => {
           return true;
         };
         const sendConfiguredMessage = async () => {
-          const modelState = await checkModelForSend(feedbackSessionId);
+          const modelState = await checkModelForSend(feedbackSessionId, isBlankOrNewSession ? undefined : envelope);
           if (modelState === 'unconfigured') return false;
           if (modelState === 'offline') {
             if (isBlankOrNewSession) {

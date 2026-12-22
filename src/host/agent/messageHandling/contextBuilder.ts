@@ -3,6 +3,7 @@
 // ============================================================================
 
 import * as os from 'os';
+import { readPromptClock, resolveTimeZone } from '../../prompts/promptClock';
 import { formatTodayAnchor } from '../../../shared/todayAnchor';
 import { execSync } from 'child_process';
 import { getAppName, getAppVersion, isPackaged } from '../../platform/appPaths';
@@ -145,9 +146,9 @@ function renderGitContext(git: GitContextInfo): string {
  * Build environment info block (Claude Code style <env> block)
  * Injected once per prompt assembly — ~100-250 tokens, zero tool calls saved.
  *
- * 工作目录和能力列表不变时，<env> 在主机本地同一天内保持字节稳定。
+ * 工作目录和能力列表不变时，<env> 在同一时区的同一天内保持字节稳定。
  * 本地午夜后首次构建时重建一次，日期每天只引起一次前缀缓存未命中，
- * 与系统提示词的日期锚点同步。易变的 git 状态由 buildGitStatusBlock 注入动态尾巴。
+ * 定时运行按同一时刻换算宿主日期。易变的 git 状态由 buildGitStatusBlock 注入动态尾巴。
  *
  * 如果启动时探针已跑完（getEnvCapabilities 返回非 null），还会追加一个
  * <env-capabilities> 块列出本地可用的 CLI，并提示模型用 Bash + `--help` 探索。
@@ -156,11 +157,13 @@ function renderGitContext(git: GitContextInfo): string {
 const environmentBlockCache = new Map<string, string>();
 
 function buildEnvironmentBlock(workingDirectory: string, foregroundToolFace: boolean): string {
-  const now = new Date();
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const today = formatTodayAnchor(now, timeZone).isoDate;
+  // Calendar and Reminders interpret *_local in the host zone, even for a remote job zone.
+  const { now, timeZone: promptZone } = readPromptClock();
+  const timeZone = resolveTimeZone();
+  const clockLabel = promptZone === timeZone ? '' : 'Host clock for local tool inputs only (use the scheduled date for the report):\n';
+  const { isoDate: today, weekday } = formatTodayAnchor(now, timeZone, 'en');
   const caps = foregroundToolFace ? null : getEnvCapabilities();
-  const cacheKey = `${today}\0${workingDirectory}\0${caps ? caps.map((c) => c.name).join(',') : '\x01caps-pending'}`;
+  const cacheKey = `${today}\0${timeZone}\0${clockLabel}\0${workingDirectory}\0${caps ? caps.map((c) => c.name).join(',') : '\x01caps-pending'}`;
   const cached = environmentBlockCache.get(cacheKey);
   if (cached !== undefined) return cached;
 
@@ -177,7 +180,7 @@ Platform: ${platform}
 OS Version: ${osVersion}
 Default Shell: ${shell}
 Home Directory: ${os.homedir()}
-Today's date: ${today}
+${clockLabel}Today's date: ${today} (${weekday})
 Local timezone: ${timeZone} (${utcOffset})
 </env>`;
 

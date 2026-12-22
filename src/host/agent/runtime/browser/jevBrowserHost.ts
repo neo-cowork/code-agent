@@ -1,8 +1,9 @@
 // ============================================================================
-// Jev browser host adapter — Playwright-backed page + test fake seam
+// Jev browser host adapter — session commands + test fake seam
 // ============================================================================
 
-import type { Request, Response } from 'playwright';
+import type { JevCommitEvidence, JevResults } from '../../../services/infra/browser/jevSessionCommands';
+import { MissingBrowserTargetRefError } from '../../../services/infra/browser/targetRefRegistry';
 import type { BrowserArtifactSummary, BrowserTargetRef } from '../../../services/infra/browser/types';
 import type { JevCapturedSnapshot } from '../../../services/infra/browser/jevBrowserSnapshotPrep';
 import { BrowserTargetRefError } from '../../../services/infra/browser/types';
@@ -13,16 +14,20 @@ interface JevDialogState {
   type?: string;
 }
 
+type JevCommitListener = (evidence: JevCommitEvidence) => void;
+
 export interface JevBrowserHost {
   isLaunched(): boolean;
   launch(): Promise<void>;
   navigate(url: string): Promise<void>;
   currentUrl(): string;
+  /** Waits for the page to start loading and fire load; returns document.readyState from before the wait. */
+  waitForLoad(): Promise<string>;
   capture(): Promise<JevCapturedSnapshot>;
-  clickTargetRef(targetRef: BrowserTargetRef): Promise<void | 'navigated'>;
+  clickTargetRef(targetRef: BrowserTargetRef, onCommit?: JevCommitListener): Promise<void | 'navigated'>;
   typeTargetRef(targetRef: BrowserTargetRef, text: string): Promise<void>;
   scroll(direction: 'up' | 'down'): Promise<void>;
-  pressEnter(): Promise<void>;
+  pressEnter(onCommit?: JevCommitListener): Promise<void>;
   wait(ms?: number): Promise<void>;
   getDialogState(): JevDialogState;
   getFormValues(): Promise<Record<string, string>>;
@@ -39,8 +44,6 @@ export function isBlockedSystemUrl(url: string): boolean {
 export function isStaleTargetRefError(error: unknown): error is BrowserTargetRefError {
   return error instanceof BrowserTargetRefError || (error as { code?: string } | null)?.code === 'STALE_TARGET_REF';
 }
-
-const INNER_ACTION_TIMEOUT_MS = 2500;
 
 async function withHostTrace<T>(
   service: BrowserService,
@@ -66,17 +69,12 @@ async function withHostTrace<T>(
   }
 }
 
-async function raceWithTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('timeout')), ms);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
+type TargetResult = JevResults['jevClick'] | JevResults['jevType'];
+
+function checkTarget(result: TargetResult): asserts result is Exclude<TargetResult, { stale: string }> {
+  if ('stale' in result) {
+    const RefError = result.stale === 'missing' ? MissingBrowserTargetRefError : BrowserTargetRefError;
+    throw new RefError(result.message, result.refId, result.snapshotId);
   }
 }
 
@@ -94,105 +92,28 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
       });
     },
     currentUrl: () => service.getActiveTab()?.url || '',
-    capture: async () => service.captureJevPage(),
-    clickTargetRef: async (targetRef) => {
-      // Hang-protect: 2.5s then reject `timeout`. Baseline awaits Playwright; a timed-out
-      // inner click must not be recorded as ok in recent_steps.
-      return withHostTrace(service, 'click', { targetRef }, async () => {
-        const page = service.getActiveTab()?.page;
-        const canTrackNav = Boolean(
-          page
-          && typeof page.on === 'function'
-          && typeof page.off === 'function'
-          && typeof page.mainFrame === 'function',
-        );
-        let navigated = false;
-        const urlBefore = canTrackNav && page ? page.url() : null;
-        let submission: Request | undefined;
-        const onRequest = (request: Request) => {
-          if (!request.isNavigationRequest() || request.method() !== 'POST' || request.url() !== urlBefore) return;
-          try {
-            if (request.frame() === page?.mainFrame()) submission = request;
-          } catch {
-            // Playwright cannot attribute this request to the active frame yet.
-            return;
-          }
-        };
-        const onResponse = (response: Response) => {
-          if (!submission) return;
-          const disposition = response.headers()['content-disposition'] ?? '';
-          if (![204, 205].includes(response.status()) && !/^attachment\b/i.test(disposition)) return;
-          let request: Request | null = response.request();
-          while (request && request !== submission) request = request.redirectedFrom();
-          if (request) resolveNav?.();
-        };
-        let resolveNav: (() => void) | null = null;
-        const navPromise = new Promise<void>((resolve) => {
-          resolveNav = resolve;
-        });
-        const onFrameNavigated = (frame: unknown) => {
-          if (page && frame === page.mainFrame()) {
-            navigated = true;
-            resolveNav?.();
-          }
-        };
-        if (canTrackNav && page) {
-          page.on('request', onRequest);
-          page.on('response', onResponse);
-          page.on('framenavigated', onFrameNavigated);
-        }
-        try {
-          await raceWithTimeout(service.clickTargetRef(targetRef), INNER_ACTION_TIMEOUT_MS);
-          if (canTrackNav && page) {
-            if (!navigated && page.url() === urlBefore) {
-              // Brief grace window for form-submit / redirect navigation to commit; resolves immediately once navigated.
-              let graceTimer: ReturnType<typeof setTimeout> | undefined;
-              try {
-                await Promise.race([
-                  navPromise,
-                  new Promise<void>((resolve) => {
-                    graceTimer = setTimeout(resolve, 150);
-                  }),
-                ]);
-              } finally {
-                if (graceTimer !== undefined) clearTimeout(graceTimer);
-              }
-            }
-            // A slow POST can still be awaiting its redirect when the grace
-            // window ends. The old document already satisfies DOMContentLoaded.
-            if (submission && !navigated) {
-              await raceWithTimeout(navPromise, INNER_ACTION_TIMEOUT_MS);
-            }
-            if (navigated || page.url() !== urlBefore) {
-              // Wait for the committed navigation's DOM to parse before post-step capture; let timeouts fail closed.
-              await page.waitForLoadState('domcontentloaded', { timeout: 2_000 });
-              return 'navigated' as const;
-            }
-          }
-        } finally {
-          if (canTrackNav && page) {
-            page.off('request', onRequest);
-            page.off('response', onResponse);
-            page.off('framenavigated', onFrameNavigated);
-          }
-        }
-      });
-    },
-    typeTargetRef: async (targetRef, text) => {
-      // Hang-protect: 2.5s then reject `timeout`. Baseline awaits Playwright; a timed-out
-      // inner type must not be recorded as ok in recent_steps.
-      await withHostTrace(service, 'type', { targetRef, text }, async () => {
-        await raceWithTimeout(service.typeTargetRef(targetRef, text), INNER_ACTION_TIMEOUT_MS);
-      });
-    },
+    waitForLoad: () => service.dispatchSessionCommand({ op: 'jevWaitForLoad' }),
+    capture: () => service.dispatchSessionCommand({ op: 'jevCapture' }),
+    clickTargetRef: (targetRef, onCommit) =>
+      withHostTrace(service, 'click', { targetRef }, async () => {
+        const result = await service.dispatchSessionCommand({ op: 'jevClick', targetRef });
+        checkTarget(result);
+        if (result.evidence) onCommit?.(result.evidence);
+        return result.navigated ? 'navigated' as const : undefined;
+      }),
+    typeTargetRef: (targetRef, text) =>
+      withHostTrace(service, 'type', { targetRef, text }, async () => {
+        checkTarget(await service.dispatchSessionCommand({ op: 'jevType', targetRef, text }));
+      }),
     scroll: async (direction) => {
       await withHostTrace(service, 'scroll', { direction }, async () => {
         await service.scroll(direction, 300);
       });
     },
-    pressEnter: async () => {
+    pressEnter: async (onCommit) => {
       await withHostTrace(service, 'press_key', { key: 'Enter' }, async () => {
-        await service.pressKey('Enter');
+        const result = await service.dispatchSessionCommand({ op: 'jevPressEnter' });
+        if (result.evidence) onCommit?.(result.evidence);
       });
     },
     wait: async (ms = 1000) => {
@@ -201,25 +122,7 @@ export function createManagedJevBrowserHost(service: BrowserService): JevBrowser
       });
     },
     getDialogState: () => service.getDialogState(),
-    getFormValues: async () => {
-      const tab = service.getActiveTab();
-      if (!tab) return {};
-      return tab.page.evaluate(() => {
-        const values: Record<string, string> = {};
-        const skipTypes = new Set([
-          'password', 'file', 'hidden', 'checkbox', 'radio', 'submit', 'button', 'reset', 'image',
-        ]);
-        const nodes = document.querySelectorAll('input, textarea, select');
-        nodes.forEach((node, index) => {
-          const input = node as HTMLInputElement;
-          const type = (input.type || '').toLowerCase();
-          if (node.tagName.toLowerCase() === 'input' && skipTypes.has(type)) return;
-          const key = input.name || input.id || input.getAttribute('aria-label') || `field_${index}`;
-          values[key] = input.value || '';
-        });
-        return values;
-      });
-    },
+    getFormValues: () => service.dispatchSessionCommand({ op: 'jevFormValues' }),
     getVisibleText: async () => {
       try {
         const content = await service.getPageContent();
