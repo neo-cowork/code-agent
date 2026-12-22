@@ -26,6 +26,9 @@ const CRASH_GAME = `
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = '#224';
       ctx.fillRect(0, 0, 400, 300);
+      // Paint a visible player so the failure comes from input, without waiting for a blank canvas.
+      ctx.fillStyle = '#fc0';
+      ctx.fillRect(20, 200, 24, 24);
       window.addEventListener('keydown', () => {
         ctx.fillRect(enemyX + 18, y + 10, 6, 6); // uncaught ReferenceError on first key press
       });

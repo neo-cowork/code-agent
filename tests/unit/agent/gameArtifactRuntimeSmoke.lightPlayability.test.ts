@@ -62,6 +62,9 @@ const HEALTHY_CANVAS_GAME = `
   </html>
 `;
 
+// Always blank by construction. Allow the full 1.4s input sequence plus polling headroom.
+const BLANK_CANVAS_TIMEOUT_MS = 2_500;
+
 const BLANK_CANVAS_PAGE = `
   <!doctype html>
   <html>
@@ -142,7 +145,7 @@ describe('runLightPlayabilitySmoke', () => {
   it('fails when the canvas stays blank before and after input', async () => {
     const filePath = await writeTempHtml(BLANK_CANVAS_PAGE, 'blank.html');
 
-    const smoke = await runLightPlayabilitySmoke(filePath, GAME_VALIDATION_TIMEOUTS.LIGHT_PLAYABILITY_SMOKE_MS);
+    const smoke = await runLightPlayabilitySmoke(filePath, BLANK_CANVAS_TIMEOUT_MS);
 
     if (smoke.skipped) return;
     expect(smoke.passed).toBe(false);
@@ -226,7 +229,7 @@ describe('runLightPlayabilitySmoke canvas sampling (1px gap grids)', () => {
 
     const smoke = await runLightSmokeUntil(
       filePath,
-      GAME_VALIDATION_TIMEOUTS.LIGHT_PLAYABILITY_SMOKE_MS,
+      BLANK_CANVAS_TIMEOUT_MS,
       (sample) => !sample.passed && sample.failures.some((failure) =>
         failure.includes('canvas stayed blank after load and keyboard input')),
     );
