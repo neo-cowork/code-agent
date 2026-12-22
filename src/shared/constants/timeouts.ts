@@ -343,6 +343,7 @@ export const BROWSER_TIMEOUTS = {
    * 回收路径在放回池子之前要等这次读取；页面主线程卡住时不能把清理挂死。
    */
   KEPT_RESULT_SNAPSHOT_CAPTURE: 5_000,
+  KEPT_RESULT_SNAPSHOT_RESOURCES: 2_000,
 } as const;
 
 /** artifact_runnable 断言家族超时（浏览器类走 GAME_VALIDATION_TIMEOUTS / ARTIFACT_PREVIEW_HEALTH） */

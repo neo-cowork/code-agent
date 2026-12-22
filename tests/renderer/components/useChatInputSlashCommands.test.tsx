@@ -59,8 +59,8 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
         t: {
           sidebar: { newSessionTitle: '新会话' },
           slashSelect: {
-            mountSkillNoSession: '挂载 Skill 失败：无法创建会话',
-            mountSkillFailedPrefix: '挂载 Skill 失败：',
+            mountSkillNoSession: '挂载技能失败：无法创建会话',
+            mountSkillFailedPrefix: '挂载技能失败：',
             connectMcpFirstPrefix: real.slashSelect.connectMcpFirstPrefix,
           },
           settings: real.settings,
@@ -330,7 +330,7 @@ describe('useChatInputSlashCommands', () => {
     });
 
     expect(selected).toBe(false);
-    expect(vi.mocked(toast.error)).toHaveBeenCalledWith('挂载 Skill 失败：无法创建会话');
+    expect(vi.mocked(toast.error)).toHaveBeenCalledWith('挂载技能失败：无法创建会话');
     expect(composerState.selectedSkillIds).toEqual([]);
   });
 

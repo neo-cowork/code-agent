@@ -12,6 +12,7 @@ import { HumanizedText } from '../../HumanizedText';
 import { resolveRoleLabel, useRoleLabels } from '../../../stores/roleLabelsStore';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import type { TraceNode } from '@shared/contract/trace';
+import { useApprovalPresentation } from '../../../hooks/useToolCallTerminalResolver';
 import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
 import type { FileChange } from '../../../utils/turnDiffSummary';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
@@ -688,12 +689,13 @@ const AssistantTextNode: React.FC<{
 const ToolCallNode: React.FC<{ node: TraceNode; sessionId?: string; unfinishedToolIsLive?: boolean }> = ({ node, sessionId, unfinishedToolIsLive }) => {
   const sessionProcessing = useAppStore(state => Boolean(sessionId && state.processingSessionIds.has(sessionId)));
   const sessionLive = Boolean(unfinishedToolIsLive || sessionProcessing);
-  if (!node.toolCall) return null;
+  const [presented] = useApprovalPresentation(sessionId, sessionLive, [node]);
+  if (!presented.toolCall) return null;
 
   // Reconstruct ToolCall object for ToolCallDisplay
   // 必须把语义字段（shortDescription / targetContext / expectedOutcome）一起带回来，
   // 否则 ToolCallDisplay / ToolHeader 拿不到，会 fallback 到机械路径并多渲染重复信息
-  const toolCall = traceTerminalToolCall(node.toolCall);
+  const toolCall = traceTerminalToolCall(presented.toolCall);
 
   return (
     <ToolCallDisplay

@@ -18,21 +18,14 @@ import {
   type RunOwnerLease,
 } from '../../shared/contract/durableRun';
 import type { ExternalAgentEngineKind } from '../../shared/contract/agentEngine';
-import type {
-  DurableCheckpointInput,
-  DurableTerminalInput,
-  RunKernelAdapter,
-} from './durableRunKernel';
+import type { DurableCheckpointInput, DurableTerminalInput, RunKernelAdapter } from './durableRunKernel';
 import type { RunRehydrationPlan } from './durableRunStores';
 import {
   createRunTraceContext,
   type RunTraceContext,
 } from '../telemetry/runTraceContext';
 import { getTelemetryService } from '../telemetry/telemetryService';
-import {
-  AgentTeamDurableRuntime,
-  configureAgentTeamDurableRuntime,
-} from '../agent/agentTeamDurableAdapter';
+import { AgentTeamDurableRuntime, configureAgentTeamDurableRuntime } from '../agent/agentTeamDurableAdapter';
 import {
   BackgroundSubagentDurableLedger,
   configureBackgroundSubagentDurableLedger,
@@ -645,12 +638,18 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     });
   }
 
+  resumeAgentTeam(plan: RunRehydrationPlan, state: import('../agent/agentTeamDurableTypes').AgentTeamCheckpointState) {
+    return new AgentTeamDurableRuntime(this.requireKernel(), this).resume(plan, state, this);
+  }
+
   async terminalDurable(
     runId: string,
     input: Omit<DurableTerminalInput, 'runId' | 'attempt' | 'owner'>,
     expected?: RunHandle,
+    expectedEpoch?: number,
   ) {
     return this.serializeDurableMutation(runId, async () => {
+      if (expectedEpoch !== undefined && this.requireDurableOwner(runId).owner.epoch !== expectedEpoch) throw new Error('STALE_TEAM_OWNER');
       assertCurrentDurableHandle('terminal', runId, expected, this.handlesByRunId.get(runId), this.durableOwners.get(runId));
       const live = this.requireDurableOwner(runId);
       if (input.status === 'completed') await settleDetachedToolOperations(this.durableEnvelopes.get(runId), (cp) => this.checkpointDurable(runId, { ...cp, state: this.durableCheckpointStates.get(runId) }));
