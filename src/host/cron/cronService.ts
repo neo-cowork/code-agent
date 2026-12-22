@@ -761,6 +761,7 @@ export class CronService implements Disposable {
       // every 任务窗口最长 15min，cron 表达式窗口最长 30s。
       // 不能拿这个闭包里注册时的旧 definition——等待期间被停用/删除/编辑过的任务
       // 照跑旧定义会产生模型费用、改过的 prompt 不生效（R2 审查 Important-3）。
+      if (definition.action.type === 'demonstration' && this.jobs.get(id)?.definition.action !== definition.action) return;
       await this.runScheduledJob(id);
     };
 
@@ -863,16 +864,7 @@ export class CronService implements Disposable {
     };
 
     // Store execution
-    if (!this.executions.has(definition.id)) {
-      this.executions.set(definition.id, []);
-    }
-    this.executions.get(definition.id)!.push(execution);
-
-    // Limit execution history to 100 entries per job
-    const history = this.executions.get(definition.id)!;
-    if (history.length > 100) {
-      this.executions.set(definition.id, history.slice(-100));
-    }
+    upsertCronExecutionInMemory(this.executions, execution);
 
     // 先落一条 running 记录（maka 护栏自查 A5-④）：不这样做的话，进程在此次
     // 执行期间被杀掉时数据库里不会留下任何痕迹，启动扫描也就无从标记 interrupted。
@@ -1011,8 +1003,10 @@ export class CronService implements Disposable {
     eventTrigger?: CronExecutionTrigger, tick?: number,
   ): Promise<unknown> {
     switch (action.type) {
-      case 'demonstration': return (await import('./cronDemoAction')).executeDemo(this, definition, action,
-        executionId!, id => this.recordExecutionSessionId(definition.id, executionId!, id), tick);
+      case 'demonstration':
+        if (!executionId) throw new Error('DEMO_REQUIRED');
+        return (await import('./cronDemoAction')).executeDemo(this, definition, action, executionId,
+          id => this.recordExecutionSessionId(definition.id, executionId, id), tick);
       case 'shell': {
         const { stdout, stderr } = await execAsync(action.command, {
           cwd: action.cwd,

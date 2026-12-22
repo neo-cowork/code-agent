@@ -30,7 +30,7 @@ export function DemoRoutineDialog({ conversationId, job, close, saved }: Props) 
   const [selected, select] = useState(old?.skillId);
   const [preview, show] = useState<RoutinePreview>();
   const [schedule, setSchedule] = useState(() => decompileSimpleSchedule(
-    job?.schedule.type === 'cron' ? job.schedule.expression : '0 9 * * 1')!);
+    job?.schedule.type === 'cron' ? job.schedule.expression : '0 9 * * 1') ?? { freq: 'weekly' as const, weekday: '1', time: '09:00' });
   const [texts, setTexts] = useState(() => old?.answers.map(a => typeof a === 'object' ? a.text : '') ?? []);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -131,7 +131,7 @@ export function RoutineControls({ id, changed, refresh }: { id: string; changed?
   const stop = job?.action.type === 'demonstration' && job.action.stop;
   return <>
     {status?.last && <p className="text-xs">{status.last}</p>}
-    {stop && <p className="text-badge-warning">{c[stop]}</p>}
+    {stop && !status?.last?.includes(c[stop]) && <p className="text-badge-warning">{c[stop]}</p>}
     <Button size="sm" variant="ghost" disabled={!job} onClick={() => edit(true)}>{c.edit}</Button>
     {stop !== 'revoked' && <Button size="sm" variant="secondary" onClick={() =>
       void request({ op: 'revoke', jobId: id }).then(reload).catch(() => fail(true))}>{c.revoke}</Button>}
