@@ -204,7 +204,7 @@ function withoutOutputTopic(text: string): string {
 }
 
 // Preserve the output noun when the conversion target has more modifiers than fit.
-function outputTitle(action: string, target: string): string {
+function outputTitle(action: string, target: string, conversion = false): string | undefined {
   const phrase = withoutOutputTopic(target).split(/[;.!?]|\s+(?:from|with|for|to|in|using)\s+/i, 1)[0].trim();
   // Commas and "and" can join modifiers ("concise, professional presentation",
   // "sales and marketing deck") or start a new instruction after the output.
@@ -216,6 +216,8 @@ function outputTitle(action: string, target: string): string {
       || /^(?:[a-z]+ (?:it|them|its|their|this|these|that|those)|then|please|keep|add|include|send|share|save|write|export|email|publish|upload|show|give|return)\b/i.test(next)) break;
     targetName += parts[i] + next;
   }
+  // A change of style or value (e.g. headings to blue) is not a new deliverable.
+  if (conversion && !OUTPUT_NOUN.test(targetName)) return undefined;
   const words = targetName.split(' ');
   const article = /^(?:a|an|the)$/i.test(words[0]) ? words.shift() : undefined;
   let title = '';
@@ -263,8 +265,8 @@ function handoffTitle(userText: string, slashSkill?: string): string {
   const direct = slashSkill && body.match(/^(create|make|build|draft|generate|prepare|design|produce|write)\s+(.+)$/i);
   let cleaned = body;
   if (slashSkill && Array.from(body).length > SKILL_TITLE_MAX_CODE_POINTS) {
-    if (output) cleaned = outputTitle('Create', output[1]);
-    else if (direct) cleaned = outputTitle(direct[1], direct[2]);
+    if (output) cleaned = outputTitle('Create', output[1], true) ?? body;
+    else if (direct) cleaned = outputTitle(direct[1], direct[2]) ?? body;
   }
   // Keep the offset in UTF-16 units for slice and Intl.Segmenter.
   let end = 0;

@@ -312,6 +312,13 @@ describe('slash skill handoff titles', () => {
     expect(task.shortName).toBe('Create deck');
   });
 
+  it('keeps the edit action when the conversion target is a color', async () => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff('/ppt Change all headings to blue');
+    expect(task.title).toBe('Change all headings');
+    expect(task.shortName).toBe('Change headings');
+  });
+
   it('keeps the output before a source filename in an inline-slash handoff', async () => {
     settings.ui.language = 'en';
     const task = await taskFromHandoff(
