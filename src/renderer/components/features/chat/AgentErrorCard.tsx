@@ -307,7 +307,7 @@ const AgentErrorCard: React.FC<{
         </details>
       )}
 
-      <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-[22px]">
+      <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-[22px] empty:hidden">
         {shouldShowRetry(error.category) && (
           <button /* ds-allow:button: 报错卡操作行是紧凑小按钮组，Button primitive 无此紧凑变体 */
             type="button"

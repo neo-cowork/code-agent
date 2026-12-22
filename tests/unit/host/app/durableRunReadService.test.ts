@@ -44,6 +44,18 @@ describe('DurableRunReadService migrated consumers', () => {
     expect(projectDurableRunToSessionPayload(await replay()).status).toBe('completed');
   });
 
+  it('lets a failed parent end a paused team, and leaves a live or unowned wait alone', async () => {
+    const parent = { ...envelope, runId: 'parent', status: 'failed' as 'failed' | 'waiting' };
+    const child = { ...envelope, parentRunId: 'parent', status: 'waiting' as const, terminal: undefined,
+      engine: { kind: 'agent_team' as const, treeId: 'tree' } };
+    const reader = { getLatestBySession: vi.fn(async (): Promise<typeof child | typeof envelope> => child), get: vi.fn(async () => parent) };
+    const service = new DurableRunReadService(resolveDurableRunRollout({ CODE_AGENT_DURABLE_RUN_MODE: 'durable_preferred' }), reader);
+    const payload = async () => projectDurableRunToSessionPayload(await service.readSessionReplay('session', () => ({})));
+    expect(await payload()).toEqual({ status: 'error' });
+    parent.status = 'waiting';
+    expect(await payload()).toEqual({ status: 'running', durableWaitingInput: true });
+  });
+
   it('falls back only for a missing row and propagates repository errors', async () => {
     const policy = resolveDurableRunRollout({ CODE_AGENT_DURABLE_RUN_MODE: 'durable_preferred' });
     const missing = new DurableRunReadService(policy, { getLatestBySession: vi.fn(async () => null) });

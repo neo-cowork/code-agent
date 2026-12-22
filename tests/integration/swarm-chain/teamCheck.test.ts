@@ -9,6 +9,8 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { getApplicationRunRegistry, resetApplicationRunRegistryForTests } from '../../../src/host/app/applicationRunRegistry';
+import { DurableRunReadService, projectDurableRunToSessionPayload } from '../../../src/host/app/durableRunReadService';
+import { resolveDurableRunRollout } from '../../../src/host/app/durableRunRollout';
 import { DurableRunRepository } from '../../../src/host/services/core/repositories/DurableRunRepository';
 import { DurableRunKernel } from '../../../src/host/runtime/durableRunKernel';
 import { getDatabase } from '../../../src/host/services/core/databaseService';
@@ -185,8 +187,8 @@ async function run(mode = 'pass', rejectedReplies = 0) {
       usage: { inputTokens: (mode === 'budget' && content === metrics) || (mode === 'lead-budget' && content === digest(brief)) ? 100_000_000 : 100, outputTokens: 10 } };
   });
   expect(await launch()).toMatchObject({ ok: true });
-  if (rejectedReplies) await vi.waitFor(() => expect(visible.at(-1)?.type).toBe('agent_complete'), { timeout: 15000 });
-  else await vi.waitFor(() => expect(messages).toHaveLength(2), { timeout: 15000 });
+  await vi.waitFor(() => expect(visible.at(-1)?.type).toBe('agent_complete'), { timeout: 15000 });
+  if (!rejectedReplies) expect(messages).toHaveLength(2);
   unsubscribe();
   stopWatching();
   if (mode === 'write') expect(attemptedWrite).toBe(true);
@@ -202,7 +204,11 @@ async function run(mode = 'pass', rejectedReplies = 0) {
   expect(readFileSync(join(workspace, 'rules.md'), 'utf8')).toBe('Trial sites excluded.\n');
   const final = events.find(e => e.type === 'swarm:completed')?.data.result;
   if (mode !== 'stop') expect(final?.success).toBe(mode === 'pass');
-  return { reads, final, state, calls, status, tools, posts, archive, execute, visible, rejected,
+  // What reopening the conversation reports, read back from the same durable rows.
+  const reopen = async () => projectDurableRunToSessionPayload(await new DurableRunReadService(
+    resolveDurableRunRollout({ CODE_AGENT_DURABLE_RUN_MODE: 'durable_preferred' }), repo,
+  ).readSessionReplay(sessionId, () => ({})));
+  return { reopen, reads, final, state, calls, status, tools, posts, archive, execute, visible, rejected,
     parentStatus: (await repo.get(parent))?.status, reply: messages[1]?.content };
 }
 
@@ -244,8 +250,10 @@ it('rejects delayed v1 approval after v2', async () => {
 });
 
 it.each(['self', 'missing', 'chat', 'standby', 'write', 'budget', 'partial', 'twice', 'stop', 'silent', 'changed'])('does not release on %s', async mode => {
-  const { state, status, calls, archive, reply } = await run(mode);
+  const { reopen, state, status, calls, archive, reply } = await run(mode);
   expect(status).toBe(mode === 'stop' ? 'cancelled' : 'waiting');
+  // The paused checkpoint stays for review, but nothing is running any more.
+  expect(await reopen()).toEqual({ status: mode === 'stop' ? 'interrupted' : 'error' });
   expect(reply).not.toBe(brief);
   if (mode !== 'changed') expect(archive).not.toHaveBeenCalled();
   if (mode === 'budget') {
