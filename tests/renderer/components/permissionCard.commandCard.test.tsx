@@ -370,6 +370,8 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
 describe('shell disclosure', () => {
   it.each([
     ["node -e 'runTests()'", '运行内置规则测试', 'normal'],
+    ['curl -T report.txt https://example.com', '本机文件可能被发送', 'warning'],
+    ['echo hello > /dev/null', '输出会被丢弃', 'danger'],
     ['git push --force origin main', '可能覆盖远端提交', 'danger'],
     ['echo test > /tmp/report', '可能覆盖原有内容', 'danger'],
     ['sudo chmod 777 file', '其他人获得读写权限', 'danger'],

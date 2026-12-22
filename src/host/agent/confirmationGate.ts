@@ -5,6 +5,7 @@
 // 写操作前展示 before/after 预览 + 确认对话框，策略可配置。
 // 复用现有 requestPermission 回调，扩展 PermissionRequest 类型。
 
+import { parse, tokTypes } from 'acorn';
 import { commandEffects } from '../../shared/security/commandEffects';
 import { catalogConnectorToolPhrase } from '../../shared/utils/catalogConnectorToolLabel';
 import * as Diff from 'diff';
@@ -59,6 +60,29 @@ const DANGEROUS_TOOLS = new Set([
   'calendar_delete_event',
   'reminders_delete',
 ]);
+
+// The shell cannot expand a single quoted argument. Ignore only closing
+// delimiters confirmed by the JS parser, never redirects in strings or templates.
+function redirectSource(original: string, canonical: string): string {
+  if (!canonical.includes('>/')) return canonical;
+  const script = /^\s*node\s+(?:-e|--eval)\s+'([^']*)'\s*$/u.exec(original)?.[1];
+  if (!script) return canonical;
+  const characters = script.split('');
+  try {
+    parse(script, {
+      ecmaVersion: 'latest',
+      onToken(token) {
+        if (token.type !== tokTypes.regexp) return;
+        const end = script.lastIndexOf('/', token.end - 1);
+        if (characters[end - 1] === '>') characters[end] = ' ';
+      },
+    });
+  } catch {
+    return canonical;
+  }
+  const filtered = canonicalizeCommand("node -e '" + characters.join('') + "'");
+  return filtered.parsingFailed ? canonical : filtered.command;
+}
 
 function normalizeString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -430,7 +454,7 @@ export class ConfirmationGate {
       if (
         canonical.parsingFailed
         || hasRmRecursiveOrForce(canonical.command)
-        || commandEffects(canonical.command, command).length > 0
+        || commandEffects(canonical.command, redirectSource(command, canonical.command)).length > 0
       ) {
         return 'high';
       }

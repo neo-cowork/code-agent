@@ -198,6 +198,13 @@ function sanitizeObjectLabel(raw: string): string | undefined {
     : collapsed;
 }
 
+export function commandPurpose(request: PermissionRequest): string | undefined {
+  const { command, description } = request.details;
+  if (!command || !description || request.tool.toLowerCase() !== 'bash' || isHighRiskCommandRequest(request)) return;
+  const purpose = sanitizeObjectLabel(description);
+  if (purpose && !command.includes(purpose) && !description.includes(command) && !/[\n`{};]/u.test(description)) return purpose;
+}
+
 function firstRecipientFromRawArgs(value: unknown): string | undefined {
   if (typeof value === 'string') {
     const first = value.split(/[,;\n]/u).map((part) => part.trim()).find(Boolean);
@@ -314,12 +321,9 @@ export function permissionSummary(request: PermissionRequest, t: Translations, l
         : (actionObjectQuestion(request, t, language) ?? p.questionFallback);
     case 'command':
     case 'dangerous_command': {
-      const { command, description } = request.details;
+      const { command } = request.details;
       if (command && request.tool.toLowerCase() === 'bash' && !isHighRiskCommandRequest(request)) {
-        const purpose = description && sanitizeObjectLabel(description);
-        if (purpose && !command.includes(purpose) && !description.includes(command) && !/[\n`{};]/u.test(description)) {
-          return p.commandPurpose.replace('{purpose}', () => purpose);
-        }
+        if (/(?:^|[\s;&|])(?:curl|wget|scp|rsync)\b/u.test(command)) return p.commandTransfer;
         if (/^\s*(?:node|python3?|ruby)\s/u.test(command)) return p.commandScript;
       }
       return p.questionCommand;

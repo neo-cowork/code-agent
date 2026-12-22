@@ -106,6 +106,10 @@ function shellWarning(request: PermissionRequest, t: Translations, consequence?:
     if (effect === 'push' && warnings.has(copy.forcePush)) continue;
     if (effect === 'redirect') {
       const target = /^[^'"\x60<>;&|\n]+>\s*(\/[\p{L}\p{N}._/-]+)\s*$/u.exec(command)?.[1];
+      if (target === '/dev/null') {
+        warnings.add(copy.discard);
+        continue;
+      }
       if (target) {
         warnings.add(copy.overwrite.replace('{target}', () => redactCredentialText(target)));
         continue;

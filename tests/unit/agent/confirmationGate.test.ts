@@ -20,6 +20,9 @@ describe('ConfirmationGate', () => {
     const command = String.raw`node -e 'html.match(/<script>([\s\S]*?)<\/script>/)[1]'`;
     const risk = (value: string) => gate.assessRiskLevel('Bash', { command: value });
     expect(risk(command)).toBe('medium');
+    expect(risk(`node -e 'execSync("echo value >/../tmp/out")'`)).toBe('high');
+    expect(risk(`node -e 'const pattern = /x>/g; execSync("echo value >/i; echo done")'`)).toBe('high');
+    expect(risk(`node -e 'invalid(/x>/); {'`)).toBe('high');
     expect(risk(command + ' > /tmp/report')).toBe('high');
     expect(risk("sh -c 'echo output >/tmp/report'")).toBe('high');
     expect(risk("node -e 'run(\"sudo chmod 777 /tmp/file\")'")).toBe('high');
