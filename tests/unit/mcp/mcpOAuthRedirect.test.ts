@@ -71,11 +71,11 @@ function setup(options: { silent?: boolean; decline?: boolean; timeoutMs?: numbe
     },
   });
   const run = () => auth(provider, { serverUrl: server.url });
-  const complete = async () => {
+  const complete = async (exchangingProvider = provider) => {
     if (!location || !callback) throw new Error('No authorization callback');
     await fetch(location);
     const { code } = await callback;
-    return auth(provider, { serverUrl: server.url, authorizationCode: code });
+    return auth(exchangingProvider, { serverUrl: server.url, authorizationCode: code });
   };
   return { provider, run, begin, complete, onInvalidateTokens, callback: () => callback };
 }
@@ -126,6 +126,22 @@ describe('exact OAuth callback registration', () => {
     expect(JSON.parse(storage.get(clientKey) ?? '{}')).toMatchObject({ client_id: server.authorizeClientIds[0] });
     expect(JSON.parse(storage.get(tokenKey) ?? '{}')).toMatchObject({ access_token: 'at-1' });
     expect(JSON.parse(storage.get(tokenKey) ?? '{}')).not.toHaveProperty('refresh_token');
+  });
+
+  it('keeps the replacement for a new transport finishing the same flow', async () => {
+    await seed(legacy, true);
+    server.failTokenEndpoint = true;
+    const { run, complete } = setup();
+    await expect(run()).resolves.toBe('REDIRECT');
+    const retry = createOAuthProviderForServer({
+      name: 'local', type: 'http-streamable', serverUrl: server.url, enabled: true, auth: 'oauth',
+    }, identity, coordinator);
+    await expect(auth(retry, { serverUrl: server.url })).resolves.toBe('REDIRECT');
+    expect(server.registerCount).toBe(2);
+    expect(server.authorizeClientIds).toEqual(['fake-client', 'fake-client']);
+    server.failTokenEndpoint = false;
+    await expect(complete(retry)).resolves.toBe('AUTHORIZED');
+    expect(JSON.parse(storage.get(clientKey) ?? '{}').client_id).toBe('fake-client');
   });
 
   it.each(['busy', 'legacy'])('uses the invalid_grant retry to replace a %s registration', async kind => {

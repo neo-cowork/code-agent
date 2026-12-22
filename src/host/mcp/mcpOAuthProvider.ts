@@ -41,6 +41,9 @@ interface RegistrationAttempt {
   client?: OAuthClientInformationMixed;
 }
 
+// A transport retry can join the same listener while consent is still pending.
+const pendingRegistrations = new Map<string, RegistrationAttempt>();
+
 export interface McpOAuthProviderOptions {
   serverIdentity: string;
   serverName: string;
@@ -141,11 +144,18 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   checkRegistration(flow: McpOAuthFlow, coordinator: McpOAuthCoordinator, phase: 'registration' | 'authorize'): void {
+    const key = this.clientInformationKey(flow.authorizationServerIssuer);
+    const pending = pendingRegistrations.get(flow.flowId);
+    if (!this.replacement && pending) {
+      if (pending.key !== key || !pending.client || this.secureStorage.get(key) !== JSON.stringify(pending.client)) {
+        throw new UnauthorizedError('OAuth replacement registration unavailable');
+      }
+      this.trackRegistration(flow, coordinator, pending);
+    }
     const uris = this.registeredRedirects();
     if (!uris.length || uris.includes(flow.redirectUrl) || uris.includes(OAUTH_LOOPBACK_REDIRECT.address())) return;
     if (this.replacement || this.cancelled) throw new UnauthorizedError('OAuth redirect URI mismatch after registration');
 
-    const key = this.clientInformationKey(flow.authorizationServerIssuer);
     const previous = this.secureStorage.get(key);
     if (!previous) throw new UnauthorizedError('OAuth registration changed during sign-in');
     const legacy = uris.includes(LEGACY_PENDING_REDIRECT_URL);
@@ -157,21 +167,31 @@ export class McpOAuthProvider implements OAuthClientProvider {
 
     // Hide the old pair from the SDK retry without deleting it during network I/O.
     const attempt: RegistrationAttempt = { key, previous, tokens: this.secureStorage.get(this.keyFor('tokens')) };
+    this.trackRegistration(flow, coordinator, attempt);
+    if (phase === 'authorize') throw new OAuthError(OAuthErrorCode.InvalidClient, 'OAuth redirect URI mismatch');
+  }
+
+  private trackRegistration(flow: McpOAuthFlow, coordinator: McpOAuthCoordinator, attempt: RegistrationAttempt): void {
     this.replacement = attempt;
     const callback = coordinator.waitForCallback?.(flow.flowId);
+    if (!callback) return;
+    pendingRegistrations.set(flow.flowId, attempt);
+    const restore = () => {
+      pendingRegistrations.delete(flow.flowId);
+      this.restoreRegistration(attempt);
+    };
     // Even a successful callback can fail at token exchange. Keep the replacement
     // in memory for finishAuth, and commit it only when saveTokens succeeds.
-    void callback?.then(
-      () => this.restoreRegistration(attempt),
+    void callback.then(
+      restore,
       () => {
-        this.restoreRegistration(attempt);
+        restore();
         if (this.replacement === attempt) {
           this.replacement = undefined;
           this.cancelled = true;
         }
       },
     );
-    if (phase === 'authorize') throw new OAuthError(OAuthErrorCode.InvalidClient, 'OAuth redirect URI mismatch');
   }
 
   private restoreRegistration(attempt: RegistrationAttempt): void {
