@@ -1,3 +1,4 @@
+import { RoutineControls } from '../../workbench/DemoRoutine';
 // ============================================================================
 // CronJobDetail —— 自动化中心右侧任务详情。
 // 头部两行摘要（调度+下次运行 / 状态+动作）取代早期四磁贴；重试/超时等工程参数
@@ -151,7 +152,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
       await updateJob(job.id, { enabled: !job.enabled });
     } catch (err) {
       const message = err instanceof Error ? err.message : '';
-      setToggleError(message.includes(CLOUD_ROLE_BOUND_ERROR) ? cc.cloudRoleBoundHint : message || cc.simpleCreateFailed);
+      setToggleError(job.action.type === 'demonstration' ? cc.simpleCreateFailed : message.includes(CLOUD_ROLE_BOUND_ERROR) ? cc.cloudRoleBoundHint : message || cc.simpleCreateFailed);
     }
   };
 
@@ -236,7 +237,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-1">
-            {!isBuiltin && <button /* ds-allow:button: 详情头部超小文本按钮组（py-1.5 text-xs），primitive 最小 sm 仍更大 */
+            {job.action.type === 'demonstration' ? <RoutineControls id={job.id} refresh={job} /> : !isBuiltin && <button /* ds-allow:button: 详情头部超小文本按钮组（py-1.5 text-xs），primitive 最小 sm 仍更大 */
               onClick={() => openEditEditor(job.id)}
               className="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
             >
@@ -252,7 +253,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             </button>
             <button /* ds-allow:button: 同上，超小文本按钮组（蓝色语义） */
               onClick={handleTrigger}
-              disabled={isTriggering}
+              disabled={isTriggering || (job.action.type === 'demonstration' && (!job.enabled || !!loginWallPause))}
               className="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-badge-info transition-colors hover:bg-blue-500/10 hover:text-badge-info disabled:opacity-50"
             >
               <Play className="h-3.5 w-3.5" />
@@ -356,7 +357,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             <CronRunsOnPill runsOn={job.runsOn} localLabel={cc.locationLocal} cloudLabel={cc.locationCloud} />
             <LockKeyhole className="h-3.5 w-3.5 text-zinc-500" />
             <span className="text-xs text-zinc-500">{cc.locationCreatedImmutable}</span>
-            {!isBuiltin && <button
+            {!isBuiltin && job.action.type !== 'demonstration' && <button
               type="button"
               onClick={() => openCopyEditor(job.id)}
               className="ml-auto inline-flex items-center gap-1 text-xs text-badge-info hover:text-badge-info"

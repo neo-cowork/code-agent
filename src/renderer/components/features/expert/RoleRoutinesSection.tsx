@@ -1,3 +1,4 @@
+import { RoutineControls } from '../../workbench/DemoRoutine';
 // 角色详情里的绑定自动化：上次结果、暂停/恢复、现在运行。
 // 编辑和删除仍留在自动化面板。主动性巡检（role-wake）不提供暂停，避免和上方主动性表单打架。
 
@@ -117,7 +118,7 @@ export const RoleRoutinesSection: React.FC<RoleRoutinesSectionProps> = ({
         onJobsChange?.(next);
       }
     } catch (error) {
-      setRowError({ id: job.id, message: inlineActionError(error, text.automationActionFailed) });
+      setRowError({ id: job.id, message: job.actionType === 'demonstration' ? text.automationActionFailed : inlineActionError(error, text.automationActionFailed) });
     } finally {
       setBusy((current) => (current?.id === job.id && current.action === action ? null : current));
     }
@@ -153,12 +154,14 @@ export const RoleRoutinesSection: React.FC<RoleRoutinesSectionProps> = ({
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                     <span className={`rounded px-1.5 py-0.5 ${job.enabled ? 'bg-emerald-500/10 text-badge-success' : 'bg-zinc-700/60 text-zinc-400'}`}>{job.enabled ? text.automationStatusEnabled : text.automationStatusDisabled}</span>
-                    <span className="rounded bg-violet-500/10 px-1.5 py-0.5 text-badge-accent">{job.actionType === 'agent' ? text.automationTypeAgent : text.automationTypeRoleWake}</span>
+                    <span className="rounded bg-violet-500/10 px-1.5 py-0.5 text-badge-accent">{job.actionType !== 'role_wake' ? text.automationTypeAgent : text.automationTypeRoleWake}</span>
                   </div>
                 </div>
                 {job.actionType === 'role_wake' ? <p data-testid={`role-bound-automation-managed-${job.id}`} className="mt-2 text-xs text-badge-warning/80">{text.automationRoleWakeManaged}</p> : null}
                 <div className="mt-2 flex flex-wrap items-center gap-2">
-                  {job.actionType === 'agent' ? (
+                  {job.actionType === 'demonstration' && <RoutineControls id={job.id} refresh={job}
+                    changed={() => void runRowAction(job, 'toggle', async () => undefined)} />}
+                  {job.actionType !== 'role_wake' ? (
                     <Button
                       variant="ghost"
                       size="sm"
@@ -175,7 +178,7 @@ export const RoleRoutinesSection: React.FC<RoleRoutinesSectionProps> = ({
                     size="sm"
                     data-testid={`role-bound-automation-run-${job.id}`}
                     loading={running}
-                    disabled={running || toggling}
+                    disabled={running || toggling || (job.actionType === 'demonstration' && !job.enabled)}
                     onClick={() => void runRowAction(job, 'run', () => cronClient.triggerJob(job.id))}
                   >
                     {running ? text.automationRunning : text.automationRunNow}

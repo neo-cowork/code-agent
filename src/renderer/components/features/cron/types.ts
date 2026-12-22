@@ -688,6 +688,7 @@ export function formatActionSummary(job: CronJobDefinition, lang: CronHumanLang)
       return `${job.action.method} ${job.action.url}`;
     case 'ipc':
       return job.action.channel;
+    case 'demonstration': return redactCronDisplayText(job.name);
     case 'role-wake':
       return roleWakeActionLabel(lang);
     default:
