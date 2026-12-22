@@ -1,3 +1,4 @@
+import { isInternalMemoryPath } from './internalMemoryPath';
 import type {
   Message,
   PermissionRequest,
@@ -495,6 +496,7 @@ function addItem(
   item: WorkspacePreviewItem,
   dedupeKey: string,
 ): void {
+  if (item.source.kind !== 'permission' && isInternalMemoryPath(item.file?.path)) return;
   if (seen.has(dedupeKey)) return;
   seen.add(dedupeKey);
   items.push(item);
