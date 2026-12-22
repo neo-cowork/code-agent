@@ -312,6 +312,15 @@ describe('slash skill handoff titles', () => {
     expect(task.shortName).toBe('Create deck');
   });
 
+  it('keeps the output before a source filename in an inline-slash handoff', async () => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff(
+      'Use the /ppt skill (corporate style, just do it directly): Create a presentation from 会议纪要.md. Before drafting, check the exact source line count with `wc -l 会议纪要.md` in the foreground. For now, do just that check and show me the count.',
+    );
+    expect(task.title).toBe('Create a presentation');
+    expect(task.shortName).toBe('Create presentation');
+  });
+
   it('names the skill deliverable even when the blocked call describes an intermediate step', async () => {
     settings.ui.language = 'en';
     const task = await taskFromHandoff(

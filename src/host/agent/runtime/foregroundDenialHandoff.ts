@@ -205,7 +205,7 @@ function withoutOutputTopic(text: string): string {
 
 // Preserve the output noun when the conversion target has more modifiers than fit.
 function outputTitle(action: string, target: string): string {
-  const phrase = withoutOutputTopic(target).split(/[;.!?]|\s+(?:with|for|to|in|using)\s+/i, 1)[0].trim();
+  const phrase = withoutOutputTopic(target).split(/[;.!?]|\s+(?:from|with|for|to|in|using)\s+/i, 1)[0].trim();
   // Commas and "and" can join modifiers ("concise, professional presentation",
   // "sales and marketing deck") or start a new instruction after the output.
   const parts = phrase.split(/(, *| and )/i);
