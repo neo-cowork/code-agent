@@ -9,6 +9,7 @@
 //   4. 再点收起
 // ============================================================================
 
+import { dismissFirstRunDialogs } from './firstRunDialogs';
 import { test, expect, type Page } from './fixtures/axeTest';
 
 test.setTimeout(60_000);
@@ -22,6 +23,7 @@ async function openSettings(page: Page) {
   await page.goto('/');
   await expect(page.locator('.h-screen')).toBeVisible({ timeout: 15_000 });
 
+  await dismissFirstRunDialogs(page);
   await page.keyboard.press('ControlOrMeta+Comma');
   const settingsDialog = page.getByRole('dialog', { name: '设置' });
   await expect(settingsDialog).toBeVisible({ timeout: 10_000 });
@@ -30,7 +32,7 @@ async function openSettings(page: Page) {
 }
 
 test('设置侧栏默认 5 组 + 高级组折叠', async ({ page }) => {
-  const { dialog, nav } = await openSettings(page);
+  const { nav } = await openSettings(page);
 
   for (const label of ['模型与能力', '基础偏好', '工作与协作', '记忆与隐私', '系统']) {
     await expect(nav.getByText(label, { exact: true })).toBeVisible();
