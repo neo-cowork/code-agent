@@ -71,6 +71,8 @@ const ALLOWED: Readonly<Record<string, string>> = {
   'src/host/services/core/database/migrations/distillSignals.ts': '数据库迁移',
   'src/host/cron/cronNormalizers.ts': 'cron 结构化标题格式化，不读原文',
   'src/shared/cronSessionTitle.ts': 'cron 结构化标题解析/本地化',
+  'src/shared/channelSessionTitle.ts': '只解析已有渠道标题，隐藏不透明群号，不读取用户消息',
+  'src/shared/notificationSessionTitle.ts': '通知展示复用渠道和定时任务的已有标题本地化，不读取用户消息',
   'src/shared/i18n/cronNotificationTitle.ts': 'cron 通知文案',
   'src/renderer/utils/sessionPresentation.ts': '展示层（既有标题），不在本门范围',
   'src/renderer/utils/sessionTitlePlaceholder.ts': '展示层占位文案',
