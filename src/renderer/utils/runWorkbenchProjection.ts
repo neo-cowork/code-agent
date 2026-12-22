@@ -801,7 +801,7 @@ export function buildSessionTaskRecord(args: {
   // active-run-placeholder 兜，不需要伪造条目。
   if (todos.length === 0) return null;
   const active = todos.find((todo) => todo.status === 'in_progress') || todos.find((todo) => todo.status !== 'completed');
-  const objective = todos.find((todo) => /^(?:明确)?任务目标[:：]/.test(todo.content.trim()));
+  const objective = todos.find((todo) => /^(?:(?:明确)?任务目标[:：]|Goal:)/.test(todo.content.trim()));
 
   return {
     id: `${args.sessionId || 'session'}:todos`,

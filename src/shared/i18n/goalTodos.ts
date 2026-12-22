@@ -1,0 +1,26 @@
+export const goalTodoLabels = {
+  zh: {
+    goal: (title: string) => `任务目标：${title}`,
+    goalActive: (title: string) => `目标：${title}`,
+    plan: '拆解实现步骤和验收条件',
+    planning: '拆解目标，确认首轮行动',
+    produce: '实现核心交付物',
+    producing: '实现核心交付物',
+    check: '验证结果并补齐证据',
+    checking: '运行验证并补齐证据',
+    confirm: '申请目标完成并通过闸门',
+    confirming: '申请完成并等待验证',
+  },
+  en: {
+    goal: (title: string) => `Goal: ${title}`,
+    goalActive: (title: string) => `Goal: ${title}`,
+    plan: 'Break the work into steps and checks',
+    planning: 'Breaking down the goal and choosing the first step',
+    produce: 'Produce the main deliverable',
+    producing: 'Producing the main deliverable',
+    check: 'Check the result and collect evidence',
+    checking: 'Checking the result and collecting evidence',
+    confirm: 'Confirm the goal is met',
+    confirming: 'Asking for the final check',
+  },
+};
