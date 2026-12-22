@@ -18,7 +18,7 @@ interface CronDailyCostSummaryProps {
 
 function hasUnrecordedSessionCost(execution: CronJobExecution): boolean {
   if (execution.cost != null || execution.flatFee || readWakeSkipFromResult(execution.result) !== null) return false;
-  if (!['completed', 'failed', 'cancelled', 'interrupted'].includes(execution.status)) return false;
+  if (!['completed', 'incomplete', 'failed', 'cancelled', 'interrupted'].includes(execution.status)) return false;
   // A missing cost alone is normal for non-model actions and wakes resolved before
   // creating a session. Only a finished session can have an unrecorded model cost.
   const result = execution.result;
