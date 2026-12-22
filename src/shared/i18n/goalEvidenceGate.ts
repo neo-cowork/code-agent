@@ -4,7 +4,7 @@
 
 export const GOAL_EVIDENCE_DEFERRED_REASON = '未附带自报依据，交由后续自动检查核对。';
 
-export const GOAL_EVIDENCE_MISSING_ACTION_PROBLEM = '有一条自报的操作在这次会话里找不到对应的成功记录。';
+export const GOAL_EVIDENCE_MISSING_ACTION_PROBLEM = '这次会话里找不到对应的成功记录，请核对所列的命令、浏览器操作或会话检索。';
 
 export const GOAL_EVIDENCE_NOTHING_CLAIMED_PROBLEM =
   '这次提交完成时没有附带任何可核对的完成依据（既没有列出生成的文件，也没有列出实际做过的操作步骤）。';
