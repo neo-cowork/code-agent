@@ -169,3 +169,28 @@ it('keeps pending permission previews while excluding memory sources', () => {
   expect(items[0].file?.path).toBe(memory);
   expect(materialItems).toEqual([]);
 });
+
+describe.each(['zh', 'en'] as const)('native memory outcomes %s', (language) => {
+  const t = languages[language];
+  it.each(['delete', 'diverted-to-candidate', 'skipped-known', 'skipped-equivalent', 'skipped-closed'])(
+    'does not announce a save for %s', (outcome) => {
+      useAppStore.setState({ language });
+      const call: ToolCall = {
+        id: 'native', name: 'MemoryWrite', shortDescription: 'Write ' + filename,
+        arguments: { action: outcome === 'delete' ? 'delete' : 'write', filename },
+        result: { toolCallId: 'native', success: true, output: memory, metadata: { outcome } },
+      };
+      const view = render(<><ToolHeader toolCall={call} status="success" /><ToolDetails toolCall={call} /></>);
+      const expected = outcome === 'delete' ? t.toolStepHumanize.domainActions.completed.tool.delete
+        : outcome === 'diverted-to-candidate' || outcome === 'skipped-known' ? t.memorySource.pendingReview
+        : t.memorySource.unchanged;
+      expect(view.getByTitle(expected).textContent).toBe(expected);
+      expect(view.getByText(t.memorySource.hint)).toBeTruthy();
+      expect(view.container.innerHTML).not.toContain(filename);
+      if (outcome === 'delete') {
+        view.rerender(<ToolHeader toolCall={{ ...call, result: undefined }} status="pending" awaitingApproval />);
+        expect(view.getByTitle(t.toolStepHumanize.domainActions['pending-approval'].tool.delete)).toBeTruthy();
+      }
+    },
+  );
+});

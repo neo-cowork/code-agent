@@ -94,7 +94,7 @@ export function getToolFilePath(
 
 export function memoryActionForTool(name: string, args: Record<string, unknown> | undefined) {
   if (name === 'MemoryRead') return 'read';
-  if (name === 'MemoryWrite') return 'store';
+  if (name === 'MemoryWrite') return args?.action === 'delete' ? 'delete' : 'store';
   const category = classifyToolName(name);
   if (!['read', 'write', 'edit', 'append'].includes(category)) return null;
   const path = category === 'append' ? args?.file_path ?? args?.path : getToolFilePath(name, args);
@@ -575,8 +575,18 @@ function buildToolStep(
 ): string {
   const memory = memoryActionForTool(name, args);
   if (memory === 'read') return t.memorySource.read[status];
-  // Native MemoryWrite failures without a file target keep their existing error copy.
-  if (memory === 'store' && (name !== 'MemoryWrite' || status !== 'failed' || args?.file_path || args?.path)) {
+  if (memory === 'delete') return t.toolStepHumanize.domainActions[status].tool.delete;
+  if (memory === 'store') {
+    if (name === 'MemoryWrite') {
+      if (status === 'failed' && !args?.file_path && !args?.path) {
+        return buildDomainActionSentence('tool', firstString(args ?? {}, ['action']) || name, status, args ?? {}, t);
+      }
+      if (status === 'completed') {
+        const outcome = renderContext.resultMetadata?.outcome;
+        if (outcome === 'diverted-to-candidate' || outcome === 'skipped-known') return t.memorySource.pendingReview;
+        if (outcome === 'skipped-equivalent' || outcome === 'skipped-closed') return t.memorySource.unchanged;
+      }
+    }
     return (status === 'completed' ? t.toolStepHumanize : t.toolStepHumanize.statusForms[status]).memoryStore;
   }
   // Both an observed reply and a sent reply can complete this step.
