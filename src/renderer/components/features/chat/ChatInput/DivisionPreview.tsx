@@ -17,17 +17,18 @@ import { Toggle } from '../../../primitives/Toggle';
 
 interface Props {
   sessionId: string | null;
+  scopeProjectId?: string | null;
   disabled: boolean;
   onStarted: (goal: string) => void;
 }
 
 export function DivisionPreview(props: Props) {
   const goal = useComposerStore(state => state.divisionGoal);
-  const scope = useComposerStore(state => state.activeScopeKey);
-  return goal == null ? null : <Editor key={scope} {...props} initial={goal} />;
+  const revision = useComposerStore(state => state.selectionRevision);
+  return goal == null ? null : <Editor key={revision} {...props} initial={goal} />;
 }
 
-function Editor({ sessionId, initial, disabled, onStarted }: Props & { initial: string }) {
+function Editor({ sessionId, scopeProjectId, initial, disabled, onStarted }: Props & { initial: string }) {
   const { language } = useI18n();
   const copy = divisionCopy[language];
   const label = teamWakeCopy[language].member;
@@ -40,18 +41,21 @@ function Editor({ sessionId, initial, disabled, onStarted }: Props & { initial: 
   const lines = sources.flatMap((source, i) => removed.includes(source) ? [] : [i]);
   const plan = taskDivision.safeParse({ goal, lines, review, saveBrief });
   const warning = !review ? copy.gap : !lines.length ? copy.missing : sources.length > 2 ? copy.limit : null;
-  const close = () => useComposerStore.getState().setSelectedTeamRecipeId(null);
+  const close = () => useComposerStore.getState().dismissDivision();
   const start = async () => {
     if (!plan.success || busy || disabled) return;
     setBusy(true);
     const revision = useComposerStore.getState().selectionRevision;
     try {
-      const id = sessionId ?? (await useSessionStore.getState().createSession(copy.title, { workingDirectory: useComposerStore.getState().workingDirectory }))?.id;
+      const id = sessionId ?? (await useSessionStore.getState().createSession(copy.title, {
+        workingDirectory: useComposerStore.getState().workingDirectory,
+        projectId: scopeProjectId ?? undefined,
+      }))?.id;
       if (!id || useComposerStore.getState().selectionRevision !== revision) throw new Error();
       const result = await ipcService.invokeDomain<{ ok: boolean }>(IPC_DOMAINS.TEAM, 'launchDivision', { sessionId: id, plan: plan.data });
       if (!result?.ok) throw new Error();
       if (useComposerStore.getState().selectionRevision === revision) {
-        close();
+        useComposerStore.getState().setSelectedTeamRecipeId(null);
         onStarted(plan.data.goal);
       }
     } catch {

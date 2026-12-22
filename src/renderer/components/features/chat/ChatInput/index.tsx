@@ -1401,7 +1401,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       onDragLeave={handleDragLeave}
       onDrop={(event) => { markUserDraftEdit(); handleDrop(event); }}
     >
-      <DivisionPreview sessionId={currentSessionId} disabled={!!(isProcessing || disabled || isUploading)}
+      <DivisionPreview sessionId={currentSessionId} scopeProjectId={scopeProjectId} disabled={!!(isProcessing || disabled || isUploading)}
         onStarted={(goal) => {
           addToInputHistory(goal);
           setValue('');

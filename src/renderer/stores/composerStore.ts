@@ -174,6 +174,8 @@ interface ComposerState extends ComposerSlotSnapshot {
   setSelectedConnectorIds: (ids: string[]) => void;
   setSelectedMcpServerIds: (ids: string[]) => void;
   setTurnCapabilityScopeMode: (mode: TurnCapabilityScopeMode) => void;
+  dismissedDivision?: { goal: string; revision: number };
+  dismissDivision: () => void;
   previewDivision: (goal: string) => void;
   setSelectedTeamRecipeId: (id: string | null) => void;
   setStandbyExcludedMemberKeys: (keys: string[]) => void;
@@ -431,6 +433,12 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
     })),
 
   // 换配方（或取消预选）时旧的排除标记一并作废——排除只隶属于当前这次预选
+  dismissDivision: () => set((state) => ({
+    dismissedDivision: state.divisionGoal ? { goal: state.divisionGoal, revision: state.selectionRevision + 1 } : undefined,
+    selectionRevision: state.selectionRevision + 1,
+    divisionGoal: null,
+  })),
+
   previewDivision: (goal) => set((state) => ({
     selectionRevision: state.selectionRevision + 1,
     divisionGoal: goal,

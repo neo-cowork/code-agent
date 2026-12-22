@@ -6,9 +6,17 @@ import { useComposerStore } from '../../../../stores/composerStore';
 import { toast } from '../../../../hooks/useToast';
 import type { Translations } from '../../../../i18n';
 
-export function requestsDivision(text: string) {
-  return /^(?:请|麻烦|帮我|请帮我)?(?:按任务分工|分工(?:核对|调查|调研|整理|分析|检查|完成)|组(?:个|建一个)团队|让团队分工)|^(?:please )?(?:divide (?:this|the) task|split (?:this|the) work (?:among|between)|assemble a team)\b/i.test(text)
-    && !/批量|批处理|逐个|每个文件|batch|each file|是什么|什么意思|需要几|多少人|怎么做|为什么|如何|[吗呢?？]$/i.test(text);
+export function shouldPreviewDivision(text: string) {
+  const { dismissedDivision, selectionRevision } = useComposerStore.getState();
+  if (dismissedDivision) {
+    useComposerStore.setState({ dismissedDivision: undefined });
+    if (dismissedDivision.revision === selectionRevision && dismissedDivision.goal === text) return false;
+  }
+  if (/批量|批处理|逐个|每个文件|batch|each file|是什么|什么意思|需要几|多少人|怎么做|为什么|如何|有哪些好处|要多久|[吗呢?？][。！!]*$/i.test(text)) return false;
+  // A team or division phrase alone can be the subject of an informational question.
+  const request = text.match(/^(?:请帮我|请|麻烦|帮我)?(?:按任务分工|分工|组(?:个|建一个)团队|让团队分工)[，,:：\s]*(?:来|帮我|去)?(.+)$/su);
+  if (request) return /^(?:核对|调查|调研|整理|分析|检查|完成|撰写|编写|汇总|评审|复核|对比|比较|研究|制作|处理|审查|制定|起草|设计|查找|收集|交付|做一)/u.test(request[1]);
+  return /^(?:please )?(?:divide (?:this|the) task|split (?:this|the) work (?:among|between)|assemble a team)\b/i.test(text);
 }
 
 export async function submitComposerTeam(id: string, goal: string, sessionId: string | null, t: Translations,

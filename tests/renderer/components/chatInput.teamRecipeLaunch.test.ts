@@ -28,6 +28,7 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
 });
 
 import { useChatInputSubmit, type UseChatInputSubmitParams } from '../../../src/renderer/components/features/chat/ChatInput/useChatInputSubmit';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { useTeamRecipeStore } from '../../../src/renderer/stores/teamRecipeStore';
 
@@ -199,6 +200,35 @@ describe('预选团队配方的发送链路', () => {
     expect(mocks.launchRecipe).not.toHaveBeenCalled();
   });
 
+  it('sends an unchanged draft normally once after cancelling an automatic preview', async () => {
+    const value = '请分工核对 a.md、b.md 和 c.md，交一份简报';
+    const onSend = vi.fn().mockResolvedValue(true);
+    const params = makeParams({ value, onSend, buildEnvelope: vi.fn(() => ({ content: value })) as never });
+    useComposerStore.getState().setSelectedTeamRecipeId(null);
+    render(React.createElement(DivisionPreview, { sessionId: 'session-1', disabled: false, onStarted: vi.fn() }));
+    await submit(params);
+    fireEvent.click(screen.getByText('取消'));
+    expect(onSend).not.toHaveBeenCalled();
+    await submit(params);
+    expect(onSend).toHaveBeenCalledOnce();
+    expect(useComposerStore.getState().divisionGoal).toBeNull();
+    expect(mocks.invokeDomain).not.toHaveBeenCalled();
+    await submit(params);
+    expect(useComposerStore.getState().divisionGoal).toBe(value);
+  });
+
+  it('creates a session in the originating project before launch', async () => {
+    const createSession = vi.spyOn(useSessionStore.getState(), 'createSession').mockResolvedValue({ id: 'new' } as never);
+    try {
+      useComposerStore.getState().previewDivision(goal);
+      mocks.invokeDomain.mockResolvedValueOnce({ ok: true });
+      render(React.createElement(DivisionPreview, { sessionId: null, scopeProjectId: 'project', disabled: false, onStarted: vi.fn() }));
+      await act(async () => { fireEvent.click(screen.getByText('发起分工')); });
+      expect(createSession).toHaveBeenCalledWith('按任务分工', expect.objectContaining({ projectId: 'project' }));
+      expect(mocks.invokeDomain).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'launchDivision', expect.objectContaining({ sessionId: 'new' }));
+    } finally { createSession.mockRestore(); }
+  });
+
   it('splits two unspaced Chinese source mentions once each', async () => {
     useComposerStore.getState().setSelectedTeamRecipeId(null);
     render(React.createElement(DivisionPreview, { sessionId: 'session-1', disabled: false, onStarted: vi.fn() }));
@@ -208,7 +238,7 @@ describe('预选团队配方的发送链路', () => {
     ]);
   });
 
-  it.each(['按任务分工是什么意思', '组个团队需要几个人', '平均值是多少？', '请分工核对每个文件，批量改名', '请批量处理 10 份文档'])('keeps ordinary and fixed requests in chat: %s', async value => {
+  it.each(['按任务分工有哪些好处', '组个团队要多久', '帮我组个团队建设活动方案', '按任务分工是什么意思', '组个团队需要几个人', '平均值是多少？', '请分工核对每个文件，批量改名', '请批量处理 10 份文档'])('keeps ordinary and fixed requests in chat: %s', async value => {
     useComposerStore.getState().setSelectedTeamRecipeId(null);
     const onSend = vi.fn().mockResolvedValue(true);
     await submit(makeParams({ value, onSend, buildEnvelope: vi.fn(() => ({ content: value })) as never }));

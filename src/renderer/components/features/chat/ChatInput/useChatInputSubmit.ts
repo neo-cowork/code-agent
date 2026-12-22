@@ -34,7 +34,7 @@ import { flushPendingSessionPins } from '../../../../services/sessionPinQueue';
 import ipcService, { invoke, DomainInvokeError } from '../../../../services/ipcService';
 import { enqueueQueuedInput } from '../../../../services/queuedInputClient';
 import { useComposerStore } from '../../../../stores/composerStore';
-import { requestsDivision, submitComposerTeam } from './submitComposerTeam';
+import { shouldPreviewDivision, submitComposerTeam } from './submitComposerTeam';
 import { buildGoalNoticeMessage } from '../goalNotice';
 import { useDoomLoopHandbackStore } from '../DoomLoopHandbackBar';
 import type { InputAreaRef } from './InputArea';
@@ -482,7 +482,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       }, () => setValue(trimmedValue))) return;
     } else if (!pendingCommand && !pendingAgentSelection && !useAppStore.getState().activeAgentId
       && !isProcessing && !disabled && !isUploading && !attachments.length && !pendingAppshot && !pendingPromptCommand
-      && !sessionReferences.length && !artifactReferences.length && !opts?.toBackground && requestsDivision(trimmedValue)) {
+      && !sessionReferences.length && !artifactReferences.length && !opts?.toBackground && shouldPreviewDivision(trimmedValue)) {
       composer.previewDivision(trimmedValue);
       return;
     }
