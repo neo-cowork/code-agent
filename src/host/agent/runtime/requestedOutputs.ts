@@ -48,10 +48,15 @@ export function namedDeliverableFiles(request: string): string[] {
 
 function isInputReferenceInRequest(request: string, filename: string): boolean {
   const escaped = filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // 紧跟在「原片/原件/原文件/源文件/素材/附件/对照」或「把/将/从/convert/from ... 转成/into」后的源文件名，视为输入而非待生成产物
-  const inputCue = new RegExp(`(?:原片|原件|原文件|源文件|源素材|素材|附件|输入文件|已有|把|将|从|读取|基于|根据|existing|source|original|attachment|attached|convert|turn|transform|from|read|inspect|based\\s+on|using)\\s*[\`"'「『(（]?${escaped}`, 'iu');
-  const redirectAfter = new RegExp(`${escaped}[\`"'」』)）]?\\s*(?:转成|转为|转换成|转换为|做成|导出成|导出为|改成|into|to)\\b`, 'iu');
-  const outputCue = new RegExp(`(?:生成|制作|输出|导出|交付|另存为|保存为|写入|做成|产出|create|make|produce|generate|export|save|deliver|into|as)\\s*(?:一份|一个|一张|一段|a|an|the)?\\s*[\`"'「『(（]?${escaped}`, 'iu');
+  // 明确要求不要覆盖/不修改/保留原样的文件，必为输入文件而非待新生成的产物
+  const preserveBefore = new RegExp(`(?:不要覆盖|不覆盖|勿覆盖|不要修改|不修改|不要改动|不改动|原样保留|保留原(?:件|稿)?|do\\s+not\\s+(?:overwrite|modify|edit)|keep|preserve)\\s*[\`"'「『(（]?${escaped}`, 'iu');
+  const preserveAfter = new RegExp(`${escaped}[\`"'」』)）]?\\s*(?:不变|未修改|保持不变|原样保留|unchanged)`, 'iu');
+  if (preserveBefore.test(request) || preserveAfter.test(request)) return true;
+
+  // 紧跟在「原片/原件/原文件/源文件/素材/附件/工作目录中的/对照」或「把/将/从/convert/from ... 转成/into」后的源文件名，视为输入而非待生成产物
+  const inputCue = new RegExp(`(?:原片|原件|原文件|源文件|源素材|素材|附件|输入文件|已有|现有|工作目录(?:中|里)?的|当前目录(?:中|里)?的|把|将|从|读取|检查|分析|基于|根据|existing|source|original|attachment|attached|in\\s+the\\s+working\\s+directory|convert|turn|transform|from|read|inspect|based\\s+on|using)\\s*[\`"'「『(（]?${escaped}`, 'iu');
+  const redirectAfter = new RegExp(`${escaped}[\`"'」』)）]?\\s*(?:转成|转为|转换成|转换为|做成|导出成|导出为|改成|另存为|into|to)\\b`, 'iu');
+  const outputCue = new RegExp(`(?:生成|制作|输出|导出|交付|另存为?|保存为|写入|做成|产出|create|make|produce|generate|export|save|deliver|into|as)\\s*(?:一份|一个|一张|一段|a|an|the)?\\s*[\`"'「『(（]?${escaped}`, 'iu');
   if (redirectAfter.test(request)) return true;
   return inputCue.test(request) && !outputCue.test(request);
 }

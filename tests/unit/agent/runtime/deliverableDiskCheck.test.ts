@@ -1248,3 +1248,44 @@ it('I2: does not bypass missing composite deliverables when declare_deliverables
   expect(gate.action).toBe('repair');
   expect(gate.missing.some((item) => item.claim.claimed === 'absent.mp4' && item.kind === 'not_on_disk')).toBe(true);
 });
+
+it('does not treat preserved input file (不要覆盖 / 工作目录中的) as missing deliverable when repaired output exists', async () => {
+  mkdirSync(workRoot, { recursive: true });
+  const srcPath = path.join(workRoot, 'deck.pptx');
+  const outPath = path.join(workRoot, 'repaired.pptx');
+  const oldTime = new Date(Date.now() - 120_000);
+  writeFileSync(srcPath, Buffer.from('PK\x03\x04src'));
+  const { utimesSync } = await import('node:fs');
+  utimesSync(srcPath, oldTime, oldTime);
+
+  const turnStart = Date.now();
+  writeFileSync(outPath, Buffer.from('PK\x03\x04repaired'));
+
+  const runMessages = [
+    message({
+      role: 'user',
+      content: '修复当前工作目录中的 deck.pptx（3页夜跑赞助提案）。统一为深蓝背景，输出 repaired.pptx 到同一目录。不要覆盖 deck.pptx。',
+      timestamp: turnStart - 10,
+    }),
+    message({
+      role: 'assistant',
+      content: '',
+      timestamp: turnStart + 5,
+      toolCalls: [{ id: 'tc-bash', name: 'Bash', arguments: { command: 'python3 repair.py' } }],
+    }),
+    message({
+      role: 'tool',
+      content: '',
+      timestamp: turnStart + 10,
+      toolResults: [{ toolCallId: 'tc-bash', success: true, output: 'wrote repaired.pptx' }],
+    }),
+  ];
+
+  const gate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: runMessages,
+    finalText: '已生成 `repaired.pptx`，原文件 `deck.pptx` 未修改。',
+    repairsUsed: 0,
+  });
+  expect(gate.missing.some((item) => item.claim.claimed === 'deck.pptx')).toBe(false);
+});
