@@ -35,7 +35,7 @@ function isNeoDataDirName(segment: string): boolean {
   return segment === CONFIG_DIR_NEW || devSlotFromDataDirName(segment) !== null;
 }
 
-function neoDataDirRelativePath(normalizedPath: string): string | null {
+export function neoDataDirRelativePath(normalizedPath: string): string | null {
   const injectedDataDir = getInjectedDataDir();
   if (injectedDataDir) {
     const normalizedDataDir = normalizePathSeparators(injectedDataDir);

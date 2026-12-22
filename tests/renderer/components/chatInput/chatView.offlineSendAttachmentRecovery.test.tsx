@@ -9,6 +9,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../../../../src/renderer/components/ChatView';
+import { useAuthStore } from '../../../../src/renderer/stores/authStore';
 import { mergeFailedSendOutbox } from '../../../../src/renderer/stores/failedSendOutbox';
 import { useServerConnectionStore } from '../../../../src/renderer/stores/serverConnectionStore';
 import { useSessionStore } from '../../../../src/renderer/stores/sessionStore';
@@ -54,6 +55,21 @@ function hydrateSessionAfterRecoveryReload(sessionId: string): void {
 describe('Offline send recovery (Variants A & B) and stale error stripping', { timeout: 60_000 }, () => {
   registerOfflineSendHarness({ healthReachable: true });
   afterEach(() => vi.restoreAllMocks());
+
+  it('holds an existing chat attachment before any /api/run attempt, including rejected requests', async () => {
+    seedExistingSession('sess-existing');
+    useAuthStore.setState({ isAuthenticated: true });
+    const view = render(<ChatView />);
+    await screen.findByTestId('chat-composer-textarea');
+    await attach49ByteNotes(view.container);
+    const editor = typeIntoComposer('Read notes');
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    transport.mode = 'offline';
+    await act(async () => { fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' }); });
+    const attempts = transport.fetchMock.mock.calls.map(([url]) => String(url)).filter(url => url.includes('/api/run'));
+    expect(attempts, '/api/run submitted before reconnect').toHaveLength(0);
+    expect((await screen.findByTestId('offline-send-card')).getAttribute('data-offline-card-state')).toBe('waiting');
+  });
 
   it('Variant A (49 B TXT attachment): survives unload-aborted preflight on recovery reload, auto-resends once with same clientMessageId and attachment, and leaves no error card', async () => {
     const sessionId = 'sess-existing';

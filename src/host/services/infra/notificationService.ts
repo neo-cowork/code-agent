@@ -47,6 +47,22 @@ function notificationKey({ sessionId, title }: NotificationBudgetItem): string {
   return JSON.stringify([sessionId, title]);
 }
 
+// The session and helper can both contain middle dots. Keep the suffix boundary explicit.
+function fitNotificationTitle(title: string, limit: number, helperSuffix?: string): string {
+  if (title.length <= limit) return title;
+  if (typeof helperSuffix !== 'string' || !helperSuffix || !title.endsWith(helperSuffix)) return sanitizeNotificationText(title, limit);
+  const suffix = sanitizeNotificationText(helperSuffix, Math.max(2, limit - 2));
+  if (limit <= suffix.length + 1) return suffix;
+  return sanitizeNotificationText(title.slice(0, -helperSuffix.length), limit - suffix.length) + suffix;
+}
+
+// Sanitize each digest row separately so whitespace folding keeps the list structure.
+function notificationBody(body: string, type: RecordedNotification['type']): string {
+  return type === 'digest'
+    ? body.split('\n').map(row => sanitizeNotificationText(row, 320)).join('\n')
+    : sanitizeNotificationText(body, 320);
+}
+
 type NativeNotificationPayload = { title: string; body: string; id: string; sessionId: string };
 
 function sendNativeNotification(payload: NativeNotificationPayload, onDelivered?: () => void): void {
@@ -102,6 +118,7 @@ function readNotificationLocale(): NotificationDigestLocale {
 }
 
 export interface TaskNotificationData {
+  subTaskName?: string;
   sessionId: string;
   sessionTitle: string;
   /** Source cron job for explicit login-wall consent from the notification. */
@@ -175,6 +192,7 @@ interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessi
 }
 
 interface BudgetedNotification extends NotificationBudgetItem {
+  helperSuffix?: string;
   id: string;
   type: RecordedNotification['type'];
   body: string;
@@ -272,7 +290,7 @@ class NotificationService implements Disposable {
     const entry: RecordedNotification = {
       ...notification,
       title: sanitizeNotificationText(notification.title, 120, { omitIds: true }),
-      body: sanitizeNotificationText(notification.body, 320),
+      body: notificationBody(notification.body, notification.type),
       createdAt: Date.now(),
       delivery: this.isDryRun() ? 'dry_run' : 'sent',
     };
@@ -384,10 +402,59 @@ class NotificationService implements Disposable {
     }
     const text = getNotificationDigestText(readNotificationLocale());
     const sessionIds = [...new Set(items.map((item) => item.sessionId).filter(Boolean))];
-    const titles = [...new Set(items.map((item) => item.title))];
+    const unique = new Map<string, { suffix?: string; count: number }>();
+    for (const item of items) {
+      const title = sanitizeNotificationText(item.title, 120, { omitIds: true });
+      if (!title) continue;
+      const group = unique.get(title);
+      if (group) {
+        group.count++;
+        group.suffix ??= item.helperSuffix;
+      } else {
+        unique.set(title, { suffix: item.helperSuffix, count: 1 });
+      }
+    }
+    // Share the banner's 320 characters across rows so a long title cannot hide later rows.
+    if (!unique.size) {
+      for (const item of items) logger.info('Notification dropped', { notificationId: item.id, reason: 'empty-digest' });
+      return false;
+    }
+    const groups = Array.from(unique, ([title, { suffix, count }]) => ({
+      title, suffix, count, marker: suffix && count > 1 ? text.multiplicity(count) : '',
+    }));
+    const available = 320 - text.body([], items.length).length;
+    const rowLimit = Math.floor((available + 1) / groups.length) - 1;
+    const titles: string[] = [];
+    const visible = new Set<string>();
+    let shown = 0;
+    for (const { title, suffix, count, marker } of groups) {
+      const limit = rowLimit - marker.length;
+      if (limit < 2) break;
+      const fitted = fitNotificationTitle(title, limit, suffix);
+      const row = fitted + marker;
+      if (visible.has(row) || (suffix && !fitted.endsWith(suffix))) break;
+      visible.add(row);
+      titles.push(row);
+      shown += count;
+    }
+    // If fitting obscures distinct tasks, reserve the overflow hint before accepting each intact row.
+    if (shown < items.length) {
+      titles.length = 0;
+      shown = 0;
+      for (const { title, count, marker } of groups) {
+        const next = shown + count;
+        const row = title + marker;
+        if (text.body([...titles, row], next, items.length - next).length > 320) break;
+        titles.push(row);
+        shown = next;
+      }
+    }
+    const omitted = items.length - shown;
+    // Preserve the inline summary for repeated ordinary (non-helper) notifications.
+    const body = text.body(titles, shown, omitted);
     const digestNotificationId = `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     logger.info('Notification folded into digest', {
-      reason: 'budget-digest', count: items.length,
+      reason: 'budget-digest', count: items.length, ...(omitted ? { omitted } : {}),
       digestNotificationId, heldNotificationIds: items.map((item) => item.id),
     });
     for (const item of items) this.rememberCompletion(item);
@@ -397,7 +464,7 @@ class NotificationService implements Disposable {
       type: 'digest',
       sessionId: '',
       title: text.title(items.length),
-      body: text.body(titles, items.length),
+      body: !omitted && groups.length === 1 && !groups[0].suffix ? body.replace('\n', ' ') : body,
       delivery: { sessionIds },
     }, 'digest', sessionIds.at(-1));
     return true;
@@ -412,7 +479,7 @@ class NotificationService implements Disposable {
     const delivery = {
       ...payload,
       title: sanitizeNotificationText(payload.title, 120, { omitIds: true }),
-      body: sanitizeNotificationText(payload.body, 320),
+      body: notificationBody(payload.body, trace.type),
     };
     const fields = { notificationId: delivery.id, sessionId: delivery.sessionId, title: delivery.title, ...trace };
     if (!hasInteractiveUi()) {
@@ -638,6 +705,8 @@ class NotificationService implements Disposable {
     }
 
     const failed = data.succeeded === false;
+    const name = !failed && !incomplete && data.subTaskName?.trim();
+    const helperSuffix = name ? sanitizeNotificationText(`·${name}`, 118, { omitIds: true }) : undefined;
     let shell = en ? (failed ? 'Task failed' : 'Task completed') : (failed ? '任务失败' : '任务完成');
     if (data.code === BACKGROUND_TASK_CANCELLED) {
       shell = en ? 'Task stopped' : '任务已停止';
@@ -653,7 +722,8 @@ class NotificationService implements Disposable {
       budgetExempt: intent === 'task_complete' && options?.userInitiated === true,
       type: intent,
       sessionId: data.sessionId,
-      title,
+      title: helperSuffix ? fitNotificationTitle(title + helperSuffix, 120, helperSuffix) : title,
+      ...(helperSuffix ? { helperSuffix } : {}),
       body: body.trim(),
       delivery: {
         ...(chatTurn ? {

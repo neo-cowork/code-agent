@@ -31,7 +31,6 @@ const EXEMPT_CONTRACT_DETAIL_KEYS: Record<string, string> = {
   // stale-exemption assertion fails until the row is gone.
   replyDestination: 'suspected silent drop (reply_to_event card): no renderer consumer; the card never names the target chat',
   replyText: 'suspected silent drop (reply_to_event card): no renderer consumer; the card never shows the reply body',
-  description: 'suspected silent drop (live card): Bash step summary; only the host parked-approval displayAction uses it',
 };
 
 function readContractDetailKeys(): string[] {

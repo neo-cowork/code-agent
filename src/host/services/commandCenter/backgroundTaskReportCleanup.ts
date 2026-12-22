@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeliverableArtifact } from '../../../shared/contract/artifactRoleRegistry';
@@ -77,10 +78,14 @@ function findBalancedActionClose(source: string, openParenPos: number): number |
   if (source[openParenPos] !== '(' || source[openParenPos + 1] !== '!') return undefined;
   const prefix = source.slice(openParenPos + 2, openParenPos + 11);
   if (!/^(?:open|preview)(?:[:?)]|$)/.test(prefix)) return undefined;
+  return findLinkClose(source, openParenPos);
+}
+
+function findLinkClose(source: string, openParenPos: number): number | undefined {
   let depth = 1;
-  for (let pos = openParenPos + 2; pos < source.length; pos += 1) {
+  for (let pos = openParenPos + 1; pos < source.length; pos += 1) {
     const ch = source[pos];
-    if (/[\r\n<>`]/.test(ch)) return undefined;
+    if (/[\r\n]/.test(ch) || (source[openParenPos + 1] === '!' && /[<>`]/.test(ch))) return undefined;
     if (ch === '\\' && /[()\\]/.test(source[pos + 1] ?? '')) {
       pos += 1;
     } else if (ch === '(') {
@@ -142,8 +147,40 @@ function escapeMarkdownLinkLabel(label: string): string {
   return label.replace(/([[\]\\])/g, '\\$1');
 }
 
+function shortenReportPaths(text: string, workingDirectory?: string): string {
+  const cwd = workingDirectory && path.isAbsolute(workingDirectory) ? workingDirectory.replace(/[\\/]+$/, '') : '';
+  const roots = [cwd, os.homedir()].filter(root => root && text.includes(root));
+  if (!roots.length) return text;
+
+  const alternatives = roots.map(root => root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  // Require a start of token and a complete directory segment. Consume the separator only for children.
+  const tokenStart = /(?<![\w./\\~%-])/;
+  const segmentEnd = /([/\\]|(?=$|[\s"'`\])>,;:，。；、）」】*]|\.(?:\s|$)))/;
+  const prefix = new RegExp(`${tokenStart.source}(${alternatives})${segmentEnd.source}`, 'g');
+  const shorten = (value: string) => value.replace(prefix, (_, root, separator) =>
+    root === cwd ? (separator ? '' : '.') : '~' + separator);
+
+  // Link destinations can contain spaces and nested parentheses. Only rewrite the visible parts.
+  let start = 0;
+  let result = '';
+  for (let pos = text.indexOf(']('); pos !== -1; pos = text.indexOf('](', pos + 1)) {
+    const end = findLinkClose(text, pos + 1);
+    if (end === undefined) continue;
+    result += shorten(text.slice(start, pos)) + text.slice(pos, end + 1);
+    start = end + 1;
+    pos = end;
+  }
+  return result + shorten(text.slice(start));
+}
+
+// A label-only link would otherwise lose its destination when its absolute label is shortened.
+function fileActionSuffix(original: string, action: string, candidate: string): string {
+  if (original !== `(!${action})` || !path.isAbsolute(candidate)) return original;
+  return `(!${action}:${encodeURI(candidate).replace(/#/g, '%23').replace(/\?/g, '%3F').replace(/\(/g, '%28').replace(/\)/g, '%29')})`;
+}
+
 function normalizeProseSegment(segment: string, workingDirectory: string | undefined, allowFileLinks: boolean): string {
-  if (!segment.includes('!open') && !segment.includes('!preview')) return segment;
+  if (!segment.includes('(!')) return shortenReportPaths(segment, workingDirectory);
 
   let out = '';
   let index = 0;
@@ -165,6 +202,12 @@ function normalizeProseSegment(segment: string, workingDirectory: string | undef
         }
       }
       if (closeBracket !== -1 && segment[closeBracket + 1] === '(') {
+        const action = /^\(!(?:send|add|ticket)\)/.exec(segment.slice(closeBracket + 1));
+        if (action) {
+          out += plainTextFromMarkdownLabel(segment.slice(index + 1, closeBracket));
+          index = closeBracket + 1 + action[0].length;
+          continue;
+        }
         const closeParen = findBalancedActionClose(segment, closeBracket + 1);
         if (closeParen !== undefined) {
           const rawLabel = segment.slice(index + 1, closeBracket);
@@ -176,7 +219,8 @@ function normalizeProseSegment(segment: string, workingDirectory: string | undef
             if (HTTP_URL_RE.test(candidate)) {
               out += formatUrlReplacement(rawLabel || candidate, plainLabel, candidate);
             } else if (allowFileLinks && resolveExistingFilePath(candidate, workingDirectory)) {
-              out += segment.slice(index, closeParen + 1);
+              out += segment.slice(index, closeBracket + 1)
+                + fileActionSuffix(segment.slice(closeBracket + 1, closeParen + 1), parsed.action, candidate);
             } else {
               out += rawLabel || plainLabel;
             }
@@ -206,7 +250,7 @@ function normalizeProseSegment(segment: string, workingDirectory: string | undef
               if (HTTP_URL_RE.test(candidate)) {
                 out += formatUrlReplacement(codeValue.trim() || candidate, codeValue.trim(), candidate);
               } else if (allowFileLinks && resolveExistingFilePath(candidate, workingDirectory)) {
-                out += `[${escapeMarkdownLinkLabel(codeValue)}]${segment.slice(afterCode, closeParen + 1)}`;
+                out += `[${escapeMarkdownLinkLabel(codeValue)}]${fileActionSuffix(segment.slice(afterCode, closeParen + 1), parsed.action, candidate)}`;
               } else {
                 out += codeValue;
               }
@@ -237,7 +281,7 @@ function normalizeProseSegment(segment: string, workingDirectory: string | undef
           } else if (allowFileLinks && resolveExistingFilePath(candidate, workingDirectory)) {
             const label = precedingToken || path.basename(candidate);
             if (precedingToken) out = out.slice(0, out.length - precedingToken.length);
-            out += `[${escapeMarkdownLinkLabel(label)}]${segment.slice(index, closeParen + 1)}`;
+            out += `[${escapeMarkdownLinkLabel(label)}]${fileActionSuffix(segment.slice(index, closeParen + 1), parsed.action, candidate)}`;
           } else if (!precedingToken && out.endsWith(' ') && /^[,，。；;：:、.!！?？)\]}]/.test(segment.slice(closeParen + 1))) {
             out = out.slice(0, -1);
           }
@@ -251,7 +295,7 @@ function normalizeProseSegment(segment: string, workingDirectory: string | undef
     index += 1;
   }
 
-  return out;
+  return shortenReportPaths(out, workingDirectory);
 }
 
 function transformOutsideFencedCode(
@@ -259,15 +303,15 @@ function transformOutsideFencedCode(
   workingDirectory: string | undefined,
   allowFileLinks: boolean,
 ): string | undefined {
-  if (text === undefined || (!text.includes('!open') && !text.includes('!preview'))) return text;
+  if (!text) return text;
   return text
-    .split(/(```[\s\S]*?(?:```|$))/g)
+    .split(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$))/g)
     .map((part, idx) => (idx % 2 === 1 ? part : normalizeProseSegment(part, workingDirectory, allowFileLinks)))
     .join('');
 }
 
 /**
- * Normalize inline `!open` / `!preview` markers in a background task's report before it enters chat:
+ * Shorten visible paths and flatten action choices in a background task's report before it enters chat:
  * real files stay clickable links, page/URL references become plain text or URLs, non-file labels drop `(!open)`.
  */
 export function normalizeBackgroundTaskReportText(
