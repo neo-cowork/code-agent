@@ -29,10 +29,10 @@ afterEach(async () => {
   await rm(config.root, { recursive: true, force: true });
 });
 
-async function setup() {
+async function setup(exportRole = 'button') {
   const conversationId = 'sample';
   const siteOrigin = 'https://example.org';
-  const click = (name: string) => ({ kind: 'click' as const, role: 'button', region: 'main', name });
+  const click = (name: string) => ({ kind: 'click' as const, role: name === 'Export' ? exportRole : 'button', region: 'main', name });
   const state: DemoState = { state: 'stopped', siteOrigin, recordingId: 'trial123', remainingMs: 0, reason: 'done',
     steps: [{ kind: 'field', name: 'Date', region: 'main', role: 'date', value: '2026-01-01' },
       click('Export'), { kind: 'download', name: 'report.csv' }, click('Send')] };
@@ -47,14 +47,18 @@ async function setup() {
   const payload = { conversationId, draftId };
   document.body.innerHTML = '<main><button aria-label="Export">Export</button><input type="date" aria-label="Date"><button aria-label="Send">Send</button>' +
     '<table><tbody>' + '<tr><td>row</td></tr>'.repeat(9) + '</tbody></table></main>';
+  if (exportRole !== 'button') document.querySelector('button')!.outerHTML =
+    '<div role="tab" aria-label="Export">Export</div>';
   const network = Object.assign(new EventEmitter(), { send: vi.fn(), detach: vi.fn() });
-  const context = Object.assign(new EventEmitter(), { newCDPSession: async () => network });
+  const context = Object.assign(new EventEmitter(), {
+    newCDPSession: async () => network, route: vi.fn(), routeWebSocket: vi.fn(), close: vi.fn(),
+  });
   const abort = vi.fn();
   const fallback = vi.fn();
   let route: (r: Route) => Promise<void>;
   const settings = { rows: 9, origin: siteOrigin, socket: false };
   const page = Object.assign(new EventEmitter(), {
-    context: () => context, url: () => settings.origin + '/moved', isClosed: () => false,
+    goto: vi.fn(), context: () => context, url: () => settings.origin + '/moved', isClosed: () => false,
     route: async (_: string, fn: typeof route) => { route = fn; }, unroute: vi.fn(),
     mouse: { wheel: vi.fn() },
     evaluate: (fn: () => unknown) => Promise.resolve(fn()),
@@ -81,7 +85,13 @@ async function setup() {
       };
     },
   });
-  const browser = { noteUserActivity: vi.fn(), getActiveTab: () => ({ id: 'tab', page }),
+  const isolatedContext = Object.assign(context, { newPage: async () => page });
+  const newContext = vi.fn(async () => isolatedContext);
+  const active = Object.assign(new EventEmitter(), {
+    url: page.url, mouse: page.mouse, isClosed: page.isClosed, evaluate: page.evaluate,
+    viewportSize: () => null, context: () => Object.assign(new EventEmitter(), { browser: () => ({ newContext }) }),
+  });
+  const browser = { noteUserActivity: vi.fn(), getActiveTab: () => ({ id: 'tab', page: active }),
     onSessionChanged: () => () => undefined, getSessionState: () => ({ viewport: { width: 800, height: 600 } }) };
   const adapter = {
     execute: ({ executeProvider }: { executeProvider: (s: AbortSignal, b: typeof browser) => Promise<unknown> }) =>
@@ -92,7 +102,7 @@ async function setup() {
   const run = () => demoRoutes.demoTrial(ctx, payload);
   expect((await run()).error).toBe('DEMO_NO_TAB');
   await service.dispatchUserInput({ conversationId, workspace: config.root, input: { kind: 'wheel', deltaX: 0, deltaY: 1 } });
-  return { run, page, network, settings, abort, fallback, draftId, service, payload, ctx, draft: saved.draft,
+  return { run, page, network, context, newContext, settings, abort, fallback, draftId, service, payload, ctx, draft: saved.draft,
     confirm: () => confirmSkillDraft(draftId), dir: join(getSkillDraftsDir(), draftId) };
 }
 
@@ -111,6 +121,18 @@ it('resolves a moved control, compares fresh rows, intercepts POST and installs 
   expect(JSON.parse(await file('steps.json')).steps).toHaveLength(4);
   expect(await file('SKILL.md')).toContain('disable-model-invocation: true');
   expect(await file('SKILL.md')).toContain('user-invocable: false');
+});
+
+it('matches recorded ARIA tabs and destroys all trial pages after both success and failure', async () => {
+  const { run, context, newContext, settings, page } = await setup('tab');
+  expect((await run()).passed).toBe(true);
+  expect(newContext).toHaveBeenCalledWith(expect.objectContaining({ serviceWorkers: 'block' }));
+  expect(context.route.mock.invocationCallOrder[0]).toBeLessThan(page.goto.mock.invocationCallOrder[0]);
+  expect(context.routeWebSocket.mock.invocationCallOrder[0]).toBeLessThan(page.goto.mock.invocationCallOrder[0]);
+  expect(context.close).toHaveBeenCalledOnce();
+  settings.rows--;
+  expect((await run()).passed).toBe(false);
+  expect(context.close).toHaveBeenCalledTimes(2);
 });
 
 it('stops at duplicate export and invalidates an earlier pass', async () => {

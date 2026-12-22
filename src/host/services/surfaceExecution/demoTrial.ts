@@ -51,7 +51,7 @@ async function until(test: () => boolean | Promise<boolean>) {
   return false;
 }
 
-export async function replayDemo(page: Page, draft: DemoDraft, dir: string, values: string[][],
+export async function replayDemo(active: Page, draft: DemoDraft, dir: string, values: string[][],
   current: () => boolean, progress: (step: number) => void): Promise<DemoTrial> {
   const result: DemoTrial = { passed: false, results: [], intercepted: 0 };
   const week = lastWeek();
@@ -65,6 +65,28 @@ export async function replayDemo(page: Page, draft: DemoDraft, dir: string, valu
       (!Array.isArray(inputs[i]) || inputs[i].length !== targets.length ||
        inputs[i].some(v => typeof v !== 'string' || !v.trim())))) return { ...result, error: 'DEMO_VALUES' };
 
+  // Keep timers, connections, storage and popup lifetimes separate from the
+  // user's tab. Never return a document that ran trial actions to live browsing.
+  const browser = active.context().browser();
+  const sample = new URL(active.url());
+  const refused = { ...result, error: 'DEMO_UNSAFE' as const };
+  if (!browser || sample.username || sample.password || sample.origin !== draft.siteOrigin) return refused;
+  const context = await browser.newContext({
+    serviceWorkers: 'block', acceptDownloads: true, viewport: active.viewportSize(),
+  });
+  try {
+    const page = await context.newPage();
+    return await runSample(page, draft, dir, inputs, result, sample.href,
+      () => current() && !active.isClosed() && active.url() === sample.href, progress, active);
+  } finally {
+    // The context guard remains installed through destruction, even on failure.
+    await context.close();
+  }
+}
+
+async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: string[][],
+  result: DemoTrial, url: string, current: () => boolean, progress: (step: number) => void, active: Page) {
+  const context = page.context();
   let unsafe = false;
   let requests = 0;
   let navigations = 0;
@@ -82,7 +104,7 @@ export async function replayDemo(page: Page, draft: DemoDraft, dir: string, valu
       logger.info(`intercepted method=${method} origin=${origin}`);
       await handler.abort();
     } else {
-      await handler.fallback();
+      await handler.continue();
     }
   };
   async function isolated() {
@@ -162,18 +184,25 @@ export async function replayDemo(page: Page, draft: DemoDraft, dir: string, valu
     return { step, verdict: 'ok' };
   }
 
-  const context = page.context();
-  // Playwright's WebSocket routes cannot be removed individually. Keep the
-  // network block scoped to this page and to this disposable CDP session.
   const network = await context.newCDPSession(page);
   page.on('download', download).on('websocket', stop).on('framenavigated', navigate);
   context.on('page', stop).on('serviceworker', stop);
   try {
+    // Page routing alone misses the initial navigation of a popup.
+    await context.route('**/*', route);
+    await context.routeWebSocket('**/*', socket => {
+      stop();
+      return socket.close();
+    });
     await page.route('**/*', route);
     network.on('Network.webSocketCreated', stop);
     await network.send('Network.enable');
     await network.send('Network.setBlockedURLs', { urls: ['ws://*', 'wss://*'] });
-    if (!await isolated()) return { ...result, error: 'DEMO_UNSAFE' };
+    if (!current() || await active.evaluate(() => !!navigator.serviceWorker?.controller)) {
+      return { ...result, error: 'DEMO_UNSAFE' as const };
+    }
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+    if (!await isolated()) return { ...result, error: 'DEMO_UNSAFE' as const };
     await mkdir(folder);
     for (const [index, row] of draft.steps.entries()) {
       const step = index + 1;
