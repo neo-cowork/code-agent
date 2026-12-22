@@ -62,6 +62,10 @@ const SERVER_TYPES: { value: ServerType; label: string; icon: React.ReactNode }[
   { value: 'http', label: 'HTTP', icon: <Globe className="w-3.5 h-3.5" /> },
 ];
 
+function validArgs(args: unknown = []): boolean {
+  return Array.isArray(args) && args.every((arg) => typeof arg === 'string');
+}
+
 const EMPTY_CONFIG: McpServerConfig = {
   name: '',
   type: 'stdio',
@@ -371,6 +375,16 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
     }
   };
 
+  const parseJsonDraft = useCallback(() => {
+    const parsed = JSON.parse(jsonText) as McpServerConfig;
+    const { args = [] } = parsed;
+    if (!validArgs(args)) {
+      setJsonError(editorText.jsonArgsError);
+      return null;
+    }
+    return { ...parsed, args };
+  }, [jsonText, editorText.jsonArgsError]);
+
   // Switch between form and JSON views
   const handleViewModeChange = useCallback((mode: ViewMode) => {
     if (mode === viewMode) return;
@@ -381,14 +395,15 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
     } else {
       // Parse JSON back to config
       try {
-        const parsed = JSON.parse(jsonText) as McpServerConfig;
+        const parsed = parseJsonDraft();
+        if (!parsed) return;
         setArgsDraft(null);
         setConfig({
           name: config.name,
           type: config.type,
           auth: parsed.auth,
           command: parsed.command || '',
-          args: parsed.args || [],
+          args: parsed.args,
           env: retainSavedSecretReferences(parsed.env, config.env) || {},
           url: parsed.url || '',
           headers: retainSavedSecretReferences(parsed.headers, config.headers) || {},
@@ -401,15 +416,17 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
       }
     }
     setViewMode(mode);
-  }, [viewMode, config, jsonText, configToJson, editorText.jsonError]);
+  }, [viewMode, config, parseJsonDraft, configToJson, editorText.jsonError]);
+
+  const argsValid = config.type !== 'stdio' || validArgs(config.args);
 
   // Validation
   const isValid = useCallback((): boolean => {
-    if (!config.name.trim()) return false;
+    if (!argsValid || !config.name.trim()) return false;
     if (config.type === 'stdio' && !config.command?.trim()) return false;
     if ((config.type === 'sse' || config.type === 'http') && !config.url?.trim()) return false;
     return true;
-  }, [config]);
+  }, [argsValid, config]);
 
   const saveConfig = useCallback(async (nextConfig: McpServerConfig) => {
     const secrets = getMcpServerSaveSecrets(nextConfig);
@@ -433,7 +450,8 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
     // If in JSON mode, parse first
     if (viewMode === 'json') {
       try {
-        const parsed = JSON.parse(jsonText) as McpServerConfig;
+        const parsed = parseJsonDraft();
+        if (!parsed) return;
         const nextConfig: McpServerConfig = {
           name: config.name,
           type: config.type,
@@ -450,9 +468,10 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
         return;
       }
     } else {
-      await saveConfig(config);
+      if (!argsValid) return;
+      await saveConfig(config.type === 'stdio' ? config : { ...config, args: undefined });
     }
-  }, [viewMode, jsonText, config, saveConfig, editorText.jsonSaveError]);
+  }, [viewMode, parseJsonDraft, config, argsValid, saveConfig, editorText.jsonSaveError]);
 
   const handleCancelInstall = useCallback(() => {
     if (installState !== 'installing') return;
@@ -575,6 +594,10 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
           </button>
         </div>
 
+        {viewMode === 'form' && !argsValid && (
+          <p className="text-xs text-badge-danger">{editorText.formArgsError}</p>
+        )}
+
         {/* Form View */}
         {viewMode === 'form' && (
           <div className="space-y-4">
@@ -598,7 +621,7 @@ export const McpServerEditor: React.FC<McpServerEditorProps> = ({
                   </label>
                   <Textarea
                     aria-label={editorText.args}
-                    value={argsDraft ?? (config.args || []).join('\n')}
+                    value={argsDraft ?? (argsValid && config.args ? config.args.join('\n') : '')}
                     onChange={(e) => {
                       const text = e.target.value;
                       setArgsDraft(text);

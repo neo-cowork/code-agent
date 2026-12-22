@@ -7,6 +7,7 @@ import path from 'node:path';
 import { RELEASE_EVIDENCE_PRODUCERS } from './lib/releaseEvidenceRegistry.ts';
 import {
   loadPromptChangePaths,
+  promptReceipt,
   resolveGitHead,
   resolvePromptInputsHash,
   resolvePromptVersion,
@@ -78,22 +79,28 @@ function runStep(root: string, step: typeof STEPS[number]): number {
 
 function parseArgs(argv: string[]): { root: string; output: string } {
   let root = process.cwd();
-  let output = EVIDENCE_PATH;
+  let output: string | undefined;
   for (let index = 0; index < argv.length; index += 1) {
     if (argv[index] === '--root') root = path.resolve(argv[++index] ?? '');
     else if (argv[index] === '--output') output = argv[++index] ?? '';
     else throw new Error(`unknown argument: ${argv[index]}`);
   }
+  if (output === undefined) output = loadPromptChangePaths(root).receipts ? promptReceipt(root) : EVIDENCE_PATH;
   if (!output) throw new Error('--output requires a path');
   return { root, output };
 }
 
 function main(): void {
   const { root, output } = parseArgs(process.argv.slice(2));
+  const managed = loadPromptChangePaths(root).receipts;
+  const initialReceipt = managed ? promptReceipt(root) : undefined;
+  const initialHead = resolveGitHead(root);
+  const inputHash = resolvePromptInputsHash(root, loadPromptChangePaths(root));
   const counts = Object.fromEntries(STEPS.map((step) => [step.name, runStep(root, step)]));
   const scope = loadPromptChangePaths(root);
   const evidence = {
     schemaVersion: 1,
+    ...(initialReceipt && { evaluationKey: path.basename(initialReceipt, '.json') }),
     generatedAt: new Date().toISOString(),
     gitHead: resolveGitHead(root),
     promptVersion: resolvePromptVersion(root, scope.versionFile),
@@ -104,6 +111,9 @@ function main(): void {
       passed: true,
     }])),
   };
+  if ((managed && initialReceipt !== promptReceipt(root)) || evidence.gitHead !== initialHead || evidence.promptInputsHash !== inputHash) {
+    throw new Error('prompt inputs or HEAD moved during evaluation');
+  }
   const outputPath = path.resolve(root, output);
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   const temporaryPath = `${outputPath}.${process.pid}.tmp`;

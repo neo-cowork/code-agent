@@ -114,6 +114,22 @@ describe('incomplete cron runs', () => {
     expect(screen.getByTestId('cron-execution-incomplete-reason').textContent).toBe(reason);
   });
 
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['a string', 'corrupt'],
+  ])('renders an incomplete row whose stored result is %s', (_label, result) => {
+    const run = execution({ status: 'incomplete', error: 'cron_not_done', result });
+    render(<>
+      <CronExecutionList executions={[run]} selectedExecutionId={null} onSelectExecution={() => undefined} />
+      <CronExecutionDetail execution={run} />
+    </>);
+    const badges = screen.getAllByText('未完成');
+    expect(badges).toHaveLength(2);
+    for (const badge of badges) expect(badge.className).toContain('text-badge-warning');
+    expect(screen.queryByTestId('cron-execution-incomplete-reason')).toBeNull();
+  });
+
   it('shows the incomplete badge and reason in the inbox', async () => {
     const reason = '还没有选择工作文件夹。';
     listPendingReview.mockResolvedValue([makeRecord({
@@ -216,6 +232,19 @@ describe('CronExecutionDetail 需处理徽章与重跑', () => {
     await waitFor(() => {
       expect(triggerJob).toHaveBeenCalledWith('job-1');
     });
+  });
+
+  it('keeps the denial reason and retry action when settlement records cron_not_done', async () => {
+    const triggerJob = vi.fn().mockResolvedValue(null);
+    useCronStore.setState({ triggerJob });
+    render(<CronExecutionDetail execution={execution({
+      status: 'incomplete', error: 'cron_not_done',
+      result: { sessionId: 's', permissionDenied: DENIED_MARKER, digest: { notDone: true } },
+    })} />);
+    expect(screen.getByTestId('cron-exec-detail-permission-denied').textContent).toBe('需处理');
+    expect(screen.getByTestId('cron-permission-denied-sentence').textContent).toContain('等批准超时');
+    fireEvent.click(screen.getByTestId('cron-permission-denied-rerun'));
+    await waitFor(() => expect(triggerJob).toHaveBeenCalledWith('job-1'));
   });
 
   it('denied-no-output detail shows the same amber verdict and user-denial reason in English', () => {
