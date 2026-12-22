@@ -647,7 +647,12 @@ function hasNoneProducedProducingPremise(messages: readonly Message[], nudgeMana
 const CONTENT_READ_TOOLS = new Set(['read', 'read_file', 'file_read', 'readdocument', 'read_docx', 'read_pdf', 'read_xlsx']);
 const CONTENT_READ_COMMAND = /\b(?:cat|head|tail|less|more|bat|sed|awk|grep|rg|jq|wc|nl|strings|pandoc|textutil)\b/;
 
-/** 本轮成功读过这个文件的内容：Read 类工具的参数点了它，或 cat / head 这类读内容的命令点了它。列目录、ls、find 不算读过。 */
+/** 命令行照 shell 的规矩切成词：引号里的空格、反斜杠转义的空格都留在词里（cat "sales data.csv"、head sales\\ data.csv）。 */
+function shellWords(command: string): string[] {
+  return [...command.matchAll(/(?:[^\s"'`\\=<>|;&]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g)].map((word) => word[0].replace(/\\(.)|["']/g, '$1'));
+}
+
+/** 本轮成功读过这个文件的内容：Read 类工具的路径参数就是它，或 cat / head 这类读内容的命令里有一个词是它。列目录、ls、find 不算读过。 */
 function runReadFileContent(messages: readonly Message[], claimed: string): boolean {
   const name = normalizeNfc(claimed).split(/[\\/]/).pop() ?? '';
   const active = currentMessages(messages);
@@ -655,13 +660,16 @@ function runReadFileContent(messages: readonly Message[], claimed: string): bool
   return name.length > 0 && active.some((message) => (message.toolCalls ?? []).some((call) => {
     const tool = call.name.toLowerCase();
     if (!succeeded.has(call.id) || !(tool === 'bash' || CONTENT_READ_TOOLS.has(tool))) return false;
-    // 参数里以空白、引号隔开的某一段正好是这个文件（「本周周报.md」不算读过「周报.md」）。
-    return Object.values(call.arguments ?? {}).some((value) => typeof value === 'string' && (tool !== 'bash' || CONTENT_READ_COMMAND.test(value))
-      && normalizeNfc(value).split(/[\s"'`=<>|;&]+/).some((part) => part.split(/[\\/]/).pop() === name));
+    // 整个路径参数（文件名可以带空格）或命令里的一个词，文件名正好相等（「本周周报.md」不算读过「周报.md」）。
+    return Object.values(call.arguments ?? {}).some((value) => typeof value === 'string'
+      && (tool !== 'bash' ? [normalizeNfc(value).trim()] : CONTENT_READ_COMMAND.test(value) ? shellWords(normalizeNfc(value)) : [])
+        .some((part) => part.split(/[\\/]/).pop() === name));
   }));
 }
 
 const NO_FILES: ReadonlySet<string> = new Set();
+/** 引号里的一段（原样留下），或不带引号、以扩展名结尾的一段。 */
+const GLUED_FILE_NAME = /([`"'「『][^`"'」』\n]*[`"'」』])|[^\s，。；,;`"'「『」』（）()[\]]+\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/g;
 
 /**
  * 整轮没有新产出时的交付候选（FB-3640）。看的是本轮的账，不看回复用了哪个动词：
@@ -691,22 +699,23 @@ function presentedStaleFiles(
     }
   };
   const fresh = (raw: string, recorded: boolean): boolean => onDiskFile(raw, (mtimeMs) => recorded || mtimeMs >= turn.since);
-  // 「新周报在周报.md」：没有引号也没有空格时，抽出来的是连着前文的一段；盘上没有它，就取盘上有的最长后缀。
-  const onDisk = (raw: string): string => {
-    if (/[\\/]/.test(raw) || existsSync(normalizeDeliverablePath(raw, input.workingDirectory))) return raw;
+  // 「新周报在周报.md」：没有引号也没有空格时，文件名连着前文。盘上没有这一整段、却有它的某个后缀时，那个后缀才是文件：
+  // 在它前面补一个空格再读，前文（新周报在）才留得下来，供判断回复是不是把它叫成了新的。带引号的、带路径的不动。
+  const reply = input.finalText.replace(GLUED_FILE_NAME, (raw: string, quoted?: string) => {
+    if (quoted || /[\\/]/.test(raw) || existsSync(normalizeDeliverablePath(raw, input.workingDirectory))) return raw;
     for (let from = 1; from < raw.length - 2; from += 1) {
-      if (existsSync(normalizeDeliverablePath(raw.slice(from), input.workingDirectory))) return raw.slice(from);
+      if (existsSync(normalizeDeliverablePath(raw.slice(from), input.workingDirectory))) return `${raw.slice(0, from)} ${raw.slice(from)}`;
     }
     return raw;
-  };
-  const presented = [...new Set(extractClaimedDeliverablePaths(input.finalText, 'presented', spared, turn.nouns).map(onDisk))];
+  });
+  const presented = extractClaimedDeliverablePaths(reply, 'presented', spared, turn.nouns);
   const ledger = typeof input.nudgeManager?.getModifiedFilesSince === 'function' ? input.nudgeManager.getModifiedFilesSince(turn.since) : [];
   if ([...ledger, ...runTouchedPathValues(input.messages, undefined, [], true)].some((raw) => fresh(raw, true))
     || [...presented, ...claimedPaths, ...collectProducedPathsThisRun(input)].some((raw) => fresh(raw, false))) {
     spared?.clear();
     return NO_FILES;
   }
-  const results = new Set(extractClaimedDeliverablePaths(input.finalText, 'result', undefined, turn.nouns).map(onDisk));
+  const results = new Set(extractClaimedDeliverablePaths(reply, 'result', undefined, turn.nouns));
   // 只收盘上非空的旧文件；不存在或 0 字节的仍归「要的文件没产出」那一支核对。
   return new Set(presented.filter((path) => onDiskFile(path)).filter((path) => {
     const reason = results.has(path) ? undefined
@@ -820,6 +829,7 @@ export async function checkDeliverablesOnDisk(
   let completed: Set<string> | undefined;
   let mentioned: Set<string> | undefined;
   let presented: ReadonlySet<string> | undefined;
+  const spared = new Map<string, string>();
   let writes: Set<string> | undefined;
   let readbackBytes = 0;
   // written 来源的文件可能已被后续脚本删掉/为空：静默跳过，也不进返回的 claims 账。
@@ -858,14 +868,15 @@ export async function checkDeliverablesOnDisk(
         .map((path) => normalizeDeliverablePath(path, workingDirectory)));
       const stem = (claim.claimed.split(/[\\/]/).pop() ?? '').replace(/\.[A-Za-z0-9]{1,8}$/, '');
       mentioned ??= new Set(extractClaimedDeliverablePaths(reply, 'mentioned', notStated));
-      presented ??= presentedStaleFiles({ messages, workingDirectory, finalText: reply, nudgeManager: options?.nudgeManager }, claims.map((item) => item.resolved));
-      const statedAsNew = claim.source === 'declared' || completed.has(claim.claimed)
-        || (stated.has(claim.claimed) && stem.length > 1 && turn.text.includes(stem))
-        || (mentioned.has(claim.claimed) && namesOutputFile(turn.text, claim.claimed))
-        || presented.has(claim.claimed);
+      presented ??= presentedStaleFiles({ messages, workingDirectory, finalText: reply, nudgeManager: options?.nudgeManager }, claims.map((item) => item.resolved), spared);
+      // 整轮没有新产出时，只在问话或打算里出现的文件（要保存到 x 吗？、我会把周报写到 x）不算回复说本轮产出了它。
+      const tentative = ['question', 'proposal'].includes(spared.get(claim.claimed) ?? '') ? spared.get(claim.claimed) : undefined;
+      const statedAsNew = claim.source === 'declared' || completed.has(claim.claimed) || presented.has(claim.claimed)
+        || (!tentative && ((stated.has(claim.claimed) && stem.length > 1 && turn.text.includes(stem))
+          || (mentioned.has(claim.claimed) && namesOutputFile(turn.text, claim.claimed))));
       const accepted = !turn.production ? 'request_not_production'
         : writes.has(claim.resolved) ? 'written_this_turn'
-          : statedAsNew ? undefined : notStated.get(claim.claimed) ?? (stated.has(claim.claimed) ? 'file_not_requested' : 'input_file');
+          : statedAsNew ? undefined : tentative ?? notStated.get(claim.claimed) ?? (stated.has(claim.claimed) ? 'file_not_requested' : 'input_file');
       if (!accepted) {
         // 格式名只在请求认出的格式就是这个文件的扩展名时才写；别的文件写「文件」，免得把补轮指到另一个格式上。
         const format = requestedDeliverableFormat(messages);

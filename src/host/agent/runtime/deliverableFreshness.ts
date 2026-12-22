@@ -234,14 +234,19 @@ function namedAsResult(head: string, tail: string, nouns: readonly string[]): bo
 
 /**
  * 读回复里的一句（asked：这一句以问号结尾；nouns：请求里要的文档名）。
- * 有声称动词或完成说法的句子照 readClaimClause 读，一字不改。只是提到文件的句子先去掉材料文件，
+ * 有声称动词或完成说法的句子照 readClaimClause 读；其中没有完成口吻的，问话和打算不算在交付。只是提到文件的句子先去掉材料文件，
  * 再看是不是说原来就有、没做成、举例起名、打算或问话；问话里把文件叫成成品或指给用户看、又不是在问要不要写的（新周报在 x 可以吗？）不算问话。
  * result：这一句是完成说法，或把剩下的文件叫成了新的 / 请求要的那份（namedAsResult）。
  */
 export function readPresentedClause(sentence: string, claimVerb: RegExp, asked: boolean, nouns: readonly string[]): { output: string; exempt?: string; result: boolean } {
   const claim = readClaimClause(sentence, claimVerb);
-  if (claim.claim) return { output: claim.output, exempt: claim.exempt, result: true };
   const files = new RegExp(FILE, 'g');
+  if (claim.claim) {
+    // 没有完成口吻的「保存到 x」不一定是在交付：问话（要保存到 x 吗？）和打算（我会把周报写到 x）不是。
+    const before = sentence.split(files, 1)[0].replace(/[`"'「『《[（(\s]+$/, '');
+    const exempt = claim.exempt ?? (claim.completed ? undefined : asked ? 'question' : PROPOSAL.test(before) ? 'proposal' : undefined);
+    return { output: claim.output, exempt, result: true };
+  }
   const fresh = NEW.test(claim.output.replace(files, ' '));
   const output = fresh ? claim.output : claim.output.replace(MATERIAL_BEFORE, ' ').replace(MATERIAL_AFTER, ' ');
   const [first = '', after = ''] = output.split(files);

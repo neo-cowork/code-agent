@@ -1410,6 +1410,68 @@ describe('production requests need a file written this turn (FB-3640)', () => {
     expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: 'sales.csv' } }]);
   });
 
+  // 文件名连着前文、没有空格和引号：先认出盘上真正的文件，前文才看得出回复是不是把它叫成了新的。
+  it('flags the unchanged report read this turn when the reply names it as the new one without a space or quotes', async () => {
+    const glued = '新周报在周报.md';
+    const first = await run(plainRequest, glued, [readReport]);
+    expect(first.action).toBe('repair');
+    expect(first.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+    const settled = await run(plainRequest, glued, [readReport], { repairsUsed: 1 });
+    if (settled.action !== 'pass') throw new Error('expected settled delivery');
+    expect(settled.content).toContain('交付尚未完成。');
+    expect(settled.content).not.toContain(glued);
+    expect(readFileSync(report, 'utf8')).toBe(oldReport);
+    const rewritten = await run(plainRequest, glued, [readReport], { old: [], fresh: ['周报.md'] });
+    if (rewritten.action !== 'pass') throw new Error('expected the rewritten report to pass');
+    expect(rewritten.missing).toEqual([]);
+    expect(rewritten.content).toBe(glued);
+  });
+
+  it('passes a plain mention of the report read this turn when its name runs into the words before it', async () => {
+    const result = await run(plainRequest, '我看了周报.md，里面是三段式。', [readReport]);
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+  });
+
+  // 文件名带空格：Read 的路径参数整个比，命令行照 shell 的规矩切词。
+  it.each<[string, Extra]>([
+    ['a Read of the file', { name: 'Read', arguments: { file_path: 'sales data.csv' }, output: '1\tdate,amount' }],
+    ['cat with the name quoted', { name: 'Bash', arguments: { command: 'cat "sales data.csv"' }, output: 'date,amount' }],
+    ['head with the space escaped', { name: 'Bash', arguments: { command: 'head -5 ./sales\\ data.csv' }, output: 'date,amount' }],
+  ])('takes %s as having read a file whose name has a space', async (_label, call) => {
+    const finalText = '请查看 `sales data.csv`，确认日期后我再生成周报';
+    const result = await run(plainRequest, finalText, [call], { old: ['周报.md', 'sales data.csv', 'data.csv'] });
+    if (result.action !== 'pass') throw new Error(`expected pass, got a repair for ${result.missing.map((item) => item.claim.claimed).join(', ')}`);
+    expect(result.content).toBe(finalText);
+  });
+
+  it('does not take reading "sales data.csv" as having read data.csv', async () => {
+    const result = await run(plainRequest, '请查看 `data.csv`，确认日期后我再生成周报',
+      [{ name: 'Bash', arguments: { command: 'cat "sales data.csv"' }, output: 'date,amount' }], { old: ['周报.md', 'sales data.csv', 'data.csv'] });
+    expect(result.action).toBe('repair');
+    expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: 'data.csv' } }]);
+  });
+
+  // 带着「保存到」的问话和打算不是在交付；一句已经做完的话加个问号仍然是。
+  it.each([
+    '要保存到 `周报.md` 吗？', '需要我把新周报保存到 `周报.md` 吗？', '是否保存到 `周报.md`？',
+    '我会把新周报写到 `周报.md`，先确认一下日期范围。', '接下来我将把周报保存到 `周报.md`。',
+  ].flatMap((finalText) => listingRuns.map(([label, listing]) => [finalText, label, listing] as const)))(
+    'passes a question or a plan that carries a save verb: %s (%s)',
+    async (finalText, _label, listing) => {
+      const result = await run(plainRequest, finalText, [listing]);
+      if (result.action !== 'pass') throw new Error(`expected pass, got a repair for ${result.missing.map((item) => item.claim.claimed).join(', ')}`);
+      expect(result.missing).toEqual([]);
+      expect(result.content).toBe(finalText);
+    },
+  );
+
+  it.each(listingRuns)('still flags a finished save that ends in a question mark (%s)', async (_label, listing) => {
+    const result = await run(plainRequest, '新周报已经保存到 `周报.md` 了吗？', [listing]);
+    expect(result.action).toBe('repair');
+    expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '周报.md' } }]);
+  });
+
   it.each(listingRuns)('does not take a directory listing as having read the file (%s)', async (_label, listing) => {
     const result = await run(plainRequest, '`周报.md` 分三段：概览、明细、风险。', [listing]);
     expect(result.action).toBe('repair');
