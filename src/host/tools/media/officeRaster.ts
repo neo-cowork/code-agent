@@ -5,6 +5,9 @@
 // External binaries are invoked with execFile argument arrays (no shell).
 // ============================================================================
 
+import { MAC_FONT_CONFIGS } from '../../../shared/constants/presentationPreview';
+import { pathToFileURL } from 'node:url';
+import { tmpdir } from 'node:os';
 import * as fs from 'fs';
 import * as path from 'path';
 import { execFile, execFileSync } from 'child_process';
@@ -17,7 +20,7 @@ import { findLibreOfficePath, getLibreOfficeCandidates } from '../../runtime/lib
 function execFileAsync(
   file: string,
   args: string[],
-  options: { timeout: number; encoding: BufferEncoding; signal?: AbortSignal },
+  options: { env?: NodeJS.ProcessEnv; timeout: number; encoding: BufferEncoding; signal?: AbortSignal },
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(file, args, options, (err, stdout) => {
@@ -120,15 +123,24 @@ export async function convertOfficeToPdf(inputPath: string, pdfDir: string, sign
     fs.mkdirSync(pdfDir, { recursive: true });
   }
   const soffice = getLibreOfficePath();
+  const fontConfig = process.platform === 'darwin' && !process.env.FONTCONFIG_FILE
+    ? MAC_FONT_CONFIGS.find((file) => fs.existsSync(file)) : undefined;
+  // A running GUI instance would handle the conversion with its own font environment.
+  const profile = await fs.promises.mkdtemp(path.join(tmpdir(), 'neo-office-'));
   try {
     await execFileAsync(
       soffice,
-      ['--headless', '--convert-to', 'pdf', '--outdir', pdfDir, inputPath],
-      { timeout: CONVERT_TIMEOUTS.PDF_CONVERT, encoding: 'utf8', signal },
+      [`-env:UserInstallation=${pathToFileURL(profile).href}`, '--headless', '--convert-to', 'pdf', '--outdir', pdfDir, inputPath],
+      {
+        timeout: CONVERT_TIMEOUTS.PDF_CONVERT, encoding: 'utf8', signal,
+        env: fontConfig ? { ...process.env, FONTCONFIG_FILE: fontConfig } : process.env,
+      },
     );
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     throw new Error(`LibreOffice conversion failed: ${message}`, { cause: err });
+  } finally {
+    await fs.promises.rm(profile, { recursive: true, force: true });
   }
 
   const baseName = path.basename(inputPath, path.extname(inputPath));
