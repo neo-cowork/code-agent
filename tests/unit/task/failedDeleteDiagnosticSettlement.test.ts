@@ -607,6 +607,27 @@ describe('a web run moved to background whose delete program reported a failure'
     }
   });
 
+  it.each([false, true])('self-report not deleted: redirected quoted spreadsheet, later removal=%s', async (removed) => {
+    const name = '~$预算[1].xlsx';
+    const target = join(workspace, name);
+    await writeFile(target, 'old');
+    const row = await runWeb("rm '~$预算[1].xlsx' 2>/dev/null", blocked, removed ? () => rm(target) : undefined, '没删掉，文件还在原处。');
+    expect(existsSync(target)).toBe(!removed);
+    if (removed) {
+      expectCompleted(row);
+    } else {
+      await expectIncomplete(row, target);
+      expect(deleteIncompleteRetryTargets(row?.leftoverPaths, workspace)).toBe(name);
+    }
+  });
+
+  it('redirected rm excludes expansions even when their spellings exist on disk', async () => {
+    for (const name of [bracket, '$cache', '~', '{a,b}', 'err.log']) await writeFile(join(workspace, name), 'keep');
+    const row = await runWeb(`rm 'report[1].csv' "$cache" ~ {a,b} 2>err.log`, blocked);
+    await expectIncomplete(row, join(workspace, bracket));
+    expect(deleteIncompleteRetryTargets(row?.leftoverPaths, workspace)).toBe(bracket);
+  });
+
   const redirected = [
     "rm 'report[1].csv' 2>/dev/null",
     "rm 'report[1].csv' 2>&1",

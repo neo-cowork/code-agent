@@ -82,7 +82,7 @@ interface ShellWord {
 }
 
 interface ShellSyntax {
-  globOffsets: number[];
+  expansionOffsets: number[];
   firstOperator?: string;
 }
 
@@ -121,6 +121,7 @@ function shellWords(command: string, words: ShellWord[] = [], syntax?: ShellSynt
       continue;
     }
     if (quote) {
+      if (quote === '"' && /[$`]/.test(char)) syntax?.expansionOffsets.push(index);
       if (char === quote) quote = undefined;
       else literal(quote === '"' && char === '\\' && /[$`"\\]/.test(command[index + 1] ?? '') ? command[++index] : char);
       continue;
@@ -142,10 +143,8 @@ function shellWords(command: string, words: ShellWord[] = [], syntax?: ShellSynt
     if (char === "'" || char === '"') quote = char;
     else if (char === '\\') literal(command[++index] ?? '');
     else {
-      if (/[*?[]/.test(char)) {
-        glob = true;
-        syntax?.globOffsets.push(index);
-      }
+      if (/[*?[]/.test(char)) glob = true;
+      if (/[*?[$`{}]/.test(char) || (char === '~' && !value)) syntax?.expansionOffsets.push(index);
       value += char;
       pattern += char;
     }
@@ -162,18 +161,20 @@ function refusedLiteralRmTargets(command: string, cwd: string, result: ToolResul
   const [first] = parsed.segments;
   if (parsed.parsingFailed || !first || !['rm', '/bin/rm', '/usr/bin/rm'].includes(first.words[0])) return [];
   // Only the parser's leading argv can name targets. Redirects (including fd numbers)
-  // can occur between operands. Mask unquoted glob characters and compare by argv
+  // can occur between operands. Mask potential expansions and compare by argv
   // position so even a redirect with the same spelling cannot supply an operand's quoting.
-  const syntax: ShellSyntax = { globOffsets: [] };
+  const syntax: ShellSyntax = { expansionOffsets: [] };
   const typed = shellWords(command, [], syntax);
   // A descriptor duplication consumes words but adds no file to redirects or reads.
   const redirected = first.redirects.length || first.reads.length || syntax.firstOperator === '<' || syntax.firstOperator === '>';
   if (!redirected && first.words.some((value, i) => typed[i]?.value !== value)) return [];
-  const { globOffsets } = syntax;
+  const { expansionOffsets } = syntax;
   let words = first.words;
-  if (globOffsets.length) {
+  if (expansionOffsets.length) {
     const masked = command.split('');
-    for (const offset of globOffsets) masked[offset] = 'x';
+    for (const offset of expansionOffsets) {
+      if (redirected || /[*?[]/.test(command[offset])) masked[offset] = 'x';
+    }
     const comparison = parseShellCommand(masked.join(''));
     const literal = comparison.segments[0]?.words;
     if (comparison.parsingFailed || literal?.length !== words.length) return [];
@@ -182,7 +183,7 @@ function refusedLiteralRmTargets(command: string, cwd: string, result: ToolResul
   const endOptions = first.words[1] === '--';
   const operands = words.slice(endOptions ? 2 : 1);
   if (!redirected && !operands.some(value => value.includes('['))) return [];
-  return operands.filter(value => value && (!value.startsWith('-') || endOptions) && !/^~|[$`{}]/.test(value))
+  return operands.filter(value => value && (!value.startsWith('-') || endOptions) && (redirected || !/^~|[$`{}]/.test(value)))
     .map(value => path.resolve(cwd, value));
 }
 
