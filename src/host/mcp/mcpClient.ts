@@ -94,6 +94,7 @@ import {
 } from './mcpErrors';
 import { classifyMcpToolReplaySafety } from './mcpToolSafety';
 import { resolveServerConfigSecrets } from './mcpSecretResolver';
+import { supportsBrowserSignIn, throwIfWpsPersonalSignInRequired } from './wpsPersonalSignIn';
 import { processBatched } from './mcpSearchUtils';
 import { discoverLazyMcpServersForSearch, type McpLazySearchClient } from './mcpLazySearch';
 import { McpIdleReaper, type McpIdleReapingOptions } from './mcpIdleReaper';
@@ -1037,8 +1038,8 @@ export class MCPClient extends EventEmitter {
 
     try {
       // 429：同一 client 上等 Retry-After 后重打（不 reconnect）；预算耗尽才回落到既有连接中断分类。
-      const invokeTool = () => this.registry.callExternalTool(toolCallId, serverName, toolName, args, client,
-        { timeoutMs, abortSignal, sessionId, privatePayload, ...(app ? { app } : {}) });
+      const invokeTool = async () => throwIfWpsPersonalSignInRequired(this.serverConfigs.get(serverName), await this.registry.callExternalTool(
+        toolCallId, serverName, toolName, args, client, { timeoutMs, abortSignal, sessionId, privatePayload, ...(app ? { app } : {}) }));
       let result = singleDelivery
         ? await invokeTool()
         : await callMcpToolWithRateLimitRetry(serverName, invokeTool, { signal: abortSignal });
@@ -1140,9 +1141,9 @@ export class MCPClient extends EventEmitter {
   // Resource Operations (delegated to registry)
   // --------------------------------------------------------------------------
 
+  /** 能在浏览器里重新登录的连接器（OAuth 或 WPS 个人账号）；API Key / Bearer / stdio 不算。 */
   private isOAuthServer(serverName: string): boolean {
-    const config = this.getServerState(serverName)?.config;
-    return !!config && isHttpStreamableConfig(config) && config.auth === 'oauth';
+    return supportsBrowserSignIn(this.getServerState(serverName)?.config);
   }
 
   getResources(): MCPResource[] {

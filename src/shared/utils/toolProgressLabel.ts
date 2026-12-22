@@ -5,14 +5,15 @@
 // 也不输出 tool_running 这类内部阶段词。host（toolBatchLabel）与 renderer 共用。
 // ============================================================================
 
+import { checkingZh, progressZh } from '../i18n/toolProgress';
 import { findConnectorToolMetadata, isMcpToolName } from '../contract/workbenchTools';
 import { catalogConnectorToolPhrase } from './catalogConnectorToolLabel';
-import { toolUserLabel } from './toolUserLabel';
+import { resolveToolUserLabel } from './toolUserLabel';
 
 type Locale = 'zh' | 'en';
 
-const WORKING_ZH = '正在执行操作';
-const WORKING_EN = 'Working on it';
+const working = { zh: '正在执行操作', en: 'Working on it' };
+const usingExternalTool = { zh: '正在使用外部工具', en: 'Using an external tool' };
 
 // 连接器写动作（en 为不定式短语，如 "create an event"）→ 进行时首词
 const EN_GERUNDS: Record<string, string> = {
@@ -40,14 +41,14 @@ const EN_PROGRESS_BY_LABEL: Record<string, string> = {
 
 export function toolProgressLabel(toolName: string | undefined, locale: Locale): string {
   const en = locale === 'en';
-  const fallback = en ? WORKING_EN : WORKING_ZH;
+  const fallback = working[locale];
   const name = (toolName ?? '').trim();
   if (!name) return fallback;
 
   const connector = findConnectorToolMetadata(name);
   if (connector) {
-    if (!connector.action) return en ? `Checking ${connector.connectorNameEn}` : `正在查看${connector.connectorName}`;
-    if (!en) return `正在${connector.action.zh}`;
+    if (!connector.action) return en ? `Checking ${connector.connectorNameEn}` : checkingZh(connector.connectorName);
+    if (!en) return progressZh(connector.action.zh);
     const [verb, ...rest] = connector.action.en.split(' ');
     const gerund = EN_GERUNDS[verb];
     return gerund ? [gerund, ...rest].join(' ') : fallback;
@@ -55,9 +56,10 @@ export function toolProgressLabel(toolName: string | undefined, locale: Locale):
 
   const catalog = catalogConnectorToolPhrase(name, locale, 'progressive');
   if (catalog) return catalog;
-  if (isMcpToolName(name)) return en ? 'Using an external tool' : '正在使用外部工具';
+  if (isMcpToolName(name)) return usingExternalTool[locale];
 
-  const label = toolUserLabel(name, locale);
+  const label = resolveToolUserLabel(name, locale);
+  if (label === undefined) return fallback;
   if (en) return EN_PROGRESS_BY_LABEL[label] ?? fallback;
-  return label === '操作' ? fallback : `正在${label}`;
+  return progressZh(label);
 }

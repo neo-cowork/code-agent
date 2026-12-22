@@ -75,6 +75,7 @@ import { localizeMcpCatalog, translateCatalogText } from '../../../../utils/cata
 import { COMPUTER_USE_SERVER_IDS, getMcpServiceName } from '../../../../utils/getRegisteredServiceName';
 import { useConnectorCardFocus, getConnectorFocusBannerText } from '../../../../hooks/useConnectorCardFocus';
 import { useConnectorInChat } from '../../../../hooks/useConnectorInChat';
+import { useRevealAddedConnector } from '../../../../hooks/useRevealAddedConnector';
 import { ConfirmDialog } from '../../../composites/ConfirmDialog';
 import { ConnectorLogo } from '../../connectors/ConnectorLogo';
 
@@ -111,7 +112,6 @@ export const MCPSettings: React.FC = () => {
   const {
     status: mcpStatus,
     isLoading,
-    reload: reloadMcpStatus,
   } = useMcpStatus();
   const { mcpServers: registryMcpServers } = useWorkbenchCapabilityRegistry();
   const { history } = useWorkbenchInsights();
@@ -142,6 +142,8 @@ export const MCPSettings: React.FC = () => {
     ...server,
     label: getServiceName(server.id),
   })), [getServiceName, registryMcpServers]);
+
+  const revealAddedConnector = useRevealAddedConnector(mcpServers.map((server) => server.id));
 
   // 加载云端 MCP 推荐目录（失败时保持内置兜底）
   useEffect(() => {
@@ -233,7 +235,7 @@ export const MCPSettings: React.FC = () => {
       const result = await window.domainAPI?.invoke(IPC_DOMAINS.MCP, 'refreshFromCloud');
       if (result?.success) {
         setMessage({ type: 'success', text: mcpText.toast.refreshSuccess });
-        await reloadMcpStatus();
+        requestMcpStatusReload();
       } else {
         setMessage({ type: 'error', text: result?.error?.message || mcpText.toast.refreshFailed });
       }
@@ -259,9 +261,11 @@ export const MCPSettings: React.FC = () => {
       if (result?.success) {
         setMessage({
           type: 'success',
-          text: `${mcpText.toast.addServerSuccessPrefix}${config.name}${mcpText.toast.addServerSuccessSuffix}`,
+          text: `${mcpText.toast.addServerSuccessPrefix}${getServiceName(config.name)}${mcpText.toast.addServerSuccessSuffix}`,
         });
-        await reloadMcpStatus();
+        // Every reader of the connector list, not only this page's own status: the cards come from another one.
+        requestMcpStatusReload();
+        revealAddedConnector(config.name);
         return 'success';
       } else if (result?.error?.code === 'CANCELLED') {
         return 'cancelled';
@@ -274,7 +278,7 @@ export const MCPSettings: React.FC = () => {
       setMessage({ type: 'error', text: mcpText.toast.addServerFailed });
       return 'error';
     }
-  }, [mcpText, reloadMcpStatus]);
+  }, [getServiceName, mcpText, revealAddedConnector]);
 
   // ---- 发现连接：推荐 MCP 的两类动作 ----
 

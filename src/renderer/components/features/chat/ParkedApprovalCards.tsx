@@ -60,7 +60,7 @@ function ParkedApprovalCard({ item }: { item: ParkedApprovalInboxItem }) {
       className="mx-auto mb-2 w-full max-w-3xl rounded-lg border border-badge-warning/60 bg-surface p-3 text-sm"
     >
       <div className="mb-2 font-medium text-zinc-200">
-        {approvalMcpLabel(item.tool) ?? formatApprovalText(humanizeToolStep(
+        {approvalMcpLabel(item.tool, t.receiptPresentation.humanToolLabels) ?? formatApprovalText(humanizeToolStep(
           item.tool,
           item.displayAction ? { description: item.displayAction, command: item.commandPreview ?? item.argsPreview } : undefined,
           t,

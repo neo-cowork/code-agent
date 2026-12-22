@@ -122,19 +122,6 @@ const PROVIDER_ICON_IMAGE_MAX_DATA_URL_LENGTH = Math.ceil(PROVIDER_ICON_IMAGE_MA
 const PROVIDER_ICON_IMAGE_MIME_PATTERN = /^data:image\/(?:png|jpe?g|webp|gif|svg\+xml);base64,([a-z0-9+/=\s]+)$/i;
 const PROVIDER_ICON_ASSET_URI_PATTERN = /^provider-icon:\/\/local\/([a-z0-9][a-z0-9._-]{0,127})$/i;
 
-export const MODEL_CAPABILITY_OPTIONS: Array<{ id: ModelCapability; label: string }> = [
-  { id: 'general', label: '通用' },
-  { id: 'code', label: '代码' },
-  { id: 'reasoning', label: '推理' },
-  { id: 'vision', label: '视觉' },
-  { id: 'fast', label: '快速' },
-  { id: 'longContext', label: '长上下文' },
-  { id: 'search', label: '搜索' },
-  { id: 'imageGen', label: '生图' },
-  { id: 'videoGen', label: '生视频' },
-  { id: 'musicGen', label: '生音乐' },
-];
-
 export function isRuntimeProviderConfigured(
   providerId: ModelProvider,
   providerConfig?: Partial<ModelProviderSettings> | null,
