@@ -1,7 +1,16 @@
 import type { AgentEvent } from '../../shared/contract';
 import { HostReasonCode } from '../../shared/contract/permission';
 import { DECLINED_COMMAND_RECEIPT } from '../../shared/i18n/sessionTaskClosingCopy';
+import { getModelErrorStatus } from '../../shared/modelErrorDiagnostics';
+import {
+  getModelAuthFailureMarker,
+  getModelQuotaFailureMarker,
+  getModelUnavailableMarker,
+  getModelUsageLimitFailureMarker,
+} from '../model/errorClassifier';
+import { isPostDenialReceiptError } from '../model/postDenialReceiptError';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
+import { getProjectSourceTrustFailureMarker } from '../services/project/projectSourceTrustError';
 import { isBashToolName } from '../tools/toolNames';
 import type { resolveBackgroundRunCompletion } from './backgroundRunFinish';
 
@@ -42,14 +51,30 @@ export class BackgroundDenialTimeout {
         && reason?.code === HostReasonCode.PermissionDeniedByUser);
     } else if (event.type === 'error' && !event.data.parentToolUseId
       && (!event.data.code || event.data.code === 'RUN_FAILED')) {
-      return Boolean(this.resolve(event.data.message));
+      const details = event.data.details as { httpStatus?: unknown } | undefined;
+      const httpStatus = typeof details?.httpStatus === 'number' ? details.httpStatus : undefined;
+      const hasFailureMarker = Boolean((event.data as { failure?: unknown }).failure);
+      if (!event.data.code && !hasFailureMarker && this.receipt) return true;
+      return Boolean(this.resolveError(event.data.message, httpStatus, hasFailureMarker));
     }
     return false;
   }
 
-  resolve(message?: string): Completion | undefined {
-    if (message === undefined) return this.receipt;
-    if (!this.denied || !/\bfirst-byte timeout\b/i.test(message)) return;
+  resolve(error?: Error): Completion | undefined {
+    if (error === undefined) return this.receipt;
+    if (this.receipt) return this.receipt;
+    const hasFailureMarker = Boolean(
+      getProjectSourceTrustFailureMarker(error)
+      ?? getModelAuthFailureMarker(error)
+      ?? getModelUnavailableMarker(error)
+      ?? getModelUsageLimitFailureMarker(error)
+      ?? getModelQuotaFailureMarker(error),
+    );
+    return this.resolveError(error.message, getModelErrorStatus(error), hasFailureMarker);
+  }
+
+  private resolveError(message: string, httpStatus?: number, hasFailureMarker?: boolean): Completion | undefined {
+    if (!this.denied || !isPostDenialReceiptError({ message, httpStatus, hasFailureMarker })) return;
     if (!this.receipt) {
       // Use the normal verdict over new messages, including the artifact and
       // successful-write checks. Never replace independent deliverable work.

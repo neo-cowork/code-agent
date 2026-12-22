@@ -9,6 +9,7 @@ import {
   CRON_WORKING_DIRECTORY_METADATA_KEY,
   cronWorkingDirectoryFromMetadata,
 } from '@shared/cronWriteScope';
+import { useCronSourceFolder } from './useCronSourceFolder';
 import { FormField } from '../../composites/FormField';
 import { Button } from '../../primitives/Button';
 import { Input } from '../../primitives/Input';
@@ -39,29 +40,34 @@ interface CronWorkingFolderRowProps {
   runsOn: CronRunsOn;
   /** 运行位置已锁定（编辑已有任务）：不显示「切回本机」提示。 */
   locationLocked?: boolean;
+  sourceSessionId?: string;
   metadata: Record<string, unknown> | undefined;
   onMetadataChange: (metadata: Record<string, unknown> | undefined) => void;
 }
 
-export const CronWorkingFolderRow: React.FC<CronWorkingFolderRowProps> = ({ runsOn, locationLocked, metadata, onMetadataChange }) => {
+export const CronWorkingFolderRow: React.FC<CronWorkingFolderRowProps> = ({ runsOn, locationLocked, sourceSessionId, metadata, onMetadataChange }) => {
   const copy = useI18n().t.cronWorkingFolder;
   // 聚焦时展示并编辑原文；离开本地模式时清除焦点状态。
   const [folderInputFocused, setFolderInputFocused] = React.useState(false);
   if (runsOn !== 'local' && folderInputFocused) setFolderInputFocused(false);
-  const folder = cronWorkingDirectoryFromMetadata(metadata);
+  const sourceFolder = useCronSourceFolder(sourceSessionId);
+  const explicitFolder = cronWorkingDirectoryFromMetadata(metadata);
   if (runsOn !== 'local') {
-    if (runsOn !== 'cloud' || !folder || locationLocked) return null;
+    if (runsOn !== 'cloud' || !explicitFolder || locationLocked) return null;
     return (
       <FormField label={copy.label}>
         <p className="text-sm text-zinc-400" data-testid="cron-working-folder-cloud-notice">
-          {copy.cloudNotCarried.replace('{name}', cronFolderDisplayName(folder))}
+          {copy.cloudNotCarried.replace('{name}', cronFolderDisplayName(explicitFolder))}
         </p>
       </FormField>
     );
   }
 
   const rawFolder = metadata?.[CRON_WORKING_DIRECTORY_METADATA_KEY];
-  const storedFolder = typeof rawFolder === 'string' ? rawFolder : '';
+  const folder = explicitFolder ?? sourceFolder;
+  const inherited = Boolean(sourceFolder && !rawFolder);
+  // 删除到空串时允许继续输入，离焦后再显示来源目录。只看不改不能固化继承值。
+  const storedFolder = typeof rawFolder === 'string' ? rawFolder : sourceFolder ?? '';
   const setFolder = (next: string | undefined) => onMetadataChange(withCronWorkingDirectory(metadata, next));
   const handlePick = async () => {
     try {
@@ -73,7 +79,7 @@ export const CronWorkingFolderRow: React.FC<CronWorkingFolderRowProps> = ({ runs
   };
 
   return (
-    <FormField label={copy.label} hint={copy.hint}>
+    <FormField label={copy.label} hint={inherited ? copy.inheritedHint : copy.hint}>
       {isTauriMode() ? (
         <div className="flex items-center gap-2" data-testid="cron-working-folder-row">
           <FolderOpen className="h-4 w-4 shrink-0 text-zinc-500" />
@@ -87,7 +93,7 @@ export const CronWorkingFolderRow: React.FC<CronWorkingFolderRowProps> = ({ runs
           <Button variant="secondary" size="sm" onClick={handlePick} data-testid="cron-working-folder-pick">
             {folder ? copy.change : copy.pick}
           </Button>
-          {folder && (
+          {explicitFolder && (
             <Button variant="ghost" size="sm" onClick={() => setFolder(undefined)} data-testid="cron-working-folder-clear">
               {copy.clear}
             </Button>
@@ -99,12 +105,11 @@ export const CronWorkingFolderRow: React.FC<CronWorkingFolderRowProps> = ({ runs
           value={folderInputFocused ? storedFolder : foldHomePrefixForDisplay(storedFolder)}
           // 输入中保留原文（含空格，如「My Notes」）；只在失焦时去首尾空白提交，
           // 空白串等于没选（保存载荷在 buildCronJobInput 里再规整一次）。
-          // 失焦瞬间 DOM 仍是聚焦时的原文，trim 提交的是它，不是折出来的 ~。
-          onChange={(event) => setFolder(event.target.value || undefined)}
+          onChange={(event) => onMetadataChange({ ...metadata, [CRON_WORKING_DIRECTORY_METADATA_KEY]: event.target.value })}
           onFocus={() => setFolderInputFocused(true)}
-          onBlur={(event) => {
+          onBlur={() => {
             setFolderInputFocused(false);
-            setFolder(event.target.value.trim() || undefined);
+            if (typeof rawFolder === 'string') setFolder(rawFolder.trim() || undefined);
           }}
           placeholder={copy.pathPlaceholder}
         />

@@ -12,6 +12,7 @@ import type { ToolCall, ToolResult } from '../../shared/contract/tool';
 import { estimateTokens } from './tokenEstimator';
 import { withTelemetryRecoveryNoticeForModel } from '../../shared/telemetryRecovery';
 import { COMPACTION_ECONOMICS, COMPACTION_SUMMARY, resolveContextWindow } from '../../shared/constants';
+import { EmptySummaryError } from './emptySummaryError';
 import * as compactModel from './compactModel';
 import type { CompactModelSummaryMetadata } from './compactModel';
 import { recordCompactionAuditSnapshot } from './compactionAuditRecorder';
@@ -637,11 +638,12 @@ export async function summarizeCompactionPlan(plan: CompactionPlan): Promise<{
     promptText: string,
     previousSummary?: string,
     repairInstruction?: string,
+    outputLimit: number = COMPACTION_SUMMARY.MAX_TOKENS,
   ) => {
     if (!useSummaryWindow || !selectedSummaryModel) {
-      return compactModel.compactModelSummarizeWithMetadata(promptText, COMPACTION_SUMMARY.MAX_TOKENS);
+      return compactModel.compactModelSummarizeWithMetadata(promptText, outputLimit);
     }
-    return compactModel.compactModelSummarizeWithMetadata(promptText, COMPACTION_SUMMARY.MAX_TOKENS, {
+    return compactModel.compactModelSummarizeWithMetadata(promptText, outputLimit, {
       buildFallbackPrompt: (fallbackModel) => {
         const fallbackOverhead = computeSummaryPromptOverheadTokens(
           activePlan,
@@ -657,23 +659,31 @@ export async function summarizeCompactionPlan(plan: CompactionPlan): Promise<{
     });
   };
 
+  let retriedOutput = false;
   let summaryResult;
   try {
     summaryResult = await callSummarize(prompt);
   } catch (error) {
-    if (!useSummaryWindow || !isSummaryContextLengthError(error)) {
-      throw error;
+    if (error instanceof EmptySummaryError) {
+      retriedOutput = true;
+      logger.warn('Retrying empty compaction summary', { reason: error.reason });
+      attemptPromptTokens += estimateTokens(prompt);
+      summaryResult = await callSummarize(prompt, undefined, undefined, COMPACTION_SUMMARY.RETRY_MAX_TOKENS);
+    } else {
+      if (!useSummaryWindow || !isSummaryContextLengthError(error)) {
+        throw error;
+      }
+      const retryOverhead = computeSummaryPromptOverheadTokens(activePlan);
+      const tighterBudget = Math.min(
+        TRANSCRIPT_MAX_TOKENS,
+        resolveTranscriptBudgetForModel(activePlan.modelConfig, retryOverhead),
+        resolveTranscriptBudgetForModel(resolveSelectedSummaryModel(), retryOverhead),
+      );
+      if (!rebudgetTranscript(tighterBudget)) throw error;
+      prompt = buildSummaryPrompt(activePlan);
+      attemptPromptTokens += estimateTokens(prompt);
+      summaryResult = await callSummarize(prompt);
     }
-    const retryOverhead = computeSummaryPromptOverheadTokens(activePlan);
-    const tighterBudget = Math.min(
-      TRANSCRIPT_MAX_TOKENS,
-      resolveTranscriptBudgetForModel(activePlan.modelConfig, retryOverhead),
-      resolveTranscriptBudgetForModel(resolveSelectedSummaryModel(), retryOverhead),
-    );
-    if (!rebudgetTranscript(tighterBudget)) throw error;
-    prompt = buildSummaryPrompt(activePlan);
-    attemptPromptTokens += estimateTokens(prompt);
-    summaryResult = await callSummarize(prompt);
   }
   let summary = summaryResult.summary;
   let summaryModel = summaryResult.metadata;
@@ -685,7 +695,7 @@ export async function summarizeCompactionPlan(plan: CompactionPlan): Promise<{
   });
   const warnings = [...validation.warnings];
 
-  if (!validation.ok) {
+  if (!validation.ok && !retriedOutput) {
     const repairInstruction = buildSummaryRepairInstruction(validation);
     if (useSummaryWindow) {
       const repairOverhead = computeSummaryPromptOverheadTokens(activePlan, summary, repairInstruction);
@@ -696,9 +706,11 @@ export async function summarizeCompactionPlan(plan: CompactionPlan): Promise<{
       }
       rebudgetTranscript(Math.min(...retryCandidates));
     }
+    if (validation.truncated) logger.warn('Retrying compaction summary', { reason: 'truncated' });
     const repairPrompt = buildSummaryPrompt(activePlan, summary, repairInstruction);
     attemptPromptTokens = estimateTokens(repairPrompt);
-    summaryResult = await callSummarize(repairPrompt, summary, repairInstruction);
+    summaryResult = await callSummarize(repairPrompt, summary, repairInstruction,
+      validation.truncated ? COMPACTION_SUMMARY.RETRY_MAX_TOKENS : COMPACTION_SUMMARY.MAX_TOKENS);
     summary = summaryResult.summary;
     summaryModel = metadataWithSummedUsage(
       summaryResult.metadata,

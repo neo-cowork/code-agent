@@ -12,6 +12,7 @@ import type {
   ExternalAgentEngineKind,
 } from '../../../shared/contract/agentEngine';
 import { BUILTIN_AGENT_ENGINE_MODEL_CATALOG } from '../../../shared/agentEngineModelCatalog';
+import { isNeoLoopback, isNeoProduction } from '../../../shared/constants/network';
 import { CLOUD, CLOUD_ENDPOINTS } from '../../../shared/constants';
 import {
   getControlPlanePublicKeysFromEnv,
@@ -479,7 +480,11 @@ export class RemoteAgentEngineModelCatalogService {
     try {
       const controller = new AbortController();
       timeout = setTimeout(() => controller.abort(), CLOUD.FETCH_TIMEOUT);
+      if (!this.options.fetchImpl && !isNeoProduction() && !isNeoLoopback(endpoint)) {
+        throw new Error('NEO_CLOUD_ENDPOINT_BLOCKED');
+      }
       const response = await (this.options.fetchImpl || fetch)(endpoint, {
+        redirect: 'error',
         headers: { Accept: 'application/json' },
         signal: controller.signal,
       });

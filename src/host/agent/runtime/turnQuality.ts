@@ -1,3 +1,4 @@
+import { resolveModelDecisionReason, type ModelDecision } from '../../../shared/contract/modelDecision';
 import type { ModelProvider } from '../../../shared/contract/model';
 import type {
   MemoryPackResult,
@@ -133,7 +134,7 @@ function clampScore(value: number, max: number): number {
 
 function buildScoreBreakdown(params: {
   memory: TurnQualityMemorySummary;
-  strategyDecisionReason?: string;
+  strategyDecision?: Pick<ModelDecision, 'reason' | 'fallbackKind' | 'fallbackCapability'>;
   strategyProfile?: string;
   toolsUsed?: string[];
   warnings?: string[];
@@ -154,11 +155,11 @@ function buildScoreBreakdown(params: {
     strategyScore += 6;
     strategyReasons.push(`命中 ${params.strategyProfile} 策略`);
   }
-  if (params.strategyDecisionReason === 'fallback-availability') {
+  if (params.strategyDecision && resolveModelDecisionReason(params.strategyDecision) === 'fallback-availability') {
     strategyScore -= 6;
     strategyReasons.push('策略目标模型不可用并回退');
-  } else if (params.strategyDecisionReason) {
-    strategyReasons.push(`路由原因 ${params.strategyDecisionReason}`);
+  } else if (params.strategyDecision?.reason) {
+    strategyReasons.push(`路由原因 ${params.strategyDecision.reason}`);
   }
   breakdown.push({
     dimension: 'strategy',
@@ -268,7 +269,7 @@ export function buildTurnQualitySummary(
   const decision = ctx.stats.turnModelDecision;
   const score = buildScoreBreakdown({
     memory,
-    strategyDecisionReason: decision?.reason,
+    strategyDecision: decision,
     strategyProfile: decision?.strategyProfile,
     toolsUsed,
     warnings,

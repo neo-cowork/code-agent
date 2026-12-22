@@ -1,4 +1,5 @@
 import React, { useCallback, type Dispatch, type SetStateAction } from 'react';
+import { deferOfflineNewTask } from '../../../stores/sessionListReconnect';
 import { useAppStore } from '../../../stores/appStore';
 import type { CreateSessionOptions, SessionWithMeta } from '../../../stores/sessionStore';
 import type { PendingSessionSearchJump } from '../../../stores/sessionUIStore';
@@ -59,7 +60,7 @@ export interface SidebarSessionActions {
   handleNewWorkspaceChat: (e: React.MouseEvent, workspaceKey: string, workingDirectory?: string, projectId?: string) => Promise<void>;
   handleSelectSession: (sessionId: string) => Promise<void>;
   handleArchiveSession: (id: string, isArchived: boolean, e: React.MouseEvent) => Promise<void>;
-  handleOpenWorkspaceAssets: (e: React.MouseEvent) => void;
+  handleOpenWorkspaceAssets: (projectId?: string) => void;
   handleOpenSessionAssets: (e: React.MouseEvent, session: SessionWithMeta) => Promise<void>;
   handleOpenProjectArtifactSession: (artifact: SidebarProjectArtifactMeta) => Promise<void>;
   handleStartProjectGoal: (goal: SidebarProjectGoalMeta, workspaceKey: string, workingDirectory?: string, projectId?: string) => Promise<void>;
@@ -152,6 +153,10 @@ export function useSidebarSessionActions(
     // draft 态先选专家再发第一条的主动选择继承不经过这里，不受影响。
     if (!currentSessionId) {
       useAppStore.getState().setActiveAgentId(null);
+      if (deferOfflineNewTask(t.sidebar.newSessionTitle)) {
+        clearPlanningState();
+        return;
+      }
     }
 
     setCreatingSessionMode('current');
@@ -266,9 +271,11 @@ export function useSidebarSessionActions(
     }
   };
 
-  const handleOpenWorkspaceAssets = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const handleOpenWorkspaceAssets = useCallback((projectId?: string) => {
+    if (projectId) {
+      useAppStore.getState().openProjectSpaceAssets(projectId);
+      return;
+    }
     openWorkspacePreview();
   }, [openWorkspacePreview]);
 

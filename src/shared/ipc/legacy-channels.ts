@@ -66,7 +66,6 @@ export const IPC_CHANNELS = {
   SETTINGS_TEST_API_KEY: 'settings:test-api-key',
   SETTINGS_GET_SERVICE_KEYS: 'settings:get-service-keys',
   SETTINGS_SET_SERVICE_KEY: 'settings:set-service-key',
-  SETTINGS_GET_INTEGRATION: 'settings:get-integration',
   SETTINGS_SET_INTEGRATION: 'settings:set-integration',
 
   // App channels
@@ -344,6 +343,7 @@ export const IPC_CHANNELS = {
   // Swarm channels (Agent Swarm 监控)
   SWARM_EVENT: 'swarm:event',
   SWARM_SEND_USER_MESSAGE: 'swarm:send-user-message',
+  SWARM_GET_TEAM_RECORD: 'swarm:get-team-record',
   SWARM_GET_AGENT_MESSAGES: 'swarm:get-agent-messages',
   SWARM_SET_DELEGATE_MODE: 'swarm:set-delegate-mode',
   SWARM_GET_DELEGATE_MODE: 'swarm:get-delegate-mode',

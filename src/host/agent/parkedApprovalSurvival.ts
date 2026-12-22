@@ -74,14 +74,24 @@ export function computeLedgerArgsSurvival(
   toolName: string,
   args: Record<string, unknown>,
 ): { argsFingerprint: string; ledgerFaithful: boolean } {
+  // Write never consumes content_length. History derives it from the exact
+  // string, so a model's decimal estimate must not invalidate an intact Write.
+  // Keep every execution argument (including the full content) in the comparison.
+  const length = args.content_length;
+  const normalized = (toolName === 'Write' || toolName === 'write_file')
+    && typeof args.content === 'string'
+    && ((typeof length === 'string' && /^\d+$/.test(length)) ||
+      (typeof length === 'number' && Number.isSafeInteger(length) && length >= 0))
+    ? { ...args, content_length: args.content.length }
+    : args;
   const ledgerForm = sanitizeToolCallsForHistory([{
     id: 'parked-approval-survival-probe',
     name: toolName,
-    arguments: args,
-  }])?.[0]?.arguments ?? args;
+    arguments: normalized,
+  }])?.[0]?.arguments ?? normalized;
   return {
     argsFingerprint: hashLedgerFormArgs(ledgerForm),
-    ledgerFaithful: canonicalJsonStringify(args) === canonicalJsonStringify(withoutAddedLedgerAnnotations(args, ledgerForm)),
+    ledgerFaithful: canonicalJsonStringify(normalized) === canonicalJsonStringify(withoutAddedLedgerAnnotations(normalized, ledgerForm)),
   };
 }
 

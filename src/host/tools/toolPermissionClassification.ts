@@ -2,6 +2,8 @@
 // 工具权限分类解析（从 toolExecutor.execute 收拢，god-file debt 门：>1000 有效行）
 // ============================================================================
 
+import { BROWSER_TIMEOUTS } from '../../shared/constants/timeouts';
+import { withTimeout } from '../services/infra/timeoutController';
 import { EXCEL_READ_ACTIONS } from '../../shared/constants/excelActions';
 import { classifyPermission, type ClassificationContext, type ClassificationResult } from './permissionClassifier';
 import type { DirectiveMemoryClassifierAuthorization } from '../memory/directiveMemoryOutsideWriteExemption';
@@ -247,17 +249,30 @@ async function classifyBrowserComputerConsequence(
     entry.tool === 'browser_action'
     && (entry.action === 'click' || entry.action === 'click_text')
   ) {
+    let expired = false;
+    const lookup = async (): ReturnType<BrowserService['probeSubmitClick']> => {
+      try {
+        const service = browserSubmitProbe
+          ? await browserSubmitProbe()
+          : (await import('../services/infra/browserService')).browserService;
+        if (!service || expired) return { status: 'unknown', cause: 'No browser page to probe' };
+        return await service.probeSubmitClick(params);
+      } catch (error) {
+        return { status: 'unknown', cause: error instanceof Error ? error.message : String(error) };
+      }
+    };
     let probe: Awaited<ReturnType<BrowserService['probeSubmitClick']>>;
     try {
-      const probeService = browserSubmitProbe
-        ? await browserSubmitProbe()
-        : (await import('../services/infra/browserService')).browserService;
-      probe = await probeService?.probeSubmitClick(params) ?? { status: 'unknown', cause: 'No browser page to probe' };
-    } catch (error) {
-      probe = {
-        status: 'unknown',
-        cause: error instanceof Error ? error.message : String(error),
-      };
+      probe = await withTimeout(lookup(), BROWSER_TIMEOUTS.APPROVAL_SUBMIT_PROBE);
+    } catch {
+      expired = true;
+      const heuristicMatched = clickArgsLookLikeSubmit(params);
+      logger.warn('Browser click submit probe timed out', {
+        action: entry.action, failureKind: 'timeout', heuristicMatched,
+      });
+      if (heuristicMatched) onFormSubmitAsk?.();
+      const reason = 'The page did not respond, so Neo could not confirm whether this click submits a form.';
+      return browserConsequenceDecision(entry, 'ask', reason, startedAt);
     }
     if (probe.status === 'known' && probe.isSubmit) {
       const method = probe.method || 'GET';
@@ -275,6 +290,7 @@ async function classifyBrowserComputerConsequence(
       const heuristicMatched = clickArgsLookLikeSubmit(params);
       logger.warn('Browser click submit probe unavailable; applying argument heuristic', {
         action: entry.action,
+        failureKind: 'error',
         cause: probe.cause,
         heuristicMatched,
       });

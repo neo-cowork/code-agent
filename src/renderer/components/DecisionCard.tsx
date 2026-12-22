@@ -98,6 +98,10 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
+export function ownsEscapeKey(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('[data-neo-owns-escape]') !== null;
+}
+
 // 选中指示圆点：与 UserQuestionCard 的 SelectionIndicator 同形（单选，恒圆形）。
 const SelectionIndicator: React.FC<{ selected: boolean }> = ({ selected }) => (
   <div
@@ -164,12 +168,13 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
 
   // 数字键 1-N 选中、Enter 执行当前聚焦的主按钮、Esc 收起。
   // 守卫：
-  // - 可编辑目标内不拦截数键与 Enter，Esc 仍保持全族收起语义；
+  // - 可编辑目标内不拦截数键与 Enter，除显式接管 Esc 的控件外，Esc 仍收起卡片；
   // - submitting 期间 Esc/Enter 只吞不动作，防确认在途时双发 IPC。
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const editable = isEditableTarget(e.target);
       if (e.key === 'Escape') {
+        if (ownsEscapeKey(e.target)) return;
         if (submitting || onCollapse) {
           e.preventDefault();
           e.stopPropagation();
@@ -407,7 +412,7 @@ export const DecisionCollapsedBar: React.FC<{
 }> = ({ label, expandLabel, count, onExpand, className = 'w-full', testId = 'decision-collapsed-bar' }) => {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || ownsEscapeKey(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       onExpand();

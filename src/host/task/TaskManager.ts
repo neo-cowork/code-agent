@@ -408,7 +408,7 @@ export class TaskManager extends EventEmitter {
       if (live?.status === 'cancelling') {
         this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
-        const completion = (error instanceof Error ? denial.resolve(error.message) : undefined)
+        const completion = (error instanceof Error ? denial.resolve(error) : undefined)
           ?? resolveParkedBrowserTakeoverCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory, sessionId);
         if (completion?.type === 'task_waiting_for_user') takeover.settle(true);
         if (completion) this.emitEvent(completion.type, sessionId, { taskId, ...completion.data });

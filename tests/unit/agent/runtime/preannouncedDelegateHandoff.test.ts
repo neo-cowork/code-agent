@@ -508,7 +508,7 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
     {
       locale: 'en' as const,
       userPrompt: 'Please delete the test file',
-      expectedPreview: BACKGROUND_TASK_PREANNOUNCE.en.named.replace('{title}', 'Please delete the test file'),
+      expectedPreview: BACKGROUND_TASK_PREANNOUNCE.en.generic,
     },
   ])('ends after accepted delegate_task in %s without a second inference', async ({ locale, userPrompt, expectedPreview }) => {
     const { ctx, runtime, events, inferenceMock } = buildRuntimeHarness({

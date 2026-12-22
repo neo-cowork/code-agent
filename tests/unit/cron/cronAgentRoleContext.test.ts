@@ -84,6 +84,32 @@ describe('buildCronAgentRunOptions', () => {
     });
   });
 
+  const calendarBlock = expect.stringMatching(/^<role_calendar_permission>[\s\S]+<\/role_calendar_permission>$/);
+
+  it('gives a read-only calendar role a Calendar app next step, independently of connector settings', async () => {
+    buildRoleContextBlock.mockResolvedValue('role context');
+    runtimeRole.value = { id: 'triage', tools: ['calendar', 'mail'] };
+    const result = await buildCronAgentRunOptions('triage', '/workspace');
+    expect(result?.turnSystemContext).toEqual(['role context', calendarBlock]);
+    const block = result?.turnSystemContext?.[1];
+    expect(block).toContain('这位专家只能查看日历');
+    expect(block).toContain('Calendar app');
+    expect(block).toContain('自己在「日历」应用里');
+    expect(block).not.toContain('ask Neo in a normal chat');
+    expect(block).toContain('Never suggest approval or confirmation');
+    expect(block).toContain('Never advise changing settings or permissions');
+    expect(block).toContain('Never show internal event or calendar identifiers');
+  });
+
+  it.each(['calendar_create_event', 'calendar_update_event', 'calendar_delete_event'])(
+    'omits the read-only calendar block for roles declaring %s', async (writeTool) => {
+      buildRoleContextBlock.mockResolvedValue('role context');
+      runtimeRole.value = { id: 'writer', tools: ['calendar', writeTool] };
+      const result = await buildCronAgentRunOptions('writer', '/workspace');
+      expect(result?.turnSystemContext).toEqual(['role context']);
+    },
+  );
+
   describe('role mail permission context (4 connector x role combinations)', () => {
     const readyMailConnector = {
       getCachedStatus: () => ({ connected: true, readiness: 'ready' as const, capabilities: [] }),
@@ -98,7 +124,8 @@ describe('buildCronAgentRunOptions', () => {
 
       const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
 
-      expect(result?.turnSystemContext).toHaveLength(2);
+      expect(result?.turnSystemContext).toHaveLength(3);
+      expect(result?.turnSystemContext?.[2]).toEqual(calendarBlock);
       const block = result?.turnSystemContext?.[1] ?? '';
       expect(block).toContain('<role_mail_permission>');
       expect(block).toContain('未读取：邮件 — 这位角色没开邮件权限（邮箱本身已连接）');
@@ -117,7 +144,7 @@ describe('buildCronAgentRunOptions', () => {
 
       const result = await buildCronAgentRunOptions('mail-role', '/workspace');
 
-      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n邮件助手']);
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n邮件助手', calendarBlock]);
     });
 
     it('connector off + role without mail (both missing) keeps old not-connected path with no block', async () => {
@@ -127,7 +154,7 @@ describe('buildCronAgentRunOptions', () => {
 
       const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
 
-      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问']);
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问', calendarBlock]);
     });
 
     it.each([['mail'], ['mail_draft']])('connector on + role declaring %s (both present) does not inject block', async (mailTool) => {
@@ -137,7 +164,7 @@ describe('buildCronAgentRunOptions', () => {
 
       const result = await buildCronAgentRunOptions('mail-role', '/workspace');
 
-      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n邮件助手']);
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n邮件助手', calendarBlock]);
     });
 
     it('role with no declared tools does not inject <role_mail_permission>', async () => {
@@ -161,7 +188,7 @@ describe('buildCronAgentRunOptions', () => {
 
       const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
 
-      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问']);
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问', calendarBlock]);
     });
 
     it('enabled mail connector with unavailable readiness does NOT claim mailbox is connected', async () => {
@@ -175,7 +202,7 @@ describe('buildCronAgentRunOptions', () => {
 
       const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
 
-      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问']);
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问', calendarBlock]);
     });
 
     it('cold-start unchecked mail connector whose passive getStatus reports not_authorized does NOT claim mailbox is connected', async () => {
@@ -196,7 +223,7 @@ describe('buildCronAgentRunOptions', () => {
       const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
 
       expect(getStatus).toHaveBeenCalledTimes(1);
-      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问']);
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问', calendarBlock]);
     });
 
     it('enabled mail connector not registered in ConnectorRegistry fails closed (no block)', async () => {
@@ -207,7 +234,7 @@ describe('buildCronAgentRunOptions', () => {
 
       const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
 
-      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问']);
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问', calendarBlock]);
     });
 
     it('enabled mail connector whose getStatus throws fails closed (no block)', async () => {
@@ -221,7 +248,7 @@ describe('buildCronAgentRunOptions', () => {
 
       const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
 
-      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问']);
+      expect(result?.turnSystemContext).toEqual(['## 角色记忆索引\n日程顾问', calendarBlock]);
     });
 
     it('enabled mail connector with ready status injects <role_mail_permission> without re-probing', async () => {
@@ -237,7 +264,8 @@ describe('buildCronAgentRunOptions', () => {
       const result = await buildCronAgentRunOptions('calendar-only', '/workspace');
 
       expect(getStatus).not.toHaveBeenCalled();
-      expect(result?.turnSystemContext).toHaveLength(2);
+      expect(result?.turnSystemContext).toHaveLength(3);
+      expect(result?.turnSystemContext?.[2]).toEqual(calendarBlock);
       expect(result?.turnSystemContext?.[1]).toContain('<role_mail_permission>');
     });
   });

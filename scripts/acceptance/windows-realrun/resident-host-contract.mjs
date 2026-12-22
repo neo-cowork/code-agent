@@ -1,3 +1,5 @@
+import { validateUnicodeInstall } from './nonascii-path-contract.mjs';
+import { validateStopResume } from './stop-resume-contract.mjs';
 import { matchesDismissal, validateStoppedRequest, matchesReopenLaunch } from './resident-host-observations.mjs';
 import { Buffer } from 'node:buffer';
 import { isDeepStrictEqual } from 'node:util';
@@ -725,17 +727,6 @@ function validateAttachPhase(
     errors.push('attach.tasks.continuingTask must prove pre/post reopen runId identity and same-run completed outcome');
   }
 
-  if (
-    !attachedStop
-    || !isNonEmptyString(attachedStop.runId)
-    || attachedStop.runId === continuing?.completedRunId
-    || attachedStop.activeAtQuitDecision !== true
-    || !isPositiveInteger(attachedStop.quitGuardActiveRuns)
-    || attachedStop.terminalOutcome !== 'client-aborted'
-  ) {
-    errors.push('attach.tasks.attachedStopTask must record an active task stopped via Stop and Exit from the attached shell');
-  }
-
   const s1 = stepMap.get('attach-three-button-dialog');
   if (s1) {
     const dlg = s1.dialog;
@@ -780,6 +771,22 @@ function validateAttachPhase(
       || s3.completion?.terminalStatus !== 'completed')
   ) {
     errors.push('step[attach-same-run-completed]: must prove same-run completion rendered in the reopened shell');
+  }
+
+  if (scenarioConfig.installDir) {
+    validateUnicodeInstall(result, scenarioConfig, common, evidenceDir, lockBefore, parseTasklistCsvRows, errors);
+    return;
+  }
+
+  if (
+    !attachedStop
+    || !isNonEmptyString(attachedStop.runId)
+    || attachedStop.runId === continuing?.completedRunId
+    || attachedStop.activeAtQuitDecision !== true
+    || !isPositiveInteger(attachedStop.quitGuardActiveRuns)
+    || attachedStop.terminalOutcome !== 'client-aborted'
+  ) {
+    errors.push('attach.tasks.attachedStopTask must record an active task stopped via Stop and Exit from the attached shell');
   }
 
   const cleanup = attach.attachedCleanup;
@@ -863,14 +870,7 @@ export async function validateResidentHostEvidence(
   helpers,
   errors,
 ) {
-  const common = validateCommonResidentHostEnvelope(
-    result,
-    scenarioConfig,
-    evidenceDir,
-    helpers,
-    errors,
-  );
-
+  const common = validateCommonResidentHostEnvelope(result, scenarioConfig, evidenceDir, helpers, errors);
   const actualSteps = Array.isArray(result.steps) ? result.steps : [];
   if (actualSteps.length !== scenarioConfig.steps.length) {
     errors.push(`expected ${scenarioConfig.steps.length} steps, got ${actualSteps.length}`);
@@ -889,7 +889,9 @@ export async function validateResidentHostEvidence(
     if (ok) stepMap.set(stepSpec.id, stepActual);
   }
 
-  if (scenarioConfig.phase === 'baseline') {
+  if (scenarioConfig.phase === 'stop-resume') {
+    await validateStopResume(result, scenarioConfig, evidenceDir, helpers, common, errors);
+  } else if (scenarioConfig.phase === 'baseline') {
     validateBaselinePhase(
       result,
       scenarioConfig,

@@ -132,5 +132,6 @@ export function applyCloudRunLedgerSchema(db: BetterSqlite3.Database, logger: Lo
     END;
   `);
 
+  safeAlter(db, 'ALTER TABLE cloud_usage ADD COLUMN reserved_usd REAL CHECK(reserved_usd >= 0)', logger);
   safeAlter(db, 'ALTER TABLE cloud_usage ADD COLUMN in_flight INTEGER NOT NULL DEFAULT 0', logger);
 }

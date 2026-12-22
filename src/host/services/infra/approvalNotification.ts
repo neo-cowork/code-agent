@@ -1,7 +1,7 @@
 import type { ApprovalNotificationContext } from '../../../shared/i18n/approvalNotification';
 import { permissionNotice } from '../../../shared/utils/toolUserLabel';
 import { isPlaceholderSessionTitle } from '../../../shared/sessionTitlePlaceholder';
-import { localizeCronSessionTitle } from '../../../shared/cronSessionTitle';
+import { notificationSessionTitle } from '../../../shared/notificationSessionTitle';
 import { resolveUnattendedRunIdentity } from '../../../shared/unattendedRunIdentity';
 import { getAuthService } from '../auth/authService';
 import { getDatabase } from '../core/databaseService';
@@ -47,7 +47,7 @@ function readApprovalTaskName(sessionId: string, locale: 'zh' | 'en'): string | 
   try {
     const rawTitle = readLocalSession(sessionId)?.title;
     if (isPlaceholderSessionTitle(rawTitle)) return undefined;
-    const title = sanitizeNotificationText(localizeCronSessionTitle(rawTitle ?? '', locale), 120, { omitIds: true }).trim();
+    const title = sanitizeNotificationText(notificationSessionTitle(rawTitle ?? '', locale), 120, { omitIds: true }).trim();
     const characters = Array.from(title);
     return characters.length > 40 ? `${characters.slice(0, 39).join('').trimEnd()}…` : title;
   } catch {

@@ -13,6 +13,15 @@ vi.mock('../../../../src/host/runtime/playwrightRuntime', () => ({
   loadPlaywrightChromium: (...args: unknown[]) => loadPlaywrightChromiumMock(...args),
 }));
 
+// Exercise the production rendering function in-process for the Playwright call assertions.
+vi.mock('../../../../src/host/runtime/browserHost/client', async () => {
+  const { renderPdf } = await import('../../../../src/host/runtime/browserHost/renderPdf');
+  return {
+    runBrowserJob: (_operation: string, payload: { html: string }) =>
+      renderPdf(payload.html, {}, new AbortController().signal),
+  };
+});
+
 import { htmlToPdf, imageToPdf } from '../../../../src/host/services/design/pdfExport';
 
 afterEach(() => {

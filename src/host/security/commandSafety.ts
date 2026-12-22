@@ -210,7 +210,7 @@ const CONDITIONALLY_SAFE: Record<string, SafetyChecker> = {
 
   // curl: 只有 GET 到 stdout 是安全的；上传、提交、改请求方法、落盘（含连写）都不算
   curl: (args) => !httpArgsSend(args) && !curlSendsLocalData(args)
-    && !args.some((a) => /^(?:-[a-zA-Z]*[oO].*|--(?:output|remote-name).*)$/.test(a)),
+    && !args.some((a) => /^(?:-[^-]*[oODcdFTX]|--(?:output|remote-name|dump-header|cookie-jar|trace))/.test(a)),
 
   // wget: 版本查询，或 -q -O - 管道模式安全
   wget: (args) => args[0] === '--version'

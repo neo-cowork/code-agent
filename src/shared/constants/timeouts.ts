@@ -297,6 +297,8 @@ export const LIBRARY_TIMEOUTS = {
 /** 浏览器操作超时 */
 export const BROWSER_TIMEOUTS = {
   APPROVAL_TARGET_LOOKUP: 1_500,
+  /** Allow two preview lookup intervals for service resolution and DOM inspection together. */
+  APPROVAL_SUBMIT_PROBE: 3_000,
   /** Minimum age before crash-leftover isolated profiles may be reclaimed. */
   ISOLATED_PROFILE_SWEEP_GRACE: 10 * 60_000,
   /** Longer grace for pre-marker (no owner file) profiles, whose liveness can only be inferred. */
@@ -856,6 +858,7 @@ export const CRON_RUN_OUTCOME_TIMEOUTS = {
 
 /** 渲染端系统通知投递超时 */
 export const OS_NOTIFICATION_TIMEOUTS = {
+  COMPLETION_NOTICE_MS: 4_000,
   FOCUS_READ_MS: 500,
   /** 读取系统通知权限（聚合 native 探测）的上限，超时按 unknown 继续发送 */
   PERMISSION_READ_MS: 3_000,
@@ -902,3 +905,9 @@ export const LIVE_MODEL_CATALOG_TIMEOUTS = {
 } as const;
 
 export const DEMO_OBSERVATION = { limitMs: 10 * 60_000, refreshMs: 400 } as const;
+
+export const BROWSER_HOST_TIMEOUTS = {
+  job: 120_000,
+  cancelGrace: 2_000,
+  terminateGrace: 1_000,
+} as const;

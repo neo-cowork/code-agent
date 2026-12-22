@@ -233,6 +233,7 @@ describe('formatDesignReview', () => {
       snippet: '<div class="...">',
     };
     const out = formatDesignReview([finding], 'a.html');
+    expect(out).toContain('向用户说明这些修正时，用日常语言描述看得见的效果（如开启“减少动态效果”后动画会停止）。只有用户问到代码时才提及 CSS 或代码标识符。');
     expect(out).toContain('L3');
     expect(out).toContain('紫→蓝渐变是 AI 痕迹');
     expect(out).toContain('a.html');

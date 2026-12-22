@@ -20,7 +20,7 @@ import { Button } from '../../primitives/Button';
 import { SettingsSection } from '../settings/SettingsLayout';
 
 type RoleDetailText = ReturnType<typeof useI18n>['t']['expert']['roleDetail'];
-type CronStatusText = ReturnType<typeof useI18n>['t']['cronCenter']['status'];
+type CronStatusText = ReturnType<typeof useI18n>['t']['cronCenter']['status'] & { incomplete: string };
 type CronRunRecordText = ReturnType<typeof useI18n>['t']['cronRunRecord'];
 
 const EMPTY_JOBS: RoleBoundCronJob[] = [];
@@ -90,7 +90,7 @@ export const RoleRoutinesSection: React.FC<RoleRoutinesSectionProps> = ({
 }) => {
   const { t, language } = useI18n();
   const text = t.expert.roleDetail;
-  const statusWords = t.cronCenter.status;
+  const statusWords = { ...t.cronCenter.status, incomplete: t.cronCenter.incompleteBadge };
   const recordWords = t.cronRunRecord;
   const setShowCronCenter = useAppStore((state) => state.setShowCronCenter);
   const [rows, setRows] = useState(jobs);

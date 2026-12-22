@@ -1,3 +1,4 @@
+import { invokeAgentEngine, invokeSession } from './sessionCommands';
 import { create } from 'zustand';
 import { useSessionLoadRecoveryStore, sessionLoadErrorCode } from './sessionLoadRecovery';
 import type { Session, Message, SessionTask, TodoItem, StreamRecoverySnapshot, UserQuestionRequest } from '@shared/contract';
@@ -28,6 +29,7 @@ import { groupRunsByTask, type CronRunGroups } from '@shared/cronRunDigest';
 import { recoveryLoadLightsTurn, runtimeStatusCountsAsRunning } from './parkedContinueTurn';
 import { hostStampPredatesTerminal, useTerminalRunGuardStore } from './terminalRunGuardStore';
 import { bindInitializedSessionBroadcasts } from './sessionStoreBroadcasts';
+import { bindSessionListReconnect } from './sessionListReconnect';
 import { openInitialSession } from './sessionBootDraft';
 import { useSessionArchiveUndoStore } from './sessionArchiveUndoStore';
 import { composerDraftStorageKey, removeComposerDraft } from '../components/features/chat/ChatInput/composerDraftStore';
@@ -43,22 +45,6 @@ function clearOpenSession(set: (partial: Partial<SessionState>) => void, session
   useAppStore.getState().syncActiveAgentForSession(null);
   useAppStore.getState().syncWorkbenchForSession(null);
   set({ ...(sessions ? { sessions } : {}), currentSessionId: null, messages: [], todos: [], sessionTasks: [], streamSnapshot: null, isLoading: false, isHydratingSession: false });
-}
-
-async function invokeSession<T>(action: string, payload?: unknown): Promise<T> {
-  const response = await window.domainAPI?.invoke<T>(IPC_DOMAINS.SESSION, action, payload);
-  if (!response?.success) {
-    throw Object.assign(new Error(response?.error?.message || `Session action failed: ${action}`), { code: response?.error?.code });
-  }
-  return response.data as T;
-}
-
-async function invokeAgentEngine<T>(action: string, payload?: unknown): Promise<T> {
-  const response = await window.domainAPI?.invoke<T>(IPC_DOMAINS.AGENT_ENGINE, action, payload);
-  if (!response?.success) {
-    throw new Error(response?.error?.message || `Agent Engine action failed: ${action}`);
-  }
-  return response.data as T;
 }
 
 // switchSession 竞态保护计数器
@@ -269,6 +255,7 @@ interface SessionActions {
   createSession: (title?: string, options?: CreateSessionOptions) => Promise<Session | null>;
   /** In-flight createSession promise, if any — send path awaits this to rebind to the new session. */
   getPendingSessionCreate: () => Promise<Session | null> | null;
+  closeSession: (sessionId: string) => Promise<void>;
   switchSession: (sessionId: string, options?: { force?: boolean; preserveSecondaryPages?: boolean }) => Promise<void>;
   refreshContextHealth: (sessionId?: string) => Promise<ContextHealthState | null>;
   deleteSession: (sessionId: string) => Promise<void>;
@@ -370,6 +357,15 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
         }
         set({ isCreatingSession: false });
       }
+    },
+
+    closeSession: async (sessionId) => {
+      const version = _switchCounter;
+      const stillOpen = () => version === _switchCounter && get().currentSessionId === sessionId
+        && !get().isCreatingSession && !get().isHydratingSession;
+      if (!stillOpen()) return;
+      await invokeSession('close', { sessionId });
+      if (stillOpen()) clearOpenSession(set);
     },
 
     switchSession: async (sessionId: string, options) => {
@@ -930,6 +926,8 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
         );
         if (result) {
           logger.info('Session moved to background', { sessionId });
+          void import('./taskNoticeStore').then(({ offerDesktopNotifications }) => offerDesktopNotifications())
+            .catch((error) => logger.warn('Notification preference unavailable', { error }));
         }
         return result ?? false;
       } catch (error) {
@@ -1135,14 +1133,15 @@ export async function reloadSessionsForAuthChange(options?: { principalChanged?:
     return;
   }
 
-  const store = useSessionStore.getState();
-  await store.loadSessions();
-  const { sessions, currentSessionId } = useSessionStore.getState();
-  if (currentSessionId || !useSessionListLoadStore.getState().settled || useSessionListLoadStore.getState().loading || useSessionListLoadStore.getState().error) return;
-  await openBootSession(store, sessions);
+  await useSessionStore.getState().loadSessions();
+  await openBootSession();
 }
 
-function openBootSession(store: SessionStore, sessions: SessionWithMeta[]): Promise<void> {
+async function openBootSession(): Promise<void> {
+  const store = useSessionStore.getState();
+  const { sessions, currentSessionId, isCreatingSession } = store;
+  const { settled, loading, error } = useSessionListLoadStore.getState();
+  if (currentSessionId !== null || isCreatingSession || !settled || loading || error) return;
   return openInitialSession({
     sessions,
     isBlank: isBlankNewSession,
@@ -1156,14 +1155,10 @@ export async function initializeSessionStore(): Promise<void> {
   _initialized = true;
   performance.mark('boot:session-init-start');
 
-  const store = useSessionStore.getState();
-
   try {
-    await store.loadSessions();
-
-    const { sessions, currentSessionId } = useSessionStore.getState();
-
-    if (!currentSessionId && useSessionListLoadStore.getState().settled && !useSessionListLoadStore.getState().loading && !useSessionListLoadStore.getState().error) await openBootSession(store, sessions);
+    await useSessionStore.getState().loadSessions();
+    bindSessionListReconnect(openBootSession);
+    await openBootSession();
   } finally {
     performance.mark('boot:session-settled');
     // 失败也要 settle：renderer-ready 就绪门不许挂死窗口显示

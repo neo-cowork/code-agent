@@ -32,6 +32,12 @@ function renderMcpSheet(overrides: Partial<WorkbenchMcpCapability>): string {
 }
 
 describe('WorkbenchCapabilitySheetLite', () => {
+  it('shows the web purpose for disabled Brave Search without the files purpose', () => {
+    const html = renderMcpSheet({ id: 'brave-search', label: 'Brave 搜索', enabled: false });
+    expect(html).toContain('适合搜索网页、查找最新的公开信息。');
+    expect(html).not.toContain('适合读取、查找和总结文件内容。');
+  });
+
   it('renders one shared capability detail sheet with current state, blocked reason, actions, and recent usage', () => {
     const html = renderToStaticMarkup(
       React.createElement(WorkbenchCapabilitySheetLite, {

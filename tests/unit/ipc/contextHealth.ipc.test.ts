@@ -156,6 +156,7 @@ function makeAppService(sessionId: string, messages: Message[], modelOverride?: 
     getWorkingDirectory: () => undefined,
     setWorkingDirectory: () => {},
     createSession: async () => { throw new Error('not implemented'); },
+    closeSession: async () => { throw new Error('not implemented'); },
     loadSession: async () => { throw new Error('not implemented'); },
     deleteSession: async () => {},
     listSessions: async () => [],

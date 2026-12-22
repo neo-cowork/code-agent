@@ -25,6 +25,7 @@ interface ScenarioSpecFile {
 }
 
 interface ParsedSeedArgs {
+  stopResume: boolean;
   dataDir: string;
   loopbackBaseUrl: string;
 }
@@ -37,6 +38,7 @@ function parseSeedArgs(argv: string[]): ParsedSeedArgs {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = argv[i + 1] ?? '';
+    if (arg === '--stop-resume') continue;
     if (arg === '--data-dir') {
       dataDir = next;
       i += 1;
@@ -64,6 +66,7 @@ function parseSeedArgs(argv: string[]): ParsedSeedArgs {
     }
   }
   return {
+    stopResume: argv.includes('--stop-resume'),
     dataDir: path.resolve(dataDir),
     loopbackBaseUrl: loopbackBaseUrl.trim(),
   };
@@ -124,7 +127,7 @@ function writeIsolatedLoopbackConfig(dataDir: string, loopbackBaseUrl: string): 
 }
 
 async function main(): Promise<void> {
-  const { dataDir, loopbackBaseUrl } = parseSeedArgs(process.argv.slice(2));
+  const { dataDir, loopbackBaseUrl, stopResume } = parseSeedArgs(process.argv.slice(2));
   fs.mkdirSync(dataDir, { recursive: true });
   process.env.CODE_AGENT_DATA_DIR = dataDir;
 
@@ -137,6 +140,12 @@ async function main(): Promise<void> {
     fs.readFileSync(path.join(moduleDir, 'scenario-spec.json'), 'utf8'),
   ) as ScenarioSpecFile;
   const seed = spec.seededConversation;
+  const workingDirectory = path.join(dataDir, 'checklist-workspace');
+  if (stopResume) {
+    fs.mkdirSync(workingDirectory);
+    const writer = 'verify-release-checklist.cjs';
+    fs.copyFileSync(path.join(moduleDir, writer), path.join(workingDirectory, writer), fs.constants.COPYFILE_EXCL);
+  }
 
   const sessionModelConfig = loopbackConfig
     ? { provider: loopbackConfig.provider, model: loopbackConfig.model }
@@ -146,9 +155,11 @@ async function main(): Promise<void> {
   try {
     await db.initialize();
     const existing = db.getSession(seed.sessionId);
+    if (existing && stopResume) throw new Error('Expected a fresh isolated notes session');
     if (!existing) {
       const session: Session = {
         id: seed.sessionId,
+        ...(stopResume ? { workingDirectory } : {}),
         userId: null,
         title: seed.title,
         modelConfig: sessionModelConfig,

@@ -12,5 +12,5 @@ export type DemoState = {
 } & (
   | { state: 'idle' | 'recording'; reason?: undefined }
   | { state: 'paused'; reason: 'user' | 'sensitive-input' }
-  | { state: 'stopped'; reason: 'done' | 'time-limit' | 'left-page' | 'interrupted' }
+  | { state: 'stopped'; recordingId: string; reason: 'done' | 'time-limit' | 'left-page' | 'interrupted' }
 );

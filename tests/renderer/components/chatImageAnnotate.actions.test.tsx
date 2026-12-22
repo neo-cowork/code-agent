@@ -2,7 +2,7 @@
 // 聊天图片批注入口：只有就绪、可渲染的图片有「批注」；视频/音频/文档/失败/生成中都没有。
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import {
   getMediaAssetAvailableActions,
   MediaAssetActionBar,
@@ -80,6 +80,15 @@ describe('AttachmentPreview · 批注入口', () => {
   it('用户上传的图片附件有批注入口', () => {
     render1({ id: 'att-1', type: 'image', category: 'image', name: 'a.png', size: 70, mimeType: 'image/png', data: png } as MessageAttachment);
     expect(screen.queryAllByTestId('media-asset-annotate')).toHaveLength(1);
+  });
+
+  it('损坏图片预览失败后隐藏批注，重试后恢复入口', () => {
+    render1({ id: 'broken', type: 'image', category: 'image', name: 'bad.jpg', size: 3, mimeType: 'image/jpeg', data: 'data:image/jpeg;base64,YWJj' } as MessageAttachment);
+    expect(screen.getByTestId('media-asset-annotate')).toBeTruthy();
+    fireEvent.error(screen.getByRole('img'));
+    expect(screen.queryByTestId('media-asset-annotate')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(screen.getByTestId('media-asset-annotate')).toBeTruthy();
   });
 
   it('PDF / Excel 附件没有批注入口', () => {

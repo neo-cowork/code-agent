@@ -108,6 +108,7 @@ export async function dispatchLedgerToolApproval(
     toolCallId: string;
     sessionId: string;
     runId?: string;
+    preflightFailure?: ToolExecutionResult & { success: false };
     sourceMessageId?: string;
     workingDirectory: string;
   },
@@ -116,7 +117,7 @@ export async function dispatchLedgerToolApproval(
   if (!persisted) return { status: 'payload_unavailable' };
   const existing = toolResultEvidence(input.messages, input.toolCallId);
   if (existing) return { status: 'already_present', resultRef: existing.resultRef };
-  const result = await ports.executeTool({
+  const result = input.preflightFailure ?? await ports.executeTool({
     name: persisted.toolCall.name,
     arguments: persisted.toolCall.arguments,
     sessionId: input.sessionId,

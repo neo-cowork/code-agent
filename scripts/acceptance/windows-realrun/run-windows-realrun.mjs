@@ -160,10 +160,10 @@ function probeEdgeDriverVersion(edgeDriverPath) {
   return { ok: true, version: parsed.full, raw };
 }
 
-async function startLoopbackStubChild(dataDir, outDir) {
+async function startLoopbackStubChild(dataDir, outDir, flags) {
   const child = spawn(
     process.execPath,
-    [loopbackStubScript, '--data-dir', dataDir, '--out-dir', outDir],
+    [loopbackStubScript, '--data-dir', dataDir, '--out-dir', outDir, ...flags],
     {
       cwd: repoRoot,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -368,15 +368,29 @@ async function main() {
   }
 
   const dataDir = path.resolve(opts.dataDir);
-  fs.mkdirSync(dataDir, { recursive: true });
   const scenarioConfig = SCENARIO_SPEC.scenarios[opts.scenario];
+  if (scenarioConfig.installDir && (
+    path.win32.dirname(opts.installedExePath) !== scenarioConfig.installDir
+    || !fs.existsSync(opts.installedExePath)
+    || path.basename(dataDir) !== scenarioConfig.dataLeaf
+    || fs.existsSync(dataDir)
+  )) {
+    const msg = 'Unicode install requires --installed-exe under the NSIS target and a fresh Unicode data directory';
+    appendScenarioLog(outDir, msg);
+    writeDiagnosticResult(outDir, {
+      ...opts, failureStage: 'installer-verification', errorCode: 'INVALID_INSTALL_LAYOUT', errorMessage: msg,
+    });
+    process.exit(1);
+  }
+  fs.mkdirSync(dataDir, { recursive: true });
+  const scenarioFlags = scenarioConfig?.phase === 'stop-resume' ? ['--stop-resume'] : [];
   let loopbackStub = null;
   let exitCode = 0;
 
   try {
     if (scenarioConfig?.usesLoopbackModelStub === true) {
       try {
-        loopbackStub = await startLoopbackStubChild(dataDir, outDir);
+        loopbackStub = await startLoopbackStubChild(dataDir, outDir, scenarioFlags);
         appendScenarioLog(outDir, `started isolated loopback model stub at ${loopbackStub.baseUrl}`);
       } catch (err) {
         const msg = `Failed starting isolated loopback model stub: ${err instanceof Error ? err.message : String(err)}`;
@@ -402,7 +416,7 @@ async function main() {
     };
     delete seedEnv.CODE_AGENT_CLI_MODE;
     delete seedEnv.NODE_OPTIONS;
-    const seedCliArgs = ['--data-dir', dataDir];
+    const seedCliArgs = ['--data-dir', dataDir, ...scenarioFlags];
     if (loopbackStub) {
       seedCliArgs.push('--loopback-base-url', loopbackStub.baseUrl);
     }

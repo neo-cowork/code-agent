@@ -10,7 +10,7 @@ import { probeDemoTarget } from './demoTarget';
 const logger = createLogger('DemoObservation');
 type StopReason = Extract<DemoState, { state: 'stopped' }>['reason'];
 type Entry = {
-  status: Omit<DemoState, 'steps' | 'remainingMs'>;
+  status: Pick<DemoState, 'state' | 'reason'> & { recordingId?: string };
   steps: DemoStep[];
   pending?: Extract<DemoStep, { kind: 'field' }>;
   index?: number;
@@ -47,7 +47,7 @@ function stop(entry: Entry, reason: StopReason) {
   delete entry.detach;
   delete entry.valid;
   delete entry.page;
-  entry.status = { state: 'stopped', reason };
+  entry.status = { state: 'stopped', reason, recordingId: crypto.randomUUID() };
   log(entry);
 }
 

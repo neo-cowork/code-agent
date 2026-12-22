@@ -37,6 +37,7 @@ export function postJevDecision(
   signal: AbortSignal,
 ): Promise<Response> {
   return fetch(route.endpoint, {
+    ...(route.kind === 'neo_hosted' ? { redirect: 'error' as const } : {}),
     method: 'POST',
     headers: {
       Authorization: `Bearer ${route.apiKey}`,

@@ -146,6 +146,22 @@ afterEach(() => {
 });
 
 describe('worktree-bootstrap.sh', () => {
+  it('macOS requests copy-on-write and writes stay private to each worktree', () => {
+    const sibling = join(scratch, 'second tree');
+    makeTargetTree(sibling);
+    const result = spawnSync('bash', ['-x', SCRIPT, sibling, '--source', source], { encoding: 'utf8' });
+    expect(result.status).toBe(0);
+    if (process.platform === 'darwin') {
+      expect(result.stderr).toContain('/bin/cp -cR');
+    }
+    runOk();
+    const rel = 'dist/bundled-node/bin/node';
+    const original = readFileSync(join(source, rel), 'utf8');
+    writeFileSync(join(sibling, rel), 'rebuilt');
+    expect(readFileSync(join(source, rel), 'utf8')).toBe(original);
+    expect(readFileSync(join(target, rel), 'utf8')).toBe(original);
+  });
+
   it('首次引导：只读项是软链、会被写的项是实体拷贝，且打逐项输出与汇总', () => {
     const result = runOk();
     for (const rel of ALL_ITEMS) {

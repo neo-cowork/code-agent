@@ -539,6 +539,10 @@ export class ModelRouter {
       throw new Error('Request was cancelled before starting');
     }
 
+    if (options?.cloudSingleRequest) {
+      return this._callProvider(messages, tools, config, onStream, signal, normalizedOptions);
+    }
+
     if (process.env.CODE_AGENT_E2E === '1') {
       const e2e = await import('../testing/e2e/e2eLocalAgentModel');
       if (e2e.shouldUseE2ELocalAgentModelForMessages(messages)) {

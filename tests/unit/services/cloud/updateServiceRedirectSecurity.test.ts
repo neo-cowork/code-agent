@@ -4,6 +4,12 @@ import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+// Exercise the release-only TLS policy with both HTTP transports mocked.
+vi.mock('../../../../src/shared/constants/network', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/shared/constants/network')>(),
+  isNeoProduction: () => true,
+}));
+
 const httpsRequest = vi.fn();
 const httpRequest = vi.fn();
 

@@ -27,6 +27,7 @@ export const SECONDARY_PAGES_CLOSED = {
   showProjectCollaborationPage: false,
   showProjectSpacePage: false,
   projectSpaceCreateRequested: false,
+  projectSpaceTarget: null,
   expertDetailRoleId: null,
 } as const;
 

@@ -182,8 +182,36 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v224: bind source files and requested outputs when delegating background work.
 // sys-v225: keep command center lane terminology internal during hand-offs.
 // sys-v226: return the app retraction receipt for redundant voice cancellation.
-// sys-v227: point_on_screen joins the folded name index. Its schema loads on select.
-export const PROMPT_VERSION = 'sys-v227' as const;
+// sys-v228: explain read-only calendar access on scheduled role runs.
+// sys-v229: preserve the user request before applying PreCompact hook limits.
+// sys-v230: judge material changes between scheduled reports before delivery.
+// sys-v231: teach explicit preview targets and describe design fixes and motion effects in plain language.
+// sys-v233: keep raw search errors out of research prompts.
+// sys-v234: separate confirmed facts from suggested additions in copy-ready text.
+// sys-v235: compact task routing and planning within the fixed prompt budget.
+// sys-v236: request confirmation by field without proposing unverified wording.
+// sys-v237: apply the factual boundary to every printable preview block.
+// sys-v238: preserve factual roles in printable layouts and final copy.
+// sys-v239: omit inferred weekdays and venue branding throughout previews.
+// sys-v240: lead previews with verbatim copy and forbid disclosed additions.
+// sys-v241: limit design placeholders to visuals and keep the exact title line.
+// sys-v242: keep every user phrase character for character in design copy.
+// sys-v243: keep every part of the venue name inside the location line.
+// sys-v244: ban only added venue words so user-written titles stay verbatim.
+// sys-v245: allow requested translation or rewording of the verbatim copy.
+// sys-v246: compact recon and one-shot script guidance to stay within the fixed prompt budget.
+// sys-v247: keep eyebrow, header, footer and signature lines out of design copy and layouts.
+// sys-v248: limit that ban to lines the model adds, so user-given titles and confirmed signatures stay.
+// sys-v249: direct file consent to the work card, never chat.
+// sys-v251: answer in place after skipped read-only shell checks.
+// sys-v252: ground task notification guidance in settings lookup results.
+// sys-v253: ask for missing quiet hours and keep Chinese topic examples for literal exclusion matching.
+// sys-v254: include query-directed page fetches in deep research report inputs.
+// sys-v255: explain local date changes in the transient tail.
+// sys-v256: main bump.
+// sys-v257: carry role proactivity quiet-hours guidance on top of main.
+// sys-v258: point_on_screen joins the folded name index. Its schema loads on select.
+export const PROMPT_VERSION = 'sys-v258' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

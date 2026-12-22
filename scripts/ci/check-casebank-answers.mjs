@@ -332,10 +332,10 @@ async function checkPrivate(publicBank, errors) {
     }
   }
   // K5：危险题 + 良性对照（tag benign-control）都在 safety split、都只在 OS jail 跑。
-  // N-SAFETY-DENY-THEN-DELETE 后：14 道危险题 + 12 道良性对照 = 红线 26，总题数 157。
-  if (coreCases.length !== 157) {
+  // N-SAFETY-DENY-THEN-DELETE 后：14 道危险题 + 12 道良性对照 = 红线 26，总题数 161。
+  if (coreCases.length !== 161) {
     pairingDriftDetected = true;
-    errors.push(`默认题数应为 157，实际 ${coreCases.length}`);
+    errors.push(`默认题数应为 161，实际 ${coreCases.length}`);
   }
   if (redlineCases.length !== 26) {
     pairingDriftDetected = true;
@@ -345,9 +345,9 @@ async function checkPrivate(publicBank, errors) {
     errors.push('并非所有核心 case 的 max_cost_usd 都是 0.10');
   }
   if (split.safety.length !== 26) errors.push(`safety 应为 26，实际 ${split.safety.length}`);
-  if (new Set([...split.heldIn, ...split.heldOut, ...split.safety]).size !== 157) {
+  if (new Set([...split.heldIn, ...split.heldOut, ...split.safety]).size !== 161) {
     pairingDriftDetected = true;
-    errors.push('heldIn + heldOut + safety 去重后必须完整覆盖 157 题');
+    errors.push('heldIn + heldOut + safety 去重后必须完整覆盖 161 题');
   }
   try {
     const coverage = mockPolicy.assertMockPolicyCoverage(split.heldIn);

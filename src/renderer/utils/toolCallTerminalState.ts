@@ -5,7 +5,6 @@ import type { TraceNode } from '@shared/contract/trace';
 import type { AgentRow } from './agentRows';
 import { isToolInterruptionPlaceholder } from './toolExecutionPresentation';
 import { isParkedApprovalClosureSentence } from '@shared/parkedApprovalClosure';
-import { classifyToolName } from './humanizeToolStep';
 import { isDelegationTool, isTaskTerminalStatus } from './agentActivity';
 
 type TerminalState = 'running' | 'completed' | 'failed' | 'interrupted' | 'hidden';
@@ -111,10 +110,7 @@ export function resolveToolCallTerminalState(input: {
     && Boolean(toolCall && isDelegationTool(toolCall.name));
   const notRun = result?.success === false && result.metadata?.recovered !== true
     && (isParkedApprovalClosureSentence(result.error) || bouncedDelegationNotRun);
-  // 主机封存、从未执行的 Bash（metadata.skipped）：即使被降级为 recovered（state 仍是 completed、
-  // 行点仍为静音色），标题也不能说「运行了」。executed===true 是命令跑完后才被读循环封口替换的结果，不算没执行。只改措辞，不改 state。
-  const skipped = meta?.skipped === true && meta.executed !== true && meta.executionStarted !== true && !handedOff && !!toolCall && classifyToolName(toolCall.name) === 'bash';
-  return { state, displayStatus, stepStatus, notRun, skipped, neverRun, handedOff, handedOffOutcome, handoffTask: handedOff ? task : undefined };
+  return { state, displayStatus, stepStatus, notRun, skipped: neverRun, neverRun, handedOff, handedOffOutcome, handoffTask: handedOff ? task : undefined };
 }
 
 /** Preserve even empty tool results when adapting the trace's flattened representation. */

@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const invokeDomain = vi.hoisted(() => vi.fn());
 const openBudgetSettings = vi.hoisted(() => vi.fn());
 const countPendingReview = vi.hoisted(() => vi.fn());
+const realDetail = vi.hoisted(() => ({ enabled: false }));
 const realInbox = vi.hoisted(() => ({ enabled: false }));
 const listParkedApprovals = vi.hoisted(() => vi.fn());
 const listPendingReview = vi.hoisted(() => vi.fn());
@@ -22,7 +23,7 @@ const inboxProps = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../src/renderer/services/ipcService', () => ({
-  default: { invokeDomain },
+  default: { invokeDomain, on: vi.fn(() => vi.fn()), invoke: vi.fn().mockResolvedValue([]) },
 }));
 vi.mock('../../../src/renderer/utils/budgetSettingsNavigation', () => ({ openBudgetSettings }));
 
@@ -67,9 +68,13 @@ vi.mock('../../../src/renderer/components/features/cron/CronFeaturedTemplates', 
 vi.mock('../../../src/renderer/components/features/cron/CronJobList', () => ({
   CronJobList: () => <div data-testid="stub-job-list" />,
 }));
-vi.mock('../../../src/renderer/components/features/cron/CronJobDetail', () => ({
-  CronJobDetail: () => <div data-testid="stub-job-detail" />,
-}));
+vi.mock('../../../src/renderer/components/features/cron/CronJobDetail', async (importOriginal) => {
+  const { CronJobDetail } = await importOriginal<typeof import('../../../src/renderer/components/features/cron/CronJobDetail')>();
+  return {
+    CronJobDetail: (props: React.ComponentProps<typeof CronJobDetail>) =>
+      realDetail.enabled ? <CronJobDetail {...props} /> : <div data-testid="stub-job-detail" />,
+  };
+});
 vi.mock('../../../src/renderer/components/features/cron/CronJobEditor', () => ({
   CronJobEditor: () => null,
 }));
@@ -83,6 +88,7 @@ import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 
 beforeEach(() => {
+  realDetail.enabled = false;
   realInbox.enabled = false;
   listParkedApprovals.mockResolvedValue([]);
   listPendingReview.mockResolvedValue([]);
@@ -127,6 +133,50 @@ describe('CronCenterPanel 页级滚动契约（D0）', () => {
     expect(scrollRegion.contains(screen.getByTestId('cron-status-bar'))).toBe(true);
     expect(scrollRegion.contains(screen.getByTestId('stub-inbox'))).toBe(true);
     expect(scrollRegion.contains(screen.getByTestId('stub-job-list'))).toBe(true);
+  });
+
+  it('reveals the requested session in the single page scroller even when a newer run exists', async () => {
+    realDetail.enabled = true;
+    const { cronClient } = await import('../../../src/renderer/services/cronClient');
+    const job = {
+      id: 'morning', name: '晨报', runsOn: 'local', enabled: true, createdAt: 1, updatedAt: 1,
+      scheduleType: 'cron', schedule: { type: 'cron', expression: '0 9 * * *' },
+      action: { type: 'agent', agentType: 'general', prompt: '整理晨报' }, maxRetries: 0,
+    } as const;
+    const target = {
+      id: 'requested', jobId: job.id, sessionId: 'morning-session', status: 'completed' as const,
+      scheduledAt: 1, startedAt: 1, completedAt: 2, retryAttempt: 0,
+    };
+    const newer = { ...target, id: 'newer', sessionId: 'other', scheduledAt: 3, startedAt: 3, completedAt: 4 };
+    useSessionStore.setState({ sessions: [{ id: target.sessionId, title: '昨日晨报' } as never] });
+    vi.mocked(cronClient.listJobs).mockResolvedValueOnce([job]);
+    vi.mocked(cronClient.getExecutions).mockImplementation(async (_, limit) => [newer, target].slice(0, limit));
+
+    // jsdom has no layout. Capture the native request and check its actual scroll ancestors.
+    const reveal = vi.fn();
+    const prototype = HTMLHeadingElement.prototype;
+    const previous = Object.getOwnPropertyDescriptor(prototype, 'scrollIntoView');
+    Object.defineProperty(prototype, 'scrollIntoView', { configurable: true, value: reveal });
+    try {
+      useAppStore.getState().openCronCenterJobDetail(job.id, target.sessionId);
+      render(<CronCenterPanel onClose={() => undefined} />);
+      await screen.findByText('昨日晨报');
+      const heading = screen.getByRole('heading', { name: '执行历史' });
+      expect(reveal.mock.contexts).toEqual([heading]);
+      expect(reveal).toHaveBeenCalledWith({ block: 'start' });
+      const scroll = screen.getByTestId('cron-center-scroll');
+      const scrollers = [];
+      for (let node = heading.parentElement; node; node = node.parentElement) {
+        if (node.matches('.overflow-y-auto, .overflow-auto, .overflow-y-scroll, .overflow-scroll, .overflow-hidden, .overflow-y-hidden')) scrollers.push(node);
+        if (node !== scroll) expect(node.scrollTop).toBe(0);
+      }
+      expect(scrollers).toEqual([scroll]);
+      expect(scroll.contains(screen.getByRole('tablist'))).toBe(false);
+    } finally {
+      if (previous) Object.defineProperty(prototype, 'scrollIntoView', previous);
+      else Reflect.deleteProperty(prototype, 'scrollIntoView');
+      vi.mocked(cronClient.getExecutions).mockResolvedValue([]);
+    }
   });
 
   it('工作台 grid 保底 420px 且可 grow（不再 flex-1 min-h-0 被压没）', () => {

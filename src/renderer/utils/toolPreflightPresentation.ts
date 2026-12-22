@@ -3,7 +3,7 @@ import { ASK_USER_QUESTION_UNANSWERED_PREFIX } from '@shared/contract/askUserQue
 import type { Translations } from '../i18n';
 import { classifyToolName, usableBashDescription } from './humanizeToolStep';
 
-type PreflightKind = 'question' | 'repair' | 'approvalUnavailable' | 'approvalRequired' | 'readRequired';
+type PreflightKind = 'question' | 'repair' | 'approvalUnavailable' | 'approvalRequired' | 'readRequired' | 'fileChangedAfterRead' | 'fileReadUnconfirmed';
 
 /**
  * 宿主给未送达提问写的占位符，锚在**开头**。
@@ -91,6 +91,9 @@ export function getToolPreflightKind(tool: Pick<ToolCall, 'name' | 'result'>): P
     (hostCode && APPROVAL_REQUIRED_HOST_CODES.has(hostCode as HostReasonCode))
     || metadata?.failureCode === AgentFailureCode.PermissionDenied
   ) return 'approvalRequired';
+  if (metadata?.restartReadCheck === true) {
+    return metadata.code === 'STALE_FILE' ? 'fileChangedAfterRead' : 'fileReadUnconfirmed';
+  }
   // write.ts:331 的孪生码 NOT_READ_FOR_OVERWRITE 同义，别只认 Edit 那一个。
   if (metadata?.code === 'NOT_READ' || metadata?.code === 'NOT_READ_FOR_OVERWRITE') return 'readRequired';
   return null;

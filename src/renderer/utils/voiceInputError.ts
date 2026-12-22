@@ -14,7 +14,7 @@
 //     必须先于 SPEECH_NO_CHANNEL 的「是否本地化」判据，否则会被误判成网络失败。
 // ============================================================================
 
-import type { SpeechMissingComponent } from '@shared/contract';
+import type { SpeechMissingComponent, SpeechTranscribeResult } from '@shared/contract';
 
 export type VoiceInputErrorKind = 'mic-permission' | 'local-setup' | 'config' | 'network' | 'unknown';
 
@@ -30,12 +30,14 @@ export function classifyVoiceInputError(
   errorCode: string | null,
   message: string | null,
   missingComponent: SpeechMissingComponent | null,
+  missingCredential?: SpeechTranscribeResult['missingCredential'],
 ): VoiceInputErrorKind {
   if (errorCode === 'MICROPHONE_PERMISSION_DENIED') return 'mic-permission';
   if (missingComponent) return 'local-setup';
   if (errorCode === 'NOT_INITIALIZED') return 'config';
   if (errorCode === VOICE_INPUT_NETWORK_ERROR_CODE) return 'network';
   if (errorCode === 'SPEECH_NO_CHANNEL') {
+    if (missingCredential === 'groq') return 'config';
     // host 复用了这个 code：本地化消息才是真「没有可用通道」，
     // 裸平台错误串（TLS/socket 之类）按网络失败处理。
     return message !== null && isLocalizedMessage(message) ? 'config' : 'network';

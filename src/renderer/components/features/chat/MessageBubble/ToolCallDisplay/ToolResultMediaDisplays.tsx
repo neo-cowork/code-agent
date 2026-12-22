@@ -96,6 +96,7 @@ export function ImageResultDisplay({ imagePath, imageBase64, asset, pointerEvent
               {asset ? (
                 <MediaAssetActionBar
                   asset={asset}
+                  previewFailed={imageError}
                   compact
                   onOpenLightbox={() => setLightboxAsset(asset)}
                 />

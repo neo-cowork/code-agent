@@ -1,7 +1,7 @@
 // ============================================================================
 // Env-blocked tool batch identity — host-internal correlation for parallel calls
 // ----------------------------------------------------------------------------
-// A parked run must withdraw only the still-pending interactive approvals from the
+// A parked run must withdraw only the still-pending approvals from the
 // same foreground tool batch. The approval island owns request resolution; this
 // small registry owns batch/call correlation and the registration race window.
 // ============================================================================
@@ -288,6 +288,7 @@ export function trackEnvBlockedApprovalCancellation(input: {
   origin?: PermissionRequestOrigin;
   toolBatch?: NonNullable<PermissionRequestOrigin['toolBatch']>;
   requestId: string;
+  parked?: boolean;
   cancel: () => boolean;
 }): 'tracked' | 'already-withdrawn' | 'untracked' {
   const identity = input.toolBatch ?? identityFromOrigin(input.origin);
@@ -297,6 +298,8 @@ export function trackEnvBlockedApprovalCancellation(input: {
   if (!batch?.toolCallIds.has(identity.toolCallId)) return 'untracked';
   const withdrawn = withdrawnBatches.get(key);
   if (withdrawn) {
+    // A durable inbox request created after withdrawal was never a pending sibling.
+    if (input.parked) return 'untracked';
     withdrawn.toolCallIds.add(identity.toolCallId);
     withdrawnCalls.set(callKey(identity.runId, identity.toolCallId), key);
     return 'already-withdrawn';

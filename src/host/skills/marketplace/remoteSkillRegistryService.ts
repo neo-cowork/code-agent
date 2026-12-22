@@ -5,6 +5,7 @@
 // ============================================================================
 
 import { z } from 'zod';
+import { isNeoLoopback, isNeoProduction } from '../../../shared/constants/network';
 import { CLOUD, CLOUD_ENDPOINTS } from '../../../shared/constants';
 import type {
   SkillRegistryEntry,
@@ -86,7 +87,11 @@ export class RemoteSkillRegistryService {
     try {
       const controller = new AbortController();
       timeout = setTimeout(() => controller.abort(), CLOUD.FETCH_TIMEOUT);
+      if (!this.options.fetchImpl && !isNeoProduction() && !isNeoLoopback(endpoint)) {
+        throw new Error('NEO_CLOUD_ENDPOINT_BLOCKED');
+      }
       const response = await (this.options.fetchImpl || fetch)(endpoint, {
+        redirect: 'error',
         signal: controller.signal,
       });
       if (!response.ok) {

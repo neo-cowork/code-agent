@@ -193,7 +193,8 @@ export function wrapFilePathsInBackticks(markdown: string): string {
 // 故意不做 git sha — 7-40 hex 字符误伤率太高。
 // ============================================================================
 
-const TICKET_PATTERN = /\b[A-Z]{2,10}-\d{1,6}\b/g;
+// A word boundary alone also matches inside hyphenated IDs such as BD-2026-088.
+const TICKET_PATTERN = /(?<!-)\b[A-Z]{2,10}-\d{1,6}\b(?!-[A-Za-z0-9])/g;
 const NON_TICKET_PREFIXES = new Set(['UTC', 'GMT', 'UTF', 'ISO', 'SHA', 'AES', 'RFC']);
 
 function processTicketSegment(text: string): string {
@@ -210,12 +211,13 @@ function processTicketSegment(text: string): string {
     if (NON_TICKET_PREFIXES.has(matched.slice(0, matched.indexOf('-')))) continue;
     if (isInsideMarkdownLink(text, matchIndex, matched.length, linkSpans)) continue;
 
-    // Skip if already wrapped in backticks
+    // Preserve backtick boundaries and slash-joined codes.
     const charBefore = matchIndex > 0 ? text[matchIndex - 1] : '';
     const charAfter = matchIndex + matched.length < text.length
       ? text[matchIndex + matched.length]
       : '';
     if (charBefore === '`' || charAfter === '`') continue;
+    if (charBefore === '/' || charAfter === '/') continue;
 
     result += text.slice(lastIndex, matchIndex);
     result += `[${matched}](!ticket)`;

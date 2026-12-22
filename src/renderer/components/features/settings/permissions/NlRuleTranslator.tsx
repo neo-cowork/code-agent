@@ -32,7 +32,10 @@ const BEHAVIORS: readonly NlRuleBehavior[] = ['allow', 'ask', 'deny', 'preapprov
 /** 受保护探针不能放行：allow 与 preapprove（放行语义一致）都拒，其余档可选。 */
 const PROTECTED_ALLOWED: readonly NlRuleBehavior[] = ['ask', 'deny', 'handback'];
 
-export const NlRuleTranslator: React.FC<{ onSaved?: () => void }> = ({ onSaved }) => {
+export const NlRuleTranslator: React.FC<{
+  advancedRules?: Pick<SavedRules, 'deny' | 'ask' | 'allow'>;
+  onSaved?: () => void;
+}> = ({ advancedRules, onSaved }) => {
   const { t, language } = useI18n();
   const text = t.permissionRuleNl;
   const [sentence, setSentence] = useState('');
@@ -41,7 +44,8 @@ export const NlRuleTranslator: React.FC<{ onSaved?: () => void }> = ({ onSaved }
   const [result, setResult] = useState<PermissionTranslateResult | null>(null);
   const [selectedBehavior, setSelectedBehavior] = useState<NlRuleBehavior>('ask');
   const [selectedRoleId, setSelectedRoleId] = useState('');
-  const [savedRules, setSavedRules] = useState<SavedRules>(EMPTY_SAVED);
+  const [loadedRules, setLoadedRules] = useState<SavedRules>(EMPTY_SAVED);
+  const savedRules = { ...loadedRules, ...advancedRules };
   // 角色目录（「对谁生效」的范围）：注册表里标记为角色的条目，与 host 翻译注入同源。
   const roleEntries = useAgentRegistryStore((state) => state.entries);
   const refreshRoles = useAgentRegistryStore((state) => state.refresh);
@@ -62,7 +66,7 @@ export const NlRuleTranslator: React.FC<{ onSaved?: () => void }> = ({ onSaved }
   const loadSavedRules = useCallback(async () => {
     try {
       const settings = await ipcService.invokeDomain<AppSettings | undefined>(IPC_DOMAINS.SETTINGS, 'get');
-      setSavedRules({
+      setLoadedRules({
         deny: settings?.permissions?.deny ?? [],
         ask: settings?.permissions?.ask ?? [],
         allow: settings?.permissions?.allow ?? [],
@@ -70,7 +74,7 @@ export const NlRuleTranslator: React.FC<{ onSaved?: () => void }> = ({ onSaved }
       });
     } catch {
       // 已存规则读不到时按空表处理：翻译与确认仍可用，只是冲突检测少了输入
-      setSavedRules(EMPTY_SAVED);
+      setLoadedRules(EMPTY_SAVED);
     }
   }, []);
 

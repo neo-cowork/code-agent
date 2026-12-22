@@ -61,7 +61,7 @@ import {
   describeOpenTarget,
   safetySeverityClass,
   safetySeverityLabel,
-  safetyStatusText,
+  formatSafetyScan,
   scopeIcon,
   scopeLayerClass,
   scopeLayerLabel,
@@ -104,7 +104,7 @@ export const WorkspaceSettings: React.FC = () => {
   const [defaultOpenTarget, setDefaultOpenTargetState] = useState<DefaultOpenTarget>('lastDirectory');
   const [pinnedDirectory, setPinnedDirectoryState] = useState<string | null>(null);
   const [savingPreference, setSavingPreference] = useState(false);
-  const [configScope, setConfigScope] = useState<ConfigScopeSummary | null>(null);
+  const [scopeResult, setScopeResult] = useState<{ dir: string | null; scope: ConfigScopeSummary | null }>();
 
   const browserStatusRows = useMemo(
     () => normalizeBrowserStatusRowsForDisplay(
@@ -124,17 +124,15 @@ export const WorkspaceSettings: React.FC = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [dir, recent, settings, scope] = await Promise.all([
+      const [dir, recent, settings] = await Promise.all([
         ipcService.invokeDomain<string | null>(IPC_DOMAINS.WORKSPACE, 'getCurrent'),
         ipcService.invokeDomain<string[]>(IPC_DOMAINS.WORKSPACE, 'listRecent'),
         ipcService.invokeDomain<AppSettings | undefined>(IPC_DOMAINS.SETTINGS, 'get'),
-        ipcService.invokeDomain<ConfigScopeSummary>(IPC_DOMAINS.WORKSPACE, 'getConfigScope'),
       ]);
       setCurrentDir(dir ?? null);
       setRecentDirs(Array.isArray(recent) ? recent : []);
       setDefaultOpenTargetState(settings?.workspace?.defaultOpenTarget ?? 'lastDirectory');
       setPinnedDirectoryState(settings?.workspace?.pinnedDirectory ?? null);
-      setConfigScope(scope ?? null);
     } catch (error) {
       logger.error('Failed to load workspace settings', error);
     } finally {
@@ -174,9 +172,21 @@ export const WorkspaceSettings: React.FC = () => {
     pickAttempt.current += 1;
     setPickFeedback(null);
   }, [displayedCurrentDir]);
+  useEffect(() => {
+    if (loading) return;
+    let cancelled = false;
+    setScopeResult(undefined);
+    void ipcService.invokeDomain<ConfigScopeSummary>(IPC_DOMAINS.WORKSPACE, 'getConfigScope', {
+      workingDirectory: displayedCurrentDir,
+    }).catch(() => null).then((scope) => {
+      if (!cancelled) setScopeResult({ dir: displayedCurrentDir, scope: scope ?? null });
+    });
+    return () => { cancelled = true; };
+  }, [displayedCurrentDir, loading]);
+  const configScope = !loading && scopeResult?.dir === displayedCurrentDir ? scopeResult.scope : undefined;
   const rows = useMemo(() => buildRecentRows(displayedCurrentDir, recentDirs), [displayedCurrentDir, recentDirs]);
   const localizedConfigScope = useMemo(
-    () => normalizeConfigScopeForDisplay(configScope, language, workspaceText.scopeLayers),
+    () => normalizeConfigScopeForDisplay(configScope ?? null, language, workspaceText.scopeLayers),
     [configScope, language, workspaceText.scopeLayers],
   );
   const configScopeTiles = useMemo(
@@ -449,7 +459,7 @@ export const WorkspaceSettings: React.FC = () => {
               </div>
             )) : (
               <div className="col-span-full bg-zinc-900/80 px-3 py-4 text-xs text-zinc-500">
-                {loading ? workspaceText.configScope.loading : workspaceText.configScope.empty}
+                {configScope === undefined ? workspaceText.configScope.loading : workspaceText.safety.failed}
               </div>
             )}
           </div>
@@ -773,7 +783,7 @@ const ConfigScopeGuidance: React.FC<{
   safetyScan: ConfigSafetyScanSummary;
   labels: WorkspaceSettingsText;
 }> = ({ recommendations, safetyScan, labels }) => {
-  const scannedFileCount = safetyScan.targets.reduce((sum, target) => sum + target.scannedFiles, 0);
+  const { scannedFileCount, badge, badgeClass, description } = formatSafetyScan(safetyScan, labels);
 
   return (
     <div className="px-3 py-3">
@@ -822,13 +832,8 @@ const ConfigScopeGuidance: React.FC<{
                 {labels.safety.description}
               </div>
             </div>
-            <span className={`rounded border px-2 py-1 text-[10px] ${
-              safetyScan.totalFindings > 0
-                ? safetySeverityClass(safetyScan.criticalCount > 0 ? 'critical' : 'warning')
-                : 'border-badge-success/30 bg-emerald-500/10 text-badge-success'
-            }`}
-            >
-              {safetyStatusText(safetyScan, labels.safetyStatus)}
+            <span className={`rounded border px-2 py-1 text-[10px] ${badgeClass}`}>
+              {badge}
             </span>
           </div>
 
@@ -846,9 +851,9 @@ const ConfigScopeGuidance: React.FC<{
             ))}
           </div>
 
-          {safetyScan.findings.length === 0 ? (
+          {description ? (
             <div className="mt-3 rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2 text-[11px] leading-relaxed text-zinc-500">
-              {labels.safety.noFindingsDescription}
+              {description}
             </div>
           ) : (
             <div className="mt-3 space-y-2">

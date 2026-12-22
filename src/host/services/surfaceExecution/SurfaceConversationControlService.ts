@@ -31,6 +31,7 @@ function outputLabel(ref: string, index: number): string {
 }
 
 export class SurfaceConversationControlService {
+  private readonly openingBrowserWaits = new Map<string, Promise<SurfaceTakeoverControlV1>>();
   private readonly pendingTakeovers = new Map<string, SurfaceTakeoverControlV1>();
 
   constructor(
@@ -181,12 +182,30 @@ export class SurfaceConversationControlService {
       return;
     }
     if (action === 'takeover') {
-      const pending = await this.takeover.request({
-        subject,
-        reason: options?.reason || 'Waiting for human control',
-        timeoutMs: options?.timeoutMs || (options?.waitForUser ? getBrowserWaitForUserLimitMs() : BROWSER_HUMAN_TAKEOVER_WAIT.TIMER_MS),
-        ...(options?.waitForUser ? { waitForUser: true } : {}),
+      const { sessionId } = subject;
+      const session = this.sessions.requireOwned(sessionId, subject);
+      const reason = options?.reason || 'Waiting for human control';
+      const timeoutMs = options?.timeoutMs || (options?.waitForUser ? getBrowserWaitForUserLimitMs() : BROWSER_HUMAN_TAKEOVER_WAIT.TIMER_MS);
+      const browser = session.surface === 'browser';
+      if (browser) {
+        // Interrupting active input is asynchronous. Join even if the first caller is still opening.
+        const opening = this.openingBrowserWaits.get(sessionId);
+        const current = opening ? await opening : this.pendingTakeovers.get(sessionId);
+        if (current && this.takeover.joinBrowserWait(current.requestId, subject,
+          options?.waitForUser ? { reason, timeoutMs } : undefined)) return current;
+      }
+      const opening = this.takeover.request({
+        subject, reason, timeoutMs,
+        waitForUser: options?.waitForUser,
+        reopenBrowserWait: browser && session.state === 'waiting_human',
       });
+      if (browser) this.openingBrowserWaits.set(sessionId, opening);
+      let pending;
+      try {
+        pending = await opening;
+      } finally {
+        if (browser) this.openingBrowserWaits.delete(sessionId);
+      }
       this.pendingTakeovers.set(subject.sessionId, pending);
       void pending.wait.then(
         () => this.deletePendingTakeover(subject.sessionId, pending.requestId),

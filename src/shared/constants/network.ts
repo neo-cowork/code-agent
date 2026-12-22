@@ -77,12 +77,42 @@ export const PRODUCTION_CLOUD_API_URL = 'https://agentneo.vercel.app';
 /** MCP OAuth Client ID Metadata Document URL */
 export const MCP_OAUTH_CLIENT_METADATA_URL = `${PRODUCTION_CLOUD_API_URL}/oauth/client-metadata.json`;
 
-/** 默认云端 API 基础 URL */
-const DEFAULT_CLOUD_API_URL = PRODUCTION_CLOUD_API_URL;
+// Only the packaged release shell can opt its web host into Neo production.
+// Development bundles are release builds too. NODE_ENV alone is not an identity.
+type CloudEnv = Record<string, string | undefined>;
+function cloudEnv(): CloudEnv {
+  return typeof process !== 'undefined' && process.env ? process.env : {};
+}
 
-/** 获取云端 API URL（支持环境变量覆盖） */
-export function getCloudApiUrl(): string {
-  return (typeof process !== 'undefined' && process.env?.CLOUD_API_URL) || DEFAULT_CLOUD_API_URL;
+export function isNeoProduction(env: CloudEnv = cloudEnv()): boolean {
+  return env.CODE_AGENT_CLOUD_CHANNEL === 'production'
+    && env.CODE_AGENT_BUNDLE_ID === 'com.linchen.code-agent'
+    && !!env.CODE_AGENT_TAURI_BOOT_TOKEN
+    && env.NODE_ENV === 'production'
+    && !env.CI && !env.GITHUB_ACTIONS && !env.VITEST && !env.NEO_SLOT
+    && !env.CODE_AGENT_FRESH_USER
+    && !env.CODE_AGENT_CHANNEL?.match(/^(dev|test)/i)
+    && !env.NEO_CHANNEL?.match(/^(dev|test)/i)
+    && !env.CODE_AGENT_DATA_DIR?.match(/(?:^|[\\/])\.code-agent-dev\d*(?:[\\/]|$)/i);
+}
+
+// Restrict fixtures to literal loopback, never a hostname resolved by DNS.
+// Fetch rejects this reserved port without opening a socket when no fixture exists.
+const OFFLINE_CLOUD_URL = 'http://127.0.0.1:1';
+export function isNeoLoopback(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' && url.hostname === '127.0.0.1'
+      && !!url.port && url.port !== '1' && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+export function getCloudApiUrl(env: CloudEnv = cloudEnv()): string {
+  if (isNeoProduction(env)) return env.CLOUD_API_URL || PRODUCTION_CLOUD_API_URL;
+  const value = env.CLOUD_API_URL?.trim();
+  return value && isNeoLoopback(value) ? new URL(value).origin : OFFLINE_CLOUD_URL;
 }
 
 /** 云端 API 端点 */

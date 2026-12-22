@@ -69,6 +69,10 @@ function getCapabilityIcon(capability: WorkbenchCapabilityRegistryItem): React.R
   }
 }
 
+function showAssessmentBadges(capability: WorkbenchCapabilityRegistryItem): boolean {
+  return capability.kind !== 'mcp' || (capability.id !== 'brave-search' && capability.id !== 'filesystem');
+}
+
 function renderCapabilityAssessment(capability: WorkbenchCapabilityRegistryItem, sheet: SheetCopy): React.ReactNode {
   const assessment = capability.assessment;
   if (!assessment) {
@@ -77,10 +81,12 @@ function renderCapabilityAssessment(capability: WorkbenchCapabilityRegistryItem,
 
   return (
     <div className="mt-2 space-y-1 border-t border-white/[0.06] pt-2 text-[11px] text-zinc-400">
-      <div className="flex flex-wrap gap-1.5">
-        <WorkbenchPill tone="mcp">{assessment.priority}</WorkbenchPill>
-        <WorkbenchPill tone="info">{sheet.portability[assessment.portability]}</WorkbenchPill>
-      </div>
+      {showAssessmentBadges(capability) && (
+        <div className="flex flex-wrap gap-1.5">
+          <WorkbenchPill tone="mcp">{assessment.priority}</WorkbenchPill>
+          <WorkbenchPill tone="info">{sheet.portability[assessment.portability]}</WorkbenchPill>
+        </div>
+      )}
       <div className="leading-relaxed text-zinc-300">{assessment.recommendedUse}</div>
     </div>
   );
@@ -225,7 +231,7 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
           {capability.selected && (
             <WorkbenchPill tone="info">{recovery ? copy.sheet.selected : sheet.selected}</WorkbenchPill>
           )}
-          {!recovery && capability.assessment ? (
+          {!recovery && capability.assessment && showAssessmentBadges(capability) ? (
             <WorkbenchPill tone={capability.assessment.priority === 'P0' ? 'mcp' : 'info'}>
               {capability.assessment.priority}
             </WorkbenchPill>

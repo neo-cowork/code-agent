@@ -130,6 +130,7 @@ async function fetchCloudPrompts(): Promise<CloudPromptsResponse | null> {
     }
 
     const response = await fetch(`${CLOUD_ENDPOINTS.prompts}?gen=all`, {
+      redirect: 'error',
       headers,
       signal: controller.signal,
     });

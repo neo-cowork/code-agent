@@ -45,6 +45,9 @@ function parseCliArgs(argv) {
     const arg = argv[i];
     const next = argv[i + 1];
     switch (arg) {
+      case '--stop-resume':
+        opts.stopResume = true;
+        break;
       case '--port': {
         const raw = requireArgValue(arg, next);
         const parsed = Number.parseInt(raw, 10);
@@ -116,7 +119,11 @@ function extractMessagesText(messages) {
     .join('\n');
 }
 
-function sendImmediateCompletion(res, requestId, stream, contentText) {
+function sendImmediateCompletion(res, requestId, stream, contentText, toolCall) {
+  const message = toolCall
+    ? { role: 'assistant', tool_calls: [toolCall] }
+    : { role: 'assistant', content: contentText };
+  const finish = toolCall ? 'tool_calls' : 'stop';
   if (!stream) {
     writeJson(res, 200, {
       id: `chatcmpl-${requestId}`,
@@ -124,8 +131,8 @@ function sendImmediateCompletion(res, requestId, stream, contentText) {
       choices: [
         {
           index: 0,
-          message: { role: 'assistant', content: contentText },
-          finish_reason: 'stop',
+          message,
+          finish_reason: finish,
         },
       ],
       usage: { prompt_tokens: 32, completion_tokens: 24, total_tokens: 56 },
@@ -141,21 +148,21 @@ function sendImmediateCompletion(res, requestId, stream, contentText) {
     `data: ${JSON.stringify({
       id: `chatcmpl-${requestId}`,
       object: 'chat.completion.chunk',
-      choices: [{ index: 0, delta: { role: 'assistant', content: contentText } }],
+      choices: [{ index: 0, delta: toolCall ? { role: 'assistant', tool_calls: [{ index: 0, ...toolCall }] } : message }],
     })}\n\n`,
   );
   res.write(
     `data: ${JSON.stringify({
       id: `chatcmpl-${requestId}`,
       object: 'chat.completion.chunk',
-      choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+      choices: [{ index: 0, delta: {}, finish_reason: finish }],
       usage: { prompt_tokens: 32, completion_tokens: 24, total_tokens: 56 },
     })}\n\n`,
   );
   res.end('data: [DONE]\n\n');
 }
 
-function readDbSnapshot(dataDir, sessionIdFilter) {
+function readDbSnapshot(dataDir, sessionIdFilter, stopResume) {
   if (!dataDir) {
     return { exists: false, dbPath: null, runs: [], sessions: [], messages: [] };
   }
@@ -180,6 +187,10 @@ function readDbSnapshot(dataDir, sessionIdFilter) {
           )
           .all(...(sessionIdFilter ? [sessionIdFilter] : []))
       : [];
+    if (stopResume && runs.length) {
+      const cause = db.prepare("SELECT json_extract(envelope_json, '$.interruptCause') AS cause FROM durable_runs WHERE run_id = ?");
+      for (const run of runs) run.interruptCause = cause.get(run.runId).cause;
+    }
     const sessions = tables.has('sessions')
       ? db
           .prepare(
@@ -212,6 +223,9 @@ async function main() {
   let totalChatRequests = 0;
   const activeRequests = new Map();
   const completedRequests = [];
+  const checklist = opts.stopResume && spec.scenarios['stop-and-quit-resume'];
+  let skillRequestId;
+  let writerCall;
 
   function matchesControlledPrompt(messagesText) {
     if (holdSubstring) {
@@ -230,6 +244,7 @@ async function main() {
       holdSubstring: holdSubstring || null,
       completionMarker: opts.completionMarker,
       totalChatRequests,
+      skillRequestId, writerCall,
       activeCount: activeRequests.size,
       activeRequests: Array.from(activeRequests.values()).map((entry) => ({
         requestId: entry.requestId,
@@ -270,7 +285,7 @@ async function main() {
       if (req.method === 'GET' && pathname === '/__stub/db-snapshot') {
         const sessionId = parsedUrl.searchParams.get('sessionId') || '';
         try {
-          writeJson(res, 200, { ok: true, ...readDbSnapshot(opts.dataDir, sessionId) });
+          writeJson(res, 200, { ok: true, ...readDbSnapshot(opts.dataDir, sessionId, opts.stopResume) });
         } catch (err) {
           writeJson(res, 500, {
             ok: false,
@@ -334,12 +349,27 @@ async function main() {
         const requestId = `req-${nextSeq}`;
         const stream = payload.stream !== false;
         const messagesText = extractMessagesText(payload.messages);
-        const matchedControlledPrompt = matchesControlledPrompt(messagesText);
+        const bash = checklist && payload.tools?.find(t => t.function?.name === 'Bash');
+        const skill = bash && messagesText.includes(checklist.prompt.slice(6)) &&
+          messagesText.includes('<required-skill-invocation name="test"');
+        const matchedControlledPrompt = checklist ? Boolean(skill && !writerCall) : matchesControlledPrompt(messagesText);
         const promptPreview = messagesText.slice(-160);
         const startedAt = new Date().toISOString();
 
+        if (skill && !skillRequestId && !messagesText.includes(checklist.steer)) skillRequestId = requestId;
+        if (bash && skillRequestId && !writerCall && messagesText.includes(checklist.steer)) {
+          const call = {
+            id: 'call_checklist_4821', type: 'function',
+            function: { name: 'Bash', arguments: JSON.stringify({ command: checklist.command, run_in_background: false }) },
+          };
+          writerCall = { requestId, startedAt, steer: checklist.steer, call };
+          sendImmediateCompletion(res, requestId, stream, '', call);
+          persistSummaryIfRequested();
+          return;
+        }
+
         if (holdMode !== 'hold' || !matchedControlledPrompt) {
-          const immediateText = matchedControlledPrompt
+          const immediateText = checklist ? 'Continuing the keyboard shortcut review for MNOTE-4821.' : matchedControlledPrompt
             ? `周会纪要汇总：1. 核对版本发布项；2. 周五中午前完成回归确认（${opts.completionMarker}）。`
             : '周会纪要待办汇总';
           sendImmediateCompletion(res, requestId, stream, immediateText);
@@ -357,7 +387,7 @@ async function main() {
         }
 
         let settled = false;
-        const prefixText = '正在汇总本周周会纪要待办事项：1. 核对版本发布清单；';
+        const prefixText = checklist ? 'Reviewing the release checklist.' : '正在汇总本周周会纪要待办事项：1. 核对版本发布清单；';
         if (stream) {
           res.writeHead(200, {
             'Content-Type': 'text/event-stream; charset=utf-8',

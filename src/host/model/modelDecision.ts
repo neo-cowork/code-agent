@@ -191,6 +191,8 @@ function buildStrategySummary(params: {
       return '识别为简单任务，但当前计费方式切换快模型没有实际节省，沿用主任务模型。';
     case 'capability-vision':
       return '识别到视觉输入，选择具备视觉能力的主任务模型。';
+    case 'capability-fallback':
+      return '原模型缺少所需能力，切到具备该能力的模型。';
     case 'fallback-availability':
       return '原模型不可用，切到可用模型完成当前任务。';
     case 'strategy-fast':

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IPCRequest, IPCResponse } from '../../../src/shared/ipc';
 
-// 验证 diagnostics jevStatus 出口（N-JEV-DEFAULT-ON / CONSENT 续作）：返回四特性开关/
+// 验证 diagnostics jevStatus 出口（N-JEV-DEFAULT-ON / CONSENT 续作）：返回各特性开关/
 // 生效/降级计数快照 + 五态 keySource，route 只给类别不给 key。provider mock ——
 // 测试不触网、不读 SecureStorage。
 const providerState = vi.hoisted(() => ({
@@ -44,7 +44,7 @@ beforeEach(() => {
 });
 
 describe('diagnostics jevStatus', () => {
-  it('返回状态形状：四特性 flagOn/effective/degradedCount + route 类别 + keySource', async () => {
+  it('返回状态形状：各特性 flagOn/effective/degradedCount + route 类别 + keySource', async () => {
     const res = await call();
     expect(res.success).toBe(true);
     const data = res.data as {
@@ -57,7 +57,7 @@ describe('diagnostics jevStatus', () => {
     expect(data.route).toBe(null);
     expect(data.keySource).toBe('none');
     expect(Object.keys(data.features).sort()).toEqual(
-      ['compaction', 'injectionScan', 'permissionClassifier', 'router', 'voiceInterrupt'],
+      ['compaction', 'cronPushChange', 'injectionScan', 'permissionClassifier', 'router', 'voiceInterrupt'],
     );
     for (const feature of Object.keys(data.features)) {
       expect(data.features[feature].flagOn, feature).toBe(true);

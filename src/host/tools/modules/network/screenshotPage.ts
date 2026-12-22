@@ -13,6 +13,8 @@
 // 形状（id 前缀 screenshot-、category=image）1:1 复刻。
 // ============================================================================
 
+import { flattenImageAlphaForVision } from '../../../services/media/visionImageAlpha';
+import { getMimeTypeFromPath } from '../../../utils/imageUtils';
 import * as fs from 'fs';
 import * as path from 'path';
 import { resolveInputPath } from '../../utils/resolveInputPath';
@@ -154,7 +156,7 @@ async function analyzeWithVision(
       return null;
     }
     const imageData = fs.readFileSync(imagePath);
-    const base64Image = imageData.toString('base64');
+    const { bytes, mimeType } = await flattenImageAlphaForVision(imageData, getMimeTypeFromPath(imagePath));
     const requestBody = {
       model: VISION_CONFIG.ZHIPU_MODEL,
       messages: [
@@ -162,7 +164,7 @@ async function analyzeWithVision(
           role: 'user',
           content: [
             { type: 'text', text: prompt },
-            { type: 'image_url', image_url: { url: `data:image/png;base64,${base64Image}` } },
+            { type: 'image_url', image_url: { url: `data:${mimeType};base64,${bytes.toString('base64')}` } },
           ],
         },
       ],

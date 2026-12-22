@@ -530,7 +530,8 @@ export function humanizeToolError(
     };
   }
   // 1. code 优先：host 已登记的错误码直接用 code 文案，不经正则（正则降为兜底）
-  const code = resolveRegisteredCode(metadata);
+  // Restart closes the run. The live STALE_FILE copy promises an automatic retry.
+  const code = metadata?.restartReadCheck === true ? null : resolveRegisteredCode(metadata);
   if (code) {
     const copy = t.toolErrors.codes[code];
     return {

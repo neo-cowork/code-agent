@@ -8,6 +8,10 @@
 // ============================================================================
 
 import { ContextLengthExceededError, ModelRouter } from '../model/modelRouter';
+import { resolveContextWindow, resolveModelMaxOutputTokens } from '../model/modelLimits';
+import { ARTIFACT_UNUSABLE_RESPONSE_PATTERN } from '../model/modelRouterPolicy';
+import { EmptySummaryError } from './emptySummaryError';
+import { estimateTokens } from './tokenEstimator';
 import { PROVIDER_REGISTRY } from '../model/providerRegistry';
 import { getConfigService } from '../services';
 import type { ModelConfig, ModelProvider } from '../../shared/contract';
@@ -143,11 +147,17 @@ async function requestSummary(
   cacheScopeId: string,
   searchEnabled?: boolean,
 ): Promise<{ content: string; truncated?: boolean; usage?: SummaryCallUsage }> {
+  const modelLimit = resolveModelMaxOutputTokens(config.model, config.provider);
+  const limit = maxTokens > COMPACTION_SUMMARY.MAX_TOKENS
+    ? Math.min(maxTokens, COMPACTION_SUMMARY.RETRY_MAX_TOKENS, Math.max(COMPACTION_SUMMARY.MAX_TOKENS,
+      resolveContextWindow(config.model, config.provider) - estimateTokens(finalPrompt)))
+    : Math.min(maxTokens, config.maxTokens || COMPACTION_SUMMARY.MAX_TOKENS);
+  const outputLimit = Math.min(limit, modelLimit);
   logger.debug('Generating summary', {
     provider: config.provider,
     model: config.model,
     promptLength: finalPrompt.length,
-    maxTokens,
+    outputLimit,
     useMainModel,
   });
 
@@ -156,7 +166,7 @@ async function requestSummary(
     [],
     {
       ...config,
-      maxTokens: Math.min(maxTokens, config.maxTokens || COMPACTION_SUMMARY.MAX_TOKENS),
+      maxTokens: outputLimit,
     },
     undefined,
     undefined,
@@ -164,9 +174,16 @@ async function requestSummary(
       // 摘要是旁路：不给主会话前缀打 cache_control。cacheScopeId 只记录。
       cacheRetention: 'none',
       cacheScopeId,
+      ...(config.provider === 'xiaomi' && maxTokens >= COMPACTION_SUMMARY.MAX_TOKENS
+        ? { disableSummaryReasoning: true } : {}),
       ...(searchEnabled !== undefined ? { searchEnabled } : {}),
     },
-  );
+  ).catch((error: unknown) => {
+    if (error instanceof Error && ARTIFACT_UNUSABLE_RESPONSE_PATTERN.test(error.message)) {
+      throw new EmptySummaryError('empty', error);
+    }
+    throw error;
+  });
 
   const usage = reportedSummaryUsage(response.usage);
   logger.info('Summary usage', {
@@ -179,18 +196,21 @@ async function requestSummary(
     cacheCreationTokens: usage?.cacheCreationTokens,
   });
 
-  if (response.content) {
+  const truncated = response.finishReason === 'length' || response.truncated;
+  if (response.content?.trim()) {
     logger.debug('Summary generated', {
       responseLength: response.content.length,
     });
     return {
       content: response.content,
-      ...(response.truncated !== undefined ? { truncated: response.truncated } : {}),
+      ...(truncated !== undefined ? { truncated } : {}),
       ...(usage !== undefined ? { usage } : {}),
     };
   }
 
-  throw new Error('Empty response from compact model');
+  throw new EmptySummaryError(
+    response.thinking && truncated ? 'reasoning-exhausted' : 'empty',
+  );
 }
 
 /**

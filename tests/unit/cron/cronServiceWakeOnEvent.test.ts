@@ -90,6 +90,20 @@ describe('CronService self-wake gating for external_event automations', () => {
     expect(wakeState.onEvent).toHaveBeenCalledWith('飞书日历冲突监控');
   });
 
+  it.each([true, false])('preserves the external alert gate for incomplete runs (skipped=%s)', async (skipped) => {
+    const harness = new CronService() as unknown as CronServiceHarness;
+    const definition = makeDefinition('Calendar', watchContext(EXTERNAL_WATCH.SOURCE_CALENDAR));
+    const execution = makeExecution({
+      status: 'incomplete', error: 'cron_not_done',
+      result: { sessionId: 's1', digest: { notDone: true }, ...(skipped ? { skipped: true } : {}) },
+    });
+
+    await harness.notifyWakeOnJobCompleted(definition, execution);
+
+    expect(wakeState.onJobCompleted.mock.calls).toEqual(skipped ? [] : [[definition.id]]);
+    expect(wakeState.onEvent.mock.calls).toEqual(skipped ? [] : [[definition.name]]);
+  });
+
   it('业务事件监听任务执行失败也不叫醒（避免把出错误判成事件）', async () => {
     const harness = new CronService() as unknown as CronServiceHarness;
     const definition = makeDefinition('飞书表格监控', watchContext(EXTERNAL_WATCH.SOURCE_TABLE));

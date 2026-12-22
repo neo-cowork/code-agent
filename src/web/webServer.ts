@@ -157,6 +157,7 @@ function getWebBootstrapWorkingDirectory(configService?: ConfigServiceForBootstr
 
 async function initializeWebSkillServices(configService: ConfigServiceForBootstrap): Promise<void> {
   try {
+    logger.info('Neo cloud channel', { production: isNeoProduction() });
     const { initCloudConfigService, getCloudConfigService } = await import('../host/services/cloud');
     const { getAuthService } = await import('../host/services/auth/authService');
     const { getConfigService } = await import('../host/services/core/configService');
@@ -329,6 +330,7 @@ import {
 import { attachHostWebSocketUpgradeDispatcher } from '../host/services/capabilities/hostCapabilityContributions';
 import { installPermissionResponseHandler } from './webPermissionResponseHandler';
 
+import { isNeoProduction } from '../shared/constants/network';
 import { applyRendererBundleUpdate } from '../host/services/renderer/rendererBundleFetcher';
 import { activateStagedRendererBundle } from '../host/services/renderer/rendererBundleCache';
 import { getAppVersion, getBuildInfo } from '../host/platform';
@@ -1357,7 +1359,7 @@ async function main(): Promise<void> {
   // ── 前端热更：启动后异步拉取（不阻塞 health，失败不影响启动）─────────
   // 后台拉取+验签后只写 staged/；下一次启动在 HTTP serve 前切换 active/。
   // 兜底铁律全在 applyRendererBundleUpdate 内，任何失败都保持当前前端。
-  if (process.env.CODE_AGENT_RENDERER_HOT_UPDATE !== 'false') {
+  if (isNeoProduction() && process.env.CODE_AGENT_RENDERER_HOT_UPDATE !== 'false') {
     void applyRendererBundleUpdate({
       dataDir: resolveCodeAgentDataDir(),
       currentShellVersion: getAppVersion(),
