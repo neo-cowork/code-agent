@@ -139,10 +139,10 @@ const WINDOWS_DRIVE_PATH_PATTERN = /[A-Za-z]:[\\/][\w.\\/\u4e00-\u9fff -]*[\w\u4
  * 未闭合围栏不剥，免得一路吞到正文结尾把后面的真声称漏掉），再按**子句**闸：
  * 只有含声称动词、且非删除/改写语境的子句才抽——全文闸会让一句「已创建」把
  * 整段里的 `console.log`/`v2.1` 都贴成交付物（ai-review #2007 Important）。
- * view 缺省是落盘核对用的全部声称。'new' 只留说本轮产出的（去掉来源文件，以及说以前、举例、转述
+ * view 缺省是落盘核对用的全部声称。'stated' 只留说本轮产出的（去掉来源文件，以及说以前、举例、转述
  * 输出的句子，这些记进 exempted：路径 → 原因）；'completed' 在此之上只留完成口吻的。
  */
-function extractClaimedDeliverablePaths(text: string, view?: 'new' | 'completed', exempted?: Map<string, string>): string[] {
+function extractClaimedDeliverablePaths(text: string, view?: 'stated' | 'completed', exempted?: Map<string, string>): string[] {
   const prose = text
     .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, ' ')
     // host:port 链接（localhost:5173/index.html）；要字母打头，10:30 这种时间形状不吃。
@@ -708,8 +708,9 @@ export async function checkDeliverablesOnDisk(
   const scanned: PlaceholderScanInput[] = [];
   const messages = options?.messages ?? [];
   const turn = requestTurn(messages);
-  const notStatedAsNew = new Map<string, string>();
-  let statedAsNew: Set<string> | undefined;
+  const notStated = new Map<string, string>();
+  let stated: Set<string> | undefined;
+  let completed: Set<string> | undefined;
   let writes: Set<string> | undefined;
   let readbackBytes = 0;
   // written 来源的文件可能已被后续脚本删掉/为空：静默跳过，也不进返回的 claims 账。
@@ -737,14 +738,20 @@ export async function checkDeliverablesOnDisk(
     // 新旧核对（FB-3640）：产出请求里，本轮声明的、或回复说本轮产出了的文件，三条过一条才认——本轮起点
     // 之后改过（mtime）、在本轮修改账里（nudge）、或本轮工具结果记了同一路径的写入（脚本可保留原 mtime）。
     // 回复或 ls 提到路径不算写入；都不过的现存旧文件按未产出进同一条补轮。放过的旧文件留一条带原因的日志。
+    // 回复说本轮产出：完成口吻的声称；不带完成口吻的「保存到 x」要请求里提到过这个文件（文件名去掉扩展名），
+    // 不然讲解代码的「它把配置保存到 config.json」会被当成交付。
     if (turn && stat.stat.mtimeMs < turn.since && claim.source !== 'written') {
-      statedAsNew ??= new Set(extractClaimedDeliverablePaths(options?.finalText ?? finalReplyText(messages), 'new', notStatedAsNew));
+      const reply = options?.finalText ?? finalReplyText(messages);
+      stated ??= new Set(extractClaimedDeliverablePaths(reply, 'stated', notStated));
+      completed ??= new Set(extractClaimedDeliverablePaths(reply, 'completed'));
       writes ??= new Set(runTouchedPathValues(messages, options?.nudgeManager)
         .map((path) => normalizeDeliverablePath(path, workingDirectory)));
+      const stem = (claim.claimed.split(/[\\/]/).pop() ?? '').replace(/\.[A-Za-z0-9]{1,8}$/, '');
+      const statedAsNew = claim.source === 'declared' || completed.has(claim.claimed)
+        || (stated.has(claim.claimed) && stem.length > 1 && turn.text.includes(stem));
       const accepted = !turn.production ? 'request_not_production'
         : writes.has(claim.resolved) ? 'written_this_turn'
-          : claim.source !== 'declared' && !statedAsNew.has(claim.claimed) ? notStatedAsNew.get(claim.claimed) ?? 'input_or_unstated'
-            : undefined;
+          : statedAsNew ? undefined : notStated.get(claim.claimed) ?? (stated.has(claim.claimed) ? 'file_not_requested' : 'input_file');
       if (!accepted) {
         missing.push({ claim, kind: 'none_produced', requestedFormat: 'file' });
         continue;

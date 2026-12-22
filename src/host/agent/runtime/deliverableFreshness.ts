@@ -46,15 +46,16 @@ function requestsProduction(text: string): boolean {
  * 本轮起点和它是不是产出请求；起点之后才写的文件算新产出。
  * 后台唤醒消息是宿主注入的、晚于后台任务落盘，本轮从用户自己的最近一条请求算起。
  */
-export function requestTurn(messages: readonly Message[]): { since: number; production: boolean } | undefined {
+export function requestTurn(messages: readonly Message[]): { since: number; production: boolean; text: string } | undefined {
   const user = messages.findLast((message) => message.role === 'user' && !isBackgroundWakeMessage(message));
-  return user && { since: user.timestamp, production: typeof user.content === 'string' && requestsProduction(user.content) };
+  const text = typeof user?.content === 'string' ? user.content.normalize('NFC') : '';
+  return user && { since: user.timestamp, production: requestsProduction(text), text };
 }
 
 /** 句子在动词之前只说了「什么时候」（前面可以带文件名）：上次已生成、我之前已保存到。 */
 const EARLIER = /^\s*(?:我们?|I|we)?\s*(?:上次|之前|此前|先前|以前|早先|昨天|昨日|上周|上轮|previously|earlier|yesterday|last (?:time|week))\s*(?:我们?|就|曾经?|I|we)?\s*$/i;
-/** 举例和假设的整词紧贴动词，中间只容「你 / 可以」这类虚词。「举例 / 示例」也当名词用，带冒号才算。 */
-const EXAMPLE = /(?:例如|比如|譬如|如果|假如|假设|\be\.g\.|\bfor example|(?:举例|示例)\s*[:：])[\s,:：]*(?:(?:你|您|我们?|可以|也|就|把它|将其|you|can|could)\s*)*$/i;
+/** 举例、假设和「可以」的整词紧贴动词，中间只容「你 / 也」这类虚词。「举例 / 示例」也当名词用，带冒号才算。 */
+const EXAMPLE = /(?:例如|比如|譬如|如果|假如|假设|可以|\be\.g\.|\bfor example|(?:举例|示例)\s*[:：])[\s,:：]*(?:(?:你|您|我们?|可以|也|就|把它|将其|you|can|could)\s*)*$/i;
 /** 转述将来会看到的输出：成功时会显示：已生成 x。「会 / 将」前面得是句首或列出的词，「例会显示」不算。 */
 const QUOTED = /(?:^|时|后|它|脚本|程序|终端|命令|屏幕|控制台|系统)\s*(?:就|则|便)?(?:会|将)(?:显示|输出|提示|打印|看到|返回)\s*[:：]\s*["'“「『]?\s*$|\b(?:will|would|should)\s+(?:show|print|display|output|say|read)\s*[:：]?\s*["'“]?\s*$/i;
 /** 「保存到 / 写到」本身不带完成口吻，前面有这些才算做完了。 */
