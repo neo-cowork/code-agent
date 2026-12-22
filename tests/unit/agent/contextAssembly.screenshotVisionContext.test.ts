@@ -12,6 +12,7 @@ describe.each([true, false])('screenshot guidance with foregroundToolFace=%s', (
     const prompt = injectScreenshotVisionContext('BASE', query, undefined, foreground);
     expect(prompt).toContain('xiaomi / mimo-v2.6-flash (https://first.test)');
     expect(prompt).toContain('one-time host approval card');
+    expect(prompt).toContain('recipient and screenshot type in plain text without Markdown emphasis');
     expect(prompt).toContain('Waiting or declining sends zero images');
     expect(prompt).toContain(foreground ? 'delegate_task' : 'call screenshot directly');
     return prompt;

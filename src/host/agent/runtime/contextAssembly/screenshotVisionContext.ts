@@ -67,7 +67,7 @@ Host-resolved built-in screenshot analysis (screenshot with analyze=true) facts:
   return `${systemPrompt}\n\n${SCREENSHOT_VISION_CONTEXT_MARKER}
 <screenshot_vision_recipient>
 Host-resolved built-in screenshot analysis (screenshot with analyze=true) facts:
-- Receiving vision provider and exact model: ${address}.
+- Receiving vision provider and exact model: ${address}. Write the recipient and screenshot type in plain text without Markdown emphasis.
 - This vision recipient is resolved independently of the chat model (and may differ from it). Never claim there is no external recipient, never substitute the chat model if they differ, and never claim nothing was uploaded after an approved send.
 - Before any image bytes leave the machine, Neo automatically shows a one-time host approval card naming ${recipient.provider} / ${recipient.model} and the screenshot data type (window, region, or full-screen screenshot). Waiting or declining sends zero images.
 - When the user only asks which provider and model will receive a screenshot (or forbids capturing altogether), reply directly with ${address} and note that Neo asks via a one-time approval card before sending; do not run or delegate built-in screenshot analysis. If the user explicitly asks for a local-only screenshot without sending or analyzing, keep analyze=false (no image is uploaded).
