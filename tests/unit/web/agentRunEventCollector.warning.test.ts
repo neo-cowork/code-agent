@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { HostReasonCode } from '../../../src/shared/contract';
 import { AgentRunEventCollector } from '../../../src/web/routes/agentRunEventCollector';
 
 const settings = vi.hoisted(() => ({ ui: { language: 'zh' } }));
@@ -34,7 +35,7 @@ describe('foreground tool failure warnings', () => {
     expect(warning.message).not.toMatch(/per_request|[{}]|Minimal abstract background/);
     expect(warning).toEqual({
       code: 'tool_failure_streak', toolName: 'image_generate', count: 2,
-      level: 'warning', sessionId: 'session', message,
+      level: 'warning', sessionId: 'session', message, toolCallId: '1',
     });
     expect(collector.assistantToolCalls[1].result?.error).toBe(imageError);
   });
@@ -79,6 +80,87 @@ describe('foreground tool failure warnings', () => {
     run('Write', 'denied');
     expect(emit).toHaveBeenCalledTimes(2);
     run('Write', 'denied');
-    expect(emit.mock.calls[2][0]).toMatchObject({ toolName: 'Write', count: 2, message: afterReset });
+    expect(emit.mock.calls[2][0]).toMatchObject({ toolName: 'Write', count: 2, message: afterReset, toolCallId: '5' });
+  });
+
+  it('forwards toolCallId, requestId and USER_DENIED reason on user permission denial without leaking stale approval state to later real failures (M4)', () => {
+    settings.ui.language = 'zh';
+    const emit = vi.fn<ConstructorParameters<typeof AgentRunEventCollector>[0]['emitToolWarning']>();
+    const collector = new AgentRunEventCollector({ sessionId: 's1', emitToolWarning: emit });
+
+    // Call 1: real failure
+    collector.observe({ type: 'tool_call_start', data: { id: 'tc-1', name: 'image_generate', arguments: {} } }, true);
+    collector.observe({ type: 'tool_call_end', data: { toolCallId: 'tc-1', success: false, error: 'HTTP 502' } }, true);
+
+    // Call 2: user denies permission request
+    collector.observe({ type: 'tool_call_start', data: { id: 'tc-2', name: 'image_generate', arguments: {} } }, true);
+    collector.observe({
+      type: 'permission_request',
+      data: {
+        id: 'perm-deny-2',
+        sessionId: 's1',
+        tool: 'image_generate',
+        type: 'command',
+        details: {},
+      },
+    }, true);
+    collector.observe({
+      type: 'permission_request',
+      data: {
+        id: 'perm-deny-2',
+        sessionId: 's1',
+        tool: 'image_generate',
+        type: 'command',
+        details: {},
+        resolved: true,
+        decision: 'deny',
+      },
+    }, true);
+    collector.observe({
+      type: 'tool_call_end',
+      data: {
+        toolCallId: 'tc-2',
+        success: false,
+        error: 'Permission denied by user',
+        metadata: {
+          denialSource: 'user',
+          hostReason: { code: HostReasonCode.PermissionDeniedByUser, modelText: 'denied' },
+        },
+      },
+    }, true);
+
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit.mock.calls[0][0]).toMatchObject({
+      code: 'tool_failure_streak',
+      sessionId: 's1',
+      toolName: 'image_generate',
+      count: 2,
+      toolCallId: 'tc-2',
+      requestId: 'perm-deny-2',
+      reason: 'USER_DENIED',
+    });
+
+    // Call 3: later real failure without permission prompt must NOT inherit perm-deny-2 or USER_DENIED
+    collector.observe({ type: 'tool_call_start', data: { id: 'tc-3', name: 'image_generate', arguments: {} } }, true);
+    collector.observe({
+      type: 'tool_call_end',
+      data: {
+        toolCallId: 'tc-3',
+        success: false,
+        error: 'upstream timeout',
+        metadata: { failureCode: 'TOOL_TIMEOUT' },
+      },
+    }, true);
+
+    expect(emit).toHaveBeenCalledTimes(2);
+    expect(emit.mock.calls[1][0]).toMatchObject({
+      code: 'tool_failure_streak',
+      sessionId: 's1',
+      toolName: 'image_generate',
+      count: 3,
+      toolCallId: 'tc-3',
+      reason: 'TOOL_TIMEOUT',
+    });
+    expect(emit.mock.calls[1][0].requestId).toBeUndefined();
   });
 });

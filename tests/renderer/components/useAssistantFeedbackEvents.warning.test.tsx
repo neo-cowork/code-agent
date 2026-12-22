@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HostReasonCode } from '../../../src/shared/contract';
+import { HostReasonCode, type AgentEvent } from '../../../src/shared/contract';
+import { AgentRunEventCollector } from '../../../src/web/routes/agentRunEventCollector';
 import { useAssistantFeedbackEvents } from '../../../src/renderer/components/features/chat/useAssistantFeedbackEvents';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -19,6 +20,10 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
 
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
   useSessionStore: { getState: () => ({ currentSessionId: 's1' }) },
+}));
+
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({ getSettings: () => ({ ui: { language: 'zh' } }) }),
 }));
 
 describe('useAssistantFeedbackEvents tool_failure_streak denial binding (M4)', () => {
@@ -211,6 +216,67 @@ describe('useAssistantFeedbackEvents tool_failure_streak denial binding (M4)', (
       },
     });
     expect(useToastStore.getState().toasts).toMatchObject([{ type: 'warning', message: warningText }]);
+    unmount();
+  });
+
+  it('end-to-end producer + consumer: AgentRunEventCollector forwards toolCallId/requestId/reason to useAssistantFeedbackEvents', () => {
+    const { unmount } = renderHook(() => useAssistantFeedbackEvents(vi.fn()));
+    const collector = new AgentRunEventCollector({
+      sessionId: 's1',
+      emitToolWarning: (data) => {
+        emitEvent({ type: 'tool_warning', sessionId: 's1', data });
+      },
+    });
+
+    const dispatch = (event: AgentEvent) => {
+      // Simulate real stream where warning arrives after tool_call_end (or even if tool_call_end was missed)
+      collector.observe(event, true);
+    };
+
+    // 1) First call fails with real error, second call is denied by user -> collector emits reason='USER_DENIED' + requestId + toolCallId -> suppressed even without forwarding tool_call_end to renderer
+    dispatch({ type: 'tool_call_start', data: { id: 'tc-e2e-1', name: 'image_generate', arguments: {} } });
+    dispatch({ type: 'tool_call_end', data: { toolCallId: 'tc-e2e-1', success: false, error: 'HTTP 502' } });
+    dispatch({ type: 'tool_call_start', data: { id: 'tc-e2e-2', name: 'image_generate', arguments: {} } });
+    dispatch({
+      type: 'permission_request',
+      data: { id: 'perm-e2e-deny', sessionId: 's1', tool: 'image_generate', type: 'command', details: {} },
+    });
+    dispatch({
+      type: 'permission_request',
+      data: { id: 'perm-e2e-deny', sessionId: 's1', tool: 'image_generate', type: 'command', details: {}, resolved: true, decision: 'deny' },
+    });
+    dispatch({
+      type: 'tool_call_end',
+      data: {
+        toolCallId: 'tc-e2e-2',
+        success: false,
+        error: 'Permission denied by user',
+        metadata: {
+          denialSource: 'user',
+          hostReason: { code: HostReasonCode.PermissionDeniedByUser, modelText: 'denied' },
+        },
+      },
+    });
+    expect(useToastStore.getState().toasts).toHaveLength(0);
+
+    // 2) Third call is approved and fails with real upstream timeout -> collector emits toolCallId + requestId + reason='TOOL_TIMEOUT' -> toast MUST appear
+    dispatch({ type: 'tool_call_start', data: { id: 'tc-e2e-3', name: 'image_generate', arguments: {} } });
+    dispatch({
+      type: 'permission_request',
+      data: { id: 'perm-e2e-allow', sessionId: 's1', tool: 'image_generate', type: 'command', details: {}, resolved: true, decision: 'allow' },
+    });
+    dispatch({
+      type: 'tool_call_end',
+      data: {
+        toolCallId: 'tc-e2e-3',
+        success: false,
+        error: 'network timeout',
+        metadata: { failureCode: 'TOOL_TIMEOUT' },
+      },
+    });
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+    expect(useToastStore.getState().toasts[0]?.type).toBe('warning');
+    expect(useToastStore.getState().toasts[0]?.message).toContain('「生成图片」连续 3 次没有成功');
     unmount();
   });
 });

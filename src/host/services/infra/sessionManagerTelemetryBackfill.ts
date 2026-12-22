@@ -1,7 +1,7 @@
 import type { Message } from '../../../shared/contract';
 import { getDatabase } from '../core';
 import { createLogger } from './logger';
-import { findMissingTelemetryPromptRows } from './sessionManagerNormalization';
+import { findMissingTelemetryPromptRows, normalizeLoadedSessionMessages } from './sessionManagerNormalization';
 
 interface TelemetryUserPromptRow {
   id: string;
@@ -238,4 +238,72 @@ export function backfillMissingTelemetryUserPrompts(
     });
     return 0;
   }
+}
+
+/**
+ * 读取历史消息时对已落库的 R3 历史 telemetryRecovered 委派指令做规范化隐藏（标记 isMeta=true），
+ * 仅在待返回消息包含非 meta 的 telemetry-user-* / telemetryRecovered 记录时才补充查询同会话上下文。
+ */
+export function normalizePersistedSessionMessages(
+  sessionId: string,
+  messages: Message[],
+): Message[] {
+  const hasCandidate = messages.some(
+    (message) => message.role === 'user'
+      && !message.isMeta
+      && (message.metadata?.telemetryRecovered === true || message.id.startsWith('telemetry-user-')),
+  );
+  if (!hasCandidate) return messages;
+
+  const db = getDatabase();
+  const rawDb = db.getDb?.();
+  if (!rawDb) {
+    return normalizeLoadedSessionMessages(messages);
+  }
+
+  const metaPrompts: string[] = [];
+  const delegatedPrompts = collectLegacyDelegatedPrompts(rawDb, sessionId, messages);
+  const nonUserTurnIds = new Set<string>();
+
+  try {
+    const dbUserRows = rawDb.prepare(`
+      SELECT content, is_meta, metadata
+      FROM messages
+      WHERE session_id = ? AND role = 'user'
+    `).all(sessionId) as ExistingUserMessageRow[];
+    for (const row of dbUserRows) {
+      if (row.is_meta || row.isMeta || hasInternalMessageMetadata(row.metadata)) {
+        if (typeof row.content === 'string' && row.content.trim()) {
+          metaPrompts.push(row.content);
+        }
+      }
+    }
+  } catch {
+    // ignore if messages query is unavailable in minimal test doubles
+  }
+
+  try {
+    const nonUserRows = rawDb.prepare(`
+      SELECT id
+      FROM telemetry_turns
+      WHERE session_id = ?
+        AND (
+          COALESCE(turn_type, 'user') != 'user'
+          OR (turn_source IS NOT NULL AND TRIM(turn_source) != '' AND LOWER(TRIM(turn_source)) != 'user')
+        )
+    `).all(sessionId) as Array<{ id?: string | null }>;
+    for (const row of nonUserRows) {
+      if (typeof row.id === 'string' && row.id.trim()) {
+        nonUserTurnIds.add(row.id.trim());
+      }
+    }
+  } catch {
+    // ignore if telemetry_turns is unavailable in legacy/mock DB
+  }
+
+  return normalizeLoadedSessionMessages(messages, {
+    metaPrompts,
+    delegatedPrompts,
+    nonUserTurnIds,
+  });
 }

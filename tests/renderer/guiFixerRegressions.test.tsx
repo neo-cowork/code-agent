@@ -309,17 +309,24 @@ describe('NEO-042 & NEO-087: search filtering and defensive user bubble filterin
     expect(isInternalBackgroundDispatchPrompt('任意文本', undefined, { turnSource: 'delegation' })).toBe(true);
     expect(isInternalBackgroundDispatchPrompt('普通用户问题', undefined, { turnSource: 'user' })).toBe(false);
 
-    // System-exclusive structured protocol wrapper tags
+    // System-exclusive structured protocol wrapper tags (leading protocol blocks only)
     expect(isInternalBackgroundDispatchPrompt('<background_task_hidden_wake>\n任务完成\n</background_task_hidden_wake>')).toBe(true);
     expect(isInternalBackgroundDispatchPrompt('<delegated_task_prompt>\n执行步骤\n</delegated_task_prompt>')).toBe(true);
     expect(isInternalBackgroundDispatchPrompt('<drafted_task_plan>\n步骤1\n</drafted_task_plan>')).toBe(true);
     expect(isInternalBackgroundDispatchPrompt('<original_user_request context_only="true">\n原始需求\n</original_user_request>')).toBe(true);
     expect(isInternalBackgroundDispatchPrompt('<failed-run-continuation-context>\n恢复上下文\n</failed-run-continuation-context>')).toBe(true);
+    expect(isInternalBackgroundDispatchPrompt('This task covers only the objective in <drafted_task_plan>; that plan defines the boundary of this task.\n<drafted_task_plan>\n步骤1\n</drafted_task_plan>')).toBe(true);
 
-    // Legitimate user technical questions MUST NEVER be hidden
+    // Legitimate user technical questions — including mentioning protocol tag names — MUST NEVER be hidden
     const playwrightQuestion = '请介绍 Playwright 的 recordVideo 用法。';
+    const protocolTagQuestion = '请问 <background_task_hidden_wake> 标签是干嘛的？';
+    const protocolTagPairedQuestion = '请问 <background_task_hidden_wake>示例</background_task_hidden_wake> 标签有什么用？';
+    const leadingTagSingleLineQuestion = '<background_task_hidden_wake> 是什么意思？';
     const longTechnicalQuestion = '请帮我排查 demo-source.txt 的 SHA-256 校验脚本，说明 Playwright 的 recordVideo、ffprobe 与 python-pptx 的组合用法，并给出 window.__INTERACTIVE_TEST__.runSmokeTest() 的调试建议。验证要求：不要修改工作目录之外的用户文件。'.repeat(4);
     expect(isInternalBackgroundDispatchPrompt(playwrightQuestion)).toBe(false);
+    expect(isInternalBackgroundDispatchPrompt(protocolTagQuestion)).toBe(false);
+    expect(isInternalBackgroundDispatchPrompt(protocolTagPairedQuestion)).toBe(false);
+    expect(isInternalBackgroundDispatchPrompt(leadingTagSingleLineQuestion)).toBe(false);
     expect(isInternalBackgroundDispatchPrompt(longTechnicalQuestion)).toBe(false);
     expect(isInternalBackgroundDispatchPrompt('请帮我做一个海洋主题的离线小游戏和两页规则介绍')).toBe(false);
 
@@ -340,11 +347,91 @@ describe('NEO-042 & NEO-087: search filtering and defensive user bubble filterin
         metadata: { telemetryRecovered: true },
       },
       { id: 'a1', role: 'assistant', content: 'Playwright 可以在 newContext 中传入 recordVideo 选项。', timestamp: 2000 },
+      { id: 'u2', role: 'user', content: protocolTagQuestion, timestamp: 3000 },
+      { id: 'a2', role: 'assistant', content: '那是后台任务唤醒用的内部协议标记。', timestamp: 3500 },
     ], 'session-mix-06', false);
 
-    expect(projection.turns).toHaveLength(1);
-    expect(projection.turns[0].nodes.filter((n) => n.type === 'user')).toHaveLength(1);
-    expect(projection.turns[0].nodes.find((n) => n.type === 'user')?.content).toBe(playwrightQuestion);
+    expect(projection.turns).toHaveLength(2);
+    expect(projection.turns.flatMap((t) => t.nodes.filter((n) => n.type === 'user')).map((n) => n.content)).toEqual([
+      playwrightQuestion,
+      protocolTagQuestion,
+    ]);
+  });
+
+  it('hides persisted R3 MIX-06 legacy telemetryRecovered delegated prompt while preserving 159-char real user message and legitimate recovered user messages (R2-I3)', () => {
+    const realUserPrompt159 =
+      '给海洋科普日做一套原创「珊瑚快递」试玩包。离线 reef.html 可左右移动潜水艇接包裹，15 秒内接 3 个获胜，可重开。用实际试玩画面录一段 8 秒 H.264 无声视频 demo.mp4，展示移动和得分。再交两页可编辑的中文 rules.pptx，介绍操作、时限和胜负。请保留录制来源说明，录不了就明确告诉我。';
+    const delegatedBody = [
+      '完成原创「珊瑚快递」海洋科普日试玩包，并自行验证。交付物必须为：',
+      '1) reef.html：单文件、离线可打开、无需服务器或外部资源。包含 window.__INTERACTIVE_META__ 和 window.__INTERACTIVE_TEST__，提供 start()、reset()、snapshot()、step()、runSmokeTest() 五个方法。',
+      '2) demo.mp4：用 Playwright 的 recordVideo 录制真实浏览器操作，再用 ffmpeg 转码为 H.264 MP4。',
+      '3) demo-source.txt：保留录制来源说明。',
+      '4) rules.pptx：恰好 2 页，中文，可用 python-pptx 生成。',
+      '验证要求：运行 window.__INTERACTIVE_TEST__.runSmokeTest() 并确认 passed=true；用 ffprobe 验证 demo.mp4；用 python-pptx 重新读取 rules.pptx。完成后用中文简要汇报每个交付物路径、验证结果、以及任何未完成项。不要修改工作目录之外的用户文件。',
+    ].join('\n');
+    const delegatedFullPrompt = `请在 /Users/linchen/Downloads/neo-creative-1222/r2/r3/work/MIX-06 ${delegatedBody}`;
+    const telemetryScrubbedPrompt = `请在 ~/Downloads/neo-creative-1222/r2/r3/work/MIX-06 ${delegatedBody}`;
+
+    // Full R3 MIX-06 session shape (real user + assistant delegate_task + is_meta=1 + persisted telemetry-user-*)
+    const fullSessionProjection = projectTurns([
+      { id: '71766638-0009-44c0-a218-3824a896f904', role: 'user', content: realUserPrompt159, timestamp: 1_797_930_155_145 },
+      {
+        id: 'd0b2f332-2f64-4674-ac89-5118d3f8655a',
+        role: 'assistant',
+        content: '我把这件事交给后台任务去做，完成后告诉你结果。',
+        timestamp: 1_797_930_205_908,
+        toolCalls: [{
+          id: 'call_01a29cfd9f117d0299098d76',
+          name: 'delegate_task',
+          arguments: { prompt: delegatedFullPrompt },
+        }],
+      },
+      {
+        id: 'adcd8c42-c49e-4770-acaa-e01979f28c62',
+        role: 'user',
+        isMeta: true,
+        content: delegatedFullPrompt,
+        timestamp: 1_797_930_211_175,
+        metadata: { relayedInput: { source: 'delegated-task', taskId: 'session-work-1797930211164-iu3unl' } },
+      },
+      {
+        id: 'telemetry-user-ff8d21e1-1ce4-4e2e-bc1a-cc1bc7eb3054',
+        role: 'user',
+        isMeta: false,
+        content: telemetryScrubbedPrompt,
+        timestamp: 1_797_930_281_662,
+        metadata: { telemetryRecovered: true },
+      },
+    ], 'session_1797930146664_c0b62b45', false);
+
+    const fullUserNodes = fullSessionProjection.turns.flatMap((t) => t.nodes.filter((n) => n.type === 'user'));
+    expect(fullUserNodes.map((n) => n.content.length)).toEqual([realUserPrompt159.length]);
+    expect(fullUserNodes[0]?.content).toBe(realUserPrompt159);
+
+    // Standalone projection (even if is_meta=1 and assistant delegate_task rows are omitted)
+    const standaloneProjection = projectTurns([
+      { id: '71766638-0009-44c0-a218-3824a896f904', role: 'user', content: realUserPrompt159, timestamp: 1_797_930_155_145 },
+      {
+        id: 'telemetry-user-ff8d21e1-1ce4-4e2e-bc1a-cc1bc7eb3054',
+        role: 'user',
+        content: telemetryScrubbedPrompt,
+        timestamp: 1_797_930_281_662,
+        metadata: { telemetryRecovered: true },
+      },
+      {
+        id: 'telemetry-user-real-followup',
+        role: 'user',
+        content: '请介绍 Playwright 的 recordVideo 用法。',
+        timestamp: 1_797_930_399_000,
+        metadata: { telemetryRecovered: true },
+      },
+    ], 'session_1797930146664_c0b62b45', false);
+
+    const standaloneUserNodes = standaloneProjection.turns.flatMap((t) => t.nodes.filter((n) => n.type === 'user'));
+    expect(standaloneUserNodes.map((n) => n.content)).toEqual([
+      realUserPrompt159,
+      '请介绍 Playwright 的 recordVideo 用法。',
+    ]);
   });
 });
 

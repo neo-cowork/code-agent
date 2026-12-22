@@ -33,7 +33,10 @@ import {
 import { normalizeEditArgs } from '@shared/utils/editToolArgs';
 import { dropSelfCorrectedWakeBounces, isRecoverableAfterLaterSuccess } from './failureRecovery';
 import { isToolInterruptionPlaceholder } from '../utils/toolExecutionPresentation';
-import { isInternalBackgroundDispatchPrompt } from '../utils/userBubbleSanitizer';
+import {
+  collectSessionInternalDispatchIndex,
+  isInternalBackgroundDispatchPrompt,
+} from '../utils/userBubbleSanitizer';
 import { buildModelDecisionProjectionKey } from './modelDecisionProjectionKey';
 
 /**
@@ -228,6 +231,7 @@ export function projectTurns(
   // 供应商报错各落一条），只算一次、只渲染最后一条。带 toolCalls 的轮中消息不打断
   // 连续段——那一轮可能还会失败。
   const lastFailureId = messages.findLast(msg => msg.role === 'assistant' && msg.metadata?.agentError)?.id ?? null;
+  const sessionInternalIndex = collectSessionInternalDispatchIndex(messages);
 
   for (const msg of messages) {
     if (isSkillStatusMessage(msg)) {
@@ -483,11 +487,13 @@ export function projectTurns(
 
     // User message → start a new turn
     if (msg.role === 'user') {
-      // NEO-087 防御：基于可信来源元数据与系统协议信封识别后台内部调度消息，不误伤真实用户消息。
+      // NEO-087 防御：基于可信来源元数据、消息开头协议信封与历史 telemetryRecovered 委派关联识别内部调度消息，不误伤真实用户消息。
       const msgTurnSource = (msg as Message & { turnSource?: string }).turnSource;
       if (isInternalBackgroundDispatchPrompt(msg.content, msg.metadata, {
+        messageId: msg.id,
         isMeta: msg.isMeta,
         turnSource: msgTurnSource,
+        sessionInternalIndex,
       })) {
         continue;
       }

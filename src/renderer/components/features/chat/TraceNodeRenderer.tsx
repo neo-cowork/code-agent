@@ -260,9 +260,12 @@ const UserNode: React.FC<{
     ? normalizeSpokenFileName(rawDisplayContent)
     : rawDisplayContent;
   const shownContent = formatEditRoleUserPrompt(displayContent, t.roleEditReceipt.userPrompt, roleLabels, language);
-  // NEO-087 渲染层兜底：仅按可信元数据与系统协议信封拦截内部后台指令，不误杀真实用户气泡。
+  // NEO-087 渲染层兜底：仅按可信元数据、消息开头协议信封与历史 telemetryRecovered 标记拦截内部后台指令，不误杀真实用户气泡。
   if (
-    (isInternalBackgroundDispatchPrompt(content, metadata) || isInternalBackgroundDispatchPrompt(shownContent, metadata))
+    (
+      isInternalBackgroundDispatchPrompt(content, metadata, { messageId })
+      || isInternalBackgroundDispatchPrompt(shownContent, metadata, { messageId })
+    )
     && !attachments?.length
   ) {
     return null;

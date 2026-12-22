@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 
-import type { ModelConfig } from '../../../shared/contract';
+import type { Message, ModelConfig } from '../../../shared/contract';
 import type { DatabaseService } from '../core/databaseService';
 import { shouldKeepLocalTitleOverCloud } from '../../../shared/sessionTitlePlaceholder';
 import { guardSensitiveText } from '../../security/sensitiveDataGuard';
@@ -14,18 +14,89 @@ import {
 const TELEMETRY_PROMPT_CORRELATION_WINDOW_MS = 60_000;
 const DELEGATED_PREFIX_MATCH_MIN_CHARS = 80;
 
-const INTERNAL_TELEMETRY_PROMPT_MARKER_RE = /<(?:drafted_task_plan|original_user_request\b|background_task_hidden_wake|failed-run-continuation-context)>/i;
+const INTERNAL_TELEMETRY_TAG_NAMES = [
+  'drafted_task_plan',
+  'original_user_request',
+  'background_task_hidden_wake',
+  'delegated_task_prompt',
+  'failed-run-continuation-context',
+].join('|');
+const INTERNAL_TELEMETRY_LEADING_PAIRED_RE = new RegExp(
+  `^<(${INTERNAL_TELEMETRY_TAG_NAMES})(?:\\s[^>]*)?>[\\s\\S]*?<\\/\\1>(?:\\s|$)`,
+  'i',
+);
+const INTERNAL_TELEMETRY_LEADING_BLOCK_RE = new RegExp(
+  `^<(?:${INTERNAL_TELEMETRY_TAG_NAMES})(?:\\s[^>]*)?>\\r?\\n`,
+  'i',
+);
 const REDACTION_TOKEN_RE = /\[[^\]]*(?:hidden|redacted)[^\]]*\]/gi;
 const POSIX_USER_HOME_PREFIX_RE = /\/(?:Users|home)\/[^/\s"'`<>]+\//g;
 const WINDOWS_USER_HOME_PREFIX_RE = /[A-Za-z]:\\Users\\[^\\\s"'`<>]+\\/g;
+const DELEGATION_TOOL_NAMES = new Set(['delegate_task', 'spawn_task', 'steer_task']);
+const LEGACY_WORKSPACE_DIRECTIVE_LEADING_RE = /^(?:请)?在\s+(?:~\/|\/(?:Users|home)\/|[A-Za-z]:\\Users\\)/;
+const LEGACY_DELEGATED_BRIEF_SIGNALS: readonly RegExp[] = [
+  /交付物必须为[：:]/,
+  /验证要求[：:]/,
+  /不要修改工作目录之外的用户文件/,
+  /window\.__INTERACTIVE_(?:TEST|META)__/,
+  /完成后用中文简要汇报每个交付物路径/,
+  /并自行验证[。！!]/,
+];
 
 function isInternalNonUserTelemetryPrompt(content: string): boolean {
   const trimmed = content.trim();
   if (!trimmed) return true;
   if (isBackgroundWakeMessage({ content: trimmed })) return true;
   if (isDelegatedTaskPrompt(trimmed)) return true;
-  if (trimmed.includes(DELEGATED_TASK_PLAN_TAG)) return true;
-  return INTERNAL_TELEMETRY_PROMPT_MARKER_RE.test(trimmed);
+  if (trimmed.startsWith(DELEGATED_TASK_PLAN_TAG)) return true;
+  return INTERNAL_TELEMETRY_LEADING_PAIRED_RE.test(trimmed)
+    || INTERNAL_TELEMETRY_LEADING_BLOCK_RE.test(trimmed);
+}
+
+function isLegacyTelemetryDelegatedBrief(content: string): boolean {
+  const trimmed = content.trim();
+  if (!LEGACY_WORKSPACE_DIRECTIVE_LEADING_RE.test(trimmed)) return false;
+  let matchedSignals = 0;
+  for (const signal of LEGACY_DELEGATED_BRIEF_SIGNALS) {
+    if (signal.test(trimmed)) {
+      matchedSignals++;
+      if (matchedSignals >= 2) return true;
+    }
+  }
+  return false;
+}
+
+function isLegacyTelemetryRecoveredUserMessage(message: Pick<Message, 'id' | 'role' | 'isMeta' | 'metadata'>): boolean {
+  if (message.role !== 'user' || message.isMeta) return false;
+  if (message.metadata?.telemetryRecovered === true) return true;
+  return typeof message.id === 'string' && message.id.startsWith('telemetry-user-');
+}
+
+function hasInternalMessageProvenance(message: Message): boolean {
+  if (message.isMeta) return true;
+  const meta = message.metadata as Record<string, unknown> | undefined;
+  return Boolean(meta?.relayedInput || meta?.memberInput || meta?.runtimeSteer || meta?.automation || meta?.internalDispatch);
+}
+
+function extractDelegatedPromptFromToolArgs(args: unknown, out: string[]): void {
+  if (!args) return;
+  if (typeof args === 'string') {
+    try {
+      extractDelegatedPromptFromToolArgs(JSON.parse(args), out);
+      return;
+    } catch {
+      const match = /"(?:prompt|instruction)"\s*:\s*"((?:\\.|[^"\\])*)/u.exec(args);
+      if (match?.[1]) {
+        const unescaped = match[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim();
+        if (unescaped) out.push(`${unescaped}...[truncated]`);
+      }
+      return;
+    }
+  }
+  if (typeof args !== 'object') return;
+  const record = args as Record<string, unknown>;
+  if (typeof record.prompt === 'string' && record.prompt.trim()) out.push(record.prompt);
+  if (typeof record.instruction === 'string' && record.instruction.trim()) out.push(record.instruction);
 }
 
 function isSameTurnByTimestamp(
@@ -162,6 +233,86 @@ export function findMissingTelemetryPromptRows<
     }
     return true;
   });
+}
+
+interface NormalizeLoadedSessionMessagesOptions {
+  /** 同会话内已落库的 is_meta / relayedInput 内部用户消息正文。 */
+  metaPrompts?: readonly string[];
+  /** 同会话内通过 delegate_task / spawn_task / steer_task 派发的内部指令正文。 */
+  delegatedPrompts?: readonly string[];
+  /** 明确为非用户来源的 telemetry_turns.id 集合。 */
+  nonUserTurnIds?: ReadonlySet<string>;
+}
+
+/**
+ * 读取历史会话消息时，对 R3 等历史库中已落库的错误 telemetry 回填记录
+ * （id='telemetry-user-*' 或 metadata.telemetryRecovered===true）做只读规范化：
+ * 仅当它命中非用户来源、内部协议信封、同会话 is_meta/委派派单正文或历史委派指令特征时，
+ * 标记为 isMeta: true，绝不触碰正常用户实时发送的消息，也绝不吞掉真实恢复的用户请求（NEO-087）。
+ */
+export function normalizeLoadedSessionMessages(
+  messages: Message[],
+  options?: NormalizeLoadedSessionMessagesOptions,
+): Message[] {
+  if (!messages.some((message) => isLegacyTelemetryRecoveredUserMessage(message))) {
+    return messages;
+  }
+
+  const collectedPrompts: string[] = [
+    ...(options?.metaPrompts ?? []),
+    ...(options?.delegatedPrompts ?? []),
+  ];
+  for (const message of messages) {
+    if (message.role === 'user' && hasInternalMessageProvenance(message) && message.content.trim()) {
+      collectedPrompts.push(message.content);
+    }
+    if (message.role === 'assistant' && Array.isArray(message.toolCalls)) {
+      for (const call of message.toolCalls) {
+        if (DELEGATION_TOOL_NAMES.has(call.name)) {
+          extractDelegatedPromptFromToolArgs(call.arguments, collectedPrompts);
+        }
+      }
+    }
+  }
+  const internalIndex = buildDelegatedPromptIndex(collectedPrompts);
+
+  let changed = false;
+  const normalized = messages.map((message) => {
+    if (!isLegacyTelemetryRecoveredUserMessage(message)) {
+      return message;
+    }
+
+    const turnId = message.id.startsWith('telemetry-user-')
+      ? message.id.slice('telemetry-user-'.length)
+      : undefined;
+    const isNonUserTurn = Boolean(turnId && options?.nonUserTurnIds?.has(turnId));
+    const key = normalizePromptForBackfill(message.content);
+    let matchesInternal = isNonUserTurn
+      || isInternalNonUserTelemetryPrompt(message.content)
+      || internalIndex.exactKeys.has(key)
+      || internalIndex.truncatedPrefixes.some((prefix) => key.startsWith(prefix))
+      || isLegacyTelemetryDelegatedBrief(message.content);
+
+    if (!matchesInternal && key) {
+      for (const existing of internalIndex.exactKeys) {
+        if (matchesRedactedPromptSkeleton(existing, key)) {
+          matchesInternal = true;
+          break;
+        }
+      }
+    }
+
+    if (!matchesInternal) {
+      return message;
+    }
+    changed = true;
+    return {
+      ...message,
+      isMeta: true,
+    };
+  });
+
+  return changed ? normalized : messages;
 }
 
 // SessionRepository 持久化只存 provider+model（apiKey 不入库）；剥离后让

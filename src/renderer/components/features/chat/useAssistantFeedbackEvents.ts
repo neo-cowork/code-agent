@@ -40,6 +40,7 @@ function isUserDeniedPayload(payload: Record<string, unknown> | null | undefined
   if (isUserDeniedStep(payload)) return true;
   return isExplicitUserDeniedCode(payload.reason)
     || isExplicitUserDeniedCode(payload.reasonCode)
+    || isExplicitUserDeniedCode(payload.failureReason)
     || isExplicitUserDeniedCode(payload.failureCode)
     || isExplicitUserDeniedCode(payload.denialReason);
 }
@@ -90,7 +91,14 @@ export function useAssistantFeedbackEvents(
         const resolvedForSession = useAppStore.getState().resolvedPermissionRequests?.[sessionId];
         if (Array.isArray(resolvedForSession)) {
           const matched = resolvedForSession.find((req) => req.id === requestId);
-          return Boolean(matched && (matched.decision === 'deny' || matched.decision === 'never'));
+          if (matched) {
+            return matched.decision === 'deny' || matched.decision === 'never';
+          }
+        }
+        const toolCallId = extractOptionalString(warning, ['toolCallId', 'callId']);
+        if (toolCallId) {
+          const callOutcome = outcomeByCallKey.get(`${sessionId}\u0000${toolCallId}`);
+          return Boolean(callOutcome?.userDenied);
         }
         return false;
       }

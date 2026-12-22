@@ -15,7 +15,9 @@ import { isInternalBackgroundDispatchPrompt } from './userBubbleSanitizer';
  */
 export function getTraceNodeSearchText(node: TraceNode): string {
   if (node.subtype === 'skill_status' || (node.type === 'user' && isSkillStatusContent(node.content))) return '';
-  if (node.type === 'user' && isInternalBackgroundDispatchPrompt(node.content, node.metadata)) return '';
+  if (node.type === 'user' && isInternalBackgroundDispatchPrompt(node.content, node.metadata, {
+    messageId: node.messageId ?? node.id,
+  })) return '';
   const content = node.type === 'user'
     ? stripLegacyTeamRecipeSeed(stripSystemReminderBlocks(extractUserRequest(node.content)))
     : stripSystemReminderBlocks(node.content);

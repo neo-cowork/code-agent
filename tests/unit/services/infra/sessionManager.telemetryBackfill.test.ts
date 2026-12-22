@@ -458,4 +458,97 @@ describe('SessionManager telemetry user prompt backfill', () => {
     expect(insertedMessages[0].message.content).toBe(missingRealUserPrompt);
     expect(insertedMessages[0].message.id).toBe('telemetry-user-turn-r3-missing-real-user');
   });
+
+  it('R2-I3: normalizes persisted R3 MIX-06 legacy telemetryRecovered delegated prompt to isMeta while preserving real user questions and protocol-tag questions', async () => {
+    const { normalizeLoadedSessionMessages, findMissingTelemetryPromptRows } = await import(
+      '../../../../src/host/services/infra/sessionManagerNormalization'
+    );
+
+    const realUserPrompt159 =
+      '给海洋科普日做一套原创「珊瑚快递」试玩包。离线 reef.html 可左右移动潜水艇接包裹，15 秒内接 3 个获胜，可重开。用实际试玩画面录一段 8 秒 H.264 无声视频 demo.mp4，展示移动和得分。再交两页可编辑的中文 rules.pptx，介绍操作、时限和胜负。请保留录制来源说明，录不了就明确告诉我。';
+    const delegatedBody = [
+      '完成原创「珊瑚快递」海洋科普日试玩包，并自行验证。交付物必须为：',
+      '1) reef.html：单文件、离线可打开，包含 window.__INTERACTIVE_META__ 和 window.__INTERACTIVE_TEST__。',
+      '2) demo.mp4：用 Playwright 的 recordVideo 录制真实浏览器操作。',
+      '验证要求：运行 window.__INTERACTIVE_TEST__.runSmokeTest() 并确认 passed=true。完成后用中文简要汇报每个交付物路径、验证结果、以及任何未完成项。不要修改工作目录之外的用户文件。',
+    ].join('\n');
+    const delegatedFullPrompt = `请在 /Users/linchen/Downloads/neo-creative-1222/r2/r3/work/MIX-06 ${delegatedBody}`;
+    const telemetryScrubbedPrompt = `请在 ~/Downloads/neo-creative-1222/r2/r3/work/MIX-06 ${delegatedBody}`;
+    const protocolTagQuestion = '请问 <background_task_hidden_wake> 标签是干嘛的？';
+    const playwrightQuestion = '请介绍 Playwright 的 recordVideo 用法。';
+
+    const normalized = normalizeLoadedSessionMessages([
+      {
+        id: '71766638-0009-44c0-a218-3824a896f904',
+        role: 'user',
+        content: realUserPrompt159,
+        timestamp: 1_797_930_155_145,
+      },
+      {
+        id: 'adcd8c42-c49e-4770-acaa-e01979f28c62',
+        role: 'user',
+        isMeta: true,
+        content: delegatedFullPrompt,
+        timestamp: 1_797_930_211_175,
+        metadata: { relayedInput: { source: 'delegated-task', taskId: 'session-work-1797930211164-iu3unl' } },
+      },
+      {
+        id: 'telemetry-user-ff8d21e1-1ce4-4e2e-bc1a-cc1bc7eb3054',
+        role: 'user',
+        content: telemetryScrubbedPrompt,
+        timestamp: 1_797_930_281_662,
+        metadata: { telemetryRecovered: true },
+      },
+      {
+        id: 'telemetry-user-real-playwright',
+        role: 'user',
+        content: playwrightQuestion,
+        timestamp: 1_797_930_310_000,
+        metadata: { telemetryRecovered: true },
+      },
+      {
+        id: 'telemetry-user-real-protocol-q',
+        role: 'user',
+        content: protocolTagQuestion,
+        timestamp: 1_797_930_320_000,
+        metadata: { telemetryRecovered: true },
+      },
+    ]);
+
+    const visibleUsers = normalized.filter((m) => m.role === 'user' && !m.isMeta);
+    expect(visibleUsers.map((m) => m.content)).toEqual([
+      realUserPrompt159,
+      playwrightQuestion,
+      protocolTagQuestion,
+    ]);
+    expect(normalized.find((m) => m.id === 'telemetry-user-ff8d21e1-1ce4-4e2e-bc1a-cc1bc7eb3054')?.isMeta).toBe(true);
+
+    // Even when is_meta=1 row is absent, standalone legacy brief detection still hides the 1532-char R3 row
+    const normalizedStandalone = normalizeLoadedSessionMessages([
+      {
+        id: '71766638-0009-44c0-a218-3824a896f904',
+        role: 'user',
+        content: realUserPrompt159,
+        timestamp: 1_797_930_155_145,
+      },
+      {
+        id: 'telemetry-user-ff8d21e1-1ce4-4e2e-bc1a-cc1bc7eb3054',
+        role: 'user',
+        content: telemetryScrubbedPrompt,
+        timestamp: 1_797_930_281_662,
+        metadata: { telemetryRecovered: true },
+      },
+    ]);
+    expect(normalizedStandalone.filter((m) => m.role === 'user' && !m.isMeta).map((m) => m.content)).toEqual([
+      realUserPrompt159,
+    ]);
+
+    // Legitimate user prompt mentioning a protocol tag in telemetry_turns is NOT dropped by backfill
+    const missing = findMissingTelemetryPromptRows(
+      [{ id: 't-tag-q', user_prompt: protocolTagQuestion, start_time: 1_797_930_400_000, turn_source: 'user' }],
+      [],
+    );
+    expect(missing).toHaveLength(1);
+    expect(missing[0].user_prompt).toBe(protocolTagQuestion);
+  });
 });

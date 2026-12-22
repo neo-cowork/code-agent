@@ -8,7 +8,7 @@ import { AppWindow } from '../../platform';
 import { getDatabase, type StoredSession } from '../core';
 import { getToolCache } from './toolCache';
 import { sanitizeModelConfigForSession, resolveCloudSessionTitle } from './sessionManagerNormalization';
-import { backfillMissingTelemetryUserPrompts } from './sessionManagerTelemetryBackfill';
+import { backfillMissingTelemetryUserPrompts, normalizePersistedSessionMessages } from './sessionManagerTelemetryBackfill';
 import { isSessionForkAnchorCandidate, restoreLocalMessageContent } from './sessionMessagePresentation';
 import { getAuthService } from '../auth/authService';
 import { getSupabase, isSupabaseInitialized } from './supabaseService';
@@ -304,7 +304,10 @@ export class SessionManager implements Disposable {
         const requiredMessageCount = Math.min(messageLimit, knownMessageCount);
         if (backfilled > 0 || cached.messages.length < requiredMessageCount) {
           const reloadLimit = Math.max(messageLimit, cached.messages.length + backfilled);
-          cached.messages = db.getRecentMessages(sessionId, reloadLimit);
+          cached.messages = normalizePersistedSessionMessages(
+            sessionId,
+            db.getRecentMessages(sessionId, reloadLimit),
+          );
           this.updateCachedWorkbenchState(cached);
           cached.messageCount = knownMessageCount;
         }
@@ -342,13 +345,13 @@ export class SessionManager implements Disposable {
     // 懒加载：只加载最近 N 条消息（性能优化）
     const loadPersistedMessages = (): Message[] => {
       if (options.messageSource !== 'ledger') {
-        return db.getRecentMessages(sessionId, messageLimit);
+        return normalizePersistedSessionMessages(sessionId, db.getRecentMessages(sessionId, messageLimit));
       }
       if (!db.hasConversationBranch(sessionId)) return [];
       const messages = backfilled > 0 || !preloadedLedgerMessages
         ? loadLedgerMessages()
         : preloadedLedgerMessages;
-      return messages.slice(-messageLimit);
+      return normalizePersistedSessionMessages(sessionId, messages.slice(-messageLimit));
     };
 
     let messages = loadPersistedMessages();
@@ -1044,7 +1047,7 @@ export class SessionManager implements Disposable {
     if (!this.getAccessibleStoredSession(sessionId)) {
       return [];
     }
-    return db.getMessages(sessionId, limit, undefined, options);
+    return normalizePersistedSessionMessages(sessionId, db.getMessages(sessionId, limit, undefined, options));
   }
 
   async replaceMessages(sessionId: string, messages: Message[], updatedAt?: number): Promise<void> {
@@ -1104,7 +1107,7 @@ export class SessionManager implements Disposable {
     if (!this.getAccessibleStoredSession(sessionId)) {
       return [];
     }
-    return db.getRecentMessages(sessionId, count, options);
+    return normalizePersistedSessionMessages(sessionId, db.getRecentMessages(sessionId, count, options));
   }
 
   /**
@@ -1118,10 +1121,10 @@ export class SessionManager implements Disposable {
         hasMore: false
       };
     }
-    const messages = db.getMessagesBefore(sessionId, beforeTimestamp, limit);
+    const rawMessages = db.getMessagesBefore(sessionId, beforeTimestamp, limit);
     return {
-      messages,
-      hasMore: messages.length === limit
+      messages: normalizePersistedSessionMessages(sessionId, rawMessages),
+      hasMore: rawMessages.length === limit
     };
   }
 
