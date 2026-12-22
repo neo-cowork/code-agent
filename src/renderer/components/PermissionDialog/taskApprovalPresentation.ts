@@ -125,7 +125,7 @@ function resolveTaskTitleFromList(
   return undefined;
 }
 
-export function localizeTaskStatusLabel(
+function localizeTaskStatusLabel(
   rawStatus: string | undefined,
   t: Translations,
 ): string | undefined {

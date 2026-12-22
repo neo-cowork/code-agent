@@ -131,6 +131,17 @@ export const TurnCard: React.FC<TurnCardProps> = ({
       : false
   ));
   const developerMode = useAppStore((state) => state.developerMode);
+  const appWorkingDirectory = useAppStore((state) => state.workingDirectory);
+  const sessionWorkingDirectory = useSessionStore((state) => (
+    sessionId ? state.sessions?.find((s) => s.id === sessionId)?.workingDirectory : undefined
+  ));
+  const turnWorkingDirectory = useMemo(() => {
+    for (const node of turn.nodes) {
+      const wd = node.turnTimeline?.snapshot?.workingDirectory;
+      if (typeof wd === 'string' && wd.trim()) return wd.trim();
+    }
+    return sessionWorkingDirectory ?? appWorkingDirectory ?? undefined;
+  }, [appWorkingDirectory, sessionWorkingDirectory, turn.nodes]);
   const voiceRuntime = useVoiceLiveRuntime();
   const voiceCallInFlight = voiceRuntime.phase === 'live' || voiceRuntime.phase === 'connecting';
   const [isForking, setIsForking] = useState(false);
@@ -213,6 +224,9 @@ export const TurnCard: React.FC<TurnCardProps> = ({
       || (node.type === 'system' && node.subtype === 'error'),
     ))
   ), [turn]);
+  const retryUserPrompt = foldedView.userNode?.content?.trim() ? foldedView.userNode.content : null;
+  const turnUserPrompt = foldedView.userNode?.content
+    ?? turn.nodes.find((node) => node.type === 'user' && Boolean(node.content?.trim()))?.content;
   const showFallbackFailureRecovery = Boolean(
     isLastTurn
     && !turnActive
@@ -518,6 +532,8 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                   onStreamingDisplayUpdate={shouldReportDisplayUpdate ? handleAnchorStreamingDisplayUpdate : undefined}
                   onRewindUserPrompt={onRewindUserPrompt}
                   rewindDisabled={Boolean(isSessionProcessing)}
+                  workingDirectory={turnWorkingDirectory}
+                  userPrompt={turnUserPrompt}
                 />
               );
             })}
@@ -575,13 +591,13 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                   <div className="mt-0.5 text-zinc-400">{t.turnCard.failedIncompleteDetail}</div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {foldedView.userNode?.content?.trim() && (
+                  {retryUserPrompt && (
                     <Button
                       type="button"
                       variant="secondary"
                       size="sm"
                       data-testid="turn-failure-retry-button"
-                      onClick={() => void sendPrompt(foldedView.userNode!.content)}
+                      onClick={() => void sendPrompt(retryUserPrompt)}
                     >
                       {t.turnCard.retryTurn}
                     </Button>
@@ -612,6 +628,8 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             isStreaming={isStreaming}
             turnFailed={hasTurnFailure}
             fileChangesByPath={deliverableFileChanges}
+            workingDirectory={turnWorkingDirectory}
+            userPrompt={turnUserPrompt}
           />
         ) : null}
         {/* 非交付物继续走轮级 diff；deliverable 的 diff 收在产物卡内。 */}

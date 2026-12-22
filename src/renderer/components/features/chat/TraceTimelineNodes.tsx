@@ -28,7 +28,9 @@ export const TurnTimelineNodeRenderer: React.FC<{
   isStreaming?: boolean;
   turnFailed?: boolean;
   fileChangesByPath?: ReadonlyMap<string, FileChange>;
-}> = ({ node, sessionId, isStreaming, turnFailed, fileChangesByPath }) => {
+  workingDirectory?: string | null;
+  userPrompt?: string;
+}> = ({ node, sessionId, isStreaming, turnFailed, fileChangesByPath, workingDirectory, userPrompt }) => {
   if (!node.turnTimeline) return null;
 
   switch (node.turnTimeline.kind) {
@@ -67,6 +69,8 @@ export const TurnTimelineNodeRenderer: React.FC<{
           isStreaming={isStreaming}
           turnFailed={turnFailed}
           fileChangesByPath={fileChangesByPath}
+          workingDirectory={workingDirectory}
+          userPrompt={userPrompt}
         />
       );
     default:
@@ -270,7 +274,9 @@ const ArtifactOwnershipNode: React.FC<{
   isStreaming?: boolean;
   turnFailed?: boolean;
   fileChangesByPath?: ReadonlyMap<string, FileChange>;
-}> = ({ timeline, sessionId, isStreaming, turnFailed, fileChangesByPath }) => {
+  workingDirectory?: string | null;
+  userPrompt?: string;
+}> = ({ timeline, sessionId, isStreaming, turnFailed, fileChangesByPath, workingDirectory, userPrompt }) => {
   const { t } = useI18n();
   // Sources（溯源来源）默认折叠：保留可信/溯源能力但不扰民（产品决策，林晨 2026-06-29）。
   const [sourcesOpen, setSourcesOpen] = useState(false);
@@ -291,7 +297,7 @@ const ArtifactOwnershipNode: React.FC<{
   const rawFileItems = outputItems.filter((i) => i.kind === 'file');
   const { primary: primaryFileItems, supporting: supportingFileItems } = classifyDeliverableItems(
     rawFileItems,
-    { turnFailed },
+    { turnFailed, workingDirectory, userPrompt },
   );
   const nonFileOutputItems = outputItems.filter((i) => i.kind !== 'file'); // artifact / note
   const hasMaterials = materialItems.length > 0;

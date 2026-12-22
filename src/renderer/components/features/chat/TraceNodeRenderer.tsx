@@ -93,6 +93,10 @@ interface TraceNodeRendererProps {
   hideRouteChip?: boolean;
   /** 本轮处于失败/中断终态：产物区不得展示绿色成功框（NEO-090）。 */
   turnFailed?: boolean;
+  /** 当前会话/轮次的工作目录，用于按相对路径区分交付物与过程子目录。 */
+  workingDirectory?: string | null;
+  /** 当前轮次用户原始请求，用于尊重用户显式点名的交付文件名或格式。 */
+  userPrompt?: string;
 }
 
 export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
@@ -110,6 +114,8 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
   showMemoryChip,
   hideRouteChip,
   turnFailed,
+  workingDirectory,
+  userPrompt,
 }) => {
   const { t } = useI18n();
   let content: React.ReactNode;
@@ -121,6 +127,7 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
           messageId={messageContextMenuId(node) ?? node.id}
           sessionId={sessionId}
           content={node.content}
+          metadata={node.metadata}
           attachments={attachments}
           sourceType={node.metadata?.source}
           mcpAppSource={node.metadata?.workbench?.mcpAppSource}
@@ -196,6 +203,8 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
           isStreaming={isStreaming}
           turnFailed={turnFailed}
           fileChangesByPath={fileChangesByPath}
+          workingDirectory={workingDirectory}
+          userPrompt={userPrompt}
         />
       );
       break;
@@ -218,6 +227,7 @@ const UserNode: React.FC<{
   messageId: string;
   sessionId?: string;
   content: string;
+  metadata?: import('@shared/contract').MessageMetadata;
   attachments?: import('@shared/contract').MessageAttachment[];
   /** 输入来源（§8.2）：voice/dictation 的气泡加来源小标 */
   sourceType?: 'voice' | 'dictation' | 'typed';
@@ -235,7 +245,7 @@ const UserNode: React.FC<{
   onRewind?: (messageId: string, content: string) => void;
   rewindDisabled?: boolean;
   streaming?: boolean;
-}> = ({ messageId, sessionId, content, attachments, sourceType, delegationTitle, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, mcpAppSource, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
+}> = ({ messageId, sessionId, content, metadata, attachments, sourceType, delegationTitle, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, mcpAppSource, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
   const { t, language } = useI18n();
   const roleLabels = useRoleLabels();
   const editAndResendMessage = useMessageActionStore((state) => state.editAndResendMessage);
@@ -250,8 +260,11 @@ const UserNode: React.FC<{
     ? normalizeSpokenFileName(rawDisplayContent)
     : rawDisplayContent;
   const shownContent = formatEditRoleUserPrompt(displayContent, t.roleEditReceipt.userPrompt, roleLabels, language);
-  // NEO-087 渲染层兜底：内部后台执行说明不以用户气泡呈现。
-  if (isInternalBackgroundDispatchPrompt(shownContent) && !attachments?.length) {
+  // NEO-087 渲染层兜底：仅按可信元数据与系统协议信封拦截内部后台指令，不误杀真实用户气泡。
+  if (
+    (isInternalBackgroundDispatchPrompt(content, metadata) || isInternalBackgroundDispatchPrompt(shownContent, metadata))
+    && !attachments?.length
+  ) {
     return null;
   }
   const showUserChrome = Boolean(shownContent) || sendFailed || imageDataLost;

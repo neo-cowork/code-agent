@@ -102,39 +102,99 @@ describe('NEO-074: browser error page detection and address bar masking', () => 
 });
 
 describe('NEO-062 / NEO-078 / NEO-088 / NEO-090: deliverable vs supporting file classification', () => {
-  const fileItem = (path: string): TurnArtifactOwnershipItem => ({
+  const fileItem = (
+    path: string,
+    role: TurnArtifactOwnershipItem['role'] = 'deliverable',
+  ): TurnArtifactOwnershipItem => ({
     kind: 'file',
     label: path.split('/').pop() || path,
     ownerKind: 'tool',
     ownerLabel: 'Write',
-    role: 'deliverable',
+    role,
     path,
   });
 
-  it('separates source docs, outlines, companion PDFs, scripts, and process frames from primary deliverables', () => {
+  it('separates source docs, outlines, process subdir files, material files, scripts, and numbered frame sequences from primary deliverables', () => {
     const { primary, supporting } = classifyDeliverableItems([
       fileItem('/work/source-internal-proposal.md'),
       fileItem('/work/outline.md'),
       fileItem('/work/internal.pptx'),
-      fileItem('/work/internal.pdf'),
+      fileItem('/work/inspect/internal.pdf'),
+      fileItem('/work/tmp/scratch.html'),
       fileItem('/work/build_public.py'),
       fileItem('/work/frame_01.png'),
+      fileItem('/work/frame_001.png'),
+      fileItem('/work/reference-notes.pdf', 'material'),
       fileItem('/work/bakery.mp4'),
-    ]);
+    ], { workingDirectory: '/work' });
     expect(primary.map((i) => i.label)).toEqual(['internal.pptx', 'bakery.mp4']);
     expect(supporting.map((i) => i.label)).toEqual([
       'source-internal-proposal.md',
       'outline.md',
       'internal.pdf',
+      'scratch.html',
       'build_public.py',
       'frame_01.png',
+      'frame_001.png',
+      'reference-notes.pdf',
     ]);
+  });
+
+  it('keeps deliverables in /private/tmp/project workspace root and normal root filenames like preview.png in primary', () => {
+    const withWorkDir = classifyDeliverableItems([
+      fileItem('/private/tmp/project/game.html'),
+      fileItem('/private/tmp/project/preview.png'),
+      fileItem('/private/tmp/project/frames/frame_001.png'),
+    ], { workingDirectory: '/private/tmp/project' });
+    expect(withWorkDir.primary.map((i) => i.label)).toEqual(['game.html', 'preview.png']);
+    expect(withWorkDir.supporting.map((i) => i.label)).toEqual(['frame_001.png']);
+
+    const withSymlinkWorkDir = classifyDeliverableItems([
+      fileItem('/private/tmp/project/game.html'),
+      fileItem('/private/tmp/project/preview.png'),
+    ], { workingDirectory: '/tmp/project' });
+    expect(withSymlinkWorkDir.primary.map((i) => i.label)).toEqual(['game.html', 'preview.png']);
+    expect(withSymlinkWorkDir.supporting).toHaveLength(0);
+
+    const withoutWorkDir = classifyDeliverableItems([
+      fileItem('/private/tmp/project/game.html'),
+      fileItem('preview.png'),
+    ]);
+    expect(withoutWorkDir.primary.map((i) => i.label)).toEqual(['game.html', 'preview.png']);
+    expect(withoutWorkDir.supporting).toHaveLength(0);
+  });
+
+  it('keeps both deck.pptx and deck.pdf in primary when marked deliverable or requested by user', () => {
+    const hostMarked = classifyDeliverableItems([
+      fileItem('/work/deck.pptx', 'deliverable'),
+      fileItem('/work/deck.pdf', 'deliverable'),
+    ], { workingDirectory: '/work' });
+    expect(hostMarked.primary.map((i) => i.label)).toEqual(['deck.pptx', 'deck.pdf']);
+    expect(hostMarked.supporting).toHaveLength(0);
+
+    const userRequestedBoth = classifyDeliverableItems([
+      fileItem('/work/deck.pptx', 'deliverable'),
+      fileItem('/work/deck.pdf', 'deliverable'),
+    ], {
+      workingDirectory: '/work',
+      userPrompt: '请同时生成 deck.pptx 和 deck.pdf 两份交付文件',
+    });
+    expect(userRequestedBoth.primary.map((i) => i.label)).toEqual(['deck.pptx', 'deck.pdf']);
+    expect(userRequestedBoth.supporting).toHaveLength(0);
+
+    const explicitScript = classifyDeliverableItems([
+      fileItem('/work/build_public.py', 'deliverable'),
+    ], {
+      workingDirectory: '/work',
+      userPrompt: '请帮我写一个 build_public.py 脚本',
+    });
+    expect(explicitScript.primary.map((i) => i.label)).toEqual(['build_public.py']);
   });
 
   it('keeps sole outline/doc deliverable on a successful turn when no other creative output exists', () => {
     const { primary, supporting } = classifyDeliverableItems([
       fileItem('/work/outline.md'),
-    ], { turnFailed: false });
+    ], { turnFailed: false, workingDirectory: '/work' });
     expect(primary.map((i) => i.label)).toEqual(['outline.md']);
     expect(supporting).toHaveLength(0);
   });
@@ -237,20 +297,54 @@ describe('NEO-042 & NEO-087: search filtering and defensive user bubble filterin
     })).toBe(true);
   });
 
-  it('suppresses leaked internal background dispatch prompt from creating a user bubble (NEO-087)', () => {
-    const leaked = '请制作 reef.html 和 demo.mp4，可用 Playwright 的 recordVideo 录制真实浏览器操作。验证要求：运行 window.__INTERACTIVE_TEST__.runSmokeTest() 并确认 passed=true；用 ffprobe 验证 demo.mp4；不要修改工作目录之外的用户文件。';
-    expect(isInternalBackgroundDispatchPrompt(leaked)).toBe(true);
+  it('suppresses only trusted internal provenance or protocol envelopes while preserving legitimate technical user questions (NEO-087)', () => {
+    // Trusted metadata provenance
+    expect(isInternalBackgroundDispatchPrompt('内部派发内容', {
+      relayedInput: { source: 'delegated-task', taskId: 'bg-1' },
+    })).toBe(true);
+    expect(isInternalBackgroundDispatchPrompt('后台唤醒内容', {
+      relayedInput: { source: 'background-wake', taskId: 'bg-1' },
+    })).toBe(true);
+    expect(isInternalBackgroundDispatchPrompt('任意文本', undefined, { isMeta: true })).toBe(true);
+    expect(isInternalBackgroundDispatchPrompt('任意文本', undefined, { turnSource: 'delegation' })).toBe(true);
+    expect(isInternalBackgroundDispatchPrompt('普通用户问题', undefined, { turnSource: 'user' })).toBe(false);
+
+    // System-exclusive structured protocol wrapper tags
+    expect(isInternalBackgroundDispatchPrompt('<background_task_hidden_wake>\n任务完成\n</background_task_hidden_wake>')).toBe(true);
+    expect(isInternalBackgroundDispatchPrompt('<delegated_task_prompt>\n执行步骤\n</delegated_task_prompt>')).toBe(true);
+    expect(isInternalBackgroundDispatchPrompt('<drafted_task_plan>\n步骤1\n</drafted_task_plan>')).toBe(true);
+    expect(isInternalBackgroundDispatchPrompt('<original_user_request context_only="true">\n原始需求\n</original_user_request>')).toBe(true);
+    expect(isInternalBackgroundDispatchPrompt('<failed-run-continuation-context>\n恢复上下文\n</failed-run-continuation-context>')).toBe(true);
+
+    // Legitimate user technical questions MUST NEVER be hidden
+    const playwrightQuestion = '请介绍 Playwright 的 recordVideo 用法。';
+    const longTechnicalQuestion = '请帮我排查 demo-source.txt 的 SHA-256 校验脚本，说明 Playwright 的 recordVideo、ffprobe 与 python-pptx 的组合用法，并给出 window.__INTERACTIVE_TEST__.runSmokeTest() 的调试建议。验证要求：不要修改工作目录之外的用户文件。'.repeat(4);
+    expect(isInternalBackgroundDispatchPrompt(playwrightQuestion)).toBe(false);
+    expect(isInternalBackgroundDispatchPrompt(longTechnicalQuestion)).toBe(false);
     expect(isInternalBackgroundDispatchPrompt('请帮我做一个海洋主题的离线小游戏和两页规则介绍')).toBe(false);
 
     const projection = projectTurns([
-      { id: 'u1', role: 'user', content: '请帮我做海洋主题作品', timestamp: 1000 },
-      { id: 'u-leaked', role: 'user', content: leaked, timestamp: 2000, metadata: { telemetryRecovered: true } },
-      { id: 'a1', role: 'assistant', content: '后台任务已取消，当前目录为空。', timestamp: 3000 },
+      { id: 'u1', role: 'user', content: playwrightQuestion, timestamp: 1000 },
+      {
+        id: 'u-relayed',
+        role: 'user',
+        content: '后台执行说明',
+        timestamp: 1500,
+        metadata: { relayedInput: { source: 'delegated-task', taskId: 'bg-1' } },
+      },
+      {
+        id: 'u-protocol',
+        role: 'user',
+        content: '<original_user_request context_only="true">请介绍 Playwright</original_user_request>\n<drafted_task_plan>内部计划</drafted_task_plan>',
+        timestamp: 1800,
+        metadata: { telemetryRecovered: true },
+      },
+      { id: 'a1', role: 'assistant', content: 'Playwright 可以在 newContext 中传入 recordVideo 选项。', timestamp: 2000 },
     ], 'session-mix-06', false);
 
     expect(projection.turns).toHaveLength(1);
     expect(projection.turns[0].nodes.filter((n) => n.type === 'user')).toHaveLength(1);
-    expect(projection.turns[0].nodes.find((n) => n.type === 'user')?.content).toBe('请帮我做海洋主题作品');
+    expect(projection.turns[0].nodes.find((n) => n.type === 'user')?.content).toBe(playwrightQuestion);
   });
 });
 

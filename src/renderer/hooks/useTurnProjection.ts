@@ -483,8 +483,12 @@ export function projectTurns(
 
     // User message → start a new turn
     if (msg.role === 'user') {
-      // NEO-087 防御：历史遗留或异常回填的后台内部执行指令不应作为用户气泡单独成轮（配合 host 侧根治）。
-      if (isInternalBackgroundDispatchPrompt(msg.content, msg.metadata)) {
+      // NEO-087 防御：基于可信来源元数据与系统协议信封识别后台内部调度消息，不误伤真实用户消息。
+      const msgTurnSource = (msg as Message & { turnSource?: string }).turnSource;
+      if (isInternalBackgroundDispatchPrompt(msg.content, msg.metadata, {
+        isMeta: msg.isMeta,
+        turnSource: msgTurnSource,
+      })) {
         continue;
       }
       // 语音字幕（X5.5-D2）：字幕是会话流，不是 turn 边界——通话中用户再开口落的
