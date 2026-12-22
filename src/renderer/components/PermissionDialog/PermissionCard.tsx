@@ -83,7 +83,8 @@ function toMemoryRequest(request: PermissionRequest): PermissionRequestForMemory
 }
 
 interface PermissionCardProps {
-  memberLabel?: string;
+  memberNames?: ReadonlyMap<string, string>;
+  taskTitles?: ReadonlyMap<string, string>;
   requestOverride?: ContractPermissionRequest;
   sessionIdOverride?: string | null;
   remainingCount?: number;
@@ -104,7 +105,7 @@ const FACE_CONSEQUENCE_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 export function PermissionCard({
-  memberLabel,
+  memberNames, taskTitles,
   requestOverride,
   sessionIdOverride,
   remainingCount = 0,
@@ -140,7 +141,7 @@ export function PermissionCard({
     currentSessionId &&
     sourceSessionId !== currentSessionId
   )
-    ? normalizePermissionRequest(sourceRequest)
+    ? normalizePermissionRequest(sourceRequest, taskTitles, memberNames)
     : null;
   const agentId = request?.agentId;
   const requestingSessionId = request?.sessionId ?? sourceSessionId ?? currentSessionId;
@@ -404,6 +405,7 @@ export function PermissionCard({
   const p = t.decisionCard.permission;
   // Generated shell task titles can contain the command and its arguments.
   const backgroundTitle = request.backgroundTask?.title;
+  const memberLabel = agentId && memberNames?.get(agentId);
   const requesterLine = memberLabel ? p.requestedBy.replace('{name}', () => memberLabel)
     : role && role !== 'background'
     ? p.requestedBy.replace('{name}', agentNodeLabel({ role }, t.agentRoleLabels))

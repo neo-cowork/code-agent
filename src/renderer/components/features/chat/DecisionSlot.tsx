@@ -336,8 +336,10 @@ function LiveDecisionSlot({
   const { rows: agentRows } = useSessionAgentRows(currentSessionId);
   const team = usePanelRecord(currentSessionId, agentRows, t);
   const memberNames = team?.progress.fullNames;
-  const requester = (request: PermissionRequest) => request.agentId && (!request.sessionId || request.sessionId === currentSessionId)
-    ? memberNames?.get(request.agentId) : undefined;
+  const tasks = useSessionStore(state => state.sessionTasks);
+  const titles = React.useMemo(() => new Map(tasks?.map(task => [task.id, task.subject])), [tasks]);
+  const inSession = ({ request, sessionId }: DecisionSlotCandidate) =>
+    Boolean(currentSessionId && (request.sessionId ?? sessionId) === currentSessionId);
   const progress = team?.record?.progress;
   const direction = memberNames && !progress?.waiting && !candidates.length
     ? teamDirection(language, progress?.stallBlockers, memberNames) : undefined;
@@ -402,11 +404,15 @@ function LiveDecisionSlot({
               aria-label={t.decisionCard.pendingLabel}
               className="mx-auto mb-1 flex max-h-20 max-w-3xl flex-wrap gap-1 overflow-y-auto p-1"
             >
-              {candidates.map(({ request }, index) => {
+              {candidates.map((candidate, index) => {
+                const { request } = candidate;
                 const active = request.id === current.request.id;
                 const target = approvalPreviewBasename(request.details.path);
-                const task = describeSessionTaskApproval(normalizePermissionRequest(request), language);
-                const action = [requester(request), task?.title ?? toolUserLabel(request.tool, language)].filter(Boolean).join(' · ');
+                const names = inSession(candidate) ? memberNames : undefined;
+                const requester = request.agentId && names?.get(request.agentId);
+                const task = describeSessionTaskApproval(normalizePermissionRequest(request,
+                  inSession(candidate) ? titles : undefined, names), language);
+                const action = [requester, task?.title ?? toolUserLabel(request.tool, language)].filter(Boolean).join(' · ');
                 const label = `${index + 1}. ${action}${target ? ` · ${target}` : ''}`;
                 return (
                   <li key={request.id} className="min-w-0 max-w-full">
@@ -428,7 +434,8 @@ function LiveDecisionSlot({
           )}
           <PermissionCard
             key={current.request.id}
-            memberLabel={requester(current.request)}
+            memberNames={inSession(current) ? memberNames : undefined}
+            taskTitles={inSession(current) ? titles : undefined}
             requestOverride={current.request}
             sessionIdOverride={current.sessionId}
             remainingCount={decisionCount - 1}

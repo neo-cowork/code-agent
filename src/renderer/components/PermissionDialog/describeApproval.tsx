@@ -56,6 +56,7 @@ type BrowserFormSubmit = { site: string; method: string; crossOrigin: boolean } 
 
 interface ApprovalDescription {
   kind: ApprovalKind;
+  taskRows?: Array<{ label: string; value: string }>;
   title: string;
   question: string;
   consequence: string | undefined;

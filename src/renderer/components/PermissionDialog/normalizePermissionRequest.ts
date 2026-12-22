@@ -17,7 +17,9 @@ function unknownField(source: object, key: string): unknown {
 
 // 将共享类型的 PermissionRequest 转换为本地类型
 export function normalizePermissionRequest(
-  request: ContractPermissionRequest
+  request: ContractPermissionRequest,
+  taskTitles?: ReadonlyMap<string, string>,
+  memberNames?: ReadonlyMap<string, string>,
 ): PermissionRequest {
   // Batch image paths and the host classification of each, kept on the same index.
   const imageBatch = imageReadBatchEntries({
@@ -99,6 +101,15 @@ export function normalizePermissionRequest(
       sensitiveStep: request.details.sensitiveStep,
       title: stringField(request.details, 'title'),
       status: stringField(request.details, 'status'),
+      taskTitles, memberNames,
+      taskId: stringField(request.details, 'taskId'),
+      completionEvidence: stringField(request.details, 'completionEvidence'),
+      blockedReason: stringField(request.details, 'blockedReason'),
+      cancelReason: stringField(request.details, 'cancelReason'),
+      owner: stringField(request.details, 'owner'),
+      parentTaskId: stringField(request.details, 'parentTaskId'),
+      addBlockedBy: unknownField(request.details, 'addBlockedBy'),
+      addBlocks: unknownField(request.details, 'addBlocks'),
       tasks: unknownField(request.details, 'tasks'),
       subject: stringField(request.details, 'subject'),
       to: unknownField(request.details, 'to'),

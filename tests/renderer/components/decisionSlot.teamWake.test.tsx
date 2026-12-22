@@ -34,8 +34,8 @@ vi.mock('../../../src/renderer/stores/appStore', () => ({
 }));
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
   useSessionStore: Object.assign(
-    (selector: (state: { currentSessionId: string | null; messages: Message[]; sessions: never[] }) => unknown) => (
-      selector({ currentSessionId: currentSession.id, messages: [], sessions: [] })
+    (selector: (state: { currentSessionId: string | null; messages: Message[]; sessions: never[]; sessionTasks: { id: string; subject: string }[] }) => unknown) => (
+      selector({ currentSessionId: currentSession.id, messages: [], sessions: [], sessionTasks: [{ id: 'private-id', subject: 'Weekly brief' }] })
     ),
     { getState: () => ({ currentSessionId: currentSession.id, messages: [], sessions: [] }) },
   ),
@@ -184,4 +184,27 @@ it('refreshes blockers without posts and drops old notices on resume', async () 
     await refresh({ waiting, stallBlockers: blockers });
     expect(line()).toBeUndefined();
   }
+});
+
+it.each(['en', 'zh'] as const)('preserves the target and update details without exposing identifiers in %s', async language => {
+  storeState.language = language;
+  const base = { taskId: 'private-id' };
+  const request: PermissionRequest = { id: 'first', sessionId, tool: 'task_update', agentId: 'Review',
+    type: 'file_write', timestamp: 1, details: { ...base, description: 'Compare medians' } };
+  const deletion = { ...request, id: 'second', details: { ...base, status: 'deleted' } };
+  storeState.queuedPermissionRequests[sessionId] = [request, deletion];
+  const view = render(<DecisionSlot />);
+  const card = () => screen.getByTestId('permission-card').textContent!;
+  await waitFor(() => expect(card()).toContain('Compare medians'));
+  expect(card()).toContain('Weekly brief');
+  const target = language === 'en' ? 'Delete a task' : '删除任务';
+  fireEvent.click(screen.getByText(text => text.includes(target) && text.includes('Weekly brief')));
+  expect(card()).toContain(target);
+  expect(card()).toContain('Weekly brief');
+  expect(card()).not.toMatch(/private-id|deleted/);
+  const update = { ...base, subject: 'Checked report', completionEvidence: 'Checked both files', owner: 'Appendix', status: 'completed' };
+  storeState.queuedPermissionRequests[sessionId] = [{ ...request, details: { ...update } }];
+  view.rerender(<DecisionSlot />);
+  expect(card()).toContain('Checked both files');
+  expect(card()).toContain(language === 'en' ? 'Reviewer 2 (Appendix)' : '审阅员 2（Appendix）');
 });

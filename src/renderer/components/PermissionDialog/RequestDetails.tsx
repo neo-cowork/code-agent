@@ -138,7 +138,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
     : undefined);
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;
-  const { kind, question, consequence, dedicatedBrowserCard, formSubmit } = describeApproval(request, t, language, resolvedPathContext);
+  const { kind, question, consequence, dedicatedBrowserCard, formSubmit, taskRows } = describeApproval(request, t, language, resolvedPathContext);
 
   const browser = details.browserSessionGrant;
   const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
@@ -332,6 +332,9 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         <DetailItem label={imageReadApproval[language].prompt} value={details.imagePrompt} collapsible />
       )}
 
+      {taskRows?.map(({ label, value }, index) => (
+        <DetailItem key={index} label={label} value={formatApprovalText(value, resolvedPathContext)} collapsible />
+      ))}
       {/* 自唤醒卡：问句已说何时回来；这里只列等的自动化与回来后要做的事，不出逐参数预览（ISO 时间 / PT2H / 两行「详情」） */}
       {kind === 'self_wake' && selfWakeDetailRows(request, t).map((row) => (
         <DetailItem key={row.label} label={row.label} value={row.value} />
