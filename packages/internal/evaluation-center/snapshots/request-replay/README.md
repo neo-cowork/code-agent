@@ -265,3 +265,4 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 - 2026-12-21 / N-P3-1220-DB-13-JSON-4A2BDC-SYSTEMIC-WEEKDAY / 定时运行的日期与星期共用任务时钟。重录 8 条会话 17 轮，自验通过，普通请求快照零差异。定时请求的星期变化另由跨夜实跑和时区测试覆盖。
 - 2026-12-21 / N-FIX-COMPACTED-RECALL-FALSE-DENIAL-GOAL-LIMIT / 自动压缩后的原文检索提示和当前会话工具预载有变化。合并主干后运行 npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮并自验通过，现有语料未触发该路径，请求快照无差异。压缩场景由 contextAssembly.originalRecall.test.ts 和 compactedChatRecall.mjs 覆盖。
 - 2026-12-22 / N-P3-1220-DB-13-JSON-4A2BDC-SYSTEMIC-RESULTRELAY / 后台唤醒轮推迟到完整消息才发布，工具旁白与思考文本同步清理。重录 8 条会话 17 轮自验通过，42 个文件排除日期、日历和派生哈希后无差异。唤醒由专测和前端 SSE 订阅覆盖。
+- 2026-12-21 / N-PTC-00 / 修正响应后的程序化工具诊断。npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮，自验通过，快照零差异。四个入口的本地供应商请求体也与改前逐项一致。
