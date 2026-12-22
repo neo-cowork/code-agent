@@ -16,7 +16,7 @@ export const confirmPromptsZh = {
     importAll: '全部导入',
     paidGeneration: '确认付费生成',
     continue: '继续',
-    installSkill: '安装为 Skill',
+    installSkill: '安装为技能',
     install: '安装',
     clearConversation: '清空会话消息',
     clearConversationMessage: '清空当前会话消息？',
