@@ -187,6 +187,11 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
   type: z.enum(['file_read', 'file_write', 'file_edit', 'file_delete', 'command', 'dangerous_command', 'network', 'mcp', 'directory_access']),
   tool: z.string(),
   details: z.object({
+    demoSend: z.object({
+      host: z.string(), step: z.string(), preview: z.string(),
+      attachments: z.array(z.object({ name: z.string(), size: z.number(), rows: z.number().optional() })),
+      prior: z.enum(['sent', 'unknown']).optional(),
+    }).optional(),
     calendarApprovalSnapshotFields: z.array(z.string()).optional(),
     calendarBatchReadScopes: z.array(z.object({
       action: z.enum(['get_status', 'list_calendars', 'list_events']),

@@ -1,3 +1,4 @@
+import { DemoRuns } from './demoRuns';
 import type { DemoAction } from '../../../shared/contract/demoObservation';
 import type { DemoTrial } from '../../../shared/contract/demoDraft';
 import { trialPendingDemo } from '../skills/skillDraftQueue';
@@ -122,6 +123,24 @@ function noteUserActivity(browserService: BrowserService): void {
 export class UserBrowserLinkService {
   private readonly demos = new DemoObservations();
 
+  private readonly formal = new DemoRuns();
+
+  demoSkills(id: string) {
+    return this.formal.list(id, this.runs.get(id)?.browser?.getActiveTab()?.page);
+  }
+
+  demoRun(id: string, skill: string, values: string[][] = []) {
+    const browser = this.runs.get(id)?.browser;
+    return this.formal.start(id, skill, values, browser, () => {
+      if (this.runs.get(id)?.browser !== browser || this.trials.has(id)) return 'DEMO_BUSY';
+      const state = this.demo(id, 'state').state;
+      return state === 'recording' || state === 'paused' ? 'DEMO_RECORDING' : undefined;
+    });
+  }
+
+  demoRunState(id: string) { return this.formal.state(id); }
+  demoRunStop(id: string) { return this.formal.stop(id); }
+
   private readonly trials = new Map<string, number>();
 
   demoTrialProgress(id: string) {
@@ -132,7 +151,7 @@ export class UserBrowserLinkService {
     id = id.trim();
     const refuse = (error: DemoTrial['error']): DemoTrial => ({ passed: false, results: [], intercepted: 0, error });
     if (!id || typeof draftId !== 'string') return refuse('DEMO_UNAVAILABLE');
-    if (this.trials.has(id)) return refuse('DEMO_BUSY');
+    if (this.trials.has(id) || this.formal.busy(id)) return refuse('DEMO_BUSY');
     this.trials.set(id, 0);
     try {
       return await trialPendingDemo(draftId, id, async (draft, dir) => {
@@ -154,7 +173,7 @@ export class UserBrowserLinkService {
 
   demo(conversationId: string, action: DemoAction) {
     const id = conversationId.trim();
-    if (action === 'start' && this.trials.has(id)) throw new Error('DEMO_BUSY');
+    if (action === 'start' && (this.trials.has(id) || this.formal.busy(id))) throw new Error('DEMO_BUSY');
     return this.demos.control(id, action, this.runs.get(id)?.browser);
   }
 
@@ -469,6 +488,7 @@ export class UserBrowserLinkService {
     reason: 'user' | 'session-switch' | 'shell-exit',
   ): Promise<void> {
     if (this.runs.get(conversationId) !== run) return;
+    this.formal.stop(conversationId);
     this.demos.interrupt(conversationId);
     this.runs.delete(conversationId);
     let cancellationError: unknown;
