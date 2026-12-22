@@ -211,18 +211,32 @@ const NOT_MADE = '还没有|没有|没能|没法|还没|尚未|还未|仍未|并
 const NOT_DONE_BEFORE = new RegExp(`(?:${NOT_MADE}|\\b(?:not|never|didn['’]?t|couldn['’]?t|cannot|failed to|unable to))\\s*(?:(?:把它|将其|能|再|被|去|重新|yet|been|be|able to)\\s*)*(?:${MAKES.slice(0, -1)})?$`, 'i');
 const NOT_DONE_AFTER = new RegExp(`${FILE}\\s*(?:${NOT_MADE})\\s*(?:被|能)?(?:生成|写|做|改|更新|修改|完成|开始|覆盖|保存|导出|动过)`, 'i');
 /**
- * 把文件说成新的或做好的成品，方向都是更严。NEW 是说它是新的（新的 / 最新 / 新周报 / 终稿）：同一句里有它，
- * 「上次的 / 参考」这类贴着文件的词也不再算数（新周报请参考 x）。POINTED 是把它指给用户看（请打开 / 请查看、文件名后面的「了」）。
- * 这两样加上请求里要的那个文档名（周报在 x），压过「请求点它当输入」「本轮读过它」和问话。
+ * NEW 是说新东西的词（新的 / 最新 / 新周报 / 终稿）。同一句里有它，「上次的 / 参考」这类贴着文件的词不再让文件免查
+ * （新周报请参考 x、新周报沿用了上次的 x），方向是更严。
+ * POINTED 是把文件指给用户看（请打开 / 请查看、文件名后面的「了」）：只用来认出一句问话其实是在交付（请打开 x 看看可以吗？）。
+ * 它不算把文件说成成品——「请查看 sales.csv，确认日期后我再生成」是在请用户核对输入。
  */
 const NEW = /最新|全新|新版|新的|新生成|新建|成品|终稿|定稿|成稿|最终版|交付物|新(?=周报|日报|月报|季报|年报|报告|报表|纪要|方案|简报|提案|文档|文件|版本)|\b(?:new|latest|updated|final|finished|deliverable)\b/i;
 const POINTED = /请(?:打开|查看|查收|查阅|过目|验收|参阅)|详见|\uE002\s*了|\b(?:here is|here's|please (?:see|open|find|check))\b/i;
 
 /**
+ * 回复把这个文件叫成了新的那份，或请求要的那份文档，称呼紧贴着文件：新周报在 x、本周周报见 x、终稿：x、x 就是本周的周报。
+ * 只有这样（或一句完成说法）才压得过「请求点它当输入」「本轮读过它」。「周报需要的数据在 x」「请查看 x 确认周报日期」不是。
+ * head / tail 是这一句里第一个文件之前、之后的文字；nouns 只来自 DOCUMENT 的匹配，可以直接拼进正则。
+ */
+function namedAsResult(head: string, tail: string, nouns: readonly string[]): boolean {
+  const subject = `(?:${[NEW.source, ...nouns].join('|')})(?:\\s*(?:${DOCUMENT.source}))*`;
+  return new RegExp(
+    `${subject}\\s*的?\\s*(?:文件|文档|版本|全文|正文|完整版|file|document|copy)?\\s*(?:已经?|就|都|也|现在|目前)?\\s*`
+    + '(?:在|见|详见|请见|参见|放[在到]|存[在到]|存放在|保存[在到为]|位于|是|为|如下|\\b(?:is|are)?\\s*(?:in|at|here)?)?\\s*(?:这里|此处)?\\s*[:：]?\\s*$', 'i',
+  ).test(head) || new RegExp(`^[\`"'」』》\\s]*(?:就是|便是|即|是|为|\\b(?:is|are)\\b)[^，。；,;]{0,8}?${subject}\\s*(?:的|了)?\\s*$`, 'i').test(tail);
+}
+
+/**
  * 读回复里的一句（asked：这一句以问号结尾；nouns：请求里要的文档名）。
  * 有声称动词或完成说法的句子照 readClaimClause 读，一字不改。只是提到文件的句子先去掉材料文件，
- * 再看是不是说原来就有、没做成、举例起名、打算或问话；问话里把文件说成成品、又不是在问要不要写的（新周报在 x 可以吗？）不算问话。
- * result：这一句把剩下的文件说成了成品。
+ * 再看是不是说原来就有、没做成、举例起名、打算或问话；问话里把文件叫成成品或指给用户看、又不是在问要不要写的（新周报在 x 可以吗？）不算问话。
+ * result：这一句是完成说法，或把剩下的文件叫成了新的 / 请求要的那份（namedAsResult）。
  */
 export function readPresentedClause(sentence: string, claimVerb: RegExp, asked: boolean, nouns: readonly string[]): { output: string; exempt?: string; result: boolean } {
   const claim = readClaimClause(sentence, claimVerb);
@@ -230,13 +244,14 @@ export function readPresentedClause(sentence: string, claimVerb: RegExp, asked: 
   const files = new RegExp(FILE, 'g');
   const fresh = NEW.test(claim.output.replace(files, ' '));
   const output = fresh ? claim.output : claim.output.replace(MATERIAL_BEFORE, ' ').replace(MATERIAL_AFTER, ' ');
-  const head = output.split(files, 1)[0].replace(/[`"'「『《\s]+$/, '');
-  const around = output.replace(files, '\uE002').toLowerCase();
-  const result = fresh || POINTED.test(around) || nouns.some((noun) => around.includes(noun));
+  const [first = '', after = ''] = output.split(files);
+  const head = first.replace(/[`"'「『《[（(\s]+$/, '');
+  const result = namedAsResult(head, after, nouns);
+  const shown = result || POINTED.test(output.replace(files, '\uE002'));
   const exempt = !fresh && EXISTING.test(output) ? 'existing'
     : NOT_DONE_BEFORE.test(head) || NOT_DONE_AFTER.test(output) ? 'not_done'
       : EXAMPLE_NAME.test(head) ? 'example'
         : PROPOSAL.test(head) ? 'proposal'
-          : asked && (!result || MAKES_BEFORE.test(head)) ? 'question' : undefined;
+          : asked && (!shown || MAKES_BEFORE.test(head)) ? 'question' : undefined;
   return { output, exempt, result };
 }

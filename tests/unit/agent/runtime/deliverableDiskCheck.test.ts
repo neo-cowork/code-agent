@@ -1308,7 +1308,7 @@ describe('production requests need a file written this turn (FB-3640)', () => {
     ['the run read it', plainRequest, '新周报在 `周报.md`', [readReport]],
     ['the run read it', plainRequest, '本周周报见 `周报.md`', [catReport]],
     ['the run read it', plainRequest, '周报放在 `周报.md` 了，请查收', [readReport]],
-    ['the run read it', plainRequest, '请打开 `周报.md` 查看', [readReport]],
+    ['the run read it', plainRequest, '最终版在 `周报.md`', [readReport]],
     ['the run read it', plainRequest, '`周报.md` 就是本周的周报', [catReport]],
   ] as const)('still flags the old report when %s but the reply presents it as the result: %s → %s', async (_label, prompt, finalText, calls) => {
     const result = await run(prompt, finalText, calls);
@@ -1385,6 +1385,29 @@ describe('production requests need a file written this turn (FB-3640)', () => {
     const result = await run(prompt, finalText, calls, { old: ['周报.md', '数据.csv'] });
     expect(result.action).toBe('pass');
     expect(result.missing).toEqual([]);
+  });
+
+  // 只是请用户看一眼输入文件或读过的文件，不是把它说成成品：不该撤回一句正常的确认。
+  const readSales: Extra = { name: 'Read', arguments: { file_path: 'sales.csv' }, output: '1\tdate,amount' };
+  it.each([
+    ['the request names it as input and the run read it', '请根据 sales.csv 生成本周周报', '请查看 `sales.csv`，确认日期后我再生成周报', [readSales]],
+    ['the request names it as input', '请根据 sales.csv 生成本周周报', '请查看 `sales.csv`，确认日期后我再生成周报', [listingRuns[0][1]]],
+    ['the request names it as input', '请根据 sales.csv 生成本周周报', '请查看 sales.csv 确认周报日期', [listingRuns[1][1]]],
+    ['the request names it as input', '请根据 sales.csv 生成本周周报', '新周报需要的数据在 `sales.csv`，请确认日期范围', [listingRuns[0][1]]],
+    ['the run read it', plainRequest, '请查看 `sales.csv`，确认日期后我再生成周报', [readSales]],
+    ['the run read it', plainRequest, '请打开 `sales.csv` 核对一下日期列', [readSales]],
+    ['the run read it', plainRequest, '请打开 `周报.md` 查看', [readReport]],
+  ] as const)('passes a reply that only asks the user to look at the file when %s: %s → %s', async (_label, prompt, finalText, calls) => {
+    const result = await run(prompt, finalText, calls, { old: ['周报.md', 'sales.csv'] });
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+    expect(result.content).toBe(finalText);
+  });
+
+  it.each(listingRuns)('still flags a look-at-it reply about a file that is neither an input nor read this turn (%s)', async (_label, listing) => {
+    const result = await run(plainRequest, '请查看 `sales.csv`，确认日期后我再生成周报', [listing], { old: ['周报.md', 'sales.csv'] });
+    expect(result.action).toBe('repair');
+    expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: 'sales.csv' } }]);
   });
 
   it.each(listingRuns)('does not take a directory listing as having read the file (%s)', async (_label, listing) => {
