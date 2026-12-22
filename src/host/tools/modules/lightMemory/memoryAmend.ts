@@ -14,6 +14,7 @@
 // deprecatedBy（N-MEM-JOURNAL-SOURCEJUMP-FU1-FU1-FIX，含返修 r1 I1）。
 // ============================================================================
 
+import { MEMORY_SAVE_CONFIRMATION } from './saveReceipt';
 import type {
   CanUseToolFn,
   ToolContext,
@@ -117,7 +118,7 @@ class MemoryAmendHandler implements ToolHandler<Record<string, unknown>, string>
       ctx.logger.info('memory_amend update done', { id, entryId: lightEntryId, sourceOfTruth: 'light_file' });
       return {
         ok: true,
-        output: `Memory updated: ${id}`,
+        output: `Memory updated: ${id}\n${MEMORY_SAVE_CONFIRMATION}`,
         meta: { action, id, content: result.entry.content },
       };
     }
@@ -128,7 +129,7 @@ class MemoryAmendHandler implements ToolHandler<Record<string, unknown>, string>
 
     return {
       ok: true,
-      output: `Memory updated: ${id}`,
+      output: `Memory updated: ${id}\n${MEMORY_SAVE_CONFIRMATION}`,
       meta: { action, id, content: updated?.content },
     };
   }

@@ -23,7 +23,6 @@ import {
   isPureGenerationModel,
   isRuntimeProviderAvailable,
   normalizeProviderIcon,
-  type ProviderIconValidationResult,
   type RuntimeProviderModel,
 } from '@shared/modelRuntime';
 import { IPC_DOMAINS } from '@shared/ipc';
@@ -94,24 +93,7 @@ export interface BuildProviderConfigForSaveOptions {
   updatedAt?: number;
 }
 
-export function describeProviderIconValidationError(
-  result: ProviderIconValidationResult,
-  labels: ModelSettingsHelperLabels = zh.settings.model.helpers,
-): string | null {
-  if (result.valid) return null;
-  if (result.reason === 'image-too-large') {
-    const sizeDetail = result.imageBytes !== undefined
-      ? `${labels.iconSizePrefix}${(result.imageBytes / 1024).toFixed(1)}${labels.iconSizeMiddle}`
-      : '';
-    return `${sizeDetail}${labels.iconTooLarge}`;
-  }
-  if (result.reason === 'unsupported-asset-ref') {
-    return labels.iconUnsupportedAssetRef;
-  }
-  return labels.iconUnsupportedValue;
-}
-
-export function isProviderIdentityManaged(providerConfig?: Pick<ModelProviderSettings, 'managedByCloud'> | null): boolean {
+function isProviderIdentityManaged(providerConfig?: Pick<ModelProviderSettings, 'managedByCloud'> | null): boolean {
   return providerConfig?.managedByCloud === true;
 }
 

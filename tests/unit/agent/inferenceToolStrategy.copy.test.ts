@@ -71,3 +71,57 @@ describe('tool strategy diagnostic copy through public entries', () => {
     process.stdout.write(`${label}: ${savings.detail}\n`);
   });
 });
+
+describe('request-bound programmatic tool diagnostics', () => {
+  const parent = { ...tools[0], name: 'run_code' };
+  const sent = [parent, ...tools];
+  const proof = {
+    parentSent: true,
+    parentExecutable: true,
+    sentChildren: ['Read', 'Read', 'Glob'],
+    allowedChildren: new Set(['Read', 'Grep']),
+  };
+
+  it('fails closed for a direct Read with the experiment off', () => {
+    vi.stubEnv('CODE_AGENT_PTC_ENABLED', undefined);
+    try {
+      expect(buildToolStrategyDiagnostics(tools)).toMatchObject({
+        programmaticToolCalling: 'unavailable', programmaticToolCount: 0,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('counts only distinct authorized signatures behind an executable, sent parent', () => {
+    const unavailable = { programmaticToolCalling: 'unavailable', programmaticToolCount: 0 };
+    vi.stubEnv('CODE_AGENT_PTC_ENABLED', '0');
+    try {
+      expect(buildToolStrategyDiagnostics(sent, undefined, proof)).toMatchObject(unavailable);
+      vi.stubEnv('CODE_AGENT_PTC_ENABLED', '1');
+      for (const list of [[], tools, [parent], sent, [{ ...parent, name: 'workflow' }, ...tools]]) {
+        expect(buildToolStrategyDiagnostics(list)).toMatchObject(unavailable);
+      }
+      expect(buildToolStrategyDiagnostics(tools, undefined, proof)).toMatchObject(unavailable);
+      for (const change of [{ parentSent: false }, { parentExecutable: false }, { sentChildren: [] }, { allowedChildren: new Set<string>() }]) {
+        expect(buildToolStrategyDiagnostics(sent, undefined, { ...proof, ...change })).toMatchObject(unavailable);
+      }
+      expect(buildToolStrategyDiagnostics([parent], undefined, proof)).toMatchObject(unavailable);
+      const legacy = [{ ...parent, name: 'workflow' }, ...tools];
+      expect(buildToolStrategyDiagnostics(legacy, undefined, proof)).toMatchObject({
+        ...unavailable, programmaticEvidence: { workflowExperiment: true },
+      });
+      const chosen = buildModelDecisionWithToolStrategy(decision, sent, undefined, undefined, {
+        ...proof, selected: true, succeeded: false,
+      });
+      expect(chosen?.toolStrategy?.programmaticEvidence).toEqual({
+        workflowExperiment: false, selected: true, succeeded: false,
+      });
+      expect(buildToolStrategyDiagnostics(sent, undefined, proof)).toMatchObject({
+        programmaticToolCalling: 'available', programmaticToolCount: 1,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});

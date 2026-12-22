@@ -107,6 +107,7 @@ export function isSurvivalShapedPayload(
   const candidate = payload as Partial<ToolApprovalPayload>;
   const requestedAt = typeof candidate.requestedAt === 'number' ? candidate.requestedAt : 0;
   if (now - requestedAt >= PARKED_APPROVAL_SURVIVAL_WINDOW_MS) return false;
+  if (candidate.outsideAgentTurn === true) return false;
   const ref = candidate.argsRef;
   if (!ref || typeof ref.sessionId !== 'string' || !ref.sessionId
     || typeof ref.toolCallId !== 'string' || !ref.toolCallId) return false;
