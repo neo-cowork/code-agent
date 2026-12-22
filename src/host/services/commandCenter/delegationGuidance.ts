@@ -133,6 +133,9 @@ const WORKBOOK_DECK_RULE = 'When converting a workbook to a presentation, unless
 export function buildDelegatedTaskPrompt(plan: string, originalRequest?: string): string {
   return [
     DELEGATED_SCOPE_RULE,
+    ...(DECK_FORMAT.test(plan) ? [
+      'For new slides, use the slide background API. In OOXML p:bg must be a child of p:cSld before p:spTree, never inside p:spTree. Check the saved layout, background and text contrast on every slide.',
+    ] : []),
     DELEGATED_METHOD_REQUIREMENT,
     DELEGATED_APPROVAL_RULE,
     DELEGATED_USER_COMMAND_RULE,

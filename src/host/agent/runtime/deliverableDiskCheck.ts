@@ -90,7 +90,7 @@ export interface DeliverableClaim {
   source: 'declared' | 'inferred' | 'written';
 }
 
-type DeliverableMissingKind = 'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'none_produced';
+type DeliverableMissingKind = 'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'slide_background' | 'none_produced';
 
 export interface DeliverableMissing {
   claim: DeliverableClaim;
@@ -747,6 +747,10 @@ export async function checkDeliverablesOnDisk(
     for (const finding of await scanDeliverablesForPlaceholders(scanned)) {
       const claim = claimByResolved.get(finding.resolved);
       if (!claim) continue;
+      if (finding.invalidBackground) {
+        missing.push({ claim, kind: 'slide_background' });
+        continue;
+      }
       missing.push({ claim, kind: 'placeholder', placeholderHits: finding.hits });
     }
   }
@@ -781,6 +785,7 @@ export function formatDeliverableProblems(missing: readonly DeliverableMissing[]
       const first = item.placeholderHits?.[0];
       return `DELIVERABLE_PLACEHOLDER_CONTENT: ${item.claim.resolved}${first ? `（${first.location}：${first.fragment}）` : ''}`;
     }
+    if (item.kind === 'slide_background') return `DELIVERABLE_SLIDE_BACKGROUND: ${item.claim.resolved}`;
     if (item.kind === 'markdown_residue') {
       return `DELIVERABLE_MARKDOWN_RESIDUE: ${item.claim.resolved}`;
     }
@@ -824,6 +829,9 @@ function buildDeliverableRepairPrompt(missing: readonly DeliverableMissing[]): s
     }
     if (item.kind === 'markdown_residue') {
       return `${index + 1}. \`${item.claim.claimed}\`（核验路径 ${item.claim.resolved}）：DOCX 正文残留 Markdown 标记。`;
+    }
+    if (item.kind === 'slide_background') {
+      return `${index + 1}. ${item.claim.claimed}: Move p:bg out of p:spTree into p:cSld before p:spTree on each affected slide. Render again to verify text contrast.`;
     }
     const reason = item.kind === 'empty' ? '文件是空的（0 字节）' : '文件不存在';
     return `${index + 1}. \`${item.claim.claimed}\`（核验路径 ${item.claim.resolved}）：${reason}`;
@@ -882,6 +890,7 @@ function englishDeliveryIssue(item: DeliverableMissing, workingDirectory: string
     }
     case 'not_on_disk': return `${name} could not be found.`;
     case 'empty': return `${name} is empty.`;
+    case 'slide_background': return `${name} has a misplaced slide background that may hide the text.`;
     case 'markdown_residue': return `${name} still contains unformatted Markdown.`;
     case 'placeholder': {
       const hits = (item.placeholderHits ?? []).map((hit) => {
@@ -924,6 +933,9 @@ function appendUndeliveredNote(content: string, missing: readonly DeliverableMis
     .filter((item) => item.kind === 'markdown_residue')
     .map((item) => `- ${noteDisplayName(item.claim, workingDirectory)}（正文仍有字面 Markdown 标记）`);
   const sections: string[] = [];
+  for (const item of missing) {
+    if (item.kind === 'slide_background') sections.push(`${noteDisplayName(item.claim, workingDirectory)} 的背景位置有误，文字可能看不清。`);
+  }
   if (noneProducedLines.length > 0) {
     sections.push('用户请求的文件本轮没有生成，本轮实际未交付：', ...noneProducedLines);
   }

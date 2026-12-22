@@ -1079,3 +1079,18 @@ describe('placeholder scan false-positive guards (ai-review PR#2079 Round 2)', (
     expect(result.check.claims.map((claim) => claim.claimed)).toEqual(['report.md']);
   });
 });
+
+it('flags an ignored background inside a shape tree, but accepts a sibling', async () => {
+  const { default: JSZip } = await import('jszip');
+  mkdirSync(workRoot, { recursive: true });
+  const resolved = path.join(workRoot, 'test.pptx');
+  for (const invalid of [true, false]) {
+    const zip = new JSZip();
+    zip.file('ppt/slides/slide1.xml', invalid
+      ? '<p:cSld><p:spTree><p:bg/></p:spTree></p:cSld>'
+      : '<p:cSld><p:bg/><p:spTree></p:spTree></p:cSld>');
+    writeFileSync(resolved, await zip.generateAsync({ type: 'nodebuffer' }));
+    const checked = await checkDeliverablesOnDisk([{ claimed: 'test.pptx', resolved, source: 'declared' }], workRoot, { messages: [message({})] });
+    expect(checked.missing.map(m => m.kind)).toEqual(invalid ? ['slide_background'] : []);
+  }
+});
