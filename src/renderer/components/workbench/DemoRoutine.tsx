@@ -28,7 +28,8 @@ export function DemoRoutineDialog({ conversationId, job, close, saved }: Props) 
   const localize = useLocalizeRole();
   const old = job?.action.type === 'demonstration' ? job.action : undefined;
   const [roles, setRoles] = useState<Awaited<ReturnType<typeof listRoles>>>();
-  const [roleId, setRole] = useState(old?.roleId ?? '');
+  const [selectedRole, setRole] = useState(old?.roleId);
+  const roleId = roles?.find(r => r.roleId === selectedRole)?.roleId ?? '';
   const [selected, select] = useState(old?.skillId);
   const [preview, show] = useState<RoutinePreview>();
   const [schedule, setSchedule] = useState(() => decompileSimpleSchedule(
@@ -41,7 +42,7 @@ export function DemoRoutineDialog({ conversationId, job, close, saved }: Props) 
   useEffect(() => {
     void listRoles().then(items => {
       setRoles(items);
-      setRole(v => v || items[0]?.roleId || '');
+      setRole(v => v ?? items[0]?.roleId);
     }).catch(() => setFailed(true));
   }, []);
   useEffect(() => {
@@ -61,7 +62,7 @@ export function DemoRoutineDialog({ conversationId, job, close, saved }: Props) 
   async function save() {
     setBusy(true);
     try {
-      await request({ op: 'save', conversationId, jobId, roleId, skillId: selected, answers, expression, revision: preview?.revision });
+      await request({ op: 'save', conversationId, jobId, roleId, skillId: skill?.id, answers, expression, revision: preview?.revision });
       void useCronStore.getState().loadJobs();
       saved?.();
       close();
@@ -75,7 +76,7 @@ export function DemoRoutineDialog({ conversationId, job, close, saved }: Props) 
       answers.some(a => typeof a === 'object' && !a.text.trim())}>{c.save}</Button>}>
     <div className="space-y-4 text-sm">
       <label className="block">{c.steps}
-        <Select value={selected ?? ''} options={(preview?.skills ?? []).map((s, i) => ({
+        <Select value={skill?.id ?? ''} placeholder={c.chooseSteps} options={(preview?.skills ?? []).map((s, i) => ({
           value: s.id, label: (i + 1) + '. ' + s.summary + ' ' + (s.draft?.steps.map(r => r.value?.candidate).filter(Boolean).join(' ') ?? ''),
         }))} onChange={e => { select(e.target.value); setTexts([]); }} />
       </label>
@@ -85,7 +86,7 @@ export function DemoRoutineDialog({ conversationId, job, close, saved }: Props) 
           const next = [...texts]; next[i] = e.target.value; setTexts(next);
         }} /> : ' · ' + c.week}</label>)}
       <label className="block">{c.role}
-        <Select value={roleId} options={(roles ?? []).map(r => ({ value: r.roleId,
+        <Select value={roleId} placeholder={c.chooseRole} options={(roles ?? []).map(r => ({ value: r.roleId,
           label: localize(r.roleId, { name: r.displayName ?? '' }).name || r.roleId }))} onChange={e => setRole(e.target.value)} />
       </label>
       {roles?.length === 0 && <p>{c.empty}</p>}

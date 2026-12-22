@@ -2,6 +2,7 @@ export const routineCopy = {
   zh: {
     offer: '交给专家定期做', save: '开始定期做', edit: '编辑', revoke: '收回权限',
     notice: '使用这台电脑上该网站的登录状态。每次发送前都会请你确认。',
+    chooseRole: '请选择专家', chooseSteps: '请选择示范步骤',
     role: '专家', empty: '请先在专家页创建一位专家。', steps: '示范步骤', folderLabel: '保存到',
     weekly: '每周', weekdays: '工作日', daily: '每天', next: '下次运行', week: '上周',
     replace: '将替换这位专家在该网站的原任务。原步骤将停止运行。', failed: '请检查步骤、专家、时间和保存文件夹。',
@@ -14,6 +15,7 @@ export const routineCopy = {
   en: {
     offer: 'Hand to an expert', save: 'Start routine', edit: 'Edit', revoke: 'Revoke access',
     notice: 'Uses this site’s sign-in on this computer. Every send requires your confirmation.',
+    chooseRole: 'Choose an expert', chooseSteps: 'Choose a demonstration',
     role: 'Expert', empty: 'Create an expert on the Experts page first.', steps: 'Demonstration', folderLabel: 'Save to',
     weekly: 'Weekly', weekdays: 'Weekdays', daily: 'Daily', next: 'Next run', week: 'Last week',
     replace: 'Replaces this expert’s routine on this site. The old steps will stop running.', failed: 'Check the steps, expert, time and destination folder.',
