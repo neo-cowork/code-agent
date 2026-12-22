@@ -17,6 +17,12 @@ export const INFERENCE_TIMEOUTS = {
   FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS: 30_000,
   /** 前台指挥面流式 chunk 间无数据超时（防半截 delegate_task 卡满 120s 预算） */
   FOREGROUND_COMMAND_CENTER_INACTIVITY_MS: 30_000,
+  /** 长内容/产物文件生成（AI SDK 流式路径）首字节超时 */
+  ARTIFACT_STREAM_FIRST_BYTE_MS: 60_000,
+  /** 长内容/产物文件生成（AI SDK 流式路径）chunk 间无数据超时（覆盖上游拼装长 Write 参数静默窗口） */
+  ARTIFACT_STREAM_INACTIVITY_MS: 180_000,
+  /** 长内容/产物文件生成流式断流耗尽后的单次非流式兜底请求超时 */
+  ARTIFACT_NON_STREAMING_FALLBACK_MS: 300_000,
   /** 快模型旁路未显式传 signal 时的单次请求兜底超时（对齐最长调用方预算 SKILL_REVIEW.TIMEOUT_MS=90s，防无界挂满 undici 300s） */
   QUICK_MODEL_REQUEST_MS: 90_000,
   /** 记忆模型旁路未显式传 signal 时的单次请求兜底超时（对齐复盘 SKILL_REVIEW.TIMEOUT_MS=90s；整理 60s 等更短预算调用方显式传 signal） */

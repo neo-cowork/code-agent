@@ -326,6 +326,38 @@ describe('inferenceViaAiSdk —— 流式映射', () => {
       error: expect.stringMatching(/cut off at the output limit.*Nothing was written or run.*Resend.*Write.*Append/),
     })));
     expect(messages[1].content).not.toContain('<tool-args-validation-error>');
+    expect(ctx.onEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'tool_call_end',
+      data: expect.objectContaining({ toolCallId: 'call_write', success: false }),
+    }));
+  });
+
+  it('marks empty streamed Write arguments on length truncation as __parseError and emits tool_call_end (NEO-014/NEO-082)', async () => {
+    const truncatedEmpty = await replayWrite([], 'length');
+    expect(truncatedEmpty.truncated).toBe(true);
+    expect(truncatedEmpty.toolCalls?.[0].arguments).toMatchObject({ __parseError: true });
+
+    const modelConfig = { ...CONFIG, maxTokens: 16384 };
+    const onEvent = vi.fn();
+    const injectSystemMessage = vi.fn();
+    const ctx = {
+      modelConfig, turn: {}, stats: {}, turnQualityState: {}, contextHealth: {}, onEvent,
+    } as unknown as Parameters<typeof handleTruncatedToolCalls>[0];
+    const messages: Message[] = [];
+    const assembly = {
+      generateId: () => String(messages.length),
+      addAndPersistMessage: async (message: Message) => { messages.push(message); },
+      injectSystemMessage,
+    } as unknown as Parameters<typeof handleTruncatedToolCalls>[1];
+
+    // Even if an upstream adapter yields bare {} for Write on truncated=true, guard still catches it
+    const bareEmptyCalls = [{ id: 'call_empty_write', name: 'Write', arguments: {} }];
+    expect(await handleTruncatedToolCalls(ctx, assembly, { ...truncatedEmpty, toolCalls: bareEmptyCalls }, bareEmptyCalls)).toBe('continue');
+    expect(injectSystemMessage).toHaveBeenCalledWith(expect.stringContaining('<truncation-detected>'), 'truncation-recovery');
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'tool_call_end',
+      data: expect.objectContaining({ toolCallId: 'call_empty_write', success: false }),
+    }));
   });
 
   it('终态 tool-call input 为空时保留已流式累积的参数', async () => {

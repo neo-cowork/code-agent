@@ -21,6 +21,27 @@ import { userFacingMessage } from './narrationSuppression';
 
 const logger = createLogger('MessageProcessor');
 
+const WRITE_TOOLS_REQUIRING_PATH_AND_CONTENT = new Set([
+  'write_file',
+  'Write',
+  'append_file',
+  'Append',
+  'edit_file',
+  'Edit',
+]);
+
+function isTruncatedEmptyWriteCall(tc: ToolCall): boolean {
+  if (!WRITE_TOOLS_REQUIRING_PATH_AND_CONTENT.has(tc.name)) return false;
+  const args = tc.arguments;
+  if (!args || Object.keys(args).length === 0) return true;
+  const hasPath = typeof args.file_path === 'string' || typeof args.path === 'string';
+  if (!hasPath) return true;
+  if (tc.name === 'write_file' || tc.name === 'Write' || tc.name === 'append_file' || tc.name === 'Append') {
+    return typeof args.content !== 'string';
+  }
+  return false;
+}
+
 export async function handleTruncatedToolCalls(
   ctx: RuntimeContext,
   contextAssembly: ContextAssembly,
@@ -39,11 +60,12 @@ export async function handleTruncatedToolCalls(
     logger.info(`[AgentLoop] Tool truncation: boosted maxTokens ${currentMax} → ${boostedMax}`);
   }
 
-  if (toolCalls.some(tc => tc.arguments?.__parseError === true)) {
+  if (toolCalls.some(tc => tc.arguments?.__parseError === true || isTruncatedEmptyWriteCall(tc))) {
     await persistSkippedBatch(ctx, contextAssembly, response, toolCalls, () =>
       'A tool call was cut off at the output limit. Nothing was written or run. ' +
-      'Resend all calls in this batch. For large files, Write the first part, then Append the remaining parts.',
+      'Resend all calls in this batch. For large files, Write a concise skeleton first, then use Append or Edit to add remaining sections.',
     );
+    contextAssembly.injectSystemMessage?.(generateTruncationWarning(), 'truncation-recovery');
     return 'continue';
   }
 
@@ -57,7 +79,7 @@ export async function handleTruncatedToolCalls(
     const content = writeFileCall.arguments?.content as string;
     if (content) {
       logger.warn(`${writeFileCall.name} content length: ${content.length} chars - may be truncated!`);
-      contextAssembly.injectSystemMessage(generateTruncationWarning(), 'truncation-recovery');
+      contextAssembly.injectSystemMessage?.(generateTruncationWarning(), 'truncation-recovery');
     }
   } else {
     // 检测截断的 bash heredoc
@@ -137,4 +159,7 @@ async function persistSkippedBatch(
     toolResults: syntheticResults,
   };
   await contextAssembly.addAndPersistMessage(toolMsg);
+  for (const result of syntheticResults) {
+    ctx.onEvent({ type: 'tool_call_end', data: result });
+  }
 }

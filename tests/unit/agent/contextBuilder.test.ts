@@ -258,3 +258,31 @@ describe('env local date agrees with the system today anchor', () => {
     expect(injectWorkingDirectoryContext('BASE', process.cwd(), false)).toBe(prompt);
   });
 });
+
+describe('local CLI capability discovery across foreground and background (NEO-032 / NEO-053)', () => {
+  it('probes python3, node, ffmpeg, ffprobe, soffice, and tesseract in PROBED_CLI_CANDIDATES', async () => {
+    const { PROBED_CLI_CANDIDATES } = await import('../../../src/shared/constants/tools');
+    for (const cli of ['python3', 'node', 'ffmpeg', 'ffprobe', 'soffice', 'tesseract']) {
+      expect(PROBED_CLI_CANDIDATES).toContain(cli);
+    }
+  });
+
+  it('exposes detected <env-capabilities> on foregroundToolFace runs as well as background runs', async () => {
+    const envCaps = await import('../../../src/host/services/core/envCapabilities');
+    const spy = vi.spyOn(envCaps, 'getEnvCapabilities').mockReturnValue([
+      { name: 'python3', path: '/usr/bin/python3' },
+      { name: 'ffmpeg', path: '/opt/homebrew/bin/ffmpeg' },
+      { name: 'ffprobe', path: '/opt/homebrew/bin/ffprobe' },
+    ]);
+    try {
+      resetEnvironmentBlockCache();
+      const fgPrompt = injectWorkingDirectoryContext('BASE', '/tmp/neo-env-cap-fg', false, true);
+      expect(fgPrompt).toContain('<env-capabilities>');
+      expect(fgPrompt).toContain('python3, ffmpeg, ffprobe');
+      expect(fgPrompt).toContain('instead of searching for or downloading external binaries');
+    } finally {
+      spy.mockRestore();
+      resetEnvironmentBlockCache();
+    }
+  });
+});

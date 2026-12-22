@@ -1,3 +1,4 @@
+import { INFERENCE_TIMEOUTS } from '../../shared/constants';
 import { createLogger } from '../services/infra/logger';
 import {
   ARTIFACT_FIRST_BYTE_TIMEOUT_MS,
@@ -149,5 +150,26 @@ export function normalizeInferenceOptions(
     requestTimeoutMs: options?.requestTimeoutMs ?? ARTIFACT_PROVIDER_TIMEOUT_MS,
     firstByteTimeoutMs: options?.firstByteTimeoutMs ?? ARTIFACT_FIRST_BYTE_TIMEOUT_MS,
     inactivityTimeoutMs: options?.inactivityTimeoutMs ?? ARTIFACT_INACTIVITY_TIMEOUT_MS,
+  };
+}
+
+/**
+ * AI SDK 流式路径的长内容/产物请求选项归一化。
+ * 保留调用方显式传入的超时与重试预算（不强设 disableProviderTransientRetry），
+ * 仅在未显式指定时为 artifact/file 生成提供足够覆盖长 Write 参数拼装窗口的流式超时与 low reasoningEffort。
+ */
+export function resolveAiSdkArtifactInferenceOptions(
+  messages: ModelMessage[],
+  onStream?: StreamCallback,
+  options?: InferenceOptions,
+): InferenceOptions | undefined {
+  if (!onStream || options?.forceNonStreaming === true || !isArtifactLikeRequest(messages)) {
+    return options;
+  }
+  return {
+    ...options,
+    reasoningEffort: options?.reasoningEffort ?? 'low',
+    firstByteTimeoutMs: options?.firstByteTimeoutMs ?? INFERENCE_TIMEOUTS.ARTIFACT_STREAM_FIRST_BYTE_MS,
+    inactivityTimeoutMs: options?.inactivityTimeoutMs ?? INFERENCE_TIMEOUTS.ARTIFACT_STREAM_INACTIVITY_MS,
   };
 }
