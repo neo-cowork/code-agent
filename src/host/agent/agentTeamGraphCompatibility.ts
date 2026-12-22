@@ -1,5 +1,7 @@
 import type { EventEmitter } from 'node:events';
 import type { SwarmVerificationResult, SwarmAgentContextSnapshot, SwarmRunScope } from '../../shared/contract/swarm';
+import { stripWorkdirPrefix } from './workdirPrefix';
+import { divisionCopy } from '../../shared/i18n/taskDivision';
 import { teamWakeCopy } from '../../shared/i18n/teamWake';
 import { getHostUiLocale } from '../config/hostUiLocale';
 import { GraphEventCompatibilityAdapter } from '../orchestration/graphEventCompatibilityAdapter';
@@ -43,7 +45,7 @@ export function createAgentTeamGraphCompatibility(input: {
   const checkOf = (taskId: string) => tasks.find(t => t.id === taskId)?.check;
   const reviewedBy = (taskId: string) => {
     const check = checkOf(taskId);
-    return check?.kind === 'review' ? check.authorId : undefined;
+    return check?.kind === 'review' ? [check.authorId, ...(check.additional ?? []).map(r => r.authorId)] : [];
   };
   const wakeCopy = tasks.some(task => task.waitFor) ? teamWakeCopy[getHostUiLocale()] : undefined;
   const labels = new Map<string, string>();
@@ -55,9 +57,9 @@ export function createAgentTeamGraphCompatibility(input: {
     const task = tasks.find((candidate) => candidate.id === taskId);
     if (task) emitter.agentAdded(scope, {
       id: task.id,
-      name: labels.get(task.id) ?? task.name ?? task.role,
+      name: task.division && task.check?.kind === 'lead' ? divisionCopy[getHostUiLocale()].lead : labels.get(task.id) ?? task.name ?? task.role,
       role: task.role,
-      dispatchedTask: task.task,
+      dispatchedTask: task.division ? stripWorkdirPrefix(task.task).split('\n')[0] : task.task,
     });
   };
   let terminalProjection: AgentTeamTerminalProjection | undefined;
@@ -68,7 +70,7 @@ export function createAgentTeamGraphCompatibility(input: {
         for (const { id, status, result, error } of input.settled ?? []) {
           addMember(id);
           const held = status === 'completed' && checkOf(id)?.kind === 'author'
-            && !input.settled?.some(node => reviewedBy(node.id) === id);
+            && !input.settled?.some(node => reviewedBy(node.id).includes(id));
           if (held) submitted.add(id);
           emitter.agentUpdated(scope, id, {
             status: held ? 'ready' : status === 'completed' || status === 'cancelled' ? status : 'failed',
@@ -137,8 +139,10 @@ export function createAgentTeamGraphCompatibility(input: {
   const onTaskComplete = (evt: { taskId: string; result: { success: boolean; duration: number; output?: string; error?: string; filesChanged?: string[] } }) => {
     if (checked) {
       if (evt.result.success && checkOf(evt.taskId)?.kind === 'author') return holdAuthor(evt.taskId);
-      endAuthor(reviewedBy(evt.taskId));
-      if (evt.result.success) emitter.agentCompleted(scope, evt.taskId);
+      reviewedBy(evt.taskId).forEach(endAuthor);
+      if (tasks.some(t => t.id === evt.taskId && t.division) && 'cancelled' in evt.result && evt.result.cancelled) {
+        emitter.agentUpdated(scope, evt.taskId, { status: 'cancelled', endTime: Date.now() });
+      } else if (evt.result.success) emitter.agentCompleted(scope, evt.taskId);
       else emitter.agentFailed(scope, evt.taskId, 'TEAM_TASK_FAILED');
       return;
     }
@@ -170,7 +174,7 @@ export function createAgentTeamGraphCompatibility(input: {
     }
   };
   const onTaskError = (evt: { taskId: string; error: string }) => {
-    endAuthor(reviewedBy(evt.taskId));
+    reviewedBy(evt.taskId).forEach(endAuthor);
     if (isCancelledTaskError(evt.error)) {
       emitter.agentUpdated(scope, evt.taskId, {
         status: 'cancelled',

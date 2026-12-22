@@ -300,6 +300,7 @@ export interface SwarmAggregation {
 }
 
 export interface SwarmLaunchTaskPreview {
+  divisionDuty?: 'author' | 'review' | 'lead';
   id: string;
   role: string;
   task: string;

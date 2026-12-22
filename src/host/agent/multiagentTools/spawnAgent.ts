@@ -157,6 +157,7 @@ export async function executeSpawnAgent(
 
 // Execute multiple agents in parallel using the ParallelAgentCoordinator
 interface TeamCheckPlan {
+  division?: { sources: string[]; saveBrief: boolean };
   sources: (string | undefined)[];
   openBrief(text: string): boolean;
 }
@@ -356,15 +357,26 @@ async function executeParallelAgents(
       if (!author) throw new Error(TEAM_CHECK_GRAPH_INVALID);
       author.check = { kind: 'author', source };
       reviewer.check = { kind: 'review', source, authorId: author.id };
+      if (checks.division) {
+        reviewer.check.additional = checks.division.sources.slice(1).map((label, i) => {
+          const next = tasks.find(t => t.id === reviewer.dependsOn?.[i + 1]);
+          if (!next) throw new Error(TEAM_CHECK_GRAPH_INVALID);
+          next.check = { kind: 'author', source: label };
+          return { source: label, authorId: next.id };
+        });
+      }
       reviewer.waitFor = 'handoff';
       lead.dependsOn?.push(reviewer.id);
     });
     for (const task of tasks) {
       const config = getPredefinedAgent(task.role);
       if (!config) throw new Error(TEAM_CHECK_GRAPH_INVALID);
+      if (checks.division) task.division = checks.division.saveBrief ? 'library' : 'chat';
       task.systemPrompt = String(getAgentPrompt(config));
-      task.tools = task.check?.kind === 'author' ? task.tools.filter(t => t === 'Read') : [];
-      toolReadonlyRoleNames.add(task.role.toLowerCase());
+      task.tools = task.check?.kind === 'author' && (!checks.division || context.allowedToolNames?.includes('Read'))
+        ? task.tools.filter(t => t === 'Read') : [];
+      if (task.check?.kind === 'lead' && task.division === 'library') toolReadonlyRoleNames.delete(task.role.toLowerCase());
+      else toolReadonlyRoleNames.add(task.role.toLowerCase());
       task.maxBudget = Math.min(TEAM_CHECK_MEMBER_USD, task.maxBudget ?? Infinity, getAgentMaxBudget(config) ?? Infinity);
     }
     validateCheckedGraph(tasks);
@@ -466,7 +478,7 @@ async function executeParallelAgents(
     coordinatorRegistry.finalize(runScope, 'cancelled');
     return {
       success: false,
-      error: reason ? `Parallel launch rejected: ${reason}` : 'Parallel launch rejected by user',
+      error: checks?.division ? 'declined' : reason ? `Parallel launch rejected: ${reason}` : 'Parallel launch rejected by user',
     };
   }
 

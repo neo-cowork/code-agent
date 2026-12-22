@@ -10,7 +10,7 @@ import type { SubagentResult } from './subagentExecutorTypes';
 
 type CheckStep =
   | { kind: 'author'; source: string }
-  | { kind: 'review'; source: string; authorId: string }
+  | { kind: 'review'; source: string; authorId: string; additional?: { source: string; authorId: string }[] }
   | { kind: 'lead' };
 
 interface CheckReceipt {
@@ -24,6 +24,7 @@ interface CheckReceipt {
 }
 
 export interface AgentTask {
+  division?: 'chat' | 'library';
   check?: CheckStep;
   previous?: AgentTaskResult;
   id: string;
@@ -46,6 +47,7 @@ export interface AgentTask {
 
 export interface AgentTaskResult extends SubagentResult {
   receipt?: CheckReceipt;
+  reviews?: CheckReceipt[];
   taskId: string;
   role: string;
   startTime: number;

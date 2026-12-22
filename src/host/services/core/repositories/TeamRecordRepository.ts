@@ -62,7 +62,7 @@ export class TeamRecordRepository {
     }
     if (command.kind === 'checked') {
       const reviewer = state.taskGraph.find(n => n.id === command.reviewerId);
-      const receipt = reviewer?.result?.receipt;
+      const receipt = reviewer?.result?.reviews?.find(r => r.authorId === command.taskId) ?? reviewer?.result?.receipt;
       const author = state.taskGraph.find(n => n.id === command.taskId);
       const source = this.find(scope, eventKey('submit', command.taskId, ...(command.round === 2 ? ['correction'] : [])));
       if (!receipt || !source || source.version !== author?.resultRef || receipt.authorId !== command.taskId
@@ -87,7 +87,7 @@ export class TeamRecordRepository {
       if ((kind !== 'return' && kind !== 'accept') || submission?.kind !== 'submit'
         || !reviewer || reviewer.id === submission.taskId
         || (reviewer.definition?.check && (state.completedNodeResultRefs[submission.taskId] !== submission.version
-          || reviewer.result?.receipt?.passed !== (kind === 'accept')))
+          || (reviewer.result?.reviews?.find(r => r.authorId === submission.taskId) ?? reviewer.result?.receipt)?.passed !== (kind === 'accept')))
         || !submission.audience.includes(reviewer.id)
         || !this.find(scope, eventKey('assign', reviewer.id))) throw new Error('INVALID_TEAM_REVIEW');
       taskId = submission.taskId;
@@ -106,6 +106,12 @@ export class TeamRecordRepository {
           const corrected = state.taskGraph.find(n => n.id === dependency)?.definition?.previous;
           const source = this.find(scope, eventKey('submit', dependency, ...(corrected ? ['correction'] : [])));
           if (source) originalPostIds.push(source.postId);
+          // A shared reviewer already consumed the other author's unchanged
+          // submission. Require that exact handoff and its first-round decision.
+          if (suffix.length && !corrected && task.definition?.division && task.definition.check?.kind === 'review'
+            && source?.version && source.version === state.completedNodeResultRefs[dependency]
+            && task.definition.previous?.reviews?.some(r => r.passed && r.authorId === dependency && r.reviewerId === taskId)
+            && this.find(scope, eventKey('assign', taskId))?.originalPostIds.includes(source.postId)) continue;
           if (!revision && task.definition?.waitFor === 'handoff'
             && (!source || !this.acknowledge(state.scope, taskId, source.postId))) {
             throw new Error('TEAM_HANDOFF_UNAVAILABLE');

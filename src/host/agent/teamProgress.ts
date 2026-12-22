@@ -3,6 +3,7 @@ import type { AgentTeamCheckpointState } from './agentTeamDurableTypes';
 
 export function teamProgress(state: AgentTeamCheckpointState, filter?: string): Partial<TeamRecordPage> {
   const members = state.taskGraph.filter(n => !filter || n.id === filter).map(n => ({
+    ...(n.definition?.division ? { divisionDuty: n.definition.check?.kind } : {}),
     memberId: n.id, role: n.role, explicitName: n.definition?.explicitName ?? undefined,
     status: n.definition?.waitFor === 'observe' ? 'observing' : n.status,
     received: n.received ?? 0, applied: n.applied ?? 0, revision: n.revision ?? 0,

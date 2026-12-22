@@ -1,6 +1,8 @@
 import type { SwarmRunScope } from '../../shared/contract/swarm';
 import { normalizeCancellationReason } from '../../shared/contract/cancellation';
 import { stableAgentTeamApprovalId } from './agentTeamDurableAdapter';
+import { getHostUiLocale } from '../config/hostUiLocale';
+import { divisionCopy } from '../../shared/i18n/taskDivision';
 import { stripWorkdirPrefix } from './workdirPrefix';
 import {
   agentTeamTaskPermissionProfile,
@@ -35,11 +37,12 @@ export async function requestDurableAgentTeamLaunchApproval(input: {
     const approval = await launchGate.requestApproval({
       scope: input.scope,
       requestId: approvalId,
-      summary: `准备并行启动 ${input.tasks.length} 个 agent`,
+      summary: input.tasks.some(t => t.division === 'library') ? divisionCopy[getHostUiLocale()].save : `准备并行启动 ${input.tasks.length} 个 agent`,
       tasks: input.tasks.map((task) => ({
         id: task.id,
         role: task.role,
-        task: stripWorkdirPrefix(task.task),
+        task: task.division ? stripWorkdirPrefix(task.task).split('\n')[0] : stripWorkdirPrefix(task.task),
+        ...(task.division ? { divisionDuty: task.check?.kind } : {}),
         dependsOn: task.dependsOn,
         tools: [...task.tools],
         writeAccess: !input.readonlyRoles.includes(task.role.toLowerCase()),
