@@ -89,6 +89,17 @@ describe('standing app grant integrity during a parked password hand-back', () =
       metadata: { relayedInput: { source: 'delegated-task' as const, taskId: 'delegate' } },
       content: address, attachments: [{ ...accountFile, data: address }],
     } },
+    { name: 'delegation guess excluded', window: plain, allowed: false, supplied: {
+      metadata: { delegationSource: { sessionId: 'other', title: 'Schedule' } },
+      content: address, attachments: [{ ...accountFile, data: address }],
+    } },
+    { name: 'automation handoff excluded', window: plain, allowed: false, supplied: {
+      metadata: { automation: {
+        automationId: 'schedule', automationType: 'loop' as const, event: 'stage_ready' as const,
+        sourceSessionId: 'shop-login', handoffPrompt: address,
+      } },
+      content: address,
+    } },
     { name: 'earlier tool output', window: plain, allowed: true, prior: address, tool: 'set_value' },
   ])('login provenance $name', async ({ window, allowed, user, search, prior, supplied, proposed, tool = 'type_text' }) => {
     const db = new Database(':memory:');

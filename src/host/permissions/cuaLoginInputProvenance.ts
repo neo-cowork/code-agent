@@ -17,7 +17,8 @@ async function appearedInSession(sessionId: string | undefined, value: string): 
     const contains = (text?: string) => text?.toLowerCase().includes(value);
     return messages.some(message => {
       if (message.role === 'user') {
-        if (isRelayedInputMessage(message)) return false;
+        // Delegation and automation handoffs can be visible user rows without a source.
+        if (message.metadata?.delegationSource || message.metadata?.automation || isRelayedInputMessage(message)) return false;
         // Direct user follow-ups to a member are stored as hidden system-sourced rows.
         const directUser = !message.isMeta && (!message.source || message.source === 'user');
         if (!directUser && !message.metadata?.memberInput) return false;
