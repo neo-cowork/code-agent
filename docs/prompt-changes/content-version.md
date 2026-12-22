@@ -27,3 +27,7 @@ mini 上跑 npm run typecheck、四组提示词门测试 30/30、真实 eval:pro
 
 ## ship 回执
 ✓ gates:fast passed required local preflight. schema=2 head=22617bb8adc76af0f82050d1bb73fd23b5709e83 base=5138aea6aca3a8d41ab8b41cd08a0d29295fdb32 receipt=cc6515b9-df9e-45fe-b699-66bbfc6e8def
+
+## 初审修正
+
+评测中心单独构建 host 时也注入版本，CLI 对比的生产臂名称、系统提示词差异和运行戳使用同一来源。Web 与评测插件两个真实产物均查到 sys-88d68629c75ffc1c。三组相关测试 22 项通过。回执键补入实际评测入口、回放入口和冒烟用例，重新运行三步生成当前回执。允许在分支上继续更新新说明，主线已有说明不满足新增要求。
