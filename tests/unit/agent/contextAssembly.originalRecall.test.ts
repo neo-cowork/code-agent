@@ -4,6 +4,8 @@ import type { Message } from '../../../src/shared/contract';
 import { MEMORY_OFF_DENYLIST } from '../../../src/host/agent/routingToolPolicy';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { reconcileHandoffTools } from '../../../src/host/agent/runtime/contextAssembly/handoffOriginalRecall';
+import { getTextForegroundToolNamesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
+import { getDeferredToolsToPreloadForTurn } from '../../../src/host/agent/runtime/contextAssembly/deferredToolPreload';
 import { ContextAssembly } from '../../../src/host/agent/runtime/contextAssembly';
 import { ContextHealthState } from '../../../src/host/agent/runtime/contextHealthState';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
@@ -227,8 +229,49 @@ describe('ContextAssembly original-recall handoff delivery', () => {
     expect(deliveredHandoff).toBeDefined();
     expect(String(deliveredHandoff!.content)).toContain('MUST search');
     expect(String(deliveredHandoff!.content)).toContain('exact path, error, number or command');
+    expect(String(deliveredHandoff!.content)).toContain('Otherwise load it first via ToolSearch');
     expect(String(deliveredHandoff!.content)).toContain('select:EpisodicRecall');
     expect(String(deliveredHandoff!.content)).toContain('session_scope="current"');
+  });
+
+  it.each([true, false])('projects a transient answer rule only after a successful lookup (%s)', async success => {
+    const ctx = buildRuntimeContext(buildLongHistory(), { goalMode: { allowsSwarm: () => false } });
+    const assembly = new ContextAssembly(ctx as never);
+    await assembly.checkAndAutoCompress();
+    ctx.messages.push(
+      buildMessage('90', 'user', 'What did I paste?'),
+      { ...buildMessage('91', 'assistant', ''), toolCalls: [{ id: 'r', name: 'EpisodicRecall', arguments: { query: 'incident', session_scope: 'current' } }] },
+      { ...buildMessage('92', 'tool', 'result'), toolResults: [{ toolCallId: 'r', success, output: '{"total":0,"snippets":[]}' }] },
+    );
+    const hasNote = async () => (await assembly.buildModelMessages()).some(m =>
+      m.role === 'system' && String(m.content).includes('I searched this chat and could not find the requested text.'));
+    expect(await hasNote()).toBe(success);
+    ctx.messages.push(buildMessage('93', 'user', 'Next question'));
+    expect(await hasNote()).toBe(false);
+  });
+
+  it('replaces stored guidance for preloaded recall and removes it on fallback', async () => {
+    const ctx = buildRuntimeContext(buildLongHistory(), { goalMode: { allowsSwarm: () => false } });
+    const assembly = new ContextAssembly(ctx as never);
+    await assembly.checkAndAutoCompress();
+    const stored = ctx.messages.find(m => m.compaction?.source === 'auto_threshold')!;
+    const legacy = ' If the summary lacks an exact path, error, number or command you need, you MUST search this session’s original messages before answering: use ToolSearch with query="select:EpisodicRecall", then call EpisodicRecall with session_scope="current" and relevant keywords.';
+    stored.content = stored.content.replace('already done.', 'already done.' + legacy);
+    expect(stored.content).toContain(legacy);
+    const run = await assembly.buildModelMessages();
+    const handoff = run.find(m => String(m.content).startsWith('[Context Handoff]'))!;
+    expect(handoff.content).toContain('Call EpisodicRecall directly');
+    expect(handoff.content).toContain('Search a distinctive name alone first');
+    expect(handoff.content).toContain('always before saying something is absent');
+    expect(handoff.content).toContain('say you searched and did not find it');
+    expect(handoff.content).toContain('Never infer what was never sent');
+    expect(handoff.content).toContain('repeat only the answer in the language of the question');
+    expect(handoff.content).not.toContain('ToolSearch');
+    reconcileHandoffTools(run, [], true);
+    expect(handoff.content).not.toContain('summary is lossy');
+    handoff.content = stored.content;
+    reconcileHandoffTools(run, [], true);
+    expect(handoff.content).not.toContain(legacy);
   });
 
   it.each([
@@ -311,6 +354,39 @@ describe('ContextAssembly original-recall handoff delivery', () => {
       (m) => m.role === 'system' && typeof m.content === 'string' && m.content.startsWith('[Context Handoff]'),
     );
     expect(String(handoffRun3!.content)).not.toContain('select:EpisodicRecall');
+  });
+
+  it.each([true, false])('loads direct current-session recall for ordinary compacted chat (hit=%s)', async hit => {
+    const ctx = buildRuntimeContext(buildLongHistory('Export failed with code TEST-371'));
+    const assembly = new ContextAssembly(ctx as never);
+    const prompt = 'Quote the error I pasted earlier.';
+    const face = () => getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, ctx.messages);
+    expect(face()).not.toContain('EpisodicRecall');
+    await assembly.checkAndAutoCompress();
+    ctx.messages.push(buildMessage('90', 'user', prompt));
+    ctx.foregroundToolFace = true;
+    ctx.allowedToolNames = face();
+    expect(ctx.allowedToolNames).toContain('EpisodicRecall');
+    expect(ctx.allowedToolNames).not.toContain('ToolSearch');
+    expect(getDeferredToolsToPreloadForTurn(ctx as never)).toContain('EpisodicRecall');
+    const messages = await assembly.buildModelMessages();
+    const handoff = messages.find(m => String(m.content).startsWith('[Context Handoff]'))!;
+    expect(handoff.content).toContain('Call EpisodicRecall directly');
+    expect(handoff.content).not.toContain('ToolSearch');
+    ctx.messages.push(
+      { ...buildMessage('91', 'assistant', ''), toolCalls: [{ id: 'lookup', name: 'EpisodicRecall', arguments: { query: 'Export', session_scope: 'current' } }] },
+      { ...buildMessage('92', 'tool', ''), toolResults: [{ toolCallId: 'lookup', success: true,
+        output: JSON.stringify({ total: hit ? 1 : 0, snippets: hit ? [{ snippet: 'Export failed with code TEST-371' }] : [] }) }] },
+    );
+    const next = await assembly.buildModelMessages();
+    expect(next.some(m => String(m.content).includes('Use only the original quote if found'))).toBe(true);
+    expect(next.some(m => String(m.content).includes('I searched this chat and could not find the requested text.'))).toBe(true);
+    ctx.deniedToolNames = ['EpisodicRecall'];
+    expect(getDeferredToolsToPreloadForTurn(ctx as never)).not.toContain('EpisodicRecall');
+    expect(JSON.stringify(await assembly.buildModelMessages())).not.toContain('Call EpisodicRecall directly');
+    ctx.deniedToolNames = undefined;
+    ctx.memoryMode = 'off';
+    expect(JSON.stringify(await assembly.buildModelMessages())).not.toContain('Call EpisodicRecall directly');
   });
 
   it('loads deferred EpisodicRecall after auto-handoff and retrieves durable current-session rows via FTS', async () => {
