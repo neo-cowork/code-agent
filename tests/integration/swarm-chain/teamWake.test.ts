@@ -398,7 +398,7 @@ it('continues member progress and saved history when a restarted Team finishes',
     const live = useSwarmStore.getState();
     expect(live.isRunning).toBe(false);
     expect(live.agents.map(agent => [agent.id, agent.name, agent.status]).sort()).toEqual([
-      [a.id, '成员 1', 'completed'], [b.id, '成员 2', 'completed'], [done.id, '成员 3', 'completed'],
+      [a.id, '调研员 1', 'completed'], [b.id, '调研员 2', 'completed'], [done.id, '调研员 3', 'completed'],
     ].sort());
   } finally {
     await writer.dispose();
@@ -556,8 +556,8 @@ async function redirect() {
 }
 
 it.each([
-  { key: 'duplicate', name: '复核', labels: ['成员 1（复核）', '成员 2（复核）'] },
-  { key: 'unnamed', name: undefined, labels: ['成员 1', '成员 2'] },
+  { key: 'duplicate', name: '复核', labels: ['调研员 1（复核）', '调研员 2（复核）'] },
+  { key: 'unnamed', name: undefined, labels: ['调研员 1', '调研员 2'] },
 ])('accepts lead redirect while parked, distinguishes private receipt and cancels through IPC ($key)', async ({ key, name, labels }) => {
   const { spawn, scope, id, read, send } = fixture('redirect-' + key);
   const calls: string[] = [];
@@ -575,6 +575,7 @@ it.each([
     { role: 'explore', name, task: 'review', waitFor: 'input' },
   ]);
   await vi.waitFor(async () => expect((await read()).waiting).toBe('input'));
+  expect(notificationService.getRecentNotifications()).toHaveLength(0);
   expect((await read()).stall).toBeUndefined();
   expect(getSpawnGuard().getReservedCount(scope)).toBe(0);
   expect(await send(id(0), 'private-note')).toMatchObject({ delivered: true });
@@ -656,7 +657,7 @@ it('separates pending approval from one team stall and clears it on progress', a
   expect((await read()).stall).toEqual(stall);
   expect((await read()).through).toBe(0);
   expect(notificationService.getRecentNotifications()).toMatchObject([{
-    sessionId, title: '团队在等你重新分工', body: '请在主对话中调整任务范围，让负责人继续派工。',
+    sessionId, title: '团队在等你重新分工', body: '请在主对话中调整任务范围，让主理人向编程员 1派工，主理人向调研员 2派工。',
   }]);
   expect(getSpawnGuard().getReservedCount(scope)).toBe(0);
   expect(calls).toEqual([]);
@@ -760,8 +761,8 @@ it.each(['assignment', 'handoff'])('reports both blockers once with %s first', a
   expect(retract).toHaveBeenCalledTimes(1);
   expect(notificationService.getRecentNotifications()).toHaveLength(1);
   expect((await read()).stall).toBeUndefined();
-  expect(notices[0].body).toContain('负责人向成员 ' + (roster.indexOf(assignment) + 1) + '（数据核对）派工');
-  expect(notices[0].body).toContain('负责人向成员 ' + (roster.indexOf(handoff) + 1) + '（独立复核）交接');
+  expect(notices[0].body).toContain('主理人向调研员 ' + (roster.indexOf(assignment) + 1) + '（数据核对）派工');
+  expect(notices[0].body).toContain('主理人向调研员 ' + (roster.indexOf(handoff) + 1) + '（独立复核）交接');
   expect(notices[0].body).toContain('主对话');
   expect(page.stallBlockers).toEqual(roster.map((task, i) => ({ taskId: id(i), owner: parentRunId, blocker: task.waitFor })));
   expect((await read()).stallBlockers).toBeUndefined();
