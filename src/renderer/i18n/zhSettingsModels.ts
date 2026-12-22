@@ -40,9 +40,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         },
       },
       helpers: {
-        iconSizePrefix: '当前约 ', iconSizeMiddle: ' KB，',
-        iconTooLarge: `${v.provider}图标不能超过 96 KB。`, iconUnsupportedAssetRef: `${v.provider}图标资产引用无效，请重新上传图片。`,
-        iconUnsupportedValue: '只支持短文本标识，或 PNG、JPG、WebP、GIF、SVG 的 base64 data:image 图标。', claudeProtocolSuffix: ' · Claude 协议',
+        claudeProtocolSuffix: ' · Claude 协议',
         keylessRunning: '✓ 本地服务', keylessUnavailable: '服务未运行',
         keylessChecking: '检测本地服务…', protocolClaude: 'Claude 协议',
         protocolOpenai: 'OpenAI 兼容',
@@ -198,10 +196,6 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       },
       toast: {
         officialEndpointRestored: '已恢复官方地址',
-        managedNameWarning: `团队托管${v.provider}的名称由控制面下发。`,
-        managedIconWarning: `团队托管${v.provider}的图标由控制面下发。`,
-        invalidIconFallback: `${v.provider}图标无效。`,
-        iconSaved: `${v.provider}图标已保存到本机资产目录`,
         defaultModelUpdated: '主任务模型已更新',
         defaultModelSaveFailedPrefix: '主任务模型保存失败: ',
         defaultPromotedPrefix: `原主任务模型未配置${v.keyLabel}，主任务模型已自动切换到 `,

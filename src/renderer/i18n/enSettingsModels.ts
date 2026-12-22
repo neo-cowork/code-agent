@@ -40,9 +40,7 @@ export const enSettingsModels = {
         },
       },
       helpers: {
-        iconSizePrefix: 'Currently about ', iconSizeMiddle: ' KB; ',
-        iconTooLarge: 'Provider icons cannot exceed 96 KB.', iconUnsupportedAssetRef: 'The Provider icon asset reference is invalid. Upload the image again.',
-        iconUnsupportedValue: 'Use a short text mark, or a PNG, JPG, WebP, GIF, or SVG base64 data:image icon.', claudeProtocolSuffix: ' · Claude protocol',
+        claudeProtocolSuffix: ' · Claude protocol',
         keylessRunning: '✓ Local service', keylessUnavailable: 'Service not running',
         keylessChecking: 'Checking local service…', protocolClaude: 'Claude protocol',
         protocolOpenai: 'OpenAI-compatible',
@@ -198,10 +196,6 @@ export const enSettingsModels = {
       },
       toast: {
         officialEndpointRestored: 'Official endpoint restored',
-        managedNameWarning: 'Team-managed Provider names are delivered by the control plane.',
-        managedIconWarning: 'Team-managed Provider icons are delivered by the control plane.',
-        invalidIconFallback: 'Provider icon is invalid.',
-        iconSaved: 'Provider icon saved to the local asset directory',
         defaultModelUpdated: 'Main task model updated',
         defaultModelSaveFailedPrefix: 'Failed to save main task model: ',
         defaultPromotedPrefix: 'The original main task model had no API Key, so the main task model was switched to ',
