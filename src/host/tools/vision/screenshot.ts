@@ -25,9 +25,9 @@ import { getDatabase } from '../../services/core/databaseService';
 import { getBackgroundRunOriginalUserRequest } from '../../services/commandCenter/backgroundTaskReportCleanup';
 import { createLogger } from '../../services/infra/logger';
 
-const logger = createLogger('ScreenshotTool');
 import { delegatedOriginalUserRequest, isDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
 
+const logger = createLogger('ScreenshotTool');
 const execAsync = promisify(exec);
 
 const NEGATED_SAVE_CLAUSE = /(?:不要|不用|无需|不需要|不必|别|无需指定|禁止)[^，。；!?\n]{0,12}?(?:保存|存放|存到|存为|写入|导出|文件名|输出路径)[^，。；!?\n]*|\b(?:do not|don['’]t|never|no need to|without)\s+(?:saving|save|export(?:ing)?|writ(?:e|ing)|specif(?:y|ying))\b[^,;!?\n]*?(?=\b(?:but|instead)\b|[.;,!?\n](?![\w/\\])|$)/giu;
@@ -230,7 +230,8 @@ Returns the path to the saved screenshot file, plus AI analysis if analyze=true.
 
     let capture: Awaited<ReturnType<typeof captureNamedWindow>> | undefined;
     try {
-      if (target === 'window' || params.windowName !== undefined) {
+      const blankScreenName = params.target === 'screen' && typeof windowName === 'string' && !windowName.trim();
+      if (target === 'window' || (params.windowName !== undefined && !blankScreenName)) {
         if (process.platform === 'darwin' && typeof windowName === 'string' && windowName.trim() && !region) {
           capture = await captureNamedWindow(windowName.trim()).catch((err: unknown) => {
             const cause = detectScreenshotFailureCause({

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isLanPeer } from '../../../shared/companion/lanProtocol';
 import type { ModelConfig } from '../../../shared/contract/model';
 import type { ToolContext } from '../../tools/types';
 import { getConfigService } from '../core/configService';
@@ -36,7 +37,10 @@ export function resolveScreenshotRecipient(candidate: ModelConfig) {
   const baseUrl = resolveProviderBaseUrl(candidate);
   if (!URL.canParse(baseUrl)) return null;
   const endpoint = new URL(baseUrl);
-  if (!provider || !model || endpoint.protocol !== 'https:' || endpoint.username || endpoint.password
+  const localHttp = endpoint.protocol === 'http:'
+    && (endpoint.hostname === 'localhost' || isLanPeer(endpoint.hostname.replace(/^\[|\]$/g, '')))
+    && getConfigService().getSettings().models?.providers?.[provider]?.baseUrl?.replace(/\/+$/, '') === baseUrl;
+  if (!provider || !model || (endpoint.protocol !== 'https:' && !localHttp) || endpoint.username || endpoint.password
     || endpoint.search || endpoint.hash) return null;
   return { provider, model, baseUrl, endpoint };
 }
@@ -48,7 +52,7 @@ export async function approveScreenshot(
 ) {
   const route = resolveScreenshotRecipient(candidate);
   if (!route) return 'unverified_destination' as const;
-  if (consent.signal?.aborted || !image) return null;
+  if (consent.signal?.aborted || !image) return 'approval_unavailable' as const;
   const { provider, model, baseUrl, endpoint } = route;
   const sha256 = createHash('sha256').update(image, 'base64').digest('hex');
   const screenshotSend = { provider, model, scope: consent.scope, sha256, toolCallId: consent.toolCallId };
@@ -62,7 +66,8 @@ export async function approveScreenshot(
     reason: `Send this ${consent.scope} screenshot once to ${provider} / ${model} at ${endpoint.host} for analysis?`,
     details: { screenshotSend, url: endpoint.origin, method: 'POST' },
   });
-  if (approved !== true || consent.signal?.aborted) return null;
+  if (consent.signal?.aborted) return 'approval_unavailable' as const;
+  if (approved !== true) return null;
   let used = false;
   function checkScreenshot(url: string, body: unknown) {
     const destination = new URL(url);

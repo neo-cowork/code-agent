@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   wire: vi.fn(),
   capture: vi.fn(),
   candidates: vi.fn(),
+  configuredUrl: undefined as string | undefined,
   language: 'en' as 'en' | 'zh',
 }));
 vi.mock('axios', async (original) => {
@@ -33,7 +34,7 @@ vi.mock('node:child_process', async (original) => ({
 vi.mock('../../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({
     getSettings: () => ({ ui: { language: h.language }, models: {
-      providers: {},
+      providers: { xiaomi: { baseUrl: h.configuredUrl } },
       taskStrategy: { mode: 'manual', defaultProfile: 'main', profiles: { main: { provider: 'openai', model: 'gpt-4o' } } },
     } }),
     getModelForCapability: () => ({ provider: 'xiaomi', model: 'mimo-v2.6-flash' }),
@@ -57,7 +58,7 @@ let dir: string;
 let windowBytes: Buffer;
 let controller: AbortController;
 const allow = { allow: true, approvalSource: 'user' } as const;
-const deny = { allow: false, reason: 'declined' } as const;
+const deny = { allow: false, reason: 'declined', denialSource: 'user' } as const;
 async function run(decide: CanUseToolFn, extra: Record<string, unknown> = {}) {
   const handler = await screenshotModule.createHandler();
   const context = {
@@ -74,6 +75,7 @@ async function run(decide: CanUseToolFn, extra: Record<string, unknown> = {}) {
 describe('built-in screenshot delivery', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    h.configuredUrl = undefined;
     h.language = 'en';
     controller = new AbortController();
     dir = mkdtempSync(join(tmpdir(), 'vision-test-'));
@@ -287,11 +289,41 @@ describe('built-in screenshot delivery', () => {
   });
 
   it('fails closed on unknown, cancelled and automatic decisions', async () => {
+    const timeout = await run(async () => ({ allow: false, reason: 'timeout', denialSource: 'timeout' }));
+    expect(timeout.meta?.visionAnalysis).toMatchObject({ reason: 'approval_unavailable' });
+    expect(screenshotTaskReport({ success: false, toolCallId: 'call-1', metadata: timeout.meta })).not.toContain('declined');
     await run(async () => ({ allow: true }));
     await run(async () => ({ allow: true, approvalSource: 'dev-auto-approve' }));
     await run(async () => { throw new Error('offline'); });
     await run(async () => { controller.abort(); return allow; });
     expect(h.wire).toHaveBeenCalledTimes(0);
+  });
+
+  it.each(['http://localhost:8080/v1', 'http://192.168.1.20:8080/v1'])('requires a one-time decision for configured local %s', async baseUrl => {
+    h.configuredUrl = baseUrl;
+    h.candidates.mockReturnValue([{ ...first, baseUrl }]);
+    const ask = vi.fn(async () => deny);
+    await run(ask);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(h.wire).not.toHaveBeenCalled();
+    const outcome = await run(async (_, details) => {
+      expect(details.url).toBe(new URL(baseUrl).origin);
+      return allow;
+    });
+    expect(outcome.ok).toBe(true);
+    expect(h.wire).toHaveBeenCalledTimes(1);
+    expect(h.wire.mock.calls[0][0].url).toBe(baseUrl + '/chat/completions');
+  });
+
+  it('rejects unconfigured local HTTP and public cleartext before approval', async () => {
+    const ask = vi.fn(async () => allow);
+    h.configuredUrl = 'http://localhost.example.test/v1';
+    for (const baseUrl of [h.configuredUrl, 'http://localhost:8080/v1']) {
+      h.candidates.mockReturnValue([{ ...first, baseUrl }]);
+      expect((await run(ask)).ok).toBe(false);
+    }
+    expect(ask).not.toHaveBeenCalled();
+    expect(h.wire).not.toHaveBeenCalled();
   });
 
   it('dispatches to /responses with the one-use guard when the approved candidate uses the Responses protocol', async () => {
