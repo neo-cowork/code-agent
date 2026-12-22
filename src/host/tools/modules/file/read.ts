@@ -100,6 +100,11 @@ async function scanRead(
     return { ok: false, code: 'INVALID_ARGS', error: 'Scan incomplete: invalid literal, cursor, session or line range' };
   }
   try {
+    // Avoid blocking on a FIFO even in the magic-byte probe.
+    if (!(await fs.stat(file)).isFile()) throw new Error('SCAN_UNSUPPORTED_SOURCE');
+    const refusal = await guardBinaryNotText(file, '', ctx.requestToolNames);
+    if (refusal) return refusal;
+    ctx.abortSignal.throwIfAborted();
     const { hits, ...coverage } = await scanText({ file, encoding, start, end, literal, cursor }, ctx);
     ctx.abortSignal.throwIfAborted();
     // Never put raw lines in metadata or grant an Edit read receipt for a search.
@@ -118,10 +123,14 @@ async function scanRead(
     });
     return { ok: true, output };
   } catch (err) {
+    const errno = (err as NodeJS.ErrnoException).code;
     const code = ctx.abortSignal.aborted ? 'ABORTED' :
-      err instanceof Error && /^SCAN_[A-Z_]+$/.test(err.message) ? err.message : 'SCAN_IO_ERROR';
+      err instanceof Error && /^SCAN_[A-Z_]+$/.test(err.message) ? err.message : errno || 'SCAN_IO_ERROR';
+    if (code === 'ENOENT' && isChatUploadPath(file)) return buildExpiredChatUploadResult(file);
+    if (code !== 'ABORTED') ctx.logger.warn('Read scan incomplete', { code });
     return { ok: false, code, error: JSON.stringify({
       state: 'incomplete', code, unreadRanges: [[start, end]], restart: true,
+      ...(code === 'SCAN_INVALID_ENCODING' && encoding === 'utf-8' ? { hint: 'If GBK, retry with encoding: gbk' } : {}),
     }) };
   }
 }
@@ -187,19 +196,15 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
       return refusal;
     }
     if (scanning) {
-      // Avoid blocking on a FIFO even in the magic-byte probe.
-      const stat = await fs.stat(filePath).catch(() => undefined);
-      if (!stat?.isFile()) return { ok: false, code: 'SCAN_UNSUPPORTED_SOURCE', error: 'Scan incomplete: regular file required' };
-    }
-    // 无后缀/改名的图片、PDF：魔数兜底
-    const sniffed = await guardBinaryNotText(filePath, '', ctx.requestToolNames);
-    if (sniffed) return sniffed;
-    if (scanning) {
       const result = await scanRead(filePath, args, ctx, encoding, parsed.offset,
         Number.isNaN(parsed.limit) ? undefined : parsed.limit);
       if (result.ok) onProgress?.({ stage: 'completing', percent: 100 });
       return result;
     }
+
+    // 无后缀/改名的图片、PDF：魔数兜底
+    const sniffed = await guardBinaryNotText(filePath, '', ctx.requestToolNames);
+    if (sniffed) return sniffed;
 
     try {
       const stats = await fs.stat(filePath);

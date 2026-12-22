@@ -6,6 +6,7 @@ import path from 'path';
 import os from 'os';
 import { registerMigratedTools } from '../../../../../src/host/tools/modules';
 import { ToolRegistry } from '../../../../../src/host/tools/registry';
+import { getChatUploadRoots } from '../../../../../src/host/tools/file/pathUtils';
 import { fileReadTracker } from '../../../../../src/host/tools/fileReadTracker';
 import { getPermissionModeManager } from '../../../../../src/host/permissions/modes';
 import type { ToolContext } from '../../../../../src/host/protocol/tools';
@@ -88,6 +89,27 @@ describe('registered Read scan', () => {
     expect(await read(scan)).toMatchObject({ ok: false });
     controller.abort();
     expect(await read(scan)).toMatchObject({ code: 'ABORTED' });
+  });
+
+  it('excludes only the initial UTF-8 BOM from columns and hashes original bytes', async () => {
+    const input = '\uFEFF' + 'a'.repeat(2000) + 'needle\n\uFEFFtail';
+    await fs.writeFile(file, input);
+    expect(await page('needle')).toMatchObject({
+      hits: [{ line: 1, columns: [2001], occurrences: 1 }],
+      matchingLines: 1, occurrences: 1, state: 'complete',
+      prefixSha256: createHash('sha256').update(input).digest('hex'),
+    });
+    expect(await page('\uFEFF')).toMatchObject({ hits: [{ line: 2, columns: [1] }], occurrences: 1 });
+  });
+
+  it('preserves missing file and expired upload errors', async () => {
+    const scan = { literal: 'item' };
+    expect(await read(scan)).toMatchObject({ ok: false, code: 'ENOENT' });
+    const missing = path.join(getChatUploadRoots()[0], randomUUID(), 'missing.txt');
+    expect(await read(scan, { file_path: missing })).toMatchObject({
+      ok: false, code: 'ENOENT', meta: { hostReason: expect.any(Object) },
+    });
+    expect(await read(scan, { file_path: dir })).toMatchObject({ code: 'SCAN_UNSUPPORTED_SOURCE' });
   });
 
   it('decodes split UTF-8, CRLF, trailing blank lines and non-overlapping repeats beyond the preview', async () => {

@@ -102,8 +102,13 @@ async function readPage(handle: fs.FileHandle, size: number, state: State, req: 
       let bytes = chunk.subarray(offset, lf < 0 ? end : lf);
       lineBytes += bytes.length;
       if (lineBytes > limits.maxLineBytes) throw new Error('SCAN_LINE_TOO_LONG');
-      if (req.encoding === 'gbk' && !state.position && !offset && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-        bytes = bytes.subarray(3);
+      // Strip the signature once, before either decoder. The digest still
+      // covers the original chunk, and later U+FEFF characters are data.
+      if (!state.position && !offset && bytes[0] === 0xef) {
+        if (more && bytes.length < 3) throw new Error('SCAN_SHORT_SIGNATURE');
+        if (bytes[1] === 0xbb && bytes[2] === 0xbf) {
+          bytes = bytes.subarray(3);
+        }
       }
       try {
         partial += decoder.decode(bytes, { stream: more });
