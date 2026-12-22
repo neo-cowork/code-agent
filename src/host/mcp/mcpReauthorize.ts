@@ -8,6 +8,7 @@
 // issuer 与用户同意过的一致时，不再弹 App 内授权确认框，直接开浏览器（ADR-090 §8 附注）。
 // ============================================================================
 
+import { MCP_REFRESH_REJECTED_ERROR } from './mcpErrors';
 import { getMcpOAuthCoordinator } from './mcpOAuthCoordinator';
 import { McpOAuthProvider } from './mcpOAuthProvider';
 import { setMcpScopeUpgradeHint } from './mcpScopeUpgrade';
@@ -69,6 +70,9 @@ export async function silentReconnectMcpServer(
   }
   const serverIdentity = client.getServerIdentity(serverName);
   if (!serverIdentity) return { success: false, reason: 'identity_unavailable' };
+  // The tool transport already attempted refresh. Silent mode retains the
+  // stored pair, so its presence alone does not justify replaying invalid_grant.
+  if (state.error === MCP_REFRESH_REJECTED_ERROR) return { success: false, reason: 'refresh_failed' };
   const tokens = new McpOAuthProvider({
     serverIdentity,
     serverName,
