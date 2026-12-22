@@ -17,6 +17,7 @@ export type DemoRow = {
   value?: DemoValue;
 };
 export type DemoDraft = {
+  siteOrigin?: string;
   language: 'zh' | 'en';
   revision: number;
   steps: DemoRow[];
@@ -40,9 +41,25 @@ export function demoReadiness(draft: DemoDraft) {
     }
     if (demoColumns.some(key => !cells[key].text.trim())) missing.push({ step: index + 1 });
   });
-  if (!draft.steps.length || !draft.success.trim() || (downloadEvent !== undefined &&
+  if (!draft.siteOrigin || !/^https?:\/\//.test(draft.siteOrigin) || !draft.steps.length || !draft.success.trim() || (downloadEvent !== undefined &&
     !draft.steps.some(row => row.kind === 'download' && row.events.includes(downloadEvent)))) {
     missing.push({ success: true });
   }
   return { trialReady: missing.length === 0, missing };
 }
+
+export type TrialStep = {
+  step: number;
+  verdict: 'ok' | 'intercepted' | 'ambiguous' | 'notFound' | 'noResponse' | 'mismatch' |
+    'noTable' | 'badFile' | 'noDownload' | 'wrongPage' | 'failed' | 'unsafe';
+  count?: number;
+  pageRows?: number;
+  fileRows?: number;
+};
+export type DemoTrial = {
+  passed: boolean;
+  results: TrialStep[];
+  intercepted: number;
+  error?: 'DEMO_NOT_READY' | 'DEMO_RECORDING' | 'DEMO_NO_TAB' | 'DEMO_WRONG_SITE' |
+    'DEMO_UNSAFE' | 'DEMO_BUSY' | 'DEMO_VALUES' | 'DEMO_UNAVAILABLE';
+};

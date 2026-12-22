@@ -217,9 +217,25 @@ async function syncBeforeList(connector: Connector, args: Record<string, unknown
   return { ok: false, accounts: [], failures: [{ account, reason: 'script_error' }], reused: false };
 }
 
-function staleListNotice(account: unknown): string {
-  const target = typeof account === 'string' && account.trim() ? `the account "${account.trim()}"` : 'the mail accounts';
-  return `Mail could not refresh ${target} from the server before this read, so the list below comes from the copy saved on this Mac and may be out of date: mail already moved or deleted elsewhere can still appear here.`;
+const UNCONFIRMED_LIST_ADVICE = 'Treat everything in this list as unconfirmed: do not put any of these messages under must-do-today and do not tell the user to act on them today. Describe each one as what the email says (for example: "the email says the contract must be signed by 11:00 today") and ask the user to check that it is still in the mailbox before acting.';
+
+function staleListNotice(account: unknown, sync: MailSyncResult): string {
+  const named = typeof account === 'string' && account.trim()
+    ? [account.trim()]
+    : [...new Set(sync.failures.map((failure) => failure.account).filter(Boolean))];
+  const target = named.length === 0
+    ? 'the mail accounts'
+    : `the account${named.length > 1 ? 's' : ''} ${named.map((name) => `"${name}"`).join(', ')}`;
+  const newest = sync.failures.every((failure) => failure.reason === 'stale')
+    ? sync.failures.map((failure) => failure.inboxNewestAt).filter(Boolean).sort().at(-1)
+    : undefined;
+  if (newest) {
+    return `The newest message in the inbox of ${target} on this Mac arrived at ${newest}, over a day ago, so Mail may not have synced with the server: the list below may be out of date, and mail already moved or deleted elsewhere can still appear here. ${UNCONFIRMED_LIST_ADVICE}`;
+  }
+  if (sync.failures.every((failure) => ['stale', 'offline', 'not_fetched'].includes(failure.reason))) {
+    return `Mail took the refresh request for ${target}, but did not confirm that it compared the inbox with the mail server while this read waited (Mail may have the account offline), so it is not confirmed that the list below matches the server: mail already moved or deleted elsewhere can still appear here. ${UNCONFIRMED_LIST_ADVICE}`;
+  }
+  return `Mail could not refresh ${target} from the server before this read, so the list below comes from the copy saved on this Mac and may be out of date: mail already moved or deleted elsewhere can still appear here. ${UNCONFIRMED_LIST_ADVICE}`;
 }
 
 async function executeDirectMailbox(
@@ -533,7 +549,7 @@ async function executeMail(
       const listed = messages.length > 0
         ? `${copy.items} (${messages.length})${copy.separator.trimEnd()}\n${messages.map(item => formatMessage(copy, item)).join('\n')}`
         : copy.emptyItems;
-      const output = mailSync && !mailSync.ok ? `${staleListNotice(args.account)}\n${listed}` : listed;
+      const output = mailSync && !mailSync.ok ? `${staleListNotice(args.account, mailSync)}\n${listed}` : listed;
       return {
         ok: true,
         output,

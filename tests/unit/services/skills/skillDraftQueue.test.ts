@@ -106,7 +106,7 @@ describe('skillDraftQueue', () => {
       field('End', '2026-12-14'), { kind: 'field', role: 'select', region: 'main', name: 'Status', value: 'Paid' },
       { kind: 'download', name: 'first.csv' }, { kind: 'download', name: 'report.csv' },
     ];
-    let state: DemoState = { state: 'stopped', reason: 'done', recordingId: 'example1', steps, remainingMs: 0 };
+    let state: DemoState = { state: 'stopped', siteOrigin: 'https://example.org', reason: 'done', recordingId: 'example1', steps, remainingMs: 0 };
     const ctx = { getUserBrowserLinks: () => ({ demo: (_id: string, action: DemoAction): DemoState => {
       if (action === 'discard') state = { state: 'idle', steps: [], remainingMs: 0 };
       return state;

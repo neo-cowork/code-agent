@@ -75,8 +75,11 @@ it('English mail receipts from Mac Mail include image-only bodies and empty resu
   await read('list_mailboxes', 'Mailboxes (1):');
   await read('list_mailboxes', 'No accessible mailboxes');
   reply('Test Mail|ok');
+  reply('Test Mail|error'); // The freshness probe cannot confirm the local inbox.
   reply(row);
   const output = await read('list_messages', '#101 Weekly report');
+  expect(output).toContain('Treat everything in this list as unconfirmed');
+  expect(output).toContain('Messages (1):');
   expect(output).toContain('Received time unavailable | Unread');
   await read('list_messages', 'No matching messages');
   reply(row + '|\uFFFC|1|scan.png');
