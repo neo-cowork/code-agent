@@ -9,6 +9,7 @@ import { useI18n } from '../../hooks/useI18n';
 import { getRegisteredServiceName } from '../../utils/getRegisteredServiceName';
 import { getConnectorDeniedRecovery } from '../../utils/connectorDeniedRecovery';
 import { describeWpsSignInError } from '../../utils/describeWpsSignInError';
+import { nameConnectorActions } from '../../utils/nameConnectorActions';
 import { WorkbenchPill, type WorkbenchPillTone } from './WorkbenchPrimitives';
 import {
   formatWorkbenchHistoryActionSummary,
@@ -212,7 +213,9 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
   const lifecycleRows = getLifecycleRows(capability, sheet);
   const quickActions = getWorkbenchCapabilityQuickActions(capability, { includeUnselected: true });
   const feedback = getWorkbenchCapabilityQuickActionFeedback(capability, completedAction, quickActionOrigin);
-  const actionSummary = historyItem ? formatWorkbenchHistoryActionSummary(historyItem.topActions, { maxActions: 3 }) : null;
+  const actionSummary = historyItem
+    ? formatWorkbenchHistoryActionSummary(nameConnectorActions(capability.id, historyItem.topActions, t), { maxActions: 3 })
+    : null;
   const effectiveBlockedReason = blockedReason || getWorkbenchCapabilityBlockedState(capability) || null;
 
   return (

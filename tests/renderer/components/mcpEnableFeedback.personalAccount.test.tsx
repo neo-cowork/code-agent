@@ -70,6 +70,34 @@ describe('a Reconnect that ends without a sign-in', () => {
   });
 });
 
+describe('recent actions in the Kingsoft Docs sheet', () => {
+  it.each([
+    ['zh', zh, '读取单元格 3x · 修改单元格 2x · 其他操作'],
+    ['en', en, 'Read cells 3x · Edit cells 2x · Other action'],
+  ] as const)('are named in %s instead of showing tool names', (language, copy, summary) => {
+    mocks.language = language;
+    const topActions = [
+      { label: 'sheet.get_range_data', count: 3 }, { label: 'sheet.update_range_data', count: 1 },
+      { label: 'sheet.range_data_batch_update', count: 1 }, { label: 'some.new_tool', count: 1 },
+    ];
+    const renderSheet = (id: string) => render(<WorkbenchCapabilitySheetLite isOpen runningActionKey={null}
+      capability={buildWorkbenchMcpRegistryItem({
+        kind: 'mcp', id, label: id, selected: false, enabled: true, authMode: 'oauth', hasOAuthTokens: true,
+        transport: 'http-streamable', status: 'connected', toolCount: 242, resourceCount: 0,
+      })}
+      historyItem={{ kind: 'mcp', id, label: id, count: 6, lastUsed: 1, topActions }}
+      onQuickAction={async () => undefined} onClose={() => undefined} />);
+
+    renderSheet('kdocs');
+    expect(screen.getByText(`${copy.capabilitySheet.latest}: ${summary}`)).toBeTruthy();
+    expect(screen.getByRole('dialog').textContent).not.toMatch(/sheet\.|some\.new_tool/);
+    cleanup();
+    // Another connector is left as it was.
+    renderSheet('deepwiki');
+    expect(screen.getByRole('dialog').textContent).toContain('sheet.get_range_data 3x');
+  });
+});
+
 describe('a connector whose browser sign-in is gone', () => {
   it.each([['zh', zh], ['en', en]] as const)('offers a new sign-in in %s and hides the internal error', async (language, copy) => {
     mocks.language = language;

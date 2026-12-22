@@ -35,8 +35,8 @@ type PollResult =
   | { status: 'signed_in'; token: string }
   | { status: Exclude<WpsPersonalSignInStatus, 'signed_in'>; reason: string };
 
-/** At most one sign-in per connector: a newer one replaces the page the user left behind. */
-const activeSignIns = new Map<string, AbortController>();
+/** At most one sign-in per connector, from opening the page until the connection is up. */
+const activeSignIns = new Map<string, { controller: AbortController; settled: Promise<void> }>();
 
 /** The service rejected the token, or none is stored. `status` 401 routes it to the existing re-login card. */
 class WpsPersonalSignInRequiredError extends Error {
@@ -93,10 +93,29 @@ async function storeToken(serverName: string, token: string): Promise<void> {
   });
 }
 
-/** Stop a sign-in that is still waiting for the browser, whoever started it. */
-export function cancelWpsPersonalSignIn(serverName: string): boolean {
+/**
+ * Run a sign-in and the connection that follows as one cancellable step. A connection that is still being
+ * opened already carries the token, so cancelling only the browser part would let it come up afterwards.
+ */
+export async function trackWpsPersonalSignIn<T>(
+  serverName: string,
+  run: (signal: AbortSignal) => Promise<T>,
+  abortSignal?: AbortSignal,
+): Promise<T> {
+  // A newer sign-in replaces the page the user left behind.
+  while (activeSignIns.has(serverName)) await cancelWpsPersonalSignIn(serverName);
+  const controller = new AbortController();
+  const work = run(abortSignal ? AbortSignal.any([controller.signal, abortSignal]) : controller.signal);
+  const release = () => { activeSignIns.delete(serverName); };
+  activeSignIns.set(serverName, { controller, settled: work.then(release, release) });
+  return work;
+}
+
+/** Stop a sign-in or the connection after it, whoever started it, and wait until it has cleaned up. */
+export async function cancelWpsPersonalSignIn(serverName: string): Promise<boolean> {
   const active = activeSignIns.get(serverName);
-  active?.abort();
+  active?.controller.abort();
+  await active?.settled;
   return Boolean(active);
 }
 
@@ -104,7 +123,7 @@ export function cancelWpsPersonalSignIn(serverName: string): boolean {
 export async function forgetWpsPersonalSignIn(
   serverName: string,
 ): Promise<{ hadToken: boolean; cancelledSignIn: boolean }> {
-  const cancelledSignIn = cancelWpsPersonalSignIn(serverName);
+  const cancelledSignIn = await cancelWpsPersonalSignIn(serverName);
   const hadToken = hasWpsPersonalToken(serverName);
   if (hadToken) {
     const service = getConfigService();
@@ -124,6 +143,14 @@ export function prepareWpsPersonalConnection(config: WpsPersonalServerConfig): W
   assertWpsPersonalEndpoint(config.serverUrl);
   if (!hasWpsPersonalToken(config.name)) throw new WpsPersonalSignInRequiredError();
   return { ...config, headers: withWpsPersonalAuthorization(config.name, config.headers) };
+}
+
+/** The transport holds its own copy of the token; once the stored one is deleted, that copy must not be sent. */
+export function requireStoredWpsPersonalToken(serverName: string, send: typeof globalThis.fetch): typeof globalThis.fetch {
+  return async (input, init) => {
+    if (!hasWpsPersonalToken(serverName)) throw new WpsPersonalSignInRequiredError();
+    return send(input, init);
+  };
 }
 
 /** A rejected token comes back as an ordinary successful tool result; turn it into an authorization error. */
@@ -233,27 +260,52 @@ async function runBrowserSignIn(signal: AbortSignal): Promise<PollResult> {
 /** Run the browser sign-in for one connector and store its token. Never connects by itself. */
 export async function signInWpsPersonalServer(
   config: WpsPersonalServerConfig,
-  abortSignal?: AbortSignal,
+  signal: AbortSignal,
 ): Promise<WpsPersonalSignInStatus> {
   assertWpsPersonalEndpoint(config.serverUrl);
   const { name } = config;
-  activeSignIns.get(name)?.abort();
-  const controller = new AbortController();
-  activeSignIns.set(name, controller);
-  const signal = abortSignal ? AbortSignal.any([controller.signal, abortSignal]) : controller.signal;
   logger.info(`WPS sign-in started: ${name}`);
-  try {
-    const result = await runBrowserSignIn(signal);
-    if (result.status !== 'signed_in') {
-      logger.warn(`WPS sign-in did not complete: ${name}`, { status: result.status, reason: result.reason });
-      return result.status;
-    }
-    await storeToken(name, result.token);
-    logger.info(`WPS signed in: ${name}`);
-    return 'signed_in';
-  } finally {
-    if (activeSignIns.get(name) === controller) activeSignIns.delete(name);
+  const result = await runBrowserSignIn(signal);
+  if (result.status !== 'signed_in') {
+    logger.warn(`WPS sign-in did not complete: ${name}`, { status: result.status, reason: result.reason });
+    return result.status;
   }
+  await storeToken(name, result.token);
+  logger.info(`WPS signed in: ${name}`);
+  return 'signed_in';
+}
+
+/** `client.reconnect` cannot be cancelled, so this does the same two steps with a signal. */
+async function connectWpsPersonalServer(
+  client: MCPClient,
+  serverName: string,
+  signal: AbortSignal,
+): Promise<{ success: boolean; error?: string }> {
+  // Read again: the config may have been reloaded while the user was in the browser.
+  const config = client.getServerState(serverName)?.config;
+  if (!config?.enabled) return { success: false, error: `Server ${serverName} is disabled` };
+  try {
+    await client.disconnect(serverName);
+    await client.connect(config, signal);
+    signal.throwIfAborted();
+    return { success: true };
+  } catch (error) {
+    if (!signal.aborted) return { success: false, error: error instanceof Error ? error.message : String(error) };
+    await client.disconnect(serverName);
+    logger.warn(`WPS connection cancelled: ${serverName}`);
+    return { success: false, error: WPS_PERSONAL_SIGN_IN_ERRORS.NOT_COMPLETED };
+  }
+}
+
+/** Reconnect with the stored sign-in, or run a new one when there is none that works. */
+export async function reconnectWpsPersonalServer(
+  client: MCPClient,
+  state: MCPServerState,
+): Promise<{ success: boolean; error?: string }> {
+  const { name } = state.config;
+  return needsWpsPersonalSignIn(state)
+    ? reauthorizeWpsPersonalServer(client, name)
+    : trackWpsPersonalSignIn(name, (signal) => connectWpsPersonalServer(client, name, signal));
 }
 
 /** "Sign in again": drop the old token, sign in through the browser, reconnect. */
@@ -268,12 +320,11 @@ export async function reauthorizeWpsPersonalServer(
   // Reconnecting a switched-off connector fails, so do not send the user to the browser for nothing.
   if (!config.enabled) return { success: false, error: `Server ${serverName} is disabled` };
   await forgetWpsPersonalSignIn(serverName);
-  await client.disconnect(serverName);
-  const status = await signInWpsPersonalServer(config);
-  if (status === 'enterprise_account') return { success: false, error: WPS_PERSONAL_SIGN_IN_ERRORS.ENTERPRISE_ACCOUNT };
-  if (status !== 'signed_in') return { success: false, error: WPS_PERSONAL_SIGN_IN_ERRORS.NOT_COMPLETED };
-  const reconnected = await client.reconnect(serverName);
-  return client.isConnected(serverName)
-    ? { success: true }
-    : { success: false, error: reconnected.error ?? 'connection failed after sign-in' };
+  return trackWpsPersonalSignIn(serverName, async (signal) => {
+    await client.disconnect(serverName);
+    const status = await signInWpsPersonalServer(config, signal);
+    if (status === 'enterprise_account') return { success: false, error: WPS_PERSONAL_SIGN_IN_ERRORS.ENTERPRISE_ACCOUNT };
+    if (status !== 'signed_in') return { success: false, error: WPS_PERSONAL_SIGN_IN_ERRORS.NOT_COMPLETED };
+    return connectWpsPersonalServer(client, serverName, signal);
+  });
 }

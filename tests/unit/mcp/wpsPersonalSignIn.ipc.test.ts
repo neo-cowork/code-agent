@@ -261,6 +261,82 @@ describe('the stored Kingsoft Docs sign-in', () => {
   });
 });
 
+describe('stopping Kingsoft Docs after the token arrived but before the connection is up', () => {
+  const stop = {
+    'signing out': () => invoke('signOutServer', { serverName: 'kdocs' }),
+    'switching off': () => invoke('setServerEnabled', { serverName: 'kdocs', enabled: false }),
+    removing: () => invoke('removeServer', { serverName: 'kdocs' }),
+  };
+  const signInAnswer = { body: { code: 200, data: { token: TOKEN } } };
+
+  /** Stop while the handshake is open, then let its late answer arrive: nothing may come back. */
+  async function stopThenAnswer(
+    action: keyof typeof stop,
+    handshake: ReturnType<FakeWpsServices['holdHandshake']>,
+    connecting: Promise<Reply>,
+  ): Promise<Reply> {
+    await handshake.reached;
+    await expect(stop[action]()).resolves.toMatchObject({ success: true });
+    const requests = wps.mcpHeaders.length;
+    handshake.answer();
+    const reply = await connecting;
+    expect(client.isConnected('kdocs')).toBe(false);
+    expect(wps.mcpHeaders).toHaveLength(requests);
+    expect(storedToken()).toBe(action === 'switching off' ? `Bearer ${TOKEN}` : undefined);
+    return reply;
+  }
+
+  it.each(['signing out', 'switching off', 'removing'] as const)('%s cancels the connection started by the switch', async (action) => {
+    await addKdocs();
+    wps.answerExchangeWith(signInAnswer);
+    const handshake = wps.holdHandshake();
+
+    const reply = await stopThenAnswer(action, handshake, throughPolls(enable, 1));
+
+    expect(reply).toMatchObject({ data: { status: 'authorization_not_completed' } });
+    if (action === 'removing') expect(JSON.parse(await fs.readFile(configPath, 'utf8'))).toEqual({ servers: [] });
+    else await expectSwitch(false);
+  });
+
+  it.each([
+    ['signing out', 'reauthorizeServer'], ['switching off', 'reauthorizeServer'], ['removing', 'reauthorizeServer'],
+    ['signing out', 'reconnectServer'],
+  ] as const)('%s cancels the connection started by %s', async (action, start) => {
+    await addKdocs();
+    wps.answerExchangeWith(signInAnswer);
+    await throughPolls(enable, 1);
+    fixture.open.mockClear();
+    const handshake = wps.holdHandshake();
+    const connecting = start === 'reauthorizeServer'
+      ? throughPolls(() => invoke(start, { serverName: 'kdocs' }), 1)
+      : invoke(start, { serverName: 'kdocs' });
+
+    const reply = await stopThenAnswer(action, handshake, connecting);
+
+    expect(reply).toMatchObject({ data: { success: false, error: WPS_PERSONAL_SIGN_IN_ERRORS.NOT_COMPLETED } });
+  });
+
+  it('a connection opened by a chat stops sending the token once the user signs out', async () => {
+    await addKdocs();
+    wps.answerExchangeWith(signInAnswer);
+    await throughPolls(enable, 1);
+    await client.disconnect('kdocs');
+    const handshake = wps.holdHandshake();
+    const connecting = client.ensureConnected('kdocs');
+    await handshake.reached;
+    await invoke('signOutServer', { serverName: 'kdocs' });
+    const requests = wps.mcpHeaders.length;
+    handshake.answer();
+    await connecting;
+
+    await expect(client.callTool('call-1', 'kdocs', 'sheet.get_range_data', {})).resolves.toMatchObject({
+      success: false, metadata: { mcpAuthorizationRequired: true },
+    });
+    expect(wps.mcpHeaders).toHaveLength(requests);
+    expect(wps.toolCalls).toEqual([]);
+  });
+});
+
 describe('where the WPS sign-in is accepted', () => {
   it.each([
     { label: 'another address', overrides: { url: 'https://example.com/mcp' }, message: 'only works with' },

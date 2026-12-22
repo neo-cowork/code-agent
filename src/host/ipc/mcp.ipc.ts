@@ -28,7 +28,9 @@ import {
   isWpsPersonalServer,
   needsWpsPersonalSignIn,
   reauthorizeWpsPersonalServer,
+  reconnectWpsPersonalServer,
   signInWpsPersonalServer,
+  trackWpsPersonalSignIn,
   withWpsPersonalAuthorization,
 } from '../mcp/wpsPersonalSignIn';
 import {
@@ -493,13 +495,14 @@ async function removeMcpServerConfigFromPath(filePath: string, serverName: strin
  * 才 resolve 成功，须把静默完成的写入连本带利地回滚，而不是留一个幽灵 server。
  */
 async function handleRemoveServer(serverName: string, workingDirectory?: string): Promise<void> {
+  const client = getMCPClient();
+  // First, so that a sign-in still running cannot connect or write the config after the removal.
+  if (isWpsPersonalServer(client.getServerState(serverName)?.config)) await forgetWpsPersonalSignIn(serverName);
   const paths = getMcpScopedConfigPaths(workingDirectory);
   const candidates = [paths.user, paths.project, paths.local].filter((p): p is string => Boolean(p));
   for (const configPath of candidates) {
     await removeMcpServerConfigFromPath(configPath, serverName);
   }
-  const client = getMCPClient();
-  if (isWpsPersonalServer(client.getServerState(serverName)?.config)) await forgetWpsPersonalSignIn(serverName);
   await client.removeServer(serverName);
 }
 
@@ -644,16 +647,28 @@ async function handleSetServerEnabled(
   workingDirectory?: string,
   signal?: AbortSignal,
 ): Promise<McpEnableOutcome> {
+  // Covers a sign-in started by Reconnect or a chat card, which this route's own signal does not reach.
+  if (!enabled) await cancelWpsPersonalSignIn(serverName);
+  const config = getMCPClient().getServerState(serverName)?.config;
+  return enabled && isWpsPersonalServer(config) && !config.enabled
+    ? trackWpsPersonalSignIn(serverName, (tracked) => applyServerEnabled(serverName, true, workingDirectory, tracked), signal)
+    : applyServerEnabled(serverName, enabled, workingDirectory, signal);
+}
+
+async function applyServerEnabled(
+  serverName: string,
+  enabled: boolean,
+  workingDirectory: string | undefined,
+  signal: AbortSignal | undefined,
+): Promise<McpEnableOutcome> {
   const client = getMCPClient();
   const state = client.getServerState(serverName);
   const config = state?.config;
-  // Covers a sign-in started by Reconnect or a chat card, which this route's own signal does not reach.
-  if (!enabled) cancelWpsPersonalSignIn(serverName);
   const enablingSignIn = enabled && config && isHttpStreamableConfig(config)
     && (config.auth === 'oauth' || isWpsPersonalServer(config));
   try {
     // A bad WPS token still connects, so signing in has to come before the connection.
-    if (enabled && state && isWpsPersonalServer(config) && !config.enabled && needsWpsPersonalSignIn(state)) {
+    if (enabled && signal && state && isWpsPersonalServer(config) && !config.enabled && needsWpsPersonalSignIn(state)) {
       const signIn = await signInWpsPersonalServer(config, signal);
       if (signIn === 'enterprise_account') return { status: 'personal_account_required' };
       if (signIn !== 'signed_in') return { status: 'authorization_not_completed' };
@@ -682,8 +697,8 @@ async function handleReconnectServer(serverName: string): Promise<{ success: boo
   const client = getMCPClient();
   const state = client.getServerState(serverName);
   // An OAuth reconnect opens the sign-in page by itself when needed; the WPS sign-in has to be started here.
-  return state && isWpsPersonalServer(state.config) && needsWpsPersonalSignIn(state)
-    ? reauthorizeWpsPersonalServer(client, serverName)
+  return state && isWpsPersonalServer(state.config)
+    ? reconnectWpsPersonalServer(client, state)
     : client.reconnect(serverName);
 }
 

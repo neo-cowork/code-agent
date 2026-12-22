@@ -83,6 +83,20 @@ describe('McpDiscoverTab unified grid cards', () => {
     if (language === 'en') expect(card.textContent).not.toMatch(/\p{Script=Han}/u);
   });
 
+  it.each([['zh', zh, false], ['en', en, false], ['zh', zh, true], ['en', en, true]] as const)(
+    'explains the browser sign-in of Kingsoft Docs in %s and never asks for a key',
+    (language, copy, isWebMode) => {
+      environment.language = language;
+      environment.isWebMode = isWebMode;
+      renderDiscover({ catalog: localizeMcpCatalog(getBuiltinMcpCatalogPayload(), language) });
+      fireEvent.click(screen.getByTestId('mcp-discover-card-kdocs'));
+      const dialog = screen.getByRole('dialog');
+      expect(within(dialog).getByText(copy.settings.mcpPersonalAccount.setup)).toBeTruthy();
+      expect(dialog.textContent).not.toMatch(/OAuth/);
+      expect(within(dialog).queryByText(copy.settings.mcp.discover.grid.secretInNextStep)).toBeNull();
+    },
+  );
+
   it('has an English translation for every Chinese catalog description and badge', () => {
     const { categories, servers } = getBuiltinMcpCatalogPayload();
     for (const entry of [...categories, ...servers]) {

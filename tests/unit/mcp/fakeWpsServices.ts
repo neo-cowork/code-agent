@@ -24,6 +24,8 @@ export interface FakeWpsServices {
   exchangeCodes: string[];
   /** Answers in order; the last one repeats. */
   answerExchangeWith(...answers: ExchangeAnswer[]): void;
+  /** Leave the next MCP `initialize` unanswered: `reached` resolves when it arrives, `answer` lets it finish. */
+  holdHandshake(): { reached: Promise<void>; answer: () => void };
   close(): Promise<void>;
 }
 
@@ -32,6 +34,7 @@ export async function startFakeWpsServices(): Promise<FakeWpsServices> {
   const mcpHeaders: FakeWpsServices['mcpHeaders'] = [];
   const toolCalls: string[] = [];
   const exchangeCodes: string[] = [];
+  let heldHandshake: { arrived: () => void; released: Promise<void> } | undefined;
   let answers: ExchangeAnswer[] = [{ body: { code: 202, message: 'waiting for login' } }];
 
   const server = http.createServer((req, res) => {
@@ -48,7 +51,12 @@ export async function startFakeWpsServices(): Promise<FakeWpsServices> {
         res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
       };
       if (message.method === 'initialize') {
-        reply({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'SkillHub MCP', version: '1.0.0' } });
+        const held = heldHandshake;
+        heldHandshake = undefined;
+        held?.arrived();
+        void (held?.released ?? Promise.resolve()).then(() => reply({
+          protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'SkillHub MCP', version: '1.0.0' },
+        }));
       } else if (message.method === 'tools/list') {
         reply({ tools: [{ name: 'sheet.get_range_data', description: 'Read cells', inputSchema: { type: 'object', properties: {} } }] });
       } else if (message.method === 'tools/call') {
@@ -84,6 +92,12 @@ export async function startFakeWpsServices(): Promise<FakeWpsServices> {
     toolCalls,
     exchangeCodes,
     answerExchangeWith: (...next) => { answers = [...next]; },
+    holdHandshake: () => {
+      const reached = Promise.withResolvers<void>();
+      const released = Promise.withResolvers<void>();
+      heldHandshake = { arrived: reached.resolve, released: released.promise };
+      return { reached: reached.promise, answer: released.resolve };
+    },
     close: async () => {
       fetchSpy.mockRestore();
       server.closeAllConnections();
