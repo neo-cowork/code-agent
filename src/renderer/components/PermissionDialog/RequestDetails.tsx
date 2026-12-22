@@ -27,6 +27,7 @@ import { describeApproval } from './describeApproval';
 import { excelApprovalFilePath } from './excelApprovalPresentation';
 import { selfWakeDetailRows } from './selfWakeApprovalPresentation';
 import { localConnectorDetailRows } from './localConnectorApprovalPresentation';
+import { sessionTaskDetailRows } from './taskApprovalPresentation';
 import { resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
 import { describeRoleSettingChange } from './roleSettingRows';
 import { ConnectorWriteDisclosure } from './ConnectorWriteDisclosure';
@@ -338,9 +339,17 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         <DetailItem key={`${index}-${row.label}`} label={row.label} value={row.value} />
       ))}
 
+      {/* 会话任务清单卡：将 taskId 与 in_progress/pending 等状态翻译为人话行（NEO-071） */}
+      {kind === 'session_task' && sessionTaskDetailRows(request, t, {
+        todos: useSessionStore.getState?.()?.todos,
+        sessionTasks: useSessionStore.getState?.()?.sessionTasks,
+      }).map((row, index) => (
+        <DetailItem key={`${index}-${row.label}`} label={row.label} value={row.value} />
+      ))}
+
       {/* 确认门控 非 diff 预览（命令/网络/通用） */}
       {/* Excel 卡的问句与「文件」行已说清楚，通用逐参数预览会把内部动作名（automate / run_macro）带上卡。 */}
-      {details.preview && details.preview.type !== 'diff' && kind !== 'excel_workbook' && kind !== 'image_read' && kind !== 'self_wake' && kind !== 'local_connector' && !(details.preview.type === 'command' && details.command) && (
+      {details.preview && details.preview.type !== 'diff' && kind !== 'excel_workbook' && kind !== 'image_read' && kind !== 'self_wake' && kind !== 'local_connector' && kind !== 'session_task' && !(details.preview.type === 'command' && details.command) && (
         <div className="mt-4">
           {!(details.connectorAccess && details.preview.type === 'generic')
             && details.preview.summary !== question

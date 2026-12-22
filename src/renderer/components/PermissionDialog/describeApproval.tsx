@@ -8,7 +8,7 @@
 // ============================================================================
 
 import React from 'react';
-import { AlarmClock, Bot, CalendarDays, FilePenLine, FileSpreadsheet, Globe, HardDrive, Image, Settings2, Shield, Terminal } from 'lucide-react';
+import { AlarmClock, Bot, CalendarDays, ClipboardList, FilePenLine, FileSpreadsheet, Globe, HardDrive, Image, Settings2, Shield, Terminal } from 'lucide-react';
 import { getProposeProjectMemoryPreviewMessages } from '@shared/i18n/proposeProjectMemoryPreview';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import type { Translations } from '../../hooks/useI18n';
@@ -24,7 +24,9 @@ import { describeExcelWorkbookApproval, isExcelWorkbookApproval } from './excelA
 import { describeSelfWakeApproval } from './selfWakeApprovalPresentation';
 import { describeImageReadApproval, hasImageReadSubject, imageReadBatchEntries } from './imageReadApprovalPresentation';
 import { describeLocalConnectorApproval } from './localConnectorApprovalPresentation';
+import { describeSessionTaskApproval, isSessionTaskApproval } from './taskApprovalPresentation';
 import { SELF_WAKE_TOOL_NAMES } from '../../utils/selfWakeCopy';
+import { useSessionStore } from '../../stores/sessionStore';
 
 type ApprovalKind =
   | 'shell'
@@ -46,6 +48,7 @@ type ApprovalKind =
   | 'self_wake'
   | 'image_read'
   | 'local_connector'
+  | 'session_task'
   | 'read_generic'
   | 'generic';
 
@@ -83,6 +86,9 @@ const WEB_OPEN_ACTIONS = new Set(['open', 'navigate', 'new_tab', 'newTab']);
 const PAGE_INTERACTION_ACTIONS = new Set([
   'click', 'click_text', 'type', 'press_key', 'scroll', 'hover', 'drag', 'fill_form', 'execute_goal',
 ]);
+const WINDOW_TAB_CONTROL_ACTIONS = new Set([
+  'close_window', 'nav_back', 'nav_forward', 'refresh', 'switchTab', 'switch_tab', 'newTab', 'new_tab', 'close_tab', 'closeTab',
+]);
 
 function isShellRequest(request: PermissionRequest): boolean {
   if (request.type === 'dangerous_command') return true;
@@ -114,6 +120,7 @@ function classify(request: PermissionRequest, t: Translations): ApprovalKind {
   const lower = tool.toLowerCase();
   if (lower === 'image_analyze' && request.type === 'network' && hasImageReadSubject(request.details)) return 'image_read';
   if (lower === 'set_role_proactivity') return 'role_setting';
+  if (isSessionTaskApproval(request)) return 'session_task';
   if (lower === 'spawn_agent' || lower === 'agentspawn') return 'subtask';
   // 自唤醒按权限档推断成 file_write，但没有文件目标：用专卡说清何时回来，不借通用卡的逐参数预览。
   if (SELF_WAKE_TOOL_NAMES.has(tool)) return 'self_wake';
@@ -247,6 +254,8 @@ function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactEle
       return React.createElement(Image, { size: 20 });
     case 'local_connector':
       return React.createElement(HardDrive, { size: 20 });
+    case 'session_task':
+      return React.createElement(ClipboardList, { size: 20 });
     case 'read_generic':
     case 'generic':
       return React.createElement(Shield, { size: 20 });
@@ -263,12 +272,17 @@ export function describeApproval(
 ): ApprovalDescription {
   const described = describeKind(request, t, language, pathContext);
   const grant = request.details.browserSessionGrant;
+  const grantCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
+  const actionKey = String(request.details.action ?? '');
+  const knownGrantAction = Boolean(grantCopy.actions[actionKey]);
   // 站点已解析的授权卡（按站点问句）保持专属文案；站点未解析的网页导航只说「访问这个网址」，
   // 不再借专属卡的「无法确认当前网站」。
-  // 站点永远解析不出的页面动作（点击/输入等）同理：专属卡只会说「无法确认当前网站」，要改走通用网页操作卡，
-  // 把要输入的文字和目标元素摆给用户。
+  // 站点永远解析不出的页面动作（点击/输入等）或不在 browserSessionGrant 动作表里的动作
+  // （如 navigate/screenshot/set_viewport/get_content/launch，NEO-084）同样离开专属卡，
+  // 改走通用网页操作卡展示具体动作、URL 与预览，不出空白的「允许进行以下操作？/ 无法确认当前网站」。
   const unresolvablePageAction = described.kind === 'web_action' && !grant?.target
-    && PAGE_INTERACTION_ACTIONS.has(String(request.details.action ?? ''));
+    && (PAGE_INTERACTION_ACTIONS.has(actionKey)
+      || (!knownGrantAction && !WINDOW_TAB_CONTROL_ACTIONS.has(actionKey)));
   const dedicatedBrowserCard = Boolean(grant) && !(described.kind === 'web_open' && !grant?.target) && !unresolvablePageAction;
   return dedicatedBrowserCard
     ? { ...described, question: permissionSummary(request, t, language), dedicatedBrowserCard }
@@ -403,6 +417,17 @@ function describeKind(
     }
     case 'local_connector':
       return { kind, ...describeLocalConnectorApproval(request, language), icon };
+    case 'session_task': {
+      const sessionState = useSessionStore.getState?.();
+      return {
+        kind,
+        ...describeSessionTaskApproval(request, t, {
+          todos: sessionState?.todos,
+          sessionTasks: sessionState?.sessionTasks,
+        }),
+        icon,
+      };
+    }
     case 'read_generic': {
       const label = readObjectLabel(request, t) ?? '';
       return {

@@ -147,6 +147,8 @@ interface ToolCallDisplayProps {
   statusCheckCount?: number;
   agentId?: string;
   sessionLive?: boolean;
+  /** 单步错误已在父组头展示标题与失败摘要时，展开后仅展示详情区，避免标题与报错重复（NEO-043）。 */
+  hideHeaderRow?: boolean;
 }
 
 export interface ToolReceiptPresentation {
@@ -169,6 +171,7 @@ export function ToolCallDisplay({
   statusCheckCount = 1,
   agentId,
   sessionLive,
+  hideHeaderRow = false,
 }: ToolCallDisplayProps) {
   const { t, language } = useI18n();
   const toolCall = useMemo(() => getToolPreflightKind(originalToolCall) === 'question' && originalToolCall.result
@@ -280,7 +283,7 @@ export function ToolCallDisplay({
     setRevealDismissed(false);
   }, [searchReveal]);
   const searchRevealed = canExpand && isRevealTarget && !revealDismissed;
-  const isExpanded = expanded || searchRevealed;
+  const isExpanded = hideHeaderRow || expanded || searchRevealed;
   const actionPreview = useMemo(
     () => buildBrowserComputerActionPreview(toolCall, language),
     [toolCall, language],
@@ -354,6 +357,7 @@ export function ToolCallDisplay({
         </div>
       )}
       {/* Main row: [StatusIndicator] [ToolName bold] [params muted] [inline file badge for Write] */}
+      {!hideHeaderRow && (
       <div
         data-testid={`tool-call-row-${toolCall.name}`}
         role={canExpand ? 'button' : undefined}
@@ -407,6 +411,7 @@ export function ToolCallDisplay({
           </span>
         )}
       </div>
+      )}
 
       {mcpAppLink && <div className="ml-6"><McpAppFrame toolCall={toolCall} link={mcpAppLink} onReadyChange={setMcpAppReady} /></div>}
 
@@ -415,7 +420,7 @@ export function ToolCallDisplay({
           {backgroundTaskFailureCopy(terminal.handoffTask, t)}
         </div>
       )}
-      {status === 'error' && !terminal.handedOff && (!isExpanded || Boolean(receipt) || (toolCall.name !== 'Read' && toolCall.result?.userMessage === undefined)) && !delegationPresentation && (
+      {!hideHeaderRow && status === 'error' && !terminal.handedOff && (!isExpanded || Boolean(receipt) || (toolCall.name !== 'Read' && toolCall.result?.userMessage === undefined)) && !delegationPresentation && (
         <div className="ml-6 mt-1 whitespace-normal break-words text-xs leading-5 text-zinc-400">
           {/* 直接用 humanizeToolFailureReason：它内部已经把顺序排好了（hostReason 登记表 →
               preflight → 其余结构化来源）。这里若先调 toolPreflightCopy 就等于把那个顺序绕过去，

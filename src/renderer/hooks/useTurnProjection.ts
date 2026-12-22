@@ -33,6 +33,7 @@ import {
 import { normalizeEditArgs } from '@shared/utils/editToolArgs';
 import { dropSelfCorrectedWakeBounces, isRecoverableAfterLaterSuccess } from './failureRecovery';
 import { isToolInterruptionPlaceholder } from '../utils/toolExecutionPresentation';
+import { isInternalBackgroundDispatchPrompt } from '../utils/userBubbleSanitizer';
 import { buildModelDecisionProjectionKey } from './modelDecisionProjectionKey';
 
 /**
@@ -482,6 +483,10 @@ export function projectTurns(
 
     // User message → start a new turn
     if (msg.role === 'user') {
+      // NEO-087 防御：历史遗留或异常回填的后台内部执行指令不应作为用户气泡单独成轮（配合 host 侧根治）。
+      if (isInternalBackgroundDispatchPrompt(msg.content, msg.metadata)) {
+        continue;
+      }
       // 语音字幕（X5.5-D2）：字幕是会话流，不是 turn 边界——通话中用户再开口落的
       // 一条 user 字幕，不许把装着在跑 run 的派活轮当场切成 completed（任务卡还在转，
       // 轮已判完结，尾部动作条挂出）。字幕本身照常开轮、照常渲染进消息流；

@@ -653,7 +653,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
               组头一改版就找不到元素、静默失效——而 test:swarm:e2e 不含它，PR CI 也不会红。
               锚点要钉在身份上，不是钉在它此刻长什么样。 */}
           <span data-testid="tool-group-head-label" className="block break-words text-xs leading-5">{status === 'pending-approval' ? <span data-testid="tool-group-head-status">{`${t.toolStepHumanize.pendingApprovalStatus} · `}</span> : status === 'streaming' ? <span data-testid="tool-group-head-status">{`${t.toolGroup.statusRunning} · `}</span> : ''}{label}</span>
-          {(status === 'partial' || status === 'error') && (tier !== 'expanded' || toolCalls.length !== 1 || toolCalls[0].name !== 'Read' || hasEscalatedError || permissionRequestReason) && (
+          {(status === 'partial' || status === 'error') && (
             <span className={`mt-0.5 block whitespace-normal break-words text-xs leading-5 ${hasEscalatedError ? 'text-badge-danger' : 'text-zinc-400'}`}>
               {permissionRequestReason
                 ? (stepCapHelperReason ? `${permissionRequestReason} · ${stepCapHelperReason}` : permissionRequestReason)
@@ -773,13 +773,22 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
               data-trace-id={typeof tc.result?.metadata?.traceId === 'string' ? tc.result.metadata.traceId : undefined}
             >
               <ToolCallDisplay
-              sessionLive={isStreamingTurn || undefined}
+                sessionLive={isStreamingTurn || undefined}
                 agentId={nodes.find(node => node.toolCall?.id === tc.id)?.metadata?.agentTeam?.agentId}
                 toolCall={tc}
                 statusCheckCount={count}
                 index={i}
                 total={toolCallGroups.length}
                 compact
+                hideHeaderRow={
+                  nodes.length === 1
+                  && toolCalls.length === 1
+                  && status === 'error'
+                  && !hasEscalatedError
+                  && permissionEvidenceRows.length === 0
+                  && !receiptByToolCallId.has(tc.id)
+                  && tc.name === 'Read'
+                }
                 mediaContext={{
                   sessionId,
                   messageId: nodes.find((node) => node.toolCall?.id === tc.id)?.messageId || tc.id,

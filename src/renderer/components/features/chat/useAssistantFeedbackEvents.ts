@@ -13,6 +13,7 @@ import { IPC_CHANNELS } from '@shared/ipc';
 import { TOOL_FAILURE_STREAK } from '@shared/i18n/toolFailureStreak';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
 import { toast } from '../../../hooks/useToast';
+import { useAppStore } from '../../../stores/appStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import ipcService from '../../../services/ipcService';
 import {
@@ -47,12 +48,24 @@ export function useAssistantFeedbackEvents(
         if (warning?.code !== 'tool_failure_streak' || warning.sessionId !== eventSessionId) return;
         const { toolName, count, message } = warning;
         if (typeof toolName !== 'string' || typeof count !== 'number' || !Number.isSafeInteger(count) || count < 2) return;
+        // NEO-008：用户主动拒绝权限引发的同工具未执行，不应叠加「连续 N 次没有成功」警告；
+        // 同一工具的连续失败按 session+toolName 原地更新同一条 toast，不堆叠多条。
+        const resolvedForSession = useAppStore.getState().resolvedPermissionRequests?.[eventSessionId];
+        if (Array.isArray(resolvedForSession) && resolvedForSession.length > 0) {
+          const latestForTool = [...resolvedForSession]
+            .reverse()
+            .find((req) => req.tool === toolName);
+          if (latestForTool && (latestForTool.decision === 'deny' || latestForTool.decision === 'never')) {
+            return;
+          }
+        }
+        const dedupeKey = `tool_failure_streak:${eventSessionId}:${toolName}`;
         // Only display the shared copy, even when connected to a host sending raw errors.
         for (const locale of ['zh', 'en'] as const) {
           const label = toolUserLabel(toolName, locale);
           const copy = TOOL_FAILURE_STREAK[locale];
           if (message === copy(label, count, false) || message === copy(label, count, true)) {
-            toast.warning(message);
+            toast.warning(message, undefined, undefined, dedupeKey);
             break;
           }
         }

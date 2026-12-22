@@ -36,6 +36,7 @@ import { resolveStreamInterruptionOutcomeKey } from '../../../i18n/outcomeWords'
 import { hasCurrentTurnJevInjectionFlag } from '../../../utils/jevInjectionAdvisory';
 import { ParkedApprovalCards } from './ParkedApprovalCards';
 import { interpolatePlural } from '../../../i18n/interpolate';
+import { setToastBottomObstruction } from '../../toastReserve';
 
 const GLOBAL_PERMISSION_SESSION_ID = 'global';
 
@@ -345,6 +346,15 @@ function LiveDecisionSlot({
   useEffect(() => {
     if (requestSignature) setCollapsed(false);
   }, [requestSignature]);
+
+  // 展开状态的审批/提问/计划确认卡占据底部中央，通知全局 toast 暂时让位（NEO-026）。
+  const hasExpandedDecisionCard = decisionCount > 0 && !collapsed;
+  useEffect(() => {
+    setToastBottomObstruction('decision-slot', hasExpandedDecisionCard);
+    return () => {
+      setToastBottomObstruction('decision-slot', false);
+    };
+  }, [hasExpandedDecisionCard]);
 
   // 挡住这一轮的待决卡在等时隐藏这行：等审批或提问的时间由 host 停表，不算模型卡住。视图里按钮发起的
   // 审批（outsideAgentTurn）不挡这一轮、host 不停表，主轮照样可能想了很久没回答，所以提示行照常挂着。

@@ -47,6 +47,7 @@ import { humanizeToolError } from '../../../utils/toolExecutionPresentation';
 import { useI18n } from '../../../hooks/useI18n';
 import { getRoleToolCapabilities } from '../../../utils/roleToolCapabilities';
 import { formatEditRoleUserPrompt } from '../../../utils/formatEditRoleUserPrompt';
+import { isInternalBackgroundDispatchPrompt } from '../../../utils/userBubbleSanitizer';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { getStreamInterruptionReasonLabel } from '../../../utils/streamInterruptionPresentation';
 import { localizeSteerInterruptionTail } from '../../../utils/localizeSteerInterruptionTail';
@@ -90,6 +91,8 @@ interface TraceNodeRendererProps {
   showMemoryChip?: boolean;
   /** 本轮已有降级横幅时隐藏仅因降级而存在的路由 chip。 */
   hideRouteChip?: boolean;
+  /** 本轮处于失败/中断终态：产物区不得展示绿色成功框（NEO-090）。 */
+  turnFailed?: boolean;
 }
 
 export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
@@ -106,6 +109,7 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
   fileChangesByPath,
   showMemoryChip,
   hideRouteChip,
+  turnFailed,
 }) => {
   const { t } = useI18n();
   let content: React.ReactNode;
@@ -190,6 +194,7 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
           node={node}
           sessionId={sessionId}
           isStreaming={isStreaming}
+          turnFailed={turnFailed}
           fileChangesByPath={fileChangesByPath}
         />
       );
@@ -245,6 +250,10 @@ const UserNode: React.FC<{
     ? normalizeSpokenFileName(rawDisplayContent)
     : rawDisplayContent;
   const shownContent = formatEditRoleUserPrompt(displayContent, t.roleEditReceipt.userPrompt, roleLabels, language);
+  // NEO-087 渲染层兜底：内部后台执行说明不以用户气泡呈现。
+  if (isInternalBackgroundDispatchPrompt(shownContent) && !attachments?.length) {
+    return null;
+  }
   const showUserChrome = Boolean(shownContent) || sendFailed || imageDataLost;
 
   return (

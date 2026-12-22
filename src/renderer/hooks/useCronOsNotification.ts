@@ -24,6 +24,7 @@ import {
   postOsNotification,
   registerNotificationClick,
   reportNotificationHandled,
+  retractNeedsInputFallbackToastsForSession,
   retractOsNotification,
 } from '../utils/osNotification';
 import { notificationToastText } from '../utils/notificationToastText';
@@ -368,12 +369,38 @@ export function useCronOsNotification(
       });
       deferRendererReadyUntil(listenerReady);
     }
+    // NEO-033：任务结束/取消/失败或审批已裁决时，撤下该会话残留的待审批兜底通知与离线提醒队列，
+    // 防止切到其他会话后仍显示已结束任务的「需要授权」浮层。
+    const unsubscribeAgentTerminal = ipcService.on('agent:event', (event: { type?: string; sessionId?: string; data?: unknown }) => {
+      const eventSessionId = event?.sessionId;
+      if (!eventSessionId) return;
+      if (event.type === 'agent_complete' || event.type === 'agent_cancelled' || event.type === 'error') {
+        missedRef.current.removeNeedsInputForSession(eventSessionId);
+        retractNeedsInputFallbackToastsForSession(eventSessionId);
+        return;
+      }
+      if (event.type === 'permission_request' && event.data && typeof event.data === 'object' && (event.data as { resolved?: boolean }).resolved === true) {
+        missedRef.current.removeNeedsInputForSession(eventSessionId);
+        retractNeedsInputFallbackToastsForSession(eventSessionId);
+      }
+    });
+    const unsubscribePermissionSync = ipcService.on(
+      IPC_CHANNELS.PERMISSION_SYNC,
+      (payload: { sessionId?: string; request?: { resolved?: boolean } }) => {
+        if (payload?.sessionId && payload.request?.resolved === true) {
+          missedRef.current.removeNeedsInputForSession(payload.sessionId);
+          retractNeedsInputFallbackToastsForSession(payload.sessionId);
+        }
+      },
+    );
     return () => {
       disposed = true;
       unlistenClick?.();
       window.removeEventListener('focus', flushMissed);
       document.removeEventListener('visibilitychange', flushMissed);
       unsubscribe?.();
+      unsubscribeAgentTerminal?.();
+      unsubscribePermissionSync?.();
       needsInputFold.dispose();
       void unregister?.();
     };
