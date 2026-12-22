@@ -165,6 +165,7 @@ export const SessionAgentsPanel: React.FC = () => {
   const statusLabel = (row: AgentRow): string => {
     const labels = text.panel.status;
     if (row.hold === 'approval') return t.taskStatusPanels.runWorkbench.statusWaitingApproval;
+    if (row.task?.kind === 'cron' && row.task.metadata?.cronStatus === 'incomplete') return t.cronCenter.incompleteBadge;
     const outcomeKey = row.outcomeKey;
     const label = outcomeKey ? t.outcomeWords[outcomeKey].badge.label : labels[row.status];
     if (row.status === 'failed') {
@@ -291,7 +292,9 @@ export const SessionAgentsPanel: React.FC = () => {
                 )}
                 <span className="flex min-w-0 flex-1 flex-col leading-tight">
                   <span className="flex items-center gap-1">
-                    <span className="truncate text-xs font-medium text-zinc-100">{name ?? row.displayName ?? row.name}</span>
+                    <span className={`text-xs font-medium text-zinc-100 ${row.task?.metadata?.titleFromUser === true ? 'min-w-0 break-words' : 'truncate'}`}>
+                      {name ?? row.displayName ?? row.name}
+                    </span>
                     {row.isLead && (
                       <span
                         data-testid={`member-lead-badge-${row.roleId ?? row.key}`}

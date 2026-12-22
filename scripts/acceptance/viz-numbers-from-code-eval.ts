@@ -1,3 +1,4 @@
+import { loadPromptChangePaths, resolvePromptVersion } from '../lib/promptGateScope.ts';
 /**
  * N-VIZ-NUMBERS-FROM-CODE
  *
@@ -782,10 +783,7 @@ function gitHead(): string {
 }
 
 function promptVersion(): string {
-  const source = fs.readFileSync(path.join(REPO_ROOT, 'src/shared/constants/agent.ts'), 'utf8');
-  const match = source.match(/export const PROMPT_VERSION = '([^']+)'/);
-  if (!match) throw new Error('PROMPT_VERSION missing');
-  return match[1];
+  return resolvePromptVersion(REPO_ROOT, loadPromptChangePaths(REPO_ROOT).versionFile);
 }
 
 async function live(): Promise<void> {

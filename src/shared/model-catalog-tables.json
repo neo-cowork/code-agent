@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-18",
+  "updated": "2026-12-20",
   "source": "https://models.dev/api.json",
   "defaults": {
     "openai": "gpt-6.2-sol",
@@ -1451,6 +1451,7 @@
     "claude-opus-4-7",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
+    "doubao-seed-2-2-turbo-261215",
     "gpt-5.5-pro",
     "gpt-6.1-sol",
     "gpt-6.2-sol",

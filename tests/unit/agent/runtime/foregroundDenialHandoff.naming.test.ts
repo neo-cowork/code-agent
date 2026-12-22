@@ -106,6 +106,11 @@ afterEach(() => {
   resetBackgroundTaskLedgerForTest();
 });
 
+function displayWidth(title: string): number {
+  return Array.from(title, char => /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\uFF01-\uFF60\p{sc=Hangul}]/u.test(char) ? 2 : 1)
+    .reduce<number>((sum, width) => sum + width, 0);
+}
+
 describe('same-turn foreground handoff naming', () => {
   it('takes the first non-empty description and removes the path and filler from the Chinese title', async () => {
     const task = await taskFromHandoff(CHINESE_REQUEST, ['  ', ' 删除桌面临时草稿 ', '整理会议纪要']);
@@ -125,7 +130,7 @@ describe('same-turn foreground handoff naming', () => {
     settings.ui.language = 'en';
     const task = await taskFromHandoff(ENGLISH_REQUEST);
     expect(task.title).toBe('delete the temp draft');
-    expect(Array.from(task.title).length).toBeLessThanOrEqual(24);
+    expect(displayWidth(task.title)).toBeLessThanOrEqual(48);
     expect(task.title).not.toMatch(/[~/\\]/u);
     expect(task.shortName).toBe('delete draft');
     expect(task.shortName).not.toMatch(/\p{Script=Han}/u);
@@ -146,19 +151,28 @@ describe('same-turn foreground handoff naming', () => {
     ['Can you review notes under ./project/notes.md', 'review notes'],
     ['Help me copy notes to X:\\docs\\notes.md', 'copy notes'],
     ['PLEASE read notes in https://example.org/meeting', 'read notes'],
-    ['Move notes from `~/Meeting drafts/current.md` into the archive', 'Move notes into the'],
+    ['Move notes from `~/Meeting drafts/current.md` into the archive', 'Move notes into the archive'],
+    ['What time is it on the server? Use Bash to save it into server-time.txt in the workspace, then convert it to London and New York time for me.', 'What time is it on the server'],
+    ['Review all pending project documents in THE archive before Friday', 'Review all pending project documents'],
+    ['整理' + 'Ａ'.repeat(22) + '文件', '整理' + 'Ａ'.repeat(22)],
+    ['Check which account to sign in', 'Check which account to sign in'],
+    ['Review weekly notes andsummarizeeverythingbeforefriday', 'Review weekly notes'],
     ['麻烦 将草稿 ./draft.txt 移走、再把会议纪要整理成一份简短的周报发出来', '将草稿移走'],
-    ['Review weekly notes andsummarizeeverything', 'Review weekly notes'],
+    ['Review weekly notes andsummarizeeverything', 'Review weekly notes andsummarizeeverything'],
   ])('cleans path and clause boundaries in %s', async (prompt, title) => {
-    expect((await taskFromHandoff(prompt)).title).toBe(title);
+    const task = await taskFromHandoff(prompt);
+    expect(task.title).toBe(title);
+    expect(displayWidth(task.title)).toBeLessThanOrEqual(48);
   });
 
   it.each([
-    ['帮我用Python写一个脚本把所有的图片批量压缩到一半大小并保存', '用Python写一个脚本把所有的图片批量压缩到一'],
-    ['帮我用 Python 写一个脚本把所有的图片批量压缩到一半大小并保存', '用 Python 写一个脚本把所有的图片批量压缩'],
+    ['帮我用Python写一个脚本把所有的图片批量压缩到一半大小并保存', '用Python写一个脚本把所有的图片批量压缩到一半大小'],
+    ['帮我用 Python 写一个脚本把所有的图片批量压缩到一半大小并保存', '用 Python 写一个脚本把所有的图片批量压缩到一半大'],
     ['整理项目说明文档并核对所有示例里的Internationalization配置', '整理项目说明文档并核对所有示例里的'],
   ])('retains the Chinese action in a mixed-language title: %s', async (prompt, title) => {
-    expect((await taskFromHandoff(prompt)).title).toBe(title);
+    const task = await taskFromHandoff(prompt);
+    expect(task.title).toBe(title);
+    expect(displayWidth(task.title)).toBeLessThanOrEqual(48);
   });
 
   it('skips a generic handoff description and names the action in the title', async () => {

@@ -150,7 +150,12 @@ function delegationWorkspace(ctx: RuntimeContext): Pick<ToolContext, 'workspace'
   return { workspace: workspaceScope.primaryRoot, workspaceScope };
 }
 
-const HANDOFF_TITLE_MAX_CODE_POINTS = 24;
+// Slash skill titles also need to fit the compact task label.
+const SKILL_TITLE_MAX_CODE_POINTS = 24;
+const HANDOFF_TITLE_MAX_WIDTH = 48;
+const HANDOFF_WIDE_SYMBOL = /[\u3099-\u309c\u3000-\u303f\u30a0\u30fb\u30fc\u3100-\u312f\u31a0-\u31bf\u3200-\u33ff\ufe10-\ufe19\ufe30-\ufe6b\uff01-\uff60\uffe0-\uffe6]/u;
+const HANDOFF_TRAILING_WORD = /\b(?:the|a|an|to|at|in|on|of|for|from|into|with|and|or)$/iu;
+const HANDOFF_TRAILING_PUNCTUATION = /[\s\p{P}~]+$/u;
 const HANDOFF_FILLER = /^(?:(?:请先|请|麻烦|帮我|帮忙|先|在前台)\s*|(?:please|can you|could you|help me)\b\s*[,，]?\s*)+/i;
 const PATH_PREFIX = String.raw`(?:https?://|[~.]/|[a-z]:\\|/)`;
 const HANDOFF_PATH = new RegExp(
@@ -217,7 +222,7 @@ function outputTitle(action: string, target: string): string {
   for (let start = words.length - 1; start >= 0; start--) {
     if (/^(?:and|or|&)$/i.test(words[start])) continue;
     const candidate = [action, article, ...words.slice(start)].filter(Boolean).join(' ');
-    if (!words[start] || Array.from(candidate).length > HANDOFF_TITLE_MAX_CODE_POINTS) break;
+    if (!words[start] || Array.from(candidate).length > SKILL_TITLE_MAX_CODE_POINTS) break;
     title = candidate;
   }
   return title || fallbackHandoffName();
@@ -257,17 +262,29 @@ function handoffTitle(userText: string, slashSkill?: string): string {
   );
   const direct = slashSkill && body.match(/^(create|make|build|draft|generate|prepare|design|produce|write)\s+(.+)$/i);
   let cleaned = body;
-  if (Array.from(body).length > HANDOFF_TITLE_MAX_CODE_POINTS) {
+  if (slashSkill && Array.from(body).length > SKILL_TITLE_MAX_CODE_POINTS) {
     if (output) cleaned = outputTitle('Create', output[1]);
     else if (direct) cleaned = outputTitle(direct[1], direct[2]);
   }
-  const chars = Array.from(cleaned);
+  // Keep the offset in UTF-16 units for slice and Intl.Segmenter.
+  let end = 0;
+  let width = 0;
+  let points = 0;
+  for (const char of cleaned) {
+    points++;
+    if (slashSkill && points > SKILL_TITLE_MAX_CODE_POINTS) break;
+    width += CJK_CHARACTER.test(char) || HANDOFF_WIDE_SYMBOL.test(char) ? 2 : 1;
+    if (width > HANDOFF_TITLE_MAX_WIDTH) break;
+    end += char.length;
+  }
   let title = cleaned;
-  if (chars.length > HANDOFF_TITLE_MAX_CODE_POINTS) {
-    const prefix = chars.slice(0, HANDOFF_TITLE_MAX_CODE_POINTS).join('');
+  if (end < cleaned.length) {
+    const prefix = cleaned.slice(0, end);
     const clause = prefix.search(/[，、；：,;:][^，、；：,;:]*$/u);
     if (clause > 0) {
+      // Omit the sequencing cue when its paired "then" clause is dropped.
       title = prefix.slice(0, clause);
+      if (/^[,;]\s*then\b/i.test(cleaned.slice(clause))) title = title.replace(/\s+first$/i, '');
     } else if (!LATIN_CHARACTER.test(prefix)) {
       title = prefix;
     } else if (CJK_CHARACTER.test(prefix)) {
@@ -277,15 +294,18 @@ function handoffTitle(userText: string, slashSkill?: string): string {
         ? prefix.slice(0, segment.index)
         : prefix;
     } else {
-      const boundary = chars[HANDOFF_TITLE_MAX_CODE_POINTS] === ' ' ? prefix.length : prefix.lastIndexOf(' ');
+      const boundary = cleaned[end] === ' ' ? prefix.length : prefix.lastIndexOf(' ');
       title = boundary > 0 ? prefix.slice(0, boundary) : '';
     }
   }
-  if (slashSkill) {
-    if (chars.length > HANDOFF_TITLE_MAX_CODE_POINTS) title = title.split(/\s+and\s+/i, 1)[0];
-    title = title.replace(/(?:[\s\p{P}~]|\b(?:and|the|to|of|with|for))+$/iu, '');
+  if (slashSkill && end < cleaned.length) title = title.split(/\s+and\s+/i, 1)[0];
+  title = title.replace(HANDOFF_TRAILING_PUNCTUATION, '');
+  if (slashSkill || end < cleaned.length) {
+    while (HANDOFF_TRAILING_WORD.test(title)) {
+      title = title.replace(HANDOFF_TRAILING_WORD, '').replace(HANDOFF_TRAILING_PUNCTUATION, '');
+    }
   }
-  return title.replace(/[\s\p{P}~]+$/u, '') || fallbackHandoffName();
+  return title || fallbackHandoffName();
 }
 
 /** Feed the delegate normalizer whole action and object words within its word and character limits. */
