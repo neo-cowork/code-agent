@@ -182,7 +182,7 @@ async function connect() {
         headers: () => ({ 'content-type': 'multipart/form-data; boundary=demo' }),
         postDataBuffer: () => bytes, frame: () => ({ page: () => page }) }),
       fetch: async (options: unknown) => {
-        sent(options, bytes);
+        await sent(options, bytes);
 
         return { status: () => 200, dispose: vi.fn() };
       },
@@ -269,12 +269,29 @@ it('binds local only, refuses generic writes, delivers fresh files before indivi
   expect(notificationService.notifyTaskComplete).toHaveBeenCalledWith(
     expect.objectContaining({ summary: expect.stringMatching(/Not sent|未发送/) }), expect.anything());
   flags.rows = 17;
+  await cron.disableJob(job.id);
+  await cron.enableJob(job.id);
+  const resumed = cron.getJob(job.id);
   const second = trigger();
-  orchestrator.handlePermissionResponse((await card()).id, 'allow');
+  const secondCard = await card();
+  cron['isInitialized'] = true;
+  await cron['reconcileJobsFromDatabase']();
+  expect(cron.getJob(job.id)?.action).not.toBe(resumed?.action);
+  orchestrator.handlePermissionResponse(secondCard.id, 'allow');
   expect(await second).toMatchObject({ result: { digest: { summary: expect.stringContaining('17') } } });
   expect(sent).toHaveBeenCalledTimes(1);
   expect(await files()).toHaveLength(2);
   expect(await fs.readFile(path.join(dataDir, file))).toEqual(bytes);
+});
+
+it('reports an already dispatched send even when access is revoked in flight', async () => {
+  sent.mockImplementationOnce(() => routine('revoke', { jobId: job.id }));
+  const result = trigger();
+  orchestrator.handlePermissionResponse((await card()).id, 'allow');
+  const execution = await result;
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(execution?.result).toMatchObject({ digest: { notDone: true, summary: expect.stringMatching(/Sent\.|已发送/) } });
+  expect(cron.getJob(job.id)?.enabled).toBe(false);
 });
 
 it('revokes a pending card and rejects stale responses and re-enable', async () => {

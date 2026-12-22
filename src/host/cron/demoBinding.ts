@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { CronJobDefinition } from '../../shared/contract/cron';
+import { isCronJobRunnable } from '../../shared/utils/cronLoginWallPause';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 
@@ -19,3 +22,12 @@ export const demoActionSchema = z.object({
 
 // Cannot cross JSON IPC. Only the dedicated host route may bind a demonstration.
 export const demoWriter = Symbol('demoWriter');
+
+// Reconciliation deserializes a fresh action, even when the binding is unchanged.
+export function sameRoutine(live: CronJobDefinition | null | undefined, expected: CronJobDefinition) {
+  return !!live && live.id === expected.id && live.action.type === 'demonstration' &&
+    live.enabled === expected.enabled && isCronJobRunnable(live) === isCronJobRunnable(expected) &&
+    live.schedule.type === 'cron' && expected.schedule.type === 'cron' &&
+    live.schedule.expression === expected.schedule.expression && live.schedule.timezone === expected.schedule.timezone &&
+    isDeepStrictEqual(live.action, expected.action);
+}

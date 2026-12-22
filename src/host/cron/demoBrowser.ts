@@ -1,3 +1,4 @@
+import { createLogger } from '../services/infra/logger';
 import { DEMO_OBSERVATION } from '../../shared/constants/timeouts';
 import { getBrowserService } from '../services/infra/browserPool';
 import { withManagedBrowserActivity } from '../services/infra/browser/managedBrowserActivity';
@@ -34,7 +35,7 @@ export async function withPersonalBrowser<T>(startUrl: string,
         const lease = service.getSessionState().lease;
         const ours = lease?.status === 'active' && lease.owner === temporaryOwner;
         temporaryOwner = undefined;
-        if (ours) await service.close().catch(() => undefined);
+        if (ours) await service.close().catch(() => createLogger('CronDemo').warn('Could not close temporary browser'));
       }
     }
   });

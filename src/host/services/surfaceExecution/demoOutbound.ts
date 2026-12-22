@@ -65,6 +65,7 @@ async function describe(bytes: Buffer, type: string, url: URL, step: string) {
 export interface RoutineGuard {
   date: Date;
   suffix: string;
+  deliveries: ('sent' | 'unknown' | 'rejected')[];
   files: { name: string; count: number }[];
   login?: boolean;
   check: () => Promise<boolean>;
@@ -163,10 +164,13 @@ export class DemoOutbound {
       entry.claims.pop();
       return false;
     }
+    const deliveries = this.routine?.deliveries;
+    deliveries?.push('unknown');
     const response = await route.fetch({ maxRedirects: 0, postData: bytes }).catch(() => undefined);
     const status = response?.status() ?? 0;
     // A 3xx acknowledges this POST only. Never follow it with the user's bytes.
     claim.result = status >= 200 && status < 400 ? 'sent' : status >= 400 && status < 500 ? 'rejected' : 'unknown';
+    if (deliveries) deliveries[deliveries.length - 1] = claim.result;
     if (status >= 300 && status < 400) entry.redirected = true;
     logger.info(claim.result + ' ' + trace + ' status=' + status);
     try {

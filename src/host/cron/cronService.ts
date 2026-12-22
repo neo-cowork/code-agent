@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { Cron } from 'croner';
-import { demoWriter } from './demoBinding';
+import { demoWriter, sameRoutine } from './demoBinding';
 import { cancelRoutine, checkDemoUpdate, lostAccess } from './demoAuthority';
 import { v4 as uuidv4 } from 'uuid';
 import { exec } from 'child_process';
@@ -396,7 +396,7 @@ export class CronService implements Disposable {
 
     const digestEffect = await prepareMailboxDigestOnSave(existingJob.definition, updatedJob);
 
-    if (action.type === 'demonstration' && this.jobs.get(jobId) !== existingJob) throw new Error('DEMO_CHANGED');
+    if (action.type === 'demonstration' && !sameRoutine(this.jobs.get(jobId)?.definition, existingJob.definition)) throw new Error('DEMO_CHANGED');
     // Stop existing cron instance
     if (existingJob.cronInstance) {
       existingJob.cronInstance.stop();
@@ -761,7 +761,7 @@ export class CronService implements Disposable {
       // every 任务窗口最长 15min，cron 表达式窗口最长 30s。
       // 不能拿这个闭包里注册时的旧 definition——等待期间被停用/删除/编辑过的任务
       // 照跑旧定义会产生模型费用、改过的 prompt 不生效（R2 审查 Important-3）。
-      if (definition.action.type === 'demonstration' && this.jobs.get(id)?.definition.action !== definition.action) return;
+      if (definition.action.type === 'demonstration' && !sameRoutine(this.jobs.get(id)?.definition, definition)) return;
       await this.runScheduledJob(id);
     };
 

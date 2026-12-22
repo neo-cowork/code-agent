@@ -49,6 +49,7 @@ export async function checkDemoUpdate(job: CronJobDefinition, updates: Partial<C
   if (!updates.enabled) cancelRoutine(job.id);
   else {
     if (await lostAccess(job.action)) throw new Error('DEMO_UNAVAILABLE');
-    updates.action = { ...job.action, stop: undefined };
+    const { stop: _stop, ...resumed } = job.action;
+    updates.action = resumed;
   }
 }

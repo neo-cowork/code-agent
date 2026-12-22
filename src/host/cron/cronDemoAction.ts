@@ -16,7 +16,7 @@ import { demoInputs, replayDemo } from '../services/surfaceExecution/demoTrial';
 import type { RoutineGuard } from '../services/surfaceExecution/demoOutbound';
 import { withPersonalBrowser } from './demoBrowser';
 import { bindings, lostAccess, watchRoutine } from './demoAuthority';
-import { demoWriter } from './demoBinding';
+import { demoWriter, sameRoutine } from './demoBinding';
 import { createCronAgentSession } from './cronAgentSession';
 import { appendCronAgentExpertThreadReceipt } from './cronAgentExpertThreadReceipt';
 
@@ -37,11 +37,14 @@ export async function executeDemo(host: CronService, job: CronJobDefinition, act
   const cancel = () => { stopped = true; demoRuns.stop(session.id); };
   const current = () => {
     const live = host.getJob(job.id);
-    return !stopped && live?.action === action && isCronJobRunnable(live);
+    return !stopped && sameRoutine(live, job) && isCronJobRunnable(live);
   };
   async function check() {
     if (!current()) return false;
-    const lost = await lostAccess(action).catch(() => 'disabled' as const);
+    const lost = await lostAccess(action).catch(() => {
+      logger.warn('Authority check failed for job=' + job.id);
+      return 'disabled' as const;
+    });
     if (lost && current()) {
       reason = lost;
       cancel();
@@ -49,7 +52,7 @@ export async function executeDemo(host: CronService, job: CronJobDefinition, act
     return current();
   }
   const guard: RoutineGuard = {
-    date, check, files: [], suffix: '',
+    date, check, files: [], deliveries: [], suffix: '',
     blocked: () => isExternalSendingBlockedForRole(action.roleId),
   };
   let summary = '';
@@ -80,19 +83,19 @@ export async function executeDemo(host: CronService, job: CronJobDefinition, act
           });
         });
       done = state.status === 'completed' && guard.files.some(f => f.count > 0);
-      summary = state.delivery === 'unknown' ? c.unknown : state.delivery === 'sent' ? c.sent :
-        state.status === 'denied' || state.delivery === 'rejected' ? c.refused : state.status === 'failed' ? c.failed : '';
+      summary = state.status === 'denied' ? c.refused : state.status === 'failed' && !state.delivery ? c.failed : '';
     }
   } catch (error) {
     const code = error instanceof Error ? error.message : '';
     summary = code === 'DEMO_DUPLICATE' ? c.duplicate : code === 'DEMO_BUSY' ? c.busy : c.failed;
     if (code === 'DEMO_CHANGED') await check();
+    if (summary === c.failed) logger.warn('Replay failed for job=' + job.id);
   } finally {
     release?.();
     takeUnattendedApprovalDenials(session.id);
     takeUnattendedApprovalTimeout(session.id);
   }
-  if (reason && host.getJob(job.id)?.action === action) {
+  if (reason && sameRoutine(host.getJob(job.id), job)) {
     await host.updateJob(job.id, { enabled: false, action: { ...action, stop: reason } }, undefined, demoWriter);
   }
   const live = host.getJob(job.id);
@@ -101,7 +104,9 @@ export async function executeDemo(host: CronService, job: CronJobDefinition, act
     const stop = reason ?? (live?.action.type === 'demonstration' ? live.action.stop : undefined);
     summary = stop ? c[stop] : c.stopped;
   } else if (guard.login) summary = c.login;
-  summary = [...guard.files.map(f => c.ready(f.name, f.count)), summary].filter(Boolean).join(' ') || c.missing;
+  // Once a request has left the browser, revocation cannot undo it.
+  const outcomes = guard.deliveries.map(result => result === 'sent' ? c.sent : result === 'unknown' ? c.unknown : c.refused);
+  summary = [...guard.files.map(f => c.ready(f.name, f.count)), ...outcomes, summary].filter(Boolean).join(' ') || c.missing;
   await getSessionManager().addMessageToSession(session.id, {
     id: crypto.randomUUID(), role: 'assistant', source: 'automation', content: summary, timestamp: Date.now(),
   });

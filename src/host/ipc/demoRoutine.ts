@@ -2,7 +2,7 @@ import { Cron } from 'croner';
 import { basename } from 'node:path';
 import type { RoutinePreview } from '../../shared/contract/demoRun';
 import type { DemonstrationAction } from '../../shared/contract/cron';
-import { demoActionSchema, demoWriter } from '../cron/demoBinding';
+import { demoActionSchema, demoWriter, sameRoutine } from '../cron/demoBinding';
 import { bindings, lostAccess } from '../cron/demoAuthority';
 import { getCronService } from '../cron/cronService';
 import { getSessionManager } from '../services/infra/sessionManager';
@@ -71,7 +71,7 @@ export async function routineRequest(payload: unknown, getUrl: (id: string) => s
     name: skill.summary, action, runsOn: 'local' as const, maxRetries: 0, enabled: true,
     scheduleType: 'cron' as const, schedule: { type: 'cron' as const, expression, timezone },
   };
-  if (target && service.getJob(target.id)?.action !== target.action) throw new Error('DEMO_CHANGED');
+  if (target && !sameRoutine(service.getJob(target.id), target)) throw new Error('DEMO_CHANGED');
   return target ? service.updateJob(target.id, definition, undefined, demoWriter)
     : service.createJob(definition, undefined, demoWriter);
 }
