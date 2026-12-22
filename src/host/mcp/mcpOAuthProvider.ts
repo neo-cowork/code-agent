@@ -39,9 +39,12 @@ interface RegistrationAttempt {
   previous: string;
   tokens: string | undefined;
   client?: OAuthClientInformationMixed;
+  /** Listener still waiting for this attempt's callback; cleared once it settles. */
+  flowId?: string;
 }
 
-// A transport retry can join the same listener while consent is still pending.
+// A transport retry can join the same listener while consent is still pending. Holds only
+// attempts whose new client is already stored: a failed registration must not block the retry.
 const pendingRegistrations = new Map<string, RegistrationAttempt>();
 
 export interface McpOAuthProviderOptions {
@@ -175,9 +178,10 @@ export class McpOAuthProvider implements OAuthClientProvider {
     this.replacement = attempt;
     const callback = coordinator.waitForCallback?.(flow.flowId);
     if (!callback) return;
-    pendingRegistrations.set(flow.flowId, attempt);
+    attempt.flowId = flow.flowId;
     const restore = () => {
-      pendingRegistrations.delete(flow.flowId);
+      attempt.flowId = undefined;
+      if (pendingRegistrations.get(flow.flowId) === attempt) pendingRegistrations.delete(flow.flowId);
       this.restoreRegistration(attempt);
     };
     // Even a successful callback can fail at token exchange. Keep the replacement
@@ -267,6 +271,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
     }
     this.secureStorage.set(attempt.key, next);
     if (tokens !== undefined) this.secureStorage.delete(tokensKey);
+    if (attempt.flowId) pendingRegistrations.set(attempt.flowId, attempt);
   }
 
   redirectToAuthorization(authorizationUrl: URL): void | Promise<void> {

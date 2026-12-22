@@ -144,6 +144,37 @@ describe('exact OAuth callback registration', () => {
     expect(JSON.parse(storage.get(clientKey) ?? '{}').client_id).toBe('fake-client');
   });
 
+  it.each(['busy', 'legacy'])('lets a new transport replace a %s registration after the first registration attempt failed', async kind => {
+    await seed(kind === 'legacy' ? legacy : await occupy(), kind === 'legacy');
+    const old = credentials();
+    server.failTokenEndpoint = true;
+    server.rejectRegistration({ status: 503, body: 'Service Unavailable' });
+    const first = setup();
+    await expect(first.run()).rejects.toThrow();
+    expect(server.registerCount).toBe(2);
+    expect(coordinator.getFlowForServerIdentity(identity)).toBeDefined();
+    expect(credentials()).toEqual(old);
+
+    server.rejectRegistration();
+    let callback: Promise<McpOAuthCallbackResult> | undefined;
+    const retry = createOAuthProviderForServer({
+      name: 'local', type: 'http-streamable', serverUrl: server.url, enabled: true, auth: 'oauth',
+    }, identity, coordinator, {
+      onAuthorizationStarted: pending => {
+        callback = pending;
+        void pending.catch(() => {});
+      },
+    });
+    await expect(auth(retry, { serverUrl: server.url })).resolves.toBe('REDIRECT');
+    expect(server.registerCount).toBe(3);
+    expect(server.registeredRedirectUris[2]).toEqual(server.authorizeRedirectUris);
+    expect(server.authorizeClientIds).toHaveLength(1);
+    expect(server.authorizeClientIds).not.toContain(JSON.parse(old[0] ?? '{}').client_id);
+    coordinator.cancelFlowForServerIdentity(identity);
+    await expect(callback).rejects.toThrow(/cancelled/);
+    expect(credentials()).toEqual(old);
+  });
+
   it.each(['busy', 'legacy'])('uses the invalid_grant retry to replace a %s registration', async kind => {
     await seed(kind === 'legacy' ? legacy : await occupy(), true);
     storage.set(tokenKey, JSON.stringify({ ...JSON.parse(storage.get(tokenKey) ?? '{}'), refresh_token: 'revoked' }));
