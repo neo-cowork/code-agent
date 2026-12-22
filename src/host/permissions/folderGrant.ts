@@ -1,10 +1,11 @@
 // 关在沙盒里的普通命令直接跑、不问；要联网的在每个文件夹问一次，可以「始终允许」。
 // 存到工作文件夹之外也按文件夹记。删除和往外发不在承诺里，仍逐次问；
 // 命令想写到文件夹外，走原有的沙盒扩权卡。
+import * as os from 'node:os';
 import path from 'node:path';
 import { isKnownToolPath, resolveSandboxNetworkPolicy } from '../sandbox/networkPolicy';
 import { resolveOsSandboxDecision, type OsSandboxPermissionMode } from '../sandbox/osSandboxPolicy';
-import { isForbiddenWriteNameUnderRoot } from '../sandbox/sensitivePaths';
+import { isForbiddenWriteNameUnderRoot, isSensitiveCredentialPath } from '../sandbox/sensitivePaths';
 import { containWriteFenceWorkspaceRoot, isGuardedProjectWrite, isOsWriteFenceAvailable } from '../sandbox/writeFence';
 import { resolveCanonicalRunPath } from '../runtime/runContext';
 import { isPathWithinRoot } from '../runtime/workspaceScope';
@@ -174,16 +175,78 @@ export function commandFolder(command: unknown, input: {
   return ['high', 'critical'].includes(validateCommand(shell).riskLevel) ? undefined : root;
 }
 
-/** 存到工作文件夹之外时，可以长期允许的目标文件夹。主目录本身、数据目录和钩子/凭据类文件名不给。 */
+function systemTempRoots(): string[] {
+  const candidates = [os.tmpdir()];
+  if (process.platform !== 'win32') {
+    candidates.push('/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp');
+  }
+  const roots = new Set<string>();
+  for (const dir of candidates) {
+    try {
+      roots.add(resolveCanonicalRunPath(dir));
+    } catch {
+      roots.add(path.resolve(dir));
+    }
+  }
+  return [...roots];
+}
+
+function isOutsideWorkspaceSystemTempFolder(folder: string, workingDirectory: string): boolean {
+  let canonicalCwd: string;
+  try {
+    canonicalCwd = resolveCanonicalRunPath(workingDirectory);
+  } catch {
+    canonicalCwd = path.resolve(workingDirectory);
+  }
+  for (const tempRoot of systemTempRoots()) {
+    if (isPathWithinRoot(folder, tempRoot) && !isPathWithinRoot(canonicalCwd, tempRoot)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 存到工作文件夹之外时，可以长期允许的目标文件夹。主目录本身、系统临时目录、数据目录和钩子/凭据类文件名不给。 */
 export function saveFolder(filePath: unknown, workingDirectory: string): string | undefined {
   if (typeof filePath !== 'string' || !filePath) return undefined;
   try {
     const target = resolveCanonicalRunPath(path.resolve(workingDirectory, filePath));
     const folder = containWriteFenceWorkspaceRoot(path.dirname(target));
-    // 隐藏目录（.git、.husky、.ssh…）和 Library 里的东西以后会被自动执行或当配置读，逐次问。
+    // 隐藏目录（.git、.husky、.ssh…）、Library 和系统临时目录（/tmp/...）不发跨会话永久文件夹授权，逐次问。
     if (!folder || target.split(path.sep).some((part) => part.startsWith('.') || part === 'Library')) return undefined;
+    if (isOutsideWorkspaceSystemTempFolder(folder, workingDirectory)) return undefined;
     return isForbiddenWriteNameUnderRoot(target, folder) || isGuardedProjectWrite(target, workingDirectory, folder) ? undefined : folder;
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Resolve a canonical in-workspace HTML path for run-scoped `validate_html_in_app` grants.
+ * Returns null for inline HTML, outside-workspace paths, symlink escapes, or sensitive paths.
+ */
+export function resolveInWorkspaceHtmlValidationTarget(
+  toolName: string,
+  params: Record<string, unknown>,
+  cwd: string,
+  workspaceRoot: string | undefined,
+): string | null {
+  if (toolName !== 'validate_html_in_app') return null;
+  const rawPath = typeof params.htmlPath === 'string' ? params.htmlPath.trim() : '';
+  if (!rawPath || !workspaceRoot) return null;
+  try {
+    const lexicalWorkspace = path.resolve(workspaceRoot);
+    const canonicalWorkspace = resolveCanonicalRunPath(lexicalWorkspace);
+    const candidate = path.resolve(cwd, rawPath);
+    if (!isPathWithinRoot(candidate, lexicalWorkspace)) return null;
+    const resolved = resolveCanonicalRunPath(candidate);
+    if (!isPathWithinRoot(resolved, canonicalWorkspace)) return null;
+    const canonicalHome = resolveCanonicalRunPath(os.homedir());
+    if (isSensitiveCredentialPath(resolved, { homeDir: canonicalHome, projectRoot: canonicalWorkspace })) {
+      return null;
+    }
+    return resolved;
+  } catch {
+    return null;
   }
 }

@@ -1156,6 +1156,7 @@ export class AgentOrchestrator {
         }
       }
     } finally {
+      this.permissions.drainPendingPermissions('deny', { skipBackgroundLanes: options?.runRegistration !== 'auxiliary' });
       // N-PERM-POLICYVERSION：run 终点丢权限快照（begin 在角色档写入之后、try 体内，
       // 与这里严格配对；begin 未执行的异常路径 endRunPolicy 是 no-op）。
       if (!runCompletedNormally && sessionId && options?.runRegistration !== 'auxiliary') {
@@ -1164,9 +1165,7 @@ export class AgentOrchestrator {
       if (!runCompletedNormally && sessionId) releaseRunGrantScope(sessionId, nativeRunId);
       endRunPolicy(nativeRunId);
       // 只钳这一轮：下一轮换成别的专家（或回到主会话）时回到会话自己的档。
-      if (rolePresetSessionId) {
-        getPermissionModeManager().clearRolePresetSession(rolePresetSessionId);
-      }
+      if (rolePresetSessionId) getPermissionModeManager().clearRolePresetSession(rolePresetSessionId);
       if (registeredRun && this.runRegistry?.hasDurableOwner(nativeRunId)) {
         await finalizeOrParkDurableRun({
           registry: this.runRegistry, runId: nativeRunId, handle: registeredRun, sessionId,

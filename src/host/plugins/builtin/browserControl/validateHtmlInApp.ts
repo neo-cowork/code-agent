@@ -4,7 +4,7 @@
 // LLM 工具壳：调用 inAppValidationService 驱动 renderer panel 跑一段交互脚本。
 // ============================================================================
 
-import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import type {
@@ -31,6 +31,20 @@ const VALID_ACTION_TYPES = new Set([
   'press',
   'wait',
 ]);
+
+// Track the most recent validation fingerprint per run to stop redundant identical re-runs
+// when the HTML file on disk has not changed since the previous validation attempt.
+const lastValidationByRun = new Map<string, { fingerprint: string; summary: string }>();
+
+function validationRunKey(ctx: ToolContext): string | undefined {
+  const session = ctx.sessionId || '';
+  const run = ctx.runId || '';
+  return session || run ? `${session}::${run}` : undefined;
+}
+
+export function resetValidateHtmlLoopGuardForTests(): void {
+  lastValidationByRun.clear();
+}
 
 function isStringArrayField(v: unknown): v is BrowserInteractionStep[] {
   return Array.isArray(v);
@@ -92,6 +106,33 @@ export async function executeValidateHtmlInApp(
     return { ok: false, error: stepsValidation.error, code: 'INVALID_ARGS' };
   }
 
+  // Stop no-progress identical repeat calls before requesting approval again.
+  const runKey = validationRunKey(ctx);
+  let validationFingerprint: string | undefined;
+  if (runKey && htmlPath) {
+    try {
+      const info = await stat(htmlPath);
+      validationFingerprint = JSON.stringify({
+        htmlPath: path.resolve(htmlPath),
+        mtimeMs: Math.trunc(info.mtimeMs),
+        size: info.size,
+        steps: stepsValidation.steps,
+      });
+      const prev = lastValidationByRun.get(runKey);
+      if (prev?.fingerprint === validationFingerprint) {
+        return {
+          ok: false,
+          error:
+            `Duplicate validation skipped: "${path.basename(htmlPath)}" has not been modified since the exact same validation just ran. ` +
+            `Previous result: ${prev.summary}. Fix the HTML file before re-validating, or proceed to deliver if validation already passed.`,
+          code: 'DUPLICATE_VALIDATION',
+        };
+      }
+    } catch {
+      // Missing/unreadable path is handled after permission check as before.
+    }
+  }
+
   const permit = await canUseTool(schema.name, args);
   if (!permit.allow) {
     return { ok: false, error: `permission denied: ${permit.reason}`, code: 'PERMISSION_DENIED' };
@@ -122,9 +163,13 @@ export async function executeValidateHtmlInApp(
     const results = await runInAppValidation(html, stepsValidation.steps, timeoutMs);
     onProgress?.({ stage: 'completing', percent: 100 });
     const passedAll = results.every((r) => r.passed);
+    const output = formatResults(results);
+    if (runKey && validationFingerprint) {
+      lastValidationByRun.set(runKey, { fingerprint: validationFingerprint, summary: output.split('\n')[0] ?? '' });
+    }
     return {
       ok: true,
-      output: formatResults(results),
+      output,
       ...(passedAll ? {} : { warnings: results.filter((r) => !r.passed).flatMap((r) => r.failures) }),
     };
   } catch (error) {
@@ -132,7 +177,14 @@ export async function executeValidateHtmlInApp(
     // 环境不具备和「验证跑了但没过」是两回事：给个专门的码，模型看到后可以直接说明
     // 并继续答，不必反复重试一个这台机器上永远起不来的面板。
     if (message === IN_APP_VALIDATION_UNAVAILABLE) {
-      return runHeadlessValidation(html, htmlPath, stepsValidation.steps, timeoutMs, onProgress);
+      const headlessResult = await runHeadlessValidation(html, htmlPath, stepsValidation.steps, timeoutMs, onProgress);
+      if (runKey && validationFingerprint && headlessResult.ok) {
+        lastValidationByRun.set(runKey, {
+          fingerprint: validationFingerprint,
+          summary: headlessResult.output.split('\n')[0] ?? '',
+        });
+      }
+      return headlessResult;
     }
     return { ok: false, error: `in-app validation failed: ${message}`, code: 'DOMAIN_ERROR' };
   }

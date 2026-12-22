@@ -36,7 +36,7 @@ import {
 } from '../permissions/cuaSensitiveStep';
 import { resolveBrowserSessionGrant, stripBrowserGrantFields } from '../permissions/browserSessionGrant';
 import { commandGrantKey, commandGrantTarget } from '../permissions/commandGrantTarget';
-import { commandFolder, saveFolder } from '../permissions/folderGrant';
+import { commandFolder, resolveInWorkspaceHtmlValidationTarget, saveFolder } from '../permissions/folderGrant';
 import { resolveSandboxNetworkPolicy } from '../sandbox/networkPolicy';
 import { isLocalConnectorCreate, isNativeReadOnlyConnectorTool } from '../permissions/connectorToolAccess';
 import { CONNECTOR_EXTERNAL_WRITE_RULE } from './connectorTokenWrite';
@@ -2133,7 +2133,7 @@ export class ToolExecutor {
       const browserSessionGrant = await resolveBrowserSessionGrant(executionToolName, params, context);
       const standingGrantTarget = isExternalSideEffectTool(executionToolName)
         ? extractStandingGrantTarget(executionToolName, params)
-        : null;
+        : resolveInWorkspaceHtmlValidationTarget(executionToolName, params, this.executionCwd, this.writeWorkspaceRoot);
       // cua-driver 原生工具的按应用授权目标（N-COMPUTERUSE-CUADRIVER-APPGRANT）：host 侧
       // 解析（绝不采信模型自报），解析不出目标时 fail-closed——不碰驱动，给模型出路。
       const cuaApp = await resolveCuaAppTarget(executionToolName, params);
@@ -2377,6 +2377,7 @@ export class ToolExecutor {
           : params;
         confirmationPreview = gate.buildPreview(executionToolName, previewArgs, {
           workspaceRoot: this.runtimeWorkspace,
+          sessionId: effectiveSessionId,
           delegationTargetTitle: executionToolName === 'delegate_session'
             ? resolveDelegationApprovalTarget(params, effectiveSessionId) : undefined,
         });

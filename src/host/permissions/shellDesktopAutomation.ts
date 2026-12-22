@@ -57,6 +57,46 @@ export function classifyShellDesktopAutomation(
   return null;
 }
 
+export interface UserBrowserTabAccessMatch {
+  semantic: 'user-browser-tab-automation';
+  browser: string;
+}
+
+const DESKTOP_BROWSER_APP_NAME = String.raw`Google Chrome|Google Chrome Canary|Chromium|Safari|Safari Technology Preview|Microsoft Edge|Arc|Brave Browser|Firefox|Opera|Vivaldi`;
+
+const APPLESCRIPT_USER_BROWSER_RE = new RegExp(
+  String.raw`\btell\s+(?:app(?:lication)?\s+)?["']?(${DESKTOP_BROWSER_APP_NAME})["']?`,
+  'i',
+);
+const APPLESCRIPT_BROWSER_TAB_OP_RE = /\b(?:active\s+tab|current\s+tab|front\s+window|front\s+document|tabs?\s+of|execute\s+javascript|do\s+javascript|(?:url|title|source)\s+of\b)/i;
+
+const JXA_USER_BROWSER_RE = new RegExp(
+  String.raw`\bApplication\s*\(\s*["'](${DESKTOP_BROWSER_APP_NAME})["']\s*\)`,
+  'i',
+);
+const JXA_BROWSER_TAB_OP_RE = /\b(?:activeTab|currentTab|windows\s*\[|tabs\s*\[|execute\s*\(|doJavascript|doJavaScript)\b/i;
+
+/**
+ * Detect shell/AppleScript/JXA commands that inspect or inject JavaScript into the user's
+ * foreground desktop browser tabs (e.g. `osascript -e 'tell application "Google Chrome" to
+ * execute javascript ... in active tab of front window'`). Verifying local generated webpages
+ * must use the isolated in-app validator or managed headless browser, never the user's live tabs.
+ */
+export function classifyUserBrowserTabAccess(
+  command: unknown,
+): UserBrowserTabAccessMatch | null {
+  if (typeof command !== 'string' || command.trim() === '') return null;
+  const appleScriptMatch = APPLESCRIPT_USER_BROWSER_RE.exec(command);
+  if (appleScriptMatch && APPLESCRIPT_BROWSER_TAB_OP_RE.test(command)) {
+    return { semantic: 'user-browser-tab-automation', browser: appleScriptMatch[1] };
+  }
+  const jxaMatch = JXA_USER_BROWSER_RE.exec(command);
+  if (jxaMatch && JXA_BROWSER_TAB_OP_RE.test(command)) {
+    return { semantic: 'user-browser-tab-automation', browser: jxaMatch[1] };
+  }
+  return null;
+}
+
 /** Recognize the AppleScript runner in shell text without running it. */
 export function containsAppleScriptCommand(command: string): boolean {
   return /(?:^|[\s;&|(`/])osa(?:script)\b/.test(command);

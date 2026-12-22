@@ -197,6 +197,30 @@ export function buildPermissionRequest(
         },
       };
 
+    case 'validate_html_in_app': {
+      const htmlPath = typeof params.htmlPath === 'string' && params.htmlPath.trim()
+        ? params.htmlPath.trim()
+        : undefined;
+      const stepCount = Array.isArray(params.steps) ? params.steps.length : 0;
+      const targetName = htmlPath ? nodePath.basename(htmlPath) : 'HTML';
+      return {
+        type: 'command',
+        tool: tool.name,
+        details: {
+          ...params,
+          ...(htmlPath ? { path: htmlPath } : {}),
+          action: 'validate_html_in_app',
+          stepCount,
+          ...sourceAttribution(htmlPath),
+        },
+        reason: `在应用内隔离预览框验证 ${targetName}（共 ${stepCount} 步交互检查）`,
+        boundary: {
+          id: getFileBoundaryId(context, htmlPath, false, tool.name),
+          reason: '在应用内隔离预览中只读加载网页并验证交互。',
+        },
+      };
+    }
+
     default: {
       // 连接器写回与 http_request 令牌写共用 connector.external_write 边界（构造见 connectorTokenWrite.ts）。
       const connectorRequest = connectorWritePermissionRequest(tool, params);

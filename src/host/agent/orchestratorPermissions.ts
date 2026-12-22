@@ -367,6 +367,14 @@ export class OrchestratorPermissionIsland {
    * 本 run 自己的（无 runId/agentId 身份）请求；后台任务/子代理 lane 的审批带着自己的
    * run 身份，消费它的那条 run 还活着，不能因为前台 run 结束就被机器拒绝。
    */
+  private retractNeedsInputSafe(requestId: string): void {
+    try {
+      notificationService.retractNeedsInput(requestId);
+    } catch (err) {
+      logger.warn('Pending approval notification retract failed', { requestId, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
   drainPendingPermissions(response: PermissionResponse = 'deny', options?: { skipBackgroundLanes?: boolean }): void {
     if (this.pendingPermissions.size === 0) return;
     const skipBackgroundLanes = options?.skipBackgroundLanes === true;
@@ -404,6 +412,7 @@ export class OrchestratorPermissionIsland {
           data: { ...entry.request, resolved: true },
         });
       } catch (err) {
+        this.retractNeedsInputSafe(id);
         logger.warn('Drained permission event could not be emitted; resolving cancelled anyway', err);
       }
       // 取消/新消息统一解除 ≠ 用户拒绝（N-PERMTRACE）。
@@ -445,6 +454,7 @@ export class OrchestratorPermissionIsland {
         data: { ...entry.request, resolved: true },
       });
     } catch (err) {
+      this.retractNeedsInputSafe(id);
       logger.warn('Cancelled permission event could not be emitted; resolving cancelled anyway', err);
     }
     entry.resolve('deny', 'cancelled', undefined, undefined, undefined, options?.withdrawal === 'env-blocked-sibling');
@@ -473,6 +483,7 @@ export class OrchestratorPermissionIsland {
           data: { ...entry.request, resolved: true, decision: 'superseded' },
         });
       } catch (error) {
+        this.retractNeedsInputSafe(id);
         logger.warn('Superseded permission event could not be emitted; resolving cancelled anyway', error);
       }
       entry.resolve('deny', 'cancelled', undefined, undefined, 'superseded');
@@ -737,6 +748,7 @@ export class OrchestratorPermissionIsland {
             data: { ...fullRequest, resolved: true, decision: 'timeout' },
           });
         } catch (error) {
+          this.retractNeedsInputSafe(fullRequest.id);
           // 事件发不出去也必须把 Promise 解除：否则这条 run 照样永久挂着，
           // 正是这个 watchdog 本来要根治的病。
           safeWarn('Permission timeout event could not be emitted; resolving fail-closed anyway', error);

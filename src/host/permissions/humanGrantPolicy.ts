@@ -42,7 +42,7 @@ function learnsCommandPrefix(command: unknown): boolean {
 export function canAlwaysAllow(request: PermissionRequest): boolean {
   const { tool, details, type } = request;
   // 会话任务清单借用文件写入审批类型，不能由此获得跨会话授权。
-  if (tool === 'task_create' || tool === 'task_update') return false;
+  if (tool === 'task_create' || tool === 'task_update' || tool === 'TaskManager') return false;
   if (request.handback === true || details.sensitiveStep
     || request.reasonCode === PermissionRequestReason.SensitiveStepHandback) return false;
   // host 已核过：除「写到文件夹外」和通用高危预估外没有别的强制确认。
@@ -120,6 +120,22 @@ export function recordHumanGrant(
   }
   const identity = connectorToolGrantIdentity(request.tool, request.details?.standingGrantTarget ?? null);
   if (!identity) return;
+  // In-app isolated HTML validation: once the user explicitly approves validating a specific
+  // in-workspace HTML file, remember it for the remainder of the current run only (never permanent,
+  // never outside workspace) so repeated validation passes on the same file do not nag the user.
+  if (
+    request.tool === 'validate_html_in_app'
+    && response === 'allow'
+    && request.forceConfirm !== true
+    && request.sessionId
+    && identity.target
+  ) {
+    const scope = resolveOrBindRunGrantScopeForRequest(request);
+    if (scope) {
+      mintToolRunGrant(request.sessionId, identity.tool, identity.target, now, scope);
+    }
+    return;
+  }
   const app = request.details?.targetApp;
   const cuaBundleBound = Boolean(app && isCuaBundleTarget(request.tool, app));
   if (response === 'allow_session' && request.sessionId) {
