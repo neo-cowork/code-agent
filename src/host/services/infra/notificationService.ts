@@ -700,6 +700,8 @@ class NotificationService implements Disposable {
     }
 
     const failed = data.succeeded === false;
+    const name = !failed && !incomplete && data.subTaskName?.trim();
+    const helperSuffix = name ? sanitizeNotificationText(`·${name}`, 118, { omitIds: true }) : undefined;
     let shell = en ? (failed ? 'Task failed' : 'Task completed') : (failed ? '任务失败' : '任务完成');
     if (data.code === BACKGROUND_TASK_CANCELLED) {
       shell = en ? 'Task stopped' : '任务已停止';
@@ -708,17 +710,14 @@ class NotificationService implements Disposable {
     } else if (data.incomplete) {
       shell = getDeleteIncompleteText(locale).title;
     }
-    const name = !failed && data.subTaskName?.trim();
-    const base = `${shell} - ${localizeCronSessionTitle(sessionTitle, locale)}`;
-    const helperSuffix = name ? sanitizeNotificationText(`·${name}`, 118, { omitIds: true }) : undefined;
-    const title = incomplete?.title ?? (helperSuffix ? fitNotificationTitle(base + helperSuffix, 120, helperSuffix) : base);
+    const title = incomplete?.title ?? `${shell} - ${localizeCronSessionTitle(sessionTitle, locale)}`;
     this.enqueueBudgeted({
       intent,
       urgent: options?.urgent,
       budgetExempt: intent === 'task_complete' && options?.userInitiated === true,
       type: intent,
       sessionId: data.sessionId,
-      title,
+      title: helperSuffix ? fitNotificationTitle(title + helperSuffix, 120, helperSuffix) : title,
       ...(helperSuffix ? { helperSuffix } : {}),
       body: body.trim(),
       delivery: {
