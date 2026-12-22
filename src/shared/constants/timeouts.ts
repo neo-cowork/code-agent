@@ -912,6 +912,7 @@ export const BROWSER_HOST_TIMEOUTS = {
   job: 120_000,
   interactionExpect: 5000,
   interactionSettle: 200,
+  canvasPaint: 1_500,
   cancelGrace: 2_000,
   terminateGrace: 1_000,
 } as const;

@@ -4,7 +4,7 @@ import { constants } from 'node:fs';
 import { copyFile, mkdir, readFile, rm } from 'node:fs/promises';
 import { basename, join, extname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { Download, Page, Route } from 'playwright';
+import type { Browser, BrowserContext, Download, Page, Route } from 'playwright';
 import { DEMO_TRIAL } from '../../../shared/constants/timeouts';
 import type { DemoDraft, DemoRow, DemoTrial, TrialStep } from '../../../shared/contract/demoDraft';
 import { createLogger } from '../infra/logger';
@@ -13,8 +13,8 @@ import { probeDemoTarget } from './demoTarget';
 const logger = createLogger('DemoTrial');
 const timeout = DEMO_TRIAL.responseMs;
 
-function lastWeek() {
-  const monday = new Date();
+export function lastWeek(date = new Date()) {
+  const monday = new Date(date);
   monday.setHours(12, 0, 0, 0);
   monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7 - 7);
   return [0, 6].map(offset => {
@@ -45,15 +45,16 @@ async function fileRows(file: Download, dir: string, step: number) {
   return utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1, blankrows: false }).length - 1;
 }
 
-async function deliver(file: Download, dir: string, step: number, workspace: string) {
-  const name = file.suggestedFilename();
+async function deliver(file: Download, dir: string, step: number, workspace: string, suffix?: string) {
+  const original = file.suggestedFilename();
+  const name = suffix ? original.slice(0, -extname(original).length) + ' ' + suffix + extname(original) : original;
   if (name !== basename(name) || /[\\:]/.test(name)) throw new Error('DEMO_FILE');
   const ext = extname(name);
   for (let i = 1; ; i++) {
     const target = i === 1 ? name : name.slice(0, -ext.length) + ' (' + i + ')' + ext;
     try {
       await copyFile(join(dir, String(step) + ext.toLowerCase()), join(workspace, target), constants.COPYFILE_EXCL);
-      return;
+      return target;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
@@ -73,8 +74,8 @@ async function until(test: () => boolean | Promise<boolean>, gate?: DemoOutbound
   return false;
 }
 
-export function demoInputs(draft: DemoDraft, values: string[][]) {
-  const week = lastWeek();
+export function demoInputs(draft: DemoDraft, values: string[][], date?: Date) {
+  const week = lastWeek(date);
   return draft.steps.map<string[]>(({ value }, i) => {
     if (!value) return [];
     if (value.source === 'ask') return values[i];
@@ -83,23 +84,30 @@ export function demoInputs(draft: DemoDraft, values: string[][]) {
   });
 }
 
-export async function replayDemo(active: Page, draft: DemoDraft, dir: string, values: string[][],
+type RoutineSource = {
+  browser: Browser;
+  startUrl: string;
+  storageState: Awaited<ReturnType<BrowserContext['storageState']>>;
+};
+
+export async function replayDemo(active: Page | RoutineSource, draft: DemoDraft, dir: string, values: string[][],
   current: () => boolean, progress: (step: number) => void, allowed: (url: string) => boolean, gate?: DemoOutbound): Promise<DemoTrial> {
   const result: DemoTrial = { passed: false, results: [], intercepted: 0 };
-  const inputs = demoInputs(draft, values);
+  const inputs = demoInputs(draft, values, gate?.routine?.date);
   if (draft.steps.some(({ kind, targets }, i) => kind === 'field' &&
       (!Array.isArray(inputs[i]) || inputs[i].length !== targets.length ||
        inputs[i].some(v => typeof v !== 'string' || !v.trim())))) return { ...result, error: 'DEMO_VALUES' };
 
   // Keep timers, connections, storage and popup lifetimes separate from the
   // user's tab. Never return a document that ran trial actions to live browsing.
-  const browser = active.context().browser();
-  const sample = new URL(active.url());
+  const tab = 'context' in active ? active : undefined;
+  const browser = 'browser' in active ? active.browser : active.context().browser();
+  const sample = new URL('startUrl' in active ? active.startUrl : active.url());
   const refused = { ...result, error: 'DEMO_UNSAFE' as const };
   if (!browser || !allowed(sample.href) || sample.username || sample.password || sample.origin !== draft.siteOrigin) return refused;
   gate?.bind(inputs);
-  const viewport = active.viewportSize();
-  const storageState = gate ? await active.context().storageState() : undefined;
+  const viewport = tab?.viewportSize();
+  const storageState = 'storageState' in active ? active.storageState : gate ? await active.context().storageState() : undefined;
   const context = await browser.newContext({
     storageState,
     serviceWorkers: 'block', acceptDownloads: true, viewport,
@@ -107,7 +115,7 @@ export async function replayDemo(active: Page, draft: DemoDraft, dir: string, va
   try {
     const page = await context.newPage();
     return await runSample(page, draft, dir, inputs, result, sample.href,
-      gate ? current : () => current() && !active.isClosed() && active.url() === sample.href, progress, active, allowed, gate);
+      gate ? current : () => current() && !!tab && !tab.isClosed() && tab.url() === sample.href, progress, tab, allowed, gate);
   } finally {
     // The context guard remains installed through destruction, even on failure.
     await context.close();
@@ -115,7 +123,7 @@ export async function replayDemo(active: Page, draft: DemoDraft, dir: string, va
 }
 
 async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: string[][],
-  result: DemoTrial, url: string, current: () => boolean, progress: (step: number) => void, active: Page, allowed: (url: string) => boolean, gate?: DemoOutbound) {
+  result: DemoTrial, url: string, current: () => boolean, progress: (step: number) => void, active: Page | undefined, allowed: (url: string) => boolean, gate?: DemoOutbound) {
   const context = page.context();
   let unsafe = false;
   let closing = false;
@@ -150,6 +158,7 @@ async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: stri
             await handler.fulfill({ response });
             return;
           }
+          if (gate?.routine && req.isNavigationRequest() && req.url() === url.split('#')[0]) gate.routine.login = true;
           stop();
         } finally {
           await response.dispose();
@@ -201,7 +210,10 @@ async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: stri
       if (!file) return { step, verdict: 'noDownload' };
       const count = await fileRows(file, folder, step).catch(() => -1);
       if (count < 0) return { step, verdict: 'badFile' };
-      if (gate && count === pageRows && current()) await deliver(file, folder, step, gate.workspace);
+      if (gate && count === pageRows && await gate.authorized() && current()) {
+        const name = await deliver(file, folder, step, gate.workspace, gate.routine?.suffix);
+        gate.routine?.files.push({ name, count });
+      }
       return { step, pageRows, fileRows: count, verdict: count === pageRows ? 'ok' : 'mismatch' };
     }
     if (row.kind === 'navigation') {
@@ -275,14 +287,20 @@ async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: stri
     network.on('Network.webSocketCreated', stop);
     await network.send('Network.enable');
     await network.send('Network.setBlockedURLs', { urls: ['ws://*', 'wss://*'] });
-    if (!current() || (!gate && await active.evaluate(() => !!navigator.serviceWorker?.controller))) {
+    if (!current() || (!gate && active && await active.evaluate(() => !!navigator.serviceWorker?.controller))) {
       return { ...result, error: 'DEMO_UNSAFE' as const };
     }
+    if (gate && !await gate.authorized()) return result;
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
     if (!await settled()) return { ...result, error: 'DEMO_UNSAFE' as const };
+    if (gate?.routine && (page.url() !== url || await page.locator('input[type=password]:visible').count())) {
+      gate.routine.login = true;
+      return result;
+    }
     await mkdir(folder, { mode: 0o700 });
     for (const [index, row] of draft.steps.entries()) {
       const step = index + 1;
+      if (gate && !await gate.authorized()) return result;
       progress(step);
       const blocked = result.intercepted;
       let outcome: TrialStep;

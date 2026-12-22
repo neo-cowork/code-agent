@@ -48,7 +48,8 @@ export function createAgentTeamGraphCompatibility(input: {
   const wakeCopy = tasks.some(task => task.waitFor) ? teamWakeCopy[getHostUiLocale()] : undefined;
   const labels = new Map<string, string>();
   if (wakeCopy) tasks.forEach((task, index) => {
-    labels.set(task.id, wakeCopy.member(index + 1, task.explicitName));
+    if (task.waitFor !== 'observe') labels.set(task.id, wakeCopy.member(task.role,
+      tasks.slice(0, index + 1).filter(member => member.waitFor !== 'observe').length, task.explicitName));
   });
   const addMember = (taskId: string) => {
     const task = tasks.find((candidate) => candidate.id === taskId);

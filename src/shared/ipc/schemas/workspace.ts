@@ -31,6 +31,7 @@ const WorkspaceDomainRequestSchema = z.object({
     'demoSave',
     'demoRead',
     'demoUpdate',
+    'demoRoutine',
     'demoSkills',
     'demoRun',
     'demoRunState',

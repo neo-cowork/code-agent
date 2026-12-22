@@ -361,7 +361,7 @@ async function smoke(api) {
     assert.equal(loads.length, 0, 'Playwright loaded on main thread');
     assert.deepEqual(cache, []);
     assert.equal(hosts.length, validator ? 3 : 1);
-    assert.equal(result.passed, !hang, JSON.stringify(result.failures));
+    assert.equal(result.passed, !hang, JSON.stringify({ failures: result.failures, diagnostics: result.diagnostics }));
     for (const summary of summaries) {
       assert.equal(summary.attempted, !kill && !missing);
       assert.equal(summary.skipped, kill || missing || undefined);
