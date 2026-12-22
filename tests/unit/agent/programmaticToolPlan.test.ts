@@ -105,6 +105,8 @@ it('binds live calls, rejects replay, duplicate ids, revocation, stale turns and
   expect(retry.bound(live)).toBeUndefined();
   Object.assign(ctx.runtime, { deniedToolNames:[] });
   expect(retry.bound(live)).toBeUndefined();
+  retry.bind([live]);
+  expect(retry.bound(live)).toBeUndefined();
   const previous = { ...call };
   retry.bind([previous]);
   expect(retry.bound(previous)).toBeDefined();

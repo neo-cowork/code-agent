@@ -30,7 +30,9 @@ const canonical = (name: string) => {
 // a searchable name is never evidence of a working page adapter.
 const adapterVersions = new Map<ToolSchema, number>();
 const active = new WeakMap<object, object>();
-const bindings = new WeakMap<ToolCall, { plan: Plan; parentCallId: string }>();
+// Null permanently retires a live object without retaining its plan. Weak keys
+// release both active and revoked entries when the response is collected.
+const bindings = new WeakMap<ToolCall, { plan: Plan; parentCallId: string } | null>();
 
 function admitted(ctx: ContextAssemblyCtx, definitions: ToolDefinition[]) {
   const { runtime } = ctx;
@@ -171,7 +173,7 @@ export function beginToolPlanning(ctx: ContextAssemblyCtx, original: ToolDefinit
       if (!isCurrent(current) || call.id !== stored.parentCallId || call.name !== parent
         || !fresh.diagnostics.parentAllowed || fresh.diagnostics.candidateHash !== current.diagnostics.candidateHash
         || fresh.diagnostics.offReason !== current.diagnostics.offReason) {
-        bindings.delete(call);
+        bindings.set(call, null);
         return;
       }
       return current;
