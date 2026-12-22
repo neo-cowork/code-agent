@@ -171,6 +171,13 @@ it('requires a new nonempty note in managed mode even with a legacy version bump
   writeFileSync(note, 'Change visible tool description');
   git('add', '.');
   expect(runGate().status).toBe(0);
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   git('commit', '-qm', 'update');
+  writeFileSync(schemaFile, "export const exampleSchema = { description: 'revised' };");
+  writeFileSync(note, 'Explain revised tool description');
+  git('add', '.');
+  expect(runGate().status).toBe(0);
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  expect(runGate().status).toBe(1);
   expect(runGate('--base', 'HEAD~1', '--head', 'HEAD').status).toBe(0);
 });

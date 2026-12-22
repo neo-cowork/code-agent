@@ -23,3 +23,7 @@ mini 上跑 npm run typecheck、四组提示词门测试 30/30、真实 eval:pro
     - missing evidence file: docs/eval/prompt-receipts/5f5d428312cfcfd3c894298893dcfb89aee09fc2499b3632af7d22a499a83cbc.json
 
 原树复核通过，另有测试覆盖把旧回执复制到新路径必须失败。
+
+
+## ship 回执
+✓ gates:fast passed required local preflight. schema=2 head=22617bb8adc76af0f82050d1bb73fd23b5709e83 base=5138aea6aca3a8d41ab8b41cd08a0d29295fdb32 receipt=cc6515b9-df9e-45fe-b699-66bbfc6e8def

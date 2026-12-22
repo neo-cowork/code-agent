@@ -131,7 +131,7 @@ describe('prompt gate evidence producer', () => {
 it('isolates managed receipts and rejects copied receipts after evaluator or prompt changes', () => {
   const root = createWorkspace();
   fs.appendFileSync(path.join(root, 'scripts/lib/prompt-change-paths.sh'), 'PROMPT_RECEIPTS=1\n');
-  for (const file of ['scripts/run-prompt-gate.ts', 'scripts/lib/promptGateScope.ts', 'scripts/prompt-stale-scan.ts']) write(root, file, 'fixture');
+  for (const file of ['scripts/run-prompt-gate.ts', 'scripts/lib/promptGateScope.ts', 'scripts/prompt-stale-scan.ts', 'packages/internal/evaluation-center/scripts/eval-ci.ts', 'packages/internal/evaluation-center/scripts/acceptance/real-agent-replay-eval-smoke.ts', '.claude/test-cases/20-prompt-real-smoke-tests.yaml']) write(root, file, 'fixture');
   const first = promptReceipt(root);
   const result = run(root);
   expect(result.status, result.output).toBe(0);

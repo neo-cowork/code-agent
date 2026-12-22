@@ -33,7 +33,7 @@ export function loadPromptChangePaths(root: string): PromptChangePaths {
     promptsDir: assignment(source, 'PROMPTS_DIR'),
     toolModulesDir: assignment(source, 'TOOL_MODULES_DIR'),
     builtinPluginsDir: assignment(source, 'BUILTIN_PLUGINS_DIR'),
-    receipts: source.includes('PROMPT_RECEIPTS=1'),
+    receipts: /^PROMPT_RECEIPTS=1\r?$/m.test(source),
     versionFile: assignment(source, 'VERSION_FILE'),
   };
 }
@@ -120,7 +120,15 @@ export function promptLabel(hash: string): string {
 export function promptReceipt(root: string): string {
   const scope = loadPromptChangePaths(root);
   const key = createHash('sha256').update(resolvePromptInputsHash(root, scope));
-  for (const file of ['scripts/run-prompt-gate.ts','scripts/lib/promptGateScope.ts','scripts/lib/prompt-change-paths.sh','scripts/prompt-stale-scan.ts']) {
+  for (const file of [
+    'scripts/run-prompt-gate.ts',
+    'scripts/lib/promptGateScope.ts',
+    'scripts/lib/prompt-change-paths.sh',
+    'scripts/prompt-stale-scan.ts',
+    'packages/internal/evaluation-center/scripts/eval-ci.ts',
+    'packages/internal/evaluation-center/scripts/acceptance/real-agent-replay-eval-smoke.ts',
+    '.claude/test-cases/20-prompt-real-smoke-tests.yaml',
+  ]) {
     key.update(file).update(fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n'));
   }
   return 'docs/eval/prompt-receipts/' + key.digest('hex') + '.json';

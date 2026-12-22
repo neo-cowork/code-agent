@@ -77,6 +77,7 @@ import {
   getProviderKeyCandidates,
   resolveEvalApiKey,
   selectRunStamp,
+  evaluationPromptVersion,
 } from './lib/eval-run-stamp';
 import {
   estimateRunCost,
@@ -821,10 +822,11 @@ async function runCompareCommand(
   const candidate = await loadCompareConfig(candidatePath, { workingDirectory: workingDir });
   const resolvedProvider = opts.provider || process.env.AUTO_TEST_PROVIDER || DEFAULT_PROVIDER;
   const resolvedModel = opts.model || process.env.AUTO_TEST_MODEL || DEFAULT_MODEL;
+  const promptVersion = evaluationPromptVersion();
   const baseline: CompareConfiguration = buildProductionCompareArm({
     model: resolvedModel,
     provider: resolvedProvider,
-  });
+  }, promptVersion);
   assertCompareArmsDistinct(baseline, candidate);
   const defaultConfig = createDefaultConfig(workingDir);
   const suites = await loadAllTestSuites(opts.caseDir ?? resolveCoreTestCaseDir(workingDir));
@@ -906,7 +908,7 @@ async function runCompareCommand(
     ...(opts.includeRetired ? { includeRetired: true } : {}),
     maxCases: casesToRun,
     concurrency: 1,
-    compare: { baseline, candidate, diff: describeEvalCompareDiff(baseline, candidate) },
+    compare: { baseline, candidate, diff: describeEvalCompareDiff(baseline, candidate, promptVersion) },
     gitCommit: getCommitSha(),
     testCaseDir,
   });

@@ -93,6 +93,10 @@ export function resolveEvalApiKey(provider: string, workingDir: string): LoadedA
 
 const sourceRoot = path.resolve(import.meta.dirname, '../../../../..');
 
+export function evaluationPromptVersion(): string {
+  return resolvePromptVersion(sourceRoot, loadPromptChangePaths(sourceRoot).versionFile);
+}
+
 function gitOutput(repoDir: string, args: string[]): string | undefined {
   try {
     return execFileSync('git', args, { cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -264,7 +268,7 @@ export function buildRunStamp(opts: {
     aggregationRuleVersion: AGGREGATION_RULES[
       (opts.trialsPerCase ?? 1) > 1 ? 'pass_caret_k' : 'pass_rate_k1'
     ].version,
-    promptVersion: resolvePromptVersion(sourceRoot, loadPromptChangePaths(sourceRoot).versionFile),
+    promptVersion: evaluationPromptVersion(),
     shape: opts.shape,
     divergesFromProduction: divergentShapeKeys(opts.shape, productionShape),
     keySource,

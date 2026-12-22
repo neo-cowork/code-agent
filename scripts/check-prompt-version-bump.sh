@@ -1,37 +1,7 @@
 #!/usr/bin/env bash
-# =============================================================================
-# check-prompt-version-bump.sh — 改了系统提示词就必须 bump PROMPT_VERSION
-#
-# 背景：telemetry 用 PROMPT_VERSION 给每条 trace 打"第几版提示词"标签，从而能按
-# promptVersion × errorType 聚合失败率。如果改了 prompt 却忘了 bump，归因就会把
-# 两版提示词混成一版，诊断失真。本钩子在 pre-commit 拦下这种遗漏。
-#
-# 规则：本次 staged 改动里若动了「模型每轮实际读到的文本」，则 agent.ts 里的
-# PROMPT_VERSION 常量值也必须在本次提交中变更，否则 fail。两个来源：
-#
-#   ① src/host/prompts/ 下的文件（系统提示词本体）
-#   ② 工具 schema（*.schema.ts）的 description / inputSchema
-#      —— 2026-08-14 L8 N-L8-PVGATE 补。工具 schema 每轮随请求全额下发，实测占模型
-#      单轮输入的 40%+，改它和改系统提示词对 telemetry 归因是同一件事。此前本门只扫 ①，
-#      于是 TaskManager 的 description 被整段重写、Grep/Read/Write/Glob 的参数说明被
-#      改写，都一次没触发过 bump 要求。
-#
-# ②覆盖 tools/modules 与 plugins/builtin；只有排除注释/import/纯格式行之后仍有实质改动
-# 才算。改一行注释、调整 import 顺序不该逼人 bump——那会把门变成噪音，而噪音门的
-# 下场是被 --no-verify 绕过。
-#
-# 门的盲区自陈：
-#   1) 只认 *.schema.ts。dynamicDescription 的运行时拼接逻辑住在同目录的 .ts 里
-#      （如 shell/dynamicDescription.ts），改它同样改变下发文本，本门看不见。
-#   2) 只管「改了要 bump」，不管「bump 的值对不对」（没人拦你从 v9 跳到 v3）。
-#   已修历史盲区：旧版按 diff 行首把所有 `*` / `//` / `import` 行都当成非实质内容，
-#   会误吞多行模板字符串中的 Markdown 标题、代码示例等模型可见文本。现在先按 TS 字符串/
-#   块注释状态过滤完整的 HEAD 与 staged 源码，再比较模型可见内容。
-#
-# 用法：
-#   bash scripts/check-prompt-version-bump.sh   # 检查 staged 文件（pre-commit）
-# =============================================================================
-
+# Model-visible changes need a per-branch note. In managed builds the
+# version comes from input contents. Legacy trees use a literal bump.
+# Check staged changes by default, or --base <sha> --head <sha> in CI.
 set -euo pipefail
 
 RED='\033[0;31m'
@@ -178,13 +148,17 @@ fi
 
 # Managed versions derive from the prompt inputs. Keep a separate change note per branch.
 if [[ ${PROMPT_RECEIPTS:-0} == 1 ]]; then
+  note_diff=("${diff_args[@]}")
+  if [[ -z $after_ref ]] && fork=$(git merge-base HEAD origin/main 2>/dev/null); then
+    note_diff=(--cached "$fork" --no-renames)
+  fi
   while IFS= read -r file; do
     [[ "$file" =~ ^docs/prompt-changes/[A-Za-z0-9_-]+\.md$ ]] || continue
     if [[ -n $(git show "${after_ref}:$file" | tr -d '[:space:]') ]]; then
       echo "✓ content version + $file"
       exit 0
     fi
-  done < <(git diff "${diff_args[@]}" --name-only --diff-filter=A)
+  done < <(git diff "${note_diff[@]}" --name-only --diff-filter=A -- docs/prompt-changes/)
   echo 'FAIL: add an independent docs/prompt-changes/<ticket>.md with the reason for the prompt change' >&2
   exit 1
 fi
