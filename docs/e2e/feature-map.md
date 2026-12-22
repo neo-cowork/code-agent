@@ -165,7 +165,7 @@
 - **Steps**: 1. 说「每周一早上 9 点帮我整理周报」或在自动化页新建。2. 确认任务摘要。3. 手动「运行一次」。
 - **Selectors**: `testid:cron-simple-create` @ `src/renderer/components/features/cron/CronSimpleCreate.tsx`；`testid:cron-job-detail` @ `src/renderer/components/features/cron/CronJobDetail.tsx`；`testid:cron-job-next-run` @ `src/renderer/components/features/cron/CronJobList.tsx`；`testid:cron-run-status` @ `src/renderer/components/features/chat/CronRunSessionStatusBar.tsx`。
 - **Expected UI**: 列表出现任务及人话的执行时间，下次执行时间正确；运行一次后有执行记录和结果。
-- **Observable**: `cron_jobs` 新增 `enabled=1` 的行；运行后 `cron_executions` 有该 `job_id` 的行，`status` 终态且 `session_id` 非空。
+- **Observable**: `cron_jobs` 新增 `enabled=1` 的行；运行后 `cron_executions` 有该 `job_id` 的行，`session_id` 非空，`status` 为 `completed`、`incomplete`、`failed` 或 `interrupted`。`incomplete` 表示执行已结束但未达成目标，须有 `error=cron_not_done`、`digest.notDone=true` 和非空原因摘要。此流程不证明周报已生成。
 - **Failure looks like**: 任务建了但下次执行时间为空；到点不跑；执行记录一直 running；原始 cron 表达式暴露给用户。
 - **Proof**: 编辑器布局类 Playwright 用例（hermetic）；运行链路尚无真跑样本。
 
