@@ -35,9 +35,9 @@ vi.mock('../../../src/host/platform/nativeShell', () => ({
 
 import { MCPClient } from '../../../src/host/mcp/mcpClient';
 import { McpOAuthProvider } from '../../../src/host/mcp/mcpOAuthProvider';
-import { reauthorizeMcpServer } from '../../../src/host/mcp/mcpReauthorize';
+import { reauthorizeMcpServer, silentReconnectMcpServer } from '../../../src/host/mcp/mcpReauthorize';
 import { getMcpOAuthCoordinator } from '../../../src/host/mcp/mcpOAuthCoordinator';
-import { isOAuthAuthorizationRequiredError } from '../../../src/host/mcp/mcpErrors';
+import { isOAuthAuthorizationRequiredError, MCP_REFRESH_REJECTED_ERROR } from '../../../src/host/mcp/mcpErrors';
 
 const EVIDENCE = process.env.MCP_REAUTH_RAW_OUT ?? '/dev/null';
 const BROWSER_OPEN_BOUND_MS = 1_000;
@@ -308,6 +308,36 @@ describe('reauthorize = invalidate tokens + reconnect (item-1 hypothesis against
     expect(attempt.progress.furthestStage).toBe('authorization-request');
 
     await proveFreshCallbackAfterCleanup(client, config, owner, 1);
+  }, TEST_TIMEOUT_MS);
+
+  it('does not replay invalid_grant on a second silent reconnect', async () => {
+    const owner = beginOwnedCase('silent-refresh');
+    const client = createClient();
+    const name = `fake-silent-${ownerSequence}`;
+    const config = { name, type: 'http-streamable' as const, serverUrl: fake.url, enabled: true, auth: 'oauth' as const };
+    client.addServer(config);
+    await connectExpectingAuthorization(client, config);
+    await expectSuccessfulBrowserCallback(owner, 0, `${owner}-initial`);
+    await client.waitForPendingOAuthAuthorization(name);
+    expect(client.isConnected(name)).toBe(true);
+
+    const provider = new McpOAuthProvider({
+      serverIdentity: client.getServerIdentity(name)!, serverName: name,
+      redirectUrl: () => 'http://127.0.0.1/x', state: () => 'x',
+      onRedirectToAuthorization: () => { throw new Error('Unexpected authorization'); },
+    });
+    provider.saveTokens({ access_token: 'expired', token_type: 'Bearer', refresh_token: 'revoked' });
+    const tokens = provider.tokens();
+    const opens = shell.opened.length;
+    const refreshes = fake.refreshCount;
+    const failure = { success: false, reason: 'refresh_failed' };
+    expect(await silentReconnectMcpServer(client, name)).toMatchObject(failure);
+    expect(fake.refreshCount - refreshes).toBe(1);
+    expect(await silentReconnectMcpServer(client, name)).toMatchObject(failure);
+    expect(fake.refreshCount - refreshes).toBe(1);
+    expect(client.getServerState(name)?.error).toBe(MCP_REFRESH_REJECTED_ERROR);
+    expect(provider.tokens()).toEqual(tokens);
+    expect(shell.opened).toHaveLength(opens);
   }, TEST_TIMEOUT_MS);
 
   it('declined / non-OAuth servers report failure without throwing', async () => {

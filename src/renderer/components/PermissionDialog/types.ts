@@ -39,6 +39,7 @@ export type DangerLevel = 'normal' | 'warning' | 'danger';
 
 // 权限请求详情
 export interface PermissionRequestDetails {
+  demoSend?: ContractPermissionRequest['details']['demoSend'];
   pluginId?: string;
   pluginName?: string;
   /** Host-resolved outbound masking result. */
