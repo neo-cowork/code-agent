@@ -176,7 +176,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const unattendedDenials = readUnattendedApprovalDenials(execution.result);
   const showPermissionDeniedSection = permissionDenied != null
     && !(permissionDenied.partialReport && unattendedDenials.some(isReplayableUnattendedDenial));
-  const memoryOutcome = execution.status === 'completed' && runsOn !== 'cloud'
+  const memoryOutcome = (execution.status === 'completed' || execution.status === 'incomplete') && runsOn !== 'cloud'
     ? resultView.memoryOutcome : undefined;
   const wakeSkip = wakeSkipSentence(execution, {
     silentLevel: cc.wakeSkipSilentLevel,
@@ -211,7 +211,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             ? cc.runBudgetStopped.replace('{spent}', budgetMatch[2]).replace('{cap}', budgetMatch[1])
             : budgetMatch?.[1] ? cc.runBudgetExceeded.replace('{amount}', budgetMatch[1])
               : timeLimitSeconds ? cc.runTimeExceeded.replace('{seconds}', timeLimitSeconds) : undefined);
-  const classified = preservedError || !execution.error ? undefined : classifyCronFailure(execution.error);
+  const classified = execution.status === 'incomplete' || preservedError || !execution.error ? undefined : classifyCronFailure(execution.error);
   const failureSentence = classified
     ? cronFailureSentence(classified.kind, classified, cc, language)
     : undefined;
