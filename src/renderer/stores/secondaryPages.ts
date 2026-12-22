@@ -25,6 +25,7 @@ export const SECONDARY_PAGES_CLOSED = {
   showInAppValidation: false,
   activeInternalFeatureId: null,
   showProjectCollaborationPage: false,
+  showRosterPage: false,
   showProjectSpacePage: false,
   projectSpaceCreateRequested: false,
   projectSpaceTarget: null,
