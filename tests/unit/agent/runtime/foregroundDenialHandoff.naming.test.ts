@@ -306,6 +306,20 @@ describe('draft deletion through foreground denial and delegate admission', () =
 
 describe('slash skill handoff titles', () => {
   it.each([
+    ['en', 'Turn these notes into a slide pack', 'Create a slide pack', 'slide pack'],
+    ['en', 'Convert the attached meeting notes into a briefing pack', 'Create a briefing pack', 'briefing pack'],
+    ['en', 'Change the attached meeting notes to a briefing pack', 'Presentation task', 'Presentation'],
+    ['en', 'Change notes to a pack', 'Change notes to a pack', 'pack'],
+    ['en', 'Transform notes into a comprehensive briefing collection', 'Presentation task', 'Presentation'],
+    ['zh', 'Transform notes into a comprehensive briefing collection', '演示文稿任务', '演示文稿'],
+    ['en', 'Make notes into 3 kits', 'Create 3 kits', '3 kits'],
+  ])('preserves the conversion target in %s for %s', async (language, request, title, shortName) => {
+    settings.ui.language = language;
+    const task = await taskFromHandoff(`/ppt ${request}`);
+    expect({ title: task.title, shortName: task.shortName }).toEqual({ title, shortName });
+  });
+
+  it.each([
     ['Change the chart to match the report', 'Change the chart', 'Change chart'],
     ['Change the title to Q3 report', 'Change the title', 'Change title'],
     ['Turn it into a slide show for investors', 'Create a slide show', 'Create slideshow'],

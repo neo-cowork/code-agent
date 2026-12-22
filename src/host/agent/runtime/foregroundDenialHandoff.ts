@@ -241,18 +241,40 @@ function completeSkillAction(phrase: string): string | undefined {
   return phrase;
 }
 
-// Only return whole phrases. An unrecognized long request may describe an edit.
-function longSkillTitle(body: string): string | undefined {
-  const conversion = body.match(/(?:^|\band )(turn|convert|transform|change|make) (.+?) (?:into|to) (.+)$/i);
-  if (conversion) {
-    const [, verb, source, target] = conversion;
-    const output = outputPhrase(target);
-    // A field value or instruction can itself mention an artifact ("match the report").
-    const property = /\b(?:titles?|fonts?|sizes?|colou?rs?|styles?|weights?|spacing|alignment|case)$/i.test(source)
-      || /^(?:match|follow|use|mirror|fit|reflect|include|show|say|read)\b/i.test(target);
-    if (!property && OUTPUT_NOUN.test(output)) return outputTitle('Create', output);
-    return completeSkillAction(`${verb} ${source}`);
+interface HandoffName {
+  title: string;
+  shortName?: string;
+}
+
+// Decide both names before shortening. Only a positive edit match can omit the value.
+function conversionName(body: string, conversion: RegExpMatchArray): HandoffName | undefined {
+  const [, verb, source, link, target] = conversion;
+  const explicitOutput = /^into$/i.test(link) && !/^change$/i.test(verb)
+    && /^(?:an?|the|\d+)\b/i.test(target);
+  const property = /\b(?:headings?|titles?|fonts?|sizes?|colou?rs?|styles?|weights?|spacing|alignment|case)$/i.test(source)
+    || /^(?:match|follow|use|mirror|fit|reflect|include|show|say|read)\b/i.test(target);
+  if (!explicitOutput && property) {
+    const title = `${verb} ${source}`;
+    if (Array.from(title).length > SKILL_TITLE_MAX_CODE_POINTS
+      || !compactHandoffShortName(title).includes(' ')) return undefined;
+    return { title };
   }
+
+  const output = outputPhrase(target);
+  if (OUTPUT_NOUN.test(output)) {
+    const title = outputTitle('Create', output);
+    return title ? { title } : undefined;
+  }
+
+  // Unknown outputs must fit intact, including the delegate's two-word short name.
+  const title = completeSkillAction(explicitOutput ? `Create ${target}` : body);
+  const shortName = target.replace(/^(?:an?|the) /i, '');
+  if (!title || !/^[\p{Script=Latin}\d]+(?: [\p{Script=Latin}\d]+)?$/u.test(shortName)
+    || Array.from(shortName).length > SHORT_NAME_MAX_LATIN) return undefined;
+  return { title, shortName };
+}
+
+function longSkillTitle(body: string): string | undefined {
   const direct = body.match(/^(create|make|build|draft|generate|prepare|design|produce|write) (.+)$/i);
   if (direct) {
     const output = outputPhrase(direct[2]);
@@ -276,7 +298,7 @@ function neutralSkillName(skill?: string): { title: string; shortName: string } 
   return { title: english ? `${name} task` : `${name}任务`, shortName: name };
 }
 
-function handoffTitle(userText: string, slashSkill?: string): string | undefined {
+function handoffTitle(userText: string, slashSkill?: string): HandoffName | undefined {
   let request = userText;
   if (slashSkill) {
     const token = slashSkill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -303,6 +325,11 @@ function handoffTitle(userText: string, slashSkill?: string): string | undefined
   const sentence = sentenceEnd > 0 ? text.slice(0, sentenceEnd) : text;
   const phrase = sentence.replace(HANDOFF_FILLER, '').replace(CJK_SPACE, '');
   const body = slashSkill ? phrase.replace(/^[\s:：,，]+/u, '').replace(/^to\s+/i, '') : phrase;
+  if (slashSkill) {
+    const requestBody = body.replace(HANDOFF_TRAILING_PUNCTUATION, '');
+    const conversion = requestBody.match(/(?:^|\band )(turn|convert|transform|change|make) (.+?) (into|to) (.+)$/i);
+    if (conversion) return conversionName(requestBody, conversion);
+  }
   const cleaned = slashSkill && /^[a-z]/i.test(body) && Array.from(body).length > SKILL_TITLE_MAX_CODE_POINTS
     ? longSkillTitle(body) : body;
   if (!cleaned) return undefined;
@@ -345,7 +372,7 @@ function handoffTitle(userText: string, slashSkill?: string): string | undefined
       title = title.replace(HANDOFF_TRAILING_WORD, '').replace(HANDOFF_TRAILING_PUNCTUATION, '');
     }
   }
-  return title || fallbackHandoffName();
+  return { title: title || fallbackHandoffName() };
 }
 
 /** Feed the delegate normalizer whole action and object words within its word and character limits. */
@@ -472,11 +499,11 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
     const invocation = ctx.turn.activeSkillInvocation;
     const slashSkill = invocation?.matchKind === 'slash' || invocation?.matchKind === 'inline-slash'
       ? invocation.matchedText : undefined;
-    const requestTitle = deletion?.title ?? handoffTitle(earlierRequest || userText, slashSkill);
-    const neutral = requestTitle ? undefined : neutralSkillName(invocation?.skillName);
-    const title = requestTitle ?? neutral?.title ?? fallbackHandoffName();
+    const requestName = deletion ?? handoffTitle(earlierRequest || userText, slashSkill);
+    const neutral = requestName ? undefined : neutralSkillName(invocation?.skillName);
+    const title = requestName?.title ?? neutral?.title ?? fallbackHandoffName();
     // The panel shows only the short name. A blocked skill step can describe unrelated setup work.
-    const shortName = deletion?.shortName ?? neutral?.shortName ?? (slashSkill
+    const shortName = requestName?.shortName ?? neutral?.shortName ?? (slashSkill
       ? handoffShortName([], withoutOutputTopic(title).replace(/\bslide show$/i, 'slideshow'))
       : handoffShortName(handedOffCalls, title));
     const args: Record<string, unknown> = {
