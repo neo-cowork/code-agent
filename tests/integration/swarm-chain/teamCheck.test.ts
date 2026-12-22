@@ -624,6 +624,7 @@ async function clickRecoveredBrief(expected: string) {
         const button = Array.from(document.querySelectorAll('button')).find(b =>
           b.textContent?.includes(language === 'zh' ? '打开定稿' : 'Open final brief'));
         expect(button, document.body.textContent ?? '').toBeDefined();
+        expect(button?.textContent).toBe(language === 'zh' ? '任务 4 · 打开定稿' : 'Task 4 · Open final brief');
         await act(async () => button!.click());
         const tab = useAppStore.getState().previewTabs[0];
         expect(readFileSync(tab.path, 'utf8')).toBe(expected);

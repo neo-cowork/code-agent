@@ -31,6 +31,7 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
   const target = position.target;
   const { member, sender, recipient, task, search, following, seen, top, back } = position;
   const brief = record.progress.brief;
+  const briefTitle = brief && titles.get(brief.taskId);
   const openBrief = async () => {
     const sessionId = useSessionStore.getState().currentSessionId;
     if (!brief || !sessionId) return;
@@ -92,8 +93,8 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
         {member && <div>{names.get(member)} · {ratio(mine)}</div>}
         {c.global} {progress.summary}
       </div>
-      {brief && titles.has(brief.taskId) && <Button size="sm" variant="secondary" onClick={() => void openBrief()}>
-        {titles.get(brief.taskId)} · {divisionCopy[language].open}
+      {briefTitle && <Button size="sm" variant="secondary" onClick={() => void openBrief()}>
+        {briefTitle} · {divisionCopy[language].open}
       </Button>}
       {(record.failed || record.incomplete) && <div role="alert" className="text-badge-warning">
         {record.failed ? c.failed : c.missing}
