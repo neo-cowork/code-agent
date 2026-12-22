@@ -88,17 +88,18 @@ async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: stri
   result: DemoTrial, url: string, current: () => boolean, progress: (step: number) => void, active: Page, allowed: (url: string) => boolean) {
   const context = page.context();
   let unsafe = false;
-  let requests = 0;
+  let closing = false;
+  let pending = 0;
+  let completed = 0;
   let navigations = 0;
   const downloads: Download[] = [];
   const download = (file: Download) => { downloads.push(file); };
   const stop = () => { unsafe = true; };
   const navigate = () => { navigations++; };
-  const route = async (handler: Route) => {
+  const handleRequest = async (handler: Route) => {
     const req = handler.request();
     const method = req.method();
     const origin = new URL(req.url()).origin;
-    requests++;
     if (['GET', 'HEAD'].includes(method) && origin === draft.siteOrigin && allowed(req.url())) {
       // A continued request's redirects bypass Playwright routing. Never follow
       // a redirect with the trial page's data outside this policy.
@@ -121,9 +122,30 @@ async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: stri
     logger.info(`intercepted method=${method} origin=${origin}`);
     await handler.abort();
   };
+  const route = async (handler: Route) => {
+    pending++;
+    try {
+      if (closing) return await handler.abort();
+      await handleRequest(handler);
+      completed++;
+    } catch {
+      stop();
+    } finally {
+      pending--;
+    }
+  };
+  function sameSample() {
+    return !unsafe && current() && !page.isClosed() && new URL(page.url()).origin === draft.siteOrigin;
+  }
   async function isolated() {
-    return !unsafe && current() && !page.isClosed() && new URL(page.url()).origin === draft.siteOrigin &&
-      !await page.evaluate(() => !!navigator.serviceWorker?.controller);
+    return sameSample() && !await page.evaluate(() => !!navigator.serviceWorker?.controller);
+  }
+  // A DOM change or another response can race a slower fetch. Include routes
+  // started during the browser check and fail closed on a stalled handler.
+  async function settled() {
+    if (!await isolated()) return false;
+    if (pending && !await until(() => unsafe || pending === 0)) return false;
+    return pending === 0 && sameSample();
   }
   const folder = join(dir, 'trial-' + crypto.randomUUID());
   async function run(row: DemoRow, step: number): Promise<TrialStep> {
@@ -176,20 +198,18 @@ async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: stri
             observer.observe(document.body, { subtree: true, attributes: true, childList: true, characterData: true });
             return { changed: () => changed, stop: () => observer.disconnect() };
           });
-          const sent = requests;
-          const blocked = result.intercepted;
+          const before = completed;
           const nav = navigations;
           const files = downloads.length;
           try {
             await handle.click({ timeout });
-            const responded = await until(async () => unsafe || requests > sent || navigations > nav ||
+            const responded = await until(async () => unsafe || completed > before || navigations > nav ||
               downloads.length > files || await changes.evaluate(watch => watch.changed()));
             if (!responded) return { step, verdict: 'noResponse' };
           } finally {
             await changes.evaluate(watch => watch.stop()).catch(() => undefined);
             await changes.dispose();
           }
-          if (requests > sent && requests - sent === result.intercepted - blocked) return { step, verdict: 'intercepted' };
         }
       } finally {
         await handle.dispose();
@@ -216,18 +236,22 @@ async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: stri
       return { ...result, error: 'DEMO_UNSAFE' as const };
     }
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
-    if (!await isolated()) return { ...result, error: 'DEMO_UNSAFE' as const };
+    if (!await settled()) return { ...result, error: 'DEMO_UNSAFE' as const };
     await mkdir(folder);
     for (const [index, row] of draft.steps.entries()) {
       const step = index + 1;
       progress(step);
+      const blocked = result.intercepted;
       let outcome: TrialStep;
       try {
         outcome = await run(row, step);
       } catch {
         outcome = { step, verdict: 'failed' };
       }
-      if (!await isolated().catch(() => false)) outcome = { step, verdict: 'unsafe' };
+      if (!await settled().catch(() => false)) outcome = { step, verdict: 'unsafe' };
+      else if (row.kind === 'click' && outcome.verdict === 'ok' && result.intercepted > blocked) {
+        outcome = { step, verdict: 'intercepted' };
+      }
       result.results.push(outcome);
       logger.info(`step=${step} kind=${row.kind} verdict=${outcome.verdict} count=${outcome.count ?? '-'} page=${outcome.pageRows ?? '-'} file=${outcome.fileRows ?? '-'}`);
       if (outcome.verdict !== 'ok' && outcome.verdict !== 'intercepted') return result;
@@ -235,6 +259,7 @@ async function runSample(page: Page, draft: DemoDraft, dir: string, inputs: stri
     result.passed = true;
     return result;
   } finally {
+    closing = true;
     page.off('download', download).off('websocket', stop).off('framenavigated', navigate);
     context.off('page', stop).off('serviceworker', stop);
     try {

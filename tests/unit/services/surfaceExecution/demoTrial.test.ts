@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, afterEach, it, expect, vi } from 'vitest';
@@ -10,6 +11,7 @@ import { UserBrowserLinkService } from '../../../../src/host/services/surfaceExe
 import type { ManagedBrowserProviderAdapter } from '../../../../src/host/services/surfaceExecution/ManagedBrowserProviderAdapter';
 import { demoRoutes } from '../../../../src/host/ipc/workspaceDemo.ipc';
 import { confirmSkillDraft, getSkillDraftsDir } from '../../../../src/host/services/skills/skillDraftQueue';
+import { DEMO_TRIAL } from '../../../../src/shared/constants/timeouts';
 import type { DemoState } from '../../../../src/shared/contract/demoObservation';
 
 const config = vi.hoisted(() => ({ root: '' }));
@@ -54,10 +56,11 @@ async function setup(exportRole = 'button') {
     newCDPSession: async () => network, route: vi.fn(), routeWebSocket: vi.fn(), close: vi.fn(),
   });
   const abort = vi.fn();
+  const fulfill = vi.fn();
   const fallback = vi.fn();
   const fetchRequest = vi.fn(async () => ({ status: () => 302, dispose: vi.fn() }));
   let route: (r: Route) => Promise<void>;
-  const settings = { rows: 9, origin: siteOrigin, socket: false, method: 'POST', destination: siteOrigin, allowed: true };
+  const settings = { rows: 9, origin: siteOrigin, socket: false, method: 'POST', destination: siteOrigin, allowed: true, mixed: false };
   const page = Object.assign(new EventEmitter(), {
     goto: vi.fn(), context: () => context, url: () => settings.origin + '/moved', isClosed: () => false,
     route: async (_: string, fn: typeof route) => { route = fn; }, unroute: vi.fn(),
@@ -78,9 +81,14 @@ async function setup(exportRole = 'button') {
                 suggestedFilename: () => 'report.csv',
                 saveAs: (path: string) => writeFile(path, 'A,B\n' + '1,2\n'.repeat(settings.rows)),
               });
-              else await route({ request: () => ({ method: () => settings.method,
-                isNavigationRequest: () => false, url: () => settings.destination + '/send' }),
-                abort, fallback, fetch: fetchRequest, continue: fallback } as unknown as Route);
+              else {
+                // Browser click completion is independent of route settlement.
+                const send = (method: string) => route({ request: () => ({ method: () => method,
+                  isNavigationRequest: () => false, url: () => settings.destination + '/send' }),
+                  abort, fulfill, fallback, fetch: fetchRequest, continue: fallback } as unknown as Route);
+                void send(settings.method);
+                if (settings.mixed) void send('GET');
+              }
             },
           };
         },
@@ -104,7 +112,7 @@ async function setup(exportRole = 'button') {
   const run = () => demoRoutes.demoTrial(ctx, payload);
   expect((await run()).error).toBe('DEMO_NO_TAB');
   await service.dispatchUserInput({ conversationId, workspace: config.root, input: { kind: 'wheel', deltaX: 0, deltaY: 1 } });
-  return { run, page, network, context, newContext, settings, abort, fallback, fetchRequest, draftId, service, payload, ctx, draft: saved.draft,
+  return { run, page, network, context, newContext, settings, abort, fulfill, fallback, fetchRequest, draftId, service, payload, ctx, draft: saved.draft,
     confirm: () => confirmSkillDraft(draftId), dir: join(getSkillDraftsDir(), draftId) };
 }
 
@@ -156,6 +164,37 @@ it('stops instead of following an unchecked redirect', async () => {
   expect(fetchRequest).toHaveBeenCalledWith(expect.objectContaining({ maxRedirects: 0 }));
   expect(abort).toHaveBeenCalledOnce();
   expect(result.results.at(-1)?.verdict).toBe('unsafe');
+});
+
+it.each([
+  { mode: 'redirect', mixed: false },
+  { mode: 'failure', mixed: false },
+  { mode: 'redirect', mixed: true },
+])('rejects a late $mode on the last click (concurrent blocked POST: $mixed)', async ({ mode, mixed }) => {
+  const { run, settings, fetchRequest, confirm, dir } = await setup();
+  settings.mixed = mixed;
+  if (!mixed) settings.method = 'GET';
+  fetchRequest.mockImplementationOnce(async () => {
+    await delay(DEMO_TRIAL.pollMs * 3);
+    if (mode === 'failure') throw new Error('offline');
+    return { status: () => 302, dispose: vi.fn() };
+  });
+  const result = await run();
+  expect(result.passed).toBe(false);
+  expect(result.results.at(-1)?.verdict).toBe('unsafe');
+  expect(JSON.parse(await readFile(join(dir, 'trial.json'), 'utf8')).passed).toBe(false);
+  expect((await confirm()).error).toBe('DEMO_TRIAL_REQUIRED');
+});
+
+it('reports a blocked POST even alongside a successful GET', async () => {
+  const { run, settings, fetchRequest, fulfill, abort } = await setup();
+  settings.mixed = true;
+  fetchRequest.mockResolvedValueOnce({ status: () => 200, dispose: vi.fn() });
+  const result = await run();
+  expect(fulfill).toHaveBeenCalledOnce();
+  expect(abort).toHaveBeenCalledOnce();
+  expect(result.results.at(-1)?.verdict).toBe('intercepted');
+  expect(result).toMatchObject({ passed: true, intercepted: 1 });
 });
 
 it('honors the managed browser policy before opening a sample', async () => {
