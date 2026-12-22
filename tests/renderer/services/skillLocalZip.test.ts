@@ -15,6 +15,8 @@ vi.mock('../../../src/renderer/services/invokeSkillIPC', () => ({
 }));
 
 import { divertDroppedSkillZips, pickWebZipFile } from '../../../src/renderer/services/skillLocalZip';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { languages } from '../../../src/renderer/i18n';
 import { SKILL_CHANNELS } from '../../../src/shared/ipc/channels';
 
 describe('divertDroppedSkillZips', () => {
@@ -77,6 +79,30 @@ describe('divertDroppedSkillZips', () => {
 
     expect(leftover).toEqual([zip]);
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each(['returned', 'rejected', 'unreadable'])('hides technical ZIP failures (%s)', async (path) => {
+    vi.mocked(requestConfirm).mockResolvedValue(true);
+    const error = "Can't find end of central directory: https://stuk.github.io/jszip/";
+    const zip = new File(['broken'], 'broken.zip', { type: 'application/zip' });
+    if (path === 'returned') invokeSkillIPCOrThrow.mockResolvedValueOnce({ success: false, error });
+    if (path === 'rejected') invokeSkillIPCOrThrow.mockRejectedValueOnce(new Error(error));
+    if (path === 'unreadable') vi.spyOn(zip, 'arrayBuffer').mockRejectedValueOnce(new Error(error));
+
+    const language = useAppStore.getState().language;
+    const copy = languages[language].slashSelect;
+    const leftover = await divertDroppedSkillZips([zip], {
+      successPrefix: copy.skillZipInstalledPrefix,
+      failPrefix: copy.skillZipInstallFailedPrefix,
+      confirmPrompt: copy.skillZipInstallConfirm,
+    });
+
+    expect(leftover).toEqual([]);
+    expect(toast.error.mock.calls).toEqual([[language === 'zh'
+      ? '技能 ZIP 安装失败：请检查压缩包能否正常解压，再重新安装。'
+      : 'Skill ZIP install failed: Check that you can unzip the file, then try installing it again.']]);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(invokeSkillIPC).not.toHaveBeenCalled();
   });
 
   it('fail-closed on a caution confirmation-required answer: error toast, no attachment, no mount', async () => {

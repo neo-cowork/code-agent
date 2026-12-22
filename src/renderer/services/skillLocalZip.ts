@@ -94,8 +94,9 @@ export async function divertDroppedSkillZips(
 ): Promise<File[]> {
   const leftover: File[] = [];
   for (const file of files) {
+    const copy = languages[useAppStore.getState().language].confirmPrompts;
+    const showFailure = () => toast.error(args.failPrefix + copy.skillZipRetry);
     try {
-      const copy = languages[useAppStore.getState().language].confirmPrompts;
       const confirmed = await requestConfirm({
         title: copy.installSkill,
         message: args.confirmPrompt.replace('{name}', file.name),
@@ -117,7 +118,7 @@ export async function divertDroppedSkillZips(
             return true;
           }
           if (!result.success) {
-            toast.error(`${args.failPrefix}${result.error || file.name}`);
+            showFailure();
             return true;
           }
           if (args.sessionId && result.skillName) {
@@ -133,8 +134,8 @@ export async function divertDroppedSkillZips(
         // 收口——不装也不当普通附件回流，留一声可区分的失败提示
         onUnavailable: () => toast.error(`${args.failPrefix}${file.name}`),
       });
-    } catch (error) {
-      toast.error(`${args.failPrefix}${error instanceof Error ? error.message : String(error)}`);
+    } catch {
+      showFailure();
     }
   }
   return leftover;

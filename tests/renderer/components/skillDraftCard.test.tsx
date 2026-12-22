@@ -87,7 +87,8 @@ describe('SkillDraftCard', () => {
       origin: 'telemetry-distilled',
     });
     expect(html).toContain('从重复操作中整理');
-    expect(html).toContain('Grep → Read → Edit');
+    expect(html).toContain('搜索内容 → 读取文件 → 编辑文件');
+    expect(html).not.toMatch(/Grep|Read|Edit/);
     expect(html).toContain('成功 3 次');
   });
 
@@ -96,10 +97,12 @@ describe('SkillDraftCard', () => {
       id: 'd3',
       name: 'legacy',
       description: 'desc',
-      toolSequence: ['Bash'],
+      toolSequence: ['Bash', 'internal_preview_v2', 'Write'],
       occurrences: 2,
     });
     expect(html).toContain('从重复操作中整理');
+    expect(html).toContain('运行命令 → 操作 → 写入文件（成功 2 次）');
+    expect(html).not.toMatch(/Bash|internal_preview_v2|Write/);
   });
 
   it('标题取描述首分句且卡片全文与属性均不出现截断 kebab 内部名', () => {

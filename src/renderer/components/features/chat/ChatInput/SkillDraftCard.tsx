@@ -7,6 +7,7 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useComposerNoticeStore } from '../../../../stores/composerNoticeStore';
 import { FlaskConical, Check, X } from 'lucide-react';
+import { toolUserLabel } from '@shared/utils/toolUserLabel';
 import { SKILL_CHANNELS } from '@shared/ipc';
 import { DemoDraftEditor } from '../../../workbench/DemoDraftEditor';
 import { demoCopy } from '../../../../i18n/demoDraft';
@@ -205,7 +206,7 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
         const title = humanName || display.title || s.untitledDraft;
         const distilledFromUsage = !draft.origin || draft.origin === 'telemetry-distilled';
         const subtitle = distilledFromUsage
-          ? `${draft.toolSequence.join(' → ')}${s.subtitleSuffix.replace('{n}', String(draft.occurrences))}`
+          ? `${draft.toolSequence.map((tool) => toolUserLabel(tool, language)).join(' → ')}${s.subtitleSuffix.replace('{n}', String(draft.occurrences))}`
           : display.rest;
         const expanded = expandedId === draft.id;
         const body = bodies[draft.id];
