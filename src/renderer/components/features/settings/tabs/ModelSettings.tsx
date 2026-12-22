@@ -120,8 +120,6 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
   );
   const [taskStrategy, setTaskStrategy] = useState<TaskModelStrategySettings | null>(null);
   const [modelSearch, setModelSearch] = useState('');
-  const [manualModelId, setManualModelId] = useState('');
-  const [manualModelLabel, setManualModelLabel] = useState('');
   const [defaultSelection, setDefaultSelection] = useState<DefaultModelSelection>({
     provider: config.provider,
     model: config.model,
@@ -710,46 +708,6 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
     toast.success(modelText.toast.providerAdded);
   }, [config, markDirty, modelText.toast.providerAdded, modelText.toast.providerAddressRequired, modelText.toast.providerNameRequired, newProviderApiKey, newProviderBaseUrl, newProviderName, newProviderProtocol, onChange, providerConfigs]);
 
-  const handleAddManualModel = useCallback(() => {
-    const modelId = manualModelId.trim();
-    if (!modelId) {
-      toast.warning(modelText.toast.modelIdRequired);
-      return;
-    }
-
-    markDirty();
-    const manualModel = buildManualModelSettings(modelId, manualModelLabel);
-    setProviderConfigs((prev) => {
-      const providerConfig = prev[config.provider] ?? { enabled: true };
-      const existing = providerConfig.models?.[modelId];
-      return {
-        ...prev,
-        [config.provider]: {
-          ...providerConfig,
-          enabled: true,
-          ...(config.apiKey?.trim()
-            ? { apiKey: config.apiKey.trim(), apiKeyConfigured: true }
-            : { apiKeyConfigured: hasStoredApiKey }),
-          baseUrl: effectiveBaseUrl,
-          protocol: effectiveProtocol,
-          models: {
-            ...providerConfig.models,
-            [modelId]: {
-              ...manualModel,
-              ...existing,
-              enabled: true,
-              label: manualModel.label,
-            },
-          },
-        },
-      };
-    });
-    setManualModelId('');
-    setManualModelLabel('');
-    setModelSearch('');
-    toast.success(modelText.toast.modelAdded);
-  }, [config, effectiveBaseUrl, effectiveProtocol, hasStoredApiKey, manualModelId, manualModelLabel, markDirty, modelText.toast.modelAdded, modelText.toast.modelIdRequired, onChange]);
-
   const providerTitle = selectedProviderRow?.name || resolveProviderLabel(config.provider, currentProviderConfig?.displayName, language);
 
   return (
@@ -863,11 +821,6 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
                 liveRefreshStatus={liveRefreshStatus}
                 modelSearch={modelSearch}
                 onModelSearchChange={setModelSearch}
-                manualModelId={manualModelId}
-                onManualModelIdChange={setManualModelId}
-                manualModelLabel={manualModelLabel}
-                onManualModelLabelChange={setManualModelLabel}
-                onAddManualModel={handleAddManualModel}
                 defaultSelection={defaultSelection}
                 settingDefaultModelId={settingDefaultModelId}
                 onSetDefaultModel={handleSetDefaultModel}

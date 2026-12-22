@@ -218,8 +218,6 @@ export const enSettingsModels = {
         liveModelsRetainedFallback: 'Refresh failed. Kept the current model list',
         providerNameRequired: 'Enter a Provider name first',
         providerAdded: 'Provider added. Click "Discover models" to fetch available models',
-        modelIdRequired: 'Enter a model ID first',
-        modelAdded: 'Model added to the current Provider',
         configSaved: 'Provider configuration saved',
         configSaveFailedPrefix: 'Failed to save configuration: ',
       },

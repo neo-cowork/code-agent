@@ -218,8 +218,6 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         liveModelsRetainedFallback: '刷新失败，已保留当前模型列表',
         providerNameRequired: `请先填写${v.provider}名称`,
         providerAdded: `${v.provider}已添加，点击「发现模型」拉取可用模型`,
-        modelIdRequired: '请先填写模型 ID',
-        modelAdded: `模型已加入当前${v.provider}`,
         configSaved: `${v.provider}配置已保存`,
         configSaveFailedPrefix: '配置保存失败: ',
       },
