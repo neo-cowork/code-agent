@@ -7,6 +7,7 @@ import type { DatabaseService } from '../../../src/host/services/core/databaseSe
 import { EVAL_RUN_EVENT_SCHEMA_VERSION, UNKNOWN_EVAL_RUN_STAMP } from '../../../src/shared/contract/evaluation';
 import { EvalRunBridge } from '@internal-evaluation/host/evaluation/evalRunBridge';
 import {
+  buildProductionCompareArm,
   describeEvalCompareDiff,
   validateEvalCompareArm,
 } from '@internal-evaluation/host/evaluation/evalCompareRequest';
@@ -119,4 +120,12 @@ describe('compare request through EvalRunBridge', () => {
       .rejects.toThrow(/两组一样/);
     expect(spawnProcess).not.toHaveBeenCalled();
   });
+});
+
+it('keeps the resolved CLI version in both arm labels and prompt diffs', () => {
+  const version = 'sys-1234567890abcdef';
+  const baseline = buildProductionCompareArm({ model: 'm', provider: 'openai' }, version);
+  expect(baseline.name).toBe('production-default@' + version);
+  expect(describeEvalCompareDiff(baseline, { name: 'candidate', systemPrompt: 'new' }, version))
+    .toContain('systemPrompt: ' + version + ' → candidate');
 });
