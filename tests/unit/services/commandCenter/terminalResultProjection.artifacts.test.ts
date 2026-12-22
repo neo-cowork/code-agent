@@ -131,3 +131,22 @@ describe('background command failure result', () => {
     expect(message.metadata?.backgroundTaskResult?.summary).toBe(detail);
   });
 });
+
+describe('projectTerminalResult with only a failed report', () => {
+  const plain = formatSessionTaskOutcomeNotDone('zh', 'failed');
+  const workout = 'Do three sets of bicep curls, then curl up and rest.';
+  it.each([
+    ['getaddrinfo ENOTFOUND files.example.com', plain],
+    ['curl -v https://files.example.com/q3-sales.csv', plain],
+    [workout, workout],
+  ])('projects the card and retains the report: %s', async (report, summary) => {
+    harness.added = [];
+    await projectTerminalResult({
+      id: 'report-task', sessionId: 's1', shortName: '周报', resultText: report,
+    } as SessionCommandTask, 'failed');
+
+    const { message } = harness.added[0];
+    expect(message.content).toContain(report);
+    expect(message.metadata?.backgroundTaskResult?.summary).toBe(summary);
+  });
+});
