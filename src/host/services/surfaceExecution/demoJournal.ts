@@ -21,7 +21,7 @@ type Claim = {
   time: number;
   result?: DemoRunState['delivery'];
 };
-type Entry = DemoRunState & { claims: Claim[] };
+type Entry = DemoRunState & { occurrence?: string; claims: Claim[] };
 
 export function snapshot({ claims, ...state }: Entry, live = false): DemoRunState {
   // A terminal state also promises the lock is free and the receipt is readable.
@@ -38,6 +38,11 @@ export class DemoJournal {
   readonly entry: Entry;
   constructor(private readonly path: string, private readonly history: Entry[], skill: string) {
     this.entry = { skill, id: randomUUID(), started: Date.now(), status: 'running', step: 1, claims: [] };
+  }
+
+  reserve(occurrence: string) {
+    if (this.history.some(run => run.occurrence === occurrence)) throw new Error('DEMO_DUPLICATE');
+    this.entry.occurrence = occurrence;
   }
 
   prior(step: number, inputs: string) {
@@ -115,6 +120,7 @@ export async function installedDemos(origin: string, workspace: string, only?: s
           !demoReadiness(draft).trialReady || !md.includes(demoBody(draft)) ||
           !/^user-invocable: false$/m.test(md) || !/^disable-model-invocation: true$/m.test(md)) continue;
       skill.summary = draft.steps.map(row => row.cells.action.text.slice(0, 32)).join(' → ').slice(0, 180);
+      skill.hash = version.hash;
       skill.draft = draft;
     } catch {
       // Only show entries whose site could be established. Never execute partial installs.

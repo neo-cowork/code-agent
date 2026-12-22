@@ -21,6 +21,7 @@ export type DemoRunState = {
 
 export type DemoSkill = {
   id: string;
+  hash?: string;
   version: number;
   summary: string;
   draft?: DemoDraft;

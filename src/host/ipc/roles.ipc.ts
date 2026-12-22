@@ -168,6 +168,7 @@ function shortExecutionError(raw: unknown): string | undefined {
 
 function getBoundActionType(action: unknown, roleId: string): RoleBoundCronJob['actionType'] | null {
   if (!isRecord(action) || action.roleId !== roleId) return null;
+  if (action.type === 'demonstration') return action.type;
   if (action.type === 'agent') return 'agent';
   if (action.type === 'role-wake') return 'role_wake';
   return null;

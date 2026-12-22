@@ -328,7 +328,7 @@ export function notifyCronAgentExecution(
   const allowSessionlessFailure = sessionlessKind === 'cloud_unavailable'
     || sessionlessKind === 'runtime_starting'
     || (options?.manual === true && execution.status === 'failed');
-  if (definition.action.type !== 'agent' || (!execution.sessionId && !allowSessionlessFailure)) return;
+  if ((definition.action.type !== 'agent' && definition.action.type !== 'demonstration') || (!execution.sessionId && !allowSessionlessFailure)) return;
   // cancelled = 等容量被中断，不是失败，不发失败告警
   // Transport succeeded for an incomplete run. Keep quiet-round and budget rules.
   const succeeded = hasCronRunResult(execution.status);

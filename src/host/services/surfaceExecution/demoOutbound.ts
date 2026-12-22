@@ -62,6 +62,15 @@ async function describe(bytes: Buffer, type: string, url: URL, step: string) {
   return { demoSend, parts };
 }
 
+export interface RoutineGuard {
+  date: Date;
+  suffix: string;
+  files: { name: string; count: number }[];
+  login?: boolean;
+  check: () => Promise<boolean>;
+  blocked: () => boolean;
+}
+
 export class DemoOutbound {
   private tail = Promise.resolve();
   private held = 0;
@@ -70,7 +79,21 @@ export class DemoOutbound {
   private open = true;
 
   constructor(readonly workspace: string, private readonly sessionId: string,
-    private readonly owner: AgentOrchestrator, readonly journal: DemoJournal) {}
+    private readonly owner: AgentOrchestrator, readonly journal: DemoJournal,
+    readonly routine?: RoutineGuard) {}
+
+  async authorized() {
+    return this.open && (!this.routine || await this.routine.check()) && this.open;
+  }
+
+  private async canSend() {
+    if (!this.routine) return this.open;
+    if (!await this.authorized() || this.routine.blocked() || !this.routine.files.length) {
+      this.journal.entry.status = 'denied';
+      return false;
+    }
+    return true;
+  }
 
   get waiting() { return this.held > 0; }
   get active() { return this.open; }
@@ -113,7 +136,7 @@ export class DemoOutbound {
     const headers = request.headers();
     if (headers['content-length'] && Number(headers['content-length']) !== bytes.length) return false;
     const { demoSend, parts } = await describe(bytes, headers['content-type'] ?? '', url, step);
-    if (!this.open) return false;
+    if (!await this.canSend()) return false;
     const { entry } = this.journal;
     demoSend.prior = this.journal.prior(entry.step, this.inputs);
     const tool = 'browser_action.demo_send';
@@ -136,7 +159,7 @@ export class DemoOutbound {
     }
     logger.info('approved ' + trace);
     const claim = await this.journal.claim(url.origin, parts, this.inputs);
-    if (!this.open) {
+    if (!await this.canSend() || !this.open) {
       entry.claims.pop();
       return false;
     }
