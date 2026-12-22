@@ -1,3 +1,5 @@
+import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
+import { registerTagHandlers } from '../../../src/host/ipc/tag.ipc';
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -242,5 +244,95 @@ describe('work-card file delivery', () => {
     });
     await result.run;
     expect(service.get(result.workCard.id)?.workCard.blockedReason).toBe('WORK_CARD_FILE_NOT_WRITTEN');
+  });
+});
+
+vi.mock('../../../src/host/task', async (original) => ({
+  ...await original<object>(),
+  getTaskManager: () => routeManager,
+}));
+vi.mock('../../../src/host/services/project/neoWorkCardService', async (original) => ({
+  ...await original<object>(),
+  getNeoWorkCardService: () => service,
+}));
+
+let routeManager: ReturnType<typeof runtime>;
+
+describe('grantFile and continueAndRun tag routes', () => {
+  let call: (action: string, payload: unknown) => Promise<IPCResponse>;
+  let workCardId: string;
+  const grant = (target = file) => call('grantFile', { workCardId, path: target });
+  const follow = (userText: string) => call('continueAndRun', {
+    workCardId, userText, conversationId: draft.sourceConversationId, requesterUserId: host.user,
+  });
+
+  beforeEach(async () => {
+    registerTagHandlers({
+      handle(channel: string, handler: (event: unknown, request: IPCRequest) => Promise<IPCResponse>) {
+        if (channel === IPC_DOMAINS.TAG) call = (action, payload) => handler(null, { action, payload });
+      },
+    } as never);
+    draft.fileOutput = { path: file, allowWrite: false };
+    const initial = createAndRunNeoWorkCard({ draft, service, taskManager: runtime() });
+    await initial.run;
+    workCardId = initial.workCard.id;
+    routeManager = runtime(async (execute) => {
+      await execute('Write', { file_path: file, content: firstPages });
+    });
+  });
+
+  it('approves one revision without running, delivers on continuation and isolates a second card', async () => {
+    const other = createAndRunNeoWorkCard({
+      draft: { ...draft, sourceTurnId: 'other-turn' }, service, taskManager: runtime(),
+    });
+    await other.run;
+    expect(await grant()).toMatchObject({ success: true });
+    expect(routeManager.startTask).not.toHaveBeenCalled();
+    expect(() => readFileSync(path.join(root, file))).toThrow(/ENOENT/);
+    const scope = service.get(workCardId)?.approvedRevision?.writeScope;
+    expect(scope).toMatchObject({ allowedPaths: [file], fileGrant: { absolutePath: path.join(root, file) } });
+    expect(service.get(other.workCard.id)?.approvedRevision?.writeScope.fileGrant).toBeUndefined();
+    expect(await grant()).toMatchObject({ success: false });
+    expect(await follow('Save the report')).toMatchObject({ success: true });
+    await vi.waitFor(() => expect(service.get(workCardId)?.workCard.status).toBe('in_result_review'));
+    expect(readFileSync(path.join(root, file), 'utf8')).toBe(firstPages);
+    expect(service.get(workCardId)?.approvedRevision?.writeScope).toEqual(scope);
+  });
+
+  it('refuses a different target before preparing a new revision, including project escapes', async () => {
+    const update = vi.spyOn(service, 'updateDraftRevision');
+    for (const target of ['other.md', '../outside.md', path.join(otherRoot, file)]) {
+      expect(await grant(target)).toMatchObject({ success: false, error: { code: 'INVALID_ARGS' } });
+    }
+    expect(update).not.toHaveBeenCalled();
+    expect(service.get(workCardId)?.revisions).toHaveLength(1);
+  });
+
+  it('rejects another owner and a symlink escape before grant and before continuation', async () => {
+    host.user = 'another-owner';
+    expect(await grant()).toMatchObject({ success: false });
+    host.user = 'report-owner';
+    const target = path.join(root, file);
+    const outside = path.join(otherRoot, file);
+    writeFileSync(outside, 'unchanged');
+    symlinkSync(outside, target);
+    expect(await grant()).toMatchObject({ success: false });
+    rmSync(target);
+    expect(await grant()).toMatchObject({ success: true });
+    symlinkSync(outside, target);
+    expect(await follow('Save')).toMatchObject({ success: false, error: { message: 'WORK_CARD_FILE_SCOPE_UNAVAILABLE' } });
+    expect(readFileSync(outside, 'utf8')).toBe('unchanged');
+  });
+
+  it.each(['working', 'waiting_for_user'] as const)('rejects grant while %s', async (status) => {
+    service.setStatus(workCardId, status);
+    expect(await grant()).toMatchObject({ success: false, error: { code: 'CONFLICT' } });
+  });
+
+  it.each(['Continue', '确认，允许保存'])('never grants from text alone: %s', async (text) => {
+    expect(await follow(text)).toMatchObject({ success: true });
+    await vi.waitFor(() => expect(service.get(workCardId)?.workCard.blockedReason).toBe('WORK_CARD_FILE_NOT_AUTHORIZED'));
+    expect(service.get(workCardId)?.approvedRevision?.writeScope.fileGrant).toBeUndefined();
+    expect(() => readFileSync(path.join(root, file))).toThrow(/ENOENT/);
   });
 });

@@ -85,7 +85,7 @@ interface DenialRecord {
 const MAX_SESSIONS = 20;
 const MAX_PER_SESSION = 50;
 
-interface GoalApprovalScope {
+export interface GoalApprovalScope {
   sessionId?: string;
   sourceMessageId?: string;
   runId?: string;
@@ -98,7 +98,7 @@ interface GoalApprovalScope {
 interface EffectRequest {
   tool: string;
   type?: string;
-  details?: { command?: unknown; [key: string]: unknown };
+  details?: { sensitiveStep?: unknown; command?: unknown; [key: string]: unknown };
   boundary?: { id?: string };
 }
 
@@ -119,10 +119,24 @@ function isFileChanging(request: EffectRequest, analysisFailed?: boolean): boole
   return FILE_CHANGING_TOOLS.has(canonicalToolName(request.tool));
 }
 
+// Registration and a synchronous sibling check must derive exactly the same keys.
+// Connector writes arm the file effect on registration, but are exempt as candidates.
+function denialKeys(entry: { key: string; effectKey: string }, request: EffectRequest): string[] {
+  const effectSource = request.boundary?.id === 'connector.external_write'
+    ? { tool: request.tool, type: request.type, details: request.details }
+    : request;
+  return isFileChanging(effectSource) ? [entry.key, entry.effectKey] : [entry.key];
+}
+
 class DenialRegistry {
   // Separate from exact fingerprints: record even for tools whose arguments cannot be canonicalized.
   private goals = new Map<string, Set<string>>();
   private goalScope = new AsyncLocalStorage<GoalApprovalScope>();
+
+  /** The response arrives in a different async context from the tool that asked. */
+  currentGoalScope(): Readonly<GoalApprovalScope> | undefined {
+    return this.goalScope.getStore();
+  }
 
   private resolveGoalEntry(
     toolName: string,
@@ -133,8 +147,8 @@ class DenialRegistry {
       turnOrigin?: ReadonlyArray<{ runId?: string }>;
       details?: { sensitiveStep?: unknown };
     },
+    active: GoalApprovalScope | null | undefined = this.goalScope.getStore(),
   ): { sessionId: string; scope: string; toolFamily: string; key: string; effectKey: string } | null {
-    const active = this.goalScope.getStore();
     const enabled = active ? active.enabled : !fallback?.details?.sensitiveStep;
     if (!enabled) return null;
     const sourceMessageId = active?.sourceMessageId ?? fallback?.sourceMessageId;
@@ -166,13 +180,24 @@ class DenialRegistry {
       details?: { sensitiveStep?: unknown; command?: unknown; [key: string]: unknown };
       boundary?: { id?: string };
     },
-    options?: { log?: boolean },
+    options?: {
+      log?: boolean;
+      /** Evaluate only this winning answer, without mutating the observer's registry. */
+      afterDenial?: EffectRequest & { sessionId: string; sourceMessageId?: string; runId: string };
+      analysisFailed?: boolean;
+    },
   ): (PermissionAskResult & { denialSource: 'goal-sticky-host' }) | null {
-    const entry = this.resolveGoalEntry(request.tool, request);
+    const denied = options?.afterDenial;
+    const entry = this.resolveGoalEntry(request.tool, request, denied ? null : this.goalScope.getStore());
     if (!entry) return null;
-    const bucket = this.goals.get(entry.sessionId);
+    let bucket = this.goals.get(entry.sessionId);
+    if (denied) {
+      const source = this.resolveGoalEntry(denied.tool, denied, null);
+      if (entry.sessionId !== source?.sessionId) return null;
+      bucket = new Set(denialKeys(source, denied));
+    }
     if (!bucket) return null;
-    const analysisFailed = this.goalScope.getStore()?.analysisFailed;
+    const analysisFailed = denied ? options?.analysisFailed : this.goalScope.getStore()?.analysisFailed;
     const sameTool = bucket.has(entry.key);
     const crossTool = !sameTool && bucket.has(entry.effectKey) && isFileChanging(request, analysisFailed);
     if (!sameTool && !crossTool) return null;
@@ -222,13 +247,7 @@ class DenialRegistry {
             if (oldest !== undefined) this.goals.delete(oldest);
           }
         }
-        const keys = [entry.key];
-        const recorded = input.request ?? { tool: input.toolName };
-        // 出卡判定看 boundary；登记不看。file_write 仍在 FILE_CHANGING_TYPES，连接器拒绝继续武装效果类。
-        const effectSource = recorded.boundary?.id === 'connector.external_write'
-          ? { tool: recorded.tool, type: recorded.type, details: recorded.details }
-          : recorded;
-        if (isFileChanging(effectSource)) keys.push(entry.effectKey);
+        const keys = denialKeys(entry, input.request ?? { tool: input.toolName });
         for (const key of keys) {
           bucket.delete(key);
           bucket.add(key);

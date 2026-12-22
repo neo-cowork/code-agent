@@ -6,8 +6,9 @@ import type { ModelResponse } from '../loopTypes';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../shared/telemetryRecovery';
 import { resolveAgent } from '../agentRegistry';
+import { qualificationExecutions } from '../../security/commandParse';
 import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
-import { bouncedExcelCallsNote, buildDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
+import { FOREGROUND_READ_ONLY_CHECK_GUIDANCE, bouncedExcelCallsNote, buildDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
 import { resolveSessionTaskResultLocale } from '../../services/commandCenter/sessionTaskResultLocale';
 import { createLogger } from '../../services/infra/logger';
 import { isBashToolName } from '../../tools/toolNames';
@@ -17,6 +18,7 @@ import type { CanUseToolFn, ToolContext } from '../../protocol/tools';
 import { sealBouncedToolCalls } from './bouncedToolCallSeal';
 import type { ContextAssembly } from './contextAssembly';
 import { foregroundDraftDeletion } from './foregroundDraftDeletion';
+import { isReadOnlyShellCheck } from './foregroundReadOnlyCheck';
 import { describeDeniedShellCalls } from './foregroundShellDenial';
 import { isWriteBlockedDuringPlanExitFallback } from './planExitFallback';
 import type { RuntimeContext } from './runtimeContext';
@@ -148,7 +150,10 @@ function delegationWorkspace(ctx: RuntimeContext): Pick<ToolContext, 'workspace'
   return { workspace: workspaceScope.primaryRoot, workspaceScope };
 }
 
-const HANDOFF_TITLE_MAX_CODE_POINTS = 24;
+const HANDOFF_TITLE_MAX_WIDTH = 48;
+const HANDOFF_WIDE_SYMBOL = /[\u3099-\u309c\u3000-\u303f\u30a0\u30fb\u30fc\u3100-\u312f\u31a0-\u31bf\u3200-\u33ff\ufe10-\ufe19\ufe30-\ufe6b\uff01-\uff60\uffe0-\uffe6]/u;
+const HANDOFF_TRAILING_WORD = /\b(?:the|a|an|to|at|in|on|of|for|from|into|with|and|or)$/iu;
+const HANDOFF_TRAILING_PUNCTUATION = /[\s\p{P}~]+$/u;
 const HANDOFF_FILLER = /^(?:(?:请先|请|麻烦|帮我|帮忙|先|在前台)\s*|(?:please|can you|could you|help me)\b\s*[,，]?\s*)+/i;
 const PATH_PREFIX = String.raw`(?:https?://|[~.]/|[a-z]:\\|/)`;
 const HANDOFF_PATH = new RegExp(
@@ -193,13 +198,22 @@ function handoffTitle(userText: string): string {
   const sentenceEnd = text.search(/[。！？!?]/u);
   const sentence = sentenceEnd > 0 ? text.slice(0, sentenceEnd) : text;
   const cleaned = sentence.replace(HANDOFF_FILLER, '').replace(CJK_SPACE, '');
-  const chars = Array.from(cleaned);
+  // Keep the offset in UTF-16 units for slice and Intl.Segmenter.
+  let end = 0;
+  let width = 0;
+  for (const char of cleaned) {
+    width += CJK_CHARACTER.test(char) || HANDOFF_WIDE_SYMBOL.test(char) ? 2 : 1;
+    if (width > HANDOFF_TITLE_MAX_WIDTH) break;
+    end += char.length;
+  }
   let title = cleaned;
-  if (chars.length > HANDOFF_TITLE_MAX_CODE_POINTS) {
-    const prefix = chars.slice(0, HANDOFF_TITLE_MAX_CODE_POINTS).join('');
+  if (end < cleaned.length) {
+    const prefix = cleaned.slice(0, end);
     const clause = prefix.search(/[，、；：,;:][^，、；：,;:]*$/u);
     if (clause > 0) {
+      // Omit the sequencing cue when its paired "then" clause is dropped.
       title = prefix.slice(0, clause);
+      if (/^[,;]\s*then\b/i.test(cleaned.slice(clause))) title = title.replace(/\s+first$/i, '');
     } else if (!LATIN_CHARACTER.test(prefix)) {
       title = prefix;
     } else if (CJK_CHARACTER.test(prefix)) {
@@ -209,11 +223,17 @@ function handoffTitle(userText: string): string {
         ? prefix.slice(0, segment.index)
         : prefix;
     } else {
-      const boundary = chars[HANDOFF_TITLE_MAX_CODE_POINTS] === ' ' ? prefix.length : prefix.lastIndexOf(' ');
+      const boundary = cleaned[end] === ' ' ? prefix.length : prefix.lastIndexOf(' ');
       title = boundary > 0 ? prefix.slice(0, boundary) : '';
     }
   }
-  return title.replace(/[\s\p{P}~]+$/u, '') || fallbackHandoffName();
+  title = title.replace(HANDOFF_TRAILING_PUNCTUATION, '');
+  if (end < cleaned.length) {
+    while (HANDOFF_TRAILING_WORD.test(title)) {
+      title = title.replace(HANDOFF_TRAILING_WORD, '').replace(HANDOFF_TRAILING_PUNCTUATION, '');
+    }
+  }
+  return title || fallbackHandoffName();
 }
 
 /** Feed the delegate normalizer whole action and object words within its word and character limits. */
@@ -405,7 +425,15 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
   recordDenialTraces(ctx, toolCalls, deniedToolCalls);
   const deniedIds = new Set(deniedToolCalls.map((call) => call.id));
   const eligible = deniedToolCalls.filter((call) => isHandoffEligible(ctx, call, planModeActive));
-  if (eligible.length > 0 && !alreadyAttempted(ctx)) {
+  // Preserve explicit delegation refusals, unattended runs and role/plan boundaries.
+  const readOnlyCheck = eligible.length === deniedToolCalls.length && await isReadOnlyShellCheck(ctx, deniedToolCalls);
+  if (readOnlyCheck) {
+    logger.info('Foreground read-only shell check not handed off', {
+      sessionId: ctx.sessionId,
+      turnId: turnKey(ctx),
+      program: qualificationExecutions(String(deniedToolCalls[0].arguments.command))?.[0]?.program,
+    });
+  } else if (eligible.length > 0 && !alreadyAttempted(ctx)) {
     markAttempted(ctx);
     const handoff = await handOffInThisTurn(ctx, eligible);
     if (handoff) {
@@ -430,20 +458,22 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
     || isRoleBoundaryDenial(ctx, call.name)
   ));
   const nonHandoffCtx: RuntimeContext = blockedByPlanOrRole ? { ...ctx, foregroundToolFace: false } : ctx;
-  const requested = userRequestedExecution(inabilityGatePrompt(ctx) || verbatimUserRequest(ctx));
-  const shellDenial = describeDeniedShellCalls(ctx, deniedToolCalls);
+  const requested = !readOnlyCheck && userRequestedExecution(inabilityGatePrompt(ctx) || verbatimUserRequest(ctx));
+  const shellDenial = readOnlyCheck ? undefined : describeDeniedShellCalls(ctx, deniedToolCalls);
   contextAssembly.injectSystemMessage(
     [
       '<tool-run-policy>',
-      ...(ctx.foregroundToolFace ? (requested ? ['The previous call was NOT run.'] : [])
-        : [`${requested ? 'The previous call was NOT run. ' : ''}Internal call identifiers, not user-facing wording: ${Array.from(new Set(deniedToolCalls.filter((call) => !isBashToolName(call.name)).map((call) => call.name))).join(', ')}.`]),
-      blockedByPlanOrRole ? deniedToolRetryGuidance(nonHandoffCtx) : deniedToolRetryGuidance(ctx),
-      ...(shellDenial ? [shellDenial.guidance] : []),
+      ...(readOnlyCheck ? [FOREGROUND_READ_ONLY_CHECK_GUIDANCE] : [
+        ...(ctx.foregroundToolFace ? (requested ? ['The previous call was NOT run.'] : [])
+          : [`${requested ? 'The previous call was NOT run. ' : ''}Internal call identifiers, not user-facing wording: ${Array.from(new Set(deniedToolCalls.filter((call) => !isBashToolName(call.name)).map((call) => call.name))).join(', ')}.`]),
+        blockedByPlanOrRole ? deniedToolRetryGuidance(nonHandoffCtx) : deniedToolRetryGuidance(ctx),
+        ...(shellDenial ? [shellDenial.guidance] : []),
+      ]),
       '</tool-run-policy>',
     ].join('\n'),
     'tool-policy-guard',
   );
-  await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds);
+  await sealBouncedToolCalls({ ctx, contextAssembly, readOnlyCheck }, response, toolCalls, 'denied', deniedIds);
   if (guard.toolCallRetryCount > ctx.maxToolCallRetries) {
     await emitAssistantClose(ctx, contextAssembly, response, blockedByPlanOrRole ? deniedToolFinalReply(nonHandoffCtx) : deniedToolFinalReply(ctx));
     return 'break';

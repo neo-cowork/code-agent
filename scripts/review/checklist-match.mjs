@@ -5,6 +5,7 @@
 //   git diff X | node scripts/review/checklist-match.mjs
 //   node scripts/review/checklist-match.mjs --diff change.diff [--checklist other.md]
 //   node scripts/review/checklist-match.mjs --list   # 列出解析后的全部条目（JSON）
+//   node scripts/review/checklist-match.mjs --rule-version [--ref origin/main]
 // 退出码：0 = 成功（命中 0 条也是 0）；2 = 清单格式错误（点名条目 id）或参数/输入错误。
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -138,17 +139,48 @@ function readStdin() {
   return readFileSync(0, 'utf8');
 }
 
+// Resolve once so both blobs belong to the same commit even if the branch moves.
+function ruleVersion(ref) {
+  const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: 'pipe' }).trim();
+  let commit;
+  try {
+    commit = git('rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`);
+  } catch {
+    throw new ChecklistError(`cannot resolve ref ${ref}`);
+  }
+  function blob(path) {
+    try {
+      const id = git('rev-parse', '--verify', `${commit}:${path}`);
+      if (git('cat-file', '-t', id) === 'blob') return id.slice(0, 12);
+    } catch {
+      // Report the requested ref and path below.
+    }
+    throw new ChecklistError(`missing file at ${ref}:${path}`);
+  }
+  return `matcher=${blob('scripts/review/checklist-match.mjs')}+checklist=${blob(SELF_PATH)}`;
+}
+
 function main(argv) {
   const opt = { list: false, json: false, diff: null, base: null, checklist: DEFAULT_CHECKLIST };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') opt.json = true;
     else if (a === '--list') opt.list = true;
+    else if (a === '--rule-version') opt.ruleVersion = true;
+    else if (a === '--ref') {
+      opt.ref = argv[++i];
+      if (!opt.ref || opt.ref.startsWith('-')) throw new ChecklistError('--ref requires a revision');
+    }
     else if (a === '--diff') opt.diff = argv[++i];
     else if (a === '--base') opt.base = argv[++i];
     else if (a === '--checklist') opt.checklist = resolve(argv[++i]);
     else throw new ChecklistError(`unknown argument ${a}`);
   }
+  if (opt.ruleVersion) {
+    console.log(ruleVersion(opt.ref ?? 'origin/main'));
+    return;
+  }
+  if (opt.ref) throw new ChecklistError('--ref requires --rule-version');
   const entries = parseChecklist(readFileSync(opt.checklist, 'utf8'));
   if (opt.list) {
     const rows = entries.map((e) => ({ id: e.id, check: e.check, incident: e.incident, expiry: e.expiry, paths: e.pathsRaw ?? null, diff: e.diffRaw ?? null, diffDel: e.diffDelRaw ?? null }));

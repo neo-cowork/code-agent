@@ -15,6 +15,7 @@ export interface AgentTask {
   engine?: AgentEngineKind;
   /** 实例显示名（模型给 name 或同角色去重后的 role-N）；缺省时展示层回退 role */
   name?: string;
+  explicitName?: string | null;
   task: string;
   systemPrompt?: string;
   tools: string[];
@@ -52,6 +53,7 @@ export type ParallelAgentTaskSnapshotStatus =
   | 'blocked';
 
 export interface ParallelAgentTaskSnapshot {
+  explicitName?: string | null;
   taskId: string;
   role: string;
   task: string;
@@ -69,6 +71,7 @@ export interface ParallelAgentTaskSnapshot {
 export type ParallelCoordinatorTerminalStatus = 'completed' | 'failed' | 'cancelled';
 
 export interface CompletedParallelCoordinatorTaskSnapshot {
+  explicitName?: string | null;
   taskId: string;
   role: string;
   status: ParallelAgentTaskSnapshotStatus;

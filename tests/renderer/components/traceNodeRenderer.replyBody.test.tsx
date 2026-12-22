@@ -2,6 +2,9 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Message } from '../../../src/shared/contract';
+import { applyConversationStreamEvent } from '../../../src/renderer/hooks/agent/effects/useConversationStreamEffects';
+import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import type { TraceNode } from '../../../src/shared/contract/trace';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { TraceNodeRenderer } from '../../../src/renderer/components/features/chat/TraceNodeRenderer';
@@ -17,6 +20,45 @@ vi.mock('../../../src/renderer/hooks/useSmoothStreamingText', () => ({
 afterEach(() => { cleanup(); useAppStore.setState({ language: 'zh' }); });
 const assistant = (content: string, metadata?: TraceNode['metadata']): TraceNode => ({
   id: 'reply-test', type: 'assistant_text', timestamp: 1, content, metadata,
+});
+
+it('shows the actual responder when the live draft completes, before session hydration', () => {
+  useAppStore.setState({ language: 'zh', developerMode: false });
+  let messages: Message[] = [
+    { id: 'user', role: 'user', content: '写一条开头', timestamp: 1 },
+    { id: 'turn', role: 'assistant', content: '新人', timestamp: 2 },
+  ];
+  const reply = (streaming: boolean) => projectTurns(messages, 'session', streaming)
+    .turns[0].nodes.find(node => node.type === 'assistant_text')!;
+  const view = render(<TraceNodeRenderer node={reply(true)} isStreaming />);
+  expect(screen.queryByText('青禾')).toBeNull();
+
+  applyConversationStreamEvent({
+    type: 'message',
+    data: {
+      id: 'saved', role: 'assistant', content: '新人第一天。', timestamp: 3,
+      metadata: { turnQuality: {
+        memory: { mode: 'auto', blocks: [] },
+        strategy: { provider: 'test', model: 'test' },
+        capabilities: { agentId: '青禾', agentName: '青禾', requestedAgentId: '牧之' },
+        score: { grade: 'good', score: 80, max: 100, breakdown: [] },
+      } },
+    },
+  }, {
+    currentTurnMessageId: 'turn', committedAssistantMessageIds: new Set(),
+    lastDeltaSeqByTurn: new Map(), segmentRedirectByTurn: new Map(),
+  }, {
+    getMessages: () => messages,
+    updateMessage: (id, patch) => {
+      messages = messages.map(message => message.id === id ? { ...message, ...patch } : message);
+    },
+    addMessage: vi.fn(), setMessages: vi.fn(), queueUpdate: vi.fn(),
+  });
+
+  view.rerender(<TraceNodeRenderer node={reply(false)} isStreaming={false} />);
+  expect(screen.getByTestId('reply-markdown-input').textContent).toBe('新人第一天。');
+  expect(screen.getByText('青禾')).toBeTruthy();
+  expect(screen.queryByText('牧之')).toBeNull();
 });
 
 describe.each(['zh', 'en'] as const)('reply protocol scope (%s)', (language) => {

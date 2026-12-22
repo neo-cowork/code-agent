@@ -99,6 +99,7 @@ export const enSettingsWork = {
         info: 'Info',
       },
       safetyStatus: {
+        noFiles: 'No files',
         noWorkspace: 'No workspace selected',
         noFindings: 'No obvious sharing risk found',
         needsAction: 'Needs action before sharing',
@@ -150,7 +151,10 @@ export const enSettingsWork = {
         description: 'Scans project config and skills, showing only a risk summary without raw content.',
         scannedFiles: 'Scanned files',
         findings: 'Risks',
-        noFindingsDescription: 'The current project config did not match absolute paths, possible secrets, private endpoints, dangerous shell, or hooks-location risks.',
+        chooseFolder: 'Choose a working folder first.',
+        noFiles: 'There are no project config files to check yet.',
+        failed: 'Could not check the project settings. Refresh to try again.',
+        noFindingsDescription: 'The current project config did not match any of the sharing risks checked.',
         hiddenPrefix: '',
         hiddenSuffix: ' more risks are hidden.',
       },
@@ -754,6 +758,8 @@ export const enSettingsWork = {
           },
         },
         backgroundWriteBadge: 'Background write',
+        hiddenByFilter: 'The selected memory is outside the current results. Clear the search or change filters to continue editing.',
+        detailUpdated: 'Updated: {time}',
         selectToEdit: 'Select a memory entry to edit.',
         batchReview: {
           selection: 'Selection',

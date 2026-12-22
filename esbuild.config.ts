@@ -185,12 +185,10 @@ function buildDevFaultModule(isDev: boolean): void {
   });
 }
 
-function writeWebServerArtifacts(isDev: boolean): void {
-  copyFileSync('src/web/webServerBootstrap.cjs', 'dist/web/webServer.cjs');
-  buildDevFaultModule(isDev);
+function buildBrowserHost(directory: string, isDev: boolean): void {
   esbuild.buildSync({
     entryPoints: ['src/host/runtime/browserHost/child.ts'],
-    outfile: path.join('dist/web', BROWSER_HOST_BUNDLE),
+    outfile: path.join(directory, BROWSER_HOST_BUNDLE),
     bundle: true,
     platform: 'node',
     format: 'cjs',
@@ -199,6 +197,12 @@ function writeWebServerArtifacts(isDev: boolean): void {
     minify: !isDev,
     logLevel: 'error',
   });
+}
+
+function writeWebServerArtifacts(isDev: boolean): void {
+  copyFileSync('src/web/webServerBootstrap.cjs', 'dist/web/webServer.cjs');
+  buildDevFaultModule(isDev);
+  buildBrowserHost('dist/web', isDev);
   writeControlPlanePublicKeysFile();
   // 生产产物里出现 Dev 故障注入入口 → 构建失败（脚本非 0 退出会抛）
   execFileSync(process.execPath, ['scripts/ci/check-no-dev-fault-in-release.mjs'], { stdio: 'inherit' });
@@ -297,6 +301,7 @@ function defineTargets(isDev: boolean): Record<string, BuildTarget> {
       // 所以必须走 esbuild banner 注入。
       banner: 'process.env.CODE_AGENT_CLI_MODE="true";process.env.DOTENV_CONFIG_QUIET="true";',
       postBuild() {
+        buildBrowserHost('dist/cli', isDev);
         // Inject shebang for npm bin
         const content = readFileSync('dist/cli/index.cjs', 'utf-8');
         if (!content.startsWith('#!')) {

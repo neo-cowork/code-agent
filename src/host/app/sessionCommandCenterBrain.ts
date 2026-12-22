@@ -258,7 +258,7 @@ export function getTextForegroundToolNamesForPrompt(
   if (morningBriefSaveDraft) extras.push('mail_draft');
   // 角色主动性写入必须留在用户亲自参与的前台轮次，并继续走工具内 force-confirm。
   // 只在相关请求命中时进 allowlist，避免每轮挂载写工具 schema。
-  const roleProactivity = isRoleProactivityChatIntent(prompt);
+  const roleProactivity = isRoleProactivityChatIntent(prompt, priorMessages);
   if (roleProactivity) extras.push('set_role_proactivity');
   if (isSettingsChatIntent(prompt)) extras.push('view_settings', 'change_setting');
   if (isScheduleTaskChatIntent(prompt)) extras.push('schedule_task');

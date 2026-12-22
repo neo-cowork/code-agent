@@ -18,6 +18,8 @@ import {
   type AgentTeamDurableRuntimePort,
   type AgentTeamDurableStartInput,
   type AgentTeamMailboxMessage,
+  type TeamHandoff,
+  type TeamReview,
 } from './agentTeamDurableTypes';
 
 const logger = createLogger('AgentTeamDurableRuntime');
@@ -83,7 +85,10 @@ class Controller implements AgentTeamDurableController {
   readonly ownerEpoch: number;
   readonly traceContext?: RunTraceContext;
   private readonly operations = new Map<string, PendingOperation>();
+  private readonly terminalWrites = new Map<string, Promise<void>>();
   private serial: Promise<void> = Promise.resolve();
+  private generation = 0;
+  private committed?: { state: AgentTeamCheckpointState; operations: PendingOperation[] };
   private terminalized = false;
   private terminalPromise?: Promise<void>;
   private heartbeatTimer?: ReturnType<typeof setInterval>;
@@ -126,33 +131,68 @@ class Controller implements AgentTeamDurableController {
   }
 
   checkpoint(status: 'running' | 'waiting' | 'paused' | 'recovering' = 'running'): Promise<void> {
+    return this.persist(status, []);
+  }
+
+  private persist(status: 'running' | 'waiting' | 'paused' | 'recovering', teamHandoffs: TeamHandoff[]): Promise<void> {
+    // Parallel members may advance while an earlier checkpoint is waiting for SQLite.
+    const state = structuredClone(this.state);
+    const pendingOperations = [...this.operations.values()];
+    const generation = this.generation;
     return this.enqueue(async () => {
       if (this.terminalized) throw new Error(`Agent Team run is already terminal: ${this.scope.runId}`);
       if (!this.owner) return;
+      if (generation !== this.generation) throw new Error('TEAM_CHECKPOINT_ROLLED_BACK');
       await this.kernel.checkpoint({
         runId: this.scope.runId,
         attempt: this.attempt,
         owner: this.owner,
-        now: this.state.updatedAt,
+        now: state.updatedAt,
         status,
-        state: this.state,
+        state,
         engineCursor: {
           schemaVersion: AGENT_TEAM_CHECKPOINT_SCHEMA_VERSION,
           treeId: this.scope.treeId,
-          mailboxCursor: this.state.mailbox.committedCursor,
+          mailboxCursor: state.mailbox.committedCursor,
         },
-        pendingOperations: [...this.operations.values()],
+        pendingOperations,
+        teamHandoffs,
         events: [{
           type: 'agent_team_checkpoint',
           payload: {
             treeId: this.scope.treeId,
-            taskStatuses: this.state.taskGraph.map((node) => ({ id: node.id, status: node.status })),
-            mailboxCursor: this.state.mailbox.committedCursor,
+            taskStatuses: state.taskGraph.map((node) => ({ id: node.id, status: node.status })),
+            mailboxCursor: state.mailbox.committedCursor,
           },
-          recordedAt: this.state.updatedAt,
+          recordedAt: state.updatedAt,
         }],
+      }).catch(error => {
+        // Reject later snapshots derived from this failed mutation, including concurrent dispatches.
+        this.generation++;
+        if (this.committed) {
+          this.state = structuredClone(this.committed.state);
+          this.operations.clear();
+          for (const op of this.committed.operations) this.operations.set(op.operationId, op);
+        } else if (this.heartbeatTimer) {
+          clearInterval(this.heartbeatTimer);
+        }
+        throw error;
       });
+      this.committed = { state, operations: pendingOperations };
     });
+  }
+
+  async recordReview(review: TeamReview, now = Date.now()): Promise<void> {
+    this.assertMutable();
+    if (!this.owner || (review.kind !== 'accept' && review.kind !== 'return')
+      || this.state.pendingApprovalRefs.some(ref => ref.status !== 'approved')) {
+      throw new Error('INVALID_TEAM_REVIEW');
+    }
+    this.state.updatedAt = now;
+    const graphStatus = this.state.graphCheckpoint?.status;
+    await this.persist(graphStatus === 'waiting' || graphStatus === 'requires_review' ? 'waiting' : 'running', [{
+      kind: review.kind, reviewerId: review.reviewerId, submissionId: review.submissionId,
+    }]);
   }
 
   async projectGraphCheckpoint(checkpoint: GraphCheckpoint): Promise<void> {
@@ -162,9 +202,15 @@ class Controller implements AgentTeamDurableController {
     }
     this.state.graphCheckpoint = structuredClone(checkpoint);
     this.state.updatedAt = checkpoint.updatedAt;
-    await this.checkpoint(checkpoint.status === 'waiting' || checkpoint.status === 'requires_review'
+    const skipped: TeamHandoff[] = [];
+    for (const node of checkpoint.nodes) {
+      if (node.status === 'skipped' || node.status === 'cancelled') {
+        skipped.push({ kind: node.status === 'skipped' ? 'block' : 'cancel', taskId: node.nodeId });
+      }
+    }
+    await this.persist(checkpoint.status === 'waiting' || checkpoint.status === 'requires_review'
       ? 'waiting'
-      : 'running');
+      : 'running', skipped);
   }
 
   async markApprovalWaiting(approvalId: string, now = Date.now()): Promise<void> {
@@ -216,7 +262,7 @@ class Controller implements AgentTeamDurableController {
     if (operation) this.operations.set(node.operationId, { ...operation, status: 'dispatched', updatedAt: now });
     if (!this.state.runningChildRefs.includes(node.id)) this.state.runningChildRefs.push(node.id);
     this.state.updatedAt = now;
-    await this.checkpoint('running');
+    await this.persist('running', [{ kind: 'assign', taskId: node.id }]);
   }
 
   async markNodeWorktree(taskId: string, worktreeRef: string, now = Date.now()): Promise<void> {
@@ -231,7 +277,11 @@ class Controller implements AgentTeamDurableController {
   async markNodeTerminal(task: AgentTask, result: AgentTaskResult, now = Date.now()): Promise<void> {
     this.assertMutable();
     const node = this.requireNode(task.id);
-    if (TERMINAL_NODE_STATUSES.has(node.status)) return;
+    if (result.taskId !== task.id) throw new Error('TEAM_RESULT_ID_MISMATCH');
+    if (TERMINAL_NODE_STATUSES.has(node.status)) {
+      // A duplicate joins the original commit. A settled node never issues a new handoff.
+      return this.terminalWrites.get(node.id);
+    }
     node.status = result.cancelled ? 'cancelled' : result.blocked ? 'blocked' : result.success ? 'completed' : 'failed';
     node.result = { ...result, toolsUsed: [...result.toolsUsed] };
     node.error = result.error;
@@ -254,7 +304,16 @@ class Controller implements AgentTeamDurableController {
       updatedAt: now,
     });
     this.state.updatedAt = now;
-    await this.checkpoint('running');
+    const write = this.persist('running', [{
+      kind: node.status === 'completed' ? 'submit' : node.status === 'cancelled' ? 'cancel' : 'block',
+      taskId: node.id,
+    }]);
+    this.terminalWrites.set(node.id, write);
+    try {
+      await write;
+    } finally {
+      this.terminalWrites.delete(node.id);
+    }
   }
 
   async enqueueMessage(agentId: string, body: string, from = 'parent', type = 'text', now = Date.now()): Promise<AgentTeamMailboxMessage> {
@@ -300,7 +359,9 @@ class Controller implements AgentTeamDurableController {
     }
     this.state.runningChildRefs = [];
     this.state.updatedAt = now;
-    await this.checkpoint('recovering');
+    await this.persist('recovering', this.state.taskGraph
+      .filter(node => node.status === 'cancelled')
+      .map(node => ({ kind: 'cancel', taskId: node.id })));
   }
 
   terminal(status: 'completed' | 'failed' | 'cancelled', reason?: string, now = Date.now()): Promise<void> {

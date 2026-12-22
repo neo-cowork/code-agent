@@ -1,3 +1,4 @@
+import { requestedWorkCardFile } from '../../../shared/neoTag/fileOutput';
 import { randomUUID } from 'crypto';
 import { bindNeoTagFileAuthorization } from '../../tools/neoTagFileTarget';
 import type { AgentRunOptions } from '../../research/types';
@@ -9,6 +10,7 @@ import {
 } from '../../../shared/utils/agentErrorClassification';
 import { TASK_QUEUE_TIMEOUTS } from '../../../shared/constants';
 import type {
+  GrantNeoWorkCardFileRequest,
   CreateNeoWorkCardDraftInput,
   NeoTagRunContext,
   NeoWorkCard,
@@ -764,6 +766,36 @@ export async function launchApprovedNeoWorkCard(
 const CONTINUATION_BLOCKED_STATUSES = new Set<NeoWorkCard['status']>([
   'approved', 'queued', 'working', 'waiting_for_user',
 ]);
+
+export function grantNeoWorkCardFile(
+  { workCardId, path }: GrantNeoWorkCardFileRequest,
+  service: NeoWorkCardService,
+): NeoWorkCardDetail {
+  const detail = service.get(workCardId);
+  if (!detail) throw new NeoWorkCardServiceError('NOT_FOUND', 'work card not found');
+  const { workCard, approvedRevision: base } = detail;
+  if (workCard.status !== 'failed' || workCard.blockedReason !== 'WORK_CARD_FILE_NOT_AUTHORIZED'
+    || base?.id !== workCard.currentRevisionId || base.writeScope.fileGrant) {
+    throw new NeoWorkCardServiceError('CONFLICT', 'WORK_CARD_FILE_SCOPE_UNAVAILABLE');
+  }
+  const owner = neoWorkCardFileOwner();
+  if (owner !== workCard.requesterUserId || path !== requestedWorkCardFile(base)) {
+    throw new NeoWorkCardServiceError('INVALID_ARGS', 'WORK_CARD_FILE_SCOPE_UNAVAILABLE');
+  }
+  const output = prepareNeoWorkCardFileOutput({ path, allowWrite: true }, workCard);
+  if (!output?.grant) throw new NeoWorkCardServiceError('INVALID_ARGS', 'WORK_CARD_FILE_SCOPE_UNAVAILABLE');
+
+  const now = Date.now();
+  const { revision } = service.updateDraftRevision({
+    workCardId, updatedByUserId: owner, revision: base,
+  }, now, output);
+  service.approveRevision({ workCardId, revisionId: revision.id, reviewerUserId: owner }, now);
+  // Approval normally precedes launch. Keep the last run's outcome until the user continues.
+  service.setStatus(workCardId, workCard.status, now, workCard.blockedReason);
+  const updated = service.get(workCardId);
+  if (!updated) throw new NeoWorkCardServiceError('NOT_FOUND', 'work card not found');
+  return updated;
+}
 
 export interface ContinueAndRunNeoWorkCardInput {
   workCardId: string;
