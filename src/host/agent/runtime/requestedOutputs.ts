@@ -27,8 +27,8 @@ export function namedDeliverableFiles(request: string): string[] {
 
 function isInputReferenceInRequest(request: string, filename: string): boolean {
   const escaped = filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // 紧跟在「原片/原件/原文件/源文件/素材/对照」或「把/将/从/convert/from ... 转成/into」后的源文件名，视为输入而非待生成产物
-  const inputCue = new RegExp(`(?:原片|原件|原文件|源文件|源素材|素材|输入文件|已有|把|将|从|读取|基于|根据|existing|source|original|convert|turn|transform|from|read|inspect|based\\s+on|using)\\s*[\`"'「『(（]?${escaped}`, 'iu');
+  // 紧跟在「原片/原件/原文件/源文件/素材/附件/对照」或「把/将/从/convert/from ... 转成/into」后的源文件名，视为输入而非待生成产物
+  const inputCue = new RegExp(`(?:原片|原件|原文件|源文件|源素材|素材|附件|输入文件|已有|把|将|从|读取|基于|根据|existing|source|original|attachment|attached|convert|turn|transform|from|read|inspect|based\\s+on|using)\\s*[\`"'「『(（]?${escaped}`, 'iu');
   const redirectAfter = new RegExp(`${escaped}[\`"'」』)）]?\\s*(?:转成|转为|转换成|转换为|做成|导出成|导出为|改成|into|to)\\b`, 'iu');
   const outputCue = new RegExp(`(?:生成|制作|输出|导出|交付|另存为|保存为|写入|做成|产出|create|make|produce|generate|export|save|deliver|into|as)\\s*(?:一份|一个|一张|一段|a|an|the)?\\s*[\`"'「『(（]?${escaped}`, 'iu');
   if (redirectAfter.test(request)) return true;
@@ -150,20 +150,35 @@ export function isSubstituteOrProcessFileForRequest(filePath: string, request: s
   return false;
 }
 
-export async function stoppedFileSummary(ctx: RuntimeContext, request: string, english: boolean, reply = ''): Promise<string> {
+export async function stoppedFileSummary(
+  ctx: RuntimeContext,
+  request: string,
+  english: boolean,
+  reply = '',
+  options?: { trustNonEmptyDiskFiles?: boolean },
+): Promise<string> {
   if (ctx.channelGuest || !ctx.workingDirectory) return '';
   const names = namedDeliverableFiles(request).filter((name) => !isInputReferenceInRequest(request, name));
   if (names.length === 0) return '';
   const written = new Set(runTouchedPathValues(ctx.messages, ctx.nudgeManager, [], true)
     .map(file => resolve(ctx.workingDirectory, file)));
-  const lines = await Promise.all(names.filter(name => !reply.includes(name) || (!written.has(resolve(ctx.workingDirectory, name)) && !reply.includes(name + ' · '))).slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS).map(async name => {
+  const trustDisk = options?.trustNonEmptyDiskFiles === true;
+  const lines = (await Promise.all(names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS).map(async name => {
     const file = resolve(ctx.workingDirectory, name);
     const unverified = english ? 'not verified' : '未核实';
-    if (!written.has(file)) return '- ' + name + ' · ' + unverified;
     const stat = await lstat(file).catch(() => undefined);
-    if (!stat?.isFile() || !stat.size) return '- ' + name + ' · ' + unverified;
+    const existsNonEmpty = Boolean(stat?.isFile() && stat.size > 0);
+    if (trustDisk && existsNonEmpty) {
+      // 文件确实已在盘上非空生成（如经 Bash/Python/ffmpeg 或后台任务写出），绝不误标「未核实」
+      if (reply.includes(name)) return '';
+      return '- [' + name + '](!open:' + name + ')';
+    }
+    const alreadyCovered = reply.includes(name) && (written.has(file) || reply.includes(name + ' · '));
+    if (alreadyCovered) return '';
+    if (!written.has(file)) return '- ' + name + ' · ' + unverified;
+    if (!existsNonEmpty) return '- ' + name + ' · ' + unverified;
     return '- [' + name + '](!open:' + name + ') · ' + (english ? 'written, checks incomplete' : '已写入，未完成检查');
-  }));
+  }))).filter(Boolean);
   const missingOriginals = findMissingPriorTurnOriginals(ctx.messages, ctx.workingDirectory, request);
   for (const orig of missingOriginals) {
     if (!reply.includes(orig)) {
@@ -240,7 +255,7 @@ export async function reconcileFinalOutputs(ctx: RuntimeContext, message: Messag
   const names = namedDeliverableFiles(request).filter((name) => !isInputReferenceInRequest(request, name));
   const missingOriginals = findMissingPriorTurnOriginals(ctx.messages, ctx.workingDirectory, request);
   if (names.length < 2 && missingOriginals.length === 0) return;
-  const extra = await stoppedFileSummary(ctx, request, !/[一-鿿]/.test(request), message.content);
+  const extra = await stoppedFileSummary(ctx, request, !/[一-鿿]/.test(request), message.content, { trustNonEmptyDiskFiles: true });
   if (!extra) return;
   message.content += extra;
   if (message.contentParts?.length) message.contentParts = [...message.contentParts, { type: 'text', text: extra }];
