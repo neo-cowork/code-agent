@@ -133,8 +133,8 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   const { type, details } = request;
   const formatPreview = details.preview?.type === 'command' ? formatApprovalCommand : formatApprovalText;
   // Structured requests already carry the configured server name. Only decode protocol IDs.
-  const mcpLabel = approvalMcpLabel(request.tool) ?? (details.server && details.toolName
-    ? approvalMcpLabel(details.toolName) ?? `${details.server} / ${details.toolName}`
+  const mcpLabel = approvalMcpLabel(request.tool, t.receiptPresentation.humanToolLabels) ?? (details.server && details.toolName
+    ? approvalMcpLabel(details.toolName, t.receiptPresentation.humanToolLabels) ?? `${details.server} / ${details.toolName}`
     : undefined);
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;
@@ -551,6 +551,8 @@ interface ConfirmationDiffPreviewProps {
 }
 
 function ConfirmationDiffPreview({ before, after, summary, filePath }: ConfirmationDiffPreviewProps) {
+  const { t } = useI18n();
+  const labels = t.decisionCard.permission;
   const [expanded, setExpanded] = useState(false);
 
   return (
@@ -561,7 +563,7 @@ function ConfirmationDiffPreview({ before, after, summary, filePath }: Confirmat
           onClick={() => setExpanded(!expanded)}
           className="text-[10px] text-badge-info hover:text-badge-info"
         >
-          {expanded ? '收起' : '展开 Diff'}
+          {expanded ? labels.collapseDiff : labels.expandDiff}
         </button>
       </div>
       {expanded && (

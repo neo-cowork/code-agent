@@ -1,3 +1,4 @@
+import { goalTodoLabels } from '../i18n/goalTodos';
 import type { TodoItem } from '../contract/planning';
 
 function truncateGoal(goal: string, max = 120): string {
@@ -5,33 +6,34 @@ function truncateGoal(goal: string, max = 120): string {
   return trimmed.length > max ? `${trimmed.slice(0, max)}...` : trimmed;
 }
 
-export function buildGoalSeedTodos(goal: string): TodoItem[] {
+export function buildGoalSeedTodos(goal: string, language: 'zh' | 'en'): TodoItem[] {
+  const copy = goalTodoLabels[language];
   const title = truncateGoal(goal);
   return [
     {
-      content: `任务目标：${title}`,
+      content: copy.goal(title),
       status: 'completed',
-      activeForm: `目标：${title}`,
+      activeForm: copy.goalActive(title),
     },
     {
-      content: '拆解实现步骤和验收条件',
+      content: copy.plan,
       status: 'in_progress',
-      activeForm: '拆解目标，确认首轮行动',
+      activeForm: copy.planning,
     },
     {
-      content: '实现核心交付物',
+      content: copy.produce,
       status: 'pending',
-      activeForm: '实现核心交付物',
+      activeForm: copy.producing,
     },
     {
-      content: '验证结果并补齐证据',
+      content: copy.check,
       status: 'pending',
-      activeForm: '运行验证并补齐证据',
+      activeForm: copy.checking,
     },
     {
-      content: '申请目标完成并通过闸门',
+      content: copy.confirm,
       status: 'pending',
-      activeForm: '申请完成并等待验证',
+      activeForm: copy.confirming,
     },
   ];
 }

@@ -3,6 +3,7 @@ import type { MCPServerConfig } from './types';
 import { isHttpStreamableConfig, isSSEConfig, isStdioConfig } from './types';
 import { parseSecretRef, resolveSecretRefs, SECRET_REF_PREFIX } from './secretRef';
 import { MCPCredentialsMissingError } from './mcpErrors';
+import { isWpsPersonalServer, prepareWpsPersonalConnection } from './wpsPersonalSignIn';
 
 const URL_CREDENTIAL_PLACEHOLDER = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 
@@ -48,7 +49,8 @@ function resolveRemoteUrlCredentials(
 /**
  * 只为 transport 生成解引用后的配置；调用方必须保留原始引用版配置。
  */
-export function resolveServerConfigSecrets(config: MCPServerConfig): MCPServerConfig {
+export function resolveServerConfigSecrets(source: MCPServerConfig): MCPServerConfig {
+  const config = isWpsPersonalServer(source) ? prepareWpsPersonalConnection(source) : source;
   const values = isStdioConfig(config)
     ? config.env
     : (isSSEConfig(config) || isHttpStreamableConfig(config) ? config.headers : undefined);
