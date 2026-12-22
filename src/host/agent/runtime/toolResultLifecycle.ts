@@ -250,7 +250,9 @@ export async function handleToolResultBookkeeping({
         try {
           const jevScan = await scanWithJevInjection(
             canonicalName,
-            toolResult.output,
+            // Neo's own receipts tell the model what to do next, which reads like an
+            // injection. Scan only the outside text the executor quoted in them.
+            normalizedResult.untrustedOutputText ?? toolResult.output,
             undefined,
             ctx.control.runAbortController?.signal,
           );
