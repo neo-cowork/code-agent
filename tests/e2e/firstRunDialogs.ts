@@ -10,7 +10,7 @@ import { type Page } from '@playwright/test';
 // 2026-08-18 实测补一条时序（N-E2E-CONTRACT）：「初始化 Neo」不是随页面一起出现的——
 // App.tsx 的 openModelOnboardingIfNeeded 在挂载后 UI.STARTUP_API_KEY_CHECK_DELAY（1.5s）
 // 才跑，且它先看登录态（未登录走 AuthModal，已登录才弹 ModelOnboardingModal）。
-// web e2e 是**自动登录**的（侧栏显示 Local Web Test User / 管理员），所以走的是后者：
+// web e2e 是**自动登录**的（侧栏显示 本地测试账号 / 管理员），所以走的是后者：
 // 全新数据目录下弹层约在 t≈3s 才盖上来，t≈1s 时 DOM 里还什么都没有。
 // ⇒ 只在开头点一次是有竞态的：先跑完的断言侥幸绿，之后的被盖住。
 // 曾经有过一个「已过引导」固件（seedE2eSettings，从源头让弹层不出现），

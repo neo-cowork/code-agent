@@ -19,6 +19,7 @@ const CONTRACT_FILE = path.resolve('src/shared/contract/permission.ts');
  * Every entry must have a non-empty reason and is checked for staleness.
  */
 const EXEMPT_CONTRACT_DETAIL_KEYS: Record<string, string> = {
+  demoSend: 'Only delivered for forced, outside-turn browser_action.demo_send approvals. The command probe must drop it.',
   calendarApprovalSnapshotFields: 'reaches WritebackFields.tsx via rawArgs for editable calendar tools',
   commandGrantTarget: 'read directly from sourceRequest.details.commandGrantTarget in PermissionCard.tsx',
   grantEligible: 'host-only auto-approval eligibility flag; not rendered on the approval card',
@@ -61,6 +62,22 @@ function readContractDetailKeys(): string[] {
 }
 
 describe('PermissionCard details whitelist drift gate', () => {
+  it('preserves the complete demo preview only on a forced outside-turn send', () => {
+    const demoSend = {
+      host: 'finance.example', step: 'Send report', preview: 'to=finance',
+      attachments: [{ name: 'report.csv', size: 300, rows: 12 }],
+      prior: 'unknown' as const,
+    };
+    const request: ContractPermissionRequest = {
+      id: 'demo-send', tool: 'browser_action.demo_send', type: 'network', timestamp: 1,
+      outsideAgentTurn: true, forceConfirm: true, details: { demoSend },
+    };
+    expect(normalizePermissionRequest(request).details.demoSend).toEqual(demoSend);
+    expect(normalizePermissionRequest({ ...request, tool: 'browser_action.upload_file' }).details.demoSend).toBeUndefined();
+    expect(normalizePermissionRequest({ ...request, outsideAgentTurn: undefined }).details.demoSend).toBeUndefined();
+    expect(normalizePermissionRequest({ ...request, forceConfirm: false }).details.demoSend).toBeUndefined();
+  });
+
   it('delivers every contract PermissionRequest.details key or lists an explicit exemption', () => {
     const contractKeys = readContractDetailKeys();
     const nonEditableTool = 'bash';

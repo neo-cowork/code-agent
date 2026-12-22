@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanup, render, screen } from '@testing-library/react';
@@ -37,10 +37,13 @@ describe('channel text at narrow widths', () => {
 
   beforeAll(async () => {
     cacheDir = mkdtempSync(path.join(os.tmpdir(), 'channel-text-layout-'));
+    // CSS only: Vite's close() does not wait for an in-flight dependency pre-bundle,
+    // so deleting cacheDir would race with it. Keep pre-bundling off.
     vite = await createServer({
-      configFile: 'vite.config.ts',
+      configFile: false,
       root: 'src/renderer',
       cacheDir,
+      optimizeDeps: { noDiscovery: true },
       server: { host: '127.0.0.1', port: 0, strictPort: false },
       logLevel: 'error',
     });
@@ -73,6 +76,7 @@ describe('channel text at narrow widths', () => {
     // networkidle can return before the Tailwind stylesheet is compiled/applied under load;
     // never measure an unstyled DOM.
     await waitForGlobalCss(page);
+    expect(readdirSync(cacheDir).filter((entry) => entry.startsWith('deps'))).toEqual([]);
   }
 
   // 视口下界取桌面壳主窗口 minWidth=960（src-tauri/tauri.conf.json `main` 窗口与

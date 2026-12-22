@@ -215,6 +215,8 @@ export interface PermissionRequest {
   type: PermissionType;
   tool: string;
   details: {
+    /** Built only by the host from the intercepted request. */
+    demoSend?: import('./demoRun').DemoSend;
     screenshotSend?: {
       provider: string;
       model: string;

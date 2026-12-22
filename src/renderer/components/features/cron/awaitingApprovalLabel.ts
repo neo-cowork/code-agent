@@ -17,6 +17,7 @@ export function awaitingApprovalLabel(
   t: Translations,
 ): string | null {
   const tool = run?.tool?.toLowerCase();
+  if (tool === 'browser_action.demo_send' && run?.displayAction) return run.displayAction;
   if (tool === 'bash') {
     const desc = usableBashDescription('Bash', { description: run?.displayAction, command: run?.commandPreview }, t);
     const clippedDesc = desc && desc.length > PREVIEW_MAX_CHARS ? `${desc.slice(0, PREVIEW_MAX_CHARS - 1)}…` : desc;

@@ -71,7 +71,7 @@ function findParkedApprovalForSession(
     : undefined;
   const label = pending.kind === 'launch'
     ? t.decisionCard.swarm.title
-    : approvalMcpLabel(pending.tool) ?? (args ? humanizeToolStep(pending.tool, args, t, undefined, 'pending-approval') : toolUserLabel(pending.tool, language));
+    : approvalMcpLabel(pending.tool, t.receiptPresentation.humanToolLabels) ?? (args ? humanizeToolStep(pending.tool, args, t, undefined, 'pending-approval') : toolUserLabel(pending.tool, language));
   return {
     id: pending.id,
     requestedAt: pending.requestedAt,

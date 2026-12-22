@@ -13,6 +13,8 @@ process.env.CODE_AGENT_CLI_MODE = '1';
 process.env.CODE_AGENT_KEYCHAIN_DISABLED = '1';
 // Runtime availability tests opt in explicitly; existing tests must never start a network install.
 process.env.CODE_AGENT_NO_RUNTIME_AUTOINSTALL = '1';
+// Keep piped macOS ls output free of ANSI colors for byte comparisons with the read-only probe.
+delete process.env.CLICOLOR_FORCE;
 
 // Most existing unit tests predate the folder trust gate and exercise loaders in a
 // "project config is readable" test context. Security gate tests explicitly clear

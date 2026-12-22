@@ -40,7 +40,7 @@ describe('SidebarProjectDetail', () => {
     expect(html).toContain('目标');
     expect(html).toContain('补齐会话组织');
     expect(html).toContain('已启动');
-    expect(html).toContain('aria-label="从目标 补齐会话组织 新建项目会话"');
+    expect(html).toContain('aria-label="从目标 补齐会话组织 新建空间会话"');
     expect(html).toContain('收口 Review Queue');
     expect(html).toContain('清理旧入口');
     expect(html).toContain('已达成');
@@ -62,7 +62,7 @@ describe('SidebarProjectDetail', () => {
       <SidebarProjectDetail fallbackSessionCount={3} />,
     );
 
-    expect(html).toContain('项目详情加载中');
+    expect(html).toContain('空间详情加载中');
     expect(html).toContain('3 会话');
   });
 });

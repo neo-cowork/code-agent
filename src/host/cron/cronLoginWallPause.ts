@@ -87,7 +87,7 @@ export async function settleCronLoginWallPause(
 
     const history = loadCronExecutionsByJob(jobId, 100);
     const streak = countTrailingCronLoginWallStops(history, getCronLoginWallStreakReset(current));
-    if (streak < CRON_GUARDRAILS.MAX_CONSECUTIVE_LOGIN_WALL_STOPS) return disableNotified;
+    if (current.action.type !== 'demonstration' && streak < CRON_GUARDRAILS.MAX_CONSECUTIVE_LOGIN_WALL_STOPS) return disableNotified;
 
     // Synchronously transition active.definition before awaiting persistence so
     // concurrent settlements cannot pass the isCronJobLoginWallPaused guard twice.

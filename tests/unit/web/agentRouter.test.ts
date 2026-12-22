@@ -1,4 +1,5 @@
 import { runInitiatingTextProvenanceCases } from './runInitiatingTextProvenance.cases';
+import { foregroundPageCases } from './foregroundPage.cases';
 import { foregroundBrainCapCases } from './foregroundBrainCap.cases';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import express from 'express';
@@ -568,7 +569,7 @@ describe('createAgentRouter', () => {
     if (!seen) throw new Error('AgentLoop did not observe the run context');
     return seen;
   });
-
+  foregroundPageCases(() => baseUrl, mockRun, () => mockCreateAgentLoop.mock.calls.at(-1)![0]);
   foregroundBrainCapCases(async ({ prompt, history = [], requestedCap, goal }) => {
     await closeServer();
     sessionMessages.delete('cap-session');

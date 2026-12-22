@@ -1,3 +1,4 @@
+import './runtime/browser/smokeHostBundle';
 import { describe, expect, it } from 'vitest';
 import { mkdtemp, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';

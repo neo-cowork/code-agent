@@ -17,6 +17,7 @@ export const MCP_TOOL_DELIVERY_UNKNOWN_CODE = 'MCP_TOOL_DELIVERY_UNKNOWN' as con
 const MCP_TASK_UNAVAILABLE_CODE = 'MCP_TASK_UNAVAILABLE' as const;
 const MCP_CREDENTIALS_MISSING_CODE = 'MCP_CREDENTIALS_MISSING' as const;
 const OAUTH_AUTHORIZATION_REQUIRED_ERROR_PREFIX = 'oauth-authorization-required';
+export const MCP_REFRESH_REJECTED_ERROR = `${OAUTH_AUTHORIZATION_REQUIRED_ERROR_PREFIX}: refresh_token rejected (invalid_grant)`;
 const INSUFFICIENT_SCOPE_ERROR_PREFIX = 'mcp-insufficient-scope';
 const SERVICE_UNAVAILABLE_ERROR_PREFIX = 'mcp-service-unavailable';
 

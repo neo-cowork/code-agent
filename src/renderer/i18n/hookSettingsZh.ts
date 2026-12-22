@@ -1,0 +1,46 @@
+import type { hookEventLabelsZh } from './hookEventLabels';
+
+const descriptions: Record<keyof typeof hookEventLabelsZh, string> = {
+  PreToolUse: '在操作开始前执行，可拦截操作或调整输入。',
+  PostToolUse: '操作成功后执行这条规则。',
+  PostToolUseFailure: '操作未能完成时执行。',
+  UserPromptSubmit: '收到你的消息后，在处理前执行。',
+  Stop: '在 Neo 准备结束回复时执行。',
+  SubagentStop: '协作助手完成任务后执行。',
+  SubagentStart: '协作助手开始工作前执行。',
+  PermissionRequest: '操作需要你授权时执行。',
+  PostExecution: '每轮对话结束后执行，可用于检查运行状况。',
+  PreCompact: '生成对话摘要前执行。',
+  Setup: '首次设置对话时执行一次。',
+  SessionStart: '每次开始新对话时执行。',
+  SessionEnd: '结束当前对话时执行。',
+  Notification: '需要发送通知时执行。',
+  TaskCreated: '创建任务时执行。',
+  TaskCompleted: '任务完成后执行。',
+  PermissionDenied: '操作未获授权时执行。',
+  PostCompact: '对话记录整理完成后执行。',
+  StopFailure: 'Neo 因出错停止回复时执行。',
+  RoleWake: '角色按计划或因事件主动开始工作时执行。',
+  VoiceCallStarted: '语音通话接通时执行。',
+  VoiceCallPaused: '语音通话暂停、等待重新连接时执行。',
+  VoiceCallEnded: '通话结束并保存摘要后执行。',
+};
+
+export const hookSettingsZh = {
+  descriptions,
+  file: '配置文件中',
+  location: '查看位置',
+  details: '规则详情',
+  observer: '仅观察',
+  decision: '参与决策',
+  parallel: '并行执行',
+  sourceSeparator: '、',
+  global: '全局',
+  project: '当前项目',
+  summary: {
+    command: '运行命令',
+    prompt: '使用提示词',
+    agent: '交给助手处理',
+    http: '请求外部服务',
+  },
+};

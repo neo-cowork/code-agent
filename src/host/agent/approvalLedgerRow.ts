@@ -67,6 +67,7 @@ export function buildApprovalLedgerRow(
   const localOrigin = fullRequest.turnOrigin?.length === 1 ? fullRequest.turnOrigin[0] : undefined;
   const nativeRunId = fullRequest.runId ?? (localOrigin?.sessionId === fullRequest.sessionId
     && (localOrigin?.senderKind === 'user' || localOrigin?.senderKind === 'orchestrator') ? localOrigin.runId : undefined);
+  const send = fullRequest.tool === 'browser_action.demo_send' ? fullRequest.details.demoSend : undefined;
   const payload: ToolApprovalPayload = {
     sessionId: fullRequest.sessionId ?? null,
     ...(fullRequest.parentToolUseId ? { toolCallId: fullRequest.parentToolUseId } : {}),
@@ -97,7 +98,7 @@ export function buildApprovalLedgerRow(
       ? { sensitiveStep: fullRequest.details.sensitiveStep }
       : {}),
     // 目录授权卡直接给人话："访问 <path>（只读/读写）· <agent 理由>"，不用通用 tool 名。
-    displayTool: isDirectoryAccess
+    displayTool: send ? send.step : isDirectoryAccess
       ? `目录访问：${fullRequest.details?.path ?? '(unknown path)'}（${
           fullRequest.details?.requestedAccess === 'read_write' ? '读写' : '只读'
         }）${fullRequest.reason ? `· ${fullRequest.reason}` : ''}`
@@ -110,7 +111,10 @@ export function buildApprovalLedgerRow(
     // B4：external+可提取 target 时非空 → 收件箱审批卡出「每次都允许发 <target>」铸权入口。
     standingGrantTarget: fullRequest.details?.standingGrantTarget ?? null,
     ...(fullRequest.details.targetApp ? { targetApp: fullRequest.details.targetApp } : {}),
-    ...(fullRequest.details.browserSessionGrant
+    ...(send ? {
+      displayAction: [send.step, send.host, ...send.attachments.map(file => file.name + ' (' + file.size + ' B)')]
+        .join(' · '),
+    } : fullRequest.details.browserSessionGrant
       ? { browserSessionGrant: fullRequest.details.browserSessionGrant, displayAction: fullRequest.reason }
       : (() => {
         const bashDesc = buildBashApprovalDescription(fullRequest);

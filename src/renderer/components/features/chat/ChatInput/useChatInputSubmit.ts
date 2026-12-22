@@ -36,6 +36,7 @@ import { enqueueQueuedInput } from '../../../../services/queuedInputClient';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useTeamRecipeStore } from '../../../../stores/teamRecipeStore';
 import { launchTeamRecipe } from '../../../../utils/launchTeamRecipe';
+import { teamRecipeErrorText } from '../../../../utils/teamRecipeError';
 import { launchRecipe } from '../../../../services/teamClient';
 import { buildGoalNoticeMessage } from '../goalNotice';
 import { useDoomLoopHandbackStore } from '../DoomLoopHandbackBar';
@@ -415,7 +416,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         tokenBudget: parsed.budget,
         wallClockBudgetMs: parsed.wallClockBudgetMs,
       });
-      useSessionStore.getState().setTodos(buildGoalSeedTodos(parsed.goal));
+      useSessionStore.getState().setTodos(buildGoalSeedTodos(parsed.goal, language));
     }
     useSessionStore.getState().addMessage(buildGoalNoticeMessage({ kind: 'start', goal: parsed.goal }));
     addToInputHistory(historyEntry);
@@ -442,7 +443,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       if (currentSessionId) useAppStore.getState().clearGoalRun(currentSessionId);
       return false;
     }
-  }, [addToInputHistory, attachments, buildEnvelope, captureSuccessfulSendReset, clearDraft, closeGoalConfirm, currentSessionId, onComposerDraftOptimisticClear, onComposerDraftSendSettled, onSend, pendingResendClientMessageIdRef, setAttachments]);
+  }, [addToInputHistory, attachments, buildEnvelope, captureSuccessfulSendReset, clearDraft, closeGoalConfirm, currentSessionId, language, onComposerDraftOptimisticClear, onComposerDraftSendSettled, onSend, pendingResendClientMessageIdRef, setAttachments]);
 
   // 处理提交
   // 运行中允许提交，把新输入排到当前回复结束后发送。
@@ -491,7 +492,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         if (!result.ok) {
           // 启动失败要把话还给用户，别让他重打一遍
           setValue(trimmedValue);
-          toast.error(result.error || t.chatInputSubmit.teamRecipeLaunchFailed);
+          toast.error(teamRecipeErrorText(result.error ?? '', t.team.checkGraphInvalid) || t.chatInputSubmit.teamRecipeLaunchFailed);
         }
         return;
       }

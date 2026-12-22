@@ -1,9 +1,10 @@
-import { BACKGROUND_COMMAND_TITLE } from '@shared/backgroundTaskTitle';
+import { BACKGROUND_COMMAND_TITLE } from '../backgroundTaskTitle';
 
 // Display names only: stored role ids and model-visible schemas stay unchanged.
 export const agentRoleLabelsZh = {
   agentRoleLabels: {
     assistant: '助手',
+    member: '成员',
     backgroundCommand: BACKGROUND_COMMAND_TITLE.zh,
     backgroundScript: '脚本',
     roles: {
@@ -26,6 +27,7 @@ export const agentRoleLabelsZh = {
 export const agentRoleLabelsEn: typeof agentRoleLabelsZh = {
   agentRoleLabels: {
     assistant: 'Assistant',
+    member: 'Member',
     backgroundCommand: BACKGROUND_COMMAND_TITLE.en,
     backgroundScript: 'script',
     roles: {
