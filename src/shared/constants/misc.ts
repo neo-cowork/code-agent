@@ -3,6 +3,8 @@ export const BROWSER_STAGE_VIEWPORT = {
   /** ResizeObserver 上报去抖 */
   DEBOUNCE_MS: 300,
   PREVIEW_MAX_AGE_MS: 15_000,
+  /** Host renews the picture of a quiet page at this age, before the card calls it expired. */
+  PREVIEW_RENEW_AGE_MS: 10_000,
   /** Active live-stream horizontal layout sampling cadence. */
   OVERFLOW_SAMPLE_INTERVAL_MS: 1000,
   /** 视口 CSS 最小宽/高 */

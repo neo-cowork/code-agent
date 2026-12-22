@@ -49,4 +49,36 @@ describe('startPageScreencast startup capture', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    ['delivers one new picture of a quiet page', { width: 960, height: 716 }, 'none', 1],
+    ['prefers the frame Chrome paints during the capture', { width: 960, height: 716 }, 'paint', 1],
+    ['still asks Chrome to paint when the window has no fixed size', null, 'paint', 1],
+    ['drops a picture taken while another page loaded', { width: 960, height: 716 }, 'load', 0],
+  ] as const)('refresh %s', async (_name, size, during, frames) => {
+    let paint: (payload: { data: string; sessionId: number }) => void = () => undefined;
+    let capturing = false;
+    const page = Object.assign(new EventEmitter(), {
+      context: () => ({ newCDPSession: async () => ({
+        on: (_event: string, listener: typeof paint) => { paint = listener; },
+        send: async (method: string) => {
+          if (method !== 'Page.captureScreenshot' || !capturing) return {};
+          if (during === 'paint') paint({ data: 'PAINTED', sessionId: 1 });
+          if (during === 'load') page.emit('load');
+          return { data: 'CAPTURED' };
+        },
+        detach: async () => undefined,
+      }) }),
+      viewportSize: () => size,
+    });
+    const emit = vi.fn();
+    const handle = await startPageScreencast(page as never, DEFAULT_PAGE_SCREENCAST_OPTIONS, emit);
+    capturing = true;
+    await handle.refresh();
+    expect(emit).toHaveBeenCalledTimes(frames);
+    if (frames) expect(emit.mock.calls[0][0].base64).toBe(during === 'paint' ? 'PAINTED' : 'CAPTURED');
+    await handle.stop();
+    await handle.refresh();
+    expect(emit).toHaveBeenCalledTimes(frames);
+  });
 });

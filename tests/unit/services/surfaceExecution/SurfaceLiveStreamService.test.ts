@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SURFACE_USER_BROWSER_AGENT_ID, type SurfaceLiveFrameV1 } from '../../../../src/shared/contract/surfaceExecution';
+import { BROWSER_STAGE_VIEWPORT } from '../../../../src/shared/constants';
 import { SurfaceLiveStreamService } from '../../../../src/host/services/surfaceExecution/SurfaceLiveStreamService';
 
 const { startPageScreencast, warn } = vi.hoisted(() => ({ startPageScreencast: vi.fn(), warn: vi.fn() }));
@@ -19,10 +20,17 @@ type FrameEmitter = (frame: {
 }) => void;
 
 const stop = vi.fn(async () => undefined);
+const refresh = vi.fn(async () => undefined);
 let emitFrame: FrameEmitter = () => undefined;
+let publishStep: ((event: { startedAt: number }) => void) | undefined;
 
 function buildRuntime(session: Record<string, unknown> | null) {
-  return { sessions: { get: () => session } } as never;
+  return { sessions: { get: () => session }, events: {
+    subscribeOwned: (_subject: unknown, listener: typeof publishStep) => {
+      publishStep = listener;
+      return () => { publishStep = undefined; };
+    },
+  } } as never;
 }
 
 function buildAdapter(input: { running?: boolean; hasPage?: boolean; page?: object } = {}) {
@@ -63,6 +71,7 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
     published = [];
     warn.mockClear();
     stop.mockClear();
+    refresh.mockClear();
     startPageScreencast.mockReset();
     startPageScreencast.mockImplementation(async (
       _page: unknown,
@@ -70,7 +79,7 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
       onFrame: FrameEmitter,
     ) => {
       emitFrame = onFrame;
-      return { stop };
+      return { stop, refresh };
     });
   });
 
@@ -171,7 +180,7 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
       const frame = { base64: 'PRIVATE', width: 320, height: 600, capturedAtMs: 42 };
       emit(frame);
       url = 'https://example.com/';
-      return { stop, initialFrame: frame };
+      return { stop, refresh, initialFrame: frame };
     });
     await service.start(REQUEST);
     expect(published).toHaveLength(0);
@@ -180,7 +189,7 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
   it('publishes the actual startup capture when Chrome emits no screencast frame after resizing', async () => {
     startPageScreencast.mockImplementationOnce(async (_page: unknown, _options: unknown, emit: FrameEmitter) => {
       emit({ base64: 'OLD_CDP_IMAGE', width: 320, height: 683, capturedAtMs: 40 });
-      return { stop, initialFrame: {
+      return { stop, refresh, initialFrame: {
         base64: 'WIDE_CAPTURE', width: 960, height: 716, capturedAtMs: 42,
       } };
     });
@@ -200,7 +209,7 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
     startPageScreencast.mockImplementation(async (_page: unknown, _options: unknown, emit: FrameEmitter) => {
       emitFrame = emit;
       emit({ base64: 'INITIAL', width: 320, height: 600, capturedAtMs: Date.now() });
-      return { stop };
+      return { stop, refresh };
     });
     await service.start(REQUEST);
     expect(published).toHaveLength(1);
@@ -373,6 +382,54 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
     expect(startPageScreencast).toHaveBeenCalledTimes(2);
     emitFrame({ base64: 'SECOND', width: 320, height: 600, capturedAtMs: 3 });
     expect(published.at(-1)?.captureRevision).toBe('load-2');
+  });
+
+  it('takes one new picture when a step starts on a page that paints nothing', async () => {
+    const service = build();
+    await service.start(REQUEST);
+    const now = Date.now();
+    emitFrame({ base64: 'BEFORE', width: 320, height: 600, capturedAtMs: now });
+    publishStep?.({ startedAt: now - 5 });
+    expect(refresh).not.toHaveBeenCalled();
+    refresh.mockImplementationOnce(async () => {
+      emitFrame({ base64: 'DURING', width: 320, height: 600, capturedAtMs: now + 2 });
+    });
+    publishStep?.({ startedAt: now + 1 });
+    await vi.waitFor(() => expect(published.at(-1)?.dataUrl).toContain('DURING'));
+    await service.start(REQUEST);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await service.stop(REQUEST.surfaceSessionId);
+    expect(publishStep).toBeUndefined();
+  });
+
+  it('renews the picture of a quiet page before the card would call it expired', async () => {
+    vi.useFakeTimers();
+    const service = build();
+    await service.start(REQUEST);
+    emitFrame({ base64: 'QUIET', width: 320, height: 600, capturedAtMs: Date.now() });
+    // The renderer repeats start every two seconds while the preview is visible.
+    for (let elapsed = 2000; elapsed < BROWSER_STAGE_VIEWPORT.PREVIEW_MAX_AGE_MS; elapsed += 2000) {
+      await vi.advanceTimersByTimeAsync(2000);
+      await service.start(REQUEST);
+      if (elapsed <= 8000) expect(refresh).not.toHaveBeenCalled();
+      if (refresh.mock.calls.length) break;
+    }
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(startPageScreencast).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a sign-in page', { ...RUNNING_BROWSER_SESSION, activeTarget: { kind: 'browser', title: 'Sign in' } }],
+    ['a page waiting for the user', { ...RUNNING_BROWSER_SESSION, state: 'waiting_human' }],
+    ['a finished task', RUNNING_BROWSER_SESSION],
+  ])('never captures %s again on its own', async (name, base) => {
+    const session = { ...base };
+    const service = build({ session });
+    await service.start(REQUEST);
+    if (name === 'a finished task') session.state = 'completed';
+    publishStep?.({ startedAt: Date.now() + 1 });
+    await service.start(REQUEST);
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it('serializes concurrent card and rail starts and rejects foreign reuse', async () => {

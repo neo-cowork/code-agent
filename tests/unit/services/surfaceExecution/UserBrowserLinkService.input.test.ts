@@ -244,7 +244,7 @@ describe('SurfaceLiveStreamService.start first-frame buffer', () => {
       onFrame: (frame: { base64: string; width: number; height: number; capturedAtMs: number }) => void,
     ) => {
       onFrame({ base64: 'FIRST_FRAME', width: 960, height: 600, capturedAtMs: 123 });
-      return { stop };
+      return { stop, refresh: async () => undefined };
     });
 
     const stream = new SurfaceLiveStreamService(
@@ -257,6 +257,7 @@ describe('SurfaceLiveStreamService.start first-frame buffer', () => {
             state: 'running',
           }),
         },
+        events: { subscribeOwned: () => () => undefined },
       } as never,
       {
         findBindingBySurfaceSessionId: () => ({

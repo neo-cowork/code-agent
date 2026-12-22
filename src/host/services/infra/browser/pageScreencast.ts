@@ -33,6 +33,8 @@ interface PageScreencastFrame {
 export interface PageScreencastHandle {
   /** The startup capture is also usable when Chrome emits no screencast event. */
   initialFrame?: PageScreencastFrame;
+  /** One new picture of a page that has nothing to repaint; a frame Chrome paints meanwhile wins. */
+  refresh(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -114,23 +116,25 @@ export async function startPageScreencast(
   // throttled above. Refresh once if the stream stays quiet after load.
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   let loadGeneration = 0;
+  const captureIfQuiet = async (previousFrame: number) => {
+    if (stopped || previousFrame !== lastEmittedAtMs) return;
+    const generation = loadGeneration;
+    const capture = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: options.quality })
+      .catch(() => {
+        if (!stopped) createLogger('PageScreencast').warn('Quiet page frame capture failed');
+        return undefined;
+      });
+    // Without a fixed viewport the size is unknown; the frame Chrome paints for the capture carries it.
+    const size = page.viewportSize();
+    if (!capture || !size || stopped || generation !== loadGeneration || previousFrame !== lastEmittedAtMs) return;
+    lastEmittedAtMs = Date.now();
+    onFrame({ base64: capture.data, ...size, capturedAtMs: lastEmittedAtMs });
+  };
   const onLoad = () => {
-    const generation = ++loadGeneration;
+    loadGeneration++;
     const previousFrame = lastEmittedAtMs;
     clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(async () => {
-      if (stopped || previousFrame !== lastEmittedAtMs) return;
-      const size = page.viewportSize();
-      if (!size) return;
-      const capture = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: options.quality })
-        .catch(() => {
-          if (!stopped) createLogger('PageScreencast').warn('Post-load frame capture failed');
-          return undefined;
-        });
-      if (!capture || stopped || generation !== loadGeneration || previousFrame !== lastEmittedAtMs) return;
-      lastEmittedAtMs = Date.now();
-      onFrame({ base64: capture.data, ...size, capturedAtMs: lastEmittedAtMs });
-    }, options.minIntervalMs);
+    refreshTimer = setTimeout(() => void captureIfQuiet(previousFrame), options.minIntervalMs);
   };
   page.on('load', onLoad);
 
@@ -141,6 +145,7 @@ export async function startPageScreencast(
       height: viewport.height,
       capturedAtMs: Date.now(),
     } } : {}),
+    refresh: () => captureIfQuiet(lastEmittedAtMs),
     async stop() {
       stopped = true;
       page.off('load', onLoad);

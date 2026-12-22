@@ -5,6 +5,7 @@ import {
   type SurfaceLiveStreamStateV1,
 } from '../../../shared/contract/surfaceExecution';
 import { classifyBrowserComputerManualTakeover } from '../../../shared/utils/browserComputerRedaction';
+import { BROWSER_STAGE_VIEWPORT } from '../../../shared/constants';
 import { PageOverflowProbe } from './pageOverflowProbe';
 import { IPC_CHANNELS } from '../../../shared/ipc';
 import { broadcastToRenderer } from '../../platform/windowBridge';
@@ -23,6 +24,7 @@ import {
   getSurfaceExecutionRuntime,
   type SurfaceExecutionRuntime,
 } from './SurfaceExecutionRuntime';
+import { subjectFor } from './surfaceRuntimeHelpers';
 
 // B1-R·R1：把 agent 正在操作的托管浏览器页面实时画面推给 renderer。
 //
@@ -51,6 +53,9 @@ interface ActiveStream {
   surfaceSessionId: string;
   handle: PageScreencastHandle;
   overflowProbe: PageOverflowProbe;
+  /** Renews the picture of a page that paints nothing, only when the last one is outdated. */
+  renew: () => void;
+  unsubscribe: () => void;
   /** 开流时绑定的页面：用来识别「同会话但页面已被换掉/关掉」 */
   page: unknown;
   streamRevision?: string;
@@ -107,6 +112,7 @@ export class SurfaceLiveStreamService {
       && this.active.maxHeight === bounds.maxHeight
       && this.active.page === this.currentPage(request.surfaceSessionId)
     ) {
+      this.active.renew();
       return { version: 1, surfaceSessionId: request.surfaceSessionId, streaming: true };
     }
     await this.stopActive('replaced');
@@ -216,6 +222,22 @@ export class SurfaceLiveStreamService {
         message: error instanceof Error ? error.message : String(error),
       });
     }, () => this.active?.handle === handle && this.currentPage(request.surfaceSessionId) === page, this.overflowSample);
+    // Chrome paints nothing on a quiet page, so the card would call its picture expired
+    // as soon as the next step starts, or once it is PREVIEW_MAX_AGE_MS old.
+    let stepStartedAtMs = 0;
+    let renewing = false;
+    const renew = () => {
+      const state = this.runtime.sessions.get(request.surfaceSessionId)?.state;
+      const neededAtMs = Math.max(stepStartedAtMs, Date.now() - BROWSER_STAGE_VIEWPORT.PREVIEW_RENEW_AGE_MS);
+      if (renewing || privateDocument || state === 'waiting_human' || state === 'completed' || state === 'failed'
+        || !sameDocument() || (latestFrame?.capturedAtMs ?? 0) >= neededAtMs) return;
+      renewing = true;
+      void handle.refresh().finally(() => { renewing = false; });
+    };
+    const unsubscribe = this.runtime.events.subscribeOwned(subjectFor(session), (event) => {
+      stepStartedAtMs = event.startedAt;
+      renew();
+    });
     const expiryTimer = setTimeout(() => {
       void this.stopActive('watchdog_expiry');
     }, MAX_STREAM_MS);
@@ -225,6 +247,8 @@ export class SurfaceLiveStreamService {
       surfaceSessionId: request.surfaceSessionId,
       handle,
       overflowProbe,
+      renew,
+      unsubscribe,
       page,
       streamRevision,
       sameDocument,
@@ -275,6 +299,7 @@ export class SurfaceLiveStreamService {
     if (!active) return;
     this.active = null;
     clearTimeout(active.expiryTimer);
+    active.unsubscribe();
     const session = this.runtime.sessions.get(active.surfaceSessionId);
     logger.info('Surface live stream stopped', {
       conversationId: active.conversationId,
