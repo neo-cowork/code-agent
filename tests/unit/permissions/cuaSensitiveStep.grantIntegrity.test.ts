@@ -55,7 +55,17 @@ describe('standing app grant integrity during a parked password hand-back', () =
     id: 'account', type: 'file', category: 'text', name: 'shop.txt', size: address.length, mimeType: 'text/plain',
   } as const;
   const task = 'log in to the shop app and read my next shift';
-  it.each([
+  const loginCases: {
+    name: string;
+    window: string;
+    allowed: boolean;
+    user?: string;
+    search?: boolean;
+    prior?: string;
+    supplied?: Partial<Pick<Message, 'content' | 'metadata' | 'attachments' | 'isMeta' | 'source'>>;
+    proposed?: string;
+    tool?: 'type_text' | 'set_value' | 'type_text_chars';
+  }[] = [
     { name: 'a secure missing', window: LOGIN_WINDOW, allowed: false },
     { name: 'b plain missing', window: plain, allowed: false },
     { name: 'c user provided', window: plain, allowed: true, user: address.toUpperCase() },
@@ -125,7 +135,8 @@ describe('standing app grant integrity during a parked password hand-back', () =
       content: address,
     } },
     { name: 'earlier tool output', window: plain, allowed: true, prior: address, tool: 'set_value' },
-  ])('login provenance $name', async ({ window, allowed, user, search, prior, supplied, proposed, tool = 'type_text' }) => {
+  ];
+  it.each(loginCases)('login provenance $name', async ({ window, allowed, user, search, prior, supplied, proposed, tool = 'type_text' }) => {
     const db = new Database(':memory:');
     const sessionId = 'shop-login';
     const target = { pid: SHOP_PID, window_id: SHOP_WINDOW_ID };
