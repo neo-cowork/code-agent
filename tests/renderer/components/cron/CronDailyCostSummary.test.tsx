@@ -42,6 +42,19 @@ describe('CronDailyCostSummary missing cost', () => {
     },
   );
 
+  it("includes an interrupted run's recorded cost in that day's total", () => {
+    // The schedule estimate leaves interrupted runs out of its per-run median (their cost is partial),
+    // but the money was spent, so the daily subtotal must still count it.
+    render(<CronDailyCostSummary executions={[
+      execution({ id: 'finished', cost: 0.03, sessionId: 'finished-session' }),
+      execution({ id: 'died-midway', status: 'interrupted', cost: 0.02, sessionId: 'interrupted-session' }),
+    ]} />);
+    const text = screen.getByTestId('cron-daily-cost-summary').textContent;
+    expect(text).toContain('$0.0500');
+    expect(text).not.toContain('$0.0300');
+    expect(text).not.toContain('成本未完整记录');
+  });
+
   it('recognizes a wake session in result even when the model completed silently', () => {
     render(<CronDailyCostSummary executions={[
       execution({ cost: 0.03 }),
