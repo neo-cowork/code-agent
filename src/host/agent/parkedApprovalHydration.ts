@@ -155,7 +155,8 @@ export function hydrateApprovalGatesAtBoot(
         originKind,
       });
     }
-    if (changes > 0 && sessionId) {
+    // A button request ends with its card. It owns neither a root run nor a tool result.
+    if (changes > 0 && sessionId && !payload?.outsideAgentTurn) {
       const requestedAt = payload?.requestedAt ?? row.submittedAt;
       closedSessions.set(sessionId, Math.min(closedSessions.get(sessionId) ?? requestedAt, requestedAt));
       // 台账可读且 toolCall 还悬空时补一条 denied 结果（rejectLedgerToolApproval 按稳定消息 id 幂等）。

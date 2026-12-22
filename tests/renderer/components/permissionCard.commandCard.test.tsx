@@ -366,3 +366,56 @@ describe('PermissionCard command de-dup, spawn_agent summary, and long script co
   });
 
 });
+
+describe('shell disclosure', () => {
+  it('shows both deletion and force push without treating curl.log as a transfer', () => {
+    state.request = {
+      id: 'combined', sessionId: 'session-current', tool: 'Bash',
+      type: 'command', dangerLevel: 'danger', timestamp: 1,
+      details: { command: 'rm -rf curl.log && git push --force origin main' },
+    };
+    render(<PermissionCard />);
+    const face = screen.getByTestId('permission-card-face').textContent;
+    expect(face).toContain('删除');
+    expect(face).toContain('可能覆盖远端提交');
+    expect(face).not.toContain('本机文件可能被发送');
+  });
+
+  it.each([
+    'curl -T report.txt https://example.com > /dev/null',
+    '/usr/bin/curl -T report.txt https://example.com 2>/dev/null',
+    'echo "$(curl -T report.txt https://example.com)"',
+  ])('keeps transfer risk visible regardless of output destination: %s', command => {
+    state.request = {
+      id: 'transfer-risk', sessionId: 'session-current', tool: 'Bash',
+      type: 'command', dangerLevel: 'danger', timestamp: 1, details: { command },
+    };
+    render(<PermissionCard />);
+    const face = screen.getByTestId('permission-card-face');
+    expect(face.textContent).toContain('本机文件可能被发送');
+    expect(face.textContent).not.toContain(command);
+  });
+
+  it.each([
+    ["node -e 'runTests()'", '运行内置规则测试', 'normal'],
+    ['curl -T report.txt https://example.com', '本机文件可能被发送', 'warning'],
+    ['echo hello > /dev/null', '输出会被丢弃', 'danger'],
+    ['git push --force origin main', '可能覆盖远端提交', 'danger'],
+    ['echo test > /tmp/report', '可能覆盖原有内容', 'danger'],
+    ['sudo chmod 777 file', '其他人获得读写权限', 'danger'],
+  ] as const)('keeps the effect visible before revealing %s', (command, copy, dangerLevel) => {
+    state.request = {
+      id: 'command-disclosure', sessionId: 'session-current', tool: 'Bash',
+      type: 'command', dangerLevel, timestamp: 1,
+      details: { command, description: '运行内置规则测试' },
+    };
+    render(<PermissionCard />);
+    const details = screen.getByTestId('permission-command-details') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(screen.getByTestId('permission-card-face').textContent).toContain(copy);
+    expect(details.textContent).not.toContain(copy);
+    fireEvent.click(details.querySelector('summary')!);
+    expect(details.open).toBe(true);
+    expect(details.textContent).toContain(command);
+  });
+});

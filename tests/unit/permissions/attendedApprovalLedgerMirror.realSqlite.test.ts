@@ -98,7 +98,7 @@ describe('attended approval ledger mirror (real SQLite)', () => {
     return existsSync(path.join(dir, 'draft-2.txt'));
   }
 
-  async function raiseApproval(parentToolUseId?: string, backgroundTaskLane = false) {
+  function createIsland(backgroundTaskLane = false) {
     const raised = Promise.withResolvers<PermissionRequest>();
     const island = new OrchestratorPermissionIsland({
       getSettings: () => DEFAULT_SETTINGS,
@@ -112,6 +112,11 @@ describe('attended approval ledger mirror (real SQLite)', () => {
       },
       injectedPendingApprovalRepo: approvals,
     });
+    return { island, raised };
+  }
+
+  async function raiseApproval(parentToolUseId?: string, backgroundTaskLane = false) {
+    const { island, raised } = createIsland(backgroundTaskLane);
     const executor = new ToolExecutor({
       workingDirectory: dir,
       requestPermission: (request) => island.requestPermission(request),
@@ -310,14 +315,38 @@ describe('attended approval ledger mirror (real SQLite)', () => {
     expect(results).toMatchObject([{ toolCallId, success: response === 'allow' }]);
   });
 
-  it('(e) skips requests without a parent tool call', async () => {
+  it('(e) mirrors a forced rule ask without a parent exactly once and settles it on denial', async () => {
     const { island, execution, request } = await raiseApproval();
     try {
       expect(request.parentToolUseId).toBeUndefined();
-      expect(approvals.getById(request.id)).toBeNull();
+      expect(request.forceConfirm).toBe(true);
+      expect(pendingRows()).toMatchObject([{ id: request.id, coordinatorId: sessionId }]);
+      const payload = JSON.parse(pendingRows()[0].payloadJson) as Record<string, unknown>;
+      expect(payload).toMatchObject({ tool: 'Bash', forceConfirm: true, sessionId });
+      expect(payload).not.toHaveProperty('toolCallId');
+      expect(payload).not.toHaveProperty('argsRef');
+      expect(island.handlePermissionResponse(request.id, 'deny')).toBe('delivered');
+      expect(island.handlePermissionResponse(request.id, 'allow')).toBe('unknown_request');
+      expect(approvals.getById(request.id)?.status).toBe('rejected');
+      expect(pendingRows()).toHaveLength(0);
+      expect(fileExists()).toBe(true);
     } finally {
       island.drainPendingPermissions();
       await execution;
+    }
+  });
+
+  it('skips non-forced requests without a parent tool call', async () => {
+    const { island, raised } = createIsland();
+    const pending = island.requestPermission({ sessionId, type: 'command', tool: 'Bash', details: { command: 'pwd' } });
+    try {
+      const request = await raised.promise;
+      expect(request.parentToolUseId).toBeUndefined();
+      expect(request.forceConfirm).not.toBe(true);
+      expect(approvals.getById(request.id)).toBeNull();
+    } finally {
+      island.drainPendingPermissions();
+      await pending;
     }
   });
 });

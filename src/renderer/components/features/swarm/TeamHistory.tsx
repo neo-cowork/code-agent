@@ -80,8 +80,7 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
       </div>}
       {progress.members.filter(row => row.hold).map(row => (
         <Button key={row.key} size="sm" variant="secondary" onClick={() => {
-          useMemberViewStore.getState().setViewingMemberId(null);
-          window.dispatchEvent(new CustomEvent('team-show-approval', { detail: row.key }));
+          useMemberViewStore.getState().revealApproval(row.key);
         }}>{c.approval} · {names.get(row.key)}</Button>
       ))}
       {all.flatMap(({ returns, title }) => returns.map(post => (

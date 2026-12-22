@@ -81,6 +81,9 @@ describe('转向作废交互审批卡', () => {
     expect(interactiveRequest).toBeTruthy();
     expect(parkedRequest).toBeTruthy();
 
+    expect(repo.insert).toHaveBeenCalledTimes(2);
+    expect(repo.insert).toHaveBeenCalledWith(expect.objectContaining({ id: interactiveRequest!.id }));
+    expect(repo.insert).toHaveBeenCalledWith(expect.objectContaining({ id: parkedRequest!.id }));
     island.supersedeInteractivePendingApprovals();
 
     expect(events).toContainEqual(expect.objectContaining({
@@ -97,11 +100,16 @@ describe('转向作废交互审批卡', () => {
     ))).toHaveLength(1);
     await expect(interactive).resolves.toEqual({ approved: false, denialSource: 'cancelled' });
     expect(island.handlePermissionResponse(interactiveRequest!.id, 'allow')).toBe('unknown_request');
-    expect(repo.resolve).not.toHaveBeenCalled();
+    expect(repo.resolve).toHaveBeenCalledTimes(1);
+    expect(repo.resolve).toHaveBeenCalledWith(expect.objectContaining({
+      id: interactiveRequest!.id, status: 'rejected', feedback: 'superseded',
+    }));
     expect(await isStillPending(parked)).toBe(true);
     expect(island.listPendingRequests().map((request) => request.id)).toEqual([parkedRequest!.id]);
 
     expect(island.handlePermissionResponse(parkedRequest!.id, 'allow')).toBe('delivered');
+    expect(repo.resolve).toHaveBeenCalledTimes(2);
+    expect(repo.resolve).toHaveBeenLastCalledWith(expect.objectContaining({ id: parkedRequest!.id, status: 'approved' }));
     await expect(parked).resolves.toEqual({ approved: true, approvalSource: 'user' });
   });
 });

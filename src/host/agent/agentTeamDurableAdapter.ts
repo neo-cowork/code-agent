@@ -258,6 +258,8 @@ class Controller implements AgentTeamDurableController {
       );
     }
     node.status = 'dispatched';
+    // An external engine picks its own model. Only a native member runs on the launch model.
+    if (task.engine && task.engine !== 'native') delete node.model;
     const operation = this.operations.get(node.operationId);
     if (operation) this.operations.set(node.operationId, { ...operation, status: 'dispatched', updatedAt: now });
     if (!this.state.runningChildRefs.includes(node.id)) this.state.runningChildRefs.push(node.id);
