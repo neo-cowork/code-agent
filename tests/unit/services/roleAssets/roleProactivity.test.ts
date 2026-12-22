@@ -132,7 +132,6 @@ import {
   triggerEventWakes,
   countWakesToday,
   parseWakeDecision,
-  inferAdvanceGoalProposalFromWake,
   resolveRoleProactivityConfig,
   cadenceForConfig,
   isWithinQuietHours,
@@ -314,31 +313,6 @@ describe('roleProactivity', () => {
       expect(block).toContain('用户想听：项目进度');
       expect(block).toContain('永远别提');
       expect(stripWakeMarkup('正文。<rationale>理由</rationale><decision>suggest</decision>')).toBe('正文。');
-    });
-
-    it('从可验证待办信号推断 advance goal 提案', () => {
-      const proposal = inferAdvanceGoalProposalFromWake(
-        '我先汇报现状。<decision>report</decision>',
-        [
-          '- 2026-06-04 | 待办清单 | 下一步需要创建 DONE.md，内容写 done，并用 test -f DONE.md 验证',
-        ].join('\n'),
-      );
-
-      expect(proposal).toEqual({
-        goal: '创建 DONE.md，内容写 done，并用 test -f DONE.md 验证',
-        verify: 'test -f DONE.md',
-      });
-    });
-
-    it('模型给了 goal 提案但误标 report 时仍可升级', () => {
-      const proposal = inferAdvanceGoalProposalFromWake(
-        '需要继续推进。<goal>创建 DONE.md</goal><verify>test -f DONE.md</verify><decision>report</decision>',
-      );
-
-      expect(proposal).toEqual({
-        goal: '创建 DONE.md',
-        verify: 'test -f DONE.md',
-      });
     });
   });
 
@@ -561,8 +535,8 @@ describe('roleProactivity', () => {
       expect(callOptions.systemInstructions).toContain(UNATTENDED_TRUST_NOTICE);
       expect(callOptions.systemInstructions.join('\n')).toContain('不可逆动作必须走审批并停车等待');
       const wakePrompt = mockOrchestrator.sendMessage.mock.calls[0][0];
-      expect(wakePrompt).toContain('出现 TODO');
-      expect(wakePrompt).toContain('必须选择 advance');
+      expect(wakePrompt).toContain('孤立的 TODO、自然语言描述或已完成的事项都不能作为推进依据');
+      expect(wakePrompt).not.toContain('必须选择 advance');
       // r2 回归钉：巡检醒来的提示词按「逐个检查产物」的多步工作流设计，15 轮是它的完整预算。
       // 字面量钉死，防止首次醒来的小预算（ROLE_ASSETS.FIRST_WAKE_MAX_ITERATIONS）再次通过共享常量砍到这里。
       expect(callOptions.maxIterations).toBe(15);
@@ -607,14 +581,14 @@ describe('roleProactivity', () => {
       expect(history.some((l) => l.includes('[goal:met]'))).toBe(true);
     });
 
-    it('report 误判但履历有可验证下一步 → 确定性升级为 advance goal run', async () => {
-      await appendRoleHistory(RESEARCHER, {
-        date: TODAY,
-        artifactLabel: '待办清单',
-        artifactRef: '/tmp/todo-list.md',
-        summary: '下一步需要创建 DONE.md，内容写 done，并用 test -f DONE.md 验证，还没做',
+    it('report 带明确目标提案 → 升级为 advance goal run', async () => {
+      await seedProductHistory(RESEARCHER);
+      primeWakeRun('report', 'wake-explicit-goal');
+      mockSessionManager.getSession.mockResolvedValue({
+        id: 'wake-explicit-goal',
+        messages: [{ id: 'm2', role: 'assistant', timestamp: 2,
+          content: '需要继续推进。<goal>创建 DONE.md</goal><verify>test -f DONE.md</verify><decision>report</decision>' }],
       });
-      primeWakeRun('report', 'wake-inferred-advance-1');
       mockSessionEvents.getEventsByType.mockReturnValue([{ eventData: { status: 'met' } }]);
 
       const result = await wakeRole(RESEARCHER, 'cadence');
@@ -623,6 +597,7 @@ describe('roleProactivity', () => {
       expect(result.advanceGoalStatus).toBe('met');
       expect(mockOrchestrator.sendMessage).toHaveBeenCalledTimes(2);
       const goalCallOptions = mockOrchestrator.sendMessage.mock.calls[1][2];
+      expect(goalCallOptions.goal.goal).toBe('创建 DONE.md');
       expect(goalCallOptions.goal.verify).toBe('test -f DONE.md');
       expect(goalCallOptions.goal.allowSwarm).toBe(false);
       const history = await loadRoleHistory(RESEARCHER, 100);
