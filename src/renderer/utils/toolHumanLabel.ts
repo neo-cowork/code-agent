@@ -64,11 +64,13 @@ export function getHumanToolLabel(args: {
   if (Object.hasOwn(CONNECTOR_LABEL_KEYS, connector)) return args.labels.connectors[CONNECTOR_LABEL_KEYS[connector]];
 
   // mcp__server__tool / mcp_server_tool：cua-driver 走 Computer Use 人话，
-  // 解不动的 mcp__ 名给中性词，都不漏原文（FB-2291）；已登记的 server 保留展示名。
+  // 解不动的 mcp__ 名给中性词，都不漏原文（FB-2291）；目录连接器用目录里的双语名，
+  // 已登记的 server 保留展示名。
   if (toolName.startsWith('mcp_')) {
     const parsed = parseMcpToolName(toolName);
     if (!parsed) return args.labels.unknownTool;
     if (isComputerUseMcpServer(parsed.server)) return args.labels.tools.computerUse;
+    if (Object.hasOwn(args.labels.catalogConnectors, parsed.server)) return args.labels.catalogConnectors[parsed.server];
     const serverName = getKnownMcpServerName(parsed.server);
     if (serverName) return serverName;
   }

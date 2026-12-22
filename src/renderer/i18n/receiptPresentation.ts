@@ -1,3 +1,4 @@
+import { catalogConnectorDisplayNames } from '@shared/utils/catalogConnectorToolLabel';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
 import { roleEditReceiptZh, roleEditReceiptEn } from './roleEditReceipt';
 
@@ -18,6 +19,8 @@ export const receiptPresentationZh = {
         tmeet: '腾讯会议',
         feishu: '飞书',
       },
+      // mcp__<id>__<tool> 的连接器名直接取目录里的双语名，不用 id 拼（kdocs → 金山文档）。
+      catalogConnectors: catalogConnectorDisplayNames('zh'),
       tools: {
         runCommand: toolUserLabel('bash', 'zh'),
         writeFile: toolUserLabel('write', 'zh'),
@@ -71,6 +74,7 @@ export const receiptPresentationEn: typeof receiptPresentationZh = {
         tmeet: 'Tencent Meeting',
         feishu: 'Feishu',
       },
+      catalogConnectors: catalogConnectorDisplayNames('en'),
       tools: {
         runCommand: toolUserLabel('bash', 'en'),
         writeFile: toolUserLabel('write', 'en'),

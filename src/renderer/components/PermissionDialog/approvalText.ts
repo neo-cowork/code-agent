@@ -1,9 +1,12 @@
 import { formatMcpServerName, parseMcpToolName } from '../../utils/mcpServerLabel';
+import type { Translations } from '../../i18n';
 import { formatFilePath, type ApprovalPathContext } from './utils';
 
-export function approvalMcpLabel(tool: string): string | undefined {
+export function approvalMcpLabel(tool: string, { catalogConnectors }: Translations['receiptPresentation']['humanToolLabels']): string | undefined {
   const parsed = parseMcpToolName(tool);
-  return parsed?.tool ? `${formatMcpServerName(parsed.server)} / ${parsed.tool}` : undefined;
+  if (!parsed?.tool) return undefined;
+  const server = Object.hasOwn(catalogConnectors, parsed.server) ? catalogConnectors[parsed.server] : formatMcpServerName(parsed.server);
+  return `${server} / ${parsed.tool}`;
 }
 
 // Consume URLs whole so their query parameters cannot be mistaken for local paths.

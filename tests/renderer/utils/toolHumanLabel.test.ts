@@ -38,6 +38,16 @@ describe('getHumanToolLabel', () => {
     })).toBe(expectedEn);
   });
 
+  it.each([
+    ['mcp__kdocs__sheet.update_range_data', '金山文档', 'Kingsoft Docs'],
+    ['mcp_kdocs_search_files', '金山文档', 'Kingsoft Docs'],
+    ['mcp__lark__calendar_v4_calendarEvent_list', '飞书', 'Feishu'],
+    ['mcp__my-server__run', 'My Server', 'My Server'],
+  ])('%s：目录连接器用目录里的双语名，不在目录里的保持原样', (toolName, expectedZh, expectedEn) => {
+    expect(getHumanToolLabel({ toolName, labels: zh.receiptPresentation.humanToolLabels })).toBe(expectedZh);
+    expect(getHumanToolLabel({ toolName, labels: en.receiptPresentation.humanToolLabels })).toBe(expectedEn);
+  });
+
   it('未知工具复用 getToolDisplayName 兜底且永不空白', () => {
     expect(getHumanToolLabel({
       toolName: 'brand_new_tool',
