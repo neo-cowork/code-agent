@@ -514,6 +514,21 @@ describe('ConfirmationGate', () => {
       const spy = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue(loc);
       try { fn(); } finally { spy.mockRestore(); }
     };
+    it.each([
+      ['en', 'Edit file'],
+      ['zh', '编辑文件'],
+    ] as const)('localizes both Edit preview summaries in %s', (locale, action) => {
+      withLocale(locale, () => {
+        const file = 'weekly-update.md';
+        const summary = `${action} ${file}`;
+        expect(getConfirmationGate().buildPreview('Edit', {
+          file_path: file, edits: [{ old_text: 'A', new_text: 'B' }],
+        })).toMatchObject({ type: 'diff', summary });
+        expect(getConfirmationGate().buildPreview('edit_file', { path: file }))
+          .toMatchObject({ type: 'generic', summary });
+      });
+    });
+
     const excelArgs = {
       title: 'Sales', sheet_name: 'Sales', theme: 'blue', dry_run: 'false',
       data: '[["a",1],["b",2]]', output_path: 'exports/sales.xlsx',

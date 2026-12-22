@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '../../../src/shared/contract';
 import type { GoalContract } from '../../../src/host/agent/goalModeController';
 
+const locale = vi.fn(() => 'zh');
+vi.mock('../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: () => locale() }));
 const buildGoalSeedTodos = vi.fn();
 const setSessionTodos = vi.fn();
 const syncTodosToSessionTasks = vi.fn();
@@ -29,6 +31,22 @@ const seededTodos = [{ content: '任务目标：把首页做出来', status: 'co
 describe('seedGoalContractForRun', () => {
   afterEach(() => vi.clearAllMocks());
 
+  it('emits English seed rows for the English UI', async () => {
+    const real = await vi.importActual<typeof import('../../../src/shared/utils/goalTodos')>(
+      '../../../src/shared/utils/goalTodos',
+    );
+    locale.mockReturnValueOnce('en');
+    buildGoalSeedTodos.mockImplementationOnce(real.buildGoalSeedTodos);
+    syncTodosToSessionTasks.mockReturnValueOnce({ tasks: [], created: [], updated: [] });
+    const emitEvent = vi.fn();
+    seedGoalContractForRun({
+      goalContract: { ...goalContract, goal: 'Write the update' }, sessionId: 'en', emitEvent,
+    });
+    expect(emitEvent).toHaveBeenCalledWith({
+      type: 'todo_update', data: real.buildGoalSeedTodos('Write the update', 'en'),
+    });
+  });
+
   it('按 目标→todos→session todos→tasks 顺序播种，并发两个事件', () => {
     buildGoalSeedTodos.mockReturnValue(seededTodos);
     syncTodosToSessionTasks.mockReturnValue({
@@ -45,7 +63,7 @@ describe('seedGoalContractForRun', () => {
     });
 
     // 种子由 goalContract.goal 生成，落进 session todos 与 tasks（都用同一份 todos）
-    expect(buildGoalSeedTodos).toHaveBeenCalledWith('把首页做出来');
+    expect(buildGoalSeedTodos).toHaveBeenCalledWith('把首页做出来', 'zh');
     expect(setSessionTodos).toHaveBeenCalledWith('sess-1', seededTodos);
     expect(syncTodosToSessionTasks).toHaveBeenCalledWith('sess-1', seededTodos);
 
