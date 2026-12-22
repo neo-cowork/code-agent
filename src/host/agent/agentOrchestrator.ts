@@ -964,7 +964,7 @@ export class AgentOrchestrator {
     // 新增一处就顶破基线）。
     const boundaryAllowedToolNames = resolveRoleChatToolFace(
       content, options?.allowedToolNames, routedRole?.tools, routedRole?.id, options?.foregroundToolFace === true,
-      options?.turnExtraToolNames,
+      options?.turnExtraToolNames, this.messageHistory.getMessagesForRun(),
     );
     if (roleToolBoundary) {
       logger.info('[RoleBoundary] foreground role tool allowlist applied', {

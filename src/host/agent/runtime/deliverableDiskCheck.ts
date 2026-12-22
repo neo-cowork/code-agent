@@ -372,10 +372,19 @@ const TOPICAL_FORMAT_MENTION = /(?:关于|对于|有关|about|regarding)\s*(?:[\
 /** 点名产物工具。needsArtifactTaskBrief 把裸「生成」也算产物任务，「生成摘要」会误伤，不用它。 */
 const NAMED_PRODUCING_TOOL = /\b(?:write_file|excel_generate|ExcelAutomate|ppt_generate|docx_generate|pdf_generate|PdfAutomate|DocEdit|image_generate|chart_generate|ProposeCanvasOps|ProposeSlidesOps|ProposeVideoOps)\b|(?:用|使用|调用)\s*(?:Write|Excel|PPT|PowerPoint|Design)\b/i;
 
+const INTERNAL_META_FEEDBACK_PREFIX_PATTERN = /^\s*<(?:deliverable-disk-check|artifact-render-review|system-reminder|background_task_hidden_wake)\b/i;
+
+function isInternalMetaFallbackUserMessage(message: Message): boolean {
+  if (isInternalWakeUserMessage(message)) return true;
+  if (!message.isMeta) return false;
+  if (typeof message.content !== 'string' || !message.content.trim()) return true;
+  return INTERNAL_META_FEEDBACK_PREFIX_PATTERN.test(message.content);
+}
+
 function latestCurrentUserText(messages: readonly Message[]): string {
   const latestUser = currentMessages(messages).find((message) => message.role === 'user');
   if (!latestUser) return '';
-  if (isInternalWakeUserMessage(latestUser) || latestUser.isMeta) {
+  if (isInternalMetaFallbackUserMessage(latestUser)) {
     const realUser = latestRealUserMessage(messages);
     if (realUser && typeof realUser.content === 'string' && realUser.content.trim()) {
       return extractUserRequest(realUser.content).trim();
@@ -1100,7 +1109,9 @@ export function appendRequestedNoneProduced(
   const producerPaths = input.delegatedRequest ? runTouchedPathValues(input.messages, undefined, [], true) : [];
   const requestedFormat = requestedDeliverableFormat(input.messages, input.delegatedRequest)
     ?? (input.delegatedPlan ? requestedDeliverableFormat(input.messages, input.delegatedPlan) : undefined)
-    ?? (input.delegatedRequest ? namedCreatedFormat(`${input.delegatedRequest}\n${input.delegatedPlan ?? ''}`, input.workingDirectory, producerPaths, input.runBaseline, input.runStartEvidence) : undefined);
+    ?? (input.delegatedRequest && !isReadOnlyVerificationRequest(input.delegatedRequest)
+      ? namedCreatedFormat(`${input.delegatedRequest}\n${input.delegatedPlan ?? ''}`, input.workingDirectory, producerPaths, input.runBaseline, input.runStartEvidence)
+      : undefined);
   const finalText = input.finalText ?? finalReplyText(input.messages);
   const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
   const activeRequestText = input.delegatedRequest ?? latestCurrentUserText(input.messages);

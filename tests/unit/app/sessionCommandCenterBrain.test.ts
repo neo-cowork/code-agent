@@ -866,6 +866,32 @@ describe('NEO-005/006/064/072/068 creative task routing and standalone execution
     expect(filtered).not.toContain('delegate_task');
     expect(filtered).not.toContain('spawn_agent');
 
+    // Web routes + AgentOrchestrator both pass foregroundFace through resolveRoleChatToolFace.
+    // When sessionAsksToWorkAlone is true (both on the initial turn and continuation turns),
+    // Bash/Browser must remain available while ordinary foreground turns still strip them.
+    const { resolveRoleChatToolFace } = await import('../../../src/host/app/morningBriefSaveDraftTools');
+    const { sessionAsksToWorkAlone } = await import('../../../src/host/app/sessionCommandCenterBrain');
+    expect(sessionAsksToWorkAlone(prompt)).toBe(true);
+    const afterRoleFace = resolveRoleChatToolFace(prompt, face, undefined, undefined, true);
+    expect(afterRoleFace).toContain('Bash');
+    expect(afterRoleFace).toContain('Browser');
+
+    const followUp = '继续，请立刻运行已写好的本地脚本完成剩余缺失作品并核验落盘。';
+    const history = [{ id: 'u-1', role: 'user' as const, content: prompt, timestamp: 1 }];
+    expect(sessionAsksToWorkAlone(followUp, history)).toBe(true);
+    const followUpFace = getTextForegroundToolNamesForPrompt(followUp, undefined, undefined, history);
+    const followUpAfterRoleFace = resolveRoleChatToolFace(
+      followUp, followUpFace, undefined, undefined, true, undefined, history,
+    );
+    expect(followUpAfterRoleFace).toContain('Bash');
+
+    const normalPrompt = '帮我写一份计划，先用 Bash 看看目录。';
+    expect(sessionAsksToWorkAlone(normalPrompt)).toBe(false);
+    const normalAfterRoleFace = resolveRoleChatToolFace(
+      normalPrompt, getTextForegroundToolNamesForPrompt(normalPrompt), undefined, undefined, true,
+    );
+    expect(normalAfterRoleFace).not.toContain('Bash');
+
     const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
     expect(rules).toContain('never tell the user to run scripts or build the deliverables themselves');
   });

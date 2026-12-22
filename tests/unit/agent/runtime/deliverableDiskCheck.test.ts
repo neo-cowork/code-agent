@@ -1705,11 +1705,56 @@ it('R3-I3: read-only verification task forbidding file modification does not tri
   const now = Date.now();
   const gate = await runDeliverableDiskCheckGate({
     workingDirectory: workRoot,
-    delegatedRequest: '验证现有单文件游戏 firefly.html，不要修改文件。检查点击计数、过关和重玩逻辑。',
     messages: [
-      message({ role: 'user', content: '验证现有单文件游戏 firefly.html，不要修改文件。', timestamp: now - 100 }),
+      message({ role: 'user', content: '验证现有单文件游戏 firefly.html，不要修改文件。检查点击计数、过关和重玩逻辑。', timestamp: now - 100 }),
     ],
     finalText: '验证通过：点击计数、抓满 5 只过关及重玩逻辑正常，文件未修改。',
+    repairsUsed: 0,
+  });
+  expect(gate.action).toBe('pass');
+  expect(gate.missing).toEqual([]);
+});
+
+it('V4 GAM-01 regression: delegated read-only verification task with isMeta=true does not fall back to parent creation prompt', async () => {
+  mkdirSync(workRoot, { recursive: true });
+  const gamePath = path.join(workRoot, 'firefly.html');
+  const scriptPath = path.join(workRoot, 'verify_firefly.cjs');
+  writeFileSync(gamePath, '<!doctype html><html><body>game</body></html>');
+  writeFileSync(scriptPath, 'console.log("ok")');
+  const now = Date.now();
+  const gate = await runDeliverableDiskCheckGate({
+    workingDirectory: workRoot,
+    messages: [
+      message({ role: 'user', content: '做一个能离线打开的单文件小游戏 firefly.html。抓到 5 只就过关。', timestamp: now - 2000 }),
+      message({ role: 'assistant', content: '我先把这项任务交给后台执行。', timestamp: now - 1500 }),
+      message({
+        role: 'user',
+        isMeta: true,
+        content: '验证单文件离线小游戏 firefly.html。用 Node vm 运行测试，只做验证，不修改文件。返回测试结果。',
+        timestamp: now - 500,
+      }),
+      message({
+        role: 'assistant',
+        isMeta: true,
+        content: '',
+        timestamp: now - 400,
+        toolCalls: [
+          { id: 'tc-v1', name: 'Write', arguments: { file_path: scriptPath, content: 'console.log("ok")' } },
+          { id: 'tc-v2', name: 'Bash', arguments: { command: 'node verify_firefly.cjs' } },
+        ],
+      }),
+      message({
+        role: 'tool',
+        isMeta: true,
+        content: '',
+        timestamp: now - 300,
+        toolResults: [
+          { toolCallId: 'tc-v1', success: true, output: 'ok', metadata: { filePath: scriptPath } },
+          { toolCallId: 'tc-v2', success: true, output: 'passed: true' },
+        ],
+      }),
+    ],
+    finalText: '验证通过：runSmokeTest 全部通过，无外部资源依赖。',
     repairsUsed: 0,
   });
   expect(gate.action).toBe('pass');

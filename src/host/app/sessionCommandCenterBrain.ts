@@ -130,7 +130,7 @@ export function getSessionCommandCenterBrainContextForPrompt(
  * 由 contextAssembly 保留为系统身份的一部分；桌面 envelope 路仍走
  * withSessionCommandCenterBrain 的全量清单。
  */
-function sessionAsksToWorkAlone(
+export function sessionAsksToWorkAlone(
   prompt: string,
   priorMessages?: NativeConnectorIntentInput['priorMessages'],
 ): boolean {
