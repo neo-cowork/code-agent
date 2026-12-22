@@ -161,3 +161,6 @@ scratchpad/
 
 # tsc-tests-ratchet 增量缓存（每个 worktree 各一份，bootstrap 可从主树拷热缓存）
 /.cache/
+
+# CI release export; immutable inputs are tracked by content key.
+/docs/eval/prompt-gate-latest.json

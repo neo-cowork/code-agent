@@ -295,6 +295,19 @@ function LiveDecisionSlot({
     if (selection && !selected) setSelection(null);
   }, [selection, selected]);
   const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    const reveal = (event: Event) => {
+      const id: unknown = (event as CustomEvent).detail;
+      const match = candidates.find(({ request, sessionId }) => sessionId === currentSessionId
+        && typeof id === 'string' && (request.agentId === id || request.runId === id));
+      if (!match) return;
+      setSelection({ chatId: currentSessionId, requestId: match.request.id });
+      setCollapsed(false);
+      document.querySelector<HTMLElement>('[data-testid="decision-slot"]')?.focus();
+    };
+    window.addEventListener('team-show-approval', reveal);
+    return () => window.removeEventListener('team-show-approval', reveal);
+  }, [candidates, currentSessionId]);
   const interruptionVisible = streamInterruption
     && resolvedTurnId !== streamInterruption.snapshot.turnId
     && !readInterruptionDecision(currentSessionId, streamInterruption.snapshot.turnId);
@@ -347,6 +360,7 @@ function LiveDecisionSlot({
     <section
       aria-label={t.decisionCard.pendingLabel}
       className="w-full shrink-0 chat-col-pad pb-2"
+      tabIndex={-1}
       data-testid="decision-slot"
       data-permission-request-id={current?.request.id}
     >
