@@ -312,6 +312,17 @@ describe('slash skill handoff titles', () => {
     expect(task.shortName).toBe('Create deck');
   });
 
+  it.each([
+    ['/ppt Turn the attached meeting notes into a PowerPoint', 'a PowerPoint', 'PowerPoint'],
+    ['/ppt Convert the attached meeting notes to a storyboard about AI', 'a storyboard', 'storyboard'],
+    ['/ppt Transform the meeting notes into handouts', 'handouts', 'handouts'],
+  ])('names the conversion by its target in %s', async (prompt, target, noun) => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff(prompt);
+    expect(task.title).toBe(`Create ${target}`);
+    expect(task.shortName).toBe(`Create ${noun}`);
+  });
+
   it('keeps the edit action when the conversion target is a color', async () => {
     settings.ui.language = 'en';
     const task = await taskFromHandoff('/ppt Change all headings to blue');
