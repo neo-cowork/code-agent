@@ -77,6 +77,8 @@ describe('Offline send recovery (Variants A & B) and stale error stripping', { t
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
     const base = { content: 'Read notes', attachments: [{ id: 'file', type: 'file' as const, category: 'text' as const, name: 'notes.txt', size: 49, mimeType: 'text/plain', data: NOTES_49B }] };
     expect(shouldHoldOfflineWebAttachment(base)).toBe(true);
+    expect(shouldHoldOfflineWebAttachment({ ...base, searchEnabled: false })).toBe(false);
+    expect(shouldHoldOfflineWebAttachment({ ...base, thinkingEnabled: false })).toBe(false);
     expect(shouldHoldOfflineWebAttachment({ ...base, options: { goal: { goal: 'Read notes', maxTurns: 2 } } })).toBe(false);
     expect(shouldHoldOfflineWebAttachment({ ...base, context: { preferredAgentId: 'reviewer' } })).toBe(false);
     expect(shouldHoldOfflineWebAttachment({ ...base, context: { memoryTainted: true } })).toBe(false);

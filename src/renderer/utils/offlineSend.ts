@@ -32,6 +32,7 @@ const NETWORK_TYPE_ERROR_RE = /failed to fetch|load failed|networkerror|fetch fa
 export function shouldHoldOfflineWebAttachment(envelope: ConversationEnvelope): boolean {
   if (!envelope.attachments?.length || !isWebMode() || navigator.onLine !== false) return false;
   if (envelope.options || envelope.expectedTurnId) return false;
+  if (envelope.searchEnabled === false || envelope.thinkingEnabled === false || envelope.effortLevel) return false;
   const context = envelope.context ?? {};
   return Object.entries(context).every(([key, value]) => {
     if (value == null || key === 'workingDirectory') return true;

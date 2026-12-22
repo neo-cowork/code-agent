@@ -78,7 +78,6 @@ import {
   isOfflineSendFailureCode,
   markLastSendOfflineFailure,
   offlinePreflightError,
-  shouldHoldOfflineWebAttachment,
 } from '../utils/offlineSend';
 import { useOfflineOutboxReplay } from '../hooks/agent/useOfflineOutboxReplay';
 import { buildGoalSeedTodos } from '@shared/utils/goalTodos';
@@ -624,7 +623,7 @@ export const ChatView: React.FC = () => {
     onDropStart: clearGlobalDragState,
     onAttachments: (attachments) => chatInputRef.current?.addAttachments(attachments),
   });
-  const checkModelForSend = useCallback((sessionId: string | null) => ensureModelConfiguredForSend(t, language, sessionId), [t, language]);
+  const checkModelForSend = useCallback((sessionId: string | null, envelope?: ConversationEnvelope) => ensureModelConfiguredForSend(t, language, sessionId, envelope), [t, language]);
   useOfflineOutboxReplay({ currentSessionId, effectiveIsProcessing });
   const handleSendEnvelope = useCallback(async (envelope: ConversationEnvelope): Promise<boolean> => {
     const clientMessageId = envelope.clientMessageId ?? generateMessageId();
@@ -666,14 +665,16 @@ export const ChatView: React.FC = () => {
               clientMessageId,
               sessionId: feedbackSessionId ?? undefined,
             }));
-            if (envelope.context?.mcpAppSource || getOfflineAutoReplaySurface(clientMessageId) === 'composer') return false;
+            if (envelope.context?.mcpAppSource || getOfflineAutoReplaySurface(clientMessageId) === 'composer') {
+              return false;
+            }
           }
           return true;
         };
         const sendConfiguredMessage = async () => {
-          const modelState = await checkModelForSend(feedbackSessionId);
+          const modelState = await checkModelForSend(feedbackSessionId, isBlankOrNewSession ? undefined : envelope);
           if (modelState === 'unconfigured') return false;
-          if (modelState === 'offline' || (!isBlankOrNewSession && shouldHoldOfflineWebAttachment(envelope))) {
+          if (modelState === 'offline') {
             if (isBlankOrNewSession) {
               markLastSendOfflineFailure(clientMessageId);
               return false;

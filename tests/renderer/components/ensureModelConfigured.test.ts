@@ -18,7 +18,7 @@ vi.mock('../../../src/renderer/stores/appStore', () => ({
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
-import { ensureModelConfigured } from '../../../src/renderer/utils/ensureModelConfigured';
+import { ensureModelConfigured, ensureModelConfiguredForSend } from '../../../src/renderer/utils/ensureModelConfigured';
 
 function mockResolution(settings: unknown, effective?: unknown) {
   invokeDomainMock.mockImplementation(async (_domain, action) => {
@@ -39,6 +39,28 @@ beforeEach(() => {
 });
 
 describe('ensureModelConfigured effective session model', () => {
+  it('holds only remote web attachments when the effective model overrides the default', async () => {
+    vi.stubGlobal('__CODE_AGENT_TOKEN__', '');
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    try {
+      const providers = {
+        xiaomi: { enabled: true, apiKeyConfigured: true },
+        local: { enabled: true, available: true, models: { offline: { enabled: true, discoveredAt: 1 } } },
+      };
+      const send = () => ensureModelConfiguredForSend(zh, 'zh', 'session-1', {
+        content: 'Read notes',
+        attachments: [{ id: 'file', type: 'file', category: 'text', name: 'notes.txt', size: 1, mimeType: 'text/plain' }],
+      });
+      mockResolution({ models: { default: 'xiaomi', providers } }, { provider: 'local', model: 'offline' });
+      await expect(send()).resolves.toBe('ready');
+      mockResolution({ models: { default: 'local', providers } }, { provider: 'xiaomi', model: 'mimo-v2.6-flash' });
+      await expect(send()).resolves.toBe('offline');
+    } finally {
+      online.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('accepts a keyed session override when the default is unkeyed', async () => {
     mockResolution({
       models: { default: 'openai', providers: { openai: { enabled: true }, xiaomi: { enabled: true, apiKeyConfigured: true } } },
