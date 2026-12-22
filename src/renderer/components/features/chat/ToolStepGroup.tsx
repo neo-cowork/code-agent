@@ -653,7 +653,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
               组头一改版就找不到元素、静默失效——而 test:swarm:e2e 不含它，PR CI 也不会红。
               锚点要钉在身份上，不是钉在它此刻长什么样。 */}
           <span data-testid="tool-group-head-label" className="block break-words text-xs leading-5">{status === 'pending-approval' ? <span data-testid="tool-group-head-status">{`${t.toolStepHumanize.pendingApprovalStatus} · `}</span> : status === 'streaming' ? <span data-testid="tool-group-head-status">{`${t.toolGroup.statusRunning} · `}</span> : ''}{label}</span>
-          {(status === 'partial' || status === 'error') && (
+          {(status === 'partial' || status === 'error') && (tier !== 'expanded' || toolCalls.length !== 1 || toolCalls[0].name !== 'Read' || hasEscalatedError || permissionRequestReason) && (
             <span className={`mt-0.5 block whitespace-normal break-words text-xs leading-5 ${hasEscalatedError ? 'text-badge-danger' : 'text-zinc-400'}`}>
               {permissionRequestReason
                 ? (stepCapHelperReason ? `${permissionRequestReason} · ${stepCapHelperReason}` : permissionRequestReason)
