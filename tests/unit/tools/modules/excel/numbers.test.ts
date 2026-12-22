@@ -164,6 +164,53 @@ describe('Numbers through ExcelAutomate automate', () => {
     expect(command).toHaveBeenCalledWith(verb, anchor);
   });
 
+  it('kills a running edit when the user stops and says the document may have changed', async () => {
+    const stop = new AbortController();
+    const run = exec.getMockImplementation()!;
+    exec.mockImplementation((file: string, args: string[], options: { signal?: AbortSignal }) => {
+      if (JSON.parse(args[4]).operation === 'resolve') return run(file, args);
+      // Node rejects with AbortError after killing the child. Without a signal the script would finish.
+      return new Promise((resolve, reject) => {
+        options.signal?.addEventListener('abort', () => reject(new DOMException('stopped', 'AbortError')));
+        stop.abort();
+        setImmediate(() => resolve({ stdout: JSON.stringify({ operation: 'delete_rows' }) }));
+      });
+    });
+    const result = await executeExcelAutomate(
+      { action: 'automate', app: 'numbers', operation: 'delete_rows', index: 2 },
+      { sessionId: 's', agentId: 'a', abortSignal: stop.signal } as ToolContext, async () => ({ allow: true }),
+    );
+    expect(result).toEqual({ ok: false, code: 'ABORTED', error: expect.stringContaining('may already be in the document') });
+    expect(exec).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts no script when the user stops during the permission preflight', async () => {
+    const stop = new AbortController();
+    const result = await executeExcelAutomate(
+      { action: 'automate', app: 'numbers', operation: 'read', range: 'A1' },
+      { sessionId: 's', agentId: 'a', abortSignal: stop.signal } as ToolContext, async () => ({ allow: true }),
+      () => stop.abort(),
+    );
+    expect(result).toEqual({ ok: false, code: 'ABORTED', error: 'aborted' });
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['invalid_reply', async () => ({ stdout: 'private cell' })],
+    ['-1700', async () => { throw Object.assign(new Error('private cell'), { stderr: 'private cell (-1700)\n' }); }],
+    ['killed', async () => { throw Object.assign(new Error('private cell'), { stderr: '', killed: true }); }],
+  ])('logs failure kind %s without cell data', async (kind, fail) => {
+    exec.mockImplementation(fail);
+    const warn = vi.fn();
+    const result = await executeExcelAutomate(
+      { action: 'automate', app: 'numbers', operation: 'read', range: 'A1' },
+      { sessionId: 's', agentId: 'a', abortSignal: new AbortController().signal, logger: { warn } } as unknown as ToolContext,
+      async () => ({ allow: true }),
+    );
+    expect(result).toMatchObject({ code: 'EXECUTION_FAILED' });
+    expect(warn.mock.calls).toEqual([['Numbers automation failed', { operation: 'read', editing: false, kind }]]);
+  });
+
   it('rejects invalid dimensions and changed document identity before mutation', async () => {
     expect(await call('write', { range: 'A1:B1', data: [[1]] })).toMatchObject({ code: 'INVALID_ARGS' });
     expect(await call('delete_rows', { index: 2, count: 2 })).toMatchObject({ code: 'INVALID_ARGS' });

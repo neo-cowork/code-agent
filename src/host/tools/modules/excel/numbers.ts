@@ -70,11 +70,19 @@ function parameters(args: Args): Args | string {
   }
 }
 
-async function invoke(bundle: string, payload: Args): Promise<Reply> {
+async function invoke(bundle: string, payload: Args, signal: AbortSignal): Promise<Reply> {
   const output = await runAppleScript([NUMBERS_SCRIPT], {
-    language: 'JavaScript', permissionTarget: bundle, argv: [JSON.stringify({ bundle, ...payload })],
+    language: 'JavaScript', permissionTarget: bundle, argv: [JSON.stringify({ bundle, ...payload })], signal,
   });
   return JSON.parse(output) as Reply;
+}
+
+// Only a category reaches the log. Messages and stderr can carry cell data.
+function failureKind(error: unknown): string {
+  if (error instanceof SyntaxError) return 'invalid_reply';
+  const { killed, stderr } = Object(error) as { killed?: unknown; stderr?: unknown };
+  if (killed === true) return 'killed';
+  return /\((-\d+)\)\s*$/.exec(String(stderr))?.[1] ?? 'unknown';
 }
 
 function unavailable(reason: string): ToolResult<string> {
@@ -107,9 +115,10 @@ export async function executeNumbers(args: Args, ctx: ToolContext): Promise<Tool
   if (mutation && !actor) return { ok: false, code: 'MISSING_AGENT_IDENTITY', error: 'Numbers edits require an agent identity.' };
   const { document, sheet, table } = payload;
   let installed = false;
+  let editing = false;
   try {
     for (const bundle of ['com.apple.Numbers', 'com.apple.iWork.Numbers']) {
-      const reply = await invoke(bundle, mutation ? { operation: 'resolve', document, sheet, table } : payload);
+      const reply = await invoke(bundle, mutation ? { operation: 'resolve', document, sheet, table } : payload, ctx.abortSignal);
       if ('status' in reply && reply.status === 'missing') continue;
       installed = true;
       if ('status' in reply && reply.status === 'stopped') continue;
@@ -125,19 +134,26 @@ export async function executeNumbers(args: Args, ctx: ToolContext): Promise<Tool
       if (!lock.acquired) return { ok: false, code: 'LOCK_FAILED', error: 'Another edit is in progress in this Numbers document.' };
       try {
         if (ctx.abortSignal.aborted) return { ok: false, code: 'ABORTED', error: 'aborted' };
-        return result(await invoke(bundle, { ...payload, ...reply }));
+        editing = true;
+        return result(await invoke(bundle, { ...payload, ...reply }, ctx.abortSignal));
       } finally {
         locks.release(holder, key);
       }
     }
     return installed ? noDocument([]) : unavailable(NUMBERS_UNAVAILABLE_REASON.missing);
   } catch (error) {
+    if (ctx.abortSignal.aborted) {
+      return { ok: false, code: 'ABORTED', error: editing
+        ? 'Numbers editing was stopped. Some changes may already be in the document. Check it before retrying.'
+        : 'aborted' };
+    }
     // execFile's message can include all cell data. Prefer stderr and never echo the command.
     const diagnostic = error && typeof error === 'object' && 'stderr' in error ? error.stderr : error;
     if (isAppleEventsDenied(diagnostic)) {
       return { ok: false, code: 'NUMBERS_AUTOMATION_DENIED',
         error: 'Allow Neo to control Numbers in System Settings > Privacy & Security > Automation.' };
     }
+    ctx.logger.warn('Numbers automation failed', { operation: payload.operation, editing, kind: failureKind(error) });
     return { ok: false, code: 'EXECUTION_FAILED', error: 'Numbers could not confirm the operation. Check the document before retrying.' };
   }
 }
