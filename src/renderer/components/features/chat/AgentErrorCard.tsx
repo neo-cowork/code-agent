@@ -56,6 +56,9 @@ const NO_RETRY_CATEGORIES: ReadonlySet<AgentErrorCategory> = new Set([
   'insufficient_balance',
   'usage_limit',
   'image_payload',
+  // 活已经干完或停下，丢的只是写进会话的那段话。重试会把原话当新任务再发一遍。
+  'team_brief_unsaved',
+  'team_notice_unsaved',
 ]);
 
 /**

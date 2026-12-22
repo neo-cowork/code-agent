@@ -288,6 +288,10 @@ export type AgentErrorCategory =
   | 'request_feature_rejected'
   /** headless run 在任何 assistant 回复前被 SIGTERM/SIGINT 打断。 */
   | 'interrupted'
+  /** 组队总稿已复核并存进资料库，但结论没能写进会话。 */
+  | 'team_brief_unsaved'
+  /** 组队的其他收尾说明（缺口、失败、汇总）没能写进会话。 */
+  | 'team_notice_unsaved'
   | 'generic';
 
 /**

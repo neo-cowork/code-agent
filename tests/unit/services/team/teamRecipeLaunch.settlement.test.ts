@@ -532,6 +532,33 @@ describe('launchTeamRecipe main-session settlement after staggered member comple
     });
   });
 
+  it.each([
+    ['plain recipe', 'leadless-spec', 2],
+    ['lead that wrote nothing', 'product-spec', 0],
+  ])('shows an unsaved closing message instead of finishing silently: %s', async (_name, recipeId, memberRuns) => {
+    const sessionId = `session-unsaved-${recipeId}`;
+    mocks.addMessageToSession.mockImplementation(async (_sessionId: string, msg: Message) => {
+      if (msg.role === 'assistant') throw new Error('synthetic insert failure');
+      storedMessages.push(msg);
+    });
+    mocks.executeSubagent.mockResolvedValue({ success: true, output: '成员要点', toolsUsed: [], iterations: 1, duration: 1 });
+    mocks.sendMessage.mockImplementation(async () => {
+      mocks.listRuns.mockReturnValue([{ sessionId, startedAt: Date.now(), endedAt: Date.now(), completedCount: 2 }]);
+    });
+
+    await launchTeamRecipe({ sessionId, recipeId, topic: '通勤者雨伞提醒' });
+
+    const agentEvents = () => pushedEvents
+      .filter((item) => item.channel === IPC_CHANNELS.AGENT_EVENT)
+      .map((item) => item.data as { type: string; data?: unknown });
+    await eventually(() => expect(agentEvents().at(-1)?.type).toBe('agent_complete'));
+    expect(agentEvents().filter((evt) => evt.type === 'error').map((evt) => evt.data))
+      .toEqual([{ code: 'TEAM_NOTICE_UNSAVED', message: 'TEAM_NOTICE_UNSAVED' }]);
+    expect(sessionStatus).toBe('error');
+    expect(storedMessages.map((msg) => msg.role)).toEqual(['user']);
+    expect(mocks.executeSubagent).toHaveBeenCalledTimes(memberRuns);
+  });
+
   it('lead degradation fallback: lead_turn_error falls back to deterministic, finishes two staggered members, posts summary, and leaves running', async () => {
     const sessionId = 'session-lead-degraded';
     mocks.sendMessage.mockRejectedValue(new Error('lead stream error'));

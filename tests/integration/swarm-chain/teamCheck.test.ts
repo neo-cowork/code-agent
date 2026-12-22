@@ -22,10 +22,11 @@ import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { getSubagentExecutor } from '../../../src/host/agent/subagentExecutor';
 import type { SubagentExecutorPort } from '../../../src/host/agent/subagentExecutorPort';
 import type { AgentTeamCheckpointState } from '../../../src/host/agent/agentTeamDurableTypes';
-import { overrideBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
+import { onRendererPush, overrideBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
 import { resetParallelAgentCoordinators } from '../../../src/host/agent/parallelAgentCoordinator';
 import { stableAgentTeamRunId } from '../../../src/host/agent/agentTeamDurableAdapter';
-import type { Message } from '../../../src/shared/contract';
+import type { AgentEvent, Message } from '../../../src/shared/contract';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
 
 vi.unmock('better-sqlite3');
 vi.unmock('electron');
@@ -94,7 +95,22 @@ afterEach(() => {
   rmSync(workspace, { recursive: true, force: true });
 });
 
-async function run(mode = 'pass') {
+async function run(mode = 'pass', rejectedReplies = 0) {
+  const visible: AgentEvent[] = [];
+  const stopWatching = onRendererPush((channel, data) => {
+    if (channel === IPC_CHANNELS.AGENT_EVENT) visible.push(data as AgentEvent);
+  });
+  const rejected: string[] = [];
+  if (rejectedReplies) {
+    // Fail before anything is stored. The user's own message still goes through.
+    vi.mocked(getSessionManager().addMessageToSession).mockImplementation(async (_id, message) => {
+      if (message.role === 'assistant' && rejected.length < rejectedReplies) {
+        rejected.push(message.content);
+        throw new Error('synthetic insert failure');
+      }
+      messages.push(message);
+    });
+  }
   const calls: string[] = [];
   const tools: string[][] = [];
   const events: SwarmEvent[] = [];
@@ -169,8 +185,10 @@ async function run(mode = 'pass') {
       usage: { inputTokens: (mode === 'budget' && content === metrics) || (mode === 'lead-budget' && content === digest(brief)) ? 100_000_000 : 100, outputTokens: 10 } };
   });
   expect(await launch()).toMatchObject({ ok: true });
-  await vi.waitFor(() => expect(messages).toHaveLength(2), { timeout: 15000 });
+  if (rejectedReplies) await vi.waitFor(() => expect(visible.at(-1)?.type).toBe('agent_complete'), { timeout: 15000 });
+  else await vi.waitFor(() => expect(messages).toHaveLength(2), { timeout: 15000 });
   unsubscribe();
+  stopWatching();
   if (mode === 'write') expect(attemptedWrite).toBe(true);
   if (mode === 'standby') expect(standby).toBe(true);
   const parent = execute.mock.calls[0][0].context.runId!;
@@ -178,13 +196,14 @@ async function run(mode = 'pass') {
   const state = (await repo.getLatest(runId))?.state as AgentTeamCheckpointState;
   const posts = repo.teamRecord.read(state.scope).posts;
   const status = (await repo.get(runId))?.status;
-  expect(messages.map(m => m.role)).toEqual(['user', 'assistant']);
+  if (!rejectedReplies) expect(messages.map(m => m.role)).toEqual(['user', 'assistant']);
   expect(messages[0].content).toBe(topic);
   expect(readFileSync(join(workspace, 'metrics.md'), 'utf8')).toBe('Median visits: 7. Mean unknown.\n');
   expect(readFileSync(join(workspace, 'rules.md'), 'utf8')).toBe('Trial sites excluded.\n');
   const final = events.find(e => e.type === 'swarm:completed')?.data.result;
   if (mode !== 'stop') expect(final?.success).toBe(mode === 'pass');
-  return { reads, final, state, calls, status, tools, posts, archive, execute, reply: messages[1].content };
+  return { reads, final, state, calls, status, tools, posts, archive, execute, visible, rejected,
+    parentStatus: (await repo.get(parent))?.status, reply: messages[1]?.content };
 }
 
 it('returns just the missing source and delivers the exact checked v2 once', async () => {
@@ -267,4 +286,35 @@ it.each(['lead-budget', 'revision-failed'])('keeps drafts and states what remain
     expect(reply).toContain('metrics.md');
     expect(calls).not.toContain('lead');
   }
+});
+
+it.each([
+  ['stays unwritable', Infinity],
+  ['accepts the next write', 1],
+])('shows the missing conclusion without claiming completion when the conversation %s', async (_name, rejections) => {
+  const { visible, rejected, parentStatus, calls, archive, final, execute } = await run('pass', rejections);
+  // Both latest checks passed and the file opens. Only the conclusion is missing.
+  expect(final?.verification?.passed).toBe(true);
+  expect(readFileSync(archive.mock.results[0].value.pathOrUri, 'utf8')).toBe(brief);
+  expect(rejected.filter(text => text === brief)).toHaveLength(1);
+  const shown = visible.filter(e => e.type === 'error' || (e.type === 'message' && (e.data as Message).role === 'assistant'));
+  expect(shown).toEqual([expect.objectContaining({ type: 'error', sessionId, data: expect.objectContaining({ code: 'TEAM_BRIEF_UNSAVED' }) })]);
+  expect(parentStatus).toBe('failed');
+  const statuses = vi.mocked(getSessionManager().updateSession).mock.calls.map(([, update]) => update.status);
+  expect(statuses).toEqual(['running', 'error']);
+  // The failure card is what a reload finds, never the conclusion.
+  expect(messages.slice(1).map(m => [m.content, m.metadata?.agentError?.category]))
+    .toEqual(rejections === 1 ? [['', 'team_brief_unsaved']] : []);
+  // One correction of metrics.md, one of everything else, and one archived file.
+  expect(calls.sort()).toEqual(['lead', 'metrics', 'metrics', 'review metrics.md', 'review metrics.md', 'review rules.md', 'rules']);
+  expect(execute).toHaveBeenCalledTimes(7);
+  expect(archive).toHaveBeenCalledTimes(1);
+});
+
+it('shows that work is unfinished when the gap notice cannot be saved either', async () => {
+  const { visible, rejected, parentStatus, archive } = await run('twice', Infinity);
+  expect(rejected[0]).toMatch(/暂停|Paused/);
+  expect(visible.filter(e => e.type === 'error').map(e => e.data)).toEqual([expect.objectContaining({ code: 'TEAM_NOTICE_UNSAVED' })]);
+  expect(parentStatus).toBe('failed');
+  expect(archive).not.toHaveBeenCalled();
 });

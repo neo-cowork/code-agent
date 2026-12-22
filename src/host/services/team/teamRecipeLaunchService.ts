@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { teamCheckGap } from '@shared/i18n/teamCheck';
 import { selectPostTeamAssistantSummary } from './teamLeadSummary';
-import type { AgentEvent, Message, SessionStatus } from '@shared/contract';
+import { emitRendererAgentEvent, emitTeamPublication, publishTeamMessage } from './teamMessagePublication';
+import type { Message, SessionStatus } from '@shared/contract';
+import { TEAM_BRIEF_UNSAVED } from '@shared/constants/teamCheck';
 import { TEAM_RECIPES } from '@shared/constants/teamRecipeCatalog';
 import { SERVICE_TIMEOUTS } from '@shared/constants/timeouts';
 import {
@@ -25,7 +27,6 @@ import { launchAgentTeam } from '../../agent/multiagentTools/spawnAgent';
 import type { SubagentExecutionContext } from '../../agent/subagentExecutorTypes';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { broadcastToRenderer } from '../../platform';
-import { envelopeRendererAgentEvent } from '../../protocol/rendererAgentStreamCursor';
 import { getSessionStateManager } from '../../session/sessionStateManager';
 import { getToolResolver } from '../../tools/dispatch/toolResolver';
 import {
@@ -208,10 +209,6 @@ function hasFollowUpUserMessage(messages: Message[], topicMessageId: string): bo
   return messages.slice(topicIndex + 1).some((message) => message.role === 'user' && !message.isMeta);
 }
 
-function emitRendererAgentEvent(sessionId: string, event: AgentEvent): void {
-  broadcastToRenderer(IPC_CHANNELS.AGENT_EVENT, envelopeRendererAgentEvent(sessionId, event));
-}
-
 async function persistSessionStatus(
   sessionId: string,
   status: SessionStatus,
@@ -321,37 +318,15 @@ async function persistTerminalSessionStatusIfUnclaimed(
   return true;
 }
 
-async function persistTeamAssistantMessage(
-  sessionId: string,
-  content: string,
-): Promise<Message> {
-  const messageId = generateMessageId();
-  const timestamp = Date.now();
-  const assistantMessage: Message = {
-    id: messageId,
-    role: 'assistant',
-    content,
-    timestamp,
-    metadata: { correlation: { turnId: messageId } },
-  };
-  await getSessionManager().addMessageToSession(sessionId, assistantMessage);
-  return assistantMessage;
-}
-
-function emitTeamAssistantMessage(sessionId: string, assistantMessage: Message): void {
-  emitRendererAgentEvent(sessionId, { type: 'turn_start', data: { turnId: assistantMessage.id, iteration: 1 } });
-  emitRendererAgentEvent(sessionId, { type: 'message', data: assistantMessage });
-}
-
-/** Synchronously emit assistant bubble + idle + SESSION_UPDATED + agent_complete after durable/DB settlement. */
+/** Synchronously emit assistant bubble (or the failure card that replaces it) + idle + SESSION_UPDATED + agent_complete after durable/DB settlement. */
 function emitTerminalSettlement(input: {
   sessionId: string;
   status: SessionStatus;
   settledAt: number;
   statusPersisted: boolean;
-  assistantMessage?: Message;
+  publication: Awaited<ReturnType<typeof publishTeamMessage>>;
 }): void {
-  if (input.assistantMessage) emitTeamAssistantMessage(input.sessionId, input.assistantMessage);
+  emitTeamPublication(input.sessionId, input.publication);
   getSessionStateManager().updateStatus(input.sessionId, 'idle');
   if (input.statusPersisted) broadcastSessionStatus(input.sessionId, input.status, input.settledAt);
   emitRendererAgentEvent(input.sessionId, { type: 'agent_complete', data: null });
@@ -364,25 +339,17 @@ async function settleFailedTeamLaunch(
   if (hasActivePrimarySessionRun(sessionId, options)) return;
 
   const content = teamRecipeDeterministicFallback(getHostUiLocale(), 'execution_failed');
-  let assistantMessage: Message | undefined;
-  try {
-    assistantMessage = await persistTeamAssistantMessage(sessionId, content);
-  } catch (publishError) {
-    logger.warn('Failed to publish team launch failure notice', {
-      sessionId,
-      error: publishError instanceof Error ? publishError.message : String(publishError),
-    });
-  }
+  const publication = await publishTeamMessage(sessionId, content);
 
   const settledAt = Date.now();
   const statusPersisted = await persistTerminalSessionStatusIfUnclaimed(sessionId, 'error', settledAt, options);
   if (hasActivePrimarySessionRun(sessionId, options)) return;
 
-  emitTerminalSettlement({ sessionId, status: 'error', settledAt, statusPersisted, assistantMessage });
+  emitTerminalSettlement({ sessionId, status: 'error', settledAt, statusPersisted, publication });
   logger.warn('Failed team launch settled', {
     milestone: 'failed_team_launch_settled',
     sessionId,
-    messageId: assistantMessage?.id,
+    messageId: publication.message?.id,
   });
 }
 
@@ -569,21 +536,15 @@ async function launchTeamRecipeDeterministic(
         (result?.metadata?.drafts as string[] | undefined) ?? []),
       hasMemberOutput: !!result?.success,
     } : formatDeterministicTeamReply(result, getHostUiLocale());
-    let assistantMessage: Message | undefined;
-    try {
-      assistantMessage = await persistTeamAssistantMessage(input.sessionId, reply.content);
-    } catch (publishError) {
-      logger.warn('Failed to publish deterministic team summary message', {
-        sessionId: input.sessionId,
-        parentRunId,
-        error: publishError instanceof Error ? publishError.message : String(publishError),
-      });
-    }
+    const publication = await publishTeamMessage(input.sessionId, reply.content,
+      checks && result?.success ? TEAM_BRIEF_UNSAVED : undefined);
 
-    const durableStatus: 'completed' | 'failed' = result?.success ? 'completed' : 'failed';
-    const sessionStatus: SessionStatus = result?.success ? 'completed' : 'error';
+    // A result the user cannot see in this conversation is not a completed delivery.
+    const delivered = !!result?.success && !publication.unsaved;
+    const durableStatus: 'completed' | 'failed' = delivered ? 'completed' : 'failed';
+    const sessionStatus: SessionStatus = delivered ? 'completed' : 'error';
     const terminalReason = result
-      ? result.error
+      ? result.error ?? publication.unsaved
       : (error instanceof Error ? error.message : String(error));
     // Release parentRunId BEFORE calling updateSession (which broadcasts SESSION_UPDATED
     // via SessionManager.notifySessionUpdated) or emitting assistant message / agent_complete,
@@ -603,7 +564,7 @@ async function launchTeamRecipeDeterministic(
         status: sessionStatus,
         settledAt,
         statusPersisted,
-        assistantMessage,
+        publication,
       });
     }
 
@@ -615,7 +576,7 @@ async function launchTeamRecipeDeterministic(
       durableStatus,
       sessionStatus,
       hasMemberOutput: reply.hasMemberOutput,
-      messageId: assistantMessage?.id,
+      messageId: publication.message?.id,
       supersededByNewRun,
     });
   };
@@ -814,31 +775,19 @@ async function launchTeamRecipeViaLead(input: ValidatedTeamRecipeLaunch): Promis
   if (!finalOutput) {
     // 成员已真跑过，重跑要再付一整个团队的钱 —— 落一条人话说明并收口会话态，不重跑团队。
     console.warn('[TeamRecipe] 主理人无可归档定稿；成员已跑过故不重跑团队，本次无定稿入库');
-    let fallbackMessage: Message | undefined;
     const supersededBeforeFallback = followUpStarted
       || hasActivePrimarySessionRun(input.sessionId, { taskManager });
-    if (!supersededBeforeFallback) {
-      try {
-        fallbackMessage = await persistTeamAssistantMessage(
-          input.sessionId,
-          teamRecipeLeadEmptySummaryFallback(getHostUiLocale()),
-        );
-      } catch (publishError) {
-        logger.warn('Failed to publish lead empty-summary fallback message', {
-          sessionId: input.sessionId,
-          recipeId: input.recipe.id,
-          error: publishError instanceof Error ? publishError.message : String(publishError),
-        });
-      }
-    }
+    const fallback = supersededBeforeFallback ? undefined
+      : await publishTeamMessage(input.sessionId, teamRecipeLeadEmptySummaryFallback(getHostUiLocale()));
 
     let supersededByNewRun = supersededBeforeFallback
       || hasActivePrimarySessionRun(input.sessionId, { taskManager });
-    if (!supersededByNewRun) {
+    if (!supersededByNewRun && fallback) {
+      const status: SessionStatus = fallback.unsaved ? 'error' : 'completed';
       const settledAt = Date.now();
       const statusPersisted = await persistTerminalSessionStatusIfUnclaimed(
         input.sessionId,
-        'completed',
+        status,
         settledAt,
         { taskManager },
       );
@@ -846,10 +795,10 @@ async function launchTeamRecipeViaLead(input: ValidatedTeamRecipeLaunch): Promis
       if (!supersededByNewRun) {
         emitTerminalSettlement({
           sessionId: input.sessionId,
-          status: 'completed',
+          status,
           settledAt,
           statusPersisted,
-          assistantMessage: fallbackMessage,
+          publication: fallback,
         });
       }
     }
@@ -858,7 +807,7 @@ async function launchTeamRecipeViaLead(input: ValidatedTeamRecipeLaunch): Promis
       sessionId: input.sessionId,
       recipeId: input.recipe.id,
       leadRoleId: lead.roleId,
-      messageId: fallbackMessage?.id,
+      messageId: fallback?.message?.id,
       supersededByNewRun,
     });
     return;

@@ -432,6 +432,27 @@ describe('AgentErrorPresentation 失败卡建议不含工程黑话', () => {
   });
 });
 
+describe('unsaved team message card', () => {
+  beforeEach(() => useAppStore.setState({ developerMode: false }));
+  afterEach(() => { cleanup(); i18nState.language = 'zh'; });
+
+  it.each([
+    ['TEAM_BRIEF_UNSAVED', 'zh', '最终结论没能写进这个会话', /资料库/],
+    ['TEAM_BRIEF_UNSAVED', 'en', 'The final conclusion could not be saved to this conversation', /in your Library/],
+    ['TEAM_NOTICE_UNSAVED', 'zh', '团队的收尾说明没能写进这个会话', /「专家」面板/],
+    ['TEAM_NOTICE_UNSAVED', 'en', "The team's closing note could not be saved to this conversation", /Specialists panel/],
+  ] as const)('explains %s in %s and never offers to run the request again', (code, language, title, where) => {
+    i18nState.language = language;
+    const error = classifyAgentError({ code, message: code });
+    if (!error) throw new Error('expected a failure card');
+    renderCard(error);
+    expect(screen.getByRole('alert').textContent).toContain(title);
+    expect(screen.getByRole('alert').textContent).toMatch(where);
+    expect(screen.getByRole('alert').textContent).not.toContain(code);
+    expect(screen.queryAllByRole('button')).toEqual([]);
+  });
+});
+
 describe('usage_limit card', () => {
   const originalTz = process.env.TZ;
   afterEach(() => {
