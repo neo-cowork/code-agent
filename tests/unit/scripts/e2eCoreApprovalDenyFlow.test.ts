@@ -12,6 +12,8 @@ interface FakeLocator {
   count: () => Promise<number>;
   isVisible: () => Promise<boolean>;
   innerText: () => Promise<string>;
+  getAttribute: (name: string) => Promise<string | null>;
+  waitFor: (opts: { state: 'attached' | 'detached' }) => Promise<void>;
   allInnerTexts: () => Promise<string[]>;
   click: () => Promise<void>;
   evaluateAll: <T>(fn: (els: Element[]) => T) => Promise<T>;
@@ -45,7 +47,17 @@ function makeLocator(getEls: () => Element[]): FakeLocator {
     }),
     count: async () => getEls().length,
     isVisible: async () => getEls().some(isVisible),
-    innerText: async () => getEls()[0]?.textContent ?? '',
+    innerText: async () => {
+      const el = getEls()[0];
+      if (!el || el.closest('details:not([open])')) return '';
+      const copy = el.cloneNode(true) as Element;
+      copy.querySelectorAll('details:not([open])').forEach(node => node.remove());
+      return copy.textContent ?? '';
+    },
+    getAttribute: async name => getEls()[0].getAttribute(name),
+    waitFor: async ({ state }) => {
+      if ((getEls().length > 0) !== (state === 'attached')) throw new Error('Unexpected attachment state');
+    },
     allInnerTexts: async () => getEls().map((el) => el.textContent ?? ''),
     click: async () => {
       const target = getEls().find(isVisible) ?? getEls()[0];
@@ -151,6 +163,28 @@ describe('e2e-core F06 approval deny flow', () => {
   afterEach(() => {
     document.body.innerHTML = '';
     vi.useRealTimers();
+  });
+
+  it.each(['curl -sSL https://example.org -o example-org.html', ''])('reads the disclosed command before denial: %s', async command => {
+    document.body.innerHTML = `<section data-permission-request-id="original"><div data-testid="permission-card">
+      <div class="font-mono">unrelated path</div>
+      <details data-testid="permission-command-details"><summary>查看命令</summary>
+        <div class="font-mono">${command}</div>
+      </details><button>不允许</button>
+    </div></section>`;
+    const denied = vi.fn(() => document.querySelector('section')?.remove());
+    document.querySelector('button')?.addEventListener('click', denied);
+    const env = createEnv();
+    const outcome = f06.steps[1].run(env).catch((error: Error) => error.message);
+    await vi.runAllTimersAsync();
+    if (!command) {
+      expect(await outcome).toBe('审批卡里没有命令正文');
+      expect(denied).not.toHaveBeenCalled();
+      return;
+    }
+    expect(await outcome).toBeUndefined();
+    expect(env.scratch.preview).toBe(command);
+    expect(denied).toHaveBeenCalledOnce();
   });
 
   it('(i) resolves step 2 when no stop button ever shows and nothing changes after deny', async () => {
