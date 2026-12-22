@@ -99,7 +99,14 @@ export function DemoTrialPanel({ draft, conversationId, draftId, onBack, onClose
         result?.error ? c[result.error] : result?.passed ?
           [c.passed, table && c.equal.replace('{n}', String(table.pageRows))].filter(Boolean).join(' · ') :
           result && c.stop.replace('{n}', String(result.results.length))}</strong>
-      {!!result?.results.length && <table className="w-full table-fixed text-left">
+      {!!result?.results.length && <DemoResultTable draft={draft} result={result} />}
+    </div>
+  </Modal>;
+}
+
+export function DemoResultTable({ draft, result }: { draft: DemoDraft; result: DemoTrial }) {
+  const c = demoCopy(useI18n().language);
+  return <table className="w-full table-fixed text-left">
         <thead><tr>{[c.step, c.expected, c.actual, c.verdict].map(label =>
           <th className="p-2" key={label}>{label}</th>)}</tr></thead>
         <tbody>{result.results.map(({ step: n, verdict, pageRows, fileRows, count }) => {
@@ -117,7 +124,5 @@ export function DemoTrialPanel({ draft, conversationId, draftId, onBack, onClose
             <td className="p-2">{ok ? c.pass : verdict === 'intercepted' ? c.blocked : c.stop.replace('{n}', String(n))}</td>
           </tr>;
         })}</tbody>
-      </table>}
-    </div>
-  </Modal>;
+      </table>;
 }
