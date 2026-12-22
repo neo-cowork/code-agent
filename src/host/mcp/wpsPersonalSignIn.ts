@@ -55,6 +55,10 @@ export function isWpsPersonalServer(config: MCPServerConfig | undefined): config
   return !!config && isHttpStreamableConfig(config) && config.auth === WPS_PERSONAL_AUTH_MODE;
 }
 
+export function supportsBrowserSignIn(config: MCPServerConfig | undefined): boolean {
+  return !!config && isHttpStreamableConfig(config) && (config.auth === 'oauth' || isWpsPersonalServer(config));
+}
+
 /** The token goes wherever the entry points, so nothing but the official address is accepted. */
 export function assertWpsPersonalEndpoint(serverUrl: string): void {
   if (serverUrl !== WPS_PERSONAL.MCP_ENDPOINT) {

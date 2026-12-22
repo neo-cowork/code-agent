@@ -94,7 +94,7 @@ import {
 } from './mcpErrors';
 import { classifyMcpToolReplaySafety } from './mcpToolSafety';
 import { resolveServerConfigSecrets } from './mcpSecretResolver';
-import { isWpsPersonalServer, throwIfWpsPersonalSignInRequired } from './wpsPersonalSignIn';
+import { supportsBrowserSignIn, throwIfWpsPersonalSignInRequired } from './wpsPersonalSignIn';
 import { processBatched } from './mcpSearchUtils';
 import { discoverLazyMcpServersForSearch, type McpLazySearchClient } from './mcpLazySearch';
 import { McpIdleReaper, type McpIdleReapingOptions } from './mcpIdleReaper';
@@ -1143,8 +1143,7 @@ export class MCPClient extends EventEmitter {
 
   /** 能在浏览器里重新登录的连接器（OAuth 或 WPS 个人账号）；API Key / Bearer / stdio 不算。 */
   private isOAuthServer(serverName: string): boolean {
-    const config = this.getServerState(serverName)?.config;
-    return !!config && isHttpStreamableConfig(config) && (config.auth === 'oauth' || isWpsPersonalServer(config));
+    return supportsBrowserSignIn(this.getServerState(serverName)?.config);
   }
 
   getResources(): MCPResource[] {
