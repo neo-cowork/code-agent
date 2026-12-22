@@ -187,10 +187,12 @@ it('only dispatches the addressed reviewer and acknowledges the exact busy drain
   expect((await repository.getLatest(scope.runId))?.state).toMatchObject({ mailbox: { committedCursor: 2, pending: [] } });
 });
 
-async function crash(key: string) {
+async function crash(key: string, engine?: 'claude_code') {
   const { scope, id } = fixture(key);
-  const a = { id: id(0), role: 'explore', task: request, tools: ['Read'], waitFor: 'input' as const };
-  const b = { ...a, id: id(1), waitFor: 'handoff' as const, dependsOn: [a.id] };
+  const base = { id: id(0), role: 'explore', task: request, tools: ['Read'] };
+  // An external engine cannot read messages, so that member starts without waiting.
+  const a = engine ? { ...base, engine } : { ...base, waitFor: 'input' as const };
+  const b = { ...base, id: id(1), waitFor: 'handoff' as const, dependsOn: [a.id] };
   const done = { ...b, id: id(2) };
   const team = await new AgentTeamDurableRuntime(kernel, registry).start({
     parentRunId, logicalOperationId: key, scope, tasks: [a, b, done], sideEffect: false, model,
@@ -199,7 +201,7 @@ async function crash(key: string) {
   const approval = stableAgentTeamApprovalId(scope.runId);
   await team.markApprovalWaiting(approval);
   await team.resolveApproval(approval, 'approved');
-  await team.enqueueMessage(a.id, 'source request', 'user', 'text', Date.now(), { senderKind: 'user', sessionId, runId: scope.runId });
+  if (!engine) await team.enqueueMessage(a.id, 'source request', 'user', 'text', Date.now(), { senderKind: 'user', sessionId, runId: scope.runId });
   await team.markNodeDispatched(a);
   await team.consumeMessages(a.id);
   await team.markNodeTerminal(a, { ...result(), taskId: a.id, role: a.role });
@@ -234,6 +236,15 @@ it('restores one committed handoff through production recovery and fences the pr
   expect(JSON.stringify(inference.mock.calls[0][0])).toContain('Trial sites excluded.');
   expect((await repository.getLatest(scope.runId))?.state).toMatchObject({ mailbox: { committedCursor: 1 } });
   expect(repository.teamRecord.pending(scope, b.id).some(p => p.kind === 'submit')).toBe(false);
+  await dispatcher.shutdown();
+});
+
+it('resumes the native member when the first member ran on an engine that picks its own model', async () => {
+  const { scope, b, previous, execute, dispatcher, recover } = await crash('external-first', 'claude_code');
+  previous.close();
+  expect((await dispatcher.dispatch(await recover()))[0]).toMatchObject({ status: 'recovered' });
+  await vi.waitFor(async () => expect((await repository.get(scope.runId))?.status).toBe('completed'));
+  expect(execute.mock.calls.map(([input]) => input.context.agentId)).toEqual([b.id]);
   await dispatcher.shutdown();
 });
 

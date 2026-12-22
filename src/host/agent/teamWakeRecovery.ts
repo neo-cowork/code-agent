@@ -21,7 +21,8 @@ export async function recoveryContext(state: AgentTeamCheckpointState, plan: Run
   registry: RunRegistry): Promise<SubagentExecutionContext | undefined> {
   const { scope, resume, parentRunId, taskGraph, pendingApprovalRefs } = state;
   const { runId, sessionId, treeId } = scope;
-  const model = taskGraph[0]?.model;
+  // Dispatch drops the model of an external-engine member. A member that has not started still has it.
+  const model = taskGraph.find(n => n.model)?.model;
   if (!resume?.workspace || !resume.currentToolCallId || !model || !plan.envelope.owner
     || !registry.hasDurableOwner(parentRunId) || registry.get(parentRunId)?.cancellationRequested
     || (resume.parentRemainingBudget !== undefined && resume.parentRemainingBudget <= 0)
