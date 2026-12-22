@@ -126,14 +126,12 @@ describe('N-CRON-MORNING-TRIAGE-URGENCY-RULE 编辑器紧急判据字段', () =>
   });
 });
 
-// N-CRON-URGENCY-NOTIFY：判据字段下方的 hint 告诉用户「设了判据，非必办的运行
-// 不再弹通知、安静等在待过目列表里」——不解释这条后果，用户会以为判据只影响
-// 收件箱排序，被静音了也不知道去哪找结果。
+// N-CRON-URGENCY-NOTIFY：判据下方要说明哪些运行不再弹通知，以及去「自动化」→「运行记录」查看结果。
 describe('N-CRON-URGENCY-NOTIFY 判据字段 hint（zh/en）', () => {
   it('zh：字段下渲染安静语义 hint', () => {
     openActionTab(makeAgentJob('只有老板的邮件算紧急'));
     expect(
-      screen.getByText('设置后，非今日必办（可以稍后 / 仅供参考）的运行不再弹通知，安静等在待过目列表里。'),
+      screen.getByText('设置后，非今日必办（可以稍后 / 仅供参考）的运行不再弹通知，结果在「自动化」→「运行记录」里。'),
     ).toBeTruthy();
   });
 
@@ -142,7 +140,7 @@ describe('N-CRON-URGENCY-NOTIFY 判据字段 hint（zh/en）', () => {
     try {
       openActionTab(makeAgentJob('only mail from my boss'));
       expect(
-        screen.getByText('With a rule set, non-urgent runs (can wait / FYI) skip notifications and wait quietly in the review list.'),
+        screen.getByText('With a rule set, non-urgent runs (can wait / FYI) skip notifications. Find their results in Automations → Run history.'),
       ).toBeTruthy();
     } finally {
       useAppStore.setState({ language: 'zh' });
