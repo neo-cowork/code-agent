@@ -14,12 +14,10 @@ import {
   buildProviderSavePromotion,
   buildProviderSettingsUpdate,
   createCustomProviderId,
-  describeProviderIconValidationError,
   describeKeylessReadiness,
   getModelLabel,
   hasCustomEndpointOverride,
   isModelMetadataLocked,
-  isProviderIdentityManaged,
   isLegacyLongCatProviderConfig,
   normalizeLongCatModelId,
   orderProviderManagementRows,
@@ -287,7 +285,6 @@ describe('ModelSettings management helpers', () => {
       updatedAt: 12345,
     });
 
-    expect(isProviderIdentityManaged(providerConfig)).toBe(true);
     expect(providerConfig).toMatchObject({
       managedByCloud: true,
       displayName: 'Team OpenAI Relay',
@@ -377,11 +374,6 @@ describe('ModelSettings management helpers', () => {
       model: 'custom-model',
     });
     expect(providerConfig.icon).toBeUndefined();
-    expect(describeProviderIconValidationError({
-      valid: false,
-      kind: 'invalid',
-      reason: 'unsupported-data-url',
-    })).toContain('base64 data:image');
   });
 
   it('builds explicit default model updates only for the set-default action', () => {

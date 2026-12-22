@@ -29,6 +29,21 @@ afterEach(() => {
 
 describe('foreground page host dispatch', () => {
   it.each([
+    ['What is the date of publication on https://example.com?', '2026-12-20'],
+    ['What is the name of the author of https://example.com?', 'Alex Example'],
+  ])('binds the requested metadata to the current page for %s', async (question, field) => {
+    const target = 'https://example.com';
+    outbound.mockResolvedValue(new Response('<p>Published 2026-12-20 by Alex Example</p>', {
+      headers: { 'content-type': 'text/html' },
+    }));
+    expect((await dispatch(target + '/other', question)).error).toBe('FOREGROUND_PAGE_MISMATCH');
+    expect(outbound).not.toHaveBeenCalled();
+    expect(await dispatch(target, question)).toMatchObject({ success: true, output: expect.stringContaining(field) });
+    expect(outbound).toHaveBeenCalledExactlyOnceWith(target, expect.objectContaining({ redirect: 'manual' }));
+    expect(scrapeWithFirecrawl).not.toHaveBeenCalled();
+  });
+
+  it.each([
     'https://example.com 的标题是什么？', '请问 https://example.com 的标题是什么？',
     '读一下https://example.com的标题是什么？', '请问https://example.com的标题是什么？',
     'Could you please tell me the title of https://example.com?', 'look at https://example.com and tell me the title',

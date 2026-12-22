@@ -1,6 +1,8 @@
+import { isBackgroundWakeRun } from '../backgroundWakeMessage';
+import { normalizeBackgroundTaskReportText } from '../../../services/commandCenter/backgroundTaskReportCleanup';
 import { createTurnStreamSnapshotCapture } from '../../../session/turnStreamSnapshotCapture';
 import { UNATTENDED_STREAM_BREAK_CIRCUIT, UNATTENDED_STREAM_RECONNECT_MAX } from '../../../../shared/constants';
-import { noteStreamProgress } from '../../stallObserver';
+import { noteStreamProgress, noteStreamThinking } from '../../stallObserver';
 import { createDocumentEvidenceStream } from '../documentEvidenceStream';
 import { isLimitHandoff } from '../maxStepsFallback';
 import { createNarrationHold } from '../narrationSuppression';
@@ -21,7 +23,22 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
   ctx.runtime.turn.resetStreamedContent();
   // Validate the whole handoff before publishing it via the final message.
   // A draft delta or a reconnect snapshot could replay the rejected examples.
+  // Wake replies can regenerate paths and actions across chunk boundaries.
+  // Publish only the complete, normalized message from addAndPersistMessage.
+  const wake = isBackgroundWakeRun(ctx.runtime);
   const holdHandoff = isLimitHandoff(ctx.runtime.control.forceFinalResponseReason);
+  const holdContent = wake || holdHandoff;
+  // B2 only regenerates the suffix. Keep the unpublished prefix private until
+  // the segment ends, then let the existing partial writer save a clean copy.
+  let wakeDraft = '';
+  const closeWakeSegment = (publish: boolean) => {
+    if (!wakeDraft) return;
+    const clean = normalizeBackgroundTaskReportText(wakeDraft, ctx.runtime.workingDirectory);
+    wakeDraft = '';
+    if (!clean) return;
+    ctx.runtime.turn.appendStreamedContent(clean);
+    if (publish) emitAssistantMessageDelta(ctx, 'content', clean);
+  };
   const hostReply = ctx.runtime.turn.activeSkillInvocation?.hostReply;
   let commandCenterPreannounce = ctx.runtime.turn.submissionCommandCenterPreannounce;
   // 按句流出：证据检查改成记录式后不再改写正文，可见文本与原始 chunk 逐字一致，
@@ -40,7 +57,8 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
     if (inferenceAbortController.signal.aborted || ctx.runtime.control.isCancelled) return;
     // Never buffer model prose, reasoning or tool previews for a host-owned reply.
     if (hostReply && (typeof chunk === 'string' || ['text', 'reasoning', 'tool_call_start', 'tool_call_delta'].includes(chunk.type))) return;
-    if (holdHandoff && (typeof chunk === 'string' || chunk.type === 'text')) {
+    if (holdContent && (typeof chunk === 'string' || chunk.type === 'text')) {
+      if (!holdHandoff) wakeDraft += typeof chunk === 'string' ? chunk : chunk.content ?? '';
       noteStreamProgress(ctx.runtime.sessionId);
       return;
     }
@@ -50,7 +68,8 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
       pushContent(chunk.content ?? '');
     } else if (chunk.type === 'reasoning') {
       // 推理模型的思考过程 (glm-4.7 等)
-      emitAssistantMessageDelta(ctx, 'reasoning', chunk.content);
+      if (wake) noteStreamThinking(ctx.runtime.sessionId);
+      else emitAssistantMessageDelta(ctx, 'reasoning', chunk.content);
     } else if (chunk.type === 'tool_call_start') {
       const latestUserMessage = [...modelMessages].reverse().find((message) => message.role === 'user');
       commandCenterPreannounce = emitCommandCenterToolStart({
@@ -109,12 +128,15 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
     } else if (chunk.type === 'stream_break') {
       // ADR-068 刀 3 B2：adapter 决定断流重发（续答属新一次生成）。先保 partial 再收
       // 续写 delta，续答另起一段不 append 拼缝（D2）。UI 信号是刀 4，这里只落库。
+      closeWakeSegment(true);
       await persistStreamedPartialBeforeResend(ctx, STREAM_BREAK_SEGMENT_MARKER, `断流续接：${chunk.error ?? 'unknown'}`);
     } else if (chunk.type === 'reconnecting') {
       // ADR-068 刀 4（D5 UI 信号）：断流续接中——同一轮回答不重置 turn（voiceCall
       // reconnecting 先例），renderer 在同一 streaming 消息内嵌「连接中断，正在续接 n/N」
       // 状态行；B2 档同时用于分段定格（断点消息定格、续答另起一段带一次性说明）。
       // host 只发稳定 code 与计数，文案在 renderer i18n。
+      // Renderer splits the draft on the reconnect event only if it has content.
+      if (chunk.segment !== 'b1') closeWakeSegment(true);
       streamBrokeThisRound = true;
       ctx.runtime.onEvent({
         type: 'stream_reconnecting',
@@ -139,14 +161,17 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
     streamReconnectMax,
     // Persist the renderer-visible bytes with their deltaSeq watermark, not the raw provider accumulator.
     get onSnapshot() {
-      if (holdHandoff || hostReply || !ctx.runtime.runId) return undefined;
+      if (holdContent || hostReply || !ctx.runtime.runId) return undefined;
       // Register only after request validation, inside inference's try/finally.
       capture ??= createTurnStreamSnapshotCapture(ctx.runtime);
       return capture.onSnapshot;
     },
     settle(roundSucceeded: boolean) {
       capture?.dispose();
-      if (!roundSucceeded) narrationHold.settle(false);
+      if (!roundSucceeded) {
+        closeWakeSegment(false);
+        narrationHold.settle(false);
+      }
       // 熔断计数：断流轮 +1；只有「成功且无断流」才清零——熔断轮（预算 0 不发 reconnecting）再断流抛错时计数保持，熔断不被一次失败解除（PR #1839 ai-review Important）
       if (unattendedRun) ctx.inferenceRecovery.consecutiveStreamBreakRounds = streamBrokeThisRound ? ctx.inferenceRecovery.consecutiveStreamBreakRounds + 1 : roundSucceeded ? 0 : ctx.inferenceRecovery.consecutiveStreamBreakRounds;
     },
@@ -161,7 +186,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
         const { usage, actualModel, actualProvider, fallback, runtimeDiagnostics } = response;
         return { type: 'text', content: hostReply, finishReason: 'stop', usage, actualModel, actualProvider, fallback, runtimeDiagnostics };
       }
-      if (!holdHandoff && !ctx.runtime.control.isCancelled) { contentStreamFilter.finish(response.content); narrationHold.settle((response.toolCalls?.length ?? 0) > 0); }
+      if (!holdContent && !ctx.runtime.control.isCancelled) { contentStreamFilter.finish(response.content); narrationHold.settle((response.toolCalls?.length ?? 0) > 0); }
       return finishCommandCenterPreannounce(response, commandCenterPreannounce, extractUserRequestText([...modelMessages].reverse().find((message) => message.role === 'user')), ctx.runtime.turn, ctx.runtime.messages, ctx.runtime.persistMessage);
     },
   };
