@@ -1,6 +1,6 @@
 // 工具错误码补登记（N-UX-HUMAN-LANGUAGE-CORPUS-AUDIT-FU1）：每个新 code 的 zh/en 人话文案。
 import { describe, expect, it } from 'vitest';
-import { humanizeToolError } from '../../../src/renderer/utils/toolExecutionPresentation';
+import { humanizeToolError, humanizeToolFailureReason } from '../../../src/renderer/utils/toolExecutionPresentation';
 import { toolErrorCodesZh, toolErrorCodesEn } from '../../../src/renderer/i18n/toolErrorCodes';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
@@ -30,6 +30,21 @@ describe('newly registered tool error codes', () => {
     }
   });
 
+  it.each([
+    ['Numbers automation requires macOS.', '需要在 macOS 上才能自动操作 Numbers。'],
+    ['Numbers is not installed.', '这台 Mac 尚未安装 Numbers，请先安装。'],
+  ])('localizes folded and expanded Numbers failures for %s', (reason, chinese) => {
+    const metadata = { code: 'NUMBERS_UNAVAILABLE', reason };
+    const call = {
+      name: 'ExcelAutomate',
+      result: { toolCallId: 'numbers', success: false, error: reason, output: reason, metadata },
+    };
+    for (const [t, expected] of [[zh, chinese], [en, reason]] as const) {
+      expect(humanizeToolFailureReason(call, t)).toBe(expected);
+      expect(humanizeToolError(reason, call.name, t, metadata)?.detail).toBe(expected);
+    }
+  });
+
   it('shows open Numbers names and the automation settings path in both languages', () => {
     for (const [t, path] of [[zh, '系统设置 > 隐私与安全性 > 自动化'], [en, 'System Settings > Privacy & Security > Automation']] as const) {
       expect(humanizeToolError('missing', 'ExcelAutomate', t, {
@@ -47,6 +62,10 @@ describe('newly registered tool error codes', () => {
       expect(detail('[]')).toBe(t === zh
         ? '当前没有打开的 Numbers 文稿。请先打开目标文稿。'
         : 'No Numbers documents are open. Open the document first.');
+      expect(humanizeToolFailureReason({
+        name: 'ExcelAutomate',
+        result: { toolCallId: 'numbers', success: false, error: '-1743', metadata: { code: 'NUMBERS_AUTOMATION_DENIED' } },
+      }, t)).toContain(path);
       expect(humanizeToolError('-1743', 'ExcelAutomate', t, { code: 'NUMBERS_AUTOMATION_DENIED' })?.detail).toContain(path);
     }
   });

@@ -1,3 +1,4 @@
+import { NUMBERS_UNAVAILABLE_REASON } from '@shared/constants/numbersErrors';
 import { randomUUID } from 'node:crypto';
 import { isAppleEventsDenied, runAppleScript } from '../../../connectors/native/osascript';
 import type { ToolContext, ToolResult } from '../../../protocol/tools';
@@ -93,12 +94,12 @@ function noDocument(names: string[]): ToolResult<string> {
 function result(reply: Reply): ToolResult<string> {
   if (!('status' in reply)) return { ok: true, output: JSON.stringify(reply) };
   if (reply.status === 'invalid') return { ok: false, code: 'INVALID_ARGS', error: reply.message };
-  if (reply.status === 'missing') return unavailable('Numbers is not installed.');
+  if (reply.status === 'missing') return unavailable(NUMBERS_UNAVAILABLE_REASON.missing);
   return noDocument(reply.status === 'noDocument' ? reply.names : []);
 }
 
 export async function executeNumbers(args: Args, ctx: ToolContext): Promise<ToolResult<string>> {
-  if (process.platform !== 'darwin') return unavailable('Numbers automation requires macOS.');
+  if (process.platform !== 'darwin') return unavailable(NUMBERS_UNAVAILABLE_REASON.platform);
   const payload = parameters(args);
   if (typeof payload === 'string') return { ok: false, code: 'INVALID_ARGS', error: payload };
   const mutation = payload.operation !== 'list_documents' && payload.operation !== 'read';
@@ -129,7 +130,7 @@ export async function executeNumbers(args: Args, ctx: ToolContext): Promise<Tool
         locks.release(holder, key);
       }
     }
-    return installed ? noDocument([]) : unavailable('Numbers is not installed.');
+    return installed ? noDocument([]) : unavailable(NUMBERS_UNAVAILABLE_REASON.missing);
   } catch (error) {
     // execFile's message can include all cell data. Prefer stderr and never echo the command.
     const diagnostic = error && typeof error === 'object' && 'stderr' in error ? error.stderr : error;

@@ -1,6 +1,7 @@
 // host metadata.code 的用户文案。独立文件是因为 chatTranscript.ts 已贴 max-lines。
 // 键是 host 下发的 code 原文。带 {param} 的句子由 metadata 同名字段填入。
 
+import { NUMBERS_UNAVAILABLE_REASON } from '@shared/constants/numbersErrors';
 import { SCHEDULE_DRAFT_FAILURE } from '@shared/constants/cronErrors';
 
 export const toolErrorCodesZh = {
@@ -64,7 +65,10 @@ export const toolErrorCodesZh = {
     summary: '有未提交的更改，不能创建 PR',
     detail: '先提交（commit）这些更改，再创建 PR。',
   },
-  NUMBERS_UNAVAILABLE: { summary: '无法使用 Numbers', detail: '请在装有 Numbers 的 Mac 上重试。' },
+  NUMBERS_UNAVAILABLE: {
+    summary: '无法使用 Numbers', detail: '请在装有 Numbers 的 Mac 上重试。',
+    platform: '需要在 macOS 上才能自动操作 Numbers。', missing: '这台 Mac 尚未安装 Numbers，请先安装。',
+  },
   NUMBERS_NO_OPEN_DOCUMENT: { summary: '无法确定要操作的 Numbers 文稿', detail: '请先打开目标文稿并指定唯一的名称。当前打开的文稿：{documents}',
     separator: '、', empty: '当前没有打开的 Numbers 文稿。请先打开目标文稿。' },
   NUMBERS_AUTOMATION_DENIED: { summary: 'Neo 未获准控制 Numbers', detail: '请在「系统设置 > 隐私与安全性 > 自动化」中允许 Neo 控制 Numbers。' },
@@ -203,7 +207,10 @@ export const toolErrorCodesEn: typeof toolErrorCodesZh = {
     summary: 'There are uncommitted changes; cannot create a PR',
     detail: 'Commit these changes first, then create the PR.',
   },
-  NUMBERS_UNAVAILABLE: { summary: 'Numbers is unavailable', detail: 'Try again on a Mac with Numbers installed.' },
+  NUMBERS_UNAVAILABLE: {
+    summary: 'Numbers is unavailable', detail: 'Try again on a Mac with Numbers installed.',
+    platform: NUMBERS_UNAVAILABLE_REASON.platform, missing: NUMBERS_UNAVAILABLE_REASON.missing,
+  },
   NUMBERS_NO_OPEN_DOCUMENT: { summary: 'Could not identify an open Numbers document', detail: 'Open the document and specify a unique name. Open documents: {documents}',
     separator: ', ', empty: 'No Numbers documents are open. Open the document first.' },
   NUMBERS_AUTOMATION_DENIED: { summary: 'Neo cannot control Numbers', detail: 'Allow Neo to control Numbers in System Settings > Privacy & Security > Automation.' },
