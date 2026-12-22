@@ -65,12 +65,13 @@ afterEach(() => {
   rmSync(workspace, { recursive: true, force: true });
 });
 
-async function start(logicalOperationId = 'first', sessionId = 'a', tasks: AgentTask[] = [author, ...reviewers]) {
+async function start(logicalOperationId = 'first', sessionId = 'a', tasks: AgentTask[] = [author, ...reviewers],
+  model?: { provider: string; model: string }) {
   const parentRunId = 'root-' + sessionId;
   if (!registry.hasDurableOwner(parentRunId)) await registry.startDurable({ runId: parentRunId, sessionId, workspace });
   const scope = { runId: stableAgentTeamRunId(parentRunId, logicalOperationId), sessionId, treeId: 'shared-tree' };
   return new AgentTeamDurableRuntime(kernel, registry).start({
-    scope, tasks, parentRunId, logicalOperationId, sideEffect: false,
+    scope, tasks, parentRunId, logicalOperationId, sideEffect: false, model,
   });
 }
 
@@ -119,6 +120,25 @@ it('isolates consecutive runs and equal roles, deduplicates multicast and resolv
     expect(await read({ ...scope, ...mismatch })).toMatchObject({ posts: [], incomplete: true });
   }
   expect((await read(scope)).posts.slice(0, 5)).toEqual(page.posts);
+});
+
+it('reports the dispatch model of native members only, and only for the queried run', async () => {
+  const xiaomi = { provider: 'xiaomi', model: 'mimo-v2.6-pro' };
+  const team = await start('model', 'a', [author, ...reviewers], xiaomi);
+  const { scope } = team;
+  expect((await read(scope)).models).toEqual([]);
+  await team.markNodeDispatched(author);
+  await team.markNodeDispatched({ ...reviewers[0], engine: 'codex_cli' });
+  expect((await read(scope)).models).toEqual([{ memberId: author.id, ...xiaomi }]);
+  expect((await read({ ...scope, after: 2, limit: 1 })).models).toEqual([{ memberId: author.id, ...xiaomi }]);
+  const deepseek = { provider: 'deepseek', model: 'deepseek-chat' };
+  const other = await start('model', 'b', [author], deepseek);
+  await other.markNodeDispatched(author);
+  expect((await read(other.scope)).models).toEqual([{ memberId: author.id, ...deepseek }]);
+  for (const mismatch of [{ treeId: 'different' }, { sessionId: 'b' }, { runId: other.scope.runId }]) {
+    expect((await read({ ...scope, ...mismatch })).models).not.toContainEqual({ memberId: author.id, ...xiaomi });
+  }
+  expect((await read({ ...scope, sessionId: 'b' })).models).toEqual([]);
 });
 
 it('rolls back partial multicast and reopens with exact deliveries and checkpoint recovery', async () => {
@@ -333,6 +353,38 @@ it('continues an older checkpoint without inventing missing posts', async () => 
   expect(page.incomplete).toBe(true);
   expect(page.posts.map(post => post.kind)).toEqual(['submit', 'cancel', 'cancel']);
   expect(page.posts[0].originalPostIds).toEqual([]);
+});
+
+it('reports the model each member executor received through the spawn entry', async () => {
+  const runId = stableAgentTeamRunId('parent', 'model');
+  const scope = { sessionId: 'model-session', runId, treeId: runId };
+  await registry.startDurable({ runId: 'parent', sessionId: scope.sessionId, workspace });
+  configureAgentTeamDurableRuntime(new AgentTeamDurableRuntime(kernel, registry));
+  try {
+    const { getSubagentExecutor } = await import('../../../src/host/agent/subagentExecutor');
+    const received = new Map<string, { provider: string; model: string }>();
+    const executor: SubagentExecutorPort = getSubagentExecutor();
+    vi.spyOn(executor, 'execute').mockImplementation(async ({ context }) => {
+      received.set(context.executionAgentId!, { provider: context.modelConfig.provider, model: context.modelConfig.model });
+      return result();
+    });
+    await executeSpawnAgent({ parallel: true, agents: [
+      { role: 'explore', task: 'metrics.md' },
+      { role: 'explore', task: 'rules.md' },
+    ] }, {
+      sessionId: scope.sessionId, runId: 'parent', currentToolCallId: 'model',
+      cwd: workspace, modelConfig: { provider: 'xiaomi', model: 'mimo-v2.6-pro' },
+      abortSignal: new AbortController().signal, events: { emit() {} },
+    } as never);
+    const page = await read(scope);
+    expect(received.size).toBe(2);
+    expect(page.models).toHaveLength(2);
+    for (const { memberId, ...model } of page.models) expect(received.get(memberId)).toEqual(model);
+    expect(page.posts.filter(post => post.kind === 'assign').map(post => post.taskId).sort())
+      .toEqual(page.models.map(model => model.memberId).sort());
+  } finally {
+    configureAgentTeamDurableRuntime(null);
+  }
 });
 
 it('protects task Team timeline, rollups and ledger through spawn listeners and EventBus', async () => {
