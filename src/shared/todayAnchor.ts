@@ -52,6 +52,7 @@ export function formatTodayAnchor(
 ): {
   prompt: string;
   isoDate: string;
+  weekday: string;
   year: number;
   month: number;
   day: number;
@@ -83,5 +84,5 @@ export function formatTodayAnchor(
     ? `Today's date: ${isoDate} (${weekday}).\nTomorrow: ${tomorrowIsoDate} (${tomorrowWeekday}).\nThe current year is ${year}, not ${previousYear} — treat this date as authoritative.\n${calendar}`
     : `今天的日期：${isoDate}（${weekday}）。\n明天：${tomorrowIsoDate}（${tomorrowWeekday}）。\n当前年份是 ${year}，不是 ${previousYear}；请将此日期视为权威信息。\n${calendar}`;
 
-  return { prompt, isoDate, year, month, day };
+  return { prompt, isoDate, weekday, year, month, day };
 }
