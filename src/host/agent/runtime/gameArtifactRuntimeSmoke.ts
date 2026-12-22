@@ -439,6 +439,29 @@ export async function runRuntimeSmoke(filePath: string, timeoutMs: number): Prom
 
         let breakoutInitialLoadProbe = null;
         try {
+          // NEO-012: Inspect the freshly loaded ready screen BEFORE calling start()
+          // so premature game-over/settlement copy shown alongside the start button is caught.
+          try {
+            const isVis = (el) => {
+              if (!el || el.hasAttribute('hidden')) return false;
+              const style = window.getComputedStyle(el);
+              if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || '1') === 0) return false;
+              const rect = el.getBoundingClientRect();
+              return rect.width > 1 && rect.height > 1;
+            };
+            const visibleButtons = [...document.querySelectorAll('button, [role="button"]')].filter(isVis);
+            const hasStartButton = visibleButtons.some((btn) => /(?:开始|start|play|开跑|挑战)/i.test((btn.textContent || '').trim()));
+            const initialVisibleText = (document.body && document.body.innerText ? document.body.innerText : '').replace(/\\s+/g, ' ').trim();
+            const prematureMatch = initialVisibleText.match(/(?:追逐结束|游戏结束|本局结束|挑战结束|时间到|game\\s*over|time'?s?\\s*up|再试一次)/i);
+            if (hasStartButton && prematureMatch) {
+              failures.push('游戏未开始的首屏状态同时显示了结束/结算文案「' + prematureMatch[0] + '」；开场态只能显示玩法和开始按钮，结束文案只能在结算时出现。');
+            } else {
+              checks.push('initial ready screen does not show premature endgame copy');
+            }
+          } catch {
+            // Non-fatal if DOM inspection fails in synthetic environments.
+          }
+
           if (breakoutSubtype) {
             try {
               const before = await Promise.resolve(contract.snapshot());
@@ -453,6 +476,56 @@ export async function runRuntimeSmoke(filePath: string, timeoutMs: number): Prom
             }
           }
           await Promise.resolve(contract.start());
+          // NEO-011: Verify real wall-clock HUD timer refresh without calling contract.step().
+          // Catches games where update() forgets to refresh DOM HUD until game-over while
+          // contract.step() masks the bug by calling hud() directly.
+          try {
+            const isVisTimer = (el) => {
+              if (!el || el.hasAttribute('hidden')) return false;
+              const style = window.getComputedStyle(el);
+              if (style.display === 'none' || style.visibility === 'hidden') return false;
+              const rect = el.getBoundingClientRect();
+              return rect.width > 1 && rect.height > 1;
+            };
+            const readHudTimerNum = () => {
+              const el = document.querySelector('#time, #timer, [id*="time"], [id*="timer"], [class*="timer"], [data-timer]');
+              if (el && isVisTimer(el)) {
+                const m = (el.textContent || '').match(/\\d+(?:\\.\\d+)?/);
+                if (m) return Number(m[0]);
+              }
+              return null;
+            };
+            const readSnapTimer = (snap) => {
+              if (!snap || typeof snap !== 'object') return null;
+              for (const k of ['time', 'timeLeft', 'remainingTime', 'countdown', 'timer']) {
+                if (typeof snap[k] === 'number' && Number.isFinite(snap[k])) return snap[k];
+              }
+              return null;
+            };
+            const initialSnap = await Promise.resolve(contract.snapshot());
+            const initialSnapTime = readSnapTimer(initialSnap);
+            const initialHudTime = readHudTimerNum();
+            if (initialSnapTime !== null && initialSnapTime >= 3 && initialHudTime !== null && initialHudTime >= 3) {
+              await sleep(1150);
+              const afterWaitSnap = await Promise.resolve(contract.snapshot());
+              const afterWaitSnapTime = readSnapTimer(afterWaitSnap);
+              const afterWaitHudTime = readHudTimerNum();
+              const stillPlaying = !afterWaitSnap || afterWaitSnap.status === 'playing' || afterWaitSnap.state === 'playing' || afterWaitSnap.mode === 'playing';
+              if (
+                stillPlaying
+                && afterWaitSnapTime !== null
+                && initialSnapTime - afterWaitSnapTime >= 0.6
+                && afterWaitHudTime !== null
+                && afterWaitHudTime === initialHudTime
+              ) {
+                failures.push('游戏进行中内部计时已从 ' + initialSnapTime.toFixed(1) + ' 降至 ' + afterWaitSnapTime.toFixed(1) + '，但界面 HUD 计时仍停留在 ' + initialHudTime + ' 未刷新；请确保实时循环每次更新同步刷新 HUD。');
+              } else if (afterWaitHudTime !== null && afterWaitHudTime < initialHudTime) {
+                checks.push('live HUD countdown timer decremented in real time (' + initialHudTime + ' -> ' + afterWaitHudTime + ')');
+              }
+            }
+          } catch {
+            // Non-fatal HUD check fallback.
+          }
           if (hasStep) {
             checks.push('interactive contract exposes step(inputState, frames)');
           }
@@ -560,10 +633,79 @@ export async function runRuntimeSmoke(filePath: string, timeoutMs: number): Prom
             return unitPassed;
           };
 
+          const scenarioOnlyAuthoredUnits = Array.isArray(meta.scenarios)
+            && !Array.isArray(meta.levels)
+            && !Array.isArray(meta.stages)
+            && !Array.isArray(meta.missions);
+
           let authoredUnitsExercised = declaredAuthoredCount <= 1;
           if (breakoutSubtype && declaredAuthoredCount > 1) {
             await runReachabilityChecks(0, 'default');
             authoredUnitsExercised = false;
+          } else if (scenarioOnlyAuthoredUnits && declaredAuthoredCount > 1 && hasReset) {
+            // Test scenarios (e.g. start / catch / endgame) represent different game phases,
+            // not sequential playable levels. An untargeted progressPlan step (e.g. "catch moon"
+            // or "move right") only needs to succeed on at least one matching scenario.
+            let anyUnitChanged = false;
+            const passedStepIndices = new Set();
+            const failedStepByIndex = new Map();
+            for (let uIdx = 0; uIdx < authoredUnitTargets.length; uIdx++) {
+              const unitTarget = authoredUnitTargets[uIdx];
+              const unitLabel = labelForUnit(uIdx, unitTarget);
+              if (!anyUnitChanged && keyControls.length > 0) {
+                for (const key of keyControls) {
+                  await resetToUnit(uIdx, unitTarget);
+                  const probe = await tryInputProbe([key]);
+                  if (probe.changed) {
+                    checks.push('snapshot changed after declared controls for ' + unitLabel + ': ' + key);
+                    anyUnitChanged = true;
+                    break;
+                  }
+                }
+              }
+              for (const [stepIdx, step] of reachabilityPlan.entries()) {
+                if (passedStepIndices.has(stepIdx)) continue;
+                if (!reachabilityStepAppliesToUnit(step, uIdx, unitTarget)) continue;
+                const keysToPress = parseActionKeys(step);
+                const metric = typeof step.metric === 'string' && step.metric.trim() ? step.metric.trim() : 'progress';
+                const expectation = Object.prototype.hasOwnProperty.call(step, 'expect')
+                  ? (typeof step.expect === 'string' ? (step.expect.trim() || 'increase') : step.expect)
+                  : 'increase';
+                const holdFrames = actionFrameCount(step);
+                if (keysToPress.length === 0 && !runnerSubtype) continue;
+                await resetToUnit(uIdx, unitTarget);
+                const beforeStep = await Promise.resolve(contract.snapshot());
+                const beforeMetric = readMetric(beforeStep, metric);
+                if (typeof beforeMetric === 'undefined') continue;
+                await driveKeys(keysToPress, holdFrames);
+                const afterStep = await Promise.resolve(contract.snapshot());
+                const afterMetric = readMetric(afterStep, metric);
+                if (compareMetric(beforeMetric, afterMetric, expectation)) {
+                  checks.push(unitLabel + ' passed reachability step ' + (stepIdx + 1) + ' for ' + metric);
+                  passedStepIndices.add(stepIdx);
+                  failedStepByIndex.delete(stepIdx);
+                } else if (!failedStepByIndex.has(stepIdx)) {
+                  failedStepByIndex.set(stepIdx, {
+                    message: unitLabel + ' 的 reachability step ' + (stepIdx + 1) + ' 没有让 ' + metric + ' 满足 ' + expectation + '。',
+                    unitLabel,
+                    stepIndex: stepIdx + 1,
+                    metric,
+                    expectation,
+                    input: keysToPress.join('+'),
+                    frames: holdFrames,
+                    beforeMetric,
+                    afterMetric,
+                  });
+                }
+              }
+            }
+            if (!anyUnitChanged && keyControls.length > 0) {
+              failures.push('声明输入执行后 snapshot 没有变化，无法证明主对象可操作。');
+            }
+            for (const f of failedStepByIndex.values()) {
+              reachabilityMetricFailures.push(f);
+            }
+            authoredUnitsExercised = anyUnitChanged && failedStepByIndex.size === 0 && reachabilityPlan.length > 0;
           } else if (declaredAuthoredCount > 1 && hasReset) {
             authoredUnitsExercised = true;
             for (let index = 0; index < authoredUnitTargets.length; index++) {
@@ -627,12 +769,19 @@ export async function runRuntimeSmoke(filePath: string, timeoutMs: number): Prom
             stateChangesCovered = listFrom(coverage.stateChanges);
 
             if (declaredAuthoredCount > 1) {
+              const scenarioCoveredCount = Array.isArray(coverage.scenarios) ? coverage.scenarios.length : 0;
               const levelCount = typeof coverage.levelsPassed === 'number'
                 ? coverage.levelsPassed
-                : Array.isArray(coverage.levelsPassed) ? coverage.levelsPassed.length : 0;
+                : Array.isArray(coverage.levelsPassed)
+                  ? coverage.levelsPassed.length
+                  : (scenarioOnlyAuthoredUnits ? scenarioCoveredCount : 0);
               const totalLevels = typeof coverage.totalLevels === 'number' ? coverage.totalLevels : declaredAuthoredCount;
+              const scenariosAllCovered = scenarioOnlyAuthoredUnits && smoke.passed === true && scenarioCoveredCount >= declaredAuthoredCount;
               if (authoredUnitsExercised) {
                 checks.push('reset/step path exercised authored units: ' + authoredUnitTargets.map((target) => String(target)).join(', '));
+                coverageProvedAuthoredUnits = true;
+              } else if (scenariosAllCovered) {
+                checks.push('coverage.scenarios proved all authored scenarios: ' + coverage.scenarios.map(String).join(', '));
                 coverageProvedAuthoredUnits = true;
               } else if (coverage.allLevelsReachable !== true || totalLevels < declaredAuthoredCount || levelCount < declaredAuthoredCount) {
                 const resetHint = hasReset
@@ -761,6 +910,29 @@ export async function runRuntimeSmoke(filePath: string, timeoutMs: number): Prom
             );
           }
           if (smoke.passed !== true) failures.push('runSmokeTest 未通过。');
+
+          // NEO-011 / NEO-037: Verify restart/reset restores initial score & timer cleanly.
+          try {
+            if (typeof contract.start === 'function') {
+              const postSmokeSnap = afterSmokeSnapshot;
+              await Promise.resolve(contract.start());
+              const restartedSnap = await Promise.resolve(contract.snapshot());
+              if (
+                postSmokeSnap && restartedSnap
+                && typeof postSmokeSnap.score === 'number'
+                && typeof restartedSnap.score === 'number'
+                && postSmokeSnap.score > 0
+                && restartedSnap.score >= postSmokeSnap.score
+              ) {
+                failures.push('重开后得分未重置（结算后 score=' + postSmokeSnap.score + '，重开后仍为 ' + restartedSnap.score + '）。');
+              } else if (restartedSnap && typeof restartedSnap.score === 'number' && restartedSnap.score === 0) {
+                checks.push('restart reset score back to 0 cleanly');
+              }
+            }
+          } catch {
+            // Non-fatal restart probe fallback.
+          }
+
           return {
             passed: failures.length === 0,
             checks,

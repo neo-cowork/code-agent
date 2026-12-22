@@ -1,0 +1,480 @@
+// ============================================================================
+// HTML Responsive & Typography Quality Inspector
+// ============================================================================
+// Deterministic multi-viewport (390px mobile + 1280px desktop) DOM inspection
+// plus static HTML checks:
+//   - NEO-075: heading orphan character wrap (孤字断行) & number+unit line split
+//     (e.g. "1,500 毫升", "300 ml") at narrow mobile widths
+//   - Horizontal overflow & visible sibling element overlap
+//   - Runtime page errors, blank render, offline external script/stylesheet links
+//   - NEO-012 / NEO-011: premature end-game copy on initial game ready screen &
+//     frozen live HUD countdown timer during real-time play
+// ============================================================================
+
+import * as fs from 'fs';
+import { pathToFileURL } from 'url';
+import { openArtifactPage, type ArtifactPageSession } from '../../agent/runtime/browser/artifactPage';
+
+type HtmlQualityIssueKind =
+  | 'overflow'
+  | 'overlap'
+  | 'cramped'
+  | 'low_contrast'
+  | 'template_residue'
+  | 'other';
+
+interface HtmlQualityIssue {
+  file: string;
+  page: number;
+  kind: HtmlQualityIssueKind;
+  description: string;
+  severity: 'high' | 'medium' | 'low';
+}
+
+interface HtmlQualityCheckOptions {
+  timeoutMs?: number;
+  checkGameRuntime?: boolean;
+  skipBrowser?: boolean;
+}
+
+export interface HtmlQualityCheckResult {
+  issues: HtmlQualityIssue[];
+  browserChecked: boolean;
+  skippedReason?: string;
+}
+
+const DEFAULT_HTML_QUALITY_TIMEOUT_MS = 12_000;
+
+const CHECK_VIEWPORTS = [
+  { name: 'mobile-390', width: 390, height: 844 },
+  { name: 'desktop-1280', width: 1280, height: 720 },
+] as const;
+
+function runStaticHtmlChecks(filePath: string, html: string): HtmlQualityIssue[] {
+  const issues: HtmlQualityIssue[] = [];
+  const trimmed = html.trim();
+  if (!trimmed) {
+    issues.push({
+      file: filePath,
+      page: 1,
+      kind: 'other',
+      severity: 'high',
+      description: 'HTML 文件内容为空',
+    });
+    return issues;
+  }
+
+  if (!/<\/html>\s*$/i.test(trimmed)) {
+    issues.push({
+      file: filePath,
+      page: 1,
+      kind: 'overflow',
+      severity: 'high',
+      description: 'HTML 文件未完整闭合（缺少末尾 </html>），可能发生生成截断',
+    });
+  }
+
+  // Strip comments before checking external links
+  const withoutComments = html.replace(/<!--[\s\S]*?-->/g, '');
+  const externalScripts = [...withoutComments.matchAll(/<script\b[^>]*\bsrc\s*=\s*["'](https?:\/\/[^"']+)["']/gi)]
+    .map((m) => m[1]);
+  const externalStyles = [...withoutComments.matchAll(/<link\b[^>]*\brel\s*=\s*["']stylesheet["'][^>]*\bhref\s*=\s*["'](https?:\/\/[^"']+)["']/gi)]
+    .map((m) => m[1]);
+
+  if (externalScripts.length > 0 || externalStyles.length > 0) {
+    const sample = [...externalScripts, ...externalStyles].slice(0, 2).join(', ');
+    issues.push({
+      file: filePath,
+      page: 1,
+      kind: 'other',
+      severity: 'medium',
+      description: `HTML 引用了外部在线脚本/样式（${sample}），离线打开会失效；请改为内联或本地无外链实现`,
+    });
+  }
+
+  return issues;
+}
+
+function looksLikeGameHtml(html: string): boolean {
+  return /window\.__(?:GAME|INTERACTIVE)_TEST__/i.test(html)
+    || (/<canvas\b/i.test(html) && /\b(?:score|得分|分数|timer|倒计时|时间)\b/i.test(html));
+}
+
+export async function inspectHtmlQuality(
+  filePath: string,
+  options: HtmlQualityCheckOptions = {},
+): Promise<HtmlQualityCheckResult> {
+  let html: string;
+  try {
+    html = fs.readFileSync(filePath, 'utf-8');
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      issues: [{
+        file: filePath,
+        page: 1,
+        kind: 'other',
+        severity: 'high',
+        description: `无法读取 HTML 文件：${message}`,
+      }],
+      browserChecked: false,
+    };
+  }
+
+  const issues = runStaticHtmlChecks(filePath, html);
+  if (options.skipBrowser || issues.some((i) => i.severity === 'high')) {
+    return { issues, browserChecked: false };
+  }
+
+  const timeoutMs = options.timeoutMs ?? DEFAULT_HTML_QUALITY_TIMEOUT_MS;
+  let session: ArtifactPageSession | null = null;
+  try {
+    const opened = await openArtifactPage();
+    if (!opened.ok) {
+      return {
+        issues,
+        browserChecked: false,
+        skippedReason: opened.skippedReason,
+      };
+    }
+    session = opened.session;
+    const { page } = session;
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => {
+      if (pageErrors.length < 3) pageErrors.push(err.message.slice(0, 180));
+    });
+
+    const url = pathToFileURL(filePath).href;
+
+    for (const vp of CHECK_VIEWPORTS) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.min(timeoutMs, 6000) });
+      await page.waitForTimeout(260);
+
+      // IMPORTANT: Pass a plain JS string to page.evaluate so tsx/esbuild
+      // keepNames never wraps nested arrows in `__name(...)`.
+      const viewportProbeScript = `(() => {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const scrollW = document.documentElement.scrollWidth;
+        const bodyTextLen = (document.body && document.body.innerText ? document.body.innerText : '').trim().length;
+
+        const isVisible = (el) => {
+          const style = window.getComputedStyle(el);
+          if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || '1') === 0) {
+            return false;
+          }
+          const rect = el.getBoundingClientRect();
+          return rect.width > 1 && rect.height > 1;
+        };
+
+        // 1. Heading orphan character wrap check (NEO-075)
+        const orphanHeadings = [];
+        const headings = [...document.querySelectorAll('h1, h2, h3')];
+        for (const h of headings) {
+          if (!isVisible(h)) continue;
+          const rawText = (h.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (rawText.length < 4) continue;
+          const walker = document.createTreeWalker(h, NodeFilter.SHOW_TEXT);
+          const lineBuckets = [];
+          let tNode;
+          while ((tNode = walker.nextNode())) {
+            const val = tNode.nodeValue || '';
+            for (let idx = 0; idx < val.length; idx += 1) {
+              const ch = val[idx];
+              if (!ch.trim()) continue;
+              const range = document.createRange();
+              range.setStart(tNode, idx);
+              range.setEnd(tNode, idx + 1);
+              const rect = range.getBoundingClientRect();
+              if (rect.width <= 0 && rect.height <= 0) continue;
+              const top = Math.round(rect.top);
+              const bucket = lineBuckets.find((b) => Math.abs(b.top - top) <= 4);
+              if (bucket) bucket.chars += ch;
+              else lineBuckets.push({ top, chars: ch });
+            }
+          }
+          lineBuckets.sort((a, b) => a.top - b.top);
+          if (lineBuckets.length >= 2) {
+            const last = lineBuckets[lineBuckets.length - 1].chars.trim();
+            const lastCore = last.replace(/[。！？，、.,!?;:：；""''「」『』（）()【】\\[\\]—·…]/g, '');
+            if (lastCore.length <= 1 && /[\\u3400-\\u9fff]/.test(rawText)) {
+              orphanHeadings.push({
+                tag: h.tagName.toLowerCase(),
+                text: rawText.slice(0, 40),
+                lastLine: last,
+                lineCount: lineBuckets.length,
+              });
+            }
+          }
+        }
+
+        // 2. Number + measurement unit split across lines (NEO-075)
+        const unitSplits = [];
+        const seenSplits = new Set();
+        const unitRe = /(\\d[\\d,.]*(?:\\s*[-–~]\\s*\\d[\\d,.]*)?)\\s*(ml|mL|L|g|kg|km|cm|mm|px|%|℃|°C|毫升|公升|升|千克|公斤|克|公里|千米|厘米|毫米|米|分钟|小时|秒|天|人|个|颗|瓶|份|件|元|次|页|张)/g;
+        const textWalker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let textNode;
+        while ((textNode = textWalker.nextNode())) {
+          const parent = textNode.parentElement;
+          if (!parent || !isVisible(parent)) continue;
+          const tag = parent.tagName.toUpperCase();
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') continue;
+          const val = textNode.nodeValue || '';
+          if (!/\\d/.test(val)) continue;
+          unitRe.lastIndex = 0;
+          let m;
+          while ((m = unitRe.exec(val)) !== null) {
+            const fullPhrase = m[0];
+            const numPart = m[1];
+            const unitPart = m[2];
+            const numStart = m.index;
+            const numEnd = numStart + numPart.length;
+            const unitStart = m.index + fullPhrase.length - unitPart.length;
+            const unitEnd = m.index + fullPhrase.length;
+
+            const numRange = document.createRange();
+            numRange.setStart(textNode, numStart);
+            numRange.setEnd(textNode, numEnd);
+            const numRects = [...numRange.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+
+            const unitRange = document.createRange();
+            unitRange.setStart(textNode, unitStart);
+            unitRange.setEnd(textNode, unitEnd);
+            const unitRects = [...unitRange.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+
+            if (numRects.length === 0 || unitRects.length === 0) continue;
+            const numTop = numRects[numRects.length - 1].top;
+            const unitFirstTop = unitRects[0].top;
+            const unitLastTop = unitRects[unitRects.length - 1].top;
+            const brokenBetween = Math.abs(unitFirstTop - numTop) > 4;
+            const brokenInsideUnit = Math.abs(unitLastTop - unitFirstTop) > 4;
+
+            if ((brokenBetween || brokenInsideUnit) && !seenSplits.has(fullPhrase)) {
+              seenSplits.add(fullPhrase);
+              unitSplits.push({
+                phrase: fullPhrase,
+                context: val.trim().slice(0, 40),
+              });
+            }
+          }
+        }
+
+        // 3. Sibling interactive / heading element overlap (exclude positioned overlays)
+        const overlaps = [];
+        const blocks = [...document.querySelectorAll('h1, h2, h3, button, a, input, select, .card, section > p')]
+          .filter((el) => {
+            if (!isVisible(el)) return false;
+            const pos = window.getComputedStyle(el).position;
+            return pos !== 'absolute' && pos !== 'fixed';
+          })
+          .slice(0, 40);
+        for (let i = 0; i < blocks.length && overlaps.length < 3; i += 1) {
+          for (let j = i + 1; j < blocks.length && overlaps.length < 3; j += 1) {
+            const elA = blocks[i];
+            const elB = blocks[j];
+            if (elA.contains(elB) || elB.contains(elA)) continue;
+            const rA = elA.getBoundingClientRect();
+            const rB = elB.getBoundingClientRect();
+            const ix = Math.min(rA.right, rB.right) - Math.max(rA.left, rB.left);
+            const iy = Math.min(rA.bottom, rB.bottom) - Math.max(rA.top, rB.top);
+            if (ix > 8 && iy > 8) {
+              const minArea = Math.min(rA.width * rA.height, rB.width * rB.height);
+              if (minArea > 0 && (ix * iy) / minArea > 0.25) {
+                overlaps.push({
+                  a: (elA.textContent || elA.tagName).trim().slice(0, 20),
+                  b: (elB.textContent || elB.tagName).trim().slice(0, 20),
+                });
+              }
+            }
+          }
+        }
+
+        const hasCanvasOrSvg = document.querySelectorAll('canvas, svg').length > 0;
+        return {
+          vw,
+          vh,
+          scrollW,
+          horizontalOverflow: scrollW > vw + 4,
+          bodyTextLen,
+          hasCanvasOrSvg,
+          orphanHeadings,
+          unitSplits,
+          overlaps,
+        };
+      })()`;
+
+      const report = await page.evaluate(viewportProbeScript) as {
+        vw: number;
+        vh: number;
+        scrollW: number;
+        horizontalOverflow: boolean;
+        bodyTextLen: number;
+        hasCanvasOrSvg: boolean;
+        orphanHeadings: Array<{ tag: string; text: string; lastLine: string; lineCount: number }>;
+        unitSplits: Array<{ phrase: string; context: string }>;
+        overlaps: Array<{ a: string; b: string }>;
+      };
+
+      if (report.bodyTextLen === 0 && !report.hasCanvasOrSvg) {
+        issues.push({
+          file: filePath,
+          page: 1,
+          kind: 'other',
+          severity: 'high',
+          description: `${vp.name} 视口渲染为空白页（无可见文本、Canvas 或 SVG）`,
+        });
+      }
+      if (report.horizontalOverflow) {
+        issues.push({
+          file: filePath,
+          page: 1,
+          kind: 'overflow',
+          severity: 'high',
+          description: `${vp.name}（${vp.width}px 宽）出现横向溢出（scrollWidth=${report.scrollW}px > ${vp.width}px），请检查固定宽度或响应式网格布局`,
+        });
+      }
+      for (const h of report.orphanHeadings.slice(0, 2)) {
+        issues.push({
+          file: filePath,
+          page: 1,
+          kind: 'cramped',
+          severity: 'high',
+          description: `${vp.name} 窄屏下标题 <${h.tag}>「${h.text}」末行出现孤字断行（末行仅「${h.lastLine}」）；请在窄屏调整字号/头部堆叠布局或添加 text-wrap: balance`,
+        });
+      }
+      for (const u of report.unitSplits.slice(0, 3)) {
+        issues.push({
+          file: filePath,
+          page: 1,
+          kind: 'cramped',
+          severity: 'high',
+          description: `${vp.name} 窄屏下数字与计量单位「${u.phrase}」被拆行显示；请为数值+单位容器添加 white-space: nowrap 或使用不换行空格 (\\u00A0)`,
+        });
+      }
+      for (const ov of report.overlaps) {
+        issues.push({
+          file: filePath,
+          page: 1,
+          kind: 'overlap',
+          severity: 'high',
+          description: `${vp.name} 视口下元素「${ov.a}」与「${ov.b}」发生重叠`,
+        });
+      }
+    }
+
+    // 4. Game-specific initial ready-screen & live HUD timer check (NEO-011 / NEO-012)
+    if (options.checkGameRuntime !== false && looksLikeGameHtml(html)) {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.min(timeoutMs, 6000) });
+      await page.waitForTimeout(200);
+
+      const gameProbeScript = `(async () => {
+        const isVis = (el) => {
+          const s = window.getComputedStyle(el);
+          if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity || '1') === 0) return false;
+          if (el.hasAttribute('hidden')) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 1 && r.height > 1;
+        };
+
+        const visibleButtons = [...document.querySelectorAll('button, [role="button"]')].filter(isVis);
+        const startBtn = visibleButtons.find((b) => /(?:开始|start|play|开跑|挑战)/i.test((b.textContent || '').trim()));
+        const visibleBodyText = (document.body && document.body.innerText ? document.body.innerText : '').replace(/\\s+/g, ' ').trim();
+
+        const endCopyMatch = visibleBodyText.match(/(?:追逐结束|游戏结束|本局结束|挑战结束|时间到|game\\s*over|time'?s?\\s*up|再试一次)/i);
+        const prematureEndCopy = Boolean(startBtn && endCopyMatch) ? (endCopyMatch ? endCopyMatch[0] : null) : null;
+
+        const readTimerText = () => {
+          const el = document.querySelector('#time, #timer, [id*="time"], [id*="timer"], [class*="timer"], [data-timer]');
+          if (el && isVis(el)) {
+            const m = (el.textContent || '').match(/\\d+(?:\\.\\d+)?/);
+            if (m) return m[0];
+          }
+          const bodyMatch = (document.body && document.body.innerText ? document.body.innerText : '').match(/(?:剩余|时间|计时|time)\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?)/i);
+          return bodyMatch ? bodyMatch[1] : null;
+        };
+
+        let hudTimerFrozen = false;
+        let timerBefore = null;
+        let timerAfter = null;
+        const contract = window.__GAME_TEST__ || window.__INTERACTIVE_TEST__;
+
+        if (startBtn) {
+          timerBefore = readTimerText();
+          const beforeSnap = contract && typeof contract.snapshot === 'function' ? contract.snapshot() : null;
+          const beforeSnapTime = beforeSnap ? Number(beforeSnap.time) : NaN;
+          startBtn.click();
+          await new Promise((resolve) => window.setTimeout(resolve, 1250));
+          timerAfter = readTimerText();
+          const afterSnap = contract && typeof contract.snapshot === 'function' ? contract.snapshot() : null;
+          const afterSnapTime = afterSnap ? Number(afterSnap.time) : NaN;
+          const stillPlaying = !afterSnap || afterSnap.status === 'playing' || afterSnap.state === 'playing' || afterSnap.mode === 'playing';
+
+          if (
+            stillPlaying
+            && timerBefore !== null
+            && timerAfter !== null
+            && Number(timerBefore) >= 3
+            && timerBefore === timerAfter
+          ) {
+            const internalMoved = Number.isFinite(beforeSnapTime) && Number.isFinite(afterSnapTime)
+              && Math.abs(beforeSnapTime - afterSnapTime) >= 0.6;
+            if (internalMoved) {
+              hudTimerFrozen = true;
+            }
+          }
+        }
+
+        return { prematureEndCopy, hudTimerFrozen, timerBefore, timerAfter };
+      })()`;
+
+      const gameCheck = await page.evaluate(gameProbeScript) as {
+        prematureEndCopy: string | null;
+        hudTimerFrozen: boolean;
+        timerBefore: string | null;
+        timerAfter: string | null;
+      };
+
+      if (gameCheck.prematureEndCopy) {
+        issues.push({
+          file: filePath,
+          page: 1,
+          kind: 'template_residue',
+          severity: 'high',
+          description: `游戏未开始的首屏状态同时出现了结束/结算文案「${gameCheck.prematureEndCopy}」；首屏只应展示玩法说明和开始按钮，结束文案只能在结算态显示`,
+        });
+      }
+      if (gameCheck.hudTimerFrozen) {
+        issues.push({
+          file: filePath,
+          page: 1,
+          kind: 'other',
+          severity: 'high',
+          description: `游戏开始后实时计时未刷新到界面 HUD（经过 1.25 秒后界面显示仍停留在 ${gameCheck.timerBefore}）；请确保每帧 update/rAF 循环同步刷新计时与得分 HUD`,
+        });
+      }
+    }
+
+    if (pageErrors.length > 0) {
+      issues.push({
+        file: filePath,
+        page: 1,
+        kind: 'other',
+        severity: 'high',
+        description: `页面运行时抛出未捕获异常：${pageErrors.join(' | ')}`,
+      });
+    }
+
+    return { issues, browserChecked: true };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      issues,
+      browserChecked: false,
+      skippedReason: message,
+    };
+  } finally {
+    await session?.close().catch(() => undefined);
+  }
+}
