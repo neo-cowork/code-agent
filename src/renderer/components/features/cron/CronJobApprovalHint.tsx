@@ -1,3 +1,4 @@
+import { runCopy } from '../../../i18n/demoRun';
 import React, { useRef, useState } from 'react';
 import { IPC_CHANNELS } from '@shared/ipc';
 import type { AwaitingApprovalRun } from '@shared/contract/sessionAutomation';
@@ -15,7 +16,8 @@ interface CronJobApprovalHintProps {
 }
 
 export const CronJobApprovalHint: React.FC<CronJobApprovalHintProps> = ({ run, onReview, onResolved }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const send = run.tool === 'browser_action.demo_send' ? runCopy(language) : undefined;
   const cc = t.cronCenter;
   const [busy, setBusy] = useState(false);
   const resolving = useRef(false);
@@ -53,11 +55,11 @@ export const CronJobApprovalHint: React.FC<CronJobApprovalHintProps> = ({ run, o
       </span>
       <Button type="button" variant="primary" size="sm" disabled={busy}
         onClick={() => { void resolve('allow'); }} data-testid="cron-detail-parked-approve">
-        {cc.parkedApprove}
+        {send?.allow ?? cc.parkedApprove}
       </Button>
       <Button type="button" variant="secondary" size="sm" disabled={busy}
         onClick={() => { void resolve('deny'); }} data-testid="cron-detail-parked-reject">
-        {cc.parkedReject}
+        {send?.deny ?? cc.parkedReject}
       </Button>
       <Button type="button" variant="ghost" size="sm" disabled={busy}
         onClick={onReview} data-testid="cron-detail-awaiting-approval-action">

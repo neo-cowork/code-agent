@@ -125,6 +125,10 @@ export class UserBrowserLinkService {
 
   private readonly formal = new DemoRuns();
 
+  demoStartUrl(id: string) {
+    return this.runs.get(id)?.browser?.getActiveTab()?.page.url();
+  }
+
   demoSkills(id: string) {
     return this.formal.list(id, this.runs.get(id)?.browser?.getActiveTab()?.page);
   }

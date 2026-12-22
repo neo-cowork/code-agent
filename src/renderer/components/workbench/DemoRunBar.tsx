@@ -1,3 +1,5 @@
+import { DemoRoutineDialog } from './DemoRoutine';
+import { routineCopy } from '@shared/i18n/demoRoutine';
 import React, { useEffect, useState } from 'react';
 import type { DemoRunState, DemoSkill } from '@shared/contract/demoRun';
 import { DEMO_OBSERVATION } from '@shared/constants/timeouts';
@@ -19,6 +21,7 @@ async function invoke<T>(action: Action, conversationId: string, skill?: string,
 
 export function DemoRunBar({ conversationId }: { conversationId: string }) {
   const { language } = useI18n();
+  const [routine, setRoutine] = useState(false);
   const c = runCopy(language);
   const d = demoCopy(language);
   const [skills, setSkills] = useState<DemoSkill[]>([]);
@@ -84,6 +87,9 @@ export function DemoRunBar({ conversationId }: { conversationId: string }) {
       select(skills[0]);
       setDialog('start');
     }}>{c.offer}</Button>}
+    {!live && skills.some(s => s.draft?.steps.some(row => row.kind === 'download')) &&
+      <Button size="sm" variant="secondary" onClick={() => setRoutine(true)}>{routineCopy[language].offer}</Button>}
+    {routine && <DemoRoutineDialog conversationId={conversationId} close={() => setRoutine(false)} />}
     {state && <span role="status">{live ? c.running.replace('{n}', String(state.step)) :
       summary}</span>}
     {live && <Button size="sm" onClick={() => void invoke('demoRunStop', conversationId)
