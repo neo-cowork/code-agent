@@ -25,7 +25,8 @@ const CLAUSE_BREAK = /[,，。！？;；!?\n]|\.(?=\s|$)|\b(?:but|then)\b|(?:并
 // --- Verbs ---
 const SIDE_BY_SIDE = /并排|并列|一左一右|(?:放|摆|排)(?:在|到|成)?(?:一起|一块儿?|一排)|[同分]屏|同时(?:看到?|展示|显示|打开)|side[ -]by[ -]side(?: of)?|next to each other|\btile\b|\bon screen at once/i;
 const FOR_USER = /(?:给|让|供)我(?:自己|再|先|来)?(?:确认|核对|检查|过目|过一遍|[看瞧瞅](?:一眼|一下|[看瞧瞅])?)/i;
-const OPEN = /打开|点开|调出来?|(?:拉|弹|亮|开)出来|标注|批注|验收|\bopen(?! (?:tabs|pages|links)\b)|\bannotate|\binspect|\bpull up|\bbring up|\bsign off(?: on)?/i;
+const ANNOTATE = /标注|批注|\bannotate/i;
+const OPEN = union(ANNOTATE, /打开|点开|调出来?|(?:拉|弹|亮|开)出来|验收|\bopen(?! (?:tabs|pages|links)\b)|\binspect|\bpull up|\bbring up|\bsign off(?: on)?/i);
 const SHOW = /展示|显示|呈现|\bshow|\bdisplay/i;
 // Whoever is told to look may be the assistant doing its work, so LOOK asks for less than SHOW.
 // “浏览” and “访问” are always the work itself, so they are not listed.
@@ -132,7 +133,13 @@ function readClause(clause: string, topic: string): Wish[] {
   return runs.map((run, index): Wish => {
     const following = clause.slice(run.end, runs[index + 1]?.start);
     object = trimFiller(following) || object || trimFiller(preposed) || topic;
-    negated ||= NEGATOR.test(clause.slice(0, run.start));
+    // In “在网页上标注价格” the page is the annotation surface, not the price's source.
+    // Strip that location only for annotation so “不要在网页上标注” still binds the negation.
+    const prefix = clause.slice(0, run.start);
+    const location = ANNOTATE.test(run.text)
+      ? /在[^在<>]{0,12}<(?:page|url|site)>\s*(?:上面?|里|中|内)?\s*$/.exec(prefix)
+      : null;
+    negated ||= NEGATOR.test(prefix.slice(0, location?.index));
     const { kind, relation, namesPage } = readObject(object);
     const sideBySide = SIDE_BY_SIDE.test(run.text);
     const compares = COMPARE.test(run.text);
@@ -142,6 +149,7 @@ function readClause(clause: string, topic: string): Wish[] {
     const pagePart = page || (kind === 'unknown' && namesPage);
     if (negated) return compares || kind === 'data' ? 'other' : 'declined';
     if (background && !sideBySide) return 'other';
+    if (location) return 'view';
     if (OPEN.test(run.text)) {
       const head = trimFiller(object).replace(/\s+(?:on|in|at|from|with)\b.*$/i, '');
       return PLACE.test(object) && !SWITCH_OR_TICKET.test(head) ? 'view' : 'other';

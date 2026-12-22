@@ -3,6 +3,10 @@
 
 /** The user wants to look at the page. The live scene opens once. */
 export const SHOW_REQUESTS = [
+  '请在这个页面标注提交按钮',
+  '请在网页上标注价格',
+  '在结算页面上批注运费',
+  'Please annotate the price on this page',
   '请对照分析这两个页面的异同',
   '请把这两个页面并排展示给我',
   '请对照分析这两个页面',
@@ -201,6 +205,13 @@ export const SHOW_REQUESTS = [
 
 /** The browser is a means. The card stays in the conversation and the right rail is untouched. */
 export const INLINE_REQUESTS = [
+  '请在网页上查看价格',
+  '请在这个页面查找提交按钮',
+  '请不要在这个页面标注提交按钮',
+  '请在网页上不要标注价格',
+  '请在网页上标注价格，我继续看 PPT',
+  '请从网页上获取价格并在表格里标注最低价',
+  'Do not annotate the price on this page',
   '请对照分析这两个页面的价格',
   '请对照分析两家官网的套餐',
   '请对照分析这两个页面的价格差异',
