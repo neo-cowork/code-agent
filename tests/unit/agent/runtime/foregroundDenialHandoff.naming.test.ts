@@ -306,6 +306,11 @@ describe('draft deletion through foreground denial and delegate admission', () =
 
 describe('slash skill handoff titles', () => {
   it.each([
+    ['Change the chart to match the report', 'Change the chart', 'Change chart'],
+    ['Change the title to Q3 report', 'Change the title', 'Change title'],
+    ['Turn it into a slide show for investors', 'Create a slide show', 'Create slideshow'],
+    ['Turn it into an unfamiliar format for investors', 'Presentation task', 'Presentation'],
+    ['Change it to a darker shade of blue', 'Presentation task', 'Presentation'],
     ['Change the attached meeting notes to a PowerPoint', 'Create a PowerPoint', 'Create PowerPoint'],
     ['Turn the attached meeting notes into a PowerPoint', 'Create a PowerPoint', 'Create PowerPoint'],
     ['Convert the attached meeting notes to a PowerPoint', 'Create a PowerPoint', 'Create PowerPoint'],
@@ -337,6 +342,12 @@ describe('slash skill handoff titles', () => {
       expect(Array.from(name).length).toBeLessThanOrEqual(24);
       expect(name).not.toMatch(/\b(?:a|an|the|to|of|with|for|on|about|from|into|and|this|that|those|all|attached|meeting|5-slide)$/i);
     }
+  });
+
+  it('localizes a neutral presentation name in the Chinese interface', async () => {
+    const task = await taskFromHandoff('/ppt Turn it into an unfamiliar format for investors');
+    expect(task.title).toBe('演示文稿任务');
+    expect(task.shortName).toBe('演示文稿');
   });
 
   it('keeps a short topic in the title but names the deliverable in the panel', async () => {

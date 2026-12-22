@@ -195,7 +195,7 @@ function fallbackHandoffName(): string {
   return resolveSessionTaskResultLocale() === 'en' ? 'Background task' : '后台任务';
 }
 
-const OUTPUT_NOUN = /\b(?:deck|presentations?|powerpoint|storyboards?|handouts?|slides?|slideshow|pptx?|report|summary|document|spreadsheet|workbook|pdf|outline|proposal|brief|memo|chart|table|file|video|poster|page|website|dashboard)(?=$| (?:on|about|of|[a-z]+ing|focused on|based on|that|which|where) )/i;
+const OUTPUT_NOUN = /\b(?:deck|presentations?|powerpoint|storyboards?|handouts?|slides?|slide ?show|pptx?|report|summary|document|spreadsheet|workbook|pdf|outline|proposal|brief|memo|chart|table|file|video|poster|page|website|dashboard)(?=$| (?:on|about|of|[a-z]+ing|focused on|based on|that|which|where) )/i;
 
 // Only split a topic after an output noun, so modifiers like "state of the art" survive.
 function withoutOutputTopic(text: string): string {
@@ -236,6 +236,8 @@ function completeSkillAction(phrase: string): string | undefined {
   if (Array.from(phrase).length > SKILL_TITLE_MAX_CODE_POINTS
     || HANDOFF_TRAILING_WORD.test(phrase)
     || /\b(?:about|by|under|over|before|after|this|that|these|those|all|my|your|attached|following|\d+-slide)$/i.test(phrase)) return undefined;
+  const short = compactHandoffShortName(phrase);
+  if (!short.includes(' ') || /\b(?:it|them|him|her|us|me|one|ones)$/i.test(short)) return undefined;
   return phrase;
 }
 
@@ -245,7 +247,10 @@ function longSkillTitle(body: string): string | undefined {
   if (conversion) {
     const [, verb, source, target] = conversion;
     const output = outputPhrase(target);
-    if (OUTPUT_NOUN.test(output)) return outputTitle('Create', output);
+    // A field value or instruction can itself mention an artifact ("match the report").
+    const property = /\b(?:titles?|fonts?|sizes?|colou?rs?|styles?|weights?|spacing|alignment|case)$/i.test(source)
+      || /^(?:match|follow|use|mirror|fit|reflect|include|show|say|read)\b/i.test(target);
+    if (!property && OUTPUT_NOUN.test(output)) return outputTitle('Create', output);
     return completeSkillAction(`${verb} ${source}`);
   }
   const direct = body.match(/^(create|make|build|draft|generate|prepare|design|produce|write) (.+)$/i);
@@ -253,9 +258,22 @@ function longSkillTitle(body: string): string | undefined {
     const output = outputPhrase(direct[2]);
     if (OUTPUT_NOUN.test(output)) return outputTitle(direct[1], output);
   }
-  const clause = body.split(/[,;:]|\s+(?:and|with|from|for|about|then)\s+/i, 1)[0].trim();
-  return /^(?:read|summarize|review|check|edit|update) .+/i.test(clause)
+  const clause = body.split(/[,;:]|\s+(?:and|with|from|for|about|then|by)\s+/i, 1)[0].trim();
+  return /^(?:read|summarize|review|check|edit|update|analy[sz]e) .+/i.test(clause)
     ? completeSkillAction(clause) : undefined;
+}
+
+function neutralSkillName(skill?: string): { title: string; shortName: string } {
+  const english = resolveSessionTaskResultLocale() === 'en';
+  const names = new Map([
+    ['ppt', english ? 'Presentation' : '演示文稿'],
+    ['xlsx', english ? 'Spreadsheet' : '电子表格'],
+    ['docx', english ? 'Document' : '文档'],
+    ['pdf', 'PDF'],
+  ]);
+  const name = names.get(skill ?? '');
+  if (!name) return { title: fallbackHandoffName(), shortName: fallbackHandoffName() };
+  return { title: english ? `${name} task` : `${name}任务`, shortName: name };
 }
 
 function handoffTitle(userText: string, slashSkill?: string): string | undefined {
@@ -455,11 +473,11 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
     const slashSkill = invocation?.matchKind === 'slash' || invocation?.matchKind === 'inline-slash'
       ? invocation.matchedText : undefined;
     const requestTitle = deletion?.title ?? handoffTitle(earlierRequest || userText, slashSkill);
-    const neutralPresentation = !requestTitle && invocation?.skillName === 'ppt';
-    const title = requestTitle ?? (neutralPresentation ? 'Presentation task' : fallbackHandoffName());
+    const neutral = requestTitle ? undefined : neutralSkillName(invocation?.skillName);
+    const title = requestTitle ?? neutral?.title ?? fallbackHandoffName();
     // The panel shows only the short name. A blocked skill step can describe unrelated setup work.
-    const shortName = deletion?.shortName ?? (slashSkill
-      ? handoffShortName([], neutralPresentation ? 'Presentation' : withoutOutputTopic(title))
+    const shortName = deletion?.shortName ?? neutral?.shortName ?? (slashSkill
+      ? handoffShortName([], withoutOutputTopic(title).replace(/\bslide show$/i, 'slideshow'))
       : handoffShortName(handedOffCalls, title));
     const args: Record<string, unknown> = {
       title,
