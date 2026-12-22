@@ -79,10 +79,12 @@ export function startConnectorRequiredWatcher(): () => void {
   // 只由新鲜数据（轮询结果、原生推送）重算，避免拿陈旧缓存给后来重新掉线的卡误发。
   let waiting = new Set<string>();
 
-  const evaluate = (countPoll: boolean, fresh: Set<string>) => {
+  const evaluate = (fresh: Set<string>, polled?: Set<ConnectorRequiredEntry>) => {
     const connected = connectedIds(lastNative, lastOAuth);
     waiting = new Set();
     for (const entry of pendingEntries()) {
+      // 同一会话和连接器可在轮询期间重新上报，旧结果只适用于发起时的卡片实例。
+      if (polled && !polled.has(entry)) continue;
       // 掉登录卡只看本次探测或推送，不能复用缓存的 OAuth 结果。
       const lostLogin = entry.reason === 'lost_login';
       if ((lostLogin ? fresh : connected).has(entry.connectorId)) {
@@ -91,7 +93,7 @@ export function startConnectorRequiredWatcher(): () => void {
         } else if (!resumeConnectorTask(entry, lastNative)) {
           waiting.add(connectorRequiredKey(entry.sessionId, entry.connectorId));
         }
-      } else if (countPoll && !lostLogin) {
+      } else if (polled && !lostLogin) {
         // 只有普通卡到顶后可手动续跑。CLI 掉登录卡没有推送，需持续观察卡外登录。
         useConnectorRequiredStore.getState().recordPoll(entry.sessionId, entry.connectorId, CONNECTOR_REQUIRED_POLL.MAX_POLLS);
       }
@@ -108,11 +110,13 @@ export function startConnectorRequiredWatcher(): () => void {
     }
   };
 
-  const hasPollable = () => pendingEntries().some((entry) => !entry.gaveUp);
+  const hasPollable = (entries: ConnectorRequiredEntry[]) => entries.some((entry) => !entry.gaveUp);
 
   const tick = async () => {
     timer = null;
-    if (stopped || inFlight || !hasPollable()) return;
+    if (stopped || inFlight) return;
+    const pending = pendingEntries();
+    if (!hasPollable(pending)) return;
     inFlight = true;
     let fresh: Set<string>;
     try {
@@ -127,18 +131,18 @@ export function startConnectorRequiredWatcher(): () => void {
       inFlight = false;
     }
     if (stopped) return;
-    evaluate(true, fresh);
+    evaluate(fresh, new Set(pending));
     schedule();
   };
 
   const schedule = () => {
-    if (stopped || timer || !hasPollable()) return;
+    if (stopped || timer || !hasPollable(pendingEntries())) return;
     timer = setTimeout(() => { void tick(); }, CONNECTOR_REQUIRED_POLL.INTERVAL_MS);
   };
 
   const unsubscribeNative = ipcService.on(IPC_CHANNELS.CONNECTOR_EVENT, (event: ConnectorEvent) => {
     lastNative = Array.isArray(event?.data) ? event.data : [];
-    evaluate(false, connectedIds(lastNative, []));
+    evaluate(connectedIds(lastNative, []));
   });
 
   // Web 端可能只有 processing / task 状态。按卡片实例记住已开跑的续跑，

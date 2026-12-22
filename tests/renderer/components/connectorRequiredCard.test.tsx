@@ -151,6 +151,36 @@ describe('ConnectorRequiredCards + watcher', () => {
     stop();
   });
 
+  it.each(['oauthStatus', 'listStatuses'])(
+    'ignores an in-flight %s result for a replacement lost-login card',
+    async (method) => {
+      const store = useConnectorRequiredStore.getState();
+      const lost = { ...feishu, reason: 'lost_login', lostCode: 'cli_not_logged_in' as const };
+      store.report('s1', [lost]);
+      const connected = [{ id: 'feishu', connected: true }];
+      ipcMock.invokeDomain.mockImplementation(async (_domain: string, action: string) =>
+        action === method ? connected : []);
+      render(<ConnectorRequiredCards />);
+      const stop = startConnectorRequiredWatcher();
+      try {
+        await act(async () => {
+          // Start the poll, then replace the same key before its promises settle.
+          vi.advanceTimersByTime(CONNECTOR_REQUIRED_POLL.INTERVAL_MS);
+          expect(ipcMock.invokeDomain).toHaveBeenCalledWith(expect.anything(), method);
+          store.report('s1', [lost]);
+        });
+        const card = screen.getByTestId('connector-required-card-feishu');
+        expect(card.textContent).toContain('飞书 当前未登录');
+        expect(screen.getByRole('button', { name: '重新连接' })).toBeTruthy();
+        await act(async () => { await vi.advanceTimersByTimeAsync(CONNECTOR_REQUIRED_POLL.INTERVAL_MS); });
+        expect(card.textContent).toContain('飞书 已重新连接，请重新发送刚才的请求');
+        expect(sendPrompt).not.toHaveBeenCalled();
+      } finally {
+        stop();
+      }
+    },
+  );
+
   it('a new lost-login report supersedes a queued continuation and needs fresh native status', async () => {
     setSession('s1', true);
     const store = useConnectorRequiredStore.getState();
