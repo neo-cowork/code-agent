@@ -12,12 +12,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+  invokeDomain: vi.fn(),
   launchRecipe: vi.fn(),
   launchTeamRecipe: vi.fn(),
   toast: { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
 
-vi.mock('../../../src/renderer/services/ipcService', () => ({ invoke: mocks.invoke }));
+vi.mock('../../../src/renderer/services/ipcService', () => ({ invoke: mocks.invoke, default: { invokeDomain: mocks.invokeDomain } }));
 vi.mock('../../../src/renderer/services/teamClient', () => ({ launchRecipe: mocks.launchRecipe, listRecipes: vi.fn() }));
 vi.mock('../../../src/renderer/utils/launchTeamRecipe', () => ({ launchTeamRecipe: mocks.launchTeamRecipe }));
 vi.mock('../../../src/renderer/hooks/useToast', () => ({ toast: mocks.toast }));
@@ -33,6 +34,7 @@ import { useTeamRecipeStore } from '../../../src/renderer/stores/teamRecipeStore
 import { useAgentRegistryStore } from '../../../src/renderer/stores/agentRegistryStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { AgentChip } from '../../../src/renderer/components/features/chat/ChatInput/AgentChip';
+import { DivisionPreview } from '../../../src/renderer/components/features/chat/ChatInput/DivisionPreview';
 import { InputAddMenu } from '../../../src/renderer/components/features/chat/ChatInput/InputAddMenu';
 import { useChatInputAgentCommand } from '../../../src/renderer/components/features/chat/ChatInput/useChatInputAgentCommand';
 import { useChatInputSlashCommands } from '../../../src/renderer/components/features/chat/ChatInput/useChatInputSlashCommands';
@@ -157,6 +159,69 @@ describe('预选团队配方的发送链路', () => {
     expect(onSend).toHaveBeenCalledWith(expect.objectContaining({
       context: expect.objectContaining({ preferredAgentId: expert.id }),
     }));
+  });
+
+  const goal = '请分工核对 metrics.md 和 rules.md，分别标注来源，独立复核后交一份中文简报。';
+  it('explicit request and team menu both open the editable one-run preview', async () => {
+    const store = useComposerStore.getState();
+    const onStarted = vi.fn();
+    const onSend = vi.fn();
+    store.setSelectedTeamRecipeId(null);
+    render(React.createElement(DivisionPreview, { sessionId: 'session-1', disabled: false, onStarted }));
+    await submit(makeParams({ value: goal, onSend }));
+    expect(screen.getByDisplayValue(goal)).toBeTruthy();
+    fireEvent.click(screen.getByText('取消'));
+    expect(mocks.invokeDomain).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
+    act(() => {
+      useAppStore.setState({ activeAgentId: '青禾' });
+      store.setSelectedTeamRecipeId('r1');
+    });
+    render(React.createElement(InputAddMenu, { draft: goal, onFileSelect: vi.fn(), onSelectCapability: vi.fn() }));
+    fireEvent.click(screen.getByRole('button', { name: '更多输入选项' }));
+    fireEvent.click(screen.getByRole('button', { name: '团队' }));
+    fireEvent.click(screen.getByText('按任务分工'));
+    expect(useComposerStore.getState().selectedTeamRecipeId).toBeNull();
+    expect(screen.getByText('调研员 2')).toBeTruthy();
+    fireEvent.click(screen.getAllByText('移除')[0]);
+    fireEvent.click(screen.getAllByText('移除')[1]);
+    expect(screen.getByRole('alert').textContent).toContain('缺少独立复核人');
+    fireEvent.click(screen.getByText('发起分工'));
+    expect(mocks.invokeDomain).not.toHaveBeenCalled();
+    fireEvent.click(screen.getAllByText('恢复')[1]);
+    expect(screen.getByText('审阅员 2')).toBeTruthy();
+    mocks.invokeDomain.mockResolvedValueOnce({ ok: true });
+    await act(async () => { fireEvent.click(screen.getByText('发起分工')); });
+    expect(mocks.invokeDomain).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'launchDivision', {
+      sessionId: 'session-1', plan: { goal, lines: [1], review: true, saveBrief: true },
+    });
+    expect(onStarted).toHaveBeenCalledWith(goal);
+    expect(mocks.launchRecipe).not.toHaveBeenCalled();
+  });
+
+  it.each(['平均值是多少？', '请分工核对每个文件，批量改名', '请批量处理 10 份文档'])('keeps ordinary and fixed requests in chat: %s', async value => {
+    useComposerStore.getState().setSelectedTeamRecipeId(null);
+    const onSend = vi.fn().mockResolvedValue(true);
+    await submit(makeParams({ value, onSend, buildEnvelope: vi.fn(() => ({ content: value })) as never }));
+    expect(onSend).toHaveBeenCalledOnce();
+    expect(useComposerStore.getState().divisionGoal).toBeNull();
+  });
+
+  it('last explicit expert owns submit even when the message asks for division', async () => {
+    const expert = { id: '青禾', name: '青禾', description: '写作', source: 'builtin' as const, isRole: true, modelTier: 'balanced', readonly: false, tools: [] };
+    useAgentRegistryStore.setState({ entries: [expert], isLoaded: true });
+    const store = useComposerStore.getState();
+    store.previewDivision(goal);
+    store.setSelectedTeamRecipeId('r1');
+    render(React.createElement(InputAddMenu, { onFileSelect: vi.fn(), onSelectCapability: vi.fn() }));
+    fireEvent.click(screen.getByRole('button', { name: '更多输入选项' }));
+    fireEvent.click(screen.getByRole('button', { name: /专家/ }));
+    fireEvent.click(screen.getByText(expert.name));
+    const onSend = vi.fn().mockResolvedValue(true);
+    await submit(makeParams({ value: goal, onSend, buildEnvelope: vi.fn(() => ({ content: goal })) as never }));
+    expect(mocks.launchRecipe).not.toHaveBeenCalled();
+    expect(onSend).toHaveBeenCalledOnce();
+    expect(useComposerStore.getState().divisionGoal).toBeNull();
   });
 
   it('已有会话时用这句话当主题启动配方，不走普通对话', async () => {

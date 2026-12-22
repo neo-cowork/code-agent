@@ -19,6 +19,7 @@ import { useSessionStore } from '../../../stores/sessionStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { DecisionCard, DecisionCollapsedBar, type DecisionOption } from '../../DecisionCard';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
+import { teamWakeCopy } from '@shared/i18n/teamWake';
 import { agentRoleLabel } from '../../../utils/agentRoleLabel';
 
 function formatTaskPreview(task: string): string {
@@ -29,7 +30,7 @@ function formatTaskPreview(task: string): string {
 }
 
 export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ request }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [submitting, setSubmitting] = useState<'approve' | 'reject' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>('approve');
@@ -150,10 +151,12 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
               {s.detailToggle}（{request.agentCount}）
             </summary>
             <ul className="mt-2 space-y-1">
-              {request.tasks.map((task) => (
+              {request.tasks.map((task, i) => (
                 <li key={task.id} className="rounded bg-zinc-900/60 px-2 py-1.5 text-[11px] text-zinc-400">
                   <span className="font-medium text-zinc-300">
-                    {Object.hasOwn(t.agentRoleLabels.roles, task.role) ? agentRoleLabel(task.role, t.agentRoleLabels) : task.role}
+                    {task.divisionDuty === 'lead' ? t.expert.teamRecord.lead
+                      : task.divisionDuty ? teamWakeCopy[language].member(task.role, i + 1)
+                        : Object.hasOwn(t.agentRoleLabels.roles, task.role) ? agentRoleLabel(task.role, t.agentRoleLabels) : task.role}
                   </span>
                   <span className={`ml-2 rounded-full px-1.5 py-0.5 text-[10px] ${
                     task.writeAccess ? 'bg-amber-500/15 text-badge-warning' : 'bg-emerald-500/15 text-badge-success'

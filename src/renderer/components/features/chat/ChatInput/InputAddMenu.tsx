@@ -3,6 +3,7 @@
 // ChatInput 工具栏只露真正高频的（权限模式 / 上下文 / 模型 / 语音 / 发送）。
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { divisionCopy } from '@shared/i18n/taskDivision';
 import { selectComposerExpert } from './selectComposerExpert';
 import { Plus, Image as ImageIcon, MonitorUp, Bot, ChevronRight, Plug, Sparkles, UsersRound, BookX, Mic } from 'lucide-react';
 import type { AppSettings } from '@shared/contract';
@@ -36,6 +37,7 @@ import { getConnectorDeniedRecovery } from '../../../../utils/connectorDeniedRec
 import { interpolatePlural } from '../../../../i18n/interpolate';
 
 interface Props {
+  draft?: string;
   onFileSelect: (files: FileList) => void;
   /** 当轮能力选择动作（由 ChatInput 从 useChatInputSlashCommands 透传） */
   onSelectCapability: (capability: WorkbenchCapabilityRegistryItem) => void;
@@ -50,6 +52,7 @@ const SUBMENU_DWELL_MS = 200;
 const SUBMENU_PANEL_WIDTH_PX = 300;
 
 export const InputAddMenu: React.FC<Props> = ({
+  draft = '',
   onFileSelect,
   onSelectCapability,
 }) => {
@@ -336,9 +339,9 @@ export const InputAddMenu: React.FC<Props> = ({
   });
   const teamItems: InputAddSubmenuItem[] = recipes.map((recipe) => ({
     id: recipe.id,
-    label: recipe.name,
+    label: translateCatalogText(recipe.name, language),
     sublabel: recipe.lead ? t.inputAddMenu.teamLeadPrefix.replace('{lead}', localizeRole(recipe.lead.roleId, { name: recipe.lead.roleId }).name) : undefined,
-    description: recipe.description,
+    description: translateCatalogText(recipe.description, language),
     selected: recipe.id === selectedTeamRecipeId,
   }));
   const expertItems: InputAddSubmenuItem[] = expertEntries.map((entry) => {
@@ -564,7 +567,13 @@ export const InputAddMenu: React.FC<Props> = ({
                         }
                         closeMenu();
                       }}
-                      footerActions={[{
+                      footerActions={[...(kind === 'teams' ? [{
+                        label: divisionCopy[language].title,
+                        onClick: () => {
+                          useComposerStore.getState().previewDivision(draft);
+                          closeMenu();
+                        },
+                      }] : []), {
                         label: kind === 'experts' ? t.inputAddMenu.manageExperts : kind === 'teams' ? t.inputAddMenu.manageTeams : kind === 'skills' ? t.inputAddMenu.manageSkills : t.inputAddMenu.manageConnectors,
                         onClick: () => {
                           // 团队和专家同属能力中心的「专家」tab

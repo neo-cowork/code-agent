@@ -118,6 +118,7 @@ export function usePanelRecord(session: string | null, rows: AgentRow[], t: Tran
   const trace = rows.find(row => row.member?.record)?.member?.record;
   const storageId = trace?.runId;
   const record = useTeamRecord(session, storageId, trace);
-  return storageId && taskTeamScope(session, storageId)
-    ? { record, progress: teamProgress(rows, storageId, record?.posts ?? [], t, record?.progress.members) } : null;
+  const scope = taskTeamScope(session, storageId);
+  return storageId && scope
+    ? { scope, record, progress: teamProgress(rows, storageId, record?.posts ?? [], t, record?.progress.members) } : null;
 }

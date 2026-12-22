@@ -34,6 +34,9 @@ import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { Button } from '../primitives/Button';
 import { usePanelRecord, usePendingTeamLaunch } from '../../hooks/useTeamRecord';
 import { teamMemberModelText } from '../../utils/teamMemberModel';
+import { toast } from '../../hooks/useToast';
+import { divisionCopy } from '@shared/i18n/taskDivision';
+import { DivisionRevision } from './DivisionRevision';
 import { TeamHistory } from '../features/swarm/TeamHistory';
 import { DiscussionStream } from '../features/swarm/DiscussionStream';
 
@@ -60,6 +63,7 @@ export const SessionAgentsPanel: React.FC = () => {
   const { rows, conflicts } = useSessionAgentRows(sessionId);
   const team = usePanelRecord(sessionId, rows, t);
   const copy = t.expert.teamRecord;
+  const division = team?.record?.progress.members?.some(m => m.divisionDuty);
   const launch = usePendingTeamLaunch(sessionId);
   const durableDetail = useDurableSwarmRunDetail(sessionId);
   const activeRunId = useSwarmStore((state) => state.activeRunId);
@@ -127,6 +131,7 @@ export const SessionAgentsPanel: React.FC = () => {
     try {
       const result = await stopSessionAgent(stopTarget(row), sessionId, activeRunId ?? undefined);
       if (result !== 'stopped') setStopHintKey(row.key);
+      else if (division) toast.success(divisionCopy[language].stopped);
       if (row.kind === 'task') {
         await useBackgroundTaskStore.getState().refreshTasks().catch(() => undefined);
       }
@@ -145,6 +150,7 @@ export const SessionAgentsPanel: React.FC = () => {
         ? cancelSwarmRunOrFallback({ sessionId, runId: activeRunId }, expertRows.map((row) => ({ id: row.key })))
         : Promise.resolve();
       await Promise.all([swarmStop, ...targets.filter((target) => target.kind !== 'expert').map((target) => stopSessionAgent(target, sessionId))]);
+      if (division && expertRows.length && activeRunId && sessionId) toast.info(divisionCopy[language].stoppedAll);
     } finally {
       setStoppingAll(false);
     }
@@ -250,6 +256,10 @@ export const SessionAgentsPanel: React.FC = () => {
         {launch && <Button size="sm" variant="secondary" onClick={() => {
           useMemberViewStore.getState().revealLaunch({ sessionId: launch.sessionId, launchId: launch.id });
         }}>{copy.approval} · {t.decisionCard.swarm.title}</Button>}
+        {sessionId && team?.scope?.runId === activeRunId && activeRunId && team?.record?.progress.members?.some(m => m.divisionDuty === 'author'
+          && (m.status === 'prepared' || m.status === 'dispatched')) && (
+          <DivisionRevision key={team.record.key} sessionId={sessionId} runId={activeRunId} refresh={team.record.retry} />
+        )}
         {team?.record && <TeamHistory key={team.record.key} record={team.record} progress={team.progress} />}
         {!launch && rows.length === 0 && (
           <p data-testid="agents-panel-empty" className="text-[11px] text-zinc-500">{text.panel.empty}</p>
@@ -296,7 +306,7 @@ export const SessionAgentsPanel: React.FC = () => {
                     <span className={`text-xs font-medium text-zinc-100 ${row.task?.metadata?.titleFromUser === true ? 'min-w-0 break-words' : 'truncate'}`}>
                       {name ?? row.displayName ?? row.name}
                     </span>
-                    {row.isLead && (
+                    {!division && row.isLead && (
                       <span
                         data-testid={`member-lead-badge-${row.roleId ?? row.key}`}
                         className="shrink-0 rounded bg-amber-400/15 px-1 py-0.5 text-[9px] font-medium leading-none text-badge-warning"

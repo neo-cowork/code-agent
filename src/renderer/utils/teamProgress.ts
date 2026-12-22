@@ -20,9 +20,9 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
   const label = teamWakeCopy[t.agentRoleLabels === languages.en.agentRoleLabels ? 'en' : 'zh'].member;
   const visible = roster?.filter(member => member.status !== 'observing');
   const fullNames = new Map<string, string>();
-  visible?.forEach(({ memberId, role, explicitName }, index) => {
+  visible?.forEach(({ memberId, role, explicitName, divisionDuty }, index) => {
     const row = rows.find(candidate => candidate.key === memberId);
-    fullNames.set(memberId, label(role ?? row?.roleId ?? '', index + 1, explicitName));
+    fullNames.set(memberId, divisionDuty === 'lead' ? t.expert.teamRecord.lead : label(role ?? row?.roleId ?? '', index + 1, explicitName));
   });
   const copy = t.expert.teamRecord;
   const members = rows.filter(row => row.member?.record?.runId === storageId);
@@ -46,9 +46,11 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
     const role = row.roleId ?? '';
     const position = visible?.findIndex(member => member.memberId === row.key) ?? -1;
     const number = (position >= 0 ? position : index) + 1;
-    names.set(row.key, row.isLead ? copy.lead : label(role, number));
+    const duty = visible?.[position]?.divisionDuty;
+    const lead = duty ? duty === 'lead' : row.isLead;
+    names.set(row.key, lead ? copy.lead : label(role, number));
     activity.set(row.key, row.hold ? copy.approval : status ? copy.states[status] : copy.none);
-    if (!row.isLead) {
+    if (duty || !lead) {
       if (status === 'running' && !row.hold) executing++;
       if (status === 'pending' || status === 'ready') waiting++;
     }
@@ -91,7 +93,7 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
   }
   const owners = new Set([...tasks.values()].map(task => task.owner));
   for (const row of members) {
-    if (row.isLead) continue;
+    if (row.isLead && !visible?.some(m => m.memberId === row.key && m.divisionDuty)) continue;
     const own = tasks.get(row.key);
     // A host-only block or cancel names no owner. The member's own node is still theirs.
     if (own) own.owner ??= row.key;
