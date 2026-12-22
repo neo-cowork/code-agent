@@ -52,11 +52,15 @@ Agent Neo 是本地优先的人机协作（cowork）产品：用户给目标，N
 
 ## 6. 门与提交纪律
 
+- **验收范围**：验收通过就进入授权交付，额外改进另列。无新失败、变更或疑点不重复可选检查。下列本机门和 PR 门照常执行。无人值守队列见文首，按施工环境只提交不推送，不在 mini 启动全仓门。
+- **专项验证**：UI 改动核真实界面，协议与共享类型核调用双方，安全、计费及协议等高风险变更保留独立多模型审查。按需读 `.claude/rules/testing.md`，尤其是危险评测隔离和浏览器进程回收。
+- **提交前**：按功能点核对 git diff --check、--stat 和实际差异，包含暂存区。只提交本单文件。
+
 - **本机门**：交付前 `npm run gates:fast`（`scripts/gates-fast.mjs`，人工定义快子集；预算两层：每格硬上限 + 整跑 170 秒上限，见 `scripts/lib/gates-fast-policy.json`，常态 30–80 秒，产出绑定 HEAD/tree 的 JSON 回执落 `.reports/gates-fast/`；`ship pr` 在 push 前会自己再跑一遍并核回执，回执不绑当前 HEAD、有 gate `failed`、超 180 秒都拒）。`npm run typecheck` 交付前跑一次且必过，中途按需；改动文件的单测 `npx vitest run <文件>` 必跑。全量 43 格 `npm run gates:local`（`scripts/gates-local.mjs`）保留为显式诊断入口，**不再是交付前置**——全量权威门是 PR 上的 CI（ADR-064 过渡，2026-09-06）。汇报贴快门那行「✓ gates:fast passed required local preflight … receipt=<id>」。
 - **PR 门**：GitHub Actions，`.github/workflows/swarm-ci.yml`（smoke + full，merge gate），另有 provider-symmetry、repository-structure 等专项工作流（`.github/workflows/`）。改了代码的 PR 由另一家模型按 `REVIEW.md` 审（ai-review 提交状态，一条 Important 就拒合；分歧走 `--dispute` / `--arbitrate`，不许打地鼠）。纯文档改动 ship 自动标 docs-only 不进审查（`REVIEW.md:42`）。PR 描述必填测试证据与档位勾选（`.github/PULL_REQUEST_TEMPLATE.md`）。
-- **ship 硬规**：推分支、开 PR、合并 main 一律走机器级命令 `ship`（`ship --help` 看全量）。串行合并队列 = 无冲突 + CI 全绿 + 不落后 main（落后自动 update-branch 重验，最多 3 轮）。一切失败 fail-closed：ship 报错就停下如实汇报，禁止手工 `git push origin main`、`gh pr merge`、`--force` 类绕过；同因连挂 2 次转人工。
+- **ship 硬规**：推分支、开 PR、合并 main 一律走机器级命令 `ship`（`ship --help` 看全量）。串行合并队列 = 无冲突 + CI 全绿 + 不落后 main（落后自动 update-branch 重验，最多 3 轮）。门失败时禁止放行，先诊断并按项目上限修复复验，禁止手工 `git push origin main`、`gh pr merge`、`--force` 类绕过；同因连挂 2 次转人工。
 - **汇报格式**：测试证词后加一行 `证据档位：<档位组合>`，四档定义在 `docs/testing-evidence-classes.md`；只有 static-contract + hermetic-protocol 时不许说「已验证」。汇报写清实际跑了哪些测试和计数（通过 / 失败 / 跳过）；本机没跑全量就直说，全量以 PR 上的 CI 为准。
-- **多 agent 并行**：认领前 `git fetch origin`，工作分支基于 `origin/main` 新建；更新本地 main 只允许 `git merge --ff-only origin/main`，拒绝 ff 说明本地 main 已脏，另起分支不要 forward-fix。push 后在交接里写明 `git rev-parse HEAD` 的 sha，接力以 sha 对齐。验收一律 `origin/main` 新鲜构建，逐层核对产物指纹；禁止拿本地残留构建、renderer 热更新缓存、旧安装包下验证结论。
+- **多 agent 并行**：认领前 `git fetch origin`，工作分支基于 `origin/main` 新建；更新本地 main 只允许 `git merge --ff-only origin/main`，拒绝 ff 说明本地 main 已脏，另起分支不要 forward-fix。push 后在交接里写明 `git rev-parse HEAD` 的 sha，接力以 sha 对齐。PR 验收绑定被测 HEAD，合并后验收绑定目标主线基线及包含它的构建，发版核对发布版本与制品，逐层核对产物指纹；禁止拿本地残留构建、renderer 热更新缓存、旧安装包下验证结论。
 - **桌面包启动红线**：禁止直接 exec `*.app/Contents/MacOS/code-agent-tauri`——沙箱里拿不到 WindowServer，`_RegisterApplication` abort 必崩（2026-09-25 实录）。构建+安装+启动只走 `scripts/run-dev-slot.sh`；`open` 被沙箱拦就把启动交回用户终端。细则见 `docs/dev/local-dev-reference.md`「本地 dogfood 打包」。
 
 ## 7. 按任务需要查

@@ -43,6 +43,15 @@ describe('EpisodicRecall tool', () => {
     mockDb.isReady = true;
   });
 
+  it.each([undefined, 'all'])('rejects foreground scope %s without searching across sessions', async scope => {
+    mockSearch.mockReturnValue([]);
+    const handler = await episodicRecallModule.createHandler();
+    const result = await handler.execute({ query: 'error', session_scope: scope },
+      { ...makeCtx(), foregroundToolFace: true }, canUseTool);
+    expect(result.ok).toBe(false);
+    expect(mockSearch).not.toHaveBeenCalled();
+  });
+
   it('rejects empty query', async () => {
     const handler = await episodicRecallModule.createHandler();
     const result = await handler.execute({ query: '' }, makeCtx(), canUseTool);

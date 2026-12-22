@@ -13,6 +13,7 @@ import { approvalPreviewBasename } from '../../../utils/approvalPreviewBasename'
 import { AlertTriangle } from 'lucide-react';
 import { useI18n } from '../../../hooks/useI18n';
 import { useAppStore } from '../../../stores/appStore';
+import { useMemberViewStore } from '../../../stores/memberViewStore';
 import { useRunControlStore } from '../../../stores/runControlStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useTaskStore } from '../../../stores/taskStore';
@@ -295,19 +296,17 @@ function LiveDecisionSlot({
     if (selection && !selected) setSelection(null);
   }, [selection, selected]);
   const [collapsed, setCollapsed] = useState(false);
+  const approvalReveal = useMemberViewStore((state) => state.approvalReveal);
   useEffect(() => {
-    const reveal = (event: Event) => {
-      const id: unknown = (event as CustomEvent).detail;
-      const match = candidates.find(({ request, sessionId }) => sessionId === currentSessionId
-        && typeof id === 'string' && (request.agentId === id || request.runId === id));
-      if (!match) return;
-      setSelection({ chatId: currentSessionId, requestId: match.request.id });
-      setCollapsed(false);
-      document.querySelector<HTMLElement>('[data-testid="decision-slot"]')?.focus();
-    };
-    window.addEventListener('team-show-approval', reveal);
-    return () => window.removeEventListener('team-show-approval', reveal);
-  }, [candidates, currentSessionId]);
+    if (!approvalReveal) return;
+    useMemberViewStore.getState().revealApproval(null);
+    const match = candidates.find(({ request, sessionId }) => sessionId === currentSessionId
+      && (request.agentId === approvalReveal || request.runId === approvalReveal));
+    if (!match) return;
+    setSelection({ chatId: currentSessionId, requestId: match.request.id });
+    setCollapsed(false);
+    document.querySelector<HTMLElement>('[data-testid="decision-slot"]')?.focus();
+  }, [approvalReveal, candidates, currentSessionId]);
   const interruptionVisible = streamInterruption
     && resolvedTurnId !== streamInterruption.snapshot.turnId
     && !readInterruptionDecision(currentSessionId, streamInterruption.snapshot.turnId);
