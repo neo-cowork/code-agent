@@ -105,11 +105,13 @@ export type TeamReview = {
 };
 
 export type TeamHandoff =
-  | { kind: 'assign' | 'submit' | 'block' | 'cancel'; taskId: string; revision?: number }
+  | { kind: 'assign' | 'submit' | 'block' | 'cancel'; taskId: string; revision?: number; correction?: boolean }
   | { kind: 'revise'; revision: number; audience: string[] }
+  | { kind: 'checked'; reviewerId: string; taskId: string; round: number }
   | TeamReview;
 
 export interface AgentTeamDurableController {
+  prepareCorrection?(reviewerId: string, now?: number): Promise<AgentTask[]>;
   recordReview?(review: TeamReview, now?: number): Promise<void>;
   readonly scope: SwarmRunScope;
   readonly ownerEpoch: number;
