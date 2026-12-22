@@ -22,6 +22,7 @@ import { formatDateTime } from '../../utils/formatDateTime';
 import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
 import { describeExcelWorkbookApproval, isExcelWorkbookApproval } from './excelApprovalPresentation';
+import { describeSessionTaskApproval } from './sessionTaskApprovalPresentation';
 import { describeSelfWakeApproval } from './selfWakeApprovalPresentation';
 import { describeImageReadApproval, hasImageReadSubject, imageReadBatchEntries } from './imageReadApprovalPresentation';
 import { describeLocalConnectorApproval } from './localConnectorApprovalPresentation';
@@ -47,6 +48,7 @@ type ApprovalKind =
   | 'self_wake'
   | 'image_read'
   | 'local_connector'
+  | 'session_task'
   | 'read_generic'
   | 'generic';
 
@@ -149,7 +151,7 @@ function readObjectLabel(request: PermissionRequest, t: Translations): string | 
   return resolveReadObjectLabel({ toolName: request.tool, labels: t.receiptPresentation.humanToolLabels });
 }
 
-function classify(request: PermissionRequest, t: Translations): ApprovalKind {
+function classify(request: PermissionRequest, t: Translations): Exclude<ApprovalKind, 'session_task'> {
   const tool = request.tool.trim();
   if (tool === 'ProposeProjectMemory') return 'memory_draft';
   const lower = tool.toLowerCase();
@@ -288,6 +290,7 @@ function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactEle
       return React.createElement(Image, { size: 20 });
     case 'local_connector':
       return React.createElement(HardDrive, { size: 20 });
+    case 'session_task':
     case 'read_generic':
     case 'generic':
       return React.createElement(Shield, { size: 20 });
@@ -346,6 +349,8 @@ function describeKind(
   language: Language,
   pathContext?: ApprovalPathContext,
 ): Omit<ApprovalDescription, 'dedicatedBrowserCard'> {
+  const task = describeSessionTaskApproval(request, language);
+  if (task) return { kind: 'session_task', ...task, consequence: undefined, icon: iconFor('session_task', request) };
   const kind = classify(request, t);
   const p = t.decisionCard.permission;
   const icon = iconFor(kind, request);

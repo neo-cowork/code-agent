@@ -83,6 +83,7 @@ function toMemoryRequest(request: PermissionRequest): PermissionRequestForMemory
 }
 
 interface PermissionCardProps {
+  memberLabel?: string;
   requestOverride?: ContractPermissionRequest;
   sessionIdOverride?: string | null;
   remainingCount?: number;
@@ -103,6 +104,7 @@ const FACE_CONSEQUENCE_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 export function PermissionCard({
+  memberLabel,
   requestOverride,
   sessionIdOverride,
   remainingCount = 0,
@@ -402,7 +404,8 @@ export function PermissionCard({
   const p = t.decisionCard.permission;
   // Generated shell task titles can contain the command and its arguments.
   const backgroundTitle = request.backgroundTask?.title;
-  const requesterLine = role && role !== 'background'
+  const requesterLine = memberLabel ? p.requestedBy.replace('{name}', () => memberLabel)
+    : role && role !== 'background'
     ? p.requestedBy.replace('{name}', agentNodeLabel({ role }, t.agentRoleLabels))
     : backgroundTitle && described.kind !== 'shell'
       ? p.requestedByBackgroundTask.replace('{title}', () => backgroundTitle)
@@ -682,7 +685,7 @@ export function PermissionCard({
             </p>
           )}
           {/* 停车审批参数预览（host 已脱敏 + 截断）：一眼看清这步要干什么，缺省或 RequestDetails 已展示同源字段时不重复渲染 */}
-          {request.argsPreview && !hasDetailFields && !question.includes(request.argsPreview) && (
+          {described.kind !== 'session_task' && request.argsPreview && !hasDetailFields && !question.includes(request.argsPreview) && (
             <div className="rounded-lg bg-zinc-900/60 px-2.5 py-1.5" data-testid="permission-args-preview">
               <p className="break-all text-xs leading-5 text-zinc-300">{request.type === 'command' || request.type === 'dangerous_command'
                 ? formatApprovalCommand(request.argsPreview, pathContext)

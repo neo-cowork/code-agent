@@ -98,6 +98,8 @@ export function normalizePermissionRequest(
       reason: unknownField(request.details, 'reason'),
       sensitiveStep: request.details.sensitiveStep,
       title: stringField(request.details, 'title'),
+      status: stringField(request.details, 'status'),
+      tasks: unknownField(request.details, 'tasks'),
       subject: stringField(request.details, 'subject'),
       to: unknownField(request.details, 'to'),
       name: stringField(request.details, 'name'),

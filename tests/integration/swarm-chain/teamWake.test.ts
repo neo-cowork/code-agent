@@ -804,3 +804,24 @@ it.each([
   expect((await repository.get(scope.runId))?.status).toBe('cancelled');
   expect(execute).toHaveBeenCalledTimes(1);
 });
+
+it('skips the observer in a parked roster and never calls a model after Stop', async () => {
+  const { spawn, scope, read } = fixture('observer-stop');
+  const inference = vi.spyOn(ModelRouter.prototype, 'inference').mockResolvedValue({ type: 'text', content: result().output });
+  const retract = vi.spyOn(notificationService, 'retractNeedsInput');
+  const run = spawn([
+    { role: 'reviewer', name: 'Review', task: request, waitFor: 'assignment' },
+    { role: 'plan', task: 'observe', waitFor: 'observe' },
+    { role: 'reviewer', name: 'Appendix', task: 'review', waitFor: 'handoff' },
+  ]);
+  await vi.waitFor(async () => expect((await read()).stallBlockers).toHaveLength(2));
+  expect(notificationService.getRecentNotifications()).toMatchObject([{
+    body: '请在主对话中调整任务范围，让主理人向审阅员 1（Review）派工，主理人向审阅员 2（Appendix）交接。',
+  }]);
+  expect(inference).not.toHaveBeenCalled();
+  expect(await handlers.get('swarm:cancel-run')?.({}, scope)).toBe(true);
+  await run;
+  expect(retract).toHaveBeenCalledTimes(1);
+  expect((await read()).stallBlockers).toBeUndefined();
+  expect(inference).not.toHaveBeenCalled();
+});
