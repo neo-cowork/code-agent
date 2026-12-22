@@ -23,7 +23,7 @@ import type {
   SidebarProjectMeta,
 } from '../../../utils/sidebarProjectSummary';
 import { useI18n } from '../../../hooks/useI18n';
-import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
+import { useRoleName } from '../../../stores/roleLabelsStore';
 import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import type { Translations } from '../../../i18n';
 import ipcService from '../../../services/ipcService';
@@ -107,7 +107,7 @@ export const SidebarProjectDetail: React.FC<SidebarProjectDetailProps> = ({
   onMetaChange,
 }) => {
   const { t, language } = useI18n();
-  const localizeRole = useLocalizeRole();
+  const roleName = useRoleName(language);
   const p = t.sidebarProject;
   const sessionCount = meta?.sessionCount ?? fallbackSessionCount;
   const goalFallback = meta ? interpolatePlural(p.goalCountFallback, meta.goalCount ?? 0) : p.detailLoading;
@@ -493,14 +493,14 @@ export const SidebarProjectDetail: React.FC<SidebarProjectDetailProps> = ({
             <div className="flex flex-wrap gap-1 pl-4">
               {visibleRoles.map((roleId) => (
                 <span key={roleId} className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900/70 px-1.5 py-0.5 text-[10px] text-zinc-500">
-                  {roleId}
+                  {roleName(roleId)}
                   {projectId && (
                     <button
                       type="button"
                       disabled={busyAction === `role:${roleId}`}
                       onClick={() => void handleRemoveRole(roleId)}
-                      aria-label={p.removeRole.replace('{role}', roleId)}
-                      title={p.removeRole.replace('{role}', roleId)}
+                      aria-label={p.removeRole.replace('{role}', () => roleName(roleId))}
+                      title={p.removeRole.replace('{role}', () => roleName(roleId))}
                       className="shrink-0 rounded text-zinc-600 hover:text-badge-danger disabled:opacity-50"
                     >
                       <X className="h-2.5 w-2.5" />
@@ -524,7 +524,7 @@ export const SidebarProjectDetail: React.FC<SidebarProjectDetailProps> = ({
                     className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left hover:bg-zinc-800 disabled:opacity-50"
                   >
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[11px] text-zinc-300">{localizeRole(role.roleId, { name: role.roleId }).name}</span>
+                      <span className="block truncate text-[11px] text-zinc-300">{roleName(role.roleId)}</span>
                       {role.description?.trim() && (
                         <span className="block truncate text-[10px] text-zinc-600">{localizeBuiltinRoleCopy(role.roleId, { description: role.description }, language).description}</span>
                       )}

@@ -20,3 +20,9 @@ src/host/ipc/update.ipc.ts
 .github/workflows/*
 RISK-PATHS
 REVIEW.md
+# —— 审查规则（review rules）——
+docs/review/reliability-checklist.md
+docs/review/*rule*.md
+docs/review/*template*.md
+docs/review/*policy*.md
+scripts/review/*
