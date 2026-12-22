@@ -69,7 +69,7 @@ async function click(name: string) {
 }
 
 async function choose() {
-  render(<SidebarMissingFolder projectId={projectId} onRestore={onRestore} onArchive={vi.fn()} />);
+  render(<SidebarMissingFolder projectId={projectId} onRestore={onRestore} />);
   await click(sidebarProject.chooseFolderAgain);
   expect(open).toHaveBeenCalledWith({ directory: true, multiple: false, title: sidebarProject.chooseFolderAgain });
 }

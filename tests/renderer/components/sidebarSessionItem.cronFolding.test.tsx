@@ -152,6 +152,15 @@ describe('missing project folder', () => {
   });
 
   const copy = languages.zh.sidebarProject;
+  it('keeps removal in the missing folder menu and archives only that project', () => {
+    const archive = vi.fn().mockResolvedValue(undefined);
+    renderGroup({ projectMetaById: { p1: { name: 'Reports', folderMissing: true } }, handleSetSidebarProjectStatus: archive });
+    expect(screen.queryByText(copy.removeFromSidebar)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: copy.moreActions.replace('{name}', 'Reports') }));
+    fireEvent.click(screen.getByRole('menuitem', { name: copy.removeFromSidebar }));
+    expect(archive).toHaveBeenCalledWith('p1', 'archived');
+  });
+
   const show = () => {
     const setProjectMetaById = vi.fn();
     renderGroup({ projectMetaById: { p1: { name: 'Reports', folderMissing: true } }, setProjectMetaById });
