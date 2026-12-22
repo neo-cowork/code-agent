@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import { createScopedSwarmMessageId, getSwarmRunScopeKey, type SwarmRunScope } from '../../../../shared/contract/swarm';
-import type { TeamPost, TeamRecordPage, TeamRecordQuery } from '../../../../shared/contract/teamRecord';
+import type { TeamMemberModel, TeamPost, TeamRecordPage, TeamRecordQuery } from '../../../../shared/contract/teamRecord';
 import type { RunEnvelope } from '../../../../shared/contract/durableRun';
 import { isAgentTeamCheckpointState, type AgentTeamCheckpointState, type TeamHandoff } from '../../../agent/agentTeamDurableTypes';
 import type { CheckpointCommit } from '../../../runtime/durableRunStores';
@@ -139,8 +139,24 @@ export class TeamRecordRepository {
       const hasMore = rows.length > limit;
       const posts = rows.slice(0, limit).map(decode);
       return { posts, through, hasMore, nextAfter: hasMore ? posts[posts.length - 1].seq : through,
-        incomplete: head?.missing_prefix !== 0 || head.total !== through || after > through };
+        incomplete: head?.missing_prefix !== 0 || head.total !== through || after > through,
+        models: this.models(scope, query.runId) };
     })();
+  }
+
+  /**
+   * Subagents strip adaptive routing and never fall back to another model, so a dispatched
+   * node runs on the model its checkpoint names. The assign receipt marks the dispatch.
+   */
+  private models(scope: string, runId: string): TeamMemberModel[] {
+    const row = this.db.prepare('SELECT state_json FROM durable_run_checkpoints WHERE run_id=? ORDER BY checkpoint_seq DESC LIMIT 1')
+      .get(runId) as { state_json: string } | undefined;
+    const state: unknown = row && JSON.parse(row.state_json);
+    if (!isAgentTeamCheckpointState(state) || !state.scope || getSwarmRunScopeKey(state.scope) !== scope) return [];
+    const dispatched = this.db.prepare('SELECT 1 FROM team_handoffs WHERE scope=? AND event_key=?');
+    return state.taskGraph.flatMap(({ id, model }) => typeof model?.provider === 'string' && model.provider
+      && typeof model.model === 'string' && model.model && dispatched.get(scope, eventKey('assign', id))
+      ? [{ memberId: id, provider: model.provider, model: model.model }] : []);
   }
 
   pending(scope: SwarmRunScope, memberId: string): TeamPost[] {

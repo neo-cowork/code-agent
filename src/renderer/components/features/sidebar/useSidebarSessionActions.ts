@@ -1,5 +1,5 @@
 import React, { useCallback, type Dispatch, type SetStateAction } from 'react';
-import { deferOfflineNewTask } from '../../../stores/sessionListReconnect';
+import { deferOfflineNewTask, leaveOfflineRestoredChat } from '../../../stores/sessionListReconnect';
 import { useAppStore } from '../../../stores/appStore';
 import type { CreateSessionOptions, SessionWithMeta } from '../../../stores/sessionStore';
 import type { PendingSessionSearchJump } from '../../../stores/sessionUIStore';
@@ -151,7 +151,7 @@ export function useSidebarSessionActions(
     // draft 期的专家选择——新会话不继承任何专家（上个会话删光后 activeAgentId
     // 会残留在内存里，createSession 的 inheritCurrent 会把它写进新会话）。
     // draft 态先选专家再发第一条的主动选择继承不经过这里，不受影响。
-    if (!currentSessionId) {
+    if (!currentSessionId || leaveOfflineRestoredChat()) {
       useAppStore.getState().setActiveAgentId(null);
       if (deferOfflineNewTask(t.sidebar.newSessionTitle)) {
         clearPlanningState();
