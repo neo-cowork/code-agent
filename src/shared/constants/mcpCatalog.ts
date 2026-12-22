@@ -22,6 +22,7 @@ import {
   FEISHU_READONLY_TOOLS,
   LARK_MCP_PINNED_VERSION,
 } from './feishu';
+import { KDOCS_CATALOG_COPY } from '../i18n/kdocsCatalog';
 import { WPS_PERSONAL, WPS_PERSONAL_AUTH_MODE } from './wpsPersonal';
 
 // ----------------------------------------------------------------------------
@@ -198,9 +199,9 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   },
   {
     id: 'kdocs',
-    name: '金山文档',
-    displayNameEn: 'Kingsoft Docs',
-    description: '用 WPS 个人账号读取和编辑金山在线文档与表格',
+    name: KDOCS_CATALOG_COPY.name.zh,
+    displayNameEn: KDOCS_CATALOG_COPY.name.en,
+    description: KDOCS_CATALOG_COPY.description.zh,
     category: 'office-collab',
     builtin: false,
     connection: {
