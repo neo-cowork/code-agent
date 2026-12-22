@@ -10,8 +10,10 @@ vi.mock('../../../../src/host/services/infra/logger', () => ({
 }));
 
 const icon = String.raw`url("data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\"/>")`;
+const unfinished = '@import "unfinished.css"' + ' '.repeat(4096);
 const raw = '<base href="/assets/"><link rel="stylesheet" media="screen" href="css/a.css">'
   + '<img src="large.png?secret"><img src="small.png"><i style="background:url(small.png)"></i>'
+  + '<style>' + unfinished + '</style>'
   + '<style>em{background:' + icon + '}</style>'
   + '<style>b{background:url(small.png)}</style><a href="../done">Private</a>';
 const base = 'https://example.test/assets/';
@@ -75,6 +77,7 @@ it.each(['overBudget', 'readFailed', 'timedOut'])('stores the snapshot on %s wit
     expect(saved).toContain('<style media="screen">@media print');
     expect(saved).toContain('a{color:red}');
     expect(saved).toContain(icon);
+    expect(saved).toContain(unfinished);
     expect(saved).toContain('<\\/style>');
     expect(saved).toContain(base + 'large.png?secret');
     expect(saved).toContain('href="https://example.test/done"');

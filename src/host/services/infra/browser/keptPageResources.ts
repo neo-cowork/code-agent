@@ -15,8 +15,79 @@ function absolute(value: string, base: string): string {
   }
 }
 
-// Keep quoted strings and comments opaque. Imports are expanded before asset substitution.
-const cssTokens = /\/\*[\s\S]*?\*\/|@import\s*(?:url\(\s*)?(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|((?:\\.|[^\s)"'\\])+))\s*\)?\s*([^;]*);|url\(\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|((?:\\.|[^)"'\\])*))\s*\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gi;
+interface CssReference {
+  raw: string;
+  ref: string;
+  condition?: string;
+}
+
+// Scan forward only. A malformed or unfinished import must not block the host
+// while a backtracking expression retries different divisions of whitespace.
+function* cssReferences(css: string): Generator<CssReference & { index: number }> {
+  const tokens = /\/\*|["']|@import\b|url\(/gi;
+  let pos = 0;
+  function skipWhitespace() {
+    while (pos < css.length && /\s/.test(css[pos])) pos++;
+  }
+  function readUntil(delimiter: string) {
+    const start = pos;
+    while (pos < css.length && css[pos] !== delimiter) {
+      pos += css[pos] === '\\' ? 2 : 1;
+    }
+    return css.slice(start, pos);
+  }
+
+  while (pos < css.length) {
+    tokens.lastIndex = pos;
+    const match = tokens.exec(css);
+    if (!match) break;
+    const { index } = match;
+    pos = tokens.lastIndex;
+    const token = match[0].toLowerCase();
+    if (token === '/*') {
+      const end = css.indexOf('*/', pos);
+      if (end < 0) break;
+      pos = end + 2;
+      continue;
+    }
+    if (token === '"' || token === "'") {
+      readUntil(token);
+      pos++;
+      continue;
+    }
+    const isImport = token === '@import';
+    skipWhitespace();
+    const wrapped = !isImport || css.slice(pos, pos + 4).toLowerCase() === 'url(';
+    if (isImport && wrapped) {
+      pos += 4;
+      skipWhitespace();
+    }
+    const quote = css[pos];
+    let ref: string;
+    if (quote === '"' || quote === "'") {
+      pos++;
+      ref = readUntil(quote);
+      pos++;
+    } else if (wrapped) {
+      ref = readUntil(')').trim();
+    } else {
+      continue;
+    }
+    if (wrapped) {
+      skipWhitespace();
+      if (css[pos] !== ')') continue;
+      pos++;
+    }
+    let condition: string | undefined;
+    if (isImport) {
+      const end = css.indexOf(';', pos);
+      if (end < 0) break;
+      condition = css.slice(pos, end).trim();
+      pos = end + 1;
+    }
+    yield { index, raw: css.slice(index, pos), ref, condition };
+  }
+}
 
 // A srcset URL runs to whitespace. Only trailing commas separate descriptorless
 // candidates, so a comma within a path or a data URI belongs to the URL.
@@ -45,13 +116,12 @@ function resolveSrcset(value: string, base: string, candidates: string[]) {
   return result;
 }
 
-async function rewriteCss(css: string, replace: (match: RegExpMatchArray) => Promise<string>): Promise<string> {
+async function rewriteCss(css: string, replace: (match: CssReference) => Promise<string>): Promise<string> {
   let out = '';
   let start = 0;
-  for (const match of css.matchAll(cssTokens)) {
-    if (!/^(@import|url\()/i.test(match[0])) continue;
+  for (const match of cssReferences(css)) {
     out += css.slice(start, match.index) + await replace(match);
-    start = match.index + match[0].length;
+    start = match.index + match.raw.length;
   }
   return out + css.slice(start);
 }
@@ -146,9 +216,8 @@ async function collect(page: Page, session: CDPSession, raw: string, counts: Cou
   async function expand(css: string, origin: string, ancestors: Set<string>): Promise<string> {
     return rewriteCss(css, async match => {
       check();
-      const [, a, b, c, condition, d, e, f] = match;
-      const ref = (a ?? b ?? c ?? d ?? e ?? f).trim();
-      if (/^data:/i.test(ref)) return match[0];
+      const { condition, ref } = match;
+      if (/^data:/i.test(ref)) return match.raw;
       const url = absolute(ref.replace(/\\(["'()\\ ])/g, '$1'), origin);
       const reference = 'url("' + url.replace(/"/g, '%22') + '")';
       if (condition === undefined) return reference;
@@ -226,12 +295,12 @@ async function collect(page: Page, session: CDPSession, raw: string, counts: Cou
     const css = block ? el.text() : el.attr('style') ?? '';
     const text = await rewriteCss(css, async match => {
       check();
-      const url = match[5] ?? match[6] ?? match[7];
-      if (!url || /^(data:|#)/i.test(url)) return match[0];
+      const url = match.condition === undefined ? match.ref : undefined;
+      if (!url || /^(data:|#)/i.test(url)) return match.raw;
       const data = await read(url, false);
-      if (!data) return match[0];
+      if (!data) return match.raw;
       const replacement = 'url("' + data + url.slice(url.split('#')[0].length) + '")';
-      return fits(replacement.length - match[0].length) ? replacement : match[0];
+      return fits(replacement.length - match.raw.length) ? replacement : match.raw;
     });
     if (block) el.text(text);
     else el.attr('style', text);
