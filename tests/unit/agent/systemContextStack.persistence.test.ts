@@ -1,3 +1,4 @@
+import { homedir } from 'node:os';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import {
@@ -70,6 +71,30 @@ describe('systemContextStack.addAndPersistMessage', () => {
     sessionManagerState.addMessage.mockReset();
     sessionManagerState.addMessageToSession.mockReset();
     ledgerState.upsertEvents.mockReset();
+  });
+
+  it('cleans regenerated background wake replies before persistence and leaves later foreground replies alone', async () => {
+    const ctx = makeCtx('wake-session');
+    ctx.runtime.workingDirectory = '/trip';
+    ctx.runtime.messages.push({
+      role: 'user', content: '后台任务 行程 已完成，结果摘要：trip-summary.md',
+      metadata: { relayedInput: { source: 'background-wake' } },
+    });
+    const content = `/trip/trip-summary.md ${homedir()}/Documents/x.md [Next](!send)`;
+    const reply: Message = {
+      id: 'reply', role: 'assistant', timestamp: 123, content, contentParts: [{ type: 'text', text: content }],
+    };
+    await addAndPersistMessage(ctx, reply);
+    const clean = 'trip-summary.md ~/Documents/x.md Next';
+    expect(reply.content).toBe(clean);
+    expect(sessionManagerState.addMessageToSession).toHaveBeenCalledWith('wake-session', expect.objectContaining({
+      content: clean, contentParts: [{ type: 'text', text: clean }],
+    }));
+
+    ctx.runtime.messages.push({ role: 'user', content: 'What next?' });
+    const ordinary: Message = { id: 'ordinary', role: 'assistant', timestamp: 125, content };
+    await addAndPersistMessage(ctx, ordinary);
+    expect(ordinary.content).toBe(content);
   });
 
   it('persists to ctx.runtime.sessionId instead of the global current session', async () => {

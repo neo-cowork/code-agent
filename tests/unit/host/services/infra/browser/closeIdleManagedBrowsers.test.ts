@@ -193,6 +193,39 @@ describe('detached shell with shared production browser bindings', () => {
     resetApplicationRunRegistryForTests();
   });
 
+  async function launchWithFailingFirstBrowser() {
+    await launch();
+    const other = await launch('other');
+    vi.spyOn(browserPool.acquire(), 'terminateIdleManagedProcess').mockImplementationOnce(() => {
+      throw new Error('termination failed');
+    });
+    return other;
+  }
+
+  it('continues detached cleanup after a browser throws', async () => {
+    const other = await launchWithFailingFirstBrowser();
+    await expect(closeDetachedManagedBrowsers('residency-idle')).resolves.toEqual({
+      closed: 1, skipped: [{ key: '__default__', reason: 'close-failed' }],
+    });
+    await expectTerminated(other);
+  });
+
+  it('warns and closes idle browsers after panel release rejects', async () => {
+    const idle = await launch();
+    vi.spyOn(getUserBrowserLinkService(), 'endAll').mockRejectedValueOnce(new Error('panel release failed'));
+    await expect(closeDetachedManagedBrowsers('shell-exit-resident')).resolves.toEqual({ closed: 1, skipped: [] });
+    await expectTerminated(idle);
+    expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toMatch(/WARN.*Failed to release browser panels/);
+  });
+
+  it('continues synchronous shutdown after a browser throws', async () => {
+    const other = await launchWithFailingFirstBrowser();
+    expect(closeIdleManagedBrowsers('shutdown')).toEqual({
+      closed: 1, skipped: [{ key: '__default__', reason: 'close-failed' }],
+    });
+    await expectTerminated(other);
+  });
+
   async function shareKeptBrowser(conversationId: string) {
     const identity = { conversationId, runId: `run-${conversationId}`, agentId: 'browser-agent' };
     const registry = getApplicationRunRegistry();

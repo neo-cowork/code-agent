@@ -199,6 +199,8 @@ export interface AppState {
   pendingInAppValidationRequest: import('@shared/contract/browserInteraction').InAppValidationRequest | null;
   showProjectCollaborationPage: boolean;
   projectCollaborationPageProjectId: string | null;
+  showRosterPage: boolean;
+  openRosterPage: () => void;
   /** 项目列表页 + 项目协作空间页（批P）：页内 list/space 视图切换不进 store */
   showProjectSpacePage: boolean;
   projectSpaceCreateRequested: boolean;

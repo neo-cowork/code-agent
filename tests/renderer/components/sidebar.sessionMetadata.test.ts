@@ -240,7 +240,7 @@ describe('Sidebar session metadata', () => {
     expect(html).toContain('aria-label="code-agent 更多操作"');
     expect(html).toContain('aria-label="在 code-agent 新建会话"');
     // 菜单未展开时，菜单项文案不该出现在静态标记里（文案已去项目名，2026-07-28 拍板）
-    expect(html).not.toContain('打开项目控制台');
+    expect(html).not.toContain('打开空间控制台');
     // 2026-07-29：会话行 hover 只留归档，Replay/产物图标已撤（入口在右键菜单与项目 ⋯ 菜单）。
     expect(html).not.toContain('aria-label="打开 Session Native Workspace 的产物与资产"');
     // 2026-07-02 分组头未完成态改为右对齐"色球+数字"(title/aria 带全文)，不再渲染"N 未完成"文字胶囊

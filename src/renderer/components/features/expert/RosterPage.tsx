@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { FullScreenPage, FullScreenPageHeader } from '../shared/FullScreenPage';
+import { Search, Users } from 'lucide-react';
 import { readPersistedExpertThread } from '@shared/contract/expertThread';
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
@@ -10,16 +11,16 @@ import { useSessionStore } from '../../../stores/sessionStore';
 import { goToExpertThread } from '../../../utils/inviteExpert';
 import { createLogger } from '../../../utils/logger';
 import { Input } from '../../primitives/Input';
-import { RoleAvatarTile } from '../expert/RoleAvatarTile';
-import { formatRoleHistoryLine } from '../expert/roleHistoryPresentation';
-import { NeoBrandMark } from './NeoBrandMark';
+import { RoleAvatarTile } from './RoleAvatarTile';
+import { formatRoleHistoryLine } from './roleHistoryPresentation';
+import { NeoBrandMark } from '../sidebar/NeoBrandMark';
 
-const logger = createLogger('SidebarRoster');
-const rowClass = 'flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1 text-left hover:bg-zinc-800/70 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500';
+const logger = createLogger('RosterPage');
+const rowClass = 'flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left hover:bg-zinc-800/70 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500';
 const nameClass = 'block truncate text-sm font-medium text-zinc-200';
 const detailClass = 'block truncate text-xs text-zinc-400';
 
-export function SidebarRoster({ onNewChat }: { onNewChat: () => void }) {
+export function RosterPage({ onNewChat }: { onNewChat: () => void }) {
   const { t, language } = useI18n();
   const text = t.sidebar.roster;
   const roles = useRoleLabelsStore((state) => state.roles);
@@ -49,16 +50,18 @@ export function SidebarRoster({ onNewChat }: { onNewChat: () => void }) {
   const { historyDecision, historyWake } = t.expert.roleDetail;
 
   return (
-    <section data-testid="sidebar-roster" aria-label={text.title} className="mx-1 shrink-0 border-t border-zinc-800/70 py-2">
-      <h2 className="px-1.5 pb-1 text-xs font-medium text-zinc-400">{text.title}</h2>
+    <FullScreenPage variant="inline" testId="roster-page" aria-label={text.title}>
+      <FullScreenPageHeader title={text.title} icon={<Users className="h-5 w-5" />} />
       {searchable && (
-        <Input type="search" inputSize="sm" fullWidth leftIcon={<Search />} aria-label={text.search}
-          placeholder={text.search} value={query} onChange={(event) => setQuery(event.target.value)} />
+        <div className="mx-6 mb-3 max-w-md">
+          <Input type="search" fullWidth leftIcon={<Search />} aria-label={text.search}
+            placeholder={text.search} value={query} onChange={(event) => setQuery(event.target.value)} />
+        </div>
       )}
-      <div className="mt-1 max-h-[min(24vh,16rem)] overflow-y-auto overscroll-contain">
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-6">
         {showLead && (
           <button /* ds-allow:button: two-line sidebar navigation row with brand mark */
-            type="button" className={rowClass} data-testid="sidebar-roster-lead" onClick={onNewChat}>
+            type="button" className={rowClass} data-testid="roster-page-lead" onClick={onNewChat}>
             <NeoBrandMark size={36} showWordmark={false} />
             <span className="min-w-0">
               <span className={nameClass}>{text.neo}</span>
@@ -75,7 +78,7 @@ export function SidebarRoster({ onNewChat }: { onNewChat: () => void }) {
               || localizeBuiltinRoleCopy(roleId, { description }, language).description;
           return (
             <button /* ds-allow:button: two-line sidebar navigation row with avatar and activity */
-              type="button" className={rowClass} key={roleId} data-testid={`sidebar-roster-${roleId}`}
+              type="button" className={rowClass} key={roleId} data-testid={`roster-page-${roleId}`}
               onClick={() => void goToExpertThread(roleId, { title: name })}>
               <RoleAvatarTile roleId={roleId} icon={role.icon} name={name} />
               <span className="min-w-0 flex-1">
@@ -88,6 +91,6 @@ export function SidebarRoster({ onNewChat }: { onNewChat: () => void }) {
         })}
         {!showLead && !visible.length && <p role="status" className="px-1.5 py-3 text-xs text-zinc-400">{text.empty}</p>}
       </div>
-    </section>
+    </FullScreenPage>
   );
 }

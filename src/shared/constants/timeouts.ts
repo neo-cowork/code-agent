@@ -343,6 +343,7 @@ export const BROWSER_TIMEOUTS = {
    * 回收路径在放回池子之前要等这次读取；页面主线程卡住时不能把清理挂死。
    */
   KEPT_RESULT_SNAPSHOT_CAPTURE: 5_000,
+  KEPT_RESULT_SNAPSHOT_RESOURCES: 2_000,
 } as const;
 
 /** artifact_runnable 断言家族超时（浏览器类走 GAME_VALIDATION_TIMEOUTS / ARTIFACT_PREVIEW_HEALTH） */
@@ -904,10 +905,13 @@ export const LIVE_MODEL_CATALOG_TIMEOUTS = {
   SHORT_LISTING_RECHECK_MS: 5 * 60_000,
 } as const;
 
+export const DEMO_TRIAL = { responseMs: 3000, pollMs: 80 } as const;
 export const DEMO_OBSERVATION = { limitMs: 10 * 60_000, refreshMs: 400 } as const;
 
 export const BROWSER_HOST_TIMEOUTS = {
   job: 120_000,
+  interactionExpect: 5000,
+  interactionSettle: 200,
   cancelGrace: 2_000,
   terminateGrace: 1_000,
 } as const;
