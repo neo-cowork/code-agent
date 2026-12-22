@@ -20,6 +20,8 @@ import type { createMemberAnswerLedger } from './memberInputWindDown';
 import { createSubagentTurnObservability, type SubagentRunEndStatus } from './subagentTurnTrace';
 import type { SubagentToolSurface } from './subagentExecutorToolDefs';
 import { createRuntimeMessage, type RuntimeMessage, type buildContextSnapshot } from './subagentExecutorProjection';
+import type { ToolCall, ToolStepOutcome } from '../../shared/contract/tool';
+import { findTextToolCalls, textToolCallMatcher, type TextCall } from './subagentTextToolCall';
 import { AntiPatternDetector } from './antiPattern/detector';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
 import { adoptOrphanTasks } from '../services/planning/taskStore';
@@ -50,29 +52,94 @@ const logger = createLogger('SubagentExecutor');
 
 const TEXT_TOOL_CALL_MAX_RETRIES = 2;
 
+type PendingCall = TextCall & { attempted?: boolean };
+
+function describeUnresolvedCall(call: PendingCall): string {
+  const copy = call.segment?.words[0] === 'cp';
+  if (call.unverified) {
+    return `The ${copy ? 'file copy' : call.toolName + ' step'} could not be verified. The shell command may have skipped it. Do not report it as done.`;
+  }
+  if (call.attempted) return `The retried ${copy ? 'file copy' : call.toolName + ' step'} failed.`;
+  const detail = copy ? ' The requested file copy did not run.'
+    : call.toolName === 'Write' ? ' The requested file was not written.' : '';
+  return `The final ${call.toolName} step was written as text and was not executed.${detail}`;
+}
+
 class SubagentTextToolCallError extends Error {
-  constructor() {
-    super('The sub-agent could not produce a result: it kept describing actions instead of carrying them out.');
+  constructor(calls: readonly PendingCall[], toolsUsed: readonly string[], wroteFile = false) {
+    const ran = [...new Set(toolsUsed)].join(', ') || 'none';
+    const steps = [...new Set(calls.map(describeUnresolvedCall))].join(' ');
+    const progress = wroteFile ? ' An earlier file write succeeded.' : '';
+    const failure = wroteFile ? '' : 'The sub-agent could not produce a result. ';
+    super(`${failure}Tools run earlier: ${ran}.${progress} ${steps} Report the affected steps without naming the helper, task title or tools. Do not infer that earlier steps failed.`);
   }
 }
 
 /** Repair plain-text action imitations before they reach the answer ledger. */
 export class SubagentTextToolCallGuard {
-  private readonly detector = new AntiPatternDetector();
+  constructor(
+    private readonly toolNames: readonly string[],
+    private readonly toolsUsed: readonly string[],
+    private readonly cwd: string,
+  ) {}
+
+  private readonly completedCalls = new Map<string, ReturnType<typeof textToolCallMatcher>>();
+  private wroteFile = false;
   private retries = 0;
+  private pending: PendingCall[] = [];
+
+  recordOutcome(call: ToolCall, outcome: ToolStepOutcome): void {
+    if (!this.pending.length && outcome !== 'completed') return;
+    const matches = textToolCallMatcher(call, this.cwd);
+    if (outcome === 'completed') {
+      this.completedCalls.set(`${call.name}(${JSON.stringify(call.arguments)})`, matches);
+      if (call.name === 'Write') this.wroteFile = true;
+    }
+    this.pending = this.pending.filter(step => {
+      const match = matches(step);
+      if (!match) return true;
+      if (match === 'unverified') {
+        step.unverified = true;
+        return true;
+      }
+      if (outcome === 'failed') step.attempted = true;
+      return outcome !== 'completed';
+    });
+  }
+
+  unresolvedError(calls: readonly TextCall[]): Error {
+    return new SubagentTextToolCallError(calls, this.toolsUsed, this.wroteFile);
+  }
+
+  assertResolved(): void {
+    if (this.pending.length) throw this.unresolvedError(this.pending);
+  }
+
+  findUnexecutedCalls(content: string): TextCall[] {
+    return findTextToolCalls(content, this.toolNames, this.completedCalls);
+  }
 
   retry(content: string, messages: RuntimeMessage[], canContinue: boolean): boolean {
-    const match = this.detector.detectFailedToolCallPattern(content, 'explicit-calls');
-    if (!match) return false;
+    const matches = this.findUnexecutedCalls(content);
+    const [match] = matches;
+    if (!match) {
+      this.assertResolved();
+      return false;
+    }
+    for (const step of matches) {
+      if (step.needsExecution) this.pending.push(step);
+    }
+    // Replaying a successful compound command risks duplicating writes.
+    if (matches.some(step => step.unverified)) this.assertResolved();
     if (!canContinue || this.retries >= TEXT_TOOL_CALL_MAX_RETRIES) {
       logger.warn('Subagent text tool-call repair exhausted; failing without a result');
-      throw new SubagentTextToolCallError();
+      throw this.unresolvedError(this.pending.length ? this.pending : [match]);
     }
     this.retries++;
     logger.warn(`Subagent text tool-call nudge/retry ${this.retries}/${TEXT_TOOL_CALL_MAX_RETRIES}`);
     messages.push(
       createRuntimeMessage({ role: 'assistant', content }),
-      createRuntimeMessage({ role: 'system', content: this.detector.generateToolCallFormatError(match.toolName, content) }),
+      createRuntimeMessage({ role: 'system', content: new AntiPatternDetector().generateToolCallFormatError(match.toolName, content) }),
     );
     return true;
   }
@@ -205,7 +272,9 @@ export async function handleSubagentAbort(
 export function finalizeSubagentSuccess(
   deps: SubagentCompletionDeps,
   state: SubagentCompletionState,
+  textToolCallGuard: SubagentTextToolCallGuard,
 ): SubagentResult {
+  textToolCallGuard.assertResolved();
   const {
     config, context, prompt, sessionId, executionAgentId,
     pipeline, pipelineContext, agentTask, answerLedger, surface,
@@ -214,8 +283,9 @@ export function finalizeSubagentSuccess(
   } = deps;
   const { iterations, latestContextSnapshot } = state;
   const finalOutput = answerLedger.settled();
-  if (new AntiPatternDetector().detectFailedToolCallPattern(finalOutput, 'explicit-calls')) {
-    return handleSubagentFailure(deps, { ...state, error: new SubagentTextToolCallError() });
+  const textTools = textToolCallGuard.findUnexecutedCalls(finalOutput);
+  if (textTools.length) {
+    return handleSubagentFailure(deps, { ...state, error: textToolCallGuard.unresolvedError(textTools) });
   }
   const conclusionText = stripCardToolCallMarkup(finalOutput);
   const stepCapConclusion = !conclusionText && state.maxIterations !== undefined && iterations >= state.maxIterations
@@ -347,7 +417,8 @@ export function handleSubagentFailure(
     terminal.status = 'failed';
     return {
       success: false,
-      output: appendSubagentLeftoverShellReport('', leftoverReport),
+      // Notifications prefer nonempty output over error. Keep the failed step visible alongside shell notes.
+      output: leftoverReport ? appendSubagentLeftoverShellReport(error.message, leftoverReport) : '',
       error: error.message,
       failureCode: AgentFailureCode.ModelError,
       toolsUsed: [...new Set(toolsUsed)],

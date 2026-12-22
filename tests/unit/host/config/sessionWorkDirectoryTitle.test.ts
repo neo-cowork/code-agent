@@ -37,6 +37,57 @@ afterEach(async () => {
 });
 
 describe('first-turn task folder title through planSessionWorkDirectory', () => {
+  it.each([
+    ['合同已经整理好了吗', 'untitled', 'rule'],
+    ['合同整理好了', 'untitled', 'rule'],
+    ['report for', 'untitled', 'rule'],
+    ['结论合理吗', '结论合理', 'short-clean'],
+  ])('FB-3056 ① checks short clause %s', async (userMessage, title, source) => {
+    const result = await planSessionWorkDirectory({ userMessage, now, env });
+    expect(path.basename(result)).toBe(`任务_1113_${title}`);
+    expect(log.info).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`source=${source} `));
+  });
+
+  it.each([
+    ['unavailable', '写交接说明', 0],
+    ['short-title', '合同交接记录', 1],
+    ['deferred-native-turn', '写交接说明', 0],
+  ] as const)('FB-3056 ② rejects a status before a request (%s)', async (reason, title, calls) => {
+    const askTitle = vi.fn(async () => ({ success: true, content: '合同交接记录' }));
+    const result = await planSessionWorkDirectory({
+      userMessage: '合同整理好了，帮我写交接说明', now, env,
+      askTitle: reason === 'unavailable' ? undefined : askTitle,
+      deferModelTitle: reason === 'deferred-native-turn',
+    });
+    expect(path.basename(result)).toBe(`任务_1113_${title}`);
+    expect(askTitle).toHaveBeenCalledTimes(calls);
+    expect(log.info).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`reason=${reason}`));
+  });
+
+  it.each([
+    '整理本周会议纪要', '推荐上海的酒吧', '统计迟到', '附近网吧', '浏览贴吧',
+    '着陆页文案', '过年活动方案', 'About us page', '附近的氧吧',
+  ])('FB-3056 ③ keeps %s without asking the model', async (userMessage) => {
+    const askTitle = vi.fn();
+    const result = await planSessionWorkDirectory({ userMessage, now, env, askTitle });
+    expect(path.basename(result)).toBe(`任务_1113_${userMessage}`);
+    expect(askTitle).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['推荐上海的酒吧（人均两百）', 'rule'],
+    ['推荐上海的酒吧吗', 'short-clean'],
+  ])('FB-3056 ③ preserves the noun in %s', async (userMessage, source) => {
+    const result = await planSessionWorkDirectory({ userMessage, now, env });
+    expect(path.basename(result)).toBe('任务_1113_推荐上海的酒吧');
+    expect(log.info).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`source=${source} `));
+  });
+
+  it.each(['整理 notes.v2.md 的内容', 'example.com 首页改版'])('FB-2501 ④ keeps internal dots in %s', async (userMessage) => {
+    const result = await planSessionWorkDirectory({ userMessage, now, env });
+    expect(path.basename(result)).toBe(`任务_1113_${userMessage}`);
+  });
+
   it.each(cases)('① short task name for %s with and without a model', async (userMessage, modelTitle, ruleTitle, language) => {
     const askTitle = vi.fn(async () => ({ success: true, content: modelTitle }));
     const model = await planSessionWorkDirectory({ userMessage, askTitle, now, env, language });
