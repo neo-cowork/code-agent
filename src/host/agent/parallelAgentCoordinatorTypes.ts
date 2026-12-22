@@ -23,6 +23,8 @@ export interface AgentTask {
   dependsOn?: string[];
   ownedPaths?: string[];
   priority?: number;
+  waitFor?: 'handoff' | 'input' | 'assignment' | 'observe';
+  maxBudget?: number;
 }
 
 export interface AgentTaskResult extends SubagentResult {
