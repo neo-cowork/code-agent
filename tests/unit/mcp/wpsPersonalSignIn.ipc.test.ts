@@ -19,6 +19,7 @@ vi.mock('../../../src/host/platform/nativeShell', () => ({ openExternal: fixture
 
 import { registerMcpHandlers } from '../../../src/host/ipc/mcp.ipc';
 import { getMCPClient } from '../../../src/host/mcp/mcpClient';
+import { requireStoredWpsPersonalToken } from '../../../src/host/mcp/wpsPersonalSignIn';
 import { getConfigService } from '../../../src/host/services/core/configService';
 import { WPS_PERSONAL, WPS_PERSONAL_SIGN_IN_ERRORS } from '../../../src/shared/constants';
 import { findRecommendedMcpServer } from '../../../src/shared/constants/mcpCatalog';
@@ -334,6 +335,68 @@ describe('stopping Kingsoft Docs after the token arrived but before the connecti
     });
     expect(wps.mcpHeaders).toHaveLength(requests);
     expect(wps.toolCalls).toEqual([]);
+  });
+
+  it.each([
+    ['signing out and reconnecting', ['signOutServer', 'reconnectServer']],
+    ['signing in again', ['reauthorizeServer']],
+  ] as const)('a connection a chat opened for one account stays out after %s with another', async (_label, actions) => {
+    const otherToken = 'fixture-other-wps-account';
+    wps.validTokens.add(TOKEN).add(otherToken);
+    await addKdocs();
+    wps.answerExchangeWith(signInAnswer);
+    await throughPolls(enable, 1);
+    await client.disconnect('kdocs');
+    const handshake = wps.holdHandshake();
+    const connecting = client.ensureConnected('kdocs');
+    await handshake.reached;
+    wps.mcpHeaders.length = 0;
+
+    wps.answerExchangeWith({ body: { code: 200, data: { token: otherToken } } });
+    const signInAgain = async () => {
+      let reply: Reply | undefined;
+      for (const action of actions) reply = await invoke(action, { serverName: 'kdocs' });
+      return reply;
+    };
+    await expect(throughPolls(signInAgain, 1)).resolves.toMatchObject({ data: { success: true } });
+    handshake.answer();
+    await connecting;
+
+    await expect(client.callTool('call-1', 'kdocs', 'sheet.get_range_data', {})).resolves.toMatchObject({ success: true });
+    expect(client.getServerState('kdocs')).toMatchObject({ status: 'connected' });
+    expect(new Set(wps.mcpHeaders.map((sent) => sent.authorization))).toEqual(new Set([`Bearer ${otherToken}`]));
+  });
+
+  it('a second connection attempt that starts after the account changed is refused', async () => {
+    const config = {
+      name: 'kdocs', type: 'http-streamable', serverUrl: WPS_PERSONAL.MCP_ENDPOINT, auth: 'wps-personal', enabled: true,
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    } as const;
+    const send = vi.fn(async () => new Response('{}'));
+    await getConfigService().setIntegration('mcp_kdocs', { Authorization: `Bearer ${TOKEN}` });
+    const guarded = requireStoredWpsPersonalToken(config, send);
+    await guarded(WPS_PERSONAL.MCP_ENDPOINT);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    await getConfigService().setIntegration('mcp_kdocs', { Authorization: 'Bearer fixture-other-wps-account' });
+    await expect(guarded(WPS_PERSONAL.MCP_ENDPOINT)).rejects.toMatchObject({ status: 401 });
+    expect(() => requireStoredWpsPersonalToken(config, send)).toThrow('has to sign in again');
+    expect(send).toHaveBeenCalledTimes(1);
+    await getConfigService().deleteIntegration('mcp_kdocs');
+  });
+
+  it('turning the switch on after WPS rejected the sign-in drops the old token first', async () => {
+    await addKdocs();
+    wps.answerExchangeWith(signInAnswer);
+    await throughPolls(enable, 1);
+    await client.callTool('call-1', 'kdocs', 'sheet.get_range_data', {}); // TOKEN is not valid, so this is refused.
+    await invoke('setServerEnabled', { serverName: 'kdocs', enabled: false });
+    expect(storedToken()).toBe(`Bearer ${TOKEN}`);
+
+    wps.answerExchangeWith({ body: { code: 409 } });
+    await expect(throughPolls(enable, 1)).resolves.toMatchObject({ data: { status: 'authorization_not_completed' } });
+    expect(storedToken()).toBeUndefined();
+    await expectSwitch(false);
   });
 });
 

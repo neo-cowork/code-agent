@@ -38,6 +38,9 @@ type PollResult =
 /** At most one sign-in per connector, from opening the page until the connection is up. */
 const activeSignIns = new Map<string, { controller: AbortController; settled: Promise<void> }>();
 
+/** How to close each connection that carries a connector's token, from the moment it is being opened. */
+const openConnections = new Map<string, Set<() => Promise<void>>>();
+
 /** The service rejected the token, or none is stored. `status` 401 routes it to the existing re-login card. */
 class WpsPersonalSignInRequiredError extends Error {
   readonly status = 401;
@@ -80,8 +83,12 @@ export function isWpsPersonalManagedHeader(key: string): boolean {
   return key.toLowerCase() === AUTHORIZATION_HEADER.toLowerCase();
 }
 
+function storedAuthorization(serverName: string): string | undefined {
+  return getConfigService().getIntegration(integrationIdOf(serverName))?.[AUTHORIZATION_HEADER];
+}
+
 export function hasWpsPersonalToken(serverName: string): boolean {
-  return Boolean(getConfigService().getIntegration(integrationIdOf(serverName))?.[AUTHORIZATION_HEADER]?.trim());
+  return Boolean(storedAuthorization(serverName)?.trim());
 }
 
 async function storeToken(serverName: string, token: string): Promise<void> {
@@ -91,6 +98,27 @@ async function storeToken(serverName: string, token: string): Promise<void> {
     ...service.getIntegration(integrationId),
     [AUTHORIZATION_HEADER]: `Bearer ${token}`,
   });
+}
+
+/**
+ * Delete the token and end every connection that carries it, including one a chat is still opening. The client
+ * retries that one once after 400 ms and is refused, well before a new sign-in can finish (first poll after 2 s),
+ * so it cannot disturb the next account's connection.
+ */
+async function dropToken(serverName: string): Promise<boolean> {
+  if (!hasWpsPersonalToken(serverName)) return false;
+  const service = getConfigService();
+  const integrationId = integrationIdOf(serverName);
+  const { [AUTHORIZATION_HEADER]: _token, ...rest } = service.getIntegration(integrationId) ?? {};
+  if (Object.keys(rest).length > 0) await service.setIntegration(integrationId, rest);
+  else await service.deleteIntegration(integrationId);
+
+  const connections = [...(openConnections.get(serverName) ?? [])];
+  openConnections.delete(serverName);
+  await Promise.allSettled(connections.map((close) => close()));
+  // One that already had its last answer registers within this turn, so the caller's disconnect still drops it.
+  await new Promise<void>((resolve) => { setImmediate(resolve); });
+  return true;
 }
 
 /**
@@ -124,15 +152,7 @@ export async function forgetWpsPersonalSignIn(
   serverName: string,
 ): Promise<{ hadToken: boolean; cancelledSignIn: boolean }> {
   const cancelledSignIn = await cancelWpsPersonalSignIn(serverName);
-  const hadToken = hasWpsPersonalToken(serverName);
-  if (hadToken) {
-    const service = getConfigService();
-    const integrationId = integrationIdOf(serverName);
-    const { [AUTHORIZATION_HEADER]: _token, ...rest } = service.getIntegration(integrationId) ?? {};
-    if (Object.keys(rest).length > 0) await service.setIntegration(integrationId, rest);
-    else await service.deleteIntegration(integrationId);
-  }
-  return { hadToken, cancelledSignIn };
+  return { hadToken: await dropToken(serverName), cancelledSignIn };
 }
 
 /**
@@ -145,11 +165,35 @@ export function prepareWpsPersonalConnection(config: WpsPersonalServerConfig): W
   return { ...config, headers: withWpsPersonalAuthorization(config.name, config.headers) };
 }
 
-/** The transport holds its own copy of the token; once the stored one is deleted, that copy must not be sent. */
-export function requireStoredWpsPersonalToken(serverName: string, send: typeof globalThis.fetch): typeof globalThis.fetch {
+/**
+ * `config` is the resolved one: the transport holds its own copy of the token. That copy may only be sent while it
+ * is still the stored one, not after signing out and not after signing in with another account. Checked right away
+ * too: the client builds its second attempt from the same config, and there the plain error reaches the user.
+ */
+export function requireStoredWpsPersonalToken(
+  config: WpsPersonalServerConfig,
+  send: typeof globalThis.fetch,
+): typeof globalThis.fetch {
+  const carried = config.headers?.[AUTHORIZATION_HEADER];
+  const check = () => {
+    if (!carried || carried !== storedAuthorization(config.name)) throw new WpsPersonalSignInRequiredError();
+  };
+  check();
   return async (input, init) => {
-    if (!hasWpsPersonalToken(serverName)) throw new WpsPersonalSignInRequiredError();
+    check();
     return send(input, init);
+  };
+}
+
+/** Close this connection when the token it was opened with is deleted. */
+export function endWithWpsPersonalToken(serverName: string, transport: { close(): Promise<void> }): void {
+  const connections = openConnections.get(serverName) ?? new Set();
+  openConnections.set(serverName, connections);
+  const close = transport.close.bind(transport);
+  connections.add(close);
+  transport.close = () => {
+    connections.delete(close);
+    return close();
   };
 }
 
@@ -264,6 +308,8 @@ export async function signInWpsPersonalServer(
 ): Promise<WpsPersonalSignInStatus> {
   assertWpsPersonalEndpoint(config.serverUrl);
   const { name } = config;
+  // The user may pick another account in the browser, so nothing of the previous one stays usable.
+  await dropToken(name);
   logger.info(`WPS sign-in started: ${name}`);
   const result = await runBrowserSignIn(signal);
   if (result.status !== 'signed_in') {

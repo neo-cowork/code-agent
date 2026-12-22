@@ -672,6 +672,8 @@ async function applyServerEnabled(
       const signIn = await signInWpsPersonalServer(config, signal);
       if (signIn === 'enterprise_account') return { status: 'personal_account_required' };
       if (signIn !== 'signed_in') return { status: 'authorization_not_completed' };
+      // Otherwise a connection opened with the previous sign-in would count as already connected.
+      await client.disconnect(serverName);
     }
     const result = await client.setServerEnabled(serverName, enabled, signal);
     if (result.status !== 'authorization_not_completed') signal?.throwIfAborted();
