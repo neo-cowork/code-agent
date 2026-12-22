@@ -41,6 +41,8 @@ function learnsCommandPrefix(command: unknown): boolean {
  */
 export function canAlwaysAllow(request: PermissionRequest): boolean {
   const { tool, details, type } = request;
+  // 会话任务清单借用文件写入审批类型，不能由此获得跨会话授权。
+  if (tool === 'task_create' || tool === 'task_update') return false;
   if (request.handback === true || details.sensitiveStep
     || request.reasonCode === PermissionRequestReason.SensitiveStepHandback) return false;
   // host 已核过：除「写到文件夹外」和通用高危预估外没有别的强制确认。
