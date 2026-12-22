@@ -241,7 +241,7 @@ export function settleEventRunDecisions(input: EventRunSettlementInput): CronEve
   const withRun = runId ? { runId } : {};
   const withRule = input.matchedRule ? { matchedRule: input.matchedRule } : {};
 
-  if (run?.status !== 'completed') {
+  if (run?.status !== 'completed' && run?.status !== 'incomplete') {
     const cause = run?.error
       ?? (input.runError instanceof Error ? input.runError.message : input.runError !== undefined ? String(input.runError) : undefined);
     const status = run?.status ?? 'failed to start';
