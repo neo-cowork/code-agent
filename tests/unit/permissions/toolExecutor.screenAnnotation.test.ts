@@ -60,6 +60,7 @@ class FakeDriver implements CuaDriverPort {
   generation = 'cua-driver:1';
   appName = 'Preview';
   onScreen = true;
+  bounds = { x: 1, y: 2, width: 300, height: 200 };
   calls: Array<{ toolName: string; args: Record<string, unknown> }> = [];
   observations: CuaDriverCallResult[] = [];
 
@@ -74,7 +75,7 @@ class FakeDriver implements CuaDriverPort {
             window_id: 7,
             app_name: this.appName,
             title: 'Photo',
-            bounds: { x: 1, y: 2, width: 300, height: 200 },
+            bounds: this.bounds,
             is_on_screen: this.onScreen,
             on_current_space: true,
           }],
@@ -247,6 +248,27 @@ describe('point_on_screen through ToolExecutor', () => {
       'screenAnnotationModule(desktopObservation)',
     );
   });
+
+  it.each([{ x: -60 }, { y: 12 }, { width: 360 }, { height: 250 }])(
+    'requires a fresh observation after window bounds change by %o',
+    async (change) => {
+      const state = await observe();
+      Object.assign(driver.bounds, change);
+      const moved = await point(state.stateId, 3, 'Click here');
+      expect(moved.result.success).toBe(false);
+      expect(moved.result.error).toBe('The screen changed. Look at the window again before pointing.');
+      expect((await point(state.stateId, 3, 'Try again')).calls).toEqual([]);
+      expect(moved.calls).toEqual(['list_windows']);
+      expect(bridge.payloads).toEqual([]);
+
+      const fresh = await observe();
+      expect(fresh.root.bounds).toEqual(driver.bounds);
+      const marked = await point(fresh.stateId, 3, 'Click here');
+      expect(marked.result.success).toBe(true);
+      expect(marked.calls).toEqual(['list_windows']);
+      expect(bridge.payloads).toHaveLength(1);
+    },
+  );
 
   it('allows only one mark per observation even when two requests race', async () => {
     const { stateId } = await observe();

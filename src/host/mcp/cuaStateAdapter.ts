@@ -111,6 +111,7 @@ interface StoredState {
   elements: Map<string, StoredElement>;
   screenshot?: { data: string; mimeType: string };
   consumed: boolean;
+  annotationStale?: boolean;
   invalidReason?: 'superseded' | 'provider_restarted';
 }
 
@@ -371,14 +372,18 @@ export class CuaStateAdapter {
   ): Promise<AnnotationTarget> {
     const state = Number.isInteger(elementIndex) ? this.findAnnotationState(context, stateId) : undefined;
     if (!state) return { ok: false, reason: 'missing' };
-    if (this.validateStateForAction(state)) return { ok: false, reason: 'stale' };
-    if (await this.validateCurrentRoot(state, context, false)) return { ok: false, reason: 'wrong_window' };
+    if (state.annotationStale || this.validateStateForAction(state)) return { ok: false, reason: 'stale' };
+    const invalid = await this.validateCurrentRoot(state, context, 'annotation');
+    if (invalid) {
+      const stale = invalid.kind === 'stale_state' || invalid.kind === 'provider_error';
+      return { ok: false, reason: stale ? 'stale' : 'wrong_window' };
+    }
     const stored = [...state.elements.values()].find((item) => item.providerIndex === elementIndex);
     if (!stored) return { ok: false, reason: 'missing' };
     const frame = usableAnnotationFrame(stored.view.frame);
     if (!frame) return { ok: false, reason: 'no_frame' };
     // Another mark or observation may have won while list_windows was in flight.
-    if (this.findAnnotationState(context, stateId) !== state || this.validateStateForAction(state)) {
+    if (state.annotationStale || this.findAnnotationState(context, stateId) !== state || this.validateStateForAction(state)) {
       return { ok: false, reason: 'stale' };
     }
     state.consumed = true;
@@ -793,11 +798,11 @@ export class CuaStateAdapter {
   private async validateCurrentRoot(
     state: StoredState,
     context: CuaDriverCallContext,
-    cacheRoots = true,
+    purpose: 'action' | 'annotation' = 'action',
   ): Promise<{ kind: ComputerUseStateErrorKindV1; message: string } | null> {
     let roots: ComputerUseRootRefV1[];
     try {
-      roots = await this.listRoots(false, context, cacheRoots);
+      roots = await this.listRoots(false, context, purpose === 'action');
     } catch (error) {
       return {
         kind: 'provider_error',
@@ -813,6 +818,19 @@ export class CuaStateAdapter {
     }
     if (current.isOnScreen === false || current.onCurrentSpace === false) {
       return { kind: 'state_conflict', message: 'the observed window is no longer on the active visible surface' };
+    }
+    if (purpose === 'annotation') {
+      // AX coordinates are absolute. Never translate a cached frame after a move or resize.
+      const before = usableAnnotationFrame(state.view.root.bounds);
+      const now = usableAnnotationFrame(current.bounds);
+      if (!before || before.x !== now?.x || before.y !== now.y
+        || before.width !== now.width || before.height !== now.height) {
+        const cache = this.rootsByOwner.get(ownerKey(state));
+        const key = rootKey(state.view.root);
+        if (cache?.get(key) === state.view.root) cache.delete(key);
+        state.annotationStale = true;
+        return { kind: 'stale_state', message: 'window bounds changed or unavailable' };
+      }
     }
     return null;
   }
