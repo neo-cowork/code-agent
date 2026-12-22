@@ -4,7 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
@@ -41,7 +41,7 @@ vi.mock('child_process', async (importOriginal) => {
   };
 });
 
-import { applyDeliverableCloseGates } from '../../../../src/host/agent/runtime/artifactRenderReview';
+import { applyDeliverableCloseGates, type ArtifactRenderReviewDeps } from '../../../../src/host/agent/runtime/artifactRenderReview';
 import { ArtifactState, type ArtifactRenderReviewStamp } from '../../../../src/host/agent/runtime/artifactState';
 import { rasterizePdfToImages } from '../../../../src/host/tools/media/officeRaster';
 import { ARTIFACT_RENDER_REVIEW, TURN_OUTCOME } from '../../../../src/shared/constants/agent';
@@ -78,14 +78,7 @@ function producingActivity(filePath: string): Message {
 
 async function runVisualCloseGate(
   files: readonly string[],
-  deps: {
-    vlm?: (prompt: string, imagePath: string) => Promise<string>;
-    libreOfficeAvailable?: () => boolean;
-    rasterize?: (filePath: string, screenshotDir: string, signal?: AbortSignal) => Promise<string[]>;
-    checkXlsx?: (filePath: string) => Promise<ArtifactRenderReviewStamp['issues']>;
-    abortSignal?: AbortSignal;
-    vlmCallsUsed?: number;
-  } = {},
+  deps: ArtifactRenderReviewDeps = {},
   options: {
     finalText?: string;
     diskRepairsUsed?: number;
@@ -795,5 +788,286 @@ describe('applyDeliverableCloseGates disk repair log payload', () => {
     expect(result.logMessage).toContain('need repair');
     expect(result.logMessage).not.toContain('not on disk');
     expect(result.missing).toEqual([artifact]);
+  });
+});
+
+describe('B1 security boundary: never inspect or send outside-workspace images to VLM', () => {
+  const outsideRoot = path.join(os.tmpdir(), `artifact-review-outside-${process.pid}-${Date.now()}`);
+  const VALID_1X1_PNG = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+
+  afterEach(() => {
+    if (existsSync(outsideRoot)) rmSync(outsideRoot, { recursive: true, force: true });
+  });
+
+  it('blocks absolute outside-workspace image claimed in finalText (0 VLM calls, skipped_boundary)', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    mkdirSync(outsideRoot, { recursive: true });
+    const inWorkspaceHtml = path.join(workRoot, 'game.html');
+    const outsidePng = path.join(outsideRoot, 'ppt-slide-1.png');
+    writeFileSync(inWorkspaceHtml, '<!doctype html><html><body><h1>ok</h1></body></html>');
+    writeFileSync(outsidePng, VALID_1X1_PNG);
+
+    const vlmMock = vi.fn(async () => JSON.stringify({ passed: true, issues: [] }));
+    const checkImageMock = vi.fn(async () => ({ issues: [] }));
+    const artifact = ArtifactState.forTest();
+
+    const result = await applyDeliverableCloseGates({
+      workingDirectory: workRoot,
+      messages: [message(), producingActivity(inWorkspaceHtml)],
+      finalText: `已生成 \`${outsidePng}\`。`,
+      diskRepairsUsed: 0,
+      visualRepairsUsed: 0,
+      artifact,
+      deps: {
+        vlm: vlmMock,
+        checkImage: checkImageMock,
+      },
+    });
+
+    expect(result.action).toBe('pass');
+    expect(vlmMock).not.toHaveBeenCalled();
+    expect(checkImageMock).not.toHaveBeenCalled();
+    expect(artifact.renderReview?.status).toBe('skipped_boundary');
+    expect(artifact.renderReview?.skippedFiles).toEqual([outsidePng]);
+    expect(artifact.renderReview?.fileResults).toEqual([
+      { file: outsidePng, status: 'skipped', reason: 'skipped_boundary' },
+    ]);
+  });
+
+  it('blocks .. path traversal outside workspace (0 VLM calls)', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    mkdirSync(outsideRoot, { recursive: true });
+    const inWorkspaceHtml = path.join(workRoot, 'index.html');
+    const outsidePng = path.join(outsideRoot, 'secret.png');
+    writeFileSync(inWorkspaceHtml, '<!doctype html><html><body>ok</body></html>');
+    writeFileSync(outsidePng, VALID_1X1_PNG);
+    const relEscape = path.relative(workRoot, outsidePng);
+
+    const vlmMock = vi.fn(async () => JSON.stringify({ passed: true, issues: [] }));
+    const artifact = ArtifactState.forTest();
+
+    await applyDeliverableCloseGates({
+      workingDirectory: workRoot,
+      messages: [message(), producingActivity(inWorkspaceHtml)],
+      finalText: `已生成 \`${relEscape}\`。`,
+      diskRepairsUsed: 0,
+      visualRepairsUsed: 0,
+      artifact,
+      deps: {
+        vlm: vlmMock,
+        checkImage: async () => ({ issues: [] }),
+      },
+    });
+
+    expect(vlmMock).not.toHaveBeenCalled();
+    expect(artifact.renderReview?.status).toBe('skipped_boundary');
+  });
+
+  it('blocks symlink inside workspace pointing to outside-workspace image (0 VLM calls)', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    mkdirSync(outsideRoot, { recursive: true });
+    const outsidePng = path.join(outsideRoot, 'private-shot.png');
+    const symlinkPng = path.join(workRoot, 'escape-link.png');
+    writeFileSync(outsidePng, VALID_1X1_PNG);
+    symlinkSync(outsidePng, symlinkPng);
+
+    const vlmMock = vi.fn(async () => JSON.stringify({ passed: true, issues: [] }));
+    const checkImageMock = vi.fn(async () => ({ issues: [] }));
+    const artifact = ArtifactState.forTest();
+
+    await applyDeliverableCloseGates({
+      workingDirectory: workRoot,
+      messages: [message(), producingActivity(symlinkPng)],
+      finalText: '已生成 `escape-link.png`。',
+      diskRepairsUsed: 0,
+      visualRepairsUsed: 0,
+      artifact,
+      deps: {
+        vlm: vlmMock,
+        checkImage: checkImageMock,
+      },
+    });
+
+    expect(vlmMock).not.toHaveBeenCalled();
+    expect(checkImageMock).not.toHaveBeenCalled();
+    expect(artifact.renderReview?.status).toBe('skipped_boundary');
+    expect(artifact.renderReview?.skippedFiles).toEqual([symlinkPng]);
+  });
+
+  it('blocks pre-existing in-workspace image not produced in current turn (0 VLM calls)', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const inWorkspaceHtml = path.join(workRoot, 'page.html');
+    const untouchedPng = path.join(workRoot, 'existing-photo.png');
+    writeFileSync(inWorkspaceHtml, '<!doctype html><html><body>hi</body></html>');
+    writeFileSync(untouchedPng, VALID_1X1_PNG);
+
+    const vlmMock = vi.fn(async () => JSON.stringify({ passed: true, issues: [] }));
+    const artifact = ArtifactState.forTest();
+
+    await applyDeliverableCloseGates({
+      workingDirectory: workRoot,
+      messages: [message(), producingActivity(inWorkspaceHtml)],
+      finalText: '已生成 `existing-photo.png`。',
+      diskRepairsUsed: 0,
+      visualRepairsUsed: 0,
+      artifact,
+      deps: {
+        vlm: vlmMock,
+        checkImage: async () => ({ issues: [] }),
+      },
+    });
+
+    expect(vlmMock).not.toHaveBeenCalled();
+    expect(artifact.renderReview?.status).toBe('skipped_boundary');
+    expect(artifact.renderReview?.skippedFiles).toEqual([untouchedPng]);
+  });
+
+  it('never passes outside-workspace sourceReferenceImages from user text into checkImage', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    mkdirSync(outsideRoot, { recursive: true });
+    const outsideRef = path.join(outsideRoot, 'ref.png');
+    const editedPng = path.join(workRoot, 'edited.png');
+    writeFileSync(outsideRef, VALID_1X1_PNG);
+    writeFileSync(editedPng, VALID_1X1_PNG);
+
+    let receivedSourceRef: string | undefined = 'sentinel';
+    const artifact = ArtifactState.forTest();
+
+    await applyDeliverableCloseGates({
+      workingDirectory: workRoot,
+      messages: [
+        message({ content: `请在原图 ${outsideRef} 基础上局部修改并输出 edited.png` }),
+        producingActivity(editedPng),
+      ],
+      finalText: '已生成 `edited.png`。',
+      diskRepairsUsed: 0,
+      visualRepairsUsed: 0,
+      artifact,
+      deps: {
+        checkImage: async (_p, opts) => {
+          receivedSourceRef = opts?.sourceReferencePath;
+          return { issues: [] };
+        },
+        vlm: async () => JSON.stringify({ passed: true, issues: [] }),
+      },
+    });
+
+    expect(receivedSourceRef).toBeUndefined();
+    expect(artifact.renderReview?.status).toBe('passed');
+  });
+});
+
+describe('I6 combined-delivery aggregation: never false-pass when any required file is skipped', () => {
+  const VALID_1X1_PNG = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+
+  it('HTML passed + PNG with empty VLM response must NOT return passed', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const htmlPath = path.join(workRoot, 'game.html');
+    const pngPath = path.join(workRoot, 'poster.png');
+    writeFileSync(htmlPath, '<!doctype html><html><body><h1>Game</h1></body></html>');
+    writeFileSync(pngPath, VALID_1X1_PNG);
+
+    const { result, stamp } = await runVisualCloseGate([htmlPath, pngPath], {
+      checkHtml: async () => ({ issues: [], browserChecked: true }),
+      checkImage: async () => ({ issues: [] }),
+      vlm: async () => '',
+    });
+
+    expect(result.action).toBe('pass');
+    expect(stamp?.status).toBe('skipped_no_vlm');
+    expect(stamp?.status).not.toBe('passed');
+    expect(stamp?.skippedFiles).toEqual([pngPath]);
+    expect(stamp?.fileResults).toEqual([
+      { file: htmlPath, status: 'passed' },
+      { file: pngPath, status: 'skipped', reason: 'skipped_no_vlm' },
+    ]);
+  });
+
+  it('HTML passed + MP4 with ffprobe unavailable must NOT return passed', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const htmlPath = path.join(workRoot, 'game.html');
+    const mp4Path = path.join(workRoot, 'clip.mp4');
+    writeFileSync(htmlPath, '<!doctype html><html><body><h1>Game</h1></body></html>');
+    writeFileSync(mp4Path, Buffer.from('fake-mp4-bytes'));
+
+    const { result, stamp } = await runVisualCloseGate([htmlPath, mp4Path], {
+      checkHtml: async () => ({ issues: [], browserChecked: true }),
+      checkVideo: async () => ({ issues: [], framesSampled: 0, skippedReason: 'ffprobe_unavailable' }),
+      vlm: async () => JSON.stringify({ passed: true, issues: [] }),
+    });
+
+    expect(result.action).toBe('pass');
+    expect(stamp?.status).toBe('skipped_render_failed');
+    expect(stamp?.status).not.toBe('passed');
+    expect(stamp?.skippedFiles).toEqual([mp4Path]);
+    expect(stamp?.fileResults).toEqual([
+      { file: htmlPath, status: 'passed' },
+      { file: mp4Path, status: 'skipped', reason: 'skipped_render_failed' },
+    ]);
+  });
+
+  it('returns passed only when every required file passes', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const htmlPath = path.join(workRoot, 'game.html');
+    const pngPath = path.join(workRoot, 'poster.png');
+    const mp4Path = path.join(workRoot, 'clip.mp4');
+    writeFileSync(htmlPath, '<!doctype html><html><body><h1>Game</h1></body></html>');
+    writeFileSync(pngPath, VALID_1X1_PNG);
+    writeFileSync(mp4Path, Buffer.from('fake-mp4-bytes'));
+
+    const { result, stamp } = await runVisualCloseGate([htmlPath, pngPath, mp4Path], {
+      checkHtml: async () => ({ issues: [], browserChecked: true }),
+      checkImage: async () => ({ issues: [] }),
+      checkVideo: async () => ({
+        issues: [],
+        framesSampled: 4,
+        metadata: { width: 640, height: 360, codec: 'h264', fps: 30, durationSec: 3, hasAudio: false },
+      }),
+      extractVideoFrames: async () => [],
+      vlm: async () => JSON.stringify({ passed: true, issues: [] }),
+    });
+
+    expect(result.action).toBe('pass');
+    expect(stamp?.status).toBe('passed');
+    expect(stamp?.skippedFiles).toEqual([]);
+    expect(stamp?.fileResults).toEqual([
+      { file: htmlPath, status: 'passed' },
+      { file: pngPath, status: 'passed' },
+      { file: mp4Path, status: 'passed' },
+    ]);
+  });
+
+  it('failed required file dominates skipped required file', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const htmlPath = path.join(workRoot, 'game.html');
+    const pngPath = path.join(workRoot, 'poster.png');
+    const mp4Path = path.join(workRoot, 'clip.mp4');
+    writeFileSync(htmlPath, '<!doctype html><html><body><h1>Game</h1></body></html>');
+    writeFileSync(pngPath, VALID_1X1_PNG);
+    writeFileSync(mp4Path, Buffer.from('fake-mp4-bytes'));
+
+    const { result, stamp } = await runVisualCloseGate([htmlPath, pngPath, mp4Path], {
+      checkHtml: async () => ({ issues: [], browserChecked: true }),
+      checkImage: async () => ({ issues: [] }),
+      checkVideo: async () => ({ issues: [], framesSampled: 0, skippedReason: 'ffprobe_unavailable' }),
+      vlm: async () => JSON.stringify({
+        passed: false,
+        issues: [{ kind: 'overflow', description: '标题被裁切', severity: 'high' }],
+      }),
+    });
+
+    expect(result.action).toBe('repair');
+    expect(stamp?.status).toBe('failed');
+    expect(stamp?.fileResults).toEqual([
+      { file: htmlPath, status: 'passed' },
+      { file: pngPath, status: 'failed' },
+      { file: mp4Path, status: 'skipped', reason: 'skipped_render_failed' },
+    ]);
   });
 });

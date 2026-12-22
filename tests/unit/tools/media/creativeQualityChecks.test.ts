@@ -10,6 +10,7 @@ import { inspectVideoQuality } from '../../../../src/host/tools/media/videoQuali
 import { applyDeliverableCloseGates } from '../../../../src/host/agent/runtime/artifactRenderReview';
 import { ArtifactState } from '../../../../src/host/agent/runtime/artifactState';
 import { validateGameArtifact } from '../../../../src/host/agent/runtime/gameArtifactValidator';
+import { HTML_QUALITY_CHECK_TIMEOUTS } from '../../../../src/shared/constants/timeouts';
 import type { Message } from '../../../../src/shared/contract';
 
 const workRoot = path.join(os.tmpdir(), `creative-quality-checks-${process.pid}-${Date.now()}`);
@@ -148,6 +149,37 @@ describe('HTML responsive typography & game runtime checks (NEO-075, NEO-011, NE
     expect(res.passed).toBe(false);
     expect(res.failures.some((f) => f.includes('外部在线资源'))).toBe(true);
   });
+
+  it('does not false-positive truncation when comments or whitespace follow </html> (M3)', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const file = path.join(workRoot, 'trailing-comment.html');
+    writeFileSync(
+      file,
+      `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>OK</title></head><body><h1>Hello</h1></body></html>\n<!-- build-hash: abc123 -->\n  <!-- extra note -->\n`,
+    );
+
+    const res = await inspectHtmlQuality(file, { skipBrowser: true });
+    expect(res.issues).toEqual([]);
+    expect(HTML_QUALITY_CHECK_TIMEOUTS.TOTAL_MS).toBe(12_000);
+  });
+
+  it('still catches genuinely truncated HTML or </html> hidden inside comments/scripts (M3)', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const commentTrick = path.join(workRoot, 'comment-only-close.html');
+    writeFileSync(commentTrick, '<!doctype html><html><body><!-- </html> --><div>cut off');
+    const res1 = await inspectHtmlQuality(commentTrick, { skipBrowser: true });
+    expect(res1.issues.some((i) => i.severity === 'high' && i.description.includes('截断'))).toBe(true);
+
+    const unclosedTrailingComment = path.join(workRoot, 'unclosed-trailing-comment.html');
+    writeFileSync(unclosedTrailingComment, '<!doctype html><html><body>ok</body></html><!-- truncated comment');
+    const res2 = await inspectHtmlQuality(unclosedTrailingComment, { skipBrowser: true });
+    expect(res2.issues.some((i) => i.severity === 'high' && i.description.includes('截断'))).toBe(true);
+
+    const unclosedScript = path.join(workRoot, 'unclosed-script.html');
+    writeFileSync(unclosedScript, '<!doctype html><html><body><script>const x = "</html>";');
+    const res3 = await inspectHtmlQuality(unclosedScript, { skipBrowser: true });
+    expect(res3.issues.some((i) => i.severity === 'high' && i.description.includes('截断'))).toBe(true);
+  });
 });
 
 describe('Image quality & local-edit consistency checks (IMG-05, NEO-073)', () => {
@@ -202,6 +234,64 @@ describe('Image quality & local-edit consistency checks (IMG-05, NEO-073)', () =
     const res = await compareImageRegionConsistency(srcPng, badEdit);
     expect(res?.collapsedFlatTiles).toBeGreaterThanOrEqual(2);
     expect(res?.issues.some((i) => i.description.includes('平涂'))).toBe(true);
+  });
+
+  it('does not false-positive semi-transparent visible blue-white PNG (Alpha=210) as fully transparent (I7)', async () => {
+    if (!hasFfmpeg()) return;
+    mkdirSync(workRoot, { recursive: true });
+    const translucentPng = path.join(workRoot, 'translucent-alpha210.png');
+    execFileSync('ffmpeg', [
+      '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=white:s=128x96:d=1',
+      '-vf', "format=rgba,geq=r='if(lt(X,64),30,255)':g='if(lt(X,64),100,255)':b='255':a='210'",
+      '-frames:v', '1', translucentPng,
+    ]);
+
+    const res = await inspectImageQuality(translucentPng);
+    expect(res.issues).toEqual([]);
+  });
+
+  it('still catches completely transparent PNG (Alpha=0 across all pixels) (I7)', async () => {
+    if (!hasFfmpeg()) return;
+    mkdirSync(workRoot, { recursive: true });
+    const zeroAlphaPng = path.join(workRoot, 'fully-transparent.png');
+    execFileSync('ffmpeg', [
+      '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=black@0.0:s=128x96:d=1,format=rgba',
+      '-frames:v', '1', zeroAlphaPng,
+    ]);
+
+    const res = await inspectImageQuality(zeroAlphaPng);
+    expect(res.issues.some((i) => i.severity === 'high' && i.description.includes('完全透明'))).toBe(true);
+  });
+
+  it('reports corrupt_or_unreadable_image issue on 33-byte truncated PNG and corrupt-IDAT PNG (I7)', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const validPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    const truncated33 = path.join(workRoot, 'truncated-33.png');
+    writeFileSync(truncated33, validPng.subarray(0, 33));
+
+    const truncRes = await inspectImageQuality(truncated33);
+    expect(truncRes.issues.length).toBeGreaterThan(0);
+    expect(truncRes.issues.some((i) => i.severity === 'high' && i.description.includes('corrupt_or_unreadable_image'))).toBe(true);
+
+    if (hasFfmpeg()) {
+      // Valid IHDR + syntactically framed corrupt IDAT + valid IEND -> must fail ffmpeg decode
+      const ihdrAndSig = validPng.subarray(0, 33);
+      const badIdatData = Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x00, 0x11, 0x22, 0x33]);
+      const idatLen = Buffer.alloc(4);
+      idatLen.writeUInt32BE(badIdatData.length, 0);
+      const idatType = Buffer.from('IDAT', 'ascii');
+      const idatCrc = Buffer.alloc(4);
+      const iend = validPng.subarray(validPng.length - 12);
+      const corruptIdatPng = path.join(workRoot, 'corrupt-idat.png');
+      writeFileSync(corruptIdatPng, Buffer.concat([ihdrAndSig, idatLen, idatType, badIdatData, idatCrc, iend]));
+
+      const decodeRes = await inspectImageQuality(corruptIdatPng);
+      expect(decodeRes.issues.length).toBeGreaterThan(0);
+      expect(decodeRes.issues.some((i) => i.severity === 'high' && i.description.includes('corrupt_or_unreadable_image'))).toBe(true);
+    }
   });
 });
 

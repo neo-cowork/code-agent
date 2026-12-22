@@ -35,12 +35,22 @@ import {
 } from '../../tools/media/imageQualityCheck';
 import {
   collectDeliverableClaims,
+  normalizeDeliverablePath,
   runDeliverableDiskCheckGate,
+  runTouchedPathValues,
   type DeliverableClaim,
   type DeliverableDiskCheckResult,
   type DeliverableMissing,
 } from './deliverableDiskCheck';
-import type { ArtifactRenderReviewStamp, DeclaredDeliverables } from './artifactState';
+import { collectProducedPathsThisRun } from './deliverableProducedFiles';
+import { isBackgroundWakeMessage } from './backgroundWakeMessage';
+import { currentMessages } from './documentEvidenceBoundary';
+import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
+import type {
+  ArtifactRenderReviewFileResult,
+  ArtifactRenderReviewStamp,
+  DeclaredDeliverables,
+} from './artifactState';
 
 const logger = createLogger('ArtifactRenderReview');
 
@@ -59,9 +69,23 @@ const REVIEWABLE_EXTENSIONS = new Set<string>([
 ]);
 
 const SKIPPED_STATUSES: ReadonlySet<ArtifactRenderReviewStatus> = new Set([
+  'skipped_boundary',
   'skipped_no_libreoffice',
   'skipped_no_vlm',
   'skipped_render_failed',
+]);
+
+const EXPLICIT_WRITE_TOOLS = new Set([
+  'write', 'write_file', 'edit', 'edit_file', 'append', 'append_file', 'multiedit',
+  'notebookedit', 'notebook_edit',
+]);
+
+const OPAQUE_PRODUCING_TOOLS = new Set([
+  'bash', 'process', 'task', 'task_output', 'delegate_task', 'spawn_agent',
+  'ppt_generate', 'docx_generate', 'excel_generate', 'pdf_generate', 'chart_generate',
+  'excelautomate', 'pdfautomate', 'docedit',
+  'image_generate', 'qrcode_generate', 'mermaid_export', 'text_to_speech', 'image_process',
+  'video_generate', 'proposecanvasops', 'proposeslidesops', 'proposevideoops',
 ]);
 
 type ArtifactRenderIssueKind =
@@ -226,12 +250,197 @@ function parsePageReview(text: string): { parsed: boolean; issues: Array<Omit<Ar
   };
 }
 
-function isRegularFile(filePath: string): boolean {
+type WorkspaceBoundaryCheck =
+  | { status: 'ok'; canonicalPath: string }
+  | { status: 'missing' }
+  | { status: 'not_file' }
+  | { status: 'outside_boundary'; reason: string };
+
+function isStrictlyWithinRoot(canonicalTarget: string, canonicalRoot: string): boolean {
+  const rel = path.relative(canonicalRoot, canonicalTarget);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function canonicalizeExistingDir(dirPath: string | undefined): string | null {
+  if (typeof dirPath !== 'string' || !dirPath.trim()) return null;
   try {
-    return fs.statSync(filePath).isFile();
+    const resolved = fs.realpathSync(dirPath);
+    return fs.statSync(resolved).isDirectory() ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+function errorCodeOf(err: unknown): string {
+  return err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+}
+
+function checkMissingOrSymlinkEscape(
+  filePath: string,
+  canonicalWorkRoot: string,
+  outsideReason: string,
+): WorkspaceBoundaryCheck {
+  try {
+    const canonicalCandidate = canonicalizeWorkspacePath(filePath);
+    return isStrictlyWithinRoot(canonicalCandidate, canonicalWorkRoot)
+      ? { status: 'missing' }
+      : { status: 'outside_boundary', reason: outsideReason };
+  } catch {
+    return { status: 'outside_boundary', reason: outsideReason };
+  }
+}
+
+function inspectWorkspaceFileBoundary(
+  filePath: string,
+  canonicalWorkRoot: string | null,
+): WorkspaceBoundaryCheck {
+  if (!canonicalWorkRoot) return { status: 'outside_boundary', reason: 'invalid_working_directory' };
+  let lstat: fs.Stats;
+  try {
+    lstat = fs.lstatSync(filePath);
+  } catch (err: unknown) {
+    const code = errorCodeOf(err);
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return checkMissingOrSymlinkEscape(filePath, canonicalWorkRoot, 'outside_working_directory');
+    }
+    return { status: 'outside_boundary', reason: 'lstat_failed' };
+  }
+
+  let canonicalTarget: string;
+  try {
+    canonicalTarget = fs.realpathSync(filePath);
+  } catch (err: unknown) {
+    if (lstat.isSymbolicLink()) return checkMissingOrSymlinkEscape(filePath, canonicalWorkRoot, 'symlink_escape');
+    const code = errorCodeOf(err);
+    return (code === 'ENOENT' || code === 'ENOTDIR')
+      ? { status: 'missing' }
+      : { status: 'outside_boundary', reason: 'realpath_failed' };
+  }
+
+  if (!isStrictlyWithinRoot(canonicalTarget, canonicalWorkRoot)) {
+    return { status: 'outside_boundary', reason: lstat.isSymbolicLink() ? 'symlink_escape' : 'outside_working_directory' };
+  }
+  try {
+    return fs.statSync(canonicalTarget).isFile() ? { status: 'ok', canonicalPath: canonicalTarget } : { status: 'not_file' };
+  } catch {
+    return { status: 'missing' };
+  }
+}
+
+function resolveTurnStartMs(messages: readonly Message[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === 'user' && !isBackgroundWakeMessage(message)) {
+      return message.timestamp;
+    }
+  }
+  return [...messages].reverse().find((message) => message.role === 'user')?.timestamp ?? 0;
+}
+
+type CurrentTurnOwnership = {
+  canonicalWorkRoot: string | null;
+  explicitCanonicalPaths: Set<string>;
+  hasOpaqueProducer: boolean;
+  turnStartedAt: number;
+};
+
+function collectCurrentTurnOwnership(input: {
+  workingDirectory: string | undefined;
+  messages: readonly Message[];
+  nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
+}): CurrentTurnOwnership {
+  const canonicalWorkRoot = canonicalizeExistingDir(input.workingDirectory);
+  const explicitCanonicalPaths = new Set<string>();
+  const turnStartedAt = resolveTurnStartMs(input.messages);
+  if (!canonicalWorkRoot || !input.workingDirectory) {
+    return { canonicalWorkRoot: null, explicitCanonicalPaths, hasOpaqueProducer: false, turnStartedAt };
+  }
+  const workingDirectory = input.workingDirectory;
+  const active = currentMessages(input.messages);
+
+  const succeededIds = new Set<string>();
+  for (const message of active) {
+    for (const result of message.toolResults ?? []) {
+      if (result.success) succeededIds.add(result.toolCallId);
+    }
+  }
+
+  let hasOpaqueProducer = false;
+  const rawCandidates: string[] = [];
+  for (const message of active) {
+    for (const call of message.toolCalls ?? []) {
+      if (!succeededIds.has(call.id)) continue;
+      const lower = call.name.toLowerCase();
+      if (OPAQUE_PRODUCING_TOOLS.has(lower)) {
+        hasOpaqueProducer = true;
+      }
+      if (EXPLICIT_WRITE_TOOLS.has(lower) || OPAQUE_PRODUCING_TOOLS.has(lower)) {
+        const args = call.arguments as Record<string, unknown> | undefined;
+        for (const key of ['file_path', 'filePath', 'path', 'output_path', 'outputPath'] as const) {
+          const val = args?.[key];
+          if (typeof val === 'string' && val.trim()) rawCandidates.push(val);
+        }
+      }
+    }
+  }
+
+  const commandProduced = collectProducedPathsThisRun({
+    messages: input.messages,
+    workingDirectory,
+  });
+  for (const raw of runTouchedPathValues(input.messages, input.nudgeManager, commandProduced)) {
+    rawCandidates.push(raw);
+  }
+
+  for (const raw of rawCandidates) {
+    const resolved = normalizeDeliverablePath(raw, workingDirectory);
+    const check = inspectWorkspaceFileBoundary(resolved, canonicalWorkRoot);
+    if (check.status === 'ok') {
+      explicitCanonicalPaths.add(check.canonicalPath);
+    }
+  }
+
+  return {
+    canonicalWorkRoot,
+    explicitCanonicalPaths,
+    hasOpaqueProducer,
+    turnStartedAt,
+  };
+}
+
+function isAuthorizedCurrentTurnOutput(
+  canonicalPath: string,
+  ownership: CurrentTurnOwnership,
+): boolean {
+  if (ownership.explicitCanonicalPaths.has(canonicalPath)) return true;
+  if (!ownership.hasOpaqueProducer) return false;
+  try {
+    const stat = fs.statSync(canonicalPath);
+    return stat.isFile() && stat.mtimeMs >= ownership.turnStartedAt;
   } catch {
     return false;
   }
+}
+
+function authorizeVlmImagePath(
+  imagePath: string,
+  canonicalWorkRoot: string | null,
+  allowedTempDirCanonical: string | null,
+): string | null {
+  let canonicalImage: string;
+  try {
+    canonicalImage = fs.realpathSync(imagePath);
+    if (!fs.statSync(canonicalImage).isFile()) return null;
+  } catch {
+    return null;
+  }
+  if (allowedTempDirCanonical && isStrictlyWithinRoot(canonicalImage, allowedTempDirCanonical)) {
+    return canonicalImage;
+  }
+  if (canonicalWorkRoot && isStrictlyWithinRoot(canonicalImage, canonicalWorkRoot)) {
+    return canonicalImage;
+  }
+  return null;
 }
 
 async function defaultVlm(prompt: string, imagePath: string): Promise<string> {
@@ -306,11 +515,12 @@ async function rasterizeDeliverable(
   signal?: AbortSignal,
 ): Promise<string[]> {
   signal?.throwIfAborted?.();
-  const ext = extensionOf(filePath);
-  const baseName = path.basename(filePath, path.extname(filePath));
+  const canonicalInput = fs.realpathSync(filePath);
+  const ext = extensionOf(canonicalInput);
+  const baseName = path.basename(canonicalInput, path.extname(canonicalInput));
   const pdfPath = ext === 'pdf'
-    ? filePath
-    : await convertOfficeToPdf(filePath, path.join(screenshotDir, '_pdf'), signal);
+    ? canonicalInput
+    : await convertOfficeToPdf(canonicalInput, path.join(screenshotDir, '_pdf'), signal);
   return rasterizePdfToImages(pdfPath, screenshotDir, baseName, {
     maxPages: ARTIFACT_RENDER_REVIEW.MAX_PAGES,
     signal,
@@ -348,15 +558,17 @@ function extractUserIntentHints(
 
   const requireTransparency = /透明背景|去背|抠图|transparent\s+background|alpha\s+channel/i.test(latestUserText);
   const sourceReferenceImages: string[] = [];
+  const canonicalWorkRoot = canonicalizeExistingDir(workingDirectory);
   const isLocalEditIntent = /修改|改稿|局部|保留|原图|原有|在.*基础上|replace|edit|modify|preserve/i.test(allUserText);
-  if (isLocalEditIntent) {
+  if (isLocalEditIntent && canonicalWorkRoot) {
     const imgRefRe = /(?:^|[\s"'`（(])((?:[A-Za-z0-9_.\-/~]+)\.(?:png|jpe?g|webp))(?=$|[\s"'`）),，。;；])/gi;
     for (const match of allUserText.matchAll(imgRefRe)) {
       const raw = match[1];
       if (!raw || raw.includes('://')) continue;
       const candidate = path.isAbsolute(raw) ? raw : path.resolve(workingDirectory, raw);
-      if (isRegularFile(candidate) && !sourceReferenceImages.includes(candidate)) {
-        sourceReferenceImages.push(candidate);
+      const boundary = inspectWorkspaceFileBoundary(candidate, canonicalWorkRoot);
+      if (boundary.status === 'ok' && !sourceReferenceImages.includes(boundary.canonicalPath)) {
+        sourceReferenceImages.push(boundary.canonicalPath);
       }
     }
   }
@@ -368,19 +580,77 @@ function stampOf(
   issues: ArtifactRenderIssue[],
   filesReviewed: string[],
   vlmCallsUsed: number,
+  fileResults?: ArtifactRenderReviewFileResult[],
 ): ArtifactRenderReviewStamp {
-  return { status, issues, filesReviewed, vlmCallsUsed };
+  const skippedFiles = fileResults
+    ? fileResults.filter((entry) => entry.status === 'skipped').map((entry) => entry.file)
+    : undefined;
+  return {
+    status,
+    issues,
+    filesReviewed,
+    vlmCallsUsed,
+    ...(fileResults ? { fileResults } : {}),
+    ...(skippedFiles ? { skippedFiles } : {}),
+  };
+}
+
+function resolveAggregateSkipStatus(
+  skippedEntries: readonly ArtifactRenderReviewFileResult[],
+): ArtifactRenderReviewStatus {
+  if (skippedEntries.some((entry) => entry.reason === 'skipped_boundary')) return 'skipped_boundary';
+  if (skippedEntries.some((entry) => entry.reason === 'skipped_render_failed')) return 'skipped_render_failed';
+  if (skippedEntries.some((entry) => entry.reason === 'skipped_no_libreoffice')) return 'skipped_no_libreoffice';
+  return 'skipped_no_vlm';
+}
+
+function normalizeIssueFile(rawIssues: readonly ArtifactRenderIssue[], displayFile: string): ArtifactRenderIssue[] {
+  return rawIssues.map((issue) => ({ ...issue, file: displayFile }));
 }
 
 async function reviewRenderableDeliverables(
   files: readonly string[],
+  ownership: CurrentTurnOwnership,
   deps: ArtifactRenderReviewDeps = {},
   hints: ReviewContextHints = {},
 ): Promise<ArtifactRenderReviewStamp> {
-  const existingFiles = files.filter(isRegularFile);
   const priorCalls = deps.vlmCallsUsed ?? 0;
-  if (existingFiles.length === 0) {
-    return stampOf('not_applicable', [], [], priorCalls);
+  const authorizedFiles: Array<{ filePath: string; canonicalPath: string }> = [];
+  const fileResultsMap = new Map<string, ArtifactRenderReviewFileResult>();
+  const setFileResult = (
+    file: string,
+    status: ArtifactRenderReviewFileResult['status'],
+    reason?: ArtifactRenderReviewFileResult['reason'],
+  ) => {
+    fileResultsMap.set(file, reason ? { file, status, reason } : { file, status });
+  };
+
+  // Unified security gate BEFORE any deterministic check or external VLM call (B1).
+  for (const filePath of files) {
+    const boundary = inspectWorkspaceFileBoundary(filePath, ownership.canonicalWorkRoot);
+    if (boundary.status === 'missing' || boundary.status === 'not_file') continue;
+    if (boundary.status === 'outside_boundary') {
+      logger.warn('Artifact render review blocked file outside workspace boundary', { filePath, reason: boundary.reason });
+      setFileResult(filePath, 'skipped', 'skipped_boundary');
+      continue;
+    }
+    if (!isAuthorizedCurrentTurnOutput(boundary.canonicalPath, ownership)) {
+      logger.warn('Artifact render review blocked file not produced in current turn', { filePath });
+      setFileResult(filePath, 'skipped', 'skipped_boundary');
+      continue;
+    }
+    authorizedFiles.push({ filePath, canonicalPath: boundary.canonicalPath });
+  }
+
+  const orderedFileResults = (): ArtifactRenderReviewFileResult[] => files
+    .map((filePath) => fileResultsMap.get(filePath))
+    .filter((entry): entry is ArtifactRenderReviewFileResult => entry !== undefined);
+
+  if (authorizedFiles.length === 0) {
+    const blockedResults = orderedFileResults();
+    return blockedResults.length > 0
+      ? stampOf('skipped_boundary', [], [], priorCalls, blockedResults)
+      : stampOf('not_applicable', [], [], priorCalls);
   }
 
   const abortSignal = isUsableAbortSignal(deps.abortSignal) ? deps.abortSignal : undefined;
@@ -397,187 +667,217 @@ async function reviewRenderableDeliverables(
   const issues: ArtifactRenderIssue[] = [];
   const filesReviewed: string[] = [];
   const videoDurations = new Map<string, number>();
+  const recordReviewed = (filePath: string) => {
+    if (!filesReviewed.includes(filePath)) filesReviewed.push(filePath);
+  };
   let vlmCalls = 0;
-  let vlmResponded = false;
-  let deterministicPassed = false;
-  let renderFailed = false;
-  let skippedNoOffice = false;
   let aborted = false;
   const turnBudget = ARTIFACT_RENDER_REVIEW.MAX_VLM_CALLS_PER_TURN;
   const deliveryBudget = ARTIFACT_RENDER_REVIEW.MAX_VLM_CALLS_PER_DELIVERY;
-
   const remainingTurn = (): number => Math.max(0, turnBudget - priorCalls - vlmCalls);
   const remainingDelivery = (): number => Math.max(0, deliveryBudget - vlmCalls);
 
   // Phase 1: Deterministic structural / geometric / DOM / pixel checks FIRST.
-  // These catch real defects (NEO-069, NEO-085, NEO-059, NEO-075, NEO-011/012,
-  // NEO-013, NEO-073) even when LibreOffice or VLM is unavailable.
-  for (const filePath of existingFiles) {
+  for (const { filePath, canonicalPath } of authorizedFiles) {
     if (abortSignal?.aborted) {
       aborted = true;
-      break;
+      setFileResult(filePath, 'skipped', 'aborted');
+      continue;
     }
     const ext = extensionOf(filePath);
-    if (ext === 'xlsx') {
-      issues.push(...await checkXlsx(filePath));
-    } else if (ext === 'pptx') {
-      issues.push(...await checkPptx(filePath));
+    if (ext === 'xlsx' || ext === 'pptx') {
+      const docIssues = normalizeIssueFile(
+        await (ext === 'xlsx' ? checkXlsx(canonicalPath) : checkPptx(canonicalPath)),
+        filePath,
+      );
+      issues.push(...docIssues);
+      if (needsRevision(docIssues)) { recordReviewed(filePath); setFileResult(filePath, 'failed'); }
     } else if (HTML_EXTENSIONS.has(ext)) {
-      const htmlRes = await checkHtml(filePath);
-      issues.push(...htmlRes.issues);
-      if (htmlRes.browserChecked) {
-        filesReviewed.push(filePath);
-        if (!needsRevision(htmlRes.issues)) deterministicPassed = true;
-      } else if (!needsRevision(htmlRes.issues)) {
-        renderFailed = true;
-      }
+      const htmlRes = await checkHtml(canonicalPath);
+      const htmlIssues = normalizeIssueFile(htmlRes.issues, filePath);
+      issues.push(...htmlIssues);
+      if (needsRevision(htmlIssues)) { recordReviewed(filePath); setFileResult(filePath, 'failed'); }
+      else if (htmlRes.browserChecked) { recordReviewed(filePath); setFileResult(filePath, 'passed'); }
+      else setFileResult(filePath, 'skipped', 'skipped_render_failed');
     } else if (RASTER_IMAGE_EXTENSIONS.has(ext)) {
-      const sourceRef = hints.sourceReferenceImages?.find((ref) => ref !== filePath);
-      const imgRes = await checkImage(filePath, {
+      const sourceRef = hints.sourceReferenceImages?.find((ref) => ref !== canonicalPath);
+      const imgRes = await checkImage(canonicalPath, {
         requireTransparency: hints.requireTransparency,
         sourceReferencePath: sourceRef,
         signal: abortSignal,
       });
-      issues.push(...imgRes.issues);
+      const imgIssues = normalizeIssueFile(imgRes.issues, filePath);
+      issues.push(...imgIssues);
+      if (needsRevision(imgIssues)) { recordReviewed(filePath); setFileResult(filePath, 'failed'); }
     } else if (VIDEO_EXTENSIONS.has(ext)) {
-      const vidRes = await checkVideo(filePath, { signal: abortSignal });
-      issues.push(...vidRes.issues);
-      if (vidRes.metadata) {
-        videoDurations.set(filePath, vidRes.metadata.durationSec);
-      }
-      if (vidRes.framesSampled > 0 && !needsRevision(vidRes.issues)) {
-        filesReviewed.push(filePath);
-        deterministicPassed = true;
-      } else if (vidRes.skippedReason && !needsRevision(vidRes.issues)) {
-        renderFailed = true;
-      }
+      const vidRes = await checkVideo(canonicalPath, { signal: abortSignal });
+      const vidIssues = normalizeIssueFile(vidRes.issues, filePath);
+      issues.push(...vidIssues);
+      if (vidRes.metadata) videoDurations.set(filePath, vidRes.metadata.durationSec);
+      if (needsRevision(vidIssues)) { recordReviewed(filePath); setFileResult(filePath, 'failed'); }
+      else if (vidRes.framesSampled > 0) { recordReviewed(filePath); setFileResult(filePath, 'passed'); }
+      else setFileResult(filePath, 'skipped', 'skipped_render_failed');
     }
   }
 
-  // If deterministic checks already found blocking issues, return failed immediately
-  // so bounded auto-repair runs even without LibreOffice/VLM (zero wasted VLM calls).
   if (needsRevision(issues)) {
-    for (const f of existingFiles) {
-      if (!filesReviewed.includes(f)) filesReviewed.push(f);
+    for (const { filePath } of authorizedFiles) {
+      recordReviewed(filePath);
+      if (!fileResultsMap.has(filePath)) setFileResult(filePath, 'skipped', 'skipped_no_vlm');
     }
-    return stampOf('failed', issues, filesReviewed, priorCalls);
+    return stampOf('failed', issues, filesReviewed, priorCalls, orderedFileResults());
   }
 
   // Phase 2: Optional rasterize + VLM visual review for office/pdf/image/video files.
-  const officeFiles = existingFiles.filter((f) => OFFICE_RENDERABLE.has(extensionOf(f)));
-  const needsLibreOffice = officeFiles.some((f) => extensionOf(f) !== 'pdf');
+  const officeFiles = authorizedFiles.filter(({ filePath }) => OFFICE_RENDERABLE.has(extensionOf(filePath)));
+  const needsLibreOffice = officeFiles.some(({ filePath }) => extensionOf(filePath) !== 'pdf');
   const hasLibreOffice = !needsLibreOffice || libreOfficeAvailable();
   if (needsLibreOffice && !hasLibreOffice) {
     logger.warn('LibreOffice not available, skipping office visual review');
-    skippedNoOffice = true;
   }
 
-  const runVlmOnImage = async (filePath: string, imagePath: string, pageNumber: number, kind: string): Promise<boolean> => {
-    if (abortSignal?.aborted) {
-      aborted = true;
-      return false;
+  type VlmCallOutcome = 'responded' | 'empty_or_unparsed' | 'budget_exhausted' | 'aborted' | 'blocked_boundary';
+
+  const runVlmOnImage = async (
+    filePath: string,
+    imagePath: string,
+    pageNumber: number,
+    kind: string,
+    allowedTempDirCanonical: string | null,
+  ): Promise<VlmCallOutcome> => {
+    if (abortSignal?.aborted) { aborted = true; return 'aborted'; }
+    const authorizedImagePath = authorizeVlmImagePath(imagePath, ownership.canonicalWorkRoot, allowedTempDirCanonical);
+    if (!authorizedImagePath) {
+      logger.warn('VLM call blocked: image path failed workspace/temp boundary check', { filePath, imagePath });
+      return 'blocked_boundary';
     }
-    if (remainingTurn() <= 0 || remainingDelivery() <= 0) return false;
+    if (remainingTurn() <= 0 || remainingDelivery() <= 0) return 'budget_exhausted';
     vlmCalls += 1;
     const response = abortSignal
-      ? await Promise.race([
-        vlm(pageReviewPrompt(pageNumber, kind), imagePath),
-        waitForAbort(abortSignal),
-      ])
-      : await vlm(pageReviewPrompt(pageNumber, kind), imagePath);
-    if (!response.trim()) return true;
+      ? await Promise.race([vlm(pageReviewPrompt(pageNumber, kind), authorizedImagePath), waitForAbort(abortSignal)])
+      : await vlm(pageReviewPrompt(pageNumber, kind), authorizedImagePath);
+    if (!response.trim()) return 'empty_or_unparsed';
     const parsed = parsePageReview(response);
-    if (!parsed.parsed) return true;
-    vlmResponded = true;
-    for (const issue of parsed.issues) {
-      issues.push({ ...issue, file: filePath, page: pageNumber });
-    }
-    return true;
+    if (!parsed.parsed) return 'empty_or_unparsed';
+    for (const issue of parsed.issues) issues.push({ ...issue, file: filePath, page: pageNumber });
+    return 'responded';
   };
 
-  fileLoop: for (const filePath of existingFiles) {
-    if (abortSignal?.aborted) {
-      aborted = true;
-      break;
-    }
+  let stopPhase2 = false;
+  for (const { filePath, canonicalPath } of authorizedFiles) {
     const ext = extensionOf(filePath);
     if (HTML_EXTENSIONS.has(ext)) continue;
 
+    if (stopPhase2 || abortSignal?.aborted) {
+      if (abortSignal?.aborted) aborted = true;
+      if (!fileResultsMap.has(filePath)) setFileResult(filePath, 'skipped', aborted ? 'aborted' : 'budget_exhausted');
+      continue;
+    }
+
     if (OFFICE_RENDERABLE.has(ext)) {
-      if (ext !== 'pdf' && !hasLibreOffice) continue;
+      if (ext !== 'pdf' && !hasLibreOffice) {
+        setFileResult(filePath, 'skipped', 'skipped_no_libreoffice');
+        continue;
+      }
       const screenshotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-render-review-'));
+      const canonicalScreenshotDir = canonicalizeExistingDir(screenshotDir);
+      let fileVlmResponded = false;
+      let fileBlockedBoundary = false;
+      let fileRenderFailed = false;
+      let fileAborted = false;
+      const issueCountBefore = issues.length;
       try {
-        const pages = await rasterize(filePath, screenshotDir, abortSignal);
-        if (!filesReviewed.includes(filePath)) filesReviewed.push(filePath);
-        for (let index = 0; index < pages.length; index += 1) {
-          const keepGoing = await runVlmOnImage(filePath, pages[index], index + 1, ext);
-          if (!keepGoing) break fileLoop;
+        const pages = await rasterize(deps.rasterize ? filePath : canonicalPath, screenshotDir, abortSignal);
+        if (pages.length === 0) {
+          fileRenderFailed = true;
+        } else {
+          recordReviewed(filePath);
+          for (let index = 0; index < pages.length; index += 1) {
+            const outcome = await runVlmOnImage(filePath, pages[index], index + 1, ext, canonicalScreenshotDir);
+            if (outcome === 'responded') fileVlmResponded = true;
+            else if (outcome === 'blocked_boundary') { fileBlockedBoundary = true; break; }
+            else if (outcome === 'aborted') { fileAborted = true; stopPhase2 = true; break; }
+            else if (outcome === 'budget_exhausted') { stopPhase2 = true; break; }
+          }
         }
       } catch (error: unknown) {
-        if (isAbortError(error) || abortSignal?.aborted) {
-          aborted = true;
-          break;
+        if (isAbortError(error) || abortSignal?.aborted) { aborted = true; fileAborted = true; stopPhase2 = true; }
+        else {
+          logger.warn(`visual review rasterize failed: ${error instanceof Error ? error.message : String(error)}`);
+          fileRenderFailed = true;
         }
-        const message = error instanceof Error ? error.message : String(error);
-        logger.warn(`visual review rasterize failed: ${message}`);
-        renderFailed = true;
       } finally {
         fs.rmSync(screenshotDir, { recursive: true, force: true });
       }
+      if (needsRevision(issues.slice(issueCountBefore))) setFileResult(filePath, 'failed');
+      else if (fileBlockedBoundary) setFileResult(filePath, 'skipped', 'skipped_boundary');
+      else if (fileRenderFailed) setFileResult(filePath, 'skipped', 'skipped_render_failed');
+      else if (fileVlmResponded) setFileResult(filePath, 'passed');
+      else setFileResult(filePath, 'skipped', fileAborted ? 'aborted' : 'skipped_no_vlm');
     } else if (RASTER_IMAGE_EXTENSIONS.has(ext)) {
+      const issueCountBefore = issues.length;
+      let outcome: VlmCallOutcome;
       try {
-        if (!filesReviewed.includes(filePath)) filesReviewed.push(filePath);
-        await runVlmOnImage(filePath, filePath, 1, ext);
+        recordReviewed(filePath);
+        outcome = await runVlmOnImage(filePath, canonicalPath, 1, ext, null);
       } catch (error: unknown) {
-        if (isAbortError(error) || abortSignal?.aborted) {
-          aborted = true;
-          break;
+        if (isAbortError(error) || abortSignal?.aborted) { aborted = true; outcome = 'aborted'; stopPhase2 = true; }
+        else {
+          logger.warn(`image visual review failed: ${error instanceof Error ? error.message : String(error)}`);
+          outcome = 'empty_or_unparsed';
         }
-        const message = error instanceof Error ? error.message : String(error);
-        logger.warn(`image visual review failed: ${message}`);
       }
+      if (needsRevision(issues.slice(issueCountBefore))) setFileResult(filePath, 'failed');
+      else if (outcome === 'responded') setFileResult(filePath, 'passed');
+      else if (outcome === 'blocked_boundary') setFileResult(filePath, 'skipped', 'skipped_boundary');
+      else if (outcome === 'aborted') { setFileResult(filePath, 'skipped', 'aborted'); stopPhase2 = true; }
+      else if (outcome === 'budget_exhausted') { setFileResult(filePath, 'skipped', 'budget_exhausted'); stopPhase2 = true; }
+      else setFileResult(filePath, 'skipped', 'skipped_no_vlm');
     } else if (VIDEO_EXTENSIONS.has(ext)) {
+      if (fileResultsMap.get(filePath)?.status !== 'passed') continue;
       const duration = videoDurations.get(filePath) ?? 0;
       if (duration <= 0 || remainingTurn() <= 0 || remainingDelivery() <= 0) continue;
       const frameDir = fs.mkdtempSync(path.join(os.tmpdir(), 'video-render-review-'));
+      const canonicalFrameDir = canonicalizeExistingDir(frameDir);
+      const issueCountBefore = issues.length;
       try {
-        const frames = await extractVideoFrames(filePath, frameDir, duration, abortSignal);
+        const frames = await extractVideoFrames(canonicalPath, frameDir, duration, abortSignal);
         for (let index = 0; index < frames.length; index += 1) {
-          const keepGoing = await runVlmOnImage(filePath, frames[index], index + 1, ext);
-          if (!keepGoing) break fileLoop;
+          const outcome = await runVlmOnImage(filePath, frames[index], index + 1, ext, canonicalFrameDir);
+          if (outcome === 'aborted' || outcome === 'budget_exhausted') { stopPhase2 = true; break; }
+          if (outcome === 'blocked_boundary') { setFileResult(filePath, 'skipped', 'skipped_boundary'); break; }
         }
       } catch (error: unknown) {
-        if (isAbortError(error) || abortSignal?.aborted) {
-          aborted = true;
-          break;
-        }
-        const message = error instanceof Error ? error.message : String(error);
-        logger.warn(`video keyframe visual review failed: ${message}`);
+        if (isAbortError(error) || abortSignal?.aborted) { aborted = true; stopPhase2 = true; }
+        else logger.warn(`video keyframe visual review failed: ${error instanceof Error ? error.message : String(error)}`);
       } finally {
         fs.rmSync(frameDir, { recursive: true, force: true });
       }
+      if (needsRevision(issues.slice(issueCountBefore))) setFileResult(filePath, 'failed');
     }
-    if (remainingTurn() <= 0 || remainingDelivery() <= 0) break;
+
+    if (remainingTurn() <= 0 || remainingDelivery() <= 0) stopPhase2 = true;
   }
 
   const used = priorCalls + vlmCalls;
-  if (needsRevision(issues)) {
-    return stampOf('failed', issues, filesReviewed, used);
+  const fileResults = orderedFileResults();
+
+  // Aggregate status across ALL required files (I6):
+  // any failed -> 'failed'; any skipped -> NEVER 'passed'; all passed -> 'passed'.
+  if (needsRevision(issues) || fileResults.some((entry) => entry.status === 'failed')) {
+    return stampOf('failed', issues, filesReviewed, used, fileResults);
   }
-  if (skippedNoOffice && !vlmResponded && !deterministicPassed) {
-    return stampOf('skipped_no_libreoffice', [], filesReviewed, used);
+  const skippedEntries = fileResults.filter((entry) => entry.status === 'skipped');
+  if (skippedEntries.length > 0) {
+    const aggregateStatus = resolveAggregateSkipStatus(skippedEntries);
+    if (aggregateStatus === 'skipped_no_vlm') {
+      logger.warn('One or more deliverables skipped VLM verification, refusing passed status', {
+        skippedFiles: skippedEntries.map((entry) => entry.file),
+      });
+    }
+    return stampOf(aggregateStatus, issues, filesReviewed, used, fileResults);
   }
-  if (aborted && !vlmResponded && !deterministicPassed) {
-    return stampOf(renderFailed ? 'skipped_render_failed' : 'skipped_no_vlm', [], filesReviewed, used);
-  }
-  if (renderFailed && !vlmResponded && !deterministicPassed) {
-    return stampOf('skipped_render_failed', [], filesReviewed, used);
-  }
-  if (filesReviewed.length > 0 && vlmCalls > 0 && !vlmResponded && !deterministicPassed) {
-    logger.warn('VLM returned empty responses, skipping visual verification');
-    return stampOf('skipped_no_vlm', issues, filesReviewed, used);
-  }
-  return stampOf('passed', issues, filesReviewed, used);
+  return stampOf('passed', issues, filesReviewed, used, fileResults);
 }
 
 function buildVisualRepairPrompt(issues: readonly ArtifactRenderIssue[]): string {
@@ -643,7 +943,12 @@ async function runArtifactRenderReviewGate(input: {
     ? input.abortSignal
     : input.deps?.abortSignal;
   const hints = extractUserIntentHints(input.messages, input.workingDirectory);
-  const stamp = await reviewRenderableDeliverables(files, {
+  const ownership = collectCurrentTurnOwnership({
+    workingDirectory: input.workingDirectory,
+    messages: input.messages,
+    nudgeManager: input.nudgeManager,
+  });
+  const stamp = await reviewRenderableDeliverables(files, ownership, {
     ...input.deps,
     abortSignal,
     vlmCallsUsed: priorCalls,

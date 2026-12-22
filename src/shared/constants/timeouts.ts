@@ -917,3 +917,13 @@ export const BROWSER_HOST_TIMEOUTS = {
   cancelGrace: 2_000,
   terminateGrace: 1_000,
 } as const;
+
+/** HTML 响应式与运行态质量检查超时预算 */
+export const HTML_QUALITY_CHECK_TIMEOUTS = {
+  /** 单次 HTML 质量检查默认总预算 (ms) */
+  TOTAL_MS: 12_000,
+  /** 单次 page.goto 导航超时上限 (ms) */
+  NAVIGATION_MAX_MS: 6_000,
+  /** 单次 page.evaluate 探针执行的宿主截止上限 (ms) */
+  EVALUATE_MAX_MS: 5_000,
+} as const;

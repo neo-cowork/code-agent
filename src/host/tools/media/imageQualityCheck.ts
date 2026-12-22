@@ -47,6 +47,7 @@ export interface ImageQualityCheckOptions {
 export interface ImageQualityCheckResult {
   issues: ImageQualityIssue[];
   info?: ImageHeaderInfo;
+  skippedReason?: string;
 }
 
 interface ImageRegionConsistencyResult {
@@ -197,14 +198,42 @@ export function inspectImageHeader(buf: Buffer): ImageHeaderInfo {
   return { actualFormat: 'unknown', width: 0, height: 0, hasAlphaChannel: false };
 }
 
+type DecodeImageResult =
+  | { status: 'ok'; rgba: Buffer }
+  | { status: 'unavailable' }
+  | { status: 'aborted' }
+  | { status: 'failed'; reason: string };
+
+function hasCompletePngStructure(buf: Buffer): boolean {
+  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIG)) return false;
+  let offset = 8;
+  let sawIhdr = false;
+  let sawIdat = false;
+  let sawIend = false;
+  while (offset + 12 <= buf.length) {
+    const len = buf.readUInt32BE(offset);
+    if (len > buf.length - offset - 12) return false;
+    const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+    if (type === 'IHDR') sawIhdr = true;
+    else if (type === 'IDAT') sawIdat = true;
+    else if (type === 'IEND') {
+      sawIend = true;
+      break;
+    }
+    offset += 12 + len;
+  }
+  return sawIhdr && sawIdat && sawIend;
+}
+
 async function decodeImageRgba(
   filePath: string,
   width: number,
   height: number,
   signal?: AbortSignal,
-): Promise<Buffer | null> {
+): Promise<DecodeImageResult> {
+  if (signal?.aborted) return { status: 'aborted' };
   const ffmpeg = whichBinary('ffmpeg');
-  if (!ffmpeg) return null;
+  if (!ffmpeg) return { status: 'unavailable' };
   try {
     const out = await execFileBuffer(
       ffmpeg,
@@ -221,9 +250,17 @@ async function decodeImageRgba(
       signal,
     );
     const expected = width * height * 4;
-    return out.length >= expected ? out.subarray(0, expected) : null;
-  } catch {
-    return null;
+    if (out.length < expected) {
+      return {
+        status: 'failed',
+        reason: `decoded RGBA frame truncated (${out.length}/${expected} bytes)`,
+      };
+    }
+    return { status: 'ok', rgba: out.subarray(0, expected) };
+  } catch (err: unknown) {
+    if (signal?.aborted) return { status: 'aborted' };
+    const reason = err instanceof Error ? err.message : String(err);
+    return { status: 'failed', reason };
   }
 }
 
@@ -286,9 +323,9 @@ export async function compareImageRegionConsistency(
     });
   }
 
-  const srcRgba = await decodeImageRgba(sourcePath, DECODE_W, DECODE_H, signal);
-  const dstRgba = await decodeImageRgba(editedPath, DECODE_W, DECODE_H, signal);
-  if (!srcRgba || !dstRgba) {
+  const srcDecode = await decodeImageRgba(sourcePath, DECODE_W, DECODE_H, signal);
+  const dstDecode = await decodeImageRgba(editedPath, DECODE_W, DECODE_H, signal);
+  if (srcDecode.status !== 'ok' || dstDecode.status !== 'ok') {
     return {
       dimensionsMatch,
       overallMad: 0,
@@ -297,6 +334,8 @@ export async function compareImageRegionConsistency(
       issues,
     };
   }
+  const srcRgba = srcDecode.rgba;
+  const dstRgba = dstDecode.rgba;
 
   let totalDiff = 0;
   let channels = 0;
@@ -430,6 +469,17 @@ export async function inspectImageQuality(
     return { issues, info };
   }
 
+  if (info.actualFormat === 'png' && !hasCompletePngStructure(buf)) {
+    issues.push({
+      file: filePath,
+      page: 1,
+      kind: 'other',
+      severity: 'high',
+      description: 'PNG 图片文件结构不完整或已截断（corrupt_or_unreadable_image：缺少有效 IDAT/IEND 数据块）',
+    });
+    return { issues, info };
+  }
+
   if (options.requireTransparency && !info.hasAlphaChannel) {
     issues.push({
       file: filePath,
@@ -440,24 +490,47 @@ export async function inspectImageQuality(
     });
   }
 
-  const rgba = await decodeImageRgba(filePath, DECODE_W, DECODE_H, options.signal);
-  if (rgba) {
+  let skippedReason: string | undefined;
+  const decoded = await decodeImageRgba(filePath, DECODE_W, DECODE_H, options.signal);
+  if (decoded.status === 'failed') {
+    issues.push({
+      file: filePath,
+      page: 1,
+      kind: 'other',
+      severity: 'high',
+      description: `图片解码失败（corrupt_or_unreadable_image）：${decoded.reason.slice(0, 140)}`,
+    });
+    return { issues, info };
+  }
+  if (decoded.status === 'unavailable') {
+    skippedReason = 'ffmpeg_unavailable';
+  }
+  if (decoded.status === 'ok') {
+    const { rgba } = decoded;
     let minLuma = 255;
     let maxLuma = 0;
-    let transparentPixels = 0;
+    let minAlpha = 255;
+    let maxAlpha = 0;
+    let fullyTransparentPixels = 0;
+    let semiTransparentPixels = 0;
     const totalPixels = DECODE_W * DECODE_H;
 
     for (let i = 0; i + 3 < rgba.length; i += 4) {
       const a = rgba[i + 3];
-      if (a < 250) transparentPixels += 1;
-      if (a > 10) {
+      if (a < minAlpha) minAlpha = a;
+      if (a > maxAlpha) maxAlpha = a;
+      if (a === 0) {
+        fullyTransparentPixels += 1;
+      } else {
+        if (a < 255) semiTransparentPixels += 1;
         const luma = (rgba[i] * 77 + rgba[i + 1] * 150 + rgba[i + 2] * 29) >> 8;
         if (luma < minLuma) minLuma = luma;
         if (luma > maxLuma) maxLuma = luma;
       }
     }
 
-    if (transparentPixels === totalPixels) {
+    const hasAnyTransparency = fullyTransparentPixels > 0 || semiTransparentPixels > 0;
+    if (fullyTransparentPixels === totalPixels) {
       issues.push({
         file: filePath,
         page: 1,
@@ -465,7 +538,7 @@ export async function inspectImageQuality(
         severity: 'high',
         description: '图片全部像素完全透明，没有可见主体内容',
       });
-    } else if (maxLuma - minLuma < 8 && transparentPixels === 0) {
+    } else if (maxLuma - minLuma < 8 && fullyTransparentPixels === 0 && maxAlpha - minAlpha < 8) {
       issues.push({
         file: filePath,
         page: 1,
@@ -473,7 +546,7 @@ export async function inspectImageQuality(
         severity: 'high',
         description: '图片整体为纯色空白（亮度极差 < 8），未绘制有效画面',
       });
-    } else if (options.requireTransparency && info.hasAlphaChannel && transparentPixels === 0) {
+    } else if (options.requireTransparency && info.hasAlphaChannel && !hasAnyTransparency) {
       issues.push({
         file: filePath,
         page: 1,
@@ -495,5 +568,5 @@ export async function inspectImageQuality(
     }
   }
 
-  return { issues, info };
+  return skippedReason ? { issues, info, skippedReason } : { issues, info };
 }

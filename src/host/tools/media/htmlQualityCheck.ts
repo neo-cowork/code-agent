@@ -13,6 +13,7 @@
 
 import * as fs from 'fs';
 import { pathToFileURL } from 'url';
+import { HTML_QUALITY_CHECK_TIMEOUTS } from '../../../shared/constants/timeouts';
 import { openArtifactPage, type ArtifactPageSession } from '../../agent/runtime/browser/artifactPage';
 
 type HtmlQualityIssueKind =
@@ -43,12 +44,132 @@ export interface HtmlQualityCheckResult {
   skippedReason?: string;
 }
 
-const DEFAULT_HTML_QUALITY_TIMEOUT_MS = 12_000;
-
 const CHECK_VIEWPORTS = [
   { name: 'mobile-390', width: 390, height: 844 },
   { name: 'desktop-1280', width: 1280, height: 720 },
 ] as const;
+
+function skipQuotedTagEnd(html: string, startIndex: number): number {
+  let quote: '"' | "'" | null = null;
+  for (let i = startIndex; i < html.length; i += 1) {
+    const ch = html[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Structural HTML closure check: scans comments, rawtext elements (<script>/<style>),
+ * and tags so trailing comments/whitespace after a real `</html>` do not false-positive
+ * as truncation, while `</html>` hidden inside a comment/script or an unclosed tag/comment
+ * is still caught as truncated.
+ */
+function hasStructuralHtmlClosure(html: string): boolean {
+  let i = 0;
+  const len = html.length;
+  let closedHtmlAt = -1;
+
+  while (i < len) {
+    if (html.startsWith('<!--', i)) {
+      const end = html.indexOf('-->', i + 4);
+      if (end < 0) return false;
+      i = end + 3;
+      continue;
+    }
+
+    if (html[i] !== '<') {
+      if (closedHtmlAt >= 0 && /\S/.test(html[i])) {
+        return false;
+      }
+      i += 1;
+      continue;
+    }
+
+    // After </html>, only whitespace and HTML comments are valid trailing tokens.
+    if (closedHtmlAt >= 0) {
+      return false;
+    }
+
+    // Declarations (<!DOCTYPE ...>, <![CDATA[...]]>) or processing instructions (<?...?>)
+    if (html[i + 1] === '!' || html[i + 1] === '?') {
+      const end = html.indexOf('>', i + 2);
+      if (end < 0) return false;
+      i = end + 1;
+      continue;
+    }
+
+    const closingMatch = html.slice(i).match(/^<\/([a-zA-Z][\w:-]*)\s*>/);
+    if (closingMatch) {
+      const tagName = closingMatch[1].toLowerCase();
+      i += closingMatch[0].length;
+      if (tagName === 'html') {
+        closedHtmlAt = i;
+      }
+      continue;
+    }
+
+    const openMatch = html.slice(i).match(/^<([a-zA-Z][\w:-]*)(?=[\s/>]|$)/);
+    if (openMatch) {
+      const tagName = openMatch[1].toLowerCase();
+      const tagEnd = skipQuotedTagEnd(html, i + openMatch[0].length);
+      if (tagEnd < 0) return false;
+      const selfClosing = html[tagEnd - 2] === '/';
+      i = tagEnd;
+
+      if (!selfClosing && (tagName === 'script' || tagName === 'style')) {
+        const closeRe = new RegExp(`<\\/${tagName}\\s*>`, 'i');
+        const rest = html.slice(i);
+        const rawClose = closeRe.exec(rest);
+        if (!rawClose) return false;
+        i += rawClose.index + rawClose[0].length;
+      }
+      continue;
+    }
+
+    // Bare '<' in text (e.g. "a < b")
+    i += 1;
+  }
+
+  return closedHtmlAt >= 0;
+}
+
+function remainingHostBudgetMs(deadlineMs: number, capMs: number, stepLabel: string): number {
+  const remaining = deadlineMs - Date.now();
+  if (remaining <= 0) {
+    throw new Error(`HTML quality check host deadline exceeded before ${stepLabel}`);
+  }
+  return Math.min(remaining, capMs);
+}
+
+async function runWithHostDeadline<T>(
+  operation: Promise<T>,
+  deadlineMs: number,
+  capMs: number,
+  stepLabel: string,
+): Promise<T> {
+  const budgetMs = remainingHostBudgetMs(deadlineMs, capMs, stepLabel);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`HTML quality check timed out during ${stepLabel} (${budgetMs}ms)`));
+        }, budgetMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 function runStaticHtmlChecks(filePath: string, html: string): HtmlQualityIssue[] {
   const issues: HtmlQualityIssue[] = [];
@@ -64,13 +185,13 @@ function runStaticHtmlChecks(filePath: string, html: string): HtmlQualityIssue[]
     return issues;
   }
 
-  if (!/<\/html>\s*$/i.test(trimmed)) {
+  if (!hasStructuralHtmlClosure(html)) {
     issues.push({
       file: filePath,
       page: 1,
       kind: 'overflow',
       severity: 'high',
-      description: 'HTML 文件未完整闭合（缺少末尾 </html>），可能发生生成截断',
+      description: 'HTML 文件未完整闭合（缺少合法闭合的 </html> 或存在未闭合标签/注释），可能发生生成截断',
     });
   }
 
@@ -126,7 +247,8 @@ export async function inspectHtmlQuality(
     return { issues, browserChecked: false };
   }
 
-  const timeoutMs = options.timeoutMs ?? DEFAULT_HTML_QUALITY_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? HTML_QUALITY_CHECK_TIMEOUTS.TOTAL_MS;
+  const deadlineMs = Date.now() + timeoutMs;
   let session: ArtifactPageSession | null = null;
   try {
     const opened = await openArtifactPage();
@@ -147,9 +269,24 @@ export async function inspectHtmlQuality(
     const url = pathToFileURL(filePath).href;
 
     for (const vp of CHECK_VIEWPORTS) {
-      await page.setViewportSize({ width: vp.width, height: vp.height });
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.min(timeoutMs, 6000) });
-      await page.waitForTimeout(260);
+      await runWithHostDeadline(
+        page.setViewportSize({ width: vp.width, height: vp.height }),
+        deadlineMs,
+        HTML_QUALITY_CHECK_TIMEOUTS.NAVIGATION_MAX_MS,
+        `setViewportSize:${vp.name}`,
+      );
+      const navTimeout = remainingHostBudgetMs(
+        deadlineMs,
+        HTML_QUALITY_CHECK_TIMEOUTS.NAVIGATION_MAX_MS,
+        `goto:${vp.name}`,
+      );
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: navTimeout });
+      await runWithHostDeadline(
+        page.waitForTimeout(260),
+        deadlineMs,
+        HTML_QUALITY_CHECK_TIMEOUTS.EVALUATE_MAX_MS,
+        `settle:${vp.name}`,
+      );
 
       // IMPORTANT: Pass a plain JS string to page.evaluate so tsx/esbuild
       // keepNames never wraps nested arrows in `__name(...)`.
@@ -304,7 +441,12 @@ export async function inspectHtmlQuality(
         };
       })()`;
 
-      const report = await page.evaluate(viewportProbeScript) as {
+      const report = await runWithHostDeadline(
+        page.evaluate(viewportProbeScript),
+        deadlineMs,
+        HTML_QUALITY_CHECK_TIMEOUTS.EVALUATE_MAX_MS,
+        `evaluate:${vp.name}`,
+      ) as {
         vw: number;
         vh: number;
         scrollW: number;
@@ -365,9 +507,24 @@ export async function inspectHtmlQuality(
 
     // 4. Game-specific initial ready-screen & live HUD timer check (NEO-011 / NEO-012)
     if (options.checkGameRuntime !== false && looksLikeGameHtml(html)) {
-      await page.setViewportSize({ width: 1280, height: 720 });
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.min(timeoutMs, 6000) });
-      await page.waitForTimeout(200);
+      await runWithHostDeadline(
+        page.setViewportSize({ width: 1280, height: 720 }),
+        deadlineMs,
+        HTML_QUALITY_CHECK_TIMEOUTS.NAVIGATION_MAX_MS,
+        'setViewportSize:game',
+      );
+      const gameNavTimeout = remainingHostBudgetMs(
+        deadlineMs,
+        HTML_QUALITY_CHECK_TIMEOUTS.NAVIGATION_MAX_MS,
+        'goto:game',
+      );
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: gameNavTimeout });
+      await runWithHostDeadline(
+        page.waitForTimeout(200),
+        deadlineMs,
+        HTML_QUALITY_CHECK_TIMEOUTS.EVALUATE_MAX_MS,
+        'settle:game',
+      );
 
       const gameProbeScript = `(async () => {
         const isVis = (el) => {
@@ -429,7 +586,12 @@ export async function inspectHtmlQuality(
         return { prematureEndCopy, hudTimerFrozen, timerBefore, timerAfter };
       })()`;
 
-      const gameCheck = await page.evaluate(gameProbeScript) as {
+      const gameCheck = await runWithHostDeadline(
+        page.evaluate(gameProbeScript),
+        deadlineMs,
+        HTML_QUALITY_CHECK_TIMEOUTS.EVALUATE_MAX_MS,
+        'evaluate:game',
+      ) as {
         prematureEndCopy: string | null;
         hudTimerFrozen: boolean;
         timerBefore: string | null;
