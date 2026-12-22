@@ -63,6 +63,20 @@ export function knownSkillZipErrorMessage(
   return undefined;
 }
 
+function droppedZipFailure(error: string, t: Translations): string {
+  const known = knownSkillZipErrorMessage(error, t.settings.skills.main);
+  if (known) return known;
+  const copy = t.confirmPrompts;
+  if (error.includes('SKILL_CONTENT_SCAN_FAILED')) return copy.skillZipScanFailed;
+  if (error.includes('SKILL_ZIP_INVALID_SOURCE')) return copy.skillZipReadFailed;
+  if (error.includes('SKILL_ZIP_INVALID_SHAPE')) return copy.skillZipLayout;
+  if (/ENOSPC|disk full/i.test(error)) return copy.skillZipDiskFull;
+  if (/end of central directory|corrupted zip|invalid zip|encrypted zip|unsupported compression|not a zip/i.test(error)) {
+    return copy.skillZipRetry;
+  }
+  return copy.skillZipTryLater;
+}
+
 function isNotASkillPackError(error?: string): boolean {
   return unwrapSkillZipError(error).includes('SKILL_ZIP_MISSING_SKILL_MD');
 }
@@ -112,8 +126,7 @@ export async function divertDroppedSkillZips(
     const t = languages[useAppStore.getState().language];
     const copy = t.confirmPrompts;
     const showFailure = (error?: string) => {
-      const reason = knownSkillZipErrorMessage(error ?? '', t.settings.skills.main);
-      toast.error(args.failPrefix + (reason ?? copy.skillZipRetry));
+      toast.error(args.failPrefix + droppedZipFailure(error ?? '', t));
     };
     try {
       const confirmed = await requestConfirm({

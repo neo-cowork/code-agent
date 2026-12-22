@@ -126,6 +126,25 @@ describe('divertDroppedSkillZips', () => {
     expect(invokeSkillIPC).not.toHaveBeenCalled();
   });
 
+  it.each(['SKILL_CONTENT_SCAN_FAILED', 'SKILL_ZIP_INVALID_SOURCE', 'ENOSPC', 'HTTP 401', 'unexpected failure'])(
+    'does not blame the archive for unrelated failures (%s)',
+    async (error) => {
+      vi.mocked(requestConfirm).mockResolvedValue(true);
+      invokeSkillIPCOrThrow.mockResolvedValueOnce({ success: false, error });
+      const t = languages[useAppStore.getState().language];
+      await divertDroppedSkillZips([new File(['PK'], 'demo.zip')], {
+        successPrefix: t.slashSelect.skillZipInstalledPrefix,
+        failPrefix: t.slashSelect.skillZipInstallFailedPrefix,
+        confirmPrompt: t.slashSelect.skillZipInstallConfirm,
+      });
+      expect(toast.error).toHaveBeenCalledOnce();
+      const [message] = toast.error.mock.calls[0];
+      expect(message).toMatch(/^技能 ZIP 安装失败：.+|^Skill ZIP install failed: .+/);
+      expect(message).not.toContain(error);
+      expect(message).not.toMatch(/解压|unzip/i);
+    },
+  );
+
   it('fail-closed on a caution confirmation-required answer: error toast, no attachment, no mount', async () => {
     vi.mocked(requestConfirm).mockResolvedValue(true);
     // 拖拽路径没有确认面可弹：SKILL_CAUTION_CONFIRMATION_REQUIRED 按失败收口
