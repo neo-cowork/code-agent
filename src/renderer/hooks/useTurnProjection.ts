@@ -238,6 +238,7 @@ export function projectTurns(
     const receipt = message.metadata?.mailboxWait;
     return receipt && receipt.kind !== 'waiting' ? [receipt.id] : [];
   }));
+  const shownMailReplies = new Set<string>();
 
   for (const msg of messages) {
     if (isSkillStatusMessage(msg)) {
@@ -498,7 +499,13 @@ export function projectTurns(
     if (msg.role === 'user') {
       // NEO-087 防御：基于可信来源元数据、消息开头协议信封与历史 telemetryRecovered 委派关联识别内部调度消息，不误伤真实用户消息。
       const msgTurnSource = (msg as Message & { turnSource?: string }).turnSource;
-      if (isInternalBackgroundDispatchPrompt(msg.content, msg.metadata, {
+      // 宿主认领的回信也以 user 行 + relayedInput 落库（它驱动续做），但它是给用户看的回执，先于内部派单过滤投影。
+      const mailReplyId = mailboxWait?.kind === 'reply' && msg.metadata?.relayedInput?.source === 'mailbox-reply' ? mailboxWait.id : null;
+      if (mailReplyId) {
+        // 一次等待只认领一封回信；直播与重载各送一次时只留一张卡。
+        if (shownMailReplies.has(mailReplyId)) continue;
+        shownMailReplies.add(mailReplyId);
+      } else if (isInternalBackgroundDispatchPrompt(msg.content, msg.metadata, {
         messageId: msg.id,
         isMeta: msg.isMeta,
         turnSource: msgTurnSource,
