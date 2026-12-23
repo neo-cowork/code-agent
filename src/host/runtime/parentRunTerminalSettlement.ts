@@ -1,3 +1,4 @@
+import { cancelOwnedRun } from './cancelOwnedRun';
 import type { RunHandle } from './runContext';
 import type { RunEnvelope } from '../../shared/contract/durableRun';
 import { createLogger } from '../services/infra/logger';
@@ -19,7 +20,8 @@ export async function settleParentRunTerminal(envelope: RunEnvelope, getHandle: 
     for (const child of envelope.childRuns ?? []) {
       if (child.status !== 'running' && child.status !== 'waiting' && child.status !== 'paused') continue;
       if (!stopEverything && child.relation === 'agent' && guard.isDetachedWork(child.childRunId)) continue;
-      await getHandle(child.childRunId)?.cancel();
+      const handle = getHandle(child.childRunId);
+      if (handle) await cancelOwnedRun(handle, (await import('../task/TaskManager')).getTaskManager());
     }
     const scope = { sessionId: envelope.sessionId, runId: envelope.runId };
     if (stopEverything) {

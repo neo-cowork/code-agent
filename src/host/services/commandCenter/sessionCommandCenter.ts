@@ -204,6 +204,10 @@ function compactSummary(value: string | undefined, fallback: string): string {
 
 export class SessionCommandCenter {
   private readonly startedToolCallsByTask = new Map<string, Set<string>>();
+  // Queued tasks have no registry handle. Keep cancellations visible through both message writes.
+  private readonly unprojected = new Map<string, string>();
+  get pendingStopTasks(): ReadonlyMap<string, string> { return this.unprojected; }
+
   private readonly tasksBySession = new Map<string, Map<string, SessionCommandTask>>();
   private readonly ledgers = new Map<string, SessionTaskSlotLedger>();
   /** 在途工具调用的名字（`${taskId}:${toolCallId}` → 工具名）；tool_call_end 即删，只活在途调用。 */
@@ -248,7 +252,11 @@ export class SessionCommandCenter {
     dependencies: SessionCommandCenterDependencies = {},
   ) {
     this.manager = manager;
-    this.projectTerminalResult = dependencies.projectTerminalResult ?? projectTerminalResult;
+    const project = dependencies.projectTerminalResult ?? projectTerminalResult;
+    this.projectTerminalResult = async (task, status) => {
+      await project(task, status);
+      this.unprojected.delete(task.id);
+    };
     this.persistMemberInput = dependencies.persistMemberInput
       ?? ((sessionId, message) => getSessionManager().addMessageToSession(sessionId, message));
     this.wakeForegroundBrain = dependencies.wakeForegroundBrain ?? createForegroundWake();
@@ -327,6 +335,7 @@ export class SessionCommandCenter {
     };
     this.userRuleContexts.set(task, delegatedUserRuleContext);
     this.tasks(input.sessionId).set(id, task);
+    this.unprojected.set(id, task.sessionId);
     syncBackgroundTaskScreenshotPolicy(task);
     backgroundChildAdmitted(task);
     registerBackgroundRunGrantScope(task.sessionId, task.id, task.parentRunId);
@@ -960,6 +969,7 @@ export class SessionCommandCenter {
       : undefined;
     if (deletedBasenames?.length) task.deletedTargetBasenames = deletedBasenames;
     task.status = status;
+    if (status !== 'cancelled') this.unprojected.delete(task.id);
     task.detail = detail;
     task.summary = compactSummary(
       singleSentenceDeleteReceipt ?? cleaned.plainDetail,

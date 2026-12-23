@@ -3,12 +3,15 @@
 // ============================================================================
 // 背景：stop 意图停机原先走 60s 完整排空（daemonDrain），期间 run 不被取消，任务
 // 继续调工具、写文件（真机实测 54-63s）。stop 的产品语义是「真停」，所以停机第一步
-// 就对 registry 里每个 run 发 handle.cancel('user')（与停止按钮同一入口），再最多
+// 先按会话停止后台工作，再取消前台 run，最多
 // 等一个短宽限让 run 自己收口（orchestrator 的 finally 会 finalizeOrParkDurableRun
 // 并 unregister），再补一次空闲浏览器清理。未收口的留给后续 reap → park → 关库。
 // 非 stop 意图（none/background）不动任何 run，仍走原 60s 排空。
 // ============================================================================
 
+import { getBackgroundSubagentRegistry } from '../agent/backgroundSubagentRegistry';
+import { getSpawnGuard, isLiveRunningStatus } from '../agent/spawnGuard';
+import { cancelOwnedRun, type BackgroundRunOwner } from './cancelOwnedRun';
 import type { RunRegistry } from './runRegistry';
 import { WEB_DAEMON } from '../../shared/constants/webServer';
 import { getDaemonQuitIntent } from '../services/daemon/quitIntent';
@@ -24,6 +27,8 @@ export interface StopIntentShutdownCancelSummary {
 export async function cancelRunsOnStopIntentShutdown(
   registry: RunRegistry,
   opts: {
+    manager?: BackgroundRunOwner & { cancelSessionBackgroundWork(sessionId: string): Promise<void> };
+    center?: { pendingStopTasks: ReadonlyMap<string, string> };
     graceMs?: number;
     pollIntervalMs?: number;
     log?: (message: string) => void;
@@ -40,18 +45,38 @@ export async function cancelRunsOnStopIntentShutdown(
   const pollMs = opts.pollIntervalMs ?? WEB_DAEMON.POLL_INTERVAL_MS;
 
   const run = async (): Promise<void> => {
-    for (const handle of registry.list()) {
+    const deadline = Date.now() + graceMs;
+    const handles = registry.list();
+    const tasks = opts.center?.pendingStopTasks;
+    const sessions = new Set(handles.map(handle => handle.context.sessionId));
+    for (const id of tasks?.values() ?? []) sessions.add(id);
+    const settling = new Set<string>();
+    // Session Stop synchronously withdraws queued work and marks running tasks before abort.
+    if (opts.manager) {
+      for (const agent of getBackgroundSubagentRegistry().list()) {
+        if (agent.status === 'running' && agent.sessionId) sessions.add(agent.sessionId);
+      }
+      for (const agent of getSpawnGuard().list()) {
+        if (isLiveRunningStatus(agent.status) && agent.scope?.sessionId) sessions.add(agent.scope.sessionId);
+      }
+      for (const session of sessions) {
+        settling.add(session);
+        void opts.manager.cancelSessionBackgroundWork(session)
+          .catch(error => log(`[shutdown] background stop failed: ${String(error)}`))
+          .finally(() => settling.delete(session));
+      }
+    }
+    for (const handle of handles) {
       log(`[shutdown] stop-intent cancel: runId=${handle.context.runId}`);
       summary.cancelled += 1;
       // 不 await：cancel 的投递可能卡在目标上，宽限由下面的轮询统一封顶。
-      handle.cancel('user').catch((error) => {
+      cancelOwnedRun(handle, opts.manager).catch((error) => {
         log(`[shutdown] stop-intent cancel failed: runId=${handle.context.runId} error=${error instanceof Error ? error.message : String(error)}`);
       });
     }
 
-    const deadline = Date.now() + graceMs;
-    while (registry.size > 0 && Date.now() < deadline) {
-      await new Promise<void>((resolve) => setTimeout(resolve, pollMs).unref?.());
+    while ((registry.size || settling.size || tasks?.size) && Date.now() < deadline) {
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(pollMs, deadline - Date.now())).unref?.());
     }
     summary.remaining = registry.size;
     // shutdown 开头那次清理时 run 还占着浏览器（被跳过）；run 被取消后再清一次。
@@ -61,5 +86,7 @@ export async function cancelRunsOnStopIntentShutdown(
   // win32：stdin EOF 后 3s TerminateProcess，取消步骤绝不能吃穿关库预算（同 drainPendingOpsForShutdown）。
   if (opts.watchdogActive && opts.withCap) await opts.withCap(run(), 'stopIntent.cancel');
   else await run();
+  const pending = opts.center?.pendingStopTasks;
+  if (pending?.size) log(`[shutdown] stop-intent unsettled task ids: ${[...pending.keys()].join(',')}`);
   return summary;
 }

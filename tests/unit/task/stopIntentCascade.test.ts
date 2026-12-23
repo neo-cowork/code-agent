@@ -1,0 +1,110 @@
+import { rmSync } from 'node:fs';
+import { expect, it, vi } from 'vitest';
+import { settleParentRunTerminal } from '../../../src/host/runtime/parentRunTerminalSettlement';
+import { RunRegistry } from '../../../src/host/runtime/runRegistry';
+import { cancelRunsOnStopIntentShutdown } from '../../../src/host/runtime/stopIntentShutdownCancel';
+import { setDaemonQuitIntent } from '../../../src/host/services/daemon/quitIntent';
+import { getConfigService } from '../../../src/host/services/core/configService';
+import { getSessionTaskConcurrencyPool } from '../../../src/host/services/commandCenter/sessionTaskSlotLedger';
+import { getDatabase } from '../../../src/host/services/core/databaseService';
+import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
+import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
+import { getTaskManager } from '../../../src/host/task/TaskManager';
+import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
+
+vi.unmock('better-sqlite3');
+const dir = await vi.hoisted(async () => {
+  const root = (await import('node:fs')).mkdtempSync((await import('node:path')).join((await import('node:os')).tmpdir(), 'quit-cascade-'));
+  vi.stubEnv('CODE_AGENT_DATA_DIR', root);
+  vi.stubEnv('CODE_AGENT_HOME', root);
+  vi.stubEnv('CODE_AGENT_WEB_MODE', 'true');
+  return root;
+});
+const registry = new RunRegistry();
+const starts: string[] = [];
+vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
+  AgentOrchestrator: class {
+    sessionId = '';
+    finish!: () => void;
+    setSessionId(id: string) { this.sessionId = id; }
+    setWorkingDirectory() {}
+    setWorkspaceScopeAuthority() {}
+    setMessages() {}
+    setPlanningService() {}
+    getMessages() { return []; }
+    getPendingPermissionRequests() { return []; }
+    async sendMessage(_: string, _files: unknown, { runId }: { runId: string }) {
+      starts.push(runId);
+      const handle = registry.startAuxiliary({ runId, sessionId: this.sessionId, cwd: dir });
+      const done = new Promise<void>(resolve => { this.finish = resolve; });
+      await handle.attach(this);
+      await done;
+      registry.unregister(runId, handle);
+    }
+    async cancel() { this.finish(); }
+  },
+}));
+
+it('stop intent persists cancelled delegated work before returning and never starts queued work or a wake turn', async () => {
+  const db = getDatabase();
+  await db.initialize();
+  const manager = getTaskManager();
+  manager.initialize({ configService: getConfigService(), runRegistry: registry, onAgentEvent: () => undefined });
+  const center = new SessionCommandCenter(manager, { slotLedgerOptions: { perSessionLimit: 1 } });
+  const events: string[] = [];
+  manager.on('event', event => events.push(event.type));
+  try {
+    const { id: sessionId } = await getSessionManager().createSession({ modelConfig: { provider: 'test', model: 'test' } as never, workingDirectory: dir });
+    const spawn = async (key: string, target = sessionId) => {
+      const result = await center.spawn({
+        sessionId: target, title: key, shortName: key, laneKey: key, submissionKey: key, prompt: key, queueWhenFull: true,
+        workspaceScope: createWorkspaceScope('test', [{ sourceId: 'test', role: 'primary', access: 'read_write', path: dir }]),
+      });
+      if (result.outcome === 'requires_choice') throw new Error('admission');
+      return result.task;
+    };
+    const first = await spawn('summary');
+    await vi.waitFor(() => expect(starts).toEqual([first.id]));
+    const second = await spawn('review');
+    expect(second.status).toBe('queued');
+    const pool = getSessionTaskConcurrencyPool();
+    const held: string[] = [];
+    while (pool.hasCapacity()) {
+      const id = 'reserved-' + held.length;
+      pool.acquire(id);
+      held.push(id);
+    }
+    const other = await getSessionManager().createSession({ modelConfig: { provider: 'test', model: 'test' } as never, workingDirectory: dir });
+    const queuedOnly = await spawn('minutes', other.id);
+    expect(queuedOnly.status).toBe('queued');
+    for (const id of held) pool.release(id);
+    const fg = registry.start({ sessionId: 'foreground', cwd: dir });
+    const reasons: unknown[] = [];
+    await fg.attach({ cancel(reason) { reasons.push(reason); registry.unregister(fg.context.runId, fg); } });
+    setDaemonQuitIntent('stop');
+    await cancelRunsOnStopIntentShutdown(registry, { manager, center, pollIntervalMs: 5 });
+    expect(events).toContain('task_cancelled');
+    expect(events).not.toContain('task_completed');
+    expect(reasons).toEqual(['user']);
+    for (const { id, sessionId } of [first, second, queuedOnly]) {
+      expect(db.getMessageById(sessionId, `session-task-result-${id}`)?.metadata?.backgroundTaskResult?.status).toBe('cancelled');
+      expect(db.getMessageById(sessionId, `background-task-stopped-${id}`)?.metadata?.backgroundTaskStopped?.kind).toBe('cancelled');
+    }
+    expect(starts).toEqual([first.id]);
+    expect(events.filter(type => type === 'task_started')).toHaveLength(1);
+
+    const child = await spawn('parent cancellation');
+    await vi.waitFor(() => expect(starts).toContain(child.id));
+    await settleParentRunTerminal({
+      sessionId, runId: 'parent', status: 'cancelled',
+      childRuns: [{ childRunId: child.id, relation: 'agent', status: 'running' }],
+    } as Parameters<typeof settleParentRunTerminal>[0], id => registry.get(id));
+    await vi.waitFor(() => expect(center.list(sessionId).find(task => task.id === child.id)?.status).toBe('cancelled'));
+    expect(events).not.toContain('task_completed');
+  } finally {
+    center.dispose();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+    vi.unstubAllEnvs();
+  }
+});
