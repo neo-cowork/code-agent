@@ -70,6 +70,7 @@ import { aggregateTeamResults } from '../resultAggregator';
 import { isToolWriteReadonlyRole } from '../routingToolPolicy';
 import { checkRoleCapabilityForTask } from '../../routing/roleCapabilityGate';
 import { getSpawnGuard } from '../spawnGuard';
+import { FINDINGS_PROMPT } from '../teamSubmission';
 import { asksHelperToQuestionUser, helperCannotAskUser } from '../helperQuestionIntent';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
 import type { SubagentExecutionContext } from '../subagentExecutorTypes';
@@ -159,7 +160,7 @@ export async function executeSpawnAgent(
 
 // Execute multiple agents in parallel using the ParallelAgentCoordinator
 interface TeamCheckPlan {
-  division?: { sources: string[]; saveBrief: boolean };
+  division?: { sources: string[]; saveBrief: boolean; hidden: string[] };
   sources: (string | undefined)[];
   openBrief(text: string, onVerified?: (itemId: string) => void): boolean;
 }
@@ -380,13 +381,13 @@ async function executeParallelAgents(
       const reviewer = tasks[index];
       const author = tasks.find(t => t.id === reviewer.dependsOn?.[0]);
       if (!author) throw new Error(TEAM_CHECK_GRAPH_INVALID);
-      author.check = { kind: 'author', source };
+      author.check = { kind: 'author', source, hidden: checks.division?.hidden };
       reviewer.check = { kind: 'review', source, authorId: author.id };
       if (checks.division) {
         reviewer.check.additional = checks.division.sources.slice(1).map((label, i) => {
           const next = tasks.find(t => t.id === reviewer.dependsOn?.[i + 1]);
           if (!next) throw new Error(TEAM_CHECK_GRAPH_INVALID);
-          next.check = { kind: 'author', source: label };
+          next.check = { kind: 'author', source: label, hidden: checks.division?.hidden };
           return { source: label, authorId: next.id };
         });
       }
@@ -397,7 +398,7 @@ async function executeParallelAgents(
       const config = getPredefinedAgent(task.role);
       if (!config) throw new Error(TEAM_CHECK_GRAPH_INVALID);
       if (checks.division) task.division = checks.division.saveBrief ? 'library' : 'chat';
-      task.systemPrompt = String(getAgentPrompt(config));
+      task.systemPrompt = checks.division && task.check?.kind === 'author' ? FINDINGS_PROMPT : String(getAgentPrompt(config));
       task.tools = task.check?.kind === 'author' && (!checks.division || context.allowedToolNames?.includes('Read'))
         ? task.tools.filter(t => t === 'Read') : [];
       // No checked member writes the workspace. The lead's one write is the brief the host saves to the library.

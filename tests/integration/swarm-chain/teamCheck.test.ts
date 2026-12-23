@@ -386,6 +386,7 @@ import { handlers } from '../../../src/host/platform/ipcRegistry';
 import { getSwarmLaunchApprovalGate } from '../../../src/host/agent/swarmLaunchApproval';
 import { getParallelAgentCoordinatorRegistry } from '../../../src/host/agent/parallelAgentCoordinator';
 import { TEAM_CHECK_MEMBER_USD } from '../../../src/shared/constants/teamCheck';
+import * as hostUiLocale from '../../../src/host/config/hostUiLocale';
 
 const division = { goal: topic, lines: [0, 1], review: true, saveBrief: true };
 
@@ -597,6 +598,68 @@ it.each(['approve', 'trim', 'chat', 'return-both', 'return-second', 'overspend',
     console.info('reopened brief', JSON.stringify({ sessionId, run: target.runId, task: tasks.findIndex(t => t.id === page.brief?.taskId),
       item: page.brief?.itemId, content }));
   }
+});
+
+// What one investigator really sent in the 2026-12-23 Web run, before and after its reviewer returned it.
+const leakedFirst = `**简报 · rules.md 部分**
+
+- rules.md: "Trial sites excluded."
+
+证据与边界（独立复核结论，非原文）：
+- 该规则只给出"排除"这一动作，未给出排除后的处理方式，需由父级合并其他来源后判断。`;
+const leakedSecond = `rules.md: "Trial sites excluded." — 原文只给出"排除"这一动作，未定义"试验站点"的判定口径。
+rules.md: "Trial sites excluded." — 复核一致性：该唯一原句与上游 explore 输出的引用完全相同，未发现冲突；rules.md 中没有均值口径。`;
+
+it.each([
+  ['zh', 'returned'], ['en', 'returned'], ['zh', 'first'], ['zh', 'source'],
+] as const)('publishes findings, never the names members use for each other: %s %s', async (lang, mode) => {
+  vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue(lang);
+  if (mode === 'source') writeFileSync(join(workspace, 'rules.md'), 'Do not explore trial sites.\n');
+  const archive = vi.spyOn(getLibraryService(), 'archiveText');
+  const asked: string[] = [];
+  let rounds = 0;
+  vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async (input, tools) => {
+    const prompt = input.map(m => String(m.content)).join('\n');
+    let content: string;
+    if (tools.some(t => t.name === 'Read')) {
+      asked.push(prompt);
+      if (prompt.includes('label metrics.md')) content = 'metrics.md: "Median visits: 7. Mean unknown."';
+      else if (mode === 'source') content = 'rules.md: "Do not explore trial sites." — explore 在这里指实地走访。';
+      else content = mode === 'first' || rounds++ ? leakedSecond : leakedFirst;
+    } else if (prompt.includes('To publish this exact brief')) {
+      content = prompt.match(/reply only with: ([0-9a-f]{64})/)![1];
+    } else {
+      asked.push(prompt);
+      const bindings = JSON.parse(prompt.match(/echoing these bindings: (.+?)\. For/)![1]) as { source: string }[];
+      const sent = JSON.parse(prompt.slice(prompt.lastIndexOf('\n[\n'))) as { output: string }[];
+      content = JSON.stringify(bindings.map((binding, i) => {
+        const passed = i === 0 || mode !== 'returned' || rounds > 1;
+        return { ...binding, passed, evidence: passed
+          ? sent[i].output.split('\n').find(line => line.startsWith(binding.source + ':')) : '缺少逐条说明' };
+      }));
+    }
+    return { type: 'text', content, usage: { inputTokens: 100, outputTokens: 10 } };
+  });
+  expect(await launchTeamRecipe({ sessionId, plan: division })).toMatchObject({ ok: true });
+  await vi.waitFor(() => expect(messages.at(-1)?.role).toBe('assistant'), { timeout: 10000 });
+  const reply = String(messages.at(-1)?.content);
+  console.info('published findings', lang, mode, JSON.stringify(reply));
+  expect(archive).toHaveBeenCalledTimes(1);
+  expect(readFileSync(archive.mock.results[0].value.pathOrUri, 'utf8')).toBe(reply);
+  expect(reply).toContain('metrics.md: "Median visits: 7. Mean unknown."');
+  if (mode === 'source') {
+    expect(reply).toContain('rules.md: "Do not explore trial sites." — explore 在这里指实地走访。');
+    return;
+  }
+  expect(reply).not.toMatch(/explore|父级|简报 ·/i);
+  expect(reply).toContain('rules.md: "Trial sites excluded." — 原文只给出"排除"这一动作，未定义"试验站点"的判定口径。');
+  expect(reply).toContain('rules.md 中没有均值口径。');
+  // A member cannot repeat a name it was never given.
+  expect(asked).toHaveLength(mode === 'returned' ? 5 : 3);
+  for (const prompt of asked) expect(prompt).not.toMatch(/"role": "(explore|reviewer|plan)"/);
+  const investigators = asked.filter(prompt => prompt.includes('exact source label'));
+  expect(investigators).toHaveLength(mode === 'returned' ? 3 : 2);
+  for (const prompt of investigators) expect(prompt).not.toMatch(/explore|reviewer|父 agent|parent|swarm-agent/i);
 });
 
 async function clickRecoveredBrief(expected: string) {

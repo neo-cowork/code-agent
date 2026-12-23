@@ -4,6 +4,7 @@ import { AgentFailureCode } from '../../shared/contract/agentFailure';
 import { createLogger } from '../services/infra/logger';
 import type { AgentTask, AgentTaskResult } from './parallelAgentCoordinatorTypes';
 import { appendDependencyResultsToPrompt } from './parallelAgentDependencyPrompt';
+import { publishedFindings, visibleRole } from './teamSubmission';
 
 const logger = createLogger('TeamCheck');
 
@@ -16,6 +17,8 @@ type Review = Extract<NonNullable<AgentTask['check']>, { kind: 'review' }>;
 function targets(step: Review) {
   return [step, ...(step.additional ?? [])];
 }
+
+const named = (result: AgentTaskResult) => ({ ...result, role: visibleRole(result.role) });
 
 function submitted(task: AgentTask, results: Map<string, AgentTaskResult>) {
   if (task.check?.kind !== 'review') throw new Error('INVALID_TEAM_REVIEW');
@@ -53,11 +56,11 @@ export function checkPrompt(task: AgentTask, results: Map<string, AgentTaskResul
     if (entries.length > 1) return appendDependencyResultsToPrompt(task.task +
       '\nReturn only a JSON array in this order echoing these bindings: ' + JSON.stringify(entries.map(e => e.binding))
       + '. For each add passed (boolean) and evidence (exact quote including its source if passed, otherwise explain the omission).',
-    entries.map(e => e.author));
+    entries.map(e => named(e.author)));
     const [{ author, binding }] = entries;
     return appendDependencyResultsToPrompt(task.task + '\nCheck source attribution. Return only JSON echoing these fields: '
       + JSON.stringify(binding) + '. Add passed (boolean) and evidence (exact quote including the source if passed, otherwise explain the omission).',
-    [author]);
+    [named(author)]);
   }
   if (task.check?.kind === 'lead') {
     const output = assemble(task, results);
@@ -76,6 +79,12 @@ export function checkResult(task: AgentTask, result: AgentTaskResult, results: M
   if (!task.check) return;
   delete result.receipt;
   delete result.reviews;
+  // Before anything reads or stores it, including the drafts kept from a member that failed.
+  if (task.division && task.check.kind === 'author') {
+    const sent = result.output;
+    result.output = publishedFindings(sent, task.check.source, task.check.hidden ?? []);
+    if (result.output !== sent) logger.info('Kept only the findings of a submission', { taskId: task.id, sent: sent.length, kept: result.output.length });
+  }
   if (task.previous) {
     const previous = task.previous;
     result.cost = (result.cost ?? 0) + (previous.cost ?? 0);
@@ -165,8 +174,9 @@ export async function correctOnce(
     if (!author.previous || !receipt) throw new Error('INVALID_TEAM_RETURN');
     results.delete(author.id);
     const updated = await execute({ ...author, task: appendDependencyResultsToPrompt(
-      author.task + '\nRevise your submission once to address the review.',
-      [{ ...review, output: receipt.evidence }, author.previous],
+      author.task + '\nWrite the section again so that the note below no longer applies. The reader has seen neither the note nor the earlier text, so mention neither.',
+      [{ taskId: 'note', role: 'note', output: receipt.evidence },
+        { taskId: 'earlier-text', role: 'earlier-text', output: author.previous.output }],
     ) });
     if (!updated.success) failed = updated;
   }

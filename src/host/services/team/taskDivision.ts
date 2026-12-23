@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { divisionSources, taskDivision } from '@shared/contract/taskDivision';
 import { divisionCopy } from '@shared/i18n/taskDivision';
 import type { TeamRecipe } from '@shared/contract/teamRecipe';
+import { hiddenRoles } from '../../agent/teamSubmission';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 
 export function compileDivision(input: unknown) {
@@ -12,9 +15,10 @@ export function compileDivision(input: unknown) {
   const sources = plan.lines.map(i => /\.md$/i.test(choices[i]) ? choices[i] : copy.lines[i]);
   const authors = sources.map((source, i) => ({
     id: 'line-' + i, roleId: 'explore',
-    // The host accepts a review only if it repeats a passage that holds both the quote and its source.
-    taskTemplate: copy.duty(source) + '\nWrite only this section. Begin each finding on its own line with the exact source label '
-      + source + ': and keep its quote on that same line. Ignore other investigation lines. Leave out tools and folder paths.\n{topic}',
+    // The host publishes these lines and nothing around them. A review must repeat one of them whole.
+    taskTemplate: copy.duty(source) + '\nCover only this source. Begin each finding on its own line with the exact source label '
+      + source + ': then, on that same line, the passage in quotation marks, a dash and what it means. '
+      + 'Use each passage once. Only lines in this form are published.\nThe request, for context:\n{topic}',
   }));
   const recipe: TeamRecipe = {
     id: 'division-' + crypto.randomUUID(), category: 'research', name: copy.title, description: copy.hint,
@@ -26,4 +30,13 @@ export function compileDivision(input: unknown) {
     lead: { roleId: 'plan', briefTemplate: plan.saveBrief ? copy.save : copy.chat },
   };
   return { recipe, sources, plan };
+}
+
+/** Checked against the material once, before launch, so a word the user's own files contain is never treated as internal. */
+export function divisionHiddenRoles({ recipe, sources, plan }: NonNullable<ReturnType<typeof compileDivision>>, folder: string): string[] {
+  const texts = sources.map(source => {
+    if (!/\.md$/i.test(source)) return '';
+    try { return readFileSync(join(folder, source), 'utf8'); } catch { return ''; }
+  });
+  return hiddenRoles(recipe.members.map(m => m.roleId), [plan.goal, ...texts].join('\n'));
 }

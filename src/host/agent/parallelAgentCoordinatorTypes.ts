@@ -9,7 +9,8 @@ import { AGENT_TIMEOUTS } from '../../shared/constants';
 import type { SubagentResult } from './subagentExecutorTypes';
 
 type CheckStep =
-  | { kind: 'author'; source: string }
+  /** hidden: role ids that must not reach the user, fixed by the host when the run is compiled. */
+  | { kind: 'author'; source: string; hidden?: string[] }
   | { kind: 'review'; source: string; authorId: string; additional?: { source: string; authorId: string }[] }
   | { kind: 'lead' };
 

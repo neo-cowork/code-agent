@@ -1,4 +1,4 @@
-import { compileDivision } from './taskDivision';
+import { compileDivision, divisionHiddenRoles } from './taskDivision';
 import { divisionCopy } from '@shared/i18n/taskDivision';
 import { teamCheckGap, teamUndeliveredTitle } from '@shared/i18n/teamCheck';
 import { selectPostTeamAssistantSummary } from './teamLeadSummary';
@@ -602,7 +602,8 @@ async function launchTeamRecipeDeterministic(
 
   const run = checks ? launchAgentTeam(agents, context, {
     sources: checks,
-    division: input.division && { sources: input.division.sources, saveBrief: input.division.plan.saveBrief },
+    division: input.division && { sources: input.division.sources, saveBrief: input.division.plan.saveBrief,
+      hidden: divisionHiddenRoles(input.division, input.workspace) },
     openBrief(text, onVerified) {
       return !stop.signal.aborted && (input.division?.plan.saveBrief === false || archiveReadable({ ...archiveEntry, text }, onVerified));
     },
