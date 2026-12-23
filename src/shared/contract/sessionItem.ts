@@ -1,4 +1,4 @@
-export type ItemStatus = 'planned' | 'working' | 'waiting' | 'needsYou' | 'delivered' | 'done' | 'cancelled';
+type ItemStatus = 'planned' | 'working' | 'waiting' | 'needsYou' | 'delivered' | 'done' | 'cancelled';
 export type ItemWait = { reason: string; wake?: string; nextCheck?: number };
 export type ItemVersion = {
   id: string;
