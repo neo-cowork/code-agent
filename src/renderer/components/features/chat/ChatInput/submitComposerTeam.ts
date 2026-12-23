@@ -19,7 +19,8 @@ export function shouldPreviewDivision(text: string) {
 
   // A collection plus a repeated transformation can imply a batch without explicit batch wording.
   const collection = /(?:[0-9两二三四五六七八九十百千]\s*[个份项张条件页行篇封]|[这那一][些批组]|所有|全部|多个)/;
-  const transform = /转换|转成|转为|改成|改为|改名|重命名|压缩|缩小|放大|裁剪|替换|格式化|翻译|导出|加水印/;
+  // Match an instruction after the objects or at a clause boundary, not words in their names.
+  const transform = /(?:[，,。；;：:\n]|文件|文档|图片|照片|合同|统一|全部|都)\s*(?:转换|转成|转为|转(?=\s*[a-z])|改成|改为|改名|重命名|压缩|缩小|放大|裁剪|替换|格式化|翻译|导出|加水印)/i;
   const uniformAction = /(?:统一|全部|都)\s*(?:处理|修改|调整|改写|删除|生成|提取)/;
   if (collection.test(text) && (transform.test(text) || uniformAction.test(text))) return false;
 

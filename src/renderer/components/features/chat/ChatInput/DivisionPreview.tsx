@@ -50,6 +50,8 @@ function Editor({ sessionId, scopeProjectId, initial, disabled, onStarted }: Pro
       const id = sessionId ?? (await useSessionStore.getState().createSession(copy.title, {
         workingDirectory: useComposerStore.getState().workingDirectory,
         projectId: scopeProjectId ?? undefined,
+        // Keep the space composer mounted until the host accepts the edited plan.
+        preserveSecondaryPages: true,
       }))?.id;
       if (!id || useComposerStore.getState().selectionRevision !== revision) throw new Error();
       const result = await ipcService.invokeDomain<{ ok: boolean }>(IPC_DOMAINS.TEAM, 'launchDivision', { sessionId: id, plan: plan.data });
@@ -57,6 +59,9 @@ function Editor({ sessionId, scopeProjectId, initial, disabled, onStarted }: Pro
       if (useComposerStore.getState().selectionRevision === revision) {
         useComposerStore.getState().setSelectedTeamRecipeId(null);
         onStarted(plan.data.goal);
+        if (!sessionId && useSessionStore.getState().currentSessionId === id) {
+          await useSessionStore.getState().switchSession(id);
+        }
       }
     } catch {
       toast.error(copy.fail);

@@ -200,6 +200,21 @@ describe('预选团队配方的发送链路', () => {
     expect(mocks.launchRecipe).not.toHaveBeenCalled();
   });
 
+  it.each([
+    '请分工核对两份翻译稿，分别标注来源，独立复核后交一份中文简报。',
+    '请分工调查两份压缩包的来源，独立复核后提交报告。',
+  ])('keeps the material under review in the preview goal: %s', async value => {
+    useComposerStore.getState().setSelectedTeamRecipeId(null);
+    const onSend = vi.fn();
+    render(React.createElement(DivisionPreview, { sessionId: 'session-1', disabled: false, onStarted: vi.fn() }));
+    await submit(makeParams({ value, onSend, buildEnvelope: vi.fn(() => ({ content: value })) as never }));
+    expect(screen.getByDisplayValue(value)).toBeTruthy();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(mocks.invokeDomain).not.toHaveBeenCalled();
+    expect(mocks.launchRecipe).not.toHaveBeenCalled();
+    expect(mocks.launchTeamRecipe).not.toHaveBeenCalled();
+  });
+
   it('allows manual division even for a uniform operation', () => {
     const draft = '请分工处理这 10 份文档，统一转换成 PDF';
     useComposerStore.getState().setSelectedTeamRecipeId(null);
@@ -228,6 +243,40 @@ describe('预选团队配方的发送链路', () => {
     expect(useComposerStore.getState().divisionGoal).toBe(value);
   });
 
+  it.each([true, false])('keeps project edits until the host accepts the plan: %s', async ok => {
+    const edited = goal + '保留出处。';
+    const originalId = useSessionStore.getState().currentSessionId;
+    const close = vi.spyOn(useAppStore.getState(), 'closeSecondaryPages');
+    const create = vi.spyOn(useSessionStore.getState(), 'createSession').mockImplementation(async (_, options) => {
+      if (!options?.preserveSecondaryPages) useComposerStore.getState().hydrateFromSession('new', null);
+      useSessionStore.setState({ currentSessionId: 'new' });
+      return { id: 'new' } as never;
+    });
+    try {
+      useComposerStore.getState().previewDivision(goal);
+      mocks.invokeDomain.mockResolvedValueOnce({ ok });
+      render(React.createElement(DivisionPreview, { sessionId: null, scopeProjectId: 'project', disabled: false, onStarted: vi.fn() }));
+      fireEvent.change(screen.getByDisplayValue(goal), { target: { value: edited } });
+      fireEvent.click(screen.getAllByText('移除')[0]);
+      fireEvent.click(screen.getByRole('switch'));
+      await act(async () => { fireEvent.click(screen.getByText('发起分工')); });
+      expect(create).toHaveBeenCalledWith('按任务分工', expect.objectContaining({ preserveSecondaryPages: true }));
+      expect(mocks.invokeDomain).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'launchDivision', {
+        sessionId: 'new', plan: { goal: edited, lines: [1], review: true, saveBrief: false },
+      });
+      expect(close).toHaveBeenCalledTimes(ok ? 1 : 0);
+      if (!ok) {
+        expect(screen.getByDisplayValue(edited)).toBeTruthy();
+        expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false');
+        expect(screen.getByText('恢复')).toBeTruthy();
+      }
+    } finally {
+      close.mockRestore();
+      create.mockRestore();
+      useSessionStore.setState({ currentSessionId: originalId });
+    }
+  });
+
   it('creates a session in the originating project before launch', async () => {
     const createSession = vi.spyOn(useSessionStore.getState(), 'createSession').mockResolvedValue({ id: 'new' } as never);
     try {
@@ -252,6 +301,7 @@ describe('预选团队配方的发送链路', () => {
   it.each([
     '按任务分工有哪些好处', '组个团队要多久', '帮我组个团队建设活动方案', '按任务分工是什么意思',
     '组个团队需要几个人', '平均值是多少？', '请分工核对每个文件，批量改名', '请批量处理 10 份文档',
+    '请分工处理这 10 份文档，统一转 PDF', '请分工处理这些照片，都转 JPG',
     '分工调查一般要几天', '请分工处理这 10 份文档，统一转换成 PDF',
     '分工调研通常要几个小时', '请分工处理这十张图片，都缩小',
     '请分工处理这批照片，全部压缩', '请分工处理这十份合同，转成 PDF',
