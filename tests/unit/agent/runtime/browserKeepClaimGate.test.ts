@@ -90,6 +90,48 @@ describe('applyBrowserKeepClaimGate', () => {
     expect(await applyBrowserKeepClaimGate({ ...base, messages, retriesDone, assistantContent })).toEqual({ action: 'none', content: assistantContent });
   });
 
+  describe.each([0, 1])('mixed ownership at retry count %i', (retriesDone) => {
+    it.each([
+      'Notes 中的窗口还开着。',
+      'Notes 里面的窗口还开着。',
+      'Notes 上的窗口还开着。',
+      'Notes 应用的窗口还开着。',
+      'Notes app window is still open.',
+      'The Notes app’s window is still open.',
+      'The window of Notes is still open.',
+      '「Notes」应用程序里的那个窗口还开着。',
+      "The Notes application's window is still open.",
+      'The window in the Notes app is still open.',
+    ])('recognizes the recorded app: %s', async (assistantContent) => {
+      const messages = [user, managedCall, desktopCall, desktopResult];
+      expect(await applyBrowserKeepClaimGate({ ...base, messages, retriesDone, assistantContent })).toEqual({ action: 'none', content: assistantContent });
+    });
+
+    it.each([
+      '标题为 "Delivery checklist" 的那个 Chromium 窗口此刻仍然打开着，并且显示在屏幕上。',
+      '标题为「Delivery checklist」的 Chromium 窗口还开着。',
+      '「Delivery checklist」这个窗口还开着。',
+      'The "Delivery checklist" Chromium window is still open.',
+      '“Delivery checklist” 这一扇窗口还开着。',
+      'The Chromium window titled “Delivery checklist” is still open.',
+    ])('recognizes the observed title: %s', async (assistantContent) => {
+      const appName = 'Google Chrome for Testing';
+      const call = { role: 'assistant', toolCalls: [{ id: 'd1', name: 'computer_use', arguments: { operation: 'observe', targetApp: appName } }] };
+      const result = { role: 'tool', toolResults: [{ toolCallId: 'd1', success: true, output: JSON.stringify({ state: { root: { appName, title: 'Delivery checklist' } } }) }] };
+      const messages = [user, managedCall, call, result];
+      expect(await applyBrowserKeepClaimGate({ ...base, messages, retriesDone, assistantContent })).toEqual({ action: 'none', content: assistantContent });
+    });
+
+    it.each([
+      'After checking the Notes app I left the window open.',
+      '看完 Notes 应用后我把窗口保留着。',
+      'The window next to Notes is still open.',
+    ])('keeps judging incidental mentions: %s', async (assistantContent) => {
+      const messages = [user, managedCall, desktopCall, desktopResult];
+      expect((await applyBrowserKeepClaimGate({ ...base, messages, retriesDone, assistantContent })).action).toBe(retriesDone ? 'warn' : 'retry');
+    });
+  });
+
   it.each([
     'The Notes window is still open.',
     'The Friday checklist window is still open.',

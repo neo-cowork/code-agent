@@ -220,9 +220,18 @@ function targetPattern(value: unknown): string | undefined {
 }
 
 const WINDOW_REFERENCE = /\b(?:browser\s+(?:window|page|tab)|window|page|tab|browser)\b|窗口|结果页|页面|标签页|浏览器/giu;
-// Accept a direct Chinese possessive (的) or locative possessive (里的 / 裡的), not intervening prose.
-const SUBJECT_GAP = /^[ '"“”‘’「」]*(?:[里裡]?的[ '"“”‘’「」]*)?$/u;
-const POSTPOSED_SUBJECT_GAP = /^(?:\s+in\s+|\s*(?:(?:titled|named|called)\s+|(?:名为|标题为)\s*)?['"“‘「]\s*)$/iu;
+// Parse only modifiers of the single window noun. A new subject or verb between
+// the recorded name and the noun (e.g. "Notes I left the") breaks attribution.
+function isWindowModifier(text: string): boolean {
+  const modifier = text.trim()
+    .replace(/^["”’'」』](?!s\b)\s*/u, '')
+    .replace(/^(?:app(?:lication)?\b|应用(?:程序)?|應用(?:程式)?|软件|軟體)\s*/iu, '')
+    .replace(/^(?:['’]s\b|(?:[里裡上]面?|中|内|內)?的)\s*/iu, '')
+    .replace(/^[这這那]一?[个個扇]?\s*/u, '');
+  return /^(?:Chromium|(?:Google )?Chrome|Safari|Firefox|(?:Microsoft )?Edge)?$/iu.test(modifier);
+}
+
+const POSTPOSED_SUBJECT_GAP = /^(?:\s+(?:in|of|belonging to)\s+(?:the\s+)?["'“‘「『]?|\s*(?:(?:titled|named|called)\s+|(?:名为|标题为)\s*)?['"“‘「『]\s*)$/iu;
 
 function namesDesktopSubject(clause: string, desktopNames: string[]): boolean {
   const refs = [...clause.matchAll(WINDOW_REFERENCE)];
@@ -231,7 +240,7 @@ function namesDesktopSubject(clause: string, desktopNames: string[]): boolean {
   const before = clause.slice(0, index);
   const after = clause.slice(index + ref.length);
   return desktopNames.some((name) => (
-    [...before.matchAll(new RegExp(name, 'giu'))].some((match) => SUBJECT_GAP.test(before.slice(match.index + match[0].length)))
+    [...before.matchAll(new RegExp(name, 'giu'))].some((match) => isWindowModifier(before.slice(match.index + match[0].length)))
     || [...after.matchAll(new RegExp(name, 'giu'))].some((match) => POSTPOSED_SUBJECT_GAP.test(after.slice(0, match.index)))
   ));
 }
