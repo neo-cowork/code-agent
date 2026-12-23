@@ -133,7 +133,11 @@ function assemble(ctx: ContextAssemblyCtx, input: Input, original: ToolDefinitio
     workspace: runtime.workingDirectory, provider, model,
   };
   const declaration = mode !== 'off' ? getProtocolDeclaration(parent) : undefined;
-  const parentAdmitted = () => declaration === runCodeDeclaration && !original.some(tool => claims(tool, parent))
+  // Another tool claiming the entry's name closes it. The entry's own registered
+  // definition is not another tool: the runtime's full enumeration lists it in an
+  // isolated test run, and sending the entry is still this plan's decision alone.
+  const rivalling = original.filter(tool => claims(tool, parent) && definitionOrigin(tool) !== runCodeDeclaration);
+  const parentAdmitted = () => declaration === runCodeDeclaration && !rivalling.length
     && admitted(ctx, [schemaToDefinition(declaration, {})]).length === 1;
   const parentAllowed = parentAdmitted();
   const facing = declaration === runCodeDeclaration && supportsTool && tools.length;
@@ -210,12 +214,14 @@ export function beginToolPlanning(ctx: ContextAssemblyCtx, original: ToolDefinit
   const plan = (input: Input) => assemble(ctx, input, original);
   // The execution side of a binding. Standing is re-read on every poll and settles a
   // program the moment its request, registry or admission moves; a settled call never
-  // stands again.
-  const hold = (current: Plan, call: ToolCall): ProgramCall => {
+  // stands again. `live` says whether the bound request is still the one being observed:
+  // a provider redispatch or retry supersedes it, and everything it bound is drift from
+  // that moment, handles already handed to execution included.
+  const hold = (current: Plan, call: ToolCall, live: (plan: Plan) => boolean): ProgramCall => {
     let taken = false;
     const state = (): Standing => {
       const { program } = current;
-      const standing: Standing = program && program.intact() && isCurrent(current)
+      const standing: Standing = program && program.intact() && live(current) && isCurrent(current)
         ? program.admitted() ? 'valid' : 'revoked'
         : 'drift';
       if (standing !== 'valid') bindings.set(call, null);
@@ -235,16 +241,19 @@ export function beginToolPlanning(ctx: ContextAssemblyCtx, original: ToolDefinit
       },
     };
   };
-  function bind(current: Plan, calls: ToolCall[]) {
-    if (!isCurrent(current)) return;
+  function bind(current: Plan, calls: ToolCall[], live: (plan: Plan) => boolean) {
+    if (!isCurrent(current) || !live(current)) return;
     for (const call of calls) {
       if (call.name !== parent || !call.id || calls.filter(other => other.id === call.id).length !== 1
         || bindings.has(call)) continue;
-      bindings.set(call, { plan: current, parentCallId: call.id, call: hold(current, call) });
+      bindings.set(call, { plan: current, parentCallId: call.id, call: hold(current, call, live) });
     }
   }
   function observe(input: Input, options?: InferenceOptions) {
     let current = plan({ ...input, requestId: randomUUID() });
+    // Only the request being observed now stands. Dispatch replaces it below; what the
+    // previous request bound reads as drift from then on, whoever holds it.
+    const live = (plan: Plan) => plan === current;
     let latest = input;
     const dispatch: NonNullable<InferenceOptions['onToolDispatch']> = (provider, model, supportsTool, messages) => {
       latest = { ...input, requestId: randomUUID(), provider, model, supportsTool, messages };
@@ -273,7 +282,7 @@ export function beginToolPlanning(ctx: ContextAssemblyCtx, original: ToolDefinit
         },
       } satisfies InferenceOptions,
       bind(calls: ToolCall[]) {
-        bind(current, calls);
+        bind(current, calls, live);
         for (const call of calls) {
           if (call.name === parent) logger.debug('[PTC] unsent parent rejected', {
             requestId: current.scope.requestId, bound: Boolean(bound(call)),

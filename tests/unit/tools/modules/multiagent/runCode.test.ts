@@ -88,7 +88,7 @@ import { NestedToolQueue } from '../../../../../src/host/agent/toolExecution/par
 import { HookManager } from '../../../../../src/host/hooks/hookManager';
 import type { HooksConfig } from '../../../../../src/host/hooks/configParser';
 import { getProtocolRegistry, resetProtocolRegistry } from '../../../../../src/host/tools/protocolRegistry';
-import { schemaToDefinition, getToolDefinitionWithCloudMeta } from '../../../../../src/host/tools/dispatch/toolDefinitions';
+import { getAllToolDefinitions, getToolDefinitionWithCloudMeta } from '../../../../../src/host/tools/dispatch/toolDefinitions';
 import { pageAdapters } from '../../../../../src/host/tools/programmaticDeclaration';
 import { getPtcProjectedTools } from '../../../../../src/host/tools/modules/multiagent/workflow.schema';
 import { readSchema } from '../../../../../src/host/tools/modules/file/read.schema';
@@ -300,24 +300,24 @@ async function open(options: {
   );
   const ledger = vi.spyOn(getToolLedgerSink(), 'appendToolExecutionComplete');
 
-  // The request's tool face, as the runtime assembles it from the registry.
+  // The request's tool face: the runtime's own full enumeration, the one inference.ts
+  // hands to the plan when deferred loading is off. It lists the registered entry itself.
   const registry = getProtocolRegistry();
-  const schema = (name: string): ToolSchema => {
-    const found = registry.getSchemas().find(item => item.name === name);
-    if (!found) throw new Error(`missing fixture schema ${name}`);
-    return found;
-  };
-  const tools = ['Read', 'Glob', 'Grep'].map(name => schemaToDefinition(schema(name), {}));
+  const tools = getAllToolDefinitions();
   const planning = beginToolPlanning({ runtime: ctx } as unknown as ContextAssemblyCtx, tools);
   const request = { requestId: 'request', provider: 'custom', model: 'fixture', messages: [], tools, supportsTool: true };
   // What the model was sent, and its answer bound to that request's live call objects.
-  const send = (calls: ToolCall[]) => {
+  // One observation of the request, as the runtime opens one per provider attempt.
+  const observe = () => {
     const sent = planning.plan(request);
-    // Read and Glob, the two children the host has page adapters for.
-    expect(sent.diagnostics).toMatchObject({ mode: 'test', sent: true, executableCount: 2, offReason: 'test' });
+    // Read and Glob, the two children the host has page adapters for. The entry travels
+    // once, at the end of the face; the enumerated copy of it is not sent.
+    expect(sent.diagnostics).toMatchObject({ mode: 'test', parentAllowed: true, sent: true, executableCount: 2, offReason: 'test' });
+    expect(sent.tools.filter(tool => tool.name === NAME)).toHaveLength(1);
     expect(sent.tools.at(-1)?.name).toBe(NAME);
-    planning.observe(request).bind(calls);
+    return planning.observe(request);
   };
+  const send = (calls: ToolCall[]) => observe().bind(calls);
   const answer = async (calls: ToolCall[]): Promise<ToolResult[]> => {
     send(calls);
     return engine.executeToolsWithHooks(calls);
@@ -346,11 +346,14 @@ async function open(options: {
   });
 
   const lines = () => readFileSync(hookLog, 'utf8').split('\n').filter(Boolean);
-  return { dir, session, ctx, engine, executor, ask, onEvent, injectSystemMessage, runAbortController, ledger, send, answer, gate, children, slots, lines };
+  return { dir, session, ctx, engine, executor, ask, onEvent, injectSystemMessage, runAbortController, ledger, send, observe, answer, gate, children, slots, lines };
 }
 
 type App = Awaited<ReturnType<typeof open>>;
-type Move = (app: App) => void | Promise<void>;
+// One observation of the request a harness binds through: its callbacks are the ones
+// the model layer fires on a redispatch or a retry inside that observation.
+type Observation = ReturnType<App['observe']>;
+type Move = (app: App, observation?: Observation) => void | Promise<void>;
 
 // What the model and the person finally receive for the parent.
 const terminal = (result: ToolResult | undefined) =>
@@ -405,17 +408,20 @@ async function parked(move: Move, extra: Record<string, unknown> = {}) {
   const app = await open();
   let release!: () => void;
   app.gate.wait = new Promise<void>(resolve => { release = resolve; });
-  const running = app.answer([program('parent', twoReads, extra)]);
+  const call = program('parent', twoReads, extra);
+  const observation = app.observe();
+  observation.bind([call]);
+  const running = app.engine.executeToolsWithHooks([call]);
   await until(() => app.children.length === 1);
   try {
-    await move(app);
+    await move(app, observation);
     await until(() => app.children[0].abortSignal.aborted);
   } finally {
     app.gate.wait = undefined;
     release();
   }
   const results = await running;
-  return { app, result: results[0] };
+  return { app, result: results[0], observation };
 }
 
 // The kernel needs the macOS seatbelt or a Linux bubblewrap: the same condition as the
@@ -618,14 +624,20 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
       ['adapter removed', () => adapters.delete(readSchema)],
       ['registry', () => { getProtocolRegistry().unregister('Read'); }],
       ['newer request', app => beginToolPlanning({ runtime: app.ctx } as unknown as ContextAssemblyCtx, [])],
+      // The provider is asked again inside the same observation: session, turn, workspace
+      // and permissions all stay as they were. Only the request moves.
+      ['provider retry', (_app, observation) => observation!.options.onInferenceRetry(
+        { provider: 'custom', attempt: 1, maxRetries: 2, delayMs: 0, kind: 'timeout', error: 'fixture' })],
+      ['provider redispatch', (_app, observation) => observation!.options.onToolDispatch('custom', 'fixture', true, [])],
     ];
     const refused: Array<[string, string | undefined]> = [];
     let asked = 0;
     for (const [name, move] of moves) {
       const app = await open();
       const live = program('parent', `return await ${readAlpha}`);
-      app.send([live]);
-      await move(app);
+      const observation = app.observe();
+      observation.bind([live]);
+      await move(app, observation);
       const [result] = await app.engine.executeToolsWithHooks([live]);
       expect(terminal(result), name).toEqual(refusedByExecutor('PROGRAM_DRIFT'));
       expect(app.ask, name).not.toHaveBeenCalled();
@@ -636,6 +648,41 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     }
     evidence('drift-before-start', { cases: refused, asked, processes: spawnCount() });
   });
+
+  it('retires what a superseded request bound; the request that replaced it still runs', async () => {
+    const retry = { provider: 'custom', attempt: 1, maxRetries: 2, delayMs: 0, kind: 'timeout', error: 'fixture' } as const;
+    // The engine comes to the old call after the retry: refused before anyone is asked.
+    const late = await open();
+    const first = late.observe();
+    const stale = program('stale', `return await ${readAlpha}`);
+    first.bind([stale]);
+    first.options.onInferenceRetry(retry);
+    expect(terminal((await late.engine.executeToolsWithHooks([stale]))[0])).toEqual(refusedByExecutor('PROGRAM_DRIFT'));
+    expect(late.ask).not.toHaveBeenCalled();
+    expect(spawnCount()).toBe(0);
+    // Execution already holds a handle from the old request, as it does between reading
+    // the binding and asking: the handle itself has gone stale.
+    const held = await open();
+    const second = held.observe();
+    const earlier = program('earlier', `return await ${readAlpha}`);
+    second.bind([earlier]);
+    const handle = programCallFor(earlier)!;
+    expect(handle.state()).toBe('valid');
+    second.options.onToolDispatch('custom', 'fixture', true, []);
+    expect(handle.state()).toBe('drift');
+    expect(handle.take()).toBeUndefined();
+    expect(await held.executor.execute(NAME, earlier.arguments,
+      { programCall: handle, currentToolCallId: 'earlier', sessionId: held.ctx.sessionId })).toMatchObject(
+      { success: false, error: 'PROGRAM_DRIFT', metadata: { code: 'PROGRAM_DRIFT' } });
+    expect(held.ask).not.toHaveBeenCalled();
+    // The call of the request that replaced the old one is asked for once and runs once.
+    const fresh = program('fresh', `return await ${readAlpha}`);
+    second.bind([fresh]);
+    expect(terminal((await held.engine.executeToolsWithHooks([fresh]))[0])).toMatchObject({ success: true, terminal: 'completed' });
+    expect(held.ask).toHaveBeenCalledTimes(1);
+    expect(spawnCount()).toBe(1);
+    evidence('superseded-request', { engineFirst: 'PROGRAM_DRIFT', handed: handle.state(), fresh: 'completed', processes: spawnCount() });
+  }, timeFor(2));
 
   it('starts one program per live call: never a copy, a replay or another id', async () => {
     const app = await open();
@@ -887,6 +934,10 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
       ['adapter version', () => adapters.set(readSchema, SCRIPT_RUNTIME.PROGRAMMATIC_VERSION + 1)],
       ['registry', () => { getProtocolRegistry().unregister('Read'); }],
       ['newer request', app => beginToolPlanning({ runtime: app.ctx } as unknown as ContextAssemblyCtx, [])],
+      // Asked of the provider again inside the same observation; nothing else moved.
+      ['provider retry', (_app, observation) => observation!.options.onInferenceRetry(
+        { provider: 'custom', attempt: 1, maxRetries: 2, delayMs: 0, kind: 'timeout', error: 'fixture' })],
+      ['provider redispatch', (_app, observation) => observation!.options.onToolDispatch('custom', 'fixture', true, [])],
     ];
     const refused: Array<Record<string, unknown>> = [];
     for (const [name, move] of moves) {
@@ -905,7 +956,7 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
       restoreRegistry();
     }
     evidence('drift-while-running', { cases: refused });
-  }, timeFor(6));
+  }, timeFor(8));
 
   it('gives each cause one terminal state and never reports an unfinished child as success', async () => {
     const settled: Array<[string, string, string]> = [

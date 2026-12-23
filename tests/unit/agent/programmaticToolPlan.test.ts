@@ -8,7 +8,7 @@ import { getToolSearchService, resetToolSearchService } from '../../../src/host/
 import type { ToolSchema } from '../../../src/host/protocol/tools';
 import { pageAdapters, runCodeDeclaration } from '../../../src/host/tools/programmaticDeclaration';
 import { getProtocolRegistry, resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
-import { schemaToDefinition, getLoadedDeferredToolDefinitions } from '../../../src/host/tools/dispatch/toolDefinitions';
+import { schemaToDefinition, getAllToolDefinitions, getLoadedDeferredToolDefinitions } from '../../../src/host/tools/dispatch/toolDefinitions';
 import { getPtcProjectedTools } from '../../../src/host/tools/modules/multiagent/workflow.schema';
 import { getSandboxManager } from '../../../src/host/sandbox/manager';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
@@ -226,6 +226,23 @@ describe('isolated test entry', () => {
     expect(entry.description).toContain(`at most ${INTERACTIVE_SCRIPT.calls} tool calls`);
     // The children's signatures travel on the entry only, never on the tools themselves.
     expect(JSON.stringify(plan.tools.slice(0, -1))).not.toMatch(/coverage: \{/);
+    // The runtime's full enumeration, the face inference.ts hands over when deferred
+    // loading is off, lists the registered entry itself. That is not another tool
+    // claiming its name: the entry is still sent, once, at the end of the face.
+    const harness = fixture(['Read', 'Glob', 'Grep']);
+    const face = getAllToolDefinitions();
+    expect(face.filter(tool => tool.name === 'run_code')).toHaveLength(1);
+    const whole = beginToolPlanning(harness.ctx, face).plan({ ...harness.input, tools: face });
+    expect(whole.diagnostics).toMatchObject({ mode: 'test', parentAllowed: true, sent: true, offReason: 'test' });
+    expect(whole.tools).toHaveLength(face.length);
+    expect(whole.tools.filter(tool => tool.name === 'run_code')).toHaveLength(1);
+    expect(whole.tools.at(-1)?.name).toBe('run_code');
+    expect(whole.executable).toEqual(plan.executable);
+    // Another tool that claims the entry's name beside the host's own still closes it.
+    const rival = { ...definition('Grep'), name: 'run_code' };
+    const collided = beginToolPlanning(harness.ctx, [...face, rival]).plan({ ...harness.input, tools: [...face, rival] });
+    expect(collided.diagnostics).toMatchObject({ parentAllowed: false, sent: false, offReason: 'parent' });
+    expect(collided.tools.some(tool => tool.name === 'run_code')).toBe(false);
     // An adapter gone: its child leaves the plan. With none left nothing is sent.
     adapters.delete(readSchema);
     expect(read().diagnostics).toMatchObject({ adaptedCount: 1, executableCount: 1 });
