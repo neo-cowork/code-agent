@@ -122,7 +122,7 @@ function notify(sessionId: string, id: string) {
   getEventBus().publish('agent', 'background_task_ledger_changed', { taskId: id, sessionId }, { sessionId });
 }
 
-function deliver(s: Scope, row: Row, origin: string, startedAt: number, files: string[], text?: string, previous?: ItemVersion, authority?: Run['workspaceScope']) {
+function deliver(s: Scope, row: Row, origin: string, startedAt: number, files: string[], source: ItemVersion['source'], text?: string, previous?: ItemVersion, authority?: Run['workspaceScope']) {
   const result = captureFiles(s.workspace, row.id, files, previous, authority);
   if (!result) return false;
   if (!result.files) {
@@ -132,7 +132,7 @@ function deliver(s: Scope, row: Row, origin: string, startedAt: number, files: s
     return true;
   }
   s.db.prepare('INSERT INTO item_versions(id,item_id,origin,source,started_at,files,text) VALUES(?,?,?,?,?,?,?)')
-    .run(result.id, row.id, origin, previous ? 'chat' : 'run', startedAt, JSON.stringify(result.files), files.length ? null : text ?? '');
+    .run(result.id, row.id, origin, source, startedAt, JSON.stringify(result.files), files.length ? null : text ?? '');
   row.status = 'delivered';
   return true;
 }
@@ -152,11 +152,15 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   }) ?? [] : [];
   // A revision may mention just the file being edited. Keep the other required
   // outputs on the item even across partial results, retries and text turns.
-  const declarations = new Set<string>(row ? JSON.parse(row.expected) : []);
+  const existing: string[] = row ? JSON.parse(row.expected) : [];
+  const declarations = new Set(existing);
   for (const slot of outputs) if (slot.file) declarations.add(slot.file);
   const expected = [...declarations].map(name => {
     if (path.basename(name) !== name) return name;
-    return actual.find(file => path.basename(file).normalize('NFC') === name) ?? name;
+    const matches = (file: string) => path.basename(file).normalize('NFC') === name.normalize('NFC');
+    // A repeated bare slot still denotes its previously resolved subdirectory path.
+    const prior = existing.filter(file => path.isAbsolute(file) && matches(file));
+    return prior.length === 1 ? prior[0] : actual.find(matches) ?? name;
   });
   const submission = task.submissionKey || task.id;
   if (!link) {
@@ -188,8 +192,11 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   next.expected = JSON.stringify([...new Set(expected)]);
   if (!terminal) next.status = task.status === 'queued' ? 'planned' : 'working';
   else if (task.status === 'cancelled') {
-    next.status = history(s, row.id).length ? 'delivered' : 'cancelled';
-    const missing = expected.find(name => !currentArtifact(workspace, name, task.workspaceScope));
+    const versions = history(s, row.id);
+    const retained = versions.find(version => version.files.length);
+    next.status = versions.length ? 'delivered' : 'cancelled';
+    const missing = expected.find(name => !retained?.files.some(file => file.path === path.resolve(workspace, name))
+      || !currentArtifact(workspace, name, task.workspaceScope));
     if (next.status === 'delivered' && missing) {
       next.status = 'needsYou';
       next.reason = 'missing';
@@ -204,7 +211,7 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     const textOnly = !outputs.length && !actual.length && required.every(name =>
       prior?.files.some(file => file.path === name) && currentArtifact(workspace, name, task.workspaceScope));
     const files = textOnly ? [] : [...new Set([...required, ...actual])];
-    deliver(s, next, task.id, start, files, task.resultDisplayText ?? task.detail ?? task.summary ?? task.resultText,
+    deliver(s, next, task.id, start, files, 'run', task.resultDisplayText ?? task.detail ?? task.summary ?? task.resultText,
       undefined, task.workspaceScope);
   }
   save(s, latest ? next : row, task.interrupted ? 'interrupted' : task.status, 'host', task.id, task.updatedAt);
@@ -236,15 +243,15 @@ export function recordChatRevision(sessionId: string, runId: string, startedAt: 
     for (const row of rows(s, "status NOT IN ('done','cancelled','planned','working')")) {
       const versions = history(s, row.id);
       const previous = versions.find(version => version.files.length);
-      if (!previous || versions[0].startedAt >= startedAt) continue;
-      const files = new Set(previous.files.map(f => f.path));
+      if (versions[0]?.startedAt >= startedAt || (!previous && row.reason !== 'missing')) continue;
+      const files = new Set(previous?.files.map(f => f.path));
       for (const required of JSON.parse(row.expected) as string[]) files.add(path.resolve(s.workspace, required));
       if (![...files].some(name => written.has(name))) continue;
       if (links(s, row.id).some(run => run.started_at >= startedAt || !run.terminal)) continue;
       if (s.db.prepare('SELECT 1 FROM item_events WHERE item_id=? AND origin=?').get(row.id, runId)) continue;
       const next: Row = { ...row, reason: undefined, missing: undefined, wait: null };
       s.db.transaction(() => {
-        if (deliver(s, next, runId, startedAt, [...files], undefined, previous, authority)) {
+        if (deliver(s, next, runId, startedAt, [...files], 'chat', undefined, previous, authority)) {
           save(s, next, 'chat', 'host', runId, at);
         }
       }).immediate();

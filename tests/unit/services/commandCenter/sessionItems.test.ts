@@ -308,6 +308,12 @@ it('matches a declared basename to a delivered workspace subdirectory file', asy
   ] });
   expect(first().status).toBe('delivered');
   expect(first().versions[0].files[0].path).toBe(nested);
+  await settle(await spawn('retry'), 'task_cancelled');
+  expect(first().status).toBe('delivered');
+  expect(first().expected).toEqual([nested]);
+  await chatWrite(nested, 'shorter', 'shorten');
+  expect(first().versions).toHaveLength(2);
+  expect(first().versions[0].files[0].path).toBe(nested);
 });
 
 it.each(['running', 'queued'] as const)('recovers stale %s links when ownership becomes available', async status => {
@@ -455,4 +461,45 @@ it('tracks repeated binary writes without changing checkpoint deduplication', as
   }
   expect(db.prepare('SELECT count(*) FROM file_checkpoints WHERE uncertain_target=1').pluck().get()).toBe(1);
   expect(first().versions).toHaveLength(3);
+});
+
+async function chatWrite(target: string, content: string, call: string) {
+  const last = db.prepare('SELECT max(started_at) FROM item_runs').pluck().get() as number;
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(last));
+  const at = Date.now();
+  expect(await new FileCheckpointService().createCheckpoint(sessionId, call, target)).toBeTruthy();
+  writeFileSync(target, content);
+  recordChatRevision(sessionId, call, at, Date.now(), [call]);
+}
+
+it('does not count a cancelled draft as part of the retained delivery', async () => {
+  await deliver('brief');
+  const original = first();
+  await settle(await spawn('extra', 'brief', true, true));
+  const retry = await spawn('retry');
+  writeFileSync(join(dir, 'appendix.md'), 'draft');
+  await settle(retry, 'task_cancelled');
+  expect(first()).toMatchObject({ id: original.id, status: 'needsYou', missing: 'appendix.md' });
+  expect(first().versions).toEqual(original.versions);
+  expect(first().versions[0].files.map(f => f.path)).toEqual([file()]);
+  await chatWrite(join(dir, 'appendix.md'), 'final', 'finish');
+  expect(first()).toMatchObject({ id: original.id, status: 'delivered' });
+  expect(first().versions[0].files).toHaveLength(2);
+});
+
+it('accepts the first complete set from chat only for matching checkpoint writes', async () => {
+  const run = await spawn('both', 'brief', true, true);
+  writeFileSync(file(), 'brief');
+  await settle(run);
+  const original = first();
+  expect(original).toMatchObject({ status: 'needsYou', missing: 'appendix.md', versions: [] });
+  await chatWrite(file(), 'shorter', 'revise');
+  expect(first()).toMatchObject({ status: 'needsYou', versions: [] });
+  const appendix = join(dir, 'appendix.md');
+  writeFileSync(appendix, 'draft');
+  await chatWrite(join(dir, 'other.md'), 'unrelated', 'other');
+  expect(first()).toMatchObject({ status: 'needsYou', versions: [] });
+  await chatWrite(appendix, 'final', 'finish');
+  expect(first()).toMatchObject({ id: original.id, status: 'delivered', versions: [{ source: 'chat' }] });
+  expect(first().versions[0].files.map(f => readFileSync(f.copy ?? '', 'utf8')).sort()).toEqual(['final', 'shorter']);
 });
