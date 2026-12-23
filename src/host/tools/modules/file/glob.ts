@@ -213,7 +213,9 @@ async function pageListing(
     ctx.abortSignal.throwIfAborted();
     const paths = await sortMatches(matches.filter(match => files.has(path.resolve(searchPath, match))), searchPath, sort);
     const { gaps } = audit;
-    const snapshot = createHash('sha256').update(JSON.stringify([searchPath, paths, gaps])).digest('hex');
+    const targets = paths.map(match => files.get(path.resolve(searchPath, match)) ?? match);
+    // Names alone would miss a link that now leads to another file.
+    const snapshot = createHash('sha256').update(JSON.stringify([searchPath, paths, targets, gaps])).digest('hex');
     if (resumed && resumed.snapshot !== snapshot) throw new Error('LISTING_CHANGED');
     const offset = resumed?.offset ?? req.offset;
     const page = paths.slice(offset, offset + limit);
@@ -228,7 +230,7 @@ async function pageListing(
       // Positions count from 1, like Read's lines.
       ranges: page.length ? [[offset + 1, end]] : [],
       covered: end > req.offset ? [[req.offset + 1, end]] : [],
-      targets: paths.map(match => files.get(path.resolve(searchPath, match)) ?? match),
+      targets,
       ...(end < paths.length ? { next: cursors.issue(binding, { offset: end, snapshot }) } : {}),
     }) };
   } catch (err) {
@@ -282,6 +284,11 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
     const searchPath = resolveInputPath(inputPath, ctx.workingDir);
     const refused = refuseAppDataDiscovery(searchPath, ctx.logger);
     if (refused) return refused;
+    // Ignore rules shape the listing, so a link must not bring them in from elsewhere.
+    if (ctx.program && !(ctx.program.allows(searchPath)
+        && (!respectGitignore || ctx.program.allows(path.join(searchPath, '.gitignore'))))) {
+      return { ok: false, code: 'RUN_WORKSPACE_BOUNDARY', error: 'RUN_WORKSPACE_BOUNDARY' };
+    }
     if (isChatUploadPath(searchPath)) {
       try {
         await fs.access(searchPath);
@@ -290,9 +297,6 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
       }
     }
     const listing = { args, pattern, searchPath, offset, limit, sort, respectGitignore };
-    if (ctx.program && !ctx.program.allows(searchPath)) {
-      return { ok: false, code: 'RUN_WORKSPACE_BOUNDARY', error: 'RUN_WORKSPACE_BOUNDARY' };
-    }
     const slotExcludes = collectForeignSlotTraversalExcludes(searchPath);
     const appDataRootFilter = appDataRootDiscoveryFilter(searchPath);
 

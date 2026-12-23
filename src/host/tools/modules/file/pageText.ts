@@ -119,6 +119,7 @@ class Page {
  */
 export async function pageText(req: Request, ctx: ToolContext) {
   const { binding, state, ...result } = await withStableSource(req.file, ctx.abortSignal, async source => {
+    ctx.program?.opened(source.canonical, source.snapshot);
     const binding = pageBinding(ctx, ['text', source.source, source.snapshot, req.encoding, req.start, req.limit]);
     const resumed = req.cursor === undefined ? undefined : cursors.claim(binding, req.cursor);
     const from = resumed ?? { offset: 0, line: req.start, column: 0 };

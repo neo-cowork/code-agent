@@ -185,6 +185,7 @@ export async function withStableSource<T>(
 /** Call only after Read authorization and binary checks. */
 export async function scanText(req: Request, ctx: ToolContext) {
   const { page, binding, state, canonical, source, snapshot } = await withStableSource(req.file, ctx.abortSignal, async opened => {
+    ctx.program?.opened(opened.canonical, opened.snapshot);
     const binding = pageBinding(ctx, [opened.source, opened.snapshot, req.literal, req.encoding, req.start, req.end]);
     const state = req.cursor === undefined ? initialState() : cursors.claim(binding, req.cursor);
     return { ...opened, binding, state, page: await readPage(opened.handle, opened.size, state, req, ctx.abortSignal) };

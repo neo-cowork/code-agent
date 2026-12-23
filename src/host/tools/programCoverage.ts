@@ -35,6 +35,8 @@ interface ProgramEvidence {
 
 // Earlier pages describe a version that no longer exists.
 const SUPERSEDED = new Set(['ENOENT', 'SCAN_SOURCE_CHANGED', 'LISTING_CHANGED']);
+// About the request alone, so they cast no doubt on a source already read whole.
+const REQUEST_ONLY = new Set(['SCAN_INVALID_CURSOR', 'INVALID_ARGS']);
 
 function union(ranges: readonly ProgramRange[]): ProgramRange[] {
   const merged: Array<[number, number]> = [];
@@ -80,25 +82,26 @@ export class ProgramCoverage {
   /** One attempt with its final arguments. The ledger changes only on accept or fail. */
   open(name: string, args: Args) {
     let issued: { page: ProgramPage; source: ProgramSource } | undefined;
+    let seen: { file: string; snapshot: string } | undefined;
     const port: ProgramPort = {
       id: this.id,
       allows: target => {
-        let canonical: string;
         try {
           // Works for missing paths too, so the answer never tells whether one exists.
-          canonical = resolveCanonicalRunPath(target);
+          return this.contains(resolveCanonicalRunPath(target));
         } catch {
           return false;
         }
-        return this.roots.some(root => {
-          const relative = path.relative(root, canonical);
-          return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-        });
+      },
+      opened: (file, snapshot) => {
+        // A link may have moved since the path was admitted.
+        if (!this.contains(file)) throw Object.assign(new Error('RUN_WORKSPACE_BOUNDARY'), { code: 'RUN_WORKSPACE_BOUNDARY' });
+        seen = { file, snapshot };
       },
       page: (data, source) => {
         const covered = union(source.covered);
         const observed = covered.reduce((sum, [from, to]) => sum + to - from + 1, 0);
-        const { key } = this.subject(name, args, source);
+        const { key } = this.subject(name, args, 'file' in source ? source.file : undefined);
         issued = { source, page: {
           ok: true, data,
           coverage: {
@@ -124,11 +127,13 @@ export class ProgramCoverage {
         return structuredClone(issued.page);
       },
       /** Leaves the target open, whatever the program does with the error. */
-      fail: (code: string): void => {
-        const entry = this.entry(name, args);
+      fail: (code: string, ran: boolean): void => {
+        const entry = this.entry(name, args, seen?.file);
         if (SUPERSEDED.has(code)) this.supersede(entry);
-        // A bad cursor cannot undo a source that was already read to its end.
-        if (!isWhole(entry)) entry.failure = code;
+        // A source read to its end stays so, unless a handler has since failed on it.
+        if (!isWhole(entry) || (ran && !REQUEST_ONLY.has(code))) entry.failure = code;
+        // Even a rejected cursor shows which version is there now.
+        if (seen) this.supersede(entry, seen.snapshot);
       },
     };
   }
@@ -185,7 +190,7 @@ export class ProgramCoverage {
   }
 
   private commit(name: string, args: Args, source: ProgramSource, ref: string): void {
-    const entry = this.entry(name, args, source);
+    const entry = this.entry(name, args, 'file' in source ? source.file : undefined);
     this.supersede(entry, source.snapshot);
     entry.flaws = [...new Set([...entry.flaws, ...(source.flaws ?? [])])];
     entry.snapshot = source.snapshot;
@@ -208,18 +213,18 @@ export class ProgramCoverage {
     }
   }
 
-  private entry(name: string, args: Args, source?: ProgramSource): Entry {
-    const { key, file, query } = this.subject(name, args, source);
+  private entry(name: string, args: Args, opened?: string): Entry {
+    const { key, file, query } = this.subject(name, args, opened);
     const entry = this.entries.get(key) ?? { file, query, ranges: [], flaws: [], targets: [] };
     this.entries.set(key, entry);
     return entry;
   }
 
-  private subject(name: string, args: Args, source?: ProgramSource) {
+  private subject(name: string, args: Args, opened?: string) {
     let file: string | undefined;
     let query: string;
     if (name === 'Read') {
-      file = source && 'file' in source ? source.file : this.canonical(stripEmbeddedPathParams(String(args.file_path)));
+      file = opened ?? this.canonical(stripEmbeddedPathParams(String(args.file_path)));
       const encoding = args.encoding === 'gbk' ? 'gbk' : 'utf-8';
       const scan = args.scan as { literal?: unknown } | null | undefined;
       query = scan === undefined ? `text:${encoding}` : `scan:${encoding}:${String(scan?.literal)}`;
@@ -228,6 +233,13 @@ export class ProgramCoverage {
         args.pattern, args.sort ?? 'path', args.respect_gitignore !== false]);
     }
     return { key: JSON.stringify([name, file, query]), file, query };
+  }
+
+  private contains(canonical: string): boolean {
+    return this.roots.some(root => {
+      const relative = path.relative(root, canonical);
+      return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+    });
   }
 
   private canonical(input: string): string {

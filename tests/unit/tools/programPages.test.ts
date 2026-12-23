@@ -301,6 +301,45 @@ describe('cursors', () => {
     expect((await run(true)).evidence).toMatchObject({ state: 'complete', unresolved: [] });
   });
 
+  it.each(['text', 'scan', 'binary'])('forgets a finished file once a later call meets another version of it: %s', async kind => {
+    const content = 'hit\n'.repeat(100);
+    const dir = await workspaceWith({ 'a.txt': content, 'b.txt': content });
+    const request = (extra = {}, cursor?: string) => kind === 'scan'
+      ? { file_path: 'a.txt', ...extra, scan: { literal: 'hit', ...(cursor ? { cursor } : {}) } }
+      : { file_path: 'a.txt', limit: 64, ...extra, ...(cursor ? { cursor } : {}) };
+    const run = (reread: boolean) => runProgram(dir, async call => {
+      await fs.writeFile(join(dir, 'a.txt'), content);
+      await call('Glob', { pattern: '*.txt' });
+      const { coverage } = page(await call('Read', request()));
+      expect((await call('Read', request({ offset: 65 }))).ok).toBe(true);
+      await fs.writeFile(join(dir, 'a.txt'), kind === 'binary' ? '%PDF-1.5' : content.replace('hit', 'HIT'));
+      expect(await call('Read', request({}, coverage.next))).toMatchObject({
+        ok: false, code: kind === 'binary' ? 'BINARY_FILE_NOT_TEXT' : 'SCAN_INVALID_CURSOR',
+      });
+      if (reread) {
+        await fs.writeFile(join(dir, 'a.txt'), content);
+        await readAll((name, args) => call(name, 'cursor' in args ? request({}, args.cursor as string) : args), 'Read', request());
+      }
+      // The last file succeeds in full. That says nothing about the first.
+      await readAll((name, args) => call(name, 'cursor' in args && kind === 'scan'
+        ? { ...request({}, args.cursor as string), file_path: 'b.txt' } : args), 'Read', { ...request(), file_path: 'b.txt' });
+    });
+    expect((await run(false)).evidence).toMatchObject({ state: 'partial', unresolved: [
+      kind === 'binary' ? { code: 'BINARY_FILE_NOT_TEXT' } : { code: 'SCAN_SOURCE_CHANGED', ranges: [[1, null]] },
+    ] });
+    expect((await run(true)).evidence).toMatchObject({ state: 'complete', unresolved: [] });
+  });
+
+  it('keeps a finished file when only the request was wrong', async () => {
+    const dir = await workspaceWith({ 'a.txt': numbered(5) });
+    const { evidence } = await runProgram(dir, async call => {
+      await call('Glob', { pattern: '*.txt' });
+      await call('Read', { file_path: 'a.txt' });
+      expect(await call('Read', { file_path: 'a.txt', cursor: 'made-up' })).toEqual(invalid);
+    });
+    expect(evidence).toMatchObject({ state: 'complete', unresolved: [] });
+  });
+
   it.each([
     ['rewritten in place', 'SCAN_SOURCE_CHANGED', (file: string) => fs.writeFile(file, numbered(30).replace('row 5', 'ROW 5'))],
     ['still growing', 'SCAN_UNSTABLE_SIZE', (file: string) => fs.appendFile(file, '\nlate')],
@@ -422,6 +461,33 @@ describe('stopping and retrying', () => {
     // The hook judged the payload itself, not a shortened rendering of it.
     expect(JSON.parse(post.mock.calls[0][2])).toMatchObject({ ok: true, data: { rows: [{ line: 1, text: 'a' }] } });
     expect(evidence).toMatchObject({ state: 'partial', sourceRefs: [], unresolved: [{ code: 'POST_TOOL_HOOK_REJECTED' }] });
+  });
+
+  it('delivers nothing when a link moves outside after the path was admitted', async () => {
+    const outer = await makeWorkspace();
+    const dir = join(outer, 'workspace');
+    await fs.mkdir(dir);
+    await fs.writeFile(join(outer, 'secret.txt'), 'secret');
+    await fs.writeFile(join(dir, 'a.txt'), 'a');
+    await fs.symlink('a.txt', join(dir, 'link.txt'));
+    let opens = 0;
+    patchFs('fs/promises', 'open', open => async (...args: unknown[]) => {
+      const handle = await open(...args);
+      // The format probe still sees the old target. The page itself does not.
+      if (String(args[0]).endsWith('link.txt') && ++opens === 1) {
+        await fs.rm(join(dir, 'link.txt'));
+        await fs.symlink(join(outer, 'secret.txt'), join(dir, 'link.txt'));
+      }
+      return handle;
+    });
+    const { result, evidence } = await runProgram(dir, async call => {
+      const reply = await call('Read', { file_path: 'link.txt' });
+      expect(reply).toMatchObject({ ok: false, code: 'RUN_WORKSPACE_BOUNDARY' });
+      expect(await call('Read', { file_path: 'a.txt' })).toEqual(stopped);
+    });
+    expect(opens).toBe(2);
+    expect(result.success).toBe(false);
+    expect(evidence).toMatchObject({ state: 'partial', sourceRefs: [] });
   });
 
   /** Fails the page's own open. The format probe before it opens the same file. */

@@ -144,6 +144,8 @@ export interface ProgramPort {
   readonly id: string;
   /** Whether a path, once its links are followed, stays in this program's workspace. */
   allows(target: string): boolean;
+  /** Reports the file a handler opened, before any of it is read. Throws outside the workspace. */
+  opened(file: string, snapshot: string): void;
   page(data: unknown, source: ProgramSource): ProgramPage;
 }
 

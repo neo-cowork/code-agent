@@ -53,10 +53,12 @@ export async function runProgram(
     children: runCodeDeclaration.children,
   };
   const registry = getProtocolRegistry();
+  const broken: unknown[] = [];
   registry.register(schema, async () => ({ schema, createHandler: () => ({
     schema,
     execute: async (_args, ctx) => {
-      const output = await script(async (name, args) => (await ctx.executeTool!(name, args)).result as Reply);
+      const output = await script(async (name, args) => (await ctx.executeTool!(name, args)).result as Reply)
+        .catch((error: unknown) => { broken.push(error); throw error; });
       return { ok: true, output: JSON.stringify(output ?? null), meta: { programEvidence: { state: 'complete', unresolved: [] } } };
     },
   }) }));
@@ -64,6 +66,9 @@ export async function runProgram(
     const result = await executorFor(workspace, approve).execute(parent, {}, {
       sessionId: 'program-session', currentToolCallId: `program-${++sequence}`, ...options,
     });
+    // The executor turns a throw into an ordinary failed result. A failed
+    // assertion in the body must fail the test, above all where failure is expected.
+    if (broken.length) throw broken[0];
     const evidence = result.metadata?.programEvidence as {
       state: string; calls: number; sourceRefs: string[];
       checked: Array<{ ref: string; kind: string; ranges: number[][]; total?: number; complete: boolean }>;

@@ -181,6 +181,47 @@ it('refuses to continue a listing that changed, and needs the new one in full', 
   expect((await run(true)).evidence).toMatchObject({ state: 'complete', unresolved: [] });
 });
 
+it('does not join two listings whose names match but whose links moved', async () => {
+  const dir = await tree(['one/x', 'two/x', 'b.txt'], { 'a.txt': 'one/x' });
+  const run = (restart: boolean) => runProgram(dir, async call => {
+    const { coverage, data } = page(await call('Glob', { pattern: '*.txt', limit: 1 }));
+    expect(data.paths).toEqual(['a.txt']);
+    await fs.rm(join(dir, 'a.txt'));
+    await fs.symlink(restart ? 'one/x' : 'two/x', join(dir, 'a.txt'));
+    const next = await call('Glob', { pattern: '*.txt', limit: 1, cursor: coverage.next });
+    expect(next).toMatchObject({ ok: false, code: 'LISTING_CHANGED' });
+    if (restart) await readAll(call, 'Glob', { pattern: '*.txt', limit: 1 });
+    for (const file_path of ['a.txt', 'b.txt']) await call('Read', { file_path });
+  });
+  expect((await run(false)).evidence).toMatchObject({ state: 'partial', unresolved: [
+    { code: 'LISTING_CHANGED' }, { code: 'UNREAD_FILE', count: 1 },
+  ] });
+  // The link still points at two/x here, so this run moves it back.
+  expect((await run(true)).evidence).toMatchObject({ state: 'complete', unresolved: [] });
+});
+
+it('never reads ignore rules from outside the workspace', async () => {
+  const dir = await tree(['a.txt', 'skip.txt', 'rules'], { '.gitignore': '../outside-rules' });
+  await fs.writeFile(join(dir, '../outside-rules'), 'a.txt\n');
+  await fs.writeFile(join(dir, 'rules'), 'skip.txt\n');
+  const opened: string[] = [];
+  patchFs('fs/promises', 'readFile', readFile => (file: unknown, ...rest: unknown[]) => {
+    opened.push(String(file));
+    return readFile(file, ...rest);
+  });
+  const refused = await runProgram(dir, async call => {
+    expect(await call('Glob', { pattern: '*.txt' })).toMatchObject({ ok: false, code: 'RUN_WORKSPACE_BOUNDARY' });
+    expect(await call('Read', { file_path: 'a.txt' })).toMatchObject({ ok: false, code: 'NESTED_CALL_STOPPED' });
+  });
+  expect(refused.result.success).toBe(false);
+  expect(opened.filter(file => /ignore|rules/.test(file))).toEqual([]);
+  // Not asked for, so not looked at.
+  expect((await listing(dir, { pattern: '*.txt', respect_gitignore: false })).reply.data.paths).toEqual(['a.txt', 'skip.txt']);
+  await fs.rm(join(dir, '.gitignore'));
+  await fs.symlink('rules', join(dir, '.gitignore'));
+  expect((await listing(dir, { pattern: '*.txt' })).reply.data.paths).toEqual(['a.txt']);
+});
+
 it('reports a missing root and rejects a bad pattern without ending the program', async () => {
   const dir = await tree(['a.txt']);
   const { result, evidence } = await runProgram(dir, async call => {

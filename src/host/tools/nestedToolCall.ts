@@ -210,7 +210,7 @@ export function bindNestedTool(
           ?? (attempt.dispatched ? 'TOOL_FAILED' : 'TOOL_NOT_ADMITTED');
       // The handler or a later check broke the page contract. No further page can be trusted.
       if (response.success || code === 'TOOL_RESULT_TYPE_CHANGED') stop();
-      (attempt.record ?? ledger.open(name, args)).fail(code);
+      (attempt.record ?? ledger.open(name, args)).fail(code, attempt.dispatched === true && !attempt.notStarted);
       const retryable = attempt.notStarted === true && !closed;
       if (!retryable || retries >= SCRIPT_RUNTIME.PROGRAMMATIC_RETRIES) {
         return failed(code, attempt.notStarted || !attempt.record || attempt.dispatched === false ? 'not_started'
