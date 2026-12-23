@@ -1,3 +1,5 @@
+import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
+import { repeatedTargets } from '../checkpoint/repeatedWriteTargets';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
@@ -48,24 +50,39 @@ function history(s: Scope, id: string): ItemVersion[] {
   return versions.map(v => ({ ...v, files: JSON.parse(v.files) as ItemVersion['files'] }));
 }
 
-// Queued work has no launch marker. Recover it on the first owned read,
-// including when the owner was unavailable during startup recovery.
-function recoverPreviousProcess(s: Scope, at = Date.now()) {
-  const stale = s.db.prepare(`SELECT r.* FROM item_runs r JOIN session_items i ON i.id=r.item_id
+// A terminal projection can miss the login window or fail to save a copy.
+// Reconcile only links belonging to the current owner before declaring a crash.
+function recoverLinks(s: Scope, at = Date.now()) {
+  const open = s.db.prepare(`SELECT r.* FROM item_runs r JOIN session_items i ON i.id=r.item_id
     WHERE i.session_id=? AND i.workspace=? AND i.user_id IS ? AND i.status <> 'done'
-      AND r.terminal=0 AND r.process_id<>?`).all(s.sessionId, s.workspace, s.userId, processId) as Link[];
-  if (stale.length) s.db.transaction(() => {
-    for (const run of stale) {
-      intake(s, { id: run.run_id, sessionId: s.sessionId, title: run.title, createdAt: run.started_at,
-        updatedAt: at, interrupted: true, status: 'failed' }, true);
+      AND r.terminal=0 ORDER BY r.started_at,r.rowid`).all(s.sessionId, s.workspace, s.userId) as (Link & { process_id: string })[];
+  for (const run of open) {
+    const task = getBackgroundTaskLedger().getTask(run.run_id);
+    const base = { id: run.run_id, sessionId: s.sessionId, title: run.title, createdAt: run.started_at };
+    let receipt: Run;
+    if (task?.sessionId === s.sessionId && task.kind === 'session_command_task'
+      && (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled')) {
+      const outcome = task.metadata?.itemOutcome;
+      receipt = { ...base, updatedAt: task.updatedAt, status: task.status, summary: task.summary,
+        interrupted: task.failure?.reason === 'session_command_task_interrupted_by_restart',
+        outcome: outcome === 'partial' || outcome === 'failed' ? { status: outcome } : task.failure?.outcome };
+    } else if (run.process_id !== processId) {
+      receipt = { ...base, updatedAt: at, interrupted: true, status: 'failed' };
+    } else continue;
+    const apply = s.db.transaction((event: Run) => intake(s, event, true));
+    try {
+      apply.immediate(receipt);
+    } catch (error) {
+      logger.warn('Item recovery could not retain delivery', { taskId: run.run_id, error });
+      apply.immediate({ ...base, updatedAt: at, status: 'failed' });
     }
-  }).immediate();
+  }
 }
 
 function listSessionItems(sessionId: string, pending: Pending): SessionItem[] {
   const s = scope(sessionId);
   if (!s) return [];
-  recoverPreviousProcess(s);
+  recoverLinks(s);
   return rows(s).map(row => {
     const item: SessionItem = { ...row, expected: JSON.parse(row.expected) as string[], wait: row.wait ? JSON.parse(row.wait) as ItemWait : undefined,
       versions: history(s, row.id) };
@@ -170,8 +187,15 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   const next = { ...row, reason: undefined, missing: undefined, wait: null } as Row;
   next.expected = JSON.stringify([...new Set(expected)]);
   if (!terminal) next.status = task.status === 'queued' ? 'planned' : 'working';
-  else if (task.status === 'cancelled') next.status = history(s, row.id).length ? 'delivered' : 'cancelled';
-  else if (task.status !== 'completed' || (task.outcome && task.outcome.status !== 'done')) {
+  else if (task.status === 'cancelled') {
+    next.status = history(s, row.id).length ? 'delivered' : 'cancelled';
+    const missing = expected.find(name => !currentArtifact(workspace, name, task.workspaceScope));
+    if (next.status === 'delivered' && missing) {
+      next.status = 'needsYou';
+      next.reason = 'missing';
+      next.missing = path.basename(missing);
+    }
+  } else if (task.status !== 'completed' || (task.outcome && task.outcome.status !== 'done')) {
     next.status = 'needsYou';
     next.reason = task.interrupted ? 'interrupted' : task.outcome?.status === 'partial' ? 'partial' : 'failed';
   } else {
@@ -190,7 +214,7 @@ export function projectItemRun(task: Run, terminal: boolean) {
   try {
     const s = scope(task.sessionId);
     if (!s) return;
-    if (!task.interrupted && !terminal) recoverPreviousProcess(s, task.updatedAt);
+    if (!task.interrupted && !terminal) recoverLinks(s, task.updatedAt);
     s.db.transaction(() => intake(s, task, terminal)).immediate();
   } catch (error) {
     logger.warn('Item run projection failed', { taskId: task.id, error });
@@ -206,10 +230,13 @@ export function recordChatRevision(sessionId: string, runId: string, startedAt: 
       WHERE session_id=? AND created_at BETWEEN ? AND ?
       AND (? IS NULL OR message_id IN (SELECT value FROM json_each(?)))`)
       .pluck().all(sessionId, startedAt, at, callIds ? 1 : null, JSON.stringify(callIds ?? [])));
+    for (const name of repeatedTargets(s.db, sessionId, startedAt, at, callIds)) written.add(name);
     if (!written.size) return;
+    recoverLinks(s, at);
     for (const row of rows(s, "status NOT IN ('done','cancelled','planned','working')")) {
-      const previous = history(s, row.id)[0];
-      if (!previous || previous.startedAt >= startedAt) continue;
+      const versions = history(s, row.id);
+      const previous = versions.find(version => version.files.length);
+      if (!previous || versions[0].startedAt >= startedAt) continue;
       const files = new Set(previous.files.map(f => f.path));
       for (const required of JSON.parse(row.expected) as string[]) files.add(path.resolve(s.workspace, required));
       if (![...files].some(name => written.has(name))) continue;

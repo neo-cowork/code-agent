@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { applyTestSessionSchema } from '../../../utils/applyTestSessionSchema';
+import { FileCheckpointService } from '../../../../src/host/services/checkpoint/fileCheckpointService';
 import { SessionRepository } from '../../../../src/host/services/core/repositories/SessionRepository';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import type { TaskManager } from '../../../../src/host/task/TaskManager';
@@ -14,7 +15,7 @@ import { projectSessionCommandTask } from '../../../../src/host/services/command
 import { recoverInterruptedSessionCommandTasks } from '../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
 import { checkItemPreview, recordChatRevision, SessionItemService } from '../../../../src/host/services/commandCenter/sessionItems';
 import { sessionItems } from '../../../../src/renderer/i18n/sessionItems';
-import { ITEM_COPY_MAX_BYTES } from '../../../../src/shared/constants/itemVersions';
+import { ITEM_COPY_MAX_BYTES, ITEM_VERSION_DIRECTORY } from '../../../../src/shared/constants/itemVersions';
 
 vi.unmock('better-sqlite3');
 const harness = vi.hoisted(() => ({ database: {} as unknown, owner: 'owner' }));
@@ -47,7 +48,8 @@ function open() {
   db = new Database(join(dir, 'test.db'));
   applyTestSessionSchema(db);
   const repo = new SessionRepository(db);
-  harness.database = { getDb: () => db, getOwnedSessionRow: repo.getOwnedSessionRow.bind(repo) };
+  harness.database = { isReady: true, getDb: () => db, getSessionTasks: repo.getSessionTasks.bind(repo),
+    getOwnedSessionRow: repo.getOwnedSessionRow.bind(repo) };
   return repo;
 }
 
@@ -322,7 +324,7 @@ it.each(['running', 'queued'] as const)('recovers stale %s links when ownership 
   expect(stop).not.toHaveBeenCalled();
 });
 
-it.each(['brief', 'no slots', 'chat after partial'])('keeps the outstanding appendix for %s', async revision => {
+it.each(['brief', 'no slots', 'chat after partial', 'stopped retry'])('keeps the outstanding appendix for %s', async revision => {
   await deliver('first');
   const original = first();
   const extra = await spawn('extra', 'brief', true, true);
@@ -335,7 +337,7 @@ it.each(['brief', 'no slots', 'chat after partial'])('keeps the outstanding appe
       .run('short', sessionId, 'edit', file(), at);
     recordChatRevision(sessionId, 'short', at, at, ['edit']);
   } else {
-    await settle(await spawn('short', 'brief', revision === 'brief'));
+    await settle(await spawn('short', 'brief', revision === 'brief'), revision === 'stopped retry' ? 'task_cancelled' : 'task_completed');
   }
   expect(first()).toMatchObject({ id: original.id, status: 'needsYou', missing: 'appendix.md' });
   expect(first().versions).toEqual(original.versions);
@@ -386,4 +388,71 @@ it('preserves text-only revisions without masking a subsequently missing file', 
   await settle(await spawn('no-files', 'brief', false));
   expect(first()).toMatchObject({ status: 'needsYou', missing: 'brief.md' });
   expect(first().versions).toHaveLength(2);
+});
+
+it('recovers a completed linked run after the owner returns', async () => {
+  const task = await spawn('offline');
+  writeFileSync(file(), 'finished');
+  harness.owner = 'other';
+  await settle(task);
+  expect(list()).toEqual([]);
+  harness.owner = 'owner';
+  expect(first().status).toBe('delivered');
+  expect(first().versions).toHaveLength(1);
+  expect(await service.decide(decision(), 'done')).toEqual({ code: 'ok' });
+  expect(stop).not.toHaveBeenCalled();
+});
+
+it('recovers partial outcomes without promoting them to delivery', async () => {
+  const task = await spawn('partial');
+  writeFileSync(file(), 'draft');
+  harness.owner = 'other';
+  await settle(task, 'task_completed', { outcome: { status: 'partial' } });
+  harness.owner = 'owner';
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'partial', versions: [] });
+});
+
+it('retries a failed copy on the next owned read', async () => {
+  const task = await spawn('copy');
+  writeFileSync(file(), 'finished');
+  mkdirSync(join(dir, 'data'), { recursive: true });
+  writeFileSync(join(dir, 'data', ITEM_VERSION_DIRECTORY), 'blocked');
+  await settle(task);
+  rmSync(join(dir, 'data', ITEM_VERSION_DIRECTORY));
+  expect(first().status).toBe('delivered');
+  expect(first().versions).toHaveLength(1);
+});
+
+it('uses the latest file version after an implicit delivery and a text answer', async () => {
+  const task = await spawn('implicit', 'brief', false);
+  writeFileSync(file(), 'before');
+  await settle(task, 'task_completed', { artifacts: [
+    { path: file(), label: 'brief.md', kind: 'document', role: 'deliverable', sourceTool: 'Write' },
+  ] });
+  const answer = await spawn('answer', 'brief', false);
+  await settle(answer);
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(answer.createdAt));
+  const at = Date.now();
+  await new FileCheckpointService().createCheckpoint(sessionId, 'edit', file());
+  writeFileSync(file(), 'after');
+  recordChatRevision(sessionId, 'chat', at, Date.now() + 2, ['edit']);
+  expect(first().versions.map(v => v.source)).toEqual(['chat', 'run', 'run']);
+});
+
+it('tracks repeated binary writes without changing checkpoint deduplication', async () => {
+  const task = await spawn('binary');
+  writeFileSync(file(), Buffer.from([255]));
+  await settle(task);
+  const checkpoints = new FileCheckpointService();
+  for (const n of [1, 2]) {
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(first().versions[0].startedAt));
+    const start = Date.now();
+    const call = 'binary-' + n;
+    expect(await checkpoints.assessSnapshotEligibility(file())).toMatchObject({ snapshotable: false });
+    expect(await checkpoints.recordUncertainWriteTarget(sessionId, call, file())).toBeTruthy();
+    writeFileSync(file(), Buffer.from([255, n]));
+    recordChatRevision(sessionId, call, start, Date.now(), [call]);
+  }
+  expect(db.prepare('SELECT count(*) FROM file_checkpoints WHERE uncertain_target=1').pluck().get()).toBe(1);
+  expect(first().versions).toHaveLength(3);
 });
