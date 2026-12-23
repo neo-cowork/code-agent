@@ -2,15 +2,21 @@
 import React from 'react';
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Message } from '../../../src/shared/contract';
+import { HostReasonCode, type Message } from '../../../src/shared/contract';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
 
+const messageActions = vi.hoisted(() => ({
+  createForkFromReply: vi.fn(),
+  sendPrompt: vi.fn(),
+  regenerateMessage: vi.fn(() => true),
+}));
 vi.mock('../../../src/renderer/stores/messageActionStore', () => ({
-  useMessageActionStore: (selector: (state: Record<string, unknown>) => unknown) => selector({
-    createForkFromReply: vi.fn(),
-    sendPrompt: vi.fn(),
-  }),
+  // 与真实 Zustand store 同一个接口形状：既能当 selector hook 用，也能 getState()。
+  useMessageActionStore: Object.assign(
+    (selector: (state: typeof messageActions) => unknown) => selector(messageActions),
+    { getState: () => messageActions },
+  ),
 }));
 
 /**
@@ -93,5 +99,19 @@ describe('TurnCard 目标卡片的落位', () => {
     const text = view.baseElement.textContent ?? '';
     expect(text.split(GOAL).length - 1).toBeGreaterThanOrEqual(2);
     expect(text).not.toMatch(/\bsystem\b/i);
+  });
+
+  it('中止回执上的「重试」把回执行 id 交给消息动作 store 的 regenerateMessage', () => {
+    const aborted: Message = {
+      id: 'goal-end:u-goal', role: 'system', content: '', timestamp: 2_601,
+      metadata: { goalNotice: { kind: 'aborted', goal: '', reasonCode: HostReasonCode.GoalAbortTurnLimit } },
+    };
+    const { view } = draw([startCard, request, finalText, aborted], true);
+    const retry = [...view.baseElement.querySelectorAll('button')]
+      .find((button) => button.textContent?.includes('重试'));
+
+    expect(retry).toBeTruthy();
+    fireEvent.click(retry!);
+    expect(messageActions.regenerateMessage).toHaveBeenCalledWith('goal-end:u-goal');
   });
 });
