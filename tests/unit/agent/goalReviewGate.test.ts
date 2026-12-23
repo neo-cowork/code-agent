@@ -87,12 +87,13 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     const addAndPersistMessage = vi.fn();
     const ctx = { ...deps, messages, goalEvidenceState, goalMode: controller, onEvent,
       control: {}, artifact: ArtifactState.forTest() } as unknown as RuntimeContext;
-    const assembly = { addAndPersistMessage, injectSystemMessage: vi.fn() } as unknown as ContextAssembly;
+    const injectSystemMessage = vi.fn();
+    const assembly = { addAndPersistMessage, injectSystemMessage } as unknown as ContextAssembly;
     const run = (content = '', summary = `I sent ${phrase}`, evidence?: { deliverables: string[] }) => {
       const call: ToolCall = { id: 'done', name: 'attempt_completion', arguments: { summary, evidence } };
       return handleGoalCompletionGate(ctx, assembly, [call], 1, { content });
     };
-    return { controller, goalEvidenceState, onEvent, addAndPersistMessage, messages, run };
+    return { controller, goalEvidenceState, onEvent, addAndPersistMessage, injectSystemMessage, messages, run };
   }
 
   beforeEach(() => {
@@ -162,6 +163,8 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     expect(prompt).toContain('【宿主逐字核对】\n"是/否"：没有在正文中完整出现');
     expect(config.systemPrompt).toContain('引文是原文。正文必须完整出现这一整段');
     expect(config.systemPrompt).toContain('引文是备选项。正文必须选定一项作答');
+    // Otherwise the model asks for completion again without writing the missing text.
+    expect(h.injectSystemMessage).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('先把缺少的内容直接写进聊天正文'), 'goal-gate');
 
     expect(await h.run('是/否')).toBe('break');
     expect(visibleSection(executorState.execute.mock.calls[1][0])).toEqual(['是', '是/否']);
