@@ -52,6 +52,8 @@ function makeAppService(
     loadSession: async () => { throw new Error('not implemented'); },
     deleteSession: async () => { throw new Error('not implemented'); },
     listSessions: async () => [],
+    resolveExpertHome: async () => ({ kind: 'home' as const, sessionId: 'home' }),
+    expertHomeLinks: async () => ({ homes: [], sides: [] }),
     findExpertThreadSession: async () => ({ sessionId: null }),
     updateSession: async () => {},
     archiveSession: async () => null,
