@@ -234,7 +234,7 @@ export function ToolHeader({
       )}
 
       {showSecondaryName && (
-        <span className="flex-shrink-0 text-[10px] text-zinc-600 font-normal">
+        <span className="flex-shrink-0 text-xs leading-5 text-zinc-600 font-normal">
           {humanizeInternalText(toolNameForDetail(toolCall.name), language).text}
         </span>
       )}

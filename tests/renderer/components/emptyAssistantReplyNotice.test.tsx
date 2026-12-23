@@ -72,7 +72,7 @@ describe.each(['zh', 'en'] as const)('空回复行呈现 (%s)', (language) => {
     lang = language;
     const text = renderHistory([user('u1'), row]);
     const expectedReason = marker === '[cancelled]'
-      ? (language === 'zh' ? '你停止了这次执行' : 'You stopped this run')
+      ? (language === 'zh' ? '任务已停止' : 'Task stopped')
       : (language === 'zh' ? '切换会话时中断' : 'Interrupted when you switched conversations');
     console.log(`[${language}] (b) ${marker} DOM text:`, JSON.stringify(text));
     expect(document.querySelector('[data-testid="bare-interruption-note"]')?.textContent)
@@ -83,12 +83,14 @@ describe.each(['zh', 'en'] as const)('空回复行呈现 (%s)', (language) => {
     expect(text.replace('只回答两个字：收到', '').trim().length).toBeGreaterThan(0);
   });
 
-  it('renders a stopped partial as reply text without a transcript stopped note', () => {
+  it('renders a stopped partial as reply text with one stopped note below it', () => {
     lang = language;
     const text = renderHistory([user('u1'), { ...cancelledOnly, content: 'Partial reply.\n\n[cancelled]' }]);
     expect(text).toContain('Partial reply.');
     expect(text).not.toContain('[cancelled]');
     expect(document.querySelector('[data-testid="bare-interruption-note"]')).toBeNull();
+    expect(Array.from(document.querySelectorAll('[data-testid="stopped-partial-note"]'), (note) => note.textContent))
+      .toEqual([language === 'zh' ? '任务已停止' : 'Task stopped']);
   });
 
   it('(c) Write 成功后停止：保留改动摘要与本地化停止说明', () => {
@@ -136,7 +138,7 @@ describe.each(['zh', 'en'] as const)('空回复行呈现 (%s)', (language) => {
       </>,
     );
     const text = document.body.textContent ?? '';
-    const expectedReason = language === 'zh' ? '你停止了这次执行' : 'You stopped this run';
+    const expectedReason = language === 'zh' ? '任务已停止' : 'Task stopped';
     const expectedChangeSummary = language === 'zh' ? '已编辑 1 个文件' : 'Edited 1 file';
     console.log(`[${language}] (c) Write then cancelled DOM text:`, JSON.stringify(text));
     expect(text).toContain(expectedReason);
