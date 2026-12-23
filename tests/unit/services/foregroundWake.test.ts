@@ -1220,7 +1220,12 @@ describe('foreground task-result wake', () => {
         const [promptSent, , runOptions] = sendMessage.mock.calls[0] as [
           string,
           unknown,
-          { allowedToolNames?: string[]; deniedToolNames?: string[]; turnSystemContext?: string[] },
+          {
+            allowedToolNames?: string[];
+            deniedToolNames?: string[];
+            turnSystemContext?: string[];
+            requestedOutputs?: NonNullable<SessionCommandTask['options']>['requestedOutputs'];
+          },
         ];
         return { promptSent, runOptions };
       };
