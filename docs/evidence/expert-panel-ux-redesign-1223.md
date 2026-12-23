@@ -16,8 +16,9 @@
    - 全部用户可见文案补齐中英文并通过 `check-copy`；降低 `handWrittenPillNowrapBaseline.json`（`LaunchRequestCard.tsx` `4 -> 0`）与 `renderer-cjk-expanded-baseline.json`。
 
 ## Test plan
-- 受影响单测与组件测试 11 文件 344 项全绿（0 失败、0 跳过）：
-  - `tests/renderer/components/teamRecordPanel.test.tsx`（33/33，保留全部 29 项既有契约并新增 4 项三页签/业务名/同构与异构模型/跨栏联动测试）
+- 受影响单测与组件测试 12 文件 356 项全绿（0 失败、0 跳过）：
+  - `tests/renderer/components/teamRecordPanel.test.tsx`（35/35，保留全部 29 项既有契约并新增 6 项三页签/业务名/同构与异构模型/真实 `SwarmTraceWriter` metadata 投影内联预览/同会话双团队历史运行切换与高亮隔离测试）
+  - `tests/unit/agent/swarmTraceWriter.test.ts`（10/10）
   - `tests/renderer/components/sessionAgentsPanel.test.tsx`（126/126）
   - `tests/renderer/components/sessionMemberBar.test.tsx`（59/59）
   - `tests/renderer/components/permissionCard.buttonHierarchy.test.tsx`（27/27）
