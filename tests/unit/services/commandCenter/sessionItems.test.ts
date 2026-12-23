@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { applyTestSessionSchema } from '../../../utils/applyTestSessionSchema';
@@ -20,6 +20,7 @@ import { projectSessionCommandTask } from '../../../../src/host/services/command
 import { recoverInterruptedSessionCommandTasks } from '../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
 import { checkItemPreview, recordChatRevision, SessionItemService } from '../../../../src/host/services/commandCenter/sessionItems';
 import { sessionItems } from '../../../../src/renderer/i18n/sessionItems';
+import { inlineHtmlAssets } from '../../../../src/renderer/utils/inlineHtmlAssets';
 import { ITEM_COPY_MAX_BYTES, ITEM_VERSION_DIRECTORY } from '../../../../src/shared/constants/itemVersions';
 
 vi.unmock('better-sqlite3');
@@ -618,4 +619,52 @@ it('keeps files from an additional project source through desktop chat edits and
   } finally {
     rmSync(folders, { recursive: true, force: true });
   }
+});
+
+it('keeps folder relations in a saved version so an old page still loads its own styles', async () => {
+  const [page, style] = [join(dir, 'site', 'index.html'), join(dir, 'site', 'assets', 'style.css')];
+  mkdirSync(dirname(style), { recursive: true });
+  const artifacts = [page, style].map(name => ({ path: name, label: name, kind: 'document', role: 'deliverable', sourceTool: 'Write' }));
+  const html = '<html><head><link rel="stylesheet" href="assets/style.css"></head><body>Report</body></html>';
+  for (const color of ['red', 'blue']) {
+    const run = await spawn(color, 'site', false);
+    writeFileSync(page, html);
+    writeFileSync(style, `body{color:${color}}`);
+    await settle(run, 'task_completed', { artifacts });
+  }
+  const copy = first().versions[1].files.find(f => f.path === page)?.copy ?? '';
+  const rendered = await inlineHtmlAssets(readFileSync(copy, 'utf8'), dirname(copy), async asset => {
+    checkItemPreview(asset);
+    return readFileSync(asset, 'utf8');
+  });
+  expect(rendered).toContain('color:red');
+});
+
+it('clears a missing file restored in chat without adding a version or hiding a failed run', async () => {
+  await deliver('one');
+  rmSync(file());
+  await settle(await spawn('missing'));
+  expect(first()).toMatchObject({ status: 'needsYou', missing: 'brief.md' });
+  await chatWrite(file(), 'one', 'restore');
+  expect.soft(first()).toMatchObject({ status: 'delivered', reason: null, missing: null });
+  expect.soft(first().versions).toHaveLength(1);
+  await settle(await spawn('fail'), 'task_error', { error: 'unavailable' });
+  await chatWrite(file(), 'one', 'same');
+  expect.soft(first()).toMatchObject({ status: 'needsYou', reason: 'failed' });
+});
+
+it('attributes a repeated binary write to its turn after a restart', async () => {
+  const task = await spawn('binary');
+  writeFileSync(file(), Buffer.from([255]));
+  await settle(task);
+  await new FileCheckpointService().recordUncertainWriteTarget(sessionId, 'earlier', file());
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(first().versions[0].startedAt + 5));
+  const start = Date.now();
+  await new FileCheckpointService().recordUncertainWriteTarget(sessionId, 'edit', file());
+  writeFileSync(file(), Buffer.from([255, 1]));
+  db.close();
+  open();
+  recordChatRevision(sessionId, 'resumed', start, Date.now());
+  expect(first().versions.map(v => v.source)).toEqual(['chat', 'run']);
+  expect(readFileSync(first().versions[0].files[0].copy ?? '')).toEqual(Buffer.from([255, 1]));
 });

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ITEM_COPY_MAX_BYTES, ITEM_VERSION_DIRECTORY } from '../../../shared/constants/itemVersions';
 import type { ItemVersion } from '../../../shared/contract/sessionItem';
@@ -66,6 +66,15 @@ function inspect(root: string, name: string, scope?: WorkspaceScope) {
   }
 }
 
+// Keep folder relations inside a version, so a saved page still finds the styles and scripts saved with it.
+function copyTarget(folder: string, file: string, index: number, roots: string[]): string {
+  const relatives = roots.map(root => path.relative(root, file));
+  const source = relatives.findIndex(name => name && !path.isAbsolute(name) && name.split(path.sep)[0] !== '..');
+  const target = source < 0 ? undefined : path.join(folder, String(source), relatives[source]);
+  // Names differing only by case or Unicode form can meet on one path. Neither copy may be lost.
+  return target && !existsSync(target) ? target : path.join(folder, `file-${index}`, path.basename(file));
+}
+
 export function captureFiles(root: string, itemId: string, names: string[], previous?: ItemVersion, scope?: WorkspaceScope) {
   const inspected = [];
   for (const name of names) {
@@ -86,7 +95,7 @@ export function captureFiles(root: string, itemId: string, names: string[], prev
   const folder = path.join(itemRoot(), itemId, id);
   const files = inspected.map(({ path: file, digest, bytes }, i) => {
     if (!bytes) return { path: file, digest };
-    const copy = path.join(folder, String(i), path.basename(file));
+    const copy = copyTarget(folder, file, i, [root, ...scope?.roots.map(source => source.path) ?? []]);
     mkdirSync(path.dirname(copy), { recursive: true, mode: 0o700 });
     if (realpathSync(path.dirname(copy)) !== path.join(realpathSync(getUserConfigDir()), path.relative(getUserConfigDir(), path.dirname(copy)))) {
       throw new Error('item_copy_unavailable');

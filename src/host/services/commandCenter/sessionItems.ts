@@ -278,9 +278,12 @@ export function recordChatRevision(sessionId: string, runId: string, startedAt: 
       if (s.db.prepare('SELECT 1 FROM item_events WHERE item_id=? AND origin=?').get(row.id, runId)) continue;
       const next: Row = { ...row, reason: undefined, missing: undefined, wait: null };
       s.db.transaction(() => {
-        if (deliver(s, next, runId, startedAt, [...files], 'chat', undefined, previous, reach)) {
-          save(s, next, 'chat', 'host', runId, at);
+        if (!deliver(s, next, runId, startedAt, [...files], 'chat', undefined, previous, reach)) {
+          // Same content needs no new version. It only settles the item when a missing file is back.
+          if (row.reason !== 'missing') return;
+          next.status = 'delivered';
         }
+        save(s, next, 'chat', 'host', runId, at);
       }).immediate();
       notify(sessionId, row.id);
     }
