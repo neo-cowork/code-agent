@@ -107,10 +107,6 @@ export function matchesTurnHandoffTask(
 }
 
 /** 本轮里第一个已交接后台的调用 id（HANDED_OFF_TO_BACKGROUND 或已受理的 delegate_task）。 */
-export function findHandedOffCallId(turn: TraceTurn): string | undefined {
-  return inspectTurnHandoff(turn)?.callId;
-}
-
 /**
  * 一轮只允许一个进行中信号，由 TurnCard 决定它落在哪个现有组件里。
  * `background`：本轮有已交接后台的调用时，匹配的后台任务仍存活、或任务尚未到账本（宽限内），

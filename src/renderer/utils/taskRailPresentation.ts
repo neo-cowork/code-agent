@@ -57,7 +57,7 @@ const UTILITY_STEP_PATTERNS = [
 
 const TAUTOLOGICAL_CANCEL_REASON_RE = /^(?:(?:任务)?已取消|(?:任务)?已停止|(?:这个)?后台任务已取消|你停止了这次执行|(?:task\s+)?cancell?ed|(?:task\s+)?stopped|this\s+background\s+task\s+was\s+cancell?ed|background\s+task\s+cancell?ed|you\s+stopped\s+this\s+run)[。.!！\s]*$/iu;
 
-export function isTautologicalCancelReason(reason: string): boolean {
+function isTautologicalCancelReason(reason: string): boolean {
   return TAUTOLOGICAL_CANCEL_REASON_RE.test(reason.trim());
 }
 

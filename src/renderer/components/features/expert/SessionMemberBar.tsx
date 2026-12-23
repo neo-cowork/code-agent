@@ -322,7 +322,7 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
       data-testid="session-member-bar-collapsed"
       onClick={openSessionAgentsPanel}
       title={failureTitle ?? visibleSummary}
-      className={`${allCancelled ? 'flex min-w-0 flex-1 items-center gap-1.5 px-2 text-left text-xs leading-5 text-zinc-500 opacity-75 transition-opacity hover:opacity-100 hover:text-zinc-300' : 'mb-1.5 flex w-full items-center gap-1.5 px-2 text-left text-xs leading-5 text-zinc-500 hover:text-zinc-300'}`}
+      className={`${allCancelled ? 'flex min-w-0 flex-1 items-center gap-1.5 px-2 text-left text-xs leading-5 text-zinc-500 opacity-75 transition-opacity hover:opacity-100 hover:text-zinc-300' : 'mb-1.5 flex w-full items-center gap-1.5 px-2 text-left text-[11px] text-zinc-500 hover:text-zinc-300'}`}
     >
       <span className="flex -space-x-1.5">
         {rows.slice(0, 4).map((row) => <ChipAvatar key={row.key} row={row} />)}

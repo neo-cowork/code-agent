@@ -262,7 +262,7 @@ interface GroupedBackgroundTask {
   repeatCount: number;
 }
 
-export function groupBackgroundTasks(tasks: TaskRecord[], language: 'zh' | 'en'): GroupedBackgroundTask[] {
+function groupBackgroundTasks(tasks: TaskRecord[], language: 'zh' | 'en'): GroupedBackgroundTask[] {
   const groups: GroupedBackgroundTask[] = [];
   const cancelledIndexByKey = new Map<string, number>();
 

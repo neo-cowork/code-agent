@@ -22,7 +22,7 @@ function isNonBlockingTimeoutOnlyItem(item: HookItem): boolean {
   return failures.length >= errorCount && failures.every((failure) => failure.kind === 'timeout');
 }
 
-export function shouldShowHookBanner(activity: TurnHookActivity): boolean {
+function shouldShowHookBanner(activity: TurnHookActivity): boolean {
   return Boolean(activity.running) || activity.items.some(isNoteworthyHookItem);
 }
 
@@ -69,7 +69,7 @@ function HookFailureDetails({ item }: { item: HookItem }) {
           type="button"
           data-testid="hook-failure-open-settings"
           onClick={() => useAppStore.getState().openSettingsTab('hooks')}
-          className="mt-1.5 inline-flex items-center rounded border border-zinc-700/70 bg-zinc-800/60 px-2 py-0.5 text-xs leading-5 text-zinc-300 transition-colors hover:border-zinc-600 hover:bg-zinc-800 hover:text-zinc-100"
+          className="mt-1.5 inline-flex shrink-0 items-center whitespace-nowrap rounded border border-zinc-700/70 bg-zinc-800/60 px-2 py-0.5 text-xs leading-5 text-zinc-300 transition-colors hover:border-zinc-600 hover:bg-zinc-800 hover:text-zinc-100"
         >
           {copy.openSettings}
         </button>

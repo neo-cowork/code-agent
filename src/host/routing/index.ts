@@ -30,7 +30,4 @@ export {
   analyzeTaskCapabilityRequirement,
   checkRoleCapabilityForTask,
   hasDesktopOperationTool,
-  type RoleCapabilityCheckInput,
-  type RoleCapabilityCheckResult,
-  type TaskCapabilityRequirement,
 } from './roleCapabilityGate';
