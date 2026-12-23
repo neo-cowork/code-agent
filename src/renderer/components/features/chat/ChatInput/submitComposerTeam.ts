@@ -7,43 +7,59 @@ import { useComposerStore } from '../../../../stores/composerStore';
 import { toast } from '../../../../hooks/useToast';
 import type { Translations } from '../../../../i18n';
 
+// Questions and remarks. Interrogatives are a closed class, unlike the verbs that can name a task.
+const NOT_A_REQUEST = /[?？]|[吗呢么了][。.！!]*$|什么|[怎哪谁啥]|(?<![任几])何|多[久长少大]|(?<![这那前后近好十])几|[是能可会]否|(\p{Script=Han})[不没]\1|\b(?:how|what|why|which|whether)\b|(?:^|[,.;:]\s*)(?:is|are|do|does|did|can|could|should|would|will)\s/iu;
+const ASK = /^(?:请你?|麻烦你?|帮我|please\s+)+\s*/i;
+// The team itself is the object of the request.
+const USE_TEAM = /^(?:组建?(?:一个|个)?|使?用(?:一个|个)?|让)团队(?:来|去|帮我|负责|分工)\s*\S|^(?:set up|assemble|form|use) (?:a|the) team to \S/i;
+const DIVIDE = /^(?:(?:按任务)?分工|(?:安排|让)[两二2](?:个|位|名)?(?:人|成员)(?:分别|分工))[，,:：\s]*/;
+const ASSIGN = /^(?:安排|让|由)/;
+const DUTY = /^(?:另外?)?一(?:个|位|名)?(?:人|成员)(?:来|去)?(?:负责)?\s*(\S.*)$/;
+const EN_DUTIES = /^have one (?:person|member) (.+?),? and another (?:person |member )?(.+?)[.!]*$/i;
+const CHECK = /^(?:核对|调查|调研)/;
+const EN_CHECK = /^divide (?:this|the) task of checking (.+?)(?:\. (?:cite each source and )?independently review [^.]+)?[.]?$/i;
+const REVIEW = /^独立复核(?:后(?:交|提交).+)?$/;
+// Ways to finish the same assignment. Any other trailing clause may turn it into a batch, so it stays in chat.
+const DELIVERY = /^(?:分别标注来源|以.+为准|(?:最后|再)?(?:交|提交)一份.+)$/;
+
+const namesTwoSources = (work: string) =>
+  /\.md$/i.test(work) && divisionSources(work).filter(source => /\.md$/i.test(source)).length >= 2;
+
+/** Ordinary send is the default. Only a request for a team, or for two distinct duties, opens the preview. */
+function asksForTeam(text: string): boolean {
+  if (NOT_A_REQUEST.test(text)) return false;
+  const split = (value: string) => value.split(/[，,；;。！!\n]|、(?=(?:另外?)?一(?:个|位|名)?(?:人|成员))/)
+    .map(part => part.trim()).filter(Boolean);
+  if (split(text).some((part, i) => (i === 0 || ASK.test(part)) && USE_TEAM.test(part.replace(ASK, '')))) return true;
+
+  const request = text.replace(ASK, '');
+  const pair = request.match(EN_DUTIES);
+  if (pair) return pair[1] !== pair[2];
+  const sources = request.match(EN_CHECK)?.[1];
+  if (sources) return namesTwoSources(sources);
+
+  const work = request.replace(DIVIDE, '');
+  const clauses = split(work.replace(ASSIGN, ''));
+  const finishes = (part: string) => DELIVERY.test(part) || REVIEW.test(part);
+  // One member does this, another does that.
+  const duties = clauses.flatMap(part => part.match(DUTY)?.[1] ?? []);
+  if (duties.length) {
+    return (work !== request || ASSIGN.test(work)) && new Set(duties).size > 1
+      && clauses.every(part => DUTY.test(part) || finishes(part));
+  }
+  // Divided checking needs two named sources, or an independent reviewer as the second role.
+  const [first = '', ...rest] = clauses;
+  return work !== request && CHECK.test(first) && rest.every(finishes)
+    && (namesTwoSources(first) || rest.some(part => REVIEW.test(part)));
+}
+
 export function shouldPreviewDivision(text: string) {
   const { dismissedDivision, selectionRevision } = useComposerStore.getState();
   if (dismissedDivision) {
     useComposerStore.setState({ dismissedDivision: undefined });
     if (dismissedDivision.revision === selectionRevision && dismissedDivision.goal === text) return false;
   }
-
-  // Only affirmative requests can interrupt an ordinary send.
-  if (/[?？]|[吗呢][。！!]*$|什么|有何|怎么|如何|为何|是否|哪[些个里种]|几|多少|何时/.test(text)) return false;
-  const request = text.replace(/^(?:请帮我|请|麻烦|帮我|please\s+)\s*/i, '');
-  // Two complementary duties count even without a named team.
-  const duties = request.replace(/^(?:按任务分工|分工)[，,:：\s]*/, '');
-  const clauses = duties.replace(/^(?:安排|让)/, '').split(/[，,；;。！？!?\n]/).map(part => part.trim()).filter(Boolean);
-  const [first = '', second = ''] = clauses;
-  // Account for the whole request. A trailing unknown clause can change its intent.
-  const hasDeliveryTail = (start: number) => clauses.slice(start).every(part =>
-    /^(?:分别标注来源|以.+为准|(?:交|提交)一份.+|独立复核(?:后(?:交|提交).+)?)$/.test(part));
-  if (/^(?:组(?:建)?(?:一个|个)?团队|使用团队|让团队)(?:来|去|帮我|负责|分工)\s*\S/.test(first)
-    || /^(?:set up|assemble|form|use) (?:a|the) team to \S/i.test(first)) return hasDeliveryTail(1);
-
-  if (/^一(?:个)?人(?:负责)?(?:撰写|写)/.test(first)
-    && /^另?一(?:个)?人(?:负责)?(?:复核|审核|审稿)$/.test(second)) return hasDeliveryTail(2);
-  if (/^have one (?:person|member) write\b.+? and another (?:review|check)\b/i.test(request)) return true;
-
-  // Independent review is a second duty. Counts and repeated mentions aren't.
-  const divided = duties !== request;
-  const sourceRequest = first.match(/^divide (?:this|the) task of checking (.+?)(?:\. (?:cite each source and )?independently review [^.]+\.?)?$/i);
-  const twoReaders = /^一(?:个)?人核对/.test(first) && /^另?一(?:个)?人核对/.test(second);
-  if (!hasDeliveryTail(twoReaders ? 2 : 1)) return false;
-  if (divided && clauses.slice(1).some(part => part.startsWith('独立复核'))) return true;
-  if (!sourceRequest && !twoReaders && !(divided && /^(?:核对|调查)/.test(first))) return false;
-
-  // Only count named sources in the assignment, not the preview's default slots or later output names.
-  const assignment = twoReaders ? [first, second].join(',') : sourceRequest?.[1] ?? first;
-  if (!/\.md[.]?$/i.test(assignment)) return false;
-  const sources = divisionSources(assignment);
-  return sources.filter(source => /\.md$/i.test(source)).length >= 2;
+  return asksForTeam(text);
 }
 
 export async function submitComposerTeam(id: string, goal: string, sessionId: string | null, t: Translations,

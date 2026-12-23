@@ -212,6 +212,12 @@ describe('预选团队配方的发送链路', () => {
     'Divide the task of checking metrics.md and rules.md. Cite each source and independently review the brief.',
     '请分工核对两份翻译稿，分别标注来源，独立复核后交一份中文简报。',
     '请分工调查两份压缩包的来源，独立复核后提交报告。',
+    '组一个团队来整理这几份材料，周五前给我一份报告',
+    '目标是写完竞品调研。请组一个团队来完成。',
+    'Set up a team to compare the two proposals, then give me one brief.',
+    '请安排一人查资料、一人写报告',
+    '请让两位成员分别核对 metrics.md 和 rules.md',
+    'Have one member check metrics.md and another check rules.md.',
   ])('keeps the material under review in the preview goal: %s', async value => {
     useComposerStore.getState().setSelectedTeamRecipeId(null);
     const onSend = vi.fn();
@@ -353,6 +359,11 @@ describe('预选团队配方的发送链路', () => {
     '分工调查与独立调查有什么区别', '请分工处理这 10 份文件，按顺序逐份转成 PDF',
     '分工核对和单人核对有何不同', '请分工处理这些图片，逐张缩小',
     'Please divide this task: convert each document to PDF',
+    '组一个团队来做报告需要多久', '组一个团队来做报告要多长时间', '组一个团队来做报告好不好', '组一个团队来做报告太贵了',
+    'Have one person write the brief and another review it, roughly how long would that take',
+    '一个人说涨价，另一个人说降价，帮我写个回复', '请帮我写个故事：一个人住在海边，另一个人住在山里',
+    '请安排一人核对，另一人核对', '请分工把这 10 份文档转成 PDF，独立复核', '请分工翻译 a.md 和 b.md',
+    '不要组一个团队来做报告', '请让一人核对 a.md，再转成 PDF',
   ])('keeps ordinary and fixed requests in chat: %s', async value => {
     useComposerStore.getState().setSelectedTeamRecipeId(null);
     const onSend = vi.fn().mockResolvedValue(true);
