@@ -20,10 +20,13 @@ import { getHostConnectorCopy } from '../../shared/i18n/hostConnectorCopy';
 import { getDelegateSessionPreviewMessages } from '../../shared/i18n/delegateSessionPreview';
 import { getSpawnAgentPreviewMessages } from '../../shared/i18n/spawnAgentPreview';
 import { getToolParamLabel, isHiddenParamEntry, isPathLikeParamKey } from '../../shared/i18n/toolParamLabels';
+import { PARAM_PREVIEW } from '../../shared/constants';
+import { PARAM_PREVIEW_COPY } from '../../shared/i18n/approvalPreview';
 import { isWebActionInput, WEB_ACTION_FIELDS } from '../../shared/utils/webActionPreviewFields';
 import { humanizeToolPath } from '../../shared/utils/humanizeToolPath';
 import { classifyToolPath } from '../tools/utils/toolPathKind';
 import { buildMemoryDraftPreview } from './memoryDraftPreview';
+import { capParamText, describeParamValue, isHostOnlyDetail } from './genericParamPreview';
 import { getHostUiLocale, type HostUiLocale } from '../config/hostUiLocale';
 import { canonicalizeCommand } from '../security/canonicalizeCommand';
 import { hasRmRecursiveOrForce } from '../../shared/rmDangerFlags';
@@ -534,9 +537,18 @@ export class ConfirmationGate {
         // 浏览器网页操作卡与目录连接器卡的渲染端按原始键名解析逐行预览，保持原格式。
         const browser = /^browser(?:$|[_.])/iu.test(toolName);
         const keepRawKeys = browser || catalogConnectorToolPhrase(toolName) !== undefined;
-        const entries: Array<{ key: string; pathLike: boolean; jsonLike: boolean; line: string }> = [];
+        const entries: Array<{ key: string; rank: number; line: string }> = [];
         for (const [key, rawValue] of Object.entries(params)) {
-          if (typeof rawValue !== 'string' || (browser && key === 'tabId')) continue;
+          if (browser ? typeof rawValue !== 'string' || key === 'tabId' : rawValue === undefined || isHostOnlyDetail(key)) continue;
+          if (typeof rawValue !== 'string') {
+            const text = describeParamValue(key, rawValue, locale, options.workspaceRoot);
+            if (!text) continue;
+            entries.push({
+              key, rank: typeof rawValue === 'object' ? 2 : 3,
+              line: `${keepRawKeys ? key : getToolParamLabel(key, locale)}: ${text}`,
+            });
+            continue;
+          }
           const literal = browser && isWebActionInput(key);
           const content = literal ? rawValue : rawValue.trim();
           if (!content || (!literal && isHiddenParamEntry(key, content))) continue;
@@ -548,20 +560,25 @@ export class ConfirmationGate {
               ? humanizeToolPath(content, locale, display)
               : relativizeWorkspacePaths(value, options.workspaceRoot);
           }
-          const safeVal = isSensitiveLogKey(key) ? '***REDACTED***' : value.slice(0, 120);
+          const safeVal = isSensitiveLogKey(key) ? '***REDACTED***'
+            : browser ? value.slice(0, PARAM_PREVIEW.TEXT_MAX_CHARS)
+              : capParamText(value, PARAM_PREVIEW.TEXT_MAX_CHARS, locale);
           entries.push({
-            key, pathLike,
-            jsonLike: /^[{[]/.test(content),
+            key,
+            rank: pathLike ? 0 : /^[{[]/.test(content) ? 2 : 1,
             line: `${keepRawKeys ? key : getToolParamLabel(key, locale)}: ${safeVal.replace(/\r?\n/g, '\n  ')}`,
           });
         }
-        const rank = (e: { pathLike: boolean; jsonLike: boolean }) => (e.pathLike ? 0 : e.jsonLike ? 2 : 1);
         const lines = entries
           .map((e, i) => ({ e, i }))
-          .sort((a, b) => rank(a.e) - rank(b.e) || a.i - b.i)
+          .sort((a, b) => a.e.rank - b.e.rank || a.i - b.i)
           // Keep the usual three lines, plus any input, task or target displaced by browser metadata.
-          .filter(({ e }, index) => index < 3 || (browser && Object.hasOwn(WEB_ACTION_FIELDS, e.key)))
+          .filter(({ e }, index) => index < PARAM_PREVIEW.MAX_LINES || (browser && Object.hasOwn(WEB_ACTION_FIELDS, e.key)))
           .map(x => x.e.line);
+        if (!browser && entries.length > lines.length) {
+          const copy = PARAM_PREVIEW_COPY[locale];
+          lines.push(`${copy.moreLabel}: ${copy.moreItems(entries.length - lines.length)}`);
+        }
         return {
           type: 'generic',
           summary: catalogConnectorToolPhrase(toolName) ?? `执行工具 ${toolName}`,

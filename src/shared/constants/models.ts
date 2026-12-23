@@ -511,6 +511,9 @@ export const ZHIPU_VISION_MODEL = 'glm-5.3-flash' as const;
 /** 看图时它会先思考（短分类那档不明显，见 DEFAULT_MODELS.quick），思考也占输出额度：实测抄 30～60 行小票用约 1400（其中思考 650～820），离原来的 2048 太近。 */
 export const ZHIPU_VISION_MAX_TOKENS = 8192;
 
+/** Routed vision requests share the output budget between reasoning and transcription. */
+export const ROUTED_VISION_MAX_TOKENS = ZHIPU_VISION_MAX_TOKENS;
+
 /**
  * visual_edit 工具专用模型配置 — 可被环境变量 override。
  * TEXT 路径：无截图时纯文本推理（source + intent）
