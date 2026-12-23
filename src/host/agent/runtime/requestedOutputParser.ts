@@ -443,6 +443,11 @@ const READ_THESE_FILES_RE = /(?:读取|阅读|查看)[^，,。：:]{0,12}(?:这|
 const SAVE_AS_NAMED_FILE_RE = /(?:保存为|另存为|存为|\bsave\s+(?:\w+\s+){0,2}as)\s*(?:一[份个])?(?:新的?)?(?:文件)?\s*(?:__REQFILE_\d+__|[^\s，,。：:（）()]+\.[A-Za-z0-9]{1,5})/iu;
 const ANOTHER_LIST_REFERENCE_RE = /以下|如下|下面|下列|\bfollowing\b|\bbelow\b/iu;
 
+// 条目本身（文件名前后、缩进续行）要求重做或改写的，是交付目标，不是只读材料。
+const ITEM_REWORK_RE = /重新(?:生成|制作|创建|写|做)|(?:请|需要?|(?<![主重摘纪概])要|待|应该?|必须)[^，,。；;：:]{0,8}?(?:生成|制作|创建|新建|重做|改写|重写|更新|修改|覆盖|补全|补齐|填写)|(?:^|[：:—（(，,。；;])\s*(?:生成|制作|创建|新建|重做|改写|重写|更新|修改|覆盖|补全|补齐|填写)(?!了|过)|\b(?:please|must|should|needs?\s+to|to\s+be)\b[^.]{0,20}?\b(?:re)?(?:generate|create|write|produce|update|modify|build)|\b(?:regenerate|rewrite|redo)\b/iu;
+// 清单之外又回头要求重做这几个（「请重新生成它们」），整份清单按原判定核对。
+const LIST_REWORK_RE = /(?:重新生成|重做|重写|改写|覆盖|修改|更新|改版|美化)[^，,。；;]{0,6}(?:它们|这些|这[一二两三四五六七八九十\d]+[个份]|上述|以上)|(?:它们|这些|这[一二两三四五六七八九十\d]+[个份](?:页面|网页|文件)|(?:上述|以上)(?:页面|网页|文件))[^。；;]{0,12}?(?:重新生成|重做|重写|改写|覆盖|修改|更新|改版|美化)|\b(?:regenerate|rewrite|update|modify|redo|restyle|overwrite)\b[^.]{0,30}?\b(?:them|these|each)\b/iu;
+
 function headsMaterialList(heading: string): boolean {
   const readPhrase = READ_THESE_FILES_RE.exec(heading)?.[0];
   if (readPhrase && SAVE_AS_NAMED_FILE_RE.test(heading)) {
@@ -462,14 +467,22 @@ function findListedMaterialTokenIds(maskedText: string): Set<number> {
   const ids = new Set<number>();
   let underMaterialHeading = false;
   let sawItem = false;
+  let itemIds: number[] = [];
   for (const line of maskedText.split('\n')) {
+    // 「（不要修改）」「不要覆盖原页面」是保护说明，拿掉后再找重做要求。
+    const asked = line.replace(PRESERVE_PHRASES_RE, ' ');
     if (MATERIAL_LIST_ITEM_RE.test(line)) {
       sawItem = true;
-      if (!underMaterialHeading) continue;
+      itemIds = [];
+      if (!underMaterialHeading || ITEM_REWORK_RE.test(asked)) continue;
       for (const match of line.matchAll(FILE_TOKEN_RE)) {
-        if (!MATERIAL_LIST_BLOCKER_RE.test(line.slice(0, match.index))) ids.add(Number(match[1]));
+        if (!MATERIAL_LIST_BLOCKER_RE.test(line.slice(0, match.index))) itemIds.push(Number(match[1]));
       }
-    } else if (line.trim() && !(sawItem && MATERIAL_LIST_CONTINUATION_RE.test(line))) {
+      for (const id of itemIds) ids.add(id);
+    } else if (sawItem && MATERIAL_LIST_CONTINUATION_RE.test(line)) {
+      if (ITEM_REWORK_RE.test(asked)) for (const id of itemIds) ids.delete(id);
+    } else if (line.trim()) {
+      if (LIST_REWORK_RE.test(asked)) return new Set();
       const heading = line.split(HARD_SENTENCE_SPLIT_RE).filter((part) => part.trim()).pop()?.trim() ?? '';
       underMaterialHeading = /[：:]$/u.test(heading) && headsMaterialList(heading);
       sawItem = false;

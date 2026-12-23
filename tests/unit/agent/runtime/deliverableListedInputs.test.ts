@@ -7,10 +7,10 @@ import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-vi.mock('../../../../src/host/services/infra/logger', () => ({
-  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
-}));
+vi.mock('../../../../src/host/services/infra/logger', () => {
+  const instance = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), setLevel: vi.fn(), dispose: vi.fn() });
+  return { logger: instance(), createLogger: instance };
+});
 
 import { runDeliverableDiskCheckGate } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
 import type { Message } from '../../../../src/shared/contract';
@@ -219,6 +219,19 @@ describe('material list matrix', () => {
   it('(c) a list that ends at an unindented line leaves the files asked for afterwards checked', async () => {
     const instruction = `目录下有一个页面：\n- ${PAGES[0]}\n\n然后生成两个文件：\n- a.html\n- b.html`;
     const result = await gate(instruction, [PAGES[0]], ['a.html']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
+  it.each([
+    ['after the file name', '目录下有这些页面：\n- a.html：请重新生成。\n- b.html：请重新生成。'],
+    ['after a dash', '目录下有这些页面：\n- a.html —— 重新做一版\n- b.html —— 重新做一版'],
+    ['on an indented line', '目录下有这些页面：\n1. a.html\n   需要改成深色并重新生成。\n\n2. b.html\n   需要改成深色并重新生成。'],
+    ['in a sentence after the list', '目录下有这些页面：\n- a.html\n- b.html\n\n请重新生成它们。'],
+    ['in English after the file name', 'The folder contains these pages:\n- a.html: please generate it again\n- b.html: please generate it again'],
+    ['in an English sentence after the list', 'The folder contains these pages:\n- a.html\n- b.html\n\nUpdate each of them and create the html pages.'],
+  ])('(c) a listed page asked to be redone %s is still checked', async (_label, instruction) => {
+    const result = await gate(instruction, ['b.html'], ['a.html']);
 
     expect(result.missing).toEqual(['b.html']);
   });
