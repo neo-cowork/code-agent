@@ -147,3 +147,20 @@ it.each(['permission', 'question'])('keeps the visible %s actionable without an 
   inject(kind + '-2');
   expect(accent()?.getAttribute('aria-label')).toBe('Awaiting confirmation');
 });
+
+it('a late automation receipt leaves the active conversation and draft untouched', async () => {
+  const { composerDraftStorageKey, writeComposerDraft, readComposerDraft } =
+    await import('../../../src/renderer/components/features/chat/ChatInput/composerDraftStore');
+  await mount(true);
+  const key = composerDraftStorageKey('desk', false);
+  writeComposerDraft(key, 'Next week');
+  const before = useSessionStore.getState().messages;
+  emit(IPC_CHANNELS.SESSION_AUTOMATION_MESSAGE, {
+    sessionId: session.id, message: { id: 'late', role: 'assistant', content: 'Finished', timestamp: 3 },
+  });
+  const state = useSessionStore.getState();
+  expect(state.currentSessionId).toBe('desk');
+  expect(state.messages).toBe(before);
+  expect(state.unreadSessionIds.has(session.id)).toBe(true);
+  expect(readComposerDraft(key)).toBe('Next week');
+});

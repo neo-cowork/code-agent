@@ -1,3 +1,5 @@
+import { RepeatedFirstOutputTimeout, summarizeModelErrorForUser } from '../../shared/modelErrorDiagnostics';
+import { getHostUiLocale, getHostUiSurface } from '../config/hostUiLocale';
 import { takeApprovedRmLeftovers } from '../session/approvedRmSettlementTargets';
 import type { RunCancelReason } from '../runtime/runContext';
 import { cancelTimeWakesOnUserReturn } from '../services/wake/userReturn';
@@ -6,11 +8,7 @@ import { cancelTimeWakesOnUserReturn } from '../services/wake/userReturn';
 // ============================================================================
 
 import type {
-  AgentEvent,
-  Message, MessageAttachment, MessageMetadata,
-  PermissionRequest,
-  PermissionResponse,
-  ModelConfig,
+  AgentEvent, Message, MessageAttachment, MessageMetadata, PermissionRequest, PermissionResponse, ModelConfig,
 } from '../../shared/contract';
 import type { AgentRunOptions, ResearchUserSettings } from '../research/types';
 import { shouldDeliverAgentEvent } from '../protocol/events/eventFilter';
@@ -775,7 +773,9 @@ export class AgentOrchestrator {
       onEvent({
         type: 'error',
         data: {
-          message: error instanceof Error ? error.message : 'Unknown error',
+          message: error instanceof RepeatedFirstOutputTimeout
+            ? summarizeModelErrorForUser(error.message, undefined, getHostUiLocale(), getHostUiSurface(), true)
+            : error instanceof Error ? error.message : 'Unknown error',
           // 同一次失败会经由多个出口各发一条 error（这里 + runFinalizer 的 RUN_FAILED）。
           // 渲染侧按后到的覆盖，所以每一条都得带这一轮真跑的模型，缺一条就把前面
           // 带对的那条盖掉——真机 2026-08-01：卡片指认了一个根本没跑过的模型。

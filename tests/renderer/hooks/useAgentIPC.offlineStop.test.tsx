@@ -17,12 +17,15 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
 }));
 
 import { useAgentIPC } from '../../../src/renderer/hooks/agent/useAgentIPC';
+import { deliverAgentCancel } from '../../../src/renderer/hooks/agent/usePendingStopReplay';
+import { TakeoverStopNotice } from '../../../src/renderer/components/features/chat/TakeoverStopNotice';
 import { PendingStopNotice } from '../../../src/renderer/components/features/chat/ChatInput/PendingStopNotice';
 import { SendButton } from '../../../src/renderer/components/features/chat/ChatInput/SendButton';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { usePendingStopStore } from '../../../src/renderer/stores/pendingStopStore';
 import { useServerConnectionStore } from '../../../src/renderer/stores/serverConnectionStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useTakeoverStopStore } from '../../../src/renderer/stores/takeoverStopStore';
 import { useTaskStore } from '../../../src/renderer/stores/taskStore';
 
 const SESSION_ID = 'session-offline-stop';
@@ -176,6 +179,37 @@ describe('offline stop feedback and reconnect replay via useAgentIPC().cancel', 
     expect(useTaskStore.getState().sessionStates[SESSION_ID]?.status).toBe('cancelled');
     expect(useAppStore.getState().isSessionProcessing(SESSION_ID)).toBe(false);
     expect(screen.queryByTestId('pending-stop-notice')).toBeNull();
+    expect(window.sessionStorage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  it.each([
+    ['a stop made by taking the computer back keeps its reason through a reload and is confirmed', 'computer_takeover' as const],
+    ['an ordinary stop gets neither the reason nor the confirmation', undefined],
+  ])('%s', async (_label, origin) => {
+    useTakeoverStopStore.setState({ stoppedSessionId: null });
+    invokeMock.mockImplementationOnce(async (channel: string) => {
+      recordTransportFailure(channel, null, 'Failed to fetch');
+      return undefined;
+    });
+    await act(async () => {
+      expect(await deliverAgentCancel({
+        sessionId: SESSION_ID, origin, setSessionProcessing: useAppStore.getState().setSessionProcessing,
+      })).toBe('offline');
+    });
+    expect(useTakeoverStopStore.getState().stoppedSessionId).toBeNull();
+
+    invokeMock.mockReset();
+    usePendingStopStore.setState({ entries: {} });
+    useTaskStore.setState({ sessionStates: { [SESSION_ID]: { status: 'running' } } });
+    invokeMock.mockResolvedValueOnce({ message: 'Cancelled', sessionId: SESSION_ID });
+    render(<><ComposerHarness sessionId={SESSION_ID} /><TakeoverStopNotice sessionId={SESSION_ID} /></>);
+    await act(async () => {
+      useServerConnectionStore.getState().markEventStreamConnected();
+    });
+
+    await waitFor(() => { expect(cancelCalls()).toHaveLength(1); });
+    expect(cancelCalls()[0][1]).toEqual({ sessionId: SESSION_ID, ...(origin ? { origin } : {}) });
+    expect(screen.queryByText('已停下，电脑交还给你') !== null).toBe(origin !== undefined);
     expect(window.sessionStorage.getItem(STORAGE_KEY)).toBeNull();
   });
 

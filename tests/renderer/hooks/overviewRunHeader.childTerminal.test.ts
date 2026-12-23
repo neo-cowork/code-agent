@@ -67,9 +67,9 @@ describe('task header takes the terminal of the background work this turn handed
     expect(header([both], [declined, { toolCallId: 'call_2', status: 'failed' }])?.terminal).toBe('failed-unknown');
   });
 
-  it('② a cancelled delegation (approval denied) ends the header cancelled, never completed', () => {
+  it('② a cancelled delegation (approval denied) ends the header cancelled with neutral tone, never completed', () => {
     const model = header([latest], [{ toolCallId: 'call_1', status: 'cancelled' }]);
-    expect(model).toMatchObject({ terminal: 'cancelled-by-user', status: 'cancelled', tone: 'error' });
+    expect(model).toMatchObject({ terminal: 'cancelled-by-user', status: 'cancelled', tone: 'cancelled' });
     expect(model?.terminal).not.toBe('completed');
   });
 

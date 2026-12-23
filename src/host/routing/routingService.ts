@@ -14,6 +14,8 @@ import type {
 } from '../../shared/contract/agentRouting';
 import { createLogger } from '../services/infra/logger';
 import { getAgentsConfigPath, resolvePathWithFallback } from '../config';
+import { findPredefinedAgentTools } from '../agent/agentDefinition';
+import { checkRoleCapabilityForTask } from './roleCapabilityGate';
 
 const logger = createLogger('RoutingService');
 
@@ -124,6 +126,9 @@ class RoutingService {
 
     for (const agent of this.agents.values()) {
       if (!agent.enabled) continue;
+      if (agent.id !== 'default' && !this.isAgentCapableForContext(agent, context)) {
+        continue;
+      }
 
       const matchResult = this.matchAgent(agent, context);
       if (matchResult) {
@@ -144,13 +149,44 @@ class RoutingService {
       return candidates[0];
     }
 
-    // 无匹配时使用默认 Agent
-    const defaultAgent = this.agents.get(this.defaultAgentId) || DEFAULT_AGENT;
+    // 无匹配时使用默认 Agent（若自定义 defaultAgent 能力不匹配，仍回落至无限制 DEFAULT_AGENT）
+    const configuredDefault = this.agents.get(this.defaultAgentId);
+    const defaultAgent = configuredDefault
+      && (configuredDefault.id === 'default' || this.isAgentCapableForContext(configuredDefault, context))
+      ? configuredDefault
+      : DEFAULT_AGENT;
     return {
       agent: defaultAgent,
       score: 0,
       reason: 'No specific agent matched, using default',
     };
+  }
+
+  /**
+   * 检查候选 Agent 的工具白名单是否满足任务的显式能力需求（如桌面/电脑操作）
+   */
+  private isAgentCapableForContext(
+    agent: AgentRoutingConfig,
+    context: RoutingContext,
+  ): boolean {
+    const effectiveTools = agent.tools && agent.tools.length > 0
+      ? agent.tools
+      : findPredefinedAgentTools(agent.id);
+    const check = checkRoleCapabilityForTask({
+      task: context.userMessage,
+      role: agent.id,
+      roleName: agent.name,
+      tools: effectiveTools,
+      allowUnrestrictedWhenEmpty: true,
+    });
+    if (!check.compatible) {
+      logger.debug('Skipping routing candidate due to capability mismatch', {
+        agentId: agent.id,
+        reason: check.reason,
+      });
+      return false;
+    }
+    return true;
   }
 
   /**

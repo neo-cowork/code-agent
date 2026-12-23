@@ -3936,12 +3936,6 @@
     {
       "file": "src/renderer/components/features/cron/cronTemplates.ts",
       "symbol": "MORNING_TRIAGE_DRAFTING_BLOCK",
-      "literal": "'不要调用 mail_send 或 mail_draft，也不要调用 calendar_create_event、calendar_update_event、calendar_delete_event，以及任何会新建、修改或删除日程的工具；草稿只写在这份晨报里，不要发出去。'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/cron/cronTemplates.ts",
-      "symbol": "MORNING_TRIAGE_DRAFTING_BLOCK",
       "literal": "'只为「今天必须处理」里需要回复的邮件起草，最多 3 封，其余档不起草。'",
       "status": "todo"
     },
@@ -6059,18 +6053,6 @@
       "file": "src/renderer/components/features/swarm/DiscussionStream.tsx",
       "symbol": "formatRelativeTime",
       "literal": "`${sec} 秒前`",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/swarm/LaunchRequestCard.tsx",
-      "symbol": "LaunchRequestCard",
-      "literal": "（",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/swarm/LaunchRequestCard.tsx",
-      "symbol": "LaunchRequestCard",
-      "literal": "）\n            ",
       "status": "todo"
     },
     {
