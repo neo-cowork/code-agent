@@ -27,7 +27,7 @@ export function openSurfaceForArtifact(input: {
       appState.openWorkspacePreview({ source: 'auto' });
       break;
     case 'file-preview':
-      appState.openPreview(decision.filePath, { source: 'auto' });
+      appState.openPreview(decision.filePath, { source: 'auto', artifactSessionId: input.artifactSessionId });
       break;
     case 'design-canvas':
       appState.openWorkbenchTab('design-canvas', { source: 'auto' });

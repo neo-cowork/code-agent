@@ -1,3 +1,4 @@
+import { isNeoTaskFolderPath } from '@shared/utils/neoTaskFolderPath';
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 import { mailboxFollowUpReceiptCopy } from '@shared/i18n/mailboxFollowUp';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
@@ -399,7 +400,7 @@ export function buildSessionSearchText(args: {
     getDisplaySessionTitle(session.title, args.language),
     session.type,
     session.origin?.name,
-    session.workingDirectory,
+    session.workingDirectory && !isNeoTaskFolderPath(session.workingDirectory) ? session.workingDirectory : undefined,
     session.gitBranch,
     status.showBadge ? status.label : undefined,
     snapshot?.summary,
