@@ -80,7 +80,10 @@ function resolveTaskRoleName(
   };
 }
 
-export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ request }) => {
+export const LaunchRequestCard: React.FC<{
+  request: SwarmLaunchRequest;
+  onInspectIsolatedCopy?: (taskId: string, branch?: string) => void;
+}> = ({ request, onInspectIsolatedCopy }) => {
   const { t, language } = useI18n();
   const [submitting, setSubmitting] = useState<'approve' | 'reject' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -413,6 +416,14 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
                       >
                         {typeBadgeLabel}
                       </span>
+                      {task.writeAccess && !onInspectIsolatedCopy && (
+                        <span
+                          data-testid={`swarm-launch-task-isolated-${task.id}`}
+                          className="whitespace-nowrap shrink-0 rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-badge-info"
+                        >
+                          {s.taskIsolatedCopy}
+                        </span>
+                      )}
                     </div>
                     {preview && (
                       <p className="mt-0.5 truncate text-[11px] text-zinc-400">{preview}</p>
@@ -435,17 +446,28 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
 
               if (isApproved) {
                 return (
-                  <button /* ds-allow:button: 成员名册行是整行联动入口（选中并定位右栏对应成员），Button primitive 无此行级形态 */
-                    key={task.id}
-                    type="button"
-                    data-testid={`launch-roster-row-${memberId}`}
-                    onClick={() => handleSelectMember(memberId)}
-                    className={`flex w-full items-center gap-2.5 px-2.5 py-2 text-left transition-colors hover:bg-zinc-800/60 ${
-                      isSelected ? 'bg-blue-500/10 ring-1 ring-inset ring-blue-500/30' : ''
-                    } ${isCancelled ? 'opacity-70' : ''}`}
-                  >
-                    {rowContent}
-                  </button>
+                  <div key={task.id} className="flex items-center">
+                    <button /* ds-allow:button: 成员名册行是整行联动入口（选中并定位右栏对应成员），Button primitive 无此行级形态 */
+                      type="button"
+                      data-testid={`launch-roster-row-${memberId}`}
+                      onClick={() => handleSelectMember(memberId)}
+                      className={`flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-left transition-colors hover:bg-zinc-800/60 ${
+                        isSelected ? 'bg-blue-500/10 ring-1 ring-inset ring-blue-500/30' : ''
+                      } ${isCancelled ? 'opacity-70' : ''}`}
+                    >
+                      {rowContent}
+                    </button>
+                    {task.writeAccess && onInspectIsolatedCopy && (
+                      <button /* ds-allow:button: 历史审批项内的紧凑副本徽标动作，Button primitive 无此形态 */
+                        type="button"
+                        data-testid={`swarm-launch-task-isolated-${task.id}`}
+                        onClick={() => onInspectIsolatedCopy(task.id, task.worktreeBranch)}
+                        className="mr-2 shrink-0 whitespace-nowrap rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-badge-info hover:bg-sky-500/25"
+                      >
+                        {s.taskIsolatedCopy}
+                      </button>
+                    )}
+                  </div>
                 );
               }
 
@@ -456,6 +478,16 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
                   className="flex items-center gap-2.5 px-2.5 py-2"
                 >
                   {rowContent}
+                  {task.writeAccess && onInspectIsolatedCopy && (
+                    <button /* ds-allow:button: 历史审批项内的紧凑副本徽标动作，Button primitive 无此形态 */
+                      type="button"
+                      data-testid={`swarm-launch-task-isolated-${task.id}`}
+                      onClick={() => onInspectIsolatedCopy(task.id, task.worktreeBranch)}
+                      className="shrink-0 whitespace-nowrap rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-badge-info hover:bg-sky-500/25"
+                    >
+                      {s.taskIsolatedCopy}
+                    </button>
+                  )}
                 </div>
               );
             })}

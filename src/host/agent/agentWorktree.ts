@@ -64,6 +64,11 @@ export async function resolveAgentWorktreeIsolation(input: {
   // 显式要求 worktree 的两个来源（外部引擎 / 调用方显式传参）同级，都在探测之前：
   // 显式要的隔离不允许被探测结果静默压掉，宁可照常 worktree 在创建处显式失败。
   if (input.forceWorktree || input.explicit === 'worktree') return 'worktree';
+  if (input.explicit === 'none') return 'none';
+  const hasWriteTools = input.tools.some((tool) => ['Write', 'Edit', 'Bash', 'write_file', 'edit_file', 'append_file', 'bash'].includes(tool));
+  const roleDefault = ROLE_DEFAULT_ISOLATION[input.role ?? ''];
+  const wantsWorktree = hasWriteTools || roleDefault === 'worktree';
+  if (!wantsWorktree) return 'none';
   if (input.cwd !== undefined) {
     const probe = await probeWorktreeBase(input.cwd);
     if (probe.kind === 'no-repo' || probe.kind === 'unborn') {
@@ -80,12 +85,7 @@ export async function resolveAgentWorktreeIsolation(input: {
       );
     }
   }
-  if (input.tools.some((tool) => ['Write', 'Edit', 'Bash'].includes(tool))) {
-    return 'worktree';
-  }
-  const roleDefault = ROLE_DEFAULT_ISOLATION[input.role ?? ''];
-  if (roleDefault) return roleDefault;
-  return 'none';
+  return 'worktree';
 }
 
 /**
@@ -178,6 +178,13 @@ function findDotGitUp(startDir: string): string | undefined {
  * 4. 探测进程本身失败（127/126、超时、exec 异常、cwd 不存在）⇒ `unknown`。
  */
 async function probeWorktreeBase(dir: string): Promise<GitWorktreeBaseProbe> {
+  // Fast-path: when `dir` exists on disk, GIT_DIR is unset, and walking up to `/`
+  // finds no `.git` entry anywhere, git cannot possibly treat it as a repository.
+  // Preserves fail-closed semantics whenever `.git` is present (including broken
+  // metadata or missing `git` binary) or when `dir` does not exist.
+  if (!process.env.GIT_DIR && fs.existsSync(dir) && !findDotGitUp(dir)) {
+    return { kind: 'no-repo' };
+  }
   const head = await runGitProbe(dir, `rev-parse --verify --quiet 'HEAD^{commit}'`);
   if (head.ok) return { kind: 'resolves' };
   if (isProbeProcessFailure(head)) {

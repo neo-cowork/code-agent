@@ -261,6 +261,12 @@ export interface SwarmAgentState {
   finalOutput?: string;
   /** Files this agent changed */
   filesChanged?: string[];
+  /** Preserved isolated git worktree path when running in worktree isolation */
+  worktreePath?: string;
+  /** Isolated git worktree branch name */
+  worktreeBranch?: string;
+  /** Parent repository path from which the worktree was branched */
+  parentWorktreePath?: string;
   /** Lightweight per-agent context snapshot */
   contextSnapshot?: SwarmAgentContextSnapshot;
 }
@@ -308,6 +314,7 @@ export interface SwarmLaunchTaskPreview {
   dependsOn?: string[];
   tools: string[];
   writeAccess: boolean;
+  worktreeBranch?: string;
 }
 
 export interface SwarmLaunchRequest {
@@ -360,6 +367,9 @@ export type SwarmEventType =
  * `at` 取自 SharedContext.lastUpdated（#213 版本戳），用于展示「X 分钟前更新」。
  */
 export type SwarmContextUpdateKind = 'finding' | 'decision' | 'status' | 'result';
+
+/** Structured inter-agent message kinds surfaced in the discussion stream. */
+export type SwarmStructuredMessageType = 'question' | 'merge_ready' | 'handoff';
 
 export interface SwarmContextUpdate {
   kind: SwarmContextUpdateKind;
@@ -432,7 +442,7 @@ export interface SwarmEvent {
       from: string;
       to: string;
       content: string;
-      messageType?: string;
+      messageType?: SwarmStructuredMessageType | string;
     };
     launchRequest?: SwarmLaunchRequest;
     plan?: {

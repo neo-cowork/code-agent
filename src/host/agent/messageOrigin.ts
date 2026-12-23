@@ -27,7 +27,10 @@ export type AgentMessageType =
   | 'shutdown_response'       // 子同意/拒绝关闭
   | 'plan_approval_request'   // 子提交计划待审
   | 'plan_approval_response'  // 父审批结果
-  | 'status_update';          // 进度汇报
+  | 'status_update'           // 进度汇报
+  | 'question'                // 成员提问 / 待澄清
+  | 'merge_ready'             // 改动就绪待合并
+  | 'handoff';                // 任务交接
 
 export interface AgentMessage {
   /** Stable delivery identity for durable at-least-once mailboxes. */

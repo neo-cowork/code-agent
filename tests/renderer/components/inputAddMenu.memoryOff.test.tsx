@@ -80,7 +80,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('InputAddMenu 本任务不用记忆', () => {
-  it('菜单行存在且带说明；草稿态点开关 → 草稿槽标记翻 true、chip 出现在 + 旁', () => {
+  it('菜单行存在且带说明；草稿态点开关 → 草稿槽标记翻 true，顶层输入栏不渲染常驻 chip', () => {
     renderMenu();
     openMenu();
     expect(screen.getByText('本任务不用记忆')).toBeTruthy();
@@ -90,8 +90,8 @@ describe('InputAddMenu 本任务不用记忆', () => {
     fireEvent.click(memorySwitch());
 
     expect(useComposerStore.getState().draftMemoryOff).toBe(true);
-    expect(screen.getByTestId('input-add-memory-chip')).toBeTruthy();
-    expect(screen.getByTestId('input-add-memory-chip').textContent).toContain('本任务不用记忆');
+    expect(memorySwitch().getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByTestId('input-add-memory-chip')).toBeNull();
   });
 
   it('空白会话（0 消息）：点开关走 updateSessionMemoryMode 落 host 档', () => {
@@ -105,6 +105,7 @@ describe('InputAddMenu 本任务不用记忆', () => {
 
     expect(sessionStoreState.updateSessionMemoryMode).toHaveBeenCalledWith('s-blank', 'off');
     expect(useComposerStore.getState().draftMemoryOff).toBe(false);
+    expect(screen.queryByTestId('input-add-memory-chip')).toBeNull();
   });
 
   it('会话有消息：开关禁用、锁定原因可见、点击不触发任何改档', () => {
@@ -124,30 +125,32 @@ describe('InputAddMenu 本任务不用记忆', () => {
     expect(sessionStoreState.updateSessionMemoryMode).not.toHaveBeenCalled();
   });
 
-  it('会话档已是 off：开关呈现开、chip 常驻（含锁定态）', () => {
+  it('会话档已是 off：主输入栏不渲染 chip，+ 菜单内开关呈现开且锁定', () => {
     sessionStoreState.currentSessionId = 's-off';
     sessionStoreState.sessions = [{ id: 's-off', memoryMode: 'off', messageCount: 2 }];
     sessionStoreState.messages = [{ id: 'm1' }];
     useComposerStore.getState().activateScope('session:s-off' as `session:${string}`);
     renderMenu();
 
-    const chip = screen.getByTestId('input-add-memory-chip');
-    expect(chip.title).toBe('任务开始后不可更改，请新开一个任务');
+    expect(screen.queryByTestId('input-add-memory-chip')).toBeNull();
 
     openMenu();
     expect(memorySwitch().getAttribute('aria-checked')).toBe('true');
     expect((memorySwitch() as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('任务开始后不可更改，请新开一个任务')).toBeTruthy();
   });
 
-  it('草稿态再点一次关掉 → 草稿槽标记回 false、chip 消失', () => {
+  it('草稿态再点一次关掉 → 草稿槽标记回 false、仍无 chip', () => {
     renderMenu();
     openMenu();
     fireEvent.click(memorySwitch());
-    expect(screen.getByTestId('input-add-memory-chip')).toBeTruthy();
+    expect(useComposerStore.getState().draftMemoryOff).toBe(true);
+    expect(screen.queryByTestId('input-add-memory-chip')).toBeNull();
 
     fireEvent.click(memorySwitch());
 
     expect(useComposerStore.getState().draftMemoryOff).toBe(false);
+    expect(memorySwitch().getAttribute('aria-checked')).toBe('false');
     expect(screen.queryByTestId('input-add-memory-chip')).toBeNull();
   });
 });

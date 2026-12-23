@@ -43,6 +43,16 @@ export interface AgentTask {
   priority?: number;
   waitFor?: 'handoff' | 'input' | 'assignment' | 'observe';
   maxBudget?: number;
+  /** True for tool-write-readonly roles; readonly roles stay on shared cwd without worktree overhead. */
+  readonly?: boolean;
+  /** Optional explicit worktree isolation override. */
+  isolation?: 'worktree' | 'none';
+  /** Preserved isolated worktree path (e.g. across recovery or in-place resume). */
+  worktreePath?: string;
+  /** Isolated git worktree branch name. */
+  worktreeBranch?: string;
+  /** Parent repository path from which the worktree was branched. */
+  parentWorktreePath?: string;
 }
 
 export interface AgentTaskResult extends SubagentResult {
@@ -56,6 +66,9 @@ export interface AgentTaskResult extends SubagentResult {
   blocked?: boolean;
   cancelled?: boolean;
   failureCode?: AgentFailureCode;
+  worktreePath?: string;
+  worktreeBranch?: string;
+  parentWorktreePath?: string;
 }
 
 export interface ParallelExecutionResult {
@@ -88,6 +101,9 @@ export interface ParallelAgentTaskSnapshot {
   startedAt?: number;
   completedAt?: number;
   duration?: number;
+  worktreePath?: string;
+  worktreeBranch?: string;
+  parentWorktreePath?: string;
 }
 
 export type ParallelCoordinatorTerminalStatus = 'completed' | 'failed' | 'cancelled';
@@ -102,6 +118,9 @@ export interface CompletedParallelCoordinatorTaskSnapshot {
   startedAt?: number;
   completedAt?: number;
   duration?: number;
+  worktreePath?: string;
+  worktreeBranch?: string;
+  parentWorktreePath?: string;
 }
 
 export interface CompletedParallelCoordinatorSnapshot {
@@ -122,6 +141,7 @@ export interface SharedContext {
 export type CoordinatorEventType =
   | 'task:start'
   | 'task:progress'
+  | 'task:worktree'
   | 'task:complete'
   | 'task:error'
   | 'discovery'

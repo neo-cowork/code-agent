@@ -6,6 +6,7 @@ import type {
   MemoryEntryStatus,
 } from './memory';
 import type { ModelProvider } from './model';
+import type { ProjectMemoryPolicy } from './project';
 import type { SessionMemoryMode } from './session';
 
 export type TurnQualityMemoryBlockType =
@@ -46,6 +47,7 @@ export interface TurnQualityMemoryBlock {
 
 export interface TurnQualityMemorySummary {
   mode: SessionMemoryMode;
+  policy?: ProjectMemoryPolicy;
   blocks: TurnQualityMemoryBlock[];
   suppressedEntryIds?: string[];
   offReason?: string;
@@ -121,6 +123,8 @@ export interface TurnQualitySummary {
   memory: TurnQualityMemorySummary;
   strategy: TurnQualityStrategySummary;
   capabilities?: TurnQualityCapabilitySummary;
+  /** Loaded AGENTS.md / CLAUDE.md rule file paths injected into this session. */
+  instructionFiles?: string[];
   score: TurnQualityScoreSummary;
   agentScorecard?: AgentQualityScorecard;
   warnings?: string[];

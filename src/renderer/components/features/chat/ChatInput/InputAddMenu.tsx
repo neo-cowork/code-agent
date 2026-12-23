@@ -31,7 +31,6 @@ import {
 } from '../../../../services/nativeCommandFacade';
 import ipcService from '../../../../services/ipcService';
 import { Toggle } from '../../../primitives/Toggle';
-import { Badge } from '../../../primitives/Badge';
 import { InputAddSubmenu, type InputAddSubmenuItem } from './InputAddSubmenu';
 import { getConnectorDeniedRecovery } from '../../../../utils/connectorDeniedRecovery';
 import { interpolatePlural } from '../../../../i18n/interpolate';
@@ -393,17 +392,6 @@ export const InputAddMenu: React.FC<Props> = ({
 
   return (
     <div className="relative flex items-center gap-1" onKeyDown={handleKeyDown}>
-      {memoryOff && (
-        <Badge
-          data-testid="input-add-memory-chip"
-          aria-label={t.inputAddMenu.memoryOffLabel}
-          title={memoryLocked ? t.inputAddMenu.memoryOffLockedHint : t.inputAddMenu.memoryOffHint}
-          className="max-w-[10rem] shrink-0 truncate border-zinc-700 bg-zinc-800/70 text-[10px] text-zinc-300"
-        >
-          <BookX className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden />
-          {t.inputAddMenu.memoryOffLabel}
-        </Badge>
-      )}
       <button
         ref={triggerRef}
         type="button"
