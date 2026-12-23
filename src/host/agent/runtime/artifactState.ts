@@ -53,9 +53,30 @@ export interface DeclaredDeliverables {
   declaredAtMs: number;
 }
 
+type ArtifactRenderReviewSkipReason =
+  | 'skipped_boundary'
+  | 'skipped_no_libreoffice'
+  | 'skipped_no_vlm'
+  | 'skipped_render_failed'
+  | 'aborted'
+  | 'budget_exhausted';
+
+export type ArtifactRenderReviewFileResult = {
+  file: string;
+  status: 'passed' | 'failed' | 'skipped';
+  reason?: ArtifactRenderReviewSkipReason;
+};
+
 /** 本 run 渲染审查结果，供 turn_outcome 盖章（不把 skipped 当成通过） */
 export type ArtifactRenderReviewStamp = {
-  status: 'passed' | 'failed' | 'skipped_no_libreoffice' | 'skipped_no_vlm' | 'skipped_render_failed' | 'not_applicable';
+  status:
+    | 'passed'
+    | 'failed'
+    | 'skipped_boundary'
+    | 'skipped_no_libreoffice'
+    | 'skipped_no_vlm'
+    | 'skipped_render_failed'
+    | 'not_applicable';
   issues: Array<{
     file: string;
     page: number;
@@ -64,6 +85,10 @@ export type ArtifactRenderReviewStamp = {
     severity: 'high' | 'medium' | 'low';
   }>;
   filesReviewed: string[];
+  /** 逐文件审查记录（含通过、失败、跳过及原因），整单状态由全部必检文件聚合 */
+  fileResults?: ArtifactRenderReviewFileResult[];
+  /** 未完成核验（跳过）的必检文件列表 */
+  skippedFiles?: string[];
   /** 本 turn 已消耗的 VLM 次数（含此前补轮），用于整轮上限 */
   vlmCallsUsed?: number;
 };

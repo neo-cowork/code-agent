@@ -29,8 +29,12 @@ function expandHome(operand: string, home: string): string {
   return operand.startsWith('~/') ? path.join(home, operand.slice(2)) : operand;
 }
 
-export function sandboxDeniedWritePathAfterApprovedRm(sessionId: string | undefined, text: string): string | undefined {
-  const deniedPath = sandboxDeniedWritePath(text);
+export function sandboxDeniedWritePathAfterApprovedRm(
+  sessionId: string | undefined,
+  text: string,
+  command?: string,
+): string | undefined {
+  const deniedPath = sandboxDeniedWritePath(text, command);
   if (!deniedPath) return undefined;
   const resolved = path.resolve(expandHome(deniedPath, homedir()));
   return approvedRmPrivacyDenials(sessionId, text).some((denial) => denial.path === resolved) ? undefined : deniedPath;
