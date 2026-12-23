@@ -55,6 +55,12 @@ export class TurnState {
    * toolRunPolicy 的委派面收口）读这里，不扫 messages。
    */
   private _runUserPrompt = '';
+  /**
+   * Identity of the current run, replaced by beginRun. Host-owned state that must reset
+   * with every run keys a WeakMap on it. Opaque on purpose: this state class carries no
+   * budget or tool imports of its own.
+   */
+  private _runScope: object = {};
 
   // --- 推理流转 ---
   private _lastStreamedContent = '';
@@ -102,6 +108,8 @@ export class TurnState {
 
   get currentTurnId(): string { return this._currentTurnId; }
   get runUserPrompt(): string { return this._runUserPrompt; }
+  /** Identity of the current run; a new object after every beginRun. */
+  get runScope(): object { return this._runScope; }
   get messageDeltaSeq(): number { return this._messageDeltaSeq; }
   get currentIterationSpanId(): string { return this._currentIterationSpanId; }
   get turnStartTime(): number { return this._turnStartTime; }
@@ -135,6 +143,7 @@ export class TurnState {
   beginRun(runUserPrompt?: string): void {
     this._browserBusyResults = 0;
     this._currentTurnId = '';
+    this._runScope = {};
     this._emittedDeltaContent = '';
     this._emittedDeltaReasoning = '';
     this._streamSegment = 0;

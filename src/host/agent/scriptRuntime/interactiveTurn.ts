@@ -2,7 +2,8 @@ import { parse } from 'acorn';
 import { INTERACTIVE_SCRIPT as limits } from '../../../shared/constants/interactiveScript';
 import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
 import { getSandboxManager } from '../../sandbox/manager';
-import { runCodeDeclaration } from '../../tools/programmaticDeclaration';
+import { isolatedProgramTest, runCodeDeclaration } from '../../tools/programmaticDeclaration';
+import type { ProgramOutcome } from '../../protocol/tools';
 
 interface Program {
   code: string;
@@ -35,17 +36,41 @@ function validBody(code: string) {
   }
 }
 
+type Shape = (value: unknown) => boolean;
+const text: Shape = value => typeof value === 'string' && value.length > 0;
+const count = (min: number): Shape => value => typeof value === 'number' && Number.isSafeInteger(value) && value >= min;
+const oneOf = (...words: string[]): Shape => value => words.some(word => word === value);
+const flag: Shape = value => typeof value === 'boolean';
+const record = (fields: Record<string, Shape>): Shape => value => typeof value === 'object' && value !== null
+  && !Array.isArray(value) && Object.entries(value).every(([key, field]) => fields[key]?.(field) === true);
+
+// What a program may hand each of its children, argument by argument, as the declared
+// signatures name them (programmaticDeclaration). Nothing else crosses the boundary.
+// The executor and the handler then check the same arguments again.
+const childArguments: Record<string, { required: string; fields: Record<string, Shape> }> = {
+  Read: {
+    required: 'file_path',
+    fields: {
+      file_path: text, offset: count(1), limit: count(1), encoding: oneOf('utf-8', 'gbk'), cursor: text,
+      scan: record({ literal: text, cursor: text }),
+    },
+  },
+  Glob: {
+    required: 'pattern',
+    fields: {
+      pattern: text, path: text, offset: count(0), limit: count(1), cursor: text,
+      sort: oneOf('path', 'name', 'mtime', 'size'), respect_gitignore: flag,
+    },
+  },
+};
+
 function checkInput(name: string, input: unknown): asserts input is Record<string, unknown> {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('INVALID_ARGS');
+  const declared = childArguments[name];
+  if (!declared || !input || typeof input !== 'object' || Array.isArray(input)) throw Error('INVALID_ARGS');
   const args = input as Record<string, unknown>;
-  const required = name === 'Read' ? 'file_path' : 'pattern';
-  if (typeof args[required] !== 'string' || !args[required]) throw Error('INVALID_ARGS');
+  if (!declared.fields[declared.required]?.(args[declared.required])) throw Error('INVALID_ARGS');
   for (const [key, value] of Object.entries(args)) {
-    if (key === required || (name === 'Glob' && key === 'path' && typeof value === 'string')) continue;
-    if ((key !== 'limit' && key !== 'offset') || typeof value !== 'number'
-        || !Number.isSafeInteger(value) || value < (key === 'offset' && name === 'Glob' ? 0 : 1)) {
-      throw Error('INVALID_ARGS');
-    }
+    if (!declared.fields[key]?.(value)) throw Error('INVALID_ARGS');
   }
 }
 
@@ -67,12 +92,9 @@ export class InteractiveTurn {
     }
   }
 
-  async run(program: Program) {
+  async run(program: Program): Promise<ProgramOutcome> {
     const input = { ...program };
-    if (process.env.NODE_ENV !== 'test' || process.env.VITEST !== 'true'
-      || process.env.CODE_AGENT_PTC_ENABLED !== 'test' || !InteractiveTurn.supported()) {
-      return { ok: false, error: 'UNAVAILABLE' } as const;
-    }
+    if (!isolatedProgramTest() || !InteractiveTurn.supported()) return { ok: false, error: 'UNAVAILABLE' };
     if (this.running || input.depth !== 0 || !input.parentId || input.signal.aborted
         || !Number.isSafeInteger(input.deadlineAt) || input.deadlineAt <= Date.now()) {
       return { ok: false, error: 'STOPPED' } as const;

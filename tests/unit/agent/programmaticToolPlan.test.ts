@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { beginToolPlanning } from '../../../src/host/agent/runtime/contextAssembly/programmaticToolPlan';
+import { beginToolPlanning, programCallFor } from '../../../src/host/agent/runtime/contextAssembly/programmaticToolPlan';
 import type { ContextAssemblyCtx } from '../../../src/host/agent/runtime/contextAssembly/shared';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { ControlState } from '../../../src/host/agent/runtime/controlState';
@@ -12,8 +12,15 @@ import { schemaToDefinition, getLoadedDeferredToolDefinitions } from '../../../s
 import { getPtcProjectedTools } from '../../../src/host/tools/modules/multiagent/workflow.schema';
 import { getSandboxManager } from '../../../src/host/sandbox/manager';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
+import { getToolDefinitionWithCloudMeta } from '../../../src/host/tools/dispatch/toolDefinitions';
+import { INTERACTIVE_SCRIPT } from '../../../src/shared/constants/interactiveScript';
+import { SCRIPT_RUNTIME } from '../../../src/shared/constants/scriptRuntime';
+import { InteractiveTurn } from '../../../src/host/agent/scriptRuntime/interactiveTurn';
 import { classifyExecutionPhase } from '../../../src/host/tools/executionPhase';
 import { estimateInferenceInputTokens } from '../../../src/host/agent/runtime/contextAssembly/inferenceInputBudget';
+import { globSchema } from '../../../src/host/tools/modules/file/glob.schema';
+import { readSchema } from '../../../src/host/tools/modules/file/read.schema';
+import type { ProgramCall } from '../../../src/host/protocol/tools';
 
 beforeEach(() => {
   vi.stubEnv('CODE_AGENT_PTC_ENABLED', 'shadow');
@@ -172,4 +179,146 @@ it('loads a deferred target for the next request without adding a child', async 
   expect(after.tools.some(tool => tool.name === 'task_create')).toBe(true);
   expect(after.diagnostics.toolHash).not.toBe(before.diagnostics.toolHash);
   expect(after.diagnostics.candidateHash).toBe(before.diagnostics.candidateHash);
+});
+
+describe('isolated test entry', () => {
+  const ready = process.allowedNodeEnvironmentFlags.has('--permission') && getSandboxManager().getStatus().available;
+  // The page adapters the host installs for Read and Glob, as they are at load. A case
+  // that removes or changes one puts the real set back.
+  const adapters = pageAdapters as Map<ToolSchema, number>;
+  const installed = [...adapters];
+  const install = () => {
+    adapters.clear();
+    for (const [schema, version] of installed) adapters.set(schema, version);
+  };
+
+  function open() {
+    // The registry is built under the opt-in, so the program's executable side exists.
+    vi.stubEnv('CODE_AGENT_PTC_ENABLED', 'test');
+    resetProtocolRegistry();
+    install();
+  }
+
+  it('registers and sends the program only when an isolated run opts in', () => {
+    for (const mode of [undefined, '0', '1', 'shadow']) {
+      vi.stubEnv('CODE_AGENT_PTC_ENABLED', mode);
+      resetProtocolRegistry();
+      expect(getProtocolRegistry().has('run_code')).toBe(false);
+      expect(getToolDefinitionWithCloudMeta('run_code')).toBeUndefined();
+    }
+    open();
+    expect(getProtocolRegistry().has('run_code')).toBe(true);
+    expect(getProtocolRegistry().getSchemas().find(item => item.name === 'run_code')).toBe(getProtocolRegistry().getDeclaration('run_code'));
+    const { input, read } = fixture(['Read', 'Glob', 'Grep']);
+    // Read and Glob, the two children the host has page adapters for.
+    expect(read().diagnostics).toMatchObject({ mode: 'test', candidateCount: 2, adaptedCount: 2, sent: ready, executableCount: ready ? 2 : 0 });
+    expect(read().diagnostics.offReason).toBe(ready ? 'test' : 'platform');
+    if (!ready) return;
+    const plan = read();
+    expect(plan.executable).toEqual(['builtin:local:Glob:v1', 'builtin:local:Read:v1']);
+    expect(plan.sdk).toEqual(runCodeDeclaration.children.map(child => child.signature));
+    expect(plan.tools.slice(0, -1)).toEqual(input.tools);
+    const entry = plan.tools.at(-1)!;
+    expect(entry).toMatchObject({ name: 'run_code', requiresPermission: true, permissionLevel: 'execute' });
+    expect(Object.keys(entry.inputSchema.properties!)).toEqual(['code', 'purpose', 'timeoutMs']);
+    expect(entry.inputSchema.additionalProperties).toBe(false);
+    expect(entry.description).toContain('await tools.<Name>(');
+    expect(entry.description).toContain(`at most ${INTERACTIVE_SCRIPT.calls} tool calls`);
+    // The children's signatures travel on the entry only, never on the tools themselves.
+    expect(JSON.stringify(plan.tools.slice(0, -1))).not.toMatch(/coverage: \{/);
+    // An adapter gone: its child leaves the plan. With none left nothing is sent.
+    adapters.delete(readSchema);
+    expect(read().diagnostics).toMatchObject({ adaptedCount: 1, executableCount: 1 });
+    expect(read().executable).toEqual(['builtin:local:Glob:v1']);
+    adapters.delete(globSchema);
+    expect(read().diagnostics).toMatchObject({ offReason: 'adapter', sent: false, executableCount: 0 });
+    expect(read().tools).toEqual(input.tools);
+    vi.stubEnv('CODE_AGENT_PTC_ENABLED', 'shadow');
+    install();
+    // Shadow keeps 01's meaning: counted, not sent.
+    expect(fixture().read().diagnostics).toMatchObject({ mode: 'shadow', adaptedCount: 2, sent: false, projectedCount: 2, executableCount: 0 });
+    expect(fixture().read().tools.some(tool => tool.name === 'run_code')).toBe(false);
+  });
+
+  it.runIf(ready)('hands a bound live call to execution once and settles it on drift or revocation', () => {
+    open();
+    const { ctx, input, planning } = fixture(['Read', 'Glob']);
+    const attempt = planning.observe(input);
+    const call = { id: 'parent', name: 'run_code', arguments: {} };
+    expect(programCallFor(call)).toBeUndefined();
+    expect(programCallFor({ ...call })).toBeUndefined();
+    attempt.bind([call, { ...call }]);
+    expect(programCallFor(call)).toBeUndefined();
+    attempt.bind([call]);
+    const held = programCallFor(call)!;
+    expect(held.state()).toBe('valid');
+    expect(held.spent()).toBe(false);
+    expect(held.parentCallId).toBe('parent');
+    const plan = held.take()!;
+    expect(held.spent()).toBe(true);
+    // The request's children, in the order the declaration lists them.
+    expect(plan.children).toEqual(['Glob', 'Read']);
+    expect(plan.scope).toMatchObject({ sessionId: 'session', turnId: 'turn', workspace: 'workspace' });
+    expect(plan.turn).toBeInstanceOf(InteractiveTurn);
+    expect(held.take()).toBeUndefined();
+    // Taken once: the engine will not find this call's binding again.
+    expect(programCallFor(call)).toBeUndefined();
+    expect(held.state()).toBe('valid');
+    // One budget per run: a later program in the same run spends what this one spent.
+    const turnState = ctx.runtime.turn;
+    const second = { ...call };
+    const later = planning.observe(input);
+    later.bind([second]);
+    expect(programCallFor(second)!.take()!.turn).toBe(plan.turn);
+    turnState.beginRun('next');
+    turnState.beginTurn('turn-2', 'span-2');
+    const third = { ...call };
+    const next = planning.observe({ ...input, requestId: 'after-run' });
+    next.bind([third]);
+    expect(programCallFor(third)!.state()).toBe('valid');
+    expect(programCallFor(third)!.take()!.turn).not.toBe(plan.turn);
+
+    type Move = (ctx2: ContextAssemblyCtx, held?: ProgramCall) => void;
+    const drift = (move: Move) => {
+      const { ctx: other, input: fresh, planning: session } = fixture(['Read']);
+      const live = { ...call };
+      const handle = programCallFor(live);
+      expect(handle).toBeUndefined();
+      session.observe(fresh).bind([live]);
+      const heldCall = programCallFor(live)!;
+      expect(heldCall.state()).toBe('valid');
+      move(other, heldCall);
+      expect(heldCall.state()).toBe('drift');
+      expect(heldCall.take()).toBeUndefined();
+      expect(programCallFor(live)).toBeUndefined();
+    };
+    drift(ctx2 => ctx2.runtime.turn.beginTurn('turn-2', 'span-2'));
+    drift(ctx2 => { Object.assign(ctx2.runtime, { workingDirectory: 'elsewhere' }); });
+    drift(ctx2 => { ctx2.runtime.control.markCancelled(); });
+    // The registry moved: the adapter left, changed version, or another schema claims the child's name.
+    drift(() => { adapters.delete(readSchema); });
+    install();
+    drift(() => { adapters.set(readSchema, SCRIPT_RUNTIME.PROGRAMMATIC_VERSION + 1); });
+    install();
+    const registry = getProtocolRegistry();
+    const loader = async () => (await import('../../../src/host/tools/modules/file/read')).readModule;
+    drift(() => { registry.register({ ...readSchema, name: 'ReadCopy', aliases: ['read'] }, loader); });
+    registry.unregister('ReadCopy');
+
+    const revoked = (move: Move) => {
+      const { ctx: other, input: fresh, planning: session } = fixture(['Read']);
+      const live = { ...call };
+      session.observe(fresh).bind([live]);
+      const heldCall = programCallFor(live)!;
+      expect(heldCall.state()).toBe('valid');
+      move(other);
+      expect(heldCall.state()).toBe('revoked');
+      expect(heldCall.take()).toBeUndefined();
+      expect(programCallFor(live)).toBeUndefined();
+    };
+    revoked(ctx2 => { Object.assign(ctx2.runtime, { deniedToolNames: ['Read'] }); });
+    revoked(ctx2 => { Object.assign(ctx2.runtime, { allowedToolNames: ['Glob'] }); });
+    revoked(ctx2 => { Object.assign(ctx2.runtime, { channelGuest: { senderId: 'guest' } }); });
+    expect(programCallFor({ ...call })).toBeUndefined();
+  });
 });
