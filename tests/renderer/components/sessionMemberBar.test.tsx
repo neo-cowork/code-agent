@@ -630,9 +630,13 @@ describe('SessionMemberBar（折叠 chip）', () => {
     expect(chip.textContent + chip.title).not.toMatch(/取消|cancel/i);
   });
 
-  it('retains cancellation without a retry', async () => {
+  it('retains cancellation without a retry and lets the user dismiss an all-cancelled bar', async () => {
     const chip = await renderTasks(background('notes', 'cancelled'));
     expect(chip.textContent).toContain('1 个代理 · 已取消');
+    expect(chip.className).toContain('opacity-75');
+    const dismiss = screen.getByTestId('session-member-bar-dismiss');
+    fireEvent.click(dismiss);
+    expect(screen.queryByTestId('session-member-bar-collapsed')).toBeNull();
   });
 
   it.each(['zh', 'en'] as const)('counts unrelated outcomes in %s', async (language) => {

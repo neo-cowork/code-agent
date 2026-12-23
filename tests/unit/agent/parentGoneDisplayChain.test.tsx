@@ -253,7 +253,7 @@ const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303f\
 // Literal byte baselines; do not derive the expectation from the active dictionary.
 const chineseHeadline = '助手 · 没有完成';
 const chineseReason = '上级任务已经结束';
-const chineseCard = '助手 · 没有完成上级任务已经结束查看详情重试';
+const chineseCard = '助手 · 没有完成上级任务已经结束重试查看详情';
 const chinesePanelRow = '助手失败：上级任务已经结束';
 
 async function assertSurfaces(snapshot: AgentTreeSnapshot, producer: string) {
