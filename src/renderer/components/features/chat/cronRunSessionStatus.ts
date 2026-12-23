@@ -24,6 +24,8 @@ export interface CronRunAwaitingApproval {
   /** 工具名 / 脱敏参数预览（有才显示「等你确认：在干什么」）。 */
   label?: string;
   command?: string;
+  /** Connector call: the redacted preview of what it changes, always visible next to the buttons. */
+  detail?: string;
   /** Host-owned origin copied from the parked row (scheduled-task flag/name). */
   origin?: Pick<ParkedApprovalInboxItem, 'userRequest' | 'startedByAutomation' | 'startedByFirstWake' | 'scheduledTaskName'>;
 }
