@@ -161,6 +161,12 @@ export function parallelWakeOutcome(sessionId: string, taskId = backgroundWakeFo
   };
 }
 
+/** This turn only reports a delegated task that completed, and no task handed out alongside it failed. */
+export function isCompletedTaskReport(sessionId: string): boolean {
+  const wake = backgroundWakeForSession(sessionId);
+  return Boolean(wake?.taskId) && !wake?.failed && !parallelWakeOutcome(sessionId)?.failed;
+}
+
 function isPrimaryRunActive(sessionId: string): boolean {
   return activePrimaryRunBySession.has(sessionId) || executingBackgroundPrimaryRunId(sessionId) !== undefined;
 }

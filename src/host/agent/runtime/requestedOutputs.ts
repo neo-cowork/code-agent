@@ -14,6 +14,7 @@ import type { RuntimeContext } from './runtimeContext';
 
 import { analyzeRequestedOutputs, extractRawExternalPathTokens } from './requestedOutputParser';
 import { resolveStructuredDeliverableContract, type RequestedOutputs } from '../../task/requestedOutputSlots';
+import { isCompletedTaskReport } from '../../session/backgroundSettlementHold';
 
 export { analyzeRequestedOutputs };
 
@@ -665,7 +666,8 @@ export async function stoppedFileSummary(
   options?: { trustAttributedFreshDiskFiles?: boolean; requestedOutputs?: RequestedOutputs },
 ): Promise<string> {
   if (ctx.channelGuest || !ctx.workingDirectory) return '';
-  const resolved = resolveRequestedOutputs(request, options?.requestedOutputs ?? ctx.requestedOutputs);
+  const contract = options?.requestedOutputs ?? ctx.requestedOutputs;
+  const resolved = resolveRequestedOutputs(request, contract);
   if (resolved.isReadOnlyVerification) return '';
   const names = resolved.targetFiles;
   if (names.length === 0) return '';
@@ -673,18 +675,23 @@ export async function stoppedFileSummary(
   const resolvedRoot = resolve(ctx.workingDirectory).normalize('NFC');
   const realRoot = safeRealpath(resolvedRoot);
   const trustFreshAttributed = options?.trustAttributedFreshDiskFiles === true;
+  // A finished task delivered every file that is not missing here. Only its report broke off, and that has its own note.
+  const missingAfterTask = !trustFreshAttributed && realRoot && isCompletedTaskReport(ctx.sessionId)
+    ? findMissingRequestedOutputsOnDisk(request, ctx.workingDirectory, [], { turnStartedAt, hasProducingAction, requestedOutputs: contract })
+    : undefined;
   const lines = (await Promise.all(names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS).map(async name => {
     const file = resolve(ctx.workingDirectory, name);
     const unverified = english ? 'not verified' : '未核实';
+    const normalizedFile = file.normalize('NFC');
+    const realFile = realRoot ? resolve(realRoot, name).normalize('NFC') : undefined;
+    const inWritten = written.has(normalizedFile) || (realFile !== undefined && written.has(realFile));
+    if (missingAfterTask && !missingAfterTask.includes(name) && !inWritten) return '';
     if (!isWithinDirectory(file, resolvedRoot)) {
       if (reply.includes(name + ' · ')) return '';
       return '- ' + name + ' · ' + unverified;
     }
-    const normalizedFile = file.normalize('NFC');
-    const realFile = realRoot ? resolve(realRoot, name).normalize('NFC') : undefined;
     const stat = await lstat(file).catch(() => undefined);
     const existsNonEmpty = Boolean(stat?.isFile() && stat.size > 0);
-    const inWritten = written.has(normalizedFile) || (realFile !== undefined && written.has(realFile));
     const freshFromCurrentTurnProducer = trustFreshAttributed
       && existsNonEmpty
       && hasProducingAction

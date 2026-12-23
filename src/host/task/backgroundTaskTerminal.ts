@@ -19,7 +19,7 @@ import { HostReasonCode, type AgentEvent } from '../../shared/contract';
 import type { SessionStatus } from '../../shared/contract/session';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { isTerminalAgentError } from '../../shared/utils/agentErrorClassification';
-import { backgroundChildCompletionOwned, backgroundParentOwnsChildNotice, parallelWakeOutcome, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
+import { backgroundChildCompletionOwned, backgroundParentOwnsChildNotice, isCompletedTaskReport, parallelWakeOutcome, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
 import type { BackgroundRunSettlementInput } from '../session/backgroundRunSettlement';
 import { formatSessionTaskDeliveryFailure, formatSessionTaskOutcomeNotDone, formatSessionTaskUserDenied } from '../../shared/constants/sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
@@ -207,7 +207,7 @@ export function formatRunTerminalConclusionFailure(conclusion: RunTerminalConclu
 function taskResultOverReportFailure(sessionId: string, runId: string | undefined, conclusion: RunTerminalConclusion): RunTerminalConclusion {
   if (runId || (conclusion.code !== 'model_error' && conclusion.code !== 'no_output')) return conclusion;
   const wake = backgroundWakeForSession(sessionId);
-  if (!wake?.taskId || wake.failed || wake.outputsMissing || parallelWakeOutcome(sessionId)?.failed) return conclusion;
+  if (!wake || wake.outputsMissing || !isCompletedTaskReport(sessionId)) return conclusion;
   logger.info('Report turn failed after its task completed; the task result decides the status', {
     sessionId, taskId: wake.taskId, code: conclusion.code,
   });

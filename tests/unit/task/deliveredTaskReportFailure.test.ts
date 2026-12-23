@@ -2,7 +2,7 @@
 // stored and broadcast session status; the report's failure stays a note in the chat.
 // Real path: SessionCommandCenter -> createForegroundWake -> persistTaskManagerEvent. Only the model turn is scripted.
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +14,7 @@ vi.mock('../../../src/host/platform', async (importOriginal) => ({
 }));
 
 import type { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
+import { RunFinalizer } from '../../../src/host/agent/runtime/runFinalizer';
 import type { AgentRunOptions } from '../../../src/host/research/types';
 import { MessageDeltaAccumulator } from '../../../src/host/protocol/messageDeltaAccumulator';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
@@ -27,8 +28,10 @@ import { persistTaskManagerEvent } from '../../../src/host/task/taskManagerEvent
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { MAX_CONSECUTIVE_WAKES } from '../../../src/shared/constants';
 import type { AgentEvent, Message, MessageMetadata } from '../../../src/shared/contract';
+import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../src/shared/i18n/sessionTaskClosingCopy';
 
 type Report = 'replied' | 'model_error' | 'no_output' | 'partial';
+type FinalizerModules = Parameters<RunFinalizer['setModules']>;
 type WakeTaskManager = ReturnType<ForegroundWakeDependencies['getTaskManager']>;
 
 const rows = getBackgroundTaskManager();
@@ -41,6 +44,8 @@ let messages: Message[];
 let reports: Report[];
 let stored: string[];
 let settledWakes: number;
+/** Ends the report turn in the real RunFinalizer, so whatever the host itself adds to the chat is there too. */
+let hostFinalizesReport: boolean;
 
 function add(role: Message['role'], content: string, extra: Partial<Message> = {}): void {
   messages.push({ id: randomUUID(), role, content, timestamp: Date.now(), ...extra });
@@ -62,12 +67,31 @@ function recordReport(report: Report): void {
 }
 
 /** The report turn as the orchestrator leaves it: input row, whatever the model produced, then agent_complete. */
-async function reportTurn(_prompt: string, _files: unknown, options?: AgentRunOptions, metadata?: MessageMetadata): Promise<void> {
+async function reportTurn(prompt: string, _files: unknown, options?: AgentRunOptions, metadata?: MessageMetadata): Promise<void> {
   const report = reports.shift() ?? 'replied';
-  add('user', 'Report the finished task.', { isMeta: true, metadata });
+  add('user', prompt, { isMeta: true, metadata });
   recordReport(report);
-  if (report === 'model_error' || report === 'no_output') options?.terminalErrorSink?.({ message: 'HTTP 400' });
+  if (report === 'model_error' || report === 'no_output') {
+    options?.terminalErrorSink?.({ message: 'HTTP 400' });
+    if (hostFinalizesReport) await finalizeFailedReport();
+  }
   await persist({ type: 'agent_complete', data: null } as AgentEvent);
+}
+
+async function finalizeFailedReport(): Promise<void> {
+  const finalizer = new RunFinalizer({
+    sessionId, workingDirectory: workspace, messages, onEvent: () => undefined, maxIterations: 10,
+    modelConfig: { provider: 'xiaomi', model: 'test-model' }, turn: { currentTurnId: null },
+    stats: { traceId: 'report', totalInputTokens: 0, totalOutputTokens: 0, queueDiagnostic: () => undefined },
+    control: { isCancelled: false, isInterrupted: false }, circuitBreaker: { isTripped: () => false, reset: () => undefined },
+    nudgeManager: { getModifiedFiles: () => new Set(), getModifiedFilesSince: () => [] },
+  } as unknown as ConstructorParameters<typeof RunFinalizer>[0]);
+  finalizer.setModules(
+    { generateId: randomUUID, addAndPersistMessage: async (message: Message) => { messages.push(message); } } as unknown as FinalizerModules[0],
+    { runPostRun: () => undefined, runSessionEndLearning: async () => undefined } as unknown as FinalizerModules[1],
+  );
+  const langfuse = { endTrace: () => undefined, flush: async () => undefined } as unknown as Parameters<RunFinalizer['finalizeRun']>[2];
+  await finalizer.finalizeRun(1, 'Report the finished task.', langfuse, 1, { status: 'failed', error: new Error('HTTP 400') });
 }
 
 function broadcastStatuses(): string[] {
@@ -86,6 +110,7 @@ beforeEach(async () => {
   reports = [];
   stored = [];
   settledWakes = 0;
+  hostFinalizesReport = false;
   const session = () => ({
     id: sessionId, title: 'Quarterly sales', type: 'chat' as const, workingDirectory: workspace, messages, todos: [], messageCount: messages.length,
     modelConfig: { provider: 'xiaomi' as const, model: 'test-model' }, createdAt: 1, updatedAt: 1,
@@ -158,16 +183,21 @@ async function delegate(count = 1): Promise<string[]> {
   return ids;
 }
 
-async function finish(taskId: string, result: 'completed' | 'failed', report: Report): Promise<void> {
+async function finish(taskId: string, result: 'completed' | 'failed', report: Report, conclusion = 'Regional totals saved.'): Promise<void> {
   reports.push(report);
   const wakes = settledWakes + 1;
   const type = result === 'completed' ? 'task_completed' : 'task_error';
-  manager.emit(type, { type, sessionId, data: { taskId, conclusion: 'Regional totals saved.', error: 'The workbook could not be read.' } });
-  await vi.waitFor(() => expect(settledWakes).toBe(wakes));
+  manager.emit(type, { type, sessionId, data: { taskId, conclusion, error: 'The workbook could not be read.' } });
+  // The finalizer loads modules on first use, which takes seconds on a busy machine.
+  await vi.waitFor(() => expect(settledWakes).toBe(wakes), { timeout: 15_000 });
 }
 
 const failureNotes = () => messages.flatMap((message) => message.metadata?.backgroundWakeFailed?.taskId ?? []);
 const saveSummary = () => writeFile(join(workspace, SUMMARY_FILE), 'totals');
+/** Everything the user can read below their own request, except the hand-off sentence. */
+const visibleReplies = () => messages
+  .filter((message) => message.role === 'assistant' && !message.isMeta && message.content && message.content !== 'Started in the background.')
+  .map((message) => message.content);
 
 describe('the task result decides the session status when its report turn fails', () => {
   it.each(['model_error', 'no_output'] as const)('completed task + %s report settles as completed and keeps the note', async (report) => {
@@ -249,5 +279,78 @@ describe('the task result decides the session status when its report turn fails'
     expect(stored).toEqual(['completed']);
     expect(broadcastStatuses()).toEqual(['completed']);
     expect(rows.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('completed');
+  });
+});
+
+describe('the failed report leaves one note and no second warning about a delivered file', () => {
+  beforeEach(() => { hostFinalizesReport = true; });
+
+  it.each([
+    ['model_error', `Total the sales by region and save ${SUMMARY_FILE}.`],
+    ['no_output', `Total the sales by region and save ${SUMMARY_FILE}.`],
+    ['model_error', `按区域汇总销售额，另存为 ${SUMMARY_FILE}。`],
+    ['no_output', `按区域汇总销售额，另存为 ${SUMMARY_FILE}。`],
+  ] as const)('completed task, file on disk, %s report: %s', async (report, request) => {
+    const [task] = await askInBackground(request);
+    await saveSummary();
+    await finish(task, 'completed', report);
+    expect(visibleReplies()).toEqual([]);
+    expect(failureNotes()).toEqual([task]);
+    expect(stored).toEqual(['completed']);
+    expect(broadcastStatuses()).toEqual(['completed']);
+  });
+
+  it('names only the file that is really missing', async () => {
+    const [task] = await askInBackground(`Total the sales by region, then save ${SUMMARY_FILE} and month-summary.xlsx.`);
+    await saveSummary();
+    await finish(task, 'completed', 'no_output');
+    expect(visibleReplies()).toEqual(['- month-summary.xlsx · not verified']);
+    expect(failureNotes()).toEqual([task]);
+  });
+
+  it.each([
+    ['empty', async () => writeFile(join(workspace, SUMMARY_FILE), '')],
+    ['older than the request', async () => { await saveSummary(); await utimes(join(workspace, SUMMARY_FILE), 1, 1); }],
+  ] as const)('a file that is %s keeps its warning', async (_name, leaveFile) => {
+    const [task] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE}.`);
+    await leaveFile();
+    await finish(task, 'completed', 'no_output');
+    expect(visibleReplies()).toEqual([`- ${SUMMARY_FILE} · not verified`]);
+  });
+
+  it('a delivered file outside the project folder gets no warning either', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'delivered-outside-'));
+    try {
+      const [task] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE} in ${outside} when done.`);
+      await writeFile(join(outside, SUMMARY_FILE), 'totals');
+      await finish(task, 'completed', 'no_output');
+      expect(visibleReplies()).toEqual([]);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('a task that took no real action keeps the warning', async () => {
+    const [task] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE}.`);
+    await saveSummary();
+    await finish(task, 'completed', 'no_output', `${SESSION_TASK_UNVERIFIED_REPORT_LEAD.en} Regional totals saved.`);
+    expect(visibleReplies()).toEqual([`- ${SUMMARY_FILE} · not verified`]);
+  });
+
+  it('a failed task keeps the warning for the file it left behind', async () => {
+    const [task] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE}.`);
+    await saveSummary();
+    await finish(task, 'failed', 'no_output');
+    expect(visibleReplies()).toEqual([`- ${SUMMARY_FILE} · not verified`]);
+    expect(stored).toEqual(['error']);
+  });
+
+  it('a failed parallel sibling keeps the warning', async () => {
+    const [failed, completed] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE}.`, 2);
+    await saveSummary();
+    await finish(failed, 'failed', 'replied');
+    await finish(completed, 'completed', 'no_output');
+    expect(visibleReplies()).toEqual(['The regional totals are saved.', `- ${SUMMARY_FILE} · not verified`]);
+    expect(stored.at(-1)).toBe('error');
   });
 });
