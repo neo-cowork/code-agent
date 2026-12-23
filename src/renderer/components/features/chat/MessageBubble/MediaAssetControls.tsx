@@ -89,7 +89,11 @@ function getMediaAssetSourceLabels(
   })));
 }
 
-export function getRenderableMediaSrc(asset: SessionMediaAsset): string {
+// Display-only source. Keep the original path and bytes for file actions.
+export type RenderableMediaAsset = SessionMediaAsset & { previewSrc?: string };
+
+export function getRenderableMediaSrc(asset: RenderableMediaAsset): string {
+  if (asset.previewSrc) return asset.previewSrc;
   // Clipboard paste / user-bubble screenshots persist a path the renderer cannot
   // load, while messages.attachments.data already holds a complete data: URL.
   // A small inline payload must win over path; oversized inline still skips
@@ -229,9 +233,9 @@ async function revealMediaAsset(asset: SessionMediaAsset): Promise<void> {
   });
 }
 
-async function saveMediaAsset(asset: SessionMediaAsset): Promise<void> {
+async function saveMediaAsset(asset: RenderableMediaAsset): Promise<void> {
   const fileName = getMediaAssetFileName(asset);
-  const src = getRenderableMediaSrc(asset);
+  const src = asset.previewSrc && asset.path ? resolveFileUrl(asset.path) : getRenderableMediaSrc(asset);
   if (!src) return;
 
   if (asset.path && isWebMode()) {
