@@ -6062,18 +6062,6 @@
       "status": "todo"
     },
     {
-      "file": "src/renderer/components/features/swarm/LaunchRequestCard.tsx",
-      "symbol": "LaunchRequestCard",
-      "literal": "（",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/swarm/LaunchRequestCard.tsx",
-      "symbol": "LaunchRequestCard",
-      "literal": "）\n            ",
-      "status": "todo"
-    },
-    {
       "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
       "symbol": "RunListRow",
       "literal": "\"耗时\"",

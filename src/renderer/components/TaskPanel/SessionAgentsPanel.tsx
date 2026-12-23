@@ -12,6 +12,7 @@
 
 import React, { useState } from 'react';
 import { Bot, ChevronDown, ChevronRight, Clock, Square, X, Zap } from 'lucide-react';
+import { parseSwarmTraceStorageId } from '@shared/contract/swarm';
 import { cancelSwarmRunOrFallback } from '../features/swarm/SwarmInlineMonitor';
 import { useI18n } from '../../hooks/useI18n';
 import { interpolate, interpolatePlural } from '../../i18n/interpolate';
@@ -33,10 +34,8 @@ import type { AgentRow } from '../../utils/agentRows';
 import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { Button } from '../primitives/Button';
 import { usePanelRecord, usePendingTeamLaunch } from '../../hooks/useTeamRecord';
-import { teamMemberModelText } from '../../utils/teamMemberModel';
-import { TeamHistory } from '../features/swarm/TeamHistory';
 import { DiscussionStream } from '../features/swarm/DiscussionStream';
-
+import { SessionTeamRecordView } from './SessionTeamRecordView';
 
 // ponytail: 三行格式化，与成员条历史实现同口径，不提前抽 util
 function formatPanelTokens(tokens: number): string {
@@ -53,10 +52,9 @@ function formatPanelDuration(ms: number, copy: { seconds: string; minutes: strin
 }
 
 export const SessionAgentsPanel: React.FC = () => {
-  const { t, language } = useI18n();
+  const { t } = useI18n();
   const text = t.expert.memberBar;
   const sessionId = useSessionStore((state) => state.currentSessionId);
-  const providerNames = useAppStore((state) => state.providerDisplayNames);
   const { rows, conflicts } = useSessionAgentRows(sessionId);
   const team = usePanelRecord(sessionId, rows, t);
   const copy = t.expert.teamRecord;
@@ -91,8 +89,12 @@ export const SessionAgentsPanel: React.FC = () => {
     ? (durableDetail.run.endedAt ?? Date.now()) - durableDetail.run.startedAt
     : null;
 
-  const nameOf = (agentId: string): string =>
-    (() => { const row = rows.find((item) => item.key === agentId); return row ? row.displayName ?? row.name : agentId; })();
+  const nameOf = (agentId: string): string => {
+    const teamName = team?.progress.displayNames.get(agentId);
+    if (teamName) return teamName;
+    const row = rows.find((item) => item.key === agentId);
+    return row ? row.displayName ?? row.name : agentId;
+  };
 
   // standby ×：把该成员从本次预选排除（启动时少起这个人）；
   // × 到最后一个不剩 = 整团取消，清掉配方预选本身（排除标记随 setSelectedTeamRecipeId 一并复位）
@@ -119,13 +121,15 @@ export const SessionAgentsPanel: React.FC = () => {
       : row
   );
 
+  const viewedRunId = (durableDetail?.run.id ? parseSwarmTraceStorageId(durableDetail.run.id)?.runId : undefined) ?? activeRunId;
+
   // 行级停：三类通道在 stopSessionAgent 里（成员视图顶栏「停掉这位成员」共用）
   const stopRow = async (row: AgentRow) => {
     if (stoppingKey) return;
     setStoppingKey(row.key);
     setStopHintKey(null);
     try {
-      const result = await stopSessionAgent(stopTarget(row), sessionId, activeRunId ?? undefined);
+      const result = await stopSessionAgent(stopTarget(row), sessionId, viewedRunId ?? undefined);
       if (result !== 'stopped') setStopHintKey(row.key);
       if (row.kind === 'task') {
         await useBackgroundTaskStore.getState().refreshTasks().catch(() => undefined);
@@ -141,8 +145,8 @@ export const SessionAgentsPanel: React.FC = () => {
     try {
       const targets = stoppableRows.map(stopTarget);
       const expertRows = targets.filter((target) => target.kind === 'expert');
-      const swarmStop = sessionId && activeRunId && expertRows.length > 0
-        ? cancelSwarmRunOrFallback({ sessionId, runId: activeRunId }, expertRows.map((row) => ({ id: row.key })))
+      const swarmStop = sessionId && viewedRunId && expertRows.length > 0
+        ? cancelSwarmRunOrFallback({ sessionId, runId: viewedRunId }, expertRows.map((row) => ({ id: row.key })))
         : Promise.resolve();
       await Promise.all([swarmStop, ...targets.filter((target) => target.kind !== 'expert').map((target) => stopSessionAgent(target, sessionId))]);
     } finally {
@@ -186,6 +190,134 @@ export const SessionAgentsPanel: React.FC = () => {
         : mergeState === 'waiting'
           ? text.mergeState.waiting
           : null;
+
+  const renderOrdinaryRow = (row: AgentRow) => {
+    const voiceActive = voiceCallLive && (row.key === voiceActiveAgentId || row.roleId === voiceActiveAgentId);
+    const stallLevel = stallLevels.get(row.key) ?? 'none';
+    const toolSteps = row.task?.progress?.toolSteps;
+    return (
+      <div
+        key={row.key}
+        data-testid={`agents-panel-row-${row.key}`}
+        data-voice-active={voiceActive || undefined}
+        className={`group flex items-center gap-2 rounded-lg border px-2 py-1.5 ${
+          voiceActive
+            ? 'border-badge-success/70 bg-emerald-500/10 ring-1 ring-emerald-400/40'
+            : 'border-zinc-800 bg-zinc-900/60'
+        }`}
+      >
+        <button /* ds-allow:button: 行本体（头像+两行文字）是进成员对话视图的入口，Button primitive 无此形态 */
+          type="button"
+          data-testid={`agents-panel-open-${row.key}`}
+          onClick={() => setViewingMemberId(row.key)}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
+          {row.kind === 'expert' ? (
+            <RoleInitialAvatar
+              roleId={row.roleId ?? row.name}
+              name={row.displayName ?? row.name}
+              icon={row.icon}
+              className="h-6 w-6 shrink-0 text-[10px]"
+            />
+          ) : (
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-zinc-400">
+              <Bot className="h-3.5 w-3.5" aria-hidden />
+            </span>
+          )}
+          <span className="flex min-w-0 flex-1 flex-col leading-tight">
+            <span className="flex items-center gap-1">
+              <span className={`text-xs font-medium text-zinc-100 ${row.task?.metadata?.titleFromUser === true ? 'min-w-0 break-words' : 'truncate'}`}>
+                {row.displayName ?? row.name}
+              </span>
+              {row.isLead && (
+                <span
+                  data-testid={`member-lead-badge-${row.roleId ?? row.key}`}
+                  className="shrink-0 rounded bg-amber-400/15 px-1 py-0.5 text-[9px] font-medium leading-none text-badge-warning"
+                >
+                  {text.leadLabel}
+                </span>
+              )}
+              {row.kind === 'task' && (
+                <span className="shrink-0 rounded bg-zinc-800 px-1 py-0.5 text-[9px] leading-none text-zinc-400">
+                  {text.panel.backgroundBadge}
+                </span>
+              )}
+            </span>
+            <span className="mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 leading-relaxed">
+              <span
+                data-testid={`agents-panel-status-${row.key}`}
+                className={`min-w-0 break-words text-[11px] ${
+                  row.hold === 'approval' || row.status === 'waiting'
+                    ? 'text-badge-warning'
+                    : row.status === 'failed'
+                      ? 'text-badge-danger'
+                      : 'text-zinc-500'
+                }`}
+              >
+                {statusLabel(row)}
+              </span>
+              {toolSteps !== undefined && (
+                <span className="shrink-0 whitespace-nowrap text-[10px] text-zinc-500" data-testid="agents-panel-tool-steps">
+                  {interpolatePlural(t.expert.workRecord.tools, toolSteps)}
+                </span>
+              )}
+              {stopHintKey === row.key && (
+                <span
+                  data-testid={`agents-panel-stop-hint-${row.key}`}
+                  className="text-[10px] text-badge-warning"
+                >
+                  · {text.panel.stopFailedHint}
+                </span>
+              )}
+              {/* spawn_agent 静默子代理的行级两档提示：quiet 复用 workflowStall.quiet； */}
+              {/* long 用 rowLong（不复用 long：它声称已提醒 Neo，行级并没有）。 */}
+              {stallLevel === 'quiet' && (
+                <span
+                  data-testid={`agents-panel-quiet-${row.key}`}
+                  className="truncate text-[10px] text-badge-warning"
+                >
+                  · {t.workflowStall.quiet}
+                </span>
+              )}
+              {stallLevel === 'long' && (
+                <span
+                  data-testid={`agents-panel-long-${row.key}`}
+                  className="truncate text-[10px] text-badge-warning"
+                >
+                  · {t.workflowStall.rowLong}
+                </span>
+              )}
+            </span>
+          </span>
+        </button>
+        {row.status === 'standby' && row.member?.standbyKey && (
+          <button /* ds-allow:button: standby 成员的删除是图标级小按钮，Button primitive 无此紧凑图标变体 */
+            type="button"
+            data-testid={`member-standby-remove-${row.roleId ?? row.key}`}
+            onClick={() => removeStandbyMember(row)}
+            aria-label={text.standbyRemoveAria.replace('{name}', row.displayName ?? row.name)}
+            className="shrink-0 rounded-full p-0.5 text-zinc-500 transition-colors hover:bg-zinc-700 hover:text-zinc-200"
+          >
+            <X className="h-3 w-3" aria-hidden />
+          </button>
+        )}
+        {row.stoppable && (
+          <button /* ds-allow:button: 行级停是超小文本按钮，与面板顶部停止全部同档 */
+            type="button"
+            data-testid={`agents-panel-stop-${row.key}`}
+            onClick={() => { void stopRow(row); }}
+            disabled={stoppingKey === row.key}
+            className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] transition-colors hover:bg-zinc-800 hover:text-badge-danger disabled:cursor-not-allowed disabled:opacity-50 ${
+              stallLevel === 'long' ? 'text-badge-danger' : 'text-zinc-400'
+            }`}
+          >
+            <Square className="mr-0.5 inline h-2.5 w-2.5" aria-hidden />
+            {stoppingKey === row.key ? text.stopAllStopping : text.panel.stopRow}
+          </button>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div data-testid="session-agents-panel" className="flex h-full flex-col">
@@ -246,151 +378,32 @@ export const SessionAgentsPanel: React.FC = () => {
         </ul>
       )}
 
-      <div className="mt-3 flex-1 space-y-1 overflow-y-auto">
-        {launch && <Button size="sm" variant="secondary" onClick={() => {
-          useMemberViewStore.getState().revealLaunch({ sessionId: launch.sessionId, launchId: launch.id });
-        }}>{copy.approval} · {t.decisionCard.swarm.title}</Button>}
-        {team?.record && <TeamHistory key={team.record.key} record={team.record} progress={team.progress} />}
-        {!launch && rows.length === 0 && (
-          <p data-testid="agents-panel-empty" className="text-[11px] text-zinc-500">{text.panel.empty}</p>
-        )}
-        {rows.map((row) => {
-          const voiceActive = voiceCallLive && (row.key === voiceActiveAgentId || row.roleId === voiceActiveAgentId);
-          const stallLevel = stallLevels.get(row.key) ?? 'none';
-          const name = team?.progress.names.get(row.key);
-          const last = team?.progress.last.get(row.key);
-          const duties = team?.progress.all.filter(item => item.owner === row.key).map(item => item.title);
-          const model = teamMemberModelText(team?.record?.models, row.key, row.member?.record?.status, t, language, providerNames);
-          const toolSteps = row.task?.progress?.toolSteps;
-          return (
-            <div
-              key={row.key}
-              data-testid={`agents-panel-row-${row.key}`}
-              data-voice-active={voiceActive || undefined}
-              className={`group flex items-center gap-2 rounded-lg border px-2 py-1.5 ${
-                voiceActive
-                  ? 'border-badge-success/70 bg-emerald-500/10 ring-1 ring-emerald-400/40'
-                  : 'border-zinc-800 bg-zinc-900/60'
-              }`}
-            >
-              <button /* ds-allow:button: 行本体（头像+两行文字）是进成员对话视图的入口，Button primitive 无此形态 */
-                type="button"
-                data-testid={`agents-panel-open-${row.key}`}
-                onClick={() => setViewingMemberId(row.key)}
-                className="flex min-w-0 flex-1 items-center gap-2 text-left"
-              >
-                {row.kind === 'expert' ? (
-                  <RoleInitialAvatar
-                    roleId={row.roleId ?? row.name}
-                    name={name ?? row.displayName ?? row.name}
-                    icon={row.icon}
-                    className="h-6 w-6 shrink-0 text-[10px]"
-                  />
-                ) : (
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-zinc-400">
-                    <Bot className="h-3.5 w-3.5" aria-hidden />
-                  </span>
-                )}
-                <span className="flex min-w-0 flex-1 flex-col leading-tight">
-                  <span className="flex items-center gap-1">
-                    <span className={`text-xs font-medium text-zinc-100 ${row.task?.metadata?.titleFromUser === true ? 'min-w-0 break-words' : 'truncate'}`}>
-                      {name ?? row.displayName ?? row.name}
-                    </span>
-                    {row.isLead && (
-                      <span
-                        data-testid={`member-lead-badge-${row.roleId ?? row.key}`}
-                        className="shrink-0 rounded bg-amber-400/15 px-1 py-0.5 text-[9px] font-medium leading-none text-badge-warning"
-                      >
-                        {text.leadLabel}
-                      </span>
-                    )}
-                    {row.kind === 'task' && (
-                      <span className="shrink-0 rounded bg-zinc-800 px-1 py-0.5 text-[9px] leading-none text-zinc-400">
-                        {text.panel.backgroundBadge}
-                      </span>
-                    )}
-                  </span>
-                  {name && <span className="mt-1 space-y-1 text-[11px] text-zinc-400">
-                    <span className="block">{copy.duty} · {duties?.join(', ') || name}</span>
-                    <span className="block">{copy.last} · {last ? copy.kinds[last.kind] + ' · ' + last.seq : copy.none}</span>
-                    {model && <span className="block">{model}</span>}
-                  </span>}
-                  <span className="mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 leading-relaxed">
-                    <span
-                      data-testid={`agents-panel-status-${row.key}`}
-                      className={`min-w-0 break-words text-[11px] ${
-                        row.hold === 'approval' || row.status === 'waiting'
-                          ? 'text-badge-warning'
-                          : row.status === 'failed'
-                            ? 'text-badge-danger'
-                            : 'text-zinc-500'
-                      }`}
-                    >
-                      {name ? copy.activity + ' · ' + team?.progress.activity.get(row.key) : statusLabel(row)}
-                    </span>
-                    {toolSteps !== undefined && (
-                      <span className="shrink-0 whitespace-nowrap text-[10px] text-zinc-500" data-testid="agents-panel-tool-steps">
-                        {interpolatePlural(t.expert.workRecord.tools, toolSteps)}
-                      </span>
-                    )}
-                    {stopHintKey === row.key && (
-                      <span
-                        data-testid={`agents-panel-stop-hint-${row.key}`}
-                        className="text-[10px] text-badge-warning"
-                      >
-                        · {text.panel.stopFailedHint}
-                      </span>
-                    )}
-                    {/* spawn_agent 静默子代理的行级两档提示：quiet 复用 workflowStall.quiet； */}
-                    {/* long 用 rowLong（不复用 long：它声称已提醒 Neo，行级并没有）。 */}
-                    {stallLevel === 'quiet' && (
-                      <span
-                        data-testid={`agents-panel-quiet-${row.key}`}
-                        className="truncate text-[10px] text-badge-warning"
-                      >
-                        · {t.workflowStall.quiet}
-                      </span>
-                    )}
-                    {stallLevel === 'long' && (
-                      <span
-                        data-testid={`agents-panel-long-${row.key}`}
-                        className="truncate text-[10px] text-badge-warning"
-                      >
-                        · {t.workflowStall.rowLong}
-                      </span>
-                    )}
-                  </span>
-                </span>
-              </button>
-              {row.status === 'standby' && row.member?.standbyKey && (
-                <button /* ds-allow:button: standby 成员的删除是图标级小按钮，Button primitive 无此紧凑图标变体 */
-                  type="button"
-                  data-testid={`member-standby-remove-${row.roleId ?? row.key}`}
-                  onClick={() => removeStandbyMember(row)}
-                  aria-label={text.standbyRemoveAria.replace('{name}', row.displayName ?? row.name)}
-                  className="shrink-0 rounded-full p-0.5 text-zinc-500 transition-colors hover:bg-zinc-700 hover:text-zinc-200"
-                >
-                  <X className="h-3 w-3" aria-hidden />
-                </button>
-              )}
-              {row.stoppable && (
-                <button /* ds-allow:button: 行级停是超小文本按钮，与面板顶部停止全部同档 */
-                  type="button"
-                  data-testid={`agents-panel-stop-${row.key}`}
-                  onClick={() => { void stopRow(row); }}
-                  disabled={stoppingKey === row.key}
-                  className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] transition-colors hover:bg-zinc-800 hover:text-badge-danger disabled:cursor-not-allowed disabled:opacity-50 ${
-                    stallLevel === 'long' ? 'text-badge-danger' : 'text-zinc-400'
-                  }`}
-                >
-                  <Square className="mr-0.5 inline h-2.5 w-2.5" aria-hidden />
-                  {stoppingKey === row.key ? text.stopAllStopping : text.panel.stopRow}
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </div>
+      {team ? (
+        <SessionTeamRecordView
+          sessionId={sessionId}
+          rows={rows}
+          team={team}
+          launch={launch}
+          durableDetail={durableDetail}
+          voiceCallLive={voiceCallLive}
+          voiceActiveAgentId={voiceActiveAgentId}
+          stallLevels={stallLevels}
+          stoppingKey={stoppingKey}
+          stopHintKey={stopHintKey}
+          onStopRow={(row) => { void stopRow(row); }}
+          renderOrdinaryRow={renderOrdinaryRow}
+        />
+      ) : (
+        <div className="mt-3 flex-1 space-y-1 overflow-y-auto">
+          {launch && <Button size="sm" variant="secondary" onClick={() => {
+            useMemberViewStore.getState().revealLaunch({ sessionId: launch.sessionId, launchId: launch.id });
+          }}>{copy.approval} · {t.decisionCard.swarm.title}</Button>}
+          {!launch && rows.length === 0 && (
+            <p data-testid="agents-panel-empty" className="text-[11px] text-zinc-500">{text.panel.empty}</p>
+          )}
+          {rows.map(renderOrdinaryRow)}
+        </div>
+      )}
 
       {!team && eventLogLength > 0 && (
         <div className="mt-2 border-t border-white/[0.06] pt-2">
