@@ -986,32 +986,41 @@ describe('foreground Bash checks after removal', () => {
 });
 
 describe('a desktop scroll that moved nothing', () => {
-  function runEndingIn(kind: 'scroll' | 'click', delivery: 'confirmed' | 'rejected', earlierClickFailed = false) {
+  function runEndingIn(kind: 'scroll' | 'click', errorKind: string, earlierClickFailed = false) {
     const act = (id: string, mutationKind: string): ToolCall => ({
       id, name: 'computer_use', arguments: { operation: 'act', stateId: 'cua_1', mutation: { kind: mutationKind } },
     });
-    const failed = (toolCallId: string, failedDelivery: string): ToolResult => ({
+    const failed = (toolCallId: string, failedKind: string): ToolResult => ({
       toolCallId, success: false, error: 'not done',
-      metadata: { code: 'CUA_ACTION_FAILED', computerUseActionResultV1: { version: 1, delivery: failedDelivery, overall: 'failed' } },
+      metadata: {
+        code: 'CUA_ACTION_FAILED',
+        computerUseActionResultV1: {
+          version: 1,
+          delivery: failedKind === 'provider_error' ? 'rejected' : 'confirmed',
+          overall: 'failed',
+          error: { kind: failedKind, message: 'not done' },
+        },
+      },
     });
     return resolveRunTerminalConclusion([
       userMessage('Who owns the Friday delivery?'),
-      ...(earlierClickFailed ? [assistantMessage('', [act('first', 'click')]), toolMessage([failed('first', 'confirmed')])] : []),
+      ...(earlierClickFailed ? [assistantMessage('', [act('first', 'click')]), toolMessage([failed('first', 'verification_failed')])] : []),
       assistantMessage('', [act('last', kind)]),
-      toolMessage([failed('last', delivery)]),
+      toolMessage([failed('last', errorKind)]),
       assistantMessage('The whole list fits on screen and has no Friday delivery.'),
     ]);
   }
 
-  it('does not void the answer when the scroll was delivered', () => {
-    expect(runEndingIn('scroll', 'confirmed')).toEqual({ status: 'completed' });
+  it('does not void the answer', () => {
+    expect(runEndingIn('scroll', 'scroll_unchanged')).toEqual({ status: 'completed' });
   });
 
   it.each([
-    ['a refused scroll', 'scroll', 'rejected', false],
-    ['a failed click', 'click', 'confirmed', false],
-    ['an earlier failed click', 'scroll', 'confirmed', true],
-  ] as const)('still fails the run after %s', (_name, kind, delivery, earlierClickFailed) => {
-    expect(runEndingIn(kind, delivery, earlierClickFailed)).toMatchObject({ status: 'error', code: 'computer_use_failed' });
+    ['a scroll that moved without bringing in the expected text', 'scroll', 'verification_failed', false],
+    ['a refused scroll', 'scroll', 'provider_error', false],
+    ['a failed click', 'click', 'verification_failed', false],
+    ['an earlier failed click', 'scroll', 'scroll_unchanged', true],
+  ] as const)('still fails the run after %s', (_name, kind, errorKind, earlierClickFailed) => {
+    expect(runEndingIn(kind, errorKind, earlierClickFailed)).toMatchObject({ status: 'error', code: 'computer_use_failed' });
   });
 });

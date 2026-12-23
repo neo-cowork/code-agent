@@ -543,6 +543,8 @@ export type ComputerUseStateErrorKindV1 =
   | 'target_missing'
   | 'delivery_unknown'
   | 'verification_failed'
+  /** The scroll was delivered and nothing in the window changed. */
+  | 'scroll_unchanged'
   | 'provider_error';
 
 export interface ComputerUseActionResultV1 {

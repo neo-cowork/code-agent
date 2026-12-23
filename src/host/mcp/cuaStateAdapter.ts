@@ -11,7 +11,7 @@ import type {
 import { appendDocumentLine, uniqueDocumentArea } from './cuaDocumentAppend';
 import { normalizeCuaScrollAmount } from './cuaScrollAmount';
 import {
-  checkCuaScroll, CUA_SCROLL_UNCHANGED_MESSAGE, CUA_SCROLL_UNCHECKED_NOTE, type CuaScrollOutcome,
+  checkCuaScroll, CUA_SCROLL_UNCHANGED_MESSAGE, CUA_SCROLL_UNCHECKED_NOTE, warnIfLookFails, type CuaScrollOutcome,
 } from './cuaScrollOutcome';
 import { evaluateCuaExpectation } from './cuaStateExpectation';
 import { requireSharp } from '../runtime/sharpRuntime';
@@ -715,11 +715,11 @@ export class CuaStateAdapter {
     const deliveryUnknown = action.deliveryUnknown || isConnectionError(actionMessage);
     const delivery = deliveryUnknown ? 'unknown' : action.success ? 'confirmed' : 'rejected';
 
-    const observeSuccessor = async () => (await this.observeRoot({
+    const observeSuccessor = () => warnIfLookFails(mutation.kind, context, async () => (await this.observeRoot({
       operation: 'observe',
       target: { pid: state.view.root.pid, windowId: state.view.root.windowId },
       includeScreenshot: true,
-    }, context)).state;
+    }, context)).state);
     let successor = await observeSuccessor().catch(() => undefined);
     let scroll: CuaScrollOutcome | undefined;
     if (mutation.kind === 'scroll' && delivery === 'confirmed') {
@@ -761,12 +761,9 @@ export class CuaStateAdapter {
         ? (/different app to become frontmost|self_activation_suppressed/i.test(actionMessage) ? 'self_activation_suppressed' : 'Desktop input was rejected.')
         : actionMessage || 'cua-driver rejected the action' };
     } else if (verification === 'unsatisfied') {
-      error = {
-        kind: 'verification_failed',
-        message: scroll === 'unchanged'
-          ? CUA_SCROLL_UNCHANGED_MESSAGE
-          : 'the successor state did not satisfy the expectation',
-      };
+      error = scroll === 'unchanged'
+        ? { kind: 'scroll_unchanged', message: CUA_SCROLL_UNCHANGED_MESSAGE }
+        : { kind: 'verification_failed', message: 'the successor state did not satisfy the expectation' };
     }
     const note = [
       mutation.kind === 'scroll' && delivery !== 'rejected' ? normalizeCuaScrollAmount(mutation.amount).note : undefined,

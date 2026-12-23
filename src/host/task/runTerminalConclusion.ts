@@ -197,11 +197,10 @@ function isMutatingComputerUseCall(call: ToolCall | undefined): boolean {
   return entry?.risk !== 'read';
 }
 
-/** 送达了但画面没动的滚动多半是已经到底，没有留下做了一半的事，不能让整轮已给出的答案作废。被拒的滚动仍算失败。 */
-function isDeliveredScrollWithoutEffect(call: ToolCall | undefined, result: ToolResult): boolean {
-  const mutation = call?.arguments?.mutation as { kind?: unknown } | undefined;
+/** 滚动送达但画面没动，多半是已经到底，没有留下做了一半的事，不能让整轮已给出的答案作废。只认宿主写的结构化标记。 */
+function isUnchangedScroll(result: ToolResult): boolean {
   const action = result.metadata?.computerUseActionResultV1 as Partial<ComputerUseActionResultV1> | undefined;
-  return !result.success && mutation?.kind === 'scroll' && action?.delivery === 'confirmed';
+  return action?.error?.kind === 'scroll_unchanged';
 }
 
 /** 只看最后一个桌面写动作：点歪后被成功重试救援时不报失败；最后一次仍没落点/被拒才算。 */
@@ -210,8 +209,7 @@ function lastMutatingComputerUseResult(messages: readonly Message[]): ToolResult
   let last: ToolResult | undefined;
   for (const message of messages) {
     for (const result of message.toolResults ?? []) {
-      const call = calls.get(result.toolCallId);
-      if (isMutatingComputerUseCall(call) && !isDeliveredScrollWithoutEffect(call, result)) last = result;
+      if (isMutatingComputerUseCall(calls.get(result.toolCallId)) && !isUnchangedScroll(result)) last = result;
     }
   }
   return last;

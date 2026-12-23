@@ -124,7 +124,7 @@ describe('computer_use scroll through the production handler', () => {
     expect(result).toMatchObject({
       delivery: 'confirmed',
       overall: 'failed',
-      error: { kind: 'verification_failed', message: expect.stringContaining('did not scroll') },
+      error: { kind: 'scroll_unchanged', message: expect.stringContaining('did not scroll') },
     });
     expect(result.error?.message).toContain('Do not repeat the same scroll or report it as done');
     expect(result.successorState?.stateId).toEqual(expect.any(String));
@@ -149,6 +149,15 @@ describe('computer_use scroll through the production handler', () => {
     expect(driver.scrolls).toHaveLength(1);
     expect(tool.ok).toBe(true);
     expect(result).toMatchObject({ delivery: 'confirmed', verification: 'preexisting', overall: 'delivered_unverified' });
+  });
+
+  it('keeps a scroll that moved without the expected text apart from one that moved nothing', async () => {
+    const { result } = await act(
+      [TOP, { rowY: 20, pixels: 'moved' }],
+      {},
+      { expect: { kind: 'text_present', text: 'Item 40' } },
+    );
+    expect(result).toMatchObject({ verification: 'unsatisfied', overall: 'failed', error: { kind: 'verification_failed' } });
   });
 
   it('reports success when the scroll brings in text that was not listed before', async () => {

@@ -1,6 +1,9 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { CUA_SCROLL_CHECK } from '../../shared/constants';
 import type { ComputerUseStateViewV1 } from '../../shared/contract/desktop';
+import { createLogger } from '../services/infra/logger';
+
+const logger = createLogger('CuaScrollOutcome');
 
 export const CUA_SCROLL_UNCHANGED_MESSAGE =
   'The view did not scroll: nothing in the window changed. It may already be at the end, everything may already fit in the window, or this target may not be scrollable. Do not repeat the same scroll or report it as done: use what is shown, or scroll a different target.';
@@ -27,6 +30,24 @@ function compareWindows(before: CuaScrollObservation, after: CuaScrollObservatio
   // Equal elements alone prove nothing: a canvas scrolls without moving any of them.
   if (!before.screenshot || !after.screenshot) return 'unchecked';
   return before.screenshot.data === after.screenshot.data ? 'unchanged' : 'changed';
+}
+
+/** The caller only learns that the look after an action is missing, so the reason goes to the log. */
+export async function warnIfLookFails<T>(
+  action: string,
+  context: { abortSignal?: AbortSignal; privateGoalPayload?: unknown },
+  look: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await look();
+  } catch (cause) {
+    logger.warn('Observation after a desktop action failed', {
+      action,
+      aborted: context.abortSignal?.aborted === true,
+      reason: context.privateGoalPayload ? 'redacted' : cause instanceof Error ? cause.message : String(cause),
+    });
+    throw cause;
+  }
 }
 
 /**
