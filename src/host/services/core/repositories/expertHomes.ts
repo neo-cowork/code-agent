@@ -110,7 +110,9 @@ export async function resolveExpertHome(
   let result: ExpertHomeResult | undefined;
   try {
     await create({
-      id, title: request.title || roleId, projectId: initial.project, workingDirectory: initial.dir,
+      id, title: request.title || roleId, projectId: initial.project,
+      // The project pin belongs to the home. A planned directory belongs only to its original task.
+      workingDirectory: initial.dir && !isPlannedSessionWorkDirectory(initial.dir) ? initial.dir : undefined,
       ...(request.memoryMode === 'off' ? { memoryMode: 'off' as const } : {}),
       metadata: { expertThread: { roleId, setAt: now } },
       commit(write) {

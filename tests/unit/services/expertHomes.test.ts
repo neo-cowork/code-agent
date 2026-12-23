@@ -130,6 +130,18 @@ it('pools planned task folders except for pinned projects and promoted spaces', 
   expect(home(await open('one'))).not.toBe(quick);
 });
 
+it.each(['pin', 'space'])('keeps the %s but not another chat’s planned task directory', async kind => {
+  const task = join(getDefaultWorkDirectory(), 'Task_1212_private');
+  if (kind === 'space') db.exec("UPDATE projects SET space_promoted_at=2 WHERE id='a'");
+  insert('source', 'a', { projectPinned: kind === 'pin' }, null, task);
+  const id = home(await open('source'));
+  expect(db.prepare('SELECT project_id, working_directory FROM sessions WHERE id=?').get(id))
+    .toEqual({ project_id: 'a', working_directory: null });
+  expect(home(await open('a'))).toBe(id);
+  const other = home(await open('b'));
+  expect(db.prepare('SELECT working_directory FROM sessions WHERE id=?').pluck().get(other)).toBe(join(dir, 'b'));
+});
+
 it.each([true,false])('serializes simultaneous first opens, receipt=%s',async scheduled => {
   const [a,b] = await Promise.all([open('a').then(home), scheduled
     ? receipt('a').then(row => row.expertThreadSessionId) : open('a').then(home)]);
