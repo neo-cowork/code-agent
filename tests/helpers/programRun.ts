@@ -10,7 +10,7 @@ import { ToolExecutor, type ExecuteOptions } from '../../src/host/tools/toolExec
 
 type Args = Record<string, unknown>;
 export type Reply = (Omit<ProgramPage, 'data'> & { data: any }) | ProgramFailure;
-export type Call = (name: string, args: Args) => Promise<Reply>;
+type Call = (name: string, args: Args) => Promise<Reply>;
 
 const parent = 'fixture_program';
 let sequence = 0;
