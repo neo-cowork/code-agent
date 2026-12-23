@@ -30,6 +30,7 @@ import { getToolCache } from '../services/infra/toolCache';
 import { extractComputerTargetApp } from '../permissions/computerAppTarget';
 import { waitForCuaGrace } from '../permissions/cuaIrreversibleGrace';
 import { cuaToolNeedsAppGrant, parseCuaToolName, resolveCuaAppTarget } from '../permissions/cuaAppTarget';
+import { preflightBeforeCuaApproval } from '../mcp/cuaPointClickPreflight';
 import {
   classifyCuaSensitiveStep,
   decorateSensitiveStepRequest,
@@ -2623,6 +2624,16 @@ export class ToolExecutor {
       }
 
       if (needsUserApproval) {
+      if (computerApp) {
+        // Use the same run's authorized look before asking for an input action.
+        // MCPClient checks again at actual delivery after any approval wait.
+        const refused = await preflightBeforeCuaApproval(options.currentToolCallId ?? executionToolName, parseCuaToolName(executionToolName), params, {
+          sessionId: effectiveSessionId,
+          abortSignal: options.abortSignal,
+          cuaTakeover: { sessionId: effectiveSessionId, runId: effectiveRunId, agentId: contextAgentId },
+        });
+        if (refused) return refused;
+      }
       const permissionRequest = this.buildPermissionRequest(
         toolDef,
         params,
