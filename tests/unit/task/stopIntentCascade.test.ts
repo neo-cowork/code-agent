@@ -1,5 +1,5 @@
 import { rmSync } from 'node:fs';
-import { expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { settleParentRunTerminal } from '../../../src/host/runtime/parentRunTerminalSettlement';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { cancelRunsOnStopIntentShutdown } from '../../../src/host/runtime/stopIntentShutdownCancel';
@@ -22,11 +22,12 @@ const dir = await vi.hoisted(async () => {
 });
 const registry = new RunRegistry();
 const starts: string[] = [];
+let preparing: Promise<void> | undefined;
 let blockedTool: Promise<void> | undefined;
 vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
   AgentOrchestrator: class {
     sessionId = '';
-    finish!: () => void;
+    finish?: () => void;
     setSessionId(id: string) { this.sessionId = id; }
     setWorkingDirectory() {}
     setWorkspaceScopeAuthority() {}
@@ -36,6 +37,7 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
     getPendingPermissionRequests() { return []; }
     async sendMessage(_: string, _files: unknown, { runId }: { runId: string }) {
       starts.push(runId);
+      if (preparing) await preparing;
       const handle = registry.startAuxiliary({ runId, sessionId: this.sessionId, cwd: dir });
       const done = new Promise<void>(resolve => { this.finish = resolve; });
       await handle.attach(this);
@@ -45,93 +47,133 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
     async cancel() {
       // The real orchestrator waits for its active run, including tools still unwinding.
       if (blockedTool) await blockedTool;
-      this.finish();
+      this.finish?.();
     }
   },
 }));
 
-it('stop intent persists cancelled delegated work before returning and never starts queued work or a wake turn', async () => {
-  const db = getDatabase();
+const db = getDatabase();
+const manager = getTaskManager();
+let center: SessionCommandCenter;
+let sessionId: string;
+const events: string[] = [];
+const record = (event: { type: string }) => events.push(event.type);
+
+beforeAll(async () => {
   await db.initialize();
-  const manager = getTaskManager();
   manager.initialize({ configService: getConfigService(), runRegistry: registry, onAgentEvent: () => undefined });
-  const center = new SessionCommandCenter(manager, { slotLedgerOptions: { perSessionLimit: 1 } });
-  const events: string[] = [];
-  manager.on('event', event => events.push(event.type));
-  try {
-    const { id: sessionId } = await getSessionManager().createSession({ modelConfig: { provider: 'test', model: 'test' } as never, workingDirectory: dir });
-    const spawn = async (key: string, target = sessionId) => {
-      const result = await center.spawn({
-        sessionId: target, title: key, shortName: key, laneKey: key, submissionKey: key, prompt: key, queueWhenFull: true,
-        workspaceScope: createWorkspaceScope('test', [{ sourceId: 'test', role: 'primary', access: 'read_write', path: dir }]),
-      });
-      if (result.outcome === 'requires_choice') throw new Error('admission');
-      return result.task;
-    };
-    const first = await spawn('summary');
-    await vi.waitFor(() => expect(starts).toEqual([first.id]));
-    const second = await spawn('review');
-    expect(second.status).toBe('queued');
-    const pool = getSessionTaskConcurrencyPool();
-    const held: string[] = [];
-    while (pool.hasCapacity()) {
-      const id = 'reserved-' + held.length;
-      pool.acquire(id);
-      held.push(id);
-    }
-    const other = await getSessionManager().createSession({ modelConfig: { provider: 'test', model: 'test' } as never, workingDirectory: dir });
-    const queuedOnly = await spawn('minutes', other.id);
-    expect(queuedOnly.status).toBe('queued');
-    for (const id of held) pool.release(id);
-    const fg = registry.start({ sessionId: 'foreground', cwd: dir });
-    const reasons: unknown[] = [];
-    await fg.attach({ cancel(reason) { reasons.push(reason); registry.unregister(fg.context.runId, fg); } });
-    setDaemonQuitIntent('stop');
-    await cancelRunsOnStopIntentShutdown(registry, { manager, center, pollIntervalMs: 5 });
-    expect(events).toContain('task_cancelled');
-    expect(events).not.toContain('task_completed');
-    expect(reasons).toEqual(['user']);
-    for (const { id, sessionId } of [first, second, queuedOnly]) {
-      expect(db.getMessageById(sessionId, `session-task-result-${id}`)?.metadata?.backgroundTaskResult?.status).toBe('cancelled');
-      expect(db.getMessageById(sessionId, `background-task-stopped-${id}`)?.metadata?.backgroundTaskStopped?.kind).toBe('cancelled');
-    }
-    expect(starts).toEqual([first.id]);
-    expect(events.filter(type => type === 'task_started')).toHaveLength(1);
+  manager.on('event', record);
+});
 
-    const child = await spawn('parent cancellation');
-    await vi.waitFor(() => expect(starts).toContain(child.id));
-    let release!: () => void;
-    blockedTool = new Promise<void>(resolve => { release = resolve; });
-    let parentSettled = false;
-    const envelope = {
-      sessionId, runId: 'parent', status: 'cancelled',
-      childRuns: [{ childRunId: child.id, relation: 'agent', status: 'running' }],
-    } as Parameters<typeof settleParentRunTerminal>[0];
-    // A standalone registry must never route a same-id handle to the application singleton.
-    const standalone = new RunRegistry();
-    const raw = standalone.startAuxiliary({ sessionId, runId: child.id, cwd: dir });
-    const rawReasons: unknown[] = [];
-    await raw.attach({ cancel(reason) { rawReasons.push(reason); } });
-    await settleParentRunTerminal(envelope, standalone);
-    expect(rawReasons).toEqual(['user']);
-    expect(manager.getBackgroundTaskState(child.id)?.status).toBe('running');
-    standalone.clear();
+beforeEach(async () => {
+  starts.length = events.length = 0;
+  blockedTool = preparing = undefined;
+  center = new SessionCommandCenter(manager, { slotLedgerOptions: { perSessionLimit: 1 } });
+  const session = await getSessionManager().createSession({ modelConfig: { provider: 'test', model: 'test' } as never, workingDirectory: dir });
+  sessionId = session.id;
+});
 
-    const parent = settleParentRunTerminal(envelope, registry).then(() => { parentSettled = true; });
-    try {
-      await vi.waitFor(() => expect(parentSettled).toBe(true));
-      expect(manager.getBackgroundTaskState(child.id)?.status).toBe('cancelling');
-    } finally {
-      release();
-      await parent;
-    }
-    await vi.waitFor(() => expect(center.pendingStopTasks.size).toBe(0));
-    await vi.waitFor(() => expect(center.list(sessionId).find(task => task.id === child.id)?.status).toBe('cancelled'));
-    expect(events).not.toContain('task_completed');
-  } finally {
-    center.dispose();
-    db.close();
-    rmSync(dir, { recursive: true, force: true });
-    vi.unstubAllEnvs();
+afterEach(() => {
+  center.dispose();
+  registry.clear();
+});
+
+afterAll(() => {
+  manager.off('event', record);
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+  vi.unstubAllEnvs();
+});
+
+const spawn = async (key: string, target = sessionId) => {
+  const result = await center.spawn({
+    sessionId: target, title: key, shortName: key, laneKey: key, submissionKey: key, prompt: key, queueWhenFull: true,
+    workspaceScope: createWorkspaceScope('test', [{ sourceId: 'test', role: 'primary', access: 'read_write', path: dir }]),
+  });
+  if (result.outcome === 'requires_choice') throw new Error('admission');
+  return result.task;
+};
+
+it('stop intent persists cancelled delegated work before returning and never starts queued work or a wake turn', async () => {
+  const first = await spawn('summary');
+  await vi.waitFor(() => expect(starts).toEqual([first.id]));
+  const second = await spawn('review');
+  expect(second.status).toBe('queued');
+  const pool = getSessionTaskConcurrencyPool();
+  const held: string[] = [];
+  while (pool.hasCapacity()) {
+    const id = 'reserved-' + held.length;
+    pool.acquire(id);
+    held.push(id);
   }
+  const other = await getSessionManager().createSession({ modelConfig: { provider: 'test', model: 'test' } as never, workingDirectory: dir });
+  const queuedOnly = await spawn('minutes', other.id);
+  expect(queuedOnly.status).toBe('queued');
+  for (const id of held) pool.release(id);
+  const fg = registry.start({ sessionId: 'foreground', cwd: dir });
+  const reasons: unknown[] = [];
+  await fg.attach({ cancel(reason) { reasons.push(reason); registry.unregister(fg.context.runId, fg); } });
+  setDaemonQuitIntent('stop');
+  await cancelRunsOnStopIntentShutdown(registry, { manager, center, pollIntervalMs: 5 });
+  expect(events).toContain('task_cancelled');
+  expect(events).not.toContain('task_completed');
+  expect(reasons).toEqual(['user']);
+  for (const { id, sessionId } of [first, second, queuedOnly]) {
+    expect(db.getMessageById(sessionId, `session-task-result-${id}`)?.metadata?.backgroundTaskResult?.status).toBe('cancelled');
+    expect(db.getMessageById(sessionId, `background-task-stopped-${id}`)?.metadata?.backgroundTaskStopped?.kind).toBe('cancelled');
+  }
+  expect(starts).toEqual([first.id]);
+  expect(events.filter(type => type === 'task_started')).toHaveLength(1);
+});
+
+it('settles the parent without waiting for a blocked child and respects registry ownership', async () => {
+  const child = await spawn('parent cancellation');
+  await vi.waitFor(() => expect(starts).toContain(child.id));
+  let release!: () => void;
+  blockedTool = new Promise<void>(resolve => { release = resolve; });
+  let parentSettled = false;
+  const envelope = {
+    sessionId, runId: 'parent', status: 'cancelled',
+    childRuns: [{ childRunId: child.id, relation: 'agent', status: 'running' }],
+  } as Parameters<typeof settleParentRunTerminal>[0];
+  // A standalone registry must never route a same-id handle to the application singleton.
+  const standalone = new RunRegistry();
+  const raw = standalone.startAuxiliary({ sessionId, runId: child.id, cwd: dir });
+  const rawReasons: unknown[] = [];
+  await raw.attach({ cancel(reason) { rawReasons.push(reason); } });
+  await settleParentRunTerminal(envelope, standalone);
+  expect(rawReasons).toEqual(['user']);
+  expect(manager.getBackgroundTaskState(child.id)?.status).toBe('running');
+  standalone.clear();
+
+  const parent = settleParentRunTerminal(envelope, registry).then(() => { parentSettled = true; });
+  try {
+    await vi.waitFor(() => expect(parentSettled).toBe(true));
+    expect(manager.getBackgroundTaskState(child.id)?.status).toBe('cancelling');
+  } finally {
+    release();
+    await parent;
+  }
+  await vi.waitFor(() => expect(center.pendingStopTasks.size).toBe(0));
+  await vi.waitFor(() => expect(center.list(sessionId).find(task => task.id === child.id)?.status).toBe('cancelled'));
+  expect(events).not.toContain('task_completed');
+});
+
+it('retries an early stop after the delegated loop registers', async () => {
+  let ready!: () => void;
+  preparing = new Promise<void>(resolve => { ready = resolve; });
+  const child = await spawn('stop during preparation');
+  await vi.waitFor(() => expect(starts).toContain(child.id));
+  expect(registry.get(child.id)).toBeUndefined();
+  await manager.cancelBackgroundTask(child.id);
+  expect(manager.getBackgroundTaskState(child.id)?.status).toBe('cancelling');
+  ready();
+  await vi.waitFor(() => expect(registry.get(child.id)?.isAttached).toBe(true));
+
+  setDaemonQuitIntent('stop');
+  const summary = await cancelRunsOnStopIntentShutdown(registry, { manager, center, pollIntervalMs: 5 });
+  expect(summary.remaining).toBe(0);
+  expect(events).toContain('task_cancelled');
+  expect(events).not.toContain('task_completed');
+  expect(db.getMessageById(sessionId, `background-task-stopped-${child.id}`)?.metadata?.backgroundTaskStopped?.kind).toBe('cancelled');
 });

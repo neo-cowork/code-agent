@@ -46,9 +46,14 @@ export async function cancelRunsOnStopIntentShutdown(
 
   const run = async (): Promise<void> => {
     const deadline = Date.now() + graceMs;
-    const handles = registry.list();
+    // Session Stop dispatches only to tasks currently running. Snapshot before
+    // it marks them so we can retry older cancellations without double dispatch.
+    const handles = registry.list().map(handle => ({
+      handle,
+      coveredBySession: opts.manager?.getBackgroundTaskState(handle.context.runId)?.status === 'running',
+    }));
     const tasks = opts.center?.pendingStopTasks;
-    const sessions = new Set(handles.map(handle => handle.context.sessionId));
+    const sessions = new Set(handles.map(({ handle }) => handle.context.sessionId));
     for (const id of tasks?.values() ?? []) sessions.add(id);
     const settling = new Set<string>();
     // Session Stop synchronously withdraws queued work and marks running tasks before abort.
@@ -66,9 +71,10 @@ export async function cancelRunsOnStopIntentShutdown(
           .finally(() => settling.delete(session));
       }
     }
-    for (const handle of handles) {
+    for (const { handle, coveredBySession } of handles) {
       log(`[shutdown] stop-intent cancel: runId=${handle.context.runId}`);
       summary.cancelled += 1;
+      if (coveredBySession) continue;
       // 不 await：cancel 的投递可能卡在目标上，宽限由下面的轮询统一封顶。
       cancelOwnedRun(handle, opts.manager).catch((error) => {
         log(`[shutdown] stop-intent cancel failed: runId=${handle.context.runId} error=${error instanceof Error ? error.message : String(error)}`);

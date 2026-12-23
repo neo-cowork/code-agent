@@ -8,19 +8,17 @@ export interface BackgroundRunOwner {
   cancelBackgroundTask(id: string): Promise<boolean>;
 }
 
-// Delegated runs use the task id as their auxiliary run id. Never bypass the
-// owner's cancelling transition, or re-enter an abort already sent by session Stop.
+// A delegated run uses its task id. A previous stop during preparation may
+// have marked it cancelling before the orchestrator had a loop to abort.
 export async function cancelOwnedRun(handle: RunHandle, owner?: BackgroundRunOwner): Promise<void> {
   const id = handle.context.runId;
   const task = owner?.getBackgroundTaskState(id);
   if (owner && task) {
     // Marking and abort dispatch are synchronous. The returned promise also waits
     // for active tools, which must never hold the parent's terminal transition.
-    if (task.status !== 'cancelling') {
-      void owner.cancelBackgroundTask(id).catch((error: unknown) => {
-        logger.warn('Delegated cancellation failed', { taskId: id, error: String(error) });
-      });
-    }
+    void owner.cancelBackgroundTask(id).catch((error: unknown) => {
+      logger.warn('Delegated cancellation failed', { taskId: id, error: String(error) });
+    });
     return;
   }
   await handle.cancel('user');
