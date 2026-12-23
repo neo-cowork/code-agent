@@ -12,6 +12,7 @@ const fixture = vi.hoisted(() => ({
   db: null as Database.Database | null,
   execute: vi.fn(),
   admit: vi.fn(),
+  setMessages: vi.fn(),
   busy: false,
   sessions: new Map<string, Message>(),
 }));
@@ -48,7 +49,7 @@ vi.mock('../../../src/host/services/core/databaseService', async () => {
 });
 vi.mock('../../../src/host/task', () => ({
   getTaskManager: () => ({
-    getOrCreateCurrentOrchestrator: () => ({ setMessages: vi.fn(), setWorkingDirectory: vi.fn() }),
+    getOrCreateCurrentOrchestrator: () => ({ setMessages: fixture.setMessages, setWorkingDirectory: vi.fn() }),
     hasActivePrimaryRun: () => fixture.busy,
     canStartTask: () => ({ canStart: true }),
     startTask: fixture.admit,
@@ -130,6 +131,7 @@ beforeEach(() => {
   fixture.busy = false;
   fixture.execute.mockReset();
   fixture.admit.mockReset();
+  fixture.setMessages.mockReset();
 });
 
 afterEach(() => {
@@ -317,6 +319,28 @@ describe('direct mailbox reply waits', () => {
     expect(waitRow()?.continuation_id).toBeNull();
     expect(fixture.execute.mock.calls.some(([action]) => action === 'read_message')).toBe(false);
     expect(fixture.admit).not.toHaveBeenCalled();
+  });
+
+  it('resumes with the compacted history and excludes rewound and receipt rows', async () => {
+    const original: Message = { id: 'original', role: 'user', content: 'Contact the venue', timestamp: 1 };
+    const recent: Message = { ...original, id: 'recent', content: 'Report the price', timestamp: 2 };
+    const summary: Message = {
+      id: 'summary', role: 'system', content: 'Venue contacted', timestamp: 3,
+      compaction: {
+        type: 'compaction', content: 'Venue contacted', timestamp: 3,
+        compactedMessageCount: 1, compactedTokenCount: 4,
+        compactedMessageIds: [original.id], preservedMessageIds: [recent.id],
+      },
+    };
+    fixture.sessions.set(original.id, original);
+    fixture.sessions.set(recent.id, recent);
+    fixture.sessions.set(summary.id, summary);
+    fixture.sessions.set('removed', { ...recent, id: 'removed', visibility: 'rewound' });
+    await register();
+    mockInbox([reply]);
+    boot();
+    await vi.waitFor(() => expect(fixture.admit).toHaveBeenCalledTimes(1));
+    expect(fixture.setMessages).toHaveBeenCalledWith([summary, recent]);
   });
 
   it('admits a matched reply only once after restart', async () => {

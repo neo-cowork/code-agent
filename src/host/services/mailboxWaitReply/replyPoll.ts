@@ -2,6 +2,7 @@ import { MAILBOX_CONNECTOR_ID, MAILBOX_REPLY_TEXT_MAX_CHARS } from '../../../sha
 import type { Connector } from '../../connectors/base';
 import { getConnectorRegistry } from '../../connectors/registry';
 import { normalizeInReplyTo, normalizeReferences } from '../../connectors/mailbox/messageHeaders';
+import { projectInferenceHistory } from '../../context/inferenceHistory';
 import { getDatabase } from '../core/databaseService';
 import { createLogger } from '../infra/logger';
 import { mailboxReplyContinuation } from './replyContinuation';
@@ -100,7 +101,7 @@ async function dispatchReply(store: MailboxWaitStore, wait: MailboxReplyWait): P
   const orchestrator = continuation && tm.getOrCreateCurrentOrchestrator(session.id);
   if (!continuation || !orchestrator) return;
 
-  orchestrator.setMessages(db.getMessages(session.id).filter((message) => !message.isMeta));
+  orchestrator.setMessages(projectInferenceHistory(db.getMessages(session.id)));
   if (session.workingDirectory) {
     orchestrator.setWorkingDirectory(session.workingDirectory, { syncWorkspaceServices: false });
   }
