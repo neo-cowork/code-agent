@@ -467,16 +467,50 @@ describe('目标开始卡与回执按登记表投影', () => {
   it('开始卡排在开启话上方，回执落在目标结束的那一轮、收尾正文之前', () => {
     const turns = [...earlierTurn(), startRow(), ...goalTurn().slice(0, 2), receiptRow(), ...goalTurn().slice(2)];
     expect(nodeIds(turns)).toEqual([
-      ['u1', 'a1-text', 'goal-start:u-goal'],
+      ['u1', 'a1-text'],
+      ['goal-start:u-goal'],
       ['u-goal', 'a2-tc-tc-1', 'goal-end:u-goal', 'a3-text'],
     ]);
+  });
+
+  it('开始卡是紧挨着开启话的独立一条，不算对话轮', () => {
+    const projection = projectTurns([...earlierTurn(), startRow(), ...goalTurn()], SESSION_ID, false);
+    const [cardTurn, goalTurnProjected] = projection.turns.slice(1);
+    expect(cardTurn).toMatchObject({
+      standalone: true, status: 'completed', startTime: 999, endTime: 999,
+      nodes: [{ id: 'goal-start:u-goal', type: 'system', subtype: 'goal_notice' }],
+    });
+    expect(goalTurnProjected?.standalone).toBeUndefined();
+    expect(goalTurnProjected?.nodes.map((node) => node.id)).toEqual(['u-goal', 'a2-tc-tc-1', 'a3-text']);
+  });
+
+  it('行的先后不固定（冷库按时间戳、会话缓存按写入先后），两种顺序画面相同', () => {
+    const coldDatabaseOrder = [...earlierTurn(), startRow(), ...goalTurn(), receiptRow()];
+    const sessionCacheOrder = [...earlierTurn(), goalTurn()[0], startRow(), ...goalTurn().slice(1), receiptRow()];
+    expect(nodeIds(coldDatabaseOrder)).toEqual([
+      ['u1', 'a1-text'],
+      ['goal-start:u-goal'],
+      ['u-goal', 'a2-tc-tc-1', 'goal-end:u-goal', 'a3-text'],
+    ]);
+    expect(nodeIds(sessionCacheOrder)).toEqual(nodeIds(coldDatabaseOrder));
+  });
+
+  it('回执钉在结论上方：直播时它晚于结论到达，重载后行的先后不同，落点不变', () => {
+    const reloaded = [...goalTurn(), receiptRow()];
+    const live = [...goalTurn().slice(0, 2), receiptRow(), ...goalTurn().slice(2)];
+    expect(nodeIds(reloaded)).toEqual([['u-goal', 'a2-tc-tc-1', 'goal-end:u-goal', 'a3-text']]);
+    expect(nodeIds(live)).toEqual(nodeIds(reloaded));
+  });
+
+  it('开启话已不在列表里（回撤到目标那句之前）时，开始卡留在原位置', () => {
+    expect(nodeIds([...earlierTurn(), startRow()])).toEqual([['u1', 'a1-text'], ['goal-start:u-goal']]);
   });
 
   it('新会话的第一张卡独立成一条不进轨道的条目，开启话所在轮照常是当前轮', () => {
     const projection = projectTurns([startRow(), ...goalTurn().slice(0, 1)], SESSION_ID, true);
     expect(nodeIds([startRow(), ...goalTurn().slice(0, 1)])).toEqual([['goal-start:u-goal'], ['u-goal']]);
     expect(projection.activeTurnIndex).toBe(1);
-    expect(projection.turns[0]).toMatchObject({ status: 'completed', nodes: [{ subtype: 'goal_notice' }] });
+    expect(projection.turns[0]).toMatchObject({ standalone: true, status: 'completed', nodes: [{ subtype: 'goal_notice' }] });
   });
 
   it('节点带着落库的卡片内容，界面语言切换后仍按当前语言出文案', () => {

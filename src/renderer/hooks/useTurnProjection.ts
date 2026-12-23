@@ -8,6 +8,7 @@ import { isOfflineSendFailureCode } from '../utils/offlineSend';
 import { useMemo } from 'react';
 import { getLastConversationTurnIndex } from '../utils/conversationTurns';
 import type { Message, MessageMetadata } from '@shared/contract';
+import { parseGoalNoticeMessageId } from '@shared/contract/message';
 import {
   findRegisteredSystemEvent,
   findUnregisteredSystemEventKeys,
@@ -38,6 +39,7 @@ import {
   isInternalBackgroundDispatchPrompt,
 } from '../utils/userBubbleSanitizer';
 import { buildModelDecisionProjectionKey } from './modelDecisionProjectionKey';
+import { getTurnFinalTextNode } from '../utils/turnRailItems';
 
 /**
  * 一条持久化工具结果是否代表「真的执行过并给出了结局」（护栏判据）。
@@ -160,6 +162,19 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
   }
 }
 
+/**
+ * 目标回执落在它那一轮结论的正上方。直播时回执晚于结论到达，重载后行的先后还随读取路径变
+ * （会话缓存按写入先后、冷库按时间戳）；而可折叠的轮把结论锚在卡外固定槽，排在结论之后的
+ * 节点反而画在结论上方。投影时统一钉到结论前一位，直播、重载、折叠、展开都是同一个位置。
+ */
+function placeGoalReceipt(turn: TraceTurn, node: TraceNode): void {
+  const voice = turn.nodes.some((candidate) => Boolean(candidate.metadata?.voiceDispatch));
+  const finalText = getTurnFinalTextNode(turn, voice);
+  const index = finalText ? turn.nodes.indexOf(finalText) : -1;
+  if (index < 0) turn.nodes.push(node);
+  else turn.nodes.splice(index, 0, node);
+}
+
 export function projectTurns(
   messages: Message[],
   sessionId: string | null,
@@ -232,6 +247,88 @@ export function projectTurns(
   // 连续段——那一轮可能还会失败。
   const lastFailureId = messages.findLast(msg => msg.role === 'assistant' && msg.metadata?.agentError)?.id ?? null;
   const sessionInternalIndex = collectSessionInternalDispatchIndex(messages);
+
+  // /goal 开始卡永远是独立的一张卡，画在它那句开启话的上方。行的先后不固定：乐观插入与
+  // 冷库读取（按时间戳）里卡片排在开启话前面，会话缓存按写入先后给行、卡片排在开启话后面；
+  // 而用户消息置顶在轮内，「上方」只能在这里按 id 配对。开启话不在列表里的（回撤后）原地成卡。
+  const goalStartCardByOpeningId = new Map<string, Message>();
+  for (const message of messages) {
+    if (message.role !== 'system' || message.metadata?.goalNotice?.kind !== 'start') continue;
+    const openingMessageId = parseGoalNoticeMessageId(message.id)?.openingMessageId;
+    const opening = openingMessageId
+      ? messages.find((candidate) => (
+        candidate.id === openingMessageId
+        && candidate.role === 'user'
+        && !candidate.isMeta
+        && candidate.metadata?.workbench?.runtimeInputMode !== 'supplement'
+      ))
+      : undefined;
+    if (opening) goalStartCardByOpeningId.set(opening.id, message);
+  }
+  const pairedGoalStartCardIds = new Set([...goalStartCardByOpeningId.values()].map((card) => card.id));
+
+  // 用户可见 system 事件按登记表投影；内部指令默认不显示。
+  // - 未登记但带「事件性」metadata 键：开发档 console.error（契约测试同步报红），
+  //   意思是「有人新写了用户可见事件却没登记」；生产档维持现状跳过。
+  // 总闸不拆：未匹配的 system 消息一律不投，绝不外泄给用户。
+  // ownTurn：不挂当前轮，独立成卡（开始卡专用）。
+  const projectRegisteredSystemEvent = (msg: Message, ownTurn = false): void => {
+    const artifactAnchor = projectBackgroundTaskArtifacts(msg, turns);
+    if (artifactAnchor) artifactAnchors.set(artifactAnchor.nodeId, artifactAnchor);
+    const event = findRegisteredSystemEvent(msg.metadata);
+    if (!event) {
+      reportUnregisteredSystemEventMetadata(msg);
+      return;
+    }
+    const { spec, payload } = event;
+    if (seenSystemEventIds.has(msg.id)) return;
+    seenSystemEventIds.add(msg.id);
+    if (msg.metadata?.turnCheckoutNote && msg.id !== latestTurnCheckoutNoteId) {
+      return;
+    }
+    // settle 类（派活结局印章 X5.5-A2-a）：不是对话内容，不成节点——只把结局盖到
+    // 按 workItemId 对回的派活轮上，任务卡据此报结局。对不上任何一轮就丢弃：
+    // 宁可卡上不显示结局，也不能把印章盖到别人的活头上。
+    if (spec.presentation === 'settle') {
+      const settled = payload as NonNullable<MessageMetadata['voiceWorkSettled']>;
+      const matchedTurn = findVoiceWorkTurn(turns, settled.workItemId);
+      if (matchedTurn) matchedTurn.voiceWorkOutcome = settled.outcome;
+      return;
+    }
+    const node: TraceNode = {
+      id: msg.id,
+      messageId: msg.id,
+      type: 'system',
+      subtype: spec.subtype,
+      content: spec.displayContent ? spec.displayContent(msg.metadata ?? {}) : msg.content,
+      timestamp: msg.timestamp,
+      metadata: msg.metadata,
+    };
+    // matched-turn（派活失败 W6-5）：按 workItemId 对回 voiceDispatch 派活轮，
+    // 对不上退当前轮，一个轮都没有就独立成轮——失败记录绝不丢，也不留在半空。
+    // current-turn（通话摘要 §7.5 / 通话失败 T3-#908）：通话级事件，挂当前轮。
+    const hostTurn = ownTurn || spec.attach === 'standalone'
+      ? undefined
+      : spec.attach === 'matched-turn'
+        ? findVoiceWorkTurn(turns, (payload as { workItemId?: string }).workItemId) ?? currentTurn
+        : currentTurn;
+    if (hostTurn) {
+      if (event.key === 'goalNotice') placeGoalReceipt(hostTurn, node);
+      else hostTurn.nodes.push(node);
+      hostTurn.endTime = msg.timestamp;
+      return;
+    }
+    turnCounter++;
+    turns.push({
+      turnNumber: turnCounter,
+      turnId: `turn-${turnCounter}`,
+      nodes: [node],
+      standalone: ownTurn || spec.attach === 'standalone' || undefined,
+      status: 'completed',
+      startTime: msg.timestamp,
+      endTime: msg.timestamp,
+    });
+  };
 
   for (const msg of messages) {
     if (isSkillStatusMessage(msg)) {
@@ -378,62 +475,12 @@ export function projectTurns(
       continue;
     }
 
-    // 用户可见 system 事件按登记表投影；内部指令默认不显示。
-    // - 未登记但带「事件性」metadata 键：开发档 console.error（契约测试同步报红），
-    //   意思是「有人新写了用户可见事件却没登记」；生产档维持现状跳过。
-    // 总闸不拆：未匹配的 system 消息一律 continue，绝不外泄给用户。
+    // 用户可见 system 事件按登记表投影，总闸不拆：未匹配的 system 消息一律 continue，
+    // 绝不外泄给用户（规则见上方 projectRegisteredSystemEvent）。
+    // 与开启话配对的开始卡由下面用户消息分支放到开启话上方，这里不抢先落位。
     if (msg.role === 'system') {
-      const artifactAnchor = projectBackgroundTaskArtifacts(msg, turns);
-      if (artifactAnchor) artifactAnchors.set(artifactAnchor.nodeId, artifactAnchor);
-      const event = findRegisteredSystemEvent(msg.metadata);
-      if (!event) {
-        reportUnregisteredSystemEventMetadata(msg);
-        continue;
-      }
-      const { spec, payload } = event;
-      if (seenSystemEventIds.has(msg.id)) continue;
-      seenSystemEventIds.add(msg.id);
-      if (msg.metadata?.turnCheckoutNote && msg.id !== latestTurnCheckoutNoteId) {
-        continue;
-      }
-      // settle 类（派活结局印章 X5.5-A2-a）：不是对话内容，不成节点——只把结局盖到
-      // 按 workItemId 对回的派活轮上，任务卡据此报结局。对不上任何一轮就丢弃：
-      // 宁可卡上不显示结局，也不能把印章盖到别人的活头上。
-      if (spec.presentation === 'settle') {
-        const settled = payload as NonNullable<MessageMetadata['voiceWorkSettled']>;
-        const matchedTurn = findVoiceWorkTurn(turns, settled.workItemId);
-        if (matchedTurn) matchedTurn.voiceWorkOutcome = settled.outcome;
-        continue;
-      }
-      const node: TraceNode = {
-        id: msg.id,
-        messageId: msg.id,
-        type: 'system',
-        subtype: spec.subtype,
-        content: spec.displayContent ? spec.displayContent(msg.metadata ?? {}) : msg.content,
-        timestamp: msg.timestamp,
-        metadata: msg.metadata,
-      };
-      // matched-turn（派活失败 W6-5）：按 workItemId 对回 voiceDispatch 派活轮，
-      // 对不上退当前轮，一个轮都没有就独立成轮——失败记录绝不丢，也不留在半空。
-      // current-turn（通话摘要 §7.5 / 通话失败 T3-#908）：通话级事件，挂当前轮。
-      const hostTurn = spec.attach === 'standalone' ? undefined : spec.attach === 'matched-turn'
-        ? findVoiceWorkTurn(turns, (payload as { workItemId?: string }).workItemId) ?? currentTurn
-        : currentTurn;
-      if (hostTurn) {
-        hostTurn.nodes.push(node);
-        hostTurn.endTime = msg.timestamp;
-      } else {
-        turnCounter++;
-        turns.push({
-          turnNumber: turnCounter,
-          turnId: `turn-${turnCounter}`,
-          nodes: [node],
-          standalone: spec.attach === 'standalone' || undefined,
-          status: 'completed',
-          startTime: msg.timestamp,
-          endTime: msg.timestamp,
-        });
+      if (!pairedGoalStartCardIds.has(msg.id)) {
+        projectRegisteredSystemEvent(msg, msg.metadata?.goalNotice?.kind === 'start');
       }
       continue;
     }
@@ -480,6 +527,12 @@ export function projectTurns(
         if (currentTurn.nodes.length > 0) {
           currentTurn.endTime = currentTurn.nodes[currentTurn.nodes.length - 1].timestamp;
         }
+      }
+
+      // 这句开启话的目标开始卡先成一张独立卡，用户消息那一轮紧随其后——卡在提问上方。
+      const goalStartCard = goalStartCardByOpeningId.get(msg.id);
+      if (goalStartCard && !seenSystemEventIds.has(goalStartCard.id)) {
+        projectRegisteredSystemEvent(goalStartCard, true);
       }
 
       turnCounter++;
@@ -765,6 +818,11 @@ export function projectTurns(
   // Neo Tag 轻量化重设计（产品负责人拍板 2026-07-02）：@neo = 正常 agent 聊天体验，
   // 会话里不再投影独立的 neo_work_card 卡片。@neo 的运行本就是同会话的正常 agent turn，
   // 其回复已在对话流里；work card 记录仅供账号菜单「Neo 协同」topic 目录做历史视图。
+
+  // 配对的开始卡没等到它的开启话走完用户消息分支（被更早的分支跳过）时仍按原位置成卡，不丢。
+  for (const goalStartCard of goalStartCardByOpeningId.values()) {
+    if (!seenSystemEventIds.has(goalStartCard.id)) projectRegisteredSystemEvent(goalStartCard, true);
+  }
 
   anchorVoiceTaskArtifactsToCompletionBroadcast(turns, artifactAnchors);
 

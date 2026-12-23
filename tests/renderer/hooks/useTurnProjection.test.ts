@@ -681,13 +681,15 @@ describe('projectTurns', () => {
     const projection = projectTurns(messages, 'session-goal', false, []);
 
     expect(projection.turns).toHaveLength(1);
+    // 回执钉在结论上方：可折叠的轮把结论锚在卡外固定槽，排在结论之后的节点反而画在结论
+    // 上方；投影时统一钉到结论前一位，直播、重载、折叠、展开是同一个位置。
     expect(projection.turns[0].nodes.map((node) => node.id)).toEqual([
       'user-1',
-      'assistant-1-text',
       'goal-met-1',
+      'assistant-1-text',
     ]);
-    expect(projection.turns[0].nodes[2]?.type).toBe('system');
-    expect(projection.turns[0].nodes[2]?.subtype).toBe('goal_notice');
+    expect(projection.turns[0].nodes[1]?.type).toBe('system');
+    expect(projection.turns[0].nodes[1]?.subtype).toBe('goal_notice');
   });
 
   it('marks a newly submitted normal user turn active while waiting for the assistant response', () => {

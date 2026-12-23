@@ -30,6 +30,7 @@ import {
   TurnBasedTraceView,
 } from '../../../src/renderer/components/features/chat/TurnBasedTraceView';
 import { isTurnVisibleInRange } from '../../../src/renderer/utils/turnVisibility';
+import { getPreviousConversationTurn } from '../../../src/renderer/utils/conversationTurns';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 const mocks = vi.hoisted(() => ({
@@ -640,6 +641,28 @@ describe('TurnBasedTraceView focus helpers', () => {
     expect(shouldShowTurnTimeSeparator({ startTime: 1_000 }, { startTime: 301_000 })).toBe(true);
   });
 
+  it('measures the separator gap from the previous conversation turn, skipping standalone entries', () => {
+    const turns = [
+      { turnId: 'turn-1', startTime: 1_000 },
+      { turnId: 'goal-start:u-2', standalone: true, startTime: 400_000 },
+      { turnId: 'turn-2', startTime: 400_001 },
+    ];
+    const goalTurn = { startTime: 400_001 };
+
+    // A goal start card sits right above its request: the request still shows how far the conversation jumped.
+    expect(getPreviousConversationTurn(turns, 2)?.startTime).toBe(1_000);
+    expect(shouldShowTurnTimeSeparator(getPreviousConversationTurn(turns, 2), goalTurn)).toBe(true);
+
+    // A session that opens with a goal: its request is still the first conversation turn.
+    const goalFirst = [
+      { turnId: 'goal-start:u-1', standalone: true, startTime: 2_000 },
+      { turnId: 'turn-1', startTime: 2_001 },
+    ];
+    expect(getPreviousConversationTurn(goalFirst, 1)).toBeNull();
+    expect(shouldShowTurnTimeSeparator(getPreviousConversationTurn(goalFirst, 1), goalFirst[1]!)).toBe(true);
+    expect(getPreviousConversationTurn([], 0)).toBeNull();
+  });
+
   it('finds the first assistant text node in the active turn', () => {
     const projection: TraceProjection = {
       sessionId: 'session-1',
@@ -664,6 +687,7 @@ describe('TurnBasedTraceView focus helpers', () => {
       nodeType: 'assistant_text',
     });
   });
+
 
   it('changes the active output revision when streaming text grows', () => {
     const baseTurn: TraceTurn = {

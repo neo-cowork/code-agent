@@ -475,13 +475,21 @@ describe('goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite�
     expect(storedCards(reloaded).map((card) => [card.id, card.kind])).toEqual([['goal-start:u-1', 'start'], ['goal-end:u-1', 'met']]);
     const { order, cards } = cardNodes(reloaded);
     expect(order.indexOf('goal-start:u-1')).toBe(order.indexOf('u-1') - 1);
-    expect(order.indexOf('goal-end:u-1')).toBe(order.length - 1);
+    // 回执在目标那一轮的结论上方。
+    expect(order.indexOf('goal-end:u-1')).toBeGreaterThan(order.indexOf('u-1'));
+    expect(order.indexOf('goal-end:u-1')).toBe(order.length - 2);
     expect(cards[0]).toMatchObject({ id: 'goal-start:u-1', kind: 'start', goal: GOAL });
     expect(cards[1]).toMatchObject({
       id: 'goal-end:u-1', kind: 'met', goal: GOAL, turns: 2, tokensUsed: 30,
       verificationCard: { status: 'not_run' },
     });
     expect(typeof cards[1].durationMs).toBe('number');
+    // 会话还驻留在服务进程的缓存里时，行按写入先后给（开启话先落库、开始卡后落库）：
+    // 行的先后与冷库不同，画面上的先后相同。
+    const startRow = reloaded.find((message) => message.id === 'goal-start:u-1')!;
+    const cachedOrder = reloaded.filter((message) => message.id !== startRow.id);
+    cachedOrder.splice(cachedOrder.findIndex((message) => message.id === 'u-1') + 1, 0, startRow);
+    expect(cardNodes(cachedOrder).order).toEqual(order);
     // 同一张回执再送一次（直播收到过、重载又读到）不会多出卡片。
     const receiptRow = reloaded.find((message) => message.id === 'goal-end:u-1')!;
     expect(cardNodes([...reloaded, receiptRow]).cards).toHaveLength(2);

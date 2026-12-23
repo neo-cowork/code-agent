@@ -430,7 +430,7 @@ describe('applyConversationStreamEvent host message commits', () => {
     for (const messages of [live, reloaded]) {
       const nodes = projectTurns(messages, 'session-1', false).turns.flatMap((turn) => turn.nodes);
       expect(nodes.filter((node) => node.type !== 'tool_call').map((node) => node.id))
-        .toEqual(['goal-start:u-goal', 'u-goal', 'a-2-text', 'goal-end:u-goal']);
+        .toEqual(['goal-start:u-goal', 'u-goal', 'goal-end:u-goal', 'a-2-text']);
       expect(nodes.filter((node) => node.subtype === 'goal_notice').map((node) => node.metadata?.goalNotice?.kind))
         .toEqual(['start', 'met']);
     }

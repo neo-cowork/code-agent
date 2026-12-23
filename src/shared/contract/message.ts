@@ -370,6 +370,17 @@ export function goalNoticeMessageId(kind: 'start' | 'end', openingMessageId: str
   return `goal-${kind}:${openingMessageId}`;
 }
 
+/** 这一行是不是 /goal 卡片：只供界面展示——留在库里给界面读，不进模型历史、文本导出和会话读取。 */
+export function isGoalNoticeMessage(message: Pick<Message, 'metadata'>): boolean {
+  return Boolean(message.metadata?.goalNotice);
+}
+
+/** `goalNoticeMessageId` 的反解：卡片行 id → 卡种与它所属那句开启话的 id；不是卡片行返回 null。 */
+export function parseGoalNoticeMessageId(id: string): { kind: 'start' | 'end'; openingMessageId: string } | null {
+  const match = /^goal-(start|end):(.+)$/.exec(id);
+  return match ? { kind: match[1] as 'start' | 'end', openingMessageId: match[2] } : null;
+}
+
 export interface MessageMetadata {
   /** Structured helper outcome preserved when the marker itself is stripped before persistence. */
   taskOutcome?: TaskOutcome & { remainingWork?: true; otherWork?: string };
