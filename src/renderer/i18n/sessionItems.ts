@@ -1,5 +1,6 @@
 export const sessionItems = {
   en: {
+    savedCopy: 'Saved copy',
     planned: 'Planned', working: 'In progress', waiting: 'Waiting on others', needsYou: 'Needs you',
     delivered: 'Delivered, waiting for your check', done: 'Done', cancelled: 'Cancelled',
     failed: 'The last attempt didn’t finish.', partial: 'Only part of the work was finished.',
@@ -11,6 +12,7 @@ export const sessionItems = {
     large: 'Too large to keep an old copy. Opens the current file.',
   },
   zh: {
+    savedCopy: '已保存的副本',
     planned: '待做', working: '进行中', waiting: '等外部', needsYou: '等你',
     delivered: '已交付待验收', done: '已完成', cancelled: '已取消',
     failed: '上次尝试没能完成。', partial: '上次只完成了一部分。',

@@ -108,6 +108,7 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   if (task.workspaceScope && path.resolve(task.workspaceScope.primaryRoot) !== workspace) return;
   const link = db.prepare('SELECT * FROM item_runs WHERE run_id=?').get(task.id) as Link | undefined;
   if (link?.terminal || link?.status === task.status || (!link && !task.laneKey)) return;
+  if (link && (task.status === 'queued' || (link.status === 'cancelling' && !terminal))) return;
   let row = link ? rows(s, 'id=?', link.item_id)[0] : rows(s, "lane=? AND status <> 'done'", task.laneKey ?? '')[0];
   if (link && (!row || row.status === 'done')) return;
   const outputs = task.options?.requestedOutputs?.outputs ?? [];
@@ -141,7 +142,7 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     next.reason = task.interrupted ? 'interrupted' : task.outcome?.status === 'partial' ? 'partial' : 'failed';
   } else {
     const files = [...new Set([...expected, ...actual].map(name => path.resolve(workspace, name)))];
-    deliver(s, next, task.id, start, files, task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary);
+    deliver(s, next, task.id, start, files, task.resultDisplayText ?? task.detail ?? task.summary ?? task.resultText);
   }
   save(s, latest ? next : row, task.interrupted ? 'interrupted' : task.status, 'host', task.id, task.updatedAt);
 }
@@ -155,17 +156,20 @@ export function projectItemRun(task: Run, terminal: boolean) {
   }
 }
 
-export function recordChatRevision(sessionId: string, runId: string, startedAt: number, at = Date.now()) {
+export function recordChatRevision(sessionId: string, runId: string, startedAt: number, at = Date.now(), callIds?: string[]) {
   try {
     const s = scope(sessionId);
     if (!s) return;
-    const written = new Set(s.db.prepare('SELECT file_path FROM file_checkpoints WHERE session_id=? AND created_at BETWEEN ? AND ?')
-      .pluck().all(sessionId, startedAt, at));
+    const written = new Set(s.db.prepare(`SELECT file_path FROM file_checkpoints
+      WHERE session_id=? AND created_at BETWEEN ? AND ?
+      AND (? IS NULL OR message_id IN (SELECT value FROM json_each(?)))`)
+      .pluck().all(sessionId, startedAt, at, callIds ? 1 : null, JSON.stringify(callIds ?? [])));
     if (!written.size) return;
     for (const row of rows(s, "status NOT IN ('done','cancelled','planned','working')")) {
       const previous = history(s, row.id)[0];
       if (!previous || previous.startedAt >= startedAt || !previous.files.some(f => written.has(f.path))) continue;
       if (links(s, row.id).some(run => run.started_at >= startedAt || !run.terminal)) continue;
+      if (s.db.prepare('SELECT 1 FROM item_events WHERE item_id=? AND origin=?').get(row.id, runId)) continue;
       const next: Row = { ...row, reason: undefined, missing: undefined, wait: null };
       s.db.transaction(() => {
         if (deliver(s, next, runId, startedAt, previous.files.map(f => f.path), undefined, previous)) {

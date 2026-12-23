@@ -101,7 +101,7 @@ function Cards({ sessionId }: { sessionId: string }) {
   useEffect(refresh, [refresh, permission, queued]);
   useEffect(() => {
     const unsubscribe = ipcService.on('agent:event', (event: AgentEventEnvelope) => {
-      if (event.type === 'background_task_ledger_changed' || event.type === 'task_completed' || event.type === 'permission_request') refresh();
+      if (event.type === 'background_task_ledger_changed' || event.type === 'agent_complete' || event.type === 'permission_request') refresh();
     });
     return () => unsubscribe?.();
   }, [refresh]);

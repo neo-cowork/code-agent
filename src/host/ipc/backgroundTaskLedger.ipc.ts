@@ -130,10 +130,10 @@ export function registerBackgroundTaskLedgerHandlers(ipcMain: IpcMain): void {
     try {
       switch (action) {
         case 'listItems':
-          return { success: true, data: items.list(payload.sessionId) };
+          return { success: true, data: items.list(payload.sessionId) } satisfies IPCResponse;
         case 'markItemDone':
         case 'cancelItem':
-          return { success: true, data: await items.decide(payload, action === 'markItemDone' ? 'done' : 'cancelled') };
+          return { success: true, data: await items.decide(payload, action === 'markItemDone' ? 'done' : 'cancelled') } satisfies IPCResponse;
         case 'listTasks': {
           syncSnapshots(ledger);
           const filter = payload || {};

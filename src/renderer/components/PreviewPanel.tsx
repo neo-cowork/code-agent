@@ -1,3 +1,4 @@
+import { sessionItems } from '../i18n/sessionItems';
 import { ITEM_VERSION_DIRECTORY } from '@shared/constants/itemVersions';
 // ============================================================================
 // PreviewPanel - Right side panel for HTML/Web preview
@@ -504,8 +505,8 @@ export const PreviewPanel: React.FC = () => {
     ? toolScreenshotDisplayName(previewFilePath ?? undefined, t.deliveryExperience, language)
     : null;
   const directPublishedVersion = previewFilePath?.match(/\.published-v(\d+)(?:\.[^./]+)?$/)?.[1];
-  const viewingPublishedVersion = selectedPublishedVersion !== null || directPublishedVersion !== undefined
-    || previewFilePath?.split(/[\\/]/).includes(ITEM_VERSION_DIRECTORY) === true;
+  const itemCopy = previewFilePath?.split(/[\\/]/).includes(ITEM_VERSION_DIRECTORY) === true;
+  const viewingPublishedVersion = selectedPublishedVersion !== null || directPublishedVersion !== undefined || itemCopy;
 
   useEffect(() => {
     setVersionsOpen(false);
@@ -768,7 +769,7 @@ export const PreviewPanel: React.FC = () => {
         >
           {isVirtual || !previewFilePath
             ? activeTab.title
-            : `${screenshotLabel ?? (previewFilePath.split(/[\\/]/).filter(Boolean).pop() || activeTab.title)} · ${t.deliveryExperience.currentFile}`}
+            : `${screenshotLabel ?? (previewFilePath.split(/[\\/]/).filter(Boolean).pop() || activeTab.title)} · ${itemCopy ? sessionItems[language].savedCopy : t.deliveryExperience.currentFile}`}
         </button>
         {activeTab.deliverableStatus && <DeliverableStatusBadge status={activeTab.deliverableStatus} />}
         {directPublishedVersion && (
@@ -810,7 +811,7 @@ export const PreviewPanel: React.FC = () => {
             )}
           </div>
         )}
-        {!isVirtual && previewFilePath && <ArtifactStandingRefresh key={previewFilePath} ref={standingRefreshRef} filePath={previewFilePath} reloadNonce={activeTab.reloadNonce} onUpdated={isHtml && !viewingPublishedVersion ? handleRefresh : undefined} />}
+        {!isVirtual && !itemCopy && previewFilePath && <ArtifactStandingRefresh key={previewFilePath} ref={standingRefreshRef} filePath={previewFilePath} reloadNonce={activeTab.reloadNonce} onUpdated={isHtml && !viewingPublishedVersion ? handleRefresh : undefined} />}
         {!isVirtual && (
           <button /* ds-allow:button: compact file-header icon action */
             type="button"
@@ -865,7 +866,7 @@ export const PreviewPanel: React.FC = () => {
       <ArtifactFollowToolbar
         phase={visibleFollowPhase}
         paused={followPaused}
-        hasSourceModes={hasSourceModes}
+        hasSourceModes={hasSourceModes && !itemCopy}
         mode={mode}
         completedMeta={completedMeta}
         onModeChange={(nextMode) => updatePreviewTabMode(activeTab.id, nextMode)}

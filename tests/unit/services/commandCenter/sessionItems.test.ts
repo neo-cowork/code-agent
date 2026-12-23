@@ -1,0 +1,244 @@
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import Database from 'better-sqlite3';
+import { applyTestSessionSchema } from '../../../utils/applyTestSessionSchema';
+import { SessionRepository } from '../../../../src/host/services/core/repositories/SessionRepository';
+import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
+import type { TaskManager } from '../../../../src/host/task/TaskManager';
+import { resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
+import { SessionCommandCenter, type SessionCommandTask } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
+import { projectSessionCommandTask } from '../../../../src/host/services/commandCenter/sessionCommandTaskProjection';
+import { recoverInterruptedSessionCommandTasks } from '../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
+import { checkItemPreview, recordChatRevision, SessionItemService } from '../../../../src/host/services/commandCenter/sessionItems';
+import { sessionItems } from '../../../../src/renderer/i18n/sessionItems';
+import { ITEM_COPY_MAX_BYTES } from '../../../../src/shared/constants/itemVersions';
+
+vi.unmock('better-sqlite3');
+const harness = vi.hoisted(() => ({ database: {} as unknown, owner: 'owner' }));
+vi.mock('../../../../src/host/services/core/databaseService', async original => ({
+  ...await original<object>(), getDatabase: () => harness.database,
+}));
+vi.mock('../../../../src/host/services/core', async original => ({
+  ...await original<object>(), getDatabase: () => harness.database,
+}));
+vi.mock('../../../../src/host/services/auth/authService', async original => ({
+  ...await original<object>(), getAuthService: () => ({ getCurrentUser: () => ({ id: harness.owner }) }),
+}));
+vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
+  getSessionManager: () => ({ addMessageToSession: vi.fn().mockResolvedValue(undefined) }),
+}));
+
+const sessionId = 'brief-session';
+let dir: string;
+let db: Database.Database;
+let center: SessionCommandCenter;
+let manager: EventEmitter;
+let service: SessionItemService;
+const pending = vi.fn(() => false);
+const stop = vi.fn(async () => true);
+const list = () => service.list(sessionId);
+const first = () => list()[0];
+const decision = () => ({ itemId: first().id, sessionId, expectedVersion: first().version });
+const file = () => join(dir, 'brief.md');
+function open() {
+  db = new Database(join(dir, 'test.db'));
+  applyTestSessionSchema(db);
+  const repo = new SessionRepository(db);
+  harness.database = { getDb: () => db, getOwnedSessionRow: repo.getOwnedSessionRow.bind(repo) };
+  return repo;
+}
+
+beforeEach(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), 'item-')));
+  vi.stubEnv('CODE_AGENT_DATA_DIR', join(dir, 'data'));
+  harness.owner = 'owner';
+  const repo = open();
+  repo.createSession({ id: sessionId, title: 'Brief', userId: 'owner', status: 'idle',
+    modelConfig: { provider: 'test', model: 'test' }, createdAt: 1, updatedAt: 1 });
+  db.prepare('UPDATE sessions SET working_directory=?').run(dir);
+  repo.addMessage(sessionId, { id: 'source', role: 'user', content: 'Make a short brief', timestamp: 2 });
+  manager = Object.assign(new EventEmitter(), { startBackgroundTask: vi.fn(() => new Promise(() => undefined)),
+    getSessionState: () => ({ status: 'idle' }), hasActivePrimaryRun: () => false });
+  center = new SessionCommandCenter(manager as unknown as TaskManager, {
+    projectTerminalResult: vi.fn().mockResolvedValue(undefined), wakeForegroundBrain: vi.fn().mockResolvedValue(undefined),
+  });
+  service = new SessionItemService(pending, stop);
+});
+
+afterEach(() => {
+  center.dispose();
+  resetBackgroundTaskLedgerForTest();
+  db.close();
+  vi.unstubAllEnvs();
+  vi.clearAllMocks();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+async function spawn(submissionKey: string, laneKey = 'brief', output = true) {
+  const result = await center.spawn({
+    sessionId, laneKey, submissionKey, title: 'Brief', shortName: 'Brief', prompt: 'Prepare the brief',
+    approvalQuoteMessageId: 'source',
+    workspaceScope: createWorkspaceScope('project', [{ sourceId: 'main', role: 'primary', access: 'read_write', path: dir }]),
+    options: output ? { requestedOutputs: { outputs: [{ file: 'brief.md', format: 'md' }], inputs: [] } } : {},
+  });
+  if (result.outcome === 'requires_choice') throw new Error('unexpected admission');
+  return result.task;
+}
+
+async function settle(task: SessionCommandTask, type = 'task_completed', extra = {}) {
+  manager.emit(type, { type, sessionId, data: { taskId: task.id, conclusion: 'Report prepared.', ...extra } });
+  await new Promise(resolve => setImmediate(resolve));
+}
+
+async function deliver(submission: string) {
+  const task = await spawn(submission);
+  writeFileSync(file(), submission);
+  await settle(task);
+  return task;
+}
+
+it('① one lane retains both versions after reopen and starts fresh after user completion', async () => {
+  await settle(await spawn('lookup', 'search', false));
+  expect(list()).toHaveLength(0);
+  await deliver('one');
+  await deliver('two');
+  expect(list()).toHaveLength(1);
+  db.close();
+  open();
+  expect(first()).toMatchObject({ status: 'delivered', sourceId: 'source', sourceText: 'Make a short brief' });
+  expect(first().versions.map(v => readFileSync(v.files[0].copy ?? '', 'utf8'))).toEqual(['two', 'one']);
+  expect(await service.decide(decision(), 'done')).toEqual({ code: 'ok' });
+  await deliver('three');
+  expect(list().map(i => i.status).sort()).toEqual(['delivered', 'done']);
+});
+
+it('② failures, partial, stop, missing file and real restart keep the last delivery', async () => {
+  await deliver('one');
+  await settle(await spawn('fail'), 'task_error', { error: 'unavailable' });
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'failed' });
+  await settle(await spawn('partial'), 'task_completed', { outcome: { status: 'partial' } });
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'partial' });
+  await settle(await spawn('stop'), 'task_cancelled');
+  expect(first().status).toBe('delivered');
+  rmSync(file());
+  await settle(await spawn('missing'));
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing', missing: 'brief.md' });
+  await spawn('crash');
+  expect(await recoverInterruptedSessionCommandTasks()).toBe(1);
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'interrupted' });
+  expect(first().versions).toHaveLength(1);
+  expect(readFileSync(first().versions[0].files[0].copy ?? '', 'utf8')).toBe('one');
+});
+
+it('③ rejects stale decisions, duplicate receipts and submissions and orders by start', async () => {
+  const a = await spawn('a');
+  const old = decision();
+  const b = { ...a, id: 'later', submissionKey: 'b', createdAt: a.createdAt + 1 };
+  projectSessionCommandTask(b, false);
+  writeFileSync(file(), 'later');
+  projectSessionCommandTask({ ...b, status: 'completed' }, true);
+  projectSessionCommandTask({ ...b, status: 'completed' }, true);
+  projectSessionCommandTask({ ...b, id: 'repeat', status: 'completed' }, true);
+  writeFileSync(file(), 'earlier');
+  await settle(a);
+  const before = list();
+  expect(await service.decide(old, 'done')).toEqual({ code: 'item_changed' });
+  expect(list()).toEqual(before);
+  expect(first().versions.map(v => readFileSync(v.files[0].copy ?? '', 'utf8'))).toEqual(['later', 'earlier']);
+});
+
+it('④ validates waits and gives a pending decision priority until answered', async () => {
+  const task = await spawn('first');
+  expect(first().status).toBe('working');
+  for (const wait of [{ reason: '' , wake: 'ready' }, { reason: 'translation' }]) {
+    expect(() => service.recordWait(decision(), wait)).toThrow('invalid_wait');
+  }
+  service.recordWait(decision(), { reason: 'translation', wake: 'ready' });
+  expect(first().status).toBe('waiting');
+  pending.mockReturnValueOnce(true);
+  expect(first().status).toBe('needsYou');
+  expect(first().status).toBe('waiting');
+  await settle(task, 'task_cancelled');
+  expect(first().status).toBe('cancelled');
+  projectSessionCommandTask({ ...task, id: 'queue', submissionKey: 'queue', status: 'queued' }, false);
+  expect(first().status).toBe('planned');
+  for (const language of Object.values(sessionItems)) {
+    const words = [language.planned, language.working, language.waiting, language.needsYou, language.delivered, language.done, language.cancelled];
+    expect(new Set(words).size).toBe(7);
+    expect(words.every(word => word && !word.includes('_'))).toBe(true);
+  }
+});
+
+it('⑤ scopes reads, copy preview and user decisions to owner and workspace', async () => {
+  await deliver('one');
+  const input = decision();
+  const copy = first().versions[0].files[0].copy ?? '';
+  checkItemPreview(copy);
+  expect(() => checkItemPreview(copy, true)).toThrow('not_found');
+  expect(first().status).toBe('delivered');
+  for (const owner of ['other', 'owner']) {
+    harness.owner = owner;
+    if (owner === 'owner') db.prepare('UPDATE sessions SET working_directory=?').run(join(dir, 'other'));
+    expect(list()).toEqual([]);
+    expect(() => checkItemPreview(copy)).toThrow('not_found');
+    expect(await service.decide(input, 'done')).toEqual({ code: 'not_found' });
+  }
+});
+
+it('⑤ requires confirmation and records a user actor even when the run reports done', async () => {
+  await settle(await spawn('text', 'brief'), 'task_completed', { outcome: { status: 'done' } });
+  expect(first().status).toBe('needsYou');
+  await spawn('new');
+  const input = decision();
+  expect(await service.decide(input, 'done')).toEqual({ code: 'item_has_open_work', work: ['Brief'] });
+  expect(stop).not.toHaveBeenCalled();
+  expect(await service.decide({ ...input, confirm: true }, 'done')).toEqual({ code: 'ok' });
+  expect(stop).toHaveBeenCalledOnce();
+  expect(db.prepare("SELECT actor FROM item_events WHERE kind='done'").get()).toEqual({ actor: 'user' });
+});
+
+it('⑦ checkpoints identify a chat write and copies preserve binary content', async () => {
+  const run = await deliver('one');
+  const at = run.createdAt + 1000;
+  db.prepare('INSERT INTO file_checkpoints(id,session_id,message_id,file_path,file_existed,created_at) VALUES(?,?,?,?,1,?)')
+    .run('edit', sessionId, 'user', file(), at);
+  recordChatRevision(sessionId, 'turn1', at, at);
+  expect(first().versions).toHaveLength(1);
+  writeFileSync(file(), Buffer.from([0, 255]));
+  recordChatRevision(sessionId, 'other-turn', at, at, ['unrelated']);
+  expect(first().versions).toHaveLength(1);
+  recordChatRevision(sessionId, 'turn2', at, at, ['user']);
+  expect(first().versions.map(v => v.source)).toEqual(['chat', 'run']);
+  expect(readFileSync(first().versions[0].files[0].copy ?? '')).toEqual(Buffer.from([0, 255]));
+});
+
+it('keeps oversized references and rejects workspace escapes', async () => {
+  const task = await spawn('large');
+  writeFileSync(file(), Buffer.alloc(ITEM_COPY_MAX_BYTES + 1));
+  await settle(task);
+  expect(first().versions[0].files[0].copy).toBeUndefined();
+  rmSync(file());
+  symlinkSync(process.execPath, file());
+  await settle(await spawn('escape'));
+  expect(first().status).toBe('needsYou');
+});
+
+it('adopts a deliverable on settlement, stores linked text and reuses a dropped lane', async () => {
+  const run = await spawn('implicit', 'brief', false);
+  expect(list()).toEqual([]);
+  writeFileSync(file(), 'contents');
+  await settle(run, 'task_completed', { artifacts: [
+    { path: file(), label: 'brief.md', kind: 'document', role: 'deliverable', sourceTool: 'Write' },
+  ] });
+  expect(first()).toMatchObject({ status: 'delivered' });
+  const id = first().id;
+  await service.decide(decision(), 'cancelled');
+  expect(first().status).toBe('cancelled');
+  await settle(await spawn('explain', 'brief', false));
+  expect(first().id).toBe(id);
+  expect(first().versions[0].text).toContain('Report prepared.');
+  expect(first().versions).toHaveLength(2);
+});
