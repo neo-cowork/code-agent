@@ -80,6 +80,10 @@ export interface CuaStatefulExecutionResult {
   imageDataUrl?: string;
 }
 
+export type AnnotationTarget =
+  | { ok: true; frame: { x: number; y: number; width: number; height: number } }
+  | { ok: false; reason: 'missing' | 'stale' | 'wrong_window' | 'no_frame' };
+
 export interface CuaStateOwnershipMetadata {
   sessionId: string;
   surfaceSessionId: string;
@@ -107,6 +111,7 @@ interface StoredState {
   elements: Map<string, StoredElement>;
   screenshot?: { data: string; mimeType: string };
   consumed: boolean;
+  annotationStale?: boolean;
   invalidReason?: 'superseded' | 'provider_restarted';
 }
 
@@ -131,6 +136,16 @@ function integer(value: unknown): number | undefined {
 
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+function usableAnnotationFrame(
+  frame: { x: number; y: number; width: number; height: number } | null | undefined,
+): { x: number; y: number; width: number; height: number } | undefined {
+  if (!frame) return undefined;
+  const { x, y, width, height } = frame;
+  if (![x, y, width, height].every((value) => Number.isFinite(value))) return undefined;
+  if (width <= 0 || height <= 0) return undefined;
+  return { x, y, width, height };
 }
 
 function parseJsonObject(output: string | undefined): JsonRecord | undefined {
@@ -350,6 +365,41 @@ export class CuaStateAdapter {
     this.rootsByOwner.delete(key);
   }
 
+  async readAnnotationTarget(
+    context: CuaDriverCallContext,
+    stateId: string,
+    elementIndex: number,
+  ): Promise<AnnotationTarget> {
+    const state = Number.isInteger(elementIndex) ? this.findAnnotationState(context, stateId) : undefined;
+    if (!state) return { ok: false, reason: 'missing' };
+    if (state.annotationStale || this.validateStateForAction(state)) return { ok: false, reason: 'stale' };
+    const invalid = await this.validateCurrentRoot(state, context, 'annotation');
+    if (invalid) {
+      const stale = invalid.kind === 'stale_state' || invalid.kind === 'provider_error';
+      return { ok: false, reason: stale ? 'stale' : 'wrong_window' };
+    }
+    const stored = [...state.elements.values()].find((item) => item.providerIndex === elementIndex);
+    if (!stored) return { ok: false, reason: 'missing' };
+    const frame = usableAnnotationFrame(stored.view.frame);
+    if (!frame) return { ok: false, reason: 'no_frame' };
+    // Another mark or observation may have won while list_windows was in flight.
+    if (state.annotationStale || this.findAnnotationState(context, stateId) !== state || this.validateStateForAction(state)) {
+      return { ok: false, reason: 'stale' };
+    }
+    state.consumed = true;
+    return { ok: true, frame };
+  }
+
+  private findAnnotationState(context: CuaDriverCallContext, stateId: string): StoredState | undefined {
+    const exact = this.statesByOwner.get(ownerKey(context))?.get(stateId);
+    if (exact) return exact;
+    for (const bucket of this.statesByOwner.values()) {
+      const state = bucket.get(stateId);
+      if (state?.sessionId === context.sessionId) return state;
+    }
+    return undefined;
+  }
+
   getStateOwnership(
     stateId: string,
     context: CuaDriverCallContext,
@@ -370,6 +420,7 @@ export class CuaStateAdapter {
   private async listRoots(
     onScreenOnly: boolean,
     context: CuaDriverCallContext,
+    cacheRoots = true,
   ): Promise<ComputerUseRootRefV1[]> {
     const result = await this.driver.call('list_windows', { on_screen_only: onScreenOnly }, context);
     if (!result.success) {
@@ -378,8 +429,7 @@ export class CuaStateAdapter {
     const structured = result.structured ?? parseJsonObject(result.output);
     const windows = structured && Array.isArray(structured.windows) ? structured.windows : [];
     const roots = windows.map(parseRoot).filter((root): root is ComputerUseRootRefV1 => Boolean(root));
-    const byRoot = new Map(roots.map((root) => [rootKey(root), root]));
-    this.rootsByOwner.set(ownerKey(context), byRoot);
+    if (cacheRoots) this.rootsByOwner.set(ownerKey(context), new Map(roots.map((root) => [rootKey(root), root])));
     return roots;
   }
 
@@ -449,6 +499,7 @@ export class CuaStateAdapter {
         role,
         ...(typeof raw.label === 'string' ? { label: raw.label } : {}),
         ...(typeof raw.value === 'string' ? { value: raw.value } : {}),
+        elementIndex: providerIndex,
         ...(x !== undefined && y !== undefined && width !== undefined && height !== undefined
           ? { frame: { x, y, width, height } }
           : {}),
@@ -747,10 +798,11 @@ export class CuaStateAdapter {
   private async validateCurrentRoot(
     state: StoredState,
     context: CuaDriverCallContext,
+    purpose: 'action' | 'annotation' = 'action',
   ): Promise<{ kind: ComputerUseStateErrorKindV1; message: string } | null> {
     let roots: ComputerUseRootRefV1[];
     try {
-      roots = await this.listRoots(false, context);
+      roots = await this.listRoots(false, context, purpose === 'action');
     } catch (error) {
       return {
         kind: 'provider_error',
@@ -766,6 +818,19 @@ export class CuaStateAdapter {
     }
     if (current.isOnScreen === false || current.onCurrentSpace === false) {
       return { kind: 'state_conflict', message: 'the observed window is no longer on the active visible surface' };
+    }
+    if (purpose === 'annotation') {
+      // AX coordinates are absolute. Never translate a cached frame after a move or resize.
+      const before = usableAnnotationFrame(state.view.root.bounds);
+      const now = usableAnnotationFrame(current.bounds);
+      if (!before || before.x !== now?.x || before.y !== now.y
+        || before.width !== now.width || before.height !== now.height) {
+        const cache = this.rootsByOwner.get(ownerKey(state));
+        const key = rootKey(state.view.root);
+        if (cache?.get(key) === state.view.root) cache.delete(key);
+        state.annotationStale = true;
+        return { kind: 'stale_state', message: 'window bounds changed or unavailable' };
+      }
     }
     return null;
   }
@@ -968,12 +1033,13 @@ export class CuaStateAdapter {
     root: ComputerUseRootRefV1,
     exceptStateId: string,
   ): void {
-    const states = this.statesByOwner.get(ownerKey(context));
-    if (!states) return;
     const key = rootKey(root);
-    for (const state of states.values()) {
-      if (state.view.stateId !== exceptStateId && rootKey(state.view.root) === key) {
-        state.invalidReason = 'superseded';
+    for (const states of this.statesByOwner.values()) {
+      for (const state of states.values()) {
+        if (state.sessionId !== context.sessionId) continue;
+        if (state.view.stateId !== exceptStateId && rootKey(state.view.root) === key) {
+          state.invalidReason = 'superseded';
+        }
       }
     }
   }
