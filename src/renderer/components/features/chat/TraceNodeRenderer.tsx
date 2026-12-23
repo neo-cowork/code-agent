@@ -899,9 +899,11 @@ const SystemNode: React.FC<{ node: TraceNode; sessionId?: string }> = ({ node, s
   }
 
   if (node.subtype === 'goal_notice') {
+    const notice = node.metadata?.goalNotice;
+    if (!notice) return null;
     return (
       <GoalNoticeMessage
-        content={node.content}
+        notice={notice}
         messageId={node.messageId ?? node.id}
         sessionId={sessionId}
       />

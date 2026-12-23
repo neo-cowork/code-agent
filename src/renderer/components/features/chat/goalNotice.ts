@@ -1,74 +1,29 @@
 // ============================================================================
-// /goal 生命周期通知消息（聊天区卡片）的编解码
+// /goal 生命周期通知消息（聊天区卡片）
 //
-// "开启目标 / 目标已完成 / 目标已中止" 以 role='system' + source='goal' 的消息
-// 形式插入聊天流，content 编码为带 __goalNotice 标记的 JSON，由 GoalNoticeMessage
-// 组件解析渲染（参考 SkillStatusMessage 的 source='skill' 模式）。
+// "开启目标 / 目标已完成 / 目标已中止" 都是宿主落库的 role='system' 行：卡片内容放在
+// metadata.goalNotice（systemEventRegistry 的登记键），正文恒空，按登记表投影成
+// goal_notice 节点，由 GoalNoticeMessage 渲染。切会话、重启后都还在。
+// 这里只负责渲染端乐观插入的开始卡。
 // ============================================================================
 
-import type { Message } from '../../../../shared/contract/message';
-import type { GoalGateVerificationCard } from '../../../../shared/contract/agent';
-import { generateMessageId } from '../../../../shared/utils/id';
+import type { Message } from '../../../../shared/contract';
+import { goalNoticeMessageId } from '../../../../shared/contract/message';
+import type { GoalNoticeMetadata } from '../../../../shared/contract/message';
+import type { SystemEventMessageMetadata } from '../../../../shared/contract/systemEventRegistry';
 
-export type GoalNoticeKind = 'start' | 'met' | 'aborted';
+export type GoalNoticePayload = GoalNoticeMetadata;
 
-export interface GoalNoticePayload {
-  kind: GoalNoticeKind;
-  /** 目标文本 */
-  goal: string;
-  /** 中止原因（kind=aborted） */
-  reason?: string;
-  /** 中止后的用户动作建议（kind=aborted） */
-  suggestion?: string;
-  /** 总轮次（met/aborted） */
-  turns?: number;
-  /** 已用 token（met/aborted） */
-  tokensUsed?: number;
-  /** 总耗时 ms（met/aborted） */
-  durationMs?: number;
-  /** 到限放行（kind=met 且修复预算耗尽）：完成但验证未全过，显示安静降级标识 */
-  degraded?: boolean;
-  /** 到限放行的最后一次验证/评审失败原因 */
-  degradedReason?: string;
-  /** Goal verification card summarized from goal_gate events. */
-  verificationCard?: GoalGateVerificationCard;
-}
-
-interface GoalNoticeEnvelope {
-  __goalNotice: GoalNoticePayload;
-}
-
-/** 把 goal 通知编码成消息 content（JSON）。 */
-export function encodeGoalNotice(payload: GoalNoticePayload): string {
-  return JSON.stringify({ __goalNotice: payload } satisfies GoalNoticeEnvelope);
-}
-
-/** content 是否为 goal 通知（供 MessageBubble 分支判断）。 */
-export function isGoalNoticeContent(content: string): boolean {
-  return typeof content === 'string' && content.includes('"__goalNotice"');
-}
-
-/** 解析 goal 通知 content；非法返回 null。 */
-export function parseGoalNotice(content: string): GoalNoticePayload | null {
-  try {
-    const parsed = JSON.parse(content) as Partial<GoalNoticeEnvelope>;
-    const notice = parsed?.__goalNotice;
-    if (notice && typeof notice.goal === 'string' && typeof notice.kind === 'string') {
-      return notice;
-    }
-  } catch {
-    /* 非 JSON / 格式不符 → null */
-  }
-  return null;
-}
-
-/** 构造一条 goal 通知消息（role=system + source=goal，由 MessageBubble 渲染成卡片）。 */
-export function buildGoalNoticeMessage(payload: GoalNoticePayload): Message {
+/**
+ * 乐观开始卡。id 由开启话的消息 id（clientMessageId）派生，与宿主落库的开始行一致：
+ * 重载拿到落库行时按 id 合并，同一句开启话只有一张。
+ */
+export function buildGoalNoticeMessage(payload: GoalNoticePayload, openingMessageId: string): Message {
   return {
-    id: generateMessageId(),
+    id: goalNoticeMessageId('start', openingMessageId),
     role: 'system',
-    source: 'goal',
-    content: encodeGoalNotice(payload),
+    content: '',
     timestamp: Date.now(),
+    metadata: { goalNotice: payload } satisfies SystemEventMessageMetadata,
   };
 }

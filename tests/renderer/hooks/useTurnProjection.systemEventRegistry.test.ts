@@ -27,6 +27,7 @@ import { buildRunUiState } from '../../../src/renderer/utils/runWorkbenchProject
 import { applyStreamingMessageDeltasToProjection } from '../../../src/renderer/utils/streamingProjectionOverlay';
 import { applyVoicePartialsToProjection } from '../../../src/renderer/utils/voicePartialOverlay';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
+import { buildGoalNoticeMessage } from '../../../src/renderer/components/features/chat/goalNotice';
 
 const SESSION_ID = 'session-1';
 const WORK_ITEM_ID = 'wi-1';
@@ -61,6 +62,7 @@ const SAMPLE_PAYLOADS: { [K in UserVisibleSystemEventKey]: NonNullable<MessageMe
   backgroundWakeDeferred: { taskId: 'session-work-1', outcome: 'completed' },
   mailForwardReplyWithheld: true,
   cronSourceChatUnavailable: true,
+  goalNotice: { kind: 'met', goal: '把项目周报整理成三条要点', turns: 3, tokensUsed: 1234, durationMs: 65_000 },
   backgroundTaskInterrupted: { taskId: 'session-work-1' },
   turnCheckoutNote: {
     operation: 'checkout',
@@ -425,6 +427,84 @@ describe('用户可见 system 事件登记制（P0-2）', () => {
       expect(spy).toHaveBeenCalledTimes(1);
       expect(String(spy.mock.calls[0]?.[0])).toContain('voiceFutureEvent');
       expect(turns.flatMap((turn) => turn.nodes).some((node) => node.id === 'sys-unregistered')).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+// N-FIX-GOAL-RECEIPT-NOT-PERSISTED：目标开始卡与回执是宿主落库的 role:'system' 行
+// （metadata.goalNotice，正文恒空），按登记表投影；渲染端的乐观开始卡与之同 id。
+describe('目标开始卡与回执按登记表投影', () => {
+  const GOAL = '把项目周报整理成三条要点';
+  const startRow = (id = 'goal-start:u-goal', timestamp = 999) => ({
+    id, role: 'system', content: '', timestamp,
+    metadata: { goalNotice: { kind: 'start', goal: GOAL } },
+  }) as Message;
+  const receiptRow = (id = 'goal-end:u-goal', timestamp = 2_700) => ({
+    id, role: 'system', content: '', timestamp,
+    metadata: {
+      goalNotice: {
+        kind: 'met', goal: GOAL, turns: 2, tokensUsed: 1234, durationMs: 700,
+        verificationCard: { status: 'passed', summary: 'Command exited 0.', counts: { passed: 1, failed: 0, notRun: 0, total: 1 }, requiredStatus: 'passed', commands: [], evidenceRefIds: ['evidence_1'], skippedChecks: [] },
+      },
+    },
+  }) as Message;
+  const earlierTurn = () => [
+    { id: 'u1', role: 'user', content: '上一轮的提问', timestamp: 1_000 },
+    { id: 'a1', role: 'assistant', content: '上一轮的回答', timestamp: 1_500 },
+  ] as Message[];
+  const goalTurn = () => [
+    { id: 'u-goal', role: 'user', content: `/goal ${GOAL}`, timestamp: 2_000 },
+    { id: 'a2', role: 'assistant', content: '', timestamp: 2_600, toolCalls: [{ id: 'tc-1', name: 'Write', arguments: {} }] },
+    { id: 'a3', role: 'assistant', content: '要点已写进 weekly-summary.md。', timestamp: 2_800 },
+  ] as Message[];
+  const nodeIds = (messages: Message[], sessionId = SESSION_ID) => (
+    projectTurns(messages, sessionId, false).turns.map((turn) => turn.nodes.map((node) => node.id))
+  );
+  const nodes = (messages: Message[]) => projectTurns(messages, SESSION_ID, false).turns.flatMap((turn) => turn.nodes);
+
+  it('开始卡排在开启话上方，回执落在目标结束的那一轮、收尾正文之前', () => {
+    const turns = [...earlierTurn(), startRow(), ...goalTurn().slice(0, 2), receiptRow(), ...goalTurn().slice(2)];
+    expect(nodeIds(turns)).toEqual([
+      ['u1', 'a1-text', 'goal-start:u-goal'],
+      ['u-goal', 'a2-tc-tc-1', 'goal-end:u-goal', 'a3-text'],
+    ]);
+  });
+
+  it('新会话的第一张卡独立成一条不进轨道的条目，开启话所在轮照常是当前轮', () => {
+    const projection = projectTurns([startRow(), ...goalTurn().slice(0, 1)], SESSION_ID, true);
+    expect(nodeIds([startRow(), ...goalTurn().slice(0, 1)])).toEqual([['goal-start:u-goal'], ['u-goal']]);
+    expect(projection.activeTurnIndex).toBe(1);
+    expect(projection.turns[0]).toMatchObject({ status: 'completed', nodes: [{ subtype: 'goal_notice' }] });
+  });
+
+  it('节点带着落库的卡片内容，界面语言切换后仍按当前语言出文案', () => {
+    const node = nodes([...goalTurn().slice(0, 1), receiptRow()]).find((candidate) => candidate.id === 'goal-end:u-goal');
+    expect(node).toMatchObject({ type: 'system', subtype: 'goal_notice', content: '' });
+    expect(node?.metadata?.goalNotice).toEqual(receiptRow().metadata?.goalNotice);
+  });
+
+  it('乐观开始卡与落库的开始行同 id：先后到达只投一张', () => {
+    const live = buildGoalNoticeMessage({ kind: 'start', goal: GOAL }, 'u-goal');
+    expect(live).toMatchObject({ id: 'goal-start:u-goal', role: 'system', content: '' });
+    expect(nodes([...earlierTurn(), live, startRow(), ...goalTurn().slice(0, 1)])
+      .filter((node) => node.subtype === 'goal_notice')).toHaveLength(1);
+  });
+
+  it('同一条回执行被送达两次（直播 + 重载）只投一个节点', () => {
+    expect(nodes([...goalTurn(), receiptRow(), receiptRow()]).filter((node) => node.subtype === 'goal_notice')).toHaveLength(1);
+  });
+
+  it('旧的内存形状（source=goal + JSON 正文）不再成卡，也不留兜底', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const legacy = {
+        id: 'goal-legacy', role: 'system', source: 'goal', timestamp: 2_700,
+        content: JSON.stringify({ __goalNotice: { kind: 'met', goal: GOAL, turns: 2 } }),
+      } as Message;
+      expect(nodes([...goalTurn(), legacy]).some((node) => node.id === 'goal-legacy')).toBe(false);
+      expect(spy).not.toHaveBeenCalled();
     } finally {
       spy.mockRestore();
     }

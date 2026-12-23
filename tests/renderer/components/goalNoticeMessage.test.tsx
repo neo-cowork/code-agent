@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { GoalNoticeMessage } from '../../../src/renderer/components/features/chat/MessageBubble/GoalNoticeMessage';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { languages } from '../../../src/renderer/i18n';
-import { encodeGoalNotice, parseGoalNotice } from '../../../src/renderer/components/features/chat/goalNotice';
+import { HostReasonCode } from '../../../src/shared/contract';
+import type { GoalNoticeMetadata } from '../../../src/shared/contract/message';
 
 describe('GoalNoticeMessage', () => {
   const originalLanguage = useAppStore.getState().language;
@@ -15,29 +16,44 @@ describe('GoalNoticeMessage', () => {
     useAppStore.setState({ language: originalLanguage });
   });
 
-  const historical = '{"__goalNotice":{"kind":"met","goal":"Weekly report","turns":2,"tokensUsed":1234,"verificationCard":{"status":"not_run","summary":"No verification command was executed.","counts":{"passed":0,"failed":0,"notRun":1,"total":1},"requiredStatus":"not_run","commands":[],"evidenceRefIds":["evidence_568c5052"],"skippedChecks":[]}}}';
+  /** A receipt as the host stores it: the card data sits in metadata and the row's own text stays empty. */
+  const unchecked: GoalNoticeMetadata = {
+    kind: 'met',
+    goal: 'Weekly report',
+    turns: 2,
+    tokensUsed: 1234,
+    verificationCard: {
+      status: 'not_run',
+      summary: 'No verification command was executed.',
+      counts: { passed: 0, failed: 0, notRun: 1, total: 1 },
+      requiredStatus: 'not_run',
+      commands: [],
+      evidenceRefIds: ['evidence_568c5052'],
+      skippedChecks: [],
+    },
+  };
 
   describe.each(['zh', 'en'] as const)('%s completion receipts', (language) => {
     const copy = languages[language].goalNotice;
 
-    function receipt(content: string, expected: string) {
+    function receipt(notice: GoalNoticeMetadata, expected: string) {
       useAppStore.setState({ language });
-      const { container } = render(<GoalNoticeMessage content={content} />);
+      const { container } = render(<GoalNoticeMessage notice={notice} />);
       expect(container.textContent).toContain(expected);
       expect(container.textContent).not.toMatch(/pass \d|fail \d|not_run|required|refs|evidence_|No verification command was executed/);
       expect(Boolean(container.querySelector('.lucide-shield-check'))).toBe(expected === copy.checkPassed);
       return container;
     }
 
-    it('reads a historical receipt as unchecked in the current language', () => {
+    it('reads a stored unchecked receipt as unchecked in the current language', () => {
       expect(new Set([copy.checkPassed, copy.checkFailed, copy.checkNotRun]).size).toBe(3);
-      expect(parseGoalNotice(historical)?.verificationCard?.evidenceRefIds).toEqual(['evidence_568c5052']);
-      expect(receipt(historical, copy.checkNotRun).querySelector('.lucide-shield')).toBeTruthy();
+      expect(unchecked.verificationCard?.evidenceRefIds).toEqual(['evidence_568c5052']);
+      expect(receipt(unchecked, copy.checkNotRun).querySelector('.lucide-shield')).toBeTruthy();
     });
 
     it('hides the failed command in both the summary and the degradation reason', () => {
       const summary = 'test: npm test exited 1.';
-      const card = receipt(encodeGoalNotice({
+      const card = receipt({
         kind: 'met', goal: 'Weekly report', degraded: true, degradedReason: 'Repair limit: ' + summary,
         verificationCard: {
           status: 'failed', failureType: 'test', summary,
@@ -45,56 +61,72 @@ describe('GoalNoticeMessage', () => {
           requiredStatus: 'failed', commands: [],
           evidenceRefIds: ['evidence_a', 'evidence_b', 'evidence_c', 'evidence_d'], skippedChecks: [],
         },
-      }), copy.checkFailed);
+      }, copy.checkFailed);
       expect(card.querySelector('.lucide-shield-alert')).toBeTruthy();
       expect(card.textContent).toContain(copy.degradedBadge);
       expect(card.textContent).not.toMatch(/npm test|exited|Repair limit/);
     });
 
     it('hides process output when the command could not start', () => {
-      const notice = parseGoalNotice(historical)!;
-      notice.verificationCard!.commands = [
-        { id: 'check', command: 'missing-tool', kind: 'test', reason: 'verify', required: true, pass: false },
-      ];
-      const card = receipt(encodeGoalNotice({
-        ...notice, degraded: true, degradedReason: 'spawn missing-tool ENOENT',
-      }), copy.checkNotRun);
+      const card = receipt({
+        ...unchecked, degraded: true, degradedReason: 'spawn missing-tool ENOENT',
+        verificationCard: {
+          ...unchecked.verificationCard!,
+          commands: [
+            { id: 'check', command: 'missing-tool', kind: 'test', reason: 'verify', required: true, pass: false },
+          ],
+        },
+      }, copy.checkNotRun);
       expect(card.textContent).toContain(copy.degradedBadge);
       expect(card.textContent).not.toMatch(/spawn|missing-tool|ENOENT/);
     });
 
     it('keeps the reviewer reason after a successful check', () => {
-      const notice = parseGoalNotice(historical)!;
-      const card = receipt(encodeGoalNotice({
-        ...notice, degraded: true, degradedReason: 'Missing dates',
+      const card = receipt({
+        ...unchecked, degraded: true, degradedReason: 'Missing dates',
         verificationCard: {
-          ...notice.verificationCard!, status: 'passed', requiredStatus: 'passed',
+          ...unchecked.verificationCard!, status: 'passed', requiredStatus: 'passed',
           counts: { passed: 1, failed: 0, notRun: 0, total: 1 }, summary: 'Command exited 0.',
         },
-      }), copy.checkPassed);
+      }, copy.checkPassed);
       expect(card.textContent).toContain(copy.degradedReasonPrefix + 'Missing dates');
       expect(card.textContent).not.toContain('Command exited');
     });
 
     it.each([undefined, 'unknown', 'not_run'])('handles status %s without commands', (status) => {
-      const content = JSON.stringify({ __goalNotice: {
+      const card = receipt({
         kind: 'met', goal: 'Weekly report', degraded: true, degradedReason: 'Missing dates',
-        verificationCard: { status },
-      } });
-      expect(receipt(content, copy.checkNotRun).textContent).toContain('Missing dates');
+        verificationCard: { status } as GoalNoticeMetadata['verificationCard'],
+      }, copy.checkNotRun);
+      expect(card.textContent).toContain('Missing dates');
+    });
+
+    it('translates a stored abort reason and suggestion in the current language', () => {
+      useAppStore.setState({ language });
+      const { container } = render(
+        <GoalNoticeMessage notice={{ kind: 'aborted', goal: '', reasonCode: HostReasonCode.GoalAbortTurnLimit }} messageId="goal-end:u1" />,
+      );
+      const hostReasons = languages[language].agentError.hostReasons[HostReasonCode.GoalAbortTurnLimit];
+      expect(container.textContent).toContain(hostReasons.summary);
+      expect(container.textContent).toContain(hostReasons.detail!);
+      expect(container.textContent).toContain(languages[language].agentError.actions.retry);
+      expect(container.textContent).not.toMatch(/token|modelText|GOAL_ABORT/);
+    });
+
+    it('falls back to the generic copy when a stored abort carries no reason code', () => {
+      useAppStore.setState({ language });
+      const generic = languages[language].agentError.categories.generic;
+      const { container } = render(<GoalNoticeMessage notice={{ kind: 'aborted', goal: '' }} />);
+      expect(container.textContent).toContain(generic.title);
+      expect(container.textContent).toContain(generic.suggestion);
     });
   });
 
   it('renders an actionable abort card without round/token diagnostics', () => {
     const html = renderToStaticMarkup(
       React.createElement(GoalNoticeMessage, {
-        content: encodeGoalNotice({
-          kind: 'aborted',
-          goal: '',
-          reason: '目标还没完成，已停止继续执行',
-          suggestion: '你可以重试，或新开会话继续。',
-        }),
-        messageId: 'goal-abort-1',
+        notice: { kind: 'aborted', goal: '', reasonCode: HostReasonCode.GoalAbortTurnLimit },
+        messageId: 'goal-end:goal-abort-1',
       }),
     );
 

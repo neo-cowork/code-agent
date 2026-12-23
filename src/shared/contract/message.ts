@@ -18,6 +18,8 @@ import type { TurnDiffEventData } from './turnDiff';
 import type { EvidenceRef } from './evidence';
 import type { ProjectSourceTrustFailureKind } from './project';
 import type { TaskOutcome } from './backgroundTask';
+import type { HostReasonCode } from './permission';
+import type { GoalGateVerificationCard } from './agent';
 
 export type MessageRole = 'user' | 'assistant' | 'system' | 'tool';
 export type MessageVisibility = 'active' | 'rewound';
@@ -338,6 +340,36 @@ export interface InputRedirectReceiptMetadata {
   interruptedTools: string[];
 }
 
+/**
+ * /goal 生命周期卡片（`role:'system'`，正文恒空）：开启目标 / 目标完成 / 目标中止。
+ * 只供界面展示：正文为空，搜索与文本导出带不出内部结构；模型历史按本键整行排除。
+ * 中止只存稳定原因码，文案在渲染时按当前界面语言取——存译文会把语言钉死。
+ */
+export interface GoalNoticeMetadata {
+  kind: 'start' | 'met' | 'aborted';
+  /** 目标原文（start / met）；中止卡不重复显示目标。 */
+  goal: string;
+  /** 中止原因的稳定码（aborted）；不存模型原话。 */
+  reasonCode?: HostReasonCode;
+  /** 总轮次、已用 token、总耗时 ms。 */
+  turns?: number;
+  tokensUsed?: number;
+  durationMs?: number;
+  /** 到限放行：完成但验证未全过，显示安静降级标识。 */
+  degraded?: boolean;
+  degradedReason?: string;
+  /** 最近一次闸判定汇总出的校验结果。 */
+  verificationCard?: GoalGateVerificationCard;
+}
+
+/**
+ * 目标卡片行的固定 id：同一句开启话只有一张开始卡和一张回执。
+ * 渲染端乐观插入的开始卡与宿主落库的行共用同一个 id，重载时按 id 合并成一张。
+ */
+export function goalNoticeMessageId(kind: 'start' | 'end', openingMessageId: string): string {
+  return `goal-${kind}:${openingMessageId}`;
+}
+
 export interface MessageMetadata {
   /** Structured helper outcome preserved when the marker itself is stripped before persistence. */
   taskOutcome?: TaskOutcome & { remainingWork?: true; otherWork?: string };
@@ -560,6 +592,8 @@ export interface MessageMetadata {
   };
   /** 显式改道成功后的动作回执；原话不投成用户气泡。 */
   inputRedirectReceipt?: InputRedirectReceiptMetadata;
+  /** 目标开始卡 / 回执（`role:'system'`，正文恒空），只展示、不进模型历史。 */
+  goalNotice?: GoalNoticeMetadata;
   /** 重启中断的后台任务需要在原会话展示一条提示。 */
   backgroundTaskInterrupted?: { taskId: string };
   /** 后台任务统一终态投影，供后续 turn 做短名指代与状态追问。 */

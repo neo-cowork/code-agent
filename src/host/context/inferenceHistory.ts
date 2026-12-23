@@ -1,15 +1,19 @@
 import type { Message } from '../../shared/contract';
 
-type HistoryRow = Pick<Message, 'id' | 'role' | 'compaction' | 'visibility' | 'isMeta'>;
+type HistoryRow = Pick<Message, 'id' | 'role' | 'compaction' | 'visibility' | 'isMeta' | 'metadata'>;
 type Compaction = NonNullable<Message['compaction']>;
 
-function isActive(message: HistoryRow): boolean {
-  return !message.isMeta && message.visibility !== 'rewound';
+/**
+ * A row the model may see again. Hidden rows and rewound rows are out, and so is a
+ * row that only draws something on screen: a goal card stays in storage for the UI.
+ */
+export function isInferenceHistoryMessage(message: HistoryRow): boolean {
+  return !message.isMeta && message.visibility !== 'rewound' && !message.metadata?.goalNotice;
 }
 
 /** An active marker that names the rows it compacted; one without the list covers nothing. */
 function boundaryOf(message: HistoryRow): Compaction | null {
-  if (!isActive(message) || message.role !== 'system' || message.compaction?.type !== 'compaction') return null;
+  if (!isInferenceHistoryMessage(message) || message.role !== 'system' || message.compaction?.type !== 'compaction') return null;
   return Array.isArray(message.compaction.compactedMessageIds) ? message.compaction : null;
 }
 
@@ -83,17 +87,17 @@ export function applyInferenceBoundary<T extends HistoryRow>(messages: readonly 
 
 /** Project only at inference time. Even a superseded marker can cover earlier originals. */
 export function projectInferenceHistory<T extends HistoryRow>(messages: readonly T[]): T[] {
-  return applyInferenceBoundary(messages.filter(isActive));
+  return applyInferenceBoundary(messages.filter(isInferenceHistoryMessage));
 }
 
 /** A claimed run continues its existing input, unlike a new turn with a fresh prompt. */
 export function projectResumeHistory(messages: Message[], clientMessageId: string, runId: string) {
   // Validate against the unabridged active ledger so coverage cannot hide a later user.
   const sourceIndex = messages.findIndex(message =>
-    isActive(message) && message.role === 'user' && message.id === clientMessageId);
+    isInferenceHistoryMessage(message) && message.role === 'user' && message.id === clientMessageId);
   const source = messages[sourceIndex];
   if (!source) throw new Error(`Durable run ${runId} source message ${clientMessageId} is unavailable`);
-  if (messages.slice(sourceIndex + 1).some(message => isActive(message) && message.role === 'user')) {
+  if (messages.slice(sourceIndex + 1).some(message => isInferenceHistoryMessage(message) && message.role === 'user')) {
     throw new Error(`Durable run ${runId} resume history cannot contain a later user message after ${clientMessageId}`);
   }
   const inferenceMessages = projectInferenceHistory(messages);

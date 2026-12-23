@@ -1,9 +1,5 @@
 import type { Message } from '../../shared/contract';
-import { applyInferenceBoundary } from '../context/inferenceHistory';
-
-function isInferenceHistoryMessage(message: Message): boolean {
-  return !message.isMeta && message.visibility !== 'rewound';
-}
+import { applyInferenceBoundary, isInferenceHistoryMessage } from '../context/inferenceHistory';
 
 /**
  * Merge rows persisted by another entry point into live inference history.

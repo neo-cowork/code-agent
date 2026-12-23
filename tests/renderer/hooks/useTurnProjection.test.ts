@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import type { SwarmLaunchRequest } from '../../../src/shared/contract/swarm';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
-import { encodeGoalNotice } from '../../../src/renderer/components/features/chat/goalNotice';
 import { encodeModelFallbackNotice } from '../../../src/renderer/components/features/chat/fallbackNotice';
 
 describe('projectTurns', () => {
@@ -671,15 +670,11 @@ describe('projectTurns', () => {
       {
         id: 'goal-met-1',
         role: 'system',
-        content: encodeGoalNotice({
-          kind: 'met',
-          goal: '修好登录',
-          turns: 2,
-          tokensUsed: 1234,
-          durationMs: 2500,
-        }),
+        content: '',
+        metadata: {
+          goalNotice: { kind: 'met', goal: '修好登录', turns: 2, tokensUsed: 1234, durationMs: 2500 },
+        },
         timestamp: 180,
-        source: 'goal',
       },
     ];
 

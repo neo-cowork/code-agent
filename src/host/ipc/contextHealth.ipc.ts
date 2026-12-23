@@ -299,6 +299,41 @@ function resolveCompactAnchorMessageId(
   return messages[anchorIndex]?.id ?? null;
 }
 
+/** A goal card only draws something on screen: it stays in storage and never reaches a model. */
+function isGoalNoticeRow(message: Message): boolean {
+  return Boolean(message.metadata?.goalNotice);
+}
+
+/**
+ * Put the stored goal cards back among the rows a manual compaction kept. Both cards belong to
+ * the turn their goal opened: the start card sits right above that request and the receipt after
+ * the last kept reply of the same turn. A card whose whole turn was compacted away goes with it.
+ */
+function restoreGoalNoticeCards(retained: Message[], stored: Message[]): Message[] {
+  const restored = [...retained];
+  const isTurnOpener = (message: Message) => message.role === 'user' && !message.isMeta;
+  const keptIndex = (row: Message | undefined) => (row ? restored.findIndex((message) => message.id === row.id) : -1);
+  stored.forEach((row, index) => {
+    if (!isGoalNoticeRow(row)) return;
+    const isStart = row.metadata?.goalNotice?.kind === 'start';
+    const ownerIndex = isStart
+      ? stored.findIndex((candidate, at) => at > index && isTurnOpener(candidate))
+      : stored.findLastIndex((candidate, at) => at < index && isTurnOpener(candidate));
+    const opener = stored[ownerIndex];
+    let after = keptIndex(opener);
+    if (isStart) {
+      if (after >= 0) restored.splice(after, 0, row);
+      return;
+    }
+    for (let before = index - 1; before > ownerIndex; before--) {
+      const kept = keptIndex(stored[before]);
+      if (kept >= 0) { after = kept; break; }
+    }
+    if (after >= 0) restored.splice(after + 1, 0, row);
+  });
+  return restored;
+}
+
 async function resolveMessagesForSession(
   appService: AgentApplicationService | null,
   sessionId: string,
@@ -508,10 +543,13 @@ async function compactSessionOnce(
     return emptyCompactResult();
   }
 
+  // Goal cards are display-only rows: the summarizer and the live orchestrator never see them,
+  // while the cards inside the retained window stay in storage for the UI.
+  const modelMessages = messages.filter((message) => !isGoalNoticeRow(message));
   const compressionConfig = getPersistedCompressionConfig();
   applyCompressionConfig(compressionConfig);
   const anchorMessageId = resolveCompactAnchorMessageId(
-    messages,
+    modelMessages,
     options.messageId,
     compressionConfig.preserveRecentCount,
   );
@@ -520,7 +558,7 @@ async function compactSessionOnce(
     return emptyCompactResult();
   }
 
-  const compressedMessages = toCompressedMessages(messages);
+  const compressedMessages = toCompressedMessages(modelMessages);
   const beforeTokens = compressedMessages.reduce((sum, message) => sum + estimateTokens(message.content), 0);
   const health = contextHealthService.get(sessionId) || contextHealthService.getLatest();
   const maxTokens = health.maxTokens || 128000;
@@ -532,7 +570,7 @@ async function compactSessionOnce(
   const compaction = await compactMessagesWithSummary({
     sessionId,
     source: options.messageId ? 'manual_from_message' : 'manual_current',
-    messages: redactExcludedMessagesForCompaction(messages, interventions),
+    messages: redactExcludedMessagesForCompaction(modelMessages, interventions),
     anchorMessageId,
     preserveRecentCount: compressionConfig.preserveRecentCount,
     systemPrompt,
@@ -564,12 +602,13 @@ async function compactSessionOnce(
     } satisfies CompactResult;
   }
 
-  const newMessages = commitCompactedMessagesKeepingPinned(
-    messages,
+  const retainedMessages = commitCompactedMessagesKeepingPinned(
+    modelMessages,
     compaction.newMessages,
     compaction.block.compactedMessageCount,
     interventions,
   );
+  const newMessages = restoreGoalNoticeCards(retainedMessages, messages);
   const afterTokens = compaction.afterTokens;
   const savedTokens = compaction.savedTokens;
   const afterPercent = maxTokens > 0 ? Math.round((afterTokens / maxTokens) * 1000) / 10 : 0;
@@ -579,7 +618,7 @@ async function compactSessionOnce(
   if (taskManager) {
     const orchestrator = taskManager.getOrchestrator(sessionId);
     if (orchestrator) {
-      orchestrator.setMessages(newMessages);
+      orchestrator.setMessages(retainedMessages);
       logger.info(`Compact applied: ${compaction.block.compactedMessageCount} messages compacted, ${savedTokens} tokens saved`);
     } else {
       logger.warn('Orchestrator not found for session — compact result not applied to runtime');

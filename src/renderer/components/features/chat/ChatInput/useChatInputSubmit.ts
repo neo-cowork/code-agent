@@ -395,8 +395,11 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     historyEntry: string,
   ): Promise<boolean> => {
     const base = buildEnvelope(parsed.goal, attachments);
+    // 开始卡与宿主落库的开始行同 id，都由开启话的消息 id（clientMessageId）派生。
+    const clientMessageId = base.clientMessageId ?? generateMessageId();
     const goalEnvelope: ConversationEnvelope = {
       ...base,
+      clientMessageId,
       options: {
         ...(base.options ?? {}),
         goal: {
@@ -418,7 +421,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       });
       useSessionStore.getState().setTodos(buildGoalSeedTodos(parsed.goal, language));
     }
-    useSessionStore.getState().addMessage(buildGoalNoticeMessage({ kind: 'start', goal: parsed.goal }));
+    useSessionStore.getState().addMessage(buildGoalNoticeMessage({ kind: 'start', goal: parsed.goal }, clientMessageId));
     addToInputHistory(historyEntry);
     onComposerDraftOptimisticClear?.(null); // Goal failure leaves the box empty.
     clearDraft();
