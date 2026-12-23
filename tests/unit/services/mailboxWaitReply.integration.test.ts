@@ -343,6 +343,49 @@ describe('direct mailbox reply waits', () => {
     expect(fixture.setMessages).toHaveBeenCalledWith([summary, recent]);
   });
 
+  it('queues a claimed reply behind a parked native run without a live task handle', async () => {
+    await register();
+    mockInbox([reply]);
+    const kernel = new DurableRunKernel({
+      stores: new DurableRunRepository(database()),
+      ownerId: 'fixture-host', processInstanceId: 'fixture-process', leaseDurationMs: 10_000,
+    });
+    const runId = 'parked';
+    const { owner, envelope } = await kernel.createNativeRun({ runId, sessionId, now: 10 });
+    const lease = { runId, owner, attempt: envelope.attempt };
+    await kernel.checkpoint({
+      ...lease, now: 20, status: 'waiting', state: {}, pendingOperations: [],
+      events: [{ type: 'run_interrupted', payload: {}, recordedAt: 20 }],
+    });
+    const poll = new MailboxReplyPoll();
+    await poll.tick();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const id = waitRow()?.continuation_id;
+    expect(id).toBeTruthy();
+    await poll.tick();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(fixture.admit).not.toHaveBeenCalled();
+    expect(fixture.setMessages).not.toHaveBeenCalled();
+    expect(waitRow()?.admitted_at).toBeNull();
+
+    await kernel.checkpoint({
+      ...lease, now: 25, status: 'running', state: {}, pendingOperations: [],
+      events: [{ type: 'run_resumed', payload: {}, recordedAt: 25 }],
+    });
+    await kernel.terminal({
+      ...lease, now: 30, status: 'completed',
+      event: { type: 'run_completed', payload: {}, recordedAt: 30 },
+    });
+    fixture.admit.mockImplementationOnce(async () => {
+      await kernel.createNativeRun({ runId: id ?? '', sessionId, now: 40 });
+    });
+    boot();
+    await vi.waitFor(() => expect(waitRow()?.admitted_at).toEqual(expect.any(Number)));
+    expect(fixture.admit).toHaveBeenCalledTimes(1);
+    expect(fixture.admit.mock.calls[0]?.[5]).toBe(id);
+    expect(fixture.execute.mock.calls.filter(([action]) => action === 'read_message')).toHaveLength(1);
+  });
+
   it('admits a matched reply only once after restart', async () => {
     await register();
     mockInbox([reply]);

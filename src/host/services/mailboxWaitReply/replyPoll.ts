@@ -85,8 +85,9 @@ async function dispatchReply(store: MailboxWaitStore, wait: MailboxReplyWait): P
   const id = wait.continuation_id;
   if (!id) return;
   const db = getDatabase();
+  const runs = db.getDurableRunRepository();
   const reconcile = async () => {
-    const admitted = await db.getDurableRunRepository().get(id);
+    const admitted = await runs.get(id);
     if (admitted?.sessionId !== wait.session_id) return false;
     store.markAdmitted(wait.id, Date.now());
     logger.info('Mailbox reply admitted', { waitId: wait.id, sessionId: wait.session_id, continuationId: id });
@@ -95,6 +96,9 @@ async function dispatchReply(store: MailboxWaitStore, wait: MailboxReplyWait): P
   if (await reconcile()) return;
   const { getTaskManager } = await import('../../task');
   const tm = getTaskManager();
+  // Parked turns retain the session's unique root slot after the live handle
+  // is gone. Keep the claim queued without touching the orchestrator.
+  if (await runs.getLatestActiveRootBySession(wait.session_id)) return;
   const session = db.getSession(wait.session_id);
   if (!session || tm.hasActivePrimaryRun(session.id) || !tm.canStartTask(session.id).canStart) return;
   const continuation = mailboxReplyContinuation(session.id, id);
