@@ -79,6 +79,8 @@ export interface ElectronFetchOptions {
   provider?: string;
   /** 保留响应体供协议专用 SSE parser 消费；普通请求仍按 JSON 缓冲。 */
   stream?: boolean;
+  /** 截图一次性外发审批校验钩子；启用时同时禁止 HTTP 重定向。 */
+  checkScreenshot?: (url: string, body: unknown) => void;
 }
 
 export interface ElectronFetchResponse<T = unknown> {
@@ -111,6 +113,7 @@ export async function electronFetch<T = unknown>(
 ): Promise<ElectronFetchResponse<T>> {
   try {
     devFaultCheckOutbound(url);
+    options.checkScreenshot?.(url, options.body);
     noteFirstModelRequestDispatched(options.provider);
     const response: AxiosResponse<T> = await axios({
       url,
@@ -122,6 +125,7 @@ export async function electronFetch<T = unknown>(
       validateStatus: () => true,
       maxContentLength: Infinity,
       maxBodyLength: Infinity,
+      ...(options.checkScreenshot ? { maxRedirects: 0 } : {}),
       ...(options.stream ? { responseType: 'stream' as const } : {}),
       signal: options.signal,
     });
