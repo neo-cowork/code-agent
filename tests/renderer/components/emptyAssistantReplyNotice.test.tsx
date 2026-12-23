@@ -90,7 +90,7 @@ describe.each(['zh', 'en'] as const)('空回复行呈现 (%s)', (language) => {
     expect(text).not.toContain('[cancelled]');
     expect(document.querySelector('[data-testid="bare-interruption-note"]')).toBeNull();
     expect(Array.from(document.querySelectorAll('[data-testid="stopped-partial-note"]'), (note) => note.textContent))
-      .toEqual([language === 'zh' ? '你停止了这次执行' : 'You stopped this run']);
+      .toEqual([language === 'zh' ? '任务已停止' : 'Task stopped']);
   });
 
   it('(c) Write 成功后停止：保留改动摘要与本地化停止说明', () => {
