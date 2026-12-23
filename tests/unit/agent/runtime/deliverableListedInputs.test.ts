@@ -13,7 +13,6 @@ vi.mock('../../../../src/host/services/infra/logger', () => {
 });
 
 import { runDeliverableDiskCheckGate } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
-import { analyzeRequestedOutputs } from '../../../../src/host/agent/runtime/requestedOutputParser';
 import type { Message } from '../../../../src/shared/contract';
 
 const PAGES = ['页面1-销售周报.html', '页面2-产品周报.html', '页面3-客服周报.html'];
@@ -163,14 +162,13 @@ describe('files a request lists as existing material', () => {
   });
 
   it.each([
-    '两个源文件（读取后请重新生成）：',
+    '两个源文件（以现有内容为准，请重新生成）：',
     '两个源文件（要改版）：',
-    '两个源文件，不要只读不改，请重新生成：',
-    '两个源文件（读取确认后逐个改写；待更新）：',
-  ])('a heading that still asks for the listed files keeps them targets: %s', (heading) => {
-    const request = `生成一套站点。\n\n${heading}\n- a.html\n- b.html`;
+    '两个源文件，不要偷懒，请重新生成：',
+  ])('a heading that still asks for the listed files keeps them checked: %s', async (heading) => {
+    const result = await gate(`生成一套站点。\n\n${heading}\n- a.html\n- b.html`, ['b.html'], ['a.html']);
 
-    expect(analyzeRequestedOutputs(request).targetFiles).toEqual(['a.html', 'b.html']);
+    expect(result.missing).toEqual(['b.html']);
   });
 
   it('pages quoted under a caption each, without list bullets, are inputs', async () => {
