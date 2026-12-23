@@ -312,7 +312,9 @@ export class SessionRepository {
       SELECT s.id, s.user_id, s.title, s.status, s.is_deleted, s.model_provider, s.model_name,
              s.working_directory, s.memory_mode,
              CASE WHEN json_valid(s.metadata) THEN
-               CASE WHEN json_type(s.metadata, '$.${SESSION_PROJECT_PINNED_METADATA_KEY}')='true' THEN s.project_id END
+               CASE WHEN json_type(s.metadata, '$.${SESSION_PROJECT_PINNED_METADATA_KEY}')='true'
+                 AND EXISTS (SELECT 1 FROM projects p WHERE p.id=s.project_id AND p.is_deleted=0 AND p.status!='archived')
+                 THEN s.project_id END
              END AS pinned_project_id
       FROM sessions s
       WHERE ${filters.join(' AND ')}

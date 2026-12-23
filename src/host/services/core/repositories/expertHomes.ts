@@ -57,6 +57,7 @@ function owned(db: Database.Database, owner: string | null, id: string) {
 export async function resolveExpertHome(
   db: Database.Database, owner: string | null, request: ExpertHomeRequest,
   create: (options: { id: string; title: string; projectId?: string; workingDirectory?: string;
+    memoryMode?: 'off';
     metadata: { expertThread: { roleId: string; setAt: number } }; commit: (write: () => void) => void }) => Promise<unknown>,
   now = Date.now(),
 ): Promise<ExpertHomeResult> {
@@ -110,6 +111,7 @@ export async function resolveExpertHome(
   try {
     await create({
       id, title: request.title || roleId, projectId: initial.project, workingDirectory: initial.dir,
+      ...(request.memoryMode === 'off' ? { memoryMode: 'off' as const } : {}),
       metadata: { expertThread: { roleId, setAt: now } },
       commit(write) {
         result = decide.immediate(write);

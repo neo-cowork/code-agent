@@ -1,3 +1,5 @@
+import { useComposerStore } from '../stores/composerStore';
+import { isDraftOrSpaceScopeKey } from '../stores/composerScopeModel';
 import type { ExpertHomeRequest, ExpertHomeResult } from '@shared/contract/expertThread';
 import { languages, readStoredLanguage, defaultLanguage } from '../i18n';
 import { toast } from '../hooks/useToast';
@@ -15,7 +17,9 @@ export interface InviteExpertOptions {
 
 export async function goToExpertThread(roleId: string, options?: InviteExpertOptions): Promise<void> {
   const store = useSessionStore.getState();
+  const composer = useComposerStore.getState();
   const request: ExpertHomeRequest = {
+    ...(isDraftOrSpaceScopeKey(composer.activeScopeKey) && composer.draftMemoryOff ? { memoryMode: 'off' } : {}),
     roleId, title: options?.title, workspaceSessionId: store.currentSessionId ?? undefined,
   };
   const resolve = () => invokeDomain<ExpertHomeResult>(IPC_DOMAINS.SESSION, 'resolveExpertHome', request);

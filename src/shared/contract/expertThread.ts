@@ -30,6 +30,8 @@ export interface ExpertHomeRequest {
   title?: string;
   workspaceSessionId?: string;
   choiceId?: string;
+  /** Draft intent only applies when creating a new home. */
+  memoryMode?: 'off';
 }
 
 export interface ExpertChatLink {

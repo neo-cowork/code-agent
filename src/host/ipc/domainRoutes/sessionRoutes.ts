@@ -292,6 +292,7 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
       roleId: requireTrimmed(p?.roleId, 'roleId is required'),
       title: typeof p.title === 'string' ? p.title : undefined,
       workspaceSessionId: p.workspaceSessionId === undefined ? undefined : requireTrimmed(p.workspaceSessionId, 'Invalid workspace'),
+      ...(p.memoryMode === 'off' ? { memoryMode: 'off' as const } : {}),
       choiceId: p.choiceId === undefined ? undefined : requireTrimmed(p.choiceId, 'Invalid choice'),
     });
   },

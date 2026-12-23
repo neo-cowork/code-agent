@@ -192,7 +192,6 @@ it('reopens the pinned home from a real shared fork after reload', async () => {
   expect(readPersistedExpertThread(child?.metadata)).toBeNull();
   expect(readPersistedExpertIdentity(child?.metadata)?.roleId).toBe(roleId);
   const reopened = home(await open('child'));
-  console.log('fork', child?.id, child?.projectId, child?.metadata?.projectPinned, 'home', reopened);
   expect(reopened).toBe('parent');
   expect(home(await open())).not.toBe(reopened);
 });
@@ -209,11 +208,10 @@ it('routes two pinned planned-folder schedules by actual run in reverse order', 
     runs.push({ run, expected, sourceSessionId });
   }
   const received = [];
-  for (const { run, expected, sourceSessionId } of runs.reverse()) {
+  for (const { run, expected } of runs.reverse()) {
     const row = await receipt(run.id);
     const result = db.prepare("SELECT json_extract(metadata,'$.automation.resultSessionId') FROM messages WHERE session_id=? ORDER BY rowid DESC")
       .pluck().get(row.expertThreadSessionId);
-    console.log(sourceSessionId, run.id, run.origin?.metadata?.roleId, 'home', row.expertThreadSessionId, 'result', result);
     received.push([row.expertThreadSessionId === expected, result === run.id]);
   }
   expect(received).toEqual([[true,true],[true,true]]);
@@ -249,4 +247,15 @@ it('keeps an independent task directory outside the source pin', async () => {
     metadata: { workingDirectory:join(dir,'b') } } as CronJobDefinition,action);
   expect(run.projectId).toBe('b');
   expect(run.metadata?.projectPinned).not.toBe(true);
+});
+
+it('runs by directory when the pinned project has since been archived', async () => {
+  insert('archived-source','a',{projectPinned:true},null,join(dir,'b'));
+  db.exec("UPDATE projects SET status='archived' WHERE id='a'");
+  const action = { type:'agent' as const, agentType:'default', roleId, prompt:'Summarize',
+    context:{sourceSessionId:'archived-source'} };
+  const run = await createCronAgentSession({ id:'weekly', name:'Report', scheduleType:'cron', action } as CronJobDefinition, action);
+  expect(run.projectId).toBe('b');
+  expect(run.metadata?.projectPinned).not.toBe(true);
+  expect(run.workingDirectory).toBe(join(dir,'b'));
 });

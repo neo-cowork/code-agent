@@ -21,6 +21,7 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
 }));
 
 import { goToExpertThread } from '../../../src/renderer/utils/inviteExpert';
+import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 const SESSION_MAP_KEY = 'app:activeAgentIdBySession';
@@ -41,6 +42,19 @@ afterEach(() => {
 describe('inviteExpert 新建链路（经 goToExpertThread 无 thread 进入）', () => {
   beforeEach(() => {
     invokeDomain.mockResolvedValue({ sessionId: null });
+  });
+
+  it('passes the draft memory opt-out when opening a home', async () => {
+    const previous = useComposerStore.getState();
+    try {
+      useComposerStore.setState({ activeScopeKey: 'draft', draftMemoryOff: true });
+      invokeDomain.mockResolvedValue({ kind: 'home', sessionId: 'private' });
+      await goToExpertThread('writer');
+      expect(invokeDomain).toHaveBeenCalledWith(expect.anything(), 'resolveExpertHome',
+        expect.objectContaining({ roleId: 'writer', memoryMode: 'off' }));
+    } finally {
+      useComposerStore.setState(previous);
+    }
   });
 
   it('建会话并把角色落盘到 per-session map，seed 写入待发通道', async () => {
