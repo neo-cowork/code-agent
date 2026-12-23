@@ -16,9 +16,12 @@ export function compileDivision(input: unknown) {
   const authors = sources.map((source, i) => ({
     id: 'line-' + i, roleId: 'explore',
     // The host publishes these lines and nothing around them. A review must repeat one of them whole.
-    taskTemplate: copy.duty(source) + '\nCover only this source. Begin each finding on its own line with the exact source label '
-      + source + ': then, on that same line, the passage in quotation marks, a dash and what it means. '
-      + 'Use each passage once. Only lines in this form are published.\nThe request, for context:\n{topic}',
+    taskTemplate: copy.duty(source) + '\nCover only this part. Begin each finding on its own line with the exact source label '
+      + source + ': then, on that same line, ' + (/\.md$/i.test(source)
+        ? 'the passage in quotation marks, a dash and what it means. Use each passage once, with one or two sentences about it. '
+          + 'Only lines in this form are published.\n'
+        : 'the statement and what it rests on.\n')
+      + 'The request follows for context. How it is divided and reviewed is already arranged, so write about neither.\n{topic}',
   }));
   const recipe: TeamRecipe = {
     id: 'division-' + crypto.randomUUID(), category: 'research', name: copy.title, description: copy.hint,

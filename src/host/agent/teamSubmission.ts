@@ -3,9 +3,9 @@ import { getHostUiLocale } from '../config/hostUiLocale';
 import { READER_CONTRACT } from './subagentExecutorProjection';
 
 /** Stands in for the role's own prompt, which describes code search and reports back to another agent. */
-export const FINDINGS_PROMPT = `You read one source closely and state what it says.
-Quote the source exactly in its own language and explain in the language of the request.
-Say plainly what the source does not settle. Do not guess, and do not present an inference as something the source states.
+export const FINDINGS_PROMPT = `You look into one part of a request and state what the material says.
+Quote material exactly in its own language and explain in the language of the request.
+Say plainly what the material does not settle. Do not guess, and do not present an inference as something the material states.
 
 ${READER_CONTRACT}`;
 
