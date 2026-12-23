@@ -92,7 +92,10 @@ function start() {
     host: {
       getJobDefinitions: () => [job],
       isJobInFlight: () => false,
-      executeEventJob: async (_job, run) => { received.push(...run.eventIds); },
+      executeEventJob: async (_job, run) => {
+        expect(run.eventIds).toBeDefined();
+        if (run.eventIds) received.push(...run.eventIds);
+      },
     },
     channelSource: new EventEmitter() as unknown as CronEventChannelSource,
     now: Date.now,
@@ -104,6 +107,8 @@ function start() {
 
 const platform = process.platform;
 beforeEach(() => {
+  // Load the actual host's SQLite binding before simulating macOS for Mail.
+  data.db = new Database(':memory:');
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   vi.useFakeTimers();
   vi.setSystemTime(now);
@@ -115,7 +120,6 @@ beforeEach(() => {
   os.failWideRead = false;
   resetMailConnectorReadiness();
   getConnectorRegistry().register(mailConnector);
-  data.db = new Database(':memory:');
   data.db.exec("CREATE TABLE cron_jobs (id TEXT PRIMARY KEY, schedule_type TEXT); INSERT INTO cron_jobs VALUES ('mail-job', 'event');");
   applyCronEventDecisionsSchema(data.db, createLogger('CronMailAccessTest'));
 });
