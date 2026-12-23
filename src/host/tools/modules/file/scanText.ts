@@ -3,6 +3,7 @@ import type { BigIntStats } from 'fs';
 import * as fs from 'fs/promises';
 import type { ToolContext } from '../../../protocol/tools';
 import { READ_SCAN as limits } from '../../../../shared/constants/readScan';
+import { PageCursors, pageBinding } from './pageCursors';
 
 interface Request {
   file: string;
@@ -20,38 +21,16 @@ interface Hit {
   columns: () => Generator<number>;
 }
 
-function initialState(binding: string) {
+function initialState() {
   return {
-    binding, expires: 0, scopeId: randomUUID(),
+    scopeId: randomUUID(),
     hash: createHash('sha256'), pending: Buffer.alloc(0),
     position: 0, lines: 0, matchingLines: 0, occurrences: 0,
   };
 }
 
 type State = ReturnType<typeof initialState>;
-const cursors = new Map<string, State>();
-
-function resume(binding: string, cursor?: string) {
-  if (cursor === undefined) return initialState(binding);
-  const state = cursors.get(cursor);
-  if (!state || state.expires <= Date.now() || state.binding !== binding) {
-    throw new Error('SCAN_INVALID_CURSOR');
-  }
-  // Single-use claim before any await. A failed page must restart.
-  cursors.delete(cursor);
-  return state;
-}
-
-function save(state: State) {
-  const now = Date.now();
-  for (const [key, entry] of cursors) {
-    if (entry.expires <= now || cursors.size >= limits.cursors) cursors.delete(key);
-  }
-  const cursor = randomUUID();
-  state.expires = now + limits.ttlMs;
-  cursors.set(cursor, state);
-  return cursor;
-}
+const cursors = new PageCursors<State>();
 
 function version(stat: BigIntStats) {
   if (!stat.isFile() || stat.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('SCAN_UNSUPPORTED_SOURCE');
@@ -143,7 +122,7 @@ async function readPage(handle: fs.FileHandle, size: number, state: State, req: 
   if (eof && (await handle.read(Buffer.alloc(1), 0, 1, size)).bytesRead) throw new Error('SCAN_UNSTABLE_SIZE');
   const complete = eof || state.lines === req.end;
   if (!complete && state.lines < firstLine) throw new Error('SCAN_NO_PROGRESS');
-  const range = (from: number) => state.lines >= from ? [[from, state.lines]] : [];
+  const range = (from: number): Array<[number, number]> => state.lines >= from ? [[from, state.lines]] : [];
   return {
     hits, bytesRead, scopeId: state.scopeId,
     matchingLines: state.matchingLines, occurrences: state.occurrences,
@@ -157,27 +136,62 @@ async function readPage(handle: fs.FileHandle, size: number, state: State, req: 
   };
 }
 
-/** Call only after Read authorization and binary checks. */
-export async function scanText(req: Request, ctx: ToolContext) {
-  const canonical = await fs.realpath(req.file);
-  const before = await fs.stat(req.file, { bigint: true });
+// The descriptor table was full or the file briefly locked. Nothing was read.
+const TRANSIENT_OPEN = new Set(['EMFILE', 'ENFILE', 'EAGAIN', 'EBUSY']);
+export class SourceNotOpened extends Error {
+  constructor(readonly code: string) {
+    super(code);
+  }
+}
+
+interface StableSource {
+  handle: fs.FileHandle;
+  canonical: string;
+  /** Opaque identities. Neither reveals the path. */
+  source: string;
+  snapshot: string;
+  size: number;
+  mtimeMs: number;
+}
+
+/** Everything `read` returns comes from one version of one file, or this throws. */
+export async function withStableSource<T>(
+  file: string, signal: AbortSignal, read: (source: StableSource) => Promise<T>,
+): Promise<T> {
+  const canonical = await fs.realpath(file);
+  const before = await fs.stat(file, { bigint: true });
   const stamp = version(before);
-  const source = createHash('sha256').update(canonical).digest('hex');
-  const snapshot = createHash('sha256').update(stamp).digest('hex');
-  const binding = createHash('sha256').update(JSON.stringify([ctx.sessionId, ctx.agentId, ctx.workingDir, source, snapshot,
-    req.literal, req.encoding, req.start, req.end])).digest('hex');
-  const state = resume(binding, req.cursor);
-  const handle = await fs.open(req.file, 'r');
+  const handle = await fs.open(file, 'r').catch((error: NodeJS.ErrnoException) => {
+    throw error.code && TRANSIENT_OPEN.has(error.code) ? new SourceNotOpened(error.code) : error;
+  });
   try {
     if (version(await handle.stat({ bigint: true })) !== stamp) throw new Error('SCAN_SOURCE_CHANGED');
-    const page = await readPage(handle, Number(before.size), state, req, ctx.abortSignal);
+    const result = await read({
+      handle, canonical, size: Number(before.size), mtimeMs: Number(before.mtimeMs),
+      source: createHash('sha256').update(canonical).digest('hex'),
+      snapshot: createHash('sha256').update(stamp).digest('hex'),
+    });
     if (version(await handle.stat({ bigint: true })) !== stamp ||
-        version(await fs.stat(req.file, { bigint: true })) !== stamp || await fs.realpath(req.file) !== canonical) {
+        version(await fs.stat(file, { bigint: true })) !== stamp || await fs.realpath(file) !== canonical) {
       throw new Error('SCAN_SOURCE_CHANGED');
     }
-    ctx.abortSignal.throwIfAborted();
-    return { ...page, source, snapshot, encoding: req.encoding, next: page.state === 'more' ? save(state) : undefined };
+    signal.throwIfAborted();
+    return result;
   } finally {
     await handle.close();
   }
+}
+
+/** Call only after Read authorization and binary checks. */
+export async function scanText(req: Request, ctx: ToolContext) {
+  const { page, binding, state, canonical, source, snapshot } = await withStableSource(req.file, ctx.abortSignal, async opened => {
+    const binding = pageBinding(ctx, [opened.source, opened.snapshot, req.literal, req.encoding, req.start, req.end]);
+    const state = req.cursor === undefined ? initialState() : cursors.claim(binding, req.cursor);
+    return { ...opened, binding, state, page: await readPage(opened.handle, opened.size, state, req, ctx.abortSignal) };
+  });
+  // Issued only after the source is known to be unchanged.
+  return {
+    result: { ...page, source, snapshot, encoding: req.encoding, next: page.state === 'more' ? cursors.issue(binding, state) : undefined },
+    canonical, lines: state.lines,
+  };
 }

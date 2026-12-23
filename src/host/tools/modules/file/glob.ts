@@ -14,7 +14,8 @@
 //   * 空结果返回 "No files matched the pattern"
 // ============================================================================
 
-import { glob as globLib } from 'glob';
+import { createHash } from 'crypto';
+import { glob as globLib, type GlobOptions } from 'glob';
 import * as fs from 'fs/promises';
 import { readdir as readdirCb } from 'fs';
 import type { Dirent } from 'fs';
@@ -26,6 +27,7 @@ import type {
   CanUseToolFn,
   ToolProgressFn,
   ToolResult,
+  ProgramPort,
 } from '../../../protocol/tools';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { buildSpillNotice, spillToolResultArchive, type ToolResultArchiveRef } from '../../../utils/toolResultSpill';
@@ -35,6 +37,8 @@ import { applyPartialToOutput } from '../shell/partialResults';
 import { buildExpiredChatUploadResult, isChatUploadPath, isPathMissing } from '../../file/pathUtils';
 import { isDefaultWorkDirectory, isPlannedSessionWorkDirectory } from '../../../config/sessionWorkDirectory';
 import { globSchema as schema } from './glob.schema';
+import { ListingAudit } from './listingAudit';
+import { PageCursors, pageBinding } from './pageCursors';
 import {
   collectForeignSlotTraversalExcludes,
   isListedPathInsideForeignSlot,
@@ -42,6 +46,7 @@ import {
 
 const MAX_RESULTS = 200;
 const MAX_LIMIT = 1000;
+const MAX_GAP_PATHS = 20;
 const DISCOVERY_ARCHIVE_CHAR_LIMIT = 12_000;
 const NEXT_READ_HINT =
   '\n[next-read] Before Edit or overwrite Write on any search result path, call Read on that exact file first.';
@@ -106,14 +111,19 @@ async function sortMatches(matches: string[], searchPath: string, sort: GlobSort
       })),
     );
     return withStats
-      .sort((a, b) => b.value - a.value || a.match.localeCompare(b.match))
+      .sort((a, b) => b.value - a.value || comparePaths(a.match, b.match))
       .map(entry => entry.match);
   }
   return [...matches].sort((a, b) => {
     const left = sort === 'name' ? path.basename(a) : a;
     const right = sort === 'name' ? path.basename(b) : b;
-    return left.localeCompare(right) || a.localeCompare(b);
+    return left.localeCompare(right) || comparePaths(a, b);
   });
+}
+
+/** Locale collation calls some distinct names equal. Pages need one fixed order. */
+function comparePaths(a: string, b: string): number {
+  return a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0);
 }
 
 function appendArchiveHint(output: string, archiveRef: ToolResultArchiveRef | undefined): string {
@@ -167,6 +177,69 @@ function buildNoMatchesResult(
   };
 }
 
+interface ListingRequest {
+  args: Record<string, unknown>;
+  pattern: string;
+  searchPath: string;
+  offset: number;
+  limit: number;
+  sort: GlobSort;
+  respectGitignore: boolean;
+}
+
+const cursors = new PageCursors<{ offset: number; snapshot: string }>();
+
+/**
+ * One page of the same ordered matches a direct Glob slices. Every page lists
+ * again and must reproduce the first page's snapshot, so an entry added or
+ * removed between pages cannot shift others past the reader.
+ */
+async function pageListing(
+  req: ListingRequest, ctx: ToolContext, program: ProgramPort,
+  list: (traversalFs: GlobOptions['fs']) => Promise<{ matches: string[]; ignore: string[]; withheld: boolean }>,
+): Promise<ToolResult<string>> {
+  const { args, pattern, searchPath, limit, sort, respectGitignore } = req;
+  const { cursor } = args;
+  if (cursor !== undefined && (typeof cursor !== 'string' || !cursor)) {
+    return { ok: false, code: 'INVALID_ARGS', error: 'Invalid cursor' };
+  }
+  try {
+    const binding = pageBinding(ctx, ['listing', searchPath, pattern, req.offset, limit, sort, respectGitignore]);
+    const resumed = cursor === undefined ? undefined : cursors.claim(binding, cursor);
+    const audit = new ListingAudit(searchPath, program);
+    const { matches, ignore, withheld } = await list(audit.fs);
+    const files = await audit.settle(matches, pattern, ignore);
+    if (withheld) audit.note('RESTRICTED');
+    ctx.abortSignal.throwIfAborted();
+    const paths = await sortMatches(matches.filter(match => files.has(path.resolve(searchPath, match))), searchPath, sort);
+    const { gaps } = audit;
+    const snapshot = createHash('sha256').update(JSON.stringify([searchPath, paths, gaps])).digest('hex');
+    if (resumed && resumed.snapshot !== snapshot) throw new Error('LISTING_CHANGED');
+    const offset = resumed?.offset ?? req.offset;
+    const page = paths.slice(offset, offset + limit);
+    const end = offset + page.length;
+    return { ok: true, output: '', page: program.page({
+      root: args.path || '.', paths: page, total: paths.length,
+      // Left out by rule, so never part of this listing.
+      omits: ['.*', ...DEFAULT_IGNORE, ...(respectGitignore ? ['.gitignore'] : [])],
+      gaps: gaps.map(gap => ({ code: gap.code, count: gap.paths.length, paths: gap.paths.slice(0, MAX_GAP_PATHS) })),
+    }, {
+      snapshot, total: paths.length, flaws: gaps.map(gap => gap.code),
+      // Positions count from 1, like Read's lines.
+      ranges: page.length ? [[offset + 1, end]] : [],
+      covered: end > req.offset ? [[req.offset + 1, end]] : [],
+      targets: paths.map(match => files.get(path.resolve(searchPath, match)) ?? match),
+      ...(end < paths.length ? { next: cursors.issue(binding, { offset: end, snapshot }) } : {}),
+    }) };
+  } catch (err) {
+    const code = ctx.abortSignal.aborted ? 'ABORTED'
+      : err instanceof Error && /^(SCAN|LISTING)_[A-Z_]+$/.test(err.message) ? err.message
+        : (err as NodeJS.ErrnoException).code ?? 'FS_ERROR';
+    if (code !== 'ABORTED') ctx.logger.warn('Glob page incomplete', { code });
+    return { ok: false, code, error: code };
+  }
+}
+
 class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
   readonly schema = schema;
 
@@ -216,6 +289,10 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') return buildExpiredChatUploadResult(searchPath);
       }
     }
+    const listing = { args, pattern, searchPath, offset, limit, sort, respectGitignore };
+    if (ctx.program && !ctx.program.allows(searchPath)) {
+      return { ok: false, code: 'RUN_WORKSPACE_BOUNDARY', error: 'RUN_WORKSPACE_BOUNDARY' };
+    }
     const slotExcludes = collectForeignSlotTraversalExcludes(searchPath);
     const appDataRootFilter = appDataRootDiscoveryFilter(searchPath);
 
@@ -231,25 +308,49 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
       if (isWorkRoot || isPlannedSessionWorkDirectory(searchPath)) {
         onProgress?.({ stage: 'completing', percent: 100 });
         ctx.logger.info(`Glob done (planned empty ${isWorkRoot ? 'default work root' : 'session work directory'})`, { pattern, searchPath });
+        if (ctx.program) return pageListing(listing, ctx, ctx.program, async () => ({ matches: [], ignore: [], withheld: false }));
         return buildNoMatchesResult(pattern, searchPath, offset, limit, [], ctx);
       }
       return { ok: false, error: `Path not found: ${searchPath}`, code: 'ENOENT' };
     }
 
-    try {
+    const list = async (traversalFs: GlobOptions['fs']) => {
       const ignore = [
         ...(respectGitignore
           ? [...DEFAULT_IGNORE, ...await readGitignorePatterns(searchPath)]
           : DEFAULT_IGNORE),
         ...slotExcludes.ignoreGlobs,
       ];
+      const found = await globLib(pattern, {
+        cwd: searchPath,
+        nodir: true,
+        ignore,
+        fs: traversalFs,
+        ...(ctx.program ? { signal: ctx.abortSignal } : {}),
+      });
+      const matches = found.filter((match) => {
+        const resolvedMatch = path.resolve(searchPath, match);
+        return (
+          !isListedPathInsideForeignSlot(resolvedMatch, slotExcludes.roots)
+          && !appDataRootFilter?.(resolvedMatch)
+        );
+      });
+      return { matches, ignore, withheld: slotExcludes.roots.length > 0 || matches.length < found.length };
+    };
+    if (ctx.program) {
+      const result = await pageListing(listing, ctx, ctx.program, list);
+      if (result.ok) onProgress?.({ stage: 'completing', percent: 100 });
+      return result;
+    }
+
+    try {
       // N-SEARCH-PARTIAL-RESULTS：glob（内部 path-scurry）会吞掉 readdir 错误并静默
       // 跳过不可读目录。注入一个 fs shim：失败瞬间记下路径+错误码后原样重抛，
       // walk 行为不变，但我们拿到了「结果不完整」的诚实标记。只覆盖回调式
       // readdir（异步 walk 实际走的入口），其余 fs 调用走 path-scurry 默认实现。
       const unreadablePaths: string[] = [];
       const seenUnreadable = new Set<string>();
-      const traversalFs = {
+      const { matches } = await list({
         readdir: (
           dirPath: string,
           options: { withFileTypes: true },
@@ -264,18 +365,6 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
             cb(er, entries);
           });
         },
-      };
-      const matches = (await globLib(pattern, {
-        cwd: searchPath,
-        nodir: true,
-        ignore,
-        fs: traversalFs,
-      })).filter((match) => {
-        const resolvedMatch = path.resolve(searchPath, match);
-        return (
-          !isListedPathInsideForeignSlot(resolvedMatch, slotExcludes.roots)
-          && !appDataRootFilter?.(resolvedMatch)
-        );
       });
       const sortedMatches = await sortMatches(matches, searchPath, sort);
 

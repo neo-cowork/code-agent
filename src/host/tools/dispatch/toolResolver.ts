@@ -234,13 +234,13 @@ class ProtocolToolResolver implements ToolResolver {
         }
       }
       if (protoResult.ok) {
-        const output = typeof protoResult.output === 'string'
-          ? protoResult.output
-          : JSON.stringify(protoResult.output);
+        // Hooks and content checks see the serialized page, exactly what the program gets.
+        const value = protoResult.page ?? protoResult.output;
+        const output = typeof value === 'string' ? value : JSON.stringify(value);
         return {
           success: true,
           output,
-          result: protoResult.output,
+          result: value,
           metadata: protoResult.meta,
         };
       }

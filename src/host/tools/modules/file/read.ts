@@ -20,7 +20,8 @@ import { readSlideText } from './readSlideText';
 // ============================================================================
 
 import { READ_SCAN } from '../../../../shared/constants/readScan';
-import { scanText } from './scanText';
+import { pageText } from './pageText';
+import { scanText, SourceNotOpened } from './scanText';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import type {
@@ -30,6 +31,7 @@ import type {
   CanUseToolFn,
   ToolProgressFn,
   ToolResult,
+  ProgramPort,
 } from '../../../protocol/tools';
 import { makeEvidenceRef } from '../../../../shared/contract/evidence';
 import { computeContentDigest, fileReadTracker } from '../../fileReadTracker';
@@ -106,10 +108,11 @@ async function scanRead(
     const refusal = await guardBinaryNotText(file, '', ctx.requestToolNames);
     if (refusal) return refusal;
     ctx.abortSignal.throwIfAborted();
-    const { hits, ...coverage } = await scanText({ file, encoding, start, end, literal, cursor }, ctx);
+    const { result: { hits, ...coverage }, canonical, lines } =
+      await scanText({ file, encoding, start, end, literal, cursor }, ctx);
     ctx.abortSignal.throwIfAborted();
     // Never put raw lines in metadata or grant an Edit read receipt for a search.
-    const output = JSON.stringify({
+    const data = {
       kind: 'matching_lines', ...coverage,
       counting: 'case-sensitive, non-overlapping, 1-based UTF-16 columns',
       positionsTruncated: hits.some(hit => hit.occurrences > READ_SCAN.previewColumns),
@@ -121,18 +124,51 @@ async function scanRead(
         }
         return { line: hit.line, columns, occurrences: hit.occurrences };
       }),
-    });
-    return { ok: true, output };
+    };
+    if (!ctx.program) return { ok: true, output: JSON.stringify(data) };
+    return { ok: true, output: '', page: ctx.program.page(data, {
+      file: canonical, snapshot: coverage.snapshot, ranges: coverage.pageRanges, covered: coverage.coveredRanges,
+      next: coverage.next, total: coverage.termination === 'EOF' ? lines : undefined,
+    }) };
   } catch (err) {
     const errno = (err as NodeJS.ErrnoException).code;
     const code = ctx.abortSignal.aborted ? 'ABORTED' :
       err instanceof Error && /^SCAN_[A-Z_]+$/.test(err.message) ? err.message : errno || 'SCAN_IO_ERROR';
     if (code === 'ENOENT' && isChatUploadPath(file)) return buildExpiredChatUploadResult(file);
     if (code !== 'ABORTED') ctx.logger.warn('Read scan incomplete', { code });
-    return { ok: false, code, error: JSON.stringify({
+    return { ok: false, code, ...notStarted(err), error: JSON.stringify({
       state: 'incomplete', code, unreadRanges: [[start, end]], restart: true,
       ...(code === 'SCAN_INVALID_ENCODING' && encoding === 'utf-8' ? { hint: 'If GBK, retry with encoding: gbk' } : {}),
     }) };
+  }
+}
+
+const notStarted = (err: unknown) => err instanceof SourceNotOpened ? { meta: { notStarted: true } } : {};
+
+/** The lines a direct Read numbers and clips, whole and before any formatting. */
+async function pageRead(
+  file: string, args: Record<string, unknown>, ctx: ToolContext, program: ProgramPort,
+  encoding: 'utf-8' | 'gbk', start: number, limit: number,
+): Promise<ToolResult<string>> {
+  const { cursor } = args;
+  if (!Number.isSafeInteger(start) || start < 1 || !Number.isSafeInteger(limit) || limit < 1
+      || (cursor !== undefined && (typeof cursor !== 'string' || !cursor))) {
+    return { ok: false, code: 'INVALID_ARGS', error: 'Invalid line range or cursor' };
+  }
+  try {
+    const { data, digest, size, mtimeMs, ...source } = await pageText({ file, encoding, start, limit, cursor }, ctx);
+    // Staged by the nested call and never published. It can only contradict an
+    // older receipt, so a program cannot satisfy the model's read-before-edit rule.
+    fileReadTracker.recordRead(path.resolve(file), mtimeMs, size, { digest, actorId: getFileMutationActorId(ctx) });
+    return { ok: true, output: '', page: program.page(data, {
+      ...source, ...(data.invalidSequences ? { flaws: ['INVALID_ENCODING'] } : {}),
+    }) };
+  } catch (err) {
+    const errno = (err as NodeJS.ErrnoException).code;
+    const code = ctx.abortSignal.aborted ? 'ABORTED' : err instanceof TextDecodeError ? 'BINARY_FILE_NOT_TEXT' :
+      err instanceof Error && /^SCAN_[A-Z_]+$/.test(err.message) ? err.message : errno || 'FS_ERROR';
+    if (code !== 'ABORTED') ctx.logger.warn('Read page incomplete', { code });
+    return { ok: false, code, error: code, ...notStarted(err) };
   }
 }
 
@@ -180,12 +216,16 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
       ctx.workingDir,
     );
 
+    if (ctx.program && !ctx.program.allows(filePath)) {
+      return { ok: false, code: 'RUN_WORKSPACE_BOUNDARY', error: 'RUN_WORKSPACE_BOUNDARY' };
+    }
+
     onProgress?.({ stage: 'starting', detail: `read ${path.basename(filePath)}` });
 
     // 二进制/结构化格式拦截 — 防止读到乱码后幻觉
     const refusal = binaryRefusalForExtension(filePath, undefined, '', ctx.requestToolNames);
     if (refusal) {
-      if (path.extname(filePath).toLowerCase() === '.pptx') {
+      if (path.extname(filePath).toLowerCase() === '.pptx' && !ctx.program) {
         const lines = await readSlideText(filePath).catch(() => undefined);
         if (lines) {
           const start = Math.max(0, parsed.offset - 1);
@@ -219,6 +259,7 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
     // 无后缀/改名的图片、PDF：魔数兜底
     const sniffed = await guardBinaryNotText(filePath, '', ctx.requestToolNames);
     if (sniffed) return sniffed;
+    if (ctx.program) return pageRead(filePath, args, ctx, ctx.program, encoding, parsed.offset, parsed.limit);
 
     try {
       const stats = await fs.stat(filePath);

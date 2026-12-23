@@ -5,8 +5,12 @@ import { NestedToolQueue } from '../agent/toolExecution/parallelStrategy';
 import { watchNestedExecution } from '../agent/runtime/toolExecutionTimeout';
 
 import type { ExecuteOptions, ToolExecutor } from './toolExecutor';
-import type { ToolContext } from '../protocol/tools';
+import type { ProgramFailure, ProgrammaticDeclaration, ToolContext, ToolSchema } from '../protocol/tools';
+import type { WorkspaceScope } from '../../shared/contract/project';
+import { definitionOrigin, getToolDefinitionWithCloudMeta } from './dispatch/toolDefinitions';
 import { fileReadTracker } from './fileReadTracker';
+import { ProgramCoverage } from './programCoverage';
+import { pageAdapters } from './programmaticDeclaration';
 
 // Legacy workflow outlives its launch turn. The host's script-run signal is
 // scoped to the asynchronous child call, never accepted from script arguments.
@@ -56,14 +60,39 @@ function bindWorkflowTool(
 const stoppedResult = { success: false, error: 'NESTED_CALL_STOPPED' };
 type Invoke = NonNullable<ToolContext['executeTool']>;
 
+/** What one attempt tells the host, beyond the result a script may see. */
+interface Attempt {
+  ledger: ProgramCoverage;
+  record?: ReturnType<ProgramCoverage['open']>;
+  code?: unknown;
+  dispatched?: boolean;
+  /** The handler ran to a definite result, delivered or not. */
+  settled?: boolean;
+  /** The handler proved that it never opened its source. */
+  notStarted?: boolean;
+}
+
+// Asking beyond the authorization is not an ordinary error a script may branch on.
+const UNAUTHORIZED = new Set<unknown>(['PERMISSION_DENIED', 'RUN_WORKSPACE_BOUNDARY']);
+const stableCode = (value: unknown) => typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(value) ? value : undefined;
+
+/** Undefined for tools that are not programs. A program without a declaration gets no child at all. */
+function programChildren(parent: string, origin?: ToolSchema): ProgrammaticDeclaration['children'] | undefined {
+  if (origin && 'children' in origin) return (origin as ProgrammaticDeclaration).children;
+  return parent === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT ? [] : undefined;
+}
+
 export function bindNestedTool(
   executor: ToolExecutor, parent: string, options: ExecuteOptions,
-  workspace: string, cwd: string,
+  workspace: string, cwd: string, origin?: ToolSchema, scope?: WorkspaceScope,
 ) {
   if (parent === 'workflow') return {
     invoke: bindWorkflowTool(executor, parent, options),
     finish: async () => true,
+    evidence: () => undefined,
   };
+  const children = programChildren(parent, origin);
+  const coverage = children && new ProgramCoverage(workspace, cwd, scope);
   const queue = new NestedToolQueue();
   const controller = new AbortController();
   const pending = new Set<Promise<Awaited<ReturnType<Invoke>>>>();
@@ -81,7 +110,9 @@ export function bindNestedTool(
     controller.abort();
   };
 
-  const invoke: Invoke = (name, args, controls) => {
+  const submit = (
+    name: string, args: Record<string, unknown>, controls: Parameters<Invoke>[2], attempt?: Attempt,
+  ): ReturnType<Invoke> => {
     if (closed || ++sequence > SCRIPT_RUNTIME.PROGRAMMATIC_MAX_CHILDREN) {
       stop();
       return Promise.resolve(stoppedResult);
@@ -115,15 +146,22 @@ export function bindNestedTool(
       const response = await lifecycle.nested({ name, arguments: structuredClone(args) }, async finalArgs => {
         if (closed || !await slot.enter({ id, name, arguments: finalArgs }, workspace, cwd) || closed) return stoppedResult;
         const unwatch = watchNestedExecution(id, name, controller.signal, stop);
+        if (attempt) attempt.record = attempt.ledger.open(name, finalArgs);
         try {
           const child = await fileReadTracker.stageReads(() => executor.execute(name, finalArgs, {
             ...options, abortSignal: controller.signal, preApprovedTools: undefined,
             nestedToolCall: true, nestedStopped: () => closed,
             nestedOwner: { stop, parentId: options.currentToolCallId },
-            currentToolCallId: id, sessionLifecycle: lifecycle,
+            currentToolCallId: id, sessionLifecycle: lifecycle, program: attempt?.record?.port,
           })).execution;
           dispatched = child.metadata?.executionStarted === true;
-          if (!child.success && (!dispatched || child.metadata?.code === 'PERMISSION_DENIED')) stop();
+          const code = child.metadata?.code;
+          if (attempt) Object.assign(attempt, {
+            dispatched, notStarted: child.metadata?.notStarted === true,
+            settled: child.success || (code !== undefined && code !== 'ABORTED'),
+            code: code ?? (child.metadata?.denialSource ? 'PERMISSION_DENIED' : undefined),
+          } satisfies Partial<Attempt>);
+          if (!child.success && (!dispatched || (attempt ? UNAUTHORIZED.has(code) : code === 'PERMISSION_DENIED'))) stop();
           return closed && child.success ? stoppedResult : child;
         } finally {
           unwatch();
@@ -147,7 +185,51 @@ export function bindNestedTool(
     return task;
   };
 
-  return { invoke, async finish() {
+  /** One program call. The script gets a page or a failure, never the ledger behind them. */
+  const callPage = async (
+    ledger: ProgramCoverage, name: string, args: Record<string, unknown>, controls: Parameters<Invoke>[2],
+  ): ReturnType<Invoke> => {
+    const failed = (code: string, execution: ProgramFailure['execution'], retryable = false) =>
+      ({ success: false, error: code, result: { ok: false, code, retryable, execution } satisfies ProgramFailure });
+    const declared = children?.find(child => child.schema.name === name);
+    const definition = declared && getToolDefinitionWithCloudMeta(name);
+    if (!declared || !definition || definitionOrigin(definition) !== declared.schema
+        || pageAdapters.get(declared.schema) !== declared.version) {
+      ledger.refuse('PROGRAM_TOOL_NOT_ALLOWED');
+      stop();
+      return failed('PROGRAM_TOOL_NOT_ALLOWED', 'not_started');
+    }
+    for (let retries = 0; ; retries++) {
+      const attempt: Attempt = { ledger };
+      const response = await submit(name, args, controls, attempt)
+        .catch(() => ({ success: false, error: 'NESTED_CALL_FAILED', result: undefined }));
+      const page = response.success ? attempt.record?.accept(response.result) : undefined;
+      if (page) return { success: true, result: page };
+      const code = response.success ? 'PROGRAM_PAGE_INVALID'
+        : (response.error === stoppedResult.error ? response.error : stableCode(attempt.code) ?? stableCode(response.error))
+          ?? (attempt.dispatched ? 'TOOL_FAILED' : 'TOOL_NOT_ADMITTED');
+      // The handler or a later check broke the page contract. No further page can be trusted.
+      if (response.success || code === 'TOOL_RESULT_TYPE_CHANGED') stop();
+      (attempt.record ?? ledger.open(name, args)).fail(code);
+      const retryable = attempt.notStarted === true && !closed;
+      if (!retryable || retries >= SCRIPT_RUNTIME.PROGRAMMATIC_RETRIES) {
+        return failed(code, attempt.notStarted || !attempt.record || attempt.dispatched === false ? 'not_started'
+          : attempt.settled ? 'completed' : 'unknown', retryable);
+      }
+      // Safe to repeat only because the read provably never began. Every repeat is
+      // a full child call: permission is checked again and the budget is charged.
+      await new Promise(resolve => { setTimeout(resolve, SCRIPT_RUNTIME.PROGRAMMATIC_RETRY_DELAY_MS); });
+    }
+  };
+
+  const invoke: Invoke = coverage ? (name, args, controls) => {
+    const task = callPage(coverage, name, args, controls).finally(() => { pending.delete(task); });
+    pending.add(task);
+    void task.catch(() => undefined);
+    return task;
+  } : submit;
+
+  return { invoke, evidence: () => coverage?.report(sequence), async finish() {
     const complete = (!closed || filtered) && !pending.size && (!sequence || !options.abortSignal?.aborted);
     stop();
     if (pending.size) {

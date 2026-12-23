@@ -1,0 +1,245 @@
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import path from 'node:path';
+import type { WorkspaceScope } from '../../shared/contract/project';
+import type { ProgramPage, ProgramPort, ProgramRange, ProgramSource } from '../protocol/tools';
+import { resolveCanonicalRunPath } from '../runtime/runContext';
+import { resolveInputPath, stripEmbeddedPathParams } from './utils/resolveInputPath';
+
+type Args = Record<string, unknown>;
+type OpenRange = readonly [number, number | null];
+
+interface Entry {
+  /** Canonical path of a text source. Listings have none. */
+  readonly file?: string;
+  readonly query: string;
+  ref?: string;
+  snapshot?: string;
+  ranges: readonly ProgramRange[];
+  total?: number;
+  /** Doubts about this version. A later clean page does not remove them. */
+  flaws: readonly string[];
+  /** The latest attempt failed. The next accepted page replaces this. */
+  failure?: string;
+  targets: readonly string[];
+}
+
+/** Safe to persist: references, counts and codes, never paths or content. */
+interface ProgramEvidence {
+  state: 'complete' | 'partial' | 'unknown';
+  calls: number;
+  sourceRefs: string[];
+  checked: Array<{ ref: string; kind: 'text' | 'listing'; ranges: readonly ProgramRange[]; total?: number; complete: boolean }>;
+  /** A null range end is open: the source was never followed to its end. */
+  unresolved: Array<{ code: string; ref?: string; ranges?: OpenRange[]; count?: number }>;
+}
+
+// Earlier pages describe a version that no longer exists.
+const SUPERSEDED = new Set(['ENOENT', 'SCAN_SOURCE_CHANGED', 'LISTING_CHANGED']);
+
+function union(ranges: readonly ProgramRange[]): ProgramRange[] {
+  const merged: Array<[number, number]> = [];
+  for (const [from, to] of [...ranges].sort((a, b) => a[0] - b[0])) {
+    const last = merged.at(-1);
+    if (last && from <= last[1] + 1) last[1] = Math.max(last[1], to);
+    else merged.push([from, to]);
+  }
+  return merged;
+}
+
+/** What a union leaves open. Without a known total the tail stays open too. */
+function missing(ranges: readonly ProgramRange[], total: number | undefined): OpenRange[] {
+  const open: OpenRange[] = [];
+  let expected = 1;
+  for (const [from, to] of ranges) {
+    if (from > expected) open.push([expected, from - 1]);
+    expected = to + 1;
+  }
+  if (total === undefined) open.push([expected, null]);
+  else if (expected <= total) open.push([expected, total]);
+  return open;
+}
+
+const isWhole = (entry: Entry) => !entry.failure && !entry.flaws.length && !missing(entry.ranges, entry.total).length;
+
+/**
+ * What one program actually read, kept by the host. A page only speaks for
+ * itself. Whether the program saw everything is decided here, from the union of
+ * ranges per version and from the files a finished listing named.
+ */
+export class ProgramCoverage {
+  private readonly id = randomUUID();
+  private readonly secret = randomBytes(32);
+  private readonly entries = new Map<string, Entry>();
+  private readonly refusals = new Set<string>();
+  private readonly roots: readonly string[];
+
+  constructor(workspace: string, private readonly cwd: string, scope?: WorkspaceScope) {
+    this.roots = (scope?.roots.map(root => root.path) ?? [workspace]).map(root => resolveCanonicalRunPath(root));
+  }
+
+  /** One attempt with its final arguments. The ledger changes only on accept or fail. */
+  open(name: string, args: Args) {
+    let issued: { page: ProgramPage; source: ProgramSource } | undefined;
+    const port: ProgramPort = {
+      id: this.id,
+      allows: target => {
+        let canonical: string;
+        try {
+          // Works for missing paths too, so the answer never tells whether one exists.
+          canonical = resolveCanonicalRunPath(target);
+        } catch {
+          return false;
+        }
+        return this.roots.some(root => {
+          const relative = path.relative(root, canonical);
+          return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+        });
+      },
+      page: (data, source) => {
+        const covered = union(source.covered);
+        const observed = covered.reduce((sum, [from, to]) => sum + to - from + 1, 0);
+        const { key } = this.subject(name, args, source);
+        issued = { source, page: {
+          ok: true, data,
+          coverage: {
+            scopeId: this.sign(key), snapshot: source.snapshot,
+            state: source.next ? 'more' : source.flaws?.length ? 'unknown'
+              : !missing(covered, source.total).length ? 'complete' : observed ? 'truncated' : 'unknown',
+            ...(source.next ? { next: source.next } : {}),
+            coveredRanges: covered, observed,
+            ...(source.total === undefined ? {} : { expected: source.total }),
+          },
+          sourceRefs: [this.sign(key, source.snapshot)],
+        } };
+        return issued.page;
+      },
+    };
+    return {
+      port,
+      /** By identity, not shape: a page this port did not issue means a broken handler. */
+      accept: (page: unknown): ProgramPage | undefined => {
+        if (!issued || issued.page !== page) return undefined;
+        this.commit(name, args, issued.source, issued.page.sourceRefs[0]);
+        // The program may change its copy. The ledger shares no object with it.
+        return structuredClone(issued.page);
+      },
+      /** Leaves the target open, whatever the program does with the error. */
+      fail: (code: string): void => {
+        const entry = this.entry(name, args);
+        if (SUPERSEDED.has(code)) this.supersede(entry);
+        // A bad cursor cannot undo a source that was already read to its end.
+        if (!isWhole(entry)) entry.failure = code;
+      },
+    };
+  }
+
+  /** The call never became an attempt on a known source. */
+  refuse(code: string): void {
+    this.refusals.add(code);
+  }
+
+  report(calls: number): ProgramEvidence {
+    const entries = [...this.entries.values()];
+    const unresolved: ProgramEvidence['unresolved'] = [...this.refusals].map(code => ({ code }));
+    const wholeText = new Set<string>();
+    const queries = new Map<string, Set<string>>();
+    const scans = new Set<string>();
+    for (const entry of entries) {
+      if (entry.file === undefined) continue;
+      queries.set(entry.file, (queries.get(entry.file) ?? new Set()).add(entry.query));
+      if (entry.query.startsWith('scan:')) scans.add(entry.query);
+      else if (isWhole(entry)) wholeText.add(entry.file);
+    }
+    for (const entry of entries) {
+      // Holding every line of a file also answers any search of it.
+      if (isWhole(entry) || (entry.file !== undefined && wholeText.has(entry.file))) continue;
+      const ranges = missing(entry.ranges, entry.total);
+      const codes = [...entry.flaws, ...(entry.failure ? [entry.failure] : [])];
+      for (const code of codes.length ? codes : ['UNREAD_RANGE']) {
+        unresolved.push({ code, ...(entry.ref ? { ref: entry.ref } : {}), ...(ranges.length ? { ranges } : {}) });
+      }
+    }
+    let targets = 0;
+    for (const listing of entries) {
+      targets += listing.targets.length;
+      // Each search has to visit every listed file. Checking one file for A and
+      // another for B answers neither question about the set.
+      const unread = listing.targets.filter(file => {
+        if (wholeText.has(file)) return false;
+        const seen = queries.get(file);
+        return !seen || [...scans].some(query => !seen.has(query));
+      });
+      if (unread.length) {
+        unresolved.push({ code: 'UNREAD_FILE', count: unread.length, ...(listing.ref ? { ref: listing.ref } : {}) });
+      }
+    }
+    const checked: ProgramEvidence['checked'] = entries.flatMap(entry => entry.ref ? [{
+      ref: entry.ref, kind: entry.file === undefined ? 'listing' : 'text', ranges: entry.ranges,
+      ...(entry.total === undefined ? {} : { total: entry.total }), complete: isWhole(entry),
+    }] : []);
+    return {
+      // Without a finished, non-empty listing the host does not know what "all" is.
+      state: unresolved.length ? 'partial' : targets ? 'complete' : 'unknown',
+      calls, sourceRefs: checked.map(({ ref }) => ref), checked, unresolved,
+    };
+  }
+
+  private commit(name: string, args: Args, source: ProgramSource, ref: string): void {
+    const entry = this.entry(name, args, source);
+    this.supersede(entry, source.snapshot);
+    entry.flaws = [...new Set([...entry.flaws, ...(source.flaws ?? [])])];
+    entry.snapshot = source.snapshot;
+    entry.ref = ref;
+    entry.ranges = union([...entry.ranges, ...source.ranges]);
+    entry.total = source.total ?? entry.total;
+    entry.failure = undefined;
+    if ('targets' in source) entry.targets = [...source.targets];
+  }
+
+  /** Pages of two versions never join, so every query of the old one starts over. */
+  private supersede(entry: Entry, snapshot?: string): void {
+    for (const other of this.entries.values()) {
+      if (other !== entry && (entry.file === undefined || other.file !== entry.file)) continue;
+      if (other.snapshot === undefined || other.snapshot === snapshot) continue;
+      Object.assign(other, {
+        snapshot: undefined, ranges: [], total: undefined, flaws: [],
+        failure: entry.file === undefined ? 'LISTING_CHANGED' : 'SCAN_SOURCE_CHANGED',
+      } satisfies Partial<Entry>);
+    }
+  }
+
+  private entry(name: string, args: Args, source?: ProgramSource): Entry {
+    const { key, file, query } = this.subject(name, args, source);
+    const entry = this.entries.get(key) ?? { file, query, ranges: [], flaws: [], targets: [] };
+    this.entries.set(key, entry);
+    return entry;
+  }
+
+  private subject(name: string, args: Args, source?: ProgramSource) {
+    let file: string | undefined;
+    let query: string;
+    if (name === 'Read') {
+      file = source && 'file' in source ? source.file : this.canonical(stripEmbeddedPathParams(String(args.file_path)));
+      const encoding = args.encoding === 'gbk' ? 'gbk' : 'utf-8';
+      const scan = args.scan as { literal?: unknown } | null | undefined;
+      query = scan === undefined ? `text:${encoding}` : `scan:${encoding}:${String(scan?.literal)}`;
+    } else {
+      query = JSON.stringify([this.canonical(typeof args.path === 'string' && args.path ? args.path : this.cwd),
+        args.pattern, args.sort ?? 'path', args.respect_gitignore !== false]);
+    }
+    return { key: JSON.stringify([name, file, query]), file, query };
+  }
+
+  private canonical(input: string): string {
+    const target = resolveInputPath(input, this.cwd);
+    try {
+      return resolveCanonicalRunPath(target);
+    } catch {
+      return path.resolve(target);
+    }
+  }
+
+  private sign(...parts: string[]): string {
+    return createHmac('sha256', this.secret).update(JSON.stringify(parts)).digest('hex').slice(0, 32);
+  }
+}

@@ -7,4 +7,8 @@ export const READ_SCAN = {
   literalLength: 4096,
   cursors: 64,
   ttlMs: 5 * 60 * 1000,
+  /** Program pages: at most this many rows and UTF-16 units. JSON escaping can
+   * grow a unit to six bytes, so a page stays well inside one 4 MiB frame. */
+  programRows: 5_000,
+  programChars: 128 * 1024,
 } as const;
