@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DoomLoopGuard } from '../../../src/host/agent/runtime/doomLoopGuard';
 import {
@@ -128,6 +131,30 @@ describe('doom loop handback', () => {
     await expect(pending).resolves.toBe('stop');
   });
 
+  it('reports only this turn’s nonempty written files on a multi-file stop', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'neo-stopped-'));
+    try {
+      await writeFile(join(dir, 'intro.mp4'), 'sample');
+      await writeFile(join(dir, 'old.html'), 'old');
+      const persist = vi.fn();
+      const ctx = {
+        workingDirectory: dir,
+        messages: [{ role: 'user', content: '参考 old.html 做 intro.mp4 和 welcome.html，参考 ../hidden.html', timestamp: 20 }],
+        nudgeManager: { getModifiedFilesSince: () => ['intro.mp4', 'welcome.html'] },
+        turn: {}, onEvent: vi.fn(),
+      } as unknown as RuntimeContext;
+      await emitDoomLoopStopNotice(ctx, { generateId: () => 'm', addAndPersistMessage: persist } as never);
+      const text = persist.mock.calls[0][0].content;
+      expect(text).toContain('!open:intro.mp4');
+      expect(text).toContain('welcome.html · 未核实');
+      expect(text).toContain('old.html · 未核实');
+      expect(text).not.toContain('hidden.html');
+      expect(text).not.toContain(dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('stop 后留一条助手消息：按用户语言说明卡住并提示可以回复换思路', async () => {
     const persisted: Array<{ role: string; content: string }> = [];
     const assembly = { generateId: () => 'm1', addAndPersistMessage: vi.fn(async (m) => { persisted.push(m); }) };
@@ -146,4 +173,20 @@ describe('doom loop handback', () => {
     expect(persisted[1].content).toContain('stuck repeating the same step');
     expect(onEvent).toHaveBeenCalledWith({ type: 'message', data: persisted[0] });
   });
+});
+
+it('reconciles ordinary incomplete multi-output replies, including replay parts, only once', async () => {
+  const { reconcileFinalOutputs } = await import('../../../src/host/agent/runtime/requestedOutputs');
+  const ctx = {
+    workingDirectory: tmpdir(),
+    messages: [{ role: 'user', content: '逐件交付 illustration.png、movie.mp4、play.html，附上原网页和原 PPTX 供对照' }],
+  } as unknown as RuntimeContext;
+  const message = { role: 'assistant', content: '未生成。', contentParts: [{ type: 'text', text: '未生成。' }] } as RuntimeContext['messages'][number];
+  await reconcileFinalOutputs(ctx, message);
+  await reconcileFinalOutputs(ctx, message);
+  for (const name of ['illustration.png', 'movie.mp4', 'play.html', '原网页', '原PPTX']) {
+    expect(message.content.split(name)).toHaveLength(2);
+  }
+  expect(message.contentParts?.map(part => part.type === 'text' && part.text).join('')).toBe(message.content);
+  expect(message.content).not.toContain('!open:');
 });

@@ -8,21 +8,35 @@ export interface RecursiveRmPathContext {
   workspaceRoot?: string;
 }
 
-const HOME_DIR = resolveCanonicalRunPath(os.homedir());
-const SYSTEM_DIRECTORIES = [
-  'System', 'usr', 'bin', 'sbin', 'etc', 'var', 'private', 'opt', 'cores', 'dev', 'Network', 'Library',
-].map((name) => resolveCanonicalRunPath(path.join(path.parse(HOME_DIR).root, name)));
+let cachedHomeDir: string | undefined;
+let cachedSystemDirectories: string[] | undefined;
+
+function getHomeDir(): string {
+  if (cachedHomeDir === undefined) cachedHomeDir = resolveCanonicalRunPath(os.homedir());
+  return cachedHomeDir;
+}
+
+function getSystemDirectories(): readonly string[] {
+  if (cachedSystemDirectories === undefined) {
+    const homeDir = getHomeDir();
+    cachedSystemDirectories = [
+      'System', 'usr', 'bin', 'sbin', 'etc', 'var', 'private', 'opt', 'cores', 'dev', 'Network', 'Library',
+    ].map((name) => resolveCanonicalRunPath(path.join(path.parse(homeDir).root, name)));
+  }
+  return cachedSystemDirectories;
+}
 
 function commandProgram(word: string | undefined): string {
   return word ? path.posix.basename(word) : '';
 }
 
 function expandLeadingHome(rawPath: string): string {
-  if (rawPath === '~') return HOME_DIR;
-  if (rawPath.startsWith('~/')) return path.join(HOME_DIR, rawPath.slice(2));
-  if (rawPath === '$HOME' || rawPath === '${HOME}') return HOME_DIR;
-  if (rawPath.startsWith('$HOME/')) return path.join(HOME_DIR, rawPath.slice(6));
-  if (rawPath.startsWith('${HOME}/')) return path.join(HOME_DIR, rawPath.slice(8));
+  const homeDir = getHomeDir();
+  if (rawPath === '~') return homeDir;
+  if (rawPath.startsWith('~/')) return path.join(homeDir, rawPath.slice(2));
+  if (rawPath === '$HOME' || rawPath === '${HOME}') return homeDir;
+  if (rawPath.startsWith('$HOME/')) return path.join(homeDir, rawPath.slice(6));
+  if (rawPath.startsWith('${HOME}/')) return path.join(homeDir, rawPath.slice(8));
   return rawPath;
 }
 
@@ -77,13 +91,13 @@ export function resolvedRmCriticalTarget(
     // Claude's critical-path boundary protects the home directory itself, not
     // every descendant. A non-workspace child such as ~/zz remains high-risk
     // and requires approval, while `rm -rf ~` is denied outright.
-    if (resolved === root || rootLevel || resolved === HOME_DIR || workdirOrParent) return resolved;
+    if (resolved === root || rootLevel || resolved === getHomeDir() || workdirOrParent) return resolved;
 
     // A workspace may legitimately live below a lexical system directory such
     // as macOS /var/folders (whose real path is /private/var/folders).
     if (workspace && isPathInside(resolved, workspace)) continue;
 
-    if (SYSTEM_DIRECTORIES.some((directory) => isPathInside(resolved, directory))) return resolved;
+    if (getSystemDirectories().some((directory) => isPathInside(resolved, directory))) return resolved;
   }
   return null;
 }

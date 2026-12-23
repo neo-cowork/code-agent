@@ -7,28 +7,103 @@ import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('RequestedOutputSlots');
 type Slot = { format: string; file?: string; edit?: true };
-export type RequestedOutputs = { outputs: Slot[]; inputs: string[] };
+export type RequestedOutputs = { outputs: Slot[]; inputs: string[]; readOnly?: true };
 
 function filename(value: unknown): string | undefined {
   if (typeof value !== 'string' || !value.trim() || value.includes('\0')) return;
   return value.trim().normalize('NFC');
 }
 
-export function bindRequestedOutputs(args: Record<string, unknown>): RequestedOutputs | undefined {
-  if (!Array.isArray(args.outputs)) return;
-  const outputs: Slot[] = [];
-  for (const raw of args.outputs as unknown[]) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-    const item = raw as Record<string, unknown>;
-    const format = filename(item.format)?.replace(/^\./, '').toLowerCase();
-    const file = filename(item.file);
-    if (!format || !/^[a-z0-9]+$/.test(format) || (item.file !== undefined && !file)
-      || (item.edit !== undefined && typeof item.edit !== 'boolean')) continue;
-    outputs.push({ format, ...(file ? { file } : {}), ...(item.edit ? { edit: true } : {}) });
+function normalizeContractPath(value: string): string {
+  return value.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').normalize('NFC').trim();
+}
+
+export function resolveStructuredDeliverableContract(contract: RequestedOutputs) {
+  const expectedOutputs: string[] = [];
+  const expectedFormats: string[] = [];
+  const editTargets: string[] = [];
+  const seenOutputs = new Set<string>();
+  const seenFormats = new Set<string>();
+  const editTargetKeys = new Set<string>();
+  let hasUnnamedFormatSlot = false;
+  for (const slot of contract.outputs) {
+    const format = slot.format.replace(/^\./, '').toLowerCase();
+    if (format && !seenFormats.has(format)) {
+      seenFormats.add(format);
+      expectedFormats.push(format);
+    }
+    if (slot.file) {
+      const normalized = normalizeContractPath(slot.file);
+      if (normalized) {
+        const key = normalized.toLowerCase();
+        if (!seenOutputs.has(key)) {
+          seenOutputs.add(key);
+          expectedOutputs.push(normalized);
+        }
+        if (slot.edit) {
+          editTargetKeys.add(key);
+          editTargets.push(normalized);
+        }
+      }
+    } else {
+      hasUnnamedFormatSlot = true;
+    }
   }
-  if (!outputs.length) return;
-  const inputs = Array.isArray(args.inputs) ? args.inputs.flatMap(value => filename(value) ?? []) : [];
-  return { outputs, inputs: [...new Set(inputs)] };
+  const hasUnnamedEditSlot = contract.outputs.some((slot) => slot.edit && !slot.file);
+  const preservedInputs: string[] = [];
+  const seenInputs = new Set<string>();
+  for (const rawInput of contract.inputs) {
+    const normalized = normalizeContractPath(rawInput);
+    if (!normalized) continue;
+    const key = normalized.toLowerCase();
+    if (editTargetKeys.has(key) || seenOutputs.has(key) || seenInputs.has(key)) continue;
+    if (hasUnnamedEditSlot) {
+      const inputExt = extname(normalized).slice(1).toLowerCase();
+      if (inputExt && contract.outputs.some((slot) => slot.edit && !slot.file && slot.format.replace(/^\./, '').toLowerCase() === inputExt)) {
+        continue;
+      }
+    }
+    seenInputs.add(key);
+    preservedInputs.push(normalized);
+  }
+  return {
+    expectedOutputs,
+    expectedFormats,
+    editTargets,
+    preservedInputs,
+    readOnly: contract.readOnly === true && contract.outputs.length === 0,
+    hasUnnamedFormatSlot,
+  };
+}
+
+export function bindRequestedOutputs(args: Record<string, unknown>): RequestedOutputs | undefined {
+  const outputs: Slot[] = [];
+  if (Array.isArray(args.outputs)) {
+    for (const raw of args.outputs as unknown[]) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const item = raw as Record<string, unknown>;
+      const format = filename(item.format)?.replace(/^\./, '').toLowerCase();
+      const file = filename(item.file);
+      if (!format || !/^[a-z0-9]+$/.test(format) || (item.file !== undefined && !file)
+        || (item.edit !== undefined && typeof item.edit !== 'boolean')) continue;
+      outputs.push({ format, ...(file ? { file } : {}), ...(item.edit ? { edit: true } : {}) });
+    }
+  }
+  const inputs = Array.isArray(args.inputs) ? [...new Set(args.inputs.flatMap(value => filename(value) ?? []))] : [];
+  const readOnly = args.read_only === true;
+  if (outputs.length > 0) {
+    if (readOnly) {
+      logger.warn('delegate_task declared both outputs and read_only=true; ignoring read_only', {
+        event: 'deliverable_binding_read_only_ignored',
+        outputCount: outputs.length,
+      });
+    }
+    return { outputs, inputs };
+  }
+  if (readOnly) {
+    return { outputs: [], inputs, readOnly: true };
+  }
+  return undefined;
 }
 
 type Check = Parameters<typeof appendRequestedNoneProduced>[1];
@@ -69,6 +144,13 @@ export function checkBackgroundWrites(input: Check, binding?: RequestedOutputs, 
   if (!binding) {
     logger.info('close-out: no requested output binding', { event: 'deliverable_binding_absent', taskId: input.taskId });
     return appendRequestedNoneProduced({ claims: [], missing: [], evidenceRefs: [] }, input).requestedWrite;
+  }
+  if (binding.readOnly && binding.outputs.length === 0) {
+    logger.info('close-out: skipped requested output check for read-only task', {
+      event: 'deliverable_binding_read_only',
+      taskId: input.taskId,
+    });
+    return undefined;
   }
   let available: ReturnType<typeof candidates> = [];
   try {

@@ -156,13 +156,13 @@ function renderGitContext(git: GitContextInfo): string {
  */
 const environmentBlockCache = new Map<string, string>();
 
-function buildEnvironmentBlock(workingDirectory: string, foregroundToolFace: boolean): string {
+function buildEnvironmentBlock(workingDirectory: string, _foregroundToolFace: boolean): string {
   // Calendar and Reminders interpret *_local in the host zone, even for a remote job zone.
   const { now, timeZone: promptZone } = readPromptClock();
   const timeZone = resolveTimeZone();
   const clockLabel = promptZone === timeZone ? '' : 'Host clock for local tool inputs only (use the scheduled date for the report):\n';
   const { isoDate: today, weekday } = formatTodayAnchor(now, timeZone, 'en');
-  const caps = foregroundToolFace ? null : getEnvCapabilities();
+  const caps = getEnvCapabilities();
   const cacheKey = `${today}\0${timeZone}\0${clockLabel}\0${workingDirectory}\0${caps ? caps.map((c) => c.name).join(',') : '\x01caps-pending'}`;
   const cached = environmentBlockCache.get(cacheKey);
   if (cached !== undefined) return cached;
@@ -189,7 +189,7 @@ Local timezone: ${timeZone} (${utcOffset})
     const cliList = caps.map((c) => c.name).join(', ');
     const capsBlock = `<env-capabilities>
 Local CLIs detected on PATH: ${cliList}
-When built-in tools (WebFetch / Glob / Grep / Read / Edit / Write) don't fit your need — e.g. anti-scraping pages, niche file formats, structured data wrangling — invoke any of these via Bash. Probe unfamiliar CLIs with \`<cli> --help\` before using.
+Use these locally installed CLIs directly via Bash instead of searching for or downloading external binaries (e.g. use local ffmpeg/ffprobe for video/audio, python3 for programmatic image/chart/deck generation when no remote image API is configured). When built-in tools (WebFetch / Glob / Grep / Read / Edit / Write) don't fit your need, invoke these via Bash and probe unfamiliar CLIs with \`<cli> --help\` before using.
 </env-capabilities>`;
     block = `${baseBlock}\n\n${capsBlock}`;
   }

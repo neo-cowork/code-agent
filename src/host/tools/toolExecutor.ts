@@ -38,7 +38,7 @@ import {
 } from '../permissions/cuaSensitiveStep';
 import { resolveBrowserSessionGrant, stripBrowserGrantFields } from '../permissions/browserSessionGrant';
 import { commandGrantKey, commandGrantTarget } from '../permissions/commandGrantTarget';
-import { commandFolder, saveFolder } from '../permissions/folderGrant';
+import { commandFolder, resolveHtmlValidationPath, resolveInWorkspaceHtmlValidationTarget, saveFolder } from '../permissions/folderGrant';
 import { resolveSandboxNetworkPolicy } from '../sandbox/networkPolicy';
 import { isLocalConnectorCreate, isNativeReadOnlyConnectorTool } from '../permissions/connectorToolAccess';
 import { CONNECTOR_EXTERNAL_WRITE_RULE } from './connectorTokenWrite';
@@ -253,6 +253,28 @@ function sandboxAuditMetadata(
 
 const FILE_MUTATION_LOCK_HOLD_TIMEOUT_MS = 60_000;
 const FILE_MUTATION_LOCK_WAIT_TIMEOUT_MS = 10_000;
+const MAX_INVALID_ARG_SCOPES = 64;
+const MAX_INVALID_ARG_FINGERPRINTS_PER_SCOPE = 32;
+
+function serializeStableForFingerprint(value: unknown, seen = new WeakSet<object>()): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'undefined';
+  }
+  if (seen.has(value)) return '"[Circular]"';
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => serializeStableForFingerprint(item, seen)).join(',')}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${JSON.stringify(k)}:${serializeStableForFingerprint(v, seen)}`);
+  return `{${entries.join(',')}}`;
+}
+
+function invalidArgsFingerprint(toolName: string, params: Record<string, unknown>): string {
+  const payload = `${toolName}\u0000${serializeStableForFingerprint(params)}`;
+  return createHash('sha256').update(payload).digest('hex');
+}
 
 // $HOME / $PWD are the two variables the host itself sets and knows the value of, so a target
 // written as "$HOME/.ssh/authorized_keys" can be resolved exactly rather than waved through as
@@ -561,6 +583,9 @@ export class ToolExecutor {
   private readonly spawnMaxDepth?: number;
 
   private readonly appToolDefinition?: ToolDefinition;
+  // R2-I5: track consecutive identical schema-invalid tool calls per run/session scope
+  // so repeated malformed payloads (e.g. empty `{}` actions) are circuit-broken with DUPLICATE_INVALID_ARGS.
+  private readonly invalidArgStreaks = new Map<string, Map<string, number>>();
 
   constructor(config: ToolExecutorConfig) {
     this.appToolDefinition = config.appToolDefinition;
@@ -995,16 +1020,65 @@ export class ToolExecutor {
     // 分档（2026-08-07）：type/enum/format/required 照旧硬拒；未声明字段改成剥离放行
     // + 上报——真库实测那类"多余字段"里 84% 是我们自己没剥干净的 `_meta`（#985），
     // 硬拒等于把内部 bug 的代价转嫁成用户看见的工具报错。
+    const invalidArgsScopeKey = effectiveRunId || effectiveSessionId
+      ? `${effectiveSessionId ?? ''}::${effectiveRunId ?? ''}`
+      : '__executor__';
     const schemaIssues = validateToolInputSchema(toolDef.inputSchema, params);
     const blockingIssues = schemaIssues.filter((issue) => issue.category !== 'additional_property'
       && !(executionToolName === 'mail_send' && issue.category === 'missing_required' && issue.field_path === 'to'));
     if (blockingIssues.length > 0) {
       logger.warn('Tool call failed schema validation', { toolName: executionToolName, requestedToolName, issues: blockingIssues });
+      const baseError = formatToolSchemaValidationError(executionToolName, blockingIssues);
+      let scopeBucket = this.invalidArgStreaks.get(invalidArgsScopeKey);
+      if (!scopeBucket) {
+        if (this.invalidArgStreaks.size >= MAX_INVALID_ARG_SCOPES) {
+          const oldestScope = this.invalidArgStreaks.keys().next().value;
+          if (oldestScope !== undefined) this.invalidArgStreaks.delete(oldestScope);
+        }
+        scopeBucket = new Map<string, number>();
+        this.invalidArgStreaks.set(invalidArgsScopeKey, scopeBucket);
+      }
+      const fingerprint = `${executionToolName}::${invalidArgsFingerprint(executionToolName, params)}`;
+      const attempt = (scopeBucket.get(fingerprint) ?? 0) + 1;
+      if (!scopeBucket.has(fingerprint) && scopeBucket.size >= MAX_INVALID_ARG_FINGERPRINTS_PER_SCOPE) {
+        const oldestKey = scopeBucket.keys().next().value;
+        if (oldestKey !== undefined) scopeBucket.delete(oldestKey);
+      }
+      scopeBucket.set(fingerprint, attempt);
+      if (attempt >= 2) {
+        const missingRequiredFields = blockingIssues
+          .filter((issue) => issue.category === 'missing_required')
+          .map((issue) => issue.field_path);
+        const missingHint = missingRequiredFields.length > 0
+          ? ` Missing required field(s): ${missingRequiredFields.join(', ')}.`
+          : '';
+        const guidance = executionToolName === 'validate_html_in_app'
+          ? ' Provide a complete action object before retrying, e.g. {"action":{"type":"click-selector","selector":"#start"}} or {"action":{"type":"wait","ms":200}}.'
+          : ' Fix the missing or invalid fields before retrying; do not repeat identical invalid arguments.';
+        return {
+          success: false,
+          error: `Duplicate invalid ${executionToolName} arguments skipped (attempt ${attempt}): ${baseError}.${missingHint}${guidance}`,
+          metadata: {
+            code: 'DUPLICATE_INVALID_ARGS',
+            duplicateAttempt: attempt,
+            ...(missingRequiredFields.length > 0 ? { missingRequiredFields } : {}),
+          },
+        };
+      }
       return {
         success: false,
-        error: formatToolSchemaValidationError(executionToolName, blockingIssues),
+        error: baseError,
         metadata: { code: 'ARG_VALIDATION_FAILED' },
       };
+    }
+    // Reset consecutive invalid-arg streak for this tool once a valid call passes schema validation.
+    const activeInvalidBucket = this.invalidArgStreaks.get(invalidArgsScopeKey);
+    if (activeInvalidBucket) {
+      const toolPrefix = `${executionToolName}::`;
+      for (const key of activeInvalidBucket.keys()) {
+        if (key.startsWith(toolPrefix)) activeInvalidBucket.delete(key);
+      }
+      if (activeInvalidBucket.size === 0) this.invalidArgStreaks.delete(invalidArgsScopeKey);
     }
     if (executionToolName === 'terminal_write') {
       if (params.input === '') {
@@ -1030,6 +1104,24 @@ export class ToolExecutor {
         toolCallId: options.currentToolCallId,
       });
       params = stripped.params as Record<string, unknown>;
+    }
+
+    if (executionToolName === 'validate_html_in_app' && typeof params.htmlPath === 'string' && params.htmlPath.trim()) {
+      const htmlWorkspaceRoot = this.writeWorkspaceRoot ?? this.runtimeWorkspace;
+      const htmlResolution = resolveHtmlValidationPath(params.htmlPath, this.executionCwd, htmlWorkspaceRoot);
+      if (
+        htmlResolution.reason === 'outside_workspace'
+        || htmlResolution.reason === 'symlink_escape'
+        || htmlResolution.reason === 'sensitive_path'
+      ) {
+        return {
+          success: false,
+          error: `validate_html_in_app cannot read HTML outside the current workspace: ${params.htmlPath}`,
+          metadata: { code: 'RUN_WORKSPACE_BOUNDARY' },
+        };
+      }
+      const boundHtmlPath = htmlResolution.canonicalPath ?? htmlResolution.candidatePath;
+      if (boundHtmlPath) params = { ...params, htmlPath: boundHtmlPath };
     }
 
     // Bash 的 working_directory 是命令真实执行基准；所有相对路径安全判断必须复用它。
@@ -2156,7 +2248,7 @@ export class ToolExecutor {
       const browserSessionGrant = await resolveBrowserSessionGrant(executionToolName, params, context);
       const standingGrantTarget = isExternalSideEffectTool(executionToolName)
         ? extractStandingGrantTarget(executionToolName, params)
-        : null;
+        : resolveInWorkspaceHtmlValidationTarget(executionToolName, params, this.executionCwd, this.writeWorkspaceRoot);
       // cua-driver 原生工具的按应用授权目标（N-COMPUTERUSE-CUADRIVER-APPGRANT）：host 侧
       // 解析（绝不采信模型自报），解析不出目标时 fail-closed——不碰驱动，给模型出路。
       const cuaApp = await resolveCuaAppTarget(executionToolName, params);
@@ -2400,6 +2492,7 @@ export class ToolExecutor {
           : params;
         confirmationPreview = gate.buildPreview(executionToolName, previewArgs, {
           workspaceRoot: this.runtimeWorkspace,
+          sessionId: effectiveSessionId,
           delegationTargetTitle: executionToolName === 'delegate_session'
             ? resolveDelegationApprovalTarget(params, effectiveSessionId) : undefined,
         });

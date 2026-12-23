@@ -67,6 +67,13 @@ function imageReadHint(requestToolNames?: readonly string[]): string {
   return IMAGE_READ_HINT_NO_TOOL;
 }
 
+const AUDIO_VIDEO_EXTENSIONS: readonly string[] = ['.mp4', '.mov', '.mp3', '.wav', '.m4a', '.avi', '.mkv', '.webm'];
+
+export function isMediaPath(filePath: string): boolean {
+  const ext = path.extname(filePath).toLowerCase();
+  return IMAGE_EXTENSIONS.has(ext) || AUDIO_VIDEO_EXTENSIONS.includes(ext);
+}
+
 /**
  * 其余二进制后缀按类拒绝：每类一句短提示，只指路（真实可用的替代工具），
  * 绝不解码文件。刻意不含文本格式（.svg/.csv/.json/.txt/.md/.ts 等）。
@@ -78,7 +85,7 @@ const BINARY_SUFFIX_CLASSES: ReadonlyArray<{ extensions: readonly string[]; tool
     hint: 'List its contents with Bash instead (unzip -l <file> / tar -tf <file>).',
   },
   {
-    extensions: ['.mp4', '.mov', '.mp3', '.wav', '.m4a', '.avi', '.mkv', '.webm'],
+    extensions: AUDIO_VIDEO_EXTENSIONS,
     tools: ['Blob', 'Bash'],
     hint: 'Use Blob stat for size/mime and Bash ffprobe (if installed) for duration/metadata.',
   },

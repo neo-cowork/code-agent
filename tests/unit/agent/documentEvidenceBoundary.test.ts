@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import type { Message, ToolCall } from '../../../src/shared/contract';
 import { attachDocumentOrigin, checkDocumentEvidenceClaims, documentClaimPreflight } from '../../../src/host/agent/runtime/documentEvidenceBoundary';
 import { readbackFileEvidence } from '../../../src/host/agent/runtime/fileEvidenceReadback';
@@ -106,6 +106,28 @@ describe('document evidence boundary', () => {
     expect(evidence.freshness.digest).toBeUndefined();
     expect(documentText).toBeUndefined();
     expect(() => readbackFileEvidence(join(root, 'missing.md'), root, 'test')).toThrow();
+  });
+
+  it('B1-R2: blocks outside-workspace paths (absolute, .., symlink escape) before reading any file bytes', async () => {
+    const workRoot = await mkdtemp(join(tmpdir(), 'evidence-ws-')); roots.push(workRoot);
+    const outsideRoot = await mkdtemp(join(tmpdir(), 'evidence-out-')); roots.push(outsideRoot);
+    const secret = join(outsideRoot, 'secret.md');
+    const escapedLink = join(workRoot, 'link.md');
+    await writeFile(secret, 'CONFIDENTIAL_OUTSIDE_CONTENT');
+    await symlink(secret, escapedLink);
+    // Make file unreadable to enforce at OS level that readFileSync is never invoked
+    await chmod(secret, 0o000);
+    try {
+      for (const candidate of [secret, relative(workRoot, secret), escapedLink]) {
+        const res = readbackFileEvidence(candidate, workRoot, 'test');
+        expect(res.boundaryBlocked).toBe(true);
+        expect(res.evidence.freshness.state).toBe('not_run');
+        expect(res.evidence.freshness.digest).toBeUndefined();
+        expect(res.documentText).toBeUndefined();
+      }
+    } finally {
+      await chmod(secret, 0o644);
+    }
   });
 
   // ai-review #1740 Important 的配套契约：证据流把正文攒到 finish 才发布，所以在它之前

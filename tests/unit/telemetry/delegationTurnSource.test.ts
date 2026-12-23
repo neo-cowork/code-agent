@@ -133,6 +133,24 @@ describe('telemetry turn_source（ADR-072 K1C）', () => {
         turnSource: 'delegation',
       }));
     });
+
+    it('detached 后台轮（并发于其他会话）经 adapter.onTurnStart 同样持久化 turnSource=background_task', () => {
+      collector = new TelemetryCollector();
+      collector.startSession('other-active-session', {
+        title: 'other',
+        modelProvider: 'test',
+        modelName: 'test-model',
+        workingDirectory: '/tmp/workbench',
+      });
+      const adapter = collector.createAdapter('session-bg-detached', 'main');
+      adapter.onTurnStart('turn-bg-1', 1, '后台任务指令正文', undefined, 'background_task');
+      adapter.onTurnEnd('turn-bg-1', 'done');
+      expect(storageMocks.storage.insertTurn).toHaveBeenCalledWith(expect.objectContaining({
+        id: 'turn-bg-1',
+        sessionId: 'session-bg-detached',
+        turnSource: 'background_task',
+      }));
+    });
   });
 
   describe('storage：turn_source 列端到端', () => {
@@ -205,6 +223,116 @@ describe('telemetry turn_source（ADR-072 K1C）', () => {
         .toMatchObject({ id: 'turn-src-1', turn_source: 'delegation' });
       expect(buildTelemetryTurnUploadRow(turnFixture(), 's', 'u', '/home/leo'))
         .toMatchObject({ id: 'turn-src-1', turn_source: null });
+    });
+  });
+
+  describe('I3: telemetryTurnSource 写入来源解析（user vs background/delegated/wake/meta）', () => {
+    it('stamps explicit turn_source for user, background_task, delegated_task, wake, meta and delegation turns', async () => {
+      const {
+        resolveRuntimeTelemetryTurnSource,
+        withOrchestratorTelemetryTurnSource,
+      } = await import('../../../src/host/agent/runtime/telemetryTurnSource');
+
+      expect(withOrchestratorTelemetryTurnSource({ mode: 'normal' }, '帮我画一张海报', undefined, undefined).telemetryTurnSource).toBe('user');
+      expect(withOrchestratorTelemetryTurnSource(
+        { mode: 'normal', runRegistration: 'auxiliary', historyVisibility: 'meta' },
+        '执行后台构建',
+        { relayedInput: { source: 'delegated-task', taskId: 'session-work-1' } },
+        'session-work-1',
+      ).telemetryTurnSource).toBe('delegated_task');
+      expect(withOrchestratorTelemetryTurnSource(
+        { mode: 'normal', runRegistration: 'auxiliary', historyVisibility: 'meta' },
+        '执行后台巡检',
+        undefined,
+        'session-work-2',
+      ).telemetryTurnSource).toBe('background_task');
+      expect(withOrchestratorTelemetryTurnSource(
+        { mode: 'normal', inputHistoryVisibility: 'meta', runRegistration: 'auxiliary' },
+        '后台任务 作品制作 已完成，结果摘要：已完成。',
+        { relayedInput: { source: 'background-wake', taskId: 'session-work-1' } },
+        undefined,
+      ).telemetryTurnSource).toBe('wake');
+
+      expect(resolveRuntimeTelemetryTurnSource({}, '普通用户提问')).toBe('user');
+      expect(resolveRuntimeTelemetryTurnSource({}, '')).toBe('meta');
+      expect(resolveRuntimeTelemetryTurnSource({ auxiliaryRun: true }, '后台任务指令')).toBe('background_task');
+      expect(resolveRuntimeTelemetryTurnSource({ historyVisibility: 'meta' }, '隐藏元轮')).toBe('meta');
+      expect(resolveRuntimeTelemetryTurnSource(
+        { delegationOrigin: { delegationId: 'd-1' } as never, telemetryTurnSource: 'user' },
+        '委托任务',
+      )).toBe('delegation');
+    });
+
+    it('never leaves turn_source NULL on empty-prompt, detached, concurrent, or subagent turns', async () => {
+      const collector = new TelemetryCollector();
+      try {
+        collector.startSession('session-no-null-source', {
+          title: 'no null source',
+          modelProvider: 'test',
+          modelName: 'test-model',
+          workingDirectory: '/tmp/workbench',
+        });
+
+        // 1) Empty-prompt active turn without explicit turnSource -> defaults to 'meta'
+        collector.startTurn('session-no-null-source', 'turn-empty-active', 1, '', 'main');
+        collector.endTurn('session-no-null-source', 'turn-empty-active', 'ok');
+        expect(storageMocks.storage.insertTurn).toHaveBeenLastCalledWith(expect.objectContaining({
+          id: 'turn-empty-active',
+          turnSource: 'meta',
+        }));
+
+        // 2) Detached turn created without onTurnStart (orphan onModelCall + onTurnEnd) -> defaults to 'meta'
+        const adapter = collector.createAdapter('session-no-null-source', 'main');
+        adapter.onTurnEnd('turn-orphan-detached', 'orphan response');
+        expect(storageMocks.storage.insertTurn).toHaveBeenLastCalledWith(expect.objectContaining({
+          id: 'turn-orphan-detached',
+          turnSource: 'meta',
+        }));
+
+        // 3) Concurrent turn in same session: turn A started as 'user', turn B replaces activeTurn and ends,
+        //    then turn A finishes via detached fallback -> retains 'user' instead of NULL
+        adapter.onTurnStart('turn-concurrent-a', 2, '做一个离线小游戏', undefined, 'user');
+        const bgAdapter = collector.createAdapter('session-no-null-source', 'main');
+        bgAdapter.onTurnStart('turn-concurrent-b', 3, '后台任务执行', undefined, 'delegated_task');
+        bgAdapter.onTurnEnd('turn-concurrent-b', 'bg done');
+        adapter.onTurnEnd('turn-concurrent-a', 'fg done');
+        expect(storageMocks.storage.insertTurn).toHaveBeenLastCalledWith(expect.objectContaining({
+          id: 'turn-concurrent-a',
+          turnSource: 'user',
+        }));
+
+        // 4) Subagent detached turn -> persists 'background_task'
+        const { recordSubagentTelemetryTurn } = await import('../../../src/host/agent/subagentExecutorTelemetry');
+        recordSubagentTelemetryTurn(collector, {
+          sessionId: 'session-no-null-source',
+          turnId: 'turn-subagent-1',
+          turnNumber: 1,
+          prompt: '子代理检查任务',
+          assistantResponse: 'done',
+          agentId: 'subagent-verifier',
+          startTime: 1_000,
+          modelCall: {
+            id: 'mc-sub-1',
+            timestamp: 1_000,
+            provider: 'test',
+            model: 'test-model',
+            inputTokens: 10,
+            outputTokens: 5,
+            latencyMs: 20,
+            responseType: 'text',
+            toolCallCount: 0,
+            truncated: false,
+          },
+          toolCalls: [],
+          toolDefinitions: [],
+        });
+        expect(storageMocks.storage.insertTurn).toHaveBeenLastCalledWith(expect.objectContaining({
+          id: 'turn-subagent-1',
+          turnSource: 'background_task',
+        }));
+      } finally {
+        await collector.dispose();
+      }
     });
   });
 });
