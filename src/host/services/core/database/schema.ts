@@ -1492,6 +1492,7 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
   safeAlter(db, `ALTER TABLE projects ADD COLUMN space_promoted_at INTEGER`, logger);
   // null 表示本地项目尚未升级或加入云协同空间；云项目 id 是唯一空间映射。
   safeAlter(db, `ALTER TABLE projects ADD COLUMN cloud_project_id TEXT`, logger);
+  safeAlter(db, `ALTER TABLE projects ADD COLUMN memory_policy TEXT NOT NULL DEFAULT 'default'`, logger);
   // Multi-Source Projects allow the same canonical path to belong to different Projects.
   // Drop the legacy global uniqueness; per-Project Source uniqueness lives on project_sources.
   db.exec(`DROP INDEX IF EXISTS idx_projects_workspace_key`);

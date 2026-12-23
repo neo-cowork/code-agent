@@ -14,12 +14,23 @@ vi.mock('../../../src/renderer/services/invokeMemoryEntryCommand', () => ({
   invokeMemoryEntryCommand: vi.fn(async () => ({ success: true, data: { flagged: true } })),
 }));
 
+const sessionStoreMocks = vi.hoisted(() => ({
+  suppressMemoryEntryForSession: vi.fn(async () => {}),
+}));
+
+const sessionStoreState = {
+  currentSessionId: 'session-1',
+  sessions: [] as Array<{ id: string; suppressedMemoryEntryIds?: string[] }>,
+  messages: [],
+  runningSessionIds: new Set<string>(),
+  suppressMemoryEntryForSession: sessionStoreMocks.suppressMemoryEntryForSession,
+};
+
 vi.mock('../../../src/renderer/stores/sessionStore', () => {
-  const state = { currentSessionId: 'session-1', sessions: [], messages: [], runningSessionIds: new Set<string>() };
-  const useSessionStore = (selector?: (value: typeof state) => unknown) => (
-    selector ? selector(state) : state
+  const useSessionStore = (selector?: (value: typeof sessionStoreState) => unknown) => (
+    selector ? selector(sessionStoreState) : sessionStoreState
   );
-  useSessionStore.getState = () => state;
+  useSessionStore.getState = () => sessionStoreState;
   return { useSessionStore };
 });
 
@@ -334,6 +345,18 @@ describe('MemorySourceChip 行级负反馈（不对/过时了）', () => {
       const row = container.querySelector('[data-testid="memory-source-rows"] > li')!;
       expect(row.textContent).toContain('已停用 · 你标记为不对');
       expect(row.textContent).not.toContain('没标记上，请重试');
+    });
+  });
+
+  it('普通用户可直接点击「本会话忽略」按条屏蔽记忆，不依赖 developerMode', async () => {
+    sessionStoreMocks.suppressMemoryEntryForSession.mockClear();
+    sessionStoreState.sessions = [{ id: 'session-1', suppressedMemoryEntryIds: [] }];
+    const container = renderExpanded(['周报分三段']);
+    const ignoreButton = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('本会话忽略'));
+    expect(ignoreButton).toBeTruthy();
+    fireEvent.click(ignoreButton!);
+    await vi.waitFor(() => {
+      expect(sessionStoreMocks.suppressMemoryEntryForSession).toHaveBeenCalledWith('session-1', 'mem-1');
     });
   });
 });

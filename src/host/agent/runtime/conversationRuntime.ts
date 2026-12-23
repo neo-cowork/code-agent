@@ -171,6 +171,7 @@ export class ConversationRuntime {
         || process.cwd();
       this.ctx.hookManager = createHookManager({
         workingDirectory: hookWorkingDirectory,
+        workspaceScope: this.ctx.workspaceScope,
         onTrigger: (entry) => {
           this.ctx.onEvent({
             type: 'hook_trigger',

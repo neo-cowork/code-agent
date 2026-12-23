@@ -13,6 +13,9 @@
 /** 项目状态：派生自 goal/session 活跃度，或用户显式归档 */
 export type ProjectStatus = 'active' | 'idle' | 'archived';
 
+/** 空间级记忆策略：default = 全局+本空间，space_only = 仅本空间，isolated = 完全隔离（不用记忆） */
+export type ProjectMemoryPolicy = 'default' | 'space_only' | 'isolated';
+
 /** 项目目标状态 */
 export type ProjectGoalStatus = 'active' | 'met' | 'aborted' | 'archived';
 
@@ -23,6 +26,7 @@ export interface Project {
   workspaceKey?: string | null; // getProjectKey(workspacePath)，接管项目记忆目录
   status: ProjectStatus;
   description?: string;
+  memoryPolicy?: ProjectMemoryPolicy;
   createdAt: number;
   updatedAt: number;
   archivedAt?: number | null;
@@ -295,6 +299,7 @@ export interface UpdateProjectInput {
   revision: number;
   name: string;
   description?: string | null;
+  memoryPolicy?: ProjectMemoryPolicy;
   sources: ProjectSourceInput[];
   /** User-confirmed removals whose current Git working tree is dirty. */
   confirmedDirtySourceIds?: string[];
