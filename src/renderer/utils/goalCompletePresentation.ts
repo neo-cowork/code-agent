@@ -8,7 +8,6 @@ export interface GoalCompletePresentationData {
   turns: number;
   tokensUsed: number;
   degraded?: boolean;
-  degradedReason?: string;
 }
 
 export interface GoalCompletePresentation {

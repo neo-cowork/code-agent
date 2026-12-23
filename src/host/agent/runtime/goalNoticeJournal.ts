@@ -4,7 +4,8 @@
 // 两张卡都是 role:'system' 的落库行，内容放在 metadata.goalNotice，正文恒空：
 // 只供界面展示（搜索、文本导出带不出内部结构），也不进 ctx.messages（模型历史按该键
 // 整行排除）。以前它们只活在 renderer 内存里——切走会话、重启、目标在别的会话里
-// 结束时都会丢。
+// 结束时都会丢。回执只存状态和显示字段：校验摘要、命令、进程输出和 evidence id
+// 留在事件里，不进会话库。
 // ============================================================================
 
 import {
@@ -84,17 +85,20 @@ export class GoalNoticeJournal {
     });
   }
 
-  /** 每个宿主事件都经过这里：记下最近一次校验结果，目标结束时写回执。 */
+  /** 每个宿主事件都经过这里：记下最近一次校验结果，目标结束时写回执。子代理的闸与终态不算。 */
   observe(event: AgentEvent): void {
     if (event.type === 'goal_gate') {
-      if (event.data.verificationCard) this.latestVerificationCard = event.data.verificationCard;
+      if (!event.data.parentToolUseId && event.data.verificationCard) this.latestVerificationCard = event.data.verificationCard;
       return;
     }
-    if (event.type !== 'goal_complete' || !this.opening || this.receiptWritten) return;
+    if (event.type !== 'goal_complete' || event.data.parentToolUseId || !this.opening || this.receiptWritten) return;
     const data = event.data;
     if (isRuntimeFailure(data)) return;
     this.receiptWritten = true;
     const completedAt = Date.now();
+    const card = this.latestVerificationCard;
+    // 校验命令没过或没跑起来时，降级原因里带着命令和进程输出：这一种原因不落库。
+    const commandFailure = card?.status === 'failed' || (card?.status === 'not_run' && Boolean(card.commands?.length));
     const receipt: Message = {
       id: goalNoticeMessageId('end', this.opening.userMessageId),
       role: 'system',
@@ -108,8 +112,9 @@ export class GoalNoticeJournal {
           tokensUsed: data.tokensUsed,
           durationMs: Math.max(0, completedAt - this.opening.startedAt),
           degraded: data.degraded,
-          degradedReason: data.degradedReason,
-          verificationCard: this.latestVerificationCard,
+          degradedReason: data.degraded && !commandFailure ? data.degradedReason : undefined,
+          // 只存校验状态：摘要、命令、evidence id 留在事件里，不进会话库。
+          verificationCard: card ? { status: card.status } : undefined,
         } : {
           // 中止卡不带计数，也不带模型原话：只存稳定原因码，文案由 renderer 按当前界面语言取。
           kind: 'aborted',

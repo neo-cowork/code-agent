@@ -260,6 +260,7 @@ import { applyConversationBranchSchema } from '../../../src/host/services/core/d
 import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
 import { AgentLoop } from '../../../src/host/agent/agentLoop';
 import { emitGoalAbort } from '../../../src/host/agent/runtime/goalAbort';
+import { GoalNoticeJournal } from '../../../src/host/agent/runtime/goalNoticeJournal';
 import { GoalModeController, type GoalContract, type GoalRecoverySnapshot } from '../../../src/host/agent/goalModeController';
 import { toCachedSessionMessages } from '../../../src/web/helpers/sessionCache';
 import { projectInferenceHistory } from '../../../src/host/context/inferenceHistory';
@@ -512,6 +513,11 @@ describe('goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite�
       id: 'goal-end:u-1', kind: 'met', goal: GOAL, turns: 2, tokensUsed: 30,
       verificationCard: { status: 'not_run' },
     });
+    // 校验卡只存状态：闸事件里带着摘要、计数和 evidence id，这些留在事件里，不进会话库。
+    const gateWithCard = goalEvents(events).find((event) => event.type === 'goal_gate' && event.data.verificationCard);
+    expect(gateWithCard?.type === 'goal_gate' ? gateWithCard.data.verificationCard : undefined)
+      .toMatchObject({ status: 'not_run', summary: expect.any(String), counts: expect.any(Object), evidenceRefIds: expect.any(Array) });
+    expect(cards[1].verificationCard).toEqual({ status: 'not_run' });
     expect(typeof cards[1].durationMs).toBe('number');
     // 会话还驻留在服务进程的缓存里时，行按写入先后给（开启话先落库、开始卡后落库）：
     // 行的先后与冷库不同，画面上的先后相同。
@@ -572,6 +578,97 @@ describe('goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite�
     expect(aborted).toEqual({ id: 'goal-end:u-1', kind: 'aborted', goal: '', reasonCode: HostReasonCode.GoalAbortTurnLimit });
     expect(JSON.stringify(aborted)).not.toMatch(/未达成|上限|turns|tokensUsed|durationMs|modelText/);
     expect(cardNodes(reloaded).cards.map((card) => card.kind)).toEqual(['start', 'aborted']);
+  });
+
+  it('降级放行：校验命令没过或没跑起来时，带着命令与进程输出的那条原因不落库；评审给的原因照存', async () => {
+    const persisted: Message[] = [];
+    const openJournal = async () => {
+      const journal = new GoalNoticeJournal({
+        goal: GOAL, visible: true, resumed: false, resumedElapsedMs: undefined,
+        messages: [userRow('u-1', GOAL, T0)],
+        persist: async (message) => { persisted.push(message); },
+        emit: () => {},
+      });
+      await journal.open(GOAL);
+      return journal;
+    };
+    const receiptOf = () => persisted.filter((message) => message.id.startsWith('goal-end')).at(-1)?.metadata?.goalNotice;
+    const complete = (journal: GoalNoticeJournal, reason: string) => journal.observe({
+      type: 'goal_complete', data: { status: 'met', turns: 3, tokensUsed: 12, degraded: true, degradedReason: reason },
+    });
+
+    const failed = await openJournal();
+    failed.observe({
+      type: 'goal_gate',
+      data: {
+        gate: 1, pass: false,
+        verificationCard: {
+          status: 'failed', summary: 'test: npm test exited 1.', counts: { passed: 0, failed: 1, notRun: 0, total: 1 },
+          requiredStatus: 'failed', commands: [], evidenceRefIds: [], skippedChecks: [],
+        },
+      },
+    });
+    complete(failed, '验证命令 2 次修复机会用尽仍未通过：test: npm test exited 1.');
+    expect(receiptOf()).toMatchObject({ kind: 'met', degraded: true, verificationCard: { status: 'failed' } });
+    expect(receiptOf()?.degradedReason).toBeUndefined();
+
+    const notStarted = await openJournal();
+    notStarted.observe({
+      type: 'goal_gate',
+      data: {
+        gate: 1, pass: false,
+        verificationCard: {
+          status: 'not_run', summary: '', counts: { passed: 0, failed: 0, notRun: 1, total: 1 },
+          requiredStatus: 'not_run', skippedChecks: [],
+          commands: [{ id: 'test', command: 'missing-tool', kind: 'test', reason: 'verify', required: true, pass: false }],
+          evidenceRefIds: [],
+        },
+      },
+    });
+    complete(notStarted, '验证基础设施不可用：spawn missing-tool ENOENT');
+    expect(receiptOf()).toMatchObject({ kind: 'met', degraded: true, verificationCard: { status: 'not_run' } });
+    expect(receiptOf()?.degradedReason).toBeUndefined();
+
+    const reviewed = await openJournal();
+    reviewed.observe({
+      type: 'goal_gate',
+      data: {
+        gate: 2, pass: false,
+        verificationCard: {
+          status: 'passed', summary: 'Command exited 0.', counts: { passed: 1, failed: 0, notRun: 0, total: 1 },
+          requiredStatus: 'passed', commands: [], evidenceRefIds: ['evidence_568c5052'], skippedChecks: [],
+        },
+      },
+    });
+    complete(reviewed, '评审意见：缺日期');
+    expect(receiptOf()).toMatchObject({ kind: 'met', degraded: true, degradedReason: '评审意见：缺日期', verificationCard: { status: 'passed' } });
+    expect(JSON.stringify(persisted)).not.toMatch(/npm test|exited|missing-tool|ENOENT|evidence_|Command exited/);
+  });
+
+  it('子代理的闸判定与终态不算这一轮的：回执只认主线的校验状态，子代理的终态不写回执', async () => {
+    const persisted: Message[] = [];
+    const emitted: AgentEvent[] = [];
+    const journal = new GoalNoticeJournal({
+      goal: GOAL, visible: true, resumed: false, resumedElapsedMs: undefined,
+      messages: [userRow('u-1', GOAL, T0)],
+      persist: async (message) => { persisted.push(message); },
+      emit: (event) => { emitted.push(event); },
+    });
+    await journal.open(GOAL);
+    const card = (status: 'passed' | 'not_run') => ({
+      status, summary: 'summary', counts: { passed: 0, failed: 0, notRun: 0, total: 0 },
+      requiredStatus: status, commands: [], evidenceRefIds: [], skippedChecks: [],
+    });
+    journal.observe({ type: 'goal_gate', data: { gate: 1, pass: true, verificationCard: card('passed'), parentToolUseId: 'tc-sub' } });
+    journal.observe({ type: 'goal_complete', data: { status: 'met', turns: 1, tokensUsed: 1, parentToolUseId: 'tc-sub' } });
+    expect(persisted.map((message) => message.id)).toEqual(['goal-start:u-1']);
+    journal.observe({ type: 'goal_gate', data: { gate: 1, pass: false, verificationCard: card('not_run') } });
+    journal.observe({ type: 'goal_complete', data: { status: 'met', turns: 2, tokensUsed: 30 } });
+    await journal.settle();
+
+    expect(persisted.map((message) => message.id)).toEqual(['goal-start:u-1', 'goal-end:u-1']);
+    expect(persisted[1].metadata?.goalNotice).toMatchObject({ kind: 'met', turns: 2, tokensUsed: 30, verificationCard: { status: 'not_run' } });
+    expect(emitted.filter((event) => event.type === 'message').map((event) => (event.data as Message).id)).toEqual(['goal-end:u-1']);
   });
 
   it('恢复续跑：不重复写开始卡，只补回执', async () => {

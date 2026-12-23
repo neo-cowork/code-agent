@@ -344,6 +344,7 @@ export interface InputRedirectReceiptMetadata {
  * /goal 生命周期卡片（`role:'system'`，正文恒空）：开启目标 / 目标完成 / 目标中止。
  * 只供界面展示：正文为空，搜索与文本导出带不出内部结构；模型历史按本键整行排除。
  * 中止只存稳定原因码，文案在渲染时按当前界面语言取——存译文会把语言钉死。
+ * 回执只存状态和显示字段：校验摘要、命令、进程输出和 evidence id 都不落库。
  */
 export interface GoalNoticeMetadata {
   kind: 'start' | 'met' | 'aborted';
@@ -358,8 +359,8 @@ export interface GoalNoticeMetadata {
   /** 到限放行：完成但验证未全过，显示安静降级标识。 */
   degraded?: boolean;
   degradedReason?: string;
-  /** 最近一次闸判定汇总出的校验结果。 */
-  verificationCard?: GoalGateVerificationCard;
+  /** 最近一次闸判定的校验结果。新回执只存 `status`；旧载荷可能带整张卡，渲染时也只看 `status`。 */
+  verificationCard?: Partial<GoalGateVerificationCard>;
 }
 
 /**

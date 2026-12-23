@@ -88,11 +88,12 @@ export interface ArtifactStandingRefreshHandle {
 
 interface Props {
   filePath: string;
+  groupingSourceSessionId?: string;
   reloadNonce?: number;
   onUpdated?: () => void;
 }
 
-export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle, Props>(({ filePath, reloadNonce: externalReload, onUpdated }, ref) => {
+export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle, Props>(({ filePath, groupingSourceSessionId, reloadNonce: externalReload, onUpdated }, ref) => {
   const { t, language } = useI18n();
   const pv = t.previewWorkspace.preview;
   const [standingRefresh, setStandingRefresh] = useState<StandingRefreshJobView | undefined>(undefined);
@@ -139,21 +140,27 @@ export const ArtifactStandingRefresh = forwardRef<ArtifactStandingRefreshHandle,
     setSaving(true);
     setSaveError(null);
     try {
-      const input = buildStandingRefreshJobInput(
-        { path: filePath, instruction: trimmed, cadence: cadence ?? parseCadence(standingRefresh?.cadence) },
-        workingDirectoryOf(filePath),
-      );
+      const jobId = standingRefresh?.jobId;
+      const creationSourceId = jobId ? undefined : groupingSourceSessionId;
       if (/\.html?$/i.test(filePath)) {
-        await cronClient.saveArtifactRefresh({ filePath, jobId: standingRefresh?.jobId, instruction: trimmed, cadence, language });
-      } else if (standingRefresh?.jobId) {
-        // 未另选节奏（非预设调度）：不带 scheduleType/schedule，host 浅合并保留现调度
-        const updated = await cronClient.updateJob(
-          standingRefresh.jobId,
-          cadence === undefined ? withoutSchedule(input) : input,
-        );
-        if (!updated) throw new Error('Standing refresh job was not found');
+        await cronClient.saveArtifactRefresh({
+          filePath, jobId, instruction: trimmed, cadence, language,
+          ...(creationSourceId ? { groupingSourceSessionId: creationSourceId } : {}),
+        });
       } else {
-        await cronClient.createJob(input);
+        const input = buildStandingRefreshJobInput(
+          { path: filePath, instruction: trimmed, cadence: cadence ?? parseCadence(standingRefresh?.cadence) },
+          workingDirectoryOf(filePath),
+          undefined,
+          creationSourceId,
+        );
+        if (jobId) {
+          // 未另选节奏（非预设调度）：不带 scheduleType/schedule，host 浅合并保留现调度
+          const updated = await cronClient.updateJob(jobId, cadence === undefined ? withoutSchedule(input) : input);
+          if (!updated) throw new Error('Standing refresh job was not found');
+        } else {
+          await cronClient.createJob(input);
+        }
       }
       setDialogOpen(false);
       setReloadNonce((nonce) => nonce + 1);

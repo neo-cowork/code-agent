@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { getConfigService } from '../core/configService';
 import { createLogger } from '../infra/logger';
-import { ZHIPU_VISION_MODEL, VISION_IMAGE } from '../../../shared/constants';
+import { ROUTED_VISION_MAX_TOKENS, ZHIPU_VISION_MODEL, VISION_IMAGE } from '../../../shared/constants';
 import { resolveSessionDefaultModelConfig } from '../core/sessionDefaults';
 import { ModelRouter } from '../../model/modelRouter';
 import type { ModelConfig, ModelProvider } from '../../../shared/contract/model';
@@ -377,7 +377,7 @@ export async function analyzeImageWithVisionDetailed(args: {
             : router.inferenceWithVision(
               [{ role: 'user', content: args.prompt }],
               [{ data: prepared.base64, mediaType: 'image/png' }],
-              { ...cfg, maxTokens: Math.min(cfg.maxTokens || 2048, 2048) },
+              { ...cfg, maxTokens: Math.min(cfg.maxTokens || ROUTED_VISION_MAX_TOKENS, ROUTED_VISION_MAX_TOKENS) },
             ),
           new Promise<never>((_, reject) => {
             timeoutController.signal.addEventListener('abort', () => {

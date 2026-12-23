@@ -1,6 +1,8 @@
 import type { PermissionRequest } from '../../shared/contract';
 import type { PendingApprovalKind, ToolApprovalPayload } from '../../shared/contract/pendingApproval';
 import { PARKED_APPROVAL_PREVIEW_MAX_CHARS } from '../../shared/constants/pendingApproval';
+import { connectorWriteTargetSummary } from '../../shared/i18n/approvalPreview';
+import { getHostUiLocale } from '../config/hostUiLocale';
 import { pickApprovalOrigin } from '../permissions/approvalOriginFields';
 import { redactCommandSecrets } from '../security/secretRedaction';
 import type { InsertPendingApprovalInput } from '../services/core/repositories/PendingApprovalRepository';
@@ -23,7 +25,9 @@ export function hasBackgroundRunIdentity(request: PermissionRequest): boolean {
  * 不走 guardSensitiveText 的路径/邮箱掩码——路径与命令本体正是「这步要干什么」要给用户看的信息。
  */
 export function buildParkedArgsPreview(request: PermissionRequest): string | undefined {
-  const parts = [
+  const writeTarget = request.details?.connectorWriteTarget;
+  // 在线文档写入：host 解析出的文件 / 工作表 / 单元格 / 值就是全部要点，原始 url 等参数不再重复拼。
+  const parts = writeTarget ? [connectorWriteTargetSummary(writeTarget, getHostUiLocale())] : [
     request.details?.command,
     terminalApprovalPreviewText(request.tool, request.details?.preview),
     request.details?.path,

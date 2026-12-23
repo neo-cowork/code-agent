@@ -121,6 +121,8 @@ export class AgentLoop {
       logger.info(`[AgentLoop] scaffold-profile-active tier=${scaffoldProfile.tier} model=${config.modelConfig.model}`);
     }
     const resolvedSessionId = config.sessionId || `session-${Date.now()}`;
+    // Stable identity for legacy entries that have not adopted RunRegistry.
+    const runId = config.runId || `run-${generateMessageId()}`;
     const cachePromptSample: CachePromptSampleHolder = {};
     // /goal 开始卡与回执在这里落库：所有入口（桌面 / CLI / 通道）共用这一处事件出口。
     // 隐藏轮、无人值守轮、委派轮没有用户看得见的开启话，不落卡。
@@ -188,9 +190,7 @@ export class AgentLoop {
       projectConfigDirectory: config.projectConfigDirectory ?? config.workingDirectory,
       workspaceScope: config.workspaceScope,
       isDefaultWorkingDirectory: config.isDefaultWorkingDirectory ?? true,
-      // Every loop needs a stable execution identity even on legacy desktop
-      // entry points that have not adopted RunRegistry yet.
-      runId: config.runId || `run-${generateMessageId()}`,
+      runId,
       runTraceContext: config.runTraceContext,
       sessionId: resolvedSessionId,
       projectId: config.projectId,

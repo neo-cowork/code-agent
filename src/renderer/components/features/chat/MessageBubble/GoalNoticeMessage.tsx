@@ -3,6 +3,7 @@
 // ============================================================================
 // 渲染宿主落库的目标卡片行（metadata.goalNotice）：开启目标 / 目标已完成 / 目标已中止。
 // 卡片内容随消息的 metadata 传来，这里按 kind 出不同样式（参考 SkillStatusMessage）。
+// 旧版本写在正文里的回执由投影先读成同一个 metadata，这里不认识第二种形状。
 // ============================================================================
 
 import React, { useCallback } from 'react';
@@ -60,12 +61,10 @@ function MetaLine({ notice }: { notice: GoalNoticePayload }) {
 
 function VerificationCardLine({ notice }: { notice: GoalNoticePayload }) {
   const { t } = useI18n();
-  const card = notice.verificationCard;
-  if (!card) return null;
-
-  const { Icon, tone, message } = card.status === 'passed'
+  const status = notice.verificationCard?.status;
+  const { Icon, tone, message } = status === 'passed'
     ? { Icon: ShieldCheck, tone: 'text-badge-success/90', message: t.goalNotice.checkPassed }
-    : card.status === 'failed'
+    : status === 'failed'
       ? { Icon: ShieldAlert, tone: 'text-badge-danger/90', message: t.goalNotice.checkFailed }
       : { Icon: Shield, tone: 'text-zinc-400', message: t.goalNotice.checkNotRun };
   return (

@@ -113,6 +113,12 @@ export const CUA_SCROLL_CHECK = {
   LOOK_TIMEOUT_MS: 3_000,
 } as const;
 
+/** Short, independent deadlines for the read-only coordinate-click checks. */
+export const CUA_POINT_CLICK_CHECK = {
+  LIST_TIMEOUT_MS: 750,
+  ZOOM_TIMEOUT_MS: 1_500,
+} as const;
+
 /** DAG 调度器配置 */
 export const DAG_SCHEDULER = {
   /** 默认超时 */
