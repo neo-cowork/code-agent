@@ -1,7 +1,7 @@
 import React from 'react';
 import type { ExpertHomeLinks } from '@shared/contract/expertThread';
 import { IPC_DOMAINS } from '@shared/ipc';
-import { invokeDomain } from '../../../services/ipcService';
+import ipcService from '../../../services/ipcService';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { Button } from '../../primitives/Button';
@@ -17,7 +17,7 @@ export const ExpertHomeBar = React.memo(function ExpertHomeBar({ sessionId }: { 
   React.useEffect(() => subscribeComposerDraftChanges(refresh), []);
   React.useEffect(() => {
     let active = true;
-    void invokeDomain<ExpertHomeLinks>(IPC_DOMAINS.SESSION, 'expertHomeLinks', { sessionId })
+    void ipcService.invokeDomain<ExpertHomeLinks>(IPC_DOMAINS.SESSION, 'expertHomeLinks', { sessionId })
       .then(value => { if (active) setLinks(value); })
       .catch(() => { if (active) setLinks(undefined); });
     return () => { active = false; };
