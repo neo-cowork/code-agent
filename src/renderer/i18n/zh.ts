@@ -41,6 +41,7 @@ import { capabilityHubZh } from './capabilityHub';
 import { neoTopicsZh } from './neoTopics';
 import { designToolbarZh } from './designToolbar';
 import { projectSpaceZh } from './projectSpace';
+import { worktreeZh } from './worktree';
 import { inAppValidationZh } from './inAppValidation';
 import { localOpsZh } from './localOps';
 import { onboardingZh } from './onboarding';
@@ -73,6 +74,7 @@ export const zh = {
   ...capabilityHubZh,
   ...neoTopicsZh,
   ...projectSpaceZh,
+  ...worktreeZh,
   ...inAppValidationZh,
   ...localOpsZh,
   ...onboardingZh,

@@ -3,6 +3,7 @@
 // ============================================================================
 
 import type { Message } from '../../shared/contract';
+import type { WorkspaceScope } from '../../shared/contract/project';
 import type { HookActivitySource, HookActivityType, HookFailure } from '../../shared/contract/agent';
 import type {
   HookEvent,
@@ -52,6 +53,8 @@ const logger = createLogger('HookManager');
 export interface HookManagerConfig {
   /** Working directory for loading configs */
   workingDirectory: string;
+  /** Multi-source WorkspaceScope for scanning trusted additional roots (e.g., AGENTS.md) */
+  workspaceScope?: WorkspaceScope;
   /** Merge strategy for hooks from multiple sources */
   mergeStrategy?: MergeStrategy;
   /** AI completion function for prompt hooks */
@@ -392,6 +395,7 @@ export class HookManager {
       sessionId,
       timestamp: Date.now(),
       workingDirectory: this.config.workingDirectory,
+      workspaceScope: this.config.workspaceScope,
     };
 
     // 执行用户配置的钩子
@@ -401,6 +405,7 @@ export class HookManager {
     const builtinContext: BuiltinHookContext = {
       sessionId,
       workingDirectory: this.config.workingDirectory,
+      workspaceScope: this.config.workspaceScope,
     };
 
     const builtinResults = await getBuiltinHookExecutor().executeForEvent(

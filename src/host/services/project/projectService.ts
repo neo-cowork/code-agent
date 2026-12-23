@@ -36,6 +36,7 @@ import {
   type ProjectDetail,
   type ProjectGoal,
   type ProjectGoalStatus,
+  type ProjectMemoryPolicy,
   type ProjectRoleLink,
   type ProjectSource,
   type ProjectSourceInput,
@@ -765,6 +766,7 @@ export class ProjectService {
         ...current,
         name: input.name.trim(),
         description: input.description?.trim() || undefined,
+        memoryPolicy: input.memoryPolicy ?? current.memoryPolicy ?? 'default',
         workspacePath: primary.canonicalPath,
         workspaceKey: getProjectKey(primary.canonicalPath),
         updatedAt: now,
@@ -824,6 +826,19 @@ export class ProjectService {
     if (!repo.getProject(projectId)) return undefined;
     repo.setProjectDescription(projectId, description?.trim() || null, now);
     return repo.getProject(projectId);
+  }
+
+  setProjectMemoryPolicy(projectId: string, memoryPolicy: ProjectMemoryPolicy, now: number): Project | undefined {
+    if (projectId === UNSORTED_PROJECT_ID) return undefined;
+    const repo = this.repo();
+    if (!repo.getProject(projectId)) return undefined;
+    repo.setProjectMemoryPolicy(projectId, memoryPolicy, now);
+    return repo.getProject(projectId);
+  }
+
+  getProjectMemoryPolicy(projectId: string | null | undefined): ProjectMemoryPolicy {
+    if (!projectId || projectId === UNSORTED_PROJECT_ID) return 'default';
+    return this.repo().getProject(projectId)?.memoryPolicy ?? 'default';
   }
 
   setProjectStatus(projectId: string, status: ProjectStatus, now: number): Project | undefined {

@@ -77,7 +77,7 @@ export interface SessionCreateOptions {
 	  projectId?: string;
 	  readOnly?: boolean;
   retryOfSessionId?: string;
-  userId?: string | null; memoryMode?: Session['memoryMode'];
+  userId?: string | null; memoryMode?: Session['memoryMode']; executionMode?: Session['executionMode'];
 }
 
 export interface SessionListOptions {
@@ -217,7 +217,7 @@ export class SessionManager implements Disposable {
 	      parentSessionId: options.parentSessionId,
       sourceRunId: options.sourceRunId,
       engine: normalizeAgentEngineSession(options.engine),
-      memoryMode: options.memoryMode ?? 'auto',
+      memoryMode: options.memoryMode ?? 'auto', executionMode: options.executionMode === 'worktree' ? 'worktree' : 'local',
       suppressedMemoryEntryIds: [],
       readOnly: options.readOnly,
       retryOfSessionId: options.retryOfSessionId,

@@ -32,6 +32,7 @@ import {
 import { bindBrowserPoolReleaseHook } from '../../services/infra/browserPool';
 import { bindFileOwnershipReleaseHook } from '../../services/infra/fileOwnershipRegistry';
 import { createLogger } from '../../services/infra/logger';
+import { getWorkspaceWorktreeService } from '../../services/worktree/workspaceWorktreeService';
 import { withRunTraceContext } from '../../telemetry/runTraceContext';
 import {
   getAgentMaxBudget,
@@ -330,6 +331,7 @@ async function executeParallelAgents(
       engine: getSubagentEngine(agent.role),
       maxBudget: agent.maxBudget,
       ownedPaths: agent.ownedPaths,
+      readonly: isReadonly,
     };
   });
 
@@ -387,6 +389,7 @@ async function executeParallelAgents(
       if (!config) throw new Error(TEAM_CHECK_GRAPH_INVALID);
       task.systemPrompt = String(getAgentPrompt(config));
       task.tools = task.check?.kind === 'author' ? task.tools.filter(t => t === 'Read') : [];
+      task.readonly = true;
       toolReadonlyRoleNames.add(task.role.toLowerCase());
       task.maxBudget = Math.min(TEAM_CHECK_MEMBER_USD, task.maxBudget ?? Infinity, getAgentMaxBudget(config) ?? Infinity);
     }
@@ -453,6 +456,22 @@ async function executeParallelAgents(
       },
       scope: runScope,
       durableController,
+      onMemberWorktreeCreated: async (event) => {
+        try {
+          await getWorkspaceWorktreeService().registerExistingMemberWorktree({
+            sessionId: runScope.sessionId,
+            ownerMemberId: event.taskId,
+            worktreePath: event.worktreePath,
+            branchName: event.worktreeBranch,
+            parentWorktreePath: event.parentWorktreePath,
+          });
+        } catch (err) {
+          logger.debug('Failed to register member worktree', {
+            taskId: event.taskId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      },
     });
   } catch (error) {
     coordinatorRegistry.finalize(runScope, 'failed');

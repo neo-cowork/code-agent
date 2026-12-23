@@ -160,7 +160,7 @@ export function buildDynamicPromptCacheKey(
 ): string {
   return [
     ctx.runtime.sessionId,
-    ctx.runtime.agentId || '', ctx.runtime.memoryMode ?? 'auto',
+    ctx.runtime.agentId || '', ctx.runtime.memoryMode ?? 'auto', ctx.runtime.projectMemoryPolicy ?? 'default',
     ctx.runtime.systemPrompt || '',
     ctx.runtime.workingDirectory || '',
     String(ctx.runtime.isDefaultWorkingDirectory),
@@ -473,10 +473,7 @@ ${deferredToolsSummary}
   // 但在文件未变化时可被 provider 前缀缓存；以下 advisory 块按当前轮
   // userQuery 计算，随轮进出——继续在同一 working string 上追加以保留原有的
   // 预算/丢弃/trace 语义，最后 slice 出 turnContext 放进动态尾巴。
-  const memoryContextEnabled =
-    !artifactRepairMode
-    && !shouldInjectArtifactBrief
-    && ctx.runtime.memoryMode !== 'off';
+  const memoryContextEnabled = !artifactRepairMode && !shouldInjectArtifactBrief && ctx.runtime.memoryMode !== 'off' && ctx.runtime.projectMemoryPolicy !== 'space_only';
 
   // 注入轻量记忆索引（File-as-Memory）。索引是 MemoryRead 的常驻目录，放进
   // 稳定前缀以复用 provider prompt cache，不再按单轮查询猜测是否需要。
@@ -582,7 +579,7 @@ ${deferredToolsSummary}
   }
 
   // 注入 Session Metadata（使用频率/行为模式，借鉴 ChatGPT Layer 2）
-  if (!artifactRepairMode && !shouldInjectArtifactBrief && ctx.runtime.memoryMode !== 'off') {
+  if (memoryContextEnabled) {
     systemPrompt = appendPromptBlockWithinBudget(
       systemPrompt,
       await buildSessionMetadataBlock(),
@@ -598,7 +595,7 @@ ${deferredToolsSummary}
 
   // GAP-005: 注入 failure journal（跨会话失败模式，避免重复踩坑）。
   // journal 由 learningPipeline 在 session 结束时自动沉淀；为空时不注入。
-  if (!artifactRepairMode && !shouldInjectArtifactBrief && ctx.runtime.memoryMode !== 'off') {
+  if (memoryContextEnabled) {
     const failureJournalBlock = await buildFailureJournalBlock();
     if (failureJournalBlock) {
       const beforeFailureJournal = systemPrompt;

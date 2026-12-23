@@ -19,6 +19,7 @@ interface TerminalSnapshot {
   cols: number;
   rows: number;
   alive: boolean;
+  cwd?: string;
 }
 
 // xterm 不吃 CSS 变量，只吃具体色值；从主题变量现取（Neo 有浅色主题，写死黑底会打架）。
@@ -43,6 +44,9 @@ export const TerminalPanel: React.FC = () => {
   const workingDirectoryRef = useRef(workingDirectory);
   workingDirectoryRef.current = workingDirectory;
   const [openedSessionId, setOpenedSessionId] = useState<string | null>(null);
+  const [openedCwd, setOpenedCwd] = useState<string | null>(null);
+  const [rebindVersion, setRebindVersion] = useState(0);
+  const rebindRequestedRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   const openTerminal = useCallback(() => {
@@ -51,11 +55,19 @@ export const TerminalPanel: React.FC = () => {
     setOpenedSessionId(currentSessionId);
   }, [currentSessionId]);
 
+  const handleRebindCwd = useCallback(() => {
+    if (!openedSessionId || !workingDirectory) return;
+    setError(null);
+    rebindRequestedRef.current = true;
+    setRebindVersion((v) => v + 1);
+  }, [openedSessionId, workingDirectory]);
+
   // 切会话 = 切实例：先卸掉上一个会话的 xterm（别把两个会话的输出串在一块）。
   // 打开终端 tab 即自动起终端（2026-08-04 产品负责人：不需要多点一下）——
   // 下游 'open' IPC 本身是「有活着的 PTY 就接管、没有就新建」，无需先探快照再让用户手点。
   useEffect(() => {
     setOpenedSessionId(currentSessionId);
+    setOpenedCwd(null);
   }, [currentSessionId]);
 
   useEffect(() => {
@@ -93,14 +105,18 @@ export const TerminalPanel: React.FC = () => {
     });
 
     void (async () => {
+      const shouldRebind = rebindRequestedRef.current;
+      rebindRequestedRef.current = false;
       try {
         const snapshot = await invokeDomain<TerminalSnapshot>(IPC_DOMAINS.TERMINAL, 'open', {
           sessionId: openedSessionId,
           cwd: workingDirectoryRef.current ?? undefined,
           cols: term.cols,
           rows: term.rows,
+          ...(shouldRebind ? { rebindOnCwdChange: true } : {}),
         });
         if (disposed) return;
+        setOpenedCwd(snapshot?.cwd ?? workingDirectoryRef.current ?? null);
         if (snapshot?.data) term.write(snapshot.data);
       } catch (err) {
         if (!disposed) setError(err instanceof Error ? err.message : String(err));
@@ -136,7 +152,7 @@ export const TerminalPanel: React.FC = () => {
       term.dispose();
       // 只卸 UI，不 close PTY：切走再切回来要能看到期间跑完的输出。
     };
-  }, [openedSessionId]);
+  }, [openedSessionId, rebindVersion]);
 
   if (!openedSessionId) {
     return (
@@ -153,8 +169,23 @@ export const TerminalPanel: React.FC = () => {
     );
   }
 
+  const cwdMismatch = Boolean(
+    workingDirectory && openedCwd && workingDirectory.trim() !== openedCwd.trim(),
+  );
+
   return (
     <div data-testid="workbench-terminal-live" className="flex h-full min-h-0 flex-col">
+      {cwdMismatch && (
+        <div
+          data-testid="workbench-terminal-rebind-bar"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-800/70 bg-zinc-900/70 px-3 py-1.5 text-[11px] text-zinc-400"
+        >
+          <span className="truncate">{copy.cwdChangedHint}</span>
+          <Button size="sm" variant="secondary" onClick={handleRebindCwd} data-testid="workbench-terminal-rebind-btn">
+            {copy.rebindCwdAction}
+          </Button>
+        </div>
+      )}
       {error && <div className="px-3 py-1.5 text-[11px] text-badge-danger">{error}</div>}
       <div ref={hostRef} className="min-h-0 flex-1 overflow-hidden px-2 py-1" />
     </div>
