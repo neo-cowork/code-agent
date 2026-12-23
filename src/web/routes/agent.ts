@@ -15,7 +15,7 @@ import type {
   WorkbenchMessageMetadata,
 } from '../../shared/contract/conversationEnvelope';
 import { AGENT_ENGINE_LABELS, normalizeAgentEngineSession } from '../../shared/contract/agentEngine';
-import { readPersistedExpertThread } from '../../shared/contract/expertThread';
+import { readPersistedExpertIdentity } from '../../shared/contract/expertThread';
 import { CLIENT_INSTANCE_ID_HEADER } from '../../shared/ipc/clientInstance';
 import { broadcastSSE } from '../helpers/sse';
 import { agentRunSseLimiter, extractRequestToken } from '../helpers/sseConnectionLimit';
@@ -1358,7 +1358,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         ? body.context.preferredAgentId.trim() || undefined
         : undefined;
       const preferredAgentId = explicitPreferredAgentId
-        ?? readPersistedExpertThread(getDatabase().getSession(sessionId)?.metadata)?.roleId;
+        ?? readPersistedExpertIdentity(getDatabase().getSession(sessionId)?.metadata)?.roleId;
       if (preferredAgentId) {
         const { resolveExplicitAgentOverride } = await import('../../host/agent/explicitAgentOverride');
         const { buildRoutingResolvedEventData } = await import('../../host/agent/routingResolvedEvent');

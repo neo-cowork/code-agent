@@ -97,6 +97,7 @@ import { generateMessageId } from '@shared/utils/id';
 import type { RewindConversationResult } from '@shared/contract/sessionRewind';
 import type { TurnCheckoutResult } from '@shared/contract/turnCheckout';
 import type { ConversationEnvelope, ConversationEnvelopeContext } from '@shared/contract/conversationEnvelope';
+import { ExpertHomeBar } from './features/expert/ExpertHomeBar';
 import { useI18n } from '../hooks/useI18n';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../services/ipcService';
@@ -946,6 +947,8 @@ export const ChatView: React.FC = () => {
 
         <RoleFirstWakeThreadBanner suppressWakeProposals={isEmptySessionWelcomeVisible} />
 
+        {currentSessionId && currentSession?.metadata?.expertThread && !viewingMemberId
+          ? <ExpertHomeBar key={currentSessionId} sessionId={currentSessionId} /> : null}
         {/* Messages - Turn-based trace view（查看某位成员时整块换成他的对话）
             负 margin 把主栏让出的滚动条窄带要回：Virtuoso 滚动条摆进窄带，
             内容盒回到与 composer/横幅相同的内轨；配合 global.css 对该 scroller 的
