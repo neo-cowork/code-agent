@@ -22,6 +22,7 @@ import { notificationService } from '../../../../src/host/services/infra/notific
 import { resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
 import { TaskManager } from '../../../../src/host/task/TaskManager';
 import { getToolResolver } from '../../../../src/host/tools/dispatch/toolResolver';
+import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
 import type { AgentEvent, Message, ToolResult } from '../../../../src/shared/contract';
 import { appleEventsDeniedError } from './envAssistConnectorPath';
 
@@ -161,6 +162,7 @@ describe('a refused Reminders access across the runs of one session', () => {
       .mockResolvedValueOnce(call('member-script', 'Bash', { command: script, description: 'Add the reminder' }))
       .mockResolvedValue(text('The reminder was not created because Reminders is off for Neo.'));
     const request = vi.fn(async () => false);
+    const executed = vi.spyOn(ToolExecutor.prototype, 'execute');
     await new SubagentExecutor().execute({
       prompt: 'Add the reminder with an osascript command.',
       config: { name: 'helper', systemPrompt: 'You are a terse worker.', availableTools: ['Bash'], maxIterations: 4, maxExecutionTimeMs: 30_000 },
@@ -170,7 +172,11 @@ describe('a refused Reminders access across the runs of one session', () => {
         abortSignal: new AbortController().signal,
       },
     });
-    return request;
+    expect(executed).toHaveBeenCalledOnce();
+    await expect(executed.mock.results[0].value).resolves.toMatchObject({
+      success: false, metadata: { code: 'CONNECTOR_SCRIPT_BLOCKED', connectorTarget: 'reminders' },
+    });
+    expect(request).not.toHaveBeenCalled();
   }
 
   function expectOneCard() {
@@ -191,8 +197,7 @@ describe('a refused Reminders access across the runs of one session', () => {
     expect(requestedTools(), 'no card with the script').toEqual(['reminders_create']);
     expectOneCard();
 
-    const request = await scriptInSubagent();
-    expect(request).not.toHaveBeenCalled();
+    await scriptInSubagent();
     expect(modelSaw()).toMatch(/permission card has already been shown.*Do not try another route/i);
     expectOneCard();
   });
