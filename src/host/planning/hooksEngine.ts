@@ -113,17 +113,19 @@ export class HooksEngine {
   /**
    * Pre-Tool Use Hook
    */
-  async preToolUse(context: HookContext): Promise<AggregatedHookResult> {
+  get hasBridge(): boolean { return this.onBridgeEvent !== undefined; }
+
+  async preToolUse(context: HookContext, sessionOwnsUserHooks = false): Promise<AggregatedHookResult> {
     if (!this.hooksConfig.preToolUse) {
       return { shouldContinue: true, decisions: [], observerErrors: [] };
     }
-    return this.runHooksForPoint('pre_tool_use', context);
+    return this.runHooksForPoint('pre_tool_use', context, sessionOwnsUserHooks);
   }
 
   /**
    * Post-Tool Use Hook
    */
-  async postToolUse(context: HookContext): Promise<AggregatedHookResult> {
+  async postToolUse(context: HookContext, sessionOwnsUserHooks = false): Promise<AggregatedHookResult> {
     if (!this.hooksConfig.postToolUse) {
       return { shouldContinue: true, decisions: [], observerErrors: [] };
     }
@@ -137,7 +139,7 @@ export class HooksEngine {
       });
     }
 
-    return this.runHooksForPoint('post_tool_use', context);
+    return this.runHooksForPoint('post_tool_use', context, sessionOwnsUserHooks);
   }
 
   /**
@@ -178,7 +180,8 @@ export class HooksEngine {
    */
   private async runHooksForPoint(
     point: HookPoint,
-    context: HookContext
+    context: HookContext,
+    sessionOwnsUserHooks = false,
   ): Promise<AggregatedHookResult> {
     const result: AggregatedHookResult = {
       shouldContinue: true,
@@ -286,7 +289,7 @@ export class HooksEngine {
     }
 
     // Fire-and-forget bridge to user hook system
-    if (this.onBridgeEvent) {
+    if (this.onBridgeEvent && !sessionOwnsUserHooks) {
       try {
         this.onBridgeEvent(point, enrichedContext);
       } catch {
