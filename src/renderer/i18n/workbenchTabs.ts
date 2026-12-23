@@ -60,6 +60,7 @@ export const workbenchTabsZh = {
     overviewRunInterrupt: '中断',
     // 概览四模块（2026-08-04 拍板二/三）：细进度线三态 + 步骤计数 + 人话结局
     overviewRunStepProgress: '第 {current} 步 / 共 {total} 步',
+    overviewRunStepsPartial: '已完成 {completed}/{total} 步',
     overviewRunStepsDone: { one: '已完成 · 共 {total} 步', other: '已完成 · 共 {total} 步' },
     overviewRunWaitingApproval: WAITING_ON_USER_LABELS.zh.approval,
     overviewRunOutcomeCancelled: outcomeWordsZh.outcomeWords['cancelled-by-user'].timeline.label,
@@ -278,6 +279,7 @@ export const workbenchTabsEn: typeof workbenchTabsZh = {
     overviewRunElapsedLabel: 'Elapsed',
     overviewRunInterrupt: 'Interrupt',
     overviewRunStepProgress: 'Step {current} of {total}',
+    overviewRunStepsPartial: '{completed}/{total} steps done',
     overviewRunStepsDone: { one: 'Done · {total} step', other: 'Done · {total} steps' },
     overviewRunWaitingApproval: WAITING_ON_USER_LABELS.en.approval,
     overviewRunOutcomeCancelled: outcomeWordsEn.outcomeWords['cancelled-by-user'].timeline.label,

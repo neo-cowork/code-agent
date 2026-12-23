@@ -6,6 +6,7 @@ import type { AgentRunOptions } from '../research/types';
 import { getPermissionModeManager } from '../permissions/modes';
 import { wrapWithTurnSystemContext } from './turnScaffold';
 import { buildCapabilityCandidateNotice } from './capabilityCandidateNotice';
+import { buildDesktopStopNotice } from '../session/desktopStopNote';
 import { CHANNEL_REPLY_STYLE_INSTRUCTION } from '../channels/channelReplyBrevity';
 import { isFeishuForwardDiscussion } from '../channels/feishu/feishuInboundContext';
 import { FEISHU_FORWARD_REPLY_STYLE } from '../channels/feishu/feishuForwardReply';
@@ -31,6 +32,10 @@ export function applyTurnSystemContext(
   const capabilityNotice = buildCapabilityCandidateNotice(sessionId);
   if (capabilityNotice) {
     turnSystemContext.push(capabilityNotice);
+  }
+  const desktopStopNotice = buildDesktopStopNotice(sessionId, { text: options?.displayContent ?? content });
+  if (desktopStopNotice) {
+    turnSystemContext.push(desktopStopNotice);
   }
   // 标签字面量收在 turnScaffold 里：轮首的分类器要按同一份定义把用户原话拆回来
   // （见该文件顶注的 skill 别名劫持实录）。

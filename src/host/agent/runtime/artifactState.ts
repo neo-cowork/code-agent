@@ -240,7 +240,9 @@ export class ArtifactState {
   ): void {
     this._lastDeliverableCheck = { result, checkedAtMs };
     const kinds = unrecoveredMissing?.length
-      ? [...new Set(unrecoveredMissing.map((item) => item.kind))]
+      ? [...new Set(unrecoveredMissing.map((item) => (
+        item.kind === 'unexecuted_delegation' ? 'none_produced' : item.kind
+      )))]
       : undefined;
     this._pendingDeliverableFailure = kinds ? { kinds, checkedAtMs } : undefined;
   }

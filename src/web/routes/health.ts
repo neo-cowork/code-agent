@@ -15,6 +15,7 @@ import {
 } from '../helpers/sse';
 import { envelopeWebAgentEvent } from '../helpers/agentStreamCursor';
 import { isCurrentUserAdmin } from '../../host/ipc/adminGuard';
+import { listCuaTakeovers } from '../../host/mcp/cuaTakeoverWindow';
 import { getSessionStateManager } from '../../host/session/sessionStateManager';
 import type {
   BuildInfo,
@@ -126,6 +127,11 @@ export function createHealthRouter(deps: HealthDeps): Router {
     res.setHeader('Cache-Control', 'no-store');
     if (requests.length) deps.logger?.info(`Pending permission resync fetched ${requests.length} request(s)`);
     res.json(requests);
+  });
+
+  router.get('/agent/list-cua-takeovers', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(listCuaTakeovers());
   });
 
   // ── SSE Events ─────────────────────────────────────────────────────

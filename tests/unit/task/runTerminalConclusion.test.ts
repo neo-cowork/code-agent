@@ -984,3 +984,43 @@ describe('foreground Bash checks after removal', () => {
     expect(resolveRunTerminalConclusion(failedShellMessages())).toMatchObject({ status: 'error', detail: 'command_failed' });
   });
 });
+
+describe('a desktop scroll that moved nothing', () => {
+  function runEndingIn(kind: 'scroll' | 'click', errorKind: string, earlierClickFailed = false) {
+    const act = (id: string, mutationKind: string): ToolCall => ({
+      id, name: 'computer_use', arguments: { operation: 'act', stateId: 'cua_1', mutation: { kind: mutationKind } },
+    });
+    const failed = (toolCallId: string, failedKind: string): ToolResult => ({
+      toolCallId, success: false, error: 'not done',
+      metadata: {
+        code: 'CUA_ACTION_FAILED',
+        computerUseActionResultV1: {
+          version: 1,
+          delivery: failedKind === 'provider_error' ? 'rejected' : 'confirmed',
+          overall: 'failed',
+          error: { kind: failedKind, message: 'not done' },
+        },
+      },
+    });
+    return resolveRunTerminalConclusion([
+      userMessage('Who owns the Friday delivery?'),
+      ...(earlierClickFailed ? [assistantMessage('', [act('first', 'click')]), toolMessage([failed('first', 'verification_failed')])] : []),
+      assistantMessage('', [act('last', kind)]),
+      toolMessage([failed('last', errorKind)]),
+      assistantMessage('The whole list fits on screen and has no Friday delivery.'),
+    ]);
+  }
+
+  it('does not void the answer', () => {
+    expect(runEndingIn('scroll', 'scroll_unchanged')).toEqual({ status: 'completed' });
+  });
+
+  it.each([
+    ['a scroll that moved without bringing in the expected text', 'scroll', 'verification_failed', false],
+    ['a refused scroll', 'scroll', 'provider_error', false],
+    ['a failed click', 'click', 'verification_failed', false],
+    ['an earlier failed click', 'scroll', 'scroll_unchanged', true],
+  ] as const)('still fails the run after %s', (_name, kind, errorKind, earlierClickFailed) => {
+    expect(runEndingIn(kind, errorKind, earlierClickFailed)).toMatchObject({ status: 'error', code: 'computer_use_failed' });
+  });
+});

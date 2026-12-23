@@ -33,7 +33,7 @@ import { createRunContext, type RunContext, type RunHandle } from '../host/runti
 import { createRunTraceContext, withRunTraceContext } from '../host/telemetry/runTraceContext';
 import { generateMessageId } from '../shared/utils/id';
 import { formatThrownError } from '../shared/utils/providerError';
-import { readPersistedExpertThread } from '../shared/contract/expertThread';
+import { readPersistedExpertIdentity } from '../shared/contract/expertThread';
 import { resolveConfiguredProvider } from '../host/model/configuredProvider';
 import { normalizeProviderId } from '../shared/constants';
 import { resolveExplicitAgentOverride } from '../host/agent/explicitAgentOverride';
@@ -197,7 +197,7 @@ export class CLIAgent {
     } catch {
       persistedMetadata = undefined;
     }
-    const persistedExpertRoleId = readPersistedExpertThread(persistedMetadata)?.roleId;
+    const persistedExpertRoleId = readPersistedExpertIdentity(persistedMetadata)?.roleId;
     const persistedExpertOverride = !this.config.agentOverride && persistedExpertRoleId
       ? resolveExplicitAgentOverride(persistedExpertRoleId)
       : null;

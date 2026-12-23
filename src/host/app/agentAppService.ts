@@ -1183,6 +1183,14 @@ export class AgentAppServiceImpl implements AgentApplicationService {
     return Promise.all(sessions.map((session) => this.withDurableSessionReplayPayload(session)));
   }
 
+  async resolveExpertHome(request: import('../../shared/contract/expertThread').ExpertHomeRequest) {
+    return getSessionManager().resolveExpertHome(request);
+  }
+
+  async expertHomeLinks(id: string) {
+    return this.sessionLifecycle.expertHomeLinks(id);
+  }
+
   async findExpertThreadSession(roleId: string): Promise<{ sessionId: string | null }> {
     const session = await getSessionManager().findLatestExpertThreadSession(roleId);
     return { sessionId: session?.id ?? null };

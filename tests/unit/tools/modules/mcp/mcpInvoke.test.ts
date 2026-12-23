@@ -193,6 +193,22 @@ describe('mcpInvokeModule (native)', () => {
       expect(result.ok).toBe(true);
     });
 
+    it('tells the desktop driver, and no other server, which run operates the computer', async () => {
+      const client = makeMockClient({ callTool: vi.fn().mockResolvedValue({ success: true, output: 'ok' }) });
+      getMCPClientMock.mockReturnValue(client);
+      const emit = vi.fn();
+      const ctx = makeCtx({ sessionId: 'talk', runId: 'run-1', agentId: 'helper', emit });
+
+      await run({ server: 'cua-driver', tool: 'click', arguments: {} }, ctx);
+      await run(VALID_ARGS, ctx);
+
+      const [desktop, other] = client.callTool.mock.calls.map((call) => call[4]);
+      expect(desktop.cuaTakeover).toMatchObject({ sessionId: 'talk', runId: 'run-1', agentId: 'helper' });
+      desktop.cuaTakeover.emit('cua_takeover', { phase: 'start' });
+      expect(emit).toHaveBeenCalledWith({ type: 'cua_takeover', data: { phase: 'start' } });
+      expect(other).not.toHaveProperty('cuaTakeover');
+    });
+
     // N-MCP-LAZYCONNECT-SIGNAL ②：懒连接等待被 abort 打断时立即回 ABORTED，
     // 不阻塞到连接超时、也不说成「未连接」
     it('lazy connect 等待被 abort 打断：立即回 ABORTED 而非 NOT_INITIALIZED', async () => {

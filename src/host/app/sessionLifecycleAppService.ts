@@ -54,6 +54,20 @@ export class SessionLifecycleAppService {
     getManagedBrowserProviderAdapter().activateConversationResumeState(nextSessionId);
   }
 
+  async expertHomeLinks(id: string) {
+    const tasks = this.deps.getTaskManager();
+    const links = getSessionManager().expertHomeLinks(id, sessionId => {
+      const { status } = tasks.getSessionState(sessionId);
+      return (status !== 'idle' && status !== 'error') || tasks.hasActivePrimaryRun(sessionId)
+        || !!this.deps.hasActiveRun?.(sessionId)
+        || getBackgroundTaskLedger().listTasks({ sessionId }).some(task => !isTerminalTaskStatus(task.status));
+    });
+    for (const side of links.sides) {
+      side.busy ||= !!await this.deps.durableRunReadService?.hasActiveSessionRoot(side.sessionId);
+    }
+    return links;
+  }
+
   async createSession(config?: CreateSessionConfig, permissionModeSource?: 'settings-default'): Promise<Session> {
     if (!this.deps.getConfigService()) throw new Error('Services not initialized');
 

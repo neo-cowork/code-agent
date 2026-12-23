@@ -28,7 +28,7 @@ import { classifyPermissionDelivery } from '../../PermissionDialog/permissionDel
 import { refreshParkedApprovals } from '../../../stores/parkedApprovalStore';
 import { useAppStore } from '../../../stores/appStore';
 import { useSessionStore } from '../../../stores/sessionStore';
-import { goToExpertThread } from '../../../utils/inviteExpert';
+import { goToExpertThread, prepareExpertThread } from '../../../utils/inviteExpert';
 import { resolveAgentErrorCopy, WAKE_CARD_CHECK_ACCOUNT_CATEGORIES } from './AgentErrorCard';
 import { MODEL_OVERRIDE_CHANGE_EVENT, OPEN_MODEL_SWITCHER_EVENT } from '../../StatusBar/ModelSwitcher';
 import { hasCalendarSource } from './roleWakeSources';
@@ -199,9 +199,11 @@ const RoleFirstWakeCardBody: React.FC<RoleFirstWakeCardProps> = ({
     if (busy) return;
     setBusy(true);
     try {
+      const open = await prepareExpertThread(roleId);
+      if (!open) return;
       await consumeFirstWakeSuggestion(roleId, title);
+      await open({ seed: prompt });
       setSnapshot(await getFirstWake(roleId));
-      await goToExpertThread(roleId, { seed: prompt });
     } catch {
       // 保留卡片时允许用户继续消费其它建议；错误也不锁死卡片。
     } finally {
