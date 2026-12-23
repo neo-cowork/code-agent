@@ -5,6 +5,7 @@ import { resolveContextWindow, resolveModelMaxOutputTokens } from '../../../mode
 import { resolveToolResultBudget } from '../../../context/layers/toolResultBudget';
 import { resolveTriggerTokens } from '../../../context/triggerTokens';
 import { withTelemetryRecoveryNoticeForModel } from '../../../../shared/telemetryRecovery';
+import { withMailboxRepliesForModel } from '../../../services/mailboxWaitReply/replyContent';
 import type { ModelMessage } from '../../../agent/loopTypes';
 import { projectToolCallForModel, formatToolCallForHistory, buildMultimodalContent } from '../../../agent/messageHandling/converter';
 import {
@@ -856,12 +857,13 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
   // 不能直接改 ctx.messages：telemetry backfill、renderer、checkpoint 都依赖原话语义。
   const modelFacingUserMessage = ctx.runtime.turn.modelFacingUserMessage;
   // 由运行记录还原的 user 消息正文不带免责声明（界面干净），模型侧在此补回。
+  const history = withMailboxRepliesForModel(ctx.runtime.messages);
   const transcriptMessages = withTelemetryRecoveryNoticeForModel(modelFacingUserMessage
-    ? ctx.runtime.messages.map((message) =>
+    ? history.map((message) =>
         message.id === modelFacingUserMessage.sourceMessageId && message.role === 'user'
           ? { ...message, content: modelFacingUserMessage.content }
           : message)
-    : ctx.runtime.messages);
+    : history);
   const transcriptEntries = ctx.buildContextTranscriptEntries(transcriptMessages);
   const transcriptInterventions = ctx.mapInterventionsToTranscriptEntries(
     effectiveInterventions,
