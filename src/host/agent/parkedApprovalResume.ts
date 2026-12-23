@@ -143,6 +143,9 @@ export function kickSurvivingParkedApprovalResume(
   }
   if (!isSurvivingParkedApprovalCandidate(repo, requestId, now)) return false;
   void resumeSurvivingParkedApproval({ requestId, response, now })
+    .then(outcome => {
+      if (outcome.handled && outcome.status === 'retry') logger.warn('Wake approval awaits ownership', { requestId });
+    })
     .catch((error: unknown) => logger.warn('Parked approval resume failed', {
       requestId,
       error: error instanceof Error ? error.message : String(error),
@@ -166,7 +169,10 @@ export async function resumeSurvivingParkedApproval(input: {
   let row: PendingApprovalRecord | null;
   try {
     row = ports.repo.getById(input.requestId);
-  } catch { return { handled: false }; }
+  } catch {
+    logger.warn('Approval lookup failed', { requestId: input.requestId });
+    return { handled: false };
+  }
   const payload = row?.kind === 'tool_approval' && parseParkedApprovalPayload(row.payloadJson);
   const sessionId = payload && (payload.sessionId ?? payload.argsRef?.sessionId);
   if (sessionId && ports.repo.ledger?.prepare(

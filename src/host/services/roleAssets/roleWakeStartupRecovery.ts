@@ -70,7 +70,10 @@ export function finishWakeExecution(db: BetterSqlite3.Database, id: string | und
 export function hasPendingWake(roleId: string): boolean {
   const db = getDatabase().getDb();
   return !!db?.prepare(`SELECT 1 FROM session_automations WHERE type='role_wake' AND status='running'
-    AND json_valid(config_json) AND json_extract(config_json,'$.roleId')=? LIMIT 1`).get(roleId);
+    AND json_valid(config_json) AND json_extract(config_json,'$.roleId')=?
+    AND json_extract(config_json,'$.trigger') IN ('cadence','event')
+    AND json_extract(config_json,'$.ownerProcess.pid') > 0
+    AND json_extract(config_json,'$.wakeRecovery.startedAt') IS NOT NULL LIMIT 1`).get(roleId);
 }
 
 // Only restored approvals have lost their live timeout. Stop polling as soon

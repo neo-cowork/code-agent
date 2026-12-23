@@ -48,7 +48,7 @@ interface NativeRecoveryApprovalResolution {
 }
 
 export interface NativeRecoveryHostPorts {
-  ownsWakeSession?(sessionId: string): boolean;
+  ownsWakeApproval?(sessionId: string, runId: string): boolean;
   /** Missing means the caller supplied a real recovery executor; production fallbacks must opt out explicitly. */
   continuationExecutor?: 'available' | 'unavailable';
   resolveWorkspace(descriptor: NativeRecoveryDescriptor): Promise<
@@ -143,7 +143,7 @@ export class NativeRecoveryHost {
   }
 
   private async recover(plan: RunRehydrationPlan, now: number, onAutoResumeStart?: () => void) {
-    if (this.ports.ownsWakeSession?.(plan.envelope.sessionId)) {
+    if (this.ports.ownsWakeApproval?.(plan.envelope.sessionId, plan.envelope.runId)) {
       return this.failUnrecoverable(plan, now, 'wake_approval_required');
     }
     const descriptor = plan.checkpoint?.state;

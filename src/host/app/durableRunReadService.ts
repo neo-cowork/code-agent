@@ -194,7 +194,7 @@ export function projectDurableRunToSessionPayload(view: DurableRunView, origin?:
 } {
   if (view.sessionFailedAfterChild) return { status: 'error' };
   // The approval card is the only valid continuation control for an expert wake.
-  const durableResume = wakeIdentity(origin) ? undefined : projectDurableResumeState(view);
+  const durableResume = wakeIdentity(origin) && view.hasActionablePendingInput ? undefined : projectDurableResumeState(view);
   const durableWaitingInput = view.hasActionablePendingInput === true
     || (hasDurableWaitingApprovalRun(view) && durableResume?.mode !== 'continue');
   const parkedChild = isParkedNativeWaitingRun(view) && Boolean(view.parentRunId);

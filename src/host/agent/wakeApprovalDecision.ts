@@ -2,6 +2,7 @@ import type { Database } from 'better-sqlite3';
 import { INTERACTION_TIMEOUTS } from '../../shared/constants';
 import type { PermissionResponse } from '../../shared/contract';
 import { isApprovePermissionResponse } from '../../shared/contract/permission';
+import { NL_RULE_K2_TEXT } from '../../shared/nlRuleRestate';
 import { roleWakeAutomationId } from '../../shared/unattendedRunIdentity';
 import { getConfiguredApplicationRunRegistry } from '../app/applicationRunRegistry';
 import { captureLoopOwnerStamp } from '../loop/loopOwnership';
@@ -51,6 +52,13 @@ function interruptClaim(db: Database, wake: WakeRejoin, error: unknown) {
     WHERE id=? AND status='running' AND json_extract(config_json,'$.wakeClaim.runId')=?`)
     .run(now, roleWakeAutomationId(wake.sessionId), wake.runId);
   finishWakeExecution(db, wake.recovery.executionId, 'failed', now);
+  const registry = getConfiguredApplicationRunRegistry();
+  if (registry?.hasDurableOwner(wake.runId) && registry.getDurableEnvelope(wake.runId)?.status === 'running') {
+    void registry.terminalDurable(wake.runId, {
+      now, status: 'cancelled', reason: 'wake_continuation_failed',
+      event: { type: 'run_cancelled', payload: { sessionId: wake.sessionId }, recordedAt: now },
+    }).catch((cause: unknown) => logger.warn('Wake terminal failed', { runId: wake.runId, cause: String(cause) }));
+  }
 }
 
 export async function decideWakeApproval(
@@ -59,6 +67,7 @@ export async function decideWakeApproval(
   const { repo } = ports;
   const db = repo.ledger;
   const sessions = new SessionRepository(db);
+  const doneByUser = response === 'user_did_it';
   const approved = isApprovePermissionResponse(response);
   function inspect() {
     const row = repo.getById(requestId);
@@ -92,7 +101,7 @@ export async function decideWakeApproval(
   const scope = isNativeRecoveryDescriptor(state) && state.workspace.scope;
   const current = isNativeRecoveryDescriptor(state) && (!scope || await createApplicationNativeRecoveryPorts().resolveWorkspaceScopeVersion?.(scope) === scope.version);
   const valid = current && await isPersistentRole(roleId);
-  assertUnattendedBudgetAvailable();
+  if (approved) assertUnattendedBudgetAvailable();
   const claim = db.transaction(() => {
     const checked = inspect();
     if (!checked?.wake) return checked;
@@ -107,7 +116,7 @@ export async function decideWakeApproval(
     if (!owns(db, runId)) return retry;
     const now = Date.now();
     if (!repo.resolve({ id: requestId, status: approved ? 'approved' : 'rejected',
-      feedback: approved ? 'approved after restart' : 'rejected by user after restart', resolvedAt: now })) return null;
+      feedback: approved ? 'approved after restart' : doneByUser ? 'user did it themselves after restart' : 'rejected by user after restart', resolvedAt: now })) return null;
     // This marker fences even native checkpoints with no approval operation.
     const marker = db.prepare(`UPDATE session_automations SET config_json=json_set(config_json,
       '$.wakeClaim',json(?),'$.ownerProcess',json(?)),updated_at=?
@@ -131,10 +140,12 @@ export async function decideWakeApproval(
       messages, toolCallId, sessionId, runId, workingDirectory: wake.workspacePath,
       preflightFailure: await restoreParkedFileRead(messages, call.assistantMessage, call.toolCall, sessionId, wake.workspacePath),
     }) : await rejectLedgerToolApproval(ports, {
-      messages, toolCallId, sessionId, reason: permissionDenialError(call.toolCall.name, 'user').modelText,
+      messages, toolCallId, sessionId, doneByUser,
+      reason: doneByUser ? NL_RULE_K2_TEXT.handbackDoneModelText(call.toolCall.name)
+        : permissionDenialError(call.toolCall.name, 'user').modelText,
     });
     if (result.status === 'payload_unavailable' || result.status === 'already_present') throw new Error('WAKE_RESULT_UNCERTAIN');
-    void continueWake(db, wake, !approved || result.status === 'not_executed').catch(error => interruptClaim(db, wake, error));
+    void continueWake(db, wake, (!approved && !doneByUser) || result.status === 'not_executed').catch(error => interruptClaim(db, wake, error));
     return { handled: true, ...result };
   } catch (error) {
     interruptClaim(db, wake, error);

@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '../../../src/shared/contract';
 import { ROLE_PROACTIVITY } from '../../../src/shared/constants';
+import { isWakeApprovalRun } from '../../../src/host/agent/wakeRejoin';
+import { ProjectService } from '../../../src/host/services/project/projectService';
+import { hasPendingWake } from '../../../src/host/services/roleAssets/roleWakeStartupRecovery';
 import { DatabaseService } from '../../../src/host/services/core/databaseService';
 import { getApplicationRunRegistry, resetApplicationRunRegistryForTests } from '../../../src/host/app/applicationRunRegistry';
 import { createApplicationNativeRecoveryPorts } from '../../../src/host/app/nativeRecoveryHost';
@@ -44,6 +47,7 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
   let dir: string;
   let service: DatabaseService;
   let target: string;
+  let workspace: string;
   const db = () => service.getDb()!;
   const automation = () => db().prepare<[], { status: string; config_json: string }>(
     "SELECT status,config_json FROM session_automations WHERE type='role_wake'").get()!;
@@ -53,7 +57,8 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), 'wake-rejoin-')));
     vi.stubEnv('CODE_AGENT_DATA_DIR', dir);
     vi.stubEnv('CODE_AGENT_HOME', dir);
-    target = join(dir, 'digest.md');
+    workspace = realpathSync(mkdtempSync(join(tmpdir(), 'book-club-')));
+    target = join(workspace, 'digest.md');
     getProtocolRegistry();
     service = state.service = new DatabaseService(dir);
     await service.initialize();
@@ -65,6 +70,7 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
     state.service = undefined;
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    rmSync(workspace, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -76,16 +82,20 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
       `---\nname: ${roleId}\ndescription: Daily book club digest\ntools: [${fault === 'scope' ? 'Read' : 'Read, Write'}]\n---\nSummarize the reading group notes.`);
     const origin = { kind: fault === 'heartbeat' ? 'heartbeat' : 'cron',
       name: fault === 'plain cron' ? 'daily' : ROLE_PROACTIVITY.CADENCE_JOB_TAG, metadata: { roleId, trigger } };
-    service.createSession({ id: sessionId, title: roleId, workingDirectory: dir, origin,
+    service.createSession({ id: sessionId, title: roleId, workingDirectory: workspace, origin,
       modelConfig: { provider: 'openai', model: 'gpt-5' }, createdAt: now, updatedAt: now, status: 'running' } as Session);
+    const projects = new ProjectService(() => service.getProjectRepo());
+    const project = fault.startsWith('authority') ? await projects.ensureProjectForWorkspace(workspace, now) : undefined;
+    const scope = project && projects.getWorkspaceScope(project.id);
+    if (project) expect(scope?.version).toBeTruthy();
     const first = new RunRegistry();
     const kernel = (ownerId: string) => new DurableRunKernel({ stores: service.getDurableRunRepository(),
       ownerId, processInstanceId: ownerId, leaseDurationMs: 60_000 });
     first.configureDurableKernel(kernel('first'));
-    await first.startDurable({ runId, sessionId, workspace: dir, cwd: dir }, now - 120_000);
+    await first.startDurable({ runId, sessionId, workspace, cwd: workspace }, now - 120_000);
     await first.checkpointDurable(runId, { now: now - 119_000, status: 'running',
       state: { schemaVersion: 1, kind: 'native', sourceMessageId: 'source', provider: 'openai', model: 'gpt-5',
-        workspace: { root: dir, cwd: dir, fingerprint: createHash('sha256').update(dir).digest('hex') },
+        workspace: { root: workspace, cwd: workspace, scope, fingerprint: createHash('sha256').update(workspace).digest('hex') },
         logicalOperationId: 'model', operationId: 'model:1', phase: 'after_model_dispatch', checkpointSequence: 1,
         isGoalRun: fault === 'goal' },
       pendingOperations: [], childRuns: [], events: [{ type: 'run_checkpointed', payload: {}, recordedAt: now - 119_000 }] });
@@ -94,6 +104,10 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
       event: { type: 'run_completed', payload: {}, recordedAt: now - 118_000 },
     });
     first.clear();
+    if (project && fault === 'authority changed') {
+      db().prepare("UPDATE project_sources SET trust_state='blocked' WHERE project_id=?").run(project.id);
+      expect(() => projects.getWorkspaceScope(project.id)).toThrow();
+    }
     const args = { file_path: target, content: 'Saturday reading group' };
     service.addMessage(sessionId, { id: 'source', role: 'user', content: 'Book club digest', timestamp: now - 500 });
     service.addMessage(sessionId, { id: 'call', role: 'assistant', content: '', timestamp: now - 400,
@@ -149,6 +163,29 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
     expect(service.getMessages(sessionId).filter(m => m.role === 'tool')).toHaveLength(1);
   });
 
+  it('keeps unchanged workspace authority and ignores unrelated running rows for scheduling', async () => {
+    await boot('cadence', 'authority unchanged');
+    expect(card().status).toBe('pending');
+    expect(hasPendingWake(roleId)).toBe(true);
+    expect(isWakeApprovalRun(db(), sessionId, runId)).toBe(true);
+    expect(isWakeApprovalRun(db(), sessionId, 'later-env-run')).toBe(false);
+    db().exec("UPDATE session_automations SET config_json=json_remove(config_json,'$.ownerProcess','$.wakeRecovery')");
+    expect(hasPendingWake(roleId)).toBe(false);
+  });
+
+  it('preserves handback success without writing when the user did it', async () => {
+    const recover = await boot('event');
+    await recover();
+    getTaskManager().initialize({ configService: getConfigService(), runRegistry: getApplicationRunRegistry(), onAgentEvent: () => {} });
+    vi.spyOn(AgentLoop.prototype, 'run').mockImplementation(async () => {
+      service.addMessage(sessionId, { id: 'handback', role: 'assistant', content: 'Done. <decision>silence</decision>', timestamp: Date.now() });
+    });
+    await resumeSurvivingParkedApproval({ requestId, response: 'user_did_it' });
+    await vi.waitFor(() => expect(automation().status).not.toBe('running'), { timeout: 10000 });
+    expect(service.getMessages(sessionId).find(m => m.role === 'tool')?.toolResults?.[0]?.success).toBe(true);
+    expect(existsSync(target)).toBe(false);
+  });
+
   it('revokes the restored card when the expert loses Write before the click', async () => {
     const recover = await boot('cadence');
     await recover();
@@ -183,11 +220,15 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
   });
 
   it.each(['expired', 'result', 'terminal', 'later user', 'expert removed', 'scope', 'changed arguments',
-    'goal', 'different run', 'plain cron', 'heartbeat', 'first_wake', 'meeting_minutes'])('rejects %s', async fault => {
+    'authority changed', 'goal', 'different run', 'plain cron', 'heartbeat', 'first_wake', 'meeting_minutes'])('rejects %s', async fault => {
     const recover = await boot(['first_wake', 'meeting_minutes'].includes(fault) ? fault : 'cadence', fault);
     await recover();
     expect(card().status).toBe('rejected');
     expect(card().feedback).toContain('Auto-rejected after restart:');
+    if (fault === 'authority changed') {
+      expect((await service.getDurableRunRepository().get(runId))?.status).toBe('cancelled');
+      expect(hasPendingWake(roleId)).toBe(false);
+    }
     expect(automation().status).toBe('failed');
     expect(JSON.parse(automation().config_json).interruptedByRestart).toBe(true);
     expect(existsSync(target)).toBe(false);

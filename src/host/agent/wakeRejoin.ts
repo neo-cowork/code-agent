@@ -11,6 +11,10 @@ import type { RoleWakeTrigger } from '../../shared/contract/roleAssets';
 import { roleWakeAutomationId } from '../../shared/unattendedRunIdentity';
 import { getAgentsMdDir } from '../config/configPaths';
 import { parseLoopOwnerStamp, resolveLoopOwnerLiveness } from '../loop/loopOwnership';
+import { createLogger } from '../services/infra/logger';
+import { ProjectRepository } from '../services/core/repositories/ProjectRepository';
+import { ProjectService } from '../services/project/projectService';
+import { isLegacyBackgroundAuthorityScope, resolveBackgroundWorkspaceAuthority } from '../runtime/workspaceAuthority';
 import { isNativeRecoveryDescriptor } from '../runtime/nativeRecoveryHost';
 import { getRoleDir, isSafeRoleId } from '../services/roleAssets/roleAssetPaths';
 import type { WakeRecoveryData } from '../services/roleAssets/roleWakeAutomation';
@@ -58,10 +62,19 @@ export function wakeAllowsTool(roleId: string, tool: string, tools?: readonly st
   return !!face?.some(name => resolveToolAlias(name).toLowerCase() === resolveToolAlias(tool).toLowerCase());
 }
 
-export function isWakeSession(db: Database | null, sessionId: string): boolean {
+// A later turn, or a wake parked solely on an environment issue, still uses
+// ordinary recovery. A claimed write must stay fenced even after a second exit.
+export function isWakeApprovalRun(db: Database | null, sessionId: string, runId: string): boolean {
   if (!db) return false;
   const row = db.prepare<[string], { origin: string }>('SELECT origin FROM sessions WHERE id = ?').get(sessionId);
-  return !!row?.origin && !!wakeIdentity(JSON.parse(row.origin) as SessionOrigin);
+  if (!row?.origin || !wakeIdentity(JSON.parse(row.origin) as SessionOrigin)) return false;
+  return !!db.prepare(`SELECT 1 FROM session_automations WHERE id=? AND json_valid(config_json)
+      AND json_extract(config_json,'$.wakeClaim.runId')=?
+    UNION ALL SELECT 1 FROM pending_approvals WHERE kind='tool_approval'
+      AND (status='pending' OR feedback LIKE 'Auto-rejected after restart:%')
+      AND json_valid(payload_json) AND json_extract(payload_json,'$.nativeRunId')=?
+      AND json_extract(payload_json,'$.sessionId')=? LIMIT 1`)
+    .get(roleWakeAutomationId(sessionId), runId, runId, sessionId);
 }
 
 export function inspectWakeRejoin(db: Database, payload: ToolApprovalPayload, messages: Message[]): WakeRejoin | null {
@@ -95,6 +108,14 @@ export function inspectWakeRejoin(db: Database, payload: ToolApprovalPayload, me
       || state.isGoalRun || state.goalState || state.workspace.cwd !== row.working_directory
       || createHash('sha256').update(realpathSync(state.workspace.root)).digest('hex') !== state.workspace.fingerprint
       || realpathSync(state.workspace.cwd) !== state.workspace.cwd) return null;
+    const scope = state.workspace.scope;
+    if (scope) {
+      // Maintenance runs before the singleton repositories are ready.
+      const version = isLegacyBackgroundAuthorityScope(scope)
+        ? resolveBackgroundWorkspaceAuthority({ workspace: scope.primaryRoot })?.version
+        : new ProjectService(() => new ProjectRepository(db)).getWorkspaceScope(scope.projectId)?.version;
+      if (!version || version !== scope.version) return null;
+    }
     if (messages.flatMap(m => m.toolCalls ?? []).filter(call => call.id === toolCallId).length !== 1) return null;
     const source = messages.findIndex(m => m.role === 'user' && m.id === state.sourceMessageId);
     if (source < 0 || messages.slice(source + 1).some(m => m.role === 'user')
@@ -103,7 +124,10 @@ export function inspectWakeRejoin(db: Database, payload: ToolApprovalPayload, me
       || !permits(identity.roleId, payload.tool)) return null;
     return { ...identity, runId, sessionId, sourceMessageId: state.sourceMessageId,
       workspacePath: row.working_directory, recovery };
-  } catch {
+  } catch (error) {
+    createLogger('WakeApproval').warn('Wake evidence unavailable', {
+      runId, failure: error instanceof Error ? error.name : 'unknown',
+    });
     return null;
   }
 }
