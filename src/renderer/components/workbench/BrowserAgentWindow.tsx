@@ -8,7 +8,6 @@ import {
   ArrowRight,
   ExternalLink,
   Loader2,
-  Lock,
   MessageSquarePlus,
   RefreshCw,
   X,
@@ -45,6 +44,7 @@ import { useBrowserStageUserInput } from '../../hooks/useBrowserStageUserInput';
 import { confirmLiveBrowserInterrupt } from '../../hooks/requestBrowserHumanTakeover';
 import { BrowserHumanTakeoverBar } from './BrowserHumanTakeoverBar';
 import { BrowserKeptResultBar } from './BrowserKeptResultBar';
+import { BrowserWindowRestrictionNotice } from './BrowserWindowRestrictionNotice';
 import { BROWSER_STAGE_VIEWPORT } from '@shared/constants';
 import { resolveStageFollowPlan } from '@shared/utils/browserStageViewportFollow';
 import { normalizeBrowserAddressInput } from '../../utils/browserAddressBar';
@@ -133,7 +133,7 @@ export const BrowserAgentWindow: React.FC = () => {
   const selectedTarget = useSurfaceExecutionStore(state => selectActiveBrowserSurfaceSessionV1(
     state.sessionsByScope, currentSessionId, { selectedScope: state.selectedBrowserScope, managedOnly: true },
   )?.session.activeTarget);
-  const matchesTab = selectedTarget?.kind !== 'browser' || selectedTarget.tabRef === managedSession.activeTab?.id;
+  const matchesTab = !browserSession.managedTabIsOther;
   // User input still routes by conversation. When two physical windows are active
   // this route cannot safely address either, even if the stream identifies one.
   const ambiguousWindow = useSurfaceExecutionStore(state => {
@@ -144,6 +144,12 @@ export const BrowserAgentWindow: React.FC = () => {
       && session.activeTarget?.kind === 'browser' && session.activeTarget.browserInstanceId !== selectedTarget.browserInstanceId);
   });
   const ownedByCurrentSession = sessionOwned && !ambiguousWindow;
+  // Both block input, for different reasons: only the first is about another conversation.
+  const restriction = !sessionOwned
+    ? { kind: 'foreign' as const, title: copy.foreignSessionTitle, hint: copy.foreignSessionHint }
+    : ambiguousWindow
+      ? { kind: 'parallel' as const, title: copy.parallelWindowTitle, hint: copy.parallelWindowHint }
+      : null;
   const managedUrl = matchesTab ? managedSession.activeTab?.url || preview?.url || null : null;
   const managedTitle = matchesTab ? managedSession.activeTab?.title || preview?.title || null : null;
   const running = !terminalSurfaceSession && (Boolean(browserSurfaceSessionId) || managedSession.running);
@@ -637,7 +643,7 @@ export const BrowserAgentWindow: React.FC = () => {
             placeholder={copy.addressBarPlaceholder}
             value={addressDisplayValue}
             disabled={addressInputDisabled || isNavPending}
-            title={!ownedByCurrentSession ? copy.foreignSessionHint : (addressDraft || undefined)}
+            title={restriction?.hint ?? (addressDraft || undefined)}
             error={addressInvalid || navigationPending?.status === 'failed'}
             errorMessage={
               addressInvalid
@@ -700,16 +706,6 @@ export const BrowserAgentWindow: React.FC = () => {
           onClick={handleOpenExternal}
           data-testid="browser-agent-window-open-external"
         />
-        {!ownedByCurrentSession && (
-          <span
-            data-testid="browser-agent-window-foreign"
-            title={`${copy.foreignSessionTitle} · ${copy.foreignSessionHint}`}
-            className="flex shrink-0 items-center gap-1 rounded-full border border-badge-warning/20 bg-amber-500/[0.06] px-2 py-0.5 text-[10px] text-badge-warning"
-          >
-            <Lock className="h-3 w-3" />
-            {copy.foreignSessionTitle}
-          </span>
-        )}
         <BrowserAgentWindowOverflowMenu
           copy={copy}
           modeLabel={modeLabel}
@@ -717,6 +713,7 @@ export const BrowserAgentWindow: React.FC = () => {
           onImportNotice={(message, kind) => setCookieImportNotice({ message, kind })}
         />
       </div>
+      {restriction && <BrowserWindowRestrictionNotice {...restriction} />}
       {currentSessionId && ownedByCurrentSession && <DemoRecordingBar key={currentSessionId} conversationId={currentSessionId} running={running} afterInputs={stageInput.afterInputs} />}
       {cookieImportNotice && (
         <div

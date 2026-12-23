@@ -138,6 +138,8 @@ export interface BrowserWorkbenchState {
    */
   browserSurfaceTitle: string | null;
   browserSurfaceOrigin: string | null;
+  /** True when managedSession is about another window of this conversation, so its tab must not label this one. */
+  managedTabIsOther: boolean;
 }
 
 function getPermissionStatus(
@@ -812,6 +814,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     browserSurfaceSessionId,
     browserSurfaceTitle: browserSurfaceBrowserTarget?.title || null,
     browserSurfaceOrigin: browserSurfaceBrowserTarget?.origin || null,
+    managedTabIsOther: Boolean(browserSurfaceBrowserTarget && browserSurfaceBrowserTarget.tabRef !== managedSession.activeTab?.id),
     refresh,
     probePermissions,
     runRepairAction,

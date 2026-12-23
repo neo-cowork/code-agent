@@ -257,16 +257,18 @@ export const WorkbenchTabs: React.FC<{ children?: React.ReactNode; focusable?: b
   // 二期 N2：浏览器页签动态显示当前页标题（无页面回落「浏览器」）。
   const browserSession = useWorkbenchBrowserSession();
   // 有机跳转后 managed tab 先于 surface activeTarget 更新；页签标题跟地址栏同源
-  const browserTabLabel = browserSession.managedSession.activeTab?.title
+  // 同一会话并行两扇窗时 managed 只描述其中一扇，不是当前展示的那扇就不能拿来命名
+  const shownManaged = browserSession.managedTabIsOther ? null : browserSession;
+  const browserTabLabel = shownManaged?.managedSession.activeTab?.title
     || browserSession.browserSurfaceTitle
-    || browserSession.preview?.title
+    || shownManaged?.preview?.title
     || t.workbenchTabs.browserLabel;
-  const browserTabTitle = browserSession.managedSession.activeTab?.url
+  const browserTabTitle = shownManaged?.managedSession.activeTab?.url
     || browserSession.browserSurfaceOrigin
-    || browserSession.preview?.url
+    || shownManaged?.preview?.url
     || t.workbenchTabs.browserTitle;
   // 与动态标题同一 managed/preview 数据源；失败由 RailTabShell 回落 Globe
-  const browserFaviconUrl = browserSession.managedSession.activeTab?.faviconUrl
+  const browserFaviconUrl = shownManaged?.managedSession.activeTab?.faviconUrl
     || null;
   // 「＋」弹出层只列还没打开的视图；切换/关闭都在 tab 条上直接完成。
   const [menuOpen, setMenuOpen] = useState(false);
