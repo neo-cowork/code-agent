@@ -3,7 +3,7 @@ import { SCRIPT_RUNTIME } from '../../../../shared/constants/scriptRuntime';
 import type { ToolCall, ToolDefinition } from '../../../../shared/contract';
 import type { ModelMessage, InferenceOptions } from '../../../model/types';
 import type { ToolSchema } from '../../../protocol/tools';
-import { getSandboxManager } from '../../../sandbox/manager';
+import { InteractiveTurn } from '../../scriptRuntime/interactiveTurn';
 import { getToolSearchService } from '../../../services/toolSearch/toolSearchService';
 import { resolveToolAlias } from '../../../services/toolSearch/deferredTools';
 import { definitionOrigin, schemaToDefinition } from '../../../tools/dispatch/toolDefinitions';
@@ -115,7 +115,7 @@ function assemble(ctx: ContextAssemblyCtx, input: Input, original: ToolDefinitio
     if (!parentAllowed) return 'parent';
     if (!selected.length) return 'children';
     if (overBudget) return 'budget';
-    if (!process.allowedNodeEnvironmentFlags.has('--permission') || !getSandboxManager().getStatus().available) return 'platform';
+    if (!InteractiveTurn.supported()) return 'platform';
     if (!adapted.length) return 'adapter';
     return 'shadow';
   }

@@ -1,3 +1,4 @@
+import { listHomeLinks, resolveHome } from './sessionExpertHomes';
 // ============================================================================
 // Session Manager - 会话管理和恢复（中期记忆）
 // 支持云端优先的渐进加载策略
@@ -484,7 +485,10 @@ export class SessionManager implements Disposable {
     return db.listArchivedSessions(limit, offset, this.currentOwnerUserId());
   }
 
-  /** 按专家 roleId 找最近活跃的专家主 thread（「去 TA 的会话」续聊判定，N-NAMEDMATE 刀 1）。纯 SQL 查询，不触发云端列表同步。 */
+  resolveExpertHome = (request: import('../../../shared/contract/expertThread').ExpertHomeRequest, scheduled = false) =>
+    resolveHome(this, this.currentOwnerUserId(), request, scheduled);
+  expertHomeLinks = (id: string, busy: (id: string) => boolean) => listHomeLinks(this.currentOwnerUserId(), id, busy);
+
   async findLatestExpertThreadSession(roleId: string): Promise<StoredSession | null> { return getDatabase().findLatestExpertThreadSession(roleId, this.currentOwnerUserId()); }
 
   /**

@@ -65,3 +65,11 @@ export const CUA_HAND_BACK_REMAINING_WORK = {
   en: 'The full request is still unfinished.',
   zh: '这项请求尚未全部完成。',
 } as const;
+
+/** Emergency stop while Neo operates the computer. The native listener uses the same double-press window. */
+export const CUA_TAKEOVER_STOP = {
+  DOUBLE_ESCAPE_MS: 500,
+  /** Lets the "pointer released" signal catch up with a mouse move that came right after it. */
+  POINTER_CONFIRM_MS: 120,
+  NOTICE_MS: 8000,
+} as const;

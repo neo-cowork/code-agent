@@ -12,7 +12,6 @@ import type {
   DesktopActivitySliceSummary,
   DesktopActivityTodoCandidate,
   SessionTask,
-  TodoItem,
 } from '../../shared/contract';
 import { getNativeDesktopService } from '../services/desktop/nativeDesktopService';
 import { createLogger } from '../services/infra/logger';
@@ -22,7 +21,6 @@ import { getEventBus } from '../services/eventing';
 import type { Disposable } from '../services/serviceRegistry';
 import { getServiceRegistry } from '../services/serviceRegistry';
 import {
-  AUTO_SUPERSEDED_SUPPRESS_MS,
   DEFAULT_CONFIG,
   buildDesktopActivitySlices,
   buildSearchSnippet,
@@ -33,14 +31,12 @@ import {
   isDesktopDerivedSessionTask,
   summaryFromMemory,
   summarizeDesktopActivitySlice,
-  syncDesktopTodoCandidatesToTaskStore,
   todoFeedbackFromMemory,
   todoFromMemory,
 } from './desktopActivityDerivation';
 import type {
   DesktopActivityDerivationRun,
   DesktopActivityUnderstandingConfig,
-  DesktopTaskSyncResult,
   DesktopTodoFeedbackRecord,
   DesktopTodoFeedbackStatus,
   SummaryMemoryMetadata,
@@ -54,17 +50,14 @@ export {
   buildDesktopActivitySlices,
   deriveTodoCandidatesFromSlice,
   filterTodoCandidatesByFeedback,
-  getDesktopTaskKey,
   isDesktopDerivedSessionTask,
   summarizeDesktopActivitySlice,
-  syncDesktopTodoCandidatesToTaskStore,
 } from './desktopActivityDerivation';
 
 export type {
   DesktopActivityDerivationRun,
   DesktopActivitySlice,
   DesktopActivityUnderstandingConfig,
-  DesktopTaskSyncResult,
   DesktopTodoFeedbackRecord,
   DesktopTodoFeedbackStatus,
 } from './desktopActivityDerivation';
@@ -334,17 +327,6 @@ export class DesktopActivityUnderstandingService implements Disposable {
       .slice(0, limit);
   }
 
-  listTodoItems(options: {
-    limit?: number;
-    sinceHours?: number;
-  } = {}): TodoItem[] {
-    return this.listTodoCandidates(options).map((todo) => ({
-      content: todo.content,
-      status: 'pending' as const,
-      activeForm: todo.activeForm,
-    }));
-  }
-
   buildContextBlock(options: {
     summaryLimit?: number;
     todoLimit?: number;
@@ -389,30 +371,6 @@ export class DesktopActivityUnderstandingService implements Disposable {
     lines.push('Use this as soft context only. Prefer explicit user instructions over inferred desktop activity.');
 
     return lines.join('\n');
-  }
-
-  syncTodoCandidatesToTasks(
-    sessionId: string,
-    options: {
-      limit?: number;
-      sinceHours?: number;
-    } = {}
-  ): DesktopTaskSyncResult {
-    const candidates = this.listTodoCandidates(options);
-    const result = syncDesktopTodoCandidatesToTaskStore(sessionId, candidates);
-
-    for (const todoKey of result.supersededTodoKeys) {
-      this.recordTodoFeedback({
-        todoKey,
-        status: 'superseded',
-        sessionId,
-        source: 'sync',
-        resumeAtMs: Date.now() + AUTO_SUPERSEDED_SUPPRESS_MS,
-        reason: 'matched_existing_task',
-      });
-    }
-
-    return result;
   }
 
   listTodoFeedbackRecords(): DesktopTodoFeedbackRecord[] {
