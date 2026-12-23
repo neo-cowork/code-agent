@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import type { Locator, Page } from 'playwright';
+import { decisionCardZh } from '../../src/renderer/i18n/decisionCard';
 import { sidebarZh } from '../../src/renderer/i18n/sidebar';
 
 const POLL_MS = 500;
@@ -263,6 +264,12 @@ export async function approveCard(page: Page, card?: CardLocator): Promise<strin
   card ??= (await currentPermissionCard(page)) ?? undefined;
   for (const label of ['始终允许', '允许', '允许仅这一次']) {
     if (card && await cardButton(card, label).count()) { await clickCardButton(page, label, card); return label; }
+  }
+  // 私人内容读取卡只放行会议记录：隔离服务的会议库是空的测试数据；邮件、日程、提醒事项会读到这台 Mac 的真实数据。
+  const { allow, meeting_records: meetings } = decisionCardZh.decisionCard.permission.privateRead;
+  if (card && await cardButton(card, allow).count() && (await card.innerText({ timeout: 10_000 })).includes(meetings.question)) {
+    await clickCardButton(page, allow, card);
+    return allow;
   }
   throw new Error('审批卡上没有「允许」/「允许仅这一次」按钮');
 }
