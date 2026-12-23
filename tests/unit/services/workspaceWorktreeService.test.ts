@@ -447,6 +447,21 @@ describe('WorkspaceWorktreeService (real temporary git repos)', () => {
     // Applied into parent worktree directory, NOT original repoRoot
     expect(fs.readFileSync(path.join(parent.worktreePath, 'child-apply.txt'), 'utf8')).toBe('from child apply\n');
     expect(fs.existsSync(path.join(repoDir, 'child-apply.txt'))).toBe(false);
+
+    // Dirty parent worktree (uncommitted child-apply.txt) must block child merge without touching parent edits
+    const childBlocked = await service.createWorktree({
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      parentWorktreeId: parent.id,
+      kind: 'member',
+      name: 'child-blocked',
+      now: 6000,
+    });
+    fs.writeFileSync(path.join(childBlocked.worktreePath, 'other.txt'), 'should wait\n', 'utf8');
+    const dirtyParentRes = await service.mergeWorktree(childBlocked.id, 'merge', 7000);
+    expect(dirtyParentRes.success).toBe(false);
+    expect(dirtyParentRes.errorCode).toBe('WORKTREE_DIRTY_TARGET');
+    expect(fs.readFileSync(path.join(parent.worktreePath, 'child-apply.txt'), 'utf8')).toBe('from child apply\n');
   });
 
   it('resolves worktree-mode session WorkspaceScope to isolated worktree primaryRoot and fails closed when missing', async () => {

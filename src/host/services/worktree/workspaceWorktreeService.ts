@@ -636,9 +636,22 @@ export class WorkspaceWorktreeService {
     ts: number,
   ): Promise<WorktreeMergeResult> {
     const repo = this.getWorktreeRepo();
+    const { targetDir, targetBranch } = this.resolveMergeTarget(record);
 
-    // Refuse to merge into a dirty target repo (never clobber uncommitted local edits)
-    const targetStatus = await runGit(record.repoRoot, ['status', '--porcelain']);
+    // Refuse to merge into a target directory with an in-progress merge or uncommitted edits
+    const targetMergeHead = await runGit(targetDir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
+    if (targetMergeHead.ok) {
+      return {
+        success: false,
+        worktreeId: record.id,
+        strategy: 'merge',
+        status: record.status,
+        errorCode: 'WORKTREE_DIRTY_TARGET',
+        message: 'Target directory has an unfinished merge in progress.',
+      };
+    }
+
+    const targetStatus = await runGit(targetDir, ['status', '--porcelain']);
     if (targetStatus.ok && targetStatus.stdout.trim().length > 0) {
       return {
         success: false,
@@ -677,8 +690,6 @@ export class WorkspaceWorktreeService {
       }
     }
 
-    const { targetDir, targetBranch } = this.resolveMergeTarget(record);
-
     const currentBranchRes = await runGit(targetDir, ['rev-parse', '--abbrev-ref', 'HEAD']);
     const currentBranch = currentBranchRes.ok ? currentBranchRes.stdout.trim() : '';
     if (currentBranch && currentBranch !== targetBranch) {
@@ -707,7 +718,11 @@ export class WorkspaceWorktreeService {
       const conflictPaths = unmergedRes.ok
         ? unmergedRes.stdout.split('\n').map((s) => s.trim()).filter(Boolean)
         : [];
-      await runGit(targetDir, ['merge', '--abort']);
+      // Only abort if this merge call actually created MERGE_HEAD (preflight proved none existed prior)
+      const postMergeHead = await runGit(targetDir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
+      if (postMergeHead.ok) {
+        await runGit(targetDir, ['merge', '--abort']);
+      }
       repo.updateStatus(record.id, { status: 'conflict' }, ts);
       return {
         success: false,
