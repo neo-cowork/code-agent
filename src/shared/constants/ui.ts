@@ -1,5 +1,7 @@
 /** UI 配置 */
 export const UI = {
+  /** Windows 默认双击间隔为两次按下相隔 500 ms，click 在松开时触发，额外留 100 ms。 */
+  SEND_DOUBLE_CLICK_WINDOW_MS: 600,
   /** 防抖延迟 (ms) */
   DEBOUNCE_DELAY: 300,
   /** 动画时长 (ms) */

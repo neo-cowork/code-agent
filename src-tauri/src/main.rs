@@ -77,6 +77,7 @@ use native_desktop::{
 use native_notification::{post_system_notification, retract_system_notification};
 use agent_halo::annotate::{end_screen_annotation, start_screen_annotation};
 use agent_halo::countdown::{end_halo_countdown, start_halo_countdown};
+use agent_halo::takeover::{arm_takeover_stop, disarm_takeover_stop, set_takeover_pointer};
 use agent_halo::{agent_halo_hide, agent_halo_mode, agent_halo_show, AgentHaloState};
 use pip::{pip_control, pip_controls, pip_frame, pip_hide, pip_show};
 
@@ -2424,6 +2425,8 @@ fn show_startup_failure(app: &AppHandle, error: &str, diagnostic_file: Option<&s
 }
 
 fn cleanup_server<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    #[cfg(test)]
+    quit_flow_tests::record(app, "cleanup");
     // 先立停机牌再收尸：监督重启路径（spawn 前后两道检查 + store_child 的锁内
     // 检查）从此绝不再拉起/入槽，退出竞态下不会漏出一个孤儿 webServer。
     app.state::<AppState>()
@@ -2438,13 +2441,14 @@ fn cleanup_server<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
-/// 「停止并退出」意图落地后的等待期藏掉全部 webview 窗口：排空最多 65s
-/// （STOP_INTENT_WAIT），用户已拍板退出，不能让无响应的窗口杵在屏幕上——main 之外
-/// halo / pip / appshots overlay 也都是独立窗口，一样要藏（fallback 的 3s 旧通道不藏）。
+/// Hide the main window (including its sheet) and every auxiliary window.
 fn hide_windows_for_stop_wait<R: tauri::Runtime>(app: &AppHandle<R>) {
     for win in app.webview_windows().into_values() {
         win.hide().ok();
+        #[cfg(test)]
+        quit_flow_tests::record(app, "hide");
     }
+    background_resident::flush_window_hides(app);
 }
 
 /// 更新安装前显式优雅停 webServer。
@@ -2697,11 +2701,15 @@ fn execute_quit_exit_plan<R: tauri::Runtime>(
     origin: QuitFlowOrigin,
     plan: quit_guard::QuitExitPlan,
 ) {
-    // 停止并退出：在退壳 / cleanup 之前声明意图。
+    hide_windows_for_stop_wait(&app);
     // POST 失败不拦退出：没 token 和请求失败分开记一条警告。
     let token = resolve_server_script(&app).ok().and_then(|(_script, root)| {
+        #[cfg(test)]
+        let root = app.try_state::<quit_flow_tests::EmptyRoot>().map_or(root, |dir| dir.0.clone());
         quit_guard::read_quit_guard_token(&root, real_data_dir().as_deref())
     });
+    #[cfg(test)]
+    quit_flow_tests::record(&app, if token.is_some() { "POST" } else { "no token" });
     if token.is_none() {
         eprintln!("quit-intent: no token; continuing exit (stop)");
     } else if !quit_guard::post_quit_intent(
@@ -2712,11 +2720,11 @@ fn execute_quit_exit_plan<R: tauri::Runtime>(
     ) {
         eprintln!("quit-intent: request failed; continuing exit (stop)");
     } else if plan.cleanup_server {
-        // stop 意图已被 daemon 确认：cleanup 换「EOF + 等自退」通道（最多
-        // 65s），等待期藏掉全部窗口；POST 失败/无 token 仍走旧 SIGTERM+3s。
+        // Only an acknowledged stop switches cleanup to EOF + graceful wait.
         coordinator.set_stop_intent_landed();
-        hide_windows_for_stop_wait(&app);
     }
+    #[cfg(test)]
+    quit_flow_tests::record(&app, "exit");
     coordinator.allow_exit();
     coordinator.finish();
     match origin {
@@ -4838,6 +4846,9 @@ fn main() {
             pip_hide,
             start_halo_countdown,
             end_halo_countdown,
+            arm_takeover_stop,
+            set_takeover_pointer,
+            disarm_takeover_stop,
             start_screen_annotation,
             end_screen_annotation,
             agent_halo_show,

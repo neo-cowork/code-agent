@@ -27,6 +27,7 @@ export class CuaMcpDriverPort implements CuaDriverPort {
         {
           sessionId: context.sessionId,
           cuaLockScope: context.surfaceSessionId,
+          cuaTakeover: { sessionId: context.sessionId, runId: context.runId, agentId: context.agentId, emit: context.emitEvent },
           abortSignal: context.abortSignal,
           cuaStatefulFacade: true,
           cuaPrivateGoalPayload: context.privateGoalPayload,

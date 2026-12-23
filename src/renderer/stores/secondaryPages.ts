@@ -23,6 +23,7 @@ export const SECONDARY_PAGES_CLOSED = {
   cronCenterJobDetailRequested: null,
   showLocalOpsPanel: false,
   showInAppValidation: false,
+  inAppValidationAutoOpened: false,
   activeInternalFeatureId: null,
   showProjectCollaborationPage: false,
   showRosterPage: false,

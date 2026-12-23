@@ -203,6 +203,83 @@ describe('HTML responsive typography & game runtime checks (NEO-075, NEO-011, NE
     const res6 = await inspectHtmlQuality(validHtml5, { skipBrowser: true });
     expect(res6.issues).toEqual([]);
   });
+
+  it('catches overlapping positioned HUD/touch buttons and hidden/0x0 start button on game ready screen (MIX-04)', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const buggyGame = path.join(workRoot, 'buggy-game.html');
+    writeFileSync(
+      buggyGame,
+      `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+        body { margin: 0; }
+        .wrap { position: relative; width: 800px; height: 450px; }
+        .hud { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; pointer-events: none; padding: 16px; }
+        .hud-bottom { display: flex; justify-content: flex-end; }
+        .restart { pointer-events: auto; width: 96px; height: 40px; }
+        .controls { position: absolute; left: 0; right: 0; bottom: 16px; display: flex; justify-content: space-between; padding: 0 16px; pointer-events: none; }
+        .control { pointer-events: auto; width: 80px; height: 50px; }
+        .overlay[hidden] { display: none; }
+      </style></head><body>
+      <div class="wrap">
+        <canvas id="game" width="800" height="450"></canvas>
+        <div class="hud"><div class="hud-bottom"><button id="restart" class="restart" type="button">重新开始</button></div></div>
+        <div class="overlay" id="overlay" hidden><button id="startButton" type="button">开始夜跑</button></div>
+        <div class="controls">
+          <button id="leftButton" class="control" type="button">←</button>
+          <button id="rightButton" class="control" type="button">→</button>
+        </div>
+      </div>
+      <script>
+        window.__GAME_TEST__ = { snapshot: () => ({ status: 'ready', time: 20, elapsed: 0 }) };
+      </script></body></html>`,
+    );
+
+    const res = await inspectHtmlQuality(buggyGame);
+    if (!res.browserChecked) return;
+    expect(res.issues.some((i) => i.kind === 'overlap' && i.severity === 'high')).toBe(true);
+    expect(res.issues.some((i) => i.severity === 'high' && /start button/i.test(i.description))).toBe(true);
+
+    const fixedGame = path.join(workRoot, 'fixed-game.html');
+    writeFileSync(
+      fixedGame,
+      `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+        body { margin: 0; }
+        .wrap { position: relative; width: min(100%, 800px); height: 450px; }
+        canvas { display: block; width: 100%; height: 100%; }
+        .hud-top { position: absolute; top: 12px; right: 12px; }
+        .restart { width: 96px; height: 36px; }
+        .controls { position: absolute; left: 0; right: 0; bottom: 12px; display: flex; justify-content: space-between; padding: 0 16px; }
+        .control { width: 72px; height: 44px; }
+        .overlay { position: absolute; inset: 0; display: grid; place-items: center; }
+        .overlay[hidden] { display: none; }
+      </style></head><body>
+      <div class="wrap">
+        <canvas id="game" width="800" height="450"></canvas>
+        <div class="hud-top"><span id="time">20</span><button id="restart" class="restart" type="button">重新开始</button></div>
+        <div class="overlay" id="overlay"><button id="startButton" type="button">开始夜跑</button></div>
+        <div class="controls">
+          <button id="leftButton" class="control" type="button">←</button>
+          <button id="rightButton" class="control" type="button">→</button>
+        </div>
+      </div>
+      <script>
+        let state = { status: 'ready', time: 20, elapsed: 0 };
+        document.getElementById('startButton').addEventListener('click', () => {
+          state.status = 'playing';
+          document.getElementById('overlay').hidden = true;
+          setInterval(() => {
+            state.elapsed += 0.25;
+            state.time = Math.max(0, state.time - 0.25);
+            document.getElementById('time').textContent = String(Math.ceil(state.time));
+          }, 250);
+        });
+        window.__GAME_TEST__ = { snapshot: () => state };
+      </script></body></html>`,
+    );
+
+    const fixedRes = await inspectHtmlQuality(fixedGame);
+    expect(fixedRes.browserChecked).toBe(true);
+    expect(fixedRes.issues).toEqual([]);
+  }, 20_000);
 });
 
 describe('Image quality & local-edit consistency checks (IMG-05, NEO-073)', () => {

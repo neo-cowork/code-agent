@@ -6,6 +6,7 @@ import Database from 'better-sqlite3';
 import { RunRegistry } from '../../../../src/host/runtime/runRegistry';
 import { DurableRunKernel } from '../../../../src/host/runtime/durableRunKernel';
 import { DurableRunRepository } from '../../../../src/host/services/core/repositories/DurableRunRepository';
+import { startRunPreferringDurable } from '../../../../src/host/agent/orchestrator/durableRunStart';
 
 describe('RunRegistry durable auxiliary child', () => {
   it('keeps the foreground owner while persisting a queryable parent/child run pair', async () => {
@@ -120,6 +121,74 @@ describe('RunRegistry durable auxiliary child', () => {
       expect.objectContaining({ operationId: 'agent-team:session-work-b', status: 'succeeded' }),
     ]));
     expect(pending).toHaveLength(2);
+
+    registry.clear();
+    db.close();
+  });
+
+  it('persists a standalone durable auxiliary run when parent run has no live durable owner lease (GAM-04 wake continuation)', async () => {
+    const db = new Database(':memory:');
+    db.pragma('foreign_keys = ON');
+    const repository = new DurableRunRepository(db);
+    repository.migrate();
+    const registry = new RunRegistry();
+    registry.configureDurableKernel(new DurableRunKernel({
+      stores: repository,
+      ownerId: 'test-host',
+      processInstanceId: 'test-process',
+      leaseDurationMs: 60_000,
+    }));
+
+    // Simulate a non-durable foreground wake turn (auxiliary, no durable owner lease)
+    const wakeParent = registry.startAuxiliary({
+      runId: 'run-wake-non-durable',
+      sessionId: 'session-gam04',
+      workspace: '/tmp/project',
+    });
+    expect(registry.hasDurableOwner(wakeParent.context.runId)).toBe(false);
+
+    const continuedChild = await startRunPreferringDurable(
+      registry,
+      {
+        runId: 'session-work-gam04-task2',
+        sessionId: 'session-gam04',
+        workspace: '/tmp/project',
+      },
+      'auxiliary',
+      wakeParent.context.runId,
+    );
+
+    expect(registry.hasDurableOwner(continuedChild.context.runId)).toBe(true);
+    expect(await repository.get(continuedChild.context.runId)).toMatchObject({
+      runId: 'session-work-gam04-task2',
+      sessionId: 'session-gam04',
+      parentRunId: 'run-wake-non-durable',
+      status: 'running',
+    });
+
+    // Does not collide with a subsequent active root run on the same session
+    const nextRoot = await registry.startDurable({
+      runId: 'run-next-foreground',
+      sessionId: 'session-gam04',
+      workspace: '/tmp/project',
+    }, 200);
+    expect(registry.getBySessionId('session-gam04')).toBe(nextRoot);
+
+    await registry.terminalDurable(continuedChild.context.runId, {
+      now: 250,
+      status: 'completed',
+      event: { type: 'auxiliary_run_completed', payload: {}, recordedAt: 250 },
+    }, continuedChild);
+    expect(await repository.get(continuedChild.context.runId)).toMatchObject({
+      runId: 'session-work-gam04-task2',
+      status: 'completed',
+      updatedAt: 250,
+    });
+    const row = db.prepare('SELECT status, terminal_at FROM durable_runs WHERE run_id = ?').get(continuedChild.context.runId) as {
+      status: string;
+      terminal_at: number | null;
+    };
+    expect(row).toEqual({ status: 'completed', terminal_at: 250 });
 
     registry.clear();
     db.close();

@@ -9,10 +9,7 @@ import type { Message } from '../../../shared/contract';
 import { MEMORY_OFF_NOTICE } from '../../../shared/constants';
 import type { RuntimeContext } from './runtimeContext';
 import type { ContextAssembly } from './contextAssembly';
-import {
-  bootstrapDesktopTurnContext,
-  publishPlanningStateAfterDesktopSync,
-} from '../../desktop/desktopContextBridge';
+import { bootstrapDesktopTurnContext } from '../../desktop/desktopContextBridge';
 import {
   buildPackedManualPreferences,
   buildPackedSeedMemory,
@@ -71,7 +68,6 @@ export async function bootstrapDesktopDerivedContext(
         : 3;
 
   const result = await bootstrapDesktopTurnContext({
-    sessionId: ctx.sessionId,
     userMessage,
     planningService: ctx.planningService,
     existingTodos,
@@ -87,25 +83,6 @@ export async function bootstrapDesktopDerivedContext(
     ctx.onEvent({ type: 'todo_update', data: result.advancedTodos });
   }
 
-  if (result.taskSync.created.length > 0 || result.taskSync.updated.length > 0) {
-    ctx.onEvent({
-      type: 'task_update',
-      data: {
-        tasks: result.taskSync.tasks,
-        action: 'sync',
-        taskIds: [
-          ...result.taskSync.created.map((task) => task.id),
-          ...result.taskSync.updated.map((task) => task.id),
-        ],
-        source: 'desktop_activity',
-      },
-    });
-  }
-
-  if (result.planningSyncChanged && ctx.planningService) {
-    await publishPlanningStateAfterDesktopSync(ctx.planningService);
-  }
-
   if (result.workspaceContextBlock) {
     contextAssembly.injectSystemMessage(
       `<workspace-activity-context>\n${result.workspaceContextBlock}\n</workspace-activity-context>`,
@@ -118,10 +95,6 @@ export async function bootstrapDesktopDerivedContext(
       `<recovered-work-orchestration>\n${result.recoveredWorkHint}\n</recovered-work-orchestration>`,
       'recovered-work',
     );
-  }
-
-  if (result.autoRecovery?.planChanged && ctx.planningService) {
-    await publishPlanningStateAfterDesktopSync(ctx.planningService);
   }
 }
 

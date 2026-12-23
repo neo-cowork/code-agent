@@ -55,4 +55,49 @@ describe('useBusySignal（账本 → 进行中信号）', () => {
     act(() => { vi.advanceTimersByTime(6_000); });
     expect(result.current).toBe('text-caret');
   });
+
+  it('preannounced delegate_task 交接后立刻返回 tool，不残留 organizingStreamingReply', () => {
+    const preannouncedTurn: TraceTurn = {
+      turnNumber: 1,
+      turnId: 'turn-delegate',
+      status: 'streaming',
+      startTime: TURN_START,
+      nodes: [
+        {
+          id: 'pre-1',
+          type: 'assistant_text',
+          content: '我先把这项任务交给后台执行，完成后回到这里交付结果。',
+          timestamp: TURN_START + 1,
+          metadata: { backgroundTaskPreannounce: { text: '我先把这项任务交给后台执行，完成后回到这里交付结果。', toolCallId: 'del-1' } },
+        },
+        {
+          id: 'del-1',
+          type: 'tool_call',
+          content: '',
+          timestamp: TURN_START + 2,
+          toolCall: {
+            id: 'del-1',
+            name: 'delegate_task',
+            args: { short_name: '园艺录入' },
+            result: '已交给后台任务「园艺录入」处理。',
+            success: true,
+            metadata: {
+              sessionTask: {
+                outcome: 'accepted',
+                tasks: [{ taskId: 'bg-garden', shortName: '园艺录入', status: 'running' }],
+              },
+            },
+          },
+        },
+      ],
+    };
+    useBackgroundTaskStore.setState({
+      tasks: [{ id: 'bg-garden', toolCallId: 'del-1', sessionId: 's1', status: 'running', createdAt: TURN_START + 2 } as Task],
+    });
+    const { result } = renderHook(() => useBusySignal(preannouncedTurn, 's1'));
+    expect(result.current).toBe('tool');
+    // Even after grace period expires, live delegated task keeps busySignal = 'tool'
+    act(() => { vi.advanceTimersByTime(6_000); });
+    expect(result.current).toBe('tool');
+  });
 });

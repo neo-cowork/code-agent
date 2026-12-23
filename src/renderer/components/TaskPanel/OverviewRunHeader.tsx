@@ -53,6 +53,7 @@ const DOT_CLASS: Record<RunOverviewTone, string> = {
   live: 'bg-mark-info motion-safe:animate-pulse',
   waiting: 'bg-mark-warning',
   done: 'bg-mark-success',
+  cancelled: 'bg-mark-neutral',
   error: 'bg-mark-danger',
 };
 
@@ -169,7 +170,9 @@ export const OverviewRunHeader: React.FC = () => {
                 total: model.steps.total,
               })
               : model.terminal === 'completed' || !terminalWord
-                ? interpolatePlural(wt.overviewRunStepsDone, model.steps.total, { total: model.steps.total })
+                ? model.steps.current < model.steps.total
+                  ? formatTemplate(wt.overviewRunStepsPartial, { completed: model.steps.current, total: model.steps.total })
+                  : interpolatePlural(wt.overviewRunStepsDone, model.steps.total, { total: model.steps.total })
                 : terminalWord.label}
           </span>
         )}

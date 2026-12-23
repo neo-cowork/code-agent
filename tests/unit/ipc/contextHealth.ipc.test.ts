@@ -160,6 +160,8 @@ function makeAppService(sessionId: string, messages: Message[], modelOverride?: 
     loadSession: async () => { throw new Error('not implemented'); },
     deleteSession: async () => {},
     listSessions: async () => [],
+    resolveExpertHome: async () => ({ kind: 'home' as const, sessionId: 'home' }),
+    expertHomeLinks: async () => ({ homes: [], sides: [] }),
     findExpertThreadSession: async () => ({ sessionId: null }),
     updateSession: async () => {},
     archiveSession: async () => null,

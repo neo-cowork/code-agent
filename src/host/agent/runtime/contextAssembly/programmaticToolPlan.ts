@@ -3,11 +3,11 @@ import { SCRIPT_RUNTIME } from '../../../../shared/constants/scriptRuntime';
 import type { ToolCall, ToolDefinition } from '../../../../shared/contract';
 import type { ModelMessage, InferenceOptions } from '../../../model/types';
 import type { ToolSchema } from '../../../protocol/tools';
-import { getSandboxManager } from '../../../sandbox/manager';
+import { InteractiveTurn } from '../../scriptRuntime/interactiveTurn';
 import { getToolSearchService } from '../../../services/toolSearch/toolSearchService';
 import { resolveToolAlias } from '../../../services/toolSearch/deferredTools';
 import { definitionOrigin, schemaToDefinition } from '../../../tools/dispatch/toolDefinitions';
-import { runCodeDeclaration } from '../../../tools/programmaticDeclaration';
+import { pageAdapters, runCodeDeclaration } from '../../../tools/programmaticDeclaration';
 import { getProtocolDeclaration, getProtocolToolSchemas } from '../../../tools/protocolToolRegistration';
 import { filterToolDefinitionsByStrictSkillBoundary } from '../../../tools/skillBoundaryScope';
 import { filterToolDefinitionsByWorkbenchScope, isToolNameAllowedByWorkbenchScope } from '../../../tools/workbenchToolScope';
@@ -26,9 +26,6 @@ const canonical = (name: string) => {
   return typeof resolved === 'string' ? resolved.toLowerCase() : name.trim().toLowerCase();
 };
 
-// No structured page adapters are installed until 03B. A direct handler or
-// a searchable name is never evidence of a working page adapter.
-const adapterVersions = new Map<ToolSchema, number>();
 const active = new WeakMap<object, object>();
 // Null permanently retires a live object without retaining its plan. Weak keys
 // release both active and revoked entries when the response is collected.
@@ -109,7 +106,7 @@ function assemble(ctx: ContextAssemblyCtx, input: Input, original: ToolDefinitio
   const limit = runtime.inferenceOptions?.maxInputTokens;
   const overBudget = limit && limit > 0 && selected.length > 0
     && estimateInferenceInputTokens(messages, [...tools, schemaToDefinition(estimate, {})]) > limit;
-  const adapted = selected.filter(child => adapterVersions.get(child.schema) === version);
+  const adapted = selected.filter(child => pageAdapters.get(child.schema) === version);
   function reason() {
     if (mode === 'off') return 'configuration';
     if (runtime.channelGuest || runtime.unattendedTurn || runtime.auxiliaryRun || runtime.budgetScope === 'unattended'
@@ -118,7 +115,7 @@ function assemble(ctx: ContextAssemblyCtx, input: Input, original: ToolDefinitio
     if (!parentAllowed) return 'parent';
     if (!selected.length) return 'children';
     if (overBudget) return 'budget';
-    if (!process.allowedNodeEnvironmentFlags.has('--permission') || !getSandboxManager().getStatus().available) return 'platform';
+    if (!InteractiveTurn.supported()) return 'platform';
     if (!adapted.length) return 'adapter';
     return 'shadow';
   }

@@ -5,6 +5,8 @@ import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { ControlState } from '../../../src/host/agent/runtime/controlState';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { getToolSearchService, resetToolSearchService } from '../../../src/host/services/toolSearch/toolSearchService';
+import type { ToolSchema } from '../../../src/host/protocol/tools';
+import { pageAdapters, runCodeDeclaration } from '../../../src/host/tools/programmaticDeclaration';
 import { getProtocolRegistry, resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { schemaToDefinition, getLoadedDeferredToolDefinitions } from '../../../src/host/tools/dispatch/toolDefinitions';
 import { getPtcProjectedTools } from '../../../src/host/tools/modules/multiagent/workflow.schema';
@@ -44,25 +46,44 @@ function fixture(names = ['Read', 'Glob', 'Grep']) {
   return { ctx, input, planning, read: () => planning.plan(input) };
 }
 
-it('keeps only trusted versioned candidates and reports no available adapter or SDK', () => {
+it('keeps only trusted versioned candidates and projects adapted signatures without sending them', () => {
   const { input, read } = fixture();
   const first = read();
+  const capable = process.allowedNodeEnvironmentFlags.has('--permission') && getSandboxManager().getStatus().available;
   expect(first.diagnostics).toMatchObject({
-    mode: 'shadow', candidateCount: 2, adaptedCount: 0, parentAllowed: true, sent: false, executableCount: 0, projectedCount: 0,
+    mode: 'shadow', candidateCount: 2, adaptedCount: 2, parentAllowed: true, sent: false, executableCount: 0, projectedCount: capable ? 2 : 0,
   });
-  expect(first.diagnostics.offReason).toBe(process.allowedNodeEnvironmentFlags.has('--permission') && getSandboxManager().getStatus().available ? 'adapter' : 'platform');
-  expect(first.sdk).toEqual([]);
+  expect(first.diagnostics.offReason).toBe(capable ? 'shadow' : 'platform');
+  expect(first.sdk).toEqual(capable ? runCodeDeclaration.children.map(({ signature }) => signature) : []);
   expect(first.executable).toEqual([]);
   expect(first.tools).toEqual(input.tools);
   input.tools.reverse();
   input.tools[2] = definition('Read', 'cloud description');
   expect(read().diagnostics.candidateHash).toBe(first.diagnostics.candidateHash);
   expect(read().diagnostics.toolHash).not.toBe(first.diagnostics.toolHash);
-  expect(JSON.stringify(input.tools)).not.toMatch(/ReadPage|GlobPage|run_code/);
+  const sent = JSON.stringify(first.tools);
+  expect(sent).not.toMatch(/ReadPage|GlobPage|run_code/);
+  for (const { signature } of runCodeDeclaration.children) expect(sent).not.toContain(JSON.stringify(signature).slice(1, -1));
   input.tools.push({ ...definition('Grep'), aliases: ['read'] });
   expect(read().diagnostics.candidateCount).toBe(1);
   input.tools[1] = { ...definition('Glob'), mcpServer: 'external' };
   expect(read().diagnostics.offReason).toBe('children');
+});
+
+it('projects nothing for a candidate whose adapter is missing or of another version', () => {
+  const adapters = pageAdapters as Map<ToolSchema, number>;
+  const original = [...adapters];
+  try {
+    for (const [schema, version] of original) adapters.set(schema, version + 1);
+    const { sdk, diagnostics } = fixture().read();
+    expect(diagnostics).toMatchObject({ candidateCount: 2, adaptedCount: 0, projectedCount: 0 });
+    expect(['adapter', 'platform']).toContain(diagnostics.offReason);
+    expect(sdk).toEqual([]);
+    adapters.clear();
+    expect(fixture().read().diagnostics.adaptedCount).toBe(0);
+  } finally {
+    for (const [schema, version] of original) adapters.set(schema, version);
+  }
 });
 
 it('keeps parent and child admission independent and budgets only the projection', () => {
