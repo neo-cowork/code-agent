@@ -79,8 +79,13 @@ describe('applyBrowserKeepClaimGate', () => {
     expect(await applyBrowserKeepClaimGate({ ...base, messages, recentUserMessages: ['Do not close the window'], assistantContent })).toEqual({ action: 'none', content: assistantContent });
   });
 
-  it.each([0, 1])('passes an explicit postposed desktop app at retry count %s', async (retriesDone) => {
-    const assistantContent = 'The window in Notes is still open.';
+  it.each([
+    [0, 'The window in Notes is still open.'],
+    [1, 'The window in Notes is still open.'],
+    [0, 'Notes 里的窗口还开着。'],
+    [1, 'Notes 里的窗口还开着。'],
+    [0, '「Notes」裡的窗口还开着。'],
+  ] as const)('passes explicit desktop ownership at retry count %s: %s', async (retriesDone, assistantContent) => {
     const messages = [user, managedCall, desktopCall, desktopResult];
     expect(await applyBrowserKeepClaimGate({ ...base, messages, retriesDone, assistantContent })).toEqual({ action: 'none', content: assistantContent });
   });
@@ -111,6 +116,8 @@ describe('applyBrowserKeepClaimGate', () => {
     'The Notes window is still open and I left the browser open.',
     'I checked Notes and the browser window is still open.',
     'After checking Notes I left the browser open.',
+    '我在 Notes 里看过，窗口还开着。',
+    'Notes 里的窗口还开着，Neo 的浏览器也还开着。',
   ])('judges a managed or ambiguous claim in a mixed run: %s', async (assistantContent) => {
     const browserResult = { role: 'tool', toolResults: [{ toolCallId: 'b1', success: true, output: 'Navigated to: https://example.com/\nTitle: Daily report' }] };
     const messages = [user, managedCall, browserResult, desktopCall, desktopResult];

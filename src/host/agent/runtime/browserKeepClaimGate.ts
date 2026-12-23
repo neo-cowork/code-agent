@@ -220,7 +220,8 @@ function targetPattern(value: unknown): string | undefined {
 }
 
 const WINDOW_REFERENCE = /\b(?:browser\s+(?:window|page|tab)|window|page|tab|browser)\b|窗口|结果页|页面|标签页|浏览器/giu;
-const SUBJECT_GAP = /^[ '"“”‘’「」的]*$/u;
+// Accept a direct Chinese possessive (的) or locative possessive (里的 / 裡的), not intervening prose.
+const SUBJECT_GAP = /^[ '"“”‘’「」]*(?:[里裡]?的[ '"“”‘’「」]*)?$/u;
 const POSTPOSED_SUBJECT_GAP = /^(?:\s+in\s+|\s*(?:(?:titled|named|called)\s+|(?:名为|标题为)\s*)?['"“‘「]\s*)$/iu;
 
 function namesDesktopSubject(clause: string, desktopNames: string[]): boolean {
