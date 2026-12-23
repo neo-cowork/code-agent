@@ -113,6 +113,16 @@ export async function executeXlwingsExecute(
     if (env.code) {
       return { ok: false, code: env.code, error: env.error || 'Environment check failed' };
     }
+    // A probe that did not finish (timeout, non-zero exit, spawn error, unparsable
+    // output) carries success:false and no availability flags. That is not evidence
+    // that Excel is unavailable: surface the real cause instead of relabeling it.
+    if (env.success === false) {
+      ctx.logger.warn('xlwings environment check failed', { error: env.error });
+      return {
+        ok: false,
+        error: env.error ? `Excel status check failed: ${env.error}` : 'Environment check failed',
+      };
+    }
     if (!env.xlwings_available || !env.excel_available) {
       return {
         ok: false,

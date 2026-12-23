@@ -20,14 +20,31 @@ vi.mock('../../../../../src/host/runtime/pythonEnv/state', () => ({
 vi.mock('../../../../../src/host/runtime/pythonEnv/ensure', () => ({ ensurePythonEnv: ensure }));
 
 const interpreter = '/managed/venv/bin/python';
-function respond(payload: object) {
+
+interface StandInChild extends EventEmitter {
+  stdout: EventEmitter;
+  stderr: EventEmitter;
+  kill: ReturnType<typeof vi.fn>;
+}
+
+// Stand-ins stop at the child process. Everything between the ExcelAutomate entry
+// and the spawned interpreter, the shared bridge included, is production code.
+function spawnStandIn(emit: (child: StandInChild) => void): StandInChild {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new EventEmitter(), stderr: new EventEmitter(), kill: vi.fn(),
+  });
   spawn.mockImplementationOnce(() => {
-    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
-    queueMicrotask(() => {
-      child.stdout.emit('data', JSON.stringify(payload));
-      child.emit('close', 0);
-    });
+    // Emit only after the bridge attached its listeners to the returned child.
+    queueMicrotask(() => emit(child));
     return child;
+  });
+  return child;
+}
+
+function respond(payload: object) {
+  spawnStandIn((child) => {
+    child.stdout.emit('data', JSON.stringify(payload));
+    child.emit('close', 0);
   });
 }
 
@@ -132,5 +149,78 @@ describe('ExcelAutomate automate', () => {
     expect(spawn.mock.calls[0][1]).toEqual([expect.stringContaining('xlwings_bridge.py'), '--check']);
     expect(spawn.mock.calls[1][1]).toContain('write');
     expect(ensure).not.toHaveBeenCalled();
+  });
+
+  // Each row is one way the Excel probe itself can fail. The bridge then answers
+  // success:false with the cause, and nothing is known about Excel either way.
+  const probeFailures = [
+    {
+      shape: 'a non-zero exit',
+      emit: (child: StandInChild) => {
+        child.stderr.emit('data', 'Traceback (most recent call last): ImportError: No module named xlwings');
+        child.emit('close', 1);
+      },
+      cause: /ImportError: No module named xlwings/,
+    },
+    {
+      shape: 'a process error',
+      emit: (child: StandInChild) => child.emit('error', new Error('spawn /managed/venv/bin/python EACCES')),
+      cause: /EACCES/,
+    },
+    {
+      shape: 'unparsable output',
+      emit: (child: StandInChild) => {
+        child.stdout.emit('data', 'Excel is busy');
+        child.emit('close', 0);
+      },
+      cause: /JSON 解析失败: Excel is busy/,
+    },
+  ];
+
+  it.each(probeFailures)('surfaces the real cause when the Excel probe ends with $shape', async ({ emit, cause }) => {
+    managedPath.mockReturnValue(interpreter);
+    spawnStandIn(emit);
+    const result = await automate();
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('Expected the probe to fail');
+    expect(result.code).not.toBe('EXCEL_APP_UNAVAILABLE');
+    expect(result.error).toMatch(cause);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    for (const t of [zh, en]) {
+      expect(JSON.stringify(humanizeToolError(result.error, 'ExcelAutomate', t, { code: result.code })))
+        .not.toContain('Microsoft Excel');
+    }
+  });
+
+  it('surfaces the real cause when the Excel probe hangs', async () => {
+    vi.useFakeTimers();
+    try {
+      managedPath.mockReturnValue(interpreter);
+      const child = spawnStandIn(() => {});
+      const pending = automate();
+      await vi.advanceTimersByTimeAsync(120_000);
+      const result = await pending;
+      expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+      expect(result.ok).toBe(false);
+      if (result.ok) throw new Error('Expected the probe to fail');
+      expect(result.code).not.toBe('EXCEL_APP_UNAVAILABLE');
+      expect(result.error).toMatch(/Excel status check failed: .*超时 \(120s\): xlwings_bridge\.py/);
+      expect(spawn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('surfaces the real cause when the interpreter cannot start', async () => {
+    // No stand-in for the child process here: only the runtime state is faked.
+    const { spawn: realSpawn } = await vi.importActual<typeof import('child_process')>('child_process');
+    managedPath.mockReturnValue('/nowhere/neo-python/bin/python');
+    spawn.mockImplementationOnce(realSpawn);
+    const result = await automate();
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('Expected the probe to fail');
+    expect(result.code).not.toBe('EXCEL_APP_UNAVAILABLE');
+    expect(result.error).toMatch(/^Excel status check failed: Python 执行失败: spawn .*ENOENT/);
+    expect(spawn).toHaveBeenCalledTimes(1);
   });
 });
