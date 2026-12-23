@@ -182,6 +182,8 @@ export class GoalModeController {
   private degradedReason?: string;
   /** Last live-loop iteration durably observed at a model checkpoint. */
   private turnsCompleted = 0;
+  /** A bounced attempt_completion is a tool call too, but never reaches the turn's tool list. */
+  private requestedSinceProgress = false;
   // Owned by the goal, not by the latest user turn or the compacted model context.
   private replyEvidence: string[] | undefined = [];
 
@@ -408,6 +410,7 @@ export class GoalModeController {
   /** 模型调 attempt_completion → 记申请退出。不改 status——met 由闸1/闸2 全过后 markMet 决定 */
   requestCompletion(summary: string): void {
     this.completionRequested = true;
+    this.requestedSinceProgress = true;
     this.pendingSummary = summary;
     logger.debug('[GoalMode] completion requested (pending verification)');
   }
@@ -430,11 +433,12 @@ export class GoalModeController {
    * 每轮记录可观测进展。任意工具调用都会清零；文件变更继续作为独立进度信号保留。
    */
   recordTurnProgress(input: { hadToolCall: boolean; hadFileChange: boolean }): void {
-    if (input.hadToolCall || input.hadFileChange) {
+    if (input.hadToolCall || input.hadFileChange || this.requestedSinceProgress) {
       this.inactiveTurns = 0;
     } else {
       this.inactiveTurns += 1;
     }
+    this.requestedSinceProgress = false;
   }
 
   /**

@@ -544,7 +544,7 @@ export async function handleGoalCompletionGate(
             '<goal-review-failed>',
             `软评审条件未通过：${reviewCondition}`,
             `修复机会 ${attempt}/${GOAL_MODE.GATE_REPAIR_MAX_ATTEMPTS}：请根据下面的评审意见继续改进，改好后再调 attempt_completion；修复机会用尽后将按当前评审结果收尾。`,
-            ...(visibleReply ? ['评审只看用户在聊天里能看到的正文：先把缺少的内容直接写进聊天正文，再调 attempt_completion；只写在 summary 或思考里不算。'] : []),
+            ...(visibleReply ? ['评审只看用户在聊天里能看到的正文，summary 和思考都不算。这一轮先不调用工具，直接在聊天正文里写出缺少的内容；写完后系统会让你继续，那时再调 attempt_completion。'] : []),
             '--- 评审意见（截断）---',
             review.reason,
             '</goal-review-failed>',
