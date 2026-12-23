@@ -1,4 +1,4 @@
-import { findMissingRequestedOutputsOnDisk, requestedOutputs } from '../../agent/runtime/requestedOutputs';
+import { findMissingRequestedOutputsOnDisk, leavesRequestedOutputsMissing, requestedOutputs } from '../../agent/runtime/requestedOutputs';
 import { hasUserDeclinedBackground } from '../../agent/runtime/toolRunPolicy';
 import { composedDeck, pptSampleReport } from './pptSample';
 import type { AgentEvent, Message, TaskProgressData } from '../../../shared/contract';
@@ -21,7 +21,7 @@ import { isSessionNotAccessibleError } from './sessionAccessRetry';
 import type { AgentRunOptions } from '../../research/types';
 import { getPermissionModeManager } from '../../permissions/modes';
 import { getTaskManager } from '../../task/TaskManager';
-import { releaseFailedChildWithoutWake } from '../../session/backgroundSettlementHold';
+import { hasInFlightBackgroundChildren, releaseFailedChildWithoutWake } from '../../session/backgroundSettlementHold';
 import { withBackgroundCompletionWake } from '../../task/backgroundCompletionWakeScope';
 import { moveWithheldCompletionNotice, reportedCompletionHelpers, settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
 import { truncateObserveText } from '../../tools/observeModeGate';
@@ -907,9 +907,9 @@ export function createForegroundWake(
           }), undefined, options, relayedInputMetadata('background-wake', task)),
         status === 'failed', task.id, helpers,
         // Not `allowContinuationDelegate`: at the wake limit the turn may not continue, yet files can still be missing.
-        !task.options?.pptSample && findMissingRequestedOutputsOnDisk(originalUserRequest, session.workingDirectory, taskProducedPaths, {
-          turnStartedAt, hasProducingAction: true, requestedOutputs: task.options?.requestedOutputs, contractScope: 'user_request',
-        }).length > 0);
+        !task.options?.pptSample && leavesRequestedOutputsMissing(originalUserRequest, session.workingDirectory, taskProducedPaths, {
+          turnStartedAt, contract: task.options?.requestedOutputs, othersRunning: hasInFlightBackgroundChildren(sessionId, new Set([task.id])),
+        }), taskProducedPaths);
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;

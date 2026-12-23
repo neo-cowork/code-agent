@@ -2,9 +2,9 @@
 // stored and broadcast session status; the report's failure stays a note in the chat.
 // Real path: SessionCommandCenter -> createForegroundWake -> persistTaskManagerEvent. Only the model turn is scripted.
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const broadcast = vi.hoisted(() => vi.fn());
@@ -25,6 +25,7 @@ import { withBackgroundPrimaryRun } from '../../../src/host/session/backgroundSe
 import { getBackgroundTaskManager } from '../../../src/host/session/backgroundTaskManager';
 import { withBackgroundCompletionWake } from '../../../src/host/task/backgroundCompletionWakeScope';
 import { persistTaskManagerEvent } from '../../../src/host/task/taskManagerEventPersistence';
+import type { RequestedOutputs } from '../../../src/host/task/requestedOutputSlots';
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { MAX_CONSECUTIVE_WAKES } from '../../../src/shared/constants';
 import type { AgentEvent, Message, MessageMetadata } from '../../../src/shared/contract';
@@ -73,14 +74,14 @@ async function reportTurn(prompt: string, _files: unknown, options?: AgentRunOpt
   recordReport(report);
   if (report === 'model_error' || report === 'no_output') {
     options?.terminalErrorSink?.({ message: 'HTTP 400' });
-    if (hostFinalizesReport) await finalizeFailedReport();
+    if (hostFinalizesReport) await finalizeFailedReport(options?.requestedOutputs);
   }
   await persist({ type: 'agent_complete', data: null } as AgentEvent);
 }
 
-async function finalizeFailedReport(): Promise<void> {
+async function finalizeFailedReport(requestedOutputs?: RequestedOutputs): Promise<void> {
   const finalizer = new RunFinalizer({
-    sessionId, workingDirectory: workspace, messages, onEvent: () => undefined, maxIterations: 10,
+    sessionId, workingDirectory: workspace, messages, requestedOutputs, onEvent: () => undefined, maxIterations: 10,
     modelConfig: { provider: 'xiaomi', model: 'test-model' }, turn: { currentTurnId: null },
     stats: { traceId: 'report', totalInputTokens: 0, totalOutputTokens: 0, queueDiagnostic: () => undefined },
     control: { isCancelled: false, isInterrupted: false }, circuitBreaker: { isTripped: () => false, reset: () => undefined },
@@ -127,6 +128,7 @@ beforeEach(async () => {
   vi.spyOn(manager, 'getOrCreateCurrentOrchestrator').mockReturnValue({
     isProcessing: () => false, sendMessage: reportTurn,
   } as unknown as AgentOrchestrator);
+  vi.spyOn(manager, 'observeAgentEvents');
   vi.spyOn(manager, 'setSessionContext').mockReturnValue(undefined);
   vi.spyOn(manager, 'setWorkingDirectory').mockReturnValue(undefined);
   const wake = createForegroundWake({
@@ -160,19 +162,19 @@ afterEach(async () => {
 });
 
 /** One user turn that hands `count` jobs to the background and ends. */
-function askInBackground(request: string, count = 1): Promise<string[]> {
+function askInBackground(request: string, count = 1, contracts: RequestedOutputs[] = []): Promise<string[]> {
   add('user', request);
-  return delegate(count);
+  return delegate(count, contracts);
 }
 
-async function delegate(count = 1): Promise<string[]> {
+async function delegate(count = 1, contracts: RequestedOutputs[] = []): Promise<string[]> {
   const parentRunId = randomUUID();
   const ids: string[] = [];
   await withBackgroundPrimaryRun(sessionId, parentRunId, async () => {
     for (let index = 0; index < count; index++) {
       const spawned = await center.spawn({
         sessionId, parentRunId, title: `Regional sales ${index}`, shortName: `Sales ${index}`, prompt: 'Total the sales by region.',
-        laneKey: randomUUID(), submissionKey: randomUUID(),
+        laneKey: randomUUID(), submissionKey: randomUUID(), options: contracts[index] && { mode: 'normal', requestedOutputs: contracts[index] },
         workspaceScope: createWorkspaceScope('sales', [{ sourceId: 'sales', path: workspace, role: 'primary', access: 'read_write' }]),
       });
       if (spawned.outcome !== 'started') throw new Error(spawned.outcome);
@@ -190,6 +192,15 @@ async function finish(taskId: string, result: 'completed' | 'failed', report: Re
   manager.emit(type, { type, sessionId, data: { taskId, conclusion, error: 'The workbook could not be read.' } });
   // The finalizer loads modules on first use, which takes seconds on a busy machine.
   await vi.waitFor(() => expect(settledWakes).toBe(wakes), { timeout: 15_000 });
+}
+
+/** The task's own tool saves a file, the way the task record learns where its deliverables are. */
+async function deliver(taskId: string, file: string): Promise<void> {
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, 'totals');
+  const artifact = { artifactId: randomUUID(), kind: 'spreadsheet', role: 'deliverable', sourceTool: 'Bash', name: basename(file), path: file };
+  const event = { type: 'tool_call_end', data: { toolCallId: randomUUID(), success: true, output: '', metadata: { artifacts: [artifact] } } };
+  vi.mocked(manager.observeAgentEvents).mock.calls.forEach(([observe]) => { observe(sessionId, event as unknown as AgentEvent, taskId); });
 }
 
 const failureNotes = () => messages.flatMap((message) => message.metadata?.backgroundWakeFailed?.taskId ?? []);
@@ -318,16 +329,81 @@ describe('the failed report leaves one note and no second warning about a delive
     expect(visibleReplies()).toEqual([`- ${SUMMARY_FILE} · not verified`]);
   });
 
-  it('a delivered file outside the project folder gets no warning either', async () => {
-    const outside = await mkdtemp(join(tmpdir(), 'delivered-outside-'));
-    try {
-      const [task] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE} in ${outside} when done.`);
-      await writeFile(join(outside, SUMMARY_FILE), 'totals');
+  describe('a file saved in a folder the user named', () => {
+    let outside: string;
+    beforeEach(async () => { outside = await mkdtemp(join(tmpdir(), 'delivered-outside-')); });
+    afterEach(() => rm(outside, { recursive: true, force: true }));
+
+    it.each([
+      ['mid-sentence', '', ' when done.'],
+      ['at the end of the sentence', '', '.'],
+      ['with a dot in its name', 'reports.v2', '.'],
+      ['whose name ends with a dot', 'reports.', ' when done.'],
+    ] as const)('outside the project, %s: no warning', async (_name, folder, ending) => {
+      const target = join(outside, folder);
+      await mkdir(target, { recursive: true });
+      const [task] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE} in ${target}${ending}`);
+      await writeFile(join(target, SUMMARY_FILE), 'totals');
       await finish(task, 'completed', 'no_output');
       expect(visibleReplies()).toEqual([]);
-    } finally {
-      await rm(outside, { recursive: true, force: true });
-    }
+      expect(failureNotes()).toEqual([task]);
+      expect(stored).toEqual(['completed']);
+      expect(broadcastStatuses()).toEqual(['completed']);
+    });
+
+    it('that never received the file keeps the warning', async () => {
+      const [task] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE} in ${outside}.`);
+      await finish(task, 'completed', 'no_output');
+      expect(visibleReplies()).toEqual([`- ${SUMMARY_FILE} · not verified`]);
+    });
+
+    it('inside the project: the task record says where it is, so no warning', async () => {
+      const [task] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE} in the reports folder.`);
+      await deliver(task, join(workspace, 'reports', SUMMARY_FILE));
+      await finish(task, 'completed', 'no_output');
+      expect(visibleReplies()).toEqual([]);
+      expect(stored).toEqual(['completed']);
+    });
+
+    it('a file asked for in two folders and saved in one still misses the other', async () => {
+      const [task] = await askInBackground('Total the sales, then save north/totals.xlsx and south/totals.xlsx.');
+      await deliver(task, join(workspace, 'north', 'totals.xlsx'));
+      await finish(task, 'completed', 'no_output');
+      expect(visibleReplies()).toEqual(['- south/totals.xlsx · not verified']);
+    });
+  });
+
+  describe('a task whose own output list covers only part of the request', () => {
+    const request = `Read sales.xlsx, then save ${SUMMARY_FILE} and month-summary.xlsx.`;
+    const contract = (...files: string[]): RequestedOutputs => ({ outputs: files.map((file) => ({ format: 'xlsx', file })), inputs: ['sales.xlsx'] });
+
+    it.each(['model_error', 'no_output'] as const)('the rest of the request is missing: failed after a %s report', async (report) => {
+      const [task] = await askInBackground(request, 1, [contract(SUMMARY_FILE)]);
+      await deliver(task, join(workspace, SUMMARY_FILE));
+      await finish(task, 'completed', report);
+      expect(stored).toEqual(['error']);
+      expect(broadcastStatuses()).toEqual(['error']);
+    });
+
+    it('the rest is still being made by another task: no failure in between', async () => {
+      const [first, second] = await askInBackground(request, 2, [contract(SUMMARY_FILE), contract('month-summary.xlsx')]);
+      // A newer turn has started since, so the two tasks no longer settle as one batch.
+      await withBackgroundPrimaryRun(sessionId, randomUUID(), async () => undefined);
+      await deliver(first, join(workspace, SUMMARY_FILE));
+      await finish(first, 'completed', 'no_output');
+      await deliver(second, join(workspace, 'month-summary.xlsx'));
+      await finish(second, 'completed', 'no_output');
+      expect(stored).toEqual(['completed', 'completed']);
+      expect(broadcastStatuses()).toEqual(['completed', 'completed']);
+    });
+
+    it('inputs and files listed under a folder are not taken for missing ones', async () => {
+      const [task] = await askInBackground(`Read sales.xlsx, then save ${SUMMARY_FILE}.`, 1, [contract(`reports/${SUMMARY_FILE}`)]);
+      await deliver(task, join(workspace, 'reports', SUMMARY_FILE));
+      await finish(task, 'completed', 'no_output');
+      expect(visibleReplies()).toEqual([]);
+      expect(stored).toEqual(['completed']);
+    });
   });
 
   it('a task that took no real action keeps the warning', async () => {

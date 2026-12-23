@@ -15,6 +15,7 @@ import type { RuntimeContext } from './runtimeContext';
 import { analyzeRequestedOutputs, extractRawExternalPathTokens } from './requestedOutputParser';
 import { resolveStructuredDeliverableContract, type RequestedOutputs } from '../../task/requestedOutputSlots';
 import { isCompletedTaskReport } from '../../session/backgroundSettlementHold';
+import { backgroundWakeForSession } from '../../task/backgroundCompletionWakeScope';
 
 export { analyzeRequestedOutputs };
 
@@ -232,6 +233,8 @@ export interface FindMissingRequestedOutputsOptions {
   requestedOutputs?: RequestedOutputs;
   /** 契约作用域：task（默认，当前 run 自身）或 user_request（前台唤醒续派检查整轮用户原请求）。 */
   contractScope?: 'task' | 'user_request';
+  /** A finished task's own deliverable counts wherever it was saved, if the requested name has no folder in it. */
+  acceptProducedAnywhere?: boolean;
 }
 
 function safeRealpath(filePath: string): string | undefined {
@@ -270,17 +273,18 @@ function extractExplicitExternalRoots(request: string, resolvedRoot: string, rea
     const expanded = raw.startsWith('~/') || raw.startsWith('~\\')
       ? join(os.homedir(), raw.slice(2))
       : raw;
-    const normalized = expanded.replace(/[\\/]+$/, '');
-    if (!normalized) continue;
-    try {
-      const info = statSync(normalized);
-      if (info.isDirectory()) {
-        tryAddDir(normalized);
-      } else if (info.isFile()) {
-        tryAddDir(dirname(normalized));
+    const asWritten = expanded.replace(/[\\/]+$/, '');
+    // "Save it in /some/folder." ends the sentence, not the folder name. The path as written wins if it exists.
+    for (const candidate of new Set([asWritten, asWritten.replace(/[.,;:!?]+$/, '').replace(/[\\/]+$/, '')])) {
+      if (!candidate) continue;
+      try {
+        const info = statSync(candidate);
+        if (info.isDirectory()) tryAddDir(candidate);
+        else if (info.isFile()) tryAddDir(dirname(candidate));
+        break;
+      } catch {
+        // 忽略不存在的路径
       }
-    } catch {
-      // 忽略不存在的路径
     }
   }
   return dirs;
@@ -384,6 +388,7 @@ export function findMissingRequestedOutputsOnDisk(
     ) {
       continue;
     }
+    if (options?.acceptProducedAnywhere && [...producedResolved].some((file) => basename(file) === name.normalize('NFC'))) continue;
     if (!allowPreexisting && !allowFreshProducerDisk) {
       missing.push(name);
       continue;
@@ -405,6 +410,27 @@ export function findMissingRequestedOutputsOnDisk(
     }
   }
   return missing;
+}
+
+/**
+ * Whether a finished task leaves files of the user's request undelivered. Its own contract may name only its share,
+ * so the rest of the request counts too, unless other tasks are still running and may yet deliver it.
+ */
+export function leavesRequestedOutputsMissing(
+  request: string,
+  workingDirectory: string | undefined,
+  producedPaths: readonly string[],
+  input: { turnStartedAt: number; contract?: RequestedOutputs; othersRunning: boolean },
+): boolean {
+  const { turnStartedAt, contract, othersRunning } = input;
+  const missing = (requestedOutputs?: RequestedOutputs) => findMissingRequestedOutputsOnDisk(request, workingDirectory, producedPaths, {
+    turnStartedAt, hasProducingAction: true, requestedOutputs, contractScope: 'user_request', acceptProducedAnywhere: true,
+  }).length > 0;
+  if (missing(contract)) return true;
+  if (!contract || othersRunning) return false;
+  // Everything the contract names is settled above; as a read-only contract it only removes those names from the request.
+  const named = [...contract.inputs, ...contract.outputs.flatMap((slot) => slot.file ?? [])];
+  return missing({ outputs: [], inputs: named, readOnly: true });
 }
 
 /**
@@ -688,7 +714,9 @@ export async function stoppedFileSummary(
   const trustFreshAttributed = options?.trustAttributedFreshDiskFiles === true;
   // A finished task delivered every file that is not missing here. Only its report broke off, and that has its own note.
   const missingAfterTask = !trustFreshAttributed && realRoot && isCompletedTaskReport(ctx.sessionId)
-    ? findMissingRequestedOutputsOnDisk(request, ctx.workingDirectory, [], { turnStartedAt, hasProducingAction, requestedOutputs: contract })
+    ? findMissingRequestedOutputsOnDisk(request, ctx.workingDirectory, backgroundWakeForSession(ctx.sessionId)?.producedPaths, {
+      turnStartedAt, hasProducingAction, requestedOutputs: contract, acceptProducedAnywhere: true,
+    })
     : undefined;
   const lines = (await Promise.all(names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS).map(async name => {
     const file = resolve(ctx.workingDirectory, name);
