@@ -10,6 +10,17 @@ use tauri::{
 
 #[path = "agent_halo_countdown.rs"]
 pub mod countdown;
+#[path = "agent_halo_escape.rs"]
+pub(crate) mod escape;
+#[path = "agent_halo_annotate.rs"]
+pub(crate) mod annotate;
+
+pub(crate) fn on_temporary_escape(app: &AppHandle) {
+    if countdown::on_escape(app) {
+        return;
+    }
+    annotate::on_escape(app);
+}
 
 const HALO_LABEL: &str = "agent-halo";
 const VISIBLE_POLL_INTERVAL: Duration = Duration::from_millis(16);
@@ -169,6 +180,7 @@ impl<W: Clone> HaloLifecycle<W> {
 pub struct AgentHaloState {
     lifecycle: Mutex<HaloLifecycle<WebviewWindow>>,
     countdown: Mutex<countdown::CountdownState>,
+    pub(crate) annotation: Mutex<annotate::AnnotationState>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -582,7 +594,7 @@ pub fn agent_halo_hide(state: State<'_, AgentHaloState>) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-unsafe fn raise_halo_window_level(ns_window_ptr: *mut std::ffi::c_void) {
+pub(crate) unsafe fn raise_halo_window_level(ns_window_ptr: *mut std::ffi::c_void) {
     use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
     if ns_window_ptr.is_null() {
         return;
