@@ -179,7 +179,9 @@ export class TaskManager extends EventEmitter {
   }): void {
     this.configService = deps.configService;
     this.planningService = deps.planningService;
+    if (this.runRegistry?.backgroundRunOwner === this) this.runRegistry.backgroundRunOwner = undefined;
     this.runRegistry = deps.runRegistry;
+    if (this.runRegistry) this.runRegistry.backgroundRunOwner = this;
     this.onAgentEvent = deps.onAgentEvent;
     this.readiness.markReady();
     logger.info('TaskManager dependencies initialized');
@@ -1465,9 +1467,7 @@ let taskManagerInstance: TaskManager | null = null;
  * 获取 TaskManager 单例
  */
 export function getTaskManager(): TaskManager {
-  if (!taskManagerInstance) {
-    taskManagerInstance = new TaskManager();
-  }
+  taskManagerInstance ??= new TaskManager();
   return taskManagerInstance;
 }
 

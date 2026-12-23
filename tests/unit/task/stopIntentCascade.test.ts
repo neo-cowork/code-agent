@@ -103,10 +103,21 @@ it('stop intent persists cancelled delegated work before returning and never sta
     let release!: () => void;
     blockedTool = new Promise<void>(resolve => { release = resolve; });
     let parentSettled = false;
-    const parent = settleParentRunTerminal({
+    const envelope = {
       sessionId, runId: 'parent', status: 'cancelled',
       childRuns: [{ childRunId: child.id, relation: 'agent', status: 'running' }],
-    } as Parameters<typeof settleParentRunTerminal>[0], id => registry.get(id)).then(() => { parentSettled = true; });
+    } as Parameters<typeof settleParentRunTerminal>[0];
+    // A standalone registry must never route a same-id handle to the application singleton.
+    const standalone = new RunRegistry();
+    const raw = standalone.startAuxiliary({ sessionId, runId: child.id, cwd: dir });
+    const rawReasons: unknown[] = [];
+    await raw.attach({ cancel(reason) { rawReasons.push(reason); } });
+    await settleParentRunTerminal(envelope, standalone);
+    expect(rawReasons).toEqual(['user']);
+    expect(manager.getBackgroundTaskState(child.id)?.status).toBe('running');
+    standalone.clear();
+
+    const parent = settleParentRunTerminal(envelope, registry).then(() => { parentSettled = true; });
     try {
       await vi.waitFor(() => expect(parentSettled).toBe(true));
       expect(manager.getBackgroundTaskState(child.id)?.status).toBe('cancelling');
