@@ -28,7 +28,10 @@ function formatTaskPreview(task: string): string {
     .replace(/(^|[\s:：])#{1,6}\s+/g, '$1');
 }
 
-export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ request }) => {
+export const LaunchRequestCard: React.FC<{
+  request: SwarmLaunchRequest;
+  onInspectIsolatedCopy?: (taskId: string, branch?: string) => void;
+}> = ({ request, onInspectIsolatedCopy }) => {
   const { t } = useI18n();
   const [submitting, setSubmitting] = useState<'approve' | 'reject' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -161,6 +164,25 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
                   >
                     {task.writeAccess ? s.taskWritable : s.taskReadOnly}
                   </span>
+                  {task.writeAccess && (
+                    onInspectIsolatedCopy ? (
+                      <button /* ds-allow:button: 历史审批项内的紧凑副本徽标动作，Button primitive 无此形态 */
+                        type="button"
+                        data-testid={`swarm-launch-task-isolated-${task.id}`}
+                        onClick={() => onInspectIsolatedCopy(task.id, task.worktreeBranch)}
+                        className="ml-1.5 whitespace-nowrap rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-badge-info hover:bg-sky-500/25"
+                      >
+                        {s.taskIsolatedCopy}
+                      </button>
+                    ) : (
+                      <span
+                        data-testid={`swarm-launch-task-isolated-${task.id}`}
+                        className="ml-1.5 whitespace-nowrap rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-badge-info"
+                      >
+                        {s.taskIsolatedCopy}
+                      </span>
+                    )
+                  )}
                   <p className="mt-0.5 line-clamp-2 text-zinc-500">{formatTaskPreview(task.task)}</p>
                 </li>
               ))}

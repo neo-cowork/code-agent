@@ -11,7 +11,7 @@
 // ============================================================================
 
 import React, { useState } from 'react';
-import { Bot, ChevronDown, ChevronRight, Clock, Square, X, Zap } from 'lucide-react';
+import { Bot, ChevronDown, ChevronRight, Clock, GitBranch, Square, X, Zap } from 'lucide-react';
 import { cancelSwarmRunOrFallback } from '../features/swarm/SwarmInlineMonitor';
 import { useI18n } from '../../hooks/useI18n';
 import { interpolate, interpolatePlural } from '../../i18n/interpolate';
@@ -29,7 +29,7 @@ import { deriveAgentMergeState } from '../../utils/agentMergeState';
 import { useAgentRowStallLevels } from '../../hooks/useAgentRowStallLevels';
 import { stopSessionAgent, type StopSessionAgentTarget } from '../../utils/stopSessionAgent';
 import { isStandaloneSpawnTrace } from '../../utils/agentNodeLifecycle';
-import type { AgentRow } from '../../utils/agentRows';
+import type { AgentRow, AgentRowWorktreeInfo } from '../../utils/agentRows';
 import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { Button } from '../primitives/Button';
 import { usePanelRecord, usePendingTeamLaunch } from '../../hooks/useTeamRecord';
@@ -52,7 +52,12 @@ function formatPanelDuration(ms: number, copy: { seconds: string; minutes: strin
   return interpolate(minutes > 0 ? copy.minutes : copy.seconds, { minutes, seconds });
 }
 
-export const SessionAgentsPanel: React.FC = () => {
+interface SessionAgentsPanelProps {
+  /** Optional integration hook to open the isolated-copy review modal for a member row. */
+  onReviewMemberWorktree?: (row: AgentRow, worktree: AgentRowWorktreeInfo) => void;
+}
+
+export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReviewMemberWorktree } = {}) => {
   const { t, language } = useI18n();
   const text = t.expert.memberBar;
   const sessionId = useSessionStore((state) => state.currentSessionId);
@@ -309,6 +314,25 @@ export const SessionAgentsPanel: React.FC = () => {
                         {text.panel.backgroundBadge}
                       </span>
                     )}
+                    {row.worktreeInfo && (
+                      <span
+                        data-testid={`agents-panel-worktree-${row.key}`}
+                        data-worktree-status={row.worktreeInfo.status}
+                        title={row.worktreeInfo.branch
+                          ? interpolate(text.panel.worktreeBranchTitle, { branch: row.worktreeInfo.branch })
+                          : undefined}
+                        className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-1 py-0.5 text-[9px] font-medium leading-none ${
+                          row.worktreeInfo.status === 'preserved'
+                            ? 'bg-amber-400/15 text-badge-warning'
+                            : 'bg-sky-500/15 text-badge-info'
+                        }`}
+                      >
+                        <GitBranch className="h-2.5 w-2.5 shrink-0" aria-hidden />
+                        {row.worktreeInfo.status === 'preserved'
+                          ? text.panel.worktreePendingReview
+                          : text.panel.worktreeActive}
+                      </span>
+                    )}
                   </span>
                   {name && <span className="mt-1 space-y-1 text-[11px] text-zinc-400">
                     <span className="block">{copy.duty} · {duties?.join(', ') || name}</span>
@@ -371,6 +395,16 @@ export const SessionAgentsPanel: React.FC = () => {
                   className="shrink-0 rounded-full p-0.5 text-zinc-500 transition-colors hover:bg-zinc-700 hover:text-zinc-200"
                 >
                   <X className="h-3 w-3" aria-hidden />
+                </button>
+              )}
+              {row.worktreeInfo?.status === 'preserved' && onReviewMemberWorktree && (
+                <button /* ds-allow:button: 行级查看独立副本改动是超小文本按钮，与行级停同档 */
+                  type="button"
+                  data-testid={`agents-panel-worktree-review-${row.key}`}
+                  onClick={() => { if (row.worktreeInfo) onReviewMemberWorktree(row, row.worktreeInfo); }}
+                  className="shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] text-badge-warning transition-colors hover:bg-zinc-800"
+                >
+                  {text.panel.worktreeReviewAction}
                 </button>
               )}
               {row.stoppable && (

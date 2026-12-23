@@ -329,6 +329,7 @@ async function executeParallelAgents(
       engine: getSubagentEngine(agent.role),
       maxBudget: agent.maxBudget,
       ownedPaths: agent.ownedPaths,
+      readonly: isReadonly,
     };
   });
 
@@ -364,6 +365,7 @@ async function executeParallelAgents(
       if (!config) throw new Error(TEAM_CHECK_GRAPH_INVALID);
       task.systemPrompt = String(getAgentPrompt(config));
       task.tools = task.check?.kind === 'author' ? task.tools.filter(t => t === 'Read') : [];
+      task.readonly = true;
       toolReadonlyRoleNames.add(task.role.toLowerCase());
       task.maxBudget = Math.min(TEAM_CHECK_MEMBER_USD, task.maxBudget ?? Infinity, getAgentMaxBudget(config) ?? Infinity);
     }
