@@ -4,6 +4,7 @@ import type { Message, ToolCall, ToolResult } from '../../../../shared/contract'
 import { listTerminatorAfter, parseShellCommand, type ParsedShellCommand, type ShellExecution } from '../../../security/commandParse';
 import { extractApprovedRmTargets } from '../../shell/sandboxEscalation';
 import { isBashToolName } from '../../toolNames';
+import { BACKGROUND_TASK_MAX_LEFTOVER_PATHS } from '../../../../shared/constants';
 import { recordApprovedRmSettlementTargets } from '../../../session/approvedRmSettlementTargets';
 
 /** rm's own options never change which paths it names, and the approval parser admits only -f/-v. */
@@ -36,6 +37,8 @@ const PYTHON_DELETES = /\b(?:os\.(?:unlink|remove|rmdir|removedirs)|shutil\.rmtr
 const NODE_DELETES = /\b(?:unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync)\s*\(\s*(['"`])([^'"`\n]+)\1/dg;
 /** Every folder change of a script; the path is read only when it is one literal (`os.chdir('sub')`, `process.chdir('sub')`). */
 const SCRIPT_CHDIRS = /\bf?chdir\s*\((?:\s*r?(['"`])([^'"`\n]+)\1\s*\))?/dg;
+/** One statement a Node script may run before a folder change that still counts as certain: a module load or a print. */
+const NODE_SETUP_STEP = /^\s*(?:(?:const|let|var)\s(?:[\w{}\s,:$]+=\s*require\([^()]*\)(?:\.\w+)*)+|console\.\w+\([^()]*\))?\s*$/;
 
 interface Failure {
   program: string;
@@ -311,23 +314,48 @@ function commandDirectory(parsed: ParsedShellCommand, cwd: string): string | und
   return opens ? changeDirectory(cwd, first.words[1]) : undefined;
 }
 
-/** A bare top-level Python statement is the only proof of a directory change.
- * Never infer the branch from a marker's state after the command finished. */
+/**
+ * Whether the script's one folder change always runs. Python: a bare top-level statement. Node: the
+ * script's first action, after nothing but module loads and prints, because a condition can guard the
+ * call from another line, a short circuit or a function that never runs.
+ * Never infer the branch from a marker's state after the command finished.
+ */
+function alwaysChangesFolder(code: string, change: RegExpExecArray, node: boolean): boolean {
+  const before = code.slice(0, change.index);
+  if (node) {
+    return /\bprocess\.$/.test(before) && before.slice(0, -'process.'.length).split(/[;\n]/).every((step) => NODE_SETUP_STEP.test(step));
+  }
+  const line = before.slice(before.lastIndexOf('\n') + 1);
+  const suffix = code.slice(change.index + change[0].length).split('\n', 1)[0];
+  return /^(?:\S[^:]*;\s*)?os\.$/.test(line) && /^\s*(?:;|$)/.test(suffix);
+}
+
+/** Every folder the script could be in once any of its literal changes may have run or been skipped. */
+function possibleScriptDirectories(script: string, changes: readonly RegExpExecArray[], directory: string): string[] | undefined {
+  let folders = [directory];
+  for (const change of changes) {
+    const target = callLiteral(script, change);
+    if (!target || /[$`~]/.test(target)) return undefined;
+    folders = [...new Set(folders.flatMap((folder) => [folder, path.resolve(folder, target)]))];
+    if (folders.length > BACKGROUND_TASK_MAX_LEFTOVER_PATHS) return undefined;
+  }
+  return folders;
+}
+
 function inlineDelete(script: string, node: boolean, directory: string | undefined): DeleteInvocation {
   const code = scriptCode(script, node);
   const deletes = [...code.matchAll(node ? NODE_DELETES : PYTHON_DELETES)];
   const where = scriptDirectory(script, code, deletes, directory);
-  const change = !node && code.matchAll(SCRIPT_CHDIRS).next().value;
-  if (change && directory && where) {
-    const line = code.slice(code.lastIndexOf('\n', change.index) + 1, change.index);
-    const suffix = code.slice(change.index + change[0].length).split('\n', 1)[0];
-    if (!/^(?:\S[^:]*;\s*)?os\.$/.test(line) || !/^\s*(?:;|$)/.test(suffix)) {
-      const possibleDirectories = [directory, where];
-      return { program: 'python', directory: undefined, possibleDirectories,
-        anchors: possibleDirectories.flatMap((base) => scriptAnchors(script, deletes, base)) };
-    }
+  const program = node ? 'node' : 'python';
+  const changes = [...code.matchAll(SCRIPT_CHDIRS)];
+  const uncertain = changes.length > 0 && !(where && alwaysChangesFolder(code, changes[0], node));
+  // Several changes in one Python script stay unresolved.
+  const possibleDirectories = uncertain && directory && (node || where) ? possibleScriptDirectories(script, changes, directory) : undefined;
+  if (possibleDirectories) {
+    return { program, directory: undefined, possibleDirectories,
+      anchors: possibleDirectories.flatMap((base) => scriptAnchors(script, deletes, base)) };
   }
-  return { program: node ? 'node' : 'python', directory: where, anchors: scriptAnchors(script, deletes, where) };
+  return { program, directory: where, anchors: scriptAnchors(script, deletes, where) };
 }
 
 /** Every run of a delete program in the command, read from the same parse the approval rules use. */

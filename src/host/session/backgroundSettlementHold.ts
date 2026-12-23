@@ -17,7 +17,7 @@ type SettlementManager = Pick<ReturnType<typeof getBackgroundTaskManager>, 'isTa
 type BackgroundRows = Pick<ReturnType<typeof getBackgroundTaskManager>, 'getAllTasks'>;
 type BackgroundStopBinding = { runId: string } | { invocationId: string };
 type Completion = { summary?: string; duration?: number };
-type DeleteLeftovers = { leftoverPaths?: readonly string[]; deletePrivacyFolder?: DeletePrivacyFolder };
+type DeleteLeftovers = { unresolvedDelete?: boolean; leftoverPaths?: readonly string[]; deletePrivacyFolder?: DeletePrivacyFolder };
 type SettlementInput = BackgroundRunSettlementInput & DeleteLeftovers & { failureNotified?: boolean };
 type Outcome = { manager: SettlementManager; input: SettlementInput; completion?: Completion };
 type Child = { shortName?: string; stopped?: { content: string }; summary?: string; detail?: string; id: string; sessionId: string; parentRunId?: string; browserTakeoverServiceKey?: string } & DeleteLeftovers;
@@ -129,11 +129,17 @@ export function backgroundPrimaryRunRegistered(registry: RunRegistry, handle: Ru
   });
 }
 
+/** A delete can stay unfinished with no path to name (`unresolvedDelete`), so an empty list alone proves nothing. */
+function hasUnfinishedDelete({ unresolvedDelete, leftoverPaths }: DeleteLeftovers): boolean {
+  return Boolean(unresolvedDelete || leftoverPaths?.length);
+}
+
 function mergeLeftovers<T extends DeleteLeftovers>(base: T, child?: DeleteLeftovers): T {
-  if (!child?.leftoverPaths?.length) return base;
-  const leftoverPaths = [...new Set([...(base.leftoverPaths ?? []), ...child.leftoverPaths])];
+  if (!child || !hasUnfinishedDelete(child)) return base;
+  const leftoverPaths = [...new Set([...(base.leftoverPaths ?? []), ...(child.leftoverPaths ?? [])])];
+  const unresolvedDelete = base.unresolvedDelete || child.unresolvedDelete;
   const deletePrivacyFolder = base.deletePrivacyFolder ?? child.deletePrivacyFolder;
-  return { ...base, leftoverPaths, ...(deletePrivacyFolder ? { deletePrivacyFolder } : {}) };
+  return { ...base, leftoverPaths, ...(unresolvedDelete ? { unresolvedDelete } : {}), ...(deletePrivacyFolder ? { deletePrivacyFolder } : {}) };
 }
 
 function inFlightChildren(sessionId: string, runId?: string): number {
@@ -452,6 +458,8 @@ export function backgroundChildSettled(
     return false;
   }
   if (children.size === 0) childrenBySession.delete(sessionId);
+  // A settled child carries `leftoverPaths` only when its delete is unfinished; empty means no path could be named.
+  const unfinishedDelete = leftoverPaths && { unresolvedDelete: leftoverPaths.length === 0, leftoverPaths, deletePrivacyFolder };
   const latest = latestRunBySession.get(sessionId)?.runId;
   const runId = parentRunId ?? latest;
   const holds = holdsBySession.get(sessionId);
@@ -476,17 +484,17 @@ export function backgroundChildSettled(
         // The first failure owns the notice text even when another child reports last.
         group.failureSummary ??= stopped?.content.trim() || summary;
       }
-      if (leftoverPaths?.length) group.released = true;
+      if (unfinishedDelete) group.released = true;
       group.last = remaining ? undefined : id;
       // The final task can deliver a stop note without ever emitting task_complete.
       if (!remaining && group.failed) group.noticeMark = taskNoticeMark(sessionId);
     }
   }
-  if (status === 'failed' && !leftoverPaths?.length) {
+  if (status === 'failed' && !unfinishedDelete) {
     failedChildByRun.set(runId, { id, detail, awaitingWake: true });
   }
-  if (leftoverPaths?.length) {
-    childLeftoversByRun.set(runId, mergeLeftovers(childLeftoversByRun.get(runId) ?? {}, { leftoverPaths, deletePrivacyFolder }));
+  if (unfinishedDelete) {
+    childLeftoversByRun.set(runId, mergeLeftovers(childLeftoversByRun.get(runId) ?? {}, unfinishedDelete));
   }
   if (heldOutcome?.input.status === 'completed' && browserTakeoverServiceKey) {
     heldOutcome.input.browserTakeoverServiceKey = browserTakeoverServiceKey;
@@ -511,7 +519,7 @@ export function backgroundChildSettled(
 }
 
 function applyChildFailure(outcome: Outcome, detail?: string): void {
-  if (outcome.input.status === 'completed' && !outcome.input.leftoverPaths?.length) {
+  if (outcome.input.status === 'completed' && !hasUnfinishedDelete(outcome.input)) {
     outcome.input = { status: 'error', errorMessage: detail };
   }
 }
@@ -543,7 +551,7 @@ function releaseHeldRun(sessionId: string, runId: string, outcome: Outcome): voi
   const failure = failedChildByRun.get(runId);
   const background = outcome.manager.isTaskRunning(sessionId);
   outcome.input = mergeLeftovers(outcome.input, childLeftoversByRun.get(runId));
-  if (background && failure && outcome.input.status === 'completed' && !outcome.input.leftoverPaths?.length) {
+  if (background && failure && outcome.input.status === 'completed' && !hasUnfinishedDelete(outcome.input)) {
     if (failure.awaitingWake) {
       logger.info('BACKGROUND_SETTLEMENT_HELD', { reason: 'failed_child_awaiting_wake', sessionId, runId, childId: failure.id });
       return;

@@ -29,6 +29,7 @@ import { notificationService } from '../../../src/host/services/infra/notificati
 import { getBackgroundTaskManager } from '../../../src/host/session/backgroundTaskManager';
 import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../src/host/task/backgroundTaskLedger';
 import { TaskManager } from '../../../src/host/task/TaskManager';
+import { closeBackgroundRunAtTerminal } from '../../../src/host/task/backgroundTaskTerminal';
 import { createAgentRouter } from '../../../src/web/routes/agent';
 import { createAgentLoop } from '../../../src/cli/bootstrap';
 
@@ -175,7 +176,7 @@ describe('a TaskManager run whose delete program reported a failure', () => {
     expect(`${results[0]?.output ?? ''}\n${results[0]?.error ?? ''}`).toMatch(diagnostic);
   }
 
-  async function runDelegated(command: string, final: () => Promise<ModelResponse>) {
+  async function runDelegated(command: string, final: () => Promise<ModelResponse>, parentRunId?: string) {
     scriptModel(command, final);
     const spawned = await center.spawn({
       sessionId,
@@ -187,6 +188,7 @@ describe('a TaskManager run whose delete program reported a failure', () => {
       workspaceScope: createWorkspaceScope('cache-project', [{
         sourceId: 'cache-root', path: workspace, role: 'primary', access: 'read_write',
       }]),
+      ...(parentRunId ? { parentRunId, parentTurnId: `turn-${parentRunId}` } : {}),
     });
     expect(spawned.outcome).toBe('started');
     await vi.waitFor(() => expect(center.active(sessionId)).toHaveLength(0), { timeout: 10_000 });
@@ -256,6 +258,37 @@ describe('a TaskManager run whose delete program reported a failure', () => {
     expect(task.status).toBe('completed');
     expect(task.leftoverPaths).toBeUndefined();
     expect(row?.status).toBe('completed');
+  });
+
+  it.each([false, true])('delegated task: a real Node rmdir behind a conditional chdir fails its background parent without naming a folder, removed later=%s', async (removed) => {
+    // CLEAN_SUB is unset: Node really tried ./old-report-cache-dir; sub/old-report-cache-dir is unrelated.
+    const namesake = join(workspace, 'sub', 'old-report-cache-dir');
+    await mkdir(namesake, { recursive: true });
+    await writeFile(join(namesake, 'keep.csv'), 'keep\n');
+    const parentRunId = registry.start({ sessionId, workspace }).context.runId;
+    expect(await background.moveToBackground(sessionId)).toBe(true);
+    const { task } = await runDelegated(
+      `node -e "if (process.env.CLEAN_SUB) process.chdir('sub'); require('fs').rmdirSync('old-report-cache-dir')"; echo "exit=$?"`,
+      async () => {
+        if (!removed) return notDeleted;
+        await rm(cacheDir, { recursive: true });
+        return deleted;
+      },
+      parentRunId,
+    );
+    await closeBackgroundRunAtTerminal(sessionId, 'agent_complete', new Map(), parentRunId);
+    registry.unregister(parentRunId);
+    expectProgramReportedFailure(/ENOTEMPTY: directory not empty, rmdir 'old-report-cache-dir'/, true);
+    expect(existsSync(join(namesake, 'keep.csv'))).toBe(true);
+    const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
+    if (removed) {
+      expect(task).toMatchObject({ status: 'completed' });
+      expect(row?.status).toBe('completed');
+      return;
+    }
+    expect(existsSync(cacheDir)).toBe(true);
+    expect(task).toMatchObject({ status: 'failed', leftoverPaths: [] });
+    expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE, leftoverPaths: [] });
   });
 
   it('desktop run moved to background: an rmdir that failed settles DELETE_INCOMPLETE at the terminal entry', async () => {
@@ -725,6 +758,59 @@ describe('a web run moved to background whose delete program reported a failure'
     expect(existsSync(target)).toBe(false);
     expect(existsSync(taken ? cache : other)).toBe(true);
     expectCompleted(row);
+  });
+
+  // Node: the folder change is certain only when it is the script's first action (module loads and prints aside).
+  const nodeFailure = maskedCommand('exit=1', "Error: EPERM: operation not permitted, unlink 'cache.json'");
+  const nodeScript = (script: string) => `node -e "${script}"; echo "exit=$?"`;
+  const nodeDelete = "require('fs').unlinkSync('cache.json')";
+  const uncertainNodeScripts = [
+    ['an if', `if (process.env.CLEAN_SUB) process.chdir('sub'); ${nodeDelete}`],
+    ['an if on its own line', `if (process.env.CLEAN_SUB)\n  process.chdir('sub')\n${nodeDelete}`],
+    ['an if block', `if (process.env.CLEAN_SUB) { console.log('sub'); process.chdir('sub'); } ${nodeDelete}`],
+    ['a short circuit', `process.env.CLEAN_SUB && process.chdir('sub'); ${nodeDelete}`],
+    ['a ternary', `process.env.CLEAN_SUB ? process.chdir('sub') : 0; ${nodeDelete}`],
+    ['a try block', `try { process.chdir('sub') } catch {} ${nodeDelete}`],
+    ['a function that may not be called', `const enter = () => process.chdir('sub'); ${nodeDelete}`],
+    ['both branches of an if', `if (process.env.CLEAN_SUB) process.chdir('sub'); else process.chdir('nested'); ${nodeDelete}`],
+  ];
+  it.each(uncertainNodeScripts)('self-report not deleted: a Node chdir behind %s never offers a namesake for retry', async (_shape, script) => {
+    // The condition was false: the refused file is <workspace>/cache.json and sub/cache.json is unrelated.
+    const namesake = join(workspace, 'sub', 'cache.json');
+    await mkdir(join(workspace, 'sub'));
+    await writeFile(namesake, 'other');
+    const row = await runWeb(nodeScript(script), nodeFailure, undefined, '没删掉，文件还在原处。');
+    expect(existsSync(cache) && existsSync(namesake)).toBe(true);
+    expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE });
+    expect(row?.leftoverPaths ?? []).toEqual([]);
+    expect(deleteIncompleteRetryTargets(row?.leftoverPaths, workspace)).toBeUndefined();
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+  });
+
+  it.each(uncertainNodeScripts)('stays completed when the file refused after a Node chdir behind %s is removed later', async (_shape, script) => {
+    const namesake = join(workspace, 'sub', 'cache.json');
+    await mkdir(join(workspace, 'sub'));
+    await writeFile(namesake, 'other');
+    const row = await runWeb(nodeScript(script), nodeFailure, () => rm(cache));
+    expect(existsSync(cache)).toBe(false);
+    expect(existsSync(namesake)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it.each([
+    ['module loads on the same line', "const fs = require('fs'), path = require('path'); process.chdir('sub'); fs.unlinkSync('cache.json')"],
+    ['module loads without semicolons', "const { unlinkSync } = require('fs')\nprocess.chdir('sub')\nunlinkSync('cache.json')"],
+    ['a print', `console.log('cleaning'); process.chdir('sub'); ${nodeDelete}`],
+    ['a later condition', `process.chdir('sub'); if (!process.env.KEEP) ${nodeDelete}`],
+  ])('a Node chdir that always runs after %s still names the refused file for retry', async (_shape, script) => {
+    const target = join(workspace, 'sub', 'cache.json');
+    await mkdir(join(workspace, 'sub'));
+    await writeFile(target, 'old');
+    const row = await runWeb(nodeScript(script), nodeFailure, undefined, '没删掉，文件还在原处。');
+    expect(existsSync(cache)).toBe(true);
+    await expectIncomplete(row, target);
+    expect(deleteIncompleteRetryTargets(row?.leftoverPaths, workspace)).toBe('sub/cache.json');
   });
 
   it.each([false, true])('self-report not deleted: rm -- keeps a leading dash, later removal=%s', async (removed) => {
