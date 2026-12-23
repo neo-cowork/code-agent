@@ -187,7 +187,17 @@ export interface InferenceRetryInfo {
   error: string;
 }
 
+export interface StreamFirstOutput {
+  model: string;
+  attempt: number;
+  requestBytes: number | null;
+  hasOutput: boolean;
+  firstOutputMs: number | null;
+  elapsedMs: number;
+}
+
 export interface InferenceOptions {
+  onStreamFirstOutput?: (info: StreamFirstOutput) => void;
   /** Host-only observation after provider routing, never serialized. */
   onToolDispatch?: (provider: string, model: string, supportsTool: boolean, messages: ModelMessage[]) => void;
   /** Opt out of reasoning for summaries on endpoints supporting explicit none. */

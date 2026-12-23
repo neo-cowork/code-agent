@@ -707,6 +707,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         onSnapshot: stream.onSnapshot,
         // issue #1989：超时/瞬态重试与断流续接进会话 trace——provider 挂起时
         // trace 不再止于 request_manifest，能看到第几次超时、退避多久、是否续接。
+        onStreamFirstOutput: info => ctx.runtime.turnTrace?.record('stream_first_output', { requestId: llmCallId, ...info }),
         onInferenceRetry: recordInferenceRetryTrace(ctx, llmCallId),
         artifactRepairActive: Boolean(ctx.runtime.artifact.repairGuard),
         artifactRepairWritePriority,

@@ -19,6 +19,7 @@
 // ============================================================================
 
 import { MODEL_API_KEY_MISSING_CODE } from '../errorClassifier';
+import { createStreamWatchdog } from './streamWatchdog';
 import { generateText, streamText, jsonSchema, tool as aiTool } from 'ai';
 import { normalizeAiSdkUsage } from '../providers/wrappers/usageNormalization';
 import { extractToolCallMeta } from '../providers/toolCallMeta';
@@ -46,8 +47,6 @@ import type { ToolCall, ToolDefinition, ModelConfig } from '../../../shared/cont
 import {
   MODEL_API_ENDPOINTS,
   PROVIDER_TIMEOUT,
-  SSE_FIRST_BYTE_TIMEOUT,
-  SSE_INACTIVITY_TIMEOUT,
   STREAM_RECONNECT_MAX,
   STREAM_RECONNECT_BACKOFF_CAP_MS,
   INFERENCE_TIMEOUTS,
@@ -106,7 +105,6 @@ import {
   emitNonStreamingFallbackResult,
   finalToolInput,
   finishStreamTextBlock,
-  isStreamOutputActivityPart,
   mergeAttemptUsage,
   registerToolCall,
   safeParse,
@@ -176,10 +174,10 @@ type ScreenshotGuard = { checkScreenshot?: (url: string, body: unknown) => void 
 function resolveModel(
   config: ModelConfig,
   req: ProviderRequest,
-  options?: ScreenshotGuard & { searchEnabled?: boolean; streamResumeEndpointPath?: string },
+  options?: ScreenshotGuard & { onDispatch?: (bytes: number) => void; searchEnabled?: boolean; streamResumeEndpointPath?: string },
 ): LanguageModel {
   const makeFetch = (transform?: Parameters<typeof makeAiSdkFetch>[1], dropRejectedReasoningEffort = false) =>
-    makeAiSdkFetch(config.provider, transform, { dropRejectedReasoningEffort, checkScreenshot: options?.checkScreenshot });
+    makeAiSdkFetch(config.provider, transform, { dropRejectedReasoningEffort, onDispatch: options?.onDispatch, checkScreenshot: options?.checkScreenshot });
   switch (config.provider) {
     case 'deepseek':
       // deepseek 不走 default case 的 createOpenAICompatible，vendorCompat 的
@@ -678,7 +676,8 @@ async function runInferenceViaAiSdk(
       'unsupported',
     );
   }
-  const model = resolveModel(requestConfig, req, effectiveOptions);
+  const dispatch: { current?: (bytes: number) => void } = {};
+  const model = resolveModel(requestConfig, req, { ...effectiveOptions, onDispatch: bytes => dispatch.current?.(bytes) });
   let aiTools: ToolSet | undefined;
   let aiPrompt: AiSdkPromptShape;
   try {
@@ -698,7 +697,7 @@ async function runInferenceViaAiSdk(
   }
 
   if (streaming) {
-    return streamViaAiSdk({ model, aiPrompt, aiTools, config: requestConfig, req, onStream, signal, options: effectiveOptions, messages: replayMessages });
+    return streamViaAiSdk({ dispatch, model, aiPrompt, aiTools, config: requestConfig, req, onStream, signal, options: effectiveOptions, messages: replayMessages });
   }
   return generateViaAiSdk({ model, aiPrompt, aiTools, config: requestConfig, signal, options: effectiveOptions, messages: replayMessages });
 }
@@ -847,6 +846,7 @@ async function generateViaAiSdk(params: {
 // ── 流式：streamText 消费 stream，事件→StreamChunk（对齐 sseStream openAISSEStream），
 //    最终累积出与非流式同形状的 ModelResponse。服务主 agent loop 的逐字输出 ──
 async function streamViaAiSdk(params: {
+  dispatch: { current?: (bytes: number) => void };
   model: LanguageModel;
   aiPrompt: AiSdkPromptShape;
   aiTools: ToolSet | undefined;
@@ -898,6 +898,7 @@ async function streamViaAiSdk(params: {
       if (streamResume?.mode === 'prefix-param') {
         attemptModel = resolveModel(config, req, {
           searchEnabled: options?.searchEnabled,
+          onDispatch: bytes => params.dispatch.current?.(bytes),
           streamResumeEndpointPath: streamResume.endpointPath,
         });
       }
@@ -956,25 +957,10 @@ async function streamViaAiSdk(params: {
       if (tail) emitText(tail);
     };
 
-    // 首字节 / inactivity 看门狗：AI SDK 流式默认无超时，旧 sseStream 路径有
-    // SSE_FIRST_BYTE_TIMEOUT/SSE_INACTIVITY_TIMEOUT，迁移时丢了——provider 流卡住会一直挂。
-    // 自管 timer（fake-timer 可控）超时即 abort watchdog，与外部 signal 组合喂 streamText；
-    // 命中后 catch 据 timedOutKind 改成 retryStrategy 认得的瞬态文案（首字节前才重试，emittedOutput 兜底）。
-    const firstByteMs = options?.firstByteTimeoutMs ?? SSE_FIRST_BYTE_TIMEOUT;
-    const inactivityMs = options?.inactivityTimeoutMs ?? SSE_INACTIVITY_TIMEOUT;
     const requestTemperature = resolveAiSdkRequestTemperature(config);
     const providerOptions = resolveAiSdkProviderOptions(config);
-    const watchdog = new AbortController();
-    let timedOutKind: 'first-byte' | 'stream inactivity' | null = null;
-    let activityTimer: ReturnType<typeof setTimeout> | undefined;
-    const armWatchdog = (ms: number, kind: 'first-byte' | 'stream inactivity'): void => {
-      if (activityTimer) clearTimeout(activityTimer);
-      activityTimer = setTimeout(() => { timedOutKind = kind; watchdog.abort(); }, ms);
-    };
-    const stopWatchdog = (): void => {
-      if (activityTimer) { clearTimeout(activityTimer); activityTimer = undefined; }
-    };
-    armWatchdog(firstByteMs, 'first-byte');
+    const watchdog = createStreamWatchdog(config.model, attempt + 1, options);
+    params.dispatch.current = watchdog.dispatch;
     const streamSignal = signal ? AbortSignal.any([signal, watchdog.signal]) : watchdog.signal;
 
     try {
@@ -999,9 +985,7 @@ async function streamViaAiSdk(params: {
       });
 
       for await (const part of result.stream as AsyncIterable<TextStreamPart<ToolSet>>) {
-        // Only the foreground command center ignores HTTP headers and empty frames.
-        const activity = options?.requireStreamOutputActivity ? isStreamOutputActivityPart(part) : part.type !== 'start';
-        if (activity) armWatchdog(inactivityMs, 'stream inactivity');
+        watchdog.observe(part);
         if (part.type === 'tool-input-start' || part.type === 'tool-call') flushDedup();
         switch (part.type) {
           case 'text-start': {
@@ -1089,7 +1073,7 @@ async function streamViaAiSdk(params: {
       }
 
       flushDedup();
-      stopWatchdog();
+      watchdog.stop();
       // 正常完成：发 usage + complete（对齐 sseStream），落最终 snapshot，累积成 ModelResponse。
       healthMonitor.recordSuccess(config.provider, Date.now() - startTime, { model: config.model });
       // usage 跨 attempt 合并记账（ADR-068 刀 3）：断流续接时各次尝试都真实计费，
@@ -1110,7 +1094,8 @@ async function streamViaAiSdk(params: {
       const streamResponse = buildStreamResponse(acc, config);
       return options?.retryFingerprint?.observeSuccess(streamResponse) ?? streamResponse;
     } catch (err) {
-      stopWatchdog();
+      watchdog.stop();
+      const timedOutKind = watchdog.expired;
       // 周期快照默认 3 秒一次。工具名/参数已经流进 accumulator、用户随即停止时，
       // 若不在 abort/error 出口再刷一次，磁盘只剩首帧空快照，reload 便拿不到 action/file。
       if (emittedOutput) emitSnapshot(false);
