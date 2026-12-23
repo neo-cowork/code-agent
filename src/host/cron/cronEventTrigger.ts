@@ -87,6 +87,7 @@ interface ChannelEventRecord {
   listen?: true;
   /** mail 源（connector:mail）附加字段；正文进批后才按需补取。 */
   mail?: MailEventFields;
+  mailPermissionCatchUp?: MailEventRecord['mailPermissionCatchUp'];
   /** webhook 源（云端中继投递）标记；请求体只进 untrusted 块，块前用 webhook 版说明行。 */
   webhook?: true;
 }
@@ -677,8 +678,10 @@ export class CronEventTrigger {
     // 邮件转交专家：其余邮件原样回到队首等下一趟（不合批、不丢）。
     const carried = batch.slice(0, onePerRun ? 1 : CRON_EVENT_TRIGGER.MAX_EVENTS_PER_RUN);
     const overflow = batch.slice(carried.length);
-    const requeued = overflow.filter((event) => onePerRun || state.heldIds.has(event.messageId));
-    const droppedOverflow = overflow.filter((event) => !onePerRun && !state.heldIds.has(event.messageId));
+    // A wide permission catch-up is intentional; carry its overflow in subsequent runs.
+    const shouldRequeue = (event: ChannelEventRecord) => onePerRun || event.mailPermissionCatchUp || state.heldIds.has(event.messageId);
+    const requeued = overflow.filter(shouldRequeue);
+    const droppedOverflow = overflow.filter((event) => !shouldRequeue(event));
     const droppedCount = droppedBeforeFlush + droppedOverflow.length;
     for (const event of droppedOverflow) {
       if (droppedEvents.length < CRON_EVENT_DECISIONS.MAX_PENDING_DROPPED_IDS) {
