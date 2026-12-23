@@ -259,4 +259,75 @@ describe('inspectPptxQuality', () => {
     const issues = await inspectPptxQuality(file);
     expect(issues.some((i) => i.kind === 'overflow' && i.severity === 'high')).toBe(true);
   });
+
+  it('inherits placeholder xfrm from slideLayout and dark background from slideMaster without false positives', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const zip = new JSZip();
+    zip.file(
+      'ppt/presentation.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+        <p:sldSz cx="${emu(13.333)}" cy="${emu(7.5)}"/>
+      </p:presentation>`,
+    );
+    zip.file(
+      'ppt/_rels/presentation.xml.rels',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+      </Relationships>`,
+    );
+    zip.file(
+      'ppt/slideMasters/slideMaster1.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+        <p:cSld>${bgXml('111827')}<p:spTree><p:nvGrpSpPr/><p:grpSpPr/></p:spTree></p:cSld>
+      </p:sldMaster>`,
+    );
+    zip.file(
+      'ppt/slideLayouts/slideLayout1.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+        <p:cSld><p:spTree><p:nvGrpSpPr/><p:grpSpPr/>
+          <p:sp>
+            <p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+            <p:spPr><a:xfrm><a:off x="${emu(0.8)}" y="${emu(0.8)}"/><a:ext cx="${emu(11.0)}" cy="${emu(1.2)}"/></a:xfrm></p:spPr>
+          </p:sp>
+        </p:spTree></p:cSld>
+      </p:sldLayout>`,
+    );
+    zip.file(
+      'ppt/slideLayouts/_rels/slideLayout1.xml.rels',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
+      </Relationships>`,
+    );
+    zip.file(
+      'ppt/slides/slide1.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+        <p:cSld><p:spTree><p:nvGrpSpPr/><p:grpSpPr/>
+          <p:sp>
+            <p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+            <p:spPr/>
+            <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="3200"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:rPr><a:t>Inherited Dark Title</a:t></a:r></a:p></p:txBody>
+          </p:sp>
+        </p:spTree></p:cSld>
+      </p:sld>`,
+    );
+    zip.file(
+      'ppt/slides/_rels/slide1.xml.rels',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+      </Relationships>`,
+    );
+
+    const file = path.join(workRoot, 'inherited-master.pptx');
+    writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }));
+    const issues = await inspectPptxQuality(file);
+    expect(issues).toEqual([]);
+  });
 });

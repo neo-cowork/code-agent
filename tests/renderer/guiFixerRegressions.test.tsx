@@ -369,7 +369,7 @@ describe('NEO-042 & NEO-087: search filtering and defensive user bubble filterin
       '4) rules.pptx：恰好 2 页，中文，可用 python-pptx 生成。',
       '验证要求：运行 window.__INTERACTIVE_TEST__.runSmokeTest() 并确认 passed=true；用 ffprobe 验证 demo.mp4；用 python-pptx 重新读取 rules.pptx。完成后用中文简要汇报每个交付物路径、验证结果、以及任何未完成项。不要修改工作目录之外的用户文件。',
     ].join('\n');
-    const delegatedFullPrompt = `请在 /Users/linchen/Downloads/neo-creative-1222/r2/r3/work/MIX-06 ${delegatedBody}`;
+    const delegatedFullPrompt = `请在 /Users/tester/Downloads/neo-creative-1222/r2/r3/work/MIX-06 ${delegatedBody}`;
     const telemetryScrubbedPrompt = `请在 ~/Downloads/neo-creative-1222/r2/r3/work/MIX-06 ${delegatedBody}`;
 
     // Full R3 MIX-06 session shape (real user + assistant delegate_task + is_meta=1 + persisted telemetry-user-*)

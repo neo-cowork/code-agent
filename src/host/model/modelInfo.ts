@@ -76,16 +76,12 @@ export function resolveModelInfo(provider: string, modelId: string): ModelInfo |
       const vendor = PROVIDER_REGISTRY[provider] ? undefined : builtinVendorByHost(connection?.baseUrl);
       const inferred = PROVIDER_REGISTRY[vendor ?? '']?.models.find((model) => model.id === modelId);
       if (inferred) return inferred;
-      // 用户显式将未注册型号配置到视觉槽位（routing.vision / taskStrategy.profiles.vision），
-      // 或在自定义中转站上配置了未注册的主模型（如 openai + custom relay + step-canvas-internal）：
-      // 必须与候选挑选同源声明 supportsVision: true，否则 modelReplaySanitizer 与 aiSdkAdapter 会把图片剥掉/拒发。
+      // 仅当用户显式将未注册型号配置到视觉槽位（routing.vision / taskStrategy.profiles.vision）时，
+      // 才声明 supportsVision: true，避免把自定义中转上未登记的纯文本主模型误判为支持看图。
       const isExplicitVisionSlot =
         (modelsSettings?.routing?.vision?.provider === provider && modelsSettings?.routing?.vision?.model === modelId)
         || (modelsSettings?.taskStrategy?.profiles?.vision?.provider === provider && modelsSettings?.taskStrategy?.profiles?.vision?.model === modelId);
-      const isCustomRelayConfiguredModel =
-        isCustomRelayBaseUrl(provider, connection?.baseUrl)
-        && connection?.model === modelId;
-      if (isExplicitVisionSlot || isCustomRelayConfiguredModel) {
+      if (isExplicitVisionSlot) {
         return {
           id: modelId,
           name: modelId,

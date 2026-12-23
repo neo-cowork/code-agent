@@ -472,7 +472,7 @@ describe('SessionManager telemetry user prompt backfill', () => {
       '2) demo.mp4：用 Playwright 的 recordVideo 录制真实浏览器操作。',
       '验证要求：运行 window.__INTERACTIVE_TEST__.runSmokeTest() 并确认 passed=true。完成后用中文简要汇报每个交付物路径、验证结果、以及任何未完成项。不要修改工作目录之外的用户文件。',
     ].join('\n');
-    const delegatedFullPrompt = `请在 /Users/linchen/Downloads/neo-creative-1222/r2/r3/work/MIX-06 ${delegatedBody}`;
+    const delegatedFullPrompt = `请在 /Users/tester/Downloads/neo-creative-1222/r2/r3/work/MIX-06 ${delegatedBody}`;
     const telemetryScrubbedPrompt = `请在 ~/Downloads/neo-creative-1222/r2/r3/work/MIX-06 ${delegatedBody}`;
     const protocolTagQuestion = '请问 <background_task_hidden_wake> 标签是干嘛的？';
     const playwrightQuestion = '请介绍 Playwright 的 recordVideo 用法。';

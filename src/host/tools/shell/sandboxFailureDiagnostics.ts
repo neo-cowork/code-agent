@@ -11,17 +11,24 @@ import { containsAppleScriptCommand } from '../../permissions/shellDesktopAutoma
 const SANDBOX_DENIAL_PATTERN = /\bEPERM\b|Operation not permitted/i;
 const SYSTEM_EXECUTABLE_PATH_PATTERN = /^\/(?:bin|sbin|usr\/bin|usr\/sbin|System\/Library|System\/Volumes)\//;
 
-function expandLeadingTilde(rawPath: string): string {
-  if (rawPath === '~') return os.homedir();
-  if (rawPath.startsWith('~/')) return path.join(os.homedir(), rawPath.slice(2));
-  return rawPath;
+function expandLeadingTildeAndPathVars(rawPath: string, workingDirectory?: string): string {
+  const home = os.homedir();
+  if (rawPath === '~') return home;
+  if (rawPath.startsWith('~/')) return path.join(home, rawPath.slice(2));
+  let expanded = rawPath
+    .replace(/\$\{HOME\}|\$HOME(?=$|[\\/])/g, home)
+    .replace(/\$\{TMPDIR\}|\$TMPDIR(?=$|[\\/])/g, () => (process.env.TMPDIR || os.tmpdir()).replace(/[\\/]+$/, ''));
+  if (workingDirectory) {
+    expanded = expanded.replace(/\$\{PWD\}|\$PWD(?=$|[\\/])/g, workingDirectory.replace(/[\\/]+$/, ''));
+  }
+  return expanded;
 }
 
 function normalizedDiagnosticPathVariants(rawPath: string, workingDirectory?: string): Set<string> {
   const variants = new Set<string>();
   const trimmed = rawPath.trim();
   if (!trimmed) return variants;
-  const expanded = expandLeadingTilde(trimmed);
+  const expanded = expandLeadingTildeAndPathVars(trimmed, workingDirectory);
   if (path.isAbsolute(expanded)) {
     const resolved = path.resolve(expanded);
     variants.add(resolved);
@@ -48,6 +55,21 @@ function normalizedDiagnosticPathVariants(rawPath: string, workingDirectory?: st
   return variants;
 }
 
+function variableTargetSuffixMatches(rawTarget: string, candidatePath: string, workingDirectory?: string): boolean {
+  const expanded = expandLeadingTildeAndPathVars(rawTarget.trim(), workingDirectory);
+  if (!/\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)/.test(expanded)) return false;
+  // For unexpanded shell variables (e.g. "$OUT_DIR/sub/file.txt"), match only when there is a
+  // concrete slash-prefixed path suffix (never bare basename alone) and the candidate matches it.
+  const slashAfterVar = expanded.replace(/^.*?\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)/, '');
+  if (!slashAfterVar.startsWith('/') || slashAfterVar.length < 2 || slashAfterVar.includes('$')) return false;
+  const normalizedSuffix = path.posix.normalize(slashAfterVar.replace(/\\/g, '/'));
+  if (!normalizedSuffix.startsWith('/') || normalizedSuffix === '/') return false;
+  for (const variant of normalizedDiagnosticPathVariants(candidatePath, workingDirectory)) {
+    if (variant.replace(/\\/g, '/').endsWith(normalizedSuffix)) return true;
+  }
+  return false;
+}
+
 function diagnosticPathsMatch(left: string, right: string, workingDirectory?: string): boolean {
   const leftVariants = normalizedDiagnosticPathVariants(left, workingDirectory);
   if (leftVariants.size === 0) return false;
@@ -55,7 +77,7 @@ function diagnosticPathsMatch(left: string, right: string, workingDirectory?: st
   for (const variant of leftVariants) {
     if (rightVariants.has(variant)) return true;
   }
-  return false;
+  return variableTargetSuffixMatches(left, right, workingDirectory);
 }
 
 function isExplicitCommandRedirectTarget(

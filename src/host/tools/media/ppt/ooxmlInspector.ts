@@ -325,11 +325,48 @@ function applyGroupTransform(rect: Rect, tf: GroupTransform | null): Rect {
   };
 }
 
+interface InheritedSlideContext {
+  placeholderGeoms: Map<string, Rect>;
+  inheritedBgNode: XmlNode | null;
+}
+
+function placeholderKeys(shapeNode: XmlNode): string[] {
+  const ph = findFirst(shapeNode, 'ph');
+  if (!ph) return [];
+  const type = ph.attrs.type?.trim().toLowerCase() || '';
+  const idx = ph.attrs.idx?.trim() || '';
+  const keys: string[] = [];
+  if (type && idx) keys.push(`type:${type}:idx:${idx}`);
+  if (idx) keys.push(`idx:${idx}`);
+  if (type) keys.push(`type:${type}`);
+  return keys;
+}
+
+function collectPlaceholderGeoms(xml: string, target: Map<string, Rect>): void {
+  const root = parseXml(xml);
+  const spTree = findChild(findChild(root, 'cSld'), 'spTree');
+  if (!spTree) return;
+  for (const child of spTree.children) {
+    const name = child.localName;
+    if (name !== 'sp' && name !== 'pic' && name !== 'graphicFrame') continue;
+    const keys = placeholderKeys(child);
+    if (keys.length === 0) continue;
+    const xfrm = name === 'graphicFrame'
+      ? findChild(child, 'xfrm')
+      : findChild(findChild(child, 'spPr'), 'xfrm');
+    const rect = readXfrmRect(xfrm);
+    if (!rect || (rect.w <= 0 && rect.h <= 0)) continue;
+    for (const key of keys) target.set(key, rect);
+  }
+}
+
 function extractElementsFromTree(
   container: XmlNode,
   out: SlideElement[],
   counter: { z: number },
   groupTf: GroupTransform | null = null,
+  placeholderGeoms?: ReadonlyMap<string, Rect>,
+  unpositioned?: { hasContent: boolean },
 ): void {
   for (const child of container.children) {
     const name = child.localName;
@@ -359,7 +396,7 @@ function extractElementsFromTree(
           };
         }
       }
-      extractElementsFromTree(child, out, counter, nextTf);
+      extractElementsFromTree(child, out, counter, nextTf, placeholderGeoms, unpositioned);
       continue;
     }
 
@@ -370,8 +407,24 @@ function extractElementsFromTree(
     const xfrm = name === 'graphicFrame'
       ? findChild(child, 'xfrm')
       : findChild(findChild(child, 'spPr'), 'xfrm');
-    const rawRect = readXfrmRect(xfrm);
-    if (!rawRect) continue;
+    let rawRect = readXfrmRect(xfrm);
+    if (!rawRect && placeholderGeoms && placeholderGeoms.size > 0) {
+      for (const key of placeholderKeys(child)) {
+        const inherited = placeholderGeoms.get(key);
+        if (inherited) {
+          rawRect = inherited;
+          break;
+        }
+      }
+    }
+    if (!rawRect) {
+      if (unpositioned) {
+        const hasText = findAll(findChild(child, 'txBody'), 't').some((t) => t.text.trim().length > 0);
+        const hasMedia = name === 'pic' || Boolean(findFirst(child, 'chart')) || Boolean(findFirst(child, 'blipFill'));
+        if (hasText || hasMedia) unpositioned.hasContent = true;
+      }
+      continue;
+    }
     const rect = applyGroupTransform(rawRect, groupTf);
     if (rect.w <= 0 && rect.h <= 0) continue;
 
@@ -551,7 +604,7 @@ function checkChartTextConsistency(
           page: pageNumber,
           kind: 'other',
           severity: 'high',
-          description: `文案「${clause.slice(0, 60)}」与同页图表数据矛盾：系列「${series.name || '数据'}」中 ${claimedCat} 为 ${claimedVal}，实际峰值为 ${actualPeaks}（${maxVal}）`,
+          description: `Slide narrative "${clause.slice(0, 60)}" contradicts chart data: in series "${series.name || 'data'}", ${claimedCat} is ${claimedVal} while the actual peak is ${actualPeaks} (${maxVal}).`,
         });
       }
     }
@@ -580,6 +633,7 @@ function inspectSlide(
   slideW: number,
   slideH: number,
   chartSeries: readonly ChartSeriesData[],
+  inherited?: InheritedSlideContext,
 ): PptxQualityIssue[] {
   const issues: PptxQualityIssue[] = [];
   const root = parseXml(slideXml);
@@ -589,7 +643,7 @@ function inspectSlide(
       page: pageNumber,
       kind: 'other',
       severity: 'high',
-      description: '幻灯片 XML 解析失败，结构损坏',
+      description: 'Failed to parse slide XML; structure is corrupted.',
     }];
   }
 
@@ -600,7 +654,7 @@ function inspectSlide(
       page: pageNumber,
       kind: 'other',
       severity: 'high',
-      description: '幻灯片缺少 <p:cSld> 根节点',
+      description: 'Slide is missing the <p:cSld> root element.',
     }];
   }
 
@@ -615,8 +669,8 @@ function inspectSlide(
       kind: 'template_residue',
       severity: 'high',
       description: directBgs.length > 0
-        ? `存在重复且非法的背景层（<p:cSld> 有 ${directBgs.length} 处 <p:bg>，图形树 <p:spTree> 内仍残留 ${spTreeBgs.length} 处无效 <p:bg>）；必须删除 <p:spTree> 内的旧 <p:bg>，每页仅在 <p:cSld> 直接子节点保留 1 处背景`
-        : `背景节点 <p:bg> 错误放置在图形树 <p:spTree> 内（共 ${spTreeBgs.length} 处），会导致预览白底或文字不可读；需移至 <p:cSld> 直接子节点并清除 <p:spTree> 内的无效节点`,
+        ? `Duplicate invalid background layer: <p:cSld> has ${directBgs.length} <p:bg> node(s) while <p:spTree> still contains ${spTreeBgs.length} misplaced <p:bg> node(s); remove <p:bg> from <p:spTree> and keep only one direct <p:cSld>/<p:bg>.`
+        : `Misplaced <p:bg> inside <p:spTree> (${spTreeBgs.length} node(s)), which renders as a white background and hides light text; move <p:bg> to be a direct child of <p:cSld>.`,
     });
   } else if (directBgs.length > 1) {
     issues.push({
@@ -624,7 +678,7 @@ function inspectSlide(
       page: pageNumber,
       kind: 'template_residue',
       severity: 'high',
-      description: `<p:cSld> 内存在 ${directBgs.length} 处重复 <p:bg> 背景节点，每页应仅保留 1 处有效背景`,
+      description: `<p:cSld> contains ${directBgs.length} duplicate <p:bg> background nodes; keep only 1 valid background per slide.`,
     });
   }
 
@@ -634,17 +688,18 @@ function inspectSlide(
       page: pageNumber,
       kind: 'other',
       severity: 'high',
-      description: '幻灯片缺少 <p:spTree> 图形树',
+      description: 'Slide is missing <p:spTree> shape tree.',
     });
     return issues;
   }
 
   const elements: SlideElement[] = [];
-  extractElementsFromTree(spTree, elements, { z: 0 });
+  const unpositioned = { hasContent: false };
+  extractElementsFromTree(spTree, elements, { z: 0 }, null, inherited?.placeholderGeoms, unpositioned);
 
   const textElements = elements.filter((el) => el.text.length > 0);
   const visualElements = elements.filter((el) => el.text.length === 0 && (el.hasVisibleFill || el.isPicture));
-  const hasAnyContent = textElements.length > 0 || elements.some((el) => el.isPicture || el.isChart);
+  const hasAnyContent = unpositioned.hasContent || textElements.length > 0 || elements.some((el) => el.isPicture || el.isChart);
 
   if (!hasAnyContent) {
     issues.push({
@@ -652,7 +707,7 @@ function inspectSlide(
       page: pageNumber,
       kind: 'other',
       severity: 'high',
-      description: '幻灯片为空（无文本、图片或图表内容）',
+      description: 'Slide is empty (no text, picture, or chart content).',
     });
     return issues;
   }
@@ -701,7 +756,7 @@ function inspectSlide(
           page: pageNumber,
           kind: 'overlap',
           severity: 'high',
-          description: `装饰元素「${deco.name}」${formatBox(deco.rect)} 位于正文「${snippetOf(textEl.text)}」${formatBox(textEl.rect)} 之上（z=${deco.zIndex} > z=${textEl.zIndex}）并遮挡文字，请移开装饰或缩小正文框避免相交`,
+          description: `Decorative element "${deco.name}" ${formatBox(deco.rect)} sits above text "${snippetOf(textEl.text)}" ${formatBox(textEl.rect)} (z=${deco.zIndex} > z=${textEl.zIndex}) and occludes it; move the decoration or resize the text box.`,
         });
       }
     }
@@ -721,7 +776,7 @@ function inspectSlide(
           page: pageNumber,
           kind: 'overlap',
           severity: 'high',
-          description: `文本框「${snippetOf(a.text)}」与「${snippetOf(b.text)}」区域重叠（重合约 ${Math.round((rectArea(inter) / minArea) * 100)}%），请调整坐标或行高避免文字互叠`,
+          description: `Text boxes "${snippetOf(a.text)}" and "${snippetOf(b.text)}" overlap (~${Math.round((rectArea(inter) / minArea) * 100)}%); adjust coordinates or line height.`,
         });
       }
     }
@@ -741,7 +796,7 @@ function inspectSlide(
         page: pageNumber,
         kind: 'overflow',
         severity: 'high',
-        description: `文本框「${snippetOf(textEl.text)}」${formatBox(r)} 超出幻灯片画布边界（${slideW.toFixed(2)}×${slideH.toFixed(2)}in）`,
+        description: `Text box "${snippetOf(textEl.text)}" ${formatBox(r)} extends beyond slide bounds (${slideW.toFixed(2)}x${slideH.toFixed(2)}in).`,
       });
     }
 
@@ -753,20 +808,29 @@ function inspectSlide(
           page: pageNumber,
           kind: 'overflow',
           severity: 'medium',
-          description: `文本框「${snippetOf(textEl.text)}」估算高度约 ${est.estimatedHeightIn.toFixed(2)}in，超出容器高度 ${r.h.toFixed(2)}in，存在文字溢出或裁切风险`,
+          description: `Text box "${snippetOf(textEl.text)}" estimated height (~${est.estimatedHeightIn.toFixed(2)}in) exceeds container height (${r.h.toFixed(2)}in), risking overflow or clipping.`,
         });
       }
     }
   }
 
   // 5. Effective background vs text WCAG contrast check (NEO-051 / NEO-085)
-  // Deliberately uses ONLY valid direct <p:cSld>/<p:bg>; invalid <p:spTree>/<p:bg>
-  // renders as white in viewers, so fallback to FFFFFF accurately exposes white-on-white!
-  const slideBgHex = extractSolidBgHex(directBgs[0]) ?? 'FFFFFF';
+  // Resolve direct <p:cSld>/<p:bg>, falling back to slideLayout/slideMaster <p:bg>.
+  // Invalid <p:spTree>/<p:bg> is ignored by viewers, so fallback to FFFFFF still exposes white-on-white.
+  // When a valid slide/layout/master <p:bg> uses a non-solid fill (e.g. picture/theme bgRef) whose
+  // solid hex cannot be decoded, leave slideBgHex=null instead of falsely assuming white.
+  let slideBgHex: string | null = 'FFFFFF';
+  if (spTreeBgs.length > 0) {
+    slideBgHex = extractSolidBgHex(directBgs[0]) ?? 'FFFFFF';
+  } else if (directBgs.length > 0) {
+    slideBgHex = extractSolidBgHex(directBgs[0]);
+  } else if (inherited?.inheritedBgNode) {
+    slideBgHex = extractSolidBgHex(inherited.inheritedBgNode);
+  }
   let contrastIssuesOnSlide = 0;
   for (const textEl of textElements) {
     if (!textEl.textHex || contrastIssuesOnSlide >= 3) continue;
-    let effectiveBg = slideBgHex;
+    let effectiveBg: string | null = slideBgHex;
     // Walk elements below textEl; last (topmost) enclosing opaque shape wins
     for (const bgCandidate of elements) {
       if (bgCandidate.zIndex >= textEl.zIndex) continue;
@@ -775,6 +839,7 @@ function inspectSlide(
         effectiveBg = bgCandidate.fillHex;
       }
     }
+    if (!effectiveBg) continue;
     const ratio = contrastRatio(textEl.textHex, effectiveBg);
     const isLarge = textEl.fontSizePt >= 18 || (textEl.isBold && textEl.fontSizePt >= 14);
     const minRatio = isLarge ? 3.0 : 4.2;
@@ -785,7 +850,7 @@ function inspectSlide(
         page: pageNumber,
         kind: 'low_contrast',
         severity: ratio < 2.3 ? 'high' : 'medium',
-        description: `文本「${snippetOf(textEl.text)}」（#${textEl.textHex}）在背景 #${effectiveBg} 上对比度仅 ${ratio.toFixed(2)}:1（低于 ${minRatio}:1），难以阅读`,
+        description: `Text "${snippetOf(textEl.text)}" (#${textEl.textHex}) on background #${effectiveBg} has low contrast ${ratio.toFixed(2)}:1 (below ${minRatio}:1).`,
       });
     }
   }
@@ -825,7 +890,7 @@ export async function inspectPptxQuality(filePath: string): Promise<PptxQualityI
       page: 1,
       kind: 'other',
       severity: 'high',
-      description: `PPTX 无法作为合法 ZIP/OOXML 打开：${message}`,
+      description: `PPTX cannot be opened as a valid ZIP/OOXML package: ${message}`,
     }];
   }
 
@@ -836,7 +901,7 @@ export async function inspectPptxQuality(filePath: string): Promise<PptxQualityI
       page: 1,
       kind: 'other',
       severity: 'high',
-      description: 'PPTX 缺少 ppt/presentation.xml，不是有效的演示文稿包',
+      description: 'PPTX is missing ppt/presentation.xml and is not a valid presentation package.',
     }];
   }
 
@@ -882,9 +947,47 @@ export async function inspectPptxQuality(filePath: string): Promise<PptxQualityI
       page: 1,
       kind: 'other',
       severity: 'high',
-      description: 'PPTX 不包含任何幻灯片页',
+      description: 'PPTX contains no slides.',
     }];
   }
+
+  const layoutInheritanceCache = new Map<string, InheritedSlideContext>();
+  const resolveLayoutInheritance = async (layoutPath: string): Promise<InheritedSlideContext> => {
+    const cached = layoutInheritanceCache.get(layoutPath);
+    if (cached) return cached;
+    const placeholderGeoms = new Map<string, Rect>();
+    let inheritedBgNode: XmlNode | null = null;
+    const layoutBase = layoutPath.split('/').pop() ?? '';
+    const layoutDir = layoutPath.slice(0, Math.max(0, layoutPath.lastIndexOf('/')));
+    const layoutRelsEntry = zip.file(`${layoutDir}/_rels/${layoutBase}.rels`);
+    if (layoutRelsEntry) {
+      const layoutRelsRoot = parseXml(await layoutRelsEntry.async('string'));
+      for (const rel of findAll(layoutRelsRoot, 'Relationship')) {
+        const relType = rel.attrs.Type ?? '';
+        if (rel.attrs.Target && (relType.includes('slideMaster') || /slideMasters\/slideMaster\d+\.xml$/i.test(rel.attrs.Target))) {
+          const masterPath = resolveRelTarget(layoutDir, rel.attrs.Target);
+          const masterEntry = zip.file(masterPath);
+          if (masterEntry) {
+            const masterXml = await masterEntry.async('string');
+            collectPlaceholderGeoms(masterXml, placeholderGeoms);
+            const masterBg = findChild(findChild(parseXml(masterXml), 'cSld'), 'bg');
+            if (masterBg) inheritedBgNode = masterBg;
+          }
+          break;
+        }
+      }
+    }
+    const layoutEntry = zip.file(layoutPath);
+    if (layoutEntry) {
+      const layoutXml = await layoutEntry.async('string');
+      collectPlaceholderGeoms(layoutXml, placeholderGeoms);
+      const layoutBg = findChild(findChild(parseXml(layoutXml), 'cSld'), 'bg');
+      if (layoutBg) inheritedBgNode = layoutBg;
+    }
+    const ctx: InheritedSlideContext = { placeholderGeoms, inheritedBgNode };
+    layoutInheritanceCache.set(layoutPath, ctx);
+    return ctx;
+  };
 
   const allIssues: PptxQualityIssue[] = [];
   for (let i = 0; i < slidePaths.length; i += 1) {
@@ -893,24 +996,29 @@ export async function inspectPptxQuality(filePath: string): Promise<PptxQualityI
     if (!slideEntry) continue;
     const slideXml = await slideEntry.async('string');
 
-    // Load any charts referenced by this slide
+    // Load charts and slideLayout/slideMaster inheritance referenced by this slide
     const chartSeries: ChartSeriesData[] = [];
+    let inherited: InheritedSlideContext | undefined;
     const slideBase = slidePath.split('/').pop() ?? '';
     const relsEntry = zip.file(`ppt/slides/_rels/${slideBase}.rels`);
     if (relsEntry) {
       const relsRoot = parseXml(await relsEntry.async('string'));
       for (const rel of findAll(relsRoot, 'Relationship')) {
-        if (rel.attrs.Target && /charts\/chart\d+\.xml$/i.test(rel.attrs.Target)) {
+        if (!rel.attrs.Target) continue;
+        if (/charts\/chart\d+\.xml$/i.test(rel.attrs.Target)) {
           const chartPath = resolveRelTarget('ppt/slides', rel.attrs.Target);
           const chartEntry = zip.file(chartPath);
           if (chartEntry) {
             chartSeries.push(...parseChartSeries(await chartEntry.async('string')));
           }
+        } else if ((rel.attrs.Type ?? '').includes('slideLayout') || /slideLayouts\/slideLayout\d+\.xml$/i.test(rel.attrs.Target)) {
+          const layoutPath = resolveRelTarget('ppt/slides', rel.attrs.Target);
+          inherited = await resolveLayoutInheritance(layoutPath);
         }
       }
     }
 
-    allIssues.push(...inspectSlide(filePath, i + 1, slideXml, slideW, slideH, chartSeries));
+    allIssues.push(...inspectSlide(filePath, i + 1, slideXml, slideW, slideH, chartSeries, inherited));
   }
 
   return allIssues;

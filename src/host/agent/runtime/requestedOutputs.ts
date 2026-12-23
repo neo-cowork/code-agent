@@ -4,7 +4,7 @@ import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artif
 import { realpathSync, statSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import os from 'node:os';
-import { basename, dirname, extname, join, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { TURN_OUTCOME } from '../../../shared/constants/agent';
 import { isReadOnlyArtifactTool, SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
 import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../shared/i18n/sessionTaskClosingCopy';
@@ -339,14 +339,25 @@ export function findMissingRequestedOutputsOnDisk(
   const missing: string[] = [];
   for (const name of names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS)) {
     const candidateFiles: Array<{ filePath: string; normalizedFile: string; realFilePath: string | undefined }> = [];
-    for (const root of targetRoots) {
-      const filePath = resolve(root.resolved, name);
-      if (!isWithinDirectory(filePath, root.resolved)) continue;
+    const expandedAbsolute = name.startsWith('~/')
+      ? resolve(os.homedir(), name.slice(2))
+      : (isAbsolute(name) ? resolve(name) : undefined);
+    if (expandedAbsolute) {
       candidateFiles.push({
-        filePath,
-        normalizedFile: filePath.normalize('NFC'),
-        realFilePath: root.real ? resolve(root.real, name).normalize('NFC') : undefined,
+        filePath: expandedAbsolute,
+        normalizedFile: expandedAbsolute.normalize('NFC'),
+        realFilePath: safeRealpath(expandedAbsolute),
       });
+    } else {
+      for (const root of targetRoots) {
+        const filePath = resolve(root.resolved, name);
+        if (!isWithinDirectory(filePath, root.resolved)) continue;
+        candidateFiles.push({
+          filePath,
+          normalizedFile: filePath.normalize('NFC'),
+          realFilePath: root.real ? resolve(root.real, name).normalize('NFC') : undefined,
+        });
+      }
     }
     if (candidateFiles.length === 0) {
       missing.push(name);

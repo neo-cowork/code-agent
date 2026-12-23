@@ -635,7 +635,7 @@ async function runInferenceViaAiSdk(
   signal?: AbortSignal,
   options?: InferenceOptions,
 ): Promise<ModelResponse> {
-  const effectiveOptions = resolveAiSdkArtifactInferenceOptions(messages, onStream, options);
+  const effectiveOptions = resolveAiSdkArtifactInferenceOptions(messages, onStream, options, config);
   const requestConfig: ModelConfig = effectiveOptions?.reasoningEffort
     ? { ...config, reasoningEffort: effectiveOptions.reasoningEffort } as ModelConfig
     : config;

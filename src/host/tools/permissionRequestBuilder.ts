@@ -214,12 +214,12 @@ export function buildPermissionRequest(
           stepCount,
           ...sourceAttribution(htmlPath),
         },
-        reason: `在应用内隔离预览框验证 ${targetName}（共 ${stepCount} 步交互检查）`,
+        reason: `Validate ${targetName} in the isolated in-app preview (${stepCount} interaction steps).`,
         boundary: {
           id: !htmlPath
             ? 'file.project_read'
             : (resolvedHtml.inWorkspace ? 'file.project_read' : 'file.external_read'),
-          reason: '在应用内隔离预览中只读加载网页并验证交互。',
+          reason: 'Read-only HTML load and interaction verification inside the isolated in-app preview.',
         },
       };
     }

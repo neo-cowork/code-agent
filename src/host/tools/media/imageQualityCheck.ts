@@ -319,7 +319,7 @@ export async function compareImageRegionConsistency(
       page: 1,
       kind: 'other',
       severity: 'medium',
-      description: `局部修改后图片尺寸发生变化（原图 ${srcInfo.width}×${srcInfo.height}，改后 ${dstInfo.width}×${dstInfo.height}）`,
+      description: `Image dimensions changed after local edit (source ${srcInfo.width}x${srcInfo.height}, edited ${dstInfo.width}x${dstInfo.height}).`,
     });
   }
 
@@ -389,7 +389,7 @@ export async function compareImageRegionConsistency(
       page: 1,
       kind: 'other',
       severity: 'high',
-      description: `局部修改导致 ${collapsedFlatTiles} 个图像区域出现大面积平涂/细节丢失（局部纹理梯度骤降），请保留未修改区域原有质感与人物边缘细节`,
+      description: `Local edit flattened detail across ${collapsedFlatTiles} image regions (texture gradient dropped sharply); preserve original unedited textures and edges.`,
     });
   }
 
@@ -413,7 +413,7 @@ export async function inspectImageQuality(
         page: 1,
         kind: 'other',
         severity: 'high',
-        description: '图片文件不存在',
+        description: 'Image file does not exist.',
       }],
     };
   }
@@ -426,7 +426,7 @@ export async function inspectImageQuality(
         page: 1,
         kind: 'other',
         severity: 'high',
-        description: '图片文件为空（0 字节）',
+        description: 'Image file is empty (0 bytes).',
       }],
     };
   }
@@ -442,7 +442,7 @@ export async function inspectImageQuality(
       page: 1,
       kind: 'other',
       severity: 'high',
-      description: `文件头不是有效的光栅图像格式（扩展名为 .${ext}）`,
+      description: `File header is not a valid raster image format (extension .${ext}).`,
     });
     return { issues, info };
   }
@@ -453,7 +453,7 @@ export async function inspectImageQuality(
       page: 1,
       kind: 'other',
       severity: 'high',
-      description: `图片格式与扩展名不符：文件名为 .${ext}，实际内容为 ${info.actualFormat.toUpperCase()}（请真正栅格化导出为 .${ext}，不要改后缀或以 SVG 冒充）`,
+      description: `Image format mismatch: filename ends with .${ext} but content is ${info.actualFormat.toUpperCase()}; rasterize to real .${ext} instead of renaming or substituting SVG.`,
     });
     return { issues, info };
   }
@@ -464,7 +464,7 @@ export async function inspectImageQuality(
       page: 1,
       kind: 'other',
       severity: 'high',
-      description: `图片尺寸无效（${info.width}×${info.height}）`,
+      description: `Invalid image dimensions (${info.width}x${info.height}).`,
     });
     return { issues, info };
   }
@@ -475,7 +475,7 @@ export async function inspectImageQuality(
       page: 1,
       kind: 'other',
       severity: 'high',
-      description: 'PNG 图片文件结构不完整或已截断（corrupt_or_unreadable_image：缺少有效 IDAT/IEND 数据块）',
+      description: 'PNG structure is incomplete or truncated (corrupt_or_unreadable_image: missing valid IDAT/IEND chunks).',
     });
     return { issues, info };
   }
@@ -486,7 +486,7 @@ export async function inspectImageQuality(
       page: 1,
       kind: 'other',
       severity: 'high',
-      description: '任务要求透明背景，但导出的图片不包含 Alpha 透明通道（请导出 RGBA 带透明背景的 PNG）',
+      description: 'Transparent background requested, but exported image lacks an alpha channel; export an RGBA PNG with transparent background.',
     });
   }
 
@@ -498,7 +498,7 @@ export async function inspectImageQuality(
       page: 1,
       kind: 'other',
       severity: 'high',
-      description: `图片解码失败（corrupt_or_unreadable_image）：${decoded.reason.slice(0, 140)}`,
+      description: `Image decode failed (corrupt_or_unreadable_image): ${decoded.reason.slice(0, 140)}`,
     });
     return { issues, info };
   }
@@ -536,7 +536,7 @@ export async function inspectImageQuality(
         page: 1,
         kind: 'low_contrast',
         severity: 'high',
-        description: '图片全部像素完全透明，没有可见主体内容',
+        description: 'Image pixels are 100% transparent with no visible subject.',
       });
     } else if (maxLuma - minLuma < 8 && fullyTransparentPixels === 0 && maxAlpha - minAlpha < 8) {
       issues.push({
@@ -544,7 +544,7 @@ export async function inspectImageQuality(
         page: 1,
         kind: 'low_contrast',
         severity: 'high',
-        description: '图片整体为纯色空白（亮度极差 < 8），未绘制有效画面',
+        description: 'Image is a uniform solid blank (luma spread < 8) with no visible content.',
       });
     } else if (options.requireTransparency && info.hasAlphaChannel && !hasAnyTransparency) {
       issues.push({
@@ -552,7 +552,7 @@ export async function inspectImageQuality(
         page: 1,
         kind: 'other',
         severity: 'high',
-        description: '任务要求透明背景，但图片虽带 Alpha 通道却无任何透明像素（背景仍为不透明实底）',
+        description: 'Transparent background requested, but image has no transparent pixels despite having an alpha channel.',
       });
     }
   }

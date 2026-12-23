@@ -138,7 +138,7 @@ export async function inspectVideoQuality(
         page: 1,
         kind: 'other',
         severity: 'high',
-        description: '视频文件不存在',
+        description: 'Video file does not exist.',
       }],
       framesSampled: 0,
     };
@@ -152,7 +152,7 @@ export async function inspectVideoQuality(
         page: 1,
         kind: 'other',
         severity: 'high',
-        description: '视频文件为空（0 字节），编码未完成',
+        description: 'Video file is empty (0 bytes); encoding did not complete.',
       }],
       framesSampled: 0,
     };
@@ -185,7 +185,7 @@ export async function inspectVideoQuality(
         page: 1,
         kind: 'other',
         severity: 'high',
-        description: `视频无法被 ffprobe 解码（容器损坏或未正确编码）：${msg.slice(0, 140)}`,
+        description: `Video cannot be decoded by ffprobe (corrupt container or invalid encoding): ${msg.slice(0, 140)}`,
       }],
       framesSampled: 0,
     };
@@ -202,7 +202,7 @@ export async function inspectVideoQuality(
         page: 1,
         kind: 'other',
         severity: 'high',
-        description: '视频文件不包含有效的视频轨道（video stream）',
+        description: 'Video file contains no valid video stream.',
       }],
       framesSampled: 0,
     };
@@ -229,7 +229,7 @@ export async function inspectVideoQuality(
       page: 1,
       kind: 'other',
       severity: 'high',
-      description: `视频分辨率无效（${width}×${height}）`,
+      description: `Invalid video resolution (${width}x${height}).`,
     });
   }
   if (!Number.isFinite(durationSec) || durationSec < 0.1) {
@@ -238,7 +238,7 @@ export async function inspectVideoQuality(
       page: 1,
       kind: 'other',
       severity: 'high',
-      description: `视频时长无效（${durationSec}s），可能编码中断`,
+      description: `Invalid video duration (${durationSec}s); encoding may have been interrupted.`,
     });
   }
   if (!Number.isFinite(fps) || fps <= 0) {
@@ -247,7 +247,7 @@ export async function inspectVideoQuality(
       page: 1,
       kind: 'other',
       severity: 'high',
-      description: '视频帧率无效（0 fps）',
+      description: 'Invalid video frame rate (0 fps).',
     });
   }
 
@@ -296,7 +296,7 @@ export async function inspectVideoQuality(
       page: 1,
       kind: 'other',
       severity: 'high',
-      description: '无法从视频中解码出任何有效关键帧，视频流可能损坏',
+      description: 'Could not decode any valid keyframes from video; stream may be corrupted.',
     });
     return { issues, metadata, framesSampled: 0 };
   }
@@ -309,7 +309,7 @@ export async function inspectVideoQuality(
       page: 1,
       kind: 'low_contrast',
       severity: 'high',
-      description: `视频抽检的 ${frames.length} 个关键帧全部为${sampleLuma < 20 ? '黑屏' : '纯色空白'}画面（亮度极差 < 12），未渲染有效内容`,
+      description: `All ${frames.length} sampled keyframes are uniform ${sampleLuma < 20 ? 'black' : 'blank'} frames (luma spread < 12) with no rendered content.`,
     });
     return { issues, metadata, framesSampled: frames.length };
   }
@@ -327,7 +327,7 @@ export async function inspectVideoQuality(
         page: 1,
         kind: 'other',
         severity: 'high',
-        description: `视频时长 ${durationSec.toFixed(1)} 秒，但 ${frames.length} 个关键帧像素完全静止无变化（最大帧差 ${maxDiff.toFixed(2)}），疑似静帧错误导出`,
+        description: `Video duration is ${durationSec.toFixed(1)}s, but all ${frames.length} sampled keyframes are static (max frame diff ${maxDiff.toFixed(2)}), indicating a frozen export.`,
       });
     }
   }

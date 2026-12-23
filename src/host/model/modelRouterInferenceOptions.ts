@@ -15,6 +15,7 @@ import {
   ARTIFACT_REPAIR_WRITE_TIMEOUT_MS,
 } from './modelRouterTimeouts';
 import {
+  hasArtifactRepairContextMarker,
   hasArtifactRepairToolBlockedMarker,
   hasArtifactValidationFailureMarker,
   hasExplicitArtifactRepairIntent,
@@ -22,6 +23,8 @@ import {
   shouldPreferNonStreamingArtifactFileTurn,
   shouldPreferNonStreamingArtifactTurn,
 } from './modelRouterPolicy';
+import { needsArtifactTaskBrief } from '../prompts/artifactGeneration';
+import type { ModelConfig } from '../../shared/contract';
 import type { InferenceOptions, ModelMessage, StreamCallback } from './types';
 
 const logger = createLogger('ModelRouter');
@@ -153,22 +156,43 @@ export function normalizeInferenceOptions(
   };
 }
 
+function isCurrentTurnArtifactLike(messages: ModelMessage[]): boolean {
+  if (hasArtifactRepairContextMarker(messages)) return true;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message.role !== 'user') continue;
+    const text = typeof message.content === 'string'
+      ? message.content
+      : Array.isArray(message.content)
+        ? message.content
+            .filter((block): block is { type: 'text'; text: string } =>
+              Boolean(block && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string'))
+            .map((block) => block.text)
+            .join('\n')
+        : '';
+    return needsArtifactTaskBrief(text);
+  }
+  return false;
+}
+
 /**
  * AI SDK 流式路径的长内容/产物请求选项归一化。
- * 保留调用方显式传入的超时与重试预算（不强设 disableProviderTransientRetry），
- * 仅在未显式指定时为 artifact/file 生成提供足够覆盖长 Write 参数拼装窗口的流式超时与 low reasoningEffort。
+ * 保留调用方显式传入的超时、重试预算与用户在 config 里选定的思考开关/强度，
+ * 仅在当前用户轮属于产物生成且未显式配置思考强度时补长流式超时与默认 low reasoningEffort。
  */
 export function resolveAiSdkArtifactInferenceOptions(
   messages: ModelMessage[],
   onStream?: StreamCallback,
   options?: InferenceOptions,
+  config?: Pick<ModelConfig, 'reasoningEffort' | 'thinkingEnabled'>,
 ): InferenceOptions | undefined {
-  if (!onStream || options?.forceNonStreaming === true || !isArtifactLikeRequest(messages)) {
+  if (!onStream || options?.forceNonStreaming === true || !isCurrentTurnArtifactLike(messages)) {
     return options;
   }
+  const preserveConfiguredThinking = config?.reasoningEffort !== undefined || config?.thinkingEnabled === false;
   return {
     ...options,
-    reasoningEffort: options?.reasoningEffort ?? 'low',
+    ...(!preserveConfiguredThinking && options?.reasoningEffort === undefined ? { reasoningEffort: 'low' as const } : {}),
     firstByteTimeoutMs: options?.firstByteTimeoutMs ?? INFERENCE_TIMEOUTS.ARTIFACT_STREAM_FIRST_BYTE_MS,
     inactivityTimeoutMs: options?.inactivityTimeoutMs ?? INFERENCE_TIMEOUTS.ARTIFACT_STREAM_INACTIVITY_MS,
   };

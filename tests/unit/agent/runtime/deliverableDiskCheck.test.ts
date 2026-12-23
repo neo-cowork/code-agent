@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -2728,4 +2728,24 @@ it('prefers structured RequestedOutputs contract over regex parsing and falls ba
   expect(resolvedFormatOnly.source).toBe('structured_with_fallback');
   expect(resolvedFormatOnly.targetFiles).toEqual(['summary.xlsx']);
   expect(resolvedFormatOnly.preservedInputs).toEqual(['data.csv']);
+
+  // 4) Structured contract with external absolute path (e.g. Desktop) is satisfied when recorded in producedPaths
+  const extDir = mkdtempSync(path.join(os.tmpdir(), 'neo-ext-contract-'));
+  try {
+    const extPdf = path.join(extDir, 'desktop-report.pdf');
+    writeFileSync(extPdf, '%PDF-1.4\nexternal report');
+    const missingExt = findMissingRequestedOutputsOnDisk(
+      '保存到桌面',
+      contractWorkRoot,
+      [extPdf],
+      {
+        requestedOutputs: { outputs: [{ format: 'pdf', file: extPdf }], inputs: [] },
+        turnStartedAt: now - 1000,
+        hasProducingAction: true,
+      },
+    );
+    expect(missingExt).toEqual([]);
+  } finally {
+    rmSync(extDir, { recursive: true, force: true });
+  }
 });

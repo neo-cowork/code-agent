@@ -215,7 +215,7 @@ function runStaticHtmlChecks(filePath: string, html: string): HtmlQualityIssue[]
       page: 1,
       kind: 'other',
       severity: 'high',
-      description: 'HTML 文件内容为空',
+      description: 'HTML file content is empty.',
     });
     return issues;
   }
@@ -226,7 +226,7 @@ function runStaticHtmlChecks(filePath: string, html: string): HtmlQualityIssue[]
       page: 1,
       kind: 'overflow',
       severity: 'high',
-      description: 'HTML 文件未完整闭合（缺少合法闭合的 </html> 或存在未闭合标签/注释），可能发生生成截断',
+      description: 'HTML file is truncated or unclosed (missing valid </html> or unclosed tag/comment).',
     });
   }
 
@@ -244,7 +244,7 @@ function runStaticHtmlChecks(filePath: string, html: string): HtmlQualityIssue[]
       page: 1,
       kind: 'other',
       severity: 'medium',
-      description: `HTML 引用了外部在线脚本/样式（${sample}），离线打开会失效；请改为内联或本地无外链实现`,
+      description: `HTML references external remote script/stylesheet (${sample}), which breaks offline opening; inline or bundle locally instead.`,
     });
   }
 
@@ -271,7 +271,7 @@ export async function inspectHtmlQuality(
         page: 1,
         kind: 'other',
         severity: 'high',
-        description: `无法读取 HTML 文件：${message}`,
+        description: `Unable to read HTML file: ${message}`,
       }],
       browserChecked: false,
     };
@@ -529,7 +529,7 @@ export async function inspectHtmlQuality(
           page: 1,
           kind: 'other',
           severity: 'high',
-          description: `${vp.name} 视口渲染为空白页（无可见文本、Canvas 或 SVG）`,
+          description: `${vp.name} viewport rendered blank (no visible text, Canvas, or SVG).`,
         });
       }
       if (report.horizontalOverflow) {
@@ -538,7 +538,7 @@ export async function inspectHtmlQuality(
           page: 1,
           kind: 'overflow',
           severity: 'high',
-          description: `${vp.name}（${vp.width}px 宽）出现横向溢出（scrollWidth=${report.scrollW}px > ${vp.width}px），请检查固定宽度或响应式网格布局`,
+          description: `${vp.name} (${vp.width}px wide) has horizontal overflow (scrollWidth=${report.scrollW}px > ${vp.width}px); fix fixed-width or responsive layout.`,
         });
       }
       for (const h of report.orphanHeadings.slice(0, 2)) {
@@ -547,7 +547,7 @@ export async function inspectHtmlQuality(
           page: 1,
           kind: 'cramped',
           severity: 'high',
-          description: `${vp.name} 窄屏下标题 <${h.tag}>「${h.text}」末行出现孤字断行（末行仅「${h.lastLine}」）；请在窄屏调整字号/头部堆叠布局或添加 text-wrap: balance`,
+          description: `${vp.name} narrow viewport heading <${h.tag}> "${h.text}" wraps an orphan character on its last line ("${h.lastLine}"); adjust heading sizing/layout or add text-wrap: balance.`,
         });
       }
       for (const u of report.unitSplits.slice(0, 3)) {
@@ -556,7 +556,7 @@ export async function inspectHtmlQuality(
           page: 1,
           kind: 'cramped',
           severity: 'high',
-          description: `${vp.name} 窄屏下数字与计量单位「${u.phrase}」被拆行显示；请为数值+单位容器添加 white-space: nowrap 或使用不换行空格 (\\u00A0)`,
+          description: `${vp.name} narrow viewport splits number and unit "${u.phrase}" across lines; add white-space: nowrap or a non-breaking space (\\u00A0).`,
         });
       }
       for (const ov of report.overlaps) {
@@ -565,7 +565,7 @@ export async function inspectHtmlQuality(
           page: 1,
           kind: 'overlap',
           severity: 'high',
-          description: `${vp.name} 视口下元素「${ov.a}」与「${ov.b}」发生重叠`,
+          description: `${vp.name} viewport elements "${ov.a}" and "${ov.b}" overlap.`,
         });
       }
     }
@@ -669,7 +669,7 @@ export async function inspectHtmlQuality(
           page: 1,
           kind: 'template_residue',
           severity: 'high',
-          description: `游戏未开始的首屏状态同时出现了结束/结算文案「${gameCheck.prematureEndCopy}」；首屏只应展示玩法说明和开始按钮，结束文案只能在结算态显示`,
+          description: `Initial pre-start screen displays game-over/result copy "${gameCheck.prematureEndCopy}"; show only instructions and start controls before play begins.`,
         });
       }
       if (gameCheck.hudTimerFrozen) {
@@ -678,7 +678,7 @@ export async function inspectHtmlQuality(
           page: 1,
           kind: 'other',
           severity: 'high',
-          description: `游戏开始后实时计时未刷新到界面 HUD（经过 1.25 秒后界面显示仍停留在 ${gameCheck.timerBefore}）；请确保每帧 update/rAF 循环同步刷新计时与得分 HUD`,
+          description: `Game HUD timer did not update after starting (still "${gameCheck.timerBefore}" after 1.25s); ensure the update/rAF loop refreshes timer and score HUD.`,
         });
       }
     }
@@ -689,7 +689,7 @@ export async function inspectHtmlQuality(
         page: 1,
         kind: 'other',
         severity: 'high',
-        description: `页面运行时抛出未捕获异常：${pageErrors.join(' | ')}`,
+        description: `Page threw uncaught runtime errors: ${pageErrors.join(' | ')}`,
       });
     }
 

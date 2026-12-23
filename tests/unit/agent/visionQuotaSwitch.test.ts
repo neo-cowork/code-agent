@@ -9,7 +9,7 @@ import type { ModelConfig } from '../../../src/shared/contract/model';
 
 const state = vi.hoisted(() => ({
   keys: {} as Record<string, string>,
-  providers: {} as Record<string, { baseUrl?: string; enabled?: boolean; models?: Record<string, { supportsVision?: boolean; enabled?: boolean }> }>,
+  providers: {} as Record<string, { baseUrl?: string; enabled?: boolean; model?: string; models?: Record<string, { supportsVision?: boolean; enabled?: boolean }> }>,
   routing: {} as Record<string, { provider: string; model: string }>,
   visionProfile: undefined as { provider: string; model: string } | undefined,
 }));
@@ -192,6 +192,16 @@ describe('看图候选顺序', () => {
       expect(candidates()[0]).toMatchObject({ ...picked, baseUrl, adaptive: false });
     },
   );
+
+  it('does not infer supportsVision=true for an unregistered main model on a custom relay', () => {
+    state.providers.openai = {
+      baseUrl: 'https://custom-relay.example.com/v1',
+      model: 'unregistered-text-only-model',
+    };
+    delete state.routing.vision;
+    state.visionProfile = undefined;
+    expect(resolveModelInfo('openai', 'unregistered-text-only-model')).toBeNull();
+  });
 
   it.each([
     [undefined, ZHIPU_VISION_MODEL],

@@ -64,7 +64,7 @@ describe('HTML responsive typography & game runtime checks (NEO-075, NEO-011, NE
 
     const res = await inspectHtmlQuality(file);
     expect(res.browserChecked).toBe(true);
-    expect(res.issues.some((i) => i.description.includes('孤字断行'))).toBe(true);
+    expect(res.issues.some((i) => i.description.includes('orphan'))).toBe(true);
     expect(res.issues.some((i) => i.description.includes('1,500 毫升'))).toBe(true);
   });
 
@@ -168,28 +168,28 @@ describe('HTML responsive typography & game runtime checks (NEO-075, NEO-011, NE
     const commentTrick = path.join(workRoot, 'comment-only-close.html');
     writeFileSync(commentTrick, '<!doctype html><html><body><!-- </html> --><div>cut off');
     const res1 = await inspectHtmlQuality(commentTrick, { skipBrowser: true });
-    expect(res1.issues.some((i) => i.severity === 'high' && i.description.includes('截断'))).toBe(true);
+    expect(res1.issues.some((i) => i.severity === 'high' && i.description.includes('truncated'))).toBe(true);
 
     const unclosedTrailingComment = path.join(workRoot, 'unclosed-trailing-comment.html');
     writeFileSync(unclosedTrailingComment, '<!doctype html><html><body>ok</body></html><!-- truncated comment');
     const res2 = await inspectHtmlQuality(unclosedTrailingComment, { skipBrowser: true });
-    expect(res2.issues.some((i) => i.severity === 'high' && i.description.includes('截断'))).toBe(true);
+    expect(res2.issues.some((i) => i.severity === 'high' && i.description.includes('truncated'))).toBe(true);
 
     const unclosedScript = path.join(workRoot, 'unclosed-script.html');
     writeFileSync(unclosedScript, '<!doctype html><html><body><script>const x = "</html>";');
     const res3 = await inspectHtmlQuality(unclosedScript, { skipBrowser: true });
-    expect(res3.issues.some((i) => i.severity === 'high' && i.description.includes('截断'))).toBe(true);
+    expect(res3.issues.some((i) => i.severity === 'high' && i.description.includes('truncated'))).toBe(true);
 
     // M3: real tag stack catches unclosed paired container elements such as <div>/<section>/<body>
     const unclosedDiv = path.join(workRoot, 'unclosed-div.html');
     writeFileSync(unclosedDiv, '<!doctype html><html><body><div><p>hello</p></body></html>');
     const res4 = await inspectHtmlQuality(unclosedDiv, { skipBrowser: true });
-    expect(res4.issues.some((i) => i.severity === 'high' && i.description.includes('未闭合'))).toBe(true);
+    expect(res4.issues.some((i) => i.severity === 'high' && i.description.includes('unclosed'))).toBe(true);
 
     const unclosedSection = path.join(workRoot, 'unclosed-section.html');
     writeFileSync(unclosedSection, '<!doctype html><html><body><section><main><div>ok</div></section></body></html>');
     const res5 = await inspectHtmlQuality(unclosedSection, { skipBrowser: true });
-    expect(res5.issues.some((i) => i.severity === 'high' && i.description.includes('未闭合'))).toBe(true);
+    expect(res5.issues.some((i) => i.severity === 'high' && i.description.includes('unclosed'))).toBe(true);
 
     // Valid HTML5 with void elements, self-closing SVG children, and tag-like strings inside <script> must still pass
     const validHtml5 = path.join(workRoot, 'valid-html5.html');
@@ -227,7 +227,7 @@ describe('Image quality & local-edit consistency checks (IMG-05, NEO-073)', () =
       '-frames:v', '1', '-pix_fmt', 'rgb24', opaquePng,
     ]);
     const opaqueRes = await inspectImageQuality(opaquePng, { requireTransparency: true });
-    expect(opaqueRes.issues.some((i) => i.description.includes('Alpha') || i.description.includes('透明'))).toBe(true);
+    expect(opaqueRes.issues.some((i) => /alpha|transparent/i.test(i.description))).toBe(true);
 
     const alphaPng = path.join(workRoot, 'alpha.png');
     execFileSync('ffmpeg', [
@@ -256,7 +256,7 @@ describe('Image quality & local-edit consistency checks (IMG-05, NEO-073)', () =
     ]);
     const res = await compareImageRegionConsistency(srcPng, badEdit);
     expect(res?.collapsedFlatTiles).toBeGreaterThanOrEqual(2);
-    expect(res?.issues.some((i) => i.description.includes('平涂'))).toBe(true);
+    expect(res?.issues.some((i) => /flattened|texture gradient/i.test(i.description))).toBe(true);
   });
 
   it('does not false-positive semi-transparent visible blue-white PNG (Alpha=210) as fully transparent (I7)', async () => {
@@ -283,7 +283,7 @@ describe('Image quality & local-edit consistency checks (IMG-05, NEO-073)', () =
     ]);
 
     const res = await inspectImageQuality(zeroAlphaPng);
-    expect(res.issues.some((i) => i.severity === 'high' && i.description.includes('完全透明'))).toBe(true);
+    expect(res.issues.some((i) => i.severity === 'high' && /100% transparent/i.test(i.description))).toBe(true);
   });
 
   it('reports corrupt_or_unreadable_image issue on 33-byte truncated PNG and corrupt-IDAT PNG (I7)', async () => {
@@ -329,7 +329,7 @@ describe('Video quality checks (NEO-013, NEO-060)', () => {
       '-c:v', 'libx264', '-pix_fmt', 'yuv420p', blackMp4,
     ]);
     const blackRes = await inspectVideoQuality(blackMp4);
-    expect(blackRes.issues.some((i) => i.description.includes('黑屏'))).toBe(true);
+    expect(blackRes.issues.some((i) => i.description.includes('black'))).toBe(true);
 
     const staticImg = path.join(workRoot, 'still.png');
     execFileSync('ffmpeg', [
@@ -342,7 +342,7 @@ describe('Video quality checks (NEO-013, NEO-060)', () => {
       '-r', '15', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', frozenMp4,
     ]);
     const frozenRes = await inspectVideoQuality(frozenMp4);
-    expect(frozenRes.issues.some((i) => i.description.includes('静止'))).toBe(true);
+    expect(frozenRes.issues.some((i) => i.description.includes('static'))).toBe(true);
 
     const goodMp4 = path.join(workRoot, 'animated.mp4');
     execFileSync('ffmpeg', [

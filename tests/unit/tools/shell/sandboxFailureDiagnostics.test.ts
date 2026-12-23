@@ -1,3 +1,5 @@
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   sandboxDeniedWritePath,
@@ -427,6 +429,14 @@ describe('sandboxDeniedWritePath', () => {
     expect(
       sandboxDeniedWritePath('bash: /private/tmp/real-out.txt: Operation not permitted', 'echo hi > /tmp/real-out.txt', '/work'),
     ).toBe('/private/tmp/real-out.txt');
+    // Shell variable redirect ($HOME / ${HOME}) matches its expanded diagnostic path so approval card is preserved
+    const homeDesktopOut = path.join(os.homedir(), 'Desktop', 'var-out.txt');
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'echo x > "$HOME/Desktop/var-out.txt"', '/work'),
+    ).toBe(homeDesktopOut);
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'echo x > "${HOME}/Desktop/var-out.txt"', '/work'),
+    ).toBe(homeDesktopOut);
   });
 });
 

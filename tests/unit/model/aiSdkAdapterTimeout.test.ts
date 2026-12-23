@@ -411,4 +411,29 @@ describe('inferenceViaAiSdk —— per-request 超时 + 重试', () => {
       }),
     ]);
   });
+
+  it('preserves explicit config reasoningEffort, thinkingEnabled=false, and later non-artifact turns', async () => {
+    const { resolveAiSdkArtifactInferenceOptions } = await import('../../../src/host/model/modelRouterInferenceOptions');
+    const artifactMsgs = [{ role: 'user' as const, content: '做一个能离线打开的单文件小游戏 firefly.html，支持点击和重玩。' }];
+    const onStream = () => {};
+
+    const highCfg = resolveAiSdkArtifactInferenceOptions(artifactMsgs, onStream, undefined, { reasoningEffort: 'high' });
+    expect(highCfg?.reasoningEffort).toBeUndefined();
+    expect(highCfg?.inactivityTimeoutMs).toBeGreaterThan(120_000);
+
+    const thinkingOff = resolveAiSdkArtifactInferenceOptions(artifactMsgs, onStream, undefined, { thinkingEnabled: false });
+    expect(thinkingOff?.reasoningEffort).toBeUndefined();
+
+    const followUpChat = resolveAiSdkArtifactInferenceOptions(
+      [
+        ...artifactMsgs,
+        { role: 'assistant' as const, content: '已做好 firefly.html' },
+        { role: 'user' as const, content: '谢谢，顺便解释下什么是闭包' },
+      ],
+      onStream,
+      undefined,
+      {},
+    );
+    expect(followUpChat).toBeUndefined();
+  });
 });
