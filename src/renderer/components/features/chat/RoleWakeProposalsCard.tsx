@@ -9,7 +9,7 @@ import { useI18n } from '../../../hooks/useI18n';
 import { DomainInvokeError } from '../../../services/ipcService';
 import { acceptWakeProposal, dismissWakeProposal, getFirstWake, listWakeProposals } from '../../../services/rolesClient';
 import { useAppStore } from '../../../stores/appStore';
-import { goToExpertThread } from '../../../utils/inviteExpert';
+import { prepareExpertThread } from '../../../utils/inviteExpert';
 
 interface RoleWakeProposalsCardProps {
   roleId: string;
@@ -48,6 +48,8 @@ export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ ro
     if (busy) return;
     setBusy(true);
     try {
+      const open = await prepareExpertThread(roleId);
+      if (!open) return;
       const accepted = await acceptWakeProposal(roleId, proposal.title);
       if (!accepted) {
         // 已不在 pending（别处点过）：同步本地状态即可
@@ -55,7 +57,7 @@ export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ ro
         return;
       }
       remove(proposal.title);
-      await goToExpertThread(roleId, { seed: accepted.prompt });
+      await open({ seed: accepted.prompt });
     } catch (error) {
       // 宿主对已不在 pending 返回 NOT_FOUND。invokeDomain 抛 DomainInvokeError，不是 null。
       // 这是预期缺席：卡片消失，不开新一轮。其它错误继续抛出。
