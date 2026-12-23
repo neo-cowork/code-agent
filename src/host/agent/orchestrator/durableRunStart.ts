@@ -28,13 +28,14 @@ export async function startRunPreferringDurable(
     // 仅在未配 durable kernel 或建行失败时回落为普通内存 auxiliary。
     if (!registry.hasDurableOwner(parentRunId)) {
       const parentRegistered = registry.get(parentRunId) !== undefined;
-      logger.info('Parent run has no live owner lease, starting standalone durable auxiliary run', {
+      logger.info('Parent run has no live owner lease, starting auxiliary run without durable parent link', {
         sessionId: input.sessionId,
         runId: input.runId,
         parentRunId,
         parentRegistered,
         parentHasSession: registry.hasSession(input.sessionId) && registry.getBySessionId(input.sessionId)?.context.runId === parentRunId,
         reason: 'parent_run_not_durable',
+        mode: 'standalone_durable',
       });
       if (typeof registry.startAuxiliaryDurableChild === 'function') {
         try {

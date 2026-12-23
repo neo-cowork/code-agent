@@ -277,7 +277,7 @@ export function InAppValidationWorkspace(): React.ReactElement {
         <button /* ds-allow:button: 验证工作台工具条返回按钮，12px 微尺寸行内样式，Button primitive 无对应变体 */
           type="button"
           onClick={handleClose}
-          className="flex items-center gap-1 rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+          className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
           data-testid="in-app-validation-close"
         >
           <ArrowLeft className="h-3 w-3" /> {v.backToChat}

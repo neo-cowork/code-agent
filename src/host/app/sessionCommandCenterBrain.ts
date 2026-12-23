@@ -147,10 +147,11 @@ export function sessionAsksToWorkAlone(
   return false;
 }
 
-const DIRECT_FOREGROUND_SINGLE_FILE_EXT_RE = /\.(?:html?|svg|md|txt|json|csv|css|js|ts|jsx|tsx)$/i;
+const DIRECT_FOREGROUND_SINGLE_FILE_EXT_RE = /\.(?:html?|svg)$/i;
+const SINGLE_FILE_PRODUCTION_VERB_RE = /做|写|建|生成|制作|设计|改|修改|改版|更新|重做|保存|输出|\b(?:create|build|make|write|generate|design|edit|update|revise|modify|save)\b/i;
 const REQUIRES_BACKGROUND_EXECUTION_RE = /\b(?:bash|shell|terminal|python|node|ffmpeg|soffice|playwright|curl|http:\/\/|https:\/\/|localhost)\b|终端|命令行|脚本|浏览器|打开网页|截图|截屏|录屏|本地服务|试玩/i;
 
-function isDirectForegroundSingleFileRequest(
+function isSingleWebOrSvgProductionRequest(
   prompt: string,
   namedTargets: string[],
   features: { isPPTTask: boolean; isVideoTask: boolean; isImageTask: boolean },
@@ -160,7 +161,7 @@ function isDirectForegroundSingleFileRequest(
   if (!DIRECT_FOREGROUND_SINGLE_FILE_EXT_RE.test(target)) return false;
   if (features.isPPTTask || features.isVideoTask) return false;
   if (features.isImageTask && !/\.svg$/i.test(target)) return false;
-  return !REQUIRES_BACKGROUND_EXECUTION_RE.test(prompt);
+  return SINGLE_FILE_PRODUCTION_VERB_RE.test(prompt);
 }
 
 export function getSessionCommandCenterTurnRulesForPrompt(
@@ -175,6 +176,11 @@ export function getSessionCommandCenterTurnRulesForPrompt(
   const namedTargets = namedDeliverableFiles(prompt);
   const declinedBackground = hasUserDeclinedBackground(prompt, priorMessages);
   const workAlone = sessionAsksToWorkAlone(prompt, priorMessages);
+  const singleWebOrSvgProduction = isSingleWebOrSvgProductionRequest(prompt, namedTargets, {
+    isPPTTask,
+    isVideoTask,
+    isImageTask,
+  });
   if (declinedBackground) {
     rules.push(workAlone
       ? 'Work on the requested deliverables yourself with available foreground tools (including local command, file, image, and browser tools under normal approval and folder boundaries). Do not delegate or spawn another agent. '
@@ -188,12 +194,17 @@ export function getSessionCommandCenterTurnRulesForPrompt(
   } else if (
     !isOneTurnFileDeliverable
     && !isReadOnlyVerificationRequest(prompt)
-    && isDirectForegroundSingleFileRequest(prompt, namedTargets, { isPPTTask, isVideoTask, isImageTask })
+    && singleWebOrSvgProduction
+    && !REQUIRES_BACKGROUND_EXECUTION_RE.test(prompt)
   ) {
     rules.push(
       'This is a single self-contained text/HTML/SVG file deliverable that does not require shell commands, external media pipelines, or browser automation. Produce or update the file directly in the foreground using Read/Edit/Write without calling delegate_task.',
     );
-  } else if (!isOneTurnFileDeliverable && !isReadOnlyVerificationRequest(prompt) && (isPPTTask || isVideoTask || isImageTask || namedTargets.length >= 1)) {
+  } else if (
+    !isOneTurnFileDeliverable
+    && !isReadOnlyVerificationRequest(prompt)
+    && (isPPTTask || isVideoTask || isImageTask || namedTargets.length >= 2 || singleWebOrSvgProduction)
+  ) {
     rules.push(
       'For creative or file deliverable requests, delegate the full end-to-end production (including any environment or source check, file generation, and verification) in one cohesive delegate_task instead of delegating an environment-check-only or inspection-only task.',
     );
