@@ -12,13 +12,14 @@ const QUESTION = /[?？]|[吗呢么][。.！!]*$|什么|[怎哪谁啥]|(?<![任�
 const FILE = String.raw`(?:[a-z0-9_-][a-z0-9._-]*|(?<=\s)[\p{L}\p{N}_-]+)\.md`;
 
 // An English imperative is a request by its form. The team, or each member's own duty, must be its object.
-const EN_TEAM = /^(?:set up|assemble|form|use) (?:a|the) team to \S/i;
+const EN_TEAM = /^(?:set up|assemble|form|use) (?:a|the) team to (?!do (?!an? |the |this |my |our ))\S/i;
 const EN_DUTIES = /^have one (?:person|member) (.+?),? and another (?:person |member )?(.+?)[.!]*$/i;
 const EN_SOURCES = new RegExp(String.raw`^divide (?:this|the) task of checking (${FILE}(?:(?:, (?:and )?| and )${FILE})+)(?:\. (?:cite each source and )?independently review (?:the|each) \w+)?\.?$`, 'iu');
 
 // The same Chinese clause can be the topic of a question or a remark, so only these openings make it a request.
 const ASK = /^(?:请你?|麻烦你?|帮我)+\s*/;
-const TEAM = /^(?:组建?(?:一个|个)?|使?用(?:一个|个)?|让)团队(?:来|去|负责|分工)\s*\S/;
+// Forming a team is explicit. An existing team needs a stated job, because its name also starts nouns such as 团队负责人.
+const TEAM = /^(?:组建?(?:一个|个)?团队(?:来|去)\s*\S|(?:使?用|让|组建?)(?:一个|个)?团队(?:来|去|负责|分工)\s*(?:做|写|撰写|起草|完成|整理|核对|调查|调研|研究|分析|比较|对比|评估|复核|审阅|准备|制作|设计|策划|处理|优化))/;
 const DIVIDE = /^(?:(?:按任务)?分工|(?:安排|让)[两二2](?:个|位|名)?(?:人|成员)(?:分别|分工))[，,:：\s]*/;
 const ASSIGN = /^(?:安排|让|由)/;
 const DUTY = /^(?:另外?)?一(?:个|位|名)?(?:人|成员)(?:来|去)?(?:负责)?\s*(\S.*)$/;
@@ -42,7 +43,9 @@ function asksForTeam(text: string): boolean {
 
   const split = (value: string) => value.split(/[，,；;。！!\n]|、(?=(?:另外?)?一(?:个|位|名)?(?:人|成员))/)
     .map(part => part.trim()).filter(Boolean);
-  if (split(text).some(part => ASK.test(part) && TEAM.test(part.replace(ASK, '')))) return true;
+  // Only the first request counts. A later one can be material the first one works on.
+  const asked = split(text).find(part => ASK.test(part));
+  if (asked && TEAM.test(asked.replace(ASK, ''))) return true;
   if (!ASK.test(text)) return false;
 
   const request = text.replace(ASK, '');
