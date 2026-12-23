@@ -26,7 +26,7 @@ import type { ToolDefinition } from '../../../shared/contract';
 import { isBashToolName } from '../toolNames';
 import { resolveBashWorkingDirectory } from '../writeTargets';
 import type { ToolContext, ToolExecutionResult } from '../types';
-import { hasProtocolTool, resolveProtocolTool } from '../protocolToolRegistration';
+import { hasProtocolTool, ProtocolLoadAborted, resolveProtocolTool } from '../protocolToolRegistration';
 import { getToolDefinitionWithCloudMeta, getAllToolDefinitions } from './toolDefinitions';
 import { buildProtocolContext, buildCanUseToolFromLegacy } from './shadowAdapter';
 import { isToolCallAllowedByWorkbenchScope } from '../workbenchToolScope';
@@ -259,6 +259,7 @@ class ProtocolToolResolver implements ToolResolver {
         metadata: { code: protoResult.code, ...(protoResult.meta ?? {}) },
       };
     } catch (err) {
+      if (ctx.abortSignal?.aborted && err instanceof ProtocolLoadAborted) return err.result();
       if (err instanceof EnvBlockedError) throw err;
       return {
         success: false,

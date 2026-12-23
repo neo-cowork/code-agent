@@ -23,7 +23,7 @@ import type {
   ToolContext as LegacyToolContext,
   ToolExecutionResult,
 } from '../types';
-import { hasProtocolTool, resolveProtocolTool } from '../protocolToolRegistration';
+import { hasProtocolTool, ProtocolLoadAborted, resolveProtocolTool } from '../protocolToolRegistration';
 import { permissionDenialError } from '../toolPermissionClassification';
 import { sameToolName } from '../toolNames';
 import { getActiveRunTraceContext } from '../../telemetry/runTraceContext';
@@ -372,6 +372,7 @@ export async function executePocToolViaProtocol(
       };
     }
   } catch (err) {
+    if (input.abortSignal?.aborted && err instanceof ProtocolLoadAborted) return err.result();
     return {
       success: false,
       error: err instanceof Error ? err.message : String(err),

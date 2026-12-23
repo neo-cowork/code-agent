@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { getToolLedgerSink } from '../../../src/host/tools/toolLedgerSink';
 import { ResourceLockManager } from '../../../src/host/services/infra/resourceLockManager';
 import { runScriptInSandbox } from '../../../src/host/agent/scriptRuntime/sandbox';
+import { executePocToolViaProtocol } from '../../../src/host/tools/dispatch/shadowAdapter';
+import { getToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import type { ToolContext, ToolSchema } from '../../../src/host/protocol/tools';
@@ -365,4 +367,24 @@ it.each(['shared', 'deadline'] as const)('keeps %s cancellation after the first 
   expect((await run).success).toBe(false);
   const scope = getWriteIsolationScope(writer, {}, dir, 'execute')!;
   (await getWriteIsolationManager().acquire(scope))();
+});
+
+it.each(['resolver', 'adapter'])('preserves ABORTED during lazy loading through the %s', async entry => {
+  let finishLoading!: () => void;
+  delayWriterLoad = () => new Promise<void>(resolve => { finishLoading = resolve; });
+  const context = {
+    workingDirectory: dir, requestPermission: async () => true, abortSignal: controller.signal,
+  };
+  const execution = entry === 'resolver'
+    ? getToolResolver().execute(writer, {}, context)
+    : executePocToolViaProtocol({ ...context, toolName: writer, params: {} });
+  await wait(() => !!finishLoading);
+  controller.abort();
+  try {
+    expect(await execution).toMatchObject({ success: false, metadata: { code: 'ABORTED' } });
+  } finally {
+    finishLoading();
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  expect(starts).toEqual([]);
 });
