@@ -23,6 +23,7 @@ import { externalEngineFollowUpFailure, resolveMemberEngine } from './memberRunt
 import { isToolWriteReadonlyRole, READONLY_TOOL_DENYLIST } from './routingToolPolicy';
 import { getSpawnGuard, type AgentMessage } from './spawnGuard';
 import { withTimeout } from '../services/infra/timeoutController';
+import { createLogger } from '../services/infra/logger';
 import { stripWorkdirPrefix, withWorkdirPrefix } from './workdirPrefix';
 import type { SwarmRunScope } from '../../shared/contract/swarm';
 import type { AgentTeamDurableController } from './agentTeamDurableTypes';
@@ -51,6 +52,8 @@ export interface MemberFollowUpTurn {
   assistantOutput?: string;
   timestamp: number;
 }
+
+const logger = createLogger('ParallelAgentWorktree');
 
 function tryGetPredefinedAgent(role: string) {
   try {
@@ -156,7 +159,13 @@ export async function finalizeParallelTaskWorktree(input: {
 
   if (cancelled) {
     if (!worktree.reused) {
-      await discardAgentWorktree(taskId, worktree.worktreePath, worktree.parentWorktreePath).catch(() => {});
+      await discardAgentWorktree(taskId, worktree.worktreePath, worktree.parentWorktreePath).catch((err) => {
+        logger.warn('Failed to discard cancelled parallel member worktree', {
+          taskId,
+          worktreePath: worktree.worktreePath,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
       return undefined;
     }
     return worktree;
@@ -377,7 +386,14 @@ export async function executeResumedParallelMember(input: {
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
     const cancelled = input.isCancellationError(errorMessage);
-    const settledWorktree = await finalizeParallelTaskWorktree({ taskId, worktree: activeWorktree, cancelled }).catch(() => undefined);
+    const settledWorktree = await finalizeParallelTaskWorktree({ taskId, worktree: activeWorktree, cancelled }).catch((cleanupErr) => {
+      logger.warn('Failed to finalize parallel member worktree after resume error', {
+        taskId,
+        worktreePath: activeWorktree?.worktreePath,
+        error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+      });
+      return undefined;
+    });
     if (settledWorktree) input.onWorktreeSettled(settledWorktree);
     const endTime = Date.now();
     const failedResult: AgentTaskResult = {

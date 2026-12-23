@@ -115,7 +115,7 @@ const DiscussionEntry: React.FC<{ entry: SwarmTimelineEvent }> = ({ entry }) => 
         )}
         {entry.highlight && !structuredBadge && (
           <span className="text-[9px] px-1 py-0.5 rounded bg-violet-500/20 text-badge-accent font-semibold whitespace-nowrap">
-            决策点
+            {t.expert.memberBar.discussion.decisionBadge}
           </span>
         )}
         <span className="text-[10px] text-zinc-600 whitespace-nowrap">

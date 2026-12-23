@@ -20,11 +20,11 @@ interface ProjectWorktreesSectionProps {
 }
 
 const STATUS_BADGE_CLASS: Record<WorkspaceWorktreeRecord['status'], string> = {
-  active: 'border-sky-500/30 bg-sky-500/10 text-sky-300',
-  in_review: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
-  merged: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
+  active: 'border-sky-500/30 bg-sky-500/10 text-badge-info',
+  in_review: 'border-amber-500/30 bg-amber-500/10 text-badge-warning',
+  merged: 'border-emerald-500/30 bg-emerald-500/10 text-badge-success',
   discarded: 'border-zinc-700 bg-zinc-800/70 text-zinc-400',
-  conflict: 'border-red-500/40 bg-red-500/15 text-red-300',
+  conflict: 'border-red-500/40 bg-red-500/15 text-badge-danger',
 };
 
 interface WorktreeTreeItem {

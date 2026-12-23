@@ -32,7 +32,7 @@ function previewText(value: string | undefined): string | undefined {
     : text;
 }
 
-const AGENT_INSTRUCTION_FILE_HEADER_RE = /^#\s+(.+(?:^|[/\\])(?:\.?agents|\.?claude)\.md)\s*$/i;
+const AGENT_INSTRUCTION_FILE_HEADER_RE = /^#\s+((?:.+[/\\])?(?:\.?agents|\.?claude)\.md)\s*$/i;
 
 function extractLoadedInstructionFiles(messages: ReadonlyArray<{ role: string; content?: string }>): string[] | undefined {
   const files: string[] = [];

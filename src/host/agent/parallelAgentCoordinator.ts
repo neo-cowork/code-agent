@@ -608,7 +608,14 @@ export class ParallelAgentCoordinator extends EventEmitter {
 
       this.abortControllers.delete(task.id); this.runningTasks.delete(task.id);
       const cancelled = this.isCancellationError(errorMessage);
-      const settledWorktree = await finalizeParallelTaskWorktree({ taskId: task.id, worktree: activeWorktree, cancelled }).catch(() => undefined);
+      const settledWorktree = await finalizeParallelTaskWorktree({ taskId: task.id, worktree: activeWorktree, cancelled }).catch((cleanupErr) => {
+        logger.warn('Failed to finalize parallel member worktree after task error', {
+          taskId: task.id,
+          worktreePath: activeWorktree?.worktreePath,
+          error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+        });
+        return undefined;
+      });
       const worktreeFields = this.syncWorktreeResult(task.id, settledWorktree, Boolean(activeWorktree));
 
       const failedResult: AgentTaskResult = {

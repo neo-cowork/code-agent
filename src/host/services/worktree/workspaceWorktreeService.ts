@@ -2,7 +2,7 @@
 // WorkspaceWorktreeService - Managed git worktree lifecycle for Spaces & Sessions
 // ============================================================================
 
-import { execFile, spawn } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -29,11 +29,20 @@ import type {
   WorktreeRepository,
 } from '../core/repositories/WorktreeRepository';
 import { createLogger } from '../infra/logger';
+import {
+  isBinaryBuffer,
+  mapDiffStatus,
+  parseConflictPathsFromMergeTree,
+  runGit,
+  runGitWithStdin,
+  safeRealpath,
+  sanitizeSlug,
+  synthesizeUntrackedUnifiedDiff,
+} from './worktreeGitHelpers';
 
 const execFileAsync = promisify(execFile);
 const logger = createLogger('WorkspaceWorktreeService');
 
-const GIT_TIMEOUT_MS = 30_000;
 const SETUP_HOOK_TIMEOUT_MS = 30_000;
 const MAX_NESTING_DEPTH = 2;
 const MAX_DIFF_FILES = 100;
@@ -78,145 +87,6 @@ interface WorkspaceWorktreeServiceDeps {
   getProjectRepo?: () => ProjectRepository;
   worktreeBaseDir?: string;
   isTrusted?: (dir: string) => Promise<boolean>;
-}
-
-interface GitResult {
-  ok: boolean;
-  stdout: string;
-  stderr: string;
-  exitCode: number | null;
-}
-
-async function runGit(cwd: string, args: string[], timeout = GIT_TIMEOUT_MS): Promise<GitResult> {
-  try {
-    const { stdout, stderr } = await execFileAsync('git', ['-C', cwd, ...args], {
-      timeout,
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    return { ok: true, stdout, stderr, exitCode: 0 };
-  } catch (err) {
-    const e = err as { stdout?: string; stderr?: string; code?: number | string };
-    return {
-      ok: false,
-      stdout: typeof e.stdout === 'string' ? e.stdout : '',
-      stderr: typeof e.stderr === 'string' ? e.stderr : '',
-      exitCode: typeof e.code === 'number' ? e.code : null,
-    };
-  }
-}
-
-function runGitWithStdin(cwd: string, args: string[], input: string, timeout = GIT_TIMEOUT_MS): Promise<GitResult> {
-  return new Promise((resolve) => {
-    const child = spawn('git', ['-C', cwd, ...args], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        child.kill('SIGKILL');
-        resolve({ ok: false, stdout, stderr: `${stderr}\nCommand timed out`, exitCode: null });
-      }
-    }, timeout);
-
-    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
-    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
-    child.on('error', (err) => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        resolve({ ok: false, stdout, stderr: err.message, exitCode: null });
-      }
-    });
-    child.on('close', (code) => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        resolve({ ok: code === 0, stdout, stderr, exitCode: code });
-      }
-    });
-
-    child.stdin.write(input, 'utf8');
-    child.stdin.end();
-  });
-}
-
-function safeRealpath(targetPath: string): string {
-  try {
-    return fs.realpathSync(targetPath);
-  } catch {
-    return path.resolve(targetPath);
-  }
-}
-
-function sanitizeSlug(raw?: string): string {
-  const cleaned = (raw ?? '')
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 32);
-  return cleaned || 'copy';
-}
-
-function mapDiffStatus(code: string): WorktreeDiffFileStatus {
-  const lead = code.charAt(0).toUpperCase();
-  if (lead === 'A') return 'added';
-  if (lead === 'D') return 'deleted';
-  if (lead === 'R') return 'renamed';
-  return 'modified';
-}
-
-function isBinaryBuffer(buf: Buffer): boolean {
-  const sampleLen = Math.min(buf.length, 8192);
-  for (let i = 0; i < sampleLen; i += 1) {
-    if (buf[i] === 0) return true;
-  }
-  return false;
-}
-
-function synthesizeUntrackedUnifiedDiff(filePath: string, content: string): string {
-  const lines = content.split('\n');
-  const body = lines.map((line) => `+${line}`).join('\n');
-  return [
-    `diff --git a/${filePath} b/${filePath}`,
-    'new file mode 100644',
-    '--- /dev/null',
-    `+++ b/${filePath}`,
-    `@@ -0,0 +1,${lines.length} @@`,
-    body,
-  ].join('\n');
-}
-
-function parseConflictPathsFromMergeTree(stdout: string): string[] {
-  const paths = new Set<string>();
-  for (const line of stdout.split('\n')) {
-    const conflictMatch = line.match(/^CONFLICT \([^)]+\): .* in (.+)$/);
-    if (conflictMatch?.[1]) {
-      paths.add(conflictMatch[1].trim());
-      continue;
-    }
-    const autoMergeMatch = line.match(/^Auto-merging (.+)$/);
-    if (autoMergeMatch?.[1] && stdout.includes('CONFLICT')) {
-      // Only collected if explicitly flagged below; ignore benign auto-merges
-      continue;
-    }
-    // git merge-tree --write-tree --name-only outputs:
-    // <tree-oid>\n<file1>\n<file2>\n\nCONFLICT ...
-  }
-  if (paths.size === 0) {
-    const sections = stdout.split('\n\n');
-    const headerLines = (sections[0] ?? '').split('\n').slice(1);
-    for (const candidate of headerLines) {
-      const trimmed = candidate.trim();
-      if (trimmed && !trimmed.startsWith('CONFLICT')) {
-        paths.add(trimmed);
-      }
-    }
-  }
-  return [...paths].sort();
 }
 
 export class WorkspaceWorktreeService {
@@ -807,19 +677,21 @@ export class WorkspaceWorktreeService {
       }
     }
 
-    const currentBranchRes = await runGit(record.repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    const { targetDir, targetBranch } = this.resolveMergeTarget(record);
+
+    const currentBranchRes = await runGit(targetDir, ['rev-parse', '--abbrev-ref', 'HEAD']);
     const currentBranch = currentBranchRes.ok ? currentBranchRes.stdout.trim() : '';
-    if (currentBranch && currentBranch !== record.baseBranch) {
-      const checkoutRes = await runGit(record.repoRoot, ['checkout', record.baseBranch]);
+    if (currentBranch && currentBranch !== targetBranch) {
+      const checkoutRes = await runGit(targetDir, ['checkout', targetBranch]);
       if (!checkoutRes.ok) {
         throw new WorktreeServiceError(
           'WORKTREE_OPERATION_FAILED',
-          `Failed to checkout base branch ${record.baseBranch}: ${checkoutRes.stderr.trim()}`,
+          `Failed to checkout base branch ${targetBranch}: ${checkoutRes.stderr.trim()}`,
         );
       }
     }
 
-    const mergeRes = await runGit(record.repoRoot, [
+    const mergeRes = await runGit(targetDir, [
       '-c',
       'user.name=Agent Neo',
       '-c',
@@ -831,11 +703,11 @@ export class WorkspaceWorktreeService {
     ]);
 
     if (!mergeRes.ok) {
-      const unmergedRes = await runGit(record.repoRoot, ['diff', '--name-only', '--diff-filter=U']);
+      const unmergedRes = await runGit(targetDir, ['diff', '--name-only', '--diff-filter=U']);
       const conflictPaths = unmergedRes.ok
         ? unmergedRes.stdout.split('\n').map((s) => s.trim()).filter(Boolean)
         : [];
-      await runGit(record.repoRoot, ['merge', '--abort']);
+      await runGit(targetDir, ['merge', '--abort']);
       repo.updateStatus(record.id, { status: 'conflict' }, ts);
       return {
         success: false,
@@ -848,7 +720,7 @@ export class WorkspaceWorktreeService {
       };
     }
 
-    const headRes = await runGit(record.repoRoot, ['rev-parse', 'HEAD']);
+    const headRes = await runGit(targetDir, ['rev-parse', 'HEAD']);
     const mergedCommit = headRes.ok ? headRes.stdout.trim() : undefined;
 
     await this.forceRemoveWorktreeFiles(record.repoRoot, record.worktreePath, record.branchName);
@@ -863,11 +735,28 @@ export class WorkspaceWorktreeService {
     };
   }
 
+  private resolveMergeTarget(record: WorkspaceWorktreeRecord): { targetDir: string; targetBranch: string } {
+    if (record.parentWorktreeId) {
+      const parent = this.getWorktreeRepo().getById(record.parentWorktreeId);
+      if (parent && parent.status !== 'merged' && parent.status !== 'discarded' && fs.existsSync(parent.worktreePath)) {
+        return {
+          targetDir: parent.worktreePath,
+          targetBranch: parent.branchName,
+        };
+      }
+    }
+    return {
+      targetDir: record.repoRoot,
+      targetBranch: record.baseBranch,
+    };
+  }
+
   private async applyWorktreeToLocal(
     record: WorkspaceWorktreeRecord,
     ts: number,
   ): Promise<WorktreeMergeResult> {
     const repo = this.getWorktreeRepo();
+    const { targetDir } = this.resolveMergeTarget(record);
     const mergeBaseRes = await runGit(record.worktreePath, ['merge-base', record.baseBranch, 'HEAD']);
     const mergeBase = mergeBaseRes.ok && mergeBaseRes.stdout.trim()
       ? mergeBaseRes.stdout.trim()
@@ -910,8 +799,8 @@ export class WorkspaceWorktreeService {
       };
     }
 
-    // Dry-run check first so original folder is NEVER modified on conflict
-    const checkRes = await runGitWithStdin(record.repoRoot, ['apply', '--check', '-'], patchText);
+    // Dry-run check first so target folder is NEVER modified on conflict
+    const checkRes = await runGitWithStdin(targetDir, ['apply', '--check', '-'], patchText);
     if (!checkRes.ok) {
       const conflictPaths = this.parseApplyConflictPaths(checkRes.stderr);
       repo.updateStatus(record.id, { status: 'conflict' }, ts);
@@ -926,7 +815,7 @@ export class WorkspaceWorktreeService {
       };
     }
 
-    const applyRes = await runGitWithStdin(record.repoRoot, ['apply', '-'], patchText);
+    const applyRes = await runGitWithStdin(targetDir, ['apply', '-'], patchText);
     if (!applyRes.ok) {
       const conflictPaths = this.parseApplyConflictPaths(applyRes.stderr);
       repo.updateStatus(record.id, { status: 'conflict' }, ts);

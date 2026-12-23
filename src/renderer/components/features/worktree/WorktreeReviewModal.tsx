@@ -13,6 +13,7 @@ import type {
   WorktreeMergeStrategy,
 } from '@shared/contract/worktree';
 import { useI18n } from '../../../hooks/useI18n';
+import { interpolatePlural } from '../../../i18n/interpolate';
 import { toast } from '../../../hooks/useToast';
 import { useWorktreeStore } from '../../../stores/worktreeStore';
 import { DiffView } from '../../DiffView';
@@ -29,19 +30,19 @@ interface WorktreeReviewModalProps {
 }
 
 const STATUS_BADGE_CLASS: Record<WorkspaceWorktreeRecord['status'], string> = {
-  active: 'border-sky-500/30 bg-sky-500/10 text-sky-300',
-  in_review: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
-  merged: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
+  active: 'border-sky-500/30 bg-sky-500/10 text-badge-info',
+  in_review: 'border-amber-500/30 bg-amber-500/10 text-badge-warning',
+  merged: 'border-emerald-500/30 bg-emerald-500/10 text-badge-success',
   discarded: 'border-zinc-700 bg-zinc-800/70 text-zinc-400',
-  conflict: 'border-red-500/40 bg-red-500/15 text-red-300',
+  conflict: 'border-red-500/40 bg-red-500/15 text-badge-danger',
 };
 
 const FILE_STATUS_CLASS: Record<WorktreeDiffFile['status'], string> = {
-  added: 'text-emerald-400',
-  untracked: 'text-emerald-400',
-  modified: 'text-amber-300',
-  deleted: 'text-red-400',
-  renamed: 'text-sky-300',
+  added: 'text-badge-success',
+  untracked: 'text-badge-success',
+  modified: 'text-badge-warning',
+  deleted: 'text-badge-danger',
+  renamed: 'text-badge-info',
 };
 
 function repoDisplayName(repoRoot: string): string {
@@ -227,7 +228,7 @@ export const WorktreeReviewModal: React.FC<WorktreeReviewModalProps> = ({
               </Button>
             )}
             {confirmDiscard && (
-              <span className="text-xs text-red-300" data-testid="worktree-review-discard-confirm">
+              <span className="text-xs text-badge-danger" data-testid="worktree-review-discard-confirm">
                 {rm.discardConfirm}
               </span>
             )}
@@ -288,9 +289,9 @@ export const WorktreeReviewModal: React.FC<WorktreeReviewModalProps> = ({
           </div>
           {diff && (
             <div className="flex items-center gap-2 text-zinc-400" data-testid="worktree-review-stats">
-              <span>{rm.filesChanged.replace('{count}', String(diff.files.length))}</span>
-              <span className="text-emerald-400">+{diff.totalAdditions}</span>
-              <span className="text-red-400">-{diff.totalDeletions}</span>
+              <span>{interpolatePlural(rm.filesChanged, diff.files.length)}</span>
+              <span className="text-badge-success">+{diff.totalAdditions}</span>
+              <span className="text-badge-danger">-{diff.totalDeletions}</span>
             </div>
           )}
         </div>
@@ -326,13 +327,13 @@ export const WorktreeReviewModal: React.FC<WorktreeReviewModalProps> = ({
         {mergeConflictResult && (
           <div
             data-testid="worktree-review-merge-conflict"
-            className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-200"
+            className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-badge-danger"
           >
-            <div className="flex items-center gap-1.5 font-medium text-red-300">
+            <div className="flex items-center gap-1.5 font-medium text-badge-danger">
               <AlertTriangle className="h-4 w-4 shrink-0" />
               <span>{rm.mergeConflictTitle}</span>
             </div>
-            <p className="mt-1 text-red-200/90">{rm.mergeConflictHint}</p>
+            <p className="mt-1 opacity-90">{rm.mergeConflictHint}</p>
             {(mergeConflictResult.conflictPaths?.length ?? 0) > 0 && (
               <ul className="mt-2 list-disc space-y-0.5 pl-5 font-mono text-[11px]">
                 {mergeConflictResult.conflictPaths?.map((conflictPath) => (
@@ -347,13 +348,13 @@ export const WorktreeReviewModal: React.FC<WorktreeReviewModalProps> = ({
         {!mergeConflictResult && diff?.hasBaseConflicts && (
           <div
             data-testid="worktree-review-conflict-preview"
-            className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200"
+            className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-badge-warning"
           >
-            <div className="flex items-center gap-1.5 font-medium text-amber-300">
+            <div className="flex items-center gap-1.5 font-medium text-badge-warning">
               <AlertTriangle className="h-4 w-4 shrink-0" />
               <span>{rm.conflictBannerTitle}</span>
             </div>
-            <p className="mt-1 text-amber-200/90">{rm.conflictBannerHint}</p>
+            <p className="mt-1 opacity-90">{rm.conflictBannerHint}</p>
             <ul className="mt-2 list-disc space-y-0.5 pl-5 font-mono text-[11px]">
               {diff.conflictPreviewPaths.map((conflictPath) => (
                 <li key={conflictPath}>{conflictPath}</li>

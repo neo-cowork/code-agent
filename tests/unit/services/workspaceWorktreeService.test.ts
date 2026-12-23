@@ -13,6 +13,8 @@ import {
   WorkspaceWorktreeService,
   WorktreeServiceError,
 } from '../../../src/host/services/worktree/workspaceWorktreeService';
+import { resolveSessionWorkspaceScope } from '../../../src/host/services/sessionFork/workspace/resolveSessionWorkspaceScope';
+import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
 
 const silentLogger = createLogger('WorkspaceWorktreeServiceTest');
 
@@ -402,5 +404,100 @@ describe('WorkspaceWorktreeService (real temporary git repos)', () => {
     });
     expect(second?.id).toBe(first?.id);
     expect(service.listWorktrees({ sessionId: 'sess_team' })).toHaveLength(2);
+  });
+
+  it('merges and applies child worktree back into active parent worktree instead of repoRoot', async () => {
+    const parent = await service.createWorktree({
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      kind: 'session',
+      name: 'parent-wt',
+      now: 1000,
+    });
+    const childMerge = await service.createWorktree({
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      parentWorktreeId: parent.id,
+      kind: 'member',
+      name: 'child-merge',
+      now: 2000,
+    });
+    fs.writeFileSync(path.join(childMerge.worktreePath, 'child-merge.txt'), 'from child merge\n', 'utf8');
+
+    const mergeRes = await service.mergeWorktree(childMerge.id, 'merge', 3000);
+    expect(mergeRes.success).toBe(true);
+    expect(mergeRes.status).toBe('merged');
+    // Merged into parent worktree branch, NOT repoRoot main branch
+    expect(fs.readFileSync(path.join(parent.worktreePath, 'child-merge.txt'), 'utf8')).toBe('from child merge\n');
+    expect(fs.existsSync(path.join(repoDir, 'child-merge.txt'))).toBe(false);
+
+    const childApply = await service.createWorktree({
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      parentWorktreeId: parent.id,
+      kind: 'member',
+      name: 'child-apply',
+      now: 4000,
+    });
+    fs.writeFileSync(path.join(childApply.worktreePath, 'child-apply.txt'), 'from child apply\n', 'utf8');
+
+    const applyRes = await service.mergeWorktree(childApply.id, 'apply_local', 5000);
+    expect(applyRes.success).toBe(true);
+    expect(applyRes.status).toBe('merged');
+    // Applied into parent worktree directory, NOT original repoRoot
+    expect(fs.readFileSync(path.join(parent.worktreePath, 'child-apply.txt'), 'utf8')).toBe('from child apply\n');
+    expect(fs.existsSync(path.join(repoDir, 'child-apply.txt'))).toBe(false);
+  });
+
+  it('resolves worktree-mode session WorkspaceScope to isolated worktree primaryRoot and fails closed when missing', async () => {
+    db.prepare(`
+      INSERT INTO sessions (id, title, model_provider, model_name, created_at, updated_at)
+      VALUES ('sess_wt', 'WT Session', 'anthropic', 'claude', 1000, 1000)
+    `).run();
+    const wt = await service.createWorktree({
+      sessionId: 'sess_wt',
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      kind: 'session',
+      name: 'iso-scope',
+    });
+
+    const sourceProjectScope = createWorkspaceScope('proj_git', [
+      { sourceId: 'src_primary', path: repoDir, role: 'primary', access: 'read_write' },
+      { sourceId: 'src_aux', path: plainDir, role: 'additional', access: 'read_write' },
+    ]);
+
+    const resolved = resolveSessionWorkspaceScope(
+      {
+        id: 'sess_wt',
+        projectId: 'proj_git',
+        executionMode: 'worktree',
+        workingDirectory: wt.worktreePath,
+      },
+      null,
+      { getWorktreeRepo: () => worktreeRepo },
+      { getWorkspaceScope: () => sourceProjectScope },
+    );
+
+    expect(resolved).toBeDefined();
+    expect(resolved?.primaryRoot).toBe(fs.realpathSync(wt.worktreePath));
+    expect(resolved?.version.startsWith('isolated-v1:')).toBe(true);
+    // Original git repo root must NOT remain writable or present; auxiliary non-repo root stays read_only
+    expect(resolved?.roots.some((r) => r.path === fs.realpathSync(repoDir))).toBe(false);
+    const aux = resolved?.roots.find((r) => r.path === fs.realpathSync(plainDir));
+    expect(aux?.access).toBe('read_only');
+
+    // Fail-closed if worktree record is missing for an explicit worktree-mode session
+    expect(() => resolveSessionWorkspaceScope(
+      {
+        id: 'sess_missing',
+        projectId: 'proj_git',
+        executionMode: 'worktree',
+        workingDirectory: repoDir,
+      },
+      null,
+      { getWorktreeRepo: () => worktreeRepo },
+      { getWorkspaceScope: () => sourceProjectScope },
+    )).toThrow('Worktree-mode session has no active isolated worktree on disk');
   });
 });

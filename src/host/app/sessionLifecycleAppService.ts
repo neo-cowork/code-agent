@@ -21,7 +21,7 @@ import { getManagedBrowserProviderAdapter } from '../services/surfaceExecution/M
 import { createLogger } from '../services/infra/logger';
 import { withSettingsPermissionDefault } from '../permissions/modes';
 import type { SessionCreateOptions } from '../services/infra/sessionManager';
-import { getWorkspaceWorktreeService } from '../services/worktree/workspaceWorktreeService';
+import { getWorkspaceWorktreeService, WorktreeServiceError } from '../services/worktree/workspaceWorktreeService';
 
 const logger = createLogger('SessionLifecycleAppService');
 
@@ -88,34 +88,27 @@ export class SessionLifecycleAppService {
 
     const projectId = config?.projectId?.trim() || undefined;
     let effectiveWorkingDirectory = workingDirectory;
-    let effectiveExecutionMode = config?.executionMode === 'worktree' ? 'worktree' as const : 'local' as const;
+    const effectiveExecutionMode = config?.executionMode === 'worktree' ? 'worktree' as const : 'local' as const;
     let createdWorktreeId: string | null = null;
 
     if (effectiveExecutionMode === 'worktree') {
-      try {
-        const worktreeService = getWorkspaceWorktreeService();
-        const repos = await worktreeService.detectProjectGitRepos(projectId, workingDirectory);
-        const primaryGitRepo = repos.find((repo) => repo.isGitRepo && repo.hasCommits && repo.repoRoot);
-        if (primaryGitRepo?.repoRoot) {
-          const wt = await worktreeService.createWorktree({
-            projectId,
-            repoRoot: primaryGitRepo.repoRoot,
-            kind: 'session',
-            name: config?.title,
-          });
-          createdWorktreeId = wt.id;
-          effectiveWorkingDirectory = wt.worktreePath;
-        } else {
-          effectiveExecutionMode = 'local';
-        }
-      } catch (error) {
-        logger.warn('Failed to create session worktree, falling back to local execution', {
-          projectId,
-          workingDirectory,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        effectiveExecutionMode = 'local';
+      const worktreeService = getWorkspaceWorktreeService();
+      const repos = await worktreeService.detectProjectGitRepos(projectId, workingDirectory);
+      const primaryGitRepo = repos.find((repo) => repo.isGitRepo && repo.hasCommits && repo.repoRoot);
+      if (!primaryGitRepo?.repoRoot) {
+        throw new WorktreeServiceError(
+          'WORKTREE_NOT_GIT_REPO',
+          'Cannot start an isolated copy session without an initialized git repository.',
+        );
       }
+      const wt = await worktreeService.createWorktree({
+        projectId,
+        repoRoot: primaryGitRepo.repoRoot,
+        kind: 'session',
+        name: config?.title,
+      });
+      createdWorktreeId = wt.id;
+      effectiveWorkingDirectory = wt.worktreePath;
     }
 
     const createOptions: SessionCreateOptions = {
@@ -135,7 +128,12 @@ export class SessionLifecycleAppService {
       );
     } catch (error) {
       if (createdWorktreeId) {
-        await getWorkspaceWorktreeService().discardWorktree(createdWorktreeId).catch(() => undefined);
+        await getWorkspaceWorktreeService().discardWorktree(createdWorktreeId).catch((rollbackErr) => {
+          logger.warn('Failed to rollback session worktree after session creation error', {
+            worktreeId: createdWorktreeId,
+            error: rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
+          });
+        });
       }
       throw error;
     }

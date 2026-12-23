@@ -68,6 +68,7 @@ export const expertZh = {
       rejectCancelled: '这位成员已取消，无法继续',
       rejectNotResumable: '这位成员暂时无法直接续跑，请回主会话再派',
       discussion: {
+        decisionBadge: '决策点',
         messageBadges: {
           question: '待确认',
           merge_ready: '待合并',
@@ -477,6 +478,7 @@ export const expertEn: typeof expertZh = {
       rejectCancelled: 'This member was cancelled and cannot be resumed',
       rejectNotResumable: 'This member cannot be resumed directly. Go back to the main conversation to assign more work',
       discussion: {
+        decisionBadge: 'Decision',
         messageBadges: {
           question: 'Question',
           merge_ready: 'Ready to merge',

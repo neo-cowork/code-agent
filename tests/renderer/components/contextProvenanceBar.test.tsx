@@ -157,4 +157,23 @@ describe('ContextProvenanceBar', () => {
     notifyProjectSourcesSaved(makeProjectDetail('isolated'));
     expect((await screen.findByTestId('context-provenance-policy')).textContent).toContain('完全隔离（不用记忆）');
   });
+
+  it('extracts root-level AGENTS.md and nested CLAUDE.md directly from real <agents-instructions> system message headers', async () => {
+    sessionState.messages = [
+      {
+        id: 'sys1',
+        role: 'system',
+        content: '<agents-instructions>\n# AGENTS.md\nRoot rules\n\n# docs/CLAUDE.md\nNested rules\n</agents-instructions>',
+        timestamp: 1,
+      },
+    ];
+
+    render(<ContextProvenanceBar sessionId="s1" />);
+    expect((await screen.findByTestId('context-provenance-rules-count')).textContent).toContain('2 份规则文件');
+
+    fireEvent.click(screen.getByRole('button', { name: '本会话上下文来源' }));
+    const rulesList = screen.getByTestId('context-provenance-rules-list');
+    expect(rulesList.textContent).toContain('AGENTS.md');
+    expect(rulesList.textContent).toContain('docs/CLAUDE.md');
+  });
 });

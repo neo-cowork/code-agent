@@ -18,7 +18,7 @@ const PROVENANCE_MEMORY_BLOCK_TYPES = new Set<TurnQualityMemoryBlockType>([
   'user-directives',
 ]);
 
-const AGENT_INSTRUCTION_FILE_HEADER_RE = /^#\s+(.+(?:^|[/\\])(?:\.?agents|\.?claude)\.md)\s*$/i;
+const AGENT_INSTRUCTION_FILE_HEADER_RE = /^#\s+((?:.+[/\\])?(?:\.?agents|\.?claude)\.md)\s*$/i;
 
 interface ContextProvenanceBarProps {
   sessionId: string | null;
