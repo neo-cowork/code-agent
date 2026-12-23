@@ -41,9 +41,10 @@ import type {
 } from './types';
 import { isStdioConfig, isInProcessConfig, isHttpStreamableConfig, CUA_DRIVER_SERVER_NAME } from './types';
 import { isMcpStatusUsableForScope, setInProcessMcpServerIdsProvider, setMcpConnectionProbe } from './mcpConnectionProbe';
-import { buildCuaAgentCursorCapabilityForToolCall } from './cuaAgentCursor';
+import { buildCuaAgentCursorCapabilityForToolCall, refusedCuaCall } from './cuaAgentCursor';
 import { CUA_READONLY_TOOLS, gateCuaToolCall } from './cuaSessionLock';
 import { gateCuaBudget } from './cuaTrajectoryBudget';
+import { finishCuaTakeoverCall, noteCuaTakeoverCall } from './cuaTakeoverWindow';
 import { recordCuaFailure } from './cuaFailureStats';
 import { recordCuaResult } from './cuaNarration';
 import { withRunTraceContext } from '../telemetry/runTraceContext';
@@ -928,6 +929,8 @@ export class MCPClient extends EventEmitter {
       } catch (error) {
         endMcpToolSpanAsError(spanId);
         throw error;
+      } finally {
+        finishCuaTakeoverCall(toolCallId);
       }
     };
     const invokeWithUse = async () => {
@@ -974,37 +977,14 @@ export class MCPClient extends EventEmitter {
       const blocked = await gateCuaToolCall(toolName, cuaSessionId);
       if (blocked) {
         void recordCuaFailure(toolName, cuaSessionId, blocked);
-        return {
-          toolCallId,
-          success: false,
-          error: blocked,
-          metadata: {
-            agentPointerNativeCursor: buildCuaAgentCursorCapabilityForToolCall({
-              serverName,
-              toolName,
-              success: false,
-              error: 'cua_session_locked',
-            }),
-          },
-        };
+        return refusedCuaCall({ toolCallId, serverName, toolName, error: blocked, code: 'cua_session_locked' });
       }
       const overBudget = gateCuaBudget(toolName, cuaSessionId);
       if (overBudget) {
         void recordCuaFailure(toolName, cuaSessionId, overBudget);
-        return {
-          toolCallId,
-          success: false,
-          error: overBudget,
-          metadata: {
-            agentPointerNativeCursor: buildCuaAgentCursorCapabilityForToolCall({
-              serverName,
-              toolName,
-              success: false,
-              error: 'cua_budget_exceeded',
-            }),
-          },
-        };
+        return refusedCuaCall({ toolCallId, serverName, toolName, error: overBudget, code: 'cua_budget_exceeded' });
       }
+      noteCuaTakeoverCall({ toolCallId, toolName, args, lockScope: cuaSessionId, owner: typeof options === 'number' ? undefined : options.cuaTakeover });
     }
 
     // 优先检查进程内服务器

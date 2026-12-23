@@ -903,6 +903,8 @@ jobs:
             tests/unit/services/core/keytarAdapter.test.ts \
             tests/unit/agent/nativeConnectorPreload.test.ts \
             tests/unit/agent/confirmationGate.test.ts \
+            tests/unit/agent/scriptRuntime/interactiveTurn.test.ts \
+            tests/unit/agent/scriptRuntime/interactiveWire.test.ts \
             tests/unit/tools/toolPathKind.test.ts \
             --retry=1
 

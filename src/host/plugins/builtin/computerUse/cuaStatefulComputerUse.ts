@@ -1,3 +1,4 @@
+import type { AgentEvent } from '../../../../shared/contract';
 import { appendLiteral, carryAppendLiteral, isAppendIntent } from '../../../agent/runtime/desktop/jevCuaAppend';
 import type {
   CanUseToolFn,
@@ -343,6 +344,7 @@ implements ToolHandler<Record<string, unknown>, string> {
                 toolCallId: operationId,
                 abortSignal: signal,
                 privateGoalPayload: gate?.goal,
+                emitEvent: (type: string, data: unknown) => ctx.emit({ type, data } as AgentEvent),
               };
               const providerExecution = await this.adapter.execute(request, driverContext);
               if (providerExecution.response.operation !== 'act') {
