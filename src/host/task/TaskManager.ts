@@ -287,8 +287,7 @@ export class TaskManager extends EventEmitter {
     this.emitEvent('task_started', sessionId, { runId, resumed: true });
     const wrapper = this.getOrCreateOrchestrator(sessionId);
     const checkpointState = this.runRegistry.getDurableCheckpointState(runId) as { workspace?: { cwd?: unknown } } | undefined;
-    const resumeCwd = (typeof checkpointState?.workspace?.cwd === 'string' && checkpointState.workspace.cwd.trim())
-      ? checkpointState.workspace.cwd
+    const resumeCwd = (typeof checkpointState?.workspace?.cwd === 'string' && checkpointState.workspace.cwd.trim()) ? checkpointState.workspace.cwd
       : (getDatabase().isReady ? getDatabase().getSession(sessionId)?.workingDirectory : undefined);
     if (resumeCwd) wrapper.orchestrator.setWorkingDirectory(resumeCwd, { syncWorkspaceServices: false });
     wrapper.orchestrator.setMessages(inferenceMessages);
@@ -318,6 +317,7 @@ export class TaskManager extends EventEmitter {
         this.finishCancelledSession(sessionId, { clearMarker: true });
       } else {
         this.updateSessionState(sessionId, { status: 'idle' });
+        recordChatRevision(sessionId, runId, source.timestamp);
         this.emitEvent('task_completed', sessionId, { runId, resumed: true });
       }
     } catch (error) {

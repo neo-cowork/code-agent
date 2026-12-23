@@ -10,8 +10,11 @@ import { getDatabase } from '../core/databaseService';
 import { createLogger } from '../infra/logger';
 import { getEventBus } from '../eventing/bus';
 import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
+import { getProjectService } from '../project/projectService';
+import { resolveSessionWorkspaceScope } from '../sessionFork/workspace/resolveSessionWorkspaceScope';
 import { captureFiles, currentArtifact, itemRoot } from './itemCopies';
 import type { SessionCommandTask } from './sessionCommandCenter';
+import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 
 const processId = randomUUID();
 const logger = createLogger('SessionItems');
@@ -19,7 +22,7 @@ type Scope = { db: Database.Database; sessionId: string; workspace: string; user
 type Row = Omit<SessionItem, 'versions' | 'wait' | 'expected'> & { wait: string | null; expected: string };
 type Link = { run_id: string; item_id: string; title: string; terminal: number; status: string; started_at: number };
 type Run = Pick<SessionCommandTask, 'id' | 'sessionId' | 'createdAt' | 'updatedAt' | 'title' | 'status'> &
-  Partial<SessionCommandTask> & { interrupted?: boolean };
+  Partial<Omit<SessionCommandTask, 'options'>> & { interrupted?: boolean; options?: { requestedOutputs?: RequestedOutputs } };
 type Pending = (id: string) => boolean;
 
 function scope(sessionId: string): Scope | undefined {
@@ -30,6 +33,21 @@ function scope(sessionId: string): Scope | undefined {
   const session = database.getOwnedSessionRow(sessionId, userId);
   if (!session?.workingDirectory || session.isDeleted || session.userId !== userId) return;
   return { db, sessionId, userId, workspace: canonicalizeWorkspacePath(session.workingDirectory) };
+}
+
+// Desktop turns and reconciled receipts arrive without the run's frozen scope. Resolve the
+// session's scope as the run did, so a file in an additional Project Source is not reported missing.
+function sessionAuthority(s: Scope): Run['workspaceScope'] {
+  try {
+    const database = getDatabase();
+    const session = database.getSession(s.sessionId, { userId: s.userId });
+    const authority = resolveSessionWorkspaceScope(session, s.userId, database, getProjectService());
+    return authority?.primaryRoot === s.workspace ? authority : undefined;
+  } catch (error) {
+    // An unverifiable source grants nothing. The primary folder alone still applies.
+    logger.warn('Item workspace scope unavailable', { sessionId: s.sessionId, error });
+    return undefined;
+  }
 }
 
 function rows(s: Scope, filter = '1', ...params: string[]) {
@@ -64,6 +82,7 @@ function recoverLinks(s: Scope, at = Date.now()) {
       && (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled')) {
       const outcome = task.metadata?.itemOutcome;
       receipt = { ...base, updatedAt: task.updatedAt, status: task.status, summary: task.summary,
+        options: { requestedOutputs: task.metadata?.requestedOutputs as RequestedOutputs | undefined },
         interrupted: task.failure?.reason === 'session_command_task_interrupted_by_restart',
         outcome: outcome === 'partial' || outcome === 'failed' ? { status: outcome } : task.failure?.outcome };
     } else if (run.process_id !== processId) {
@@ -71,7 +90,7 @@ function recoverLinks(s: Scope, at = Date.now()) {
     } else continue;
     const apply = s.db.transaction((event: Run) => intake(s, event, true));
     try {
-      apply.immediate(receipt);
+      apply.immediate(receipt.status === 'failed' ? receipt : { ...receipt, workspaceScope: sessionAuthority(s) });
     } catch (error) {
       logger.warn('Item recovery could not retain delivery', { taskId: run.run_id, error });
       apply.immediate({ ...base, updatedAt: at, status: 'failed' });
@@ -152,7 +171,7 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   }) ?? [] : [];
   // A revision may mention just the file being edited. Keep the other required
   // outputs on the item even across partial results, retries and text turns.
-  const existing: string[] = row ? JSON.parse(row.expected) : [];
+  const existing = row ? JSON.parse(row.expected) as string[] : [];
   const declarations = new Set(existing);
   for (const slot of outputs) if (slot.file) declarations.add(slot.file);
   const expected = [...declarations].map(name => {
@@ -239,6 +258,7 @@ export function recordChatRevision(sessionId: string, runId: string, startedAt: 
       .pluck().all(sessionId, startedAt, at, callIds ? 1 : null, JSON.stringify(callIds ?? [])));
     for (const name of repeatedTargets(s.db, sessionId, startedAt, at, callIds)) written.add(name);
     if (!written.size) return;
+    const reach = authority ?? sessionAuthority(s);
     recoverLinks(s, at);
     for (const row of rows(s, "status NOT IN ('done','cancelled','planned','working')")) {
       const versions = history(s, row.id);
@@ -251,7 +271,7 @@ export function recordChatRevision(sessionId: string, runId: string, startedAt: 
       if (s.db.prepare('SELECT 1 FROM item_events WHERE item_id=? AND origin=?').get(row.id, runId)) continue;
       const next: Row = { ...row, reason: undefined, missing: undefined, wait: null };
       s.db.transaction(() => {
-        if (deliver(s, next, runId, startedAt, [...files], 'chat', undefined, previous, authority)) {
+        if (deliver(s, next, runId, startedAt, [...files], 'chat', undefined, previous, reach)) {
           save(s, next, 'chat', 'host', runId, at);
         }
       }).immediate();

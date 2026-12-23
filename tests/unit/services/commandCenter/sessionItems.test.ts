@@ -8,9 +8,14 @@ import { applyTestSessionSchema } from '../../../utils/applyTestSessionSchema';
 import { FileCheckpointService } from '../../../../src/host/services/checkpoint/fileCheckpointService';
 import { SessionRepository } from '../../../../src/host/services/core/repositories/SessionRepository';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
-import type { TaskManager } from '../../../../src/host/task/TaskManager';
-import { resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
-import { SessionCommandCenter, type SessionCommandTask } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
+import { withRecoveredRunUserRuleContext } from '../../../../src/host/permissions/runPolicySnapshot';
+import { ProjectRepository } from '../../../../src/host/services/core/repositories/ProjectRepository';
+import { getProjectService } from '../../../../src/host/services/project/projectService';
+import { workspacePathIdentity } from '../../../../src/host/runtime/workspaceScope';
+import { TaskManager } from '../../../../src/host/task/TaskManager';
+import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
+import { recoverDelegatedUserRuleContext } from '../../../../src/host/services/commandCenter/sessionCommandTaskMarker';
+import { SessionCommandCenter, type SessionCommandTask, type SpawnSessionTaskInput } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
 import { projectSessionCommandTask } from '../../../../src/host/services/commandCenter/sessionCommandTaskProjection';
 import { recoverInterruptedSessionCommandTasks } from '../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
 import { checkItemPreview, recordChatRevision, SessionItemService } from '../../../../src/host/services/commandCenter/sessionItems';
@@ -18,7 +23,16 @@ import { sessionItems } from '../../../../src/renderer/i18n/sessionItems';
 import { ITEM_COPY_MAX_BYTES, ITEM_VERSION_DIRECTORY } from '../../../../src/shared/constants/itemVersions';
 
 vi.unmock('better-sqlite3');
-const harness = vi.hoisted(() => ({ database: {} as unknown, owner: 'owner' }));
+const harness = vi.hoisted(() => ({ database: {} as unknown, owner: 'owner', turn: async () => undefined as unknown }));
+vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
+  AgentOrchestrator: class {
+    setSessionId = vi.fn();
+    setMessages = vi.fn();
+    setWorkingDirectory = vi.fn();
+    sendMessage = () => harness.turn();
+    resumeExistingDurableRun = () => harness.turn();
+  },
+}));
 vi.mock('../../../../src/host/services/core/databaseService', async original => ({
   ...await original<object>(), getDatabase: () => harness.database,
 }));
@@ -49,7 +63,8 @@ function open() {
   applyTestSessionSchema(db);
   const repo = new SessionRepository(db);
   harness.database = { isReady: true, getDb: () => db, getSessionTasks: repo.getSessionTasks.bind(repo),
-    getOwnedSessionRow: repo.getOwnedSessionRow.bind(repo) };
+    getOwnedSessionRow: repo.getOwnedSessionRow.bind(repo), getSession: repo.getSession.bind(repo),
+    getProjectRepo: () => new ProjectRepository(db) };
   return repo;
 }
 
@@ -79,7 +94,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function spawn(submissionKey: string, laneKey = 'brief', output = true, appendix = false) {
+async function spawn(submissionKey: string, laneKey = 'brief', output = true, appendix = false, input: Partial<SpawnSessionTaskInput> = {}) {
   const outputs = [{ file: 'brief.md', format: 'md' }];
   if (appendix) outputs.push({ file: 'appendix.md', format: 'md' });
   const result = await center.spawn({
@@ -90,6 +105,7 @@ async function spawn(submissionKey: string, laneKey = 'brief', output = true, ap
       mode: 'normal',
       requestedOutputs: output ? { outputs, inputs: [] } : undefined,
     },
+    ...input,
   });
   if (result.outcome === 'requires_choice') throw new Error('unexpected admission');
   return result.task;
@@ -502,4 +518,88 @@ it('accepts the first complete set from chat only for matching checkpoint writes
   await chatWrite(appendix, 'final', 'finish');
   expect(first()).toMatchObject({ id: original.id, status: 'delivered', versions: [{ source: 'chat' }] });
   expect(first().versions[0].files.map(f => readFileSync(f.copy ?? '', 'utf8')).sort()).toEqual(['final', 'shorter']);
+});
+
+it('keeps the delegated role when a settled run adds artifacts or a queued run is cancelled', async () => {
+  const [run, queued] = await withRecoveredRunUserRuleContext(sessionId, 'parent', { roleId: 'editor' }, async () => [
+    await spawn('role', 'brief', false, false, { parentRunId: 'parent' }),
+    await spawn('later', 'brief', false, false, { parentRunId: 'parent', title: 'Budget', prompt: 'Check the budget' }),
+  ]);
+  const role = (id: string) => getBackgroundTaskLedger().getTask(id)?.metadata?.permissionRoleId;
+  expect(queued.status).toBe('queued');
+  expect([role(run.id), role(queued.id)]).toEqual(['editor', 'editor']);
+  await center.cancel(sessionId, queued.id);
+  expect.soft(role(queued.id)).toBe('editor');
+  expect.soft(center.list(sessionId).find(task => task.id === queued.id)?.status).toBe('cancelled');
+  writeFileSync(file(), 'contents');
+  await settle(run, 'task_completed', { artifacts: [
+    { path: file(), label: 'brief.md', kind: 'document', role: 'deliverable', sourceTool: 'Write' },
+  ] });
+  expect(first().versions[0].files.map(f => f.path)).toEqual([file()]);
+  expect.soft(role(run.id)).toBe('editor');
+  expect.soft(recoverDelegatedUserRuleContext(sessionId, run.id)).toEqual({ roleId: 'editor' });
+});
+
+it('records a delivered file that a resumed desktop turn wrote before the restart', async () => {
+  const run = await deliver('one');
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(run.createdAt + 1));
+  const source = { id: 'edit', role: 'user' as const, content: 'Shorten the brief', timestamp: Date.now() };
+  expect(await new FileCheckpointService().createCheckpoint(sessionId, 'before-restart', file())).toBeTruthy();
+  writeFileSync(file(), 'shorter');
+  harness.turn = async () => undefined;
+  const desktop = new TaskManager({ maxConcurrentTasks: 1 });
+  desktop.initialize({ configService: {} as never, onAgentEvent: vi.fn(),
+    runRegistry: { hasDurableOwner: () => true, get: () => undefined, getBySessionId: () => undefined, getDurableCheckpointState: () => undefined } as never });
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(source.timestamp + 5));
+  await desktop.resumeExistingDurableRun(sessionId, 'resumed', [source], undefined, undefined, source.id);
+  expect(first().versions.map(v => [v.source, readFileSync(v.files[0].copy ?? '', 'utf8')])).toEqual([['chat', 'shorter'], ['run', 'one']]);
+});
+
+it('keeps files from an additional project source through desktop chat edits and recovery', async () => {
+  const folders = realpathSync(mkdtempSync(join(tmpdir(), 'item-sources-')));
+  try {
+    const [main, notes] = ['main', 'notes'].map(name => join(folders, name));
+    const projects = new ProjectRepository(db);
+    projects.upsertProject({ id: 'project', name: 'Report', workspacePath: main, workspaceKey: 'report', status: 'active',
+      createdAt: 1, updatedAt: 1, archivedAt: null });
+    for (const [name, role] of [[main, 'primary'], [notes, 'additional']] as const) {
+      mkdirSync(name);
+      const identity = workspacePathIdentity(name);
+      projects.upsertSource({ id: role, projectId: 'project', path: name, canonicalPath: name, role, access: 'read_write',
+        trustState: 'trusted', identityDev: identity.dev, identityIno: identity.ino, identityBirthtimeNs: identity.birthtimeNs,
+        createdAt: 1, updatedAt: 1 });
+    }
+    db.prepare("UPDATE sessions SET working_directory=?, project_id='project'").run(main);
+    const workspaceScope = getProjectService().getWorkspaceScope('project');
+    if (!workspaceScope) throw new Error('missing project scope');
+    const [brief, appendix] = [join(main, 'brief.md'), join(notes, 'appendix.md')];
+    const run = await spawn('sources', 'brief', true, true, { workspaceScope });
+    writeFileSync(brief, 'brief');
+    writeFileSync(appendix, 'appendix');
+    await settle(run, 'task_completed', { artifacts: [brief, appendix].map(name => (
+      { path: name, label: name, kind: 'document', role: 'deliverable', sourceTool: 'Write' })) });
+    expect(first()).toMatchObject({ status: 'delivered', expected: [brief, appendix] });
+
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(run.createdAt + 1));
+    harness.turn = async () => {
+      expect(await new FileCheckpointService().createCheckpoint(sessionId, 'edit', brief)).toBeTruthy();
+      writeFileSync(brief, 'shorter');
+    };
+    const desktop = new TaskManager({ maxConcurrentTasks: 1 });
+    desktop.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
+    await desktop.startTask(sessionId, 'Shorten the brief');
+    expect.soft(first()).toMatchObject({ status: 'delivered', missing: null });
+    expect.soft(first().versions[0]).toMatchObject({ source: 'chat' });
+    expect.soft(first().versions[0].files.map(f => readFileSync(f.copy ?? '', 'utf8'))).toEqual(['shorter', 'appendix']);
+
+    const offline = await spawn('offline', 'brief', true, true, { workspaceScope });
+    writeFileSync(brief, 'revised');
+    harness.owner = 'other';
+    await settle(offline);
+    harness.owner = 'owner';
+    expect.soft(first()).toMatchObject({ status: 'delivered', missing: null });
+    expect.soft(first().versions[0].files.map(f => readFileSync(f.copy ?? '', 'utf8'))).toEqual(['revised', 'appendix']);
+  } finally {
+    rmSync(folders, { recursive: true, force: true });
+  }
 });
