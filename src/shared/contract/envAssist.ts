@@ -51,7 +51,7 @@ export interface EnvAssistActRequest {
 export interface EnvAssistActResult {
   status: 'opened' | 'not_available' | 'rejected' | 'checked';
   outcome?: { status: 'granted' | 'denied' | 'undecided' | 'not_running' } | { status: 'unavailable'; reason: string };
-  /** The card's persisted copy once it is resolved: the card applies it itself, so a missed broadcast can't leave it stale. */
+  /** Updated persisted card copy, so a missed broadcast can't leave the card stale. */
   notice?: EnvAssistNotice;
 }
 

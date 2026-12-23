@@ -17,7 +17,8 @@ vi.mock('../../../../../src/host/services/infra/sessionManager', () => ({
 vi.mock('../../../../../src/host/services/agentEngine/agentEngineEventSink', () => ({
   emitExternalAgentEvent: (sessionId: string, event: AgentEvent) => { mocks.events.push({ sessionId, event }); },
 }));
-vi.mock('../../../../../src/host/permissions/envAssist/shellBridge/client', () => ({ canRequestEnvGrant: async () => true, resolveShellBridgeClientFromEnv: () => null }));
+vi.mock('../../../../../src/host/permissions/envAssist/shellBridge/client', () => ({ canRequestEnvGrant: async () => true, resolveShellBridgeClientFromEnv: () => ({}) }));
+vi.mock('../../../../../src/host/permissions/envAssist/probes/shellPassiveBridge', () => ({ createShellPassiveBridge: () => passive }));
 vi.mock('../../../../../src/host/permissions/envAssist/settingsPane', () => ({ canOpenEnvSettings: () => true, openEnvSettings: vi.fn(async () => true) }));
 
 import { publishEnvAssistToolNotice } from '../../../../../src/host/permissions/envAssist/toolNotice';
@@ -25,15 +26,15 @@ import { registerEnvAssistHandlers } from '../../../../../src/host/ipc/envAssist
 import { ipcHost, type HandlerFn } from '../../../../../src/host/platform';
 
 /** Calendar is EventKit (perm_calendars): 0 undecided; the dialog answer flips it to 3 full access or 2 refused. */
-const tcc = { status: 0 as 0 | 2 | 3, allowOnPrompt: true, prompts: 0 };
+const tcc = { status: 0 as 0 | 2 | 3, automation: -1744 as -1744 | -1743, allowOnPrompt: true, prompts: 0 };
 const passive: PassiveBridge = {
   AXIsProcessTrusted: async () => false, CGPreflightScreenCaptureAccess: async () => false, IOHIDCheckAccess: async () => 1,
-  AEDeterminePermissionToAutomateTarget: async () => { throw new Error('calendar must not touch Apple events'); },
+  AEDeterminePermissionToAutomateTarget: async () => tcc.automation,
   EKAuthorizationStatusForEvents: async () => tcc.status,
 };
 const grant: PromptingBridge = {
   requestAccessibility: async () => undefined, CGRequestScreenCaptureAccess: async () => undefined, IOHIDRequestAccess: async () => undefined,
-  AEDeterminePermissionToAutomateTarget: async () => { throw new Error('calendar must not touch Apple events'); },
+  AEDeterminePermissionToAutomateTarget: async () => { tcc.prompts++; tcc.automation = -1743; },
   requestFullAccessToEvents: async () => { tcc.prompts++; tcc.status = tcc.allowOnPrompt ? 3 : 2; },
 };
 const settledAll = vi.fn(async () => undefined);
@@ -43,15 +44,15 @@ let handler: HandlerFn;
 const call = async (action: string, payload: unknown) => ((await handler({} as never, { action, payload })) as { data: unknown }).data;
 const stored = () => mocks.messages.find((m) => m.id.startsWith('env-assist:'))!.metadata!.envAssist!;
 
-async function showCalendarCard(): Promise<EnvAssistNotice> {
+async function showCalendarCard(toolName = 'calendar', runId = 'run-1'): Promise<EnvAssistNotice> {
   const result = { success: false, error: 'denied', metadata: { code: 'not_authorized' } } as never;
-  await publishEnvAssistToolNotice({ toolName: 'calendar', result, sessionId: 's', runId: 'run-1', onEvent: () => undefined });
+  await publishEnvAssistToolNotice({ toolName, result, sessionId: 's', runId, onEvent: () => undefined });
   return stored();
 }
 
 beforeEach(() => {
   mocks.messages.length = 0; mocks.events.length = 0;
-  Object.assign(tcc, { status: 0, allowOnPrompt: true, prompts: 0 });
+  Object.assign(tcc, { status: 0, automation: -1744, allowOnPrompt: true, prompts: 0 });
   settledAll.mockClear(); open.mockClear();
   vi.spyOn(ipcHost, 'handle').mockImplementation((_c, fn) => { handler = fn; });
   registerEnvAssistHandlers({
@@ -78,31 +79,37 @@ describe('env-assist card closes once the permission is granted', () => {
     expect(await call('act', { noticeId: card.id, actionKind: 'request_grant', payload: { pane: 'calendars' } })).toMatchObject({ status: 'rejected' });
   });
 
-  it('①a click the user declines keeps the card open', async () => {
+  it.each([
+    ['calendar', 'calendar', 'calendars'], ['mail_draft', 'mail', 'automation'], ['reminders_create', 'reminders', 'automation'],
+  ])('①a click the user declines keeps the card open (%s)', async (tool, target, pane) => {
     tcc.allowOnPrompt = false;
-    const card = await showCalendarCard();
-    expect(await call('act', { noticeId: card.id, actionKind: 'request_grant', payload: { pane: 'calendars' } }))
-      .toMatchObject({ status: 'checked', outcome: { status: 'denied' } });
-    expect(stored()).toMatchObject({ phase: 'needs_user', action: { kind: 'request_grant' } });
-    expect(mocks.events).toHaveLength(0);
+    const card = await showCalendarCard(tool);
+    const denied = { phase: 'needs_user', sentenceKey: `env.sentence.${target}Denied`,
+      action: { kind: 'open_settings_pane', labelKey: 'env.allow.openSettings', payload: { pane } } };
+    expect(await call('act', { noticeId: card.id, actionKind: 'request_grant', payload: { pane } }))
+      .toMatchObject({ status: 'checked', outcome: { status: 'denied' }, notice: denied });
+    expect(stored()).toMatchObject(denied);
+    expect(mocks.events).toEqual([{ sessionId: 's', event: { type: 'env_assist_notice', data: stored() } }]);
     expect(open).not.toHaveBeenCalled(); // just answered "Don't Allow": respect it, don't chase with Settings
-    // A later click on the refused card no longer prompts (macOS won't ask twice): it opens Privacy → Calendars.
-    expect(await call('act', { noticeId: card.id, actionKind: 'request_grant', payload: { pane: 'calendars' } }))
-      .toMatchObject({ status: 'opened', outcome: { status: 'denied' } });
-    expect(open).toHaveBeenCalledWith('calendars');
+    expect(await call('act', { noticeId: card.id, actionKind: 'open_settings_pane', payload: { pane } }))
+      .toMatchObject({ status: 'opened' });
+    expect(open).toHaveBeenCalledExactlyOnceWith(pane);
     expect(tcc.prompts).toBe(1);
   });
 
   it('②granted in System Settings (no click): recheck closes the card without prompting', async () => {
     const card = await showCalendarCard();
     tcc.status = 2;
-    expect(await call('recheck', { noticeId: card.id })).toMatchObject({ status: 'checked', outcome: { status: 'denied' } });
-    expect(stored().phase).toBe('needs_user');
+    expect(await call('recheck', { noticeId: card.id })).toMatchObject({ status: 'checked', outcome: { status: 'denied' },
+      notice: { phase: 'needs_user', sentenceKey: 'env.sentence.calendarDenied', action: { labelKey: 'env.allow.openSettings' } } });
+    expect(stored()).toMatchObject({ phase: 'needs_user', sentenceKey: 'env.sentence.calendarDenied' });
+    expect(await showCalendarCard('calendar', 'run-2')).toMatchObject({ id: card.id, runId: 'run-2' });
+    expect(mocks.messages).toHaveLength(1);
     tcc.status = 3; // user flipped the switch in Settings
     expect(await call('recheck', { noticeId: card.id })).toMatchObject({ status: 'checked', outcome: { status: 'granted' } });
     expect(stored()).toMatchObject({ phase: 'resolved', doneKey: 'env.done.calendar' });
     expect(stored().action).toBeUndefined();
-    expect(mocks.events).toHaveLength(1);
+    expect(mocks.events).toHaveLength(2);
     expect(tcc.prompts).toBe(0);
     // A resolved card no longer probes; it gets its persisted done copy back (covers a broadcast missed by the chat view).
     expect(await call('recheck', { noticeId: card.id })).toMatchObject({ status: 'checked', notice: { id: card.id, phase: 'resolved' } });

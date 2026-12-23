@@ -13,12 +13,25 @@ import { canOpenEnvSettings } from './settingsPane';
 import { canRequestEnvGrant } from './shellBridge/client';
 import { followRuntimeInstall, holdForRuntimeInstall, isRuntimeNotice, watchOfflineRuntimeCard, runtimeBlockerFor, runtimeModelGuidance, runtimeNoticeFor } from './runtimeNotice';
 import { queueNoticeWrite } from './noticeWriteQueue';
+import { calendarAccess } from './probes/passiveProbes';
+import { hasFreshNativeRefusal, nativeDeniedSentence, nativePermissionAction, nativePermissionPane, nativeToolPassiveBridge, readNativeAutomation } from './nativeToolPermission';
 
 function permissionModelInstruction(notice: EnvAssistNotice): string {
   if (notice.sentenceKey === 'env.sentence.filesDelete') {
     return notice.action?.kind === 'open_settings_pane'
       ? "The card has an Open Files and Folders settings button. In one short sentence in the user's language, tell them to use that button to open Files and Folders in System Settings, allow Neo there, then retry the deletion. Do not claim you will check or continue on your own."
       : "The card has no button because opening settings is unavailable here. In one short sentence in the user's language, tell them to open System Settings on the Mac, go to Privacy & Security > Files and Folders, allow Neo there, then retry the deletion. Do not claim a button is available.";
+  }
+  if (notice.sentenceKey === nativeDeniedSentence(notice)) {
+    return [
+      "Finish what you can. In the user's language, say plainly which part was not done because access is off.",
+      notice.action ? 'If you mention how to change this, point only to the Open System Settings button on the card.'
+        : 'Do not claim a button is available.',
+      'Do not ask for permission again in this task or suggest retrying the missing step now.',
+    ].join(' ');
+  }
+  if (notice.action?.labelKey === 'env.allow.openSettings') {
+    return "In the user's language, point to the Open System Settings button on the card and tell them to ask again after enabling access.";
   }
   // Runs that cannot park need the user to ask again after granting access.
   return notice.action
@@ -66,14 +79,26 @@ export async function publishEnvAssistToolNotice(input: {
   const parkedToolCallId = input.parkedToolCallId ?? await input.prepareParkedToolCallId?.(notice);
   if (parkedToolCallId) notice.parkedToolCallId = parkedToolCallId;
   // Diagnostics remain in the connector's host log. Neither events nor model input get the raw error.
-  const needsSettingsPane = Boolean(notice.action?.payload && 'pane' in notice.action.payload);
-  if (needsSettingsPane && !canOpenEnvSettings()) { notice.phase = 'unsupported'; delete notice.action; }
-  // Only Apple-events targets can tell "never asked" from "refused", so only they get the in-place system dialog.
-  // Screen recording / accessibility must be toggled in Settings anyway (macOS shows the screen-recording dialog only once ever).
-  // Calendar (EventKit) can tell too: undecided shows the dialog, refused opens Settings (calendarGrant.askCalendarFromClick).
-  else if (notice.action?.payload && 'pane' in notice.action.payload
-    && (notice.action.payload.pane === 'automation' || notice.action.payload.pane === 'calendars') && await canRequestEnvGrant()) {
-    notice.action.kind = 'request_grant';
+  const pane = nativePermissionPane(notice);
+  const target = notice.target?.id;
+  if (pane && (target === 'calendar' || target === 'mail' || target === 'reminders')) {
+    const settingsAvailable = canOpenEnvSettings();
+    const grantAvailable = await canRequestEnvGrant();
+    const bridge = grantAvailable ? nativeToolPassiveBridge() : null;
+    const access = target === 'calendar' ? await calendarAccess(bridge) : (await readNativeAutomation(bridge, target)).status;
+    const fresh = hasFreshNativeRefusal(input.runId, target);
+    const denied = access === 'denied' || (fresh && (access === 'not_running' || access === 'unavailable'));
+    if (denied) notice.sentenceKey = nativeDeniedSentence(notice) ?? notice.sentenceKey;
+    // Keep a denied card reusable even where System Settings cannot be opened from this host.
+    if (!settingsAvailable) {
+      if (!denied) notice.phase = 'unsupported';
+      delete notice.action;
+    } else {
+      const settingsOnly = denied || access === 'write_only' || access === 'not_running';
+      notice.action = nativePermissionAction(notice, pane, !settingsOnly && grantAvailable ? 'request_grant' : 'open_settings_pane');
+    }
+  } else if (notice.action?.payload && 'pane' in notice.action.payload && !canOpenEnvSettings()) {
+    notice.phase = 'unsupported'; delete notice.action;
   }
   input.result.error = runtime ? runtimeModelGuidance(notice) : notice.class === 'login_expired'
     ? [
@@ -112,7 +137,9 @@ export async function publishEnvAssistNotice(notice: EnvAssistNotice, onEvent: (
     const live = (open.includes(notice.phase) || notice.class === 'offline') ? messages.findLast((m) => {
       const candidate = m.metadata?.envAssist;
       if (isModelEnvBlockerClass(notice.class)) return candidate?.phase === notice.phase && candidate.class === notice.class && candidate.target?.id === notice.target?.id && candidate.runId === notice.runId;
-      return candidate?.phase !== undefined && (open.includes(candidate.phase) || (notice.class === 'login_expired' && candidate.phase === 'unconfirmed')) && candidate.class === notice.class && candidate.target?.id === notice.target?.id;
+      const sameClass = candidate && (candidate.class === notice.class
+        || (nativePermissionPane(notice) === 'calendars' && nativePermissionPane(candidate) === 'calendars'));
+      return candidate?.phase !== undefined && (open.includes(candidate.phase) || (notice.class === 'login_expired' && candidate.phase === 'unconfirmed')) && sameClass && candidate.target?.id === notice.target?.id;
     }) : undefined;
     let persisted = live ?? messages.find((m) => m.id === `env-assist:${notice.id}`);
     const computedId = notice.id;
@@ -136,11 +163,41 @@ export async function publishEnvAssistNotice(notice: EnvAssistNotice, onEvent: (
     await manager.addMessageToSession(notice.sessionId, message);
     if (!persisted || notice.class === 'offline'
       || (live && (notice.id !== computedId || live.metadata?.envAssist?.parkedToolCallId !== notice.parkedToolCallId))
-      || (notice.sentenceKey === 'env.sentence.filesDelete' && previous?.sentenceKey !== notice.sentenceKey)) {
+      || (notice.sentenceKey === 'env.sentence.filesDelete' && previous?.sentenceKey !== notice.sentenceKey)
+      || (nativePermissionPane(notice) && (previous?.sentenceKey !== notice.sentenceKey || previous?.action?.kind !== notice.action?.kind))) {
       onEvent({ type: 'env_assist_notice', data: notice });
     }
     if (!persisted) onEvent({ type: 'message', data: message });
   });
+}
+
+/** Keep a refused permission actionable. Re-read inside the write queue so concurrent probes broadcast once. */
+export async function updateNativePermissionNotice(
+  notice: EnvAssistNotice, change: { denied: boolean; skipped?: boolean }, now = Date.now(),
+): Promise<EnvAssistNotice | undefined> {
+  const pane = nativePermissionPane(notice);
+  if (!pane) return undefined;
+  let updated: EnvAssistNotice | undefined;
+  await queueNoticeWrite(notice, async () => {
+    const manager = getSessionManager();
+    const persisted = (await manager.getMessages(notice.sessionId)).find((m) => m.id === `env-assist:${notice.id}`);
+    const current = persisted?.metadata?.envAssist;
+    if (!current || !persisted) return;
+    updated = current;
+    if (current.phase !== 'needs_user') return;
+    const skipped = change.skipped && current.runId === notice.runId;
+    const sentenceKey = (change.denied && nativeDeniedSentence(current)) || current.sentenceKey;
+    const action = nativePermissionAction(current, pane, 'open_settings_pane');
+    if (current.sentenceKey === sentenceKey && current.action?.labelKey === action.labelKey && (!skipped || !current.parkedToolCallId)) return;
+    updated = { ...current, sentenceKey, action, updatedAt: now };
+    if (skipped) {
+      delete updated.parkedToolCallId;
+      updated.resume = { mode: 'manual' };
+    }
+    await manager.addMessageToSession(notice.sessionId, { ...persisted, metadata: { ...persisted.metadata, envAssist: updated } });
+    emitExternalAgentEvent(notice.sessionId, { type: 'env_assist_notice', data: updated });
+  });
+  return updated;
 }
 
 /** Once a probe reads granted (or a model switch is confirmed): persist "done" and broadcast live. */

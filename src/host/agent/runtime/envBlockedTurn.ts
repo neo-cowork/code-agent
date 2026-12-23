@@ -6,6 +6,7 @@ import type { RunEnvelope } from '../../../shared/contract/durableRun';
 import type { AgentEvent, ModelConfig, ToolCall } from '../../../shared/contract';
 import { EnvBlockedError } from '../../permissions/envAssist/EnvBlockedError';
 import { resolveLoginExpiredTarget } from '../../permissions/envAssist/loginRecovery';
+import { hasFreshNativeRefusal } from '../../permissions/envAssist/nativeToolPermission';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
 import { isQuotaWaitParkableRun } from '../../runtime/quotaWaitParkability';
 import { callKey, recordParkedCallApproval } from '../../permissions/parkedCallApproval';
@@ -108,7 +109,7 @@ export function envBlockedCancelledClosures(runId: string | undefined, toolCalls
 }
 
 /**
- * A refused calendar (EventKit) read or Mail draft write on a parkable run parks (EnvBlockedError) instead of
+ * A previously refused Calendar read or Mail draft write on a parkable run parks (EnvBlockedError) instead of
  * failing. Calendar replays the same call once the grant lands; mail_draft is never replayed in place (the
  * continuation records a "not run" result and the model re-issues it once). Non-parkable runs (sub-agents,
  * non-durable hosts) keep the ordinary failure and its card + model guidance.
@@ -120,9 +121,9 @@ export function envBlockForToolFailure(input: {
   if (!input.toolCallId) return null;
   if (!isQuotaWaitParkableRun(getConfiguredApplicationRunRegistry(), input.runId)) return null;
   if (input.code === 'not_authorized' && (input.toolName === 'calendar' || input.toolName === 'mail_draft')) {
-    return input.toolName === 'calendar'
-      ? new EnvBlockedError('perm_calendars', 'calendar', input.toolCallId)
-      : new EnvBlockedError('perm_automation', 'mail', input.toolCallId);
+    const target = input.toolName === 'calendar' ? 'calendar' : 'mail';
+    if (hasFreshNativeRefusal(input.runId, target)) return null;
+    return new EnvBlockedError(target === 'calendar' ? 'perm_calendars' : 'perm_automation', target, input.toolCallId);
   }
   const login = resolveLoginExpiredTarget(input.toolName, input.code, input.metadata);
   if (login) return new EnvBlockedError('login_expired', login.target, input.toolCallId);
