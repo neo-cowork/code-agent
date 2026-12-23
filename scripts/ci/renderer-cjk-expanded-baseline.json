@@ -2334,19 +2334,7 @@
     {
       "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
       "symbol": "MediaAssetLightbox",
-      "literal": "\"关闭\"",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "MediaAssetLightbox",
       "literal": "内联媒体过大，已跳过预览\n            ",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "MediaAssetLightbox",
-      "literal": "来源",
       "status": "todo"
     },
     {
@@ -2382,12 +2370,6 @@
     {
       "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
       "symbol": "getMediaAssetSourceLabels",
-      "literal": "'附件'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "getMediaAssetSourceLabels",
       "literal": "`工具 ${label}`",
       "status": "todo"
     },
@@ -2405,50 +2387,8 @@
     },
     {
       "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "getMediaAssetSourceLabels",
-      "literal": "`附件 ${label}`",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "label",
-      "literal": "'保存'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "label",
-      "literal": "'打开'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "label",
-      "literal": "'查看'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "title",
-      "literal": "'保存'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
       "symbol": "title",
       "literal": "'在访达中显示'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "title",
-      "literal": "'打开'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "title",
-      "literal": "'放大查看'",
       "status": "todo"
     },
     {
