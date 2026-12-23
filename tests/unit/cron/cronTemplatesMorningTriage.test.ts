@@ -146,9 +146,7 @@ describe('晨间分诊模板（morning-triage）', () => {
     expect(bound.agentPrompt).toContain('（来源：发件人 · 主题）');
     expect(bound.agentPrompt).toContain('（来源：日程标题 · 时间）');
     expect(bound.agentPrompt).toContain('日程冲突');
-    expect(bound.agentPrompt).toContain('mail_send');
-    expect(bound.agentPrompt).toContain('mail_draft');
-    expect(bound.agentPrompt).toContain('calendar_create_event');
+    expect(bound.agentPrompt).toContain('这次运行只读不写：不要替我发信，不要把草稿存进邮箱，也不要新建、改动或删除任何日程；草稿只写在这份晨报里。');
     expect(bound.agentPrompt).toContain('「存草稿 N」');
     expect(bound.agentPrompt).toContain('「未读取：<来源>」');
     expect(bound.agentPrompt).toContain('今早没有需要处理的');

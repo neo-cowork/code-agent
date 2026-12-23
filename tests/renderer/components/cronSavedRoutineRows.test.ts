@@ -14,7 +14,7 @@ import {
   cronJobBoundRoleId,
   isRoleBoundCronJob,
 } from '../../../src/shared/cronRoleBinding';
-import { buildCronJobInput, createDefaultCronJobDraft } from '../../../src/renderer/components/features/cron/types';
+import { buildCronJobInput, buildDraftFromJob, createDefaultCronJobDraft, formatActionSummary } from '../../../src/renderer/components/features/cron/types';
 
 const labels = {
   what: '检查什么',
@@ -428,6 +428,39 @@ describe('buildSavedRoutineRestateRows · 预保存确认卡（notifyWhenRow）'
     const rows = buildSavedRoutineRestateRows({ job: input, lang: 'zh', channelLabel: '', labels, notifyWhenRow: true });
     expect(rows.map((row) => row.key)).toEqual(['what', 'when', 'notifyWhen', 'result']);
     expect(rows[1].value).toBe('每天 09:00');
+  });
+});
+
+describe('saved Morning triage read-only wording', () => {
+  it.each([
+    ['zh', '上一个句子。', '不要调用 mail_send 或 mail_draft，也不要调用 calendar_create_event、calendar_update_event、calendar_delete_event，以及任何会新建、修改或删除日程的工具；草稿只写在这份晨报里，不要发出去。',
+      '这次运行只读不写：不要替我发信，不要把草稿存进邮箱，也不要新建、改动或删除任何日程；草稿只写在这份晨报里。', '最后单独一行。'],
+    ['en', 'Previous sentence. ', 'Do not call mail_send or mail_draft, do not call calendar_create_event, calendar_update_event, calendar_delete_event, or any tool that would create, modify, or delete calendar events; drafts live only in this morning brief and must not be sent out.',
+      'This run is read-only: do not send anything from my mailbox, do not save drafts there, and do not create, change, or delete any calendar event; drafts live only in this morning brief.', ' Next sentence.'],
+  ] as const)('%s: only the exact old sentence changes in the editor, detail and both cards', (lang, before, oldSentence, newSentence, after) => {
+    const editedSentence = oldSentence.replace('mail_send', 'mail_send!');
+    for (const [input, expected] of [[oldSentence, newSentence], [editedSentence, editedSentence]]) {
+      const prompt = `${before}${input}${after}`;
+      const display = `${before}${expected}${after}`;
+      const action = Object.freeze({ type: 'agent' as const, agentType: 'default', prompt, roleId: 'role-x' });
+      const job = Object.freeze(agentJob({ action }));
+      const draft = buildDraftFromJob(job);
+      expect.soft(formatActionSummary(job, lang), 'detail summary').toBe(display);
+      expect.soft(draft.agentPrompt, 'editor draft').toBe(display);
+      const scheduleOnly = buildCronJobInput({ ...draft, cronExpression: '30 10 * * *' }, undefined, true);
+      expect.soft(scheduleOnly.action, 'schedule-only edit preserves the approval fingerprint').toMatchObject({ prompt });
+      expect.soft(scheduleOnly.schedule).toMatchObject({ expression: '30 10 * * *' });
+      const changedInstructions = `${display}\n${after}`;
+      const changed = buildCronJobInput({ ...draft, agentPrompt: changedInstructions }, undefined, true);
+      expect.soft(changed.action, 'an explicit instruction edit is persisted').toMatchObject({ prompt: changedInstructions.trim() });
+      expect.soft(buildCronJobInput(draft).action, 'a new copy uses the displayed instructions').toMatchObject({ prompt: display });
+      for (const notifyWhenRow of [false, true]) {
+        const rows = buildSavedRoutineRestateRows({ job, lang, labels, channelLabel: '', notifyWhenRow });
+        expect.soft(rows[0].value, notifyWhenRow ? 'pending restatement' : 'saved restatement').toBe(display);
+      }
+      expect(job.action).toBe(action);
+      expect(action.prompt).toBe(prompt);
+    }
   });
 });
 

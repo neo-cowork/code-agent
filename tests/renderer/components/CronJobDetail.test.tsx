@@ -157,6 +157,19 @@ describe('CronJobDetail', () => {
     expect(action.textContent).not.toContain('hunter2xyz');
   });
 
+  it('makes the Morning triage limits expandable instead of truncating them', () => {
+    const sentence = '这次运行只读不写：不要替我发信，不要把草稿存进邮箱，也不要新建、改动或删除任何日程；草稿只写在这份晨报里。';
+    const { rerender } = render(<CronJobDetail job={makeJob({
+      action: { type: 'agent', agentType: 'default', roleId: 'secretary', prompt: `请汇总今天的安排。${sentence}` },
+    })} />);
+    const action = screen.getByTestId('cron-detail-action');
+    expect(action.tagName).toBe('DETAILS');
+    expect(action.querySelector('summary')?.textContent).toBeTruthy();
+    expect(action.querySelector('p')?.textContent).toContain(sentence);
+    rerender(<CronJobDetail job={makeJob({})} />);
+    expect(screen.getByTestId('cron-detail-action').tagName).not.toBe('DETAILS');
+  });
+
   it('业务网格显示下次运行时间', () => {
     const next = Date.now() + 3_600_000;
     render(<CronJobDetail job={makeJob({ nextRunAt: next })} />);
