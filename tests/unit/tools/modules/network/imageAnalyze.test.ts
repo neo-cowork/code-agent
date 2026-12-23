@@ -155,6 +155,21 @@ describe('image_analyze — execute', () => {
     }
   });
 
+  it('distinguishes failed batch analysis from a successful filter with zero matches', async () => {
+    const request = { paths: ['/abs/one.jpg', '/abs/two.jpg'], filter: 'cat' };
+    readFileMock.mockRejectedValueOnce(new Error('unreadable')).mockRejectedValueOnce(new Error('unreadable'));
+    expect(await executeImageAnalyze(request, makeCtx(), allowAll)).toMatchObject({
+      ok: false, error: 'IMAGE_ANALYSIS_BATCH_FAILED', meta: { total: 2, failed: 2 },
+    });
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'NO' } }] }),
+    });
+    expect(await executeImageAnalyze(request, makeCtx(), allowAll)).toMatchObject({
+      ok: true, meta: { total: 2, failed: 0, matched: 0 },
+    });
+  });
+
   it('batch mode returns FS_ERROR when no matches', async () => {
     globMock.mockResolvedValue([]);
     const result = await executeImageAnalyze(
@@ -218,6 +233,30 @@ describe('image_analyze — execute', () => {
       expect(JSON.stringify(failed)).toContain('GLM-5.4');
       expect(JSON.stringify(failed)).not.toContain('没有可用的视觉模型');
     } finally { vi.restoreAllMocks(); }
+  });
+
+  it('disables per-candidate transient retries and short-circuits a provider after repeated 403 auth denials (NEO-032)', async () => {
+    getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(), getApiKey: () => undefined });
+    vi.spyOn(ModelRouter.prototype, 'getVisionPreflightCandidates').mockReturnValue([
+      { provider: 'openai', model: 'gpt-6.3-astra' },
+      { provider: 'openai', model: 'gpt-6.2-sol' },
+      { provider: 'openai', model: 'gpt-4o' },
+      { provider: 'openai', model: 'gpt-4o-mini' },
+    ] as never);
+    const inference = vi.spyOn(ModelRouter.prototype, 'inference')
+      .mockRejectedValue(new Error('OpenAI API 错误 (403)'));
+    try {
+      const result = await executeImageAnalyze({ path: '/abs/a.png' }, makeCtx(), allowAll);
+      expect(result.ok).toBe(false);
+      // 连续 2 次 403 即熔断同 provider 其余候选，不再白试剩余 2 个模型
+      expect(inference).toHaveBeenCalledTimes(2);
+      expect(inference.mock.calls[0]?.[5]).toMatchObject({
+        disableProviderTransientRetry: true,
+        requestTimeoutMs: expect.any(Number),
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('rejects when canUseTool denies', async () => {

@@ -28,6 +28,27 @@ export function runPreviewFrameDriver(
   }
 
   const { attachHtmlLocalitySelection } = makeSelection();
+  // A fragment in srcdoc otherwise resolves against the embedding app URL.
+  window.addEventListener('click', (event) => {
+    if (selection || event.defaultPrevented || event.button !== 0 || event.metaKey ||
+        event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+    const href = link?.getAttribute('href');
+    if (!link || !href?.startsWith('#') || link.hasAttribute('download') ||
+        (link.getAttribute('target') || '_self').toLowerCase() !== '_self' ||
+        document.querySelector('base[href],base[target]')) return;
+    event.preventDefault();
+    let name = href.slice(1);
+    try { name = decodeURIComponent(name); } catch { /* literal percent in an id */ }
+    const target = document.getElementById(name) ??
+      Array.from(document.getElementsByName(name)).find((node) => node.tagName === 'A');
+    if (target) {
+      target.scrollIntoView();
+      target.focus({ preventScroll: true });
+    } else if (!name || name.toLowerCase() === 'top') {
+      window.scrollTo(0, 0);
+    }
+  });
   const reply = (message: object) => window.parent.postMessage({ ...message, revision }, '*');
   const reportScroll = (type: string) => reply({ type, x: window.scrollX, y: window.scrollY });
   let scrollPending = false;

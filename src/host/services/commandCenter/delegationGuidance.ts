@@ -130,9 +130,18 @@ const WORKBOOK_DECK_RULE = 'When converting a workbook to a presentation, unless
   + 'For Python, pass code via standard input (a quoted heredoc) and use openpyxl and python-pptx in memory. '
   + 'Reopen the saved presentation to verify the requested slide count before reporting its location.';
 
+const REVISION_PRESERVE_RE = /改稿|修订|二稿|新版|另存|保留原|原件不变|原稿不变|不改原|不要改原|v2\b|revise|revision|keep\s+originals?|without\s+modifying\s+the\s+original/i;
+const ORIGINAL_PRESERVATION_RULE = 'Original-file preservation: When producing revised or new-version deliverables, never overwrite or modify existing original files. '
+  + 'Verify that originals remain unchanged, and check whether all deliverables requested in earlier turns exist on disk; produce or explicitly report any missing earlier-turn originals.';
+
 export function buildDelegatedTaskPrompt(plan: string, originalRequest?: string): string {
+  const combinedText = `${plan}\n${originalRequest ?? ''}`;
   return [
     DELEGATED_SCOPE_RULE,
+    ...(DECK_FORMAT.test(plan) ? [
+      'For new slides, use the slide background API. In OOXML p:bg must be a child of p:cSld before p:spTree, never inside p:spTree. Check the saved layout, background and text contrast on every slide.',
+    ] : []),
+    ...(REVISION_PRESERVE_RE.test(combinedText) ? [ORIGINAL_PRESERVATION_RULE] : []),
     DELEGATED_METHOD_REQUIREMENT,
     DELEGATED_APPROVAL_RULE,
     ...(DECK_FORMAT.test(plan) && (WORKBOOK_SOURCE.test(plan) || WORKBOOK_SOURCE.test(originalRequest ?? ''))
