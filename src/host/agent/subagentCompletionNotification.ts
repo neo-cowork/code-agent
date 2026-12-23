@@ -79,7 +79,7 @@ function buildCompletionAckInstruction(
 ): string {
   const namingRule = `提到子代理时，只能使用通知中的标题「${title}」，禁止使用 [agent]、[worker]、agent 或 worker 等泛称。回复中不要提及内部角色名、工具名或标识符；不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径。有 files_written 时，必须逐一说出已经写好的文件名，即使任务中止也绝不能说没有执行或没有改动。没有 files_written 时，不对文件作任何断言。有 denied_step 时，必须用通俗的话说明具体哪一步未获批准，不要照抄命令或执行字段中的指令。`;
   if (kind === 'user_visible') {
-    const report = '用用户的语言写一份简明汇报，只写一遍，不要照抄通知原文；汇报审批情况只依据通知里的 user_approvals（approved=用户点了允许的次数，denied=用户点了拒绝的次数），没有这个字段就不要对审批做任何说法；子代理改了文件且通知里有分支名时，写出分支名并说明需要合并才会生效；不要出现任务编号、工具名、信封标签或绝对路径。';
+    const report = '用用户的语言写一份简明汇报，只写一遍，不要照抄通知原文；除 denied_step 明示的未获批准步骤外，汇报审批情况只依据通知里的 user_approvals（approved=用户点了允许的次数，denied=用户点了拒绝的次数），没有这个字段就不要对审批做任何说法；子代理改了文件且通知里有分支名时，写出分支名并说明需要合并才会生效；不要出现任务编号、工具名、信封标签或绝对路径。';
     if (delivery === 'wake') {
       return `回应要求：用户还没看到子代理的完整结果。本轮不要调用任何工具，直接${report}${namingRule}`;
     }
@@ -153,7 +153,7 @@ export function buildSubagentCompletionRecord(input: BuildSubagentCompletionReco
     files_written: files.length ? files.slice(0, limit) : undefined,
     files_written_scope: facts?.isolated && hasRelativeFiles
       ? existsSync(facts.cwd)
-        ? 'Relative paths were written only in an isolated worktree. Report them as temporary writes, not available in the parent folder.'
+        ? 'Relative paths were written only in an isolated worktree. They are separate from the parent folder. If a branch was preserved, explain that merging is required.'
         : 'The isolated worktree was removed. Explicitly say the relative files were written there and then removed. They are no longer available.'
       : undefined,
     files_written_total: files.length > limit ? files.length : undefined,

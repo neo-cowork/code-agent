@@ -151,6 +151,7 @@ it('filters deleted paths, deduplicates aliases and counts surviving files befor
   expect(payload.files_written).toEqual(files.slice(0, limits.FILES_WRITTEN_LIMIT));
   expect(payload.files_written_total).toBe(files.length);
   expect(payload.files_written_scope).toContain('isolated worktree');
+  expect(payload.files_written_scope).toContain('If a branch was preserved');
   expect(filesChanged[0]).toBe('deleted');
 });
 
@@ -167,6 +168,10 @@ it.each(['internal', 'user_visible', 'shell'] as const)('keeps conditional instr
     expect(JSON.parse(json)).not.toHaveProperty('files_written');
     expect(instruction).toContain('没有 files_written 时，不对文件作任何断言');
     expect(instruction).toContain('有 denied_step 时');
+    if (kind === 'user_visible') {
+      expect(JSON.parse(json)).not.toHaveProperty('user_approvals');
+      expect(instruction).toContain('除 denied_step 明示的未获批准步骤外');
+    }
     expect(instruction).toContain('绝不能说没有执行或没有改动');
   }
 });
