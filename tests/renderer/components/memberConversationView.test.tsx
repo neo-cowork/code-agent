@@ -184,7 +184,7 @@ describe('成员对话页', () => {
     translations = t;
     const runId = createSwarmTraceStorageId({ sessionId: 'session-1', runId: 'team_' + 'a'.repeat(32), treeId: 'tree' });
     const roles = ['explore', 'explore', 'reviewer', 'plan'], duties = ['author', 'author', 'review', 'lead'];
-    const agents = roles.map((role, i) => ({ ...record, runId, agentId: `m${i}`, name: role, role, status: 'running' as const }));
+    const agents = roles.map((role, i) => ({ ...record, runId, agentId: `m${i}`, name: role, role, status: 'running' as SwarmRunAgentRecord['status'] }));
     invokeMock.mockImplementation((channel: unknown) => Promise.resolve(
       channel === IPC_CHANNELS.SWARM_LIST_TRACE_RUNS ? [{ ...ledgerRun, id: runId, status: 'running' }]
         : channel === IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL ? { run: { ...ledgerDetail.run, id: runId, status: 'running' }, agents, events: [] }
@@ -201,6 +201,13 @@ describe('成员对话页', () => {
       expect(screen.getByTestId('member-input').getAttribute('aria-label')).toContain(name);
       cleanup();
     }
+
+    // The host never resumes a reviewed member, so a finished one is not offered a box that always fails.
+    for (const agent of agents) agent.status = 'completed';
+    useMemberViewStore.setState({ viewingMemberId: 'm3' });
+    await act(async () => { render(<MemberConversationView sessionId="session-1" />); });
+    expect(screen.queryByTestId('member-input')).toBeNull();
+    expect(screen.getByTestId('member-conversation-view').textContent).toContain(t.expert.memberBar.finishedHint.replace('{name}', names[3]));
   });
 
   it.each([
