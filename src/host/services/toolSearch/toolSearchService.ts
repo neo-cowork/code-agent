@@ -13,6 +13,7 @@ import type { SkillSource } from '../../../shared/contract/agentSkill';
 import type { JevChoiceAnswer, JevNoulAnswer } from '../../../shared/constants/jevQuestions';
 import { JEV_SKILL_RERANK_THRESHOLDS, JEV_TIMEOUT_MS } from '../../../shared/constants/jevQuestions';
 import { withTimeout } from '../infra/timeoutController';
+import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
 import { DEFERRED_TOOL_LOADING } from '../../../shared/constants/tools';
 import { DEFERRED_TOOLS_META, buildDeferredToolIndex, isCoreToolName, resolveToolAlias } from './deferredTools';
 import { isDecideToolAvailable } from '../../tools/modules/network/decideAvailability';
@@ -105,7 +106,6 @@ export class ToolSearchService {
       Math.max(1, requestedMaxResults),
       DEFERRED_TOOL_LOADING.SEARCH_MAX_RESULTS_HARD_CAP,
     );
-    const { includeMCP = true } = options;
     const deniedToolNames = new Set(
       (options.deniedToolNames ?? []).map((name) => normalizeToolName(name).toLowerCase()),
     );
@@ -124,16 +124,7 @@ export class ToolSearchService {
     }
 
     // 获取所有可搜索的工具元数据
-    const allTools = this.getAllSearchableTools(includeMCP)
-      .filter((meta) => !deniedToolNames.has(normalizeToolName(meta.name).toLowerCase()))
-      .filter((meta) => !(
-        meta.source === 'dynamic'
-        && meta.name.startsWith('skill:')
-        && isSkillHiddenForRun(
-          { name: meta.name.slice('skill:'.length), source: meta.skillSource ?? 'builtin' },
-          { sessionId: options.sessionId, toolScope: options.toolScope },
-        )
-      ));
+    const allTools = this.getSearchIndex(options);
 
     // 计算匹配分数
     const scored: Array<{ meta: DeferredToolMeta; score: number }> = [];
@@ -300,6 +291,7 @@ export class ToolSearchService {
    * 注册 MCP 工具元数据
    */
   registerMCPTool(meta: DeferredToolMeta): void {
+    if (normalizeToolName(meta.name).toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT) return;
     this.mcpToolsMeta.set(meta.name, meta);
     logger.debug(`Registered MCP tool: ${meta.name} from ${meta.mcpServer}`);
   }
@@ -341,6 +333,7 @@ export class ToolSearchService {
    * prefixWithPluginId=false 保留原工具名，静态索引就是它们的真源）。
    */
   registerPluginTool(meta: DeferredToolMeta): void {
+    if (normalizeToolName(meta.name).toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT) return;
     if (isCoreToolName(meta.name) || this.deferredToolIndex.has(meta.name)) {
       logger.debug(`Plugin tool ${meta.name} already has a static entry; skipping dynamic registration`);
       return;
@@ -549,6 +542,17 @@ export class ToolSearchService {
   /**
    * 获取所有可搜索的工具元数据
    */
+  getSearchIndex(options: ToolSearchOptions): DeferredToolMeta[] {
+    const denied = new Set((options.deniedToolNames ?? []).map(name => normalizeToolName(name).toLowerCase()));
+    return this.getAllSearchableTools(options.includeMCP)
+      .filter(meta => !denied.has(normalizeToolName(meta.name).toLowerCase()))
+      .filter(meta => !(meta.source === 'dynamic' && meta.name.startsWith('skill:')
+        && isSkillHiddenForRun(
+          { name: meta.name.slice('skill:'.length), source: meta.skillSource ?? 'builtin' },
+          { sessionId: options.sessionId, toolScope: options.toolScope },
+        )));
+  }
+
   private getAllSearchableTools(
     includeMCP = true
   ): DeferredToolMeta[] {

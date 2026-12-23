@@ -15,6 +15,7 @@ import * as fs from 'fs';
 import { pathToFileURL } from 'url';
 import { HTML_QUALITY_CHECK_TIMEOUTS } from '../../../shared/constants/timeouts';
 import { openArtifactPage, type ArtifactPageSession } from '../../agent/runtime/browser/artifactPage';
+import { resolveBrowserProvider } from '../../services/infra/browserProvider';
 
 type HtmlQualityIssueKind =
   | 'overflow'
@@ -285,8 +286,13 @@ export async function inspectHtmlQuality(
   const deadlineMs = Date.now() + timeoutMs;
   let session: ArtifactPageSession | null = null;
   let timedOutOpening = false;
+  const openController = new AbortController();
   try {
-    const openPromise = openArtifactPage();
+    const openPromise = openArtifactPage({
+      options: {},
+      signal: openController.signal,
+      resolveProvider: resolveBrowserProvider,
+    });
     openPromise.then((res) => {
       if (timedOutOpening && res.ok) {
         void res.session.close().catch(() => undefined);
@@ -303,6 +309,7 @@ export async function inspectHtmlQuality(
       );
     } catch (err) {
       timedOutOpening = true;
+      openController.abort();
       throw err;
     }
     if (!opened.ok) {

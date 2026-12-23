@@ -130,15 +130,16 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
     }),
     homeDir: appStore.hostHomeDir ?? null,
   };
+  const [openCommand, setOpenCommand] = useState<string>();
   const { type, details } = request;
   const formatPreview = details.preview?.type === 'command' ? formatApprovalCommand : formatApprovalText;
   // Structured requests already carry the configured server name. Only decode protocol IDs.
-  const mcpLabel = approvalMcpLabel(request.tool) ?? (details.server && details.toolName
-    ? approvalMcpLabel(details.toolName) ?? `${details.server} / ${details.toolName}`
+  const mcpLabel = approvalMcpLabel(request.tool, t.receiptPresentation.humanToolLabels) ?? (details.server && details.toolName
+    ? approvalMcpLabel(details.toolName, t.receiptPresentation.humanToolLabels) ?? `${details.server} / ${details.toolName}`
     : undefined);
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;
-  const { kind, question, consequence, dedicatedBrowserCard, formSubmit } = describeApproval(request, t, language, resolvedPathContext);
+  const { kind, question, consequence, dedicatedBrowserCard, formSubmit, taskRows } = describeApproval(request, t, language, resolvedPathContext);
 
   const browser = details.browserSessionGrant;
   const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
@@ -269,15 +270,18 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
 
       {/* 命令 */}
       {details.command && (
-        <DetailItem
-          key={`command-${request.id}`}
-          label={labels.detailCommand}
-          value={details.command}
-          pathContext={resolvedPathContext}
-          isCode
-          isDangerous={isSafeDefaultDeny(request)}
-          collapsible={type === 'command' && !(isDangerousRequestShape(request) || isSafeDefaultDeny(request))}
-        />
+        <details key={request.id} onToggle={event => setOpenCommand(event.currentTarget.open ? request.id : undefined)} className="text-xs text-zinc-400" data-testid="permission-command-details">
+          <summary className="cursor-pointer py-1 hover:text-zinc-200">{labels.commandDetails}</summary>
+          <DetailItem
+            key={`command-${request.id}`}
+            label={labels.detailCommand}
+            value={details.command}
+            pathContext={resolvedPathContext}
+            isCode
+            isDangerous={isSafeDefaultDeny(request)}
+            collapsible={openCommand !== request.id && type === 'command' && !(isDangerousRequestShape(request) || isSafeDefaultDeny(request))}
+          />
+        </details>
       )}
 
       {/* 沙盒正常生效不用说，只在没有生效时提醒。 */}
@@ -329,6 +333,9 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         <DetailItem label={imageReadApproval[language].prompt} value={details.imagePrompt} collapsible />
       )}
 
+      {taskRows?.map(({ label, value }, index) => (
+        <DetailItem key={index} label={label} value={formatApprovalText(value, resolvedPathContext)} collapsible />
+      ))}
       {/* 自唤醒卡：问句已说何时回来；这里只列等的自动化与回来后要做的事，不出逐参数预览（ISO 时间 / PT2H / 两行「详情」） */}
       {kind === 'self_wake' && selfWakeDetailRows(request, t).map((row) => (
         <DetailItem key={row.label} label={row.label} value={row.value} />
@@ -349,7 +356,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
 
       {/* 确认门控 非 diff 预览（命令/网络/通用） */}
       {/* Excel 卡的问句与「文件」行已说清楚，通用逐参数预览会把内部动作名（automate / run_macro）带上卡。 */}
-      {details.preview && details.preview.type !== 'diff' && kind !== 'excel_workbook' && kind !== 'image_read' && kind !== 'self_wake' && kind !== 'local_connector' && kind !== 'session_task' && !(details.preview.type === 'command' && details.command) && (
+      {details.preview && details.preview.type !== 'diff' && kind !== 'session_task' && kind !== 'excel_workbook' && kind !== 'image_read' && kind !== 'self_wake' && kind !== 'local_connector' && !(details.preview.type === 'command' && details.command) && (
         <div className="mt-4">
           {!(details.connectorAccess && details.preview.type === 'generic')
             && details.preview.summary !== question
@@ -556,6 +563,8 @@ interface ConfirmationDiffPreviewProps {
 }
 
 function ConfirmationDiffPreview({ before, after, summary, filePath }: ConfirmationDiffPreviewProps) {
+  const { t } = useI18n();
+  const labels = t.decisionCard.permission;
   const [expanded, setExpanded] = useState(false);
 
   return (
@@ -566,7 +575,7 @@ function ConfirmationDiffPreview({ before, after, summary, filePath }: Confirmat
           onClick={() => setExpanded(!expanded)}
           className="text-[10px] text-badge-info hover:text-badge-info"
         >
-          {expanded ? '收起' : '展开 Diff'}
+          {expanded ? labels.collapseDiff : labels.expandDiff}
         </button>
       </div>
       {expanded && (

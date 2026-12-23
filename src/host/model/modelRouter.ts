@@ -965,6 +965,8 @@ export class ModelRouter {
       if (effectiveSignal?.aborted) {
         throw new Error('Request was cancelled before starting');
       }
+      options?.onToolDispatch?.(config.provider, config.model,
+        this.getModelInfo(config.provider, config.model)?.supportsTool !== false, replayMessages);
       const response = await provider.inference(
         outboundMask?.messages ?? replayMessages,
         tools,

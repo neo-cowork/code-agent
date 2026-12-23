@@ -6,7 +6,8 @@ import * as path from 'path';
 import * as os from 'os';
 import { shell } from '../platform';
 import type { IpcMain } from '../platform';
-import { HookSchemas, type HookDomainRequest } from '../../shared/ipc/schemas/hook';
+import { readableRuleName } from '../../shared/contract/hookFailures';
+import { HookSchemas, type HookDomainRequest, type HookListItem, type HookSummary } from '../../shared/ipc/schemas/hook';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import type { AgentApplicationService } from '../../shared/contract/appService';
 import { CONFIG_DIR_NEW } from '../config/configPaths';
@@ -20,30 +21,6 @@ import { getAdminAccessIpcError } from './adminGuard';
 
 // 所有支持的 event 类型 — 来自 HOOK_EVENT_DESCRIPTIONS 的 keys
 const ALL_HOOK_EVENTS: HookEvent[] = Object.keys(HOOK_EVENT_DESCRIPTIONS) as HookEvent[];
-
-interface HookListItem {
-  event: HookEvent;
-  description: string;
-  matcher: string | null;
-  type: HookDefinition['type'];
-  hint: string;
-  sources: Array<'global' | 'project'>;
-  hookType: 'decision' | 'observer';
-  parallel: boolean;
-  /** 停用中：配置还在，但不会执行 */
-  disabled: boolean;
-  /** 回文件里定位这一条的身份（setEnabled 用） */
-  key: string;
-}
-
-interface HookSummary {
-  enabled: HookListItem[]; // 已经有 hook 注册的 event
-  unused: Array<{ event: HookEvent; description: string }>; // 没人监听的 event
-  configPaths: {
-    global: string;
-    project: string | null;
-  };
-}
 
 function describeHook(hook: HookDefinition): string {
   switch (hook.type) {
@@ -69,6 +46,7 @@ function flattenMerged(merged: MergedHookConfig[]): HookListItem[] {
         description: HOOK_EVENT_DESCRIPTIONS[m.event],
         matcher: m.matcher?.source ?? null,
         type: h.type,
+        name: readableRuleName(h.name),
         hint: describeHook(h),
         sources: m.sources,
         hookType: m.hookType,

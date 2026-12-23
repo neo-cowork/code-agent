@@ -3,7 +3,7 @@ import type { Translations } from '../i18n';
 import { teamProgress } from '../utils/teamProgress';
 import { useEffect, useRef, useState } from 'react';
 import { getSwarmRunScopeKey, parseScopedSwarmMessageId, parseSwarmTraceStorageId } from '@shared/contract/swarm';
-import type { TeamMemberModel, TeamPost } from '@shared/contract/teamRecord';
+import type { TeamMemberModel, TeamPost, TeamRecordPage } from '@shared/contract/teamRecord';
 import { IPC_CHANNELS } from '@shared/ipc';
 import ipcService from '../services/ipcService';
 import { useSwarmStore } from '../stores/swarmStore';
@@ -25,7 +25,10 @@ export function taskTeamScope(session: string | null, storageId?: string) {
   return scope && scope.sessionId === session && isTaskTeamRun(scope.runId) ? scope : null;
 }
 
+type Progress = Pick<TeamRecordPage, 'members' | 'stallBlockers' | 'waiting'>;
+
 interface Snapshot {
+  progress: Progress;
   key: string;
   posts: TeamPost[];
   models: TeamMemberModel[];
@@ -56,6 +59,7 @@ export function useTeamRecord(session: string | null, storageId: string | undefi
         let after = cursor;
         let next = cursor ? new Map(committed) : new Map<number, TeamPost>();
         let incomplete = false;
+        let progress: Progress = {};
         let models: TeamMemberModel[] = [];
         for (;;) {
           const page = await ipcService.invoke(IPC_CHANNELS.SWARM_GET_TEAM_RECORD, { ...target, after });
@@ -72,6 +76,7 @@ export function useTeamRecord(session: string | null, storageId: string | undefi
             next.set(post.seq, post);
           }
           models = page.models;
+          progress = { members: page.members, stallBlockers: page.stallBlockers, waiting: page.waiting };
           if (page.hasMore && page.nextAfter <= after) throw new Error('TEAM_PAGE_STALLED');
           after = page.nextAfter;
           if (!page.hasMore) break;
@@ -82,9 +87,10 @@ export function useTeamRecord(session: string | null, storageId: string | undefi
         const posts = [...next.values()].sort((a, b) => a.seq - b.seq);
         setSnapshot(old => old?.key === key && !old.failed && !incomplete && !old.incomplete
           && old.posts.length === posts.length && JSON.stringify(old.models) === JSON.stringify(models)
-          ? old : { key, posts, models, incomplete, failed: false });
+          && JSON.stringify(old.progress) === JSON.stringify(progress)
+          ? old : { key, progress, posts, models, incomplete, failed: false });
       } catch {
-        if (!disposed) setSnapshot(old => ({ key, posts: old?.key === key ? old.posts : [],
+        if (!disposed) setSnapshot(old => ({ key, progress: old?.key === key ? old.progress : {}, posts: old?.key === key ? old.posts : [],
           models: old?.key === key ? old.models : [], incomplete: true, failed: true }));
       } finally {
         busy = false;
@@ -113,5 +119,5 @@ export function usePanelRecord(session: string | null, rows: AgentRow[], t: Tran
   const storageId = trace?.runId;
   const record = useTeamRecord(session, storageId, trace);
   return storageId && taskTeamScope(session, storageId)
-    ? { record, progress: teamProgress(rows, storageId, record?.posts ?? [], t) } : null;
+    ? { record, progress: teamProgress(rows, storageId, record?.posts ?? [], t, record?.progress.members) } : null;
 }

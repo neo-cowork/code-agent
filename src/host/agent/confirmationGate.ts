@@ -5,6 +5,8 @@
 // 写操作前展示 before/after 预览 + 确认对话框，策略可配置。
 // 复用现有 requestPermission 回调，扩展 PermissionRequest 类型。
 
+import { parse, tokTypes } from 'acorn';
+import { commandEffects } from '../../shared/security/commandEffects';
 import { catalogConnectorToolPhrase } from '../../shared/utils/catalogConnectorToolLabel';
 import * as Diff from 'diff';
 import type {
@@ -12,6 +14,7 @@ import type {
   ConfirmationContext,
   ToolConfirmationConfig,
 } from '../../shared/contract/confirmation';
+import { toolUserLabel } from '../../shared/utils/toolUserLabel';
 import { aggregateEditArgsText } from '../../shared/utils/editToolArgs';
 import { getHostConnectorCopy } from '../../shared/i18n/hostConnectorCopy';
 import { getDelegateSessionPreviewMessages } from '../../shared/i18n/delegateSessionPreview';
@@ -23,7 +26,6 @@ import { classifyToolPath } from '../tools/utils/toolPathKind';
 import { buildMemoryDraftPreview } from './memoryDraftPreview';
 import { getHostUiLocale, type HostUiLocale } from '../config/hostUiLocale';
 import { canonicalizeCommand } from '../security/canonicalizeCommand';
-import { parseShellCommand } from '../security/commandParse';
 import { hasRmRecursiveOrForce } from '../../shared/rmDangerFlags';
 import { isSensitiveLogKey, redactCommandSecrets } from '../security/secretRedaction';
 import { isBashToolName } from '../tools/toolNames';
@@ -61,25 +63,31 @@ const DANGEROUS_TOOLS = new Set([
   'reminders_delete',
 ]);
 
-// 高风险 bash 命令模式
-const HIGH_RISK_PATTERNS = [
-  /git\s+(push|reset|rebase|merge)/,
-  /sudo\s/,
-  /chmod\s/,
-  /chown\s/,
-  /mv\s.*\//,
-  // Exclude discard redirects to /dev/null (e.g. `2>/dev/null`); real absolute-path redirects stay high risk.
-  />\s*\/(?!dev\/null(?:\s|$|[;&|)]))/,
-  /npm\s+(publish|deprecate)/,
-  /docker\s+(rm|rmi|stop|kill)/,
-];
+// The shell cannot expand a single quoted argument. Ignore only closing
+// delimiters confirmed by the JS parser, never redirects in strings or templates.
+function redirectSource(original: string, canonical: string): string {
+  if (!canonical.includes('>/')) return canonical;
+  const script = /^\s*node\s+(?:-e|--eval)\s+'([^']*)'\s*$/u.exec(original)?.[1];
+  if (!script) return canonical;
+  const characters = script.split('');
+  try {
+    parse(script, {
+      ecmaVersion: 'latest',
+      onToken(token) {
+        if (token.type !== tokTypes.regexp) return;
+        const end = script.lastIndexOf('/', token.end - 1);
+        if (characters[end - 1] === '>') characters[end] = ' ';
+      },
+    });
+  } catch {
+    return canonical;
+  }
+  const filtered = canonicalizeCommand("node -e '" + characters.join('') + "'");
+  return filtered.parsingFailed ? canonical : filtered.command;
+}
 
-function hasNonNullAbsoluteOutputRedirect(command: string): boolean {
-  const parsed = parseShellCommand(command);
-  if (parsed.parsingFailed) return false; // canonical.parsingFailed already triggers high risk
-  return parsed.writeTargets.some(
-    (target) => target.source === 'redirect' && target.path.startsWith('/') && target.path !== '/dev/null',
-  );
+function stripNullDeviceRedirects(source: string): string {
+  return source.replace(/>\s*\/dev\/null(?=\s|$|[;&|)])/g, ' ');
 }
 
 function normalizeString(value: unknown): string {
@@ -257,6 +265,7 @@ export class ConfirmationGate {
         const newStr = editText.newText;
         const filePath = (params.file_path || params.path) as string | undefined;
 
+        const summary = `${toolUserLabel(toolName, getHostUiLocale())} ${filePath || '(unknown)'}`;
         if (oldStr && newStr) {
           const diff = Diff.createPatch(
             filePath || 'file',
@@ -270,12 +279,12 @@ export class ConfirmationGate {
             before: oldStr.substring(0, 500),
             after: newStr.substring(0, 500),
             diff,
-            summary: `编辑文件 ${filePath || '(unknown)'}`,
+            summary,
           };
         }
         return {
           type: 'generic',
-          summary: `编辑文件 ${filePath || '(unknown)'}`,
+          summary,
         };
       }
 
@@ -573,11 +582,11 @@ export class ConfirmationGate {
     if (isBashToolName(toolName)) {
       const command = (params.command as string) || '';
       const canonical = canonicalizeCommand(command);
+      const filteredRedirectSource = stripNullDeviceRedirects(redirectSource(command, canonical.command));
       if (
         canonical.parsingFailed
         || hasRmRecursiveOrForce(canonical.command)
-        || hasNonNullAbsoluteOutputRedirect(command)
-        || HIGH_RISK_PATTERNS.some(p => p.test(canonical.command))
+        || commandEffects(canonical.command, filteredRedirectSource).length > 0
       ) {
         return 'high';
       }

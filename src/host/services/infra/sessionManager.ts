@@ -4,6 +4,7 @@
 // ============================================================================
 
 import { getHostUiLocale } from '../../config/hostUiLocale';
+import { applySessionOriginPermissionMarks } from '../../permissions/sessionOriginMarks';
 import { AppWindow } from '../../platform';
 import { getDatabase, type StoredSession } from '../core';
 import { getToolCache } from './toolCache';
@@ -245,15 +246,9 @@ export class SessionManager implements Disposable {
     // cron/heartbeat 的审批由 B2 停车卡等待用户（24h backstop）；不要再把它们送进旧的 60s 终态路径。
     try {
       const { getPermissionModeManager } = await import('../../permissions/modes');
-      const { markShortTierSession } = await import('../../tools/shell/foregroundTier');
       const permissionManager = getPermissionModeManager();
       const originKind = session.origin?.kind;
-      if (originKind === 'cron' || originKind === 'heartbeat' || originKind === 'channel') {
-        permissionManager.markUnattendedSession(session.id);
-        markShortTierSession(session.id);
-        if (originKind !== 'channel') permissionManager.markUnattendedApprovalDegrade(session.id);
-        if (originKind === 'cron' && session.origin?.metadata?.trigger === 'first_wake') permissionManager.markFirstWakeSession(session.id);
-      }
+      await applySessionOriginPermissionMarks(session);
       permissionManager.initSessionMode(session.id, !session.parentSessionId && !session.retryOfSessionId && !session.readOnly && (originKind === undefined || originKind === 'manual') && !('useSettingsPermissionDefault' in options && options.useSettingsPermissionDefault === true) ? { userTask: true, isAdmin: (await import('../../ipc/adminGuard')).isCurrentUserAdmin } : undefined);
     } catch (err) {
       logger.warn('[SessionManager] 初始化会话权限档失败（不阻塞）:', err instanceof Error ? err.message : String(err));
@@ -318,6 +313,7 @@ export class SessionManager implements Disposable {
     let storedSession = db.getSession(sessionId, { userId: ownerId });
     if (!storedSession) return null;
 
+    await applySessionOriginPermissionMarks(storedSession);
     const replayBoundary = {
       ownerUserId: storedSession.userId ?? null,
       projectId: storedSession.projectId ?? null,

@@ -26,6 +26,7 @@ function draftHandler(action: 'demoSynthesize' | 'demoSave' | 'demoRead' | 'demo
       if (recording.state !== 'stopped' || recording.recordingId !== input.recordingId ||
           !recording.steps.length) throw new Error('DEMO_STOPPED_REQUIRED');
       draft = synthesizeDemo(recording.steps, input.language === 'en' ? 'en' : 'zh');
+      draft.siteOrigin = recording.siteOrigin;
       if (action === 'demoSave') {
         if (!input.draft) throw new Error('DEMO_REQUIRED');
         draft = editDemo(draft, input.draft);
@@ -54,7 +55,52 @@ function handler(action: DemoAction) {
   };
 }
 
+type TrialContext = {
+  getUserBrowserLinks: () => Pick<UserBrowserLinkService, 'demo'> &
+    Partial<Pick<UserBrowserLinkService, 'demoTrial' | 'demoTrialProgress'>>;
+};
+
+type RunAction = 'demoSkills' | 'demoRun' | 'demoRunState' | 'demoRunStop';
+
+function runHandler(action: RunAction) {
+  return ({ getUserBrowserLinks }: { getUserBrowserLinks: () => Pick<UserBrowserLinkService, 'demo'> & Partial<Pick<UserBrowserLinkService, RunAction>> }, payload: unknown) => {
+    const input = payload as { conversationId: string; skill: string; values?: string[][] };
+    if (typeof input?.conversationId !== 'string' || !input.conversationId.trim()) throw new Error('DEMO_SESSION_REQUIRED');
+    const links = getUserBrowserLinks();
+    const id = input.conversationId.trim();
+    if (action === 'demoRun') {
+      if (!links.demoRun) throw new Error('DEMO_UNAVAILABLE');
+      return links.demoRun(id, input.skill, input.values);
+    }
+    if (!links[action]) throw new Error('DEMO_UNAVAILABLE');
+    return links[action](id);
+  };
+}
+
 export const demoRoutes = {
+  demoRoutine: async ({ getUserBrowserLinks }: Context, payload: unknown) => {
+    const { routineRequest } = await import('./demoRoutine');
+    const links = getUserBrowserLinks() as Partial<UserBrowserLinkService>;
+    return routineRequest(payload, id => links.demoStartUrl?.(id));
+  },
+  demoSkills: runHandler('demoSkills'),
+  demoRun: runHandler('demoRun'),
+  demoRunState: runHandler('demoRunState'),
+  demoRunStop: runHandler('demoRunStop'),
+  demoTrial: ({ getUserBrowserLinks }: TrialContext, payload: unknown) => {
+    const input = payload as { conversationId: string; draftId: string; values?: string[][] };
+    if (typeof input?.conversationId !== 'string') throw new Error('DEMO_SESSION_REQUIRED');
+    const links = getUserBrowserLinks();
+    if (!links.demoTrial) throw new Error('DEMO_UNAVAILABLE');
+    return links.demoTrial(input.conversationId, input.draftId, input.values);
+  },
+  demoTrialProgress: ({ getUserBrowserLinks }: TrialContext, payload: unknown) => {
+    const id = (payload as { conversationId?: string })?.conversationId;
+    if (typeof id !== 'string') throw new Error('DEMO_SESSION_REQUIRED');
+    const links = getUserBrowserLinks();
+    if (!links.demoTrialProgress) throw new Error('DEMO_UNAVAILABLE');
+    return links.demoTrialProgress(id);
+  },
   demoSynthesize: draftHandler('demoSynthesize'),
   demoSave: draftHandler('demoSave'),
   demoRead: draftHandler('demoRead'),

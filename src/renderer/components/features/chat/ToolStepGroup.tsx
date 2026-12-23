@@ -56,7 +56,7 @@ import { useMessageActionStore } from '../../../stores/messageActionStore';
 import { Button } from '../../primitives/Button';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import { foldSessionTaskStatus, foldTurnSessionTaskStatus } from '../../../utils/foldSessionTaskStatus';
-import { useToolCallTerminalResolver } from '../../../hooks/useToolCallTerminalResolver';
+import { useApprovalPresentation, useToolCallTerminalResolver } from '../../../hooks/useToolCallTerminalResolver';
 import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
 import { useEnvParkedStep } from '../../../hooks/useEnvParkedTarget';
 import { supersededEnvParkedCalls } from '../../../utils/envParkedTurn';
@@ -91,7 +91,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   const { t } = useI18n();
   const supersededCalls = useMemo(() => isStreamingTurn ? new Set<string>() : supersededEnvParkedCalls(turnNodes), [turnNodes, isStreamingTurn]);
   // Filter before deriving both the heading and the expandable rows of a mixed group.
-  const nodes = useMemo(() => sourceNodes.filter(node =>
+  const filteredNodes = useMemo(() => sourceNodes.filter(node =>
     !supersededCalls.has(node.toolCall?.id ?? '') && !isInternalStreamTool(node.toolCall?.name ?? '')
   ).map((node) => {
     const tc = node.toolCall;
@@ -106,6 +106,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   )) ?? EMPTY_RESOLVED_PERMISSION_REQUESTS;
   const sessionProcessing = useAppStore(state => Boolean(sessionId && state.processingSessionIds.has(sessionId)));
   const sessionLive = isStreamingTurn || sessionProcessing;
+  const nodes = useApprovalPresentation(sessionId, sessionLive, filteredNodes);
   const terminalCalls = useMemo(() => nodes.flatMap(node => node.toolCall
     ? [{ node, toolCall: traceTerminalToolCall(node.toolCall), agentId: node.metadata?.agentTeam?.agentId }] : []), [nodes]);
   const resolveToolCallTerminalState = useToolCallTerminalResolver(sessionId, terminalCalls);
@@ -561,7 +562,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     return null;
   }
   // 单步中断（含陈旧未完成、等环境授权）只出一行：不再套一层组头，组头和展开行就不会逐字重复。
-  if (toolCalls.length === 1 && (interruptedNode || terminalById.get(toolCalls[0].id)?.state === 'interrupted')) {
+  if (toolCalls.length === 1 && terminalById.get(toolCalls[0].id)?.state === 'interrupted') {
     const toolCall = toolCalls[0];
     return (
       <div className="my-0.5">

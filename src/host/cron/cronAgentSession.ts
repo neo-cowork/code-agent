@@ -87,7 +87,7 @@ export async function createCronAgentSession(
       temperature: baseSession?.modelConfig.temperature,
       maxTokens: baseSession?.modelConfig.maxTokens,
     }),
-    workingDirectory: mailForward
+    workingDirectory: action.type === 'demonstration' ? action.folder : mailForward
       ? mailForward.workingDirectory
       : cronAgentWorkingDirectory(definition, sourceSession?.workingDirectory),
     type: sessionType,

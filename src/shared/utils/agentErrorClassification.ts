@@ -12,6 +12,7 @@
 
 import type { AgentErrorMetadata } from '../contract';
 import { RESPONSES_FEATURE_REJECTION, RUN_ERROR_CODE_MAX_ITERATIONS } from '../constants';
+import { TEAM_BRIEF_UNSAVED, TEAM_NOTICE_ARCHIVED, TEAM_NOTICE_UNSAVED } from '../constants/teamCheck';
 import { hasInsufficientBalanceSignal } from './providerError';
 
 /** 只有 statusText、没有任何字段/原因的 400（可带 AI SDK 的 `AI_APICallError:` 前缀）。 */
@@ -122,6 +123,10 @@ export function classifyAgentError(
       httpStatus: explicitStatus,
     };
   }
+
+  if (payload.code === TEAM_BRIEF_UNSAVED) return { ...base, category: 'team_brief_unsaved' };
+  if (payload.code === TEAM_NOTICE_ARCHIVED) return { ...base, category: 'team_notice_archived' };
+  if (payload.code === TEAM_NOTICE_UNSAVED) return { ...base, category: 'team_notice_unsaved' };
 
   if (isGenericRunFailure(payload)) {
     const normalized = message.trim().toLowerCase();

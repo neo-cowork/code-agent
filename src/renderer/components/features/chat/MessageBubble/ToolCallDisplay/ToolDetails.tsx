@@ -12,6 +12,7 @@ import {
 } from '@shared/utils/sessionMediaAssets';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { Button } from '../../../../primitives';
+import { memoryActionForTool } from '../../../../../utils/humanizeToolStep';
 import { DiffView } from '../../../../DiffView';
 import { useAppStore } from '../../../../../stores/appStore';
 import { useSessionStore } from '../../../../../stores/sessionStore';
@@ -144,6 +145,10 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
   const { t, language } = useI18n();
   const copy = t.rendererHumanPipe.toolDetails;
 
+  const memory = memoryActionForTool(name, args);
+  if (memory && !result) return null;
+  if (memory && result?.success) return <div className="mt-1 text-xs text-zinc-400">{t.memorySource.hint}</div>;
+
   const userMessage = result?.userMessage === undefined ? resolveModelFacingErrorCopy(result, t) : localizeToolUserMessage(result.userMessage, t);
   const displayError = userMessage ?? result?.error;
   const structuredHostReason = isHostReasonPayload(readHostReasonFromMetadata(result?.metadata));
@@ -156,7 +161,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
   const errorSummary = helperStepCap?.reason ?? humanError?.summary ?? copy.genericErrorSummary;
   const errorDetail = helperStepCap?.nextStep ?? humanError?.detail ?? (userMessage !== undefined || remindersReadDenied ? undefined : copy.genericErrorDetail);
 
-  const isEditFile = name === 'Edit';
+  const isEditFile = !memory && name === 'Edit';
   // 注册的 Edit 形状是 edits[]（multiEdit.schema.ts），归一聚合 old/new；legacy 平铺不变
   const editText = isEditFile ? aggregateEditArgsText(args) : null;
   const editFileArgs = editText && {
@@ -221,7 +226,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
       )}
 
       {/* Arguments section - hidden in compact mode */}
-      {!compact && args && (
+      {!memory && !compact && args && (
         <div>
           {isEmptyEdit ? (
             <div className="text-xs text-zinc-500 italic py-1">

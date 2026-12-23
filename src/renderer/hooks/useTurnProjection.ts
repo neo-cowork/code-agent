@@ -1,3 +1,4 @@
+import { isInternalMemoryPath } from '../utils/internalMemoryPath';
 import { projectAgentErrorRuns } from '../utils/agentErrorRuns';
 import { isOfflineSendFailureCode } from '../utils/offlineSend';
 // ============================================================================
@@ -68,7 +69,7 @@ function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): B
   if (!matchedTurn) return null;
 
   const artifactOwnership: TurnArtifactOwnershipItem[] = result.artifacts.flatMap((artifact) => (
-    artifact.path
+    artifact.path && !isInternalMemoryPath(artifact.path)
       ? [{
           kind: 'file' as const,
           label: artifact.label,

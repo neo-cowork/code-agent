@@ -395,8 +395,8 @@ describe('项目文件夹信任失败（N-FIX-CRON-RUN-ERROR-TRUST-RAW-ENGLISH-P
   );
 
   it.each([
-    ['zh', '项目文件夹“notes-proj”已被替换，请重新选择并确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。'],
-    ['en', "Project folder “notes-proj” has been replaced. Re-select and confirm it. Open the project's settings, re-confirm the folder, then run again."],
+    ['zh', '项目文件夹“notes-proj”已被替换，请重新选择并确认。请打开「编辑空间」，重新确认这个文件夹，然后再运行一次。'],
+    ['en', "Project folder “notes-proj” has been replaced. Re-select and confirm it. Open “Edit space”, re-confirm the folder, then run again."],
   ] as const)('%s：主句与展开的技术详情都是文件夹名 + 下一步，没有路径和英文原句', (language, sentence) => {
     expect(storedMarker).toBe('PROJECT_SOURCE_TRUST:identity_changed:notes-proj');
     useAppStore.setState({ language });
@@ -414,20 +414,20 @@ describe('项目文件夹信任失败（N-FIX-CRON-RUN-ERROR-TRUST-RAW-ENGLISH-P
 
   it.each([
     ['source_missing', 'notes-proj', '找不到项目文件夹“notes-proj”。它可能已被移动或删除。'],
-    ['not_trusted', 'notes-proj', '项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。'],
-    ['not_trusted', undefined, '此项目文件夹尚未获得信任，请在项目设置中确认。'],
+    ['not_trusted', 'notes-proj', '项目文件夹“notes-proj”尚未获得信任，请在「编辑空间」中确认。'],
+    ['not_trusted', undefined, '此项目文件夹尚未获得信任，请在「编辑空间」中确认。'],
   ] as const)('zh：%s（folder=%s）的原因句', (kind, folder, reason) => {
     useAppStore.setState({ language: 'zh' });
     const marker = folder ? `PROJECT_SOURCE_TRUST:${kind}:${folder}` : `PROJECT_SOURCE_TRUST:${kind}`;
     render(<CronExecutionDetail execution={execution(marker)} />);
     expect(screen.getByTestId('cron-failure-sentence').textContent)
-      .toBe(`${reason}请打开项目设置，重新确认这个文件夹，然后再运行一次。`);
+      .toBe(`${reason}请打开「编辑空间」，重新确认这个文件夹，然后再运行一次。`);
   });
 
   it('存量行：英文原句 + 绝对路径照样显示成文件夹名人话', () => {
     useAppStore.setState({ language: 'zh' });
     render(<CronExecutionDetail execution={execution('Project Source trust identity changed: /Users/x/proj')} />);
-    const sentence = '项目文件夹“proj”已被替换，请重新选择并确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。';
+    const sentence = '项目文件夹“proj”已被替换，请重新选择并确认。请打开「编辑空间」，重新确认这个文件夹，然后再运行一次。';
     expect(screen.getByTestId('cron-failure-sentence').textContent).toBe(sentence);
     const visible = screen.getByTestId('cron-failure-plain').textContent ?? '';
     expect(visible).not.toContain('/Users/');
@@ -442,24 +442,24 @@ describe('项目文件夹信任失败（N-FIX-CRON-RUN-ERROR-TRUST-RAW-ENGLISH-P
     expect(marker).toBe(`PROJECT_SOURCE_TRUST:identity_changed:${folder}`);
     render(<CronExecutionDetail execution={execution(marker)} />);
     expect(screen.getByTestId('cron-failure-sentence').textContent)
-      .toBe(`项目文件夹“${folder}”已被替换，请重新选择并确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。`);
+      .toBe(`项目文件夹“${folder}”已被替换，请重新选择并确认。请打开「编辑空间」，重新确认这个文件夹，然后再运行一次。`);
   });
 
   it.each([
     [
       'identity_changed',
-      '项目文件夹“notes-proj”已被替换，请重新选择并确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。',
-      "Project folder “notes-proj” has been replaced. Re-select and confirm it. Open the project's settings, re-confirm the folder, then run again.",
+      '项目文件夹“notes-proj”已被替换，请重新选择并确认。请打开「编辑空间」，重新确认这个文件夹，然后再运行一次。',
+      "Project folder “notes-proj” has been replaced. Re-select and confirm it. Open “Edit space”, re-confirm the folder, then run again.",
     ],
     [
       'source_missing',
-      '找不到项目文件夹“notes-proj”。它可能已被移动或删除。请打开项目设置，重新确认这个文件夹，然后再运行一次。',
-      "Cannot find project folder “notes-proj”. It may have been moved or deleted. Open the project's settings, re-confirm the folder, then run again.",
+      '找不到项目文件夹“notes-proj”。它可能已被移动或删除。请打开「编辑空间」，重新确认这个文件夹，然后再运行一次。',
+      "Cannot find project folder “notes-proj”. It may have been moved or deleted. Open “Edit space”, re-confirm the folder, then run again.",
     ],
     [
       'not_trusted',
-      '项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。',
-      "Project folder “notes-proj” is not trusted. Confirm it in project settings. Open the project's settings, re-confirm the folder, then run again.",
+      '项目文件夹“notes-proj”尚未获得信任，请在「编辑空间」中确认。请打开「编辑空间」，重新确认这个文件夹，然后再运行一次。',
+      "Project folder “notes-proj” is not trusted. Confirm it in “Edit space”. Open “Edit space”, re-confirm the folder, then run again.",
     ],
   ] as const)('系统通知（%s）：带文件夹名与具体原因，中英文均无路径无内部标记', (trustKind, zhBody, enBody) => {
     const zh = translateCronOsNotification({
@@ -492,7 +492,7 @@ describe('项目文件夹信任失败（N-FIX-CRON-RUN-ERROR-TRUST-RAW-ENGLISH-P
       body: '定时任务失败：项目文件夹需要重新确认。',
       failureKind: 'project_trust',
     }, cronCenterZh.cronCenter, 'zh');
-    expect(zh.body).toBe('项目文件夹需要重新确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。');
+    expect(zh.body).toBe('项目文件夹需要重新确认。请打开「编辑空间」，重新确认这个文件夹，然后再运行一次。');
   });
 });
 

@@ -159,6 +159,8 @@ export const workbenchTabsZh = {
         adoptFailed: '认领结果页失败：{error}',
         snapshotTitle: '保存的页面',
         snapshotNote: '这是 Neo 当时保存的页面，只能看，不能点或填写。',
+        pageOnSite: '{host} 的页面',
+        untitledPage: '没有标题的页面',
         snapshotTryOriginal: '仍尝试打开原网址',
       },
       // N-FIX-FIX-BROWSER-SECRETREF-HARDEN（FB-578）：secretRef 接管停靠的聊天卡（继续 / 已回收）。
@@ -371,6 +373,8 @@ export const workbenchTabsEn: typeof workbenchTabsZh = {
         adoptFailed: 'Could not attach to the kept page: {error}',
         snapshotTitle: 'Saved page',
         snapshotNote: 'This is a saved copy of the page. You can look at it, but you cannot click or fill it in.',
+        pageOnSite: 'Page on {host}',
+        untitledPage: 'Untitled page',
         snapshotTryOriginal: 'Try the original address',
       },
       // N-FIX-FIX-BROWSER-SECRETREF-HARDEN (FB-578): chat card for a takeover-parked

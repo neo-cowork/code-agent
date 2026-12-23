@@ -1,3 +1,4 @@
+import { runCopy } from '../../i18n/demoRun';
 // ============================================================================
 // describeApproval - 审批卡标题 / 图标 / 问句 / 后果行的唯一解析点
 //
@@ -8,6 +9,7 @@
 // ============================================================================
 
 import React from 'react';
+import { commandEffects } from '@shared/security/commandEffects';
 import { AlarmClock, Bot, CalendarDays, ClipboardList, FilePenLine, FileSpreadsheet, Globe, HardDrive, Image, Settings2, Shield, Terminal } from 'lucide-react';
 import { getProposeProjectMemoryPreviewMessages } from '@shared/i18n/proposeProjectMemoryPreview';
 import { redactCredentialText } from '@shared/security/secretPatterns';
@@ -15,16 +17,17 @@ import type { Translations } from '../../hooks/useI18n';
 import type { Language } from '../../i18n';
 import type { PermissionRequest } from './types';
 import { formatFilePath, getPermissionConfig, getPermissionTitle, type ApprovalPathContext } from './utils';
-import { actionObjectQuestion, permissionConsequence, permissionSummary } from './permissionPresentation';
+import { actionObjectQuestion, isHighRiskCommandRequest, permissionConsequence, permissionSummary } from './permissionPresentation';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
 import { describeExcelWorkbookApproval, isExcelWorkbookApproval } from './excelApprovalPresentation';
+import { describeSessionTaskApproval } from './sessionTaskApprovalPresentation';
 import { describeSelfWakeApproval } from './selfWakeApprovalPresentation';
 import { describeImageReadApproval, hasImageReadSubject, imageReadBatchEntries } from './imageReadApprovalPresentation';
 import { describeLocalConnectorApproval } from './localConnectorApprovalPresentation';
-import { describeSessionTaskApproval, isSessionTaskApproval } from './taskApprovalPresentation';
+import { describeSessionTaskApproval as describeFallbackSessionTaskApproval, isSessionTaskApproval } from './taskApprovalPresentation';
 import { SELF_WAKE_TOOL_NAMES } from '../../utils/selfWakeCopy';
 import { useSessionStore } from '../../stores/sessionStore';
 
@@ -38,6 +41,7 @@ type ApprovalKind =
   | 'folder_access'
   | 'web_open'
   | 'web_action'
+  | 'demo_send'
   | 'web_upload'
   | 'web_clipboard'
   | 'memory_draft'
@@ -56,6 +60,7 @@ type BrowserFormSubmit = { site: string; method: string; crossOrigin: boolean } 
 
 interface ApprovalDescription {
   kind: ApprovalKind;
+  taskRows?: Array<{ label: string; value: string }>;
   title: string;
   question: string;
   consequence: string | undefined;
@@ -90,6 +95,46 @@ const WINDOW_TAB_CONTROL_ACTIONS = new Set([
   'close_window', 'nav_back', 'nav_forward', 'refresh', 'switchTab', 'switch_tab', 'newTab', 'new_tab', 'close_tab', 'closeTab',
 ]);
 
+function shellWarning(request: PermissionRequest, t: Translations, consequence?: string) {
+  const p = t.decisionCard.permission;
+  const command = request.details.command ?? '';
+  const copy = p.commandEffects;
+  const download = /\b(?:curl|wget)(?=[\s"';&|)]|$)[^|]*\|\s*(?:bash|sh|zsh)\b/u.test(command);
+  const flags = new Set(request.details.commandSecurityFlags);
+  const warnings = new Set<string>();
+  // Network effects are independent of both the risk tier and output redirection.
+  if (/\b(?:curl|wget|scp|rsync)(?=[\s"';&|)]|$)/u.test(command)) warnings.add(p.commandTransfer);
+  if (flags.has('pipe_to_shell') || download) warnings.add(copy.download);
+  if (consequence && consequence !== p.consequenceHighRiskCommand) warnings.add(consequence);
+  // A specific deletion warning does not exhaust the effects of a compound command.
+  if (!isHighRiskCommandRequest(request)) return [...warnings].join(' ') || undefined;
+  if (flags.has('git_force_push') || /\bgit\s+push\b[^;&|\n]*\s(?:-f|--force(?:-with-lease)?)(?:[=\s]|$)/u.test(command)) warnings.add(copy.forcePush);
+  if (flags.has('git_hard_reset')) warnings.add(copy.reset);
+  if (flags.has('chmod_777') || flags.has('sudo_chmod')) warnings.add(copy.permissions);
+  if (flags.has('kill_all') || flags.has('killall')) warnings.add(copy.stop);
+  if (flags.has('system_shutdown')) warnings.add(copy.shutdown);
+  if (flags.has('shadow_access')) warnings.add(copy.credentials);
+  if (flags.has('fork_bomb')) warnings.add(copy.overload);
+  if (flags.has('disk_overwrite') || flags.has('format_disk') || flags.has('dd_to_device') || flags.has('disk_wipe')) warnings.add(copy.disk);
+  for (const effect of commandEffects(command)) {
+    if (effect === 'push' && warnings.has(copy.forcePush)) continue;
+    if (effect === 'redirect') {
+      const target = /^[^'"\x60<>;&|\n]+>\s*(\/[\p{L}\p{N}._/-]+)\s*$/u.exec(command)?.[1];
+      if (target === '/dev/null') {
+        if (!warnings.size) warnings.add(copy.unknown);
+        warnings.add(copy.discard);
+        continue;
+      }
+      if (target) {
+        warnings.add(copy.overwrite.replace('{target}', () => redactCredentialText(target)));
+        continue;
+      }
+    }
+    warnings.add(copy[effect]);
+  }
+  return [...warnings].join(' ') || copy.unknown;
+}
+
 function isShellRequest(request: PermissionRequest): boolean {
   if (request.type === 'dangerous_command') return true;
   if (request.type !== 'command') return false;
@@ -114,13 +159,12 @@ function readObjectLabel(request: PermissionRequest, t: Translations): string | 
   return resolveReadObjectLabel({ toolName: request.tool, labels: t.receiptPresentation.humanToolLabels });
 }
 
-function classify(request: PermissionRequest, t: Translations): ApprovalKind {
+function classify(request: PermissionRequest, t: Translations): Exclude<ApprovalKind, 'session_task'> {
   const tool = request.tool.trim();
   if (tool === 'ProposeProjectMemory') return 'memory_draft';
   const lower = tool.toLowerCase();
   if (lower === 'image_analyze' && request.type === 'network' && hasImageReadSubject(request.details)) return 'image_read';
   if (lower === 'set_role_proactivity') return 'role_setting';
-  if (isSessionTaskApproval(request)) return 'session_task';
   if (lower === 'spawn_agent' || lower === 'agentspawn') return 'subtask';
   // 自唤醒按权限档推断成 file_write，但没有文件目标：用专卡说清何时回来，不借通用卡的逐参数预览。
   if (SELF_WAKE_TOOL_NAMES.has(tool)) return 'self_wake';
@@ -129,6 +173,7 @@ function classify(request: PermissionRequest, t: Translations): ApprovalKind {
   if (/^browser(?:$|[_.])/u.test(lower)) {
     const action = String(request.details.action ?? '');
     if (action === 'write_clipboard') return 'web_clipboard';
+    if (request.details.demoSend) return 'demo_send';
     if (lower === 'browser_action.upload_file' && uploadFileName(request)) return 'web_upload';
     return request.details.url && (!action || WEB_OPEN_ACTIONS.has(action)) ? 'web_open' : 'web_action';
   }
@@ -235,6 +280,7 @@ function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactEle
       return getPermissionConfig('directory_access').icon as React.ReactElement;
     case 'web_open':
     case 'web_action':
+    case 'demo_send':
     case 'web_upload':
     case 'web_clipboard':
       return React.createElement(Globe, { size: 20 });
@@ -319,6 +365,19 @@ function describeKind(
   language: Language,
   pathContext?: ApprovalPathContext,
 ): Omit<ApprovalDescription, 'dedicatedBrowserCard'> {
+  const task = describeSessionTaskApproval(request, language);
+  if (task) return { kind: 'session_task', ...task, consequence: undefined, icon: iconFor('session_task', request) };
+  if (isSessionTaskApproval(request)) {
+    const sessionState = useSessionStore.getState?.();
+    return {
+      kind: 'session_task',
+      ...describeFallbackSessionTaskApproval(request, t, {
+        todos: sessionState?.todos,
+        sessionTasks: sessionState?.sessionTasks,
+      }),
+      icon: iconFor('session_task', request),
+    };
+  }
   const kind = classify(request, t);
   const p = t.decisionCard.permission;
   const icon = iconFor(kind, request);
@@ -335,6 +394,7 @@ function describeKind(
     case 'file_edit':
     case 'file_delete':
     case 'network': {
+      const consequence = permissionConsequence(request, t, language, pathContext);
       const title = kind === 'shell' || kind === 'network'
         ? getPermissionTitle(request.type, p)
         : p[FILE_TITLE_KEY[kind]];
@@ -346,7 +406,7 @@ function describeKind(
         question: connector
           ? (connector.access === 'read' ? p.connectorRead : p.connectorWrite).replace('{connector}', connectorName)
           : permissionSummary(request, t, language),
-        consequence: permissionConsequence(request, t, language, pathContext),
+        consequence: kind === 'shell' ? shellWarning(request, t, consequence) : consequence,
         icon,
       };
     }
@@ -372,6 +432,10 @@ function describeKind(
       const question = formSubmit?.site ? copy.formSubmitQuestion.replace('{site}', formSubmit.site)
         : formSubmit ? copy.formSubmitUnknownQuestion : p.questionWebAction;
       return { kind, title: p.titleWebAction, question, consequence: p.consequenceWebAction, icon, formSubmit };
+    }
+    case 'demo_send': {
+      const copy = runCopy(language);
+      return { kind, title: copy.title, question: copy.destination + ' ' + request.details.demoSend?.host, consequence: '', icon };
     }
     case 'web_upload': {
       const file = uploadFileName(request) ?? '';
@@ -417,17 +481,6 @@ function describeKind(
     }
     case 'local_connector':
       return { kind, ...describeLocalConnectorApproval(request, language), icon };
-    case 'session_task': {
-      const sessionState = useSessionStore.getState?.();
-      return {
-        kind,
-        ...describeSessionTaskApproval(request, t, {
-          todos: sessionState?.todos,
-          sessionTasks: sessionState?.sessionTasks,
-        }),
-        icon,
-      };
-    }
     case 'read_generic': {
       const label = readObjectLabel(request, t) ?? '';
       return {

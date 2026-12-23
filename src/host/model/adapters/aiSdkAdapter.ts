@@ -645,6 +645,7 @@ async function runInferenceViaAiSdk(
     resolveModelInfo(config.provider, config.model),
   );
   const streaming = typeof onStream === 'function' && effectiveOptions?.forceNonStreaming !== true;
+  options?.onToolDispatch?.(config.provider, config.model, req.supportsTool, replayMessages);
   const effectiveToolsPresent = tools.length > 0 && req.supportsTool;
   assertNativeRequestCapabilities(
     replayMessages,

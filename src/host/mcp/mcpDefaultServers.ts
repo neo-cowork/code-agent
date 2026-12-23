@@ -375,6 +375,18 @@ function normalizeCloudMcpServerUrl(id: string, name: string, url: string | unde
 // ----------------------------------------------------------------------------
 
 /**
+ * Setup runs again in the same process (the first chat in the app does it), and `addServer` starts every entry
+ * as "disconnected". Keep what is shown for a connection that is still open, or a working connector looks dead.
+ */
+function registerServer(client: MCPClient, config: MCPServerConfig): void {
+  const before = client.getServerState(config.name);
+  client.addServer(config);
+  if (before?.status !== 'connected' || !client.isConnected(config.name)) return;
+  const { status, toolCount, resourceCount } = before;
+  Object.assign(client.getServerState(config.name) ?? {}, { status, toolCount, resourceCount });
+}
+
+/**
  * 初始化 MCP 客户端
  *
  * 配置来源优先级（同名后者覆盖前者）：
@@ -400,7 +412,7 @@ export async function initMCPClient(
     for (const cloudConfig of cloudMCPServers) {
       const internalConfig = convertCloudConfigToInternal(cloudConfig);
       internalConfig.scope = 'cloud';
-      client.addServer(internalConfig);
+      registerServer(client, internalConfig);
     }
   } else if (configuredCloudMCPServers.length > 0) {
     logger.warn('Cloud MCP servers blocked by control-plane policy', {
@@ -412,7 +424,7 @@ export async function initMCPClient(
     const defaultServers = getDefaultMCPServers();
     for (const config of defaultServers) {
       config.scope = 'builtin';
-      client.addServer(config);
+      registerServer(client, config);
     }
   }
 
@@ -422,7 +434,7 @@ export async function initMCPClient(
   const registeredNames = new Set(client.getServerStates().map((s) => s.config.name));
   for (const config of pickEnabledComputerUseServers(getDefaultMCPServers(), registeredNames)) {
     config.scope = 'builtin';
-    client.addServer(config);
+    registerServer(client, config);
     logger.info(`Registered installed computer-use server: ${config.name}`);
   }
 
@@ -432,7 +444,7 @@ export async function initMCPClient(
     if (fileConfigs.length > 0) {
       logger.info(`Loading ${fileConfigs.length} MCP servers from .mcp.json config files`);
       for (const config of fileConfigs) {
-        client.addServer(config);
+        registerServer(client, config);
       }
     }
   } catch (error) {
@@ -442,7 +454,7 @@ export async function initMCPClient(
   // 添加自定义配置（运行时来源，优先级最高）
   if (customConfigs) {
     for (const config of customConfigs) {
-      client.addServer({ ...config, scope: 'runtime' });
+      registerServer(client, { ...config, scope: 'runtime' });
     }
   }
 

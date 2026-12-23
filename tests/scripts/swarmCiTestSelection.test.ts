@@ -7,7 +7,7 @@ const repoRoot = resolve(import.meta.dirname, '../..');
 const testsRoot = resolve(repoRoot, 'tests');
 const workflowsRoot = resolve(repoRoot, '.github/workflows');
 
-type WorkflowStep = { run?: string };
+type WorkflowStep = { name?: string; run?: string };
 type WorkflowJob = {
   'timeout-minutes'?: number;
   strategy?: { 'fail-fast'?: boolean; matrix?: { shard?: number[] } };
@@ -86,7 +86,8 @@ describe('pre-merge Vitest selection', () => {
     expect(linux?.if).toBeUndefined();
     expect(linux?.steps?.some((step) => step.run?.includes('apt-get install -y bubblewrap'))).toBe(true);
     const steps = linux?.steps ?? [];
-    const dependencyIndex = steps.findIndex((step) => step.run === 'npm ci --ignore-scripts');
+    const dependencyIndex = steps.findIndex((step) => step.name === 'Install dependencies');
+    expect(steps[dependencyIndex]?.run).toContain('npm ci --ignore-scripts');
     const nodeIndex = steps.findIndex((step) => step.run?.includes('/usr/local/bin/node'));
     expect(dependencyIndex).toBeGreaterThan(-1);
     expect(nodeIndex).toBeGreaterThan(dependencyIndex);

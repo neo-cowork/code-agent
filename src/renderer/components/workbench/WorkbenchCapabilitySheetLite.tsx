@@ -1,12 +1,15 @@
 import React from 'react';
 import { AlertTriangle, CheckCircle2, Plug, Sparkles, Wrench } from 'lucide-react';
 import type { BlockedCapabilityReason } from '@shared/contract/turnTimeline';
+import { MCP_SIGN_IN_REQUIRED_ERROR_PREFIX } from '@shared/ipc/schemas/mcp';
 import type { WorkbenchHistoryItem } from '../../hooks/useWorkbenchCapabilities';
 import { Modal } from '../primitives/Modal';
 import { Button } from '../primitives/Button';
 import { useI18n } from '../../hooks/useI18n';
 import { getRegisteredServiceName } from '../../utils/getRegisteredServiceName';
 import { getConnectorDeniedRecovery } from '../../utils/connectorDeniedRecovery';
+import { describeWpsSignInError } from '../../utils/describeWpsSignInError';
+import { nameConnectorActions } from '../../utils/nameConnectorActions';
 import { WorkbenchPill, type WorkbenchPillTone } from './WorkbenchPrimitives';
 import {
   formatWorkbenchHistoryActionSummary,
@@ -156,7 +159,7 @@ function renderCapabilityMeta(capability: WorkbenchCapabilityRegistryItem, t: Tr
     <div className="space-y-1 text-[11px] text-zinc-400">
       <div>{capability.enabled ? sheet.enabled : sheet.disabled}</div>
       <div className="leading-relaxed">{getMcpTrustSummary(capability, t.settings.mcp.trustSummary)}</div>
-      {capability.error && (
+      {capability.error && !capability.error.startsWith(MCP_SIGN_IN_REQUIRED_ERROR_PREFIX) && (
         <div className="leading-relaxed text-zinc-300">{capability.error}</div>
       )}
       {renderCapabilityAssessment(capability, sheet)}
@@ -210,7 +213,9 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
   const lifecycleRows = getLifecycleRows(capability, sheet);
   const quickActions = getWorkbenchCapabilityQuickActions(capability, { includeUnselected: true });
   const feedback = getWorkbenchCapabilityQuickActionFeedback(capability, completedAction, quickActionOrigin);
-  const actionSummary = historyItem ? formatWorkbenchHistoryActionSummary(historyItem.topActions, { maxActions: 3 }) : null;
+  const actionSummary = historyItem
+    ? formatWorkbenchHistoryActionSummary(nameConnectorActions(capability.id, historyItem.topActions, t), { maxActions: 3 })
+    : null;
   const effectiveBlockedReason = blockedReason || getWorkbenchCapabilityBlockedState(capability) || null;
 
   return (
@@ -307,7 +312,7 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
                 </div>
               )}
               {actionError && (
-                <div role="alert" className="text-[11px] text-badge-danger">{actionError}</div>
+                <div role="alert" className="text-[11px] text-badge-danger">{describeWpsSignInError(actionError, t)}</div>
               )}
               {feedback && !actionError && (
                 <div className={`text-[11px] ${feedback.tone === 'success' ? 'text-badge-success' : 'text-badge-info'}`}>

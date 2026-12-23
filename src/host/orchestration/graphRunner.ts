@@ -28,6 +28,8 @@ export class StaleGraphAttemptError extends Error {
 
 export interface GraphRunnerDependencies {
   scheduler: GraphSchedulerPort;
+  /** Optional external readiness notification. No task or executor is allocated while parked. */
+  readinessChange?: () => Promise<void> | undefined;
   executors: GraphExecutorRegistryPort;
   emit?: GraphEventSink;
   persistCheckpoint?: (checkpoint: GraphCheckpoint) => void | Promise<void>;
@@ -116,13 +118,20 @@ export class GraphRunner {
       await this.assertCurrentAttempt();
       this.launchReadyNodes();
 
+      const change = this.cancelRequested ? undefined : this.deps.readinessChange?.();
       if (this.active.size > 0) {
-        await Promise.race([...this.active.values()].map((entry) => entry.promise));
+        const pending = [...this.active.values()].map((entry) => entry.promise);
+        if (change) pending.push(change);
+        await Promise.race(pending);
         continue;
       }
 
       const snapshot = this.deps.scheduler.snapshot();
       const nextStatus = this.aggregateStatus(snapshot);
+      if (nextStatus === 'running' && change) {
+        await change;
+        continue;
+      }
       if (nextStatus === 'running') {
         throw new Error(`Graph ${spec.graphId} is deadlocked with no ready or running nodes`);
       }

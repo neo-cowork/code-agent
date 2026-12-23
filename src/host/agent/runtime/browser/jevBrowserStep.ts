@@ -45,12 +45,12 @@ import {
   type JevPageAssertion,
 } from './jevBrowserAssertions';
 import { formResultOutput, JevFormLedger, liveFormFields } from './jevBrowserFormLedger';
+import type { JevCommitEvidence } from '../../../services/infra/browser/jevSessionCommands';
 import {
   createManagedJevBrowserHost,
   isBlockedSystemUrl,
   isStaleTargetRefError,
   type JevBrowserHost,
-  type JevCommitEvidence,
 } from './jevBrowserHost';
 
 const BROWSER_JEV_SOFT_STEP_LIMIT = 20;

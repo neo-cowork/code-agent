@@ -436,6 +436,7 @@ function withMissingMcpServers(
       resourceCount: server.resourceCount,
       error: server.error,
       description: getMcpCatalogDescription(server.config.name),
+      configuredAuth: server.config.auth,
       authMode: server.authMode,
       hasOAuthTokens: server.hasOAuthTokens,
     });

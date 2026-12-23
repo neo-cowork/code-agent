@@ -384,8 +384,8 @@ describe('CronJobList / CronExecutionList 项目文件夹信任失败原因', ()
     {
       label: 'not_trusted',
       error: cronFailureSourceText(new ProjectSourceTrustError('not_trusted', '/Users/someone/work/notes-proj')),
-      zh: '项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。',
-      en: 'Project folder “notes-proj” is not trusted. Confirm it in project settings.',
+      zh: '项目文件夹“notes-proj”尚未获得信任，请在「编辑空间」中确认。',
+      en: 'Project folder “notes-proj” is not trusted. Confirm it in “Edit space”.',
     },
     {
       label: 'legacy identity_changed',
