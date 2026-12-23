@@ -13,7 +13,7 @@ import { getAgentsMdDir } from '../config/configPaths';
 import { parseLoopOwnerStamp, resolveLoopOwnerLiveness } from '../loop/loopOwnership';
 import { createLogger } from '../services/infra/logger';
 import { ProjectRepository } from '../services/core/repositories/ProjectRepository';
-import { ProjectService } from '../services/project/projectService';
+import { readProjectWorkspaceScope } from '../services/project/projectWorkspaceScope';
 import { isLegacyBackgroundAuthorityScope, resolveBackgroundWorkspaceAuthority } from '../runtime/workspaceAuthority';
 import { isNativeRecoveryDescriptor } from '../runtime/nativeRecoveryHost';
 import { getRoleDir, isSafeRoleId } from '../services/roleAssets/roleAssetPaths';
@@ -113,7 +113,7 @@ export function inspectWakeRejoin(db: Database, payload: ToolApprovalPayload, me
       // Maintenance runs before the singleton repositories are ready.
       const version = isLegacyBackgroundAuthorityScope(scope)
         ? resolveBackgroundWorkspaceAuthority({ workspace: scope.primaryRoot })?.version
-        : new ProjectService(() => new ProjectRepository(db)).getWorkspaceScope(scope.projectId)?.version;
+        : readProjectWorkspaceScope(new ProjectRepository(db), scope.projectId)?.version;
       if (!version || version !== scope.version) return null;
     }
     if (messages.flatMap(m => m.toolCalls ?? []).filter(call => call.id === toolCallId).length !== 1) return null;
