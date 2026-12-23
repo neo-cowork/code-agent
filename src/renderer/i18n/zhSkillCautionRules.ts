@@ -44,6 +44,7 @@ export const zhSkillCautionRules: { rules: Record<string, string>; embeddedSecre
     // —— validateCommand 内直接 push 的字面量 ——
     env_access: '读取疑似密钥的环境变量（如 API Key），值可能被记进技能或发送出去',
     egress_private_host: '向内网地址、本机回环或云元数据地址发起网络请求（访问公开服务不需要这么做）',
+    egress_loopback_readonly: '向本机回环端口（localhost / 127.0.0.1）发起只读 HTTP 探测（仍需确认）',
     egress_unresolvable_target: '网络请求的目标地址无法从命令文本确认，去向不明',
     // —— Windows 规则包（shellRules/windowsRules.ts）——
     win_root_delete: '删除 Windows 的保护位置（盘根、用户主目录、系统目录）',

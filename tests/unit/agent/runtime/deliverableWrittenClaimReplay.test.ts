@@ -37,8 +37,8 @@ const samples = JSON.parse(
 ) as Sample[];
 
 const root = path.join(os.tmpdir(), `rest2-replay-${process.pid}-${Date.now()}`);
-const outDir = path.join(root, 'rr105out');
 const wsDir = path.join(root, 'workspace');
+const outDir = path.join(wsDir, 'rr105out');
 
 beforeEach(() => {
   mkdirSync(outDir, { recursive: true });

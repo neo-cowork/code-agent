@@ -167,6 +167,19 @@ export interface TelemetryTimelineEvent {
 // Turn Record (core)
 // ----------------------------------------------------------------------------
 
+/**
+ * 遥测轮来源标记：显式区分真实用户输入（'user'）与非用户来源
+ * （'delegation' / 'delegated_task' / 'background_task' / 'wake' / 'meta'），
+ * 防止后台任务或唤醒指令在回填时被误判为可见用户消息（NEO-087）。
+ */
+export type TelemetryTurnSource =
+  | 'user'
+  | 'delegation'
+  | 'delegated_task'
+  | 'background_task'
+  | 'wake'
+  | 'meta';
+
 export interface TelemetryTurn {
   id: string;
   sessionId: string;
@@ -222,10 +235,10 @@ export interface TelemetryTurn {
   turnType: 'user' | 'iteration'; // 'user' = triggered by user message; 'iteration' = agentic loop step
   parentTurnId?: string; // set on 'iteration' turns, points to the parent 'user' turn id
   /**
-   * ADR-072 Q5/K1C：轮来源标记。委托触发的目标会话轮记 'delegation'，其余轮
-   * 不设（落库 NULL）。上传行原样输出；评分分母不剔（委托轮是普通会话普通轮）。
+   * 轮来源标记：真实用户轮记 'user'，跨会话委托记 'delegation'，后台/委派/唤醒/元轮记对应非用户来源。
+   * 仅未传参的底层直调（如旧单测）留 undefined（落库 NULL）。
    */
-  turnSource?: 'delegation';
+  turnSource?: TelemetryTurnSource;
 }
 
 // ----------------------------------------------------------------------------
@@ -429,7 +442,7 @@ export interface TelemetryRendererBundleAttempt {
 // ----------------------------------------------------------------------------
 
 export interface TelemetryAdapter {
-  onTurnStart(turnId: string, turnNumber: number, userPrompt: string, parentTurnId?: string, turnSource?: 'delegation'): void;
+  onTurnStart(turnId: string, turnNumber: number, userPrompt: string, parentTurnId?: string, turnSource?: TelemetryTurnSource): void;
   onModelCall(turnId: string, call: TelemetryModelCall): void;
   onToolCallStart(turnId: string, toolCallId: string, name: string, args: unknown, index: number, parallel: boolean): void;
   onToolCallEnd(turnId: string, toolCallId: string, success: boolean, error: string | undefined, durationMs: number, output: string | undefined, metadata?: Record<string, unknown>): void;

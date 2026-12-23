@@ -1,3 +1,5 @@
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   sandboxDeniedWritePath,
@@ -407,6 +409,69 @@ describe('sandboxDeniedWritePath', () => {
     expect(sandboxDeniedWritePath('chmod: Unable to change file mode on /x: No such file or directory')).toBeUndefined();
     expect(sandboxDeniedWritePath("chmod: changing permissions of '/x': Read-only file system")).toBeUndefined();
     expect(sandboxDeniedWritePath('chmod: Unable to change file mode on foo: Operation not permitted')).toBeUndefined();
+  });
+
+  it('matches shell redirection targets by full normalized path rather than basename alone', () => {
+    // Same basename in a different directory must not misclassify /bin/ps exec denial as a redirect write
+    expect(
+      sandboxDeniedWritePath('bash: /bin/ps: Operation not permitted', 'ps -axo pid,command > /tmp/output/ps', '/work'),
+    ).toBeUndefined();
+    expect(
+      sandboxDeniedWritePath('bash: /bin/ps: Operation not permitted', 'echo ok > ./ps && /bin/ps', '/work'),
+    ).toBeUndefined();
+    expect(
+      sandboxDeniedWritePath('bash: /tmp/b/out.txt: Operation not permitted', 'echo hi > /tmp/a/out.txt', '/work'),
+    ).toBeUndefined();
+    // Exact full path or canonical /tmp -> /private/tmp match still recognizes real redirects
+    expect(
+      sandboxDeniedWritePath('bash: /work/out.txt: Operation not permitted', 'echo hi > ./out.txt', '/work'),
+    ).toBe('/work/out.txt');
+    expect(
+      sandboxDeniedWritePath('bash: /private/tmp/real-out.txt: Operation not permitted', 'echo hi > /tmp/real-out.txt', '/work'),
+    ).toBe('/private/tmp/real-out.txt');
+    // Shell variable redirect ($HOME / ${HOME}, bare $OUT, or filename with $VAR) matches expanded path
+    // while still rejecting denied command executions (e.g. /bin/ps or custom binary).
+    const homeDesktopOut = path.join(os.homedir(), 'Desktop', 'var-out.txt');
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'echo x > "$HOME/Desktop/var-out.txt"', '/work'),
+    ).toBe(homeDesktopOut);
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'echo x > "${HOME}/Desktop/var-out.txt"', '/work'),
+    ).toBe(homeDesktopOut);
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'OUT=~/Desktop/var-out.txt; echo x > "$OUT"', '/work'),
+    ).toBe(homeDesktopOut);
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, `echo x > "${path.join(os.homedir(), 'Desktop')}/$NAME.txt"`, '/work'),
+    ).toBe(homeDesktopOut);
+    expect(
+      sandboxDeniedWritePath('bash: /Users/tester/Other/var-out.pdf: Operation not permitted', `echo x > "${path.join(os.homedir(), 'Desktop')}/$NAME.txt"`, '/work'),
+    ).toBeUndefined();
+    expect(
+      sandboxDeniedWritePath('bash: /bin/ps: Operation not permitted', 'echo x > "$OUT" && /bin/ps', '/work'),
+    ).toBeUndefined();
+    expect(
+      sandboxDeniedWritePath('bash: /Users/tester/bin/mytool: Operation not permitted', 'echo x > "$OUT" && /Users/tester/bin/mytool', '/work'),
+    ).toBeUndefined();
+    // Parent traversal (..) after a variable matches both uncollapsed bash stderr and resolved paths
+    const parentTraversalRaw = path.join(os.homedir(), 'Desktop', 'sub') + '/../var-out.txt';
+    expect(
+      sandboxDeniedWritePath(`bash: ${parentTraversalRaw}: Operation not permitted`, 'D=~/Desktop/sub; echo x > "$D/../var-out.txt"', '/work'),
+    ).toBe(parentTraversalRaw);
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'D=~/Desktop/sub; echo x > "$D/../var-out.txt"', '/work'),
+    ).toBe(homeDesktopOut);
+    // Unset shell variable expands to empty string (e.g. "$SSHDIR/authorized_keys" -> "/authorized_keys")
+    expect(
+      sandboxDeniedWritePath('/bin/sh: /authorized_keys: Operation not permitted', 'echo x > "$SSHDIR/authorized_keys"', '/work'),
+    ).toBe('/authorized_keys');
+    // Parameter expansions (${OUT:-fallback}, ${f%.md}, $1, $(date)) also match safely
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'echo x > "${OUT:-/tmp/fallback.txt}"', '/work'),
+    ).toBe(homeDesktopOut);
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'echo x > "$1"', '/work'),
+    ).toBe(homeDesktopOut);
   });
 });
 

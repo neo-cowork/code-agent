@@ -153,3 +153,11 @@ function textOutsideKatex(container: HTMLElement): string {
   clone.querySelectorAll('.katex').forEach(node => node.remove());
   return clone.textContent ?? '';
 }
+
+it('keeps half-open clip ranges intact beside an actual file link', async () => {
+  const content = '已生成 [teaser.mp4](!open:teaser.mp4)，截取 [1,4) 秒。\n\n原件保留。';
+  const { container } = render(<MessageContent content={content} isUser={false} />);
+  await waitForMarkdown(container);
+  expect(container.textContent).toContain('[1,4) 秒');
+  expect(container.textContent).not.toContain('streamdown:');
+});

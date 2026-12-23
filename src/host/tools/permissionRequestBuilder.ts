@@ -12,6 +12,7 @@ import { aggregateEditArgsText } from '../../shared/utils/editToolArgs';
 import type { ValidationResult } from '../security';
 import { isRunPathInsideWorkspace, type RunContext } from '../runtime/runContext';
 import { resolveWorkspacePath } from '../runtime/workspaceScope';
+import { resolveHtmlValidationPath } from '../permissions/folderGrant';
 import { connectorWritePermissionRequest } from './connectorTokenWrite';
 import { eventReplyPermissionRequest } from './eventReplySession';
 import { buildTerminalApprovalPreview } from './modules/terminal/terminalApprovalPreview';
@@ -196,6 +197,32 @@ export function buildPermissionRequest(
           reason: `调用 MCP 服务器 ${params.server}`,
         },
       };
+
+    case 'validate_html_in_app': {
+      const workspaceRoot = context.runContext?.workspaceScope?.primaryRoot ?? context.runtimeWorkspace;
+      const resolvedHtml = resolveHtmlValidationPath(params.htmlPath, context.executionCwd, workspaceRoot);
+      const htmlPath = resolvedHtml.canonicalPath ?? (resolvedHtml.candidatePath || undefined);
+      const stepCount = Array.isArray(params.steps) ? params.steps.length : 0;
+      const targetName = htmlPath ? nodePath.basename(htmlPath) : 'HTML';
+      return {
+        type: 'command',
+        tool: tool.name,
+        details: {
+          ...params,
+          ...(htmlPath ? { htmlPath, path: htmlPath } : {}),
+          action: 'validate_html_in_app',
+          stepCount,
+          ...sourceAttribution(htmlPath),
+        },
+        reason: `Validate ${targetName} in the isolated in-app preview (${stepCount} interaction steps).`,
+        boundary: {
+          id: !htmlPath
+            ? 'file.project_read'
+            : (resolvedHtml.inWorkspace ? 'file.project_read' : 'file.external_read'),
+          reason: 'Read-only HTML load and interaction verification inside the isolated in-app preview.',
+        },
+      };
+    }
 
     default: {
       // 连接器写回与 http_request 令牌写共用 connector.external_write 边界（构造见 connectorTokenWrite.ts）。

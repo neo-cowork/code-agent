@@ -37,6 +37,7 @@ interface Props {
   items: TurnArtifactOwnershipItem[];
   mediaContext?: SessionMediaContext;
   fileChangesByPath?: ReadonlyMap<string, FileChange>;
+  allowPublish?: boolean;
 }
 
 const DeliverableDiffDetail: React.FC<{ change: FileChange }> = ({ change }) => {
@@ -114,7 +115,7 @@ function pickIcon(ext: string): React.ReactNode {
   return <File className={`${cls} text-zinc-500`} />;
 }
 
-export const FileArtifactCard: React.FC<Props> = ({ items, mediaContext, fileChangesByPath }) => {
+export const FileArtifactCard: React.FC<Props> = ({ items, mediaContext, fileChangesByPath, allowPublish = true }) => {
   const { t, language } = useI18n();
   const [expandedMedia, setExpandedMedia] = useState<SessionMediaAsset | null>(null);
   const openFilePreview = useAppStore((state) => state.openPreview);
@@ -221,6 +222,7 @@ export const FileArtifactCard: React.FC<Props> = ({ items, mediaContext, fileCha
       <DeliverableCardList
         cards={deliverableCards}
         className=""
+        allowPublish={allowPublish}
         renderCardDetail={(card) => {
           const path = card.openTarget.kind === 'file-preview' ? card.openTarget.path : undefined;
           const change = path ? fileChangesByPath?.get(path) : undefined;
