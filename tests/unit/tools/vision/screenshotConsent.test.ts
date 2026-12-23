@@ -137,6 +137,22 @@ describe('built-in screenshot delivery', () => {
     expect(h.wire).not.toHaveBeenCalled();
   });
 
+  it('redacts credentials read from the screenshot before publishing the report', () => {
+    const marker = 'fixture'.repeat(5);
+    const report = screenshotTaskReport({
+      success: true,
+      toolCallId: 'call-1',
+      metadata: {
+        scope: 'window',
+        approvedRecipient: { provider: first.provider, model: first.model, origin: 'https://first.test' },
+        analysis: `Weekly review\nAuthorization: Bearer ${marker}`,
+      },
+    });
+    expect(report).toContain('Weekly review');
+    expect(report).toContain('REDACTED');
+    expect(report).not.toContain(marker);
+  });
+
   it('preserves long analysis output without silent truncation', () => {
     const longText = 'A'.repeat(1600) + 'TAIL_MARKER';
     const report = screenshotTaskReport({

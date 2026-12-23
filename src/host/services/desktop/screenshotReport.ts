@@ -1,6 +1,7 @@
 import type { ToolResult } from '../../../shared/contract';
 import { screenshotDisclosure, type ScreenshotScope } from '../../../shared/i18n/screenshotDisclosure';
 import { getHostUiLocale } from '../../config/hostUiLocale';
+import { redactSecrets } from '../../security/secretRedaction';
 
 interface RecipientRecord {
   provider?: string;
@@ -36,7 +37,7 @@ export function screenshotTaskReport(result: ToolResult): string {
   const scopeLabel = copy.scopes[resolveScope(meta)];
   if (!result.success && meta?.captureFailure === 'window_unverified') return copy.unverified;
   const approved = formatRecipient(meta?.approvedRecipient as RecipientRecord | undefined);
-  const analysis = typeof meta?.analysis === 'string' ? meta.analysis.trim() : '';
+  const analysis = typeof meta?.analysis === 'string' ? redactSecrets(meta.analysis.trim()) : '';
   if (result.success && approved && analysis) {
     return copy.sent(scopeLabel, approved, analysis);
   }
