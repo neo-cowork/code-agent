@@ -729,7 +729,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
           ? runMaxModeInference(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, engineOptions, inferWithPlan)
           : inferWithPlan(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, inferenceAbortController.signal, engineOptions));
         // Record attempts before the model checkpoint and before admission/steering can discard them.
-        ctx.runtime.goalMode?.recordToolAttempts(result.toolCalls ?? []);
+        if (result.toolCalls?.length) ctx.runtime.goalMode?.recordToolAttempts(result.toolCalls);
         return result;
       });
       roundSucceeded = true;
