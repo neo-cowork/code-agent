@@ -1,4 +1,5 @@
-import type { RunHandle } from './runContext';
+import { cancelOwnedRun } from './cancelOwnedRun';
+import type { RunRegistry } from './runRegistry';
 import type { RunEnvelope } from '../../shared/contract/durableRun';
 import { createLogger } from '../services/infra/logger';
 
@@ -9,7 +10,7 @@ const logger = createLogger('ParentRunTerminalSettlement');
  * foreground helpers only: background children keep running and report when done (owner rule 11-10).
  * A CANCELLED parent (user Stop / explicit cancel) stops everything.
  */
-export async function settleParentRunTerminal(envelope: RunEnvelope, getHandle: (runId: string) => RunHandle | undefined): Promise<void> {
+export async function settleParentRunTerminal(envelope: RunEnvelope, registry: Pick<RunRegistry, 'get' | 'backgroundRunOwner'>): Promise<void> {
   if (envelope.status !== 'failed' && envelope.status !== 'cancelled') return;
   const stopEverything = envelope.status === 'cancelled';
   try {
@@ -19,7 +20,8 @@ export async function settleParentRunTerminal(envelope: RunEnvelope, getHandle: 
     for (const child of envelope.childRuns ?? []) {
       if (child.status !== 'running' && child.status !== 'waiting' && child.status !== 'paused') continue;
       if (!stopEverything && child.relation === 'agent' && guard.isDetachedWork(child.childRunId)) continue;
-      await getHandle(child.childRunId)?.cancel();
+      const handle = registry.get(child.childRunId);
+      if (handle) await cancelOwnedRun(handle, registry.backgroundRunOwner);
     }
     const scope = { sessionId: envelope.sessionId, runId: envelope.runId };
     if (stopEverything) {
