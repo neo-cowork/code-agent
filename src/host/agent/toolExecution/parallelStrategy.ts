@@ -1,3 +1,4 @@
+import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
 // ============================================================================
 // Order-preserving tool segments. A call joins the current segment only when
 // it conflicts with none of the calls already there. A barrier closes the
@@ -132,4 +133,54 @@ export async function executeOrderedSegments<R>(
   }
   for (const entry of deferred) results[entry.index] = options.deferredResult(entry);
   return results;
+}
+
+// Reserve in submission order, before asynchronous hooks. Only the post-hook
+// access set may make a reservation runnable. Never scan past a blocked head.
+export class NestedToolQueue {
+  private readonly running = new Set<readonly ResolvedToolAccess[]>();
+  private readonly waiting: Array<{
+    accesses?: readonly ResolvedToolAccess[];
+    resolve: (allowed: boolean) => void;
+  }> = [];
+  private closed = false;
+
+  reserve() {
+    let resolve!: (allowed: boolean) => void;
+    const admitted = new Promise<boolean>(done => { resolve = done; });
+    const slot: (typeof this.waiting)[number] = { resolve };
+    this.waiting.push(slot);
+    return {
+      enter: (call: ToolCall, workspace: string, cwd: string) => {
+        slot.accesses = isBarrierToolCall(call) ? [UNKNOWN_READWRITE]
+          : resolveToolCallAccesses(call, { workspace, cwd });
+        this.drain();
+        return admitted;
+      },
+      release: () => {
+        if (slot.accesses) this.running.delete(slot.accesses);
+        this.drain();
+      },
+    };
+  }
+
+  close(): void {
+    this.closed = true;
+    for (const slot of this.waiting.splice(0)) slot.resolve(false);
+  }
+
+  private drain(): void {
+    while (!this.closed && this.waiting.length && this.running.size < SCRIPT_RUNTIME.PROGRAMMATIC_CONCURRENCY) {
+      const next = this.waiting[0];
+      const accesses = next.accesses;
+      if (!accesses) return;
+      for (const active of this.running) {
+        if ([...active, ...accesses].some(a => a.kind !== 'read' || a.domain.type === 'unknown')
+            || segmentAccessesConflict(active, accesses)) return;
+      }
+      this.waiting.shift();
+      this.running.add(accesses);
+      next.resolve(true);
+    }
+  }
 }

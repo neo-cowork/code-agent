@@ -171,7 +171,7 @@ export class AgentOrchestrator {
     this.toolExecutor = new ToolExecutor({
       forcePermissionHandler: config.forcePermissionHandler,
       requestPermission: config.forcePermissionHandler
-        ? (request) => this.permissions.requestPermission({ ...request, forceConfirm: true, forceConfirmBoundaryOnly: false })
+        ? (request, signal) => this.permissions.requestPermission({ ...request, forceConfirm: true, forceConfirmBoundaryOnly: false }, signal)
         : this.permissions.requestPermission.bind(this.permissions),
       workingDirectory: this.workingDirectory,
       ledgerOrigin: 'desktop',
