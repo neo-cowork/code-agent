@@ -272,3 +272,4 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 - 2026-12-21 / N-PTC-00 / 修正响应后的程序化工具诊断。npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮，自验通过，快照零差异。四个入口的本地供应商请求体也与改前逐项一致。
 - 2026-12-22 / N-PTC-01 / npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮，自验通过。逐份比较请求体，仅有跨日日期和星期差异。其余变化为派生哈希和宿主 manifest 中的关闭态计划摘要，保留原语料。8 种入口同构建三态 HTTP 请求字节一致。
 - 2026-12-20 / N-FIX-VISION-BUILTIN-ANALYSIS-NO-PROVIDER-DISCLOSURE / Re-recorded 8 sessions and 17 turns. Kept the existing dated fixtures. Direct and delegated screenshot scope are exercised separately in contextAssembly.screenshotVisionContext.test.ts.
+- 2026-12-23 / N-VISION-PREFLIGHT-OUTPUT-CAP / 在同一隔离目录分别用改前和改后的源码重录 8 条会话 17 轮，两次自验通过，生成文件逐字节相同。现有语料不触发图片预处理，上限由 visionPreflight.test.ts 等五处请求测试覆盖。
