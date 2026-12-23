@@ -85,7 +85,7 @@ export async function applyBrowserKeepClaimGate(input: BrowserKeepClaimGateInput
   if (managed.length === 0) {
     // A desktop-only run stays out of this gate even when the conversation previously used Browser.
     if (desktop.length > 0) return skip('desktop_control_only');
-    if (current.some(({ tool }) => tool === 'browser_action')) return skip('no_managed_browser_in_current_run');
+    if (current.some(({ tool, engine }) => tool === 'browser_action' && engine === 'relay')) return skip('no_managed_browser_in_current_run');
     if (!(input.recentUserMessages ?? []).some((text) => KEEP_INTENT_RE.test(text))) return { action: 'none', content };
     if (relayedDesktop.length > 0 && claimsNameOnlyDesktop(claims, relayedDesktop, earlierManaged)) {
       return skip('named_relayed_desktop_window');
@@ -219,7 +219,7 @@ function targetPattern(value: unknown): string | undefined {
   return `${/^\w/.test(name) ? '(?<!\\w)' : ''}${escaped}${/\w$/.test(name) ? '(?!\\w)' : ''}`;
 }
 
-const WINDOW_REFERENCE = /\b(?:browser\s+(?:window|page|tab)|window|page|tab|browser)\b|窗口|结果页|页面|标签页|浏览器/giu;
+const WINDOW_REFERENCE = /\b(?:browser\s+(?:window|page|tab)|window(?!\s+list\b)|page|tab|browser)\b|窗口(?!列表)|结果页|页面|标签页|浏览器/giu;
 // Parse only modifiers of the single window noun. A new subject or verb between
 // the recorded name and the noun (e.g. "Notes I left the") breaks attribution.
 function isWindowModifier(text: string): boolean {
@@ -227,33 +227,42 @@ function isWindowModifier(text: string): boolean {
     .replace(/^["”’'」』](?!s\b)\s*/u, '')
     .replace(/^(?:app(?:lication)?\b|应用(?:程序)?|應用(?:程式)?|软件|軟體)\s*/iu, '')
     .replace(/^(?:['’]s\b|(?:[里裡上]面?|中|内|內)?的)\s*/iu, '')
-    .replace(/^[这這那]一?[个個扇]?\s*/u, '');
+    .replace(/^[这這那]一?[个個扇]?\s*/u, '')
+    .replace(/^(?:main\b|current\b|主|当前的?|目前的?|當前的?)\s*/iu, '');
   return /^(?:Chromium|(?:Google )?Chrome|Safari|Firefox|(?:Microsoft )?Edge)?$/iu.test(modifier);
 }
 
-const POSTPOSED_SUBJECT_GAP = /^(?:\s+(?:in|of|belonging to)\s+(?:the\s+)?["'“‘「『]?|\s*(?:(?:titled|named|called)\s+|(?:名为|标题为)\s*)?['"“‘「『]\s*)$/iu;
+const POSTPOSED_SUBJECT_GAP = /^(?:\s*[（(]\s*["'“‘「『]?|\s+(?:in|of|belonging to)\s+(?:the\s+)?["'“‘「『]?|\s*(?:(?:titled|named|called)\s+|(?:名为|标题为)\s*)?['"“‘「『]\s*)$/iu;
 
-function namesDesktopSubject(clause: string, desktopNames: string[]): boolean {
+function namesDesktopSubject(clause: string, subject: string): boolean {
   const refs = [...clause.matchAll(WINDOW_REFERENCE)];
   if (refs.length !== 1) return false;
   const [{ 0: ref, index }] = refs;
   const before = clause.slice(0, index);
   const after = clause.slice(index + ref.length);
-  return desktopNames.some((name) => (
-    [...before.matchAll(new RegExp(name, 'giu'))].some((match) => isWindowModifier(before.slice(match.index + match[0].length)))
-    || [...after.matchAll(new RegExp(name, 'giu'))].some((match) => POSTPOSED_SUBJECT_GAP.test(after.slice(0, match.index)))
-  ));
+  const left = before.lastIndexOf(subject);
+  const right = after.indexOf(subject);
+  return (left >= 0 && isWindowModifier(before.slice(left + subject.length)))
+    || (right >= 0 && POSTPOSED_SUBJECT_GAP.test(after.slice(0, right)));
 }
 
 function claimsNameOnlyDesktop(claims: string[], desktop: RecordedCall[], managed: RecordedCall[]): boolean {
   const desktopTargets = desktop.flatMap(desktopNames).map(targetPattern).filter((name) => name !== undefined);
   const managedTargets = managed.flatMap(managedPageNames).map(targetPattern).filter((name) => name !== undefined);
-  return claims.every((sentence) => {
+  // Protect whole recorded names before clause splitting, including punctuation
+  // inside titles. Only the matching copy is normalized, never the reply.
+  const targets = [...new Set(desktopTargets)].sort((a, b) => b.length - a.length);
+  if (!targets.length) return false;
+  const target = new RegExp(targets.join('|'), 'giu');
+  return claims.every((raw) => {
+    const sentence = raw.replace(/(\*{1,3}|`{1,3}|_{1,3})(.+?)\1/gu, '$2');
     if (/(?:\bNeo['’]s|\bNeo-owned)\s+(?:browser|page|tab|window)|Neo\s*(?:的|托管的?)\s*(?:浏览器|页面|窗口|标签页)/i.test(sentence)
-      || managedTargets.some((name) => new RegExp(name, 'iu').test(sentence))) return false;
+      || managedTargets.some((name) => new RegExp(name, 'iu').test(raw + '\n' + sentence))) return false;
     // A mention in another clause does not identify the subject of an open-window claim.
-    const clauses = sentence.split(/[,，]|\b(?:and|but|while|whereas|then)\b|并且|但是|而且/iu);
+    const subject = '\u0000';
+    if (sentence.includes(subject)) return false;
+    const clauses = sentence.replace(target, subject).split(/[,，—]|\b(?:and|but|while|whereas|then)\b|并且|但是|而且/iu);
     const claimClauses = clauses.filter((clause) => KEEP_CLAIM_RE.test(clause) && !DENIAL_RE.test(clause));
-    return claimClauses.length > 0 && claimClauses.every((clause) => namesDesktopSubject(clause, desktopTargets));
+    return claimClauses.length > 0 && claimClauses.every((clause) => namesDesktopSubject(clause, subject));
   });
 }

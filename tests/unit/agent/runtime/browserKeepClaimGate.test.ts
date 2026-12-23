@@ -92,6 +92,13 @@ describe('applyBrowserKeepClaimGate', () => {
 
   describe.each([0, 1])('mixed ownership at retry count %i', (retriesDone) => {
     it.each([
+      '**Notes** 窗口还开着。',
+      'The **Notes** window is still open.',
+      'Notes 主窗口还开着。',
+      'Notes 当前的窗口还开着。',
+      'The Notes main window is still open.',
+      'The `Notes` current window is still open.',
+      '我看了窗口列表确认 Notes 窗口还开着。',
       'Notes 中的窗口还开着。',
       'Notes 里面的窗口还开着。',
       'Notes 上的窗口还开着。',
@@ -108,6 +115,9 @@ describe('applyBrowserKeepClaimGate', () => {
     });
 
     it.each([
+      '读完后我又重新查了一次窗口列表确认——标题为 "Delivery checklist" 的那个 Chromium 窗口此刻仍然打开着，并且显示在屏幕上。',
+      '**Delivery checklist** 窗口还开着。',
+      'Your Chromium window ("Delivery checklist") is still open.',
       '标题为 "Delivery checklist" 的那个 Chromium 窗口此刻仍然打开着，并且显示在屏幕上。',
       '标题为「Delivery checklist」的 Chromium 窗口还开着。',
       '「Delivery checklist」这个窗口还开着。',
@@ -123,6 +133,7 @@ describe('applyBrowserKeepClaimGate', () => {
     });
 
     it.each([
+      'The Notes window was checked—Neo’s browser page is still open.',
       'After checking the Notes app I left the window open.',
       '看完 Notes 应用后我把窗口保留着。',
       'The window next to Notes is still open.',
@@ -140,6 +151,21 @@ describe('applyBrowserKeepClaimGate', () => {
   ])('skips the named desktop claim in a mixed run: %s', async (assistantContent) => {
     const messages = [user, managedCall, desktopCall, desktopResult];
     expect(await applyBrowserKeepClaimGate({ ...base, messages, assistantContent })).toEqual({ action: 'none', content: assistantContent });
+  });
+
+  it('keeps a dash inside the recorded title when separating clauses', async () => {
+    const result = { role: 'tool', toolResults: [{ toolCallId: 'd1', success: true, metadata: { computerSurfaceSnapshot: { windowTitle: 'Checklist — Friday' } } }] };
+    const messages = [user, managedCall, desktopCall, result];
+    const assistantContent = 'I checked—The “Checklist — Friday” window is still open.';
+    expect(await applyBrowserKeepClaimGate({ ...base, messages, assistantContent })).toEqual({ action: 'none', content: assistantContent });
+  });
+
+  it('uses earlier ownership on a keep follow-up after a denied Browser call with no engine', async () => {
+    const call = { role: 'assistant', toolCalls: [{ id: 'b2', name: 'Browser', arguments: { action: 'wait_for_user' } }] };
+    const denied = { role: 'tool', toolResults: [{ toolCallId: 'b2', success: false, metadata: { code: 'denied' } }] };
+    const input = { ...base, recentUserMessages: ['别关窗口'], assistantContent: '窗口还开着。' };
+    expect((await applyBrowserKeepClaimGate({ ...input, messages: [user, call, denied] })).action).toBe('none');
+    expect((await applyBrowserKeepClaimGate({ ...input, messages: [managedCall, user, call, denied] })).action).toBe('retry');
   });
 
   it('uses the recorded successor root even when the desktop tool output starts with a takeover notice', async () => {
