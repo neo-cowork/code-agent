@@ -359,19 +359,27 @@ const CLOSERS: Record<string, string> = {
   '「': '」', '『': '』', '【': '】', '(': ')', '（': '）', '[': ']',
 };
 
+// Counted from the end: an unanchored /\.+$/ rescans a long run per start.
+function trailingCount(text: string, char: string): number {
+  let count = 0;
+  while (text[text.length - 1 - count] === char) count++;
+  return count;
+}
+
 function valueBoundary(source: string, match: RegExpMatchArray) {
   const tokenStart = match.index ?? 0;
   const raw = match[0];
   const after = source.slice(tokenStart + raw.length);
-  let text = raw.replace(/\.+$/, '');
+  let text = raw.slice(0, raw.length - trailingCount(raw, '.'));
   // Markdown may close either side of a sentence mark. Strip only paired
   // underscores, retaining a literal underscore on either side of a cut.
   const lead = /^_+/.exec(text)?.[0].length ?? 0;
-  const trail = lead ? /_+$/.exec(text)?.[0].length ?? 0 : 0;
+  const trail = lead ? trailingCount(text, '_') : 0;
   const outside = lead ? /^[。，、；：！？,;:!?…\p{Pe}]+(_+)/u.exec(after)?.[1].length ?? 0 : 0;
   const emphasis = Math.min(lead, outside || trail);
   const start = tokenStart + emphasis;
-  text = text.slice(emphasis, text.length - (outside ? 0 : emphasis)).replace(/\.+$/, '');
+  text = text.slice(emphasis, text.length - (outside ? 0 : emphasis));
+  text = text.slice(0, text.length - trailingCount(text, '.'));
   const end = start + text.length;
   const quoted = after.length > 0 && CLOSERS[source[tokenStart - 1]] === after[0];
   return {
@@ -459,20 +467,24 @@ function isKeyBody(text: string): boolean {
 // separator ("sk-proj" + "-Ab1") or does not read as a name, number or hash.
 const HYPHENATED_WORD_PATTERN = /^([a-z]+-)([A-Z]?[a-z]+|[A-Z]+)$/;
 const SHORT_WORD_PROBE = 'abcdefghij';
-const CLASS_NAME_PATTERN = /^(?:[A-Z][a-z]+|[A-Z]?\d{1,2}(?!\d))+$/;
 const HASH_PATTERN = /^(?=.*\d)(?=.*[a-f])[\da-f-]+$/;
+// GradientBoostingClassifier, EfficientNetB7ForImageClassification, DistilBERTFor...
+const CLASS_NAME_PATTERN = /^(?:[A-Z][a-z]+|[A-Z]?\d{1,2}(?!\d))+$|^(?:[A-Z]+[a-z]+)+$/;
+// efficientnetb7; InternVL2Chat, Mixtral8x7BInstruct (with a word or acronym in it); Invoice202612
+const MIXED_NAME_PATTERN = /^(?:[a-z]|\d{1,2}(?!\d))+$|^(?=.*(?:[A-Z][a-z]{3}|[A-Z]{4}))(?:[A-Z][a-z]*|\d{1,2}(?!\d)(?:[a-z](?![a-z]))?)+$|^[A-Za-z]+\d+$/;
 
 function readsAsProse(word: string, right: string): boolean {
   if (/^[-_][A-Za-z0-9]/.test(right)) return false;
   return right.split(/[./+]/).every(part => {
-    if (CLASS_NAME_PATTERN.test(part)) return true;
     // One key has one alphabet: a hex tail continues "abcde" but not "learn".
     if (HASH_PATTERN.test(part)) return /[g-z]/i.test(word);
-    if (isKeyBody(part)) return false;
-    // Digits between mixed-case letters ("oB7GcQhf"), or a long mixed run.
-    if (part.length >= LONG_RUN_LENGTH) return !/[A-Za-z]\d|\d[A-Za-z]/.test(part);
-    return part.length < MIN_SUBSTRING_LENGTH
-      || !(/[A-Za-z]\d+[A-Za-z]/.test(part) && /[a-z]/.test(part) && /[A-Z]/.test(part));
+    if (CLASS_NAME_PATTERN.test(part)) return true;
+    const runs = part.split(/[-_]/);
+    if (runs.some(run => run.length >= LONG_RUN_LENGTH)) return false;
+    // Digits scattered through a run ("oB7GcQhf") are key material; so is a
+    // long dashed value with such runs, whatever each one looks like.
+    const mixed = runs.filter(run => run.length >= MIN_SUBSTRING_LENGTH && /\d/.test(run) && /[A-Za-z]/.test(run));
+    return !mixed.length || (part.length < LONG_RUN_LENGTH && mixed.every(run => MIXED_NAME_PATTERN.test(run)));
   });
 }
 

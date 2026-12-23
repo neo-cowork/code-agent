@@ -334,6 +334,12 @@ describe('guardOutboundText', () => {
     '用 sk-learn 跑了 2026-W49 的 src/train.py，导出 weekly-reconciliation-report-2026.csv',
     '用 sk-learn 的 RandomForestClassifier 和 sklearn.ensemble.GradientBoostingClassifier',
     '推荐用 sk-learn、EfficientNetB7 建模',
+    '推荐用 sk-learn、InternVL2Chat 建模',
+    '推荐用 sk-learn、ChatGLM3Base、Qwen25VL、GPT4oMini、YOLOv8nSeg、Mixtral8x7BInstruct 建模',
+    '推荐用 sk-learn、efficientnetb7、mobilenetv3large 建模',
+    '推荐用 sk-learn、DistilBERTForSequenceClassification 建模',
+    '推荐用 sk-learn、paraphrase-multilingual-MiniLM-L12-v2、DeepSeek-R1-Distill-Qwen-32B 建模',
+    '用 sk-learn 核对 Invoice202612.xlsx 和 backup20261222.csv',
     '推荐用 sk-learn、word2vec、LightGBM、gpt-4o、YOLOv8n 和 all-MiniLM-L6-v2',
     `推荐用 sk-learn 建模，代码在提交 ${commitHash}`,
     `sk-learn 示例见 https://example.com/commit/${commitHash}`,
@@ -355,6 +361,8 @@ describe('guardOutboundText', () => {
       ['sk-test', 'Synth2026Key0009X7Q'],
       ['sk-test', 'a'.repeat(40)],
       ['sk-test', dashedBody],
+      ['sk-test', 'Audit2026Key9'],
+      ['sk-test', 'A'.repeat(40)],
       ['sk-pro', `j-${'TestSynth'.repeat(5)}`],
       // A hex tail can belong to a hex head, unlike to "sk-learn".
       ['sk-abcde', hexBody],
@@ -451,7 +459,10 @@ describe('guardOutboundText', () => {
   });
 
   it('scans long runs of token punctuation and letters in linear time', () => {
-    for (const text of ['/'.repeat(50_000), '-'.repeat(50_000), 'a'.repeat(50_000)]) {
+    for (const text of [
+      '/'.repeat(50_000), '-'.repeat(50_000), 'a'.repeat(50_000),
+      `${'.'.repeat(50_000)}a`, `a${'.'.repeat(50_000)}a`, `_a${'_'.repeat(50_000)}b`,
+    ]) {
       expect(guardOutboundText(text)).toEqual({ text, redacted: false });
     }
   }, 3_000);
