@@ -491,7 +491,7 @@ export const TaskWorkspaceOverview: React.FC = () => {
 
   const openPreview = (item: (typeof workspacePreviewItems)[number]) => {
     if (item.file?.path) {
-      openFilePreview(item.file.path);
+      openFilePreview(item.file.path, { artifactSessionId: currentSessionId ?? undefined });
       return;
     }
     const content = item.content?.html
