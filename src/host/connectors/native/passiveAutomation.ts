@@ -3,6 +3,8 @@ import { createShellPassiveBridge } from '../../permissions/envAssist/probes/she
 import type { PassiveBridge, ProbeResult } from '../../permissions/envAssist/probes/types';
 import { resolveShellBridgeClientFromEnv } from '../../permissions/envAssist/shellBridge/client';
 
+import { isAutomationWaitOverridden } from '../../services/infra/devFaultLoader';
+
 // The shell hands bridge credentials over once per process; build the passive bridge once (null = no desktop shell).
 let passiveBridge: PassiveBridge | null | undefined;
 
@@ -12,7 +14,11 @@ export function resetPassiveAutomationBridge(): void {
 
 export async function readPassiveAutomationStatus(targetBundleId: string): Promise<ProbeResult['status']> {
   if (process.platform !== 'darwin') return 'unavailable';
-  passiveBridge ??= ((client) => (client ? createShellPassiveBridge(client) : null))(resolveShellBridgeClientFromEnv());
+  if (passiveBridge === undefined) {
+    const client = resolveShellBridgeClientFromEnv();
+    passiveBridge = client ? createShellPassiveBridge(client) : null;
+  }
+  if (!passiveBridge) return isAutomationWaitOverridden(targetBundleId) ? 'undecided' : 'unavailable';
   const { status } = await automationProbe(passiveBridge, targetBundleId)();
   return status;
 }

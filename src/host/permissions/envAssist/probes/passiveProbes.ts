@@ -1,3 +1,4 @@
+import { isAutomationWaitOverridden } from '../../../services/infra/devFaultLoader';
 import { createLogger } from '../../../services/infra/logger';
 import type { PassiveBridge, ProbeResult, ReadOnlyProbe } from './types';
 
@@ -62,7 +63,7 @@ export async function calendarAccess(bridge: PassiveBridge | null): Promise<Cale
 }
 
 export function automationProbe(bridge: PassiveBridge | null, targetBundleId: string): ReadOnlyProbe {
-  return passiveProbe('automation', bridge, async (native) => {
+  const probe = passiveProbe('automation', bridge, async (native) => {
     const code = await native.AEDeterminePermissionToAutomateTarget(targetBundleId, false);
     switch (code) {
       case 0: return { status: 'granted' };
@@ -72,4 +73,5 @@ export function automationProbe(bridge: PassiveBridge | null, targetBundleId: st
       default: throw new Error('probe_invalid_native_code');
     }
   });
+  return async () => isAutomationWaitOverridden(targetBundleId) ? { status: 'undecided' } : probe();
 }

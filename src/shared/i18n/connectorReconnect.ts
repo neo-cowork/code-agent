@@ -75,6 +75,11 @@ const SPECIFIC_STATUS_COPY: Partial<Record<NativeConnectorDetailCode, SpecificCo
     zh: '此连接器只能在 Mac 上使用。',
     remedy: 'platform',
   },
+  awaiting_permission: {
+    en: 'Waiting for you to allow access. Answer the macOS dialog, then ask again.',
+    zh: '正在等你允许访问。请在 macOS 弹出的窗口中允许访问，然后再问一次。',
+    remedy: 'retry',
+  },
   timeout: {
     en: 'The app did not respond in time. Make sure it is open and not blocked by a dialog, then try again.',
     zh: '应用没有及时响应。请确认应用已打开且没有被弹窗挡住，然后重试。',

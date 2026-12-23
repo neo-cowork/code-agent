@@ -96,7 +96,7 @@ export function classifyEnvBlocker(input: {
     blocker = 'perm_calendars';
     target = 'calendar';
     pane = 'calendars';
-  } else if (AUTOMATION_TARGETS[input.toolName] && (result.code ?? metadata.code) === 'not_authorized') {
+  } else if (AUTOMATION_TARGETS[input.toolName] && ['not_authorized', 'awaiting_permission'].includes(String(result.code ?? metadata.code))) {
     blocker = 'perm_automation';
     target = AUTOMATION_TARGETS[input.toolName];
     pane = 'automation';

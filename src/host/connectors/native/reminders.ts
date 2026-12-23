@@ -6,14 +6,14 @@ import { AUTOMATION_BUNDLE_IDS } from '../../../shared/constants/envAssist';
 import { getHostConnectorCopy } from '../../../shared/i18n/hostConnectorCopy';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../base';
-import { appleScriptFailureLogDetail, isAppleScriptFailure, probeFailureDetailCode } from './appleScriptFailure';
+import { appleScriptFailureLogDetail, AwaitingAutomationPermission, isAppleScriptFailure, probeFailureDetailCode } from './appleScriptFailure';
 import { createLogger } from '../../services/infra/logger';
 import { readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
 import {
   buildAppleScriptDateVar,
   escapeAppleScriptString,
   parseAppleScriptDate,
-  runAppleScript,
+  runAppleScript as runAppleScriptForTarget,
   sharedAppleScriptHandlers,
 } from './osascript';
 
@@ -86,7 +86,9 @@ async function syncRemindersPassiveAuthorization(): Promise<void> {
   }
   if (status === 'granted') {
     remindersGrantUnconfirmed = false;
-    if (remindersProbeDetailCode === 'automation_not_authorized') {
+    if (remindersProbeDetailCode === 'awaiting_permission') {
+      markRemindersReadReady();
+    } else if (remindersProbeDetailCode === 'automation_not_authorized') {
       clearRemindersReadinessState();
     }
   }
@@ -107,6 +109,15 @@ function markRemindersReadFailed(error: unknown): void {
   remindersProbeDetailCode = probeFailureDetailCode(error, 'Reminders');
   remindersProbeErrorCode = remindersProbeDetailCode === 'automation_not_authorized' ? 'not_authorized' : undefined;
   logger.warn('Reminders access failed', { detail: appleScriptFailureLogDetail(error) });
+}
+
+async function runAppleScript(lines: string[]): Promise<string> {
+  try {
+    return await runAppleScriptForTarget(lines, { permissionTarget: AUTOMATION_BUNDLE_IDS.reminders });
+  } catch (error) {
+    if (error instanceof AwaitingAutomationPermission) markRemindersReadFailed(error);
+    throw error;
+  }
 }
 
 async function readWithPermissionStatus<T>(read: () => Promise<T>): Promise<T> {
@@ -178,7 +189,7 @@ async function listReminderLists(): Promise<string[]> {
     'end repeat',
     'return my joinLines(outputLines)',
     'end tell',
-  ], { permissionTarget: AUTOMATION_BUNDLE_IDS.reminders });
+  ]);
 
   return output
     .split('\n')

@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { isDevSlotRuntime } from '../core/configServiceInternal';
 import { createLogger } from './logger';
 import type { ConnectorLike, DevFaultHooks, FaultContext } from '../../../shared/devFaultHooks';
+import { AUTOMATION_BUNDLE_IDS } from '../../../shared/constants/envAssist';
 
 const logger = createLogger('DevPackage');
 const MODULE_FILE = 'dev-fault-inject.cjs';
@@ -71,6 +72,21 @@ export function devFaultWrapConnector<T extends ConnectorLike>(connector: T): T 
 
 export function isAutomationDenialOverridden(connectorId: string): boolean {
   return load()?.isAutomationDenied?.(connectorId, context()) ?? false;
+}
+
+function automationConnectorId(target: string): string | undefined {
+  if (target === AUTOMATION_BUNDLE_IDS.mail) return 'mail';
+  if (target === AUTOMATION_BUNDLE_IDS.reminders) return 'reminders';
+}
+
+export function isAutomationWaitOverridden(target: string): boolean {
+  const id = automationConnectorId(target);
+  return id ? load()?.isAutomationPending?.(id, context()) ?? false : false;
+}
+
+export function devAutomationWaitCommand(target: string, timeoutMs: number): [string, string[]] | undefined {
+  const id = automationConnectorId(target);
+  return id ? load()?.automationWaitCommand?.(id, timeoutMs, context()) : undefined;
 }
 
 export function devFaultOverrideCurrentUser<T>(user: T | null): T | null {

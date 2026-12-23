@@ -255,6 +255,12 @@ async function executeRemindersCreate(
       detail: appleScriptFailureLogDetail(error),
     });
 
+    if (described.code === 'awaiting_permission') {
+      const waiting = describeAppleScriptFailure('Reminders', error, { timeoutContext: 'write' });
+      const failure = `${waiting.message} Nothing was created. ${NO_BASH_NO_RETRY_GUIDANCE}`;
+      return buildRemindersCreateFailureResult(failure, args, ctx, described.code);
+    }
+
     let items: CreatedReminder[];
     try {
       const listResult = await connector.execute('list_reminders', {

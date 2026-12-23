@@ -1,0 +1,168 @@
+// Hermetic protocol: real tool handlers and native connectors, with the process and passive shell boundaries stubbed.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Connector } from '../../../src/host/connectors/base';
+import type { ToolContext, ToolModule } from '../../../src/host/protocol/tools';
+import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS, APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS, MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS, MAIL_WRITE_TOTAL_BUDGET_MS } from '../../../src/shared/constants/envAssist';
+import { MAIL_APP_SYNC } from '../../../src/shared/constants/mailbox';
+
+const mock = vi.hoisted(() => ({
+  probe: vi.fn<(target: string, ask: false) => Promise<number>>(),
+  launch: vi.fn<(cmd: string, args: string[], options: { timeout: number }) => Promise<{ stdout: string }>>(),
+  get: vi.fn<(name: string) => Connector | undefined>(),
+}));
+vi.mock('child_process', async (original) => ({
+  ...await original<typeof import('child_process')>(),
+  execFile: Object.assign(vi.fn(), { [Symbol.for('nodejs.util.promisify.custom')]: mock.launch }),
+}));
+vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', () => ({
+  resolveShellBridgeClientFromEnv: () => ({}),
+}));
+vi.mock('../../../src/host/permissions/envAssist/probes/shellPassiveBridge', () => ({
+  createShellPassiveBridge: () => ({ AEDeterminePermissionToAutomateTarget: mock.probe }),
+}));
+vi.mock('../../../src/host/connectors', () => ({ getConnectorRegistry: () => ({ get: mock.get }) }));
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({ getSettings: () => ({ ui: { language: 'en' } }) }),
+}));
+
+import { mailConnector, resetMailConnectorReadiness } from '../../../src/host/connectors/native/mail';
+import { remindersConnector, resetRemindersConnectorReadiness } from '../../../src/host/connectors/native/reminders';
+import { mailModule } from '../../../src/host/tools/modules/connectors/mail';
+import { mailDraftModule } from '../../../src/host/tools/modules/connectors/mailDraft';
+import { mailSendModule } from '../../../src/host/tools/modules/connectors/mailSend';
+import { remindersModule } from '../../../src/host/tools/modules/connectors/reminders';
+import { remindersCreateModule } from '../../../src/host/tools/modules/connectors/remindersCreate';
+import { remindersUpdateModule } from '../../../src/host/tools/modules/connectors/remindersUpdate';
+import { remindersDeleteModule } from '../../../src/host/tools/modules/connectors/remindersDelete';
+
+const mailWrite = { subject: 'Fixture draft', to: ['a@x.com'], content: 'Fixture body' };
+const mailbox = { mailbox: 'INBOX' };
+const reminder = { list: 'Fixture list', reminder_id: 'fixture-id', title: 'Fixture reminder' };
+const normalRead = 15_000;
+const cases = [
+  { connector: mailConnector, bundle: 'com.apple.mail', actions: {
+    list_accounts: [{}, normalRead], list_mailboxes: [{}, normalRead], list_messages: [mailbox, normalRead],
+    read_message: [{ ...mailbox, message_id: 1 }, normalRead], sync_before_read: [{}, MAIL_APP_SYNC.COMMAND_TIMEOUT_MS],
+    probe_access: [{}, normalRead], repair_permissions: [{}, normalRead],
+    draft_message: [mailWrite, MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS], send_message: [mailWrite, MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS],
+  } },
+  { connector: remindersConnector, bundle: 'com.apple.reminders', actions: {
+    list_lists: [{}, normalRead], list_reminders: [reminder, normalRead], get_reminder: [reminder, normalRead],
+    create_reminder: [reminder, normalRead], update_reminder: [reminder, normalRead], delete_reminder: [reminder, normalRead],
+    probe_access: [{}, normalRead], repair_permissions: [{}, normalRead],
+  } },
+] as const;
+
+let testTime = Date.UTC(2026, 0, 1);
+beforeEach(() => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  vi.useFakeTimers();
+  // Keep app-level cooldowns from one test out of the next test's clock.
+  testTime += 180_000;
+  vi.setSystemTime(testTime);
+  vi.resetAllMocks();
+  resetMailConnectorReadiness();
+  resetRemindersConnectorReadiness();
+  mock.get.mockImplementation((id) => cases.find((entry) => entry.connector.id === id)?.connector);
+  mock.probe.mockResolvedValue(-1744);
+});
+const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+afterEach(() => {
+  Object.defineProperty(process, 'platform', platform);
+  vi.useRealTimers();
+});
+
+for (const { connector, bundle, actions } of cases) {
+  describe(`① ${connector.id} action budgets`, () => {
+    it('lists every execute branch, including actions only used internally', () => {
+      const branches = [...connector.execute.toString().matchAll(/case\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
+      expect(branches.sort()).toEqual([...Object.keys(actions), 'get_status', 'disconnect', 'remove'].sort());
+    });
+
+    for (const [action, [payload, ordinary]] of Object.entries(actions)) {
+      it.each([-1744, -600, 0, -1743])('%s passive result for ' + action, async (probe) => {
+        mock.probe.mockResolvedValue(probe);
+        const stop = new Error('script boundary reached');
+        // Prevent a follow-up in the sync probe and avoid requiring app-specific output fixtures.
+        mock.launch.mockRejectedValue(stop);
+        const result = connector.execute(action, { ...payload });
+        if (action === 'sync_before_read') await expect(result).resolves.toMatchObject({ data: { ok: false } });
+        else await expect(result).rejects.toBe(stop);
+        expect(mock.probe).toHaveBeenCalledWith(bundle, false);
+        expect(mock.launch).toHaveBeenCalledExactlyOnceWith('osascript', expect.any(Array), {
+          timeout: probe === -1744 || probe === -600 ? APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS : ordinary,
+          maxBuffer: expect.any(Number),
+        });
+      });
+    }
+  });
+}
+
+function killAtBudget() {
+  mock.launch.mockImplementation((_cmd, _args, { timeout }) => new Promise((_, reject) => {
+    setTimeout(() => reject(Object.assign(new Error('Command failed: osascript'), { killed: true, signal: 'SIGTERM', stderr: '' })), timeout);
+  }));
+}
+
+async function run(module: ToolModule<Record<string, unknown>, string>, args: Record<string, unknown>) {
+  const handler = await module.createHandler();
+  return handler.execute(args, {
+    sessionId: 'fixture-session', workingDirectory: process.cwd(), workingDir: process.cwd(),
+    abortSignal: new AbortController().signal, logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
+  } as ToolContext, async () => ({ allow: true }));
+}
+
+const listMail = { action: 'list_messages', ...mailbox, limit: 3 };
+const wait = APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS;
+
+describe('③ tools stop after one permission wait', () => {
+  it.each(([
+    [mailModule, listMail, /data was not read/],
+    [remindersModule, { ...reminder, action: 'list_reminders' }, /data was not read/],
+    [remindersCreateModule, reminder, /Nothing was created/],
+    [remindersUpdateModule, reminder, /reminder was not changed/],
+    [remindersDeleteModule, reminder, /reminder was not deleted/],
+    [mailDraftModule, mailWrite, /draft was not created/],
+    [mailSendModule, mailWrite, /email was not sent/],
+  ] as const).map(([module, args, unchanged]) => ({ module, args, unchanged })))('$module.schema.name finishes under the tool limit without a second script', async ({ module, args, unchanged }) => {
+    killAtBudget();
+    const result = run(module, args);
+    const settled = vi.fn();
+    void result.then(settled);
+    await vi.advanceTimersByTimeAsync(wait);
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: false, code: 'awaiting_permission', error: expect.stringMatching(unchanged) }));
+    const failed = await result;
+    expect(failed.error).not.toMatch(/timeout|did not respond|超时/i);
+    if (module.schema.permissionLevel === 'write') expect(failed.error).toMatch(/Do not work around this by running osascript/);
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+    const connector = module.schema.name.startsWith('mail') ? mailConnector : remindersConnector;
+    expect(connector.getCachedStatus?.()).toMatchObject({ readiness: 'failed', detailCode: 'awaiting_permission' });
+    mock.probe.mockResolvedValue(0);
+    await expect(connector.getStatus()).resolves.toMatchObject({ readiness: 'ready', detailCode: 'ready' });
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('parallel Mail calls and a queued draft fail with the same reason; a later request gets a fresh budget', async () => {
+    killAtBudget();
+    const first = run(mailModule, listMail);
+    await vi.advanceTimersByTimeAsync(0);
+    const parallel = run(mailModule, { action: 'list_mailboxes' });
+    const draft = run(mailDraftModule, mailWrite);
+    const draftSettled = vi.fn();
+    void draft.then(draftSettled);
+    const queueExpiry = MAIL_WRITE_TOTAL_BUDGET_MS - MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS + 1;
+    await vi.advanceTimersByTimeAsync(queueExpiry);
+    expect(draftSettled).toHaveBeenCalledWith(expect.objectContaining({ code: 'awaiting_permission', error: expect.stringContaining('draft was not created') }));
+    await vi.advanceTimersByTimeAsync(wait - queueExpiry);
+    await expect(Promise.all([first, parallel])).resolves.toEqual([
+      expect.objectContaining({ code: 'awaiting_permission' }), expect.objectContaining({ code: 'awaiting_permission' }),
+    ]);
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS);
+    const another = run(mailModule, listMail);
+    await vi.advanceTimersByTimeAsync(wait);
+    await expect(another).resolves.toMatchObject({ code: 'awaiting_permission' });
+    expect(mock.launch).toHaveBeenCalledTimes(2);
+    expect(mock.launch.mock.lastCall?.[2].timeout).toBe(wait);
+  });
+});

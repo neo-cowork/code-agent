@@ -19,6 +19,7 @@ vi.mock('axios', () => ({
 }));
 
 import {
+  devAutomationWaitCommand,
   devFaultAfterListen,
   devFaultAtBoot,
 } from '../../../src/host/services/infra/devFaultLoader';
@@ -28,6 +29,9 @@ import { ConnectorRegistry } from '../../../src/host/connectors/registry';
 import type { Connector } from '../../../src/host/connectors/base';
 import { describeAppleScriptFailure } from '../../../src/host/connectors/native/osascript';
 import { registerEnvAssistHandlers } from '../../../src/host/ipc/envAssist.ipc';
+import { automationProbe } from '../../../src/host/permissions/envAssist/probes/passiveProbes';
+import type { PassiveBridge } from '../../../src/host/permissions/envAssist/probes/types';
+import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS, AUTOMATION_BUNDLE_IDS } from '../../../src/shared/constants/envAssist';
 import { publishEnvAssistToolNotice } from '../../../src/host/permissions/envAssist/toolNotice';
 import { ipcHost, type HandlerFn } from '../../../src/host/platform';
 import type { AgentEvent, Message } from '../../../src/shared/contract';
@@ -273,6 +277,32 @@ describe('connector_auth_invalid', () => {
     await expect(registry.get('calendar')!.execute('x', {})).resolves.toEqual({ data: [] });
     await registry.get('calendar')!.getStatus();
     expect(injectedLines()).toEqual([expect.stringContaining('unsupported:calendar')]);
+  });
+});
+
+describe('connector_auth_pending', () => {
+  it.each(['mail', 'reminders'] as const)('only simulates an unanswered %s dialog in a Dev data directory', async (id) => {
+    const read = vi.fn(async () => 0 as const);
+    const bridge = { AEDeterminePermissionToAutomateTarget: read } as unknown as PassiveBridge;
+    const bundle = AUTOMATION_BUNDLE_IDS[id];
+    const other = AUTOMATION_BUNDLE_IDS[id === 'mail' ? 'reminders' : 'mail'];
+    const probe = automationProbe(bridge, bundle);
+    const waitCommand = () => devAutomationWaitCommand(bundle, APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS);
+    useFault(`connector_auth_pending:${id}`, devDir);
+    await expect(probe()).resolves.toEqual({ status: 'undecided' });
+    expect(read).not.toHaveBeenCalled();
+    expect(waitCommand()).toEqual(['/bin/sleep', ['91']]);
+    expect(devAutomationWaitCommand(other, APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS)).toBeUndefined();
+    await expect(automationProbe(bridge, other)()).resolves.toEqual({ status: 'granted' });
+    expect(injectedLines()).toEqual([`dev_fault_inject connector_auth_pending ${id}`]);
+
+    useFault(`connector_auth_pending:${id}`, prodDir);
+    await expect(probe()).resolves.toEqual({ status: 'granted' });
+    expect(read).toHaveBeenCalledWith(bundle, false);
+    expect(waitCommand()).toBeUndefined();
+    useFault(undefined, devDir);
+    expect(waitCommand()).toBeUndefined();
+    await expect(probe()).resolves.toEqual({ status: 'granted' });
   });
 });
 

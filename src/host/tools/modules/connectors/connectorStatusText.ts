@@ -16,6 +16,7 @@ const DETAIL_CODE_GUIDANCE: Record<NativeConnectorDetailCode, string> = {
   ready: 'Access is allowed.',
   automation_not_authorized: 'macOS has not allowed Neo to control this app. The user can allow it in System Settings > Privacy & Security > Automation, then check again.',
   not_found: 'The app could not find the expected account, calendar or list.',
+  awaiting_permission: 'Neo is waiting for permission. Ask the user to answer the macOS dialog, then ask again.',
   timeout: 'The app did not respond in time. Ask the user to make sure the app is open and not blocked by a dialog, then try again.',
   read_failed: 'Reading from the app failed. Try again shortly.',
   probe_failed: 'The access check failed for an unknown reason. Try again shortly.',

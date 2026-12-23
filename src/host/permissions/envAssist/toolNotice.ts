@@ -63,7 +63,8 @@ export async function publishEnvAssistToolNotice(input: {
     }
     : classifyEnvBlocker({ ...input, runId: input.runId, cuaPermissions, allowGrantedCuaFallback: input.allowGrantedCuaFallback });
   if (!notice) return null;
-  const parkedToolCallId = input.parkedToolCallId ?? await input.prepareParkedToolCallId?.(notice);
+  const awaitingAutomation = notice.class === 'perm_automation' && input.result.metadata?.code === 'awaiting_permission';
+  const parkedToolCallId = awaitingAutomation ? undefined : input.parkedToolCallId ?? await input.prepareParkedToolCallId?.(notice);
   if (parkedToolCallId) notice.parkedToolCallId = parkedToolCallId;
   // Diagnostics remain in the connector's host log. Neither events nor model input get the raw error.
   const needsSettingsPane = Boolean(notice.action?.payload && 'pane' in notice.action.payload);
@@ -74,6 +75,14 @@ export async function publishEnvAssistToolNotice(input: {
   else if (notice.action?.payload && 'pane' in notice.action.payload
     && (notice.action.payload.pane === 'automation' || notice.action.payload.pane === 'calendars') && await canRequestEnvGrant()) {
     notice.action.kind = 'request_grant';
+  }
+  if (awaitingAutomation) {
+    // The tool already explains what was not done and how to answer the dialog. Keep that safe
+    // text and the structured code for the reply, stored receipt, and timeline row.
+    input.result.metadata = { ...input.result.metadata, envAssist: notice };
+    if (input.modelResult) input.modelResult.metadata = { ...input.modelResult.metadata, envAssist: notice };
+    await publishEnvAssistNotice(notice, input.onEvent);
+    return notice;
   }
   input.result.error = runtime ? runtimeModelGuidance(notice) : notice.class === 'login_expired'
     ? [
