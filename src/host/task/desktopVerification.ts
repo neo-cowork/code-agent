@@ -66,7 +66,7 @@ export function linesReadBefore({ before }: DesktopWrite, reply: string): string
   const read = new Set(before.flatMap(result => {
     const text = typeof result.output === 'string' ? result.output.trim() : '';
     return observedValues(result, text, false).flatMap(value => value.split('\n'))
-      .map(line => line.replace(/^\s*\d+\t/, '').trim()).filter(line => line.length >= 4);
+      .map(line => line.replace(/^\s*\d+\t/, '').trim()).filter(Boolean);
   }));
   return reply.split('\n').filter(line => read.has(line.trim().replace(/^(?:[-*+>]|#{1,6}|\d+[.)])\s+/, ''))).join('\n').trim();
 }
@@ -115,7 +115,7 @@ export function guideDesktopObservation(messages: readonly Message[], tool: Mess
   const result = tool.toolResults.find(item => item.toolCallId === observation?.id);
   if (!result || result.metadata?.modelGuidance || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(result.toolCallId)) return;
   result.metadata = { ...result.metadata, modelGuidance:
-    `Give the requested report first. ${DESKTOP_UNCONFIRMED_RULE} Put the visible effect on its own last line. End with one separate line <!--neo-look:${result.toolCallId}|confirmed|exact quote--> only if you can confirm the effect. Use one whole visible value from this window (4–160 characters, no pipes or line breaks) as both quote and last visible line. Otherwise say you cannot confirm and end with <!--neo-look:${result.toolCallId}|unconfirmed-->.` };
+    `Give the requested report first. ${DESKTOP_UNCONFIRMED_RULE} Put the visible effect on its own last line. End with one separate line <!--neo-look:${result.toolCallId}|confirmed|exact quote--> only if you can confirm the effect. Use one whole visible value from this window (up to 160 characters, no pipes or line breaks) as both quote and last visible line. Otherwise say you cannot confirm and end with <!--neo-look:${result.toolCallId}|unconfirmed-->.` };
 }
 
 export function desktopConclusion(messages: readonly Message[], final?: Message) {

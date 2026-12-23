@@ -34,7 +34,7 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
     }
     if (!write) return;
     const report = extractTaskOutcome(message.content);
-    const declaration = /(?:^|\n)<!--neo-look:([\w.:-]{1,128})\|([a-z]{1,16})(?:\|([^|\r\n]{4,160}))?-->\s*$/.exec(raw);
+    const declaration = /(?:^|\n)<!--neo-look:([\w.:-]{1,128})\|([a-z]{1,16})(?:\|([^|\r\n]{1,160}))?-->\s*$/.exec(raw);
     const [, readId, status, quote] = declaration ?? [];
     const verdict = !declaration || raw.indexOf('<!--neo-look') !== raw.lastIndexOf('<!--neo-look') ? 'declaration'
       : reviewDesktopReceipt(write, { writeId: write.id, readId, status }, report.text, quote ?? '');
@@ -44,7 +44,7 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
     }
     logger.warn('Desktop result left unverified', { rule: verdict, writeId: write.id, readId: write.observation?.id });
     message.metadata = { ...message.metadata, desktopVerification: 'unverified' };
-    const warning = desktopVerification[getHostUiLocale()].explanation;
+    const { explanation: warning, earlier } = desktopVerification[getHostUiLocale()];
     // Host gates either wrap the model text or replace it. Their notices stay, and so do failure accounts and
     // cron signals. A partial outcome already carries its reason in the marker.
     const own = stripDesktopDeclaration(modelText);
@@ -54,9 +54,11 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
       message.content = [message.content, warning].join('\n\n');
     } else {
       const marker = report.outcome ? message.content.trimStart().split('\n', 1)[0] : '';
-      // The host cannot tell a claim by its wording or its place, so a line stays only with a source older than the write.
+      // The host cannot tell a claim by its wording or its place, so a line stays only with a source older than the write,
+      // and is presented as that older text.
+      const kept = linesReadBefore(write, own);
       message.content = (marker ? marker + '\n' : '') + [warning, message.content.slice(0, at).trim(),
-        linesReadBefore(write, own), message.content.slice(at + own.length).trim()].filter(Boolean).join('\n\n');
+        kept && `${earlier}\n${kept}`, message.content.slice(at + own.length).trim()].filter(Boolean).join('\n\n');
     }
     message.contentParts = [{ type: 'text', text: message.content }];
   } };

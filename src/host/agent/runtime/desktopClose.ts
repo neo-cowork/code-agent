@@ -14,6 +14,6 @@ export function reviewDesktopReceipt(write: DesktopWrite, receipt: Receipt | und
   // On replay the stripped answer carries the citation, possibly with terminal punctuation.
   const statement = visible.trimEnd().split('\n').at(-1) ?? '';
   const quotes = declaration === undefined ? [statement, statement.replace(/[.。!！]$/u, '')] : [declaration];
-  return quotes.some(item => item.trim().length >= 4 && item.length <= 160 && !/-->|[|\r\n]/.test(item)
+  return quotes.some(item => item.trim() !== '' && item.length <= 160 && !/-->|[|\r\n]/.test(item)
     && observation.values.some(value => matches(value, item)) && matches(statement, item)) ? 'confirmed' : 'statement';
 }

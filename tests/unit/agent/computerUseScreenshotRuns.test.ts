@@ -203,12 +203,13 @@ describe('desktop receipt', () => {
       prepareDesktopClose(ctx, raw).settle(message, modelText);
       expect(message.metadata?.desktopVerification).toBe('unverified');
       expect(message.contentParts).toEqual([{ type: 'text', text: message.content }]);
-      return message.content.replace(new RegExp(Object.values(desktopVerification).map(copy => copy.explanation).join('|')), 'WARNING');
+      return message.content.replace(new RegExp(Object.values(desktopVerification).map(copy => copy.explanation).join('|')), 'WARNING')
+        .replace(new RegExp(Object.values(desktopVerification).map(copy => copy.earlier).join('|')), 'EARLIER');
     };
     const claim = 'The title is centered.\nPlease review the document.';
     const outcome = (status: string, reason?: string) => `__NEO_TASK_OUTCOME__${JSON.stringify({ status, reason })}`;
     expect(settle(claim)).toBe('WARNING');
-    expect(settle(claim + '\nWeekly progress\n' + claim)).toBe('WARNING\n\nWeekly progress');
+    expect(settle(claim + '\nWeekly progress\n' + claim)).toBe('WARNING\n\nEARLIER\nWeekly progress');
     expect(settle(claim, 'Notice.\n\n' + claim + '\n\nreport.docx is missing.', claim)).toBe('WARNING\n\nNotice.\n\nreport.docx is missing.');
     expect(settle(claim, 'report.docx is missing.', claim)).toBe('report.docx is missing.\n\nWARNING');
     expect(settle('Done\n- notes.md\nReply "continue".', undefined, '')).toBe('WARNING\n\nDone\n- notes.md\nReply "continue".');
@@ -286,7 +287,7 @@ describe('desktop receipt', () => {
   it('requires the read that followed the last write', () => {
     expect(review('标题已居中', '标题已居中', '标题已居中', { ...receipt, readId: 'before' })).toBe('source');
   });
-  it.each(['标题已居中显示', '标题现在是居中的', 'The title is centered', 'The title is now centered', '标题已居中', 'Weekly progress is centered'])('accepts %s', text => {
+  it.each(['标题已居中显示', '标题现在是居中的', 'The title is centered', 'The title is now centered', '标题已居中', 'Weekly progress is centered', '12', 'OK'])('accepts %s', text => {
     expect(review(text)).toBe('confirmed');
     expect(review(text, text + (/\p{Script=Han}/u.test(text) ? '。' : '.'))).toBe('confirmed');
     expect(review(text, text, undefined)).toBe('confirmed');
@@ -511,7 +512,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     'two-line en', 'background two-line en', 'two-line zh', 'background two-line zh',
     'claim-first en', 'background claim-first en', 'claim-first zh', 'background claim-first zh',
     'background partial zh', 'two-line unread en', 'background two-line unread zh',
-    'two-line surrounded en', 'background two-line surrounded zh',
+    'claim-first old text en', 'background claim-first old text en', 'claim-first old text zh', 'background claim-first old text zh',
+    'short follow-up', 'background short follow-up', 'two-line surrounded en', 'background two-line surrounded zh',
     'report wrong receipt', 'background report wrong receipt', 'report follow-up', 'background report follow-up',
     'background missing status zh context', 'unknown status zh context', 'background unknown status en context',
     'doubtful follow-up', 'background doubtful follow-up', 'duplicate zh context', 'direct-close', 'already observed', 'follow-up', 'inconclusive', 'failed write', 'hand-back', 'cancel', 'background', 'background en', 'background follow-up',
@@ -525,7 +527,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     'result target', 'conflicting target', 'empty read', 'wrong window', 'failed read', 'unknown', 'bookkeeping', 'forced', 'missing declaration', 'wrong quote', 'wrong receipt'])('TextEdit %s', async scenario => {
     const prompt = 'Center the line in the current TextEdit document, then tell me what you see in that window that confirms it.';
     const bg = scenario.startsWith('background');
-    const language = /(?:two-line|claim-first)(?: \w+)? en$/.test(scenario) || scenario === 'background en' || scenario.endsWith(' en context') ? 'en' : 'zh';
+    const language = /(?:two-line|claim-first)(?: \w+)* en$/.test(scenario) || scenario === 'background en' || scenario.endsWith(' en context') ? 'en' : 'zh';
     const settings = config.getSettings();
     settings.ui.language = language;
     vi.spyOn(getConfigService(), 'getSettings').mockReturnValue(settings);
@@ -541,6 +543,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const chineseTitle = scenario.endsWith(' zh context') || scenario.endsWith('uncertain context') || scenario.endsWith('positive context follow-up');
     const qualified = scenario.endsWith('context');
     const statements: Record<string, string> = {
+      'short follow-up': '12',
       'doubtful follow-up': 'I doubt the title is centered',
       'review zh context': '标题居中效果仍待复核',
       'review en context': 'Title alignment to be confirmed',
@@ -565,7 +568,10 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const unsupported = language === 'en' ? 'The title is centered.' : '标题已居中。';
     const report = twoLine ? (language === 'en' ? 'Weekly progress' : '本周进度') : scenario.includes('report ') ? '本周进度\n项目已进入评审阶段。' : '';
     // A report line survives an unverified close only if the window or a file showed it before the click.
-    const published = scenario.includes('unread') ? '' : report;
+    // The old window text may even read like a success. The host says that it predates the change.
+    const published = scenario.includes('unread') ? '' : scenario.includes('old text') ? unsupported : report;
+    const earlier = language === 'en' ? 'Text read before this change, not its result:' : '以下是操作前读到的原文，不是本次结果：';
+    const kept = published && '\n\n' + earlier + '\n' + published;
     const answer = (report ? report + '\n' : '') + confirm + (chineseTitle ? '。' : '.') + '\n' + marker + (scenario.includes('duplicate') ? '\n' + marker : '');
     if (seen || ['conflicting target', 'empty read'].includes(scenario)) call('after', read);
     if (scenario === 'wrong window') call('other', read, { ...target, window_id: 48 });
@@ -733,9 +739,9 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       for (const transcript of [live, messages]) {
         const replies = transcript.filter(m => m.role === 'assistant' && !m.toolCalls?.length);
         const warning = language === 'en' ? 'Neo could not confirm the result in the original window.' : 'Neo 未能在原窗口中确认操作结果。';
-        if (twoLine || claimFirst) expect(JSON.stringify(replies)).not.toContain(unsupported);
+        if (twoLine || claimFirst) expect(JSON.stringify(replies.map(m => m.content.replace(kept, '')))).not.toContain(unsupported);
         expect(replies.at(-1)).toMatchObject({
-          content: published ? warning + '\n\n' + published : warning,
+          content: warning + kept,
           metadata: { desktopVerification: 'unverified' },
         });
         expect(replies.at(-1)?.metadata?.desktopEvidence).toBeUndefined();
@@ -752,7 +758,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
         }
         if (bg) expect(transcript.find(m => m.metadata?.backgroundTaskResult)?.metadata?.backgroundTaskResult)
           .toMatchObject({ status: 'completed', desktopVerification: 'unverified', summary: replies.at(-1)?.content });
-        expect(replies.map(m => m.content).join('')).not.toMatch(/neo-look|标题已居中|Weekly progress is centered/);
+        expect(replies.map(m => m.content).join('')).not.toMatch(claimFirst ? /neo-look/ : /neo-look|标题已居中|Weekly progress is centered/);
       }
     }
     if (bg && uncertain) {
@@ -771,7 +777,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       const liveCard = finalizeSessionTaskStatus(poll, [row, ...live]);
       expect(formatSessionTaskOutput(liveCard.result?.metadata, '', languages[language])).toEqual(text);
       const warning = language === 'en' ? 'Neo could not confirm the result in the original window.' : 'Neo 未能在原窗口中确认操作结果。';
-      expect(reply?.content).toBe(published ? warning + '\n\n' + published : warning);
+      expect(reply?.content).toBe(warning + kept);
       expect(live.some(message => message.content === reply?.content)).toBe(true);
       console.info('Rendered', language, text, reply?.content);
     }
