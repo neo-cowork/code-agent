@@ -341,3 +341,28 @@ it('retains the lock until a running handler actually unwinds', async () => {
   done();
   expect((await run).success).toBe(false);
 });
+
+it.each(['shared', 'deadline'] as const)('keeps %s cancellation after the first reader exits', async mode => {
+  const { run } = await launch();
+  const shared = new AbortController();
+  const a = submit(reader, { label: 'A' }, {
+    signal: shared.signal, deadline: mode === 'deadline' ? shared.signal : undefined,
+  });
+  const b = submit(reader, { label: 'B' }, mode === 'shared' ? { signal: shared.signal } : {});
+  const w = submit(writer, { label: 'W' });
+  await wait(() => held.has('A') && held.has('B'));
+  const active = signals[starts.indexOf('B')];
+  held.get('A')!();
+  expect((await a).success).toBe(true);
+  shared.abort();
+  expect(active.aborted, 'B missed shared stop after A completed').toBe(true);
+  expect((await b).success).toBe(false);
+  expect((await w).success).toBe(false);
+  expect((await submit(reader, { label: 'C' })).success).toBe(false);
+  expect(starts.sort()).toEqual(['A', 'B']);
+  expect(ends).toEqual(['A', 'B']);
+  done();
+  expect((await run).success).toBe(false);
+  const scope = getWriteIsolationScope(writer, {}, dir, 'execute')!;
+  (await getWriteIsolationManager().acquire(scope))();
+});

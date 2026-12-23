@@ -100,7 +100,10 @@ export function bindNestedTool(
       stop();
       return Promise.resolve(stoppedResult);
     }
-    source?.addEventListener('abort', stop, { once: true });
+    // EventTarget deduplicates identical listeners. A child can share its
+    // signal with siblings or the owner, but only removes its own listener.
+    const cancelChild = () => stop();
+    source?.addEventListener('abort', cancelChild, { once: true });
     const id = `${prefix}:nested:${sequence}`;
     const slot = queue.reserve();
     const run = async () => {
@@ -134,7 +137,7 @@ export function bindNestedTool(
       stop();
       throw error;
     }).finally(() => {
-      source?.removeEventListener('abort', stop);
+      source?.removeEventListener('abort', cancelChild);
       pending.delete(task);
       slot.release();
     });
