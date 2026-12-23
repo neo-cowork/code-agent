@@ -75,8 +75,8 @@ describe('idle-reaped background run wording', () => {
     const failedText = renderHeader(failed);
 
     expect(reapedText).toContain(zh.outcomeWords['failed-idle-reaped'].timeline.reason);
-    expect(reapedText).not.toContain('你停止了这次执行');
-    expect(stoppedText).toContain('你停止了这次执行');
+    expect(reapedText).not.toContain(zh.outcomeWords['cancelled-by-user'].timeline.reason);
+    expect(stoppedText).toContain(zh.outcomeWords['cancelled-by-user'].timeline.reason);
     expect(failedText).toContain(zh.outcomeWords['failed-unknown'].timeline.reason);
     expect(new Set([reapedText, stoppedText, failedText]).size).toBe(3);
   });

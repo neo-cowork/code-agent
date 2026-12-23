@@ -24,7 +24,8 @@ export async function startRunPreferringDurable(
   if (registration === 'auxiliary') {
     if (!parentRunId) return registry.startAuxiliary(input);
     // 父 run 自己是非 durable（如后台任务终态唤醒轮、父轮已终态后才出队启动的任务）时没有 owner lease，
-    // startAuxiliaryDurableChild 会抛 "no live owner lease" 把整个子任务弄死。回落成普通 auxiliary 并留痕。
+    // 跳过父投影改建独立 durable auxiliary run，确保 session-work-* 仍完整落 durable_runs 与 checkpoint；
+    // 仅在未配 durable kernel 或建行失败时回落为普通内存 auxiliary。
     if (!registry.hasDurableOwner(parentRunId)) {
       const parentRegistered = registry.get(parentRunId) !== undefined;
       logger.info('Parent run has no live owner lease, starting auxiliary run without durable parent link', {
@@ -34,7 +35,20 @@ export async function startRunPreferringDurable(
         parentRegistered,
         parentHasSession: registry.hasSession(input.sessionId) && registry.getBySessionId(input.sessionId)?.context.runId === parentRunId,
         reason: 'parent_run_not_durable',
+        mode: 'standalone_durable',
       });
+      if (typeof registry.startAuxiliaryDurableChild === 'function') {
+        try {
+          return await registry.startAuxiliaryDurableChild(input, parentRunId, undefined, { linkParentProjection: false });
+        } catch (error) {
+          logger.warn('Standalone durable auxiliary run unavailable, falling back to plain auxiliary run', {
+            sessionId: input.sessionId,
+            runId: input.runId,
+            parentRunId,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
       return registry.startAuxiliary(input);
     }
     return registry.startAuxiliaryDurableChild(input, parentRunId);

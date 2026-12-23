@@ -3,8 +3,9 @@
 // N-MAXLINES-MINEFIELD-2-FU1-S2）。
 // ============================================================================
 
-import { getRoutingService } from '../../routing';
+import { checkRoleCapabilityForTask, getRoutingService } from '../../routing';
 import type { RoutingContext, RoutingResolution } from '../../../shared/contract/agentRouting';
+import { findPredefinedAgentTools } from '../agentDefinition';
 import { createLogger } from '../../services/infra/logger';
 
 const logger = createLogger('AgentOrchestrator');
@@ -31,6 +32,26 @@ export async function resolveAgentRouting(
 
     if (resolution.agent.id === 'default' && resolution.score <= 0) {
       return null;
+    }
+
+    if (resolution.agent.id !== 'default') {
+      const effectiveTools = resolution.agent.tools && resolution.agent.tools.length > 0
+        ? resolution.agent.tools
+        : findPredefinedAgentTools(resolution.agent.id);
+      const capabilityCheck = checkRoleCapabilityForTask({
+        task: userMessage,
+        role: resolution.agent.id,
+        roleName: resolution.agent.name,
+        tools: effectiveTools,
+        allowUnrestrictedWhenEmpty: true,
+      });
+      if (!capabilityCheck.compatible) {
+        logger.info('Auto-routing rejected role due to capability mismatch', {
+          agentId: resolution.agent.id,
+          reason: capabilityCheck.reason,
+        });
+        return null;
+      }
     }
 
     return resolution;
