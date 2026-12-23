@@ -271,3 +271,4 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 - 2026-12-22 / N-P3-1220-DB-13-JSON-4A2BDC-SYSTEMIC-RESULTRELAY / 后台唤醒轮推迟到完整消息才发布，工具旁白与思考文本同步清理。重录 8 条会话 17 轮自验通过，42 个文件排除日期、日历和派生哈希后无差异。唤醒由专测和前端 SSE 订阅覆盖。
 - 2026-12-21 / N-PTC-00 / 修正响应后的程序化工具诊断。npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮，自验通过，快照零差异。四个入口的本地供应商请求体也与改前逐项一致。
 - 2026-12-22 / N-PTC-01 / npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮，自验通过。逐份比较请求体，仅有跨日日期和星期差异。其余变化为派生哈希和宿主 manifest 中的关闭态计划摘要，保留原语料。8 种入口同构建三态 HTTP 请求字节一致。
+- 2026-12-22 / N-PTC-03B / 影子规划改用已接通的 Read、Glob 适配器登记，关闭态不发送。npm run acceptance:snapshot-replay:record 重录 8 条会话 17 轮，自验通过。25 份请求与内容文件仅有 0.35.0 发版带来的版本号差异，换回后逐字节一致，其余为派生哈希和 manifest 中已有的关闭态计划摘要，保留原语料。
