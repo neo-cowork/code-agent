@@ -16,11 +16,18 @@ export interface InviteExpertOptions {
 }
 
 export async function goToExpertThread(roleId: string, options?: InviteExpertOptions): Promise<void> {
+  const open = await prepareExpertThread(roleId, options?.title);
+  await open?.(options);
+}
+
+// Resolve the destination before consuming a persistent suggestion. The returned
+// opener is bound to that exact home, so accepting it never prompts a second time.
+export async function prepareExpertThread(roleId: string, title?: string) {
   const store = useSessionStore.getState();
   const composer = useComposerStore.getState();
   const request: ExpertHomeRequest = {
     ...(isDraftOrSpaceScopeKey(composer.activeScopeKey) && composer.draftMemoryOff ? { memoryMode: 'off' } : {}),
-    roleId, title: options?.title, workspaceSessionId: store.currentSessionId ?? undefined,
+    roleId, title, workspaceSessionId: store.currentSessionId ?? undefined,
   };
   const resolve = () => invokeDomain<ExpertHomeResult>(IPC_DOMAINS.SESSION, 'resolveExpertHome', request);
   try {
@@ -37,13 +44,24 @@ export async function goToExpertThread(roleId: string, options?: InviteExpertOpt
       return;
     }
     if (result.kind !== 'home' || !result.sessionId) throw new Error('INVALID_EXPERT_HOME');
-    const app = useAppStore.getState();
-    app.setShowSettings(false);
-    app.setShowCapabilityHub(false);
-    app.bindAgentForSession(result.sessionId, roleId);
-    await store.switchSession(result.sessionId);
-    if (options?.seed) app.setPendingRoleChatSeed(options.seed);
+    const { sessionId } = result;
+    return async (options?: Pick<InviteExpertOptions, 'seed'>) => {
+      try {
+        const app = useAppStore.getState();
+        app.setShowSettings(false);
+        app.setShowCapabilityHub(false);
+        app.bindAgentForSession(sessionId, roleId);
+        await store.switchSession(sessionId);
+        if (options?.seed) app.setPendingRoleChatSeed(options.seed);
+      } catch {
+        showOpenError();
+      }
+    };
   } catch {
-    toast.error(languages[readStoredLanguage() ?? defaultLanguage].expertHome.error);
+    showOpenError();
   }
+}
+
+function showOpenError() {
+  toast.error(languages[readStoredLanguage() ?? defaultLanguage].expertHome.error);
 }
