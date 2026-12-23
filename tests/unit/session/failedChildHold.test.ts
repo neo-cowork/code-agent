@@ -269,7 +269,7 @@ describe.each(['named', 'unnamed'] as const)('a child whose refused delete left 
     await writeFile(cache, 'old');
     await writeFile(namesake, 'other');
     recordApprovedRmSettlementTargets(sessionId, taskId, kind === 'named' ? [cache] : [], 'delete_failure',
-      kind === 'named' ? undefined : { uncertain: [[cache, namesake]] });
+      kind === 'named' ? undefined : { uncertain: [{ files: [cache, namesake] }] });
   }
 
   function expectParentIncomplete() {

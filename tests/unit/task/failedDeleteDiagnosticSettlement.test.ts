@@ -348,7 +348,8 @@ describe('a web run moved to background whose delete program reported a failure'
   });
 
   /** The loop records the Bash call, reports its result, then ends after the session went to background. */
-  async function runWeb(command: string, result: Omit<ToolResult, 'toolCallId'>, beforeEnd?: () => Promise<void>, selfReport?: string) {
+  async function runWeb(command: string, result: Omit<ToolResult, 'toolCallId'>, beforeEnd?: () => Promise<void>, selfReport?: string,
+    retry?: Omit<ToolResult, 'toolCallId'>) {
     const backgrounded = Promise.withResolvers<void>();
     const call: ToolCall = { id: CALL_ID, name: 'Bash', arguments: { command } };
     vi.mocked(createAgentLoop).mockImplementation((_config, onEvent, messages) => ({
@@ -357,6 +358,12 @@ describe('a web run moved to background whose delete program reported a failure'
         messages?.push(assistant);
         onEvent({ type: 'message', data: assistant });
         onEvent({ type: 'tool_call_end', data: { toolCallId: CALL_ID, ...result } });
+        if (retry) {
+          const again: Message = { ...assistant, id: randomUUID(), toolCalls: [{ ...call, id: `${CALL_ID}-retry` }] };
+          messages?.push(again);
+          onEvent({ type: 'message', data: again });
+          onEvent({ type: 'tool_call_end', data: { toolCallId: `${CALL_ID}-retry`, ...retry } });
+        }
         await backgrounded.promise;
         await beforeEnd?.();
         if (selfReport) {
@@ -812,6 +819,89 @@ describe('a web run moved to background whose delete program reported a failure'
     await expectIncomplete(row, target);
     expect(deleteIncompleteRetryTargets(row?.leftoverPaths, workspace)).toBe('sub/cache.json');
   });
+
+  // A failure the script itself reported is never dropped, even when nobody can say which folder it ran in.
+  const computedFolders = [
+    ['a Node constant', nodeScript(`const dir = 'archive'; process.chdir(dir); ${nodeDelete}`), nodeFailure],
+    ['a Node argument', `node -e "process.chdir(process.argv[1]); ${nodeDelete}" archive; echo "exit=$?"`, nodeFailure],
+    ['a joined Node path', nodeScript(`process.chdir(require('path').join('nested', '..', 'archive')); ${nodeDelete}`), nodeFailure],
+    ['a Node script on stdin', `node - <<'JS'\nconst dir = 'archive'\nprocess.chdir(dir)\n${nodeDelete}\nJS\necho "exit=$?"`, nodeFailure],
+    ['a Node change after the delete', nodeScript(`${nodeDelete.replace('cache.json', 'archive/cache.json')}; process.chdir('nested')`),
+      maskedCommand('exit=1', "Error: EPERM: operation not permitted, unlink 'archive/cache.json'")],
+    ['a Python variable', `python3 -c "import os; d = 'archive'; os.chdir(d); os.unlink('cache.json')"`, pythonFailure],
+    ['several Python changes', `python3 -c "import os; os.chdir('nested'); os.chdir('../archive'); os.unlink('cache.json')"`, pythonFailure],
+    ['a Python script on stdin with a trailing echo', `python3 - <<'PY'; echo "exit=$?"\nimport os\nd = 'archive'\nos.chdir(d)\nos.unlink('cache.json')\nPY`,
+      maskedCommand('exit=1', "PermissionError: [Errno 1] Operation not permitted: 'cache.json'")],
+  ] as const;
+  it.each(computedFolders)('self-report not deleted: a delete in a folder set by %s fails without naming a file', async (_shape, command, result) => {
+    const target = join(workspace, 'archive', 'cache.json');
+    await mkdir(join(workspace, 'archive'));
+    await writeFile(target, 'old');
+    const row = await runWeb(command, result, undefined, '没删掉，文件还在原处。');
+    expect(existsSync(target) && existsSync(cache)).toBe(true);
+    expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE });
+    expect(row?.leftoverPaths ?? []).toEqual([]);
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+  });
+
+  it.each(computedFolders)('stays completed when the file in the folder set by %s is removed later and its namesake stays', async (_shape, command, result) => {
+    const target = join(workspace, 'archive', 'cache.json');
+    await mkdir(join(workspace, 'archive'));
+    await writeFile(target, 'old');
+    const row = await runWeb(command, result, () => rm(target));
+    expect(existsSync(target)).toBe(false);
+    expect(existsSync(cache)).toBe(true);
+    expectCompleted(row);
+  });
+
+  it.each([
+    ['never succeeds', undefined, false],
+    ['fails again', nodeFailure, false],
+    ['ends with another error', maskedCommand('exit=1', "Error: ENOENT: no such file or directory, chdir 'x'"), false],
+    ['succeeds', completedCommand('exit=0'), true],
+  ] as const)('a delete in a folder nobody named counts as done only when the same command %s', async (_shape, retry, done) => {
+    await rm(cache);
+    const row = await runWeb(nodeScript(`process.chdir(process.env.REPORT_DIR); ${nodeDelete}`), nodeFailure, undefined, undefined, retry);
+    if (done) expectCompleted(row);
+    else expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE });
+  });
+
+  it.each([false, true])('a Node loop names the file its own unlink reported, later removal=%s', async (removed) => {
+    const row = await runWeb(nodeScript("['cache.json'].forEach((f) => require('fs').unlinkSync(f))"), nodeFailure, removed ? () => rm(cache) : undefined);
+    if (removed) expectCompleted(row);
+    else await expectIncomplete(row, cache);
+  });
+
+  // `link/..` is the parent of the folder the link points to, not the workspace: <workspace>/cache.json is unrelated.
+  const detours = [
+    ['unlink', 'unlink link/../cache.json', failedCommand('unlink: link/../cache.json: Permission denied')],
+    ['unlink after a cd', 'cd link && unlink ../cache.json', failedCommand('unlink: ../cache.json: Permission denied')],
+    ['a glob', 'rm link/../*.json', failedCommand('rm: link/../cache.json: Permission denied')],
+    ['find', "find link/.. -name 'cache.json' -delete", failedCommand('find: -delete: unlink(link/../cache.json): Permission denied')],
+    ['a script', nodeScript("process.chdir('link/..'); require('fs').unlinkSync('cache.json')"), nodeFailure],
+    ['a refused rm', 'rm link/../cache.json', blocked],
+  ] as const;
+  it.each(detours.flatMap(([shape, command, result]) => [false, true].map((removed) => [shape, removed, command, result] as const)))(
+    'a delete spelled through a link by %s never names the workspace namesake, later removal=%s', async (_shape, removed, command, result) => {
+      const outside = realpathSync(await mkdtemp(join(tmpdir(), 'neo-failed-delete-outside-')));
+      try {
+        const target = join(outside, 'cache.json');
+        await mkdir(join(outside, 'sub'));
+        await writeFile(target, 'old');
+        await symlink(join(outside, 'sub'), join(workspace, 'link'));
+        const row = await runWeb(command, result, removed ? () => rm(target) : undefined);
+        expect(existsSync(cache)).toBe(true);
+        if (removed) {
+          expectCompleted(row);
+        } else {
+          expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE });
+          expect(row?.leftoverPaths ?? []).toEqual([]);
+        }
+      } finally {
+        await rm(outside, { recursive: true, force: true });
+      }
+    });
 
   it.each([false, true])('self-report not deleted: rm -- keeps a leading dash, later removal=%s', async (removed) => {
     const target = join(workspace, '-report[1].csv');

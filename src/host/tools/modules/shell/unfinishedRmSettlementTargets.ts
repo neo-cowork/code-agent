@@ -1,11 +1,12 @@
-import { homedir } from 'node:os';
+import { realpathSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Message, ToolCall, ToolResult } from '../../../../shared/contract';
 import { listTerminatorAfter, parseShellCommand, type ParsedShellCommand, type ShellExecution } from '../../../security/commandParse';
 import { extractApprovedRmTargets } from '../../shell/sandboxEscalation';
 import { isBashToolName } from '../../toolNames';
 import { BACKGROUND_TASK_MAX_LEFTOVER_PATHS } from '../../../../shared/constants';
-import { recordApprovedRmSettlementTargets } from '../../../session/approvedRmSettlementTargets';
+import { recordApprovedRmSettlementTargets, settleUnlocatedDelete, type UncertainDelete } from '../../../session/approvedRmSettlementTargets';
 
 /** rm's own options never change which paths it names, and the approval parser admits only -f/-v. */
 const RM_OPTION_WORDS = /(^|[\s;&|(])((?:\/usr)?(?:\/bin\/)?rm)((?:[ \t]+(?:-[A-Za-z]+|--[a-z]+(?:-[a-z]+)*(?:=[^\s;&|()]+)?))+)(?=[ \t])/g;
@@ -35,6 +36,7 @@ const EXEC_FLAGS = new Set(['-exec', '-ok', '-execdir', '-okdir']);
 const SCRIPT_FLAGS = new Set(['-c', '-e', '--eval', '-p', '--print']);
 const PYTHON_DELETES = /\b(?:os\.(?:unlink|remove|rmdir|removedirs)|shutil\.rmtree)\s*\(\s*r?(['"])([^'"\n]+)\1|\bPath\s*\(\s*r?(['"])([^'"\n]+)\3\s*\)\s*\.\s*(?:unlink|rmdir)\s*\(/dg;
 const NODE_DELETES = /\b(?:unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync)\s*\(\s*(['"`])([^'"`\n]+)\1/dg;
+const NODE_DELETE_CALLS = /\b(?:unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync)\s*\(/g;
 /** Every folder change of a script; the path is read only when it is one literal (`os.chdir('sub')`, `process.chdir('sub')`). */
 const SCRIPT_CHDIRS = /\bf?chdir\s*\((?:\s*r?(['"`])([^'"`\n]+)\1\s*\))?/dg;
 /** One statement a Node script may run before a folder change that still counts as certain: a module load or a print. */
@@ -55,19 +57,56 @@ interface DeleteInvocation {
   directory: string | undefined;
   anchors: Anchor[] | 'any';
   possibleDirectories?: string[];
+  /** `possibleDirectories` may miss the real one: the folder was computed. */
+  unlocated?: boolean;
   bulk?: boolean;
+}
+
+function realFolder(folder: string): string {
+  try {
+    return realpathSync(folder);
+  } catch {
+    return folder;
+  }
+}
+
+function isFolder(candidate: string): boolean {
+  try {
+    return statSync(candidate).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The file a program reaches from `base`. `..` leaves the folder a link points to, not the one that holds
+ * the link, so `link/../x` is walked on disk; a path that lands where it is spelled keeps its spelling.
+ */
+function realTarget(base: string, value: string): string {
+  const spelled = path.resolve(base, value);
+  const parts = value.split(path.sep);
+  if (!parts.includes('..')) return spelled;
+  const name = parts.pop() ?? '';
+  let folder = path.isAbsolute(value) ? path.sep : realFolder(base);
+  for (const part of parts) folder = realFolder(path.join(folder, part));
+  const real = path.resolve(folder, name);
+  return path.join(realFolder(path.dirname(spelled)), path.basename(spelled)) === real ? spelled : real;
 }
 
 /** `glob`: the shell expands this word (see `shellWords`); any other word is the path itself, brackets and all. */
 function anchorFor(operand: string, directory: string | undefined, glob: string | undefined): Anchor | undefined {
   const literal = operand.replace(/^~(?=\/|$)/, () => homedir());
   if (/[$`]/.test(literal) || (!path.isAbsolute(literal) && !directory)) return undefined;
-  const resolved = path.resolve(directory ?? path.sep, literal);
   if (glob) {
-    // The working directory itself is never part of the shell pattern.
-    const pattern = path.posix.normalize(glob);
+    // The folders up to the last `..` are walked on disk; neither they nor the working directory are part of the pattern.
+    const parts = glob.split(path.sep);
+    const start = parts.lastIndexOf('..') + 1;
+    const lead = parts.slice(0, start).join(path.sep);
+    if (/[*?[]/.test(lead)) return undefined;
+    const root = start ? realTarget(directory ?? path.sep, lead) : directory ?? path.sep;
+    const pattern = path.posix.normalize(parts.slice(start).join(path.sep));
     return (candidate) => {
-      let relative = path.isAbsolute(glob) ? candidate : path.relative(directory ?? path.sep, candidate);
+      let relative = path.isAbsolute(pattern) ? candidate : path.relative(root, candidate);
       while (relative && relative !== path.dirname(relative)) {
         if (path.posix.matchesGlob(relative, pattern)) return true;
         relative = path.dirname(relative);
@@ -75,6 +114,7 @@ function anchorFor(operand: string, directory: string | undefined, glob: string 
       return false;
     };
   }
+  const resolved = realTarget(directory ?? path.sep, literal);
   return (candidate) => candidate === resolved || candidate.startsWith(`${resolved}${path.sep}`);
 }
 
@@ -256,8 +296,8 @@ function callLiteral(script: string, call: RegExpExecArray): string | undefined 
 
 /**
  * Where an inline script's deletes run: the shell's folder when it never changes folder, or the one
- * literal folder it changes to before its first delete. A variable, a second change, or a change
- * after a delete leaves the folder unknown, and its relative paths are never guessed.
+ * literal folder it changes to before its first delete. A variable, a second change, a change after a
+ * delete, or one through a link and back leaves the folder uncertain (see `possibleScriptDirectories`).
  */
 function scriptDirectory(script: string, code: string, deletes: readonly RegExpExecArray[], directory: string | undefined): string | undefined {
   const changes = [...code.matchAll(SCRIPT_CHDIRS)];
@@ -265,7 +305,8 @@ function scriptDirectory(script: string, code: string, deletes: readonly RegExpE
   const [change] = changes;
   const target = callLiteral(script, change);
   if (changes.length > 1 || !target || !directory || deletes.some((call) => call.index < change.index)) return undefined;
-  return /[$`~]/.test(target) ? undefined : path.resolve(directory, target);
+  const spelled = path.resolve(directory, target);
+  return /[$`~]/.test(target) || realTarget(directory, target) !== spelled ? undefined : spelled;
 }
 
 /** Literal paths an inline script passes to a delete call; a printed example never fails, so only a real failure line can match one. */
@@ -330,38 +371,62 @@ function alwaysChangesFolder(code: string, change: RegExpExecArray, node: boolea
   return /^(?:\S[^:]*;\s*)?os\.$/.test(line) && /^\s*(?:;|$)/.test(suffix);
 }
 
-/** Every folder the script could be in once any of its literal changes may have run or been skipped. */
-function possibleScriptDirectories(script: string, changes: readonly RegExpExecArray[], directory: string): string[] | undefined {
-  let folders = [directory];
-  for (const change of changes) {
-    const target = callLiteral(script, change);
-    if (!target || /[$`~]/.test(target)) return undefined;
-    folders = [...new Set(folders.flatMap((folder) => [folder, path.resolve(folder, target)]))];
-    if (folders.length > BACKGROUND_TASK_MAX_LEFTOVER_PATHS) return undefined;
-  }
-  return folders;
+/** Existing folders a computed change may mean: the script's own strings, the command's words, home and the temp folder. */
+function namedFolders(script: string, code: string, command: string): string[] {
+  const strings = [...code.matchAll(/(['"`])( *)\1/g)].map((match) => script.slice(match.index + 1, match.index + 1 + match[2].length));
+  const words = shellWords(command).map(({ value }) => value.replace(/^\w+=/, ''));
+  return [...strings, ...words].map((word) => word.replace(/^~(?=\/|$)/, () => homedir())).concat(homedir(), tmpdir());
 }
 
-function inlineDelete(script: string, node: boolean, directory: string | undefined): DeleteInvocation {
+/** Every folder the script could be in once any of its changes may have run or been skipped. */
+function possibleScriptDirectories(
+  script: string, code: string, changes: readonly RegExpExecArray[], directory: string, command: string,
+): { possibleDirectories: string[]; unlocated?: boolean } {
+  let folders = [directory];
+  let unlocated = false;
+  for (const change of changes) {
+    const literal = callLiteral(script, change);
+    const known = literal !== undefined && !/[$`~]/.test(literal);
+    unlocated ||= !known;
+    for (const target of known ? [literal] : namedFolders(script, code, command)) {
+      const next = folders.map((folder) => realTarget(folder, target)).filter((folder) => known || isFolder(folder));
+      folders = [...new Set([...folders, ...next])];
+      if (folders.length > BACKGROUND_TASK_MAX_LEFTOVER_PATHS) {
+        return { possibleDirectories: folders.slice(0, BACKGROUND_TASK_MAX_LEFTOVER_PATHS), unlocated: true };
+      }
+    }
+  }
+  return { possibleDirectories: folders, unlocated };
+}
+
+function inlineDelete(script: string, node: boolean, directory: string | undefined, command: string): DeleteInvocation[] {
   const code = scriptCode(script, node);
   const deletes = [...code.matchAll(node ? NODE_DELETES : PYTHON_DELETES)];
   const where = scriptDirectory(script, code, deletes, directory);
-  const program = node ? 'node' : 'python';
   const changes = [...code.matchAll(SCRIPT_CHDIRS)];
   const uncertain = changes.length > 0 && !(where && alwaysChangesFolder(code, changes[0], node));
-  // Several changes in one Python script stay unresolved.
-  const possibleDirectories = uncertain && directory && (node || where) ? possibleScriptDirectories(script, changes, directory) : undefined;
-  if (possibleDirectories) {
-    return { program, directory: undefined, possibleDirectories,
-      anchors: possibleDirectories.flatMap((base) => scriptAnchors(script, deletes, base)) };
-  }
-  return { program, directory: where, anchors: scriptAnchors(script, deletes, where) };
+  const run: Omit<DeleteInvocation, 'anchors'> = {
+    program: node ? 'node' : 'python',
+    directory: uncertain ? undefined : where,
+    ...(uncertain && directory ? possibleScriptDirectories(script, code, changes, directory, command) : {}),
+  };
+  const bases = run.possibleDirectories ?? [run.directory];
+  const invocations: DeleteInvocation[] = [{ ...run, anchors: bases.flatMap((base) => scriptAnchors(script, deletes, base)) }];
+  // Node names the failed delete call itself, so a computed operand (`files.forEach((f) => unlinkSync(f))`) is still
+  // proven by its line. A Python line can come from any refused call and counts only for a literal operand.
+  if (node && (code.match(NODE_DELETE_CALLS) ?? []).length > deletes.length) invocations.push({ ...run, anchors: 'any', bulk: true });
+  return invocations;
 }
 
 /** Every run of a delete program in the command, read from the same parse the approval rules use. */
 function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
-  const heredoc = /^\s*(?:\S*\/)?python[\d.]*\s+(?:-\s*)?<<\s*(['"]?)(\w+)\1[ \t]*\n([\s\S]*?)\n\2\s*$/.exec(command);
-  if (heredoc) return [inlineDelete(heredoc[3], false, cwd)];
+  const heredoc = /^\s*(?:\S*\/)?(python[\d.]*|node)\s+(?:-\s*)?<<\s*(['"]?)(\w+)\2([^\n]*)\n([\s\S]*?)\n\3[ \t]*(?:\n([\s\S]*))?$/.exec(command);
+  if (heredoc) {
+    const [, program, , , tail, script, after = ''] = heredoc;
+    // What follows on the opening line (`<<'PY'; echo "exit=$?"`) and after the closing word runs in the shell.
+    const rest = [/^\s*(?:;|&&|\|\|)(.*)$/.exec(tail)?.[1] ?? '', after].join('\n').trim();
+    return [...inlineDelete(script, program === 'node', cwd, command), ...(rest ? deleteInvocations(rest, cwd) : [])];
+  }
   const parsed = parseShellCommand(command);
   const directory = commandDirectory(parsed, cwd);
   const typed = shellWords(command);
@@ -410,7 +475,7 @@ function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
       const script = args[args.findIndex((arg) => SCRIPT_FLAGS.has(arg)) + 1];
       const node = program === 'node';
       if (script && args.some((arg) => SCRIPT_FLAGS.has(arg))) {
-        invocations.push(inlineDelete(script, node, directory));
+        invocations.push(...inlineDelete(script, node, directory, command));
       }
     }
   }
@@ -423,7 +488,7 @@ function deleteInvocations(command: string, cwd: string): DeleteInvocation[] {
  * none), only for a path that program was handed (a log line naming another file is not its failure),
  * and a relative path only where the program's directory is certain.
  */
-function reportedDeleteFailures(command: string, result: ToolResult, cwd: string, uncertain: string[][]): string[] {
+function reportedDeleteFailures(command: string, result: ToolResult, cwd: string, uncertain: UncertainDelete[]): string[] {
   const invocations = deleteInvocations(command, cwd);
   if (invocations.length === 0) return [];
   const text = [result.output, result.error].filter((part): part is string => typeof part === 'string').join('\n');
@@ -441,18 +506,20 @@ function reportedDeleteFailures(command: string, result: ToolResult, cwd: string
       // Never turn those diagnostics into a request to delete the whole folder.
       if (invocation.bulk && /^(?:is a directory|directory not empty)$/i.test(failure.reason)) continue;
       if (invocation.possibleDirectories && !path.isAbsolute(failure.reported)) {
-        const candidates = invocation.possibleDirectories.map((dir) => path.resolve(dir, failure.reported));
+        const files = [...new Set(invocation.possibleDirectories.map((dir) => realTarget(dir, failure.reported)))];
         const anchors = invocation.anchors;
-        if (anchors !== 'any' && candidates.every((file) => anchors.some((anchor) => anchor(file)))) {
-          uncertain.push(candidates);
+        if (anchors === 'any' || files.every((file) => anchors.some((anchor) => anchor(file)))) {
+          uncertain.push({ files, ...(invocation.unlocated ? { unlocated: command } : {}) });
           break;
         }
       }
-      const resolved = path.isAbsolute(failure.reported)
-        ? path.resolve(failure.reported)
-        : invocation.directory && path.resolve(invocation.directory, failure.reported);
-      if (resolved && (invocation.anchors === 'any' || invocation.anchors.some((anchor) => anchor(resolved)))) {
-        reported.push(resolved);
+      const base = path.isAbsolute(failure.reported) ? path.sep : invocation.directory;
+      if (!base) continue;
+      const resolved = realTarget(base, failure.reported);
+      if (invocation.anchors === 'any' || invocation.anchors.some((anchor) => anchor(resolved))) {
+        // A retry repeats the spelling, and `link/../x` spells another file than the one that failed.
+        if (resolved === path.resolve(base, failure.reported)) reported.push(resolved);
+        else uncertain.push({ files: [resolved] });
         break;
       }
     }
@@ -487,17 +554,26 @@ export function recordUnfinishedRmSettlementTargets(
   if (!/\b(?:rm|unlink|rmdir|find|python[\d.]*|node)\b/.test(command)) return;
   const workdir = call.arguments.working_directory;
   const cwd = typeof workdir === 'string' && workdir.trim() ? path.resolve(runCwd, workdir) : runCwd;
+  const uncertain: UncertainDelete[] = [];
   if (/\brm\b/.test(command)) {
     const normalized = command.replace(RM_OPTION_WORDS, '$1$2');
-    const targets = extractApprovedRmTargets(normalized, cwd).targets ?? refusedLiteralRmTargets(normalized, cwd, result);
-    if (targets?.length) {
+    const operands = extractApprovedRmTargets(normalized, cwd).targets ?? refusedLiteralRmTargets(normalized, cwd, result);
+    const detours = new Map(shellWords(normalized).map(({ value }) => [path.resolve(cwd, value), realTarget(cwd, value)]));
+    const targets = operands.filter((target) => (detours.get(target) ?? target) === target);
+    if (result.success === false) {
+      for (const target of operands.filter((operand) => !targets.includes(operand))) uncertain.push({ files: [detours.get(target) ?? target] });
+    }
+    if (targets.length) {
       recordApprovedRmSettlementTargets(sessionId, runId, targets, 'unfinished_rm', {
         includeDirectories: result.success === false,
       });
     }
   }
-  const uncertain: string[][] = [];
   const failed = reportedDeleteFailures(command, result, cwd, uncertain);
+  // `success` alone is no proof: a trailing echo hides the script's exit code.
+  if (result.success && !/\bE(?:rror|xception)\b|Error:|\bexit\w*\s*[=:]\s*[1-9]/i.test(`${result.output ?? ''}\n${result.error ?? ''}`)) {
+    settleUnlocatedDelete(sessionId, runId, command);
+  }
   if (failed.length || uncertain.length) {
     recordApprovedRmSettlementTargets(sessionId, runId, failed, 'delete_failure', { includeDirectories: true, uncertain });
   }

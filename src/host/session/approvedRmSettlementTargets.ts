@@ -5,11 +5,19 @@ import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('ApprovedRmSettlementTargets');
 
+/** A reported delete failure whose file cannot be named; it only keeps the run from settling as completed. */
+export interface UncertainDelete {
+  /** Every file that could be the failed one: any of them disappearing later settles the failure. */
+  files: string[];
+  /** Set when the folder may be one the command never names: that same command, succeeding later, also settles it. */
+  unlocated?: string;
+}
+
 /** Files and directories share the same cap value but separate budgets: directory operands of a failed rm can never displace file operands that were the record's original contract. */
 interface RunTargets {
   files: Set<string>;
   directories: Set<string>;
-  uncertain?: string[][];
+  uncertain?: UncertainDelete[];
   privacyBlockedFiles?: Map<string, DeletePrivacyFolder>;
 }
 
@@ -20,7 +28,7 @@ export function recordApprovedRmSettlementTargets(
   runId: string | undefined,
   paths: readonly string[],
   source: 'approval' | 'unfinished_rm' | 'delete_failure' = 'approval',
-  options?: { includeDirectories?: boolean; uncertain?: string[][] },
+  options?: { includeDirectories?: boolean; uncertain?: UncertainDelete[] },
 ): void {
   if (!sessionId || (!paths.length && !options?.uncertain?.length)) return;
   const runs = targetsBySession.get(sessionId) ?? new Map<string | undefined, RunTargets>();
@@ -52,7 +60,7 @@ export function recordApprovedRmSettlementTargets(
   const before = groups.length;
   for (const group of options?.uncertain ?? []) {
     if (groups.length >= BACKGROUND_TASK_MAX_LEFTOVER_PATHS) break;
-    const present = group.filter((file) => {
+    const present = group.files.filter((file) => {
       try {
         return Boolean(lstatSync(file, { throwIfNoEntry: false }));
       } catch (error) {
@@ -62,7 +70,7 @@ export function recordApprovedRmSettlementTargets(
         return true;
       }
     });
-    if (present.length) groups.push(present);
+    if (present.length || group.unlocated) groups.push({ ...group, files: present });
   }
   // Nothing new (no target left, already tracked, or at the cap): an already tracked run keeps its record.
   if (targets.files.size + targets.directories.size === trackedBefore && groups.length === before) return;
@@ -87,6 +95,12 @@ export function recordApprovedRmPrivacyDenial(
   runs.set(runId, targets);
   targetsBySession.set(sessionId, runs);
   logger.info(denial.diagnostic, { sessionId, runId, cause: 'filesAndFolders' });
+}
+
+/** The command whose delete failed in a folder nobody could name ran again and succeeded. */
+export function settleUnlocatedDelete(sessionId: string, runId: string | undefined, command: string): void {
+  const targets = targetsBySession.get(sessionId)?.get(runId);
+  if (targets?.uncertain) targets.uncertain = targets.uncertain.filter((group) => group.unlocated !== command);
 }
 
 export function hasApprovedRmSettlementTargets(sessionId: string, runId?: string): boolean {
@@ -117,7 +131,7 @@ export function takeApprovedRmLeftovers(
     }
   };
   const leftovers = check ? [...candidates].filter(remains) : [];
-  const unresolvedDelete = check && targets.uncertain?.some((group) => group.every(remains));
+  const unresolvedDelete = check && targets.uncertain?.some((group) => group.files.every(remains));
   logger.info('Approved rm settlement targets consumed', { sessionId, runId, entry, checked: check, leftoverCount: leftovers.length });
   const deletePrivacyFolder = leftovers.slice(0, BACKGROUND_TASK_MAX_LEFTOVER_PATHS)
     .map((path) => targets.privacyBlockedFiles?.get(path)).find((folder) => folder !== undefined);
