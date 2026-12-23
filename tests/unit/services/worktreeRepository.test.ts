@@ -6,14 +6,10 @@ import { applySessionsMigrations } from '../../../src/host/services/core/databas
 import { ProjectRepository } from '../../../src/host/services/core/repositories/ProjectRepository';
 import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
 import { WorktreeRepository } from '../../../src/host/services/core/repositories/WorktreeRepository';
+import { createLogger } from '../../../src/host/services/infra/logger';
 import type { WorkspaceWorktreeRecord } from '../../../src/shared/contract/worktree';
 
-const silentLogger = {
-  info: () => undefined,
-  warn: () => undefined,
-  error: () => undefined,
-  debug: () => undefined,
-};
+const silentLogger = createLogger('WorktreeRepositoryTest');
 
 describe('WorktreeRepository & Session executionMode persistence', () => {
   let db: Database.Database;

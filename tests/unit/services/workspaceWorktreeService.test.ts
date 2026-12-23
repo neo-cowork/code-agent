@@ -8,17 +8,13 @@ import Database from 'better-sqlite3';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { ProjectRepository } from '../../../src/host/services/core/repositories/ProjectRepository';
 import { WorktreeRepository } from '../../../src/host/services/core/repositories/WorktreeRepository';
+import { createLogger } from '../../../src/host/services/infra/logger';
 import {
   WorkspaceWorktreeService,
   WorktreeServiceError,
 } from '../../../src/host/services/worktree/workspaceWorktreeService';
 
-const silentLogger = {
-  info: () => undefined,
-  warn: () => undefined,
-  error: () => undefined,
-  debug: () => undefined,
-};
+const silentLogger = createLogger('WorkspaceWorktreeServiceTest');
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', ['-C', cwd, ...args], {
