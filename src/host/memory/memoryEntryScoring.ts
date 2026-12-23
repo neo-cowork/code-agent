@@ -40,6 +40,7 @@ function projectMemoryMatches(entry: MemoryEntry, match: ProjectMemoryMatch): bo
 }
 
 export function scopeMatches(entry: MemoryEntry, request: MemoryPackRequest, match: ProjectMemoryMatch): boolean {
+  if (request.allowedScopes && !request.allowedScopes.includes(entry.scope)) return false;
   if (entry.scope === 'global') return true;
   if (entry.scope === 'project') return projectMemoryMatches(entry, match);
   if (entry.scope === 'session') return Boolean(request.sessionId && entry.sessionId === request.sessionId);

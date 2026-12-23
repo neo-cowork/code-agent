@@ -353,11 +353,58 @@ class Controller implements AgentTeamDurableController {
     await this.persist('running', [{ kind: 'assign', taskId: node.id, correction: !!task.previous }]);
   }
 
-  async markNodeWorktree(taskId: string, worktreeRef: string, now = Date.now()): Promise<void> {
+  async markNodeWorktree(
+    taskId: string,
+    worktreeRef: string,
+    now = Date.now(),
+    meta?: { worktreeBranch?: string; parentWorktreePath?: string; baseCommit?: string },
+  ): Promise<void> {
     this.assertMutable();
     const node = this.requireNode(taskId);
     node.worktreeRef = worktreeRef;
+    if (meta?.worktreeBranch) node.worktreeBranch = meta.worktreeBranch;
+    if (meta?.parentWorktreePath) node.parentWorktreePath = meta.parentWorktreePath;
+    if (meta?.baseCommit) node.worktreeBaseCommit = meta.baseCommit;
     this.state.worktreeRefs[taskId] = worktreeRef;
+    this.state.updatedAt = now;
+    await this.checkpoint('running');
+  }
+
+  async prepareMemberResume(taskId: string, followUpMessage: string, now = Date.now()): Promise<void> {
+    this.assertMutable();
+    if (this.state.cancelled) throw new Error('TEAM_MEMBER_CANCELLED');
+    const node = this.requireNode(taskId);
+    if (node.status !== 'completed') {
+      throw new Error(`TEAM_MEMBER_NOT_RESUMABLE: ${taskId} (${node.status})`);
+    }
+    node.operationId = `${node.operationId}:resume:${now}`;
+    node.status = 'prepared';
+    delete node.resultRef;
+    delete node.error;
+    delete this.state.completedNodeResultRefs[node.id];
+    this.operations.set(node.operationId, this.kernel.prepareOperation({
+      runId: this.scope.runId,
+      operationId: node.operationId,
+      logicalOperationId: node.operationId,
+      attempt: this.attempt,
+      kind: 'child_run',
+      sideEffect: node.sideEffect,
+      canDeduplicate: false,
+      now,
+    }));
+    const seq = this.state.mailbox.nextSeq++;
+    this.state.mailbox.pending.push({
+      id: `${this.scope.treeId}:mail:${seq}`,
+      seq,
+      treeId: this.scope.treeId,
+      agentId: taskId,
+      from: 'user',
+      type: 'text',
+      body: followUpMessage,
+      createdAt: now,
+      origin: { senderKind: 'user', sessionId: this.scope.sessionId, runId: this.scope.runId },
+    });
+    node.received = seq;
     this.state.updatedAt = now;
     await this.checkpoint('running');
   }

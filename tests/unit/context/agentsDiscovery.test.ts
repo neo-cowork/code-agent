@@ -146,4 +146,52 @@ describe('agentsDiscovery', () => {
     expect(result.files).toHaveLength(1);
     expect(result.truncated).toBe(true);
   });
+
+  it('scans trusted additionalRoots in multi-source workspaces, skips untrusted ones, and deduplicates', async () => {
+    const primary = join(rootDir, 'primary');
+    const docs = join(rootDir, 'docs');
+    const untrusted = join(rootDir, 'untrusted');
+    await mkdir(join(primary, 'sub'), { recursive: true });
+    await mkdir(docs, { recursive: true });
+    await mkdir(untrusted, { recursive: true });
+    await writeFile(join(primary, 'AGENTS.md'), '# Primary rules\n' + 'x'.repeat(520));
+    await writeFile(join(docs, 'CLAUDE.md'), '# Docs rules');
+    await writeFile(join(untrusted, 'AGENTS.md'), '# Must never load');
+
+    vi.mocked(isProjectConfigTrusted).mockImplementation(async (dir) => dir !== untrusted);
+
+    const result = await discoverAgentFilesCached(primary, {
+      includeParents: false,
+      additionalRoots: [docs, docs, primary, untrusted],
+    });
+
+    expect(result.files.map((file) => file.relativePath)).toEqual([
+      'AGENTS.md',
+      join('docs', 'CLAUDE.md'),
+    ]);
+    expect(result.combinedInstructions).toContain('# Primary rules');
+    expect(result.combinedInstructions).toContain('# Docs rules');
+    expect(result.combinedInstructions).not.toContain('# Must never load');
+  });
+
+  it('disambiguates additionalRoots that share the same basename', async () => {
+    const primary = join(rootDir, 'main');
+    const docsA = join(rootDir, 'team-a', 'docs');
+    const docsB = join(rootDir, 'team-b', 'docs');
+    await mkdir(primary, { recursive: true });
+    await mkdir(docsA, { recursive: true });
+    await mkdir(docsB, { recursive: true });
+    await writeFile(join(docsA, 'AGENTS.md'), '# Team A');
+    await writeFile(join(docsB, 'AGENTS.md'), '# Team B');
+
+    const result = await discoverAgentFiles(primary, {
+      includeParents: false,
+      additionalRoots: [docsA, docsB],
+    });
+
+    expect(result.files.map((file) => file.relativePath)).toEqual([
+      join('team-a', 'docs', 'AGENTS.md'),
+      join('team-b', 'docs', 'AGENTS.md'),
+    ]);
+  });
 });

@@ -217,7 +217,7 @@ describe('SessionAgentsPanel → MemberConversationView: standby member detail',
       expect(within(view).getByTestId('member-dispatched-task').textContent).toContain('统筹规格');
     });
 
-    it.each(['zh', 'en'] as const)('%s: completed member shows its output and the finished hint', async (lang) => {
+    it.each(['zh', 'en'] as const)('%s: completed member shows its output and in-place resume input', async (lang) => {
       language = lang;
       await renderPanelAndMemberView();
       await waitFor(() => expect(screen.getByTestId('agents-panel-open-qinghe-run')).toBeTruthy());
@@ -226,7 +226,8 @@ describe('SessionAgentsPanel → MemberConversationView: standby member detail',
       expect(within(view).queryByTestId('member-standby-status')).toBeNull();
       expect(within(view).queryByTestId('member-view-stop')).toBeNull();
       expect(within(view).getByTestId('member-final-output').textContent).toContain('初稿已完成');
-      expect(within(view).getByTestId('member-input-finished').textContent).toContain(lang === 'zh' ? '已经收工' : 'has finished');
+      expect(within(view).getByTestId('member-input')).toBeTruthy();
+      expect(within(view).queryByTestId('member-input-finished')).toBeNull();
     });
   });
 });

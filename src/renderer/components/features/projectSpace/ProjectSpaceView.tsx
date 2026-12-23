@@ -28,6 +28,7 @@ import { ProjectConfigRail } from './ProjectConfigRail';
 import { ProjectMembersCard } from './ProjectMembersCard';
 import { ProjectInviteModal } from './ProjectInviteModal';
 import { useProjectSpaceInvite } from './useProjectSpaceInvite';
+import { ProjectWorktreesSection } from '../worktree/ProjectWorktreesSection';
 
 export interface ProjectSpaceViewProps {
   projectId: string;
@@ -245,6 +246,7 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ projectId, i
           membersContent={project?.cloudProjectId ? (
             <ProjectMembersCard projectId={projectId} onInvite={() => inviteModal.open(projectId)} />
           ) : undefined}
+          worktreesContent={<ProjectWorktreesSection projectId={projectId} />}
         />
       </div>
       <ProjectInviteModal state={inviteModal.state} isOpen={inviteModal.isOpen} onClose={inviteModal.close} />

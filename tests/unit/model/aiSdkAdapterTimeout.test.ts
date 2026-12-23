@@ -437,3 +437,98 @@ describe('inferenceViaAiSdk —— per-request 超时 + 重试', () => {
     expect(followUpChat).toBeUndefined();
   });
 });
+
+describe('attended computer task first output', () => {
+  const messages = [{ role: 'user' as const, content: 'edit note' }];
+  const options = {
+    requireStreamOutputActivity: true,
+    firstOutputWaitMs: (_bytes: number, retry: boolean) => retry ? 60_000 : 15_000,
+  };
+  const frames = [
+    { type: 'start' }, { type: 'response-metadata' }, { type: 'start-step' },
+    { type: 'text-delta', text: '' }, { type: 'reasoning-delta', text: '' },
+    { type: 'tool-input-delta', id: 'empty', delta: '' },
+  ];
+
+  it('aborts a silent attempt, then sends the same prompt once', async () => {
+    const onStreamFirstOutput = vi.fn();
+    vi.mocked(streamText).mockImplementationOnce(opts => hangingStream(opts.abortSignal))
+      .mockReturnValueOnce(streamOf([{ type: 'text-delta', id: 'a', text: 'saved' }]));
+    const result = inferenceViaAiSdk(messages, [], CONFIG, vi.fn(), undefined, { ...options, onStreamFirstOutput });
+    await vi.advanceTimersByTimeAsync(14_999);
+    const first = vi.mocked(streamText).mock.calls[0][0];
+    expect(first.abortSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(first.abortSignal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((await result).content).toBe('saved');
+    expect(streamText).toHaveBeenCalledTimes(2);
+    const second = vi.mocked(streamText).mock.calls[1][0];
+    expect(second.model).toBe(first.model);
+    expect(second.messages).toEqual(first.messages);
+    expect(onStreamFirstOutput.mock.calls.map(([info]) => info)).toEqual([
+      expect.objectContaining({ attempt: 1, firstOutputMs: null, hasOutput: false, elapsedMs: 15_000 }),
+      expect.objectContaining({ attempt: 2, firstOutputMs: 0, hasOutput: true }),
+    ]);
+    expect(JSON.stringify(onStreamFirstOutput.mock.calls)).not.toMatch(/edit note|saved/);
+  });
+
+  it('headers and empty frames never buy a third attempt or reset the first wait', async () => {
+    const col = makeCollector();
+    const onInferenceRetry = vi.fn();
+    vi.mocked(streamText).mockImplementation(opts => hangingStream(opts.abortSignal, frames));
+    const result = inferenceViaAiSdk(messages, [], CONFIG, col.onStream, undefined, { ...options, onInferenceRetry });
+    const assertion = expect(result).rejects.toThrow(/^first-byte timeout$/);
+    await vi.advanceTimersByTimeAsync(75_999);
+    expect(streamText).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(streamText).mock.calls[1][0].abortSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await assertion;
+    expect(onInferenceRetry).toHaveBeenCalledTimes(1);
+    expect(onInferenceRetry).toHaveBeenCalledWith(expect.objectContaining({ kind: 'timeout', maxRetries: 1 }));
+    expect(col.byType('error')).toHaveLength(1);
+    expect(JSON.stringify(col.byType('error'))).toMatch(/两次|twice/);
+    expect(JSON.stringify(col.byType('error'))).not.toContain('first-byte');
+  });
+
+  it.each([
+    { type: 'reasoning-delta', text: 'checking' },
+    { type: 'tool-call', toolCallId: 'c', toolName: 'computer_use', input: {} },
+  ])('keeps the stream after $type', async part => {
+    const controller = new AbortController();
+    vi.mocked(streamText).mockImplementation(opts => hangingStream(opts.abortSignal, [part]));
+    const result = inferenceViaAiSdk(messages, [], CONFIG, vi.fn(), controller.signal, options);
+    const assertion = expect(result).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(vi.mocked(streamText).mock.calls[0][0].abortSignal?.aborted).toBe(false);
+    controller.abort();
+    await assertion;
+    expect(streamText).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the transient budget across a silent retry', async () => {
+    const onInferenceRetry = vi.fn();
+    const transient = () => streamOf([{ type: 'error', error: Object.assign(new Error('busy'), { statusCode: 429 }) }]);
+    vi.mocked(streamText).mockImplementationOnce(transient)
+      .mockImplementationOnce(opts => hangingStream(opts.abortSignal))
+      .mockImplementationOnce(transient).mockImplementationOnce(transient).mockImplementationOnce(transient)
+      .mockReturnValueOnce(streamOf([{ type: 'text-delta', id: 't', text: 'ok' }]));
+    const result = inferenceViaAiSdk(messages, [], CONFIG, vi.fn(), undefined, { ...options, onInferenceRetry });
+    await vi.runAllTimersAsync();
+    expect((await result).content).toBe('ok');
+    expect(onInferenceRetry.mock.calls.map(([event]) => [event.kind, event.attempt])).toEqual([
+      ['transient', 1], ['timeout', 1], ['transient', 2], ['transient', 3], ['transient', 4],
+    ]);
+  });
+
+  it.each([1, 2])('honors stop during attempt %i', async attempt => {
+    const controller = new AbortController();
+    vi.mocked(streamText).mockImplementation(opts => hangingStream(opts.abortSignal, frames));
+    const result = inferenceViaAiSdk(messages, [], CONFIG, vi.fn(), controller.signal, options);
+    const assertion = expect(result).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(attempt === 1 ? 500 : 17_000);
+    controller.abort();
+    await assertion;
+    expect(streamText).toHaveBeenCalledTimes(attempt);
+  });
+});

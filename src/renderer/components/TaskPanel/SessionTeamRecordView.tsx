@@ -10,7 +10,7 @@ import { formatPathForDisplay } from '../../utils/formatPathForDisplay';
 import { useAppStore } from '../../stores/appStore';
 import { useMemberViewStore } from '../../stores/memberViewStore';
 import { type TeamPanelTab, useTeamReadingStore } from '../../stores/teamReadingStore';
-import type { AgentRow } from '../../utils/agentRows';
+import type { AgentRow, AgentRowWorktreeInfo } from '../../utils/agentRows';
 import type { useAgentRowStallLevels } from '../../hooks/useAgentRowStallLevels';
 import { taskTeamScope, type usePanelRecord } from '../../hooks/useTeamRecord';
 import { summarizeTeamModels } from '../../utils/teamMemberModel';
@@ -19,6 +19,7 @@ import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { Badge } from '../primitives/Badge';
 import { Button } from '../primitives/Button';
 import { TeamHistory } from '../features/swarm/TeamHistory';
+import { MemberWorktreeBadge, MemberWorktreeReviewButton } from './MemberWorktreeBadge';
 
 type PanelTeam = NonNullable<ReturnType<typeof usePanelRecord>>;
 type Progress = ReturnType<typeof teamProgress>;
@@ -250,6 +251,7 @@ interface SessionTeamRecordViewProps {
   stoppingKey: string | null;
   stopHintKey: string | null;
   onStopRow: (row: AgentRow) => void;
+  onReviewMemberWorktree?: (row: AgentRow, worktree: AgentRowWorktreeInfo) => void;
   renderOrdinaryRow: (row: AgentRow) => React.ReactNode;
 }
 
@@ -265,6 +267,7 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
   stoppingKey,
   stopHintKey,
   onStopRow,
+  onReviewMemberWorktree,
   renderOrdinaryRow,
 }) => {
   const { t, language } = useI18n();
@@ -503,6 +506,9 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
                   {text.leadLabel}
                 </Badge>
               )}
+              {row.worktreeInfo && (
+                <MemberWorktreeBadge rowKey={row.key} worktree={row.worktreeInfo} copy={text.panel} />
+              )}
             </span>
           </button>
           <Badge
@@ -511,6 +517,14 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
           >
             {badgeText}
           </Badge>
+          {row.worktreeInfo?.status === 'preserved' && onReviewMemberWorktree && (
+            <MemberWorktreeReviewButton
+              row={row}
+              worktree={row.worktreeInfo}
+              copy={text.panel}
+              onReview={onReviewMemberWorktree}
+            />
+          )}
           {row.stoppable && (
             <button /* ds-allow:button: 行级停是超小文本按钮，与面板顶部停止全部同档 */
               type="button"
