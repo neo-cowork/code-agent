@@ -105,6 +105,8 @@ export interface CronJobDraft {
   toolParametersText: string;
   agentType: string;
   agentPrompt: string;
+  /** Stored text when the editor presents an updated template sentence. Never sent as draft metadata. */
+  originalAgentPrompt?: string;
   agentContextText: string;
   agentRoleId?: string;
   agentLibraryProjectId?: string;
@@ -264,6 +266,7 @@ export function buildDraftFromJob(job: CronJobDefinition): CronJobDraft {
       draft.actionType = 'agent';
       draft.agentType = action.agentType;
       draft.agentPrompt = presentMorningTriageReadOnly(action.prompt);
+      if (draft.agentPrompt !== action.prompt) draft.originalAgentPrompt = action.prompt;
       draft.agentContextText = stringifyJson(action.context);
       draft.agentRoleId = action.roleId ?? '';
       draft.agentLibraryProjectId = action.libraryProjectId ?? '';
@@ -527,7 +530,10 @@ export function buildCronJobInput(
     action = {
       type: 'agent',
       agentType: draft.agentType.trim(),
-      prompt: draft.agentPrompt.trim(),
+      // Keep the stored approval fingerprint when only other fields were edited.
+      prompt: isEditing && draft.originalAgentPrompt !== undefined
+        && draft.agentPrompt === presentMorningTriageReadOnly(draft.originalAgentPrompt)
+        ? draft.originalAgentPrompt : draft.agentPrompt.trim(),
       context: parseJsonValue(draft.agentContextText, 'Agent context') as Record<string, unknown>,
       roleId: draft.agentRoleId?.trim() || undefined,
       libraryProjectId: draft.agentLibraryProjectId?.trim() || undefined,

@@ -444,8 +444,16 @@ describe('saved Morning triage read-only wording', () => {
       const display = `${before}${expected}${after}`;
       const action = Object.freeze({ type: 'agent' as const, agentType: 'default', prompt, roleId: 'role-x' });
       const job = Object.freeze(agentJob({ action }));
+      const draft = buildDraftFromJob(job);
       expect.soft(formatActionSummary(job, lang), 'detail summary').toBe(display);
-      expect.soft(buildDraftFromJob(job).agentPrompt, 'editor draft').toBe(display);
+      expect.soft(draft.agentPrompt, 'editor draft').toBe(display);
+      const scheduleOnly = buildCronJobInput({ ...draft, cronExpression: '30 10 * * *' }, undefined, true);
+      expect.soft(scheduleOnly.action, 'schedule-only edit preserves the approval fingerprint').toMatchObject({ prompt });
+      expect.soft(scheduleOnly.schedule).toMatchObject({ expression: '30 10 * * *' });
+      const changedInstructions = `${display}\n${after}`;
+      const changed = buildCronJobInput({ ...draft, agentPrompt: changedInstructions }, undefined, true);
+      expect.soft(changed.action, 'an explicit instruction edit is persisted').toMatchObject({ prompt: changedInstructions.trim() });
+      expect.soft(buildCronJobInput(draft).action, 'a new copy uses the displayed instructions').toMatchObject({ prompt: display });
       for (const notifyWhenRow of [false, true]) {
         const rows = buildSavedRoutineRestateRows({ job, lang, labels, channelLabel: '', notifyWhenRow });
         expect.soft(rows[0].value, notifyWhenRow ? 'pending restatement' : 'saved restatement').toBe(display);
