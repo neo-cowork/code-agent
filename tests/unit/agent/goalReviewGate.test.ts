@@ -134,7 +134,12 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     ['请只在当前对话回复「会议定在 12/25/2026」', '回复中出现「会议定在 12/25/2026」', '会议定在 12/25/2026'],
     ['请只在当前对话回复「是/否」', '回复中出现「是/否」', '是/否'],
     ['Answer the question in chat', 'The reply must contain the phrase “yes/no”', 'yes/no'],
-  ])('does not mistake a date or quoted reply for a path: %s', async (goal, condition, reply) => {
+    ['请只在当前对话回复「U.S.A.」', '验收：结果满足目标描述中的全部要求：请只在当前对话回复「U.S.A.」', 'U.S.A.'],
+    ['请在当前对话说明U.S.A.的全称', '回复中出现「United States of America」', 'United States of America'],
+    ['Compare the U.S. and the U.K. in chat, e.g. their size', 'The reply names both', 'The U.S. is larger than the U.K.'],
+    ['Write the price in U.S. dollars in this chat', 'The reply gives a price', '$5'],
+    ['Reply in chat with what Ph.D. stands for', 'The reply is correct before 9 a.m.', 'Doctor of Philosophy'],
+  ])('does not mistake a date, abbreviation or quoted reply for a path: %s', async (goal, condition, reply) => {
     const h = replyHarness(reply, goal, condition);
     executorState.execute.mockResolvedValue({ success: true, output: 'VERDICT: PASS' });
     expect(await h.run()).toBe('break');
@@ -142,6 +147,41 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     expect(executorState.execute).toHaveBeenCalledTimes(1);
     expect(visibleSection(executorState.execute.mock.calls[0][0])).toEqual([reply]);
     expect(h.onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'goal_gate', data: expect.objectContaining({ gate: 2, pass: true }) }));
+  });
+
+  it('keeps a goal open while only part of a quoted reply is visible, then accepts the whole text', async () => {
+    const h = replyHarness('是', '请只在当前对话回复「是/否」');
+    executorState.execute.mockImplementation(async (prompt: string) => ({
+      success: true,
+      output: prompt.includes('【宿主逐字核对】\n"是/否"：已在正文中完整出现') ? 'VERDICT: PASS' : '缺少「/否」。\nVERDICT: FAIL',
+    }));
+    expect(await h.run('', '已回复「是/否」。')).toBe('continue');
+    expect(h.controller.isPending()).toBe(true);
+    const [prompt, config] = executorState.execute.mock.calls[0] as [string, { systemPrompt: string }];
+    expect(visibleSection(prompt)).toEqual(['是']);
+    expect(prompt).toContain('【宿主逐字核对】\n"是/否"：没有在正文中完整出现');
+    expect(config.systemPrompt).toContain('引文是原文。正文必须完整出现这一整段');
+    expect(config.systemPrompt).toContain('引文是备选项。正文必须选定一项作答');
+
+    expect(await h.run('是/否')).toBe('break');
+    expect(visibleSection(executorState.execute.mock.calls[1][0])).toEqual(['是', '是/否']);
+    expect(h.goalEvidenceState.bounces).toBe(0);
+  });
+
+  it.each([
+    ['地球是圆的吗？请只在当前对话回复「是/否」', '是'],
+    ['Pick one and reply “yes/no” in this chat', 'yes'],
+    ['请在当前对话回复「是」或「否」', '否'],
+    ['Is 7 a prime number? Answer “yes/no” in this chat', 'Yes'],
+    ['猫是哺乳动物吗？从「是/否」里选一个，在当前对话回复', '是'],
+    ['这句话通顺吗？在当前对话用「通顺/不通顺」回答', '通顺'],
+    ['Which is larger? Pick one of “cats/lions” and tell me here', 'lions'],
+    ['Is 7 a prime number? Answer yes/no here', 'Yes'],
+  ])('leaves options to the reviewer instead of demanding the whole quote: %s', async (goal, reply) => {
+    const h = replyHarness(reply, goal);
+    executorState.execute.mockResolvedValue({ success: true, output: 'VERDICT: PASS' });
+    expect(await h.run()).toBe('break');
+    expect(executorState.execute.mock.calls[0][0]).not.toContain('【宿主逐字核对】');
   });
 
   it('keeps recalled source text separate so the reviewer can reject an inaccurate quotation', async () => {

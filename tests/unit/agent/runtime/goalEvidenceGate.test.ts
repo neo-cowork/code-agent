@@ -94,6 +94,9 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     'Write the summary to summary.md', '把这周的会议纪要整理成 summary.md',
     'Put the summary in ./deliverables/final', 'Save the reply to ./12/25', 'Save the reply to 12/25.md',
     'Reply with “yes/no” and save the reply to “notes/final”', '请只回复「./notes/final」', 'Reply with “summary.md”',
+    'Explain the U.S.A. in U.S.A.md', 'Save the U.S. notes, e.g. summary.md', 'Put it in ./U.S.A.', 'Put it in U.S.A./final',
+    'Write the parser in a.c', 'Save the reply to “U.S.A.”', '把回复保存为「U.S.A.」', '把回复写入U.S.A.',
+    'Save the answers to yes/no', '用「notes/final」保存回复', '从「notes/final」里读取要点并回复', 'Pick a title and save it in “notes/final”',
   ])('bounces without evidence when the goal names a file or path: %s', (request) => {
     const ctx = makeCtx({ goalMode: softGoal(request) });
     expect(runGoalEvidenceGate(ctx, makeCall(), 'Here is the summary.').verdict).toBe('bounce');
