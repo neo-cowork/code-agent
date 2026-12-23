@@ -196,6 +196,20 @@ export function isPredefinedAgent(id: string): boolean {
 }
 
 /**
+ * 安全查找预定义 / 已注册 Agent 的工具白名单（未找到返回 undefined，不抛错）。
+ */
+export function findPredefinedAgentTools(id: string): string[] | undefined {
+  const resolved = registryResolveAgent(id);
+  if (resolved) {
+    return resolved.tools;
+  }
+  if (isCoreAgent(id)) {
+    return PREDEFINED_AGENTS[id].tools;
+  }
+  return undefined;
+}
+
+/**
  * 按标签获取 Agents
  */
 export function getAgentsByTag(tag: string): FullAgentConfig[] {

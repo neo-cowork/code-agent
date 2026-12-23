@@ -26,6 +26,7 @@ import {
 } from './agentDefinition';
 import { routeExternalSubagentExecution } from './subagentExecutionRouter';
 import { attachGuiTakeoverDisclosures } from './runtime/guiTakeoverDisclosure';
+import { endCuaTakeover } from '../mcp/cuaTakeoverWindow';
 import { compactSubagentMessages } from './subagentCompaction';
 import { SubagentContextProjection } from './subagentContextProjection';
 import { VISION_IMAGE } from '../../shared/constants/vision';
@@ -1116,6 +1117,7 @@ export class SubagentExecutor {
     } catch (error) {
       return handleSubagentFailure(completionDeps, { error, iterations, latestContextSnapshot });
     } finally {
+      endCuaTakeover({ sessionId: context.sessionId, runId: executionRunId, agentId: executionAgentId });
       turnObservability.endRun(terminal.status, terminal.error);
     }
   }

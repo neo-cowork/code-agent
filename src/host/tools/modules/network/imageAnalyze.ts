@@ -416,12 +416,40 @@ async function processInParallel<T>(
   return results;
 }
 
+// Track runs where no working vision model is available so repeat image_analyze calls
+// in the same run fail fast before requesting another approval or wasting turn budget.
+const visionUnavailableByRun = new Map<string, string>();
+const MAX_TRACKED_VISION_UNAVAILABLE_RUNS = 128;
+
+function imageAnalyzeRunKey(ctx: ToolContext): string | undefined {
+  return ctx.runId ? `${ctx.sessionId || ''}::${ctx.runId}` : undefined;
+}
+
+function markRunVisionUnavailable(runKey: string | undefined, reason: string): void {
+  if (!runKey) return;
+  if (!visionUnavailableByRun.has(runKey) && visionUnavailableByRun.size >= MAX_TRACKED_VISION_UNAVAILABLE_RUNS) {
+    const oldest = visionUnavailableByRun.keys().next().value;
+    if (oldest !== undefined) visionUnavailableByRun.delete(oldest);
+  }
+  visionUnavailableByRun.set(runKey, reason);
+}
+
 export async function executeImageAnalyze(
   args: Record<string, unknown>,
   ctx: ToolContext,
   canUseTool: CanUseToolFn,
   onProgress?: ToolProgressFn,
 ): Promise<ToolResult<string>> {
+  const runKey = imageAnalyzeRunKey(ctx);
+  const priorUnavailable = runKey ? visionUnavailableByRun.get(runKey) : undefined;
+  if (priorUnavailable) {
+    return {
+      ok: false,
+      code: 'VISION_UNAVAILABLE',
+      error: `image_analyze is unavailable for the rest of this run (${priorUnavailable}). Do not retry image_analyze; proceed with deterministic checks or deliver the verified output.`,
+    };
+  }
+
   const permit = await canUseTool(schema.name, args);
   if (!permit.allow) {
     return { ok: false, error: `permission denied: ${permit.reason}`, code: 'PERMISSION_DENIED' };
@@ -581,13 +609,17 @@ export async function executeImageAnalyze(
       if (ctx.abortSignal.aborted) return { ok: false, error: 'aborted', code: 'ABORTED' };
       // No completed checks means there is no evidence for a zero-match result.
       if (failed.length === imagePaths.length) {
+        const sampleError = failed[0]?.error;
+        if (sampleError && /没有可用的视觉模型|vision model/i.test(sampleError)) {
+          markRunVisionUnavailable(runKey, 'no vision model configured');
+        }
         return {
           ok: false,
           error: 'IMAGE_ANALYSIS_BATCH_FAILED',
           meta: {
             total: imagePaths.length,
             failed: failed.length,
-            ...(failed[0]?.error ? { sampleError: failed[0].error } : {}),
+            ...(sampleError ? { sampleError } : {}),
           },
         };
       }
@@ -653,8 +685,23 @@ export async function executeImageAnalyze(
     if (message === 'aborted') {
       return { ok: false, error: 'aborted', code: 'ABORTED' };
     }
+    const noVisionConfigured = /没有可用的视觉模型/.test(message);
+    if (noVisionConfigured) {
+      markRunVisionUnavailable(runKey, 'no vision model configured');
+    } else if (
+      visionCandidates.length > 0
+      && call.quotaExhausted.size + call.authBlocked.size > 0
+      && visionCandidates.every((c) => call.quotaExhausted.has(c.provider) || call.authBlocked.has(c.provider))
+      && !getConfigService().getApiKey('zhipu')
+      && !getConfigService().getApiKey('openrouter')
+    ) {
+      markRunVisionUnavailable(runKey, 'configured vision models blocked by auth or quota');
+    }
     ctx.logger.warn('image_analyze failed', { error: message });
-    return { ok: false, error: `图片分析失败: ${message}` };
+    const suffix = noVisionConfigured
+      ? '\nDo not retry image_analyze in this run; proceed with deterministic checks or deliver the verified output.'
+      : '';
+    return { ok: false, error: `图片分析失败: ${message}${suffix}` };
   }
 }
 

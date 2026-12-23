@@ -302,6 +302,7 @@ export interface SwarmAggregation {
 export interface SwarmLaunchTaskPreview {
   id: string;
   role: string;
+  explicitName?: string | null;
   task: string;
   dependsOn?: string[];
   tools: string[];

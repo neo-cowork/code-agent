@@ -96,6 +96,7 @@ export interface ToolContext {
    * 只在最外层工具调用上签发，缺省 = 通道关闭。
    */
   executeTool?: import('../protocol/tools').ToolContext['executeTool'];
+  program?: import('../protocol/tools').ProgramPort;
   emit?: (event: string, data: unknown) => void;
   emitEvent?: (event: string, data: unknown) => void; // Alias for emit
   planningService?: unknown; // PlanningService instance for persistent planning

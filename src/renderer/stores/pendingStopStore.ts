@@ -7,6 +7,7 @@
 // ============================================================================
 
 import { create } from 'zustand';
+import type { AgentCancelRequest } from '@shared/ipc';
 
 const PENDING_STOP_STORAGE_KEY = 'neo.pendingStop.v1';
 
@@ -14,6 +15,8 @@ interface PendingStopIntent {
   sessionId: string;
   userMessageId: string | null;
   runId?: string;
+  /** Why the user stopped it. The host needs it when the stop is finally delivered. */
+  origin?: AgentCancelRequest['origin'];
   at: number;
 }
 
@@ -47,6 +50,7 @@ function isValidStoredIntent(value: unknown): value is PendingStopIntent {
     && record.sessionId.length > 0
     && (record.userMessageId === null || typeof record.userMessageId === 'string')
     && (record.runId === undefined || typeof record.runId === 'string')
+    && (record.origin === undefined || record.origin === 'computer_takeover')
     && typeof record.at === 'number'
   );
 }
@@ -82,6 +86,7 @@ function writeStoredPendingStops(entries: Record<string, PendingStopEntry>): voi
         sessionId: entry.sessionId,
         userMessageId: entry.userMessageId,
         ...(entry.runId ? { runId: entry.runId } : {}),
+        ...(entry.origin ? { origin: entry.origin } : {}),
         at: entry.at,
       };
     }

@@ -184,6 +184,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
   return {
     streamCallback,
     streamReconnectMax,
+    unattendedRun,
     // Persist the renderer-visible bytes with their deltaSeq watermark, not the raw provider accumulator.
     get onSnapshot() {
       if (holdContent || hostReply || !ctx.runtime.runId) return undefined;
