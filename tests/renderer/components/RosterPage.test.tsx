@@ -28,7 +28,7 @@ function role(roleId: string, overrides: Partial<RolePanelEntry> = {}): RolePane
 async function mount(entries: RolePanelEntry[], onNewChat = vi.fn()) {
   invoke.mockImplementation(async (domain, action) => {
     if (domain === IPC_DOMAINS.ROLES && action === 'list') return entries;
-    if (action === 'findExpertThread') return { sessionId: 'existing' };
+    if (action === 'resolveExpertHome') return { kind: 'home', sessionId: 'existing' };
     return null;
   });
   render(<RosterPage onNewChat={onNewChat} />);
@@ -56,7 +56,7 @@ describe('RosterPage', () => {
     expect(rows.queryByRole('searchbox')).toBeNull();
     await act(async () => { fireEvent.click(rows.getByText('Alice')); });
     expect(go).toHaveBeenCalledWith('alpha', { title: 'Alice' });
-    expect(invoke).toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'findExpertThread', { roleId: 'alpha' });
+    expect(invoke).toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'resolveExpertHome', { roleId: 'alpha', title: 'Alice', workspaceSessionId: 'existing' });
   });
 
   it('routes the lead to New task without calling goToExpertThread', async () => {

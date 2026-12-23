@@ -1,3 +1,4 @@
+import { readSlideText } from './readSlideText';
 // ============================================================================
 // Read (P0-6.3 Batch 1 — file-core: native ToolModule rewrite)
 //
@@ -38,7 +39,7 @@ import { getFileMutationActorId } from './fileMutationIdentity';
 import { extractFileFacts, dataFingerprintStore } from '../../dataFingerprint';
 import { createFileArtifact } from '../../artifacts/artifactMeta';
 import { readSchema as schema } from './read.schema';
-import { binaryRefusalForExtension, guardBinaryNotText } from './binaryNotText';
+import { binaryRefusalForExtension, guardBinaryNotText, isMediaPath } from './binaryNotText';
 import { decodeGb18030, decodeUtf8, TextDecodeError } from '../../../utils/decodeText';
 
 /** 默认按 UTF-8 读；坏字节显示为 U+FFFD 时在结果顶部告知，由模型决定是否用 encoding: 'gbk' 重读（不做编码猜测） */
@@ -184,12 +185,25 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
     // 二进制/结构化格式拦截 — 防止读到乱码后幻觉
     const refusal = binaryRefusalForExtension(filePath, undefined, '', ctx.requestToolNames);
     if (refusal) {
-      if (isChatUploadPath(filePath)) {
+      if (path.extname(filePath).toLowerCase() === '.pptx') {
+        const lines = await readSlideText(filePath).catch(() => undefined);
+        if (lines) {
+          const start = Math.max(0, parsed.offset - 1);
+          const end = Math.min(lines.length, start + parsed.limit);
+          const text = lines.slice(start, end).map((line, i) => formatReadLine(line, start + i + 1)).join('\n');
+          const more = end < lines.length ? incompleteReadNotice(start + 1, end, lines.length, encoding) : '';
+          return { ok: true, output: 'Slide text only, by part name. Layout and images not inspected.\n' + text + more };
+        }
+      }
+      // A media extension alone is not evidence that a requested output exists.
+      if (isChatUploadPath(filePath) || isMediaPath(filePath)) {
         try {
           await fs.access(filePath);
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-            return buildExpiredChatUploadResult(filePath);
+            return isChatUploadPath(filePath)
+              ? buildExpiredChatUploadResult(filePath)
+              : { ok: false, error: `File not found: ${filePath}`, code: 'ENOENT' };
           }
         }
       }

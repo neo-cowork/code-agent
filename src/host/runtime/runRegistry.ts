@@ -56,6 +56,7 @@ import { armQuotaWaitOnPark, clearQuotaWaitTimer } from './quotaWaitTimer';
 import { resolveAdoptedRecoveryWorkspace } from './adoptedRecoveryWorkspace';
 import { createLogger } from '../services/infra/logger';
 
+import type { BackgroundRunOwner } from './cancelOwnedRun';
 import { settleParentRunTerminal } from './parentRunTerminalSettlement';
 import { settleDetachedToolOperations } from './detachedToolOperations';
 import { backgroundPrimaryRunEnded, backgroundPrimaryRunRegistered } from '../session/backgroundSettlementHold';
@@ -101,6 +102,8 @@ export class RunRegistry implements AgentTeamDurableParentHost {
   private readonly idleTransitionListeners = new Set<() => void>();
   private readonly serializeDurableMutation = createKeyedSerializer();
   private kernel: RunKernelAdapter | null = null;
+  /** Bound by the manager using this registry. Standalone registries have only raw handles. */
+  backgroundRunOwner?: BackgroundRunOwner;
 
   configureDurableKernel(kernel: RunKernelAdapter): void {
     this.kernel = kernel;
@@ -666,7 +669,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
       this.endAttemptSpan(runId, input.status === 'completed' ? 'ok' : input.status === 'cancelled' ? 'cancelled' : 'error', {
         'terminal.status': input.status,
       });
-      await settleParentRunTerminal(envelope, childRunId => this.get(childRunId));
+      await settleParentRunTerminal(envelope, this);
       this.unregister(runId, expected);
       return envelope;
     });

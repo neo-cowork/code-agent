@@ -700,7 +700,7 @@ export async function executeImageGenerate(
   try {
     // 参考图出图只用百炼 key；智谱/OpenRouter 此时只影响可选的扩写，缺了不该拦住出图。
     const engine = params.referencePaths.length > 0 ? imageEngineIfConfigured() : determineImageEngine();
-    const expandPrompt = params.expandPrompt && engine !== undefined;
+    const expandPrompt = params.expandPrompt && (engine === 'cogview' || engine === 'flux');
     if (params.expandPrompt && !expandPrompt) ctx.logger.warn('image_generate prompt expand skipped', { reason: 'missing_api_key' });
     const user = getAuthService().getCurrentUser();
     const isAdmin = user?.isAdmin ?? false;
@@ -709,6 +709,10 @@ export async function executeImageGenerate(
       ? referenceEngineLabel(params.referencePaths.length)
       : engine === 'cogview'
       ? 'CogView-4 (智谱)'
+      : engine === 'gptimage'
+      ? 'GPT-Image-2'
+      : engine === 'wanx'
+      ? '通义万相 (Wanx)'
       : 'FLUX (' + (isAdmin ? 'Pro' : 'Schnell') + ')';
     // 复用判定在复述句之前：整批复用时没有任何付费调用，复述句的「真实付费调用」
     // 预告就成了谎话，改为直接预告复用；部分复用时仍照常复述（还有要付费的条目）。

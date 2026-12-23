@@ -56,7 +56,10 @@ vi.mock('child_process', async (importOriginal) => {
 });
 
 const vision = vi.hoisted(() => vi.fn());
-vi.mock('../../../src/host/services/desktop/visionAnalysisService', () => ({ analyzeImageWithVisionDetailed: vision }));
+vi.mock(import('../../../src/host/services/desktop/visionAnalysisService'), async (importOriginal) => ({
+  ...await importOriginal(),
+  analyzeImageWithVisionDetailed: vision,
+}));
 
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';

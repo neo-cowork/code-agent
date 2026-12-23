@@ -1,3 +1,5 @@
+import { runCodeDeclaration } from '../tools/programmaticDeclaration';
+import type { ToolSchema } from '../protocol/tools';
 import {
   normalizeTargetPath,
   runtimeScopeAsWriteAccess,
@@ -7,6 +9,7 @@ import {
 export type WriteIsolationKind = 'file' | 'workspace';
 
 export interface WriteIsolationScope {
+  readOnly?: boolean;
   kind: WriteIsolationKind;
   root: string;
   targetPath: string;
@@ -95,6 +98,7 @@ function firstStringParam(params: Record<string, unknown>, keys: string[]): stri
 }
 
 function scopeConflicts(left: WriteIsolationScope, right: WriteIsolationScope): boolean {
+  if (left.readOnly && right.readOnly) return false;
   return toolResourceAccessesConflict(runtimeScopeAsWriteAccess(left), runtimeScopeAsWriteAccess(right));
 }
 
@@ -104,11 +108,15 @@ export function getWriteIsolationScope(
   workspace: string,
   permissionLevel?: string,
   cwd: string = workspace,
+  origin?: ToolSchema,
 ): WriteIsolationScope | null {
   const root = normalizeTargetPath(workspace, '.');
 
   // Delegation itself does not mutate the workspace. Child agents still acquire
   // write isolation for their own file writes and command execution.
+  // Only the exact host-owned declaration has no workspace operations.
+  // A same-name schema, copied fields or a nested request cannot claim this.
+  if (origin === runCodeDeclaration && origin.touchesWorkDirectory === false && toolName === origin.name && permissionLevel === origin.permissionLevel) return null;
   if (isDelegationTool(toolName)) {
     return null;
   }
@@ -157,7 +165,7 @@ export class WriteIsolationManager {
       return Promise.reject(new Error('Write isolation lock acquisition cancelled'));
     }
 
-    if (!this.hasConflict(scope)) {
+    if (!this.hasConflict(scope, this.waiters.length)) {
       return Promise.resolve(this.activate(scope));
     }
 
@@ -167,6 +175,7 @@ export class WriteIsolationManager {
         waiter.onAbort = () => {
           this.waiters = this.waiters.filter((candidate) => candidate !== waiter);
           reject(new Error('Write isolation lock acquisition cancelled'));
+          this.drain();
         };
         signal.addEventListener('abort', waiter.onAbort, { once: true });
       }
@@ -183,8 +192,9 @@ export class WriteIsolationManager {
     this.waiters = [];
   }
 
-  private hasConflict(scope: WriteIsolationScope): boolean {
-    return this.active.some((candidate) => scopeConflicts(scope, candidate));
+  private hasConflict(scope: WriteIsolationScope, index: number): boolean {
+    return this.active.some(candidate => scopeConflicts(scope, candidate))
+      || this.waiters.slice(0, index).some(waiter => scopeConflicts(scope, waiter.scope));
   }
 
   private activate(scope: WriteIsolationScope): ReleaseWriteIsolationLock {
@@ -201,7 +211,7 @@ export class WriteIsolationManager {
   private drain(): void {
     for (let index = 0; index < this.waiters.length;) {
       const waiter = this.waiters[index];
-      if (this.hasConflict(waiter.scope)) {
+      if (this.hasConflict(waiter.scope, index)) {
         index += 1;
         continue;
       }

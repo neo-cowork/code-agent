@@ -358,6 +358,8 @@ export interface ToolContext {
   readonly executeTool?: (
     toolName: string,
     params: Record<string, unknown>,
+    // Host controls only. Never spread script arguments into this object.
+    controls?: { signal?: AbortSignal; deadline?: AbortSignal; revoked?: AbortSignal; cpuLimit?: AbortSignal },
   ) => Promise<{ success: boolean; error?: string; result?: unknown }>;
   /** 当前 turn 的显式工具作用域 */
   readonly toolScope?: WorkbenchToolScope;

@@ -53,6 +53,8 @@ import {
   INFERENCE_TIMEOUTS,
 } from '../../../shared/constants';
 import { resolveModelCapabilities } from '../modelCapabilityMatrix';
+import { resolveAiSdkArtifactInferenceOptions } from '../modelRouterInferenceOptions';
+import { shouldRetryArtifactNonStreaming } from '../modelRouterPolicy';
 import { resolveProviderBaseUrl, resolveProviderApiKey } from '../providers/providerResolution';
 import { describeBadSuccessBody, isRetryableBadSuccessBody, toBadSuccessBodyUserError, BAD_SUCCESS_BODY_MAX_RETRIES } from '../providers/badSuccessBody';
 import {
@@ -101,8 +103,10 @@ import {
   buildStreamResponse,
   consumeCompactionTextDelta,
   createAccumulator,
+  emitNonStreamingFallbackResult,
   finalToolInput,
   finishStreamTextBlock,
+  isStreamOutputActivityPart,
   mergeAttemptUsage,
   registerToolCall,
   safeParse,
@@ -167,11 +171,15 @@ function resolveProviderRequest(config: ModelConfig): ProviderRequest {
 }
 
 // ── provider 解析：优先专用包（专用包能处理 thinking 回传等坑，通用 openai-compatible 不行）──
+type ScreenshotGuard = { checkScreenshot?: (url: string, body: unknown) => void };
+
 function resolveModel(
   config: ModelConfig,
   req: ProviderRequest,
-  options?: { searchEnabled?: boolean; streamResumeEndpointPath?: string },
+  options?: ScreenshotGuard & { searchEnabled?: boolean; streamResumeEndpointPath?: string },
 ): LanguageModel {
+  const makeFetch = (transform?: Parameters<typeof makeAiSdkFetch>[1], dropRejectedReasoningEffort = false) =>
+    makeAiSdkFetch(config.provider, transform, { dropRejectedReasoningEffort, checkScreenshot: options?.checkScreenshot });
   switch (config.provider) {
     case 'deepseek':
       // deepseek 不走 default case 的 createOpenAICompatible，vendorCompat 的
@@ -184,16 +192,16 @@ function resolveModel(
         baseURL: options?.streamResumeEndpointPath
           ? withEndpointPath(req.baseURL ?? MODEL_API_ENDPOINTS.deepseek, options.streamResumeEndpointPath)
           : req.baseURL,
-        fetch: makeAiSdkFetch(config.provider, buildVendorCompatSettings(config, options).transformRequestBody),
+        fetch: makeFetch(buildVendorCompatSettings(config, options).transformRequestBody),
       })(config.model);
     case 'anthropic':
     case 'claude':
-      return createAnthropic({ apiKey: req.apiKey, baseURL: req.baseURL ? normalizeAnthropicBaseUrl(req.baseURL) : MODEL_API_ENDPOINTS.claude, fetch: makeAiSdkFetch(config.provider), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
+      return createAnthropic({ apiKey: req.apiKey, baseURL: req.baseURL ? normalizeAnthropicBaseUrl(req.baseURL) : MODEL_API_ENDPOINTS.claude, fetch: makeFetch(), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
     case 'gemini':
       // 原生 Generative Language API（generateContent/streamGenerateContent + x-goog-api-key）由
       // @ai-sdk/google 接管，替掉手搓 convertToGeminiMessages/handleGeminiStream。默认端点已含
       // /v1beta，与 provider 期望一致；国际端点经 aiSdkFetch 的 getHttpsAgent 走代理。
-      return createGoogleGenerativeAI({ apiKey: req.apiKey, baseURL: req.baseURL ?? MODEL_API_ENDPOINTS.gemini, fetch: makeAiSdkFetch(config.provider) })(config.model);
+      return createGoogleGenerativeAI({ apiKey: req.apiKey, baseURL: req.baseURL ?? MODEL_API_ENDPOINTS.gemini, fetch: makeFetch() })(config.model);
     case 'openrouter':
       // 官方 provider 自带 OpenRouter 推荐 headers + tool schema normalize（替掉 legacy 的
       // normalizeJsonSchema 手搓）。HTTP-Referer/X-Title 是 OpenRouter 应用署名约定，沿用 legacy 值。
@@ -201,7 +209,7 @@ function resolveModel(
         apiKey: req.apiKey,
         baseURL: req.baseURL ?? MODEL_API_ENDPOINTS.openrouter,
         headers: { 'HTTP-Referer': 'https://code-agent.app', 'X-Title': 'Agent Neo' },
-        fetch: makeAiSdkFetch(config.provider),
+        fetch: makeFetch(),
       })(config.model);
     default: {
       if (!req.baseURL) {
@@ -212,7 +220,7 @@ function resolveModel(
       }
       // 自定义 provider 的 claude 协议走 Anthropic Messages。缺省 / responses / openai 仍走下面的兼容路径。
       if (resolveAdapterProtocol(config) === 'claude') {
-        return createAnthropic({ apiKey: req.apiKey, baseURL: normalizeAnthropicBaseUrl(req.baseURL), fetch: makeAiSdkFetch(config.provider), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
+        return createAnthropic({ apiKey: req.apiKey, baseURL: normalizeAnthropicBaseUrl(req.baseURL), fetch: makeFetch(), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
       }
       // openai-compatible provider 默认请求流式 usage；zhipu/moonshot/xiaomi 再叠加 vendor
       // quirks。明确拒绝 stream_options 的端点由能力矩阵 requestCompat.noStreamOptions 关闭。
@@ -223,7 +231,7 @@ function resolveModel(
         apiKey: req.apiKey,
         // transformRequestBody is applied inside the fetch wrapper (it is not a
         // native createOpenAICompatible option); includeUsage/headers are native.
-        fetch: makeAiSdkFetch(config.provider, vendor.transformRequestBody, { dropRejectedReasoningEffort: true }),
+        fetch: makeFetch(vendor.transformRequestBody, true),
         ...vendor,
       })(config.model);
     }
@@ -581,7 +589,7 @@ export async function inferenceViaAiSdk(
   config: ModelConfig,
   onStream?: StreamCallback,
   signal?: AbortSignal,
-  options?: InferenceOptions,
+  options?: InferenceOptions & ScreenshotGuard,
 ): Promise<ModelResponse> {
   // 可逆出云密钥掩码（N-PROMPT-SECRET-MASK）：与 ModelRouter._callProvider 同一模块同一
   // 语义——开关开时出云掩码、流式/回包还原；掩码失败 fail-closed 上抛（SDK 不被调用，
@@ -629,17 +637,18 @@ async function runInferenceViaAiSdk(
   config: ModelConfig,
   onStream?: StreamCallback,
   signal?: AbortSignal,
-  options?: InferenceOptions,
+  options?: InferenceOptions & ScreenshotGuard,
 ): Promise<ModelResponse> {
-  const requestConfig: ModelConfig = options?.reasoningEffort
-    ? { ...config, reasoningEffort: options.reasoningEffort } as ModelConfig
+  const effectiveOptions = resolveAiSdkArtifactInferenceOptions(messages, onStream, options, config);
+  const requestConfig: ModelConfig = effectiveOptions?.reasoningEffort
+    ? { ...config, reasoningEffort: effectiveOptions.reasoningEffort } as ModelConfig
     : config;
   const req = resolveProviderRequest(requestConfig);
   const replayMessages = sanitizeModelReplayForModelInfo(
     messages,
     resolveModelInfo(config.provider, config.model),
   );
-  const streaming = typeof onStream === 'function' && options?.forceNonStreaming !== true;
+  const streaming = typeof onStream === 'function' && effectiveOptions?.forceNonStreaming !== true;
   options?.onToolDispatch?.(config.provider, config.model, req.supportsTool, replayMessages);
   const effectiveToolsPresent = tools.length > 0 && req.supportsTool;
   assertNativeRequestCapabilities(
@@ -648,7 +657,7 @@ async function runInferenceViaAiSdk(
     requestConfig,
     streaming,
     signal,
-    options,
+    effectiveOptions,
   );
   // Keep the adapter capability assertion as a postcondition of replay projection.
   if (
@@ -659,7 +668,7 @@ async function runInferenceViaAiSdk(
       requestConfig,
       streaming,
       signal,
-      options,
+      effectiveOptions,
     ).includes('image_input')
   ) {
     throw new ProviderRuntimeCapabilityError(
@@ -669,7 +678,7 @@ async function runInferenceViaAiSdk(
       'unsupported',
     );
   }
-  const model = resolveModel(requestConfig, req, options);
+  const model = resolveModel(requestConfig, req, effectiveOptions);
   let aiTools: ToolSet | undefined;
   let aiPrompt: AiSdkPromptShape;
   try {
@@ -677,7 +686,7 @@ async function runInferenceViaAiSdk(
     aiTools = tools.length > 0 && req.supportsTool ? buildTools(tools) : undefined;
     const aiMessages = toAiMessages(replayMessages, requestConfig);
     aiPrompt = buildAiSdkPrompt(
-      options?.cacheRetention === 'none'
+      effectiveOptions?.cacheRetention === 'none'
         ? aiMessages
         : applyAnthropicCacheBreakpoints(aiMessages, requestConfig.provider),
       resolveModelCapabilities(requestConfig.provider, requestConfig.model).requestCompat?.describeThinkTags,
@@ -689,9 +698,9 @@ async function runInferenceViaAiSdk(
   }
 
   if (streaming) {
-    return streamViaAiSdk({ model, aiPrompt, aiTools, config: requestConfig, req, onStream, signal, options, messages: replayMessages });
+    return streamViaAiSdk({ model, aiPrompt, aiTools, config: requestConfig, req, onStream, signal, options: effectiveOptions, messages: replayMessages });
   }
-  return generateViaAiSdk({ model, aiPrompt, aiTools, config: requestConfig, signal, options, messages: replayMessages });
+  return generateViaAiSdk({ model, aiPrompt, aiTools, config: requestConfig, signal, options: effectiveOptions, messages: replayMessages });
 }
 
 // ── 非流式：generateText（服务子代理 + 主 loop 的 artifact 非流式重试）。行为与迁移 P0 一致 ──
@@ -837,27 +846,6 @@ async function generateViaAiSdk(params: {
 
 // ── 流式：streamText 消费 stream，事件→StreamChunk（对齐 sseStream openAISSEStream），
 //    最终累积出与非流式同形状的 ModelResponse。服务主 agent loop 的逐字输出 ──
-function isStreamOutputActivityPart(part: TextStreamPart<ToolSet>): boolean {
-  switch (part.type) {
-    case 'text-delta':
-    case 'reasoning-delta':
-      return part.text.length > 0;
-    case 'tool-input-delta':
-      return part.delta.length > 0;
-    case 'tool-input-start':
-    case 'tool-input-end':
-    case 'tool-call':
-    case 'file':
-    case 'reasoning-file':
-    case 'source':
-    case 'finish-step':
-    case 'finish':
-      return true;
-    default:
-      return false;
-  }
-}
-
 async function streamViaAiSdk(params: {
   model: LanguageModel;
   aiPrompt: AiSdkPromptShape;
@@ -1052,7 +1040,13 @@ async function streamViaAiSdk(params: {
             const entry = acc.toolCalls.get(part.id);
             if (!entry) break;
             entry.argsText += part.delta;
+            acc.charCount += part.delta.length;
             onStream({ type: 'tool_call_delta', toolCall: { index: entry.index, argumentsDelta: part.delta } });
+            const now = Date.now();
+            if (now - lastEstimateAt > TOKEN_ESTIMATE_INTERVAL_MS) {
+              lastEstimateAt = now;
+              onStream({ type: 'token_estimate', inputTokens: 0, outputTokens: Math.ceil(acc.charCount / 4) });
+            }
             break;
           }
           case 'tool-call': {
@@ -1222,8 +1216,28 @@ async function streamViaAiSdk(params: {
         await abortableSleep(delay, signal);
         if (!signal?.aborted) continue;
       }
-      healthMonitor.recordFailure(config.provider, { cancelled: isCancellationError(err, signal), model: config.model, error: err });
       const finalErr = toBadSuccessBodyUserError(effectiveErr);
+      // 长内容/产物文件流式续接耗尽时兜底做一次非流式 generateText（对齐 legacy shouldRetryArtifactNonStreaming）。
+      if (shouldRetryArtifactNonStreaming(messages, finalErr, onStream, signal, options)) {
+        if (emittedOutput) await onStream({ type: 'stream_break', error: msg });
+        logger.warn(`[AiSdkAdapter] Artifact stream failed ("${msg}"); retrying once with non-streaming generateText`);
+        try {
+          const fallbackResponse = await generateViaAiSdk({
+            model, aiPrompt, aiTools, config, signal, messages,
+            options: {
+              ...options,
+              forceNonStreaming: true,
+              disableProviderTransientRetry: true,
+              requestTimeoutMs: options?.requestTimeoutMs ?? INFERENCE_TIMEOUTS.ARTIFACT_NON_STREAMING_FALLBACK_MS,
+            },
+          });
+          emitNonStreamingFallbackResult(fallbackResponse, onStream);
+          return options?.retryFingerprint?.observeSuccess(fallbackResponse) ?? fallbackResponse;
+        } catch (fallbackErr) {
+          logger.warn('[AiSdkAdapter] Artifact non-streaming fallback failed', aiSdkStreamError.logFields(fallbackErr));
+        }
+      }
+      healthMonitor.recordFailure(config.provider, { cancelled: isCancellationError(err, signal), model: config.model, error: err });
       if (!signal?.aborted) {
         onStream({ type: 'error', error: summarizeModelErrorForUser(finalErr instanceof Error ? finalErr.message : msg, undefined, getHostUiLocale(), getHostUiSurface()), ...(code ? { errorCode: code } : {}) });
       }

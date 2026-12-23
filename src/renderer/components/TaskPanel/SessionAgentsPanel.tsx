@@ -315,10 +315,10 @@ export const SessionAgentsPanel: React.FC = () => {
                     <span className="block">{copy.last} · {last ? copy.kinds[last.kind] + ' · ' + last.seq : copy.none}</span>
                     {model && <span className="block">{model}</span>}
                   </span>}
-                  <span className="flex min-w-0 items-baseline gap-1">
+                  <span className="mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 leading-relaxed">
                     <span
                       data-testid={`agents-panel-status-${row.key}`}
-                      className={`text-[10px] ${
+                      className={`min-w-0 break-words text-[11px] ${
                         row.hold === 'approval' || row.status === 'waiting'
                           ? 'text-badge-warning'
                           : row.status === 'failed'
@@ -329,7 +329,7 @@ export const SessionAgentsPanel: React.FC = () => {
                       {name ? copy.activity + ' · ' + team?.progress.activity.get(row.key) : statusLabel(row)}
                     </span>
                     {toolSteps !== undefined && (
-                      <span className="text-[10px] text-zinc-500" data-testid="agents-panel-tool-steps">
+                      <span className="shrink-0 whitespace-nowrap text-[10px] text-zinc-500" data-testid="agents-panel-tool-steps">
                         {interpolatePlural(t.expert.workRecord.tools, toolSteps)}
                       </span>
                     )}

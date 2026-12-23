@@ -48,6 +48,8 @@ interface Props {
   cards: DeliverableCardView[];
   className?: string;
   renderCardDetail?: (card: DeliverableCardView) => React.ReactNode;
+  /** 过程/参考文件或失败轮次不展示「发布这一版」主按钮（NEO-062 / NEO-088 / NEO-090）。 */
+  allowPublish?: boolean;
 }
 
 interface PublishVersionResponse extends DeliverablePublishInfo {
@@ -189,9 +191,10 @@ interface CardRowProps {
   runSecondaryAction: (action: DeliverableSecondaryAction, card: DeliverableCardView) => Promise<void>;
   requestPublish: (action: Extract<DeliverableSecondaryAction, { kind: 'publish-version' }>, card: DeliverableCardView) => void;
   detail?: React.ReactNode;
+  allowPublish?: boolean;
 }
 
-const CardRow: React.FC<CardRowProps> = ({ card, labels, openCard, runSecondaryAction, requestPublish, detail }) => {
+const CardRow: React.FC<CardRowProps> = ({ card, labels, openCard, runSecondaryAction, requestPublish, detail, allowPublish = true }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -217,9 +220,11 @@ const CardRow: React.FC<CardRowProps> = ({ card, labels, openCard, runSecondaryA
   const cardChrome = 'rounded-md border border-border-muted bg-surface-subtle transition-colors';
 
   const allActions = card.secondaryActions?.filter((action) => !action.disabled) ?? [];
-  const publishAction = allActions.find(
-    (action): action is Extract<DeliverableSecondaryAction, { kind: 'publish-version' }> => action.kind === 'publish-version',
-  );
+  const publishAction = allowPublish
+    ? allActions.find(
+      (action): action is Extract<DeliverableSecondaryAction, { kind: 'publish-version' }> => action.kind === 'publish-version',
+    )
+    : undefined;
   const overflowActions = allActions.filter((action) => action.kind !== 'publish-version');
 
   const handleActionClick = (action: DeliverableSecondaryAction) => {
@@ -329,7 +334,7 @@ const CardRow: React.FC<CardRowProps> = ({ card, labels, openCard, runSecondaryA
   );
 };
 
-export const DeliverableCardList: React.FC<Props> = ({ cards, className = 'mt-2', renderCardDetail }) => {
+export const DeliverableCardList: React.FC<Props> = ({ cards, className = 'mt-2', renderCardDetail, allowPublish = true }) => {
   const { t } = useI18n();
   const deliverableLabels = t.deliverable;
   const openPreview = useAppStore((state) => state.openPreview);
@@ -641,6 +646,7 @@ export const DeliverableCardList: React.FC<Props> = ({ cards, className = 'mt-2'
             runSecondaryAction={runSecondaryAction}
             requestPublish={requestPublish}
             detail={renderCardDetail?.(card)}
+            allowPublish={allowPublish}
           />
         ))}
       </div>

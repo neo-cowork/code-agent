@@ -1,20 +1,205 @@
+import * as os from 'node:os';
 import path from 'node:path';
+import { resolveCanonicalRunPath } from '../../runtime/runContext';
 import { isPathWithinRoot } from '../../runtime/workspaceScope';
 import { resolveSandboxNetworkPolicy } from '../../sandbox/networkPolicy';
+import { parseShellCommand } from '../../security/commandParse';
 import { detectScreenshotFailureCause } from '../../permissions/envAssist/screenshotFailureCause';
 import { isAppleEventsDenied } from '../../connectors/native/appleScriptFailure';
 import { containsAppleScriptCommand } from '../../permissions/shellDesktopAutomation';
 
 const SANDBOX_DENIAL_PATTERN = /\bEPERM\b|Operation not permitted/i;
+const SYSTEM_EXECUTABLE_PATH_PATTERN = /^\/(?:bin|sbin|usr\/bin|usr\/sbin|System\/Library|System\/Volumes)\//;
+
+function expandLeadingTildeAndPathVars(rawPath: string, workingDirectory?: string): string {
+  const home = os.homedir();
+  if (rawPath === '~') return home;
+  if (rawPath.startsWith('~/')) return path.join(home, rawPath.slice(2));
+  let expanded = rawPath
+    .replace(/\$\{HOME\}|\$HOME(?=$|[\\/])/g, home)
+    .replace(/\$\{TMPDIR\}|\$TMPDIR(?=$|[\\/])/g, () => (process.env.TMPDIR || os.tmpdir()).replace(/[\\/]+$/, ''));
+  if (workingDirectory) {
+    expanded = expanded.replace(/\$\{PWD\}|\$PWD(?=$|[\\/])/g, workingDirectory.replace(/[\\/]+$/, ''));
+  }
+  return expanded;
+}
+
+function normalizedDiagnosticPathVariants(rawPath: string, workingDirectory?: string): Set<string> {
+  const variants = new Set<string>();
+  const trimmed = rawPath.trim();
+  if (!trimmed) return variants;
+  const expanded = expandLeadingTildeAndPathVars(trimmed, workingDirectory);
+  if (path.isAbsolute(expanded)) {
+    const resolved = path.resolve(expanded);
+    variants.add(resolved);
+    if (resolved === '/tmp' || resolved.startsWith('/tmp/')) variants.add(`/private${resolved}`);
+    else if (resolved === '/private/tmp' || resolved.startsWith('/private/tmp/')) variants.add(resolved.slice('/private'.length));
+    try {
+      variants.add(resolveCanonicalRunPath(resolved));
+    } catch {
+      // Keep lexical resolved path when canonical resolution is unavailable.
+    }
+    return variants;
+  }
+  if (workingDirectory) {
+    const resolved = path.resolve(workingDirectory, expanded);
+    variants.add(resolved);
+    try {
+      variants.add(resolveCanonicalRunPath(resolved));
+    } catch {
+      // Keep lexical resolved path when canonical resolution is unavailable.
+    }
+    return variants;
+  }
+  variants.add(path.normalize(expanded));
+  return variants;
+}
+
+const SHELL_VAR_TOKEN_RE = /\$(?:\{[^}]+\}|\([^)]+\)|[A-Za-z_][A-Za-z0-9_]*|[0-9@#?*!$])/;
+const SHELL_VAR_SPLIT_RE = /(\$(?:\{[^}]+\}|\([^)]+\)|[A-Za-z_][A-Za-z0-9_]*|[0-9@#?*!$]))/g;
+
+function normalizeTemplateWithVars(templatePath: string): string {
+  const posixPath = templatePath.replace(/\\/g, '/');
+  const rawSegments = posixPath.split('/');
+  const out: string[] = [];
+  for (const seg of rawSegments) {
+    if (seg === '' && out.length === 0) {
+      out.push('');
+      continue;
+    }
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      const prev = out[out.length - 1];
+      if (prev === undefined || prev === '') continue;
+      if (SHELL_VAR_TOKEN_RE.test(prev)) {
+        // "$D/.." still resolves to an arbitrary ancestor path prefix; keep a wildcard token.
+        out[out.length - 1] = '${__VAR__}';
+      } else if (prev !== '..') {
+        out.pop();
+      } else {
+        out.push('..');
+      }
+      continue;
+    }
+    out.push(seg);
+  }
+  return out.join('/') || '/';
+}
+
+function buildVariableTemplateRegex(templatePath: string): RegExp {
+  const parts = templatePath.replace(/\\/g, '/').split(SHELL_VAR_SPLIT_RE);
+  const regexBody = parts
+    .map((part) => (SHELL_VAR_TOKEN_RE.test(part)
+      ? '.*'
+      : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    .join('');
+  return new RegExp(`^${regexBody}$`);
+}
+
+function variableRedirectTemplateMatches(rawTarget: string, candidatePath: string, workingDirectory?: string): boolean {
+  const expanded = expandLeadingTildeAndPathVars(rawTarget.trim(), workingDirectory);
+  if (!SHELL_VAR_TOKEN_RE.test(expanded)) return false;
+  // Never allow an unexpanded variable redirect template to match a system executable denial (e.g. /bin/ps).
+  if (SYSTEM_EXECUTABLE_PATH_PATTERN.test(candidatePath)) return false;
+  const templatePath = !expanded.startsWith('/') && !expanded.startsWith('$') && workingDirectory
+    ? `${workingDirectory.replace(/[\\/]+$/, '')}/${expanded.replace(/^\.\//, '')}`
+    : expanded;
+  const matchers = [buildVariableTemplateRegex(templatePath)];
+  const normalizedTemplate = normalizeTemplateWithVars(templatePath);
+  if (normalizedTemplate !== templatePath.replace(/\\/g, '/')) {
+    matchers.push(buildVariableTemplateRegex(normalizedTemplate));
+  }
+  const candidateForms = new Set<string>([
+    expandLeadingTildeAndPathVars(candidatePath.trim(), workingDirectory).replace(/\\/g, '/'),
+  ]);
+  for (const variant of normalizedDiagnosticPathVariants(candidatePath, workingDirectory)) {
+    candidateForms.add(variant.replace(/\\/g, '/'));
+  }
+  for (const candidate of candidateForms) {
+    if (matchers.some((matcher) => matcher.test(candidate))) return true;
+  }
+  return false;
+}
+
+function diagnosticPathsMatch(left: string, right: string, workingDirectory?: string): boolean {
+  const leftVariants = normalizedDiagnosticPathVariants(left, workingDirectory);
+  if (leftVariants.size === 0) return false;
+  const rightVariants = normalizedDiagnosticPathVariants(right, workingDirectory);
+  for (const variant of leftVariants) {
+    if (rightVariants.has(variant)) return true;
+  }
+  return variableRedirectTemplateMatches(left, right, workingDirectory);
+}
+
+function isInvokedCommandPath(
+  executions: ReturnType<typeof parseShellCommand>['executions'],
+  candidatePath: string,
+  workingDirectory?: string,
+): boolean {
+  const candidateVariants = normalizedDiagnosticPathVariants(candidatePath, workingDirectory);
+  const candidateBase = path.posix.basename(candidatePath.replace(/\\/g, '/'));
+  for (const exec of executions) {
+    for (const prog of [exec.originalProgram, exec.program]) {
+      if (!prog) continue;
+      if (prog.includes('/') || prog.includes('\\')) {
+        for (const variant of normalizedDiagnosticPathVariants(prog, workingDirectory)) {
+          if (candidateVariants.has(variant)) return true;
+        }
+      } else if (SYSTEM_EXECUTABLE_PATH_PATTERN.test(candidatePath) && prog === candidateBase) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isExplicitCommandRedirectTarget(
+  command: string | undefined,
+  candidatePath: string,
+  workingDirectory?: string,
+): boolean {
+  if (!command) return false;
+  const parsed = parseShellCommand(command);
+  if (parsed.parsingFailed) {
+    // Only match explicit redirect targets using full normalized path equality (or safe variable template).
+    for (const match of command.matchAll(/(?:^|[^<])>>?\s*(?:'([^']+)'|"([^"]+)"|([^\s;&|]+))/g)) {
+      const targetPath = match[1] ?? match[2] ?? match[3];
+      if (targetPath && diagnosticPathsMatch(targetPath, candidatePath, workingDirectory)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  const candidateIsInvoked = isInvokedCommandPath(parsed.executions, candidatePath, workingDirectory);
+  return parsed.writeTargets.some((target) => {
+    if (target.source !== 'redirect') return false;
+    const expanded = expandLeadingTildeAndPathVars(target.path.trim(), workingDirectory);
+    if (SHELL_VAR_TOKEN_RE.test(expanded)) {
+      if (candidateIsInvoked) return false;
+      return variableRedirectTemplateMatches(target.path, candidatePath, workingDirectory);
+    }
+    return diagnosticPathsMatch(target.path, candidatePath, workingDirectory);
+  });
+}
 
 /**
  * Path from a sandbox write denial. npm also prints `error path <file>` for
  * ENOENT and other codes; those lines are not a denied write unless the
  * failure text itself is EPERM / Operation not permitted.
+ *
+ * When `command` is supplied, shell-prefixed `Operation not permitted` lines
+ * (such as macOS Seatbelt blocking execution of setuid `/bin/ps`:
+ * `bash: /bin/ps: Operation not permitted`) are verified against the command's
+ * actual output redirections so a denied binary exec is never misreported as a
+ * file write escalation.
  */
-export function sandboxDeniedWritePath(failureText: string): string | undefined {
+export function sandboxDeniedWritePath(
+  failureText: string,
+  command?: string,
+  workingDirectory?: string,
+): string | undefined {
   if (!SANDBOX_DENIAL_PATTERN.test(failureText)) return undefined;
-  return readSandboxDeniedWritePath(failureText);
+  return readSandboxDeniedWritePath(failureText, command, workingDirectory);
 }
 
 /**
@@ -120,7 +305,11 @@ function nodeOpenDeniedByRead(text: string, errorIndex: number): boolean {
     && !frames.some((line) => NODE_WRITE_FRAME_PATTERN.test(line));
 }
 
-function readSandboxDeniedWritePath(failureText: string): string | undefined {
+function readSandboxDeniedWritePath(
+  failureText: string,
+  command?: string,
+  workingDirectory?: string,
+): string | undefined {
   for (const match of failureText.matchAll(NODE_WRITE_ERROR_PATTERN)) {
     // The `open` shape alone is ambiguous between a read and a write denial;
     // only proven-read frames (read API and no write API) skip the match. No
@@ -150,9 +339,17 @@ function readSandboxDeniedWritePath(failureText: string): string | undefined {
   if (npmErrorPath) return npmErrorPath;
 
   // shell redirection: `/bin/sh: /path: Operation not permitted`, `bash: line 1: /path: …`, `zsh: operation not permitted: /path`
+  // Guard against denied binary execution (e.g. `bash: /bin/ps: Operation not permitted` under macOS Seatbelt):
+  // the shell prints the exact same line format when execve returns EPERM!
   const shellRedirect = /(?:^|\n)(?:\/\S*\/)?(?:bash|sh|zsh|dash)(?:-?[\d.]*)?(?::\s+line\s+\d+)?:\s+((?:~|\/)[^:\r\n]+):\s+Operation not permitted\b/im.exec(failureText)?.[1]?.trim()
     ?? /(?:^|\n)zsh:\s+operation not permitted:\s+((?:~|\/)[^\r\n]+)/im.exec(failureText)?.[1]?.trim();
-  if (shellRedirect) return shellRedirect;
+  if (shellRedirect) {
+    if (command !== undefined) {
+      if (isExplicitCommandRedirectTarget(command, shellRedirect, workingDirectory)) return shellRedirect;
+    } else if (!SYSTEM_EXECUTABLE_PATH_PATTERN.test(shellRedirect)) {
+      return shellRedirect;
+    }
+  }
 
   // write utilities: `mkdir: /path: Operation not permitted`, `cp: /path: …`
   const writeUtilityPath = /(?:^|\n)(?:mkdir|touch|cp|mv|rm|rmdir|tee|install|ln|chmod|chown|truncate)(?:\s+\S+)?:\s+((?:~|\/)[^:\r\n]+):\s+Operation not permitted\b/im.exec(failureText)?.[1]?.trim();
@@ -196,6 +393,7 @@ export function diagnoseSandboxDenial(input: {
   failureText: string;
   sandboxed?: boolean;
   workingDirectory?: string;
+  command?: string;
 }): string | undefined {
   if (!input.sandboxed || !SANDBOX_DENIAL_PATTERN.test(input.failureText)) return undefined;
 
@@ -206,6 +404,13 @@ export function diagnoseSandboxDenial(input: {
   }
   if (insideWorkspace && /(?:^|[\\/])\.(?:git|husky)(?:[\\/'":]|$)/m.test(deniedPath ?? input.failureText)) {
     return '沙盒拒绝：这条命令没有逐次请用户确认，不能改 .git 或 .husky。下一步：装依赖时加 --ignore-scripts 重试；确实要改就单独用一条写明该路径的命令，会请用户确认。';
+  }
+  if (
+    deniedPath
+    && SYSTEM_EXECUTABLE_PATH_PATTERN.test(deniedPath)
+    && !isExplicitCommandRedirectTarget(input.command, deniedPath, input.workingDirectory)
+  ) {
+    return `沙盒限制：当前沙盒不允许执行系统受限程序 ${deniedPath}（例如查询其他进程信息），并非写入该文件。请改用工作区内或隔离工具检查。`;
   }
   return deniedPath
     ? `沙盒拒绝：${deniedPath}（沙盒只允许写 ${input.workingDirectory ?? '工作目录'} 与临时目录）。原文件内容没有被改动。下一步：请用户在对话里确认要写入这个位置（或写明「输出目录：路径」），也可以先把文件写到工作目录内再交付。`
@@ -297,6 +502,7 @@ export function diagnoseBashFailure(input: BashFailureDiagnosticsInput): string[
     failureText,
     sandboxed: input.sandboxed,
     workingDirectory: input.workingDirectory,
+    command: input.command,
   });
   if (sandboxDenial) diagnostics.push(sandboxDenial);
 
