@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import { DEFAULT_MODELS, DEFAULT_PROVIDER } from '../../../src/shared/constants';
+import { collectReplyFileArtifacts } from '../../../src/host/agent/runtime/deliverableProducedFiles';
+import { buildWorkspacePreviewSections } from '../../../src/renderer/utils/workspacePreview';
+import { buildArtifactOwnershipItems } from '../../../src/renderer/utils/artifactOwnership';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -147,4 +150,42 @@ it.each([
   expect.soft(cards.map(card => card.path)).toEqual(expected);
   expect.soft(collectMessageFileArtifacts(transcript).map(item => item.path)).toEqual(expected);
   hook.unmount();
+});
+
+it('foreground Blob inspection cannot claim the path of a real output', async () => {
+  const path = join(host.root, 'report.csv');
+  const request: Message = { id: 'request', role: 'user', content: 'Generate report.csv', timestamp: 1 };
+  writeFileSync(path, 'Sales,42\n');
+  const ctx = {
+    sessionId, workingDir: host.root, agentId: 'worker', logger: host.logger,
+    abortSignal: new AbortController().signal, emit: vi.fn(),
+  };
+  const calls: ToolCall[] = [];
+  for (const tool of [blobModule, appendModule]) {
+    const id = tool.schema.name;
+    const args = tool === blobModule ? { file_path: path, action: 'stat' } : { file_path: path, content: 'Total,42\n' };
+    const result = await (await tool.createHandler()).execute(args, ctx, async () => ({ allow: true }));
+    if (!result.ok) throw new Error(result.error);
+    calls.push({ id, name: id, arguments: args,
+      result: { toolCallId: id, success: true, output: result.output, metadata: result.meta } });
+  }
+  const ownership = buildArtifactOwnershipItems({
+    turnNumber: 1, turnId: 'turn', status: 'completed', startTime: 1,
+    nodes: calls.map(call => ({
+      type: 'tool_call', id: call.id, content: '', timestamp: 2,
+      toolCall: { id: call.id, name: call.name, args: call.arguments, success: true, metadata: call.result?.metadata },
+    })),
+  });
+  expect.soft(ownership).toMatchObject([{ path, role: 'deliverable', ownerLabel: 'Append' }]);
+  const message: Message = { id: 'tools', role: 'assistant', content: '', timestamp: 2, toolCalls: calls };
+  expect.soft(buildWorkspacePreviewSections({ messages: [request, message] }).items)
+    .toMatchObject([{ file: { path }, subtitle: 'Append' }]);
+
+  // A generated file can also be inspected without the writer reporting an artifact.
+  const inspection = calls[0];
+  const linked = await collectReplyFileArtifacts({
+    workingDirectory: host.root, finalText: 'Report: `report.csv`',
+    messages: [request, { ...message, toolCalls: [inspection], toolResults: [inspection.result!] }],
+  });
+  expect.soft(linked).toMatchObject([{ path, sourceTool: 'assistant', role: 'deliverable' }]);
 });
