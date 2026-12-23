@@ -638,6 +638,17 @@ fn quit_dialog_dismissal_mac_application_terminate_keeps_task_running() {
 // 「主线程卡死」= mock 运行时没有事件循环：app.exit(0) 之后永远没有 RunEvent::Exit，
 // 与现场「窗口/webServer 已没、进程不走」同形。时钟倍率 20：5s 宽限 = 250ms 真实时间。
 
+pub(super) struct EmptyRoot(pub PathBuf);
+
+#[derive(Default)]
+pub(super) struct StopTrace(Mutex<Vec<&'static str>>);
+
+pub(super) fn record<R: tauri::Runtime>(app: &tauri::AppHandle<R>, step: &'static str) {
+    if let Some(trace) = app.try_state::<StopTrace>() {
+        trace.0.lock().unwrap().push(step);
+    }
+}
+
 mod watchdog {
     use super::*;
     use crate::exit_watchdog::{exit_deadline, EXIT_WATCHDOG_GRACE};
@@ -705,6 +716,57 @@ mod watchdog {
     /// 让「停止并退出」意图 POST 失败（连接被拒）→ stop_intent_landed 不置位 → 3s 旧通道。
     fn break_intent_post() {
         std::env::set_var("CODE_AGENT_WEB_PORT", closed_port().to_string());
+    }
+
+    #[test]
+    fn stop_hides_before_intent_and_cleanup() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for origin in [
+            QuitFlowOrigin::TauriExit,
+            #[cfg(target_os = "macos")]
+            QuitFlowOrigin::MacApplicationTerminate,
+        ] {
+            for outcome in ["ok", "failed", "missing"] {
+                let (s, probe) = scenario(REAL_SERVER_BODY, "stop-order");
+                s.handle.manage(super::StopTrace::default());
+                for label in ["main", "overlay"] {
+                    tauri::WebviewWindowBuilder::new(&s._app, label, tauri::WebviewUrl::default())
+                        .build().unwrap();
+                }
+                if outcome == "failed" {
+                    break_intent_post();
+                } else if outcome == "missing" {
+                    // Never disturb an existing developer token in the resolved root.
+                    s.handle.manage(super::EmptyRoot(s.data_dir.clone()));
+                }
+                let tauri = matches!(origin, QuitFlowOrigin::TauriExit);
+                #[cfg(target_os = "macos")]
+                s.coordinator.mark_terminate_reply_pending();
+                if tauri {
+                    full_quit(&s);
+                    assert_eq!(s.re_enter_exit_requested(), 0);
+                } else {
+                    crate::execute_quit_exit_plan(
+                        s.handle.clone(), s.coordinator.clone(), origin,
+                        quit_exit_plan(QuitAnswerAction::Quit),
+                    );
+                }
+                assert!(s.shutting_down());
+                assert_eq!(s.coordinator.stop_intent_landed(), outcome == "ok");
+                let requests = s.requests.lock().unwrap();
+                assert_eq!(requests.len(), usize::from(outcome == "ok"));
+                if outcome == "ok" {
+                    assert!(requests[0].starts_with("POST /api/quit-intent "));
+                }
+                #[cfg(target_os = "macos")]
+                assert_eq!(*probe.replies.lock().unwrap(), vec![true]);
+                drop(probe);
+                let trace = s.handle.state::<super::StopTrace>();
+                let steps = trace.0.lock().unwrap();
+                eprintln!("tauri={tauri} outcome={outcome} {steps:?}");
+                assert_eq!(*steps, ["hide", "hide", if outcome == "missing" { "no token" } else { "POST" }, "exit", "cleanup"]);
+            }
+        }
     }
 
     #[test]
