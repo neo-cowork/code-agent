@@ -54,9 +54,19 @@ export function resolveProtocolToolStepLabel(
   return declaration.default;
 }
 
-export function resolveProtocolTool(name: string): Promise<ToolHandler> {
+export function resolveProtocolTool(name: string, signal?: AbortSignal): Promise<ToolHandler> {
   if (!registryPort) {
     return Promise.reject(new Error('Protocol tool registry is not initialized'));
   }
-  return registryPort.resolve(name);
+  if (!signal) return registryPort.resolve(name);
+  if (signal.aborted) return Promise.reject(new Error('ABORTED'));
+  // Loading may be shared across calls. Withdraw this waiter only. Never
+  // race the handler itself: the executing owner must unwind under its lock.
+  const loading = registryPort.resolve(name);
+  return new Promise<ToolHandler>((resolve, reject) => {
+    const cancel = () => reject(new Error('ABORTED'));
+    signal.addEventListener('abort', cancel, { once: true });
+    if (signal.aborted) cancel();
+    loading.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
+  });
 }

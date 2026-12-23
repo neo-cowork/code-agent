@@ -334,7 +334,7 @@ export async function executePocToolViaProtocol(
       return { success: false, error: `protocol tool not registered: ${input.toolName}` };
     }
 
-    const handler = await resolveProtocolTool(input.toolName);
+    const handler = await resolveProtocolTool(input.toolName, input.abortSignal);
 
     const legacyCtx = {
       workingDirectory: input.workingDirectory,
@@ -350,6 +350,7 @@ export async function executePocToolViaProtocol(
 
     const canUseTool = buildCanUseToolFromLegacy(legacyCtx, input.toolName);
 
+    if (ctx.abortSignal.aborted) return { success: false, error: 'ABORTED', metadata: { code: 'ABORTED' } };
     const protoResult = withConnectorReconnectGuidance(input.toolName, await handler.execute(input.params, ctx, canUseTool));
 
     if (protoResult.ok) {

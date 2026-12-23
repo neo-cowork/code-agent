@@ -28,6 +28,7 @@ let approvals: Map<string, () => void>;
 let signals: AbortSignal[];
 let denied: string[];
 let submit: NonNullable<ToolContext['executeTool']>;
+let delayWriterLoad: (() => Promise<void>) | undefined;
 let done: () => void;
 let controller: AbortController;
 const wait = (condition: () => boolean) => vi.waitFor(() => expect(condition()).toBe(true), { timeout: 3000 });
@@ -39,17 +40,21 @@ function register(name: string, execute: (label: string, ctx: ToolContext) => Pr
     outputSchema: { type: 'string' }, permissionLevel: name === writer ? 'execute' : 'read',
     requiresPermission: name === reader, readOnly: name !== writer,
   };
-  registry.register(schema, async () => ({ schema, createHandler: () => ({
-    schema, async execute(args, context) {
-      await execute(String((args as Record<string, unknown>).label), context);
-      return { ok: true, output: 'ok' };
-    },
-  }) }));
+  registry.register(schema, async () => {
+    if (name === writer) await delayWriterLoad?.();
+    return { schema, createHandler: () => ({
+      schema, async execute(args, context) {
+        await execute(String((args as Record<string, unknown>).label), context);
+        return { ok: true, output: 'ok' };
+      },
+    }) };
+  });
 }
 
 beforeEach(async () => {
   dir = await realpath(await mkdtemp(join(tmpdir(), 'nested-scheduling-')));
   vi.stubEnv('HOME', dir);
+  delayWriterLoad = undefined;
   submit = undefined!; done = undefined!;
   starts = []; ends = []; signals = []; denied = [];
   held = new Map(); approvals = new Map();
@@ -63,7 +68,7 @@ beforeEach(async () => {
     signals.push(ctx.abortSignal);
     await new Promise<void>(resolve => {
       held.set(label, resolve);
-      ctx.abortSignal.addEventListener('abort', () => resolve(), { once: true });
+      if (label !== 'slow') ctx.abortSignal.addEventListener('abort', () => resolve(), { once: true });
     });
     ends.push(label);
   });
@@ -287,6 +292,52 @@ it('uses four child slots and refuses excess submissions before dispatch', async
   expect(results.at(-1)).toMatchObject({ success: false, error: 'NESTED_CALL_STOPPED' });
   expect(starts).toHaveLength(5);
   expect(ends).toHaveLength(5);
+  done();
+  expect((await run).success).toBe(false);
+});
+
+it('releases the exclusive lock before a cancelled lazy loader returns', async () => {
+  const { run } = await launch();
+  let finishLoading!: () => void;
+  delayWriterLoad = () => new Promise<void>(resolve => { finishLoading = resolve; });
+  const w = submit(writer, { label: 'W' });
+  const c = submit(reader, { label: 'C' });
+  await wait(() => !!finishLoading);
+  const manager = getWriteIsolationManager();
+  const scope = getWriteIsolationScope(writer, {}, dir, 'execute')!;
+  let acquired = false;
+  const follower = manager.acquire(scope).then(release => { acquired = true; release(); });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(acquired).toBe(false);
+  controller.abort();
+  done();
+  try {
+    await vi.waitFor(() => expect(acquired, 'same scope still locked during lazy load').toBe(true));
+  } finally {
+    finishLoading();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    held.get('W')?.();
+  }
+  await follower;
+  expect((await Promise.all([w, c, run])).map(result => result.success)).toEqual([false, false, false]);
+  expect(starts).toEqual([]);
+});
+
+it('retains the lock until a running handler actually unwinds', async () => {
+  const { run } = await launch();
+  const w = submit(writer, { label: 'slow' });
+  await wait(() => held.has('slow'));
+  controller.abort();
+  const manager = getWriteIsolationManager();
+  const scope = getWriteIsolationScope(writer, {}, dir, 'execute')!;
+  let acquired = false;
+  const follower = manager.acquire(scope).then(release => { acquired = true; release(); });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(acquired).toBe(false);
+  held.get('slow')!();
+  await follower;
+  expect(ends).toEqual(['slow']);
+  expect((await w).success).toBe(false);
   done();
   expect((await run).success).toBe(false);
 });

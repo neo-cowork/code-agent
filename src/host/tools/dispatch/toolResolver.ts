@@ -187,7 +187,7 @@ class ProtocolToolResolver implements ToolResolver {
         return { success: false, error: `tool not registered: ${dispatchName}` };
       }
 
-      const handler = await resolveProtocolTool(dispatchName);
+      const handler = await resolveProtocolTool(dispatchName, ctx.abortSignal);
       const protoCtx = buildProtocolContext({
         runId: ctx.runId,
         sessionId: (ctx as { sessionId?: string }).sessionId,
@@ -207,12 +207,13 @@ class ProtocolToolResolver implements ToolResolver {
       if (dispatchName === 'calendar') {
         setCalendarAutoRecoveryToolCallId(ctx.runId, ctx.currentToolCallId);
       }
+      if (protoCtx.abortSignal.aborted) return { success: false, error: 'ABORTED', metadata: { code: 'ABORTED' } };
       let protoResult = withConnectorReconnectGuidance(dispatchName, await handler.execute(args, protoCtx, recordingCanUseTool), ctx.requestLanguage);
       // ADR-090 修订：用户本人前台这一轮碰到日历「未决定」→ 直接弹一次系统框；允许了就当轮重做这次调用，不出卡
-      if (!protoResult.ok && protoResult.code === 'not_authorized' && CALENDAR_TOOLS.has(dispatchName) && isUserPresentForegroundTurn(ctx)) {
+      if (!protoResult.ok && protoResult.code === 'not_authorized' && !ctx.abortSignal?.aborted && CALENDAR_TOOLS.has(dispatchName) && isUserPresentForegroundTurn(ctx)) {
         const { grantCalendarForForegroundRequest } = await import('../../ipc/envAssist.ipc');
         const access = await grantCalendarForForegroundRequest(ctx.currentToolCallId ?? dispatchName, ctx.abortSignal);
-        if (access === 'aborted') {
+        if (access === 'aborted' || ctx.abortSignal?.aborted) {
           return { success: false, error: 'Tool execution aborted', metadata: { code: 'ABORTED' } };
         }
         if (access === 'granted') {
