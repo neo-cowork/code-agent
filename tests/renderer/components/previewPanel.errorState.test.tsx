@@ -31,6 +31,7 @@ const domainInvoke = vi.hoisted(() => vi.fn());
 const cronCalls = vi.hoisted(() => ({
   createJob: vi.fn().mockResolvedValue({ id: 'job-new' }),
   updateJob: vi.fn().mockResolvedValue({ id: 'job-existing' }),
+  saveArtifactRefresh: vi.fn().mockResolvedValue({ id: 'job-html' }),
 }));
 
 vi.mock('../../../src/renderer/services/cronClient', () => ({ cronClient: cronCalls }));
@@ -62,6 +63,7 @@ afterEach(() => {
   domainInvoke.mockReset();
   cronCalls.createJob.mockClear();
   cronCalls.updateJob.mockClear();
+  cronCalls.saveArtifactRefresh.mockClear();
   cleanup();
 });
 
@@ -196,6 +198,24 @@ describe('ArtifactStandingRefresh 弹窗保存', () => {
     expect(input.metadata.artifactRefresh.path).toBe('/tmp/wt/weekly-report.json');
     expect(input.schedule).toEqual({ type: 'cron', expression: '0 9 * * 1' });
     expect(input.tags).toContain('artifact-refresh');
+  });
+
+  it.each(['md', 'html'])('passes only the artifact tab’s source in %s refresh setup', async extension => {
+    const filePath = `/tmp/wt/weekly-report.${extension}`;
+    render(<ArtifactStandingRefresh filePath={filePath} groupingSourceSessionId="artifact-chat" />);
+    fireEvent.click(await screen.findByTestId('artifact-standing-refresh-chip'));
+    fireEvent.change(await screen.findByPlaceholderText(/汇总本周进展/), { target: { value: 'Refresh weekly numbers' } });
+    fireEvent.click(screen.getByText('保存'));
+    if (extension === 'html') {
+      expect(cronCalls.saveArtifactRefresh).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ filePath, groupingSourceSessionId: 'artifact-chat' }));
+      expect(cronCalls.createJob).not.toHaveBeenCalled();
+    } else {
+      expect(cronCalls.createJob).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        metadata: expect.objectContaining({ groupingSourceSessionId: 'artifact-chat' }),
+      }));
+      expect(cronCalls.saveArtifactRefresh).not.toHaveBeenCalled();
+    }
+    await waitFor(() => expect(screen.queryByPlaceholderText(/汇总本周进展/)).toBeNull());
   });
 
   it('已有任务（standingRefresh.jobId）：保存改走 updateJob 并带回原 jobId', async () => {
