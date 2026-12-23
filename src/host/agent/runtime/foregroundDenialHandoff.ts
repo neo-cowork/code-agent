@@ -261,7 +261,9 @@ function conversionName(body: string, conversion: RegExpMatchArray): HandoffName
   }
 
   const output = outputPhrase(target);
-  if (OUTPUT_NOUN.test(output)) {
+  // In "make changes to the deck", the deck receives the edit.
+  const ambiguousMake = /^make$/i.test(verb) && /^to$/i.test(link);
+  if (!ambiguousMake && OUTPUT_NOUN.test(output)) {
     const title = outputTitle('Create', output);
     return title ? { title } : undefined;
   }

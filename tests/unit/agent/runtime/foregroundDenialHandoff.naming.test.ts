@@ -312,6 +312,7 @@ describe('slash skill handoff titles', () => {
     ['en', 'Change notes to a pack', 'Change notes to a pack', 'pack'],
     ['en', 'Transform notes into a comprehensive briefing collection', 'Presentation task', 'Presentation'],
     ['zh', 'Transform notes into a comprehensive briefing collection', '演示文稿任务', '演示文稿'],
+    ['en', 'Make changes to the deck', 'Make changes to the deck', 'deck'],
     ['en', 'Make notes into 3 kits', 'Create 3 kits', '3 kits'],
   ])('preserves the conversion target in %s for %s', async (language, request, title, shortName) => {
     settings.ui.language = language;
