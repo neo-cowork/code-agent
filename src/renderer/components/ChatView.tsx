@@ -14,6 +14,7 @@ import { useStreamingMessageAccumulatorStore } from '../stores/streamingMessageA
 import { selectHasStoppableSwarmWork, useSwarmStore } from '../stores/swarmStore';
 import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
 import { useTaskStore } from '../stores/taskStore';
+import { isRewindDoublePress } from '../stores/takeoverStopStore';
 import {
   ensureNeoWorkCardLiveUpdates,
   isNeoWorkCardAwaitingRuntimeTerminal,
@@ -54,6 +55,7 @@ import { useVoiceLiveRuntime } from '../hooks/useVoiceLiveRuntime';
 import { FailedTaskNotice } from './features/chat/FailedTaskNotice';
 import { GoalStatusBar } from './features/chat/GoalStatusBar';
 import { DoomLoopHandbackBar } from './features/chat/DoomLoopHandbackBar';
+import { TakeoverStopNotice } from './features/chat/TakeoverStopNotice';
 import { buildGoalNoticeMessage } from './features/chat/goalNotice';
 import { useFileUpload } from './features/chat/ChatInput/useFileUpload';
 import { WorkflowInlineMonitor } from './features/workflow/WorkflowInlineMonitor';
@@ -63,7 +65,8 @@ import { TaskStatusBar } from './features/chat/TaskStatusBar';
 import { LocalBridgePrompt } from './features/chat/LocalBridgePrompt';
 import { BridgeUpdatePrompt } from './features/chat/BridgeUpdatePrompt';
 import { DirectoryPickerModal } from './features/chat/DirectoryPickerModal';
-import { ChatSearchBar, type SearchMatch } from './features/chat/ChatSearchBar';
+import { useChatSearchState } from './useChatSearchState';
+import { ChatSearchBar } from './features/chat/ChatSearchBar';
 import { InlineStrip } from './features/chat/InlineStrip';
 import { ConfirmDialog } from './composites/ConfirmDialog';
 import { useLocalBridgeStore } from '../stores/localBridgeStore';
@@ -96,6 +99,7 @@ import { generateMessageId } from '@shared/utils/id';
 import type { RewindConversationResult } from '@shared/contract/sessionRewind';
 import type { TurnCheckoutResult } from '@shared/contract/turnCheckout';
 import type { ConversationEnvelope, ConversationEnvelopeContext } from '@shared/contract/conversationEnvelope';
+import { ExpertHomeBar } from './features/expert/ExpertHomeBar';
 import { useI18n } from '../hooks/useI18n';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../services/ipcService';
@@ -295,13 +299,9 @@ export const ChatView: React.FC = () => {
   const lastEscRef = useRef<number>(0);
 
   // Search 状态
-  const [showSearch, setShowSearch] = useState(false);
-  const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([]);
-  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+  const { showSearch, setShowSearch, searchMatches, setSearchMatches, activeMatchIndex, setActiveMatchIndex, searchSeedQuery, setSearchSeedQuery, searchSeedMatch, setSearchSeedMatch, handleSearchMatchesChange, handleActiveMatchChange } = useChatSearchState(currentSessionId);
   const pendingSearchJump = useSessionUIStore((state) => state.pendingSearchJump);
   const [searchJumpTick, setSearchJumpTick] = useState(0);
-  const [searchSeedQuery, setSearchSeedQuery] = useState('');
-  const [searchSeedMatch, setSearchSeedMatch] = useState<SearchMatch | undefined>(undefined);
   const setPendingSearchJump = useSessionUIStore((state) => state.setPendingSearchJump);
   const [pendingPromptRewind, setPendingPromptRewind] = useState<{
     messageId: string;
@@ -310,15 +310,6 @@ export const ChatView: React.FC = () => {
   const [isPromptRewinding, setIsPromptRewinding] = useState(false);
   const [rewindRefreshToken, setRewindRefreshToken] = useState(0);
   const [pendingAssistantFeedback, setPendingAssistantFeedback] = useState<AssistantFeedbackState | null>(null);
-
-  const handleSearchMatchesChange = useCallback((matches: SearchMatch[], activeIdx: number) => {
-    setSearchMatches(matches);
-    setActiveMatchIndex(activeIdx);
-  }, []);
-
-  const handleActiveMatchChange = useCallback((activeIdx: number) => {
-    setActiveMatchIndex(activeIdx);
-  }, []);
 
   // Esc+Esc 检测 + Cmd+F 搜索
   useEffect(() => {
@@ -334,13 +325,7 @@ export const ChatView: React.FC = () => {
           setShowSearch(false);
           return;
         }
-        const now = Date.now();
-        if (now - lastEscRef.current < 500) {
-          setShowRewindPanel(true);
-          lastEscRef.current = 0; // Reset to avoid triple-tap
-        } else {
-          lastEscRef.current = now;
-        }
+        if (isRewindDoublePress(lastEscRef)) setShowRewindPanel(true);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -901,6 +886,7 @@ export const ChatView: React.FC = () => {
 
         {/* In-session search bar (Cmd+F) */}
         <ChatSearchBar
+          key={currentSessionId}
           visible={showSearch}
           seedQuery={searchSeedQuery}
           seedMatch={searchSeedMatch}
@@ -957,6 +943,8 @@ export const ChatView: React.FC = () => {
 
         <RoleFirstWakeThreadBanner suppressWakeProposals={isEmptySessionWelcomeVisible} />
 
+        {currentSessionId && currentSession?.metadata?.expertThread && !viewingMemberId
+          ? <ExpertHomeBar key={currentSessionId} sessionId={currentSessionId} /> : null}
         {/* Messages - Turn-based trace view（查看某位成员时整块换成他的对话）
             负 margin 把主栏让出的滚动条窄带要回：Virtuoso 滚动条摆进窄带，
             内容盒回到与 composer/横幅相同的内轨；配合 global.css 对该 scroller 的
@@ -1101,6 +1089,7 @@ export const ChatView: React.FC = () => {
           <GoalStatusBar />
           <FailedTaskNotice progress={taskProgress} />
           <DoomLoopHandbackBar sessionId={currentSessionId} />
+          <TakeoverStopNotice sessionId={currentSessionId} />
           {durableContinue.confirmDialog}
           {durableAbandon.confirmDialog}
 

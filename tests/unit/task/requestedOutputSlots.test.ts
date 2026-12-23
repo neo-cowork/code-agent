@@ -3,7 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { captureRunStartFileEvidence, captureWorkspaceSnapshot } from '../../../src/host/agent/workspaceSnapshot';
-import { bindRequestedOutputs, checkBackgroundWrites } from '../../../src/host/task/requestedOutputSlots';
+import {
+  bindRequestedOutputs,
+  checkBackgroundWrites,
+  resolveStructuredDeliverableContract,
+} from '../../../src/host/task/requestedOutputSlots';
 
 describe('bound file receipts', () => {
   let root: string;
@@ -66,5 +70,49 @@ describe('bound file receipts', () => {
     expect(missing([csv])).toBeUndefined();
     expect(check([{ ...csv, edit: true }])).toBeUndefined();
     expect(check([{ ...csv, edit: true }], ['a.csv'])?.files).toHaveLength(1);
+  });
+
+  it('binds explicit read_only contracts and derives preserved inputs without dropping edit targets', () => {
+    expect(bindRequestedOutputs({ read_only: true, inputs: [' firefly.html ', 'firefly.html'] }))
+      .toEqual({ outputs: [], inputs: ['firefly.html'], readOnly: true });
+    expect(bindRequestedOutputs({ read_only: true })).toEqual({ outputs: [], inputs: [], readOnly: true });
+    expect(bindRequestedOutputs({ read_only: false, inputs: ['firefly.html'] })).toBeUndefined();
+    // Contradictory outputs + read_only=true keeps outputs authoritative instead of skipping verification
+    expect(bindRequestedOutputs({
+      read_only: true,
+      outputs: [{ format: 'html', file: 'game.html' }],
+      inputs: ['moon.mp4'],
+    })).toEqual({
+      outputs: [{ format: 'html', file: 'game.html' }],
+      inputs: ['moon.mp4'],
+    });
+
+    expect(resolveStructuredDeliverableContract({
+      outputs: [
+        { format: 'html', file: './game.html' },
+        { format: 'csv', file: 'data.csv', edit: true },
+      ],
+      inputs: ['data.csv', 'moon.mp4'],
+    })).toEqual({
+      expectedOutputs: ['game.html', 'data.csv'],
+      expectedFormats: ['html', 'csv'],
+      editTargets: ['data.csv'],
+      preservedInputs: ['moon.mp4'],
+      readOnly: false,
+      hasUnnamedFormatSlot: false,
+    });
+
+    // Unnamed edit slot keeps matching input out of preservedInputs
+    expect(resolveStructuredDeliverableContract({
+      outputs: [{ format: 'csv', edit: true }],
+      inputs: ['a.csv', 'ref.pdf'],
+    }).preservedInputs).toEqual(['ref.pdf']);
+
+    // Read-only binding returns undefined directly in checkBackgroundWrites (no none_produced fallback)
+    const since = 2_000;
+    expect(checkBackgroundWrites({
+      workingDirectory: root,
+      messages: [{ id: 'u', role: 'user', content: '生成 report.pdf', timestamp: since }],
+    }, { outputs: [], inputs: ['firefly.html'], readOnly: true }, since)).toBeUndefined();
   });
 });

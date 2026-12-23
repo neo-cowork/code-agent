@@ -1,6 +1,7 @@
 import type { UntrustedContentToolSchema } from '../../../protocol/tools';
 import { isCuaJevStepEnabled } from '../../../../shared/constants/jevQuestions';
 import { CUA_SCREEN_LADDER_TOOL_SUFFIX } from '../../../mcp/cuaLadderGuidance';
+import { CUA_SCROLL_AMOUNT_DESCRIPTION } from '../../../mcp/cuaScrollAmount';
 
 export const cuaStatefulComputerUseSchema: UntrustedContentToolSchema = {
   name: 'computer_use',
@@ -82,7 +83,7 @@ Element mutations must use elementRef from the state. Pixel mutations must use a
           key: { type: 'string', description: 'Key for press_key.' },
           keys: { type: 'array', items: { type: 'string' }, description: 'Keys for hotkey.' },
           direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
-          amount: { type: 'number' },
+          amount: { type: 'number', description: CUA_SCROLL_AMOUNT_DESCRIPTION },
           deliveryMode: {
             type: 'string',
             enum: ['background', 'foreground'],

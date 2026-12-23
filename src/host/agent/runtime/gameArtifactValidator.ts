@@ -708,6 +708,16 @@ export async function validateGameArtifact(
     failures.push('HTML 在 </html> 之后还有非空内容；浏览器会忽略这部分脚本或数据，说明分块追加位置错误。');
   }
 
+  const externalAssetMatches = [
+    ...views.comments.matchAll(/<script\b[^>]*\bsrc\s*=\s*["'](https?:\/\/[^"']+)["']/gi),
+    ...views.comments.matchAll(/<link\b[^>]*\brel\s*=\s*["']stylesheet["'][^>]*\bhref\s*=\s*["'](https?:\/\/[^"']+)["']/gi),
+  ].map((match) => match[1]);
+  if (externalAssetMatches.length > 0) {
+    failures.push(`HTML 游戏引用了外部在线资源（${externalAssetMatches.slice(0, 2).join(', ')}），离线打开会失效；请改为纯离线自包含的单文件实现。`);
+  } else {
+    checks.push('standalone offline html check passed (no external script/stylesheet URLs)');
+  }
+
   if (contractLevel === 'full') {
     const largeFixedCanvas = findLargeFixedCanvas(views.comments);
     if (largeFixedCanvas && hasCanvasViewportCroppingRisk(views.comments) && !hasResponsiveCanvasSizing(views.comments)) {

@@ -414,7 +414,7 @@ jobs:
   # Full: merge gate，smoke + Playwright e2e（含 webServer 构建）
   # ---------------------------------------------------------------------------
   # ---------------------------------------------------------------------------
-  # Unit: PR Vitest 目录，4 路分片并行
+  # Unit: PR Vitest 目录，6 路分片并行
   #
   # 2026-09-05 从 smoke job 里拆出来。动机是实测账：smoke job 一轮 1134s，其中这一步
   # 独占 782s（69%），整条 PR 门 wall clock 22min 大半卡在它一个人身上，且它跟前面
@@ -425,7 +425,7 @@ jobs:
   # fail-fast: false —— 一个分片红不能取消其他分片，否则只看得到第一个失败面。
   # ---------------------------------------------------------------------------
   unit:
-    name: Unit + renderer vitest (shard ${{ matrix.shard }}/4)
+    name: Unit + renderer vitest (shard ${{ matrix.shard }}/6)
     runs-on: ubuntu-24.04
     # 系统库/字体/浏览器烤在微软镜像里（MCR，不依赖 Ubuntu apt 源）；版本须与 package-lock 的 playwright 一致，
     # 由 tests/scripts/playwrightInstallWorkflow.test.ts 钉死。容器内不得再 apt / playwright install。
@@ -449,7 +449,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -491,7 +491,7 @@ jobs:
       - name: Assert node-pty binding
         run: node -e "require('node-pty')"
 
-      - name: Unit + renderer vitest (shard ${{ matrix.shard }}/4)
+      - name: Unit + renderer vitest (shard ${{ matrix.shard }}/6)
         # 2026-09-05 全收 tests/unit + tests/renderer；2026-11-16 补齐其余未选目录。
         # main-full-gate 是合入后检测门，红了不挡合并（#668）；不能让未点名目录继续漏门。
         # Vitest 位置参数是路径子串，tests/unit 会递归包含根级及所有子目录。
@@ -522,7 +522,7 @@ jobs:
           node scripts/ci/vitest-with-flake-ledger.mjs --job "Unit + renderer vitest shard ${{ matrix.shard }}" -- npx vitest run tests/unit tests/renderer \
             tests/shared tests/agent tests/main tests/wrappers tests/services tests/channels \
             tests/tools tests/web tests/artifacts tests/utils tests/integration \
-            --shard=${{ matrix.shard }}/4 --retry=1 \
+            --shard=${{ matrix.shard }}/6 --retry=1 \
             --exclude 'tests/unit/tools/modules/network/webSearch.test.ts' \
             --exclude 'tests/unit/agent/goalVerifyGate.test.ts' \
             --exclude 'tests/unit/permissions/writebackEdit.test.ts' \
@@ -816,7 +816,7 @@ jobs:
     # Ubuntu 22.04 permits unprivileged user namespaces; the Playwright container
     # lacks bwrap and cannot exercise nested network namespaces. Keep the real jail.
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -828,7 +828,29 @@ jobs:
       - uses: ./.github/actions/isolate-neo-cloud
 
       - name: Install dependencies
-        run: npm ci --ignore-scripts
+        # Bound registry retries after ECONNRESET in run 51011640755.
+        run: |
+          failures=()
+          for attempt in 1 2 3; do
+            echo "npm ci: attempt $attempt/3"
+            if timeout 180 npm ci --ignore-scripts; then
+              for failure in "${failures[@]}"; do
+                echo "::warning::npm ci $failure; recovered on attempt $attempt/3"
+              done
+              exit 0
+            else
+              code=$?
+            fi
+            failure="attempt $attempt/3 failed (exit code $code)"
+            echo "$failure"
+            failures+=("$failure")
+            if [ "$attempt" -eq 3 ]; then
+              echo "npm ci: all 3 attempts failed"
+              exit "$code"
+            fi
+            rm -rf node_modules
+            sleep 15
+          done
       - name: Expose only Node.js to the sandbox
         # Keep setup-node on PATH and the runner's existing npm tree intact.
         run: sudo install -m 0755 "$(command -v node)" /usr/local/bin/node
@@ -881,6 +903,8 @@ jobs:
             tests/unit/services/core/keytarAdapter.test.ts \
             tests/unit/agent/nativeConnectorPreload.test.ts \
             tests/unit/agent/confirmationGate.test.ts \
+            tests/unit/agent/scriptRuntime/interactiveTurn.test.ts \
+            tests/unit/agent/scriptRuntime/interactiveWire.test.ts \
             tests/unit/tools/toolPathKind.test.ts \
             --retry=1
 

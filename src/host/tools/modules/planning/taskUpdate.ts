@@ -103,6 +103,10 @@ export async function executeTaskUpdate(
   if (args.addBlocks !== undefined) updates.addBlocks = args.addBlocks;
   if (args.metadata !== undefined) updates.metadata = args.metadata;
 
+  if (desktopAction === 'accept') {
+    updates.metadata = { ...(args.metadata as Record<string, unknown>), desktopAccepted: true };
+  }
+
   if (updates.addBlockedBy) {
     const allTasks = listTasks(sessionId);
     const taskIds = new Set(allTasks.map((t) => t.id));

@@ -44,6 +44,7 @@ export async function requestDurableAgentTeamLaunchApproval(input: {
       tasks: input.tasks.map((task) => ({
         id: task.id,
         role: task.role,
+        ...(task.explicitName ? { explicitName: task.explicitName } : {}),
         task: task.division ? stripWorkdirPrefix(task.task).split('\n')[0] : stripWorkdirPrefix(task.task),
         ...(task.division ? { divisionDuty: task.check?.kind } : {}),
         dependsOn: task.dependsOn,

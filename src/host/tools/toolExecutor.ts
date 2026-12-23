@@ -38,7 +38,7 @@ import {
 } from '../permissions/cuaSensitiveStep';
 import { resolveBrowserSessionGrant, stripBrowserGrantFields } from '../permissions/browserSessionGrant';
 import { commandGrantKey, commandGrantTarget } from '../permissions/commandGrantTarget';
-import { commandFolder, saveFolder } from '../permissions/folderGrant';
+import { commandFolder, resolveHtmlValidationPath, resolveInWorkspaceHtmlValidationTarget, saveFolder } from '../permissions/folderGrant';
 import { resolveSandboxNetworkPolicy } from '../sandbox/networkPolicy';
 import { isLocalConnectorCreate, isNativeReadOnlyConnectorTool } from '../permissions/connectorToolAccess';
 import { CONNECTOR_EXTERNAL_WRITE_RULE } from './connectorTokenWrite';
@@ -176,6 +176,10 @@ import {
   getFileOwnershipRegistry,
 } from '../services/infra/fileOwnershipRegistry';
 import { getResourceLockManager } from '../services/infra/resourceLockManager';
+import { parseEmbeddedParams, resolveInputPath } from './utils/resolveInputPath';
+import { definitionOrigin } from './dispatch/toolDefinitions';
+import { nestedApproval } from './nestedApproval';
+import { bindNestedTool } from './nestedToolCall';
 import { fileReadTracker } from './fileReadTracker';
 import { checkExternalModification } from './utils/externalModificationDetector';
 import { getFileMutationActorId } from './modules/file/fileMutationIdentity';
@@ -251,6 +255,28 @@ function sandboxAuditMetadata(
 
 const FILE_MUTATION_LOCK_HOLD_TIMEOUT_MS = 60_000;
 const FILE_MUTATION_LOCK_WAIT_TIMEOUT_MS = 10_000;
+const MAX_INVALID_ARG_SCOPES = 64;
+const MAX_INVALID_ARG_FINGERPRINTS_PER_SCOPE = 32;
+
+function serializeStableForFingerprint(value: unknown, seen = new WeakSet<object>()): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'undefined';
+  }
+  if (seen.has(value)) return '"[Circular]"';
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => serializeStableForFingerprint(item, seen)).join(',')}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${JSON.stringify(k)}:${serializeStableForFingerprint(v, seen)}`);
+  return `{${entries.join(',')}}`;
+}
+
+function invalidArgsFingerprint(toolName: string, params: Record<string, unknown>): string {
+  const payload = `${toolName}\u0000${serializeStableForFingerprint(params)}`;
+  return createHash('sha256').update(payload).digest('hex');
+}
 
 // $HOME / $PWD are the two variables the host itself sets and knows the value of, so a target
 // written as "$HOME/.ssh/authorized_keys" can be resolved exactly rather than waved through as
@@ -353,7 +379,7 @@ export interface ToolExecutorConfig {
    * `PermissionAskResult` 时必须自报 `denialSource`——账本与给模型的文案都靠它区分
    * 「人拒的」与「机器拒的」（见 `PermissionDenialSource`）。
    */
-  requestPermission: (request: PermissionRequestData) => Promise<RequestPermissionResult>;
+  requestPermission: (request: PermissionRequestData, childSignal?: AbortSignal) => Promise<RequestPermissionResult>;
   /** Route every permissioned tool through requestPermission, bypassing auto-approve shortcuts. */
   forcePermissionHandler?: boolean;
   workingDirectory: string;
@@ -405,6 +431,13 @@ export type ToolExecutionDelegate = (toolName: string, params: Record<string, un
  * @internal
  */
 export interface ExecuteOptions {
+  /** Bound by the session engine, never exposed on the tool context. */
+  hookChangedInput?: boolean;
+  nestedOwner?: { stop: () => void; parentId?: string };
+  nestedStopped?: () => boolean;
+  /** Issued per attempt to a program's child, never taken from its arguments. */
+  program?: import('../protocol/tools').ProgramPort;
+  sessionLifecycle?: import('../agent/runtime/toolResultLifecycle').SessionToolLifecycle;
   /** Native Run identity only. Never substitute sessionId or Team runId. */
   runId?: string; turnId?: string;
   /** Stable user message that originated this native turn. */
@@ -492,7 +525,7 @@ export interface ExecuteOptions {
   skillBoundaryAllowedTools?: readonly string[];
   skillDiscoveryService?: SkillDiscoveryService;
   // 内部标记：本次调用由 ctx.executeTool 发起（PTC 脚本里的一次 tools.X()）。
-  // 唯一作用是不给嵌套出来的 context 再签发 executeTool —— 一层封顶，防递归。
+  // 子调用不再签发 executeTool，且在权限检查后复核当前授权。
   nestedToolCall?: boolean;
   // Subagent 执行策略 — 存在即表示这是 subagent 调用。
   // ToolExecutor 在权限决策前先过这道闸：工具白名单 + 收缩策略。
@@ -537,7 +570,7 @@ export interface ExecuteOptions {
  * @see ToolCache - 工具结果缓存
  */
 export class ToolExecutor {
-  private requestPermission: (request: PermissionRequestData) => Promise<RequestPermissionResult>;
+  private requestPermission: (request: PermissionRequestData, childSignal?: AbortSignal) => Promise<RequestPermissionResult>;
   private workingDirectory: string;
   private readonly runContext?: RunContext;
   private readonly spawnParentRunId?: string;
@@ -555,6 +588,9 @@ export class ToolExecutor {
   private readonly spawnMaxDepth?: number;
 
   private readonly appToolDefinition?: ToolDefinition;
+  // R2-I5: track consecutive identical schema-invalid tool calls per run/session scope
+  // so repeated malformed payloads (e.g. empty `{}` actions) are circuit-broken with DUPLICATE_INVALID_ARGS.
+  private readonly invalidArgStreaks = new Map<string, Map<string, number>>();
 
   constructor(config: ToolExecutorConfig) {
     this.appToolDefinition = config.appToolDefinition;
@@ -720,6 +756,10 @@ export class ToolExecutor {
         metadata: { code: 'RUN_CONTEXT_MISMATCH' },
       };
     }
+    const owner = options.nestedOwner;
+    const requestPermission = owner && options.abortSignal
+      ? nestedApproval(this.requestPermission, owner.parentId, options.abortSignal, owner.stop)
+      : this.requestPermission;
     const requestedToolName = toolName;
     const normalizedRequestedToolName = normalizeToolName(requestedToolName);
     if (normalizedRequestedToolName.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT) {
@@ -781,6 +821,25 @@ export class ToolExecutor {
     }
 
     const executionToolName = toolDef.name;
+    // Bind the path the handler will actually open, including inline line ranges.
+    // Keep ordinary direct calls on their existing path and permission policy.
+    const guardedRead = executionToolName === 'Read' && (options.hookChangedInput || options.nestedToolCall);
+    let readTarget: string | undefined;
+    if (guardedRead && typeof params.file_path === 'string') {
+      const parsed = parseEmbeddedParams(params.file_path, NaN, NaN);
+      if (parsed.inputPath !== params.file_path) {
+        if (parseEmbeddedParams(parsed.inputPath, NaN, NaN).inputPath !== parsed.inputPath) {
+          return { success: false, error: 'AMBIGUOUS_READ_PATH' };
+        }
+        params = { ...params, file_path: parsed.inputPath,
+          ...(!Number.isNaN(parsed.offset) && { offset: parsed.offset }),
+          ...(!Number.isNaN(parsed.limit) && { limit: parsed.limit }) };
+      }
+      readTarget = resolveCanonicalRunPath(resolveInputPath(parsed.inputPath, this.executionCwd));
+      if (this.runContext?.workspaceScope && !resolveWorkspacePath(this.runContext.workspaceScope, readTarget, 'read')) {
+        return { success: false, error: 'RUN_WORKSPACE_BOUNDARY' };
+      }
+    }
     const pageRead = options.foregroundToolFace && executionToolName === 'web_fetch';
     if (pageRead && !matchesForegroundPage(options.foregroundUserPrompt, params.url)) {
       return { success: false, error: 'FOREGROUND_PAGE_MISMATCH' };
@@ -970,16 +1029,65 @@ export class ToolExecutor {
     // 分档（2026-08-07）：type/enum/format/required 照旧硬拒；未声明字段改成剥离放行
     // + 上报——真库实测那类"多余字段"里 84% 是我们自己没剥干净的 `_meta`（#985），
     // 硬拒等于把内部 bug 的代价转嫁成用户看见的工具报错。
+    const invalidArgsScopeKey = effectiveRunId || effectiveSessionId
+      ? `${effectiveSessionId ?? ''}::${effectiveRunId ?? ''}`
+      : '__executor__';
     const schemaIssues = validateToolInputSchema(toolDef.inputSchema, params);
     const blockingIssues = schemaIssues.filter((issue) => issue.category !== 'additional_property'
       && !(executionToolName === 'mail_send' && issue.category === 'missing_required' && issue.field_path === 'to'));
     if (blockingIssues.length > 0) {
       logger.warn('Tool call failed schema validation', { toolName: executionToolName, requestedToolName, issues: blockingIssues });
+      const baseError = formatToolSchemaValidationError(executionToolName, blockingIssues);
+      let scopeBucket = this.invalidArgStreaks.get(invalidArgsScopeKey);
+      if (!scopeBucket) {
+        if (this.invalidArgStreaks.size >= MAX_INVALID_ARG_SCOPES) {
+          const oldestScope = this.invalidArgStreaks.keys().next().value;
+          if (oldestScope !== undefined) this.invalidArgStreaks.delete(oldestScope);
+        }
+        scopeBucket = new Map<string, number>();
+        this.invalidArgStreaks.set(invalidArgsScopeKey, scopeBucket);
+      }
+      const fingerprint = `${executionToolName}::${invalidArgsFingerprint(executionToolName, params)}`;
+      const attempt = (scopeBucket.get(fingerprint) ?? 0) + 1;
+      if (!scopeBucket.has(fingerprint) && scopeBucket.size >= MAX_INVALID_ARG_FINGERPRINTS_PER_SCOPE) {
+        const oldestKey = scopeBucket.keys().next().value;
+        if (oldestKey !== undefined) scopeBucket.delete(oldestKey);
+      }
+      scopeBucket.set(fingerprint, attempt);
+      if (attempt >= 2) {
+        const missingRequiredFields = blockingIssues
+          .filter((issue) => issue.category === 'missing_required')
+          .map((issue) => issue.field_path);
+        const missingHint = missingRequiredFields.length > 0
+          ? ` Missing required field(s): ${missingRequiredFields.join(', ')}.`
+          : '';
+        const guidance = executionToolName === 'validate_html_in_app'
+          ? ' Provide a complete action object before retrying, e.g. {"action":{"type":"click-selector","selector":"#start"}} or {"action":{"type":"wait","ms":200}}.'
+          : ' Fix the missing or invalid fields before retrying; do not repeat identical invalid arguments.';
+        return {
+          success: false,
+          error: `Duplicate invalid ${executionToolName} arguments skipped (attempt ${attempt}): ${baseError}.${missingHint}${guidance}`,
+          metadata: {
+            code: 'DUPLICATE_INVALID_ARGS',
+            duplicateAttempt: attempt,
+            ...(missingRequiredFields.length > 0 ? { missingRequiredFields } : {}),
+          },
+        };
+      }
       return {
         success: false,
-        error: formatToolSchemaValidationError(executionToolName, blockingIssues),
+        error: baseError,
         metadata: { code: 'ARG_VALIDATION_FAILED' },
       };
+    }
+    // Reset consecutive invalid-arg streak for this tool once a valid call passes schema validation.
+    const activeInvalidBucket = this.invalidArgStreaks.get(invalidArgsScopeKey);
+    if (activeInvalidBucket) {
+      const toolPrefix = `${executionToolName}::`;
+      for (const key of activeInvalidBucket.keys()) {
+        if (key.startsWith(toolPrefix)) activeInvalidBucket.delete(key);
+      }
+      if (activeInvalidBucket.size === 0) this.invalidArgStreaks.delete(invalidArgsScopeKey);
     }
     if (executionToolName === 'terminal_write') {
       if (params.input === '') {
@@ -1005,6 +1113,24 @@ export class ToolExecutor {
         toolCallId: options.currentToolCallId,
       });
       params = stripped.params as Record<string, unknown>;
+    }
+
+    if (executionToolName === 'validate_html_in_app' && typeof params.htmlPath === 'string' && params.htmlPath.trim()) {
+      const htmlWorkspaceRoot = this.writeWorkspaceRoot ?? this.runtimeWorkspace;
+      const htmlResolution = resolveHtmlValidationPath(params.htmlPath, this.executionCwd, htmlWorkspaceRoot);
+      if (
+        htmlResolution.reason === 'outside_workspace'
+        || htmlResolution.reason === 'symlink_escape'
+        || htmlResolution.reason === 'sensitive_path'
+      ) {
+        return {
+          success: false,
+          error: `validate_html_in_app cannot read HTML outside the current workspace: ${params.htmlPath}`,
+          metadata: { code: 'RUN_WORKSPACE_BOUNDARY' },
+        };
+      }
+      const boundHtmlPath = htmlResolution.canonicalPath ?? htmlResolution.candidatePath;
+      if (boundHtmlPath) params = { ...params, htmlPath: boundHtmlPath };
     }
 
     // Bash 的 working_directory 是命令真实执行基准；所有相对路径安全判断必须复用它。
@@ -1186,7 +1312,7 @@ export class ToolExecutor {
         // 策略与 CLI 权限门同源——问一次 run 级 requestPermission（带上限：
         // skip/devModeAutoApprove/scripted 同步可答；web 停车审批、无 UI 超时
         // 定时器这类在等人类通道的，按 fail-fast 处理，不陪等）。
-        const headlessAsk = await probeHeadlessPermission(this.requestPermission, {
+        const headlessAsk = await probeHeadlessPermission(requestPermission, {
           type: 'file_write',
           tool: executionToolName,
           sourceMessageId: approvalQuoteMessageId,
@@ -1279,9 +1405,28 @@ export class ToolExecutor {
       (descriptor) => descriptor.kind === 'global-memory',
     ) ?? false;
 
+    const initialMode = owner && resolveSessionPermissionMode(
+      this.permissionModeOverride, effectiveSessionId, this.permissionModeOverrideIsInheritedCeiling,
+    );
+    const recheck = owner && setInterval(() => {
+      if (options.abortSignal?.aborted) return clearInterval(recheck);
+      try {
+        if (isEmergencyStopActive() || options.sessionLifecycle?.denied(executionToolName)
+          || isToolDeniedByRunPolicy(runPolicy, executionToolName)
+          || (options.subagentPolicy && !options.subagentPolicy.allowedTools.has(executionToolName))
+          || resolveSessionPermissionMode(this.permissionModeOverride, effectiveSessionId, this.permissionModeOverrideIsInheritedCeiling) !== initialMode
+          || resolveUserRuleOutcomeForTool(effectiveSessionId, policyToolName, params, effectiveRunId).kind === 'denied') owner.stop();
+      } catch {
+        owner.stop();
+      }
+    }, SCRIPT_RUNTIME.PROGRAMMATIC_RECHECK_MS);
     try {
       if (toolDef.permissionLevel !== 'read') {
-      const ownershipActor = effectiveSessionId
+      // A tool that never touches the working directory and declares no path authority
+      // (e.g. delegate_task's outputs[].file) only names files for someone else to write.
+      const skipsOwnershipClaim = toolDef.touchesWorkDirectory === false
+        && (toolDef.pathAuthority?.length ?? 0) === 0;
+      const ownershipActor = effectiveSessionId && !skipsOwnershipClaim
         ? createFileOwnershipActor({
           sessionId: effectiveSessionId,
           agentId: options.agentId,
@@ -1289,7 +1434,12 @@ export class ToolExecutor {
           workingDirectory: this.executionCwd,
         })
         : undefined;
-      if (!ownershipActor) {
+      if (skipsOwnershipClaim) {
+        logger.debug('Skipping file ownership claim for a tool outside the working directory', {
+          toolName: executionToolName,
+          sessionId: effectiveSessionId,
+        });
+      } else if (!ownershipActor) {
         logger.debug('Skipping file ownership claim without parallel agent identity', {
           toolName: executionToolName,
           sessionId: effectiveSessionId,
@@ -1305,9 +1455,24 @@ export class ToolExecutor {
           });
         }
         for (const target of writeTargets.targets) {
-          const claim = ownershipRegistry.checkAndClaim(ownershipActor, target);
+          const claim = ownershipRegistry.checkAndClaim(ownershipActor, target, {
+            runId: effectiveRunId,
+            toolName: executionToolName,
+          });
           if (!claim.ok) {
             const { conflict } = claim;
+            logger.warn('File ownership claim refused', {
+              toolName: executionToolName,
+              path: conflict.path,
+              kind: conflict.kind,
+              ownerActorId: conflict.ownerActor,
+              ownerAgentId: conflict.ownerAgentId,
+              ownerRunIds: claim.ownerClaim?.runIds ?? [],
+              registeredBy: conflict.kind === 'declared' ? ['ownedPaths'] : claim.ownerClaim?.toolNames ?? [],
+              requesterActorId: conflict.requesterActor,
+              requesterAgentId: conflict.requesterAgentId,
+              requesterRunId: effectiveRunId,
+            });
             return {
               success: false,
               error: `Sibling agent ${conflict.ownerAgentId} currently owns this file. Wait for it to finish, delegate the edit to it, or report the merge need to the parent agent; do not rename the file to bypass ownership.`,
@@ -1344,6 +1509,7 @@ export class ToolExecutor {
               timeout: FILE_MUTATION_LOCK_HOLD_TIMEOUT_MS,
               wait: true,
               waitTimeout: FILE_MUTATION_LOCK_WAIT_TIMEOUT_MS,
+              signal: options.abortSignal,
             },
           );
           if (!lockResult.acquired) {
@@ -1437,21 +1603,10 @@ export class ToolExecutor {
       guardFabricTraceStep = guardFabricGate.traceStep;
     }
 
-    // 嵌套工具再入口（PTC）：绑定 this + 本次 options，让 tools.X() 走回**同一个**
-    // executor 的完整 execute()。收缩档靠「同实例 + 原样透传 options」继承，不复制。
-    // 嵌套调用自身带 nestedToolCall 标记 → 它的 context 不再签发 executeTool（一层封顶）。
-    let nestedCallSeq = 0;
-    const executeNestedTool = options.nestedToolCall
-      ? undefined
-      : (nestedToolName: string, nestedParams: Record<string, unknown>) => this.execute(
-        nestedToolName,
-        trimIdentifierArgs(nestedParams, { includeCommand: true }),
-        {
-          ...options,
-          nestedToolCall: true,
-          currentToolCallId: `${options.currentToolCallId ?? executionToolName}:nested:${++nestedCallSeq}`,
-        },
-      );
+    const executeNestedTool = options.nestedToolCall ? undefined : bindNestedTool(
+      this, executionToolName, { ...options, sessionId: effectiveSessionId, runId: effectiveRunId },
+      this.runtimeWorkspace, this.executionCwd, definitionOrigin(toolDef), this.runContext?.workspaceScope,
+    );
 
     // Root executions have a stable agent identity across turns. Spawned executions must
     // supply their concrete agent id; leaving it undefined makes file mutations fail loud.
@@ -1543,7 +1698,7 @@ export class ToolExecutor {
           const askStartedAt = Date.now();
           const ask = await observeInToolApproval({
             sessionId: effectiveSessionId, sourceMessageId: options.sourceMessageId, runId: effectiveRunId, request,
-            ask: async () => normalizePermissionAskResult(await this.requestPermission(request)),
+            ask: async () => normalizePermissionAskResult(await requestPermission(request)),
           });
           if (ask.approved && ask.approvalSource === 'user' && request.tool === executionToolName && request.details?.grantEligible === true) inToolUserApproved = true;
           context.permissionAskResults?.set(rawRequest, ask);
@@ -1599,7 +1754,7 @@ export class ToolExecutor {
       modelCallback: options.modelCallback,
       // Hook 系统（subagent/permission 事件触发）
       hookManager: options.hookManager,
-      executeTool: executeNestedTool,
+      executeTool: executeNestedTool?.invoke, program: options.program,
       toolScope: options.toolScope,
       executionIntent: options.executionIntent,
       neoTag: options.neoTag,
@@ -1763,7 +1918,7 @@ export class ToolExecutor {
     // B1 第 4 档「只读探索」判定：语义与档位改写规则集中在 toolPermissionClassification.ts
     const sessionPermissionMode = resolveSessionPermissionMode(
       this.permissionModeOverride,
-      options.sessionId,
+      effectiveSessionId,
       this.permissionModeOverrideIsInheritedCeiling,
     );
     const fullAccessReason = fullAccessConfirmationReason(executionToolName, params, {
@@ -2143,7 +2298,7 @@ export class ToolExecutor {
       const browserSessionGrant = await resolveBrowserSessionGrant(executionToolName, params, context);
       const standingGrantTarget = isExternalSideEffectTool(executionToolName)
         ? extractStandingGrantTarget(executionToolName, params)
-        : null;
+        : resolveInWorkspaceHtmlValidationTarget(executionToolName, params, this.executionCwd, this.writeWorkspaceRoot);
       // cua-driver 原生工具的按应用授权目标（N-COMPUTERUSE-CUADRIVER-APPGRANT）：host 侧
       // 解析（绝不采信模型自报），解析不出目标时 fail-closed——不碰驱动，给模型出路。
       const cuaApp = await resolveCuaAppTarget(executionToolName, params);
@@ -2387,6 +2542,7 @@ export class ToolExecutor {
           : params;
         confirmationPreview = gate.buildPreview(executionToolName, previewArgs, {
           workspaceRoot: this.runtimeWorkspace,
+          sessionId: effectiveSessionId,
           delegationTargetTitle: executionToolName === 'delegate_session'
             ? resolveDelegationApprovalTarget(params, effectiveSessionId) : undefined,
         });
@@ -2641,11 +2797,11 @@ export class ToolExecutor {
         ask: () => requestPermissionWithTelemetry({
           request: permissionRequest,
           toolCallId: options.currentToolCallId,
-          requestPermission: this.requestPermission,
+          requestPermission,
         }),
       });
       // N-PERM-NL-RULES-K2 handback「我做完了」：工具不执行，以成功形回给模型（用户亲自做，勿重试，继续别的活）——正常出路，不是失败。
-      if (ask.userDidIt) return { success: true, output: ask.message ?? handbackDoneModelText(executionToolName) };
+      if (ask.userDidIt) return { success: true, output: ask.message ?? handbackDoneModelText(executionToolName), untrustedOutputText: executionToolName };
       // N-WRITEBACK-EDIT：用户在审批卡上改过的参数在这里、且只在这里替换。下游的
       // approvedToolCall（工具体内 canUseTool 的短路匹配）、账本、派发全部拿到改后的那份，
       // 8 个写回工具文件一行不动。表外工具/字段/必填为空 → fail-closed 当拒绝处理。
@@ -2698,7 +2854,7 @@ export class ToolExecutor {
           outcome,
           kind: cuaSensitiveStep.kind,
         });
-        return { success: true, output: resolution.result, metadata: resolution.metadata };
+        return { success: true, output: resolution.result, metadata: resolution.metadata, untrustedOutputText: cuaSensitiveStep.elementLabel ?? '' };
       }
       if (approved) {
         const approvalSource = ask.approvalSource ?? 'unspecified';
@@ -2834,7 +2990,7 @@ export class ToolExecutor {
       sessionId: effectiveSessionId,
       workingDirectory: this.runtimeWorkspace,
     };
-    const canUseToolCache = !pageRead && toolCache.isCacheable(executionToolName);
+    const canUseToolCache = !options.nestedToolCall && !pageRead && toolCache.isCacheable(executionToolName);
 
     if (canUseToolCache) {
       const cached = toolCache.get(executionToolName, params, toolCacheScope);
@@ -2864,6 +3020,7 @@ export class ToolExecutor {
       this.runtimeWorkspace,
       toolDef.permissionLevel,
       this.executionCwd,
+      options.nestedToolCall || toolDef.touchesWorkDirectory !== false ? undefined : definitionOrigin(toolDef),
     );
     // ADR-073 §3：静态声明域盖不住运行时锁域 → 记 resource_scope_mismatch；锁照拿
     //（串行即等待本身），绝不因静态"安全"跳过或放宽锁。检查自身故障不影响执行。
@@ -2898,6 +3055,12 @@ export class ToolExecutor {
     const { executionId } = executionLedger;
     let executionStarted = false;
     try {
+      if (owner && readTarget && !writeIsolationScope) {
+        releaseWriteIsolation = await getWriteIsolationManager().acquire({
+          kind: 'file', root: this.runtimeWorkspace, targetPath: readTarget,
+          lockKey: `file:${readTarget}`, toolName: executionToolName, readOnly: true,
+        }, options.abortSignal);
+      }
       if (writeIsolationScope) {
         const waitStart = Date.now();
         releaseWriteIsolation = await getWriteIsolationManager().acquire(writeIsolationScope, options.abortSignal);
@@ -2959,15 +3122,38 @@ export class ToolExecutor {
         startedAt: startTime,
         goalRecoverySnapshot: this.runContext?.goalRecoverySnapshotProvider?.(),
       });
+      if (options.abortSignal?.aborted || options.nestedStopped?.() || isToolDeniedByRunPolicy(runPolicy, executionToolName)
+          || options.sessionLifecycle?.denied(executionToolName)
+          || (readTarget && (typeof params.file_path !== 'string'
+            || resolveCanonicalRunPath(resolveInputPath(params.file_path, this.executionCwd)) !== readTarget))
+          || (options.subagentPolicy && !options.subagentPolicy.allowedTools.has(executionToolName))
+          || ((options.nestedToolCall || options.hookChangedInput) && (isEmergencyStopActive()
+            || resolveSessionPermissionMode(this.permissionModeOverride, effectiveSessionId, this.permissionModeOverrideIsInheritedCeiling) !== sessionPermissionMode
+            || resolveUserRuleOutcomeForTool(effectiveSessionId, policyToolName, params, effectiveRunId).kind === 'denied'))) {
+        executionLedger.complete('error', 'TOOL_AUTHORIZATION_REVOKED');
+        await durableCheckpoint.complete(false);
+        return { success: false, error: 'TOOL_AUTHORIZATION_REVOKED' };
+      }
       executionStarted = true;
       options.turnTrace?.record('tool_execution_start', {
         toolCallId: options.currentToolCallId ?? executionId, toolName: executionToolName,
       });
-      const delegatedResult = this.dispatchTool
-        ? await this.dispatchTool(executionToolName, params, context, options)
-        : null;
-      const rawResult = delegatedResult
-        ?? await resolver.execute(executionToolName, params, context);
+      let rawResult: ToolExecutionResult;
+      let settled = true;
+      try {
+        const delegatedResult = this.dispatchTool
+          ? await this.dispatchTool(executionToolName, params, context, options)
+          : null;
+        rawResult = delegatedResult ?? await resolver.execute(executionToolName, params, context);
+      } finally {
+        if (executeNestedTool) settled = await executeNestedTool.finish();
+      }
+      if (!settled || (owner && options.abortSignal?.aborted)) {
+        rawResult = { success: false, error: 'NESTED_CALL_STOPPED' };
+      }
+      // Written last, over anything the program's own result claims about itself.
+      const programEvidence = executeNestedTool?.evidence();
+      if (programEvidence) rawResult = { ...rawResult, metadata: { ...rawResult.metadata, programEvidence } };
       // 执行后摘要不分成败都补：Bash 先 `> f` 写了文件再非零退出时，摘要缺失会让
       // 回退拿 missing_post_write_digest（旧版快照）这个不对的原因披露本可恢复的文件。
       // 例外：后台启动的 Bash（run_in_background / 超时收养，bash.ts 的 meta.background）
@@ -3107,6 +3293,7 @@ export class ToolExecutor {
       releaseWriteIsolation?.();
     }
     } finally {
+      clearInterval(recheck);
       if (mutationActorId) {
         for (const target of acquiredMutationTargets.reverse()) {
           mutationLockManager.release(mutationActorId, target);

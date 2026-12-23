@@ -24,6 +24,7 @@ import { measureStreamingPerformanceTiming } from '../utils/streamingPerformance
 import { isToolResultEcho } from '../utils/toolResultEcho';
 import { isDelegationTool } from '../utils/agentActivity';
 import { projectStoppedDispatches } from '../utils/stoppedDispatches';
+import { settleStoppedPartialNotes } from '../utils/stoppedPartialNote';
 import { bareInterruptionNode, stoppedPartialText } from '../utils/bareInterruptionNode';
 import { isStreamRecoveryMessage, stripStreamRecoveryMarker } from '../utils/streamRecoveryMessage';
 import {
@@ -34,6 +35,10 @@ import {
 import { normalizeEditArgs } from '@shared/utils/editToolArgs';
 import { dropSelfCorrectedWakeBounces, isRecoverableAfterLaterSuccess } from './failureRecovery';
 import { isToolInterruptionPlaceholder } from '../utils/toolExecutionPresentation';
+import {
+  collectSessionInternalDispatchIndex,
+  isInternalBackgroundDispatchPrompt,
+} from '../utils/userBubbleSanitizer';
 import { buildModelDecisionProjectionKey } from './modelDecisionProjectionKey';
 
 /**
@@ -228,6 +233,7 @@ export function projectTurns(
   // 供应商报错各落一条），只算一次、只渲染最后一条。带 toolCalls 的轮中消息不打断
   // 连续段——那一轮可能还会失败。
   const lastFailureId = messages.findLast(msg => msg.role === 'assistant' && msg.metadata?.agentError)?.id ?? null;
+  const sessionInternalIndex = collectSessionInternalDispatchIndex(messages);
 
   for (const msg of messages) {
     if (isSkillStatusMessage(msg)) {
@@ -483,6 +489,16 @@ export function projectTurns(
 
     // User message → start a new turn
     if (msg.role === 'user') {
+      // NEO-087 防御：基于可信来源元数据、消息开头协议信封与历史 telemetryRecovered 委派关联识别内部调度消息，不误伤真实用户消息。
+      const msgTurnSource = (msg as Message & { turnSource?: string }).turnSource;
+      if (isInternalBackgroundDispatchPrompt(msg.content, msg.metadata, {
+        messageId: msg.id,
+        isMeta: msg.isMeta,
+        turnSource: msgTurnSource,
+        sessionInternalIndex,
+      })) {
+        continue;
+      }
       // 语音字幕（X5.5-D2）：字幕是会话流，不是 turn 边界——通话中用户再开口落的
       // 一条 user 字幕，不许把装着在跑 run 的派活轮当场切成 completed（任务卡还在转，
       // 轮已判完结，尾部动作条挂出）。字幕本身照常开轮、照常渲染进消息流；
@@ -578,6 +594,7 @@ export function projectTurns(
         const streamBreakKeptSegment = streamInterruptionReason === 'stream-break' && !recoveryMessage;
         let projectedContent = streamBreakKeptSegment ? stripStreamBreakMarker(content) : content;
         let textMetadata = includeAgentError ? projectedMetadata : contentMetadata;
+        let stoppedByUser = false;
         if (streamInterruptionReason && !streamBreakKeptSegment && (recoveryMessage || isPersistedStreamInterruptionMessage(msg))) {
           const partial = streamInterruptionReason === 'user' || streamInterruptionReason === 'approval-withdrawn' ? stoppedPartialText(msg, messages, content) : null;
           if (partial === null) {
@@ -586,8 +603,9 @@ export function projectTurns(
             return;
           }
           projectedContent = partial;
-          // 停止原因由输入框上方通知呈现，正文节点不参与中断信号判断。
+          // 正文节点不参与中断信号判断；用户停止的原因另记，放弃后由正文下方那行说明。
           textMetadata = { ...textMetadata, streamInterruptionReason: undefined };
+          stoppedByUser = streamInterruptionReason === 'user';
         }
         if (streamBreakKeptSegment && !projectedContent.trim()) {
           const bare = bareInterruptionNode(msg, messages, streamInterruptionReason);
@@ -632,6 +650,7 @@ export function projectTurns(
           metadata: index && index > 1 && textMetadata?.backgroundTaskPreannounce
             ? { ...textMetadata, backgroundTaskPreannounce: undefined }
             : textMetadata,
+          ...(stoppedByUser ? { stoppedPartialReason: 'user' as const } : {}),
         });
       };
 
@@ -844,6 +863,7 @@ export function projectTurns(
   markFeedbackEligibleNodes(turns);
   markRecoveredFailures(turns);
   dropSelfCorrectedWakeBounces(turns, messages);
+  settleStoppedPartialNotes(turns);
 
   for (const turn of turns) {
     if (turn.endTime !== undefined) turn.endTime = Math.max(turn.endTime, turn.startTime);

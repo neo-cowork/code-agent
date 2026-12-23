@@ -303,6 +303,7 @@ export interface SwarmLaunchTaskPreview {
   divisionDuty?: 'author' | 'review' | 'lead';
   id: string;
   role: string;
+  explicitName?: string | null;
   task: string;
   dependsOn?: string[];
   tools: string[];

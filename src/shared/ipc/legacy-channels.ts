@@ -23,6 +23,7 @@ export const IPC_CHANNELS = {
   AGENT_STREAM_SNAPSHOT_REQUIRED: 'agent:stream-snapshot-required',
   AGENT_PERMISSION_RESPONSE: 'agent:permission-response',
   AGENT_LIST_PENDING_PERMISSIONS: 'agent:list-pending-permissions',
+  AGENT_LIST_CUA_TAKEOVERS: 'agent:list-cua-takeovers',
   AGENT_DOOM_LOOP_HANDBACK: 'agent:doom-loop-handback',
 
 

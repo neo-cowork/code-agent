@@ -3,9 +3,11 @@ import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
 import { backgroundPreferenceOf } from '../../../src/host/prompts/systemReminders';
 import {
   canHandOffToBackground,
+  filterToolsByRunPolicy,
   deniedToolFinalReply,
   deniedToolRetryGuidance,
 } from '../../../src/host/agent/runtime/toolRunPolicy';
+import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { getSessionCommandCenterTurnRulesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
 import {
   BACKGROUND_REFUSED_GUIDANCE,
@@ -42,6 +44,33 @@ describe('backgroundPreferenceOf and foreground refusal policy', () => {
     expect(backgroundPreferenceOf('把之前在这个对话里做的表格发我')).toBeNull();
     expect(backgroundPreferenceOf('不要在当前会话里处理')).toBeNull();
     expect(backgroundPreferenceOf("don't do it in this conversation")).toBeNull();
+  });
+
+  it('withholds delegation on an explicit request to work alone, without changing proxy or file permissions', () => {
+    const prompt = '只在当前工作目录制作，不用其他代理。最后附上原稿。';
+    expect(backgroundPreferenceOf(prompt)).toBe('refused');
+    expect(getSessionCommandCenterTurnRulesForPrompt(prompt)).not.toContain(BACKGROUND_REFUSED_GUIDANCE);
+    expect(backgroundPreferenceOf('请逐件交付，不要再委派其他代理。')).toBe('refused');
+    expect(backgroundPreferenceOf('不要使用其他代理服务器。')).toBeNull();
+    expect(backgroundPreferenceOf('不使用其他代理地址')).toBeNull();
+    const names = ['Read', 'Write', 'delegate_task', 'spawn_agent'];
+    const tools = names.map(name => ({
+      name,
+      description: name,
+      inputSchema: { type: 'object' as const, properties: {} },
+      outputSchema: { type: 'object' as const, properties: {} },
+      requiresPermission: false,
+      permissionLevel: 'read' as const,
+    }));
+    const ctx = {
+      foregroundToolFace: true, allowedToolNames: names, messages: [{ role: 'user', content: prompt }],
+    } as Parameters<typeof canHandOffToBackground>[0];
+    expect(canHandOffToBackground(ctx)).toBe(false);
+    expect(filterToolsByRunPolicy(tools, ctx).map(t => t.name)).toEqual(['Read', 'Write']);
+    const bgTurn = TurnState.forTest();
+    bgTurn.beginRun('交给后台做');
+    expect(filterToolsByRunPolicy(tools, { ...ctx, turn: bgTurn })
+      .map(t => t.name)).toContain('delegate_task');
   });
 
   it('scopes refusal guidance and final reply to foreground handoff-capable turns and skips meta/rewound history', () => {

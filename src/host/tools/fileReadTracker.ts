@@ -6,8 +6,10 @@
 // unread files and warn about external modifications.
 // ============================================================================
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'crypto';
 import fs from 'fs/promises';
+import { statSync } from 'node:fs';
 import type { EvidenceRef } from '../../shared/contract/evidence';
 import { createLogger } from '../services/infra/logger';
 
@@ -19,7 +21,19 @@ export interface FileReadShownRange {
   totalLines: number;
 }
 
+// Check identity without reopening content before the edit permission gate.
+// ctime changes even if a writer restores both length and mtime.
+function fileVersion(filePath: string): string | undefined {
+  try {
+    const { dev, ino, ctimeNs } = statSync(filePath, { bigint: true });
+    return `${dev}:${ino}:${ctimeNs}`;
+  } catch {
+    return undefined;
+  }
+}
+
 interface FileReadRecord {
+  version?: string;
   /** Modification time when file was read */
   mtime: number;
   /** Timestamp when the read occurred */
@@ -60,6 +74,26 @@ class FileReadTracker {
   private readFiles: Map<string, FileReadRecord> = new Map();
   private scopedReadFiles: Map<string, Map<string, FileReadRecord>> = new Map();
 
+  // Negative evidence only. A program can contradict a receipt on a coarse
+  // timestamp filesystem, but cannot create or refresh a model receipt.
+  private readonly contradicted = new WeakSet<FileReadRecord>();
+
+  // Per-dispatch staging prevents even a transient grant during a post hook.
+  // A child keeps only its own receipts. Only model delivery can publish them.
+  private readonly staged = new AsyncLocalStorage<Map<string, FileReadRecord & { actorId?: string }>>();
+
+  stageReads<T>(dispatch: () => T) {
+    const receipts = new Map<string, FileReadRecord & { actorId?: string }>();
+    const execution = this.staged.run(receipts, dispatch);
+    return {
+      execution,
+      publish: () => {
+        for (const [path, { actorId, ...record }] of receipts) this.publishRead(path, record, actorId);
+        receipts.clear();
+      },
+    };
+  }
+
   private constructor() {}
 
   static getInstance(): FileReadTracker {
@@ -77,6 +111,7 @@ class FileReadTracker {
    */
   recordRead(filePath: string, mtime: number, size: number, options: RecordReadOptions = {}): void {
     const record: FileReadRecord = {
+      version: fileVersion(filePath),
       mtime,
       readTime: Date.now(),
       size,
@@ -84,13 +119,24 @@ class FileReadTracker {
       ...(options.evidenceRef ? { evidenceRef: options.evidenceRef } : {}),
       ...(options.shownRange ? { shownRange: options.shownRange } : {}),
     };
+    const staged = this.staged.getStore();
+    if (staged) {
+      const prior = this.getReadRecord(filePath, options.actorId);
+      if (prior?.digest && record.digest && prior.digest !== record.digest) this.contradicted.add(prior);
+      staged.set(filePath, { ...record, actorId: options.actorId });
+      return;
+    }
+    this.publishRead(filePath, record, options.actorId);
+  }
+
+  private publishRead(filePath: string, record: FileReadRecord, actorId?: string): void {
     this.readFiles.set(filePath, record);
-    if (options.actorId) {
+    if (actorId) {
       const actorRecords = this.scopedReadFiles.get(filePath) ?? new Map<string, FileReadRecord>();
-      actorRecords.set(options.actorId, record);
+      actorRecords.set(actorId, record);
       this.scopedReadFiles.set(filePath, actorRecords);
     }
-    logger.debug('Recorded file read', { filePath, mtime, size, digest: options.digest });
+    logger.debug('Recorded file read', { filePath, mtime: record.mtime, size: record.size, digest: record.digest });
   }
 
   /**
@@ -118,6 +164,15 @@ class FileReadTracker {
    */
   hasBeenRead(filePath: string): boolean {
     return this.readFiles.has(filePath);
+  }
+
+  /** Prefer the current actor. An unscoped record must not borrow another actor's read. */
+  hasCurrentRead(filePath: string, actorId: string, stats: { mtimeMs: number; size: number }): boolean {
+    const actors = this.scopedReadFiles.get(filePath);
+    const record = actors ? actors.get(actorId) : this.readFiles.get(filePath);
+    return !!record?.version && !this.contradicted.has(record)
+      && stats.size === record.size && Math.abs(stats.mtimeMs - record.mtime) <= 1
+      && fileVersion(filePath) === record.version;
   }
 
   /**
@@ -206,6 +261,8 @@ class FileReadTracker {
     if (record) {
       // Edit output does not establish a new visible Read range.
       record.shownRange = undefined;
+      this.contradicted.delete(record);
+      record.version = fileVersion(filePath);
       record.mtime = newMtime;
       record.size = newSize;
       if (newDigest) {

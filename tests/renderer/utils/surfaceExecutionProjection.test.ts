@@ -205,6 +205,21 @@ describe('surfaceExecutionProjection', () => {
     ]);
   });
 
+  it.each([
+    ['running', 'running'],
+    ['succeeded', 'completed'],
+    ['failed', 'failed'],
+  ] as const)('shows the record of one tool call that is %s as %s', (status, state) => {
+    const projection = buildSurfaceExecutionProjectionV1({
+      conversationId: scope.conversationId,
+      compatibility: [compatEnvelope(scope, [
+        toolResult([event(scope, 'list-roots', 1, { surface: 'computer', sessionState: undefined, status })]),
+      ])],
+    });
+
+    expect(projection.sessions.map(({ session }) => session.state)).toEqual([state]);
+  });
+
   it('keeps legacy observed/analyzed evidence separate from business verification', () => {
     const observed = event(scope, 'observed-event', 1, {
       status: 'succeeded',

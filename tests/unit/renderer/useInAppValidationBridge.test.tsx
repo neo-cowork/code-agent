@@ -57,18 +57,20 @@ describe('useInAppValidationBridge（不抢占契约）', () => {
 
     expect(useAppStore.getState()).toMatchObject({
       showInAppValidation: true,
+      inAppValidationAutoOpened: true,
       pendingInAppValidationRequest: request,
     });
   });
 
   it('验证面已打开：只更新 pending，不重复导航', () => {
-    useAppStore.setState({ showInAppValidation: true });
+    useAppStore.setState({ showInAppValidation: true, inAppValidationAutoOpened: false });
     render(<Probe />);
 
     act(() => captured.listener?.(request));
 
     expect(useAppStore.getState()).toMatchObject({
       showInAppValidation: true,
+      inAppValidationAutoOpened: false,
       pendingInAppValidationRequest: request,
     });
   });

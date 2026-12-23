@@ -419,7 +419,7 @@ export interface MessageMetadata {
    * 仅宿主收尾闸落定失败时写入（用户亲手批准写入的豁免残留不写），供终态判决消费。
    */
   deliverableCheckFailure?: {
-    kinds: Array<'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'none_produced'>;
+    kinds: Array<'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'slide_background' | 'none_produced'>;
   };
   /** Stable join keys for reconstructing a persisted message's runtime turn. */
   correlation?: {
@@ -536,6 +536,8 @@ export interface MessageMetadata {
   /** A forwarded mail's result stays in this conversation because the expert cannot send mail. */
   mailForwardReplyWithheld?: true;
   mailForwardReference?: MailboxForwardReference;
+  /** Hidden note: the user took the computer back while Neo was operating it. */
+  computerUseStopped?: true;
   /** Deterministic run-session notice when a chat-created cron job's source chat was archived or deleted. */
   cronSourceChatUnavailable?: true;
   /** Persisted receipt after the user confirms an existing expert edit. */

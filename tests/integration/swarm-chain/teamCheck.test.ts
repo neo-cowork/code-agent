@@ -629,7 +629,7 @@ async function clickRecoveredBrief(expected: string) {
       try {
         await act(async () => root.render(createElement(SessionMemberBar, { sessionId })));
         const chip = document.querySelector<HTMLButtonElement>('[data-testid="session-member-bar-collapsed"]');
-        expect(chip?.textContent).toContain('4/4');
+        expect(chip?.textContent).toContain(language === 'zh' ? '全部 4 项已交付' : 'All 4 delivered');
         await act(async () => chip!.click());
         expect(useAppStore.getState().activeWorkbenchTab).toBe('experts');
         await act(async () => root.render(createElement(SessionAgentsPanel)));

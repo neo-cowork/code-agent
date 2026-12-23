@@ -155,7 +155,7 @@
     "src/host/services/media/customImageModelRegistry.ts": 2,
     "src/host/services/media/customVideoModelRegistry.ts": 2,
     "src/host/services/media/imageConsistency.ts": 1,
-    "src/host/services/media/imageGenerationService.ts": 31,
+    "src/host/services/media/imageGenerationService.ts": 30,
     "src/host/services/media/imageMultiRefService.ts": 3,
     "src/host/services/media/musicGenerationService.ts": 6,
     "src/host/services/media/videoGenerationService.ts": 53,

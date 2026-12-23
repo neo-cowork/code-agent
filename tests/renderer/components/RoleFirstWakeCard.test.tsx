@@ -11,6 +11,7 @@ const skipFirstWake = vi.fn<(roleId: string) => Promise<{ success: boolean }>>()
 const retryFirstWake = vi.fn<(roleId: string) => Promise<{ retried: boolean }>>();
 const listRoles = vi.fn<() => Promise<RolePanelEntry[]>>();
 const goToExpertThread = vi.fn<(roleId: string, options?: { seed?: string }) => Promise<void>>();
+const prepareExpertThread = vi.fn<(roleId: string) => Promise<((options?: { seed?: string }) => Promise<void>) | undefined>>();
 // 提议卡与首次醒来卡同位渲染：mock 需覆盖其 rolesClient 面（空 pending → 不渲染）
 const listWakeProposals = vi.fn<(roleId: string) => Promise<unknown[]>>(() => Promise.resolve([]));
 const invokeDomain = vi.fn();
@@ -27,6 +28,7 @@ vi.mock('../../../src/renderer/services/rolesClient', () => ({
 }));
 
 vi.mock('../../../src/renderer/utils/inviteExpert', () => ({
+  prepareExpertThread: (roleId: string) => prepareExpertThread(roleId),
   goToExpertThread: (...args: unknown[]) => goToExpertThread(...(args as [string, { seed?: string }?])),
 }));
 
@@ -104,6 +106,7 @@ describe('RoleFirstWakeCard', () => {
     retryFirstWake.mockReset().mockResolvedValue({ retried: true });
     listRoles.mockReset().mockResolvedValue([ROLE]);
     goToExpertThread.mockReset().mockResolvedValue(undefined);
+    prepareExpertThread.mockReset().mockImplementation(async roleId => goToExpertThread.bind(null, roleId));
     startEditRoleChat.mockReset().mockResolvedValue(undefined);
     invokeDomain.mockReset();
     listeners.clear();
@@ -122,6 +125,17 @@ describe('RoleFirstWakeCard', () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+  });
+
+  it('keeps the suggestion when home selection is cancelled', async () => {
+    getFirstWake.mockResolvedValue(COMPLETED);
+    prepareExpertThread.mockResolvedValueOnce(undefined);
+    render(<RoleFirstWakeCard roleId="role-1" />);
+    fireEvent.click(await screen.findByText('总结本周日历'));
+    await waitFor(() => expect(prepareExpertThread).toHaveBeenCalledWith('role-1'));
+    expect(consumeFirstWakeSuggestion).not.toHaveBeenCalled();
+    expect(goToExpertThread).not.toHaveBeenCalled();
+    expect(screen.getByText('总结本周日历')).toBeTruthy();
   });
 
   it('轮询 firstWakeGet，点建议只消费该项、刷新快照，再把 prompt 交给该专家', async () => {

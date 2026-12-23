@@ -87,6 +87,7 @@ import { recordCapabilityGapTurn } from './capabilityGapTurnRecorder';
 import { mergeTurnSystemContext } from './turnScaffold';
 import { beginWorkDirectoryRun, endWorkDirectoryRun } from './runtime/workDirectoryMaterializer';
 import { registerRunGrantScopeForTurn, releaseRunGrantScope } from '../permissions/runGrantScope';
+import { getFileOwnershipRegistry } from '../services/infra/fileOwnershipRegistry';
 import { withTaskOutputDirectory } from '../permissions/taskOutputDirectory';
 import { resetGuiTakeoverDisclosureState } from './runtime/guiTakeoverDisclosure';
 
@@ -210,6 +211,7 @@ export class AgentLoop {
       executionIntent: config.executionIntent,
       neoTag: config.neoTag,
       delegationOrigin: config.delegationOrigin,
+      telemetryTurnSource: config.telemetryTurnSource,
       stoppedListPrefix: config.stoppedListPrefix,
       goalRecoverySnapshot: config.goalRecoverySnapshot,
 
@@ -230,7 +232,13 @@ export class AgentLoop {
       nudgeManager: new NudgeManager(),
       hookManager: config.hookManager,
       planningService: config.planningService,
-      inferenceOptions: config.foregroundToolFace === true && config.allowedToolNames?.includes('delegate_task') === true
+      inferenceOptions: config.foregroundToolFace === true
+        && config.allowedToolNames?.includes('delegate_task') === true
+        && !config.allowedToolNames.some((name) =>
+          name === 'Write' || name === 'write_file'
+          || name === 'Edit' || name === 'edit_file'
+          || name === 'Append' || name === 'append_file'
+        )
         ? {
             firstByteTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS,
             inactivityTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_INACTIVITY_MS,
@@ -243,6 +251,7 @@ export class AgentLoop {
       unattendedTurn: config.unattendedTurn,
       auxiliaryRun: config.auxiliaryRun,
       approvalQuoteMessageId: config.approvalQuoteMessageId,
+      requestedOutputs: config.requestedOutputs,
       deniedToolNames: config.deniedToolNames,
       allowedToolNames: config.allowedToolNames,
       foregroundToolFace: config.foregroundToolFace,
@@ -385,7 +394,12 @@ export class AgentLoop {
         || Boolean(this.ctx.delegationOrigin || this.ctx.goalRecoverySnapshot)
         || (this.ctx.runTraceContext?.attempt ?? 1) > 1,
     }, () => this.runInTaskScope(userMessage, displayPrompt))
-      .finally(() => releaseRunGrantScope(sessionId, runId));
+      .finally(() => {
+        releaseRunGrantScope(sessionId, runId);
+        // Success, failure and cancel all end here: free this run's file claims so a
+        // later writer in the session is not refused by a finished run.
+        if (sessionId && runId) getFileOwnershipRegistry().releaseRun(sessionId, runId);
+      });
   }
 
   private async runInTaskScope(userMessage: string, displayPrompt?: string): Promise<void> {

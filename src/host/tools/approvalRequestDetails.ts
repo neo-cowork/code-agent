@@ -230,6 +230,29 @@ export async function decorateApprovalRequest(
     permissionRequest.details.browserSessionGrant = browserSessionGrant;
     if (browserSessionGrant.previousOrigins.length) permissionRequest.reason =
       `Earlier approval covered only ${browserSessionGrant.previousOrigins.join(', ')}. This action is on ${browserSessionGrant.target?.split('@')[1]}; please approve this site separately.`;
+    // Ensure display URL is available on browser cards even when the action does not carry
+    // a per-site session grant (e.g. screenshot/navigate/set_viewport under skill boundary),
+    // so the card never falls back to a blank "unknown site" prompt when a managed tab is open.
+    if (!permissionRequest.details.url) {
+      const targetSite = browserSessionGrant.target?.includes('@')
+        ? browserSessionGrant.target.slice(browserSessionGrant.target.indexOf('@') + 1)
+        : undefined;
+      if (targetSite) {
+        permissionRequest.details.url = targetSite;
+      } else {
+        try {
+          const { getManagedBrowserProviderAdapter, surfaceIdentityFromToolContext } = await import('../services/surfaceExecution/ManagedBrowserProviderAdapter');
+          const identity = surfaceIdentityFromToolContext(context as ToolContext);
+          const adapter = getManagedBrowserProviderAdapter();
+          const binding = identity ? adapter.getBinding(identity) : null;
+          const browser = binding && identity ? adapter.getBrowserService(identity) : null;
+          const liveUrl = browser?.isRunning() ? browser.getLiveTabUrl(params.tabId as string | undefined) : undefined;
+          if (typeof liveUrl === 'string' && liveUrl.trim() && liveUrl !== 'about:blank') {
+            permissionRequest.details.url = liveUrl.trim();
+          }
+        } catch { /* Read-only enrichment; never create a browser or fail approval construction. */ }
+      }
+    }
   }
   // B1：external 工具（离开本机、发出去收不回）在交互审批卡上标作用域（N-APPROVAL-EXTERNAL-SCOPENOTE）。
   // 只打标：非 external 不写该属性（缺省≠null），不改任何 allow/deny/ask 裁决。
