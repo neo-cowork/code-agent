@@ -27,7 +27,7 @@ import { persistTaskManagerEvent } from '../../../src/host/task/taskManagerEvent
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import type { AgentEvent, Message, MessageMetadata } from '../../../src/shared/contract';
 
-type Report = 'replied' | 'model_error' | 'no_output' | 'not_done';
+type Report = 'replied' | 'model_error' | 'no_output' | 'partial';
 type WakeTaskManager = ReturnType<ForegroundWakeDependencies['getTaskManager']>;
 
 const rows = getBackgroundTaskManager();
@@ -54,9 +54,9 @@ function persist(event: AgentEvent, primaryRunId?: string): Promise<void> {
 
 function recordReport(report: Report): void {
   if (report === 'replied') add('assistant', 'The regional totals are saved.');
-  if (report === 'not_done') add('assistant', 'Part of this is missing.', { metadata: { taskOutcome: { status: 'not_done', reason: 'missing part' } } as MessageMetadata });
+  if (report === 'partial') add('assistant', 'Part of this is missing.', { metadata: { taskOutcome: { status: 'partial', reason: 'missing part' } } });
   if (report === 'model_error') {
-    add('assistant', '', { metadata: { agentError: { category: 'unknown', rawMessage: 'HTTP 400' } } as MessageMetadata });
+    add('assistant', '', { metadata: { agentError: { category: 'bad_request', rawMessage: 'HTTP 400', timestamp: Date.now() } } });
   }
 }
 
@@ -210,8 +210,9 @@ describe('the task result decides the session status when its report turn fails'
 
   it('any other verdict of the report still counts', async () => {
     const [task] = await askInBackground('Total the sales by region.');
-    await finish(task, 'completed', 'not_done');
+    await finish(task, 'completed', 'partial');
     expect(stored).toEqual(['error']);
+    expect(broadcastStatuses()).toEqual(['error']);
   });
 
   it('a helper wake without a task id and a primary run inside the wake scope keep their own result', async () => {
@@ -220,6 +221,7 @@ describe('the task result decides the session status when its report turn fails'
     await withBackgroundCompletionWake(sessionId, () => settle());
     await withBackgroundCompletionWake(sessionId, () => settle('primary-run'), false, 'task-1');
     expect(stored).toEqual(['error', 'error']);
+    expect(broadcastStatuses()).toEqual(['error', 'error']);
   });
 
   it('the background row agrees with the session row', async () => {
@@ -227,6 +229,7 @@ describe('the task result decides the session status when its report turn fails'
     expect(await rows.moveToBackground(sessionId)).toBe(true);
     await withBackgroundCompletionWake(sessionId, () => persist({ type: 'agent_complete', data: null } as AgentEvent), false, 'task-1');
     expect(stored).toEqual(['completed']);
+    expect(broadcastStatuses()).toEqual(['completed']);
     expect(rows.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('completed');
   });
 });
