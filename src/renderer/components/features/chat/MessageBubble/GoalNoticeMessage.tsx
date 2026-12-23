@@ -6,7 +6,7 @@
 // ============================================================================
 
 import React, { useCallback } from 'react';
-import { Target, CheckCircle2, AlertTriangle, MessageSquarePlus, RotateCcw, ShieldCheck } from 'lucide-react';
+import { Target, CheckCircle2, AlertTriangle, MessageSquarePlus, RotateCcw, Shield, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { useI18n } from '../../../../hooks/useI18n';
 import { parseGoalNotice, type GoalNoticePayload } from '../goalNotice';
 import { useMessageActionStore } from '../../../../stores/messageActionStore';
@@ -44,30 +44,19 @@ function MetaLine({ notice }: { notice: GoalNoticePayload }) {
 }
 
 function VerificationCardLine({ notice }: { notice: GoalNoticePayload }) {
+  const { t } = useI18n();
   const card = notice.verificationCard;
   if (!card) return null;
-  const parts = [
-    `pass ${card.counts.passed}`,
-    `fail ${card.counts.failed}`,
-    `not_run ${card.counts.notRun}`,
-    `required ${card.requiredStatus}`,
-  ];
-  const tone = card.status === 'passed'
-    ? 'text-badge-success/90'
+
+  const { Icon, tone, message } = card.status === 'passed'
+    ? { Icon: ShieldCheck, tone: 'text-badge-success/90', message: t.goalNotice.checkPassed }
     : card.status === 'failed'
-      ? 'text-badge-danger/90'
-      : 'text-zinc-400';
-  const refs = card.evidenceRefIds.length > 0
-    ? `refs ${card.evidenceRefIds.slice(0, 3).join(', ')}${card.evidenceRefIds.length > 3 ? ` +${card.evidenceRefIds.length - 3}` : ''}`
-    : null;
+      ? { Icon: ShieldAlert, tone: 'text-badge-danger/90', message: t.goalNotice.checkFailed }
+      : { Icon: Shield, tone: 'text-zinc-400', message: t.goalNotice.checkNotRun };
   return (
-    <div className="mt-1 flex flex-col gap-0.5 pl-6 text-[11px]">
-      <div className="flex items-center gap-1.5">
-        <ShieldCheck className={`h-3.5 w-3.5 ${tone}`} />
-        <span className={tone}>{parts.join(' · ')}</span>
-      </div>
-      <div className="text-zinc-500">{card.summary}</div>
-      {refs && <div className="text-zinc-500">{refs}</div>}
+    <div className={`mt-1 flex items-center gap-1.5 pl-6 text-[11px] ${tone}`}>
+      <Icon className="h-3.5 w-3.5 shrink-0" />
+      <span>{message}</span>
     </div>
   );
 }
@@ -76,12 +65,16 @@ function VerificationCardLine({ notice }: { notice: GoalNoticePayload }) {
 function DegradedBadge({ notice }: { notice: GoalNoticePayload }) {
   const { t } = useI18n();
   if (!notice.degraded) return null;
+  // Gate 1 reasons can include raw commands and process output.
+  const card = notice.verificationCard;
+  const commandFailure = card?.status === 'failed'
+    || (card?.status === 'not_run' && (card.commands?.length ?? 0) > 0);
   return (
     <div className="pl-6 flex flex-col gap-0.5">
       <span className="inline-flex w-fit items-center rounded-sm bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-badge-warning/80">
         {t.goalNotice.degradedBadge}
       </span>
-      {notice.degradedReason && (
+      {!commandFailure && notice.degradedReason && (
         <span className="text-[11px] text-zinc-500">
           {t.goalNotice.degradedReasonPrefix}{notice.degradedReason}
         </span>
