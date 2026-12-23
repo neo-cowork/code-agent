@@ -185,7 +185,7 @@ describe('上传 PPT 逐页截图缓存 IPC', () => {
     await writeFile(screenshots[0], 'image');
     await writeFile(
       join(cacheRoot, revision, 'manifest.json'),
-      JSON.stringify({ revision, screenshots }),
+      JSON.stringify({ rasterVersion: 2, revision, screenshots }),
     );
 
     const result = await handlePreviewPresentation(

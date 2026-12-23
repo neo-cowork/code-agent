@@ -412,7 +412,10 @@ interface PresentationPreviewDependencies {
   convert?: (pptxPath: string, outputDir: string) => Promise<string[]>;
 }
 
+const RASTER_VERSION = 2;
+
 interface PresentationScreenshotManifest {
+  rasterVersion?: number;
   revision: string;
   screenshots: string[];
   /** 绝对 pptx 路径（保留清理按 deck 归属/重算当前 revision 用）；旧 manifest 无此字段，照常读 */
@@ -432,7 +435,7 @@ async function readCachedScreenshots(
 ): Promise<{ screenshots: string[]; manifest: PresentationScreenshotManifest } | null> {
   try {
     const parsed = JSON.parse(await fsp.readFile(manifestPath, 'utf8')) as PresentationScreenshotManifest;
-    if (parsed.revision !== revision || parsed.screenshots.length !== expectedCount) return null;
+    if (parsed.rasterVersion !== RASTER_VERSION || parsed.revision !== revision || parsed.screenshots.length !== expectedCount) return null;
     await Promise.all(parsed.screenshots.map((screenshot) => fsp.access(screenshot)));
     return { screenshots: parsed.screenshots, manifest: parsed };
   } catch {
@@ -537,7 +540,7 @@ async function buildPresentationPagePreview(
     }
     await fsp.writeFile(
       manifestPath,
-      JSON.stringify({ revision: revision.value, screenshots, filePath, lastUsedAt: Date.now() }),
+      JSON.stringify({ rasterVersion: RASTER_VERSION, revision: revision.value, screenshots, filePath, lastUsedAt: Date.now() }),
       'utf8',
     );
     return {

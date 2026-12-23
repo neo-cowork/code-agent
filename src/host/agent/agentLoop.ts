@@ -210,6 +210,7 @@ export class AgentLoop {
       executionIntent: config.executionIntent,
       neoTag: config.neoTag,
       delegationOrigin: config.delegationOrigin,
+      telemetryTurnSource: config.telemetryTurnSource,
       stoppedListPrefix: config.stoppedListPrefix,
       goalRecoverySnapshot: config.goalRecoverySnapshot,
 
@@ -230,7 +231,13 @@ export class AgentLoop {
       nudgeManager: new NudgeManager(),
       hookManager: config.hookManager,
       planningService: config.planningService,
-      inferenceOptions: config.foregroundToolFace === true && config.allowedToolNames?.includes('delegate_task') === true
+      inferenceOptions: config.foregroundToolFace === true
+        && config.allowedToolNames?.includes('delegate_task') === true
+        && !config.allowedToolNames.some((name) =>
+          name === 'Write' || name === 'write_file'
+          || name === 'Edit' || name === 'edit_file'
+          || name === 'Append' || name === 'append_file'
+        )
         ? {
             firstByteTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS,
             inactivityTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_INACTIVITY_MS,
@@ -243,6 +250,7 @@ export class AgentLoop {
       unattendedTurn: config.unattendedTurn,
       auxiliaryRun: config.auxiliaryRun,
       approvalQuoteMessageId: config.approvalQuoteMessageId,
+      requestedOutputs: config.requestedOutputs,
       deniedToolNames: config.deniedToolNames,
       allowedToolNames: config.allowedToolNames,
       foregroundToolFace: config.foregroundToolFace,

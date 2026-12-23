@@ -5,15 +5,22 @@ import { createSearchMatch } from '../components/features/chat/searchMatchIdenti
 import { isSkillStatusContent } from '../components/features/chat/MessageBubble/SkillStatusMessage';
 import type { PendingSessionSearchJump } from '../stores/sessionUIStore';
 import { stripLegacyTeamRecipeSeed } from '@shared/utils/legacyTeamRecipeDisplay';
+import { extractUserRequest, stripSystemReminderBlocks } from '@shared/utils/turnScaffold';
+import { isInternalBackgroundDispatchPrompt } from './userBubbleSanitizer';
 
 /**
  * 会话内搜索/命中跳转能看到的节点文本：工具调用节点的 content 常为空，
  * 用户记得的内容（命令输出、读到的文件）在 toolCall.result 里。
- * 用户节点先剥掉旧组队配方前缀（legacyTeamRecipeDisplay.ts），与气泡展示同一口径。
+ * 用户节点先剥掉旧组队配方前缀与内部脚手架，并过滤内部后台指令，与气泡展示同一口径（NEO-042 / NEO-087）。
  */
 export function getTraceNodeSearchText(node: TraceNode): string {
   if (node.subtype === 'skill_status' || (node.type === 'user' && isSkillStatusContent(node.content))) return '';
-  const content = node.type === 'user' ? stripLegacyTeamRecipeSeed(node.content) : node.content;
+  if (node.type === 'user' && isInternalBackgroundDispatchPrompt(node.content, node.metadata, {
+    messageId: node.messageId ?? node.id,
+  })) return '';
+  const content = node.type === 'user'
+    ? stripLegacyTeamRecipeSeed(stripSystemReminderBlocks(extractUserRequest(node.content)))
+    : stripSystemReminderBlocks(node.content);
   const result = node.toolCall?.result;
   return typeof result === 'string' && result ? `${content}\n${result}` : content;
 }

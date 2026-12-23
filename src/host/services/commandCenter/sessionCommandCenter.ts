@@ -66,7 +66,7 @@ import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../.
 import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
 import { composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
 import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
-import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport } from '../desktop/screenshotReport';
+import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport, trackScreenshotCall, type ScreenshotTaskState } from '../desktop/screenshotReport';
 import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../../agent/bashStepOutcome';
 import {
   closePlanningTasksForHandoff,
@@ -81,7 +81,7 @@ const logger = createLogger('SessionCommandCenter');
 
 type SessionCommandTaskStatus = 'queued' | 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled';
 
-export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'deletePrivacyFolder'> {
+export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'leftoverPaths' | 'deletePrivacyFolder'> {
   id: string;
   sessionId: string;
   title: string;
@@ -107,9 +107,6 @@ export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'delete
   /** Public result when the model result carries private execution details. */
   resultDisplayText?: string;
   sensitiveStepReport?: string;
-  screenshotReport?: { success: boolean; content: string };
-  screenshotCallCount?: number;
-  nonScreenshotToolSeen?: true;
   browserTakeoverWaiting?: true;
   browserTakeoverServiceKey?: string;
   stopped?: { content: string; kind: 'step_cap' | 'no_conclusion' | 'error' };
@@ -549,6 +546,12 @@ export class SessionCommandCenter {
         slotTimeoutMs: resolveSessionCommandTaskIdleTimeoutMs(undefined, SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS),
         shouldSkipExpiry: (slot) => this.waitHold.shouldSkipIdleExpiry(slot),
         ...this.slotLedgerOptions,
+        onCapacityAvailable: (slots) => {
+          for (const slot of slots) {
+            const next = this.tasks(sessionId).get(slot.workItemId);
+            if (next && !TERMINAL.has(next.status)) this.launch(next);
+          }
+        },
         onRecovery: (recovery) => this.handleSlotRecovery(sessionId, recovery),
       });
       this.ledgers.set(sessionId, ledger);
@@ -688,7 +691,7 @@ export class SessionCommandCenter {
       });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
       await this.settle(task, stopped.status, stopped.detail, stopped.status === 'completed' ? artifacts : undefined,
-        stopped.kind !== 'step_cap');
+        stopped.status === 'completed' && stopped.kind !== 'step_cap');
       return;
     }
     if (event.type === 'task_error') {
@@ -748,10 +751,7 @@ export class SessionCommandCenter {
       const call = event.data as Partial<ToolCall> | undefined;
       if (typeof call?.id === 'string' && typeof call.name === 'string') {
         this.toolNamesByCallId.set(`${taskId}:${call.id}`, call.name);
-        if (call.name === 'screenshot') {
-          task.screenshotCallCount = (task.screenshotCallCount ?? 0) + 1;
-        } else if (call.name !== 'tool_search' && call.name !== 'ToolSearch') task.nonScreenshotToolSeen = true;
-        if (task.nonScreenshotToolSeen || (task.screenshotCallCount ?? 0) > 1) delete task.screenshotReport;
+        trackScreenshotCall(task, call.name);
         const disclosure = call.guiTakeoverDisclosure;
         const guiDisclosures = task.progress?.guiDisclosures ?? [];
         if (disclosure?.code === 'gui_takeover' && !guiDisclosures.some((entry) => entry.callId === call.id)) {

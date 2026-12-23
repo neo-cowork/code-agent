@@ -51,3 +51,19 @@ export function screenshotTaskReport(result: ToolResult): string {
   if (!result.success && visionReason === 'not_approved') return copy.declined(scopeLabel);
   return copy.stopped;
 }
+
+export interface ScreenshotTaskState {
+  screenshotReport?: { success: boolean; content: string };
+  screenshotCallCount?: number;
+  nonScreenshotToolSeen?: true;
+}
+
+// A single screenshot receipt cannot summarize a multi-step task.
+export function trackScreenshotCall(task: ScreenshotTaskState, tool: string): void {
+  if (tool === 'screenshot') {
+    task.screenshotCallCount = (task.screenshotCallCount ?? 0) + 1;
+  } else if (tool !== 'tool_search' && tool !== 'ToolSearch') {
+    task.nonScreenshotToolSeen = true;
+  }
+  if (task.nonScreenshotToolSeen || (task.screenshotCallCount ?? 0) > 1) delete task.screenshotReport;
+}
