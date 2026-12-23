@@ -30,9 +30,7 @@ xlwings_execute { "operation": "read", "file_path": "data.xlsx", "sheet": "Sheet
 xlwings_execute { "operation": "write", "range": "A1", "data": [["Name", "Age"], ["Alice", 25], ["Bob", 30]] }
 xlwings_execute { "operation": "run_macro", "macro_name": "MyMacro" }
 xlwings_execute { "operation": "create_chart", "range": "A1:B10", "chart_type": "line", "chart_title": "Sales" }
-\`\`\`
-
-**注意**：需要安装 Python 和 xlwings（\`pip install xlwings\`），以及 Excel 应用程序。`,
+\`\`\``,
   outputSchema: { type: 'string' },
   inputSchema: {
     type: 'object',

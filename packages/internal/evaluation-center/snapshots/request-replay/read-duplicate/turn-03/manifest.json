@@ -3,7 +3,7 @@
   "messageRefs": [
     {
       "kind": "content",
-      "contentHash": "0f4d86ec2a83e5ca7d390843ee1a613e029be7bd0012db3181a19f1a4ff04cb4",
+      "contentHash": "2fe058c7c846ffae2b389d7923b230e8066f1d0316981c450f5697782a59d62a",
       "reason": "system_prompt_fallback"
     },
     {
@@ -86,12 +86,26 @@
   },
   "actualProvider": "acceptance",
   "actualModel": "e2e-local-agent-model",
-  "appVersion": "0.34.2",
+  "appVersion": "0.35.0",
   "adapterDefaults": {
     "engine": "legacy",
     "temperature": null,
     "maxTokens": null
   },
   "compactionReplacements": [],
-  "degraded": false
+  "degraded": false,
+  "programmatic": {
+    "mode": "off",
+    "version": 1,
+    "offReason": "configuration",
+    "parentAllowed": false,
+    "candidateCount": 0,
+    "adaptedCount": 0,
+    "candidateHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "projectedCount": 0,
+    "sent": false,
+    "executableCount": 0,
+    "toolHash": "48fb8281f4b82c548d76aa833479dae3967fed63d3284bc8caa72aba8bdd8184",
+    "searchHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+  }
 }

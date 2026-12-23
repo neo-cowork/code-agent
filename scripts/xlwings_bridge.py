@@ -11,7 +11,7 @@ xlwings Bridge - Excel 自动化桥接脚本
 - list_sheets: 列出所有工作表
 - create_chart: 创建图表
 
-依赖: pip install xlwings
+依赖: Neo 托管环境中的 xlwings
 """
 
 import sys
@@ -291,6 +291,7 @@ def main():
     # 环境检查
     if args.check:
         result = {
+            "success": True,
             "xlwings_available": check_xlwings(),
             "excel_available": check_excel() if check_xlwings() else False
         }

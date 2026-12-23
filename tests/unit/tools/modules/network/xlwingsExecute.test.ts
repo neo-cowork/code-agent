@@ -116,9 +116,10 @@ describe('xlwingsExecuteModule (native)', () => {
       const result = await run({ operation: 'check' });
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.error).toContain('xlwings 未安装');
-        expect(result.code).toBe('ENV_DEPENDENCY_MISSING');
-        expect(result.meta).toEqual({ dependency: 'xlwings', installHint: 'pip install xlwings' });
+        expect(result.error).toContain('Edit the file directly');
+        expect(result.code).toBe('EXCEL_APP_UNAVAILABLE');
+        expect(result.meta).toBeUndefined();
+        expect(result.error).not.toMatch(/pip|python/i);
       }
     });
 
@@ -127,9 +128,10 @@ describe('xlwingsExecuteModule (native)', () => {
       const result = await run({ operation: 'check' });
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.error).toContain('Excel 不可用');
-        expect(result.code).toBe('ENV_DEPENDENCY_MISSING');
-        expect(result.meta).toEqual({ dependency: 'Microsoft Excel', installHint: 'install Microsoft Excel' });
+        expect(result.error).toContain('operate on screen');
+        expect(result.code).toBe('EXCEL_APP_UNAVAILABLE');
+        expect(result.meta).toBeUndefined();
+        expect(result.error).not.toMatch(/pip|python/i);
       }
     });
 
@@ -146,7 +148,7 @@ describe('xlwingsExecuteModule (native)', () => {
       executePythonScriptMock.mockResolvedValue({ xlwings_available: false, excel_available: true });
       const result = await run({ operation: 'list_sheets' });
       expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.error).toContain('xlwings 未安装');
+      if (!result.ok) expect(result.error).toContain('Edit the file directly');
     });
   });
 

@@ -217,7 +217,7 @@ export async function executePdfAutomate(
       ]);
 
       if (!result.success) {
-        return { ok: false, error: result.error || 'PDF 合并失败' };
+        return { ok: false, code: result.code, error: result.error || 'PDF 合并失败' };
       }
 
       onProgress?.({ stage: 'completing', percent: 100 });
@@ -279,7 +279,7 @@ export async function executePdfAutomate(
       ]);
 
       if (!result.success) {
-        return { ok: false, error: result.error || 'PDF 拆分失败' };
+        return { ok: false, code: result.code, error: result.error || 'PDF 拆分失败' };
       }
 
       const outputs = result.outputs as Array<{
@@ -341,7 +341,7 @@ export async function executePdfAutomate(
       ]);
 
       if (!result.success) {
-        return { ok: false, error: result.error || 'PDF 表格提取失败' };
+        return { ok: false, code: result.code, error: result.error || 'PDF 表格提取失败' };
       }
 
       const tables = result.tables as Array<{
@@ -423,7 +423,7 @@ export async function executePdfAutomate(
       ]);
 
       if (!result.success) {
-        return { ok: false, error: result.error || 'PDF 转 DOCX 失败' };
+        return { ok: false, code: result.code, error: result.error || 'PDF 转 DOCX 失败' };
       }
 
       onProgress?.({ stage: 'completing', percent: 100 });

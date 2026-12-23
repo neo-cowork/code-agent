@@ -64,6 +64,14 @@ export const toolErrorCodesZh = {
     summary: '有未提交的更改，不能创建 PR',
     detail: '先提交（commit）这些更改，再创建 PR。',
   },
+  EXCEL_APP_UNAVAILABLE: {
+    summary: 'Neo 无法连接到 Microsoft Excel。',
+    detail: '可以直接编辑工作簿文件，或让 Neo 看着屏幕操作。',
+  },
+  PYTHON_RUNTIME_INSTALLING: {
+    summary: 'Neo 正在准备组件，通常需要 1 到 3 分钟。',
+    detail: '这一步还没执行，请稍后重试。',
+  },
   ENV_DEPENDENCY_MISSING: { summary: '缺少依赖 {dependency}，无法执行', detail: '请先安装：{installHint}，装好后重试。' },
   BROWSER_RESUME_STATE_EXPORT_FAILED: { summary: '浏览器登录状态没有保存成功', detail: '浏览器已正常关闭；下一轮可能需要重新登录。' },
   BROWSER_RESUME_STATE_IMPORT_FAILED: { summary: '浏览器登录状态恢复失败', detail: '新浏览器已启动，但未带上一轮的登录状态。' },
@@ -198,6 +206,14 @@ export const toolErrorCodesEn: typeof toolErrorCodesZh = {
   PR_UNCOMMITTED_CHANGES: {
     summary: 'There are uncommitted changes; cannot create a PR',
     detail: 'Commit these changes first, then create the PR.',
+  },
+  EXCEL_APP_UNAVAILABLE: {
+    summary: 'Neo cannot connect to Microsoft Excel.',
+    detail: 'Edit the workbook file directly, or let Neo work on screen.',
+  },
+  PYTHON_RUNTIME_INSTALLING: {
+    summary: 'Neo is preparing a component. This usually takes 1–3 minutes.',
+    detail: 'This step has not run yet. Try again shortly.',
   },
   ENV_DEPENDENCY_MISSING: { summary: 'Missing dependency {dependency}; cannot run', detail: 'Install it first: {installHint}, then retry.' },
   BROWSER_RESUME_STATE_EXPORT_FAILED: { summary: 'Browser login state could not be saved', detail: 'The browser closed normally; the next run may require login again.' },
