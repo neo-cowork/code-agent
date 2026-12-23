@@ -91,7 +91,7 @@ describe('emergency stop while Neo operates the computer', () => {
     });
     window.sessionStorage.clear();
     usePendingStopStore.setState({ entries: {} });
-    useTakeoverStopStore.setState({ listening: false, releasedAt: 0, stoppedSessionId: null, stoppedAt: 0 });
+    useTakeoverStopStore.setState({ listening: false, releasedAt: 0, stoppedSessionId: null, announcedSessionId: null });
     useAppStore.setState({ language: 'zh', processingSessionIds: new Set([OWNER, OTHER]) });
     useSessionStore.setState({ currentSessionId: OWNER });
     useTaskStore.setState({ sessionStates: { [OWNER]: { status: 'running' }, [OTHER]: { status: 'running' } } });
@@ -165,6 +165,59 @@ describe('emergency stop while Neo operates the computer', () => {
     await signal('update', { pointerHeld: false, at: letGo });
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     expect(cancels()).toEqual([]);
+  });
+
+  it('says so once Neo lets go of the desktop, without waiting for the run to wind down, and only once', async () => {
+    await mount();
+    render(<TakeoverStopNotice sessionId={OWNER} />);
+    await signal('start');
+    await signal('start', { takeoverId: 'sub-agent' });
+    let settle = (_response: unknown): void => {};
+    cancelResponse = () => new Promise((resolve) => { settle = resolve; });
+    await native('escape');
+    await signal('end');
+    expect(screen.queryByRole('status')).toBeNull();
+    await signal('end', { takeoverId: 'sub-agent' });
+    expect(screen.getByRole('status').textContent).toBe('已停下，电脑交还给你');
+    const notices = () => mocks.native.mock.calls.filter(([, payload]) => payload?.notice).length;
+    expect(notices()).toBe(1);
+
+    await wait(8_000);
+    settle({ message: 'Cancelled', runId: 'run-1' });
+    await flush();
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(notices()).toBe(1);
+
+    // A later operation that ends by itself was not stopped by anybody.
+    await signal('start', { takeoverId: 'w2' });
+    await signal('end', { takeoverId: 'w2' });
+    await signal('end', { takeoverId: 'sub-agent' });
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(notices()).toBe(1);
+
+    // The next stop is announced again.
+    await signal('start', { takeoverId: 'w3' });
+    await native('escape');
+    await signal('end', { takeoverId: 'w3' });
+    expect(screen.getByRole('status')).toBeTruthy();
+    expect(notices()).toBe(2);
+    settle({ message: 'Cancelled', runId: 'run-1' });
+    await flush();
+    expect(notices()).toBe(2);
+  });
+
+  it('takes the notice back when the stop fails after Neo let go', async () => {
+    await mount();
+    render(<TakeoverStopNotice sessionId={OWNER} />);
+    await signal('start');
+    let fail = (_error: unknown): void => {};
+    cancelResponse = () => new Promise((_resolve, reject) => { fail = reject; });
+    await native('escape');
+    await signal('end');
+    expect(screen.getByRole('status')).toBeTruthy();
+    fail(Object.assign(new Error('HTTP 500'), { status: 500 }));
+    await flush();
+    expect(screen.queryByRole('status')).toBeNull();
   });
 
   it('stops the conversation operating the desktop now, not one that is only between two writes', async () => {

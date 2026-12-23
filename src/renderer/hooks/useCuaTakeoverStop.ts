@@ -28,7 +28,7 @@ export function useCuaTakeoverStop(): void {
     let pointerSent = false;
     let disposed = false;
     const copy = () => getSurfaceExecutionTranslations(useAppStore.getState().language).emergencyStop;
-    const { setListening } = useTakeoverStopStore.getState();
+    const { setListening, showStopped, resetStopped } = useTakeoverStopStore.getState();
 
     // One command at a time, so an arm can never overtake the disarm before it.
     let queue: Promise<unknown> = Promise.resolve();
@@ -65,6 +65,7 @@ export function useCuaTakeoverStop(): void {
     const stop = async (sessionId: string | undefined) => {
       if (!sessionId || disposed) return;
       windows.stop(sessionId);
+      resetStopped();
       void sync();
       const outcome = await deliverAgentCancel({
         sessionId,
@@ -77,6 +78,7 @@ export function useCuaTakeoverStop(): void {
       });
       if (outcome === 'settled' || outcome === 'already_settled') return;
       // Neo may still be operating the computer.
+      if (useTakeoverStopStore.getState().announcedSessionId === sessionId) resetStopped();
       windows.resume(sessionId, outcome === 'offline');
       void sync();
     };
@@ -106,8 +108,10 @@ export function useCuaTakeoverStop(): void {
 
     const off = ipcService.on(IPC_CHANNELS.AGENT_EVENT, (event) => {
       if (event.type === 'cua_takeover') {
-        if (event.data.phase === 'end') windows.end(event.data.takeoverId, event.data.at);
-        else windows.signal(event.data);
+        const { phase, takeoverId, ownerSessionId, at } = event.data;
+        if (phase !== 'end') windows.signal(event.data);
+        // Neo has let go of the desktop. The rest of the run may take seconds to wind down.
+        else if (windows.end(takeoverId, at)) showStopped(ownerSessionId);
         void sync();
         return;
       }
@@ -123,8 +127,8 @@ export function useCuaTakeoverStop(): void {
 
     // Also reached when a stop that waited for the connection finally got through.
     const offStopped = useTakeoverStopStore.subscribe((state, previous) => {
-      if (state.stoppedAt === previous.stoppedAt || !state.stoppedSessionId) return;
-      windows.stop(state.stoppedSessionId);
+      if (!state.announcedSessionId || state.announcedSessionId === previous.announcedSessionId) return;
+      windows.stop(state.announcedSessionId);
       void sync();
       if (!windows.hasOpen()) void enqueue(() => release(copy().stopped));
     });

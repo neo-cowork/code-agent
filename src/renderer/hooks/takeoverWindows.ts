@@ -26,8 +26,10 @@ export function createTakeoverWindows() {
   const isOpen = (window: TakeoverWindow) => window.endedAt === undefined && !window.stopped;
   const openWindows = () => [...windows.values()].filter(isOpen);
 
-  const end = (id: string, at: number) => {
+  /** Tells whether this ended the last operation of a conversation the user had stopped. */
+  const end = (id: string, at: number): boolean => {
     const window = windows.get(id);
+    const stoppedSession = window?.stopped && window.endedAt === undefined ? window.sessionId : undefined;
     // An end can overtake the start on the other stream. Remember it all the same.
     if (window) window.endedAt ??= at;
     else windows.set(id, { sessionId: '', signals: [], stopped: false, undelivered: false, endedAt: at });
@@ -35,6 +37,8 @@ export function createTakeoverWindows() {
       if (windows.size <= WINDOWS_KEPT) break;
       if (old.endedAt !== undefined && oldId !== id) windows.delete(oldId);
     }
+    return stoppedSession !== undefined
+      && ![...windows.values()].some((other) => other.sessionId === stoppedSession && other.endedAt === undefined);
   };
 
   const signal = ({ takeoverId, ownerSessionId, pointerHeld, at }: TakeoverSignal) => {

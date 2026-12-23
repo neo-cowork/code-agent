@@ -7,23 +7,29 @@ interface TakeoverStopState {
   releasedAt: number;
   /** Conversation whose computer use the user just stopped. */
   stoppedSessionId: string | null;
-  stoppedAt: number;
+  /** The last stop the user was told about. Outlives the notice, so one stop is announced once. */
+  announcedSessionId: string | null;
   setListening: (listening: boolean) => void;
   showStopped: (sessionId: string) => void;
   clearStopped: () => void;
+  /** A new stop begins, or the one just announced did not get through after all. */
+  resetStopped: () => void;
 }
 
 export const useTakeoverStopStore = create<TakeoverStopState>((set) => ({
   listening: false,
   releasedAt: 0,
   stoppedSessionId: null,
-  stoppedAt: 0,
+  announcedSessionId: null,
   setListening: (listening) => set((state) => ({
     listening,
     releasedAt: state.listening && !listening ? Date.now() : state.releasedAt,
   })),
-  showStopped: (stoppedSessionId) => set((state) => ({ stoppedSessionId, stoppedAt: Math.max(Date.now(), state.stoppedAt + 1) })),
+  showStopped: (sessionId) => set((state) => (
+    state.announcedSessionId === sessionId ? state : { stoppedSessionId: sessionId, announcedSessionId: sessionId }
+  )),
   clearStopped: () => set({ stoppedSessionId: null }),
+  resetStopped: () => set({ stoppedSessionId: null, announcedSessionId: null }),
 }));
 
 /**
