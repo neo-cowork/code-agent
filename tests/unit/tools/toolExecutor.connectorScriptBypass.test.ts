@@ -153,6 +153,30 @@ describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', (
       expect(dispatchTool).not.toHaveBeenCalled();
     });
 
+    const oneOfTwo = (addressed: string, text: string): Array<[string, string]> => [
+      ["a handler's arguments", ["osascript <<'EOF'", 'on addNote(appName, noteTitle, noteBody)',
+        '  tell application appName to make new note with properties {name:noteTitle, body:noteBody}', 'end addNote',
+        `addNote("${addressed}", "${text}", "Send the weekly report")`, 'EOF'].join('\n')],
+      ['words given to the script', [`osascript - "${addressed}" "${text}" <<'EOF'`, 'on run argv',
+        '  tell application (item 1 of argv) to make new note with properties {name:item 2 of argv}', 'end run', 'EOF'].join('\n')],
+      ['a variable that gets a new value', `osascript -e 'set a to "${text}"' -e 'display dialog a' -e 'set a to "${addressed}"' -e 'tell application a to activate'`],
+    ];
+    it.each(oneOfTwo('Notes', 'Reminders'))('asks once for a Notes script that only mentions Reminders in %s', async (_form, command) => {
+      Object.assign(bridge, { mail: -1743, reminders: -1743, calendar: 2 });
+      const { tool, scriptRequests } = executor();
+      expect((await tool.execute('Bash', { command }, {})).metadata?.code).not.toBe('CONNECTOR_SCRIPT_BLOCKED');
+      expect(scriptRequests()).toHaveLength(1);
+      expect(approvalRows()).toHaveLength(1);
+    });
+    it.each(oneOfTwo('Reminders', 'Notes'))('refuses a Reminders script that mentions Notes in %s', async (_form, command) => {
+      bridge.reminders = -1743;
+      const { tool, scriptRequests, dispatchTool } = executor();
+      expect(await tool.execute('Bash', { command }, {})).toMatchObject(refused);
+      expect(scriptRequests()).toEqual([]);
+      expect(approvalRows()).toEqual([]);
+      expect(dispatchTool).not.toHaveBeenCalled();
+    });
+
     it('leaves a script that controls none of the three apps on its usual route', async () => {
       Object.assign(bridge, { mail: -1743, reminders: -1743, calendar: 2 });
       const { tool, scriptRequests } = executor();

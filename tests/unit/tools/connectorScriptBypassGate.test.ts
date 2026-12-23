@@ -107,6 +107,54 @@ describe.each(APPS)('a script that controls $en is recognized', ({ target, en, z
     expect(await blockedApp(lines("osascript -l JavaScript <<'EOF'", script, 'EOF'))).toBe(target);
   });
 
+  // Same script twice: once the value that is addressed is this app, once it is Notes and this app is only a text in it.
+  describe.each([['English name', en], ['Chinese name', zh]])('a value is followed to where it is used, %s', (_language, name) => {
+    const applescript = (...script: string[]) => lines("osascript <<'EOF'", ...script, 'EOF');
+    const javascript = (...script: string[]) => lines("osascript -l JavaScript <<'EOF'", ...script, 'EOF');
+    it.each<[string, (addressed: string, text: string) => string]>([
+      ["a handler's arguments", (addressed, text) => applescript(
+        'on addNote(appName, noteTitle, noteBody)', '  tell application appName to make new note with properties {name:noteTitle, body:noteBody}',
+        'end addNote', `addNote("${addressed}", "${text}", "Send the weekly report")`)],
+      ['words given to the script', (addressed, text) => lines(`osascript - "${addressed}" "${text}" <<'EOF'`,
+        'on run argv', '  tell application (item 1 of argv) to make new note with properties {name:item 2 of argv}', 'end run', 'EOF')],
+      ['a handler next to a notification', (addressed, text) => `osascript -e 'on openApp(a)' -e 'tell application a to activate' -e 'end openApp' -e 'openApp("${addressed}")' -e 'display notification "x" with title "${text}"'`],
+      ['a variable that gets a new value', (addressed, text) => `osascript -e 'set a to "${text}"' -e 'display dialog a' -e 'set a to "${addressed}"' -e 'tell application a to activate'`],
+      ['a JavaScript list that is walked', (addressed, text) => `osascript -l JavaScript -e '["${addressed}","Safari"].forEach((n) => Application(n).activate()); const folder = "${text}";'`],
+      ['two handlers with the same argument name', (addressed, text) => applescript('on openApp(a)', '  tell application a to activate', 'end openApp',
+        'on report(a)', '  display notification a', 'end report', `openApp("${addressed}")`, `report("${text}")`)],
+      ['an item of a list', (addressed, text) => applescript(`set names to {"${addressed}", "${text}"}`, 'tell application (item 1 of names) to activate')],
+      ['a new value inside a tell block', (addressed, text) => applescript(`set a to "${text}"`, 'tell application "Finder"', `  set a to "${addressed}"`, 'end tell', 'tell application a to activate')],
+      ['the other branch', (addressed, text) => applescript('if (count of windows) > 1 then', `  set a to "${text}"`, '  display dialog a', 'else', `  set a to "${addressed}"`, '  tell application a to activate', 'end if')],
+      ['a loop that sets it first', (addressed, text) => applescript('repeat 2 times', `  set a to "${addressed}"`, '  tell application a to activate', `  set a to "${text}"`, '  display notification a', 'end repeat')],
+      ['a JavaScript function', (addressed, text) => javascript('function note(app, title) { return Application(app).Note({ name: title }); }', `note("${addressed}", "${text}");`)],
+      ['JavaScript run arguments', (addressed, text) => lines(`osascript -l JavaScript - "${addressed}" "${text}" <<'EOF'`, 'function run(argv) { Application(argv[0]).activate(); return argv[1]; }', 'EOF')],
+      ['a JavaScript field', (addressed, text) => javascript(`const settings = { app: "${addressed}", title: "${text}" };`, 'Application(settings.app).activate(); console.log(settings.title);')],
+      ["a shell function's arguments", (addressed, text) => `note() { osascript -e "tell application \\"$1\\" to make new note with properties {name:\\"$2\\"}"; }; note "${addressed}" "${text}"`],
+      ['strings joined into a name', (addressed, text) => applescript(`tell application ("${addressed.slice(0, 2)}" & "${addressed.slice(2)}") to make new note with properties {name:"${text}"}`)],
+    ])('%s', async (_form, script) => {
+      expect(await blockedApp(script(name, 'Notes'))).toBe(target);
+      post.mockClear();
+      expect(await blockedApp(script('Notes', name))).toBeUndefined();
+      expect(post).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a branch may set another value', applescript(`set a to "${name}"`, 'if (count of windows) > 1 then', '  set a to "Notes"', 'end if', 'tell application a to activate')],
+      ['either branch sets it', applescript('if (count of windows) > 1 then', '  set a to "Notes"', 'else', `  set a to "${name}"`, 'end if', 'tell application a to activate')],
+      ['the next round of a loop has it', applescript('set a to "Notes"', 'repeat 2 times', '  tell application a to activate', `  set a to "${name}"`, 'end repeat')],
+      ['a handler reads a property', applescript(`property a : "${name}"`, 'on go()', '  tell application a to activate', 'end go', 'go()')],
+      ['a handler passes it on', applescript('on inner_(x)', '  tell application x to activate', 'end inner_', 'on outer_(y)', '  my inner_(y)', 'end outer_', `outer_("${name}")`)],
+      ['a JavaScript condition picks it', javascript('let a = "Notes";', `if (Date.now() > 0) a = "${name}";`, 'Application(a).activate();')],
+    ])('counts when %s', async (_form, command) => {
+      expect(await blockedApp(command)).toBe(target);
+    });
+  });
+
+  it('a value nobody can read from the text goes to approval', async () => {
+    expect(await blockedApp(`osascript -e 'set a to (choose from list {"Notes", "${en}"})' -e 'tell application (a as text) to activate'`)).toBeUndefined();
+    expect(await blockedApp(`osascript -e "display notification \\"$MSG\\""; grep -n 'tell application "${en}" to activate' notes.md`)).toBeUndefined();
+  });
+
   // Every way to start the script.
   const tell = `tell application "${en}" to activate`;
   const tellZh = `tell application "${zh}" to activate`;
