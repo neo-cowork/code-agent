@@ -42,6 +42,12 @@ export interface AgentCancelRequest {
   origin?: 'computer_takeover';
 }
 
+/** The runs that operate the desktop right now, each with the time of its last signal. */
+export interface CuaTakeoverSnapshot {
+  at: number;
+  windows: Array<{ takeoverId: string; ownerSessionId: string; pointerHeld: boolean; at: number }>;
+}
+
 export interface AgentPermissionResponseRequest {
   requestId: string;
   response: PermissionResponse;

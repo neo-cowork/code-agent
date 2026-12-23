@@ -6,7 +6,7 @@ import { MCPClient } from '../../../src/host/mcp/mcpClient';
 import type { MCPToolRegistry } from '../../../src/host/mcp/mcpToolRegistry';
 import { CUA_DRIVER_SERVER_NAME } from '../../../src/host/mcp/types';
 import { releaseCuaLock } from '../../../src/host/mcp/cuaSessionLock';
-import { endCuaTakeover } from '../../../src/host/mcp/cuaTakeoverWindow';
+import { endCuaTakeover, listCuaTakeovers } from '../../../src/host/mcp/cuaTakeoverWindow';
 
 interface TakeoverSignal {
   phase: string;
@@ -32,11 +32,13 @@ function setup() {
     toolName: string,
     args: Record<string, unknown> = {},
     owner: { sessionId?: string; runId?: string; agentId?: string } = {},
+    cuaLockScope?: string,
   ) => {
     const run = { sessionId: 'session-a', runId: 'run-a', ...owner };
     return client.callTool(`call-${++n}`, CUA_DRIVER_SERVER_NAME, toolName, args, {
       sessionId: run.sessionId,
       cuaTakeover: { ...run, emit },
+      ...(cuaLockScope ? { cuaLockScope } : {}),
     });
   };
   return { call, driver, emit, signals, phases: () => signals.map((s) => s.phase) };
@@ -100,6 +102,22 @@ describe('takeover window of the raw driver tools', () => {
     expect(signals.map((s) => [s.phase, s.ownerSessionId])).toEqual([
       ['start', 'session-a'], ['end', 'session-a'], ['start', 'session-b'],
     ]);
+  });
+
+  it('keeps a stateful run open when another conversation operates the desktop between its writes', async () => {
+    const { call, signals } = setup();
+    // The stateful tool takes the lock for one action under its own scope, then lets go.
+    await call('click', { pid: 42 }, {}, 'surface-a');
+    await releaseCuaLock('surface-a');
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+    await call('click', { pid: 42 }, { sessionId: 'session-b', runId: 'run-b' }, 'surface-b');
+    await releaseCuaLock('surface-b');
+    expect(signals.map((s) => [s.phase, s.ownerSessionId])).toEqual([['start', 'session-a'], ['start', 'session-b']]);
+    expect(signals[1].at).toBeGreaterThan(signals[0].at);
+    expect(listCuaTakeovers().windows).toEqual(signals.map(({ phase: _phase, ...window }) => window));
+
+    endCuaTakeover({ sessionId: 'session-b', runId: 'run-b' });
+    expect(listCuaTakeovers().windows.map((window) => window.ownerSessionId)).toEqual(['session-a']);
   });
 
   it.each([

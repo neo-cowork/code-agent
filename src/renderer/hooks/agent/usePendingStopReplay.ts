@@ -18,6 +18,7 @@ import { useAppStore } from '../../stores/appStore';
 import { usePendingStopStore } from '../../stores/pendingStopStore';
 import { useServerConnectionStore } from '../../stores/serverConnectionStore';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useTakeoverStopStore } from '../../stores/takeoverStopStore';
 import { useTaskStore } from '../../stores/taskStore';
 import { useTerminalRunGuardStore } from '../../stores/terminalRunGuardStore';
 import { createLogger } from '../../utils/logger';
@@ -130,11 +131,15 @@ export async function deliverAgentCancel(input: {
     return existingDelivery;
   }
 
+  let origin = input.origin;
   const runDelivery = async (): Promise<DeliverAgentCancelOutcome> => {
     const sessionStore = useSessionStore.getState();
     const userMessageId = input.userMessageId !== undefined
       ? input.userMessageId
       : (latchedSend?.clientMessageId ?? getLatestNonMetaUserMessageId(sessionStore.messages));
+    // A replay or a retry delivers the stop that was queued for this same turn, so it keeps its origin.
+    const queued = usePendingStopStore.getState().entries[sessionId];
+    if (queued?.userMessageId === userMessageId && queued.phase !== 'already_finished') origin ??= queued.origin;
     const resume = sessionStore.sessions.find((session) => session.id === sessionId)?.durableResume;
     const turnActive = Boolean(latchedSend) || isSessionTurnActiveNow(sessionId);
     const resolvedRunId = resolveKnownRunId(sessionId, input.runId);
@@ -158,7 +163,7 @@ export async function deliverAgentCancel(input: {
           knownRunId = runId;
         },
         requestCancel: async (selector) => {
-          const response = await invokeAgentCancel(input.origin ? { ...selector, origin: input.origin } : selector);
+          const response = await invokeAgentCancel(origin ? { ...selector, origin } : selector);
           if (response?.runId) {
             settledRunId = response.runId;
           }
@@ -202,6 +207,7 @@ export async function deliverAgentCancel(input: {
           sessionId,
           userMessageId,
           ...(knownRunId ? { runId: knownRunId } : {}),
+          ...(origin ? { origin } : {}),
           at: Date.now(),
         };
         if (error.status === null) {
@@ -235,7 +241,10 @@ export async function deliverAgentCancel(input: {
     }
   };
 
-  const deliveryPromise = runDelivery().finally(() => {
+  const deliveryPromise = runDelivery().then((outcome) => {
+    if (origin && (outcome === 'settled' || outcome === 'already_settled')) useTakeoverStopStore.getState().showStopped(sessionId);
+    return outcome;
+  }).finally(() => {
     if (activeCancelDeliveries.get(sessionId) === deliveryPromise) {
       activeCancelDeliveries.delete(sessionId);
     }

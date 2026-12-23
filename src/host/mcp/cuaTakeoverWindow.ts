@@ -10,6 +10,7 @@
  * window. A run-long lock (raw driver tools) that another owner now holds does.
  */
 import { randomUUID } from 'node:crypto';
+import type { CuaTakeoverSnapshot } from '../../shared/ipc';
 import { createLogger } from '../services/infra/logger';
 import { CUA_READONLY_TOOLS } from './cuaSessionLock';
 
@@ -29,6 +30,8 @@ interface TakeoverWindow {
   lockScope: string;
   emit: NonNullable<CuaTakeoverOwner['emit']>;
   pointerCalls: Set<string>;
+  /** Time of the last signal. The window that signalled last operates the desktop. */
+  at: number;
 }
 
 const windows = new Map<string, TakeoverWindow>();
@@ -38,13 +41,14 @@ function windowKey(owner: CuaTakeoverOwner): string {
 }
 
 function publish(window: TakeoverWindow, phase: 'start' | 'update' | 'end'): void {
+  window.at = Date.now();
   try {
     window.emit('cua_takeover', {
       phase,
       takeoverId: window.takeoverId,
       ownerSessionId: window.sessionId,
       pointerHeld: window.pointerCalls.size > 0,
-      at: Date.now(),
+      at: window.at,
     });
   } catch (error) {
     // The signal must never decide whether a desktop call or a run cleanup succeeds.
@@ -84,11 +88,11 @@ export function noteCuaTakeoverCall(call: {
   }
   const current = windows.get(key);
   const window = current ?? {
-    takeoverId: randomUUID(), sessionId, lockScope, emit: owner.emit, pointerCalls: new Set<string>(),
+    takeoverId: randomUUID(), sessionId, lockScope, emit: owner.emit, pointerCalls: new Set<string>(), at: 0,
   };
   windows.set(key, window);
   if (call.args.delivery_mode === 'foreground' || call.toolName === 'drag') window.pointerCalls.add(call.toolCallId);
-  // Later writes repeat the state, so a renderer that reloaded mid-run listens again.
+  // Later writes repeat the signal, so the page knows which run operates the desktop right now.
   publish(window, current ? 'update' : 'start');
 }
 
@@ -97,6 +101,19 @@ export function finishCuaTakeoverCall(toolCallId: string): void {
   for (const window of windows.values()) {
     if (window.pointerCalls.delete(toolCallId) && window.pointerCalls.size === 0) publish(window, 'update');
   }
+}
+
+/** For a page that may have missed signals: it reloaded, its event stream broke, or a run ended. */
+export function listCuaTakeovers(): CuaTakeoverSnapshot {
+  return {
+    at: Date.now(),
+    windows: [...windows.values()].map((window) => ({
+      takeoverId: window.takeoverId,
+      ownerSessionId: window.sessionId,
+      pointerHeld: window.pointerCalls.size > 0,
+      at: window.at,
+    })),
+  };
 }
 
 /** Call when the run that operated the desktop is over, whatever the outcome. */

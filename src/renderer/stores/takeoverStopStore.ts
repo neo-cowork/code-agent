@@ -7,6 +7,7 @@ interface TakeoverStopState {
   releasedAt: number;
   /** Conversation whose computer use the user just stopped. */
   stoppedSessionId: string | null;
+  stoppedAt: number;
   setListening: (listening: boolean) => void;
   showStopped: (sessionId: string) => void;
   clearStopped: () => void;
@@ -16,11 +17,12 @@ export const useTakeoverStopStore = create<TakeoverStopState>((set) => ({
   listening: false,
   releasedAt: 0,
   stoppedSessionId: null,
+  stoppedAt: 0,
   setListening: (listening) => set((state) => ({
     listening,
     releasedAt: state.listening && !listening ? Date.now() : state.releasedAt,
   })),
-  showStopped: (stoppedSessionId) => set({ stoppedSessionId }),
+  showStopped: (stoppedSessionId) => set((state) => ({ stoppedSessionId, stoppedAt: Math.max(Date.now(), state.stoppedAt + 1) })),
   clearStopped: () => set({ stoppedSessionId: null }),
 }));
 

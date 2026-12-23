@@ -21,9 +21,11 @@ vi.mock('../../../src/renderer/services/nativeCommandFacade', () => ({
 }));
 vi.mock('../../../src/renderer/services/tauriPluginFacade', () => ({ listenTauriEvent: mocks.listen }));
 
+import { recordTransportFailure } from '../../../src/renderer/api/transportFailures';
 import { TakeoverStopNotice } from '../../../src/renderer/components/features/chat/TakeoverStopNotice';
 import { useCuaTakeoverStop } from '../../../src/renderer/hooks/useCuaTakeoverStop';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { usePendingStopStore } from '../../../src/renderer/stores/pendingStopStore';
 import { useServerConnectionStore } from '../../../src/renderer/stores/serverConnectionStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { isRewindDoublePress, useTakeoverStopStore } from '../../../src/renderer/stores/takeoverStopStore';
@@ -35,13 +37,27 @@ const OTHER = 'session-other';
 describe('emergency stop while Neo operates the computer', () => {
   let installed = true;
   let cancelResponse: () => Promise<unknown>;
+  /** What the host would list as open right now. */
+  const host = new Map<string, { takeoverId: string; ownerSessionId: string; pointerHeld: boolean; at: number }>();
+  let hostAnswers = true;
 
   const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
   const signal = async (phase: 'start' | 'update' | 'end', extra: Record<string, unknown> = {}) => {
     const data = { phase, takeoverId: 'w1', ownerSessionId: OWNER, pointerHeld: false, at: Date.now(), ...extra };
+    if (phase === 'end') host.delete(data.takeoverId);
+    else host.set(data.takeoverId, data);
     act(() => { mocks.on.mock.calls.forEach(([, handler]) => handler({ type: 'cua_takeover', data, sessionId: data.ownerSessionId })); });
     await flush();
   };
+  const event = async (type: string, sessionId: string, data: unknown = null) => {
+    act(() => { mocks.on.mock.calls.at(-1)![1]({ type, data, sessionId }); });
+    await flush();
+  };
+  const reconnect = async () => {
+    act(() => { useServerConnectionStore.getState().markEventStreamConnected(); });
+    await flush();
+  };
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   const native = async (reason: 'escape' | 'pointer_moved', atMs = Date.now()) => {
     act(() => { mocks.listen.mock.calls.at(-1)![1]({ payload: { reason, atMs } }); });
     await flush();
@@ -61,13 +77,21 @@ describe('emergency stop while Neo operates the computer', () => {
     vi.useFakeTimers();
     vi.clearAllMocks();
     installed = true;
+    host.clear();
+    hostAnswers = true;
     mocks.available = true;
     cancelResponse = async () => ({ message: 'Cancelled', runId: 'run-1' });
     mocks.on.mockReturnValue(mocks.off);
     mocks.listen.mockResolvedValue(mocks.unlisten);
     mocks.native.mockImplementation(async (name: string) => (name === 'armTakeoverStop' ? installed : undefined));
-    mocks.invoke.mockImplementation(async (channel: string) => (channel === 'agent:cancel' ? cancelResponse() : undefined));
-    useTakeoverStopStore.setState({ listening: false, releasedAt: 0, stoppedSessionId: null });
+    mocks.invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'agent:cancel') return cancelResponse();
+      if (channel === 'agent:list-cua-takeovers' && hostAnswers) return { at: Date.now(), windows: [...host.values()] };
+      return undefined;
+    });
+    window.sessionStorage.clear();
+    usePendingStopStore.setState({ entries: {} });
+    useTakeoverStopStore.setState({ listening: false, releasedAt: 0, stoppedSessionId: null, stoppedAt: 0 });
     useAppStore.setState({ language: 'zh', processingSessionIds: new Set([OWNER, OTHER]) });
     useSessionStore.setState({ currentSessionId: OWNER });
     useTaskStore.setState({ sessionStates: { [OWNER]: { status: 'running' }, [OTHER]: { status: 'running' } } });
@@ -143,20 +167,62 @@ describe('emergency stop while Neo operates the computer', () => {
     expect(cancels()).toEqual([]);
   });
 
+  it('stops the conversation operating the desktop now, not one that is only between two writes', async () => {
+    await mount();
+    await signal('start', { takeoverId: 'a', ownerSessionId: OTHER });
+    await wait(1_000);
+    await signal('start', { takeoverId: 'b' });
+    await wait(1_000);
+
+    await native('escape');
+    expect(cancels()).toEqual([{ sessionId: OWNER, origin: 'computer_takeover' }]);
+    expect(useTaskStore.getState().sessionStates[OTHER]?.status).toBe('running');
+    // The other run is still open, so the listener stays and nobody claims the computer is free.
+    expect(commands()).toEqual(['arm']);
+    expect(useTakeoverStopStore.getState().listening).toBe(true);
+
+    // Its next write makes it the one a new gesture means.
+    await signal('end', { takeoverId: 'b' });
+    await signal('update', { takeoverId: 'a', ownerSessionId: OTHER });
+    await wait(1_000);
+    await native('escape');
+    expect(cancels().slice(1)).toEqual([{ sessionId: OTHER, origin: 'computer_takeover' }]);
+    expect(commands()).toEqual(['arm', 'disarm', 'disarm']);
+  });
+
+  it('a mouse move stops the run that held the pointer, not one working in the background', async () => {
+    await mount();
+    await signal('start', { takeoverId: 'b', pointerHeld: true });
+    // Signals of two runs travel on two streams, so the background one can arrive last.
+    await signal('start', { takeoverId: 'a', ownerSessionId: OTHER, at: Date.now() - 1_000 });
+    await wait(50);
+    await native('pointer_moved');
+    await wait(120);
+    expect(cancels()).toEqual([{ sessionId: OWNER, origin: 'computer_takeover' }]);
+    expect(useTaskStore.getState().sessionStates[OTHER]?.status).toBe('running');
+  });
+
+  it('a mouse move never stops a run that took the pointer after it', async () => {
+    await mount();
+    await signal('start', { takeoverId: 'b', pointerHeld: true });
+    await wait(50);
+    await native('pointer_moved');
+    await signal('end', { takeoverId: 'b', at: Date.now() + 10 });
+    await signal('start', { takeoverId: 'c', ownerSessionId: OTHER, pointerHeld: true, at: Date.now() + 20 });
+    await wait(120);
+    expect(cancels()).toEqual([]);
+  });
+
   it.each([
     ['the operation ends', () => signal('end')],
-    ['the run completes', async () => {
-      act(() => { mocks.on.mock.calls[0][1]({ type: 'agent_complete', data: null, sessionId: OWNER }); });
-    }],
-    ['the run fails', async () => {
-      act(() => { mocks.on.mock.calls[0][1]({ type: 'error', data: { message: 'boom' }, sessionId: OWNER }); });
-    }],
-    ['the event stream reconnects', async () => {
-      act(() => { useServerConnectionStore.getState().markEventStreamConnected(); });
-    }],
+    ['the run completes', async () => { host.clear(); await event('agent_complete', OWNER); }],
+    ['the run fails', async () => { host.clear(); await event('error', OWNER, { message: 'boom' }); }],
+    ['the run completes and the host cannot be asked', async () => { hostAnswers = false; await event('agent_complete', OWNER); }],
+    ['the run ended while the event stream was down', async () => { host.clear(); await wait(10); await reconnect(); }],
   ])('stops listening when %s', async (_label, end) => {
     await mount();
     await signal('start');
+    await wait(10);
     expect(useTakeoverStopStore.getState().listening).toBe(true);
     await end();
     await flush();
@@ -166,12 +232,49 @@ describe('emergency stop while Neo operates the computer', () => {
     expect(cancels()).toEqual([]);
   });
 
-  it('keeps listening when another conversation finishes', async () => {
+  it.each([
+    ['the event stream reconnects between two writes', reconnect],
+    ['another conversation finishes', () => event('agent_complete', OTHER)],
+    ['the conversation finishes its answer while its background work goes on', () => event('agent_complete', OWNER)],
+  ])('keeps listening when %s', async (_label, happen) => {
     await mount();
     await signal('start');
-    act(() => { mocks.on.mock.calls[0][1]({ type: 'agent_complete', data: null, sessionId: OTHER }); });
-    await flush();
+    await wait(1_000);
+    await happen();
     expect(commands()).toEqual(['arm']);
+    await native('escape');
+    expect(cancels()).toEqual([{ sessionId: OWNER, origin: 'computer_takeover' }]);
+  });
+
+  it('listens again after a reload without waiting for the next write', async () => {
+    host.set('w1', { takeoverId: 'w1', ownerSessionId: OWNER, pointerHeld: false, at: Date.now() - 1_000 });
+    renderHook(useCuaTakeoverStop);
+    await flush();
+    expect(commands()).toEqual(['disarm', 'arm']);
+    await native('escape');
+    expect(cancels()).toEqual([{ sessionId: OWNER, origin: 'computer_takeover' }]);
+  });
+
+  it('delivers a stop that could not be sent as soon as the host is back, only for the same operation', async () => {
+    useSessionStore.setState({ currentSessionId: OTHER });
+    await mount();
+    await signal('start');
+    cancelResponse = async () => { recordTransportFailure('agent:cancel', null, 'Failed to fetch'); return undefined; };
+    await native('escape');
+    expect(cancels()).toHaveLength(1);
+    expect(useTakeoverStopStore.getState().stoppedSessionId).toBeNull();
+    expect(usePendingStopStore.getState().entries[OWNER]?.origin).toBe('computer_takeover');
+
+    cancelResponse = async () => ({ message: 'Cancelled', runId: 'run-1' });
+    await wait(1_000);
+    await reconnect();
+    expect(cancels()).toEqual([1, 2].map(() => ({ sessionId: OWNER, origin: 'computer_takeover' })));
+    expect(useTakeoverStopStore.getState().stoppedSessionId).toBe(OWNER);
+    expect(mocks.native).toHaveBeenLastCalledWith('disarmTakeoverStop', { notice: '已停下，电脑交还给你' });
+
+    await signal('start', { takeoverId: 'w2' });
+    await reconnect();
+    expect(cancels()).toHaveLength(2);
   });
 
   it('stops listening when the page goes away, and clears what a reloaded page left behind', async () => {

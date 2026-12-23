@@ -11,37 +11,24 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useTakeoverStopStore } from '../stores/takeoverStopStore';
 import { isTerminalAgentError } from './agent/effects/useSessionLifecycleEffects';
 import { deliverAgentCancel } from './agent/usePendingStopReplay';
+import { createTakeoverWindows } from './takeoverWindows';
 import { RUN_END_EVENTS } from './useAgentHalo';
-
-interface TakeoverWindow {
-  sessionId: string;
-  pointerHeld: boolean;
-}
-
-interface PointerHold {
-  from: number;
-  to?: number;
-}
-
-const HOLDS_KEPT = 8;
 
 /**
  * Emergency stop: while Neo operates the computer the desktop shell listens for two Esc presses,
  * and for the real mouse while Neo holds the pointer. Either one runs the ordinary Stop for the
- * conversation that operates the computer. Mounted once at the top of the app.
+ * conversation that operated the computer at that moment. Mounted once at the top of the app.
  */
 export function useCuaTakeoverStop(): void {
   useEffect(() => {
     if (!isNativeCommandRuntimeAvailable()) return;
-    const open = new Map<string, TakeoverWindow>();
-    /** Already stopped by the user. Their late signals must not start the listener again. */
-    const stopped = new Map<string, TakeoverWindow>();
-    const holds: PointerHold[] = [];
+    const windows = createTakeoverWindows();
     let armed = false;
+    let installed = false;
     let pointerSent = false;
     let disposed = false;
     const copy = () => getSurfaceExecutionTranslations(useAppStore.getState().language).emergencyStop;
-    const { setListening, showStopped } = useTakeoverStopStore.getState();
+    const { setListening } = useTakeoverStopStore.getState();
 
     // One command at a time, so an arm can never overtake the disarm before it.
     let queue: Promise<unknown> = Promise.resolve();
@@ -54,120 +41,103 @@ export function useCuaTakeoverStop(): void {
       pointerSent = false;
       return invokeNativeCommandAction('disarmTakeoverStop', notice ? { notice } : {});
     };
-    const sync = () => enqueue(async () => {
-      if (open.size === 0) {
-        if (armed) await release();
-        return;
-      }
-      if (!armed) {
-        armed = true;
-        const installed = await invokeNativeCommandAction('armTakeoverStop', { hint: copy().hint });
-        setListening(installed && open.size > 0 && !disposed);
-      }
-      const held = [...open.values()].some((window) => window.pointerHeld);
-      if (held !== pointerSent) {
-        pointerSent = held;
-        await invokeNativeCommandAction('setTakeoverPointer', { held });
-      }
-    });
-    const settle = (at: number) => {
-      const held = [...open.values()].some((window) => window.pointerHeld);
-      const last = holds.at(-1);
-      const holding = last !== undefined && last.to === undefined;
-      if (held && !holding) {
-        holds.push({ from: at });
-        if (holds.length > HOLDS_KEPT) holds.shift();
-      } else if (!held && holding) {
-        last.to = at;
-      }
-      if (open.size === 0) setListening(false);
+    const sync = () => {
+      if (!windows.hasOpen()) setListening(false);
+      return enqueue(async () => {
+        if (disposed) return;
+        if (!windows.hasOpen()) {
+          if (armed) await release();
+          return;
+        }
+        if (!armed) {
+          armed = true;
+          installed = await invokeNativeCommandAction('armTakeoverStop', { hint: copy().hint });
+        }
+        setListening(installed && windows.hasOpen() && !disposed);
+        const held = windows.pointerHeld();
+        if (held !== pointerSent) {
+          pointerSent = held;
+          await invokeNativeCommandAction('setTakeoverPointer', { held });
+        }
+      });
+    };
+
+    const stop = async (sessionId: string | undefined) => {
+      if (!sessionId || disposed) return;
+      windows.stop(sessionId);
+      void sync();
+      const outcome = await deliverAgentCancel({
+        sessionId,
+        origin: 'computer_takeover',
+        ...(sessionId === useSessionStore.getState().currentSessionId ? {} : { userMessageId: null }),
+        setSessionProcessing: useAppStore.getState().setSessionProcessing,
+      }).catch((error) => {
+        console.warn('Takeover stop failed', error);
+        return 'http_error' as const;
+      });
+      if (outcome === 'settled' || outcome === 'already_settled') return;
+      // Neo may still be operating the computer.
+      windows.resume(sessionId, outcome === 'offline');
       void sync();
     };
 
-    const stop = async () => {
-      const taken = [...open];
-      if (taken.length === 0) return;
-      taken.forEach(([id, window]) => stopped.set(id, window));
-      open.clear();
-      settle(Date.now());
-      const owners = [...new Set(taken.map(([, window]) => window.sessionId))];
-      await Promise.all(owners.map(async (sessionId) => {
-        const outcome = await deliverAgentCancel({
-          sessionId,
-          origin: 'computer_takeover',
-          ...(sessionId === useSessionStore.getState().currentSessionId ? {} : { userMessageId: null }),
-          setSessionProcessing: useAppStore.getState().setSessionProcessing,
-        }).catch((error) => {
-          console.warn('Takeover stop failed', error);
-          return 'http_error' as const;
-        });
-        if (outcome === 'settled' || outcome === 'already_settled') {
-          showStopped(sessionId);
-          if (!disposed && open.size === 0) void enqueue(() => release(copy().stopped));
-          return;
-        }
-        // Neo may still be operating the computer, so the user must be able to try again.
-        for (const [id, window] of taken) {
-          if (window.sessionId === sessionId && stopped.delete(id)) open.set(id, window);
-        }
-        if (!disposed) settle(Date.now());
-      }));
+    // The host knows which runs really operate the desktop. Ask it whenever a signal may be missing.
+    const resync = async (endedSessionId?: string) => {
+      const asked = Date.now();
+      const snapshot = await ipcService.invoke(IPC_CHANNELS.AGENT_LIST_CUA_TAKEOVERS).catch(() => undefined);
+      if (disposed) return;
+      if (snapshot) windows.reconcile(snapshot);
+      else if (endedSessionId) windows.endSession(endedSessionId, asked);
+      void sync();
+      if (snapshot) windows.undelivered().forEach((sessionId) => void stop(sessionId));
     };
 
     const listener = listenTauriEvent<{ reason: 'escape' | 'pointer_moved'; atMs: number }>(
       'cua-takeover-stop',
       ({ payload }) => {
         if (payload.reason === 'escape') {
-          void stop();
+          void stop(windows.ownerAt(payload.atMs, false));
           return;
         }
-        window.setTimeout(() => {
-          const held = holds.some(({ from, to }) => from <= payload.atMs && (to === undefined || payload.atMs < to));
-          if (held && !disposed) void stop();
-        }, CUA_TAKEOVER_STOP.POINTER_CONFIRM_MS);
+        // The signal that Neo let go may still be on its way.
+        window.setTimeout(() => void stop(windows.ownerAt(payload.atMs, true)), CUA_TAKEOVER_STOP.POINTER_CONFIRM_MS);
       },
     ).catch((error) => console.warn('Takeover stop listener failed', error));
 
     const off = ipcService.on(IPC_CHANNELS.AGENT_EVENT, (event) => {
       if (event.type === 'cua_takeover') {
-        const { phase, takeoverId, ownerSessionId, pointerHeld, at } = event.data;
-        if (phase === 'end') {
-          stopped.delete(takeoverId);
-          open.delete(takeoverId);
-        } else if (stopped.has(takeoverId)) {
-          return;
-        } else {
-          open.set(takeoverId, { sessionId: ownerSessionId, pointerHeld });
-        }
-        settle(at);
+        if (event.data.phase === 'end') windows.end(event.data.takeoverId, event.data.at);
+        else windows.signal(event.data);
+        void sync();
         return;
       }
-      // Safety net for a run that died without closing its window. A sub-agent that is still
-      // working announces itself again with its next desktop write.
-      if (open.size === 0 || !RUN_END_EVENTS.has(event.type)) return;
+      // Safety net for a run that died without closing its window. Its background work may go on.
+      if (!RUN_END_EVENTS.has(event.type) || !event.sessionId || !windows.hasOpen(event.sessionId)) return;
       if (event.type === 'error' && !isTerminalAgentError(event.data)) return;
-      for (const [id, window] of open) {
-        if (window.sessionId === event.sessionId) open.delete(id);
-      }
-      settle(Date.now());
+      void resync(event.sessionId);
     });
 
-    // Signals sent while the event stream was down are lost. Start over from the next one.
     const offConnection = useServerConnectionStore.subscribe((state, previous) => {
-      if (state.eventStreamRevision === previous.eventStreamRevision || open.size + stopped.size === 0) return;
-      open.clear();
-      stopped.clear();
-      settle(Date.now());
+      if (state.eventStreamRevision !== previous.eventStreamRevision) void resync();
     });
 
-    // A page that reloaded mid-run may have left the listener installed.
+    // Also reached when a stop that waited for the connection finally got through.
+    const offStopped = useTakeoverStopStore.subscribe((state, previous) => {
+      if (state.stoppedAt === previous.stoppedAt || !state.stoppedSessionId) return;
+      windows.stop(state.stoppedSessionId);
+      void sync();
+      if (!windows.hasOpen()) void enqueue(() => release(copy().stopped));
+    });
+
+    // A page that reloaded mid-run may have left the listener installed, and must listen again.
     void enqueue(() => release());
+    void resync();
 
     return () => {
       disposed = true;
       off?.();
       offConnection();
-      open.clear();
+      offStopped();
       setListening(false);
       void enqueue(() => release());
       void listener.then((unlisten) => unlisten?.());

@@ -1032,11 +1032,17 @@ describe('createAgentRouter', () => {
         body: JSON.stringify({ sessionId, ...extra }),
       });
       expect(await stopped.json()).toMatchObject({ message: 'Cancelled', sessionId });
+      // A stop that waited for the connection can arrive again after the run is gone.
+      await fetch(`${baseUrl}/api/cancel`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, ...extra }),
+      });
       expect(stored.filter((message) => message.metadata?.computerUseStopped)).toHaveLength(noted ? 1 : 0);
 
       const next = await send('What happened just now?');
       expect(next).toContain('What happened just now?');
       if (noted) {
+        expect(next.split('<computer_use_stopped>')).toHaveLength(2);
         expect(next).toContain('The user stopped you while you were operating their computer');
         expect(next).toContain('Do not retry it and do not continue operating the computer on your own.');
         expect(next).toContain('ask what they want to do next');
