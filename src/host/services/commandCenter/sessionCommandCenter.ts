@@ -252,11 +252,7 @@ export class SessionCommandCenter {
     dependencies: SessionCommandCenterDependencies = {},
   ) {
     this.manager = manager;
-    const project = dependencies.projectTerminalResult ?? projectTerminalResult;
-    this.projectTerminalResult = async (task, status) => {
-      await project(task, status);
-      this.unprojected.delete(task.id);
-    };
+    this.projectTerminalResult = dependencies.projectTerminalResult ?? projectTerminalResult;
     this.persistMemberInput = dependencies.persistMemberInput
       ?? ((sessionId, message) => getSessionManager().addMessageToSession(sessionId, message));
     this.wakeForegroundBrain = dependencies.wakeForegroundBrain ?? createForegroundWake();
@@ -1032,6 +1028,7 @@ export class SessionCommandCenter {
     let terminalResultDelivered = false;
     try {
       await this.projectTerminalResult(task, status);
+      this.unprojected.delete(task.id);
       terminalResultDelivered = true;
       clearSessionCommandTaskMarker(task.id);
     } catch (error) {
@@ -1051,11 +1048,13 @@ export class SessionCommandCenter {
           status,
           write: (deferredTask, deferredStatus) => this.projectTerminalResult(deferredTask, deferredStatus),
           onSettled: (outcome) => {
+            this.unprojected.delete(task.id);
             if (outcome === 'exhausted') return;
             clearSessionCommandTaskMarker(task.id);
           },
         });
       } else {
+        this.unprojected.delete(task.id);
         clearSessionCommandTaskMarker(task.id);
       }
     }

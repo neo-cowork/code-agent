@@ -22,6 +22,7 @@ const dir = await vi.hoisted(async () => {
 });
 const registry = new RunRegistry();
 const starts: string[] = [];
+let blockedTool: Promise<void> | undefined;
 vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
   AgentOrchestrator: class {
     sessionId = '';
@@ -41,7 +42,11 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
       await done;
       registry.unregister(runId, handle);
     }
-    async cancel() { this.finish(); }
+    async cancel() {
+      // The real orchestrator waits for its active run, including tools still unwinding.
+      if (blockedTool) await blockedTool;
+      this.finish();
+    }
   },
 }));
 
@@ -95,10 +100,21 @@ it('stop intent persists cancelled delegated work before returning and never sta
 
     const child = await spawn('parent cancellation');
     await vi.waitFor(() => expect(starts).toContain(child.id));
-    await settleParentRunTerminal({
+    let release!: () => void;
+    blockedTool = new Promise<void>(resolve => { release = resolve; });
+    let parentSettled = false;
+    const parent = settleParentRunTerminal({
       sessionId, runId: 'parent', status: 'cancelled',
       childRuns: [{ childRunId: child.id, relation: 'agent', status: 'running' }],
-    } as Parameters<typeof settleParentRunTerminal>[0], id => registry.get(id));
+    } as Parameters<typeof settleParentRunTerminal>[0], id => registry.get(id)).then(() => { parentSettled = true; });
+    try {
+      await vi.waitFor(() => expect(parentSettled).toBe(true));
+      expect(manager.getBackgroundTaskState(child.id)?.status).toBe('cancelling');
+    } finally {
+      release();
+      await parent;
+    }
+    await vi.waitFor(() => expect(center.pendingStopTasks.size).toBe(0));
     await vi.waitFor(() => expect(center.list(sessionId).find(task => task.id === child.id)?.status).toBe('cancelled'));
     expect(events).not.toContain('task_completed');
   } finally {

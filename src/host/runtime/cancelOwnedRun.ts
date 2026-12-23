@@ -1,4 +1,7 @@
 import type { RunHandle } from './runContext';
+import { createLogger } from '../services/infra/logger';
+
+const logger = createLogger('CancelOwnedRun');
 
 export interface BackgroundRunOwner {
   getBackgroundTaskState(id: string): { status: string } | undefined;
@@ -11,7 +14,13 @@ export async function cancelOwnedRun(handle: RunHandle, owner?: BackgroundRunOwn
   const id = handle.context.runId;
   const task = owner?.getBackgroundTaskState(id);
   if (owner && task) {
-    if (task.status !== 'cancelling') await owner.cancelBackgroundTask(id);
+    // Marking and abort dispatch are synchronous. The returned promise also waits
+    // for active tools, which must never hold the parent's terminal transition.
+    if (task.status !== 'cancelling') {
+      void owner.cancelBackgroundTask(id).catch((error: unknown) => {
+        logger.warn('Delegated cancellation failed', { taskId: id, error: String(error) });
+      });
+    }
     return;
   }
   await handle.cancel('user');
