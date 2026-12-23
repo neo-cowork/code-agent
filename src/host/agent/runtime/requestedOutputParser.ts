@@ -149,7 +149,7 @@ const ANY_CLAUSE_VERB_RE = new RegExp(
 const NON_FILE_QUOTED_PROSE_RE = /「[^」\n]+」|『[^』\n]+』|“[^”\n]+”|‘[^’\n]+’|"[^"\n]+"/g;
 
 // 材料列表：「目录下有三个页面，内容分别是：」「现有页面如下：」这类标题只是在交代手上有什么，下面逐条列出的是读取输入。
-const MATERIAL_LIST_HEADING_RE = /(?:(?:目录|文件夹|工作区|__REQEXT_\d+__)\s*(?:下面?|里面?|中|内)?|现在|目前|当前)\s*(?:现在|目前)?\s*(?:已经?)?(?:有|包含|放着|存放着)|(?:已有|现有|原有|原始|输入|(?<![资开])源)的?[^，,：:]{0,12}(?:页面|网页|文件|素材)|\b(?:directory|folder|workspace)\b[^:]*\b(?:contains?|has|holds)\b|\bexisting\s+(?:\w+\s+){0,2}(?:pages|files)\b/iu;
+const MATERIAL_LIST_HEADING_RE = /(?:(?:目录|文件夹|工作区|__REQEXT_\d+__)\s*(?:下面?|里面?|中|内)?|现在|目前|当前)\s*(?:现在|目前)?\s*(?:已经?)?(?:有|包含|放着|存放着)|(?:已有|现有|原有|原始|输入|(?<![资开])源)的?[^，,：:]{0,12}(?:页面|网页|文件|素材)|(?:页面|网页|文件)的?原文|\b(?:directory|folder|workspace)\b[^:]*\b(?:contains?|has|holds)\b|\bexisting\s+(?:\w+\s+){0,2}(?:pages|files)\b/iu;
 // 标题或条目里带产出、改写、要求类词语时不算材料列表，沿用原判定（宁可照旧核对，不漏查交付物）。
 const MATERIAL_LIST_BLOCKER_RE = /生成|制作|创建|新建|输出|导出|保存|另存|存为|交付|另附|附上|附带|做|写|改|填|更新|缺|没有|需|(?<![主重摘纪概])要|希望|应|必须|最终|目标|完成后|预期|期望|\b(?:create|make|produce|generate|export|save|write|deliver|output|fill|update|modify|need|want|should|must|missing|will|final|expected)/iu;
 
@@ -448,6 +448,10 @@ const ITEM_REWORK_RE = /重新(?:生成|制作|创建|写|做)|(?:请|需要?|(?
 // 清单之外又回头要求重做这几个（「请重新生成它们」），整份清单按原判定核对。
 const LIST_REWORK_RE = /(?:重新生成|重做|重写|改写|覆盖|修改|更新|改版|美化)[^，,。；;]{0,6}(?:它们|这些|这[一二两三四五六七八九十\d]+[个份]|上述|以上)|(?:它们|这些|这[一二两三四五六七八九十\d]+[个份](?:页面|网页|文件)|(?:上述|以上)(?:页面|网页|文件))[^。；;]{0,12}?(?:重新生成|重做|重写|改写|覆盖|修改|更新|改版|美化)|\b(?:regenerate|rewrite|update|modify|redo|restyle|overwrite)\b[^.]{0,30}?\b(?:them|these|each)\b/iu;
 
+// 标题里的读取说明和禁止语（「请逐个读取确认内容后再写」「不要编造数字」）没有要求产出清单里的文件。
+const HEADING_CAUTION_RE = /(?:不要|不得|请勿|切勿|勿|无需|不用|不必)[^，,。；;：:（()）]*/gu;
+const HEADING_READING_NOTE_RE = /[（(](?=[^（()）]*(?:Read|读取|为准))[^（()）]*[）)]/giu;
+
 function headsMaterialList(heading: string): boolean {
   const readPhrase = READ_THESE_FILES_RE.exec(heading)?.[0];
   if (readPhrase && SAVE_AS_NAMED_FILE_RE.test(heading)) {
@@ -461,17 +465,24 @@ function headsMaterialList(heading: string): boolean {
 const MATERIAL_LIST_ITEM_RE = /^\s*(?:[-*•]|\d+[.)、）]|（\d+）)/;
 // 至少两格才算续行：行首的文件名占位自带一格空格。
 const MATERIAL_LIST_CONTINUATION_RE = /^(?: {2}|\t)/;
+// 「【页面1 - 销售周报】（文件：x.html）」整行是一段引用原文的出处，下面到空行为止是原文。
+const MATERIAL_SOURCE_CAPTION_RE = /^\s*【[^】]*】\s*[（(]\s*(?:源?文件)\s*[：:]\s*__REQFILE_\d+__\s*[）)]\s*$/;
 
-/** 材料标题下项目符号/编号列表里的文件占位编号。空行和缩进续行不断开列表，遇下一条顶格普通行结束。 */
+/** 材料标题下列表条目或原文出处行里的文件占位编号。空行和续行不断开列表，遇下一条顶格普通行结束。 */
 function findListedMaterialTokenIds(maskedText: string): Set<number> {
   const ids = new Set<number>();
   let underMaterialHeading = false;
   let sawItem = false;
   let itemIds: number[] = [];
+  let quoting = false;
   for (const line of maskedText.split('\n')) {
     // 「（不要修改）」「不要覆盖原页面」是保护说明，拿掉后再找重做要求。
     const asked = line.replace(PRESERVE_PHRASES_RE, ' ');
-    if (MATERIAL_LIST_ITEM_RE.test(line)) {
+    const caption = underMaterialHeading && MATERIAL_SOURCE_CAPTION_RE.test(line);
+    if (!line.trim()) {
+      quoting = false;
+    } else if (caption || (!quoting && MATERIAL_LIST_ITEM_RE.test(line))) {
+      quoting = caption;
       sawItem = true;
       itemIds = [];
       if (!underMaterialHeading || ITEM_REWORK_RE.test(asked)) continue;
@@ -479,11 +490,15 @@ function findListedMaterialTokenIds(maskedText: string): Set<number> {
         if (!MATERIAL_LIST_BLOCKER_RE.test(line.slice(0, match.index))) itemIds.push(Number(match[1]));
       }
       for (const id of itemIds) ids.add(id);
-    } else if (sawItem && MATERIAL_LIST_CONTINUATION_RE.test(line)) {
-      if (ITEM_REWORK_RE.test(asked)) for (const id of itemIds) ids.delete(id);
-    } else if (line.trim()) {
+    } else if (quoting || (sawItem && MATERIAL_LIST_CONTINUATION_RE.test(line))) {
       if (LIST_REWORK_RE.test(asked)) return new Set();
-      const heading = line.split(HARD_SENTENCE_SPLIT_RE).filter((part) => part.trim()).pop()?.trim() ?? '';
+      if (ITEM_REWORK_RE.test(asked)) for (const id of itemIds) ids.delete(id);
+    } else {
+      if (LIST_REWORK_RE.test(asked)) return new Set();
+      const bare = line
+        .replace(HEADING_CAUTION_RE, '')
+        .replace(HEADING_READING_NOTE_RE, (note) => (ITEM_REWORK_RE.test(note) ? note : ''));
+      const heading = bare.split(HARD_SENTENCE_SPLIT_RE).filter((part) => part.trim()).pop()?.trim() ?? '';
       underMaterialHeading = /[：:]$/u.test(heading) && headsMaterialList(heading);
       sawItem = false;
     }

@@ -13,6 +13,7 @@ vi.mock('../../../../src/host/services/infra/logger', () => {
 });
 
 import { runDeliverableDiskCheckGate } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
+import { analyzeRequestedOutputs } from '../../../../src/host/agent/runtime/requestedOutputParser';
 import type { Message } from '../../../../src/shared/contract';
 
 const PAGES = ['页面1-销售周报.html', '页面2-产品周报.html', '页面3-客服周报.html'];
@@ -82,6 +83,27 @@ const readTheseInstruction = (workspace: string) => `工作目录：${workspace}
 - 写完后重新读取该文件确认内容完整。
 - 完成后报告生成的文件路径和周报要点。`;
 
+/** 复跑里又一次原话：输入页写成「【标题】（文件：x.html）」加原文，没有列表符号。 */
+const captionedSourcesInstruction = `请把以下三个页面的内容整合成一份结构清晰的周报文档，保存为 markdown 文件（文件名：本周业务周报.md，放在工作区根目录）。
+
+三个页面原文内容如下：
+
+【页面1 - 销售周报】（文件：页面1-销售周报.html）
+本周新签 12 单，回款 86 万，重点客户 3 家已跟进。
+
+【页面2 - 产品周报】（文件：页面2-产品周报.html）
+本周上线 2 个功能，修复 9 个问题，下周计划发布新版本。
+
+【页面3 - 客服周报】（文件：页面3-客服周报.html）
+本周受理 340 个咨询，满意度 96%，主要问题集中在登录。
+
+要求：
+1. 生成一份完整周报，包含标题（如"本周业务周报"）和日期（本周为 2026-12-21 至 2026-12-27）。
+2. 按"销售""产品""客服"三个板块分别整理，每个板块用要点列出本周关键数据/进展，不要遗漏任何数字。
+3. 可加一个简短的"本周概览/摘要"和"下周关注"（下周关注可从原文已有信息提炼，如产品下周计划发布新版本、客服登录问题待解决，不要编造原文没有的内容）。
+4. 只使用上面三个页面提供的事实，不要杜撰额外数据。
+5. 完成后确认文件已写入工作区，并回报文件路径和周报正文内容。`;
+
 let workspace = '';
 
 beforeEach(() => {
@@ -126,6 +148,51 @@ async function gate(instruction: string, inputs: readonly string[], written: rea
 }
 
 describe('files a request lists as existing material', () => {
+  // 标题取自真实复跑里委派说明的原话。
+  it.each([
+    '三个源文件（都在上面这个工作目录里，先逐个 Read 确认内容，不要凭猜测写数据）：',
+    '三个源文件（请逐个读取确认内容后再写）：',
+    '三个源文件（都是单行 HTML，可直接 Read 确认；内容如下，以文件实际内容为准）：',
+    '源文件内容（已读取，无需再读）：',
+  ])('a reading note or caution in the heading does not turn inputs into targets: %s', async (heading) => {
+    const instruction = `任务：整理出一份周报并保存为 周报.md。\n\n${heading}\n${PAGES.map((page, i) => `${i + 1}. ${page}`).join('\n')}`;
+    const result = await gate(instruction, PAGES, ['周报.md']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  it.each([
+    '两个源文件（读取后请重新生成）：',
+    '两个源文件（要改版）：',
+    '两个源文件，不要只读不改，请重新生成：',
+    '两个源文件（读取确认后逐个改写；待更新）：',
+  ])('a heading that still asks for the listed files keeps them targets: %s', (heading) => {
+    const request = `生成一套站点。\n\n${heading}\n- a.html\n- b.html`;
+
+    expect(analyzeRequestedOutputs(request).targetFiles).toEqual(['a.html', 'b.html']);
+  });
+
+  it('pages quoted under a caption each, without list bullets, are inputs', async () => {
+    const result = await gate(captionedSourcesInstruction, PAGES, ['本周业务周报.md']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  const blocks = (first: string, second: string) => `${first}（文件：a.html）\n欢迎。\n\n${second}（文件：b.html）\n再见。`;
+
+  it.each([
+    ['under a heading that asks for them', `生成一套站点。\n按下面的页面原文生成：\n\n${blocks('【首页】', '【关于】')}`],
+    ['with a rework line inside each block', `生成一套站点。\n两个页面原文如下：\n\n【首页】（文件：a.html）\n这一页请重新生成。\n\n【关于】（文件：b.html）\n这一页请重新生成。`],
+    ['with a rework sentence after the blocks', `生成一套站点。\n两个页面原文如下：\n\n${blocks('【首页】', '【关于】')}\n\n请把这两个页面改版。`],
+    ['whose caption labels it as the output', `生成一套站点。\n两个页面原文如下：\n\n${blocks('【输出首页】', '【输出关于页】')}`],
+  ])('a captioned page %s is still checked', async (_name, instruction) => {
+    const result = await gate(instruction, ['b.html'], ['a.html']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
   it('nightly attempt 1: the weekly report is written and the three source pages are not reported missing', async () => {
     const result = await gate(nightlyInstruction(workspace), PAGES, ['本周周报-2026-12-23.md']);
 
