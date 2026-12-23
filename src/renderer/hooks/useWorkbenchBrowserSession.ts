@@ -474,6 +474,9 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
 
   // 托管浏览器 IPC 状态观察 —— 只更新归属标注的退化猜测值，不触发 auto-open。
   useEffect(() => {
+    // Several readers share the owner record, and one mounts on every conversation switch. Its
+    // initial or failed read says nothing about the window, so it must not reset who started it.
+    if (managedSession === EMPTY_MANAGED_BROWSER_SESSION) return;
     noteManagedBrowserSession({
       running: managedSession.running,
       browserSessionId: managedSession.sessionId ?? null,
@@ -481,8 +484,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     });
   }, [
     currentSessionId,
-    managedSession.running,
-    managedSession.sessionId,
+    managedSession,
     noteManagedBrowserSession,
   ]);
 

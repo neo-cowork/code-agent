@@ -8,6 +8,7 @@ import { SURFACE_USER_BROWSER_AGENT_ID } from '../../../src/shared/contract/surf
 import { TurnBrowserActivity } from '../../../src/renderer/components/features/surfaceExecution/TurnBrowserActivity';
 import { BrowserAgentWindow } from '../../../src/renderer/components/workbench/BrowserAgentWindow';
 import { WorkbenchTabs } from '../../../src/renderer/components/WorkbenchTabs';
+import { useWorkbenchBrowserSession } from '../../../src/renderer/hooks/useWorkbenchBrowserSession';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useManagedBrowserOwnerStore } from '../../../src/renderer/stores/managedBrowserOwnerStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
@@ -134,6 +135,27 @@ it('still names another conversation when the window really belongs to it', asyn
   expect(address().title).toContain('操作请回到启动它的那个会话');
   fireEvent.click(screen.getByTestId('browser-agent-window-stage'), { clientX: 5, clientY: 5 });
   expect(sentInput()).toBe(false);
+});
+
+it.each(['starts reading', 'fails to read'])('keeps the owner when the chat input of the next conversation %s the browser state', async (outcome) => {
+  await showForeignWindow();
+  if (outcome === 'fails to read') bridge.invokeDomain.mockRejectedValue(new Error('offline'));
+  // Every conversation switch mounts another reader of the same state, before it knows anything.
+  const Reader = () => { useWorkbenchBrowserSession(); return null; };
+  render(<Reader />);
+  await act(async () => undefined);
+  expect(useManagedBrowserOwnerStore.getState().ownerSessionId).toBe('conversation-2');
+  expect(screen.getByTestId(FOREIGN)).toBeTruthy();
+  expect(address().disabled).toBe(true);
+});
+
+it('forgets the owner once the window has really stopped', async () => {
+  await showForeignWindow();
+  managed = { running: false, tabCount: 0, activeTab: null };
+  await act(async () => listeners.forEach(listener => listener({ session: managed })));
+  expect(useManagedBrowserOwnerStore.getState().ownerSessionId).toBeNull();
+  expect(screen.queryByTestId(FOREIGN)).toBeNull();
+  expect(address().disabled).toBe(false);
 });
 
 it.each([PARALLEL, FOREIGN])('writes the reason below the address bar, leaving the address and menu their width: %s', async (kind) => {
