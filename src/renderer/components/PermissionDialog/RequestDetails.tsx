@@ -135,8 +135,8 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   const { type, details } = request;
   const formatPreview = details.preview?.type === 'command' ? formatApprovalCommand : formatApprovalText;
   // Structured requests already carry the configured server name. Only decode protocol IDs.
-  const mcpLabel = approvalMcpLabel(request.tool, t.receiptPresentation.humanToolLabels) ?? (details.server && details.toolName
-    ? approvalMcpLabel(details.toolName, t.receiptPresentation.humanToolLabels) ?? `${details.server} / ${details.toolName}`
+  const mcpLabel = approvalMcpLabel(request.tool, t.receiptPresentation.humanToolLabels, language) ?? (details.server && details.toolName
+    ? approvalMcpLabel(details.toolName, t.receiptPresentation.humanToolLabels, language) ?? `${details.server} / ${details.toolName}`
     : undefined);
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;

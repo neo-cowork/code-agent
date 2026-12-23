@@ -12,15 +12,17 @@ import { interpolatePlural } from '../../i18n/interpolate';
 function ChangeRow({ change }: { change: ConnectorWriteChange }) {
   const { language } = useI18n();
   const copy = connectorWriteTargetCopy[language];
+  const omitted = change.valueOmittedChars ?? 0;
   const what = change.value
     ? null
-    : change.value === '' ? copy.empty : change.kind === 'value' ? copy.unstated : copy.kinds[change.kind];
+    : change.value === '' ? (omitted > 0 ? interpolatePlural(copy.invisible, omitted) : copy.empty)
+      : change.kind === 'value' ? copy.unstated : copy.kinds[change.kind];
   return (
     <li className="break-words" data-testid="connector-write-change">
       <span className="font-mono text-zinc-200">{change.range}</span>
       {' → '}
       {what ?? <bdi className="whitespace-pre-wrap text-zinc-100">{change.value}</bdi>}
-      {change.valueOmittedChars ? interpolatePlural(copy.characters, change.valueOmittedChars) : null}
+      {change.value && omitted > 0 ? interpolatePlural(copy.characters, omitted) : null}
     </li>
   );
 }

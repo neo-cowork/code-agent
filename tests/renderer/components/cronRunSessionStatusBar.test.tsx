@@ -333,9 +333,9 @@ describe('CronRunSessionStatusBar（组件）', () => {
   });
 
   it.each([
-    ['zh', '文件「周报.xlsx」 · 工作表「Sheet1」 · A1 → 已确认'],
-    ['en', 'File "Weekly.xlsx" · Sheet "Sheet1" · A1 → Confirmed'],
-  ] as const)('%s: a connector write says what it changes next to the approve button', async (language, argsPreview) => {
+    ['zh', '等你确认：写入金山文档', '文件「周报.xlsx」 · 工作表「Sheet1」 · A1 → 已确认'],
+    ['en', 'Needs your approval: Write to Kingsoft Docs', 'File "Weekly.xlsx" · Sheet "Sheet1" · A1 → Confirmed'],
+  ] as const)('%s: a connector write says what it changes next to the approve button, without the tool name', async (language, line, argsPreview) => {
     useAppStore.setState({ language });
     showSession(cronRunSession);
     getExecutionsMock.mockResolvedValue([makeExecution({ status: 'running' })]);
@@ -345,6 +345,8 @@ describe('CronRunSessionStatusBar（组件）', () => {
     }]);
     render(<CronRunSessionStatusBar sessionId="session-1" />);
     expect((await screen.findByTestId('cron-run-approval-detail')).textContent).toBe(argsPreview);
+    expect(screen.getByTestId('cron-run-status-text').textContent).toBe(line);
+    expect(screen.getByTestId('cron-run-status').textContent).not.toMatch(/sheet\.update_range_data|mcp__/);
     expect(screen.getByTestId('cron-run-status').contains(screen.getByTestId('cron-run-approval-detail'))).toBe(true);
     expect(screen.queryByTestId('cron-run-command-toggle')).toBeNull();
   });

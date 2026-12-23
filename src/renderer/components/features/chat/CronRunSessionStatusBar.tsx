@@ -69,7 +69,7 @@ function findParkedApprovalForSession(
   const bashDescription = category === 'bash'
     ? usableBashDescription('Bash', { description: pending.displayAction, command: pending.commandPreview ?? pending.argsPreview }, t)
     : undefined;
-  const mcpLabel = approvalMcpLabel(pending.tool, t.receiptPresentation.humanToolLabels);
+  const mcpLabel = approvalMcpLabel(pending.tool, t.receiptPresentation.humanToolLabels, language);
   const label = pending.kind === 'launch'
     ? t.decisionCard.swarm.title
     : mcpLabel ?? (args ? humanizeToolStep(pending.tool, args, t, undefined, 'pending-approval') : toolUserLabel(pending.tool, language));

@@ -194,6 +194,15 @@ describe('online document write: arguments -> approval cards', () => {
   });
 
   it.each([
+    ['zh', 'A1 → 只有 3 个看不见的字符', 'A2 → 清空内容'],
+    ['en', 'A1 → 3 characters, none visible', 'A2 → Clear the content'],
+  ] as const)('%s: content nobody can see is not called clearing', (language, invisible, cleared) => {
+    state.language = language;
+    show(request(UPDATE, { ...A1, rangeData: [cell(0, 0, ' \u200b\n'), cell(1, 0, '')] }));
+    expect(screen.getAllByTestId('connector-write-change').map((row) => row.textContent)).toEqual([invisible, cleared]);
+  });
+
+  it.each([
     [UPDATE, 'zh', { rangeData: [{ ...cell(0, 0, '已确认'), rowTo: 'end' }, { ...cell(0, 0, ''), opType: 'merge' }] },
       ['写入内容', '起始行（从 0 数）：0', '写入：已确认', '合并单元格']],
     [BATCH, 'en', { range_data: [{ op_type: 'cell_operation_type_formula', row_from: 0, row_to: 'end', col_from: 0, col_to: 0, formula: '已确认' }, { op_type: 'cell_operation_type_unmerge' }] },
@@ -250,6 +259,7 @@ describe('online document write: arguments -> approval cards', () => {
     state.items = getSessionAutomationService().listParkedApprovals();
     const parked = render(<ParkedApprovalCards />);
     expect(screen.getByTestId('parked-approval-card').textContent).toContain(summary);
+    expect(screen.getByTestId('parked-approval-card').textContent).not.toMatch(INTERNAL);
     expect(parked.container.textContent).not.toContain('hunter2');
   });
 });

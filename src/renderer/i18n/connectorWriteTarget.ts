@@ -14,6 +14,7 @@ interface ConnectorWriteTargetCopy {
   moreHidden: PluralTemplates;
   characters: PluralTemplates;
   empty: string;
+  invisible: PluralTemplates;
   unstated: string;
   kinds: Record<'format' | 'merge' | 'picture' | 'other', string>;
   alwaysScope: string;
@@ -33,6 +34,7 @@ export const connectorWriteTargetCopy: Record<'zh' | 'en', ConnectorWriteTargetC
     moreHidden: { one: '另有 {count} 处更改未显示', other: '另有 {count} 处更改未显示' },
     characters: { one: '…（另有 {count} 个字符未显示）', other: '…（另有 {count} 个字符未显示）' },
     empty: '清空内容',
+    invisible: { one: '只有 {count} 个看不见的字符', other: '只有 {count} 个看不见的字符' },
     unstated: '写入内容未写明',
     kinds: { format: '调整格式', merge: '合并单元格', picture: '插入图片', other: '其他更改' },
     alwaysScope: '始终允许后，对{connector}里其他内容做同类更改也不再询问。',
@@ -50,6 +52,7 @@ export const connectorWriteTargetCopy: Record<'zh' | 'en', ConnectorWriteTargetC
     moreHidden: { one: '{count} more change not shown', other: '{count} more changes not shown' },
     characters: { one: '… ({count} more character not shown)', other: '… ({count} more characters not shown)' },
     empty: 'Clear the content',
+    invisible: { one: '{count} character, not visible', other: '{count} characters, none visible' },
     unstated: 'New content not stated',
     kinds: { format: 'Change formatting', merge: 'Merge cells', picture: 'Insert a picture', other: 'Other change' },
     alwaysScope: 'Always allow also covers the same kind of change to anything else in {connector}, without asking again.',

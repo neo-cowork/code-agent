@@ -87,7 +87,9 @@ function readChange(raw: unknown, shape: WriteShape): ConnectorWriteChange {
   if (kind !== 'value' && kind !== 'other') return { range, kind };
   const content = scalarText(raw.formula);
   if (content === undefined) return { range, kind };
-  const { text, omitted } = capPreviewText(cleanPreviewText(content), CONNECTOR_WRITE_TARGET.VALUE_MAX_CHARS);
+  const { text, omitted: cut } = capPreviewText(cleanPreviewText(content), CONNECTOR_WRITE_TARGET.VALUE_MAX_CHARS);
+  // Blank or zero-width content is still written: it must not read as clearing the cell.
+  const omitted = text ? cut : Array.from(content).length;
   return { range, kind, value: text, ...(omitted > 0 ? { valueOmittedChars: omitted } : {}) };
 }
 

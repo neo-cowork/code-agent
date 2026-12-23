@@ -137,6 +137,16 @@ describe('connector write target', () => {
     expect(target?.changesNotIncluded).toBe(30);
   });
 
+  it('blank content is counted, not reported as clearing', () => {
+    const target = targetOf(UPDATE, { file_id: 'f', rangeData: [cell(0, 0, '   '), cell(1, 0, '\u200b'), cell(2, 0, '')] });
+    expect(target?.changes).toEqual([
+      { range: 'A1', kind: 'value', value: '', valueOmittedChars: 3 }, { range: 'A2', kind: 'value', value: '', valueOmittedChars: 1 },
+      { range: 'A3', kind: 'value', value: '' },
+    ]);
+    expect(connectorWriteTargetSummary(target!, 'zh')).toContain('A1：只有 3 个看不见的字符；A2：只有 1 个看不见的字符；A3：清空');
+    expect(connectorWriteTargetSummary(target!, 'en')).toContain('A1: 3 invisible characters; A2: 1 invisible character; A3: clear');
+  });
+
   it('strips line breaks and direction tricks, redacts secrets and counts cut characters', () => {
     state.messages = search({ ...REPORT, name: 'Re\u202Eport\n.xlsx\u2066' });
     const target = targetOf(UPDATE, { file_id: REPORT.id, rangeData: [

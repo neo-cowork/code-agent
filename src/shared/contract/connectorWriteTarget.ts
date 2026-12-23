@@ -5,9 +5,12 @@ export interface ConnectorWriteChange {
   /** A1-style range, e.g. `A1` or `B2:AA10`. */
   range: string;
   kind: (typeof CONNECTOR_WRITE_CHANGE_KINDS)[number];
-  /** New content, redacted and capped. Empty string clears the range; absent = the call did not say. */
+  /**
+   * New content, redacted and capped; absent = the call did not say. Empty string clears the range,
+   * unless `valueOmittedChars` says there is content that nobody can see (spaces, zero-width characters).
+   */
   value?: string;
-  /** Characters cut from `value`. */
+  /** Characters of the new content that `value` leaves out. */
   valueOmittedChars?: number;
 }
 

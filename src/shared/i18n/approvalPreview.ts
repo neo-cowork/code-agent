@@ -39,6 +39,7 @@ const SUMMARY_COPY = {
     more: (count: number) => `另有 ${count} 处未显示`,
     kinds: { format: '调整格式', merge: '合并单元格', picture: '插入图片', other: '其他更改' },
     empty: '清空',
+    invisible: (count: number) => `只有 ${count} 个看不见的字符`,
     unstated: '未写明内容',
     colon: '：',
     separator: '；',
@@ -56,6 +57,7 @@ const SUMMARY_COPY = {
     more: (count: number) => `${count} more not shown`,
     kinds: { format: 'change formatting', merge: 'merge cells', picture: 'insert a picture', other: 'other change' },
     empty: 'clear',
+    invisible: (count: number) => `${count} invisible ${count === 1 ? 'character' : 'characters'}`,
     unstated: 'content not stated',
     colon: ': ',
     separator: '; ',
@@ -73,7 +75,9 @@ function changeSummary(change: ConnectorWriteChange, locale: Locale): string {
     const cut = change.valueOmittedChars ? `${change.value}…` : change.value;
     return `${change.range} → ${clip(cut, CONNECTOR_WRITE_TARGET.SUMMARY_VALUE_CHARS)}`;
   }
-  const what = change.value === '' ? copy.empty : change.kind === 'value' ? copy.unstated : copy.kinds[change.kind];
+  const what = change.value === ''
+    ? (change.valueOmittedChars ? copy.invisible(change.valueOmittedChars) : copy.empty)
+    : change.kind === 'value' ? copy.unstated : copy.kinds[change.kind];
   return `${change.range}${copy.colon}${what}`;
 }
 
