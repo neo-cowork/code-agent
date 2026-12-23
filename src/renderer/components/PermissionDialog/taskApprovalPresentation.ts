@@ -76,26 +76,26 @@ function parseTaskFields(request: PermissionRequest): ParsedTaskApprovalFields {
     for (const rawLine of diff.split(/\r?\n/u)) {
       const line = rawLine.trim();
       if (!line) continue;
-      const sep = line.indexOf(':') >= 0 ? line.indexOf(':') : line.indexOf('：');
+      const sep = line.search(/[:：]/u);
       if (sep < 0) continue;
       const key = line.slice(0, sep).trim().toLowerCase();
       const val = line.slice(sep + 1).trim();
       if (!val) continue;
-      if (!status && (key === 'status' || key === '状态' || normalizeStatusKey(val))) {
+      if (!status && (/^(?:status|状态)$/u.test(key) || normalizeStatusKey(val))) {
         if (normalizeStatusKey(val)) {
           status = val;
           continue;
         }
       }
-      if (!taskId && (key === 'taskid' || key === 'task_id' || key === 'id' || ((key === '详情' || key === 'detail') && /^\d+$/u.test(val)))) {
+      if (!taskId && (key === 'taskid' || key === 'task_id' || key === 'id' || (/^(?:详情|detail)$/u.test(key) && /^\d+$/u.test(val)))) {
         taskId = val;
         continue;
       }
-      if (!subject && (key === 'subject' || key === 'title' || key === '标题' || key === '事项')) {
+      if (!subject && /^(?:subject|title|标题|事项)$/u.test(key)) {
         subject = val;
         continue;
       }
-      if (!description && (key === 'description' || key === '说明' || key === '内容')) {
+      if (!description && /^(?:description|说明|内容)$/u.test(key)) {
         description = val;
       }
     }

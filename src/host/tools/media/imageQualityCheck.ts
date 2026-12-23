@@ -182,7 +182,7 @@ function parseWebpHeader(buf: Buffer): ImageHeaderInfo | null {
   return { actualFormat: 'webp', width: 0, height: 0, hasAlphaChannel: false };
 }
 
-export function inspectImageHeader(buf: Buffer): ImageHeaderInfo {
+function inspectImageHeader(buf: Buffer): ImageHeaderInfo {
   const png = parsePngHeader(buf);
   if (png) return png;
   const jpeg = parseJpegHeader(buf);
@@ -299,7 +299,7 @@ function tileStats(rgba: Buffer, w: number, h: number, tx: number, ty: number, g
  * Compare an edited raster image against its source image for local-edit integrity:
  * detects unintended dimension mismatch and flat-fill texture collapse (NEO-073).
  */
-export async function compareImageRegionConsistency(
+async function compareImageRegionConsistency(
   sourcePath: string,
   editedPath: string,
   signal?: AbortSignal,

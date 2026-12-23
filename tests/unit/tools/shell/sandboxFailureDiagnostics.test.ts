@@ -429,7 +429,8 @@ describe('sandboxDeniedWritePath', () => {
     expect(
       sandboxDeniedWritePath('bash: /private/tmp/real-out.txt: Operation not permitted', 'echo hi > /tmp/real-out.txt', '/work'),
     ).toBe('/private/tmp/real-out.txt');
-    // Shell variable redirect ($HOME / ${HOME}) matches its expanded diagnostic path so approval card is preserved
+    // Shell variable redirect ($HOME / ${HOME}, bare $OUT, or filename with $VAR) matches expanded path
+    // while still rejecting denied command executions (e.g. /bin/ps or custom binary).
     const homeDesktopOut = path.join(os.homedir(), 'Desktop', 'var-out.txt');
     expect(
       sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'echo x > "$HOME/Desktop/var-out.txt"', '/work'),
@@ -437,6 +438,21 @@ describe('sandboxDeniedWritePath', () => {
     expect(
       sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'echo x > "${HOME}/Desktop/var-out.txt"', '/work'),
     ).toBe(homeDesktopOut);
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'OUT=~/Desktop/var-out.txt; echo x > "$OUT"', '/work'),
+    ).toBe(homeDesktopOut);
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, `echo x > "${path.join(os.homedir(), 'Desktop')}/$NAME.txt"`, '/work'),
+    ).toBe(homeDesktopOut);
+    expect(
+      sandboxDeniedWritePath('bash: /Users/leo/Other/var-out.pdf: Operation not permitted', `echo x > "${path.join(os.homedir(), 'Desktop')}/$NAME.txt"`, '/work'),
+    ).toBeUndefined();
+    expect(
+      sandboxDeniedWritePath('bash: /bin/ps: Operation not permitted', 'echo x > "$OUT" && /bin/ps', '/work'),
+    ).toBeUndefined();
+    expect(
+      sandboxDeniedWritePath('bash: /Users/leo/bin/mytool: Operation not permitted', 'echo x > "$OUT" && /Users/leo/bin/mytool', '/work'),
+    ).toBeUndefined();
   });
 });
 

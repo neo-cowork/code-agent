@@ -53,7 +53,7 @@ export interface DeclaredDeliverables {
   declaredAtMs: number;
 }
 
-export type ArtifactRenderReviewSkipReason =
+type ArtifactRenderReviewSkipReason =
   | 'skipped_boundary'
   | 'skipped_no_libreoffice'
   | 'skipped_no_vlm'

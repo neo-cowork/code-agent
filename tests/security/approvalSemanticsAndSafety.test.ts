@@ -39,7 +39,6 @@ import { createTask, clearTasks } from '../../src/host/services/planning/taskSto
 import { isHiddenParamEntry, getToolParamLabel } from '../../src/shared/i18n/toolParamLabels';
 import {
   executeValidateHtmlInApp,
-  resetValidateHtmlLoopGuardForTests,
   validateHtmlInAppModule,
 } from '../../src/host/plugins/builtin/browserControl/validateHtmlInApp';
 import { validateHtmlInAppSchema } from '../../src/host/plugins/builtin/browserControl/validateHtmlInApp.schema';
@@ -70,7 +69,6 @@ describe('P1-A Approval semantics, permission classification, and safety boundar
     workspaceDir = path.join(tempRoot, 'workspace');
     fs.mkdirSync(workspaceDir, { recursive: true });
     bindToolGrantDatabase(null, true);
-    resetValidateHtmlLoopGuardForTests();
   });
 
   afterEach(() => {

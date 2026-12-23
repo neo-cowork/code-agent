@@ -55,17 +55,24 @@ function normalizedDiagnosticPathVariants(rawPath: string, workingDirectory?: st
   return variants;
 }
 
-function variableTargetSuffixMatches(rawTarget: string, candidatePath: string, workingDirectory?: string): boolean {
+const SHELL_VAR_TOKEN_RE = /\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)/;
+const SHELL_VAR_SPLIT_RE = /(\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*))/g;
+
+function variableRedirectTemplateMatches(rawTarget: string, candidatePath: string, workingDirectory?: string): boolean {
   const expanded = expandLeadingTildeAndPathVars(rawTarget.trim(), workingDirectory);
-  if (!/\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)/.test(expanded)) return false;
-  // For unexpanded shell variables (e.g. "$OUT_DIR/sub/file.txt"), match only when there is a
-  // concrete slash-prefixed path suffix (never bare basename alone) and the candidate matches it.
-  const slashAfterVar = expanded.replace(/^.*?\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)/, '');
-  if (!slashAfterVar.startsWith('/') || slashAfterVar.length < 2 || slashAfterVar.includes('$')) return false;
-  const normalizedSuffix = path.posix.normalize(slashAfterVar.replace(/\\/g, '/'));
-  if (!normalizedSuffix.startsWith('/') || normalizedSuffix === '/') return false;
+  if (!SHELL_VAR_TOKEN_RE.test(expanded)) return false;
+  // Never allow an unexpanded variable redirect template to match a system executable denial (e.g. /bin/ps).
+  if (SYSTEM_EXECUTABLE_PATH_PATTERN.test(candidatePath)) return false;
+  const templatePath = !expanded.startsWith('/') && !expanded.startsWith('$') && workingDirectory
+    ? `${workingDirectory.replace(/[\\/]+$/, '')}/${expanded.replace(/^\.\//, '')}`
+    : expanded;
+  const parts = templatePath.replace(/\\/g, '/').split(SHELL_VAR_SPLIT_RE);
+  const regexBody = parts
+    .map((part) => (SHELL_VAR_TOKEN_RE.test(part) ? '.+' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    .join('');
+  const matcher = new RegExp(`^${regexBody}$`);
   for (const variant of normalizedDiagnosticPathVariants(candidatePath, workingDirectory)) {
-    if (variant.replace(/\\/g, '/').endsWith(normalizedSuffix)) return true;
+    if (matcher.test(variant.replace(/\\/g, '/'))) return true;
   }
   return false;
 }
@@ -77,7 +84,29 @@ function diagnosticPathsMatch(left: string, right: string, workingDirectory?: st
   for (const variant of leftVariants) {
     if (rightVariants.has(variant)) return true;
   }
-  return variableTargetSuffixMatches(left, right, workingDirectory);
+  return variableRedirectTemplateMatches(left, right, workingDirectory);
+}
+
+function isInvokedCommandPath(
+  executions: ReturnType<typeof parseShellCommand>['executions'],
+  candidatePath: string,
+  workingDirectory?: string,
+): boolean {
+  const candidateVariants = normalizedDiagnosticPathVariants(candidatePath, workingDirectory);
+  const candidateBase = path.posix.basename(candidatePath.replace(/\\/g, '/'));
+  for (const exec of executions) {
+    for (const prog of [exec.originalProgram, exec.program]) {
+      if (!prog) continue;
+      if (prog.includes('/') || prog.includes('\\')) {
+        for (const variant of normalizedDiagnosticPathVariants(prog, workingDirectory)) {
+          if (candidateVariants.has(variant)) return true;
+        }
+      } else if (SYSTEM_EXECUTABLE_PATH_PATTERN.test(candidatePath) && prog === candidateBase) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function isExplicitCommandRedirectTarget(
@@ -88,7 +117,7 @@ function isExplicitCommandRedirectTarget(
   if (!command) return false;
   const parsed = parseShellCommand(command);
   if (parsed.parsingFailed) {
-    // Only match explicit redirect targets using full normalized path equality (never substring/basename).
+    // Only match explicit redirect targets using full normalized path equality (or safe variable template).
     for (const match of command.matchAll(/(?:^|[^<])>>?\s*(?:'([^']+)'|"([^"]+)"|([^\s;&|]+))/g)) {
       const targetPath = match[1] ?? match[2] ?? match[3];
       if (targetPath && diagnosticPathsMatch(targetPath, candidatePath, workingDirectory)) {
@@ -97,9 +126,16 @@ function isExplicitCommandRedirectTarget(
     }
     return false;
   }
-  return parsed.writeTargets.some(
-    (target) => target.source === 'redirect' && diagnosticPathsMatch(target.path, candidatePath, workingDirectory),
-  );
+  const candidateIsInvoked = isInvokedCommandPath(parsed.executions, candidatePath, workingDirectory);
+  return parsed.writeTargets.some((target) => {
+    if (target.source !== 'redirect') return false;
+    const expanded = expandLeadingTildeAndPathVars(target.path.trim(), workingDirectory);
+    if (SHELL_VAR_TOKEN_RE.test(expanded)) {
+      if (candidateIsInvoked) return false;
+      return variableRedirectTemplateMatches(target.path, candidatePath, workingDirectory);
+    }
+    return diagnosticPathsMatch(target.path, candidatePath, workingDirectory);
+  });
 }
 
 /**

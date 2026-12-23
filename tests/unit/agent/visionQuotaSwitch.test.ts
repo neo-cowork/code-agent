@@ -193,7 +193,8 @@ describe('看图候选顺序', () => {
     },
   );
 
-  it('does not infer supportsVision=true for an unregistered main model on a custom relay', () => {
+  it('does not infer supportsVision=true or select an unregistered main model on a custom relay as a vision candidate', () => {
+    state.keys = { openai: 'k', xiaomi: 'k' };
     state.providers.openai = {
       baseUrl: 'https://custom-relay.example.com/v1',
       model: 'unregistered-text-only-model',
@@ -201,6 +202,15 @@ describe('看图候选顺序', () => {
     delete state.routing.vision;
     state.visionProfile = undefined;
     expect(resolveModelInfo('openai', 'unregistered-text-only-model')).toBeNull();
+    const list = candidates({
+      provider: 'openai',
+      model: 'unregistered-text-only-model',
+      apiKey: 'k',
+      baseUrl: 'https://custom-relay.example.com/v1',
+    } as ModelConfig);
+    expect(list.some((c) => c.model === 'unregistered-text-only-model')).toBe(false);
+    expect(list.length).toBeGreaterThan(0);
+    expect(list.every((c) => resolveModelInfo(c.provider, c.model)?.supportsVision === true)).toBe(true);
   });
 
   it.each([

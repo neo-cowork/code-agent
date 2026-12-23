@@ -337,14 +337,17 @@ export class ModelRouter {
         && !builtin.models.some((m) => m.id === configuredModel),
       );
       if (isCustomRelayWithCustomModel && configuredModel) {
-        // 内置 provider 指向自定义中转站且配了自定义模型（如 openai + step-canvas-internal）：
-        // 直接尝试该自定义模型及用户显式登记的视觉模型，不再把 13 个内置官方模型全量盲打到中转站。
-        releases.set(provider, {});
-        pushCandidate(provider, configuredModel, { allowUnregisteredVision: true });
-        for (const [id, model] of Object.entries(connection?.models ?? {})) {
-          if (model.supportsVision) pushCandidate(provider, id);
+        const hasExplicitRelayVision = candidates.some((c) => c.provider === provider)
+          || Object.values(connection?.models ?? {}).some((m) => m.enabled !== false && m.supportsVision === true);
+        if (hasExplicitRelayVision) {
+          // 内置 provider 指向自定义中转站且已显式配置视觉模型（视觉槽位或 connection.models.supportsVision）：
+          // 不再把 13 个内置官方模型全量盲打到中转站，也绝不把未登记的纯文本主模型当视觉候选。
+          releases.set(provider, {});
+          for (const [id, model] of Object.entries(connection?.models ?? {})) {
+            if (model.supportsVision) pushCandidate(provider, id);
+          }
+          continue;
         }
-        continue;
       }
       const preferred = visionDefaultModel(provider, baseUrl);
       // 智谱中转拒绝官方默认款，不能让官方发布日期盖过端点限制。

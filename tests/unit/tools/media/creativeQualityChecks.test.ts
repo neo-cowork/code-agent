@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { inspectHtmlQuality } from '../../../../src/host/tools/media/htmlQualityCheck';
-import { inspectImageHeader, inspectImageQuality, compareImageRegionConsistency } from '../../../../src/host/tools/media/imageQualityCheck';
+import { inspectImageQuality } from '../../../../src/host/tools/media/imageQualityCheck';
 import { inspectVideoQuality } from '../../../../src/host/tools/media/videoQualityCheck';
 import { applyDeliverableCloseGates } from '../../../../src/host/agent/runtime/artifactRenderReview';
 import { ArtifactState } from '../../../../src/host/agent/runtime/artifactState';
@@ -211,10 +211,8 @@ describe('Image quality & local-edit consistency checks (IMG-05, NEO-073)', () =
     const fakePng = path.join(workRoot, 'poster.png');
     writeFileSync(fakePng, '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"></svg>');
 
-    const header = inspectImageHeader(Buffer.from('<svg width="10"></svg>'));
-    expect(header.actualFormat).toBe('svg');
-
     const res = await inspectImageQuality(fakePng);
+    expect(res.info?.actualFormat).toBe('svg');
     expect(res.issues.some((i) => i.severity === 'high' && i.description.includes('SVG'))).toBe(true);
   });
 
@@ -254,9 +252,8 @@ describe('Image quality & local-edit consistency checks (IMG-05, NEO-073)', () =
       '-vf', 'drawbox=x=0:y=96:w=256:h=96:color=0x662211:t=fill',
       '-frames:v', '1', badEdit,
     ]);
-    const res = await compareImageRegionConsistency(srcPng, badEdit);
-    expect(res?.collapsedFlatTiles).toBeGreaterThanOrEqual(2);
-    expect(res?.issues.some((i) => /flattened|texture gradient/i.test(i.description))).toBe(true);
+    const res = await inspectImageQuality(badEdit, { sourceReferencePath: srcPng });
+    expect(res.issues.some((i) => /flattened|texture gradient/i.test(i.description))).toBe(true);
   });
 
   it('does not false-positive semi-transparent visible blue-white PNG (Alpha=210) as fully transparent (I7)', async () => {

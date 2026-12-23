@@ -6,12 +6,12 @@ import { makeEvidenceRef, type EvidenceRef } from '../../../shared/contract/evid
 const MAX_EVIDENCE_READBACK_BYTES = 10 * 1024 * 1024;
 const TEXT_DOCUMENT_EXTENSIONS = new Set(['.md', '.txt', '.html', '.csv']);
 
-export function isCanonicalPathWithinWorkspace(canonicalTarget: string, canonicalRoot: string): boolean {
+function isCanonicalPathWithinWorkspace(canonicalTarget: string, canonicalRoot: string): boolean {
   const rel = relative(canonicalRoot, canonicalTarget);
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-export function resolveCanonicalWorkspaceRoot(cwd: string): string | null {
+function resolveCanonicalWorkspaceRoot(cwd: string): string | null {
   if (!cwd?.trim()) return null;
   try {
     const canonicalRoot = realpathSync(resolve(cwd));

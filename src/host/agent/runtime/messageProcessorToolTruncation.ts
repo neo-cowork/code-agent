@@ -100,14 +100,14 @@ export async function handleTruncatedToolCalls(
     );
 
     return 'continue';
+  } else {
+    contextAssembly.injectSystemMessage(
+      `<truncation-recovery>\n` +
+      `上一次输出因 max_tokens 限制被截断。请继续完成未完成的操作。\n` +
+      `</truncation-recovery>`,
+      'truncation-recovery',
+    );
   }
-
-  contextAssembly.injectSystemMessage(
-    `<truncation-recovery>\n` +
-    `上一次输出因 max_tokens 限制被截断。请继续完成未完成的操作。\n` +
-    `</truncation-recovery>`,
-    'truncation-recovery',
-  );
   return undefined;
 }
 
