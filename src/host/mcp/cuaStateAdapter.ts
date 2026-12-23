@@ -14,12 +14,10 @@ import {
   checkCuaScroll, CUA_SCROLL_UNCHECKED_NOTE, unsatisfiedActionError, warnIfLookFails, type CuaScrollOutcome,
 } from './cuaScrollOutcome';
 import { evaluateCuaExpectation } from './cuaStateExpectation';
-import { requireSharp } from '../runtime/sharpRuntime';
+import { compareCuaPatches, cuaTargetPatch } from './cuaTargetPatch';
 
 const STATE_TTL_MS = 120_000;
 const MAX_STATES_PER_SESSION = 32;
-const PATCH_RADIUS_PX = 16;
-const PATCH_MAX_MEAN_DELTA = 0.08;
 
 type JsonRecord = Record<string, unknown>;
 
@@ -983,7 +981,8 @@ export class CuaStateAdapter {
     if (before.view.screenshotId === after.view.screenshotId) return true;
     const points = [mutation.point, ...(mutation.toPoint ? [mutation.toPoint] : [])];
     for (const point of points) {
-      if (!await this.patchIsStableAt(before, after, width, height, point.x, point.y)) {
+      const rect = cuaTargetPatch(width, height, point.x, point.y);
+      if ((await compareCuaPatches({ ...before.screenshot, rect }, { ...after.screenshot, rect })).outcome !== 'same') {
         return false;
       }
     }
@@ -1004,38 +1003,6 @@ export class CuaStateAdapter {
       throw new CuaStateInputError('observe target is missing app identity; list roots and select a current window');
     }
     return root;
-  }
-
-  private async patchIsStableAt(
-    before: StoredState,
-    after: StoredState,
-    width: number,
-    height: number,
-    x: number,
-    y: number,
-  ): Promise<boolean> {
-    if (!before.screenshot || !after.screenshot) return false;
-    const left = Math.max(0, Math.floor(x - PATCH_RADIUS_PX));
-    const top = Math.max(0, Math.floor(y - PATCH_RADIUS_PX));
-    const patchWidth = Math.min(PATCH_RADIUS_PX * 2, Math.floor(width - left));
-    const patchHeight = Math.min(PATCH_RADIUS_PX * 2, Math.floor(height - top));
-    if (patchWidth <= 0 || patchHeight <= 0) return false;
-    try {
-      const sharp = requireSharp({ allowBareModule: true });
-      const extract = { left, top, width: patchWidth, height: patchHeight };
-      const [a, b] = await Promise.all([
-        sharp(Buffer.from(before.screenshot.data, 'base64')).extract(extract).removeAlpha().raw().toBuffer(),
-        sharp(Buffer.from(after.screenshot.data, 'base64')).extract(extract).removeAlpha().raw().toBuffer(),
-      ]);
-      if (a.length !== b.length || a.length === 0) return false;
-      let delta = 0;
-      for (let index = 0; index < a.length; index += 1) {
-        delta += Math.abs((a[index] ?? 0) - (b[index] ?? 0));
-      }
-      return delta / (a.length * 255) <= PATCH_MAX_MEAN_DELTA;
-    } catch {
-      return false;
-    }
   }
 
   private rememberState(state: StoredState): void {
