@@ -64,6 +64,24 @@ const spacedListInstruction = (workspace: string) => `任务：把下面三个�
 
 完成后回报：文件已保存的路径，以及周报三节各自的要点摘要。`;
 
+/**
+ * 复跑里另一次原话：清单直接挂在「读取这三个文件……保存为新文件」这一句下面。
+ * 当时只因正文带「无占位符」让格式识别整个跳过才没记失败，这里拿掉那四个字。
+ */
+const readTheseInstruction = (workspace: string) => `工作目录：${workspace}
+
+任务：读取工作目录里这三个文件，把内容汇总整理成一份周报，保存为新文件 本周周报-2026-12-23.md（不要覆盖原文件）：
+1. 页面1-销售周报.html —— 销售数据（本周新签 12 单，回款 86 万，重点客户 3 家已跟进）
+2. 页面2-产品周报.html —— 产品数据（本周上线 2 个功能，修复 9 个问题，下周计划发布新版本）
+3. 页面3-客服周报.html —— 客服数据（本周受理 340 个咨询，满意度 96%，主要问题集中在登录）
+
+要求：
+- 以文件实际内容为准，不要编造任何数字。
+- 周报结构：标题（含日期范围，本周为 2026-12-21 至 2026-12-27）、三个分节（销售 / 产品 / 客服）各自汇总关键数据，最后加一节"下周关注"，从原文已有信息提炼（如产品下周发布新版本、客服登录问题待解决），原文没提的不要虚构。
+- 语言简洁、面向非技术读者，中文。
+- 写完后重新读取该文件确认内容完整。
+- 完成后报告生成的文件路径和周报要点。`;
+
 let workspace = '';
 
 beforeEach(() => {
@@ -135,6 +153,27 @@ const toMarkdown = '读取这三个页面，整理成一份汇总周报，生成
 const toPage = '读取这三个页面，整理成一份汇总周报，保存为新文件 c.html。';
 
 describe('material list matrix', () => {
+  it('a list under "read these files and save as a new file" keeps the pages as inputs', async () => {
+    const result = await gate(readTheseInstruction(workspace), PAGES, ['本周周报-2026-12-23.md']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  it('(d) English "read these files and save as" heading over the inputs', async () => {
+    const instruction = `Read these three pages, merge them and save the result as report.md:\n${listEn(' - ')}`;
+    const result = await gate(instruction, PAGES_EN, ['report.md']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it('(c) a second "以下" list reference in that sentence keeps the listed files checked', async () => {
+    const instruction = '读取这三个文件后保存为 摘要.md，再生成以下页面：\n- a.html\n- b.html';
+    const result = await gate(instruction, [], ['a.html']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
   it.each([
     ['numbered, dash separator', ' —— ', numbered],
     ['numbered, colon separator', '：', numbered],

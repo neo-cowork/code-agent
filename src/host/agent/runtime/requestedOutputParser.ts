@@ -437,6 +437,21 @@ function classifyClauseOwnPolarity(
 }
 
 const PRESERVE_PHRASES_RE = new RegExp(PRESERVE_CORE_SOURCE, 'giu');
+// 「读取这三个文件……保存为新文件 X：」：产出词管的是点了名的 X，下面列的仍是要读的那几个。
+const READ_THESE_FILES_RE = /(?:读取|阅读|查看)[^，,。：:]{0,12}(?:这|下面|下列)[一二两三四五六七八九十\d]*\s*个?\s*(?:HTML\s*)?(?:文件|页面|网页)|\bread\s+(?:these|the\s+following)\s+(?:\w+\s+){0,2}(?:files|pages)\b/iu;
+// .md 这类不在交付扩展名表里的输出名没有占位符，按原文文件名认。
+const SAVE_AS_NAMED_FILE_RE = /(?:保存为|另存为|存为|\bsave\s+(?:\w+\s+){0,2}as)\s*(?:一[份个])?(?:新的?)?(?:文件)?\s*(?:__REQFILE_\d+__|[^\s，,。：:（）()]+\.[A-Za-z0-9]{1,5})/iu;
+const ANOTHER_LIST_REFERENCE_RE = /以下|如下|下面|下列|\bfollowing\b|\bbelow\b/iu;
+
+function headsMaterialList(heading: string): boolean {
+  const readPhrase = READ_THESE_FILES_RE.exec(heading)?.[0];
+  if (readPhrase && SAVE_AS_NAMED_FILE_RE.test(heading)) {
+    return !ANOTHER_LIST_REFERENCE_RE.test(heading.replace(readPhrase, ' '));
+  }
+  // 「（不要修改）」这类保护说明本身就在讲现有材料，先拿掉再看有没有产出/要求词。
+  return MATERIAL_LIST_HEADING_RE.test(heading)
+    && !MATERIAL_LIST_BLOCKER_RE.test(heading.replace(PRESERVE_PHRASES_RE, ' '));
+}
 
 const MATERIAL_LIST_ITEM_RE = /^\s*(?:[-*•]|\d+[.)、）]|（\d+）)/;
 // 至少两格才算续行：行首的文件名占位自带一格空格。
@@ -456,10 +471,7 @@ function findListedMaterialTokenIds(maskedText: string): Set<number> {
       }
     } else if (line.trim() && !(sawItem && MATERIAL_LIST_CONTINUATION_RE.test(line))) {
       const heading = line.split(HARD_SENTENCE_SPLIT_RE).filter((part) => part.trim()).pop()?.trim() ?? '';
-      underMaterialHeading = /[：:]$/u.test(heading)
-        && MATERIAL_LIST_HEADING_RE.test(heading)
-        // 「（不要修改）」这类保护说明本身就在讲现有材料，先拿掉再看有没有产出/要求词。
-        && !MATERIAL_LIST_BLOCKER_RE.test(heading.replace(PRESERVE_PHRASES_RE, ' '));
+      underMaterialHeading = /[：:]$/u.test(heading) && headsMaterialList(heading);
       sawItem = false;
     }
   }
