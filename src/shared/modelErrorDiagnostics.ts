@@ -147,7 +147,7 @@ export function classifyModelErrorMessage(
     return {
       code: 'first_output_timeout',
       message: copy.silentTwice,
-      suggestion: surface === 'cli' ? copy.resumeCli : copy.resume,
+      suggestion: surface === 'cli' ? copy.resumeCli(CLI_MODEL_COMMAND) : copy.resume,
       retryable: true,
     };
   }

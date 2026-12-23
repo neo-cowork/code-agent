@@ -80,7 +80,11 @@ describe('first output timeout copy', () => {
     expect(summarizeModelErrorForUser(raw, undefined, locale)).toBe(raw);
     expect(classifyModelErrorMessage(raw)).toBeNull();
     expect(cli).toContain('/model');
+    expect(cli).toContain(locale === 'zh' ? '“继续”' : '“continue”');
     expect(cli).not.toMatch(/右下角|bottom right/);
+    expect(desktop).not.toContain('/model');
+    expect(summarizeModelErrorForUser(cli, undefined, locale, 'desktop')).toBe(desktop);
+    expect(summarizeModelErrorForUser(desktop, undefined, locale, 'cli')).toBe(cli);
     expect(cli + desktop).not.toContain(raw);
     for (const message of [raw, desktop, cli]) {
       expect(isPostDenialReceiptError({ message })).toBe(true);
