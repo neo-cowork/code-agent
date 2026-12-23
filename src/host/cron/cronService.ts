@@ -1064,7 +1064,7 @@ export class CronService implements Disposable {
         const wakeStartedAt = new Date().toISOString();
         // 只计量不设闸：role-wake 历史上不吃 maxRunBudget（本单不扩权），外层闸仍是全局预算池。
         const costMeter = createCronRunCostMeterForExecution(undefined, executionId);
-        const wakeResult = await costMeter.run(() => wakeRole(action.roleId, 'cadence')).then(requireUnpausedWakeResult).catch((error: unknown) => {
+        const wakeResult = await costMeter.run(() => wakeRole(action.roleId, 'cadence', { executionId })).then(requireUnpausedWakeResult).catch((error: unknown) => {
           attachCronRunCost(error, costMeter);
           throw error;
         });

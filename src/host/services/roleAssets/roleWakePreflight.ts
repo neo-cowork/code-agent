@@ -24,7 +24,16 @@ interface Inputs {
   declaredWakeTools?: string[];
 }
 
+interface WakeCheckpoint {
+  at: number;
+  hash: string;
+  pending: string;
+  seenKeys: string[];
+  sources: { id: string; accounts?: string[] }[];
+}
+
 interface Preflight {
+  checkpoint?: WakeCheckpoint;
   skipReason?: string;
   unverified?: boolean;
   unreadable?: boolean;
@@ -202,26 +211,13 @@ async function checkInputs(input: Inputs): Promise<Preflight> {
       if (!unchanged) return { ...state, pending };
     });
     if (unchanged) return { skipReason: 'no_delta' };
-    return {
-      async commit(output, messages) {
-        if (!policy.DECISION_TAG_PATTERN.test(output) || /未读取|could not read|unable to read/i.test(output)) return;
-        const results = messages.flatMap(m => m.toolResults ?? []);
-        if (results.some(result => !result.success)) return;
-        const calls = messages.flatMap(m => m.toolCalls ?? []);
-        const successful = calls.filter(call => results.some(result => result.toolCallId === call.id && result.success));
-        if (!ids.every((id, i) => {
-          const read = reads[i];
-          if (read.kind !== 'read') return false;
-          if (id === 'calendar') return successful.some(call => call.name === id && call.arguments.action === 'list_events');
-          return read.accounts?.every(account => successful.some(call => call.name === 'mail'
-            && call.arguments.action === 'list_messages' && !call.arguments.query
-            && String(call.arguments.mailbox ?? 'INBOX').toUpperCase() === 'INBOX'
-            && (!call.arguments.account || call.arguments.account === account)));
-        })) return;
-        await update(file, state => state.pending === pending ? { at, hash, seenKeys } : undefined)
-          .catch(() => logger.warn('Wake checkpoint write failed', { roleId }));
-      },
-    };
+    return restoreWakeCheckpoint(roleId, workspacePath, {
+      at, hash, pending, seenKeys,
+      sources: ids.map((id, i) => {
+        const read = reads[i];
+        return { id, accounts: read.kind === 'read' ? read.accounts : undefined };
+      }),
+    });
   } catch {
     logger.warn('Wake inputs could not be verified', { roleId });
     return unknown;
@@ -243,4 +239,29 @@ export async function preflightCadence(
     sourceNames, roleId, config, hasProducts: productEntries.length > 0, lastWakeDate: lastWakeDateFromHistory(history),
   });
   return { ...result, externalDelta, empty: false };
+}
+
+
+export function restoreWakeCheckpoint(roleId: string, workspacePath: string, checkpoint: WakeCheckpoint): Preflight {
+  const { at, hash, pending, seenKeys, sources } = checkpoint;
+  const file = path.join(getRoleDir(roleId), 'wake-inputs-' + getProjectKey(workspacePath) + '.json');
+  return {
+    checkpoint,
+    async commit(output, messages) {
+      if (!policy.DECISION_TAG_PATTERN.test(output) || /未读取|could not read|unable to read/i.test(output)) return;
+      const results = messages.flatMap(m => m.toolResults ?? []);
+      if (results.some(result => !result.success)) return;
+      const calls = messages.flatMap(m => m.toolCalls ?? []);
+      const successful = calls.filter(call => results.some(result => result.toolCallId === call.id && result.success));
+      if (!sources.every(({ id, accounts }) => {
+        if (id === 'calendar') return successful.some(call => call.name === id && call.arguments.action === 'list_events');
+        return accounts?.every(account => successful.some(call => call.name === 'mail'
+          && call.arguments.action === 'list_messages' && !call.arguments.query
+          && String(call.arguments.mailbox ?? 'INBOX').toUpperCase() === 'INBOX'
+          && (!call.arguments.account || call.arguments.account === account)));
+      })) return;
+      await update(file, state => state.pending === pending ? { at, hash, seenKeys } : undefined)
+        .catch(() => logger.warn('Wake checkpoint write failed', { roleId }));
+    },
+  };
 }
