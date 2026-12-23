@@ -11,6 +11,7 @@ import { portabilityDigest } from '../services/sessionFork/portability/canonical
 import { getDatabase } from '../services/core/databaseService';
 import { createLogger } from '../services/infra/logger';
 import { normalizeAction, normalizeSchedule } from './cronNormalizers';
+import { validateCronGroupingSource } from './cronGroupingSource';
 import type { CronService } from './cronService';
 
 const logger = createLogger('ArtifactActions');
@@ -20,6 +21,7 @@ const htmlPath = z.string().refine(path => isAbsolute(path) && /\.html?$/i.test(
 const setup = z.object({
   filePath: htmlPath,
   jobId: z.string().min(1).optional(),
+  groupingSourceSessionId: z.string().min(1).optional(),
   instruction: z.string().trim().min(1),
   cadence: z.enum(['daily', 'weekly', 'hourly']).optional(),
   language: z.enum(['zh', 'en']),
@@ -49,17 +51,17 @@ export function recordArtifactConfirmation(job: CronJobDefinition, kind: Kind) {
 }
 
 export async function saveArtifactRefresh(service: Service, payload: unknown) {
-  const { filePath, jobId, instruction, cadence, language } = setup.parse(payload);
+  const { filePath, jobId, instruction, cadence, language, groupingSourceSessionId } = setup.parse(payload);
   const current = findStandingRefreshJob(service.listJobs(), filePath);
   const effectiveCadence = cadence ?? current?.refresh.cadence;
   if (current?.job.id !== jobId || !effectiveCadence) throw new Error('ARTIFACT_REFRESH_CHANGED');
   const input = buildStandingRefreshJobInput({
     path: filePath, instruction, cadence: effectiveCadence,
-  }, dirname(filePath), language);
+  }, dirname(filePath), language, jobId ? undefined : groupingSourceSessionId);
   const { schedule: _schedule, scheduleType: _type, ...withoutSchedule } = input;
   const job = jobId
     ? await service.updateJob(jobId, cadence ? input : withoutSchedule)
-    : await service.createJob(input);
+    : await service.createJob(validateCronGroupingSource(input));
   if (!job) throw new Error('ARTIFACT_REFRESH_CHANGED');
   recordArtifactConfirmation(job, 'refresh');
   return job;

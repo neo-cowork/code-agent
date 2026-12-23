@@ -180,6 +180,40 @@ describe('groupByWorkspace', () => {
   });
 });
 
+it('case b: a refresh in a task subfolder stays in Quick chats', () => {
+  const chat = { projectId: 'first-task-folder', workingDirectory: '/Neo/Task_1212_Report' };
+  const run = { projectId: 'artifact-subfolder', workingDirectory: '/Neo/Task_1212_Report/out' };
+  expect(getSidebarGroupKeyForSession(chat)).toBe(UNCATEGORIZED_WORKSPACE_KEY);
+  expect(getSidebarGroupKeyForSession(run)).toBe(UNCATEGORIZED_WORKSPACE_KEY);
+  const groups = groupByWorkspace([
+    makeSession({ id: 'chat', ...chat }),
+    makeSession({ id: 'run', ...run }),
+    makeSession({ id: 'other-quick', workingDirectory: '/Neo/Task_1213_Other' }),
+    makeSession({ id: 'space-chat', projectId: 'space', workingDirectory: '/Neo/Task_1214_Space/out' }),
+    makeSession({ id: 'chosen', workingDirectory: '/work/reports/Task_1212_Report/out' }),
+  ], UNCATEGORIZED_NAME, PROJECT_FALLBACK_NAME, new Set(['space']));
+  expect(groups.find(group => group.isUncategorized)).toMatchObject({
+    name: UNCATEGORIZED_NAME,
+    paths: [],
+    sessions: [{ id: 'chat' }, { id: 'run' }, { id: 'other-quick' }],
+  });
+  expect(groups.find(group => group.key === 'project:space')).toMatchObject({
+    name: PROJECT_FALLBACK_NAME, paths: [], sessions: [{ id: 'space-chat' }],
+  });
+  expect(groups.find(group => group.key === '/work/reports/Task_1212_Report/out')).toMatchObject({ name: 'out' });
+});
+
+it('uses a persisted cron display project without loading the source or changing the runtime project', () => {
+  const run = {
+    ...makeSession({ projectId: 'runtime-folder', workingDirectory: '/Neo/Task_1212_Report/out' }),
+    origin: { kind: 'cron' as const, id: 'job-one', metadata: { sidebarProjectId: 'space' } },
+  };
+  expect(groupByWorkspace([run], UNCATEGORIZED_NAME, PROJECT_FALLBACK_NAME)).toEqual([
+    expect.objectContaining({ key: 'project:space', projectId: 'space', paths: [], sessions: [run] }),
+  ]);
+  expect(run.projectId).toBe('runtime-folder');
+});
+
 describe('getSidebarGroupKeyForSession', () => {
   it('uses project id before workingDirectory for sidebar expansion state', () => {
     const session = makeSession({
