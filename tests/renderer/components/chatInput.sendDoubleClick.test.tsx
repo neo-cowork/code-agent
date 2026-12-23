@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ChatInput } from '../../../src/renderer/components/features/chat/ChatInput';
 import { useBundledCapabilityStore } from '../../../src/renderer/stores/bundledCapabilityStore';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { zh } from '../../../src/renderer/i18n/zh';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 
@@ -21,6 +23,7 @@ beforeEach(() => {
   sentAt += 2000;
   invoke.mockClear();
   vi.stubGlobal('codeAgentDomainAPI', { invoke });
+  useAppStore.setState({ settingsLoaded: true });
   useBundledCapabilityStore.setState({
     installed: { 'builtin.voice-input': false, 'builtin.voice-live': false },
     loaded: true,
@@ -34,8 +37,8 @@ afterEach(() => {
   useSessionStore.setState({ currentSessionId: null, messages: [] });
 });
 
-function click(target: Element, offset = 0, detail = 1) {
-  const event = new MouseEvent('click', { bubbles: true, cancelable: true, detail });
+function click(target: Element, offset = 0, detail = 1, clientX = 800) {
+  const event = new MouseEvent('click', { bubbles: true, cancelable: true, detail, clientX, clientY: 640 });
   Object.defineProperty(event, 'timeStamp', { value: sentAt + offset });
   return fireEvent(target, event);
 }
@@ -119,4 +122,17 @@ it('queues a follow-up once and protects Stop after the draft clears', async () 
   ]));
   expect(onSend).not.toHaveBeenCalled();
   expect(onStop).not.toHaveBeenCalled();
+});
+
+const panel = zh.settings.model.models.switcherPanel;
+it.each([
+  ['usage', [zh.taskStatusPanels.contextHealth.usageAriaLabel]],
+  ['model', [panel.triggerAria, panel.configureModel]],
+] as const)('blocks only the original Send position over %s after remount', async (_, names) => {
+  start({ remount: true });
+  await screen.findByTestId('composer-stop-button');
+  const control = screen.getByRole('button', { name: label => names.some(name => name === label) });
+  expect(click(control, 450)).toBe(false);
+  expect(control.getAttribute('aria-expanded')).toBe('false');
+  expect(click(control, 460, 1, 700)).toBe(true);
 });
