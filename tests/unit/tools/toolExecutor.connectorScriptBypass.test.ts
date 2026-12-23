@@ -137,6 +137,22 @@ describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', (
       expect(dispatchTool).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['a shell function', `f() { ${reminder}; }; f`],
+      ['an app name in a variable', `osascript -e 'set a to "Reminders"' -e 'tell application a to activate'`],
+      ["the app's path", `osascript -e 'tell application (path to app "Reminders" as text) to activate'`],
+      ['a JavaScript constant', `osascript -l JavaScript -e 'const a = "提醒事项"; Application(a).activate()'`],
+    ])('refuses the same script reworded through %s', async (_form, command) => {
+      bridge.reminders = -1743;
+      const { tool, scriptRequests, dispatchTool } = executor();
+      expect(await tool.execute('Bash', { command }, {})).toMatchObject({
+        ...refused, metadata: { ...refused.metadata, connectorTarget: 'reminders' },
+      });
+      expect(scriptRequests()).toEqual([]);
+      expect(approvalRows()).toEqual([]);
+      expect(dispatchTool).not.toHaveBeenCalled();
+    });
+
     it('leaves a script that controls none of the three apps on its usual route', async () => {
       Object.assign(bridge, { mail: -1743, reminders: -1743, calendar: 2 });
       const { tool, scriptRequests } = executor();

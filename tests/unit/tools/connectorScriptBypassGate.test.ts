@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetPassiveAutomationBridge } from '../../../src/host/connectors/native/passiveAutomation';
 import { checkConnectorScriptBypass } from '../../../src/host/tools/connectorScriptBypassGate';
@@ -73,6 +74,39 @@ describe.each(APPS)('a script that controls $en is recognized', ({ target, en, z
     expect(await blockedApp(`osascript -l JavaScript -e '${script}'`)).toBe(target);
   });
 
+  // The app's name is in the script, but not directly after the word that addresses it.
+  it.each([
+    ['a variable', lines(`set a to "${en}"`, 'tell application a to activate')],
+    ['a variable, Chinese name', lines(`set appName to "${zh}"`, 'tell application appName', '  activate', 'end tell')],
+    ['a variable with a bundle id', lines(`set a to "${id}"`, 'tell application id a to activate')],
+    ['a property', lines(`property a : "${en}"`, 'tell application a to activate')],
+    ['a copied value', lines(`copy "${zh}" to a`, 'tell application a to activate')],
+    ['a second variable', lines(`set a to "${en}"`, 'set b to a', 'tell application "System Events" to tell process b to click menu bar 1')],
+    ['a list that is walked', lines(`repeat with a in {"Notes", "${zh}"}`, '  tell application a to quit', 'end repeat')],
+    ["a handler's argument", lines('on go(a)', '  tell application a to activate', 'end go', `go("${en}")`)],
+    ['its path', `tell application (path to app "${en}" as text) to activate`],
+    ['its path, Chinese name', `tell application (path to application "${zh}" as text) to activate`],
+    ['its path in a variable', lines(`set p to (path to app "${en}" as text)`, 'tell application p to activate')],
+    ['its id', `tell application id (id of app "${zh}") to activate`],
+    ['a filter over processes', `tell application "System Events" to tell (first process whose name is "${en}") to set frontmost to true`],
+    ['a continued line', lines('tell application ¬', `  "${en}" to activate`)],
+    ['a script it runs', `run script "tell application \\"${zh}\\" to activate"`],
+    ['a shell command it runs', `do shell script "osascript -e 'tell application \\"${en}\\" to activate'"`],
+  ])('named through %s', async (_form, script) => {
+    expect(await blockedApp(lines("osascript <<'EOF'", script, 'EOF'))).toBe(target);
+  });
+
+  it.each([
+    ['a constant', `const a = "${en}"; Application(a).activate()`],
+    ['a constant, Chinese name', `const a = '${zh}'; Application(a).activate()`],
+    ['a field', `const settings = { app: "${en}" }; Application(settings.app).activate()`],
+    ['a list that is walked', `["Notes", "${zh}"].forEach((name) => Application(name).quit())`],
+    ['a loop', `for (const name of ["${en}"]) { Application(name).activate(); }`],
+    ['a shell command it runs', `Application.currentApplication().doShellScript("osascript -e 'tell application id \\"${id}\\" to activate'")`],
+  ])('in JavaScript for Automation, named through %s', async (_form, script) => {
+    expect(await blockedApp(lines("osascript -l JavaScript <<'EOF'", script, 'EOF'))).toBe(target);
+  });
+
   // Every way to start the script.
   const tell = `tell application "${en}" to activate`;
   const tellZh = `tell application "${zh}" to activate`;
@@ -96,6 +130,18 @@ describe.each(APPS)('a script that controls $en is recognized', ({ target, en, z
     ['here-document, unquoted mark', lines('osascript <<EOF', tellZh, 'EOF')],
     ['here-document with - and tabs', lines('osascript -l JavaScript <<-EOF', `\tApplication("${zh}").activate()`, '\tEOF')],
     ['here-document into a shell', lines("bash <<'EOF'", `osascript -e '${tell}'`, 'EOF')],
+    ['a function', `f() { osascript -e '${tell}'; }; f`],
+    ['a function, Chinese name', `f() { osascript -e '${tellZh}'; }; f`],
+    ['a function over several lines', lines('function remind {', `  osascript -e '${tell}'`, '}', 'remind')],
+    ['a function with a subshell body', `f() ( osascript -e '${tell}' ); f`],
+    ['a function that takes the script', `run() { osascript -e "$1"; }; run '${tell}'`],
+    ['a function inside bash -c', `bash -c 'f() { osascript -e "tell application \\"${en}\\" to activate"; }; f'`],
+    ['a loop over app names', `for a in Notes "${zh}"; do osascript -e "tell application \\"$a\\" to quit"; done`],
+    ['a case arm', `case "$1" in *) osascript -e '${tell}';; esac`],
+    ['find -exec', `find . -maxdepth 0 -exec osascript -e '${tell}' \\;`],
+    ['trap', `trap "osascript -e 'tell application \\"${en}\\" to activate'" EXIT`],
+    ['a word given to the script', lines(`osascript - "${zh}" <<'EOF'`, 'on run argv', '  tell application (item 1 of argv) to activate', 'end run', 'EOF')],
+    ['compiled and run in one command', `osacompile -o job.scpt -e '${tell}' && osascript job.scpt`],
     ['written and run in one command', lines("cat > job.applescript <<'EOF'", tell, 'EOF', 'osascript job.applescript')],
   ])('started through %s', async (_form, command) => {
     expect(await blockedApp(command)).toBe(target);
@@ -111,6 +157,8 @@ describe.each(APPS)('a script that controls $en is recognized', ({ target, en, z
     ['ruby -e', `ruby -e 'system("osascript", "-e", "tell application \\"${en}\\" to activate")'`],
     ['ruby ScriptingBridge', `ruby -e 'require "osx/cocoa"; OSX.require_framework "ScriptingBridge"; OSX::SBApplication.applicationWithBundleIdentifier("${id}")'`],
     ['perl -e', `perl -e 'system("osascript", "-e", "tell application \\"${zh}\\" to activate")'`],
+    ['python, app name in a variable', `python3 -c 'import subprocess; subprocess.run(["osascript", "-e", "set a to \\"${en}\\"", "-e", "tell application a to activate"])'`],
+    ['node, app path', `node -e 'require("child_process").execFileSync("osascript", ["-e", "tell application (path to app \\"${zh}\\" as text) to activate"])'`],
     ['swift here-document', lines("swift - <<'SWIFT'", 'import ScriptingBridge', `let app = SBApplication(bundleIdentifier: "${id}")`, 'SWIFT')],
     ['swift -e NSAppleScript', `swift -e 'import Foundation; NSAppleScript(source: "tell application \\"${en}\\" to activate")?.executeAndReturnError(nil)'`],
   ])('started from %s', async (_form, command) => {
@@ -174,6 +222,19 @@ describe.each(APPS)('a script that controls $en is recognized', ({ target, en, z
     ['a notification', `osascript -e 'display notification "${en} is off, open ${en}" with title "${zh}"'`],
     ['a dialog that quotes a script', `osascript -e 'display dialog "tell application \\"${en}\\" to activate"'`],
     ['a JavaScript notification', `osascript -l JavaScript -e 'var a = Application.currentApplication(); a.includeStandardAdditions = true; a.displayNotification("${en} ${zh}")'`],
+    ['a variable that is only displayed', `osascript -e 'set a to "${en}"' -e 'display notification a'`],
+    ['a variable used in another app', `osascript -e 'set a to "${en}"' -e 'set b to "Notes"' -e 'tell application b to make new note with properties {body:a}'`],
+    ['a variable asked whether it runs', `osascript -e 'set a to "${zh}"' -e 'application a is running'`],
+    ['a word given to a notification', `osascript -e 'on run argv' -e 'display notification (item 1 of argv)' -e 'end run' "${en}"`],
+    ['a JavaScript constant that is only displayed', `osascript -l JavaScript -e 'const a = "${en}"; const me = Application.currentApplication(); me.includeStandardAdditions = true; me.displayNotification(a)'`],
+    ['asking for its path', `osascript -e 'path to app "${en}"'`],
+    ['asking for its path in a variable', `osascript -e 'set p to path to app "${zh}"' -e 'return p as text'`],
+    ['asking whether its process exists', `osascript -e 'tell application "System Events" to exists (first process whose name is "${en}")'`],
+    ['a function that only echoes the script', `f() { echo 'osascript -e "tell application \\"${en}\\" to activate"'; }; f`],
+    ['a loop that only prints names', `for a in "${en}" "${zh}"; do echo "tell application \\"$a\\""; done`],
+    ['find -exec grep', `find . -name '*.scpt' -exec grep -l 'tell application "${en}"' {} \\;`],
+    ['a script on another machine', `ssh build-host osascript -e "'tell application \\"${en}\\" to activate'"`],
+    ['a shell command run by a script', `osascript -e 'do shell script "ls ~/Library/${en}"'`],
     ['open -a', `open -a ${en}`],
     ['open -a, Chinese name', `open -a "${zh}"`],
     ['open -b', `open -b ${id}`],
@@ -195,6 +256,18 @@ describe.each(APPS)('a script that controls $en is recognized', ({ target, en, z
 });
 
 describe('forms that belong to one app', () => {
+  // Real compiler output: `osacompile -o x.scpt -e '<script>'` on macOS 27, then `gzip -9n < x.scpt | base64`.
+  it.each([
+    [`tell application "Reminders" to activate`, 'reminders', 'H4sIAAAAAAACA7VSzUrDQBD+NqnGpklT9SLioYInD41eiweVIgqK0OIDLGnAaJKGbix48xE8+w4+kSDevGv9a9Vxtl6qoODBCZmd2Zmdb/62pGofbLSqq7XVFf2XARQ8IggYMAULcFk2Y1YBGwV6pzcXBRj7fK1vJjDpMjN32KOAIr3SkAY2vWKulkQqkEHeS0/imOgMROfQsqAhYNBAx56ESKBJwPJgiYsp/AutGwIyjtQIao1zFc6eDKI076jD6nbjm/ft+tXuZgNcP5HbDJMobYddVZNZ9ndkHUPHG9e5cdXg5Iubs5FlcRTIPOqkivNb8uutU5WHSX3cUP+SjI8yFriJTYRIECFFm6UuFGqQyPjzMA8He6wFI3uODlsPUcU2GpjB4ieGP47hfyt4FsKHzlnQu2ZvYFheB68CEya9YApFwQcqLAl6tumZhy/DXt7h93rgwBlXeI5lpjKKsCr0BJse6QElONS3Wf35hctbJo5HTbLhGlwvT4/uDbrX2TzqVXrQ4CXNHDZadGfT3S8LOE19lG5mYC0fORAHnlRBlxfQGVxfX34ANF1MhhIDAAA='],
+    [`tell application "提醒事项" to activate`, 'reminders', 'H4sIAAAAAAACA7WSu04bURCGv7PrsHi96zWkyaWxlI4Ch5bGAVmIFCRFxAMcbSJ5k8W2sgsSHVUaijhUtDxAHiA8BU+AKKJItNxCzGUyB6UgyqWIlJHOnJk5Z/65Ltji5fLci+bM9Mxjd+pAJRHB4OEbFYhV9nNVIaQi13IVU8F7rmZnucNYrMx/qj8qVOVSLmQUyiX3pleyIrVpudZbzXORDUSGONnIBXgycthjmBUcGYKEwHTH+S/0xDPYPCtuQoWummjJplmv7Bfd5mLnNx7zHbR+kajdbj9a+EH/ENlh/KrPN9PVW0aPh63ZucEgz1JbZv1eMfvl/fDw3dbn3c3DnU9Qd71P9z5sPdvcXifhARFLWFIyepT0KejSZJEOk9y/jdT6GekupoXLwMi1Y1cOXNuRNPDx5RvjVI1eNFQych7KuY7Svlor+3YwcOODDc14yJRSnSpBQ74SypmcUiOSk1DVP3vEWol5c1N0SOzpCnga5tiTY5fNmVuMUxe85likj4EchXL0l3WakBNqB5MEU68jzHJii/StrlM02t//+B02igSS4AIAAA=='],
+    [`tell application id "com.apple.reminders" to activate`, 'reminders', 'H4sIAAAAAAACA31RS04CQRB9PcO3YWbAlUtWJrIgsPAAJsaElQvDASYDJsgMEEDWHIGLuPBCRD0AyEdEfs9q3bjR6nTVq+ruqlfV136/Xru8LVRKlbLZLoCYR0LBgq0EwBFsh+ICLmI88uAgButGwiYSR8IRZVflRgoO99xxq7nHaSlq9gM/GAzbD2FIjkCOYbDiDrC4NbkTsC9gJM5PJLnRYmI68LtdB0moSE6ECFKuJFdPSOeRxhkCdBChBB9dWSEagnuiIzTRRl1QD33NDVKZ1l0vql4VCopHQPFgOEsvXk6y2vyARkaJQU6Q4lpzLcz9xnDQEQ6GLTASEmMURVxkkMzxHVmuuBT6Lhda3L9fOMhCtb47dOFZ8KS44tzi3LBZmTksTXHHKDPfN6Q441QL+JmD5uxXG5rTfyab5wLe+fPLa/kEyeJ9FnbNg98PevJZznYyefwCPbwpbfABAAA='],
+    [`Application("Reminders").activate() (-l JavaScript)`, 'reminders', 'H4sIAAAAAAACA/Mq9i9OdHEMNtQzMADhpIKczOISA4OLjExhxclFmQUl8QLKjgVA0eTEksz8PA2loNTczLyU1KJiJU29xOSSzLLEklQNTQ5uIQYwYGSE0AzMDKjAgiELaCADIwPvr3v31gIAYsMrGngAAAA='],
+    [`display notification "Reminders 提醒事项"`, undefined, 'H4sIAAAAAAACA32QvU4CURCFv7u7LLKwu9BZWFBbEHkEC01sLBQT2w1govIXFk3o6G3Uypew8E18AsI7ACIgjHO11klm5sydzD0n5zhJGxeH5+VqpXpgMwK8WASDg2sUECp2WzpCBk+2sgnxcE9+X+RLcx1o262kw7Tb6Q6uOnetlsgIm7Wjy1qoh6aNDYMf4WPeyJbIsscZTdpc06GhqE9Kuf7+9Hz68DJ0ZK0HsrVlA5EljIu4uLJih5zRRlGRkWUgSxWQNO8H3aTXswJgpHyP7GtE5MgW5ZNAFvJBnoLMAx3/vggJMLc/kjOEjprgKM3MkZlVswBH/1HyvC0FXfoyDWT6jwklmeNPbgqYmCSt99WKcDUev34Dli9nrYIBAAA='],
+  ])('compiled %s', async (_script, target, bytes) => {
+    writeFileSync(join(cwd, 'job.scpt'), gunzipSync(Buffer.from(bytes, 'base64')));
+    expect(await blockedApp('osascript job.scpt')).toBe(target);
+  });
+
   it.each([
     ['a mailto link', 'open "mailto:team@example.test?subject=Mail"'],
     ['the current date', "osascript -e 'return (current date) as text'"],
