@@ -83,6 +83,7 @@ export async function applyBrowserKeepClaimGate(input: BrowserKeepClaimGateInput
   const managed = current.filter(isManagedBrowser);
   const desktop = current.filter(isDesktop);
   if (managed.length === 0) {
+    // A desktop-only run stays out of this gate even when the conversation previously used Browser.
     if (desktop.length > 0) return skip('desktop_control_only');
     if (current.some(({ tool }) => tool === 'browser_action')) return skip('no_managed_browser_in_current_run');
     if (!(input.recentUserMessages ?? []).some((text) => KEEP_INTENT_RE.test(text))) return { action: 'none', content };
@@ -179,7 +180,7 @@ function observedRoot(result: RecordedResult | undefined) {
   if (result?.success === false || typeof result?.output !== 'string' || !result.output.startsWith('{')) return;
   try {
     const observation = record(JSON.parse(result.output));
-    return record(record(observation?.state ?? observation?.successorState)?.root);
+    return record(record(observation?.state ?? record(observation?.result)?.successorState)?.root);
   } catch {
     // Some recorded results have been truncated; they do not identify the window.
     return undefined;
@@ -190,7 +191,7 @@ function desktopNames({ call, args, result, rawCua }: RecordedCall): unknown[] {
   if (result?.success === false) return [];
   const metadata = record(result?.metadata);
   const snapshot = record(metadata?.computerSurfaceSnapshot);
-  const root = observedRoot(result);
+  const root = record(record(metadata?.computerUseStateV1)?.root) ?? observedRoot(result);
   const native = record(metadata?.mcpStructuredContent);
   const window = record(native?.window) ?? native;
   const nativeArgs = call.name === 'mcp' ? record(args?.arguments) : args;
@@ -220,7 +221,7 @@ function targetPattern(value: unknown): string | undefined {
 
 const WINDOW_REFERENCE = /\b(?:browser\s+(?:window|page|tab)|window|page|tab|browser)\b|窗口|结果页|页面|标签页|浏览器/giu;
 const SUBJECT_GAP = /^[ '"“”‘’「」的]*$/u;
-const TITLE_GAP = /^\s*(?:(?:titled|named|called)\s+|(?:名为|标题为)\s*)?['"“‘「]\s*$/iu;
+const POSTPOSED_SUBJECT_GAP = /^(?:\s+in\s+|\s*(?:(?:titled|named|called)\s+|(?:名为|标题为)\s*)?['"“‘「]\s*)$/iu;
 
 function namesDesktopSubject(clause: string, desktopNames: string[]): boolean {
   const refs = [...clause.matchAll(WINDOW_REFERENCE)];
@@ -230,7 +231,7 @@ function namesDesktopSubject(clause: string, desktopNames: string[]): boolean {
   const after = clause.slice(index + ref.length);
   return desktopNames.some((name) => (
     [...before.matchAll(new RegExp(name, 'giu'))].some((match) => SUBJECT_GAP.test(before.slice(match.index + match[0].length)))
-    || [...after.matchAll(new RegExp(name, 'giu'))].some((match) => TITLE_GAP.test(after.slice(0, match.index)))
+    || [...after.matchAll(new RegExp(name, 'giu'))].some((match) => POSTPOSED_SUBJECT_GAP.test(after.slice(0, match.index)))
   ));
 }
 

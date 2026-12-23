@@ -79,6 +79,12 @@ describe('applyBrowserKeepClaimGate', () => {
     expect(await applyBrowserKeepClaimGate({ ...base, messages, recentUserMessages: ['Do not close the window'], assistantContent })).toEqual({ action: 'none', content: assistantContent });
   });
 
+  it.each([0, 1])('passes an explicit postposed desktop app at retry count %s', async (retriesDone) => {
+    const assistantContent = 'The window in Notes is still open.';
+    const messages = [user, managedCall, desktopCall, desktopResult];
+    expect(await applyBrowserKeepClaimGate({ ...base, messages, retriesDone, assistantContent })).toEqual({ action: 'none', content: assistantContent });
+  });
+
   it.each([
     'The Notes window is still open.',
     'The Friday checklist window is still open.',
@@ -87,6 +93,12 @@ describe('applyBrowserKeepClaimGate', () => {
   ])('skips the named desktop claim in a mixed run: %s', async (assistantContent) => {
     const messages = [user, managedCall, desktopCall, desktopResult];
     expect(await applyBrowserKeepClaimGate({ ...base, messages, assistantContent })).toEqual({ action: 'none', content: assistantContent });
+  });
+
+  it('uses the recorded successor root even when the desktop tool output starts with a takeover notice', async () => {
+    const assistantContent = 'The Friday checklist window is still open.';
+    const result = { role: 'tool', toolResults: [{ toolCallId: 'd1', success: true, output: 'Human takeover.\n{}', metadata: { computerUseStateV1: { root: { title: 'Friday checklist' } } } }] };
+    expect(await applyBrowserKeepClaimGate({ ...base, messages: [user, managedCall, desktopCall, result], assistantContent })).toEqual({ action: 'none', content: assistantContent });
   });
 
   it.each([
