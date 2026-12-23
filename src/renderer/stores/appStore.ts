@@ -143,6 +143,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   showDesktopPanel: false,
   showLocalOpsPanel: false,
   showInAppValidation: false,
+  inAppValidationAutoOpened: false,
   activeInternalFeatureId: null,
   localOpsTab: 'browser',
   pendingInAppValidationRequest: null,
@@ -384,7 +385,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setShowCapturePanel: (show) => set({ showCapturePanel: show }),
   setShowDesktopPanel: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showDesktopPanel: show }),
   setShowLocalOpsPanel: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showLocalOpsPanel: show }),
-  setShowInAppValidation: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showInAppValidation: show }),
+  setShowInAppValidation: (show, options) => set({
+    ...(show ? SECONDARY_PAGES_CLOSED : {}),
+    showInAppValidation: show,
+    inAppValidationAutoOpened: show ? Boolean(options?.autoOpened) : false,
+  }),
   setActiveInternalFeature: (id) => set({ ...(id ? SECONDARY_PAGES_CLOSED : {}), activeInternalFeatureId: id }),
   openLocalOpsPanel: (tab) => set({
     ...SECONDARY_PAGES_CLOSED,

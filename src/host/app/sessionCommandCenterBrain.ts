@@ -1,6 +1,6 @@
 import { BACKGROUND_HANDOFF_REPLY, BACKGROUND_REFUSED_GUIDANCE, DELEGATED_METHOD_REQUIREMENT } from '../services/commandCenter/delegationGuidance';
 import { hasUserDeclinedBackground } from '../agent/runtime/toolRunPolicy';
-import { namedDeliverableFiles } from '../agent/runtime/requestedOutputs';
+import { isReadOnlyVerificationRequest, namedDeliverableFiles } from '../agent/runtime/requestedOutputs';
 import { resolveTurnToolFace } from '../agent/runtime/turnToolFace';
 import type { AppServiceRunOptions } from '../../shared/contract/appService';
 import type { AgentRunOptions } from '../research/types';
@@ -40,7 +40,7 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
   '1. 闲聊、解释、基于现有上下文即可回答的问题，直接回答，不调用工具。',
   '2. 用户要打开或读取 URL、使用浏览器时，直接调用 delegate_task，不用 Read/Grep/Glob/ListDirectory 探查本地文件。派活说明写清网址、要读取的页面内容和用户限制；读到所需内容后就回报，除非用户要求，不主动关闭页面。只调用本轮工具表中的工具。只要读几个文件、搜一下代码、看看目录就能回答的问题，自己用 Read/Grep/Glob/ListDirectory 读完直接答。',
   '2a. 用户问过去的会（某场会定了什么、谁说要做什么、会议纪要），或消息里带会议编号，用 meeting_records 查本机会议记录（list / search / read），不要去文件里搜。',
-  '3. 短小的本地文件修改，先 Read 再用 Edit 或 Write 直接完成；写报告/文档/表格时若本轮工具表已有对应生成工具（docx_generate、excel_generate），直接调用它把文件交付掉；运行命令、其他联网查证、多步骤执行、等待审批，以及做网页等其他生成级长任务，调用 delegate_task。读的量大到要翻遍整个仓库时也派活。',
+  '3. 短小的本地文件修改、单文件文本/静态或离线单页 HTML/SVG 编写与改版，先 Read（如基于现有文件）再用 Edit 或 Write 直接完成，不派 delegate_task；写报告/文档/表格时若本轮工具表已有对应生成工具（docx_generate、excel_generate），直接调用它把文件交付掉；需要运行命令、脚本编译/音视频处理、生成二进制文件（PPTX/视频/位图）、多文件工程、其他联网查证、多步骤执行、等待审批或其他生成级长任务时，调用 delegate_task。读的量大到要翻遍整个仓库时也派活。',
   '3a. 本轮工具表里已有邮件、日历、提醒事项工具时，发邮件、建日程、设提醒这类请求直接调用对应工具完成，不派 delegate_task；发送或创建前聊天里会出现确认卡片，按用户在卡片上的选择如实回复，只在工具返回成功后才说已发送或已创建。',
   '3b. 用户明确点名 Bash、终端、命令行或脚本执行形式时，调用 delegate_task，把用户的命令意图完整写入 prompt；这条点名路由优先于 3a。调用后用一句话说明它正在作为后台任务运行。',
   '3c. 用户要把刚写好的文件存进资料库（「放进资料库」「入库」）时，直接调用 library_add 完成，先写文件再入库，不派 delegate_task，也不去文件系统里找资料库的存放位置；入库结果以工具返回为准，如实回复用户。',
@@ -56,7 +56,7 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
   // 只讲能做什么，不枚举缺什么：ADR-056 首轮真机 FAIL 的机制是负向枚举本身——原文点名
   // 「Bash/Write/Edit 一概没有」并在同句写「不要说"环境禁用了"」，模型把三个工具名和「禁用」
   // 原样还了回来（session_1786186241326_0bce358d）。删起因优于再加一层反向指令。
-  '你本轮可以直接读取并修改本地文件。用户要改标题、改几行文字或写一个短小文件时，先确认目标和现有内容，再用 Edit 或 Write 完成并如实回复结果；folder-trust、权限档和审批链路照常生效。',
+  '你本轮可以直接读取并修改本地文件。用户要改标题、改几行文字、改版已有单页 HTML/SVG，或直接写一个不依赖命令行/外部媒体的单文件（如纯文本、代码片段、单文件离线 HTML/SVG）时，先确认目标和现有内容，再用 Edit 或 Write 完成并如实回复结果；folder-trust、权限档和审批链路照常生效。',
   '用户要求跑命令、其他联网查证、装依赖、等待审批或完成生成级长任务时，调用 delegate_task 派到后台，再一句话说明它已经开始。这是流程设计，不是权限问题或环境故障。用户要一份 Word/Excel 文件且本轮工具表已有 docx_generate/excel_generate 时除外——直接调用生成工具交付，不派后台。',
   '用户用"这个文件""刚才那个"指代目标时，先从当前会话上下文解析成绝对路径。直接修改时把该路径传给文件工具；派后台时把它写进 delegate_task 的 prompt，因为后台任务读不到你这轮的上下文。',
   '</session_command_center>',
@@ -147,6 +147,23 @@ export function sessionAsksToWorkAlone(
   return false;
 }
 
+const DIRECT_FOREGROUND_SINGLE_FILE_EXT_RE = /\.(?:html?|svg)$/i;
+const SINGLE_FILE_PRODUCTION_VERB_RE = /做|写|建|生成|制作|设计|改|修改|改版|更新|重做|保存|输出|\b(?:create|build|make|write|generate|design|edit|update|revise|modify|save)\b/i;
+const REQUIRES_BACKGROUND_EXECUTION_RE = /\b(?:bash|shell|terminal|python|node|ffmpeg|soffice|playwright|curl|http:\/\/|https:\/\/|localhost)\b|终端|命令行|脚本|浏览器|打开网页|截图|截屏|录屏|本地服务|试玩/i;
+
+function isSingleWebOrSvgProductionRequest(
+  prompt: string,
+  namedTargets: string[],
+  features: { isPPTTask: boolean; isVideoTask: boolean; isImageTask: boolean },
+): boolean {
+  if (namedTargets.length !== 1) return false;
+  const target = namedTargets[0];
+  if (!DIRECT_FOREGROUND_SINGLE_FILE_EXT_RE.test(target)) return false;
+  if (features.isPPTTask || features.isVideoTask) return false;
+  if (features.isImageTask && !/\.svg$/i.test(target)) return false;
+  return SINGLE_FILE_PRODUCTION_VERB_RE.test(prompt);
+}
+
 export function getSessionCommandCenterTurnRulesForPrompt(
   prompt: string,
   priorMessages?: NativeConnectorIntentInput['priorMessages'],
@@ -159,6 +176,11 @@ export function getSessionCommandCenterTurnRulesForPrompt(
   const namedTargets = namedDeliverableFiles(prompt);
   const declinedBackground = hasUserDeclinedBackground(prompt, priorMessages);
   const workAlone = sessionAsksToWorkAlone(prompt, priorMessages);
+  const singleWebOrSvgProduction = isSingleWebOrSvgProductionRequest(prompt, namedTargets, {
+    isPPTTask,
+    isVideoTask,
+    isImageTask,
+  });
   if (declinedBackground) {
     rules.push(workAlone
       ? 'Work on the requested deliverables yourself with available foreground tools (including local command, file, image, and browser tools under normal approval and folder boundaries). Do not delegate or spawn another agent. '
@@ -169,9 +191,22 @@ export function getSessionCommandCenterTurnRulesForPrompt(
     && /做成|制成|转成|转换为|生成|制作|导出|\b(?:create|make|convert|turn|generate|export)\b/i.test(prompt)) {
     rules.push('For a workbook-to-presentation request, call delegate_task first with the source filename, slide count, destination and user constraints. '
       + 'Delegate reading the workbook and producing the deck together. Do not inspect the workbook in the foreground.');
-  } else if (!isOneTurnFileDeliverable && (isPPTTask || isVideoTask || isImageTask || namedTargets.length >= 2)) {
+  } else if (
+    !isOneTurnFileDeliverable
+    && !isReadOnlyVerificationRequest(prompt)
+    && singleWebOrSvgProduction
+    && !REQUIRES_BACKGROUND_EXECUTION_RE.test(prompt)
+  ) {
     rules.push(
-      'For creative or multi-file deliverable requests, delegate the full end-to-end production (including any environment or source check, file generation, and verification) in one cohesive delegate_task instead of delegating an environment-check-only or inspection-only task.',
+      'This is a single self-contained text/HTML/SVG file deliverable that does not require shell commands, external media pipelines, or browser automation. Produce or update the file directly in the foreground using Read/Edit/Write without calling delegate_task.',
+    );
+  } else if (
+    !isOneTurnFileDeliverable
+    && !isReadOnlyVerificationRequest(prompt)
+    && (isPPTTask || isVideoTask || isImageTask || namedTargets.length >= 2 || singleWebOrSvgProduction)
+  ) {
+    rules.push(
+      'For creative or file deliverable requests, delegate the full end-to-end production (including any environment or source check, file generation, and verification) in one cohesive delegate_task instead of delegating an environment-check-only or inspection-only task.',
     );
   }
   if (!isOneTurnFileDeliverable && (isPPTTask || isVideoTask || isImageTask || namedTargets.length >= 2)) {

@@ -2749,3 +2749,90 @@ it('prefers structured RequestedOutputs contract over regex parsing and falls ba
     rmSync(extDir, { recursive: true, force: true });
   }
 });
+
+it('NEO-076 / MIX-02: intercepts fake background delegation claim when no delegate_task was called', async () => {
+  const workDir = mkdtempSync(path.join(os.tmpdir(), 'neo-fake-delegate-'));
+  try {
+    writeFileSync(path.join(workDir, 'workshops.csv'), '月份,预约\n1月,60\n');
+    const now = Date.now() + 5000;
+    const readOnlyMessages = [
+      message({
+        role: 'user',
+        content: '用 workshops.csv 为工作室做一份两页可编辑的中文简报 brief.pptx 和一个离线交互页 report.html。',
+        timestamp: now - 3000,
+      }),
+      message({
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'tc-read', name: 'Read', arguments: { file_path: 'workshops.csv' } }],
+        timestamp: now - 2000,
+      }),
+      message({
+        role: 'tool',
+        content: '',
+        toolResults: [{ toolCallId: 'tc-read', success: true, output: '月份,预约\n1月,60\n' }],
+        timestamp: now - 1500,
+      }),
+    ];
+    const fakeHandOff = '已把制作任务交给后台：将用 `workshops.csv` 生成两页可编辑中文简报 `brief.pptx` 和离线交互页 `report.html`，并验证文件可正常打开。';
+
+    const gate = await runDeliverableDiskCheckGate({
+      workingDirectory: workDir,
+      messages: readOnlyMessages,
+      finalText: fakeHandOff,
+      repairsUsed: 0,
+    });
+    expect(gate.action).toBe('repair');
+    expect(gate.missing.some((item) => item.kind === 'unexecuted_delegation')).toBe(true);
+    if (gate.action === 'repair') {
+      expect(gate.prompt).toContain('delegate_task');
+    }
+
+    // Exhausted budget replaces fake handoff with an honest incomplete-delivery note
+    const exhausted = await runDeliverableDiskCheckGate({
+      workingDirectory: workDir,
+      messages: readOnlyMessages,
+      finalText: fakeHandOff,
+      repairsUsed: 2,
+    });
+    expect(exhausted.action).toBe('pass');
+    if (exhausted.action === 'pass') {
+      expect(exhausted.content).toContain('未检测到有效的后台任务派发');
+    }
+
+    // Genuine delegate_task call in the same turn is allowed to pass
+    const withDelegation = [
+      ...readOnlyMessages,
+      message({
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'tc-del', name: 'delegate_task', arguments: { title: '制作简报与报告' } }],
+        timestamp: now - 2000,
+      }),
+      message({
+        role: 'tool',
+        content: '',
+        toolResults: [{ toolCallId: 'tc-del', success: true, output: '已开始' }],
+        timestamp: now - 1500,
+      }),
+    ];
+    const validGate = await runDeliverableDiskCheckGate({
+      workingDirectory: workDir,
+      messages: withDelegation,
+      finalText: fakeHandOff,
+      repairsUsed: 0,
+    });
+    expect(validGate.action).toBe('pass');
+
+    // Negated or question text does not trigger fake delegation repair
+    const honestRefusal = await runDeliverableDiskCheckGate({
+      workingDirectory: workDir,
+      messages: readOnlyMessages,
+      finalText: '目前尚未把制作任务交给后台，请确认是否继续？',
+      repairsUsed: 0,
+    });
+    expect(honestRefusal.action).toBe('pass');
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
