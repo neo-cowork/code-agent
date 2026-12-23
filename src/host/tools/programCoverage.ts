@@ -66,6 +66,15 @@ function missing(ranges: readonly ProgramRange[], total: number | undefined): Op
 const isWhole = (entry: Entry) => !entry.failure && !entry.doubt && !entry.flaws.length && !missing(entry.ranges, entry.total).length;
 
 /**
+ * A file as one decoding sees it. The same bytes give other lines in another
+ * encoding, and slide text is not what a scan decodes, so neither answers for the other.
+ */
+const decoded = (file: string, query: string) => {
+  const [kind, encoding] = query.split(':');
+  return JSON.stringify([file, kind === 'slides' ? kind : encoding]);
+};
+
+/**
  * What one program actually read, kept by the host. A page only speaks for
  * itself. Whether the program saw everything is decided here, from the union of
  * ranges per version and from the files a finished listing named.
@@ -152,11 +161,11 @@ export class ProgramCoverage {
       if (entry.file === undefined) continue;
       queries.set(entry.file, (queries.get(entry.file) ?? new Set()).add(entry.query));
       if (entry.query.startsWith('scan:')) scans.add(entry.query);
-      else if (isWhole(entry)) wholeText.add(entry.file);
+      else if (isWhole(entry)) wholeText.add(decoded(entry.file, entry.query));
     }
     for (const entry of entries) {
-      // Holding every line of a file also answers any search of it.
-      if (isWhole(entry) || (entry.file !== undefined && wholeText.has(entry.file))) continue;
+      // Holding every line of a file, decoded the same way, also answers any search of it.
+      if (isWhole(entry) || (entry.file !== undefined && wholeText.has(decoded(entry.file, entry.query)))) continue;
       const ranges = missing(entry.ranges, entry.total);
       const codes = new Set([...entry.flaws, ...(entry.failure ? [entry.failure] : []), ...(entry.doubt ? [entry.doubt] : [])]);
       for (const code of codes.size ? codes : ['UNREAD_RANGE']) {
@@ -169,9 +178,8 @@ export class ProgramCoverage {
       // Each search has to visit every listed file. Checking one file for A and
       // another for B answers neither question about the set.
       const unread = listing.targets.filter(file => {
-        if (wholeText.has(file)) return false;
         const seen = queries.get(file);
-        return !seen || [...scans].some(query => !seen.has(query));
+        return !seen || [...scans].some(query => !seen.has(query) && !wholeText.has(decoded(file, query)));
       });
       if (unread.length) {
         unresolved.push({ code: 'UNREAD_FILE', count: unread.length, ...(listing.ref ? { ref: listing.ref } : {}) });
@@ -231,7 +239,9 @@ export class ProgramCoverage {
       file = opened ?? this.canonical(stripEmbeddedPathParams(String(args.file_path)));
       const encoding = args.encoding === 'gbk' ? 'gbk' : 'utf-8';
       const scan = args.scan as { literal?: unknown } | null | undefined;
-      query = scan === undefined ? `text:${encoding}` : `scan:${encoding}:${String(scan?.literal)}`;
+      query = scan !== undefined ? `scan:${encoding}:${String(scan?.literal)}`
+        // Read picks slide text by the name it was given, so the record does too.
+        : path.extname(stripEmbeddedPathParams(String(args.file_path))).toLowerCase() === '.pptx' ? 'slides' : `text:${encoding}`;
     } else {
       query = JSON.stringify([this.canonical(typeof args.path === 'string' && args.path ? args.path : this.cwd),
         args.pattern, args.sort ?? 'path', args.respect_gitignore !== false]);

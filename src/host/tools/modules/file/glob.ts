@@ -71,6 +71,7 @@ function parseSort(value: unknown): GlobSort {
 }
 
 const RULES_UNSETTLED = new Set(['RUN_WORKSPACE_BOUNDARY', 'SCAN_SOURCE_CHANGED']);
+const RULES_REFUSED = new Set(['EACCES', 'EPERM']);
 
 async function readGitignorePatterns(searchPath: string, ctx: ToolContext): Promise<string[]> {
   try {
@@ -94,8 +95,10 @@ async function readGitignorePatterns(searchPath: string, ctx: ToolContext): Prom
     }
     return patterns;
   } catch (error) {
-    // Missing or unreadable rules mean no rules. Rules that moved or were never opened do not.
-    if (ctx.program && error instanceof Error && (error instanceof SourceNotOpened || RULES_UNSETTLED.has(error.message))) throw error;
+    // Missing rules mean no rules. Rules that moved, were never opened or were
+    // refused do not: a program stops rather than list what they would hide.
+    if (ctx.program && error instanceof Error && (error instanceof SourceNotOpened || RULES_UNSETTLED.has(error.message)
+      || RULES_REFUSED.has((error as NodeJS.ErrnoException).code ?? ''))) throw error;
     return [];
   }
 }

@@ -73,7 +73,8 @@ interface Attempt {
 }
 
 // Asking beyond the authorization is not an ordinary error a script may branch on.
-const UNAUTHORIZED = new Set<unknown>(['PERMISSION_DENIED', 'RUN_WORKSPACE_BOUNDARY']);
+// The system refusing a read is the same denial, whichever check said no.
+const UNAUTHORIZED = new Set<unknown>(['PERMISSION_DENIED', 'RUN_WORKSPACE_BOUNDARY', 'EACCES', 'EPERM']);
 const stableCode = (value: unknown) => typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(value) ? value : undefined;
 
 /** Undefined for tools that are not programs. A program without a declaration gets no child at all. */

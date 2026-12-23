@@ -276,6 +276,28 @@ it.each([
   expect(evidence).toMatchObject({ state: 'partial', sourceRefs: [] });
 });
 
+it.each(['EACCES', 'EPERM'])('stops when the system refuses ignore rules with %s, and takes missing rules as none', async code => {
+  const dir = await tree(['a.txt', 'skip.txt']);
+  await fs.writeFile(join(dir, '.gitignore'), 'skip.txt\n');
+  let failures = 0;
+  patchFs('fs/promises', 'open', open => async (...args: unknown[]) => {
+    if (String(args[0]).endsWith('.gitignore')) {
+      failures++;
+      throw Object.assign(new Error(code), { code });
+    }
+    return open(...args);
+  });
+  const { result, evidence } = await runProgram(dir, async call => {
+    expect(await call('Glob', { pattern: '*.txt' })).toMatchObject({ ok: false, code, retryable: false });
+    expect(await call('Read', { file_path: 'a.txt' })).toMatchObject({ ok: false, code: 'NESTED_CALL_STOPPED' });
+  });
+  expect(failures).toBe(1);
+  expect(result.success).toBe(false);
+  expect(evidence).toMatchObject({ state: 'partial', calls: 1, sourceRefs: [] });
+  await fs.rm(join(dir, '.gitignore'));
+  expect((await listing(dir, { pattern: '*.txt' })).reply.data.paths).toEqual(['a.txt', 'skip.txt']);
+});
+
 it('reports a missing root and rejects a bad pattern without ending the program', async () => {
   const dir = await tree(['a.txt']);
   const { result, evidence } = await runProgram(dir, async call => {

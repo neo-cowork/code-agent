@@ -74,16 +74,51 @@ describe('the same input through a direct call and a program', () => {
   });
 
   it('refuses the same formats, and says so instead of returning text', async () => {
-    const dir = await workspaceWith({ 'a.png': 'x', 'b.txt': '%PDF-1.5', 'c.txt': Buffer.from([0x81, 0x0a]) });
+    const dir = await workspaceWith({ 'a.png': 'x', 'b.txt': '%PDF-1.5', 'c.txt': Buffer.from([0x81, 0x0a]), 'd.xlsx': 'x' });
     const { evidence } = await runProgram(dir, async call => {
-      for (const args of [{ file_path: 'a.png' }, { file_path: 'b.txt' }, { file_path: 'c.txt', encoding: 'gbk' }]) {
+      for (const args of [{ file_path: 'a.png' }, { file_path: 'b.txt' }, { file_path: 'c.txt', encoding: 'gbk' }, { file_path: 'd.xlsx' }]) {
         const shown = await direct(dir, 'Read', args);
         expect(shown.success).toBe(false);
         expect(await call('Read', args)).toMatchObject({ ok: false, code: shown.metadata!.code, execution: 'completed' });
       }
     });
     expect(evidence.state).toBe('partial');
-    expect(evidence.unresolved).toHaveLength(3);
+    expect(evidence.unresolved).toHaveLength(4);
+  });
+
+  it('reads the same slide text, numbers and version, and restores every line from pages', async () => {
+    const { default: JSZip } = await import('jszip');
+    const zip = new JSZip();
+    zip.file('ppt/presentation.xml', '<p:presentation/>');
+    // Longer than one page, with a surrogate pair right at the cut.
+    const long = `a${'\u{1F600}'.repeat(70_000)}`;
+    zip.file('ppt/slides/slide10.xml', `<a:t>${long}</a:t><a:t>尾</a:t>`);
+    zip.file('ppt/slides/slide2.xml', '<a:t>甲&amp;乙</a:t><a:t xml:lang="en">two</a:t>');
+    zip.file('ppt/notesSlides/notesSlide2.xml', '<a:t>private note</a:t>');
+    const dir = await workspaceWith({ 'deck.pptx': await zip.generateAsync({ type: 'nodebuffer' }) });
+    const lines = ['ppt/slides/slide2.xml', '甲&乙', 'two', 'ppt/slides/slide10.xml', long, '尾'];
+    const { result, evidence } = await runProgram(dir, async call => {
+      await call('Glob', { pattern: '*.pptx' });
+      for (const args of [{ limit: 3 }, { offset: 2, limit: 2 }]) {
+        const shown = await direct(dir, 'Read', { file_path: 'deck.pptx', ...args });
+        const range = shown.metadata!.shownRange as { startLine: number; endLine: number; totalLines: number };
+        const { data, coverage } = page(await call('Read', { file_path: 'deck.pptx', ...args }));
+        expect(data.version).toBe(shown.metadata!.digest);
+        expect(data.totalRows).toBe(range.totalLines);
+        expect(coverage.coveredRanges).toEqual([[range.startLine, range.endLine]]);
+        expect(data.rows).toEqual(displayedLines(shown.output!));
+      }
+      const pages = await readAll(call, 'Read', { file_path: 'deck.pptx', limit: 2 });
+      const rows = pages.flatMap(({ data }) => data.rows as Array<{ line: number; text: string; continues?: true }>);
+      expect(rows.filter(row => row.continues).map(row => /[\uD800-\uDBFF]$/.test(row.text))).toEqual([false]);
+      const restored: string[] = [];
+      for (const row of rows) restored[row.line - 1] = (restored[row.line - 1] ?? '') + row.text;
+      expect(restored).toEqual(lines);
+      expect(new Set(pages.map(({ data }) => data.version)).size).toBe(1);
+      expect(pages.at(-1).coverage).toMatchObject({ state: 'complete', coveredRanges: [[1, 6]], expected: 6 });
+    });
+    expect(result.success).toBe(true);
+    expect(evidence).toMatchObject({ state: 'complete', unresolved: [] });
   });
 });
 
@@ -281,6 +316,24 @@ describe('coverage decided by the host', () => {
     expect((await scan(['x', 'y'])).evidence).toMatchObject({ state: 'partial', unresolved: [{ code: 'UNREAD_FILE', count: 2 }] });
   });
 
+  it('does not let a whole read in one encoding answer a search in another', async () => {
+    // Valid in both encodings, with different text in each.
+    const content = Buffer.from(['中文', '中文', '中文', '中文'].join('\n'));
+    expect(new TextDecoder('gb18030', { fatal: true }).decode(content)).not.toBe(content.toString('utf8'));
+    const dir = await workspaceWith({ 'a.txt': content });
+    const scan = (offset: number, limit?: number) =>
+      ({ file_path: 'a.txt', encoding: 'gbk', offset, ...(limit ? { limit } : {}), scan: { literal: 'x' } });
+    const run = (closeGap: boolean) => runProgram(dir, async call => {
+      await call('Glob', { pattern: '*.txt' });
+      const [whole] = await readAll(call, 'Read', { file_path: 'a.txt' });
+      expect(whole.coverage).toMatchObject({ state: 'complete', coveredRanges: [[1, 4]] });
+      expect(page(await call('Read', scan(3))).coverage).toMatchObject({ state: 'truncated', coveredRanges: [[3, 4]] });
+      if (closeGap) page(await call('Read', scan(1, 2)));
+    });
+    expect((await run(false)).evidence).toMatchObject({ state: 'partial', unresolved: [{ code: 'UNREAD_RANGE', ranges: [[1, 2]] }] });
+    expect((await run(true)).evidence).toMatchObject({ state: 'complete', unresolved: [] });
+  });
+
   it('does not vouch for text that lost bytes, even when a later page is clean', async () => {
     const dir = await workspaceWith({ 'a.txt': Buffer.from([0xff, 0x0a, 0x62]) });
     const { evidence } = await runProgram(dir, async call => {
@@ -406,14 +459,15 @@ describe('cursors', () => {
     const dir = await workspaceWith({ 'a.txt': numbered(5) });
     let broken = false;
     patchFs('fs/promises', 'open', open => async (...args: unknown[]) => {
-      if (broken && String(args[0]).endsWith('a.txt')) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      // Not a refusal: a refusal stops the program, so nothing could meet the version again.
+      if (broken && String(args[0]).endsWith('a.txt')) throw Object.assign(new Error('EIO'), { code: 'EIO' });
       return open(...args);
     });
     const run = (again: boolean) => runProgram(dir, async call => {
       await call('Glob', { pattern: '*.txt' });
       await call('Read', { file_path: 'a.txt' });
       broken = true;
-      expect(await call('Read', { file_path: 'a.txt', scan: { literal: 'x' } })).toMatchObject({ ok: false, code: 'EACCES' });
+      expect(await call('Read', { file_path: 'a.txt', scan: { literal: 'x' } })).toMatchObject({ ok: false, code: 'EIO' });
       broken = false;
       if (again) await call('Read', { file_path: 'a.txt', limit: 1 });
     });
@@ -598,6 +652,35 @@ describe('stopping and retrying', () => {
     });
     return () => failures;
   }
+
+  it.each([
+    ['a page', 'EACCES', {}],
+    ['a page', 'EPERM', {}],
+    ['a search', 'EACCES', { scan: { literal: 'a' } }],
+    ['a search', 'EPERM', { scan: { literal: 'a' } }],
+  ])('stops for good when the system refuses %s with %s', async (_label, code, extra) => {
+    const dir = await workspaceWith({ 'a.txt': 'a', 'b.txt': 'b' });
+    const failures = failOpen(Infinity, code);
+    const { result, evidence } = await runProgram(dir, async call => {
+      expect(await call('Read', { file_path: 'a.txt', ...extra })).toMatchObject({ ok: false, code, retryable: false });
+      expect(await call('Read', { file_path: 'b.txt' })).toEqual(stopped);
+    });
+    expect(failures()).toBe(1);
+    expect(result.success).toBe(false);
+    expect(evidence).toMatchObject({ state: 'partial', calls: 1 });
+  });
+
+  it.skipIf(process.getuid?.() === 0)('stops for good on a file the system will not open', async () => {
+    const dir = await workspaceWith({ 'a.txt': 'a', 'b.txt': 'b' });
+    await fs.chmod(join(dir, 'a.txt'), 0o000);
+    const { result, evidence } = await runProgram(dir, async call => {
+      expect(page(await call('Glob', { pattern: '*.txt' })).data.paths).toEqual(['a.txt', 'b.txt']);
+      expect(await call('Read', { file_path: 'a.txt' })).toMatchObject({ ok: false, code: 'EACCES', retryable: false });
+      expect(await call('Read', { file_path: 'b.txt' })).toEqual(stopped);
+    });
+    expect(result.success).toBe(false);
+    expect(evidence).toMatchObject({ state: 'partial', calls: 2 });
+  });
 
   it('repeats a read that never opened its file, within a bound and on the budget', async () => {
     const dir = await workspaceWith({ 'a.txt': 'a' });

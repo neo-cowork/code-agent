@@ -20,6 +20,7 @@ import { readSlideText } from './readSlideText';
 // ============================================================================
 
 import { READ_SCAN } from '../../../../shared/constants/readScan';
+import { pageSlides } from './pageSlides';
 import { pageText } from './pageText';
 import { scanText, SourceNotOpened } from './scanText';
 import * as fs from 'fs/promises';
@@ -151,12 +152,9 @@ async function pageRead(
   encoding: 'utf-8' | 'gbk', start: number, limit: number,
 ): Promise<ToolResult<string>> {
   const { cursor } = args;
-  if (!Number.isSafeInteger(start) || start < 1 || !Number.isSafeInteger(limit) || limit < 1
-      || (cursor !== undefined && (typeof cursor !== 'string' || !cursor))) {
-    return { ok: false, code: 'INVALID_ARGS', error: 'Invalid line range or cursor' };
-  }
+  if (!validPage(start, limit, cursor)) return { ok: false, code: 'INVALID_ARGS', error: 'Invalid line range or cursor' };
   try {
-    const { data, digest, size, mtimeMs, ...source } = await pageText({ file, encoding, start, limit, cursor }, ctx);
+    const { data, digest, size, mtimeMs, ...source } = await pageText({ file, encoding, start, limit, cursor: cursor as string | undefined }, ctx);
     // Staged by the nested call and never published. It can only contradict an
     // older receipt, so a program cannot satisfy the model's read-before-edit rule.
     fileReadTracker.recordRead(path.resolve(file), mtimeMs, size, { digest, actorId: getFileMutationActorId(ctx) });
@@ -164,11 +162,46 @@ async function pageRead(
       ...source, ...(data.invalidSequences ? { flaws: ['INVALID_ENCODING'] } : {}),
     }) };
   } catch (err) {
-    const errno = (err as NodeJS.ErrnoException).code;
-    const code = ctx.abortSignal.aborted ? 'ABORTED' : err instanceof TextDecodeError ? 'BINARY_FILE_NOT_TEXT' :
-      err instanceof Error && /^SCAN_[A-Z_]+$/.test(err.message) ? err.message : errno || 'FS_ERROR';
-    if (code !== 'ABORTED') ctx.logger.warn('Read page incomplete', { code });
-    return { ok: false, code, error: code, ...notStarted(err) };
+    return pageFailure(err, ctx);
+  }
+}
+
+function validPage(start: number, limit: number, cursor: unknown): boolean {
+  return Number.isSafeInteger(start) && start >= 1 && Number.isSafeInteger(limit) && limit >= 1
+    && (cursor === undefined || (typeof cursor === 'string' && cursor !== ''));
+}
+
+function pageFailure(err: unknown, ctx: ToolContext): ToolResult<string> {
+  const errno = (err as NodeJS.ErrnoException).code;
+  const code = ctx.abortSignal.aborted ? 'ABORTED' : err instanceof TextDecodeError ? 'BINARY_FILE_NOT_TEXT' :
+    err instanceof Error && /^SCAN_[A-Z_]+$/.test(err.message) ? err.message : errno || 'FS_ERROR';
+  if (code !== 'ABORTED') ctx.logger.warn('Read page incomplete', { code });
+  return { ok: false, code, error: code, ...notStarted(err) };
+}
+
+/** The slide lines a direct Read shows, as pages. A file that is no deck gets the direct refusal. */
+async function slideRead(
+  file: string, args: Record<string, unknown>, ctx: ToolContext, program: ProgramPort,
+  start: number, limit: number, refusal: ToolResult<string>,
+): Promise<ToolResult<string>> {
+  const { cursor } = args;
+  // A search of slide text has no direct counterpart to agree with.
+  if (args.scan !== undefined) return refusal;
+  if (!validPage(start, limit, cursor)) return { ok: false, code: 'INVALID_ARGS', error: 'Invalid line range or cursor' };
+  try {
+    const page = await pageSlides({ file, start, limit, cursor: cursor as string | undefined }, ctx, program);
+    return page ? { ok: true, output: '', page } : refusal;
+  } catch (err) {
+    return pageFailure(err, ctx);
+  }
+}
+
+async function directSlides(file: string) {
+  const handle = await fs.open(file, 'r');
+  try {
+    return await readSlideText(handle);
+  } finally {
+    await handle.close();
   }
 }
 
@@ -225,14 +258,19 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
     // 二进制/结构化格式拦截 — 防止读到乱码后幻觉
     const refusal = binaryRefusalForExtension(filePath, undefined, '', ctx.requestToolNames);
     if (refusal) {
-      if (path.extname(filePath).toLowerCase() === '.pptx' && !ctx.program) {
-        const lines = await readSlideText(filePath).catch(() => undefined);
-        if (lines) {
+      if (path.extname(filePath).toLowerCase() === '.pptx') {
+        if (ctx.program) return slideRead(filePath, args, ctx, ctx.program, parsed.offset, parsed.limit, refusal);
+        const deck = await directSlides(filePath).catch(() => undefined);
+        if (deck) {
+          const { lines, digest } = deck;
           const start = Math.max(0, parsed.offset - 1);
           const end = Math.min(lines.length, start + parsed.limit);
           const text = lines.slice(start, end).map((line, i) => formatReadLine(line, start + i + 1)).join('\n');
           const more = end < lines.length ? incompleteReadNotice(start + 1, end, lines.length, encoding) : '';
-          return { ok: true, output: 'Slide text only, by part name. Layout and images not inspected.\n' + text + more };
+          return {
+            ok: true, output: 'Slide text only, by part name. Layout and images not inspected.\n' + text + more,
+            meta: { digest, shownRange: { startLine: start + 1, endLine: end, totalLines: lines.length } },
+          };
         }
       }
       // A media extension alone is not evidence that a requested output exists.
