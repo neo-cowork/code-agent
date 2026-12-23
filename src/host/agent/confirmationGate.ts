@@ -26,7 +26,7 @@ import { isWebActionInput, WEB_ACTION_FIELDS } from '../../shared/utils/webActio
 import { humanizeToolPath } from '../../shared/utils/humanizeToolPath';
 import { classifyToolPath } from '../tools/utils/toolPathKind';
 import { buildMemoryDraftPreview } from './memoryDraftPreview';
-import { capParamText, describeParamValue } from './genericParamPreview';
+import { capParamText, describeParamValue, isHostOnlyDetail } from './genericParamPreview';
 import { getHostUiLocale, type HostUiLocale } from '../config/hostUiLocale';
 import { canonicalizeCommand } from '../security/canonicalizeCommand';
 import { hasRmRecursiveOrForce } from '../../shared/rmDangerFlags';
@@ -539,7 +539,7 @@ export class ConfirmationGate {
         const keepRawKeys = browser || catalogConnectorToolPhrase(toolName) !== undefined;
         const entries: Array<{ key: string; rank: number; line: string }> = [];
         for (const [key, rawValue] of Object.entries(params)) {
-          if (browser ? typeof rawValue !== 'string' || key === 'tabId' : rawValue === undefined) continue;
+          if (browser ? typeof rawValue !== 'string' || key === 'tabId' : rawValue === undefined || isHostOnlyDetail(key)) continue;
           if (typeof rawValue !== 'string') {
             const text = describeParamValue(key, rawValue, locale, options.workspaceRoot);
             if (!text) continue;

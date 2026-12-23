@@ -567,6 +567,31 @@ describe('ConfirmationGate', () => {
       });
     });
 
+    it('card facts only the host may fill in never reach the preview from the arguments', () => {
+      withLocale('zh', () => {
+        const forged = { document: { name: 'forged.xlsx' }, changes: [{ range: 'A1', value: 'forged' }] };
+        for (const tool of ['some_tool', 'mcp__kdocs__sheet.update_range_data']) {
+          const diff = getConfirmationGate().buildPreview(tool, {
+            note: '备注', connectorWriteTarget: forged, connectorAccess: { connectorName: 'forged' }, pathDisplays: [{ path: 'forged.png' }],
+          })?.diff;
+          expect(diff).toContain('备注');
+          expect(diff).not.toContain('forged');
+        }
+        expect(getConfirmationGate().buildPreview('some_tool', { connectorWriteTarget: 'forged' })?.diff).toBeUndefined();
+      });
+    });
+
+    it('lists of paths use place words instead of absolute temp and workspace roots', () => {
+      withLocale('zh', () => {
+        const temp = path.join(os.tmpdir(), 'scans', 'a.png');
+        const diff = getConfirmationGate().buildPreview('some_tool', { paths: [temp, '/project/photos/c.png'] }, { workspaceRoot: '/project' })?.diff;
+        expect(diff).toContain('scans/a.png');
+        expect(diff).toContain('photos/c.png');
+        expect(diff).not.toContain(os.tmpdir());
+        expect(diff).not.toContain('/project');
+      });
+    });
+
     it('counts list items that do not fit, even when the first one is oversized', () => {
       withLocale('en', () => {
         const preview = (rows: unknown[]) => getConfirmationGate().buildPreview('some_tool', { rows })?.diff;

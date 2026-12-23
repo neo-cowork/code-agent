@@ -1,13 +1,35 @@
 import { PARAM_PREVIEW } from '../../shared/constants';
+import type { PermissionRequest } from '../../shared/contract/permission';
 import { PARAM_PREVIEW_COPY } from '../../shared/i18n/approvalPreview';
 import { findToolParamLabel, isHiddenParamEntry, isPathLikeParamKey } from '../../shared/i18n/toolParamLabels';
 import { catalogConnectorParamLabel, sheetOperationLabel } from '../../shared/utils/catalogConnectorToolLabel';
+import { humanizeToolPath } from '../../shared/utils/humanizeToolPath';
 import type { HostUiLocale } from '../config/hostUiLocale';
 import { capPreviewText, cleanPreviewText } from '../permissions/untrustedPreviewText';
 import { isSensitiveLogKey } from '../security/secretRedaction';
+import { classifyToolPath } from '../tools/utils/toolPathKind';
 import { relativizeWorkspacePaths } from './workspacePathDisplay';
 
 const REDACTED = '***REDACTED***';
+
+/** Card facts only the host may fill in. A model that passes one of these names must not get its text onto the card. */
+const HOST_ONLY_DETAILS: ReadonlySet<string> = new Set<keyof PermissionRequest['details']>([
+  'pathDisplay', 'pathDisplays', 'connectorAccess', 'connectorWriteTarget', 'localConnector',
+  'calendarBatchReadScopes', 'calendarApprovalSnapshotFields', 'userRequest', 'scheduledTaskName', 'triggeredByAgentMessage',
+  'folderGrant', 'browserSessionGrant', 'sandbox', 'commandSecurityFlags', 'affectedFileCount', 'sensitiveStep',
+  'demoSend', 'screenshotSend', 'preview',
+]);
+
+export function isHostOnlyDetail(key: string): boolean {
+  return HOST_ONLY_DETAILS.has(key);
+}
+
+/** Same place words as a single path argument; also for lists such as `paths` and `files`. */
+function describePath(raw: string, locale: HostUiLocale, workspaceRoot?: string): string {
+  const text = cleanPreviewText(raw);
+  const display = text === raw ? classifyToolPath(raw) : undefined;
+  return display ? humanizeToolPath(raw, locale, display) : relativizeWorkspacePaths(text, workspaceRoot);
+}
 
 /** Cut to `max` characters and say how many are missing. */
 export function capParamText(text: string, max: number, locale: HostUiLocale): string {
@@ -37,8 +59,11 @@ export function describeParamValue(key: string, value: unknown, locale: HostUiLo
   const render = (name: string, node: unknown, depth: number, secret: boolean, budget: number): string => {
     if (secret || isSensitiveLogKey(name)) return REDACTED;
     if (typeof node !== 'object' || node === null) {
-      const text = sheetOperationLabel(name, String(node), locale) ?? cleanPreviewText(String(node));
-      return capParamText(isPathLikeParamKey(name) ? relativizeWorkspacePaths(text, workspaceRoot) : text, budget, locale);
+      const raw = String(node);
+      const text = isPathLikeParamKey(name.replace(/s$/, ''))
+        ? describePath(raw, locale, workspaceRoot)
+        : sheetOperationLabel(name, raw, locale) ?? cleanPreviewText(raw);
+      return capParamText(text, budget, locale);
     }
     const isList = Array.isArray(node);
     const entries = (isList ? node.map((item): [string, unknown] => [name, item]) : Object.entries(node))
