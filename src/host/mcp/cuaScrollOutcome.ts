@@ -1,11 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { CUA_SCROLL_CHECK } from '../../shared/constants';
-import type { ComputerUseStateViewV1 } from '../../shared/contract/desktop';
+import type { ComputerUseActionResultV1, ComputerUseStateViewV1 } from '../../shared/contract/desktop';
 import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('CuaScrollOutcome');
 
-export const CUA_SCROLL_UNCHANGED_MESSAGE =
+const CUA_SCROLL_UNCHANGED_MESSAGE =
   'The view did not scroll: nothing in the window changed. It may already be at the end, everything may already fit in the window, or this target may not be scrollable. Do not repeat the same scroll or report it as done: use what is shown, or scroll a different target.';
 export const CUA_SCROLL_UNCHECKED_NOTE =
   'Could not check whether the view scrolled. Observe with a screenshot before scrolling again.';
@@ -19,6 +19,23 @@ interface CuaScrollObservation {
 
 /** `changed` only means the window looks different: a clock may have ticked. */
 export type CuaScrollOutcome = 'changed' | 'unchanged' | 'unchecked';
+
+/**
+ * A run may still complete after `scroll_unchanged`, so a scroll whose own expectation
+ * was not met stays `verification_failed` even when nothing moved.
+ */
+export function unsatisfiedActionError(
+  scroll: CuaScrollOutcome | undefined,
+  expectationMet: boolean | undefined,
+): NonNullable<ComputerUseActionResultV1['error']> {
+  return {
+    kind: expectationMet === false ? 'verification_failed' : 'scroll_unchanged',
+    message: [
+      scroll === 'unchanged' ? CUA_SCROLL_UNCHANGED_MESSAGE : undefined,
+      expectationMet === false ? 'the successor state did not satisfy the expectation' : undefined,
+    ].filter(Boolean).join(' '),
+  };
+}
 
 function elementLayout(view: ComputerUseStateViewV1): string {
   return JSON.stringify(view.elements.map(({ role, label, value, frame }) => [role, label, value, frame]));

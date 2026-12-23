@@ -10,6 +10,8 @@ import {
 import { CuaStatefulComputerUseHandler } from '../../../src/host/plugins/builtin/computerUse/cuaStatefulComputerUse';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { SurfaceExecutionRuntime } from '../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime';
+import { resolveRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
+import type { Message } from '../../../src/shared/contract';
 import type { ComputerUseActionResultV1 } from '../../../src/shared/contract/desktop';
 
 interface Screen {
@@ -126,6 +128,23 @@ async function act(
   return { driver, tool, result };
 }
 
+/** How a run ends when the model answers right after this scroll. */
+function runEndingAfter(tool: Awaited<ReturnType<typeof act>>['tool']) {
+  const message = (role: Message['role'], fields: Partial<Message>): Message => ({
+    id: `${role}-${fields.content ?? 'call'}`, role, content: '', timestamp: 1, ...fields,
+  });
+  return resolveRunTerminalConclusion([
+    message('user', { content: 'Who owns item 40?' }),
+    message('assistant', {
+      toolCalls: [{ id: 'act', name: 'computer_use', arguments: { operation: 'act', mutation: { kind: 'scroll' } } }],
+    }),
+    message('tool', {
+      toolResults: [{ toolCallId: 'act', success: tool.ok, ...(tool.ok ? {} : { error: tool.error }), metadata: tool.meta }],
+    }),
+    message('assistant', { content: 'That is everything on the page.' }),
+  ]);
+}
+
 afterEach(() => vi.restoreAllMocks());
 
 describe('computer_use scroll through the production handler', () => {
@@ -150,6 +169,26 @@ describe('computer_use scroll through the production handler', () => {
     const { result } = await act([TOP], {}, { expect: { kind: 'element_exists', elementRef: 'e1' } });
     expect(result.overall).toBe('failed');
     expect(result.error?.message).toContain('did not scroll');
+  });
+
+  it('keeps an unmet expectation a failed check when nothing moved, so the run is not reported as completed', async () => {
+    const { tool, result } = await act([TOP], {}, { expect: { kind: 'text_present', text: 'Item 40' } });
+    expect(runEndingAfter(tool)).toMatchObject({ status: 'error', code: 'computer_use_failed' });
+    expect(result).toMatchObject({
+      delivery: 'confirmed', verification: 'unsatisfied', overall: 'failed', error: { kind: 'verification_failed' },
+    });
+    expect(result.error?.message).toContain('did not scroll');
+    expect(result.error?.message).toContain('did not satisfy the expectation');
+  });
+
+  it.each([
+    ['without an expectation', undefined],
+    ['with an expectation that holds', { kind: 'text_present', text: 'Item 9' }],
+  ])('does not void the answer after an unmoved scroll %s', async (_case, expectation) => {
+    const { tool, result } = await act([TOP], {}, { expect: expectation });
+    expect(result.error?.kind).toBe('scroll_unchanged');
+    expect(result.error?.message).not.toContain('expectation');
+    expect(runEndingAfter(tool)).toEqual({ status: 'completed' });
   });
 
   it('scrolls even when the expected text is already listed off screen, and does not call that success', async () => {

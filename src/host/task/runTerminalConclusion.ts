@@ -197,7 +197,7 @@ function isMutatingComputerUseCall(call: ToolCall | undefined): boolean {
   return entry?.risk !== 'read';
 }
 
-/** 滚动送达但画面没动，多半是已经到底，没有留下做了一半的事，不能让整轮已给出的答案作废。只认宿主写的结构化标记。 */
+/** 滚动送达但画面没动，多半是已经到底，没有留下做了一半的事，不能让整轮已给出的答案作废。只认宿主写的结构化标记；带的期望没满足时宿主写的是 verification_failed，不豁免。 */
 function isUnchangedScroll(result: ToolResult): boolean {
   const action = result.metadata?.computerUseActionResultV1 as Partial<ComputerUseActionResultV1> | undefined;
   return action?.error?.kind === 'scroll_unchanged';

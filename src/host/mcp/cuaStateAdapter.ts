@@ -11,7 +11,7 @@ import type {
 import { appendDocumentLine, uniqueDocumentArea } from './cuaDocumentAppend';
 import { normalizeCuaScrollAmount } from './cuaScrollAmount';
 import {
-  checkCuaScroll, CUA_SCROLL_UNCHANGED_MESSAGE, CUA_SCROLL_UNCHECKED_NOTE, warnIfLookFails, type CuaScrollOutcome,
+  checkCuaScroll, CUA_SCROLL_UNCHECKED_NOTE, unsatisfiedActionError, warnIfLookFails, type CuaScrollOutcome,
 } from './cuaScrollOutcome';
 import { evaluateCuaExpectation } from './cuaStateExpectation';
 import { requireSharp } from '../runtime/sharpRuntime';
@@ -731,15 +731,16 @@ export class CuaStateAdapter {
       }));
     }
 
-    const verification = scroll === 'unchanged'
+    const expectationMet = request.expect && successor
+      ? evaluateCuaExpectation(request.expect, state.view, successor.view) === true
+      : undefined;
+    const verification = scroll === 'unchanged' || expectationMet === false
       ? 'unsatisfied'
       : !request.expect
         ? 'not_requested'
-        : successor
-          ? evaluateCuaExpectation(request.expect, state.view, successor.view) === true
-            ? mutation.kind === 'scroll' && heldBefore ? 'preexisting' : 'satisfied'
-            : 'unsatisfied'
-          : 'inconclusive';
+        : !expectationMet
+          ? 'inconclusive'
+          : mutation.kind === 'scroll' && heldBefore ? 'preexisting' : 'satisfied';
     const rejectedButSatisfied = delivery === 'rejected' && verification === 'satisfied';
     if (delivery === 'confirmed' || delivery === 'unknown' || rejectedButSatisfied) {
       const key = rootKey(state.view.root);
@@ -764,9 +765,7 @@ export class CuaStateAdapter {
         ? (/different app to become frontmost|self_activation_suppressed/i.test(actionMessage) ? 'self_activation_suppressed' : 'Desktop input was rejected.')
         : actionMessage || 'cua-driver rejected the action' };
     } else if (verification === 'unsatisfied') {
-      error = scroll === 'unchanged'
-        ? { kind: 'scroll_unchanged', message: CUA_SCROLL_UNCHANGED_MESSAGE }
-        : { kind: 'verification_failed', message: 'the successor state did not satisfy the expectation' };
+      error = unsatisfiedActionError(scroll, expectationMet);
     }
     const note = [
       mutation.kind === 'scroll' && delivery !== 'rejected' ? normalizeCuaScrollAmount(mutation.amount).note : undefined,
