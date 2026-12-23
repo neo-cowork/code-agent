@@ -363,4 +363,48 @@ describe('WorkspaceWorktreeService (real temporary git repos)', () => {
     expect(fs.existsSync(wt.worktreePath)).toBe(false);
     expect(service.listWorktrees({ projectId: 'proj_git' })).toEqual([]);
   });
+
+  it('idempotently registers parallel member worktree linked to parent session worktree', async () => {
+    db.prepare(`
+      INSERT INTO sessions (id, title, model_provider, model_name, created_at, updated_at)
+      VALUES ('sess_team', 'Team Session', 'anthropic', 'claude', 1000, 1000)
+    `).run();
+
+    const parent = await service.createWorktree({
+      sessionId: 'sess_team',
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      kind: 'session',
+      name: 'parent-session',
+      now: 1000,
+    });
+    const memberDir = path.join(wtBaseDir, 'member-coder-1');
+    fs.mkdirSync(memberDir, { recursive: true });
+
+    const first = await service.registerExistingMemberWorktree({
+      sessionId: 'sess_team',
+      ownerMemberId: 'coder-1',
+      worktreePath: memberDir,
+      branchName: 'agent/coder-1',
+      parentWorktreePath: parent.worktreePath,
+      now: 2000,
+    });
+    expect(first).not.toBeNull();
+    expect(first?.kind).toBe('member');
+    expect(first?.parentWorktreeId).toBe(parent.id);
+    expect(first?.projectId).toBe('proj_git');
+    expect(first?.ownerMemberId).toBe('coder-1');
+    expect(first?.status).toBe('in_review');
+
+    const second = await service.registerExistingMemberWorktree({
+      sessionId: 'sess_team',
+      ownerMemberId: 'coder-1',
+      worktreePath: memberDir,
+      branchName: 'agent/coder-1',
+      parentWorktreePath: parent.worktreePath,
+      now: 3000,
+    });
+    expect(second?.id).toBe(first?.id);
+    expect(service.listWorktrees({ sessionId: 'sess_team' })).toHaveLength(2);
+  });
 });

@@ -1054,6 +1054,69 @@ export class WorkspaceWorktreeService {
       }
     }
   }
+
+  /**
+   * Idempotently register a member git worktree created by ParallelAgentCoordinator
+   * so it appears in the space/session worktree tree and can be reviewed/merged via UI.
+   */
+  async registerExistingMemberWorktree(input: {
+    sessionId?: string;
+    projectId?: string;
+    ownerMemberId: string;
+    worktreePath: string;
+    branchName: string;
+    parentWorktreePath: string;
+    status?: WorkspaceWorktreeRecord['status'];
+    now?: number;
+  }): Promise<WorkspaceWorktreeRecord | null> {
+    const repo = this.getWorktreeRepo();
+    const existing = repo.getByPath(input.worktreePath);
+    if (existing) {
+      if (input.status && existing.status !== input.status) {
+        return repo.updateStatus(existing.id, { status: input.status }, input.now ?? Date.now());
+      }
+      return existing;
+    }
+
+    const parentRecord = repo.getByPath(input.parentWorktreePath);
+    let repoRoot = parentRecord?.repoRoot ?? null;
+    if (!repoRoot && fs.existsSync(input.parentWorktreePath)) {
+      const res = await runGit(input.parentWorktreePath, ['rev-parse', '--show-toplevel']);
+      if (res.ok && res.stdout.trim()) repoRoot = res.stdout.trim();
+    }
+    repoRoot = repoRoot ?? input.parentWorktreePath;
+
+    let baseBranch = parentRecord?.branchName ?? null;
+    if (!baseBranch && fs.existsSync(repoRoot)) {
+      const res = await runGit(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']);
+      const branch = res.ok ? res.stdout.trim() : '';
+      if (branch && branch !== 'HEAD') baseBranch = branch;
+    }
+    baseBranch = baseBranch ?? 'main';
+
+    const parentWorktreeId = parentRecord && repo.getNestingDepth(parentRecord.id) < MAX_NESTING_DEPTH
+      ? parentRecord.id
+      : null;
+
+    const now = input.now ?? Date.now();
+    const record: WorkspaceWorktreeRecord = {
+      id: `wt_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      sessionId: input.sessionId ?? parentRecord?.sessionId ?? null,
+      projectId: input.projectId ?? parentRecord?.projectId ?? null,
+      repoRoot,
+      worktreePath: input.worktreePath,
+      branchName: input.branchName,
+      baseBranch,
+      parentWorktreeId,
+      ownerMemberId: input.ownerMemberId,
+      kind: 'member',
+      status: input.status ?? 'in_review',
+      note: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    return repo.create(record);
+  }
 }
 
 let singletonService: WorkspaceWorktreeService | null = null;

@@ -34,8 +34,12 @@ import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { Button } from '../primitives/Button';
 import { usePanelRecord, usePendingTeamLaunch } from '../../hooks/useTeamRecord';
 import { teamMemberModelText } from '../../utils/teamMemberModel';
+import { IPC_DOMAINS } from '@shared/ipc';
+import type { WorkspaceWorktreeRecord } from '@shared/contract/worktree';
+import ipcService from '../../services/ipcService';
 import { TeamHistory } from '../features/swarm/TeamHistory';
 import { DiscussionStream } from '../features/swarm/DiscussionStream';
+import { WorktreeReviewModal } from '../features/worktree/WorktreeReviewModal';
 
 
 // ponytail: 三行格式化，与成员条历史实现同口径，不提前抽 util
@@ -80,6 +84,30 @@ export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReview
   const [stoppingAll, setStoppingAll] = useState(false);
   const [clearingFinished, setClearingFinished] = useState(false);
   const [eventsOpen, setEventsOpen] = useState(false);
+  const [reviewWorktree, setReviewWorktree] = useState<WorkspaceWorktreeRecord | null>(null);
+
+  const handleReviewMemberWorktree = async (row: AgentRow, worktree: AgentRowWorktreeInfo) => {
+    if (onReviewMemberWorktree) {
+      onReviewMemberWorktree(row, worktree);
+      return;
+    }
+    if (!sessionId) return;
+    try {
+      const list = await ipcService.invokeDomain<WorkspaceWorktreeRecord[]>(
+        IPC_DOMAINS.WORKTREE,
+        'list',
+        { sessionId, includeInactive: true },
+      );
+      if (!Array.isArray(list)) return;
+      const matched = list.find(
+        (item) => (worktree.path && item.worktreePath === worktree.path)
+          || (worktree.branch && item.branchName === worktree.branch),
+      );
+      if (matched) setReviewWorktree(matched);
+    } catch {
+      // Best-effort lookup; modal stays closed if host has no matching record
+    }
+  };
 
   const mergeState = deriveAgentMergeState(rows, conflicts);
   const stoppableRows = rows.filter((row) => row.stoppable);
@@ -397,11 +425,11 @@ export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReview
                   <X className="h-3 w-3" aria-hidden />
                 </button>
               )}
-              {row.worktreeInfo?.status === 'preserved' && onReviewMemberWorktree && (
+              {row.worktreeInfo?.status === 'preserved' && (
                 <button /* ds-allow:button: 行级查看独立副本改动是超小文本按钮，与行级停同档 */
                   type="button"
                   data-testid={`agents-panel-worktree-review-${row.key}`}
-                  onClick={() => { if (row.worktreeInfo) onReviewMemberWorktree(row, row.worktreeInfo); }}
+                  onClick={() => { if (row.worktreeInfo) void handleReviewMemberWorktree(row, row.worktreeInfo); }}
                   className="shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] text-badge-warning transition-colors hover:bg-zinc-800"
                 >
                   {text.panel.worktreeReviewAction}
@@ -463,6 +491,12 @@ export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReview
           )}
         </div>
       )}
+      <WorktreeReviewModal
+        worktree={reviewWorktree}
+        projectId={reviewWorktree?.projectId ?? undefined}
+        isOpen={Boolean(reviewWorktree)}
+        onClose={() => setReviewWorktree(null)}
+      />
     </div>
   );
 };

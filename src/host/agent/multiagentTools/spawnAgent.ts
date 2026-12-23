@@ -32,6 +32,7 @@ import {
 import { bindBrowserPoolReleaseHook } from '../../services/infra/browserPool';
 import { bindFileOwnershipReleaseHook } from '../../services/infra/fileOwnershipRegistry';
 import { createLogger } from '../../services/infra/logger';
+import { getWorkspaceWorktreeService } from '../../services/worktree/workspaceWorktreeService';
 import { withRunTraceContext } from '../../telemetry/runTraceContext';
 import {
   getAgentMaxBudget,
@@ -432,6 +433,22 @@ async function executeParallelAgents(
       },
       scope: runScope,
       durableController,
+      onMemberWorktreeCreated: async (event) => {
+        try {
+          await getWorkspaceWorktreeService().registerExistingMemberWorktree({
+            sessionId: runScope.sessionId,
+            ownerMemberId: event.taskId,
+            worktreePath: event.worktreePath,
+            branchName: event.worktreeBranch,
+            parentWorktreePath: event.parentWorktreePath,
+          });
+        } catch (err) {
+          logger.debug('Failed to register member worktree', {
+            taskId: event.taskId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      },
     });
   } catch (error) {
     coordinatorRegistry.finalize(runScope, 'failed');
