@@ -602,12 +602,17 @@ export class CuaStateAdapter {
         evidenceRef,
       ));
     }
-    const preexisting = request.expect
-      && request.expect.kind !== 'element_exists'
-      && request.expect.kind !== 'window_present'
-      ? evaluateCuaExpectation(request.expect, state.view, state.view)
+    const heldBefore = request.expect
+      ? evaluateCuaExpectation(request.expect, state.view, state.view) === true
       : false;
-    if (preexisting === true) {
+    // Element lists include rows outside the viewport, so text that is already listed
+    // must not cancel the scroll that brings it into view.
+    if (
+      heldBefore
+      && request.mutation.kind !== 'scroll'
+      && request.expect?.kind !== 'element_exists'
+      && request.expect?.kind !== 'window_present'
+    ) {
       return this.actionResponse({
         version: 1,
         predecessorStateId: request.stateId,
@@ -729,7 +734,7 @@ export class CuaStateAdapter {
         ? 'not_requested'
         : successor
           ? evaluateCuaExpectation(request.expect, state.view, successor.view) === true
-            ? 'satisfied'
+            ? mutation.kind === 'scroll' && heldBefore ? 'preexisting' : 'satisfied'
             : 'unsatisfied'
           : 'inconclusive';
     const rejectedButSatisfied = delivery === 'rejected' && verification === 'satisfied';

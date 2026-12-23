@@ -14,6 +14,7 @@ interface Screen {
   /** Offset of the second row, which sits away from the scrolled point. */
   rowY?: number;
   pixels?: string;
+  label?: string;
   noScreenshot?: boolean;
   fails?: boolean;
 }
@@ -42,7 +43,7 @@ class ScrollDriver implements CuaDriverPort {
       if (screen.fails) return { success: false, error: 'window capture failed' };
       const elements = [
         { element_index: 1, element_token: `t${index}-1`, role: 'AXWebArea', label: 'Checklist', frame: { x: 0, y: 0, w: 200, h: 100 } },
-        { element_index: 2, element_token: `t${index}-2`, role: 'AXStaticText', label: 'Item 9', frame: { x: 0, y: screen.rowY ?? 60, w: 80, h: 20 } },
+        { element_index: 2, element_token: `t${index}-2`, role: 'AXStaticText', label: screen.label ?? 'Item 9', frame: { x: 0, y: screen.rowY ?? 60, w: 80, h: 20 } },
       ];
       return {
         success: true,
@@ -137,6 +138,26 @@ describe('computer_use scroll through the production handler', () => {
     const { result } = await act([TOP], {}, { expect: { kind: 'element_exists', elementRef: 'e1' } });
     expect(result.overall).toBe('failed');
     expect(result.error?.message).toContain('did not scroll');
+  });
+
+  it('scrolls even when the expected text is already listed off screen, and does not call that success', async () => {
+    const { tool, result, driver } = await act(
+      [TOP, { rowY: 20, pixels: 'moved' }],
+      {},
+      { expect: { kind: 'text_present', text: 'Item 9' } },
+    );
+    expect(driver.scrolls).toHaveLength(1);
+    expect(tool.ok).toBe(true);
+    expect(result).toMatchObject({ delivery: 'confirmed', verification: 'preexisting', overall: 'delivered_unverified' });
+  });
+
+  it('reports success when the scroll brings in text that was not listed before', async () => {
+    const { result } = await act(
+      [TOP, { rowY: 20, pixels: 'moved', label: 'Item 40' }],
+      {},
+      { expect: { kind: 'text_present', text: 'Item 40' } },
+    );
+    expect(result).toMatchObject({ verification: 'satisfied', overall: 'succeeded' });
   });
 
   it.each([
