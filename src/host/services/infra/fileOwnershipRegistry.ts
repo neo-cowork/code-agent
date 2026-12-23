@@ -108,6 +108,8 @@ function sorted(values: Iterable<string>): string[] {
 
 class FileOwnershipRegistry extends EventEmitter {
   private readonly scopes = new Map<string, ScopeState>();
+  /** Actors whose lifetime is owned by withFileOwnership (scope key + actor id → nesting depth). */
+  private readonly managed = new Map<string, number>();
 
   declare(actor: FileOwnershipActor, paths: readonly string[]): void {
     if (paths.length === 0) return;
@@ -176,6 +178,45 @@ class FileOwnershipRegistry extends EventEmitter {
       }
       if (state.actors.size === 0) this.scopes.delete(key);
     }
+  }
+
+  /**
+   * Drop one finished run's claims in a session. A path held by several runs of
+   * the same actor stays claimed until its last run ends. Actors managed by
+   * withFileOwnership are skipped: a detached child can outlive the run that
+   * started it and releases itself.
+   */
+  releaseRun(sessionId: string, runId: string): void {
+    for (const [key, state] of this.scopes) {
+      for (const [actorId, entry] of state.actors) {
+        if (entry.actor.sessionId !== sessionId) continue;
+        if (this.managed.has(this.managedKey(key, actorId))) continue;
+        for (const [claimedPath, record] of entry.claimed) {
+          if (!record.runIds.delete(runId)) continue;
+          if (record.runIds.size === 0 && !record.unscoped) entry.claimed.delete(claimedPath);
+        }
+        if (entry.claimed.size === 0 && entry.declared.size === 0) state.actors.delete(actorId);
+      }
+      if (state.actors.size === 0) this.scopes.delete(key);
+    }
+  }
+
+  /** withFileOwnership marks its actor as self-releasing for the span of the wrapped run. */
+  enterManaged(actor: FileOwnershipActor): void {
+    const key = this.managedKey(scopeKey(actor), actor.actorId);
+    this.managed.set(key, (this.managed.get(key) ?? 0) + 1);
+  }
+
+  /** The outermost withFileOwnership hold releases the actor; nested holds keep it. */
+  leaveManaged(actor: FileOwnershipActor): void {
+    const key = this.managedKey(scopeKey(actor), actor.actorId);
+    const depth = (this.managed.get(key) ?? 1) - 1;
+    if (depth > 0) {
+      this.managed.set(key, depth);
+      return;
+    }
+    this.managed.delete(key);
+    this.release(actor);
   }
 
   listConflicts(scope: SwarmRunScope | string): FileOwnershipConflict[] {
@@ -247,6 +288,10 @@ class FileOwnershipRegistry extends EventEmitter {
     return { ok: false, conflict: state.conflicts.get(key)! };
   }
 
+  private managedKey(scope: string, actorId: string): string {
+    return `${scope}\0${actorId}`;
+  }
+
   private conflictKey(conflict: FileOwnershipConflict): string {
     return `${conflict.requesterActor}\0${conflict.path}\0${conflict.ownerActor}`;
   }
@@ -277,11 +322,14 @@ export async function withFileOwnership<T>(
   run: () => Promise<T>,
 ): Promise<T> {
   const actor = createFileOwnershipActor(input);
-  if (actor) fileOwnershipRegistry.declare(actor, input.ownedPaths ?? []);
+  if (actor) {
+    fileOwnershipRegistry.enterManaged(actor);
+    fileOwnershipRegistry.declare(actor, input.ownedPaths ?? []);
+  }
   try {
     return await run();
   } finally {
-    if (actor) fileOwnershipRegistry.release(actor);
+    if (actor) fileOwnershipRegistry.leaveManaged(actor);
   }
 }
 

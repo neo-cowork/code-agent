@@ -87,6 +87,7 @@ import { recordCapabilityGapTurn } from './capabilityGapTurnRecorder';
 import { mergeTurnSystemContext } from './turnScaffold';
 import { beginWorkDirectoryRun, endWorkDirectoryRun } from './runtime/workDirectoryMaterializer';
 import { registerRunGrantScopeForTurn, releaseRunGrantScope } from '../permissions/runGrantScope';
+import { getFileOwnershipRegistry } from '../services/infra/fileOwnershipRegistry';
 import { withTaskOutputDirectory } from '../permissions/taskOutputDirectory';
 import { resetGuiTakeoverDisclosureState } from './runtime/guiTakeoverDisclosure';
 
@@ -393,7 +394,12 @@ export class AgentLoop {
         || Boolean(this.ctx.delegationOrigin || this.ctx.goalRecoverySnapshot)
         || (this.ctx.runTraceContext?.attempt ?? 1) > 1,
     }, () => this.runInTaskScope(userMessage, displayPrompt))
-      .finally(() => releaseRunGrantScope(sessionId, runId));
+      .finally(() => {
+        releaseRunGrantScope(sessionId, runId);
+        // Success, failure and cancel all end here: free this run's file claims so a
+        // later writer in the session is not refused by a finished run.
+        if (sessionId && runId) getFileOwnershipRegistry().releaseRun(sessionId, runId);
+      });
   }
 
   private async runInTaskScope(userMessage: string, displayPrompt?: string): Promise<void> {
