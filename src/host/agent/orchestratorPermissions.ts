@@ -378,13 +378,19 @@ export class OrchestratorPermissionIsland {
     }
   }
 
-  drainPendingPermissions(response: PermissionResponse = 'deny', options?: { skipBackgroundLanes?: boolean }): void {
+  drainPendingPermissions(
+    response: PermissionResponse = 'deny',
+    options?: { skipBackgroundLanes?: boolean; sessionId?: string | null },
+  ): void {
     if (this.pendingPermissions.size === 0) return;
     const skipBackgroundLanes = options?.skipBackgroundLanes === true;
+    const targetSessionId = options?.sessionId ?? undefined;
     const entries = [...this.pendingPermissions.entries()];
-    const drainable = skipBackgroundLanes
-      ? entries.filter(([, entry]) => !hasBackgroundRunIdentity(entry.request))
-      : entries;
+    const drainable = entries.filter(([, entry]) => {
+      if (skipBackgroundLanes && hasBackgroundRunIdentity(entry.request)) return false;
+      if (targetSessionId && entry.request.sessionId && entry.request.sessionId !== targetSessionId) return false;
+      return true;
+    });
     if (drainable.length === 0) {
       logger.info(`Skipped draining ${entries.length} pending background-lane permission(s) (owning run still alive)`, { response });
       return;

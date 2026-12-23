@@ -174,7 +174,7 @@ export function getSessionCommandCenterTurnRulesForPrompt(
       'For creative or multi-file deliverable requests, delegate the full end-to-end production (including any environment or source check, file generation, and verification) in one cohesive delegate_task instead of delegating an environment-check-only or inspection-only task.',
     );
   }
-  if (namedTargets.length > 0 || isPPTTask || isVideoTask || isImageTask) {
+  if (!isOneTurnFileDeliverable && (isPPTTask || isVideoTask || isImageTask || namedTargets.length >= 2)) {
     rules.push(
       'Optional checklist tracking (task_create / task_update): if the user declines a checklist operation, do not retry checklist tools and do not stop the task—proceed directly with producing and verifying the requested deliverables.',
     );

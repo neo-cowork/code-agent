@@ -1157,7 +1157,7 @@ export class AgentOrchestrator {
         }
       }
     } finally {
-      this.permissions.drainPendingPermissions('deny', { skipBackgroundLanes: options?.runRegistration !== 'auxiliary' });
+      this.permissions.drainPendingPermissions('deny', { skipBackgroundLanes: options?.runRegistration !== 'auxiliary', sessionId });
       // N-PERM-POLICYVERSION：run 终点丢权限快照（begin 在角色档写入之后、try 体内，
       // 与这里严格配对；begin 未执行的异常路径 endRunPolicy 是 no-op）。
       if (!runCompletedNormally && sessionId && options?.runRegistration !== 'auxiliary') {

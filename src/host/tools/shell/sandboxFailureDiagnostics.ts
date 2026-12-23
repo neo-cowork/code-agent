@@ -25,6 +25,8 @@ function normalizedDiagnosticPathVariants(rawPath: string, workingDirectory?: st
   if (path.isAbsolute(expanded)) {
     const resolved = path.resolve(expanded);
     variants.add(resolved);
+    if (resolved === '/tmp' || resolved.startsWith('/tmp/')) variants.add(`/private${resolved}`);
+    else if (resolved === '/private/tmp' || resolved.startsWith('/private/tmp/')) variants.add(resolved.slice('/private'.length));
     try {
       variants.add(resolveCanonicalRunPath(resolved));
     } catch {

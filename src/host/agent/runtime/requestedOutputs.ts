@@ -417,10 +417,45 @@ function findMissingPriorTurnOriginals(
  * 判别一个落盘文件相对于用户原始请求是否属于过程脚本、检查目录产物或同名异格式替代稿（NEO-090 / NEO-062 / NEO-088）。
  * 被判为 true 时，宿主侧应将其降级为 `role: 'material'`，避免占据正式交付区。
  */
+function workspaceRelativeDirSegments(
+  normalizedPath: string,
+  workingDirectory?: string,
+): string[] {
+  const stripMacPrivate = (value: string) => value.replace(/^\/private(\/(?:tmp|var)(?:\/|$))/i, '$1');
+  const clean = stripMacPrivate(normalizedPath);
+  if (workingDirectory?.trim()) {
+    const cleanRoot = stripMacPrivate(workingDirectory.replace(/\\/g, '/').trim()).replace(/\/+$/, '');
+    if (cleanRoot) {
+      const lowerClean = clean.toLowerCase();
+      const lowerRoot = cleanRoot.toLowerCase();
+      if (lowerClean === lowerRoot) return [];
+      if (lowerClean.startsWith(`${lowerRoot}/`)) {
+        const rel = clean.slice(cleanRoot.length + 1);
+        return rel.split('/').filter(Boolean).slice(0, -1).map((segment) => segment.toLowerCase());
+      }
+    }
+  }
+  // 未提供 workingDirectory 时，绝不把系统临时根目录（/tmp/<work>/...、/var/folders/...）当作工作区内的过程子目录。
+  if (/^\/(?:tmp|temp|var\/folders)\//i.test(clean)) {
+    const rest = clean
+      .replace(/^\/(?:tmp|temp)\/[^/]+\/?/i, '')
+      .replace(/^\/var\/folders\/[^/]+\/[^/]+\/[^/]+\/[^/]+\/?/i, '');
+    return rest.split('/').filter(Boolean).slice(0, -1).map((segment) => segment.toLowerCase());
+  }
+  const allSegments = clean.split('/').filter(Boolean);
+  const dirs = allSegments.slice(0, -1).map((segment) => segment.toLowerCase());
+  // 绝对路径第一段为系统根目录名（如 /tmp、/var），不按工作区过程目录判。
+  if (clean.startsWith('/') && dirs.length > 0 && (dirs[0] === 'tmp' || dirs[0] === 'temp' || dirs[0] === 'private')) {
+    return dirs.slice(1);
+  }
+  return dirs;
+}
+
 export function isSubstituteOrProcessFileForRequest(
   filePath: string,
   request: string | undefined,
   contract?: RequestedOutputs,
+  workingDirectory?: string,
 ): boolean {
   const normalized = filePath.replace(/\\/g, '/');
   const segments = normalized.split('/').filter(Boolean);
@@ -459,8 +494,8 @@ export function isSubstituteOrProcessFileForRequest(
   // 1. 过程/脚本/日志文件（未点名）
   if (SCRIPT_EXTENSIONS.has(ext) || PROCESS_SCRIPT_EXTRA_EXTENSIONS.has(ext)) return true;
 
-  // 2. 位于检查/帧/渲染预览/草稿等中间目录下的文件（未点名）
-  const dirSegments = segments.slice(0, -1).map((segment) => segment.toLowerCase());
+  // 2. 位于检查/帧/渲染预览/草稿等中间目录下的文件（未点名；只看工作区相对子目录，不误伤 /tmp 下的工作区根）
+  const dirSegments = workspaceRelativeDirSegments(normalized, workingDirectory);
   if (dirSegments.some((segment) => PROCESS_DIRECTORY_SEGMENTS.has(segment))) return true;
 
   // 3. 常见过程提纲 / 联系表 / 诊断报告文件（未点名）

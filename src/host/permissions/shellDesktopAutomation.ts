@@ -78,9 +78,9 @@ const JXA_BROWSER_TAB_OP_RE = /\b(?:activeTab|currentTab|windows\s*\[|tabs\s*\[|
 
 /**
  * Detect shell/AppleScript/JXA commands that inspect or inject JavaScript into the user's
- * foreground desktop browser tabs (e.g. `osascript -e 'tell application "Google Chrome" to
- * execute javascript ... in active tab of front window'`). Verifying local generated webpages
- * must use the isolated in-app validator or managed headless browser, never the user's live tabs.
+ * foreground desktop browser tabs (e.g. telling Google Chrome to execute JavaScript in the
+ * active tab of the front window). Verifying local generated webpages must use the isolated
+ * in-app validator or managed headless browser, never the user's live tabs.
  */
 export function classifyUserBrowserTabAccess(
   command: unknown,

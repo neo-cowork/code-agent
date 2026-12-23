@@ -564,7 +564,7 @@ function runWroteNonScriptFile(
     if (underTmp) return false;
     if (SCRIPT_EXTENSIONS.has(extname(normalizedRaw).toLowerCase())) return false;
     // 同名异格式替代稿（如要求 moon.png 却只写了 moon.svg）或过程目录/脚本文件不算已交付目标文件（NEO-090）
-    if ((requestText || requestedOutputs) && isSubstituteOrProcessFileForRequest(resolved, requestText, requestedOutputs)) return false;
+    if ((requestText || requestedOutputs) && isSubstituteOrProcessFileForRequest(resolved, requestText, requestedOutputs, workingDirectory)) return false;
     return true;
   });
 }

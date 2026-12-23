@@ -581,7 +581,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
         {showFallbackFailureRecovery && (
           <div
             data-testid="turn-failure-recovery-card"
-            className="rounded-lg border border-border-muted bg-surface-subtle px-3 py-2.5 text-xs"
+            className="rounded-lg border border-border-muted bg-surface-subtle p-3 text-xs"
           >
             <div className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-badge-warning" />

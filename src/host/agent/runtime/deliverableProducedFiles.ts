@@ -31,6 +31,8 @@ import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { createLogger } from '../../services/infra/logger';
 
 const logger = createLogger('DeliverableDiskCheck');
+/** Linux ext4/overlayfs coarse timer tick tolerance (< 190ms pre-request guard, >= 4-20ms kernel jiffy). */
+const FS_MTIME_COARSE_TOLERANCE_MS = 50;
 
 interface ProducedFileInput {
   messages: readonly Message[];
@@ -87,8 +89,8 @@ function collectCommandProducedPaths(input: ProducedFileInput): string[] {
         cwd: commandWorkingDirectory(result, input.workingDirectory),
         sinceMs,
       })) {
-        // 严格要求命令输出中命中的盘上文件 mtime >= sinceMs，禁止 ls 等只读命令靠时钟容差把请求前已存在的旧文件带过
-        if (sinceMs > 0 && file.mtimeMs < sinceMs) continue;
+        // 严格要求命令输出中命中的盘上文件 mtime 落在请求之后（仅容忍 Linux 粗粒度 FS tick），禁止 ls 把请求前旧文件带过
+        if (sinceMs > 0 && file.mtimeMs < sinceMs - FS_MTIME_COARSE_TOLERANCE_MS) continue;
         if (!paths.includes(file.path)) paths.push(file.path);
       }
     }
@@ -118,8 +120,8 @@ function collectReplyProducedPaths(input: ProducedFileInput & { finalText: strin
     forReplyArtifacts,
   })
     // A reply can mention input or pre-existing files. Never apply command-level
-    // clock tolerance to verbal mentions in the reply — require strict mtime >= sinceMs.
-    .filter((file) => file.mtimeMs >= sinceMs)
+    // clock tolerance to verbal mentions in the reply — allow only coarse FS tick jitter.
+    .filter((file) => file.mtimeMs >= sinceMs - FS_MTIME_COARSE_TOLERANCE_MS)
     .map((file) => file.path);
 }
 
@@ -175,16 +177,13 @@ export async function collectReplyFileArtifacts(input: ProducedFileInput & {
   const paths = collectReplyProducedPaths(input, true).filter((filePath) => !carried.has(filePath.normalize('NFC')));
   if (paths.length === 0) return undefined;
   const userRequest = latestRealUserRequestText(input.messages);
-  const artifacts = await Promise.all(paths.map((filePath) => createFileArtifact(
-    filePath,
-    'assistant',
-    undefined,
-    {
-      role: isSubstituteOrProcessFileForRequest(filePath, userRequest, input.requestedOutputs)
-        ? 'material'
-        : resolveWrittenFileArtifactRole(filePath),
-    },
-  ).catch(() => undefined)));
+  const artifacts = await Promise.all(paths.map(async (filePath) => {
+    const artifact = await createFileArtifact(filePath, 'assistant', undefined, { role: resolveWrittenFileArtifactRole(filePath) }).catch(() => undefined);
+    if (!artifact) return undefined;
+    return isSubstituteOrProcessFileForRequest(filePath, userRequest, input.requestedOutputs, input.workingDirectory)
+      ? { ...artifact, role: 'material' as const }
+      : artifact;
+  }));
   return artifacts.filter((artifact): artifact is ToolArtifact => artifact !== undefined);
 }
 
@@ -204,7 +203,7 @@ export function namedRequestedFileWrittenThisTurn(text: string, workingDirectory
     if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) continue;
     try {
       const info = statSync(candidate);
-      if (info.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt) return true;
+      if (info.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt - FS_MTIME_COARSE_TOLERANCE_MS) return true;
     } catch {
       // 点名的文件还不在盘上。
     }
@@ -347,7 +346,7 @@ export function verifyRequestedWrites(
       // Unknown run-start evidence cannot distinguish a new output from an old file.
       if (start.state === 'unknown') continue;
       const info = statSync(path, { throwIfNoEntry: false });
-      if (!info?.isFile() || !info.size || info.mtimeMs < since || !realpathSync(path).startsWith(workspace)) continue;
+      if (!info?.isFile() || !info.size || info.mtimeMs < since - FS_MTIME_COARSE_TOLERANCE_MS || !realpathSync(path).startsWith(workspace)) continue;
       startStates.set(path, start.state);
       startSources.set(path, start.source);
       candidates.set(path, { path, sizeBytes: info.size });

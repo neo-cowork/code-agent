@@ -24,6 +24,7 @@ import { resolveHostReasonCopy } from '../../utils/hostReasonPresentation';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
 import { isDangerousRequestShape, isSafeDefaultDeny } from './permissionPresentation';
 import { describeApproval } from './describeApproval';
+import { describeSessionTaskApproval } from './sessionTaskApprovalPresentation';
 import { excelApprovalFilePath } from './excelApprovalPresentation';
 import { selfWakeDetailRows } from './selfWakeApprovalPresentation';
 import { localConnectorDetailRows } from './localConnectorApprovalPresentation';
@@ -346,8 +347,8 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         <DetailItem key={`${index}-${row.label}`} label={row.label} value={row.value} />
       ))}
 
-      {/* 会话任务清单卡：将 taskId 与 in_progress/pending 等状态翻译为人话行（NEO-071） */}
-      {kind === 'session_task' && sessionTaskDetailRows(request, t, {
+      {/* 会话任务清单卡：将 taskId 与 in_progress/pending 等状态翻译为人话行（NEO-071），仅作 fallback 避免与 sessionTaskApprovalPresentation 重复 */}
+      {kind === 'session_task' && !describeSessionTaskApproval(request, language) && sessionTaskDetailRows(request, t, {
         todos: useSessionStore.getState?.()?.todos,
         sessionTasks: useSessionStore.getState?.()?.sessionTasks,
       }).map((row, index) => (
