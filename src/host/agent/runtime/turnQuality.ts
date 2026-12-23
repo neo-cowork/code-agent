@@ -32,10 +32,35 @@ function previewText(value: string | undefined): string | undefined {
     : text;
 }
 
+const AGENT_INSTRUCTION_FILE_HEADER_RE = /^#\s+((?:.+[/\\])?(?:\.?agents|\.?claude)\.md)\s*$/i;
+
+function extractLoadedInstructionFiles(messages: ReadonlyArray<{ role: string; content?: string }>): string[] | undefined {
+  const files: string[] = [];
+  const seen = new Set<string>();
+  const blockRe = /<agents-instructions>([\s\S]*?)<\/agents-instructions>/g;
+  for (const message of messages) {
+    if (message.role !== 'system' || typeof message.content !== 'string') continue;
+    blockRe.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = blockRe.exec(message.content)) !== null) {
+      for (const line of match[1].split('\n')) {
+        const headerMatch = AGENT_INSTRUCTION_FILE_HEADER_RE.exec(line.trim());
+        const filePath = headerMatch?.[1]?.trim();
+        if (filePath && !seen.has(filePath)) {
+          seen.add(filePath);
+          files.push(filePath);
+        }
+      }
+    }
+  }
+  return files.length > 0 ? files : undefined;
+}
+
 function ensureTurnMemory(ctx: RuntimeContext): TurnQualityMemorySummary {
   if (!ctx.turnQualityState.memory) {
     ctx.turnQualityState.memory = {
       mode: ctx.memoryMode ?? 'auto',
+      ...(ctx.projectMemoryPolicy ? { policy: ctx.projectMemoryPolicy } : {}),
       blocks: [],
       suppressedEntryIds: ctx.suppressedMemoryEntryIds?.length
         ? [...ctx.suppressedMemoryEntryIds]
@@ -64,6 +89,7 @@ function mapPackedMemoryItem(item: PackedMemoryItem) {
 export function recordTurnMemoryDisabled(ctx: RuntimeContext, offReason: string): void {
   ctx.turnQualityState.memory = {
     mode: 'off',
+    ...(ctx.projectMemoryPolicy ? { policy: ctx.projectMemoryPolicy } : {}),
     blocks: [],
     suppressedEntryIds: ctx.suppressedMemoryEntryIds?.length
       ? [...ctx.suppressedMemoryEntryIds]
@@ -78,6 +104,7 @@ export function recordTurnMemoryBlock(
 ): void {
   const memory = ensureTurnMemory(ctx);
   memory.mode = ctx.memoryMode ?? memory.mode;
+  if (ctx.projectMemoryPolicy) memory.policy = ctx.projectMemoryPolicy;
   memory.suppressedEntryIds = ctx.suppressedMemoryEntryIds?.length
     ? [...ctx.suppressedMemoryEntryIds]
     : undefined;
@@ -266,6 +293,7 @@ export function buildTurnQualitySummary(
     ...(ctx.stats.pendingRuntimeDiagnostics || []),
   ]);
   const toolsUsed = uniqueStrings(ctx.turn.toolsUsedInTurn || []);
+  const instructionFiles = extractLoadedInstructionFiles(ctx.messages ?? []);
   const decision = ctx.stats.turnModelDecision;
   const score = buildScoreBreakdown({
     memory,
@@ -303,6 +331,7 @@ export function buildTurnQualitySummary(
       activeSkillName: ctx.turn.activeSkillInvocation?.skillName,
       toolsUsed,
     },
+    ...(instructionFiles ? { instructionFiles } : {}),
     score,
     agentScorecard: {
       agentId: ctx.agentId,

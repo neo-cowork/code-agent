@@ -134,6 +134,15 @@ export function useSessionMembers(sessionId: string | null): MemberPill[] {
       const name = agent.name || roleId;
       const profession = professionOf(roleId);
       const shown = localizeRole(roleId, { name, profession });
+      const liveAgent = liveAgentById.get(agent.id);
+      const mergedAgent: SwarmAgentState = liveAgent && (liveAgent.worktreePath || liveAgent.worktreeBranch || liveAgent.parentWorktreePath)
+        ? {
+            ...agent,
+            worktreePath: agent.worktreePath ?? liveAgent.worktreePath,
+            worktreeBranch: agent.worktreeBranch ?? liveAgent.worktreeBranch,
+            parentWorktreePath: agent.parentWorktreePath ?? liveAgent.parentWorktreePath,
+          }
+        : agent;
       return {
         key: agent.id,
         roleId,
@@ -145,8 +154,8 @@ export function useSessionMembers(sessionId: string | null): MemberPill[] {
         status: pillStatusOf(agent.status),
         isLead: roleId === teamLeadRoleId,
         filesChanged: agent.filesChanged,
-        lastActivityAt: memberProgressAnchor(agent, liveAgentById.get(agent.id)),
-        agent,
+        lastActivityAt: memberProgressAnchor(agent, liveAgent),
+        agent: mergedAgent,
         record: records?.[index],
       } satisfies MemberPill;
     });

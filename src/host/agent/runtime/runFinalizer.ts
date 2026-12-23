@@ -230,6 +230,7 @@ export class RunFinalizer {
    */
   protected persistSessionEndMemory(): void {
     if (this.ctx.persistLongTermMemory === false) return;
+    if (this.ctx.projectMemoryPolicy === 'space_only') return;
     const stats = recordSessionEnd(
       this.ctx.messages.length,
       this.ctx.modelConfig.model,
@@ -941,6 +942,7 @@ export class RunFinalizer {
    */
   private async extractAndSaveConversationSummary(): Promise<void> {
     if (this.ctx.persistLongTermMemory === false) return;
+    if (this.ctx.projectMemoryPolicy === 'space_only') return;
     // Persistent roles own their MEMORY.md lifecycle. Do not mirror role traffic into
     // the ordinary global/project recent-conversations ledger.
     if (this.ctx.persistentRoleId) return;
