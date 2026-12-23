@@ -137,6 +137,7 @@ import { useBundledCapabilityStore } from '../../../../stores/bundledCapabilityS
 import { ReadOnlySessionNotice } from './ReadOnlySessionNotice';
 import { ImportedSessionNotice } from './ImportedSessionNotice';
 import { useImportedSessionNotice } from '../../../../hooks/useImportedSessionResume';
+import { useSendDoubleClickGuard } from './useSendDoubleClickGuard';
 import { useComposerAppEvents } from './useComposerAppEvents';
 import {
   deriveCronRunStatusLine,
@@ -335,6 +336,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   sessionless = false,
   scopeProjectId = null,
 }, ref) => {
+  const guardSendDoubleClick = useSendDoubleClickGuard();
   const { t, language } = useI18n();
   const [value, setValue] = useState(() => readComposerRoundtripText(
     sessionless ? null : useSessionStore.getState().currentSessionId,
@@ -1800,7 +1802,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
               <ModelSlot currentModel={modelConfig.model} />
             </div>
 
-            <div className="ml-auto flex shrink-0 items-center gap-1">
+            <div className="ml-auto flex shrink-0 items-center gap-1" onClickCapture={guardSendDoubleClick}>
               <DraftingStopButton
                 isProcessing={isProcessing}
                 hasStoppableBackgroundWork={hasStoppableBackgroundWork}
