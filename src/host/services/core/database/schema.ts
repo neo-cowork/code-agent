@@ -1,5 +1,4 @@
  
-import { applyExpertHomesSchema } from './schemaExpertHomes';
 import type BetterSqlite3 from 'better-sqlite3';
 import { applyTelemetrySchema } from './schemaTelemetry';
 import { applyAnnotationsSchema } from './schemaAnnotations';
@@ -1367,7 +1366,6 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
   // 表 + triggers 的 DDL 在 src/shared/transcriptFts.sql.ts（与 CLI / 单测共用）
   applyTranscriptFtsSchema(db);
   applyCompanionSchema(db);
-  applyExpertHomesSchema(db);
 
   // Turn Snapshots — 调试快照（与 CLIDatabaseService 共用同一张表）
   db.exec(`
