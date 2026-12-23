@@ -57,8 +57,8 @@ describe('mailbox reply wait registration after a stop', () => {
     expect(register).not.toHaveBeenCalled();
   });
 
-  it('keeps the wait when another step parked the run until the environment recovers', async () => {
-    envBlockedNotes.set(runId, { class: 'offline', target: 'network', toolCallId: 'other' });
+  it('keeps the wait when another step parked the run until Calendar access is granted', async () => {
+    envBlockedNotes.set(runId, { class: 'perm_calendars', target: 'calendar', toolCallId: 'other' });
     await settleSend((control) => control.markCancelled());
     clearEnvBlockedNote(runId);
     expect(register).toHaveBeenCalledTimes(1);
