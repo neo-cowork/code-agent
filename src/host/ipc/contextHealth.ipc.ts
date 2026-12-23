@@ -35,7 +35,8 @@ import { getSessionSkillService } from '../services/skills/sessionSkillService';
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from '../../shared/constants';
 import { storedTriggerTokens } from '../context/triggerTokens';
 import type { ContextHealthState } from '../../shared/contract/contextHealth';
-import type { Message } from '../../shared/contract';
+import { parseGoalNoticeMessageId, type Message } from '../../shared/contract';
+import { isGoalNoticeMessage } from '../../shared/contract/message';
 import type { ModelConfig } from '../../shared/contract/model';
 import type { AppSettings } from '../../shared/contract/settings';
 
@@ -299,37 +300,36 @@ function resolveCompactAnchorMessageId(
   return messages[anchorIndex]?.id ?? null;
 }
 
-/** A goal card only draws something on screen: it stays in storage and never reaches a model. */
-function isGoalNoticeRow(message: Message): boolean {
-  return Boolean(message.metadata?.goalNotice);
-}
-
 /**
- * Put the stored goal cards back among the rows a manual compaction kept. Both cards belong to
- * the turn their goal opened: the start card sits right above that request and the receipt after
- * the last kept reply of the same turn. A card whose whole turn was compacted away goes with it.
+ * Put the stored goal cards back among the rows a manual compaction kept. A card is tied to its
+ * request by id (`goal-start:<request id>` / `goal-end:<request id>`), so it does not matter
+ * whether the stored row sits before or after that request: the start card goes right above it
+ * and the receipt after the last kept reply of the same turn. A card whose whole turn was
+ * compacted away goes with it.
  */
 function restoreGoalNoticeCards(retained: Message[], stored: Message[]): Message[] {
   const restored = [...retained];
+  const storedIndexById = new Map(stored.map((row, index) => [row.id, index]));
   const isTurnOpener = (message: Message) => message.role === 'user' && !message.isMeta;
-  const keptIndex = (row: Message | undefined) => (row ? restored.findIndex((message) => message.id === row.id) : -1);
-  stored.forEach((row, index) => {
-    if (!isGoalNoticeRow(row)) return;
-    const isStart = row.metadata?.goalNotice?.kind === 'start';
-    const ownerIndex = isStart
-      ? stored.findIndex((candidate, at) => at > index && isTurnOpener(candidate))
-      : stored.findLastIndex((candidate, at) => at < index && isTurnOpener(candidate));
-    const opener = stored[ownerIndex];
-    let after = keptIndex(opener);
-    if (isStart) {
-      if (after >= 0) restored.splice(after, 0, row);
+  const keptIndex = (id: string) => restored.findIndex((message) => message.id === id);
+  stored.forEach((row) => {
+    const card = isGoalNoticeMessage(row) ? parseGoalNoticeMessageId(row.id) : null;
+    if (!card) return;
+    const openerIndex = storedIndexById.get(card.openingMessageId);
+    const openerAt = keptIndex(card.openingMessageId);
+    if (openerIndex === undefined || openerAt < 0) return;
+    if (card.kind === 'start') {
+      restored.splice(openerAt, 0, row);
       return;
     }
-    for (let before = index - 1; before > ownerIndex; before--) {
-      const kept = keptIndex(stored[before]);
+    const turnEnd = stored.findIndex((candidate, at) => at > openerIndex && isTurnOpener(candidate));
+    let after = openerAt;
+    for (let at = (turnEnd < 0 ? stored.length : turnEnd) - 1; at > openerIndex; at -= 1) {
+      if (isGoalNoticeMessage(stored[at])) continue;
+      const kept = keptIndex(stored[at].id);
       if (kept >= 0) { after = kept; break; }
     }
-    if (after >= 0) restored.splice(after + 1, 0, row);
+    restored.splice(after + 1, 0, row);
   });
   return restored;
 }
@@ -545,7 +545,7 @@ async function compactSessionOnce(
 
   // Goal cards are display-only rows: the summarizer and the live orchestrator never see them,
   // while the cards inside the retained window stay in storage for the UI.
-  const modelMessages = messages.filter((message) => !isGoalNoticeRow(message));
+  const modelMessages = messages.filter((message) => !isGoalNoticeMessage(message));
   const compressionConfig = getPersistedCompressionConfig();
   applyCompressionConfig(compressionConfig);
   const anchorMessageId = resolveCompactAnchorMessageId(

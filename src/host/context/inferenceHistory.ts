@@ -1,4 +1,5 @@
 import type { Message } from '../../shared/contract';
+import { isGoalNoticeMessage } from '../../shared/contract/message';
 
 type HistoryRow = Pick<Message, 'id' | 'role' | 'compaction' | 'visibility' | 'isMeta' | 'metadata'>;
 type Compaction = NonNullable<Message['compaction']>;
@@ -8,7 +9,7 @@ type Compaction = NonNullable<Message['compaction']>;
  * row that only draws something on screen: a goal card stays in storage for the UI.
  */
 export function isInferenceHistoryMessage(message: HistoryRow): boolean {
-  return !message.isMeta && message.visibility !== 'rewound' && !message.metadata?.goalNotice;
+  return !message.isMeta && message.visibility !== 'rewound' && !isGoalNoticeMessage(message);
 }
 
 /** An active marker that names the rows it compacted; one without the list covers nothing. */

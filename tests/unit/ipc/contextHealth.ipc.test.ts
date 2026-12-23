@@ -137,7 +137,7 @@ import { DEFAULT_MODEL, getContextWindow } from '../../../src/shared/constants';
 import type { AgentApplicationService } from '../../../src/shared/contract/appService';
 import type { CompactResult } from '../../../src/shared/contract/contextHealth';
 import { GoalNoticeJournal } from '../../../src/host/agent/runtime/goalNoticeJournal';
-import { createHostReason, HostReasonCode, type AgentEvent, type Message } from '../../../src/shared/contract';
+import { createHostReason, HostReasonCode, parseGoalNoticeMessageId, type AgentEvent, type Message } from '../../../src/shared/contract';
 
 async function unsupportedAppServiceOperation(): Promise<never> {
   throw new Error('not implemented');
@@ -616,7 +616,12 @@ describe('resolveContextHealthForSession', () => {
   // N-FIX-GOAL-RECEIPT-NOT-PERSISTED：目标卡是只供展示的落库行。手动压缩交给摘要模型的消息、
   // 压缩后写回活跃 orchestrator 的消息都不带卡片；保留窗口里的卡片留在库里的原位，界面重载
   // 照常看得到；整轮被压掉的目标，卡片随那一轮一起走。
-  it('手动压缩：摘要输入与活跃 orchestrator 都拿不到目标卡，保留窗口里的卡片仍在库里的原位', async () => {
+  // 行的先后有两种：冷库按时间戳读（开始卡在开启话上方），会话还驻留在缓存里时按写入先后给
+  // （开启话先落库、开始卡紧随其后）。卡片按 id 认领它所属的那一轮，两种先后回到同一批位置。
+  it.each([
+    ['冷库按时间戳', (rows: Message[]) => [...rows].sort((left, right) => left.timestamp - right.timestamp)],
+    ['会话缓存按写入先后', (rows: Message[]) => rows],
+  ] as const)('手动压缩：摘要输入与活跃 orchestrator 都拿不到目标卡，保留窗口里的卡片仍在库里的原位（%s）', async (_label, order) => {
     const sessionId = 'session-compact-goal-cards';
     const base: Message[] = Array.from({ length: 16 }, (_, index) => ({
       id: `m${index + 1}`,
@@ -631,7 +636,16 @@ describe('resolveContextHealthForSession', () => {
       placed.push({ ...start, timestamp: openingNumber * 10 - 1 });
       placed.push({ ...receipt, timestamp: (openingNumber + 1) * 10 + 1 });
     }
-    const messages = [...base, ...placed].sort((left, right) => left.timestamp - right.timestamp);
+    // 写入先后：开启话落库后才开始跑、才写开始卡；回执在那一轮的回答之后。
+    const byArrival = base.flatMap((row) => {
+      const number = Number(row.id.slice(1));
+      const [owner, kind] = number % 2 === 1 ? [row.id, 'start'] : [`m${number - 1}`, 'end'];
+      return [row, ...placed.filter((card) => {
+        const parsed = parseGoalNoticeMessageId(card.id);
+        return parsed?.openingMessageId === owner && parsed.kind === kind;
+      })];
+    });
+    const messages = order(byArrival);
     const appService = makeAppService(sessionId, messages, DEFAULT_MODEL);
 
     const taskManager = initTaskManager();
