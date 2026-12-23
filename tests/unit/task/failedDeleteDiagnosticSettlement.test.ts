@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
@@ -287,6 +287,35 @@ describe('a TaskManager run whose delete program reported a failure', () => {
       return;
     }
     expect(existsSync(cacheDir)).toBe(true);
+    expect(task).toMatchObject({ status: 'failed', leftoverPaths: [] });
+    expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE, leftoverPaths: [] });
+  });
+
+  it.each([false, true])('delegated task: a real Node rmdir in a folder set by a variable settles child and parent by that folder, removed later=%s', async (removed) => {
+    // Node really tried sub/old-report-cache-dir; the workspace folder of that name is unrelated.
+    const target = join(workspace, 'sub', 'old-report-cache-dir');
+    await mkdir(target, { recursive: true });
+    await writeFile(join(target, 'report.csv'), 'old\n');
+    const parentRunId = registry.start({ sessionId, workspace }).context.runId;
+    expect(await background.moveToBackground(sessionId)).toBe(true);
+    const { task } = await runDelegated(
+      `node -e "const dir = 'sub'; process.chdir(dir); require('fs').rmdirSync('old-report-cache-dir')"; echo "exit=$?"`,
+      async () => {
+        await rm(removed ? target : cacheDir, { recursive: true });
+        return removed ? deleted : notDeleted;
+      },
+      parentRunId,
+    );
+    await closeBackgroundRunAtTerminal(sessionId, 'agent_complete', new Map(), parentRunId);
+    registry.unregister(parentRunId);
+    expectProgramReportedFailure(/ENOTEMPTY: directory not empty, rmdir 'old-report-cache-dir'/, true);
+    expect([existsSync(cacheDir), existsSync(target)]).toEqual([removed, !removed]);
+    const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
+    if (removed) {
+      expect(task).toMatchObject({ status: 'completed' });
+      expect(row?.status).toBe('completed');
+      return;
+    }
     expect(task).toMatchObject({ status: 'failed', leftoverPaths: [] });
     expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE, leftoverPaths: [] });
   });
@@ -779,6 +808,7 @@ describe('a web run moved to background whose delete program reported a failure'
     ['a ternary', `process.env.CLEAN_SUB ? process.chdir('sub') : 0; ${nodeDelete}`],
     ['a try block', `try { process.chdir('sub') } catch {} ${nodeDelete}`],
     ['a function that may not be called', `const enter = () => process.chdir('sub'); ${nodeDelete}`],
+    ['a function that discards its value', `const enter = () => void process.chdir('sub'); ${nodeDelete}`],
     ['both branches of an if', `if (process.env.CLEAN_SUB) process.chdir('sub'); else process.chdir('nested'); ${nodeDelete}`],
   ];
   it.each(uncertainNodeScripts)('self-report not deleted: a Node chdir behind %s never offers a namesake for retry', async (_shape, script) => {
@@ -853,6 +883,122 @@ describe('a web run moved to background whose delete program reported a failure'
     expect(existsSync(target)).toBe(false);
     expect(existsSync(cache)).toBe(true);
     expectCompleted(row);
+  });
+
+  async function expectUnnamedIncomplete(row: Awaited<ReturnType<typeof runWeb>>): Promise<void> {
+    expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE });
+    expect(row?.leftoverPaths ?? []).toEqual([]);
+    expect(deleteIncompleteRetryTargets(row?.leftoverPaths, workspace)).toBeUndefined();
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+  }
+
+  it.each([
+    ...computedFolders,
+    ['a declared Node path', nodeScript(`const path = require('path'); const dir = path.resolve('archive'); process.chdir(dir); ${nodeDelete}`), nodeFailure],
+    ['a shell variable', 'DIR=archive; cd "$DIR" && unlink cache.json', failedCommand('unlink: cache.json: Permission denied')],
+  ] as const)('self-report not deleted: only the workspace namesake of a delete in a folder set by %s disappears', async (_shape, command, result) => {
+    const target = join(workspace, 'archive', 'cache.json');
+    await mkdir(join(workspace, 'archive'));
+    await writeFile(target, 'old');
+    const row = await runWeb(command, result, () => rm(cache), '没删掉，文件还在原处。');
+    expect(existsSync(cache)).toBe(false);
+    expect(existsSync(target)).toBe(true);
+    await expectUnnamedIncomplete(row);
+  });
+
+  it.each([
+    ['a declared Node path', nodeScript(`const path = require('path'); const dir = path.resolve('archive'); process.chdir(dir); ${nodeDelete}`), nodeFailure],
+    ['a shell variable', 'DIR=archive; cd "$DIR" && unlink cache.json', failedCommand('unlink: cache.json: Permission denied')],
+  ] as const)('stays completed when the refused file in a folder set by %s is removed later', async (_shape, command, result) => {
+    const target = join(workspace, 'archive', 'cache.json');
+    await mkdir(join(workspace, 'archive'));
+    await writeFile(target, 'old');
+    const row = await runWeb(command, result, () => rm(target));
+    expect(existsSync(cache)).toBe(true);
+    expectCompleted(row);
+  });
+
+  // The condition held: the refused file is sub/cache.json, and its read-only folder is the proof left on disk.
+  it.each([
+    ['Python', `python3 -c "${conditional}"`, pythonFailure],
+    ['Node', nodeScript(uncertainNodeScripts[0][1]), nodeFailure],
+  ].flatMap(([runtime, command, result]) => [false, true].map((recovered) => [runtime, recovered, command, result] as const)))(
+    'a conditional %s chdir settles by the file whose folder refuses deletes, that file removed later=%s', async (_runtime, recovered, command, result) => {
+      const folder = join(workspace, 'sub');
+      const target = join(folder, 'cache.json');
+      await mkdir(folder);
+      await writeFile(target, 'old');
+      await writeFile(join(workspace, 'marker'), '');
+      await chmod(folder, 0o555);
+      try {
+        const row = await runWeb(command as string, result as typeof nodeFailure, async () => {
+          if (!recovered) return rm(cache);
+          await chmod(folder, 0o755);
+          await rm(target);
+        });
+        expect([existsSync(cache), existsSync(target)]).toEqual(recovered ? [true, false] : [false, true]);
+        if (recovered) expectCompleted(row);
+        else await expectUnnamedIncomplete(row);
+      } finally {
+        await chmod(folder, 0o755);
+      }
+    });
+
+  // Only `&&` proves that the opening cd worked; after `;`, a new line or `||` the delete runs either way.
+  const looseCds = [
+    ['a semicolon', 'cd reports; unlink cache.json'],
+    ['a new line', 'cd reports\nunlink cache.json'],
+    ['a list of its own', 'cd reports && true; unlink cache.json'],
+    ['a fallback', 'cd reports || true; unlink cache.json'],
+    ['an alternative', 'cd reports && false || unlink cache.json'],
+  ];
+  const unlinkRefused = 'unlink: cache.json: Operation not permitted';
+  const refusedCd = failedCommand(`bash: line 1: cd: reports: Operation not permitted\n${unlinkRefused}`);
+  const cdOutcomes = looseCds.flatMap(([shape, command]) => [true, false].flatMap((moved) =>
+    (['none', 'refused file', 'namesake'] as const).map((removed) => [shape, moved, removed, command] as const)));
+  it.each(cdOutcomes)('a delete after a cd and %s never names a file, cd worked=%s, removed later=%s', async (_shape, moved, removed, command) => {
+    const inReports = join(workspace, 'reports', 'cache.json');
+    await mkdir(join(workspace, 'reports'));
+    await writeFile(inReports, 'old');
+    const [refused, namesake] = moved ? [inReports, cache] : [cache, inReports];
+    const gone = { none: undefined, 'refused file': refused, namesake }[removed];
+    const row = await runWeb(command, moved ? failedCommand(unlinkRefused) : refusedCd, gone ? () => rm(gone) : undefined);
+    if (removed === 'refused file') expectCompleted(row);
+    else await expectUnnamedIncomplete(row);
+  });
+
+  it.each([
+    ['repeats the delete outside the chain', 'cd reports && unlink cache.json; unlink cache.json', refusedCd],
+    ['hides why the cd failed', 'cd reports 2>/dev/null; unlink cache.json', failedCommand(unlinkRefused)],
+    ['moves behind a condition', 'test -d reports && cd reports; unlink cache.json', failedCommand(unlinkRefused)],
+  ])('a command that %s fails without naming either file', async (_shape, command, result) => {
+    await mkdir(join(workspace, 'reports'));
+    await writeFile(join(workspace, 'reports', 'cache.json'), 'keep');
+    await expectUnnamedIncomplete(await runWeb(command, result));
+  });
+
+  it.each([
+    ['a loop', 'cd reports && for f in cache.json; do unlink "$f"; done; echo "exit=$?"'],
+    ['a group', 'cd reports && { ls; unlink cache.json; }'],
+    ['a longer chain', 'cd reports && ls && unlink cache.json; echo "exit=$?"'],
+    ['a nested shell', "cd reports && bash -c 'ls; unlink cache.json'; echo done"],
+  ])('a delete that only runs once the cd worked still names its file inside %s', async (_shape, command) => {
+    const target = join(workspace, 'reports', 'cache.json');
+    await mkdir(join(workspace, 'reports'));
+    await writeFile(target, 'old');
+    await expectIncomplete(await runWeb(command, maskedCommand('exit=1', unlinkRefused)), target);
+  });
+
+  it.each([
+    ['a loose cd', 'cd sub; rm cache; rm -rf cache', 'rm: cache: is a directory', 'cache'],
+    ['a conditional script', `python3 -c "${conditional.replace('unlink', 'rmdir').replace('cache.json', 'cache')}" || rm -rf cache`,
+      "OSError: [Errno 39] Directory not empty: 'cache'", 'sub/cache'],
+  ])('stays completed when the same command finished the delete after %s and the other folder has that name', async (_shape, command, line, kept) => {
+    await mkdir(join(workspace, kept), { recursive: true });
+    await writeFile(join(workspace, kept, 'keep.csv'), 'keep');
+    expectCompleted(await runWeb(command, maskedCommand('', line)));
+    expect(existsSync(join(workspace, kept, 'keep.csv'))).toBe(true);
   });
 
   it.each([

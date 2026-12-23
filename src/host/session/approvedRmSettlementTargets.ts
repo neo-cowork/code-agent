@@ -7,9 +7,9 @@ const logger = createLogger('ApprovedRmSettlementTargets');
 
 /** A reported delete failure whose file cannot be named; it only keeps the run from settling as completed. */
 export interface UncertainDelete {
-  /** Every file that could be the failed one: any of them disappearing later settles the failure. */
+  /** Every file that could be the failed one, narrowed by what is known: one of them disappearing later settles the failure. */
   files: string[];
-  /** Set when the folder may be one the command never names: that same command, succeeding later, also settles it. */
+  /** Set when the folder was computed, so `files` is a guess: only all of them disappearing, or this same command succeeding later, settles it. */
   unlocated?: string;
 }
 
@@ -131,7 +131,8 @@ export function takeApprovedRmLeftovers(
     }
   };
   const leftovers = check ? [...candidates].filter(remains) : [];
-  const unresolvedDelete = check && targets.uncertain?.some((group) => group.files.every(remains));
+  const unresolvedDelete = check && targets.uncertain?.some(({ files, unlocated }) =>
+    (unlocated ? files.length === 0 || files.some(remains) : files.every(remains)));
   logger.info('Approved rm settlement targets consumed', { sessionId, runId, entry, checked: check, leftoverCount: leftovers.length });
   const deletePrivacyFolder = leftovers.slice(0, BACKGROUND_TASK_MAX_LEFTOVER_PATHS)
     .map((path) => targets.privacyBlockedFiles?.get(path)).find((folder) => folder !== undefined);
