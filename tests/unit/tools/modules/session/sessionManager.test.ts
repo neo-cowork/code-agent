@@ -430,6 +430,11 @@ describe('SessionManager dispatch', () => {
         id: 'goal-end:m1', role: 'system', content: '', timestamp: 3,
         metadata: { goalNotice: { kind: 'met', goal: '把项目周报整理成三条要点', turns: 2, tokensUsed: 10, durationMs: 5 } },
       },
+      // 上一版（#5320）写在正文里的回执。
+      {
+        id: 'goal-receipt:run-old', role: 'system', isMeta: true, timestamp: 2,
+        content: JSON.stringify({ __goalNotice: { kind: 'met', goal: '把项目周报整理成三条要点', turns: 1, verificationCard: { status: 'not_run' } } }),
+      },
     ];
     mocks.sessionManager.getSession.mockResolvedValue(session);
     mocks.sessionManager.getMessages.mockResolvedValue(messages);
@@ -442,7 +447,7 @@ describe('SessionManager dispatch', () => {
       expect(result.output).toContain('Total messages: 2.');
       expect(result.output).toContain('[1] user');
       expect(result.output).toContain('[2] assistant');
-      expect(result.output).not.toMatch(/goal-(?:start|end)|\bsystem\b/);
+      expect(result.output).not.toMatch(/goal-(?:start|end|receipt)|__goalNotice|\bsystem\b/);
       expect(result.meta).toMatchObject({ action: 'read', totalMessages: 2, selection: { positions: [1, 2] } });
     }
   });

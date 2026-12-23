@@ -8,6 +8,7 @@ import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { languages } from '../../../src/renderer/i18n';
 import { HostReasonCode } from '../../../src/shared/contract';
 import type { GoalNoticeMetadata } from '../../../src/shared/contract/message';
+import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 
 describe('GoalNoticeMessage', () => {
   const originalLanguage = useAppStore.getState().language;
@@ -16,7 +17,10 @@ describe('GoalNoticeMessage', () => {
     useAppStore.setState({ language: originalLanguage });
   });
 
-  /** A receipt as the host stores it: the card data sits in metadata and the row's own text stays empty. */
+  /** A receipt as the previous build stored it: the card data sits in the row's own text, with counters, an English summary and evidence ids. */
+  const historical = '{"__goalNotice":{"kind":"met","goal":"Weekly report","turns":2,"tokensUsed":1234,"verificationCard":{"status":"not_run","summary":"No verification command was executed.","counts":{"passed":0,"failed":0,"notRun":1,"total":1},"requiredStatus":"not_run","commands":[],"evidenceRefIds":["evidence_568c5052"],"skippedChecks":[]}}}';
+
+  /** An older payload that still carries the whole card. The host now stores only the status. */
   const unchecked: GoalNoticeMetadata = {
     kind: 'met',
     goal: 'Weekly report',
@@ -49,6 +53,23 @@ describe('GoalNoticeMessage', () => {
       expect(new Set([copy.checkPassed, copy.checkFailed, copy.checkNotRun]).size).toBe(3);
       expect(unchecked.verificationCard?.evidenceRefIds).toEqual(['evidence_568c5052']);
       expect(receipt(unchecked, copy.checkNotRun).querySelector('.lucide-shield')).toBeTruthy();
+    });
+
+    it('shows a receipt stored by the previous build (card data in the row text) the same way, and only once', () => {
+      // 上一版把回执写在正文里（isMeta 的 system 行）。同一行被送达两次、连同一段正文的用户行，只投一张卡。
+      const row = { id: 'goal-receipt:run-1', role: 'system', isMeta: true, content: historical, timestamp: 123 } as const;
+      const { turns } = projectTurns(
+        [row, row, { ...row, id: 'user-row', role: 'user', isMeta: false }],
+        'reopened-session',
+        false,
+      );
+      const notices = turns.flatMap(({ nodes }) => nodes).filter(({ subtype }) => subtype === 'goal_notice');
+      expect(notices).toHaveLength(1);
+      expect(notices[0].id).toBe('goal-receipt:run-1');
+      expect(notices[0].metadata?.goalNotice).toMatchObject({
+        kind: 'met', goal: 'Weekly report', turns: 2, tokensUsed: 1234, verificationCard: { status: 'not_run' },
+      });
+      expect(receipt(notices[0].metadata!.goalNotice as GoalNoticeMetadata, copy.checkNotRun).querySelector('.lucide-shield')).toBeTruthy();
     });
 
     it('hides the failed command in both the summary and the degradation reason', () => {
@@ -99,6 +120,11 @@ describe('GoalNoticeMessage', () => {
         verificationCard: { status } as GoalNoticeMetadata['verificationCard'],
       }, copy.checkNotRun);
       expect(card.textContent).toContain('Missing dates');
+    });
+
+    it('shows unchecked for an older receipt without a verification card', () => {
+      const card = receipt({ kind: 'met', goal: 'Weekly report' }, copy.checkNotRun);
+      expect(card.querySelector('.lucide-shield-check')).toBeNull();
     });
 
     it('translates a stored abort reason and suggestion in the current language', () => {

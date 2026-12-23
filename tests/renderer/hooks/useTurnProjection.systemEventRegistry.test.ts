@@ -502,7 +502,7 @@ describe('目标开始卡与回执按登记表投影', () => {
     expect(nodeIds(live)).toEqual(nodeIds(reloaded));
   });
 
-  it('回执行排在结论前面时（降级放行：宿主先发回执、再让模型写收尾），回执钉在收尾上方，不钉到过程说明上方', () => {
+  it('回执这一行排在结论前面时（降级放行：宿主先发回执、再让模型写收尾），回执钉在收尾上方，不钉到过程说明上方', () => {
     const processNote = { id: 'a-process', role: 'assistant', content: '要点已经整理好，正在收尾。', timestamp: 2_500 } as Message;
     const closing = { id: 'a-final', role: 'assistant', content: '本次没有可用的校验命令，请你自己过一遍。', timestamp: 2_900 } as Message;
     // 会话缓存按写入先后、冷库按时间戳，这里都是「过程说明、回执、收尾」。
@@ -539,14 +539,32 @@ describe('目标开始卡与回执按登记表投影', () => {
     expect(nodes([...goalTurn(), receiptRow(), receiptRow()]).filter((node) => node.subtype === 'goal_notice')).toHaveLength(1);
   });
 
-  it('旧的内存形状（source=goal + JSON 正文）不再成卡，也不留兜底', () => {
+  it('上一版写在正文里的回执（isMeta 的 system 行）读成同一张卡：钉在结论上方，节点带着读出的卡片内容', () => {
+    const legacy = {
+      id: 'goal-receipt:run-1', role: 'system', isMeta: true, timestamp: 2_700,
+      content: JSON.stringify({ __goalNotice: { kind: 'met', goal: GOAL, turns: 2, verificationCard: { status: 'not_run' } } }),
+    } as Message;
+    expect(nodeIds([...goalTurn(), legacy])).toEqual([['u-goal', 'a2-tc-tc-1', 'goal-receipt:run-1', 'a3-text']]);
+    expect(nodes([...goalTurn(), legacy]).find((node) => node.id === 'goal-receipt:run-1')).toMatchObject({
+      type: 'system', subtype: 'goal_notice', content: '',
+      metadata: { goalNotice: { kind: 'met', goal: GOAL, turns: 2, verificationCard: { status: 'not_run' } } },
+    });
+  });
+
+  it('同一段 JSON 正文出现在用户行、或不是完成回执的形状时，不成卡也不留兜底', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      const legacy = {
-        id: 'goal-legacy', role: 'system', source: 'goal', timestamp: 2_700,
-        content: JSON.stringify({ __goalNotice: { kind: 'met', goal: GOAL, turns: 2 } }),
+      const pasted = {
+        id: 'user-paste', role: 'user', timestamp: 2_750,
+        content: JSON.stringify({ __goalNotice: { kind: 'met', goal: GOAL } }),
       } as Message;
-      expect(nodes([...goalTurn(), legacy]).some((node) => node.id === 'goal-legacy')).toBe(false);
+      const localOnly = {
+        id: 'goal-local', role: 'system', source: 'goal', timestamp: 2_700,
+        content: JSON.stringify({ __goalNotice: { kind: 'start', goal: GOAL } }),
+      } as Message;
+      const projected = nodes([...goalTurn(), pasted, localOnly]);
+      expect(projected.filter((node) => node.subtype === 'goal_notice')).toHaveLength(0);
+      expect(projected.some((node) => node.type === 'user' && node.content === pasted.content)).toBe(true);
       expect(spy).not.toHaveBeenCalled();
     } finally {
       spy.mockRestore();

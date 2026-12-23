@@ -8,7 +8,7 @@ import { isOfflineSendFailureCode } from '../utils/offlineSend';
 import { useMemo } from 'react';
 import { getLastConversationTurnIndex } from '../utils/conversationTurns';
 import type { Message, MessageMetadata } from '@shared/contract';
-import { parseGoalNoticeMessageId } from '@shared/contract/message';
+import { parseGoalNoticeMessageId, readLegacyGoalNotice } from '@shared/contract/message';
 import {
   findRegisteredSystemEvent,
   findUnregisteredSystemEventKeys,
@@ -450,7 +450,13 @@ export function projectTurns(
     // 语音派活指令虽然以 role:'user' 驱动执行引擎，但 historyVisibility:'meta' 会让它
     // 落库为 isMeta=true。它仍是任务卡的稳定锚点，必须进入下面既有 voiceDispatch 投影；
     // 其它 meta 消息继续保持隐藏，避免内部上下文泄到消息流。
-    // 其它 meta 消息继续保持隐藏，避免内部上下文泄到消息流。
+    // 上一版写在正文里的回执（isMeta 的 system 行）先读成 metadata，再走同一条投影；
+    // 其余 meta 消息继续保持隐藏，避免内部上下文泄到消息流。
+    const legacyGoalNotice = msg.role === 'system' && !msg.metadata?.goalNotice ? readLegacyGoalNotice(msg) : null;
+    if (legacyGoalNotice) {
+      projectRegisteredSystemEvent({ ...msg, content: '', metadata: { ...msg.metadata, goalNotice: legacyGoalNotice } });
+      continue;
+    }
     if (msg.isMeta && !msg.metadata?.voiceDispatch) continue;
     // Skip tool role messages (results shown in toolCalls)
     if (msg.role === 'tool') continue;

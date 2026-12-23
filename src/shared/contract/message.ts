@@ -371,9 +371,32 @@ export function goalNoticeMessageId(kind: 'start' | 'end', openingMessageId: str
   return `goal-${kind}:${openingMessageId}`;
 }
 
-/** 这一行是不是 /goal 卡片：只供界面展示——留在库里给界面读，不进模型历史、文本导出和会话读取。 */
-export function isGoalNoticeMessage(message: Pick<Message, 'metadata'>): boolean {
-  return Boolean(message.metadata?.goalNotice);
+/**
+ * 上一版写下的完成回执（#5320）：卡片放在正文里（带 `__goalNotice` 标记的 JSON），
+ * id 形如 `goal-receipt:<runId>`。只读不写；读出来与新行是同一个结构，之后走同一条路。
+ * 不是这种行返回 null。
+ */
+export function readLegacyGoalNotice(message: Pick<Message, 'role' | 'content'>): GoalNoticeMetadata | null {
+  if (message.role !== 'system' || typeof message.content !== 'string' || !message.content.includes('"__goalNotice"')) return null;
+  try {
+    const notice = (JSON.parse(message.content) as { __goalNotice?: Partial<GoalNoticeMetadata> } | null)?.__goalNotice;
+    return notice?.kind === 'met' && typeof notice.goal === 'string' ? (notice as GoalNoticeMetadata) : null;
+  } catch {
+    // 普通正文不需要是 JSON。
+    return null;
+  }
+}
+
+/**
+ * 这一行是不是 /goal 卡片：只供界面展示——留在库里给界面读，不进模型历史、文本导出和会话读取。
+ * 新行看 `metadata.goalNotice`；上一版写在正文里的回执也算。
+ */
+export function isGoalNoticeMessage(
+  message: Pick<Message, 'metadata'> & Partial<Pick<Message, 'role' | 'content'>>,
+): boolean {
+  if (message.metadata?.goalNotice) return true;
+  return message.role === 'system' && message.content !== undefined
+    && readLegacyGoalNotice({ role: message.role, content: message.content }) !== null;
 }
 
 /** `goalNoticeMessageId` 的反解：卡片行 id → 卡种与它所属那句开启话的 id；不是卡片行返回 null。 */

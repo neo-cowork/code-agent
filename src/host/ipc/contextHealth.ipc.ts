@@ -305,20 +305,29 @@ function resolveCompactAnchorMessageId(
  * request by id (`goal-start:<request id>` / `goal-end:<request id>`), so it does not matter
  * whether the stored row sits before or after that request: the start card goes right above it
  * and the receipt after the last kept reply of the same turn. A card whose whole turn was
- * compacted away goes with it.
+ * compacted away goes with it. A receipt stored by the previous build (card data in the row
+ * text, id `goal-receipt:<run id>`) names no request, so it belongs to the request stored
+ * right before it.
  */
 function restoreGoalNoticeCards(retained: Message[], stored: Message[]): Message[] {
   const restored = [...retained];
   const storedIndexById = new Map(stored.map((row, index) => [row.id, index]));
   const isTurnOpener = (message: Message) => message.role === 'user' && !message.isMeta;
   const keptIndex = (id: string) => restored.findIndex((message) => message.id === id);
-  stored.forEach((row) => {
-    const card = isGoalNoticeMessage(row) ? parseGoalNoticeMessageId(row.id) : null;
-    if (!card) return;
-    const openerIndex = storedIndexById.get(card.openingMessageId);
-    const openerAt = keptIndex(card.openingMessageId);
-    if (openerIndex === undefined || openerAt < 0) return;
-    if (card.kind === 'start') {
+  stored.forEach((row, rowIndex) => {
+    if (!isGoalNoticeMessage(row)) return;
+    const card = parseGoalNoticeMessageId(row.id);
+    let openerIndex = card ? storedIndexById.get(card.openingMessageId) : undefined;
+    if (!card) {
+      for (let at = rowIndex - 1; at >= 0 && openerIndex === undefined; at -= 1) {
+        if (isTurnOpener(stored[at])) openerIndex = at;
+      }
+    }
+    if (openerIndex === undefined) return;
+    const openerId = stored[openerIndex].id;
+    const openerAt = keptIndex(openerId);
+    if (openerAt < 0) return;
+    if (card?.kind === 'start') {
       restored.splice(openerAt, 0, row);
       return;
     }

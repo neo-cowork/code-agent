@@ -137,7 +137,7 @@ import { DEFAULT_MODEL, getContextWindow } from '../../../src/shared/constants';
 import type { AgentApplicationService } from '../../../src/shared/contract/appService';
 import type { CompactResult } from '../../../src/shared/contract/contextHealth';
 import { GoalNoticeJournal } from '../../../src/host/agent/runtime/goalNoticeJournal';
-import { createHostReason, HostReasonCode, parseGoalNoticeMessageId, type AgentEvent, type Message } from '../../../src/shared/contract';
+import { createHostReason, HostReasonCode, isGoalNoticeMessage, parseGoalNoticeMessageId, type AgentEvent, type Message } from '../../../src/shared/contract';
 
 async function unsupportedAppServiceOperation(): Promise<never> {
   throw new Error('not implemented');
@@ -637,13 +637,21 @@ describe('resolveContextHealthForSession', () => {
       placed.push({ ...receipt, timestamp: (openingNumber + 1) * 10 + 1 });
     }
     // 写入先后：开启话落库后才开始跑、才写开始卡；回执在那一轮的回答之后。
+    // 上一版（#5320）写在正文里的回执各放一张：m3 那一轮（会被压掉）与 m7 那一轮（保留）。
+    const legacyReceipt = (run: number) => ({
+      id: `goal-receipt:run-old-${run}`, role: 'system', isMeta: true, timestamp: (run + 1) * 10 + 1,
+      content: JSON.stringify({
+        __goalNotice: { kind: 'met', goal: '把项目周报整理成三条要点', turns: 2, verificationCard: { status: 'not_run' } },
+      }),
+    }) as Message;
     const byArrival = base.flatMap((row) => {
       const number = Number(row.id.slice(1));
       const [owner, kind] = number % 2 === 1 ? [row.id, 'start'] : [`m${number - 1}`, 'end'];
-      return [row, ...placed.filter((card) => {
+      const cards = placed.filter((card) => {
         const parsed = parseGoalNoticeMessageId(card.id);
         return parsed?.openingMessageId === owner && parsed.kind === kind;
-      })];
+      });
+      return number === 4 || number === 8 ? [row, ...cards, legacyReceipt(number - 1)] : [row, ...cards];
     });
     const messages = order(byArrival);
     const appService = makeAppService(sessionId, messages, DEFAULT_MODEL);
@@ -676,17 +684,19 @@ describe('resolveContextHealthForSession', () => {
     const summaryPrompt = compactMocks.compactModelSummarizeWithMetadata.mock.calls[0][0] as string;
     expect(summaryPrompt).toContain('[user m1]');
     expect(summaryPrompt).not.toMatch(/\[system goal-(?:start|end):/);
-    expect(summaryPrompt).not.toMatch(/GOAL_ABORT|evidence_/);
-    // 活跃 orchestrator：拿到压缩后的对话，没有卡片。
+    expect(summaryPrompt).not.toMatch(/GOAL_ABORT|evidence_|__goalNotice|goal-receipt/);
+    // 活跃 orchestrator：拿到压缩后的对话，没有卡片（两种形状都没有）。
     const live = orchestrator.getMessages();
     expect(live.some((m) => m.compaction?.type === 'compaction')).toBe(true);
     expect(live.some((m) => m.metadata?.goalNotice)).toBe(false);
-    // 库里：保留窗口（m7 起）原样，窗口里的三张卡回到原位；m1 那一轮被压掉，它的两张卡随之移除。
+    expect(live.some((m) => isGoalNoticeMessage(m))).toBe(false);
+    // 库里：保留窗口（m7 起）原样，窗口里的卡片回到原位——旧版回执按落库先后归到它前面最近的那句
+    // 开启话（m7），排在那一轮最后一条留下的回复之后；被压掉的那几轮，卡片（两种形状）随之移除。
     const storedIds = compactMocks.state.persistedMessages
       .filter((message) => message.compaction?.type !== 'compaction')
       .map((message) => message.id);
     expect(storedIds).toEqual([
-      'm7', 'm8',
+      'm7', 'm8', 'goal-receipt:run-old-7',
       'goal-start:m9', 'm9', 'm10', 'goal-end:m9',
       'goal-start:m11', 'm11', 'm12', 'goal-end:m11',
       'm13', 'm14', 'm15', 'm16',
