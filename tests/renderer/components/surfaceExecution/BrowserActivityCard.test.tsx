@@ -7,6 +7,7 @@ import { TurnBrowserActivity } from '../../../../src/renderer/components/feature
 import { useSurfaceExecutionStore } from '../../../../src/renderer/stores/surfaceExecutionStore';
 import { useSessionStore } from '../../../../src/renderer/stores/sessionStore';
 import { useAppStore } from '../../../../src/renderer/stores/appStore';
+import { useBackgroundTaskStore } from '../../../../src/renderer/stores/backgroundTaskStore';
 import { shouldRevealBackgroundActivity, openSurfaceForArtifact } from '../../../../src/renderer/services/surfaceIntentDispatcher';
 import { browserIntent } from '../../../../src/renderer/utils/browserIntent';
 import { useWorkbenchBrowserSession } from '../../../../src/renderer/hooks/useWorkbenchBrowserSession';
@@ -37,6 +38,7 @@ beforeEach(() => {
   useSurfaceExecutionStore.getState().reset();
   useSessionStore.setState({ currentSessionId: conversationId, messages: [] });
   useAppStore.setState({ language: 'zh', activeWorkbenchTab: 'preview:slides.pptx', workbenchCollapsed: false });
+  useBackgroundTaskStore.setState({ tasks: [] });
   bridge.invokeDomain.mockReset().mockImplementation(async (_domain, action, payload) => ({
     version: 1, surfaceSessionId: payload.surfaceSessionId, streaming: action === 'startLiveStream', focused: true,
   }));
@@ -438,4 +440,61 @@ it('keeps approval separate, focuses only the leased Chrome tab, isolates concur
   act(() => useSessionStore.setState({ currentSessionId: 'other' }));
   frame('FOREIGN');
   expect(screen.queryByRole('img')).toBeNull();
+});
+
+describe('names the goal of the delegated task behind each browser', () => {
+  const request = {
+    zh: '请用 delegate_task 分别委派两个后台任务，都用 Neo 托管浏览器调研，不用搜索或抓正文代替。任务一核对 Vercel 官网 https://vercel.com/pricing 各套餐的月费，任务二核对 Netlify 官网 https://www.netlify.com/pricing/ 各套餐的月费。',
+    en: 'Use delegate_task to start two separate background tasks. Both research with the Neo managed browser instead of search or text fetch. Task one checks the monthly fees of every plan at https://vercel.com/pricing and task two checks the monthly fees at https://www.netlify.com/pricing/ .',
+  };
+  const titles = {
+    zh: { vercel: '用浏览器核对 Vercel 官网各套餐月费', netlify: '用浏览器核对 Netlify 官网各套餐月费' },
+    en: { vercel: 'Check monthly fees of every Vercel plan via browser', netlify: 'Check monthly fees of every Netlify plan via browser' },
+  };
+  const sites = ['vercel', 'netlify'] as const;
+  const browser = (site: typeof sites[number], state: 'running' | 'completed' = 'running') => surfaceSession({ id: site, title: site, state });
+  const show = (language: 'zh' | 'en', calls: Partial<Record<string, string>>) => {
+    useAppStore.setState({ language });
+    const current: TraceTurn = { ...turn, nodes: [
+      { id: 'u', type: 'user', content: request[language], timestamp: 500 },
+      ...Object.entries(calls).map(([site, title]) => ({
+        id: `call-${site}`, type: 'tool_call' as const, content: '', timestamp: 600,
+        toolCall: { id: `call-${site}`, name: 'delegate_task', args: { title }, success: true, result: 'started',
+          metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId: `run-${site}`, shortName: site, status: 'running' }] } } },
+      })),
+    ] };
+    render(<TurnBrowserActivity turn={current} turns={[current]} conversationId={conversationId} />);
+  };
+  const goals = () => screen.getAllByRole('heading', { level: 3 }).map(item => item.textContent).sort();
+
+  it.each(['zh', 'en'] as const)('while both run and once one has ended (%s)', language => {
+    publish(...sites.map(site => browser(site)));
+    show(language, titles[language]);
+    expect(goals()).toEqual(Object.values(titles[language]).sort());
+    publish(browser('vercel', 'completed'), browser('netlify'));
+    const ended = screen.getByTestId('browser-activity-ended');
+    expect(ended.querySelector('summary')?.textContent).toContain(titles[language].vercel);
+    expect(goals()).toEqual([titles[language].netlify]);
+    expect(document.body.textContent).not.toContain('delegate_task');
+  });
+
+  it('from the task list when no call in the conversation started the task, as after a retry', () => {
+    useBackgroundTaskStore.setState({ tasks: sites.map(site => ({ id: `run-${site}`, source: 'session_command_center',
+      title: titles.zh[site], status: 'running', createdAt: 1, updatedAt: 1, events: [], outputRefs: [] })) });
+    publish(...sites.map(site => browser(site)));
+    show('zh', {});
+    expect(goals()).toEqual(Object.values(titles.zh).sort());
+  });
+
+  it('with a plain goal when the task title is in the other language', () => {
+    publish(browser('vercel'));
+    show('en', { vercel: titles.zh.vercel });
+    expect(goals()).toEqual(['Review the page']);
+  });
+
+  it('with the user’s own words when the browser belongs to the turn itself', () => {
+    publish(browser('vercel'));
+    render(view);
+    expect(goals()).toEqual(['核对订单']);
+  });
 });

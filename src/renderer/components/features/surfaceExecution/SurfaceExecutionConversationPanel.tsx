@@ -122,7 +122,7 @@ export function SurfaceExecutionConversationPanel({
       {visibleSessions.map((session) => (
         browserGoal !== undefined && session.session.surface === 'browser' && session.source !== 'compat' ? (
           <BrowserActivityCard key={surfaceExecutionScopeKeyV1(session.scope)}
-            session={session} goal={browserGoal} onControl={onControl} copy={copy} language={language} />
+            session={session} goal={browserGoal(session)} onControl={onControl} copy={copy} language={language} />
         ) : surfaceNeedsFullCard(session) ? (
           <SurfaceExecutionCard
             key={surfaceExecutionScopeKeyV1(session.scope)}
