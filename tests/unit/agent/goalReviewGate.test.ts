@@ -129,16 +129,18 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
   });
 
   it.each([
-    ['请只在当前对话回复「会议定在 12/25」', '回复中出现「会议定在 12/25」'],
-    ['请回复会议日期', '回复中出现「会议定在 12/25」'],
-  ])('does not mistake a date for a path: %s', async (goal, condition) => {
-    const dateReply = '会议定在 12/25';
-    const h = replyHarness(dateReply, goal, condition);
+    ['请只在当前对话回复「会议定在 12/25」', '回复中出现「会议定在 12/25」', '会议定在 12/25'],
+    ['请回复会议日期', '回复中出现「会议定在 12/25」', '会议定在 12/25'],
+    ['请只在当前对话回复「会议定在 12/25/2026」', '回复中出现「会议定在 12/25/2026」', '会议定在 12/25/2026'],
+    ['请只在当前对话回复「是/否」', '回复中出现「是/否」', '是/否'],
+    ['Answer the question in chat', 'The reply must contain the phrase “yes/no”', 'yes/no'],
+  ])('does not mistake a date or quoted reply for a path: %s', async (goal, condition, reply) => {
+    const h = replyHarness(reply, goal, condition);
     executorState.execute.mockResolvedValue({ success: true, output: 'VERDICT: PASS' });
     expect(await h.run()).toBe('break');
     expect(h.goalEvidenceState.bounces).toBe(0);
     expect(executorState.execute).toHaveBeenCalledTimes(1);
-    expect(visibleSection(executorState.execute.mock.calls[0][0])).toEqual([dateReply]);
+    expect(visibleSection(executorState.execute.mock.calls[0][0])).toEqual([reply]);
     expect(h.onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'goal_gate', data: expect.objectContaining({ gate: 2, pass: true }) }));
   });
 

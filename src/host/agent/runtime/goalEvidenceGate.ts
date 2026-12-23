@@ -238,18 +238,27 @@ function collectChangedRepositoryEvidence(ctx: RuntimeContext): EvidenceRef[] {
   });
 }
 
-// The output parser recognizes a specific set of artifact extensions. For this
-// exception, also treat other dotted names and path-like tokens as file mentions.
-const FILE_OR_PATH_MENTION = /[\p{L}\p{N}_-]\.[\p{L}][\p{L}\p{N}_-]*|(?:[\p{L}\p{N}_.-]|~)[/\\][\p{L}\p{N}_.-]|(?:^|[\s`"'「『“‘])\.[a-z_][\w-]*/iu;
-// Ignore standalone calendar notation only in the loose path heuristic. A
-// slash-date inside a real path (./12/25, 12/25/notes, 12/25.md) is not standalone.
-const STANDALONE_SLASH_DATE = /(?<![a-z\d_./\\~-])(?:\d{4}\/)?(?:(?:0?[1-9]|1[0-2])\/(?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])\/(?:0?[1-9]|1[0-2]))(?![a-z\d_/\\~-]|\.[\p{L}\p{N}_])/giu;
+// Keep likely file names and explicit paths even when quoted. Only the loose
+// slash heuristic needs to distinguish a requested literal reply from an output.
+const FILE_NAME_MENTION = /[\p{L}\p{N}_-]\.[\p{L}][\p{L}\p{N}_-]*|(?:^|[\s`"'「『“‘])\.[a-z_][\w-]*/iu;
+const EXPLICIT_LOCAL_PATH = /(?:^|[\s`"'「『“‘])(?:\.\.?[/\\]|\\\\)[\p{L}\p{N}_.-]/iu;
+const SLASH_PATH_MENTION = /[\p{L}\p{N}_.~-][/\\][\p{L}\p{N}_.-]/u;
+const STANDALONE_SLASH_DATE = /(?<![a-z\d_./\\~-])(?:\d{4}\/)?(?:(?:0?[1-9]|1[0-2])\/(?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])\/(?:0?[1-9]|1[0-2]))(?:\/\d{4})?(?![a-z\d_/\\~-]|\.[\p{L}\p{N}_])/giu;
+const QUOTED_TEXT = /「[^」\n]+」|『[^』\n]+』|“[^”\n]+”|‘[^’\n]+’|"[^"\n]+"|`[^`\n]+`/gu;
+const LITERAL_REPLY_INTRO = /(?:回复|答复|回答)(?:中|里|正文)?\s*(?:(?:应当?|必须)?(?:出现|包含)|为)?\s*(?:短语|原文|内容)?\s*[:：]?\s*$|\b(?:reply|respond|answer)(?: in (?:this |the )?chat)?(?: (?:with|must contain|should contain))?(?: (?:the )?(?:exact )?(?:phrase|text))?\s*:?\s*$/iu;
 
 function goalMayRequireFile(text: string): boolean {
   const analysis = analyzeRequestedOutputs(text);
-  return analysis.hasNewOutputObligation || analysis.allFiles.length > 0
-    || extractRawExternalPathTokens(text).length > 0
-    || FILE_OR_PATH_MENTION.test(text.replace(STANDALONE_SLASH_DATE, ' '));
+  if (analysis.hasNewOutputObligation || analysis.allFiles.length > 0
+    || extractRawExternalPathTokens(text).length > 0 || FILE_NAME_MENTION.test(text)
+    || EXPLICIT_LOCAL_PATH.test(text)) return true;
+
+  const withoutDates = text.replace(STANDALONE_SLASH_DATE, ' ');
+  // Opt out of the ambiguous slash check only when a quote is explicitly the
+  // requested reply. A path quoted after `save to` is still checked as a path.
+  const unquotedRequest = withoutDates.replace(QUOTED_TEXT, (quoted: string, start: number) =>
+    LITERAL_REPLY_INTRO.test(withoutDates.slice(0, start)) ? ' ' : quoted);
+  return SLASH_PATH_MENTION.test(unquotedRequest);
 }
 
 /**
