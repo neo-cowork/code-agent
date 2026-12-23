@@ -73,9 +73,8 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
   const phrase = 'Copper orchard';
   const visibleSection = (prompt: string) => JSON.parse(prompt.split('【用户可见的回复】\n')[1].split('\n')[0]) as string[];
 
-  function replyHarness(priorVisible?: string, verifyCommand?: string) {
-    const goal = `Reply in chat with ${phrase}`;
-    const controller = new GoalModeController(buildGoalContract({ goal, reviewCondition: goal, verifyCommand }));
+  function replyHarness(priorVisible?: string, goal = `Reply in chat with ${phrase}`, reviewCondition = goal) {
+    const controller = new GoalModeController(buildGoalContract({ goal, reviewCondition }));
     const messages: Message[] = [{ role: 'assistant', content: phrase, id: 'before-goal', timestamp: 1 }];
     if (priorVisible) {
       const reply: Message = { role: 'assistant', content: priorVisible, id: 'goal-reply', timestamp: 2 };
@@ -93,7 +92,7 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
       const call: ToolCall = { id: 'done', name: 'attempt_completion', arguments: { summary, evidence } };
       return handleGoalCompletionGate(ctx, assembly, [call], 1, { content });
     };
-    return { controller, goalEvidenceState, onEvent, addAndPersistMessage, run };
+    return { controller, goalEvidenceState, onEvent, addAndPersistMessage, messages, run };
   }
 
   beforeEach(() => {
@@ -127,6 +126,41 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     expect(h.goalEvidenceState.bounces).toBe(0);
     expect(h.controller.isPending()).toBe(true);
     expect(h.controller.getGateFailureCount(2)).toBe(1);
+  });
+
+  it.each([
+    ['请只在当前对话回复「会议定在 12/25」', '回复中出现「会议定在 12/25」'],
+    ['请回复会议日期', '回复中出现「会议定在 12/25」'],
+  ])('does not mistake a date for a path: %s', async (goal, condition) => {
+    const dateReply = '会议定在 12/25';
+    const h = replyHarness(dateReply, goal, condition);
+    executorState.execute.mockResolvedValue({ success: true, output: 'VERDICT: PASS' });
+    expect(await h.run()).toBe('break');
+    expect(h.goalEvidenceState.bounces).toBe(0);
+    expect(executorState.execute).toHaveBeenCalledTimes(1);
+    expect(visibleSection(executorState.execute.mock.calls[0][0])).toEqual([dateReply]);
+    expect(h.onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'goal_gate', data: expect.objectContaining({ gate: 2, pass: true }) }));
+  });
+
+  it('keeps recalled source text separate so the reviewer can reject an inaccurate quotation', async () => {
+    const h = replyHarness('Error 99', 'Quote the error from the earlier conversation in your reply');
+    h.controller.recordToolAttempts([{ name: 'EpisodicRecall' }]);
+    h.messages.push(
+      { role: 'assistant', id: 'lookup', timestamp: 4, content: '', toolCalls: [{ id: 'recall', name: 'EpisodicRecall', arguments: { query: 'error' } }] },
+      { role: 'tool', id: 'result', timestamp: 5, content: '', toolResults: [{
+        toolCallId: 'recall', success: true,
+        output: JSON.stringify({ total: 1, snippets: [{ sessionId: deps.sessionId, role: 'user', snippet: 'Error 42' }] }),
+      }] },
+    );
+    executorState.execute.mockImplementation(async (prompt: string) => ({
+      success: true,
+      output: prompt.includes('"snippet":"Error 42"') && visibleSection(prompt).join() === 'Error 99'
+        ? 'The reply does not match the prior message.\nVERDICT: FAIL' : 'VERDICT: PASS',
+    }));
+    expect(await h.run()).toBe('continue');
+    expect(h.goalEvidenceState.bounces).toBe(0);
+    expect(executorState.execute.mock.calls[0][0]).toContain('宿主核实的会话检索记录');
+    expect(h.controller.isPending()).toBe(true);
   });
 
   it('includes new text from the completion turn and publishes it instead of the summary', async () => {

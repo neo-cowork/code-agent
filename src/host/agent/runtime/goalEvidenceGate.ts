@@ -241,11 +241,15 @@ function collectChangedRepositoryEvidence(ctx: RuntimeContext): EvidenceRef[] {
 // The output parser recognizes a specific set of artifact extensions. For this
 // exception, also treat other dotted names and path-like tokens as file mentions.
 const FILE_OR_PATH_MENTION = /[\p{L}\p{N}_-]\.[\p{L}][\p{L}\p{N}_-]*|(?:[\p{L}\p{N}_.-]|~)[/\\][\p{L}\p{N}_.-]|(?:^|[\s`"'「『“‘])\.[a-z_][\w-]*/iu;
+// Ignore standalone calendar notation only in the loose path heuristic. A
+// slash-date inside a real path (./12/25, 12/25/notes, 12/25.md) is not standalone.
+const STANDALONE_SLASH_DATE = /(?<![a-z\d_./\\~-])(?:\d{4}\/)?(?:(?:0?[1-9]|1[0-2])\/(?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])\/(?:0?[1-9]|1[0-2]))(?![a-z\d_/\\~-]|\.[\p{L}\p{N}_])/giu;
 
 function goalMayRequireFile(text: string): boolean {
   const analysis = analyzeRequestedOutputs(text);
   return analysis.hasNewOutputObligation || analysis.allFiles.length > 0
-    || extractRawExternalPathTokens(text).length > 0 || FILE_OR_PATH_MENTION.test(text);
+    || extractRawExternalPathTokens(text).length > 0
+    || FILE_OR_PATH_MENTION.test(text.replace(STANDALONE_SLASH_DATE, ' '));
 }
 
 /**

@@ -90,7 +90,7 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     expect(ctx.goalEvidenceState.bounces).toBe(1);
   });
 
-  it.each(['Write the summary to summary.md', '把这周的会议纪要整理成 summary.md', 'Put the summary in ./deliverables/final'])('bounces without evidence when the goal names a file or path: %s', (request) => {
+  it.each(['Write the summary to summary.md', '把这周的会议纪要整理成 summary.md', 'Put the summary in ./deliverables/final', 'Save the reply to ./12/25', 'Save the reply to 12/25.md'])('bounces without evidence when the goal names a file or path: %s', (request) => {
     const ctx = makeCtx({ goalMode: softGoal(request) });
     expect(runGoalEvidenceGate(ctx, makeCall(), 'Here is the summary.').verdict).toBe('bounce');
     expect(ctx.goalEvidenceState.bounces).toBe(1);

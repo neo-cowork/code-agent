@@ -425,8 +425,8 @@ export async function handleGoalCompletionGate(
   // 评无法落退出码的软条件。fail → 注理由 + continue 让模型继续改。
   if (reviewCondition) {
     const visibleReply = evidenceVerdict.visibleReply;
-    const outputs = visibleReply ? new Map<string, string>() : collectSuccessfulOutputs(ctx);
-    const verifiedBrowserRecords = collectVerifiedBrowserRecords(ctx, outputs);
+    const outputs = collectSuccessfulOutputs(ctx);
+    const verifiedBrowserRecords = visibleReply ? [] : collectVerifiedBrowserRecords(ctx, outputs);
     const verifiedRecallRecords = collectVerifiedRecallRecords(ctx, outputs);
     const review = await runReviewGate(reviewCondition, ctx.goalMode.getGoal(), {
       workingDirectory: ctx.workingDirectory,
