@@ -87,9 +87,9 @@ it.each([
         if (tool !== 'Bash') return { allow: true };
         if (ending === 'timeout' || ending === 'cancelled') {
           getSpawnGuard().cancel(request!.agentId!, undefined, isolated ? 'user-cancel' : 'timeout');
-          return { allow: false };
+          return { allow: false, reason: 'Helper stopped' };
         }
-        return { allow: false, denialSource: 'user' };
+        return { allow: false, reason: 'Copy not approved', denialSource: 'user' };
       });
     expect(started.ok).toBe(true);
     const registry = getBackgroundSubagentRegistry();
