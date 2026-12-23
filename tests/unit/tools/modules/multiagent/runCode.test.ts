@@ -416,6 +416,13 @@ async function parked(move: Move, extra: Record<string, unknown> = {}) {
   try {
     await move(app, observation);
     await until(() => app.children[0].abortSignal.aborted);
+  } catch (error) {
+    // The program was not ended. Let what is left of it finish before the failure is
+    // reported, so that nothing of it runs on into the next test.
+    app.gate.wait = undefined;
+    release();
+    await running.catch(() => undefined);
+    throw error;
   } finally {
     app.gate.wait = undefined;
     release();
@@ -905,26 +912,35 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     const moves: Array<[string, Move]> = [
       ['Read denied', app => { Object.assign(app.ctx, { deniedToolNames: ['Read'] }); }],
       ['emergency stop', () => { writeFileSync(sentinel, ''); }],
+      // The opt-in is read again on every recheck. Withdrawn while a child is in flight, to
+      // shadow (the registry is left as it is) or altogether, it ends the program the same way.
+      ['opt-in to shadow', () => { vi.stubEnv('CODE_AGENT_PTC_ENABLED', 'shadow'); }],
+      ['opt-in withdrawn', () => { vi.stubEnv('CODE_AGENT_PTC_ENABLED', undefined); }],
     ];
     const refused: Array<Record<string, unknown>> = [];
     for (const [name, move] of moves) {
-      const { app, result } = await parked(move);
-      expect(terminal(result), name).toEqual({ success: false, error: 'PROGRAM_REVOKED', code: 'PROGRAM_REVOKED', terminal: 'PROGRAM_REVOKED' });
-      // One child went in flight and was withdrawn; the second was never scheduled.
-      expect(app.children, name).toHaveLength(1);
-      expect(app.slots, name).toHaveLength(1);
-      expect(ended(app), name).toHaveLength(1);
-      expect(ledgerFor(app), name).toEqual(['error']);
-      reaped(pidOf(result));
-      refused.push({
-        case: name, ...terminal(result), childrenInFlight: app.children.length,
-        withdrawn: app.children.filter(child => child.abortSignal.aborted).length,
-        slots: app.slots.length, toolCallEndEvents: ended(app).length, ledger: ledgerFor(app),
-      });
-      rmSync(sentinel, { force: true });
+      try {
+        const { app, result } = await parked(move);
+        expect(terminal(result), name).toEqual({ success: false, error: 'PROGRAM_REVOKED', code: 'PROGRAM_REVOKED', terminal: 'PROGRAM_REVOKED' });
+        // One child went in flight and was withdrawn; the second was never scheduled.
+        expect(app.children, name).toHaveLength(1);
+        expect(app.slots, name).toHaveLength(1);
+        expect(ended(app), name).toHaveLength(1);
+        expect(ledgerFor(app), name).toEqual(['error']);
+        reaped(pidOf(result));
+        refused.push({
+          case: name, ...terminal(result), childrenInFlight: app.children.length,
+          withdrawn: app.children.filter(child => child.abortSignal.aborted).length,
+          slots: app.slots.length, toolCallEndEvents: ended(app).length, ledger: ledgerFor(app),
+        });
+      } finally {
+        // Whatever a case left behind goes before the next one: the stop file and the opt-in.
+        rmSync(sentinel, { force: true });
+        vi.stubEnv('CODE_AGENT_PTC_ENABLED', 'test');
+      }
     }
     evidence('withdrawn-while-running', { cases: refused });
-  }, timeFor(2));
+  }, timeFor(4));
 
   it('ends a running program the moment identity, workspace or version drifts', async () => {
     const moves: Array<[string, Move]> = [
@@ -1097,12 +1113,17 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     const app = await open();
     const live = program('parent', `return await ${readAlpha}`);
     app.send([live]);
+    const handle = programCallFor(live)!;
+    expect(handle.state()).toBe('valid');
     vi.stubEnv('CODE_AGENT_PTC_ENABLED', 'shadow');
+    // The handle itself no longer stands: the opt-in is read on every check, before the start too.
+    expect(handle.state()).toBe('revoked');
+    expect(handle.take()).toBeUndefined();
     const withdrawn = terminal((await app.engine.executeToolsWithHooks([live]))[0]);
     expect(withdrawn).toEqual(refusedByExecutor('TOOL_DISABLED_FOR_RUN'));
     expect(app.ask).not.toHaveBeenCalled();
     expect(spawnCount()).toBe(0);
-    evidence('opt-in-withdrawn', { ...withdrawn, approvals: app.ask.mock.calls.length, processes: spawnCount() });
+    evidence('opt-in-withdrawn', { ...withdrawn, standing: handle.state(), approvals: app.ask.mock.calls.length, processes: spawnCount() });
   });
 });
 

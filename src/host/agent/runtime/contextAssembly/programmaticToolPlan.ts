@@ -221,8 +221,12 @@ export function beginToolPlanning(ctx: ContextAssemblyCtx, original: ToolDefinit
     let taken = false;
     const state = (): Standing => {
       const { program } = current;
-      const standing: Standing = program && program.intact() && live(current) && isCurrent(current)
-        ? program.admitted() ? 'valid' : 'revoked'
+      // The opt-in is read on every check, as part of what admits a program. Withdrawn
+      // to shadow or to off while a program runs, it ends that program as revoked,
+      // whatever else still holds: shadow may keep observing, never keep one executing.
+      const standing: Standing = !program ? 'drift'
+        : !isolatedProgramTest() ? 'revoked'
+        : program.intact() && live(current) && isCurrent(current) ? program.admitted() ? 'valid' : 'revoked'
         : 'drift';
       if (standing !== 'valid') bindings.set(call, null);
       return standing;
