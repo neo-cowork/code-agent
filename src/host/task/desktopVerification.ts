@@ -35,10 +35,10 @@ function target(call: ToolCall, result: ToolResult) {
 }
 
 // Whole element values and labels of a structured window state; a plain-text state is one value.
-function observedValues(result: ToolResult, text: string): string[] {
+function observedValues(result: ToolResult, text: string, labels = true): string[] {
   const { elements, tree_markdown: tree } = record(result.metadata?.mcpStructuredContent);
   if (!Array.isArray(elements)) return [text.replace(/^AX(?:TextArea|TextField|StaticText)[ \t]+/, '')];
-  const values = elements.flatMap(element => [record(element).value, record(element).label])
+  const values = elements.flatMap(element => [record(element).value, labels && record(element).label])
     .filter((value): value is string => typeof value === 'string' && value.trim() !== '');
   // Non-interactive static text can appear only in the native accessibility tree.
   if (typeof tree === 'string') {
@@ -56,19 +56,25 @@ export interface DesktopWrite {
   window: ReturnType<typeof target>;
   observation?: { id: string; values: string[] };
   /** Results that finished before this write, so they cannot describe its effect. */
-  sources: string[];
+  before: ToolResult[];
 }
 
-// The host names the source. A report can only cite something that finished before the change.
-export function desktopReportRule({ sources }: DesktopWrite): string {
-  const source = sources.at(-1);
-  return source ? ` Put requested content that does not depend on this change between separate <!--neo-report:${source}--> and <!--/neo-report--> lines. Unless the effect is confirmed, only that content is shown.` : '';
+export const DESKTOP_UNCONFIRMED_RULE = 'Unless you confirm the effect, the user only sees lines copied exactly from what you read before this change.';
+
+/** Reply lines that repeat a whole line read before the write. Button labels do not count as content. */
+export function linesReadBefore({ before }: DesktopWrite, reply: string): string {
+  const read = new Set(before.flatMap(result => {
+    const text = typeof result.output === 'string' ? result.output.trim() : '';
+    return observedValues(result, text, false).flatMap(value => value.split('\n'))
+      .map(line => line.replace(/^\s*\d+\t/, '').trim()).filter(line => line.length >= 4);
+  }));
+  return reply.split('\n').filter(line => read.has(line.trim().replace(/^(?:[-*+>]|#{1,6}|\d+[.)])\s+/, ''))).join('\n').trim();
 }
 
 // Results, not the assistant's proposed batch order, establish execution order.
 export function desktopWrite(messages: readonly Message[]): DesktopWrite | undefined {
   const calls = new Map<string, ToolCall>();
-  const sources: string[] = [];
+  const read: ToolResult[] = [];
   let write: DesktopWrite | undefined;
   const start = messages.findLastIndex(message => message.role === 'user' && message.visibility !== 'rewound');
   for (let index = start + 1; index < messages.length; index++) {
@@ -77,9 +83,8 @@ export function desktopWrite(messages: readonly Message[]): DesktopWrite | undef
     for (const call of message.toolCalls ?? []) calls.set(call.id, call);
     for (const result of message.toolResults ?? []) {
       const call = calls.get(result.toolCallId);
-      const citable = /^[\w.:-]{1,128}$/.test(result.toolCallId);
       if (!call?.name?.startsWith(prefix)) {
-        if (call && citable && result.success && typeof result.output === 'string' && result.output.trim()) sources.push(call.id);
+        if (call && result.success) read.push(result);
         continue;
       }
       calls.delete(call.id);
@@ -87,7 +92,7 @@ export function desktopWrite(messages: readonly Message[]): DesktopWrite | undef
       if (!CUA_READONLY_TOOLS.has(name)) {
         const window = target(call, result);
         write = result.success && result.metadata?.code !== 'SENSITIVE_STEP_HANDBACK' && !result.metadata?.cancellationReason
-          ? { id: call.id, window, sources: [...sources] } : undefined;
+          ? { id: call.id, window, before: [...read] } : undefined;
         continue;
       }
       if (!observations.has(name) || !result.success || result.metadata?.modelGuidanceReplacesOutput) continue;
@@ -96,7 +101,7 @@ export function desktopWrite(messages: readonly Message[]): DesktopWrite | undef
       if (typeof result.output !== 'string' || result.metadata?.code === 'SENSITIVE_STEP_HANDBACK') continue;
       const text = result.output.trim();
       if (!text || /^\[Image: [^\]]+\]$/i.test(text) || /^(ok|success|null|true|\{\}|\[\])$/i.test(text)) continue;
-      if (citable) sources.push(call.id);
+      read.push(result);
       if (seen.id !== write?.window?.id || (seen.pid && write.window.pid && seen.pid !== write.window.pid)) continue;
       write.observation = { id: call.id, values: observedValues(result, text) };
     }
@@ -106,12 +111,11 @@ export function desktopWrite(messages: readonly Message[]): DesktopWrite | undef
 
 export function guideDesktopObservation(messages: readonly Message[], tool: Message): void {
   if (!tool.toolResults?.some(result => result.success) || !messages.at(-1)?.toolCalls?.some(call => call.name.startsWith(prefix))) return;
-  const write = desktopWrite([...messages, tool]);
-  const observation = write?.observation;
+  const observation = desktopWrite([...messages, tool])?.observation;
   const result = tool.toolResults.find(item => item.toolCallId === observation?.id);
-  if (!write || !result || result.metadata?.modelGuidance || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(result.toolCallId)) return;
+  if (!result || result.metadata?.modelGuidance || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(result.toolCallId)) return;
   result.metadata = { ...result.metadata, modelGuidance:
-    `Give the requested report first.${desktopReportRule(write)} Put the visible effect on its own last line. End with one separate line <!--neo-look:${result.toolCallId}|confirmed|exact quote--> only if you can confirm the effect. Use one whole visible value from this window (4–160 characters, no pipes or line breaks) as both quote and last visible line. Otherwise say you cannot confirm and end with <!--neo-look:${result.toolCallId}|unconfirmed-->.` };
+    `Give the requested report first. ${DESKTOP_UNCONFIRMED_RULE} Put the visible effect on its own last line. End with one separate line <!--neo-look:${result.toolCallId}|confirmed|exact quote--> only if you can confirm the effect. Use one whole visible value from this window (4–160 characters, no pipes or line breaks) as both quote and last visible line. Otherwise say you cannot confirm and end with <!--neo-look:${result.toolCallId}|unconfirmed-->.` };
 }
 
 export function desktopConclusion(messages: readonly Message[], final?: Message) {

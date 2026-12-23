@@ -1,4 +1,4 @@
-import { declaredDesktopReport, reviewDesktopReceipt } from './desktopClose';
+import { reviewDesktopReceipt } from './desktopClose';
 import type { Message } from '../../../shared/contract';
 import { getAttachmentId } from '../../../shared/utils/messageAttachments';
 import { hasDesktopAppshotBlock } from '../../../shared/contract/appshot';
@@ -7,7 +7,7 @@ import { desktopVerification } from '../../../shared/i18n/desktopVerification';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { parseCronRunDigest } from '../../../shared/cronRunDigest';
 import { extractTaskOutcome } from '../../task/taskOutcomeMarkerStrip';
-import { desktopReportRule, desktopWrite } from '../../task/desktopVerification';
+import { DESKTOP_UNCONFIRMED_RULE, desktopWrite, linesReadBefore } from '../../task/desktopVerification';
 import type { RuntimeContext } from './runtimeContext';
 import { createLogger } from '../../services/infra/logger';
 
@@ -24,7 +24,7 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
   const window = write?.window;
   const reminder = write && !ctx.control.isCancelled && !write.observation && !ctx.control.forceFinalResponseReason
     && !ctx.control.isInterrupted && !ctx.control.runAbortController?.signal.aborted && ctx.turn.claimDesktopLook()
-    ? `Look at the same window after the last desktop change (${window ? `window_id=${window.id}, pid=${window.pid ?? 'unknown'}` : 'target unknown, do not guess'}). Use a read only. Describe the visible effect that confirms it, or say you cannot confirm. Declare the status in a final <!--neo-look:readId|confirmed|exact quote--> or <!--neo-look:readId|unconfirmed--> line using the observation call ID.${desktopReportRule(write)} Do not ask the user or repeat the action.`
+    ? `Look at the same window after the last desktop change (${window ? `window_id=${window.id}, pid=${window.pid ?? 'unknown'}` : 'target unknown, do not guess'}). Use a read only. Describe the visible effect that confirms it, or say you cannot confirm. Declare the status in a final <!--neo-look:readId|confirmed|exact quote--> or <!--neo-look:readId|unconfirmed--> line using the observation call ID. ${DESKTOP_UNCONFIRMED_RULE} Do not ask the user or repeat the action.`
     : undefined;
   return { content, reminder, settle(message: Message, modelText = message.content) {
     if (content !== raw || write) delete message.responsesOutput;
@@ -54,10 +54,9 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
       message.content = [message.content, warning].join('\n\n');
     } else {
       const marker = report.outcome ? message.content.trimStart().split('\n', 1)[0] : '';
-      // No other model text is published, wherever it stands, because the host cannot tell a claim by its wording.
-      const body = declaredDesktopReport(write, raw);
+      // The host cannot tell a claim by its wording or its place, so a line stays only with a source older than the write.
       message.content = (marker ? marker + '\n' : '') + [warning, message.content.slice(0, at).trim(),
-        report.text.includes(body) ? body : '', message.content.slice(at + own.length).trim()].filter(Boolean).join('\n\n');
+        linesReadBefore(write, own), message.content.slice(at + own.length).trim()].filter(Boolean).join('\n\n');
     }
     message.contentParts = [{ type: 'text', text: message.content }];
   } };

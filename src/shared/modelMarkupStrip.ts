@@ -78,9 +78,7 @@ export function splitThinkTags(
 }
 
 export function stripDesktopDeclaration(text: string): string {
-  if (!/<!--\/?neo-(?:look|report)/.test(text)) return text;
-  // A report boundary on its own line goes with its line break, so the text around it stays adjacent.
-  return text.replace(/^[ \t]*<!--\/?neo-report[^\n]*?-->[ \t]*\n|<!--\/?neo-(?:look|report)[^\n]*?(?:-->|$)/gm, '').trim();
+  return text.includes('<!--neo-look') ? text.replace(/<!--neo-look[^\n]*?(?:-->|$)/gm, '').trim() : text;
 }
 
 /** 展示出口用：丢弃所有 think 内容（含孤儿闭标签之前的推理），不返回推理。 */

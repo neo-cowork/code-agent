@@ -91,7 +91,8 @@ import { sensitiveStepHandbackResolution } from '../../../src/host/permissions/c
 import { prepareDesktopClose } from '../../../src/host/agent/runtime/desktopSettlement';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import { desktopVerification } from '../../../src/shared/i18n/desktopVerification';
-import { declaredDesktopReport, reviewDesktopReceipt } from '../../../src/host/agent/runtime/desktopClose';
+import { linesReadBefore } from '../../../src/host/task/desktopVerification';
+import { reviewDesktopReceipt } from '../../../src/host/agent/runtime/desktopClose';
 import { resolveRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { resetTaskManager, getTaskManager } from '../../../src/host/task/TaskManager';
@@ -169,28 +170,23 @@ interface SeenRequest { tools: string[]; text: string; issued?: string }
 
 describe('desktop receipt', () => {
   const receipt = { writeId: 'write', readId: 'after', status: 'confirmed' };
-  const write = { id: 'write', window: { id: 47, pid: 101 }, sources: ['before'] };
+  const write = { id: 'write', window: { id: 47, pid: 101 }, before: [] };
   const review = (text: string, visible = text, declaration: string | undefined = text, ids = receipt, values = [text]) =>
     reviewDesktopReceipt({ ...write, observation: { id: 'after', values } }, ids, visible, declaration);
-  it('publishes only a separated report whose source finished before the write', () => {
-    const report = (raw: string, sources = ['before']) => declaredDesktopReport({ ...write, sources }, raw);
-    const block = (text: string, id = 'before') => `<!--neo-report:${id}-->\n${text}\n<!--/neo-report-->`;
+  it('keeps only whole lines that were read before the write', () => {
+    const elements = [{ role: 'AXTextArea', value: 'Weekly progress\nIn review.' }, { role: 'AXButton', label: 'Finished' }];
+    const before = [
+      { toolCallId: 'before', success: true, output: '{}', metadata: { mcpStructuredContent: { elements } } },
+      { toolCallId: 'file', success: true, output: '     1\tBudget: 40\n     2\tIs the title centered' },
+    ];
+    const kept = (reply: string) => linesReadBefore({ ...write, before }, reply);
     const claim = 'The title is centered.';
-    expect(report(block('Weekly progress\n\nIn review.') + '\n' + claim)).toBe('Weekly progress\n\nIn review.');
-    expect(report(claim + '\r\n' + block('Weekly progress').replaceAll('\n', '\r\n') + '\r\nPlease review.')).toBe('Weekly progress');
-    expect(report(block('Weekly progress') + '\n<!--neo-look:after|unconfirmed-->')).toBe('Weekly progress');
-    for (const raw of [
-      claim + '\nPlease review the document.',
-      'Weekly progress\n' + claim,
-      block(claim),
-      block(claim) + '\n' + claim,
-      block('Weekly progress', 'write') + '\n' + claim,
-      block('Weekly progress', 'after') + '\n' + claim,
-      block('Weekly progress') + '\n' + block('In review.') + '\n' + claim,
-      '<!--neo-report:before-->\nWeekly progress\n' + claim,
-      'Weekly progress\n<!--/neo-report-->\n' + claim,
-    ]) expect(report(raw), raw).toBe('');
-    expect(report(block('Weekly progress') + '\n' + claim, [])).toBe('');
+    expect(kept([claim, '## Weekly progress', claim, '- In review.', 'Budget: 40', 'Please review the document.'].join('\n')))
+      .toBe('## Weekly progress\n- In review.\nBudget: 40');
+    for (const line of [claim, 'title centered', 'Is the title', 'Finished', 'Finished.', 'Weekly progress is centered', 'Weekly progress: ' + claim]) {
+      expect(kept(line), line).toBe('');
+    }
+    expect(linesReadBefore(write, 'Weekly progress')).toBe('');
   });
   it('keeps host notices and failure accounts, but no other model text', () => {
     const call = (id: string, name: string) => ({ id, name: 'mcp__cua-driver__' + name, arguments: { pid: 101, window_id: 47 } });
@@ -212,6 +208,7 @@ describe('desktop receipt', () => {
     const claim = 'The title is centered.\nPlease review the document.';
     const outcome = (status: string, reason?: string) => `__NEO_TASK_OUTCOME__${JSON.stringify({ status, reason })}`;
     expect(settle(claim)).toBe('WARNING');
+    expect(settle(claim + '\nWeekly progress\n' + claim)).toBe('WARNING\n\nWeekly progress');
     expect(settle(claim, 'Notice.\n\n' + claim + '\n\nreport.docx is missing.', claim)).toBe('WARNING\n\nNotice.\n\nreport.docx is missing.');
     expect(settle(claim, 'report.docx is missing.', claim)).toBe('report.docx is missing.\n\nWARNING');
     expect(settle('Done\n- notes.md\nReply "continue".', undefined, '')).toBe('WARNING\n\nDone\n- notes.md\nReply "continue".');
@@ -513,7 +510,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     'structured static follow-up', 'background structured static follow-up', 'structured static partial', 'unknown with read',
     'two-line en', 'background two-line en', 'two-line zh', 'background two-line zh',
     'claim-first en', 'background claim-first en', 'claim-first zh', 'background claim-first zh',
-    'background partial zh', 'two-line undeclared en', 'background two-line undeclared zh',
+    'background partial zh', 'two-line unread en', 'background two-line unread zh',
     'two-line surrounded en', 'background two-line surrounded zh',
     'report wrong receipt', 'background report wrong receipt', 'report follow-up', 'background report follow-up',
     'background missing status zh context', 'unknown status zh context', 'background unknown status en context',
@@ -566,10 +563,10 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const twoLine = scenario.includes('two-line');
     const claimFirst = scenario.includes('claim-first');
     const unsupported = language === 'en' ? 'The title is centered.' : '标题已居中。';
-    const report = scenario.includes('undeclared') ? '' : twoLine ? (language === 'en' ? 'Weekly progress' : '本周进度') : scenario.includes('report ') ? '本周进度\n项目已进入评审阶段。' : '';
-    // Independent content names a source that finished before the click.
-    const declared = report && '<!--neo-report:before-->\n' + report + '\n<!--/neo-report-->\n';
-    const answer = declared + confirm + (chineseTitle ? '。' : '.') + '\n' + marker + (scenario.includes('duplicate') ? '\n' + marker : '');
+    const report = twoLine ? (language === 'en' ? 'Weekly progress' : '本周进度') : scenario.includes('report ') ? '本周进度\n项目已进入评审阶段。' : '';
+    // A report line survives an unverified close only if the window or a file showed it before the click.
+    const published = scenario.includes('unread') ? '' : report;
+    const answer = (report ? report + '\n' : '') + confirm + (chineseTitle ? '。' : '.') + '\n' + marker + (scenario.includes('duplicate') ? '\n' + marker : '');
     if (seen || ['conflicting target', 'empty read'].includes(scenario)) call('after', read);
     if (scenario === 'wrong window') call('other', read, { ...target, window_id: 48 });
     if (scenario === 'failed read') call('failed', read);
@@ -586,9 +583,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const partial = scenario === 'background partial zh';
     steps.push(partial ? '__NEO_TASK_OUTCOME__{"status":"partial","reason":"页脚没有改成"}\n' + unsupported + '\n' + advice
       : claimFirst ? unsupported + '\n' + advice
-      : scenario.includes('undeclared') ? (language === 'en' ? 'Weekly progress' : '本周进度') + '\n' + unsupported
-      : scenario.includes('surrounded') ? unsupported + '\n' + declared + unsupported + '\n' + advice
-      : twoLine ? declared + unsupported
+      : scenario.includes('surrounded') ? unsupported + '\n' + report + '\n' + unsupported + '\n' + advice
+      : twoLine ? report + '\n' + unsupported
       : scenario === 'inconclusive' ? 'I cannot confirm.\n<!--neo-look:after|unconfirmed-->'
       : ['structured static partial', 'unknown with read'].includes(scenario) ? answer
       : scenario === 'wrong quote' ? answer.replaceAll(confirm, 'The title is blue')
@@ -642,7 +638,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
           return { toolCallId: id, success: true, output: JSON.stringify(content) + '[Image: image/png]',
             metadata: { mcpStructuredContent: content, cuaScreenshot: { data: Buffer.from('screen-' + id).toString('base64'), mimeType: 'image/png' } } };
         }
-        return { toolCallId: id, success: true, output: tool === 'click' ? 'Clicked' : chineseTitle ? state : 'AXTextArea ' + state,
+        return { toolCallId: id, success: true, output: tool === 'click' ? 'Clicked'
+          : (chineseTitle ? '' : 'AXTextArea ') + (published && id === 'before' ? published + '\n' : '') + state,
           ...(scenario === 'result target' ? { metadata: { mcpStructuredContent: target } } : {}),
           ...(scenario === 'conflicting target' && id === 'after' ? { metadata: { mcpStructuredContent: { window_id: 48 } } } : {}),
         };
@@ -670,7 +667,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       if (request.includes('Look at the same window after')) {
         expect(request).toContain('neo-look:readId|confirmed|');
         expect(request).toContain('neo-look:readId|unconfirmed');
-        expect(request).toContain('<!--neo-report:before-->');
+        expect(request).toContain('lines copied exactly from what you read before this change');
       }
       if (scenario === 'cancel' && calls === 2) void mainRun?.cancel();
       calls++;
@@ -708,19 +705,19 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     }
     if (partial) {
       expect(result).toMatchObject({ status: 'failed', summary: expect.stringContaining('页脚没有改成') });
-      expect(JSON.stringify([result, live.map(m => m.content), messages.map(m => m.content)])).not.toMatch(/标题已居中|neo-look|neo-report/);
+      expect(JSON.stringify([result, live.map(m => m.content), messages.map(m => m.content)])).not.toMatch(/标题已居中|neo-look/);
       return;
     }
     expect(terminal?.status).toBe(scenario === 'failed write' ? 'error' : 'completed');
     const uncertain = !follow && !['result target', 'already observed', 'failed write', 'hand-back'].includes(scenario);
     expect(terminal?.desktopVerification).toBe(uncertain ? 'unverified' : undefined);
-    expect(JSON.stringify(reply)).not.toMatch(/neo-look|neo-report/);
-    if (report) {
-      expect(bg ? result?.summary : reply?.content).toContain(report);
+    expect(JSON.stringify(reply)).not.toContain('neo-look');
+    if (published) {
+      expect(bg ? result?.summary : reply?.content).toContain(published);
       if (!bg) {
         expect(reply?.responsesOutput).toBeUndefined();
         expect(mainRun!.getMessages().at(-1)?.responsesOutput).toBeUndefined();
-        expect(live.some(message => message.content.includes(report))).toBe(true);
+        expect(live.some(message => message.content.includes(published))).toBe(true);
       }
     }
     if (follow || scenario === 'already observed') expect(bg ? result?.summary : reply?.content).toContain(confirm);
@@ -738,7 +735,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
         const warning = language === 'en' ? 'Neo could not confirm the result in the original window.' : 'Neo 未能在原窗口中确认操作结果。';
         if (twoLine || claimFirst) expect(JSON.stringify(replies)).not.toContain(unsupported);
         expect(replies.at(-1)).toMatchObject({
-          content: report ? warning + '\n\n' + report : warning,
+          content: published ? warning + '\n\n' + published : warning,
           metadata: { desktopVerification: 'unverified' },
         });
         expect(replies.at(-1)?.metadata?.desktopEvidence).toBeUndefined();
@@ -750,12 +747,12 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
             outcome: 'status', tasks: [{ ...conclusion, shortName: language === 'en' ? 'Line' : '居中' }],
           } }, '', languages[language]);
           expect(card).toContain(language === 'en' ? 'Unverified' : '未核对');
-          expect(card).not.toMatch(/neo-look|neo-report|cua-driver|task_status|AXText|__NEO|[*/#]/);
+          expect(card).not.toMatch(/neo-look|cua-driver|task_status|AXText|__NEO|[*/#]/);
           console.info('Rendered', language, card, replies.at(-1)?.content);
         }
         if (bg) expect(transcript.find(m => m.metadata?.backgroundTaskResult)?.metadata?.backgroundTaskResult)
           .toMatchObject({ status: 'completed', desktopVerification: 'unverified', summary: replies.at(-1)?.content });
-        expect(replies.map(m => m.content).join('')).not.toMatch(/neo-look|neo-report|标题已居中|Weekly progress is centered/);
+        expect(replies.map(m => m.content).join('')).not.toMatch(/neo-look|标题已居中|Weekly progress is centered/);
       }
     }
     if (bg && uncertain) {
@@ -770,11 +767,11 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       expect(text).toContain(language === 'en' ? 'Unverified' : '未核对');
       expect(result?.summary).toContain(language === 'en' ? 'could not confirm' : '未能在原窗口');
       expect(text).not.toContain(confirm);
-      expect(text + result?.summary).not.toMatch(/neo-look|neo-report|cua-driver|task_status|AXText|__NEO|[*/#]/);
+      expect(text + result?.summary).not.toMatch(/neo-look|cua-driver|task_status|AXText|__NEO|[*/#]/);
       const liveCard = finalizeSessionTaskStatus(poll, [row, ...live]);
       expect(formatSessionTaskOutput(liveCard.result?.metadata, '', languages[language])).toEqual(text);
       const warning = language === 'en' ? 'Neo could not confirm the result in the original window.' : 'Neo 未能在原窗口中确认操作结果。';
-      expect(reply?.content).toBe(report ? warning + '\n\n' + report : warning);
+      expect(reply?.content).toBe(published ? warning + '\n\n' + published : warning);
       expect(live.some(message => message.content === reply?.content)).toBe(true);
       console.info('Rendered', language, text, reply?.content);
     }
