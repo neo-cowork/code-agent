@@ -31,6 +31,7 @@ export interface MailboxReplyWait {
   outbound_id: string;
   recipients_json: string;
   created_at: number;
+  reserved_mail: string | null;
   reply_json: string | null;
   continuation_id: string | null;
   admitted_at: number | null;
@@ -53,6 +54,7 @@ export function replyDecision(wait: MailboxReplyWait, account: string, header: R
   return 'match';
 }
 
+/** Seeing a match first reserves it, so a later reply in the thread is still forwarded. */
 export function isWaitOwnedReply(account: string, header: ReplyHeaders): boolean {
   const thread = normalizeReferences([header.inReplyTo ?? '', ...(header.references ?? [])]);
   if (!thread.length) return false;
@@ -64,13 +66,15 @@ export function isWaitOwnedReply(account: string, header: ReplyHeaders): boolean
       AND w.cancelled_at IS NULL AND s.is_deleted = 0
       AND (w.reply_json IS NOT NULL OR w.created_at > ?)
   `).all(account, JSON.stringify(thread), Date.now() - MAILBOX_REPLY_POLL.lifetimeMs) as MailboxReplyWait[];
-  return waits.some((wait) => {
+  const store = new MailboxWaitStore(db);
+  // One mail can answer several waits, so each of them has to record it.
+  return waits.filter((wait) => {
     if (replyDecision(wait, account, header) !== 'match') return false;
-    if (!wait.reply_json) return true;
+    if (!wait.reply_json) return store.reserve(wait.id, header);
     const reply = JSON.parse(wait.reply_json) as AcceptedReply;
     const messageId = normalizeReferences(header.messageId)[0];
     return messageId ? messageId === reply.messageId : !reply.messageId && header.uid === reply.uid;
-  });
+  }).length > 0;
 }
 
 export class MailboxWaitStore {
@@ -128,6 +132,18 @@ export class MailboxWaitStore {
     return this.db.prepare(`
       SELECT * FROM mailbox_reply_waits WHERE session_id = ? AND continuation_id = ? AND cancelled_at IS NULL
     `).get(sessionId, continuationId) as MailboxReplyWait | undefined;
+  }
+
+  /**
+   * A wait takes one mail. Forwarding and reply polling run independently, so whichever sees a match
+   * first records it here. Returns whether this mail is the recorded one.
+   */
+  reserve(waitId: string, header: ReplyHeaders): boolean {
+    const mail = normalizeReferences(header.messageId)[0] ?? `uid:${header.uid}`;
+    const row = this.db.prepare(`
+      UPDATE mailbox_reply_waits SET reserved_mail = COALESCE(reserved_mail, ?) WHERE id = ? RETURNING reserved_mail
+    `).get(mail, waitId) as { reserved_mail: string } | undefined;
+    return row?.reserved_mail === mail;
   }
 
   claim(wait: MailboxReplyWait, reply: AcceptedReply): MailboxReplyWait | undefined {

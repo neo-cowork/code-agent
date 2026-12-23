@@ -282,6 +282,53 @@ describe('direct mailbox reply waits', () => {
     expect(waitRow()?.reply_json).toContain('USD 480');
   });
 
+  describe('two replies before the wait has claimed one', () => {
+    const later = { ...reply, uid: 4, messageId: '<4@example.com>' };
+    const forwarding = async (header: ReplyHeaders) => {
+      const { classifyMailboxFollowUp } = await import('../../../src/host/cron/cronMailboxFollowUp');
+      return classifyMailboxFollowUp({
+        ...header, from: recipient, to: [account], subject: 'Re: Workshop', dateMs: null,
+      }, account, recipient, true, Date.now());
+    };
+    const claimedUid = () => (JSON.parse(waitRow()?.reply_json ?? '{}') as { uid?: number }).uid;
+
+    it('forwards the second one when forwarding polls first, also after a restart', async () => {
+      await register();
+      expect(await forwarding(reply)).toBe('closed');
+      database().close();
+      fixture.db = new Database(path.join(directory, 'waits.db'));
+      expect(await forwarding(later)).toBe('forward');
+      fixture.busy = true;
+      mockInbox([reply, later]);
+      await new MailboxReplyPoll().tick();
+      expect(claimedUid()).toBe(3);
+      expect(await forwarding(reply)).toBe('closed');
+    });
+
+    it('forwards the second one while the first is still being read for the wait', async () => {
+      await register();
+      mockInbox([reply, later]);
+      const inbox = fixture.execute.getMockImplementation()!;
+      fixture.execute.mockImplementation(async (action, args) => {
+        if (action === 'read_message') throw new Error('Interrupted read');
+        return inbox(action, args);
+      });
+      await new MailboxReplyPoll().tick();
+      expect(waitRow()?.reply_json).toBeNull();
+      expect(await forwarding(later)).toBe('forward');
+      expect(await forwarding(reply)).toBe('closed');
+    });
+
+    it('gives the wait the reply that forwarding already held back', async () => {
+      await register();
+      expect(await forwarding(later)).toBe('closed');
+      fixture.busy = true;
+      mockInbox([reply, later]);
+      await new MailboxReplyPoll().tick();
+      expect(claimedUid()).toBe(4);
+    });
+  });
+
   it('rotates bounded batches and backs off quiet waits across restart', async () => {
     await register();
     const store = getMailboxWaitStore();

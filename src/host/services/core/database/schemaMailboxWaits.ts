@@ -13,6 +13,7 @@ export function applyMailboxWaitsSchema(db: BetterSqlite3.Database): void {
       outbound_id TEXT NOT NULL,
       recipients_json TEXT NOT NULL,
       created_at INTEGER NOT NULL,
+      reserved_mail TEXT,
       reply_json TEXT,
       continuation_id TEXT UNIQUE,
       admitted_at INTEGER,

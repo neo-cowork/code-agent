@@ -515,6 +515,32 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     expect(state.sessions[0].mailForward?.title).toBe('A separate question');
   });
 
+  it('runs a second reply as a task when both arrive before the inquiry has claimed one', async () => {
+    const venue = 'venue@example.com';
+    const jobId = await enable({ allowedSenders: [venue] });
+    await seed();
+    state.db!.prepare(`
+      INSERT INTO sessions (id, title, model_provider, model_name, created_at, updated_at)
+      VALUES ('original-inquiry', 'Workshop inquiry', 'fixture', 'fixture', 0, 0)
+    `).run();
+    getMailboxWaitStore()?.register({
+      id: 'wait-venue', session_id: 'original-inquiry', run_id: 'original-run', turn_id: 'original-turn',
+      source_message_id: null, send_execution_id: 'original-send', account: ADDRESS,
+      outbound_id: '<original@mail.example.com>', recipients_json: JSON.stringify([venue]), created_at: Date.now(),
+    });
+    state.inbox.push(
+      mail(4, 'Re: Workshop inquiry', { from: venue, to: [ADDRESS], inReplyTo: '<original@mail.example.com>' }),
+      mail(5, 'Re: Workshop inquiry, parking', { from: venue, to: [ADDRESS], inReplyTo: '<original@mail.example.com>' }),
+    );
+    await nextPoll();
+    await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
+    await vi.waitFor(() => expect(executions(jobId)[0]?.status).toBe('completed'));
+    expect(forwardLogs().filter((line) => line.includes('owned-by-reply-wait')))
+      .toEqual(['INFO mail-forward skipped uid=4 reason=owned-by-reply-wait']);
+    expect(executions(jobId)).toHaveLength(1);
+    expect(state.sessions[0].mailForward?.title).toBe('Re: Workshop inquiry, parking');
+  });
+
   it('rejects mail send preapproval and keeps automation text from triggering draft preapproval', async () => {
     const jobId = await enable({ replyWithResult: true });
     await seed();

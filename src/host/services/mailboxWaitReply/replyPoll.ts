@@ -42,7 +42,8 @@ async function scanInbox(store: MailboxWaitStore, waits: PollWait[], connector: 
     const match = headers.find(({ message, thread }) => {
       if (message.uid <= cursor) return false;
       if (!thread.includes(wait.outbound_id) && !recipients.includes(message.sender)) return false;
-      const decision = replyDecision(wait, account, message);
+      const matched = replyDecision(wait, account, message);
+      const decision = matched === 'match' && !store.reserve(wait.id, message) ? 'later-reply' : matched;
       logger.info('Mailbox reply poll decision', {
         waitId: wait.id, uid: message.uid, uidValidity: page.uidValidity, decision,
       });
