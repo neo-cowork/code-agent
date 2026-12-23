@@ -313,6 +313,18 @@ describe('incomplete delete retry in the task panel', () => {
     }
   });
 
+  it.each([
+    ['zh', '重试', /上次没删掉的.*别动其他文件.*先问我/],
+    ['zh', '换个方式', /上次没删掉的.*别动其他文件.*先问我/],
+    ['en', 'Retry', /last attempt.*leave every other file alone.*ask me first/],
+    ['en', 'Try another way', /last attempt.*leave every other file alone.*ask me first/],
+  ] as const)('in %s, %s without a named file keeps to the last attempt and asks when unsure', (language, button, limits) => {
+    const send = vi.spyOn(useMessageActionStore.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    fireEvent.click(within(renderRow({ ...task, leftoverPaths: [] }, language)).getByRole('button', { name: button }));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[0]).toMatch(limits);
+  });
+
   it('disables both buttons when the session contains a retry after completion', () => {
     useSessionStore.setState({ messages: [
       { role: 'user', id: prefix + 'previous', timestamp: 201, content: 'Retry' },
