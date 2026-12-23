@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROLE_PROACTIVITY } from '../../shared/constants';
+import type { RunEnvelope } from '../../shared/contract/durableRun';
 import type { SessionOrigin } from '../../shared/contract/session';
 import type { Message } from '../../shared/contract';
 import type { ToolApprovalPayload } from '../../shared/contract/pendingApproval';
@@ -48,15 +49,19 @@ function permits(roleId: string, tool: string): boolean {
     : !stat && isCoreAgent(roleId) ? CORE_AGENTS[roleId] : undefined;
   const assets = lstatSync(getRoleDir(roleId), { throwIfNoEntry: false });
   if (agent?.id !== roleId || (assets && !assets.isDirectory()) || (!assets && !stat)) return false;
-  const face = resolveTurnToolFace({ roleId, wake: true, declaredToolNames: agent.tools,
-    baseToolNames: agent.tools?.length ? undefined : [...getKnownToolNames(), 'mail_send'] });
+  return wakeAllowsTool(roleId, tool, agent.tools);
+}
+
+export function wakeAllowsTool(roleId: string, tool: string, tools?: readonly string[]): boolean {
+  const face = resolveTurnToolFace({ roleId, wake: true, declaredToolNames: tools,
+    baseToolNames: tools?.length ? undefined : [...getKnownToolNames(), 'mail_send'] });
   return !!face?.some(name => resolveToolAlias(name).toLowerCase() === resolveToolAlias(tool).toLowerCase());
 }
 
 export function isWakeSession(db: Database | null, sessionId: string): boolean {
   if (!db) return false;
   const row = db.prepare<[string], { origin: string }>('SELECT origin FROM sessions WHERE id = ?').get(sessionId);
-  return !!row?.origin && !!wakeIdentity(JSON.parse(row.origin));
+  return !!row?.origin && !!wakeIdentity(JSON.parse(row.origin) as SessionOrigin);
 }
 
 export function inspectWakeRejoin(db: Database, payload: ToolApprovalPayload, messages: Message[]): WakeRejoin | null {
@@ -75,13 +80,15 @@ export function inspectWakeRejoin(db: Database, payload: ToolApprovalPayload, me
       ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1`).get(roleWakeAutomationId(sessionId), sessionId);
     if (row?.run_id !== runId || row.engine_kind !== 'native'
       || !['running','waiting','paused','recovering'].includes(row.status)) return null;
-    const identity = wakeIdentity(JSON.parse(row.origin));
-    const config = JSON.parse(row.config_json);
+    const identity = wakeIdentity(JSON.parse(row.origin) as SessionOrigin);
+    const config = JSON.parse(row.config_json) as {
+      roleId: string; trigger: string; wakeClaim?: unknown; wakeRecovery: WakeRecoveryData;
+    };
     const recovery: WakeRecoveryData = config.wakeRecovery;
-    if (!identity || identity.roleId !== config.roleId || identity.trigger !== config.trigger
+    if (identity?.roleId !== config.roleId || identity.trigger !== config.trigger
       || !Number.isFinite(recovery?.startedAt) || config.wakeClaim
       || resolveLoopOwnerLiveness(parseLoopOwnerStamp(row.config_json)) !== 'dead') return null;
-    const run = JSON.parse(row.envelope_json);
+    const run = JSON.parse(row.envelope_json) as RunEnvelope;
     const state: unknown = JSON.parse(row.state_json);
     if (run.runId !== runId || run.status !== row.status || run.sessionId !== sessionId || run.parentRunId
       || run.engine?.kind !== 'native' || !run.owner || !isNativeRecoveryDescriptor(state)

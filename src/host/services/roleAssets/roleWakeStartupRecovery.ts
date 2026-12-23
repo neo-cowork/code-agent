@@ -87,7 +87,7 @@ export function watchRestoredWake(repo: PendingApprovalRepository, requestId: st
         const registry = getConfiguredApplicationRunRegistry();
         if (registry?.hasDurableOwner(runId)) {
           void registry.terminalRecoveredWaitingRun({ runId }).catch(error =>
-            createLogger('WakeApproval').warn('Wake closure failed', { runId, error }));
+            createLogger('WakeApproval').warn('Wake closure failed', { runId, error: String(error) }));
         }
       }
     } catch (error) {

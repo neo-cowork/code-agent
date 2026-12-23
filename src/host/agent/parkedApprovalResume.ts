@@ -173,7 +173,7 @@ export async function resumeSurvivingParkedApproval(input: {
     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").get()) {
     const db = ports.repo.ledger;
     const session = db.prepare<[string], { origin: string }>('SELECT origin FROM sessions WHERE id=?').get(sessionId);
-    const kind = session?.origin && JSON.parse(session.origin)?.kind;
+    const kind = session?.origin && (JSON.parse(session.origin) as { kind?: string } | null)?.kind;
     if (kind === 'cron' || kind === 'heartbeat' || (payload && payload.startedByAutomation &&
       db.prepare("SELECT 1 FROM session_automations WHERE result_session_id=? AND type='role_wake'").get(sessionId))) {
       const { decideWakeApproval } = await import('./wakeApprovalDecision');

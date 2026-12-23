@@ -13,7 +13,7 @@ import { permissionDenialError } from '../tools/toolPermissionClassification';
 import { restoreParkedFileRead } from './parkedApprovalFileRead';
 import type { ParkedApprovalResumeOutcome, ParkedApprovalResumePorts } from './parkedApprovalResume';
 import { classifyParkedToolApprovalForSurvival, parseParkedApprovalPayload } from './parkedApprovalSurvival';
-import type { WakeRejoin } from './wakeRejoin';
+import { wakeAllowsTool, type WakeRejoin } from './wakeRejoin';
 
 const logger = createLogger('WakeApproval');
 
@@ -90,13 +90,16 @@ export async function decideWakeApproval(
   const state = getConfiguredApplicationRunRegistry()?.getDurableCheckpointState(runId);
   const { isNativeRecoveryDescriptor } = await import('../runtime/nativeRecoveryHost');
   const scope = isNativeRecoveryDescriptor(state) && state.workspace.scope;
-  const current = !scope || await createApplicationNativeRecoveryPorts().resolveWorkspaceScopeVersion?.(scope) === scope.version;
-  const valid = current && resolveAgent(first.wake.roleId) && await isPersistentRole(first.wake.roleId);
+  const current = isNativeRecoveryDescriptor(state) && (!scope || await createApplicationNativeRecoveryPorts().resolveWorkspaceScopeVersion?.(scope) === scope.version);
+  const valid = current && await isPersistentRole(roleId);
   assertUnattendedBudgetAvailable();
   const claim = db.transaction(() => {
     const checked = inspect();
     if (!checked?.wake) return checked;
-    if (!valid || checked.wake.runId !== runId || checked.wake.roleId !== roleId) {
+    const expert = resolveAgent(roleId);
+    const call = persistedToolCall(checked.messages, checked.toolCallId);
+    if (!valid || !expert || !call || !wakeAllowsTool(roleId, call.toolCall.name, expert.tools)
+      || checked.wake.runId !== runId || checked.wake.roleId !== roleId) {
       repo.resolve({ id: requestId, status: 'rejected', feedback: 'Auto-rejected after restart: args_unavailable', resolvedAt: Date.now() });
       markInterruptedRoleWakes(db);
       return { reason: 'args_unavailable' as const };
