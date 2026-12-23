@@ -30,37 +30,19 @@ import { createLogger } from '../infra/logger';
 import { getTaskManager, type TaskManager, type TaskManagerEvent } from '../../task/TaskManager';
 import { SESSION_STOP_REQUESTED_EVENT } from '../../task/taskManagerTypes';
 import { getBackgroundApprovalWithdrawalText } from '../../../shared/i18n/backgroundApprovalWithdrawal';
-import {
-  SessionTaskSlotLedger,
-  getSessionTaskConcurrencyPool,
-  type SessionTaskSlotLedgerOptions,
-  type SessionTaskSlotRecovery,
-} from './sessionTaskSlotLedger';
+import { SessionTaskSlotLedger, getSessionTaskConcurrencyPool, type SessionTaskSlotLedgerOptions, type SessionTaskSlotRecovery } from './sessionTaskSlotLedger';
 import { projectSessionCommandTask } from './sessionCommandTaskProjection';
 import { registerBrowserTakeoverHandoff } from './browserTakeoverTaskHandoff';
 import { createForegroundWake } from './foregroundWake';
 import { relayedInputMetadata } from './relayedInput';
 import { BackgroundShellHold } from './backgroundShellHold';
 import { SessionTaskWaitHold } from './sessionTaskWaitHold';
-import {
-  clearSessionCommandTaskMarker,
-  markSessionCommandTaskRunning,
-  settleSessionCommandTaskMarkerForDeferredProjection,
-} from './sessionCommandTaskRestartRecovery';
-import {
-  deferTerminalResultProjectionUntilAccessible,
-  projectTerminalResult,
-} from './terminalResultProjection';
+import { clearSessionCommandTaskMarker, markSessionCommandTaskRunning, settleSessionCommandTaskMarkerForDeferredProjection } from './sessionCommandTaskRestartRecovery';
+import { deferTerminalResultProjectionUntilAccessible, projectTerminalResult } from './terminalResultProjection';
 import { isSessionNotAccessibleError } from './sessionAccessRetry';
 import { getConfigService } from '../core/configService';
-import {
-  formatSessionCommandTaskIdleFailure,
-  formatSessionTaskApprovalWaitFailure,
-} from '../../../shared/i18n/sessionTaskSlot';
-import {
-  SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS,
-  resolveSessionCommandTaskIdleTimeoutMs,
-} from '../../../shared/constants/sessionCommandCenter';
+import { formatSessionCommandTaskIdleFailure, formatSessionTaskApprovalWaitFailure } from '../../../shared/i18n/sessionTaskSlot';
+import { SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS, resolveSessionCommandTaskIdleTimeoutMs } from '../../../shared/constants/sessionCommandCenter';
 import type { RuntimeInputMode } from '../../../shared/contract/conversationEnvelope';
 import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../../../shared/constants/runtimeInput';
 import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
@@ -68,12 +50,7 @@ import { composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeF
 import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
 import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport, trackScreenshotCall, type ScreenshotTaskState } from '../desktop/screenshotReport';
 import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../../agent/bashStepOutcome';
-import {
-  closePlanningTasksForHandoff,
-  findRunningSameDeliverable,
-  pendingDraftLeftovers,
-  linkPlanningTasksToHandoff,
-} from './sessionWorkHandoff';
+import { closePlanningTasksForHandoff, findRunningSameDeliverable, pendingDraftLeftovers, linkPlanningTasksToHandoff } from './sessionWorkHandoff';
 
 import { resolveRunUserRuleContext, type RunUserRuleContext } from '../../permissions/runPolicySnapshot';
 
