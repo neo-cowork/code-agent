@@ -162,11 +162,11 @@ export class SessionRepository {
         INSERT INTO sessions (
           id, user_id, title, model_provider, model_name, working_directory,
           session_type, origin, metadata, parent_session_id, source_run_id, agent_engine, memory_mode,
-          suppressed_memory_entry_ids, read_only, retry_of_session_id,
+          execution_mode, suppressed_memory_entry_ids, read_only, retry_of_session_id,
           created_at, updated_at, workspace, workbench_provenance, status, last_token_usage,
           is_deleted, synced_at, git_branch, project_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
     `);
 
     this.db.transaction(() => {
@@ -184,6 +184,7 @@ export class SessionRepository {
         session.sourceRunId || null,
         session.engine ? JSON.stringify(normalizeAgentEngineSession(session.engine)) : null,
         session.memoryMode || 'auto',
+        session.executionMode === 'worktree' ? 'worktree' : 'local',
         JSON.stringify(session.suppressedMemoryEntryIds || []),
         session.readOnly ? 1 : 0,
         session.retryOfSessionId || null,
@@ -390,6 +391,7 @@ export class SessionRepository {
           working_directory = COALESCE(?, working_directory),
           agent_engine = COALESCE(?, agent_engine),
           memory_mode = COALESCE(?, memory_mode),
+          execution_mode = COALESCE(?, execution_mode),
           suppressed_memory_entry_ids = COALESCE(?, suppressed_memory_entry_ids),
           updated_at = COALESCE(?, updated_at),
           workspace = COALESCE(?, workspace),
@@ -419,6 +421,7 @@ export class SessionRepository {
       updates.workingDirectory ?? null,
       agentEngine,
       updates.memoryMode ?? null,
+      updates.executionMode ?? null,
       suppressedMemoryEntryIds,
       updates.updatedAt ?? Date.now(),
       updates.workspace !== undefined ? updates.workspace : null,

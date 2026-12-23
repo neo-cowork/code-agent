@@ -1,0 +1,366 @@
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+vi.unmock('better-sqlite3');
+import Database from 'better-sqlite3';
+import { applySchema } from '../../../src/host/services/core/database/schema';
+import { ProjectRepository } from '../../../src/host/services/core/repositories/ProjectRepository';
+import { WorktreeRepository } from '../../../src/host/services/core/repositories/WorktreeRepository';
+import {
+  WorkspaceWorktreeService,
+  WorktreeServiceError,
+} from '../../../src/host/services/worktree/workspaceWorktreeService';
+
+const silentLogger = {
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+  debug: () => undefined,
+};
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test User',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test User',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+  }).trim();
+}
+
+function initGitRepo(dir: string, withInitialCommit = true): string {
+  fs.mkdirSync(dir, { recursive: true });
+  git(dir, ['init', '-b', 'main']);
+  git(dir, ['config', 'user.name', 'Test User']);
+  git(dir, ['config', 'user.email', 'test@example.com']);
+  if (withInitialCommit) {
+    fs.writeFileSync(path.join(dir, 'README.md'), 'line 1\nline 2\nline 3\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'app.txt'), 'alpha\nbeta\ngamma\n', 'utf8');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'Initial commit']);
+  }
+  return fs.realpathSync(dir);
+}
+
+describe('WorkspaceWorktreeService (real temporary git repos)', () => {
+  let tmpRoot: string;
+  let wtBaseDir: string;
+  let repoDir: string;
+  let plainDir: string;
+  let db: Database.Database;
+  let projectRepo: ProjectRepository;
+  let worktreeRepo: WorktreeRepository;
+  let trustedDirs: Set<string>;
+  let service: WorkspaceWorktreeService;
+
+  beforeEach(() => {
+    tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'neo-wt-svc-')));
+    wtBaseDir = path.join(tmpRoot, 'worktrees');
+    repoDir = initGitRepo(path.join(tmpRoot, 'repo-main'));
+    plainDir = path.join(tmpRoot, 'plain-folder');
+    fs.mkdirSync(plainDir, { recursive: true });
+
+    db = new Database(':memory:');
+    db.pragma('foreign_keys = ON');
+    applySchema(db, silentLogger);
+    projectRepo = new ProjectRepository(db);
+    worktreeRepo = new WorktreeRepository(db);
+    trustedDirs = new Set<string>();
+
+    projectRepo.upsertProject({
+      id: 'proj_plain',
+      name: 'Plain Space',
+      workspacePath: plainDir,
+      workspaceKey: 'plain-space',
+      status: 'active',
+      createdAt: 1000,
+      updatedAt: 1000,
+      archivedAt: null,
+      spacePromotedAt: 1000,
+      cloudProjectId: null,
+      sourceRevision: 0,
+    });
+    projectRepo.upsertProject({
+      id: 'proj_git',
+      name: 'Git Space',
+      workspacePath: repoDir,
+      workspaceKey: 'git-space',
+      status: 'active',
+      createdAt: 1000,
+      updatedAt: 1000,
+      archivedAt: null,
+      spacePromotedAt: 1000,
+      cloudProjectId: null,
+      sourceRevision: 0,
+    });
+
+    service = new WorkspaceWorktreeService({
+      getWorktreeRepo: () => worktreeRepo,
+      getProjectRepo: () => projectRepo,
+      worktreeBaseDir: wtBaseDir,
+      isTrusted: async (dir) => trustedDirs.has(fs.realpathSync(dir)),
+    });
+  });
+
+  afterEach(() => {
+    db.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('detects git repos vs unborn repos vs plain folders', async () => {
+    const unbornDir = initGitRepo(path.join(tmpRoot, 'repo-unborn'), false);
+
+    const gitDetected = await service.detectProjectGitRepos('proj_git');
+    expect(gitDetected).toHaveLength(1);
+    expect(gitDetected[0]).toMatchObject({
+      repoRoot: repoDir,
+      isGitRepo: true,
+      hasCommits: true,
+      currentBranch: 'main',
+      isDirty: false,
+    });
+
+    const plainDetected = await service.detectProjectGitRepos('proj_plain');
+    expect(plainDetected).toHaveLength(1);
+    expect(plainDetected[0]).toMatchObject({
+      repoRoot: null,
+      isGitRepo: false,
+      hasCommits: false,
+      currentBranch: null,
+    });
+
+    const unbornDetected = await service.detectProjectGitRepos(undefined, unbornDir);
+    expect(unbornDetected[0]).toMatchObject({
+      repoRoot: unbornDir,
+      isGitRepo: true,
+      hasCommits: false,
+    });
+  });
+
+  it('enforces the 2-level parent nesting cap (root -> child ok, grandchild rejected)', async () => {
+    const root = await service.createWorktree({
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      kind: 'session',
+      name: 'root-task',
+    });
+    expect(root.parentWorktreeId).toBeNull();
+    expect(fs.existsSync(root.worktreePath)).toBe(true);
+
+    const child = await service.createWorktree({
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      parentWorktreeId: root.id,
+      kind: 'session',
+      name: 'child-task',
+    });
+    expect(child.parentWorktreeId).toBe(root.id);
+    expect(child.baseBranch).toBe(root.branchName);
+    expect(fs.existsSync(child.worktreePath)).toBe(true);
+
+    let thrown: unknown;
+    try {
+      await service.createWorktree({
+        projectId: 'proj_git',
+        repoRoot: repoDir,
+        parentWorktreeId: child.id,
+        kind: 'session',
+        name: 'grandchild-task',
+      });
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(WorktreeServiceError);
+    expect((thrown as WorktreeServiceError).code).toBe('WORKTREE_MAX_DEPTH_EXCEEDED');
+  });
+
+  it('gates .neo/worktree-setup.sh strictly behind isProjectConfigTrusted', async () => {
+    const neoDir = path.join(repoDir, '.neo');
+    fs.mkdirSync(neoDir, { recursive: true });
+    const hookFile = path.join(neoDir, 'worktree-setup.sh');
+    fs.writeFileSync(hookFile, '#!/bin/sh\necho "ran-hook" > "$NEO_WORKTREE_PATH/.hook-ran"\n', 'utf8');
+    fs.chmodSync(hookFile, 0o755);
+
+    // Untrusted repo: hook MUST NOT run
+    const untrustedWt = await service.createWorktree({
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      kind: 'session',
+      name: 'untrusted-copy',
+    });
+    expect(fs.existsSync(path.join(untrustedWt.worktreePath, '.hook-ran'))).toBe(false);
+
+    // Trusted repo: hook MUST run inside the new worktree
+    trustedDirs.add(repoDir);
+    const trustedWt = await service.createWorktree({
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      kind: 'session',
+      name: 'trusted-copy',
+    });
+    expect(fs.existsSync(path.join(trustedWt.worktreePath, '.hook-ran'))).toBe(true);
+    expect(fs.readFileSync(path.join(trustedWt.worktreePath, '.hook-ran'), 'utf8').trim()).toBe('ran-hook');
+  });
+
+  it('attaches a git repo worktree to a plain non-git folder space (Orca pattern)', async () => {
+    const attached = await service.attachRepoWorktreeToSpace({
+      projectId: 'proj_plain',
+      repoPath: repoDir,
+      name: 'attached-api',
+      note: 'Working on API spec',
+    });
+
+    expect(attached.projectId).toBe('proj_plain');
+    expect(attached.kind).toBe('attached');
+    expect(attached.repoRoot).toBe(repoDir);
+    expect(attached.note).toBe('Working on API spec');
+    expect(fs.existsSync(attached.worktreePath)).toBe(true);
+
+    const listed = service.listWorktrees({ projectId: 'proj_plain' });
+    expect(listed.map((item) => item.id)).toEqual([attached.id]);
+  });
+
+  it('computes file diffs (tracked + untracked) and previews base-branch conflicts', async () => {
+    const wt = await service.createWorktree({
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      kind: 'session',
+      name: 'diff-check',
+    });
+
+    fs.writeFileSync(path.join(wt.worktreePath, 'README.md'), 'line 1\nline 2 modified\nline 3\n', 'utf8');
+    fs.writeFileSync(path.join(wt.worktreePath, 'new-file.txt'), 'hello\nworld\n', 'utf8');
+
+    const diff = await service.getWorktreeDiff(wt.id);
+    expect(diff.files.map((f) => f.path).sort()).toEqual(['README.md', 'new-file.txt']);
+    expect(diff.totalAdditions).toBeGreaterThanOrEqual(3);
+    expect(diff.totalDeletions).toBe(1);
+    expect(diff.hasBaseConflicts).toBe(false);
+
+    const readmeDiff = diff.files.find((f) => f.path === 'README.md');
+    expect(readmeDiff?.oldText).toContain('line 2\n');
+    expect(readmeDiff?.newText).toContain('line 2 modified\n');
+
+    // Diverge main on README.md -> conflict preview flags README.md
+    fs.writeFileSync(path.join(repoDir, 'README.md'), 'line 1\nline 2 main conflict\nline 3\n', 'utf8');
+    git(repoDir, ['add', 'README.md']);
+    git(repoDir, ['commit', '-m', 'Conflicting change on main']);
+
+    const conflictDiff = await service.getWorktreeDiff(wt.id);
+    expect(conflictDiff.hasBaseConflicts).toBe(true);
+    expect(conflictDiff.conflictPreviewPaths).toContain('README.md');
+  });
+
+  it('merges back cleanly via merge strategy and cleans up worktree & branch', async () => {
+    const wt = await service.createWorktree({
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      kind: 'session',
+      name: 'merge-ok',
+    });
+
+    fs.writeFileSync(path.join(wt.worktreePath, 'app.txt'), 'alpha\nbeta-updated\ngamma\n', 'utf8');
+    fs.writeFileSync(path.join(wt.worktreePath, 'added.txt'), 'brand new\n', 'utf8');
+
+    const res = await service.mergeWorktree(wt.id, 'merge', 5555);
+    expect(res.success).toBe(true);
+    expect(res.status).toBe('merged');
+    expect(res.mergedCommit).toBeTruthy();
+
+    // Changes are now in main repo and worktree directory is removed
+    expect(fs.readFileSync(path.join(repoDir, 'app.txt'), 'utf8')).toContain('beta-updated');
+    expect(fs.readFileSync(path.join(repoDir, 'added.txt'), 'utf8')).toBe('brand new\n');
+    expect(fs.existsSync(wt.worktreePath)).toBe(false);
+    expect(service.getWorktree(wt.id)?.status).toBe('merged');
+    expect(service.getWorktree(wt.id)?.updatedAt).toBe(5555);
+  });
+
+  it('aborts cleanly on merge conflict, leaves main repo clean, and marks status conflict', async () => {
+    const wt = await service.createWorktree({
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      kind: 'session',
+      name: 'merge-conflict',
+    });
+
+    fs.writeFileSync(path.join(wt.worktreePath, 'README.md'), 'line 1\nfrom worktree\nline 3\n', 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'README.md'), 'line 1\nfrom main\nline 3\n', 'utf8');
+    git(repoDir, ['add', 'README.md']);
+    git(repoDir, ['commit', '-m', 'Main edit']);
+
+    const res = await service.mergeWorktree(wt.id, 'merge', 6666);
+    expect(res.success).toBe(false);
+    expect(res.status).toBe('conflict');
+    expect(res.errorCode).toBe('WORKTREE_MERGE_CONFLICT');
+    expect(res.conflictPaths).toContain('README.md');
+
+    // Main repo must be completely clean (merge aborted, no conflict markers!)
+    expect(git(repoDir, ['status', '--porcelain'])).toBe('');
+    expect(fs.readFileSync(path.join(repoDir, 'README.md'), 'utf8')).toContain('from main');
+    expect(service.getWorktree(wt.id)?.status).toBe('conflict');
+    expect(service.getWorktree(wt.id)?.updatedAt).toBe(6666);
+  });
+
+  it('applies changes locally via apply_local and refuses cleanly on conflict without touching main repo', async () => {
+    const wtClean = await service.createWorktree({
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      kind: 'session',
+      name: 'apply-ok',
+    });
+    fs.writeFileSync(path.join(wtClean.worktreePath, 'app.txt'), 'alpha\nbeta-local\ngamma\n', 'utf8');
+    fs.writeFileSync(path.join(wtClean.worktreePath, 'extra.txt'), 'untracked content\n', 'utf8');
+
+    const applyRes = await service.mergeWorktree(wtClean.id, 'apply_local', 7777);
+    expect(applyRes.success).toBe(true);
+    expect(applyRes.status).toBe('merged');
+    expect(fs.readFileSync(path.join(repoDir, 'app.txt'), 'utf8')).toContain('beta-local');
+    expect(fs.readFileSync(path.join(repoDir, 'extra.txt'), 'utf8')).toBe('untracked content\n');
+    expect(fs.existsSync(wtClean.worktreePath)).toBe(false);
+
+    // Reset main repo for conflict test
+    git(repoDir, ['checkout', '--', 'app.txt']);
+    fs.unlinkSync(path.join(repoDir, 'extra.txt'));
+
+    const wtConflict = await service.createWorktree({
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      kind: 'session',
+      name: 'apply-conflict',
+    });
+    fs.writeFileSync(path.join(wtConflict.worktreePath, 'README.md'), 'line 1\nwt edit\nline 3\n', 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'README.md'), 'line 1\nlocal edit\nline 3\n', 'utf8');
+
+    const failRes = await service.mergeWorktree(wtConflict.id, 'apply_local', 8888);
+    expect(failRes.success).toBe(false);
+    expect(failRes.status).toBe('conflict');
+    expect(failRes.errorCode).toBe('WORKTREE_MERGE_CONFLICT');
+    // Original folder edit must remain untouched
+    expect(fs.readFileSync(path.join(repoDir, 'README.md'), 'utf8')).toContain('local edit');
+  });
+
+  it('discards worktree and updates status/note with optional updatedAt', async () => {
+    const wt = await service.createWorktree({
+      projectId: 'proj_git',
+      repoRoot: repoDir,
+      kind: 'session',
+      name: 'discard-me',
+    });
+
+    const reviewed = service.updateWorktreeStatus(wt.id, { status: 'in_review', note: 'Please review' }, 9000);
+    expect(reviewed.status).toBe('in_review');
+    expect(reviewed.note).toBe('Please review');
+    expect(reviewed.updatedAt).toBe(9000);
+
+    const discarded = await service.discardWorktree(wt.id, 9500);
+    expect(discarded.status).toBe('discarded');
+    expect(discarded.updatedAt).toBe(9500);
+    expect(fs.existsSync(wt.worktreePath)).toBe(false);
+    expect(service.listWorktrees({ projectId: 'proj_git' })).toEqual([]);
+  });
+});

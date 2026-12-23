@@ -211,10 +211,12 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
       workingDirectory?: string;
       expertRoleId?: string;
       memoryMode?: unknown;
+      executionMode?: unknown;
       projectId?: unknown;
     } | undefined;
     // memoryMode 是不可信边界上的枚举：只认 'off'|'auto'，其余静默忽略（落回 'auto'）
     const memoryMode = p?.memoryMode === 'off' || p?.memoryMode === 'auto' ? p.memoryMode : undefined;
+    const executionMode = p?.executionMode === 'worktree' || p?.executionMode === 'local' ? p.executionMode : undefined;
     const projectId = typeof p?.projectId === 'string' ? p.projectId.trim() : '';
     return (await ctx.sessions()).createSession({
       title: p?.title || 'New Session',
@@ -222,6 +224,7 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
       ...(projectId ? { projectId } : {}),
       expertRoleId: p?.expertRoleId,
       memoryMode,
+      ...(executionMode ? { executionMode } : {}),
     });
   },
 
