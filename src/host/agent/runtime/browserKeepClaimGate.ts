@@ -12,6 +12,7 @@ import { RELAY_BROWSER_PROVIDER } from '../../services/surfaceExecution/surfaceB
 import { normalizeBrowserComputerCatalogToolName } from '../../../shared/utils/browserComputerActionCatalog';
 import { createLogger } from '../../services/infra/logger';
 import { BROWSER_KEEP_CLAIM_GATE_WARNING } from '../../../shared/i18n/browserKeepClaimGateWarning';
+import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 
 const logger = createLogger('BrowserKeepClaimGate');
 
@@ -78,18 +79,20 @@ export async function applyBrowserKeepClaimGate(input: BrowserKeepClaimGateInput
     logger.info(`[BrowserKeepClaimGate] skipped: ${reason}`, { sessionId: input.sessionId });
     return { action: 'none', content };
   };
-  const { current, earlierManaged } = collectRecordedCalls(input.messages);
-  const managed = current.filter(({ tool, engine }) => tool === 'browser_action' && engine === 'managed');
-  const desktop = current.filter(({ tool, rawCua }) => tool === 'computer_use' || rawCua);
-  const hasKeepIntent = (input.recentUserMessages ?? []).some((text) => KEEP_INTENT_RE.test(text));
+  const { current, earlierManaged, relayedDesktop } = collectRecordedCalls(input.messages);
+  const managed = current.filter(isManagedBrowser);
+  const desktop = current.filter(isDesktop);
   if (managed.length === 0) {
     if (desktop.length > 0) return skip('desktop_control_only');
     if (current.some(({ tool }) => tool === 'browser_action')) return skip('no_managed_browser_in_current_run');
-    if (!hasKeepIntent) return { action: 'none', content };
-    if (!earlierManaged && !(await hasManagedBrowserSession(input.sessionId))) {
+    if (!(input.recentUserMessages ?? []).some((text) => KEEP_INTENT_RE.test(text))) return { action: 'none', content };
+    if (relayedDesktop.length > 0 && claimsNameOnlyDesktop(claims, relayedDesktop, earlierManaged)) {
+      return skip('named_relayed_desktop_window');
+    }
+    if (earlierManaged.length === 0 && !(await hasManagedBrowserSession(input.sessionId))) {
       return skip('no_managed_browser_evidence');
     }
-  } else if (desktop.length > 0 && claims.every((sentence) => isNamedDesktopClaim(sentence, desktop, managed))) {
+  } else if (desktop.length > 0 && claimsNameOnlyDesktop(claims, desktop, managed)) {
     return skip('named_desktop_window');
   }
 
@@ -116,6 +119,8 @@ type RecordedResult = { toolCallId: string; success?: boolean; metadata?: unknow
 type RecordedMessage = {
   role: string;
   visibility?: string;
+  content?: unknown;
+  metadata?: { relayedInput?: { source?: string }; automation?: { automationId?: string } } | null;
   toolCalls?: ReadonlyArray<{ id: string; name: string; arguments?: unknown; guiTakeoverDisclosure?: { app?: string } }>;
   toolResults?: ReadonlyArray<RecordedResult>;
 };
@@ -128,7 +133,7 @@ function collectRecordedCalls(messages: ReadonlyArray<RecordedMessage>) {
   const active = messages.filter((message) => message.visibility !== 'rewound');
   const boundary = active.findLastIndex((message) => message.role === 'user');
   const results = new Map(active.flatMap((message) => (message.toolResults ?? []).map((result) => [result.toolCallId, result] as const)));
-  const current = active.slice(boundary + 1).flatMap((message) => (message.toolCalls ?? []).map((call) => {
+  const calls = (turn: ReadonlyArray<RecordedMessage>) => turn.flatMap((message) => (message.toolCalls ?? []).map((call) => {
     const args = record(call.arguments);
     const result = results.get(call.id);
     return {
@@ -138,14 +143,30 @@ function collectRecordedCalls(messages: ReadonlyArray<RecordedMessage>) {
       rawCua: Boolean(parseCuaToolName(call.name)) || (call.name === 'mcp' && args?.action === 'invoke' && args.server === CUA_DRIVER_SERVER_NAME),
     };
   }));
-  const earlierManaged = active.slice(0, Math.max(boundary, 0)).some((message) => message.toolCalls?.some((call) => (
-    normalizeBrowserComputerCatalogToolName(call.name) === 'browser_action'
-    && (record(results.get(call.id)?.metadata)?.engine ?? record(call.arguments)?.engine) === 'managed'
-  )));
-  return { current, earlierManaged };
+  const prior = active.slice(0, Math.max(boundary, 0));
+  const latest = active[boundary];
+  const isWake = latest && (latest.metadata?.relayedInput?.source === 'background-wake' || isBackgroundWakeMessage(latest));
+  // A wake is its own run; only borrow identity from the preceding run, not an older unrelated desktop visit.
+  const relayedDesktop = isWake ? calls(prior.slice(prior.findLastIndex((message) => message.role === 'user') + 1)).filter(isDesktop) : [];
+  return { current: calls(active.slice(boundary + 1)), earlierManaged: calls(prior).filter(isManagedBrowser), relayedDesktop };
 }
 
-type RecordedCall = ReturnType<typeof collectRecordedCalls>['current'][number];
+type RecordedCall = {
+  tool: ReturnType<typeof normalizeBrowserComputerCatalogToolName>;
+  engine: unknown;
+  rawCua: boolean;
+  call: NonNullable<RecordedMessage['toolCalls']>[number];
+  args: Record<string, unknown> | undefined;
+  result: RecordedResult | undefined;
+};
+
+function isManagedBrowser({ tool, engine }: RecordedCall): boolean {
+  return tool === 'browser_action' && engine === 'managed';
+}
+
+function isDesktop({ tool, rawCua }: RecordedCall): boolean {
+  return tool === 'computer_use' || rawCua;
+}
 
 async function hasManagedBrowserSession(conversationId: string): Promise<boolean> {
   const { getSurfaceExecutionRuntime } = await import('../../services/surfaceExecution/SurfaceExecutionRuntime');
@@ -157,7 +178,8 @@ async function hasManagedBrowserSession(conversationId: string): Promise<boolean
 function observedRoot(result: RecordedResult | undefined) {
   if (result?.success === false || typeof result?.output !== 'string' || !result.output.startsWith('{')) return;
   try {
-    return record(record(record(JSON.parse(result.output))?.state)?.root);
+    const observation = record(JSON.parse(result.output));
+    return record(record(observation?.state ?? observation?.successorState)?.root);
   } catch {
     // Some recorded results have been truncated; they do not identify the window.
     return undefined;
@@ -188,16 +210,39 @@ function managedPageNames({ args, result }: RecordedCall): unknown[] {
   return [args?.url, target?.title, /^Title: (.+)$/m.exec(output)?.[1], /^Navigated to: (.+)$/m.exec(output)?.[1]];
 }
 
-function namesTarget(sentence: string, value: unknown): boolean {
-  if (typeof value !== 'string' || !value.trim()) return false;
+function targetPattern(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.trim()) return;
   const name = value.trim();
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // Latin app names need word edges (Notes must not match ReleaseNotes); CJK names need no spaces.
-  return new RegExp(`${/^\w/.test(name) ? '(?<!\\w)' : ''}${escaped}${/\w$/.test(name) ? '(?!\\w)' : ''}`, 'iu').test(sentence);
+  return `${/^\w/.test(name) ? '(?<!\\w)' : ''}${escaped}${/\w$/.test(name) ? '(?!\\w)' : ''}`;
 }
 
-function isNamedDesktopClaim(sentence: string, desktop: RecordedCall[], managed: RecordedCall[]): boolean {
-  return !/(?:\bNeo['’]s|\bNeo-owned)\s+(?:browser|page|tab|window)|Neo\s*(?:的|托管的?)\s*(?:浏览器|页面|窗口|标签页)/i.test(sentence)
-    && !managed.flatMap(managedPageNames).some((name) => namesTarget(sentence, name))
-    && desktop.flatMap(desktopNames).some((name) => namesTarget(sentence, name));
+const WINDOW_REFERENCE = /\b(?:browser\s+(?:window|page|tab)|window|page|tab|browser)\b|窗口|结果页|页面|标签页|浏览器/giu;
+const SUBJECT_GAP = /^[ '"“”‘’「」的]*$/u;
+const TITLE_GAP = /^\s*(?:(?:titled|named|called)\s+|(?:名为|标题为)\s*)?['"“‘「]\s*$/iu;
+
+function namesDesktopSubject(clause: string, desktopNames: string[]): boolean {
+  const refs = [...clause.matchAll(WINDOW_REFERENCE)];
+  if (refs.length !== 1) return false;
+  const [{ 0: ref, index }] = refs;
+  const before = clause.slice(0, index);
+  const after = clause.slice(index + ref.length);
+  return desktopNames.some((name) => (
+    [...before.matchAll(new RegExp(name, 'giu'))].some((match) => SUBJECT_GAP.test(before.slice(match.index + match[0].length)))
+    || [...after.matchAll(new RegExp(name, 'giu'))].some((match) => TITLE_GAP.test(after.slice(0, match.index)))
+  ));
+}
+
+function claimsNameOnlyDesktop(claims: string[], desktop: RecordedCall[], managed: RecordedCall[]): boolean {
+  const desktopTargets = desktop.flatMap(desktopNames).map(targetPattern).filter((name) => name !== undefined);
+  const managedTargets = managed.flatMap(managedPageNames).map(targetPattern).filter((name) => name !== undefined);
+  return claims.every((sentence) => {
+    if (/(?:\bNeo['’]s|\bNeo-owned)\s+(?:browser|page|tab|window)|Neo\s*(?:的|托管的?)\s*(?:浏览器|页面|窗口|标签页)/i.test(sentence)
+      || managedTargets.some((name) => new RegExp(name, 'iu').test(sentence))) return false;
+    // A mention in another clause does not identify the subject of an open-window claim.
+    const clauses = sentence.split(/[,，]|\b(?:and|but|while|whereas|then)\b|并且|但是|而且/iu);
+    const claimClauses = clauses.filter((clause) => KEEP_CLAIM_RE.test(clause) && !DENIAL_RE.test(clause));
+    return claimClauses.length > 0 && claimClauses.every((clause) => namesDesktopSubject(clause, desktopTargets));
+  });
 }

@@ -89,6 +89,39 @@ describe('MessageProcessor browser keep-claim gate', () => {
     expect(info).toHaveBeenCalledWith(expect.stringContaining(relayed ? 'no_managed_browser_evidence' : 'desktop_control_only'), expect.objectContaining({ sessionId: 'sess-keep-1' }));
   });
 
+  it('keeps explicit desktop ownership across a background wake despite unrelated managed history', async () => {
+    const claim = 'The Notes window is still open.';
+    const { assembly, reply } = setup('Open the Daily report in your browser', {
+      browserEngine: 'managed',
+      recordedMessages: [
+        { role: 'user', content: 'Read Notes. Do not close the window.' },
+        { role: 'assistant', toolCalls: [{ id: 'notes', name: 'computer_use', arguments: { operation: 'observe', targetApp: 'Notes' } }] },
+        { role: 'tool', toolResults: [{ toolCallId: 'notes', success: true }] },
+        { role: 'user', isMeta: true, metadata: { relayedInput: { source: 'background-wake' } }, content: claim },
+      ],
+    });
+    expect(await reply(claim, 2)).toBe('break');
+    expect(assembly.injectSystemMessage).not.toHaveBeenCalledWith(expect.anything(), 'browser-keep-claim-guard');
+    expect((assembly.addAndPersistMessage.mock.calls[0][0] as { content: string }).content).toBe(claim);
+  });
+
+  it('retries and warns when a separate Notes clause is followed by a managed browser claim', async () => {
+    const { assembly, reply } = setup('Read Notes and open the Daily report in your browser', {
+      browserEngine: 'managed',
+      recordedMessages: [
+        { role: 'tool', toolResults: [{ toolCallId: 'tc1', success: true, output: 'Navigated to: https://example.com\nTitle: Daily report' }] },
+        { role: 'assistant', toolCalls: [{ id: 'notes', name: 'computer_use', arguments: { operation: 'observe', targetApp: 'Notes' } }] },
+        { role: 'tool', toolResults: [{ toolCallId: 'notes', success: true }] },
+      ],
+    });
+    const claim = 'After checking Notes, I left the browser open.';
+    expect(await reply(claim, 2)).toBe('continue');
+    expect(assembly.addAndPersistMessage).not.toHaveBeenCalled();
+    expect(await reply(claim, 3)).toBe('break');
+    expect((assembly.addAndPersistMessage.mock.calls[0][0] as { content: string }).content).toBe(`${BROWSER_KEEP_CLAIM_GATE_WARNING.zh}\n\n${claim}`);
+    expect(assembly.injectSystemMessage).toHaveBeenCalledTimes(1);
+  });
+
   it('retries the first false "window kept" claim, then persists the warning prefix on the second', async () => {
     const { assembly, reply } = setup('订好会议室，把结果页留给我', { browserEngine: 'managed' });
     const claim = '已订好，窗口会停留在这个结果页，没有关闭。';

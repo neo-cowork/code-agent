@@ -79,7 +79,12 @@ describe('applyBrowserKeepClaimGate', () => {
     expect(await applyBrowserKeepClaimGate({ ...base, messages, recentUserMessages: ['Do not close the window'], assistantContent })).toEqual({ action: 'none', content: assistantContent });
   });
 
-  it.each(['The Notes window is still open.', 'The Friday checklist window is still open.'])('skips the named desktop claim in a mixed run: %s', async (assistantContent) => {
+  it.each([
+    'The Notes window is still open.',
+    'The Friday checklist window is still open.',
+    'The window titled "Friday checklist" is still open.',
+    'I read the report, and the Notes window is still open.',
+  ])('skips the named desktop claim in a mixed run: %s', async (assistantContent) => {
     const messages = [user, managedCall, desktopCall, desktopResult];
     expect(await applyBrowserKeepClaimGate({ ...base, messages, assistantContent })).toEqual({ action: 'none', content: assistantContent });
   });
@@ -91,10 +96,19 @@ describe('applyBrowserKeepClaimGate', () => {
     'The Notes window and the https://example.com page are still open.',
     'The Notes window and Neo’s browser are still open.',
     'The Notes window is still open. The browser page is still open too.',
+    'The Notes window is still open and I left the browser open.',
+    'I checked Notes and the browser window is still open.',
+    'After checking Notes I left the browser open.',
   ])('judges a managed or ambiguous claim in a mixed run: %s', async (assistantContent) => {
     const browserResult = { role: 'tool', toolResults: [{ toolCallId: 'b1', success: true, output: 'Navigated to: https://example.com/\nTitle: Daily report' }] };
     const messages = [user, managedCall, browserResult, desktopCall, desktopResult];
     expect((await applyBrowserKeepClaimGate({ ...base, messages, assistantContent })).action).toBe('retry');
+  });
+
+  it('still judges an ambiguous managed follow-up after a desktop result wake', async () => {
+    const messages = [managedCall, user, desktopCall, desktopResult, { ...user, metadata: { relayedInput: { source: 'background-wake' } } }];
+    const result = await applyBrowserKeepClaimGate({ ...base, messages, recentUserMessages: ['Do not close the window'], assistantContent: 'The browser window is still open.' });
+    expect(result.reason).toBe('browser_keep_claim_without_kept_entry:retry:user_text_keep_intent');
   });
 
   it('does nothing when the registry holds a live kept entry', async () => {
