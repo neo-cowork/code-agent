@@ -1420,7 +1420,11 @@ export class ToolExecutor {
     }, SCRIPT_RUNTIME.PROGRAMMATIC_RECHECK_MS);
     try {
       if (toolDef.permissionLevel !== 'read') {
-      const ownershipActor = effectiveSessionId
+      // A tool that never touches the working directory and declares no path authority
+      // (e.g. delegate_task's outputs[].file) only names files for someone else to write.
+      const skipsOwnershipClaim = toolDef.touchesWorkDirectory === false
+        && (toolDef.pathAuthority?.length ?? 0) === 0;
+      const ownershipActor = effectiveSessionId && !skipsOwnershipClaim
         ? createFileOwnershipActor({
           sessionId: effectiveSessionId,
           agentId: options.agentId,
@@ -1428,7 +1432,12 @@ export class ToolExecutor {
           workingDirectory: this.executionCwd,
         })
         : undefined;
-      if (!ownershipActor) {
+      if (skipsOwnershipClaim) {
+        logger.debug('Skipping file ownership claim for a tool outside the working directory', {
+          toolName: executionToolName,
+          sessionId: effectiveSessionId,
+        });
+      } else if (!ownershipActor) {
         logger.debug('Skipping file ownership claim without parallel agent identity', {
           toolName: executionToolName,
           sessionId: effectiveSessionId,
@@ -1444,9 +1453,24 @@ export class ToolExecutor {
           });
         }
         for (const target of writeTargets.targets) {
-          const claim = ownershipRegistry.checkAndClaim(ownershipActor, target);
+          const claim = ownershipRegistry.checkAndClaim(ownershipActor, target, {
+            runId: effectiveRunId,
+            toolName: executionToolName,
+          });
           if (!claim.ok) {
             const { conflict } = claim;
+            logger.warn('File ownership claim refused', {
+              toolName: executionToolName,
+              path: conflict.path,
+              kind: conflict.kind,
+              ownerActorId: conflict.ownerActor,
+              ownerAgentId: conflict.ownerAgentId,
+              ownerRunIds: claim.ownerClaim?.runIds ?? [],
+              registeredBy: conflict.kind === 'declared' ? ['ownedPaths'] : claim.ownerClaim?.toolNames ?? [],
+              requesterActorId: conflict.requesterActor,
+              requesterAgentId: conflict.requesterAgentId,
+              requesterRunId: effectiveRunId,
+            });
             return {
               success: false,
               error: `Sibling agent ${conflict.ownerAgentId} currently owns this file. Wait for it to finish, delegate the edit to it, or report the merge need to the parent agent; do not rename the file to bypass ownership.`,
