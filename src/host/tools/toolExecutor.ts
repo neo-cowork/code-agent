@@ -1420,7 +1420,11 @@ export class ToolExecutor {
     }, SCRIPT_RUNTIME.PROGRAMMATIC_RECHECK_MS);
     try {
       if (toolDef.permissionLevel !== 'read') {
-      const ownershipActor = effectiveSessionId
+      // A tool that never touches the working directory and declares no path authority
+      // (e.g. delegate_task's outputs[].file) only names files for someone else to write.
+      const skipsOwnershipClaim = toolDef.touchesWorkDirectory === false
+        && (toolDef.pathAuthority?.length ?? 0) === 0;
+      const ownershipActor = effectiveSessionId && !skipsOwnershipClaim
         ? createFileOwnershipActor({
           sessionId: effectiveSessionId,
           agentId: options.agentId,
@@ -1428,7 +1432,12 @@ export class ToolExecutor {
           workingDirectory: this.executionCwd,
         })
         : undefined;
-      if (!ownershipActor) {
+      if (skipsOwnershipClaim) {
+        logger.debug('Skipping file ownership claim for a tool outside the working directory', {
+          toolName: executionToolName,
+          sessionId: effectiveSessionId,
+        });
+      } else if (!ownershipActor) {
         logger.debug('Skipping file ownership claim without parallel agent identity', {
           toolName: executionToolName,
           sessionId: effectiveSessionId,
