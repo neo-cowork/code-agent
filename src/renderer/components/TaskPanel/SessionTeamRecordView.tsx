@@ -6,6 +6,7 @@ import type { SwarmRunDetail } from '@shared/contract/swarmTrace';
 import { useI18n } from '../../hooks/useI18n';
 import { interpolate, interpolatePlural } from '../../i18n/interpolate';
 import { formatDateTime } from '../../utils/formatDateTime';
+import { formatPathForDisplay } from '../../utils/formatPathForDisplay';
 import { useAppStore } from '../../stores/appStore';
 import { useMemberViewStore } from '../../stores/memberViewStore';
 import { type TeamPanelTab, useTeamReadingStore } from '../../stores/teamReadingStore';
@@ -610,7 +611,7 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
                       {filesChanged.map(filePath => (
                         <Badge
                           key={filePath}
-                          title={filePath}
+                          title={formatPathForDisplay(filePath, { keepLocation: true })}
                           className="max-w-full truncate border-zinc-700/80 bg-zinc-900 text-[10px] text-zinc-300"
                         >
                           {fileBasename(filePath)}
