@@ -169,7 +169,9 @@ export const OverviewRunHeader: React.FC = () => {
                 total: model.steps.total,
               })
               : model.terminal === 'completed' || !terminalWord
-                ? interpolatePlural(wt.overviewRunStepsDone, model.steps.total, { total: model.steps.total })
+                ? model.steps.current < model.steps.total
+                  ? formatTemplate(wt.overviewRunStepsPartial, { completed: model.steps.current, total: model.steps.total })
+                  : interpolatePlural(wt.overviewRunStepsDone, model.steps.total, { total: model.steps.total })
                 : terminalWord.label}
           </span>
         )}

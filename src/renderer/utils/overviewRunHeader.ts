@@ -140,7 +140,7 @@ export function buildOverviewRunHeaderModel(args: {
     status,
     tone,
     steps: total > 0
-      ? { current: tone === 'done' ? total : Math.min(completed + 1, total), total }
+      ? { current: tone === 'done' ? completed : Math.min(completed + 1, total), total }
       : null,
     terminal,
     elapsedMs: elapsedMs(args.run, live, args.now),
