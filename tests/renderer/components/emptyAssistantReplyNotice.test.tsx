@@ -83,12 +83,14 @@ describe.each(['zh', 'en'] as const)('空回复行呈现 (%s)', (language) => {
     expect(text.replace('只回答两个字：收到', '').trim().length).toBeGreaterThan(0);
   });
 
-  it('renders a stopped partial as reply text without a transcript stopped note', () => {
+  it('renders a stopped partial as reply text with one stopped note below it', () => {
     lang = language;
     const text = renderHistory([user('u1'), { ...cancelledOnly, content: 'Partial reply.\n\n[cancelled]' }]);
     expect(text).toContain('Partial reply.');
     expect(text).not.toContain('[cancelled]');
     expect(document.querySelector('[data-testid="bare-interruption-note"]')).toBeNull();
+    expect(Array.from(document.querySelectorAll('[data-testid="stopped-partial-note"]'), (note) => note.textContent))
+      .toEqual([language === 'zh' ? '你停止了这次执行' : 'You stopped this run']);
   });
 
   it('(c) Write 成功后停止：保留改动摘要与本地化停止说明', () => {

@@ -79,10 +79,10 @@ export function resolveDeliverableContentExhaustion(
   if (items.length === 0) return undefined;
   const otherItems: DeliverableOtherMissingItem[] = [];
   for (const finding of options.otherMissing ?? []) {
-    if (finding.kind !== 'not_on_disk' && finding.kind !== 'empty' && finding.kind !== 'none_produced') continue;
+    if (finding.kind !== 'not_on_disk' && finding.kind !== 'empty' && finding.kind !== 'none_produced' && finding.kind !== 'unexecuted_delegation') continue;
     otherItems.push({
       fileName: fileNameOnly(finding.claim),
-      kind: finding.kind,
+      kind: finding.kind === 'unexecuted_delegation' ? 'none_produced' : finding.kind,
       requestedFormat: finding.requestedFormat,
     });
   }

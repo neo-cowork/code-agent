@@ -34,15 +34,26 @@ const CONTRACT_FORMAT_EXTENSION_GROUPS: Record<string, ReadonlySet<string>> = {
 };
 
 function normalizeContractComparablePath(filePath: string): string {
-  return filePath.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').normalize('NFC').toLowerCase();
+  const trimmed = filePath.trim();
+  const expanded = trimmed === '~'
+    ? os.homedir()
+    : trimmed.startsWith('~/')
+      ? join(os.homedir(), trimmed.slice(2))
+      : trimmed;
+  return expanded.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').normalize('NFC').toLowerCase();
 }
 
 function matchesContractPath(candidatePath: string, contractPath: string): boolean {
   const normalizedCandidate = normalizeContractComparablePath(candidatePath);
   const normalizedContract = normalizeContractComparablePath(contractPath);
   if (!normalizedCandidate || !normalizedContract) return false;
+  if (normalizedCandidate === normalizedContract) return true;
+  if (normalizedContract.includes('/') && normalizedCandidate.includes('/')) {
+    return normalizedCandidate.endsWith(`/${normalizedContract}`)
+      || normalizedContract.endsWith(`/${normalizedCandidate}`);
+  }
   if (normalizedContract.includes('/')) {
-    return normalizedCandidate === normalizedContract || normalizedCandidate.endsWith(`/${normalizedContract}`);
+    return basename(normalizedContract) === normalizedCandidate;
   }
   return basename(normalizedCandidate) === normalizedContract;
 }
