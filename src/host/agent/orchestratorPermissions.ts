@@ -933,6 +933,7 @@ export class OrchestratorPermissionIsland {
       });
 
       const row = buildApprovalLedgerRow(fullRequest, permissionLevel, kind, argsPreview, writeGrantFolder);
+      if (this.backgroundTaskLane) row.payload.backgroundLane = true;
       try {
         repo.insert(row);
       } catch (err) {

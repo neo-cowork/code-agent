@@ -37,9 +37,27 @@ const VALID_ACTION_TYPES = new Set([
 // Track the most recent validation fingerprint per run to stop redundant identical re-runs
 // when the HTML file on disk has not changed since the previous validation attempt.
 const lastValidationByRun = new Map<string, { fingerprint: string; summary: string }>();
+// Cap repeated passing validations against the exact same unchanged file within one run
+// (e.g., models splitting checks into 15 separate single-step calls and burning the turn budget).
+const MAX_PASSING_VALIDATIONS_PER_UNCHANGED_FILE = 3;
+const unchangedFilePassCountByRun = new Map<string, { fileKey: string; count: number; lastSummary: string }>();
 // Track repeated identical invalid-arg calls per run so malformed payloads cannot spin in a loop.
 const invalidArgsCountByRun = new Map<string, Map<string, number>>();
 const MAX_TRACKED_INVALID_FINGERPRINTS_PER_RUN = 32;
+
+function recordUnchangedFilePass(runKey: string | undefined, fileKey: string | undefined, summary: string): void {
+  if (!runKey || !fileKey) return;
+  const prev = unchangedFilePassCountByRun.get(runKey);
+  if (prev?.fileKey === fileKey) {
+    unchangedFilePassCountByRun.set(runKey, { fileKey, count: prev.count + 1, lastSummary: summary });
+    return;
+  }
+  if (unchangedFilePassCountByRun.size >= 128) {
+    const oldest = unchangedFilePassCountByRun.keys().next().value;
+    if (oldest !== undefined) unchangedFilePassCountByRun.delete(oldest);
+  }
+  unchangedFilePassCountByRun.set(runKey, { fileKey, count: 1, lastSummary: summary });
+}
 
 function validationRunKey(ctx: ToolContext): string | undefined {
   const session = ctx.sessionId || '';
@@ -210,14 +228,18 @@ export async function executeValidateHtmlInApp(
     }
   }
 
-  // Stop no-progress identical repeat calls before requesting approval again.
+  // Stop no-progress identical repeat calls or excessive passing re-checks on an unchanged file
+  // before requesting approval again.
   let validationFingerprint: string | undefined;
+  let unchangedFileKey: string | undefined;
   if (runKey && authorizedCanonicalPath) {
     try {
       const info = await stat(authorizedCanonicalPath);
+      const mtimeMs = Math.trunc(info.mtimeMs);
+      unchangedFileKey = `${authorizedCanonicalPath}::${mtimeMs}::${info.size}`;
       validationFingerprint = JSON.stringify({
         htmlPath: authorizedCanonicalPath,
-        mtimeMs: Math.trunc(info.mtimeMs),
+        mtimeMs,
         size: info.size,
         steps: stepsValidation.steps,
       });
@@ -229,6 +251,19 @@ export async function executeValidateHtmlInApp(
             `Duplicate validation skipped: "${path.basename(authorizedCanonicalPath)}" has not been modified since the exact same validation just ran. ` +
             `Previous result: ${prev.summary}. Fix the HTML file before re-validating, or proceed to deliver if validation already passed.`,
           code: 'DUPLICATE_VALIDATION',
+        };
+      }
+      const prevPass = unchangedFilePassCountByRun.get(runKey);
+      if (
+        prevPass?.fileKey === unchangedFileKey
+        && prevPass.count >= MAX_PASSING_VALIDATIONS_PER_UNCHANGED_FILE
+      ) {
+        return {
+          ok: false,
+          error:
+            `Validation budget reached for unchanged file "${path.basename(authorizedCanonicalPath)}": it already passed ${prevPass.count} validation runs (${prevPass.lastSummary}) with no edits on disk. ` +
+            `Stop repeating single-step checks and deliver the verified file now, or edit the file before re-validating.`,
+          code: 'VALIDATION_BUDGET_REACHED',
         };
       }
     } catch {
@@ -312,7 +347,9 @@ export async function executeValidateHtmlInApp(
     const passedAll = results.every((r) => r.passed);
     const output = formatResults(results);
     if (runKey && validationFingerprint) {
-      lastValidationByRun.set(runKey, { fingerprint: validationFingerprint, summary: output.split('\n')[0] ?? '' });
+      const summary = output.split('\n')[0] ?? '';
+      lastValidationByRun.set(runKey, { fingerprint: validationFingerprint, summary });
+      if (passedAll) recordUnchangedFilePass(runKey, unchangedFileKey, summary);
     }
     const passedSteps = results.filter((r) => r.passed).length;
     return {
@@ -351,10 +388,14 @@ export async function executeValidateHtmlInApp(
       }
       const headlessResult = await runHeadlessValidation(html, authorizedCanonicalPath, stepsValidation.steps, timeoutMs, onProgress);
       if (runKey && validationFingerprint && headlessResult.ok) {
+        const summary = headlessResult.output.split('\n')[0] ?? '';
         lastValidationByRun.set(runKey, {
           fingerprint: validationFingerprint,
-          summary: headlessResult.output.split('\n')[0] ?? '',
+          summary,
         });
+        if (headlessResult.meta?.passedAll === true) {
+          recordUnchangedFilePass(runKey, unchangedFileKey, summary);
+        }
       }
       return headlessResult;
     }
@@ -396,9 +437,15 @@ async function runHeadlessValidation(
     const pageErrors = [...(summary.diagnostics?.pageErrors ?? []), ...(summary.diagnostics?.consoleErrors ?? [])];
     const passedAll = results.every((r) => r.passed) && pageErrors.length === 0;
     const errorLine = pageErrors.length > 0 ? `\npage errors: ${pageErrors.slice(0, 3).join(' | ')}` : '';
+    const passedSteps = results.filter((r) => r.passed).length;
     return {
       ok: true,
       output: formatResults(results, 'headless browser') + errorLine,
+      meta: {
+        passedAll,
+        passedSteps,
+        totalSteps: results.length,
+      },
       ...(passedAll ? {} : { warnings: [...results.filter((r) => !r.passed).flatMap((r) => r.failures), ...pageErrors] }),
     };
   } finally {
