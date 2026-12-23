@@ -435,6 +435,8 @@ export interface ExecuteOptions {
   hookChangedInput?: boolean;
   nestedOwner?: { stop: () => void; parentId?: string };
   nestedStopped?: () => boolean;
+  /** Issued per attempt to a program's child, never taken from its arguments. */
+  program?: import('../protocol/tools').ProgramPort;
   sessionLifecycle?: import('../agent/runtime/toolResultLifecycle').SessionToolLifecycle;
   /** Native Run identity only. Never substitute sessionId or Team runId. */
   runId?: string; turnId?: string;
@@ -1603,7 +1605,7 @@ export class ToolExecutor {
 
     const executeNestedTool = options.nestedToolCall ? undefined : bindNestedTool(
       this, executionToolName, { ...options, sessionId: effectiveSessionId, runId: effectiveRunId },
-      this.runtimeWorkspace, this.executionCwd,
+      this.runtimeWorkspace, this.executionCwd, definitionOrigin(toolDef), this.runContext?.workspaceScope,
     );
 
     // Root executions have a stable agent identity across turns. Spawned executions must
@@ -1752,7 +1754,7 @@ export class ToolExecutor {
       modelCallback: options.modelCallback,
       // Hook 系统（subagent/permission 事件触发）
       hookManager: options.hookManager,
-      executeTool: executeNestedTool?.invoke,
+      executeTool: executeNestedTool?.invoke, program: options.program,
       toolScope: options.toolScope,
       executionIntent: options.executionIntent,
       neoTag: options.neoTag,
@@ -3149,6 +3151,9 @@ export class ToolExecutor {
       if (!settled || (owner && options.abortSignal?.aborted)) {
         rawResult = { success: false, error: 'NESTED_CALL_STOPPED' };
       }
+      // Written last, over anything the program's own result claims about itself.
+      const programEvidence = executeNestedTool?.evidence();
+      if (programEvidence) rawResult = { ...rawResult, metadata: { ...rawResult.metadata, programEvidence } };
       // 执行后摘要不分成败都补：Bash 先 `> f` 写了文件再非零退出时，摘要缺失会让
       // 回退拿 missing_post_write_digest（旧版快照）这个不对的原因披露本可恢复的文件。
       // 例外：后台启动的 Bash（run_in_background / 超时收养，bash.ts 的 meta.background）
