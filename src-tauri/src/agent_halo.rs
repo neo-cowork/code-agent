@@ -14,8 +14,11 @@ pub mod countdown;
 pub(crate) mod escape;
 #[path = "agent_halo_annotate.rs"]
 pub(crate) mod annotate;
+#[path = "agent_halo_takeover.rs"]
+pub mod takeover;
 
 pub(crate) fn on_temporary_escape(app: &AppHandle) {
+    takeover::escape_taken(app);
     if countdown::on_escape(app) {
         return;
     }
@@ -180,6 +183,7 @@ impl<W: Clone> HaloLifecycle<W> {
 pub struct AgentHaloState {
     lifecycle: Mutex<HaloLifecycle<WebviewWindow>>,
     countdown: Mutex<countdown::CountdownState>,
+    takeover: Mutex<takeover::TakeoverState>,
     pub(crate) annotation: Mutex<annotate::AnnotationState>,
 }
 
@@ -430,6 +434,7 @@ fn spawn_cursor_poller(app: AppHandle, window: WebviewWindow, generation: u64) {
 
             if let Ok(sample) = resolve_cursor_sample(&app) {
                 countdown::poll(&app, &window, sample);
+                takeover::poll(&app, &window, sample);
                 let mut lifecycle = match state.lifecycle.lock() {
                     Ok(lifecycle)
                         if lifecycle.is_ready_generation(generation)
@@ -581,7 +586,7 @@ pub fn agent_halo_mode(state: State<'_, AgentHaloState>, mode: String) -> Result
 /// 隐藏持久 WebView；poller 降频等待，下一次 show 会 resume 并强制推送当前指针。
 #[tauri::command]
 pub fn agent_halo_hide(state: State<'_, AgentHaloState>) -> Result<(), String> {
-    if countdown::set_owner(&state, false) { return Ok(()); }
+    if countdown::set_owner(&state, false) || takeover::notice_live(&state) { return Ok(()); }
     let mut lifecycle = state
         .lifecycle
         .lock()

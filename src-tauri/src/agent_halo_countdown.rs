@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-const POINTER_THRESHOLD_PX: f64 = 10.0;
+pub(super) const POINTER_THRESHOLD_PX: f64 = 10.0;
 
 #[derive(Debug, PartialEq)]
 enum Tick {
@@ -53,6 +53,15 @@ pub(super) fn set_owner(state: &AgentHaloState, owned: bool) -> bool {
     let mut guard = state.countdown.lock().unwrap();
     guard.owned = owned;
     !guard.active.is_empty()
+}
+
+pub(super) fn owned(state: &AgentHaloState) -> bool {
+    state.countdown.lock().unwrap().owned
+}
+
+/// Never waits: a busy state means a countdown is changing right now.
+pub(super) fn active(state: &AgentHaloState) -> bool {
+    state.countdown.try_lock().map_or(true, |guard| !guard.active.is_empty())
 }
 
 #[tauri::command]
