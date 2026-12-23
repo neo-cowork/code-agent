@@ -32,13 +32,15 @@ const setup = String.raw`
   }
   return {
     tools: freeze(tools),
-    receive(line) {
+    async receive(line) {
+      await 0;
       const { id, result } = parse(line);
       const waiter = waiters[id];
       delete waiters[id];
       waiter.resolve(result);
     },
     async execute(fn) {
+      await 0;
       try {
         const value = await fn(tools);
         send('done', 0, '', stringify(value));
@@ -57,9 +59,15 @@ const vm = require('node:vm');
 const readline = require('node:readline');
 if (!process.permission || ['fs.read','fs.write','child','worker','addons'].some(
     scope => process.permission.has(scope))) process.exit(1);
-const context = vm.createContext(Object.create(null), { codeGeneration: { strings: false, wasm: false } });
+// Only run guest code while draining this private microtask queue under
+// a VM deadline. Even a host crash during a busy loop cannot strand Node
+// forever waiting for an event-loop turn to observe stdin EOF.
+const context = vm.createContext(Object.create(null), {
+  codeGeneration: { strings: false, wasm: false }, microtaskMode: 'afterEvaluate',
+});
+const drain = new vm.Script('void 0');
 const setup = vm.runInContext(${JSON.stringify(setup)}, context);
-let realm, finished = false, buffered = 0;
+let realm, sliceMs, finished = false, buffered = 0;
 const pending = new Set();
 function write(frame) {
   const line = JSON.stringify(frame) + '\n';
@@ -93,14 +101,20 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (finished) return;
   const message = JSON.parse(line);
   if (!realm) {
+    sliceMs = Math.min(message.activeMs, ${limits.activeMs});
     realm = setup(send, JSON.stringify(message.names));
-    write({ type: "ack", id: 0 });
+    write({ type: 'ack', id: 0 });
     const fn = vm.runInContext('(async function(tools){"use strict";\n' + message.code + '\n})', context);
     realm.execute(fn);
   } else {
     if (!pending.delete(message.id)) return fail('INVALID_FRAME');
     realm.receive(line);
     write({ type: 'ack', id: message.id });
+  }
+  try {
+    drain.runInContext(context, { timeout: sliceMs });
+  } catch {
+    fail('TIME_LIMIT');
   }
 });
 process.stdin.on('end', () => process.exit(1));

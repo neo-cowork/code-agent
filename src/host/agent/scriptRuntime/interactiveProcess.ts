@@ -26,7 +26,7 @@ function failure(error: string): Outcome {
 }
 
 const protocolErrors = new Set(['INVALID_FRAME', 'FRAME_LIMIT', 'BACKLOG_LIMIT', 'TURN_LIMIT',
-  'UNFINISHED', 'SCRIPT_FAILED', 'CALL_LIMIT']);
+  'UNFINISHED', 'SCRIPT_FAILED', 'CALL_LIMIT', 'TIME_LIMIT']);
 
 async function drain(tasks: Set<Promise<void>>) {
   if (!tasks.size) return;
@@ -128,7 +128,7 @@ export async function executeProgram(options: Options) {
       if (!ready) {
         if (type !== 'ready') return fail('UNAVAILABLE');
         ready = true;
-        send(0, { code: options.code, names: options.names });
+        send(0, { code: options.code, names: options.names, activeMs: options.activeMs });
         return;
       }
       if (type === 'failed') {

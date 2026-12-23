@@ -6,6 +6,8 @@ import { getSandboxManager } from '../../../../src/host/sandbox/manager';
 import { renderToolsSdk } from '../../../../src/host/agent/scriptRuntime/toolsSdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setTimeout as delay } from 'node:timers/promises';
+import { interactiveChild } from '../../../../src/host/agent/scriptRuntime/interactiveChild';
+import { spawnSandboxProcess, terminateSandbox } from '../../../../src/host/agent/scriptRuntime/processKernel';
 import { InteractiveTurn } from '../../../../src/host/agent/scriptRuntime/interactiveTurn';
 import { runScriptInSandbox } from '../../../../src/host/agent/scriptRuntime/sandbox';
 import { INTERACTIVE_SCRIPT as limits } from '../../../../src/shared/constants/interactiveScript';
@@ -199,23 +201,46 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     const approval = async () => {
       beginApprovalWait('program-test');
       beginApprovalWait('program-test');
-      await delay(650);
+      await delay(2200);
       endApprovalWait('program-test');
       endApprovalWait('program-test');
       return 1;
     };
-    expect(await run(`return await ${read}`, { timeoutMs: 500, read: approval })).toMatchObject({ ok: true });
+    expect(await run(`return await ${read}`, { timeoutMs: 2000, read: approval })).toMatchObject({ ok: true });
     expect(await run(`return await ${read}`, { deadlineAt: Date.now() + 400, read: approval })).toMatchObject({ error: 'TIME_LIMIT' });
     expect(await run('await new Promise(()=>{})', { timeoutMs: 200 })).toMatchObject({ error: 'TIME_LIMIT' });
-  });
+  }, 15000);
+
+  it('bounds a busy microtask even when the host stops supervising', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'program-orphan-'));
+    try {
+      const child = spawnSandboxProcess(cwd, true, limits.oldGenerationMiB, interactiveChild);
+      const closed = new Promise(resolve => child.once('close', resolve));
+      const guard = setTimeout(() => { void terminateSandbox(child); }, 8000);
+      let output = '';
+      try {
+        child.stdout.setEncoding('utf8').on('data', chunk => { output += String(chunk); });
+        child.stdin.write(JSON.stringify({ names: [], code: 'await 0; while(true){}', activeMs: 300 }) + '\n');
+        expect(await closed).toBe(1);
+        expect(output).toContain('TIME_LIMIT');
+        if (!child.pid) throw Error('no process');
+        expect(() => process.kill(-child.pid!, 0)).toThrow(/ESRCH/);
+      } finally {
+        clearTimeout(guard);
+        await terminateSandbox(child);
+      }
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  }, 12000);
 
   it('reaps a busy process at the CPU limit', async () => {
-    const outcome = await run('while(true){}');
+    // On a shared worker, 5 seconds of CPU can take much longer than
+    // 5 wall seconds. Keep the harness alive through the active deadline.
+    const outcome = await run('while(true){}', { deadlineAt: Date.now() + limits.activeMs });
     expect(outcome).toMatchObject({ error: 'CPU_LIMIT' });
     if (!('stats' in outcome)) throw Error('no sample');
     expect(outcome.stats.cpuMs).toBeGreaterThanOrEqual(5000);
     expect(() => process.kill(outcome.stats.pid, 0)).toThrow(/ESRCH/);
     expect(() => process.kill(-outcome.stats.pid, 0)).toThrow(/ESRCH/);
     process.stdout.write(JSON.stringify(outcome.stats) + '\n');
-  }, 20000);
+  }, limits.activeMs + 10000);
 });
