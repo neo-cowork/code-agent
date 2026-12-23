@@ -271,7 +271,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
     }));
     return {
       ...base,
-      ...projectDurableRunToSessionPayload(run),
+      ...projectDurableRunToSessionPayload(run, session.origin),
     };
   }
 

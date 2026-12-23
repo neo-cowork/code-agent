@@ -1,3 +1,4 @@
+import { isWakeSession } from '../agent/wakeRejoin';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { realpath } from 'node:fs/promises';
@@ -342,6 +343,7 @@ export function createApplicationNativeRecoveryPorts(
   };
   return {
     continuationExecutor: 'available',
+    ownsWakeSession: id => isWakeSession(getDatabase().getDb?.(), id),
     async resolveWorkspace(descriptor) {
       // A planned session folder (任务_/Task_) is created lazily by the first cwd-writing tool and recycled
       // empty at run end, so a run that only read (e.g. calendar) parks with no folder on disk. Its absence

@@ -1,3 +1,5 @@
+import { isWakeSession } from '../agent/wakeRejoin';
+import { getDatabase } from '../services/core/databaseService';
 import { clearEnvResumeWaiter } from '../runtime/envResumeWaiter';
 import {
   beginCalendarAutoRecovery,
@@ -99,6 +101,7 @@ export async function continueParkedDurableRun(input: {
   autoRecovery?: { calendarFallback?: boolean; timeoutMs?: number };
 }): Promise<{ runId: string; alreadyContinuing?: boolean }> {
   const { sessionId, runRegistry, taskManager } = input;
+  if (isWakeSession(getDatabase().getDb?.(), sessionId)) throw new Error('WAKE_APPROVAL_REQUIRED');
   if (continuingSessions.has(sessionId)) {
     return { runId: continuingRunIds.get(sessionId) ?? '', alreadyContinuing: true };
   }

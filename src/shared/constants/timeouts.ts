@@ -176,6 +176,9 @@ export const INTERACTION_TIMEOUTS = {
    * 等待用户，等待期间由 beginHumanWait/endHumanWait 暂停该会话的工具计时。
    */
   PARKED_APPROVAL: 86_400_000,
+  WAKE_OWNER_WAIT: 35_000,
+  WAKE_OWNER_POLL: 250,
+  WAKE_APPROVAL_RECHECK: 30_000,
   /** cron/heartbeat 及断线续跑的停车审批无人应答降级期限（30 分钟）；channel/voice 仍走 24h 兜底。 */
   UNATTENDED_PARKED_APPROVAL_DEGRADE: 1_800_000,
   /** Pending mail drafts remain available for seven days from creation. */

@@ -495,10 +495,15 @@ export function markInterruptedCronExecutions(): Promise<void> {
   try {
     const db = getDatabase().getDb();
     if (!db) return Promise.resolve();
+    const hasAutomations = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_automations'").get();
+    const liveWakes = hasAutomations ? `AND id NOT IN (
+      SELECT json_extract(config_json,'$.wakeRecovery.executionId') FROM session_automations
+      WHERE type='role_wake' AND status='running' AND json_valid(config_json)
+      AND json_extract(config_json,'$.wakeRecovery.executionId') IS NOT NULL)` : '';
     const result = db.prepare(`
         UPDATE cron_executions
         SET status = 'interrupted', completed_at = COALESCE(completed_at, ?)
-        WHERE status = 'running'
+        WHERE status = 'running' ${liveWakes}
       `).run(Date.now());
     if (result.changes > 0) {
       console.error(`[CronService] Marked ${result.changes} stale running execution(s) as interrupted`);

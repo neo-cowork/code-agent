@@ -215,7 +215,7 @@ async function checkInputs(input: Inputs): Promise<Preflight> {
       at, hash, pending, seenKeys,
       sources: ids.map((id, i) => {
         const read = reads[i];
-        return { id, accounts: read.kind === 'read' ? read.accounts : undefined };
+        return { id: id ?? '', accounts: read.kind === 'read' ? read.accounts?.map(digest) : undefined };
       }),
     });
   } catch {
@@ -241,7 +241,6 @@ export async function preflightCadence(
   return { ...result, externalDelta, empty: false };
 }
 
-
 export function restoreWakeCheckpoint(roleId: string, workspacePath: string, checkpoint: WakeCheckpoint): Preflight {
   const { at, hash, pending, seenKeys, sources } = checkpoint;
   const file = path.join(getRoleDir(roleId), 'wake-inputs-' + getProjectKey(workspacePath) + '.json');
@@ -258,7 +257,7 @@ export function restoreWakeCheckpoint(roleId: string, workspacePath: string, che
         return accounts?.every(account => successful.some(call => call.name === 'mail'
           && call.arguments.action === 'list_messages' && !call.arguments.query
           && String(call.arguments.mailbox ?? 'INBOX').toUpperCase() === 'INBOX'
-          && (!call.arguments.account || call.arguments.account === account)));
+          && (!call.arguments.account || digest(call.arguments.account) === account)));
       })) return;
       await update(file, state => state.pending === pending ? { at, hash, seenKeys } : undefined)
         .catch(() => logger.warn('Wake checkpoint write failed', { roleId }));

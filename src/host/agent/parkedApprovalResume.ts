@@ -66,7 +66,7 @@ export type ParkedApprovalResumeOutcome =
   | { handled: true; status: 'not_executed'; resultRef: string }
   | { handled: true; status: 'denied'; resultRef: string | null }
   | { handled: true; status: 'already_present'; resultRef: string }
-  | { handled: true; status: 'lost_race' }
+  | { handled: true; status: 'lost_race' | 'retry' }
   | { handled: true; status: 'closed'; reason: 'expired_after_restart_24h' | 'args_unavailable' | 'run_ended_after_restart' };
 
 function defaultPorts(nowFn: () => number): ParkedApprovalResumePorts | null {
@@ -163,6 +163,23 @@ export async function resumeSurvivingParkedApproval(input: {
   const now = input.now ?? Date.now();
   const ports = input.ports ?? defaultPorts(() => now);
   if (!ports) return { handled: false };
+  let row: PendingApprovalRecord | null;
+  try {
+    row = ports.repo.getById(input.requestId);
+  } catch { return { handled: false }; }
+  const payload = row?.kind === 'tool_approval' && parseParkedApprovalPayload(row.payloadJson);
+  const sessionId = payload && (payload.sessionId ?? payload.argsRef?.sessionId);
+  if (sessionId && ports.repo.ledger?.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").get()) {
+    const db = ports.repo.ledger;
+    const session = db.prepare<[string], { origin: string }>('SELECT origin FROM sessions WHERE id=?').get(sessionId);
+    const kind = session?.origin && JSON.parse(session.origin)?.kind;
+    if (kind === 'cron' || kind === 'heartbeat' || (payload && payload.startedByAutomation &&
+      db.prepare("SELECT 1 FROM session_automations WHERE result_session_id=? AND type='role_wake'").get(sessionId))) {
+      const { decideWakeApproval } = await import('./wakeApprovalDecision');
+      return decideWakeApproval(ports, input.requestId, input.response, sessionId);
+    }
+  }
   const outcome = await resumeWithPorts(input, now, ports);
   // 行已收口（执行过 / 已有结果 / 拒绝 / 作废）且该会话没有别的待批行：run 不会再被推进，
   // 把 waiting 的 root run 收成 cancelled，别让会话永远投影成 running。不续跑（A′）。

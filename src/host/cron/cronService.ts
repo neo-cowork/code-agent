@@ -840,7 +840,8 @@ export class CronService implements Disposable {
     }
     // 上一趟（含宽限窗补跑、上一 tick）还没结束就跳过本趟：croner 原生 protect 只看它
     // 自己的回调，直接 executeJob 的补跑会绕过它，与紧接的正常 tick 并发堆会话（R2 审查 Nit-3）。
-    if (this.inFlightJobIds.has(jobId)) {
+    if (this.inFlightJobIds.has(jobId) || (current.action.type === 'role-wake'
+      && (await import('../services/roleAssets/roleWakeStartupRecovery')).hasPendingWake(current.action.roleId))) {
       console.error(`[CronService] Job ${jobId} run skipped: previous run still in progress`);
       return;
     }

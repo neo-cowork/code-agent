@@ -1,0 +1,102 @@
+import type { Database } from 'better-sqlite3';
+import { createHash } from 'node:crypto';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { ROLE_PROACTIVITY } from '../../shared/constants';
+import type { SessionOrigin } from '../../shared/contract/session';
+import type { Message } from '../../shared/contract';
+import type { ToolApprovalPayload } from '../../shared/contract/pendingApproval';
+import type { RoleWakeTrigger } from '../../shared/contract/roleAssets';
+import { roleWakeAutomationId } from '../../shared/unattendedRunIdentity';
+import { getAgentsMdDir } from '../config/configPaths';
+import { parseLoopOwnerStamp, resolveLoopOwnerLiveness } from '../loop/loopOwnership';
+import { isNativeRecoveryDescriptor } from '../runtime/nativeRecoveryHost';
+import { getRoleDir, isSafeRoleId } from '../services/roleAssets/roleAssetPaths';
+import type { WakeRecoveryData } from '../services/roleAssets/roleWakeAutomation';
+import { resolveToolAlias } from '../services/toolSearch/deferredTools';
+import { getKnownToolNames } from '../tools/knownToolNames';
+import { parseAgentMd } from './hybrid/agentMdLoader';
+import { CORE_AGENTS, isCoreAgent } from './hybrid/coreAgents';
+import { resolveTurnToolFace } from './runtime/turnToolFace';
+
+export interface WakeRejoin {
+  sessionId: string;
+  roleId: string;
+  trigger: RoleWakeTrigger;
+  sourceMessageId: string;
+  runId: string;
+  workspacePath: string;
+  recovery: WakeRecoveryData;
+}
+
+export function wakeIdentity(origin?: SessionOrigin | null) {
+  const { kind, name, metadata } = origin ?? {};
+  const { roleId, trigger } = metadata ?? {};
+  if (kind !== 'cron' || name !== ROLE_PROACTIVITY.CADENCE_JOB_TAG
+    || typeof roleId !== 'string' || !isSafeRoleId(roleId)
+    || (trigger !== 'cadence' && trigger !== 'event')) return null;
+  return { roleId, trigger: trigger as RoleWakeTrigger };
+}
+
+// The DB opens before the registry watcher. Read the same user definition on
+// every pass, including the final check inside the claim transaction.
+function permits(roleId: string, tool: string): boolean {
+  const filename = roleId + '.md';
+  const file = join(getAgentsMdDir().user, filename);
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  const agent = stat?.isFile() ? parseAgentMd(readFileSync(file, 'utf8'), filename)
+    : !stat && isCoreAgent(roleId) ? CORE_AGENTS[roleId] : undefined;
+  const assets = lstatSync(getRoleDir(roleId), { throwIfNoEntry: false });
+  if (agent?.id !== roleId || (assets && !assets.isDirectory()) || (!assets && !stat)) return false;
+  const face = resolveTurnToolFace({ roleId, wake: true, declaredToolNames: agent.tools,
+    baseToolNames: agent.tools?.length ? undefined : [...getKnownToolNames(), 'mail_send'] });
+  return !!face?.some(name => resolveToolAlias(name).toLowerCase() === resolveToolAlias(tool).toLowerCase());
+}
+
+export function isWakeSession(db: Database | null, sessionId: string): boolean {
+  if (!db) return false;
+  const row = db.prepare<[string], { origin: string }>('SELECT origin FROM sessions WHERE id = ?').get(sessionId);
+  return !!row?.origin && !!wakeIdentity(JSON.parse(row.origin));
+}
+
+export function inspectWakeRejoin(db: Database, payload: ToolApprovalPayload, messages: Message[]): WakeRejoin | null {
+  const { sessionId, nativeRunId: runId, toolCallId } = payload;
+  if (!sessionId || !runId || !toolCallId || payload.argsRef?.sessionId !== sessionId
+    || payload.argsRef.toolCallId !== toolCallId || payload.backgroundLane) return null;
+  try {
+    const row = db.prepare<[string, string], {
+      origin: string; working_directory: string; config_json: string; state_json: string;
+      run_id: string; engine_kind: string; status: string; envelope_json: string;
+    }>(`SELECT s.origin,s.working_directory,a.config_json,r.run_id,r.engine_kind,r.status,r.envelope_json,
+        (SELECT state_json FROM durable_run_checkpoints WHERE run_id=r.run_id AND checkpoint_seq=r.checkpoint_seq) AS state_json
+      FROM sessions s JOIN session_automations a ON a.id=? AND a.result_session_id=s.id
+      JOIN durable_runs r ON r.session_id=s.id AND r.parent_run_id IS NULL
+      WHERE s.id=? AND s.is_deleted=0 AND s.read_only=0 AND a.type='role_wake' AND a.status='running'
+      ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1`).get(roleWakeAutomationId(sessionId), sessionId);
+    if (row?.run_id !== runId || row.engine_kind !== 'native'
+      || !['running','waiting','paused','recovering'].includes(row.status)) return null;
+    const identity = wakeIdentity(JSON.parse(row.origin));
+    const config = JSON.parse(row.config_json);
+    const recovery: WakeRecoveryData = config.wakeRecovery;
+    if (!identity || identity.roleId !== config.roleId || identity.trigger !== config.trigger
+      || !Number.isFinite(recovery?.startedAt) || config.wakeClaim
+      || resolveLoopOwnerLiveness(parseLoopOwnerStamp(row.config_json)) !== 'dead') return null;
+    const run = JSON.parse(row.envelope_json);
+    const state: unknown = JSON.parse(row.state_json);
+    if (run.runId !== runId || run.status !== row.status || run.sessionId !== sessionId || run.parentRunId
+      || run.engine?.kind !== 'native' || !run.owner || !isNativeRecoveryDescriptor(state)
+      || state.isGoalRun || state.goalState || state.workspace.cwd !== row.working_directory
+      || createHash('sha256').update(realpathSync(state.workspace.root)).digest('hex') !== state.workspace.fingerprint
+      || realpathSync(state.workspace.cwd) !== state.workspace.cwd) return null;
+    if (messages.flatMap(m => m.toolCalls ?? []).filter(call => call.id === toolCallId).length !== 1) return null;
+    const source = messages.findIndex(m => m.role === 'user' && m.id === state.sourceMessageId);
+    if (source < 0 || messages.slice(source + 1).some(m => m.role === 'user')
+      || !messages.slice(source + 1).some(m => m.role === 'assistant'
+        && m.toolCalls?.some(call => call.id === toolCallId && call.name === payload.tool && !call.result))
+      || !permits(identity.roleId, payload.tool)) return null;
+    return { ...identity, runId, sessionId, sourceMessageId: state.sourceMessageId,
+      workspacePath: row.working_directory, recovery };
+  } catch {
+    return null;
+  }
+}
