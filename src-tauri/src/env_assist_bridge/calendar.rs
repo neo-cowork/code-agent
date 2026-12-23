@@ -418,6 +418,7 @@ mod tests {
             assert_eq!(code, 403, "status {status}: {raw}");
             assert!(raw.contains("calendar_not_authorized"));
             assert_eq!(fake.status_reads.load(Ordering::SeqCst), 1);
+            assert_eq!(fake.calendar_reads.load(Ordering::SeqCst), 0);
             assert_eq!(fake.reads.load(Ordering::SeqCst), 0);
             assert_eq!(fake.grants.load(Ordering::SeqCst), 0);
         }
@@ -439,6 +440,7 @@ mod tests {
             assert_eq!(post(server.port, &wrong, path, r#"{"fromMs":0,"toMs":1}"#).0, 401, "{path}");
         }
         assert_eq!(fake.status_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.calendar_reads.load(Ordering::SeqCst), 0);
         assert_eq!(fake.reads.load(Ordering::SeqCst), 0);
         assert_eq!(fake.grants.load(Ordering::SeqCst), 0);
     }
@@ -521,6 +523,7 @@ mod tests {
                 assert_eq!(code, 403, "{path} status {status}: {raw}");
                 assert!(raw.contains("calendar_not_authorized"));
                 assert_eq!(fake.status_reads.load(Ordering::SeqCst), 1);
+                assert_eq!(fake.calendar_reads.load(Ordering::SeqCst), 0, "{path}");
                 assert_eq!(fake.reads.load(Ordering::SeqCst) + fake.writes.load(Ordering::SeqCst), 0, "{path}");
                 assert_eq!(fake.grants.load(Ordering::SeqCst), 0);
                 assert_eq!(fake.items.lock().unwrap().len(), 1, "{path} must not touch data");
@@ -597,6 +600,7 @@ mod tests {
             assert_eq!(post(server.port, &server.token, "/v1/write/calendar-event", body).0, 400, "{body}");
         }
         assert_eq!(fake.status_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.calendar_reads.load(Ordering::SeqCst), 0);
         assert_eq!(fake.reads.load(Ordering::SeqCst) + fake.writes.load(Ordering::SeqCst), 0);
     }
 
