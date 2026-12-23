@@ -1,3 +1,4 @@
+import { RepeatedFirstOutputTimeout } from '../../../../shared/modelErrorDiagnostics';
 // ContextAssembly - AI SDK provider fallback machinery（从 inference.ts 纯结构性抽出，零行为改动）。
 // 主 loop 推理的 provider 降级链执行、fallback trace 构建、降级事件广播/通知。
 import type { ToolDefinition } from '../../../../shared/contract';
@@ -273,7 +274,7 @@ export async function runAiSdkInferenceWithProviderFallback(
     result = await runWithErrorFallback(messages, tools, swappedConfig, onStream, signal, options);
   } catch (swapErr) {
     // 原模型只是忙不是坏：换过去失败（上下文/参数不合等）就退回原模型照常调用。
-    if (signal?.aborted || isQuotaWaitSuspendError(swapErr)) throw swapErr;
+    if (swapErr instanceof RepeatedFirstOutputTimeout || signal?.aborted || isQuotaWaitSuspendError(swapErr)) throw swapErr;
     const refusedProvider = getRefusedProvider(swapErr);
     if (refusedProvider && refusedProvider !== config.provider) throw swapErr;
     logger.warn(`[AgentLoop] capacity swap ${config.provider}/${swap.model} failed, back to ${config.model}: ${getErrorMessage(swapErr).split('\n')[0]}`);
@@ -302,7 +303,7 @@ async function runWithErrorFallback(
   try {
     return await inferenceViaAiSdk(messages, tools, config, onStream, signal, options);
   } catch (primaryErr) {
-    if (isQuotaWaitSuspendError(primaryErr) || signal?.aborted || config.adaptive !== true) {
+    if (primaryErr instanceof RepeatedFirstOutputTimeout || isQuotaWaitSuspendError(primaryErr) || signal?.aborted || config.adaptive !== true) {
       throw primaryErr;
     }
 
@@ -419,7 +420,7 @@ async function runWithErrorFallback(
         void broadcastAiSdkProviderFallback(fallbackMetadata);
         return result;
       } catch (fallbackErr) {
-        if (signal?.aborted) {
+        if (fallbackErr instanceof RepeatedFirstOutputTimeout || signal?.aborted) {
           throw fallbackErr;
         }
         assertCrossProviderFallbackAllowed(fallbackErr, fallback);
