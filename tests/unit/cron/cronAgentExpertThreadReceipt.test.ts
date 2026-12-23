@@ -229,6 +229,7 @@ describe('named cron agent expert-thread receipt', () => {
   ] as const)('reports a denied write without an outcome line as not completed in the %s receipt', async (locale, resultLine, prose, summaryLine) => {
     state.language = locale;
     state.expertThreadId = 'existing-expert-thread';
+    const finalReply = [prose, '<cron_summary>', summaryLine, '</cron_summary>'].join('\n');
     state.messages = [
       { id: 'user-denied', role: 'user', content: '把这三件待办整理成清单并保存', timestamp: 1 },
       { id: 'call-write', role: 'assistant', content: '', timestamp: 2, toolCalls: [{ id: 'write', name: 'Write', arguments: { file_path: '/out/share/today.md' } }] },
@@ -239,15 +240,12 @@ describe('named cron agent expert-thread receipt', () => {
           metadata: { failureCode: AgentFailureCode.PermissionDenied, hostReason: { code: HostReasonCode.PermissionDeniedByUser } },
         }],
       },
-      {
-        id: 'assistant-denied', role: 'assistant', timestamp: 4,
-        content: [prose, '<cron_summary>', summaryLine, '</cron_summary>'].join('\n'),
-      },
+      { id: 'assistant-denied', role: 'assistant', timestamp: 4, content: finalReply },
     ];
 
     const result = await executeAgentAction(agentJob('行政小助手'));
 
-    expect(parseCronRunDigest(state.messages[3].content).notDone).toBeUndefined();
+    expect(parseCronRunDigest(finalReply).notDone).toBeUndefined();
     expect(result).toMatchObject({
       permissionDenied: { count: 1, steps: [{ tool: 'Write', summary: '/out/share/today.md', reason: 'user' }] },
     });
