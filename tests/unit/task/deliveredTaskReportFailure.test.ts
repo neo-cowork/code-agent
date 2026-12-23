@@ -161,9 +161,12 @@ afterEach(async () => {
   await rm(workspace, { recursive: true, force: true });
 });
 
-/** One user turn that hands `count` jobs to the background and ends. */
+/**
+ * One user turn that hands `count` jobs to the background and ends. The request is a second old, as with a real task:
+ * Linux stamps new files a few milliseconds behind Date.now(), so a file saved right away would look older than it.
+ */
 function askInBackground(request: string, count = 1, contracts: RequestedOutputs[] = []): Promise<string[]> {
-  add('user', request);
+  add('user', request, { timestamp: Date.now() - 1_000 });
   return delegate(count, contracts);
 }
 
