@@ -8,6 +8,7 @@ import ipcService from '../../../services/ipcService';
 import { typedInvokeDomain } from '../../../services/typedInvoke';
 import { useAppStore } from '../../../stores/appStore';
 import { useSessionStore } from '../../../stores/sessionStore';
+import { formatDateTime } from '../../../utils/formatDateTime';
 import { sessionItems } from '../../../i18n/sessionItems';
 import { Button } from '../../primitives/Button';
 
@@ -15,7 +16,8 @@ type Action = 'markItemDone' | 'cancelItem';
 type Confirmation = { action: Action; work: string[]; version: number };
 
 function ItemCard({ item, refresh }: { item: SessionItem; refresh: () => void }) {
-  const copy = sessionItems[useAppStore(state => state.language)];
+  const language = useAppStore(state => state.language);
+  const copy = sessionItems[language];
   const [expanded, expand] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -54,7 +56,7 @@ function ItemCard({ item, refresh }: { item: SessionItem; refresh: () => void })
     {expanded && <div className="space-y-2 px-3 pb-2 text-xs [overflow-wrap:anywhere]">
       {item.reason && <p role="status">{copy[item.reason]} {item.missing}
         {count > 0 && <> · {copy.retained} {count}</>}</p>}
-      {item.wait && <p>{item.wait.reason} · {item.wait.wake || (item.wait.nextCheck && new Date(item.wait.nextCheck).toLocaleString())}</p>}
+      {item.wait && <p>{item.wait.reason} · {item.wait.wake || (item.wait.nextCheck && formatDateTime(item.wait.nextCheck, language))}</p>}
       <p className="whitespace-pre-wrap text-zinc-300">{copy.source} · {item.sourceText}</p>
       {item.versions.map((v, index) => <div key={v.id} className="flex flex-wrap items-center gap-1">
         <span>{copy.version}{count - index}{v.source === 'chat' && ' · ' + copy.chat}</span>

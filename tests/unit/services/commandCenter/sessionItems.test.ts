@@ -78,11 +78,16 @@ afterEach(() => {
 });
 
 async function spawn(submissionKey: string, laneKey = 'brief', output = true, appendix = false) {
+  const outputs = [{ file: 'brief.md', format: 'md' }];
+  if (appendix) outputs.push({ file: 'appendix.md', format: 'md' });
   const result = await center.spawn({
     sessionId, laneKey, submissionKey, title: 'Brief', shortName: 'Brief', prompt: 'Prepare the brief',
     approvalQuoteMessageId: 'source',
     workspaceScope: createWorkspaceScope('project', [{ sourceId: 'main', role: 'primary', access: 'read_write', path: dir }]),
-    options: output ? { requestedOutputs: { outputs: [{ file: 'brief.md', format: 'md' }, ...(appendix ? [{ file: 'appendix.md', format: 'md' as const }] : [])], inputs: [] } } : {},
+    options: {
+      mode: 'normal',
+      requestedOutputs: output ? { outputs, inputs: [] } : undefined,
+    },
   });
   if (result.outcome === 'requires_choice') throw new Error('unexpected admission');
   return result.task;
