@@ -71,6 +71,18 @@ const GOAL_LOOKUP_TOOLS = new Set([
   'EpisodicRecall', 'ToolSearch', 'WebSearch', 'WebFetch',
 ]);
 
+type ToolAttempt = Pick<ToolCall, 'name'> & Partial<Pick<ToolCall, 'arguments'>>;
+
+/** A lookup tool stops being one when its arguments write a file or change a remote service. */
+function isLookupAttempt({ name, arguments: args }: ToolAttempt): boolean {
+  if (!GOAL_LOOKUP_TOOLS.has(name)) return false;
+  if (name === 'WebSearch') return !args?.save_to;
+  if (name === 'WebFetch' && args?.action === 'request') {
+    return args.method === undefined || /^(?:GET|HEAD)$/i.test(String(args.method));
+  }
+  return true;
+}
+
 const GOAL_STATUSES: readonly GoalStatus[] = ['pending', 'parked', 'paused', 'met', 'aborted'];
 
 /** Runtime validation for the JSON-shaped checkpoint payload. */
@@ -249,8 +261,8 @@ export class GoalModeController {
     if (Number.isInteger(turn) && turn >= 0) this.turnsCompleted = turn;
   }
 
-  recordToolAttempts(calls: ReadonlyArray<Pick<ToolCall, 'name'>>): void {
-    if (calls.some(({ name }) => !GOAL_LOOKUP_TOOLS.has(name))) this.replyEvidence = undefined;
+  recordToolAttempts(calls: ReadonlyArray<ToolAttempt>): void {
+    if (!calls.every(isLookupAttempt)) this.replyEvidence = undefined;
   }
 
   recordVisibleReply(content: string): void {

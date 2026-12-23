@@ -60,6 +60,9 @@ import { handleGoalCompletionGate } from '../../../src/host/agent/runtime/goalCo
 import { visibleAssistantText } from '../../../src/host/agent/runtime/narrationSuppression';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import type { ContextAssembly } from '../../../src/host/agent/runtime/contextAssembly';
+import { buildGoalContractReview } from '../../../src/renderer/components/features/chat/ChatInput/parseGoalCommand';
+import { en } from '../../../src/renderer/i18n/en';
+import { zh } from '../../../src/renderer/i18n/zh';
 
 const parentModelConfig: ModelConfig = { provider: 'zhipu', model: 'glm-5' } as ModelConfig;
 
@@ -148,6 +151,31 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     expect(executorState.execute).toHaveBeenCalledTimes(1);
     expect(visibleSection(executorState.execute.mock.calls[0][0])).toEqual([reply]);
     expect(h.onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'goal_gate', data: expect.objectContaining({ gate: 2, pass: true }) }));
+  });
+
+  it.each([
+    ['在当前对话里用三句话解释 Node.js 是什么，不需要文件', 'Node.js 是 JavaScript 运行时。'],
+    ['Explain in chat what Node.js is, no files needed', 'Node.js is a JavaScript runtime.'],
+    ['在对话里列出 3 个学习 Vue.js 的建议', '1. 读文档 2. 写组件 3. 看源码'],
+    ['在对话里用三句话解释 TCP/IP 协议，不需要创建文件', 'TCP/IP 是一组网络协议。'],
+    ['在当前对话里说明 A/B 测试是什么', 'A/B 测试比较两个版本的效果。'],
+    ['在对话里告诉我 100 km/h 等于多少 m/s', '约 27.8 m/s'],
+    ['请只在当前对话回复「Node.js」', 'Node.js'],
+    ['仅在当前对话回复虚构短语「青禾回执」。验收标准是当前对话的回复中出现该短语。无需创建文件、运行终端或访问任何外部服务。', '青禾回执'],
+    ['What is the difference between TCP/IP and UDP?', 'TCP/IP is a suite; UDP is one protocol in it.'],
+    ['在当前对话里告诉我怎么运行 npm test，不用真的执行', '在项目目录输入 npm test。'],
+    ['在当前对话里写一首关于春天的短诗', '春风过柳梢'],
+    ['Create a short poem about Node.js in this chat', 'Events loop at dawn'],
+    ['在对话里解释生成式 AI 是什么', '能生成新内容的模型。'],
+    ['把「早上好」翻译成英文，在当前对话里回复', 'Good morning'],
+  ])('reaches gate 2 on the first request whatever the contract language: %s', async (goal, reply) => {
+    for (const language of [zh, en]) {
+      const h = replyHarness(reply, goal, buildGoalContractReview({ goal }, language));
+      executorState.execute.mockResolvedValue({ success: true, output: 'VERDICT: PASS' });
+      expect(await h.run()).toBe('break');
+      expect(h.goalEvidenceState.bounces).toBe(0);
+      expect(h.onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'goal_gate', data: expect.objectContaining({ gate: 2, pass: true }) }));
+    }
   });
 
   it('keeps a goal open while only part of a quoted reply is visible, then accepts the whole text', async () => {

@@ -103,6 +103,46 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     expect(ctx.goalEvidenceState.bounces).toBe(1);
   });
 
+  it.each([
+    // A saved result or a command, without naming a file.
+    '把会议纪要保存成 Word 文档', '帮我把会议纪要写成文档保存到桌面', 'Save the meeting notes as a document', '写一个待办网页',
+    '运行 npm test 并告诉我结果', 'Run the unit tests and tell me the result', '用终端执行 git status，把结果告诉我',
+    // The chat is only where the outcome gets reported.
+    '在当前对话里运行 npm test 并告诉我结果', '在当前对话里告诉我 npm test 的运行结果', '修改登录页的按钮颜色，在当前对话里说明改了什么',
+    '修复登录页的 bug 并告诉我原因', 'Refactor the login module and tell me what changed', '在对话里帮我把图片压缩到 1MB 以内',
+    '在当前对话里解释 Node.js 是什么，然后写一份 Word 文档', '在当前对话里修改 index.js', '在当前对话里做一个网页',
+    // A negated part does not cover the rest of the goal.
+    '不需要保存文件，跑一下测试告诉我结果', '不要只回复，把它保存成文档', "Don't forget to save the notes as a document",
+    // Nothing says that a chat reply is the result.
+    '优化首页加载速度，把结果告诉我', 'Give me a Word document with the notes',
+  ])('bounces without evidence when the goal asks for a saved result or a command: %s', (request) => {
+    const ctx = makeCtx({ goalMode: softGoal(request) });
+    expect(runGoalEvidenceGate(ctx, makeCall(), '已经完成。').verdict).toBe('bounce');
+    expect(ctx.goalEvidenceState.bounces).toBe(1);
+  });
+
+  it('bounces an endless clause instead of analysing it', () => {
+    const goal = `在当前对话里解释${'在对话里用在把从给'.repeat(3000)}`;
+    const startedAt = performance.now();
+    expect(runGoalEvidenceGate(makeCtx({ goalMode: softGoal(goal) }), makeCall(), '好的').verdict).toBe('bounce');
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+  });
+
+  it.each([
+    ['WebFetch', { url: 'https://example.com', action: 'request', method: 'POST', body: '{}' }, 'bounce'],
+    ['WebFetch', { url: 'https://example.com', action: 'request', method: 'delete' }, 'bounce'],
+    ['WebSearch', { query: 'node', save_to: 'notes' }, 'bounce'],
+    ['WebFetch', { url: 'https://example.com', action: 'request' }, 'pass'],
+    ['WebFetch', { url: 'https://example.com', action: 'request', method: 'get' }, 'pass'],
+    ['WebFetch', { url: 'https://example.com' }, 'pass'],
+    ['WebSearch', { query: 'node' }, 'pass'],
+  ])('judges a %s attempt by its arguments: %j -> %s', (name, args, verdict) => {
+    const goal = softGoal();
+    goal.recordToolAttempts([{ name, arguments: args }]);
+    goal.recordVisibleReply('Hello');
+    expect(runGoalEvidenceGate(makeCtx({ goalMode: goal }), makeCall()).verdict).toBe(verdict);
+  });
+
   it.each(['Write', 'Bash', 'delegate_task', 'Browser', 'Computer', 'unknown_tool'])('remembers a refused %s attempt across steering, compaction and restart', (name) => {
     const goal = softGoal();
     const refused = { id: 'refused', name, arguments: {} };

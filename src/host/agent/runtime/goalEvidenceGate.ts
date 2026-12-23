@@ -25,7 +25,7 @@ import {
 } from '../../../shared/i18n/goalEvidenceGate';
 import { evaluateWorkspaceHygiene } from './workspaceHygiene';
 import type { RuntimeContext } from './runtimeContext';
-import { analyzeRequestedOutputs, extractRawExternalPathTokens } from './requestedOutputParser';
+import { isReplyOnlyGoal, quotedRepliesRequested } from './replyOnlyGoal';
 import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
 
 /** 2d: goal evidence gate 打回计数（ADR-038 批2d，owner=goalEvidenceGate） */
@@ -240,56 +240,6 @@ function collectChangedRepositoryEvidence(ctx: RuntimeContext): EvidenceRef[] {
   });
 }
 
-// Keep likely file names and explicit paths even when quoted. Only the loose
-// slash heuristic needs to distinguish a requested literal reply from an output.
-const FILE_NAME_MENTION = /[\p{L}\p{N}_-]\.[\p{L}][\p{L}\p{N}_-]*|(?:^|[\s`"'「『“‘])\.[a-z_][\w-]*/iu;
-// Initials (U.S.A., J.K.) and a few fixed forms contain dots but name no file. A
-// lone pair such as `a.c` or `X.R` stays a file name, and so does any of these
-// shapes with an extension, a path around it, or a save verb pointing at it.
-const DOTTED_ABBREVIATION = /(?<![\w./\\~-])(?:(?:\p{Lu}\.){2,}\p{Lu}?|[ap]\.m\.|(?:e\.g|i\.e|Ph\.D)\.?)(?!\.?[\w/\\-])/gu;
-const SAVE_TARGET_INTRO = /(?:(?:保存|另存|导出|存)(?:为|到|成|入|进|至)|写(?:入|到|进)|输出(?:到|至)|\b(?:save|store|export)\b[^.\n]*\b(?:to|as|in|into)|\bwrite (?:(?:it|this|that|them|the \w+) )?(?:to|into))\s*[`"'「『“‘]?$/iu;
-const EXPLICIT_LOCAL_PATH = /(?:^|[\s`"'「『“‘])(?:\.\.?[/\\]|\\\\)[\p{L}\p{N}_.-]/iu;
-const SLASH_PATH_MENTION = /[\p{L}\p{N}_.~-][/\\][\p{L}\p{N}_.-]/u;
-const STANDALONE_SLASH_DATE = /(?<![a-z\d_./\\~-])(?:\d{4}\/)?(?:(?:0?[1-9]|1[0-2])\/(?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])\/(?:0?[1-9]|1[0-2]))(?:\/\d{4})?(?![a-z\d_/\\~-]|\.[\p{L}\p{N}_])/giu;
-const ANSWER_OPTIONS = /(?<![a-z\d_./\\~-])(?:yes\/no|true\/false|是\/否|对\/错)(?![a-z\d_/\\~-]|\.[\p{L}\p{N}_])/giu;
-const QUOTED_TEXT = /「[^」\n]+」|『[^』\n]+』|“[^”\n]+”|‘[^’\n]+’|"[^"\n]+"|`[^`\n]+`/gu;
-const LITERAL_REPLY_INTRO = /(?:回复|答复|回答)(?:中|里|正文)?\s*(?:(?:应当?|必须)?(?:出现|包含)|为)?\s*(?:短语|原文|内容)?\s*[:：]?\s*$|\b(?:reply|respond|answer)(?: in (?:this |the )?chat)?(?: (?:with|must contain|should contain))?(?: (?:the )?(?:exact )?(?:phrase|text))?\s*:?\s*$/iu;
-
-// `□` stands for the quote under test: “answer with □”, “pick one of □”.
-const QUOTE_OFFERS_OPTIONS = /[从用以]\s*□\s*(?:来?(?:回答|作答|回复|答复)|[里中]\s*任?[选挑])|\b(?:choose|pick|select)(?: one)? (?:from|of|between) □/iu;
-// A question or a pick-one request turns a quote such as “yes/no” into options.
-const ASKS_OR_OFFERS_CHOICE = /[?？]|吗|是不是|是否|判断|[选挑]|回答|□\s*(?:或|还是|、|\/|or\b)\s*□|\b(?:answer|choose|pick|select|whether|which|either|one of)\b/iu;
-
-/** Texts the goal asks to have repeated as they are; empty when it asks a question. */
-function quotedRepliesRequested(goal: string): string[] {
-  if (ASKS_OR_OFFERS_CHOICE.test(goal.replace(QUOTED_TEXT, '□'))) return [];
-  return [...goal.matchAll(QUOTED_TEXT)]
-    .filter(({ index }) => LITERAL_REPLY_INTRO.test(goal.slice(0, index)))
-    .map(([quoted]) => quoted.slice(1, -1));
-}
-
-function withoutPlainWords(text: string, words: RegExp): string {
-  return text.replace(words, (word: string, start: number) =>
-    SAVE_TARGET_INTRO.test(text.slice(0, start)) ? word : ' ');
-}
-
-function goalMayRequireFile(text: string): boolean {
-  const analysis = analyzeRequestedOutputs(text);
-  if (analysis.hasNewOutputObligation || analysis.allFiles.length > 0
-    || extractRawExternalPathTokens(text).length > 0 || FILE_NAME_MENTION.test(withoutPlainWords(text, DOTTED_ABBREVIATION))
-    || EXPLICIT_LOCAL_PATH.test(text)) return true;
-
-  const candidate = withoutPlainWords(text.replace(STANDALONE_SLASH_DATE, ' '), ANSWER_OPTIONS);
-  // Opt out of the ambiguous slash check only when a quote is explicitly the
-  // requested reply or its options. A path quoted after `save to` is still a path.
-  const unquotedRequest = candidate.replace(QUOTED_TEXT, (quoted: string, start: number) => {
-    const before = candidate.slice(0, start);
-    return LITERAL_REPLY_INTRO.test(before)
-      || QUOTE_OFFERS_OPTIONS.test(`${before}□${candidate.slice(start + quoted.length)}`) ? ' ' : quoted;
-  });
-  return SLASH_PATH_MENTION.test(unquotedRequest);
-}
-
 /**
  * 闸0 主入口。核验三类证据（有什么核什么，全部命中才 pass）：
  * 1. 模型自报 deliverables → 逐个 fs 核验文件存在
@@ -360,7 +310,7 @@ export function runGoalEvidenceGate(
     const condition = goal?.getReviewCondition();
     if (goal && condition && previousReplies && !ctx.artifact.declaredDeliverables
       && (previousReplies.length > 0 || visibleTurnText)
-      && !goalMayRequireFile(goal.getGoal()) && !goalMayRequireFile(condition)) {
+      && isReplyOnlyGoal(goal.getGoal(), condition)) {
       return {
         verdict: 'pass',
         reason: GOAL_EVIDENCE_VISIBLE_REPLY_REASON,
