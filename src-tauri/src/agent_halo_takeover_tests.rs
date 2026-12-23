@@ -1,3 +1,5 @@
+use super::super::annotate::{begin_annotation, end_annotation, AnnotationEffects, AnnotationMark};
+use super::super::escape::EscapeLease;
 use super::*;
 use std::cell::RefCell;
 
@@ -114,6 +116,44 @@ fn both_quick_presses_belong_to_a_countdown_or_an_annotation() {
     assert_eq!(press(&mut state, 499), None);
     assert_eq!(press(&mut state, 600), None);
     assert_eq!(press(&mut state, 800), Some("escape"));
+}
+
+#[derive(Default)]
+struct Overlay {
+    visible: bool,
+}
+
+impl AnnotationEffects for Overlay {
+    fn hide(&mut self) {
+        self.visible = false;
+    }
+    fn show(&mut self) -> Result<(), String> {
+        self.visible = true;
+        Ok(())
+    }
+    fn register_escape(&mut self) -> bool {
+        true
+    }
+    fn unregister_escape(&mut self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn one_escape_closes_the_annotation_and_a_quick_second_one_does_not_stop() {
+    let (mut lease, mut mark, mut overlay) = (EscapeLease::default(), AnnotationMark::default(), Overlay::default());
+    let id = begin_annotation(&mut lease, &mut mark, false, &mut overlay).unwrap();
+    assert!(overlay.visible);
+
+    let start = Instant::now();
+    let mut state = Gesture { escape_owned: lease.registered(), ..Gesture::default() };
+    assert_eq!(decide(ESC, start, Source::User, &mut state), None);
+    end_annotation(&mut lease, &mut mark, id, &mut overlay);
+    assert!(!overlay.visible);
+
+    state.escape_owned = lease.registered();
+    assert!(!state.escape_owned);
+    assert_eq!(decide(ESC, start + Duration::from_millis(200), Source::User, &mut state), None);
 }
 
 #[test]
