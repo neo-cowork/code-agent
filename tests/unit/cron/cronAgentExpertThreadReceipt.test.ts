@@ -233,7 +233,7 @@ describe('named cron agent expert-thread receipt', () => {
       expertThread: { roleId: '牧之', setAt: expect.any(Number) },
     });
     expect(sessionManager.resolveExpertHome).toHaveBeenCalledExactlyOnceWith({
-      title: '牧之', roleId: '牧之', workspaceSessionId: undefined,
+      title: '牧之', roleId: '牧之', workspaceSessionId: 'cron-session',
     }, true);
     expect(state.receipts).toHaveLength(1);
     expect(state.receipts[0].sessionId).toBe('created-expert-thread');

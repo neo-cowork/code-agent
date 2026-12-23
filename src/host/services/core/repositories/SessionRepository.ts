@@ -1,3 +1,4 @@
+import { SESSION_PROJECT_PINNED_METADATA_KEY } from '../../../../shared/contract/project';
  
 // ============================================================================
 // SessionRepository - 会话 CRUD（sessions 表 + messages 表 + todos 表）
@@ -89,6 +90,7 @@ interface SessionWriteOptions {
  * 只查 sessions 单表、不 JOIN/子查询 messages——与 getSession 不同，不对整段历史做 COUNT/SUM/LIKE。
  */
 export interface OwnedSessionRow {
+  pinnedProjectId?: string;
   id: string;
   userId: string | null;
   title: string;
@@ -308,7 +310,10 @@ export class SessionRepository {
     this.applyOwnerFilter(filters, params, userId);
     const row = this.db.prepare(`
       SELECT s.id, s.user_id, s.title, s.status, s.is_deleted, s.model_provider, s.model_name,
-             s.working_directory, s.memory_mode
+             s.working_directory, s.memory_mode,
+             CASE WHEN json_valid(s.metadata) THEN
+               CASE WHEN json_type(s.metadata, '$.${SESSION_PROJECT_PINNED_METADATA_KEY}')='true' THEN s.project_id END
+             END AS pinned_project_id
       FROM sessions s
       WHERE ${filters.join(' AND ')}
       LIMIT 1
@@ -318,6 +323,7 @@ export class SessionRepository {
       id: row.id as string,
       userId: row.user_id == null ? null : String(row.user_id),
       title: row.title as string,
+      ...(typeof row.pinned_project_id === 'string' ? { pinnedProjectId: row.pinned_project_id } : {}),
       isArchived: row.status === 'archived',
       isDeleted: Boolean(row.is_deleted),
       modelConfig: { provider: row.model_provider as ModelProvider, model: row.model_name as string },

@@ -1,3 +1,4 @@
+import { formatDateTime } from '../../../utils/formatDateTime';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import type { ExpertChatLink } from '@shared/contract/expertThread';
@@ -21,7 +22,7 @@ function Chooser({ candidates, finish }: {
           <span className="min-w-0">
             <span className="block truncate">{chat.title}</span>
             <span className="block truncate text-xs text-zinc-400">
-              {chat.workspace ?? copy.quick} · {new Date(chat.updatedAt).toLocaleString(language)}
+              {chat.workspace ?? copy.quick} · {formatDateTime(chat.updatedAt, language)}
             </span>
           </span>
         </Button>

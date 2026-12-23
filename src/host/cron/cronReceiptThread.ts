@@ -1,3 +1,4 @@
+import { SESSION_PROJECT_UNAVAILABLE } from '../../shared/contract/project';
 import { createLogger } from '../services/infra/logger';
 import { getSessionManager } from '../services/infra/sessionManager';
 
@@ -13,6 +14,7 @@ export async function ensureCronReceiptThread(input: {
       roleId: input.roleId, title: input.title, workspaceSessionId: input.workspaceSessionId,
     }, true);
     if (result.kind === 'home') return result.sessionId;
+    if (result.kind === 'archivedProject') throw new Error(SESSION_PROJECT_UNAVAILABLE);
     createLogger('CronReceipt').warn('Ambiguous expert home, appending without binding');
     return result.candidates[0].sessionId;
   }

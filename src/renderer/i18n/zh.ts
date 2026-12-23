@@ -66,7 +66,7 @@ import { sessionTaskPresentationZh } from './sessionTaskPresentation'; import { 
 import { confirmPromptsZh } from './confirmPrompts';
 
 export const zh = {
-  expertHome: { choose: '选择要继续的主聊', cancel: '取消', quick: '快速对话', open: '打开', unfinished: '未完成的支线', error: '无法打开主聊，请重试' },
+  expertHome: { archived: '请先恢复已归档的工作区，再新建主聊。', choose: '选择要继续的主聊', cancel: '取消', quick: '快速对话', open: '打开', unfinished: '未完成的支线', error: '无法打开主聊，请重试' },
   ...authModalZh, ...toolCreateConfirmZh, ...modelSetupZh, ...agentRoleLabelsZh, ...canvasActorZh, ...activityPanelZh, ...authZh,
   ...imageNarrationZh, ...mermaidZh,
   ...voiceAuditZh, ...memorySourceZh,

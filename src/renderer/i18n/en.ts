@@ -68,7 +68,7 @@ import { confirmPromptsEn } from './confirmPrompts';
 // en 缺 key / en 多 key 都在此报红，同时保留 en 自身的推断类型。zh.ts 是形状真源
 //（Translations = typeof zh），与叶子先例 artifactShare.ts 的 satisfies 锁同范式。
 export const en = {
-  expertHome: { choose: 'Choose a main chat to continue', cancel: 'Cancel', quick: 'Quick chats', open: 'Open', unfinished: 'Unfinished side chats', error: 'Could not open the main chat. Try again.' },
+  expertHome: { archived: 'Restore this archived workspace before starting a main chat.', choose: 'Choose a main chat to continue', cancel: 'Cancel', quick: 'Quick chats', open: 'Open', unfinished: 'Unfinished side chats', error: 'Could not open the main chat. Try again.' },
   ...authModalEn, ...toolCreateConfirmEn, ...modelSetupEn, ...agentRoleLabelsEn, ...canvasActorEn, ...activityPanelEn, ...authEn,
   ...imageNarrationEn, ...mermaidEn,
   ...voiceAuditEn, ...memorySourceEn,

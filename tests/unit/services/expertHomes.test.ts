@@ -1,3 +1,10 @@
+import { applyConversationBranchSchema } from '../../../src/host/services/core/database/schemaConversationBranch';
+import { ConversationBranchRepository } from '../../../src/host/services/core/repositories/ConversationBranchRepository';
+import { SessionForkRepository } from '../../../src/host/services/core/repositories/SessionForkRepository';
+import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
+import { createCronAgentSession } from '../../../src/host/cron/cronAgentSession';
+import { applySessionProjectOnCreate } from '../../../src/host/services/infra/explicitSessionProject';
+import type { Session, CronJobDefinition } from '../../../src/shared/contract';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,11 +13,27 @@ import Database from 'better-sqlite3';
 import { applyTestSessionSchema } from '../../utils/applyTestSessionSchema';
 import { getDefaultWorkDirectory } from '../../../src/host/config/configPaths';
 import { expertHomeLinks, resolveExpertHome } from '../../../src/host/services/core/repositories/expertHomes';
-import type { ExpertHomeRequest, ExpertHomeResult } from '../../../src/shared/contract/expertThread';
+import { readPersistedExpertIdentity, readPersistedExpertThread, type ExpertHomeRequest, type ExpertHomeResult } from '../../../src/shared/contract/expertThread';
 import type { Message } from '../../../src/shared/contract';
 import { appendCronAgentExpertThreadReceipt } from '../../../src/host/cron/cronAgentExpertThreadReceipt';
 
 vi.unmock('better-sqlite3');
+vi.mock('../../../src/host/services/auth/authService', () => ({ getAuthService: () => ({ getCurrentUser: () => null }) }));
+vi.mock('../../../src/host/services/core/databaseService', () => ({ getDatabase: () => new SessionRepository(db) }));
+vi.mock('../../../src/host/services/core/sessionDefaults', () => ({ resolveSessionDefaultModelConfig: () => ({provider:'openai',model:'fixture'}) }));
+vi.mock('../../../src/host/services/project/projectService', () => ({ getProjectService: () => ({
+  getProjectDetail: (id: string) => ({project: db.prepare('SELECT * FROM projects WHERE id=?').get(id)}),
+  ensureProjectForWorkspace: (path: string) => ({ id: path.slice(-1) }),
+}) }));
+vi.mock('../../../src/host/services', () => ({getSessionManager: () => ({
+  getCurrentSessionId: () => null,
+  createSession: async (options: Session) => {
+    const session = { ...options, id: 'run-'+options.workingDirectory?.slice(-1), createdAt: 1, updatedAt: 1 };
+    await applySessionProjectOnCreate(session, options.projectId ?? undefined, 1);
+    new SessionRepository(db).createSession(session);
+    return session;
+  },
+})}));
 vi.mock('../../../src/host/platform', () => ({ broadcastToRenderer: vi.fn() }));
 vi.mock('../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: () => 'en' }));
 vi.mock('../../../src/host/services/infra/sessionManager', () => ({
@@ -145,4 +168,85 @@ it('appends late receipts in reverse order to their own homes',async () => {
   await receipt('a');
   expect(db.prepare("SELECT session_id,json_extract(metadata,'$.automation.resultSessionId') result FROM messages ORDER BY rowid").all())
     .toEqual([{session_id:b,result:'b'},{session_id:a,result:'a'}]);
+});
+
+it('reopens the pinned home from a real shared fork after reload', async () => {
+  applyConversationBranchSchema(db, { backfillLegacy: false });
+  const path = join(getDefaultWorkDirectory(), 'Task_1212_shared');
+  const repo = new SessionRepository(db);
+  repo.createSession({ id: 'parent', title: 'weekly', projectId: 'a', workingDirectory: path,
+    metadata: { ...marker, projectPinned: true }, createdAt: 1, updatedAt: 1,
+    modelConfig: { provider: 'openai', model: 'fixture' } } as Session);
+  expect(home(await open('parent'))).toBe('parent');
+  repo.addMessage('parent', { id: 'u', role: 'user', content: 'Summarize', timestamp: 1 });
+  repo.addMessage('parent', { id: 'reply', role: 'assistant', content: 'Ready', timestamp: 2 });
+  new SessionForkRepository(db, new ConversationBranchRepository(db)).createFork({
+    sourceSessionId: 'parent', anchorAssistantMessageId: 'reply', idempotencyKey: 'fork-child', ownerUserId: null,
+    forkId: 'fork-child', childSessionId: 'child', childTitle: 'weekly',
+    workspaceMode: 'shared_current', contextDeliveryMode: 'neo_native_prefix', now: 30,
+  });
+  reopen();
+  const child = new SessionRepository(db).getSession('child');
+  expect(child?.metadata?.expertThread).toBeUndefined();
+  expect(child?.metadata?.expertSide).toMatchObject({ homeId: 'parent', roleId });
+  expect(readPersistedExpertThread(child?.metadata)).toBeNull();
+  expect(readPersistedExpertIdentity(child?.metadata)?.roleId).toBe(roleId);
+  const reopened = home(await open('child'));
+  console.log('fork', child?.id, child?.projectId, child?.metadata?.projectPinned, 'home', reopened);
+  expect(reopened).toBe('parent');
+  expect(home(await open())).not.toBe(reopened);
+});
+
+it('routes two pinned planned-folder schedules by actual run in reverse order', async () => {
+  const runs = [];
+  for (const id of ['a','b']) {
+    const sourceSessionId = 'source-' + id;
+    insert(sourceSessionId,id,{projectPinned:true},null,join(getDefaultWorkDirectory(),'Task_1212_'+id));
+    const expected = home(await open(sourceSessionId));
+    const action = { type: 'agent' as const, roleId, agentType:'default', prompt:'Summarize', context:{sourceSessionId} };
+    const run = await createCronAgentSession({id,name:'Report',scheduleType:'cron',action} as CronJobDefinition,action);
+    expect(run.origin?.metadata?.roleId).toBe(roleId);
+    runs.push({ run, expected, sourceSessionId });
+  }
+  const received = [];
+  for (const { run, expected, sourceSessionId } of runs.reverse()) {
+    const row = await receipt(run.id);
+    const result = db.prepare("SELECT json_extract(metadata,'$.automation.resultSessionId') FROM messages WHERE session_id=? ORDER BY rowid DESC")
+      .pluck().get(row.expertThreadSessionId);
+    console.log(sourceSessionId, run.id, run.origin?.metadata?.roleId, 'home', row.expertThreadSessionId, 'result', result);
+    received.push([row.expertThreadSessionId === expected, result === run.id]);
+  }
+  expect(received).toEqual([[true,true],[true,true]]);
+});
+
+it('uses archived chats only for scope and never creates in an archived project', async () => {
+  db.exec("UPDATE sessions SET status='archived' WHERE id='a'");
+  const active = home(await open('a'));
+  expect(active).not.toBe('a');
+  db.exec("UPDATE projects SET status='archived'");
+  expect(home(await open('a'))).toBe(active);
+  expect(await open('b')).toEqual({kind:'archivedProject'});
+});
+
+it('rechecks a directory that acquired a project while preparing the first session', async () => {
+  const { getProjectKey } = await import('../../../src/host/services/roleAssets/roleAssetPaths');
+  const directory = join(dir,'a');
+  insert('legacy',undefined,{},null,directory);
+  const first = await resolveExpertHome(db,null,{roleId,workspaceSessionId:'legacy'}, async options => {
+    db.prepare("UPDATE projects SET workspace_key=? WHERE id='a'").run(getProjectKey(directory));
+    const prepared = { ...options } as unknown as Session;
+    await applySessionProjectOnCreate(prepared, options.projectId, 1);
+    options.commit(() => insert(options.id,prepared.projectId ?? undefined,options.metadata,null,directory));
+  });
+  expect(home(await open('legacy'))).toBe(home(first));
+  expect(home(await open('a'))).toBe(home(first));
+});
+
+it('keeps an independent task directory outside the source pin', async () => {
+  insert('pinned','a',{projectPinned:true},null,join(dir,'a'));
+  const action = { type: 'agent' as const, roleId, agentType:'default', prompt:'Summarize', context:{sourceSessionId:'pinned'} };
+  const run = await createCronAgentSession({ id:'independent', name:'Report', scheduleType:'cron', action,
+    metadata: { workingDirectory:join(dir,'b') } } as CronJobDefinition,action);
+  expect(run.projectId).toBe('b');
+  expect(run.metadata?.projectPinned).not.toBe(true);
 });

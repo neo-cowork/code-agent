@@ -8,12 +8,21 @@ export interface PersistedExpertThread {
 export function readPersistedExpertThread(
   metadata: Record<string, unknown> | undefined,
 ): PersistedExpertThread | null {
-  const raw = metadata?.[EXPERT_THREAD_METADATA_KEY] ?? metadata?.expertSide;
+  const raw = metadata?.[EXPERT_THREAD_METADATA_KEY];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const marker = raw as Record<string, unknown>;
   if (typeof marker.roleId !== 'string' || marker.roleId.length === 0) return null;
   if (typeof marker.setAt !== 'number') return null;
   return { roleId: marker.roleId, setAt: marker.setAt };
+}
+
+// A fork carries the speaker identity but is never itself a home marker.
+export function readPersistedExpertIdentity(metadata: Record<string, unknown> | undefined) {
+  const thread = readPersistedExpertThread(metadata);
+  if (thread) return thread;
+  const side = metadata?.expertSide;
+  if (!side || typeof side !== 'object' || !('homeId' in side) || typeof side.homeId !== 'string' || !side.homeId) return null;
+  return readPersistedExpertThread({ [EXPERT_THREAD_METADATA_KEY]: side });
 }
 
 export interface ExpertHomeRequest {
@@ -31,6 +40,7 @@ export interface ExpertChatLink {
 }
 
 export type ExpertHomeResult =
+  | { kind: 'archivedProject' }
   | { kind: 'home'; sessionId: string }
   | { kind: 'choose'; candidates: ExpertChatLink[] };
 

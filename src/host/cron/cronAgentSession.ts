@@ -77,10 +77,14 @@ export async function createCronAgentSession(
   const loginGatedSiteOrigin = cronLoginGatedSiteOrigin(definition);
   // 写授权（N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1）：任务详情面板一键授权的文件夹
   // 随 run 带进会话来源，requestPermission 的放行判定只认这个 host 侧透传值。
-  const roleId = mailForward?.roleId ?? (action.type === 'agent' ? action.roleId : undefined);
+  const roleId = mailForward?.roleId ?? ('roleId' in action ? action.roleId : undefined);
   const writeGrantRoot = writeGrantRootFromMetadata(definition.metadata);
 
+  // Only an ordinary source-based run inherits the explicit project. Mail,
+  // demonstrations and independent task folders define their own boundary.
+  const inheritSource = action.type === 'agent' && !mailForward && !cronAgentWorkingDirectory(definition, undefined);
   return sessionManager.createSession({
+    ...(inheritSource && sourceSession?.pinnedProjectId ? { projectId: sourceSession.pinnedProjectId } : {}),
     title: mailForward?.title || formatCronAgentSessionTitle(definition, sessionType),
     modelConfig: resolveSessionDefaultModelConfig({
       provider: baseSession?.modelConfig.provider,

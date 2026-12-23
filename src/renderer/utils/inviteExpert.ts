@@ -28,6 +28,10 @@ export async function goToExpertThread(roleId: string, options?: InviteExpertOpt
       request.choiceId = choice;
       result = await resolve();
     }
+    if (result.kind === 'archivedProject') {
+      toast.info(languages[readStoredLanguage() ?? defaultLanguage].expertHome.archived);
+      return;
+    }
     if (result.kind !== 'home' || !result.sessionId) throw new Error('INVALID_EXPERT_HOME');
     const app = useAppStore.getState();
     app.setShowSettings(false);
