@@ -113,6 +113,9 @@ it('stop intent persists cancelled delegated work before returning and never sta
   const fg = registry.start({ sessionId: 'foreground', cwd: dir });
   const reasons: unknown[] = [];
   await fg.attach({ cancel(reason) { reasons.push(reason); registry.unregister(fg.context.runId, fg); } });
+  // Releasing capacity admitted the other session during attach, before TaskManager registration.
+  expect(center.list(other.id).find(task => task.id === queuedOnly.id)?.status).toBe('running');
+  expect(manager.getBackgroundTaskState(queuedOnly.id)).toBeUndefined();
   setDaemonQuitIntent('stop');
   await cancelRunsOnStopIntentShutdown(registry, { manager, center, pollIntervalMs: 5 });
   expect(events).toContain('task_cancelled');
@@ -176,4 +179,48 @@ it('retries an early stop after the delegated loop registers', async () => {
   expect(events).toContain('task_cancelled');
   expect(events).not.toContain('task_completed');
   expect(db.getMessageById(sessionId, `background-task-stopped-${child.id}`)?.metadata?.backgroundTaskStopped?.kind).toBe('cancelled');
+});
+
+it('persists a blocked delegation before grace expires and ignores late completion', async () => {
+  const child = await spawn('blocked');
+  await vi.waitFor(() => expect(registry.get(child.id)?.isAttached).toBe(true));
+  let release!: () => void;
+  blockedTool = new Promise<void>(resolve => { release = resolve; });
+  const result = () => db.getMessageById(sessionId, `session-task-result-${child.id}`)?.metadata?.backgroundTaskResult?.status;
+  setDaemonQuitIntent('stop');
+  try {
+    const summary = await cancelRunsOnStopIntentShutdown(registry, { manager, center, graceMs: 200, pollIntervalMs: 5 });
+    expect(summary.remaining).toBe(1);
+    expect(result()).toBe('cancelled');
+    expect(db.getMessageById(sessionId, `background-task-stopped-${child.id}`)?.metadata?.backgroundTaskStopped?.kind).toBe('cancelled');
+  } finally {
+    release();
+    await vi.waitFor(() => expect(manager.getBackgroundTaskState(child.id)).toBeUndefined());
+  }
+  expect(result()).toBe('cancelled');
+  expect(events).not.toContain('task_completed');
+  expect(starts).toEqual([child.id]);
+});
+
+it('withdraws a queued-only session before capacity becomes available', async () => {
+  const pool = getSessionTaskConcurrencyPool();
+  const held: string[] = [];
+  try {
+    while (pool.hasCapacity()) {
+      const id = 'held-' + held.length;
+      pool.acquire(id);
+      held.push(id);
+    }
+    const child = await spawn('queued only');
+    expect(child.status).toBe('queued');
+    setDaemonQuitIntent('stop');
+    const stopping = cancelRunsOnStopIntentShutdown(registry, { manager, center, pollIntervalMs: 5 });
+    for (const id of held.splice(0)) pool.release(id);
+    await stopping;
+    expect(starts).toEqual([]);
+    expect(db.getMessageById(sessionId, `session-task-result-${child.id}`)?.metadata?.backgroundTaskResult?.status).toBe('cancelled');
+    expect(db.getMessageById(sessionId, `background-task-stopped-${child.id}`)?.metadata?.backgroundTaskStopped?.kind).toBe('cancelled');
+  } finally {
+    for (const id of held) pool.release(id);
+  }
 });

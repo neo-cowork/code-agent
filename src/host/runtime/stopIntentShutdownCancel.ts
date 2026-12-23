@@ -28,7 +28,7 @@ export async function cancelRunsOnStopIntentShutdown(
   registry: RunRegistry,
   opts: {
     manager?: BackgroundRunOwner & { cancelSessionBackgroundWork(sessionId: string): Promise<void> };
-    center?: { pendingStopTasks: ReadonlyMap<string, string> };
+    center?: { pendingStopTasks: ReadonlyMap<string, string>; settleStoppedDelegations(): void };
     graceMs?: number;
     pollIntervalMs?: number;
     log?: (message: string) => void;
@@ -70,6 +70,7 @@ export async function cancelRunsOnStopIntentShutdown(
           .catch(error => log(`[shutdown] background stop failed: ${String(error)}`))
           .finally(() => settling.delete(session));
       }
+      opts.center?.settleStoppedDelegations();
     }
     for (const { handle, coveredBySession } of handles) {
       log(`[shutdown] stop-intent cancel: runId=${handle.context.runId}`);

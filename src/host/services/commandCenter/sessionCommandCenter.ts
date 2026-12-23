@@ -609,6 +609,14 @@ export class SessionCommandCenter {
     return false;
   }
 
+  // All sessions have withdrawn their queues. Persist stop even if a tool never returns.
+  settleStoppedDelegations(): void {
+    for (const [id, sessionId] of this.unprojected) {
+      const task = this.tasksBySession.get(sessionId)?.get(id);
+      if (task && !TERMINAL.has(task.status)) void this.settle(task, 'cancelled');
+    }
+  }
+
   private launch(task: SessionCommandTask): void {
     task.status = 'running';
     task.updatedAt = Date.now();
@@ -629,6 +637,7 @@ export class SessionCommandCenter {
           ...task.options,
           mode: task.options?.mode ?? 'normal',
           runRegistration: 'auxiliary',
+          isLaunchCancelled: () => task.status === 'cancelled',
           delegatedUserRuleContext,
           runId: task.id,
           parentRunId: task.parentRunId,

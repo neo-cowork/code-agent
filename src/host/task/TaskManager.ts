@@ -354,7 +354,7 @@ export class TaskManager extends EventEmitter {
     sessionId: string,
     message: string,
     attachments?: unknown[],
-    options?: BackgroundRunOptions,
+    { isLaunchCancelled, ...options }: BackgroundRunOptions & { isLaunchCancelled?: () => boolean } = {},
     messageMetadata?: MessageMetadata,
     workspaceScope?: WorkspaceScope,
     title?: string,
@@ -365,8 +365,9 @@ export class TaskManager extends EventEmitter {
     }
     if (this.backgroundRuns.has(taskId)) throw new Error(`Background task ${taskId} is already running`);
 
-    const { getBackgroundTaskSessionContext } = await import('./backgroundTaskSessionContext');
-    const session = await getBackgroundTaskSessionContext(sessionId);
+    const session = await (await import('./backgroundTaskSessionContext')).getBackgroundTaskSessionContext(sessionId);
+    // Shutdown can settle an admitted slot while its session is loading, before backgroundRuns owns it.
+    if (isLaunchCancelled?.()) return;
     const delegatedContext = options?.delegatedUserRuleContext ?? recoverDelegatedUserRuleContext(sessionId, taskId);
 
     const inheritedMessageIds = new Set(session?.messages.map((message) => message.id));

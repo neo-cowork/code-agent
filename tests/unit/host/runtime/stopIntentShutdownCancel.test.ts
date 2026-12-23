@@ -85,7 +85,7 @@ describe('cancelRunsOnStopIntentShutdown（停止并退出：停机先 cancel �
   it('reports pending projections even after the registry is empty', async () => {
     quitIntent.value = 'stop';
     const log = vi.fn();
-    const center = { pendingStopTasks: new Map([['late-write', 'session']]) };
+    const center = { settleStoppedDelegations: vi.fn(), pendingStopTasks: new Map([['late-write', 'session']]) };
     await cancelRunsOnStopIntentShutdown(registry, { center, graceMs: 10, log });
     expect(log).toHaveBeenCalledWith('[shutdown] stop-intent unsettled task ids: late-write');
   });
