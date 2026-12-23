@@ -138,8 +138,9 @@ export class AgentRunController {
     // 不补广播的话打开着的页面永远等不到回复后的建议芯片。
     // subagent_run_end（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1）：后台 lane 在前台收线后才结束，
     // renderer 靠它收线该 lane 的成员行与残卡；不补播就只能等刷新。
+    // cua_takeover：后台子代理操作电脑时，用户仍要能连按两次 Esc 停下它。
     return event === 'surface_execution' || event === 'permission_request' || event === 'suggestions_update'
-      || event === 'subagent_run_end';
+      || event === 'subagent_run_end' || event === 'cua_takeover';
   }
 
   private broadcastAgentEventEnvelope(
@@ -306,8 +307,15 @@ export class AgentRunController {
       // 而后台 lane 的审批（含沙箱升级确认）可以在那之后才抛——批处理器 destroy 后
       // emit 是静默丢弃。收线后的 permission_request 绕过批处理器直发：流已关时走
       // shouldBroadcastAfterStreamClosed 的补播通道进全局广播，卡必须到得了 renderer。
-      if ((event.type === 'permission_request' || event.type === 'suggestions_update' || event.type === 'subagent_run_end') && this.runSettled) {
+      // cua_takeover 同理：后台任务可以在收线之后才开始操作电脑。
+      if ((event.type === 'permission_request' || event.type === 'suggestions_update' || event.type === 'subagent_run_end'
+        || event.type === 'cua_takeover') && this.runSettled) {
         this.emitSSE(event.type, event.data);
+      } else if (event.type === 'surface_execution' && this.runSettled) {
+        // 后台操作收尾也在收线之后：丢了它，侧栏就一直停在「运行中」。
+        // 它自带的 sessionId 是 surface 会话号，要像批处理器那样换成对话的。
+        const { sessionId } = this.deps;
+        this.emitSSE(event.type, attachSessionIdToAgentEventData(event.data, sessionId, nextWebAgentEventSeq(sessionId)));
       } else {
         this.agentSSEBatcher.emit(event);
       }

@@ -2,7 +2,7 @@
 //
 // 概览四模块 · 模块一「任务」：细进度线三态 + 步骤计数（spec §1 模块一）。
 // 状态点替代色块 badge：进行中蓝点呼吸 / 等你确认黄点 / 已完成绿点 / 异常红点；
-// 步骤计数只在有 TODO 时出现，完成态定格「已完成 · 共 N 步」，异常态出人话结局。
+// 步骤计数只在有 TODO 时出现，完成态显示实际完成数，异常态出人话结局。
 
 import React from 'react';
 import { act, cleanup, render, screen } from '@testing-library/react';
@@ -16,11 +16,12 @@ import { buildRunUiState } from '../../../src/renderer/utils/runWorkbenchProject
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 
-const runModel = vi.hoisted(() => ({ current: null as unknown }));
+const runModel = vi.hoisted(() => ({ current: null as unknown, language: 'zh' }));
 
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ language: 'zh', t: zh }) };
+  const { en } = await import('../../../src/renderer/i18n/en');
+  return { useI18n: () => ({ language: runModel.language, t: runModel.language === 'zh' ? zh : en }) };
 });
 vi.mock('../../../src/renderer/hooks/useRunWorkbenchModel', () => ({
   useRunWorkbenchModel: () => runModel.current,
@@ -72,7 +73,26 @@ function sessionTask(steps: Array<{ title: string; status: string }>) {
   }];
 }
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  runModel.language = 'zh';
+});
+
+it.each([
+  ['zh', 0, '已完成 0/3 步'],
+  ['zh', 1, '已完成 1/3 步'],
+  ['zh', 3, '已完成 · 共 3 步'],
+  ['en', 0, '0/3 steps done'],
+  ['en', 1, '1/3 steps done'],
+  ['en', 3, 'Done · 3 steps'],
+] as const)('shows actual completed steps in %s at %i/3', (language, done, label) => {
+  runModel.language = language;
+  setRun(run({ status: 'completed' }), sessionTask(['A', 'B', 'C'].map((title, i) => ({
+    title, status: i < done ? 'completed' : 'pending',
+  }))));
+  render(<OverviewRunHeader />);
+  expect(screen.getByTestId('overview-run-header-steps').textContent).toBe(label);
+});
 
 it('shows browser takeover copy, switches to running on Continue and still reports a failure', () => {
   setRun(run({ status: 'completed', delegatedTerminal: 'waiting-user-action' }));
