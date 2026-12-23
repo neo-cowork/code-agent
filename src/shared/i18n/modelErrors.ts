@@ -1,5 +1,9 @@
 export const modelErrors = {
   en: {
+    silent: 'The model did not respond.',
+    silentTwice: 'The model did not respond twice. Your completed steps are preserved.',
+    resume: 'Send “continue” to resume, or switch models using the model button at the bottom right of the input.',
+    resumeCli: 'Send “continue” to resume, or use /model to switch models.',
     temperatureWithoutFallback: 'Model parameter not supported: this model only accepts the default temperature of 1, and the gateway has no usable fallback configured for it.',
     temperature: 'Model parameter not supported: this model only accepts the default temperature of 1.',
     temperatureSuggestionWithoutFallback: 'Retrying will use the default temperature of 1; if it still fails, switch models, or add a fallback mapping for this model on the gateway side.',
@@ -15,6 +19,10 @@ export const modelErrors = {
     suggestion: 'Suggestion: ',
   },
   zh: {
+    silent: '模型没有响应。',
+    silentTwice: '模型连续两次没有响应。已完成的步骤都保留了。',
+    resume: '发送“继续”接着做，或用输入框右下角的模型按钮切换模型。',
+    resumeCli: '发送“继续”接着做，或用 /model 切换模型。',
     temperatureWithoutFallback: '模型参数不兼容：当前模型只支持默认温度 1；同时中转没有为当前模型配置可用降级。',
     temperature: '模型参数不兼容：当前模型只支持默认温度 1。',
     temperatureSuggestionWithoutFallback: '重试会使用默认温度 1；如果仍失败，请切换模型，或在中转侧补上当前模型的 fallback 映射。',

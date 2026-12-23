@@ -67,3 +67,18 @@ describe('网关类错误给人话而不是甩英文', () => {
     expect(summarizeModelErrorForUser('some brand new failure')).toBe('some brand new failure');
   });
 });
+
+describe('first output timeout copy', () => {
+  it.each(['zh', 'en'] as const)('keeps transport details out of both %s surfaces', locale => {
+    const raw = 'first-byte timeout';
+    const desktop = summarizeModelErrorForUser(raw, undefined, locale, 'desktop', true);
+    const cli = summarizeModelErrorForUser(raw, undefined, locale, 'cli', true);
+    expect(desktop).toContain(locale === 'zh' ? '两次' : 'twice');
+    expect(desktop).toContain(locale === 'zh' ? '右下角' : 'bottom right');
+    expect(cli).toContain('/model');
+    expect(cli).not.toMatch(/右下角|bottom right/);
+    expect(cli + desktop).not.toContain(raw);
+    expect(summarizeModelErrorForUser(raw, undefined, locale)).not.toMatch(/两次|twice/);
+    expect(classifyModelErrorMessage('stream inactivity timeout')).toBeNull();
+  });
+});

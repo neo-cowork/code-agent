@@ -5,6 +5,7 @@ export type ModelErrorDiagnosticCode =
   | 'upstream_unavailable'
   | 'auth_failed'
   | 'quota_exhausted'
+  | 'first_output_timeout'
   | 'incomplete_response';
 
 export interface ModelErrorDiagnostic {
@@ -72,11 +73,19 @@ export function getModelErrorStatus(error: unknown): number | undefined {
   return typeof status === 'number' ? status : undefined;
 }
 
+/** Keep the transport message intact for fallback and denial receipts. */
+export class RepeatedFirstOutputTimeout extends Error {
+  constructor(cause: unknown) {
+    super('first-byte timeout', { cause });
+  }
+}
+
 export function classifyModelErrorMessage(
   message: string,
   statusCode?: number,
   locale: ModelErrorLocale = 'zh',
   surface: ModelErrorSurface = 'desktop',
+  repeatedSilence = false,
 ): ModelErrorDiagnostic | null {
   const normalized = normalizeMessage(message);
   const lower = normalized.toLowerCase();
@@ -127,6 +136,18 @@ export function classifyModelErrorMessage(
       message: modelErrors[locale].quota,
       suggestion: getActionSuggestion('quota_exhausted', locale, surface),
       retryable: false,
+    };
+  }
+
+  const copy = modelErrors[locale];
+  const repeated = repeatedSilence || normalized.includes(modelErrors.zh.silentTwice)
+    || normalized.includes(modelErrors.en.silentTwice);
+  if (repeated || /\bfirst-byte timeout\b/i.test(normalized)) {
+    return {
+      code: 'first_output_timeout',
+      message: repeated ? copy.silentTwice : copy.silent,
+      suggestion: surface === 'cli' ? copy.resumeCli : copy.resume,
+      retryable: true,
     };
   }
 
@@ -190,8 +211,9 @@ export function summarizeModelErrorForUser(
   statusCode?: number,
   locale: ModelErrorLocale = 'zh',
   surface: ModelErrorSurface = 'desktop',
+  repeatedSilence = false,
 ): string {
-  const diagnostic = classifyModelErrorMessage(message, statusCode, locale, surface);
+  const diagnostic = classifyModelErrorMessage(message, statusCode, locale, surface, repeatedSilence);
   if (diagnostic) {
     const prefix = modelErrors[locale].suggestion;
     return `${diagnostic.message}\n${prefix}${diagnostic.suggestion}`;

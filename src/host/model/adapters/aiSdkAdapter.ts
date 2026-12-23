@@ -74,7 +74,7 @@ import {
   ORPHANED_TOOL_CALL_PLACEHOLDER,
   wrapTransientSystemReminder,
 } from '../providers/shared';
-import { summarizeModelErrorForUser } from '../../../shared/modelErrorDiagnostics';
+import { RepeatedFirstOutputTimeout, summarizeModelErrorForUser } from '../../../shared/modelErrorDiagnostics';
 import { getHostUiLocale, getHostUiSurface } from '../../config/hostUiLocale';
 import { aiSdkStreamError } from './aiSdkStreamError';
 import { logger, makeAiSdkFetch } from './aiSdkFetch';
@@ -1224,7 +1224,7 @@ async function streamViaAiSdk(params: {
       }
       healthMonitor.recordFailure(config.provider, { cancelled: isCancellationError(err, signal), model: config.model, error: err });
       if (!signal?.aborted) {
-        onStream({ type: 'error', error: summarizeModelErrorForUser(finalErr instanceof Error ? finalErr.message : msg, undefined, getHostUiLocale(), getHostUiSurface()), ...(code ? { errorCode: code } : {}) });
+        onStream({ type: 'error', error: summarizeModelErrorForUser(finalErr instanceof Error ? finalErr.message : msg, undefined, getHostUiLocale(), getHostUiSurface(), finalErr instanceof RepeatedFirstOutputTimeout), ...(code ? { errorCode: code } : {}) });
       }
       logInferenceFailure(effectiveErr, 'streamText', config, messages);
       throw finalErr;
