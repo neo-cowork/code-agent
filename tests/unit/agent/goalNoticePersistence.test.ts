@@ -403,6 +403,35 @@ async function runGoal(messages: Message[], options: RunOptions): Promise<AgentE
   return events;
 }
 
+/**
+ * 一次以运行失败收场的可见 /goal run：回复行写不进库 → 真实运行时在同一个 catch 里落下 failed 终态，
+ * 收尾后把错误原样抛给调用方。RunFinalizer 是脚本化叶子：失败分支照真实 finalizeRun 的 failed 分支
+ * 调同一个 emitGoalAbort。
+ */
+async function runFailingAtRuntime(repo: SessionRepository): Promise<AgentEvent[]> {
+  const events: AgentEvent[] = [];
+  const failing = runGoal([userRow('u-1', GOAL, T0)], {
+    script: 'complete',
+    onEvent: (event) => { events.push(event); },
+    persist: async (message) => {
+      if (message.role === 'assistant') throw new Error('database is locked');
+      repo.addMessage(SESSION, message);
+    },
+    beforeRun: () => {
+      leaf.runFinalizer.finalizeRun.mockImplementation(async (iterations: number) => {
+        emitGoalAbort(leaf.ctx as never, {
+          code: HostReasonCode.GoalAbortRuntimeFailure,
+          modelText: '运行失败：Too Many Requests',
+          turns: iterations,
+          tokensUsed: 0,
+        });
+      });
+    },
+  });
+  await expect(failing).rejects.toThrow('database is locked');
+  return events;
+}
+
 function goalEvents(events: AgentEvent[]) {
   return events.filter((event) => event.type === 'goal_gate' || event.type === 'goal_complete');
 }
@@ -546,54 +575,34 @@ describe('goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite�
   });
 
   it('恢复续跑：不重复写开始卡，只补回执', async () => {
-    const repo = openRepository();
-    const stored: Message[] = [
-      { id: 'goal-start:u-1', role: 'system', content: '', timestamp: 999, metadata: { goalNotice: { kind: 'start', goal: GOAL } } },
-      userRow('u-1', GOAL, T0),
-      { id: 'a-partial', role: 'assistant', content: '先读一下周报。', timestamp: 1_500 },
-    ];
-    stored.forEach((message) => repo.addMessage(SESSION, message));
-    const snapshot: GoalRecoverySnapshot = new GoalModeController(CONTRACT).snapshot(0, 0, 0, 4_000);
+    // 中断前的那次 run 也真的跑：以运行失败收场，开始卡已落库、没有回执。库里没有手拼的行。
+    let repo = openRepository();
+    repo.addMessage(SESSION, userRow('u-1', GOAL, T0));
+    await runFailingAtRuntime(repo);
+    expect(storedCards(rows(reopen())).map((card) => [card.id, card.kind])).toEqual([['goal-start:u-1', 'start']]);
 
-    await runGoal(stored.map((message) => ({ ...message })), {
+    repo = reopen();
+    const snapshot: GoalRecoverySnapshot = new GoalModeController(CONTRACT).snapshot(0, 0, 0, 4_000);
+    await runGoal(projectInferenceHistory(rows(repo)), {
       script: 'complete',
       persist: persistWith(repo),
       config: { goalContract: undefined, goalRecoverySnapshot: snapshot },
     });
 
-    const cards = storedCards(rows(reopen()));
+    const reloaded = rows(reopen());
+    const cards = storedCards(reloaded);
     expect(cards.map((card) => [card.id, card.kind])).toEqual([['goal-start:u-1', 'start'], ['goal-end:u-1', 'met']]);
     expect(cards[0]).toMatchObject({ kind: 'start', goal: GOAL });
     expect(cards[1]).toMatchObject({ kind: 'met', turns: 2, tokensUsed: 30 });
     expect(cards[1].durationMs).toBeGreaterThanOrEqual(4_000);
+    // 开始卡还是中断前那一行：同一 id 在库里只有一行。
+    expect(reloaded.filter((message) => message.id === 'goal-start:u-1')).toHaveLength(1);
   });
 
   it('运行失败：不落回执（随后的错误卡会说明原因），开始卡仍在', async () => {
     const repo = openRepository();
     repo.addMessage(SESSION, userRow('u-1', GOAL, T0));
-    const events: AgentEvent[] = [];
-    // 回复行写不进库 → 这一轮以运行失败收场：真实运行时在同一个 catch 里落下 failed 终态，
-    // 收尾后把错误原样抛给调用方。
-    const failing = runGoal([userRow('u-1', GOAL, T0)], {
-      script: 'complete',
-      onEvent: (event) => { events.push(event); },
-      persist: async (message) => {
-        if (message.role === 'assistant') throw new Error('database is locked');
-        repo.addMessage(SESSION, message);
-      },
-      // RunFinalizer 是脚本化叶子：失败分支照真实 finalizeRun 的 failed 分支调同一个 emitGoalAbort。
-      beforeRun: () => {
-        leaf.runFinalizer.finalizeRun.mockImplementation(async (iterations: number) => {
-          emitGoalAbort(leaf.ctx as never, {
-            code: HostReasonCode.GoalAbortRuntimeFailure,
-            modelText: '运行失败：Too Many Requests',
-            turns: iterations,
-            tokensUsed: 0,
-          });
-        });
-      },
-    });
-    await expect(failing).rejects.toThrow('database is locked');
+    const events = await runFailingAtRuntime(repo);
 
     expect(goalEvents(events).at(-1)?.data).toMatchObject({
       status: 'aborted', reason: { code: HostReasonCode.GoalAbortRuntimeFailure },
