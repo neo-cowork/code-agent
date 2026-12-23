@@ -6,6 +6,7 @@
 // 也不因为「看起来完成了」以外的措辞翻转结局。
 
 import type { Message, ToolCall, ToolResult } from '../../shared/contract';
+import type { ComputerUseActionResultV1 } from '../../shared/contract/desktop';
 import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
 import { PLAN_APPROVAL_CONFIRMATION_TYPE } from '../../shared/contract/planApproval';
 import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
@@ -196,13 +197,21 @@ function isMutatingComputerUseCall(call: ToolCall | undefined): boolean {
   return entry?.risk !== 'read';
 }
 
+/** 送达了但画面没动的滚动多半是已经到底，没有留下做了一半的事，不能让整轮已给出的答案作废。被拒的滚动仍算失败。 */
+function isDeliveredScrollWithoutEffect(call: ToolCall | undefined, result: ToolResult): boolean {
+  const mutation = call?.arguments?.mutation as { kind?: unknown } | undefined;
+  const action = result.metadata?.computerUseActionResultV1 as Partial<ComputerUseActionResultV1> | undefined;
+  return !result.success && mutation?.kind === 'scroll' && action?.delivery === 'confirmed';
+}
+
 /** 只看最后一个桌面写动作：点歪后被成功重试救援时不报失败；最后一次仍没落点/被拒才算。 */
 function lastMutatingComputerUseResult(messages: readonly Message[]): ToolResult | undefined {
   const calls = toolCallsById(messages);
   let last: ToolResult | undefined;
   for (const message of messages) {
     for (const result of message.toolResults ?? []) {
-      if (isMutatingComputerUseCall(calls.get(result.toolCallId))) last = result;
+      const call = calls.get(result.toolCallId);
+      if (isMutatingComputerUseCall(call) && !isDeliveredScrollWithoutEffect(call, result)) last = result;
     }
   }
   return last;

@@ -984,3 +984,34 @@ describe('foreground Bash checks after removal', () => {
     expect(resolveRunTerminalConclusion(failedShellMessages())).toMatchObject({ status: 'error', detail: 'command_failed' });
   });
 });
+
+describe('a desktop scroll that moved nothing', () => {
+  function runEndingIn(kind: 'scroll' | 'click', delivery: 'confirmed' | 'rejected', earlierClickFailed = false) {
+    const act = (id: string, mutationKind: string): ToolCall => ({
+      id, name: 'computer_use', arguments: { operation: 'act', stateId: 'cua_1', mutation: { kind: mutationKind } },
+    });
+    const failed = (toolCallId: string, failedDelivery: string): ToolResult => ({
+      toolCallId, success: false, error: 'not done',
+      metadata: { code: 'CUA_ACTION_FAILED', computerUseActionResultV1: { version: 1, delivery: failedDelivery, overall: 'failed' } },
+    });
+    return resolveRunTerminalConclusion([
+      userMessage('Who owns the Friday delivery?'),
+      ...(earlierClickFailed ? [assistantMessage('', [act('first', 'click')]), toolMessage([failed('first', 'confirmed')])] : []),
+      assistantMessage('', [act('last', kind)]),
+      toolMessage([failed('last', delivery)]),
+      assistantMessage('The whole list fits on screen and has no Friday delivery.'),
+    ]);
+  }
+
+  it('does not void the answer when the scroll was delivered', () => {
+    expect(runEndingIn('scroll', 'confirmed')).toEqual({ status: 'completed' });
+  });
+
+  it.each([
+    ['a refused scroll', 'scroll', 'rejected', false],
+    ['a failed click', 'click', 'confirmed', false],
+    ['an earlier failed click', 'scroll', 'confirmed', true],
+  ] as const)('still fails the run after %s', (_name, kind, delivery, earlierClickFailed) => {
+    expect(runEndingIn(kind, delivery, earlierClickFailed)).toMatchObject({ status: 'error', code: 'computer_use_failed' });
+  });
+});
