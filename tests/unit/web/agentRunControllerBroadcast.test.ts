@@ -242,6 +242,43 @@ describe('AgentRunController 断流后的 surface 终态兜底', () => {
     expect(sendSSE).not.toHaveBeenCalled();
   });
 
+  it('收线后才开始的后台电脑操作，接管信号仍要包成 agent:event 广播', () => {
+    const controller = createController(false, true);
+    controller.markSettled();
+    controller.destroy();
+    const data = { phase: 'start' as const, takeoverId: 'w1', ownerSessionId: 'session-1', pointerHeld: false, at: 1 };
+    controller.emitAgentEvent({ type: 'cua_takeover', data });
+
+    expect(broadcastSSE).toHaveBeenCalledWith('agent:event', expect.objectContaining({
+      type: 'cua_takeover',
+      data,
+      sessionId: 'session-1',
+    }));
+    expect(sendSSE).not.toHaveBeenCalled();
+  });
+
+  it('收线后才停下的后台电脑操作，结束记录仍要广播，并记在对话名下', () => {
+    const controller = createController(false, true);
+    controller.markSettled();
+    controller.destroy();
+    controller.emitAgentEvent({
+      type: 'surface_execution',
+      data: {
+        version: 1, eventId: 'end-1', sequence: 9, sessionId: 'surface_1', conversationId: 'session-1', runId: 'lane-1',
+        agentId: 'agent-a', surface: 'computer', provider: 'cua-driver', phase: 'cleanup', status: 'succeeded',
+        userSummary: 'Surface session ended', evidenceRefs: [], artifactRefs: [], availableControls: [], startedAt: 1,
+      },
+    });
+
+    // The renderer reads the conversation from the envelope. The surface id there would hide the event.
+    expect(broadcastSSE).toHaveBeenCalledWith('agent:event', expect.objectContaining({
+      type: 'surface_execution',
+      data: expect.objectContaining({ eventId: 'end-1', conversationId: 'session-1' }),
+      sessionId: 'session-1',
+      seq: expect.any(Number),
+    }));
+  });
+
   it('镜像轮不因为断流而广播两遍', () => {
     createController(true, true).emitSSE('surface_execution', surfaceEvent);
 

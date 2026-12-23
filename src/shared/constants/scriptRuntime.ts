@@ -13,6 +13,8 @@ export const SCRIPT_RUNTIME = {
   GLOBAL_MAX_CONCURRENCY: 16,
   /** worker 沙箱整体执行超时（ms）：防失控脚本无限跑。 */
   WORKER_TIMEOUT_MS: 30 * 60 * 1000,
+  PROCESS_KILL_GRACE_MS: 500,
+  PROCESS_SAMPLE_TIMEOUT_MS: 2_000,
   /** worker 进程组累计 CPU 时间上限（ms）：忙循环即使堵死 child 事件循环也能被 Host 终止。 */
   WORKER_CPU_TIME_LIMIT_MS: 5 * 60 * 1000,
   /** Host 轮询 worker 进程组 CPU 时间的间隔（ms）。 */

@@ -14,6 +14,7 @@ import { useStreamingMessageAccumulatorStore } from '../stores/streamingMessageA
 import { selectHasStoppableSwarmWork, useSwarmStore } from '../stores/swarmStore';
 import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
 import { useTaskStore } from '../stores/taskStore';
+import { isRewindDoublePress } from '../stores/takeoverStopStore';
 import {
   ensureNeoWorkCardLiveUpdates,
   isNeoWorkCardAwaitingRuntimeTerminal,
@@ -54,6 +55,7 @@ import { useVoiceLiveRuntime } from '../hooks/useVoiceLiveRuntime';
 import { FailedTaskNotice } from './features/chat/FailedTaskNotice';
 import { GoalStatusBar } from './features/chat/GoalStatusBar';
 import { DoomLoopHandbackBar } from './features/chat/DoomLoopHandbackBar';
+import { TakeoverStopNotice } from './features/chat/TakeoverStopNotice';
 import { buildGoalNoticeMessage } from './features/chat/goalNotice';
 import { useFileUpload } from './features/chat/ChatInput/useFileUpload';
 import { WorkflowInlineMonitor } from './features/workflow/WorkflowInlineMonitor';
@@ -323,13 +325,7 @@ export const ChatView: React.FC = () => {
           setShowSearch(false);
           return;
         }
-        const now = Date.now();
-        if (now - lastEscRef.current < 500) {
-          setShowRewindPanel(true);
-          lastEscRef.current = 0; // Reset to avoid triple-tap
-        } else {
-          lastEscRef.current = now;
-        }
+        if (isRewindDoublePress(lastEscRef)) setShowRewindPanel(true);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -1093,6 +1089,7 @@ export const ChatView: React.FC = () => {
           <GoalStatusBar />
           <FailedTaskNotice progress={taskProgress} />
           <DoomLoopHandbackBar sessionId={currentSessionId} />
+          <TakeoverStopNotice sessionId={currentSessionId} />
           {durableContinue.confirmDialog}
           {durableAbandon.confirmDialog}
 

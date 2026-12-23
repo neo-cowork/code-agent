@@ -20,7 +20,7 @@ import { useAgentRegistryStore } from '../../../stores/agentRegistryStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
-import { interpolatePlural } from '../../../i18n/interpolate';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import type { SwarmAgentState } from '@shared/contract/swarm';
 import type { SwarmRunAgentRecord } from '@shared/contract/swarmTrace';
 import { isAgentFailureCode } from '@shared/contract/agentFailure';
@@ -203,6 +203,26 @@ const ChipAvatar: React.FC<{ row: AgentRow }> = ({ row }) => {
   );
 };
 
+function mixedOutcomeSummary(rows: AgentRow[], t: ReturnType<typeof useI18n>['t']) {
+  const text = t.expert.memberBar;
+  const counts = new Map<string, number>();
+
+  for (const row of rows) {
+    const label = row.hold === 'approval' ? t.taskStatusPanels.runWorkbench.statusWaitingApproval
+      : row.task?.kind === 'cron' && row.task.metadata?.cronStatus === 'incomplete' ? t.cronCenter.incompleteBadge
+      : row.outcomeKey ? t.outcomeWords[row.outcomeKey].badge.label : text.panel.status[row.status];
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  if (counts.size < 2) return null;
+  const parts = Array.from(counts, ([label, count]) =>
+    interpolate(text.collapsedOutcomeCount, { count, status: label }));
+  const summary = interpolatePlural(text.collapsedOutcome, rows.length).replace('{status}', parts.join(' · '));
+  const reason = rows.find((row) => row.outcomeKey === 'delete-incomplete' && row.failureReason)?.failureReason;
+  return reason
+    ? t.chat.delegationReceipt.failureDetail.replace('{status}', summary).replace('{reason}', reason)
+    : summary;
+}
+
 export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessionId }) => {
   const { t } = useI18n();
   const text = t.expert.memberBar;
@@ -264,10 +284,13 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
               : cancelled.length > 0
                 ? `${interpolatePlural(text.collapsedCancelled, cancelled.length)} · ${cancelled[0].displayName ?? cancelled[0].name}`
                 : interpolatePlural(text.collapsedDone, rows.length);
+  const mixed = !firstWorking && !waiting.length && !team?.record
+    ? mixedOutcomeSummary([...failed, ...cancelled, ...rows.filter((row) => row.status === 'done')], t)
+    : null;
   const visibleSummary = rows.length === 0 ? t.expert.teamRecord.approval + ' · ' + t.decisionCard.swarm.title
-    : team?.record ? team.progress.summary : outcome === 'delete-incomplete' && outcomeRow?.failureReason
+    : team?.record ? team.progress.summary : mixed ?? (outcome === 'delete-incomplete' && outcomeRow?.failureReason
     ? t.chat.delegationReceipt.failureDetail.replace('{status}', outcomeSummary ?? summary).replace('{reason}', outcomeRow.failureReason)
-    : summary;
+    : summary);
   const failureTitle = [...failed, ...cancelled].map((row) => row.failureReason
     ? t.chat.delegationReceipt.failureDetail.replace('{status}', row.displayName ?? row.name).replace('{reason}', row.failureReason)
     : row.displayName ?? row.name).join('\n') || undefined;
@@ -292,7 +315,7 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
       <span className="flex -space-x-1.5">
         {rows.slice(0, 4).map((row) => <ChipAvatar key={row.key} row={row} />)}
       </span>
-      <span className={outcome === 'delete-incomplete' ? undefined : 'truncate'}>{visibleSummary}</span>
+      <span className={mixed || outcome === 'delete-incomplete' ? undefined : 'truncate'}>{visibleSummary}</span>
       {!team && mergeLabel && (
         <span data-testid="member-bar-merge-state" className="ml-auto shrink-0 pl-2 text-zinc-400">
           {mergeLabel}

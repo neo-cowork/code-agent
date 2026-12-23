@@ -5,6 +5,7 @@ import { CANCELLATION_TIMEOUTS } from '../../shared/constants';
 import { getTaskManager } from '../../host/task/TaskManager';
 import { getBackgroundTaskManager } from '../../host/session/backgroundTaskManager';
 import { requestBackgroundRowStop } from '../../host/session/backgroundSettlementHold';
+import { recordDesktopStop } from '../../host/session/desktopStopNote';
 import { drainForegroundPermissionIsland } from '../foregroundPermissionRegistry';
 import { AgentCancelBodySchema } from './agentBodySchemas';
 import { isDurableTerminalNativeControl } from './agentDurableRouteLifecycle';
@@ -83,7 +84,7 @@ export function registerAgentCancelRoute(
       res.status(400).json({ error: 'Invalid cancel target', code: 'INVALID_PAYLOAD' });
       return;
     }
-    const { runId, sessionId, abandonParked, backgroundStopAt } = parsedBody.data;
+    const { runId, sessionId, abandonParked, backgroundStopAt, origin } = parsedBody.data;
     const backgroundStop = backgroundStopAt !== undefined;
     const rowStop = backgroundStop && sessionId
       ? requestBackgroundRowStop({ manager: getBackgroundTaskManager(), registry: runRegistry, sessionId, backgroundedAt: backgroundStopAt, runId })
@@ -104,6 +105,7 @@ export function registerAgentCancelRoute(
       // 不收回它就既收不了线（拖满 settle 等待），卡也一直留着、点了也只会撞上已取消的锁。
       if (stopSessionId) drainForegroundPermissionIsland(stopSessionId);
       await backgroundSettled;
+      if (origin && stopSessionId) await recordDesktopStop(stopSessionId);
       if (rowStop?.pending) {
         res.status(202).json({ message: 'cancel_requested', code: 'CANCEL_REQUESTED', runId: rowStop.runId, sessionId });
         return;
@@ -159,6 +161,7 @@ export function registerAgentCancelRoute(
       timeoutMs: CANCELLATION_TIMEOUTS.ROUTE_SETTLE_WAIT,
       pollMs: CANCELLATION_TIMEOUTS.ROUTE_SETTLE_POLL,
     });
+    if (origin) await recordDesktopStop(target.context.sessionId);
 
     if (settlement === 'settled') {
       res.json({
