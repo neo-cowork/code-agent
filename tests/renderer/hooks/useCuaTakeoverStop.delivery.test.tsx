@@ -10,6 +10,7 @@ vi.mock('../../../src/renderer/services/nativeCommandFacade', () => ({
 vi.mock('../../../src/renderer/services/tauriPluginFacade', () => ({ listenTauriEvent: mocks.listen }));
 
 import { useCuaTakeoverStop } from '../../../src/renderer/hooks/useCuaTakeoverStop';
+import { shouldLightSessionFromAgentEvent } from '../../../src/renderer/stores/foreignTurnLiveStateGuard';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 
 // The real ipcService with its sequence filter. Only the bridge under it is a stand-in.
@@ -90,4 +91,11 @@ it('asks the host when events went missing, so a lost start can still be stopped
   await wait(1_000);
   await native('escape');
   expect(cancels()).toEqual([{ sessionId: SESSION, origin: 'computer_takeover' }]);
+});
+
+it('does not make an idle conversation look busy, although its background work operates the computer', () => {
+  expect(shouldLightSessionFromAgentEvent({ type: 'tool_call_start' }, 'session-idle')).toBe(true);
+  for (const phase of ['start', 'update', 'end']) {
+    expect(shouldLightSessionFromAgentEvent({ type: 'cua_takeover', data: { phase } }, 'session-idle')).toBe(false);
+  }
 });
