@@ -228,7 +228,7 @@ vi.mock('../../../src/host/agent/agentRegistry', () => ({
   resolveAgent: (id: string) => roles.values.get(id),
 }));
 
-function turn(prompt: string, policy: { allowedToolNames?: string[]; deniedToolNames?: string[] }, agentId = 'default') {
+function turn(prompt: string, policy: { allowedToolNames?: string[]; deniedToolNames?: string[]; unattendedTurn?: boolean }, agentId = 'default') {
   const ctx = buildCtx({});
   Object.assign(ctx.runtime, policy, {
     agentId,
@@ -323,10 +323,8 @@ describe('ordered tool faces through production inference', () => {
     const prompt = `${request} using ${writeTool}.`;
     roles.values.set('calendar-reader', { id: 'calendar-reader', tools: ['calendar'] });
     roles.values.set('calendar-writer', { id: 'calendar-writer', tools: ['calendar', ...writes] });
-    const reader = turn(prompt, {}, 'calendar-reader');
-    const writer = turn(prompt, {}, 'calendar-writer');
-    reader.runtime.unattendedTurn = true;
-    writer.runtime.unattendedTurn = true;
+    const reader = turn(prompt, { unattendedTurn: true }, 'calendar-reader');
+    const writer = turn(prompt, { unattendedTurn: true }, 'calendar-writer');
 
     expect(await finalNames(writer)).toEqual(expect.arrayContaining(['calendar', ...writes]));
     const names = await finalNames(reader);
