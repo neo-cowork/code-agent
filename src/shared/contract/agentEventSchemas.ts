@@ -56,6 +56,7 @@ import type {
   ModelToolStrategyDiagnostics,
 } from './modelDecision';
 import { FILE_TARGET_KINDS, type HostReasonPayload, type PermissionRequest } from './permission';
+import { CONNECTOR_WRITE_CHANGE_KINDS } from './connectorWriteTarget';
 import type { SessionTask, TodoItem } from './planning';
 import type { SurfaceExecutionEventV1 } from './surfaceExecution';
 import type { ToolCall, ToolResult } from './tool';
@@ -211,6 +212,17 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     server: z.string().optional(),
     toolName: z.string().optional(),
     connectorAccess: z.object({ connectorId: z.string(), connectorName: z.string(), access: z.enum(['read', 'write']) }).optional(),
+    connectorWriteTarget: z.object({
+      document: z.object({ name: z.string().optional(), link: z.string().optional(), idEnding: z.string().optional() }),
+      sheet: z.object({ name: z.string().optional(), id: z.string().optional() }),
+      changes: z.array(z.object({
+        range: z.string(),
+        kind: z.enum(CONNECTOR_WRITE_CHANGE_KINDS),
+        value: z.string().optional(),
+        valueOmittedChars: z.number().int().positive().optional(),
+      })),
+      changesNotIncluded: z.number().int().nonnegative(),
+    }).optional(),
     localConnector: z.object({ serverId: z.string(), action: z.enum(['read', 'write', 'delete']).optional() }).optional(),
     purpose: z.string().optional(),
     userRequest: z.object({ text: z.string(), truncated: z.boolean() }).optional(),
