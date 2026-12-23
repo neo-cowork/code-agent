@@ -89,8 +89,8 @@ function normalizeTemplateWithVars(templatePath: string): string {
 function buildVariableTemplateRegex(templatePath: string): RegExp {
   const parts = templatePath.replace(/\\/g, '/').split(SHELL_VAR_SPLIT_RE);
   const regexBody = parts
-    .map((part, idx) => (SHELL_VAR_TOKEN_RE.test(part)
-      ? (idx === 0 && part === '${__VAR__}' ? '.*' : '.+')
+    .map((part) => (SHELL_VAR_TOKEN_RE.test(part)
+      ? '.*'
       : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
     .join('');
   return new RegExp(`^${regexBody}$`);

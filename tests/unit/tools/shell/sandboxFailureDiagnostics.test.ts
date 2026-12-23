@@ -461,6 +461,10 @@ describe('sandboxDeniedWritePath', () => {
     expect(
       sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'D=~/Desktop/sub; echo x > "$D/../var-out.txt"', '/work'),
     ).toBe(homeDesktopOut);
+    // Unset shell variable expands to empty string (e.g. "$SSHDIR/authorized_keys" -> "/authorized_keys")
+    expect(
+      sandboxDeniedWritePath('/bin/sh: /authorized_keys: Operation not permitted', 'echo x > "$SSHDIR/authorized_keys"', '/work'),
+    ).toBe('/authorized_keys');
     // Parameter expansions (${OUT:-fallback}, ${f%.md}, $1, $(date)) also match safely
     expect(
       sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'echo x > "${OUT:-/tmp/fallback.txt}"', '/work'),
