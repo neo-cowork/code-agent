@@ -533,7 +533,7 @@ const AssistantTextNode: React.FC<{
     turnStreaming && !hasRenderableContent && !(node.thinking || node.reasoning)?.trim();
   const bareStopReason = !node.content && !node.metadata?.agentError ? node.metadata?.streamInterruptionReason : undefined;
   if (bareStopReason) {
-    return <div data-testid="bare-interruption-note" className="py-1 text-xs text-zinc-500">{getStreamInterruptionReasonLabel(bareStopReason, t)}</div>;
+    return <div data-testid="bare-interruption-note" className="py-1 text-xs leading-5 text-zinc-500">{getStreamInterruptionReasonLabel(bareStopReason, t)}</div>;
   }
   if (!hasRenderableContent) {
     if (!isActiveEmptyGap) return null;
@@ -633,7 +633,7 @@ const AssistantTextNode: React.FC<{
       )}
 
       {handoffEnded && (
-        <div data-testid="background-handoff-ended-note" className="mt-1 text-xs text-zinc-500">
+        <div data-testid="background-handoff-ended-note" className="mt-1 text-xs leading-5 text-zinc-500">
           {t.backgroundPanel.handoffEnded[handoffEnded]}
         </div>
       )}

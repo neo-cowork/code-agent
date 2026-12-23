@@ -27,7 +27,7 @@ import { getBackgroundTaskManager } from '../../../src/host/session/backgroundTa
 import { persistTaskManagerEvent } from '../../../src/host/task/taskManagerEventPersistence';
 import { MessageDeltaAccumulator } from '../../../src/host/protocol/messageDeltaAccumulator';
 import { resolveBackgroundRunCompletion } from '../../../src/host/task/backgroundRunFinish';
-import { resolveRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
+import { isForegroundDelegateHandoffTurn, resolveRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
 
 vi.unmock('better-sqlite3');
 
@@ -1022,5 +1022,49 @@ describe('a desktop scroll that moved nothing', () => {
     ['an earlier failed click', 'scroll', 'scroll_unchanged', true],
   ] as const)('still fails the run after %s', (_name, kind, errorKind, earlierClickFailed) => {
     expect(runEndingIn(kind, errorKind, earlierClickFailed)).toMatchObject({ status: 'error', code: 'computer_use_failed' });
+  });
+});
+
+describe('isForegroundDelegateHandoffTurn', () => {
+  it('returns true when the current run accepted or queued a delegate_task handoff', () => {
+    const delegateCall: ToolCall = { id: 'd1', name: 'delegate_task', arguments: { short_name: '园艺录入' } };
+    expect(isForegroundDelegateHandoffTurn([
+      userMessage('完善文稿'),
+      assistantMessage('我先把这项任务交给后台执行。', [delegateCall]),
+      toolMessage([{
+        toolCallId: 'd1',
+        success: true,
+        output: '已交给后台任务处理。',
+        metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId: 'bg-1' }] } },
+      }]),
+    ])).toBe(true);
+  });
+
+  it('returns false on normal completed replies or a subsequent background-wake reporting turn', () => {
+    const delegateCall: ToolCall = { id: 'd1', name: 'delegate_task', arguments: { short_name: '园艺录入' } };
+    expect(isForegroundDelegateHandoffTurn([
+      userMessage('你好'),
+      assistantMessage('你好，有什么可以帮你？'),
+    ])).toBe(false);
+
+    expect(isForegroundDelegateHandoffTurn([
+      userMessage('完善文稿'),
+      assistantMessage('我先把这项任务交给后台执行。', [delegateCall]),
+      toolMessage([{
+        toolCallId: 'd1',
+        success: true,
+        output: '已交给后台任务处理。',
+        metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId: 'bg-1' }] } },
+      }]),
+      {
+        id: 'wake-1',
+        role: 'user',
+        content: '后台任务已完成',
+        isMeta: true,
+        timestamp: Date.now(),
+        metadata: { relayedInput: { source: 'background-wake', taskId: 'bg-1' } },
+      },
+      assistantMessage('已经在 TextEdit 中录入完成。'),
+    ])).toBe(false);
   });
 });

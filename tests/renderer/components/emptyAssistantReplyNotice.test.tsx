@@ -72,7 +72,7 @@ describe.each(['zh', 'en'] as const)('空回复行呈现 (%s)', (language) => {
     lang = language;
     const text = renderHistory([user('u1'), row]);
     const expectedReason = marker === '[cancelled]'
-      ? (language === 'zh' ? '你停止了这次执行' : 'You stopped this run')
+      ? (language === 'zh' ? '任务已停止' : 'Task stopped')
       : (language === 'zh' ? '切换会话时中断' : 'Interrupted when you switched conversations');
     console.log(`[${language}] (b) ${marker} DOM text:`, JSON.stringify(text));
     expect(document.querySelector('[data-testid="bare-interruption-note"]')?.textContent)
@@ -136,7 +136,7 @@ describe.each(['zh', 'en'] as const)('空回复行呈现 (%s)', (language) => {
       </>,
     );
     const text = document.body.textContent ?? '';
-    const expectedReason = language === 'zh' ? '你停止了这次执行' : 'You stopped this run';
+    const expectedReason = language === 'zh' ? '任务已停止' : 'Task stopped';
     const expectedChangeSummary = language === 'zh' ? '已编辑 1 个文件' : 'Edited 1 file';
     console.log(`[${language}] (c) Write then cancelled DOM text:`, JSON.stringify(text));
     expect(text).toContain(expectedReason);

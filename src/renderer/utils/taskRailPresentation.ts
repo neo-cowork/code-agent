@@ -55,6 +55,12 @@ const UTILITY_STEP_PATTERNS = [
   /^(文件读取|文件写入|命令执行|工具调用|搜索)活动$/,
 ];
 
+const TAUTOLOGICAL_CANCEL_REASON_RE = /^(?:(?:任务)?已取消|(?:任务)?已停止|(?:这个)?后台任务已取消|你停止了这次执行|(?:task\s+)?cancell?ed|(?:task\s+)?stopped|this\s+background\s+task\s+was\s+cancell?ed|background\s+task\s+cancell?ed|you\s+stopped\s+this\s+run)[。.!！\s]*$/iu;
+
+export function isTautologicalCancelReason(reason: string): boolean {
+  return TAUTOLOGICAL_CANCEL_REASON_RE.test(reason.trim());
+}
+
 function isUtilityStepTitle(title: string): boolean {
   const normalized = title.trim();
   if (!normalized) return true;
@@ -128,7 +134,10 @@ export function deriveTaskRailView(task: TaskRecord, run: RunUiState | null | un
   // 后台/定时任务（global/scheduled）的 steps 是状态/时长/输出等元信息，不是子任务，
   // 不能当多任务清单渲染——否则单个后台任务会显示成"已完成 N 个任务（共 M 个）"。
   const isChecklist = task.scope === 'session' && taskSteps.length >= 2;
-  const currentAction = task.resumeHint && task.resumeHint !== task.title ? task.resumeHint : undefined;
+  const rawAction = task.resumeHint && task.resumeHint !== task.title ? task.resumeHint : undefined;
+  const currentAction = rawAction && !(task.status === 'cancelled' && isTautologicalCancelReason(rawAction))
+    ? rawAction
+    : undefined;
   const currentActionCategory = currentAction ? undefined : task.resumeHintCategory;
 
   if (!isChecklist) {

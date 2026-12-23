@@ -24,3 +24,13 @@ export {
   IntentClassifier,
   type IntentClassifierConfig,
 } from './intentClassifier';
+
+// Role capability pre-check gate (desktop / computer-use compatibility)
+export {
+  analyzeTaskCapabilityRequirement,
+  checkRoleCapabilityForTask,
+  hasDesktopOperationTool,
+  type RoleCapabilityCheckInput,
+  type RoleCapabilityCheckResult,
+  type TaskCapabilityRequirement,
+} from './roleCapabilityGate';
