@@ -64,6 +64,13 @@ export interface TraceNode {
   agentErrorRun?: AgentErrorRunInfo;
   /** 整段会话里最后一张失败卡；后台代理续跑提示只挂在这一个节点上。 */
   agentErrorLast?: boolean;
+  /**
+   * 用户停止时已有正文的半截回答：正文下方那行停止说明的原因。投影层推导，不落库。
+   * 与 metadata.streamInterruptionReason 分开——那个键表示断流或没有正文的停止行。
+   */
+  stoppedPartialReason?: import('./message').StreamInterruptionReason;
+  /** 同轮已有另一行说明这次停止（裸停止行 / 已取消的工具行），正文下方不再重复。 */
+  stoppedPartialCovered?: boolean;
 }
 
 /**
