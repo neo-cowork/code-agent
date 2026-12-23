@@ -7,6 +7,7 @@ import { cloudSingleRequestOptions, observeCloudRequest, trackCloudRequest } fro
 import { modelVisibleToolOutput } from '../tools/toolResultMessageContent';
 import { markSubagentToolOutcome, noteSubagentToolCall, toolStepOutcome, type SubagentToolSteps } from './bashStepOutcome';
 import { publishEnvAssistToolNotice } from '../permissions/envAssist/toolNotice';
+import { holdConnectorScriptRefusal } from '../tools/connectorScriptBypassGate';
 import { buildConnectorToolFailureEvent } from './runtime/connectorScopeCard';
 import { resolveSubagentPreset } from './subagentFirstRunPreset';
 import type { AgentMessageOrigin } from './messageOrigin';
@@ -956,7 +957,9 @@ export class SubagentExecutor {
                   subagentPolicy,
                 },
               ).finally(markToolEnd);
+              const keepScriptRefusal = holdConnectorScriptRefusal(result);
               await publishEnvAssistToolNotice({ toolName: toolCall.name, result, sessionId: context.sessionId, runId: executionRunId, onEvent: (event) => context.events.emit(event.type, event.data), signal: effectiveSignal });
+              keepScriptRefusal();
               descendantUsage = addSubagentUsage(descendantUsage, result.metadata);
               const outcome = toolStepOutcome(result);
               textToolCallGuard.recordOutcome(toolCall, outcome);

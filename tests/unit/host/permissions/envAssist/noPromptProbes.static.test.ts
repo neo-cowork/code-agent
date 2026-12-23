@@ -61,6 +61,8 @@ const legacyLines: Record<string, string[]> = {
   // Existing GUI tool executes click, key and scroll actions.
   // Existing reminders write tool failure handling and safety copy.
   "src/host/tools/modules/connectors/remindersCreate.ts": ["} from '../../../connectors/native/osascript';", "'Do not work around this by running osascript or AppleScript through Bash or any script; at most retry reminders_create once or tell the user.';", "'Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user.';", "ctx.logger.warn('reminders_create osascript failed', {"],
+  // Only recognizes shell commands that would script a refused app, so they are stopped; runs nothing itself.
+  "src/host/tools/connectorScriptBypassGate.ts": ["const SCRIPT_RUNNER_NAME = /\\bosascript\\b/;", "const targets = name === 'osascript' ? walkAppleScript(args, stdin, walk)"],
   // Existing connector failure logging and safety guidance.
   "src/host/tools/modules/connectors/appleScriptWriteFailure.ts": ["} from '../../../connectors/native/osascript';", "'Do not work around this by running osascript or AppleScript through Bash or any script; tell the user what failed.';", "logger.warn(`${toolName} osascript failed`, {"],
   // Reminders connector execution/failure translation (S4).
