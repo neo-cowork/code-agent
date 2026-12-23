@@ -1,9 +1,11 @@
 import { CloudBudgetNotice } from '../../CloudBudgetNotice';
 import React from 'react';
+import { RotateCcw } from 'lucide-react';
 import { classifyAgentError } from '@shared/utils/agentErrorClassification';
 import type { Translations } from '../../../../../i18n';
 import { useI18n } from '../../../../../hooks/useI18n';
 import { useAppStore } from '../../../../../stores/appStore';
+import { useBackgroundTaskStore } from '../../../../../stores/backgroundTaskStore';
 import { useSessionStore } from '../../../../../stores/sessionStore';
 import { useSessionListLoadStore } from '../../../../../stores/sessionListPagination';
 import { Button } from '../../../../primitives/Button';
@@ -44,7 +46,7 @@ export function DelegationHeader({ presentation }: { presentation: DelegationPre
   const shownTitle = headlineDisplayTitle(presentation.title, suffix);
   const headline = `${prefix}${shownTitle}${suffix}`;
   return (
-    <div className={`min-w-0 flex-1 font-sans text-xs text-zinc-200 ${waitingApproval ? 'flex' : presentation.state === 'declined' || presentation.state === 'queued' || presentation.state === 'awaitingStart' ? 'whitespace-normal' : 'truncate'}`} title={headline} data-testid="delegation-headline">
+    <div className={`min-w-0 flex-1 font-sans text-xs leading-5 text-zinc-200 ${waitingApproval ? 'flex' : presentation.state === 'declined' || presentation.state === 'queued' || presentation.state === 'awaitingStart' ? 'whitespace-normal' : 'truncate'}`} title={headline} data-testid="delegation-headline">
       {prefix && <span className="text-zinc-500">{prefix}</span>}
       <span className={waitingApproval ? 'min-w-0 truncate font-semibold' : 'font-semibold'} title={shownTitle}>{shownTitle}</span>
       {suffix && <span className={waitingApproval ? 'shrink-0 whitespace-pre text-badge-warning' : 'text-zinc-500'}>{suffix}</span>}
@@ -82,13 +84,16 @@ export function DelegationReceipt({ presentation }: { presentation: DelegationPr
     ? undefined
     : describeLastToolFailure(presentation.toolFailure, t);
 
-  const guiDisclosures = <GuiTakeoverDisclosureRows disclosures={presentation.guiDisclosures} />;
+  const showGuiDisclosures = presentation.state !== 'cancelled' && presentation.state !== 'failed';
+  const guiDisclosures = showGuiDisclosures
+    ? <GuiTakeoverDisclosureRows disclosures={presentation.guiDisclosures} />
+    : null;
 
   if (presentation.budgetBlock) return <CloudBudgetNotice block={presentation.budgetBlock} />;
 
   if (presentation.outcomeKey === 'waiting-user-action') {
     return (
-      <div className="ml-6 mt-0.5 text-xs text-badge-warning" data-testid="delegation-activity">
+      <div className="ml-6 mt-0.5 text-xs leading-5 text-badge-warning" data-testid="delegation-activity">
         {guiDisclosures}
         {t.outcomeWords['waiting-user-action'].detail.reason}
       </div>
@@ -104,7 +109,7 @@ export function DelegationReceipt({ presentation }: { presentation: DelegationPr
       permission: { pendingPermissionRequest, pendingPermissionSessionId, queuedPermissionRequests },
     });
     return (
-      <div className="ml-6 mt-0.5 truncate text-xs text-zinc-500" data-testid="delegation-activity">
+      <div className="ml-6 mt-0.5 truncate text-xs leading-5 text-zinc-500" data-testid="delegation-activity">
         {guiDisclosures}
         {describeLastToolStep(presentation.lastToolStep, t, status)}
       </div>
@@ -112,7 +117,7 @@ export function DelegationReceipt({ presentation }: { presentation: DelegationPr
   }
 
   return (
-    <div className="ml-6 mt-0.5 space-y-0.5 text-xs text-zinc-500" data-testid="delegation-receipt">
+    <div className="ml-6 mt-0.5 space-y-0.5 text-xs leading-5 text-zinc-500" data-testid="delegation-receipt">
       {guiDisclosures}
       {presentation.stepCount !== undefined && (
         <div>{interpolatePlural(presentation.state === 'completed' ? t.chat.delegationReceipt.steps : t.chat.delegationReceipt.stepsNotDone, presentation.stepCount)}</div>
@@ -138,8 +143,9 @@ export function DelegationReceipt({ presentation }: { presentation: DelegationPr
       )}
       {targetAvailable && presentation.targetSessionId && (
         <Button
-          variant="ghost"
+          variant="secondary"
           size="sm"
+          className="mt-1.5 !h-7 !rounded-md border border-border-default !bg-transparent !px-2.5 !py-0.5 text-xs leading-5 !text-zinc-300 hover:!border-border-hover hover:!bg-surface-hover hover:!text-zinc-100"
           data-testid="delegation-view-target"
           onClick={() => { void useSessionStore.getState().switchSession(presentation.targetSessionId as string); }}
         >
@@ -170,6 +176,28 @@ export function DelegationReceipt({ presentation }: { presentation: DelegationPr
   );
 }
 
+function useIsSupersededCancelledReceipt(presentation: DelegationPresentation): boolean {
+  const cancelled = presentation.state === 'cancelled';
+  const endedAt = presentation.endedAt;
+  const sessionId = presentation.sessionId;
+  const hasNewerTask = useBackgroundTaskStore((state) => {
+    if (!cancelled || endedAt === undefined) return false;
+    return state.tasks.some((candidate) => (
+      candidate.id !== presentation.memberId
+      && (!sessionId || !candidate.sessionId || candidate.sessionId === sessionId)
+      && candidate.createdAt > endedAt
+    ));
+  });
+  const hasNewerUserMessage = useSessionStore((state) => {
+    if (!cancelled || endedAt === undefined) return false;
+    if (sessionId && state.currentSessionId && sessionId !== state.currentSessionId) return false;
+    return Boolean(state.messages?.some((message) => (
+      message.role === 'user' && !message.isMeta && message.timestamp > endedAt
+    )));
+  });
+  return hasNewerTask || hasNewerUserMessage;
+}
+
 /** 失败或取消回执的两个出口：看成员详情（同成员条 chip 的视图）、一键把重做句作为普通用户消息发出。 */
 function DelegationRetryActions({ presentation }: { presentation: DelegationPresentation }) {
   const { t } = useI18n();
@@ -180,20 +208,16 @@ function DelegationRetryActions({ presentation }: { presentation: DelegationPres
   const retryIdentity = memberId ?? presentation.activityIds[0] ?? task;
   const retryPrefix = retryIdentity ? `delegation-retry-${retryIdentity}-` : '';
   const retry = useDelegationRetry(presentation.sessionId, retryPrefix, presentation.endedAt);
+  const supersededCancelled = useIsSupersededCancelledReceipt(presentation);
   const draft = cancelled ? text.cancelledRetryDraft : text.retryDraft;
   const incomplete = presentation.state === 'failed' && presentation.outcomeKey === 'delete-incomplete';
+  const retryDisabled = retry.disabled || !task;
+  const showRetryButton = !incomplete && !presentation.retryUnavailable && (!cancelled || (!retryDisabled && !supersededCancelled));
+
+  if (!memberId && !incomplete && !showRetryButton) return null;
+
   return (
-    <div className="flex items-center gap-1.5" data-testid="delegation-failed-actions">
-      {memberId && (
-        <Button
-          variant="ghost"
-          size="sm"
-          data-testid="delegation-view-details"
-          onClick={() => useMemberViewStore.getState().setViewingMemberId(memberId)}
-        >
-          {text.viewDetails}
-        </Button>
-      )}
+    <div className="mt-1.5 flex flex-wrap items-center gap-2" data-testid="delegation-failed-actions">
       {incomplete ? (
         <DeleteIncompleteActions
           key={`${retryIdentity}-${presentation.endedAt}`}
@@ -202,16 +226,29 @@ function DelegationRetryActions({ presentation }: { presentation: DelegationPres
           endedAt={presentation.endedAt}
           leftoverPaths={presentation.leftoverPaths}
         />
-      ) : !presentation.retryUnavailable && (
+      ) : showRetryButton && (
         <Button
-          variant="ghost"
+          variant="secondary"
           size="sm"
           data-testid="delegation-retry"
-          disabled={retry.disabled || !task}
+          leftIcon={<RotateCcw className="h-3 w-3" />}
+          className="!h-7 !rounded-md border border-badge-accent !bg-badge-accent !px-2.5 !py-0.5 text-xs leading-5 !text-badge-accent hover:brightness-110 disabled:!border-border-muted disabled:!bg-btn-secondary-disabled disabled:!text-btn-secondary-disabled"
+          disabled={retryDisabled}
           title={retry.showBusyHint || !task ? text.retryBusy : undefined}
           onClick={() => { void retry.send(draft.replace('{task}', task)); }}
         >
           {text.retry}
+        </Button>
+      )}
+      {memberId && (
+        <Button
+          variant="secondary"
+          size="sm"
+          data-testid="delegation-view-details"
+          className="!h-7 !rounded-md border border-border-default !bg-transparent !px-2.5 !py-0.5 text-xs leading-5 !text-zinc-300 hover:!border-border-hover hover:!bg-surface-hover hover:!text-zinc-100"
+          onClick={() => useMemberViewStore.getState().setViewingMemberId(memberId)}
+        >
+          {text.viewDetails}
         </Button>
       )}
     </div>

@@ -68,6 +68,7 @@ import {
 import { resolveAgentDisplayNames } from '../resolveAgentDisplayNames';
 import { aggregateTeamResults } from '../resultAggregator';
 import { isToolWriteReadonlyRole } from '../routingToolPolicy';
+import { checkRoleCapabilityForTask } from '../../routing/roleCapabilityGate';
 import { getSpawnGuard } from '../spawnGuard';
 import { asksHelperToQuestionUser, helperCannotAskUser } from '../helperQuestionIntent';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
@@ -333,6 +334,28 @@ async function executeParallelAgents(
       readonly: isReadonly,
     };
   });
+
+  for (let index = 0; index < tasks.length; index++) {
+    const task = tasks[index];
+    const capabilityCheck = checkRoleCapabilityForTask({
+      task: agents[index].task,
+      role: task.role,
+      roleName: task.name,
+      tools: task.tools,
+    });
+    if (!capabilityCheck.compatible) {
+      return {
+        success: false,
+        error: capabilityCheck.error,
+        metadata: {
+          code: 'ROLE_CAPABILITY_MISMATCH',
+          role: task.role,
+          missingCapability: capabilityCheck.missingCapability,
+          failureCode: AgentFailureCode.ToolUnavailable,
+        },
+      };
+    }
+  }
 
   // Phase 2: 解析 dependsOn — 将 role 名称映射到实际 task ID
   for (const task of tasks) {
