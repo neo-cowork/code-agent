@@ -8,7 +8,8 @@
 // living in a Neo-made task folder that are not pinned to a project (owner
 // decision B: such a folder is the chat's file home, not a sidebar group).
 
-import { SESSION_PROJECT_PINNED_METADATA_KEY, UNSORTED_PROJECT_ID } from '@shared/contract/project';
+import { CRON_SIDEBAR_PROJECT_METADATA_KEY, SESSION_PROJECT_PINNED_METADATA_KEY, UNSORTED_PROJECT_ID } from '@shared/contract/project';
+import { isNeoTaskFolderPath } from '@shared/utils/neoTaskFolderPath';
 import type { SessionWithMeta } from '../stores/sessionStore';
 
 // Key used for sessions with no workingDirectory; reserved so it can't
@@ -44,27 +45,7 @@ interface SidebarGroupKeySource {
   projectId?: string | null;
   workingDirectory?: string | null;
   metadata?: Record<string, unknown> | null;
-}
-
-// Same shape as the host's PLANNED_FOLDER_NAME_PATTERN in
-// src/host/config/sessionWorkDirectory.ts (任务_MMDD_… / Task_MMDD_…).
-const TASK_FOLDER_NAME_PATTERN = /^(任务|Task)_\d{4}_/;
-// The host plans those folders directly under its default work root
-// (getDefaultWorkDirectory in src/host/config/configPaths.ts: ~/Neo, ~/Neo-<slot>,
-// or <dataDir>-work). The renderer does not know the exact root, so it checks the
-// parent's name; a folder the user named like that elsewhere keeps its group.
-const WORK_ROOT_NAME_PATTERN = /^Neo(-.+)?$|-work$/;
-
-function isTaskFolderPath(path: string): boolean {
-  const segments = path.split(/[\\/]/).filter(Boolean);
-  const lastSegment = segments[segments.length - 1];
-  const parentSegment = segments[segments.length - 2];
-  return Boolean(
-    lastSegment
-    && parentSegment
-    && TASK_FOLDER_NAME_PATTERN.test(lastSegment)
-    && WORK_ROOT_NAME_PATTERN.test(parentSegment),
-  );
+  origin?: SessionWithMeta['origin'];
 }
 
 function basenameOf(path: string): string {
@@ -83,8 +64,14 @@ function projectGroupKey(projectId: string): string {
   return `project:${projectId}`;
 }
 
+function getCronSidebarProjectId(session: SidebarGroupKeySource): string | undefined {
+  if (session.origin?.kind !== 'cron' && session.origin?.kind !== 'heartbeat') return;
+  const id = session.origin.metadata?.[CRON_SIDEBAR_PROJECT_METADATA_KEY];
+  return typeof id === 'string' && id.trim() && id !== UNSORTED_PROJECT_ID ? id : undefined;
+}
+
 function getSessionProjectId(session: SidebarGroupKeySource): string | undefined {
-  const projectId = session.projectId?.trim();
+  const projectId = getCronSidebarProjectId(session) ?? session.projectId?.trim();
   if (!projectId || projectId === UNSORTED_PROJECT_ID) {
     return undefined;
   }
@@ -101,6 +88,8 @@ export function getSidebarGroupKeyForSession(
   session: SidebarGroupKeySource,
   spaceProjectIds?: ReadonlySet<string>,
 ): string {
+  const cronSidebarProjectId = getCronSidebarProjectId(session);
+  if (cronSidebarProjectId) return projectGroupKey(cronSidebarProjectId);
   const projectId = getSessionProjectId(session);
   const path = session.workingDirectory?.trim();
   // An explicitly chosen project (e.g. a chat created inside a space) or a space keeps its
@@ -108,7 +97,7 @@ export function getSidebarGroupKeyForSession(
   if (projectId && (session.metadata?.[SESSION_PROJECT_PINNED_METADATA_KEY] === true || spaceProjectIds?.has(projectId))) {
     return projectGroupKey(projectId);
   }
-  if (path && isTaskFolderPath(path)) {
+  if (path && isNeoTaskFolderPath(path)) {
     return UNCATEGORIZED_WORKSPACE_KEY;
   }
   if (projectId) {
@@ -196,7 +185,7 @@ export function groupByWorkspace(
     const sessionPaths = getGroupPaths(sortedSessions);
     // A Neo-made task folder is a chat's file home, not where its group lives (each chat in a
     // folderless space gets one), so it neither names the group nor is listed as its path.
-    const paths = sessionPaths.filter((path) => !isTaskFolderPath(path));
+    const paths = sessionPaths.filter((path) => !isNeoTaskFolderPath(path));
     const primaryPath = sessionPaths[0];
 
     if (key === UNCATEGORIZED_WORKSPACE_KEY) {

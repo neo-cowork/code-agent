@@ -4,8 +4,13 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import type { CronJobDefinition } from '../../../src/shared/contract/cron';
-import { applySchema } from '../../../src/host/services/core/database/schema';
-import { createLogger } from '../../../src/host/services/infra/logger';
+import { buildStandingRefreshJobInput } from '../../../src/shared/artifactStandingRefresh';
+import { registerCronHandlers } from '../../../src/host/ipc/cron.ipc';
+import { createCronAgentSession } from '../../../src/host/cron/cronAgentSession';
+import { readCronSourceSessionId } from '../../../src/host/cron/cronAutomationBridge';
+import { sanitizeCronManagedMetadata } from '../../../src/host/cron/cronLoginWallPersistence';
+import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
+import { applyTestSessionSchema } from '../../utils/applyTestSessionSchema';
 import { normalizeCronJobRow } from '../../../src/host/cron/cronNormalizers';
 import { saveCronJob } from '../../../src/host/cron/cronPersistence';
 import {
@@ -13,10 +18,26 @@ import {
 } from '../../../src/host/cron/artifactActions';
 
 vi.unmock('better-sqlite3');
-const state = vi.hoisted(() => ({ db: null as Database.Database | null }));
-vi.mock('../../../src/host/services/core/databaseService', () => ({
-  getDatabase: () => ({ getDb: () => state.db }),
+const state = vi.hoisted(() => ({
+  db: null as Database.Database | null,
+  createSession: vi.fn(async (_options: object) => ({ id: 'refresh-run' })),
 }));
+vi.mock('../../../src/host/services/core/databaseService', () => ({
+  getDatabase: () => ({
+    getDb: () => state.db,
+    getOwnedSessionRow: (id: string, owner: string | null) => new SessionRepository(state.db!).getOwnedSessionRow(id, owner),
+  }),
+}));
+vi.mock('../../../src/host/services/auth/authService', () => ({ getAuthService: () => ({ getCurrentUser: () => ({ id: 'owner' }) }) }));
+vi.mock('../../../src/host/services', () => ({ getSessionManager: () => ({
+  getCurrentSessionId: () => null,
+  createSession: state.createSession,
+}) }));
+vi.mock('../../../src/host/services/core/sessionDefaults', () => ({
+  resolveSessionDefaultModelConfig: (config: { model?: string }) => ({ model: config.model ?? 'settings-model' }),
+}));
+
+vi.mock('../../../src/host/cron/cronService', () => ({ getCronService: () => service }));
 
 let dir: string;
 let filePath: string;
@@ -39,7 +60,7 @@ beforeEach(async () => {
   filePath = join(dir, 'dashboard.html');
   write(declaration);
   state.db = new Database(':memory:');
-  applySchema(state.db, createLogger('ArtifactActionTest'));
+  applyTestSessionSchema(state.db);
   job = {
     id: 'delivery', name: 'Delivery check', enabled: true, createdAt: 1, updatedAt: 1, runsOn: 'local',
     scheduleType: 'cron', schedule: { type: 'cron', expression: '0 9 * * *' },
@@ -105,6 +126,68 @@ it('requires setup Save for legacy refresh metadata and never grants task proven
   expect(await actions()).toMatchObject([{ kind: 'refresh', jobId: job.id }]);
   job.enabled = false;
   expect(await actions()).toEqual([]);
+});
+
+it('links HTML setup to an owned space chat without using it as an execution source; edits keep the link', async () => {
+  const folder = join(dir, 'Neo', 'Task_1212_Report');
+  const payload = { filePath: join(folder, 'out', 'report.html'), language: 'en', instruction: 'Review', cadence: 'daily' };
+  state.db!.prepare("INSERT INTO projects(id,name,created_at,updated_at,space_promoted_at) VALUES('space','Store weekly',1,1,1)").run();
+  const insert = state.db!.prepare(`INSERT INTO sessions(id,title,user_id,project_id,working_directory,created_at,updated_at,model_provider,model_name,memory_mode)
+    VALUES(?,'Report',?,'space',?,1,1,'test','source-model','off')`);
+  insert.run('src', 'owner', folder);
+  insert.run('other-src', 'other-user', folder);
+  insert.run('second-src', 'owner', folder);
+  vi.mocked(service.createJob).mockImplementation(async input => ({ ...job, ...input }));
+
+  const foreign = await saveArtifactRefresh(service, { ...payload, groupingSourceSessionId: 'other-src' });
+  const legacy = await saveArtifactRefresh(service, payload);
+  const linked = await saveArtifactRefresh(service, { ...payload, groupingSourceSessionId: 'src' });
+  expect(foreign.metadata).toEqual(legacy.metadata);
+  expect(linked.metadata).toMatchObject({ groupingSourceSessionId: 'src' });
+  expect(readCronSourceSessionId(linked)).toBeUndefined();
+
+  await createCronAgentSession(legacy, legacy.action, 'legacy-exec');
+  await createCronAgentSession(linked, linked.action, 'linked-exec');
+  const [legacyOptions, linkedOptions] = state.createSession.mock.calls.map(([options]) => options);
+  expect(legacyOptions).not.toHaveProperty('projectId');
+  expect(linkedOptions).toMatchObject({
+    modelConfig: { model: 'settings-model' }, memoryMode: undefined,
+    parentSessionId: undefined, sourceRunId: 'linked-exec',
+    origin: { id: linked.id, metadata: { groupingSourceSessionId: 'src', sidebarProjectId: 'space', sourceSessionId: undefined } },
+  });
+  expect(linkedOptions).not.toHaveProperty('projectId');
+  expect(linkedOptions).toHaveProperty('modelConfig', Reflect.get(legacyOptions, 'modelConfig'));
+  expect(linkedOptions).toHaveProperty('memoryMode', Reflect.get(legacyOptions, 'memoryMode'));
+
+  job = linked;
+  vi.mocked(service.updateJob).mockImplementationOnce(async (_, updates) => ({
+    ...job, ...updates, metadata: sanitizeCronManagedMetadata(job.metadata, updates.metadata),
+  }));
+  const edited = await saveArtifactRefresh(service, { ...payload, jobId: linked.id, groupingSourceSessionId: 'second-src' });
+  expect(edited.metadata).toMatchObject({ groupingSourceSessionId: 'src' });
+
+  state.db!.prepare("UPDATE projects SET status='archived' WHERE id='space'").run();
+  await createCronAgentSession(linked, linked.action, 'archived-exec');
+  expect(state.createSession.mock.lastCall?.[0]).not.toHaveProperty('origin.metadata.sidebarProjectId');
+});
+
+it('validates Markdown creation through the cron createJob route without binding execution to the chat', async () => {
+  state.db!.prepare(`INSERT INTO sessions(id,title,user_id,working_directory,created_at,updated_at,model_provider,model_name,memory_mode)
+    VALUES('src','Report','owner',?,1,1,'test','source-model','off')`).run(dir);
+  vi.mocked(service.createJob).mockImplementation(async input => ({ ...job, ...input }));
+  const { createJob } = registerCronHandlers.routes.actions;
+  for (const id of ['missing', 'src']) {
+    const input = buildStandingRefreshJobInput({ path: join(dir, 'report.md'), instruction: 'Review', cadence: 'daily' }, dir, 'en', id);
+    await createJob({} as Parameters<typeof createJob>[0], input);
+  }
+  const [missing, owned] = vi.mocked(service.createJob).mock.calls.map(([input]) => ({ ...job, ...input }));
+  expect(missing.metadata).not.toHaveProperty('groupingSourceSessionId');
+  expect(owned.metadata).toMatchObject({ groupingSourceSessionId: 'src' });
+  expect(readCronSourceSessionId(owned)).toBeUndefined();
+  await createCronAgentSession(owned, owned.action, 'markdown-exec');
+  expect(state.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    workingDirectory: dir, parentSessionId: undefined, memoryMode: undefined, modelConfig: { model: 'settings-model' },
+  }));
 });
 
 it('keeps proof across event defaults filled by the persisted job reader', async () => {
