@@ -126,7 +126,7 @@ describe('computer_use scroll through the production handler', () => {
       overall: 'failed',
       error: { kind: 'verification_failed', message: expect.stringContaining('did not scroll') },
     });
-    expect(result.error?.message).toContain('Do not repeat the same scroll');
+    expect(result.error?.message).toContain('Do not repeat the same scroll or report it as done');
     expect(result.successorState?.stateId).toEqual(expect.any(String));
     expect(driver.scrolls).toHaveLength(1);
     // One look before, one after, then re-checks bounded to about a second.

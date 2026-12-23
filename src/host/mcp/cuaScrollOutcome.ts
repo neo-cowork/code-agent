@@ -3,7 +3,7 @@ import { CUA_SCROLL_CHECK } from '../../shared/constants';
 import type { ComputerUseStateViewV1 } from '../../shared/contract/desktop';
 
 export const CUA_SCROLL_UNCHANGED_MESSAGE =
-  'The view did not scroll: nothing in the window changed. It may already be at the end, or this target may not be scrollable. Do not repeat the same scroll.';
+  'The view did not scroll: nothing in the window changed. It may already be at the end, everything may already fit in the window, or this target may not be scrollable. Do not repeat the same scroll or report it as done: use what is shown, or scroll a different target.';
 export const CUA_SCROLL_UNCHECKED_NOTE =
   'Could not check whether the view scrolled. Observe with a screenshot before scrolling again.';
 
