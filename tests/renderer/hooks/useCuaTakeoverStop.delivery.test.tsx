@@ -98,4 +98,5 @@ it('does not make an idle conversation look busy, although its background work o
   for (const phase of ['start', 'update', 'end']) {
     expect(shouldLightSessionFromAgentEvent({ type: 'cua_takeover', data: { phase } }, 'session-idle')).toBe(false);
   }
+  expect(shouldLightSessionFromAgentEvent({ type: 'surface_execution' }, 'session-idle')).toBe(false);
 });

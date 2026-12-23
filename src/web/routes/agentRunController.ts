@@ -311,6 +311,11 @@ export class AgentRunController {
       if ((event.type === 'permission_request' || event.type === 'suggestions_update' || event.type === 'subagent_run_end'
         || event.type === 'cua_takeover') && this.runSettled) {
         this.emitSSE(event.type, event.data);
+      } else if (event.type === 'surface_execution' && this.runSettled) {
+        // 后台操作收尾也在收线之后：丢了它，侧栏就一直停在「运行中」。
+        // 它自带的 sessionId 是 surface 会话号，要像批处理器那样换成对话的。
+        const { sessionId } = this.deps;
+        this.emitSSE(event.type, attachSessionIdToAgentEventData(event.data, sessionId, nextWebAgentEventSeq(sessionId)));
       } else {
         this.agentSSEBatcher.emit(event);
       }

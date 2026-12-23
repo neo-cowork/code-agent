@@ -17,7 +17,7 @@ import { useTerminalRunGuardStore } from './terminalRunGuardStore';
  * 这些 agent 事件不构成「宿主已在跑可见新轮次」的证据：
  * - 终态由各自分支负责把运行态放下，抢先点亮会让刚结束的轮次又闪一下运行中；
  * - 台账推送只改任务行，不是回合还在跑；
- * - 接管信号来自后台任务，前台一轮可能早已结束；
+ * - 接管信号和电脑/浏览器操作记录来自后台任务，前台一轮可能早已结束；
  * - task_start 早于用户消息落库与 turn_start，不含新轮次气泡或草稿，在同会话另一标签页上
  *   提前点亮会把上一轮已完成的回复误标成生成中。
  */
@@ -29,6 +29,7 @@ const LIVE_STATE_NEUTRAL_AGENT_EVENTS: ReadonlySet<string> = new Set([
   'input_redirected',
   'background_task_ledger_changed',
   'cua_takeover',
+  'surface_execution',
   'task_start',
   'task_complete', 'turn_end', 'stream_end', 'combo_skill_suggestion', 'suggestions_update', 'schedule_draft_requested',
 ]);

@@ -42,6 +42,7 @@ export interface SurfaceExecutionTranslationsV1 {
   };
   timing: {
     elapsed: string;
+    ended: string;
     heartbeat: string;
     justNow: string;
     minutes: PluralTemplates;
@@ -220,6 +221,7 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
   },
   timing: {
     elapsed: '已运行 {time}',
+    ended: '用时 {time}',
     heartbeat: '最近更新 {time}',
     justNow: '刚刚',
     minutes: { one: '{count} 分钟前', other: '{count} 分钟前' },
@@ -458,6 +460,7 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
   },
   timing: {
     elapsed: 'Running for {time}',
+    ended: 'Ran for {time}',
     heartbeat: 'Updated {time}',
     justNow: 'just now',
     minutes: { one: '{count} minute ago', other: '{count} minutes ago' },

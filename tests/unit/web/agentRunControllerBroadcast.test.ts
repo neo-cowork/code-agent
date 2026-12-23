@@ -257,6 +257,28 @@ describe('AgentRunController 断流后的 surface 终态兜底', () => {
     expect(sendSSE).not.toHaveBeenCalled();
   });
 
+  it('收线后才停下的后台电脑操作，结束记录仍要广播，并记在对话名下', () => {
+    const controller = createController(false, true);
+    controller.markSettled();
+    controller.destroy();
+    controller.emitAgentEvent({
+      type: 'surface_execution',
+      data: {
+        version: 1, eventId: 'end-1', sequence: 9, sessionId: 'surface_1', conversationId: 'session-1', runId: 'lane-1',
+        agentId: 'agent-a', surface: 'computer', provider: 'cua-driver', phase: 'cleanup', status: 'succeeded',
+        userSummary: 'Surface session ended', evidenceRefs: [], artifactRefs: [], availableControls: [], startedAt: 1,
+      },
+    });
+
+    // The renderer reads the conversation from the envelope. The surface id there would hide the event.
+    expect(broadcastSSE).toHaveBeenCalledWith('agent:event', expect.objectContaining({
+      type: 'surface_execution',
+      data: expect.objectContaining({ eventId: 'end-1', conversationId: 'session-1' }),
+      sessionId: 'session-1',
+      seq: expect.any(Number),
+    }));
+  });
+
   it('镜像轮不因为断流而广播两遍', () => {
     createController(true, true).emitSSE('surface_execution', surfaceEvent);
 

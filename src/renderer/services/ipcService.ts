@@ -186,8 +186,8 @@ function createSequencedAgentEventDispatcher(
     const dedupeSeq = permissionKey ? lastPermissionSeqByRequest.get(permissionKey) : lastSeq;
     if (dedupeSeq !== undefined && seq <= dedupeSeq) {
       // This wake-up reads current host state by session, so arrival order and duplicates are harmless.
-      // A takeover signal says when it happened, and its consumer orders by that.
-      if (event.type === 'schedule_draft_requested' || event.type === 'cua_takeover') {
+      // So does a surface event. A takeover signal says when it happened, and its consumer orders by that.
+      if (event.type === 'schedule_draft_requested' || event.type === 'surface_execution' || event.type === 'cua_takeover') {
         callback(event);
         return;
       }
