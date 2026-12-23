@@ -24,6 +24,7 @@ import { getTaskManager } from '../../../src/host/task';
 import { AgentLoop } from '../../../src/host/agent/agentLoop';
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { runStartupSweeps } from '../../../src/web/startupSweeps';
+import { getPolicyEngine, resetPolicyEngine } from '../../../src/host/permissions/policyEngine';
 
 // A workspace switch must not install language servers in the test data
 // directory after Vitest starts removing it. Keep real recovery and execution.
@@ -229,6 +230,19 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
     expect(card().status).toBe('rejected');
     expect(JSON.parse(automation().config_json).interruptedByRestart).toBe(true);
     expect(existsSync(target)).toBe(false);
+  });
+
+  it('applies a deny rule added for this expert while the card waited', async () => {
+    const recover = await boot('cadence');
+    await recover();
+    getTaskManager().initialize({ configService: getConfigService(), runRegistry: getApplicationRunRegistry(), onAgentEvent: () => {} });
+    vi.spyOn(AgentLoop.prototype, 'run').mockResolvedValue(undefined);
+    getPolicyEngine().loadUserRules({ nlRules: [{ behavior: 'deny', rule: `Write(${target})`, roleId }] });
+    try {
+      expect(await resumeSurvivingParkedApproval({ requestId, response })).toMatchObject({ status: 'not_executed' });
+      expect(existsSync(target)).toBe(false);
+      await vi.waitFor(() => expect(automation().status).not.toBe('running'), { timeout: 10000 });
+    } finally { resetPolicyEngine(); }
   });
 
   it('cancels the waiting run when the claimed continuation fails before it starts', async () => {

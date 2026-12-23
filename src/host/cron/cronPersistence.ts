@@ -43,6 +43,19 @@ export function patchCachedCronExecutionResult(
   if (cached) cached.result = result;
 }
 
+/** 库外收口（如重启后恢复的醒来）改了执行行：把同一条缓存对齐，别让列表继续显示 running。 */
+export function patchCachedCronExecutionSettlement(
+  executions: Map<string, CronJobExecution[]>,
+  execution: Pick<CronJobExecution, 'id' | 'jobId'>,
+  patch: Pick<CronJobExecution, 'status' | 'completedAt' | 'duration' | 'sessionId' | 'result' | 'error'>,
+): void {
+  const cached = executions.get(execution.jobId)?.find((item) => item.id === execution.id);
+  if (!cached) return;
+  for (const [key, value] of Object.entries(patch)) {
+    if (value !== undefined) Object.assign(cached, { [key]: value });
+  }
+}
+
 /**
  * 短缓存（任务列表 limit=1）盖不住请求的窗口时，与库里的页合并。
  * 同 id 保留内存对象：刚跑完、尚未落库，或 executeJob 还在原地改的那一条不能被库里的旧行换掉。

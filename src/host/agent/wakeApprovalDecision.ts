@@ -151,10 +151,12 @@ export async function decideWakeApproval(
     await registry.resetDurableResumeBudget(runId);
     const call = persistedToolCall(messages, toolCallId);
     if (!call) throw new Error('WAKE_CALL_MISSING');
-    const result = approved ? await dispatchLedgerToolApproval(ports, {
+    // A wake has no delegated-task marker; restore the expert's rule context so role-scoped denies still apply.
+    const { withRecoveredRunUserRuleContext } = await import('../permissions/runPolicySnapshot');
+    const result = approved ? await withRecoveredRunUserRuleContext(sessionId, runId, { roleId }, async () => dispatchLedgerToolApproval(ports, {
       messages, toolCallId, sessionId, runId, workingDirectory: wake.workspacePath,
       preflightFailure: await restoreParkedFileRead(messages, call.assistantMessage, call.toolCall, sessionId, wake.workspacePath),
-    }) : await rejectLedgerToolApproval(ports, {
+    })) : await rejectLedgerToolApproval(ports, {
       messages, toolCallId, sessionId, doneByUser,
       reason: doneByUser ? NL_RULE_K2_TEXT.handbackDoneModelText(call.toolCall.name)
         : permissionDenialError(call.toolCall.name, 'user').modelText,
