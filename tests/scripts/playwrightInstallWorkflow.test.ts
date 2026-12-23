@@ -17,10 +17,12 @@ type WorkflowStep = {
 };
 
 type WorkflowJob = {
+  'timeout-minutes'?: number;
   steps?: WorkflowStep[];
 };
 
 type WorkflowFile = {
+  on?: string | string[] | Record<string, unknown>;
   jobs?: Record<string, WorkflowJob>;
 };
 
@@ -325,4 +327,81 @@ printf '%s\n' "$1" >> "$RETRY_TEST_DIR/sleeps"
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe('linux-sandbox install retries the real workflow script', () => {
+  it.each([[], [41], [41, 42], [41, 42, 43], [124]].map((codes) => ({
+    codes, failures: codes.length,
+  })))('$failures failures ($codes)', ({ codes, failures }) => {
+    const job = loadWorkflow(path.join(workflowsDir, 'swarm-ci.yml')).jobs!['linux-sandbox'];
+    expect(job['timeout-minutes']).toBeGreaterThanOrEqual(15);
+    const run = job.steps?.find((step) => step.name === 'Install dependencies')?.run;
+    expect(typeof run).toBe('string');
+    expect(run).not.toContain('npm install');
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'sandbox-install-'));
+    try {
+      const stubs = {
+        timeout: `echo "timeout $1" >> events
+shift
+"$@"
+code=$?
+if [[ $code == 124 ]]; then echo 'timeout expired' >> events; fi
+exit "$code"`,
+        npm: `printf 'npm %s <%s> <%s>\\n' "$#" "$1" "$2" >> events
+mkdir node_modules || exit 99
+attempt=$(grep -c '^npm ' events)
+codes=(${codes.join(' ')} 0)
+exit "\${codes[attempt-1]}"`,
+        sleep: 'echo "sleep $*" >> events',
+      };
+      for (const [name, body] of Object.entries(stubs)) {
+        writeFileSync(path.join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+      }
+      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', String(run)], {
+        cwd: dir, encoding: 'utf8', timeout: 10_000,
+        env: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}` },
+      });
+      expect(result.error).toBeUndefined();
+      const events = readFileSync(path.join(dir, 'events'), 'utf8').trim().split('\n');
+      const warnings = result.stdout.match(/^::warning::/gm) ?? [];
+      console.log(`linux-sandbox failures=${failures} codes=[${codes}] ${events.join(' -> ')} exit=${result.status} warnings=${warnings.length}`);
+      expect(result.status).toBe(failures === 3 ? codes[2] : 0);
+      const calls = Math.min(failures + 1, 3);
+      const expected: string[] = [];
+      for (let i = 0; i < calls; i++) {
+        if (i) expected.push('sleep 15');
+        expected.push('timeout 180', 'npm 2 <ci> <--ignore-scripts>');
+        if (codes[i] === 124) expected.push('timeout expired');
+      }
+      expect(events).toEqual(expected);
+      expect(warnings).toHaveLength(failures === 3 ? 0 : failures);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+it('disables automatic npm caching in CI jobs without a root npm ci', () => {
+  const offenders: string[] = [];
+  for (const file of workflowPaths()) {
+    const { on, jobs } = loadWorkflow(file);
+    const triggers = typeof on === 'string' ? [on] : Array.isArray(on) ? on : Object.keys(on ?? {});
+    if (!triggers.some((event) => ['push', 'pull_request', 'merge_group'].includes(event))) continue;
+    for (const [name, { steps = [] }] of Object.entries(jobs ?? {})) {
+      // This workflow watches its own path. Editing it triggers a production deploy.
+      if (path.basename(file) === 'vercel-control-plane.yml' && name === 'deploy') continue;
+      const installsRoot = steps.some(({ run }) => typeof run === 'string' &&
+        run.replace(/\\\r?\n/g, ' ').split(/[\n;&|]/).some((command) =>
+          /^\s*(?:if\s+)?(?:timeout\s+\d+\s+)?npm\s+ci(?:\s|$)/.test(command) &&
+          !/\s--prefix(?:=|\s|$)/.test(command)));
+      if (installsRoot) continue;
+      for (const step of steps) {
+        const version = /^actions\/setup-node@v(\d+)\b/.exec(String(step.uses));
+        if (version && Number(version[1]) >= 5 && step.with?.['package-manager-cache'] !== false) {
+          offenders.push(`${path.basename(file)}: ${name}`);
+        }
+      }
+    }
+  }
+  expect(offenders, offenders.join('\n')).toEqual([]);
 });
