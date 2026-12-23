@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { render } from '@testing-library/react';
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToolContext } from '../../../../../src/host/protocol/tools';
@@ -43,7 +44,9 @@ async function checkDisplay(code: string | undefined, error: string) {
       const t = language === 'zh' ? zh : en;
       const copy = humanizeToolError(error, toolCall.name, t, { code });
       if (!copy?.detail) throw new Error('Expected localized guidance');
-      const html = renderToStaticMarkup(createElement(ToolDetails, { compact: true, toolCall }));
+      const view = render(createElement(ToolDetails, { compact: true, toolCall }));
+      const html = view.container.textContent;
+      view.unmount();
       expect(html).toContain(copy.summary);
       expect(html).toContain(copy.detail);
       expect(html).not.toMatch(/pip|python/i);
