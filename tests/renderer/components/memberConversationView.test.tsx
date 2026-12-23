@@ -846,7 +846,32 @@ describe('成员对话页', () => {
     await waitFor(() => expect(screen.getByTestId('member-input-receipt').getAttribute('data-state')).toBe('delivered'));
   });
 
-  it('已收工的成员：没有输入框，只留「回主会话再派」，也没有停止按钮', async () => {
+  it('已完成（done）的可续跑团队成员：展示原地唤醒输入条、不显示停止按钮，可继续发补充要求', async () => {
+    invokeDomainMock.mockResolvedValue({ outcome: 'delivered', effect: 'resumed', persisted: true });
+    useSessionStore.setState({ currentSessionId: 'session-1', messages: [] });
+    useMemberViewStore.setState({ viewingMemberId: 'researcher' });
+
+    await act(async () => {
+      render(<MemberConversationView sessionId="session-1" />);
+    });
+    const input = await screen.findByTestId('member-input') as HTMLTextAreaElement;
+    expect(input.placeholder).toBe(zh.expert.memberBar.resumePlaceholder.replace('{name}', '行业研究员'));
+    expect(screen.queryByTestId('member-input-finished')).toBeNull();
+    expect(screen.queryByTestId('member-view-stop')).toBeNull();
+
+    fireEvent.change(input, { target: { value: '顺便补一份趋势对比' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => expect(screen.getByTestId('member-input-receipt').getAttribute('data-state')).toBe('resumed'));
+    expect(screen.getByTestId('member-input-receipt').textContent).toContain(zh.expert.memberBar.receiptResumed);
+    expect(invokeDomainMock).toHaveBeenCalledWith(IPC_DOMAINS.AGENT, 'sendMemberInput', expect.objectContaining({
+      sessionId: 'session-1', runId: 'run-1', memberId: 'researcher', kind: 'expert', message: '顺便补一份趋势对比', mode: 'supplement',
+    }));
+  });
+
+  it('已取消/不可续跑的成员：没有输入框，只留「回主会话再派」，也没有停止按钮', async () => {
+    mockResearcherRecord({ status: 'cancelled' });
+    swarmState.agents = [agentOf({ status: 'cancelled' })];
     useMemberViewStore.setState({ viewingMemberId: 'researcher' });
 
     render(<MemberConversationView sessionId="session-1" />);

@@ -81,6 +81,7 @@ import { executingBackgroundPrimaryRunId } from '../session/backgroundSettlement
 import { selectBackgroundWorkspaceScope } from '../runtime/workspaceAuthority';
 import type { RunRegistry } from '../runtime/runRegistry';
 import { getProjectService } from '../services/project/projectService';
+import { resolveEffectiveMemoryMode, resolveProjectMemoryPolicySafe } from './sessionMemoryPolicy';
 import { getProjectSourceTrustFailureMarker } from '../services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
 import { resolveWorkspacePath } from '../runtime/workspaceScope';
@@ -913,19 +914,16 @@ export class AgentOrchestrator {
       ? getTelemetryCollector().createAdapter(sessionId, 'main')
       : undefined;
     let sessionMemoryMode: import('../../shared/contract/session').SessionMemoryMode = 'auto';
+    let projectMemoryPolicy: import('../../shared/contract/project').ProjectMemoryPolicy = 'default';
     let suppressedMemoryEntryIds: string[] | undefined;
     if (sessionId) {
       try {
         const session = await getSessionManager().getSession(sessionId);
-        sessionMemoryMode = session?.memoryMode ?? 'auto';
-        suppressedMemoryEntryIds = session?.suppressedMemoryEntryIds?.length
-          ? [...session.suppressedMemoryEntryIds]
-          : undefined;
+        projectMemoryPolicy = resolveProjectMemoryPolicySafe(session?.projectId);
+        sessionMemoryMode = resolveEffectiveMemoryMode(session?.memoryMode, projectMemoryPolicy);
+        suppressedMemoryEntryIds = session?.suppressedMemoryEntryIds?.length ? [...session.suppressedMemoryEntryIds] : undefined;
       } catch (error) {
-        logger.warn('Failed to read session memory preferences; using defaults', {
-          sessionId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        logger.warn('Failed to read session memory preferences; using defaults', { sessionId, error: error instanceof Error ? error.message : String(error) });
       }
     }
 
@@ -1078,6 +1076,7 @@ export class AgentOrchestrator {
       requestedAgentId,
       publishContextHealth: options?.runRegistration !== 'auxiliary',
       memoryMode: sessionMemoryMode,
+      projectMemoryPolicy,
       suppressedMemoryEntryIds,
       workingDirectory: runWorkingDirectory,
       projectConfigDirectory: workspaceScope?.primaryRoot ?? runWorkingDirectory,

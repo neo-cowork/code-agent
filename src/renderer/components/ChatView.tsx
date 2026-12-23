@@ -43,6 +43,7 @@ import { BrowserTakeoverParkCard } from './features/surfaceExecution/BrowserTake
 import { PinnedTodoBar } from './features/chat/PinnedTodoBar';
 import { BackgroundSessionPanel } from './features/background';
 import { SessionRecapBanner } from './features/chat/SessionRecapBanner';
+import { ContextProvenanceBar } from './features/chat/ContextProvenanceBar';
 import { RoleFirstWakeThreadBanner } from './features/chat/RoleFirstWakeCard';
 import { ForkSourceHint } from './features/chat/ForkSourceHint';
 import { CronRunSessionIntro } from './features/chat/CronRunSessionIntro';
@@ -910,6 +911,8 @@ export const ChatView: React.FC = () => {
           sessionId={currentSessionId}
           interruptionPointInViewport={streamSnapshot ? interruptionPointInViewport : false}
         />
+
+        <ContextProvenanceBar sessionId={currentSessionId} />
 
         <ActiveConversationRewindBanner
           sessionId={currentSessionId}
