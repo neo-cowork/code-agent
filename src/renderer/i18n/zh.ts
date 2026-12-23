@@ -869,6 +869,9 @@ export const zh = {
 
   // /goal 生命周期通知卡片
   goalNotice: {
+    checkPassed: '自动检查已通过。',
+    checkFailed: '自动检查没有通过，结果可能还有问题，请先确认再使用。',
+    checkNotRun: '自动检查没有运行，本次结果未经自动核对，请你自己确认一下。',
     startPrefix: '开启目标：',
     metPrefix: '目标已完成：',
     abortedPrefix: '目标已中止：',
