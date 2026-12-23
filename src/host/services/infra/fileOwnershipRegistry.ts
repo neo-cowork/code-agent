@@ -135,14 +135,16 @@ class FileOwnershipRegistry extends EventEmitter {
       }
     }
     for (const other of state.actors.values()) {
-      if (other.actor.actorId === actor.actorId) continue;
       const record = other.claimed.get(target);
-      if (record) {
-        return {
-          ...this.conflict(state, actor, other.actor, target, 'claimed'),
-          ownerClaim: { runIds: sorted(record.runIds), toolNames: sorted(record.toolNames) },
-        };
-      }
+      if (!record) continue;
+      // An agent label can be shared by independent runs (e.g. background default).
+      const sameActor = other.actor.actorId === actor.actorId;
+      if (sameActor && (!claimContext.runId || record.runIds.size === 0
+        || record.runIds.has(claimContext.runId))) continue;
+      return {
+        ...this.conflict(state, actor, other.actor, target, 'claimed'),
+        ownerClaim: { runIds: sorted(record.runIds), toolNames: sorted(record.toolNames) },
+      };
     }
     const claimed = this.actorState(actor).claimed;
     let record = claimed.get(target);
@@ -281,11 +283,11 @@ class FileOwnershipRegistry extends EventEmitter {
       kind,
     };
     const key = this.conflictKey(conflict);
-    if (!state.conflicts.has(key)) {
-      state.conflicts.set(key, conflict);
-      this.emit('ownership:conflict', conflict);
-    }
-    return { ok: false, conflict: state.conflicts.get(key)! };
+    const previous = state.conflicts.get(key);
+    if (previous) return { ok: false, conflict: previous };
+    state.conflicts.set(key, conflict);
+    this.emit('ownership:conflict', conflict);
+    return { ok: false, conflict };
   }
 
   private managedKey(scope: string, actorId: string): string {
