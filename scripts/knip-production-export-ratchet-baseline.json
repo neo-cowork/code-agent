@@ -4143,11 +4143,6 @@
     },
     {
       "file": "src/host/planning/index.ts",
-      "name": "PLANNING_EVENT_CHANNEL",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/planning/index.ts",
       "name": "PlanningServiceOptions",
       "kind": "type"
     },
@@ -4179,16 +4174,6 @@
     {
       "file": "src/host/planning/planningService.ts",
       "name": "createPlanningService",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/planning/planningStatePublisher.ts",
-      "name": "PLANNING_EVENT_CHANNEL",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/planning/planningStatePublisher.ts",
-      "name": "planningStateEmitter",
       "kind": "export"
     },
     {
