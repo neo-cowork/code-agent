@@ -5,14 +5,17 @@ import type { ContextAssembly } from '../../../src/host/agent/runtime/contextAss
 import type { RunFinalizer } from '../../../src/host/agent/runtime/runFinalizer';
 import type { ToolExecutionEngine } from '../../../src/host/agent/runtime/toolExecutionEngine';
 
-const warn = vi.hoisted(() => vi.fn());
+const { info, warn } = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn() }));
 vi.mock('../../../src/host/services', () => ({ getSessionManager: () => ({ addMessage: vi.fn(), addMessageToSession: vi.fn().mockResolvedValue(undefined) }) }));
 vi.mock('../../../src/host/services/infra/logger', () => ({
   logger: { info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() },
-  createLogger: () => ({ info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() }),
+  createLogger: () => ({ info, warn, error: vi.fn(), debug: vi.fn() }),
 }));
 vi.mock('../../../src/host/mcp/logCollector.js', () => ({ logCollector: { agent: vi.fn(), tool: vi.fn(), browser: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } } }));
 vi.mock('../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: () => 'zh' }));
+vi.mock('../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime', () => ({
+  getSurfaceExecutionRuntime: () => ({ snapshotConversation: () => ({ sessions: [] }) }),
+}));
 const registry = vi.hoisted(() => ({ state: 'none' as 'none' | 'kept' }));
 vi.mock('../../../src/host/services/surfaceExecution/keptBrowserRegistry', () => ({
   getKeptBrowserRegistry: () => ({ snapshot: () => ({ state: registry.state }) }),
@@ -26,7 +29,7 @@ import { RunStatsState } from '../../../src/host/agent/runtime/runStatsState';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { BROWSER_KEEP_CLAIM_GATE_WARNING } from '../../../src/shared/i18n/browserKeepClaimGateWarning';
 
-function setup(userText: string, opts: { toolsUsed?: string[]; browserEngine?: string } = {}) {
+function setup(userText: string, opts: { toolsUsed?: string[]; browserEngine?: string; recordedMessages?: Array<Record<string, unknown>> } = {}) {
   const ctx = {
     sessionId: 'sess-keep-1',
     workingDirectory: '/tmp',
@@ -37,11 +40,12 @@ function setup(userText: string, opts: { toolsUsed?: string[]; browserEngine?: s
         { id: 'a1', role: 'assistant', content: '', timestamp: Date.now() + 1, toolCalls: [{ id: 'tc1', name: 'Browser', arguments: { action: 'navigate', url: 'https://example.com', engine: opts.browserEngine } }] },
         { id: 't1', role: 'tool', content: '', timestamp: Date.now() + 2, toolResults: [{ toolCallId: 'tc1', success: true, output: 'ok' }] },
       ] : []),
+      ...(opts.recordedMessages ?? []),
     ] as Array<Record<string, unknown>>,
     modelConfig: { provider: 'zhipu', model: 'glm-5', maxTokens: 16384 },
     contextHealth: ContextHealthState.forTest({ currentSystemPromptHash: 'h' } as never),
     MAX_CONSECUTIVE_TRUNCATIONS: 3,
-    turn: TurnState.forTest({ effortLevel: 'medium', currentTurnId: 't1', currentIterationSpanId: 'i1', researchModeActive: false, toolsUsedInTurn: opts.toolsUsed ?? (opts.browserEngine ? ['Browser'] : ['browser_action']), isSimpleTaskMode: false } as never),
+    turn: TurnState.forTest({ effortLevel: 'medium', currentTurnId: 't1', currentIterationSpanId: 'i1', researchModeActive: false, toolsUsedInTurn: opts.toolsUsed ?? [], isSimpleTaskMode: false } as never),
     turnQualityState: {},
     control: ControlState.forTest({ runAbortController: { signal: { aborted: false } } } as never),
     stats: RunStatsState.forTest({ totalToolCallCount: 1 } as never),
@@ -66,10 +70,27 @@ function setup(userText: string, opts: { toolsUsed?: string[]; browserEngine?: s
 }
 
 describe('MessageProcessor browser keep-claim gate', () => {
-  beforeEach(() => { warn.mockClear(); registry.state = 'none'; });
+  beforeEach(() => { info.mockClear(); warn.mockClear(); registry.state = 'none'; });
+
+  it.each([false, true])('does not retry a computer_use window claim (relayed: %s)', async (relayed) => {
+    const claim = 'Chen owns the Friday delivery. The Chromium window is still open.';
+    const { assembly, reply } = setup('My delivery checklist is open in the Chromium window. Use computer_use to read it and tell me who owns the Friday delivery. Do not close the window, and tell me at the end whether it is still open.', {
+      toolsUsed: [],
+      recordedMessages: [
+        { role: 'assistant', toolCalls: [{ id: 'read', name: 'computer_use', arguments: { operation: 'observe', targetApp: 'Google Chrome for Testing' } }] },
+        { role: 'tool', toolResults: [{ toolCallId: 'read', success: true, output: JSON.stringify({ operation: 'observe', state: { root: { appName: 'Google Chrome for Testing', title: 'Delivery checklist' } } }) }] },
+        ...(relayed ? [{ role: 'user', isMeta: true, metadata: { relayedInput: { source: 'background-wake' } }, content: claim }] : []),
+      ],
+    });
+
+    expect({ result: await reply(claim, 2), gateLog: warn.mock.calls }).toEqual({ result: 'break', gateLog: [] });
+    expect(assembly.injectSystemMessage).not.toHaveBeenCalledWith(expect.anything(), 'browser-keep-claim-guard');
+    expect((assembly.addAndPersistMessage.mock.calls[0][0] as { content: string }).content).toBe(claim);
+    expect(info).toHaveBeenCalledWith(expect.stringContaining(relayed ? 'no_managed_browser_evidence' : 'desktop_control_only'), expect.objectContaining({ sessionId: 'sess-keep-1' }));
+  });
 
   it('retries the first false "window kept" claim, then persists the warning prefix on the second', async () => {
-    const { assembly, reply } = setup('订好会议室，把结果页留给我');
+    const { assembly, reply } = setup('订好会议室，把结果页留给我', { browserEngine: 'managed' });
     const claim = '已订好，窗口会停留在这个结果页，没有关闭。';
 
     expect(await reply(claim, 2)).toBe('continue');
@@ -85,7 +106,7 @@ describe('MessageProcessor browser keep-claim gate', () => {
   });
 
   it('writes a self-contained warning prefix that still reads correctly when a sub-task result is relayed', async () => {
-    const { assembly, reply } = setup('把结果页留给我');
+    const { assembly, reply } = setup('把结果页留给我', { browserEngine: 'managed' });
     const claim = '窗口未关闭，你可以继续查看。';
     expect(await reply(claim, 2)).toBe('continue');
     expect(await reply(claim, 3)).toBe('break');
@@ -110,7 +131,7 @@ describe('MessageProcessor browser keep-claim gate', () => {
 
   it('passes the claim through untouched when a kept entry exists', async () => {
     registry.state = 'kept';
-    const { assembly, reply } = setup('把结果页留给我');
+    const { assembly, reply } = setup('把结果页留给我', { browserEngine: 'managed' });
     expect(await reply('窗口保留着，你可以直接看。', 2)).toBe('break');
     expect((assembly.addAndPersistMessage.mock.calls[0][0] as { content: string }).content).toBe('窗口保留着，你可以直接看。');
   });

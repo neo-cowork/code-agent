@@ -5,13 +5,18 @@
 // unless the kept-browser registry actually holds a live entry for the session.
 // Same retry-once-then-warn shape as desktopActionClaimGate.
 import { getHostUiLocale } from '../../config/hostUiLocale';
+import { CUA_DRIVER_SERVER_NAME } from '../../mcp/types';
+import { extractComputerTargetApp } from '../../permissions/computerAppTarget';
+import { parseCuaToolName } from '../../permissions/cuaAppTarget';
+import { RELAY_BROWSER_PROVIDER } from '../../services/surfaceExecution/surfaceBrowserRuntimeTypes';
+import { normalizeBrowserComputerCatalogToolName } from '../../../shared/utils/browserComputerActionCatalog';
 import { createLogger } from '../../services/infra/logger';
 import { BROWSER_KEEP_CLAIM_GATE_WARNING } from '../../../shared/i18n/browserKeepClaimGateWarning';
 
 const logger = createLogger('BrowserKeepClaimGate');
 
 // A bare 页面/窗口/page/tab is not browser context (PPT 页面、表格 tab…): the gate needs a real
-// Browser tool call in this run, or an explicit keep intent in the user's words.
+// managed Browser call in this run, or a keep intent backed by earlier managed Browser use.
 const KEEP_INTENT_RE =
   /留给我|别关|不要关|窗口留着|我自己看|结果页.{0,6}留|(?:保留|留着).{0,4}(?:结果页|窗口|浏览器)|keep (?:the |this )?(?:page|window|tab)|leave (?:it|the page|the window) open|(?:don'?t|do not) close/i;
 
@@ -35,17 +40,17 @@ const KEEP_CLAIM_RE = new RegExp(KEEP_CLAIM_SRC, 'i');
 const DENIAL_RE =
   /没留着|没有留着|没保留|没有保留|未保留|没能|未能|无法|不能|关了|关掉了|已关|已经关|已被关|被关闭了|不再|没有[^，。]{0,8}(?:开着|还开|仍开|保留|留着)|并没有|could not keep|couldn't keep|unable to keep|not kept|(?<!not )(?:was|is|been|now|already) closed|no longer/i;
 
-function claimsWindowKept(content: string): boolean {
-  return content.split(/[。！？!?;；\n]|\.(?=\s|$)/).some(
+function keptClaimSentences(content: string): string[] {
+  return content.split(/[。！？!?;；\n]|\.(?=\s|$)/).filter(
     (sentence) => KEEP_CLAIM_RE.test(sentence) && !DENIAL_RE.test(sentence),
   );
 }
 
 const BROWSER_KEEP_CLAIM_REPAIR_PROMPT = [
   '<browser-keep-claim-guard>',
-  'Your previous text response told the user the browser window/page is kept or still open, but keep_result_page has not succeeded in this conversation, so the window is not kept.',
+  'Your previous reply said the browser window or page was kept or is still open. Neo has not kept this window and cannot confirm whether it is open.',
   'If the user asked to keep the result page and the page is still open, call browser_action keep_result_page now.',
-  'Otherwise tell the user plainly that the window is closed (and that you can reopen the page). Do not claim it is open.',
+  'Otherwise say plainly that you did not keep the window and cannot confirm whether it is open. Offer to reopen the page.',
   '</browser-keep-claim-guard>',
 ].join('\n');
 
@@ -53,10 +58,7 @@ export interface BrowserKeepClaimGateInput {
   sessionId: string;
   recentUserMessages?: string[];
   assistantContent: string;
-  /** A Browser/browser_action tool call happened in this run. */
-  usedBrowserTool: boolean;
-  /** Engine of each Browser tool call this run (undefined = not recorded). All 'relay' → tab belongs to the user. */
-  browserEngines?: Array<string | undefined>;
+  messages: ReadonlyArray<RecordedMessage>;
   /** How many times this gate already asked the model to repair in this run. */
   retriesDone: number;
 }
@@ -69,22 +71,32 @@ export type BrowserKeepClaimGateResult =
 // The registry pulls in the browser stack (pool/service singletons); load it lazily, only once a claim matched.
 export async function applyBrowserKeepClaimGate(input: BrowserKeepClaimGateInput): Promise<BrowserKeepClaimGateResult> {
   const content = input.assistantContent || '';
-  if (!content.trim() || !claimsWindowKept(content)) return { action: 'none', content };
+  const claims = keptClaimSentences(content);
+  if (claims.length === 0) return { action: 'none', content };
 
-  const engines = input.browserEngines ?? [];
-  if (engines.length > 0 && engines.every((engine) => engine === 'relay')) {
-    logger.info('[BrowserKeepClaimGate] skipped: relay engine: tab belongs to user', { sessionId: input.sessionId });
+  const skip = (reason: string): BrowserKeepClaimGateResult => {
+    logger.info(`[BrowserKeepClaimGate] skipped: ${reason}`, { sessionId: input.sessionId });
     return { action: 'none', content };
+  };
+  const { current, earlierManaged } = collectRecordedCalls(input.messages);
+  const managed = current.filter(({ tool, engine }) => tool === 'browser_action' && engine === 'managed');
+  const desktop = current.filter(({ tool, rawCua }) => tool === 'computer_use' || rawCua);
+  const hasKeepIntent = (input.recentUserMessages ?? []).some((text) => KEEP_INTENT_RE.test(text));
+  if (managed.length === 0) {
+    if (desktop.length > 0) return skip('desktop_control_only');
+    if (current.some(({ tool }) => tool === 'browser_action')) return skip('no_managed_browser_in_current_run');
+    if (!hasKeepIntent) return { action: 'none', content };
+    if (!earlierManaged && !(await hasManagedBrowserSession(input.sessionId))) {
+      return skip('no_managed_browser_evidence');
+    }
+  } else if (desktop.length > 0 && claims.every((sentence) => isNamedDesktopClaim(sentence, desktop, managed))) {
+    return skip('named_desktop_window');
   }
-
-  const browserContext = input.usedBrowserTool
-    || (input.recentUserMessages ?? []).some((text) => KEEP_INTENT_RE.test(text));
-  if (!browserContext) return { action: 'none', content };
 
   const { getKeptBrowserRegistry } = await import('../../services/surfaceExecution/keptBrowserRegistry');
   if (getKeptBrowserRegistry().snapshot(input.sessionId).state === 'kept') return { action: 'none', content };
 
-  const trigger = input.usedBrowserTool ? 'browser_tool_used' : 'user_text_keep_intent';
+  const trigger = managed.length > 0 ? 'browser_tool_used' : 'user_text_keep_intent';
   if (input.retriesDone < 1) {
     return {
       action: 'retry',
@@ -100,28 +112,92 @@ export async function applyBrowserKeepClaimGate(input: BrowserKeepClaimGateInput
   };
 }
 
-const BROWSER_TOOL_NAMES = new Set(['Browser', 'browser_action']);
+type RecordedResult = { toolCallId: string; success?: boolean; metadata?: unknown; output?: unknown };
+type RecordedMessage = {
+  role: string;
+  visibility?: string;
+  toolCalls?: ReadonlyArray<{ id: string; name: string; arguments?: unknown; guiTakeoverDisclosure?: { app?: string } }>;
+  toolResults?: ReadonlyArray<RecordedResult>;
+};
 
-/** Engine of every Browser tool call since the latest user message, read from the recorded call params / result metadata. */
-export function collectBrowserEngines(
-  messages: ReadonlyArray<{
-    role: string;
-    toolCalls?: ReadonlyArray<{ id: string; name: string; arguments?: unknown }>;
-    toolResults?: ReadonlyArray<{ toolCallId: string; metadata?: unknown }>;
-  }>,
-): Array<string | undefined> {
-  let start = messages.length - 1;
-  while (start >= 0 && messages[start].role !== 'user') start--;
-  const engines: Array<string | undefined> = [];
-  for (const message of messages.slice(start + 1)) {
-    for (const call of message.toolCalls ?? []) {
-      if (!BROWSER_TOOL_NAMES.has(call.name)) continue;
-      const fromArgs = (call.arguments as { engine?: unknown } | undefined)?.engine;
-      const result = messages.flatMap((m) => m.toolResults ?? []).find((r) => r.toolCallId === call.id);
-      const fromResult = (result?.metadata as { engine?: unknown } | undefined)?.engine;
-      const engine = typeof fromResult === 'string' ? fromResult : typeof fromArgs === 'string' ? fromArgs : undefined;
-      engines.push(engine);
-    }
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function collectRecordedCalls(messages: ReadonlyArray<RecordedMessage>) {
+  const active = messages.filter((message) => message.visibility !== 'rewound');
+  const boundary = active.findLastIndex((message) => message.role === 'user');
+  const results = new Map(active.flatMap((message) => (message.toolResults ?? []).map((result) => [result.toolCallId, result] as const)));
+  const current = active.slice(boundary + 1).flatMap((message) => (message.toolCalls ?? []).map((call) => {
+    const args = record(call.arguments);
+    const result = results.get(call.id);
+    return {
+      call, args, result,
+      tool: normalizeBrowserComputerCatalogToolName(call.name),
+      engine: record(result?.metadata)?.engine ?? args?.engine,
+      rawCua: Boolean(parseCuaToolName(call.name)) || (call.name === 'mcp' && args?.action === 'invoke' && args.server === CUA_DRIVER_SERVER_NAME),
+    };
+  }));
+  const earlierManaged = active.slice(0, Math.max(boundary, 0)).some((message) => message.toolCalls?.some((call) => (
+    normalizeBrowserComputerCatalogToolName(call.name) === 'browser_action'
+    && (record(results.get(call.id)?.metadata)?.engine ?? record(call.arguments)?.engine) === 'managed'
+  )));
+  return { current, earlierManaged };
+}
+
+type RecordedCall = ReturnType<typeof collectRecordedCalls>['current'][number];
+
+async function hasManagedBrowserSession(conversationId: string): Promise<boolean> {
+  const { getSurfaceExecutionRuntime } = await import('../../services/surfaceExecution/SurfaceExecutionRuntime');
+  return getSurfaceExecutionRuntime().snapshotConversation(conversationId).sessions.some(({ session }) => (
+    session.surface === 'browser' && session.provider !== RELAY_BROWSER_PROVIDER
+  ));
+}
+
+function observedRoot(result: RecordedResult | undefined) {
+  if (result?.success === false || typeof result?.output !== 'string' || !result.output.startsWith('{')) return;
+  try {
+    return record(record(record(JSON.parse(result.output))?.state)?.root);
+  } catch {
+    // Some recorded results have been truncated; they do not identify the window.
+    return undefined;
   }
-  return engines;
+}
+
+function desktopNames({ call, args, result, rawCua }: RecordedCall): unknown[] {
+  if (result?.success === false) return [];
+  const metadata = record(result?.metadata);
+  const snapshot = record(metadata?.computerSurfaceSnapshot);
+  const root = observedRoot(result);
+  const native = record(metadata?.mcpStructuredContent);
+  const window = record(native?.window) ?? native;
+  const nativeArgs = call.name === 'mcp' ? record(args?.arguments) : args;
+  return [
+    extractComputerTargetApp(call.name, args)?.name,
+    call.guiTakeoverDisclosure?.app,
+    metadata?.targetApp, snapshot?.appName, snapshot?.windowTitle, root?.appName, root?.title,
+    ...(rawCua ? [window?.app_name, window?.title, window?.window_title,
+      (parseCuaToolName(call.name) ?? args?.tool) === 'launch_app' ? nativeArgs?.name : undefined] : []),
+  ];
+}
+
+function managedPageNames({ args, result }: RecordedCall): unknown[] {
+  const session = record(record(result?.metadata)?.surfaceExecutionSessionV1);
+  const target = record(session?.activeTarget);
+  const output = typeof result?.output === 'string' ? result.output : '';
+  return [args?.url, target?.title, /^Title: (.+)$/m.exec(output)?.[1], /^Navigated to: (.+)$/m.exec(output)?.[1]];
+}
+
+function namesTarget(sentence: string, value: unknown): boolean {
+  if (typeof value !== 'string' || !value.trim()) return false;
+  const name = value.trim();
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Latin app names need word edges (Notes must not match ReleaseNotes); CJK names need no spaces.
+  return new RegExp(`${/^\w/.test(name) ? '(?<!\\w)' : ''}${escaped}${/\w$/.test(name) ? '(?!\\w)' : ''}`, 'iu').test(sentence);
+}
+
+function isNamedDesktopClaim(sentence: string, desktop: RecordedCall[], managed: RecordedCall[]): boolean {
+  return !/(?:\bNeo['’]s|\bNeo-owned)\s+(?:browser|page|tab|window)|Neo\s*(?:的|托管的?)\s*(?:浏览器|页面|窗口|标签页)/i.test(sentence)
+    && !managed.flatMap(managedPageNames).some((name) => namesTarget(sentence, name))
+    && desktop.flatMap(desktopNames).some((name) => namesTarget(sentence, name));
 }

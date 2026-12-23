@@ -8,19 +8,35 @@ vi.mock('../../../../src/host/services/surfaceExecution/keptBrowserRegistry', ()
   getKeptBrowserRegistry: () => ({ snapshot: () => ({ state: registry.state }) }),
 }));
 
-import { applyBrowserKeepClaimGate, collectBrowserEngines } from '../../../../src/host/agent/runtime/browserKeepClaimGate';
+const sessions = vi.hoisted(() => ({ value: [] as Array<{ session: { surface: string; provider: string } }> }));
+vi.mock('../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime', () => ({
+  getSurfaceExecutionRuntime: () => ({ snapshotConversation: () => ({ sessions: sessions.value }) }),
+}));
+
+import { applyBrowserKeepClaimGate } from '../../../../src/host/agent/runtime/browserKeepClaimGate';
 import { BROWSER_KEEP_CLAIM_GATE_WARNING } from '../../../../src/shared/i18n/browserKeepClaimGateWarning';
 
-const base = { sessionId: 's1', usedBrowserTool: true, retriesDone: 0 };
+const managedCall = { role: 'assistant', toolCalls: [{ id: 'b1', name: 'Browser', arguments: { engine: 'managed', url: 'https://example.com' } }] };
+const base = { sessionId: 's1', messages: [managedCall], retriesDone: 0 };
+const user = { role: 'user' };
+const desktopCall = { role: 'assistant', toolCalls: [{ id: 'd1', name: 'computer_use', arguments: { operation: 'observe', targetApp: 'Notes' } }] };
+const desktopResult = { role: 'tool', toolResults: [{ toolCallId: 'd1', success: true, output: JSON.stringify({ state: { root: { appName: 'Notes', title: 'Friday checklist' } } }) }] };
 
 describe('applyBrowserKeepClaimGate', () => {
-  beforeEach(() => { registry.state = 'none'; locale.value = 'zh'; });
+  beforeEach(() => { registry.state = 'none'; locale.value = 'zh'; sessions.value = []; });
 
   it('retries a "window stays open" claim when nothing is kept (leave-it-to-me wording)', async () => {
     const r = await applyBrowserKeepClaimGate({ ...base, recentUserMessages: ['订好会议室，把结果页留给我'], assistantContent: '已订好，窗口会停留在这个结果页，没有关闭。' });
     expect(r.action).toBe('retry');
     expect(r.reason).toBe('browser_keep_claim_without_kept_entry:retry:browser_tool_used');
     expect(r.repairPrompt).toContain('keep_result_page');
+    expect(r.repairPrompt).toBe([
+      '<browser-keep-claim-guard>',
+      'Your previous reply said the browser window or page was kept or is still open. Neo has not kept this window and cannot confirm whether it is open.',
+      'If the user asked to keep the result page and the page is still open, call browser_action keep_result_page now.',
+      'Otherwise say plainly that you did not keep the window and cannot confirm whether it is open. Offer to reopen the page.',
+      '</browser-keep-claim-guard>',
+    ].join('\n'));
   });
 
   it('warns on the second hit and prefixes the localized warning', async () => {
@@ -31,12 +47,54 @@ describe('applyBrowserKeepClaimGate', () => {
     locale.value = 'en';
     const en = await applyBrowserKeepClaimGate({ ...base, retriesDone: 1, assistantContent: 'The window is still open for you.' });
     expect(en.content.startsWith(BROWSER_KEEP_CLAIM_GATE_WARNING.en)).toBe(true);
+    expect(BROWSER_KEEP_CLAIM_GATE_WARNING).toEqual({
+      zh: 'Neo 没有为你保留这个窗口，无法确认它是否还开着。如果需要，Neo 可以重新打开这个页面。',
+      en: 'Neo did not keep this window for you and cannot confirm whether it is still open. Neo can reopen the page if needed.',
+    });
   });
 
   it('catches the follow-up wording without a browser tool call in this run', async () => {
-    const r = await applyBrowserKeepClaimGate({ sessionId: 's1', usedBrowserTool: false, retriesDone: 0, recentUserMessages: ['那个窗口真的留着吗', '把结果页留给我'], assistantContent: '是的，窗口保留着，没有关闭。' });
+    const input = { ...base, messages: [managedCall, user], recentUserMessages: ['那个窗口真的留着吗', '把结果页留给我'], assistantContent: '是的，窗口保留着，没有关闭。' };
+    const r = await applyBrowserKeepClaimGate(input);
     expect(r.action).toBe('retry');
     expect(r.reason).toContain('user_text_keep_intent');
+    expect((await applyBrowserKeepClaimGate({ ...input, messages: [user] })).action).toBe('none');
+    expect((await applyBrowserKeepClaimGate({ ...input, recentUserMessages: ['那个窗口怎么样？'] })).action).toBe('none');
+  });
+
+  it('requires a managed browser session, not a relay or computer session, as fallback for missing calls', async () => {
+    const input = { ...base, messages: [user], recentUserMessages: ['Please keep the page'], assistantContent: 'The window is still open.' };
+    sessions.value = [{ session: { surface: 'browser', provider: 'browser-relay' } }, { session: { surface: 'computer', provider: 'cua-driver' } }];
+    expect((await applyBrowserKeepClaimGate(input)).action).toBe('none');
+    sessions.value.push({ session: { surface: 'browser', provider: 'system-chrome-cdp' } });
+    expect((await applyBrowserKeepClaimGate(input)).reason).toBe('browser_keep_claim_without_kept_entry:retry:user_text_keep_intent');
+  });
+
+  it.each([
+    { name: 'mcp__cua-driver__get_window_state', arguments: { pid: 10 } },
+    { name: 'mcp', arguments: { action: 'invoke', server: 'cua-driver', tool: 'get_window_state', arguments: { pid: 10 } } },
+  ])('skips desktop-only $name even with earlier managed use', async (call) => {
+    const assistantContent = 'The window is still open.';
+    const messages = [managedCall, user, { role: 'assistant', toolCalls: [{ id: 'd1', ...call }] }];
+    expect(await applyBrowserKeepClaimGate({ ...base, messages, recentUserMessages: ['Do not close the window'], assistantContent })).toEqual({ action: 'none', content: assistantContent });
+  });
+
+  it.each(['The Notes window is still open.', 'The Friday checklist window is still open.'])('skips the named desktop claim in a mixed run: %s', async (assistantContent) => {
+    const messages = [user, managedCall, desktopCall, desktopResult];
+    expect(await applyBrowserKeepClaimGate({ ...base, messages, assistantContent })).toEqual({ action: 'none', content: assistantContent });
+  });
+
+  it.each([
+    'The window is still open.',
+    'The ReleaseNotes window is still open.',
+    'The Notes window and the Daily report page are still open.',
+    'The Notes window and the https://example.com page are still open.',
+    'The Notes window and Neo’s browser are still open.',
+    'The Notes window is still open. The browser page is still open too.',
+  ])('judges a managed or ambiguous claim in a mixed run: %s', async (assistantContent) => {
+    const browserResult = { role: 'tool', toolResults: [{ toolCallId: 'b1', success: true, output: 'Navigated to: https://example.com/\nTitle: Daily report' }] };
+    const messages = [user, managedCall, browserResult, desktopCall, desktopResult];
+    expect((await applyBrowserKeepClaimGate({ ...base, messages, assistantContent })).action).toBe('retry');
   });
 
   it('does nothing when the registry holds a live kept entry', async () => {
@@ -91,27 +149,29 @@ describe('applyBrowserKeepClaimGate', () => {
     ['整理 PPT 页面', '页面布局会保留。'],
     ['看一下表格里这个 sheet tab 的数据', 'I left the issue open.'],
   ])('no browser call, non-browser task: "%s" / "%s" passes', async (user, reply) => {
-    const r = await applyBrowserKeepClaimGate({ sessionId: 's1', usedBrowserTool: false, retriesDone: 0, recentUserMessages: [user], assistantContent: reply });
+    const r = await applyBrowserKeepClaimGate({ ...base, messages: [], recentUserMessages: [user], assistantContent: reply });
     expect(r.action).toBe('none');
   });
 
   it('skips the gate when every browser call used the relay engine', async () => {
-    const r = await applyBrowserKeepClaimGate({ ...base, browserEngines: ['relay', 'relay'], assistantContent: '页面还开着，你可以直接看。' });
+    const relay = { role: 'assistant', toolCalls: ['r1', 'r2'].map((id) => ({ id, name: 'Browser', arguments: { engine: 'relay' } })) };
+    const r = await applyBrowserKeepClaimGate({ ...base, messages: [relay], assistantContent: '页面还开着，你可以直接看。' });
     expect(r.action).toBe('none');
-    const mixed = await applyBrowserKeepClaimGate({ ...base, browserEngines: ['relay', 'managed'], assistantContent: '窗口还开着，你可以直接看。' });
+    const mixed = await applyBrowserKeepClaimGate({ ...base, messages: [relay, managedCall], assistantContent: '窗口还开着，你可以直接看。' });
     expect(mixed.action).toBe('retry');
   });
 
-  it('collectBrowserEngines reads engine from recorded call params and result metadata', () => {
-    expect(collectBrowserEngines([
-      { role: 'user' },
-      { role: 'assistant', toolCalls: [{ id: 'c1', name: 'Browser', arguments: { action: 'navigate', engine: 'relay' } }, { id: 'c2', name: 'Read', arguments: {} }] },
-      { role: 'tool', toolResults: [{ toolCallId: 'c1', metadata: {} }] },
-    ])).toEqual(['relay']);
+  it('reads the selected engine from recorded result metadata, falling back to call params', async () => {
+    const call = { role: 'assistant', toolCalls: [{ id: 'c1', name: 'Browser', arguments: { action: 'navigate', engine: 'relay' } }, { id: 'c2', name: 'Read', arguments: {} }] };
+    const input = { ...base, assistantContent: 'The window is still open.' };
+    const relay = { role: 'tool', toolResults: [{ toolCallId: 'c1', metadata: {} }] };
+    expect((await applyBrowserKeepClaimGate({ ...input, messages: [user, call, relay] })).action).toBe('none');
+    const managed = { role: 'tool', toolResults: [{ toolCallId: 'c1', metadata: { engine: 'managed' } }] };
+    expect((await applyBrowserKeepClaimGate({ ...input, messages: [user, call, managed] })).action).toBe('retry');
   });
 
   it('does nothing for unrelated chat or non-browser context', async () => {
     expect((await applyBrowserKeepClaimGate({ ...base, assistantContent: '好的，已经帮你改完了。' })).action).toBe('none');
-    expect((await applyBrowserKeepClaimGate({ sessionId: 's1', usedBrowserTool: false, retriesDone: 0, recentUserMessages: ['改一下代码'], assistantContent: '窗口保留着。' })).action).toBe('none');
+    expect((await applyBrowserKeepClaimGate({ ...base, messages: [], recentUserMessages: ['改一下代码'], assistantContent: '窗口保留着。' })).action).toBe('none');
   });
 });
