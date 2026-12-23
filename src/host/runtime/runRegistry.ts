@@ -167,7 +167,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
       } catch (error) {
         await this.projectAgentTeamChildTerminal({
           parentRunId, teamRunId: context.runId, status: 'failed', resultRef: `auxiliary-child:${context.runId}:start-failed`, now,
-        }).catch(() => undefined);
+        }).catch((projErr) => logger.warn('Failed to project failed auxiliary child start', { runId: context.runId, parentRunId, error: String(projErr) }));
         throw error;
       }
     } else {

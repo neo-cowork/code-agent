@@ -244,6 +244,22 @@ export function InAppValidationWorkspace(): React.ReactElement {
     });
   }, [heldRequest, setPendingRequest, v.requestDeclined]);
 
+  const handleClose = useCallback(() => {
+    const inflightId = activeIpcRequestRef.current?.requestId
+      ?? heldRequest?.requestId
+      ?? useAppStore.getState().pendingInAppValidationRequest?.requestId;
+    if (inflightId) {
+      activeIpcRequestRef.current = null;
+      setHeldRequest(null);
+      setPendingRequest(null);
+      void ipcService.invoke(IPC_CHANNELS.IN_APP_VALIDATION_RESULT, {
+        requestId: inflightId,
+        error: v.requestDeclined,
+      });
+    }
+    setShowInAppValidation(false);
+  }, [heldRequest, setPendingRequest, setShowInAppValidation, v.requestDeclined]);
+
   const passedCount = results.filter((r) => r.passed).length;
   const totalCount = results.length;
   const failedCount = totalCount - passedCount;
@@ -260,7 +276,7 @@ export function InAppValidationWorkspace(): React.ReactElement {
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-slate-800 px-3">
         <button /* ds-allow:button: 验证工作台工具条返回按钮，12px 微尺寸行内样式，Button primitive 无对应变体 */
           type="button"
-          onClick={() => setShowInAppValidation(false)}
+          onClick={handleClose}
           className="flex items-center gap-1 rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
           data-testid="in-app-validation-close"
         >

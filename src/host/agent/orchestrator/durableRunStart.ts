@@ -40,9 +40,10 @@ export async function startRunPreferringDurable(
         try {
           return await registry.startAuxiliaryDurableChild(input, parentRunId, undefined, { linkParentProjection: false });
         } catch (error) {
-          logger.debug('Standalone durable auxiliary run unavailable, falling back to plain auxiliary run', {
+          logger.warn('Standalone durable auxiliary run unavailable, falling back to plain auxiliary run', {
             sessionId: input.sessionId,
             runId: input.runId,
+            parentRunId,
             reason: error instanceof Error ? error.message : String(error),
           });
         }

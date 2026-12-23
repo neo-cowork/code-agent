@@ -260,4 +260,35 @@ describe('InAppValidationWorkspace auto-close and back button (NEO-035/NEO-052)'
     fireEvent.click(screen.getByTestId('in-app-validation-close'));
     expect(useAppStore.getState().showInAppValidation).toBe(false);
   });
+
+  it('clicking close while IPC validation is in flight settles the host request immediately and clears pending state', async () => {
+    let resolveRun: ((value: BrowserInteractionStepResult[]) => void) | null = null;
+    vi.mocked(runInAppInteractions).mockImplementationOnce(
+      () => new Promise<BrowserInteractionStepResult[]>((resolve) => { resolveRun = resolve; }),
+    );
+    useAppStore.setState({
+      showInAppValidation: true,
+      inAppValidationAutoOpened: true,
+      pendingInAppValidationRequest: request,
+    });
+    const { container, unmount } = render(<InAppValidationWorkspace />);
+    const iframe = container.querySelector('[data-testid="in-app-validation-iframe"]') as HTMLIFrameElement;
+    fireEvent.load(iframe);
+    await waitFor(() => expect(resolveRun).not.toBeNull());
+
+    fireEvent.click(screen.getByTestId('in-app-validation-close'));
+
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock).toHaveBeenCalledWith(
+      IPC_CHANNELS.IN_APP_VALIDATION_RESULT,
+      expect.objectContaining({ requestId: request.requestId, error: expect.any(String) }),
+    );
+    expect(useAppStore.getState().showInAppValidation).toBe(false);
+    expect(useAppStore.getState().pendingInAppValidationRequest).toBeNull();
+
+    // Simulating App.tsx unmounting the closed page and the stale run resolving later must not double-send.
+    unmount();
+    await act(async () => resolveRun?.([]));
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
 });
