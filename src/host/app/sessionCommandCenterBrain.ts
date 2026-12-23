@@ -1,6 +1,6 @@
 import { BACKGROUND_HANDOFF_REPLY, BACKGROUND_REFUSED_GUIDANCE, DELEGATED_METHOD_REQUIREMENT } from '../services/commandCenter/delegationGuidance';
 import { hasUserDeclinedBackground } from '../agent/runtime/toolRunPolicy';
-import { namedDeliverableFiles } from '../agent/runtime/requestedOutputs';
+import { isReadOnlyVerificationRequest, namedDeliverableFiles } from '../agent/runtime/requestedOutputs';
 import { resolveTurnToolFace } from '../agent/runtime/turnToolFace';
 import type { AppServiceRunOptions } from '../../shared/contract/appService';
 import type { AgentRunOptions } from '../research/types';
@@ -169,9 +169,9 @@ export function getSessionCommandCenterTurnRulesForPrompt(
     && /做成|制成|转成|转换为|生成|制作|导出|\b(?:create|make|convert|turn|generate|export)\b/i.test(prompt)) {
     rules.push('For a workbook-to-presentation request, call delegate_task first with the source filename, slide count, destination and user constraints. '
       + 'Delegate reading the workbook and producing the deck together. Do not inspect the workbook in the foreground.');
-  } else if (!isOneTurnFileDeliverable && (isPPTTask || isVideoTask || isImageTask || namedTargets.length >= 2)) {
+  } else if (!isOneTurnFileDeliverable && !isReadOnlyVerificationRequest(prompt) && (isPPTTask || isVideoTask || isImageTask || namedTargets.length >= 1)) {
     rules.push(
-      'For creative or multi-file deliverable requests, delegate the full end-to-end production (including any environment or source check, file generation, and verification) in one cohesive delegate_task instead of delegating an environment-check-only or inspection-only task.',
+      'For creative or file deliverable requests, delegate the full end-to-end production (including any environment or source check, file generation, and verification) in one cohesive delegate_task instead of delegating an environment-check-only or inspection-only task.',
     );
   }
   if (!isOneTurnFileDeliverable && (isPPTTask || isVideoTask || isImageTask || namedTargets.length >= 2)) {

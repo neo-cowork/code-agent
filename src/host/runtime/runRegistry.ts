@@ -151,45 +151,31 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     input: CreateRunContextInput,
     parentRunId: string,
     now = Date.now(),
+    options?: { linkParentProjection?: boolean },
   ): Promise<RunHandle> {
     const context = createRunContext(input);
-    await this.prepareAgentTeamChild({
-      parentRunId,
-      teamRunId: context.runId,
-      treeId: context.runId,
-      logicalOperationId: context.runId,
-      sideEffect: true,
-      now,
-      initialStatus: 'running',
-    });
+    const linkParent = options?.linkParentProjection !== false;
     let created;
-    try {
-      created = await this.requireKernel().createNativeRun({
-        runId: context.runId,
-        sessionId: context.sessionId,
-        parentRunId,
-        now,
+    if (linkParent) {
+      await this.prepareAgentTeamChild({
+        parentRunId, teamRunId: context.runId, treeId: context.runId, logicalOperationId: context.runId,
+        sideEffect: true, now, initialStatus: 'running',
       });
-      await this.projectAuxiliaryChildAccepted(parentRunId, context.runId, now);
-    } catch (error) {
-      await this.projectAgentTeamChildTerminal({
-        parentRunId,
-        teamRunId: context.runId,
-        status: 'failed',
-        resultRef: `auxiliary-child:${context.runId}:start-failed`,
-        now,
-      }).catch(() => undefined);
-      throw error;
+      try {
+        created = await this.requireKernel().createNativeRun({ runId: context.runId, sessionId: context.sessionId, parentRunId, now });
+        await this.projectAuxiliaryChildAccepted(parentRunId, context.runId, now);
+      } catch (error) {
+        await this.projectAgentTeamChildTerminal({
+          parentRunId, teamRunId: context.runId, status: 'failed', resultRef: `auxiliary-child:${context.runId}:start-failed`, now,
+        }).catch(() => undefined);
+        throw error;
+      }
+    } else {
+      created = await this.requireKernel().createNativeRun({ runId: context.runId, sessionId: context.sessionId, parentRunId, now });
     }
     const traceContext = createRunTraceContext({
-      runId: context.runId,
-      sessionId: context.sessionId,
-      attempt: created.attempt.attempt,
-      ownerEpoch: created.owner.epoch,
-      engine: created.envelope.engine.kind,
-      workspace: context.workspace,
-      parentRunId,
-      processInstanceId: created.owner.processInstanceId,
+      runId: context.runId, sessionId: context.sessionId, attempt: created.attempt.attempt, ownerEpoch: created.owner.epoch,
+      engine: created.envelope.engine.kind, workspace: context.workspace, parentRunId, processInstanceId: created.owner.processInstanceId,
     });
     const handle = createRunHandle(context, traceContext);
     this.registerHandle(handle, false);

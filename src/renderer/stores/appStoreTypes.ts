@@ -193,6 +193,8 @@ export interface AppState {
   showLocalOpsPanel: boolean;
   /** browser-control 共用的应用内验证工作台，独立于内部评测中心。 */
   showInAppValidation: boolean;
+  /** 标记验证工作台是否由 IPC validate_html_in_app 自动拉起，便于结束后回到对话。 */
+  inAppValidationAutoOpened: boolean;
   activeInternalFeatureId: string | null;
   /** 本机操作页当前 tab；openLocalOpsPanel 可带 tab 深链。 */
   localOpsTab: LocalOpsTab;
@@ -363,7 +365,7 @@ export interface AppState {
   setShowCapturePanel: (show: boolean) => void;
   setShowDesktopPanel: (show: boolean) => void;
   setShowLocalOpsPanel: (show: boolean) => void;
-  setShowInAppValidation: (show: boolean) => void;
+  setShowInAppValidation: (show: boolean, options?: { autoOpened?: boolean }) => void;
   setActiveInternalFeature: (id: string | null) => void;
   /** 打开「本机操作」页并切到指定 tab（默认桌面）。 */
   openLocalOpsPanel: (tab?: LocalOpsTab) => void;
