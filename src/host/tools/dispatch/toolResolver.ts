@@ -148,6 +148,7 @@ class ProtocolToolResolver implements ToolResolver {
             abortSignal: ctx.abortSignal,
             // GAP-009: 超阈值输出落盘到 session 临时目录
             sessionId: (ctx as { sessionId?: string }).sessionId,
+            cuaTakeover: { sessionId: (ctx as { sessionId?: string }).sessionId, runId: ctx.runId, agentId: ctx.agentId, emit: ctx.emitEvent },
           },
         );
         let result = await callMcp();

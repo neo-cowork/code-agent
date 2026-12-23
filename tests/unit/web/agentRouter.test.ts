@@ -1000,6 +1000,58 @@ describe('createAgentRouter', () => {
     } finally { await disconnectAndStop(controller); }
   });
 
+  it.each([
+    ['after an emergency stop the next model request says the user stopped it', { origin: 'computer_takeover' }, true],
+    ['after an ordinary Stop the next model request carries no such note', {}, false],
+  ])('%s', async (_label, extra, noted) => {
+    const sessionId = 'session-existing';
+    const stored: Message[] = [];
+    mockDb.addMessage.mockImplementation((_sessionId: string, message: Message) => { stored.push(message); });
+    mockDb.getRecentMessages.mockImplementation(() => [...stored]);
+    const persistUser = vi.fn(async (_sessionId: string, message: Message) => { stored.push(message); });
+    await closeServer();
+    await startAgentApi({ tryGetSessionManager: async () => ({ addMessageToSession: persistUser }) });
+    const controllers: AbortController[] = [];
+    const send = async (prompt: string) => {
+      mockCreateAgentLoop.mockClear();
+      const controller = new AbortController();
+      controllers.push(controller);
+      const response = await fetch(`${baseUrl}/api/run`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt, sessionId }), signal: controller.signal,
+      });
+      expect(response.ok).toBe(true);
+      await vi.waitFor(() => expect(mockCreateAgentLoop).toHaveBeenCalled());
+      const messages = mockCreateAgentLoop.mock.calls.at(-1)![2] as Message[];
+      return String(messages.at(-1)!.content);
+    };
+    try {
+      expect(await send('Click through my report')).not.toContain('<computer_use_stopped>');
+      const stopped = await fetch(`${baseUrl}/api/cancel`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, ...extra }),
+      });
+      expect(await stopped.json()).toMatchObject({ message: 'Cancelled', sessionId });
+      expect(stored.filter((message) => message.metadata?.computerUseStopped)).toHaveLength(noted ? 1 : 0);
+
+      const next = await send('What happened just now?');
+      expect(next).toContain('What happened just now?');
+      if (noted) {
+        expect(next).toContain('The user stopped you while you were operating their computer');
+        expect(next).toContain('Do not retry it and do not continue operating the computer on your own.');
+        expect(next).toContain('ask what they want to do next');
+      } else {
+        expect(next).not.toContain('<computer_use_stopped>');
+      }
+    } finally {
+      await fetch(`${baseUrl}/api/cancel`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId }),
+      });
+      controllers.forEach((controller) => controller.abort());
+      mockDb.addMessage.mockReset();
+    }
+  });
+
   // 爸 2026-09-16 真机：回复早已显示，手机执行条还挂 3 秒——agent_complete 排在执行后的云端同步之后，
   // 未登录时云端访问要先失败一轮恢复登录。夹具里的执行跑不到收尾，这里钉源码顺序（static-contract）；
   // 运行时证据是真机数据库里 message 与 agent_complete 两个事件的时间差。

@@ -138,8 +138,9 @@ export class AgentRunController {
     // 不补广播的话打开着的页面永远等不到回复后的建议芯片。
     // subagent_run_end（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1）：后台 lane 在前台收线后才结束，
     // renderer 靠它收线该 lane 的成员行与残卡；不补播就只能等刷新。
+    // cua_takeover：后台子代理操作电脑时，用户仍要能连按两次 Esc 停下它。
     return event === 'surface_execution' || event === 'permission_request' || event === 'suggestions_update'
-      || event === 'subagent_run_end';
+      || event === 'subagent_run_end' || event === 'cua_takeover';
   }
 
   private broadcastAgentEventEnvelope(

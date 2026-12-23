@@ -38,6 +38,8 @@ export interface AgentCancelRequest {
   abandonParked?: boolean;
   /** Timestamp of the background panel row whose Stop button was clicked. */
   backgroundStopAt?: number;
+  /** The user took the computer back while Neo was operating it; the next request tells the model so. */
+  origin?: 'computer_takeover';
 }
 
 export interface AgentPermissionResponseRequest {

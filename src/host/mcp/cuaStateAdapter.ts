@@ -39,6 +39,8 @@ export interface CuaDriverCallContext {
   toolCallId: string;
   abortSignal?: AbortSignal;
   privateGoalPayload?: boolean;
+  /** Run event sink for the takeover signal. */
+  emitEvent?: (event: string, data: unknown) => void;
 }
 
 /** Internal seam: production uses MCP; tests use an in-memory adapter. */

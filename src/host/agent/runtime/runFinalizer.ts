@@ -373,6 +373,7 @@ export class RunFinalizer {
       await Promise.all([
         import('../../mcp/cuaSessionLock').then(({ releaseCuaLock }) => releaseCuaLock(this.ctx.sessionId)),
         import('../../mcp/cuaTrajectoryBudget').then(({ resetCuaBudget }) => resetCuaBudget(this.ctx.sessionId)),
+        import('../../mcp/cuaTakeoverWindow').then(({ endCuaTakeover }) => endCuaTakeover(this.ctx)),
       ]);
     } catch (error) {
       terminalStatus = 'failed';

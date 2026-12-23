@@ -11,7 +11,7 @@
 // ============================================================================
 
 import { useEffect, useRef, useState } from 'react';
-import { IPC_CHANNELS } from '@shared/ipc';
+import { IPC_CHANNELS, type AgentCancelRequest } from '@shared/ipc';
 import { takeTransportFailure } from '../../api/transportFailures';
 import ipcService from '../../services/ipcService';
 import { useAppStore } from '../../stores/appStore';
@@ -62,7 +62,7 @@ function readErrorStatus(error: unknown): number | null {
  * 并记入 transportFailures；这里取走并抛出 CancelTransportError，禁止把未送达当已确认。
  */
 export async function invokeAgentCancel(
-  selector?: { runId?: string; sessionId?: string },
+  selector?: AgentCancelRequest,
 ): Promise<CancelSettlementResponse | undefined> {
   takeTransportFailure(IPC_CHANNELS.AGENT_CANCEL);
   let result: CancelSettlementResponse | undefined;
@@ -120,6 +120,7 @@ export async function deliverAgentCancel(input: {
   sessionId: string;
   runId?: string;
   userMessageId?: string | null;
+  origin?: AgentCancelRequest['origin'];
   setSessionProcessing: (sessionId: string, processing: boolean) => void;
 }): Promise<DeliverAgentCancelOutcome> {
   const { sessionId, setSessionProcessing } = input;
@@ -157,7 +158,7 @@ export async function deliverAgentCancel(input: {
           knownRunId = runId;
         },
         requestCancel: async (selector) => {
-          const response = await invokeAgentCancel(selector);
+          const response = await invokeAgentCancel(input.origin ? { ...selector, origin: input.origin } : selector);
           if (response?.runId) {
             settledRunId = response.runId;
           }

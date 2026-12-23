@@ -27,6 +27,7 @@ import type {
   ToolProgressFn,
   ToolResult,
 } from '../../../protocol/tools';
+import type { AgentEvent } from '../../../../shared/contract';
 import { getMCPClient } from '../../../mcp/mcpClient';
 import { MCP_AUTHORIZATION_REQUIRED_METADATA_KEY, MCP_INSUFFICIENT_SCOPE_METADATA_KEY } from '../../../mcp/mcpErrors';
 import { isMcpToolVisibleToModel } from '../../../mcp/mcpAppTools';
@@ -208,6 +209,7 @@ export async function executeMcpInvoke(
       mcpClient.callTool(toolCallId, server, tool, toolArgs, {
         abortSignal: ctx.abortSignal,
         sessionId: ctx.sessionId,
+        cuaTakeover: { sessionId: ctx.sessionId, runId: ctx.runId, agentId: ctx.agentId, emit: (type, data) => ctx.emit({ type, data } as AgentEvent) },
       }),
       ctx.abortSignal,
     );
