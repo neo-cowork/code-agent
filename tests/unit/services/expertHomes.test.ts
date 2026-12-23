@@ -68,6 +68,17 @@ function home(result: ExpertHomeResult) {
   return result.sessionId;
 }
 
+function scheduledRun(id: string, sourceSessionId: string, workingDirectory?: string) {
+  const definition: CronJobDefinition = {
+    id, name: 'Report', scheduleType: 'cron',
+    schedule: { type: 'cron', expression: '0 9 * * 1' },
+    runsOn: 'local', enabled: true, createdAt: 1, updatedAt: 1,
+    action: { type: 'agent', roleId, agentType: 'default', prompt: 'Summarize', context: { sourceSessionId } },
+    ...(workingDirectory ? { metadata: { workingDirectory } } : {}),
+  };
+  return createCronAgentSession(definition, definition.action);
+}
+
 function receipt(cronSessionId: string) {
   return appendCronAgentExpertThreadReceipt({
     definition: { id: 'weekly', name: 'weekly' }, roleId, cronSessionId, startedAt: 1,
@@ -202,8 +213,7 @@ it('routes two pinned planned-folder schedules by actual run in reverse order', 
     const sourceSessionId = 'source-' + id;
     insert(sourceSessionId,id,{projectPinned:true},null,join(getDefaultWorkDirectory(),'Task_1212_'+id));
     const expected = home(await open(sourceSessionId));
-    const action = { type: 'agent' as const, roleId, agentType:'default', prompt:'Summarize', context:{sourceSessionId} };
-    const run = await createCronAgentSession({id,name:'Report',scheduleType:'cron',action} as CronJobDefinition,action);
+    const run = await scheduledRun(id, sourceSessionId);
     expect(run.origin?.metadata?.roleId).toBe(roleId);
     runs.push({ run, expected, sourceSessionId });
   }
@@ -242,9 +252,7 @@ it('rechecks a directory that acquired a project while preparing the first sessi
 
 it('keeps an independent task directory outside the source pin', async () => {
   insert('pinned','a',{projectPinned:true},null,join(dir,'a'));
-  const action = { type: 'agent' as const, roleId, agentType:'default', prompt:'Summarize', context:{sourceSessionId:'pinned'} };
-  const run = await createCronAgentSession({ id:'independent', name:'Report', scheduleType:'cron', action,
-    metadata: { workingDirectory:join(dir,'b') } } as CronJobDefinition,action);
+  const run = await scheduledRun('independent', 'pinned', join(dir, 'b'));
   expect(run.projectId).toBe('b');
   expect(run.metadata?.projectPinned).not.toBe(true);
 });
@@ -252,9 +260,7 @@ it('keeps an independent task directory outside the source pin', async () => {
 it('runs by directory when the pinned project has since been archived', async () => {
   insert('archived-source','a',{projectPinned:true},null,join(dir,'b'));
   db.exec("UPDATE projects SET status='archived' WHERE id='a'");
-  const action = { type:'agent' as const, agentType:'default', roleId, prompt:'Summarize',
-    context:{sourceSessionId:'archived-source'} };
-  const run = await createCronAgentSession({ id:'weekly', name:'Report', scheduleType:'cron', action } as CronJobDefinition, action);
+  const run = await scheduledRun('weekly', 'archived-source');
   expect(run.projectId).toBe('b');
   expect(run.metadata?.projectPinned).not.toBe(true);
   expect(run.workingDirectory).toBe(join(dir,'b'));
