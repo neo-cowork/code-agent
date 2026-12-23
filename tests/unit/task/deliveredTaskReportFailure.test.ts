@@ -25,6 +25,7 @@ import { getBackgroundTaskManager } from '../../../src/host/session/backgroundTa
 import { withBackgroundCompletionWake } from '../../../src/host/task/backgroundCompletionWakeScope';
 import { persistTaskManagerEvent } from '../../../src/host/task/taskManagerEventPersistence';
 import { TaskManager } from '../../../src/host/task/TaskManager';
+import { MAX_CONSECUTIVE_WAKES } from '../../../src/shared/constants';
 import type { AgentEvent, Message, MessageMetadata } from '../../../src/shared/contract';
 
 type Report = 'replied' | 'model_error' | 'no_output' | 'partial';
@@ -134,9 +135,13 @@ afterEach(async () => {
 });
 
 /** One user turn that hands `count` jobs to the background and ends. */
-async function askInBackground(request: string, count = 1): Promise<string[]> {
-  const parentRunId = randomUUID();
+function askInBackground(request: string, count = 1): Promise<string[]> {
   add('user', request);
+  return delegate(count);
+}
+
+async function delegate(count = 1): Promise<string[]> {
+  const parentRunId = randomUUID();
   const ids: string[] = [];
   await withBackgroundPrimaryRun(sessionId, parentRunId, async () => {
     for (let index = 0; index < count; index++) {
@@ -196,6 +201,19 @@ describe('the task result decides the session status when its report turn fails'
     await finish(task, 'completed', report);
     expect(stored).toEqual(['error']);
     expect(broadcastStatuses()).toEqual(['error']);
+  });
+
+  it.each(['model_error', 'no_output'] as const)('files still missing at the last allowed report stay failed after a %s report', async (report) => {
+    let [task] = await askInBackground(`Total the sales by region, then save ${SUMMARY_FILE} and month-summary.xlsx.`);
+    await saveSummary();
+    // Each report delegates the rest again until the limit; no new user message arrives in between.
+    for (let wake = 1; wake < MAX_CONSECUTIVE_WAKES; wake++) {
+      await finish(task, 'completed', 'replied');
+      [task] = await delegate();
+    }
+    await finish(task, 'completed', report);
+    expect(stored.at(-1)).toBe('error');
+    expect(broadcastStatuses().at(-1)).toBe('error');
   });
 
   it.each(['replied', 'model_error', 'no_output'] as const)('failed first, then the retry completes with a %s report: the latest attempt decides', async (report) => {

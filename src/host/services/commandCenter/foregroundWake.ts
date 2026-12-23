@@ -896,7 +896,11 @@ export function createForegroundWake(
             contract: task.options?.requestedOutputs,
             contractScope: 'user_request',
           }), undefined, options, relayedInputMetadata('background-wake', task)),
-        status === 'failed', task.id, helpers, allowContinuationDelegate);
+        status === 'failed', task.id, helpers,
+        // Not `allowContinuationDelegate`: at the wake limit the turn may not continue, yet files can still be missing.
+        !task.options?.pptSample && findMissingRequestedOutputsOnDisk(originalUserRequest, session.workingDirectory, taskProducedPaths, {
+          turnStartedAt, hasProducingAction: true, requestedOutputs: task.options?.requestedOutputs, contractScope: 'user_request',
+        }).length > 0);
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;
