@@ -79,7 +79,7 @@ const EMPTY_WORKTREES: WorkspaceWorktreeRecord[] = [];
 
 export const ProjectWorktreesSection: React.FC<ProjectWorktreesSectionProps> = ({ projectId }) => {
   const { t } = useI18n();
-  const wt = t.worktree;
+  const wtCopy = t.worktree;
 
   const worktrees = useWorktreeStore((state) => state.worktreesByProject[projectId] ?? EMPTY_WORKTREES);
   const loadWorktrees = useWorktreeStore((state) => state.loadWorktrees);
@@ -131,13 +131,13 @@ export const ProjectWorktreesSection: React.FC<ProjectWorktreesSectionProps> = (
         name: attachName.trim() || undefined,
         note: attachNote.trim() || undefined,
       });
-      toast.success(wt.attachSuccess);
+      toast.success(wtCopy.attachSuccess);
       setAttachOpen(false);
       setAttachPath('');
       setAttachName('');
       setAttachNote('');
     } catch (err) {
-      toast.error(resolveErrorText(err, wt.errors));
+      toast.error(resolveErrorText(err, wtCopy.errors));
     } finally {
       setAttachBusy(false);
     }
@@ -155,12 +155,12 @@ export const ProjectWorktreesSection: React.FC<ProjectWorktreesSectionProps> = (
         name: childName.trim() || undefined,
         note: childNote.trim() || undefined,
       });
-      toast.success(wt.childCreatedSuccess);
+      toast.success(wtCopy.childCreatedSuccess);
       setChildParent(null);
       setChildName('');
       setChildNote('');
     } catch (err) {
-      toast.error(resolveErrorText(err, wt.errors));
+      toast.error(resolveErrorText(err, wtCopy.errors));
     } finally {
       setChildBusy(false);
     }
@@ -174,7 +174,7 @@ export const ProjectWorktreesSection: React.FC<ProjectWorktreesSectionProps> = (
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <GitBranch className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-          <h3 className="truncate text-xs font-medium text-zinc-200">{wt.sectionTitle}</h3>
+          <h3 className="truncate text-xs font-medium text-zinc-200">{wtCopy.sectionTitle}</h3>
         </div>
         <Button
           size="sm"
@@ -184,13 +184,13 @@ export const ProjectWorktreesSection: React.FC<ProjectWorktreesSectionProps> = (
           onClick={() => setAttachOpen(true)}
           className="!px-2 !py-1 text-[11px]"
         >
-          {wt.attachButton}
+          {wtCopy.attachButton}
         </Button>
       </div>
 
       {treeItems.length === 0 ? (
         <p className="mt-2 text-[11px] leading-4 text-zinc-500" data-testid="project-worktrees-empty">
-          {wt.sectionEmpty}
+          {wtCopy.sectionEmpty}
         </p>
       ) : (
         <div className="mt-2.5 space-y-2" data-testid="project-worktrees-list">
@@ -219,7 +219,7 @@ export const ProjectWorktreesSection: React.FC<ProjectWorktreesSectionProps> = (
                   className={`shrink-0 text-[10px] ${STATUS_BADGE_CLASS[record.status]}`}
                   data-testid={`project-worktree-status-${record.id}`}
                 >
-                  {wt.status[record.status]}
+                  {wtCopy.status[record.status]}
                 </Badge>
               </div>
 
@@ -237,7 +237,7 @@ export const ProjectWorktreesSection: React.FC<ProjectWorktreesSectionProps> = (
                   onClick={() => setReviewingId(record.id)}
                   className="!px-2 !py-1 text-[11px]"
                 >
-                  {wt.reviewButton}
+                  {wtCopy.reviewButton}
                 </Button>
                 {record.parentWorktreeId === null && (
                   <Button
@@ -247,7 +247,7 @@ export const ProjectWorktreesSection: React.FC<ProjectWorktreesSectionProps> = (
                     onClick={() => setChildParent(record)}
                     className="!px-2 !py-1 text-[11px]"
                   >
-                    {wt.newChildButton}
+                    {wtCopy.newChildButton}
                   </Button>
                 )}
               </div>
@@ -260,13 +260,13 @@ export const ProjectWorktreesSection: React.FC<ProjectWorktreesSectionProps> = (
       <Modal
         isOpen={attachOpen}
         onClose={() => setAttachOpen(false)}
-        title={wt.attachModalTitle}
+        title={wtCopy.attachModalTitle}
         size="md"
         footer={(
           <ModalFooter
             onCancel={() => setAttachOpen(false)}
             onConfirm={() => { void handleAttachSubmit(); }}
-            confirmText={attachBusy ? wt.attachSubmitting : wt.attachSubmit}
+            confirmText={attachBusy ? wtCopy.attachSubmitting : wtCopy.attachSubmit}
             confirmDisabled={attachBusy || !attachPath.trim()}
           />
         )}
@@ -274,7 +274,7 @@ export const ProjectWorktreesSection: React.FC<ProjectWorktreesSectionProps> = (
         <div className="space-y-3" data-testid="project-worktrees-attach-modal">
           <div>
             <label className="mb-1 block text-xs text-zinc-300" htmlFor="worktree-attach-path">
-              {wt.attachPathLabel}
+              {wtCopy.attachPathLabel}
             </label>
             <div className="flex items-center gap-2">
               <input
@@ -282,9 +282,9 @@ export const ProjectWorktreesSection: React.FC<ProjectWorktreesSectionProps> = (
                 type="text"
                 value={attachPath}
                 onChange={(event) => setAttachPath(event.target.value)}
-                placeholder={wt.attachPathPlaceholder}
+                placeholder={wtCopy.attachPathPlaceholder}
                 data-testid="project-worktrees-attach-path"
-                className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+                className="min-w-0 flex-1 truncate rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
               />
               <Button
                 size="sm"
@@ -293,36 +293,36 @@ export const ProjectWorktreesSection: React.FC<ProjectWorktreesSectionProps> = (
                 onClick={() => { void handleChooseRepoFolder(); }}
                 data-testid="project-worktrees-attach-browse"
               >
-                {wt.attachChooseFolder}
+                {wtCopy.attachChooseFolder}
               </Button>
             </div>
           </div>
           <div>
             <label className="mb-1 block text-xs text-zinc-300" htmlFor="worktree-attach-name">
-              {wt.attachNameLabel}
+              {wtCopy.attachNameLabel}
             </label>
             <input
               id="worktree-attach-name"
               type="text"
               value={attachName}
               onChange={(event) => setAttachName(event.target.value)}
-              placeholder={wt.attachNamePlaceholder}
+              placeholder={wtCopy.attachNamePlaceholder}
               data-testid="project-worktrees-attach-name"
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+              className="w-full truncate rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
             />
           </div>
           <div>
             <label className="mb-1 block text-xs text-zinc-300" htmlFor="worktree-attach-note">
-              {wt.attachNoteLabel}
+              {wtCopy.attachNoteLabel}
             </label>
             <input
               id="worktree-attach-note"
               type="text"
               value={attachNote}
               onChange={(event) => setAttachNote(event.target.value)}
-              placeholder={wt.attachNotePlaceholder}
+              placeholder={wtCopy.attachNotePlaceholder}
               data-testid="project-worktrees-attach-note"
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+              className="w-full truncate rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
             />
           </div>
         </div>
@@ -332,45 +332,45 @@ export const ProjectWorktreesSection: React.FC<ProjectWorktreesSectionProps> = (
       <Modal
         isOpen={Boolean(childParent)}
         onClose={() => setChildParent(null)}
-        title={wt.childPromptTitle}
+        title={wtCopy.childPromptTitle}
         size="sm"
         footer={(
           <ModalFooter
             onCancel={() => setChildParent(null)}
             onConfirm={() => { void handleCreateChildSubmit(); }}
-            confirmText={childBusy ? wt.attachSubmitting : wt.newChildButton}
+            confirmText={childBusy ? wtCopy.attachSubmitting : wtCopy.newChildButton}
             confirmDisabled={childBusy}
           />
         )}
       >
         <div className="space-y-3" data-testid="project-worktrees-child-modal">
-          <p className="text-xs text-zinc-400">{wt.childPromptHint}</p>
+          <p className="text-xs text-zinc-400">{wtCopy.childPromptHint}</p>
           <div>
             <label className="mb-1 block text-xs text-zinc-300" htmlFor="worktree-child-name">
-              {wt.attachNameLabel}
+              {wtCopy.attachNameLabel}
             </label>
             <input
               id="worktree-child-name"
               type="text"
               value={childName}
               onChange={(event) => setChildName(event.target.value)}
-              placeholder={wt.attachNamePlaceholder}
+              placeholder={wtCopy.attachNamePlaceholder}
               data-testid="project-worktrees-child-name"
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+              className="w-full truncate rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
             />
           </div>
           <div>
             <label className="mb-1 block text-xs text-zinc-300" htmlFor="worktree-child-note">
-              {wt.attachNoteLabel}
+              {wtCopy.attachNoteLabel}
             </label>
             <input
               id="worktree-child-note"
               type="text"
               value={childNote}
               onChange={(event) => setChildNote(event.target.value)}
-              placeholder={wt.attachNotePlaceholder}
+              placeholder={wtCopy.attachNotePlaceholder}
               data-testid="project-worktrees-child-note"
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+              className="w-full truncate rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
             />
           </div>
         </div>

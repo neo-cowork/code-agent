@@ -355,8 +355,8 @@ async function injectRecentConversations(
   try {
     const block = await buildRecentConversationsBlock({
       projectId: ctx.projectId,
-      enabled: ctx.includeRecentConversations,
-      allowGlobalFallback: ctx.projectMemoryPolicy !== 'space_only',
+      ...(ctx.includeRecentConversations !== undefined ? { enabled: ctx.includeRecentConversations } : {}),
+      ...(ctx.projectMemoryPolicy === 'space_only' ? { allowGlobalFallback: false } : {}),
     });
     if (!block) return;
     contextAssembly.injectSystemMessage(block, 'user-memory', 'recent-conversations');

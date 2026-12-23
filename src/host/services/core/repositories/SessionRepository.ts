@@ -391,7 +391,6 @@ export class SessionRepository {
           working_directory = COALESCE(?, working_directory),
           agent_engine = COALESCE(?, agent_engine),
           memory_mode = COALESCE(?, memory_mode),
-          execution_mode = COALESCE(?, execution_mode),
           suppressed_memory_entry_ids = COALESCE(?, suppressed_memory_entry_ids),
           updated_at = COALESCE(?, updated_at),
           workspace = COALESCE(?, workspace),
@@ -400,7 +399,8 @@ export class SessionRepository {
           status = COALESCE(?, status),
           last_token_usage = COALESCE(?, last_token_usage),
           is_deleted = COALESCE(?, is_deleted),
-          synced_at = COALESCE(?, synced_at)
+          synced_at = COALESCE(?, synced_at),
+          execution_mode = COALESCE(?, execution_mode)
       WHERE id = ?
     `);
 
@@ -421,7 +421,6 @@ export class SessionRepository {
       updates.workingDirectory ?? null,
       agentEngine,
       updates.memoryMode ?? null,
-      updates.executionMode ?? null,
       suppressedMemoryEntryIds,
       updates.updatedAt ?? Date.now(),
       updates.workspace !== undefined ? updates.workspace : null,
@@ -431,6 +430,7 @@ export class SessionRepository {
       lastTokenUsage,
       options?.isDeleted !== undefined ? (options.isDeleted ? 1 : 0) : null,
       this.resolveSyncedAt(options) ?? null,
+      updates.executionMode ?? null,
       sessionId,
     );
 

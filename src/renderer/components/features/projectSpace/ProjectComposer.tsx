@@ -206,7 +206,7 @@ export const ProjectComposer: React.FC<ProjectComposerProps> = ({ project }) => 
               title={wtCopy.modeLocalHint}
               data-testid="project-composer-mode-local"
               onClick={() => handleSelectMode('local')}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition-colors ${
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] transition-colors ${
                 selectedExecutionMode === 'local'
                   ? 'bg-zinc-800 text-zinc-100'
                   : 'text-zinc-400 hover:text-zinc-200'
@@ -222,7 +222,7 @@ export const ProjectComposer: React.FC<ProjectComposerProps> = ({ project }) => 
               title={wtCopy.modeIsolatedHint}
               data-testid="project-composer-mode-worktree"
               onClick={() => handleSelectMode('worktree')}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition-colors ${
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] transition-colors ${
                 selectedExecutionMode === 'worktree'
                   ? 'bg-zinc-800 text-zinc-100'
                   : 'text-zinc-400 hover:text-zinc-200'

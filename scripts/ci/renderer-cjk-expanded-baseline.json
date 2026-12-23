@@ -6009,12 +6009,6 @@
     },
     {
       "file": "src/renderer/components/features/swarm/DiscussionStream.tsx",
-      "symbol": "DiscussionEntry",
-      "literal": "决策点\n        ",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/swarm/DiscussionStream.tsx",
       "symbol": "DiscussionStream",
       "literal": "'展开完整讨论流'",
       "status": "todo"

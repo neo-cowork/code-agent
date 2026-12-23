@@ -15,6 +15,7 @@ import type {
 import { useI18n } from '../../../hooks/useI18n';
 import { interpolatePlural } from '../../../i18n/interpolate';
 import { toast } from '../../../hooks/useToast';
+import { formatPathForDisplay } from '../../../utils/formatPathForDisplay';
 import { useWorktreeStore } from '../../../stores/worktreeStore';
 import { DiffView } from '../../DiffView';
 import { Badge } from '../../primitives/Badge';
@@ -274,7 +275,7 @@ export const WorktreeReviewModal: React.FC<WorktreeReviewModalProps> = ({
     >
       <div className="flex flex-col gap-3" data-testid="worktree-review-modal">
         {/* Header summary bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-xs">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 font-medium text-zinc-200">
               <FolderGit2 className="h-3.5 w-3.5 text-zinc-400" />
@@ -307,7 +308,7 @@ export const WorktreeReviewModal: React.FC<WorktreeReviewModalProps> = ({
             placeholder={rm.notePlaceholder}
             disabled={isFinalized || isBusy}
             data-testid="worktree-review-note-input"
-            className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-900/60 px-2.5 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+            className="min-w-0 flex-1 truncate rounded-lg border border-zinc-800 bg-zinc-900/60 px-2.5 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
           />
           {!isFinalized && (
             <Button
@@ -337,7 +338,7 @@ export const WorktreeReviewModal: React.FC<WorktreeReviewModalProps> = ({
             {(mergeConflictResult.conflictPaths?.length ?? 0) > 0 && (
               <ul className="mt-2 list-disc space-y-0.5 pl-5 font-mono text-[11px]">
                 {mergeConflictResult.conflictPaths?.map((conflictPath) => (
-                  <li key={conflictPath}>{conflictPath}</li>
+                  <li key={conflictPath}>{formatPathForDisplay(conflictPath)}</li>
                 ))}
               </ul>
             )}
@@ -357,7 +358,7 @@ export const WorktreeReviewModal: React.FC<WorktreeReviewModalProps> = ({
             <p className="mt-1 opacity-90">{rm.conflictBannerHint}</p>
             <ul className="mt-2 list-disc space-y-0.5 pl-5 font-mono text-[11px]">
               {diff.conflictPreviewPaths.map((conflictPath) => (
-                <li key={conflictPath}>{conflictPath}</li>
+                <li key={conflictPath}>{formatPathForDisplay(conflictPath)}</li>
               ))}
             </ul>
           </div>
@@ -390,7 +391,7 @@ export const WorktreeReviewModal: React.FC<WorktreeReviewModalProps> = ({
                         type="button"
                         data-testid={`worktree-review-file-${file.path}`}
                         onClick={() => setSelectedPath(file.path)}
-                        className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                        className={`flex w-full shrink-0 items-center justify-between gap-2 whitespace-nowrap rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
                           isSelected
                             ? 'bg-zinc-800 text-zinc-100'
                             : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'
@@ -398,7 +399,7 @@ export const WorktreeReviewModal: React.FC<WorktreeReviewModalProps> = ({
                       >
                         <span className="flex min-w-0 items-center gap-1.5">
                           <FileCode2 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-                          <span className="truncate">{file.path}</span>
+                          <span className="truncate">{formatPathForDisplay(file.path)}</span>
                         </span>
                         <span className={`shrink-0 text-[10px] ${FILE_STATUS_CLASS[file.status]}`}>
                           {rm.fileStatus[file.status]}

@@ -9,6 +9,7 @@ import { subscribeProjectSourcesSaved } from '../../../services/projectSourceEve
 import { useI18n } from '../../../hooks/useI18n';
 import { interpolatePlural } from '../../../i18n/interpolate';
 import { isJournalItem } from '../../../utils/memoryJournal';
+import { formatPathForDisplay } from '../../../utils/formatPathForDisplay';
 import { unescapeHtmlEntities } from '../../../utils/htmlEntities';
 import { Button } from '../../primitives';
 
@@ -26,7 +27,7 @@ interface ContextProvenanceBarProps {
 
 type ActivePolicyBadgeKind = 'isolated' | 'space_only' | 'session_off';
 
-function collectProvenanceFromMessages(messages: readonly Message[]): {
+function collectProvenanceFromMessages(messages: readonly Message[] | undefined): {
   ruleFiles: string[];
   memoryItems: TurnQualityMemoryItem[];
   latestTurnPolicy?: ProjectMemoryPolicy;
@@ -38,6 +39,9 @@ function collectProvenanceFromMessages(messages: readonly Message[]): {
   const seenMemoryIds = new Set<string>();
   let latestTurnPolicy: ProjectMemoryPolicy | undefined;
   let latestSuppressedIds: string[] = [];
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return { ruleFiles, memoryItems, latestTurnPolicy, latestSuppressedIds };
+  }
   const blockRe = /<agents-instructions>([\s\S]*?)<\/agents-instructions>/g;
 
   for (const message of messages) {
@@ -263,7 +267,7 @@ export const ContextProvenanceBar: React.FC<ContextProvenanceBarProps> = ({ sess
                       key={filePath}
                       className="whitespace-nowrap rounded border border-zinc-800 bg-zinc-950/70 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300"
                     >
-                      {filePath}
+                      {formatPathForDisplay(filePath)}
                     </li>
                   ))}
                 </ul>
