@@ -593,6 +593,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
     name: member.profession || member.name,
     displayName: title,
     live: member.status === 'running',
+    resumable: member.status === 'completed' && Boolean(memberRunId),
   };
 
   return (
