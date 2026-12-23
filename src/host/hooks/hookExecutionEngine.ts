@@ -28,6 +28,8 @@ export interface HookTriggerResult {
   shouldProceed: boolean;
   message?: string;
   modifiedInput?: string;
+  /** PostToolUse replacement text. Non-text replacements are rejected at delivery. */
+  modifiedOutput?: unknown;
   results: HookExecutionResult[];
   totalDuration: number;
 }
@@ -183,6 +185,13 @@ async function executeConfiguredHook(
   };
 }
 
+// PostToolUse stays observational for the action itself. Only an explicitly
+// configured user filter can replace delivered text, never a project observer.
+function filterOutput(hook: MergedHookConfig['hooks'][number], context: AnyHookContext, result: HookExecutionResult): boolean {
+  return context.event === 'PostToolUse' && hook.source === 'global' && hook.filterOutput === true
+    && !hook.async && (result.action === 'allow' || result.action === 'continue') && result.modifiedOutput !== undefined;
+}
+
 /**
  * 并行执行 hooks 并聚合结果。Observer hook 的 block/modify 信号被忽略，仅收集消息。
  */
@@ -206,9 +215,11 @@ async function executeHooksParallel(
   let shouldProceed = true;
   let message: string | undefined;
   let modifiedInput: string | undefined;
+  let modifiedOutput: unknown;
 
   for (let i = 0; i < results.length; i++) {
     const result = results[i];
+    if (filterOutput(allHooks[i].hook, context, result)) modifiedOutput = result.modifiedOutput;
     const isObserver = allHooks[i].config.hookType === 'observer';
 
     if (isObserver) {
@@ -233,7 +244,7 @@ async function executeHooksParallel(
       if (result.message) {
         message = message ? `${message}\n${result.message}` : result.message;
       }
-      if (result.modifiedInput) {
+      if (result.modifiedInput !== undefined) {
         modifiedInput = result.modifiedInput;
       }
     }
@@ -247,6 +258,7 @@ async function executeHooksParallel(
     shouldProceed,
     message,
     modifiedInput,
+    ...(modifiedOutput !== undefined && { modifiedOutput }),
     results,
     totalDuration: Date.now() - startTime,
   };
@@ -265,6 +277,7 @@ export async function executeHooks(
   let shouldProceed = true;
   let message: string | undefined;
   let modifiedInput: string | undefined;
+  let modifiedOutput: unknown;
   const startTime = Date.now();
 
   const parallelConfigs = hookConfigs.filter(c => c.parallel);
@@ -278,7 +291,8 @@ export async function executeHooks(
       shouldProceed = false;
       message = parallelResult.message;
     }
-    if (parallelResult.modifiedInput) {
+    modifiedOutput = parallelResult.modifiedOutput;
+    if (parallelResult.modifiedInput !== undefined) {
       modifiedInput = parallelResult.modifiedInput;
     }
     if (parallelResult.message) {
@@ -291,6 +305,7 @@ export async function executeHooks(
       shouldProceed,
       message,
       modifiedInput,
+      ...(modifiedOutput !== undefined && { modifiedOutput }),
       results,
       totalDuration: Date.now() - startTime,
     };
@@ -302,6 +317,7 @@ export async function executeHooks(
     for (const hook of config.hooks) {
       const result = await executeConfiguredHook(hook, context, env);
       results.push(result);
+      if (filterOutput(hook, context, result)) modifiedOutput = result.modifiedOutput;
 
       if (isObserver) {
         if (result.action === 'block') {
@@ -322,11 +338,14 @@ export async function executeHooks(
         break;
       }
 
+      if (result.action === 'allow' && context.event === 'PreToolUse' && result.modifiedInput !== undefined) {
+        modifiedInput = result.modifiedInput;
+      }
       if (result.action === 'continue') {
         if (result.message) {
           message = message ? `${message}\n${result.message}` : result.message;
         }
-        if (result.modifiedInput) {
+        if (result.modifiedInput !== undefined) {
           modifiedInput = result.modifiedInput;
         }
       }
@@ -343,6 +362,7 @@ export async function executeHooks(
     shouldProceed,
     message,
     modifiedInput,
+    ...(modifiedOutput !== undefined && { modifiedOutput }),
     results,
     totalDuration: Date.now() - startTime,
   };

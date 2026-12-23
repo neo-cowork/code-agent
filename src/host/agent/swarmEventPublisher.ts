@@ -16,6 +16,7 @@ import type {
   SwarmEvent,
   SwarmAgentContextSnapshot,
   SwarmAggregation,
+  SwarmVerificationResult,
   SwarmLaunchRequest,
   SwarmContextUpdate,
   SwarmRunScope,
@@ -253,7 +254,7 @@ export class SwarmEventEmitter {
     failed: number;
     parallelPeak: number;
     totalTime: number;
-  }, aggregation: SwarmAggregation): void {
+  }, aggregation: SwarmAggregation, checked?: { verification: SwarmVerificationResult; success: boolean }): void {
     this.publish(scope, {
       type: 'swarm:completed',
       timestamp: Date.now(),
@@ -269,6 +270,7 @@ export class SwarmEventEmitter {
           success: statistics.failed === 0,
           totalTime: statistics.totalTime,
           aggregation,
+          ...checked,
         },
       },
     });

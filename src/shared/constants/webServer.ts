@@ -1,5 +1,7 @@
 declare const NEO_WINDOWS_REALRUN_ATTACH_BUILD: boolean;
 
+export const LOCAL_WEB_TEST_USER_ID = 'local-web-test-user';
+
 /** web SSE 防滥用（WP3-4）：per-token 并发连接上限（长连接不受滑动窗口 rateLimit 约束，须单独设并发闸） */
 export const WEB_SSE = {
   /** /api/run 每 token 最大并发 SSE 流（对齐 spawnGuard maxAgents=8 的并行会话上限） */

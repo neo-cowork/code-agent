@@ -103,5 +103,7 @@ export function demoBody(draft: DemoDraft) {
     }
     return [String(i + 1) + '.', ...parts].join('  \n');
   });
-  return [...lines, [c.success, draft.success || c.choose].join(' · ')].join('\n\n');
+  // generateDraftSkillMd trims the Markdown body. Compare the same text on
+  // readback while preserving the original success criterion in steps.json.
+  return [...lines, [c.success, draft.success || c.choose].join(' · ')].join('\n\n').trimEnd();
 }

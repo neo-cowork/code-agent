@@ -149,6 +149,7 @@ export type ToolStepLabelKey =
   | 'feishuMinutesSearch'
   | 'feishuMinutesRead'
   | 'meetingRecords'
+  | 'listScheduledTasks'
   | 'viewSettings'
   | 'changeSetting';
 

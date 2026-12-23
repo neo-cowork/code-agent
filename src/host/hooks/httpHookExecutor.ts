@@ -23,7 +23,7 @@ function validateAction(action: unknown): HookActionResult {
   return 'allow';
 }
 
-function parseHookResponse(text: string): Pick<HookExecutionResult, 'action' | 'message' | 'modifiedInput'> | null {
+function parseHookResponse(text: string): Pick<HookExecutionResult, 'action' | 'message' | 'modifiedInput' | 'modifiedOutput'> | null {
   try {
     const parsed: unknown = JSON.parse(text);
     if (!isRecord(parsed)) return null;
@@ -31,6 +31,7 @@ function parseHookResponse(text: string): Pick<HookExecutionResult, 'action' | '
       action: validateAction(parsed.action),
       message: readString(parsed, 'message'),
       modifiedInput: readString(parsed, 'modifiedInput'),
+      ...(parsed.modifiedOutput !== undefined && { modifiedOutput: parsed.modifiedOutput }),
     };
   } catch {
     return null;
@@ -117,6 +118,7 @@ export async function executeHttpHook(
         ...(result.action === 'error' && { failureKind: 'unknown' as const }),
         message: result.message,
         modifiedInput: result.modifiedInput,
+        ...(result.modifiedOutput !== undefined && { modifiedOutput: result.modifiedOutput }),
         duration: Date.now() - startTime,
       };
     }

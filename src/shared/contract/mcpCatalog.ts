@@ -35,14 +35,21 @@ export interface McpCategoryMeta {
 // ----------------------------------------------------------------------------
 
 /**
+ * http 连接的登录方式。
+ * - oauth: MCP SDK OAuth provider
+ * - wps-personal: 浏览器登录 WPS 个人账号换取令牌（只认金山文档官方地址）
+ */
+export type McpAuthMode = 'oauth' | 'wps-personal';
+
+/**
  * MCP 连接配置模板
  * 与 renderer McpServerConfig / IPC addServer 入参形状一致
  */
 export interface RecommendedMcpConnectionTemplate {
   /** 传输类型 */
   type: 'stdio' | 'sse' | 'http';
-  /** http: 使用 MCP SDK OAuth provider */
-  auth?: 'oauth';
+  /** http: 登录方式 */
+  auth?: McpAuthMode;
   /** stdio: 启动命令 */
   command?: string;
   /** stdio: 命令参数 */

@@ -1,3 +1,5 @@
+import { fileReadTracker } from '../../tools/fileReadTracker';
+import { canonicalToolName } from '../../tools/toolNames';
 import { toolModelCallback } from './toolModelCallback';
 import { settleEnvBlockedTool, peekEnvBlockedNote, executeEnvBlockedToolBatch, wasEnvBlockedSiblingWithdrawn } from './envBlockedTurn';
 import { getToolAttemptTrace, shouldFreezeNonReadWhileAwaitingUser, buildAwaitingUserBlockedResult, AWAITING_USER_FREEZE_NOTICE } from './toolAttemptTrace';
@@ -72,7 +74,7 @@ import {
 import { registerArtifactRepairBlockedToolTurn } from './artifactRepairAdmission';
 import { maybeRepairArtifactContractEditAnchors } from './toolArtifactContractAnchors';
 import { handleModifiedArtifactValidation } from './toolArtifactValidationLifecycle';
-import { handleToolResultBookkeeping, projectBrowserCapacityFailure } from './toolResultLifecycle';
+import { handleToolResultBookkeeping, projectBrowserCapacityFailure, SessionToolLifecycle } from './toolResultLifecycle';
 import {
   isWorkspaceDiscoveryMutationTool,
   trackFileMutationSideEffects,
@@ -405,80 +407,10 @@ export class ToolExecutionEngine {
       );
     }
 
-    if (this.ctx.hookManager) {
-      try {
-        const toolInput = JSON.stringify(toolCall.arguments);
-        const userHookResult = await this.ctx.hookManager.triggerPreToolUse(
-          toolCall.name,
-          toolInput,
-          this.ctx.sessionId
-        );
-
-        if (!userHookResult.shouldProceed) {
-          logger.info('[AgentLoop] Tool blocked by user hook', {
-            tool: toolCall.name,
-            message: userHookResult.message,
-          });
-
-          const blockedResult: ToolResult = {
-            toolCallId: toolCall.id,
-            success: false,
-            error: `Tool blocked by hook: ${userHookResult.message || 'User-defined hook rejected this tool call'}`,
-            duration: userHookResult.totalDuration,
-          };
-
-          this.contextAssembly.injectSystemMessage(
-            `<tool-blocked-by-hook>\n` +
-            `⚠️ The tool "${toolCall.name}" was blocked by a user-defined hook.\n` +
-            `Reason: ${userHookResult.message || 'No reason provided'}\n` +
-            `You may need to adjust your approach or ask the user for guidance.\n` +
-            `</tool-blocked-by-hook>`,
-            'tool-blocked-by-hook',
-          );
-
-          emitToolCallStart();
-          this.ctx.telemetryAdapter?.onToolCallEnd(this.ctx.turn.currentTurnId, toolCall.id, false, blockedResult.error, blockedResult.duration || 0, undefined);
-          this.ctx.onEvent({ type: 'tool_call_end', data: sanitizeToolResultForObservation(toolCall, blockedResult) });
-          return blockedResult;
-        }
-
-        // Hook can modify tool input (updatedInput)
-        if (userHookResult.modifiedInput) {
-          try {
-            const updatedArgs = JSON.parse(userHookResult.modifiedInput) as Record<string, unknown>;
-            toolCall = { ...toolCall, arguments: updatedArgs };
-            logger.info(`[AgentLoop] Tool input modified by hook for ${toolCall.name}`);
-          } catch {
-            logger.warn('[AgentLoop] Hook returned invalid modifiedInput JSON, ignoring');
-          }
-        }
-
-        if (userHookResult.message) {
-          this.contextAssembly.injectSystemMessage(
-            `<pre-tool-hook>\n${userHookResult.message}\n</pre-tool-hook>`,
-            'pre-tool-hook',
-          );
-        }
-      } catch (error) {
-        logger.error('[AgentLoop] User pre-tool hook error:', error);
-      }
-    }
-
-    // Planning Pre-Tool Hook
-    if (this.ctx.enableHooks && this.ctx.planningService) {
-      try {
-        const preResult = await this.ctx.planningService.hooks.preToolUse({
-          toolName: toolCall.name,
-          toolParams: toolCall.arguments,
-        });
-
-        if (preResult.injectContext) {
-          this.contextAssembly.injectSystemMessage(preResult.injectContext, 'planning-hook');
-        }
-      } catch (error) {
-        logger.error('Pre-tool hook error:', error);
-      }
-    }
+    const lifecycle = new SessionToolLifecycle(this.ctx.sessionId, this.ctx.hookManager, this.ctx, this.contextAssembly);
+    const pre = await lifecycle.before(toolCall);
+    if (pre.error) return emitBlockedToolResult({ toolCallId: toolCall.id, success: false, error: pre.error });
+    if (pre.changed) toolCall = { ...toolCall, arguments: pre.args };
 
     const startTime = Date.now();
 
@@ -793,7 +725,7 @@ export class ToolExecutionEngine {
 
       watchdog.markActivity();
       this.dispatchedCalls.add(toolCall.id);
-      const execution = this.ctx.toolExecutor.execute(
+      const dispatch = () => this.ctx.toolExecutor.execute(
         toolCall.name,
         toolCall.arguments,
         {
@@ -825,7 +757,9 @@ export class ToolExecutionEngine {
             ? mintDelegatedTurnOrigin
             : mintUserTurnOrigin)({ sessionId: this.ctx.sessionId, runId: this.ctx.runId, turnId: this.ctx.turn.currentTurnId }),
           // 仅轮级确认的持久化角色可写入角色记忆，避免普通预定义 agent 误建角色目录。
-          preApprovedTools: this.ctx.control.preApprovedTools,
+          preApprovedTools: pre.changed ? undefined : this.ctx.control.preApprovedTools,
+          sessionLifecycle: lifecycle,
+          hookChangedInput: pre.changed,
           skillDiscoveryService: this.ctx.skillDiscoveryService,
           // GAP-001: skill allowed-tools 限权边界透传
           skillToolBoundary: this.ctx.turn.skillToolBoundary,
@@ -850,8 +784,9 @@ export class ToolExecutionEngine {
           skillBoundaryAllowedTools: canonicalStrictBoundaryToolNames(this.ctx.turn.skillToolBoundary),
         }
       );
+      const staged = canonicalToolName(toolCall.name) === 'read_file' ? fileReadTracker.stageReads(dispatch) : undefined;
       const result = await watchdog.awaitExecution(
-        execution,
+        staged?.execution ?? dispatch(),
         () => toolAbortController.abort(new Error('tool execution inactivity timeout')),
       );
       watchdog.stop();
@@ -1013,29 +948,12 @@ export class ToolExecutionEngine {
 
       let preservedToolResult = markFileEvidenceResult(toolCall, toolResult);
       preservedToolResult = await attachDocumentOrigin(toolCall, preservedToolResult, this.ctx.messages, this.ctx.workingDirectory);
-      preservedToolResult = this.appendBackgroundCompletionReminder(preservedToolResult);
 
-      // User-configurable Post-Tool Hook
-      if (this.ctx.hookManager) {
-        try {
-          const toolInput = JSON.stringify(toolCall.arguments);
-          const toolOutput = preservedToolResult.output || '';
-          const userPostResult = await this.ctx.hookManager.triggerPostToolUse(
-            toolCall.name,
-            toolInput,
-            toolOutput,
-            this.ctx.sessionId
-          );
-
-          if (userPostResult.message) {
-            this.contextAssembly.injectSystemMessage(
-              `<post-tool-hook>\n${userPostResult.message}\n</post-tool-hook>`,
-              'post-tool-hook',
-            );
-          }
-        } catch (error) {
-          logger.error('[AgentLoop] User post-tool hook error:', error);
-        }
+      const delivered = await lifecycle.after(toolCall, preservedToolResult, result.result);
+      if (delivered !== preservedToolResult) {
+        preservedToolResult = { toolCallId: toolCall.id, duration: toolResult.duration, ...delivered };
+      } else if (delivered.success) {
+        staged?.publish();
       }
 
       // Builtin 设计质量自检（Kun 借鉴）：写/改前端文件后扫 AI 痕迹，advisory 回注让模型下一轮自我修正。
@@ -1125,22 +1043,10 @@ export class ToolExecutionEngine {
         });
       }
 
-      // Planning Post-Tool Hook
-      if (this.ctx.enableHooks && this.ctx.planningService) {
-        try {
-          const postResult = await this.ctx.planningService.hooks.postToolUse({
-            toolName: toolCall.name,
-            toolParams: toolCall.arguments,
-            toolResult: normalizedResult,
-          });
-
-          if (postResult.injectContext) {
-            this.contextAssembly.injectSystemMessage(postResult.injectContext, 'planning-hook');
-          }
-        } catch (error) {
-          logger.error('Post-tool hook error:', error);
-        }
-      }
+      await lifecycle.planAfter(toolCall, preservedToolResult);
+      // Drain only after the filter has settled. Failed deliveries leave the
+      // notification in the registry for the next successful result.
+      if (preservedToolResult.success) preservedToolResult = this.appendBackgroundCompletionReminder(preservedToolResult);
 
       langfuse.endSpan(toolSpanId, {
         success: preservedToolResult.success,

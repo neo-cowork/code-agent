@@ -1,3 +1,4 @@
+import { demoActionSchema } from './demoBinding';
 import { formatStoredCronSessionTitle } from '../../shared/cronSessionTitle';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 import { normalizeMailboxDigestSubscription } from '../../shared/mailboxDigest';
@@ -496,6 +497,7 @@ export function normalizeAction(value: unknown): CronJobAction | null {
   }
 
   switch (value.type) {
+    case 'demonstration': return demoActionSchema.safeParse(value).data ?? null;
     case 'shell': {
       if (typeof value.command !== 'string') {
         return null;
@@ -617,7 +619,8 @@ export function normalizeCronJobRow(row: unknown): CronJobDefinition | null {
     createdAt === undefined ||
     updatedAt === undefined ||
     !schedule ||
-    !action
+    !action || (action.type === 'demonstration' && (row.runs_on !== 'local' || scheduleType !== 'cron' ||
+      schedule.type !== 'cron' || resultChannel || row.max_retries !== 0))
   ) {
     return null;
   }
@@ -637,7 +640,7 @@ export function normalizeCronJobRow(row: unknown): CronJobDefinition | null {
     // 事件任务执行档（N-TRIGGER-OBSERVE-MODE）：存量行由迁移戳成 'auto'；NULL/非法按 observe。
     ...(scheduleType === 'event' ? { actionMode: row.action_mode === 'auto' ? 'auto' as const : 'observe' as const } : {}),
     enabled: row.enabled === 1 || row.enabled === true,
-    maxRetries: readOptionalNumberField(row, 'max_retries'),
+    maxRetries: action.type === 'demonstration' ? 0 : readOptionalNumberField(row, 'max_retries'),
     // 旧版保存把未设置的 retryDelay 写成 5000（`|| 5000` + schema DEFAULT 5000），
     // 会把退避序列永久钉死在 5s；等于旧默认的存量值视为未设置，走指数退避（R2 审查 Important-2）。
     retryDelay: readOptionalNumberField(row, 'retry_delay') === CRON_GUARDRAILS.LEGACY_DEFAULT_RETRY_DELAY_MS

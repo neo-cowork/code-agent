@@ -52,7 +52,9 @@ vi.mock('../../../src/host/agent/runtime/contextAssembly', () => ({
   normalizePersistentSystemContextKey: (content: string) => content.trim().replace(/\s+/g, ' '),
 }));
 
-import { addAndPersistMessage } from '../../../src/host/agent/runtime/contextAssembly/systemContextStack';
+import { TurnState } from '../../../src/host/agent/runtime/turnState';
+import { createInferenceStream } from '../../../src/host/agent/runtime/contextAssembly/inferenceStream';
+import { addAndPersistMessage, STREAM_BREAK_SEGMENT_MARKER } from '../../../src/host/agent/runtime/contextAssembly/systemContextStack';
 
 function makeCtx(sessionId: string): any {
   return {
@@ -71,6 +73,97 @@ describe('systemContextStack.addAndPersistMessage', () => {
     sessionManagerState.addMessage.mockReset();
     sessionManagerState.addMessageToSession.mockReset();
     ledgerState.upsertEvents.mockReset();
+  });
+
+  it('holds split wake drafts out of deltas, cancellation partials and reconnect snapshots until clean publication', async () => {
+    const ctx = makeCtx('wake-stream');
+    const onEvent = vi.fn();
+    const turn = new TurnState();
+    Object.assign(ctx.runtime, { workingDirectory: '/trip', runId: 'wake', control: {}, turn, onEvent });
+    ctx.runtime.messages.push({
+      role: 'user', content: 'Report',
+      metadata: { relayedInput: { source: 'background-wake', taskId: 'trip' } },
+    });
+    const stream = createInferenceStream(ctx, [], new AbortController());
+    const content = '/trip/out.md [Next](!send) [Save](!add) [Task](!ticket)\n\n';
+    await stream.streamCallback('/tri');
+    await stream.streamCallback({ type: 'text', content: 'p/out.md [Next](!se' });
+    await stream.streamCallback({ type: 'text', content: content.slice(content.indexOf('nd)')) });
+    await stream.streamCallback({ type: 'reasoning', content });
+    const response = await stream.finish({ type: 'text', content });
+    stream.settle(true);
+    expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'message_delta' }));
+    expect(turn.lastStreamedContent).toBe('');
+    expect(stream.onSnapshot).toBeUndefined();
+    const reply: Message = { id: 'result', role: 'assistant', timestamp: 1, thinking: content, content: response.content ?? '' };
+    await addAndPersistMessage(ctx, reply);
+    expect(reply.thinking?.trim()).toBe('out.md Next Save Task');
+    expect(reply.content.trim()).toBe('out.md Next Save Task');
+
+    ctx.runtime.messages.push({ role: 'user', content: 'Report' });
+    const foreground = createInferenceStream(ctx, [], new AbortController());
+    await foreground.streamCallback(content);
+    await foreground.finish({ type: 'text', content });
+    foreground.settle(true);
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'message_delta', data: expect.objectContaining({ path: 'content', text: expect.stringContaining('[Next](!send)') }),
+    }));
+  });
+
+  it('publishes and saves only the clean wake segment before B2 resumes, retaining a clean partial on error', async () => {
+    const ctx = makeCtx('wake-break');
+    const onEvent = vi.fn();
+    const turn = new TurnState();
+    ctx.generateId = () => 'partial';
+    Object.assign(ctx.runtime, { workingDirectory: '/trip', control: {}, turn, onEvent });
+    ctx.runtime.messages.push({
+      role: 'user', content: 'Report',
+      metadata: { relayedInput: { source: 'background-wake', taskId: 'trip' } },
+    });
+    const stream = createInferenceStream(ctx, [], new AbortController());
+    await stream.streamCallback('/trip/out.md [Next](!se');
+    await stream.streamCallback({ type: 'reconnecting', segment: 'b1', attempt: 1 });
+    await stream.streamCallback('nd)');
+    await stream.streamCallback({ type: 'reconnecting', segment: 'b2', attempt: 2 });
+    await stream.streamCallback({ type: 'stream_break' });
+    expect(onEvent.mock.calls.map(([event]) => event.type)).toEqual([
+      'stream_reconnecting', 'message_delta', 'stream_reconnecting',
+    ]);
+    expect(onEvent.mock.calls[1][0].data.text).toBe('out.md Next');
+    expect(sessionManagerState.addMessageToSession).toHaveBeenCalledWith('wake-break', expect.objectContaining({
+      content: 'out.md Next' + STREAM_BREAK_SEGMENT_MARKER,
+    }));
+    expect(turn.lastStreamedContent).toBe('');
+    await stream.streamCallback('/trip/more.md [Save](!add)');
+    stream.settle(false);
+    expect(turn.lastStreamedContent).toBe('more.md Save');
+    expect(onEvent).toHaveBeenCalledTimes(3);
+  });
+
+  it('cleans wake narration around tool calls without rewriting tool arguments or order', async () => {
+    const ctx = makeCtx('wake-tools');
+    ctx.runtime.workingDirectory = '/trip';
+    ctx.runtime.messages.push({
+      role: 'user', content: 'Report',
+      metadata: { relayedInput: { source: 'background-wake', taskId: 'trip' } },
+    });
+    const reply: Message = {
+      id: 'intermediate', role: 'assistant', timestamp: 1, content: '/trip/out.md [Next](!send)',
+      toolCalls: [{ id: 'read', name: 'read_file', arguments: { path: '/trip/out.md' } }],
+      contentParts: [
+        { type: 'text', text: '/trip/out.md ' },
+        { type: 'tool_call', toolCallId: 'read' },
+        { type: 'text', text: '[Next](!send)' },
+      ],
+    };
+    await addAndPersistMessage(ctx, reply);
+    expect(reply.content).toBe('out.md Next');
+    expect(reply.contentParts).toEqual([
+      { type: 'text', text: 'out.md ' },
+      { type: 'tool_call', toolCallId: 'read' },
+      { type: 'text', text: 'Next' },
+    ]);
+    expect(reply.toolCalls?.[0].arguments.path).toBe('/trip/out.md');
   });
 
   it('cleans regenerated background wake replies before persistence and leaves later foreground replies alone', async () => {

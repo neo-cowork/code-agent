@@ -289,45 +289,57 @@ pub(crate) fn run_command_with_timeout(binary: &str, args: &[&str], timeout: Dur
         .map_err(|error| format!("Failed to run {binary}: {error}"))?;
 
     let start = std::time::Instant::now();
-    loop {
+    // Drain both pipes immediately. A descendant can retain either write end
+    // after child exit, so wait for results only within the original budget.
+    fn drain(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let result = pipe.read_to_end(&mut bytes).map(|_| bytes);
+            let _ = tx.send(result);
+        });
+        rx
+    }
+    let stdout = drain(child.stdout.take().expect("piped stdout"));
+    let stderr = drain(child.stderr.take().expect("piped stderr"));
+    let remaining = || timeout.saturating_sub(start.elapsed());
+    let timed_out = || format!("{binary} timed out after {}s", timeout.as_secs_f64());
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                let stdout = child.stdout.take().map(|mut s| {
-                    let mut buf = String::new();
-                    std::io::Read::read_to_string(&mut s, &mut buf).ok();
-                    buf
-                }).unwrap_or_default();
-                let stderr = child.stderr.take().map(|mut s| {
-                    let mut buf = String::new();
-                    std::io::Read::read_to_string(&mut s, &mut buf).ok();
-                    buf
-                }).unwrap_or_default();
-
-                if status.success() {
-                    return Ok(stdout.trim().to_string());
-                } else {
-                    let stderr = stderr.trim().to_string();
-                    let stdout = stdout.trim().to_string();
-                    let detail = if stderr.is_empty() { stdout } else { stderr };
-                    return Err(if detail.is_empty() {
-                        format!("{binary} exited with status {status}")
-                    } else {
-                        detail
-                    });
-                }
+            Ok(Some(status)) => break status,
+            Ok(None) if !remaining().is_zero() => {
+                thread::sleep(remaining().min(Duration::from_millis(50)));
             }
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("{binary} timed out after {}s", timeout.as_secs()));
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
-            Err(error) => {
-                return Err(format!("Failed to wait for {binary}: {error}"));
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(match result {
+                    Err(error) => format!("Failed to wait for {binary}: {error}"),
+                    _ => timed_out(),
+                });
             }
         }
+    };
+
+    let receive = |name: &str, rx: mpsc::Receiver<std::io::Result<Vec<u8>>>| {
+        let bytes = rx.recv_timeout(remaining()).map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => {
+                format!("{} (child exited, {name} pipe still open)", timed_out())
+            }
+            mpsc::RecvTimeoutError::Disconnected => format!("{binary} {name} reader stopped"),
+        })?.map_err(|error| format!("Failed to read {binary} {name}: {error}"))?;
+        Ok::<_, String>(String::from_utf8_lossy(&bytes).trim().to_owned())
+    };
+    let stdout = receive("stdout", stdout)?;
+    let stderr = receive("stderr", stderr)?;
+    if status.success() {
+        Ok(stdout)
+    } else if !stderr.is_empty() {
+        Err(stderr)
+    } else if !stdout.is_empty() {
+        Err(stdout)
+    } else {
+        Err(format!("{binary} exited with status {status}"))
     }
 }
 
@@ -1076,9 +1088,59 @@ fn parse_numeric_value(haystack: &str, key: &str) -> Option<u64> {
         })
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn session_or_default(
+    result: Result<SessionSnapshot, String>,
+    previous: &Mutex<Option<String>>,
+    warn: impl FnOnce(&str),
+) -> SessionSnapshot {
+    let mut last = previous.lock().unwrap_or_else(|error| error.into_inner());
+    match result {
+        Ok(session) => {
+            *last = None;
+            session
+        }
+        Err(reason) => {
+            if last.as_ref() != Some(&reason) {
+                warn(&reason);
+                *last = Some(reason);
+            }
+            SessionSnapshot::default()
+        }
+    }
+}
+
+#[test]
+fn session_warnings_follow_failure_changes() {
+    let previous = Mutex::new(None);
+    let mut warnings = Vec::new();
+    let console = || probe_session("Finder", |_| Err("ioreg failed".into()));
+    let idle = || probe_session("Finder", |args| match args[0] {
+        "-n" => Ok(String::new()),
+        _ => Err("ioreg failed".into()),
+    });
+    for result in [console(), console(), idle(), idle(), Ok(SessionSnapshot::default()), idle()] {
+        session_or_default(result, &previous, |reason| warnings.push(reason.to_owned()));
+    }
+    assert_eq!(warnings, [
+        "console state: ioreg failed",
+        "idle time: ioreg failed",
+        "idle time: ioreg failed",
+    ]);
+}
+
 fn session_snapshot(app_name: &str) -> Result<SessionSnapshot, String> {
-    let console_output = run_command("ioreg", &["-n", "Root", "-d1"])?;
-    let idle_output = run_command("ioreg", &["-c", "IOHIDSystem"])?;
+    probe_session(app_name, |args| run_command("ioreg", args))
+}
+
+fn probe_session(
+    app_name: &str,
+    ioreg: impl Fn(&[&str]) -> Result<String, String>,
+) -> Result<SessionSnapshot, String> {
+    let console_output = ioreg(&["-n", "Root", "-d1"])
+        .map_err(|error| format!("console state: {error}"))?;
+    let idle_output = ioreg(&["-c", "IOHIDSystem"])
+        .map_err(|error| format!("idle time: {error}"))?;
 
     let on_console = parse_bool_marker(&console_output, "kCGSSessionOnConsoleKey");
     let login_done = parse_bool_marker(&console_output, "kCGSessionLoginDoneKey");
@@ -1473,6 +1535,7 @@ fn cleanup_native_desktop_storage(
 // 返回 Err 走调用方既有降级（IPC 报不支持 / 采集循环跳过），与本文件截图函数同风格
 #[cfg(not(target_os = "macos"))]
 fn capture_frontmost_context_snapshot(
+    _app: &AppHandle,
     _include_document_path: bool,
 ) -> Result<FrontmostContextSnapshot, String> {
     Err("Desktop activity capture is only implemented on macOS.".to_string())
@@ -1480,6 +1543,7 @@ fn capture_frontmost_context_snapshot(
 
 #[cfg(target_os = "macos")]
 fn capture_frontmost_context_snapshot(
+    app: &AppHandle,
     include_document_path: bool,
 ) -> Result<FrontmostContextSnapshot, String> {
     let (app_name, bundle_id, window_title) = frontmost_app_triplet()?;
@@ -1492,7 +1556,10 @@ fn capture_frontmost_context_snapshot(
     } else {
         None
     };
-    let session = session_snapshot(&app_name).unwrap_or_default();
+    static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
+    let session = session_or_default(session_snapshot(&app_name), &LAST_FAILURE, |reason| {
+        crate::log_shell_line(app, "warn", "desktop-session-probe-failed", reason);
+    });
     let power = power_snapshot().unwrap_or_default();
 
     Ok(FrontmostContextSnapshot {
@@ -1965,8 +2032,8 @@ pub async fn desktop_get_permission_status() -> Result<NativePermissionSnapshot,
 }
 
 #[tauri::command]
-pub async fn desktop_get_frontmost_context() -> Result<FrontmostContextSnapshot, String> {
-    capture_frontmost_context_snapshot(false)
+pub async fn desktop_get_frontmost_context(app: AppHandle) -> Result<FrontmostContextSnapshot, String> {
+    capture_frontmost_context_snapshot(&app, false)
 }
 
 #[tauri::command]
@@ -2096,7 +2163,7 @@ pub fn desktop_start_collector(
                 }
             }
 
-            let snapshot = match capture_frontmost_context_snapshot(true) {
+            let snapshot = match capture_frontmost_context_snapshot(&app, true) {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
                     if let Ok(mut shared) = shared.lock() {
@@ -3503,5 +3570,73 @@ mod collector_screenshot_tests {
         assert_eq!(backoff.record_failure(0), Some(10));
         backoff.record_success();
         assert_eq!(backoff.record_failure(20_000), Some(10));
+    }
+}
+#[cfg(all(test, unix))]
+mod command_tests {
+    use super::*;
+    use std::time::Instant;
+
+    const LIMIT: Duration = Duration::from_secs(2);
+    const SHORT: Duration = Duration::from_millis(300);
+
+    #[test]
+    fn large_stdout() {
+        let start = Instant::now();
+        let output =
+            run_command_with_timeout("sh", &["-c", "head -c 262144 /dev/zero"], LIMIT).unwrap();
+        assert_eq!(output.len(), 262144);
+        assert!(start.elapsed() < LIMIT / 2);
+    }
+
+    #[test]
+    fn large_stderr() {
+        let start = Instant::now();
+        let error =
+            run_command_with_timeout("sh", &["-c", "head -c 262144 /dev/zero >&2; exit 1"], LIMIT)
+                .unwrap_err();
+        assert_eq!(
+            error.len(),
+            262144,
+            "stderr prefix: {:?}",
+            error.chars().take(64).collect::<String>()
+        );
+        assert!(error.bytes().all(|byte| byte == 0));
+        assert!(start.elapsed() < LIMIT / 2);
+    }
+
+    #[test]
+    fn lossy_output_and_error_priority() {
+        let run = |script| run_command_with_timeout("sh", &["-c", script], LIMIT);
+        assert_eq!(run("printf ' a\\377 '").unwrap(), "a�");
+        assert_eq!(
+            run("echo out; printf ' err\\377 ' >&2; exit 1").unwrap_err(),
+            "err�"
+        );
+        assert_eq!(run("echo out; exit 1").unwrap_err(), "out");
+        assert!(run("exit 1").unwrap_err().contains("exited with status"));
+    }
+
+    fn bounded_error(script: &str) -> String {
+        let start = Instant::now();
+        let error = run_command_with_timeout("sh", &["-c", script], SHORT).unwrap_err();
+        assert!(start.elapsed() < SHORT + Duration::from_millis(400));
+        assert!(error.contains("timed out after"), "{error}");
+        error
+    }
+
+    #[test]
+    fn sleeping_child() {
+        bounded_error("exec sleep 2");
+    }
+
+    #[test]
+    fn exited_child_open_pipe() {
+        assert!(bounded_error("sleep 2 & exit 0").contains("pipe still open"));
+    }
+
+    #[test]
+    fn killed_child_open_pipe() {
+        assert!(!bounded_error("sleep 2 & exec sleep 2").contains("child exited"));
     }
 }

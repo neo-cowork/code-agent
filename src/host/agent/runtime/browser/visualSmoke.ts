@@ -34,7 +34,8 @@ function interactionBudget(steps: BrowserInteractionStep[]): number {
       action?.type === 'click-selector'].filter(Boolean).length;
     const timeout = Math.max(0, expect?.timeoutMs ?? limits.interactionExpect);
     const pause = action?.type === 'wait' && Number.isFinite(action.ms) ? Math.max(0, action.ms) : 0;
-    return total + runs * (waits * timeout + pause + limits.interactionSettle);
+    const paint = (expect?.nonblankCanvasMin ?? 0) > 0 ? limits.canvasPaint : 0;
+    return total + runs * (waits * timeout + pause + paint + limits.interactionSettle);
   }, 0);
 }
 

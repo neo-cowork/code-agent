@@ -1,4 +1,8 @@
-import type { AgentEvent, Message, SessionStatus } from '@shared/contract';
+import { teamCheckGap, teamUndeliveredTitle } from '@shared/i18n/teamCheck';
+import { selectPostTeamAssistantSummary } from './teamLeadSummary';
+import { archiveReadable, emitRendererAgentEvent, emitTeamPublication, publishTeamMessage } from './teamMessagePublication';
+import type { Message, SessionStatus } from '@shared/contract';
+import { TEAM_BRIEF_UNSAVED, TEAM_CHECK_GRAPH_INVALID, TEAM_NOTICE_ARCHIVED, TEAM_NOTICE_UNSAVED } from '@shared/constants/teamCheck';
 import { TEAM_RECIPES } from '@shared/constants/teamRecipeCatalog';
 import { SERVICE_TIMEOUTS } from '@shared/constants/timeouts';
 import {
@@ -22,7 +26,6 @@ import { launchAgentTeam } from '../../agent/multiagentTools/spawnAgent';
 import type { SubagentExecutionContext } from '../../agent/subagentExecutorTypes';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { broadcastToRenderer } from '../../platform';
-import { envelopeRendererAgentEvent } from '../../protocol/rendererAgentStreamCursor';
 import { getSessionStateManager } from '../../session/sessionStateManager';
 import { getToolResolver } from '../../tools/dispatch/toolResolver';
 import {
@@ -163,7 +166,6 @@ async function writeVisibleTopicRow(input: ValidatedTeamRecipeLaunch): Promise<s
   return userMessage.id;
 }
 
-const TEAM_SPAWN_TOOL_NAMES = new Set(['spawn_agent', 'AgentSpawn']);
 const PARALLEL_MEMBER_BLOCK_RE = /^\[([^\]]+)\]\s+(\w+)(?:\s+in\s+[^\n]*)?(?:\n([\s\S]*))?$/;
 const STACK_FRAME_LINE_RE = /^\s*at\s+\S.*$/gm;
 const INTERNAL_TOOL_NAME_RE = /\b(?:spawn_agent|AgentSpawn)\b/g;
@@ -204,10 +206,6 @@ function hasFollowUpUserMessage(messages: Message[], topicMessageId: string): bo
   const topicIndex = messages.findIndex((message) => message.id === topicMessageId);
   if (topicIndex < 0) return false;
   return messages.slice(topicIndex + 1).some((message) => message.role === 'user' && !message.isMeta);
-}
-
-function emitRendererAgentEvent(sessionId: string, event: AgentEvent): void {
-  broadcastToRenderer(IPC_CHANNELS.AGENT_EVENT, envelopeRendererAgentEvent(sessionId, event));
 }
 
 async function persistSessionStatus(
@@ -319,37 +317,15 @@ async function persistTerminalSessionStatusIfUnclaimed(
   return true;
 }
 
-async function persistTeamAssistantMessage(
-  sessionId: string,
-  content: string,
-): Promise<Message> {
-  const messageId = generateMessageId();
-  const timestamp = Date.now();
-  const assistantMessage: Message = {
-    id: messageId,
-    role: 'assistant',
-    content,
-    timestamp,
-    metadata: { correlation: { turnId: messageId } },
-  };
-  await getSessionManager().addMessageToSession(sessionId, assistantMessage);
-  return assistantMessage;
-}
-
-function emitTeamAssistantMessage(sessionId: string, assistantMessage: Message): void {
-  emitRendererAgentEvent(sessionId, { type: 'turn_start', data: { turnId: assistantMessage.id, iteration: 1 } });
-  emitRendererAgentEvent(sessionId, { type: 'message', data: assistantMessage });
-}
-
-/** Synchronously emit assistant bubble + idle + SESSION_UPDATED + agent_complete after durable/DB settlement. */
+/** Synchronously emit assistant bubble (or the failure card that replaces it) + idle + SESSION_UPDATED + agent_complete after durable/DB settlement. */
 function emitTerminalSettlement(input: {
   sessionId: string;
   status: SessionStatus;
   settledAt: number;
   statusPersisted: boolean;
-  assistantMessage?: Message;
+  publication: Awaited<ReturnType<typeof publishTeamMessage>>;
 }): void {
-  if (input.assistantMessage) emitTeamAssistantMessage(input.sessionId, input.assistantMessage);
+  emitTeamPublication(input.sessionId, input.publication);
   getSessionStateManager().updateStatus(input.sessionId, 'idle');
   if (input.statusPersisted) broadcastSessionStatus(input.sessionId, input.status, input.settledAt);
   emitRendererAgentEvent(input.sessionId, { type: 'agent_complete', data: null });
@@ -362,25 +338,17 @@ async function settleFailedTeamLaunch(
   if (hasActivePrimarySessionRun(sessionId, options)) return;
 
   const content = teamRecipeDeterministicFallback(getHostUiLocale(), 'execution_failed');
-  let assistantMessage: Message | undefined;
-  try {
-    assistantMessage = await persistTeamAssistantMessage(sessionId, content);
-  } catch (publishError) {
-    logger.warn('Failed to publish team launch failure notice', {
-      sessionId,
-      error: publishError instanceof Error ? publishError.message : String(publishError),
-    });
-  }
+  const publication = await publishTeamMessage(sessionId, content);
 
   const settledAt = Date.now();
   const statusPersisted = await persistTerminalSessionStatusIfUnclaimed(sessionId, 'error', settledAt, options);
   if (hasActivePrimarySessionRun(sessionId, options)) return;
 
-  emitTerminalSettlement({ sessionId, status: 'error', settledAt, statusPersisted, assistantMessage });
+  emitTerminalSettlement({ sessionId, status: 'error', settledAt, statusPersisted, publication });
   logger.warn('Failed team launch settled', {
     milestone: 'failed_team_launch_settled',
     sessionId,
-    messageId: assistantMessage?.id,
+    messageId: publication.message?.id,
   });
 }
 
@@ -455,54 +423,6 @@ function formatDeterministicTeamReply(
   };
 }
 
-function selectPostTeamAssistantSummary(
-  messages: Message[],
-  options: {
-    topicMessageId?: string;
-    priorMessageIds: Set<string>;
-    startedAt: number;
-    teamCompletedAt?: number;
-  },
-): string {
-  const topicIndex = options.topicMessageId
-    ? messages.findIndex((message) => message.id === options.topicMessageId)
-    : -1;
-  let candidates = topicIndex >= 0
-    ? messages.slice(topicIndex + 1)
-    : messages.filter((message) => !(message.id && options.priorMessageIds.has(message.id)));
-  const nextUserTurnIndex = candidates.findIndex((message) => message.role === 'user' && !message.isMeta);
-  if (nextUserTurnIndex >= 0) {
-    candidates = candidates.slice(0, nextUserTurnIndex);
-  }
-
-  let lastTeamSpawnIndex = -1;
-  for (let i = 0; i < candidates.length; i += 1) {
-    const toolCalls = candidates[i].toolCalls;
-    if (Array.isArray(toolCalls) && toolCalls.some((tc) => TEAM_SPAWN_TOOL_NAMES.has(tc.name))) {
-      lastTeamSpawnIndex = i;
-    }
-  }
-  if (lastTeamSpawnIndex >= 0) {
-    candidates = candidates.slice(lastTeamSpawnIndex + 1);
-  }
-
-  const assistantMessages = candidates.filter((message) => {
-    if (message.role !== 'assistant' || message.isMeta) return false;
-    if (typeof message.content !== 'string' || !message.content.trim()) return false;
-    if (typeof message.timestamp === 'number') {
-      if (message.timestamp < options.startedAt) return false;
-      if (options.teamCompletedAt !== undefined && message.timestamp < options.teamCompletedAt) {
-        return false;
-      }
-    }
-    return true;
-  });
-
-  return assistantMessages.length > 0
-    ? assistantMessages[assistantMessages.length - 1].content.trim()
-    : '';
-}
-
 /** 原有 durable 团队路径；lead 不可用或验真失败时的唯一降级目标。 */
 async function launchTeamRecipeDeterministic(
   input: ValidatedTeamRecipeLaunch,
@@ -514,6 +434,11 @@ async function launchTeamRecipeDeterministic(
   }
 
   const agents = compileRecipeToAgents(input.recipe, input.topic);
+  const checks = input.recipe.members.some(m => m.checkSource !== undefined)
+    ? input.recipe.members.map(m => m.checkSource) : undefined;
+  if (checks && input.recipe.lead) agents.push({
+    role: input.recipe.lead.roleId, task: input.recipe.lead.briefTemplate.split('{topic}').join(input.topic),
+  });
   const requestedRunId = `team_recipe_${crypto.randomUUID()}`;
   // Durable kernel 是启动后异步配置的（实测冷启后约 13s 才 ready）；必须先拿到父 run 再广播起点
   // user 气泡，避免 startDurable 失败时已把渲染层点亮成 running 却没有终态收口。
@@ -556,9 +481,10 @@ async function launchTeamRecipeDeterministic(
   // （prepareNativeToolCheckpoint 取会话最后一条 user 消息，缺则每个工具调用都抛）。
   // 主理人路径不需要它——已由 launchTeamRecipeViaLead 提前落过。
   // 可见内容只放用户自己的话（topic），不加任何前缀/编排文案。
+  let sourceMessageId: string | undefined;
   if (!options.topicRowWritten) {
     try {
-      await writeVisibleTopicRow(input);
+      sourceMessageId = await writeVisibleTopicRow(input);
     } catch (error) {
       console.warn('[TeamRecipe] 写入组队起点消息失败', error);
       await terminalParent('failed', error instanceof Error ? error.message : String(error));
@@ -569,20 +495,27 @@ async function launchTeamRecipeDeterministic(
   getSessionStateManager().updateStatus(input.sessionId, 'running');
   await persistAndBroadcastSessionStatus(input.sessionId, 'running', runningAt);
 
+  const stop = new AbortController();
+  if (checks) await parentRun.attach({ cancel: () => stop.abort() });
   const context: SubagentExecutionContext = {
     runId: parentRunId,
     sessionId: input.sessionId,
     workspace: input.workspace,
     cwd: input.workspace,
+    ...(checks ? { sourceMessageId } : {}),
     modelConfig: input.session.modelConfig,
     resolver: getToolResolver(),
-    permission: { request: async () => true },
+    permission: { request: async () => !checks },
     events: { emit: () => undefined },
-    abortSignal: new AbortController().signal,
+    abortSignal: stop.signal,
     currentToolCallId: `${parentRunId}-team-recipe`,
   };
 
   const title = `${input.recipe.name}·${input.topic}`.slice(0, 120);
+  const archiveEntry = {
+    projectId: input.session.projectId ?? null, title,
+    sourceSessionId: input.sessionId, sourceRoleId: input.recipe.lead?.roleId,
+  };
 
   const settleDeterministic = async (
     result: MultiagentExecutionResult | null,
@@ -591,7 +524,8 @@ async function launchTeamRecipeDeterministic(
     if (result && !result.success) {
       console.warn('[TeamRecipe] 团队未成功启动/完成', result.error);
     }
-    if (result) {
+    if (checks && stop.signal.aborted) result = { ...result, success: false, error: 'stopped' };
+    if (!checks && result) {
       archiveTeamResult(result, {
         projectId: input.session.projectId ?? null,
         title,
@@ -599,22 +533,27 @@ async function launchTeamRecipeDeterministic(
       });
     }
 
-    const reply = formatDeterministicTeamReply(result, getHostUiLocale());
-    let assistantMessage: Message | undefined;
-    try {
-      assistantMessage = await persistTeamAssistantMessage(input.sessionId, reply.content);
-    } catch (publishError) {
-      logger.warn('Failed to publish deterministic team summary message', {
-        sessionId: input.sessionId,
-        parentRunId,
-        error: publishError instanceof Error ? publishError.message : String(publishError),
-      });
-    }
+    const drafts = (result?.metadata?.drafts as string[] | undefined) ?? [];
+    const reply = checks ? {
+      content: result?.success && result.output ? result.output : teamCheckGap(getHostUiLocale(), result?.error,
+        (result?.metadata?.outstanding as string[] | undefined) ?? checks.filter((s): s is string => !!s),
+        drafts),
+      hasMemberOutput: !!result?.success || drafts.length > 0,
+    } : formatDeterministicTeamReply(result, getHostUiLocale());
+    const publication = await publishTeamMessage(input.sessionId, reply.content, () => {
+      if (checks && result?.success) return TEAM_BRIEF_UNSAVED;
+      // The conversation cannot hold the work so far, so keep it where the user can still open it.
+      return reply.hasMemberOutput && archiveReadable({
+        ...archiveEntry, title: teamUndeliveredTitle(getHostUiLocale(), title), text: reply.content,
+      }) ? TEAM_NOTICE_ARCHIVED : TEAM_NOTICE_UNSAVED;
+    });
 
-    const durableStatus: 'completed' | 'failed' = result?.success ? 'completed' : 'failed';
-    const sessionStatus: SessionStatus = result?.success ? 'completed' : 'error';
+    // A result the user cannot see in this conversation is not a completed delivery.
+    const delivered = !!result?.success && !publication.unsaved;
+    const durableStatus: 'completed' | 'failed' = delivered ? 'completed' : 'failed';
+    const sessionStatus: SessionStatus = delivered ? 'completed' : 'error';
     const terminalReason = result
-      ? result.error
+      ? result.error ?? publication.unsaved
       : (error instanceof Error ? error.message : String(error));
     // Release parentRunId BEFORE calling updateSession (which broadcasts SESSION_UPDATED
     // via SessionManager.notifySessionUpdated) or emitting assistant message / agent_complete,
@@ -634,7 +573,7 @@ async function launchTeamRecipeDeterministic(
         status: sessionStatus,
         settledAt,
         statusPersisted,
-        assistantMessage,
+        publication,
       });
     }
 
@@ -646,19 +585,21 @@ async function launchTeamRecipeDeterministic(
       durableStatus,
       sessionStatus,
       hasMemberOutput: reply.hasMemberOutput,
-      messageId: assistantMessage?.id,
+      messageId: publication.message?.id,
       supersededByNewRun,
     });
   };
 
-  void launchAgentTeam(agents, context)
-    .then(async (result) => {
-      await settleDeterministic(result);
-    })
-    .catch(async (error) => {
+  const run = checks ? launchAgentTeam(agents, context, {
+    sources: checks,
+    openBrief(text) {
+      return !stop.signal.aborted && archiveReadable({ ...archiveEntry, text });
+    },
+  }) : launchAgentTeam(agents, context);
+  void run.then(result => settleDeterministic(result), async (error) => {
       console.warn('[TeamRecipe] 团队运行失败', error);
       await settleDeterministic(null, error);
-    });
+    }).catch(error => logger.error('Team settlement failed', { error: String(error) }));
 
   return { ok: true, runId: parentRunId };
 }
@@ -715,6 +656,14 @@ async function degradeToDeterministic(
 async function launchTeamRecipeViaLead(input: ValidatedTeamRecipeLaunch): Promise<void> {
   const lead = input.recipe.lead;
   if (!lead) return;
+
+  // The checked lead is the last dependency-gated member. Never stream a free-form
+  // conclusion to the conversation before the host has reopened the exact file.
+  if (input.recipe.members.some(m => m.checkSource !== undefined)) {
+    const launch = await launchTeamRecipeDeterministic(input);
+    if (!launch.ok) await settleFailedTeamLaunch(input.sessionId);
+    return;
+  }
 
   const { getTaskManager } = await import('../../task');
   const taskManager = getTaskManager();
@@ -826,31 +775,19 @@ async function launchTeamRecipeViaLead(input: ValidatedTeamRecipeLaunch): Promis
   if (!finalOutput) {
     // 成员已真跑过，重跑要再付一整个团队的钱 —— 落一条人话说明并收口会话态，不重跑团队。
     console.warn('[TeamRecipe] 主理人无可归档定稿；成员已跑过故不重跑团队，本次无定稿入库');
-    let fallbackMessage: Message | undefined;
     const supersededBeforeFallback = followUpStarted
       || hasActivePrimarySessionRun(input.sessionId, { taskManager });
-    if (!supersededBeforeFallback) {
-      try {
-        fallbackMessage = await persistTeamAssistantMessage(
-          input.sessionId,
-          teamRecipeLeadEmptySummaryFallback(getHostUiLocale()),
-        );
-      } catch (publishError) {
-        logger.warn('Failed to publish lead empty-summary fallback message', {
-          sessionId: input.sessionId,
-          recipeId: input.recipe.id,
-          error: publishError instanceof Error ? publishError.message : String(publishError),
-        });
-      }
-    }
+    const fallback = supersededBeforeFallback ? undefined
+      : await publishTeamMessage(input.sessionId, teamRecipeLeadEmptySummaryFallback(getHostUiLocale()));
 
     let supersededByNewRun = supersededBeforeFallback
       || hasActivePrimarySessionRun(input.sessionId, { taskManager });
-    if (!supersededByNewRun) {
+    if (!supersededByNewRun && fallback) {
+      const status: SessionStatus = fallback.unsaved ? 'error' : 'completed';
       const settledAt = Date.now();
       const statusPersisted = await persistTerminalSessionStatusIfUnclaimed(
         input.sessionId,
-        'completed',
+        status,
         settledAt,
         { taskManager },
       );
@@ -858,10 +795,10 @@ async function launchTeamRecipeViaLead(input: ValidatedTeamRecipeLaunch): Promis
       if (!supersededByNewRun) {
         emitTerminalSettlement({
           sessionId: input.sessionId,
-          status: 'completed',
+          status,
           settledAt,
           statusPersisted,
-          assistantMessage: fallbackMessage,
+          publication: fallback,
         });
       }
     }
@@ -870,7 +807,7 @@ async function launchTeamRecipeViaLead(input: ValidatedTeamRecipeLaunch): Promis
       sessionId: input.sessionId,
       recipeId: input.recipe.id,
       leadRoleId: lead.roleId,
-      messageId: fallbackMessage?.id,
+      messageId: fallback?.message?.id,
       supersededByNewRun,
     });
     return;
@@ -949,6 +886,8 @@ export async function launchTeamRecipe(args: TeamRecipeLaunchInput): Promise<Lau
   if (!baseRecipe) return { ok: false, error: '配方不存在' };
 
   const recipe = applyExcludedMembers(baseRecipe, args.excludeMemberKeys);
+  if (baseRecipe.members.some(m => m.checkSource !== undefined)
+    && (!recipe.lead || recipe.members.length !== baseRecipe.members.length)) return { ok: false, error: TEAM_CHECK_GRAPH_INVALID };
   if (!recipe.members.length) return { ok: false, error: '待命成员已全部移除，团队无人可起' };
 
   // 启动期沿用「全部可解析 agent」这一既有口径，不收窄为持久化角色：
