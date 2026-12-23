@@ -11,6 +11,7 @@
  * 计数器由 RunFinalizer 在 run 结束时重置，临界区与 CU 锁一致（一次 run）。
  */
 
+import { resetCuaPointClickPreflight } from './cuaPointClickPreflight';
 import { CUA_READONLY_TOOLS } from './cuaSessionLock';
 
 /** 默认预算：一次 run 最多 25 次操控动作（对齐旧 guiAgent 的 max_steps） */
@@ -47,4 +48,5 @@ export function gateCuaBudget(toolName: string, sessionId: string): string | nul
 /** run 结束时由 RunFinalizer 调用，与 CU 锁释放同一时机。 */
 export function resetCuaBudget(sessionId: string): void {
   counters.delete(sessionId);
+  resetCuaPointClickPreflight(sessionId);
 }

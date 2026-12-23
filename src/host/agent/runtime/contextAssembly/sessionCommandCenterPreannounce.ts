@@ -23,70 +23,40 @@ const TURN_SCAFFOLD_TAG_PATTERN = /<\/?[a-z][\w-]*>/i;
 
 const PREANNOUNCE_TITLE_CODE_POINTS = 30;
 
-// Tool/shell words, snake_case identifiers, backtick spans and `$ ` prompt lines in the
-// user's words would leak internal names into the quoted title (FB-3029) — generic copy instead.
-const TOOL_OR_SHELL_WORD_PATTERN = /\b(?:bash|zsh|shell|terminal|osascript|applescript|powershell|curl|sudo)\b/i;
-// Bare utilities can appear without a path, flag, or even whitespace next to Chinese prose.
-const BARE_COMMAND_WORD_PATTERN = /\b(?:dd|ls|rm|pwd|cd|cp|mv|mkdir|rmdir|chmod|chown|grep|sed|awk)\b/i;
-const EXPLICIT_COMMAND_PATTERN = /(?:\b(?:run|execute|invoke)\s+(?:(?:the|this)\s+)?command\b|(?:运行|执行|调用)\s*(?:这条\s*)?(?:命令|指令))\s*(?:[:：]\s*)?[a-z]/i;
-// Any command, by shape rather than by name: a lowercase ASCII word followed by another
-// ASCII word, flag or path (`npm test`, `git status`, `python main.py`). Capitalized and
-// mixed-case names (`Apple Notes`, `iPhone 16`) never start one.
-const COMMAND_WORD_PAIR_PATTERN = /(?<![\w.-])[a-z][a-z0-9_-]*[ \t]+[\w./~@$"'-]/;
+// Only wording with CJK text and no Latin letter, full-width forms included, may be quoted.
+// A command and a product name have the same shape (`Make Lint`, `Apple Notes`), so no
+// spelling rule or name list can tell which one the user typed (FB-3029, FB-3688).
 const CJK_TEXT_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-// A lowercase word right after a run verb is the command itself (`执行 mycli`, `跑一下 pytest`, `run tests`).
-const RUN_VERB_COMMAND_PATTERN = /(?:(?:执行|运行|跑|调用)\p{Script=Han}{0,2}|\b(?:[Rr]un|[Ee]xecute|[Ii]nvoke)[ \t])[ \t]*[a-z][a-z0-9_-]*(?![\w-])/u;
-const SNAKE_CASE_IDENTIFIER_PATTERN = /\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b/;
+const LATIN_LETTER_PATTERN = /\p{Script=Latin}/u;
+// Command syntax that needs no letters: backtick spans, `$ ` prompt lines, paths, pipes,
+// chaining, redirects, home and assignments. Checked on the full request, not on a cut.
 const BACKTICK_SPAN_PATTERN = /`[^`]*`/;
 const SHELL_PROMPT_LINE_PATTERN = /^[ \t]*\$ /m;
-// A path or argument still has a word boundary before the title budget, so quoting any
-// prefix would publish the fragment (FB-3688). Checked on the full request, not the cut.
 const PATH_TOKEN_PATTERN = /(?:^|\s)~?[^\s]*[\\/][^\s]*/;
-const ARGUMENT_FLAG_PATTERN = /(?<![\w-])--?[A-Za-z]/;
-// Pipes, chaining, redirects, home and assignments, even when glued to Chinese text.
 const SHELL_OPERATOR_PATTERN = /[|>~=]|&&/;
-// A dotted file or host name with a letter-led extension (`main.py`, `notes.md`, `example.com`).
-const FILE_NAME_PATTERN = /[\w-]\.[A-Za-z]/;
 
-function looksLikeCommandInvocation(request: string): boolean {
-  return RUN_VERB_COMMAND_PATTERN.test(request) || COMMAND_WORD_PAIR_PATTERN.test(request);
-}
-
-function looksLikeToolOrCommandText(request: string): boolean {
-  return TOOL_OR_SHELL_WORD_PATTERN.test(request)
-    || BARE_COMMAND_WORD_PATTERN.test(request)
-    || EXPLICIT_COMMAND_PATTERN.test(request)
-    || looksLikeCommandInvocation(request)
-    || SNAKE_CASE_IDENTIFIER_PATTERN.test(request)
-    || BACKTICK_SPAN_PATTERN.test(request)
-    || SHELL_PROMPT_LINE_PATTERN.test(request);
-}
-
-function looksLikePathOrArgument(request: string): boolean {
-  return PATH_TOKEN_PATTERN.test(request)
-    || ARGUMENT_FLAG_PATTERN.test(request)
-    || SHELL_OPERATOR_PATTERN.test(request)
-    || FILE_NAME_PATTERN.test(request);
+function hasLetterFreeCommandSyntax(request: string): boolean {
+  return BACKTICK_SPAN_PATTERN.test(request)
+    || SHELL_PROMPT_LINE_PATTERN.test(request)
+    || PATH_TOKEN_PATTERN.test(request)
+    || SHELL_OPERATOR_PATTERN.test(request);
 }
 
 function preannounceTitle(userMessage: string): string | undefined {
   const unwrappedOnce = extractUserRequest(userMessage);
+  // Checked before recovery stripping, which can drop a leftover block and hide the tag.
   if (TURN_SCAFFOLD_TAG_PATTERN.test(unwrappedOnce)) {
     return undefined;
   }
   const request = stripTelemetryRecoveryNoticeOrResidue(unwrappedOnce);
-  const normalized = request.replace(/\s+/g, ' ').trim();
   if (
-    !normalized
-    || TURN_SCAFFOLD_TAG_PATTERN.test(normalized)
-    // Without CJK text, prose and a same-named executable with its arguments read the
-    // same (`make test data`, `compare digits`), so such a request is never quoted.
-    || !CJK_TEXT_PATTERN.test(request)
-    || looksLikeToolOrCommandText(request)
-    || looksLikePathOrArgument(request)
+    !CJK_TEXT_PATTERN.test(request)
+    || LATIN_LETTER_PATTERN.test(request)
+    || hasLetterFreeCommandSyntax(request)
   ) {
     return undefined;
   }
+  const normalized = request.replace(/\s+/g, ' ').trim();
   // Quote only a complete title. A cut word or path would still show up inside the quotes.
   if (Array.from(normalized).length > PREANNOUNCE_TITLE_CODE_POINTS) return undefined;
   return normalized;

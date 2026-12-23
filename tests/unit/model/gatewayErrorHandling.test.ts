@@ -8,6 +8,7 @@
 // ============================================================================
 
 import { describe, expect, it } from 'vitest';
+import { isPostDenialReceiptError } from '../../../src/host/model/postDenialReceiptError';
 import { isTransientError } from '../../../src/host/model/providers/retryStrategy';
 import {
   classifyModelErrorMessage,
@@ -65,5 +66,31 @@ describe('网关类错误给人话而不是甩英文', () => {
 
   it('无法归类的错误仍原样透传（不许假装认识）', () => {
     expect(summarizeModelErrorForUser('some brand new failure')).toBe('some brand new failure');
+  });
+});
+
+describe('first output timeout copy', () => {
+  it.each(['zh', 'en'] as const)('keeps transport details out of both %s surfaces', locale => {
+    const raw = 'first-byte timeout';
+    const desktop = summarizeModelErrorForUser(raw, undefined, locale, 'desktop', true);
+    const cli = summarizeModelErrorForUser(raw, undefined, locale, 'cli', true);
+    expect(desktop).toContain(locale === 'zh' ? '两次' : 'twice');
+    expect(desktop).toContain(locale === 'zh' ? '右下角' : 'bottom right');
+    expect(desktop).toContain(locale === 'zh' ? '“/ 继续”' : '“/ continue”');
+    expect(summarizeModelErrorForUser(raw, undefined, locale)).toBe(raw);
+    expect(classifyModelErrorMessage(raw)).toBeNull();
+    expect(cli).toContain('/model');
+    expect(cli).toContain(locale === 'zh' ? '“继续”' : '“continue”');
+    expect(cli).not.toMatch(/右下角|bottom right/);
+    expect(desktop).not.toContain('/model');
+    expect(summarizeModelErrorForUser(cli, undefined, locale, 'desktop')).toBe(desktop);
+    expect(summarizeModelErrorForUser(desktop, undefined, locale, 'cli')).toBe(cli);
+    expect(cli + desktop).not.toContain(raw);
+    for (const message of [raw, desktop, cli]) {
+      expect(isPostDenialReceiptError({ message })).toBe(true);
+      expect(isPostDenialReceiptError({ message, hasFailureMarker: true })).toBe(false);
+    }
+    expect(summarizeModelErrorForUser(raw, undefined, locale)).not.toMatch(/两次|twice/);
+    expect(classifyModelErrorMessage('stream inactivity timeout')).toBeNull();
   });
 });

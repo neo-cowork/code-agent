@@ -418,35 +418,33 @@ function sanitizedConversationSnapshot(
   };
 }
 
-const BROWSER_OCCUPANCY_STATES: ReadonlySet<SurfaceSessionViewV1['state']> = new Set([
+const OCCUPANCY_STATES: ReadonlySet<SurfaceSessionViewV1['state']> = new Set([
   'preparing',
   'running',
   'stopping',
 ]);
 
-function isBrowserOccupancy(projection: SurfaceSessionProjectionV1): boolean {
-  return projection.session.surface === 'browser'
-    && BROWSER_OCCUPANCY_STATES.has(projection.session.state);
+function isOccupancy(projection: SurfaceSessionProjectionV1): boolean {
+  return OCCUPANCY_STATES.has(projection.session.state);
 }
 
-function terminalBrowserState(
+function terminalState(
   projection: SurfaceSessionProjectionV1,
 ): 'completed' | 'failed' | null {
-  if (projection.session.surface !== 'browser') return null;
   if (projection.session.state === 'failed') return 'failed';
   if (projection.session.state === 'completed') return 'completed';
   return null;
 }
 
 /** A stored mid-run snapshot must not outrank a terminal record of the same session. */
-function preferTerminalBrowserSession(
+function preferTerminalSession(
   authoritative: SurfaceSessionProjectionV1,
   secondary: SurfaceSessionProjectionV1,
 ): SurfaceSessionViewV1 {
-  if (authoritative.source === 'live' || !isBrowserOccupancy(authoritative)) {
+  if (authoritative.source === 'live' || !isOccupancy(authoritative)) {
     return authoritative.session;
   }
-  const terminal = terminalBrowserState(secondary);
+  const terminal = terminalState(secondary);
   if (!terminal) return authoritative.session;
   return { ...authoritative.session, state: terminal };
 }
@@ -465,15 +463,16 @@ function terminalStateFromEvents(
 }
 
 /**
- * After the owning run is gone, a browser snapshot left at preparing/running/stopping
- * is not occupancy. Live sessions are untouched so an in-process run still reads as working.
+ * After the owning run is gone, a snapshot left at preparing/running/stopping is not occupancy.
+ * Neither is the record of one finished tool call (`list_roots`, say), which nothing ever ends.
+ * Live sessions are untouched so an in-process run still reads as working.
  */
-function settleEndedBrowserOccupancy(
+function settleEndedOccupancy(
   projection: SurfaceSessionProjectionV1,
   liveSessionIds: ReadonlySet<string>,
 ): SurfaceSessionProjectionV1 {
   if (projection.source === 'live' || liveSessionIds.has(projection.session.sessionId)) return projection;
-  if (!isBrowserOccupancy(projection)) return projection;
+  if (!isOccupancy(projection)) return projection;
   const state = terminalStateFromEvents(projection.events) ?? 'completed';
   if (state === projection.session.state) return projection;
   return {
@@ -500,7 +499,7 @@ function mergeProjection(
     [...outputsFromEvents(events), ...secondary.outputs, ...authoritative.outputs],
     (item) => item.ref,
   );
-  const session = preferTerminalBrowserSession(authoritative, secondary);
+  const session = preferTerminalSession(authoritative, secondary);
   return {
     ...structuredClone(authoritative),
     session,
@@ -618,7 +617,9 @@ function mergeConversationSnapshot(input: {
   input.persisted?.sessions.forEach(add);
   input.messageProjections?.forEach(add);
   input.live?.sessions.forEach(add);
+  const liveSessionIds = new Set((input.live?.sessions ?? []).map((projection) => projection.session.sessionId));
   const sessions = Array.from(projections.values())
+    .map((projection) => settleEndedOccupancy(projection, liveSessionIds))
     .sort((left, right) => left.session.startedAt - right.session.startedAt);
   return {
     version: 1,
@@ -695,7 +696,6 @@ export class SurfaceConversationProjectionService {
       this.runtime.snapshotConversation(conversationId),
       conversationId,
     );
-    const liveSessionIds = new Set((live?.sessions ?? []).map((projection) => projection.session.sessionId));
     const snapshot = mergeConversationSnapshot({
       conversationId,
       persisted,
@@ -707,13 +707,12 @@ export class SurfaceConversationProjectionService {
     return {
       ...snapshot,
       sessions: snapshot.sessions.map((projection) => {
-        const settled = settleEndedBrowserOccupancy(projection, liveSessionIds);
         const pending = this.continuations.peek(
-          settled.session.conversationId,
-          settled.session.agentId,
+          projection.session.conversationId,
+          projection.session.agentId,
         );
-        if (pending?.parentSessionId !== settled.session.sessionId) return settled;
-        return { ...settled, availableControls: [] };
+        if (pending?.parentSessionId !== projection.session.sessionId) return projection;
+        return { ...projection, availableControls: [] };
       }),
     };
   }

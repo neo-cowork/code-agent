@@ -12,13 +12,19 @@ export async function runSubagentExecutionWithTrace(
   run: () => Promise<SubagentResult>,
 ): Promise<SubagentResult> {
   const { config, context } = request;
-  const runWithOwnership = () => withFileOwnership({
+  // Ownership must use the same identity as the child's tool calls. Without
+  // executionAgentId / spawnGuardId the child runs under the parent's identity
+  // (e.g. a forked skill); releasing that actor here would free the live parent's
+  // files, so its claims stay run-scoped and are released when the parent run ends.
+  const ownershipAgentId = context.executionAgentId || context.spawnGuardId;
+  const runLifecycle = () => withPersistedSubagentLifecycle(request, run);
+  const runWithOwnership = () => (ownershipAgentId ? withFileOwnership({
     sessionId: context.sessionId,
-    agentId: context.agentId,
+    agentId: ownershipAgentId,
     swarmRunScope: context.swarmRunScope,
     workingDirectory: context.cwd,
     ownedPaths: context.ownedPaths,
-  }, () => withPersistedSubagentLifecycle(request, run));
+  }, runLifecycle) : runLifecycle());
   const parentTraceContext = context.traceContext;
   if (!parentTraceContext) return runWithOwnership();
 

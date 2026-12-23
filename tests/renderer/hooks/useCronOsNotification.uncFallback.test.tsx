@@ -309,4 +309,23 @@ describe('ordinary chat notifications', () => {
     expect(invoke.mock.calls.some(([name]) => name === 'post_system_notification')).toBe(false);
     useTaskNoticeStore.getState().dismiss();
   });
+
+  it('suppresses completed chatNotice banner and TaskNotice while the session has a running background task', async () => {
+    const { useTaskNoticeStore } = await import('../../../src/renderer/stores/taskNoticeStore');
+    const { useBackgroundTaskStore } = await import('../../../src/renderer/stores/backgroundTaskStore');
+    useBackgroundTaskStore.setState({
+      tasks: [{ id: 'bg-1', sessionId: chat.sessionId, status: 'running', createdAt: 100 } as never],
+    });
+    try {
+      await mount();
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+      invoke.mockClear();
+      await act(async () => { show!(chat); });
+      expect(useTaskNoticeStore.getState().items).toEqual([]);
+      expect(invoke.mock.calls.some(([name]) => name === 'post_system_notification')).toBe(false);
+    } finally {
+      useBackgroundTaskStore.setState({ tasks: [] });
+      useTaskNoticeStore.getState().dismiss();
+    }
+  });
 });

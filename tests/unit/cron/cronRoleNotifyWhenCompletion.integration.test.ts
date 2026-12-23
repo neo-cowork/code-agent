@@ -53,7 +53,7 @@ const state = vi.hoisted(() => ({
   modelCalls: [] as ModelTurn[],
   orchestrators: new Map<string, unknown>(),
   sessionFactory: undefined as SessionFactory | undefined,
-  sessionManager: { findLatestExpertThreadSession: vi.fn(), addMessageToSession: vi.fn() },
+  sessionManager: { resolveExpertHome: vi.fn(), addMessageToSession: vi.fn() },
 }));
 
 vi.mock('../../../src/host/services/core/databaseService', () => ({
@@ -326,7 +326,7 @@ describe.each([
     state.modelCalls.length = 0;
     state.orchestrators.clear();
     state.broadcast.mockClear();
-    state.sessionManager.findLatestExpertThreadSession.mockReset().mockResolvedValue({ id: EXPERT_THREAD_ID });
+    state.sessionManager.resolveExpertHome.mockReset().mockResolvedValue({ kind: 'home', sessionId: EXPERT_THREAD_ID });
     state.sessionManager.addMessageToSession.mockReset().mockResolvedValue(undefined);
     notificationService.clearRecentNotifications();
     // 有一个交互窗口：派发走 renderer（归档 Run B 的桌面路径），而不是无窗口的原生兜底。

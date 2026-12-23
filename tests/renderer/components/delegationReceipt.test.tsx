@@ -923,6 +923,59 @@ it.each([
   }
 });
 
+it.each(['cancelled', 'failed'] as const)('suppresses future-tense GUI disclosure on terminal %s delegation receipt', (status) => {
+  const progress = { guiDisclosures: [{ app: '文本编辑', callId: 'textedit-call' }] };
+  mocks.tasks = [task({ status, progress })];
+  const view = renderCall();
+  expect(view.queryByTestId('gui-takeover-disclosure')).toBeNull();
+  expect(view.container.textContent).not.toContain('接下来我会直接操作');
+});
+
+describe('delegation receipt — action hierarchy, superseded retry hiding, and unified typography', () => {
+  it('renders flush-left bounded primary Retry (with icon) and outlined secondary View details on active cancelled card', () => {
+    mocks.tasks = [task({ status: 'cancelled', updatedAt: 2_000, completedAt: 2_000, progress: { toolSteps: 3 } })];
+    const view = renderCall();
+
+    const headline = view.getByTestId('delegation-headline');
+    const receipt = view.getByTestId('delegation-receipt');
+    const actions = view.getByTestId('delegation-failed-actions');
+    const retry = view.getByTestId('delegation-retry');
+    const details = view.getByTestId('delegation-view-details');
+
+    expect(headline.className).toContain('text-xs');
+    expect(headline.className).toContain('leading-5');
+    expect(receipt.className).toContain('text-xs');
+    expect(receipt.className).toContain('leading-5');
+    expect(actions.className).toContain('mt-1.5');
+    expect(retry.className).toContain('border-badge-accent');
+    expect(retry.querySelector('svg')).toBeTruthy();
+    expect(details.className).toContain('border-border-default');
+    expect(details.className).toContain('bg-transparent');
+  });
+
+  it('hides the dead Retry button on a historical cancelled card superseded by a newer attempt while keeping View details', () => {
+    const older = task({ id: 'task-1', toolCallId: 'delegate-call-1', status: 'cancelled', createdAt: 1_000, updatedAt: 2_000, completedAt: 2_000 });
+    const newer = task({ id: 'task-2', toolCallId: 'delegate-call-2', status: 'cancelled', createdAt: 3_000, updatedAt: 4_000, completedAt: 4_000 });
+    mocks.tasks = [older, newer];
+
+    const view = renderCall();
+    expect(view.queryByTestId('delegation-retry')).toBeNull();
+    expect(view.getByTestId('delegation-view-details')).toBeTruthy();
+  });
+
+  it('hides the dead Retry button on a cancelled card while the session is busy', () => {
+    mocks.tasks = [task({ status: 'cancelled', updatedAt: 2_000, completedAt: 2_000 })];
+    mocks.runningSessions.add('session-1');
+    try {
+      const view = renderCall();
+      expect(view.queryByTestId('delegation-retry')).toBeNull();
+      expect(view.getByTestId('delegation-view-details')).toBeTruthy();
+    } finally {
+      mocks.runningSessions.clear();
+    }
+  });
+});
+
 
 it.each([
   ['zh', '未完成', '已完成', '删除没有成功，文件还在', '重试', '换个方式'],

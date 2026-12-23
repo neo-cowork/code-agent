@@ -131,6 +131,8 @@ export interface CreateSessionOptions {
   projectId?: string;
   engine?: Partial<AgentEngineSessionMetadata> | null;
   expertRoleId?: string;
+  /** Session execution isolation mode ('local' | 'worktree'). */
+  executionMode?: Session['executionMode'];
   /** Keep secondary pages mounted while a workflow creates a target session. */
   preserveSecondaryPages?: boolean;
 }

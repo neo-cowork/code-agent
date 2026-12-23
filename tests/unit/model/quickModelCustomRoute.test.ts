@@ -229,4 +229,34 @@ describe('quick lanes × custom default provider protocol gate', () => {
       expect(s.auth).toBe(`Bearer ${CUSTOM_KEY}`);
     }
   });
+
+  it('仅配置内置 OpenAI 兼容默认 provider（如 openai + 自定义 baseUrl/model，未配 routing.fast）→ quick/memory/judge 正常回落默认 provider', async () => {
+    const qm = await setup({
+      withCustom: true,
+      providerId: 'openai',
+      model: 'gpt-4o-mini',
+      protocol: 'openai',
+    });
+    const { quick, memory, judgeRequests } = await runLanes(qm);
+    expect(quick).toMatchObject({ success: true, provider: 'openai', model: 'gpt-4o-mini' });
+    expect(memory).toMatchObject({ success: true, provider: 'openai', model: 'gpt-4o-mini' });
+    expect(judgeRequests).toBeGreaterThan(0);
+    for (const s of seen) {
+      expect(s.host).toBe(fakeHost);
+      expect(s.auth).toBe(`Bearer ${CUSTOM_KEY}`);
+    }
+  });
+
+  it('内置非 OpenAI Chat 协议默认 provider（gemini）→ 仍被协议门拦截，零出站请求', async () => {
+    const qm = await setup({
+      withCustom: true,
+      providerId: 'gemini',
+      model: 'gemini-2.5-flash',
+    });
+    const { quick, memory, judgeRequests } = await runLanes(qm);
+    expect(quick).toMatchObject({ failureReason: 'not_configured' });
+    expect(memory).toMatchObject({ failureReason: 'not_configured' });
+    expect(judgeRequests).toBe(0);
+    expect(seen).toHaveLength(0);
+  });
 });

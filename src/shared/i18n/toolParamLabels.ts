@@ -24,8 +24,13 @@ const LABELS: Record<string, { zh: string; en: string }> = {
 
 const GENERIC_LABEL = { zh: '详情', en: 'Details' };
 
+/** Undefined when Neo has no user-facing word for this argument. */
+export function findToolParamLabel(key: string, locale: ToolParamLocale): string | undefined {
+  return Object.hasOwn(LABELS, key) ? LABELS[key][locale] : undefined;
+}
+
 export function getToolParamLabel(key: string, locale: ToolParamLocale): string {
-  return (LABELS[key] ?? GENERIC_LABEL)[locale];
+  return findToolParamLabel(key, locale) ?? GENERIC_LABEL[locale];
 }
 
 /** 指向文件位置的参数：排在最前，保证保存位置不被 3 行上限挤掉。 */

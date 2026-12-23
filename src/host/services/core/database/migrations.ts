@@ -1,3 +1,4 @@
+import { applyExpertHomesSchema } from './schemaExpertHomes';
 import type BetterSqlite3 from 'better-sqlite3';
 import type { createLogger } from '../../infra/logger';
 
@@ -43,6 +44,10 @@ export function applySessionsMigrations(db: BetterSqlite3.Database, logger: Logg
   for (const sql of migrations) {
     safeExec(db, sql, logger);
   }
+
+  // The retirement trigger references status and is_deleted. Install only
+  // after both columns exist so unrelated table rebuilds can parse the schema.
+  applyExpertHomesSchema(db);
 
   // Persist the last provider-reported context usage so a renderer reload can
   // restore the same ring value before the next inference runs.

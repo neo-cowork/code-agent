@@ -32,11 +32,6 @@ import { generateAutoContinuationPrompt as buildAutoContinuationPrompt } from '.
 import { type AgentLoopConfig, type ModelResponse, WRITE_TOOLS } from '../../agent/loopTypes';
 import { buildDynamicPromptV2 } from '../../prompts/builder';
 import { detectTaskFeatures } from '../../prompts/systemReminders';
-import {
-  advanceTodoStatus,
-  setSessionTodos,
-  syncTodosToSessionTasks,
-} from '../../agent/todoParser';
 import { decideNextAction, getContextRatio, type LoopState } from '../loopDecision';
 import type { RuntimeContext } from './runtimeContext';
 import type { ToolExecutionEngine } from './toolExecutionEngine';
@@ -56,7 +51,7 @@ import {
 import {
   hasActiveSessionTodos,
   queueRuntimeDiagnostic,
-  todosFromPlan,
+  seedSessionFromPlan,
 } from './conversationRuntimePlanning';
 import {
   bootstrapDesktopDerivedContext,
@@ -167,6 +162,14 @@ export class ConversationRuntime {
     }
   }
 
+  private resolveHookTurnId(): string | undefined {
+    if (this.ctx.turn.currentTurnId) return this.ctx.turn.currentTurnId;
+    const latestVisibleUser = this.ctx.messages.findLast(
+      (message) => message.role === 'user' && !message.isMeta && message.visibility !== 'rewound',
+    );
+    return latestVisibleUser?.id || undefined;
+  }
+
   async initializeUserHooks(): Promise<void> {
     if (this.flowState.userHooksInitialized) return;
 
@@ -176,23 +179,31 @@ export class ConversationRuntime {
         || process.cwd();
       this.ctx.hookManager = createHookManager({
         workingDirectory: hookWorkingDirectory,
+        workspaceScope: this.ctx.workspaceScope,
         onTrigger: (entry) => {
+          // Delegated/background and meta runs share the sessionId; keep their hook
+          // events out of the foreground chat transcript so they never mix into the
+          // foreground turn's banner.
+          if (this.ctx.auxiliaryRun === true || this.ctx.historyVisibility === 'meta') return;
+          const turnId = this.resolveHookTurnId();
           this.ctx.onEvent({
             type: 'hook_trigger',
             data: {
               ...entry,
               sessionId: this.ctx.sessionId,
-              ...(this.ctx.turn.currentTurnId ? { turnId: this.ctx.turn.currentTurnId } : {}),
+              ...(turnId ? { turnId } : {}),
             },
           });
         },
         onStart: (info) => {
+          if (this.ctx.auxiliaryRun === true || this.ctx.historyVisibility === 'meta') return;
+          const turnId = this.resolveHookTurnId();
           this.ctx.onEvent({
             type: 'hook_started',
             data: {
               ...info,
               sessionId: this.ctx.sessionId,
-              ...(this.ctx.turn.currentTurnId ? { turnId: this.ctx.turn.currentTurnId } : {}),
+              ...(turnId ? { turnId } : {}),
             },
           });
         },
@@ -999,26 +1010,7 @@ export class ConversationRuntime {
             const hasActivePlan = existingPlan && !sessionScopedPlanningService.plan.isComplete();
 
             if (hasActivePlan && existingPlan) {
-              const { todos: seededTodos } = advanceTodoStatus(todosFromPlan(existingPlan));
-              setSessionTodos(this.ctx.sessionId, seededTodos);
-              const taskSync = syncTodosToSessionTasks(this.ctx.sessionId, seededTodos);
-              this.ctx.onEvent({ type: 'todo_update', data: seededTodos });
-              this.ctx.onEvent({
-                type: 'task_update',
-                data: {
-                  tasks: taskSync.tasks,
-                  action: 'sync',
-                  taskIds: [
-                    ...taskSync.created.map((task) => task.id),
-                    ...taskSync.updated.map((task) => task.id),
-                  ],
-                  source: 'planning_bootstrap',
-                },
-              });
-              queueRuntimeDiagnostic(
-                this.ctx,
-                `已从当前计划同步 ${seededTodos.length} 条待办，右侧进度不再回退成工具活动`,
-              );
+              seedSessionFromPlan(this.ctx, existingPlan);
             }
           }
 

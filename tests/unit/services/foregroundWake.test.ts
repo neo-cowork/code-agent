@@ -1220,7 +1220,12 @@ describe('foreground task-result wake', () => {
         const [promptSent, , runOptions] = sendMessage.mock.calls[0] as [
           string,
           unknown,
-          { allowedToolNames?: string[]; deniedToolNames?: string[]; turnSystemContext?: string[] },
+          {
+            allowedToolNames?: string[];
+            deniedToolNames?: string[];
+            turnSystemContext?: string[];
+            requestedOutputs?: NonNullable<SessionCommandTask['options']>['requestedOutputs'];
+          },
         ];
         return { promptSent, runOptions };
       };
@@ -1276,6 +1281,23 @@ describe('foreground task-result wake', () => {
       expect(precheck.runOptions.turnSystemContext?.[0]).toContain('game.html');
       expect(precheck.runOptions.turnSystemContext?.[0]).toContain('absent.mp4');
       expect(precheck.runOptions.turnSystemContext?.[0]).not.toContain('moon.mp4');
+
+      // 5) VID-04 regression: completed task with absolute/tilde inputs & named output forwards structured contract to wake runOptions
+      const captionedPath = path.join(tempDir, 'captioned.mp4');
+      fs.writeFileSync(captionedPath, 'fake-mp4-bytes');
+      const vid04Contract = {
+        outputs: [{ format: 'mp4', file: captionedPath }],
+        inputs: [path.join(tempDir, 'moon.mp4'), path.join(tempDir, 'caption.srt')],
+      };
+      const vid04 = await invokeWake(
+        'struct-vid04',
+        '把 caption.srt 的三条中文字幕直接压到 moon.mp4 里，另存 captioned.mp4。',
+        vid04Contract,
+        [{ kind: 'file', path: captionedPath, label: 'captioned.mp4' }],
+      );
+      expect(vid04.runOptions.deniedToolNames).toContain('delegate_task');
+      expect(vid04.runOptions.requestedOutputs).toEqual(vid04Contract);
+      expect(vid04.promptSent).not.toContain('moon.mp4');
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }

@@ -104,4 +104,81 @@ describe('runInAppValidation without a renderer', () => {
     expect(options.interactions).toEqual(STEPS);
     expect(options.allowComputerUseFallback).toBe(false);
   });
+
+  it('caps repeated passing validations on the same unchanged file and resets after an edit', async () => {
+    const { mkdtempSync, writeFileSync, rmSync, utimesSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const path = await import('node:path');
+    const dir = mkdtempSync(path.join(tmpdir(), 'validate-budget-'));
+    try {
+      const htmlFile = path.join(dir, 'page.html');
+      writeFileSync(htmlFile, '<html><body><button id="a">A</button><button id="b">B</button></body></html>');
+      const canUseTool = vi.fn(async () => ({ allow: true }));
+      const ctx = {
+        sessionId: 'budget-session',
+        runId: 'budget-run-1',
+        workspace: dir,
+        workingDir: dir,
+        abortSignal: new AbortController().signal,
+      } as never;
+
+      for (let i = 1; i <= 3; i += 1) {
+        visualSmokeMock.run.mockResolvedValueOnce({
+          attempted: true,
+          passed: true,
+          failures: [],
+          checks: [],
+          diagnostics: {
+            interactions: [{
+              action: { type: 'wait', ms: i * 10 }, label: `step-${i}`, viewport: 'desktop', passed: true,
+              checks: ['ok'], failures: [], durationMs: 2,
+            }],
+          },
+        } as never);
+        const res = await executeValidateHtmlInApp(
+          { htmlPath: htmlFile, steps: [{ action: { type: 'wait', ms: i * 10 } }] },
+          ctx,
+          canUseTool as never,
+        );
+        expect(res.ok).toBe(true);
+      }
+      expect(canUseTool).toHaveBeenCalledTimes(3);
+
+      // 4th call on the same unmodified file must short-circuit BEFORE asking for approval.
+      const blocked = await executeValidateHtmlInApp(
+        { htmlPath: htmlFile, steps: [{ action: { type: 'wait', ms: 40 } }] },
+        ctx,
+        canUseTool as never,
+      );
+      expect(blocked.ok).toBe(false);
+      if (!blocked.ok) expect(blocked.code).toBe('VALIDATION_BUDGET_REACHED');
+      expect(canUseTool).toHaveBeenCalledTimes(3);
+
+      // Editing the file changes mtime/size and resets the cap.
+      writeFileSync(htmlFile, '<html><body><button id="a">A2</button><button id="b">B2</button></body></html>');
+      const future = new Date(Date.now() + 5000);
+      utimesSync(htmlFile, future, future);
+      visualSmokeMock.run.mockResolvedValueOnce({
+        attempted: true,
+        passed: true,
+        failures: [],
+        checks: [],
+        diagnostics: {
+          interactions: [{
+            action: { type: 'wait', ms: 50 }, label: 'after-edit', viewport: 'desktop', passed: true,
+            checks: ['ok'], failures: [], durationMs: 2,
+          }],
+        },
+      } as never);
+      const afterEdit = await executeValidateHtmlInApp(
+        { htmlPath: htmlFile, steps: [{ action: { type: 'wait', ms: 50 } }] },
+        ctx,
+        canUseTool as never,
+      );
+      expect(afterEdit.ok).toBe(true);
+      expect(canUseTool).toHaveBeenCalledTimes(4);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

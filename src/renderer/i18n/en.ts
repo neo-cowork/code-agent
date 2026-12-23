@@ -41,6 +41,7 @@ import { capabilityHubEn } from './capabilityHub';
 import { neoTopicsEn } from './neoTopics';
 import { designToolbarEn } from './designToolbar';
 import { projectSpaceEn } from './projectSpace';
+import { worktreeEn } from './worktree';
 import { inAppValidationEn } from './inAppValidation';
 import { localOpsEn } from './localOps';
 import { onboardingEn } from './onboarding';
@@ -68,12 +69,14 @@ import { confirmPromptsEn } from './confirmPrompts';
 // en 缺 key / en 多 key 都在此报红，同时保留 en 自身的推断类型。zh.ts 是形状真源
 //（Translations = typeof zh），与叶子先例 artifactShare.ts 的 satisfies 锁同范式。
 export const en = {
+  expertHome: { archived: 'Restore this archived workspace before starting a main chat.', choose: 'Choose a main chat to continue', cancel: 'Cancel', quick: 'Quick chats', open: 'Open', unfinished: 'Unfinished side chats', error: 'Could not open the main chat. Try again.' },
   ...authModalEn, ...toolCreateConfirmEn, ...modelSetupEn, ...agentRoleLabelsEn, ...canvasActorEn, ...activityPanelEn, ...authEn,
   ...imageNarrationEn, ...mermaidEn,
   ...voiceAuditEn, ...memorySourceEn,
   ...capabilityHubEn,
   ...neoTopicsEn,
   ...projectSpaceEn,
+  ...worktreeEn,
   ...inAppValidationEn,
   ...localOpsEn,
   ...onboardingEn,
@@ -862,6 +865,9 @@ export const en = {
 
   // /goal 生命周期通知卡片
   goalNotice: {
+    checkPassed: 'The automatic check passed.',
+    checkFailed: "The automatic check didn't pass. There may still be problems, so review the result before using it.",
+    checkNotRun: "No automatic check was run, so this result hasn't been verified. Please look it over yourself.",
     startPrefix: 'Goal started: ',
     metPrefix: 'Goal completed: ',
     abortedPrefix: 'Goal aborted: ',

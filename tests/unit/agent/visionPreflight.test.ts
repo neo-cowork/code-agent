@@ -15,6 +15,18 @@ function image(data: string) {
 }
 
 describe('vision preflight summary scope', () => {
+  it.each([[16384, 8192], [4096, 4096]])('chat caps vision output for maxTokens=%i', async (maxTokens, expected) => {
+    const infer = vi.fn().mockResolvedValue({ content: 'rows' });
+    await preflightImagesForMainModel(
+      { runtime: { control: {} } } as unknown as ContextAssemblyCtx,
+      [{ role: 'user', content: [image('current')] }],
+      { provider: 'openai', model: 'vision-model', maxTokens },
+      'read rows',
+      infer,
+    );
+    expect(infer.mock.calls[0][3].maxTokens).toBe(expected);
+  });
+
   it('adds the current summary only to the analyzed user message in three image turns', async () => {
     const modelMessages: ModelMessage[] = [
       { role: 'user', content: [{ type: 'text', text: 'first turn' }, image('old-1')] },

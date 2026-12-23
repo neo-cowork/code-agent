@@ -32,6 +32,7 @@ import {
 import { bindBrowserPoolReleaseHook } from '../../services/infra/browserPool';
 import { bindFileOwnershipReleaseHook } from '../../services/infra/fileOwnershipRegistry';
 import { createLogger } from '../../services/infra/logger';
+import { getWorkspaceWorktreeService } from '../../services/worktree/workspaceWorktreeService';
 import { withRunTraceContext } from '../../telemetry/runTraceContext';
 import {
   getAgentMaxBudget,
@@ -67,6 +68,7 @@ import {
 import { resolveAgentDisplayNames } from '../resolveAgentDisplayNames';
 import { aggregateTeamResults } from '../resultAggregator';
 import { isToolWriteReadonlyRole } from '../routingToolPolicy';
+import { checkRoleCapabilityForTask } from '../../routing/roleCapabilityGate';
 import { getSpawnGuard } from '../spawnGuard';
 import { asksHelperToQuestionUser, helperCannotAskUser } from '../helperQuestionIntent';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
@@ -329,8 +331,31 @@ async function executeParallelAgents(
       engine: getSubagentEngine(agent.role),
       maxBudget: agent.maxBudget,
       ownedPaths: agent.ownedPaths,
+      readonly: isReadonly,
     };
   });
+
+  for (let index = 0; index < tasks.length; index++) {
+    const task = tasks[index];
+    const capabilityCheck = checkRoleCapabilityForTask({
+      task: agents[index].task,
+      role: task.role,
+      roleName: task.name,
+      tools: task.tools,
+    });
+    if (!capabilityCheck.compatible) {
+      return {
+        success: false,
+        error: capabilityCheck.error,
+        metadata: {
+          code: 'ROLE_CAPABILITY_MISMATCH',
+          role: task.role,
+          missingCapability: capabilityCheck.missingCapability,
+          failureCode: AgentFailureCode.ToolUnavailable,
+        },
+      };
+    }
+  }
 
   // Phase 2: 解析 dependsOn — 将 role 名称映射到实际 task ID
   for (const task of tasks) {
@@ -364,6 +389,7 @@ async function executeParallelAgents(
       if (!config) throw new Error(TEAM_CHECK_GRAPH_INVALID);
       task.systemPrompt = String(getAgentPrompt(config));
       task.tools = task.check?.kind === 'author' ? task.tools.filter(t => t === 'Read') : [];
+      task.readonly = true;
       toolReadonlyRoleNames.add(task.role.toLowerCase());
       task.maxBudget = Math.min(TEAM_CHECK_MEMBER_USD, task.maxBudget ?? Infinity, getAgentMaxBudget(config) ?? Infinity);
     }
@@ -430,6 +456,22 @@ async function executeParallelAgents(
       },
       scope: runScope,
       durableController,
+      onMemberWorktreeCreated: async (event) => {
+        try {
+          await getWorkspaceWorktreeService().registerExistingMemberWorktree({
+            sessionId: runScope.sessionId,
+            ownerMemberId: event.taskId,
+            worktreePath: event.worktreePath,
+            branchName: event.worktreeBranch,
+            parentWorktreePath: event.parentWorktreePath,
+          });
+        } catch (err) {
+          logger.debug('Failed to register member worktree', {
+            taskId: event.taskId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      },
     });
   } catch (error) {
     coordinatorRegistry.finalize(runScope, 'failed');

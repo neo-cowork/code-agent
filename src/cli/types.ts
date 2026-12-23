@@ -138,6 +138,10 @@ export interface CLIConfig {
   historyVisibility?: 'visible' | 'meta';
   /** 会话级记忆档（'off' = 本轮不读也不写长期记忆）；由会话感知入口从持久化会话行读入。 */
   memoryMode?: import('../shared/contract/session').SessionMemoryMode;
+  /** 空间级记忆策略（'default' | 'space_only' | 'isolated'）。 */
+  projectMemoryPolicy?: import('../shared/contract/project').ProjectMemoryPolicy;
+  /** 本会话忽略的记忆条目 ID 列表。 */
+  suppressedMemoryEntryIds?: string[];
 }
 
 /**
