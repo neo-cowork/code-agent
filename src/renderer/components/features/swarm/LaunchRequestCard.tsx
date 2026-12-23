@@ -387,6 +387,8 @@ export const LaunchRequestCard: React.FC<{
           >
             {rosterItems.map(({ task, memberId, displayName, roleLabel, hasBusinessName, status, inReview, preview }) => {
               const permLabel = task.writeAccess ? s.taskWritable : s.taskReadOnly;
+              // A one-off lead writes only the brief the host saves, so there is no copy to open.
+              const isolatedCopy = task.writeAccess && !task.divisionDuty;
               const typeBadgeLabel = hasBusinessName ? `${roleLabel} · ${permLabel}` : permLabel;
               const statusBadge = inReview
                 ? { label: t.expert.teamRecord.review, cls: 'bg-amber-500/15 text-badge-warning' }
@@ -416,7 +418,7 @@ export const LaunchRequestCard: React.FC<{
                       >
                         {typeBadgeLabel}
                       </span>
-                      {task.writeAccess && !onInspectIsolatedCopy && (
+                      {isolatedCopy && !onInspectIsolatedCopy && (
                         <span
                           data-testid={`swarm-launch-task-isolated-${task.id}`}
                           className="whitespace-nowrap shrink-0 rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-badge-info"
@@ -457,7 +459,7 @@ export const LaunchRequestCard: React.FC<{
                     >
                       {rowContent}
                     </button>
-                    {task.writeAccess && onInspectIsolatedCopy && (
+                    {isolatedCopy && onInspectIsolatedCopy && (
                       <button /* ds-allow:button: 历史审批项内的紧凑副本徽标动作，Button primitive 无此形态 */
                         type="button"
                         data-testid={`swarm-launch-task-isolated-${task.id}`}
@@ -478,7 +480,7 @@ export const LaunchRequestCard: React.FC<{
                   className="flex items-center gap-2.5 px-2.5 py-2"
                 >
                   {rowContent}
-                  {task.writeAccess && onInspectIsolatedCopy && (
+                  {isolatedCopy && onInspectIsolatedCopy && (
                     <button /* ds-allow:button: 历史审批项内的紧凑副本徽标动作，Button primitive 无此形态 */
                       type="button"
                       data-testid={`swarm-launch-task-isolated-${task.id}`}

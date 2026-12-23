@@ -783,6 +783,8 @@ it.each(['zh', 'en'] as const)('counts one-off work as delivered only once accep
     expect(screen.getByTestId('team-progress-summary').textContent).toContain(count);
   };
   await waitFor(() => agree('0/6'));
+  // The lead's one write is the saved brief. No member of a division works in a copy of the project.
+  expect(screen.queryByTestId('swarm-launch-task-isolated-' + id(0))).toBeNull();
   expect(screen.getByTestId('launch-roster-row-' + id(1)).textContent).toContain(review);
   expect(screen.getByTestId('agents-panel-status-' + id(1)).textContent).toBe(review);
   expect(screen.queryByText(grouped)).toBeNull();
