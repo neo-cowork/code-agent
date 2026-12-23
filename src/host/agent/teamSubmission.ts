@@ -1,6 +1,6 @@
 import { agentRoleLabelsEn, agentRoleLabelsZh } from '../../shared/i18n/agentRoleLabels';
 import { getHostUiLocale } from '../config/hostUiLocale';
-import { READER_CONTRACT } from './subagentExecutorProjection';
+import { READER_CONTRACT } from './readerContract';
 
 /** Stands in for the role's own prompt, which describes code search and reports back to another agent. */
 export const FINDINGS_PROMPT = `You look into one part of a request and state what the material says.

@@ -18,6 +18,7 @@ import type { ModelMessage as ProviderModelMessage } from '../model/types';
 import type { ModelRouter } from '../model/modelRouter';
 import { normalizeImageData } from '../utils/imageUtils';
 import type { SubagentContextAnnotation } from '../context/subagentContextStore';
+import { READER_CONTRACT } from './readerContract';
 import { buildSubagentSkillsBlock } from '../services/skills/subagentSkillInjection';
 import { buildRoleContextBlock } from '../services/roleAssets';
 
@@ -327,12 +328,6 @@ export function buildModelCompletionSummary(response: Awaited<ReturnType<ModelRo
 
 export const SUBAGENT_DISTILLATION_CONTRACT = `# Parent Return Contract
 你的最终输出是返回给父 agent 的数据，只返回结论、关键文件路径和必要证据，不要转发原始文件内容。`;
-
-/** For members whose text the user reads as written. It replaces the contract above, which addresses another agent. */
-export const READER_CONTRACT = `# Reader
-The person who made the request reads your findings exactly as you write them. They see nothing else of your work.
-Write only about what the material says, what it means for the request and what it leaves open.
-Leave out how you worked, who else is involved, reviews, earlier versions, tools and folders.`;
 
 export function appendSubagentDistillationContract(systemPrompt: string): string {
   if (systemPrompt.includes('你的最终输出是返回给父 agent 的数据') || systemPrompt.includes(READER_CONTRACT)) {
