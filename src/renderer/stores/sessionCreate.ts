@@ -77,6 +77,8 @@ export interface CreateSessionOptionsInput {
   projectId?: string;
   engine?: Partial<AgentEngineSessionMetadata> | null;
   expertRoleId?: string;
+  /** Session execution isolation mode ('local' | 'worktree'). */
+  executionMode?: Session['executionMode'];
   /** Keep secondary pages mounted while a workflow creates a target session. */
   preserveSecondaryPages?: boolean;
 }
@@ -212,7 +214,8 @@ export async function executeCreateSession(
       ? readOnboardingDefaultEngine(newSessionWorkingDirectory).catch(() => null)
       : Promise.resolve(null);
     const nextTitle = title?.trim() || '新对话';
-    if (getSessionTitlePlaceholder(nextTitle, useAppStore.getState().language) !== null) {
+    const wantsIsolatedWorktree = options?.executionMode === 'worktree';
+    if (!wantsIsolatedWorktree && getSessionTitlePlaceholder(nextTitle, useAppStore.getState().language) !== null) {
       useAppshotsStore.getState().clear();
       const onboardingDefaultEngine = await onboardingDefaultEnginePromise;
       let verifiedDraft = await findVerifiedDraft(deps, newSessionWorkingDirectory, newSessionProjectId);
@@ -300,6 +303,7 @@ export async function executeCreateSession(
       engine: options?.engine ?? null,
       ...(newSessionProjectId ? { projectId: newSessionProjectId } : {}),
       ...(options?.expertRoleId ? { expertRoleId: options.expertRoleId } : {}),
+      ...(options?.executionMode === 'worktree' ? { executionMode: 'worktree' as const } : {}),
       // 首句话建会话即带 'off'（无竞态）：host 侧 create 白名单校验后落库
       ...(memoryOffIntent ? { memoryMode: 'off' as const } : {}),
     });

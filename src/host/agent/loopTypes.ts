@@ -60,6 +60,7 @@ export interface AgentLoopConfig {
   requestedAgentId?: string;
   userId?: string;
   memoryMode?: import('../../shared/contract/session').SessionMemoryMode;
+  projectMemoryPolicy?: import('../../shared/contract/project').ProjectMemoryPolicy;
   suppressedMemoryEntryIds?: string[];
   /** Whether this run may write durable facts, learning, session metadata, and summaries. */
   persistLongTermMemory?: boolean;

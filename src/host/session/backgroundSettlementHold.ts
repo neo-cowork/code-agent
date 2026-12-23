@@ -228,6 +228,20 @@ export function backgroundChildCompletionOwned(sessionId: string, childId: strin
   return childrenBySession.get(sessionId)?.has(childId) ?? false;
 }
 
+/** Whether this session still has any admitted command-center background tasks in flight. */
+export function hasInFlightBackgroundChildren(
+  sessionId: string,
+  ignoreChildIds?: ReadonlySet<string>,
+): boolean {
+  const children = childrenBySession.get(sessionId);
+  if (!children?.size) return false;
+  if (!ignoreChildIds?.size) return true;
+  for (const childId of children.keys()) {
+    if (!ignoreChildIds.has(childId)) return true;
+  }
+  return false;
+}
+
 function applyOutcome(sessionId: string, { manager, input, completion }: Outcome): Promise<void> {
   const settlement = resolveBackgroundRunSettlement(input);
   if (input.failureNotified && settlement.action === 'markFailed' && !settlement.leftoverPaths) {

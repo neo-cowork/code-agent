@@ -19,7 +19,7 @@ import { HostReasonCode, type AgentEvent } from '../../shared/contract';
 import type { SessionStatus } from '../../shared/contract/session';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { isTerminalAgentError } from '../../shared/utils/agentErrorClassification';
-import { backgroundChildCompletionOwned, backgroundParentOwnsChildNotice, isCompletedTaskReport, parallelWakeOutcome, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
+import { backgroundChildCompletionOwned, backgroundParentOwnsChildNotice, hasInFlightBackgroundChildren, isCompletedTaskReport, parallelWakeOutcome, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
 import type { BackgroundRunSettlementInput } from '../session/backgroundRunSettlement';
 import { formatSessionTaskDeliveryFailure, formatSessionTaskOutcomeNotDone, formatSessionTaskUserDenied } from '../../shared/constants/sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
@@ -27,7 +27,7 @@ import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../sess
 import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
 import { broadcastToRenderer } from '../platform';
 import { getSessionManager, notificationService } from '../services';
-import { resolveStoredRunTerminalConclusion, type RunTerminalConclusion } from './runTerminalConclusion';
+import { isStoredRunDelegateHandoff, resolveStoredRunTerminalConclusion, type RunTerminalConclusion } from './runTerminalConclusion';
 import { isRoleWakeRunActive } from '../services/roleAssets/wakeRunGuard';
 import { createLogger } from '../services/infra/logger';
 import { isUserInitiatedCompletion } from '../services/infra/notificationBudget';
@@ -91,6 +91,10 @@ export async function settleBackgroundOnTaskComplete(
     logger.info('sub-task completion banner deferred to parent wake', { sessionId, eventKey });
     return;
   }
+  if (!wakeFailed && hasInFlightBackgroundChildren(sessionId)) {
+    logger.info('Completion banner skipped: background tasks still running', { sessionId, eventKey, isSubTask });
+    return;
+  }
   // A report-only wake runs on the parent session, but owns the helpers' notices.
   const helpers = !isSubTask && !wakeFailed ? backgroundWakeForSession(sessionId)?.helpers : undefined;
   if (helpers?.length) {
@@ -115,11 +119,29 @@ export async function settleBackgroundOnTaskComplete(
 
 export async function notifyForegroundTaskComplete(
   sessionId: string,
-  data: { summary?: string; duration?: number; toolsUsed?: string[]; succeeded?: boolean; subTask?: boolean; subTaskId?: string; subTaskName?: string },
+  data: {
+    summary?: string;
+    duration?: number;
+    toolsUsed?: string[];
+    succeeded?: boolean;
+    subTask?: boolean;
+    subTaskId?: string;
+    subTaskName?: string;
+    fromWake?: boolean;
+    ignoreChildIds?: ReadonlySet<string>;
+  },
 ): Promise<void> {
   // A running role wake publishes its own summary; do not spend its notice budget here.
   if (isRoleWakeRunActive(sessionId)) {
     logger.info('Foreground completion notice skipped', { sessionId, reason: 'role-wake-active' });
+    return;
+  }
+  if (data.succeeded !== false && hasInFlightBackgroundChildren(sessionId, data.ignoreChildIds)) {
+    logger.info('Foreground completion notice skipped', { sessionId, reason: 'background-tasks-active' });
+    return;
+  }
+  if (data.succeeded !== false && !data.subTask && !data.fromWake && await isStoredRunDelegateHandoff(sessionId)) {
+    logger.info('Foreground completion notice skipped', { sessionId, reason: 'delegate-handoff' });
     return;
   }
   const session = await getSessionManager().getSession(sessionId);

@@ -23,7 +23,7 @@ export function useInAppValidationBridge(): void {
       (request) => {
         setPending(request);
         if (!useAppStore.getState().showInAppValidation) {
-          setShowInAppValidation(true);
+          setShowInAppValidation(true, { autoOpened: true });
         }
       },
     );

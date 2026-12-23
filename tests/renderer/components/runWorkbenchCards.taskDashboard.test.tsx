@@ -235,3 +235,38 @@ describe('后台任务行：raw JS 异常清洗为类别人话（FB-746）', () 
     expect(html).not.toContain('TypeError');
   });
 });
+
+describe('后台任务行：取消态无删除线、无同义反复、重复取消合并', () => {
+  it('取消态状态标签不加 line-through，压掉「原因：任务已取消。」，并合并重复取消尝试为 ×3', () => {
+    const repeatedCancelled: TaskRecord[] = [1, 2, 3].map((n) => ({
+      id: `background:cancel-${n}`,
+      scope: 'global',
+      title: '补分工',
+      status: 'cancelled',
+      steps: [{ title: '已取消', status: 'cancelled' }],
+      ownerRunId: null,
+      sourceThreadId: 'session-1',
+      resumeHint: '任务已取消。',
+    }));
+    const active: TaskRecord = {
+      id: 'background:active-1',
+      scope: 'global',
+      title: '整理周报',
+      status: 'in_progress',
+      steps: [{ title: '进行中', status: 'in_progress' }],
+      ownerRunId: null,
+      sourceThreadId: 'session-1',
+    };
+
+    const html = renderToStaticMarkup(
+      React.createElement(TaskDashboardSummary, { tasks: [...repeatedCancelled, active], run: null }),
+    );
+
+    expect(html).not.toContain('line-through');
+    expect(html).not.toContain('原因：任务已取消');
+    expect(html.match(/data-testid="task-record-row"/g)).toHaveLength(2);
+    expect(html).toContain('data-testid="task-record-repeat-count"');
+    expect(html).toContain('×3');
+    expect(html).toContain('整理周报');
+  });
+});

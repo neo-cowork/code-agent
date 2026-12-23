@@ -34,7 +34,7 @@ export async function withDurableSessionReplayPayload<T extends Session>(
     : run;
   return {
     ...base,
-    ...projectDurableRunToSessionPayload(view),
+    ...projectDurableRunToSessionPayload(view, session.origin),
   } as T & { durableWaitingInput?: true };
 }
 

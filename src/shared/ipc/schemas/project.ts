@@ -37,6 +37,7 @@ const ProjectDomainRequestSchema = z.object({
     'revokeInvite',
     'selectCapability',
     'setDescription',
+    'setMemoryPolicy',
     'setPrimarySource',
     'setStatus',
     'sources',
