@@ -441,6 +441,8 @@ export interface MemoryPackRequest {
   projectPath?: string | null;
   sessionId?: string | null;
   excludeEntryIds?: string[];
+  /** Optional scope allowlist (e.g. ['project', 'session'] for space_only memory policy). */
+  allowedScopes?: MemoryEntryScope[];
   kinds?: MemoryEntryKind[];
   statuses?: MemoryEntryStatus[];
   maxItems?: number;

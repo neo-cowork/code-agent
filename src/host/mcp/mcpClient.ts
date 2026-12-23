@@ -1,9 +1,6 @@
 // ============================================================================
 // MCP Client - Model Context Protocol 客户端编排器
-import type {
-  Client,
-  Transport,
-} from '@modelcontextprotocol/client';
+import type { Client, Transport } from '@modelcontextprotocol/client';
 
 // 支持三种传输协议：
 // - stdio (本地命令行)
@@ -41,9 +38,11 @@ import type {
 } from './types';
 import { isStdioConfig, isInProcessConfig, isHttpStreamableConfig, CUA_DRIVER_SERVER_NAME } from './types';
 import { isMcpStatusUsableForScope, setInProcessMcpServerIdsProvider, setMcpConnectionProbe } from './mcpConnectionProbe';
-import { buildCuaAgentCursorCapabilityForToolCall } from './cuaAgentCursor';
+import { buildCuaAgentCursorCapabilityForToolCall, refusedCuaCall } from './cuaAgentCursor';
 import { CUA_READONLY_TOOLS, gateCuaToolCall } from './cuaSessionLock';
+import { withCuaScrollAmount } from './cuaScrollAmount';
 import { gateCuaBudget } from './cuaTrajectoryBudget';
+import { finishCuaTakeoverCall, noteCuaTakeoverCall } from './cuaTakeoverWindow';
 import { recordCuaFailure } from './cuaFailureStats';
 import { recordCuaResult } from './cuaNarration';
 import { withRunTraceContext } from '../telemetry/runTraceContext';
@@ -922,12 +921,15 @@ export class MCPClient extends EventEmitter {
         // callTool 是唯一 chokepoint，所有调用路径都经此；非命中工具原样透传。
         const normalizedArgs = this.registry.normalizeToolArgs(serverName, toolName, args);
         traceMcpArgsNormalized(spanId, serverName, toolName, args, normalizedArgs);
-        const result = await this.callToolInternal(toolCallId, serverName, toolName, normalizedArgs, options);
+        const result = await withCuaScrollAmount({ toolCallId, serverName, toolName, args: normalizedArgs }, (boundedArgs) =>
+          this.callToolInternal(toolCallId, serverName, toolName, boundedArgs, options));
         endMcpToolSpan(spanId, result);
         return this.idleReaper.applyRestartNotice(serverName, result);
       } catch (error) {
         endMcpToolSpanAsError(spanId);
         throw error;
+      } finally {
+        finishCuaTakeoverCall(toolCallId);
       }
     };
     const invokeWithUse = async () => {
@@ -974,37 +976,14 @@ export class MCPClient extends EventEmitter {
       const blocked = await gateCuaToolCall(toolName, cuaSessionId);
       if (blocked) {
         void recordCuaFailure(toolName, cuaSessionId, blocked);
-        return {
-          toolCallId,
-          success: false,
-          error: blocked,
-          metadata: {
-            agentPointerNativeCursor: buildCuaAgentCursorCapabilityForToolCall({
-              serverName,
-              toolName,
-              success: false,
-              error: 'cua_session_locked',
-            }),
-          },
-        };
+        return refusedCuaCall({ toolCallId, serverName, toolName, error: blocked, code: 'cua_session_locked' });
       }
       const overBudget = gateCuaBudget(toolName, cuaSessionId);
       if (overBudget) {
         void recordCuaFailure(toolName, cuaSessionId, overBudget);
-        return {
-          toolCallId,
-          success: false,
-          error: overBudget,
-          metadata: {
-            agentPointerNativeCursor: buildCuaAgentCursorCapabilityForToolCall({
-              serverName,
-              toolName,
-              success: false,
-              error: 'cua_budget_exceeded',
-            }),
-          },
-        };
+        return refusedCuaCall({ toolCallId, serverName, toolName, error: overBudget, code: 'cua_budget_exceeded' });
       }
+      noteCuaTakeoverCall({ toolCallId, toolName, args, lockScope: cuaSessionId, owner: typeof options === 'number' ? undefined : options.cuaTakeover });
     }
 
     // 优先检查进程内服务器

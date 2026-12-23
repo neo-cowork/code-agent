@@ -1056,6 +1056,200 @@ describe('buildTurnExecutionClarityProjection', () => {
     });
   });
 
+  it('does not swallow subsequent or delegated background run hook events into a completed foreground turn', () => {
+    const enriched = buildTurnExecutionClarityProjection({
+      hookCopy: languages.zh.turnHooks,
+      projection: {
+        sessionId: 'session-hooks',
+        activeTurnIndex: -1,
+        turns: [
+          {
+            turnNumber: 1,
+            turnId: 'turn-1',
+            status: 'completed',
+            startTime: 100,
+            endTime: 180,
+            nodes: [
+              { id: 'user-1', type: 'user', content: '后台处理一下', timestamp: 100 },
+              { id: 'fg-turn-1-text', type: 'assistant_text', content: '已交给后台执行。', timestamp: 180 },
+            ],
+          },
+        ],
+      },
+      capabilities: { skills: [], connectors: [], mcpServers: [] },
+      launchRequests: [],
+      swarmEvents: [],
+      routingEvents: [],
+      hookEvents: [
+        {
+          timestamp: 105,
+          event: 'UserPromptSubmit',
+          action: 'allow',
+          durationMs: 4,
+          hookCount: 1,
+          modified: false,
+          sources: ['global'],
+          hookType: 'observer',
+          turnId: 'user-1',
+        },
+        {
+          timestamp: 175,
+          event: 'Stop',
+          action: 'allow',
+          durationMs: 4,
+          hookCount: 1,
+          modified: false,
+          sources: ['global'],
+          hookType: 'decision',
+          turnId: 'fg-turn-1',
+        },
+        // Delegated background run starts after foreground turn ended (untagged or own turnId)
+        {
+          timestamp: 195,
+          event: 'UserPromptSubmit',
+          action: 'allow',
+          durationMs: 4,
+          hookCount: 1,
+          modified: false,
+          sources: ['global'],
+          hookType: 'observer',
+        },
+        {
+          timestamp: 205,
+          event: 'PreToolUse',
+          action: 'allow',
+          durationMs: 5,
+          hookCount: 1,
+          modified: false,
+          sources: ['global'],
+          hookType: 'decision',
+          turnId: 'bg-turn-99',
+        },
+      ],
+      hookRunning: {
+        timestamp: 210,
+        event: 'UserPromptSubmit',
+        names: ['bg-rule'],
+      },
+    });
+
+    const hookNode = enriched.turns[0]?.nodes.find((node) => node.turnTimeline?.kind === 'hook_activity');
+    expect(hookNode?.turnTimeline?.hookActivity?.items.map((item) => item.event)).toEqual([
+      'UserPromptSubmit',
+      'Stop',
+    ]);
+    expect(hookNode?.turnTimeline?.hookActivity?.running).toBeUndefined();
+  });
+
+  it('drops untagged startup hooks arriving after Stop in a streaming turn', () => {
+    const enriched = buildTurnExecutionClarityProjection({
+      hookCopy: languages.zh.turnHooks,
+      projection: {
+        sessionId: 'session-hooks',
+        activeTurnIndex: 0,
+        turns: [
+          {
+            turnNumber: 1,
+            turnId: 'turn-1',
+            status: 'streaming',
+            startTime: 100,
+            nodes: [
+              { id: 'user-1', type: 'user', content: '后台处理一下', timestamp: 100 },
+              { id: 'fg-turn-1-text', type: 'assistant_text', content: '已交给后台执行。', timestamp: 175 },
+            ],
+          },
+        ],
+      },
+      capabilities: { skills: [], connectors: [], mcpServers: [] },
+      launchRequests: [],
+      swarmEvents: [],
+      routingEvents: [],
+      hookEvents: [
+        {
+          timestamp: 105,
+          event: 'UserPromptSubmit',
+          action: 'allow',
+          durationMs: 4,
+          hookCount: 1,
+          modified: false,
+          sources: ['global'],
+          hookType: 'observer',
+        },
+        {
+          timestamp: 175,
+          event: 'Stop',
+          action: 'allow',
+          durationMs: 4,
+          hookCount: 1,
+          modified: false,
+          sources: ['global'],
+          hookType: 'decision',
+          turnId: 'fg-turn-1',
+        },
+        {
+          timestamp: 190,
+          event: 'UserPromptSubmit',
+          action: 'allow',
+          durationMs: 4,
+          hookCount: 1,
+          modified: false,
+          sources: ['global'],
+          hookType: 'observer',
+        },
+      ],
+    });
+
+    const hookNode = enriched.turns[0]?.nodes.find((node) => node.turnTimeline?.kind === 'hook_activity');
+    expect(hookNode?.turnTimeline?.hookActivity?.items.map((item) => item.event)).toEqual([
+      'UserPromptSubmit',
+      'Stop',
+    ]);
+  });
+
+  it('uses timeout summary instead of error summary for non-blocking timeout-only hooks', () => {
+    const enriched = buildTurnExecutionClarityProjection({
+      hookCopy: languages.zh.turnHooks,
+      projection: {
+        sessionId: 'session-hooks',
+        activeTurnIndex: -1,
+        turns: [
+          {
+            turnNumber: 1,
+            turnId: 'turn-1',
+            status: 'completed',
+            startTime: 100,
+            endTime: 180,
+            nodes: [
+              { id: 'user-1', type: 'user', content: '跑一下', timestamp: 100 },
+              { id: 'assistant-1-text', type: 'assistant_text', content: 'done', timestamp: 180 },
+            ],
+          },
+        ],
+      },
+      capabilities: { skills: [], connectors: [], mcpServers: [] },
+      launchRequests: [],
+      swarmEvents: [],
+      routingEvents: [],
+      hookEvents: [
+        {
+          timestamp: 120,
+          event: 'UserPromptSubmit',
+          action: 'allow',
+          durationMs: 5000,
+          hookCount: 1,
+          modified: false,
+          sources: ['global'],
+          hookType: 'observer',
+          errorCount: 1,
+          failures: [{ kind: 'timeout', source: 'global' }],
+        },
+      ],
+    });
+
+    const hookNode = enriched.turns[0]?.nodes.find((node) => node.turnTimeline?.kind === 'hook_activity');
+    expect(hookNode?.turnTimeline?.hookActivity?.summary).toBe('1 个超时 · 收到请求时 · 1 次检查');
+  });
+
   it('projects skill trigger and instruction write activity into the current turn', () => {
     const enriched = buildTurnExecutionClarityProjection({
       hookCopy: languages.zh.turnHooks,

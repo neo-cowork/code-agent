@@ -45,6 +45,7 @@ import { INTERACTION_TIMEOUTS } from '../../shared/constants/timeouts';
 import { AUTO_DELEGATION_TOOL_NAMES } from '../../host/agent/routingToolPolicy';
 import { wrapWithTurnSystemContext } from '../../host/agent/turnScaffold';
 import { buildCapabilityCandidateNotice } from '../../host/agent/capabilityCandidateNotice';
+import { buildDesktopStopNotice } from '../../host/session/desktopStopNote';
 import { getLibraryService } from '../../host/services/library/libraryService';
 import {
   type ExternalEngineAdapter,
@@ -142,6 +143,7 @@ import { listSessionWorkDirectoryReservations } from '../../host/config/sessionW
 import { materializeRunWorkDirectoryOnce } from '../../host/agent/runtime/workDirectoryMaterializer';
 import { hasInteractiveUi } from '../../host/platform';
 import { getProjectService } from '../../host/services/project/projectService';
+import { resolveEffectiveMemoryMode, resolveProjectMemoryPolicySafe } from '../../host/agent/sessionMemoryPolicy';
 import { getAuthService } from '../../host/services/auth/authService';
 import {
   DEFAULT_EXTERNAL_FORK_CONTEXT_POLICY,
@@ -1325,11 +1327,15 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // WorkspaceScope may be absent on this web-native route, so bind the persisted row.
       config.projectId = persistedSession?.projectId ?? null;
 
-      // 会话「不用记忆」档透传（web HTTP 路径）：真源是持久化会话行。不接这条线，
-      // 桌面/手机界面会话的 memoryMode='off' 在本路径静默失效（读注入照发、写落盘照跑）。
+      // 会话「不用记忆」档与空间级记忆策略透传（web HTTP 路径）：真源是持久化会话行与项目行。
       // AgentLoop ctx 据此关读（bootstrap 侧同时并入 MEMORY_OFF_DENYLIST）也关写。
-      if (persistedSession?.memoryMode === 'off') {
+      const projectMemoryPolicy = resolveProjectMemoryPolicySafe(config.projectId);
+      config.projectMemoryPolicy = projectMemoryPolicy;
+      if (resolveEffectiveMemoryMode(persistedSession?.memoryMode, projectMemoryPolicy) === 'off') {
         config.memoryMode = 'off';
+      }
+      if (persistedSession?.suppressedMemoryEntryIds?.length) {
+        config.suppressedMemoryEntryIds = [...persistedSession.suppressedMemoryEntryIds];
       }
 
       // 每轮执行意图透传（web HTTP 路径）：renderer 的 context.executionIntent 必须进 AgentLoop
@@ -1560,6 +1566,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // agentOrchestrator 的 applyTurnSystemContext 在真机上根本不执行。
       const candidateNotice = buildCapabilityCandidateNotice(sessionId);
       if (candidateNotice) capabilityContextLines.push(candidateNotice);
+      const desktopStopNotice = buildDesktopStopNotice(sessionId, { messageId: msgId });
+      if (desktopStopNotice) capabilityContextLines.push(desktopStopNotice);
       // 回合级规则块（存草稿解析规则，FU1 rework r2）：必须并进模型面 turn 脚手架——
       // 基块由 config.systemPrompt 保留，回合规则与桌面 envelope 路
       // （withSessionCommandCenterBrain → turnSystemContext）同源同形。

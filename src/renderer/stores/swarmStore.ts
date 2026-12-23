@@ -11,6 +11,7 @@ import type {
   SwarmAggregation,
   SwarmLaunchRequest,
   SwarmContextUpdateKind,
+  SwarmStructuredMessageType,
 } from '@shared/contract/swarm';
 import { createScopedSwarmMessageId } from '@shared/contract/swarm';
 import type { CompletedAgentRun } from '@shared/contract/agentHistory';
@@ -55,6 +56,8 @@ export interface SwarmTimelineEvent {
   agentId?: string;
   /** SharedContext 变更类型（讨论流分类用，P1-3） */
   contextKind?: SwarmContextUpdateKind;
+  /** Structured inter-agent message kind (`question`, `merge_ready`, `handoff`) */
+  messageType?: SwarmStructuredMessageType | string;
   /** 决策点高亮（P1-3）：agent 关键方案选择 / 分歧，渲染时突出显示 */
   highlight?: boolean;
 }
@@ -192,6 +195,9 @@ function mergeAgentState(
     cost: incoming.cost ?? existing?.cost,
     resultPreview: incoming.resultPreview ?? existing?.resultPreview,
     filesChanged: incoming.filesChanged ?? existing?.filesChanged,
+    worktreePath: incoming.worktreePath ?? existing?.worktreePath,
+    worktreeBranch: incoming.worktreeBranch ?? existing?.worktreeBranch,
+    parentWorktreePath: incoming.parentWorktreePath ?? existing?.parentWorktreePath,
     contextSnapshot: incoming.contextSnapshot ?? existing?.contextSnapshot,
   };
 }
@@ -734,7 +740,13 @@ function buildTimelineEntry(
         agentId,
       };
     case 'swarm:agent:message':
-    case 'swarm:user:message':
+    case 'swarm:user:message': {
+      const messageType = event.data.message?.messageType;
+      const tone: SwarmTimelineEvent['tone'] = messageType === 'question'
+        ? 'warning'
+        : messageType === 'merge_ready'
+          ? 'success'
+          : 'neutral';
       return {
         id: `evt-${event.timestamp}-${event.type}-${event.data.message?.id ?? agentId ?? 'msg'}`,
         sessionId,
@@ -743,9 +755,12 @@ function buildTimelineEntry(
         timestamp: event.timestamp,
         title: event.type === 'swarm:user:message' ? '用户介入' : 'Agent 协作消息',
         summary: event.data.message?.content || '',
-        tone: 'neutral',
+        tone,
         agentId,
+        ...(messageType ? { messageType } : {}),
+        ...(messageType === 'question' || messageType === 'merge_ready' ? { highlight: true } : {}),
       };
+    }
     case 'swarm:completed':
       return {
         id: `evt-${event.timestamp}-${event.type}`,

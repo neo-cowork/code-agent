@@ -35,12 +35,13 @@ export function isLiveRunStatus(status: RunUiStatus): boolean {
  * 概览细进度线的三态（+等待确认子态）——状态点颜色与文案的唯一判据。
  * waiting_approval 不单列第四态（2026-08-04 D3 拍板）：并入进行中，仅黄点 + 「等你确认」。
  */
-export type RunOverviewTone = 'live' | 'waiting' | 'done' | 'error';
+export type RunOverviewTone = 'live' | 'waiting' | 'done' | 'cancelled' | 'error';
 
 export function deriveRunOverviewTone(status: RunUiStatus): RunOverviewTone {
   if (status === 'waiting_approval') return 'waiting';
   if (isLiveRunStatus(status)) return 'live';
   if (status === 'completed') return 'done';
+  if (status === 'cancelled') return 'cancelled';
   return 'error';
 }
 
@@ -116,7 +117,9 @@ export function buildOverviewRunHeaderModel(args: {
   const parentEndedWithLiveChild = liveChildren && (args.run.status === 'completed' || idleProgress);
   const terminal = takeover ? 'waiting-user-action' : delegated ?? resolveRunTerminalKey({ ...args.run, status });
   const tone: RunOverviewTone = takeover ? 'waiting'
-    : terminal === 'failed-tool' ? 'error' : deriveRunOverviewTone(status);
+    : terminal === 'failed-tool' || terminal === 'failed-idle-reaped' || terminal === 'failed-approval-denied'
+      ? 'error'
+      : deriveRunOverviewTone(status);
   const language = args.language ?? 'zh';
   const sessionTitle = args.sessionTitle?.trim();
   const automaticTitle = sessionTitle && splitCronSessionTitleParts(sessionTitle)

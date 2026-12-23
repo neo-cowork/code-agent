@@ -26,6 +26,7 @@ import {
 import { CronExecutionList } from './CronExecutionList';
 import { CronExecutionDetail } from './CronExecutionDetail';
 import { cronMailboxDigest, formatMailboxDigestScope } from '../../../i18n/cronMailboxDigest';
+import { MORNING_TRIAGE_READ_ONLY_EN, MORNING_TRIAGE_READ_ONLY_ZH } from '../../../i18n/morningTriageReadOnly';
 import { CLOUD_ROLE_BOUND_ERROR } from './CronCloudRoleRestriction';
 import { FlatFeeBudgetNote } from './FlatFeeBudgetNote';
 import { CronRunsOnPill } from './CronRunsOnSelector';
@@ -141,6 +142,10 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
   const displayDescription = builtinDisplay?.description ?? getRoleWakeJobDescription(job, language) ?? job.description;
   const displayTags = getVisibleJobTags(job);
   const isBuiltin = isBuiltinMaintenanceJob(job);
+  const actionSummary = formatActionSummary(job, language);
+  const hasTriageReadOnlyCopy = job.action.type === 'agent' && (
+    actionSummary.includes(MORNING_TRIAGE_READ_ONLY_ZH) || actionSummary.includes(MORNING_TRIAGE_READ_ONLY_EN)
+  );
   const cronTimeZone = job.schedule.type === 'cron' ? job.schedule.timezone : undefined;
   const scheduleSummary = job.schedule.type === 'cron'
     ? formatCronScheduleLabelWithZone(job.schedule.expression, job.schedule.timezone, language)
@@ -305,7 +310,13 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
                 : mailAccessLost ? t.cronMailAccess.lost : job.enabled ? cc.enabled : cc.disabled}
               testId="cron-detail-enabled-state"
             />
-            <SummaryItem label={cc.cardAction} value={formatActionSummary(job, language)} testId="cron-detail-action" />
+            {hasTriageReadOnlyCopy ? (
+              // The limit appears near the end of the brief; a single truncated line never shows it.
+              <details className="min-w-0 basis-full text-sm" data-testid="cron-detail-action">
+                <summary className="cursor-pointer text-xs text-zinc-500">{cc.cardAction}</summary>
+                <p className="mt-1 whitespace-pre-wrap break-words text-zinc-200">{actionSummary}</p>
+              </details>
+            ) : <SummaryItem label={cc.cardAction} value={actionSummary} testId="cron-detail-action" />}
             <CronResultChannelSummary value={job.resultChannel} />
           </div>
           {job.runsOn === 'local' && job.action.type === 'agent' && job.action.mailboxDigest?.enabled && (

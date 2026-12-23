@@ -348,4 +348,28 @@ describe('image_analyze — execute', () => {
     expect(onProgress).toHaveBeenCalledWith({ stage: 'starting', detail: 'image_analyze' });
     expect(onProgress).toHaveBeenCalledWith({ stage: 'completing', percent: 100 });
   });
+
+  it('short-circuits repeat image_analyze calls in the same run without re-requesting approval when no vision model exists', async () => {
+    getConfigServiceMock.mockReturnValue({
+      onSettingsUpdated: vi.fn(),
+      getApiKey: () => undefined,
+    });
+    vi.spyOn(ModelRouter.prototype, 'getVisionPreflightCandidates').mockReturnValue([]);
+    const canUseTool = vi.fn(async () => ({ allow: true }));
+    const ctx = makeCtx({ sessionId: 'no-vision-sess', runId: 'no-vision-run-1' } as Partial<ToolContext>);
+    try {
+      const first = await executeImageAnalyze({ path: '/abs/slide1.png' }, ctx, canUseTool as never);
+      expect(first.ok).toBe(false);
+      if (!first.ok) expect(first.error).toContain('Do not retry image_analyze');
+      expect(canUseTool).toHaveBeenCalledTimes(1);
+
+      const second = await executeImageAnalyze({ path: '/abs/slide2.png' }, ctx, canUseTool as never);
+      expect(second.ok).toBe(false);
+      if (!second.ok) expect(second.code).toBe('VISION_UNAVAILABLE');
+      // Must NOT trigger another approval card on the second call in the same run.
+      expect(canUseTool).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 });

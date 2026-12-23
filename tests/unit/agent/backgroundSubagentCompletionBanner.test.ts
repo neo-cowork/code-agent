@@ -21,7 +21,9 @@ import { SessionCommandCenter } from '../../../src/host/services/commandCenter/s
 
 const sessionManagerHarness = vi.hoisted(() => ({
   messages: [] as Array<{ sessionId: string; id: string; content: string; timestamp: number }>,
+  storedMessages: new Map<string, unknown[]>(),
   getSession: vi.fn(),
+  getMessages: vi.fn(async (sessionId: string) => sessionManagerHarness.storedMessages.get(sessionId) ?? []),
   addMessageToSession: vi.fn(),
   updateMessage: vi.fn(),
   updateSession: vi.fn(),
@@ -304,6 +306,7 @@ describe('background subagent completion banner timing', () => {
     wakeNoteHarness.recordWithRetry.mockReset();
     wakeNoteHarness.recordWithRetry.mockResolvedValue(undefined);
     sessionManagerHarness.messages.length = 0;
+    sessionManagerHarness.storedMessages.clear();
     sessionManagerHarness.getSession.mockReset();
     sessionManagerHarness.addMessageToSession.mockReset();
     sessionManagerHarness.updateMessage.mockReset();
@@ -996,5 +999,52 @@ describe('background subagent completion banner timing', () => {
     expect(notifications[0]).toMatchObject({ title: 'Task completed - Three text file summaries', body: '', delivery: 'dry_run' });
     expect(loggerIncludes('Background wake completion fallback banner', { sessionId, taskId, reason })).toBe(true);
     expect(recordWakeFailureNote).toHaveBeenCalledTimes(run.wake === 'error' ? 1 : 0);
+  });
+
+  it('skips top-level foreground completion banner while an admitted background task is still running', async () => {
+    const sessionId = 'banner-active-background-child';
+    backgroundChildAdmitted({ id: 'bg-garden', sessionId, parentRunId: 'parent-1' });
+    try {
+      // Foreground handoff turn finishes while bg-garden is still running
+      await settleBackgroundOnTaskComplete(sessionId, sessionId, { duration: 1_000 });
+      // An internal child subagent (not the admitted command-center task) also finishes while bg-garden is still running
+      await settleBackgroundOnTaskComplete(sessionId, 'subagent-qinghe', { subTaskName: '青禾' }, () => false);
+
+      expect(completionNotifications(sessionId)).toHaveLength(0);
+    } finally {
+      backgroundChildSettled({ id: 'bg-garden', sessionId, parentRunId: 'parent-1' }, 'completed');
+    }
+  });
+
+  it('skips top-level foreground completion banner for a foreground delegate_task handoff turn', async () => {
+    const sessionId = 'banner-foreground-delegate-handoff';
+    sessionManagerHarness.storedMessages.set(sessionId, [
+      { id: 'u1', role: 'user', content: '请完善 TextEdit 里的园艺文稿', timestamp: 1_000 },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: '我先把这项任务交给后台执行，完成后回到这里交付结果。',
+        timestamp: 1_001,
+        metadata: { backgroundTaskPreannounce: { text: '我先把这项任务交给后台执行，完成后回到这里交付结果。', toolCallId: 'del-1' } },
+        toolCalls: [{ id: 'del-1', name: 'delegate_task', arguments: { short_name: '园艺录入' } }],
+      },
+      {
+        id: 't1',
+        role: 'tool',
+        content: '',
+        timestamp: 1_002,
+        toolResults: [{
+          toolCallId: 'del-1',
+          success: true,
+          output: '已交给后台任务「园艺录入」处理。',
+          metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId: 'bg-garden', shortName: '园艺录入', status: 'running' }] } },
+        }],
+      },
+    ]);
+
+    await settleBackgroundOnTaskComplete(sessionId, sessionId, { duration: 1_000 });
+
+    expect(completionNotifications(sessionId)).toHaveLength(0);
+    expect(loggerIncludes('Foreground completion notice skipped', { sessionId, reason: 'delegate-handoff' })).toBe(true);
   });
 });

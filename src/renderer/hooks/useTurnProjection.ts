@@ -24,6 +24,7 @@ import { measureStreamingPerformanceTiming } from '../utils/streamingPerformance
 import { isToolResultEcho } from '../utils/toolResultEcho';
 import { isDelegationTool } from '../utils/agentActivity';
 import { projectStoppedDispatches } from '../utils/stoppedDispatches';
+import { settleStoppedPartialNotes } from '../utils/stoppedPartialNote';
 import { bareInterruptionNode, stoppedPartialText } from '../utils/bareInterruptionNode';
 import { isStreamRecoveryMessage, stripStreamRecoveryMarker } from '../utils/streamRecoveryMessage';
 import {
@@ -617,6 +618,7 @@ export function projectTurns(
         const streamBreakKeptSegment = streamInterruptionReason === 'stream-break' && !recoveryMessage;
         let projectedContent = streamBreakKeptSegment ? stripStreamBreakMarker(content) : content;
         let textMetadata = includeAgentError ? projectedMetadata : contentMetadata;
+        let stoppedByUser = false;
         if (streamInterruptionReason && !streamBreakKeptSegment && (recoveryMessage || isPersistedStreamInterruptionMessage(msg))) {
           const partial = streamInterruptionReason === 'user' || streamInterruptionReason === 'approval-withdrawn' ? stoppedPartialText(msg, messages, content) : null;
           if (partial === null) {
@@ -625,8 +627,9 @@ export function projectTurns(
             return;
           }
           projectedContent = partial;
-          // 停止原因由输入框上方通知呈现，正文节点不参与中断信号判断。
+          // 正文节点不参与中断信号判断；用户停止的原因另记，放弃后由正文下方那行说明。
           textMetadata = { ...textMetadata, streamInterruptionReason: undefined };
+          stoppedByUser = streamInterruptionReason === 'user';
         }
         if (streamBreakKeptSegment && !projectedContent.trim()) {
           const bare = bareInterruptionNode(msg, messages, streamInterruptionReason);
@@ -671,6 +674,7 @@ export function projectTurns(
           metadata: index && index > 1 && textMetadata?.backgroundTaskPreannounce
             ? { ...textMetadata, backgroundTaskPreannounce: undefined }
             : textMetadata,
+          ...(stoppedByUser ? { stoppedPartialReason: 'user' as const } : {}),
         });
       };
 
@@ -888,6 +892,7 @@ export function projectTurns(
   markFeedbackEligibleNodes(turns);
   markRecoveredFailures(turns);
   dropSelfCorrectedWakeBounces(turns, messages);
+  settleStoppedPartialNotes(turns);
 
   for (const turn of turns) {
     if (turn.endTime !== undefined) turn.endTime = Math.max(turn.endTime, turn.startTime);

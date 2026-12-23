@@ -146,7 +146,7 @@ function discardResponseStream(data: unknown): void {
 export function makeAiSdkFetch(
   provider?: string,
   transformRequestBody?: (body: Record<string, unknown>) => Record<string, unknown>,
-  options?: { dropRejectedReasoningEffort?: boolean; checkScreenshot?: (url: string, body: unknown) => void },
+  options?: { onDispatch?: (bytes: number) => void; dropRejectedReasoningEffort?: boolean; checkScreenshot?: (url: string, body: unknown) => void },
 ): typeof globalThis.fetch {
   return async (input, init) => {
   const request = input instanceof Request ? input : undefined;
@@ -201,6 +201,7 @@ export function makeAiSdkFetch(
 
   const send = (data: unknown) => {
     options?.checkScreenshot?.(url, data);
+    if (typeof data === 'string') options?.onDispatch?.(Buffer.byteLength(data));
     noteFirstModelRequestDispatched(provider);
     return axios({
       url,

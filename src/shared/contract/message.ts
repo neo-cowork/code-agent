@@ -579,6 +579,8 @@ export interface MessageMetadata {
   /** A forwarded mail's result stays in this conversation because the expert cannot send mail. */
   mailForwardReplyWithheld?: true;
   mailForwardReference?: MailboxForwardReference;
+  /** Hidden note: the user took the computer back while Neo was operating it. */
+  computerUseStopped?: true;
   /** Deterministic run-session notice when a chat-created cron job's source chat was archived or deleted. */
   cronSourceChatUnavailable?: true;
   /** Persisted receipt after the user confirms an existing expert edit. */

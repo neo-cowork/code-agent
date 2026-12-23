@@ -14,6 +14,7 @@ import { useStreamingMessageAccumulatorStore } from '../stores/streamingMessageA
 import { selectHasStoppableSwarmWork, useSwarmStore } from '../stores/swarmStore';
 import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
 import { useTaskStore } from '../stores/taskStore';
+import { isRewindDoublePress } from '../stores/takeoverStopStore';
 import {
   ensureNeoWorkCardLiveUpdates,
   isNeoWorkCardAwaitingRuntimeTerminal,
@@ -42,6 +43,7 @@ import { BrowserTakeoverParkCard } from './features/surfaceExecution/BrowserTake
 import { PinnedTodoBar } from './features/chat/PinnedTodoBar';
 import { BackgroundSessionPanel } from './features/background';
 import { SessionRecapBanner } from './features/chat/SessionRecapBanner';
+import { ContextProvenanceBar } from './features/chat/ContextProvenanceBar';
 import { RoleFirstWakeThreadBanner } from './features/chat/RoleFirstWakeCard';
 import { ForkSourceHint } from './features/chat/ForkSourceHint';
 import { CronRunSessionIntro } from './features/chat/CronRunSessionIntro';
@@ -54,6 +56,7 @@ import { useVoiceLiveRuntime } from '../hooks/useVoiceLiveRuntime';
 import { FailedTaskNotice } from './features/chat/FailedTaskNotice';
 import { GoalStatusBar } from './features/chat/GoalStatusBar';
 import { DoomLoopHandbackBar } from './features/chat/DoomLoopHandbackBar';
+import { TakeoverStopNotice } from './features/chat/TakeoverStopNotice';
 import { buildGoalNoticeMessage } from './features/chat/goalNotice';
 import { useFileUpload } from './features/chat/ChatInput/useFileUpload';
 import { WorkflowInlineMonitor } from './features/workflow/WorkflowInlineMonitor';
@@ -323,13 +326,7 @@ export const ChatView: React.FC = () => {
           setShowSearch(false);
           return;
         }
-        const now = Date.now();
-        if (now - lastEscRef.current < 500) {
-          setShowRewindPanel(true);
-          lastEscRef.current = 0; // Reset to avoid triple-tap
-        } else {
-          lastEscRef.current = now;
-        }
+        if (isRewindDoublePress(lastEscRef)) setShowRewindPanel(true);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -912,6 +909,8 @@ export const ChatView: React.FC = () => {
           interruptionPointInViewport={streamSnapshot ? interruptionPointInViewport : false}
         />
 
+        <ContextProvenanceBar sessionId={currentSessionId} />
+
         <ActiveConversationRewindBanner
           sessionId={currentSessionId}
           refreshToken={rewindRefreshToken}
@@ -1090,6 +1089,7 @@ export const ChatView: React.FC = () => {
           <GoalStatusBar />
           <FailedTaskNotice progress={taskProgress} />
           <DoomLoopHandbackBar sessionId={currentSessionId} />
+          <TakeoverStopNotice sessionId={currentSessionId} />
           {durableContinue.confirmDialog}
           {durableAbandon.confirmDialog}
 

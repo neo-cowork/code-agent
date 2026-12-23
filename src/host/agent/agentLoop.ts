@@ -88,6 +88,7 @@ import { recordCapabilityGapTurn } from './capabilityGapTurnRecorder';
 import { mergeTurnSystemContext } from './turnScaffold';
 import { beginWorkDirectoryRun, endWorkDirectoryRun } from './runtime/workDirectoryMaterializer';
 import { registerRunGrantScopeForTurn, releaseRunGrantScope } from '../permissions/runGrantScope';
+import { getFileOwnershipRegistry } from '../services/infra/fileOwnershipRegistry';
 import { withTaskOutputDirectory } from '../permissions/taskOutputDirectory';
 import { resetGuiTakeoverDisclosureState } from './runtime/guiTakeoverDisclosure';
 
@@ -161,6 +162,11 @@ export class AgentLoop {
     const budgetScope = resolveBudgetScope(config.toolExecutor.getExecutionTopology?.());
     const unattendedRun = config.unattendedTurn === true || budgetScope === 'unattended';
 
+    const projectMemoryPolicy = config.projectMemoryPolicy ?? 'default';
+    const effectiveMemoryMode = config.memoryMode === 'off' || projectMemoryPolicy === 'isolated'
+      ? 'off'
+      : 'auto';
+
     this.ctx = {
       systemPrompt: config.systemPrompt || '',
       cachePromptSample,
@@ -192,16 +198,19 @@ export class AgentLoop {
       agentName: config.agentName,
       requestedAgentId: config.requestedAgentId,
       userId: config.userId,
-      memoryMode: config.memoryMode ?? 'auto',
+      memoryMode: effectiveMemoryMode,
+      projectMemoryPolicy,
       suppressedMemoryEntryIds: config.suppressedMemoryEntryIds,
-      // memoryMode='off' 是「本任务不留痕」的用户承诺：读写一起关。写侧收口在这里
+      // memoryMode='off' 或空间策略 isolated 是「本任务不留痕」的用户承诺：读写一起关。写侧收口在这里
       // （chat / cron / CLI / web 所有入口的唯一汇聚点），显式 persistLongTermMemory
       // 也不得越过它——runFinalizer 的 recordSessionEnd / writeDurableFacts /
       // runSessionEndLearning 全部只看这一个闸。
-      persistLongTermMemory: config.memoryMode === 'off'
+      persistLongTermMemory: effectiveMemoryMode === 'off'
         ? false
         : config.persistLongTermMemory ?? AGENT_RUNTIME_DEFAULTS.persistLongTermMemory,
-      includeRecentConversations: config.includeRecentConversations ?? AGENT_RUNTIME_DEFAULTS.includeRecentConversations,
+      includeRecentConversations: effectiveMemoryMode === 'off'
+        ? false
+        : config.includeRecentConversations ?? AGENT_RUNTIME_DEFAULTS.includeRecentConversations,
       includeSessionRecovery: config.includeSessionRecovery,
       maxSystemPromptTokens: config.maxSystemPromptTokens,
       skillDiscoveryService: config.skillDiscoveryService,
@@ -414,7 +423,12 @@ export class AgentLoop {
         || Boolean(this.ctx.delegationOrigin || this.ctx.goalRecoverySnapshot)
         || (this.ctx.runTraceContext?.attempt ?? 1) > 1,
     }, () => this.runInTaskScope(userMessage, displayPrompt))
-      .finally(() => releaseRunGrantScope(sessionId, runId));
+      .finally(() => {
+        releaseRunGrantScope(sessionId, runId);
+        // Success, failure and cancel all end here: free this run's file claims so a
+        // later writer in the session is not refused by a finished run.
+        if (sessionId && runId) getFileOwnershipRegistry().releaseRun(sessionId, runId);
+      });
   }
 
   private async runInTaskScope(userMessage: string, displayPrompt?: string): Promise<void> {
@@ -517,6 +531,7 @@ export class AgentLoop {
   }
 
   private async injectPersistentRoleContext(userMessage: string): Promise<string> {
+    if (this.ctx.memoryMode === 'off') return userMessage;
     const roleId = this.ctx.persistentRoleId;
     if (!roleId || userMessage.includes(`<role_assets role="${roleId}">`)) return userMessage;
     try {
@@ -538,6 +553,7 @@ export class AgentLoop {
     taskPrompt: string,
     assistantMessageIdsBeforeRun: Set<string>,
   ): void {
+    if (this.ctx.memoryMode === 'off' || this.ctx.persistLongTermMemory === false) return;
     const roleId = this.ctx.persistentRoleId;
     if (!roleId || this.ctx.control.isCancelled || this.conversationRuntime.wasInterrupted()) return;
     const finalMessage = [...this.ctx.messages].reverse().find((message) => (

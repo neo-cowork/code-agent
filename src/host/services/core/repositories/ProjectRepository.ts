@@ -16,6 +16,7 @@ import {
   type ProjectCapabilitySelection,
   type ProjectGoal,
   type ProjectGoalStatus,
+  type ProjectMemoryPolicy,
   type ProjectRoleLink,
   type ProjectSource,
   type ProjectSourceAccess,
@@ -32,6 +33,10 @@ import { resolveBackgroundWorkspaceAuthority } from '../../../runtime/workspaceA
 
 type SQLiteRow = Record<string, unknown>;
 
+function normalizeProjectMemoryPolicy(value: unknown): ProjectMemoryPolicy {
+  return value === 'space_only' || value === 'isolated' ? value : 'default';
+}
+
 function rowToProject(row: SQLiteRow): Project {
   return {
     id: row.id as string,
@@ -40,6 +45,7 @@ function rowToProject(row: SQLiteRow): Project {
     workspaceKey: (row.workspace_key as string) ?? null,
     status: (row.status as ProjectStatus) || 'active',
     description: (row.description as string) || undefined,
+    memoryPolicy: normalizeProjectMemoryPolicy(row.memory_policy),
     createdAt: row.created_at as number,
     updatedAt: row.updated_at as number,
     archivedAt: (row.archived_at as number) ?? null,
@@ -88,12 +94,12 @@ export class ProjectRepository {
   upsertProject(p: Project): void {
     this.db.prepare(`
       INSERT INTO projects (
-        id, name, workspace_path, workspace_key, status, description, is_deleted,
+        id, name, workspace_path, workspace_key, status, description, memory_policy, is_deleted,
         created_at, updated_at, archived_at, space_promoted_at, cloud_project_id,
         source_revision
       )
       VALUES (
-        @id, @name, @workspace_path, @workspace_key, @status, @description, 0,
+        @id, @name, @workspace_path, @workspace_key, @status, @description, @memory_policy, 0,
         @created_at, @updated_at, @archived_at, @space_promoted_at, @cloud_project_id,
         @source_revision
       )
@@ -103,6 +109,7 @@ export class ProjectRepository {
         workspace_key = excluded.workspace_key,
         status = excluded.status,
         description = excluded.description,
+        memory_policy = excluded.memory_policy,
         updated_at = excluded.updated_at,
         archived_at = excluded.archived_at,
         space_promoted_at = COALESCE(projects.space_promoted_at, excluded.space_promoted_at),
@@ -115,6 +122,7 @@ export class ProjectRepository {
       workspace_key: p.workspaceKey ?? null,
       status: p.status,
       description: p.description ?? null,
+      memory_policy: normalizeProjectMemoryPolicy(p.memoryPolicy),
       created_at: p.createdAt,
       updated_at: p.updatedAt,
       archived_at: p.archivedAt ?? null,
@@ -225,12 +233,13 @@ export class ProjectRepository {
       for (const source of sources) this.upsertSource(source);
       this.db.prepare(`
         UPDATE projects
-        SET name = ?, description = ?, workspace_path = ?, workspace_key = ?,
+        SET name = ?, description = ?, memory_policy = ?, workspace_path = ?, workspace_key = ?,
             source_revision = source_revision + 1, updated_at = ?
         WHERE id = ?
       `).run(
         project.name,
         project.description ?? null,
+        normalizeProjectMemoryPolicy(project.memoryPolicy),
         project.workspacePath ?? null,
         project.workspaceKey ?? null,
         project.updatedAt,
@@ -405,6 +414,12 @@ export class ProjectRepository {
     this.db
       .prepare('UPDATE projects SET description = ?, updated_at = ? WHERE id = ?')
       .run(description, updatedAt, id);
+  }
+
+  setProjectMemoryPolicy(id: string, memoryPolicy: ProjectMemoryPolicy, updatedAt: number): void {
+    this.db
+      .prepare('UPDATE projects SET memory_policy = ?, updated_at = ? WHERE id = ?')
+      .run(normalizeProjectMemoryPolicy(memoryPolicy), updatedAt, id);
   }
 
   touchProject(id: string, updatedAt: number): void {

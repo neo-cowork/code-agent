@@ -34,11 +34,15 @@ type MemberInputRejectReason =
   /** 三条通道都找不到这位成员 */
   | 'not_found'
   /** 外部引擎成员运行中不读收件箱：当场说明，不显示已送达 */
-  | 'external_engine';
+  | 'external_engine'
+  /** 成员已被取消，不能原地唤醒续跑 */
+  | 'cancelled'
+  /** 成员处于不可续跑状态 */
+  | 'not_resumable';
 
 /** swarm:send-user-message 拒收时带回。成功路径不带这个字段。 */
 export interface MemberFollowUpFailure {
-  code: 'external_engine' | 'undelivered_pending';
+  code: 'external_engine' | 'undelivered_pending' | 'cancelled' | 'not_resumable';
   engineLabel?: string;
   undeliveredCount?: number;
   message: string;
@@ -50,9 +54,10 @@ export type MemberInputReceipt =
       /**
        * now：已注入该 run 的模型上下文（后台任务 steer 成功）→ 界面显示「已读到」；
        * next_step：进了成员收件箱，下一轮迭代前抽干 → 「已送到」；
-       * queued：任务还没开工，已追加到它的任务书 → 「已送到」。
+       * queued：任务还没开工，已追加到它的任务书 → 「已送到」；
+       * resumed：原地唤醒已收工的团队成员并续跑 → 「已唤醒」。
        */
-      effect: 'now' | 'next_step' | 'queued';
+      effect: 'now' | 'next_step' | 'queued' | 'resumed';
       /** 是否已落成主对话里的一条记录（团队路径落用户消息；后台任务路径由运行时落 isMeta）。 */
       persisted: boolean;
     }

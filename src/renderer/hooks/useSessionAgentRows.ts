@@ -41,20 +41,22 @@ function finishedAt(task: Task): number {
   return task.completedAt ?? task.updatedAt;
 }
 
-/** 终态失败任务被同会话里「之后」成功的任务取代：显式 retryOf → 同 laneKey → 同 shortName。 */
-function findReplacedFailedTasks(sessionTasks: Task[]): Task[] {
+/** 取消可能是独立操作，只有明确重试或取消后新建的同通道成功任务才能取代它。 */
+function findReplacedTasks(sessionTasks: Task[]): Task[] {
   const completed = sessionTasks.filter((task) => task.status === 'completed');
   if (completed.length === 0) return [];
-  return sessionTasks.filter((failed) => {
-    if (!REPLACEABLE_FAILED_STATUSES.has(failed.status)) return false;
-    const laneKey = metaString(failed, 'laneKey');
-    const shortName = metaString(failed, 'shortName');
+  return sessionTasks.filter((previous) => {
+    const cancelled = previous.status === 'cancelled';
+    if (!cancelled && !REPLACEABLE_FAILED_STATUSES.has(previous.status)) return false;
+    const laneKey = metaString(previous, 'laneKey');
+    const shortName = cancelled ? '' : metaString(previous, 'shortName');
     return completed.some((done) => {
       const retryOf = done.metadata?.retryOf as { taskId?: unknown } | undefined;
-      if (retryOf?.taskId === failed.id) return true;
-      if (finishedAt(done) <= finishedAt(failed)) return false;
-      if (laneKey && metaString(done, 'laneKey') === laneKey) return true;
-      return Boolean(shortName) && metaString(done, 'shortName') === shortName;
+      if (retryOf?.taskId === previous.id) return true;
+      const sameLane = Boolean(laneKey) && metaString(done, 'laneKey') === laneKey;
+      if (cancelled) return sameLane && done.createdAt > finishedAt(previous);
+      if (finishedAt(done) <= finishedAt(previous)) return false;
+      return sameLane || (Boolean(shortName) && metaString(done, 'shortName') === shortName);
     });
   });
 }
@@ -103,7 +105,7 @@ export function useSessionAgentRows(sessionId: string | null): SessionAgentRows 
 
   return useMemo(() => {
     const sessionTasks = sessionId ? allTasks.filter((task) => task.sessionId === sessionId) : [];
-    const replaced = findReplacedFailedTasks(sessionTasks);
+    const replaced = findReplacedTasks(sessionTasks);
     const replacedIds = new Set<string>(replaced.flatMap((task) => {
       const ids = [task.id];
       if (task.runId) ids.push(task.runId);

@@ -223,6 +223,8 @@ export const workbenchTabsZh = {
       title: '会话终端',
       emptyHint: '在这里开一个终端，自己敲命令；你登录过的命令行工具，Neo 接着就能用同一个登录态。',
       openAction: '打开终端',
+      cwdChangedHint: '工作目录已切换',
+      rebindCwdAction: '切到新目录',
     },
   },
 };
@@ -436,6 +438,8 @@ export const workbenchTabsEn: typeof workbenchTabsZh = {
       title: 'Session terminal',
       emptyHint: 'Open a terminal and type in it yourself. Any CLI you log into here stays logged in for Neo too.',
       openAction: 'Open terminal',
+      cwdChangedHint: 'Working folder changed',
+      rebindCwdAction: 'Switch folder',
     },
   },
 };
