@@ -201,6 +201,14 @@ describe('预选团队配方的发送链路', () => {
   });
 
   it.each([
+    goal,
+    '请分工核对metrics.md和rules.md，以metrics.md为准',
+    '请组一个团队来撰写中文简报。',
+    'Please set up a team to research the proposal.',
+    '请安排一人负责撰写简报，另一人负责复核。',
+    'Please have one person write the brief and another review it.',
+    '请让一人核对 metrics.md，另一人核对 rules.md',
+    '请分工，一人写简报，一人复核。',
     '请分工核对两份翻译稿，分别标注来源，独立复核后交一份中文简报。',
     '请分工调查两份压缩包的来源，独立复核后提交报告。',
   ])('keeps the material under review in the preview goal: %s', async value => {
@@ -223,6 +231,10 @@ describe('预选团队配方的发送链路', () => {
     fireEvent.click(screen.getByRole('button', { name: '团队' }));
     fireEvent.click(screen.getByText('按任务分工'));
     expect(useComposerStore.getState().divisionGoal).toBe(draft);
+    render(React.createElement(DivisionPreview, { sessionId: 'session-1', disabled: false, onStarted: vi.fn() }));
+    expect(screen.getByDisplayValue(draft)).toBeTruthy();
+    expect(mocks.launchRecipe).not.toHaveBeenCalled();
+    expect(mocks.launchTeamRecipe).not.toHaveBeenCalled();
     expect(mocks.invokeDomain).not.toHaveBeenCalled();
   });
 
@@ -299,6 +311,20 @@ describe('预选团队配方的发送链路', () => {
   });
 
   it.each([
+    '请分工整理这 10 份文档，统一把它们转成 PDF',
+    ...['归档', '翻译', '压缩', '重命名'].flatMap(verb => [
+      `请分工${verb}这 10 份文档，统一把它们转成 PDF`,
+      `请分工${verb}这 10 份文档，把它们转成 PDF`,
+    ]),
+    '分工调研大概得花多久', '团队分工有什么好处',
+    'Please split the work between members and convert all 10 documents to PDF',
+    'How long does it take to divide this task?',
+    'What are the benefits of splitting work?',
+    '请分工整理这 10 份文档', '请分工核对 a.md 和 a.md',
+    '请分工核对 a.md 和 b.md 有什么好处',
+    '请分工把 a.md 和 b.md 转成 PDF',
+    '请分工核对 a.md，交付 b.md', '分工', 'Divide this task', 'Split the work between members',
+    '分工核对 a.md 和 b.md 需要多久', '分工调查两份材料，独立复核通常要多久',
     '按任务分工有哪些好处', '组个团队要多久', '帮我组个团队建设活动方案', '按任务分工是什么意思',
     '组个团队需要几个人', '平均值是多少？', '请分工核对每个文件，批量改名', '请批量处理 10 份文档',
     '请分工处理这 10 份文档，统一转 PDF', '请分工处理这些照片，都转 JPG',
