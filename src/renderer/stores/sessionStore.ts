@@ -5,6 +5,7 @@ import type { Session, Message, SessionTask, TodoItem, StreamRecoverySnapshot, U
 import type { AgentEngineSessionMetadata } from '@shared/contract/agentEngine';
 import { normalizeAgentEngineSession } from '@shared/contract/agentEngine';
 import type { DesignBrief } from '@shared/contract/designBrief';
+import { isGoalNoticeMessage } from '@shared/contract/goalNotice';
 import { deriveSessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
 import type { ContextHealthState } from '@shared/contract/contextHealth';
 import { shouldReplaceContextHealth } from './sessionContextHealth';
@@ -64,7 +65,7 @@ function isVisibleHistoryMessage(message: Message): boolean {
 }
 
 function isRenderableMetaMessage(message: Message): boolean {
-  return Boolean(message.isMeta && (message.metadata?.automation || message.metadata?.memberInput));
+  return Boolean(message.isMeta && (message.metadata?.automation || message.metadata?.memberInput || isGoalNoticeMessage(message)));
 }
 
 async function refreshContextHealthForSession(sessionId: string, switchVersion: number): Promise<void> {
@@ -662,9 +663,8 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
         streamSnapshot: null,
       }));
 
-      const { currentSessionId, sessions } = get();
+      const { currentSessionId, sessions, messages } = get();
       if (currentSessionId) {
-        const nextMessages = [...get().messages];
         set({
           sessions: sessions.map((s) =>
             s.id === currentSessionId
@@ -673,7 +673,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
                   messageCount: isVisibleHistoryMessage(message) ? s.messageCount + 1 : s.messageCount,
                   turnCount: isVisibleHistoryMessage(message) && message.role === 'user' ? s.turnCount + 1 : s.turnCount,
                   updatedAt: isVisibleHistoryMessage(message) ? Date.now() : s.updatedAt,
-                }, nextMessages)
+                }, messages)
               : s
           ),
         });
