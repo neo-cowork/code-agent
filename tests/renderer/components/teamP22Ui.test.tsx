@@ -36,7 +36,10 @@ import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { DiscussionStream } from '../../../src/renderer/components/features/swarm/DiscussionStream';
 import { MemberInputBar } from '../../../src/renderer/components/features/expert/MemberInputBar';
 import { SessionAgentsPanel } from '../../../src/renderer/components/TaskPanel/SessionAgentsPanel';
+import { SessionTeamRecordView } from '../../../src/renderer/components/TaskPanel/SessionTeamRecordView';
 import { LaunchRequestCard } from '../../../src/renderer/components/features/swarm/LaunchRequestCard';
+import { teamProgress } from '../../../src/renderer/utils/teamProgress';
+import type { AgentRow } from '../../../src/renderer/utils/agentRows';
 
 function makeAgentMessageEvent(
   id: string,
@@ -234,6 +237,86 @@ describe('P2.2 Renderer UI', () => {
 
       fireEvent.click(writeBadge);
       expect(onInspect).toHaveBeenCalledWith('t-write', 'agent/coder-0');
+    });
+
+    it('renders isolated-copy badge and review action inside SessionTeamRecordView team member cards', () => {
+      const storageId = 'session-1::team_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa::shared';
+      const row: AgentRow = {
+        key: 'coder-team',
+        kind: 'expert',
+        name: '林晓',
+        displayName: '林晓',
+        roleId: 'coder',
+        isLead: false,
+        status: 'done',
+        stoppable: false,
+        member: {
+          key: 'coder-team',
+          roleId: 'coder',
+          name: '林晓',
+          isLead: false,
+          status: 'completed',
+          record: {
+            runId: storageId,
+            status: 'completed',
+            error: null,
+            failureCategory: null,
+          },
+        },
+        worktreeInfo: {
+          status: 'preserved',
+          path: '/tmp/code-agent-worktrees/coder-team',
+          branch: 'agent/coder-team',
+          changedFileCount: 1,
+        },
+      };
+      const progress = teamProgress(
+        [row],
+        storageId,
+        [{
+          seq: 1,
+          postId: 'post-1',
+          kind: 'submit',
+          memberId: 'coder-team',
+          taskId: 'task-1',
+          workstreamId: 'team_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          goalId: 'goal-1',
+          audience: [],
+          originalPostIds: [],
+          recordedAt: 2000,
+        }],
+        zh,
+        [{ memberId: 'coder-team', role: 'coder', explicitName: '林晓', status: 'completed', received: 1, applied: 1, revision: 1 }],
+      );
+      const onReview = vi.fn();
+      render(
+        <SessionTeamRecordView
+          sessionId="session-1"
+          rows={[row]}
+          team={{ record: null, progress }}
+          launch={undefined}
+          durableDetail={null}
+          voiceCallLive={false}
+          voiceActiveAgentId={null}
+          stallLevels={new Map()}
+          stoppingKey={null}
+          stopHintKey={null}
+          onStopRow={vi.fn()}
+          onReviewMemberWorktree={onReview}
+          renderOrdinaryRow={() => null}
+        />,
+      );
+
+      const badge = screen.getByTestId('agents-panel-worktree-coder-team');
+      expect(badge.getAttribute('data-worktree-status')).toBe('preserved');
+      const reviewBtn = screen.getByTestId('agents-panel-worktree-review-coder-team');
+      fireEvent.click(reviewBtn);
+      expect(onReview).toHaveBeenCalledTimes(1);
+      expect(onReview.mock.calls[0][1]).toMatchObject({
+        status: 'preserved',
+        path: '/tmp/code-agent-worktrees/coder-team',
+        branch: 'agent/coder-team',
+      });
     });
   });
 });

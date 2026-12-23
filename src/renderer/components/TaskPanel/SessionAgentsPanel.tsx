@@ -11,7 +11,7 @@
 // ============================================================================
 
 import React, { useState } from 'react';
-import { Bot, ChevronDown, ChevronRight, Clock, GitBranch, Square, X, Zap } from 'lucide-react';
+import { Bot, ChevronDown, ChevronRight, Clock, Square, X, Zap } from 'lucide-react';
 import { parseSwarmTraceStorageId } from '@shared/contract/swarm';
 import { cancelSwarmRunOrFallback } from '../features/swarm/SwarmInlineMonitor';
 import { useI18n } from '../../hooks/useI18n';
@@ -39,6 +39,7 @@ import type { WorkspaceWorktreeRecord } from '@shared/contract/worktree';
 import ipcService from '../../services/ipcService';
 import { DiscussionStream } from '../features/swarm/DiscussionStream';
 import { WorktreeReviewModal } from '../features/worktree/WorktreeReviewModal';
+import { MemberWorktreeBadge, MemberWorktreeReviewButton } from './MemberWorktreeBadge';
 import { SessionTeamRecordView } from './SessionTeamRecordView';
 
 // ponytail: 三行格式化，与成员条历史实现同口径，不提前抽 util
@@ -276,23 +277,7 @@ export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReview
                 </span>
               )}
               {row.worktreeInfo && (
-                <span
-                  data-testid={`agents-panel-worktree-${row.key}`}
-                  data-worktree-status={row.worktreeInfo.status}
-                  title={row.worktreeInfo.branch
-                    ? interpolate(text.panel.worktreeBranchTitle, { branch: row.worktreeInfo.branch })
-                    : undefined}
-                  className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-1 py-0.5 text-[9px] font-medium leading-none ${
-                    row.worktreeInfo.status === 'preserved'
-                      ? 'bg-amber-400/15 text-badge-warning'
-                      : 'bg-sky-500/15 text-badge-info'
-                  }`}
-                >
-                  <GitBranch className="h-2.5 w-2.5 shrink-0" aria-hidden />
-                  {row.worktreeInfo.status === 'preserved'
-                    ? text.panel.worktreePendingReview
-                    : text.panel.worktreeActive}
-                </span>
+                <MemberWorktreeBadge rowKey={row.key} worktree={row.worktreeInfo} copy={text.panel} />
               )}
             </span>
             <span className="mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 leading-relaxed">
@@ -354,14 +339,12 @@ export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReview
           </button>
         )}
         {row.worktreeInfo?.status === 'preserved' && (
-          <button /* ds-allow:button: 行级查看独立副本改动是超小文本按钮，与行级停同档 */
-            type="button"
-            data-testid={`agents-panel-worktree-review-${row.key}`}
-            onClick={() => { if (row.worktreeInfo) void handleReviewMemberWorktree(row, row.worktreeInfo); }}
-            className="shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] text-badge-warning transition-colors hover:bg-zinc-800"
-          >
-            {text.panel.worktreeReviewAction}
-          </button>
+          <MemberWorktreeReviewButton
+            row={row}
+            worktree={row.worktreeInfo}
+            copy={text.panel}
+            onReview={(targetRow, wt) => { void handleReviewMemberWorktree(targetRow, wt); }}
+          />
         )}
         {row.stoppable && (
           <button /* ds-allow:button: 行级停是超小文本按钮，与面板顶部停止全部同档 */
@@ -453,6 +436,7 @@ export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReview
           stoppingKey={stoppingKey}
           stopHintKey={stopHintKey}
           onStopRow={(row) => { void stopRow(row); }}
+          onReviewMemberWorktree={(row, wt) => { void handleReviewMemberWorktree(row, wt); }}
           renderOrdinaryRow={renderOrdinaryRow}
         />
       ) : (

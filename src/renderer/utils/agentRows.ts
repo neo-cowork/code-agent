@@ -192,7 +192,7 @@ function memberWorktreeInfo(member: MemberRowSource): AgentRowWorktreeInfo | und
 
 function nodeWorktreeInfo(node: AgentTreeNode): AgentRowWorktreeInfo | undefined {
   const wt = node.worktreeState;
-  if (wt.status !== 'active' && wt.status !== 'preserved') return undefined;
+  if (!wt || (wt.status !== 'active' && wt.status !== 'preserved')) return undefined;
   return {
     status: wt.status,
     ...(wt.path ? { path: wt.path } : {}),
