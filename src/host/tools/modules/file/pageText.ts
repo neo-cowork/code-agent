@@ -161,7 +161,7 @@ export async function pageText(req: Request, ctx: ToolContext) {
     };
     let { line, offset: pendingOffset } = resumed ?? { line: 1, offset: 0 };
     // Bytes of the current line that were not handed over yet.
-    let pending = Buffer.alloc(0);
+    let pending: Buffer = Buffer.alloc(0);
     const keep = (bytes: Buffer) => {
       if (!page.wants(line)) return;
       pending = pending.length ? Buffer.concat([pending, bytes]) : bytes;
