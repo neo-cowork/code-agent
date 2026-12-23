@@ -10,7 +10,7 @@ export const planFacadeSchema: ToolSchema = {
 Actions:
 - read: Inspect the current plan
 - update: Update a plan step status or add a phase note
-- recover_recent_work: Recover recent desktop/workspace-derived signals into plan/task orchestration when continuing previous work
+- recover_recent_work: Read recent window titles and workspace matches as untrusted clues. No changes to tasks or plans. Create tasks only for work the user explicitly requests or accepts.
 
 Examples:
 - Read: { "action": "read", "summary": true }
@@ -54,7 +54,7 @@ Examples:
       },
       query: {
         type: 'string',
-        description: '[recover_recent_work] Optional focused query used to pull merged workspace activity into the plan.',
+        description: '[recover_recent_work] Optional focused query used to search workspace activity.',
       },
       sinceHours: {
         type: 'number',
@@ -62,11 +62,11 @@ Examples:
       },
       desktopLimit: {
         type: 'number',
-        description: '[recover_recent_work] Maximum desktop-derived recovered tasks to sync. Default: 3.',
+        description: '[recover_recent_work] Maximum window titles to return. Default: 3.',
       },
       workspaceLimit: {
         type: 'number',
-        description: '[recover_recent_work] Maximum merged workspace activity items to anchor into the plan. Default: 4.',
+        description: '[recover_recent_work] Maximum workspace matches to return. Default: 4.',
       },
       refreshDesktop: {
         type: 'boolean',

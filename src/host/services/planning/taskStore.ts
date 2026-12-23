@@ -15,6 +15,7 @@ import {
   isUnresolvedTurnTaskStatus,
   statusRequiresWaitReason,
 } from '../../../shared/contract/planning';
+import { isDesktopDerivedSessionTask } from '../../desktop/desktopActivityDerivation';
 import { createLogger } from '../infra/logger';
 import { getDatabase } from '../core/databaseService';
 
@@ -448,7 +449,11 @@ export function demoteInProgressTasks(sessionId: string): SessionTask[] | null {
  * 获取未完成任务数量
  */
 export function getIncompleteTasks(sessionId: string): SessionTask[] {
-  return listTasks(sessionId).filter((t) => !isClosedTaskStatus(t.status));
+  return listTasks(sessionId).filter((task) => {
+    if (isClosedTaskStatus(task.status)) return false;
+    return task.status !== 'pending' || Boolean(task.owner)
+      || !isDesktopDerivedSessionTask(task) || task.metadata.desktopAccepted === true;
+  });
 }
 
 /** 本轮不许盖 verified 的显式任务：needs_decision / user_action / blocked / in_progress */
