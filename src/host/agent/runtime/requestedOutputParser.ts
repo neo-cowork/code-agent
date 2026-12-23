@@ -149,9 +149,9 @@ const ANY_CLAUSE_VERB_RE = new RegExp(
 const NON_FILE_QUOTED_PROSE_RE = /「[^」\n]+」|『[^』\n]+』|“[^”\n]+”|‘[^’\n]+’|"[^"\n]+"/g;
 
 // 材料列表：「目录下有三个页面，内容分别是：」「现有页面如下：」这类标题只是在交代手上有什么，下面逐条列出的是读取输入。
-const MATERIAL_LIST_HEADING_RE = /(?:(?:目录|文件夹|工作区|__REQEXT_\d+__)\s*(?:下面?|里面?|中|内)?|现在|目前|当前)\s*(?:现在|目前)?\s*(?:已经?)?(?:有|包含|放着|存放着)|(?:已有|现有|原有|原始|输入|源)的?[^，,：:]{0,12}(?:页面|网页|文件|素材)|\b(?:directory|folder|workspace)\b[^:]*\b(?:contains?|has|holds)\b|\bexisting\s+(?:\w+\s+){0,2}(?:pages|files)\b/iu;
+const MATERIAL_LIST_HEADING_RE = /(?:(?:目录|文件夹|工作区|__REQEXT_\d+__)\s*(?:下面?|里面?|中|内)?|现在|目前|当前)\s*(?:现在|目前)?\s*(?:已经?)?(?:有|包含|放着|存放着)|(?:已有|现有|原有|原始|输入|(?<![资开])源)的?[^，,：:]{0,12}(?:页面|网页|文件|素材)|\b(?:directory|folder|workspace)\b[^:]*\b(?:contains?|has|holds)\b|\bexisting\s+(?:\w+\s+){0,2}(?:pages|files)\b/iu;
 // 标题或条目里带产出、改写、要求类词语时不算材料列表，沿用原判定（宁可照旧核对，不漏查交付物）。
-const MATERIAL_LIST_BLOCKER_RE = /生成|制作|创建|新建|输出|导出|保存|另存|存为|交付|另附|附上|附带|做|写|改|填|更新|缺|没有|需|(?<![主重摘纪概])要|希望|应|必须|\b(?:create|make|produce|generate|export|save|write|deliver|output|fill|update|modify|need|want|should|must|missing|will)/iu;
+const MATERIAL_LIST_BLOCKER_RE = /生成|制作|创建|新建|输出|导出|保存|另存|存为|交付|另附|附上|附带|做|写|改|填|更新|缺|没有|需|(?<![主重摘纪概])要|希望|应|必须|最终|目标|完成后|预期|期望|\b(?:create|make|produce|generate|export|save|write|deliver|output|fill|update|modify|need|want|should|must|missing|will|final|expected)/iu;
 
 type RequestClausePolarity = 'produce' | 'negated_produce' | 'preserve' | 'read_input' | 'neutral';
 
@@ -436,6 +436,8 @@ function classifyClauseOwnPolarity(
   return { ownPolarity: 'neutral', hasNewOutputObligation: false, isPostCreationPreserve: false };
 }
 
+const PRESERVE_PHRASES_RE = new RegExp(PRESERVE_CORE_SOURCE, 'giu');
+
 /** 材料标题下项目符号/编号列表里的文件占位编号。标题与首项之间允许空行，列表遇空行或普通行结束。 */
 function findListedMaterialTokenIds(maskedText: string): Set<number> {
   const ids = new Set<number>();
@@ -452,7 +454,8 @@ function findListedMaterialTokenIds(maskedText: string): Set<number> {
       const heading = line.split(HARD_SENTENCE_SPLIT_RE).filter((part) => part.trim()).pop()?.trim() ?? '';
       underMaterialHeading = /[：:]$/u.test(heading)
         && MATERIAL_LIST_HEADING_RE.test(heading)
-        && !MATERIAL_LIST_BLOCKER_RE.test(heading);
+        // 「（不要修改）」这类保护说明本身就在讲现有材料，先拿掉再看有没有产出/要求词。
+        && !MATERIAL_LIST_BLOCKER_RE.test(heading.replace(PRESERVE_PHRASES_RE, ' '));
       sawItem = false;
     }
   }

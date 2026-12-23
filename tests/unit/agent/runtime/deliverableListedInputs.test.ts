@@ -119,6 +119,23 @@ describe('material list matrix', () => {
     expect(result.missing).toEqual([]);
   });
 
+  it('(a) a "do not modify" note in the heading still reads as material', async () => {
+    const instruction = `目录下有三个页面（只读，不要修改）：\n${listZh('：', numbered)}\n\n任务：${toMarkdown}`;
+    const result = await gate(instruction, PAGES, ['周报.md']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it.each([
+    '生成一套站点。最终目录包含以下文件：',
+    '生成一套站点。需要的资源页面清单：',
+    '生成两个页面。以下资源页面：',
+  ])('(c) "%s" describes what to deliver, so the absent file stays missing', async (heading) => {
+    const result = await gate(`${heading}\n- a.html\n- b.html`, [], ['a.html']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
   it('(b) an html output that was never written is the only missing file', async () => {
     const result = await gate(materialZh(listZh(' —— ', numbered), toPage), PAGES, ['草稿.md']);
 
