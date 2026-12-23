@@ -76,8 +76,12 @@ function formatStructuredSessionTaskOutput(
     ? fill(replacement.stopped ? copy.replaced : copy.stopping, { name: replacement.shortName })
     : '';
   const first = sessionTask.tasks[0];
-  const status = (task: SessionTaskItem): string =>
-    task.status === 'completed' && task.desktopVerification ? copy.unverified : copy.status[task.status];
+  const status = (task: SessionTaskItem): string => {
+    const label = copy.status[task.status];
+    if (!task.desktopVerification) return label;
+    // A failure elsewhere stays visible next to the unconfirmed desktop change.
+    return task.status === 'completed' ? copy.unverified : `${label} · ${copy.unverified}`;
+  };
   const detailText = (detail: string): string => {
     let text = detail;
     const roots = metadata?.sessionTaskWorkspaceRoots;

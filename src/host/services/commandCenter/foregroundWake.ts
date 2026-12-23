@@ -707,13 +707,13 @@ export function createForegroundWake(
         return detectMessageLanguage(extractUserRequest(userRequest?.content ?? task.prompt))
           ?? resolveSessionTaskResultLocale();
       };
-      if (status === 'completed' && task.desktopVerification === 'unverified') {
+      if (task.desktopVerification === 'unverified') {
         const warning = desktopVerification[resolveSessionTaskResultLocale()].explanation;
         const report = normalizeBackgroundTaskReportText(stripCardToolCallMarkup(task.resultDisplayText ?? task.detail ?? ''), task.workspaceScope?.primaryRoot);
         await manager.deliverForegroundReply(sessionId, {
           id: `session-desktop-check-${task.id}`,
           role: 'assistant',
-          content: report?.startsWith(warning) ? report : warning,
+          content: report?.startsWith(warning) ? report : [warning, status === 'failed' && report].filter(Boolean).join('\n\n'),
           timestamp: Date.now(),
           metadata: { desktopVerification: task.desktopVerification,
             ...(task.parentTurnId ? withTurnCorrelation(undefined, task.parentTurnId) : {}) },

@@ -28,6 +28,7 @@ import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { sessionCommandMarkerDir, sessionCommandMarkerPath } from './sessionCommandTaskMarker';
 import { BROWSER_TAKEOVER_TASK_COPY } from '../../../shared/i18n/browserTakeoverTask';
+import { desktopVerification } from '../../../shared/i18n/desktopVerification';
 import { cancelOrphanedBrowserTakeoverTasks } from './browserTakeoverTaskHandoff';
 import { matchRawExecutionDetails } from '../../../shared/replyEgressLeakDetect';
 
@@ -195,9 +196,13 @@ export function buildSessionTaskResultMessage(
     ? cleanResultText
     : normalizeBackgroundTaskReportText(stripCardToolCallMarkup(task.resultDisplayText), task.workingDirectory);
   // Some terminal failures carry the worker's full report as detail without a separate rawDetail.
-  const summary = status === 'failed' && cardText && matchRawExecutionDetails(cardText).length > 0
+  const outcomeText = status === 'failed' && cardText && matchRawExecutionDetails(cardText).length > 0
     ? formatSessionTaskOutcomeNotDone(locale, 'failed')
     : clampTaskResultCardSummary(cardText ?? '');
+  // A completed report already opens with this notice. A failure sentence only covers the part that did not work.
+  const notice = desktopVerification[locale].explanation;
+  const summary = status === 'failed' && task.desktopVerification && !outcomeText.startsWith(notice)
+    ? `${notice}\n\n${outcomeText}` : outcomeText;
   return {
     id,
     role: 'system',
@@ -210,7 +215,7 @@ export function buildSessionTaskResultMessage(
     metadata: {
       backgroundTaskResult: {
         source: 'agent-result',
-        ...(status === 'completed' && task.desktopVerification ? { desktopVerification: task.desktopVerification } : {}),
+        ...(status !== 'cancelled' && task.desktopVerification ? { desktopVerification: task.desktopVerification } : {}),
         taskId: task.id,
         shortName: task.shortName,
         status,

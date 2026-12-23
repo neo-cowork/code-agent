@@ -490,7 +490,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   const unverified = useSessionStore(state => sessionId === state.currentSessionId && toolCalls.some(call => {
     if (call.name !== 'task_status') return false;
     const result = finalizeSessionTaskStatus(call, state.messages).result;
-    return readSessionTask(result?.metadata)?.tasks.some(task => task.status === 'completed' && task.desktopVerification);
+    return readSessionTask(result?.metadata)?.tasks.some(task => task.desktopVerification);
   }));
 
   // 中间档专用：实时输出截尾 5 行（ADR-043 决策 4，复用 bashOutputPreview 里

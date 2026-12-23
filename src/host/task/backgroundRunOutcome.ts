@@ -308,6 +308,8 @@ export function resolveBackgroundRunTerminal(input: {
       data: {
         // 宿主有更具体的白话判决时沿用它；助手自报 done 的 reason 绝不放进「没做完」句。
         ...reportField,
+        // Unfinished work elsewhere does not confirm the desktop change.
+        ...(sharedConclusion.desktopVerification ? { desktopVerification: sharedConclusion.desktopVerification } : {}),
         error: withAutomationPromptTimeoutHint(baseError, locale, hasActiveAutomationPromptFailure(messages)),
         ...(rawDetail ? { rawDetail } : {}),
         ...(outcome ? { outcome } : {}),

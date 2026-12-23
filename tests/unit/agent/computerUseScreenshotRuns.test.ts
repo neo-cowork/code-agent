@@ -511,7 +511,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     'structured static follow-up', 'background structured static follow-up', 'structured static partial', 'unknown with read',
     'two-line en', 'background two-line en', 'two-line zh', 'background two-line zh',
     'claim-first en', 'background claim-first en', 'claim-first zh', 'background claim-first zh',
-    'background partial zh', 'two-line unread en', 'background two-line unread zh',
+    'background partial zh', 'background partial en', 'background failed en', 'two-line unread en', 'background two-line unread zh',
     'claim-first old text en', 'background claim-first old text en', 'claim-first old text zh', 'background claim-first old text zh',
     'short follow-up', 'background short follow-up', 'two-line surrounded en', 'background two-line surrounded zh',
     'report wrong receipt', 'background report wrong receipt', 'report follow-up', 'background report follow-up',
@@ -527,7 +527,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     'result target', 'conflicting target', 'empty read', 'wrong window', 'failed read', 'unknown', 'bookkeeping', 'forced', 'missing declaration', 'wrong quote', 'wrong receipt'])('TextEdit %s', async scenario => {
     const prompt = 'Center the line in the current TextEdit document, then tell me what you see in that window that confirms it.';
     const bg = scenario.startsWith('background');
-    const language = /(?:two-line|claim-first)(?: \w+)* en$/.test(scenario) || scenario === 'background en' || scenario.endsWith(' en context') ? 'en' : 'zh';
+    const language = /(?:two-line|claim-first|partial|failed)(?: \w+)* en$/.test(scenario) || scenario === 'background en' || scenario.endsWith(' en context') ? 'en' : 'zh';
     const settings = config.getSettings();
     settings.ui.language = language;
     vi.spyOn(getConfigService(), 'getSettings').mockReturnValue(settings);
@@ -586,8 +586,11 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     if (expected) steps.push('Done.');
     if (follow || qualified || titleOnly || ['inconclusive', 'structured static partial', 'unknown with read'].includes(scenario)) call('after', read);
     const advice = language === 'en' ? 'Please review the document.' : '请查看文档。';
-    const partial = scenario === 'background partial zh';
-    steps.push(partial ? '__NEO_TASK_OUTCOME__{"status":"partial","reason":"页脚没有改成"}\n' + unsupported + '\n' + advice
+    // Another part of the task did not work. The click itself was still never confirmed.
+    const reason = language === 'en' ? 'the footer was not changed' : '页脚没有改成';
+    const unfinished = scenario.startsWith('background partial') ? { status: 'partial', reason }
+      : scenario === 'background failed en' ? { status: 'failed' } : undefined;
+    steps.push(unfinished ? '__NEO_TASK_OUTCOME__' + JSON.stringify(unfinished) + '\n' + (unfinished.reason ? unsupported + '\n' + advice : 'I could not change the footer.')
       : claimFirst ? unsupported + '\n' + advice
       : scenario.includes('surrounded') ? unsupported + '\n' + report + '\n' + unsupported + '\n' + advice
       : twoLine ? report + '\n' + unsupported
@@ -687,8 +690,9 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       await vi.waitFor(() => {
         const id = getSessionCommandCenter().list(SESSION_ID)[0]?.id;
         expect(messageRowExists('session-task-result-' + id)).toBe(true);
-        if (!follow && !partial) expect(messageRowExists('session-desktop-check-' + id)).toBe(true);
+        if (!follow && !unfinished) expect(messageRowExists('session-desktop-check-' + id)).toBe(true);
       }, { timeout: SETTLE_TIMEOUT_MS });
+      if (unfinished) await waitForWake();
     } else await runMainTurn(prompt);
     await client.disconnect('cua-driver');
     const messages = repo().getMessages(SESSION_ID);
@@ -709,9 +713,32 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       expect(terminal).toEqual({ status: 'completed' });
       return;
     }
-    if (partial) {
-      expect(result).toMatchObject({ status: 'failed', summary: expect.stringContaining('页脚没有改成') });
-      expect(JSON.stringify([result, live.map(m => m.content), messages.map(m => m.content)])).not.toMatch(/标题已居中|neo-look/);
+    if (unfinished) {
+      // The failure keeps its own status and reason, and every surface also says that the click was not confirmed.
+      const warning = language === 'en' ? 'Neo could not confirm the result in the original window.' : 'Neo 未能在原窗口中确认操作结果。';
+      const failure = language === 'en'
+        ? unfinished.reason ? 'This background task is only partly done: the footer was not changed. Add what is missing and I can pick it up again.'
+          : 'This background task is not done: one of its steps did not work. Add what is missing and I can try again.'
+        : '这个后台任务只做完了一部分：页脚没有改成。补上缺少的内容后，可以让我接着做。';
+      const surfaces = [live, messages].map(transcript => {
+        const row = transcript.find(m => m.metadata?.backgroundTaskResult)?.metadata?.backgroundTaskResult;
+        const poll: ToolCall = { id: 'status', name: 'task_status', arguments: {}, result: {
+          toolCallId: 'status', success: true, output: 'status', metadata: { sessionTask: {
+            outcome: 'status', tasks: [{ status: 'running', shortName: result?.shortName }],
+          } },
+        } };
+        const card = finalizeSessionTaskStatus(poll, [{ role: 'assistant', content: '', toolCalls: [poll], id: 'poll', timestamp: 0 }, ...transcript]);
+        const last = transcript.filter(m => m.role === 'assistant' && !m.toolCalls?.length).at(-1);
+        return { status: row?.status, outcome: row?.outcome, field: row?.desktopVerification, summary: row?.summary,
+          card: formatSessionTaskOutput(card.result?.metadata, '', languages[language]),
+          reply: last?.content, replyField: last?.metadata?.desktopVerification };
+      });
+      console.info('Unfinished', JSON.stringify({ scenario, live: surfaces[0], reloaded: surfaces[1] }));
+      const surface = { status: 'failed', outcome: unfinished, field: 'unverified', summary: warning + '\n\n' + failure,
+        card: language === 'en' ? 'Line — Failed · Unverified' : '居中　失败 · 未核对',
+        reply: warning + '\n\n' + failure, replyField: 'unverified' };
+      expect(surfaces).toEqual([surface, surface]);
+      expect(JSON.stringify([result, live.map(m => m.content), messages.map(m => m.content)])).not.toMatch(/标题已居中|The title is centered|neo-look/);
       return;
     }
     expect(terminal?.status).toBe(scenario === 'failed write' ? 'error' : 'completed');
