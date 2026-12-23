@@ -8,12 +8,17 @@ import { GOAL_MODE } from '../../../../src/shared/constants/agent';
 import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeContext';
 import type { Message, ToolCall, ToolResult } from '../../../../src/shared/contract';
 import { ArtifactState } from '../../../../src/host/agent/runtime/artifactState';
+import { GoalModeController, buildGoalContract } from '../../../../src/host/agent/goalModeController';
+
+function softGoal(goal = 'Reply with a greeting in this chat') {
+  return new GoalModeController(buildGoalContract({ goal, reviewCondition: 'The goal is satisfied' }));
+}
 
 function makeCtx(overrides: Record<string, unknown> = {}): RuntimeContext {
   return {
     workingDirectory: '/tmp/evidence-gate-test',
     messages: [],
-    goalMode: { getVerifyCommand: () => undefined },
+    goalMode: softGoal(),
     goalEvidenceState: { bounces: 0 },
     artifact: ArtifactState.forTest(),
     ...overrides,
@@ -83,6 +88,43 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     expect(result.verdict).toBe('bounce');
     expect(result.feedback).toContain('goal-evidence-gate-failed');
     expect(ctx.goalEvidenceState.bounces).toBe(1);
+  });
+
+  it.each(['Write the summary to summary.md', '把这周的会议纪要整理成 summary.md', 'Put the summary in ./deliverables/final'])('bounces without evidence when the goal names a file or path: %s', (request) => {
+    const ctx = makeCtx({ goalMode: softGoal(request) });
+    expect(runGoalEvidenceGate(ctx, makeCall(), 'Here is the summary.').verdict).toBe('bounce');
+    expect(ctx.goalEvidenceState.bounces).toBe(1);
+  });
+
+  it.each(['Write', 'Bash', 'delegate_task', 'Browser', 'Computer', 'unknown_tool'])('remembers a refused %s attempt across steering, compaction and restart', (name) => {
+    const goal = softGoal();
+    const refused = { id: 'refused', name, arguments: {} };
+    goal.recordToolAttempts([refused]);
+    goal.recordVisibleReply('Hello');
+    const messages: Message[] = [assistantMsg([refused]), resultsMsg([deniedResult(refused.id)]),
+      { role: 'user', content: 'Continue', id: 'u', timestamp: 3 }];
+    const live = makeCtx({ goalMode: goal, messages });
+    expect(runGoalEvidenceGate(live, makeCall(), 'Hello').verdict).toBe('bounce');
+    const recovered = GoalModeController.fromRecoverySnapshot(JSON.parse(JSON.stringify(goal.snapshot(0))));
+    const compacted = makeCtx({ goalMode: recovered, messages: [messages[2]] });
+    expect(runGoalEvidenceGate(compacted, makeCall(), 'Hello').verdict).toBe('bounce');
+  });
+
+  it('keeps visible reply evidence after compaction and checkpoint recovery following a lookup', () => {
+    const goal = softGoal();
+    goal.recordToolAttempts([{ name: 'Read' }]);
+    goal.recordVisibleReply('Hello from this goal');
+    const goalMode = GoalModeController.fromRecoverySnapshot(JSON.parse(JSON.stringify(goal.snapshot(0))));
+    const ctx = makeCtx({ goalMode });
+    expect(runGoalEvidenceGate(ctx, makeCall())).toMatchObject({ verdict: 'pass', visibleReply: ['Hello from this goal'] });
+    expect(ctx.goalEvidenceState.bounces).toBe(0);
+  });
+
+  it('fails closed for a legacy snapshot without reply evidence tracking', () => {
+    const snapshot = softGoal().snapshot(0);
+    delete snapshot.replyEvidence;
+    const ctx = makeCtx({ goalMode: GoalModeController.fromRecoverySnapshot(snapshot) });
+    expect(runGoalEvidenceGate(ctx, makeCall(), 'Hello').verdict).toBe('bounce');
   });
 
   it('有确定性 verifyCommand + 零证据 → 直接放行给闸1（不多烧打回轮次）', () => {

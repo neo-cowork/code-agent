@@ -21,7 +21,7 @@ import { isGoalNoticeContent } from '../components/features/chat/goalNotice';
 import { isModelFallbackNoticeContent } from '../components/features/chat/fallbackNotice';
 import { isContextCompressionSignalContent } from '../components/features/chat/contextCompressionSignal';
 import { measureStreamingPerformanceTiming } from '../utils/streamingPerformanceMetrics';
-import { isToolResultEcho } from '../utils/toolResultEcho';
+import { isToolResultEcho } from '@shared/toolResultEcho';
 import { isDelegationTool } from '../utils/agentActivity';
 import { projectStoppedDispatches } from '../utils/stoppedDispatches';
 import { settleStoppedPartialNotes } from '../utils/stoppedPartialNote';
@@ -655,7 +655,8 @@ export function projectTurns(
       };
 
       const pushToolCallNode = (tc: NonNullable<Message['toolCalls']>[number]) => {
-        if (tc.result?.metadata?.envAssist) return;
+        // Internal goal completion control never becomes a trace step, even after reload.
+        if (tc.name === 'attempt_completion' || tc.result?.metadata?.envAssist) return;
         if (!recoveryMessage && interruptedToolCallIds.has(tc.id)
           && !executedToolCallIds.has(tc.id)) return;
         // 真身消息已携带同一调用（且已执行）时，recovery 侧让位不重复成行。
@@ -1000,7 +1001,8 @@ function markRecoveredFailures(turns: TraceTurn[]): void {
     for (let i = turn.nodes.length - 1; i >= 0; i -= 1) {
       const node = turn.nodes[i];
       const key = node.toolCall ? editKey(node.toolCall) : null;
-      if (key && node.toolCall?.success === false && successfulEdits.has(key)) node.toolCall.recovered = true;
+      if (key && node.toolCall?.success === false && successfulEdits.has(key)
+        && node.toolCall.metadata?.code !== 'GOAL_COMPLETION_BATCH_SKIPPED') node.toolCall.recovered = true;
       if (key && node.toolCall?.success === true) successfulEdits.add(key);
       const isSuccessMarker =
         (node.type === 'assistant_text' && Boolean(node.content?.trim())) ||
