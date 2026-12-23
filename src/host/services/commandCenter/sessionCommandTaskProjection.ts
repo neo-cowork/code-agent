@@ -37,6 +37,8 @@ export function projectSessionCommandTask(task: SessionCommandTask, terminal: bo
         : {}),
       metadata: {
         ...(terminal && task.outcome && { itemOutcome: task.outcome.status }),
+        // An item that misses this projection reads the delivered paths back from here.
+        ...(terminal && task.deliverableArtifacts?.length && { itemFiles: task.deliverableArtifacts.map(({ path, role }) => ({ path, role })) }),
         ...(task.options?.requestedOutputs && { requestedOutputs: task.options.requestedOutputs }),
         // Draft deletion uses a localized action label, not the user's first clause.
         ...(task.toolCallId?.startsWith('host-handoff:') && !task.pendingDraftPath && { titleFromUser: true }),

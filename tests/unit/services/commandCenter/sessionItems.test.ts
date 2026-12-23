@@ -425,6 +425,22 @@ it('recovers a completed linked run after the owner returns', async () => {
   expect(stop).not.toHaveBeenCalled();
 });
 
+it('recovers the actual delivered path and files a revision never declared', async () => {
+  const nested = join(dir, 'out', 'brief.md');
+  const artifacts = [{ path: nested, label: 'brief.md', kind: 'document', role: 'deliverable', sourceTool: 'Write' }];
+  mkdirSync(join(dir, 'out'));
+  for (const [submission, declared] of [['first', true], ['second', false]] as const) {
+    const run = await spawn(submission, 'brief', declared);
+    writeFileSync(nested, submission);
+    harness.owner = 'other';
+    await settle(run, 'task_completed', { artifacts });
+    harness.owner = 'owner';
+    expect.soft(first()).toMatchObject({ status: 'delivered', missing: null, expected: [nested] });
+    expect.soft(first().versions[0]?.files.map(f => [f.path, readFileSync(f.copy ?? '', 'utf8')])).toEqual([[nested, submission]]);
+  }
+  expect.soft(first().versions).toHaveLength(2);
+});
+
 it('recovers partial outcomes without promoting them to delivery', async () => {
   const task = await spawn('partial');
   writeFileSync(file(), 'draft');

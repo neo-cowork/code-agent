@@ -12,17 +12,20 @@ import { getEventBus } from '../eventing/bus';
 import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
 import { getProjectService } from '../project/projectService';
 import { resolveSessionWorkspaceScope } from '../sessionFork/workspace/resolveSessionWorkspaceScope';
-import { captureFiles, currentArtifact, itemRoot } from './itemCopies';
+import { captureFiles, currentArtifact, itemRoot, noteUnavailable } from './itemCopies';
+import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
 import type { SessionCommandTask } from './sessionCommandCenter';
 import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 
 const processId = randomUUID();
 const logger = createLogger('SessionItems');
 type Scope = { db: Database.Database; sessionId: string; workspace: string; userId: string | null };
+type DeliveredFile = Pick<NormalizedToolArtifactMeta, 'path' | 'role'>;
 type Row = Omit<SessionItem, 'versions' | 'wait' | 'expected'> & { wait: string | null; expected: string };
 type Link = { run_id: string; item_id: string; title: string; terminal: number; status: string; started_at: number };
 type Run = Pick<SessionCommandTask, 'id' | 'sessionId' | 'createdAt' | 'updatedAt' | 'title' | 'status'> &
-  Partial<Omit<SessionCommandTask, 'options'>> & { interrupted?: boolean; options?: { requestedOutputs?: RequestedOutputs } };
+  Partial<Omit<SessionCommandTask, 'options' | 'deliverableArtifacts'>> &
+  { interrupted?: boolean; options?: { requestedOutputs?: RequestedOutputs }; deliverableArtifacts?: DeliveredFile[] };
 type Pending = (id: string) => boolean;
 
 function scope(sessionId: string): Scope | undefined {
@@ -83,6 +86,7 @@ function recoverLinks(s: Scope, at = Date.now()) {
       const outcome = task.metadata?.itemOutcome;
       receipt = { ...base, updatedAt: task.updatedAt, status: task.status, summary: task.summary,
         options: { requestedOutputs: task.metadata?.requestedOutputs as RequestedOutputs | undefined },
+        deliverableArtifacts: task.metadata?.itemFiles as DeliveredFile[] | undefined,
         interrupted: task.failure?.reason === 'session_command_task_interrupted_by_restart',
         outcome: outcome === 'partial' || outcome === 'failed' ? { status: outcome } : task.failure?.outcome };
     } else if (run.process_id !== processId) {
@@ -116,7 +120,10 @@ function listSessionItems(sessionId: string, pending: Pending): SessionItem[] {
 // Check exact membership as well as ownership. A path prefix alone never authorizes a read.
 export function checkItemPreview(file: string, write = false): void {
   const canonical = (name: string) => {
-    try { return realpathSync(name); } catch { return path.resolve(name); }
+    try { return realpathSync(name); } catch (error) {
+      noteUnavailable('preview', error);
+      return path.resolve(name);
+    }
   };
   const root = canonical(itemRoot());
   const resolved = canonical(file);

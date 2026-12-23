@@ -7,6 +7,16 @@ import { getUserConfigDir } from '../../config/configPaths';
 import type { WorkspaceScope } from '../../../shared/contract/project';
 import { isPathWithinRoot, resolveWorkspacePath } from '../../runtime/workspaceScope';
 import { isSensitiveCredentialPath } from '../../sandbox/sensitivePaths';
+import { createLogger } from '../infra/logger';
+
+const logger = createLogger('ItemCopies');
+
+// Log the step and error code only. File names and folders stay private.
+export function noteUnavailable(step: 'preview' | 'artifact' | 'capture', error: unknown): void {
+  const code = (error as NodeJS.ErrnoException).code ?? 'unknown';
+  if (code === 'ENOENT') logger.debug('Item file does not exist', { step, code });
+  else logger.warn('Item file unavailable', { step, code });
+}
 
 export function itemRoot(): string {
   return path.resolve(getUserConfigDir(), ITEM_VERSION_DIRECTORY);
@@ -25,8 +35,9 @@ export function currentArtifact(root: string, name: string, scope?: WorkspaceSco
     if (!allowed(root, real, scope)) return;
     const stat = statSync(real);
     if (stat.isFile() && stat.nlink === 1) return real;
-  } catch {
+  } catch (error) {
     // A stale artifact cannot fulfill a required output.
+    noteUnavailable('artifact', error);
   }
   return undefined;
 }
@@ -64,8 +75,9 @@ export function captureFiles(root: string, itemId: string, names: string[], prev
         inspected.push(file);
         continue;
       }
-    } catch {
+    } catch (error) {
       // A removed or unreadable output cannot count as a delivery.
+      noteUnavailable('capture', error);
     }
     return { missing: path.basename(name) };
   }
