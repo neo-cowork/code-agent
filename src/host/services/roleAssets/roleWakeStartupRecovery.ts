@@ -11,13 +11,20 @@ import type { SessionAutomationConfig } from '../../../shared/contract/sessionAu
 import { parseLoopOwnerStamp, resolveLoopOwnerLiveness } from '../../loop/loopOwnership';
 import { getDatabase } from '../core/databaseService';
 
+type WakeRow = { id: string; config_json: string | null };
+
 /** CLI and desktop share a DB. Only close wakes whose original owner is gone. */
 export function markInterruptedRoleWakes(db: BetterSqlite3.Database | null = getDatabase().getDb(), now?: number): number {
   if (!db) return 0;
-  const rows = db.prepare<[], { id: string; config_json: string | null }>(`
+  const rows = db.prepare<[], WakeRow>(`
     SELECT id, config_json FROM session_automations
     WHERE type = 'role_wake' AND status = 'running'
   `).all();
+  return settleDeadWakes(db, rows, now);
+}
+
+function settleDeadWakes(db: BetterSqlite3.Database, rows: WakeRow[], now?: number): number {
+  if (!rows.length) return 0;
   const settle = db.prepare(`
     UPDATE session_automations SET status = 'failed', config_json = ?, updated_at = ?
     WHERE id = ? AND status = 'running' AND config_json IS ? AND type = 'role_wake'
@@ -69,11 +76,16 @@ export function finishWakeExecution(db: BetterSqlite3.Database, id: string | und
 
 export function hasPendingWake(roleId: string): boolean {
   const db = getDatabase().getDb();
-  return !!db?.prepare(`SELECT 1 FROM session_automations WHERE type='role_wake' AND status='running'
+  if (!db) return false;
+  const rows = db.prepare<[string], WakeRow>(`SELECT id, config_json FROM session_automations
+    WHERE type='role_wake' AND status='running'
     AND json_valid(config_json) AND json_extract(config_json,'$.roleId')=?
     AND json_extract(config_json,'$.trigger') IN ('cadence','event')
     AND json_extract(config_json,'$.ownerProcess.pid') > 0
-    AND json_extract(config_json,'$.wakeRecovery.startedAt') IS NOT NULL LIMIT 1`).get(roleId);
+    AND json_extract(config_json,'$.wakeRecovery.startedAt') IS NOT NULL`).all(roleId);
+  // A CLI owner may have exited since desktop startup. A live owner, a
+  // rejoinable card or a concurrent claim (lost compare-and-set) still blocks.
+  return settleDeadWakes(db, rows) < rows.length;
 }
 
 // Only restored approvals have lost their live timeout. Stop polling as soon

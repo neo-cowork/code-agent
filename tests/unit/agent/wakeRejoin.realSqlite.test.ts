@@ -179,6 +179,21 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
     expect(hasPendingWake(roleId)).toBe(false);
   });
 
+  it('rechecks the event owner at the next scheduled tick without another startup', () => {
+    const now = Date.now();
+    const config = { roleId, trigger: 'event', ownerProcess: { pid: process.pid, stampedAt: now },
+      wakeRecovery: { startedAt: now } };
+    db().prepare(`INSERT INTO session_automations(id,type,status,title,config_json,created_at,updated_at)
+      VALUES (?,'role_wake','running','Digest',?,?,?)`).run('role_wake:' + sessionId, JSON.stringify(config), now, now);
+    expect(hasPendingWake(roleId)).toBe(true);
+    db().exec("UPDATE session_automations SET config_json=json_set(config_json,'$.ownerProcess.pid',99999999)");
+    expect(hasPendingWake('other-role')).toBe(false);
+    expect(automation().status).toBe('running');
+    expect(hasPendingWake(roleId)).toBe(false);
+    expect(automation().status).toBe('failed');
+    expect(JSON.parse(automation().config_json).interruptedByRestart).toBe(true);
+  });
+
   it('preserves handback success without writing when the user did it', async () => {
     const recover = await boot('event');
     await recover();
