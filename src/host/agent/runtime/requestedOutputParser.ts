@@ -148,6 +148,11 @@ const ANY_CLAUSE_VERB_RE = new RegExp(
 
 const NON_FILE_QUOTED_PROSE_RE = /「[^」\n]+」|『[^』\n]+』|“[^”\n]+”|‘[^’\n]+’|"[^"\n]+"/g;
 
+// 材料列表：「目录下有三个页面，内容分别是：」「现有页面如下：」这类标题只是在交代手上有什么，下面逐条列出的是读取输入。
+const MATERIAL_LIST_HEADING_RE = /(?:(?:目录|文件夹|工作区|__REQEXT_\d+__)\s*(?:下面?|里面?|中|内)?|现在|目前|当前)\s*(?:现在|目前)?\s*(?:已经?)?(?:有|包含|放着|存放着)|(?:已有|现有|原有|原始|输入|源)的?[^，,：:]{0,12}(?:页面|网页|文件|素材)|\b(?:directory|folder|workspace)\b[^:]*\b(?:contains?|has|holds)\b|\bexisting\s+(?:\w+\s+){0,2}(?:pages|files)\b/iu;
+// 标题或条目里带产出、改写、要求类词语时不算材料列表，沿用原判定（宁可照旧核对，不漏查交付物）。
+const MATERIAL_LIST_BLOCKER_RE = /生成|制作|创建|新建|输出|导出|保存|另存|存为|交付|另附|附上|附带|做|写|改|填|更新|缺|没有|需|(?<![主重摘纪概])要|希望|应|必须|\b(?:create|make|produce|generate|export|save|write|deliver|output|fill|update|modify|need|want|should|must|missing|will)/iu;
+
 type RequestClausePolarity = 'produce' | 'negated_produce' | 'preserve' | 'read_input' | 'neutral';
 
 interface AnalyzedRequestClause {
@@ -431,6 +436,29 @@ function classifyClauseOwnPolarity(
   return { ownPolarity: 'neutral', hasNewOutputObligation: false, isPostCreationPreserve: false };
 }
 
+/** 材料标题下项目符号/编号列表里的文件占位编号。标题与首项之间允许空行，列表遇空行或普通行结束。 */
+function findListedMaterialTokenIds(maskedText: string): Set<number> {
+  const ids = new Set<number>();
+  let underMaterialHeading = false;
+  let sawItem = false;
+  for (const line of maskedText.split('\n')) {
+    if (BULLET_LIST_ITEM_START_RE.test(line)) {
+      sawItem = true;
+      if (!underMaterialHeading) continue;
+      for (const match of line.matchAll(FILE_TOKEN_RE)) {
+        if (!MATERIAL_LIST_BLOCKER_RE.test(line.slice(0, match.index))) ids.add(Number(match[1]));
+      }
+    } else if (line.trim() || sawItem) {
+      const heading = line.split(HARD_SENTENCE_SPLIT_RE).filter((part) => part.trim()).pop()?.trim() ?? '';
+      underMaterialHeading = /[：:]$/u.test(heading)
+        && MATERIAL_LIST_HEADING_RE.test(heading)
+        && !MATERIAL_LIST_BLOCKER_RE.test(heading);
+      sawItem = false;
+    }
+  }
+  return ids;
+}
+
 /**
  * 单遍结构化解析请求文本中的目标交付物、排除项、子句极性与只读验证判定。
  * `deliverableDiskCheck.ts`、`foregroundWake.ts` 与本模块所有收尾函数共用此单一真源。
@@ -466,6 +494,8 @@ export function analyzeRequestedOutputs(request: string): RequestedOutputsAnalys
   const strongExcluded = new Set<string>();
   const readInputExcluded = new Set<string>();
   const analyzedClauses: AnalyzedRequestClause[] = [];
+
+  const listedMaterial = findListedMaterialTokenIds(maskedText);
 
   for (const unit of extractParentheticalUnits(maskedText)) {
     // 跨句命名补语、紧随未命名产出句的目标列举与跨句号/分号延续的完成后保护（R10-I1 / R11-I2 / R11-I5 / R11-I6 / R12-I1..I5）
@@ -520,7 +550,10 @@ export function analyzeRequestedOutputs(request: string): RequestedOutputsAnalys
           activePolarity = 'neutral';
           activePostCreationPreserve = false;
         }
-        const tokenRoles = tokenIds.map((id) => ({ id, name: fileTokens[id], role: classifyTokenInClause(clauseMasked, id) }));
+        const tokenRoles = tokenIds.map((id) => {
+          const role = classifyTokenInClause(clauseMasked, id);
+          return { id, name: fileTokens[id], role: role === 'output' && listedMaterial.has(id) ? 'read_input' : role };
+        });
         const nonInputCount = tokenRoles.filter((t) => t.role === 'output').length;
         const hasFormatWord = OUTPUT_FILE_FORMAT_RE.test(clauseMasked);
         const { ownPolarity, hasNewOutputObligation, isPostCreationPreserve } = classifyClauseOwnPolarity(

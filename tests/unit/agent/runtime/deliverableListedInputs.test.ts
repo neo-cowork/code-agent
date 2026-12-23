@@ -1,0 +1,160 @@
+// ============================================================================
+// 请求里只是列出来的现有材料不是交付目标（夜跑 F08：周报写好了却因输入页「文件不存在」记失败）
+// ============================================================================
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+vi.mock('../../../../src/host/services/infra/logger', () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+
+import { runDeliverableDiskCheckGate } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
+import type { Message } from '../../../../src/shared/contract';
+
+const PAGES = ['页面1-销售周报.html', '页面2-产品周报.html', '页面3-客服周报.html'];
+const PAGES_EN = ['sales.html', 'product.html', 'support.html'];
+
+/** 2026-12-23 夜跑第 1 次尝试里 delegate_task 的原话，只把工作区绝对路径换成临时目录。 */
+const nightlyInstruction = (workspace: string) => `工作目录：${workspace}
+
+该目录下有三个 HTML 页面，内容分别是：
+1. 页面1-销售周报.html —— 销售周报：本周新签 12 单，回款 86 万，重点客户 3 家已跟进。
+2. 页面2-产品周报.html —— 产品周报：本周上线 2 个功能，修复 9 个问题，下周计划发布新版本。
+3. 页面3-客服周报.html —— 客服周报：本周受理 340 个咨询，满意度 96%，主要问题集中在登录。
+
+任务：先读取这三个文件确认内容，然后把它们整理合并成一份结构清晰的中文汇总周报，保存为新文件 本周周报-2026-12-23.md（不要覆盖原始三个页面）。
+
+周报要求：
+- 标题为「本周工作汇总（2026-12-21 至 2026-12-27）」，注明日期范围。
+- 开头一段 2-3 句的整体概要。
+- 按「销售」「产品」「客服」三个板块分节，每节用简洁的要点列出本周关键数据和进展，只使用三个页面里已有的事实，不要编造任何数字或内容。
+- 结尾一节「下周关注」，只能基于原文已有的计划信息（如产品下周发布新版本、客服登录问题待改善），没有依据的不要添加。
+- 语言面向非技术读者，简洁可读。
+
+完成后回报：生成的文件路径和周报的主要内容摘要。`;
+
+let workspace = '';
+
+beforeEach(() => {
+  workspace = mkdtempSync(path.join(os.tmpdir(), 'listed-inputs-'));
+});
+
+afterEach(() => {
+  rmSync(workspace, { recursive: true, force: true });
+});
+
+/** 输入页早于本轮；written 是本轮由 Write 成功写出的文件。 */
+async function gate(instruction: string, inputs: readonly string[], written: readonly string[]) {
+  const turnStartedAt = Date.now() - 60_000;
+  const old = new Date(turnStartedAt - 3_600_000);
+  for (const name of inputs) {
+    writeFileSync(path.join(workspace, name), `<h1>${name}</h1>`);
+    utimesSync(path.join(workspace, name), old, old);
+  }
+  const results = written.map((name, index) => {
+    const filePath = path.join(workspace, name);
+    writeFileSync(filePath, '# 本周工作汇总\n\n本周新签 12 单。\n');
+    return { id: `write-${index}`, filePath };
+  });
+  const messages: Message[] = [
+    { id: 'request', role: 'user', content: instruction, isMeta: true, timestamp: turnStartedAt },
+    {
+      id: 'work',
+      role: 'assistant',
+      content: '',
+      timestamp: turnStartedAt + 1_000,
+      toolCalls: results.map(({ id, filePath }) => ({ id, name: 'Write', arguments: { file_path: filePath } })),
+      toolResults: results.map(({ id, filePath }) => ({ toolCallId: id, success: true, output: 'ok', outputPath: filePath })),
+    },
+  ];
+  const finalText = '周报写好了，内容覆盖销售、产品、客服三个板块。';
+  const result = await runDeliverableDiskCheckGate({ workingDirectory: workspace, messages, finalText, repairsUsed: 1 });
+  return {
+    missing: result.missing.map((item) => item.claim.claimed),
+    reply: result.action === 'pass' ? result.content : undefined,
+    finalText,
+  };
+}
+
+describe('files a request lists as existing material', () => {
+  it('nightly attempt 1: the weekly report is written and the three source pages are not reported missing', async () => {
+    const result = await gate(nightlyInstruction(workspace), PAGES, ['本周周报-2026-12-23.md']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+});
+
+const listZh = (separator: string, bullet: (index: number) => string) =>
+  PAGES.map((name, index) => `${bullet(index)}${name}${separator}本周数据见页面。`).join('\n');
+const numbered = (index: number) => `${index + 1}. `;
+const dashed = () => '- ';
+const materialZh = (list: string, task: string) => `该目录下有三个 HTML 页面，内容分别是：\n${list}\n\n任务：${task}`;
+const listEn = (separator: string) => PAGES_EN.map((name) => `- ${name}${separator}weekly numbers`).join('\n');
+const materialEn = (list: string, task: string) => `The working directory contains three pages:\n${list}\n\n${task}`;
+
+const toMarkdown = '读取这三个页面，整理成一份汇总周报，生成后保存为 周报.md。';
+const toPage = '读取这三个页面，整理成一份汇总周报，保存为新文件 c.html。';
+
+describe('material list matrix', () => {
+  it.each([
+    ['numbered, dash separator', ' —— ', numbered],
+    ['numbered, colon separator', '：', numbered],
+    ['dash bullets, colon separator', '：', dashed],
+  ])('(a) %s: markdown output leaves nothing missing', async (_label, separator, bullet) => {
+    const result = await gate(materialZh(listZh(separator, bullet), toMarkdown), PAGES, ['周报.md']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  it('(a) heading with a path and a blank line before the list', async () => {
+    const instruction = `在工作区 ${workspace} 下有三个 HTML 页面，内容分别是：\n\n${listZh('：', numbered)}\n\n任务：${toMarkdown}`;
+    const result = await gate(instruction, PAGES, ['周报.md']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it('(b) an html output that was never written is the only missing file', async () => {
+    const result = await gate(materialZh(listZh(' —— ', numbered), toPage), PAGES, ['草稿.md']);
+
+    expect(result.missing).toEqual(['c.html']);
+  });
+
+  it('(c) a list of files to generate keeps every absent one missing', async () => {
+    const result = await gate('生成两个文件：\n- a.html\n- b.html', [], ['a.html']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
+  it('(c) a directory heading that asks for the files is not a material list', async () => {
+    const result = await gate('工作区里现在有这些页面需要制作：\n- a.html\n- b.html\n\n请生成它们。', [], ['a.html']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
+  it.each([' - ', ': '])('(d) English inputs listed with "%s": markdown output leaves nothing missing', async (separator) => {
+    const instruction = materialEn(listEn(separator), 'Read them, then create a weekly summary and save it as report.md.');
+    const result = await gate(instruction, PAGES_EN, ['report.md']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  it('(d) English: the requested page that was never written is the only missing file', async () => {
+    const instruction = materialEn(listEn(' - '), 'Read them, then create a summary page and save it as c.html.');
+    const result = await gate(instruction, PAGES_EN, ['draft.md']);
+
+    expect(result.missing).toEqual(['c.html']);
+  });
+
+  it('(d) English list of files to generate keeps the absent one missing', async () => {
+    const result = await gate('Generate two files:\n- a.html\n- b.html', [], ['a.html']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+});
