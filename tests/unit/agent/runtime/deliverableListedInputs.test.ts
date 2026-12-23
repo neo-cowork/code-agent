@@ -37,6 +37,33 @@ const nightlyInstruction = (workspace: string) => `工作目录：${workspace}
 
 完成后回报：生成的文件路径和周报的主要内容摘要。`;
 
+/** 修复分支首轮复跑里仍记失败的那次原话：每条文件下缩进写正文，条目之间隔空行。 */
+const spacedListInstruction = (workspace: string) => `任务：把下面三个页面（销售、产品、客服）的内容整理合并成一份统一的「本周周报」，输出为一个可离线打开的单文件 HTML。
+
+工作目录：${workspace}
+
+三个源文件及其完整内容（你也可以直接用 Read 再确认一遍）：
+
+1) 页面1-销售周报.html
+   正文：本周新签 12 单，回款 86 万，重点客户 3 家已跟进。
+
+2) 页面2-产品周报.html
+   正文：本周上线 2 个功能，修复 9 个问题，下周计划发布新版本。
+
+3) 页面3-客服周报.html
+   正文：本周受理 340 个咨询，满意度 96%，主要问题集中在登录。
+
+要求：
+- 生成一个新文件，保存为：本周周报.html（放在上面的工作目录下）。不要覆盖三个源文件。
+- 周报分三节：销售、产品、客服，每节用清晰小标题，把对应内容整理成通顺的要点。
+- 顶部加一个总标题「本周周报」和本周日期范围（本周为 2026-12-21 周一至 2026-12-27 周日）。
+- 关键数字要突出显示（加粗或醒目颜色）：新签 12 单、回款 86 万、重点客户 3 家、上线 2 个功能、修复 9 个问题、受理 340 个咨询、满意度 96%。
+- 严格只使用上面三个页面里已有的信息，绝对不要编造、补充或推测任何原文没有的数据、结论或事项。
+- 页面为纯静态离线 HTML，样式简洁美观、可读性好，不依赖外部网络资源。
+- 写完后用 Read 重新打开 本周周报.html 自检一遍：确认三节齐全、数字与原文一致、没有多余内容。
+
+完成后回报：文件已保存的路径，以及周报三节各自的要点摘要。`;
+
 let workspace = '';
 
 beforeEach(() => {
@@ -87,6 +114,13 @@ describe('files a request lists as existing material', () => {
     expect(result.missing).toEqual([]);
     expect(result.reply).toBe(result.finalText);
   });
+
+  it('a list with indented notes and blank lines between items keeps every page an input', async () => {
+    const result = await gate(spacedListInstruction(workspace), PAGES, ['本周周报.html']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
 });
 
 const listZh = (separator: string, bullet: (index: number) => string) =>
@@ -105,6 +139,7 @@ describe('material list matrix', () => {
     ['numbered, dash separator', ' —— ', numbered],
     ['numbered, colon separator', '：', numbered],
     ['dash bullets, colon separator', '：', dashed],
+    ['full-width parenthesis numbering', '：', (index: number) => `${index + 1}）`],
   ])('(a) %s: markdown output leaves nothing missing', async (_label, separator, bullet) => {
     const result = await gate(materialZh(listZh(separator, bullet), toMarkdown), PAGES, ['周报.md']);
 
@@ -140,6 +175,13 @@ describe('material list matrix', () => {
     const result = await gate(materialZh(listZh(' —— ', numbered), toPage), PAGES, ['草稿.md']);
 
     expect(result.missing).toEqual(['c.html']);
+  });
+
+  it('(c) a list that ends at an unindented line leaves the files asked for afterwards checked', async () => {
+    const instruction = `目录下有一个页面：\n- ${PAGES[0]}\n\n然后生成两个文件：\n- a.html\n- b.html`;
+    const result = await gate(instruction, [PAGES[0]], ['a.html']);
+
+    expect(result.missing).toEqual(['b.html']);
   });
 
   it('(c) a list of files to generate keeps every absent one missing', async () => {

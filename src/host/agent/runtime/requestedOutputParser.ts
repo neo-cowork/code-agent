@@ -438,19 +438,23 @@ function classifyClauseOwnPolarity(
 
 const PRESERVE_PHRASES_RE = new RegExp(PRESERVE_CORE_SOURCE, 'giu');
 
-/** 材料标题下项目符号/编号列表里的文件占位编号。标题与首项之间允许空行，列表遇空行或普通行结束。 */
+const MATERIAL_LIST_ITEM_RE = /^\s*(?:[-*•]|\d+[.)、）]|（\d+）)/;
+// 至少两格才算续行：行首的文件名占位自带一格空格。
+const MATERIAL_LIST_CONTINUATION_RE = /^(?: {2}|\t)/;
+
+/** 材料标题下项目符号/编号列表里的文件占位编号。空行和缩进续行不断开列表，遇下一条顶格普通行结束。 */
 function findListedMaterialTokenIds(maskedText: string): Set<number> {
   const ids = new Set<number>();
   let underMaterialHeading = false;
   let sawItem = false;
   for (const line of maskedText.split('\n')) {
-    if (BULLET_LIST_ITEM_START_RE.test(line)) {
+    if (MATERIAL_LIST_ITEM_RE.test(line)) {
       sawItem = true;
       if (!underMaterialHeading) continue;
       for (const match of line.matchAll(FILE_TOKEN_RE)) {
         if (!MATERIAL_LIST_BLOCKER_RE.test(line.slice(0, match.index))) ids.add(Number(match[1]));
       }
-    } else if (line.trim() || sawItem) {
+    } else if (line.trim() && !(sawItem && MATERIAL_LIST_CONTINUATION_RE.test(line))) {
       const heading = line.split(HARD_SENTENCE_SPLIT_RE).filter((part) => part.trim()).pop()?.trim() ?? '';
       underMaterialHeading = /[：:]$/u.test(heading)
         && MATERIAL_LIST_HEADING_RE.test(heading)
