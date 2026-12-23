@@ -13,8 +13,9 @@ export function applySessionItems(db: Database.Database): void {
     CREATE TABLE IF NOT EXISTS item_runs (
       run_id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES session_items(id) ON DELETE CASCADE,
       submission TEXT NOT NULL, title TEXT NOT NULL, started_at INTEGER NOT NULL,
-      status TEXT NOT NULL, terminal INTEGER NOT NULL, UNIQUE(item_id,submission)
+      status TEXT NOT NULL, terminal INTEGER NOT NULL, process_id TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS item_runs_submission ON item_runs(item_id,submission);
     CREATE TABLE IF NOT EXISTS item_versions (
       id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES session_items(id) ON DELETE CASCADE,
       origin TEXT NOT NULL, source TEXT NOT NULL, started_at INTEGER NOT NULL, files TEXT NOT NULL, text TEXT,

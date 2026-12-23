@@ -10,6 +10,7 @@ import { getEventBus } from '../eventing/bus';
 import { captureFiles, itemRoot } from './itemCopies';
 import type { SessionCommandTask } from './sessionCommandCenter';
 
+const processId = randomUUID();
 const logger = createLogger('SessionItems');
 type Scope = { db: Database.Database; sessionId: string; workspace: string; userId: string | null };
 type Row = Omit<SessionItem, 'versions' | 'wait' | 'expected'> & { wait: string | null; expected: string };
@@ -46,9 +47,24 @@ function history(s: Scope, id: string): ItemVersion[] {
   return versions.map(v => ({ ...v, files: JSON.parse(v.files) as ItemVersion['files'] }));
 }
 
+// Queued work has no launch marker. Recover it on the first owned read,
+// including when the owner was unavailable during startup recovery.
+function recoverPreviousProcess(s: Scope, at = Date.now()) {
+  const stale = s.db.prepare(`SELECT r.* FROM item_runs r JOIN session_items i ON i.id=r.item_id
+    WHERE i.session_id=? AND i.workspace=? AND i.user_id IS ? AND i.status <> 'done'
+      AND r.terminal=0 AND r.process_id<>?`).all(s.sessionId, s.workspace, s.userId, processId) as Link[];
+  if (stale.length) s.db.transaction(() => {
+    for (const run of stale) {
+      intake(s, { id: run.run_id, sessionId: s.sessionId, title: run.title, createdAt: run.started_at,
+        updatedAt: at, interrupted: true, status: 'failed' }, true);
+    }
+  }).immediate();
+}
+
 function listSessionItems(sessionId: string, pending: Pending): SessionItem[] {
   const s = scope(sessionId);
   if (!s) return [];
+  recoverPreviousProcess(s);
   return rows(s).map(row => {
     const item: SessionItem = { ...row, expected: JSON.parse(row.expected) as string[], wait: row.wait ? JSON.parse(row.wait) as ItemWait : undefined,
       versions: history(s, row.id) };
@@ -112,10 +128,23 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   let row = link ? rows(s, 'id=?', link.item_id)[0] : rows(s, "lane=? AND status <> 'done'", task.laneKey ?? '')[0];
   if (link && (!row || row.status === 'done')) return;
   const outputs = task.options?.requestedOutputs?.outputs ?? [];
-  const expected = outputs.flatMap(slot => slot.file ? [slot.file] : []);
   const actual = terminal ? task.deliverableArtifacts?.flatMap(a => a.path && a.role === 'deliverable' ? [a.path] : []) ?? [] : [];
+  // A basename slot can be fulfilled by a reported deliverable in a subdirectory.
+  // Explicit paths still require their exact location. captureFiles checks every real path.
+  const expected = outputs.flatMap(slot => {
+    if (!slot.file) return [];
+    const reported = slot.file === path.basename(slot.file) && actual.find(name => path.basename(name).normalize('NFC') === slot.file);
+    return [reported || slot.file];
+  });
   const submission = task.submissionKey || task.id;
-  if (!link && rows(s, 'id IN (SELECT item_id FROM item_runs WHERE submission=?)', submission).length) return;
+  if (!link) {
+    const last = db.prepare(`SELECT r.* FROM item_runs r JOIN session_items i ON i.id=r.item_id
+      WHERE i.session_id=? AND i.user_id IS ? AND i.workspace=? AND r.submission=?
+      ORDER BY r.rowid DESC LIMIT 1`).get(sessionId, userId, workspace, submission) as Link | undefined;
+    // The slot ledger reuses a submission for an admitted retry, never a terminal replay.
+    if (last && (terminal || !['failed', 'cancelled'].includes(last.status)
+      || (task.retryOf && task.retryOf.taskId !== last.run_id))) return;
+  }
   if (!row) {
     if (!outputs.length && !actual.length) return;
     const source = db.prepare(`SELECT id,content FROM messages WHERE session_id=? AND role='user' AND is_meta=0
@@ -129,9 +158,9 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     row = rows(s, 'id=?', id)[0];
   }
   const start = link?.status === 'queued' && task.status === 'running' ? task.updatedAt : link?.started_at ?? task.createdAt;
-  db.prepare(`INSERT INTO item_runs(run_id,item_id,submission,title,started_at,status,terminal) VALUES(?,?,?,?,?,?,?)
+  db.prepare(`INSERT INTO item_runs(run_id,item_id,submission,title,started_at,status,terminal,process_id) VALUES(?,?,?,?,?,?,?,?)
     ON CONFLICT(run_id) DO UPDATE SET status=excluded.status,terminal=excluded.terminal,started_at=excluded.started_at`)
-    .run(task.id, row.id, submission, task.title, start, task.status, Number(terminal));
+    .run(task.id, row.id, submission, task.title, start, task.status, Number(terminal), processId);
   const latest = links(s, row.id)[0].run_id === task.id && (history(s, row.id)[0]?.startedAt ?? 0) <= start;
   const next = { ...row, reason: undefined, missing: undefined, wait: null } as Row;
   if (outputs.length) next.expected = JSON.stringify(expected);
@@ -150,7 +179,9 @@ function intake(s: Scope, task: Run, terminal: boolean) {
 export function projectItemRun(task: Run, terminal: boolean) {
   try {
     const s = scope(task.sessionId);
-    if (s) s.db.transaction(() => intake(s, task, terminal)).immediate();
+    if (!s) return;
+    if (!task.interrupted && !terminal) recoverPreviousProcess(s, task.updatedAt);
+    s.db.transaction(() => intake(s, task, terminal)).immediate();
   } catch (error) {
     logger.warn('Item run projection failed', { taskId: task.id, error });
   }
@@ -167,12 +198,17 @@ export function recordChatRevision(sessionId: string, runId: string, startedAt: 
     if (!written.size) return;
     for (const row of rows(s, "status NOT IN ('done','cancelled','planned','working')")) {
       const previous = history(s, row.id)[0];
-      if (!previous || previous.startedAt >= startedAt || !previous.files.some(f => written.has(f.path))) continue;
+      if (!previous || previous.startedAt >= startedAt) continue;
+      const files = new Set(previous.files.map(f => f.path));
+      if (row.reason === 'missing') {
+        for (const required of JSON.parse(row.expected) as string[]) files.add(path.resolve(s.workspace, required));
+      }
+      if (![...files].some(name => written.has(name))) continue;
       if (links(s, row.id).some(run => run.started_at >= startedAt || !run.terminal)) continue;
       if (s.db.prepare('SELECT 1 FROM item_events WHERE item_id=? AND origin=?').get(row.id, runId)) continue;
       const next: Row = { ...row, reason: undefined, missing: undefined, wait: null };
       s.db.transaction(() => {
-        if (deliver(s, next, runId, startedAt, previous.files.map(f => f.path), undefined, previous)) {
+        if (deliver(s, next, runId, startedAt, [...files], undefined, previous)) {
           save(s, next, 'chat', 'host', runId, at);
         }
       }).immediate();

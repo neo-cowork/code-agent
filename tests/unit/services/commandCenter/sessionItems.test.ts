@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -77,12 +77,12 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function spawn(submissionKey: string, laneKey = 'brief', output = true) {
+async function spawn(submissionKey: string, laneKey = 'brief', output = true, appendix = false) {
   const result = await center.spawn({
     sessionId, laneKey, submissionKey, title: 'Brief', shortName: 'Brief', prompt: 'Prepare the brief',
     approvalQuoteMessageId: 'source',
     workspaceScope: createWorkspaceScope('project', [{ sourceId: 'main', role: 'primary', access: 'read_write', path: dir }]),
-    options: output ? { requestedOutputs: { outputs: [{ file: 'brief.md', format: 'md' }], inputs: [] } } : {},
+    options: output ? { requestedOutputs: { outputs: [{ file: 'brief.md', format: 'md' }, ...(appendix ? [{ file: 'appendix.md', format: 'md' as const }] : [])], inputs: [] } } : {},
   });
   if (result.outcome === 'requires_choice') throw new Error('unexpected admission');
   return result.task;
@@ -241,4 +241,78 @@ it('adopts a deliverable on settlement, stores linked text and reuses a dropped 
   expect(first().id).toBe(id);
   expect(first().versions[0].text).toContain('Report prepared.');
   expect(first().versions).toHaveLength(2);
+});
+
+function snapshotCard() {
+  const { status, reason, missing, versions } = first();
+  return JSON.stringify({
+    card: { status, reason, missing, versions: versions.length },
+    links: db.prepare('SELECT run_id,submission,status FROM item_runs ORDER BY rowid').all(),
+    events: db.prepare('SELECT version,kind FROM item_events ORDER BY version').all(),
+  });
+}
+
+it.each(['task_error', 'task_cancelled'])('tracks a retry after %s even with the same submission', async type => {
+  const run = await spawn('retry');
+  await settle(run, type, { error: 'unavailable' });
+  const retry = await spawn('retry');
+  expect(retry.id).not.toBe(run.id);
+  expect(first().status).toBe('working');
+  expect(await service.decide(decision(), 'done')).toEqual({ code: 'item_has_open_work', work: ['Brief'] });
+  const active = snapshotCard();
+  writeFileSync(file(), 'ready');
+  await settle(retry);
+  projectSessionCommandTask({ ...retry, status: 'completed' }, true);
+  expect(list()).toHaveLength(1);
+  expect(first().versions).toHaveLength(1);
+  expect(first().status).toBe('delivered');
+  process.stdout.write(active + '\n' + snapshotCard() + '\n');
+});
+
+it('keeps outstanding files required through chat edits', async () => {
+  await deliver('first');
+  const run = await spawn('extra', 'brief', true, true);
+  await settle(run);
+  expect(first().missing).toBe('appendix.md');
+  function edit(name: string, turn: string, at: number) {
+    writeFileSync(name, turn);
+    db.prepare('INSERT INTO file_checkpoints(id,session_id,message_id,file_path,file_existed,created_at) VALUES(?,?,?,?,1,?)')
+      .run(turn, sessionId, turn, name, at);
+    recordChatRevision(sessionId, turn, at, at, [turn]);
+  }
+  edit(file(), 'shortened', run.createdAt + 100);
+  expect(first()).toMatchObject({ status: 'needsYou', missing: 'appendix.md' });
+  expect(readFileSync(first().versions[0].files[0].copy ?? '', 'utf8')).toBe('first');
+  const missing = snapshotCard();
+  edit(join(dir, 'appendix.md'), 'appendix', run.createdAt + 200);
+  expect(first().status).toBe('delivered');
+  expect(first().versions).toHaveLength(2);
+  expect(first().versions[0].files).toHaveLength(2);
+  process.stdout.write(missing + '\n' + snapshotCard() + '\n');
+});
+
+it('matches a declared basename to a delivered workspace subdirectory file', async () => {
+  const run = await spawn('nested');
+  mkdirSync(join(dir, 'out'));
+  const nested = join(dir, 'out', 'brief.md');
+  writeFileSync(nested, 'delivered');
+  await settle(run, 'task_completed', { artifacts: [
+    { path: nested, label: 'brief.md', kind: 'document', role: 'deliverable', sourceTool: 'Write' },
+  ] });
+  expect(first().status).toBe('delivered');
+  expect(first().versions[0].files[0].path).toBe(nested);
+});
+
+it.each(['running', 'queued'] as const)('recovers stale %s links when ownership becomes available', async status => {
+  const task = await spawn('lost');
+  if (status === 'queued') {
+    projectSessionCommandTask({ ...task, id: 'queued', submissionKey: 'queued', status }, false);
+  }
+  db.prepare("UPDATE item_runs SET process_id='old'").run();
+  harness.owner = 'other';
+  expect(list()).toEqual([]);
+  harness.owner = 'owner';
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'interrupted' });
+  expect(await service.decide(decision(), 'done')).toEqual({ code: 'ok' });
+  expect(stop).not.toHaveBeenCalled();
 });
