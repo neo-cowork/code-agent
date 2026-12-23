@@ -178,7 +178,7 @@ it('validates Markdown creation through the cron createJob route without binding
   const { createJob } = registerCronHandlers.routes.actions;
   for (const id of ['missing', 'src']) {
     const input = buildStandingRefreshJobInput({ path: join(dir, 'report.md'), instruction: 'Review', cadence: 'daily' }, dir, 'en', id);
-    await createJob({} as Parameters<typeof createJob>[0], input);
+    await createJob(undefined, input);
   }
   const [missing, owned] = vi.mocked(service.createJob).mock.calls.map(([input]) => ({ ...job, ...input }));
   expect(missing.metadata).not.toHaveProperty('groupingSourceSessionId');
