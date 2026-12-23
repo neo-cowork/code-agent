@@ -113,6 +113,13 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
       : undefined
   ));
   const highlightedMemberId = useTeamReadingStore((state) => state.highlightedMemberId);
+  const highlightedScopeKey = useTeamReadingStore((state) => state.highlightedScopeKey);
+
+  const scope = useMemo(
+    () => ({ sessionId: request.sessionId, runId: request.runId, treeId: request.treeId }),
+    [request.sessionId, request.runId, request.treeId],
+  );
+  const scopeKey = useMemo(() => getSwarmRunScopeKey(scope), [scope]);
 
   useEffect(() => {
     if (request.status !== 'approved') {
@@ -120,11 +127,7 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
       return;
     }
     let active = true;
-    const storageRunId = createSwarmTraceStorageId({
-      sessionId: request.sessionId,
-      runId: request.runId,
-      treeId: request.treeId,
-    });
+    const storageRunId = createSwarmTraceStorageId(scope);
     void ipcService.invoke(IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL, {
       sessionId: request.sessionId,
       runId: storageRunId,
@@ -141,20 +144,15 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
       }
     }).catch(() => undefined);
     return () => { active = false; };
-  }, [request.status, request.sessionId, request.runId, request.treeId, refreshSignal]);
-
-  const scopeKey = useMemo(
-    () => getSwarmRunScopeKey({ sessionId: request.sessionId, runId: request.runId, treeId: request.treeId }),
-    [request.sessionId, request.runId, request.treeId],
-  );
+  }, [request.status, request.sessionId, scope, refreshSignal]);
 
   const s = t.decisionCard.swarm;
   const summary = request.summary === defaultLaunchSummary(request.agentCount) ? null : request.summary;
 
   const handleSelectMember = useCallback((memberId: string) => {
     useAppStore.getState().openWorkbenchTab('experts', { source: 'user' });
-    useTeamReadingStore.getState().focusMember(scopeKey, memberId);
-  }, [scopeKey]);
+    useTeamReadingStore.getState().focusMember(scopeKey, memberId, scope);
+  }, [scope, scopeKey]);
 
   const handleApprove = async () => {
     if (submitting !== null) return;
@@ -364,7 +362,9 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
               const typeBadgeLabel = hasBusinessName ? `${roleLabel} · ${permLabel}` : permLabel;
               const statusBadge = statusBadgeFor(status);
               const isCancelled = status === 'cancelled';
-              const isSelected = isApproved && highlightedMemberId === memberId;
+              const isSelected = isApproved
+                && highlightedScopeKey === scopeKey
+                && highlightedMemberId === memberId;
 
               const rowContent = (
                 <>

@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, FileText, Square } from 'lucide-react';
+import { ChevronDown, ChevronRight, FileText, RotateCcw, Square } from 'lucide-react';
 import { getSwarmRunScopeKey, parseScopedSwarmAgentId, type SwarmLaunchRequest } from '@shared/contract/swarm';
 import type { TeamPost } from '@shared/contract/teamRecord';
 import type { SwarmRunDetail } from '@shared/contract/swarmTrace';
 import { useI18n } from '../../hooks/useI18n';
-import { interpolate } from '../../i18n/interpolate';
+import { interpolate, interpolatePlural } from '../../i18n/interpolate';
+import { formatDateTime } from '../../utils/formatDateTime';
 import { useAppStore } from '../../stores/appStore';
 import { useMemberViewStore } from '../../stores/memberViewStore';
 import { type TeamPanelTab, useTeamReadingStore } from '../../stores/teamReadingStore';
@@ -38,6 +39,11 @@ function extractDeliverableSnippet(output: string): string {
 function trimDeliverableBody(output: string): string {
   const trimmed = output.trim();
   return trimmed.length > 1500 ? `${trimmed.slice(0, 1499)}…` : trimmed;
+}
+
+function fileBasename(filePath: string): string {
+  const parts = filePath.split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) ?? filePath;
 }
 
 function statusBadgeToneClass(tone: StatusTone): string {
@@ -275,15 +281,28 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
   const activeTab: TeamPanelTab = useTeamReadingStore(
     (state) => (teamKey ? state.activeTabs[teamKey] : undefined) ?? 'members',
   );
+  const selectedRunScope = useTeamReadingStore(
+    (state) => (sessionId ? state.selectedRunScopes[sessionId] : undefined),
+  );
+  const highlightedScopeKey = useTeamReadingStore((state) => state.highlightedScopeKey);
   const highlightedMemberId = useTeamReadingStore((state) => state.highlightedMemberId);
   const setActiveTab = useTeamReadingStore((state) => state.setActiveTab);
   const focusMember = useTeamReadingStore((state) => state.focusMember);
+  const clearRunScope = useTeamReadingStore((state) => state.clearRunScope);
 
   const finalOutputById = useMemo(() => {
     const map = new Map<string, string>();
     for (const item of durableDetail?.agents ?? []) {
       const out = item.finalOutput?.trim();
       if (out) map.set(item.agentId, out);
+    }
+    return map;
+  }, [durableDetail?.agents]);
+
+  const filesChangedById = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const item of durableDetail?.agents ?? []) {
+      if (item.filesChanged?.length) map.set(item.agentId, item.filesChanged);
     }
     return map;
   }, [durableDetail?.agents]);
@@ -300,20 +319,34 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
 
   const matchesHighlight = (rowKey: string): boolean => {
     if (!highlightedMemberId) return false;
+    if (highlightedScopeKey && teamKey && highlightedScopeKey !== teamKey) return false;
     if (highlightedMemberId === rowKey) return true;
     const localId = parseScopedSwarmAgentId(rowKey)?.localAgentId;
     return Boolean(localId && localId === highlightedMemberId);
   };
 
+  const memberFilesOf = (row: AgentRow): readonly string[] => {
+    const fromDetail = filesChangedById.get(row.key);
+    const fromRow = row.filesChanged;
+    if (fromDetail?.length) return fromDetail;
+    return fromRow?.length ? fromRow : [];
+  };
+
+  const memberHasPreview = (row: AgentRow): boolean => (
+    finalOutputById.has(row.key)
+    || memberFilesOf(row).length > 0
+    || team.progress.all.some(item => item.owner === row.key && Boolean(item.submission))
+  );
+
   useEffect(() => {
     if (activeTab !== 'members' || !highlightedMemberId) return;
     const matched = team.progress.members.find((row) => matchesHighlight(row.key));
     if (!matched) return;
-    if (finalOutputById.has(matched.key)) {
+    if (memberHasPreview(matched)) {
       setExpandedPreviews((prev) => (prev[matched.key] ? prev : { ...prev, [matched.key]: true }));
     }
     memberCardRefs.current.get(matched.key)?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-  }, [highlightedMemberId, activeTab, teamKey]);
+  }, [highlightedMemberId, highlightedScopeKey, activeTab, teamKey]);
 
   const { progress, record } = team;
   const { counts, taskCounts } = progress;
@@ -404,7 +437,16 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
 
     const perRowModel = modelSummary?.rowModelText(row.key, recordStatus) ?? null;
     const finalOutput = finalOutputById.get(row.key);
-    const snippet = finalOutput ? extractDeliverableSnippet(finalOutput) : '';
+    const filesChanged = memberFilesOf(row);
+    const submittedTasks = ownedTasks.filter((item): item is typeof item & { submission: TeamPost } => Boolean(item.submission));
+    const hasPreview = Boolean(finalOutput) || filesChanged.length > 0 || submittedTasks.length > 0;
+    const previewLabel = finalOutput
+      ? (extractDeliverableSnippet(finalOutput) || copy.deliverableSummary)
+      : filesChanged.length > 0
+        ? interpolatePlural(copy.filesCountSummary, filesChanged.length, { file: fileBasename(filesChanged[0]) })
+        : submittedTasks.length === 1
+          ? `${submittedTasks[0].title} · ${copy.submittedDeliverable} #${submittedTasks[0].submission.seq}`
+          : interpolatePlural(copy.submittedCount, submittedTasks.length);
     const last = progress.last.get(row.key);
     const isExpanded = Boolean(expandedPreviews[row.key]);
 
@@ -488,7 +530,7 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
           </div>
         )}
 
-        {finalOutput && (
+        {hasPreview && (
           <div className="mt-1.5">
             <button /* ds-allow:button: 产物内联预览条是紧凑折叠行，Button primitive 无此形态 */
               type="button"
@@ -499,7 +541,7 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
             >
               <span className="flex min-w-0 items-center gap-1.5">
                 <FileText className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden />
-                <span className="truncate">{snippet || copy.deliverableSummary}</span>
+                <span className="truncate">{previewLabel}</span>
               </span>
               <span className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap text-[10px] text-badge-info">
                 {isExpanded ? copy.deliverableCollapse : copy.deliverablePreview}
@@ -511,12 +553,78 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
             {isExpanded && (
               <div
                 data-testid={`team-member-preview-${row.key}`}
-                className="mt-1.5 rounded-md border border-zinc-800/80 bg-zinc-950/60 p-2 text-[11px] leading-relaxed text-zinc-200"
+                className="mt-1.5 space-y-2 rounded-md border border-zinc-800/80 bg-zinc-950/60 p-2 text-[11px] leading-relaxed text-zinc-200"
               >
-                <div className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words">
-                  {trimDeliverableBody(finalOutput)}
-                </div>
-                <div className="mt-1.5 flex justify-end border-t border-zinc-800/70 pt-1">
+                {submittedTasks.length > 0 && (
+                  <div className="space-y-1.5">
+                    {submittedTasks.map(task => {
+                      const recipients = task.submission.audience.map(
+                        id => progress.displayNames.get(id) ?? progress.names.get(id) ?? copy.member,
+                      );
+                      const taskTone: StatusTone = task.returns.length > 0 ? 'warning' : task.done ? 'success' : 'warning';
+                      const taskStatusLabel = task.returns.length > 0
+                        ? copy.kinds.return
+                        : task.done
+                          ? (task.latest?.kind === 'accept' ? copy.kinds.accept : copy.groupDelivered)
+                          : copy.review;
+                      return (
+                        <div key={task.id} className="space-y-0.5">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="truncate font-medium text-zinc-200">{task.title}</span>
+                            <Badge className={`text-[10px] leading-none ${statusBadgeToneClass(taskTone)}`}>
+                              {taskStatusLabel}
+                            </Badge>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-zinc-400">
+                            <span className="min-w-0 truncate">
+                              <time dateTime={new Date(task.submission.recordedAt).toISOString()}>
+                                {formatDateTime(task.submission.recordedAt, language)}
+                              </time>
+                              {recipients.length > 0 && ` · ${interpolate(copy.flowHandoffTo, { targets: recipients.join(', ') })}`}
+                            </span>
+                            {teamKey && (
+                              <button /* ds-allow:button: 预览区跳转日志原帖的紧凑行内链接 */
+                                type="button"
+                                data-testid={`team-member-preview-post-${task.submission.seq}`}
+                                onClick={() => useTeamReadingStore.getState().jump(teamKey, task.submission.seq)}
+                                className="shrink-0 whitespace-nowrap text-[10px] text-badge-info hover:underline"
+                              >
+                                {copy.original} {task.submission.seq} ›
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {filesChanged.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-medium text-zinc-400">
+                      {copy.changedFiles} ({filesChanged.length})
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {filesChanged.map(filePath => (
+                        <Badge
+                          key={filePath}
+                          title={filePath}
+                          className="max-w-full truncate border-zinc-700/80 bg-zinc-900 text-[10px] text-zinc-300"
+                        >
+                          {fileBasename(filePath)}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {finalOutput && (
+                  <div className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words">
+                    {trimDeliverableBody(finalOutput)}
+                  </div>
+                )}
+
+                <div className="flex justify-end border-t border-zinc-800/70 pt-1">
                   <button /* ds-allow:button: 内联预览区底部跳转完整对话的小链接按钮 */
                     type="button"
                     onClick={() => setViewingMemberId(row.key)}
@@ -530,7 +638,7 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
           </div>
         )}
 
-        {!finalOutput && (last || isCancelled) && (
+        {!hasPreview && (last || isCancelled) && (
           <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-zinc-400">
             {last ? (
               <>
@@ -616,15 +724,28 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
           </span>
         </div>
 
-        {modelSummary?.shared && (
-          <div className="flex items-center gap-1.5">
-            <Badge
-              data-testid="team-shared-model"
-              title={modelSummary.shared.fullText}
-              className="max-w-full truncate border-zinc-700/80 bg-zinc-900 text-[10px] text-zinc-300"
-            >
-              {modelSummary.shared.label}{modelSummary.shared.count > 1 ? ` × ${modelSummary.shared.count}` : ''}
-            </Badge>
+        {(modelSummary?.shared || (sessionId && selectedRunScope)) && (
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            {modelSummary?.shared ? (
+              <Badge
+                data-testid="team-shared-model"
+                title={modelSummary.shared.fullText}
+                className="max-w-full truncate border-zinc-700/80 bg-zinc-900 text-[10px] text-zinc-300"
+              >
+                {modelSummary.shared.label}{modelSummary.shared.count > 1 ? ` × ${modelSummary.shared.count}` : ''}
+              </Badge>
+            ) : <span />}
+            {sessionId && selectedRunScope && (
+              <button /* ds-allow:button: 返回最新运行的紧凑头栏动作按钮，Button primitive 无此超小胶囊形态 */
+                type="button"
+                data-testid="team-return-latest"
+                onClick={() => clearRunScope(sessionId)}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-zinc-700/80 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-300 transition-colors hover:border-zinc-600 hover:text-zinc-100"
+              >
+                <RotateCcw className="h-2.5 w-2.5" aria-hidden />
+                {copy.returnToLatest}
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -719,7 +840,7 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
                 {showGroupHeaders && (
                   <div className="flex items-center justify-between text-[11px] font-medium text-zinc-400">
                     <span>{copy.groupDelivered} ({deliveredRows.length})</span>
-                    {deliveredRows.some(row => finalOutputById.has(row.key)) && (
+                    {deliveredRows.some(memberHasPreview) && (
                       <span className="font-normal text-zinc-500">{copy.clickToPreview}</span>
                     )}
                   </div>

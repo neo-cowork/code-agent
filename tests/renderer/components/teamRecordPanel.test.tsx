@@ -4,8 +4,13 @@ import Database from 'better-sqlite3';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { applyDurableRunMigrationDraft } from '../../../src/host/services/core/database/migrations/durableRun';
+import { applySchema } from '../../../src/host/services/core/database/schema';
+import { createLogger } from '../../../src/host/services/infra/logger';
+import { SwarmTraceWriter } from '../../../src/host/agent/swarmTraceWriter';
+import { SwarmTraceRepository } from '../../../src/host/services/core/repositories/SwarmTraceRepository';
 import { TeamRecordRepository } from '../../../src/host/services/core/repositories/TeamRecordRepository';
-import { createScopedSwarmAgentId, createScopedSwarmMessageId, createSwarmTraceStorageId, getSwarmRunScopeKey } from '../../../src/shared/contract/swarm';
+import { getEventBus, shutdownEventBus } from '../../../src/host/services/eventing/bus';
+import { createScopedSwarmAgentId, createScopedSwarmMessageId, createSwarmTraceStorageId, getSwarmRunScopeKey, type SwarmEvent, type SwarmRunScope } from '../../../src/shared/contract/swarm';
 import type { TeamRecordQuery, TeamPost } from '../../../src/shared/contract/teamRecord';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import { SessionAgentsPanel } from '../../../src/renderer/components/TaskPanel/SessionAgentsPanel';
@@ -123,7 +128,13 @@ beforeEach(() => {
   otherRun = report = '';
   statusOverrides = {};
   vi.stubGlobal('codeAgentAPI', { invoke: api, on: () => () => {} });
-  useTeamReadingStore.setState({ positions: {}, activeTabs: {}, highlightedMemberId: null });
+  useTeamReadingStore.setState({
+    positions: {},
+    activeTabs: {},
+    selectedRunScopes: {},
+    highlightedScopeKey: null,
+    highlightedMemberId: null,
+  });
   useAppStore.setState({ language: 'en', pendingPermissionRequest: null, queuedPermissionRequests: {} });
   useSwarmStore.setState({ activeSessionId: undefined, activeRunId: undefined, activeTreeId: undefined, eventLog: [], agents: [] });
   useSessionStore.setState({ currentSessionId: 'a', sessions: ['a', 'b'].map(session => ({
@@ -807,4 +818,338 @@ it('links LaunchRequestCard roster rows to right-panel member highlight, collaps
   expect(bar.textContent).toContain('3 已取消');
   expect(bar.textContent).toContain('查看交付');
   expect(bar.textContent).not.toMatch(/0 人执行|0 人待命|条记录/);
+});
+
+// ---------------------------------------------------------------------------
+// PR #5310 ai-review Important #1 & #2 regression tests
+// ---------------------------------------------------------------------------
+
+it('renders inline deliverable preview from real metadata-only SwarmTraceWriter filesChanged and TeamRecord submit posts when finalOutput is stripped', async () => {
+  const target = scope('a');
+  const storageId = createSwarmTraceStorageId(target);
+  const traceDb = new Database(':memory:');
+  applySchema(traceDb, createLogger('TeamTraceFixture'));
+  const traceRepo = new SwarmTraceRepository(traceDb);
+  const writer = new SwarmTraceWriter(traceRepo);
+
+  const member1 = id(1);
+  const member2 = id(2);
+  const changedPaths = ['/workspace/docs/audit-report.md', '/workspace/src/policy.ts'];
+
+  try {
+    writer.install();
+    const bus = getEventBus();
+    const publish = (event: SwarmEvent) => bus.publish('swarm', event.type, event, { sessionId: target.sessionId });
+
+    publish({
+      type: 'swarm:started',
+      timestamp: 100,
+      sessionId: target.sessionId,
+      runId: target.runId,
+      treeId: target.treeId,
+      traceDetail: 'metadata',
+      data: {
+        statistics: { total: 2, completed: 0, failed: 0, running: 2, pending: 0, parallelPeak: 2, totalTokens: 0, totalToolCalls: 0 },
+      },
+    });
+    publish({
+      type: 'swarm:agent:completed',
+      timestamp: 200,
+      sessionId: target.sessionId,
+      runId: target.runId,
+      treeId: target.treeId,
+      traceDetail: 'metadata',
+      data: {
+        agentId: member1,
+        agentState: {
+          id: member1,
+          name: 'explore',
+          role: 'explore',
+          status: 'completed',
+          startTime: 100,
+          endTime: 200,
+          iterations: 2,
+          toolCalls: 3,
+          filesChanged: changedPaths,
+          finalOutput: 'SENSITIVE_BODY_MUST_BE_STRIPPED_BY_METADATA_MODE',
+        },
+      },
+    });
+    publish({
+      type: 'swarm:agent:completed',
+      timestamp: 250,
+      sessionId: target.sessionId,
+      runId: target.runId,
+      treeId: target.treeId,
+      traceDetail: 'metadata',
+      data: {
+        agentId: member2,
+        agentState: {
+          id: member2,
+          name: 'tester',
+          role: 'tester',
+          status: 'completed',
+          startTime: 100,
+          endTime: 250,
+          iterations: 1,
+          toolCalls: 1,
+          filesChanged: [],
+          finalOutput: 'ANOTHER_STRIPPED_OUTPUT',
+        },
+      },
+    });
+    publish({
+      type: 'swarm:completed',
+      timestamp: 300,
+      sessionId: target.sessionId,
+      runId: target.runId,
+      treeId: target.treeId,
+      traceDetail: 'metadata',
+      data: {
+        statistics: { total: 2, completed: 2, failed: 0, running: 0, pending: 0, parallelPeak: 2, totalTokens: 0, totalToolCalls: 4 },
+        result: { success: true, totalTime: 200 },
+      },
+    });
+    await writer.dispose();
+
+    // Verify real host metadata projection genuinely stripped finalOutput while preserving host filesChanged.
+    const persisted = traceRepo.getRunDetail(storageId);
+    expect(persisted).not.toBeNull();
+    const persistedMember1 = persisted!.agents.find(a => a.agentId === member1);
+    expect(persistedMember1?.finalOutput).toBeFalsy();
+    expect(persistedMember1?.filesChanged).toEqual(changedPaths);
+
+    // Seed real TeamRecordRepository submit + accept handoff posts + explicitName checkpoint.
+    append(1, { kind: 'assign', taskId: member1, audience: [member1], recordedAt: new Date(2026, 0, 5, 10, 0).getTime() });
+    append(2, { kind: 'assign', taskId: member2, audience: [member2], recordedAt: new Date(2026, 0, 5, 10, 1).getTime() });
+    append(3, {
+      kind: 'submit',
+      memberId: member1,
+      taskId: member1,
+      audience: [member2],
+      version: 'v1',
+      originalPostIds: [ref(1)],
+      recordedAt: new Date(2026, 0, 5, 10, 5).getTime(),
+    });
+    append(4, {
+      kind: 'accept',
+      memberId: member2,
+      taskId: member1,
+      audience: [member1],
+      version: 'v1',
+      originalPostIds: [ref(3)],
+      recordedAt: new Date(2026, 0, 5, 10, 6).getTime(),
+    });
+    checkpoint(
+      'a',
+      { provider: 'xiaomi', model: 'mimo-v2.6-pro' },
+      [1, 2],
+      1,
+      [1, 2],
+      { 1: '安全基线审计员', 2: '终审复核员' },
+    );
+
+    vi.stubGlobal('codeAgentAPI', {
+      invoke: async (channel: string, query: TeamRecordQuery & { runId?: string }) => {
+        if (channel === IPC_CHANNELS.SWARM_LIST_TRACE_RUNS) {
+          return traceRepo.listRuns(5).filter(item => item.sessionId === target.sessionId);
+        }
+        if (channel === IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL) return traceRepo.getRunDetail(query.runId!);
+        if (channel === IPC_CHANNELS.SWARM_GET_TEAM_RECORD) return host.read({ ...query, limit: 20 });
+        return null;
+      },
+      on: () => () => {},
+    });
+
+    useAppStore.setState({ language: 'zh' });
+    render(<SessionAgentsPanel />);
+    await waitLogsCount(4);
+
+    // Preview toggle renders even though finalOutput was stripped by traceDetail: 'metadata'.
+    const toggle = screen.getByTestId('team-member-preview-toggle-' + member1);
+    expect(toggle.textContent).toContain('audit-report.md');
+    expect(document.body.textContent).not.toContain('SENSITIVE_BODY_MUST_BE_STRIPPED_BY_METADATA_MODE');
+
+    fireEvent.click(toggle);
+    const preview = screen.getByTestId('team-member-preview-' + member1);
+    // Host-verified changed files with basenames + full path title
+    const auditBadge = within(preview).getByText('audit-report.md');
+    expect(auditBadge.getAttribute('title')).toBe('/workspace/docs/audit-report.md');
+    const policyBadge = within(preview).getByText('policy.ts');
+    expect(policyBadge.getAttribute('title')).toBe('/workspace/src/policy.ts');
+    // Submitted deliverable receipt + handoff recipient business name + localized timestamp
+    expect(preview.textContent).toContain('任务 1');
+    expect(preview.textContent).toContain('终审复核员');
+    expect(preview.textContent).toContain('2026/01/05 10:05');
+
+    // Clicking preview "原帖 3 ›" auto-switches to Activity Log and focuses seq 3
+    fireEvent.click(within(preview).getByTestId('team-member-preview-post-3'));
+    expect(screen.getByTestId('team-tab-logs').getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement?.getAttribute('data-seq')).toBe('3');
+  } finally {
+    await writer.dispose();
+    shutdownEventBus();
+    traceDb.close();
+  }
+});
+
+it('switches right panel to a historical Team A run when clicking its LaunchRequestCard member and returns to active Team B via team-return-latest', async () => {
+  const scopeA: SwarmRunScope = { sessionId: 'a', treeId: 'tree-a', runId: 'team_' + '1'.repeat(32) };
+  const scopeB: SwarmRunScope = { sessionId: 'a', treeId: 'tree-b', runId: 'team_' + '2'.repeat(32) };
+  const storageA = createSwarmTraceStorageId(scopeA);
+  const storageB = createSwarmTraceStorageId(scopeB);
+  const keyA = getSwarmRunScopeKey(scopeA);
+  const keyB = getSwarmRunScopeKey(scopeB);
+
+  const memberA = createScopedSwarmAgentId(scopeA, 'agent_explore_1');
+  const memberB = createScopedSwarmAgentId(scopeB, 'agent_explore_1');
+
+  db.prepare("DELETE FROM durable_runs WHERE session_id='a'").run();
+  for (const [sc, key, memberId, explicitName, postCount, runStatus] of [
+    [scopeA, keyA, memberA, '历史调研员', 2, 'completed'],
+    [scopeB, keyB, memberB, '当前架构师', 3, 'running'],
+  ] as const) {
+    if (runStatus === 'completed') {
+      db.prepare("INSERT INTO durable_runs(run_id,session_id,engine_kind,status,attempt,envelope_json,created_at,updated_at,terminal_event_seq,terminal_at) VALUES(?,?,'agent_team','completed',1,'{}',1,2,2,2)")
+        .run(sc.runId, sc.sessionId);
+    } else {
+      db.prepare("INSERT INTO durable_runs(run_id,session_id,engine_kind,status,attempt,envelope_json,created_at,updated_at) VALUES(?,?,'agent_team','running',1,'{}',1,1)")
+        .run(sc.runId, sc.sessionId);
+    }
+    db.prepare('INSERT INTO team_records VALUES(?,?,0,0)').run(key, sc.runId);
+    for (let seq = 1; seq <= postCount; seq++) {
+      const post: TeamPost = {
+        seq,
+        postId: createScopedSwarmMessageId(sc, 'public-' + seq),
+        kind: seq === 1 ? 'assign' : 'submit',
+        memberId: seq === 1 ? undefined : memberId,
+        taskId: memberId,
+        workstreamId: sc.runId,
+        goalId: 'goal',
+        audience: seq === 1 ? [memberId] : [],
+        version: seq === 1 ? undefined : 'v1',
+        originalPostIds: [],
+        recordedAt: seq * 1000,
+      };
+      db.prepare('INSERT INTO team_handoffs VALUES(?,?,?,?)').run(sc.runId, key, seq, JSON.stringify(['assign', memberId, seq]));
+      db.prepare('INSERT INTO team_posts VALUES(?,?,?,?)').run(key, seq, post.postId, JSON.stringify(post));
+      db.prepare('UPDATE team_records SET last_seq=? WHERE scope=?').run(seq, key);
+    }
+    const state = {
+      schemaVersion: 1,
+      kind: 'agent_team',
+      teamId: sc.runId,
+      treeId: sc.treeId,
+      scope: sc,
+      parentRunId: 'goal',
+      revisions: 1,
+      pendingApprovalRefs: [],
+      runningChildRefs: [],
+      taskGraph: [{
+        id: memberId,
+        role: 'explore',
+        task: 'brief',
+        dependsOn: [],
+        model: { provider: 'xiaomi', model: 'mimo-v2.6-pro' },
+        tools: [],
+        permissionProfile: 'readonly',
+        sideEffect: false,
+        status: 'dispatched',
+        operationId: 'node:1',
+        artifactRefs: [],
+        definition: { explicitName },
+      }],
+      mailbox: { nextSeq: 1, committedCursor: 0, pending: [], consumedMessageIds: [] },
+    };
+    db.prepare("INSERT INTO durable_run_checkpoints VALUES(?,1,1,1,'running','{}',?,'x',1)").run(sc.runId, JSON.stringify(state));
+  }
+
+  const runA = { id: storageA, sessionId: 'a', status: 'completed', startedAt: 100, endedAt: 200, totalTokensIn: 10, totalTokensOut: 20 };
+  const runB = { id: storageB, sessionId: 'a', status: 'running', startedAt: 300, endedAt: null, totalTokensIn: 30, totalTokensOut: 40 };
+  const detailByStorageId: Record<string, unknown> = {
+    [storageA]: {
+      run: runA,
+      events: [],
+      agents: [{ agentId: memberA, runId: storageA, name: 'explore', role: 'explore', status: 'completed', toolCalls: 1, tokensIn: 10, tokensOut: 20, filesChanged: [] }],
+    },
+    [storageB]: {
+      run: runB,
+      events: [],
+      agents: [{ agentId: memberB, runId: storageB, name: 'explore', role: 'explore', status: 'running', toolCalls: 2, tokensIn: 30, tokensOut: 40, filesChanged: [] }],
+    },
+  };
+
+  vi.stubGlobal('codeAgentAPI', {
+    invoke: async (channel: string, query: TeamRecordQuery & { runId?: string }) => {
+      if (channel === IPC_CHANNELS.SWARM_LIST_TRACE_RUNS) return [runB, runA];
+      if (channel === IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL) return detailByStorageId[query.runId ?? ''] ?? null;
+      if (channel === IPC_CHANNELS.SWARM_GET_TEAM_RECORD) return host.read({ ...query, limit: 20 });
+      return null;
+    },
+    on: () => () => {},
+  });
+
+  useAppStore.setState({ language: 'zh', activeWorkbenchTab: null });
+  useSwarmStore.setState({ activeSessionId: 'a', activeRunId: scopeB.runId, activeTreeId: scopeB.treeId, agents: [], eventLog: [] });
+
+  const launchA = {
+    id: 'launch-a',
+    ...scopeA,
+    status: 'approved' as const,
+    requestedAt: 100,
+    resolvedAt: 101,
+    summary: '历史任务 A',
+    agentCount: 1,
+    dependencyCount: 0,
+    writeAgentCount: 0,
+    tasks: [{ id: memberA, role: 'explore', explicitName: '历史调研员', task: '检查历史方案', tools: [], writeAccess: false }],
+  };
+  const launchB = {
+    id: 'launch-b',
+    ...scopeB,
+    status: 'approved' as const,
+    requestedAt: 300,
+    resolvedAt: 301,
+    summary: '当前任务 B',
+    agentCount: 1,
+    dependencyCount: 0,
+    writeAgentCount: 0,
+    tasks: [{ id: memberB, role: 'explore', explicitName: '当前架构师', task: '推进当前方案', tools: [], writeAccess: false }],
+  };
+
+  render(
+    <>
+      <div data-testid="card-a"><LaunchRequestCard request={launchA} /></div>
+      <div data-testid="card-b"><LaunchRequestCard request={launchB} /></div>
+      <SessionAgentsPanel />
+    </>,
+  );
+
+  // Initially panel displays active Team B and hides return-to-latest button
+  const panel = screen.getByTestId('session-agents-panel');
+  await waitFor(() => expect(within(panel).getByTestId('agents-panel-row-' + memberB).textContent).toContain('当前架构师'));
+  expect(within(panel).queryByTestId('agents-panel-row-' + memberA)).toBeNull();
+  expect(within(panel).queryByTestId('team-return-latest')).toBeNull();
+
+  // Clicking a member in historical Team A's LaunchRequestCard switches right panel to Team A's full scope
+  const cardARow = within(screen.getByTestId('card-a')).getByTestId('launch-roster-row-' + memberA);
+  const cardBRow = within(screen.getByTestId('card-b')).getByTestId('launch-roster-row-' + memberB);
+  fireEvent.click(cardARow);
+
+  expect(useAppStore.getState().activeWorkbenchTab).toBe('experts');
+  expect(useTeamReadingStore.getState().selectedRunScopes.a).toEqual(scopeA);
+  await waitFor(() => expect(within(panel).getByTestId('agents-panel-row-' + memberA).textContent).toContain('历史调研员'));
+  expect(within(panel).getByTestId('agents-panel-row-' + memberA).dataset.highlighted).toBe('true');
+  expect(within(panel).queryByTestId('agents-panel-row-' + memberB)).toBeNull();
+  // Scope-isolated highlight: Team A card row highlighted, Team B card row NOT falsely highlighted
+  expect(cardARow.className).toContain('ring-1');
+  expect(cardBRow.className).not.toContain('ring-1');
+
+  // Clicking "返回最新运行" returns cleanly to active Team B
+  const returnLatest = within(panel).getByTestId('team-return-latest');
+  fireEvent.click(returnLatest);
+  expect(useTeamReadingStore.getState().selectedRunScopes.a).toBeUndefined();
+  await waitFor(() => expect(within(panel).getByTestId('agents-panel-row-' + memberB).textContent).toContain('当前架构师'));
+  expect(within(panel).queryByTestId('agents-panel-row-' + memberA)).toBeNull();
+  expect(within(panel).queryByTestId('team-return-latest')).toBeNull();
 });

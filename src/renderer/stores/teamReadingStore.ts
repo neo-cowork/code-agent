@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import type { SwarmRunScope } from '@shared/contract/swarm';
 
 export type TeamPanelTab = 'members' | 'flow' | 'logs';
 export type TeamLogCategory = 'all' | 'deliver' | 'dispatch';
@@ -18,11 +19,15 @@ type Position = Reading & { back?: Reading; target?: number };
 interface ReadingStore {
   positions: Record<string, Position>;
   activeTabs: Record<string, TeamPanelTab>;
+  selectedRunScopes: Record<string, SwarmRunScope>;
+  highlightedScopeKey: string | null;
   highlightedMemberId: string | null;
   jump: (key: string, seq: number, top?: number) => void;
   save: (key: string, position: Position) => void;
   setActiveTab: (key: string, tab: TeamPanelTab) => void;
-  focusMember: (key: string, memberId: string) => void;
+  selectRunScope: (scope: SwarmRunScope) => void;
+  clearRunScope: (sessionId: string) => void;
+  focusMember: (key: string, memberId: string, scope?: SwarmRunScope) => void;
 }
 
 function putBounded<T>(record: Record<string, T>, key: string, value: T): Record<string, T> {
@@ -36,6 +41,8 @@ function putBounded<T>(record: Record<string, T>, key: string, value: T): Record
 export const useTeamReadingStore = create<ReadingStore>()(persist((set, get) => ({
   positions: {},
   activeTabs: {},
+  selectedRunScopes: {},
+  highlightedScopeKey: null,
   highlightedMemberId: null,
   jump: (key, target, top) => {
     const current = get().positions[key] ?? initialReading;
@@ -51,9 +58,24 @@ export const useTeamReadingStore = create<ReadingStore>()(persist((set, get) => 
   setActiveTab: (key, tab) => set(({ activeTabs }) => ({
     activeTabs: putBounded(activeTabs, key, tab),
   })),
-  focusMember: (key, memberId) => set(({ activeTabs }) => ({
+  selectRunScope: (scope) => set(({ selectedRunScopes }) => ({
+    selectedRunScopes: putBounded(selectedRunScopes, scope.sessionId, scope),
+  })),
+  clearRunScope: (sessionId) => set(({ selectedRunScopes }) => {
+    if (!Object.hasOwn(selectedRunScopes, sessionId)) return {};
+    const next = { ...selectedRunScopes };
+    delete next[sessionId];
+    return {
+      selectedRunScopes: next,
+      highlightedScopeKey: null,
+      highlightedMemberId: null,
+    };
+  }),
+  focusMember: (key, memberId, scope) => set(({ activeTabs, selectedRunScopes }) => ({
     activeTabs: putBounded(activeTabs, key, 'members'),
+    highlightedScopeKey: key,
     highlightedMemberId: memberId,
+    ...(scope ? { selectedRunScopes: putBounded(selectedRunScopes, scope.sessionId, scope) } : {}),
   })),
 }), {
   name: 'team-reading',

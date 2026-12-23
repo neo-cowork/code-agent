@@ -12,6 +12,7 @@
 
 import React, { useState } from 'react';
 import { Bot, ChevronDown, ChevronRight, Clock, Square, X, Zap } from 'lucide-react';
+import { parseSwarmTraceStorageId } from '@shared/contract/swarm';
 import { cancelSwarmRunOrFallback } from '../features/swarm/SwarmInlineMonitor';
 import { useI18n } from '../../hooks/useI18n';
 import { interpolate, interpolatePlural } from '../../i18n/interpolate';
@@ -120,13 +121,15 @@ export const SessionAgentsPanel: React.FC = () => {
       : row
   );
 
+  const viewedRunId = (durableDetail?.run.id ? parseSwarmTraceStorageId(durableDetail.run.id)?.runId : undefined) ?? activeRunId;
+
   // 行级停：三类通道在 stopSessionAgent 里（成员视图顶栏「停掉这位成员」共用）
   const stopRow = async (row: AgentRow) => {
     if (stoppingKey) return;
     setStoppingKey(row.key);
     setStopHintKey(null);
     try {
-      const result = await stopSessionAgent(stopTarget(row), sessionId, activeRunId ?? undefined);
+      const result = await stopSessionAgent(stopTarget(row), sessionId, viewedRunId ?? undefined);
       if (result !== 'stopped') setStopHintKey(row.key);
       if (row.kind === 'task') {
         await useBackgroundTaskStore.getState().refreshTasks().catch(() => undefined);
@@ -142,8 +145,8 @@ export const SessionAgentsPanel: React.FC = () => {
     try {
       const targets = stoppableRows.map(stopTarget);
       const expertRows = targets.filter((target) => target.kind === 'expert');
-      const swarmStop = sessionId && activeRunId && expertRows.length > 0
-        ? cancelSwarmRunOrFallback({ sessionId, runId: activeRunId }, expertRows.map((row) => ({ id: row.key })))
+      const swarmStop = sessionId && viewedRunId && expertRows.length > 0
+        ? cancelSwarmRunOrFallback({ sessionId, runId: viewedRunId }, expertRows.map((row) => ({ id: row.key })))
         : Promise.resolve();
       await Promise.all([swarmStop, ...targets.filter((target) => target.kind !== 'expert').map((target) => stopSessionAgent(target, sessionId))]);
     } finally {
