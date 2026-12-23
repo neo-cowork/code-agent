@@ -442,8 +442,10 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
     const hasPreview = Boolean(finalOutput) || filesChanged.length > 0 || submittedTasks.length > 0;
     const previewLabel = finalOutput
       ? (extractDeliverableSnippet(finalOutput) || copy.deliverableSummary)
-      : filesChanged.length > 0
-        ? interpolatePlural(copy.filesCountSummary, filesChanged.length, { file: fileBasename(filesChanged[0]) })
+      : filesChanged.length === 1
+        ? fileBasename(filesChanged[0])
+        : filesChanged.length > 1
+          ? interpolatePlural(copy.filesCountSummary, filesChanged.length, { file: fileBasename(filesChanged[0]) })
         : submittedTasks.length === 1
           ? `${submittedTasks[0].title} · ${copy.submittedDeliverable} #${submittedTasks[0].submission.seq}`
           : interpolatePlural(copy.submittedCount, submittedTasks.length);
