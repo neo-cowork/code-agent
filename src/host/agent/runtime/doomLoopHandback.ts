@@ -1,3 +1,4 @@
+import { lastUserText, stoppedFileSummary } from './requestedOutputs';
 import { INTERACTION_TIMEOUTS } from '../../../shared/constants/timeouts';
 import { HostReasonCode } from '../../../shared/contract';
 import { hasInteractiveUi } from '../../platform/windowBridge';
@@ -126,21 +127,13 @@ export async function settleDoomLoopHandback(
 const NOTICE_ZH = '我在重复同一个步骤，没有进展，所以先停下来了。你可以直接回复告诉我换个思路，或说明想要的结果，我再重新试一次。';
 const NOTICE_EN = 'I got stuck repeating the same step without making progress, so I stopped. Reply and tell me to try another way, or describe the result you want, and I will try again.';
 
-function lastUserText(ctx: RuntimeContext): string {
-  for (let i = ctx.messages.length - 1; i >= 0; i--) {
-    const message = ctx.messages[i];
-    if (message.role === 'user' && typeof message.content === 'string') return message.content;
-  }
-  return '';
-}
-
 export async function emitDoomLoopStopNotice(ctx: RuntimeContext, contextAssembly: ContextAssembly): Promise<void> {
   const text = lastUserText(ctx);
   const english = /[A-Za-z]{3}/.test(text) && !/[一-鿿]/.test(text);
   const message: Message = {
     id: contextAssembly.generateId(),
     role: 'assistant',
-    content: english ? NOTICE_EN : NOTICE_ZH,
+    content: (english ? NOTICE_EN : NOTICE_ZH) + await stoppedFileSummary(ctx, text, english),
     timestamp: Date.now(),
     effortLevel: ctx.turn.effortLevel,
     ...(ctx.historyVisibility === 'meta' ? { isMeta: true } : {}),

@@ -145,6 +145,14 @@ export interface NativeCommandActionMap {
     payload: { graceId: string };
     result: void;
   };
+  startScreenAnnotation: {
+    payload: { x: number; y: number; width: number; height: number; caption: string; durationMs: number };
+    result: void;
+  };
+  endScreenAnnotation: {
+    payload: undefined;
+    result: void;
+  };
   showAgentHalo: {
     payload: undefined;
     result: unknown;
@@ -200,6 +208,8 @@ const NATIVE_COMMANDS: {
   hidePip: 'pip_hide',
   startHaloCountdown: 'start_halo_countdown',
   endHaloCountdown: 'end_halo_countdown',
+  startScreenAnnotation: 'start_screen_annotation',
+  endScreenAnnotation: 'end_screen_annotation',
   showAgentHalo: 'agent_halo_show',
   setAgentHaloMode: 'agent_halo_mode',
   hideAgentHalo: 'agent_halo_hide',

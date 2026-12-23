@@ -3,6 +3,11 @@
 // ============================================================================
 
 export const SCRIPT_RUNTIME = {
+  PROGRAMMATIC_MAX_CHILDREN: 64,
+  PROGRAMMATIC_CONCURRENCY: 4,
+  PROGRAMMATIC_DRAIN_MS: 2_000,
+  PROGRAMMATIC_RECHECK_MS: 250,
+  PROGRAMMATIC_VERSION: 1,
   PROGRAMMATIC_PARENT: 'run_code',
   /** 全局并发上限：一次 run 同时在途的 agent() 调用总数。provider-aware 分配见 ConcurrencyGate。 */
   GLOBAL_MAX_CONCURRENCY: 16,

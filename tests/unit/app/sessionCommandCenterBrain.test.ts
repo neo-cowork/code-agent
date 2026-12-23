@@ -105,6 +105,32 @@ describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
     }
   });
 
+  it.each([
+    '请用浏览器打开 http://127.0.0.1:53362/board 并告诉我开放地点和入场核验码',
+    'Click the login button on https://example.com',
+    'Summarize our conversation.',
+  ])('keeps web_fetch out of delegated URL instructions and tools: %s', (prompt) => {
+    const brain = withSessionCommandCenterBrain(undefined, prompt);
+    const blocks = getSessionCommandCenterBrainContextForPrompt(prompt);
+    expect(brain.allowedToolNames).toContain('delegate_task');
+    expect(brain.allowedToolNames).not.toContain('web_fetch');
+    expect(brain.turnSystemContext).toEqual(blocks);
+    expect(blocks.join(' ')).not.toContain('web_fetch');
+    expect(blocks[0]).toContain('用户要打开或读取 URL、使用浏览器时，直接调用 delegate_task');
+  });
+
+  it('gives a direct public page read precedence over URL delegation for that turn', () => {
+    const prompt = 'Could you please tell me the title of https://example.com?';
+    const brain = withSessionCommandCenterBrain(undefined, prompt);
+    const [standing, ...rules] = getSessionCommandCenterBrainContextForPrompt(prompt);
+    expect(brain.allowedToolNames).toContain('web_fetch');
+    expect(brain.turnSystemContext).toEqual([standing, ...rules]);
+    expect(standing).not.toContain('web_fetch');
+    expect(rules).toContainEqual(expect.stringMatching(
+      /When web_fetch is available, call it once with the exact supplied URL\. For this page only, this direct read takes precedence over the general rule to delegate URLs to a background task/,
+    ));
+  });
+
   it('routes opening a URL or using the browser directly to delegate_task', () => {
     const [context] = getSessionCommandCenterBrainContextForPrompt('用浏览器打开 https://example.com');
     expect(context).toContain(
@@ -841,5 +867,74 @@ describe('自由文本跨时区定时任务路由（N-FIX-CRON-FREE-TEXT-SCHEDUL
     ]) {
       expect(getTextForegroundToolNamesForPrompt(prompt), prompt).toContain('delegate_task');
     }
+  });
+});
+
+describe('NEO-005/006/064/072/068 creative task routing and standalone execution', () => {
+  it('NEO-006/NEO-064: opens local execution tools when user explicitly asks to work without other agents while keeping delegation stripped by run policy', async () => {
+    const { filterToolsByRunPolicy } = await import('../../../src/host/agent/runtime/toolRunPolicy');
+    const { TurnState } = await import('../../../src/host/agent/runtime/turnState');
+    const prompt = '制作 moon.png、moon.mp4 和 game.html，不要再委派其他代理。';
+    const face = getTextForegroundToolNamesForPrompt(prompt);
+    expect(face).toEqual(expect.arrayContaining(['Bash', 'image_generate', 'image_analyze', 'Browser']));
+
+    const turn = TurnState.forTest();
+    turn.beginRun(prompt);
+    const filtered = filterToolsByRunPolicy(
+      face.map((name) => ({
+        name,
+        description: name,
+        inputSchema: { type: 'object' as const, properties: {} },
+        outputSchema: { type: 'object' as const, properties: {} },
+        requiresPermission: false,
+        permissionLevel: 'read' as const,
+      })),
+      {
+        allowedToolNames: face,
+        foregroundToolFace: true,
+        messages: [{ id: 'u-alone', role: 'user', content: prompt, timestamp: 1 }],
+        turn,
+      } as never,
+    ).map((tool) => tool.name);
+
+    expect(filtered).toContain('Bash');
+    expect(filtered).not.toContain('delegate_task');
+    expect(filtered).not.toContain('spawn_agent');
+
+    // Web routes + AgentOrchestrator both pass foregroundFace through resolveRoleChatToolFace.
+    // When sessionAsksToWorkAlone is true (both on the initial turn and continuation turns),
+    // Bash/Browser must remain available while ordinary foreground turns still strip them.
+    const { resolveRoleChatToolFace } = await import('../../../src/host/app/morningBriefSaveDraftTools');
+    const { sessionAsksToWorkAlone } = await import('../../../src/host/app/sessionCommandCenterBrain');
+    expect(sessionAsksToWorkAlone(prompt)).toBe(true);
+    const afterRoleFace = resolveRoleChatToolFace(prompt, face, undefined, undefined, true);
+    expect(afterRoleFace).toContain('Bash');
+    expect(afterRoleFace).toContain('Browser');
+
+    const followUp = '继续，请立刻运行已写好的本地脚本完成剩余缺失作品并核验落盘。';
+    const history = [{ id: 'u-1', role: 'user' as const, content: prompt, timestamp: 1 }];
+    expect(sessionAsksToWorkAlone(followUp, history)).toBe(true);
+    const followUpFace = getTextForegroundToolNamesForPrompt(followUp, undefined, undefined, history);
+    const followUpAfterRoleFace = resolveRoleChatToolFace(
+      followUp, followUpFace, undefined, undefined, true, undefined, history,
+    );
+    expect(followUpAfterRoleFace).toContain('Bash');
+
+    const normalPrompt = '帮我写一份计划，先用 Bash 看看目录。';
+    expect(sessionAsksToWorkAlone(normalPrompt)).toBe(false);
+    const normalAfterRoleFace = resolveRoleChatToolFace(
+      normalPrompt, getTextForegroundToolNamesForPrompt(normalPrompt), undefined, undefined, true,
+    );
+    expect(normalAfterRoleFace).not.toContain('Bash');
+
+    const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
+    expect(rules).toContain('never tell the user to run scripts or build the deliverables themselves');
+  });
+
+  it('NEO-072/NEO-068: guides cohesive end-to-end delegation and non-blocking checklist decline on creative deliverables', () => {
+    const prompt = '请做一页 16:9 的中文投屏页 reading.pptx。';
+    const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
+    expect(rules).toContain('delegate the full end-to-end production');
+    expect(rules).toContain('if the user declines a checklist operation, do not retry checklist tools and do not stop the task');
   });
 });

@@ -6,7 +6,7 @@ import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
 import React, { useMemo, useCallback, memo, useEffect, useRef } from 'react';
 import { Send, PenLine, Eye, ExternalLink, Play } from 'lucide-react';
-import remend from 'remend';
+import remend from './repairMarkdown';
 import type { Components } from 'react-markdown';
 import type { MessageContentProps } from './types';
 import { useAppStore } from '../../../../stores/appStore';

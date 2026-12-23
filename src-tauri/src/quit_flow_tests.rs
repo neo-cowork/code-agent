@@ -67,10 +67,10 @@ impl Drop for TokenGuard {
     }
 }
 
-/// 进入放有 dist/web/webServer.cjs 桩的临时目录作 cwd，Drop 时还原 cwd 并删除目录。
+/// 进入放有 dist/web/webServer.cjs 桩的临时目录作 cwd，Drop 时只还原 cwd。
+/// 并行测试的子进程可能仍以此为工作目录，按进程创建的目录留给系统清理。
 struct CwdGuard {
     previous: PathBuf,
-    dir: PathBuf,
 }
 
 impl CwdGuard {
@@ -80,15 +80,38 @@ impl CwdGuard {
         fs::write(dir.join("dist/web/webServer.cjs"), "").expect("stub script");
         let previous = std::env::current_dir().expect("cwd");
         std::env::set_current_dir(&dir).expect("enter stub cwd");
-        (Self { previous, dir: dir.clone() }, dir)
+        (Self { previous }, dir)
     }
 }
 
 impl Drop for CwdGuard {
     fn drop(&mut self) {
         let _ = std::env::set_current_dir(&self.previous);
-        let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn inherited_stub_cwd_survives_guard_drop() {
+    let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (guard, dir) = CwdGuard::enter_with_server_stub();
+    // Signal from the child so we know it inherited the stub before restoring cwd.
+    let ready = dir.join("child-ready");
+    let child = thread::spawn(|| {
+        crate::native_desktop::run_command_with_timeout(
+            "sh",
+            &["-c", r#": > child-ready; sleep 0.3; exec sh -c "exit 1""#],
+            Duration::from_secs(5),
+        )
+    });
+    let start = Instant::now();
+    while !ready.exists() && start.elapsed() < Duration::from_secs(3) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    fs::remove_file(ready).expect("child entered stub cwd");
+    drop(guard);
+    let error = child.join().unwrap().unwrap_err();
+    assert!(error.contains("exited with status"), "{error}");
 }
 
 #[test]

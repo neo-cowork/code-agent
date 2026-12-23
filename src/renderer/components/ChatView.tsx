@@ -63,7 +63,8 @@ import { TaskStatusBar } from './features/chat/TaskStatusBar';
 import { LocalBridgePrompt } from './features/chat/LocalBridgePrompt';
 import { BridgeUpdatePrompt } from './features/chat/BridgeUpdatePrompt';
 import { DirectoryPickerModal } from './features/chat/DirectoryPickerModal';
-import { ChatSearchBar, type SearchMatch } from './features/chat/ChatSearchBar';
+import { useChatSearchState } from './useChatSearchState';
+import { ChatSearchBar } from './features/chat/ChatSearchBar';
 import { InlineStrip } from './features/chat/InlineStrip';
 import { ConfirmDialog } from './composites/ConfirmDialog';
 import { useLocalBridgeStore } from '../stores/localBridgeStore';
@@ -295,13 +296,9 @@ export const ChatView: React.FC = () => {
   const lastEscRef = useRef<number>(0);
 
   // Search 状态
-  const [showSearch, setShowSearch] = useState(false);
-  const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([]);
-  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+  const { showSearch, setShowSearch, searchMatches, setSearchMatches, activeMatchIndex, setActiveMatchIndex, searchSeedQuery, setSearchSeedQuery, searchSeedMatch, setSearchSeedMatch, handleSearchMatchesChange, handleActiveMatchChange } = useChatSearchState(currentSessionId);
   const pendingSearchJump = useSessionUIStore((state) => state.pendingSearchJump);
   const [searchJumpTick, setSearchJumpTick] = useState(0);
-  const [searchSeedQuery, setSearchSeedQuery] = useState('');
-  const [searchSeedMatch, setSearchSeedMatch] = useState<SearchMatch | undefined>(undefined);
   const setPendingSearchJump = useSessionUIStore((state) => state.setPendingSearchJump);
   const [pendingPromptRewind, setPendingPromptRewind] = useState<{
     messageId: string;
@@ -310,15 +307,6 @@ export const ChatView: React.FC = () => {
   const [isPromptRewinding, setIsPromptRewinding] = useState(false);
   const [rewindRefreshToken, setRewindRefreshToken] = useState(0);
   const [pendingAssistantFeedback, setPendingAssistantFeedback] = useState<AssistantFeedbackState | null>(null);
-
-  const handleSearchMatchesChange = useCallback((matches: SearchMatch[], activeIdx: number) => {
-    setSearchMatches(matches);
-    setActiveMatchIndex(activeIdx);
-  }, []);
-
-  const handleActiveMatchChange = useCallback((activeIdx: number) => {
-    setActiveMatchIndex(activeIdx);
-  }, []);
 
   // Esc+Esc 检测 + Cmd+F 搜索
   useEffect(() => {
@@ -782,7 +770,7 @@ export const ChatView: React.FC = () => {
     useAppStore.getState().setPendingProjectGoalChatSeed(null);
     const start = buildProjectGoalChatStart(seed, buildEnvelope(seed.content));
     useAppStore.getState().startGoalRun(currentSessionId, start.runInit);
-    useSessionStore.getState().setTodos(buildGoalSeedTodos(start.goalText));
+    useSessionStore.getState().setTodos(buildGoalSeedTodos(start.goalText, language));
     useSessionStore.getState().addMessage(buildGoalNoticeMessage({
       kind: 'start',
       goal: start.goalText,
@@ -794,7 +782,7 @@ export const ChatView: React.FC = () => {
     }).catch(() => {
       useAppStore.getState().clearGoalRun(currentSessionId);
     });
-  }, [pendingProjectGoalChatSeed, currentSessionId, effectiveIsProcessing, buildEnvelope, handleSendEnvelopeWithCronFollowUp]);
+  }, [pendingProjectGoalChatSeed, language, currentSessionId, effectiveIsProcessing, buildEnvelope, handleSendEnvelopeWithCronFollowUp]);
 
   // 项目协作空间底部输入框：composer 已建好新会话、乐观上屏首条用户消息（落地即在
   // 时间线上）并落 seed（完整 envelope，clientMessageId 与乐观消息同 id）。
@@ -901,6 +889,7 @@ export const ChatView: React.FC = () => {
 
         {/* In-session search bar (Cmd+F) */}
         <ChatSearchBar
+          key={currentSessionId}
           visible={showSearch}
           seedQuery={searchSeedQuery}
           seedMatch={searchSeedMatch}

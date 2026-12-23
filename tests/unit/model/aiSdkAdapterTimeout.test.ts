@@ -355,4 +355,85 @@ describe('inferenceViaAiSdk —— per-request 超时 + 重试', () => {
       },
     ]);
   });
+
+  it('applies artifact stream inactivity budget and falls back to non-streaming generateText after reconnects exhaust (NEO-081)', async () => {
+    vi.mocked(streamText).mockImplementation((opts: Parameters<typeof streamText>[0]) =>
+      hangingStream(opts.abortSignal, [
+        { type: 'text-delta', id: 't', text: '1. 制作单文件小游戏' },
+      ]),
+    );
+    vi.mocked(generateText).mockResolvedValueOnce({
+      text: '',
+      content: [],
+      toolCalls: [{
+        toolCallId: 'call_write_fallback',
+        toolName: 'Write',
+        input: { file_path: 'firefly.html', content: '<!DOCTYPE html><html></html>' },
+      }],
+      finishReason: 'tool-calls',
+      usage: { inputTokens: 100, outputTokens: 200 },
+    } as never);
+
+    const col = makeCollector();
+    const p = inferenceViaAiSdk(
+      [{ role: 'user', content: '做一个能离线打开的单文件小游戏 firefly.html，支持点击和重玩。' }],
+      [{
+        name: 'Write',
+        description: 'write file',
+        inputSchema: { type: 'object', properties: {} },
+        outputSchema: { type: 'object', properties: {} },
+        requiresPermission: false,
+        permissionLevel: 'write',
+      }],
+      CONFIG,
+      col.onStream,
+      undefined,
+      { streamReconnectMax: 1 },
+    );
+
+    // At 150s (> 120s default SSE inactivity), artifact stream should still be alive under ARTIFACT_STREAM_INACTIVITY_MS (180s)
+    await vi.advanceTimersByTimeAsync(150_000);
+    expect(streamText).toHaveBeenCalledTimes(1);
+
+    // Advance past 180s inactivity -> triggers reconnect 1/1 -> advance past backoff + 180s -> non-streaming fallback
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(streamText).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(185_000);
+
+    const result = await p;
+    expect(generateText).toHaveBeenCalledTimes(1);
+    expect(result.type).toBe('tool_use');
+    expect(result.toolCalls).toEqual([
+      expect.objectContaining({
+        id: 'call_write_fallback',
+        name: 'Write',
+        arguments: { file_path: 'firefly.html', content: '<!DOCTYPE html><html></html>' },
+      }),
+    ]);
+  });
+
+  it('preserves explicit config reasoningEffort, thinkingEnabled=false, and later non-artifact turns', async () => {
+    const { resolveAiSdkArtifactInferenceOptions } = await import('../../../src/host/model/modelRouterInferenceOptions');
+    const artifactMsgs = [{ role: 'user' as const, content: '做一个能离线打开的单文件小游戏 firefly.html，支持点击和重玩。' }];
+    const onStream = () => {};
+
+    const highCfg = resolveAiSdkArtifactInferenceOptions(artifactMsgs, onStream, undefined, { reasoningEffort: 'high' });
+    expect(highCfg?.reasoningEffort).toBeUndefined();
+    expect(highCfg?.inactivityTimeoutMs).toBeGreaterThan(120_000);
+
+    const thinkingOff = resolveAiSdkArtifactInferenceOptions(artifactMsgs, onStream, undefined, { thinkingEnabled: false });
+    expect(thinkingOff?.reasoningEffort).toBeUndefined();
+
+    const followUpChat = resolveAiSdkArtifactInferenceOptions(
+      [
+        ...artifactMsgs,
+        { role: 'assistant' as const, content: '已做好 firefly.html' },
+        { role: 'user' as const, content: '谢谢，顺便解释下什么是闭包' },
+      ],
+      onStream,
+      undefined,
+      {},
+    );
+    expect(followUpChat).toBeUndefined();
+  });
 });

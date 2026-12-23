@@ -178,7 +178,7 @@ describe('vitest flake ledger wrapper', () => {
     for (const step of [
       'Script gates (vitest tests/scripts)',
       'Security guards (vitest tests/security)',
-      'Unit + renderer vitest (shard ${{ matrix.shard }}/4)',
+      'Unit + renderer vitest (shard ${{ matrix.shard }}/6)',
       'Darwin-gated vitest (merge group)',
       'Linux bubblewrap integration',
       'MCP protocol compatibility (unit + integration)',
@@ -196,7 +196,7 @@ describe('vitest flake ledger wrapper', () => {
       'npx vitest run tests/unit tests/renderer',
       'tests/shared tests/agent tests/main tests/wrappers tests/services tests/channels',
       'tests/tools tests/web tests/artifacts tests/utils tests/integration',
-      '--shard=${{ matrix.shard }}/4 --retry=1',
+      '--shard=${{ matrix.shard }}/6 --retry=1',
       "--exclude 'tests/unit/tools/modules/network/webSearch.test.ts'",
       "--exclude 'tests/unit/agent/goalVerifyGate.test.ts'",
       'tests/unit/mcp tests/integration/mcp --retry=1',

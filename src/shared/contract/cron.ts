@@ -348,12 +348,24 @@ export type CronMailSourcesResult =
 /**
  * Action types for cron jobs
  */
-export type CronJobActionType = 'shell' | 'tool' | 'agent' | 'webhook' | 'ipc' | 'memory-consolidation' | 'role-wake';
+export interface DemonstrationAction {
+  type: 'demonstration';
+  skillId: string;
+  hash: string;
+  roleId: string;
+  startUrl: string;
+  folder: string;
+  answers: ('lastWeek' | { text: string })[];
+  stop?: 'revoked' | 'expert' | 'folder' | 'changed' | 'disabled';
+}
+
+export type CronJobActionType = 'demonstration' | 'shell' | 'tool' | 'agent' | 'webhook' | 'ipc' | 'memory-consolidation' | 'role-wake';
 
 /**
  * Cron job action definition
  */
 export type CronJobAction =
+  | DemonstrationAction
   | ShellAction
   | ToolAction
   | AgentAction

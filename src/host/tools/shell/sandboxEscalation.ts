@@ -5,6 +5,8 @@ import type { OsSandboxDecision, OsSandboxPermissionMode } from '../../sandbox/o
 import { resolveCanonicalRunPath } from '../../runtime/runContext';
 import { parseShellCommand } from '../../security/commandParse';
 import type { PolicyEnforcer } from '../../security/policyEnforcer';
+import { getPolicyEngine } from '../../permissions/policyEngine';
+import { resolveEffectivePolicyRules } from '../../permissions/runPolicySnapshot';
 import { denyConcreteShellWritePath } from './writePathPolicyDeny';
 import { recordApprovedRmSettlementTargets } from '../../session/approvedRmSettlementTargets';
 import { rememberApprovedRmTargets, PRINTF_STATE_WRITE_WORD } from './approvedRmVerifyProbe';
@@ -325,6 +327,21 @@ function writePathPolicyBlocksEscalation(
   { workingDirectory, policyEnforcer, sessionId, runId }: SandboxEscalationEligibilityInput,
 ): boolean {
   try {
+    // Never offer a sandbox write-escalation card for built-in hard-denied system paths
+    // (e.g. /bin/ps, /usr/bin/*, /etc/*, /System/*, /private/etc/*).
+    const normalized = resolvedPath.replace(/\\/g, '/');
+    if (/^\/(?:System|private\/etc)\//.test(normalized)) return true;
+    const hardDeny = getPolicyEngine().matchHardDenyRule(
+      {
+        tool: 'Write',
+        level: 'write',
+        description: 'sandbox escalation hard-deny check',
+        filePath: resolvedPath,
+        sessionId,
+      },
+      resolveEffectivePolicyRules(sessionId, runId),
+    );
+    if (hardDeny) return true;
     return denyConcreteShellWritePath({
       resolvedPath,
       workingDirectory,

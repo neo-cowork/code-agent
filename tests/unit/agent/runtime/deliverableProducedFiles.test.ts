@@ -528,4 +528,49 @@ describe('collectReplyFileArtifacts', () => {
     expect(artifacts).toEqual([expect.objectContaining({ path: jsonPath, role: 'material', sourceTool: 'assistant' })]);
   });
 
+  it('NEO-090/NEO-062/NEO-088: demotes substitute SVG, helper scripts, inspection reports, and unrequested PDFs to material', async () => {
+    const { collectBackgroundTaskDeliverables } = await import('../../../../src/host/services/commandCenter/backgroundTaskReportCleanup');
+    const workingDirectory = mkdtempSync(path.join(os.tmpdir(), 'neo-090-roles-'));
+    try {
+      const pyPath = path.join(workingDirectory, 'inspect_assets.py');
+      const inspectReport = path.join(workingDirectory, 'inspection', 'report.md');
+      const previewPdf = path.join(workingDirectory, 'slides.pdf');
+      const targetPptx = path.join(workingDirectory, 'slides.pptx');
+      mkdirSync(path.dirname(inspectReport), { recursive: true });
+      const afterRequest = new Date(turnStart + 5_000);
+      for (const file of [pyPath, inspectReport, previewPdf, targetPptx]) {
+        writeFileSync(file, 'non-empty-content');
+        utimesSync(file, afterRequest, afterRequest);
+      }
+
+      const request = '制作 moon.png、moon.mp4、game.html 和 slides.pptx。';
+      const artifacts = await collectReplyFileArtifacts({
+        finalText: '产出见 [inspect_assets.py](inspect_assets.py)、[report.md](inspection/report.md)、[slides.pdf](slides.pdf) 与 [slides.pptx](slides.pptx)。',
+        messages: [userMessage(request, false)],
+        workingDirectory,
+      });
+
+      const byPath = new Map((artifacts ?? []).map((item) => [item.path, item.role]));
+      expect(byPath.get(pyPath)).toBe('material');
+      expect(byPath.get(inspectReport)).toBe('material');
+      expect(byPath.get(previewPdf)).toBe('material');
+      expect(byPath.get(targetPptx)).toBe('deliverable');
+
+      // Background deliverables filter also excludes substitute SVG, .swift scripts, inspection reports, and unrequested PDFs
+      const bgKept = collectBackgroundTaskDeliverables(
+        [
+          { artifactId: 'a1', kind: 'image', role: 'deliverable', sourceTool: 'Write', label: 'moon.svg', path: path.join(workingDirectory, 'moon.svg') },
+          { artifactId: 'a2', kind: 'text', role: 'deliverable', sourceTool: 'Write', label: 'ocr.swift', path: path.join(workingDirectory, 'ocr.swift') },
+          { artifactId: 'a3', kind: 'text', role: 'deliverable', sourceTool: 'Write', label: 'report.md', path: inspectReport },
+          { artifactId: 'a4', kind: 'document', role: 'deliverable', sourceTool: 'Bash', label: 'slides.pdf', path: previewPdf },
+          { artifactId: 'a5', kind: 'document', role: 'deliverable', sourceTool: 'Bash', label: 'slides.pptx', path: targetPptx },
+        ],
+        { prompt: request },
+      );
+      expect(bgKept.map((item) => item.label)).toEqual(['slides.pptx']);
+    } finally {
+      rmSync(workingDirectory, { recursive: true, force: true });
+    }
+  });
+
 });

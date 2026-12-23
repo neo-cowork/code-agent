@@ -131,7 +131,8 @@ export interface RoleBoundCronJob {
   lastStatus?: CronJobStatus;
   /** 最近一条执行的错误：只要首行，去掉堆栈并截断；没有错误时缺省 */
   lastError?: string;
-  actionType: 'agent' | 'role_wake';
+  loginPaused?: boolean;
+  actionType: 'agent' | 'role_wake' | 'demonstration';
 }
 
 // ----------------------------------------------------------------------------

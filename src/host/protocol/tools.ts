@@ -100,6 +100,17 @@ export interface ToolDescriptionContext extends SharedToolDescriptionContext {
   readonly model?: string;
 }
 
+/** Host-only planning declaration. Ordinary schemas grant no programmatic access. */
+export interface ProgrammaticDeclaration extends ToolSchema {
+  readonly children: readonly {
+    readonly schema: ToolSchema;
+    readonly version: number;
+    readonly scope: 'workspace';
+    readonly effect: 'read';
+    readonly signature: string;
+  }[];
+}
+
 export interface ToolSchema {
   readonly name: string;
   readonly description: string;
@@ -347,6 +358,8 @@ export interface ToolContext {
   readonly executeTool?: (
     toolName: string,
     params: Record<string, unknown>,
+    // Host controls only. Never spread script arguments into this object.
+    controls?: { signal?: AbortSignal; deadline?: AbortSignal; revoked?: AbortSignal; cpuLimit?: AbortSignal },
   ) => Promise<{ success: boolean; error?: string; result?: unknown }>;
   /** 当前 turn 的显式工具作用域 */
   readonly toolScope?: WorkbenchToolScope;

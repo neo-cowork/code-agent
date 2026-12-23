@@ -291,3 +291,28 @@ describe('parkMissingRuntime: the Bash module asks whether this run can wait', (
     expect(() => parkMissingRuntime({ ok: false, code: 'ENV_SECRET_UNRESOLVED' }, { runId: 'no-such-run', currentToolCallId: 'c1' })).not.toThrow();
   });
 });
+
+describe('headless Office typography', () => {
+  it('uses the available macOS font config only for Office and respects caller overrides', async () => {
+    vi.stubEnv('CODE_AGENT_LIBREOFFICE_MANAGED_ONLY', undefined);
+    fs.writeFileSync(path.join(dataDir, 'soffice'), '#!/bin/sh\n', { mode: 0o755 });
+    const { MAC_FONT_CONFIGS } = await import('../../../../../src/shared/constants/presentationPreview');
+    const exists = fs.existsSync;
+    const spy = vi.spyOn(fs, 'existsSync').mockImplementation(file =>
+      MAC_FONT_CONFIGS.some(item => item === file) ? file === MAC_FONT_CONFIGS[1] : exists(file));
+    try {
+      vi.stubEnv('FONTCONFIG_FILE', undefined);
+      expect(run('soffice --headless --convert-to pdf deck.pptx', dataDir)).toMatchObject({
+        ok: true, env: { FONTCONFIG_FILE: MAC_FONT_CONFIGS[1] },
+      });
+      const other = run('echo hello');
+      expect(other.ok).toBe(true);
+      if (other.ok) expect(other.env.FONTCONFIG_FILE).toBeUndefined();
+      const custom = path.join(dataDir, 'fonts.conf');
+      vi.stubEnv('FONTCONFIG_FILE', custom);
+      expect(run('soffice --headless deck.pptx', dataDir)).toMatchObject({ ok: true, env: { FONTCONFIG_FILE: custom } });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

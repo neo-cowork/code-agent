@@ -16,6 +16,7 @@
 // 审批通过后本工具立刻返回 runId；脚本 return / 失败原因经后台完成通知送达，不阻塞主回合。
 // ============================================================================
 
+import { workflowToolSignal } from '../../nestedToolCall';
 import * as nodeCrypto from 'node:crypto';
 import { SCRIPT_RUNTIME } from '../../../../shared/constants';
 import type {
@@ -106,7 +107,7 @@ function buildPtcChannel(ctx: ToolContext): Pick<ScriptRunHostDeps, 'executeTool
     executeTool: async ({ name, args, signal }) => {
       if (signal.aborted) return { ok: false, error: 'run aborted' };
       try {
-        const result = await executeTool(name, args);
+        const result = await workflowToolSignal.run(signal, () => executeTool(name, args));
         return result.success
           ? { ok: true, value: result.result }
           // 这条文案的读者是模型（child 侧包成 ToolCallError.message），走英文稳定串

@@ -8,7 +8,24 @@ import {
 import { AGENT_TIMEOUTS } from '../../shared/constants';
 import type { SubagentResult } from './subagentExecutorTypes';
 
+type CheckStep =
+  | { kind: 'author'; source: string }
+  | { kind: 'review'; source: string; authorId: string }
+  | { kind: 'lead' };
+
+interface CheckReceipt {
+  authorId: string;
+  reviewerId: string;
+  artifact: string;
+  revision: string;
+  source: string;
+  passed: boolean;
+  evidence: string;
+}
+
 export interface AgentTask {
+  check?: CheckStep;
+  previous?: AgentTaskResult;
   id: string;
   role: string;
   /** 该成员实际跑的引擎。缺省按角色注册表，再缺省 native。 */
@@ -28,6 +45,7 @@ export interface AgentTask {
 }
 
 export interface AgentTaskResult extends SubagentResult {
+  receipt?: CheckReceipt;
   taskId: string;
   role: string;
   startTime: number;

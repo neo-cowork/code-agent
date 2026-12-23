@@ -24,6 +24,7 @@ import { getConfigService } from '../../../services';
 import {
   getModelDisplayLabel,
   MODEL_API_ENDPOINTS,
+  NETWORK_TOOL_TIMEOUTS,
   ZHIPU_VISION_MAX_TOKENS,
   ZHIPU_VISION_MODEL,
   VISION_DEFAULT_MODELS,
@@ -48,7 +49,7 @@ const CONFIG = {
   ZHIPU_MODEL: ZHIPU_VISION_MODEL,
   ZHIPU_MAX_TOKENS: ZHIPU_VISION_MAX_TOKENS,
   MAX_PARALLEL: 10,
-  TIMEOUT_MS: 30000,
+  TIMEOUT_MS: NETWORK_TOOL_TIMEOUTS.IMAGE_ANALYZE,
   SUPPORTED_FORMATS: ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp'],
   MAX_IMAGE_SIZE_MB: 20,
 };
@@ -62,10 +63,12 @@ const MIME_TYPES: Record<string, string> = {
   '.bmp': 'image/bmp',
 };
 
-/** 一次工具调用内共享：换候选的提示，以及哪几家额度已经用完。 */
+/** 一次工具调用内共享：换候选的提示，以及哪几家额度耗尽或端点连续拒访问。 */
 interface VisionCall {
   notify: (message: string) => void;
   quotaExhausted: Map<string, VisionPreflightAttempt>;
+  authBlocked: Map<string, VisionPreflightAttempt>;
+  providerAuthErrors: Map<string, number>;
 }
 
 interface ImageAnalyzeParams {
@@ -205,6 +208,11 @@ async function analyzeViaConfiguredVisionModels(
       if (!failed.includes(exhausted)) failed.push(exhausted);
       continue;
     }
+    const authBlocked = call.authBlocked.get(cfg.provider);
+    if (authBlocked) {
+      if (!failed.includes(authBlocked)) failed.push(authBlocked);
+      continue;
+    }
     try {
       const messages: ModelMessage[] = [
         {
@@ -221,6 +229,10 @@ async function analyzeViaConfiguredVisionModels(
         { ...cfg, adaptive: false, maxTokens: Math.min(cfg.maxTokens || 1024, 2048) },
         undefined,
         outerSignal,
+        {
+          disableProviderTransientRetry: true,
+          requestTimeoutMs: CONFIG.TIMEOUT_MS,
+        },
       );
       const content = (resp.content || '').trim();
       if (content) {
@@ -235,6 +247,13 @@ async function analyzeViaConfiguredVisionModels(
       const attempt = classifyAndLogVisionPreflightFailure(cfg.provider, cfg.model, error);
       failed.push(attempt);
       if (attempt.category === 'quota') call.quotaExhausted.set(cfg.provider, attempt);
+      if (attempt.category === 'auth') {
+        const count = (call.providerAuthErrors.get(cfg.provider) ?? 0) + 1;
+        call.providerAuthErrors.set(cfg.provider, count);
+        if (count >= 2 || /\b401\b|invalid[_ ]api[_ ]key|unauthorized/i.test(attempt.detail)) {
+          call.authBlocked.set(cfg.provider, attempt);
+        }
+      }
       logger.warn(`[image_analyze] 视觉模型 ${cfg.provider}/${cfg.model} 失败，尝试下一个`, {
         error: error instanceof Error ? error.message : String(error),
       });
@@ -430,6 +449,8 @@ export async function executeImageAnalyze(
   const notified = new Set<string>();
   const call: VisionCall = {
     quotaExhausted: new Map(),
+    authBlocked: new Map(),
+    providerAuthErrors: new Map(),
     notify: (message) => {
       if (notified.has(message)) return;
       notified.add(message);
@@ -556,6 +577,19 @@ export async function executeImageAnalyze(
 
       const matched = results.filter((r) => r.success && r.matched);
       const failed = results.filter((r) => !r.success);
+      if (ctx.abortSignal.aborted) return { ok: false, error: 'aborted', code: 'ABORTED' };
+      // No completed checks means there is no evidence for a zero-match result.
+      if (failed.length === imagePaths.length) {
+        return {
+          ok: false,
+          error: 'IMAGE_ANALYSIS_BATCH_FAILED',
+          meta: {
+            total: imagePaths.length,
+            failed: failed.length,
+            ...(failed[0]?.error ? { sampleError: failed[0].error } : {}),
+          },
+        };
+      }
 
       let output = `✅ 筛选完成：找到 ${matched.length} 张匹配的图片\n\n`;
       if (matched.length > 0) {

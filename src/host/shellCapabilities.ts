@@ -95,6 +95,8 @@ const NATIVE_TAURI_COMMANDS = [
   'renderer_ready',
   'start_halo_countdown',
   'end_halo_countdown',
+  'start_screen_annotation',
+  'end_screen_annotation',
   'set_shell_language',
   'shutdown_web_server_for_update',
   'warm_compile_cache_after_install',
@@ -243,6 +245,7 @@ const CAPABILITY_DOMAIN_ACTIONS = {
   [IPC_DOMAINS.STATUS]: StatusSchemas.ACTIONS,
   [IPC_DOMAINS.SURFACE_EXECUTION]: [
     'cancelCuaGrace',
+    'settleScreenAnnotation',
     'control',
     'deletePersistedTerminalFrames',
     'getFrame',
