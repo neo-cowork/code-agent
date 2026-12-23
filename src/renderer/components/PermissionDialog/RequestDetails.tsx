@@ -296,7 +296,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       )}
 
       {/* URL */}
-      {details.url && <DetailItem label="URL" value={details.url} isUrl />}
+      {details.url && !details.connectorWriteTarget && <DetailItem label="URL" value={details.url} isUrl />}
 
       {/* 连接器令牌写：方法 + 路径 + 请求内容摘要 + 隐私边界（与 rawArgs 分支同款披露） */}
       {request.boundary?.id === 'connector.external_write' && (
@@ -378,7 +378,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
                   : row.value}
               />
             ))}
-          {details.connectorAccess && details.preview.type === 'generic' && catalogConnectorParamRows(details.preview.diff, language).map((row, index) => (
+          {details.connectorAccess && !details.connectorWriteTarget && details.preview.type === 'generic' && catalogConnectorParamRows(details.preview.diff, language).map((row, index) => (
             <DetailItem key={`${index}-${row.label ?? ''}`} label={row.label ?? ''} value={row.value} />
           ))}
           {details.preview.diff && kind !== 'web_open' && kind !== 'web_action'

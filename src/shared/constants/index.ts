@@ -61,6 +61,7 @@ export * from './cronAgentTypes';
 export * from './serviceTier';
 export * from './pendingApproval';
 export * from './approvalUserRequest';
+export * from './connectorWriteTarget';
 export * from './cloudRun';
 export * from './chatUploads';
 export * from './cuaSensitiveStep';

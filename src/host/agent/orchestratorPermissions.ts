@@ -639,7 +639,7 @@ export class OrchestratorPermissionIsland {
       // Full Access 仍弹卡的取证（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：
       // 一行日志点破「谁在问」——问了什么（脱敏命令摘要）、哪条规则（decisionTrace 的
       // <layer>:<rule>，截 8 条）、哪个 skill 边界、哪个执行器来源（desktop/subagent/...）。
-      commandSummary: buildParkedArgsPreview(fullRequest) ?? null,
+      commandSummary: details.connectorWriteTarget ? null : buildParkedArgsPreview(fullRequest) ?? null,
       decisionRuleIds: decisionRuleIdsFromTrace(fullRequest.decisionTrace),
       skillBoundary: origin?.skillBoundary ?? null,
       ledgerOrigin: origin?.ledgerOrigin ?? null,
