@@ -90,13 +90,13 @@ describe('层1 终态用词：空闲回收 vs 用户停止', () => {
     const text = await renderTerminal({ terminal: 'cancelled', cancelReason: 'idle_reaped' });
     expect(text).toContain(zh.outcomeWords['failed-idle-reaped'].badge.label);
     expect(text).toContain(zh.outcomeWords['failed-idle-reaped'].badge.reason);
-    expect(text).not.toContain('你停止了这次执行');
+    expect(text).not.toContain(zh.outcomeWords['cancelled-by-user'].badge.reason);
   });
 
   it('user-stopped turn still shows the cancelled-by-user badge', async () => {
     const text = await renderTerminal({ terminal: 'cancelled' });
     expect(text).toContain(zh.outcomeWords['cancelled-by-user'].badge.label);
-    expect(text).toContain('你停止了这次执行');
+    expect(text).toContain(zh.outcomeWords['cancelled-by-user'].badge.reason);
     expect(text).not.toContain('长时间没有进展');
   });
 });

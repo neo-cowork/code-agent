@@ -100,7 +100,7 @@ describe('background stop marker projection', () => {
       expect(nodes).toEqual([expect.objectContaining({ content: '', metadata: expect.objectContaining({ streamInterruptionReason: 'user' }) })]);
       assertNoBracket(nodes);
     }
-    expect(labels('user')).toEqual(['你停止了这次执行', 'You stopped this run']);
+    expect(labels('user')).toEqual(['任务已停止', 'Task stopped']);
     expect(projectCompanionEvent('message', marker)).toBeNull();
     expect(projectCompanionEvent('message_snapshot', { content: marker.content })).toBeNull();
     expect(projectCompanionEvent('message_delta', { role: 'assistant', path: 'content', op: 'append', text: marker.content })).toBeNull();

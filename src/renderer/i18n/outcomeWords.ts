@@ -141,11 +141,11 @@ export const outcomeWordsZh: OutcomeWordsBundle = {
       assistant: { ...BROWSER_TAKEOVER_TASK_COPY.zh, label: `{name} · ${BROWSER_TAKEOVER_TASK_COPY.zh.label}` },
     },
     'cancelled-by-user': {
-      timeline: { label: '已取消', reason: '你停止了这次执行' },
-      badge: { label: '已取消', reason: '你停止了这次执行' },
-      detail: { label: '任务已取消', reason: '你停止了这次执行' },
-      notification: { label: '任务已取消', reason: '你停止了这次执行' },
-      assistant: { label: '{name} · 已取消', reason: '你停止了这次执行' },
+      timeline: { label: '已取消', reason: '任务已停止' },
+      badge: { label: '已取消', reason: '任务已停止' },
+      detail: { label: '任务已取消', reason: '任务已停止' },
+      notification: { label: '任务已取消', reason: '任务已停止' },
+      assistant: { label: '{name} · 已取消', reason: '任务已停止' },
     },
     'approval-withdrawn': {
       timeline: { label: '已取消', reason: getBackgroundApprovalWithdrawalText('zh') },
@@ -322,11 +322,11 @@ export const outcomeWordsEn: OutcomeWordsBundle = {
       assistant: { ...BROWSER_TAKEOVER_TASK_COPY.en, label: `{name} · ${BROWSER_TAKEOVER_TASK_COPY.en.label}` },
     },
     'cancelled-by-user': {
-      timeline: { label: 'Cancelled', reason: 'You stopped this run' },
-      badge: { label: 'Cancelled', reason: 'You stopped this run' },
-      detail: { label: 'Task cancelled', reason: 'You stopped this run' },
-      notification: { label: 'Task cancelled', reason: 'You stopped this run' },
-      assistant: { label: '{name} · was cancelled', reason: 'You stopped this run' },
+      timeline: { label: 'Cancelled', reason: 'Task stopped' },
+      badge: { label: 'Cancelled', reason: 'Task stopped' },
+      detail: { label: 'Task cancelled', reason: 'Task stopped' },
+      notification: { label: 'Task cancelled', reason: 'Task stopped' },
+      assistant: { label: '{name} · was cancelled', reason: 'Task stopped' },
     },
     'approval-withdrawn': {
       timeline: { label: 'Cancelled', reason: getBackgroundApprovalWithdrawalText('en') },

@@ -99,8 +99,8 @@ export const MemorySourceChip: React.FC<{ summary: TurnQualitySummary }> = ({ su
       <Button
         variant="ghost"
         size="sm"
-        className="!px-1.5 !py-0.5 text-[10px] text-zinc-500"
-        leftIcon={<Brain className="h-3 w-3" />}
+        className="!px-1.5 !py-0.5 text-xs leading-5 text-zinc-500"
+        leftIcon={<Brain className="h-3.5 w-3.5" />}
         aria-expanded={open}
         title={t.memorySource.toggleTitle}
         onClick={() => setOpen((value) => !value)}
@@ -108,7 +108,7 @@ export const MemorySourceChip: React.FC<{ summary: TurnQualitySummary }> = ({ su
         {label}
       </Button>
       {open && (
-        <div className="min-w-0 max-w-full shrink-0 rounded-md border border-border-muted bg-surface-subtle px-2 py-1.5 text-[11px] text-zinc-400">
+        <div className="min-w-0 max-w-full shrink-0 rounded-md border border-border-muted bg-surface-subtle px-2 py-1.5 text-xs leading-5 text-zinc-400">
           {items.length > 0 && (
             <ul className="mb-1 space-y-1" data-testid="memory-source-rows">
               {items.map((item) => {
@@ -127,7 +127,7 @@ export const MemorySourceChip: React.FC<{ summary: TurnQualitySummary }> = ({ su
                         <Button
                           variant="ghost"
                           size="sm"
-                          className="px-1! py-0! text-[10px] text-zinc-400"
+                          className="px-1! py-0! text-xs leading-5 text-zinc-400"
                           title={t.memorySource.undoTitle}
                           onClick={() => undoFlag(item.entryId, flag)}
                         >
@@ -139,7 +139,7 @@ export const MemorySourceChip: React.FC<{ summary: TurnQualitySummary }> = ({ su
                         <Button
                           variant="ghost"
                           size="sm"
-                          className="px-1! py-0! text-[10px] text-zinc-500"
+                          className="px-1! py-0! text-xs leading-5 text-zinc-500"
                           title={t.memorySource.markWrongTitle}
                           onClick={() => markFlag(item.entryId, 'wrong')}
                         >
@@ -148,7 +148,7 @@ export const MemorySourceChip: React.FC<{ summary: TurnQualitySummary }> = ({ su
                         <Button
                           variant="ghost"
                           size="sm"
-                          className="px-1! py-0! text-[10px] text-zinc-500"
+                          className="px-1! py-0! text-xs leading-5 text-zinc-500"
                           title={t.memorySource.markOutdatedTitle}
                           onClick={() => markFlag(item.entryId, 'outdated')}
                         >
@@ -156,7 +156,7 @@ export const MemorySourceChip: React.FC<{ summary: TurnQualitySummary }> = ({ su
                         </Button>
                         {flagErrors[item.entryId] && (
                           <span
-                            className="text-[10px] text-zinc-400"
+                            className="text-xs leading-5 text-zinc-400"
                             data-testid={`memory-source-flag-failed-${item.entryId}`}
                           >
                             {t.memorySource.markFailed}

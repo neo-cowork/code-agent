@@ -11,8 +11,8 @@ import { resolveUnattendedRunIdentity } from '@shared/unattendedRunIdentity';
 // 停止全部 / token / 成员 pill 都留在原专家内容面板。
 // ============================================================================
 
-import React, { useMemo } from 'react';
-import { Bot } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Bot, X } from 'lucide-react';
 import { useAppStore } from '../../../stores/appStore';
 import { useComposerStore } from '../../../stores/composerStore';
 import { useTeamRecipeStore } from '../../../stores/teamRecipeStore';
@@ -288,15 +288,27 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
   });
 
 
+  const [dismissedSignature, setDismissedSignature] = useState<string | null>(null);
+
   const standby = rows.length > 0 && rows.every((row) => row.status === 'standby');
   const working = rows.filter((row) => row.status === 'working');
   const waiting = rows.filter((row) => row.status === 'waiting');
   const failed = rows.filter((row) => row.status === 'failed');
   const cancelled = rows.filter((row) => row.status === 'cancelled');
+  const allCancelled = rows.length > 0
+    && cancelled.length === rows.length
+    && working.length === 0
+    && waiting.length === 0
+    && failed.length === 0
+    && !launch;
+  const cancelledSignature = allCancelled
+    ? rows.map((row) => `${row.key}:${row.status}`).join(',')
+    : null;
   const mergeState = standby ? null : deriveAgentMergeState(rows, conflicts);
 
   if (rows.length === 0 && !launch) return null;
   if (hasCronRunStatusLine && working.length === 0 && waiting.length === 0) return null;
+  if (allCancelled && cancelledSignature && dismissedSignature === cancelledSignature) return null;
 
   // 「N 个代理工作中 · 名字」。名字说明谁在干活；工具步人话不进折叠条。
   const firstWorking = working[0];
@@ -354,13 +366,13 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
           ? text.mergeState.chipWaiting
           : null;
 
-  return (
+  const chipButton = (
     <button /* ds-allow:button: 折叠 chip 是整行摘要入口（头像叠+两行信息），Button primitive 无此形态 */
       type="button"
       data-testid="session-member-bar-collapsed"
       onClick={openSessionAgentsPanel}
       title={failureTitle ?? visibleSummary}
-      className="mb-1.5 flex w-full items-center gap-1.5 px-2 text-left text-[11px] text-zinc-500 hover:text-zinc-300"
+      className={`${allCancelled ? 'flex min-w-0 flex-1 items-center gap-1.5 px-2 text-left text-xs leading-5 text-zinc-500 opacity-75 transition-opacity hover:opacity-100 hover:text-zinc-300' : 'mb-1.5 flex w-full items-center gap-1.5 px-2 text-left text-[11px] text-zinc-500 hover:text-zinc-300'}`}
     >
       <span className="flex -space-x-1.5">
         {rows.slice(0, 4).map((row) => <ChipAvatar key={row.key} row={row} />)}
@@ -377,5 +389,22 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
       )}
       <span aria-hidden>›</span>
     </button>
+  );
+
+  if (!allCancelled) return chipButton;
+
+  return (
+    <div className="mb-1.5 flex w-full items-center gap-1">
+      {chipButton}
+      <button /* ds-allow:button: 取消态折叠条右侧的紧凑关闭图标按钮，Button primitive 无此尺寸 */
+        type="button"
+        data-testid="session-member-bar-dismiss"
+        aria-label={text.panel.closeAria}
+        onClick={() => setDismissedSignature(cancelledSignature)}
+        className="shrink-0 rounded p-0.5 text-zinc-600 transition-colors hover:bg-zinc-800 hover:text-zinc-300"
+      >
+        <X className="h-3 w-3" aria-hidden />
+      </button>
+    </div>
   );
 };
