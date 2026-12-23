@@ -12,6 +12,7 @@ import type { FileChange } from '../../../utils/turnDiffSummary';
 import { FileArtifactCard } from './MessageBubble/FileArtifactCard';
 import { WorkbenchPill } from '../../workbench/WorkbenchPrimitives';
 import { isReadOnlyArtifactOwnershipItem } from '../../../utils/artifactOwnership';
+import { classifyDeliverableItems } from '../../../utils/deliverableClassification';
 import { kindForTurnArtifact } from '../../../utils/deliverables';
 import { iconForKind } from './MessageBubble/DeliverableCardList';
 import { ReceiptRows } from '../../ReceiptRows';
@@ -25,8 +26,11 @@ export const TurnTimelineNodeRenderer: React.FC<{
   node: TraceNode;
   sessionId?: string;
   isStreaming?: boolean;
+  turnFailed?: boolean;
   fileChangesByPath?: ReadonlyMap<string, FileChange>;
-}> = ({ node, sessionId, isStreaming, fileChangesByPath }) => {
+  workingDirectory?: string | null;
+  userPrompt?: string;
+}> = ({ node, sessionId, isStreaming, turnFailed, fileChangesByPath, workingDirectory, userPrompt }) => {
   if (!node.turnTimeline) return null;
 
   switch (node.turnTimeline.kind) {
@@ -63,7 +67,10 @@ export const TurnTimelineNodeRenderer: React.FC<{
           timeline={node.turnTimeline}
           sessionId={sessionId}
           isStreaming={isStreaming}
+          turnFailed={turnFailed}
           fileChangesByPath={fileChangesByPath}
+          workingDirectory={workingDirectory}
+          userPrompt={userPrompt}
         />
       );
     default:
@@ -265,11 +272,16 @@ const ArtifactOwnershipNode: React.FC<{
   timeline: TurnTimelinePayload;
   sessionId?: string;
   isStreaming?: boolean;
+  turnFailed?: boolean;
   fileChangesByPath?: ReadonlyMap<string, FileChange>;
-}> = ({ timeline, sessionId, isStreaming, fileChangesByPath }) => {
+  workingDirectory?: string | null;
+  userPrompt?: string;
+}> = ({ timeline, sessionId, isStreaming, turnFailed, fileChangesByPath, workingDirectory, userPrompt }) => {
   const { t } = useI18n();
   // Sources（溯源来源）默认折叠：保留可信/溯源能力但不扰民（产品决策，林晨 2026-06-29）。
   const [sourcesOpen, setSourcesOpen] = useState(false);
+  // 过程与参考文件（提纲/源笔记副本/转换 PDF/脚本/过程帧）默认折叠（NEO-062 / NEO-078 / NEO-088）。
+  const [supportingOpen, setSupportingOpen] = useState(false);
   // 写回外部世界不可逆，「已执行」默认展开，与只读来源分开处理。
   const [receiptsOpen, setReceiptsOpen] = useState(true);
   const items = (timeline.artifactOwnership || [])
@@ -282,9 +294,18 @@ const ArtifactOwnershipNode: React.FC<{
   const materialItems = items.filter((i) => i.role === 'material');
   const receiptItems = items.filter((i) => i.role === 'receipt');
   const outputItems = items.filter((i) => i.role === 'deliverable');
-  const fileItems = outputItems.filter((i) => i.kind === 'file');
+  const rawFileItems = outputItems.filter((i) => i.kind === 'file');
+  const { primary: primaryFileItems, supporting: supportingFileItems } = classifyDeliverableItems(
+    rawFileItems,
+    { turnFailed, workingDirectory, userPrompt },
+  );
   const nonFileOutputItems = outputItems.filter((i) => i.kind !== 'file'); // artifact / note
   const hasMaterials = materialItems.length > 0;
+  const hasSupporting = supportingFileItems.length > 0;
+  const hasPrimaryOutputs = primaryFileItems.length > 0 || nonFileOutputItems.length > 0;
+  // NEO-090：失败终态绝不展示绿色成功交付区，改为中性提示并禁用直接发布按钮。
+  const isFailedTone = Boolean(turnFailed) || timeline.tone === 'error' || timeline.tone === 'warning';
+  const effectiveTone: TurnTimelineTone = turnFailed ? 'neutral' : timeline.tone;
 
   const turnId = timeline.id.endsWith('-artifact-ownership')
     ? timeline.id.slice(0, -'-artifact-ownership'.length)
@@ -293,28 +314,81 @@ const ArtifactOwnershipNode: React.FC<{
     ? { sessionId, turnId }
     : undefined;
 
-  // 纯文件、且无来源：保持原来的一行入口（无标题/无强调边框）。
-  if (outputItems.length > 0 && nonFileOutputItems.length === 0 && !hasMaterials && receiptItems.length === 0) {
-    return <FileArtifactCard items={fileItems} mediaContext={mediaContext} fileChangesByPath={fileChangesByPath} />;
+  // 纯正式文件、无过程文件/来源/回执且非失败轮：保持原来的一行入口（无标题/无强调边框）。
+  if (
+    !turnFailed
+    && primaryFileItems.length > 0
+    && !hasSupporting
+    && nonFileOutputItems.length === 0
+    && !hasMaterials
+    && receiptItems.length === 0
+  ) {
+    return <FileArtifactCard items={primaryFileItems} mediaContext={mediaContext} fileChangesByPath={fileChangesByPath} />;
   }
 
-  const outputsCard = outputItems.length > 0 ? (
-    <div className={`rounded-lg border px-3 py-2 ${getTimelineContainerClass(timeline.tone)}`}>
+  const outputsCard = hasPrimaryOutputs ? (
+    <div
+      data-testid={turnFailed ? 'turn-partial-outputs-card' : 'turn-outputs-card'}
+      className={`rounded-lg border px-3 py-2 ${getTimelineContainerClass(effectiveTone)}`}
+    >
       <div className="mb-1.5 flex items-center gap-2 text-[11px] text-zinc-400">
-        <FileText className="h-3.5 w-3.5 text-badge-success" />
-        <span>{t.turnSections.outputs}</span>
+        {turnFailed ? (
+          <AlertTriangle className="h-3.5 w-3.5 text-badge-warning" />
+        ) : (
+          <FileText className={`h-3.5 w-3.5 ${isFailedTone ? 'text-zinc-400' : 'text-badge-success'}`} />
+        )}
+        <span>{turnFailed ? t.turnSections.partialOutputs : t.turnSections.outputs}</span>
       </div>
-      {fileItems.length > 0 && (
-        <FileArtifactCard items={fileItems} mediaContext={mediaContext} fileChangesByPath={fileChangesByPath} />
+      {turnFailed && primaryFileItems.length > 0 && (
+        <p className="mb-1.5 text-[11px] leading-4 text-zinc-400" data-testid="turn-partial-outputs-hint">
+          {t.turnSections.partialOutputsHint}
+        </p>
+      )}
+      {primaryFileItems.length > 0 && (
+        <FileArtifactCard
+          items={primaryFileItems}
+          mediaContext={mediaContext}
+          fileChangesByPath={fileChangesByPath}
+          allowPublish={!turnFailed}
+        />
       )}
       {nonFileOutputItems.length > 0 && (
-        <ArtifactItemPills items={nonFileOutputItems} className={fileItems.length > 0 ? 'mt-1.5' : ''} />
+        <ArtifactItemPills items={nonFileOutputItems} className={primaryFileItems.length > 0 ? 'mt-1.5' : ''} />
+      )}
+    </div>
+  ) : null;
+
+  const supportingBlock = hasSupporting ? (
+    <div
+      data-testid="turn-supporting-files-block"
+      className={`rounded-lg border border-border-muted bg-surface-subtle px-3 py-2 ${outputsCard ? 'mt-1.5' : ''}`}
+    >
+      <button /* ds-allow:button: 与同级「来源」折叠头同款，走 Button primitive 会带出不一致的内边距与变体样式 */
+        type="button"
+        aria-expanded={supportingOpen}
+        onClick={() => setSupportingOpen((v) => !v)}
+        className="flex w-full items-center gap-2 text-[11px] text-zinc-400 hover:text-zinc-300 transition-colors"
+      >
+        {supportingOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+        <FileText className="h-3.5 w-3.5 text-zinc-400" />
+        <span>{t.turnSections.supportingFiles}</span>
+        <span className="text-zinc-500">({supportingFileItems.length})</span>
+      </button>
+      {supportingOpen && (
+        <div className="mt-1.5">
+          <FileArtifactCard
+            items={supportingFileItems}
+            mediaContext={mediaContext}
+            fileChangesByPath={fileChangesByPath}
+            allowPublish={false}
+          />
+        </div>
       )}
     </div>
   ) : null;
 
   const sourcesBlock = hasMaterials ? (
-    <div className={`rounded-lg border px-3 py-2 border-border-muted bg-surface-subtle ${outputsCard ? 'mt-1.5' : ''}`}>
+    <div className={`rounded-lg border px-3 py-2 border-border-muted bg-surface-subtle ${outputsCard || supportingBlock ? 'mt-1.5' : ''}`}>
       <button
         type="button"
         onClick={() => setSourcesOpen((v) => !v)}
@@ -331,7 +405,7 @@ const ArtifactOwnershipNode: React.FC<{
 
   const receiptsBlock = receiptItems.length > 0 && !isStreaming ? (
     <div className={`rounded-lg border border-badge-success/30 bg-emerald-500/[0.035] px-3 py-2 ${
-      outputsCard || sourcesBlock ? 'mt-1.5' : ''
+      outputsCard || supportingBlock || sourcesBlock ? 'mt-1.5' : ''
     }`}>
       <button /* ds-allow:button: 与同级「来源」折叠头同款，走 Button primitive 会带出不一致的内边距与变体样式 */
         type="button"
@@ -364,6 +438,7 @@ const ArtifactOwnershipNode: React.FC<{
   return (
     <>
       {outputsCard}
+      {supportingBlock}
       {sourcesBlock}
       {receiptsBlock}
     </>

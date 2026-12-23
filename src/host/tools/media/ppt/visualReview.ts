@@ -23,6 +23,7 @@ import {
 } from '../officeRaster';
 import { getToolScreenshotsRoot } from '../../utils/toolScreenshotDir';
 import { TOOL_SCREENSHOTS } from '../../../../shared/constants';
+import { inspectPptxQuality } from './ooxmlInspector';
 
 export { isLibreOfficeAvailable, collectPageImages, resolvePdftoppm };
 
@@ -225,6 +226,34 @@ export async function reviewPresentation(
       if (i > 0) await new Promise(r => setTimeout(r, 2000));
       const result = await reviewSlide(screenshots[i], i, modelCallback, vlmCallback);
       results.push(result);
+    }
+
+    // Merge deterministic OOXML structural/geometric/contrast/chart checks so
+    // issues missed by VLM (e.g. NEO-069 duplicate <p:bg>, NEO-085 decorative overlap)
+    // still surface in ReviewResult and trigger revision.
+    try {
+      const ooxmlIssues = await inspectPptxQuality(pptxPath);
+      for (const oi of ooxmlIssues) {
+        const idx = Math.max(0, Math.min(results.length - 1, oi.page - 1));
+        const target = results[idx];
+        if (!target) continue;
+        const mappedType: ReviewDimensionType = oi.kind === 'low_contrast'
+          ? 'color_contrast'
+          : oi.kind === 'overlap' || oi.kind === 'template_residue'
+            ? 'layout_precision'
+            : 'text_readability';
+        target.issues.push({
+          type: mappedType,
+          description: oi.description,
+          severity: oi.severity,
+          weight: REVIEW_DIMENSION_WEIGHTS[mappedType],
+        });
+        if (oi.severity === 'high' && target.score > 2) {
+          target.score = 2;
+        }
+      }
+    } catch {
+      // Non-fatal if fixture is synthetic and not a full OOXML package.
     }
 
     return results;

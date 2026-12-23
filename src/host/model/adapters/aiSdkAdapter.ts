@@ -53,6 +53,8 @@ import {
   INFERENCE_TIMEOUTS,
 } from '../../../shared/constants';
 import { resolveModelCapabilities } from '../modelCapabilityMatrix';
+import { resolveAiSdkArtifactInferenceOptions } from '../modelRouterInferenceOptions';
+import { shouldRetryArtifactNonStreaming } from '../modelRouterPolicy';
 import { resolveProviderBaseUrl, resolveProviderApiKey } from '../providers/providerResolution';
 import { describeBadSuccessBody, isRetryableBadSuccessBody, toBadSuccessBodyUserError, BAD_SUCCESS_BODY_MAX_RETRIES } from '../providers/badSuccessBody';
 import {
@@ -101,8 +103,10 @@ import {
   buildStreamResponse,
   consumeCompactionTextDelta,
   createAccumulator,
+  emitNonStreamingFallbackResult,
   finalToolInput,
   finishStreamTextBlock,
+  isStreamOutputActivityPart,
   mergeAttemptUsage,
   registerToolCall,
   safeParse,
@@ -631,15 +635,16 @@ async function runInferenceViaAiSdk(
   signal?: AbortSignal,
   options?: InferenceOptions,
 ): Promise<ModelResponse> {
-  const requestConfig: ModelConfig = options?.reasoningEffort
-    ? { ...config, reasoningEffort: options.reasoningEffort } as ModelConfig
+  const effectiveOptions = resolveAiSdkArtifactInferenceOptions(messages, onStream, options, config);
+  const requestConfig: ModelConfig = effectiveOptions?.reasoningEffort
+    ? { ...config, reasoningEffort: effectiveOptions.reasoningEffort } as ModelConfig
     : config;
   const req = resolveProviderRequest(requestConfig);
   const replayMessages = sanitizeModelReplayForModelInfo(
     messages,
     resolveModelInfo(config.provider, config.model),
   );
-  const streaming = typeof onStream === 'function' && options?.forceNonStreaming !== true;
+  const streaming = typeof onStream === 'function' && effectiveOptions?.forceNonStreaming !== true;
   options?.onToolDispatch?.(config.provider, config.model, req.supportsTool, replayMessages);
   const effectiveToolsPresent = tools.length > 0 && req.supportsTool;
   assertNativeRequestCapabilities(
@@ -648,7 +653,7 @@ async function runInferenceViaAiSdk(
     requestConfig,
     streaming,
     signal,
-    options,
+    effectiveOptions,
   );
   // Keep the adapter capability assertion as a postcondition of replay projection.
   if (
@@ -659,7 +664,7 @@ async function runInferenceViaAiSdk(
       requestConfig,
       streaming,
       signal,
-      options,
+      effectiveOptions,
     ).includes('image_input')
   ) {
     throw new ProviderRuntimeCapabilityError(
@@ -669,7 +674,7 @@ async function runInferenceViaAiSdk(
       'unsupported',
     );
   }
-  const model = resolveModel(requestConfig, req, options);
+  const model = resolveModel(requestConfig, req, effectiveOptions);
   let aiTools: ToolSet | undefined;
   let aiPrompt: AiSdkPromptShape;
   try {
@@ -677,7 +682,7 @@ async function runInferenceViaAiSdk(
     aiTools = tools.length > 0 && req.supportsTool ? buildTools(tools) : undefined;
     const aiMessages = toAiMessages(replayMessages, requestConfig);
     aiPrompt = buildAiSdkPrompt(
-      options?.cacheRetention === 'none'
+      effectiveOptions?.cacheRetention === 'none'
         ? aiMessages
         : applyAnthropicCacheBreakpoints(aiMessages, requestConfig.provider),
       resolveModelCapabilities(requestConfig.provider, requestConfig.model).requestCompat?.describeThinkTags,
@@ -689,9 +694,9 @@ async function runInferenceViaAiSdk(
   }
 
   if (streaming) {
-    return streamViaAiSdk({ model, aiPrompt, aiTools, config: requestConfig, req, onStream, signal, options, messages: replayMessages });
+    return streamViaAiSdk({ model, aiPrompt, aiTools, config: requestConfig, req, onStream, signal, options: effectiveOptions, messages: replayMessages });
   }
-  return generateViaAiSdk({ model, aiPrompt, aiTools, config: requestConfig, signal, options, messages: replayMessages });
+  return generateViaAiSdk({ model, aiPrompt, aiTools, config: requestConfig, signal, options: effectiveOptions, messages: replayMessages });
 }
 
 // ── 非流式：generateText（服务子代理 + 主 loop 的 artifact 非流式重试）。行为与迁移 P0 一致 ──
@@ -837,27 +842,6 @@ async function generateViaAiSdk(params: {
 
 // ── 流式：streamText 消费 stream，事件→StreamChunk（对齐 sseStream openAISSEStream），
 //    最终累积出与非流式同形状的 ModelResponse。服务主 agent loop 的逐字输出 ──
-function isStreamOutputActivityPart(part: TextStreamPart<ToolSet>): boolean {
-  switch (part.type) {
-    case 'text-delta':
-    case 'reasoning-delta':
-      return part.text.length > 0;
-    case 'tool-input-delta':
-      return part.delta.length > 0;
-    case 'tool-input-start':
-    case 'tool-input-end':
-    case 'tool-call':
-    case 'file':
-    case 'reasoning-file':
-    case 'source':
-    case 'finish-step':
-    case 'finish':
-      return true;
-    default:
-      return false;
-  }
-}
-
 async function streamViaAiSdk(params: {
   model: LanguageModel;
   aiPrompt: AiSdkPromptShape;
@@ -1052,7 +1036,13 @@ async function streamViaAiSdk(params: {
             const entry = acc.toolCalls.get(part.id);
             if (!entry) break;
             entry.argsText += part.delta;
+            acc.charCount += part.delta.length;
             onStream({ type: 'tool_call_delta', toolCall: { index: entry.index, argumentsDelta: part.delta } });
+            const now = Date.now();
+            if (now - lastEstimateAt > TOKEN_ESTIMATE_INTERVAL_MS) {
+              lastEstimateAt = now;
+              onStream({ type: 'token_estimate', inputTokens: 0, outputTokens: Math.ceil(acc.charCount / 4) });
+            }
             break;
           }
           case 'tool-call': {
@@ -1222,8 +1212,28 @@ async function streamViaAiSdk(params: {
         await abortableSleep(delay, signal);
         if (!signal?.aborted) continue;
       }
-      healthMonitor.recordFailure(config.provider, { cancelled: isCancellationError(err, signal), model: config.model, error: err });
       const finalErr = toBadSuccessBodyUserError(effectiveErr);
+      // 长内容/产物文件流式续接耗尽时兜底做一次非流式 generateText（对齐 legacy shouldRetryArtifactNonStreaming）。
+      if (shouldRetryArtifactNonStreaming(messages, finalErr, onStream, signal, options)) {
+        if (emittedOutput) await onStream({ type: 'stream_break', error: msg });
+        logger.warn(`[AiSdkAdapter] Artifact stream failed ("${msg}"); retrying once with non-streaming generateText`);
+        try {
+          const fallbackResponse = await generateViaAiSdk({
+            model, aiPrompt, aiTools, config, signal, messages,
+            options: {
+              ...options,
+              forceNonStreaming: true,
+              disableProviderTransientRetry: true,
+              requestTimeoutMs: options?.requestTimeoutMs ?? INFERENCE_TIMEOUTS.ARTIFACT_NON_STREAMING_FALLBACK_MS,
+            },
+          });
+          emitNonStreamingFallbackResult(fallbackResponse, onStream);
+          return options?.retryFingerprint?.observeSuccess(fallbackResponse) ?? fallbackResponse;
+        } catch (fallbackErr) {
+          logger.warn('[AiSdkAdapter] Artifact non-streaming fallback failed', aiSdkStreamError.logFields(fallbackErr));
+        }
+      }
+      healthMonitor.recordFailure(config.provider, { cancelled: isCancellationError(err, signal), model: config.model, error: err });
       if (!signal?.aborted) {
         onStream({ type: 'error', error: summarizeModelErrorForUser(finalErr instanceof Error ? finalErr.message : msg, undefined, getHostUiLocale(), getHostUiSurface()), ...(code ? { errorCode: code } : {}) });
       }

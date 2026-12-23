@@ -124,6 +124,7 @@ export function recordSubagentTelemetryTurn(
     thinking,
     agentId,
     parentTurnId,
+    turnSource: 'background_task',
     startTime,
     endTime: Date.now(),
     modelCalls: [modelCall],

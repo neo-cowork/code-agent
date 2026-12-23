@@ -14,3 +14,6 @@ export const PRESENTATION_PREVIEW_RETENTION = {
   /** 启动首扫之后的周期扫描间隔 */
   SWEEP_INTERVAL_MS: 24 * 60 * 60 * 1000,
 } as const;
+
+// macOS installations of LibreOffice can lack font discovery in a headless process.
+export const MAC_FONT_CONFIGS = ['/opt/homebrew/etc/fonts/fonts.conf', '/usr/local/etc/fonts/fonts.conf', '/etc/fonts/fonts.conf'] as const;

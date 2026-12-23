@@ -42,6 +42,25 @@ const DRIVER_SCRIPT = `<script ${IN_APP_VALIDATION_DRIVER_FLAG}="1">
     return predicate();
   }
   var countNonblankCanvases = (${countNonblankCanvases.toString()});
+  // A #fragment link in a srcdoc iframe otherwise resolves against the embedding app URL and destroys the driver.
+  window.addEventListener('click', function (event) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    var link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+    var href = link ? link.getAttribute('href') : null;
+    if (!link || !href || href.charAt(0) !== '#' || link.hasAttribute('download')) return;
+    if ((link.getAttribute('target') || '_self').toLowerCase() !== '_self') return;
+    if (document.querySelector('base[href],base[target]')) return;
+    event.preventDefault();
+    var name = href.slice(1);
+    try { name = decodeURIComponent(name); } catch (e) {}
+    var target = name ? (document.getElementById(name) || Array.prototype.find.call(document.getElementsByName(name), function (node) { return node.tagName === 'A'; })) : null;
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'auto', block: 'start' });
+      if (typeof target.focus === 'function') target.focus({ preventScroll: true });
+    } else if ((!name || name.toLowerCase() === 'top') && typeof window.scrollTo === 'function') {
+      window.scrollTo(0, 0);
+    }
+  });
   window.addEventListener('message', function (ev) {
     var msg = ev.data;
     if (!msg || msg.type !== 'neo-in-app-step') return;

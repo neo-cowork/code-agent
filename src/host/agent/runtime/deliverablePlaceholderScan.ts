@@ -115,6 +115,7 @@ export interface DeliverablePlaceholderFinding {
   claimed: string;
   /** 对 workingDirectory resolve 后的规范路径（进 missing/提示的口径） */
   resolved: string;
+  invalidBackground?: boolean;
   hits: DeliverablePlaceholderHit[];
 }
 
@@ -129,6 +130,7 @@ export interface PlaceholderScanInput {
 
 /** 单段可扫文本：一段 = 一个可定位单元（行 / 工作表行 / 页）。 */
 interface TextSegment extends Pick<DeliverablePlaceholderHit, 'location' | 'locationEn'> {
+  invalidBackground?: boolean;
   text: string;
 }
 
@@ -364,20 +366,26 @@ function decodeXmlEntities(value: string): string {
     .replace(/&amp;/g, '&');
 }
 
+const PENDING_SECTION_HEADING_RE = /^(?:(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|TODO|TBD|Open\s+Items|Next\s+Steps)(?:\s*[/／·|、&与和]\s*(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|事项|清单|TODO|TBD|Open\s+Items))?)$/i;
+
 /** pptx 抽正文：ppt/slides/slideN.xml 的 <a:t> 文本游程（pptEdit 替换标题/内容同款口径）。 */
 async function extractPptxSegments(buffer: Buffer): Promise<TextSegment[]> {
   const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(buffer);
-  const slides: Array<{ page: number; text: string }> = [];
+  const slides: Array<{ page: number; text: string; invalidBackground: boolean }> = [];
   for (const name of Object.keys(zip.files)) {
     const match = /^ppt\/slides\/slide(\d+)\.xml$/.exec(name);
     if (!match) continue;
     const xml = await zip.files[name].async('string');
     const runs = [...xml.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)].map((run) => decodeXmlEntities(run[1]));
-    if (runs.length > 0) slides.push({ page: Number(match[1]), text: runs.join(' ') });
+    const invalidBackground = /<p:spTree\b[^>]*>(?:(?!<\/p:spTree>)[\s\S])*?<p:bg\b/.test(xml);
+    if (invalidBackground || runs.length) slides.push({ page: Number(match[1]), text: runs.map((run, i) =>
+      PENDING_SECTION_HEADING_RE.test(run.trim())
+      && runs.slice(i + 1).some((item) => /[\u4e00-\u9fff]{3}|[A-Za-z]{4,}\s+[A-Za-z]{3,}/.test(item))
+        ? '待办' : run).join(' '), invalidBackground });
   }
   slides.sort((left, right) => left.page - right.page);
-  return slides.map((slide) => ({ location: `第 ${slide.page} 页`, locationEn: `slide ${slide.page}`, text: slide.text }));
+  return slides.map((slide) => ({ location: `第 ${slide.page} 页`, locationEn: `slide ${slide.page}`, text: slide.text, invalidBackground: slide.invalidBackground }));
 }
 
 /**
@@ -479,6 +487,9 @@ export async function scanDeliverablesForPlaceholders(
       const content = await withExtractionTimeout(extractContent(input.path, extension));
       if (!content) continue;
       const hits = collectContentHits(content);
+      if (content.kind === 'substring' && content.segments.some((segment) => segment.invalidBackground)) {
+        findings.push({ claimed: input.claimed, resolved: input.resolved, hits: [], invalidBackground: true });
+      }
       if (hits.length > 0) findings.push({ claimed: input.claimed, resolved: input.resolved, hits });
     } catch (error) {
       // fail-open 但留痕（fail-open 说的是行为不变，不是失败无声）：读不出/解不开的

@@ -43,6 +43,7 @@ export interface SessionTaskSlotLedgerOptions {
   slotTimeoutMs?: number;
   cleanupIntervalMs?: number;
   now?: () => number;
+  onCapacityAvailable?: (slots: SessionTaskSlot[]) => void;
   onRecovery?: (recovery: SessionTaskSlotRecovery) => void;
   /** Return true to keep a running slot past the timeout (an approval wait is not idle). */
   shouldSkipExpiry?: (slot: SessionTaskSlot) => boolean;
@@ -71,8 +72,22 @@ export class SessionTaskConcurrencyPool {
     return true;
   }
 
+  private readonly waiters = new Set<() => void>();
+
+  watchCapacity(callback: () => void): () => void {
+    this.waiters.add(callback);
+    return () => this.waiters.delete(callback);
+  }
+
   release(workItemId: string): void {
-    this.runningIds.delete(workItemId);
+    if (!this.runningIds.delete(workItemId) || !this.waiters.size) return;
+    // Finish synchronous settlement and local replacement before waking other sessions.
+    queueMicrotask(() => {
+      for (const wake of this.waiters) {
+        if (!this.hasCapacity()) break;
+        wake();
+      }
+    });
   }
 
   runningCount(): number {
@@ -85,6 +100,7 @@ export class SessionTaskSlotLedger {
   private readonly workItemIdBySubmissionKey = new Map<string, string>();
   private readonly attemptsBySubmissionKey = new Map<string, number>();
   private readonly queue: string[] = [];
+  private stopWatching?: () => void;
   private drainHolds = 0;
   private readonly perSessionLimit: number;
   private readonly laneLimit: number;
@@ -106,6 +122,14 @@ export class SessionTaskSlotLedger {
     this.cleanupIntervalMs = options.cleanupIntervalMs ?? SESSION_TASK_SLOT_CLEANUP_INTERVAL_MS;
     this.now = options.now ?? Date.now;
     this.onRecovery = options.onRecovery;
+    const notify = options.onCapacityAvailable;
+    if (notify) {
+      this.stopWatching = pool.watchCapacity(() => {
+        if (!this.queue.length) return;
+        const started = this.drainStartable();
+        if (started.length) notify(started);
+      });
+    }
     this.shouldSkipExpiry = options.shouldSkipExpiry;
     this.cleanupInterval = setInterval(() => {
       this.cleanupExpiredSlots();
@@ -203,6 +227,7 @@ export class SessionTaskSlotLedger {
   }
 
   dispose(): void {
+    this.stopWatching?.();
     if (this.cleanupInterval) {
       clearInterval(this.cleanupInterval);
       this.cleanupInterval = null;

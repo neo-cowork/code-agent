@@ -1,7 +1,7 @@
-import type { ModelMessage as AiModelMessage } from 'ai';
+import type { ModelMessage as AiModelMessage, TextStreamPart, ToolSet } from 'ai';
 import { extractToolCallMeta } from '../providers/toolCallMeta';
 import { getIncompleteToolCallIds } from '../../session/streamSnapshot';
-import type { ResponseContentPart } from '../types';
+import type { ResponseContentPart, StreamCallback } from '../types';
 import type { ModelResponse } from '../../agent/loopTypes';
 import type { ToolCall, ModelConfig } from '../../../shared/contract';
 import { splitThinkTags } from '../../../shared/modelMarkupStrip';
@@ -257,12 +257,23 @@ export function finalToolInput(
 export function buildStreamResponse(acc: StreamAccumulator, config: ModelConfig): ModelResponse {
   const toolCalls: ToolCall[] = [...acc.toolCalls.values()]
     .sort((a, b) => a.index - b.index)
-    .map((t) => ({
-      id: t.id,
-      name: t.name,
-      // 权威 input（已解析对象）优先；provider 未在 tool-call 给 input 时回落解析累积的 argsText。
-      ...extractToolCallMeta(t.input ?? safeParse(t.argsText, 'stream'), t.name),
-    }));
+    .map((t) => {
+      const hasInputKeys = Boolean(t.input && Object.keys(t.input).length > 0);
+      const hasArgsText = t.argsText.trim().length > 0;
+      const rawArgs = acc.finishReason === 'length' && !hasInputKeys && !hasArgsText
+        ? {
+            __parseError: true,
+            __errorMessage: 'Tool call arguments truncated at output token limit',
+            __rawArguments: '',
+          }
+        : (t.input ?? safeParse(t.argsText, 'stream'));
+      return {
+        id: t.id,
+        name: t.name,
+        // 权威 input（已解析对象）优先；provider 未在 tool-call 给 input 时回落解析累积的 argsText。
+        ...extractToolCallMeta(rawArgs, t.name),
+      };
+    });
 
   logger.debug('inferenceViaAiSdk done', {
     provider: config.provider, model: config.model,
@@ -296,4 +307,39 @@ export function buildStreamResponse(acc: StreamAccumulator, config: ModelConfig)
     finishReason: acc.finishReason,
     truncated: acc.finishReason === 'length',
   };
+}
+
+export function isStreamOutputActivityPart(part: TextStreamPart<ToolSet>): boolean {
+  switch (part.type) {
+    case 'text-delta':
+    case 'reasoning-delta':
+      return part.text.length > 0;
+    case 'tool-input-delta':
+      return part.delta.length > 0;
+    case 'tool-input-start':
+    case 'tool-input-end':
+    case 'tool-call':
+    case 'file':
+    case 'reasoning-file':
+    case 'source':
+    case 'finish-step':
+    case 'finish':
+      return true;
+    default:
+      return false;
+  }
+}
+
+export function emitNonStreamingFallbackResult(response: ModelResponse, onStream: StreamCallback): void {
+  if (response.content) onStream({ type: 'text', content: response.content });
+  if (response.usage) {
+    onStream({
+      type: 'usage',
+      inputTokens: response.usage.inputTokens,
+      outputTokens: response.usage.outputTokens,
+      cacheReadTokens: response.usage.cacheReadTokens,
+      cacheCreationTokens: response.usage.cacheCreationTokens,
+    });
+  }
+  onStream({ type: 'complete', finishReason: response.finishReason || 'stop' });
 }

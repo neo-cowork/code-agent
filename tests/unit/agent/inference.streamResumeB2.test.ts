@@ -550,4 +550,29 @@ describe('contextAssembly inference —— B2 诚实分段与重发收编（ADR-
     expect(response.content).toBe('ok');
     expect(ctx.runtime.persistMessage).not.toHaveBeenCalled();
   });
+
+  it('流式发出 stream_tool_call_start 后发生 stream_break / 终错时补发失败态 tool_call_end，避免 UI 停留在正在写入 (NEO-082)', async () => {
+    const ctx = buildCtx({ persistMessage: vi.fn().mockResolvedValue(undefined) } as any);
+    ctx.runtime.modelRouter.inference = vi.fn().mockImplementationOnce(
+      async (_messages, _tools, _cfg, onStream?: StreamCallback) => {
+        await onStream?.({ type: 'tool_call_start', toolCall: { index: 0, id: 'call_write_broken', name: 'Write' } });
+        await onStream?.({ type: 'stream_break', error: 'stream inactivity timeout' });
+        throw new Error('stream inactivity timeout');
+      },
+    );
+
+    await expect(inference(ctx)).rejects.toThrow(/stream inactivity timeout/);
+
+    const onEvent = vi.mocked(ctx.runtime.onEvent);
+    const toolEndEvents = onEvent.mock.calls
+      .map(([event]) => event as AgentEvent)
+      .filter((event) => event.type === 'tool_call_end');
+    expect(toolEndEvents).toContainEqual(expect.objectContaining({
+      type: 'tool_call_end',
+      data: expect.objectContaining({
+        toolCallId: 'call_write_broken',
+        success: false,
+      }),
+    }));
+  });
 });
