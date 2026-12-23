@@ -66,6 +66,7 @@ import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../.
 import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
 import { composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
 import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
+import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport, trackScreenshotCall, type ScreenshotTaskState } from '../desktop/screenshotReport';
 import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../../agent/bashStepOutcome';
 import {
   closePlanningTasksForHandoff,
@@ -80,7 +81,7 @@ const logger = createLogger('SessionCommandCenter');
 
 type SessionCommandTaskStatus = 'queued' | 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled';
 
-export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'deletePrivacyFolder'> {
+export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'leftoverPaths' | 'deletePrivacyFolder'> {
   id: string;
   sessionId: string;
   title: string;
@@ -764,6 +765,7 @@ export class SessionCommandCenter {
       const call = event.data as Partial<ToolCall> | undefined;
       if (typeof call?.id === 'string' && typeof call.name === 'string') {
         this.toolNamesByCallId.set(`${taskId}:${call.id}`, call.name);
+        trackScreenshotCall(task, call.name);
         const disclosure = call.guiTakeoverDisclosure;
         const guiDisclosures = task.progress?.guiDisclosures ?? [];
         if (disclosure?.code === 'gui_takeover' && !guiDisclosures.some((entry) => entry.callId === call.id)) {
@@ -793,6 +795,10 @@ export class SessionCommandCenter {
     if (event.type === 'tool_call_end') {
       const result = event.data as ToolResult;
       const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
+      if (tool === 'screenshot' && !task.nonScreenshotToolSeen && (task.screenshotCallCount ?? 0) <= 1
+        && isBuiltInScreenshotAnalysisResult(result)) {
+        task.screenshotReport = { success: result.success, content: screenshotTaskReport(result) };
+      }
       const meta = result.metadata;
       if ((tool === 'Browser' || tool === 'browser_action') && meta?.action === 'execute_goal'
         && meta.sentFormData === true && meta.fromCache !== true) {
@@ -927,6 +933,11 @@ export class SessionCommandCenter {
     modelNote?: string,
   ): Promise<void> {
     if (TERMINAL.has(task.status) || hasBackgroundQuestionAtShutdown(task.id)) return;
+    if (status === 'completed' && task.screenshotReport && !task.screenshotReport.success) {
+      status = 'failed';
+      detail = task.screenshotReport.content;
+      modelNote = undefined;
+    }
     const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
     const { leftoverPaths, deletedPaths, deletePrivacyFolder } = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete, true);
     const settlement = resolveBackgroundRunSettlement({
@@ -1077,6 +1088,8 @@ export class SessionCommandCenter {
     if (task.leftoverPaths) {
       // Terminal projection owns the parent reply, including retries. No second model turn.
       wakeSkipped = 'delete_incomplete_fixed_reply';
+    } else if (task.screenshotReport) {
+      wakeSkipped = 'screenshot_report';
     } else if (task.sensitiveStepReport) {
       wakeSkipped = 'wake_skipped_sensitive_step_report';
       logger.info('foreground_wake_skipped_sensitive_step_report', { taskId: task.id });
