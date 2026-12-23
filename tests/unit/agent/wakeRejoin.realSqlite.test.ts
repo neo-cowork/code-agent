@@ -25,6 +25,12 @@ import { AgentLoop } from '../../../src/host/agent/agentLoop';
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { runStartupSweeps } from '../../../src/web/startupSweeps';
 
+// A workspace switch must not install language servers in the test data
+// directory after Vitest starts removing it. Keep real recovery and execution.
+vi.mock('../../../src/host/agent/orchestrator/workspaceServices', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../src/host/agent/orchestrator/workspaceServices')>(),
+  initializeLSP: async () => {},
+}));
 vi.unmock('better-sqlite3');
 vi.mock('../../../src/host/services/core/database/nativeLoader', async () => ({
   loadBetterSqlite3: () => Database,
