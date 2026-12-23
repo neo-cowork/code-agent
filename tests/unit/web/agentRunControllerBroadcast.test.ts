@@ -242,6 +242,21 @@ describe('AgentRunController 断流后的 surface 终态兜底', () => {
     expect(sendSSE).not.toHaveBeenCalled();
   });
 
+  it('收线后才开始的后台电脑操作，接管信号仍要包成 agent:event 广播', () => {
+    const controller = createController(false, true);
+    controller.markSettled();
+    controller.destroy();
+    const data = { phase: 'start' as const, takeoverId: 'w1', ownerSessionId: 'session-1', pointerHeld: false, at: 1 };
+    controller.emitAgentEvent({ type: 'cua_takeover', data });
+
+    expect(broadcastSSE).toHaveBeenCalledWith('agent:event', expect.objectContaining({
+      type: 'cua_takeover',
+      data,
+      sessionId: 'session-1',
+    }));
+    expect(sendSSE).not.toHaveBeenCalled();
+  });
+
   it('镜像轮不因为断流而广播两遍', () => {
     createController(true, true).emitSSE('surface_execution', surfaceEvent);
 

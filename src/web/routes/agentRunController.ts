@@ -307,7 +307,9 @@ export class AgentRunController {
       // 而后台 lane 的审批（含沙箱升级确认）可以在那之后才抛——批处理器 destroy 后
       // emit 是静默丢弃。收线后的 permission_request 绕过批处理器直发：流已关时走
       // shouldBroadcastAfterStreamClosed 的补播通道进全局广播，卡必须到得了 renderer。
-      if ((event.type === 'permission_request' || event.type === 'suggestions_update' || event.type === 'subagent_run_end') && this.runSettled) {
+      // cua_takeover 同理：后台任务可以在收线之后才开始操作电脑。
+      if ((event.type === 'permission_request' || event.type === 'suggestions_update' || event.type === 'subagent_run_end'
+        || event.type === 'cua_takeover') && this.runSettled) {
         this.emitSSE(event.type, event.data);
       } else {
         this.agentSSEBatcher.emit(event);

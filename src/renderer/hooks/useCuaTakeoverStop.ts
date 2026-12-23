@@ -121,6 +121,8 @@ export function useCuaTakeoverStop(): void {
       void resync(event.sessionId);
     });
 
+    // Some events never arrived. A start or an end may be among them.
+    const offMissed = ipcService.on(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED, () => void resync());
     const offConnection = useServerConnectionStore.subscribe((state, previous) => {
       if (state.eventStreamRevision !== previous.eventStreamRevision) void resync();
     });
@@ -140,6 +142,7 @@ export function useCuaTakeoverStop(): void {
     return () => {
       disposed = true;
       off?.();
+      offMissed?.();
       offConnection();
       offStopped();
       setListening(false);

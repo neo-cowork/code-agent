@@ -41,16 +41,18 @@ describe('emergency stop while Neo operates the computer', () => {
   const host = new Map<string, { takeoverId: string; ownerSessionId: string; pointerHeld: boolean; at: number }>();
   let hostAnswers = true;
 
+  const agentEvent = (event: unknown) => mocks.on.mock.calls
+    .filter(([channel]) => channel === 'agent:event').at(-1)![1](event);
   const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
   const signal = async (phase: 'start' | 'update' | 'end', extra: Record<string, unknown> = {}) => {
     const data = { phase, takeoverId: 'w1', ownerSessionId: OWNER, pointerHeld: false, at: Date.now(), ...extra };
     if (phase === 'end') host.delete(data.takeoverId);
     else host.set(data.takeoverId, data);
-    act(() => { mocks.on.mock.calls.forEach(([, handler]) => handler({ type: 'cua_takeover', data, sessionId: data.ownerSessionId })); });
+    act(() => { agentEvent({ type: 'cua_takeover', data, sessionId: data.ownerSessionId }); });
     await flush();
   };
   const event = async (type: string, sessionId: string, data: unknown = null) => {
-    act(() => { mocks.on.mock.calls.at(-1)![1]({ type, data, sessionId }); });
+    act(() => { agentEvent({ type, data, sessionId }); });
     await flush();
   };
   const reconnect = async () => {
