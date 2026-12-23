@@ -42,6 +42,9 @@ vi.mock('../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime'
 }));
 
 import { buildCompletionSummaryRecord } from '../../../../src/host/session/completionSummaryService';
+import { createTask } from '../../../../src/host/services/planning/taskStore';
+import { executeTaskCreate } from '../../../../src/host/tools/modules/planning/taskCreate';
+import { executeTaskUpdate } from '../../../../src/host/tools/modules/planning/taskUpdate';
 import { RunFinalizer } from '../../../../src/host/agent/runtime/runFinalizer';
 import { buildGoalContract, GoalModeController } from '../../../../src/host/agent/goalModeController';
 import { appendConversationSummary } from '../../../../src/host/lightMemory/recentConversations';
@@ -805,5 +808,49 @@ describe('RunFinalizer 失败事件', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('explicit task warnings', () => {
+  it.each(['unclaimed', 'accepted', 'owned', 'explicit'])('finalizes a pending %s task', async (kind) => {
+    const sessionId = crypto.randomUUID();
+    const input = { subject: 'Review quarterly figures', description: 'Check totals' };
+    const tool = { sessionId, abortSignal: new AbortController().signal, logger: { debug: vi.fn() } } as never;
+    const permit = async () => ({ allow: true as const });
+    if (kind === 'explicit') {
+      expect(await executeTaskCreate(input, tool, permit)).toMatchObject({ ok: true });
+    } else {
+      const task = createTask(sessionId, {
+        ...input, owner: kind === 'owned' ? 'analyst' : undefined,
+        metadata: { source: 'desktop_activity', sourceKind: 'activity_todo_candidate', desktopTodoKey: 'key' },
+      });
+      if (kind === 'accepted') {
+        expect(await executeTaskUpdate({ taskId: task.id, desktopAction: 'accept' }, tool, permit))
+          .toMatchObject({ ok: true });
+      }
+    }
+    const addAndPersistMessage = vi.fn();
+    const finalizer = new RunFinalizer({
+      sessionId, persistLongTermMemory: false,
+      nudgeManager: { getModifiedFiles: () => new Set() },
+      onEvent: vi.fn(), modelConfig: { provider: 'claude', model: 'test' },
+      messages: [
+        { id: 'u', role: 'user', content: 'Status', timestamp: 1 },
+        { id: 'a', role: 'assistant', content: 'Ready', timestamp: 2 },
+      ],
+      maxIterations: 10,
+      stats: { traceId: sessionId, totalInputTokens: 0, totalOutputTokens: 0, queueDiagnostic: vi.fn() },
+      control: { isCancelled: false, isInterrupted: false },
+      circuitBreaker: { isTripped: () => false, reset: vi.fn() },
+      turn: { currentTurnId: null },
+    } as never);
+    finalizer.setModules({ generateId: () => 'notice', addAndPersistMessage } as never,
+      { runPostRun: vi.fn(), runSessionEndLearning: vi.fn() } as never);
+    await finalizer.finalizeRun(1, 'Status', { endTrace: vi.fn(), flush: vi.fn(async () => undefined) } as never,
+      1, { status: 'completed' });
+    const warnings = addAndPersistMessage.mock.calls.filter(([msg]) =>
+      msg.metadata?.agentRecoveryNotice?.kind === 'unresolved_tasks');
+    expect(warnings).toHaveLength(kind === 'unclaimed' ? 0 : 1);
+    if (kind !== 'unclaimed') expect(warnings[0][0].content).toContain(input.subject);
   });
 });

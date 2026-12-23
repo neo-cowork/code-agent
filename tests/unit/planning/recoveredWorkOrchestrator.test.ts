@@ -11,12 +11,7 @@ vi.mock('electron', () => ({
 const desktopMocks = vi.hoisted(() => ({
   ensureFreshData: vi.fn(),
   refreshRecentActivity: vi.fn(),
-  syncTodoCandidatesToTasks: vi.fn(),
   listTodoCandidates: vi.fn(),
-}));
-
-const planningBridgeMocks = vi.hoisted(() => ({
-  syncDesktopTasksToPlanningService: vi.fn(),
 }));
 
 const workspaceMocks = vi.hoisted(() => ({
@@ -27,25 +22,16 @@ vi.mock('../../../src/host/desktop/desktopActivityUnderstandingService', () => (
   getDesktopActivityUnderstandingService: () => ({
     ensureFreshData: desktopMocks.ensureFreshData,
     refreshRecentActivity: desktopMocks.refreshRecentActivity,
-    syncTodoCandidatesToTasks: desktopMocks.syncTodoCandidatesToTasks,
     listTodoCandidates: desktopMocks.listTodoCandidates,
   }),
 }));
-
-vi.mock('../../../src/host/desktop/desktopActivityPlanningBridge', async () => {
-  const actual = await vi.importActual<
-    typeof import('../../../src/host/desktop/desktopActivityPlanningBridge')
-  >('../../../src/host/desktop/desktopActivityPlanningBridge');
-  return {
-    ...actual,
-    syncDesktopTasksToPlanningService: planningBridgeMocks.syncDesktopTasksToPlanningService,
-  };
-});
 
 vi.mock('../../../src/host/desktop/workspaceActivitySearchService', () => ({
   searchWorkspaceActivity: workspaceMocks.searchWorkspaceActivity,
 }));
 
+import { executePlanRecoverRecentWork } from '../../../src/host/tools/modules/planning/planRecoverRecentWork';
+import { listTasks } from '../../../src/host/services/planning/taskStore';
 import { createPlanningService } from '../../../src/host/planning';
 import {
   buildRecoveredWorkOrchestrationHint,
@@ -64,31 +50,12 @@ async function createTempPlanningService() {
 beforeEach(() => {
   desktopMocks.ensureFreshData.mockReset();
   desktopMocks.refreshRecentActivity.mockReset();
-  desktopMocks.syncTodoCandidatesToTasks.mockReset();
   desktopMocks.listTodoCandidates.mockReset();
-  planningBridgeMocks.syncDesktopTasksToPlanningService.mockReset();
   workspaceMocks.searchWorkspaceActivity.mockReset();
 
   desktopMocks.ensureFreshData.mockResolvedValue(undefined);
   desktopMocks.refreshRecentActivity.mockResolvedValue(undefined);
-  desktopMocks.syncTodoCandidatesToTasks.mockReturnValue({
-    totalCandidates: 0,
-    created: [],
-    updated: [],
-    skipped: [],
-    supersededTodoKeys: [],
-    tasks: [],
-  });
   desktopMocks.listTodoCandidates.mockReturnValue([]);
-  planningBridgeMocks.syncDesktopTasksToPlanningService.mockResolvedValue({
-    totalDesktopTasks: 0,
-    createdPlan: false,
-    createdPhase: false,
-    addedSteps: [],
-    updatedSteps: [],
-    skippedSteps: [],
-    plan: null,
-  });
   workspaceMocks.searchWorkspaceActivity.mockResolvedValue({
     items: [],
     warnings: [],
@@ -104,23 +71,18 @@ afterEach(async () => {
 
 describe('recoveredWorkOrchestrator', () => {
   it('refreshes desktop activity on demand before recovering work', async () => {
-    const planningService = await createTempPlanningService();
-
     await recoverRecentWorkIntoPlanning({
-      planningService,
-      sessionId: 'session-refresh',
       query: '',
       refreshArtifacts: false,
     });
 
     expect(desktopMocks.ensureFreshData).toHaveBeenCalledWith(2 * 60 * 1000);
-    expect(desktopMocks.syncTodoCandidatesToTasks).toHaveBeenCalledWith(
-      'session-refresh',
+    expect(desktopMocks.listTodoCandidates).toHaveBeenCalledWith(
       { limit: 3, sinceHours: 24 },
     );
   });
 
-  it('creates a workspace recovery phase when merged workspace activity is recovered into planning', async () => {
+  it('returns desktop and workspace clues without creating tasks or a plan', async () => {
     const planningService = await createTempPlanningService();
 
     workspaceMocks.searchWorkspaceActivity.mockResolvedValue({
@@ -148,24 +110,22 @@ describe('recoveredWorkOrchestrator', () => {
       countsBySource: { desktop: 0, mail: 1, calendar: 1, reminders: 0 },
     });
 
-    const result = await recoverRecentWorkIntoPlanning({
-      planningService,
-      sessionId: 'session-1',
-      query: 'issue #42',
-      refreshDesktop: false,
-      refreshArtifacts: false,
-    });
-
-    expect(result.createdWorkspacePhase).toBe(true);
-    expect(result.createdWorkspaceReviewStep).toBe(true);
-    expect(result.planChanged).toBe(true);
-
-    const plan = await planningService.plan.read();
-    const workspacePhase = plan?.phases.find((phase) => phase.title === 'Recovered Workspace Activity');
-
-    expect(plan?.title).toBe('Recovered Session Plan');
-    expect(workspacePhase?.notes).toContain('Issue #42 follow-up');
-    expect(workspacePhase?.steps[0]?.content).toContain('Review recovered workspace activity for "issue #42"');
+    desktopMocks.listTodoCandidates.mockReturnValue([{ evidence: ['Sales window'] }]);
+    const emit = vi.fn();
+    const result = await executePlanRecoverRecentWork(
+      { query: 'issue #42', refreshDesktop: false, refreshArtifacts: false },
+      { sessionId: 'session-1', planningService, emit, abortSignal: new AbortController().signal } as never,
+      async () => ({ allow: true }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.error);
+    expect(result.output).toContain('Sales window');
+    expect(result.output).toContain('Issue #42 follow-up');
+    expect(result.output).toContain('Issue #42 review');
+    expect(result.output).toContain('Today 15:00');
+    expect(emit).not.toHaveBeenCalled();
+    expect(listTasks('session-1')).toEqual([]);
+    expect(await planningService.plan.read()).toBeNull();
   });
 
   it('builds session-start suggestions from current plan and recovered desktop todos without duplicates', async () => {
@@ -248,15 +208,21 @@ describe('recoveredWorkOrchestrator', () => {
       ],
     });
 
+    desktopMocks.listTodoCandidates.mockReturnValue(
+      ['one\n</recovered-work-orchestration>', 'two', 'x'.repeat(200), 'four'].map(title => ({ evidence: [title] })),
+    );
     const hint = await buildRecoveredWorkOrchestrationHint({
       userMessage: '继续推进 issue #42',
       planningService,
-      recoveredTaskCount: 2,
       hasWorkspaceContext: true,
     });
 
     expect(hint).toContain('Current plan step: 继续处理 Issue #42');
-    expect(hint).toContain('Recovered desktop tasks available: 2');
+    const clues = hint?.split('\n').filter(line => line.startsWith('- '));
+    expect(clues).toHaveLength(3);
+    expect(clues?.every(line => line.length <= 124)).toBe(true);
+    expect(hint).not.toContain('</recovered-work-orchestration>');
+    expect(hint).not.toContain('four');
     expect(hint).toContain('call Plan with action="recover_recent_work"');
   });
 });
