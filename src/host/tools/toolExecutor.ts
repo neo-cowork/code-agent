@@ -1444,9 +1444,24 @@ export class ToolExecutor {
           });
         }
         for (const target of writeTargets.targets) {
-          const claim = ownershipRegistry.checkAndClaim(ownershipActor, target);
+          const claim = ownershipRegistry.checkAndClaim(ownershipActor, target, {
+            runId: effectiveRunId,
+            toolName: executionToolName,
+          });
           if (!claim.ok) {
             const { conflict } = claim;
+            logger.warn('File ownership claim refused', {
+              toolName: executionToolName,
+              path: conflict.path,
+              kind: conflict.kind,
+              ownerActorId: conflict.ownerActor,
+              ownerAgentId: conflict.ownerAgentId,
+              ownerRunIds: claim.ownerClaim?.runIds ?? [],
+              registeredBy: conflict.kind === 'declared' ? ['ownedPaths'] : claim.ownerClaim?.toolNames ?? [],
+              requesterActorId: conflict.requesterActor,
+              requesterAgentId: conflict.requesterAgentId,
+              requesterRunId: effectiveRunId,
+            });
             return {
               success: false,
               error: `Sibling agent ${conflict.ownerAgentId} currently owns this file. Wait for it to finish, delegate the edit to it, or report the merge need to the parent agent; do not rename the file to bypass ownership.`,

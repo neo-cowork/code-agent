@@ -27,9 +27,20 @@ interface FileOwnershipConflict {
   kind: 'declared' | 'claimed';
 }
 
+/** Who registered a claimed path: the runs that hold it and the tools that wrote it. */
+interface FileOwnershipClaimOrigin {
+  runIds: string[];
+  toolNames: string[];
+}
+
+interface FileOwnershipClaimContext {
+  runId?: string;
+  toolName?: string;
+}
+
 type FileOwnershipClaimResult =
   | { ok: true }
-  | { ok: false; conflict: FileOwnershipConflict };
+  | { ok: false; conflict: FileOwnershipConflict; ownerClaim?: FileOwnershipClaimOrigin };
 
 interface FileOwnershipSnapshot {
   scope: string;
@@ -44,10 +55,17 @@ interface FileOwnershipSnapshot {
   uncertainCount: number;
 }
 
+interface ClaimRecord {
+  runIds: Set<string>;
+  toolNames: Set<string>;
+  /** Claimed without a run id: no run end can release it. */
+  unscoped: boolean;
+}
+
 interface ActorState {
   actor: FileOwnershipActor;
   declared: Set<string>;
-  claimed: Set<string>;
+  claimed: Map<string, ClaimRecord>;
   uncertain: Set<string>;
 }
 
@@ -100,7 +118,11 @@ class FileOwnershipRegistry extends EventEmitter {
     }
   }
 
-  checkAndClaim(actor: FileOwnershipActor, absolutePath: string): FileOwnershipClaimResult {
+  checkAndClaim(
+    actor: FileOwnershipActor,
+    absolutePath: string,
+    claimContext: FileOwnershipClaimContext = {},
+  ): FileOwnershipClaimResult {
     const target = resolveCanonicalRunPath(absolutePath);
     const state = this.scopeState(actor);
     this.actorState(actor);
@@ -112,11 +134,23 @@ class FileOwnershipRegistry extends EventEmitter {
     }
     for (const other of state.actors.values()) {
       if (other.actor.actorId === actor.actorId) continue;
-      if (other.claimed.has(target)) {
-        return this.conflict(state, actor, other.actor, target, 'claimed');
+      const record = other.claimed.get(target);
+      if (record) {
+        return {
+          ...this.conflict(state, actor, other.actor, target, 'claimed'),
+          ownerClaim: { runIds: sorted(record.runIds), toolNames: sorted(record.toolNames) },
+        };
       }
     }
-    this.actorState(actor).claimed.add(target);
+    const claimed = this.actorState(actor).claimed;
+    let record = claimed.get(target);
+    if (!record) {
+      record = { runIds: new Set(), toolNames: new Set(), unscoped: false };
+      claimed.set(target, record);
+    }
+    if (claimContext.runId) record.runIds.add(claimContext.runId);
+    else record.unscoped = true;
+    if (claimContext.toolName) record.toolNames.add(claimContext.toolName);
     return { ok: true };
   }
 
@@ -158,7 +192,7 @@ class FileOwnershipRegistry extends EventEmitter {
         actorId: entry.actor.actorId,
         agentId: entry.actor.agentId,
         declared: sorted(entry.declared),
-        claimed: sorted(entry.claimed),
+        claimed: sorted(entry.claimed.keys()),
         uncertain: sorted(entry.uncertain),
       }))
       .sort((left, right) => left.actorId.localeCompare(right.actorId));
@@ -184,7 +218,7 @@ class FileOwnershipRegistry extends EventEmitter {
     const scope = this.scopeState(actor);
     let state = scope.actors.get(actor.actorId);
     if (!state) {
-      state = { actor, declared: new Set(), claimed: new Set(), uncertain: new Set() };
+      state = { actor, declared: new Set(), claimed: new Map(), uncertain: new Set() };
       scope.actors.set(actor.actorId, state);
     }
     return state;
@@ -196,7 +230,7 @@ class FileOwnershipRegistry extends EventEmitter {
     owner: FileOwnershipActor,
     target: string,
     kind: FileOwnershipConflict['kind'],
-  ): FileOwnershipClaimResult {
+  ): { ok: false; conflict: FileOwnershipConflict } {
     const conflict: FileOwnershipConflict = {
       requesterActor: requester.actorId,
       requesterAgentId: requester.agentId,
