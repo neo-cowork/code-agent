@@ -599,8 +599,16 @@ export async function handleGoalCompletionGate(
   if (!ctx.goalMode.markMet()) return 'break';
   if (response && typeof contextAssembly.addAndPersistMessage === 'function') {
     const lastMessage = (ctx.messages || []).at(-1);
+    const repeatsReply = Boolean(evidenceVerdict.visibleReply && visibleTurnText
+      && ctx.goalMode.getReplyEvidence()?.includes(visibleTurnText));
+    const turnId = ctx.turn?.currentTurnId;
+    // The repeat is never saved, but it has already streamed into the chat. Take it back.
+    if (repeatsReply && turnId) ctx.onEvent({
+      type: 'message_delta',
+      data: { role: 'assistant', path: 'content', op: 'replace', text: '', turnId, messageId: turnId, deltaSeq: ctx.turn.nextMessageDeltaSeq() },
+    });
     const finalContent = evidenceVerdict.visibleReply
-      ? (ctx.goalMode.getReplyEvidence()?.includes(visibleTurnText) ? '' : visibleTurnText)
+      ? (repeatsReply ? '' : visibleTurnText)
       : rawTurnText || (lastMessage?.role !== 'assistant' ? summary.trim() : '');
     if (finalContent) {
       const finalAssistantMessage: Message = {

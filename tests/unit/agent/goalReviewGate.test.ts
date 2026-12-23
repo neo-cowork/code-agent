@@ -86,7 +86,7 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     const onEvent = vi.fn();
     const addAndPersistMessage = vi.fn();
     const ctx = { ...deps, messages, goalEvidenceState, goalMode: controller, onEvent,
-      control: {}, artifact: ArtifactState.forTest() } as unknown as RuntimeContext;
+      control: {}, turn: { currentTurnId: 'live-turn', nextMessageDeltaSeq: () => 9 }, artifact: ArtifactState.forTest() } as unknown as RuntimeContext;
     const injectSystemMessage = vi.fn();
     const assembly = { addAndPersistMessage, injectSystemMessage } as unknown as ContextAssembly;
     const run = (content = '', summary = `I sent ${phrase}`, evidence?: { deliverables: string[] }) => {
@@ -215,6 +215,16 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     expect(await h.run(phrase)).toBe('break');
     expect(visibleSection(executorState.execute.mock.calls[0][0])).toEqual([phrase]);
     expect(h.addAndPersistMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: phrase }));
+  });
+
+  it('withdraws a streamed repeat of the reply from the completion turn', async () => {
+    const h = replyHarness(phrase);
+    executorState.execute.mockResolvedValue({ success: true, output: 'VERDICT: PASS' });
+    expect(await h.run(phrase)).toBe('break');
+    expect(h.addAndPersistMessage).not.toHaveBeenCalled();
+    expect(h.onEvent).toHaveBeenCalledWith({ type: 'message_delta', data: {
+      role: 'assistant', path: 'content', op: 'replace', text: '', turnId: 'live-turn', messageId: 'live-turn', deltaSeq: 9,
+    } });
   });
 
   it('ignores goal narration that the chat suppresses', async () => {
