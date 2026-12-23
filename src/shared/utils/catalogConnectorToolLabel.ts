@@ -55,6 +55,27 @@ const PARAM_LABELS: Record<string, { zh: string; en: string }> = {
   col_to: { zh: '结束列', en: 'Last column' },
 };
 
+const SHEET_OPERATION_PREFIX = 'cell_operation_type_';
+const SHEET_OPERATIONS: Record<string, { zh: string; en: string }> = {
+  formula: { zh: '写入内容', en: 'Write content' },
+  format: { zh: '调整格式', en: 'Change formatting' },
+  merge: { zh: '合并单元格', en: 'Merge cells' },
+  picture: { zh: '插入图片', en: 'Insert a picture' },
+};
+
+/** `cell_operation_type_merge` and `merge` are the same online-sheet operation. */
+export function sheetOperationCode(value: string): string {
+  return value.startsWith(SHEET_OPERATION_PREFIX) ? value.slice(SHEET_OPERATION_PREFIX.length) : value;
+}
+
+/** Online-sheet operation codes in plain words; undefined for any other argument or value. */
+export function sheetOperationLabel(key: string, value: string, language: Language): string | undefined {
+  if (key !== 'opType' && key !== 'op_type') return undefined;
+  const code = sheetOperationCode(value);
+  if (Object.hasOwn(SHEET_OPERATIONS, code)) return SHEET_OPERATIONS[code][language];
+  return code === value ? undefined : { zh: '其他更改', en: 'Other change' }[language];
+}
+
 /** Undefined when the argument has no user-facing word. */
 export function catalogConnectorParamLabel(key: string, language: Language): string | undefined {
   return Object.hasOwn(PARAM_LABELS, key) ? PARAM_LABELS[key][language] : undefined;

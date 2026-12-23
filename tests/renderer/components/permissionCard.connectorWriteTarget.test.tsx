@@ -193,12 +193,17 @@ describe('online document write: arguments -> approval cards', () => {
     ]);
   });
 
-  it('unreadable cell positions fall back to the argument preview: the value is still on the card', () => {
-    const { container } = show(request(UPDATE, { ...A1, rangeData: [{ ...cell(0, 0, '已确认'), rowTo: 'end', colTo: 'end' }] }));
+  it.each([
+    [UPDATE, 'zh', { rangeData: [{ ...cell(0, 0, '已确认'), rowTo: 'end' }, { ...cell(0, 0, ''), opType: 'merge' }] },
+      ['写入内容', '起始行（从 0 数）：0', '写入：已确认', '合并单元格']],
+    [BATCH, 'en', { range_data: [{ op_type: 'cell_operation_type_formula', row_from: 0, row_to: 'end', col_from: 0, col_to: 0, formula: '已确认' }, { op_type: 'cell_operation_type_unmerge' }] },
+      ['Write content', 'First row (from 0): 0', 'Write: 已确认', 'Other change']],
+  ] as const)('%s with unreadable cell positions (%s) falls back to the argument preview in plain words', (tool, language, args, shown) => {
+    state.language = language;
+    const { container } = show(request(tool, { file_id: 'fAccept01', worksheet_id: 1, ...args }));
     expect(screen.queryByTestId('connector-write-target')).toBeNull();
-    expect(container.textContent).toContain('写入：已确认');
-    expect(container.textContent).toContain('起始行（从 0 数）：0');
-    expect(container.textContent).not.toMatch(/rangeData|rowFrom|opType|file_id|mcp__/);
+    for (const text of shown) expect(container.textContent).toContain(text);
+    expect(container.textContent).not.toMatch(INTERNAL);
   });
 
   it.each(['zh', 'en'] as const)('%s: only an always-allow write card states how far the button reaches', (language) => {

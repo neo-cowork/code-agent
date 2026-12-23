@@ -5,6 +5,7 @@ import type {
   ConnectorWriteTarget,
 } from '../../shared/contract/connectorWriteTarget';
 import { canonicalConnectorActionName } from '../../shared/permissionRuleSyntax';
+import { sheetOperationCode } from '../../shared/utils/catalogConnectorToolLabel';
 import { getDatabase } from '../services/core/databaseService';
 import { createLogger } from '../services/infra/logger';
 import { capPreviewText, cleanPreviewText } from './untrustedPreviewText';
@@ -81,7 +82,7 @@ function rangeText(change: Json, shape: WriteShape): string {
 function readChange(raw: unknown, shape: WriteShape): ConnectorWriteChange {
   if (!isObject(raw)) throw new MalformedWrite('change_not_an_object');
   const range = rangeText(raw, shape);
-  const operation = (scalarText(raw[shape.op]) ?? '').replace(/^cell_operation_type_/, '');
+  const operation = sheetOperationCode(scalarText(raw[shape.op]) ?? '');
   const kind = KIND_BY_OPERATION.get(operation) ?? 'other';
   if (kind !== 'value' && kind !== 'other') return { range, kind };
   const content = scalarText(raw.formula);

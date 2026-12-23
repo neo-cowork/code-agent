@@ -1,7 +1,7 @@
 import { PARAM_PREVIEW } from '../../shared/constants';
 import { PARAM_PREVIEW_COPY } from '../../shared/i18n/approvalPreview';
 import { findToolParamLabel, isHiddenParamEntry, isPathLikeParamKey } from '../../shared/i18n/toolParamLabels';
-import { catalogConnectorParamLabel } from '../../shared/utils/catalogConnectorToolLabel';
+import { catalogConnectorParamLabel, sheetOperationLabel } from '../../shared/utils/catalogConnectorToolLabel';
 import type { HostUiLocale } from '../config/hostUiLocale';
 import { capPreviewText, cleanPreviewText } from '../permissions/untrustedPreviewText';
 import { isSensitiveLogKey } from '../security/secretRedaction';
@@ -37,7 +37,7 @@ export function describeParamValue(key: string, value: unknown, locale: HostUiLo
   const render = (name: string, node: unknown, depth: number, secret: boolean, budget: number): string => {
     if (secret || isSensitiveLogKey(name)) return REDACTED;
     if (typeof node !== 'object' || node === null) {
-      const text = cleanPreviewText(String(node));
+      const text = sheetOperationLabel(name, String(node), locale) ?? cleanPreviewText(String(node));
       return capParamText(isPathLikeParamKey(name) ? relativizeWorkspacePaths(text, workspaceRoot) : text, budget, locale);
     }
     const isList = Array.isArray(node);
