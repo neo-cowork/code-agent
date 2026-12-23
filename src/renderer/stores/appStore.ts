@@ -543,6 +543,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
               ? {
                   ...t,
                   ...(options?.deliverableStatus ? { deliverableStatus: options.deliverableStatus } : {}),
+                  // A background disk refresh must not change where the tab was opened from.
+                  artifactSessionId: activate ? options?.artifactSessionId : t.artifactSessionId,
                   lastActivatedAt: activate ? nextPreviewTabTick() : t.lastActivatedAt,
                   // 产物可能在上次打开后被修复/重写过；重新打开时若没有未保存的
                   // 编辑（content===savedContent），重置 isLoaded 让加载 effect
@@ -570,6 +572,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         lastActivatedAt: nextPreviewTabTick(),
         isLoaded: false,
         reloadNonce: 0,
+        artifactSessionId: options?.artifactSessionId,
         ...(options?.deliverableStatus ? { deliverableStatus: options.deliverableStatus } : {}),
       };
       // LRU eviction when at capacity — liveDev and file tabs now share the
