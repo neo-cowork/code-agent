@@ -86,11 +86,21 @@ export function useArtifactFollow(): void {
         && appState.activeWorkbenchTab !== `preview:${path}`,
       );
       const followState = useArtifactFollowStore.getState();
+      const activeTabIsOtherMedia = typeof appState.activeWorkbenchTab === 'string'
+        && appState.activeWorkbenchTab.startsWith('preview:')
+        && appState.activeWorkbenchTab !== `preview:${path}`
+        && /\.(?:mp4|webm|mov|mkv|avi|mp3|wav|m4a|aac|flac|ogg)$/i.test(appState.activeWorkbenchTab);
+      const mediaPlayingInOtherTab = Boolean(
+        (followState.activeMediaPlaybackPath && followState.activeMediaPlaybackPath !== path)
+        || (activeTabIsOtherMedia && typeof document !== 'undefined'
+          && Array.from(document.querySelectorAll<HTMLMediaElement>('video, audio')).some((el) => !el.paused && !el.ended)),
+      );
       const decision = decideArtifactFollowOpen({
         paused: followState.pausedSessionIds.has(sessionId),
         focusInOtherWorkbenchView,
         lastWorkbenchInteractionAt: lastInteractionAtRef.current,
         now: Date.now(),
+        mediaPlayingInOtherTab,
       });
 
       let activated = false;
@@ -125,7 +135,7 @@ export function useArtifactFollow(): void {
         useArtifactFollowStore.getState().drop(call.sessionId, targetPath);
       };
 
-      if (getToolPreflightKind({ name: call.toolName, result }) !== null) {
+      if (getToolPreflightKind({ name: call.toolName, result }) !== null || !result.success) {
         dropFollowForPath(path);
         if (call.path && call.path !== path) dropFollowForPath(call.path);
         if (call.openedPreviewTab && call.path) {
@@ -141,15 +151,15 @@ export function useArtifactFollow(): void {
       if (!call.path) beginFollow(call.sessionId, result.toolCallId, call.toolName, path);
 
       const refresher = getRefresher(call.sessionId, path);
-      if (result.success) refresher.trigger();
+      refresher.trigger();
       const key = artifactFollowKey(call.sessionId, path);
       const priorTimer = completionTimersRef.current.get(key);
       if (priorTimer) clearTimeout(priorTimer);
       const timer = setTimeout(() => {
-        if (result.success) refresher.flush();
+        refresher.flush();
         useArtifactFollowStore.getState().complete(call.sessionId, path);
         completionTimersRef.current.delete(key);
-      }, result.success ? COMPLETE_SETTLE_MS : 0);
+      }, COMPLETE_SETTLE_MS);
       completionTimersRef.current.set(key, timer);
     };
 

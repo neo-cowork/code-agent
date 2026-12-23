@@ -1434,6 +1434,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         Object.assign(config, await resolveForegroundMcpToolScope(config.toolScope));
         // 文字前台由 web TaskManager 承载，免除 CLI 专用的任务工具禁用表。
         config.taskManagerToolsEnabled = true;
+        const foregroundHistory = config.originKind === 'headless' ? undefined : cachedHistory;
         config.allowedToolNames = resolveRoleChatToolFace(
           prompt,
           // 手选/专家连接器收窄必须透传（rework r1）：非空 scope 之外即使意图命中也不进白名单，
@@ -1441,8 +1442,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
           getTextForegroundToolNamesForPrompt(prompt, config.toolScope?.allowedConnectorIds, {
             attachments: body.attachments,
             model: config.modelConfig,
-          }, config.originKind === 'headless' ? undefined : cachedHistory, config.executionIntent?.designCanvasActive),
-          config.agentOverride?.tools, config.agentOverride?.id, true,
+          }, foregroundHistory, config.executionIntent?.designCanvasActive),
+          config.agentOverride?.tools, config.agentOverride?.id, true, undefined, foregroundHistory,
         );
         config.foregroundToolFace = true;
         // 回合级规则块（如存草稿）与工具面同一真源，都从 sessionCommandCenterBrain 取，

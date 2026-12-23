@@ -53,12 +53,14 @@ describe('blobModule', () => {
     if (result.ok) {
       expect(result.meta?.artifact).toMatchObject({
         kind: 'text',
+        role: 'material',
         sourceTool: 'Blob',
         path: file,
         mimeType: 'text/plain',
         sizeBytes: 10,
       });
       expect(result.output).toContain('"sha256"');
+      expect(JSON.parse(result.output)).not.toHaveProperty('role');
     }
   });
 
@@ -78,7 +80,7 @@ describe('blobModule', () => {
       expect(result.output).toContain('AAECAw==');
       expect(result.meta?.bytesRead).toBe(4);
       expect(result.meta?.truncated).toBe(true);
-      expect(result.meta?.artifact).toMatchObject({ kind: 'binary', sourceTool: 'Blob' });
+      expect(result.meta?.artifact).toMatchObject({ kind: 'binary', role: 'material', sourceTool: 'Blob' });
     }
   });
 

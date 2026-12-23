@@ -224,13 +224,28 @@ export function getGptImageConfig(): { base: string; key: string } | undefined {
 
 export function imageEngineIfConfigured(): ImageEngine | undefined {
   if (getZhipuOfficialApiKey()) return 'cogview';
-  return getConfigService().getApiKey('openrouter') ? 'flux' : undefined;
+  if (getConfigService().getApiKey('openrouter')) return 'flux';
+  if (getGptImageConfig()) return 'gptimage';
+  if (getDashscopeApiKey()) return 'wanx';
+  return undefined;
 }
 
 export function determineImageEngine(): ImageEngine {
   const engine = imageEngineIfConfigured();
   if (engine) return engine;
-  throw new Error('图片生成需要本地 API Key：请在设置中配置智谱（CogView-4）或 OpenRouter（FLUX）API Key。');
+  const models = getConfigService().getSettings?.()?.models;
+  const activeProvider = models?.default;
+  const activeModel = activeProvider ? models?.providers?.[activeProvider]?.model : undefined;
+  const activeLabel = activeProvider
+    ? `${activeProvider}${activeModel ? `/${activeModel}` : ''}`
+    : undefined;
+  const activeNote = activeLabel
+    ? `当前对话模型（${activeLabel}）仅提供对话能力，未配置远端生图引擎。`
+    : '';
+  throw new Error(
+    `${activeNote}图片生成需要配置独立生图 API Key：智谱官方（CogView-4）、OpenRouter（FLUX）、百炼 DashScope（通义万相）或自定义 OpenAI 兼容生图端点（GPTIMAGE_PROXY_BASE/KEY）。`
+    + ' Do not retry image_generate without a configured image engine; for illustrations, posters, or PNG/SVG assets, render locally with python3/Pillow or SVG-to-PNG via Bash when appropriate.',
+  );
 }
 
 export function isImageUrl(data: string): boolean {

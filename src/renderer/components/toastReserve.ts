@@ -26,3 +26,28 @@ export function subscribeToastReserveChange(listener: (reserve: number) => void)
   window.addEventListener(TOAST_RESERVE_CHANGE_EVENT, handler);
   return () => window.removeEventListener(TOAST_RESERVE_CHANGE_EVENT, handler);
 }
+
+// 底部决策卡（审批/提问/计划确认）展开时，通知全局 toast 暂时避让到顶部安全区，
+// 防止浮动提示盖住提问输入框或审批按钮（NEO-026）。
+const activeBottomObstructions = new Set<string>();
+const obstructionListeners = new Set<() => void>();
+
+export function setToastBottomObstruction(id: string, active: boolean): void {
+  const prev = activeBottomObstructions.size > 0;
+  if (active) activeBottomObstructions.add(id);
+  else activeBottomObstructions.delete(id);
+  if ((activeBottomObstructions.size > 0) !== prev) {
+    obstructionListeners.forEach((listener) => listener());
+  }
+}
+
+export function hasToastBottomObstruction(): boolean {
+  return activeBottomObstructions.size > 0;
+}
+
+export function subscribeToastBottomObstruction(listener: () => void): () => void {
+  obstructionListeners.add(listener);
+  return () => {
+    obstructionListeners.delete(listener);
+  };
+}

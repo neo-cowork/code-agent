@@ -73,10 +73,14 @@ export function decideArtifactFollowOpen(input: {
   focusInOtherWorkbenchView: boolean;
   lastWorkbenchInteractionAt: number;
   now: number;
+  mediaPlayingInOtherTab?: boolean;
 }): { activate: boolean; attention: boolean } {
   const recentlyInteracted = input.lastWorkbenchInteractionAt > 0
     && input.now - input.lastWorkbenchInteractionAt < ARTIFACT_FOLLOW_INTERACTION_GRACE_MS;
-  const activate = !input.paused && !input.focusInOtherWorkbenchView && !recentlyInteracted;
+  const activate = !input.paused
+    && !input.focusInOtherWorkbenchView
+    && !recentlyInteracted
+    && !input.mediaPlayingInOtherTab;
   return { activate, attention: !activate };
 }
 

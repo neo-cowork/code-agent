@@ -180,14 +180,16 @@ export const CODEX_SESSION = {
  * - 新增 CLI 在这里加一行，不改代码
  */
 export const PROBED_CLI_CANDIDATES: readonly string[] = [
+  // 运行时 / 脚本
+  'python3', 'node',
   // 数据处理 / 文本
   'jq', 'yq', 'rg', 'fd', 'sqlite3',
   // 网页抓取 / 反爬
   'opencli', 'jina',
   // 文档 / OCR
-  'mineru', 'pdftotext', 'pandoc',
+  'mineru', 'pdftotext', 'pandoc', 'soffice', 'tesseract',
   // 媒体
-  'ffmpeg', 'imagemagick',
+  'ffmpeg', 'ffprobe', 'imagemagick',
   // 网络
   'curl', 'wget', 'http',
   // VCS / 包管理（部分系统不带）

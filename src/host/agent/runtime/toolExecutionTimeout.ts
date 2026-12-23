@@ -189,3 +189,22 @@ export function createToolExecutionWatchdog(options: ToolExecutionWatchdogOption
     },
   };
 }
+
+// A sibling waiting for consent may pause the parent, never this child.
+// Abort the owner, but leave lock release to the handler's actual unwind.
+export function watchNestedExecution(id: string, name: string, signal: AbortSignal, stop: () => void): () => void {
+  const timeout = getToolExecutionTimeoutMs(name);
+  const clock = createToolProgressClock({
+    startedAt: Date.now(), getApprovalWaitMs: now => getApprovalWaitMs(id, now),
+  });
+  const timer = timeout === undefined ? undefined : setInterval(() => {
+    if (clock.getInactiveMs() >= timeout) stop();
+  }, TOOL_PROGRESS.REPORT_INTERVAL);
+  const cancel = () => clearInterval(timer);
+  signal.addEventListener('abort', cancel, { once: true });
+  return () => {
+    signal.removeEventListener('abort', cancel);
+    cancel();
+    clearApprovalWait(id);
+  };
+}
