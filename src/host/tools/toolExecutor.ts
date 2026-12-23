@@ -176,6 +176,8 @@ import {
   getFileOwnershipRegistry,
 } from '../services/infra/fileOwnershipRegistry';
 import { getResourceLockManager } from '../services/infra/resourceLockManager';
+import { parseEmbeddedParams, resolveInputPath } from './utils/resolveInputPath';
+import { bindNestedTool } from './nestedToolCall';
 import { fileReadTracker } from './fileReadTracker';
 import { checkExternalModification } from './utils/externalModificationDetector';
 import { getFileMutationActorId } from './modules/file/fileMutationIdentity';
@@ -427,6 +429,10 @@ export type ToolExecutionDelegate = (toolName: string, params: Record<string, un
  * @internal
  */
 export interface ExecuteOptions {
+  /** Bound by the session engine, never exposed on the tool context. */
+  hookChangedInput?: boolean;
+  nestedStopped?: () => boolean;
+  sessionLifecycle?: import('../agent/runtime/toolResultLifecycle').SessionToolLifecycle;
   /** Native Run identity only. Never substitute sessionId or Team runId. */
   runId?: string; turnId?: string;
   /** Stable user message that originated this native turn. */
@@ -514,7 +520,7 @@ export interface ExecuteOptions {
   skillBoundaryAllowedTools?: readonly string[];
   skillDiscoveryService?: SkillDiscoveryService;
   // 内部标记：本次调用由 ctx.executeTool 发起（PTC 脚本里的一次 tools.X()）。
-  // 唯一作用是不给嵌套出来的 context 再签发 executeTool —— 一层封顶，防递归。
+  // 子调用不再签发 executeTool，且在权限检查后复核当前授权。
   nestedToolCall?: boolean;
   // Subagent 执行策略 — 存在即表示这是 subagent 调用。
   // ToolExecutor 在权限决策前先过这道闸：工具白名单 + 收缩策略。
@@ -806,6 +812,25 @@ export class ToolExecutor {
     }
 
     const executionToolName = toolDef.name;
+    // Bind the path the handler will actually open, including inline line ranges.
+    // Keep ordinary direct calls on their existing path and permission policy.
+    const guardedRead = executionToolName === 'Read' && (options.hookChangedInput || options.nestedToolCall);
+    let readTarget: string | undefined;
+    if (guardedRead && typeof params.file_path === 'string') {
+      const parsed = parseEmbeddedParams(params.file_path, NaN, NaN);
+      if (parsed.inputPath !== params.file_path) {
+        if (parseEmbeddedParams(parsed.inputPath, NaN, NaN).inputPath !== parsed.inputPath) {
+          return { success: false, error: 'AMBIGUOUS_READ_PATH' };
+        }
+        params = { ...params, file_path: parsed.inputPath,
+          ...(!Number.isNaN(parsed.offset) && { offset: parsed.offset }),
+          ...(!Number.isNaN(parsed.limit) && { limit: parsed.limit }) };
+      }
+      readTarget = resolveCanonicalRunPath(resolveInputPath(parsed.inputPath, this.executionCwd));
+      if (this.runContext?.workspaceScope && !resolveWorkspacePath(this.runContext.workspaceScope, readTarget, 'read')) {
+        return { success: false, error: 'RUN_WORKSPACE_BOUNDARY' };
+      }
+    }
     const pageRead = options.foregroundToolFace && executionToolName === 'web_fetch';
     if (pageRead && !matchesForegroundPage(options.foregroundUserPrompt, params.url)) {
       return { success: false, error: 'FOREGROUND_PAGE_MISMATCH' };
@@ -1529,21 +1554,9 @@ export class ToolExecutor {
       guardFabricTraceStep = guardFabricGate.traceStep;
     }
 
-    // 嵌套工具再入口（PTC）：绑定 this + 本次 options，让 tools.X() 走回**同一个**
-    // executor 的完整 execute()。收缩档靠「同实例 + 原样透传 options」继承，不复制。
-    // 嵌套调用自身带 nestedToolCall 标记 → 它的 context 不再签发 executeTool（一层封顶）。
-    let nestedCallSeq = 0;
-    const executeNestedTool = options.nestedToolCall
-      ? undefined
-      : (nestedToolName: string, nestedParams: Record<string, unknown>) => this.execute(
-        nestedToolName,
-        trimIdentifierArgs(nestedParams, { includeCommand: true }),
-        {
-          ...options,
-          nestedToolCall: true,
-          currentToolCallId: `${options.currentToolCallId ?? executionToolName}:nested:${++nestedCallSeq}`,
-        },
-      );
+    const executeNestedTool = options.nestedToolCall ? undefined : bindNestedTool(
+      this, executionToolName, { ...options, sessionId: effectiveSessionId, runId: effectiveRunId },
+    );
 
     // Root executions have a stable agent identity across turns. Spawned executions must
     // supply their concrete agent id; leaving it undefined makes file mutations fail loud.
@@ -1855,7 +1868,7 @@ export class ToolExecutor {
     // B1 第 4 档「只读探索」判定：语义与档位改写规则集中在 toolPermissionClassification.ts
     const sessionPermissionMode = resolveSessionPermissionMode(
       this.permissionModeOverride,
-      options.sessionId,
+      effectiveSessionId,
       this.permissionModeOverrideIsInheritedCeiling,
     );
     const fullAccessReason = fullAccessConfirmationReason(executionToolName, params, {
@@ -2927,7 +2940,7 @@ export class ToolExecutor {
       sessionId: effectiveSessionId,
       workingDirectory: this.runtimeWorkspace,
     };
-    const canUseToolCache = !pageRead && toolCache.isCacheable(executionToolName);
+    const canUseToolCache = !options.nestedToolCall && !pageRead && toolCache.isCacheable(executionToolName);
 
     if (canUseToolCache) {
       const cached = toolCache.get(executionToolName, params, toolCacheScope);
@@ -3052,6 +3065,18 @@ export class ToolExecutor {
         startedAt: startTime,
         goalRecoverySnapshot: this.runContext?.goalRecoverySnapshotProvider?.(),
       });
+      if (options.abortSignal?.aborted || options.nestedStopped?.() || isToolDeniedByRunPolicy(runPolicy, executionToolName)
+          || options.sessionLifecycle?.denied(executionToolName)
+          || (readTarget && (typeof params.file_path !== 'string'
+            || resolveCanonicalRunPath(resolveInputPath(params.file_path, this.executionCwd)) !== readTarget))
+          || (options.subagentPolicy && !options.subagentPolicy.allowedTools.has(executionToolName))
+          || ((options.nestedToolCall || options.hookChangedInput) && (isEmergencyStopActive()
+            || resolveSessionPermissionMode(this.permissionModeOverride, effectiveSessionId, this.permissionModeOverrideIsInheritedCeiling) !== sessionPermissionMode
+            || resolveUserRuleOutcomeForTool(effectiveSessionId, policyToolName, params, effectiveRunId).kind === 'denied'))) {
+        executionLedger.complete('error', 'TOOL_AUTHORIZATION_REVOKED');
+        await durableCheckpoint.complete(false);
+        return { success: false, error: 'TOOL_AUTHORIZATION_REVOKED' };
+      }
       executionStarted = true;
       options.turnTrace?.record('tool_execution_start', {
         toolCallId: options.currentToolCallId ?? executionId, toolName: executionToolName,

@@ -281,7 +281,7 @@ const gates = [
     args: ['--prefix', 'packages/internal/evaluation-center', 'run', 'build'],
   },
   {
-    ci: 'swarm-ci / unit / Unit + renderer vitest (4 shards)',
+    ci: 'swarm-ci / unit / Unit + renderer vitest (6 shards)',
     command: 'node',
     // 与 swarm-ci.yml unit job 收同一组整目录及排除；本地串行跑全集，CI 分片并行。
     // 整目录递归包含根级测试，无需再维护 rootUnitTestFiles 的 glob 镜像与空展开自检。

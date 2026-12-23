@@ -339,6 +339,8 @@ export interface HookExecutionResult {
   message?: string;
   /** Modified input (for PreToolUse hooks that modify tool input) */
   modifiedInput?: string;
+  /** PostToolUse replacement text. Non-text replacements are rejected at delivery. */
+  modifiedOutput?: unknown;
   /** Duration of hook execution in ms */
   duration: number;
   /** Error if hook failed */
