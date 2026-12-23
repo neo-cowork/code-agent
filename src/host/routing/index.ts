@@ -26,8 +26,4 @@ export {
 } from './intentClassifier';
 
 // Role capability pre-check gate (desktop / computer-use compatibility)
-export {
-  analyzeTaskCapabilityRequirement,
-  checkRoleCapabilityForTask,
-  hasDesktopOperationTool,
-} from './roleCapabilityGate';
+export { checkRoleCapabilityForTask } from './roleCapabilityGate';

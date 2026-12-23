@@ -79,7 +79,7 @@ const OPEN_DESKTOP_APP_TARGET_RE = new RegExp(
   'iu',
 );
 
-export interface TaskCapabilityRequirement {
+interface TaskCapabilityRequirement {
   requiresDesktopOperation: boolean;
   forbidsFileTools: boolean;
   forbidsShellTools: boolean;
@@ -109,11 +109,11 @@ export type RoleCapabilityCheckResult =
       requirement: TaskCapabilityRequirement;
     };
 
-export function hasDesktopOperationTool(tools: readonly string[]): boolean {
+function hasDesktopOperationTool(tools: readonly string[]): boolean {
   return tools.some((tool) => DESKTOP_OPERATION_TOOL_NAMES.has(tool.trim().toLowerCase()));
 }
 
-export function analyzeTaskCapabilityRequirement(task: string): TaskCapabilityRequirement {
+function analyzeTaskCapabilityRequirement(task: string): TaskCapabilityRequirement {
   if (typeof task !== 'string' || !task.trim()) {
     return {
       requiresDesktopOperation: false,

@@ -4,10 +4,8 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   RoutingService,
-  analyzeTaskCapabilityRequirement,
   checkRoleCapabilityForTask,
   getRoutingService,
-  hasDesktopOperationTool,
   resetRoutingService,
 } from '../../../src/host/routing';
 import { resolveAgentRouting } from '../../../src/host/agent/orchestrator/agentRoutingResolver';
@@ -52,26 +50,26 @@ describe('roleCapabilityGate', () => {
   const qingheTools = loadBuiltinRoleAsRegistered('青禾').tools;
 
   it('recognizes desktop/CUA tool names and excludes screenshot-only allowlists', () => {
-    expect(hasDesktopOperationTool(['Read', 'computer_use'])).toBe(true);
-    expect(hasDesktopOperationTool(['Computer'])).toBe(true);
-    expect(hasDesktopOperationTool(['CUA'])).toBe(true);
-    expect(hasDesktopOperationTool(['screenshot', 'Read', 'Write'])).toBe(false);
-    expect(hasDesktopOperationTool(qingheTools)).toBe(false);
+    const checkTools = (tools: string[]) =>
+      checkRoleCapabilityForTask({ task: RR241_TEXTEDIT_PROMPT, role: 'probe', tools }).compatible;
+    expect(checkTools(['Read', 'computer_use'])).toBe(true);
+    expect(checkTools(['Computer'])).toBe(true);
+    expect(checkTools(['CUA'])).toBe(true);
+    expect(checkTools(['screenshot', 'Read', 'Write'])).toBe(false);
+    expect(checkTools(qingheTools)).toBe(false);
   });
 
   it('detects the exact RR241 TextEdit desktop operation prompt and rejects 青禾', () => {
-    const req = analyzeTaskCapabilityRequirement(RR241_TEXTEDIT_PROMPT);
-    expect(req.requiresDesktopOperation).toBe(true);
-    expect(req.forbidsFileTools).toBe(true);
-    expect(req.forbidsShellTools).toBe(true);
-    expect(req.targetsOpenDesktopApp).toBe(true);
-
     const check = checkRoleCapabilityForTask({
       task: RR241_TEXTEDIT_PROMPT,
       role: '青禾',
       roleName: '青禾',
       tools: qingheTools,
     });
+    expect(check.requirement.requiresDesktopOperation).toBe(true);
+    expect(check.requirement.forbidsFileTools).toBe(true);
+    expect(check.requirement.forbidsShellTools).toBe(true);
+    expect(check.requirement.targetsOpenDesktopApp).toBe(true);
     expect(check.compatible).toBe(false);
     if (!check.compatible) {
       expect(check.missingCapability).toBe('desktop_computer_use');
@@ -94,10 +92,8 @@ describe('roleCapabilityGate', () => {
     'Type the paragraphs directly into the open TextEdit window without file read/write tools.',
     'Perform GUI automation to update the open document in Notes.',
   ])('flags desktop/GUI operation task as requiring desktop capability: %s', (task) => {
-    const req = analyzeTaskCapabilityRequirement(task);
-    expect(req.requiresDesktopOperation).toBe(true);
-
     const denied = checkRoleCapabilityForTask({ task, role: '青禾', tools: qingheTools });
+    expect(denied.requirement.requiresDesktopOperation).toBe(true);
     expect(denied.compatible).toBe(false);
 
     const allowed = checkRoleCapabilityForTask({ task, role: 'desktop-worker', tools: ['computer_use', 'Read'] });
@@ -117,10 +113,8 @@ describe('roleCapabilityGate', () => {
     'Write an article about how to use computer_use safely for productivity.',
     'Review the computer_use schema tests and fix any typo.',
   ])('allows normal content/non-desktop tasks without false positives: %s', (task) => {
-    const req = analyzeTaskCapabilityRequirement(task);
-    expect(req.requiresDesktopOperation).toBe(false);
-
     const check = checkRoleCapabilityForTask({ task, role: '青禾', tools: qingheTools });
+    expect(check.requirement.requiresDesktopOperation).toBe(false);
     expect(check.compatible).toBe(true);
   });
 

@@ -245,7 +245,7 @@ function isAcceptedPreannouncedDelegate(messages: readonly Message[], result: To
  * (accepted/queued `delegate_task`), so the foreground turn itself must not emit
  * a top-level task completion notification.
  */
-export function isForegroundDelegateHandoffTurn(messages: readonly Message[]): boolean {
+function isForegroundDelegateHandoffTurn(messages: readonly Message[]): boolean {
   const runMessages = messagesForCurrentRun(messages, true);
   if (runMessages.length === 0) return false;
   for (const message of runMessages) {
