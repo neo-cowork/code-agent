@@ -1422,21 +1422,6 @@
       "kind": "export"
     },
     {
-      "file": "src/host/desktop/desktopActivityPlanningBridge.ts",
-      "name": "DESKTOP_RECOVERY_OBJECTIVE",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/desktop/desktopActivityPlanningBridge.ts",
-      "name": "DESKTOP_RECOVERY_PHASE_NOTES",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/desktop/desktopActivityPlanningBridge.ts",
-      "name": "DESKTOP_RECOVERY_PHASE_TITLE",
-      "kind": "export"
-    },
-    {
       "file": "src/host/desktop/desktopActivityUnderstandingService.ts",
       "name": "buildDesktopActivitySlices",
       "kind": "export"
@@ -1459,41 +1444,6 @@
     {
       "file": "src/host/desktop/desktopActivityUnderstandingService.ts",
       "name": "summarizeDesktopActivitySlice",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/desktop/desktopActivityUnderstandingService.ts",
-      "name": "syncDesktopTodoCandidatesToTaskStore",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/desktop/desktopContextBridge.ts",
-      "name": "buildDesktopWorkspaceContextBlock",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/desktop/desktopContextBridge.ts",
-      "name": "DesktopAutoRecoveryOutcome",
-      "kind": "type"
-    },
-    {
-      "file": "src/host/desktop/desktopContextBridge.ts",
-      "name": "DesktopPlanningSyncResult",
-      "kind": "type"
-    },
-    {
-      "file": "src/host/desktop/desktopContextBridge.ts",
-      "name": "DesktopTaskSyncResult",
-      "kind": "type"
-    },
-    {
-      "file": "src/host/desktop/desktopContextBridge.ts",
-      "name": "syncDesktopTasksToPlanning",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/desktop/desktopContextBridge.ts",
-      "name": "syncDesktopTodosToTaskStore",
       "kind": "export"
     },
     {
@@ -2629,11 +2579,6 @@
     {
       "file": "src/host/planning/planningStatePublisher.ts",
       "name": "planningStateEmitter",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/planning/recoveredWorkOrchestrator.ts",
-      "name": "WORKSPACE_RECOVERY_OBJECTIVE",
       "kind": "export"
     },
     {
