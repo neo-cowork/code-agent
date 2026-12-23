@@ -53,6 +53,7 @@ const DOT_CLASS: Record<RunOverviewTone, string> = {
   live: 'bg-mark-info motion-safe:animate-pulse',
   waiting: 'bg-mark-warning',
   done: 'bg-mark-success',
+  cancelled: 'bg-mark-neutral',
   error: 'bg-mark-danger',
 };
 

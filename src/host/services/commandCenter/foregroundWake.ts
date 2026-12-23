@@ -844,6 +844,9 @@ export function createForegroundWake(
         // 前台 brain 块教模型「用 Edit 或 Write 直接完成」「delegate_task 派活」，与这一轮的
         // 只读面互相矛盾；这一轮只留 FOREGROUND_WAKE_CONTRACT（或在缺件续派时切为
         // continuation contract），正向描述本轮能做什么（ADR-056）。正常前台轮不受影响。
+        ...(!allowContinuationDelegate && task.options?.requestedOutputs
+          ? { requestedOutputs: task.options.requestedOutputs }
+          : {}),
         turnSystemContext: [allowContinuationDelegate ? buildContinuationWakeContract(missingRequestedOutputs) : FOREGROUND_WAKE_CONTRACT],
         terminalErrorSink: (data: unknown) => {
           if (capturedError === null || capturedError === 'Max iterations reached') {
@@ -880,12 +883,18 @@ export function createForegroundWake(
       let thrownError: string | null = null;
       let thrownFailure: unknown;
       let reportedToUser = false;
+      let delegatedContinuation = false;
       const stopObserving = manager.observeAgentEvents((eventSessionId, event, taskId) => {
         if (eventSessionId !== sessionId || taskId || event.type !== 'message') return;
         const message = event.data as Message;
-        if (message.role === 'assistant' && !message.isMeta
-          && typeof message.content === 'string' && message.content.trim()
-          && !message.toolCalls?.length) reportedToUser = true;
+        if (message.role === 'assistant' && !message.isMeta) {
+          if (allowContinuationDelegate && message.toolCalls?.some((call) => call.name === 'delegate_task')) {
+            delegatedContinuation = true;
+          }
+          if (typeof message.content === 'string' && message.content.trim() && !message.toolCalls?.length) {
+            reportedToUser = true;
+          }
+        }
       });
       try {
         const helpers = status === 'completed' ? reportedCompletionHelpers(sessionId, task.id, task.shortName) : undefined;
@@ -905,7 +914,13 @@ export function createForegroundWake(
       }
       const failureMessage = capturedError === 'Max iterations reached' && thrownError
         ? thrownError : capturedError ?? thrownError;
-      noticeReason = reportedToUser ? 'wake_reported' : failureMessage !== null ? 'wake_failed' : 'wake_no_report';
+      noticeReason = reportedToUser
+        ? 'wake_reported'
+        : failureMessage !== null
+          ? 'wake_failed'
+          : delegatedContinuation
+            ? 'wake_delegated_continuation'
+            : 'wake_no_report';
       if (reportedToUser && failureMessage === 'Max iterations reached') {
         dependencies.logger.info('Foreground wake reported to user; ignoring max-iterations marker', {
           sessionId, taskId: task.id,
@@ -940,10 +955,18 @@ export function createForegroundWake(
       if (pending) dropPending(pending);
       // A pending wake for this same task still owns the banner; every other exit ends it here.
       if (pendingBySession.get(sessionId)?.task.id !== task.id) {
-        if (!turnRan || noticeReason === 'wake_fixed_reply' || noticeReason === 'wake_failed') {
-          releaseFailedChildWithoutWake(sessionId, task.id);
+        if (noticeReason === 'wake_delegated_continuation') {
+          takeWithheldCompletionNoticeMarks(sessionId, task.id);
+          dependencies.logger.info('Foreground wake handed off to continuation delegate_task; suppressing completion banner', {
+            sessionId,
+            taskId: task.id,
+          });
+        } else {
+          if (!turnRan || noticeReason === 'wake_fixed_reply' || noticeReason === 'wake_failed') {
+            releaseFailedChildWithoutWake(sessionId, task.id);
+          }
+          await settleWithheldNotice(noticeReason);
         }
-        await settleWithheldNotice(noticeReason);
       }
       inFlightSessions.delete(sessionId);
       // 只有真跑过唤醒轮才补投在途期间攒下的那次；推迟/跳过的路径补投会自旋

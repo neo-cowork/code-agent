@@ -237,3 +237,39 @@ describe('关键字脱敏不进共享 registry（工具结果/历史/日志不�
     expect(redactCommandSecrets('mysql --password=hunter2xyz')).toBe('mysql --password=***REDACTED***');
   });
 });
+
+describe('parkApproval backgroundLane preservation (NEO-035/NEO-052)', () => {
+  beforeEach(() => {
+    resetPermissionModeManager();
+  });
+
+  afterEach(() => {
+    resetPermissionModeManager();
+  });
+
+  it('preserves backgroundLane=true when a background-lane approval is parked without runId/agentId', () => {
+    const insert = vi.fn();
+    const island = new OrchestratorPermissionIsland({
+      getSettings: () => settings(),
+      isDevModeAutoApproveEnabled: () => false,
+      getExecutionTopology: () => 'main',
+      hasApprovalUi: () => false,
+      isDetachedRun: () => true,
+      backgroundTaskLane: true,
+      backgroundTask: { id: 'session-work-123', title: '验证网页' },
+      onEvent: vi.fn(),
+      injectedPendingApprovalRepo: { insert, resolve: vi.fn(() => 1) } as unknown as PendingApprovalRepository,
+    });
+    void island.requestPermission({
+      type: 'command',
+      tool: 'validate_html_in_app',
+      details: { path: '/tmp/brew.html' },
+      sessionId: 'sess-bg-park',
+      parentToolUseId: 'toolu_bg_1',
+    });
+
+    const payload = parkedPayload(insert);
+    expect(payload.backgroundLane).toBe(true);
+    island.drainPendingPermissions();
+  });
+});

@@ -68,6 +68,7 @@ import { registerContextHandlers } from './context.ipc';
 import { registerProviderHandlers } from './provider.ipc';
 import { registerLivePreviewHandlers } from './livePreview.ipc';
 import { registerTerminalHandlers } from './terminal.ipc';
+import { registerWorktreeHandlers } from './worktree.ipc';
 import { registerActivityHandlers } from './activity.ipc';
 import { registerInAppValidationHandlers } from './inAppValidation.ipc';
 import { registerPromptHandlers } from './prompt.ipc';
@@ -319,6 +320,9 @@ export function setupAllIpcHandlers(ipcMain: IpcMain, deps: IpcDependencies): vo
 
   // Terminal handlers (右栏交互 shell + Agent 共享 PTY)
   registerTerminalHandlers(ipcMain);
+
+  // Worktree handlers (项目/会话独立副本：git worktree 生命周期、变更审阅与合并)
+  registerWorktreeHandlers(ipcMain, getAppService);
 
   // Prompt handlers (提示词管理 + override)
   registerPromptHandlers(ipcMain);

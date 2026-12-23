@@ -16,6 +16,7 @@ import { formatDateTime } from '../../../utils/formatDateTime';
 import { EnvAssistCard } from './EnvAssistCard';
 import React, { useCallback } from 'react';
 import { AlertTriangle, Copy, KeyRound, MessageSquarePlus, RotateCcw, SwitchCamera } from 'lucide-react';
+import { classifyModelErrorMessage } from '@shared/modelErrorDiagnostics';
 import type { AgentErrorCategory, AgentErrorMetadata } from '@shared/contract';
 import type { AgentErrorRunInfo } from '@shared/contract/trace';
 import { useI18n } from '../../../hooks/useI18n';
@@ -115,10 +116,16 @@ function formatResetTime(resetAt: string, locale: string): string | null {
 
 /** 按 category 查 i18n 文案；context_length 的建议带 token 数模板，usage_limit 带窗口词与恢复时间。 */
 export function resolveAgentErrorCopy(
-  error: Pick<AgentErrorMetadata, 'category' | 'httpStatus' | 'requestedTokens' | 'maxTokens' | 'usageWindowText' | 'resetAt'>,
+  error: Pick<AgentErrorMetadata, 'category' | 'httpStatus' | 'requestedTokens' | 'maxTokens' | 'usageWindowText' | 'resetAt'> & { rawMessage?: string },
   t: Translations,
   locale = 'zh-CN',
 ): { title: string; suggestion: string } {
+  if (error.category === 'generic' && error.rawMessage) {
+    const diagnostic = classifyModelErrorMessage(error.rawMessage, error.httpStatus, locale.startsWith('en') ? 'en' : 'zh');
+    if (diagnostic?.code === 'first_output_timeout') {
+      return { title: diagnostic.message, suggestion: diagnostic.suggestion };
+    }
+  }
   const copy = t.agentError.categories[error.category] ?? t.agentError.categories.generic;
   if (error.category === 'generic' && error.httpStatus && error.httpStatus >= 500) {
     const generic = t.agentError.categories.generic;

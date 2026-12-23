@@ -937,4 +937,25 @@ describe('NEO-005/006/064/072/068 creative task routing and standalone execution
     expect(rules).toContain('delegate the full end-to-end production');
     expect(rules).toContain('if the user declines a checklist operation, do not retry checklist tools and do not stop the task');
   });
+
+  it('routes single self-contained HTML/SVG files to foreground Read/Edit/Write without unnecessary delegate_task', () => {
+    for (const prompt of [
+      '把 coffee_landing.html 的主色改成暖棕色并保存。',
+      '做一个单文件离线网页 landing.html，展示咖啡品牌故事。',
+      '做一个单文件矢量海报 poster.svg，包含中文标题和图标。',
+    ]) {
+      const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
+      expect(rules, prompt).toContain('Produce or update the file directly in the foreground using Read/Edit/Write without calling delegate_task');
+      expect(rules, prompt).not.toContain('delegate the full end-to-end production');
+    }
+
+    for (const delegated of [
+      '做一个单文件网页 index.html，并用浏览器打开截图验收。',
+      '根据 workshops.csv 同时生成 brief.pptx 和 report.html。',
+      '用 Bash 脚本批量重命名文件并生成 index.html。',
+    ]) {
+      const rules = getSessionCommandCenterTurnRulesForPrompt(delegated).join('\n');
+      expect(rules, delegated).toContain('delegate the full end-to-end production');
+    }
+  });
 });

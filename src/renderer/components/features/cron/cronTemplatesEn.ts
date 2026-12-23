@@ -4,9 +4,7 @@
 // 手写英文版（方案 A1）：不用模型翻译——非确定性会改写契约标记。与中文版逐段对译，
 // 以下字节必须与中文版/host 注入完全一致，不许翻译：
 //   - <cron_snapshot>…</cron_snapshot> / <cron_alert>…</cron_alert> 标签；
-//   - 工具与字段名：mail_send、mail_draft、calendar_create_event、calendar_update_event、
-//     calendar_delete_event、appTableRecord.search、start_time、end_time、app_token、
-//     table_id、record_id；
+//   - 飞书工具与字段名：appTableRecord.search、start_time、end_time、app_token、table_id、record_id；
 //   - host 注入的时间锚标签「今天本地 00:00」「次日本地 00:00」（cronAgentPrompt.ts
 //     注入的中文标签本身，英文任务照抄这两个值）；
 //   - 晨间分诊契约行：块头 "Draft N (not sent)"、失败腿 "Not read: <source>"、
@@ -14,6 +12,8 @@
 //     （sessionCommandCenterBrain 的 SAVE_DRAFT_REPLY_RE 与晨报解析块认这些写法）。
 // 本文件只进 en 档；zh 输出与 cronTemplates.ts 内的中文原文逐字节相同。
 // ============================================================================
+
+import { MORNING_TRIAGE_READ_ONLY_EN } from '../../../i18n/morningTriageReadOnly';
 
 /** 晨间分诊未绑定角色时的提示词（en）。结构与中文 MORNING_TRIAGE_BASE_PROMPT 逐段对应。 */
 const MORNING_TRIAGE_BASE_PROMPT_EN =
@@ -33,7 +33,7 @@ const MORNING_TRIAGE_DRAFTING_BLOCK_EN =
   'The third line is only the subject, without the word "Subject". From the fourth line until the next block is the body; do not write the word "Body" there; write the body in the language of the sender\'s email, with a tone that follows the injected role memory. ' +
   'Mark the source at the end of every item: for email, "(source: sender · subject)"; for calendar events, "(source: event title · time)". ' +
   'Compare today\'s calendar events pairwise and name every overlapping pair — for example, when a call lands mid-flight, write "Schedule conflict: the 14:00 call overlaps the 13:30 flight (source: calendar)". ' +
-  'Do not call mail_send or mail_draft, do not call calendar_create_event, calendar_update_event, calendar_delete_event, or any tool that would create, modify, or delete calendar events; drafts live only in this morning brief and must not be sent out. ' +
+  `${MORNING_TRIAGE_READ_ONLY_EN} ` +
   'On a final line of its own, tell the user: to file one of these into the mailbox, reply "save draft N" in this conversation, where N is the draft number.';
 
 function morningTriagePromptEn(values: Record<string, string>): string {

@@ -28,12 +28,12 @@ import {
 } from './wakeRationale';
 import { recordWakeDecision, WAKE_LEDGER_PROMPT } from './roleWakeLedger';
 import { beginReportRouting, settleReport } from './roleReportRouting';
-import { withRoleWakeAutomation } from './roleWakeAutomation';
+import { withRoleWakeAutomation, type WakeRecoveryData } from './roleWakeAutomation';
 import { assertUnattendedBudgetAvailable } from './unattendedBudgetGate';
 import { getKnownToolNames } from '../../tools/knownToolNames';
 import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
 import { resolveTurnToolFace } from '../../agent/runtime/turnToolFace';
-import { preflightCadence } from './roleWakePreflight';
+import { preflightCadence, restoreWakeCheckpoint } from './roleWakePreflight';
 import { correctDecisionForUnreadableSources, type ResolvedWakeExternalDelta, storeWakeProposalsFromWake } from './roleWakeFindWork';
 import {
   abortedWakeGoal,
@@ -174,6 +174,7 @@ export function parseWakeDecision(finalOutput: string): RoleWakeDecision {
 
 // 醒来循环（设计 §3）
 export interface WakeRoleOptions {
+  executionId?: string;
   /** event 触发时的来源会话（长任务所在会话） */
   sourceSessionId?: string;
   /** event 触发时传入的 run 产出摘要（角色总结 + next steps 的输入） */
@@ -297,8 +298,46 @@ export async function wakeRole(
     },
   });
 
+  return runWakeSession({
+    roleId, trigger, session, workspacePath, config, instantiation, options, externalDelta, preflight, now,
+  });
+}
+
+export async function resumeWakeSession(input: {
+  roleId: string; trigger: RoleWakeTrigger; sessionId: string; workspacePath: string;
+  runId: string; sourceMessageId: string; denied: boolean; recovery: WakeRecoveryData;
+}): Promise<RoleWakeResult> {
+  const { roleId, trigger, sessionId, workspacePath, recovery } = input;
+  const instantiation = await instantiateRole(roleId, trigger, {
+    task: `${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}（${trigger}）`, workspacePath,
+  });
+  return runWakeSession({
+    roleId, trigger, session: { id: sessionId }, workspacePath, instantiation, resume: input,
+    config: await resolveRoleProactivityConfig(roleId), now: new Date(recovery.startedAt),
+    preflight: { unreadable: recovery.unreadable,
+      ...(recovery.checkpoint && restoreWakeCheckpoint(roleId, workspacePath, recovery.checkpoint)) },
+    externalDelta: recovery.externalSources ? { sourceNames: recovery.externalSources } : undefined,
+  });
+}
+
+async function runWakeSession(input: {
+  roleId: string; trigger: RoleWakeTrigger; session: { id: string }; workspacePath?: string;
+  config: RoleProactivityConfig; instantiation: Awaited<ReturnType<typeof instantiateRole>>;
+  options?: WakeRoleOptions; externalDelta?: ResolvedWakeExternalDelta; now: Date;
+  preflight?: Partial<Awaited<ReturnType<typeof preflightCadence>>>;
+  resume?: Parameters<typeof resumeWakeSession>[0];
+}): Promise<RoleWakeResult> {
+  const { roleId, trigger, session, workspacePath, config, instantiation, options, externalDelta, preflight, now, resume } = input;
+  const { getSessionManager } = await import('../infra/sessionManager');
+  const sessionManager = getSessionManager();
+  const recordDecision = (value: Parameters<typeof recordWakeDecision>[4]) =>
+    recordWakeDecision(roleId, trigger, workspacePath, now.getTime(), value);
   const finishRouting = beginReportRouting(session.id, roleId);
   return withRoleWakeAutomation({
+    resuming: !!resume,
+    recovery: { startedAt: now.getTime(), executionId: options?.executionId,
+      checkpoint: preflight?.checkpoint, unreadable: preflight?.unreadable,
+      externalSources: externalDelta?.section ? externalDelta.sourceNames : undefined },
     sessionId: session.id, roleId, trigger, sourceSessionId: options?.sourceSessionId,
     title: `${roleId} · ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}`, handoffPrompt: options?.handoffPrompt,
   }, async () => {
@@ -313,7 +352,7 @@ export async function wakeRole(
     const wakeTimeoutMs = options?.wakeTimeoutMs ?? ROLE_PROACTIVITY.WAKE_TIMEOUT_MS;
     assertUnattendedBudgetAvailable();
 
-    const advanceSuppressed = await runWakeWithDenialCheck(session.id, { roleId, trigger }, async () => {
+    const degraded = await runWakeWithDenialCheck(session.id, { roleId, trigger }, async () => {
       if (orchestrator) {
         if (workspacePath) {
           tm.setWorkingDirectory(session.id, workspacePath);
@@ -322,9 +361,9 @@ export async function wakeRole(
         orchestrator.setExecutionTopology('async_agent');
         const wakeTools = await resolveWakeRunToolScope(roleId);
         try {
-          await withWakeRunTimeout(() => orchestrator.sendMessage(wakePrompt, undefined, {
-            mode: 'normal',
-            inputSource: 'automation',
+          const runOptions = {
+            mode: 'normal' as const,
+            inputSource: 'automation' as const,
             systemInstructions: [UNATTENDED_TRUST_NOTICE],
             disableAutoAgent: true,
             agentOverrideId: roleId,
@@ -332,7 +371,13 @@ export async function wakeRole(
             maxIterations: ROLE_PROACTIVITY.WAKE_MAX_ITERATIONS,
             ...(wakeTools.allowedToolNames ? { allowedToolNames: wakeTools.allowedToolNames } : {}),
             ...(wakeTools.deniedToolNames?.length ? { deniedToolNames: wakeTools.deniedToolNames } : {}),
-          }), {
+          };
+          await withWakeRunTimeout(async () => {
+            if (!resume) return orchestrator.sendMessage(wakePrompt, undefined, runOptions);
+            logger.info('Resuming expert wake', { runId: resume.runId, roleId, ...wakeTools });
+            await tm.resumeExistingDurableRun(session.id, resume.runId, await sessionManager.getMessages(session.id),
+              { ...runOptions, recoveredWorkingDirectory: workspacePath }, undefined, resume.sourceMessageId);
+          }, {
             roleId,
             sessionId: session.id,
             phase: 'wake-run', timeoutMs: wakeTimeoutMs,
@@ -343,6 +388,7 @@ export async function wakeRole(
           tm.cleanup(session.id);
         }
       } else {
+        if (resume) throw new Error('WAKE_RUNTIME_UNAVAILABLE');
         await runWakeViaCliLoop({
           sessionId: session.id,
           roleId,
@@ -360,6 +406,7 @@ export async function wakeRole(
     const assistantMessages = (sessionWithMessages?.messages ?? []).filter((m) => m.role === 'assistant' && m.content);
     const finalOutput = assistantMessages.length > 0 ? assistantMessages[assistantMessages.length - 1].content : '';
 
+    const advanceSuppressed = degraded || resume?.denied;
     const parsedDecision = parseWakeDecision(finalOutput);
     const proposal = advanceSuppressed ? null : parseAdvanceGoalProposal(finalOutput);
     let decision = proposal ? 'advance' : parsedDecision;
@@ -371,7 +418,7 @@ export async function wakeRole(
       logger.info('Wake decision forced to silence: excluded topic', { roleId, trigger, parsedDecision });
       decision = 'silence';
     }
-    if (externalDelta?.section && !excluded) decision = correctDecisionForUnreadableSources({ decision, finalOutput, sourceNames: externalDelta.sourceNames, roleId });
+    if (externalDelta && (externalDelta.section || resume) && !excluded) decision = correctDecisionForUnreadableSources({ decision, finalOutput, sourceNames: externalDelta.sourceNames, roleId });
     await storeWakeProposalsFromWake({ roleId, finalOutput, config });
     const wakeText = stripWakeMarkup(finalOutput);
     let summary = plainWakeSummary(wakeText, parsedRationale.rationale);

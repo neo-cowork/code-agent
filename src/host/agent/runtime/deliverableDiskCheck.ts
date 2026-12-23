@@ -35,6 +35,7 @@ import { currentMessages } from './documentEvidenceBoundary';
 import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
+import { claimsUnexecutedBackgroundDelegation } from './unexecutedDelegationCheck';
 import { analyzeRequestedOutputs, findMissingRequestedOutputsOnDisk, isCompletedBackgroundWake, isReadOnlyVerificationRequest, isSubstituteOrProcessFileForRequest, resolveRequestedOutputs } from './requestedOutputs';
 import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 import {
@@ -97,7 +98,7 @@ export interface DeliverableClaim {
   source: 'declared' | 'inferred' | 'written';
 }
 
-type DeliverableMissingKind = 'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'slide_background' | 'none_produced';
+type DeliverableMissingKind = 'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'slide_background' | 'none_produced' | 'unexecuted_delegation';
 
 export interface DeliverableMissing {
   claim: DeliverableClaim;
@@ -875,6 +876,9 @@ export function formatDeliverableProblems(missing: readonly DeliverableMissing[]
     if (item.kind === 'none_produced') {
       return `DELIVERABLE_NONE_PRODUCED: ${item.requestedFormat ?? item.claim.claimed}`;
     }
+    if (item.kind === 'unexecuted_delegation') {
+      return `DELIVERABLE_UNEXECUTED_DELEGATION: ${item.requestedFormat ?? item.claim.claimed}`;
+    }
     if (item.kind === 'placeholder') {
       const first = item.placeholderHits?.[0];
       return `DELIVERABLE_PLACEHOLDER_CONTENT: ${item.claim.resolved}${first ? `（${first.location}：${first.fragment}）` : ''}`;
@@ -913,6 +917,9 @@ function buildDeliverableRepairPrompt(missing: readonly DeliverableMissing[]): s
       const noun = noneProducedNoun(item.requestedFormat, item.claim.claimed);
       const gap = noun === '文件' ? '' : ' ';
       return `${index + 1}. 用户请求的${gap}${noun}本轮没有生成。`;
+    }
+    if (item.kind === 'unexecuted_delegation') {
+      return `${index + 1}. 你在回复中声称已将制作任务交给后台，但本轮从未成功调用 delegate_task，且请求的文件在磁盘上未生成。请立刻调用 delegate_task 一次派发完整制作与验证（不要只输出文字），或如实说明尚未启动后台任务。`;
     }
     if (item.kind === 'placeholder') {
       const hitLines = (item.placeholderHits ?? []).map((hit) => `   - ${hit.location}：${wrapPlaceholderFragment(hit.fragment, nonce)}`);
@@ -982,6 +989,8 @@ function englishDeliveryIssue(item: DeliverableMissing, workingDirectory: string
         ? 'The requested file was not created.'
         : `The requested ${format} file was not created.`;
     }
+    case 'unexecuted_delegation':
+      return 'No background task was actually started in this turn, and the requested files were not created.';
     case 'not_on_disk': return `${name} could not be found.`;
     case 'empty': return `${name} is empty.`;
     case 'slide_background': return `${name} has a misplaced slide background that may hide the text.`;
@@ -1006,6 +1015,9 @@ function appendUndeliveredNote(content: string, missing: readonly DeliverableMis
   const noneProducedLines = missing
     .filter((item) => item.kind === 'none_produced')
     .map((item) => `- ${noneProducedNoun(item.requestedFormat, item.claim.claimed)}没有生成`);
+  const unexecutedDelegationLines = missing
+    .filter((item) => item.kind === 'unexecuted_delegation')
+    .map((item) => `- 本轮未实际调用后台派发，请求的${noneProducedNoun(item.requestedFormat, item.claim.claimed)}尚未生成`);
   const absentLines = missing
     .filter((item) => item.kind === 'not_on_disk' || item.kind === 'empty')
     .map((item) => {
@@ -1032,6 +1044,9 @@ function appendUndeliveredNote(content: string, missing: readonly DeliverableMis
   }
   if (noneProducedLines.length > 0) {
     sections.push('用户请求的文件本轮没有生成，本轮实际未交付：', ...noneProducedLines);
+  }
+  if (unexecutedDelegationLines.length > 0) {
+    sections.push('未检测到有效的后台任务派发，本轮实际未交付：', ...unexecutedDelegationLines);
   }
   if (absentLines.length > 0) {
     sections.push('以下提到的交付物在磁盘上核对不到，本轮实际未交付：', ...absentLines);
@@ -1162,6 +1177,21 @@ export function appendRequestedNoneProduced(
     }
   }
   if (!requestedFormat || outcome !== 'missing') {
+    if (
+      requestedFormat
+      && outcome === 'no_producing_premise'
+      && claimsUnexecutedBackgroundDelegation(finalText, input.messages)
+    ) {
+      logger.warn('close-out: assistant claimed background delegation without calling delegate_task', {
+        event: 'deliverable_unexecuted_delegation',
+        requestedFormat,
+      });
+      const claim: DeliverableClaim = { claimed: requestedFormat, resolved: '', source: 'inferred' };
+      return appendMissingNamedRequestedOutputs(
+        { ...check, missing: [...check.missing, { claim, kind: 'unexecuted_delegation', requestedFormat }] },
+        { ...input, reported, activeRequestText },
+      );
+    }
     // 组合/显式命名目标兜底（NEO-090 / NEO-050）：用户明确点名多个目标文件（如 moon.png、moon.mp4、game.html），
     // 本轮已有产出动作（例如只交了其中 1 件或只交了替代 SVG/过程脚本），仍须核出盘上尚未生成的其余目标文件。
     // 仅在已命中真实产出动作的 outcome 上检查，避免重复调用 hasNoneProducedProducingPremise 打双倍日志。
