@@ -122,6 +122,11 @@ export function inspectWakeRejoin(db: Database, payload: ToolApprovalPayload, me
       || !messages.slice(source + 1).some(m => m.role === 'assistant'
         && m.toolCalls?.some(call => call.id === toolCallId && call.name === payload.tool && !call.result))
       || !permits(identity.roleId, payload.tool)) return null;
+    // Continuing settles the whole turn; another unanswered call (a second card) cannot be continued safely.
+    const after = messages.slice(source + 1);
+    const answered = new Set(after.flatMap(m => m.toolResults?.map(result => result.toolCallId) ?? []));
+    if (after.some(m => m.role === 'assistant' && m.toolCalls?.some(call =>
+      call.id !== toolCallId && !call.result && !answered.has(call.id)))) return null;
     return { ...identity, runId, sessionId, sourceMessageId: state.sourceMessageId,
       workspacePath: row.working_directory, recovery };
   } catch (error) {

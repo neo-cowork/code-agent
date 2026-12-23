@@ -131,7 +131,9 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
     service.addMessage(sessionId, { id: 'source', role: 'user', content: 'Book club digest', timestamp: now - 500 });
     service.addMessage(sessionId, { id: 'call', role: 'assistant', content: '', timestamp: now - 400,
       toolCalls: sanitizeToolCallsForHistory([{ id: toolCallId, name: 'Write',
-        arguments: fault === 'changed arguments' ? { ...args, content: 'changed' } : args }]) });
+        arguments: fault === 'changed arguments' ? { ...args, content: 'changed' } : args },
+      ...(fault === 'second unanswered call' ? [{ id: 'second-write', name: 'Write',
+        arguments: { file_path: join(workspace, 'second.md'), content: 'Second card' } }] : [])]) });
     if (fault === 'result') service.addMessage(sessionId, { id: 'result', role: 'tool', content: 'done',
       toolResults: [{ toolCallId, success: true, output: 'done', duration: 1 }], timestamp: now - 200 });
     if (fault === 'later user') service.addMessage(sessionId, { id: 'later', role: 'user', content: 'stop', timestamp: now - 100 });
@@ -299,7 +301,7 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
   });
 
   it.each(['expired', 'result', 'terminal', 'later user', 'expert removed', 'scope', 'changed arguments',
-    'authority changed', 'goal', 'different run', 'plain cron', 'heartbeat', 'first_wake', 'meeting_minutes'])('rejects %s', async fault => {
+    'authority changed', 'goal', 'different run', 'second unanswered call', 'plain cron', 'heartbeat', 'first_wake', 'meeting_minutes'])('rejects %s', async fault => {
     const recover = await boot(['first_wake', 'meeting_minutes'].includes(fault) ? fault : 'cadence', fault);
     await recover();
     expect(card().status).toBe('rejected');
