@@ -197,6 +197,23 @@ export function formatRunTerminalConclusionFailure(conclusion: RunTerminalConclu
     ?? formatSessionTaskOutcomeNotDone(locale, 'failed');
 }
 
+/**
+ * A wake only reports a task that has already ended, so the task's result decides the session status.
+ * When the task completed, a report turn that hit a model error or said nothing leaves its own note in
+ * the chat and does not turn the delivered work into a failure. Any other verdict stands, and so does
+ * one where the task or a parallel sibling failed or requested files are still missing. A primary run
+ * (it has a run id) owns its own result even when it starts inside the wake's async scope.
+ */
+function taskResultOverReportFailure(sessionId: string, runId: string | undefined, conclusion: RunTerminalConclusion): RunTerminalConclusion {
+  if (runId || (conclusion.code !== 'model_error' && conclusion.code !== 'no_output')) return conclusion;
+  const wake = backgroundWakeForSession(sessionId);
+  if (!wake?.taskId || wake.failed || wake.outputsMissing || parallelWakeOutcome(sessionId)?.failed) return conclusion;
+  logger.info('Report turn failed after its task completed; the task result decides the status', {
+    sessionId, taskId: wake.taskId, code: conclusion.code,
+  });
+  return { status: 'completed' };
+}
+
 export interface BackgroundRunTerminalCloseResult {
   settlementInput: BackgroundRunSettlementInput;
   inBackground: boolean;
@@ -221,7 +238,7 @@ export async function closeBackgroundRunAtTerminal(
   const leftovers = takeApprovedRmLeftovers(sessionId, runId, 'desktop',
     isBackground && eventType === 'agent_complete' && !runError);
   const conclusion = eventType === 'agent_complete' && !runError
-    ? await resolveStoredRunTerminalConclusion(sessionId, runId, 'closeBackgroundRunAtTerminal')
+    ? taskResultOverReportFailure(sessionId, runId, await resolveStoredRunTerminalConclusion(sessionId, runId, 'closeBackgroundRunAtTerminal'))
     : { status: 'completed' as const };
   const conclusionError = conclusion.status === 'error'
     ? { status: 'error' as const, errorMessage: parallelWakeOutcome(sessionId)?.failureSummary ?? formatRunTerminalConclusionFailure(conclusion), ...leftovers }
@@ -278,7 +295,7 @@ export async function settlePrimaryRunSessionStatus(
 ): Promise<void> {
   const runError = errors.get(sessionId);
   const conclusion = eventType === 'agent_complete' && !runError
-    ? await resolveStoredRunTerminalConclusion(sessionId, runId)
+    ? taskResultOverReportFailure(sessionId, runId, await resolveStoredRunTerminalConclusion(sessionId, runId))
     : { status: 'completed' as const };
   const group = parallelWakeOutcome(sessionId);
   const status: SessionStatus = eventType === 'agent_cancelled'

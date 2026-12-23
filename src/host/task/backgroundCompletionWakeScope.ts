@@ -2,11 +2,14 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 type ReportedHelper = { id: string; name?: string };
 
-const wakeSession = new AsyncLocalStorage<{ sessionId: string; failed: boolean; taskId?: string; failureNotified?: boolean; helpers?: ReportedHelper[] }>();
+const wakeSession = new AsyncLocalStorage<{ sessionId: string; failed: boolean; taskId?: string; failureNotified?: boolean; helpers?: ReportedHelper[]; outputsMissing?: boolean }>();
 
-/** Keep banner context attached to the wake's async work, including event persistence. */
-export function withBackgroundCompletionWake<T>(sessionId: string, run: () => Promise<T>, failed = false, taskId?: string, helpers?: ReportedHelper[]): Promise<T> {
-  return wakeSession.run({ sessionId, failed, taskId, helpers }, run);
+/**
+ * Keep banner context attached to the wake's async work, including event persistence.
+ * `outputsMissing`: the task ended, but files the user asked for are not on disk yet.
+ */
+export function withBackgroundCompletionWake<T>(sessionId: string, run: () => Promise<T>, failed = false, taskId?: string, helpers?: ReportedHelper[], outputsMissing = false): Promise<T> {
+  return wakeSession.run({ sessionId, failed, taskId, helpers, outputsMissing }, run);
 }
 
 export function backgroundWakeForSession(sessionId: string) {

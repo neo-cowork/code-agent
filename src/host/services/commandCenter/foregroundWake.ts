@@ -896,7 +896,7 @@ export function createForegroundWake(
             contract: task.options?.requestedOutputs,
             contractScope: 'user_request',
           }), undefined, options, relayedInputMetadata('background-wake', task)),
-        status === 'failed', task.id, helpers);
+        status === 'failed', task.id, helpers, allowContinuationDelegate);
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;
