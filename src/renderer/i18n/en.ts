@@ -862,6 +862,9 @@ export const en = {
 
   // /goal 生命周期通知卡片
   goalNotice: {
+    checkPassed: 'The automatic check passed.',
+    checkFailed: "The automatic check didn't pass. There may still be problems, so review the result before using it.",
+    checkNotRun: "No automatic check was run, so this result hasn't been verified. Please look it over yourself.",
     startPrefix: 'Goal started: ',
     metPrefix: 'Goal completed: ',
     abortedPrefix: 'Goal aborted: ',
