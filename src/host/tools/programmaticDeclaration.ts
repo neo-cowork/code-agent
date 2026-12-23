@@ -28,6 +28,8 @@ export function isolatedProgramTest(): boolean {
 // binding and the request plan recognise a program by its identity.
 export const runCodeDeclaration: ProgrammaticDeclaration = {
   name: SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
+  // Every registered name carries its own step phrase; the parent's approval row names the script run.
+  stepLabel: { default: 'runCode' },
   children: [
     {
       schema: globSchema, version: SCRIPT_RUNTIME.PROGRAMMATIC_VERSION, scope: 'workspace', effect: 'read',

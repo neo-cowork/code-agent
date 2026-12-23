@@ -7,6 +7,7 @@ import {
   getToolFilePath,
 } from '../../../src/renderer/utils/humanizeToolStep';
 import { humanizeInterruptedToolAction } from '../../../src/renderer/utils/streamInterruptionPresentation';
+import { runCodeDeclaration } from '../../../src/host/tools/programmaticDeclaration';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 
@@ -61,6 +62,26 @@ describe('event reply step', () => {
     const args = { text: 'RR51-PONG', event_id: 'event-1' };
     expect(humanizeToolStep('reply_to_event', args, zh, undefined, status)).toBe(expectedZh);
     expect(humanizeToolStep('reply_to_event', args, en, undefined, status)).toBe(expectedEn);
+  });
+});
+
+describe('run_code step', () => {
+  const stepLabel = runCodeDeclaration.stepLabel?.default;
+  const args = { code: 'return 1;', purpose: 'count' };
+
+  it.each([
+    ['pending-approval', '请求运行脚本', 'Request to run a script'],
+    ['running', '正在运行脚本', 'Running a script'],
+    ['completed', '运行了脚本', 'Ran a script'],
+    ['failed', '运行脚本未成功', 'Could not run a script'],
+  ] as const)('names the script run in both languages when %s', (status, expectedZh, expectedEn) => {
+    expect(humanizeToolStep(runCodeDeclaration.name, args, zh, undefined, status, stepLabel)).toBe(expectedZh);
+    expect(humanizeToolStep(runCodeDeclaration.name, args, en, undefined, status, stepLabel)).toBe(expectedEn);
+  });
+
+  it('an interrupted run shows the bare intent: no terminal verb and no code body on the row', () => {
+    expect(humanizeInterruptedToolAction({ name: runCodeDeclaration.name, arguments: args, stepLabel }, zh)).toBe('运行脚本');
+    expect(humanizeInterruptedToolAction({ name: runCodeDeclaration.name, arguments: args, stepLabel }, en)).toBe('Run a script');
   });
 });
 
