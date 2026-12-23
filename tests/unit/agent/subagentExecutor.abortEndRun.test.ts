@@ -196,6 +196,7 @@ vi.mock('../../../src/host/context/subagentContextStore', () => ({
 }));
 
 import { SubagentExecutor } from '../../../src/host/agent/subagentExecutor';
+import { noteCuaTakeoverCall } from '../../../src/host/mcp/cuaTakeoverWindow';
 
 describe('SubagentExecutor abort tail endRun terminal state', () => {
   beforeEach(() => {
@@ -266,5 +267,32 @@ describe('SubagentExecutor abort tail endRun terminal state', () => {
     const runEndEvents = events.emit.mock.calls.filter(([name]) => name === 'subagent_run_end');
     expect(runEndEvents).toHaveLength(1);
     expect(runEndEvents[0][1]).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('closes the takeover window the sub-agent opened, and names its conversation', async () => {
+    const events = { emit: vi.fn() };
+    noteCuaTakeoverCall({
+      toolCallId: 'call-1', toolName: 'click', args: {}, lockScope: 'surface-1',
+      owner: { sessionId: 'takeover-session', runId: 'child-run', agentId: 'pipeline-agent', emit: events.emit },
+    });
+    await new SubagentExecutor().execute({
+      prompt: 'Click through the report',
+      config: { name: 'desktop-agent', systemPrompt: 'Test sub-agent.', availableTools: [] },
+      context: {
+        sessionId: 'takeover-session',
+        runId: 'child-run',
+        cwd: '/tmp/work',
+        modelConfig: { provider: 'test', model: 'test-model' },
+        resolver: { getDefinition: () => undefined },
+        permission: { request: async () => false },
+        events,
+        abortSignal: new AbortController().signal,
+      },
+    });
+    const signals = events.emit.mock.calls.filter(([name]) => name === 'cua_takeover').map(([, data]) => data);
+    expect(signals).toMatchObject([
+      { phase: 'start', ownerSessionId: 'takeover-session' },
+      { phase: 'end', ownerSessionId: 'takeover-session' },
+    ]);
   });
 });

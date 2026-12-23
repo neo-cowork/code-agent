@@ -13,6 +13,7 @@ import {
 } from '../../../../src/host/services/surfaceExecution/SurfaceConversationProjectionService';
 import { SurfaceExecutionRuntimeError } from '../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntimeError';
 import { SurfaceContinuationService } from '../../../../src/host/services/surfaceExecution/SurfaceContinuationService';
+import { attachSurfaceExecutionResultProjection } from '../../../../src/host/services/surfaceExecution/surfaceExecutionResultProjection';
 
 function sessionView(
   sessionId: string,
@@ -698,5 +699,95 @@ describe('SurfaceConversationProjectionService', () => {
     const running = await liveService.getSnapshot('conversation-1');
     expect(running.sessions[0].session.state).toBe('running');
     expect(running.sessions[0].source).toBe('live');
+  });
+
+  // What a stopped desktop run leaves behind: the live session is over, and `list_roots`, which never
+  // opens a session, left a record of its own.
+  function finishedListRoots(success = true): Message {
+    const result = attachSurfaceExecutionResultProjection({
+      toolName: 'computer_use',
+      arguments: { operation: 'list_roots' },
+      result: { success, ...(success ? { output: '{}' } : { error: 'driver gone' }) },
+      conversationId: 'conversation-1',
+      runId: 'run-surface-desktop',
+      agentId: 'agent-surface-desktop',
+      toolCallId: 'list-roots',
+      startedAt: 90,
+      completedAt: 95,
+    });
+    return {
+      id: 'message-list-roots',
+      role: 'assistant',
+      content: '',
+      timestamp: 95,
+      toolResults: [{ toolCallId: 'list-roots', success, metadata: result.metadata }],
+    };
+  }
+
+  function desktop(sessionId: string, state: SurfaceSessionViewV1['state']): SurfaceSessionProjectionV1 {
+    return {
+      ...projection(sessionId),
+      session: { ...sessionView(sessionId, 'computer'), state },
+      events: [event(sessionId, 1, { surface: 'computer', provider: 'cua-driver', sessionState: state })],
+    };
+  }
+
+  const live = (...sessions: SurfaceSessionProjectionV1[]): SurfaceConversationSnapshotV1 => (
+    { version: 1, conversationId: 'conversation-1', sessions, updatedAt: 300 }
+  );
+
+  const states = (snapshot: SurfaceConversationSnapshotV1) => Object.fromEntries(
+    snapshot.sessions.map(({ session }) => [session.sessionId, session.state]),
+  );
+
+  it('leaves nothing running once the desktop operation was stopped, and stores it that way', async () => {
+    const { service, emit, stored } = harness({
+      persistEvents: true,
+      messages: [finishedListRoots()],
+      live: live(desktop('surface-desktop', 'completed')),
+    });
+
+    expect(states(await service.getSnapshot('conversation-1'))).toEqual({
+      'legacy-surface:list-roots': 'completed',
+      'surface-desktop': 'completed',
+    });
+
+    emit(event('surface-desktop'));
+    await service.flushPersistence('conversation-1');
+    expect(states(stored.metadata[SURFACE_EXECUTION_LEDGER_METADATA_KEY] as SurfaceConversationSnapshotV1)).toEqual({
+      'legacy-surface:list-roots': 'completed',
+      'surface-desktop': 'completed',
+    });
+  });
+
+  it('keeps an operation that still runs next to a stopped one', async () => {
+    const { service } = harness({
+      persistEvents: false,
+      messages: [finishedListRoots(false)],
+      live: live(desktop('surface-desktop', 'completed'), desktop('surface-other', 'running')),
+    });
+
+    expect(states(await service.getSnapshot('conversation-1'))).toEqual({
+      'legacy-surface:list-roots': 'failed',
+      'surface-desktop': 'completed',
+      'surface-other': 'running',
+    });
+  });
+
+  it('does not bring a stopped desktop operation back after a restart', async () => {
+    const { service } = harness({
+      persistEvents: false,
+      metadata: { [SURFACE_EXECUTION_LEDGER_METADATA_KEY]: live({
+        ...desktop('surface-desktop', 'failed'), source: 'persisted', writable: false,
+      }) },
+      // The result of its last tool call was stored while it was still running.
+      messages: [messageWithSurfaceMetadata({
+        session: sessionView('surface-desktop', 'computer'),
+        events: [event('surface-desktop', 1, { surface: 'computer', provider: 'cua-driver' })],
+        mode: 'native',
+      })],
+    });
+
+    expect(states(await service.getSnapshot('conversation-1'))).toEqual({ 'surface-desktop': 'failed' });
   });
 });
