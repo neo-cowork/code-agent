@@ -209,6 +209,7 @@ describe('预选团队配方的发送链路', () => {
     'Please have one person write the brief and another review it.',
     '请让一人核对 metrics.md，另一人核对 rules.md',
     '请分工，一人写简报，一人复核。',
+    'Divide the task of checking metrics.md and rules.md. Cite each source and independently review the brief.',
     '请分工核对两份翻译稿，分别标注来源，独立复核后交一份中文简报。',
     '请分工调查两份压缩包的来源，独立复核后提交报告。',
   ])('keeps the material under review in the preview goal: %s', async value => {
@@ -221,6 +222,17 @@ describe('预选团队配方的发送链路', () => {
     expect(mocks.invokeDomain).not.toHaveBeenCalled();
     expect(mocks.launchRecipe).not.toHaveBeenCalled();
     expect(mocks.launchTeamRecipe).not.toHaveBeenCalled();
+  });
+
+  it('keeps the plan editable when the session has no folder for named sources', async () => {
+    useComposerStore.getState().previewDivision(goal);
+    mocks.invokeDomain.mockResolvedValueOnce({ ok: false, error: 'TEAM_SOURCE_FOLDER_REQUIRED' });
+    const onStarted = vi.fn();
+    render(React.createElement(DivisionPreview, { sessionId: 'session-1', disabled: false, onStarted }));
+    await act(async () => { fireEvent.click(screen.getByText('发起分工')); });
+    expect(mocks.toast.error).toHaveBeenCalledWith('请先选择工作文件夹。');
+    expect(screen.getByDisplayValue(goal)).toBeTruthy();
+    expect(onStarted).not.toHaveBeenCalled();
   });
 
   it('allows manual division even for a uniform operation', () => {
@@ -325,6 +337,8 @@ describe('预选团队配方的发送链路', () => {
     '请分工把 a.md 和 b.md 转成 PDF',
     '请分工核对 a.md，交付 b.md', '分工', 'Divide this task', 'Split the work between members',
     '分工核对 a.md 和 b.md 需要多久', '分工调查两份材料，独立复核通常要多久',
+    '分工核对 a.md 和 b.md，需要多久', '分工核对 a.md 和 b.md，统一输出为 PDF',
+    '组一个团队来做报告，需要多久', 'Divide the task of checking 10 files.',
     '按任务分工有哪些好处', '组个团队要多久', '帮我组个团队建设活动方案', '按任务分工是什么意思',
     '组个团队需要几个人', '平均值是多少？', '请分工核对每个文件，批量改名', '请批量处理 10 份文档',
     '请分工处理这 10 份文档，统一转 PDF', '请分工处理这些照片，都转 JPG',

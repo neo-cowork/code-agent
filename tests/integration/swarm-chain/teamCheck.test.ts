@@ -389,6 +389,18 @@ import { TEAM_CHECK_MEMBER_USD } from '../../../src/shared/constants/teamCheck';
 
 const division = { goal: topic, lines: [0, 1], review: true, saveBrief: true };
 
+it('rejects named sources without a session folder before approval or dispatch', async () => {
+  vi.mocked(getSessionManager().getSession).mockResolvedValueOnce({ id: sessionId, messages } as never);
+  const approval = vi.spyOn(getSwarmLaunchApprovalGate(), 'requestApproval');
+  const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute');
+  expect(await launchTeamRecipe({ sessionId, plan: division })).toMatchObject({
+    ok: false, error: 'TEAM_SOURCE_FOLDER_REQUIRED',
+  });
+  expect(approval).not.toHaveBeenCalled();
+  expect(execute).not.toHaveBeenCalled();
+  expect(messages).toHaveLength(0);
+});
+
 it('rejects untrusted edits before starting a run', async () => {
   for (const edit of [{ review: false }, { lines: [0, 0] }, { lines: [0, 1, 2] }, { tools: ['Write'] },
     { maxBudget: 20 }, { maxParallelTasks: 20 }, { path: '../outside.md' }, { saveBrief: 'yes' }]) {

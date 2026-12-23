@@ -4,7 +4,7 @@ import { teamCheckGap, teamUndeliveredTitle } from '@shared/i18n/teamCheck';
 import { selectPostTeamAssistantSummary } from './teamLeadSummary';
 import { archiveReadable, emitRendererAgentEvent, emitTeamPublication, publishTeamMessage } from './teamMessagePublication';
 import type { Message, SessionStatus } from '@shared/contract';
-import { TEAM_BRIEF_UNSAVED, TEAM_CHECK_GRAPH_INVALID, TEAM_NOTICE_ARCHIVED, TEAM_NOTICE_UNSAVED } from '@shared/constants/teamCheck';
+import { TEAM_BRIEF_UNSAVED, TEAM_CHECK_GRAPH_INVALID, TEAM_NOTICE_ARCHIVED, TEAM_NOTICE_UNSAVED, TEAM_SOURCE_FOLDER_REQUIRED } from '@shared/constants/teamCheck';
 import { TEAM_RECIPES } from '@shared/constants/teamRecipeCatalog';
 import { SERVICE_TIMEOUTS } from '@shared/constants/timeouts';
 import {
@@ -916,6 +916,9 @@ export async function launchTeamRecipe(request: TeamRecipeLaunchInput | { sessio
 
   const session = await getSessionManager().getSession(args.sessionId);
   if (!session) return { ok: false, error: '会话不存在' };
+  if (division?.sources.some(source => /\.md$/i.test(source)) && !session.workingDirectory?.trim()) {
+    return { ok: false, error: TEAM_SOURCE_FOLDER_REQUIRED };
+  }
 
   if (!getConfiguredApplicationRunRegistry()) {
     return { ok: false, error: '组队功能需要 Durable 运行时' };

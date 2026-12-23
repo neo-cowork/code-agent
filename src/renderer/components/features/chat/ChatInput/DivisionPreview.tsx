@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { UsersRound } from 'lucide-react';
-import { TEAM_CHECK_MEMBER_USD } from '@shared/constants/teamCheck';
+import { TEAM_CHECK_MEMBER_USD, TEAM_SOURCE_FOLDER_REQUIRED } from '@shared/constants/teamCheck';
 import { divisionSources, taskDivision } from '@shared/contract/taskDivision';
 import { teamWakeCopy } from '@shared/i18n/teamWake';
 import { divisionCopy } from '@shared/i18n/taskDivision';
@@ -29,7 +29,7 @@ export function DivisionPreview(props: Props) {
 }
 
 function Editor({ sessionId, scopeProjectId, initial, disabled, onStarted }: Props & { initial: string }) {
-  const { language } = useI18n();
+  const { language, t } = useI18n();
   const copy = divisionCopy[language];
   const label = teamWakeCopy[language].member;
   const [goal, setGoal] = useState(initial);
@@ -54,8 +54,11 @@ function Editor({ sessionId, scopeProjectId, initial, disabled, onStarted }: Pro
         preserveSecondaryPages: true,
       }))?.id;
       if (!id || useComposerStore.getState().selectionRevision !== revision) throw new Error();
-      const result = await ipcService.invokeDomain<{ ok: boolean }>(IPC_DOMAINS.TEAM, 'launchDivision', { sessionId: id, plan: plan.data });
-      if (!result?.ok) throw new Error();
+      const result = await ipcService.invokeDomain<{ ok: boolean; error?: string }>(IPC_DOMAINS.TEAM, 'launchDivision', { sessionId: id, plan: plan.data });
+      if (!result?.ok) {
+        toast.error(result?.error === TEAM_SOURCE_FOLDER_REQUIRED ? t.settings.workspace.safety.chooseFolder : copy.fail);
+        return;
+      }
       if (useComposerStore.getState().selectionRevision === revision) {
         useComposerStore.getState().setSelectedTeamRecipeId(null);
         onStarted(plan.data.goal);
