@@ -4,6 +4,10 @@
 import { SCHEDULE_DRAFT_FAILURE } from '@shared/constants/cronErrors';
 
 export const toolErrorCodesZh = {
+  GOAL_COMPLETION_BATCH_SKIPPED: {
+    summary: '还没确认目标已达成，所以这一步没有执行',
+    detail: '还没确认目标已达成，所以这一步没有执行。Neo 会先处理检查发现的问题。',
+  },
   HELPER_CANNOT_ASK_USER: {
     summary: '这位助手不能直接向你提问',
     detail: '可以让 Neo 现在问你，改用后台助手并在聊天里回答它的问题，或等助手汇报后再问。',
@@ -139,6 +143,10 @@ export const toolErrorCodesZh = {
 };
 
 export const toolErrorCodesEn: typeof toolErrorCodesZh = {
+  GOAL_COMPLETION_BATCH_SKIPPED: {
+    summary: 'This step did not run because the goal was not yet confirmed complete',
+    detail: 'This step did not run because the goal was not yet confirmed complete.',
+  },
   HELPER_CANNOT_ASK_USER: {
     summary: 'This helper cannot ask you directly',
     detail: 'Neo can ask you now, start a background helper whose question appears in “Waiting for you”, or ask after the helper reports.',

@@ -104,6 +104,7 @@ export async function sealBouncedToolCalls(
         bounced: true,
         ...(deniedCallIds ? { code: deniedCallIds.has(toolCall.id) ? 'TOOL_DISABLED_FOR_RUN' : 'TOOL_BATCH_SKIPPED' } : {}),
         ...(wakeBatch ? { backgroundWake: true } : {}),
+        ...(kind === 'goal' ? { code: 'GOAL_COMPLETION_BATCH_SKIPPED' } : {}),
       },
     };
   });
