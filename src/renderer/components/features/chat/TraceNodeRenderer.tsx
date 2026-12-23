@@ -632,6 +632,11 @@ const AssistantTextNode: React.FC<{
         </MessageContextFrame>
       )}
 
+      {/* 用户停掉的半截回答：正文之外的一行说明，不进复制内容 */}
+      {node.content && node.stoppedPartialReason && !node.stoppedPartialCovered && !turnStreaming && !isAnimating && (
+        <div data-testid="stopped-partial-note" className="py-1 text-xs text-zinc-500">{getStreamInterruptionReasonLabel(node.stoppedPartialReason, t)}</div>
+      )}
+
       {handoffEnded && (
         <div data-testid="background-handoff-ended-note" className="mt-1 text-xs text-zinc-500">
           {t.backgroundPanel.handoffEnded[handoffEnded]}
