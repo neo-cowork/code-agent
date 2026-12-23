@@ -106,10 +106,12 @@ function killAtBudget() {
 
 async function run(module: ToolModule<Record<string, unknown>, string>, args: Record<string, unknown>) {
   const handler = await module.createHandler();
-  return handler.execute(args, {
-    sessionId: 'fixture-session', workingDirectory: process.cwd(), workingDir: process.cwd(),
+  const ctx: ToolContext = {
+    sessionId: 'fixture-session', workingDir: process.cwd(),
     abortSignal: new AbortController().signal, logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
-  } as ToolContext, async () => ({ allow: true }));
+    emit: () => undefined,
+  };
+  return handler.execute(args, ctx, async () => ({ allow: true }));
 }
 
 const listMail = { action: 'list_messages', ...mailbox, limit: 3 };
@@ -132,6 +134,7 @@ describe('③ tools stop after one permission wait', () => {
     await vi.advanceTimersByTimeAsync(wait);
     expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: false, code: 'awaiting_permission', error: expect.stringMatching(unchanged) }));
     const failed = await result;
+    if (failed.ok) throw new Error('A tool must not succeed while the dialog is unanswered');
     expect(failed.error).not.toMatch(/timeout|did not respond|超时/i);
     if (module.schema.permissionLevel === 'write') expect(failed.error).toMatch(/Do not work around this by running osascript/);
     expect(mock.launch).toHaveBeenCalledTimes(1);
