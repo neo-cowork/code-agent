@@ -27,7 +27,7 @@ export function DivisionRevision({ sessionId, runId, refresh }: { sessionId: str
     finally { setBusy(false); }
   };
   return <div className="space-y-1 py-2">
-    <Textarea aria-label={copy.change} value={body} onChange={e => setBody(e.target.value)} rows={2} maxLength={4000} disabled={busy} />
+    <Textarea aria-label={copy.change} placeholder={copy.change} value={body} onChange={e => setBody(e.target.value)} rows={2} maxLength={4000} disabled={busy} />
     <Button size="sm" variant="secondary" disabled={busy || !body.trim()} onClick={() => void send()}>{copy.change}</Button>
   </div>;
 }

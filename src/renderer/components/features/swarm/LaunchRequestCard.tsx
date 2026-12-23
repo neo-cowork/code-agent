@@ -28,6 +28,8 @@ import { useMemberViewStore } from '../../../stores/memberViewStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useTeamReadingStore } from '../../../stores/teamReadingStore';
 import { useI18n } from '../../../hooks/useI18n';
+import { useTeamRecord } from '../../../hooks/useTeamRecord';
+import { teamProgress } from '../../../utils/teamProgress';
 import { DecisionCard, DecisionCollapsedBar, type DecisionOption } from '../../DecisionCard';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { teamWakeCopy } from '@shared/i18n/teamWake';
@@ -148,6 +150,13 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
     }).catch(() => undefined);
     return () => { active = false; };
   }, [request.status, request.sessionId, scope, refreshSignal]);
+
+  // A division counts only accepted work, so the card and the progress panel share one public record.
+  const divisionStorageId = request.status === 'approved' && request.tasks.some(task => task.divisionDuty)
+    ? createSwarmTraceStorageId(scope) : undefined;
+  const divisionRecord = useTeamRecord(request.sessionId, divisionStorageId, durableDetail);
+  const accepted = divisionStorageId && new Set(teamProgress([], divisionStorageId, divisionRecord?.posts ?? [], t)
+    .all.filter(item => item.done).map(item => item.id));
 
   const s = t.decisionCard.swarm;
   const summary = request.summary === defaultLaunchSummary(request.agentCount) ? null : request.summary;
@@ -278,12 +287,13 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
         roleLabel,
         hasBusinessName,
         status: matched?.status,
+        inReview: Boolean(accepted && matched?.status === 'completed' && !accepted.has(task.id)),
         preview: formatTaskPreview(task.task),
       };
     });
 
     const hasMatchedStatus = rosterItems.some((item) => item.status !== undefined);
-    const deliveredCount = rosterItems.filter((item) => item.status === 'completed').length;
+    const deliveredCount = rosterItems.filter((item) => item.status === 'completed' && !item.inReview).length;
     const cancelledCount = rosterItems.filter((item) => item.status === 'cancelled').length;
     const runningCount = rosterItems.filter((item) => item.status === 'running').length;
 
@@ -372,10 +382,12 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
             data-testid="launch-role-roster"
             className="mt-2.5 divide-y divide-border-subtle/70 overflow-hidden rounded-md border border-border-subtle bg-zinc-950/30"
           >
-            {rosterItems.map(({ task, memberId, displayName, roleLabel, hasBusinessName, status, preview }) => {
+            {rosterItems.map(({ task, memberId, displayName, roleLabel, hasBusinessName, status, inReview, preview }) => {
               const permLabel = task.writeAccess ? s.taskWritable : s.taskReadOnly;
               const typeBadgeLabel = hasBusinessName ? `${roleLabel} · ${permLabel}` : permLabel;
-              const statusBadge = statusBadgeFor(status);
+              const statusBadge = inReview
+                ? { label: t.expert.teamRecord.review, cls: 'bg-amber-500/15 text-badge-warning' }
+                : statusBadgeFor(status);
               const isCancelled = status === 'cancelled';
               const isSelected = isApproved
                 && highlightedScopeKey === scopeKey

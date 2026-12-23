@@ -364,6 +364,7 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
 
   const deliveredRows: AgentRow[] = [];
   const activeRows: AgentRow[] = [];
+  const isDivision = record?.progress.members?.some(member => member.divisionDuty);
   const cancelledRows: AgentRow[] = [];
 
   for (const row of progress.members) {
@@ -372,7 +373,8 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
     const ownedDone = owned.length > 0 && owned.every(item => item.done);
     if (status === 'cancelled') {
       cancelledRows.push(row);
-    } else if ((ownedDone || status === 'completed') && !row.hold && !owned.some(item => item.returns.length > 0)) {
+    } else if ((ownedDone || status === 'completed') && !row.hold && !owned.some(item => item.returns.length > 0)
+      && !(isDivision && owned.some(item => !item.done))) {
       deliveredRows.push(row);
     } else {
       activeRows.push(row);

@@ -760,6 +760,39 @@ it.each(['zh', 'en'] as const)('names a one-off division by duty and revises onl
   expect(screen.queryByRole('button', { name: revise })).toBeNull();
 });
 
+it.each(['zh', 'en'] as const)('counts one-off work as delivered only once accepted, alike in the card and the panel in %s', async language => {
+  for (let seq = 1; seq <= 4; seq++) append(seq);
+  checkpoint('a', { provider: 'xiaomi', model: 'mimo-v2.6-pro' }, [1, 2], 1, [1, 2], {}, true);
+  statusOverrides = { 1: 'completed' };
+  append(5, { kind: 'submit', memberId: id(1), audience: [id(5)], version: 'v1', originalPostIds: [ref(1)] });
+  useAppStore.setState({ language });
+  render(<>
+    <LaunchRequestCard request={{
+      ...scope('a'), id: 'division', status: 'approved', requestedAt: 1, resolvedAt: 2, summary: 'Brief', agentCount: roles.length,
+      dependencyCount: 1, writeAgentCount: 1, tasks: roles.map((role, i) => ({
+        id: id(i), role, task: 'Check', divisionDuty: i === 0 ? 'lead' : i === 5 ? 'review' : 'author', tools: [], writeAccess: i === 0,
+      })),
+    }} />
+    <SessionAgentsPanel />
+  </>);
+  await waitLogsCount(5);
+  const review = language === 'zh' ? '待复核' : 'Awaiting review';
+  const grouped = language === 'zh' ? '已交付 (1)' : 'Delivered (1)';
+  const agree = (count: string) => {
+    expect(screen.getByTestId('launch-delivery-pill').textContent).toContain(count);
+    expect(screen.getByTestId('team-progress-summary').textContent).toContain(count);
+  };
+  await waitFor(() => agree('0/6'));
+  expect(screen.getByTestId('launch-roster-row-' + id(1)).textContent).toContain(review);
+  expect(screen.getByTestId('agents-panel-status-' + id(1)).textContent).toBe(review);
+  expect(screen.queryByText(grouped)).toBeNull();
+  append(6, { kind: 'accept', memberId: id(5), taskId: id(1), audience: [id(1)], version: 'v1', originalPostIds: [ref(5)] });
+  sync();
+  await waitFor(() => agree('1/6'));
+  expect(screen.getByTestId('launch-roster-row-' + id(1)).textContent).not.toContain(review);
+  expect(screen.getByText(grouped)).toBeTruthy();
+});
+
 it('renders per-row model badges instead of a shared header badge when dispatched members use heterogeneous models', async () => {
   seed();
   checkpoint(
