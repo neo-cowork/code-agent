@@ -1,0 +1,71 @@
+// @vitest-environment jsdom
+// Production notice -> persisted messages -> real turn projection and chat rendering.
+import React from 'react';
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { Message, ToolResult } from '../../../src/shared/contract';
+
+const mock = vi.hoisted(() => ({ language: 'en' as 'en' | 'zh', notices: [] as Message[] }));
+vi.mock('../../../src/renderer/hooks/useI18n', async () => {
+  const { languages } = await import('../../../src/renderer/i18n');
+  return { useI18n: () => ({ t: languages[mock.language], language: mock.language }) };
+});
+vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', () => ({ canRequestEnvGrant: async () => true }));
+vi.mock('../../../src/host/permissions/envAssist/settingsPane', () => ({ canOpenEnvSettings: () => true }));
+vi.mock('../../../src/host/services/infra/sessionManager', () => ({
+  getSessionManager: () => ({
+    getMessages: async () => [],
+    addMessageToSession: async (_id: string, notice: Message) => { mock.notices.push(notice); },
+  }),
+}));
+vi.mock('../../../src/renderer/services/ipcService', async (original) => ({
+  ...await original<typeof import('../../../src/renderer/services/ipcService')>(),
+  invokeDomain: async (_domain: string, action: string) => action === 'getAvailability' ? { available: true } : { status: 'checked' },
+}));
+
+import { publishEnvAssistToolNotice } from '../../../src/host/permissions/envAssist/toolNotice';
+import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
+import { useTurnProjection } from '../../../src/renderer/hooks/useTurnProjection';
+
+const sessionId = 'permission-test-session';
+
+async function renderNotice(toolName: string, code: string) {
+  const result: ToolResult = { toolCallId: 'call-1', success: false, error: 'Permission blocked the action.', metadata: { code } };
+  await publishEnvAssistToolNotice({ toolName, result, sessionId, runId: 'permission-test-run', onEvent: () => undefined });
+  expect(result.metadata?.envAssist).toBeDefined();
+  const messages: Message[] = [
+    { id: 'request', role: 'user', timestamp: 1, content: 'Use the app' },
+    { id: 'tool', role: 'assistant', timestamp: 2, content: '', toolCalls: [{ id: 'call-1', name: toolName, arguments: {}, result }] },
+    ...mock.notices,
+    { id: 'reply', role: 'assistant', timestamp: Date.now() + 1, content: 'The action did not happen.' },
+  ];
+  function Conversation() {
+    return <>{useTurnProjection(messages, sessionId, false).turns.map((turn) => <TurnCard key={turn.turnId} turn={turn} sessionId={sessionId} />)}</>;
+  }
+  render(<Conversation />);
+}
+
+afterEach(() => { cleanup(); mock.notices.length = 0; });
+
+it.each([
+  ['en', 'mail', 'Waiting for you to allow Mail', 'Allow Mail'],
+  ['en', 'mail_draft', 'Waiting for you to allow Mail', 'Allow Mail'],
+  ['en', 'reminders_create', 'Waiting for you to allow Reminders', 'Allow Reminders'],
+  ['zh', 'mail', '等你允许访问邮件', '允许访问邮件'],
+  ['zh', 'mail_draft', '等你允许访问邮件', '允许访问邮件'],
+  ['zh', 'reminders_create', '等你允许访问提醒事项', '允许访问提醒事项'],
+] as const)('%s %s shows both the waiting step and one permission card', async (language, toolName, copy, button) => {
+  mock.language = language;
+  await renderNotice(toolName, 'awaiting_permission');
+  expect(screen.getAllByText(new RegExp(copy))).toHaveLength(1);
+  expect(screen.getAllByTestId('env-assist-card')).toHaveLength(1);
+  expect(await screen.findByRole('button', { name: button })).toBeDefined();
+});
+
+it('still drops the tool step for an ordinary denial with a grant card', async () => {
+  mock.language = 'en';
+  await renderNotice('mail', 'not_authorized');
+  expect(screen.queryByText(/Mail is not authorized/)).toBeNull();
+  expect(screen.getAllByTestId('env-assist-card')).toHaveLength(1);
+  expect(await screen.findByRole('button', { name: 'Allow Mail' })).toBeDefined();
+});
