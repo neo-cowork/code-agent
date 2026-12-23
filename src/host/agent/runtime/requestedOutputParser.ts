@@ -478,6 +478,8 @@ function findListedMaterialTokenIds(maskedText: string): Set<number> {
   for (const line of maskedText.split('\n')) {
     // 「（不要修改）」「不要覆盖原页面」是保护说明，拿掉后再找重做要求。
     const asked = line.replace(PRESERVE_PHRASES_RE, ' ');
+    // 整份清单的重做要求不管写在哪种行里，全部照旧核对。
+    if (LIST_REWORK_RE.test(asked)) return new Set();
     const caption = underMaterialHeading && MATERIAL_SOURCE_CAPTION_RE.test(line);
     if (!line.trim()) {
       quoting = false;
@@ -485,16 +487,19 @@ function findListedMaterialTokenIds(maskedText: string): Set<number> {
       quoting = caption;
       sawItem = true;
       itemIds = [];
-      if (!underMaterialHeading || ITEM_REWORK_RE.test(asked)) continue;
+      if (!underMaterialHeading) continue;
+      if (ITEM_REWORK_RE.test(asked)) {
+        // 不带文件名的重做条目（「- 请全部重做」）说的也是整份清单。
+        if (!line.includes('__REQFILE_')) return new Set();
+        continue;
+      }
       for (const match of line.matchAll(FILE_TOKEN_RE)) {
         if (!MATERIAL_LIST_BLOCKER_RE.test(line.slice(0, match.index))) itemIds.push(Number(match[1]));
       }
       for (const id of itemIds) ids.add(id);
     } else if (quoting || (sawItem && MATERIAL_LIST_CONTINUATION_RE.test(line))) {
-      if (LIST_REWORK_RE.test(asked)) return new Set();
       if (ITEM_REWORK_RE.test(asked)) for (const id of itemIds) ids.delete(id);
     } else {
-      if (LIST_REWORK_RE.test(asked)) return new Set();
       const bare = line
         .replace(HEADING_CAUTION_RE, '')
         .replace(HEADING_READING_NOTE_RE, (note) => (ITEM_REWORK_RE.test(note) ? note : ''));

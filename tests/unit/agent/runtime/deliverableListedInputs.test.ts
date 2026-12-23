@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 vi.mock('../../../../src/host/services/infra/logger', () => {
-  const instance = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), setLevel: vi.fn(), dispose: vi.fn() });
+  const instance = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), setLevel: vi.fn(), dispose: vi.fn(async () => {}) });
   return { logger: instance(), createLogger: instance };
 });
 
@@ -295,6 +295,9 @@ describe('material list matrix', () => {
     ['in a sentence after the list', '目录下有这些页面：\n- a.html\n- b.html\n\n请重新生成它们。'],
     ['in English after the file name', 'The folder contains these pages:\n- a.html: please generate it again\n- b.html: please generate it again'],
     ['in an English sentence after the list', 'The folder contains these pages:\n- a.html\n- b.html\n\nUpdate each of them and create the html pages.'],
+    ['in a later list item', '目录下有这些页面：\n- a.html\n- b.html\n- 请重新生成它们'],
+    ['in a later list item that names no file', '目录下有这些页面：\n- a.html\n- b.html\n- 请全部重做'],
+    ['in an English list item', 'The folder contains these pages:\n- a.html\n- b.html\n- update each of them and create the html pages'],
   ])('(c) a listed page asked to be redone %s is still checked', async (_label, instruction) => {
     const result = await gate(instruction, ['b.html'], ['a.html']);
 
