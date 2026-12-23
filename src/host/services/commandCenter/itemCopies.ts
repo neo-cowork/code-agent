@@ -1,20 +1,40 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ITEM_COPY_MAX_BYTES, ITEM_VERSION_DIRECTORY } from '../../../shared/constants/itemVersions';
 import type { ItemVersion } from '../../../shared/contract/sessionItem';
 import { getUserConfigDir } from '../../config/configPaths';
-import { isPathWithinRoot } from '../../runtime/workspaceScope';
+import type { WorkspaceScope } from '../../../shared/contract/project';
+import { isPathWithinRoot, resolveWorkspacePath } from '../../runtime/workspaceScope';
 import { isSensitiveCredentialPath } from '../../sandbox/sensitivePaths';
 
 export function itemRoot(): string {
   return path.resolve(getUserConfigDir(), ITEM_VERSION_DIRECTORY);
 }
 
-function inspect(root: string, name: string) {
+function allowed(root: string, real: string, scope?: WorkspaceScope) {
+  if (isSensitiveCredentialPath(real) || isPathWithinRoot(real, itemRoot())) return false;
+  return scope ? Boolean(resolveWorkspacePath(scope, real, 'read_write')) : isPathWithinRoot(real, root);
+}
+
+// Artifact history includes intermediate files renamed or removed before settlement.
+// Only declared outputs are mandatory. Recheck every selected file during capture.
+export function currentArtifact(root: string, name: string, scope?: WorkspaceScope) {
+  try {
+    const real = realpathSync(path.resolve(root, name));
+    if (!allowed(root, real, scope)) return;
+    const stat = statSync(real);
+    if (stat.isFile() && stat.nlink === 1) return real;
+  } catch {
+    // A stale artifact cannot fulfill a required output.
+  }
+  return undefined;
+}
+
+function inspect(root: string, name: string, scope?: WorkspaceScope) {
   const file = path.resolve(root, name);
   const real = realpathSync(file);
-  if (!isPathWithinRoot(real, root) || isSensitiveCredentialPath(real) || isPathWithinRoot(real, itemRoot())) return;
+  if (!allowed(root, real, scope)) return;
   const fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
@@ -35,11 +55,11 @@ function inspect(root: string, name: string) {
   }
 }
 
-export function captureFiles(root: string, itemId: string, names: string[], previous?: ItemVersion) {
+export function captureFiles(root: string, itemId: string, names: string[], previous?: ItemVersion, scope?: WorkspaceScope) {
   const inspected = [];
   for (const name of names) {
     try {
-      const file = inspect(root, name);
+      const file = inspect(root, name, scope);
       if (file) {
         inspected.push(file);
         continue;

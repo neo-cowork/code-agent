@@ -1853,7 +1853,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         : finalStatus === 'interrupted' ? 'cancelled' : 'failed';
       if (finalStatus === 'completed' && !userMsg.isMeta) {
         recordChatRevision(sessionId, runContext.runId, runContext.createdAt, undefined,
-          runEventCollector.assistantToolCalls.filter(call => call.result?.success).map(call => call.id));
+          runEventCollector.assistantToolCalls.filter(call => call.result?.success).map(call => call.id), nativeRunWorkspaceScope);
       }
       await runController.updateSessionStatus(finalStatus);
 

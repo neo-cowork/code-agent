@@ -7,7 +7,8 @@ import { getAuthService } from '../auth/authService';
 import { getDatabase } from '../core/databaseService';
 import { createLogger } from '../infra/logger';
 import { getEventBus } from '../eventing/bus';
-import { captureFiles, itemRoot } from './itemCopies';
+import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
+import { captureFiles, currentArtifact, itemRoot } from './itemCopies';
 import type { SessionCommandTask } from './sessionCommandCenter';
 
 const processId = randomUUID();
@@ -26,7 +27,7 @@ function scope(sessionId: string): Scope | undefined {
   const userId = getAuthService().getCurrentUser()?.id ?? null;
   const session = database.getOwnedSessionRow(sessionId, userId);
   if (!session?.workingDirectory || session.isDeleted || session.userId !== userId) return;
-  return { db, sessionId, userId, workspace: path.resolve(session.workingDirectory) };
+  return { db, sessionId, userId, workspace: canonicalizeWorkspacePath(session.workingDirectory) };
 }
 
 function rows(s: Scope, filter = '1', ...params: string[]) {
@@ -104,8 +105,8 @@ function notify(sessionId: string, id: string) {
   getEventBus().publish('agent', 'background_task_ledger_changed', { taskId: id, sessionId }, { sessionId });
 }
 
-function deliver(s: Scope, row: Row, origin: string, startedAt: number, files: string[], text?: string, previous?: ItemVersion) {
-  const result = captureFiles(s.workspace, row.id, files, previous);
+function deliver(s: Scope, row: Row, origin: string, startedAt: number, files: string[], text?: string, previous?: ItemVersion, authority?: Run['workspaceScope']) {
+  const result = captureFiles(s.workspace, row.id, files, previous, authority);
   if (!result) return false;
   if (!result.files) {
     row.status = 'needsYou';
@@ -128,13 +129,17 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   let row = link ? rows(s, 'id=?', link.item_id)[0] : rows(s, "lane=? AND status <> 'done'", task.laneKey ?? '')[0];
   if (link && (!row || row.status === 'done')) return;
   const outputs = task.options?.requestedOutputs?.outputs ?? [];
-  const actual = terminal ? task.deliverableArtifacts?.flatMap(a => a.path && a.role === 'deliverable' ? [a.path] : []) ?? [] : [];
-  // A basename slot can be fulfilled by a reported deliverable in a subdirectory.
-  // Explicit paths still require their exact location. captureFiles checks every real path.
-  const expected = outputs.flatMap(slot => {
-    if (!slot.file) return [];
-    const reported = slot.file === path.basename(slot.file) && actual.find(name => path.basename(name).normalize('NFC') === slot.file);
-    return [reported || slot.file];
+  const actual = terminal ? task.deliverableArtifacts?.flatMap(a => {
+    if (!a.path || a.role !== 'deliverable') return [];
+    return currentArtifact(workspace, a.path, task.workspaceScope) ?? [];
+  }) ?? [] : [];
+  // A revision may mention just the file being edited. Keep the other required
+  // outputs on the item even across partial results, retries and text turns.
+  const declarations = new Set<string>(row ? JSON.parse(row.expected) : []);
+  for (const slot of outputs) if (slot.file) declarations.add(slot.file);
+  const expected = [...declarations].map(name => {
+    if (path.basename(name) !== name) return name;
+    return actual.find(file => path.basename(file).normalize('NFC') === name) ?? name;
   });
   const submission = task.submissionKey || task.id;
   if (!link) {
@@ -163,15 +168,20 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     .run(task.id, row.id, submission, task.title, start, task.status, Number(terminal), processId);
   const latest = links(s, row.id)[0].run_id === task.id && (history(s, row.id)[0]?.startedAt ?? 0) <= start;
   const next = { ...row, reason: undefined, missing: undefined, wait: null } as Row;
-  if (outputs.length) next.expected = JSON.stringify(expected);
+  next.expected = JSON.stringify([...new Set(expected)]);
   if (!terminal) next.status = task.status === 'queued' ? 'planned' : 'working';
   else if (task.status === 'cancelled') next.status = history(s, row.id).length ? 'delivered' : 'cancelled';
   else if (task.status !== 'completed' || (task.outcome && task.outcome.status !== 'done')) {
     next.status = 'needsYou';
     next.reason = task.interrupted ? 'interrupted' : task.outcome?.status === 'partial' ? 'partial' : 'failed';
   } else {
-    const files = [...new Set([...expected, ...actual].map(name => path.resolve(workspace, name)))];
-    deliver(s, next, task.id, start, files, task.resultDisplayText ?? task.detail ?? task.summary ?? task.resultText);
+    const required = expected.map(name => path.resolve(workspace, name));
+    const prior = history(s, row.id).find(version => version.files.length);
+    const textOnly = !outputs.length && !actual.length && required.every(name =>
+      prior?.files.some(file => file.path === name) && currentArtifact(workspace, name, task.workspaceScope));
+    const files = textOnly ? [] : [...new Set([...required, ...actual])];
+    deliver(s, next, task.id, start, files, task.resultDisplayText ?? task.detail ?? task.summary ?? task.resultText,
+      undefined, task.workspaceScope);
   }
   save(s, latest ? next : row, task.interrupted ? 'interrupted' : task.status, 'host', task.id, task.updatedAt);
 }
@@ -187,10 +197,11 @@ export function projectItemRun(task: Run, terminal: boolean) {
   }
 }
 
-export function recordChatRevision(sessionId: string, runId: string, startedAt: number, at = Date.now(), callIds?: string[]) {
+export function recordChatRevision(sessionId: string, runId: string, startedAt: number, at = Date.now(), callIds?: string[], authority?: Run['workspaceScope']) {
   try {
     const s = scope(sessionId);
     if (!s) return;
+    if (authority && authority.primaryRoot !== s.workspace) return;
     const written = new Set(s.db.prepare(`SELECT file_path FROM file_checkpoints
       WHERE session_id=? AND created_at BETWEEN ? AND ?
       AND (? IS NULL OR message_id IN (SELECT value FROM json_each(?)))`)
@@ -200,15 +211,13 @@ export function recordChatRevision(sessionId: string, runId: string, startedAt: 
       const previous = history(s, row.id)[0];
       if (!previous || previous.startedAt >= startedAt) continue;
       const files = new Set(previous.files.map(f => f.path));
-      if (row.reason === 'missing') {
-        for (const required of JSON.parse(row.expected) as string[]) files.add(path.resolve(s.workspace, required));
-      }
+      for (const required of JSON.parse(row.expected) as string[]) files.add(path.resolve(s.workspace, required));
       if (![...files].some(name => written.has(name))) continue;
       if (links(s, row.id).some(run => run.started_at >= startedAt || !run.terminal)) continue;
       if (s.db.prepare('SELECT 1 FROM item_events WHERE item_id=? AND origin=?').get(row.id, runId)) continue;
       const next: Row = { ...row, reason: undefined, missing: undefined, wait: null };
       s.db.transaction(() => {
-        if (deliver(s, next, runId, startedAt, [...files], undefined, previous)) {
+        if (deliver(s, next, runId, startedAt, [...files], undefined, previous, authority)) {
           save(s, next, 'chat', 'host', runId, at);
         }
       }).immediate();

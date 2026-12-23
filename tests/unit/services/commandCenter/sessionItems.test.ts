@@ -321,3 +321,69 @@ it.each(['running', 'queued'] as const)('recovers stale %s links when ownership 
   expect(await service.decide(decision(), 'done')).toEqual({ code: 'ok' });
   expect(stop).not.toHaveBeenCalled();
 });
+
+it.each(['brief', 'no slots', 'chat after partial'])('keeps the outstanding appendix for %s', async revision => {
+  await deliver('first');
+  const original = first();
+  const extra = await spawn('extra', 'brief', true, true);
+  const chat = revision === 'chat after partial';
+  await settle(extra, 'task_completed', chat ? { outcome: { status: 'partial' } } : {});
+  writeFileSync(file(), 'short');
+  if (chat) {
+    const at = extra.createdAt + 100;
+    db.prepare('INSERT INTO file_checkpoints(id,session_id,message_id,file_path,file_existed,created_at) VALUES(?,?,?,?,1,?)')
+      .run('short', sessionId, 'edit', file(), at);
+    recordChatRevision(sessionId, 'short', at, at, ['edit']);
+  } else {
+    await settle(await spawn('short', 'brief', revision === 'brief'));
+  }
+  expect(first()).toMatchObject({ id: original.id, status: 'needsYou', missing: 'appendix.md' });
+  expect(first().versions).toEqual(original.versions);
+  const complete = await spawn('complete');
+  writeFileSync(join(dir, 'appendix.md'), 'notes');
+  await settle(complete);
+  expect(first()).toMatchObject({ id: original.id, status: 'delivered' });
+  expect(first().versions).toHaveLength(2);
+  expect(first().versions[0].files.map(f => readFileSync(f.copy ?? '', 'utf8')).sort()).toEqual(['notes', 'short']);
+});
+
+it('matches the session directory through its canonical path', async () => {
+  const alias = join(dir, 'alias');
+  symlinkSync(dir, alias);
+  db.prepare('UPDATE sessions SET working_directory=?').run(alias);
+  await deliver('one');
+  expect(first()?.status).toBe('delivered');
+});
+
+it('ignores vanished draft artifacts and keeps an authorized additional source result', async () => {
+  const extra = realpathSync(mkdtempSync(join(tmpdir(), 'item-source-')));
+  try {
+    const run = await spawn('source');
+    const workspaceScope = createWorkspaceScope('project', [
+      { sourceId: 'main', role: 'primary', access: 'read_write', path: dir },
+      { sourceId: 'extra', role: 'additional', access: 'read_write', path: extra },
+    ]);
+    const result = join(extra, 'brief.md');
+    writeFileSync(result, 'final');
+    projectSessionCommandTask({ ...run, workspaceScope, status: 'completed',
+      deliverableArtifacts: [join(dir, 'draft.md'), result].map(name => ({
+        path: name, label: 'report', kind: 'document', role: 'deliverable', sourceTool: 'Write',
+      })),
+    }, true);
+    expect(first().status).toBe('delivered');
+    expect(first().versions[0].files).toHaveLength(1);
+    expect(readFileSync(first().versions[0].files[0].copy ?? '', 'utf8')).toBe('final');
+  } finally {
+    rmSync(extra, { recursive: true, force: true });
+  }
+});
+
+it('preserves text-only revisions without masking a subsequently missing file', async () => {
+  await deliver('one');
+  await settle(await spawn('explain', 'brief', false));
+  expect(first().versions[0].text).toContain('Report prepared.');
+  rmSync(file());
+  await settle(await spawn('no-files', 'brief', false));
+  expect(first()).toMatchObject({ status: 'needsYou', missing: 'brief.md' });
+  expect(first().versions).toHaveLength(2);
+});
