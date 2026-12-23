@@ -146,7 +146,7 @@ function discardResponseStream(data: unknown): void {
 export function makeAiSdkFetch(
   provider?: string,
   transformRequestBody?: (body: Record<string, unknown>) => Record<string, unknown>,
-  options?: { dropRejectedReasoningEffort?: boolean },
+  options?: { dropRejectedReasoningEffort?: boolean; checkScreenshot?: (url: string, body: unknown) => void },
 ): typeof globalThis.fetch {
   return async (input, init) => {
   const request = input instanceof Request ? input : undefined;
@@ -200,6 +200,7 @@ export function makeAiSdkFetch(
   }
 
   const send = (data: unknown) => {
+    options?.checkScreenshot?.(url, data);
     noteFirstModelRequestDispatched(provider);
     return axios({
       url,
@@ -215,6 +216,7 @@ export function makeAiSdkFetch(
       httpAgent: agent,
       httpsAgent: agent,
       proxy: false,
+      ...(options?.checkScreenshot ? { maxRedirects: 0 } : {}),
     }).then((response) => {
       // HTTP 层错误在此落日志（带 URL）：AI SDK 上抛的 APICallError 往往只剩 statusText（如 "Not Found"），
       // 没有这条日志就无法定位 Base URL 配错（缺 /v1、末尾多斜杠等）

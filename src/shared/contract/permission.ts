@@ -217,6 +217,13 @@ export interface PermissionRequest {
   details: {
     /** Built only by the host from the intercepted request. */
     demoSend?: import('./demoRun').DemoSend;
+    screenshotSend?: {
+      provider: string;
+      model: string;
+      scope: 'screen' | 'window' | 'region';
+      sha256: string;
+      toolCallId?: string;
+    };
     /** Raw id of the plugin that registered this tool, when applicable. */
     pluginId?: string;
     /** Host-resolved display name of the plugin that registered this tool. */
