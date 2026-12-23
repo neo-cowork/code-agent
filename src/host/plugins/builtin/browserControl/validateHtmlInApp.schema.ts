@@ -47,7 +47,41 @@ OUTPUT: a structured pass/fail summary listing each step's result.`,
             action: {
               type: 'object',
               description:
-                'One of: {type:"click",x,y} | {type:"click-selector",selector} | {type:"hover",x,y} | {type:"type",text} | {type:"press",key} | {type:"wait",ms}',
+                'Interaction action to execute. Must include "type" and its matching operand: {type:"click",x,y} | {type:"click-selector",selector} | {type:"hover",x,y} | {type:"type",text} | {type:"press",key} | {type:"wait",ms}',
+              properties: {
+                type: {
+                  type: 'string',
+                  enum: ['click', 'click-selector', 'hover', 'type', 'press', 'wait'],
+                  description: 'Interaction action kind (required).',
+                },
+                x: {
+                  type: 'number',
+                  description: 'Viewport X coordinate in pixels. Required when type is "click" or "hover".',
+                },
+                y: {
+                  type: 'number',
+                  description: 'Viewport Y coordinate in pixels. Required when type is "click" or "hover".',
+                },
+                selector: {
+                  type: 'string',
+                  description: 'CSS selector to click. Required when type is "click-selector".',
+                },
+                text: {
+                  type: 'string',
+                  description: 'Text to type into the focused element. Required when type is "type".',
+                },
+                key: {
+                  type: 'string',
+                  description: 'Keyboard key name to press (e.g. "Enter", "ArrowRight", "Space"). Required when type is "press".',
+                },
+                ms: {
+                  type: 'number',
+                  minimum: 0,
+                  description: 'Duration to wait in milliseconds. Required when type is "wait".',
+                },
+              },
+              required: ['type'],
+              additionalProperties: false,
             },
             expect: {
               type: 'object',

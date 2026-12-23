@@ -263,7 +263,17 @@ function outsideProjectWriteAsk(
       traceStep: createTraceStep('permission_classifier', 'directive_memory_grant', 'allow', reason, startTime),
     };
   }
-  const reason = `写入项目目录外: ${resolved}`;
+  const tmpRoot = resolveCanonicalRunPath(os.tmpdir());
+  const isSystemTempTarget = isPathWithinRoot(resolved, tmpRoot)
+    || (process.platform !== 'win32' && isPathWithinRoot(resolved, '/tmp'));
+  const hasWorkspaceOutsideTmp = Boolean(
+    context.workspaceRoot
+    && !isPathWithinRoot(resolveCanonicalRunPath(context.workspaceRoot), tmpRoot)
+    && (process.platform === 'win32' || !isPathWithinRoot(resolveCanonicalRunPath(context.workspaceRoot), '/tmp')),
+  );
+  const reason = isSystemTempTarget && hasWorkspaceOutsideTmp
+    ? `写入项目目录外: ${resolved}（请优先将临时脚本与中间文件写入当前工作区内的子目录，如 ./.work/，不要写入工作区外临时目录）`
+    : `写入项目目录外: ${resolved}`;
   return {
     decision: 'ask',
     reason,

@@ -21,8 +21,19 @@ export function createMissedAlertQueue() {
     /** 审批裁决后 host 广播 retract：按 dedupeKey 把还没补提醒的 needs-input 事件移出队列。 */
     remove(dedupeKey: string | undefined): void {
       if (!dedupeKey) return;
-      const index = queue.findIndex((entry) => entry.dedupeKey === dedupeKey);
-      if (index !== -1) queue.splice(index, 1);
+      for (let i = queue.length - 1; i >= 0; i -= 1) {
+        if (queue[i].dedupeKey === dedupeKey) queue.splice(i, 1);
+      }
+    },
+    /** 会话结束/取消/失败时清理该会话残留的待审批/待输入提醒（NEO-033）。 */
+    removeNeedsInputForSession(sessionId: string | undefined): void {
+      if (!sessionId) return;
+      for (let i = queue.length - 1; i >= 0; i -= 1) {
+        const entry = queue[i];
+        if (entry.sessionId === sessionId && entry.urgent === true && entry.failure !== true) {
+          queue.splice(i, 1);
+        }
+      }
     },
     /** 清空队列；回来时已经在看的会话不再提醒。 */
     flush(currentSessionId: string | null): MissedAlertToastSpec | null {

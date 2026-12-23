@@ -1,3 +1,4 @@
+import { listHomeLinks, resolveHome } from './sessionExpertHomes';
 // ============================================================================
 // Session Manager - 会话管理和恢复（中期记忆）
 // 支持云端优先的渐进加载策略
@@ -9,7 +10,7 @@ import { AppWindow } from '../../platform';
 import { getDatabase, type StoredSession } from '../core';
 import { getToolCache } from './toolCache';
 import { sanitizeModelConfigForSession, resolveCloudSessionTitle } from './sessionManagerNormalization';
-import { backfillMissingTelemetryUserPrompts } from './sessionManagerTelemetryBackfill';
+import { backfillMissingTelemetryUserPrompts, normalizePersistedSessionMessages } from './sessionManagerTelemetryBackfill';
 import { isSessionForkAnchorCandidate, restoreLocalMessageContent } from './sessionMessagePresentation';
 import { getAuthService } from '../auth/authService';
 import { getSupabase, isSupabaseInitialized } from './supabaseService';
@@ -299,7 +300,10 @@ export class SessionManager implements Disposable {
         const requiredMessageCount = Math.min(messageLimit, knownMessageCount);
         if (backfilled > 0 || cached.messages.length < requiredMessageCount) {
           const reloadLimit = Math.max(messageLimit, cached.messages.length + backfilled);
-          cached.messages = db.getRecentMessages(sessionId, reloadLimit);
+          cached.messages = normalizePersistedSessionMessages(
+            sessionId,
+            db.getRecentMessages(sessionId, reloadLimit),
+          );
           this.updateCachedWorkbenchState(cached);
           cached.messageCount = knownMessageCount;
         }
@@ -338,13 +342,13 @@ export class SessionManager implements Disposable {
     // 懒加载：只加载最近 N 条消息（性能优化）
     const loadPersistedMessages = (): Message[] => {
       if (options.messageSource !== 'ledger') {
-        return db.getRecentMessages(sessionId, messageLimit);
+        return normalizePersistedSessionMessages(sessionId, db.getRecentMessages(sessionId, messageLimit));
       }
       if (!db.hasConversationBranch(sessionId)) return [];
       const messages = backfilled > 0 || !preloadedLedgerMessages
         ? loadLedgerMessages()
         : preloadedLedgerMessages;
-      return messages.slice(-messageLimit);
+      return normalizePersistedSessionMessages(sessionId, messages.slice(-messageLimit));
     };
 
     let messages = loadPersistedMessages();
@@ -481,7 +485,10 @@ export class SessionManager implements Disposable {
     return db.listArchivedSessions(limit, offset, this.currentOwnerUserId());
   }
 
-  /** 按专家 roleId 找最近活跃的专家主 thread（「去 TA 的会话」续聊判定，N-NAMEDMATE 刀 1）。纯 SQL 查询，不触发云端列表同步。 */
+  resolveExpertHome = (request: import('../../../shared/contract/expertThread').ExpertHomeRequest, scheduled = false) =>
+    resolveHome(this, this.currentOwnerUserId(), request, scheduled);
+  expertHomeLinks = (id: string, busy: (id: string) => boolean) => listHomeLinks(this.currentOwnerUserId(), id, busy);
+
   async findLatestExpertThreadSession(roleId: string): Promise<StoredSession | null> { return getDatabase().findLatestExpertThreadSession(roleId, this.currentOwnerUserId()); }
 
   /**
@@ -1040,7 +1047,7 @@ export class SessionManager implements Disposable {
     if (!this.getAccessibleStoredSession(sessionId)) {
       return [];
     }
-    return db.getMessages(sessionId, limit, undefined, options);
+    return normalizePersistedSessionMessages(sessionId, db.getMessages(sessionId, limit, undefined, options));
   }
 
   async replaceMessages(sessionId: string, messages: Message[], updatedAt?: number): Promise<void> {
@@ -1100,7 +1107,7 @@ export class SessionManager implements Disposable {
     if (!this.getAccessibleStoredSession(sessionId)) {
       return [];
     }
-    return db.getRecentMessages(sessionId, count, options);
+    return normalizePersistedSessionMessages(sessionId, db.getRecentMessages(sessionId, count, options));
   }
 
   /**
@@ -1114,10 +1121,10 @@ export class SessionManager implements Disposable {
         hasMore: false
       };
     }
-    const messages = db.getMessagesBefore(sessionId, beforeTimestamp, limit);
+    const rawMessages = db.getMessagesBefore(sessionId, beforeTimestamp, limit);
     return {
-      messages,
-      hasMore: messages.length === limit
+      messages: normalizePersistedSessionMessages(sessionId, rawMessages),
+      hasMore: rawMessages.length === limit
     };
   }
 

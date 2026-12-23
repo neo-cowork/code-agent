@@ -14,7 +14,7 @@ import type {
 } from '../../shared/contract';
 import type { AgentRunOptions, ResearchUserSettings } from '../research/types';
 import { shouldDeliverAgentEvent } from '../protocol/events/eventFilter';
-import { consumeSystemRunTerminalError } from './runtime/systemInitiatedRun';
+import { consumeSystemRunTerminalError } from './runtime/systemInitiatedRun'; import { withOrchestratorTelemetryTurnSource } from './runtime/telemetryTurnSource';
 import { AgentLoop } from './agentLoop';
 import { buildGoalContract } from './goalModeController';
 import { getPromptForTask } from '../prompts/builder';
@@ -171,7 +171,7 @@ export class AgentOrchestrator {
     this.toolExecutor = new ToolExecutor({
       forcePermissionHandler: config.forcePermissionHandler,
       requestPermission: config.forcePermissionHandler
-        ? (request) => this.permissions.requestPermission({ ...request, forceConfirm: true, forceConfirmBoundaryOnly: false })
+        ? (request, signal) => this.permissions.requestPermission({ ...request, forceConfirm: true, forceConfirmBoundaryOnly: false }, signal)
         : this.permissions.requestPermission.bind(this.permissions),
       workingDirectory: this.workingDirectory,
       ledgerOrigin: 'desktop',
@@ -322,7 +322,7 @@ export class AgentOrchestrator {
     }
 
     // K2：IM 通道/带外部载荷的消息没有可信的用户原话，来源随 options 下传到 run 盖章处。
-    runOptions = stampInputProvenance(runOptions, messageMetadata);
+    runOptions = withOrchestratorTelemetryTurnSource(stampInputProvenance(runOptions, messageMetadata), content, messageMetadata, this.backgroundTaskId);
 
     // Route to appropriate mode
     const mode = options?.mode ?? 'normal';
@@ -964,7 +964,7 @@ export class AgentOrchestrator {
     // 新增一处就顶破基线）。
     const boundaryAllowedToolNames = resolveRoleChatToolFace(
       content, options?.allowedToolNames, routedRole?.tools, routedRole?.id, options?.foregroundToolFace === true,
-      options?.turnExtraToolNames,
+      options?.turnExtraToolNames, this.messageHistory.getMessagesForRun(),
     );
     if (roleToolBoundary) {
       logger.info('[RoleBoundary] foreground role tool allowlist applied', {
@@ -1098,8 +1098,9 @@ export class AgentOrchestrator {
       includeSessionRecovery: options?.includeSessionRecovery,
       // ADR-068 D4 断流续接分档：调用方显式声明（loop 轮）或会话已标无人值守（cron/heartbeat/channel）
       unattendedTurn: options?.unattended === true || getPermissionModeManager().isUnattendedSession(sessionId ?? undefined),
-      auxiliaryRun,
+      auxiliaryRun, telemetryTurnSource: options?.telemetryTurnSource,
       approvalQuoteMessageId: options?.approvalQuoteMessageId,
+      requestedOutputs: options?.requestedOutputs,
       deniedToolNames,
       allowedToolNames: boundaryAllowedToolNames,
       foregroundToolFace: options?.foregroundToolFace === true && !roleToolBoundary,
@@ -1156,6 +1157,7 @@ export class AgentOrchestrator {
         }
       }
     } finally {
+      this.permissions.drainPendingPermissions('deny', { skipBackgroundLanes: options?.runRegistration !== 'auxiliary', sessionId });
       // N-PERM-POLICYVERSION：run 终点丢权限快照（begin 在角色档写入之后、try 体内，
       // 与这里严格配对；begin 未执行的异常路径 endRunPolicy 是 no-op）。
       if (!runCompletedNormally && sessionId && options?.runRegistration !== 'auxiliary') {
@@ -1164,9 +1166,7 @@ export class AgentOrchestrator {
       if (!runCompletedNormally && sessionId) releaseRunGrantScope(sessionId, nativeRunId);
       endRunPolicy(nativeRunId);
       // 只钳这一轮：下一轮换成别的专家（或回到主会话）时回到会话自己的档。
-      if (rolePresetSessionId) {
-        getPermissionModeManager().clearRolePresetSession(rolePresetSessionId);
-      }
+      if (rolePresetSessionId) getPermissionModeManager().clearRolePresetSession(rolePresetSessionId);
       if (registeredRun && this.runRegistry?.hasDurableOwner(nativeRunId)) {
         await finalizeOrParkDurableRun({
           registry: this.runRegistry, runId: nativeRunId, handle: registeredRun, sessionId,

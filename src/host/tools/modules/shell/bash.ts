@@ -878,7 +878,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
           errObj.stdout,
           errObj.stderr,
         ].filter((value): value is string => typeof value === 'string').join('\n');
-        const deniedPath = sandboxDeniedWritePathAfterApprovedRm(ctx.sessionId, failureText);
+        const deniedPath = sandboxDeniedWritePathAfterApprovedRm(ctx.sessionId, failureText, normalizedCommand);
         const eligibility = {
           sandboxDecision,
           foreground: true,

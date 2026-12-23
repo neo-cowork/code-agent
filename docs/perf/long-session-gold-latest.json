@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-29T08:05:35.351Z",
+  "generatedAt": "2026-12-23T04:06:18.298Z",
   "environment": {
-    "gitHead": "f770ac16f319984e3b2bb71bf97925debb09333c",
+    "gitHead": "c23de8834919aad5e55aba31d81d75d9a8e7e0c4",
     "node": "v24.22.3",
     "platform": "darwin/arm64",
-    "cpu": "Apple M1",
+    "cpu": "Apple M2",
     "cpuCount": 8,
     "totalMemoryBytes": 17179869184,
-    "browser": "158.0.8127.38",
+    "browser": "159.0.8154.113",
     "viewport": {
       "width": 1440,
       "height": 900
@@ -29,35 +29,35 @@
   },
   "scenarios": {
     "turns500": {
-      "interactiveMs": 95.2,
+      "interactiveMs": 116.5,
       "renderedTurns": 500
     },
     "turns1000": {
-      "updateMs": 124.5,
+      "updateMs": 252.2,
       "renderedTurns": 1000
     },
     "denseCodeStreaming": {
       "codeBlocks": 100,
       "updates": 20,
-      "durationMs": 1032.8
+      "durationMs": 4181.7
     },
     "historyPrepend": {
       "prependedTurns": 30,
-      "anchorTurnId": "turn-115",
+      "anchorTurnId": "turn-117",
       "anchorMounted": true,
-      "visibleAfterTurnId": "turn-115",
-      "scrollTopBefore": 9222,
-      "scrollTopAfter": 11591,
-      "anchorDriftPx": 0.344,
+      "visibleAfterTurnId": "turn-117",
+      "scrollTopBefore": 9764,
+      "scrollTopAfter": 12164,
+      "anchorDriftPx": 0,
       "firstItemIndex": 999970
     },
     "userScroll": {
       "retainedPosition": true,
-      "distanceFromBottomPx": 93399
+      "distanceFromBottomPx": 93657
     },
     "streamingFollow": {
       "resumedAtBottom": true,
-      "distanceFromBottomPx": 20
+      "distanceFromBottomPx": 0
     },
     "search": {
       "targetTurnIndex": 120,
@@ -65,21 +65,21 @@
       "targetVisible": true
     },
     "uiStateSimulation": {
-      "convergenceMs": 33.1,
+      "convergenceMs": 273.6,
       "terminal": true
     }
   },
   "mainThread": {
-    "longTaskCount": 7,
-    "longTaskMaxMs": 178,
-    "longTaskTotalMs": 639,
+    "longTaskCount": 9,
+    "longTaskMaxMs": 130,
+    "longTaskTotalMs": 824,
     "over500ms": 0
   },
   "memory": {
     "supported": true,
-    "baselineBytes": 45702558,
-    "peakBytes": 97363615,
-    "deltaBytes": 51661057
+    "baselineBytes": 53682365,
+    "peakBytes": 143104168,
+    "deltaBytes": 89421803
   },
   "gates": {
     "turns500Interactive": true,

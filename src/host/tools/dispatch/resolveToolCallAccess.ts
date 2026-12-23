@@ -1,3 +1,4 @@
+import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
 import type { ToolCall } from '../../../shared/contract';
 import type { MCPToolAnnotations } from '../../mcp/types';
 import type { ToolSchema } from '../../protocol/tools';
@@ -13,7 +14,8 @@ import { getProtocolToolSchemas } from '../protocolToolRegistration';
 import { isBashToolName } from '../toolNames';
 import { foldToolAccess } from './foldToolAccess';
 
-const BARRIER_TOOL_NAMES = new Set([
+const BARRIER_TOOL_NAMES = new Set<string>([
+  SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
   'AskUserQuestion',
   'confirm_action',
   'exit_plan_mode',

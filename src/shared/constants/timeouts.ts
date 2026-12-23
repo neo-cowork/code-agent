@@ -17,6 +17,12 @@ export const INFERENCE_TIMEOUTS = {
   FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS: 30_000,
   /** 前台指挥面流式 chunk 间无数据超时（防半截 delegate_task 卡满 120s 预算） */
   FOREGROUND_COMMAND_CENTER_INACTIVITY_MS: 30_000,
+  /** 长内容/产物文件生成（AI SDK 流式路径）首字节超时 */
+  ARTIFACT_STREAM_FIRST_BYTE_MS: 60_000,
+  /** 长内容/产物文件生成（AI SDK 流式路径）chunk 间无数据超时（覆盖上游拼装长 Write 参数静默窗口） */
+  ARTIFACT_STREAM_INACTIVITY_MS: 180_000,
+  /** 长内容/产物文件生成流式断流耗尽后的单次非流式兜底请求超时 */
+  ARTIFACT_NON_STREAMING_FALLBACK_MS: 300_000,
   /** 快模型旁路未显式传 signal 时的单次请求兜底超时（对齐最长调用方预算 SKILL_REVIEW.TIMEOUT_MS=90s，防无界挂满 undici 300s） */
   QUICK_MODEL_REQUEST_MS: 90_000,
   /** 记忆模型旁路未显式传 signal 时的单次请求兜底超时（对齐复盘 SKILL_REVIEW.TIMEOUT_MS=90s；整理 60s 等更短预算调用方显式传 signal） */
@@ -925,4 +931,14 @@ export const BROWSER_HOST_TIMEOUTS = {
   canvasPaint: 1_500,
   cancelGrace: 2_000,
   terminateGrace: 1_000,
+} as const;
+
+/** HTML 响应式与运行态质量检查超时预算 */
+export const HTML_QUALITY_CHECK_TIMEOUTS = {
+  /** 单次 HTML 质量检查默认总预算 (ms) */
+  TOTAL_MS: 12_000,
+  /** 单次 page.goto 导航超时上限 (ms) */
+  NAVIGATION_MAX_MS: 6_000,
+  /** 单次 page.evaluate 探针执行的宿主截止上限 (ms) */
+  EVALUATE_MAX_MS: 5_000,
 } as const;

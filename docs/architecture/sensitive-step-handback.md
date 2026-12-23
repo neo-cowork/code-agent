@@ -146,6 +146,8 @@ SENSITIVE_STEP_SKIPPED_BY_USER — I did NOT perform this step. The user chose t
 
 停车 24h 兜底超时走 skipped 模板，追加一行：`The hand-back expired unanswered (parked approval backstop), so it counts as skipped.` 模板中的 `{label}` / `{kind}` 来自 `details.sensitiveStep`（不是参数原文）。模板对模型的纪律要求（不代做、不重试、先重读窗口）就写在模板正文里，不依赖模板之外的机制或记忆。
 
+**注入扫描只看 `{label}`**：模板里的「重新读窗口、不要重试」是 Neo 写给模型的话，语义扫描（`scanWithJevInjection`）会把它当成注入指令，让后续审批卡误挂提示。所以 `ToolExecutor` 返回回话时用 `untrustedOutputText` 单独交出 `{label}`，扫描只读这一段；`{label}` 来自外部窗口，夹带指令时照样告警。这个字段只由 `ToolExecutor` 写，工具、MCP 和插件的结果带不进来，照抄模板原文的外部结果仍按全文扫描。
+
 ## 6. 无人值守 / 云端行为（Unattended / cloud）
 
 以下全部为**代码实证**（2026-11-03 main，非猜测）：

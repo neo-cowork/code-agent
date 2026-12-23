@@ -370,13 +370,27 @@ export class OrchestratorPermissionIsland {
    * 本 run 自己的（无 runId/agentId 身份）请求；后台任务/子代理 lane 的审批带着自己的
    * run 身份，消费它的那条 run 还活着，不能因为前台 run 结束就被机器拒绝。
    */
-  drainPendingPermissions(response: PermissionResponse = 'deny', options?: { skipBackgroundLanes?: boolean }): void {
+  private retractNeedsInputSafe(requestId: string): void {
+    try {
+      notificationService.retractNeedsInput(requestId);
+    } catch (err) {
+      logger.warn('Pending approval notification retract failed', { requestId, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  drainPendingPermissions(
+    response: PermissionResponse = 'deny',
+    options?: { skipBackgroundLanes?: boolean; sessionId?: string | null },
+  ): void {
     if (this.pendingPermissions.size === 0) return;
     const skipBackgroundLanes = options?.skipBackgroundLanes === true;
+    const targetSessionId = options?.sessionId ?? undefined;
     const entries = [...this.pendingPermissions.entries()];
-    const drainable = skipBackgroundLanes
-      ? entries.filter(([, entry]) => !hasBackgroundRunIdentity(entry.request))
-      : entries;
+    const drainable = entries.filter(([, entry]) => {
+      if (skipBackgroundLanes && hasBackgroundRunIdentity(entry.request)) return false;
+      if (targetSessionId && entry.request.sessionId && entry.request.sessionId !== targetSessionId) return false;
+      return true;
+    });
     if (drainable.length === 0) {
       logger.info(`Skipped draining ${entries.length} pending background-lane permission(s) (owning run still alive)`, { response });
       return;
@@ -407,6 +421,7 @@ export class OrchestratorPermissionIsland {
           data: { ...entry.request, resolved: true },
         });
       } catch (err) {
+        this.retractNeedsInputSafe(id);
         logger.warn('Drained permission event could not be emitted; resolving cancelled anyway', err);
       }
       // 取消/新消息统一解除 ≠ 用户拒绝（N-PERMTRACE）。
@@ -448,6 +463,7 @@ export class OrchestratorPermissionIsland {
         data: { ...entry.request, resolved: true },
       });
     } catch (err) {
+      this.retractNeedsInputSafe(id);
       logger.warn('Cancelled permission event could not be emitted; resolving cancelled anyway', err);
     }
     entry.resolve('deny', 'cancelled', undefined, undefined, undefined, options?.withdrawal === 'env-blocked-sibling');
@@ -476,6 +492,7 @@ export class OrchestratorPermissionIsland {
           data: { ...entry.request, resolved: true, decision: 'superseded' },
         });
       } catch (error) {
+        this.retractNeedsInputSafe(id);
         logger.warn('Superseded permission event could not be emitted; resolving cancelled anyway', error);
       }
       entry.resolve('deny', 'cancelled', undefined, undefined, 'superseded');
@@ -500,11 +517,15 @@ export class OrchestratorPermissionIsland {
 
   // Both close_agent and the member stop button abort the member's own controller.
   // The island also holds unrelated requests, so never drain it for a member stop.
+  private readonly childSignals = new WeakMap<PermissionRequest, AbortSignal>();
+
   private bindMemberCancellation(request: PermissionRequest, pending: Promise<PermissionAskResult>): Promise<PermissionAskResult> {
-    if (!request.agentId || !request.sessionId) return pending;
-    const member = getSpawnGuard().get(request.agentId, { sessionId: request.sessionId });
-    if (!member) return pending;
-    const signal = member.abortController.signal;
+    const member = request.agentId && request.sessionId
+      ? getSpawnGuard().get(request.agentId, { sessionId: request.sessionId }) : undefined;
+    const child = this.childSignals.get(request);
+    const signal = member && child ? AbortSignal.any([member.abortController.signal, child])
+      : child ?? member?.abortController.signal;
+    if (!signal) return pending;
     const cancel = () => this.cancelPendingRequest(request.id);
     if (signal.aborted) {
       cancel();
@@ -516,7 +537,9 @@ export class OrchestratorPermissionIsland {
 
   async requestPermission(
     request: OrchestratorPermissionRequest,
+    childSignal?: AbortSignal,
   ): Promise<PermissionAskResult> {
+    if (childSignal?.aborted) return { approved: false, denialSource: 'cancelled' };
     const details = withUserRequestQuote(request.sessionId, connectorApprovalDetails(request), quoteAnchorAfterSteer(request.sessionId, request.sourceMessageId));
     const fullRequest: PermissionRequest = {
       ...request,
@@ -528,6 +551,7 @@ export class OrchestratorPermissionIsland {
       ...(this.backgroundTask ? { backgroundTask: this.backgroundTask } : {}),
     };
 
+    if (childSignal) this.childSignals.set(fullRequest, childSignal);
     // details 里混着模型参数：同名键一律由 host 覆盖，防自报。
     delete fullRequest.details.alwaysAllow;
     if (canAlwaysAllow(fullRequest)) fullRequest.details.alwaysAllow = true;
@@ -740,6 +764,7 @@ export class OrchestratorPermissionIsland {
             data: { ...fullRequest, resolved: true, decision: 'timeout' },
           });
         } catch (error) {
+          this.retractNeedsInputSafe(fullRequest.id);
           // 事件发不出去也必须把 Promise 解除：否则这条 run 照样永久挂着，
           // 正是这个 watchdog 本来要根治的病。
           safeWarn('Permission timeout event could not be emitted; resolving fail-closed anyway', error);

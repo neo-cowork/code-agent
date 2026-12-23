@@ -1277,7 +1277,8 @@ describe('MessageProcessor persistence', () => {
 
     expect(action).toBe('continue');
     expect(ctx.modelConfig.maxTokens).toBe(131072);
-    expect(toolEngine.executeToolsWithHooks).toHaveBeenCalledTimes(1);
+    // Truncated file-mutating tool calls must be blocked before execution (I9)
+    expect(toolEngine.executeToolsWithHooks).not.toHaveBeenCalled();
   });
 
   it('persists a final assistant message and stops when artifact repair is already validated', async () => {
