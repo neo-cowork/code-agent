@@ -14,13 +14,13 @@ export function shouldPreviewDivision(text: string) {
   }
   const fixedBatch = /批量|批处理|逐[个份项张条件页行篇一]|每(?:一个|一)?[个份项张条件页行篇]|依次|batch|\b(?:each|every) (?:file|document|image|item|row|page)\b|one by one/i;
   const question = /什么|有何|哪[些个里种]|需要几|多少|怎么|为何|如何|是否|多久|多长时间|何时|能否|可否|能不能|会不会|[吗呢?？][。！!]*$/;
-  const quantityQuestion = /几(?:个)?(?:人|天|日|周|月|年|小时|分钟|秒|步|次)/;
+  const quantityQuestion = /几(?:\s*个)?\s*(?:人|步|次|(?:工作|自然|日历|交易)?(?:天|日|周|月|年|小时|分钟|秒))/;
   if (fixedBatch.test(text) || question.test(text) || quantityQuestion.test(text)) return false;
 
   // A collection plus a repeated transformation can imply a batch without explicit batch wording.
   const collection = /(?:[0-9两二三四五六七八九十百千]\s*[个份项张条件页行篇封]|[这那一][些批组]|所有|全部|多个)/;
   // Match an instruction after the objects or at a clause boundary, not words in their names.
-  const transform = /(?:[，,。；;：:\n]|文件|文档|图片|照片|合同|统一|全部|都)\s*(?:转换|转成|转为|转(?=\s*[a-z])|改成|改为|改名|重命名|压缩|缩小|放大|裁剪|替换|格式化|翻译|导出|加水印)/i;
+  const transform = /(?:[，,。；;：:\n]|文件|文档|图片|照片|合同|(?:统一|全部|都)(?:\s*[把将][^，,。；;：:\n]{1,64}?)?)\s*(?:转换|转成|转为|转(?=\s*[a-z])|改成|改为|改名|重命名|压缩|缩小|放大|裁剪|替换|格式化|翻译|导出|加水印)/i;
   const uniformAction = /(?:统一|全部|都)\s*(?:处理|修改|调整|改写|删除|生成|提取)/;
   if (collection.test(text) && (transform.test(text) || uniformAction.test(text))) return false;
 
