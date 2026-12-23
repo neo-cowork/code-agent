@@ -13,8 +13,16 @@ export function shouldPreviewDivision(text: string) {
     if (dismissedDivision.revision === selectionRevision && dismissedDivision.goal === text) return false;
   }
   const fixedBatch = /批量|批处理|逐[个份项张条件页行篇一]|每(?:一个|一)?[个份项张条件页行篇]|依次|batch|\b(?:each|every) (?:file|document|image|item|row|page)\b|one by one/i;
-  const question = /什么|有何|哪[些个里种]|需要几|多少|怎么|为何|如何|是否|要多久|[吗呢?？][。！!]*$/;
-  if (fixedBatch.test(text) || question.test(text)) return false;
+  const question = /什么|有何|哪[些个里种]|需要几|多少|怎么|为何|如何|是否|多久|多长时间|何时|能否|可否|能不能|会不会|[吗呢?？][。！!]*$/;
+  const quantityQuestion = /几(?:个)?(?:人|天|日|周|月|年|小时|分钟|秒|步|次)/;
+  if (fixedBatch.test(text) || question.test(text) || quantityQuestion.test(text)) return false;
+
+  // A collection plus a repeated transformation can imply a batch without explicit batch wording.
+  const collection = /(?:[0-9两二三四五六七八九十百千]\s*[个份项张条件页行篇封]|[这那一][些批组]|所有|全部|多个)/;
+  const transform = /转换|转成|转为|改成|改为|改名|重命名|压缩|缩小|放大|裁剪|替换|格式化|翻译|导出|加水印/;
+  const uniformAction = /(?:统一|全部|都)\s*(?:处理|修改|调整|改写|删除|生成|提取)/;
+  if (collection.test(text) && (transform.test(text) || uniformAction.test(text))) return false;
+
   // A team or division phrase alone can be the subject of an informational question.
   const request = text.match(/^(?:请帮我|请|麻烦|帮我)?(?:按任务分工|分工|组(?:个|建一个)团队|让团队分工)[，,:：\s]*(?:来|帮我|去)?(.+)$/su);
   if (request) return /^(?:核对|调查|调研|整理|分析|检查|完成|撰写|编写|汇总|评审|复核|对比|比较|研究|制作|处理|审查|制定|起草|设计|查找|收集|交付|做一)/u.test(request[1]);

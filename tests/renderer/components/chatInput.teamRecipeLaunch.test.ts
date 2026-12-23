@@ -200,6 +200,17 @@ describe('预选团队配方的发送链路', () => {
     expect(mocks.launchRecipe).not.toHaveBeenCalled();
   });
 
+  it('allows manual division even for a uniform operation', () => {
+    const draft = '请分工处理这 10 份文档，统一转换成 PDF';
+    useComposerStore.getState().setSelectedTeamRecipeId(null);
+    render(React.createElement(InputAddMenu, { draft, onFileSelect: vi.fn(), onSelectCapability: vi.fn() }));
+    fireEvent.click(screen.getByRole('button', { name: '更多输入选项' }));
+    fireEvent.click(screen.getByRole('button', { name: '团队' }));
+    fireEvent.click(screen.getByText('按任务分工'));
+    expect(useComposerStore.getState().divisionGoal).toBe(draft);
+    expect(mocks.invokeDomain).not.toHaveBeenCalled();
+  });
+
   it('sends an unchanged draft normally once after cancelling an automatic preview', async () => {
     const value = '请分工核对 a.md、b.md 和 c.md，交一份简报';
     const onSend = vi.fn().mockResolvedValue(true);
@@ -241,6 +252,9 @@ describe('预选团队配方的发送链路', () => {
   it.each([
     '按任务分工有哪些好处', '组个团队要多久', '帮我组个团队建设活动方案', '按任务分工是什么意思',
     '组个团队需要几个人', '平均值是多少？', '请分工核对每个文件，批量改名', '请批量处理 10 份文档',
+    '分工调查一般要几天', '请分工处理这 10 份文档，统一转换成 PDF',
+    '分工调研通常要几个小时', '请分工处理这十张图片，都缩小',
+    '请分工处理这批照片，全部压缩', '请分工处理这十份合同，转成 PDF',
     '分工调查与独立调查有什么区别', '请分工处理这 10 份文件，按顺序逐份转成 PDF',
     '分工核对和单人核对有何不同', '请分工处理这些图片，逐张缩小',
     'Please divide this task: convert each document to PDF',
