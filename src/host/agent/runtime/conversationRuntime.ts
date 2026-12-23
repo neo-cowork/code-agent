@@ -162,6 +162,14 @@ export class ConversationRuntime {
     }
   }
 
+  private resolveHookTurnId(): string | undefined {
+    if (this.ctx.turn.currentTurnId) return this.ctx.turn.currentTurnId;
+    const latestVisibleUser = this.ctx.messages.findLast(
+      (message) => message.role === 'user' && !message.isMeta && message.visibility !== 'rewound',
+    );
+    return latestVisibleUser?.id || undefined;
+  }
+
   async initializeUserHooks(): Promise<void> {
     if (this.flowState.userHooksInitialized) return;
 
@@ -172,22 +180,29 @@ export class ConversationRuntime {
       this.ctx.hookManager = createHookManager({
         workingDirectory: hookWorkingDirectory,
         onTrigger: (entry) => {
+          // Delegated/background and meta runs share the sessionId; keep their hook
+          // events out of the foreground chat transcript so they never mix into the
+          // foreground turn's banner.
+          if (this.ctx.auxiliaryRun === true || this.ctx.historyVisibility === 'meta') return;
+          const turnId = this.resolveHookTurnId();
           this.ctx.onEvent({
             type: 'hook_trigger',
             data: {
               ...entry,
               sessionId: this.ctx.sessionId,
-              ...(this.ctx.turn.currentTurnId ? { turnId: this.ctx.turn.currentTurnId } : {}),
+              ...(turnId ? { turnId } : {}),
             },
           });
         },
         onStart: (info) => {
+          if (this.ctx.auxiliaryRun === true || this.ctx.historyVisibility === 'meta') return;
+          const turnId = this.resolveHookTurnId();
           this.ctx.onEvent({
             type: 'hook_started',
             data: {
               ...info,
               sessionId: this.ctx.sessionId,
-              ...(this.ctx.turn.currentTurnId ? { turnId: this.ctx.turn.currentTurnId } : {}),
+              ...(turnId ? { turnId } : {}),
             },
           });
         },
