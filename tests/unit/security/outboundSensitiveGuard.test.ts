@@ -344,6 +344,9 @@ describe('guardOutboundText', () => {
     `推荐用 sk-learn 建模，代码在提交 ${commitHash}`,
     `sk-learn 示例见 https://example.com/commit/${commitHash}`,
     '用 sk-learn 训练，文件后缀：parquet',
+    '用 sk-learn 核对账单。\n文件命名规则：Prefix: Invoice202612, Suffix: csv',
+    '用 sk-learn 核对账单。\n文件命名规则：前缀 Invoice，后缀 Report20261222',
+    '用 sk-learn 训练，文件后缀：backup20261222',
     'Translate the sk-SK locale strings and screenshots',
     '把 xoxb-token 换成 xapp-token',
   ])('keeps an ordinary hyphenated word and its neighbours byte-identical: %s', text => {
@@ -394,7 +397,11 @@ describe('guardOutboundText', () => {
     for (const [left, right] of [['sk-test', commitHash], ['sk-test', 'TestSynth'.repeat(5)], ['sk-test', 'abcdefgh']]) {
       expect(guardOutboundText(`Prefix: ${left}\nSuffix: ${right}`).text).toBe(`Prefix: ${hidden}\nSuffix: ${hidden}`);
     }
-    expect(guardOutboundText(`开头是 sk-test，后缀：${commitHash}`).text).toBe(`开头是 ${hidden}，后缀：${hidden}`);
+    for (const tail of [commitHash, 'TestSynth'.repeat(5), suffix]) {
+      expect(guardOutboundText(`开头是 sk-test，后缀：${tail}`).text).toBe(`开头是 ${hidden}，后缀：${hidden}`);
+    }
+    expect(guardOutboundText('包名前缀：sk-learn\n示例文件 Invoice202612.xlsx').text)
+      .toBe(`包名前缀：${hidden}\n示例文件 Invoice202612.xlsx`);
   });
 
   it('pairs a key head with a key-shaped body at any distance, in either order, without labels', () => {

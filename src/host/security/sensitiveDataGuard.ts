@@ -473,9 +473,11 @@ const CLASS_NAME_PATTERN = /^(?:[A-Z][a-z]+|[A-Z]?\d{1,2}(?!\d))+$|^(?:[A-Z]+[a-
 // efficientnetb7; InternVL2Chat, Mixtral8x7BInstruct (with a word or acronym in it); Invoice202612
 const MIXED_NAME_PATTERN = /^(?:[a-z]|\d{1,2}(?!\d))+$|^(?=.*(?:[A-Z][a-z]{3}|[A-Z]{4}))(?:[A-Z][a-z]*|\d{1,2}(?!\d)(?:[a-z](?![a-z]))?)+$|^[A-Za-z]+\d+$/;
 
-function readsAsProse(word: string, right: string): boolean {
+function readsAsProse(word: string, right: string, labeledTail: boolean): boolean {
   if (/^[-_][A-Za-z0-9]/.test(right)) return false;
   return right.split(/[./+]/).every(part => {
+    // "后缀：<value>" may name a short file suffix, but not a hash or a long run.
+    if (labeledTail && (part.length >= LONG_RUN_LENGTH || HASH_PATTERN.test(part))) return false;
     // One key has one alphabet: a hex tail continues "abcde" but not "learn".
     if (HASH_PATTERN.test(part)) return /[g-z]/i.test(word);
     if (CLASS_NAME_PATTERN.test(part)) return true;
@@ -541,9 +543,9 @@ function maskOutboundSecrets(value: string): string {
     return joins.get(cacheKey) ?? false;
   };
 
-  const isProse = (left: string, right: string): boolean => {
+  const isProse = (left: string, right: string, labeledTail = false): boolean => {
     const [, marker, word] = HYPHENATED_WORD_PATTERN.exec(left) ?? [];
-    return Boolean(marker) && joinsIntoKey(marker, SHORT_WORD_PROBE) && readsAsProse(word, right);
+    return Boolean(marker) && joinsIntoKey(marker, SHORT_WORD_PROBE) && readsAsProse(word, right, labeledTail);
   };
 
   const tokens = Array.from(value.matchAll(TOKEN_PATTERN)).filter(token => /[A-Za-z0-9]/.test(token[0]));
@@ -611,10 +613,13 @@ function maskOutboundSecrets(value: string): string {
     hideAll([...heads]);
     hideAll(bodies);
   } else {
+    // Labeled pairs are joined below. Here a label is evidence only when it
+    // marks this body as a suffix whose prefix carries no label of its own.
+    const hasPrefixLabel = pieces.some(piece => piece.role === 'prefix');
     for (const [headText, headPieces] of headGroups) {
       for (const [bodyText, bodyPieces] of bodyGroups) {
-        const labeled = headPieces.some(piece => piece.role) || bodyPieces.some(piece => piece.role);
-        if ((!labeled && isProse(headText, bodyText)) || !joinsIntoKey(headText, bodyText)) continue;
+        const labeledTail = !hasPrefixLabel && bodyPieces.some(piece => piece.role === 'suffix');
+        if (isProse(headText, bodyText, labeledTail) || !joinsIntoKey(headText, bodyText)) continue;
         hideAll(headPieces);
         hideAll(bodyPieces);
       }
@@ -639,7 +644,7 @@ function maskOutboundSecrets(value: string): string {
   for (const [index, prefix] of pieces.entries()) {
     const next = pieces[index + 1];
     if (next && /^[\s`'"*]*[+＋][\s`'"*]*$/u.test(value.slice(prefix.end, next.start))
-      && (prefix.role || next.role || !isProse(prefix.text, next.text))) {
+      && (prefix.role === 'prefix' || !isProse(prefix.text, next.text))) {
       maskPair(prefix, next);
     }
     if (prefix.role !== 'prefix' || !suffixes.length) continue;
