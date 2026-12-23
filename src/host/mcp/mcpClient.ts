@@ -1,9 +1,6 @@
 // ============================================================================
 // MCP Client - Model Context Protocol 客户端编排器
-import type {
-  Client,
-  Transport,
-} from '@modelcontextprotocol/client';
+import type { Client, Transport } from '@modelcontextprotocol/client';
 
 // 支持三种传输协议：
 // - stdio (本地命令行)
@@ -43,6 +40,7 @@ import { isStdioConfig, isInProcessConfig, isHttpStreamableConfig, CUA_DRIVER_SE
 import { isMcpStatusUsableForScope, setInProcessMcpServerIdsProvider, setMcpConnectionProbe } from './mcpConnectionProbe';
 import { buildCuaAgentCursorCapabilityForToolCall, refusedCuaCall } from './cuaAgentCursor';
 import { CUA_READONLY_TOOLS, gateCuaToolCall } from './cuaSessionLock';
+import { withCuaScrollAmount } from './cuaScrollAmount';
 import { gateCuaBudget } from './cuaTrajectoryBudget';
 import { finishCuaTakeoverCall, noteCuaTakeoverCall } from './cuaTakeoverWindow';
 import { recordCuaFailure } from './cuaFailureStats';
@@ -923,7 +921,8 @@ export class MCPClient extends EventEmitter {
         // callTool 是唯一 chokepoint，所有调用路径都经此；非命中工具原样透传。
         const normalizedArgs = this.registry.normalizeToolArgs(serverName, toolName, args);
         traceMcpArgsNormalized(spanId, serverName, toolName, args, normalizedArgs);
-        const result = await this.callToolInternal(toolCallId, serverName, toolName, normalizedArgs, options);
+        const result = await withCuaScrollAmount({ toolCallId, serverName, toolName, args: normalizedArgs }, (boundedArgs) =>
+          this.callToolInternal(toolCallId, serverName, toolName, boundedArgs, options));
         endMcpToolSpan(spanId, result);
         return this.idleReaper.applyRestartNotice(serverName, result);
       } catch (error) {

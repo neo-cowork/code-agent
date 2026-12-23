@@ -173,6 +173,14 @@ server.setRequestHandler('tools/call', async (request) => {
 
   if (MUTATION_TOOLS.includes(toolName)) {
     recordCall(toolName, args);
+    // Same reply as cua-driver 0.14.2 for an Electron window.
+    if (toolName === 'scroll' && readDynamicState()?.backgroundScrollRefused && args.delivery_mode !== 'foreground') {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: 'Background scroll is unavailable for Electron/Chromium windows on macOS.' }],
+        structuredContent: { code: 'background_unavailable' },
+      };
+    }
     return {
       content: [{ type: 'text', text: 'ok' }],
       structuredContent: { ok: true, tool: toolName },
