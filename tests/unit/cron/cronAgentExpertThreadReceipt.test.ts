@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgentFailureCode } from '../../../src/shared/contract';
+import { HostReasonCode } from '../../../src/shared/contract/permission';
 import type { CronJobAction, CronJobDefinition, Message } from '../../../src/shared/contract';
 import { isIncompleteCronResult, parseCronRunDigest } from '../../../src/shared/cronRunDigest';
 import { parseUrgencyHeader } from '../../../src/shared/cronUrgency';
@@ -217,6 +219,44 @@ describe('named cron agent expert-thread receipt', () => {
     expect(content).toContain(guidance);
     expect(content).toContain('neo://thread/cron-session');
     expect(content).not.toContain('not_done');
+    expect(metadata?.automation).toMatchObject({ event: 'completed', status: 'completed' });
+  });
+
+  // 唯一的写入被拒、模型又漏写 outcome 行：运行记录按 isIncompleteCronResult 记「需处理」，回执要跟着写未完成。
+  it.each([
+    ['zh', '结果：未完成。', '清单没能保存：这次写入没有获批准。', '今日待办清单还没有存盘。'],
+    ['en', 'Result: not completed.', 'The list was not saved: the write was not approved.', 'The to-do list has not been saved yet.'],
+  ] as const)('reports a denied write without an outcome line as not completed in the %s receipt', async (locale, resultLine, prose, summaryLine) => {
+    state.language = locale;
+    state.expertThreadId = 'existing-expert-thread';
+    state.messages = [
+      { id: 'user-denied', role: 'user', content: '把这三件待办整理成清单并保存', timestamp: 1 },
+      { id: 'call-write', role: 'assistant', content: '', timestamp: 2, toolCalls: [{ id: 'write', name: 'Write', arguments: { file_path: '/out/share/today.md' } }] },
+      {
+        id: 'result-write', role: 'tool', content: '', timestamp: 3,
+        toolResults: [{
+          toolCallId: 'write', success: false, error: 'user denied',
+          metadata: { failureCode: AgentFailureCode.PermissionDenied, hostReason: { code: HostReasonCode.PermissionDeniedByUser } },
+        }],
+      },
+      {
+        id: 'assistant-denied', role: 'assistant', timestamp: 4,
+        content: [prose, '<cron_summary>', summaryLine, '</cron_summary>'].join('\n'),
+      },
+    ];
+
+    const result = await executeAgentAction(agentJob('行政小助手'));
+
+    expect(parseCronRunDigest(state.messages[3].content).notDone).toBeUndefined();
+    expect(result).toMatchObject({
+      permissionDenied: { count: 1, steps: [{ tool: 'Write', summary: '/out/share/today.md', reason: 'user' }] },
+    });
+    expect(isIncompleteCronResult(result)).toBe(true);
+    const { content, metadata } = state.receipts[0].message;
+    expect(content.split('\n')[1]).toBe(resultLine);
+    expect(content).toContain(prose);
+    expect(content).toContain(summaryLine);
+    expect(content).toContain('neo://thread/cron-session');
     expect(metadata?.automation).toMatchObject({ event: 'completed', status: 'completed' });
   });
 
