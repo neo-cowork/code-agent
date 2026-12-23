@@ -7,7 +7,7 @@ import { createLogger } from '../../../../utils/logger';
 import { Button } from '../../../primitives';
 
 const logger = createLogger('McpEnableFeedback');
-type EnableState = 'installing' | 'cancelling' | 'authorization_not_completed' | 'registration_rejected';
+type EnableState = 'installing' | 'cancelling' | 'authorization_not_completed' | 'registration_rejected' | 'personal_account_required';
 
 export function isMcpEnablePending(state?: EnableState): boolean {
   return state === 'installing' || state === 'cancelling';
@@ -29,7 +29,11 @@ export function useMcpEnable(
       const result = await ipcService.invokeDomain<McpEnableOutcome>(
         IPC_DOMAINS.MCP, 'setServerEnabled', { serverName, enabled },
       );
-      if (result.status === 'authorization_not_completed' || result.status === 'registration_rejected') {
+      if (
+        result.status === 'authorization_not_completed'
+        || result.status === 'registration_rejected'
+        || result.status === 'personal_account_required'
+      ) {
         nextState = result.status;
       }
       onComplete(serverName, enabled && nextState === undefined);
@@ -89,9 +93,11 @@ export function McpEnableFeedback({
 
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary" data-card-actions>
-      {state === 'authorization_not_completed' ? (
+      {state === 'authorization_not_completed' || state === 'personal_account_required' ? (
         <>
-          <span role="status">{copy.enableSignInIncomplete}</span>
+          <span role="status">
+            {state === 'personal_account_required' ? t.settings.mcpPersonalAccount.required : copy.enableSignInIncomplete}
+          </span>
           <Button size="sm" variant="secondary" onClick={onRetry}>{copy.enableSignInRetry}</Button>
         </>
       ) : state === 'cancelling' ? (

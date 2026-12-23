@@ -28,6 +28,9 @@ import { computerUseModule } from './computerUse';
 import { screenshotModule } from './screenshot';
 import { ocrSearchModule } from './ocrSearch';
 import { cuaStatefulComputerUseModuleFor } from './cuaStatefulComputerUse';
+import { screenAnnotationModule } from './screenAnnotation';
+import { CuaStateAdapter } from '../../../mcp/cuaStateAdapter';
+import { CuaMcpDriverPort } from '../../../mcp/cuaMcpDriverPort';
 import { isCuaStateV2Enabled } from '../../../mcp/cuaStateConfig';
 import { isCuaJevStepEnabled } from '../../../../shared/constants/jevQuestions';
 import { resolveJevRoute } from '../../../model/providers/typesafeProvider';
@@ -64,7 +67,9 @@ export async function activate(api: PluginAPI): Promise<void> {
 
   // opt-out 前缀：保留原工具名，与历史 prompt / cache / eval baseline 兼容
   if (cuaStateV2Enabled) {
-    api.registerToolModule(cuaStatefulComputerUseModuleFor(cuaJevStepArmed), { prefixWithPluginId: false });
+    const desktopObservation = new CuaStateAdapter(new CuaMcpDriverPort());
+    api.registerToolModule(cuaStatefulComputerUseModuleFor(cuaJevStepArmed, desktopObservation), { prefixWithPluginId: false });
+    api.registerToolModule(screenAnnotationModule(desktopObservation), { prefixWithPluginId: false });
   } else if (!cuaEnabled) {
     api.registerToolModule(computerModule, { prefixWithPluginId: false });
     api.registerToolModule(computerUseModule, { prefixWithPluginId: false });

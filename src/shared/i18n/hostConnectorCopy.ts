@@ -14,6 +14,15 @@ type ReadReceiptCopy = {
   status: string;
 };
 
+type NativeSummary = {
+  access: (count: number, repair: boolean) => string;
+  disconnect: string;
+  remove: string;
+  collections: (count: number) => string;
+  items: (count: number) => string;
+  detail: (title: string) => string;
+};
+
 type HostConnectorCopy = {
   separator: string;
   noSubject: string;
@@ -26,6 +35,25 @@ type HostConnectorCopy = {
     read_failed: string;
   };
   mail: {
+    summary: NativeSummary & { accounts: (count: number) => string };
+    read: ReadReceiptCopy & {
+      accounts: string;
+      emptyAccounts: string;
+      message: string;
+      subject: string;
+      sender: string;
+      time: string;
+      unknownTime: string;
+      state: string;
+      seen: string;
+      unseen: string;
+      attachments: (count: number) => string;
+      body: string;
+      emptyBody: string;
+      refreshed: (validity?: number) => string;
+    };
+    draftBusy: string;
+    sendBusy: string;
     sent: string;
     drafted: string;
     sendFailed: string;
@@ -35,6 +63,7 @@ type HostConnectorCopy = {
     unsaved: string;
   };
   reminders: {
+    summary: NativeSummary;
     created: string;
     alreadyExists: string;
     reconciledNote: string;
@@ -95,6 +124,27 @@ const copy: Record<Locale, HostConnectorCopy> = {
       read_failed: '应用未能完成此操作。',
     },
     mail: {
+      summary: {
+        access: (n, repair) => `Mail ${repair ? '权限修复' : '授权/可用性'}检查通过，${n ? `可访问 ${n} 个账户` : '但没有找到可访问的邮件账户'}`,
+        disconnect: 'Mail connector 已断开。',
+        remove: 'Mail connector 已移除。',
+        collections: n => n ? `找到 ${n} 个邮箱` : '没有找到可访问的邮箱',
+        items: n => n ? `找到 ${n} 封邮件` : '没有找到匹配的邮件',
+        detail: title => `读取邮件：${title}`,
+        accounts: n => n ? `找到 ${n} 个邮件账户` : '没有找到可访问的邮件账户',
+      },
+      read: {
+        accounts: '邮件账户', emptyAccounts: '没有找到可访问的邮件账户。',
+        collections: '邮箱列表', emptyCollections: '没有找到可访问的邮箱。',
+        items: '邮件列表', emptyItems: '没有找到匹配的邮件。',
+        status: '邮件连接状态', message: '邮件', subject: '主题', sender: '发件人',
+        time: '时间', unknownTime: '收信时间无法解析', state: '状态', seen: '已读', unseen: '未读',
+        attachments: n => `附件：${n} 个`, body: '内容',
+        emptyBody: '邮件正文是图片/附件，未能提取出文本。',
+        refreshed: validity => `邮箱序号已更新（UIDVALIDITY ${validity}），下面是重新读取的邮件。`,
+      },
+      draftBusy: '邮件应用正忙，草稿未保存。请稍后重试。',
+      sendBusy: '邮件应用正忙，邮件未发送。请稍后重试。',
       sent: '已发送邮件',
       drafted: '已创建邮件草稿',
       sendFailed: '发送邮件失败',
@@ -104,6 +154,14 @@ const copy: Record<Locale, HostConnectorCopy> = {
       unsaved: '未保存',
     },
     reminders: {
+      summary: {
+        access: (n, repair) => `Reminders ${repair ? '权限修复' : '授权/可用性'}检查通过，${n ? `可访问 ${n} 个列表` : '但没有找到可访问的提醒列表'}`,
+        disconnect: 'Reminders connector 已断开。',
+        remove: 'Reminders connector 已移除。',
+        collections: n => n ? `找到 ${n} 个提醒列表` : '没有找到可访问的提醒列表',
+        items: n => n ? `找到 ${n} 条提醒` : '没有找到匹配的提醒',
+        detail: title => `找到提醒：${title}`,
+      },
       created: '已创建提醒',
       alreadyExists: '已创建提醒',
       reconciledNote: 'Note: the create command reported an error, but the reminder already exists in Reminders and was not created again.',
@@ -192,6 +250,27 @@ const copy: Record<Locale, HostConnectorCopy> = {
       read_failed: 'The app could not complete the request.',
     },
     mail: {
+      summary: {
+        access: (n, repair) => `Mail ${repair ? 'permission repair' : 'access'} check passed. Accessible accounts: ${n}.`,
+        disconnect: 'Mail disconnected.',
+        remove: 'Mail removed.',
+        collections: n => n ? `Accessible mailboxes: ${n}` : 'No accessible mailboxes found',
+        items: n => n ? `Matching messages: ${n}` : 'No matching messages found',
+        detail: title => `Read message: ${title}`,
+        accounts: n => n ? `Accessible mail accounts: ${n}` : 'No accessible mail accounts found',
+      },
+      read: {
+        accounts: 'Mail accounts', emptyAccounts: 'No accessible mail accounts found.',
+        collections: 'Mailboxes', emptyCollections: 'No accessible mailboxes found.',
+        items: 'Messages', emptyItems: 'No matching messages found.',
+        status: 'Mail connection status', message: 'Email', subject: 'Subject', sender: 'From',
+        time: 'Time', unknownTime: 'Received time unavailable', state: 'Status', seen: 'Read', unseen: 'Unread',
+        attachments: n => `Attachments: ${n}`, body: 'Body',
+        emptyBody: 'No text could be extracted from the images or attachments in this message.',
+        refreshed: validity => `Mailbox IDs changed (UIDVALIDITY ${validity}). The messages below were read again.`,
+      },
+      draftBusy: 'Mail is busy. Nothing was saved. Please try again shortly.',
+      sendBusy: 'Mail is busy. Nothing was sent. Please try again shortly.',
       sent: 'Email sent',
       drafted: 'Email draft created',
       sendFailed: 'Could not send email',
@@ -201,6 +280,14 @@ const copy: Record<Locale, HostConnectorCopy> = {
       unsaved: 'Unsaved',
     },
     reminders: {
+      summary: {
+        access: (n, repair) => `Reminders ${repair ? 'permission repair' : 'access'} check passed. Accessible lists: ${n}.`,
+        disconnect: 'Reminders disconnected.',
+        remove: 'Reminders removed.',
+        collections: n => n ? `Accessible reminder lists: ${n}` : 'No accessible reminder lists found',
+        items: n => n ? `Matching reminders: ${n}` : 'No matching reminders found',
+        detail: title => `Reminder found: ${title}`,
+      },
       created: 'Reminder created',
       alreadyExists: 'Reminder already exists',
       reconciledNote: 'The reminder is already in Reminders. A second copy was not created.',

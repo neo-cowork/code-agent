@@ -6,6 +6,7 @@
 
 import path from 'node:path';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
+import { MailQueueTimeout } from '../../../connectors/native/mailWriteBudget';
 import { getHostConnectorCopy } from '../../../../shared/i18n/hostConnectorCopy';
 import type {
   ToolHandler,
@@ -290,13 +291,14 @@ async function executeMailSend(
     const to = (args.to as unknown[]).filter((item): item is string => typeof item === 'string');
     const title = String(args.subject);
     const failureName = title ? `${copy.sendFailed}${separator}${title}` : copy.sendFailed;
-    const userMessage = locale === 'en' ? appleScriptFailureForDisplay(error, 'Mail', appleScriptFailure) : undefined;
+    const userMessage = error instanceof MailQueueTimeout ? copy.sendBusy
+      : locale === 'en' ? appleScriptFailureForDisplay(error, 'Mail', appleScriptFailure) : undefined;
     const recipientLine = `To: ${to.join(', ')}`;
     return {
       ok: false,
-      error: failure,
+      error: error instanceof MailQueueTimeout ? copy.sendBusy : failure,
       ...(userMessage ? { userMessage } : {}),
-      ...appleScriptWriteFailureCode(error),
+      ...(error instanceof MailQueueTimeout ? { code: error.code } : appleScriptWriteFailureCode(error)),
       meta: {
         action: 'send_message',
         connector: 'mail',
@@ -310,7 +312,7 @@ async function executeMailSend(
           action: 'send_message',
           name: failureName,
           ...(userMessage ? { preview: [`${failureName}${separator}${userMessage}`, recipientLine].join('\n') } : {}),
-          error: failure,
+          error: error instanceof MailQueueTimeout ? copy.sendBusy : failure,
           metadata: { connector: 'mail', subject: args.subject, toCount: to.length },
           detailLines: [recipientLine],
         }),

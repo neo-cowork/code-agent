@@ -5,7 +5,7 @@
       "$ref": "#/$defs/__schema0"
     },
     {
-      "$ref": "#/$defs/__schema258"
+      "$ref": "#/$defs/__schema261"
     }
   ],
   "title": "AgentEventEnvelope",
@@ -258,6 +258,9 @@
         },
         {
           "$ref": "#/$defs/__schema255"
+        },
+        {
+          "$ref": "#/$defs/__schema258"
         }
       ],
       "title": "AgentEvent",
@@ -1166,6 +1169,56 @@
         "details": {
           "type": "object",
           "properties": {
+            "demoSend": {
+              "type": "object",
+              "properties": {
+                "host": {
+                  "type": "string"
+                },
+                "step": {
+                  "type": "string"
+                },
+                "preview": {
+                  "type": "string"
+                },
+                "attachments": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "size": {
+                        "type": "number"
+                      },
+                      "rows": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "size"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "prior": {
+                  "type": "string",
+                  "enum": [
+                    "sent",
+                    "unknown"
+                  ]
+                }
+              },
+              "required": [
+                "host",
+                "step",
+                "preview",
+                "attachments"
+              ],
+              "additionalProperties": false
+            },
             "calendarApprovalSnapshotFields": {
               "type": "array",
               "items": {
@@ -6771,6 +6824,69 @@
       "additionalProperties": false
     },
     "__schema258": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/__schema259"
+        },
+        "data": {
+          "$ref": "#/$defs/__schema260"
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ],
+      "additionalProperties": false,
+      "stability": "experimental",
+      "description": "Experimental event. Its shape may change or be removed."
+    },
+    "__schema259": {
+      "type": "string",
+      "const": "screen_annotation"
+    },
+    "__schema260": {
+      "type": "object",
+      "properties": {
+        "phase": {
+          "type": "string",
+          "const": "show"
+        },
+        "id": {
+          "type": "string"
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "durationMs": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "phase",
+        "id",
+        "x",
+        "y",
+        "width",
+        "height",
+        "caption",
+        "durationMs"
+      ],
+      "additionalProperties": false
+    },
+    "__schema261": {
       "type": "object",
       "properties": {
         "streamEpoch": {

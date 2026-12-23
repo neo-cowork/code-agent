@@ -188,6 +188,8 @@ export interface InferenceRetryInfo {
 }
 
 export interface InferenceOptions {
+  /** Host-only observation after provider routing, never serialized. */
+  onToolDispatch?: (provider: string, model: string, supportsTool: boolean, messages: ModelMessage[]) => void;
   /** Opt out of reasoning for summaries on endpoints supporting explicit none. */
   disableSummaryReasoning?: boolean;
   /** A cloud reservation covers only this provider, model and output ceiling. */

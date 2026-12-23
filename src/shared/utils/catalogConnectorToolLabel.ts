@@ -6,6 +6,7 @@
 // 动作 = 工具名末段动词 + 名词小表；认不出来就退到「写入/读取 + 连接器名」，绝不回落原名。
 // ============================================================================
 
+import { connectorAccessZh, connectorActionZh, pastZh, progressZh } from '../i18n/toolProgress';
 import { RECOMMENDED_MCP_SERVERS } from '../constants/mcpCatalog';
 
 type Language = 'zh' | 'en';
@@ -93,15 +94,15 @@ export function catalogConnectorToolPhrase(
       const forms = write ? ['Write to', 'Writing to', 'Wrote to'] : ['Read from', 'Reading from', 'Read from'];
       return `${forms[tense === 'imperative' ? 0 : tense === 'progressive' ? 1 : 2]} ${name}`;
     }
-    const base = `${write ? '写入' : '读取'}${name}`;
-    return tense === 'progressive' ? `正在${base}` : tense === 'past' ? `已${base}` : base;
+    const base = connectorAccessZh(name, write);
+    return tense === 'progressive' ? progressZh(base) : tense === 'past' ? pastZh(base) : base;
   }
   if (en) {
     const verb = tool.verb.en[tense === 'imperative' ? 0 : tense === 'progressive' ? 1 : 2];
     return `${verb} ${tool.verb.access === 'read' ? tool.noun.many : tool.noun.one} in ${name}`;
   }
-  const base = `在${name}${tool.verb.zh}${tool.noun.zh}`;
-  return tense === 'progressive' ? `正在${base.slice(1)}` : tense === 'past' ? `已${base}` : base;
+  const base = connectorActionZh(name, tool.verb.zh + tool.noun.zh);
+  return tense === 'progressive' ? progressZh(base.slice(1)) : tense === 'past' ? pastZh(base) : base;
 }
 
 /** 审批卡预览的「参数名: 值」逐行 → [label | null, value]；认识的键给本地化标签，不认识的只留值。 */
