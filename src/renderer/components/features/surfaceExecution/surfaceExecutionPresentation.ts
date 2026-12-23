@@ -1,3 +1,5 @@
+import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '@shared/constants';
+import type { Task } from '@shared/contract/backgroundTask';
 import type {
   SurfaceEvidenceCardV1,
   SurfaceExecutionEventV1,
@@ -20,6 +22,15 @@ const CONTROL_ACTIONS: readonly SurfaceSessionControlActionV1[] = [
   'stop',
   'end_session',
 ];
+
+/** A browser that closed cleanly says nothing about its task. Only the task's own record may claim an outcome. */
+export function endedBrowserLabel(task: Pick<Task, 'status' | 'failure'> | undefined, copy: SurfaceExecutionTranslationsV1): string {
+  if (task?.status === 'completed') return copy.state.completed;
+  if (task?.status === 'cancelled') return copy.timeline.status.cancelled;
+  // A task waiting for the user to take over is stored as failed, but is still open.
+  if (task?.status === 'failed' && task.failure?.reason !== BACKGROUND_TASK_BROWSER_TAKEOVER) return copy.terminal.unfinished;
+  return copy.terminal.badge;
+}
 
 export function safeSurfaceText(value: unknown, fallback: string, maxLength = 180): string {
   if (typeof value !== 'string') return fallback;

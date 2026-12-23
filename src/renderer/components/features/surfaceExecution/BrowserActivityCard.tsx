@@ -7,6 +7,7 @@ import { useSurfaceLiveFrames } from '../../../hooks/useSurfaceLiveFrames';
 import type { SurfaceExecutionTranslationsV1 } from '../../../i18n/surfaceExecution';
 import ipcService from '../../../services/ipcService';
 import { useAppStore } from '../../../stores/appStore';
+import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { selectActiveBrowserSurfaceSessionV1, useSurfaceExecutionStore } from '../../../stores/surfaceExecutionStore';
 import { surfaceExecutionScopeKeyV1, type RendererSurfaceSessionProjectionV1 } from '../../../utils/surfaceExecutionProjection';
@@ -16,7 +17,7 @@ import { SurfaceControls } from './SurfaceControls';
 import { SurfaceHumanTakeoverCard } from './SurfaceInterventionCards';
 import { SurfaceResourceSections } from './SurfaceResourceSections';
 import { SurfaceSemanticTimeline } from './SurfaceSemanticTimeline';
-import { latestSurfaceEvent, localizedSurfaceEventSummary, safeSurfaceText, surfaceNeedsTakeover,
+import { endedBrowserLabel, latestSurfaceEvent, localizedSurfaceEventSummary, safeSurfaceText, surfaceNeedsTakeover,
   surfaceProviderKind, surfaceTargetDomain } from './surfaceExecutionPresentation';
 import type { SurfaceExecutionControlHandlerV1 } from './types';
 
@@ -80,6 +81,7 @@ export function BrowserActivityCard({ session, goal, onControl, copy, language }
   const selected = useSurfaceExecutionStore(store => selectActiveBrowserSurfaceSessionV1(
     store.sessionsByScope, current, { selectedScope: store.selectedBrowserScope, managedOnly: true },
   ));
+  const task = useBackgroundTaskStore(store => store.tasks.find(item => item.id === session.session.runId));
   const rail = useAppStore(store => store.activeWorkbenchTab === 'browser' && !store.workbenchCollapsed);
   const [focusFailed, setFocusFailed] = useState(false);
   const text = copy.activity;
@@ -131,7 +133,7 @@ export function BrowserActivityCard({ session, goal, onControl, copy, language }
   const header = <>
     <Globe aria-hidden className="h-4 w-4 shrink-0 text-sky-700 dark:text-sky-400" />
     <span className="min-w-0 truncate">{[environment, site].filter(Boolean).join(' · ')}</span>
-    <span className="shrink-0 font-medium">{copy.state[failed ? 'failed' : state]}</span>
+    <span className="shrink-0 font-medium">{failed ? copy.state.failed : ended ? endedBrowserLabel(task, copy) : copy.state[state]}</span>
   </>;
   const history = <>
     {failed && !sensitive && session.evidence.length > 0 && (

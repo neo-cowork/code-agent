@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
+import { useBackgroundTaskStore } from '../../stores/backgroundTaskStore';
 import { useI18n } from '../../hooks/useI18n';
 import { useLiveAgentPointer } from '../../hooks/useLiveAgentPointer';
 import { useSurfaceLiveFrames } from '../../hooks/useSurfaceLiveFrames';
@@ -64,6 +65,7 @@ import {
   type BrowserAnnotationPin,
 } from '../../utils/browserAnnotation';
 import { openExternalLink } from '../../utils/platform';
+import { endedBrowserLabel } from '../features/surfaceExecution/surfaceExecutionPresentation';
 
 // B1-R·R1：workbench「浏览器」tab = **一扇浏览器**，不是状态卡片堆。
 // 一条细 chrome（状态点 + 标题 + ⋯）压顶，其下是用户地址栏（2026-08-04 工单，URL 显示
@@ -116,6 +118,10 @@ export const BrowserAgentWindow: React.FC = () => {
     state.sessionsByScope, currentSessionId, browserSurfaceSessionId, managedSession.activeTab?.url, endedSessionRef.current,
   ));
   if (terminalSurfaceSession) endedSessionRef.current = terminalSurfaceSession;
+  const endedTask = useBackgroundTaskStore(store => store.tasks.find(item => item.id === terminalSurfaceSession?.session.runId));
+  const endedState = terminalSurfaceSession?.session.state;
+  const endedOutcome = endedState === 'completed' && endedTask ? endedBrowserLabel(endedTask, surfaceCopy)
+    : (endedState === 'completed' || endedState === 'failed') && surfaceCopy.state[endedState];
   const terminalScopeKey = terminalSurfaceSession
     ? surfaceExecutionScopeKeyV1(terminalSurfaceSession.scope)
     : null;
@@ -817,8 +823,7 @@ export const BrowserAgentWindow: React.FC = () => {
               className="rounded-full border border-white/10 bg-zinc-900/80 px-2 py-0.5 text-[10px] text-zinc-300"
             >
               {surfaceCopy.terminal.badge}
-              {(terminalSurfaceSession.session.state === 'completed' || terminalSurfaceSession.session.state === 'failed')
-                && ` · ${surfaceCopy.state[terminalSurfaceSession.session.state]}`}
+              {endedOutcome && endedOutcome !== surfaceCopy.terminal.badge && ` · ${endedOutcome}`}
             </span>
             <div className="max-w-[320px] truncate text-xs text-zinc-300">
               {terminalBrowserTarget?.title || surfaceCopy.terminal.untitled}

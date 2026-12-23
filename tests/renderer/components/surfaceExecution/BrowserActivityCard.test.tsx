@@ -12,6 +12,7 @@ import { shouldRevealBackgroundActivity, openSurfaceForArtifact } from '../../..
 import { browserIntent } from '../../../../src/renderer/utils/browserIntent';
 import { useWorkbenchBrowserSession } from '../../../../src/renderer/hooks/useWorkbenchBrowserSession';
 import { buildSurfaceExecutionProjectionV1, surfaceExecutionScopeKeyV1 } from '../../../../src/renderer/utils/surfaceExecutionProjection';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '../../../../src/shared/constants';
 import { surfaceSession } from './fixtures';
 import { INLINE_REQUESTS, OTHER_REQUESTS, SHOW_REQUESTS } from './browserIntentCorpus';
 
@@ -476,6 +477,26 @@ describe('names the goal of the delegated task behind each browser', () => {
     expect(ended.querySelector('summary')?.textContent).toContain(titles[language].vercel);
     expect(goals()).toEqual([titles[language].netlify]);
     expect(document.body.textContent).not.toContain('delegate_task');
+  });
+
+  it.each([
+    ['still running after the user ended its browser', 'zh', { status: 'running' }, '已结束'],
+    ['still running after the user ended its browser', 'en', { status: 'running' }, 'Ended'],
+    ['interrupted', 'zh', { status: 'failed', failure: { message: '', reason: 'app_restarted' } }, '没有完成'],
+    ['interrupted', 'en', { status: 'failed', failure: { message: '', reason: 'app_restarted' } }, "Didn't finish"],
+    ['stopped by the user', 'zh', { status: 'cancelled' }, '已取消'],
+    ['stopped by the user', 'en', { status: 'cancelled' }, 'Cancelled'],
+    ['waiting for the user to take over', 'zh', { status: 'failed', failure: { message: '', reason: BACKGROUND_TASK_BROWSER_TAKEOVER } }, '已结束'],
+    ['no longer on record', 'zh', undefined, '已结束'],
+    ['done', 'zh', { status: 'completed' }, '已完成'],
+    ['done', 'en', { status: 'completed' }, 'Completed'],
+  ] as const)('and does not call an ended browser a finished task: %s (%s)', (_name, language, record, label) => {
+    useBackgroundTaskStore.setState({ tasks: record ? [{ id: 'run-vercel', source: 'session_command_center',
+      title: titles[language].vercel, createdAt: 1, updatedAt: 1, events: [], outputRefs: [], ...record }] : [] });
+    publish(browser('vercel', 'completed'));
+    show(language, titles[language]);
+    const summary = screen.getByTestId('browser-activity-ended').querySelector('summary')?.textContent;
+    expect(summary).toMatch(new RegExp(`${label}${titles[language].vercel}$`));
   });
 
   it('from the task list when no call in the conversation started the task, as after a retry', () => {
