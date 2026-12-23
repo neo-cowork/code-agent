@@ -28,7 +28,7 @@ type Bounds = Point & Size;
 type Screenshot = Size & { data: string; bounds: Bounds; scale: number };
 type Observation = Screenshot | 'image_component_missing' | 'screenshot_frame_missing';
 type Session = {
-  windows: Map<string, Observation>;
+  windows: Map<string, { observation: Observation; runId?: string }>;
   refusals: Map<string, { target: Target; count: number }>;
 };
 type Call = { toolCallId: string; serverName: string; toolName: string; args: Record<string, unknown> };
@@ -36,8 +36,37 @@ type Check = { changed: Change } | { unavailable: string } | { passed: true };
 
 const sessions = new Map<string, Session>();
 
+function isCuaPointClickTool(toolName: string | null): toolName is string {
+  return toolName !== null && CLICK_TOOLS.has(toolName);
+}
+
 export function resetCuaPointClickPreflight(sessionId: string): void {
   sessions.delete(sessionId);
+}
+
+function owner(context?: MCPToolCallOptions) {
+  return {
+    sessionId: context?.sessionId || context?.cuaTakeover?.sessionId || `pid:${process.pid}`,
+    agentId: context?.cuaTakeover?.agentId?.trim() || 'primary',
+    runId: context?.cuaTakeover?.runId,
+  };
+}
+
+function targetKey({ pid, window_id: windowId }: Call['args'], agentId: string): string | undefined {
+  return validId(pid) && validId(windowId) ? JSON.stringify([agentId, pid, windowId]) : undefined;
+}
+
+/** Called after app identity and action policy have resolved, before showing the card. */
+export async function preflightBeforeCuaApproval(
+  toolCallId: string, toolName: string | null, args: Call['args'], context: MCPToolCallOptions,
+): Promise<ToolResult | null> {
+  if (!isCuaPointClickTool(toolName)) return null;
+  const { sessionId, agentId, runId } = owner(context);
+  const key = targetKey(args, agentId);
+  const frame = key ? sessions.get(sessionId)?.windows.get(key) : undefined;
+  if (!runId || frame?.runId !== runId || typeof frame?.observation !== 'object') return null;
+  const { getMCPClient } = await import('./mcpClient');
+  return getMCPClient().checkCuaPointClickBeforeApproval(toolCallId, toolName, args, context);
 }
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -59,7 +88,7 @@ function parseBounds(value: unknown): Bounds | undefined {
   }
 }
 
-function remember(session: Session, key: string, result: ToolResult): void {
+function remember(session: Session, key: string, result: ToolResult, runId?: string): void {
   const frame = object(result.metadata?.mcpStructuredContent);
   const image = object(result.metadata?.cuaScreenshot);
   const bounds = parseBounds(frame?.window_bounds);
@@ -69,7 +98,7 @@ function remember(session: Session, key: string, result: ToolResult): void {
     : !bounds || !validId(width) || !validId(height) || !finite(scale) || scale <= 0 ? 'screenshot_frame_missing'
     : { data, width, height, bounds, scale };
   session.windows.delete(key);
-  session.windows.set(key, observation);
+  session.windows.set(key, { observation, runId });
   if (session.windows.size > MAX_WINDOWS_PER_SESSION) {
     const oldest = session.windows.keys().next().value;
     if (oldest !== undefined) session.windows.delete(oldest);
@@ -154,17 +183,16 @@ async function check(client: Client, target: Target, shot: Observation | undefin
 }
 
 export async function withCuaPointClickPreflight<T extends ToolResult | null>(
-  call: Call, client: Client, options: MCPToolCallOptions | number, deliver: () => Promise<T>,
+  call: Call, client: Client, options: MCPToolCallOptions | number, deliver: () => Promise<T>, beforeApproval = false,
 ): Promise<T | ToolResult> {
   const { toolCallId, serverName, toolName, args } = call;
   const context = typeof options === 'number' ? undefined : options;
   if (serverName !== CUA_DRIVER_SERVER_NAME || context?.cuaStatefulFacade) return deliver();
   const { pid, window_id: windowId, x, y } = args;
-  const sessionId = context?.sessionId || context?.cuaTakeover?.sessionId || `pid:${process.pid}`;
-  const agentId = context?.cuaTakeover?.agentId?.trim() || 'primary';
+  const { sessionId, agentId, runId } = owner(context);
   const signal = context?.abortSignal;
-  const key = validId(pid) && validId(windowId) ? JSON.stringify([agentId, pid, windowId]) : undefined;
-  if (toolName === 'get_window_state' && key) {
+  const key = targetKey(args, agentId);
+  if (!beforeApproval && toolName === 'get_window_state' && key) {
     let session = sessions.get(sessionId);
     if (!session) {
       session = { windows: new Map(), refusals: new Map() };
@@ -172,23 +200,28 @@ export async function withCuaPointClickPreflight<T extends ToolResult | null>(
     }
     const result = await deliver();
     if (result?.success && !signal?.aborted && !(args.include_screenshot === false && !args.screenshot_out_file)) {
-      remember(session, key, result);
+      remember(session, key, result, runId);
     }
     return result;
   }
-  if (!CLICK_TOOLS.has(toolName) || !finite(x) || !finite(y) || args.element_index != null || args.element_token != null) {
+  if (!isCuaPointClickTool(toolName) || !finite(x) || !finite(y) || args.element_index != null || args.element_token != null) {
     return deliver();
   }
   const session = sessions.get(sessionId);
   const target = key && validId(pid) && validId(windowId) ? { key, pid, windowId, x, y } : undefined;
+  const remembered = target && session?.windows.get(target.key);
+  // Before action approval, only inspect a patch from an authorized look in this
+  // run, under the same session, agent and target. Never expose probe results.
+  if (beforeApproval && (!runId || remembered?.runId !== runId || typeof remembered?.observation !== 'object')) return deliver();
   const start = performance.now();
   const checked: Check = args.from_zoom === true ? { unavailable: 'from_zoom' }
     : args.scope === 'desktop' ? { unavailable: 'desktop_scope' }
     : !target ? { unavailable: validId(windowId) ? 'no_pid' : 'no_window_id' }
-    : await check(client, target, session?.windows.get(target.key), signal);
+    : await check(client, target, remembered?.observation, signal);
   if (signal?.aborted) return buildCancelledToolResult(toolCallId);
   const durationMs = performance.now() - start;
   if ('unavailable' in checked) {
+    if (beforeApproval) return deliver();
     logger.warn('CUA point-click preflight could not compare; delivering unchanged', { toolName, reason: checked.unavailable, durationMs });
   } else if ('changed' in checked && session && target) {
     const prior = session.refusals.get(agentId);
@@ -203,7 +236,7 @@ export async function withCuaPointClickPreflight<T extends ToolResult | null>(
     logger.info('CUA point-click preflight refused delivery', { toolName, code, durationMs });
     const result = refusedCuaCall({ toolCallId, serverName, toolName, error: `${code}: ${CHANGE_MESSAGES[code]} ${next}`, code });
     return { ...result, metadata: { ...result.metadata, cuaPointClickRefusal: code } };
-  } else if ('passed' in checked) {
+  } else if ('passed' in checked && !beforeApproval) {
     session?.refusals.delete(agentId);
     logger.debug('CUA point-click preflight passed', { toolName, durationMs });
   }

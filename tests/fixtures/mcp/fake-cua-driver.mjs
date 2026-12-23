@@ -58,6 +58,7 @@ const MUTATION_TOOLS = [
 const ALL_TOOLS = [
   'start_session',
   'end_session',
+  'list_apps',
   'list_windows',
   'get_window_state',
   'zoom',
@@ -126,6 +127,14 @@ server.setRequestHandler('tools/call', async (request) => {
     return {
       content: [{ type: 'text', text: JSON.stringify(structured) }],
       structuredContent: structured,
+    };
+  }
+
+  if (toolName === 'list_apps') {
+    recordCall(toolName, args);
+    return {
+      content: [{ type: 'text', text: 'Found one running app.' }],
+      structuredContent: { apps: [{ pid: 42, name: 'Fixture', running: true }] },
     };
   }
 

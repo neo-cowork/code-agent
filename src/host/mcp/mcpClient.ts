@@ -899,6 +899,13 @@ export class MCPClient extends EventEmitter {
     };
   }
 
+  async checkCuaPointClickBeforeApproval(toolCallId: string, toolName: string, args: Record<string, unknown>, options: MCPToolCallOptions): Promise<ToolResult | null> {
+    const serverName = CUA_DRIVER_SERVER_NAME;
+    const client = this.clients.get(serverName);
+    if (!client || shouldBlockRawCuaInvocation(serverName, options)) return null;
+    return this.idleReaper.withServerUse(serverName, () => withCuaPointClickPreflight({ toolCallId, serverName, toolName, args }, client, options, async () => null, true));
+  }
+
   /**
    * 调用 MCP 工具
    */

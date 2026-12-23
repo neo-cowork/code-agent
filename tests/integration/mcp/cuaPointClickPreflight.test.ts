@@ -6,6 +6,7 @@ import { getMCPClient, type MCPClient } from '../../../src/host/mcp/mcpClient';
 import { resetCuaBudget } from '../../../src/host/mcp/cuaTrajectoryBudget';
 import type { MCPToolCallOptions } from '../../../src/host/mcp/mcpClientHelpers';
 import { CUA_DRIVER_SERVER_NAME } from '../../../src/host/mcp/types';
+import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 
 const { warn, imageRuntime } = vi.hoisted(() => ({ warn: vi.fn(), imageRuntime: { missing: false } }));
 vi.mock('../../../src/host/services/infra/logger', async (importOriginal) => {
@@ -116,6 +117,56 @@ describe('raw point click preflight through MCPClient.callTool', () => {
     expect(calls()[2]?.args).not.toHaveProperty('pid');
     expect(app.beforeCall).not.toHaveBeenCalled();
     expect(app.onResult).not.toHaveBeenCalled();
+  });
+
+  it('refuses a known stale click before asking, then authorizes normally after a new look', async () => {
+    const ask = vi.fn().mockResolvedValue(true);
+    const executor = new ToolExecutor({ requestPermission: ask, workingDirectory: dir });
+    const options = { sessionId, runId: 'point-approval-run' };
+    const observe = () => executor.execute('mcp__cua-driver__get_window_state', windowArgs, options);
+    const act = () => executor.execute('mcp__cua-driver__click', { ...windowArgs, ...point }, options);
+    expect((await observe()).success).toBe(true);
+    ask.mockClear();
+    state(changedArea);
+    expect(await act()).toMatchObject({ success: false, metadata: { cuaPointClickRefusal: 'cua_target_area_changed' } });
+    expect(ask).not.toHaveBeenCalled();
+    expect(names()).not.toContain('click');
+    expect((await observe()).success).toBe(true);
+    ask.mockClear();
+    expect((await act()).success).toBe(true);
+    expect(ask).toHaveBeenCalledOnce();
+    expect(names().filter((name) => name !== 'list_apps')).toEqual([
+      'get_window_state', 'list_windows', 'zoom', 'get_window_state', 'list_windows', 'zoom', 'list_windows', 'zoom', 'click',
+    ]);
+  });
+
+  it('does not probe using a previous run’s look before the current approval', async () => {
+    const ask = vi.fn().mockResolvedValue(true);
+    const executor = new ToolExecutor({ requestPermission: ask, workingDirectory: dir });
+    expect((await executor.execute('mcp__cua-driver__get_window_state', windowArgs, { sessionId, runId: 'earlier-look' })).success).toBe(true);
+    ask.mockClear();
+    ask.mockResolvedValue(false);
+    const result = await executor.execute('mcp__cua-driver__click', { ...windowArgs, ...point }, { sessionId, runId: 'new-run' });
+    expect(result.success).toBe(false);
+    expect(ask).toHaveBeenCalledOnce();
+    expect(names().filter((name) => name !== 'list_apps')).toEqual(['get_window_state']);
+  });
+
+  it('checks again at delivery when the target changes while approval is pending', async () => {
+    const ask = vi.fn().mockResolvedValue(true);
+    const executor = new ToolExecutor({ requestPermission: ask, workingDirectory: dir });
+    const options = { sessionId, runId: 'point-waiting-run' };
+    expect((await executor.execute('mcp__cua-driver__get_window_state', windowArgs, options)).success).toBe(true);
+    ask.mockClear();
+    ask.mockImplementationOnce(async () => {
+      state(changedArea);
+      return true;
+    });
+    expect(await executor.execute('mcp__cua-driver__click', { ...windowArgs, ...point }, options)).toMatchObject({
+      success: false, metadata: { cuaPointClickRefusal: 'cua_target_area_changed' },
+    });
+    expect(ask).toHaveBeenCalledOnce();
+    expect(names().filter((name) => name !== 'list_apps')).toEqual(['get_window_state', 'list_windows', 'zoom', 'list_windows', 'zoom']);
   });
 
   it('lets element clicks through without any extra driver call, including after a checked click', async () => {
