@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// inviteExpert / goToExpertThread（N-NAMEDMATE 刀 1「去 TA 的会话」）：
-// 有主 thread = 关面板 → 切会话续聊（绑角色保持缓存一致）→ 可选 seed；
-// 没有（或查询失败）= 走原新建链路：建会话 → 绑角色（per-session map 落盘）→ 可选 seed
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const createSession = vi.fn();
@@ -24,6 +21,7 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
 }));
 
 import { goToExpertThread } from '../../../src/renderer/utils/inviteExpert';
+import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 const SESSION_MAP_KEY = 'app:activeAgentIdBySession';
@@ -46,11 +44,25 @@ describe('inviteExpert 新建链路（经 goToExpertThread 无 thread 进入）'
     invokeDomain.mockResolvedValue({ sessionId: null });
   });
 
+  it('passes the draft memory opt-out when opening a home', async () => {
+    const previous = useComposerStore.getState();
+    try {
+      useComposerStore.setState({ activeScopeKey: 'draft', draftMemoryOff: true });
+      invokeDomain.mockResolvedValue({ kind: 'home', sessionId: 'private' });
+      await goToExpertThread('writer');
+      expect(invokeDomain).toHaveBeenCalledWith(expect.anything(), 'resolveExpertHome',
+        expect.objectContaining({ roleId: 'writer', memoryMode: 'off' }));
+    } finally {
+      useComposerStore.setState(previous);
+    }
+  });
+
   it('建会话并把角色落盘到 per-session map，seed 写入待发通道', async () => {
-    createSession.mockResolvedValue({ id: 'session_new_1' });
+    invokeDomain.mockResolvedValue({ kind: 'home', sessionId: 'session_new_1' });
     await goToExpertThread('牧之', { seed: '帮我梳理需求', title: '牧之' });
 
-    expect(createSession).toHaveBeenCalledWith('牧之', { expertRoleId: '牧之' });
+    expect(createSession).not.toHaveBeenCalled();
+    expect(switchSession).toHaveBeenCalledWith('session_new_1');
     const map = JSON.parse(localStorage.getItem(SESSION_MAP_KEY) ?? '{}');
     expect(map['session_new_1']).toBe('牧之');
 
@@ -61,7 +73,7 @@ describe('inviteExpert 新建链路（经 goToExpertThread 无 thread 进入）'
   });
 
   it('无 seed 只建绑定会话，不写待发消息', async () => {
-    createSession.mockResolvedValue({ id: 'session_new_2' });
+    invokeDomain.mockResolvedValue({ kind: 'home', sessionId: 'session_new_2' });
     await goToExpertThread('溯真');
     expect(useAppStore.getState().pendingRoleChatSeed).toBeNull();
     const map = JSON.parse(localStorage.getItem(SESSION_MAP_KEY) ?? '{}');
@@ -78,10 +90,10 @@ describe('inviteExpert 新建链路（经 goToExpertThread 无 thread 进入）'
 
 describe('goToExpertThread', () => {
   it('已有专家主 thread：切到那条会话续聊，不新建会话', async () => {
-    invokeDomain.mockResolvedValue({ sessionId: 'session_expert_1' });
+    invokeDomain.mockResolvedValue({ kind: 'home', sessionId: 'session_expert_1' });
     await goToExpertThread('牧之', { title: '牧之' });
 
-    expect(invokeDomain).toHaveBeenCalledWith(expect.anything(), 'findExpertThread', { roleId: '牧之' });
+    expect(invokeDomain).toHaveBeenCalledWith(expect.anything(), 'resolveExpertHome', { roleId: '牧之', title: '牧之' });
     expect(switchSession).toHaveBeenCalledWith('session_expert_1');
     expect(createSession).not.toHaveBeenCalled();
     // 绑定缓存保持一致（切过去的会话仍按这位专家路由）
@@ -92,7 +104,7 @@ describe('goToExpertThread', () => {
   });
 
   it('已有 thread + seed（引用条点击）：续上后以该句发起', async () => {
-    invokeDomain.mockResolvedValue({ sessionId: 'session_expert_2' });
+    invokeDomain.mockResolvedValue({ kind: 'home', sessionId: 'session_expert_2' });
     await goToExpertThread('牧之', { seed: '帮我梳理需求', title: '牧之' });
 
     expect(switchSession).toHaveBeenCalledWith('session_expert_2');
@@ -100,21 +112,22 @@ describe('goToExpertThread', () => {
     expect(useAppStore.getState().pendingRoleChatSeed).toBe('帮我梳理需求');
   });
 
-  it('没有专家主 thread：走新建链路（createSession 带 expertRoleId）', async () => {
-    invokeDomain.mockResolvedValue({ sessionId: null });
-    createSession.mockResolvedValue({ id: 'session_new_3' });
-    await goToExpertThread('牧之', { title: '牧之' });
-
+  it('cancelling the chooser leaves the session, seed and binding alone', async () => {
+    const chooser = await import('../../../src/renderer/components/features/expert/ExpertHomeChooser');
+    vi.spyOn(chooser, 'chooseExpertHome').mockResolvedValueOnce(undefined);
+    invokeDomain.mockResolvedValue({ kind: 'choose', candidates: [] });
+    await goToExpertThread('牧之', { seed: 'x' });
+    expect(invokeDomain).toHaveBeenCalledOnce();
     expect(switchSession).not.toHaveBeenCalled();
-    expect(createSession).toHaveBeenCalledWith('牧之', { expertRoleId: '牧之' });
+    expect(createSession).not.toHaveBeenCalled();
+    expect(useAppStore.getState().pendingRoleChatSeed).toBeNull();
+    expect(localStorage.getItem(SESSION_MAP_KEY)).toBeNull();
   });
 
-  it('查询失败：退回新建链路（与刀 0 之前行为一致）', async () => {
+  it('never creates a duplicate on IPC failure', async () => {
     invokeDomain.mockRejectedValue(new Error('ipc down'));
-    createSession.mockResolvedValue({ id: 'session_new_4' });
     await goToExpertThread('牧之', { title: '牧之' });
-
     expect(switchSession).not.toHaveBeenCalled();
-    expect(createSession).toHaveBeenCalledWith('牧之', { expertRoleId: '牧之' });
+    expect(createSession).not.toHaveBeenCalled();
   });
 });

@@ -435,6 +435,8 @@ export interface ExecuteOptions {
   hookChangedInput?: boolean;
   nestedOwner?: { stop: () => void; parentId?: string };
   nestedStopped?: () => boolean;
+  /** Issued per attempt to a program's child, never taken from its arguments. */
+  program?: import('../protocol/tools').ProgramPort;
   sessionLifecycle?: import('../agent/runtime/toolResultLifecycle').SessionToolLifecycle;
   /** Native Run identity only. Never substitute sessionId or Team runId. */
   runId?: string; turnId?: string;
@@ -1420,7 +1422,11 @@ export class ToolExecutor {
     }, SCRIPT_RUNTIME.PROGRAMMATIC_RECHECK_MS);
     try {
       if (toolDef.permissionLevel !== 'read') {
-      const ownershipActor = effectiveSessionId
+      // A tool that never touches the working directory and declares no path authority
+      // (e.g. delegate_task's outputs[].file) only names files for someone else to write.
+      const skipsOwnershipClaim = toolDef.touchesWorkDirectory === false
+        && (toolDef.pathAuthority?.length ?? 0) === 0;
+      const ownershipActor = effectiveSessionId && !skipsOwnershipClaim
         ? createFileOwnershipActor({
           sessionId: effectiveSessionId,
           agentId: options.agentId,
@@ -1428,7 +1434,12 @@ export class ToolExecutor {
           workingDirectory: this.executionCwd,
         })
         : undefined;
-      if (!ownershipActor) {
+      if (skipsOwnershipClaim) {
+        logger.debug('Skipping file ownership claim for a tool outside the working directory', {
+          toolName: executionToolName,
+          sessionId: effectiveSessionId,
+        });
+      } else if (!ownershipActor) {
         logger.debug('Skipping file ownership claim without parallel agent identity', {
           toolName: executionToolName,
           sessionId: effectiveSessionId,
@@ -1444,9 +1455,24 @@ export class ToolExecutor {
           });
         }
         for (const target of writeTargets.targets) {
-          const claim = ownershipRegistry.checkAndClaim(ownershipActor, target);
+          const claim = ownershipRegistry.checkAndClaim(ownershipActor, target, {
+            runId: effectiveRunId,
+            toolName: executionToolName,
+          });
           if (!claim.ok) {
             const { conflict } = claim;
+            logger.warn('File ownership claim refused', {
+              toolName: executionToolName,
+              path: conflict.path,
+              kind: conflict.kind,
+              ownerActorId: conflict.ownerActor,
+              ownerAgentId: conflict.ownerAgentId,
+              ownerRunIds: claim.ownerClaim?.runIds ?? [],
+              registeredBy: conflict.kind === 'declared' ? ['ownedPaths'] : claim.ownerClaim?.toolNames ?? [],
+              requesterActorId: conflict.requesterActor,
+              requesterAgentId: conflict.requesterAgentId,
+              requesterRunId: effectiveRunId,
+            });
             return {
               success: false,
               error: `Sibling agent ${conflict.ownerAgentId} currently owns this file. Wait for it to finish, delegate the edit to it, or report the merge need to the parent agent; do not rename the file to bypass ownership.`,
@@ -1579,7 +1605,7 @@ export class ToolExecutor {
 
     const executeNestedTool = options.nestedToolCall ? undefined : bindNestedTool(
       this, executionToolName, { ...options, sessionId: effectiveSessionId, runId: effectiveRunId },
-      this.runtimeWorkspace, this.executionCwd,
+      this.runtimeWorkspace, this.executionCwd, definitionOrigin(toolDef), this.runContext?.workspaceScope,
     );
 
     // Root executions have a stable agent identity across turns. Spawned executions must
@@ -1728,7 +1754,7 @@ export class ToolExecutor {
       modelCallback: options.modelCallback,
       // Hook 系统（subagent/permission 事件触发）
       hookManager: options.hookManager,
-      executeTool: executeNestedTool?.invoke,
+      executeTool: executeNestedTool?.invoke, program: options.program,
       toolScope: options.toolScope,
       executionIntent: options.executionIntent,
       neoTag: options.neoTag,
@@ -3125,6 +3151,9 @@ export class ToolExecutor {
       if (!settled || (owner && options.abortSignal?.aborted)) {
         rawResult = { success: false, error: 'NESTED_CALL_STOPPED' };
       }
+      // Written last, over anything the program's own result claims about itself.
+      const programEvidence = executeNestedTool?.evidence();
+      if (programEvidence) rawResult = { ...rawResult, metadata: { ...rawResult.metadata, programEvidence } };
       // 执行后摘要不分成败都补：Bash 先 `> f` 写了文件再非零退出时，摘要缺失会让
       // 回退拿 missing_post_write_digest（旧版快照）这个不对的原因披露本可恢复的文件。
       // 例外：后台启动的 Bash（run_in_background / 超时收养，bash.ts 的 meta.background）

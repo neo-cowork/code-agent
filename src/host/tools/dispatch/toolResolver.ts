@@ -31,6 +31,7 @@ import { getToolDefinitionWithCloudMeta, getAllToolDefinitions } from './toolDef
 import { buildProtocolContext, buildCanUseToolFromLegacy } from './shadowAdapter';
 import { isToolCallAllowedByWorkbenchScope } from '../workbenchToolScope';
 import { getMCPClient } from '../../mcp';
+import { CUA_DRIVER_SERVER_NAME } from '../../mcp/types';
 import { ensureFailedToolResultError } from '../toolResultError';
 import {
   assessDirectiveMemoryWrite,
@@ -148,6 +149,9 @@ class ProtocolToolResolver implements ToolResolver {
             abortSignal: ctx.abortSignal,
             // GAP-009: 超阈值输出落盘到 session 临时目录
             sessionId: (ctx as { sessionId?: string }).sessionId,
+            ...(mcpToolName.serverName === CUA_DRIVER_SERVER_NAME ? {
+              cuaTakeover: { sessionId: (ctx as { sessionId?: string }).sessionId, runId: ctx.runId, agentId: ctx.agentId, emit: ctx.emitEvent },
+            } : {}),
           },
         );
         let result = await callMcp();
@@ -234,13 +238,13 @@ class ProtocolToolResolver implements ToolResolver {
         }
       }
       if (protoResult.ok) {
-        const output = typeof protoResult.output === 'string'
-          ? protoResult.output
-          : JSON.stringify(protoResult.output);
+        // Hooks and content checks see the serialized page, exactly what the program gets.
+        const value = protoResult.page ?? protoResult.output;
+        const output = typeof value === 'string' ? value : JSON.stringify(value);
         return {
           success: true,
           output,
-          result: protoResult.output,
+          result: value,
           metadata: protoResult.meta,
         };
       }

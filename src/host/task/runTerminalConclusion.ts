@@ -6,6 +6,7 @@
 // 也不因为「看起来完成了」以外的措辞翻转结局。
 
 import type { Message, ToolCall, ToolResult } from '../../shared/contract';
+import type { ComputerUseActionResultV1 } from '../../shared/contract/desktop';
 import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
 import { PLAN_APPROVAL_CONFIRMATION_TYPE } from '../../shared/contract/planApproval';
 import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
@@ -196,13 +197,19 @@ function isMutatingComputerUseCall(call: ToolCall | undefined): boolean {
   return entry?.risk !== 'read';
 }
 
+/** 滚动送达但画面没动，多半是已经到底，没有留下做了一半的事，不能让整轮已给出的答案作废。只认宿主写的结构化标记；带的期望没满足时宿主写的是 verification_failed，不豁免。 */
+function isUnchangedScroll(result: ToolResult): boolean {
+  const action = result.metadata?.computerUseActionResultV1 as Partial<ComputerUseActionResultV1> | undefined;
+  return action?.error?.kind === 'scroll_unchanged';
+}
+
 /** 只看最后一个桌面写动作：点歪后被成功重试救援时不报失败；最后一次仍没落点/被拒才算。 */
 function lastMutatingComputerUseResult(messages: readonly Message[]): ToolResult | undefined {
   const calls = toolCallsById(messages);
   let last: ToolResult | undefined;
   for (const message of messages) {
     for (const result of message.toolResults ?? []) {
-      if (isMutatingComputerUseCall(calls.get(result.toolCallId))) last = result;
+      if (isMutatingComputerUseCall(calls.get(result.toolCallId)) && !isUnchangedScroll(result)) last = result;
     }
   }
   return last;

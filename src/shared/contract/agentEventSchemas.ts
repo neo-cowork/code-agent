@@ -514,6 +514,7 @@ const stabilityByType = {
   message: 'stable',
   cua_grace_countdown: 'experimental',
   screen_annotation: 'experimental',
+  cua_takeover: 'experimental',
   surface_execution: 'experimental',
   tool_call_start: 'stable',
   tool_call_end: 'stable',
@@ -620,6 +621,13 @@ const ScreenAnnotationSchema = event('screen_annotation', z.object({
   height: z.number(),
   caption: z.string(),
   durationMs: z.number(),
+}));
+const CuaTakeoverSchema = event('cua_takeover', z.object({
+  phase: z.enum(['start', 'update', 'end']),
+  takeoverId: z.string(),
+  ownerSessionId: z.string(),
+  pointerHeld: z.boolean(),
+  at: z.number(),
 }));
 const SurfaceExecutionEventSchema = event('surface_execution', surfaceExecutionSchema);
 const ToolCallStartEventSchema = event('tool_call_start', typed<ToolCall & { _index?: number; turnId?: string; parentToolUseId?: string; agentId?: string; runId?: string }>(toolCallSchema.and(z.object({ _index: z.number().optional(), turnId: z.string().optional(), parentToolUseId: z.string().optional(), agentId: z.string().optional(), runId: z.string().optional() }))));
@@ -867,7 +875,7 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
   ModelSwitchedEventSchema, ToolProgressEventSchema, ToolOutputDeltaEventSchema, ToolTimeoutEventSchema,
   PlanModeEnteredEventSchema, PlanModeExitedEventSchema, TaskStatsEventSchema, ContextCompactingEventSchema,
   ContextCompactedEventSchema, StreamUsageEventSchema, StreamTokenEstimateEventSchema, ToolCallLocalEventSchema,
-  ToolCancelLocalEventSchema, SuggestionsUpdateEventSchema, StreamReconnectingEventSchema, DoomLoopHandbackEventSchema, CuaGraceCountdownSchema, ScreenAnnotationSchema,
+  ToolCancelLocalEventSchema, SuggestionsUpdateEventSchema, StreamReconnectingEventSchema, DoomLoopHandbackEventSchema, CuaGraceCountdownSchema, ScreenAnnotationSchema, CuaTakeoverSchema,
 ]).meta({
   title: 'AgentEvent',
   description: 'Neo public agent event contract. New events default to experimental; stable event shapes are additive-only.',

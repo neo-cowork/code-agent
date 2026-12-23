@@ -98,6 +98,16 @@ export const CUA_APP_NAME_TIMEOUTS = {
   PLIST_READ_MS: 1_000,
 } as const;
 
+/**
+ * 桌面滚动送达后，画面没变时再观察的间隔（滚动可能在驱动返回后才结束）。
+ * WINDOW_MS 内才会开始新的一次观察。真机一次观察要 0.3～0.8 秒，所以单次另给上限，超时就当没法核对。
+ */
+export const CUA_SCROLL_CHECK = {
+  RECHECK_DELAYS_MS: [200, 300, 400],
+  WINDOW_MS: 1_000,
+  LOOK_TIMEOUT_MS: 3_000,
+} as const;
+
 /** DAG 调度器配置 */
 export const DAG_SCHEDULER = {
   /** 默认超时 */

@@ -48,6 +48,8 @@ const BACKGROUND_AGENT_EXPERIMENTAL_EVENT_TYPES: readonly AgentEventType[] = [
   'turn_diff',
   'subagent_activity',
   'subagent_run_end',
+  // An unattended run can operate the desktop too, and the user must still be able to stop it.
+  'cua_takeover',
 ];
 
 /** Shared allowlist for unattended consumers that do not render stream deltas. */

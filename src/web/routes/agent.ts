@@ -15,7 +15,7 @@ import type {
   WorkbenchMessageMetadata,
 } from '../../shared/contract/conversationEnvelope';
 import { AGENT_ENGINE_LABELS, normalizeAgentEngineSession } from '../../shared/contract/agentEngine';
-import { readPersistedExpertThread } from '../../shared/contract/expertThread';
+import { readPersistedExpertIdentity } from '../../shared/contract/expertThread';
 import { CLIENT_INSTANCE_ID_HEADER } from '../../shared/ipc/clientInstance';
 import { broadcastSSE } from '../helpers/sse';
 import { agentRunSseLimiter, extractRequestToken } from '../helpers/sseConnectionLimit';
@@ -45,6 +45,7 @@ import { INTERACTION_TIMEOUTS } from '../../shared/constants/timeouts';
 import { AUTO_DELEGATION_TOOL_NAMES } from '../../host/agent/routingToolPolicy';
 import { wrapWithTurnSystemContext } from '../../host/agent/turnScaffold';
 import { buildCapabilityCandidateNotice } from '../../host/agent/capabilityCandidateNotice';
+import { buildDesktopStopNotice } from '../../host/session/desktopStopNote';
 import { getLibraryService } from '../../host/services/library/libraryService';
 import {
   type ExternalEngineAdapter,
@@ -1358,7 +1359,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         ? body.context.preferredAgentId.trim() || undefined
         : undefined;
       const preferredAgentId = explicitPreferredAgentId
-        ?? readPersistedExpertThread(getDatabase().getSession(sessionId)?.metadata)?.roleId;
+        ?? readPersistedExpertIdentity(getDatabase().getSession(sessionId)?.metadata)?.roleId;
       if (preferredAgentId) {
         const { resolveExplicitAgentOverride } = await import('../../host/agent/explicitAgentOverride');
         const { buildRoutingResolvedEventData } = await import('../../host/agent/routingResolvedEvent');
@@ -1560,6 +1561,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // agentOrchestrator 的 applyTurnSystemContext 在真机上根本不执行。
       const candidateNotice = buildCapabilityCandidateNotice(sessionId);
       if (candidateNotice) capabilityContextLines.push(candidateNotice);
+      const desktopStopNotice = buildDesktopStopNotice(sessionId, { messageId: msgId });
+      if (desktopStopNotice) capabilityContextLines.push(desktopStopNotice);
       // 回合级规则块（存草稿解析规则，FU1 rework r2）：必须并进模型面 turn 脚手架——
       // 基块由 config.systemPrompt 保留，回合规则与桌面 envelope 路
       // （withSessionCommandCenterBrain → turnSystemContext）同源同形。

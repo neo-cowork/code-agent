@@ -59,10 +59,11 @@ vi.mock('../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime'
 vi.mock('../../../../src/host/services/planning/taskStore', () => ({
   getIncompleteTasks: () => [],
 }));
-vi.mock('../../../../src/host/mcp/cuaSessionLock', () => ({ releaseCuaLock: vi.fn() }));
+vi.mock('../../../../src/host/mcp/cuaSessionLock', () => ({ releaseCuaLock: vi.fn(), CUA_READONLY_TOOLS: new Set() }));
 vi.mock('../../../../src/host/mcp/cuaTrajectoryBudget', () => ({ resetCuaBudget: vi.fn() }));
 
 import { RunFinalizer } from '../../../../src/host/agent/runtime/runFinalizer';
+import { noteCuaTakeoverCall } from '../../../../src/host/mcp/cuaTakeoverWindow';
 import { recordHumanGrant } from '../../../../src/host/permissions/humanGrantPolicy';
 import { registerRunGrantScopeForTurn } from '../../../../src/host/permissions/runGrantScope';
 import { resolvePreAskGrant } from '../../../../src/host/permissions/preAskGrant';
@@ -117,13 +118,18 @@ function makeFinalizer(sessionId: string, runId?: string): RunFinalizer {
   return finalizer;
 }
 
-async function runFinalize(finalizer: RunFinalizer): Promise<void> {
+type Terminal = NonNullable<Parameters<RunFinalizer['finalizeRun']>[4]>;
+
+async function runFinalize(
+  finalizer: RunFinalizer,
+  terminal: Terminal = { status: 'failed', error: new Error('test terminal') },
+): Promise<void> {
   await finalizer.finalizeRun(
     1,
     '干活',
     { endTrace: vi.fn(), flush: vi.fn(async () => undefined) } as never,
     8,
-    { status: 'failed', error: new Error('test terminal') },
+    terminal,
   );
 }
 
@@ -232,5 +238,27 @@ describe('RunFinalizer 按指令作用域释放 run 档工具授权（ADR-093）
         sessionId: 'session-no-runid',
       }),
     );
+  });
+});
+
+describe('RunFinalizer closes the takeover window of a run that operated the computer', () => {
+  it.each<Terminal>([
+    { status: 'completed' },
+    { status: 'cancelled' },
+    { status: 'interrupted' },
+    { status: 'failed', error: new Error('driver went away') },
+  ])('when the run is $status', async (terminal) => {
+    const phases: string[] = [];
+    noteCuaTakeoverCall({
+      toolCallId: 'call-1', toolName: 'click', args: { delivery_mode: 'foreground' }, lockScope: 'session-takeover',
+      owner: {
+        sessionId: 'session-takeover', runId: 'run-takeover',
+        emit: (_event, data) => { phases.push((data as { phase: string }).phase); },
+      },
+    });
+    await runFinalize(makeFinalizer('session-takeover', 'another-run'), terminal);
+    expect(phases).toEqual(['start']);
+    await runFinalize(makeFinalizer('session-takeover', 'run-takeover'), terminal);
+    expect(phases).toEqual(['start', 'end']);
   });
 });

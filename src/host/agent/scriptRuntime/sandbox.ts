@@ -6,15 +6,14 @@
 // Node permission model，macOS 再叠加 Seatbelt，child env 使用无凭据 allowlist。
 // ============================================================================
 
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deserialize, serialize } from 'node:v8';
 import { SCRIPT_RUNTIME } from '../../../shared/constants';
 import { redactSecrets } from '../../security/secretRedaction';
-// eslint-disable-next-line no-restricted-imports -- process sandbox requires OS process-tree cleanup
-import { killProcessTree } from '../../tools/shell/platformShell';
+import { sampleProcessGroup, spawnSandboxProcess, terminateSandbox } from './processKernel';
 import { RPC_KINDS, type RpcRequest, type RpcResponse } from './types';
 import { runScriptInLegacyWorker } from './legacyWorkerSandbox';
 import { ORCHESTRATION_CAPABILITIES } from './capabilityManifest';
@@ -26,7 +25,6 @@ import {
 import { getTelemetryService } from '../../telemetry/telemetryService';
 
 const STDERR_LIMIT = 16 * 1024;
-const KILL_GRACE_MS = 500;
 
 export const WORKER_SCRIPT_PARAMS = [
   'agent', 'parallel', 'pipeline', 'phase', 'log', 'args', 'budget',
@@ -299,90 +297,6 @@ function decodeMessage(line: string): ChildMessage {
   return deserialize(Buffer.from(line, 'base64')) as ChildMessage;
 }
 
-function childEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { NODE_NO_WARNINGS: '1' };
-  for (const key of ['PATH', 'LANG', 'LC_ALL', 'TMPDIR']) {
-    if (process.env[key] !== undefined) env[key] = process.env[key];
-  }
-  return env;
-}
-
-function parseProcessCpuTimeMs(value: string): number | null {
-  const match = value.trim().match(/^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$/);
-  if (!match) return null;
-  const [, days = '0', hours = '0', minutes, seconds] = match;
-  return (((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000;
-}
-
-function readProcessGroupCpuTimeMs(processGroupId: number): Promise<number> {
-  return new Promise((resolve, reject) => {
-    execFile('/bin/ps', ['-axo', 'pgid=,time='], { encoding: 'utf8' }, (error, stdout) => {
-      if (error) {
-        reject(error);
-        return;
-      }
-      let totalMs = 0;
-      let matched = 0;
-      for (const row of stdout.split('\n')) {
-        const columns = row.trim().split(/\s+/);
-        if (columns.length !== 2 || Number(columns[0]) !== processGroupId) continue;
-        const cpuMs = parseProcessCpuTimeMs(columns[1]);
-        if (cpuMs === null) continue;
-        totalMs += cpuMs;
-        matched += 1;
-      }
-      if (matched === 0) {
-        reject(new Error(`process group ${processGroupId} not found in ps CPU sample`));
-        return;
-      }
-      resolve(totalMs);
-    });
-  });
-}
-
-function spawnSandboxProcess(
-  cwd: string,
-  useOsSandbox: boolean,
-  maxOldGenMb: number,
-): ChildProcessWithoutNullStreams {
-  if (!process.allowedNodeEnvironmentFlags.has('--permission')) {
-    throw new Error('Node permission model unavailable; process sandbox refuses to run');
-  }
-  const nodeArgs = [
-    '--permission',
-    `--max-old-space-size=${maxOldGenMb}`,
-    '--input-type=commonjs',
-    '--eval',
-    PROCESS_SOURCE,
-  ];
-  if (useOsSandbox && process.platform === 'win32') {
-    throw new Error('Windows OS process sandbox adapter unavailable; refusing unsandboxed orchestration');
-  }
-  const useSeatbelt = useOsSandbox && process.platform === 'darwin';
-  const useBubblewrap = useOsSandbox && process.platform === 'linux';
-  const command = useSeatbelt
-    ? '/usr/bin/sandbox-exec'
-    : useBubblewrap
-      ? 'bwrap'
-      : process.execPath;
-  const args = useSeatbelt
-    ? ['-p', '(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n(allow file-write* (subpath "/dev"))', process.execPath, ...nodeArgs]
-    : useBubblewrap
-      ? [
-          '--unshare-all', '--die-with-parent', '--new-session',
-          '--ro-bind', '/', '/',
-          '--chdir', cwd, '--', process.execPath, ...nodeArgs,
-        ]
-      : nodeArgs;
-  return spawn(command, args, {
-    cwd,
-    env: childEnv(),
-    stdio: ['pipe', 'pipe', 'pipe'],
-    detached: process.platform !== 'win32',
-    windowsHide: true,
-  });
-}
-
 /** 独立进程执行；默认不自动降级。 */
 export function runScriptInSandbox(opts: RunSandboxOptions): Promise<WorkerOutcome> {
   if (opts.legacyWorkerFallback) {
@@ -411,7 +325,7 @@ export function runScriptInSandbox(opts: RunSandboxOptions): Promise<WorkerOutco
     const cwd = mkdtempSync(join(tmpdir(), 'code-agent-workflow-process-'));
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawnSandboxProcess(cwd, opts.useOsSandbox !== false, maxOldGenMb);
+      child = spawnSandboxProcess(cwd, opts.useOsSandbox !== false, maxOldGenMb, PROCESS_SOURCE);
     } catch (error) {
       rmSync(cwd, { recursive: true, force: true });
       resolve({ ok: false, error: redactSecrets(error instanceof Error ? error.message : String(error)) });
@@ -453,10 +367,7 @@ export function runScriptInSandbox(opts: RunSandboxOptions): Promise<WorkerOutco
       if (requestedOutcome) return;
       requestedOutcome = outcome;
       // SIGTERM → 宽限 → SIGKILL → 探到整组消失，全在 killProcessTree 内部。
-      treeExit = killProcessTree(child, {
-        posixGroupKill: process.platform !== 'win32',
-        graceMs: KILL_GRACE_MS,
-      });
+      treeExit = terminateSandbox(child);
     };
     const onStdinError = (error: Error): void => {
       if (settled || requestedOutcome) return;
@@ -487,8 +398,8 @@ export function runScriptInSandbox(opts: RunSandboxOptions): Promise<WorkerOutco
     const cpuTimer = setInterval(() => {
       if (requestedOutcome || settled || cpuPollInFlight || child.pid === undefined) return;
       cpuPollInFlight = true;
-      void readProcessGroupCpuTimeMs(child.pid).then(
-        (cpuTimeMs) => {
+      void sampleProcessGroup(child.pid).then(
+        ({ cpuMs: cpuTimeMs }) => {
           cpuPollFailures = 0;
           if (cpuTimeMs < cpuTimeLimitMs || requestedOutcome) return;
           stopTree({ ok: false, error: `process sandbox CPU 时间超限 ${cpuTimeLimitMs}ms` });
