@@ -108,6 +108,55 @@ it('restores a long line exactly from fragments that never split a character', a
   expect(evidence.checked).toMatchObject([{ kind: 'text', ranges: [[1, 3]], total: 3, complete: true }]);
 });
 
+const gb18030 = () => Buffer.concat(Array.from({ length: 160_000 }, (_, i) =>
+  Buffer.from([[0x41], [0xd6, 0xd0], [0x81, 0x30, 0x81, 0x30 + i % 10], [0x90, 0x30, 0x81, 0x30]][i % 4])));
+
+it('has no line length limit that a direct read does not have', async () => {
+  const long = '汉'.repeat(3_000_000);
+  const dir = await workspaceWith({ 'long.txt': `first\n${long}\nlast` });
+  const shown = await direct(dir, 'Read', { file_path: 'long.txt', offset: 2, limit: 1 });
+  expect(shown.metadata!.shownRange).toEqual({ startLine: 2, endLine: 2, totalLines: 3 });
+  const scan = { file_path: 'long.txt', scan: { literal: '汉' } };
+  expect((await direct(dir, 'Read', scan)).metadata!.code).toBe('SCAN_LINE_TOO_LONG');
+  await runProgram(dir, async call => {
+    const pages = await readAll(call, 'Read', { file_path: 'long.txt', offset: 2, limit: 1 });
+    const rows = pages.flatMap(({ data }) => data.rows);
+    expect(rows.at(-1)).toEqual({ line: 3, text: 'last' });
+    expect(rows.slice(0, -1).every(row => row.line === 2)).toBe(true);
+    expect(rows.slice(0, -1).map(row => row.text).join('') === long).toBe(true);
+    for (const { data } of pages) expect(data).toMatchObject({ version: shown.metadata!.digest, totalRows: 3 });
+    for (const { coverage } of pages.slice(0, -2)) expect(coverage).toMatchObject({ state: 'more', coveredRanges: [], observed: 0 });
+    expect(pages.at(-2).coverage).toMatchObject({ state: 'more', coveredRanges: [[2, 2]] });
+    expect(await call('Read', scan)).toMatchObject({ ok: false, code: 'SCAN_LINE_TOO_LONG' });
+  });
+}, 30_000);
+
+it.each([
+  ['damaged UTF-8', 'utf-8', () => {
+    // Every byte value next to every other, in a fixed pseudo-random order.
+    let seed = 7;
+    return Buffer.from(Array.from({ length: 400_000 }, () => { seed = (seed * 1103515245 + 12345) % 2147483648; return (seed >> 16) & 255 || 1; }).filter(byte => byte !== 10));
+  }],
+  ['one-, two- and four-byte GB18030', 'gbk', () => gb18030()],
+  ['GB18030 behind a UTF-8 signature', 'gbk', () => Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), gb18030()])],
+])('cuts a long line of %s into the text of the whole line', async (_label, encoding, bytes) => {
+  const raw = bytes();
+  const dir = await workspaceWith({ 'long.txt': raw });
+  await runProgram(dir, async call => {
+    const pages = await readAll(call, 'Read', { file_path: 'long.txt', encoding });
+    const rows = pages.flatMap(({ data }) => data.rows);
+    const signature = encoding === 'gbk' && raw[0] === 0xef ? 3 : 0;
+    const text = new TextDecoder(encoding === 'gbk' ? 'gb18030' : 'utf-8', { ignoreBOM: true }).decode(raw.subarray(signature));
+    expect(rows.length).toBeGreaterThan(1);
+    expect(rows.map(row => row.text).join('') === text).toBe(true);
+    let column = 1;
+    for (const row of rows) {
+      expect(row.column ?? 1).toBe(column);
+      column += row.text.length;
+    }
+  });
+});
+
 it('reads a file once for its version and once for its rows, however many pages it takes', async () => {
   const content = `${'y'.repeat(200)}\n`.repeat(40_000);
   const dir = await workspaceWith({ 'big.txt': content });
@@ -325,8 +374,48 @@ describe('cursors', () => {
         ? { ...request({}, args.cursor as string), file_path: 'b.txt' } : args), 'Read', { ...request(), file_path: 'b.txt' });
     });
     expect((await run(false)).evidence).toMatchObject({ state: 'partial', unresolved: [
-      kind === 'binary' ? { code: 'BINARY_FILE_NOT_TEXT' } : { code: 'SCAN_SOURCE_CHANGED', ranges: [[1, null]] },
+      kind === 'binary' ? { code: 'BINARY_FILE_NOT_TEXT' } : { code: 'SCAN_INVALID_CURSOR', ranges: [[1, null]] },
     ] });
+    expect((await run(true)).evidence).toMatchObject({ state: 'complete', unresolved: [] });
+  });
+
+  it('does not let old text hide that the file could no longer be opened as text', async () => {
+    const dir = await workspaceWith({ 'a.txt': numbered(5), 'b.txt': 'b' });
+    const run = (restore: boolean) => runProgram(dir, async call => {
+      await fs.writeFile(join(dir, 'a.txt'), numbered(5));
+      await call('Glob', { pattern: '*.txt' });
+      await call('Read', { file_path: 'a.txt' });
+      await fs.writeFile(join(dir, 'a.txt'), '%PDF-1.5');
+      // Another query, so the finished one is not the call that fails.
+      expect(await call('Read', { file_path: 'a.txt', scan: { literal: 'row' } })).toMatchObject({ ok: false, code: 'BINARY_FILE_NOT_TEXT' });
+      if (restore) {
+        await fs.writeFile(join(dir, 'a.txt'), numbered(5));
+        await call('Read', { file_path: 'a.txt' });
+      }
+      await call('Read', { file_path: 'b.txt' });
+    });
+    const { evidence } = await run(false);
+    expect(evidence.state).toBe('partial');
+    expect(new Set(evidence.unresolved.map(({ code }) => code))).toEqual(new Set(['BINARY_FILE_NOT_TEXT']));
+    expect((await run(true)).evidence).toMatchObject({ state: 'complete', unresolved: [] });
+  });
+
+  it('trusts finished text again once any call meets the same version', async () => {
+    const dir = await workspaceWith({ 'a.txt': numbered(5) });
+    let broken = false;
+    patchFs('fs/promises', 'open', open => async (...args: unknown[]) => {
+      if (broken && String(args[0]).endsWith('a.txt')) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      return open(...args);
+    });
+    const run = (again: boolean) => runProgram(dir, async call => {
+      await call('Glob', { pattern: '*.txt' });
+      await call('Read', { file_path: 'a.txt' });
+      broken = true;
+      expect(await call('Read', { file_path: 'a.txt', scan: { literal: 'x' } })).toMatchObject({ ok: false, code: 'EACCES' });
+      broken = false;
+      if (again) await call('Read', { file_path: 'a.txt', limit: 1 });
+    });
+    expect((await run(false)).evidence.state).toBe('partial');
     expect((await run(true)).evidence).toMatchObject({ state: 'complete', unresolved: [] });
   });
 
@@ -463,18 +552,21 @@ describe('stopping and retrying', () => {
     expect(evidence).toMatchObject({ state: 'partial', sourceRefs: [], unresolved: [{ code: 'POST_TOOL_HOOK_REJECTED' }] });
   });
 
-  it('delivers nothing when a link moves outside after the path was admitted', async () => {
+  it.each(['probe', 'page'])('delivers nothing when a link moves outside after the path was admitted: %s', async moment => {
     const outer = await makeWorkspace();
     const dir = join(outer, 'workspace');
     await fs.mkdir(dir);
     await fs.writeFile(join(outer, 'secret.txt'), 'secret');
     await fs.writeFile(join(dir, 'a.txt'), 'a');
     await fs.symlink('a.txt', join(dir, 'link.txt'));
-    let opens = 0;
+    let moved = false;
+    const opened: string[] = [];
     patchFs('fs/promises', 'open', open => async (...args: unknown[]) => {
+      opened.push(String(args[0]));
       const handle = await open(...args);
-      // The format probe still sees the old target. The page itself does not.
-      if (String(args[0]).endsWith('link.txt') && ++opens === 1) {
+      // `probe` moves it after the format probe, `page` once the page has its file open.
+      if (!moved && String(args[0]).endsWith(moment === 'probe' ? 'link.txt' : 'a.txt')) {
+        moved = true;
         await fs.rm(join(dir, 'link.txt'));
         await fs.symlink(join(outer, 'secret.txt'), join(dir, 'link.txt'));
       }
@@ -485,7 +577,8 @@ describe('stopping and retrying', () => {
       expect(reply).toMatchObject({ ok: false, code: 'RUN_WORKSPACE_BOUNDARY' });
       expect(await call('Read', { file_path: 'a.txt' })).toEqual(stopped);
     });
-    expect(opens).toBe(2);
+    expect(moved).toBe(true);
+    expect(opened.filter(file => file.endsWith('secret.txt'))).toEqual([]);
     expect(result.success).toBe(false);
     expect(evidence).toMatchObject({ state: 'partial', sourceRefs: [] });
   });

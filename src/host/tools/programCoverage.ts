@@ -20,6 +20,8 @@ interface Entry {
   flaws: readonly string[];
   /** The latest attempt failed. The next accepted page replaces this. */
   failure?: string;
+  /** Since the last page, a handler could not get as far as a version. Meeting this one again settles it. */
+  doubt?: string;
   targets: readonly string[];
 }
 
@@ -34,7 +36,7 @@ interface ProgramEvidence {
 }
 
 // Earlier pages describe a version that no longer exists.
-const SUPERSEDED = new Set(['ENOENT', 'SCAN_SOURCE_CHANGED', 'LISTING_CHANGED']);
+const SUPERSEDED = new Set(['ENOENT', 'SCAN_SOURCE_CHANGED', 'SCAN_NO_PROGRESS', 'SCAN_UNSTABLE_SIZE', 'LISTING_CHANGED']);
 // About the request alone, so they cast no doubt on a source already read whole.
 const REQUEST_ONLY = new Set(['SCAN_INVALID_CURSOR', 'INVALID_ARGS']);
 
@@ -61,7 +63,7 @@ function missing(ranges: readonly ProgramRange[], total: number | undefined): Op
   return open;
 }
 
-const isWhole = (entry: Entry) => !entry.failure && !entry.flaws.length && !missing(entry.ranges, entry.total).length;
+const isWhole = (entry: Entry) => !entry.failure && !entry.doubt && !entry.flaws.length && !missing(entry.ranges, entry.total).length;
 
 /**
  * What one program actually read, kept by the host. A page only speaks for
@@ -93,11 +95,7 @@ export class ProgramCoverage {
           return false;
         }
       },
-      opened: (file, snapshot) => {
-        // A link may have moved since the path was admitted.
-        if (!this.contains(file)) throw Object.assign(new Error('RUN_WORKSPACE_BOUNDARY'), { code: 'RUN_WORKSPACE_BOUNDARY' });
-        seen = { file, snapshot };
-      },
+      opened: (file, snapshot) => { seen = { file, snapshot }; },
       page: (data, source) => {
         const covered = union(source.covered);
         const observed = covered.reduce((sum, [from, to]) => sum + to - from + 1, 0);
@@ -130,10 +128,11 @@ export class ProgramCoverage {
       fail: (code: string, ran: boolean): void => {
         const entry = this.entry(name, args, seen?.file);
         if (SUPERSEDED.has(code)) this.supersede(entry);
-        // A source read to its end stays so, unless a handler has since failed on it.
-        if (!isWhole(entry) || (ran && !REQUEST_ONLY.has(code))) entry.failure = code;
         // Even a rejected cursor shows which version is there now.
-        if (seen) this.supersede(entry, seen.snapshot);
+        else if (seen) this.supersede(entry, seen.snapshot);
+        else if (ran && !REQUEST_ONLY.has(code)) for (const other of this.related(entry)) other.doubt = code;
+        // What was read whole stays so while its version does.
+        if (!isWhole(entry)) entry.failure = code;
       },
     };
   }
@@ -159,8 +158,8 @@ export class ProgramCoverage {
       // Holding every line of a file also answers any search of it.
       if (isWhole(entry) || (entry.file !== undefined && wholeText.has(entry.file))) continue;
       const ranges = missing(entry.ranges, entry.total);
-      const codes = [...entry.flaws, ...(entry.failure ? [entry.failure] : [])];
-      for (const code of codes.length ? codes : ['UNREAD_RANGE']) {
+      const codes = new Set([...entry.flaws, ...(entry.failure ? [entry.failure] : []), ...(entry.doubt ? [entry.doubt] : [])]);
+      for (const code of codes.size ? codes : ['UNREAD_RANGE']) {
         unresolved.push({ code, ...(entry.ref ? { ref: entry.ref } : {}), ...(ranges.length ? { ranges } : {}) });
       }
     }
@@ -203,14 +202,19 @@ export class ProgramCoverage {
 
   /** Pages of two versions never join, so every query of the old one starts over. */
   private supersede(entry: Entry, snapshot?: string): void {
-    for (const other of this.entries.values()) {
-      if (other !== entry && (entry.file === undefined || other.file !== entry.file)) continue;
+    for (const other of this.related(entry)) {
+      other.doubt = undefined;
       if (other.snapshot === undefined || other.snapshot === snapshot) continue;
       Object.assign(other, {
         snapshot: undefined, ranges: [], total: undefined, flaws: [],
         failure: entry.file === undefined ? 'LISTING_CHANGED' : 'SCAN_SOURCE_CHANGED',
       } satisfies Partial<Entry>);
     }
+  }
+
+  /** The entry itself and every other query of the same file. */
+  private related(entry: Entry): Entry[] {
+    return [...this.entries.values()].filter(other => other === entry || (entry.file !== undefined && other.file === entry.file));
   }
 
   private entry(name: string, args: Args, opened?: string): Entry {

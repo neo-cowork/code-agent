@@ -133,6 +133,26 @@ it.each([
   expect(evidence.unresolved.map(({ code }) => code)).toContain('OUTSIDE_WORKSPACE');
 });
 
+it.each(['realpath', 'readdir'])('does not follow a folder that became a link to outside during the walk: %s', async moment => {
+  const dir = await tree(['a.txt', 'sub/b.txt']);
+  await fs.mkdir(join(dir, '../outside'));
+  await fs.writeFile(join(dir, '../outside/secret.txt'), 'secret');
+  let moved = false;
+  const swap = async (folder: unknown) => {
+    if (moved || !String(folder).endsWith('/sub')) return;
+    moved = true;
+    await fs.rm(join(dir, 'sub'), { recursive: true });
+    await fs.symlink('../outside', join(dir, 'sub'));
+  };
+  if (moment === 'realpath') patchFs('fs/promises', 'realpath', realpath => async (target: unknown, ...rest: unknown[]) => { await swap(target); return realpath(target, ...rest); });
+  else patchFs('fs', 'readdir', readdir => (folder: unknown, ...rest: unknown[]) => { void swap(folder).then(() => readdir(folder, ...rest)); });
+  const { reply, evidence } = await listing(dir, { pattern: '**/*.txt' });
+  expect(moved).toBe(true);
+  expect(JSON.stringify(reply)).not.toContain('secret');
+  expect(reply.coverage.state).toBe('unknown');
+  expect(evidence.state).toBe('partial');
+});
+
 it('separates harmless aliases from links that hide files', async () => {
   const dir = await tree(['real/a.txt', '.dot/b.txt'], { alias: 'real', node_modules: '/', 'copy.txt': 'real/a.txt' });
   const clean = await readListed(dir, '**/*.txt');
@@ -220,6 +240,40 @@ it('never reads ignore rules from outside the workspace', async () => {
   await fs.rm(join(dir, '.gitignore'));
   await fs.symlink('rules', join(dir, '.gitignore'));
   expect((await listing(dir, { pattern: '*.txt' })).reply.data.paths).toEqual(['a.txt']);
+});
+
+it.each([
+  ['before they are opened', 'realpath', '.gitignore'],
+  ['while they are read', 'open', 'rules'],
+])('stops when a link to ignore rules moves outside after the folder was admitted, %s', async (_label, operation, name) => {
+  const dir = await tree(['a.txt', 'skip.txt', 'rules'], { '.gitignore': 'rules' });
+  await fs.writeFile(join(dir, 'rules'), 'skip.txt\n');
+  await fs.writeFile(join(dir, '../outside-rules'), 'a.txt\n');
+  expect((await listing(dir, { pattern: '*.txt' })).reply.data.paths).toEqual(['a.txt']);
+  let moved = false;
+  const opened: string[] = [];
+  const move = async (file: unknown) => {
+    if (moved || !String(file).endsWith(`/${name}`)) return;
+    moved = true;
+    await fs.rm(join(dir, '.gitignore'));
+    await fs.symlink('../outside-rules', join(dir, '.gitignore'));
+  };
+  // Reading by path is covered too: that is how the rules would leak in.
+  for (const [method, triggers] of [[operation, true], ['readFile', operation === 'realpath'], ['open', false]] as const) {
+    patchFs('fs/promises', method, original => async (file: unknown, ...rest: unknown[]) => {
+      if (method !== 'realpath') opened.push(String(file));
+      if (triggers) await move(file);
+      return original(file, ...rest);
+    });
+  }
+  const { result, evidence } = await runProgram(dir, async call => {
+    expect(await call('Glob', { pattern: '*.txt' })).toMatchObject({ ok: false, code: 'RUN_WORKSPACE_BOUNDARY' });
+    expect(await call('Read', { file_path: 'a.txt' })).toMatchObject({ ok: false, code: 'NESTED_CALL_STOPPED' });
+  });
+  expect(moved).toBe(true);
+  expect(opened.filter(file => file.endsWith('outside-rules'))).toEqual([]);
+  expect(result.success).toBe(false);
+  expect(evidence).toMatchObject({ state: 'partial', sourceRefs: [] });
 });
 
 it('reports a missing root and rejects a bad pattern without ending the program', async () => {

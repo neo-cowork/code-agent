@@ -11,4 +11,6 @@ export const READ_SCAN = {
    * grow a unit to six bytes, so a page stays well inside one 4 MiB frame. */
   programRows: 5_000,
   programChars: 128 * 1024,
+  /** Long lines are decoded in pieces of this many bytes, so a page can end inside one. */
+  programPieceBytes: 4 * 1024,
 } as const;

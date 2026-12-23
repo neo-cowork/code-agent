@@ -25,7 +25,7 @@ interface Row {
 }
 
 interface Position {
-  /** Byte offset where `line` starts. */
+  /** Byte offset of the first unit not returned yet. */
   offset: number;
   line: number;
   /** UTF-16 units of `line` already returned. */
@@ -62,6 +62,21 @@ async function* chunks(handle: fs.FileHandle, offset: number, size: number, sign
   if ((await handle.read(Buffer.alloc(1), 0, 1, size)).bytesRead) throw new Error('SCAN_UNSTABLE_SIZE');
 }
 
+/** The largest cut up to `limit` that separates two characters. `bytes` is longer and starts on one, after any signature. */
+function characterCut(bytes: Buffer, limit: number, encoding: Request['encoding'], fileStart: boolean): number {
+  if (encoding === 'gbk') {
+    for (let at = fileStart ? bytes.length - withoutBom(bytes).length : 0; ;) {
+      const size = bytes[at] < 0x81 ? 1 : bytes[at + 1] >= 0x30 && bytes[at + 1] <= 0x39 ? 4 : 2;
+      if (at + size > limit) return at;
+      at += size;
+    }
+  }
+  // No character has four continuation bytes, so four in a row end one before
+  // `limit`. That holds for damaged text too: each side decodes as it would joined.
+  for (let at = limit; at > limit - 4; at--) if ((bytes[at] & 0xc0) !== 0x80) return at;
+  return limit;
+}
+
 class Page {
   readonly rows: Row[] = [];
   /** Consecutive lines whose end is on this page. */
@@ -69,46 +84,56 @@ class Page {
   invalidSequences = 0;
   next?: Position;
   private used = 0;
+  /** The line being read, from where this page entered it. */
+  private open?: Position & { text: string; invalid: number };
 
-  constructor(private readonly encoding: Request['encoding'], private readonly limit: number, private from: Position) {}
+  constructor(private readonly encoding: Request['encoding'], private readonly limit: number, private readonly from: Position) {}
 
   wants(line: number): boolean {
     return !this.next && line >= this.from.line;
   }
 
-  add(bytes: Buffer, at: { offset: number; line: number }): void {
-    const column = at.line === this.from.line ? this.from.column : 0;
-    const rest = this.decode(bytes, at.line).slice(column);
-    const room = limits.programChars - this.used;
-    if (rest.length > room && this.rows.length) {
-      this.next = { ...at, column };
+  /** The next whole characters of a line, which may not be all of it. */
+  add(bytes: Buffer, offset: number, line: number): void {
+    const open = this.open ??= { offset, line, column: line === this.from.line ? this.from.column : 0, text: '', invalid: 0 };
+    const { text, invalid } = this.decode(bytes, offset);
+    if (this.used + open.text.length + text.length <= limits.programChars) {
+      open.text += text;
+      open.invalid += invalid;
       return;
     }
-    const start = column ? { column: column + 1 } : {};
-    if (rest.length > room) {
-      const last = rest.charCodeAt(room - 1);
-      const cut = last >= 0xd800 && last <= 0xdbff ? room - 1 : room;
-      this.rows.push({ line: at.line, ...start, text: rest.slice(0, cut), continues: true });
-      this.next = { ...at, column: column + cut };
+    if (this.rows.length) {
+      // A line that fits on a page of its own is never split.
+      this.next = { offset: open.offset, line, column: open.column };
+      this.open = undefined;
       return;
     }
-    this.rows.push({ line: at.line, ...start, text: rest });
-    this.completed = [this.completed?.[0] ?? at.line, at.line];
-    this.used += rest.length;
+    this.next = { offset, line, column: open.column + open.text.length };
+    this.push(open, true);
   }
 
-  /** Called where another line certainly follows. */
-  endLine(following: { offset: number; line: number }): void {
-    if (!this.next && this.rows.length >= this.limit) this.next = { ...following, column: 0 };
+  /** `following` is where another line certainly starts. */
+  endLine(following?: Position): void {
+    if (!this.open) return;
+    const { line } = this.open;
+    this.push(this.open);
+    this.completed = [this.completed?.[0] ?? line, line];
+    if (this.rows.length >= this.limit) this.next = following;
   }
 
-  private decode(bytes: Buffer, line: number): string {
+  private push({ line, column, text, invalid }: NonNullable<Page['open']>, continues?: true): void {
+    this.rows.push({ line, ...(column ? { column: column + 1 } : {}), text, ...(continues ? { continues } : {}) });
+    this.used += text.length;
+    this.invalidSequences += invalid;
+    this.open = undefined;
+  }
+
+  private decode(bytes: Buffer, offset: number): { text: string; invalid: number } {
     if (this.encoding === 'gbk') {
-      return new TextDecoder('gb18030', { ignoreBOM: true }).decode(line === 1 ? withoutBom(bytes) : bytes);
+      return { text: new TextDecoder('gb18030', { ignoreBOM: true }).decode(offset ? bytes : withoutBom(bytes)), invalid: 0 };
     }
     const { text, bom, invalidSequences } = decodeUtf8(bytes);
-    this.invalidSequences += invalidSequences;
-    return bom ? `\uFEFF${text}` : text;
+    return { text: bom ? `\uFEFF${text}` : text, invalid: invalidSequences };
   }
 }
 
@@ -118,7 +143,7 @@ class Page {
  * pages of a stable file never re-reads the earlier ones.
  */
 export async function pageText(req: Request, ctx: ToolContext) {
-  const { binding, state, ...result } = await withStableSource(req.file, ctx.abortSignal, async source => {
+  const { binding, state, ...result } = await withStableSource(req.file, ctx, async source => {
     ctx.program?.opened(source.canonical, source.snapshot);
     const binding = pageBinding(ctx, ['text', source.source, source.snapshot, req.encoding, req.start, req.limit]);
     const resumed = req.cursor === undefined ? undefined : cursors.claim(binding, req.cursor);
@@ -134,37 +159,41 @@ export async function pageText(req: Request, ctx: ToolContext) {
         throw new TextDecodeError();
       }
     };
-    let line = resumed?.line ?? 1;
-    let lineOffset = from.offset;
-    let parts: Buffer[] = [];
-    let length = 0;
+    let { line, offset: pendingOffset } = resumed ?? { line: 1, offset: 0 };
+    // Bytes of the current line that were not handed over yet.
+    let pending = Buffer.alloc(0);
     const keep = (bytes: Buffer) => {
       if (!page.wants(line)) return;
-      parts.push(bytes);
-      length += bytes.length;
-      if (length > limits.maxLineBytes) throw new Error('SCAN_LINE_TOO_LONG');
+      pending = pending.length ? Buffer.concat([pending, bytes]) : bytes;
+      while (pending.length > limits.programPieceBytes && page.wants(line)) {
+        flush(characterCut(pending, limits.programPieceBytes, req.encoding, !pendingOffset));
+      }
     };
-    const endLine = () => {
-      if (page.wants(line)) page.add(Buffer.concat(parts), { offset: lineOffset, line });
-      parts = [];
-      length = 0;
+    const flush = (length: number) => {
+      page.add(pending.subarray(0, length), pendingOffset, line);
+      pending = pending.subarray(length);
+      pendingOffset += length;
+    };
+    const endLine = (following?: number) => {
+      if (page.wants(line)) flush(pending.length);
+      page.endLine(following === undefined ? undefined : { offset: following, line: line + 1, column: 0 });
+      pending = Buffer.alloc(0);
     };
     let endsWithNewline = false;
-    reading: for await (const { bytes, offset } of chunks(source.handle, from.offset, source.size, ctx.abortSignal)) {
+    for await (const { bytes, offset } of chunks(source.handle, from.offset, source.size, ctx.abortSignal)) {
       if (!resumed) hash.update(bytes);
       validate(offset ? bytes : withoutBom(bytes));
       let at = 0;
       for (let lf = bytes.indexOf(10); lf >= 0; lf = bytes.indexOf(10, at)) {
         keep(bytes.subarray(at, lf));
-        endLine();
         at = lf + 1;
+        endLine(offset + at);
         line++;
-        lineOffset = offset + at;
-        page.endLine({ offset: lineOffset, line });
-        if (resumed && page.next) break reading;
+        pendingOffset = offset + at;
       }
       keep(bytes.subarray(at));
       endsWithNewline = at === bytes.length;
+      if (resumed && page.next) break;
     }
     endLine();
     validate();

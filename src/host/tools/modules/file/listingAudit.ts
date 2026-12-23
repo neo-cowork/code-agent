@@ -51,14 +51,16 @@ export class ListingAudit {
       if (error.code !== 'ENOTDIR' || folder === this.root) this.note(error.message === OUTSIDE ? OUTSIDE : 'UNREADABLE_FOLDER', folder);
       cb(error);
     };
-    void this.enter(folder).then(() => readdir(folder, options, (error, entries) => {
-      if (error) {
-        fail(error);
-        return;
-      }
+    void this.enter(folder).then(async real => {
+      const entries = await new Promise<Dirent[]>((resolve, reject) => {
+        readdir(real, options, (error, found) => { if (error) reject(error); else resolve(found); });
+      });
+      // The names came from whatever was there while reading. Drop them if that lies outside.
+      const now = await fs.realpath(folder);
+      if (now !== real && !this.program.allows(now)) throw refusal();
       for (const entry of entries) if (entry.isSymbolicLink()) this.links.add(path.join(folder, entry.name));
-      cb(null, entries);
-    }), fail);
+      return entries;
+    }).then(entries => { cb(null, entries); }, fail);
   };
 
   private async lstat(target: string) {
@@ -120,10 +122,14 @@ export class ListingAudit {
     }
   }
 
-  private async enter(folder: string): Promise<void> {
+  private async enter(folder: string): Promise<string> {
     if (!this.inside(folder)) throw refusal();
     const real = await fs.realpath(folder);
+    // It may have become a link since its parent was read. Read it by its own name from here on.
+    const parent = this.folders.get(path.dirname(folder));
+    if (real !== (parent && path.join(parent.real, path.basename(folder))) && !this.program.allows(real)) throw refusal();
     // Taken before reading: any later add, remove or rename moves the folder's times.
-    this.folders.set(folder, { real, before: stamp(await fs.stat(folder, { bigint: true })) });
+    this.folders.set(folder, { real, before: stamp(await fs.stat(real, { bigint: true })) });
+    return real;
   }
 }

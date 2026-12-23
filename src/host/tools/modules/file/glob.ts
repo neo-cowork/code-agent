@@ -39,6 +39,7 @@ import { isDefaultWorkDirectory, isPlannedSessionWorkDirectory } from '../../../
 import { globSchema as schema } from './glob.schema';
 import { ListingAudit } from './listingAudit';
 import { PageCursors, pageBinding } from './pageCursors';
+import { SourceNotOpened, withStableSource } from './scanText';
 import {
   collectForeignSlotTraversalExcludes,
   isListedPathInsideForeignSlot,
@@ -69,9 +70,14 @@ function parseSort(value: unknown): GlobSort {
   return value === 'name' || value === 'mtime' || value === 'size' ? value : 'path';
 }
 
-async function readGitignorePatterns(searchPath: string): Promise<string[]> {
+const RULES_UNSETTLED = new Set(['RUN_WORKSPACE_BOUNDARY', 'SCAN_SOURCE_CHANGED']);
+
+async function readGitignorePatterns(searchPath: string, ctx: ToolContext): Promise<string[]> {
   try {
-    const content = await fs.readFile(path.join(searchPath, '.gitignore'), 'utf-8');
+    const file = path.join(searchPath, '.gitignore');
+    const content = ctx.program
+      ? await withStableSource(file, ctx, ({ handle }) => handle.readFile('utf-8'))
+      : await fs.readFile(file, 'utf-8');
     const patterns: string[] = [];
     for (const rawLine of content.split('\n')) {
       const line = rawLine.trim();
@@ -87,7 +93,9 @@ async function readGitignorePatterns(searchPath: string): Promise<string[]> {
       }
     }
     return patterns;
-  } catch {
+  } catch (error) {
+    // Missing or unreadable rules mean no rules. Rules that moved or were never opened do not.
+    if (ctx.program && error instanceof Error && (error instanceof SourceNotOpened || RULES_UNSETTLED.has(error.message))) throw error;
     return [];
   }
 }
@@ -321,7 +329,7 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
     const list = async (traversalFs: GlobOptions['fs']) => {
       const ignore = [
         ...(respectGitignore
-          ? [...DEFAULT_IGNORE, ...await readGitignorePatterns(searchPath)]
+          ? [...DEFAULT_IGNORE, ...await readGitignorePatterns(searchPath, ctx)]
           : DEFAULT_IGNORE),
         ...slotExcludes.ignoreGlobs,
       ];

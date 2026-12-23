@@ -154,14 +154,26 @@ interface StableSource {
   mtimeMs: number;
 }
 
-/** Everything `read` returns comes from one version of one file, or this throws. */
+const outsideWorkspace = () => Object.assign(new Error('RUN_WORKSPACE_BOUNDARY'), { code: 'RUN_WORKSPACE_BOUNDARY' });
+
+/**
+ * Everything `read` returns comes from one version of one file, or this throws.
+ * A program's path was admitted before this. Its links may have moved since, so
+ * the file they lead to is checked again and opened by its own name.
+ */
 export async function withStableSource<T>(
-  file: string, signal: AbortSignal, read: (source: StableSource) => Promise<T>,
+  file: string, { abortSignal: signal, program }: Pick<ToolContext, 'abortSignal' | 'program'>,
+  read: (source: StableSource) => Promise<T>,
 ): Promise<T> {
-  const canonical = await fs.realpath(file);
-  const before = await fs.stat(file, { bigint: true });
+  const resolve = async () => {
+    const target = await fs.realpath(file);
+    if (program && !program.allows(target)) throw outsideWorkspace();
+    return target;
+  };
+  const canonical = await resolve();
+  const before = await fs.stat(canonical, { bigint: true });
   const stamp = version(before);
-  const handle = await fs.open(file, 'r').catch((error: NodeJS.ErrnoException) => {
+  const handle = await fs.open(canonical, 'r').catch((error: NodeJS.ErrnoException) => {
     throw error.code && TRANSIENT_OPEN.has(error.code) ? new SourceNotOpened(error.code) : error;
   });
   try {
@@ -171,8 +183,8 @@ export async function withStableSource<T>(
       source: createHash('sha256').update(canonical).digest('hex'),
       snapshot: createHash('sha256').update(stamp).digest('hex'),
     });
-    if (version(await handle.stat({ bigint: true })) !== stamp ||
-        version(await fs.stat(file, { bigint: true })) !== stamp || await fs.realpath(file) !== canonical) {
+    if (await resolve() !== canonical || version(await handle.stat({ bigint: true })) !== stamp ||
+        version(await fs.stat(file, { bigint: true })) !== stamp) {
       throw new Error('SCAN_SOURCE_CHANGED');
     }
     signal.throwIfAborted();
@@ -184,7 +196,7 @@ export async function withStableSource<T>(
 
 /** Call only after Read authorization and binary checks. */
 export async function scanText(req: Request, ctx: ToolContext) {
-  const { page, binding, state, canonical, source, snapshot } = await withStableSource(req.file, ctx.abortSignal, async opened => {
+  const { page, binding, state, canonical, source, snapshot } = await withStableSource(req.file, ctx, async opened => {
     ctx.program?.opened(opened.canonical, opened.snapshot);
     const binding = pageBinding(ctx, [opened.source, opened.snapshot, req.literal, req.encoding, req.start, req.end]);
     const state = req.cursor === undefined ? initialState() : cursors.claim(binding, req.cursor);
