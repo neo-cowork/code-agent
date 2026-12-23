@@ -475,10 +475,12 @@ describe('NEO-082 / NEO-045 / NEO-052: markdown empty list cleanup, background r
     const tasks: Task[] = [{
       id: 'bg-1',
       sessionId: 's1',
+      source: 'command_center',
       title: '替换夜跑提案地点并另存',
       status: 'failed',
       summary: failureText,
       outputRefs: [],
+      events: [],
       createdAt: 1500,
       updatedAt: 4000,
     }];
@@ -490,7 +492,7 @@ describe('NEO-082 / NEO-045 / NEO-052: markdown empty list cleanup, background r
   it('settles OverviewRunHeader out of running when primaryFailed and runtime is idle even without endedAt (NEO-028 / NEO-052)', () => {
     const model = buildOverviewRunHeaderModel({
       run: {
-        identity: { sessionId: 's1', turnId: 'turn-1' },
+        identity: { sessionId: 's1', turnId: 'turn-1', runId: 'run-1', streamRunId: 'stream-1', status: 'running' },
         title: '制作提案',
         phase: '正在执行',
         status: 'running',

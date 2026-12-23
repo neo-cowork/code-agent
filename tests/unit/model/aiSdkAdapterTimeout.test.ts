@@ -377,7 +377,14 @@ describe('inferenceViaAiSdk —— per-request 超时 + 重试', () => {
     const col = makeCollector();
     const p = inferenceViaAiSdk(
       [{ role: 'user', content: '做一个能离线打开的单文件小游戏 firefly.html，支持点击和重玩。' }],
-      [{ name: 'Write', description: 'write file', inputSchema: { type: 'object', properties: {} } }],
+      [{
+        name: 'Write',
+        description: 'write file',
+        inputSchema: { type: 'object', properties: {} },
+        outputSchema: { type: 'object', properties: {} },
+        requiresPermission: false,
+        permissionLevel: 'write',
+      }],
       CONFIG,
       col.onStream,
       undefined,

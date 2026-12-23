@@ -878,13 +878,22 @@ describe('NEO-005/006/064/072/068 creative task routing and standalone execution
     const face = getTextForegroundToolNamesForPrompt(prompt);
     expect(face).toEqual(expect.arrayContaining(['Bash', 'image_generate', 'image_analyze', 'Browser']));
 
+    const turn = TurnState.forTest();
+    turn.beginRun(prompt);
     const filtered = filterToolsByRunPolicy(
-      face.map((name) => ({ name, description: name, inputSchema: { type: 'object', properties: {} } })),
+      face.map((name) => ({
+        name,
+        description: name,
+        inputSchema: { type: 'object' as const, properties: {} },
+        outputSchema: { type: 'object' as const, properties: {} },
+        requiresPermission: false,
+        permissionLevel: 'read' as const,
+      })),
       {
         allowedToolNames: face,
         foregroundToolFace: true,
         messages: [{ id: 'u-alone', role: 'user', content: prompt, timestamp: 1 }],
-        turn: TurnState.forTest({ runUserPrompt: prompt }),
+        turn,
       } as never,
     ).map((tool) => tool.name);
 

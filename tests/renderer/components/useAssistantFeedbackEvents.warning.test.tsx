@@ -53,6 +53,7 @@ describe('useAssistantFeedbackEvents tool_failure_streak denial binding (M4)', (
             tool: 'image_generate',
             type: 'command',
             details: {},
+            timestamp: 1_700_000_000_000,
             resolved: true,
             decision: 'deny',
           },
@@ -61,6 +62,7 @@ describe('useAssistantFeedbackEvents tool_failure_streak denial binding (M4)', (
             tool: 'Bash',
             type: 'command',
             details: {},
+            timestamp: 1_700_000_000_001,
             resolved: true,
             decision: 'never',
           },
@@ -158,6 +160,7 @@ describe('useAssistantFeedbackEvents tool_failure_streak denial binding (M4)', (
             tool: 'image_generate',
             type: 'command',
             details: {},
+            timestamp: 1_700_000_000_000,
             resolved: true,
             decision: 'deny',
           },
@@ -166,8 +169,9 @@ describe('useAssistantFeedbackEvents tool_failure_streak denial binding (M4)', (
             tool: 'image_generate',
             type: 'command',
             details: {},
+            timestamp: 1_700_000_000_001,
             resolved: true,
-            decision: 'allow',
+            decision: 'once',
           },
         ],
       },
@@ -239,11 +243,11 @@ describe('useAssistantFeedbackEvents tool_failure_streak denial binding (M4)', (
     dispatch({ type: 'tool_call_start', data: { id: 'tc-e2e-2', name: 'image_generate', arguments: {} } });
     dispatch({
       type: 'permission_request',
-      data: { id: 'perm-e2e-deny', sessionId: 's1', tool: 'image_generate', type: 'command', details: {} },
+      data: { id: 'perm-e2e-deny', sessionId: 's1', tool: 'image_generate', type: 'command', details: {}, timestamp: 1_700_000_000_000 },
     });
     dispatch({
       type: 'permission_request',
-      data: { id: 'perm-e2e-deny', sessionId: 's1', tool: 'image_generate', type: 'command', details: {}, resolved: true, decision: 'deny' },
+      data: { id: 'perm-e2e-deny', sessionId: 's1', tool: 'image_generate', type: 'command', details: {}, timestamp: 1_700_000_000_000, resolved: true, decision: 'deny' },
     });
     dispatch({
       type: 'tool_call_end',
@@ -263,7 +267,7 @@ describe('useAssistantFeedbackEvents tool_failure_streak denial binding (M4)', (
     dispatch({ type: 'tool_call_start', data: { id: 'tc-e2e-3', name: 'image_generate', arguments: {} } });
     dispatch({
       type: 'permission_request',
-      data: { id: 'perm-e2e-allow', sessionId: 's1', tool: 'image_generate', type: 'command', details: {}, resolved: true, decision: 'allow' },
+      data: { id: 'perm-e2e-allow', sessionId: 's1', tool: 'image_generate', type: 'command', details: {}, timestamp: 1_700_000_000_001, resolved: true, decision: 'once' },
     });
     dispatch({
       type: 'tool_call_end',

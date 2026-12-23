@@ -450,6 +450,7 @@ describe('P1-A Approval semantics, permission classification, and safety boundar
 
       const second = await executeValidateHtmlInApp({ htmlPath: htmlFile, steps }, ctx, canUseTool);
       expect(second.ok).toBe(false);
+      if (second.ok) throw new Error('expected DUPLICATE_VALIDATION');
       expect(second.code).toBe('DUPLICATE_VALIDATION');
       expect(canUseTool).toHaveBeenCalledTimes(1); // Did NOT prompt again!
 
@@ -527,7 +528,7 @@ describe('P1-A Approval semantics, permission classification, and safety boundar
       );
       expect(firstRun.success).toBe(true);
       expect(asked).toHaveLength(1);
-      expect(asked[0].details.htmlPath).toBe(htmlFile);
+      expect((asked[0].details as Record<string, unknown>).htmlPath).toBe(htmlFile);
       expect(asked[0].details.path).toBe(htmlFile);
       expect(asked[0].details.standingGrantTarget).toBe(htmlFile);
       expect(dispatchedArgs[0].htmlPath).toBe(htmlFile);
@@ -603,6 +604,7 @@ describe('P1-A Approval semantics, permission classification, and safety boundar
         },
       );
       expect(toctouOutside.ok).toBe(false);
+      if (toctouOutside.ok) throw new Error('expected PERMISSION_DENIED');
       expect(toctouOutside.code).toBe('PERMISSION_DENIED');
 
       // 7) TOCTOU swap of an in-workspace symlink to a DIFFERENT in-workspace file is also blocked
@@ -620,16 +622,19 @@ describe('P1-A Approval semantics, permission classification, and safety boundar
         },
       );
       expect(toctouRedirect.ok).toBe(false);
+      if (toctouRedirect.ok) throw new Error('expected PERMISSION_DENIED');
       expect(toctouRedirect.code).toBe('PERMISSION_DENIED');
     });
 
     it('I8: serializes complete validate_html_in_app action schema across OpenAI/StepCanvas/Anthropic/AI SDK and blocks repeated invalid calls', async () => {
+      expect(validateHtmlInAppModule.schema.permissionLevel).toBe('execute');
       const toolDef: ToolDefinition = {
         name: validateHtmlInAppModule.schema.name,
         description: validateHtmlInAppModule.schema.description,
         inputSchema: validateHtmlInAppModule.schema.inputSchema,
+        outputSchema: { type: 'object', properties: {} },
         requiresPermission: true,
-        permissionLevel: validateHtmlInAppModule.schema.permissionLevel,
+        permissionLevel: 'execute',
       };
 
       // OpenAI / StepCanvas / OpenRouter normalization must expose action properties and required ['type']
@@ -705,10 +710,12 @@ describe('P1-A Approval semantics, permission classification, and safety boundar
       const badPayload = { htmlPath: htmlFile, steps: [{ label: 'empty action', action: {} }] };
       const firstBad = await executeValidateHtmlInApp(badPayload, ctx, canUseTool);
       expect(firstBad.ok).toBe(false);
+      if (firstBad.ok) throw new Error('expected INVALID_ARGS');
       expect(firstBad.code).toBe('INVALID_ARGS');
 
       const secondBad = await executeValidateHtmlInApp(badPayload, ctx, canUseTool);
       expect(secondBad.ok).toBe(false);
+      if (secondBad.ok) throw new Error('expected DUPLICATE_INVALID_ARGS');
       expect(secondBad.code).toBe('DUPLICATE_INVALID_ARGS');
       expect(canUseTool).not.toHaveBeenCalled();
 
@@ -716,9 +723,11 @@ describe('P1-A Approval semantics, permission classification, and safety boundar
       const missingSelector = { htmlPath: htmlFile, steps: [{ action: { type: 'click-selector' } }] };
       const miss1 = await executeValidateHtmlInApp(missingSelector, ctx, canUseTool);
       expect(miss1.ok).toBe(false);
+      if (miss1.ok) throw new Error('expected INVALID_ARGS');
       expect(miss1.code).toBe('INVALID_ARGS');
       const miss2 = await executeValidateHtmlInApp(missingSelector, ctx, canUseTool);
       expect(miss2.ok).toBe(false);
+      if (miss2.ok) throw new Error('expected DUPLICATE_INVALID_ARGS');
       expect(miss2.code).toBe('DUPLICATE_INVALID_ARGS');
       expect(canUseTool).not.toHaveBeenCalled();
 

@@ -102,6 +102,7 @@ describe('foreground tool failure warnings', () => {
         tool: 'image_generate',
         type: 'command',
         details: {},
+        timestamp: 1_700_000_000_000,
       },
     }, true);
     collector.observe({
@@ -112,6 +113,7 @@ describe('foreground tool failure warnings', () => {
         tool: 'image_generate',
         type: 'command',
         details: {},
+        timestamp: 1_700_000_000_000,
         resolved: true,
         decision: 'deny',
       },

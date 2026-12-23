@@ -8,7 +8,7 @@ const insertedMessages: Array<{ sessionId: string; message: Record<string, unkno
 
 const rawDb = {
   prepare: vi.fn((sql: string) => ({
-    all: vi.fn(() => sql.includes('FROM telemetry_turns') ? telemetryRows : existingRows),
+    all: vi.fn((): unknown[] => sql.includes('FROM telemetry_turns') ? telemetryRows : existingRows),
   })),
 };
 

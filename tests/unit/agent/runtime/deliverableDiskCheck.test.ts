@@ -1621,11 +1621,11 @@ it('B1-R3: out-of-workspace Markdown with a direct Write record is never read in
     });
     expect(gate.missing.some((item) => item.kind === 'placeholder')).toBe(false);
     if (gate.action === 'repair') {
-      expect(gate.repairPrompt).not.toContain('待补充');
+      expect(gate.prompt).not.toContain('待补充');
     }
     const ref = gate.check.evidenceRefs.find((r) => r.ref.endsWith('secret-note.md'));
     expect(ref?.freshness.state).toBe('not_run');
-    expect(ref?.digest).toBeUndefined();
+    expect(ref?.freshness.digest).toBeUndefined();
   } finally {
     rmSync(outsideDir, { recursive: true, force: true });
   }

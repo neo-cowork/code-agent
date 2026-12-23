@@ -7,6 +7,7 @@ import {
   deniedToolFinalReply,
   deniedToolRetryGuidance,
 } from '../../../src/host/agent/runtime/toolRunPolicy';
+import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { getSessionCommandCenterTurnRulesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
 import {
   BACKGROUND_REFUSED_GUIDANCE,
@@ -53,13 +54,22 @@ describe('backgroundPreferenceOf and foreground refusal policy', () => {
     expect(backgroundPreferenceOf('不要使用其他代理服务器。')).toBeNull();
     expect(backgroundPreferenceOf('不使用其他代理地址')).toBeNull();
     const names = ['Read', 'Write', 'delegate_task', 'spawn_agent'];
-    const tools = names.map(name => ({ name, description: name, inputSchema: { type: 'object' as const, properties: {} } }));
+    const tools = names.map(name => ({
+      name,
+      description: name,
+      inputSchema: { type: 'object' as const, properties: {} },
+      outputSchema: { type: 'object' as const, properties: {} },
+      requiresPermission: false,
+      permissionLevel: 'read' as const,
+    }));
     const ctx = {
       foregroundToolFace: true, allowedToolNames: names, messages: [{ role: 'user', content: prompt }],
     } as Parameters<typeof canHandOffToBackground>[0];
     expect(canHandOffToBackground(ctx)).toBe(false);
     expect(filterToolsByRunPolicy(tools, ctx).map(t => t.name)).toEqual(['Read', 'Write']);
-    expect(filterToolsByRunPolicy(tools, { ...ctx, turn: { ...ctx.turn, runUserPrompt: '交给后台做' } })
+    const bgTurn = TurnState.forTest();
+    bgTurn.beginRun('交给后台做');
+    expect(filterToolsByRunPolicy(tools, { ...ctx, turn: bgTurn })
       .map(t => t.name)).toContain('delegate_task');
   });
 
