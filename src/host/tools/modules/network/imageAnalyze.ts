@@ -25,6 +25,7 @@ import {
   getModelDisplayLabel,
   MODEL_API_ENDPOINTS,
   NETWORK_TOOL_TIMEOUTS,
+  ROUTED_VISION_MAX_TOKENS,
   ZHIPU_VISION_MAX_TOKENS,
   ZHIPU_VISION_MODEL,
   VISION_DEFAULT_MODELS,
@@ -226,7 +227,7 @@ async function analyzeViaConfiguredVisionModels(
       const resp = await router.inference(
         messages,
         [],
-        { ...cfg, adaptive: false, maxTokens: Math.min(cfg.maxTokens || 1024, 2048) },
+        { ...cfg, adaptive: false, maxTokens: Math.min(cfg.maxTokens || ROUTED_VISION_MAX_TOKENS, ROUTED_VISION_MAX_TOKENS) },
         undefined,
         outerSignal,
         {
