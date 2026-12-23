@@ -9,6 +9,10 @@ import type {
   ComputerUseStateViewV1,
 } from '../../shared/contract/desktop';
 import { appendDocumentLine, uniqueDocumentArea } from './cuaDocumentAppend';
+import { normalizeCuaScrollAmount } from './cuaScrollAmount';
+import {
+  checkCuaScroll, CUA_SCROLL_UNCHANGED_MESSAGE, CUA_SCROLL_UNCHECKED_NOTE, type CuaScrollOutcome,
+} from './cuaScrollOutcome';
 import { evaluateCuaExpectation } from './cuaStateExpectation';
 import { requireSharp } from '../runtime/sharpRuntime';
 
@@ -110,6 +114,7 @@ interface StoredState {
   providerSnapshotId: string;
   elements: Map<string, StoredElement>;
   screenshot?: { data: string; mimeType: string };
+  treeCapped?: boolean;
   consumed: boolean;
   annotationStale?: boolean;
   invalidReason?: 'superseded' | 'provider_restarted';
@@ -544,6 +549,7 @@ export class CuaStateAdapter {
       providerSnapshotId: snapshotId,
       elements,
       ...(result.screenshot ? { screenshot: result.screenshot } : {}),
+      ...(request.maxElements || request.maxDepth ? { treeCapped: true } : {}),
       consumed: false,
     };
     this.supersedeRootStates(context, root, stateId);
@@ -704,24 +710,28 @@ export class CuaStateAdapter {
     const deliveryUnknown = action.deliveryUnknown || isConnectionError(actionMessage);
     const delivery = deliveryUnknown ? 'unknown' : action.success ? 'confirmed' : 'rejected';
 
-    let successor: StoredState | undefined;
-    try {
-      successor = (await this.observeRoot({
-        operation: 'observe',
-        target: { pid: state.view.root.pid, windowId: state.view.root.windowId },
-        includeScreenshot: true,
-      }, context)).state;
-    } catch {
-      successor = undefined;
+    const observeSuccessor = async () => (await this.observeRoot({
+      operation: 'observe',
+      target: { pid: state.view.root.pid, windowId: state.view.root.windowId },
+      includeScreenshot: true,
+    }, context)).state;
+    let successor = await observeSuccessor().catch(() => undefined);
+    let scroll: CuaScrollOutcome | undefined;
+    if (mutation.kind === 'scroll' && delivery === 'confirmed') {
+      ({ outcome: scroll, successor } = await checkCuaScroll({
+        before: coordinatePreflight ?? state, after: successor, observe: observeSuccessor, signal: context.abortSignal,
+      }));
     }
 
-    const verification = !request.expect
-      ? 'not_requested'
-      : successor
-        ? evaluateCuaExpectation(request.expect, state.view, successor.view) === true
-          ? 'satisfied'
-          : 'unsatisfied'
-        : 'inconclusive';
+    const verification = scroll === 'unchanged'
+      ? 'unsatisfied'
+      : !request.expect
+        ? 'not_requested'
+        : successor
+          ? evaluateCuaExpectation(request.expect, state.view, successor.view) === true
+            ? 'satisfied'
+            : 'unsatisfied'
+          : 'inconclusive';
     const rejectedButSatisfied = delivery === 'rejected' && verification === 'satisfied';
     if (delivery === 'confirmed' || delivery === 'unknown' || rejectedButSatisfied) {
       const key = rootKey(state.view.root);
@@ -748,9 +758,15 @@ export class CuaStateAdapter {
     } else if (verification === 'unsatisfied') {
       error = {
         kind: 'verification_failed',
-        message: 'the successor state did not satisfy the expectation',
+        message: scroll === 'unchanged'
+          ? CUA_SCROLL_UNCHANGED_MESSAGE
+          : 'the successor state did not satisfy the expectation',
       };
     }
+    const note = [
+      mutation.kind === 'scroll' && delivery !== 'rejected' ? normalizeCuaScrollAmount(mutation.amount).note : undefined,
+      scroll === 'unchecked' ? CUA_SCROLL_UNCHECKED_NOTE : undefined,
+    ].filter(Boolean).join(' ');
     const result: ComputerUseActionResultV1 = {
       version: 1,
       predecessorStateId: request.stateId,
@@ -759,6 +775,7 @@ export class CuaStateAdapter {
       overall,
       evidenceRef,
       ...(successor ? { successorState: successor.view } : {}),
+      ...(note ? { note } : {}),
       ...(error ? { error } : {}),
     };
     return this.actionResponse(result, successor?.screenshot);
@@ -899,11 +916,13 @@ export class CuaStateAdapter {
         }
         args.keys = mutation.keys;
         break;
-      case 'scroll':
+      case 'scroll': {
         if (!mutation.direction) throw new CuaStateInputError('scroll requires direction');
         args.direction = mutation.direction;
-        if (mutation.amount !== undefined) args.amount = mutation.amount;
+        const { amount } = normalizeCuaScrollAmount(mutation.amount);
+        if (amount !== undefined) args.amount = amount;
         break;
+      }
       case 'drag':
         if (!mutation.point || !mutation.toPoint) throw new CuaStateInputError('drag requires point and toPoint');
         if (mutation.toPoint.screenshotId !== state.view.screenshotId) {

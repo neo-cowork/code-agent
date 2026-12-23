@@ -553,6 +553,8 @@ export interface ComputerUseActionResultV1 {
   overall: ComputerUseOverallV1;
   successorState?: ComputerUseStateViewV1;
   evidenceRef: string;
+  /** What the host changed in the request or could not check, for the model to read. */
+  note?: string;
   error?: {
     kind: ComputerUseStateErrorKindV1;
     message: string;

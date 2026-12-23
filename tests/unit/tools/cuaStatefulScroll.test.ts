@@ -1,0 +1,196 @@
+import { describe, expect, it } from 'vitest';
+import type { CanUseToolFn, ToolContext } from '../../../src/host/protocol/tools';
+import {
+  CuaStateAdapter,
+  type CuaDriverCallResult,
+  type CuaDriverPort,
+} from '../../../src/host/mcp/cuaStateAdapter';
+import { CuaStatefulComputerUseHandler } from '../../../src/host/plugins/builtin/computerUse/cuaStatefulComputerUse';
+import { RunRegistry } from '../../../src/host/runtime/runRegistry';
+import { SurfaceExecutionRuntime } from '../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime';
+import type { ComputerUseActionResultV1 } from '../../../src/shared/contract/desktop';
+
+interface Screen {
+  /** Offset of the second row, which sits away from the scrolled point. */
+  rowY?: number;
+  pixels?: string;
+  noScreenshot?: boolean;
+  fails?: boolean;
+}
+
+const TOP: Screen = { rowY: 60, pixels: 'top' };
+
+/** Each observation shows the next screen; the last one stays. */
+class ScrollDriver implements CuaDriverPort {
+  readonly scrolls: Array<Record<string, unknown>> = [];
+  readonly observations: Array<Record<string, unknown>> = [];
+
+  constructor(private readonly screens: Screen[]) {}
+
+  async call(toolName: string, args: Record<string, unknown>): Promise<CuaDriverCallResult> {
+    if (toolName === 'list_windows') {
+      return {
+        success: true,
+        structured: {
+          windows: [{ pid: 42, window_id: 7, app_name: 'Chromium', title: 'Checklist', is_on_screen: true, on_current_space: true }],
+        },
+      };
+    }
+    if (toolName === 'get_window_state') {
+      const index = this.observations.push(args);
+      const screen = this.screens[Math.min(index, this.screens.length) - 1] ?? TOP;
+      if (screen.fails) return { success: false, error: 'window capture failed' };
+      const elements = [
+        { element_index: 1, element_token: `t${index}-1`, role: 'AXWebArea', label: 'Checklist', frame: { x: 0, y: 0, w: 200, h: 100 } },
+        { element_index: 2, element_token: `t${index}-2`, role: 'AXStaticText', label: 'Item 9', frame: { x: 0, y: screen.rowY ?? 60, w: 80, h: 20 } },
+      ];
+      return {
+        success: true,
+        structured: {
+          snapshot_id: `snapshot-${index}`,
+          screenshot_width: 200,
+          screenshot_height: 100,
+          elements: typeof args.max_elements === 'number' ? elements.slice(0, args.max_elements) : elements,
+        },
+        ...(screen.noScreenshot
+          ? {}
+          : { screenshot: { data: Buffer.from(screen.pixels ?? 'top').toString('base64'), mimeType: 'image/png' } }),
+      };
+    }
+    if (toolName === 'scroll') this.scrolls.push(args);
+    return { success: true, output: 'ok' };
+  }
+
+  getGeneration(): string {
+    return 'cua-driver:1';
+  }
+}
+
+const permit: CanUseToolFn = async () => ({ allow: true });
+
+function context(toolCallId: string): ToolContext {
+  return {
+    runId: 'run-1',
+    sessionId: 'conversation-1',
+    workspace: process.cwd(),
+    workingDir: process.cwd(),
+    abortSignal: new AbortController().signal,
+    agentId: 'agent-a',
+    currentToolCallId: toolCallId,
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    emit() {},
+  };
+}
+
+async function act(
+  screens: Screen[],
+  mutation: Record<string, unknown> = {},
+  options: { point?: boolean; observe?: Record<string, unknown>; expect?: Record<string, unknown> } = {},
+) {
+  const registry = new RunRegistry();
+  registry.start({ runId: 'run-1', sessionId: 'conversation-1', workspace: process.cwd() });
+  const driver = new ScrollDriver(screens);
+  const handler = new CuaStatefulComputerUseHandler(
+    new CuaStateAdapter(driver),
+    new SurfaceExecutionRuntime({ runRegistry: registry }),
+  );
+  const observed = await handler.execute({
+    operation: 'observe', targetApp: 'Chromium', target: { pid: 42, windowId: 7 }, ...options.observe,
+  }, context('observe'), permit);
+  if (!observed.ok) throw new Error(observed.error);
+  const state = JSON.parse(observed.output).state as { stateId: string; screenshotId?: string };
+  const tool = await handler.execute({
+    operation: 'act',
+    targetApp: 'Chromium',
+    stateId: state.stateId,
+    mutation: {
+      kind: 'scroll',
+      direction: 'down',
+      ...(options.point ? { point: { x: 180, y: 10, screenshotId: state.screenshotId } } : { elementRef: 'e1' }),
+      ...mutation,
+    },
+    ...(options.expect ? { expect: options.expect } : {}),
+  }, context('act'), permit);
+  const result = JSON.parse(tool.ok ? tool.output : tool.error).result as ComputerUseActionResultV1;
+  return { driver, tool, result };
+}
+
+describe('computer_use scroll through the production handler', () => {
+  it('fails and says so when nothing in the window changed', async () => {
+    const { tool, result, driver } = await act([TOP]);
+
+    expect(tool).toMatchObject({ ok: false, code: 'CUA_ACTION_FAILED' });
+    expect(result).toMatchObject({
+      delivery: 'confirmed',
+      overall: 'failed',
+      error: { kind: 'verification_failed', message: expect.stringContaining('did not scroll') },
+    });
+    expect(result.error?.message).toContain('Do not repeat the same scroll');
+    expect(result.successorState?.stateId).toEqual(expect.any(String));
+    expect(driver.scrolls).toHaveLength(1);
+    // One look before, one after, then re-checks bounded to about a second.
+    expect(driver.observations.length).toBeGreaterThan(2);
+    expect(driver.observations.length).toBeLessThanOrEqual(5);
+  });
+
+  it('fails even when a condition that was already true still holds', async () => {
+    const { result } = await act([TOP], {}, { expect: { kind: 'element_exists', elementRef: 'e1' } });
+    expect(result.overall).toBe('failed');
+    expect(result.error?.message).toContain('did not scroll');
+  });
+
+  it.each([
+    ['its elements moved', { rowY: 20, pixels: 'top' }],
+    ['its pixels changed', { rowY: 60, pixels: 'moved' }],
+  ])('does not report a blank target area as unscrolled when elsewhere %s', async (_case, after) => {
+    // A point target is observed once more right before delivery.
+    const { tool, result } = await act([TOP, TOP, after], {}, { point: true });
+    expect(tool.ok).toBe(true);
+    expect(result).toMatchObject({ delivery: 'confirmed', verification: 'not_requested', overall: 'delivered_unverified' });
+    expect(result.error).toBeUndefined();
+    expect(result.note).toBeUndefined();
+  });
+
+  it('waits for a scroll that finishes after the driver returns', async () => {
+    const { result, driver } = await act([TOP, TOP, { rowY: 20, pixels: 'moved' }]);
+    expect(result.overall).toBe('delivered_unverified');
+    expect(result.error).toBeUndefined();
+    expect(driver.observations).toHaveLength(3);
+    expect(result.successorState?.elements[1]?.frame?.y).toBe(20);
+  });
+
+  it.each([
+    ['the first look after the scroll fails', [TOP, { fails: true }]],
+    ['a later look fails', [TOP, TOP, { fails: true }]],
+    ['no screenshot is available', [{ ...TOP, noScreenshot: true }]],
+  ])('says it could not check when %s', async (_case, screens) => {
+    const { tool, result } = await act(screens);
+    expect(tool.ok).toBe(true);
+    expect(result.overall).toBe('delivered_unverified');
+    expect(result.note).toContain('Could not check whether the view scrolled');
+  });
+
+  it('does not mistake a capped element list for movement', async () => {
+    const { result } = await act([TOP], {}, { observe: { maxElements: 1 } });
+    expect(result.overall).toBe('failed');
+    expect(result.error?.message).toContain('did not scroll');
+  });
+
+  it('sends bounded notches and tells the model what was applied', async () => {
+    const { result, driver } = await act([TOP, { rowY: 20, pixels: 'moved' }], { amount: 600 });
+    expect(driver.scrolls[0]?.amount).toBe(5);
+    expect(result.note).toContain('600 was read as pixels and sent as 5 wheel notches');
+  });
+
+  it.each([0, -5])('refuses amount %s before the driver is called', async (amount) => {
+    const { result, driver } = await act([TOP], { amount });
+    expect(result).toMatchObject({ delivery: 'not_attempted', overall: 'failed', error: { kind: 'invalid_request' } });
+    expect(driver.scrolls).toEqual([]);
+  });
+
+  it('leaves other actions on an unchanged window as delivered but unverified', async () => {
+    const { result, driver } = await act([TOP], { kind: 'click', direction: undefined });
+    expect(result.overall).toBe('delivered_unverified');
+    expect(driver.observations).toHaveLength(2);
+  });
+});
