@@ -626,6 +626,8 @@ export const SUBAGENT_EXECUTION_TIMEOUTS = {
 export const SUBAGENT_COMPLETION_NOTIFICATIONS = {
   /** 完成提醒内联输出最大字符数；超限落盘并只给指针。 */
   INLINE_OUTPUT_LIMIT: 4_096,
+  FILES_WRITTEN_LIMIT: 20,
+  DENIED_STEP_LIMIT: 240,
   /** 批量 idle 唤醒合并窗口，防同一 session 同时完成时多次启动父会话。 */
   IDLE_WAKE_DEBOUNCE: 50,
 } as const;
