@@ -21,6 +21,7 @@ import { getManagedBrowserProviderAdapter } from '../services/surfaceExecution/M
 import { createLogger } from '../services/infra/logger';
 import { withSettingsPermissionDefault } from '../permissions/modes';
 import type { SessionCreateOptions } from '../services/infra/sessionManager';
+import { getWorkspaceWorktreeService, WorktreeServiceError } from '../services/worktree/workspaceWorktreeService';
 
 const logger = createLogger('SessionLifecycleAppService');
 
@@ -85,18 +86,69 @@ export class SessionLifecycleAppService {
       throw new Error('External Agent Engine selection must be done after creating a manual chat session.');
     }
 
+    const projectId = config?.projectId?.trim() || undefined;
+    let effectiveWorkingDirectory = workingDirectory;
+    const effectiveExecutionMode = config?.executionMode === 'worktree' ? 'worktree' as const : 'local' as const;
+    let createdWorktreeId: string | null = null;
+
+    if (effectiveExecutionMode === 'worktree') {
+      const worktreeService = getWorkspaceWorktreeService();
+      const repos = await worktreeService.detectProjectGitRepos(projectId, workingDirectory);
+      const primaryGitRepo = repos.find((repo) => repo.isGitRepo && repo.hasCommits && repo.repoRoot);
+      if (!primaryGitRepo?.repoRoot) {
+        throw new WorktreeServiceError(
+          'WORKTREE_NOT_GIT_REPO',
+          'Cannot start an isolated copy session without an initialized git repository.',
+        );
+      }
+      const wt = await worktreeService.createWorktree({
+        projectId,
+        repoRoot: primaryGitRepo.repoRoot,
+        kind: 'session',
+        name: config?.title,
+      });
+      createdWorktreeId = wt.id;
+      effectiveWorkingDirectory = wt.worktreePath;
+    }
+
     const createOptions: SessionCreateOptions = {
       title: config?.title || 'New Session',
       modelConfig: resolveSessionDefaultModelConfig(),
-      workingDirectory,
-      projectId: config?.projectId?.trim() || undefined,
+      workingDirectory: effectiveWorkingDirectory,
+      projectId,
       engine: config?.engine ? requestedEngine : undefined,
       metadata: config?.metadata,
       memoryMode: config?.memoryMode,
+      executionMode: effectiveExecutionMode,
     };
-    const session = await sessionManager.createSession(
-      permissionModeSource === 'settings-default' ? withSettingsPermissionDefault(createOptions) : createOptions,
-    );
+    let session: Session;
+    try {
+      session = await sessionManager.createSession(
+        permissionModeSource === 'settings-default' ? withSettingsPermissionDefault(createOptions) : createOptions,
+      );
+    } catch (error) {
+      if (createdWorktreeId) {
+        await getWorkspaceWorktreeService().discardWorktree(createdWorktreeId).catch((rollbackErr) => {
+          logger.warn('Failed to rollback session worktree after session creation error', {
+            worktreeId: createdWorktreeId,
+            error: rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
+          });
+        });
+      }
+      throw error;
+    }
+
+    if (createdWorktreeId) {
+      try {
+        getWorkspaceWorktreeService().bindWorktreeSession(createdWorktreeId, session.id);
+      } catch (error) {
+        logger.warn('Failed to bind session id to worktree record', {
+          worktreeId: createdWorktreeId,
+          sessionId: session.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
 
     const expertRoleId = config?.expertRoleId?.trim();
     if (expertRoleId) {
@@ -137,8 +189,8 @@ export class SessionLifecycleAppService {
     taskManager.cleanup(session.id);
     taskManager.setCurrentSessionId(session.id);
     const orchestrator = taskManager.getOrCreateCurrentOrchestrator(session.id);
-    if (orchestrator && workingDirectory?.trim()) {
-      orchestrator.setWorkingDirectory(workingDirectory);
+    if (orchestrator && effectiveWorkingDirectory?.trim()) {
+      orchestrator.setWorkingDirectory(effectiveWorkingDirectory);
     }
 
     return session;

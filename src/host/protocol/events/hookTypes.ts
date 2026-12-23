@@ -175,6 +175,8 @@ export interface PermissionRequestContext extends HookEventContext {
  */
 export interface SessionContext extends HookEventContext {
   event: 'SessionStart' | 'SessionEnd' | 'Setup';
+  /** Multi-source WorkspaceScope when the session belongs to a project space. */
+  workspaceScope?: import('../../../shared/contract/project').WorkspaceScope;
   /** Session metadata */
   metadata?: Record<string, unknown>;
 }

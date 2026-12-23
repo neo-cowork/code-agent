@@ -1,3 +1,4 @@
+import { GROUPING_SOURCE_SESSION_ID } from '../../shared/artifactStandingRefresh';
 import type { CronJobDefinition } from '../../shared/contract/cron';
 import { siteOriginFromUrl } from '../../shared/utils/browserLoginWall';
 
@@ -6,7 +7,7 @@ interface ActiveCronJob {
 }
 
 const CONSENT_METADATA_FIELDS = ['loginPassThroughOrigin', 'writeGrantRoot'] as const;
-const HOST_MANAGED_PAUSE_FIELDS = ['loginWallPause', 'loginWallStreakReset'] as const;
+const HOST_MANAGED_FIELDS = ['loginWallPause', 'loginWallStreakReset', GROUPING_SOURCE_SESSION_ID] as const;
 
 /**
  * Guard consent and host-managed metadata fields on routine updateJob calls:
@@ -14,6 +15,7 @@ const HOST_MANAGED_PAUSE_FIELDS = ['loginWallPause', 'loginWallStreakReset'] as 
  *   in incoming metadata and can never be newly created or changed via updateJob.
  * - loginWallPause / loginWallStreakReset are owned by host pause/resume flows and
  *   survive ordinary editor round-trips without allowing callers to forge or clear them.
+ * - The grouping source is set only at creation and survives all edits.
  */
 export function sanitizeCronManagedMetadata(
   existingMetadata: Record<string, unknown> | undefined,
@@ -35,7 +37,7 @@ export function sanitizeCronManagedMetadata(
       droppedAny = true;
     }
   }
-  for (const field of HOST_MANAGED_PAUSE_FIELDS) {
+  for (const field of HOST_MANAGED_FIELDS) {
     if (existingMetadata && Object.prototype.hasOwnProperty.call(existingMetadata, field)) {
       nextMetadata[field] = existingMetadata[field];
     } else if (Object.prototype.hasOwnProperty.call(nextMetadata, field)) {

@@ -28,7 +28,7 @@ import type {
   ConversationExecutionIntent,
   WorkbenchToolScope,
 } from '../../../shared/contract/conversationEnvelope';
-import type { WorkspaceScope } from '../../../shared/contract/project';
+import type { ProjectMemoryPolicy, WorkspaceScope } from '../../../shared/contract/project';
 import type { TurnTraceRecorder } from './turnTrace';
 import type { TurnState } from './turnState';
 import type { ControlState } from './controlState';
@@ -86,6 +86,7 @@ export interface RuntimeContext {
   readonly requestedAgentId?: string;
   readonly userId?: string;
   readonly memoryMode?: SessionMemoryMode;
+  readonly projectMemoryPolicy?: ProjectMemoryPolicy;
   readonly suppressedMemoryEntryIds?: string[];
   readonly persistLongTermMemory: boolean;
   readonly includeRecentConversations: boolean;

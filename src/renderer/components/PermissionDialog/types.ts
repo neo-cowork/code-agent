@@ -61,6 +61,7 @@ export interface PermissionRequestDetails {
   server?: string;
   toolName?: string;
   connectorAccess?: { connectorId: string; connectorName: string; access: 'read' | 'write' };
+  connectorWriteTarget?: import('@shared/contract/connectorWriteTarget').ConnectorWriteTarget;
   localConnector?: { serverId: string; action?: 'read' | 'write' | 'delete' };
   purpose?: string;
   userRequest?: { text: string; truncated: boolean };

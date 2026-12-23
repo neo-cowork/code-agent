@@ -5,6 +5,7 @@
 // 不做轮询；重新挂载时用 open 返回的 snapshot 一次性补齐历史画面。
 // ============================================================================
 
+import * as path from 'path';
 import type { IpcMain } from '../platform';
 import { broadcastToRenderer } from '../platform/windowBridge';
 import { IPC_CHANNELS } from '../../shared/ipc';
@@ -36,6 +37,12 @@ function readNumber(payload: unknown, key: string): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+function readBoolean(payload: unknown, key: string): boolean | undefined {
+  if (typeof payload !== 'object' || payload === null) return undefined;
+  const value = (payload as Record<string, unknown>)[key];
+  return typeof value === 'boolean' ? value : undefined;
+}
+
 let outputBridgeAttached = false;
 
 /**
@@ -52,6 +59,13 @@ const terminalHandlers: RawDomainRouteHandlers<TerminalDomainRequest, void> = {
     // 没设工作目录时落到家目录，不是 process.cwd()——打包态由 launchd 拉起，
     // cwd 是 `/`，终端一开就停在根目录上。
     const cwd = readString(payload, 'cwd') || getHomeDir();
+    const rebindOnCwdChange = readBoolean(payload, 'rebindOnCwdChange') === true;
+    if (rebindOnCwdChange) {
+      const existing = getTerminalSnapshot(sessionId);
+      if (existing?.alive && path.resolve(existing.cwd) !== path.resolve(cwd)) {
+        await disposeTerminalSession(sessionId);
+      }
+    }
     const snapshot = openTerminalSession({
       sessionId,
       cwd,

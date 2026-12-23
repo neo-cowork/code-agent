@@ -5,6 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const requireFromRepo = createRequire(
@@ -12,6 +13,7 @@ const requireFromRepo = createRequire(
 );
 const { Server } = await import(requireFromRepo.resolve('@modelcontextprotocol/server'));
 const { serveStdio } = await import(requireFromRepo.resolve('@modelcontextprotocol/server/stdio'));
+const sharp = requireFromRepo('sharp');
 
 const defaultHomeDir = os.homedir();
 const logPath = process.env.FAKE_CUA_DRIVER_JSONL
@@ -56,12 +58,45 @@ const MUTATION_TOOLS = [
 const ALL_TOOLS = [
   'start_session',
   'end_session',
+  'list_apps',
   'list_windows',
   'get_window_state',
+  'zoom',
   ...MUTATION_TOOLS,
 ];
 
 let observation = 0;
+
+function frame(state) {
+  const width = state?.captureWidth ?? 200;
+  const height = state?.captureHeight ?? 100;
+  const scale = state?.scale ?? 1;
+  return {
+    width, height, scale,
+    bounds: { x: 20, y: 40, width: width / scale, height: height / scale, ...state?.bounds },
+  };
+}
+
+function pixels(state) {
+  const { width, height } = frame(state);
+  const data = Buffer.alloc(width * height * 3, 40);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const offset = (y * width + x) * 3;
+      const base = (x * 3 + y * 2) % 96 + 32;
+      data.fill(base, offset, offset + 3);
+      const b = state?.brightRect;
+      if (b && x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height) {
+        data.fill(250, offset, offset + 3);
+      }
+    }
+  }
+  return sharp(data, { raw: { width, height, channels: 3 } });
+}
+
+function failed(text) {
+  return { isError: true, content: [{ type: 'text', text }] };
+}
 
 const server = new Server(
   { name: 'cua-driver-fake', version: '0.14.2' },
@@ -95,9 +130,18 @@ server.setRequestHandler('tools/call', async (request) => {
     };
   }
 
+  if (toolName === 'list_apps') {
+    recordCall(toolName, args);
+    return {
+      content: [{ type: 'text', text: 'Found one running app.' }],
+      structuredContent: { apps: [{ pid: 42, name: 'Fixture', running: true }] },
+    };
+  }
+
   if (toolName === 'list_windows') {
     recordCall('list_windows', args);
     const dyn = readDynamicState();
+    if (dyn?.listFailed) return failed('Window list unavailable');
     const structured = {
       windows: dyn?.windows ?? [
         {
@@ -107,6 +151,7 @@ server.setRequestHandler('tools/call', async (request) => {
           title: dyn?.windowTitle ?? 'Weekly report',
           is_on_screen: true,
           on_current_space: true,
+          bounds: frame(dyn).bounds,
         },
       ],
     };
@@ -155,19 +200,44 @@ server.setRequestHandler('tools/call', async (request) => {
             frame: { x: 10, y: 82, w: 120, h: 16 },
           },
         ];
+    const { width, height, scale, bounds } = frame(dyn);
+    const resize = Math.min(1, 1568 / Math.max(width, height));
+    const screenshotWidth = Math.round(width * resize);
+    const screenshotHeight = Math.round(height * resize);
     const structured = {
       snapshot_id: `snapshot-${observation}`,
-      screenshot_width: 200,
-      screenshot_height: 100,
+      screenshot_width: screenshotWidth,
+      screenshot_height: screenshotHeight,
+      screenshot_scale: scale,
+      window_bounds: bounds,
       elements,
     };
-    const screenshotBase64 = Buffer.from(`screen-${observation}-${phase}`).toString('base64');
+    const content = [{ type: 'text', text: JSON.stringify(structured) }];
+    if (!dyn?.snapshotImageMissing && args.include_screenshot !== false) {
+      const png = await pixels(dyn).resize(screenshotWidth, screenshotHeight).png().toBuffer();
+      content.push({ type: 'image', data: png.toString('base64'), mimeType: 'image/png' });
+    }
+    return { content, structuredContent: structured };
+  }
+
+  if (toolName === 'zoom') {
+    recordCall(toolName, args);
+    const dyn = readDynamicState();
+    if (dyn?.zoomDelay) await delay(dyn.zoomDelay);
+    if (dyn?.zoomFailed) return failed('Capture unavailable');
+    if (dyn?.zoomImageMissing) return { content: [{ type: 'text', text: 'No image' }] };
+    const { width, height } = frame(dyn);
+    const cropAxis = (lo, hi, limit) => {
+      const pad = Math.max(1, hi - lo) * 0.20;
+      const start = Math.floor(Math.max(0, lo - pad));
+      return [start, Math.floor(Math.min(limit, hi + pad)) - start];
+    };
+    const [left, w] = cropAxis(args.x1, args.x2, width);
+    const [top, h] = cropAxis(args.y1, args.y2, height);
+    const jpeg = await pixels(dyn).extract({ left, top, width: w, height: h }).jpeg().toBuffer();
     return {
-      content: [
-        { type: 'text', text: JSON.stringify(structured) },
-        { type: 'image', data: screenshotBase64, mimeType: 'image/png' },
-      ],
-      structuredContent: structured,
+      structuredContent: { width: w, height: h, format: 'jpeg' },
+      content: [{ type: 'image', data: jpeg.toString('base64'), mimeType: 'image/jpeg' }],
     };
   }
 

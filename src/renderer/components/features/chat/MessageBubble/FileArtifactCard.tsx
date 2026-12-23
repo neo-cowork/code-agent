@@ -40,7 +40,7 @@ interface Props {
   allowPublish?: boolean;
 }
 
-const DeliverableDiffDetail: React.FC<{ change: FileChange }> = ({ change }) => {
+const DeliverableDiffDetail: React.FC<{ change: FileChange; artifactSessionId?: string }> = ({ change, artifactSessionId }) => {
   const [expanded, setExpanded] = useState(false);
   const { t } = useI18n();
   const copy = t.deliveryExperience;
@@ -56,7 +56,7 @@ const DeliverableDiffDetail: React.FC<{ change: FileChange }> = ({ change }) => 
       <button type="button" className="mr-4 text-xs text-zinc-300 hover:underline" onClick={(event) => {
         event.stopPropagation();
         setExpanded(false);
-        useAppStore.getState().openPreview(change.filePath);
+        useAppStore.getState().openPreview(change.filePath, { artifactSessionId });
       }}>{copy.product}</button>
       <button
         type="button"
@@ -186,7 +186,7 @@ export const FileArtifactCard: React.FC<Props> = ({ items, mediaContext, fileCha
                 onClick={() => {
                   const filePath = item.path || mediaAsset.path;
                   if (filePath) {
-                    openFilePreview(filePath);
+                    openFilePreview(filePath, { artifactSessionId: mediaContext?.sessionId });
                   } else {
                     setExpandedMedia(mediaAsset);
                   }
@@ -213,20 +213,21 @@ export const FileArtifactCard: React.FC<Props> = ({ items, mediaContext, fileCha
             </div>
             {(() => {
               const change = item.path ? fileChangesByPath?.get(item.path) : undefined;
-              return change ? <DeliverableDiffDetail change={change} /> : null;
+              return change ? <DeliverableDiffDetail artifactSessionId={mediaContext?.sessionId} change={change} /> : null;
             })()}
           </div>
         );
       })}
 
       <DeliverableCardList
+        artifactSessionId={mediaContext?.sessionId}
         cards={deliverableCards}
         className=""
         allowPublish={allowPublish}
         renderCardDetail={(card) => {
           const path = card.openTarget.kind === 'file-preview' ? card.openTarget.path : undefined;
           const change = path ? fileChangesByPath?.get(path) : undefined;
-          return change ? <DeliverableDiffDetail change={change} /> : null;
+          return change ? <DeliverableDiffDetail artifactSessionId={mediaContext?.sessionId} change={change} /> : null;
         }}
       />
 
