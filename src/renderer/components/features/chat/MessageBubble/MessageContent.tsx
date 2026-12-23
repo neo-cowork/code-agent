@@ -213,7 +213,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         }
       }
       if (isPreviewable(fullPath)) {
-        openPreview(fullPath);
+        openPreview(fullPath, { artifactSessionId: mediaContext?.sessionId });
         return;
       }
       if (isWebMode()) {
@@ -224,7 +224,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
     } catch (error) {
       console.error('Failed to open file:', error);
     }
-  }, [workingDirectory, openPreview]);
+  }, [workingDirectory, openPreview, mediaContext?.sessionId]);
 
   // Handle previewing HTML in-app
   const handlePreviewHtml = useCallback((filePath: string) => {
@@ -233,8 +233,8 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
     if (!filePath.startsWith('/') && !filePath.startsWith('~')) {
       fullPath = workingDirectory ? `${workingDirectory}/${filePath}` : filePath;
     }
-    openPreview(fullPath);
-  }, [openPreview, workingDirectory]);
+    openPreview(fullPath, { artifactSessionId: mediaContext?.sessionId });
+  }, [openPreview, workingDirectory, mediaContext?.sessionId]);
 
   const handleOpenHttpLink = useCallback((href: string) => openHttpLinkInRail({
     href,
@@ -545,7 +545,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
             return;
           }
           if (fileAction.action === 'open') void handleOpenFile(target);
-          else openPreview(target);
+          else openPreview(target, { artifactSessionId: mediaContext?.sessionId });
         };
         if (fileAction?.action === 'open') {
           return (
