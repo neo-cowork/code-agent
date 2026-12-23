@@ -1,4 +1,5 @@
 import { MAILBOX_SEND_UNCONFIRMED_CODE } from '../../../shared/constants';
+import { peekEnvBlockedNote } from './envBlockedNotes';
 import type { HookManager } from '../../hooks/hookManager';
 import { trimIdentifierArgs } from '../../tools/trimIdentifierArgs';
 import { getSearchToReadPreflightBlock } from './toolPreflightGuards';
@@ -298,7 +299,8 @@ export async function handleToolResultBookkeeping({
   const canonicalName = canonicalToolName(toolCall.name);
   if (canonicalName === 'mail_send' && toolResult.metadata?.mailboxWaitRequested === true) {
     const { registerApprovedMailboxWait } = await import('../../services/mailboxWaitReply/registerWait');
-    await registerApprovedMailboxWait({
+    // A stop can land after the engine's own check. A run parked on the environment is also marked cancelled, but it resumes.
+    if (!ctx.control.isCancelled || peekEnvBlockedNote(ctx.runId)) await registerApprovedMailboxWait({
       sessionId: ctx.sessionId,
       runId: ctx.runId,
       turnId: ctx.turn.currentTurnId,
