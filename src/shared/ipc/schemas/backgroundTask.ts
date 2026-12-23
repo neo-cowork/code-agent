@@ -1,3 +1,4 @@
+import type { ItemReceipt, SessionItem } from '../../contract/sessionItem';
 import { z } from 'zod';
 import type {
   Task,
@@ -199,7 +200,23 @@ const DismissTerminalTasksRequestSchema = z.object({
   requestId: z.string().optional(),
 });
 
+const ItemScope = z.object({ sessionId: z.string().min(1) });
+const ItemDecisionPayload = ItemScope.extend({
+  itemId: z.string().min(1), expectedVersion: z.number().int().positive(), confirm: z.boolean().optional(),
+}).strict();
+const ListItemsRequest = z.object({ action: z.literal('listItems'), payload: ItemScope.strict() });
+const DoneItemRequest = z.object({ action: z.literal('markItemDone'), payload: ItemDecisionPayload });
+const CancelItemRequest = z.object({ action: z.literal('cancelItem'), payload: ItemDecisionPayload });
+const ItemListResponse = IPCResponseSchema(z.array(z.custom<SessionItem>(value =>
+  typeof value === 'object' && value !== null && 'versions' in value && Array.isArray(value.versions))));
+const ItemDecisionResponse = IPCResponseSchema(z.object({
+  code: z.enum(['ok', 'item_changed', 'not_found', 'item_has_open_work']), work: z.array(z.string()).optional(),
+}) satisfies z.ZodType<ItemReceipt>);
+
 const BackgroundTaskRequestSchema = z.discriminatedUnion('action', [
+  ListItemsRequest,
+  DoneItemRequest,
+  CancelItemRequest,
   DismissTerminalTasksRequestSchema,
   ListTasksRequestSchema,
   GetTaskRequestSchema,
@@ -222,6 +239,8 @@ const MarkNotificationDeliveredResponseSchema = IPCResponseSchema(TaskNotificati
 const DismissTerminalTasksResponseSchema = IPCResponseSchema(z.array(z.string()));
 
 const BackgroundTaskResponseSchema = z.union([
+  ItemListResponse,
+  ItemDecisionResponse,
   DismissTerminalTasksResponseSchema,
   ListTasksResponseSchema,
   GetTaskResponseSchema,
@@ -235,6 +254,12 @@ export const BackgroundTaskSchemas = {
     channel: IPC_DOMAINS.BACKGROUND_TASKS,
     payload: BackgroundTaskRequestSchema,
     response: BackgroundTaskResponseSchema,
+  }),
+  LIST_ITEMS: channelSchema({
+    channel: IPC_DOMAINS.BACKGROUND_TASKS, payload: ListItemsRequest, response: ItemListResponse,
+  }),
+  DECIDE_ITEM: channelSchema({
+    channel: IPC_DOMAINS.BACKGROUND_TASKS, payload: z.union([DoneItemRequest, CancelItemRequest]), response: ItemDecisionResponse,
   }),
   LIST_TASKS: channelSchema({
     channel: IPC_DOMAINS.BACKGROUND_TASKS,
