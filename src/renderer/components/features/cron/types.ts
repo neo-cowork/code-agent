@@ -27,6 +27,7 @@ import { CRON_AGENT_TYPES, CRON_EVENT_TRIGGER } from '@shared/constants';
 import { formatCronExpressionLabel, humanizeEverySchedule, type CronHumanLang } from '@shared/cronHumanize';
 import { redactCommandKeywordSecrets, redactCredentialText } from '@shared/security/secretPatterns';
 import { cronEditorChromeZh } from '../../../i18n/cronEditorChrome';
+import { presentMorningTriageReadOnly } from '../../../i18n/morningTriageReadOnly';
 import { formatDateTime } from '../../../utils/formatDateTime';
 import { mailboxDisplayName } from '../../../utils/mailboxDisplayName';
 import { readWakeSkipFromResult } from '@shared/cronRunLedger';
@@ -262,7 +263,7 @@ export function buildDraftFromJob(job: CronJobDefinition): CronJobDraft {
       const action = job.action as AgentAction;
       draft.actionType = 'agent';
       draft.agentType = action.agentType;
-      draft.agentPrompt = action.prompt;
+      draft.agentPrompt = presentMorningTriageReadOnly(action.prompt);
       draft.agentContextText = stringifyJson(action.context);
       draft.agentRoleId = action.roleId ?? '';
       draft.agentLibraryProjectId = action.libraryProjectId ?? '';
@@ -696,10 +697,10 @@ export function formatActionSummary(job: CronJobDefinition, lang: CronHumanLang)
   }
 }
 
-/** Renderer-only masking for user-visible automation text; stored actions stay byte-identical. */
+/** Renderer-only cleanup for user-visible automation text; stored actions stay byte-identical. */
 export function redactCronDisplayText(value: string): string {
   return redactCommandKeywordSecrets(
-    redactCredentialText(value, { redacted: '***REDACTED***' }),
+    redactCredentialText(presentMorningTriageReadOnly(value), { redacted: '***REDACTED***' }),
     { redacted: '***REDACTED***' },
   );
 }
