@@ -647,6 +647,16 @@ describe('SessionMemberBar（折叠 chip）', () => {
     expect(chip.textContent).toBe('3 个代理 · 1 个失败 · 1 个已取消 · 1 个完成›');
   });
 
+  it('uses the panel label in mixed counts and keeps the failed name and step limit in the tooltip', async () => {
+    const chip = await renderTasks(background('report', 'completed'), {
+      ...background('整理科技新闻周报', 'failed'), kind: 'session_command_task',
+      failure: { reason: 'step-cap-reached', message: 'Reached the step limit.', outcome: { status: 'partial' } },
+    });
+    expect(chip.textContent).toBe('2 个代理 · 1 个失败 · 1 个完成›');
+    expect(chip.title).toContain('整理科技新闻周报');
+    expect(chip.title).toContain('这次任务做到步数上限，已停下');
+  });
+
   it('keeps the incomplete deletion reason after mixed counts', async () => {
     const chip = await renderTasks(background('report', 'completed'), {
       ...background('archive', 'failed'), failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE, message: 'incomplete' },
