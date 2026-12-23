@@ -5,6 +5,7 @@
 // ============================================================================
 
 import path from 'node:path';
+import { isMailDraftDispatch } from '../../outboundGuard';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { MailQueueTimeout } from '../../../connectors/native/mailWriteBudget';
 import { getHostConnectorCopy } from '../../../../shared/i18n/hostConnectorCopy';
@@ -174,6 +175,11 @@ async function executeMailSend(
   }
   if (!Array.isArray(args.to) || args.to.length === 0) {
     return { ok: false, error: 'to must be a non-empty array of strings', code: 'INVALID_ARGS' };
+  }
+
+  // A detached draft has no original turn to persist the wait or handle uncertain delivery.
+  if (args.waitForReply === true && isMailDraftDispatch()) {
+    return { ok: false, code: 'ORIGINAL_TASK_REQUIRED', error: mailboxWaitReplyCopy[getHostUiLocale()].originalTaskRequired };
   }
 
   const permit = await canUseTool(schema.name, args);

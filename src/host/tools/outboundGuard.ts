@@ -21,8 +21,12 @@ export function withPrivateMailDraftDiagnostics<T>(dispatch: () => T): T {
   return draftDispatch.run(true, dispatch);
 }
 
+export function isMailDraftDispatch(): boolean {
+  return draftDispatch.getStore() === true;
+}
+
 export function shouldLogMailFailureDetail(): boolean {
-  return draftDispatch.getStore() !== true;
+  return !isMailDraftDispatch();
 }
 
 /** 掩码命中时追加进审批 reason 的注明行（任务书逐字口径）。 */
