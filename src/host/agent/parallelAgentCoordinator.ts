@@ -452,6 +452,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
 
       const completionFacts = new SubagentCompletionFacts(
         recovered.worktreePath ?? executionContext.worktreePath ?? executionContext.cwd,
+        !!(recovered.worktreePath ?? executionContext.worktreePath),
       );
       const executionPromise = executor.execute({
         prompt: resolvedPrompt,

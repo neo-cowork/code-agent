@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -118,6 +118,7 @@ it.each([
     if (write) {
       if (isolated) {
         expect(payload.summary).toContain('Worktree: discarded after cancellation');
+        expect(payload.files_written_scope).toContain('no longer available');
         await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
       } else {
         expect(await readFile(file, 'utf8')).toBe('written');
@@ -135,7 +136,9 @@ it('filters deleted paths, deduplicates aliases and counts surviving files befor
   const { SubagentCompletionFacts } = await import('../../../src/host/agent/subagentCompletionFacts');
   const { formatManagedAgentNotification } = await import('../../../src/host/agent/spawnGuardNotification');
   const cwd = await mkdtemp(path.join(root, 'managed-'));
-  const facts = new SubagentCompletionFacts(cwd);
+  const alias = path.join(root, 'logical-root');
+  await symlink(cwd, alias, 'junction');
+  const facts = new SubagentCompletionFacts(alias, true);
   const files = Array.from({ length: limits.FILES_WRITTEN_LIMIT + 1 }, (_, i) => String(i));
   await Promise.all([...files, 'deleted'].map(file => writeFile(path.join(cwd, file), 'data')));
   await rm(path.join(cwd, 'deleted'));
@@ -147,6 +150,7 @@ it('filters deleted paths, deduplicates aliases and counts surviving files befor
   const payload = JSON.parse(content.split('<subagent_notification>')[1].split('<completion_ack_instruction>')[0]);
   expect(payload.files_written).toEqual(files.slice(0, limits.FILES_WRITTEN_LIMIT));
   expect(payload.files_written_total).toBe(files.length);
+  expect(payload.files_written_scope).toContain('isolated worktree');
   expect(filesChanged[0]).toBe('deleted');
 });
 

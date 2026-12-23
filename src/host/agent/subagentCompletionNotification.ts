@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { SubagentCompletionFacts } from './subagentCompletionFacts';
@@ -135,15 +136,26 @@ export function buildSubagentCompletionRecord(input: BuildSubagentCompletionReco
     ? Math.max(0, input.finishedAt - input.startedAt)
     : undefined;
   const facts = input.completionFacts;
-  const files = facts?.settle(input.filesChanged).map(file => {
-    const relative = path.relative(facts.cwd, file);
-    if (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) return relative;
-    const home = homedir();
-    return file.startsWith(home + path.sep) ? '~' + file.slice(home.length) : file;
-  }) ?? [];
+  let hasRelativeFiles = false;
+  const files: string[] = [];
+  if (facts) for (const [physical, file] of facts.settle(input.filesChanged)) {
+    const relative = path.relative(facts.displayRoot, physical);
+    if (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
+      hasRelativeFiles = true;
+      files.push(relative);
+    } else {
+      const home = homedir();
+      files.push(file.startsWith(home + path.sep) ? '~' + file.slice(home.length) : file);
+    }
+  }
   const limit = SUBAGENT_COMPLETION_NOTIFICATIONS.FILES_WRITTEN_LIMIT;
   const payload = {
     files_written: files.length ? files.slice(0, limit) : undefined,
+    files_written_scope: facts?.isolated && hasRelativeFiles
+      ? existsSync(facts.cwd)
+        ? 'Relative paths were written only in an isolated worktree. Report them as temporary writes, not available in the parent folder.'
+        : 'The isolated worktree was removed. Explicitly say the relative files were written there and then removed. They are no longer available.'
+      : undefined,
     files_written_total: files.length > limit ? files.length : undefined,
     denied_step: facts?.deniedStep,
     agent_id: input.agentId,

@@ -336,7 +336,7 @@ export async function executeSingleSpawnAgent(
 
       const childEvents = forkSubagentEventPort(context.events, !waitForCompletion);
       snapshotRelay = createBackgroundSnapshotRelay(context.onContextSnapshot, abortController.signal);
-      completionFacts = new SubagentCompletionFacts(cwd);
+      completionFacts = new SubagentCompletionFacts(cwd, !!worktreeInfo);
       const executorContext: SubagentExecutionContext = {
         ...context, cwd, completionFacts,
         events: childEvents,
