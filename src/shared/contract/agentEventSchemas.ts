@@ -105,6 +105,7 @@ const toolCallSchema: z.ZodType<ToolCall> = typed<ToolCall>(z.object({
     'feishuMinutesSearch',
     'feishuMinutesRead',
     'meetingRecords',
+    'listScheduledTasks',
     'viewSettings',
     'changeSetting',
   ]).optional(),
@@ -186,6 +187,11 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
   type: z.enum(['file_read', 'file_write', 'file_edit', 'file_delete', 'command', 'dangerous_command', 'network', 'mcp', 'directory_access']),
   tool: z.string(),
   details: z.object({
+    demoSend: z.object({
+      host: z.string(), step: z.string(), preview: z.string(),
+      attachments: z.array(z.object({ name: z.string(), size: z.number(), rows: z.number().optional() })),
+      prior: z.enum(['sent', 'unknown']).optional(),
+    }).optional(),
     calendarApprovalSnapshotFields: z.array(z.string()).optional(),
     calendarBatchReadScopes: z.array(z.object({
       action: z.enum(['get_status', 'list_calendars', 'list_events']),
@@ -197,6 +203,7 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     path: z.string().optional(),
     filePath: z.string().optional(),
     command: z.string().optional(),
+    description: z.string().optional(),
     url: z.string().optional(),
     changes: z.string().optional(),
     oldContent: z.string().optional(),
@@ -390,6 +397,11 @@ const modelToolStrategyDiagnosticsSchema = typed<ModelToolStrategyDiagnostics>(z
   mcpServerIds: stringArraySchema.optional(),
   programmaticToolCalling: z.enum(['available', 'unavailable']),
   programmaticToolCount: z.number(),
+  programmaticEvidence: z.object({
+    workflowExperiment: z.boolean(),
+    selected: z.boolean().optional(),
+    succeeded: z.boolean().optional(),
+  }).optional(),
   tokenSavings: unknownRecordSchema.optional(),
 }));
 

@@ -26,6 +26,8 @@ export interface Tool extends ToolDefinition {
 }
 
 export interface ToolContext {
+  /** Language detected from the foreground request, independent of the UI locale. */
+  requestLanguage?: 'zh' | 'en';
   /** Native Run identity only; Agent Team identity lives in swarmRunScope. */
   runId?: string;
   /** Native parent used for child-agent settlement, distinct from a surface owner. */
@@ -93,10 +95,7 @@ export interface ToolContext {
    * execute()，审批/guards/收缩档全在。详见 protocol ToolContext.executeTool。
    * 只在最外层工具调用上签发，缺省 = 通道关闭。
    */
-  executeTool?: (
-    toolName: string,
-    params: Record<string, unknown>,
-  ) => Promise<ToolExecutionResult>;
+  executeTool?: import('../protocol/tools').ToolContext['executeTool'];
   emit?: (event: string, data: unknown) => void;
   emitEvent?: (event: string, data: unknown) => void; // Alias for emit
   planningService?: unknown; // PlanningService instance for persistent planning

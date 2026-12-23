@@ -5,7 +5,7 @@ import {
   type ArtifactPreviewHealthDiagnostics,
   type ArtifactPreviewHealthProbeRunOptions,
 } from '../../../agent/runtime/browser/artifactPreviewHealthProbe';
-import type { BrowserService } from '../browserService';
+import { runJevSessionCommand, type JevResults, type JevSessionCommand, type JevSessionHost } from './jevSessionCommands';
 import type { BrowserTab, ManagedBrowserLaunchOptions } from './types';
 import type { PlaywrightCookieSeed } from './browserProfileImportService';
 import { readChallengeSignals, type ChallengeSignals } from './challengeSignalReader';
@@ -45,9 +45,10 @@ export type BrowserSessionCommand =
   | { op: 'applyCookies'; cookies: PlaywrightCookieSeed[] }
   | { op: 'clearCookies' }
   | { op: 'liveTabUrl'; tabId?: string }
+  | JevSessionCommand
   | PreviewRequest;
 
-interface Results {
+interface Results extends JevResults {
   smartAction: SmartResult;
   readChallengeSignals: ChallengeSignals | null;
   applyCookies: ManagedBrowserAccountStateSummary;
@@ -59,8 +60,7 @@ interface Results {
 export type SessionResult<C extends BrowserSessionCommand> = Results[C['op']];
 export type ResourceResolver = (requestUrl: string) => string | null;
 
-interface SessionHost {
-  browser: BrowserService;
+interface SessionHost extends JevSessionHost {
   tabs: ReadonlyMap<string, BrowserTab>;
   context(): BrowserContext | null;
   ensureBrowser(options: ManagedBrowserLaunchOptions): Promise<void>;
@@ -75,6 +75,13 @@ export async function runSessionCommand(
 ): Promise<SessionResult<BrowserSessionCommand>> {
   const { browser } = host;
   switch (command.op) {
+    case 'jevCapture':
+    case 'jevClick':
+    case 'jevType':
+    case 'jevPressEnter':
+    case 'jevWaitForLoad':
+    case 'jevFormValues':
+      return runJevSessionCommand(host, command);
     case 'smartAction':
       return runSmartAction(host, command.action, command.tabId);
     case 'liveTabUrl':

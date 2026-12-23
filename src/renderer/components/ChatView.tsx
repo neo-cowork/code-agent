@@ -31,6 +31,7 @@ import { PreMountEntryWheel, usePreMountEntryWheel } from './features/chat/preMo
 import { TurnBasedTraceView } from './features/chat/TurnBasedTraceView';
 import { AssistantFeedbackIndicator } from './features/chat/AssistantFeedbackIndicator';
 import { NewSessionWelcome } from './features/chat/NewSessionWelcome';
+import { OfflineHistoryNotice } from './features/chat/OfflineHistoryNotice';
 import { EmptySessionArea } from './features/chat/SessionSwitchSkeleton';
 import { MemberConversationView } from './features/expert/MemberConversationView';
 import { useMemberViewStore } from '../stores/memberViewStore';
@@ -522,6 +523,7 @@ export const ChatView: React.FC = () => {
   const forkSourceHint = React.useMemo(
     () => (
       <>
+        <OfflineHistoryNotice />
         <CronRunSessionIntro sessionId={currentSessionId} />
         <ForkSourceHint sessionId={currentSessionId} />
       </>
@@ -621,7 +623,7 @@ export const ChatView: React.FC = () => {
     onDropStart: clearGlobalDragState,
     onAttachments: (attachments) => chatInputRef.current?.addAttachments(attachments),
   });
-  const checkModelForSend = useCallback((sessionId: string | null) => ensureModelConfiguredForSend(t, language, sessionId), [t, language]);
+  const checkModelForSend = useCallback((sessionId: string | null, envelope?: ConversationEnvelope) => ensureModelConfiguredForSend(t, language, sessionId, envelope), [t, language]);
   useOfflineOutboxReplay({ currentSessionId, effectiveIsProcessing });
   const handleSendEnvelope = useCallback(async (envelope: ConversationEnvelope): Promise<boolean> => {
     const clientMessageId = envelope.clientMessageId ?? generateMessageId();
@@ -670,7 +672,7 @@ export const ChatView: React.FC = () => {
           return true;
         };
         const sendConfiguredMessage = async () => {
-          const modelState = await checkModelForSend(feedbackSessionId);
+          const modelState = await checkModelForSend(feedbackSessionId, isBlankOrNewSession ? undefined : envelope);
           if (modelState === 'unconfigured') return false;
           if (modelState === 'offline') {
             if (isBlankOrNewSession) {
@@ -780,7 +782,7 @@ export const ChatView: React.FC = () => {
     useAppStore.getState().setPendingProjectGoalChatSeed(null);
     const start = buildProjectGoalChatStart(seed, buildEnvelope(seed.content));
     useAppStore.getState().startGoalRun(currentSessionId, start.runInit);
-    useSessionStore.getState().setTodos(buildGoalSeedTodos(start.goalText));
+    useSessionStore.getState().setTodos(buildGoalSeedTodos(start.goalText, language));
     useSessionStore.getState().addMessage(buildGoalNoticeMessage({
       kind: 'start',
       goal: start.goalText,
@@ -792,7 +794,7 @@ export const ChatView: React.FC = () => {
     }).catch(() => {
       useAppStore.getState().clearGoalRun(currentSessionId);
     });
-  }, [pendingProjectGoalChatSeed, currentSessionId, effectiveIsProcessing, buildEnvelope, handleSendEnvelopeWithCronFollowUp]);
+  }, [pendingProjectGoalChatSeed, language, currentSessionId, effectiveIsProcessing, buildEnvelope, handleSendEnvelopeWithCronFollowUp]);
 
   // 项目协作空间底部输入框：composer 已建好新会话、乐观上屏首条用户消息（落地即在
   // 时间线上）并落 seed（完整 envelope，clientMessageId 与乐观消息同 id）。

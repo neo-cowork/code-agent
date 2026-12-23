@@ -328,7 +328,7 @@ export function notifyCronAgentExecution(
   const allowSessionlessFailure = sessionlessKind === 'cloud_unavailable'
     || sessionlessKind === 'runtime_starting'
     || (options?.manual === true && execution.status === 'failed');
-  if (definition.action.type !== 'agent' || (!execution.sessionId && !allowSessionlessFailure)) return;
+  if ((definition.action.type !== 'agent' && definition.action.type !== 'demonstration') || (!execution.sessionId && !allowSessionlessFailure)) return;
   // cancelled = 等容量被中断，不是失败，不发失败告警
   // Transport succeeded for an incomplete run. Keep quiet-round and budget rules.
   const succeeded = hasCronRunResult(execution.status);
@@ -355,7 +355,8 @@ export function notifyCronAgentExecution(
     const digest = (execution.result as { digest?: unknown } | undefined)?.digest;
     // 模型写的原因（未完成时先摘要原因、再打扰原因）进系统通知前，过与被拒步骤摘要同一套脱敏。
     const digestReason = incomplete ? readCronDigestReason(digest) : undefined;
-    const sentence = digestReason === undefined ? undefined : firstCronReasonSentence(digestReason);
+    const sentence = definition.action.type === 'demonstration' || digestReason === undefined
+      ? digestReason : firstCronReasonSentence(digestReason);
     const modelReason = sentence === undefined
       ? readCronAlertReason(execution.result)
       : sentence || CRON_RUN_INCOMPLETE_SUMMARY[locale];

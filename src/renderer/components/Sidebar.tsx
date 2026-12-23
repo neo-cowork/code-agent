@@ -20,6 +20,7 @@ import {
   PanelLeftClose,
   Download,
 } from 'lucide-react';
+import { LOCAL_WEB_TEST_USER_ID } from '@shared/constants';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { getCurrentKeybindingPlatform } from '@shared/keybindings/defaults';
 import { toast } from '../hooks/useToast';
@@ -30,7 +31,6 @@ import { useSidebarAttention } from './features/sidebar/useSidebarAttention';
 import { useClearCurrentUnreadOnReturn } from './features/sidebar/useClearCurrentUnreadOnReturn';
 import { SessionContextMenu, type ContextMenuItem } from './features/sidebar/SessionContextMenu';
 import { SidebarSessionList } from './features/sidebar/SidebarSessionList';
-import { SidebarRoster } from './features/sidebar/SidebarRoster';
 import { SidebarCapabilityZone } from './features/sidebar/SidebarCapabilityZone';
 import type { SidebarSessionItemSharedProps } from './features/sidebar/SidebarSessionItem';
 import type { SessionAutomationSessionSummary } from '@shared/contract';
@@ -83,7 +83,7 @@ export function isAccountMenuEventOutside(
   if (!accountMenuElement || !target) return false;
   return !accountMenuElement.contains(target as Node);
 }
-export const Sidebar: React.FC = () => {
+export const Sidebar: React.FC<{ newChatRef?: React.Ref<() => Promise<void>> }> = ({ newChatRef }) => {
   const { t } = useI18n();
   // 原生标题栏撤掉后 macOS 红绿灯浮在侧栏头行左端，得给它留死区（Windows/Linux 无此约束）。
   // 红绿灯只存在于「Tauri 壳 + macOS + 非全屏」：全屏时系统把它藏起来，浏览器里根本没有——
@@ -434,6 +434,7 @@ export const Sidebar: React.FC = () => {
     setProjectMetaById,
     t,
   });
+  React.useImperativeHandle(newChatRef, () => handleNewChat, [handleNewChat]);
 
   const showToast = toast.show;
 
@@ -761,7 +762,6 @@ export const Sidebar: React.FC = () => {
 
       {/* 能力区：自动化 / 专家 / 资料库（三件套，逐批点亮） */}
       <SidebarCapabilityZone />
-      <SidebarRoster onNewChat={handleNewChat} />
 
       {/* Session List - Project Grouped（整块已抽成 SidebarSessionList：Sidebar 逼近 god-file 门。
           滚动条/右轨对齐的完整推导随之迁走，见该文件头注释。） */}
@@ -871,7 +871,7 @@ export const Sidebar: React.FC = () => {
                 <User className="w-4 h-4 shrink-0 text-zinc-500" />
               )}
               <span className="flex-1 text-left text-sm font-medium text-zinc-400 truncate">
-                {user.nickname || user.email?.split('@')[0]}
+                {user.id === LOCAL_WEB_TEST_USER_ID ? sb.testAccount : user.nickname || user.email?.split('@')[0]}
               </span>
               {isVerifiedAdmin ? (
                 <span className="shrink-0 rounded border border-badge-warning/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-badge-warning">

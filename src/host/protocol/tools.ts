@@ -100,6 +100,17 @@ export interface ToolDescriptionContext extends SharedToolDescriptionContext {
   readonly model?: string;
 }
 
+/** Host-only planning declaration. Ordinary schemas grant no programmatic access. */
+export interface ProgrammaticDeclaration extends ToolSchema {
+  readonly children: readonly {
+    readonly schema: ToolSchema;
+    readonly version: number;
+    readonly scope: 'workspace';
+    readonly effect: 'read';
+    readonly signature: string;
+  }[];
+}
+
 export interface ToolSchema {
   readonly name: string;
   readonly description: string;

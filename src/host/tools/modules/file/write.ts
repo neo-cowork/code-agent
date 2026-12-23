@@ -18,6 +18,7 @@ import { spreadsheetWriteFailure } from '../../excel/spreadsheetGuard';
 // - 注意：file checkpoint 由 toolExecutor 上游统一处理，工具内部不调 checkpoint
 // ============================================================================
 
+import { fileSaveReceipt } from '../lightMemory/saveReceipt';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { resolveWrittenFileArtifactRole } from '../../../../shared/contract/artifactRoleRegistry';
@@ -581,7 +582,7 @@ class WriteHandler implements ToolHandler<Record<string, unknown>, string> {
       ctx.logger.info('Write done', { filePath: resolvedPath, bytes: content.length, existed });
       return {
         ok: true,
-        output,
+        output: fileSaveReceipt(output, resolvedPath, ctx.logger),
         meta: {
           artifact: newStats.isFile()
             ? await createFileArtifact(resolvedPath, schema.name, ctx, {

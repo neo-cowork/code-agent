@@ -342,7 +342,7 @@ export async function recordCronAutomationExecution(
     // 成功且有结果会话的 agent 运行进入「待过目」：一次性任务状态落 pending_review；
     // recurring 记录保持 active，用 config.pendingReview 标记最近一次待审运行。
     const reviewable = !skipped && hasResult
-      && definition.action.type === 'agent' && Boolean(execution.sessionId);
+      && (definition.action.type === 'agent' || definition.action.type === 'demonstration') && Boolean(execution.sessionId);
     // 紧急档位透传（N-CRON-INBOX-URGENCY-TIER）：agent 结果由 cronService 带上 urgency/
     // urgencyRaw；非 agent 结果与老记录没有这两个字段，收件箱按 fyi 呈现。
     const resultRecord = isRecord(execution.result) ? execution.result : undefined;

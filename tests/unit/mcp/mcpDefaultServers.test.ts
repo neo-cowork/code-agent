@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MCPServerCloudConfig } from '../../../src/host/services/cloud/cloudConfigService';
-import type { MCPClient, MCPServerConfig, MCPServerState } from '../../../src/host/mcp/mcpClient';
+import { MCPClient, type MCPServerConfig, type MCPServerState } from '../../../src/host/mcp/mcpClient';
 import {
   convertCloudConfigToInternal,
   initMCPClient,
@@ -200,6 +200,25 @@ describe('mcpDefaultServers', () => {
       }),
     ]);
     expect(client.connectAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps showing an open connection as connected when setup runs again, and a closed one as disconnected', async () => {
+    const [open, closed] = [localServer({ name: 'open' }), localServer({ name: 'closed' })];
+    testState.loadMcpConfigFiles.mockImplementation(async () => [{ ...open }, { ...closed }]);
+    const client = new MCPClient();
+    vi.spyOn(client, 'registerInProcessServer').mockResolvedValue();
+    vi.spyOn(client, 'connectAll').mockResolvedValue();
+    await initMCPClient(() => client);
+    // Both were connected once; only `open` still has a live connection.
+    for (const name of ['open', 'closed']) {
+      Object.assign(client.getServerState(name)!, { status: 'connected', toolCount: 242, resourceCount: 1 });
+    }
+    vi.spyOn(client, 'isConnected').mockImplementation((name) => name === 'open');
+
+    await initMCPClient(() => client);
+
+    expect(client.getServerState('open')).toMatchObject({ status: 'connected', toolCount: 242, resourceCount: 1 });
+    expect(client.getServerState('closed')).toMatchObject({ status: 'disconnected', toolCount: 0 });
   });
 
   it('removes only existing cloud MCP servers during blocked refresh and leaves local MCP config untouched', async () => {

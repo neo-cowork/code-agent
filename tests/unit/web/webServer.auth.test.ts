@@ -10,7 +10,42 @@ import {
   startWebCapabilityBootstrap,
 } from '../../../src/web/webCapabilityBootstrap';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../../src/host/services/infra/logger', () => ({ createLogger: () => ({ warn }) }));
+
 describe('webServer local auth status', () => {
+  function devStatus(handler?: () => unknown) {
+    const handlers = new Map();
+    if (handler) handlers.set(IPC_DOMAINS.AUTH, handler);
+    installLocalWebAuthStatusHandler(handlers, { CODE_AGENT_ENABLE_DEV_API: 'true' } as NodeJS.ProcessEnv);
+    return handlers.get(IPC_DOMAINS.AUTH)(null, { action: 'getStatus' });
+  }
+
+  it('preserves the original signed-in dev API response including non-admin status', async () => {
+    const response = {
+      success: true,
+      data: { isAuthenticated: true, user: { id: 'signed-in', isAdmin: false }, sessionTrustState: 'cached' },
+    };
+    expect(await devStatus(async () => response)).toBe(response);
+  });
+
+  it.each([
+    ['signed out', () => ({ success: true, data: { isAuthenticated: false, user: null } })],
+    ['no user', () => ({ success: true, data: { isAuthenticated: true, user: null } })],
+    ['missing handler', undefined],
+  ] as const)('uses the stand-in for %s in dev API mode', async (_, handler) => {
+    expect(await devStatus(handler)).toEqual({ success: true, data: getLocalWebAuthStatus() });
+  });
+
+  it.each([
+    ['unsuccessful', () => ({ success: false, error: 'private detail' })],
+    ['threw', async () => { throw new Error('private detail'); }],
+  ] as const)('uses the stand-in and logs only the reason when getStatus %s', async (reason, handler) => {
+    warn.mockClear();
+    expect(await devStatus(handler)).toEqual({ success: true, data: getLocalWebAuthStatus() });
+    expect(warn.mock.calls).toEqual([[`getStatus ${reason}, using local web test account`]]);
+  });
+
   it('is enabled only for explicit E2E or dev API modes', () => {
     expect(shouldUseLocalWebAuthStatus({} as NodeJS.ProcessEnv)).toBe(false);
     expect(shouldUseLocalWebAuthStatus({ NODE_ENV: 'development' } as NodeJS.ProcessEnv)).toBe(false);

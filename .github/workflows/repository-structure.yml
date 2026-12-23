@@ -30,6 +30,8 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 24
+          # Avoid reserving the shared lockfile key with an empty npm cache.
+          package-manager-cache: false
 
       - name: Check repository structure
         run: node scripts/ci/check-repository-structure.mjs

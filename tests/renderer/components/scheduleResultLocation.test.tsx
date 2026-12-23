@@ -39,6 +39,11 @@ describe('scheduled result location i18n drift', () => {
   it('en matches the live Automations title and Run history tab', () => {
     expect(en.scheduleConfirm.reviewInbox).toBe(`${en.cronCenter.title} → ${en.cronCenter.tabRuns}`);
   });
+  it.each(['zh', 'en'] as const)('urgency hint points to the confirmation result path (%s)', (language) => {
+    const { cronCenter, scheduleConfirm } = language === 'zh' ? zh : en;
+    expect(cronCenter.urgencyCriteriaHint).toContain(scheduleConfirm.reviewInbox);
+    expect(cronCenter.urgencyCriteriaHint).not.toMatch(/待过目|review list/i);
+  });
   it('en result channel copy names the live Run history tab', () => {
     const { resultPushNone, resultPushNoneDefault, resultPushNoAccounts, tabRuns } = en.cronCenter;
     const mismatches = [resultPushNone, resultPushNoneDefault, resultPushNoAccounts]

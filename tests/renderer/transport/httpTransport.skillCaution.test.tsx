@@ -12,7 +12,7 @@
 
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { SKILL_CHANNELS } from '../../../src/shared/ipc/channels';
 
@@ -132,6 +132,13 @@ describe('httpTransport keeps the skill caution confirmation envelope intact', (
     vi.restoreAllMocks();
     globalThis.fetch = originalFetch;
     window.codeAgentAPI = undefined;
+  });
+
+  it('preserves the trial refusal for the draft card', async () => {
+    const refusal = { success: false, error: 'DEMO_TRIAL_REQUIRED' };
+    globalThis.fetch = vi.fn(async () => jsonResponse(refusal)) as unknown as typeof fetch;
+    const api = createHttpCodeAgentAPI(new URL(LOCAL_ZIP_URL).origin);
+    expect(await api.invoke(SKILL_CHANNELS.DRAFT_CONFIRM, 'sample')).toEqual(refusal);
   });
 
   it('a confirmation-required answer (200 + success:false + code) survives the transport', async () => {

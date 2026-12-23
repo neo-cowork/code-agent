@@ -31,6 +31,7 @@ export const EXTERNAL_SIDE_EFFECT_TRACE_REASON =
 const EXTERNAL_SIDE_EFFECT_TOOLS = new Set<string>([
   'mail_send',
   'reply_to_event',
+  'browser_action.demo_send',
 ]);
 
 /**

@@ -47,10 +47,12 @@ describe('terminalRecoveredWaitingRunOnce abandonParked', () => {
 
   it('leaves background-lane approvals of the same session pending (their in-memory waiter is alive)', async () => {
     insert('fg', 's1');
+    insert('button', 's1', { outsideAgentTurn: true });
     insert('bg', 's1', { backgroundLane: true });
     await terminalRecoveredWaitingRunOnce(registry(), new Map(), { sessionId: 's1' }, 10, { abandonParked: true });
     expect(status('fg').status).toBe('rejected');
     expect(status('bg').status).toBe('pending');
+    expect(status('button').status).toBe('pending');
   });
 
   it('does not touch approvals on a plain Stop (no abandonParked)', async () => {

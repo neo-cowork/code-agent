@@ -10,6 +10,7 @@ import { probeDemoTarget } from './demoTarget';
 const logger = createLogger('DemoObservation');
 type StopReason = Extract<DemoState, { state: 'stopped' }>['reason'];
 type Entry = {
+  siteOrigin: string;
   status: Pick<DemoState, 'state' | 'reason'> & { recordingId?: string };
   steps: DemoStep[];
   pending?: Extract<DemoStep, { kind: 'field' }>;
@@ -98,7 +99,7 @@ export class DemoObservations {
     if (action === 'finish') stop(entry, 'done');
     const stopped = entry.status.state === 'stopped';
     return {
-      ...entry.status, steps: stopped ? structuredClone(entry.steps) : [],
+      ...entry.status, ...(stopped && { siteOrigin: entry.siteOrigin }), steps: stopped ? structuredClone(entry.steps) : [],
       remainingMs: stopped ? 0 : Math.max(0, entry.deadline - Date.now()),
     } as DemoState;
   }
@@ -106,7 +107,7 @@ export class DemoObservations {
   private watch(browser: BrowserService, page: Page, tabId: string) {
     const origin = siteOriginFromUrl(page.url());
     const entry: Entry = {
-      status: { state: 'recording' }, steps: [], revision: 0, navigation: 0, page,
+      siteOrigin: origin, status: { state: 'recording' }, steps: [], revision: 0, navigation: 0, page,
       deadline: Date.now() + DEMO_OBSERVATION.limitMs,
       valid: () => {
         const tab = browser.getActiveTab();

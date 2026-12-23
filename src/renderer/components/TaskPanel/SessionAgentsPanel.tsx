@@ -32,7 +32,8 @@ import { isStandaloneSpawnTrace } from '../../utils/agentNodeLifecycle';
 import type { AgentRow } from '../../utils/agentRows';
 import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { Button } from '../primitives/Button';
-import { isTaskTeamRun, usePanelRecord } from '../../hooks/useTeamRecord';
+import { usePanelRecord, usePendingTeamLaunch } from '../../hooks/useTeamRecord';
+import { teamMemberModelText } from '../../utils/teamMemberModel';
 import { TeamHistory } from '../features/swarm/TeamHistory';
 import { DiscussionStream } from '../features/swarm/DiscussionStream';
 
@@ -52,15 +53,14 @@ function formatPanelDuration(ms: number, copy: { seconds: string; minutes: strin
 }
 
 export const SessionAgentsPanel: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const text = t.expert.memberBar;
   const sessionId = useSessionStore((state) => state.currentSessionId);
+  const providerNames = useAppStore((state) => state.providerDisplayNames);
   const { rows, conflicts } = useSessionAgentRows(sessionId);
   const team = usePanelRecord(sessionId, rows, t);
   const copy = t.expert.teamRecord;
-  const launch = useSwarmStore(state => state.launchRequests?.find(request =>
-    request.status === 'pending' && request.sessionId === sessionId && request.runId === state.activeRunId
-    && request.treeId === state.activeTreeId && isTaskTeamRun(request.runId)));
+  const launch = usePendingTeamLaunch(sessionId);
   const durableDetail = useDurableSwarmRunDetail(sessionId);
   const activeRunId = useSwarmStore((state) => state.activeRunId);
   const eventLogLength = useSwarmStore((state) => (state.eventLog ?? []).length);
@@ -260,6 +260,7 @@ export const SessionAgentsPanel: React.FC = () => {
           const name = team?.progress.names.get(row.key);
           const last = team?.progress.last.get(row.key);
           const duties = team?.progress.all.filter(item => item.owner === row.key).map(item => item.title);
+          const model = teamMemberModelText(team?.record?.models, row.key, row.member?.record?.status, t, language, providerNames);
           const toolSteps = row.task?.progress?.toolSteps;
           return (
             <div
@@ -312,7 +313,7 @@ export const SessionAgentsPanel: React.FC = () => {
                   {name && <span className="mt-1 space-y-1 text-[11px] text-zinc-400">
                     <span className="block">{copy.duty} · {duties?.join(', ') || name}</span>
                     <span className="block">{copy.last} · {last ? copy.kinds[last.kind] + ' · ' + last.seq : copy.none}</span>
-                    <span className="block">{copy.model}</span>
+                    {model && <span className="block">{model}</span>}
                   </span>}
                   <span className="flex min-w-0 items-baseline gap-1">
                     <span
