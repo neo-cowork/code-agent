@@ -2,6 +2,7 @@ import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { SUBAGENT_COMPLETION_NOTIFICATIONS } from '../../shared/constants';
 import { createLogger } from '../services/infra/logger';
+import { expandTilde } from '../tools/utils/resolveInputPath';
 
 // Shared only within one spawn. Cancellation can notify the guard before execute()
 // returns, and a rejected execution has no result to attach the paths to.
@@ -26,7 +27,7 @@ export class SubagentCompletionFacts {
     if (!this.settled) {
       const files = new Map<string, string>();
       for (const raw of new Set([...this.changed, ...(paths ?? [])])) {
-        const file = path.resolve(this.cwd, raw);
+        const file = path.resolve(this.cwd, expandTilde(raw));
         try {
           if (!statSync(file, { throwIfNoEntry: false })?.isFile()) continue;
           // Git reports physical paths, while a tool can use the logical cwd

@@ -171,7 +171,7 @@ it.each(['internal', 'user_visible', 'shell'] as const)('keeps conditional instr
   }
 });
 
-it('shortens outside home paths and bounds the command fallback', async () => {
+it.each(['../outside.md', '~/outside.md'])('shortens %s and bounds the command fallback', async file => {
   const { buildSubagentCompletionRecord } = await import('../../../src/host/agent/subagentCompletionNotification');
   const { SubagentCompletionFacts } = await import('../../../src/host/agent/subagentCompletionFacts');
   const { SUBAGENT_COMPLETION_NOTIFICATIONS: limits } = await import('../../../src/shared/constants');
@@ -182,7 +182,7 @@ it('shortens outside home paths and bounds the command fallback', async () => {
     const facts = new SubagentCompletionFacts(cwd);
     facts.recordDenial({ command: 'x'.repeat(limits.DENIED_STEP_LIMIT + 1) });
     const { content } = buildSubagentCompletionRecord({
-      agentId: 'outside', status: 'failed', completionFacts: facts, filesChanged: ['../outside.md'],
+      agentId: 'outside', status: 'failed', completionFacts: facts, filesChanged: [file],
     });
     const payload = JSON.parse(content.split('<subagent_notification>')[1].split('<completion_ack_instruction>')[0]);
     expect(payload.files_written).toEqual([path.join('~', 'outside.md')]);
