@@ -1,6 +1,6 @@
 use super::escape::{register_temporary_escape, LIFECYCLE};
 use super::{
-    agent_halo_hide, annotate, on_temporary_escape, resolve_cursor_sample, show_overlay,
+    annotate, hide_overlay, on_temporary_escape, resolve_cursor_sample, show_overlay,
     AgentHaloState, CursorSample, HALO_LABEL,
 };
 use std::time::{Duration, Instant};
@@ -138,7 +138,7 @@ pub async fn end_halo_countdown(app: AppHandle, grace_id: String) {
         }
     });
     if hide {
-        let _ = agent_halo_hide(state);
+        let _ = hide_overlay(&state);
     }
 }
 
@@ -210,6 +210,7 @@ fn update(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{takeover, MonitorLayout};
     use super::*;
 
     #[test]
@@ -218,6 +219,28 @@ mod tests {
             assert_eq!(tick(ms, 3000, 9.0, false), Tick::Ticking { remaining_secs });
         }
         assert_eq!(tick(3000, 3000, 0.0, false), Tick::Elapsed);
+    }
+
+    #[test]
+    fn the_overlay_stays_while_a_countdown_needs_it() {
+        let state = AgentHaloState::default();
+        let _ = state.lifecycle.lock().unwrap().request_show();
+        let layout = MonitorLayout { origin_x: 0, origin_y: 0, width: 100, height: 100, scale: 1.0 };
+        state.countdown.lock().unwrap().active.push(Countdown {
+            id: "grace".into(),
+            started: Instant::now(),
+            duration: 3000,
+            origin: CursorSample { layout, local_x: 0.0, local_y: 0.0 },
+            title: String::new(),
+            hint: String::new(),
+            displayed: 0,
+            cancelled: false,
+        });
+        takeover::release_overlay(&state);
+        assert!(state.lifecycle.lock().unwrap().desired.visible);
+        state.countdown.lock().unwrap().active.clear();
+        takeover::release_overlay(&state);
+        assert!(!state.lifecycle.lock().unwrap().desired.visible);
     }
 
     #[test]

@@ -586,7 +586,12 @@ pub fn agent_halo_mode(state: State<'_, AgentHaloState>, mode: String) -> Result
 /// 隐藏持久 WebView；poller 降频等待，下一次 show 会 resume 并强制推送当前指针。
 #[tauri::command]
 pub fn agent_halo_hide(state: State<'_, AgentHaloState>) -> Result<(), String> {
-    if countdown::set_owner(&state, false) || takeover::notice_live(&state) { return Ok(()); }
+    hide_overlay(&state)
+}
+
+/// Does nothing while a countdown or the emergency stop still needs the overlay.
+fn hide_overlay(state: &AgentHaloState) -> Result<(), String> {
+    if countdown::set_owner(state, false) || takeover::needs_overlay(state) { return Ok(()); }
     let mut lifecycle = state
         .lifecycle
         .lock()

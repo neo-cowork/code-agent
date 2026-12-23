@@ -3,7 +3,7 @@
 
 use super::countdown::{self, POINTER_THRESHOLD_PX};
 use super::escape::LIFECYCLE;
-use super::{agent_halo_hide, show_overlay, AgentHaloState, CursorSample, HALO_LABEL};
+use super::{hide_overlay, show_overlay, AgentHaloState, CursorSample, HALO_LABEL};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -169,9 +169,45 @@ fn disarm(state: &mut TakeoverState, listener: &impl Listener) {
 /// Starts listening. Returns false, and stays silent for the user, when that is not possible.
 #[tauri::command]
 pub fn arm_takeover_stop(app: AppHandle, state: State<'_, AgentHaloState>, hint: String) -> bool {
-    arm(&mut state.takeover.lock().unwrap(), hint, &SystemTap(app), |reason| {
-        eprintln!("[takeover-stop] not listening: {reason}");
-    })
+    let tap = SystemTap(app.clone());
+    let show = || {
+        if let Err(error) = show_overlay(app, state.clone()) {
+            eprintln!("[takeover-stop] hint not shown: {error}");
+        }
+    };
+    start(&state, hint, &tap, show, |reason| eprintln!("[takeover-stop] not listening: {reason}"))
+}
+
+/// The hint is drawn on the halo, which may still be hidden: not every tool shows it.
+fn start(
+    state: &AgentHaloState,
+    hint: String,
+    listener: &impl Listener,
+    show: impl FnOnce(),
+    log: impl FnOnce(&str),
+) -> bool {
+    let installed = arm(&mut state.takeover.lock().unwrap(), hint, listener, log);
+    if installed {
+        show();
+    }
+    installed
+}
+
+fn stop(state: &AgentHaloState, listener: &impl Listener, notice: Option<String>) {
+    let mut takeover = state.takeover.lock().unwrap();
+    disarm(&mut takeover, listener);
+    if let Some(text) = notice {
+        takeover.notice = Some((text, Instant::now() + NOTICE));
+    }
+    drop(takeover);
+    release_overlay(state);
+}
+
+/// Hides the overlay unless the halo of a run owns it.
+pub(super) fn release_overlay(state: &AgentHaloState) {
+    if !countdown::owned(state) {
+        let _ = hide_overlay(state);
+    }
 }
 
 /// Neo holds the real pointer only while a foreground call or a drag is in flight.
@@ -187,25 +223,25 @@ pub fn disarm_takeover_stop(
     state: State<'_, AgentHaloState>,
     notice: Option<String>,
 ) -> Result<(), String> {
-    disarm(&mut state.takeover.lock().unwrap(), &SystemTap(app.clone()));
+    let stopped = notice.is_some();
+    stop(&state, &SystemTap(app.clone()), notice);
     if let Some(window) = app.get_webview_window(HALO_LABEL) {
         let _ = window.eval("document.getElementById('takeover')?.remove()");
     }
-    let Some(text) = notice else { return Ok(()) };
-    state.takeover.lock().unwrap().notice = Some((text, Instant::now() + NOTICE));
+    if !stopped {
+        return Ok(());
+    }
     show_overlay(app.clone(), state)?;
     std::thread::spawn(move || {
         std::thread::sleep(NOTICE);
-        let state = app.state::<AgentHaloState>();
-        if !notice_live(&state) && !countdown::owned(&state) {
-            let _ = agent_halo_hide(state);
-        }
+        release_overlay(&app.state::<AgentHaloState>());
     });
     Ok(())
 }
 
-pub(super) fn notice_live(state: &AgentHaloState) -> bool {
-    state.takeover.lock().unwrap().notice_live(Instant::now())
+pub(super) fn needs_overlay(state: &AgentHaloState) -> bool {
+    let takeover = state.takeover.lock().unwrap();
+    takeover.hint.is_some() || takeover.notice_live(Instant::now())
 }
 
 /// A countdown or an annotation used this Esc. The stop must not count it, nor a quick second one.

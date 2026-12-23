@@ -237,6 +237,72 @@ fn the_halo_shows_the_hint_then_the_notice_and_makes_room_for_a_countdown() {
     assert_eq!(state.next_draw(false, 10.0, 20.0, now + NOTICE), Some(serde_json::json!([null, 0, 0])));
 }
 
+/// The real halo state. Only the window itself is missing, so showing it means asking for it.
+fn show_halo(state: &AgentHaloState) {
+    let _ = state.lifecycle.lock().unwrap().request_show();
+}
+
+fn halo_visible(state: &AgentHaloState) -> bool {
+    state.lifecycle.lock().unwrap().desired.visible
+}
+
+/// One round of the cursor poller. It draws nothing while the halo is hidden.
+fn drawn_text(state: &AgentHaloState) -> Option<String> {
+    if !halo_visible(state) {
+        return None;
+    }
+    let draw = state.takeover.lock().unwrap().next_draw(countdown::active(state), 10.0, 20.0, Instant::now())?;
+    draw[0].as_str().map(String::from)
+}
+
+fn arm_halo(state: &AgentHaloState, listener: &FakeListener) -> bool {
+    start(state, "twice".into(), listener, || show_halo(state), |_| {})
+}
+
+#[test]
+fn listening_shows_a_hidden_halo_with_the_hint_and_the_end_hides_it_again() {
+    let (state, listener) = (AgentHaloState::default(), FakeListener::default());
+    assert!(!halo_visible(&state));
+    assert!(arm_halo(&state, &listener));
+    assert!(halo_visible(&state));
+    assert_eq!(drawn_text(&state).as_deref(), Some("twice"));
+    stop(&state, &listener, None);
+    assert!(!halo_visible(&state));
+
+    // After an emergency stop the halo stays for the notice.
+    assert!(arm_halo(&state, &listener));
+    stop(&state, &listener, Some("stopped".into()));
+    assert!(halo_visible(&state));
+    assert_eq!(drawn_text(&state).as_deref(), Some("stopped"));
+    state.takeover.lock().unwrap().notice = None;
+    release_overlay(&state);
+    assert!(!halo_visible(&state));
+}
+
+#[test]
+fn without_a_listener_the_halo_stays_hidden() {
+    let state = AgentHaloState::default();
+    assert!(!arm_halo(&state, &FakeListener { denied: true, ..FakeListener::default() }));
+    assert!(!halo_visible(&state));
+}
+
+#[test]
+fn the_hint_and_the_halo_of_a_run_do_not_hide_each_other() {
+    let (state, listener) = (AgentHaloState::default(), FakeListener::default());
+    countdown::set_owner(&state, true);
+    show_halo(&state);
+    assert!(arm_halo(&state, &listener));
+    stop(&state, &listener, None);
+    assert!(halo_visible(&state), "the run still owns the halo");
+
+    // The answer ends and gives the halo up while background work goes on.
+    assert!(arm_halo(&state, &listener));
+    hide_overlay(&state).unwrap();
+    assert!(halo_visible(&state), "the hint still needs the halo");
+    stop(&state, &listener, None);
+    assert!(!halo_visible(&state));
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn escape_with_a_modifier_is_another_key_and_positions_stand_in_for_missing_motion() {
