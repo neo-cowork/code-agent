@@ -677,7 +677,7 @@ async function runInferenceViaAiSdk(
     );
   }
   const dispatch: { current?: (bytes: number) => void } = {};
-  const model = resolveModel(requestConfig, req, { ...effectiveOptions, onDispatch: bytes => dispatch.current?.(bytes) });
+  const model = resolveModel(requestConfig, req, { ...effectiveOptions, onDispatch: streaming ? bytes => dispatch.current?.(bytes) : undefined });
   let aiTools: ToolSet | undefined;
   let aiPrompt: AiSdkPromptShape;
   try {
@@ -959,7 +959,7 @@ async function streamViaAiSdk(params: {
 
     const requestTemperature = resolveAiSdkRequestTemperature(config);
     const providerOptions = resolveAiSdkProviderOptions(config);
-    const watchdog = createStreamWatchdog(config.model, attempt + 1, options);
+    const watchdog = createStreamWatchdog(config.model, attempt + 1, timeoutRetriesUsed, options);
     params.dispatch.current = watchdog.dispatch;
     const streamSignal = signal ? AbortSignal.any([signal, watchdog.signal]) : watchdog.signal;
 
@@ -985,6 +985,7 @@ async function streamViaAiSdk(params: {
       });
 
       for await (const part of result.stream as AsyncIterable<TextStreamPart<ToolSet>>) {
+        watchdog.checkAbort(streamSignal);
         watchdog.observe(part);
         if (part.type === 'tool-input-start' || part.type === 'tool-call') flushDedup();
         switch (part.type) {
@@ -1072,6 +1073,7 @@ async function streamViaAiSdk(params: {
         }
       }
 
+      watchdog.checkAbort(streamSignal);
       flushDedup();
       watchdog.stop();
       // 正常完成：发 usage + complete（对齐 sseStream），落最终 snapshot，累积成 ModelResponse。
@@ -1095,19 +1097,12 @@ async function streamViaAiSdk(params: {
       return options?.retryFingerprint?.observeSuccess(streamResponse) ?? streamResponse;
     } catch (err) {
       watchdog.stop();
-      const timedOutKind = watchdog.expired;
       // 周期快照默认 3 秒一次。工具名/参数已经流进 accumulator、用户随即停止时，
       // 若不在 abort/error 出口再刷一次，磁盘只剩首帧空快照，reload 便拿不到 action/file。
       if (emittedOutput) emitSnapshot(false);
-      const code = (err as NodeJS.ErrnoException).code;
-      // 看门狗超时（且非外部 abort）→ 改成 retryStrategy 认得的瞬态文案；外部 signal abort 保持原始错误。
-      const watchdogTimedOut = timedOutKind !== null && !signal?.aborted;
-      const msg = watchdogTimedOut
-        ? `${timedOutKind} timeout`
-        : (err instanceof Error ? err.message : String(err));
-      // 可重试判定要作用在「改写后的有效错误」上：看门狗超时的原始 err 是 'aborted'
-      // （不是瞬态文案），改写后的 'first-byte/stream inactivity timeout' 才是。
-      const effectiveErr = watchdogTimedOut ? new Error(msg, { cause: err }) : err;
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const { timedOutKind, watchdogTimedOut, computerSilence, msg, effectiveErr, timeoutMax, retryIndex, retryMax } =
+        watchdog.failure(err, maxRetries, signal);
       const badBody = describeBadSuccessBody(err);
       if (badBody) logger.warn(badBody);
       const badBodyCapHit = isRetryableBadSuccessBody(err) && badBodyRetriesUsed >= BAD_SUCCESS_BODY_MAX_RETRIES;
@@ -1116,9 +1111,9 @@ async function streamViaAiSdk(params: {
       // 网络瞬态文案/code，401/403/400 等确定性错误不重试）。
       // 看门狗超时（首字节）重试另受 INFERENCE_TIMEOUTS.TIMEOUT_RETRY_MAX 封顶：
       // 每次最坏烧满 firstByteMs 窗口，预算耗尽即落终错（provider fallback 还有机会）。
-      const timeoutCapHit = watchdogTimedOut && timeoutRetriesUsed >= INFERENCE_TIMEOUTS.TIMEOUT_RETRY_MAX;
-      if (timeoutCapHit) logger.warn(`[AiSdkAdapter] 首字节超时重试已达上限 (${INFERENCE_TIMEOUTS.TIMEOUT_RETRY_MAX})，放弃重试: "${msg}"`);
-      if (!emittedOutput && attempt < maxRetries && !signal?.aborted && !timeoutCapHit && !badBodyCapHit && isRetryableModelCallError(effectiveErr)) {
+      const timeoutCapHit = watchdogTimedOut && timeoutRetriesUsed >= timeoutMax;
+      if (timeoutCapHit) logger.warn(`[AiSdkAdapter] 首字节超时重试已达上限 (${timeoutMax})，放弃重试: "${msg}"`);
+      if (!emittedOutput && retryIndex < retryMax && !signal?.aborted && !timeoutCapHit && !badBodyCapHit && isRetryableModelCallError(effectiveErr)) {
         // 挂起只认可停靠 run 的调用链（runWithQuotaWaitSuspendEligibility）；其余调用方
         // 保持首字节前封顶重试，耗尽后照常走 provider 降级，绝不静默转取消。
         const quotaSuspend = watchdogTimedOut || !isQuotaWaitSuspendEligible() ? null : quotaSuspendErrorFor(err);
@@ -1129,12 +1124,12 @@ async function streamViaAiSdk(params: {
         // （resumeSeed 已在循环顶消费）——挂回后再 continue，重试仍是 prefix 形状。
         if (accResumedFromBreakpoint) { acc.activeCompactionParts?.clear(); resumeSeed = acc; }
         const retryAfterMs = extractRetryAfterMs(err);
-        const delay = computeRetryBackoffMs(attempt, STREAM_RETRY_BASE_DELAY_MS, retryAfterMs);
-        logger.warn(`[AiSdkAdapter] 流式瞬态错误 "${msg}" (code=${code})，${delay}ms 后首字节前重试 (${attempt + 1}/${maxRetries})${retryAfterMs != null ? ' [retry-after]' : ''}${watchdogTimedOut ? ` [timeout-retry ${timeoutRetriesUsed}/${INFERENCE_TIMEOUTS.TIMEOUT_RETRY_MAX}]` : ''}`);
+        const delay = computeRetryBackoffMs(retryIndex, STREAM_RETRY_BASE_DELAY_MS, retryAfterMs);
+        logger.warn(`[AiSdkAdapter] 流式瞬态错误 "${msg}" (code=${code})，${delay}ms 后首字节前重试 (${retryIndex + 1}/${retryMax})${retryAfterMs != null ? ' [retry-after]' : ''}${watchdogTimedOut ? ` [timeout-retry ${timeoutRetriesUsed}/${timeoutMax}]` : ''}`);
         // CLI 可见性：与非流式 withTransientRetry 同一事件通道（adapter 订阅后打一行重试提示）
-        retryEvents.emit('retry', { provider: config.provider, attempt: attempt + 1, maxRetries, delay, error: msg });
+        retryEvents.emit('retry', { provider: config.provider, attempt: retryIndex + 1, maxRetries: retryMax, delay, error: msg });
         // 会话级 trace（issue #1989）：挂死不再静默——重试进 turn trace（inference_retry）。
-        notifyStreamRetry(options, config, { attempt: attempt + 1, maxRetries, delayMs: delay, kind: watchdogTimedOut ? 'timeout' : 'transient', error: msg });
+        notifyStreamRetry(options, config, { attempt: retryIndex + 1, maxRetries: retryMax, delayMs: delay, kind: watchdogTimedOut ? 'timeout' : 'transient', error: msg });
         // 可中断退避（codex audit R2 对称应用）：abort 立即醒来，醒后已 abort 则不再重试
         await abortableSleep(delay, signal);
         if (!signal?.aborted) continue;
@@ -1203,7 +1198,7 @@ async function streamViaAiSdk(params: {
       }
       const finalErr = toBadSuccessBodyUserError(effectiveErr);
       // 长内容/产物文件流式续接耗尽时兜底做一次非流式 generateText（对齐 legacy shouldRetryArtifactNonStreaming）。
-      if (shouldRetryArtifactNonStreaming(messages, finalErr, onStream, signal, options)) {
+      if (!computerSilence && shouldRetryArtifactNonStreaming(messages, finalErr, onStream, signal, options)) {
         if (emittedOutput) await onStream({ type: 'stream_break', error: msg });
         logger.warn(`[AiSdkAdapter] Artifact stream failed ("${msg}"); retrying once with non-streaming generateText`);
         try {

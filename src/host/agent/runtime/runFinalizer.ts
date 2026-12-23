@@ -524,7 +524,7 @@ export class RunFinalizer {
         status: terminalStatus,
         iterations,
         userMessage,
-        error: terminalError,
+        error: terminalError instanceof RepeatedFirstOutputTimeout ? formatTerminalError(terminalError) : terminalError,
       });
       await persistCompletionSummaryRecord(completionSummary);
       logger.info('[CompletionSummary] persisted run completion contract', {
