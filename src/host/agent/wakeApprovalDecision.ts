@@ -53,7 +53,9 @@ function interruptClaim(db: Database, wake: WakeRejoin, error: unknown) {
     .run(now, roleWakeAutomationId(wake.sessionId), wake.runId);
   finishWakeExecution(db, wake.recovery.executionId, 'failed', now);
   const registry = getConfiguredApplicationRunRegistry();
-  if (registry?.hasDurableOwner(wake.runId) && registry.getDurableEnvelope(wake.runId)?.status === 'running') {
+  // A failure before the continuation starts leaves the run waiting; close it too.
+  const status = registry?.hasDurableOwner(wake.runId) ? registry.getDurableEnvelope(wake.runId)?.status : undefined;
+  if (registry && (status === 'running' || status === 'waiting')) {
     void registry.terminalDurable(wake.runId, {
       now, status: 'cancelled', reason: 'wake_continuation_failed',
       event: { type: 'run_cancelled', payload: { sessionId: wake.sessionId }, recordedAt: now },
@@ -94,14 +96,20 @@ export async function decideWakeApproval(
   const { reloadAgentRegistry, resolveAgent } = await import('./agentRegistry');
   await reloadAgentRegistry();
   const { isPersistentRole } = await import('../services/roleAssets/roleAssetService');
-  const { assertUnattendedBudgetAvailable } = await import('../services/roleAssets/unattendedBudgetGate');
+  const { assertUnattendedBudgetAvailable, UnattendedBudgetUsedUpError } = await import('../services/roleAssets/unattendedBudgetGate');
   const { createApplicationNativeRecoveryPorts } = await import('../app/nativeRecoveryHost');
   const state = getConfiguredApplicationRunRegistry()?.getDurableCheckpointState(runId);
   const { isNativeRecoveryDescriptor } = await import('../runtime/nativeRecoveryHost');
   const scope = isNativeRecoveryDescriptor(state) && state.workspace.scope;
   const current = isNativeRecoveryDescriptor(state) && (!scope || await createApplicationNativeRecoveryPorts().resolveWorkspaceScopeVersion?.(scope) === scope.version);
   const valid = current && await isPersistentRole(roleId);
-  if (approved) assertUnattendedBudgetAvailable();
+  let budgetUsedUp: string | undefined;
+  try {
+    if (approved) assertUnattendedBudgetAvailable();
+  } catch (error) {
+    if (!(error instanceof UnattendedBudgetUsedUpError)) throw error;
+    budgetUsedUp = error.message;
+  }
   const claim = db.transaction(() => {
     const checked = inspect();
     if (!checked?.wake) return checked;
@@ -115,6 +123,13 @@ export async function decideWakeApproval(
     }
     if (!owns(db, runId)) return retry;
     const now = Date.now();
+    if (budgetUsedUp) {
+      // Nothing runs: close the card and record why, like a wake started with no budget left.
+      if (!repo.resolve({ id: requestId, status: 'rejected', feedback: 'Auto-rejected after restart: unattended_budget_used_up', resolvedAt: now })) return null;
+      finishWakeExecution(db, checked.wake.recovery.executionId, 'failed', now, undefined, budgetUsedUp);
+      markInterruptedRoleWakes(db);
+      return { reason: 'unattended_budget_used_up' as const, wake: undefined };
+    }
     if (!repo.resolve({ id: requestId, status: approved ? 'approved' : 'rejected',
       feedback: approved ? 'approved after restart' : doneByUser ? 'user did it themselves after restart' : 'rejected by user after restart', resolvedAt: now })) return null;
     // This marker fences even native checkpoints with no approval operation.

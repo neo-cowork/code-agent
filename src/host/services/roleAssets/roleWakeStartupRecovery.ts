@@ -67,11 +67,11 @@ function hasRejoinableCard(db: BetterSqlite3.Database, id: string, now: number):
 }
 
 export function finishWakeExecution(db: BetterSqlite3.Database, id: string | undefined,
-  status: 'completed' | 'failed' | 'interrupted', now: number, result?: RoleWakeResult): void {
+  status: 'completed' | 'failed' | 'interrupted', now: number, result?: RoleWakeResult, error?: string): void {
   if (!id) return;
   db.prepare(`UPDATE cron_executions SET status=?, completed_at=?, duration=?-started_at,
-    session_id=COALESCE(?,session_id), result=? WHERE id=? AND status='running'`)
-    .run(status, now, now, result?.sessionId ?? null, result ? JSON.stringify(result) : null, id);
+    session_id=COALESCE(?,session_id), result=?, error=COALESCE(?,error) WHERE id=? AND status='running'`)
+    .run(status, now, now, result?.sessionId ?? null, result ? JSON.stringify(result) : null, error ?? null, id);
 }
 
 export function hasPendingWake(roleId: string): boolean {

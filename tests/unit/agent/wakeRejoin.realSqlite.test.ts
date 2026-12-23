@@ -35,7 +35,17 @@ vi.unmock('better-sqlite3');
 vi.mock('../../../src/host/services/core/database/nativeLoader', async () => ({
   loadBetterSqlite3: () => Database,
 }));
-const state = vi.hoisted(() => ({ service: undefined as DatabaseService | undefined }));
+const state = vi.hoisted(() => ({ service: undefined as DatabaseService | undefined, budgetUsedUp: false, roleGone: false }));
+vi.mock('../../../src/host/services/roleAssets/roleAssetService', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../src/host/services/roleAssets/roleAssetService')>();
+  return { ...actual, isPersistentRole: async (id: string) => !state.roleGone && actual.isPersistentRole(id) };
+});
+vi.mock('../../../src/host/services/roleAssets/unattendedBudgetGate', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../src/host/services/roleAssets/unattendedBudgetGate')>();
+  return { ...actual, assertUnattendedBudgetAvailable: () => {
+    if (state.budgetUsedUp) throw new actual.UnattendedBudgetUsedUpError();
+  } };
+});
 vi.mock('../../../src/host/services/core/databaseService', async importOriginal => {
   const actual = await importOriginal<typeof import('../../../src/host/services/core/databaseService')>();
   return { ...actual, getDatabase: () => state.service ?? actual.getDatabase() };
@@ -74,6 +84,8 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
     resetApplicationRunRegistryForTests();
     service.close();
     state.service = undefined;
+    state.budgetUsedUp = false;
+    state.roleGone = false;
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     rmSync(workspace, { recursive: true, force: true });
@@ -216,6 +228,38 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
     expect(await resumeSurvivingParkedApproval({ requestId, response })).toMatchObject({ status: 'closed' });
     expect(card().status).toBe('rejected');
     expect(JSON.parse(automation().config_json).interruptedByRestart).toBe(true);
+    expect(existsSync(target)).toBe(false);
+  });
+
+  it('cancels the waiting run when the claimed continuation fails before it starts', async () => {
+    const recover = await boot('cadence');
+    await recover();
+    vi.spyOn(getApplicationRunRegistry(), 'resetDurableResumeBudget').mockRejectedValue(new Error('checkpoint failed'));
+    expect(await resumeSurvivingParkedApproval({ requestId, response })).toMatchObject({ status: 'closed', reason: 'run_ended_after_restart' });
+    await vi.waitFor(async () => expect((await service.getDurableRunRepository().get(runId))?.status).toBe('cancelled'));
+    expect(getApplicationRunRegistry().hasDurableOwner(runId)).toBe(false);
+    expect(automation().status).toBe('failed');
+    expect(existsSync(target)).toBe(false);
+  });
+
+  it('closes the card without writing when the unattended budget is used up', async () => {
+    const recover = await boot('cadence');
+    await recover();
+    state.budgetUsedUp = true;
+    expect(await resumeSurvivingParkedApproval({ requestId, response })).toMatchObject({ status: 'closed', reason: 'unattended_budget_used_up' });
+    expect(card()).toMatchObject({ status: 'rejected', feedback: 'Auto-rejected after restart: unattended_budget_used_up' });
+    expect(automation().status).toBe('failed');
+    expect(existsSync(target)).toBe(false);
+  });
+
+  it('closes a stale card as args_unavailable even when the budget is used up', async () => {
+    const recover = await boot('cadence');
+    await recover();
+    expect(card().status).toBe('pending');
+    state.roleGone = true;
+    state.budgetUsedUp = true;
+    expect(await resumeSurvivingParkedApproval({ requestId, response })).toMatchObject({ status: 'closed', reason: 'args_unavailable' });
+    expect(card().feedback).toBe('Auto-rejected after restart: args_unavailable');
     expect(existsSync(target)).toBe(false);
   });
 

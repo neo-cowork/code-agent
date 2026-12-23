@@ -67,7 +67,7 @@ export type ParkedApprovalResumeOutcome =
   | { handled: true; status: 'denied'; resultRef: string | null }
   | { handled: true; status: 'already_present'; resultRef: string }
   | { handled: true; status: 'lost_race' | 'retry' }
-  | { handled: true; status: 'closed'; reason: 'expired_after_restart_24h' | 'args_unavailable' | 'run_ended_after_restart' };
+  | { handled: true; status: 'closed'; reason: 'expired_after_restart_24h' | 'args_unavailable' | 'run_ended_after_restart' | 'unattended_budget_used_up' };
 
 function defaultPorts(nowFn: () => number): ParkedApprovalResumePorts | null {
   let repo: PendingApprovalRepository;
