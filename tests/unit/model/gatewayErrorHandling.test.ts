@@ -75,6 +75,9 @@ describe('first output timeout copy', () => {
     const cli = summarizeModelErrorForUser(raw, undefined, locale, 'cli', true);
     expect(desktop).toContain(locale === 'zh' ? '两次' : 'twice');
     expect(desktop).toContain(locale === 'zh' ? '右下角' : 'bottom right');
+    expect(desktop).toContain(locale === 'zh' ? '“/ 继续”' : '“/ continue”');
+    expect(summarizeModelErrorForUser(raw, undefined, locale)).toBe(raw);
+    expect(classifyModelErrorMessage(raw)).toBeNull();
     expect(cli).toContain('/model');
     expect(cli).not.toMatch(/右下角|bottom right/);
     expect(cli + desktop).not.toContain(raw);

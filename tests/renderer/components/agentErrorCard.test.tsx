@@ -497,7 +497,7 @@ describe('resolveAgentErrorCopy / buildAgentErrorReport', () => {
 
   it('renders persisted double silence in the active language instead of the generic failure', () => {
     const error = { category: 'generic' as const, rawMessage: '模型连续两次没有响应。已完成的步骤都保留了。' };
-    expect(resolveAgentErrorCopy(error, zh).suggestion).toContain('发送“继续”');
+    expect(resolveAgentErrorCopy(error, zh).suggestion).toContain('发送“/ 继续”接着做');
     const translated = resolveAgentErrorCopy(error, en, 'en-US');
     expect(translated.title).toContain('The model did not respond twice');
     expect(translated.suggestion).toContain('bottom right');

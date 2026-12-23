@@ -142,10 +142,11 @@ export function classifyModelErrorMessage(
   const copy = modelErrors[locale];
   const repeated = repeatedSilence || normalized.includes(modelErrors.zh.silentTwice)
     || normalized.includes(modelErrors.en.silentTwice);
-  if (repeated || /\bfirst-byte timeout\b/i.test(normalized)) {
+  // Other timeout messages also feed network classification and denial receipts.
+  if (repeated) {
     return {
       code: 'first_output_timeout',
-      message: repeated ? copy.silentTwice : copy.silent,
+      message: copy.silentTwice,
       suggestion: surface === 'cli' ? copy.resumeCli : copy.resume,
       retryable: true,
     };
