@@ -1,3 +1,4 @@
+import { ITEM_VERSION_DIRECTORY } from '@shared/constants/itemVersions';
 // ============================================================================
 // PreviewPanel - Right side panel for HTML/Web preview
 // ============================================================================
@@ -503,7 +504,8 @@ export const PreviewPanel: React.FC = () => {
     ? toolScreenshotDisplayName(previewFilePath ?? undefined, t.deliveryExperience, language)
     : null;
   const directPublishedVersion = previewFilePath?.match(/\.published-v(\d+)(?:\.[^./]+)?$/)?.[1];
-  const viewingPublishedVersion = selectedPublishedVersion !== null || directPublishedVersion !== undefined;
+  const viewingPublishedVersion = selectedPublishedVersion !== null || directPublishedVersion !== undefined
+    || previewFilePath?.split(/[\\/]/).includes(ITEM_VERSION_DIRECTORY) === true;
 
   useEffect(() => {
     setVersionsOpen(false);

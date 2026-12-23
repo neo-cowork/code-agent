@@ -1,0 +1,239 @@
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { realpathSync } from 'node:fs';
+import type Database from 'better-sqlite3';
+import type { ItemDecision, ItemReceipt, ItemVersion, ItemWait, SessionItem } from '../../../shared/contract/sessionItem';
+import { getAuthService } from '../auth/authService';
+import { getDatabase } from '../core/databaseService';
+import { createLogger } from '../infra/logger';
+import { getEventBus } from '../eventing/bus';
+import { captureFiles, itemRoot } from './itemCopies';
+import type { SessionCommandTask } from './sessionCommandCenter';
+
+const logger = createLogger('SessionItems');
+type Scope = { db: Database.Database; sessionId: string; workspace: string; userId: string | null };
+type Row = Omit<SessionItem, 'versions' | 'wait' | 'expected'> & { wait: string | null; expected: string };
+type Link = { run_id: string; item_id: string; title: string; terminal: number; status: string; started_at: number };
+type Run = Pick<SessionCommandTask, 'id' | 'sessionId' | 'createdAt' | 'updatedAt' | 'title' | 'status'> &
+  Partial<SessionCommandTask> & { interrupted?: boolean };
+type Pending = (id: string) => boolean;
+
+function scope(sessionId: string): Scope | undefined {
+  const database = getDatabase();
+  const db = database.getDb();
+  if (!db) return;
+  const userId = getAuthService().getCurrentUser()?.id ?? null;
+  const session = database.getOwnedSessionRow(sessionId, userId);
+  if (!session?.workingDirectory || session.isDeleted || session.userId !== userId) return;
+  return { db, sessionId, userId, workspace: path.resolve(session.workingDirectory) };
+}
+
+function rows(s: Scope, filter = '1', ...params: string[]) {
+  return s.db.prepare(`SELECT id, session_id AS sessionId, title, source_id AS sourceId, source_text AS sourceText,
+    expected,status,reason,missing,wait,version FROM session_items
+    WHERE session_id=? AND user_id IS ? AND workspace=? AND ${filter} ORDER BY updated_at DESC`)
+    .all(s.sessionId, s.userId, s.workspace, ...params) as Row[];
+}
+
+function links(s: Scope, id: string) {
+  return s.db.prepare('SELECT * FROM item_runs WHERE item_id=? ORDER BY started_at DESC,rowid DESC').all(id) as Link[];
+}
+
+function history(s: Scope, id: string): ItemVersion[] {
+  const versions = s.db.prepare(`SELECT v.id,v.started_at AS startedAt,v.source,v.files,v.text FROM item_versions v
+    LEFT JOIN item_runs r ON r.run_id=v.origin WHERE v.item_id=?
+    ORDER BY v.started_at DESC, r.rowid DESC, v.rowid DESC`).all(id) as (Omit<ItemVersion,'files'> & {files:string})[];
+  return versions.map(v => ({ ...v, files: JSON.parse(v.files) as ItemVersion['files'] }));
+}
+
+function listSessionItems(sessionId: string, pending: Pending): SessionItem[] {
+  const s = scope(sessionId);
+  if (!s) return [];
+  return rows(s).map(row => {
+    const item: SessionItem = { ...row, expected: JSON.parse(row.expected) as string[], wait: row.wait ? JSON.parse(row.wait) as ItemWait : undefined,
+      versions: history(s, row.id) };
+    if (item.status !== 'done' && links(s, row.id).some(run => pending(run.run_id))) {
+      item.status = 'needsYou';
+      item.reason = 'approval';
+    }
+    return item;
+  });
+}
+
+// Check exact membership as well as ownership. A path prefix alone never authorizes a read.
+export function checkItemPreview(file: string, write = false): void {
+  const canonical = (name: string) => {
+    try { return realpathSync(name); } catch { return path.resolve(name); }
+  };
+  const root = canonical(itemRoot());
+  const resolved = canonical(file);
+  if (!resolved.startsWith(root + path.sep) && !path.resolve(file).startsWith(itemRoot() + path.sep)) return;
+  const [id] = path.relative(root, resolved).split(path.sep);
+  const row = getDatabase().getDb()?.prepare('SELECT session_id FROM session_items WHERE id=?').get(id) as {session_id:string} | undefined;
+  const s = row && scope(row.session_id);
+  if (write || !s || !rows(s, 'id=?', id).length || !history(s, id).some(v => v.files.some(f =>
+    f.copy === file && path.relative(root, resolved) === path.relative(itemRoot(), file)))) throw new Error('not_found');
+}
+
+function save(s: Scope, row: Row, kind: string, actor: 'user' | 'host', origin: string | null, at = Date.now()) {
+  const result = s.db.prepare(`UPDATE session_items SET status=?,reason=?,missing=?,wait=?,expected=?,version=version+1,updated_at=?
+    WHERE id=? AND session_id=? AND user_id IS ? AND workspace=? AND version=? AND status <> 'done'`)
+    .run(row.status, row.reason ?? null, row.missing ?? null, row.wait, row.expected, at, row.id, s.sessionId, s.userId, s.workspace, row.version);
+  if (!result.changes) throw new Error('item_changed');
+  s.db.prepare('INSERT INTO item_events(item_id,version,actor,kind,origin,created_at) VALUES(?,?,?,?,?,?)')
+    .run(row.id, row.version + 1, actor, kind, origin, at);
+}
+
+function notify(sessionId: string, id: string) {
+  getEventBus().publish('agent', 'background_task_ledger_changed', { taskId: id, sessionId }, { sessionId });
+}
+
+function deliver(s: Scope, row: Row, origin: string, startedAt: number, files: string[], text?: string, previous?: ItemVersion) {
+  const result = captureFiles(s.workspace, row.id, files, previous);
+  if (!result) return false;
+  if (!result.files) {
+    row.status = 'needsYou';
+    row.reason = 'missing';
+    row.missing = result.missing;
+    return true;
+  }
+  s.db.prepare('INSERT INTO item_versions(id,item_id,origin,source,started_at,files,text) VALUES(?,?,?,?,?,?,?)')
+    .run(result.id, row.id, origin, previous ? 'chat' : 'run', startedAt, JSON.stringify(result.files), files.length ? null : text ?? '');
+  row.status = 'delivered';
+  return true;
+}
+
+function intake(s: Scope, task: Run, terminal: boolean) {
+  const { db, sessionId, workspace, userId } = s;
+  if (task.workspaceScope && path.resolve(task.workspaceScope.primaryRoot) !== workspace) return;
+  const link = db.prepare('SELECT * FROM item_runs WHERE run_id=?').get(task.id) as Link | undefined;
+  if (link?.terminal || link?.status === task.status || (!link && !task.laneKey)) return;
+  let row = link ? rows(s, 'id=?', link.item_id)[0] : rows(s, "lane=? AND status <> 'done'", task.laneKey ?? '')[0];
+  if (link && (!row || row.status === 'done')) return;
+  const outputs = task.options?.requestedOutputs?.outputs ?? [];
+  const expected = outputs.flatMap(slot => slot.file ? [slot.file] : []);
+  const actual = terminal ? task.deliverableArtifacts?.flatMap(a => a.path && a.role === 'deliverable' ? [a.path] : []) ?? [] : [];
+  const submission = task.submissionKey || task.id;
+  if (!link && rows(s, 'id IN (SELECT item_id FROM item_runs WHERE submission=?)', submission).length) return;
+  if (!row) {
+    if (!outputs.length && !actual.length) return;
+    const source = db.prepare(`SELECT id,content FROM messages WHERE session_id=? AND role='user' AND is_meta=0
+      AND (id=? OR timestamp<=?) ORDER BY (id=?) DESC,timestamp DESC,rowid DESC LIMIT 1`)
+      .get(sessionId, task.approvalQuoteMessageId ?? '', task.createdAt, task.approvalQuoteMessageId ?? '') as {id:string;content:string} | undefined;
+    const id = randomUUID();
+    db.prepare(`INSERT INTO session_items(id,session_id,user_id,workspace,lane,title,source_id,source_text,expected,status,version,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,'planned',0,?)`)
+      .run(id, sessionId, userId, workspace, task.laneKey, task.title, source?.id ?? task.approvalQuoteMessageId ?? '',
+        source?.content ?? '', JSON.stringify(expected), task.updatedAt);
+    row = rows(s, 'id=?', id)[0];
+  }
+  const start = link?.status === 'queued' && task.status === 'running' ? task.updatedAt : link?.started_at ?? task.createdAt;
+  db.prepare(`INSERT INTO item_runs(run_id,item_id,submission,title,started_at,status,terminal) VALUES(?,?,?,?,?,?,?)
+    ON CONFLICT(run_id) DO UPDATE SET status=excluded.status,terminal=excluded.terminal,started_at=excluded.started_at`)
+    .run(task.id, row.id, submission, task.title, start, task.status, Number(terminal));
+  const latest = links(s, row.id)[0].run_id === task.id && (history(s, row.id)[0]?.startedAt ?? 0) <= start;
+  const next = { ...row, reason: undefined, missing: undefined, wait: null } as Row;
+  if (outputs.length) next.expected = JSON.stringify(expected);
+  if (!terminal) next.status = task.status === 'queued' ? 'planned' : 'working';
+  else if (task.status === 'cancelled') next.status = history(s, row.id).length ? 'delivered' : 'cancelled';
+  else if (task.status !== 'completed' || (task.outcome && task.outcome.status !== 'done')) {
+    next.status = 'needsYou';
+    next.reason = task.interrupted ? 'interrupted' : task.outcome?.status === 'partial' ? 'partial' : 'failed';
+  } else {
+    const files = [...new Set([...expected, ...actual].map(name => path.resolve(workspace, name)))];
+    deliver(s, next, task.id, start, files, task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary);
+  }
+  save(s, latest ? next : row, task.interrupted ? 'interrupted' : task.status, 'host', task.id, task.updatedAt);
+}
+
+export function projectItemRun(task: Run, terminal: boolean) {
+  try {
+    const s = scope(task.sessionId);
+    if (s) s.db.transaction(() => intake(s, task, terminal)).immediate();
+  } catch (error) {
+    logger.warn('Item run projection failed', { taskId: task.id, error });
+  }
+}
+
+export function recordChatRevision(sessionId: string, runId: string, startedAt: number, at = Date.now()) {
+  try {
+    const s = scope(sessionId);
+    if (!s) return;
+    const written = new Set(s.db.prepare('SELECT file_path FROM file_checkpoints WHERE session_id=? AND created_at BETWEEN ? AND ?')
+      .pluck().all(sessionId, startedAt, at));
+    if (!written.size) return;
+    for (const row of rows(s, "status NOT IN ('done','cancelled','planned','working')")) {
+      const previous = history(s, row.id)[0];
+      if (!previous || previous.startedAt >= startedAt || !previous.files.some(f => written.has(f.path))) continue;
+      if (links(s, row.id).some(run => run.started_at >= startedAt || !run.terminal)) continue;
+      const next: Row = { ...row, reason: undefined, missing: undefined, wait: null };
+      s.db.transaction(() => {
+        if (deliver(s, next, runId, startedAt, previous.files.map(f => f.path), undefined, previous)) {
+          save(s, next, 'chat', 'host', runId, at);
+        }
+      }).immediate();
+      notify(sessionId, row.id);
+    }
+  } catch (error) {
+    logger.warn('Item chat projection failed', { sessionId, error });
+  }
+}
+
+export class SessionItemService {
+  constructor(private pending: Pending, private stop: (sessionId: string, runId: string) => Promise<boolean>) {}
+
+  list(sessionId: string) {
+    return listSessionItems(sessionId, this.pending);
+  }
+
+  recordWait(input: ItemDecision, wait: ItemWait, at = Date.now()): ItemReceipt {
+    if (!wait.reason.trim() || !(wait.wake?.trim() || (wait.nextCheck && Number.isFinite(wait.nextCheck)))) {
+      throw new Error('invalid_wait');
+    }
+    const s = scope(input.sessionId);
+    const row = s && rows(s, 'id=?', input.itemId)[0];
+    if (!s || !row || row.status === 'done') return { code: 'not_found' };
+    if (row.version !== input.expectedVersion) return { code: 'item_changed' };
+    row.wait = JSON.stringify(wait);
+    row.status = 'waiting';
+    row.reason = undefined;
+    row.missing = undefined;
+    s.db.transaction(() => save(s, row, 'waiting', 'host', null, at)).immediate();
+    notify(s.sessionId, row.id);
+    return { code: 'ok' };
+  }
+
+  async decide(input: ItemDecision, decision: 'done' | 'cancelled', at = Date.now()): Promise<ItemReceipt> {
+    const { sessionId, itemId, expectedVersion } = input;
+    const s = scope(sessionId);
+    const initial = s && rows(s, 'id=?', itemId)[0];
+    if (!s || !initial) return { code: 'not_found' };
+    if (initial.version !== expectedVersion || initial.status === 'done') return { code: 'item_changed' };
+    const open = links(s, itemId).filter(run => !run.terminal || this.pending(run.run_id));
+    const work = open.map(run => run.title);
+    if (initial.wait) work.push((JSON.parse(initial.wait) as ItemWait).reason);
+    if (work.length && !input.confirm) return { code: 'item_has_open_work', work };
+    for (const run of open) {
+      if (!await this.stop(sessionId, run.run_id)) return { code: 'item_changed' };
+    }
+    // Cancellation may have synchronously projected its own terminal events.
+    // Do not confirm a new revision or a wait that wasn't shown to the user.
+    const current = scope(sessionId);
+    if (current?.workspace !== s.workspace || current.userId !== s.userId) return { code: 'not_found' };
+    return s.db.transaction((): ItemReceipt => {
+      const row = rows(s, 'id=?', itemId)[0];
+      if (!row) return { code: 'not_found' };
+      const events = s.db.prepare('SELECT kind,origin FROM item_events WHERE item_id=? AND version>?')
+        .all(itemId, expectedVersion) as { kind:string; origin:string }[];
+      if (events.some(e => e.kind !== 'cancelled' || !open.some(r => r.run_id === e.origin))
+        || links(s, itemId).some(r => this.pending(r.run_id))) return { code: 'item_changed' };
+      for (const run of open) {
+        s.db.prepare("UPDATE item_runs SET terminal=1,status='cancelled' WHERE run_id=? AND item_id=? AND terminal=0")
+          .run(run.run_id, itemId);
+      }
+      save(s, { ...row, status: decision, reason: undefined, missing: undefined, wait: null }, decision, 'user', null, at);
+      notify(sessionId, itemId);
+      return { code: 'ok' };
+    }).immediate();
+  }
+}

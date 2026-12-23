@@ -1,3 +1,4 @@
+import { projectItemRun } from './sessionItems';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../shared/constants';
 import { AgentFailureCode } from '../../../shared/contract/agentFailure';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
@@ -8,6 +9,7 @@ import { composeExpandedDetailText } from './sessionTaskOutcomeFields';
 const logger = createLogger('SessionCommandCenter');
 
 export function projectSessionCommandTask(task: SessionCommandTask, terminal: boolean, permissionRoleId?: string): void {
+  projectItemRun(task, terminal);
   try {
     let reason = 'session_command_task_failed';
     if (task.leftoverPaths) reason = BACKGROUND_TASK_DELETE_INCOMPLETE;

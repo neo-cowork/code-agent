@@ -989,7 +989,8 @@ export class SessionCommandCenter {
     if (singleSentenceDeleteReceipt !== undefined) task.resultDisplayText = singleSentenceDeleteReceipt;
     else if (modelNote !== undefined) task.resultDisplayText = detail;
     task.updatedAt = Date.now();
-    this.projectTask(task);
+    this.projectTask(cleaned.artifacts.length
+      ? { ...task, deliverableArtifacts: [...(task.deliverableArtifacts ?? []), ...cleaned.artifacts] } : task);
     // A delete that left the file behind is a finished (failed) task, not a crash: if the sweeper already
     // parked its durable run as resumable, close it so the "app quit unexpectedly · Continue" banner never shows.
     if (task.leftoverPaths) {

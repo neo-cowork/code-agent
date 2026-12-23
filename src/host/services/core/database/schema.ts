@@ -1,5 +1,6 @@
  
 import type BetterSqlite3 from 'better-sqlite3';
+import { applySessionItems } from './schemaSessionItems';
 import { applyTelemetrySchema } from './schemaTelemetry';
 import { applyAnnotationsSchema } from './schemaAnnotations';
 import { applyAppGrantsSchema } from './schemaAppGrants';
@@ -858,6 +859,7 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
     )
   `);
 
+  applySessionItems(db);
   applyTelemetrySchema(db, logger);
   applyAnnotationsSchema(db, logger);
   applyAppGrantsSchema(db, logger);

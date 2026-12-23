@@ -14,6 +14,7 @@
 //   releaseSettledSession，只放运行时资源，不再把 sessions.status 写回 idle。
 // ============================================================================
 
+import { recordChatRevision } from '../services/commandCenter/sessionItems';
 import { projectInferenceHistory, projectResumeHistory } from '../context/inferenceHistory';
 import { EventEmitter } from 'events';
 import { app, AppWindow, hasInteractiveUi } from '../platform';
@@ -1060,10 +1061,8 @@ export class TaskManager extends EventEmitter {
     }
 
     // 更新状态
-    this.updateSessionState(sessionId, {
-      status: 'running',
-      startTime: Date.now(),
-    });
+    const startedAt = Date.now();
+    this.updateSessionState(sessionId, { status: 'running', startTime: startedAt });
     this.emitEvent('task_started', sessionId);
 
     // 获取或创建 Orchestrator
@@ -1080,6 +1079,7 @@ export class TaskManager extends EventEmitter {
 
       // 任务完成
       this.updateSessionState(sessionId, { status: 'idle' });
+      recordChatRevision(sessionId, runId, startedAt);
       this.emitEvent('task_completed', sessionId);
     } catch (error) {
       if (this.cancellingSessions.has(sessionId)) {

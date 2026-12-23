@@ -1,0 +1,66 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { ITEM_COPY_MAX_BYTES, ITEM_VERSION_DIRECTORY } from '../../../shared/constants/itemVersions';
+import type { ItemVersion } from '../../../shared/contract/sessionItem';
+import { getUserConfigDir } from '../../config/configPaths';
+import { isPathWithinRoot } from '../../runtime/workspaceScope';
+import { isSensitiveCredentialPath } from '../../sandbox/sensitivePaths';
+
+export function itemRoot(): string {
+  return path.resolve(getUserConfigDir(), ITEM_VERSION_DIRECTORY);
+}
+
+function inspect(root: string, name: string) {
+  const file = path.resolve(root, name);
+  const real = realpathSync(file);
+  if (!isPathWithinRoot(real, root) || isSensitiveCredentialPath(real) || isPathWithinRoot(real, itemRoot())) return;
+  const fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || realpathSync(file) !== real) return;
+    const bytes = stat.size <= ITEM_COPY_MAX_BYTES ? Buffer.alloc(stat.size) : undefined;
+    const chunk = bytes ?? Buffer.alloc(65536);
+    const hash = createHash('sha256');
+    for (let offset = 0; offset < stat.size;) {
+      const start = bytes ? offset : 0;
+      const count = readSync(fd, chunk, start, Math.min(chunk.length, stat.size - offset), offset);
+      if (!count) return;
+      hash.update(chunk.subarray(start, start + count));
+      offset += count;
+    }
+    return { path: file, digest: hash.digest('hex'), bytes };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function captureFiles(root: string, itemId: string, names: string[], previous?: ItemVersion) {
+  const inspected = [];
+  for (const name of names) {
+    try {
+      const file = inspect(root, name);
+      if (file) {
+        inspected.push(file);
+        continue;
+      }
+    } catch {
+      // A removed or unreadable output cannot count as a delivery.
+    }
+    return { missing: path.basename(name) };
+  }
+  if (previous && inspected.every((file, i) => file.digest === previous.files[i]?.digest)) return;
+  const id = randomUUID();
+  const folder = path.join(itemRoot(), itemId, id);
+  const files = inspected.map(({ path: file, digest, bytes }, i) => {
+    if (!bytes) return { path: file, digest };
+    const copy = path.join(folder, String(i), path.basename(file));
+    mkdirSync(path.dirname(copy), { recursive: true, mode: 0o700 });
+    if (realpathSync(path.dirname(copy)) !== path.join(realpathSync(getUserConfigDir()), path.relative(getUserConfigDir(), path.dirname(copy)))) {
+      throw new Error('item_copy_unavailable');
+    }
+    writeFileSync(copy, bytes, { flag: 'wx', mode: 0o400 });
+    return { path: file, digest, copy };
+  });
+  return { id, files };
+}

@@ -1,3 +1,4 @@
+import { checkItemPreview } from '../../host/services/commandCenter/sessionItems';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import path from 'path';
@@ -21,6 +22,7 @@ const SpeechTranscribeBodySchema = z.object({
 
 function readFilePathBody(body: unknown): { filePath?: string } {
   const parsed = FilePathBodySchema.safeParse(body);
+  if (parsed.success && parsed.data.filePath) checkItemPreview(parsed.data.filePath);
   return parsed.success ? parsed.data : {};
 }
 

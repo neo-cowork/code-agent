@@ -1,3 +1,4 @@
+import { checkItemPreview } from '../services/commandCenter/sessionItems';
 import { demoRoutes } from './workspaceDemo.ipc';
 // ============================================================================
 // Workspace IPC Handlers - workspace:* 通道
@@ -1110,6 +1111,18 @@ const workspaceRoutes = defineDomainRoutes<WorkspaceDomainRequest, WorkspaceRout
   },
   extractBrandFromImage: async (_ctx, payload) => {
     return await handleExtractBrandFromImage(payload as { dataUrl?: string; imagePath?: string });
+  },
+}, {
+  guard(action, _ctx, payload) {
+    const file = (payload as { filePath?: unknown })?.filePath;
+    if (typeof file === 'string') {
+      try {
+        checkItemPreview(file, action === 'writeFile');
+      } catch {
+        return { success: false, error: { code: 'not_found', message: 'not_found' } };
+      }
+    }
+    return null;
   },
 });
 
