@@ -55,8 +55,46 @@ function normalizedDiagnosticPathVariants(rawPath: string, workingDirectory?: st
   return variants;
 }
 
-const SHELL_VAR_TOKEN_RE = /\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)/;
-const SHELL_VAR_SPLIT_RE = /(\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*))/g;
+const SHELL_VAR_TOKEN_RE = /\$(?:\{[^}]+\}|\([^)]+\)|[A-Za-z_][A-Za-z0-9_]*|[0-9@#?*!$])/;
+const SHELL_VAR_SPLIT_RE = /(\$(?:\{[^}]+\}|\([^)]+\)|[A-Za-z_][A-Za-z0-9_]*|[0-9@#?*!$]))/g;
+
+function normalizeTemplateWithVars(templatePath: string): string {
+  const posixPath = templatePath.replace(/\\/g, '/');
+  const rawSegments = posixPath.split('/');
+  const out: string[] = [];
+  for (const seg of rawSegments) {
+    if (seg === '' && out.length === 0) {
+      out.push('');
+      continue;
+    }
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      const prev = out[out.length - 1];
+      if (prev === undefined || prev === '') continue;
+      if (SHELL_VAR_TOKEN_RE.test(prev)) {
+        // "$D/.." still resolves to an arbitrary ancestor path prefix; keep a wildcard token.
+        out[out.length - 1] = '${__VAR__}';
+      } else if (prev !== '..') {
+        out.pop();
+      } else {
+        out.push('..');
+      }
+      continue;
+    }
+    out.push(seg);
+  }
+  return out.join('/') || '/';
+}
+
+function buildVariableTemplateRegex(templatePath: string): RegExp {
+  const parts = templatePath.replace(/\\/g, '/').split(SHELL_VAR_SPLIT_RE);
+  const regexBody = parts
+    .map((part, idx) => (SHELL_VAR_TOKEN_RE.test(part)
+      ? (idx === 0 && part === '${__VAR__}' ? '.*' : '.+')
+      : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    .join('');
+  return new RegExp(`^${regexBody}$`);
+}
 
 function variableRedirectTemplateMatches(rawTarget: string, candidatePath: string, workingDirectory?: string): boolean {
   const expanded = expandLeadingTildeAndPathVars(rawTarget.trim(), workingDirectory);
@@ -66,13 +104,19 @@ function variableRedirectTemplateMatches(rawTarget: string, candidatePath: strin
   const templatePath = !expanded.startsWith('/') && !expanded.startsWith('$') && workingDirectory
     ? `${workingDirectory.replace(/[\\/]+$/, '')}/${expanded.replace(/^\.\//, '')}`
     : expanded;
-  const parts = templatePath.replace(/\\/g, '/').split(SHELL_VAR_SPLIT_RE);
-  const regexBody = parts
-    .map((part) => (SHELL_VAR_TOKEN_RE.test(part) ? '.+' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
-    .join('');
-  const matcher = new RegExp(`^${regexBody}$`);
+  const matchers = [buildVariableTemplateRegex(templatePath)];
+  const normalizedTemplate = normalizeTemplateWithVars(templatePath);
+  if (normalizedTemplate !== templatePath.replace(/\\/g, '/')) {
+    matchers.push(buildVariableTemplateRegex(normalizedTemplate));
+  }
+  const candidateForms = new Set<string>([
+    expandLeadingTildeAndPathVars(candidatePath.trim(), workingDirectory).replace(/\\/g, '/'),
+  ]);
   for (const variant of normalizedDiagnosticPathVariants(candidatePath, workingDirectory)) {
-    if (matcher.test(variant.replace(/\\/g, '/'))) return true;
+    candidateForms.add(variant.replace(/\\/g, '/'));
+  }
+  for (const candidate of candidateForms) {
+    if (matchers.some((matcher) => matcher.test(candidate))) return true;
   }
   return false;
 }

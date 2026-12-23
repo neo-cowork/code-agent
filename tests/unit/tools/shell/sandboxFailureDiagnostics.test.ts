@@ -445,14 +445,29 @@ describe('sandboxDeniedWritePath', () => {
       sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, `echo x > "${path.join(os.homedir(), 'Desktop')}/$NAME.txt"`, '/work'),
     ).toBe(homeDesktopOut);
     expect(
-      sandboxDeniedWritePath('bash: /Users/leo/Other/var-out.pdf: Operation not permitted', `echo x > "${path.join(os.homedir(), 'Desktop')}/$NAME.txt"`, '/work'),
+      sandboxDeniedWritePath('bash: /Users/tester/Other/var-out.pdf: Operation not permitted', `echo x > "${path.join(os.homedir(), 'Desktop')}/$NAME.txt"`, '/work'),
     ).toBeUndefined();
     expect(
       sandboxDeniedWritePath('bash: /bin/ps: Operation not permitted', 'echo x > "$OUT" && /bin/ps', '/work'),
     ).toBeUndefined();
     expect(
-      sandboxDeniedWritePath('bash: /Users/leo/bin/mytool: Operation not permitted', 'echo x > "$OUT" && /Users/leo/bin/mytool', '/work'),
+      sandboxDeniedWritePath('bash: /Users/tester/bin/mytool: Operation not permitted', 'echo x > "$OUT" && /Users/tester/bin/mytool', '/work'),
     ).toBeUndefined();
+    // Parent traversal (..) after a variable matches both uncollapsed bash stderr and resolved paths
+    const parentTraversalRaw = path.join(os.homedir(), 'Desktop', 'sub') + '/../var-out.txt';
+    expect(
+      sandboxDeniedWritePath(`bash: ${parentTraversalRaw}: Operation not permitted`, 'D=~/Desktop/sub; echo x > "$D/../var-out.txt"', '/work'),
+    ).toBe(parentTraversalRaw);
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'D=~/Desktop/sub; echo x > "$D/../var-out.txt"', '/work'),
+    ).toBe(homeDesktopOut);
+    // Parameter expansions (${OUT:-fallback}, ${f%.md}, $1, $(date)) also match safely
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'echo x > "${OUT:-/tmp/fallback.txt}"', '/work'),
+    ).toBe(homeDesktopOut);
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'echo x > "$1"', '/work'),
+    ).toBe(homeDesktopOut);
   });
 });
 
