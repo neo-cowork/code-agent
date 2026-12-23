@@ -502,6 +502,15 @@ describe('目标开始卡与回执按登记表投影', () => {
     expect(nodeIds(live)).toEqual(nodeIds(reloaded));
   });
 
+  it('回执行排在结论前面时（降级放行：宿主先发回执、再让模型写收尾），回执钉在收尾上方，不钉到过程说明上方', () => {
+    const processNote = { id: 'a-process', role: 'assistant', content: '要点已经整理好，正在收尾。', timestamp: 2_500 } as Message;
+    const closing = { id: 'a-final', role: 'assistant', content: '本次没有可用的校验命令，请你自己过一遍。', timestamp: 2_900 } as Message;
+    // 会话缓存按写入先后、冷库按时间戳，这里都是「过程说明、回执、收尾」。
+    expect(nodeIds([goalTurn()[0], processNote, receiptRow(), closing])).toEqual([
+      ['u-goal', 'a-process-text', 'goal-end:u-goal', 'a-final-text'],
+    ]);
+  });
+
   it('开启话已不在列表里（回撤到目标那句之前）时，开始卡留在原位置', () => {
     expect(nodeIds([...earlierTurn(), startRow()])).toEqual([['u1', 'a1-text'], ['goal-start:u-goal']]);
   });
@@ -526,7 +535,7 @@ describe('目标开始卡与回执按登记表投影', () => {
       .filter((node) => node.subtype === 'goal_notice')).toHaveLength(1);
   });
 
-  it('同一条回执行被送达两次（直播 + 重载）只投一个节点', () => {
+  it('同一条回执被送达两次（直播 + 重载）只投一个节点', () => {
     expect(nodes([...goalTurn(), receiptRow(), receiptRow()]).filter((node) => node.subtype === 'goal_notice')).toHaveLength(1);
   });
 

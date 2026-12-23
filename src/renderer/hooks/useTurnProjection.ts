@@ -167,6 +167,8 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
  * 目标回执落在它那一轮结论的正上方。直播时回执晚于结论到达，重载后行的先后还随读取路径变
  * （会话缓存按写入先后、冷库按时间戳）；而可折叠的轮把结论锚在卡外固定槽，排在结论之后的
  * 节点反而画在结论上方。投影时统一钉到结论前一位，直播、重载、折叠、展开都是同一个位置。
+ * 调用方要等整轮投完再钉（见 projectTurns 里的 goalReceipts）：降级放行时宿主在闸内先发
+ * 回执、再让模型写收尾，回执行排在结论前面；单遍扫描走到回执时结论还没进轮。
  */
 function placeGoalReceipt(turn: TraceTurn, node: TraceNode): void {
   const voice = turn.nodes.some((candidate) => Boolean(candidate.metadata?.voiceDispatch));
@@ -273,6 +275,8 @@ export function projectTurns(
   //   意思是「有人新写了用户可见事件却没登记」；生产档维持现状跳过。
   // 总闸不拆：未匹配的 system 消息一律不投，绝不外泄给用户。
   // ownTurn：不挂当前轮，独立成卡（开始卡专用）。
+  // goalReceipts：回执节点先记下、整轮投完后再钉到结论上方（placeGoalReceipt）。
+  const goalReceipts: Array<{ turn: TraceTurn; node: TraceNode }> = [];
   const projectRegisteredSystemEvent = (msg: Message, ownTurn = false): void => {
     const artifactAnchor = projectBackgroundTaskArtifacts(msg, turns);
     if (artifactAnchor) artifactAnchors.set(artifactAnchor.nodeId, artifactAnchor);
@@ -314,8 +318,8 @@ export function projectTurns(
         ? findVoiceWorkTurn(turns, (payload as { workItemId?: string }).workItemId) ?? currentTurn
         : currentTurn;
     if (hostTurn) {
-      if (event.key === 'goalNotice') placeGoalReceipt(hostTurn, node);
-      else hostTurn.nodes.push(node);
+      if (event.key === 'goalNotice' && msg.metadata?.goalNotice?.kind !== 'start') goalReceipts.push({ turn: hostTurn, node });
+      hostTurn.nodes.push(node);
       hostTurn.endTime = msg.timestamp;
       return;
     }
@@ -445,6 +449,7 @@ export function projectTurns(
 
     // 语音派活指令虽然以 role:'user' 驱动执行引擎，但 historyVisibility:'meta' 会让它
     // 落库为 isMeta=true。它仍是任务卡的稳定锚点，必须进入下面既有 voiceDispatch 投影；
+    // 其它 meta 消息继续保持隐藏，避免内部上下文泄到消息流。
     // 其它 meta 消息继续保持隐藏，避免内部上下文泄到消息流。
     if (msg.isMeta && !msg.metadata?.voiceDispatch) continue;
     // Skip tool role messages (results shown in toolCalls)
@@ -786,6 +791,12 @@ export function projectTurns(
         pushToolCallNode(tc);
       }
     }
+  }
+
+  // 回执钉到结论上方：整轮投完后结论才齐，这时再钉（原因见 placeGoalReceipt）。
+  for (const { turn, node } of goalReceipts) {
+    turn.nodes = turn.nodes.filter((candidate) => candidate !== node);
+    placeGoalReceipt(turn, node);
   }
 
   // C4 / 施工单二 B：pending 投影轻量问答卡；resolved 后保留紧凑历史（不卸载节点）
