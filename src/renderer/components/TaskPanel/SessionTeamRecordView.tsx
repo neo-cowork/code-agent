@@ -739,7 +739,12 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
               <button /* ds-allow:button: 返回最新运行的紧凑头栏动作按钮，Button primitive 无此超小胶囊形态 */
                 type="button"
                 data-testid="team-return-latest"
-                onClick={() => clearRunScope(sessionId)}
+                onClick={() => {
+                  clearRunScope(sessionId);
+                  if (useMemberViewStore.getState().viewingMemberId) {
+                    setViewingMemberId(null);
+                  }
+                }}
                 className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-zinc-700/80 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-300 transition-colors hover:border-zinc-600 hover:text-zinc-100"
               >
                 <RotateCcw className="h-2.5 w-2.5" aria-hidden />

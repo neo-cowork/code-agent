@@ -1117,10 +1117,21 @@ it('switches right panel to a historical Team A run when clicking its LaunchRequ
     tasks: [{ id: memberB, role: 'explore', explicitName: '当前架构师', task: '推进当前方案', tools: [], writeAccess: false }],
   };
 
+  function DualTeamChatShell() {
+    const viewing = useMemberViewStore(state => state.viewingMemberId);
+    return (
+      <>
+        {viewing ? <MemberConversationView sessionId="a" /> : <div data-testid="dual-team-main-chat">main chat</div>}
+        <div data-testid="dual-team-composer" hidden={Boolean(viewing)}>composer</div>
+      </>
+    );
+  }
+
   render(
     <>
       <div data-testid="card-a"><LaunchRequestCard request={launchA} /></div>
       <div data-testid="card-b"><LaunchRequestCard request={launchB} /></div>
+      <DualTeamChatShell />
       <SessionAgentsPanel />
     </>,
   );
@@ -1145,10 +1156,21 @@ it('switches right panel to a historical Team A run when clicking its LaunchRequ
   expect(cardARow.className).toContain('ring-1');
   expect(cardBRow.className).not.toContain('ring-1');
 
-  // Clicking "返回最新运行" returns cleanly to active Team B
+  // Open historical Team A member's full conversation view (hides main chat & composer)
+  fireEvent.click(within(panel).getByTestId('agents-panel-open-' + memberA));
+  expect(useMemberViewStore.getState().viewingMemberId).toBe(memberA);
+  await waitFor(() => expect(screen.getByTestId('member-conversation-view').textContent).toContain('历史调研员'));
+  expect(screen.queryByTestId('dual-team-main-chat')).toBeNull();
+  expect(screen.getByTestId('dual-team-composer').hidden).toBe(true);
+
+  // Clicking "返回最新运行" exits historical member conversation, restores chat + composer, and returns to Team B
   const returnLatest = within(panel).getByTestId('team-return-latest');
   fireEvent.click(returnLatest);
   expect(useTeamReadingStore.getState().selectedRunScopes.a).toBeUndefined();
+  expect(useMemberViewStore.getState().viewingMemberId).toBeNull();
+  expect(screen.queryByTestId('member-conversation-view')).toBeNull();
+  expect(screen.getByTestId('dual-team-main-chat')).toBeTruthy();
+  expect(screen.getByTestId('dual-team-composer').hidden).toBe(false);
   await waitFor(() => expect(within(panel).getByTestId('agents-panel-row-' + memberB).textContent).toContain('当前架构师'));
   expect(within(panel).queryByTestId('agents-panel-row-' + memberA)).toBeNull();
   expect(within(panel).queryByTestId('team-return-latest')).toBeNull();

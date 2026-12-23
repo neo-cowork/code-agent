@@ -15,6 +15,7 @@ import { defaultLaunchSummary } from '@shared/constants/pendingApproval';
 import {
   createSwarmTraceStorageId,
   getSwarmRunScopeKey,
+  parseScopedSwarmAgentId,
   type SwarmAgentState,
   type SwarmLaunchRequest,
   type SwarmLaunchTaskPreview,
@@ -23,6 +24,7 @@ import type { SwarmRunDetail } from '@shared/contract/swarmTrace';
 import ipcService from '../../../services/ipcService';
 import { useAppStore } from '../../../stores/appStore';
 import { useSwarmStore } from '../../../stores/swarmStore';
+import { useMemberViewStore } from '../../../stores/memberViewStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useTeamReadingStore } from '../../../stores/teamReadingStore';
 import { useI18n } from '../../../hooks/useI18n';
@@ -150,6 +152,13 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
   const summary = request.summary === defaultLaunchSummary(request.agentCount) ? null : request.summary;
 
   const handleSelectMember = useCallback((memberId: string) => {
+    const viewingId = useMemberViewStore.getState().viewingMemberId;
+    if (viewingId) {
+      const parsed = parseScopedSwarmAgentId(viewingId);
+      if (!parsed || getSwarmRunScopeKey(parsed.scope) !== scopeKey) {
+        useMemberViewStore.getState().setViewingMemberId(null);
+      }
+    }
     useAppStore.getState().openWorkbenchTab('experts', { source: 'user' });
     useTeamReadingStore.getState().focusMember(scopeKey, memberId, scope);
   }, [scope, scopeKey]);
