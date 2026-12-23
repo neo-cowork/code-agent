@@ -140,8 +140,8 @@ export function classifyModelErrorMessage(
   }
 
   const copy = modelErrors[locale];
-  const repeated = repeatedSilence || normalized.includes(modelErrors.zh.silentTwice)
-    || normalized.includes(modelErrors.en.silentTwice);
+  const repeated = repeatedSilence || normalized.startsWith(modelErrors.zh.silentTwice)
+    || normalized.startsWith(modelErrors.en.silentTwice);
   // Other timeout messages also feed network classification and denial receipts.
   if (repeated) {
     return {

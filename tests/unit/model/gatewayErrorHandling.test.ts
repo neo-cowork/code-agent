@@ -8,6 +8,7 @@
 // ============================================================================
 
 import { describe, expect, it } from 'vitest';
+import { isPostDenialReceiptError } from '../../../src/host/model/postDenialReceiptError';
 import { isTransientError } from '../../../src/host/model/providers/retryStrategy';
 import {
   classifyModelErrorMessage,
@@ -81,6 +82,10 @@ describe('first output timeout copy', () => {
     expect(cli).toContain('/model');
     expect(cli).not.toMatch(/右下角|bottom right/);
     expect(cli + desktop).not.toContain(raw);
+    for (const message of [raw, desktop, cli]) {
+      expect(isPostDenialReceiptError({ message })).toBe(true);
+      expect(isPostDenialReceiptError({ message, hasFailureMarker: true })).toBe(false);
+    }
     expect(summarizeModelErrorForUser(raw, undefined, locale)).not.toMatch(/两次|twice/);
     expect(classifyModelErrorMessage('stream inactivity timeout')).toBeNull();
   });
