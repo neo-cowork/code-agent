@@ -29,9 +29,11 @@ export interface MemberInputTarget {
   displayName?: string;
   /** 还在干活（能收话）；收工/失败/取消 = false */
   live: boolean;
+  /** 已收工但支持原地唤醒续跑（done 的 durable 团队成员） */
+  resumable?: boolean;
 }
 
-type ReceiptState = 'delivered' | 'read' | 'queued' | 'redirect_next' | 'rejected' | 'failed';
+type ReceiptState = 'delivered' | 'read' | 'queued' | 'redirect_next' | 'resumed' | 'rejected' | 'failed';
 
 interface LocalReceipt {
   id: string;
@@ -53,6 +55,7 @@ function receiptOf(receipt: MemberInputReceipt, mode: RuntimeInputMode): Pick<Lo
   }
   if (receipt.effect === 'now') return { state: 'read' };
   if (receipt.effect === 'queued') return { state: 'queued' };
+  if (receipt.effect === 'resumed') return { state: 'resumed' };
   return { state: mode === 'redirect' ? 'redirect_next' : 'delivered' };
 }
 
@@ -81,9 +84,10 @@ export const MemberInputBar: React.FC<{
     setSending(false);
   }, [scopeKey]);
 
+  const canAcceptInput = member.live || Boolean(member.resumable);
   const send = async (mode: RuntimeInputMode) => {
     const content = value.trim();
-    if (!content || !sessionId || sending || !member.live) return;
+    if (!content || !sessionId || sending || !canAcceptInput) return;
     const requestScope = scopeKey;
     const messageId = generateMessageId();
     const timestamp = Date.now();
@@ -137,11 +141,18 @@ export const MemberInputBar: React.FC<{
       case 'read': return text.receiptRead;
       case 'queued': return text.receiptQueued;
       case 'redirect_next': return text.receiptRedirectNextStep;
+      case 'resumed': return text.receiptResumed;
       case 'rejected': {
         if (receipt.detail === 'external_engine') {
           return `${text.receiptRejected}${t.punctuation.colon}${interpolate(text.rejectExternalEngine, { engine: receipt.engineLabel ?? '' })}`;
         }
-        const reasonText = receipt.detail === 'finished' ? text.rejectFinished : text.rejectNotFound;
+        const reasonText = receipt.detail === 'finished'
+          ? text.rejectFinished
+          : receipt.detail === 'cancelled'
+            ? text.rejectCancelled
+            : receipt.detail === 'not_resumable'
+              ? text.rejectNotResumable
+              : text.rejectNotFound;
         const leftover = receipt.undeliveredCount
           ? interpolatePlural(text.undeliveredFollowUps, receipt.undeliveredCount)
           : '';
@@ -177,7 +188,7 @@ export const MemberInputBar: React.FC<{
         </ul>
       )}
       {hint && <p role="status" className="mb-1.5 text-[11px] text-badge-warning">{hint}</p>}
-      {member.live ? (
+      {canAcceptInput ? (
         <div className="composer-elevated flex items-end gap-2 rounded-2xl px-3 py-2">
           <textarea
             data-testid="member-input"
@@ -187,7 +198,7 @@ export const MemberInputBar: React.FC<{
             disabled={sending}
             onChange={(event) => setValue(event.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={text.inputPlaceholder.replace('{name}', shownName)}
+            placeholder={(member.live ? text.inputPlaceholder : text.resumePlaceholder).replace('{name}', shownName)}
             className="max-h-32 min-h-[28px] flex-1 resize-none bg-transparent text-sm text-zinc-100 placeholder-zinc-500 outline-none"
           />
           <button /* ds-allow:button: 输入条内的图标发送键，与主输入框同档紧凑变体 */

@@ -12,7 +12,8 @@ import { RunStatsState } from '../../../src/host/agent/runtime/runStatsState';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { createSnapshotHandler } from '../../../src/host/session/streamSnapshot';
 import type { AgentEvent } from '../../../src/shared/contract/agent';
-import type { StreamCallback } from '../../../src/host/model/types';
+import { INFERENCE_TIMEOUTS } from '../../../src/shared/constants';
+import type { InferenceOptions, StreamCallback } from '../../../src/host/model/types';
 import type { StreamSnapshot } from '../../../src/host/model/providers/sseStream';
 
 const { persistedSnapshots } = vi.hoisted(() => ({ persistedSnapshots: [] as unknown[] }));
@@ -138,6 +139,55 @@ describe('inference() recovery snapshot capture', () => {
   afterEach(() => {
     if (prevEngine === undefined) delete process.env.CODE_AGENT_MODEL_ENGINE;
     else process.env.CODE_AGENT_MODEL_ENGINE = prevEngine;
+  });
+
+  async function inferAfter(name: string, overrides: Partial<ContextAssemblyCtx['runtime']> = {}, completed = true) {
+    const ctx = buildCtx({
+      stats: RunStatsState.forTest({ traceId: 'trace-1', runStartTime: 100 }),
+      messages: [
+        { id: 'a', role: 'assistant', content: '', timestamp: 101, toolCalls: [{ name, id: 'c1', arguments: {} }] },
+        { id: 'r', role: 'tool', content: '', timestamp: 102, toolResults: [{ toolCallId: completed ? 'c1' : 'other', success: true }] },
+      ],
+      ...overrides,
+    });
+    const engine = vi.mocked(ctx.runtime.modelRouter.inference);
+    engine.mockResolvedValue({ type: 'text', content: 'saved' });
+    await inference(ctx);
+    expect(engine).toHaveBeenCalledTimes(1);
+    return engine.mock.calls[0][5] as InferenceOptions;
+  }
+
+  it('uses a capped size allowance only after a completed computer_use in this attended run', async () => {
+    const options = await inferAfter('computer_use');
+    expect(options.requireStreamOutputActivity).toBe(true);
+    const wait = options.firstOutputWaitMs!;
+    const base = INFERENCE_TIMEOUTS.COMPUTER_USE_FIRST_OUTPUT_MS;
+    expect(wait(0, false)).toBe(base);
+    expect(wait(32 * 1024, false)).toBe(base + 1000);
+    expect(wait(32 * 1024 * 100, false)).toBe(base + 15_000);
+    expect(wait(32 * 1024 * 100, true)).toBe(60_000);
+  });
+
+  it('leaves ordinary tools, unpaired calls and prior runs alone', async () => {
+    expect((await inferAfter('Read')).firstOutputWaitMs).toBeUndefined();
+    expect((await inferAfter('computer_use', {}, false)).firstOutputWaitMs).toBeUndefined();
+    const stats = RunStatsState.forTest({ traceId: 'next', runStartTime: 103 });
+    expect((await inferAfter('computer_use', { stats })).firstOutputWaitMs).toBeUndefined();
+  });
+
+  it.each([
+    { unattendedTurn: true }, { budgetScope: 'unattended' as const },
+    { goalMode: { isPending: () => true } as NonNullable<ContextAssemblyCtx['runtime']['goalMode']> },
+    { inferenceOptions: { forceNonStreaming: true } },
+  ])('keeps the existing budget for %o', async overrides => {
+    expect((await inferAfter('computer_use', overrides)).firstOutputWaitMs).toBeUndefined();
+  });
+
+  it('preserves an explicit timeout and its retry policy', async () => {
+    const options = await inferAfter('computer_use', { inferenceOptions: { firstByteTimeoutMs: 4567 } });
+    expect(options.firstByteTimeoutMs).toBe(4567);
+    expect(options.firstOutputWaitMs).toBeUndefined();
+    expect(options.requireStreamOutputActivity).toBeUndefined();
   });
 
   it('persists the emitted bytes and their deltaSeq when the provider snapshot leads held narration', async () => {

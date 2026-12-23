@@ -179,6 +179,7 @@ export class ConversationRuntime {
         || process.cwd();
       this.ctx.hookManager = createHookManager({
         workingDirectory: hookWorkingDirectory,
+        workspaceScope: this.ctx.workspaceScope,
         onTrigger: (entry) => {
           // Delegated/background and meta runs share the sessionId; keep their hook
           // events out of the foreground chat transcript so they never mix into the

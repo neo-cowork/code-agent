@@ -10,6 +10,7 @@
 // 这类争议（决策死区、DAG 是否死代码、压缩路径是否协调）是真 Gap 还是误判。
 // ============================================================================
 
+import type { StreamFirstOutput } from '../../model/types';
 import path from 'path';
 import { appendFileSync, mkdirSync } from 'fs';
 import { getPath } from '../../platform/appPaths';
@@ -44,6 +45,7 @@ export type TraceEventType =
   | 'goal_evidence_gate'
   | 'deliverables_declaration'
   | 'request_manifest'
+  | 'stream_first_output'
   | 'inference_retry'
   | 'turn_outcome'
   | 'compensation_registered'
@@ -177,6 +179,7 @@ export interface TraceEventDataMap {
         status: 'inferred';
         finalArtifacts: string[];
       };
+  stream_first_output: StreamFirstOutput & { requestId: string };
   request_manifest: {
     programmatic?: PlanDiagnostics;
     requestId: string;

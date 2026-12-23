@@ -7,6 +7,7 @@
 // 返回 adaptive 简单任务路由后的执行配置。
 // ============================================================================
 
+import { RepeatedFirstOutputTimeout } from '../../../src/shared/modelErrorDiagnostics';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -424,6 +425,15 @@ describe('runAiSdkInferenceWithProviderFallback — AI SDK 普通 provider fallb
         ],
       },
     });
+  });
+
+  it.each([true, false])('ends repeated computer silence without provider fallback (adaptive=%s)', async adaptive => {
+    const error = new RepeatedFirstOutputTimeout(new Error('aborted'));
+    mockInferenceViaAiSdk.mockRejectedValueOnce(error);
+    await expect(runAiSdkInferenceWithProviderFallback(
+      SIMPLE_MESSAGES, [], makeConfig({ adaptive }),
+    )).rejects.toBe(error);
+    expect(mockInferenceViaAiSdk).toHaveBeenCalledTimes(1);
   });
 
   it('显式模型选择失败时不跨 provider fallback', async () => {

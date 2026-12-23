@@ -1,3 +1,5 @@
+import { RepeatedFirstOutputTimeout, summarizeModelErrorForUser } from '../../shared/modelErrorDiagnostics';
+import { getHostUiLocale, getHostUiSurface } from '../config/hostUiLocale';
 import { takeApprovedRmLeftovers } from '../session/approvedRmSettlementTargets';
 import type { RunCancelReason } from '../runtime/runContext';
 import { cancelTimeWakesOnUserReturn } from '../services/wake/userReturn';
@@ -6,11 +8,7 @@ import { cancelTimeWakesOnUserReturn } from '../services/wake/userReturn';
 // ============================================================================
 
 import type {
-  AgentEvent,
-  Message, MessageAttachment, MessageMetadata,
-  PermissionRequest,
-  PermissionResponse,
-  ModelConfig,
+  AgentEvent, Message, MessageAttachment, MessageMetadata, PermissionRequest, PermissionResponse, ModelConfig,
 } from '../../shared/contract';
 import type { AgentRunOptions, ResearchUserSettings } from '../research/types';
 import { shouldDeliverAgentEvent } from '../protocol/events/eventFilter';
@@ -83,6 +81,7 @@ import { executingBackgroundPrimaryRunId } from '../session/backgroundSettlement
 import { selectBackgroundWorkspaceScope } from '../runtime/workspaceAuthority';
 import type { RunRegistry } from '../runtime/runRegistry';
 import { getProjectService } from '../services/project/projectService';
+import { resolveEffectiveMemoryMode, resolveProjectMemoryPolicySafe } from './sessionMemoryPolicy';
 import { getProjectSourceTrustFailureMarker } from '../services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
 import { resolveWorkspacePath } from '../runtime/workspaceScope';
@@ -775,7 +774,9 @@ export class AgentOrchestrator {
       onEvent({
         type: 'error',
         data: {
-          message: error instanceof Error ? error.message : 'Unknown error',
+          message: error instanceof RepeatedFirstOutputTimeout
+            ? summarizeModelErrorForUser(error.message, undefined, getHostUiLocale(), getHostUiSurface(), true)
+            : error instanceof Error ? error.message : 'Unknown error',
           // 同一次失败会经由多个出口各发一条 error（这里 + runFinalizer 的 RUN_FAILED）。
           // 渲染侧按后到的覆盖，所以每一条都得带这一轮真跑的模型，缺一条就把前面
           // 带对的那条盖掉——真机 2026-08-01：卡片指认了一个根本没跑过的模型。
@@ -913,19 +914,16 @@ export class AgentOrchestrator {
       ? getTelemetryCollector().createAdapter(sessionId, 'main')
       : undefined;
     let sessionMemoryMode: import('../../shared/contract/session').SessionMemoryMode = 'auto';
+    let projectMemoryPolicy: import('../../shared/contract/project').ProjectMemoryPolicy = 'default';
     let suppressedMemoryEntryIds: string[] | undefined;
     if (sessionId) {
       try {
         const session = await getSessionManager().getSession(sessionId);
-        sessionMemoryMode = session?.memoryMode ?? 'auto';
-        suppressedMemoryEntryIds = session?.suppressedMemoryEntryIds?.length
-          ? [...session.suppressedMemoryEntryIds]
-          : undefined;
+        projectMemoryPolicy = resolveProjectMemoryPolicySafe(session?.projectId);
+        sessionMemoryMode = resolveEffectiveMemoryMode(session?.memoryMode, projectMemoryPolicy);
+        suppressedMemoryEntryIds = session?.suppressedMemoryEntryIds?.length ? [...session.suppressedMemoryEntryIds] : undefined;
       } catch (error) {
-        logger.warn('Failed to read session memory preferences; using defaults', {
-          sessionId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        logger.warn('Failed to read session memory preferences; using defaults', { sessionId, error: error instanceof Error ? error.message : String(error) });
       }
     }
 
@@ -1078,6 +1076,7 @@ export class AgentOrchestrator {
       requestedAgentId,
       publishContextHealth: options?.runRegistration !== 'auxiliary',
       memoryMode: sessionMemoryMode,
+      projectMemoryPolicy,
       suppressedMemoryEntryIds,
       workingDirectory: runWorkingDirectory,
       projectConfigDirectory: workspaceScope?.primaryRoot ?? runWorkingDirectory,

@@ -134,6 +134,15 @@ export function useSessionMembers(sessionId: string | null): MemberPill[] {
       const name = agent.name || roleId;
       const profession = professionOf(roleId);
       const shown = localizeRole(roleId, { name, profession });
+      const liveAgent = liveAgentById.get(agent.id);
+      const mergedAgent: SwarmAgentState = liveAgent && (liveAgent.worktreePath || liveAgent.worktreeBranch || liveAgent.parentWorktreePath)
+        ? {
+            ...agent,
+            worktreePath: agent.worktreePath ?? liveAgent.worktreePath,
+            worktreeBranch: agent.worktreeBranch ?? liveAgent.worktreeBranch,
+            parentWorktreePath: agent.parentWorktreePath ?? liveAgent.parentWorktreePath,
+          }
+        : agent;
       return {
         key: agent.id,
         roleId,
@@ -145,8 +154,8 @@ export function useSessionMembers(sessionId: string | null): MemberPill[] {
         status: pillStatusOf(agent.status),
         isLead: roleId === teamLeadRoleId,
         filesChanged: agent.filesChanged,
-        lastActivityAt: memberProgressAnchor(agent, liveAgentById.get(agent.id)),
-        agent,
+        lastActivityAt: memberProgressAnchor(agent, liveAgent),
+        agent: mergedAgent,
         record: records?.[index],
       } satisfies MemberPill;
     });
@@ -221,6 +230,55 @@ function mixedOutcomeSummary(rows: AgentRow[], t: ReturnType<typeof useI18n>['t'
   return reason
     ? t.chat.delegationReceipt.failureDetail.replace('{status}', summary).replace('{reason}', reason)
     : summary;
+}
+
+function formatTeamChipSummary(
+  team: NonNullable<ReturnType<typeof usePanelRecord>>,
+  t: ReturnType<typeof useI18n>['t'],
+): { summary: string; actionLabel: string } {
+  const chip = t.expert.memberBar.teamChip;
+  const total = team.progress.all.length;
+  const delivered = team.progress.all.filter((item) => item.done).length;
+  const nonLeadMembers = team.progress.members.filter((row) => !row.isLead);
+  let awaitingApproval = 0;
+  let executing = 0;
+  let waiting = 0;
+  let failed = 0;
+  let cancelled = 0;
+  for (const row of nonLeadMembers) {
+    const status = row.member?.record?.status;
+    if (row.hold) {
+      awaitingApproval++;
+    } else if (status === 'running') {
+      executing++;
+    } else if (status === 'pending' || status === 'ready') {
+      waiting++;
+    } else if (status === 'failed') {
+      failed++;
+    } else if (status === 'cancelled') {
+      cancelled++;
+    }
+  }
+
+  const parts: string[] = [];
+  const active = executing > 0 || waiting > 0 || awaitingApproval > 0;
+  if (total > 0) {
+    if (!active && delivered === total && failed === 0 && cancelled === 0) {
+      parts.push(interpolate(chip.allDelivered, { total }));
+    } else {
+      parts.push(interpolate(chip.deliveredRatio, { done: delivered, total }));
+    }
+  }
+  if (awaitingApproval > 0) parts.push(interpolate(chip.awaitingApproval, { count: awaitingApproval }));
+  if (executing > 0) parts.push(interpolate(chip.executing, { count: executing }));
+  if (waiting > 0) parts.push(interpolate(chip.waiting, { count: waiting }));
+  if (failed > 0) parts.push(interpolate(chip.failed, { count: failed }));
+  if (cancelled > 0) parts.push(interpolate(chip.cancelled, { count: cancelled }));
+
+  return {
+    summary: parts.length > 0 ? parts.join(' · ') : team.progress.summary,
+    actionLabel: !active && delivered > 0 ? chip.viewDeliverables : chip.viewTeam,
+  };
 }
 
 export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessionId }) => {
@@ -299,8 +357,9 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
   const mixed = !firstWorking && !waiting.length && !team?.record
     ? mixedOutcomeSummary([...failed, ...cancelled, ...rows.filter((row) => row.status === 'done')], t)
     : null;
+  const teamChip = team?.record ? formatTeamChipSummary(team, t) : null;
   const visibleSummary = rows.length === 0 ? t.expert.teamRecord.approval + ' · ' + t.decisionCard.swarm.title
-    : team?.record ? team.progress.summary : mixed ?? (outcome === 'delete-incomplete' && outcomeRow?.failureReason
+    : teamChip ? teamChip.summary : mixed ?? (outcome === 'delete-incomplete' && outcomeRow?.failureReason
     ? t.chat.delegationReceipt.failureDetail.replace('{status}', outcomeSummary ?? summary).replace('{reason}', outcomeRow.failureReason)
     : summary);
   const failureTitle = [...failed, ...cancelled].map((row) => row.failureReason
@@ -328,7 +387,11 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
         {rows.slice(0, 4).map((row) => <ChipAvatar key={row.key} row={row} />)}
       </span>
       <span className={mixed || outcome === 'delete-incomplete' ? undefined : 'truncate'}>{visibleSummary}</span>
-      {!team && mergeLabel && (
+      {teamChip ? (
+        <span data-testid="member-bar-team-action" className="ml-auto shrink-0 whitespace-nowrap pl-2 text-zinc-400">
+          {teamChip.actionLabel}
+        </span>
+      ) : !team && mergeLabel && (
         <span data-testid="member-bar-merge-state" className="ml-auto shrink-0 pl-2 text-zinc-400">
           {mergeLabel}
         </span>
