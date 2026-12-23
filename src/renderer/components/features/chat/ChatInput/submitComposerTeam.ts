@@ -7,37 +7,45 @@ import { useComposerStore } from '../../../../stores/composerStore';
 import { toast } from '../../../../hooks/useToast';
 import type { Translations } from '../../../../i18n';
 
-// Questions and remarks. Interrogatives are a closed class, unlike the verbs that can name a task.
-const NOT_A_REQUEST = /[?？]|[吗呢么了][。.！!]*$|什么|[怎哪谁啥]|(?<![任几])何|多[久长少大]|(?<![这那前后近好十])几|[是能可会]否|(\p{Script=Han})[不没]\1|\b(?:how|what|why|which|whether)\b|(?:^|[,.;:]\s*)(?:is|are|do|does|did|can|could|should|would|will)\s/iu;
-const ASK = /^(?:请你?|麻烦你?|帮我|please\s+)+\s*/i;
-// The team itself is the object of the request.
-const USE_TEAM = /^(?:组建?(?:一个|个)?|使?用(?:一个|个)?|让)团队(?:来|去|帮我|负责|分工)\s*\S|^(?:set up|assemble|form|use) (?:a|the) team to \S/i;
+// Interrogatives are a closed class, unlike the verbs that can name a task.
+const QUESTION = /[?？]|[吗呢么][。.！!]*$|什么|[怎哪谁啥]|(?<![任几])何|有多|多[久长少大]|(?<![这那前后近好十])几|[是能可会]否|(\p{Script=Han})[不没]\1|\b(?:how|what|why|which|whether)\b|(?:^|[,.;:]\s*)(?:is|are|do|does|did|can|could|should|would|will)\s/iu;
+const FILE = String.raw`(?:[a-z0-9_-][a-z0-9._-]*|(?<=\s)[\p{L}\p{N}_-]+)\.md`;
+
+// An English imperative is a request by its form. The team, or each member's own duty, must be its object.
+const EN_TEAM = /^(?:set up|assemble|form|use) (?:a|the) team to \S/i;
+const EN_DUTIES = /^have one (?:person|member) (.+?),? and another (?:person |member )?(.+?)[.!]*$/i;
+const EN_SOURCES = new RegExp(String.raw`^divide (?:this|the) task of checking (${FILE}(?:(?:, (?:and )?| and )${FILE})+)(?:\. (?:cite each source and )?independently review (?:the|each) \w+)?\.?$`, 'iu');
+
+// The same Chinese clause can be the topic of a question or a remark, so only these openings make it a request.
+const ASK = /^(?:请你?|麻烦你?|帮我)+\s*/;
+const TEAM = /^(?:组建?(?:一个|个)?|使?用(?:一个|个)?|让)团队(?:来|去|负责|分工)\s*\S/;
 const DIVIDE = /^(?:(?:按任务)?分工|(?:安排|让)[两二2](?:个|位|名)?(?:人|成员)(?:分别|分工))[，,:：\s]*/;
 const ASSIGN = /^(?:安排|让|由)/;
 const DUTY = /^(?:另外?)?一(?:个|位|名)?(?:人|成员)(?:来|去)?(?:负责)?\s*(\S.*)$/;
-const EN_DUTIES = /^have one (?:person|member) (.+?),? and another (?:person |member )?(.+?)[.!]*$/i;
-const CHECK = /^(?:核对|调查|调研)/;
-const EN_CHECK = /^divide (?:this|the) task of checking (.+?)(?:\. (?:cite each source and )?independently review [^.]+)?[.]?$/i;
-const REVIEW = /^独立复核(?:后(?:交|提交).+)?$/;
-// Ways to finish the same assignment. Any other trailing clause may turn it into a batch, so it stays in chat.
-const DELIVERY = /^(?:分别标注来源|以.+为准|(?:最后|再)?(?:交|提交)一份.+)$/;
+// Checking is the whole clause. A second operation beside it makes the request something else.
+const SOURCES = new RegExp(String.raw`^(?:核对|调查|调研)\s*(${FILE}(?:\s*(?:、|和|与|以?及)\s*${FILE})+)$`, 'iu');
+const CHECK = /^(?:核对|调查|调研)[^并再后]+$/;
+const REVIEW = /^独立复核(?:后(?:交|提交)[^并再]+)?$/;
+const DELIVERY = /^(?:分别标注来源|以.+为准|(?:最后|再)?(?:交|提交)一份[^并再]+)$/;
 
-const namesTwoSources = (work: string) =>
-  /\.md$/i.test(work) && divisionSources(work).filter(source => /\.md$/i.test(source)).length >= 2;
+const distinct = (sources: string) => divisionSources(sources).length > 1;
 
 /** Ordinary send is the default. Only a request for a team, or for two distinct duties, opens the preview. */
 function asksForTeam(text: string): boolean {
-  if (NOT_A_REQUEST.test(text)) return false;
+  if (QUESTION.test(text)) return false;
+  const english = text.replace(/^please\s+/i, '');
+  if (EN_TEAM.test(english)) return true;
+  const pair = english.match(EN_DUTIES);
+  if (pair) return pair[1] !== pair[2];
+  const listed = english.match(EN_SOURCES);
+  if (listed) return distinct(listed[1]);
+
   const split = (value: string) => value.split(/[，,；;。！!\n]|、(?=(?:另外?)?一(?:个|位|名)?(?:人|成员))/)
     .map(part => part.trim()).filter(Boolean);
-  if (split(text).some((part, i) => (i === 0 || ASK.test(part)) && USE_TEAM.test(part.replace(ASK, '')))) return true;
+  if (split(text).some(part => ASK.test(part) && TEAM.test(part.replace(ASK, '')))) return true;
+  if (!ASK.test(text)) return false;
 
   const request = text.replace(ASK, '');
-  const pair = request.match(EN_DUTIES);
-  if (pair) return pair[1] !== pair[2];
-  const sources = request.match(EN_CHECK)?.[1];
-  if (sources) return namesTwoSources(sources);
-
   const work = request.replace(DIVIDE, '');
   const clauses = split(work.replace(ASSIGN, ''));
   const finishes = (part: string) => DELIVERY.test(part) || REVIEW.test(part);
@@ -49,8 +57,9 @@ function asksForTeam(text: string): boolean {
   }
   // Divided checking needs two named sources, or an independent reviewer as the second role.
   const [first = '', ...rest] = clauses;
-  return work !== request && CHECK.test(first) && rest.every(finishes)
-    && (namesTwoSources(first) || rest.some(part => REVIEW.test(part)));
+  if (work === request || !rest.every(finishes)) return false;
+  const sources = first.match(SOURCES)?.[1];
+  return sources ? distinct(sources) : CHECK.test(first) && rest.some(part => REVIEW.test(part));
 }
 
 export function shouldPreviewDivision(text: string) {
