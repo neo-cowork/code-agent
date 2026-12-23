@@ -54,6 +54,9 @@ it.each([
   expect(images).toHaveLength(2);
   expect(images[1].getAttribute('src')).toBe(thumb.getAttribute('src'));
   expect(screen.getByTitle(attachment.name)).toBeTruthy();
+  expect(screen.getByRole('dialog').parentElement).toBe(document.body);
+  fireEvent.click(screen.getByTitle('关闭'));
+  expect(screen.getAllByRole('img')).toHaveLength(1);
 });
 
 it.each(['heic-failed', 'throw', 'missing path', 'JPEG failure'])('reports unsupported on %s', async mode => {

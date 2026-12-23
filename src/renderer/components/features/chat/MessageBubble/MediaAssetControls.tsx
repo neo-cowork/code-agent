@@ -63,7 +63,7 @@ function getMediaAssetParentLabels(asset: SessionMediaAsset): string[] {
 
 function getMediaAssetSourceLabels(
   asset: SessionMediaAsset,
-  copy: ToolScreenshotCopy,
+  copy: ToolScreenshotCopy & MediaSourceCopy,
   language: Language,
 ): string[] {
   return Array.from(new Set(asset.sources.map((source) => {
@@ -76,7 +76,7 @@ function getMediaAssetSourceLabels(
       || source.turnId;
     switch (source.source) {
       case 'attachment':
-        return label ? `附件 ${label}` : '附件';
+        return label ? `${copy.mediaSource.attachment} ${label}` : copy.mediaSource.attachment;
       case 'markdown':
         return label ? `正文 ${label}` : '正文图片';
       case 'tool_result':
@@ -334,22 +334,22 @@ export function MediaAssetActionBar({
     lightbox: {
       icon: <Maximize2 className="h-3.5 w-3.5" />,
       menuIcon: <Maximize2 className="h-3.5 w-3.5 text-zinc-500" />,
-      label: '查看',
-      title: '放大查看',
+      label: t.attachmentPreview.view,
+      title: t.attachmentPreview.enlarge,
       run: () => onOpenLightbox?.(),
     },
     open: {
       icon: <ExternalLink className="h-3.5 w-3.5" />,
       menuIcon: <ExternalLink className="h-3.5 w-3.5 text-zinc-500" />,
-      label: '打开',
-      title: '打开',
+      label: t.attachmentPreview.openOriginal,
+      title: t.attachmentPreview.openOriginal,
       run: () => void openMediaAsset(asset),
     },
     save: {
       icon: <Download className="h-3.5 w-3.5" />,
       menuIcon: <Download className="h-3.5 w-3.5 text-zinc-500" />,
-      label: '保存',
-      title: '保存',
+      label: t.common.save,
+      title: t.common.save,
       run: () => void saveMediaAsset(asset),
     },
     reveal: {
@@ -547,7 +547,7 @@ export function MediaAssetLightbox({
             <div className="truncate text-xs text-zinc-500">{sourceSummary}</div>
             {sourceLabels.length > 0 && (
               <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-zinc-500">
-                <span className="shrink-0">来源</span>
+                <span className="shrink-0">{t.attachmentPreview.source}</span>
                 {sourceLabels.map((label) => (
                   <span
                     key={label}
@@ -579,7 +579,7 @@ export function MediaAssetLightbox({
             type="button"
             className="inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
             onClick={onClose}
-            title="关闭"
+            title={t.common.close}
           >
             <X className="h-4 w-4" />
           </button>

@@ -3,6 +3,7 @@
 // ============================================================================
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Button } from '../../../primitives/Button';
 import { useAttachmentImagePreview } from './useAttachmentImagePreview';
 import { ImageFailureMessage } from './ImageFailureMessage';
@@ -714,11 +715,13 @@ export const AttachmentDisplay: React.FC<AttachmentDisplayProps> = ({ attachment
         ))}
       </div>
 
-      {expandedMedia && (
+      {/* Keep the full-size photo and close control above the scrolling message and composer. */}
+      {expandedMedia && createPortal(
         <MediaAssetLightbox
           asset={expandedMedia}
           onClose={() => setExpandedMedia(null)}
-        />
+        />,
+        document.body,
       )}
     </div>
   );
