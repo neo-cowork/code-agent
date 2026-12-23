@@ -354,7 +354,7 @@ export class TaskManager extends EventEmitter {
     sessionId: string,
     message: string,
     attachments?: unknown[],
-    { isLaunchCancelled, ...options }: BackgroundRunOptions & { isLaunchCancelled?: () => boolean } = {},
+    { isLaunchCancelled, ...options }: BackgroundRunOptions & { isLaunchCancelled?: () => boolean } = { mode: 'normal' },
     messageMetadata?: MessageMetadata,
     workspaceScope?: WorkspaceScope,
     title?: string,
