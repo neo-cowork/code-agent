@@ -14,7 +14,7 @@ import * as os from '../../../src/renderer/utils/osNotification';
 const task = { id: 'a', sessionId: 'one', title: 'Weekly', duration: '1 min', open: vi.fn() };
 beforeEach(() => {
   vi.useFakeTimers();
-  useAppStore.setState({ language: 'zh', activeView: 'chat', showCronCenter: false, showSettings: false });
+  useAppStore.setState({ language: 'zh', showCronCenter: false, showSettings: false });
   useSessionStore.setState({ currentSessionId: null });
   useWorkbenchFocusStore.setState({ workbenchFocused: false });
   useBackgroundTaskStore.setState({ tasks: [] });
