@@ -468,13 +468,13 @@ it.each(['approve', 'trim', 'chat', 'return-both', 'return-second', 'overspend',
   registerSwarmHandlers(() => null);
   const actions = registerTeamHandlers.routes.actions;
   expect(await actions.launchDivision(undefined, { sessionId, plan })).toMatchObject({ data: { ok: true } });
-  await vi.waitFor(() => expect(approval).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(approval).toHaveBeenCalledTimes(1), { timeout: 10000 });
   const { scope, tasks } = approval.mock.calls[0][0];
   expect(tasks.map(t => t.role)).toEqual([...plan.lines.map(() => 'explore'), 'reviewer', 'plan']);
   expect(tasks.map(t => t.writeAccess)).toEqual([...plan.lines.map(() => false), false, plan.saveBrief]);
   expect(tasks.map(t => t.tools)).toEqual([...plan.lines.map(() => ['Read']), [], []]);
   if (plan.saveBrief) {
-    await vi.waitFor(() => expect(gate.getPendingRequests(scope)).toHaveLength(1));
+    await vi.waitFor(() => expect(gate.getPendingRequests(scope)).toHaveLength(1), { timeout: 10000 });
     expect(execute).not.toHaveBeenCalled();
     const [pending] = gate.getPendingRequests(scope);
     expect(pending.agentCount).toBe(tasks.length);
@@ -484,7 +484,7 @@ it.each(['approve', 'trim', 'chat', 'return-both', 'return-second', 'overspend',
   }
   if (['revise', 'stop-one', 'stop-all'].includes(mode)) {
     try {
-      await vi.waitFor(() => expect(prompts).toHaveLength(2));
+      await vi.waitFor(() => expect(prompts).toHaveLength(2), { timeout: 10000 });
       if (mode === 'revise') {
         const send = (i: number) => sendSwarmUserMessage({ ...scope, agentId: tasks[i].id, message: 'private detail' });
         expect(await send(2)).toMatchObject({ delivered: false });

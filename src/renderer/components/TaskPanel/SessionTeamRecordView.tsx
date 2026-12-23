@@ -359,7 +359,8 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
   const brief = record?.progress.brief;
   const briefTitle = brief && progress.titles.get(brief.taskId);
   // Only the run in progress can still take a new scope.
-  const revisable = sessionId && record && team.scope.runId === activeRunId && record.progress.members?.some(member =>
+  const runId = taskTeamScope(sessionId, progress.members[0]?.member?.record?.runId)?.runId;
+  const revisable = sessionId && record && runId && runId === activeRunId && record.progress.members?.some(member =>
     member.divisionDuty === 'author' && (member.status === 'prepared' || member.status === 'dispatched'));
   const { counts, taskCounts } = progress;
   const teamMemberKeys = new Set(progress.members.map(row => row.key));
@@ -838,7 +839,7 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
       )}
 
       {briefTitle && <DivisionBrief itemId={brief.itemId} title={briefTitle} />}
-      {revisable && <DivisionRevision key={record.key} sessionId={sessionId} runId={team.scope.runId} refresh={record.retry} />}
+      {revisable && <DivisionRevision key={record.key} sessionId={sessionId} runId={runId} refresh={record.retry} />}
 
       <div
         role="tablist"
