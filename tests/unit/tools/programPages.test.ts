@@ -138,7 +138,9 @@ it.each([
     return Buffer.from(Array.from({ length: 400_000 }, () => { seed = (seed * 1103515245 + 12345) % 2147483648; return (seed >> 16) & 255 || 1; }).filter(byte => byte !== 10));
   }],
   ['one-, two- and four-byte GB18030', 'gbk', () => gb18030()],
-  ['GB18030 behind a UTF-8 signature', 'gbk', () => Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), gb18030()])],
+  ['GB18030 behind a UTF-8 signature', 'gbk', () =>
+    // Two-byte characters only: a cut that is off by one never falls back into step.
+    Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.alloc(320_000, Buffer.from([0xd6, 0xd0]))])],
 ])('cuts a long line of %s into the text of the whole line', async (_label, encoding, bytes) => {
   const raw = bytes();
   const dir = await workspaceWith({ 'long.txt': raw });
