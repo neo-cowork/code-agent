@@ -642,6 +642,14 @@ describe('SessionMemberBar（折叠 chip）', () => {
     expect(chip.textContent).toBe(expected + '›');
   });
 
+  it.each(['zh', 'en'] as const)('counts multiple agents under one status label in %s', async (language) => {
+    appState.language = language;
+    const chip = await renderTasks(background('notes', 'cancelled'), background('report', 'completed'), background('archive', 'completed'));
+    expect(chip.textContent).toBe(language === 'zh'
+      ? '3 个代理 · 1 个已取消 · 2 个完成›'
+      : '3 agents · 1 Cancelled · 2 Done›');
+  });
+
   it('orders failure before cancellation and success', async () => {
     const chip = await renderTasks(background('report', 'completed'), background('notes', 'cancelled'), background('archive', 'failed'));
     expect(chip.textContent).toBe('3 个代理 · 1 个失败 · 1 个已取消 · 1 个完成›');

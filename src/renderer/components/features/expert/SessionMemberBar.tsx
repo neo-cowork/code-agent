@@ -20,7 +20,7 @@ import { useAgentRegistryStore } from '../../../stores/agentRegistryStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
-import { interpolatePlural } from '../../../i18n/interpolate';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import type { SwarmAgentState } from '@shared/contract/swarm';
 import type { SwarmRunAgentRecord } from '@shared/contract/swarmTrace';
 import { isAgentFailureCode } from '@shared/contract/agentFailure';
@@ -215,7 +215,7 @@ function mixedOutcomeSummary(rows: AgentRow[], t: ReturnType<typeof useI18n>['t'
   }
   if (counts.size < 2) return null;
   const parts = Array.from(counts, ([label, count]) =>
-    interpolatePlural(text.collapsedOutcomeCount, count).replace('{status}', label));
+    interpolate(text.collapsedOutcomeCount, { count, status: label }));
   const summary = interpolatePlural(text.collapsedOutcome, rows.length).replace('{status}', parts.join(' · '));
   const reason = rows.find((row) => row.outcomeKey === 'delete-incomplete' && row.failureReason)?.failureReason;
   return reason
