@@ -163,6 +163,7 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     expect(prompt).toContain('【宿主逐字核对】\n"是/否"：没有在正文中完整出现');
     expect(config.systemPrompt).toContain('引文是原文。正文必须完整出现这一整段');
     expect(config.systemPrompt).toContain('引文是备选项。正文必须选定一项作答');
+    expect(config.systemPrompt).toContain('不因为更早的不完整回复判 FAIL');
     // Otherwise the model asks for completion again without writing the missing text.
     expect(h.injectSystemMessage).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('这一轮先不调用工具，直接在聊天正文里写出缺少的内容'), 'goal-gate');
 
