@@ -411,7 +411,7 @@ export function PermissionCard({
   const requesterLine = memberLabel ? p.requestedBy.replace('{name}', () => memberLabel)
     : role && role !== 'background'
     ? p.requestedBy.replace('{name}', agentNodeLabel({ role }, t.agentRoleLabels))
-    : backgroundTitle && described.kind !== 'shell'
+    : backgroundTitle && described.kind !== 'shell' && request.tool !== 'screenshot.analyze'
       ? p.requestedByBackgroundTask.replace('{title}', () => backgroundTitle)
       : backgroundTitle || request.backgroundLane
         ? p.requestedByBackgroundTaskGeneric
