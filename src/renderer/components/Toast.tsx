@@ -7,7 +7,12 @@ import React from 'react';
 import { Check, X, Info, AlertTriangle } from 'lucide-react';
 import { useToastStore, type ToastType } from '../hooks/useToast';
 import { Z_LAYERS } from '../styles/zLayers';
-import { setToastReserve } from './toastReserve';
+import {
+  hasToastBottomObstruction,
+  setToastReserve,
+  subscribeToastBottomObstruction,
+} from './toastReserve';
+import { useWorkbenchFocusStore } from '../stores/workbenchFocusStore';
 
 const ICON_MAP: Record<ToastType, React.ReactNode> = {
   success: <Check className="h-3.5 w-3.5" />,
@@ -25,6 +30,15 @@ const COLOR_MAP: Record<ToastType, string> = {
 
 export const ToastContainer: React.FC = () => {
   const { toasts, removeToast } = useToastStore();
+  const workbenchFocused = useWorkbenchFocusStore((s) => s.workbenchFocused);
+  const bottomObstructed = React.useSyncExternalStore(
+    subscribeToastBottomObstruction,
+    hasToastBottomObstruction,
+    () => false,
+  );
+  // 底部决策卡（提问/审批/计划确认）展开或全屏预览专注态时，将浮层挪到顶部安全区，
+  // 避免遮挡提问输入、授权按钮或预览正文（NEO-026）。常态仍保持底部居中与 --toast-reserve 契约。
+  const avoidBottomCenter = bottomObstructed || workbenchFocused;
   const stackRef = React.useRef<HTMLDivElement | null>(null);
   const lastPublishedRef = React.useRef(-1);
 
@@ -32,18 +46,18 @@ export const ToastContainer: React.FC = () => {
   // 页面自己躲，不如把占位发布成根节点上的 CSS 变量 --toast-reserve：值取真实
   // 几何「栈顶到视口底的距离」（含 bottom-32 锚定偏移，即可能压到内容的整条带），
   // 消费方（TurnBasedTraceView 的列表 Footer）用它把内容顶到 toast 上缘之上，
-  // 无 toast / 卸载时归零，其他页面不受影响。发布走 toastReserve 的共享契约：
+  // 无 toast / 卸载 / 切到顶部避让态时归零，其他页面不受影响。发布走 toastReserve 的共享契约：
   // 写变量的同帧广播事件，贴底跟随中的列表借它在同一帧内钉底（见
   // useSessionEntryScroll 的 useToastReserveBottomKeep）。值没变就不重发。
   const publishReserve = React.useCallback(() => {
     const stack = stackRef.current;
-    const reserve = stack
+    const reserve = stack && !avoidBottomCenter
       ? Math.max(0, window.innerHeight - stack.getBoundingClientRect().top)
       : 0;
     if (reserve === lastPublishedRef.current) return;
     lastPublishedRef.current = reserve;
     setToastReserve(reserve);
-  }, []);
+  }, [avoidBottomCenter]);
 
   // 每次 render 后重测（增删 toast 都会 render）；栈高变化（多条/换行）不一定
   // 伴随 render，用 ResizeObserver 追帧。jsdom 没有这个 API 也没有布局，跳过——
@@ -65,8 +79,12 @@ export const ToastContainer: React.FC = () => {
 
   if (toasts.length === 0) return null;
 
+  const anchorClass = avoidBottomCenter
+    ? 'pointer-events-none fixed top-14 left-1/2 -translate-x-1/2 flex flex-col gap-2 max-w-sm'
+    : 'pointer-events-none fixed bottom-32 left-1/2 -translate-x-1/2 flex flex-col gap-2 max-w-sm';
+
   return (
-    <div ref={stackRef} className="pointer-events-none fixed bottom-32 left-1/2 -translate-x-1/2 flex flex-col gap-2 max-w-sm" style={{ zIndex: Z_LAYERS.toast }}>
+    <div ref={stackRef} className={anchorClass} style={{ zIndex: Z_LAYERS.toast }}>
       {toasts.map((t) => (
         <div
           key={t.id}

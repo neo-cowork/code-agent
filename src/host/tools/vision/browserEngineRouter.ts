@@ -318,6 +318,24 @@ export function resolveBrowserActionEngine(
   }
 
   if (requested === 'relay') {
+    if (input.intent === 'preview' || isLocalOrPreviewUrl(input.targetUrl)) {
+      return {
+        selectedEngine: 'relay',
+        requestedEngine: requested,
+        reason: 'explicit_relay_local_preview_blocked',
+        recovery: recovery({
+          eligibility: {
+            ready: false,
+            code: 'SURFACE_POLICY_BLOCKED',
+            recommendedAction: 'use_engine_managed',
+            reason: 'Local or preview pages must be verified in the isolated managed browser, never through the user browser Relay tab.',
+          },
+          requestedEngine: requested,
+          selectedEngine: null,
+          availableEngines: available,
+        }),
+      };
+    }
     if (!relay.ready) {
       return {
         selectedEngine: 'relay',
