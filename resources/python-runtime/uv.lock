@@ -8,6 +8,19 @@ resolution-markers = [
 ]
 
 [[package]]
+name = "appscript"
+version = "1.5.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "lxml", marker = "sys_platform != 'emscripten' and sys_platform != 'win32'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f9/d2/40084348ba555fd9e6d3f8d84ee049fbad8f7f02b48f76efc228ef6e4819/appscript-1.5.0.tar.gz", hash = "sha256:cfe7a48215f131c5a55c5e675ca7b70e0c92e65e71725dc11a699720d93c57dc", size = 297310, upload-time = "2026-10-13T05:05:24.854Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b5/3d/6f64632cbc3b389ea7c05b7bd7aa238a5e880f4a46735b9a6169588e119c/appscript-1.5.0-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:96484ae9d07bf19b2aa0110544457dd6db4b2a0df855603101a5e7a7f62b3dd6", size = 99690, upload-time = "2026-10-13T05:05:20.412Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/dc/78ff6dfb2fdd6450458cdbfac00f9d4f1317d1e9065015231372f89503cc/appscript-1.5.0-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:675633878176a0b345c6fa81109a9bd68a293a9b5e2b03ee0efc4c78e26abfc9", size = 85588, upload-time = "2026-10-13T05:05:21.564Z" },
+]
+
+[[package]]
 name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
@@ -347,6 +360,18 @@ wheels = [
 ]
 
 [[package]]
+name = "psutil"
+version = "7.2.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/aa/c6/d1ddf4abb55e93cebc4f2ed8b5d6dbad109ecb8d63748dd2b20ab5e57ebe/psutil-7.2.2.tar.gz", hash = "sha256:0746f5f8d406af344fd547f1c8daa5f5c33dbc293bb8d6a16d80b4bb88f59372", size = 493740, upload-time = "2026-01-28T18:14:54.428Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/81/69/ef179ab5ca24f32acc1dac0c247fd6a13b501fd5534dbae0e05a1c48b66d/psutil-7.2.2-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:eed63d3b4d62449571547b60578c5b2c4bcccc5387148db46e0c2313dad0ee00", size = 130664, upload-time = "2026-01-28T18:15:09.469Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/64/665248b557a236d3fa9efc378d60d95ef56dd0a490c2cd37dafc7660d4a9/psutil-7.2.2-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:7b6d09433a10592ce39b13d7be5a54fbac1d1228ed29abc880fb23df7cb694c9", size = 131087, upload-time = "2026-01-28T18:15:11.724Z" },
+    { url = "https://files.pythonhosted.org/packages/e7/36/5ee6e05c9bd427237b11b3937ad82bb8ad2752d72c6969314590dd0c2f6e/psutil-7.2.2-cp36-abi3-macosx_10_9_x86_64.whl", hash = "sha256:ed0cace939114f62738d808fdcecd4c869222507e266e574799e9c0faa17d486", size = 129090, upload-time = "2026-01-28T18:15:22.168Z" },
+    { url = "https://files.pythonhosted.org/packages/80/c4/f5af4c1ca8c1eeb2e92ccca14ce8effdeec651d5ab6053c589b074eda6e1/psutil-7.2.2-cp36-abi3-macosx_11_0_arm64.whl", hash = "sha256:1a7b04c10f32cc88ab39cbf606e117fd74721c831c98a27dc04578deb0c16979", size = 129859, upload-time = "2026-01-28T18:15:23.795Z" },
+]
+
+[[package]]
 name = "pycparser"
 version = "3.0"
 source = { registry = "https://pypi.org/simple" }
@@ -434,6 +459,7 @@ dependencies = [
     { name = "pdfplumber" },
     { name = "python-docx" },
     { name = "python-pptx" },
+    { name = "xlwings" },
 ]
 
 [package.metadata]
@@ -443,6 +469,17 @@ requires-dist = [
     { name = "pdfplumber" },
     { name = "python-docx" },
     { name = "python-pptx" },
+    { name = "xlwings" },
+]
+
+[[package]]
+name = "pywin32"
+version = "312"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fc/2b/1f3cded5822fd49c02f40544cbb5f58c7cfd6b1694869fd476cb6170ee97/pywin32-312-cp314-cp314-win32.whl", hash = "sha256:a77a90fbb6881238d2ca9c6fd797b25817f3768fe78d214a90137ff055a75f5b", size = 6468928, upload-time = "2026-06-04T07:49:43.188Z" },
+    { url = "https://files.pythonhosted.org/packages/21/82/3bf86d2e2808902013132e1ce905a7da0da53790f3836c64bf44d55e24f3/pywin32-312-cp314-cp314-win_amd64.whl", hash = "sha256:a4dd3a848290ef724347b19f301045831d8e802fa4464f491b98b1e0a081432e", size = 7024157, upload-time = "2026-06-04T07:49:45.34Z" },
+    { url = "https://files.pythonhosted.org/packages/a4/0e/73f6d6800b4f27655abd9e9f6aaeaefcddb2b946e4674efa2bab184a7f7b/pywin32-312-cp314-cp314-win_arm64.whl", hash = "sha256:9fce94568364e0155e6dfb781ac5d95903be8baf28670632beab1b523f300daa", size = 6839598, upload-time = "2026-06-04T07:49:47.613Z" },
 ]
 
 [[package]]
@@ -479,4 +516,27 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/46/2c/c06ef49dc36e7954e55b802a8b231770d286a9758b3d936bd1e04ce5ba88/xlsxwriter-3.2.9.tar.gz", hash = "sha256:254b1c37a368c444eac6e2f867405cc9e461b0ed97a3233b2ac1e574efb4140c", size = 215940, upload-time = "2025-09-16T00:16:21.63Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/3a/0c/3662f4a66880196a590b202f0db82d919dd2f89e99a27fadef91c4a33d41/xlsxwriter-3.2.9-py3-none-any.whl", hash = "sha256:9a5db42bc5dff014806c58a20b9eae7322a134abb6fce3c92c181bfb275ec5b3", size = 175315, upload-time = "2025-09-16T00:16:20.108Z" },
+]
+
+[[package]]
+name = "xlwings"
+version = "0.37.17"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "appscript", marker = "sys_platform == 'darwin'" },
+    { name = "psutil", marker = "sys_platform == 'darwin'" },
+    { name = "pywin32", marker = "sys_platform == 'win32'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ef/48/14d780b995fdee517fa7f56d450717596b6901ac59285f7ec84d339271a8/xlwings-0.37.17.tar.gz", hash = "sha256:a47ac3e6e68a2e49bd302cfe8c6246f648c30ff7bee6c222285fca276f143485", size = 2788766, upload-time = "2026-12-09T16:11:30.527Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/23/99/3fc2d02c11a586da66809138a5b6e20552c3213665004c7833931c137f35/xlwings-0.37.17-cp314-cp314-macosx_10_12_x86_64.whl", hash = "sha256:20a9110afdb088a1bab15945589c1500857e9473811ea26c602a4e6db6c8a5eb", size = 1519993, upload-time = "2026-12-09T16:11:00.917Z" },
+    { url = "https://files.pythonhosted.org/packages/9b/56/790721eabde3bb4481902f11b81a1719058bd6e862c17a9d81063d1c438a/xlwings-0.37.17-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:c843a762fcb8ce92a1f96cdf20590dfc8f46a4a04a0bc8179c08ba102669266b", size = 1510254, upload-time = "2026-12-09T16:11:02.712Z" },
+    { url = "https://files.pythonhosted.org/packages/c4/49/e8234dff01610645c9c71e6816124eb5266dede99bf02ef34e13f1af00ef/xlwings-0.37.17-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:efb14de4219086fa362e224c94b3a2f74eaeaa5bf56eb8854ce87d949a4f136e", size = 1570261, upload-time = "2026-12-09T16:11:04.216Z" },
+    { url = "https://files.pythonhosted.org/packages/15/7e/8428402138b835218b8237dca5ea0d95859c828cacc9dae9243783399a65/xlwings-0.37.17-cp314-cp314-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:49eb0b3254670fefab6c7b5a50a0656d3d120c73cc375ef1bbb11f21052ed338", size = 1567437, upload-time = "2026-12-09T16:11:05.766Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/d3/30c53cd693679873e0d75aaef04c6daa442b50b99f3ed45c755cdf741f74/xlwings-0.37.17-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:bac82c167f08ff37e2a53eadb09a3477fc05e806bab9f02a2e114745b64d54bb", size = 1571750, upload-time = "2026-12-09T16:11:07.298Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/2d/bd2f4d897c1fa43f31a472c64bbf725df6b081c7c63351a07b3254a98693/xlwings-0.37.17-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:39189f9319a9946182901ac4dd15caaf222382be3bac2e17a589f025ad7b1dbb", size = 1748130, upload-time = "2026-12-09T16:11:08.877Z" },
+    { url = "https://files.pythonhosted.org/packages/e1/3e/c6218f773cf9083d2f054445bb8ad2ccd8467300ba831e28408bec341918/xlwings-0.37.17-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:cc6ac31919a7a891ddf04c28aaa22ddc0b960917fabab5a5157bd7e381295a57", size = 1782537, upload-time = "2026-12-09T16:11:10.513Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/29/7b762e0dadd939d4513a2c7d689f022bccae177fa23cce8a9e6646c02264/xlwings-0.37.17-cp314-cp314-pyemscripten_2026_0_wasm32.whl", hash = "sha256:2797b8302c6cd1dc77b6237c23c78e5903994ac2eb2ff5e10b83439aca3b1bd0", size = 1255920, upload-time = "2026-12-09T16:11:12.455Z" },
+    { url = "https://files.pythonhosted.org/packages/11/8f/5582dd18eab02adfc8807d6b653c53f8a447e5727f3201e86421291d22d8/xlwings-0.37.17-cp314-cp314-win_amd64.whl", hash = "sha256:a59ed4dbe5740829d3f4b3592f26ee62c588e4e9771f2daceaf36a210fa5f0d8", size = 1734742, upload-time = "2026-12-09T16:11:13.908Z" },
+    { url = "https://files.pythonhosted.org/packages/27/98/659f29ed98e55fc444d2cc67e1ab9c5d8758e287fa67bfab880c6e592713/xlwings-0.37.17-py3-none-any.whl", hash = "sha256:c11a308b44cef6aa52ce115bb3cc72e109bde15416772c7b5bce9e8ef2c4f85f", size = 844117, upload-time = "2026-12-09T16:11:28.72Z" },
 ]

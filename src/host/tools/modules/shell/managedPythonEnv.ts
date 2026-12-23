@@ -24,7 +24,7 @@ export interface ManagedPythonEnvBlock {
 }
 
 const FIRST_INSTALL_HINT =
-  'Neo is downloading its managed Python (pandas/openpyxl/python-pptx/python-docx/pdfplumber included); ' +
+  'Neo is downloading its managed Python (pandas/openpyxl/python-pptx/python-docx/pdfplumber/xlwings included); ' +
   'a first install usually takes one to three minutes. This command was not run. ' +
   'Re-run it after the install finishes.';
 

@@ -8,6 +8,7 @@ dependencies = [
   "python-pptx",
   "python-docx",
   "pdfplumber",
+  "xlwings",
 ]
 
 [tool.uv]
