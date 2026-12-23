@@ -276,6 +276,8 @@ export interface AgentApplicationService {
   deleteSession(sessionId: string): Promise<void>;
   listSessions(options?: SessionListQueryOptions): Promise<Session[]>;
   /** 「去 TA 的会话」续聊判定：该专家最近活跃的专家主 thread（无则 null） */
+  resolveExpertHome(request: import('./expertThread').ExpertHomeRequest): Promise<import('./expertThread').ExpertHomeResult>;
+  expertHomeLinks(id: string): Promise<import('./expertThread').ExpertHomeLinks>;
   findExpertThreadSession(roleId: string): Promise<{ sessionId: string | null }>;
   updateSession(sessionId: string, updates: Partial<Session>): Promise<void>;
   archiveSession(sessionId: string): Promise<Session | null>;

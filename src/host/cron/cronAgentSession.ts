@@ -77,6 +77,7 @@ export async function createCronAgentSession(
   const loginGatedSiteOrigin = cronLoginGatedSiteOrigin(definition);
   // 写授权（N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1）：任务详情面板一键授权的文件夹
   // 随 run 带进会话来源，requestPermission 的放行判定只认这个 host 侧透传值。
+  const roleId = mailForward?.roleId ?? (action.type === 'agent' ? action.roleId : undefined);
   const writeGrantRoot = writeGrantRootFromMetadata(definition.metadata);
 
   return sessionManager.createSession({
@@ -103,7 +104,7 @@ export async function createCronAgentSession(
         ...(writeGrantRoot ? { writeGrantRoot } : {}),
         // 每封转交邮件是一项独立任务：侧栏据此不把它折进同一自动化的「xN 次运行」。
         ...(mailForward ? { [MAILBOX_FORWARD.JOB_METADATA_KEY]: true } : {}),
-        ...(mailForward?.roleId ? { roleId: mailForward.roleId } : {}),
+        ...(roleId ? { roleId } : {}),
       },
     },
     parentSessionId: sourceSessionId,

@@ -75,6 +75,7 @@ export async function appendCronAgentExpertThreadReceipt(
   const sessionManager = getSessionManager();
   const expertThreadSessionId = await ensureCronReceiptThread({
     roleId: input.roleId, title: input.roleId, workingDirectory: input.workingDirectory,
+    workspaceSessionId: input.workingDirectory ? input.cronSessionId : undefined,
   });
   const message: Message = {
     id: `cron-expert-receipt:${input.executionId ?? input.cronSessionId}`,

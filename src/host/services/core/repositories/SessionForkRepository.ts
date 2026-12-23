@@ -1,3 +1,4 @@
+import { readPersistedExpertThread } from '../../../../shared/contract/expertThread';
 import { createHash, randomUUID } from 'node:crypto';
 import type BetterSqlite3 from 'better-sqlite3';
 import type { Message } from '../../../../shared/contract/message';
@@ -198,6 +199,11 @@ export class SessionForkRepository {
 
     const transaction = this.db.transaction(() => {
       const source = this.requireForkableSource(sourceSessionId, input.ownerUserId);
+      const parent = parseJsonObject(source.metadata);
+      const expert = readPersistedExpertThread(parent);
+      const expertSide = expert && parent.expertThread
+        ? { ...expert, homeId: sourceSessionId }
+        : parent.expertSide;
       const existing = this.db.prepare(`
         SELECT id, child_session_id, request_digest, source_prefix_digest
         FROM session_forks
@@ -313,7 +319,7 @@ export class SessionForkRepository {
         input.nativeChildModel?.model ?? source.model_name,
         childWorkingDirectory,
         JSON.stringify({ kind: 'manual', metadata: { forkId: input.forkId } }),
-        JSON.stringify({ forkLineage: lineageMetadata }),
+        JSON.stringify({ forkLineage: lineageMetadata, expertSide }),
         sourceSessionId,
         input.nativeChildModel
           ? nativeForkEngine(childWorkingDirectory)
@@ -373,7 +379,7 @@ export class SessionForkRepository {
       lineageMetadata.anchorChildMessageId = anchorMapping.childMessageId;
       this.db.prepare(`
         UPDATE sessions SET metadata = ? WHERE id = ?
-      `).run(JSON.stringify({ forkLineage: lineageMetadata }), input.childSessionId);
+      `).run(JSON.stringify({ forkLineage: lineageMetadata, expertSide }), input.childSessionId);
 
       this.db.prepare(`
         INSERT INTO session_forks (

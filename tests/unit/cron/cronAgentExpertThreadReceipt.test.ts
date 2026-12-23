@@ -35,13 +35,18 @@ const sessionManager = vi.hoisted(() => ({
       updatedAt: 1,
     };
   }),
-  patchSessionMetadata: vi.fn(async () => {
-    if (state.persistExpertMarker) state.expertThreadId = 'created-expert-thread';
-    return state.persistExpertMarker;
+  patchSessionMetadata: vi.fn(),
+  resolveExpertHome: vi.fn(async (request: { roleId: string; title: string }, scheduled: boolean) => {
+    if (!state.persistExpertMarker) throw new Error('EXPERT_HOME_NOT_COMMITTED');
+    if (!state.expertThreadId) {
+      state.created.push({
+        title: request.title, workingDirectory: undefined, useSettingsPermissionDefault: scheduled,
+        metadata: { expertThread: { roleId: request.roleId, setAt: Date.now() } },
+      });
+      state.expertThreadId = 'created-expert-thread';
+    }
+    return { kind: 'home', sessionId: state.expertThreadId };
   }),
-  findLatestExpertThreadSession: vi.fn(async () => (
-    state.expertThreadId ? { id: state.expertThreadId } : null
-  )),
   addMessageToSession: vi.fn(async (sessionId: string, message: Message) => {
     state.receipts.push({ sessionId, message });
   }),
@@ -176,8 +181,8 @@ describe('named cron agent expert-thread receipt', () => {
     });
 
     expect(state.created).toHaveLength(1);
-    expect(state.created[0]).toMatchObject({ readOnly: true, type: 'schedule' });
-    expect(sessionManager.findLatestExpertThreadSession).toHaveBeenCalledOnce();
+    expect(state.created[0]).toMatchObject({ readOnly: true, type: 'schedule', origin: { metadata: { roleId: '牧之' } } });
+    expect(sessionManager.resolveExpertHome).toHaveBeenCalledOnce();
     expect(state.receipts).toHaveLength(1);
     expect(state.receipts[0]).toMatchObject({
       sessionId: 'existing-expert-thread',
@@ -224,11 +229,12 @@ describe('named cron agent expert-thread receipt', () => {
       workingDirectory: undefined,
       useSettingsPermissionDefault: true,
     });
-    expect(sessionManager.patchSessionMetadata).toHaveBeenCalledOnce();
-    expect(sessionManager.patchSessionMetadata).toHaveBeenCalledWith('created-expert-thread', {
+    expect(state.created[1].metadata).toEqual({
       expertThread: { roleId: '牧之', setAt: expect.any(Number) },
     });
-    expect(sessionManager.findLatestExpertThreadSession).toHaveBeenCalledTimes(2);
+    expect(sessionManager.resolveExpertHome).toHaveBeenCalledExactlyOnceWith({
+      title: '牧之', roleId: '牧之', workspaceSessionId: undefined,
+    }, true);
     expect(state.receipts).toHaveLength(1);
     expect(state.receipts[0].sessionId).toBe('created-expert-thread');
     expect(sessionManager.setCurrentSession).not.toHaveBeenCalled();
@@ -397,7 +403,7 @@ describe('named cron agent expert-thread receipt', () => {
     await executeAgentAction(agentJob());
 
     expect(state.created).toHaveLength(1);
-    expect(sessionManager.findLatestExpertThreadSession).not.toHaveBeenCalled();
+    expect(sessionManager.resolveExpertHome).not.toHaveBeenCalled();
     expect(sessionManager.patchSessionMetadata).not.toHaveBeenCalled();
     expect(sessionManager.addMessageToSession).not.toHaveBeenCalled();
   });
