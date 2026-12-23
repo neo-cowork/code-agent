@@ -13,7 +13,7 @@ export const CUA_SCROLL_UNCHECKED_NOTE =
 interface CuaScrollObservation {
   view: ComputerUseStateViewV1;
   screenshot?: { data: string };
-  /** The caller limited the element tree, so it cannot be compared with a full one. */
+  /** The caller limited or filtered the element tree, so it cannot be compared with a full one. */
   treeCapped?: boolean;
 }
 
@@ -41,9 +41,11 @@ export async function warnIfLookFails<T>(
   try {
     return await look();
   } catch (cause) {
+    const signal = context.abortSignal;
     logger.warn('Observation after a desktop action failed', {
       action,
-      aborted: context.abortSignal?.aborted === true,
+      // TimeoutError when the look took too long, AbortError when the run was cancelled.
+      aborted: signal?.aborted ? (signal.reason instanceof Error ? signal.reason.name : 'AbortError') : false,
       reason: context.privateGoalPayload ? 'redacted' : cause instanceof Error ? cause.message : String(cause),
     });
     throw cause;
@@ -52,12 +54,13 @@ export async function warnIfLookFails<T>(
 
 /**
  * Compares the whole window around a delivered scroll. Scrolling can finish after the
- * driver returns, so an unchanged window is observed again within a short limit.
+ * driver returns, so an unchanged window is observed again within a short limit. Each
+ * look has its own time limit: a stuck driver must not hold the action.
  */
 export async function checkCuaScroll<T extends CuaScrollObservation>(input: {
   before: T;
   after: T | undefined;
-  observe: () => Promise<T>;
+  observe: (signal: AbortSignal) => Promise<T>;
   signal?: AbortSignal;
 }): Promise<{ outcome: CuaScrollOutcome; successor: T | undefined }> {
   let successor = input.after;
@@ -67,7 +70,8 @@ export async function checkCuaScroll<T extends CuaScrollObservation>(input: {
     if (outcome !== 'unchanged' || Date.now() + delayMs > deadline) break;
     try {
       await delay(delayMs, undefined, { signal: input.signal });
-      successor = await input.observe();
+      const timeout = AbortSignal.timeout(CUA_SCROLL_CHECK.LOOK_TIMEOUT_MS);
+      successor = await input.observe(input.signal ? AbortSignal.any([input.signal, timeout]) : timeout);
     } catch {
       return { outcome: 'unchecked', successor };
     }

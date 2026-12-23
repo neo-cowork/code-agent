@@ -549,7 +549,7 @@ export class CuaStateAdapter {
       providerSnapshotId: snapshotId,
       elements,
       ...(result.screenshot ? { screenshot: result.screenshot } : {}),
-      ...(request.maxElements || request.maxDepth ? { treeCapped: true } : {}),
+      ...(request.query || request.maxElements || request.maxDepth ? { treeCapped: true } : {}),
       consumed: false,
     };
     this.supersedeRootStates(context, root, stateId);
@@ -715,11 +715,14 @@ export class CuaStateAdapter {
     const deliveryUnknown = action.deliveryUnknown || isConnectionError(actionMessage);
     const delivery = deliveryUnknown ? 'unknown' : action.success ? 'confirmed' : 'rejected';
 
-    const observeSuccessor = () => warnIfLookFails(mutation.kind, context, async () => (await this.observeRoot({
-      operation: 'observe',
-      target: { pid: state.view.root.pid, windowId: state.view.root.windowId },
-      includeScreenshot: true,
-    }, context)).state);
+    const observeSuccessor = (abortSignal = context.abortSignal) => {
+      const look = { ...context, abortSignal };
+      return warnIfLookFails(mutation.kind, look, async () => (await this.observeRoot({
+        operation: 'observe',
+        target: { pid: state.view.root.pid, windowId: state.view.root.windowId },
+        includeScreenshot: true,
+      }, look)).state);
+    };
     let successor = await observeSuccessor().catch(() => undefined);
     let scroll: CuaScrollOutcome | undefined;
     if (mutation.kind === 'scroll' && delivery === 'confirmed') {

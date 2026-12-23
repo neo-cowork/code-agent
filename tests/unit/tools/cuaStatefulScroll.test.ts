@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CUA_SCROLL_CHECK } from '../../../src/shared/constants';
 import type { CanUseToolFn, ToolContext } from '../../../src/host/protocol/tools';
 import {
   CuaStateAdapter,
+  type CuaDriverCallContext,
   type CuaDriverCallResult,
   type CuaDriverPort,
 } from '../../../src/host/mcp/cuaStateAdapter';
@@ -17,6 +19,8 @@ interface Screen {
   label?: string;
   noScreenshot?: boolean;
   fails?: boolean;
+  /** The driver answers only once the call is cancelled. */
+  hangs?: boolean;
 }
 
 const TOP: Screen = { rowY: 60, pixels: 'top' };
@@ -28,7 +32,7 @@ class ScrollDriver implements CuaDriverPort {
 
   constructor(private readonly screens: Screen[]) {}
 
-  async call(toolName: string, args: Record<string, unknown>): Promise<CuaDriverCallResult> {
+  async call(toolName: string, args: Record<string, unknown>, context: CuaDriverCallContext): Promise<CuaDriverCallResult> {
     if (toolName === 'list_windows') {
       return {
         success: true,
@@ -41,6 +45,10 @@ class ScrollDriver implements CuaDriverPort {
       const index = this.observations.push(args);
       const screen = this.screens[Math.min(index, this.screens.length) - 1] ?? TOP;
       if (screen.fails) return { success: false, error: 'window capture failed' };
+      if (screen.hangs) {
+        await new Promise<void>((resolve) => context.abortSignal?.addEventListener('abort', () => resolve(), { once: true }));
+        return { success: false, error: 'cancelled' };
+      }
       const elements = [
         { element_index: 1, element_token: `t${index}-1`, role: 'AXWebArea', label: 'Checklist', frame: { x: 0, y: 0, w: 200, h: 100 } },
         { element_index: 2, element_token: `t${index}-2`, role: 'AXStaticText', label: screen.label ?? 'Item 9', frame: { x: 0, y: screen.rowY ?? 60, w: 80, h: 20 } },
@@ -51,7 +59,9 @@ class ScrollDriver implements CuaDriverPort {
           snapshot_id: `snapshot-${index}`,
           screenshot_width: 200,
           screenshot_height: 100,
-          elements: typeof args.max_elements === 'number' ? elements.slice(0, args.max_elements) : elements,
+          elements: elements
+            .filter((element) => typeof args.query !== 'string' || element.label.includes(args.query))
+            .slice(0, typeof args.max_elements === 'number' ? args.max_elements : undefined),
         },
         ...(screen.noScreenshot
           ? {}
@@ -115,6 +125,8 @@ async function act(
   const result = JSON.parse(tool.ok ? tool.output : tool.error).result as ComputerUseActionResultV1;
   return { driver, tool, result };
 }
+
+afterEach(() => vi.restoreAllMocks());
 
 describe('computer_use scroll through the production handler', () => {
   it('fails and says so when nothing in the window changed', async () => {
@@ -200,8 +212,22 @@ describe('computer_use scroll through the production handler', () => {
     expect(result.note).toContain('Could not check whether the view scrolled');
   });
 
-  it('does not mistake a capped element list for movement', async () => {
-    const { result } = await act([TOP], {}, { observe: { maxElements: 1 } });
+  it('cuts off a look that hangs instead of holding the action', async () => {
+    const limits: number[] = [];
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      limits.push(ms);
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException('too slow', 'TimeoutError')), 10);
+      return controller.signal;
+    });
+    const { tool, result } = await act([TOP, TOP, { hangs: true }]);
+    expect(limits).toEqual([CUA_SCROLL_CHECK.LOOK_TIMEOUT_MS]);
+    expect(tool.ok).toBe(true);
+    expect(result.note).toContain('Could not check whether the view scrolled');
+  });
+
+  it.each([{ maxElements: 1 }, { query: 'Checklist' }])('does not mistake an element list limited by %o for movement', async (observe) => {
+    const { result } = await act([TOP], {}, { observe });
     expect(result.overall).toBe('failed');
     expect(result.error?.message).toContain('did not scroll');
   });
