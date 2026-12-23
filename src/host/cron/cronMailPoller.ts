@@ -412,7 +412,10 @@ export class CronMailPoller {
     // （存量未读不洪水）。种子按绑定键控——updateJob 改绑账号/邮箱后二元组变了，
     // 对新绑定重新播种（只记水位、不触发）。失败轮询不推进种子——基线以最终成功
     // 的那一趟为准。
-    let toEnqueue = unread;
+    // The wide scan can expose pre-job mail outside the original seed, even with a watermark.
+    let toEnqueue = paused
+      ? unread.filter((message) => message.receivedAtMs !== null && message.receivedAtMs > definition.createdAt)
+      : unread;
     if (state.seededFor === undefined) {
       let loaded: ReturnType<CronMailWatermarkStore['load']>;
       try {
@@ -434,18 +437,15 @@ export class CronMailPoller {
         console.warn(`[CronMailPoller] Mail watermark fallback for job ${definition.id} (cause: ${cause})`);
         state.seededFor = binding;
         state.seenKeys = [];
-        toEnqueue = paused && loaded.status === 'missing'
-          ? unread.filter((message) => message.receivedAtMs !== null && message.receivedAtMs > definition.createdAt)
-          : [];
-        this.seedUnread(subscriptionId, schedule.accountId, mailbox, unread, toEnqueue);
+        if (!paused || loaded.status !== 'missing') toEnqueue = [];
       }
     } else if (state.seededFor !== binding) {
       console.warn(`[CronMailPoller] Mail watermark fallback for job ${definition.id} (cause: binding-changed)`);
       state.seededFor = binding;
       state.seenKeys = [];
       toEnqueue = [];
-      this.seedUnread(subscriptionId, schedule.accountId, mailbox, unread, toEnqueue);
     }
+    if (toEnqueue !== unread) this.seedUnread(subscriptionId, schedule.accountId, mailbox, unread, toEnqueue);
     for (const message of toEnqueue) {
       const eventKey = mailEventKey(schedule.accountId, mailbox, message.id);
       if (!this.dedupe.markSeen(`${subscriptionId}:${eventKey}`)) continue;

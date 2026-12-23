@@ -498,8 +498,15 @@ export class CronEventTrigger {
     try {
       const loaded = this.watermarkStore.load(jobId);
       if (loaded.status !== 'found') return;
-      const kept = loaded.watermark.seenKeys.filter((key) => !mailKeys.has(key));
-      this.watermarkStore.save(jobId, loaded.watermark.binding, kept, this.now());
+      const { binding, seenKeys } = loaded.watermark;
+      const kept = seenKeys.filter((key) => !mailKeys.has(key));
+      if (events.some((event) => event.mailPermissionCatchUp && event.mail
+        && `${event.mail.account}|${event.mail.mailbox}` === binding)) {
+        // Restore the scan window before rolling back the pending keys. A normal
+        // scan at startup could otherwise never see the older abandoned mail.
+        this.watermarkStore.catchUp?.save(jobId, binding, true);
+      }
+      if (this.watermarkStore.save(jobId, binding, kept, this.now()) !== 'ok') return;
       console.warn(`[CronEventTrigger] Rolled back mail watermark for job ${jobId}: ${mailKeys.size} abandoned message(s) will be queued again on next start`);
     } catch (error) {
       console.error(`[CronEventTrigger] Mail watermark rollback failed for job ${jobId}:`, error);

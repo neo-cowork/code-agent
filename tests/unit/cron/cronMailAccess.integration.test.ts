@@ -226,6 +226,39 @@ describe('CronEventTrigger background Mail permission', () => {
     expect(data.db?.prepare('SELECT COUNT(*) FROM cron_mail_permission_catchup').pluck().get()).toBe(0);
   });
 
+  it('never triggers historical mail outside the initial seed when a wider read expands a stored watermark', async () => {
+    for (let id = 1; id <= 100; id++) addMessage(id, now - 1_000);
+    const poll = start();
+    await cycle();
+    expect(JSON.parse(String(watermark()))).toHaveLength(25);
+    os.status = () => -1744;
+    await cycle();
+    expect(poll.issue()).toBe('authorization-pending');
+    addMessage(101, Date.now());
+    os.status = () => 0;
+    await cycle();
+    await cycle();
+    expect(poll.received).toEqual([key(101)]);
+  });
+
+  it('resumes draining a wide catch-up after quitting with more than a normal scan still pending', async () => {
+    const first = start();
+    os.status = () => -1744;
+    await cycle();
+    for (let id = 1; id <= 60; id++) addMessage(id, Date.now());
+    os.status = () => 0;
+    await advance(limits.MAIL_POLL_TICK_MS + limits.DEFAULT_BATCH_WINDOW_SEC * 1_000);
+    expect(first.received).toHaveLength(limits.MAX_EVENTS_PER_RUN);
+    first.trigger.dispose();
+
+    const restarted = start();
+    for (let n = 0; n < 4; n++) await cycle();
+    const all = [...first.received, ...restarted.received];
+    expect(all).toHaveLength(60);
+    expect(new Set(all)).toEqual(new Set(Array.from({ length: 60 }, (_, i) => key(i + 1))));
+    expect(data.db?.prepare('SELECT COUNT(*) FROM cron_mail_permission_catchup').pluck().get()).toBe(0);
+  });
+
   it('logs a cut-short catch-up and retries with the normal limit while still using createdAt', async () => {
     addMessage(1, now - 1_000);
     addMessage(2, now + 1_000);
