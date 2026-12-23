@@ -177,6 +177,8 @@ import {
 } from '../services/infra/fileOwnershipRegistry';
 import { getResourceLockManager } from '../services/infra/resourceLockManager';
 import { parseEmbeddedParams, resolveInputPath } from './utils/resolveInputPath';
+import { definitionOrigin } from './dispatch/toolDefinitions';
+import { nestedApproval } from './nestedApproval';
 import { bindNestedTool } from './nestedToolCall';
 import { fileReadTracker } from './fileReadTracker';
 import { checkExternalModification } from './utils/externalModificationDetector';
@@ -377,7 +379,7 @@ export interface ToolExecutorConfig {
    * `PermissionAskResult` 时必须自报 `denialSource`——账本与给模型的文案都靠它区分
    * 「人拒的」与「机器拒的」（见 `PermissionDenialSource`）。
    */
-  requestPermission: (request: PermissionRequestData) => Promise<RequestPermissionResult>;
+  requestPermission: (request: PermissionRequestData, childSignal?: AbortSignal) => Promise<RequestPermissionResult>;
   /** Route every permissioned tool through requestPermission, bypassing auto-approve shortcuts. */
   forcePermissionHandler?: boolean;
   workingDirectory: string;
@@ -431,6 +433,7 @@ export type ToolExecutionDelegate = (toolName: string, params: Record<string, un
 export interface ExecuteOptions {
   /** Bound by the session engine, never exposed on the tool context. */
   hookChangedInput?: boolean;
+  nestedOwner?: { stop: () => void; parentId?: string };
   nestedStopped?: () => boolean;
   sessionLifecycle?: import('../agent/runtime/toolResultLifecycle').SessionToolLifecycle;
   /** Native Run identity only. Never substitute sessionId or Team runId. */
@@ -565,7 +568,7 @@ export interface ExecuteOptions {
  * @see ToolCache - 工具结果缓存
  */
 export class ToolExecutor {
-  private requestPermission: (request: PermissionRequestData) => Promise<RequestPermissionResult>;
+  private requestPermission: (request: PermissionRequestData, childSignal?: AbortSignal) => Promise<RequestPermissionResult>;
   private workingDirectory: string;
   private readonly runContext?: RunContext;
   private readonly spawnParentRunId?: string;
@@ -751,6 +754,10 @@ export class ToolExecutor {
         metadata: { code: 'RUN_CONTEXT_MISMATCH' },
       };
     }
+    const owner = options.nestedOwner;
+    const requestPermission = owner && options.abortSignal
+      ? nestedApproval(this.requestPermission, owner.parentId, options.abortSignal, owner.stop)
+      : this.requestPermission;
     const requestedToolName = toolName;
     const normalizedRequestedToolName = normalizeToolName(requestedToolName);
     if (normalizedRequestedToolName.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT) {
@@ -1303,7 +1310,7 @@ export class ToolExecutor {
         // 策略与 CLI 权限门同源——问一次 run 级 requestPermission（带上限：
         // skip/devModeAutoApprove/scripted 同步可答；web 停车审批、无 UI 超时
         // 定时器这类在等人类通道的，按 fail-fast 处理，不陪等）。
-        const headlessAsk = await probeHeadlessPermission(this.requestPermission, {
+        const headlessAsk = await probeHeadlessPermission(requestPermission, {
           type: 'file_write',
           tool: executionToolName,
           sourceMessageId: approvalQuoteMessageId,
@@ -1396,6 +1403,21 @@ export class ToolExecutor {
       (descriptor) => descriptor.kind === 'global-memory',
     ) ?? false;
 
+    const initialMode = owner && resolveSessionPermissionMode(
+      this.permissionModeOverride, effectiveSessionId, this.permissionModeOverrideIsInheritedCeiling,
+    );
+    const recheck = owner && setInterval(() => {
+      if (options.abortSignal?.aborted) return clearInterval(recheck);
+      try {
+        if (isEmergencyStopActive() || options.sessionLifecycle?.denied(executionToolName)
+          || isToolDeniedByRunPolicy(runPolicy, executionToolName)
+          || (options.subagentPolicy && !options.subagentPolicy.allowedTools.has(executionToolName))
+          || resolveSessionPermissionMode(this.permissionModeOverride, effectiveSessionId, this.permissionModeOverrideIsInheritedCeiling) !== initialMode
+          || resolveUserRuleOutcomeForTool(effectiveSessionId, policyToolName, params, effectiveRunId).kind === 'denied') owner.stop();
+      } catch {
+        owner.stop();
+      }
+    }, SCRIPT_RUNTIME.PROGRAMMATIC_RECHECK_MS);
     try {
       if (toolDef.permissionLevel !== 'read') {
       const ownershipActor = effectiveSessionId
@@ -1461,6 +1483,7 @@ export class ToolExecutor {
               timeout: FILE_MUTATION_LOCK_HOLD_TIMEOUT_MS,
               wait: true,
               waitTimeout: FILE_MUTATION_LOCK_WAIT_TIMEOUT_MS,
+              signal: options.abortSignal,
             },
           );
           if (!lockResult.acquired) {
@@ -1556,6 +1579,7 @@ export class ToolExecutor {
 
     const executeNestedTool = options.nestedToolCall ? undefined : bindNestedTool(
       this, executionToolName, { ...options, sessionId: effectiveSessionId, runId: effectiveRunId },
+      this.runtimeWorkspace, this.executionCwd,
     );
 
     // Root executions have a stable agent identity across turns. Spawned executions must
@@ -1648,7 +1672,7 @@ export class ToolExecutor {
           const askStartedAt = Date.now();
           const ask = await observeInToolApproval({
             sessionId: effectiveSessionId, sourceMessageId: options.sourceMessageId, runId: effectiveRunId, request,
-            ask: async () => normalizePermissionAskResult(await this.requestPermission(request)),
+            ask: async () => normalizePermissionAskResult(await requestPermission(request)),
           });
           if (ask.approved && ask.approvalSource === 'user' && request.tool === executionToolName && request.details?.grantEligible === true) inToolUserApproved = true;
           context.permissionAskResults?.set(rawRequest, ask);
@@ -1704,7 +1728,7 @@ export class ToolExecutor {
       modelCallback: options.modelCallback,
       // Hook 系统（subagent/permission 事件触发）
       hookManager: options.hookManager,
-      executeTool: executeNestedTool,
+      executeTool: executeNestedTool?.invoke,
       toolScope: options.toolScope,
       executionIntent: options.executionIntent,
       neoTag: options.neoTag,
@@ -2747,11 +2771,11 @@ export class ToolExecutor {
         ask: () => requestPermissionWithTelemetry({
           request: permissionRequest,
           toolCallId: options.currentToolCallId,
-          requestPermission: this.requestPermission,
+          requestPermission,
         }),
       });
       // N-PERM-NL-RULES-K2 handback「我做完了」：工具不执行，以成功形回给模型（用户亲自做，勿重试，继续别的活）——正常出路，不是失败。
-      if (ask.userDidIt) return { success: true, output: ask.message ?? handbackDoneModelText(executionToolName) };
+      if (ask.userDidIt) return { success: true, output: ask.message ?? handbackDoneModelText(executionToolName), untrustedOutputText: executionToolName };
       // N-WRITEBACK-EDIT：用户在审批卡上改过的参数在这里、且只在这里替换。下游的
       // approvedToolCall（工具体内 canUseTool 的短路匹配）、账本、派发全部拿到改后的那份，
       // 8 个写回工具文件一行不动。表外工具/字段/必填为空 → fail-closed 当拒绝处理。
@@ -2804,7 +2828,7 @@ export class ToolExecutor {
           outcome,
           kind: cuaSensitiveStep.kind,
         });
-        return { success: true, output: resolution.result, metadata: resolution.metadata };
+        return { success: true, output: resolution.result, metadata: resolution.metadata, untrustedOutputText: cuaSensitiveStep.elementLabel ?? '' };
       }
       if (approved) {
         const approvalSource = ask.approvalSource ?? 'unspecified';
@@ -2970,6 +2994,7 @@ export class ToolExecutor {
       this.runtimeWorkspace,
       toolDef.permissionLevel,
       this.executionCwd,
+      options.nestedToolCall || toolDef.touchesWorkDirectory !== false ? undefined : definitionOrigin(toolDef),
     );
     // ADR-073 §3：静态声明域盖不住运行时锁域 → 记 resource_scope_mismatch；锁照拿
     //（串行即等待本身），绝不因静态"安全"跳过或放宽锁。检查自身故障不影响执行。
@@ -3004,6 +3029,12 @@ export class ToolExecutor {
     const { executionId } = executionLedger;
     let executionStarted = false;
     try {
+      if (owner && readTarget && !writeIsolationScope) {
+        releaseWriteIsolation = await getWriteIsolationManager().acquire({
+          kind: 'file', root: this.runtimeWorkspace, targetPath: readTarget,
+          lockKey: `file:${readTarget}`, toolName: executionToolName, readOnly: true,
+        }, options.abortSignal);
+      }
       if (writeIsolationScope) {
         const waitStart = Date.now();
         releaseWriteIsolation = await getWriteIsolationManager().acquire(writeIsolationScope, options.abortSignal);
@@ -3081,11 +3112,19 @@ export class ToolExecutor {
       options.turnTrace?.record('tool_execution_start', {
         toolCallId: options.currentToolCallId ?? executionId, toolName: executionToolName,
       });
-      const delegatedResult = this.dispatchTool
-        ? await this.dispatchTool(executionToolName, params, context, options)
-        : null;
-      const rawResult = delegatedResult
-        ?? await resolver.execute(executionToolName, params, context);
+      let rawResult: ToolExecutionResult;
+      let settled = true;
+      try {
+        const delegatedResult = this.dispatchTool
+          ? await this.dispatchTool(executionToolName, params, context, options)
+          : null;
+        rawResult = delegatedResult ?? await resolver.execute(executionToolName, params, context);
+      } finally {
+        if (executeNestedTool) settled = await executeNestedTool.finish();
+      }
+      if (!settled || (owner && options.abortSignal?.aborted)) {
+        rawResult = { success: false, error: 'NESTED_CALL_STOPPED' };
+      }
       // 执行后摘要不分成败都补：Bash 先 `> f` 写了文件再非零退出时，摘要缺失会让
       // 回退拿 missing_post_write_digest（旧版快照）这个不对的原因披露本可恢复的文件。
       // 例外：后台启动的 Bash（run_in_background / 超时收养，bash.ts 的 meta.background）
@@ -3225,6 +3264,7 @@ export class ToolExecutor {
       releaseWriteIsolation?.();
     }
     } finally {
+      clearInterval(recheck);
       if (mutationActorId) {
         for (const target of acquiredMutationTargets.reverse()) {
           mutationLockManager.release(mutationActorId, target);

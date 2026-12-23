@@ -162,7 +162,7 @@ async function governToolContent(
   contextAssembly: ContextAssembly | undefined,
   name: string,
   toolResult: ToolExecutionResult,
-  rewritten = false,
+  { rewritten = false, untrustedOutputText }: { rewritten?: boolean; untrustedOutputText?: string } = {},
 ): Promise<boolean> {
   const canonicalName = canonicalToolName(name);
   const untrustedContentPolicy = getUntrustedContentPolicy(name);
@@ -223,7 +223,8 @@ async function governToolContent(
         try {
           const jevScan = await scanWithJevInjection(
             canonicalName,
-            toolResult.output,
+            // Only the executor knows which parts of a hand-back receipt came from the window.
+            untrustedOutputText ?? toolResult.output,
             undefined,
             ctx?.control.runAbortController?.signal,
           );
@@ -295,7 +296,9 @@ export async function handleToolResultBookkeeping({
   }
 
   const canonicalName = canonicalToolName(toolCall.name);
-  const isExternalData = await governToolContent(ctx, contextAssembly, toolCall.name, toolResult);
+  const isExternalData = await governToolContent(ctx, contextAssembly, toolCall.name, toolResult, {
+    untrustedOutputText: normalizedResult.untrustedOutputText,
+  });
 
   if (isExternalData && normalizedResult.success && !ctx.nudgeManager?.isExplicitBoundedPollingActive?.()) {
     const externalDataCallCount = ctx.control.incrementExternalDataCalls();
@@ -478,7 +481,7 @@ export class SessionToolLifecycle {
       return { success: false, error: 'POST_TOOL_HOOK_REJECTED', metadata };
     }
     const result = { success: true, output: hook.modifiedOutput, metadata };
-    await governToolContent(this.ctx, this.assembly, call.name, result, true);
+    await governToolContent(this.ctx, this.assembly, call.name, result, { rewritten: true });
     if (!result.success || detectStructuredToolFailure(result.output)) {
       return { success: false, error: 'POST_TOOL_HOOK_REJECTED', metadata };
     }

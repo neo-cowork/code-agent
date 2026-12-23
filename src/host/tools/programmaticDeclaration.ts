@@ -17,6 +17,7 @@ export const runCodeDeclaration: ProgrammaticDeclaration = {
     },
   ],
   category: 'multiagent',
+  touchesWorkDirectory: false,
   permissionLevel: 'execute',
   requiresPermission: true,
   requiresUserPresence: true,
