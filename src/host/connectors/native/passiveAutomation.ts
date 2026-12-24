@@ -11,10 +11,17 @@ let passiveBridge: PassiveBridge | null | undefined;
 
 type AutomationAnswer = ProbeResult['status'] | 'held';
 const openChecks = new Map<string, { startedAt: number; answer: Promise<AutomationAnswer> }>();
+/** Apps the user has already allowed or refused: no dialog can be open for them, so a slow check is only slow. */
+const answeredTargets = new Set<string>();
+
+export function noteAutomationAnswered(targetBundleId: string): void {
+  answeredTargets.add(targetBundleId);
+}
 
 export function resetPassiveAutomationBridge(): void {
   passiveBridge = undefined;
   openChecks.clear();
+  answeredTargets.clear();
 }
 
 export async function readPassiveAutomationStatus(targetBundleId: string): Promise<ProbeResult['status']> {
@@ -25,12 +32,15 @@ export async function readPassiveAutomationStatus(targetBundleId: string): Promi
   }
   if (!passiveBridge) return isAutomationWaitOverridden(targetBundleId) ? 'undecided' : 'unavailable';
   const { status } = await automationProbe(passiveBridge, targetBundleId)();
+  if (status === 'granted' || status === 'denied') noteAutomationAnswered(targetBundleId);
+  else if (status === 'undecided') answeredTargets.delete(targetBundleId);
   return status;
 }
 
 /**
  * Whether macOS still waits for the user's answer. An open dialog blocks the silent check itself (an app with a stuck
- * main thread still answers it), so a check without an answer counts as pending; a check that fails at once does not.
+ * main thread still answers it), so a check without an answer counts as pending until an answer is known; a check that
+ * fails at once does not.
  * Callers share an open check, so calls queued behind one dialog do not each wait for it again.
  */
 export async function readAutomationAnswer(targetBundleId: string): Promise<AutomationAnswer> {
@@ -51,7 +61,8 @@ export async function readAutomationAnswer(targetBundleId: string): Promise<Auto
     timer = setTimeout(() => resolve('held'), Math.max(0, startedAt + APPLE_EVENTS_PERMISSION_HELD_CHECK_MS - Date.now()));
   });
   try {
-    return await Promise.race([answer, held]);
+    const current = await Promise.race([answer, held]);
+    return current === 'held' && answeredTargets.has(targetBundleId) ? 'unavailable' : current;
   } finally {
     clearTimeout(timer);
   }

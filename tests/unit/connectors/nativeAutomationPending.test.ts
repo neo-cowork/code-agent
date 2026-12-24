@@ -216,6 +216,38 @@ describe('a real dialog holds the silent check', () => {
     expect(mock.launch.mock.calls.map((call) => call[2].timeout)).toEqual([wait, wait]);
   });
 
+  // A machine short of memory can take longer than the held-check budget without any dialog.
+  it.each([
+    ['an earlier reading', () => mock.probe.mockResolvedValue(0)],
+    ['a script that returned', () => mock.probe.mockRejectedValue(new Error('env_assist_bridge:bridge_unreachable'))],
+  ])('a slow check is not a dialog once access is known from %s', async (_name, before) => {
+    before();
+    mock.launch.mockResolvedValueOnce({ stdout: '' });
+    await remindersConnector.execute('list_lists', {});
+    mock.launch.mockClear();
+    killAtBudget();
+    mock.probe.mockImplementation(() => new Promise((resolve) => { setTimeout(() => resolve(0), 6_000); }));
+    const result = run(remindersDeleteModule, reminder);
+    await vi.advanceTimersByTimeAsync(toolLimit - 1);
+    const failed = await result;
+    expect(failed).toMatchObject({ ok: false, error: expect.stringContaining('could not be confirmed') });
+    expect(mock.launch.mock.calls[0]?.[2].timeout).toBe(normalRead);
+  });
+
+  it('an answer read during the wait wins over a slow check afterwards', async () => {
+    killAtBudget();
+    mock.probe.mockResolvedValue(-1744);
+    const result = run(mailSendModule, mailWrite);
+    await vi.advanceTimersByTimeAsync(30_000);
+    mock.probe.mockResolvedValue(0);
+    await mailConnector.getStatus();
+    mock.probe.mockImplementation(() => new Promise((resolve) => { setTimeout(() => resolve(0), 6_000); }));
+    await vi.advanceTimersByTimeAsync(toolLimit - 1);
+    const failed = await result;
+    expect(failed).toMatchObject({ ok: false, error: expect.stringContaining('could not be confirmed') });
+    expect(failed).not.toHaveProperty('code');
+  });
+
   it('Mail calls queued behind the dialog all end under the tool limit, with one script', async () => {
     killAtBudget();
     holdCheckWhileDialogIsOpen();

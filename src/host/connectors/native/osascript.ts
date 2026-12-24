@@ -8,7 +8,7 @@ import { createLogger } from '../../services/infra/logger';
 import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS, APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS } from '../../../shared/constants/envAssist';
 import { devAutomationWaitCommand } from '../../services/infra/devFaultLoader';
 import { AwaitingAutomationPermission, isAppleEventsDenied } from './appleScriptFailure';
-import { isAnswerPending, readAutomationAnswer } from './passiveAutomation';
+import { isAnswerPending, noteAutomationAnswered, readAutomationAnswer } from './passiveAutomation';
 
 const logger = createLogger('AppleScriptDate', { lane: 'mcp' });
 
@@ -67,6 +67,7 @@ export async function runAppleScript(
       timeout: timeoutMs,
       maxBuffer: MAX_BUFFER,
     });
+    if (target) noteAutomationAnswered(target);
     return stdout.trim();
   } catch (error) {
     const fields = (typeof error === 'object' && error !== null ? error : {}) as {
