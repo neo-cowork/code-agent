@@ -1,0 +1,238 @@
+import Database from 'better-sqlite3';
+vi.unmock('better-sqlite3');
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AgentEvent, Message } from '../../../../src/shared/contract';
+import type { ConfigService } from '../../../../src/host/services/core/configService';
+import { DEFAULT_MODEL, DEFAULT_PROVIDER } from '../../../../src/shared/constants';
+import { SessionRepository } from '../../../../src/host/services/core/repositories/SessionRepository';
+import { applyTestSessionSchema } from '../../../utils/applyTestSessionSchema';
+import { HostReasonCode } from '../../../../src/shared/contract/permission';
+import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
+import {
+  describeMutatingDesktopAction,
+  EXECUTED_TASK_ACTIONS_LIMIT,
+  formatExecutedTaskActions,
+  formatExecutedTaskActionsNote,
+} from '../../../../src/host/services/commandCenter/executedTaskActions';
+
+const h = vi.hoisted(() => ({
+  manager: undefined as unknown,
+  db: undefined as unknown as Database.Database,
+  repository: undefined as unknown as SessionRepository,
+  scenario: 'return_then_timeout' as 'return_then_timeout' | 'denied_press_key',
+  locale: 'zh' as 'zh' | 'en',
+}));
+
+const storage = {
+  addMessageToSession: async (sessionId: string, message: Message) => {
+    h.repository.addMessage(sessionId, message);
+  },
+  updateMessage: async (id: string, patch: Partial<Message>) => {
+    h.repository.updateMessage(id, patch);
+  },
+};
+
+vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => storage }));
+vi.mock('../../../../src/host/services', () => ({ getSessionManager: () => storage, notificationService: {} }));
+vi.mock('../../../../src/host/task/TaskManager', async (original) => ({
+  ...await original<typeof import('../../../../src/host/task/TaskManager')>(),
+  getTaskManager: () => h.manager,
+}));
+vi.mock('../../../../src/host/task/backgroundTaskSessionContext', () => ({ getBackgroundTaskSessionContext: async () => null }));
+vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
+  AgentOrchestrator: class {
+    constructor(private readonly options: { onEvent: (event: AgentEvent) => Promise<void> }) {}
+    setSessionId() {}
+    setWorkspaceScopeAuthority() {}
+    async cancel() {}
+    getMessages() { return []; }
+    async sendMessage() {
+      if (h.scenario === 'return_then_timeout') {
+        await this.options.onEvent({
+          type: 'tool_call_start',
+          data: { id: 'c-read', name: 'mcp__cua-driver__get_window_state', arguments: {} },
+        });
+        await this.options.onEvent({
+          type: 'tool_call_end',
+          data: { toolCallId: 'c-read', success: true, output: 'window state' },
+        });
+        await this.options.onEvent({
+          type: 'tool_call_start',
+          data: { id: 'c-click', name: 'mcp__cua-driver__click', arguments: { element_token: 'secret-token' } },
+        });
+        await this.options.onEvent({
+          type: 'tool_call_end',
+          data: { toolCallId: 'c-click', success: true, output: 'clicked' },
+        });
+        await this.options.onEvent({
+          type: 'tool_call_start',
+          data: { id: 'c-type', name: 'mcp__cua-driver__type_text', arguments: { text: 'DO-NOT-LEAK-PASSWORD' } },
+        });
+        await this.options.onEvent({
+          type: 'tool_call_end',
+          data: { toolCallId: 'c-type', success: true, output: 'typed' },
+        });
+        await this.options.onEvent({
+          type: 'tool_call_start',
+          data: { id: 'c-ret', name: 'mcp__cua-driver__press_key', arguments: { key: 'Return' } },
+        });
+        await this.options.onEvent({
+          type: 'tool_call_end',
+          data: { toolCallId: 'c-ret', success: true, output: 'submitted' },
+        });
+        throw new Error('Model first-byte timeout');
+      }
+      await this.options.onEvent({
+        type: 'tool_call_start',
+        data: { id: 'c-denied', name: 'mcp__cua-driver__press_key', arguments: { key: 'Return' } },
+      });
+      await this.options.onEvent({
+        type: 'tool_call_end',
+        data: {
+          toolCallId: 'c-denied',
+          success: false,
+          output: 'denied',
+          metadata: {
+            hostReason: { code: HostReasonCode.PermissionDeniedByUser },
+            denialSource: 'user',
+            executionStarted: false,
+          },
+        },
+      });
+      throw new Error('Model first-byte timeout');
+    }
+  },
+}));
+
+import { TaskManager } from '../../../../src/host/task/TaskManager';
+import { SessionCommandCenter, type SessionCommandTask } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
+import { createForegroundWake } from '../../../../src/host/services/commandCenter/foregroundWake';
+vi.mock('../../../../src/host/services/commandCenter/sessionTaskResultLocale', () => ({ resolveSessionTaskResultLocale: () => h.locale }));
+
+describe('describeMutatingDesktopAction', () => {
+  it('captures mutating desktop and browser actions without leaking secrets or bare printable keys', () => {
+    expect(describeMutatingDesktopAction('mcp__cua-driver__get_window_state', {})).toBeUndefined();
+    expect(describeMutatingDesktopAction('mcp__cua-driver__press_key', { key: 'Return' })).toEqual({ action: 'press_key', key: 'Return' });
+    expect(describeMutatingDesktopAction('mcp__cua-driver__press_key', { key: 'p' })).toEqual({ action: 'press_key' });
+    expect(describeMutatingDesktopAction('mcp__cua-driver__type_text', { text: 'my-secret-password' })).toEqual({ action: 'type_text' });
+    expect(describeMutatingDesktopAction('mcp__cua-driver__hotkey', { keys: ['cmd', 'v'] })).toEqual({ action: 'hotkey', key: 'Cmd+V' });
+    expect(describeMutatingDesktopAction('computer_use', { action: 'observe' })).toBeUndefined();
+    expect(describeMutatingDesktopAction('computer_use', { action: 'act', mutation: { kind: 'click', elementRef: 'el_123' } })).toEqual({ action: 'click' });
+    expect(describeMutatingDesktopAction('computer_use', { action: 'act', mutation: { kind: 'press_key', key: 'Enter' } })).toEqual({ action: 'press_key', key: 'Enter' });
+    expect(describeMutatingDesktopAction('Browser', { action: 'execute_goal', sentFormData: true })).toBeUndefined();
+    expect(describeMutatingDesktopAction('Browser', { action: 'press_key', key: 'Enter' })).toEqual({ action: 'press_key', key: 'Enter' });
+  });
+
+  it('caps formatted actions and formats bilingual notes', () => {
+    const many = Array.from({ length: EXECUTED_TASK_ACTIONS_LIMIT + 2 }, () => ({ action: 'click' }));
+    expect(formatExecutedTaskActions(many, 'zh').at(-1)).toBe('另有 2 步');
+    expect(formatExecutedTaskActions(many, 'en').at(-1)).toBe('2 more steps');
+    expect(formatExecutedTaskActionsNote([{ action: 'press_key', key: 'Return' }], 'en'))
+      .toContain('pressed Return');
+  });
+});
+
+describe('FB-6022 executed actions survive first-byte timeout', () => {
+  let center: SessionCommandCenter;
+  const woke: SessionCommandTask[] = [];
+
+  beforeEach(() => {
+    woke.length = 0;
+    h.db = new Database(':memory:');
+    applyTestSessionSchema(h.db);
+    h.repository = new SessionRepository(h.db);
+    h.repository.createSession({
+      id: 'session-cua-timeout',
+      title: 'Login test',
+      modelConfig: { provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL },
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const manager = new TaskManager();
+    manager.initialize({ configService: {} as ConfigService, onAgentEvent: () => undefined });
+    h.manager = manager;
+    center = new SessionCommandCenter(manager, {
+      wakeForegroundBrain: async (task) => { woke.push({ ...task }); },
+    });
+  });
+
+  afterEach(() => {
+    center?.dispose();
+    h.db.close();
+  });
+
+  it('records executed click, typed text (redacted), and Return before first-byte timeout and instructs foreground wake not to deny them', async () => {
+    h.scenario = 'return_then_timeout';
+    center.spawn({
+      sessionId: 'session-cua-timeout',
+      title: '登录提交',
+      shortName: '登录提交',
+      laneKey: 'desktop',
+      submissionKey: 'fb-6022-timeout',
+      prompt: '在登录窗口输入密码并按回车',
+      workspaceScope: createWorkspaceScope('project-cua', [{ sourceId: 'root', path: '/tmp/cua-project', role: 'primary', access: 'read_write' }]),
+    });
+    await vi.waitFor(() => {
+      expect(woke).toHaveLength(1);
+    });
+    const task = woke[0];
+    expect(task.status).toBe('failed');
+    expect(task.executedActions).toEqual(['点击', '输入文本', '按下 Return 键']);
+    expect(task.resultText).toContain('停下前已执行的操作：点击、输入文本、按下 Return 键');
+    expect(task.resultText).not.toContain('DO-NOT-LEAK-PASSWORD');
+    expect(task.resultText).not.toContain('secret-token');
+    expect(task.resultDisplayText).toBe('Model first-byte timeout');
+
+    const prompts: string[] = [];
+    const wake = createForegroundWake({
+      getTaskManager: () => ({
+        getSessionState: () => ({ status: 'idle' }),
+        getWaitingQueue: () => [],
+        hasActivePrimaryRun: () => false,
+        getOrCreateCurrentOrchestrator: () => ({
+          isProcessing: () => false,
+          getMessages: () => [],
+          sendMessage: async (prompt: string) => { prompts.push(prompt); },
+        }),
+        setSessionContext: () => undefined,
+        deliverForegroundReply: async () => undefined,
+        setWorkingDirectory: () => undefined,
+        on: () => undefined,
+        onRunIdle: () => undefined,
+        emitAgentEventForSession: () => undefined,
+        observeAgentEvents: () => () => undefined,
+      }) as never,
+      loadSession: async () => ({ id: 'session-cua-timeout', messages: [] }) as never,
+      hasQueuedUserInput: () => false,
+      isVoiceSession: () => false,
+      recordWakeFailureNote: async () => undefined,
+      recordWakeDeferredNote: async () => undefined,
+      setTimeout: (cb) => setTimeout(cb, 0),
+      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      isOwnerSignedIn: () => true,
+      logger: { info: () => undefined, warn: () => undefined },
+    });
+    await wake(task, 'failed');
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('按下 Return 键');
+    expect(prompts[0]).toContain('不要说成未执行、未定位或未提交');
+  });
+
+  it('does not record a denied press_key that never executed', async () => {
+    h.scenario = 'denied_press_key';
+    center.spawn({
+      sessionId: 'session-cua-timeout',
+      title: '登录提交',
+      shortName: '登录提交',
+      laneKey: 'desktop',
+      submissionKey: 'fb-6022-denied',
+      prompt: '在登录窗口按回车',
+      workspaceScope: createWorkspaceScope('project-cua', [{ sourceId: 'root', path: '/tmp/cua-project', role: 'primary', access: 'read_write' }]),
+    });
+    await vi.waitFor(() => {
+      expect(woke).toHaveLength(1);
+    });
+    expect(woke[0].executedActions).toBeUndefined();
+    expect(woke[0].resultText).not.toContain('停下前已执行的操作');
+  });
+});

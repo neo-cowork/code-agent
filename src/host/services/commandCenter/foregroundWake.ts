@@ -296,6 +296,9 @@ function wakePrompt(task: SessionCommandTask, status: Extract<WakeStatus, 'compl
       : '本次已发送表单数据，但未核实最终结果，不能报告成功。')
       + '不要再次提交或建议重提。保留用户要求的页面结果，不复述输入值、工具名或内部标识。'
     : '';
+  const executedRule = status === 'failed' && task.executedActions?.length
+    ? `本次任务在停止前已成功执行以下操作：${task.executedActions.join('、')}。汇报时必须如实说明这些操作已执行，不要说成未执行、未定位或未提交，也不要建议用户盲目重复。不要复述输入值、工具名或内部标识。`
+    : '';
   const approvalRule = '本通知不提供审批统计，子任务自身也看不到是否弹过确认卡（摘要里若有审批说法切勿采信）；除结果已明确写出的停止原因外，汇报时不要对是否请求过审批、是否获批或由谁批准做任何说法，即使原消息问及审批也只汇报实际动作与产出。';
   const causeFidelityRule = '如果结果摘要明确说明某项验证或操作被用户拒绝、取消、超时或服务不可用，必须按摘要如实转述该原因，严禁改写成参数不兼容、格式错误或其他未在摘要中出现的原因。该后台任务已经结束，不要再对用户说它仍在后台运行或等待后台通知。';
   // 汇总模型看不到子任务里的工具结果，也看不到用户用的是哪种客户端（桌面版能给新对话选文件夹，
@@ -307,9 +310,9 @@ function wakePrompt(task: SessionCommandTask, status: Extract<WakeStatus, 'compl
   // 还让用户重发文件或重新告知文件夹位置。
   const pathRule = '结果摘要里的文件位置常是省略前缀的简写：核对成品前先按派单时或用户消息里给过的完整路径补全，不要按当前工作目录找不到就下结论；';
   if (task.resultDisplayText !== undefined) {
-    return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}\n${failedRule}${unverifiedRule}${supplement}${formRule}${approvalRule}${causeFidelityRule}`;
+    return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}\n${failedRule}${unverifiedRule}${supplement}${formRule}${executedRule}${approvalRule}${causeFidelityRule}`;
   }
-  return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}。${failedRule}${unverifiedRule}${supplement}${formRule}${approvalRule}${causeFidelityRule}没有成功时，只说哪一步没做成、下一步怎么做，用用户的语言；${nextStepRule}${pathRule}不要写退出码，也不要照抄英文报错原文。用户自己写过的命令可以点名。汇报时不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径；改动在分支里时只写分支名。`;
+  return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}。${failedRule}${unverifiedRule}${supplement}${formRule}${executedRule}${approvalRule}${causeFidelityRule}没有成功时，只说哪一步没做成、下一步怎么做，用用户的语言；${nextStepRule}${pathRule}不要写退出码，也不要照抄英文报错原文。用户自己写过的命令可以点名。汇报时不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径；改动在分支里时只写分支名。`;
 }
 
 export function createForegroundWake(

@@ -1,0 +1,304 @@
+import { CUA_READONLY_TOOLS } from '../../mcp/cuaSessionLock';
+
+export interface ExecutedTaskAction {
+  action: string;
+  key?: string;
+}
+
+export const EXECUTED_TASK_ACTIONS_LIMIT = 12;
+
+const CUA_PREFIX_RE = /^mcp_+cua-driver_+(.+)$/;
+
+const COMPUTER_READONLY_ACTIONS = new Set([
+  'get_state',
+  'observe',
+  'get_ax_elements',
+  'get_windows',
+  'diagnose_app',
+  'screenshot',
+  'cursor_position',
+  'locate_element',
+  'locate_text',
+  'locate_role',
+  'get_elements',
+  'zoom',
+  'move',
+]);
+
+const BROWSER_MUTATING_ACTIONS = new Set([
+  'click',
+  'click_text',
+  'type',
+  'press_key',
+  'drag',
+]);
+
+const SAFE_NAMED_KEYS: Record<string, string> = {
+  return: 'Return',
+  enter: 'Enter',
+  tab: 'Tab',
+  escape: 'Escape',
+  esc: 'Esc',
+  space: 'Space',
+  backspace: 'Backspace',
+  delete: 'Delete',
+  up: 'Up',
+  down: 'Down',
+  left: 'Left',
+  right: 'Right',
+  home: 'Home',
+  end: 'End',
+  pageup: 'PageUp',
+  page_up: 'PageUp',
+  pagedown: 'PageDown',
+  page_down: 'PageDown',
+  f1: 'F1',
+  f2: 'F2',
+  f3: 'F3',
+  f4: 'F4',
+  f5: 'F5',
+  f6: 'F6',
+  f7: 'F7',
+  f8: 'F8',
+  f9: 'F9',
+  f10: 'F10',
+  f11: 'F11',
+  f12: 'F12',
+};
+
+const MODIFIER_NAMES: Record<string, string> = {
+  cmd: 'Cmd',
+  command: 'Cmd',
+  meta: 'Cmd',
+  super: 'Super',
+  ctrl: 'Ctrl',
+  control: 'Ctrl',
+  alt: 'Alt',
+  option: 'Option',
+  shift: 'Shift',
+};
+
+function normalizeModifier(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  return MODIFIER_NAMES[raw.trim().toLowerCase()];
+}
+
+// Never record raw typed text, values, element tokens, coordinates, or bare printable chars.
+function safeKeyLabel(rawKey: unknown, rawModifiers?: unknown): string | undefined {
+  if (typeof rawKey !== 'string') return undefined;
+  const trimmed = rawKey.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  const modifiers = Array.isArray(rawModifiers)
+    ? rawModifiers.map(normalizeModifier)
+    : [];
+  if (modifiers.some((m) => !m)) return undefined;
+  const named = SAFE_NAMED_KEYS[lower];
+  if (named) {
+    return modifiers.length ? `${modifiers.join('+')}+${named}` : named;
+  }
+  if (modifiers.length > 0 && /^[a-z0-9]$/i.test(trimmed)) {
+    return `${modifiers.join('+')}+${trimmed.toUpperCase()}`;
+  }
+  return undefined;
+}
+
+function safeHotkeyLabel(rawKeys: unknown): string | undefined {
+  if (!Array.isArray(rawKeys) || rawKeys.length === 0 || rawKeys.length > 4) return undefined;
+  let hasModifier = false;
+  const parts: string[] = [];
+  for (const item of rawKeys) {
+    if (typeof item !== 'string') return undefined;
+    const trimmed = item.trim();
+    const lower = trimmed.toLowerCase();
+    const mod = MODIFIER_NAMES[lower];
+    if (mod) {
+      hasModifier = true;
+      parts.push(mod);
+      continue;
+    }
+    const named = SAFE_NAMED_KEYS[lower];
+    if (named) {
+      parts.push(named);
+      continue;
+    }
+    if (/^[a-z0-9]$/i.test(trimmed)) {
+      parts.push(trimmed.toUpperCase());
+      continue;
+    }
+    return undefined;
+  }
+  return hasModifier ? parts.join('+') : undefined;
+}
+
+export function describeMutatingDesktopAction(
+  toolName: string,
+  args?: Record<string, unknown>,
+): ExecutedTaskAction | undefined {
+  const cuaMatch = CUA_PREFIX_RE.exec(toolName);
+  if (cuaMatch) {
+    const bare = cuaMatch[1];
+    if (CUA_READONLY_TOOLS.has(bare)) return undefined;
+    if (bare === 'press_key') {
+      const key = safeKeyLabel(args?.key, args?.modifiers);
+      return key ? { action: 'press_key', key } : { action: 'press_key' };
+    }
+    if (bare === 'hotkey') {
+      const key = safeHotkeyLabel(args?.keys);
+      return key ? { action: 'hotkey', key } : { action: 'hotkey' };
+    }
+    return { action: bare };
+  }
+
+  if (toolName === 'computer_use' || toolName === 'Computer') {
+    const mutation = args?.mutation && typeof args.mutation === 'object'
+      ? args.mutation as Record<string, unknown>
+      : undefined;
+    const kind = typeof mutation?.kind === 'string'
+      ? mutation.kind
+      : typeof args?.action === 'string'
+        ? args.action
+        : undefined;
+    if (!kind || COMPUTER_READONLY_ACTIONS.has(kind)) return undefined;
+    if (kind === 'press_key' || kind === 'key') {
+      const key = safeKeyLabel(mutation?.key ?? args?.key, mutation?.modifiers ?? args?.modifiers);
+      return key ? { action: 'press_key', key } : { action: 'press_key' };
+    }
+    if (kind === 'hotkey') {
+      const key = safeHotkeyLabel(mutation?.keys ?? args?.keys);
+      return key ? { action: 'hotkey', key } : { action: 'hotkey' };
+    }
+    return { action: kind };
+  }
+
+  if (toolName === 'Browser' || toolName === 'browser_action') {
+    const action = typeof args?.action === 'string' ? args.action : undefined;
+    if (!action || !BROWSER_MUTATING_ACTIONS.has(action)) return undefined;
+    if (action === 'press_key') {
+      const key = safeKeyLabel(args?.key, args?.modifiers);
+      return key ? { action: 'press_key', key } : { action: 'press_key' };
+    }
+    return { action };
+  }
+
+  return undefined;
+}
+
+function formatOne(item: ExecutedTaskAction, locale: 'zh' | 'en'): string {
+  if (locale === 'zh') {
+    switch (item.action) {
+      case 'click': return '点击';
+      case 'double_click':
+      case 'doubleClick': return '双击';
+      case 'right_click':
+      case 'rightClick': return '右键点击';
+      case 'triple_click': return '三击';
+      case 'click_text': return '点击文本';
+      case 'drag': return '拖拽';
+      case 'scroll': return '滚动';
+      case 'type':
+      case 'type_text':
+      case 'set_value': return '输入文本';
+      case 'press_key':
+      case 'key': return item.key ? `按下 ${item.key} 键` : '按键';
+      case 'hotkey': return item.key ? `按下快捷键 ${item.key}` : '按下快捷键';
+      case 'hold_key': return '长按按键';
+      case 'mouse_down':
+      case 'mouse_up': return '鼠标操作';
+      case 'open_application': return '打开应用';
+      case 'write_clipboard': return '写入剪贴板';
+      case 'computer_batch': return '批量桌面操作';
+      default: return `桌面操作（${item.action}）`;
+    }
+  }
+  switch (item.action) {
+    case 'click': return 'click';
+    case 'double_click':
+    case 'doubleClick': return 'double-click';
+    case 'right_click':
+    case 'rightClick': return 'right-click';
+    case 'triple_click': return 'triple-click';
+    case 'click_text': return 'clicked text';
+    case 'drag': return 'drag';
+    case 'scroll': return 'scroll';
+    case 'type':
+    case 'type_text':
+    case 'set_value': return 'typed text';
+    case 'press_key':
+    case 'key': return item.key ? `pressed ${item.key}` : 'key press';
+    case 'hotkey': return item.key ? `hotkey ${item.key}` : 'hotkey';
+    case 'hold_key': return 'held key';
+    case 'mouse_down':
+    case 'mouse_up': return 'mouse action';
+    case 'open_application': return 'opened application';
+    case 'write_clipboard': return 'wrote clipboard';
+    case 'computer_batch': return 'desktop action batch';
+    default: return `desktop action (${item.action})`;
+  }
+}
+
+export function formatExecutedTaskActions(
+  actions: readonly ExecutedTaskAction[],
+  locale: 'zh' | 'en',
+): string[] {
+  const shown = actions.slice(0, EXECUTED_TASK_ACTIONS_LIMIT).map((item) => formatOne(item, locale));
+  const extra = actions.length - EXECUTED_TASK_ACTIONS_LIMIT;
+  if (extra > 0) {
+    shown.push(locale === 'zh' ? `另有 ${extra} 步` : `${extra} more steps`);
+  }
+  return shown;
+}
+
+export function formatExecutedTaskActionsNote(
+  actions: readonly ExecutedTaskAction[],
+  locale: 'zh' | 'en',
+): string {
+  const labels = formatExecutedTaskActions(actions, locale);
+  if (locale === 'zh') {
+    return `停下前已执行的操作：${labels.join('、')}。请勿将这些操作说成未执行或未提交，也不要建议用户盲目重复。`;
+  }
+  return `Actions already executed before stopping: ${labels.join(', ')}. Do not describe these actions as not executed or not submitted, and do not suggest blindly repeating them.`;
+}
+
+export class ExecutedTaskActionsTracker {
+  private readonly pending = new Map<string, ExecutedTaskAction>();
+  private readonly executed = new Map<string, ExecutedTaskAction[]>();
+
+  recordStart(taskId: string, callId: string, toolName: string, args?: Record<string, unknown>): void {
+    const action = describeMutatingDesktopAction(toolName, args);
+    if (action) this.pending.set(`${taskId}:${callId}`, action);
+  }
+
+  recordEnd(taskId: string, callId: string, success: boolean): void {
+    const key = `${taskId}:${callId}`;
+    const action = this.pending.get(key);
+    this.pending.delete(key);
+    if (!success || !action) return;
+    const list = this.executed.get(taskId) ?? [];
+    list.push(action);
+    this.executed.set(taskId, list);
+  }
+
+  take(taskId: string): ExecutedTaskAction[] | undefined {
+    const list = this.executed.get(taskId);
+    this.executed.delete(taskId);
+    const prefix = `${taskId}:`;
+    for (const key of this.pending.keys()) {
+      if (key.startsWith(prefix)) this.pending.delete(key);
+    }
+    return list;
+  }
+
+  applyOnSettle(
+    task: { id: string; executedActions?: string[] },
+    status: 'completed' | 'failed' | 'cancelled',
+    detail: string | undefined,
+    modelNote: string | undefined,
+    locale: 'zh' | 'en',
+  ): string | undefined {
+    const actions = this.take(task.id);
+    if ((status !== 'failed' && status !== 'cancelled') || !actions?.length) return modelNote;
+    task.executedActions = formatExecutedTaskActions(actions, locale);
+    return [modelNote ?? detail, formatExecutedTaskActionsNote(actions, locale)].filter(Boolean).join('\n');
+  }
+}
