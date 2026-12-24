@@ -21,6 +21,7 @@ export interface CloudRunRecord {
   state: CloudRunState;
   workspaceId: string;
   workspaceStatus: string;
+  workspacePath: string | null;
   retentionNoticeAt: number | null;
   exportAvailable: boolean | null;
   enqueuedSeq: number | null;
@@ -39,6 +40,14 @@ export interface CloudRunTransitionRecord {
   fromState: CloudRunState;
   toState: CloudRunState;
   at: number;
+}
+
+export interface RegisteredCloudRunWorkspace {
+  runId: string;
+  workspacePath: string;
+  startedAt: number;
+  /** Relative entries observed in the seed, or null if preparation never finished. */
+  seedEntries: string[] | null;
 }
 
 interface InsertCloudRunInput {
@@ -75,6 +84,7 @@ function rowToRecord(row: SQLiteRow): CloudRunRecord {
     state: row.state as CloudRunState,
     workspaceId: String(row.workspace_id),
     workspaceStatus: String(row.workspace_status ?? 'active'),
+    workspacePath: row.workspace_path == null ? null : String(row.workspace_path),
     retentionNoticeAt: row.retention_notice_at == null ? null : Number(row.retention_notice_at),
     exportAvailable: row.export_available == null ? null : Boolean(row.export_available),
     enqueuedSeq: row.enqueued_seq == null ? null : Number(row.enqueued_seq),
@@ -469,6 +479,60 @@ export class CloudRunRepository {
       throw new Error(`Cloud run ${runId} already has a different execution run id`);
     }
     return updated;
+  }
+
+  setWorkspacePath(runId: string, workspacePath: string, now: number): CloudRunRecord {
+    const trimmed = workspacePath.trim();
+    if (!trimmed) {
+      throw new Error(`Cloud run ${runId} workspace path must be non-empty`);
+    }
+    this.db.prepare(
+      `UPDATE cloud_runs SET workspace_path = ?, updated_at = ?
+       WHERE run_id = ? AND state = 'running' AND workspace_path IS NULL`,
+    ).run(trimmed, now, runId);
+    const updated = this.getRun(runId);
+    if (!updated) throw new Error(`Unknown cloud run: ${runId}`);
+    if (updated.workspacePath === null) throw new Error(`Cloud run ${runId} is not running`);
+    if (updated.workspacePath !== trimmed) {
+      throw new Error(`Cloud run ${runId} already has a different workspace path`);
+    }
+    return updated;
+  }
+
+  recordWorkspaceSeed(runId: string, entries: ReadonlySet<string>): void {
+    const { changes } = this.db.prepare(
+      `UPDATE cloud_runs SET workspace_seed_entries_json = ?
+       WHERE run_id = ? AND workspace_path IS NOT NULL AND workspace_seed_entries_json IS NULL`,
+    ).run(JSON.stringify([...entries]), runId);
+    if (changes !== 1) throw new Error(`Cloud run ${runId} cannot record its workspace seed`);
+  }
+
+  listSessionWorkspaces(accountId: string, sessionId: string): RegisteredCloudRunWorkspace[] {
+    const rows = this.db.prepare(
+      `SELECT
+         r.run_id AS runId,
+         r.workspace_path AS workspacePath,
+         r.workspace_seed_entries_json AS seedEntriesJson,
+         COALESCE((
+           SELECT t.at FROM cloud_run_transitions t
+           WHERE t.run_id = r.run_id AND t.to_state = 'running'
+           ORDER BY t.seq ASC LIMIT 1
+         ), r.created_at) AS startedAt
+       FROM cloud_runs r
+       WHERE r.account_id = ? AND r.session_id = ? AND r.workspace_path IS NOT NULL
+       ORDER BY startedAt ASC, r.rowid ASC`,
+    ).all(accountId, sessionId) as Array<{
+      runId: string;
+      workspacePath: string;
+      seedEntriesJson: string | null;
+      startedAt: number;
+    }>;
+    return rows.map(({ runId, workspacePath, seedEntriesJson, startedAt }) => ({
+      runId,
+      workspacePath,
+      startedAt,
+      seedEntries: seedEntriesJson === null ? null : JSON.parse(seedEntriesJson) as string[],
+    }));
   }
 
   requestCancel(runId: string, now: number): CloudRunRecord {

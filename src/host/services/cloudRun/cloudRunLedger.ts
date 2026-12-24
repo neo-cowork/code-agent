@@ -32,6 +32,7 @@ import {
   CloudRunRepository,
   type CloudRunRecord,
   type CloudRunTransitionRecord,
+  type RegisteredCloudRunWorkspace,
 } from '../core/repositories/CloudRunRepository';
 
 const logger = createLogger('CloudRunLedger');
@@ -230,6 +231,18 @@ export class CloudRunLedger {
     const bound = this.repository.bindExecutionRunId(runId, executionRunId, this.clock());
     boundCloudExecutions.add(executionRunId);
     return bound;
+  }
+
+  setWorkspacePath(runId: string, workspacePath: string): CloudRunRecord {
+    return this.repository.setWorkspacePath(runId, workspacePath, this.clock());
+  }
+
+  recordWorkspaceSeed(runId: string, entries: ReadonlySet<string>): void {
+    this.repository.recordWorkspaceSeed(runId, entries);
+  }
+
+  listSessionWorkspaces(accountId: string, sessionId: string): RegisteredCloudRunWorkspace[] {
+    return this.repository.listSessionWorkspaces(accountId, sessionId);
   }
 
   requestCancel(runId: string): CloudRunRecord {

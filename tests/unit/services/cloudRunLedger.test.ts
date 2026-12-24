@@ -314,4 +314,139 @@ describe('CloudRunLedger (ADR-087 S1)', () => {
       expect(runCount(db)).toBe(1);
     });
   });
+
+  describe('workspace_path 列、单次写入触发器、按会话列举与旧库升级', () => {
+    it('新行 workspace_path 默认为 NULL，写入一次后不可改写也不可清回 NULL', () => {
+      const ledger = createCloudRunLedger({ db, clock, accountResolver: verifiedAccount });
+      const run = ledger.admit({ sessionId: 'sess_ws', trigger: 'manual', requestJson: '{}' }).record;
+      const queued = ledger.admit({ sessionId: 'sess_ws', trigger: 'manual', requestJson: '{}' }).record;
+      expect(() => ledger.setWorkspacePath(queued.runId, '/tmp/work/queued')).toThrow(/not running/);
+      expect(ledger.getRun(queued.runId)?.workspacePath).toBeNull();
+      expect(run.workspacePath).toBeNull();
+      expect(rawRunRow(db, run.runId).workspace_path).toBeNull();
+
+      const updated = ledger.setWorkspacePath(run.runId, '/tmp/neo-work/任务_1223_周报');
+      expect(updated.workspacePath).toBe('/tmp/neo-work/任务_1223_周报');
+      expect(ledger.getRun(run.runId)?.workspacePath).toBe('/tmp/neo-work/任务_1223_周报');
+
+      // 同值幂等
+      expect(ledger.setWorkspacePath(run.runId, '/tmp/neo-work/任务_1223_周报').workspacePath)
+        .toBe('/tmp/neo-work/任务_1223_周报');
+      // 换值被仓库与触发器双拦
+      expect(() => ledger.setWorkspacePath(run.runId, '/tmp/neo-work/任务_1223_周报-2'))
+        .toThrow(/different workspace path/);
+      expect(() =>
+        db.prepare('UPDATE cloud_runs SET workspace_path = ? WHERE run_id = ?')
+          .run('/tmp/neo-work/任务_1223_other', run.runId),
+      ).toThrow(/only be set once/);
+      expect(() =>
+        db.prepare('UPDATE cloud_runs SET workspace_path = NULL WHERE run_id = ?').run(run.runId),
+      ).toThrow(/only be set once/);
+    });
+
+    it('listSessionWorkspaces 按账户与会话隔离，只返回已登记路径且按起跑顺序排列', () => {
+      let currentAccount = VERIFIED_ACCOUNT;
+      const ledger = createCloudRunLedger({ db, clock, accountResolver: () => currentAccount });
+      const r1 = ledger.admit({ sessionId: 'sess_a', trigger: 'manual', requestJson: '{"prompt":"1"}' }).record;
+      ledger.setWorkspacePath(r1.runId, '/tmp/work/r1');
+      ledger.transition(r1.runId, 'succeeded');
+
+      // 无路径行（用户目录）不进列表
+      const rUser = ledger.admit({ sessionId: 'sess_a', trigger: 'manual', requestJson: '{"prompt":"u"}' }).record;
+      ledger.transition(rUser.runId, 'succeeded');
+
+      const r2 = ledger.admit({ sessionId: 'sess_a', trigger: 'manual', requestJson: '{"prompt":"2"}' }).record;
+      ledger.setWorkspacePath(r2.runId, '/tmp/work/r2');
+
+      // 同账户另一会话
+      const rOtherSess = ledger.admit({ sessionId: 'sess_b', trigger: 'manual', requestJson: '{"prompt":"b"}' }).record;
+      ledger.setWorkspacePath(rOtherSess.runId, '/tmp/work/b1');
+
+      // 另一账户同会话 id
+      currentAccount = 'acct_other';
+      const rOtherAcct = ledger.admit({ sessionId: 'sess_a', trigger: 'manual', requestJson: '{"prompt":"o"}' }).record;
+      ledger.setWorkspacePath(rOtherAcct.runId, '/tmp/work/other-acct');
+
+      const listed = ledger.listSessionWorkspaces(VERIFIED_ACCOUNT, 'sess_a');
+      expect(listed.map((row) => ({ runId: row.runId, workspacePath: row.workspacePath }))).toEqual([
+        { runId: r1.runId, workspacePath: '/tmp/work/r1' },
+        { runId: r2.runId, workspacePath: '/tmp/work/r2' },
+      ]);
+      expect(listed[0].startedAt).toBeLessThanOrEqual(listed[1].startedAt);
+    });
+
+    it('验收③：关闭并重开 SQLite 文件库后仍能由 runId 与会话查到 workspace_path', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-run-ws-reopen-'));
+      const file = path.join(dir, 'ledger.db');
+      try {
+        const db1 = openDb(file);
+        const ledger1 = createCloudRunLedger({ db: db1, clock, accountResolver: verifiedAccount });
+        const run = ledger1.admit({ sessionId: 'sess_reopen', trigger: 'manual', requestJson: '{"prompt":"hi"}' }).record;
+        ledger1.setWorkspacePath(run.runId, '/tmp/work/任务_1223_持久');
+        ledger1.transition(run.runId, 'succeeded');
+        db1.close();
+
+        const db2 = openDb(file);
+        const ledger2 = createCloudRunLedger({ db: db2, clock, accountResolver: verifiedAccount });
+        expect(ledger2.getRun(run.runId)?.workspacePath).toBe('/tmp/work/任务_1223_持久');
+        expect(ledger2.listSessionWorkspaces(VERIFIED_ACCOUNT, 'sess_reopen').map((r) => r.workspacePath))
+          .toEqual(['/tmp/work/任务_1223_持久']);
+        db2.close();
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('验收⑥：改动前建好的旧库（无 workspace_path 列）可正常打开，旧行保持 NULL', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-run-ws-legacy-'));
+      const file = path.join(dir, 'legacy.db');
+      try {
+        const legacyDb = new Database(file);
+        legacyDb.exec(`
+          CREATE TABLE cloud_runs (
+            run_id TEXT PRIMARY KEY NOT NULL,
+            account_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            "trigger" TEXT NOT NULL,
+            state TEXT NOT NULL,
+            workspace_id TEXT NOT NULL,
+            workspace_status TEXT NOT NULL DEFAULT 'active',
+            retention_notice_at INTEGER,
+            export_available INTEGER,
+            enqueued_seq INTEGER,
+            request_json TEXT,
+            client_message_id TEXT,
+            execution_run_id TEXT,
+            cancel_requested_at INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+          );
+          INSERT INTO cloud_runs (
+            run_id, account_id, session_id, "trigger", state, workspace_id, created_at, updated_at
+          ) VALUES (
+            'run_legacy_1', '${VERIFIED_ACCOUNT}', 'sess_legacy', 'manual', 'succeeded', 'ws_legacy_1', 1000, 1000
+          );
+        `);
+        legacyDb.close();
+
+        const migratedDb = openDb(file);
+        const ledger = createCloudRunLedger({ db: migratedDb, clock, accountResolver: verifiedAccount });
+        const legacyRow = ledger.getRun('run_legacy_1');
+        expect(legacyRow).not.toBeNull();
+        expect(legacyRow?.workspacePath).toBeNull();
+        expect(ledger.listSessionWorkspaces(VERIFIED_ACCOUNT, 'sess_legacy')).toEqual([]);
+
+        // 新行仍能写 workspace_path 且单次写入触发器生效
+        const fresh = ledger.admit({ sessionId: 'sess_legacy', trigger: 'manual', requestJson: '{"prompt":"new"}' }).record;
+        ledger.setWorkspacePath(fresh.runId, '/tmp/work/任务_1223_new');
+        expect(() =>
+          migratedDb.prepare('UPDATE cloud_runs SET workspace_path = ? WHERE run_id = ?')
+            .run('/tmp/work/other', fresh.runId),
+        ).toThrow(/only be set once/);
+        migratedDb.close();
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
 });
