@@ -51,7 +51,6 @@ describe('GoalNoticeMessage', () => {
 
     it('reads a stored unchecked receipt as unchecked in the current language', () => {
       expect(new Set([copy.checkPassed, copy.checkFailed, copy.checkNotRun]).size).toBe(3);
-      expect(unchecked.verificationCard?.evidenceRefIds).toEqual(['evidence_568c5052']);
       expect(receipt(unchecked, copy.checkNotRun).querySelector('.lucide-shield')).toBeTruthy();
     });
 
@@ -67,7 +66,8 @@ describe('GoalNoticeMessage', () => {
       expect(notices).toHaveLength(1);
       expect(notices[0].id).toBe('goal-receipt:run-1');
       expect(notices[0].metadata?.goalNotice).toMatchObject({
-        kind: 'met', goal: 'Weekly report', turns: 2, tokensUsed: 1234, verificationCard: { status: 'not_run' },
+        kind: 'met', goal: 'Weekly report', turns: 2, tokensUsed: 1234,
+        verificationCard: { status: 'not_run', evidenceRefIds: ['evidence_568c5052'] },
       });
       expect(receipt(notices[0].metadata!.goalNotice as GoalNoticeMetadata, copy.checkNotRun).querySelector('.lucide-shield')).toBeTruthy();
     });
