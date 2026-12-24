@@ -144,7 +144,7 @@ beforeEach(async () => {
   });
   center = new SessionCommandCenter(manager, {
     projectTerminalResult: async (task, status) => add('system', '', { metadata: {
-      backgroundTaskResult: { source: 'agent-result', taskId: task.id, shortName: task.shortName, status, summary: task.summary ?? '' },
+      backgroundTaskResult: { source: 'agent-result', taskId: task.id, shortName: task.shortName, status, summary: task.summary ?? '', artifacts: task.deliverableArtifacts },
     } as MessageMetadata }),
     wakeForegroundBrain: async (task, status) => {
       await wake(task, status);
@@ -507,6 +507,38 @@ describe('the failed report leaves one note and no second warning about a delive
       await deliver(task, join(workspace, IN_FOLDER));
       await finish(task, 'completed', 'model_error');
       expectDelivered(task);
+    });
+
+    describe('two tasks share the request, and the last report fails', () => {
+      const request = 'Total the sales, then save a.xlsx and b.xlsx in the reports folder.';
+      const shares = [...list('reports/a.xlsx'), ...list('reports/b.xlsx')];
+      const finishBoth = async (contracts: RequestedOutputs[], report: Report, savedByFirst: string[], afterFirst = async () => {}) => {
+        const [first, second] = await askInBackground(request, 2, contracts);
+        for (const file of savedByFirst) await deliver(first, join(workspace, file));
+        await finish(first, 'completed', 'replied');
+        await afterFirst();
+        await deliver(second, join(workspace, 'reports/b.xlsx'));
+        await finish(second, 'completed', report);
+      };
+
+      it.each([['with lists', shares], ['without lists', []]].flatMap(([name, contracts]) => failures.map((report) => ({ name, contracts, report }))),
+      )('both files are there, $name: completed after a $report report', async ({ contracts, report }) => {
+        await finishBoth(contracts as RequestedOutputs[], report, ['reports/a.xlsx']);
+        expect(stored.at(-1)).toBe('completed');
+        expect(broadcastStatuses().at(-1)).toBe('completed');
+        expect(visibleReplies()).toEqual(['The regional totals are saved.']);
+        expect(failureNotes()).toHaveLength(1);
+      });
+
+      it.each([
+        ['was never saved', [], undefined],
+        ['is gone again', ['reports/a.xlsx'], () => rm(join(workspace, 'reports/a.xlsx'))],
+        ['was saved in two places', ['reports/a.xlsx', 'drafts/a.xlsx'], undefined],
+      ])('the file of the first task %s: stays failed', async (_name, saved, afterFirst) => {
+        await finishBoth(shares, 'model_error', saved, afterFirst);
+        expect(stored.at(-1)).toBe('error');
+        expect(broadcastStatuses().at(-1)).toBe('error');
+      });
     });
 
     it('the project folder is gone: stays failed', async () => {

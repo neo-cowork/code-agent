@@ -910,6 +910,10 @@ export function createForegroundWake(
         task.options?.pptSample ? [] : undeliveredOutputs(originalUserRequest, session.workingDirectory, taskProducedPaths, {
           turnStartedAt, contract: task.options?.requestedOutputs, hasProducingAction: !isUnverifiedNoActionReport,
           othersRunning: hasInFlightBackgroundChildren(sessionId, new Set([task.id])),
+          siblingPaths: session.messages.flatMap(({ timestamp, metadata }) => {
+            const result = timestamp >= turnStartedAt ? metadata?.backgroundTaskResult : undefined;
+            return result?.status === 'completed' && result.taskId !== task.id ? result.artifacts?.flatMap(({ path }) => path ?? []) ?? [] : [];
+          }),
         }));
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);

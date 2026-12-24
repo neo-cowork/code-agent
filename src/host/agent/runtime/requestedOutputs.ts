@@ -434,7 +434,8 @@ const sameFileName = (file: string) => (other: string) => basename(other).normal
  *
  * - A path the user wrote out counts only at that exact place.
  * - For a bare name, the task's list says where the file belongs. Without a folder there, it is the one file of that
- *   name the task recorded as its deliverable.
+ *   name the task recorded as its deliverable. A name the task has nothing to do with is looked up among the files of
+ *   the other tasks that completed for the same request (`siblingPaths`).
  * - Everything else, such as several candidates or a folder written next to the name, gets the strict check only.
  *   Folders described in words are not interpreted.
  */
@@ -442,10 +443,10 @@ export function undeliveredOutputs(
   request: string,
   workingDirectory: string | undefined,
   producedPaths: readonly string[],
-  input: { turnStartedAt: number; contract?: RequestedOutputs; hasProducingAction: boolean; othersRunning: boolean },
+  input: { turnStartedAt: number; contract?: RequestedOutputs; hasProducingAction: boolean; othersRunning: boolean; siblingPaths: readonly string[] },
 ): string[] {
   if (!workingDirectory?.trim()) return [];
-  const { turnStartedAt, contract, hasProducingAction, othersRunning } = input;
+  const { turnStartedAt, contract, hasProducingAction, othersRunning, siblingPaths } = input;
   const analysis = analyzeRequestedOutputs(request);
   const listed = contract ? resolveStructuredDeliverableContract(contract).expectedOutputs : [];
   // The strict check skips a project folder that is gone, but then its files are gone too.
@@ -491,7 +492,9 @@ export function undeliveredOutputs(
     if (hasProducingAction && isBareName(name) && asked.filter(sameFileName(name)).length === 1) {
       const entries = listed.filter(sameFileName(name));
       const planned = entries.some((file) => !isBareName(file));
-      const places = [...new Set((planned ? entries : producedPaths.filter(sameFileName(name))).map(locate))];
+      const recorded = producedPaths.filter(sameFileName(name));
+      const elsewhere = entries.length + recorded.length === 0 ? siblingPaths.filter(sameFileName(name)) : [];
+      const places = [...new Set((planned ? entries : [...recorded, ...elsewhere]).map(locate))];
       if (folders.length > 0) {
         if (folders.some((folder) => isFresh(join(locate(folder), name)))) return true;
       } else if (places.length === 1 && !notOutputs.has(places[0]) && (planned || isFresh(places[0]))) {
