@@ -1,0 +1,1217 @@
+// ============================================================================
+// N-CRON-APPROVAL-PARK-RESUME-IMCARD ①–③ + Item 7 real-SQLite & SDK tests
+// ============================================================================
+// Uses real better-sqlite3, real ChannelManager, real FeishuChannel, real
+// lark.EventDispatcher, real RoleReportDelivery, and real ApprovalFeishuRelay
+// with only platform network I/O stubbed.
+// ============================================================================
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import Database from 'better-sqlite3';
+import type * as lark from '@larksuiteoapi/node-sdk';
+import { applyTestSessionSchema } from '../../utils/applyTestSessionSchema';
+import { ChannelManager } from '../../../src/host/channels/channelManager';
+import { FeishuChannel } from '../../../src/host/channels/feishu/feishuChannel';
+import { TelegramChannel } from '../../../src/host/channels/telegram/telegramChannel';
+import { reportTarget as telegramReportTarget } from '../../../src/host/channels/telegram/reportTarget';
+import { feishuReportTarget } from '../../../src/host/channels/feishu/reportTarget';
+import { approvalParkEvents } from '../../../src/host/agent/approvalParkEvents';
+import { ApprovalFeishuRelay } from '../../../src/host/channels/feishu/approvalFeishuRelay';
+import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
+import { RoleReportDelivery } from '../../../src/host/services/roleAssets/roleReportDelivery';
+import { installReportDelivery } from '../../../src/host/services/roleAssets/roleReportRouting';
+import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
+import { settleCronLoginWallPause } from '../../../src/host/cron/cronLoginWallPause';
+import { INTERACTION_TIMEOUTS, ROLE_PROACTIVITY } from '../../../src/shared/constants';
+import { OUTBOUND_APPROVAL_DEGRADE } from '../../../src/shared/constants/pendingApproval';
+import { UNATTENDED_APPROVAL_TIMEOUT_CODE } from '../../../src/shared/cronDeniedApprovalReplay';
+import type { CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
+import type { FeishuChannelConfig, TelegramChannelConfig } from '../../../src/shared/contract/channel';
+import { PARKED_APPROVAL_ENTRY_PATH } from '../../../src/shared/parkedApprovalLocation';
+import { FEISHU_APPROVAL_CARD_TEXT } from '../../../src/shared/i18n/feishuApprovalCard';
+import { buildCronLoginWallStopCode } from '../../../src/shared/utils/browserLoginWall';
+
+vi.unmock('better-sqlite3');
+
+const harness = vi.hoisted(() => ({
+  db: null as Database.Database | null,
+  repo: null as PendingApprovalRepository | null,
+  dispatchers: new Map<string, lark.EventDispatcher>(),
+  sentCards: [] as Array<{
+    receiveIdType: string;
+    receiveId: string;
+    msgType: string;
+    content: Record<string, unknown>;
+    messageId: string;
+  }>,
+  patchedCards: [] as Array<{
+    messageId: string;
+    card: Record<string, unknown>;
+  }>,
+  createHandler: null as ((args: {
+    params: { receive_id_type: string };
+    data: { receive_id: string; msg_type: string; content: string };
+  }) => Promise<unknown>) | null,
+  patchHandler: null as ((args: {
+    path: { message_id: string };
+    data: { content: string };
+  }) => Promise<unknown>) | null,
+  logs: [] as Array<{ context: string; level: string; message: string; payload?: unknown }>,
+  audits: [] as Array<Record<string, unknown>>,
+  getOrchestrator: vi.fn(),
+  resumeSurviving: vi.fn(),
+  closeDead: vi.fn(),
+  notifyTaskComplete: vi.fn(),
+  msgSeq: 0,
+}));
+
+vi.mock('../../../src/host/services/core/databaseService', () => ({
+  getDatabase: () => ({
+    getDb: () => harness.db,
+    getPendingApprovalRepo: () => harness.repo,
+  }),
+}));
+
+vi.mock('../../../src/host/services', () => ({
+  getSessionManager: () => ({ getSession: vi.fn().mockResolvedValue(null) }),
+}));
+
+vi.mock('../../../src/host/task', () => ({
+  getTaskManager: () => ({ getOrchestrator: harness.getOrchestrator }),
+}));
+
+vi.mock('../../../src/host/agent/parkedApprovalResume', () => ({
+  resumeSurvivingParkedApproval: (...args: unknown[]) => harness.resumeSurviving(...args),
+}));
+
+vi.mock('../../../src/host/agent/parkedApprovalHydration', () => ({
+  closeDeadParkedApproval: (...args: unknown[]) => harness.closeDead(...args),
+}));
+
+vi.mock('../../../src/host/services/infra/notificationService', () => ({
+  notificationService: { notifyTaskComplete: (...args: unknown[]) => harness.notifyTaskComplete(...args) },
+}));
+
+vi.mock('../../../src/host/platform', () => ({
+  broadcastToRenderer: vi.fn(),
+}));
+
+vi.mock('../../../src/host/config/hostUiLocale', () => ({
+  getHostUiLocale: vi.fn(() => 'zh'),
+}));
+
+vi.mock('../../../src/host/channels/feishu/feishuWsHolderLock', () => ({
+  claimFeishuWsHolderLock: () => ({ otherHolderDetected: false }),
+  releaseFeishuWsHolderLock: () => undefined,
+}));
+
+vi.mock('../../../src/host/security/auditLogger', () => ({
+  getAuditLogger: () => ({
+    logSecurityIncident: (entry: Record<string, unknown>) => {
+      harness.audits.push(entry);
+    },
+    log: () => undefined,
+  }),
+}));
+
+vi.mock('../../../src/host/services/infra/logger', async () => {
+  const actual = await vi.importActual<typeof import('../../../src/host/services/infra/logger')>(
+    '../../../src/host/services/infra/logger',
+  );
+  return {
+    ...actual,
+    createLogger: (context: string, options?: Parameters<typeof actual.createLogger>[1]) => {
+      const created = actual.createLogger(context, options);
+      for (const level of ['info', 'warn', 'error'] as const) {
+        const orig = created[level].bind(created);
+        created[level] = ((message: string, payload?: unknown) => {
+          harness.logs.push({ context, level, message, payload });
+          return orig(message, payload as never);
+        }) as typeof created[typeof level];
+      }
+      return created;
+    },
+  };
+});
+
+vi.mock('@larksuiteoapi/node-sdk', async () => {
+  const actual = await vi.importActual<typeof import('@larksuiteoapi/node-sdk')>(
+    '@larksuiteoapi/node-sdk',
+  );
+  class StubClient {
+    im = {
+      message: {
+        create: async (args: {
+          params: { receive_id_type: string };
+          data: { receive_id: string; msg_type: string; content: string };
+        }) => {
+          if (harness.createHandler) return harness.createHandler(args);
+          const messageId = `om_card_${++harness.msgSeq}`;
+          harness.sentCards.push({
+            receiveIdType: args.params.receive_id_type,
+            receiveId: args.data.receive_id,
+            msgType: args.data.msg_type,
+            content: JSON.parse(args.data.content) as Record<string, unknown>,
+            messageId,
+          });
+          return { code: 0, data: { message_id: messageId, chat_id: args.data.receive_id } };
+        },
+        patch: async (args: { path: { message_id: string }; data: { content: string } }) => {
+          if (harness.patchHandler) return harness.patchHandler(args);
+          harness.patchedCards.push({
+            messageId: args.path.message_id,
+            card: JSON.parse(args.data.content) as Record<string, unknown>,
+          });
+          return { code: 0 };
+        },
+      },
+    };
+    contact = {
+      user: { get: async () => ({ code: 0, data: { user: { name: 'Alice' } } }) },
+    };
+    request = async () => ({ code: 0, bot: { open_id: 'ou_bot_self' } });
+  }
+  class StubWSClient {
+    private appId: string;
+    private onReady?: () => void;
+    constructor(opts: { appId: string; onReady?: () => void }) {
+      this.appId = opts.appId;
+      this.onReady = opts.onReady;
+    }
+    async start(params: { eventDispatcher: lark.EventDispatcher; onReady?: () => void }) {
+      harness.dispatchers.set(this.appId, params.eventDispatcher);
+      (params.onReady ?? this.onReady)?.();
+    }
+    close() {
+      // Stub socket close
+    }
+  }
+  return { ...actual, Client: StubClient, WSClient: StubWSClient };
+});
+
+const APP_ID = 'cli_feishu_apv_app';
+const APP_SECRET = 'sec_feishu_apv_secret';
+const DM_CHAT_1 = 'oc_dm_primary_1111';
+const DM_CHAT_2 = 'oc_dm_second_2222';
+const GROUP_CHAT = 'oc_group_team_9999';
+const OWNER_OPEN_ID = 'ou_owner_primary_1';
+const OTHER_OPEN_ID = 'ou_other_user_2';
+
+function applyExtraSchema(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS pending_approvals (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      agent_id TEXT,
+      agent_name TEXT,
+      coordinator_id TEXT,
+      payload_json TEXT NOT NULL,
+      status TEXT NOT NULL,
+      submitted_at INTEGER NOT NULL,
+      resolved_at INTEGER,
+      feedback TEXT
+    );
+    CREATE TABLE IF NOT EXISTS cron_jobs (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT,
+      schedule_type TEXT NOT NULL,
+      schedule TEXT NOT NULL,
+      action TEXT NOT NULL,
+      runs_on TEXT NOT NULL DEFAULT 'local',
+      max_run_budget REAL,
+      max_runs INTEGER,
+      run_count INTEGER NOT NULL DEFAULT 0,
+      min_interval_seconds INTEGER,
+      result_channel TEXT,
+      cloud_job_id TEXT,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      max_retries INTEGER NOT NULL DEFAULT 0,
+      retry_delay INTEGER,
+      timeout INTEGER,
+      tags TEXT,
+      metadata TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS cron_executions (
+      id TEXT PRIMARY KEY,
+      job_id TEXT NOT NULL,
+      runs_on TEXT NOT NULL DEFAULT 'local',
+      session_id TEXT,
+      status TEXT NOT NULL,
+      scheduled_at INTEGER NOT NULL,
+      started_at INTEGER,
+      completed_at INTEGER,
+      duration INTEGER,
+      result TEXT,
+      error TEXT,
+      retry_attempt INTEGER NOT NULL DEFAULT 0,
+      exit_code INTEGER,
+      trigger_json TEXT,
+      cost_usd REAL,
+      flat_fee INTEGER,
+      push_note TEXT
+    );
+  `);
+}
+
+function extractCardText(card: Record<string, unknown>): string {
+  const body = card.body as { elements: Array<Record<string, unknown>> };
+  const textEl = body.elements.find((e) => e.tag === 'markdown' || e.tag === 'div');
+  if (!textEl) return '';
+  if (typeof textEl.content === 'string') return textEl.content;
+  return ((textEl.text as { content?: string } | undefined)?.content) ?? '';
+}
+
+function extractButtons(card: Record<string, unknown>): Array<{ text: string; action: string }> {
+  const body = card.body as { elements: Array<Record<string, unknown>> };
+  return body.elements
+    .filter((e) => e.tag === 'button')
+    .map((btn) => ({
+      text: (btn.text as { content: string }).content,
+      action: (btn.behaviors as Array<{ value: { action: string } }>)[0].value.action,
+    }));
+}
+
+function buildCardCallbackEvent(params: {
+  appId?: string | null;
+  host?: string | null;
+  actionTag?: string | null;
+  actionValue: string;
+  chatId?: string | null;
+  messageId?: string | null;
+  operatorOpenId?: string | null;
+  operatorExtra?: Record<string, unknown>;
+  contextExtra?: Record<string, unknown>;
+  eventExtra?: Record<string, unknown>;
+}) {
+  const context: Record<string, unknown> = { ...(params.contextExtra ?? {}) };
+  if (params.messageId !== null) context.open_message_id = params.messageId;
+  if (params.chatId !== null) context.open_chat_id = params.chatId;
+
+  const operator: Record<string, unknown> = { tenant_key: 'tenant_test', ...(params.operatorExtra ?? {}) };
+  if (params.operatorOpenId !== null) operator.open_id = params.operatorOpenId;
+
+  const header: Record<string, unknown> = {
+    event_id: `evt_cb_${++harness.msgSeq}`,
+    event_type: 'card.action.trigger',
+    create_time: '1700000001000',
+    tenant_key: 'tenant_test',
+  };
+  if (params.appId !== null) header.app_id = params.appId ?? APP_ID;
+
+  return {
+    schema: '2.0',
+    header,
+    event: {
+      token: 'cb-token',
+      action: {
+        ...(params.actionTag !== null ? { tag: params.actionTag ?? 'button' } : {}),
+        value: { action: params.actionValue },
+      },
+      ...(params.host !== null ? { host: params.host ?? 'im_message' } : {}),
+      context,
+      operator,
+      ...(params.eventExtra ?? {}),
+    },
+  };
+}
+
+describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards & callbacks', () => {
+  let db: Database.Database;
+  let repo: PendingApprovalRepository;
+  let manager: ChannelManager;
+  let delivery: RoleReportDelivery;
+  let relay: ApprovalFeishuRelay;
+
+  async function addFeishuAccount(
+    name = 'Feishu Primary',
+    overrides: Partial<FeishuChannelConfig> = {},
+    connect = true,
+  ) {
+    const config: FeishuChannelConfig = {
+      type: 'feishu',
+      appId: APP_ID,
+      appSecret: APP_SECRET,
+      useWebSocket: true,
+      inboundAllowlist: [OWNER_OPEN_ID],
+      outboundAllowlist: [DM_CHAT_1],
+      ...overrides,
+    };
+    const account = await manager.addAccount(name, 'feishu', config);
+    if (connect) {
+      await manager.connectAccount(account.id);
+    }
+    return account;
+  }
+
+  async function addTelegramAccount(name = 'TG Alerts', chatId = '42') {
+    const tgConfig: TelegramChannelConfig = {
+      type: 'telegram',
+      botToken: '100:fixture',
+      allowedUserIds: [Number(chatId)],
+      outboundAllowlist: [chatId],
+    };
+    const acc = await manager.addAccount(name, 'telegram', tgConfig);
+    const tgChannel = new TelegramChannel(acc.id);
+    await tgChannel.initialize(tgConfig);
+    Object.assign(tgChannel, { _status: 'connected', bot: { botInfo: { id: 100 }, api: { sendMessage: vi.fn() } } });
+    (manager as unknown as { activeChannels: Map<string, unknown> }).activeChannels.set(acc.id, tgChannel);
+    const target = telegramReportTarget(acc.id, tgConfig, chatId)!;
+    db.prepare('INSERT OR REPLACE INTO role_report_dm(target,account,chat,sender) VALUES(?,?,?,?)')
+      .run(target, acc.id, chatId, chatId);
+    return { account: acc, target, chatId };
+  }
+
+  function confirmFeishuDmRow(accountId: string, config: FeishuChannelConfig, chatId = DM_CHAT_1, senderId = OWNER_OPEN_ID) {
+    const target = feishuReportTarget(accountId, config, chatId, senderId)!;
+    db.prepare('INSERT OR REPLACE INTO role_report_dm(target,account,chat,sender) VALUES(?,?,?,?)')
+      .run(target, accountId, chatId, senderId);
+    return target;
+  }
+
+  function insertSession(id: string, title: string, origin: Record<string, unknown>) {
+    db.prepare(`
+      INSERT INTO sessions(id, origin, title, model_provider, model_name, created_at, updated_at)
+      VALUES(?, ?, ?, 'test', 'test', 1, 1)
+    `).run(id, JSON.stringify(origin), title);
+  }
+
+  function insertCronJob(id: string, name: string, resultChannel?: string | null, metadata?: Record<string, unknown>) {
+    db.prepare(`
+      INSERT INTO cron_jobs(id, name, schedule_type, schedule, action, runs_on, result_channel, enabled, metadata, created_at, updated_at)
+      VALUES(?, ?, 'every', '{"type":"every","interval":1,"unit":"hours"}', '{"type":"agent","prompt":"run"}', 'local', ?, 1, ?, 1, 1)
+    `).run(id, name, resultChannel ?? null, metadata ? JSON.stringify(metadata) : '{}');
+  }
+
+  function insertPendingApproval(id: string, sessionId: string, payloadOverrides: Record<string, unknown> = {}) {
+    repo.insert({
+      id,
+      kind: 'tool_approval',
+      agentId: null,
+      agentName: null,
+      coordinatorId: sessionId,
+      payload: {
+        sessionId,
+        tool: 'Write',
+        type: 'file_write',
+        permissionLevel: 'medium',
+        requestedAt: Date.now(),
+        argsPreview: `${process.env.HOME ?? '/home/antigravity'}/share/weekly-digest.md`,
+        ...payloadOverrides,
+      },
+      submittedAt: Date.now(),
+    });
+  }
+
+  async function invokeCallback(event: Record<string, unknown>, appId = APP_ID) {
+    const dispatcher = harness.dispatchers.get(appId);
+    if (!dispatcher) throw new Error(`No dispatcher registered for ${appId}`);
+    return dispatcher.invoke(event, { needCheck: false }) as Promise<Record<string, unknown> | undefined>;
+  }
+
+  beforeEach(async () => {
+    harness.dispatchers.clear();
+    harness.sentCards.length = 0;
+    harness.patchedCards.length = 0;
+    harness.logs.length = 0;
+    harness.audits.length = 0;
+    harness.createHandler = null;
+    harness.patchHandler = null;
+    harness.msgSeq = 0;
+    harness.getOrchestrator.mockReset();
+    harness.resumeSurviving.mockReset();
+    harness.closeDead.mockReset();
+    harness.notifyTaskComplete.mockReset();
+    vi.mocked(getHostUiLocale).mockReturnValue('zh');
+
+    db = new Database(':memory:');
+    applyTestSessionSchema(db);
+    applyExtraSchema(db);
+    repo = new PendingApprovalRepository(db);
+    harness.db = db;
+    harness.repo = repo;
+
+    manager = ChannelManager.getInstance();
+    await manager.disconnectAll();
+    for (const acc of manager.getAccounts()) {
+      await manager.deleteAccount(acc.id);
+    }
+    vi.spyOn(manager, 'loadAccounts').mockResolvedValue(undefined);
+    vi.spyOn(manager as unknown as { saveAccounts: () => void }, 'saveAccounts').mockImplementation(() => undefined);
+
+    delivery = new RoleReportDelivery(db, manager);
+    installReportDelivery(delivery);
+
+    approvalParkEvents.removeAllListeners();
+    relay = new ApprovalFeishuRelay();
+    relay.start();
+  });
+
+  afterEach(async () => {
+    relay.stop();
+    installReportDelivery();
+    await manager.disconnectAll();
+    for (const acc of manager.getAccounts()) {
+      await manager.deleteAccount(acc.id);
+    }
+    db.close();
+    harness.db = null;
+    harness.repo = null;
+    vi.restoreAllMocks();
+  });
+
+  // ==========================================================================
+  // ① Selection tests with real SQLite through approvalParkEvents('parked')
+  // ==========================================================================
+  describe('① unattended private chat selection & card content', () => {
+    it('branch (a): expert wake (including first wake) with bound Feishu chat routes there even when 2 DMs exist', async () => {
+      const acc = await addFeishuAccount('Feishu Bot', {
+        inboundAllowlist: [OWNER_OPEN_ID, OTHER_OPEN_ID],
+        outboundAllowlist: [DM_CHAT_1, DM_CHAT_2],
+      });
+      const cfg = acc.config as FeishuChannelConfig;
+      const dm1 = confirmFeishuDmRow(acc.id, cfg, DM_CHAT_1, OWNER_OPEN_ID);
+      confirmFeishuDmRow(acc.id, cfg, DM_CHAT_2, OTHER_OPEN_ID);
+      db.prepare('INSERT INTO role_report_binding(role,target,generation) VALUES(?,?,?)')
+        .run('book-club-digest', dm1, 'gen-1');
+
+      insertSession('sess-first-wake', 'book-club-digest · 首次巡检', {
+        kind: 'cron',
+        name: ROLE_PROACTIVITY.CADENCE_JOB_TAG,
+        metadata: { roleId: 'book-club-digest', trigger: 'first_wake' },
+      });
+      insertPendingApproval('apv-role-1', 'sess-first-wake', {
+        tool: 'Write',
+        argsPreview: `${process.env.HOME ?? '/home/antigravity'}/share/digest.md`,
+        riskClass: 'external',
+      });
+
+      approvalParkEvents.emit('parked', {
+        id: 'apv-role-1',
+        sessionId: 'sess-first-wake',
+        tool: 'Write',
+        riskClass: 'external',
+      });
+
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+      const sent = harness.sentCards[0];
+      expect(sent.receiveId).toBe(DM_CHAT_1);
+      expect(sent.content.schema).toBe('2.0');
+      const text = extractCardText(sent.content);
+      expect(text).toContain('专家：book-club-digest');
+      expect(text).toContain('写入文件');
+      expect(text).toContain('~/share/digest.md');
+      expect(text).not.toContain(process.env.HOME ?? '/home/antigravity');
+      expect(text).not.toMatch(/\bWrite\b/);
+      expect(text).toContain('离开本机');
+      expect(extractButtons(sent.content)).toHaveLength(2);
+    });
+
+    it('branch (a): expert bound to Telegram sends nothing and logs distinct reason without IDs', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      const tg = await addTelegramAccount('TG Alerts', '42');
+      db.prepare('INSERT INTO role_report_binding(role,target,generation) VALUES(?,?,?)')
+        .run('tg-expert', tg.target, 'gen-tg');
+
+      insertSession('sess-tg-role', 'tg-expert · 巡检', {
+        kind: 'cron',
+        name: ROLE_PROACTIVITY.CADENCE_JOB_TAG,
+        metadata: { roleId: 'tg-expert' },
+      });
+      insertPendingApproval('apv-tg-role', 'sess-tg-role');
+      harness.logs.length = 0;
+
+      approvalParkEvents.emit('parked', { id: 'apv-tg-role', sessionId: 'sess-tg-role', tool: 'Write', riskClass: null });
+      await vi.waitFor(() =>
+        expect(harness.logs.some((l) => l.message === 'Unattended approval not mirrored to Feishu')).toBe(true),
+      );
+      expect(harness.sentCards).toHaveLength(0);
+      const log = harness.logs.find((l) => l.message === 'Unattended approval not mirrored to Feishu')!;
+      expect(log.payload).toEqual({ approvalId: 'apv-tg-role', reason: 'matched_telegram_chat' });
+      expect(JSON.stringify(log)).not.toContain(DM_CHAT_1);
+      expect(JSON.stringify(log)).not.toContain(OWNER_OPEN_ID);
+      expect(JSON.stringify(log)).not.toContain('42');
+    });
+
+    it('branch (b): job resultChannel names a confirmed Feishu private chat (disambiguates 2 DMs)', async () => {
+      const acc = await addFeishuAccount('Feishu Work', {
+        inboundAllowlist: [OWNER_OPEN_ID, OTHER_OPEN_ID],
+        outboundAllowlist: [DM_CHAT_1, DM_CHAT_2],
+      });
+      const cfg = acc.config as FeishuChannelConfig;
+      confirmFeishuDmRow(acc.id, cfg, DM_CHAT_1, OWNER_OPEN_ID);
+      confirmFeishuDmRow(acc.id, cfg, DM_CHAT_2, OTHER_OPEN_ID);
+
+      insertCronJob('job-rc-dm', 'Weekly report digest', `Feishu Work:${DM_CHAT_2}`);
+      insertSession('sess-rc-dm', '[定时] Weekly report digest', { kind: 'cron', id: 'job-rc-dm' });
+      insertPendingApproval('apv-rc-dm', 'sess-rc-dm', {
+        scheduledTaskName: 'Weekly report digest',
+        argsPreview: '/Users/alice/reports/weekly.md',
+      });
+
+      approvalParkEvents.emit('parked', { id: 'apv-rc-dm', sessionId: 'sess-rc-dm', tool: 'Write', riskClass: null });
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+      expect(harness.sentCards[0].receiveId).toBe(DM_CHAT_2);
+      const text = extractCardText(harness.sentCards[0].content);
+      expect(text).toContain('任务：Weekly report digest');
+      expect(text).toContain('~/reports/weekly.md');
+    });
+
+    it('branch (b) / (d): group resultChannel never sends to group and logs distinct reason', async () => {
+      const acc = await addFeishuAccount('Feishu Bot', {
+        inboundAllowlist: [OWNER_OPEN_ID],
+        outboundAllowlist: [GROUP_CHAT],
+      });
+      void acc;
+      insertCronJob('job-group', 'Group digest', `feishu:${GROUP_CHAT}`);
+      insertSession('sess-group', '[定时] Group digest', { kind: 'cron', id: 'job-group' });
+      insertPendingApproval('apv-group', 'sess-group');
+      harness.logs.length = 0;
+
+      approvalParkEvents.emit('parked', { id: 'apv-group', sessionId: 'sess-group', tool: 'Write', riskClass: null });
+      await vi.waitFor(() =>
+        expect(harness.logs.some((l) => l.message === 'Unattended approval not mirrored to Feishu')).toBe(true),
+      );
+      expect(harness.sentCards).toHaveLength(0);
+      const log = harness.logs.find((l) => l.message === 'Unattended approval not mirrored to Feishu')!;
+      expect(log.payload).toEqual({ approvalId: 'apv-group', reason: 'result_channel_not_private_chat' });
+      expect(JSON.stringify(log)).not.toContain(GROUP_CHAT);
+    });
+
+    it('branch (c): exactly one confirmed private chat (Feishu) receives scheduled task card; masks secrets', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+
+      insertCronJob('job-single', 'Weekly report digest');
+      insertSession('sess-single', '[定时] Weekly report digest', { kind: 'cron', id: 'job-single' });
+      insertPendingApproval('apv-single', 'sess-single', {
+        displayAction: '写入周报摘要',
+        argsPreview: 'token=sk-1234567890abcdefghijklmnop /home/alice/out/weekly.md',
+      });
+
+      approvalParkEvents.emit('parked', { id: 'apv-single', sessionId: 'sess-single', tool: 'Write', riskClass: null });
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+      const text = extractCardText(harness.sentCards[0].content);
+      expect(text).toContain('写入周报摘要');
+      expect(text).toContain('~/out/weekly.md');
+      expect(text).not.toContain('sk-1234567890abcdefghijklmnop');
+    });
+
+    it('branch (d): two confirmed chats (Feishu + Telegram combined) sends nothing and logs multiple_confirmed_chats', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      await addTelegramAccount('TG Alerts', '42');
+
+      insertCronJob('job-two', 'Ambiguous task');
+      insertSession('sess-two', '[定时] Ambiguous task', { kind: 'cron', id: 'job-two' });
+      insertPendingApproval('apv-two', 'sess-two');
+      harness.logs.length = 0;
+
+      approvalParkEvents.emit('parked', { id: 'apv-two', sessionId: 'sess-two', tool: 'Write', riskClass: null });
+      await vi.waitFor(() =>
+        expect(harness.logs.some((l) => l.message === 'Unattended approval not mirrored to Feishu')).toBe(true),
+      );
+      expect(harness.sentCards).toHaveLength(0);
+      const log = harness.logs.find((l) => l.message === 'Unattended approval not mirrored to Feishu')!;
+      expect(log.payload).toEqual({ approvalId: 'apv-two', reason: 'multiple_confirmed_chats' });
+      expect(JSON.stringify(log)).not.toContain(DM_CHAT_1);
+      expect(JSON.stringify(log)).not.toContain(OWNER_OPEN_ID);
+    });
+
+    it('branch (d): no confirmed chats sends nothing and logs no_confirmed_chat', async () => {
+      await addFeishuAccount();
+      insertCronJob('job-none', 'No DM task');
+      insertSession('sess-none', '[定时] No DM task', { kind: 'cron', id: 'job-none' });
+      insertPendingApproval('apv-none', 'sess-none');
+      harness.logs.length = 0;
+
+      approvalParkEvents.emit('parked', { id: 'apv-none', sessionId: 'sess-none', tool: 'Write', riskClass: null });
+      await vi.waitFor(() =>
+        expect(harness.logs.some((l) => l.message === 'Unattended approval not mirrored to Feishu')).toBe(true),
+      );
+      expect(harness.sentCards).toHaveLength(0);
+      const log = harness.logs.find((l) => l.message === 'Unattended approval not mirrored to Feishu')!;
+      expect(log.payload).toEqual({ approvalId: 'apv-none', reason: 'no_confirmed_chat' });
+    });
+
+    it('branch (d): revoked chat (outbound allowlist cleared) sends nothing and logs chat_revoked', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      (acc.config as FeishuChannelConfig).outboundAllowlist = [];
+
+      insertCronJob('job-revoked', 'Revoked chat task');
+      insertSession('sess-revoked', '[定时] Revoked chat task', { kind: 'cron', id: 'job-revoked' });
+      insertPendingApproval('apv-revoked', 'sess-revoked');
+      harness.logs.length = 0;
+
+      approvalParkEvents.emit('parked', { id: 'apv-revoked', sessionId: 'sess-revoked', tool: 'Write', riskClass: null });
+      await vi.waitFor(() =>
+        expect(harness.logs.some((l) => l.message === 'Unattended approval not mirrored to Feishu')).toBe(true),
+      );
+      expect(harness.sentCards).toHaveLength(0);
+      const log = harness.logs.find((l) => l.message === 'Unattended approval not mirrored to Feishu')!;
+      expect(log.payload).toEqual({ approvalId: 'apv-revoked', reason: 'chat_revoked' });
+      expect(JSON.stringify(log)).not.toContain(DM_CHAT_1);
+      expect(JSON.stringify(log)).not.toContain(OWNER_OPEN_ID);
+    });
+
+    it('Item 2: handback and sensitiveStep rows get NO Approve/Reject buttons, only in-app entry', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+
+      insertCronJob('job-hb', 'Bank checkout');
+      insertSession('sess-hb', '[定时] Bank checkout', { kind: 'cron', id: 'job-hb' });
+      insertPendingApproval('apv-handback', 'sess-hb', { handback: true });
+      insertPendingApproval('apv-sensitive', 'sess-hb', { sensitiveStep: { kind: 'password' } });
+
+      approvalParkEvents.emit('parked', { id: 'apv-handback', sessionId: 'sess-hb', tool: 'Write', riskClass: null });
+      approvalParkEvents.emit('parked', { id: 'apv-sensitive', sessionId: 'sess-hb', tool: 'Write', riskClass: null });
+
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(2));
+      for (const sent of harness.sentCards) {
+        expect(sent.content.schema).toBe('2.0');
+        expect(extractButtons(sent.content)).toEqual([]);
+        expect(extractCardText(sent.content)).toContain(PARKED_APPROVAL_ENTRY_PATH);
+        expect(extractCardText(sent.content)).not.toContain('点下方按钮');
+      }
+    });
+  });
+
+  // ==========================================================================
+  // ② Click tests through real SDK EventDispatcher
+  // ==========================================================================
+  describe('② long-connection card.action.trigger callbacks through real SDK EventDispatcher', () => {
+    async function parkSingleDmApproval(approvalId: string, sessionId = 'sess-click') {
+      const acc = await addFeishuAccount('Feishu Click Bot', {
+        inboundAllowlist: [OWNER_OPEN_ID, OTHER_OPEN_ID],
+        outboundAllowlist: [DM_CHAT_1],
+      });
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      insertCronJob('job-click', 'Weekly report digest');
+      insertSession(sessionId, '[定时] Weekly report digest', { kind: 'cron', id: 'job-click' });
+      insertPendingApproval(approvalId, sessionId);
+
+      approvalParkEvents.emit('parked', { id: approvalId, sessionId, tool: 'Write', riskClass: null });
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+      const card = harness.sentCards[0];
+      const [approveBtn, rejectBtn] = extractButtons(card.content);
+      return { acc, messageId: card.messageId, approveAction: approveBtn.action, rejectAction: rejectBtn.action };
+    }
+
+    it('approves and rejects a live run, patches card to schema 2.0 without buttons, and blocks double tap', async () => {
+      const { messageId, approveAction } = await parkSingleDmApproval('apv-live-ok', 'sess-live-ok');
+
+      const resolveParkedApproval = vi.fn((id: string, response: string) => {
+        repo.resolve({ id, status: response === 'allow' ? 'approved' : 'rejected', feedback: null, resolvedAt: Date.now() });
+        approvalParkEvents.emit('resolved', { id, sessionId: 'sess-live-ok', status: response === 'allow' ? 'approved' : 'rejected' });
+      });
+      harness.getOrchestrator.mockReturnValue({
+        getPendingPermissionRequests: () => [{ id: 'apv-live-ok' }],
+        resolveParkedApproval,
+      });
+
+      const resp = await invokeCallback(buildCardCallbackEvent({
+        actionValue: approveAction,
+        chatId: DM_CHAT_1,
+        messageId,
+        operatorOpenId: OWNER_OPEN_ID,
+      }));
+      expect(resp).toEqual({ toast: { type: 'success', content: FEISHU_APPROVAL_CARD_TEXT.zh.toastApproved } });
+      expect(resolveParkedApproval).toHaveBeenCalledTimes(1);
+      expect(resolveParkedApproval).toHaveBeenCalledWith('apv-live-ok', 'allow');
+      expect(repo.getById('apv-live-ok')?.status).toBe('approved');
+      await vi.waitFor(() => expect(harness.patchedCards).toHaveLength(1));
+      expect(harness.patchedCards[0].card.schema).toBe('2.0');
+      expect(extractButtons(harness.patchedCards[0].card)).toEqual([]);
+      expect(extractCardText(harness.patchedCards[0].card)).toContain('已批准');
+      expect(harness.logs.some((l) => l.message === 'Feishu approval callback handled'
+        && (l.payload as Record<string, unknown>)?.messageId === messageId
+        && (l.payload as Record<string, unknown>)?.allowed === true)).toBe(true);
+
+      // Double tap → already handled, runs nothing
+      const second = await invokeCallback(buildCardCallbackEvent({
+        actionValue: approveAction,
+        chatId: DM_CHAT_1,
+        messageId,
+        operatorOpenId: OWNER_OPEN_ID,
+      }));
+      expect(second).toEqual({ toast: { type: 'info', content: FEISHU_APPROVAL_CARD_TEXT.zh.toastAlreadyHandled } });
+      expect(resolveParkedApproval).toHaveBeenCalledTimes(1);
+    });
+
+    it('reject button works and marks row rejected', async () => {
+      const { messageId, rejectAction } = await parkSingleDmApproval('apv-live-deny', 'sess-live-deny');
+      const resolveParkedApproval = vi.fn((id: string) => {
+        repo.resolve({ id, status: 'rejected', feedback: null, resolvedAt: Date.now() });
+        approvalParkEvents.emit('resolved', { id, sessionId: 'sess-live-deny', status: 'rejected' });
+      });
+      harness.getOrchestrator.mockReturnValue({
+        getPendingPermissionRequests: () => [{ id: 'apv-live-deny' }],
+        resolveParkedApproval,
+      });
+
+      const resp = await invokeCallback(buildCardCallbackEvent({
+        actionValue: rejectAction,
+        chatId: DM_CHAT_1,
+        messageId,
+        operatorOpenId: OWNER_OPEN_ID,
+      }));
+      expect(resp).toEqual({ toast: { type: 'info', content: FEISHU_APPROVAL_CARD_TEXT.zh.toastRejected } });
+      expect(resolveParkedApproval).toHaveBeenCalledWith('apv-live-deny', 'deny');
+      expect(repo.getById('apv-live-deny')?.status).toBe('rejected');
+      await vi.waitFor(() => expect(harness.patchedCards).toHaveLength(1));
+      expect(extractCardText(harness.patchedCards[0].card)).toContain('已拒绝');
+    });
+
+    it('fails closed on wrong operator, wrong app, wrong chat, wrong message ID, forwarded card, and removed pairing', async () => {
+      const { acc, messageId, approveAction } = await parkSingleDmApproval('apv-sec-1', 'sess-sec-1');
+      const resolveParkedApproval = vi.fn();
+      harness.getOrchestrator.mockReturnValue({
+        getPendingPermissionRequests: () => [{ id: 'apv-sec-1' }],
+        resolveParkedApproval,
+      });
+      const unauthorizedToast = { toast: { type: 'warning', content: FEISHU_APPROVAL_CARD_TEXT.zh.unauthorized } };
+
+      // Wrong operator (even though OTHER_OPEN_ID is in inboundAllowlist!)
+      expect(await invokeCallback(buildCardCallbackEvent({
+        actionValue: approveAction,
+        chatId: DM_CHAT_1,
+        messageId,
+        operatorOpenId: OTHER_OPEN_ID,
+      }))).toEqual(unauthorizedToast);
+
+      // Wrong app ID
+      expect(await invokeCallback(buildCardCallbackEvent({
+        appId: 'cli_wrong_app',
+        actionValue: approveAction,
+        chatId: DM_CHAT_1,
+        messageId,
+        operatorOpenId: OWNER_OPEN_ID,
+      }))).toEqual(unauthorizedToast);
+
+      // Wrong chat ID
+      expect(await invokeCallback(buildCardCallbackEvent({
+        actionValue: approveAction,
+        chatId: DM_CHAT_2,
+        messageId,
+        operatorOpenId: OWNER_OPEN_ID,
+      }))).toEqual(unauthorizedToast);
+
+      // Wrong message ID
+      expect(await invokeCallback(buildCardCallbackEvent({
+        actionValue: approveAction,
+        chatId: DM_CHAT_1,
+        messageId: 'om_other_msg',
+        operatorOpenId: OWNER_OPEN_ID,
+      }))).toEqual(unauthorizedToast);
+
+      // Forwarded card
+      expect(await invokeCallback(buildCardCallbackEvent({
+        actionValue: approveAction,
+        chatId: DM_CHAT_1,
+        messageId,
+        operatorOpenId: OWNER_OPEN_ID,
+        contextExtra: { forward_origin: 'oc_src' },
+      }))).toEqual(unauthorizedToast);
+
+      // Non-human operator
+      expect(await invokeCallback(buildCardCallbackEvent({
+        actionValue: approveAction,
+        chatId: DM_CHAT_1,
+        messageId,
+        operatorOpenId: OWNER_OPEN_ID,
+        operatorExtra: { is_bot: true },
+      }))).toEqual(unauthorizedToast);
+
+      // Removed pairing (inboundAllowlist cleared)
+      (acc.config as FeishuChannelConfig).inboundAllowlist = [];
+      expect(await invokeCallback(buildCardCallbackEvent({
+        actionValue: approveAction,
+        chatId: DM_CHAT_1,
+        messageId,
+        operatorOpenId: OWNER_OPEN_ID,
+      }))).toEqual(unauthorizedToast);
+
+      expect(resolveParkedApproval).not.toHaveBeenCalled();
+      expect(repo.getById('apv-sec-1')?.status).toBe('pending');
+      expect(harness.audits.length).toBeGreaterThanOrEqual(7);
+    });
+
+    it('falls through to resumeSurvivingParkedApproval when orchestrator does not hold the request, and never blocks callback > 3s', async () => {
+      vi.useFakeTimers();
+      try {
+        const { messageId, approveAction } = await parkSingleDmApproval('apv-wake-slow', 'sess-wake-slow');
+        // Orchestrator exists after restart, but does NOT hold this request
+        const resolveParkedApproval = vi.fn();
+        harness.getOrchestrator.mockReturnValue({
+          getPendingPermissionRequests: () => [],
+          resolveParkedApproval,
+        });
+
+        let finishWake!: (outcome: { handled: true; status: 'executed'; resultRef: string }) => void;
+        harness.resumeSurviving.mockReturnValue(new Promise((resolve) => {
+          finishWake = resolve;
+        }));
+
+        const callbackPromise = invokeCallback(buildCardCallbackEvent({
+          actionValue: approveAction,
+          chatId: DM_CHAT_1,
+          messageId,
+          operatorOpenId: OWNER_OPEN_ID,
+        }));
+
+        // Advance just past FEISHU_CARD_CALLBACK_ACK_MS (2s < 3s)
+        await vi.advanceTimersByTimeAsync(INTERACTION_TIMEOUTS.FEISHU_CARD_CALLBACK_ACK_MS + 50);
+        const toast = await callbackPromise;
+        expect(toast).toEqual({ toast: { type: 'info', content: FEISHU_APPROVAL_CARD_TEXT.zh.toastProcessing } });
+        expect(harness.resumeSurviving).toHaveBeenCalledWith({ requestId: 'apv-wake-slow', response: 'allow' });
+
+        // Complete wake in background → card patches to approved
+        repo.resolve({ id: 'apv-wake-slow', status: 'approved', feedback: 'approved after restart', resolvedAt: Date.now() });
+        finishWake({ handled: true, status: 'executed', resultRef: 'res-1' });
+        await vi.advanceTimersByTimeAsync(50);
+        expect(harness.patchedCards).toHaveLength(1);
+        expect(extractCardText(harness.patchedCards[0].card)).toContain('已批准');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('retry outcome leaves card buttons usable and returns retry toast; unhandled falls back to closeDeadParkedApproval', async () => {
+      const { messageId, approveAction } = await parkSingleDmApproval('apv-retry', 'sess-retry');
+      harness.getOrchestrator.mockReturnValue(undefined);
+      harness.resumeSurviving.mockResolvedValueOnce({ handled: true, status: 'retry' });
+
+      const retryResp = await invokeCallback(buildCardCallbackEvent({
+        actionValue: approveAction,
+        chatId: DM_CHAT_1,
+        messageId,
+        operatorOpenId: OWNER_OPEN_ID,
+      }));
+      expect(retryResp).toEqual({ toast: { type: 'warning', content: FEISHU_APPROVAL_CARD_TEXT.zh.toastRetry } });
+      expect(harness.patchedCards).toHaveLength(0);
+      expect(repo.getById('apv-retry')?.status).toBe('pending');
+
+      // Second tap when unhandled → closeDeadParkedApproval
+      harness.resumeSurviving.mockResolvedValueOnce({ handled: false });
+      harness.closeDead.mockImplementation((id: string) => {
+        repo.resolve({ id, status: 'rejected', feedback: 'Auto-rejected: owning run is no longer alive', resolvedAt: Date.now() });
+        return true;
+      });
+      const deadResp = await invokeCallback(buildCardCallbackEvent({
+        actionValue: approveAction,
+        chatId: DM_CHAT_1,
+        messageId,
+        operatorOpenId: OWNER_OPEN_ID,
+      }));
+      expect(deadResp).toEqual({ toast: { type: 'info', content: FEISHU_APPROVAL_CARD_TEXT.zh.toastAlreadyHandled } });
+      expect(harness.closeDead).toHaveBeenCalledWith('apv-retry');
+      await vi.waitFor(() => expect(harness.patchedCards).toHaveLength(1));
+      expect(extractCardText(harness.patchedCards[0].card)).toContain('Neo 已重启');
+    });
+
+    it('forwards channel-origin card buttons from long connection into existing card_action route', async () => {
+      const acc = await addFeishuAccount('Channel Bot', {
+        inboundAllowlist: [OWNER_OPEN_ID],
+        outboundAllowlist: [GROUP_CHAT],
+      });
+      insertSession('sess-chan', 'Group chat', {
+        kind: 'channel',
+        metadata: { channelType: 'feishu', accountId: acc.id, chatId: GROUP_CHAT },
+      });
+      const resolveParkedApproval = vi.fn();
+      harness.getOrchestrator.mockReturnValue({ resolveParkedApproval });
+
+      const rawAction = JSON.stringify({ t: 'apv', r: 'allow', a: 'apv-chan-1', s: 'sess-chan' });
+      const resp = await invokeCallback(buildCardCallbackEvent({
+        actionValue: rawAction,
+        chatId: GROUP_CHAT,
+        messageId: 'om_chan_1',
+        operatorOpenId: OWNER_OPEN_ID,
+      }));
+      expect(resp).toEqual({ toast: { type: 'success', content: FEISHU_APPROVAL_CARD_TEXT.zh.toastApproved } });
+      await vi.waitFor(() => expect(resolveParkedApproval).toHaveBeenCalledWith('apv-chan-1', 'allow'));
+    });
+  });
+
+  // ==========================================================================
+  // ③ Card-state tests (all 6 endings in zh & en, offline reconnect, ambiguous, restart)
+  // ==========================================================================
+  describe('③ card states, all 6 endings (zh & en), offline reconnect, uncertain send, and restart', () => {
+    const endingCases: Array<{
+      name: string;
+      status: 'approved' | 'rejected';
+      feedback: string | null;
+      zhMustContain: string[];
+      enMustContain: string[];
+      zhMustNotContain?: string[];
+      enMustNotContain?: string[];
+    }> = [
+      {
+        name: 'approved',
+        status: 'approved',
+        feedback: null,
+        zhMustContain: ['已批准'],
+        enMustContain: ['Approved'],
+      },
+      {
+        name: 'rejected by user',
+        status: 'rejected',
+        feedback: null,
+        zhMustContain: ['已拒绝'],
+        enMustContain: ['Rejected'],
+      },
+      {
+        name: '30-minute timeout',
+        status: 'rejected',
+        feedback: `${UNATTENDED_APPROVAL_TIMEOUT_CODE}: timed out after 30 minutes`,
+        zhMustContain: ['30 分钟内无人批准', '没有执行', PARKED_APPROVAL_ENTRY_PATH],
+        enMustContain: ['30 minutes', 'not done', 'Automations → Run history'],
+        zhMustNotContain: ['拒绝'],
+        enMustNotContain: ['Rejected', 'rejected'],
+      },
+      {
+        name: 'email draft saved',
+        status: 'rejected',
+        feedback: `${OUTBOUND_APPROVAL_DEGRADE.saved.code}: draft saved`,
+        zhMustContain: ['邮件未发送', '草稿'],
+        enMustContain: ['Email not sent', 'draft saved'],
+        zhMustNotContain: ['拒绝'],
+        enMustNotContain: ['Rejected', 'rejected'],
+      },
+      {
+        name: 'run stopped',
+        status: 'rejected',
+        feedback: 'run cancelled',
+        zhMustContain: ['已停止', '没有执行'],
+        enMustContain: ['Run stopped', 'not done'],
+        zhMustNotContain: ['拒绝'],
+        enMustNotContain: ['Rejected', 'rejected'],
+      },
+      {
+        name: 'Neo restarted and run ended',
+        status: 'rejected',
+        feedback: 'Auto-rejected after restart: run_ended_after_restart',
+        zhMustContain: ['Neo 已重启', '运行已结束', '没有执行'],
+        enMustContain: ['Neo restarted', 'run ended', 'not done'],
+        zhMustNotContain: ['拒绝'],
+        enMustNotContain: ['Rejected', 'rejected'],
+      },
+    ];
+
+    for (const locale of ['zh', 'en'] as const) {
+      for (const tc of endingCases) {
+        it(`renders final card from ledger row (${locale}): ${tc.name}`, async () => {
+          vi.mocked(getHostUiLocale).mockReturnValue(locale);
+          const acc = await addFeishuAccount();
+          confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+          const jobId = `job-end-${locale}-${tc.name}`;
+          const sessId = `sess-end-${locale}-${tc.name}`;
+          const apvId = `apv-end-${locale}-${tc.name}`;
+          insertCronJob(jobId, 'Weekly report digest');
+          insertSession(sessId, '[定时] Weekly report digest', { kind: 'cron', id: jobId });
+          insertPendingApproval(apvId, sessId, { tool: 'mail_send' });
+
+          approvalParkEvents.emit('parked', { id: apvId, sessionId: sessId, tool: 'mail_send', riskClass: 'external' });
+          await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+
+          // Update ledger row first, then emit resolved with status='rejected' even for timeout/draft/stopped/restarted
+          repo.resolve({ id: apvId, status: tc.status, feedback: tc.feedback, resolvedAt: Date.now() });
+          approvalParkEvents.emit('resolved', { id: apvId, sessionId: sessId, status: tc.status });
+
+          await vi.waitFor(() => expect(harness.patchedCards).toHaveLength(1));
+          const patched = harness.patchedCards[0].card;
+          expect(patched.schema).toBe('2.0');
+          expect(extractButtons(patched)).toEqual([]);
+          const text = extractCardText(patched);
+          const mustContain = locale === 'zh' ? tc.zhMustContain : tc.enMustContain;
+          const mustNotContain = locale === 'zh' ? tc.zhMustNotContain ?? [] : tc.enMustNotContain ?? [];
+          for (const needle of mustContain) expect(text).toContain(needle);
+          for (const forbidden of mustNotContain) expect(text).not.toContain(forbidden);
+          expect(text).not.toContain('mail_send');
+        });
+      }
+    }
+
+    it('offline at park → sends once on reconnect while still pending', async () => {
+      const acc = await addFeishuAccount('Offline Bot', {}, false);
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+
+      insertCronJob('job-off', 'Offline task');
+      insertSession('sess-off', '[定时] Offline task', { kind: 'cron', id: 'job-off' });
+      insertPendingApproval('apv-off', 'sess-off');
+
+      approvalParkEvents.emit('parked', { id: 'apv-off', sessionId: 'sess-off', tool: 'Write', riskClass: null });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(harness.sentCards).toHaveLength(0);
+
+      // Reconnect → card sends once
+      await manager.connectAccount(acc.id);
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+
+      // Re-flushing does not resend
+      await relay.flushPendingCards();
+      expect(harness.sentCards).toHaveLength(1);
+    });
+
+    it('uncertain send result is recorded before network call and never resent', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+
+      insertCronJob('job-amb', 'Uncertain task');
+      insertSession('sess-amb', '[定时] Uncertain task', { kind: 'cron', id: 'job-amb' });
+      insertPendingApproval('apv-amb', 'sess-amb');
+
+      let attempts = 0;
+      harness.createHandler = async () => {
+        attempts += 1;
+        // Confirm row was already marked ambiguous BEFORE network settled
+        const row = db.prepare('SELECT send_state FROM feishu_approval_cards WHERE approval_id=?').get('apv-amb') as { send_state: string };
+        expect(row.send_state).toBe('ambiguous');
+        throw new Error('socket hang up');
+      };
+
+      approvalParkEvents.emit('parked', { id: 'apv-amb', sessionId: 'sess-amb', tool: 'Write', riskClass: null });
+      await vi.waitFor(() => expect(attempts).toBe(1));
+
+      harness.createHandler = null;
+      await relay.flushPendingCards();
+      expect(attempts).toBe(1);
+      expect(harness.sentCards).toHaveLength(0);
+    });
+
+    it('persists card position in SQLite across restart and updates old card to restart text', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+
+      insertCronJob('job-restart', 'Weekly report digest');
+      insertSession('sess-restart', '[定时] Weekly report digest', { kind: 'cron', id: 'job-restart' });
+      insertPendingApproval('apv-restart', 'sess-restart');
+
+      approvalParkEvents.emit('parked', { id: 'apv-restart', sessionId: 'sess-restart', tool: 'Write', riskClass: null });
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+      const oldMessageId = harness.sentCards[0].messageId;
+
+      // Simulate restart: stop old relay (drops in-memory state), boot closes ledger row with run_ended_after_restart
+      relay.stop();
+      repo.resolve({
+        id: 'apv-restart',
+        status: 'rejected',
+        feedback: 'Auto-rejected after restart: run_ended_after_restart',
+        resolvedAt: Date.now(),
+      });
+
+      // Start fresh relay against same SQLite DB
+      relay = new ApprovalFeishuRelay();
+      relay.start();
+
+      await vi.waitFor(() => expect(harness.patchedCards).toHaveLength(1));
+      expect(harness.patchedCards[0].messageId).toBe(oldMessageId);
+      expect(extractCardText(harness.patchedCards[0].card)).toContain('Neo 已重启');
+    });
+  });
+
+  // ==========================================================================
+  // Item 7: Login-wall pause Feishu private message
+  // ==========================================================================
+  describe('Item 7: login-wall pause sends one private message without affecting pause on send failure', () => {
+    function buildLoginWallJob(id: string): CronJobDefinition {
+      return {
+        id,
+        name: 'Payment migration check',
+        scheduleType: 'every',
+        schedule: { type: 'every', interval: 1, unit: 'minutes' },
+        action: { type: 'agent', prompt: 'Check payment migration' },
+        runsOn: 'local',
+        enabled: true,
+        maxRetries: 0,
+        createdAt: 1,
+        updatedAt: 1,
+      };
+    }
+
+    function insertLoginWallStops(jobId: string, origin = 'http://127.0.0.1:41234') {
+      insertCronJob(jobId, 'Payment migration check');
+      const code = buildCronLoginWallStopCode(origin);
+      for (let i = 1; i <= 3; i++) {
+        db.prepare(`
+          INSERT INTO cron_executions(id, job_id, status, scheduled_at, error, retry_attempt)
+          VALUES(?, ?, 'failed', ?, ?, 0)
+        `).run(`exec-${jobId}-${i}`, jobId, i * 1000, code);
+      }
+      return code;
+    }
+
+    it('sends one Feishu private message with task name, origin, and computer Neo resume guidance while keeping desktop notice', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      const job = buildLoginWallJob('job-lw-1');
+      const stopCode = insertLoginWallStops(job.id);
+      const active = { definition: job, cronInstance: { stop: vi.fn() } as never, nextRun: new Date() };
+      const execution: CronJobExecution = {
+        id: `exec-${job.id}-3`,
+        jobId: job.id,
+        runsOn: 'local',
+        status: 'failed',
+        scheduledAt: 3000,
+        error: stopCode,
+        retryAttempt: 0,
+      };
+
+      const paused = await settleCronLoginWallPause(job.id, execution, false, {
+        getActiveJob: () => active,
+        persistJob: vi.fn(async () => undefined),
+        registerJob: vi.fn(),
+        syncAutomation: vi.fn(),
+        notifyJobsChanged: vi.fn(),
+      }, 5000);
+
+      expect(paused).toBe(true);
+      expect(harness.notifyTaskComplete).toHaveBeenCalledTimes(1);
+      expect(harness.sentCards).toHaveLength(1);
+      expect(harness.sentCards[0].receiveId).toBe(DM_CHAT_1);
+      expect(harness.sentCards[0].msgType).toBe('text');
+      const text = (harness.sentCards[0].content as { text: string }).text;
+      expect(text).toContain('Payment migration check');
+      expect(text).toContain('http://127.0.0.1:41234');
+      expect(text).toContain('Neo');
+      expect(text).toContain('恢复');
+    });
+
+    it('failed Feishu send does not affect login-wall pause settlement', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      const activeChannel = manager.getActiveChannel(acc.id) as FeishuChannel;
+      vi.spyOn(activeChannel, 'sendMessage').mockRejectedValue(new Error('network down'));
+
+      const job = buildLoginWallJob('job-lw-fail');
+      const stopCode = insertLoginWallStops(job.id);
+      const active = { definition: job, cronInstance: { stop: vi.fn() } as never, nextRun: new Date() };
+      const persistJob = vi.fn(async () => undefined);
+      const execution: CronJobExecution = {
+        id: `exec-${job.id}-3`,
+        jobId: job.id,
+        runsOn: 'local',
+        status: 'failed',
+        scheduledAt: 3000,
+        error: stopCode,
+        retryAttempt: 0,
+      };
+
+      const paused = await settleCronLoginWallPause(job.id, execution, false, {
+        getActiveJob: () => active,
+        persistJob,
+        registerJob: vi.fn(),
+        syncAutomation: vi.fn(),
+        notifyJobsChanged: vi.fn(),
+      }, 6000);
+
+      expect(paused).toBe(true);
+      expect(persistJob).toHaveBeenCalledTimes(1);
+      expect(harness.notifyTaskComplete).toHaveBeenCalledTimes(1);
+    });
+  });
+});

@@ -47,7 +47,7 @@ export function shortenHomePaths(text: string, homeDir: string = homedir()): str
     }
   }
   return out.replace(
-    /(^|[\s"'(=:,])(?:\/(?:Users|home)\/[^/\s"'`]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s"'`]+)(?=[/\\])/g,
+    /(^|[\s"'(=:,：、\u300c\uff08])(?:\/(?:Users|home)\/[^/\s"'`]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s"'`]+)(?=[/\\])/g,
     '$1~',
   );
 }
