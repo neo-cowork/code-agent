@@ -36,7 +36,7 @@ export function getConnectorReconnectCopy(locale: 'en' | 'zh'): Record<keyof typ
 interface SpecificConnectorStatusCopy {
   en: string;
   zh: string;
-  remedy: 'system-settings' | 'restricted' | 'platform' | 'retry';
+  remedy: 'system-settings' | 'restricted' | 'platform' | 'retry' | 'answer-dialog';
 }
 
 const SPECIFIC_STATUS_COPY: Partial<Record<NativeConnectorDetailCode, SpecificConnectorStatusCopy>> = {
@@ -78,7 +78,7 @@ const SPECIFIC_STATUS_COPY: Partial<Record<NativeConnectorDetailCode, SpecificCo
   awaiting_permission: {
     en: 'Waiting for you to allow access. Answer the macOS dialog, then ask again.',
     zh: '正在等你允许访问。请在 macOS 弹出的窗口中允许访问，然后再问一次。',
-    remedy: 'retry',
+    remedy: 'answer-dialog',
   },
   timeout: {
     en: 'The app did not respond in time. Make sure it is open and not blocked by a dialog, then try again.',

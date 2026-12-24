@@ -140,6 +140,12 @@ describe('③ tools stop after one permission wait', () => {
     expect(mock.launch).toHaveBeenCalledTimes(1);
     const connector = module.schema.name.startsWith('mail') ? mailConnector : remindersConnector;
     expect(connector.getCachedStatus?.()).toMatchObject({ readiness: 'failed', detailCode: 'awaiting_permission' });
+    // The model often checks the status next: that answer must not turn the wait back into a slow app.
+    const status = await run(connector === mailConnector ? mailModule : remindersModule, { action: 'get_status' });
+    if (!status.ok) throw new Error('get_status must stay readable while the dialog is unanswered');
+    expect(`${status.output} ${status.meta?.modelGuidance}`).toMatch(/waiting for them to allow (Mail|Reminders)/);
+    expect(`${status.output} ${status.meta?.modelGuidance}`).not.toMatch(/timeout|did not respond/i);
+    expect(mock.launch).toHaveBeenCalledTimes(1);
     mock.probe.mockResolvedValue(0);
     await expect(connector.getStatus()).resolves.toMatchObject({ readiness: 'ready', detailCode: 'ready' });
     expect(mock.launch).toHaveBeenCalledTimes(1);
