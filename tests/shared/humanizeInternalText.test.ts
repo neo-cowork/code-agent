@@ -3,6 +3,117 @@ import { humanizeInternalText } from '../../src/shared/humanizeInternalText';
 import { detectInternalTextLeaks, type InternalTextFormat } from '../../src/shared/internalTextLeakDetect';
 
 describe('humanizeInternalText', () => {
+  it.each(['zh', 'en'] as const)('distinguishes file verification from prose in resumed thinking (%s)', (lang) => {
+    const report = 'The report file is 合同审查报告.md in the working folder. ';
+    const method = lang === 'en' ? 'reading the file' : '读取文件';
+    for (const prefix of ['Verified by ', 'The report was checked by ', 'Confirmed via ']) {
+      const visible = report + prefix + method + '.';
+      expect(humanizeInternalText(report + prefix + 'Read.', lang).text).toBe(visible);
+      expect(humanizeInternalText(visible, lang).text).toBe(visible);
+    }
+    const prose = 'Read the file. Sort by Read status. Written by Read. Verified by Read Receipts. Checked by Read-only access. Verified by Read.md.';
+    expect(humanizeInternalText(prose, lang).text).toBe(prose);
+  });
+
+  it.each(['zh', 'en'] as const)('describes explicit Read limits in %s without changing ordinary verbs', (lang) => {
+    const input = `Once the background task completes, I'll be notified. Then I'll Read the first 15 lines of the file (Read limit=15... actually "check only the first 15 lines" — use Read with limit=15) and answer the questions about fees.`;
+    const instruction = lang === 'en' ? 'read only the first 15 lines' : '只读取前 15 行';
+    expect(humanizeInternalText(input, lang).text).toBe(
+      input.replace('Read limit=15', instruction).replace('use Read with limit=15', instruction),
+    );
+    expect(humanizeInternalText('Read limit=1', lang).text)
+      .toBe(lang === 'en' ? 'read only the first line' : '只读取前 1 行');
+    const prose = 'Read the contract. Read with care. Read limits are optional.';
+    expect(humanizeInternalText(prose, lang).text).toBe(prose);
+  });
+
+  it.each(['zh', 'en'] as const)('labels explicit Read tool references from real thinking in %s and keeps ordinary verbs', (lang) => {
+    const label = lang === 'en' ? 'Read file' : '读取文件';
+    const wake = "The wake instructions say I can use the Read tool to check the results. The user's original request explicitly asked me to read the entire file once after completion and then convey the key points.";
+    expect(humanizeInternalText(wake, lang).text).toBe(wake.replace('the Read tool', `the ${label} tool`));
+    const plan = 'this is something I should do after the background task finishes: use Read to read the entire file in one go (no chunking) and report the conclusion.';
+    expect(humanizeInternalText(plan, lang).text).toBe(plan.replace('use Read to', `use ${label} to`));
+    // final2/zh and final2/en thinking: a call noun, and a verb-named tool listed after another tool.
+    const chunk = 'I need to read the file in one Read call (no chunk splitting) and then report.';
+    expect(humanizeInternalText(chunk, lang).text).toBe(chunk.replace('one Read call', `one ${label} call`));
+    expect(humanizeInternalText('Check with ListDirectory/Read.', lang).text).toBe(lang === 'en'
+      ? 'Check with View directory / Read file.' : 'Check with 查看目录 / 读取文件.');
+    for (const path of ['ListDirectory/Read.md', 'docs/ListDirectory/Read', 'https://example.org/ListDirectory/Read']) {
+      expect(humanizeInternalText(`Open with ${path}`, lang).text).toBe(`Open with ${path}`);
+    }
+    const listed = humanizeInternalText('I verified it with ListDirectory and Read.', lang).text;
+    expect(listed).toBe(lang === 'en' ? 'I verified it with View directory and Read file.' : 'I verified it with 查看目录 and 读取文件.');
+    expect(humanizeInternalText('Use Read and Edit to update it.', lang).text).toBe(lang === 'en'
+      ? 'Use Read file and Edit file to update it.' : 'Use 读取文件 and 编辑文件 to update it.');
+    expect(humanizeInternalText('Next, ListDirectory or Write the summary.', lang).text).toBe(lang === 'en'
+      ? 'Next, View directory or Write file the summary.' : 'Next, 查看目录 or 写入文件 the summary.');
+    const wake2 = 'The background task has completed. I should verify the deliverable exists. Let me check the file quickly with Read (read-only allowed this turn).';
+    expect(humanizeInternalText(wake2, lang).text).toBe(wake2.replace('with Read (', `with ${label} (`));
+    expect(humanizeInternalText('Then call Write on contract-summary.md, then using Edit again.', lang).text)
+      .toBe(lang === 'en'
+        ? 'Then call Write file on contract-summary.md, then using Edit file again.'
+        : 'Then call 写入文件 on contract-summary.md, then using 编辑文件 again.');
+    const prose = "Read the contract. Read with care. I'll Read the first lines. Use the read tool wisely. Writers use Readers to learn. How to Use Read Receipts. Open it with Read-only access. Read and Edit the draft, then work with Alice and Read the notes.";
+    expect(humanizeInternalText(prose, lang).text).toBe(prose);
+  });
+
+  it.each(['zh', 'en'] as const)('shows abbreviated local paths from real thinking as file names in %s', (lang) => {
+    const brief = '"Read the contract PDF document at /Users/.../合同/合同.pdf (read the PDF file directly, no shell commands for text extraction allowed). Organize the contract clause by clause into a detailed key points and risk explanation document, written to /Users/.../任务_1220_合同条款要点与风险说明整理/合同要点.md. Requirements: at least 120 lines;';
+    const text = humanizeInternalText(brief, lang).text;
+    expect(text).toBe(brief.replace('/Users/.../合同/合同.pdf', '合同.pdf').replace('/Users/.../任务_1220_合同条款要点与风险说明整理/合同要点.md', '合同要点.md'));
+    expect(humanizeInternalText('Saved under /home/…/reports/ for review', lang).text).toBe('Saved under reports/ for review');
+    for (const kept of [
+      'Open /Users/alice/Documents/report.md now.',
+      'See https://example.com/Users/.../a.md for the spec.',
+      'Use ~/Documents/合同.pdf or ./Users/.../a.md.',
+    ]) expect(humanizeInternalText(kept, lang).text).toBe(kept);
+  });
+
+  it('labels PDF and directory tools while preserving ordinary Read', () => {
+    const input = 'Read: ReadDocument / read_pdf / ListDirectory';
+    expect(humanizeInternalText(input, 'zh').text).toBe('Read: 读取文档 / 读取文档 / 查看目录');
+    expect(humanizeInternalText(input, 'en').text).toBe('Read: Read document / Read document / View directory');
+  });
+
+  it.each(['zh', 'en'] as const)('hides isolated task roots and retains relative filenames in %s', (lang) => {
+    const root = '/home/example/.ship/collect/work/test run/ui-shots/after/neo-data-work';
+    const label = lang === 'en' ? 'Current task folder' : '当前任务文件夹';
+    for (const task of ['任务_1221_合同 风险说明', 'Task_1221_delegate a background review']) {
+      const dir = `${root}/${task}`;
+      expect(humanizeInternalText(`Working directory: ${dir}. Save it there.`, lang).text)
+        .toBe(`Working directory: ${label}. Save it there.`);
+      expect(humanizeInternalText(`${dir} — note "review"\n${dir}/summary.md`, lang).text)
+        .toBe(`${label} — note "review"\nsummary.md`);
+      expect(humanizeInternalText(`保存到${dir}/合同要点.md，见 "${dir}/key terms.md"`, lang).text)
+        .toBe('保存到合同要点.md，见 "key terms.md"');
+    }
+    for (const value of [`${root}/Contracts/a.pdf`, 'https://example.org/home/me/neo-data-work/Task_1221_review/a.md',
+      'notes/neo-data-work/任务_1221_合同', '/home/me/neo-data-work/Task_notes/report.md']) {
+      expect(humanizeInternalText(value, lang).text).toBe(value);
+    }
+  });
+
+  it('keeps generated task paths relative without rewriting user directories or URLs', () => {
+    const root = '/home/example/workspace/Neo';
+    const relative = 'Task_1220_Contract review/terms.md';
+    expect(humanizeInternalText(`Read ${root}/${relative}`, 'en').text).toBe(`Read ${relative}`);
+    expect(humanizeInternalText(`保存到${root}/任务_1220_合同`).text).toBe('保存到任务_1220_合同');
+    for (const value of [`${root}/Contracts/a.pdf`, `https://example.org${root}/${relative}`]) {
+      expect(humanizeInternalText(value).text).toBe(value);
+    }
+  });
+
+  it.each(['zh', 'en'] as const)('labels the background tool list in %s without changing prose', (lang) => {
+    const list = 'The tools available: AskUserQuestion, Edit, Glob, ListDirectory, Read, ReadDocument, cancel_task, delegate_task, library_add, meeting_records, schedule_task, sleep_until, spawn_agent, steer_task, task_create, task_status, task_update, wake_on, wake_on_event.';
+    const text = humanizeInternalText(`No declare_deliverables. ${list} Read and Edit the document.`, lang).text;
+    expect(text).not.toMatch(/\w+_\w+|, Edit,|, Read,|ReadDocument|ListDirectory/);
+    expect(text).toContain(lang === 'en' ? 'Edit file' : '编辑文件');
+    expect(text).toContain(lang === 'en' ? 'Read file' : '读取文件');
+    expect(text).toContain('Read and Edit the document.');
+    expect(humanizeInternalText('Available tools: Edit, Read.', lang).text)
+      .toBe(lang === 'en' ? 'Available tools: Edit file, Read file.' : 'Available tools: 编辑文件, 读取文件.');
+  });
+
   const formatCases: Array<{
     format: InternalTextFormat;
     raw: string;

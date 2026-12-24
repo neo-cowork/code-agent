@@ -46,6 +46,12 @@ describe('toPlainTaskGoal', () => {
     expect(toPlainTaskGoal('```bash\nopen -a "Google Chrome"\n```')).toBe('');
   });
 
+  it('shortens upload paths before the goal length limit can split the directory ID', () => {
+    const upload = `/home/example/${'workspace/'.repeat(7)}.code-agent/uploads/882bb2d8-eef2-48f5-9b3c-a57c02027a6f`;
+    expect(toPlainTaskGoal(`请阅读这份合同 PDF：${upload}/合同/合同.pdf 。整理要点。`))
+      .toBe('请阅读这份合同 PDF：合同.pdf。');
+  });
+
   it('caps the goal to one short line', () => {
     const goal = toPlainTaskGoal(`把${'报名表'.repeat(60)}整理好`, 20);
     expect(Array.from(goal)).toHaveLength(21);

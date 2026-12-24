@@ -42,3 +42,10 @@ export function isPathLikeParamKey(key: string): boolean {
 export function isHiddenParamEntry(key: string, value: string): boolean {
   return /^(true|false)$/i.test(value) || /(?:^|_)id$/i.test(key) || /[a-z]Id$/.test(key);
 }
+
+export const currentTaskFolderLabel = { zh: '当前任务文件夹', en: 'Current task folder' } as const;
+
+export function readLimitInstruction(lines: string, lang: ToolParamLocale): string {
+  if (lang === 'zh') return `只读取前 ${lines} 行`;
+  return lines === '1' ? 'read only the first line' : `read only the first ${lines} lines`;
+}
