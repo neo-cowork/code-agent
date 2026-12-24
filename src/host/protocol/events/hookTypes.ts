@@ -175,6 +175,8 @@ export interface PermissionRequestContext extends HookEventContext {
  */
 export interface SessionContext extends HookEventContext {
   event: 'SessionStart' | 'SessionEnd' | 'Setup';
+  /** Multi-source WorkspaceScope when the session belongs to a project space. */
+  workspaceScope?: import('../../../shared/contract/project').WorkspaceScope;
   /** Session metadata */
   metadata?: Record<string, unknown>;
 }
@@ -339,6 +341,8 @@ export interface HookExecutionResult {
   message?: string;
   /** Modified input (for PreToolUse hooks that modify tool input) */
   modifiedInput?: string;
+  /** PostToolUse replacement text. Non-text replacements are rejected at delivery. */
+  modifiedOutput?: unknown;
   /** Duration of hook execution in ms */
   duration: number;
   /** Error if hook failed */

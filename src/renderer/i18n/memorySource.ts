@@ -1,4 +1,4 @@
-// 回复下方记忆来源标注（普通用户视图）词条，zh/en 相邻维护。只有按条目注入时才出现，标签永远带条数。
+// 回复下方记忆来源标注（普通用户视图）与顶部上下文来源条词条，zh/en 相邻维护。
 export const memorySourceZh = {
   memorySource: {
     read: {
@@ -21,6 +21,28 @@ export const memorySourceZh = {
     markOutdatedTitle: '这条记忆过时了：停用后不再自动带进对话',
     undoTitle: '撤销标记，恢复自动带上这条记忆',
     markFailed: '没标记上，请重试',
+    ignoreInSession: '本会话忽略',
+    ignoreInSessionTitle: '本会话不再参考这条记忆，不影响其他对话',
+    ignoredInSession: '本会话已忽略',
+    ignoreFailed: '没能忽略，请重试',
+  },
+  contextProvenance: {
+    barAria: '本会话上下文来源',
+    expandTitle: '展开本会话已加载的规则与记忆',
+    collapseTitle: '收起本会话上下文来源',
+    policyIsolated: '完全隔离（不用记忆）',
+    policySpaceOnly: '仅本空间记忆',
+    policySessionOff: '本任务不用记忆',
+    policyIsolatedDesc: '当前空间已开启完全隔离：不会读取历史记忆或近期对话，也不会保存新的长期记忆。',
+    policySpaceOnlyDesc: '当前空间只使用本空间相关记忆，不带入也不写入全局记忆。',
+    policySessionOffDesc: '本任务已关闭记忆：不读取也不保存记忆。',
+    rulesCount: { one: '{count} 份规则文件', other: '{count} 份规则文件' },
+    memoriesCount: { one: '{count} 条记忆', other: '{count} 条记忆' },
+    rulesHeading: '已加载的规则文件',
+    memoriesHeading: '本会话参考的记忆',
+    scopeGlobal: '全局',
+    scopeProject: '本空间',
+    scopeSession: '本会话',
   },
 };
 
@@ -46,5 +68,27 @@ export const memorySourceEn = {
     markOutdatedTitle: 'This memory is outdated: stop including it automatically',
     undoTitle: 'Undo the flag and resume auto-include',
     markFailed: "Couldn't mark it, try again",
+    ignoreInSession: 'Ignore in this chat',
+    ignoreInSessionTitle: "Don't use this memory in this chat (other chats are unaffected)",
+    ignoredInSession: 'Ignored in this chat',
+    ignoreFailed: "Couldn't ignore it, try again",
+  },
+  contextProvenance: {
+    barAria: 'Context sources for this chat',
+    expandTitle: 'Show loaded rules and memories for this chat',
+    collapseTitle: 'Hide context sources',
+    policyIsolated: 'Isolated (no memory)',
+    policySpaceOnly: 'Space-only memory',
+    policySessionOff: 'Memory off for this task',
+    policyIsolatedDesc: 'This space is isolated: no saved memories or recent chats are read, and no new long-term memory is saved.',
+    policySpaceOnlyDesc: 'This space uses only space memories — global memories are neither read nor written.',
+    policySessionOffDesc: 'Memory is off for this task: no memories are read or saved.',
+    rulesCount: { one: '{count} rule file', other: '{count} rule files' },
+    memoriesCount: { one: '{count} memory', other: '{count} memories' },
+    rulesHeading: 'Loaded rule files',
+    memoriesHeading: 'Memories used in this chat',
+    scopeGlobal: 'Global',
+    scopeProject: 'This space',
+    scopeSession: 'This chat',
   },
 };

@@ -1,9 +1,21 @@
-import { formatMcpServerName, parseMcpToolName } from '../../utils/mcpServerLabel';
+import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
+import { formatMcpServerName, getKnownMcpServerName, parseMcpToolName } from '../../utils/mcpServerLabel';
+import type { Translations } from '../../i18n';
 import { formatFilePath, type ApprovalPathContext } from './utils';
 
-export function approvalMcpLabel(tool: string): string | undefined {
+/** Connectors Neo can classify read as an action (「写入金山文档」); any other server as `Server / tool`. */
+export function approvalMcpLabel(
+  tool: string,
+  { catalogConnectors }: Translations['receiptPresentation']['humanToolLabels'],
+  language: 'zh' | 'en',
+): string | undefined {
+  const phrase = catalogConnectorToolPhrase(tool, language);
+  if (phrase) return phrase;
   const parsed = parseMcpToolName(tool);
-  return parsed?.tool ? `${formatMcpServerName(parsed.server)} / ${parsed.tool}` : undefined;
+  if (!parsed?.tool) return undefined;
+  const catalogName = Object.hasOwn(catalogConnectors, parsed.server) ? catalogConnectors[parsed.server] : undefined;
+  const server = getKnownMcpServerName(parsed.server) ?? catalogName ?? formatMcpServerName(parsed.server);
+  return `${server} / ${parsed.tool}`;
 }
 
 // Consume URLs whole so their query parameters cannot be mistaken for local paths.

@@ -4,7 +4,10 @@ import os from 'os';
 import path from 'path';
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
-import type { Message, Session } from '../../../src/shared/contract';
+import type { AgentEvent, GoalGateVerificationCard, Message, Session } from '../../../src/shared/contract';
+import { isGoalNoticeMessage, parseGoalNotice } from '../../../src/shared/contract/goalNotice';
+import { createGoalReceiptSink } from '../../../src/host/agent/runtime/goalReceipt';
+import { projectInferenceHistory } from '../../../src/host/context/inferenceHistory';
 import { CLIDatabaseService } from '../../../src/cli/database';
 import { DatabaseService } from '../../../src/host/services/core/databaseService';
 import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
@@ -140,6 +143,55 @@ describe('CLIDatabaseService/core DatabaseService message parity', () => {
     });
 
     expectRichProjection(coreDb.getMessages(session.id).find((message) => message.id === richMessage.id));
+  });
+
+  it.each([
+    { status: 'not_run', commandRan: false, keepReason: true },
+    { status: 'not_run', commandRan: true, keepReason: false },
+    { status: 'failed', commandRan: true, keepReason: false },
+    { status: 'passed', commandRan: true, keepReason: true },
+  ] as const)('reloads one $status goal receipt from SQLite (command: $commandRan)', async ({ status, commandRan, keepReason }) => {
+    const onEvent = vi.fn<(event: AgentEvent) => void>();
+    const sink = createGoalReceiptSink({
+      runId: 'weekly-run',
+      goal: 'Summarize the weekly report',
+      onEvent,
+      persistMessage: async (message) => cliDb.addMessage(session.id, message),
+    });
+    const card: GoalGateVerificationCard = {
+      status, requiredStatus: status, summary: 'Internal check output',
+      counts: { passed: 0, failed: 0, notRun: 0, total: 0 },
+      evidenceRefIds: ['evidence_568c5052'], skippedChecks: [],
+      commands: commandRan ? [{ id: 'test', command: 'test -s report.md', kind: 'test', reason: 'verify', required: true, pass: status === 'passed' }] : [],
+    };
+    sink.onEvent({ type: 'goal_gate', data: { gate: 1, pass: status === 'passed', verificationCard: card } });
+    // A terminal gate verdict can follow the evidence event without its own card.
+    sink.onEvent({ type: 'goal_gate', data: { gate: 1, pass: false } });
+    const complete = {
+      type: 'goal_complete',
+      data: { status: 'met', turns: 2, tokensUsed: 12, degraded: true, degradedReason: 'Needs a date' },
+    } as const;
+    sink.onEvent(complete);
+    sink.onEvent(complete);
+    await sink.waitForWrite();
+
+    const connection = new Database(path.join(tmpDir, 'code-agent.db'), { readonly: true });
+    try {
+      const rows = new SessionRepository(connection).getMessages(session.id);
+      expect(rows).toHaveLength(1);
+      const [row] = rows;
+      expect(row).toMatchObject({ role: 'system', isMeta: true });
+      expect(row.source).toBeUndefined();
+      expect(isGoalNoticeMessage(row)).toBe(true);
+      expect(projectInferenceHistory(rows)).toEqual([]);
+      expect(parseGoalNotice(row.content)).toMatchObject({ kind: 'met', goal: 'Summarize the weekly report', degraded: true, verificationCard: { status } });
+      expect(parseGoalNotice(row.content)?.degradedReason).toBe(keepReason ? 'Needs a date' : undefined);
+      expect(row.content).not.toMatch(/evidence_|Internal check output|test -s report.md/);
+      const live = onEvent.mock.calls.map(([event]) => event).filter((event) => event.type === 'message');
+      expect(live).toEqual([{ type: 'message', data: expect.objectContaining({ id: row.id, content: row.content }) }]);
+    } finally {
+      connection.close();
+    }
   });
 
   it('getRecentMessages 与 getTranscriptAround 使用同一完整消息投影', () => {

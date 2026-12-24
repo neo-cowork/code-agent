@@ -396,6 +396,11 @@ turnCard: {
   sharedCurrentDetail: '新任务读取当前工作区，不修改源任务。',
   isolatedAtAnchor: '历史对话 + 锚点文件',
   isolatedAtAnchorDetail: '从该回复完成时的文件证据创建隔离工作区。',
+  failedIncompleteTitle: '这次任务没有顺利完成',
+  failedIncompleteDetail: '执行过程意外中断，尚未确认交付结果。你可以直接重试或让 Neo 接着未完成部分继续。',
+  retryTurn: '重试',
+  continueTurn: '继续',
+  continueTurnPrompt: '请接着刚才未完成的步骤继续，并核对所需交付文件。',
 },
 turnFeedback: {
   helpful: '这一轮回答有帮助',
@@ -415,6 +420,7 @@ turnHooks: {
   stopBlocked: '要求继续',
   running: '{event} · 正在检查…',
   errored: '{count} 个出错',
+  timedOut: '{count} 个超时',
   momentCount: { one: '{count} 个阶段', other: '{count} 个阶段' },
   hookCount: { one: '{count} 次检查', other: '{count} 次检查' },
   eventLabels: hookEventLabelsZh,
@@ -475,7 +481,7 @@ livePreview: {
 },
 // 回合时间线区块标题（TraceNodeRenderer 的 ArtifactOwnershipNode / SkillActivityNode）。
 // 产物卡面向非程序员协作者，不用 Outputs/Sources/Skills 这类英文技术词。
-turnSections: { outputs: '产物', sources: '来源', executed: '操作记录', skills: '技能' },
+turnSections: { outputs: '产物', partialOutputs: '过程中生成的文件（任务未完成）', partialOutputsHint: '以下文件已生成，但任务未完成或尚未通过完整核验，可先点击预览检查。', supportingFiles: '过程与参考文件', sources: '来源', executed: '操作记录', skills: '技能' },
 // 分叉子会话首段用户输入上方的轻量来源提示（取代原顶部分支导航栏）。
 forkSourceHint: { source: '由此分支 · {parentTitle}', imported: '续接自 {source} 导入的对话 · {parentTitle}', originalChat: '原对话' },
 // 定时任务运行记录会话（origin cron/heartbeat）：首气泡上方的来源小标 + 气泡下方的
@@ -891,6 +897,11 @@ turnCard: {
   sharedCurrentDetail: 'The child reads the current workspace without changing the source task.',
   isolatedAtAnchor: 'History + anchor files',
   isolatedAtAnchorDetail: 'Build an isolated workspace from evidence captured when this reply completed.',
+  failedIncompleteTitle: 'This task did not finish',
+  failedIncompleteDetail: 'Execution stopped unexpectedly before delivery could be confirmed. You can retry or ask Neo to continue where it left off.',
+  retryTurn: 'Retry',
+  continueTurn: 'Continue',
+  continueTurnPrompt: 'Please continue from the unfinished steps and verify the requested deliverables.',
 },
 turnFeedback: {
   helpful: 'This answer was helpful',
@@ -911,6 +922,7 @@ turnHooks: {
   stopBlocked: 'Asked to continue',
   running: '{event} · Checking…',
   errored: '{count} failed',
+  timedOut: '{count} timed out',
   momentCount: { one: '{count} stage', other: '{count} stages' },
   hookCount: { one: '{count} check', other: '{count} checks' },
   eventLabels: hookEventLabelsEn,
@@ -974,7 +986,7 @@ livePreview: {
   loadingPage: 'Loading…',
 },
 // Turn timeline section titles (TraceNodeRenderer's ArtifactOwnershipNode / SkillActivityNode).
-turnSections: { outputs: 'Outputs', sources: 'Sources', executed: 'Activity', skills: 'Skills' },
+turnSections: { outputs: 'Outputs', partialOutputs: 'Intermediate files (task incomplete)', partialOutputsHint: 'These files were generated, but the task did not complete or pass full verification yet. Click to inspect.', supportingFiles: 'Process & reference files', sources: 'Sources', executed: 'Activity', skills: 'Skills' },
 forkSourceHint: { source: 'Branched from · {parentTitle}', imported: 'Continued from a chat imported from {source} · {parentTitle}', originalChat: 'the original chat' },
 
 // Scheduled-run record session (origin cron/heartbeat): the small muted origin

@@ -33,6 +33,8 @@ export function makeHookKey(event: string, hook: HookDefinition): string {
 }
 
 export interface HookDefinition {
+  /** Global synchronous PostToolUse filters can replace delivered text only. */
+  filterOutput?: boolean;
   /** Hook type */
   type: HookType;
   /**
@@ -325,7 +327,7 @@ function parseHooksObject(
  */
 // GAP-007: HookDefinition 已知字段清单（与接口定义同步）
 const KNOWN_HOOK_FIELDS = new Set([
-  'type', 'name', 'command', 'prompt', 'timeout', 'async', 'once',
+  'filterOutput', 'type', 'name', 'command', 'prompt', 'timeout', 'async', 'once',
   'agent', 'agentPrompt', 'url', 'headers', 'allowedEnvVars', 'if',
 ]);
 

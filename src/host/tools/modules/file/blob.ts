@@ -69,12 +69,13 @@ class BlobHandler implements ToolHandler<Record<string, unknown>, string> {
     onProgress?.({ stage: 'starting', detail: `Blob ${action} ${path.basename(filePath)}` });
 
     try {
-      const artifact = await createFileArtifact(filePath, schema.name, ctx);
+      const artifact = await createFileArtifact(filePath, schema.name, ctx, { role: 'material' });
       if (action === 'stat') {
         onProgress?.({ stage: 'completing', percent: 100 });
         return {
           ok: true,
-          output: JSON.stringify(artifact, null, 2),
+          // Keep the host-only role out of the model-facing stat payload.
+          output: JSON.stringify({ ...artifact, role: undefined }, null, 2),
           meta: { artifact },
         };
       }

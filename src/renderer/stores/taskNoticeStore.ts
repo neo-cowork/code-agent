@@ -1,6 +1,12 @@
 import { create } from 'zustand';
 import { OS_NOTIFICATION_TIMEOUTS } from '@shared/constants';
 import { getOsNotificationPermissionSnapshot } from '../utils/osNotification';
+import { isSecondaryPageActive } from '../utils/secondaryPageActive';
+import { isTaskTerminalStatus } from '../utils/agentActivity';
+import { useAppStore } from './appStore';
+import { useBackgroundTaskStore } from './backgroundTaskStore';
+import { useSessionStore } from './sessionStore';
+import { useWorkbenchFocusStore } from './workbenchFocusStore';
 
 interface Completion {
   id: string;
@@ -20,6 +26,20 @@ interface TaskNoticeState {
   resume: () => void;
 }
 
+function isViewingChatSession(sessionId: string): boolean {
+  return Boolean(sessionId)
+    && !isSecondaryPageActive(useAppStore.getState())
+    && !useWorkbenchFocusStore.getState().workbenchFocused
+    && useSessionStore.getState().currentSessionId === sessionId;
+}
+
+function hasLiveBackgroundTasks(sessionId: string): boolean {
+  if (!sessionId) return false;
+  return useBackgroundTaskStore.getState().tasks.some(
+    (task) => task.sessionId === sessionId && !isTaskTerminalStatus(task.status),
+  );
+}
+
 export const useTaskNoticeStore = create<TaskNoticeState>((set, get) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let started = 0;
@@ -34,6 +54,8 @@ export const useTaskNoticeStore = create<TaskNoticeState>((set, get) => {
     items: [],
     offer: false,
     complete(item) {
+      if (isViewingChatSession(item.sessionId)) return;
+      if (hasLiveBackgroundTasks(item.sessionId)) return;
       if (get().items.some((entry) => entry.id === item.id)) return;
       clearTimeout(timer);
       timer = undefined;

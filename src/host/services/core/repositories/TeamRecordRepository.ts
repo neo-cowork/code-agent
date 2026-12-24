@@ -60,7 +60,19 @@ export class TeamRecordRepository {
       }
       return;
     }
+    if (command.kind === 'checked') {
+      const reviewer = state.taskGraph.find(n => n.id === command.reviewerId);
+      const receipt = reviewer?.result?.receipt;
+      const author = state.taskGraph.find(n => n.id === command.taskId);
+      const source = this.find(scope, eventKey('submit', command.taskId, ...(command.round === 2 ? ['correction'] : [])));
+      if (!receipt || !source || source.version !== author?.resultRef || receipt.authorId !== command.taskId
+        || receipt.reviewerId !== command.reviewerId || receipt.authorId === receipt.reviewerId) throw new Error('INVALID_TEAM_REVIEW');
+      this.append(scope, state, { kind: receipt.passed ? 'accept' : 'return', reviewerId: command.reviewerId,
+        submissionId: source.postId }, recordedAt);
+      return;
+    }
     const { kind } = command;
+    const suffix = 'correction' in command && command.correction ? ['correction'] : [];
     const revision = 'revision' in command ? command.revision : undefined;
     let taskId: string;
     let memberId: string | undefined;
@@ -73,7 +85,10 @@ export class TeamRecordRepository {
       const submission = row && decode(row);
       const reviewer = state.taskGraph.find(node => node.id === command.reviewerId);
       if ((kind !== 'return' && kind !== 'accept') || submission?.kind !== 'submit'
-        || !reviewer || !submission.audience.includes(reviewer.id)
+        || !reviewer || reviewer.id === submission.taskId
+        || (reviewer.definition?.check && (state.completedNodeResultRefs[submission.taskId] !== submission.version
+          || reviewer.result?.receipt?.passed !== (kind === 'accept')))
+        || !submission.audience.includes(reviewer.id)
         || !this.find(scope, eventKey('assign', reviewer.id))) throw new Error('INVALID_TEAM_REVIEW');
       taskId = submission.taskId;
       version = submission.version;
@@ -88,7 +103,8 @@ export class TeamRecordRepository {
       if (kind === 'assign') {
         audience = [taskId];
         for (const dependency of new Set(task.dependsOn)) {
-          const source = this.find(scope, eventKey('submit', dependency));
+          const corrected = state.taskGraph.find(n => n.id === dependency)?.definition?.previous;
+          const source = this.find(scope, eventKey('submit', dependency, ...(corrected ? ['correction'] : [])));
           if (source) originalPostIds.push(source.postId);
           if (!revision && task.definition?.waitFor === 'handoff'
             && (!source || !this.acknowledge(state.scope, taskId, source.postId))) {
@@ -96,7 +112,7 @@ export class TeamRecordRepository {
           }
         }
       } else {
-        const assignment = this.find(scope, eventKey('assign', taskId));
+        const assignment = this.find(scope, eventKey('assign', taskId, ...suffix));
         if (assignment) originalPostIds.push(assignment.postId);
         if (kind === 'submit') {
           if (task.status !== 'completed' || !task.resultRef) throw new Error('INVALID_TEAM_RESULT');
@@ -112,7 +128,7 @@ export class TeamRecordRepository {
     }
     const identity = 'submissionId' in command
       ? eventKey(kind, command.submissionId, command.reviewerId)
-      : revision ? eventKey(kind, taskId, String(revision)) : eventKey(kind, taskId);
+      : revision ? eventKey(kind, taskId, String(revision)) : eventKey(kind, taskId, ...suffix);
     // The receipt lives for the run, even if a post and its delivery rows have been lost.
     if (this.db.prepare('SELECT 1 FROM team_handoffs WHERE scope=? AND event_key=?').get(scope, identity)) return;
     const counter = this.db.prepare('UPDATE team_records SET last_seq=last_seq+1 WHERE scope=? RETURNING last_seq')

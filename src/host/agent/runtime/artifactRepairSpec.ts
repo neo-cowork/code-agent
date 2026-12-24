@@ -58,6 +58,10 @@ export type GenericArtifactRepairIssueCode =
   | 'missing_reachability_metadata'
   | 'missing_quality_metadata'
   | 'frontend_visual_smoke_failed'
+  | 'offline_external_dependency'
+  | 'premature_endgame_copy'
+  | 'hud_timer_not_updating'
+  | 'restart_state_not_reset'
   | 'generic_validation_failure';
 
 export type ArtifactRepairIssueCode =
@@ -165,6 +169,30 @@ function classifyFailure(failure: string): FailureClassification {
     return {
       code: 'canvas_not_responsive',
       repairInstruction: 'Keep the canvas internal drawing resolution if needed, but constrain the rendered canvas from both viewport width and viewport height so the CSS aspect ratio always matches the internal canvas width/height. For a 480x640 canvas, use a pattern like width: min(calc(100vw - 16px), calc((100dvh - 16px) * 480 / 640), 800px); height: auto; max-width: none. Do not put width:100% and height:100% on a canvas inside a wrapper where max-height can override aspect-ratio. A 390px mobile viewport must show the full playfield without horizontal overflow, and wide desktop previews should scale the primary playfield up instead of leaving large empty margins around a fixed 800px/900px canvas.',
+    };
+  }
+  if (/引用了外部在线资源|外部在线脚本\/样式|offline.*external/i.test(text)) {
+    return {
+      code: 'offline_external_dependency',
+      repairInstruction: 'Remove external http/https <script src> and <link rel="stylesheet"> dependencies so the HTML artifact runs completely offline as a self-contained file.',
+    };
+  }
+  if (/首屏状态同时显示了结束|结束\/结算文案|premature.*end/i.test(text)) {
+    return {
+      code: 'premature_endgame_copy',
+      repairInstruction: 'Hide all end-game/settlement copy on the initial ready screen. Show only instructions and the Start button before gameplay begins; render end-game summary text only after the round actually finishes.',
+    };
+  }
+  if (/界面 HUD 计时仍停留在|实时计时未刷新|HUD.*未刷新/i.test(text)) {
+    return {
+      code: 'hud_timer_not_updating',
+      repairInstruction: 'Call the HUD update function inside the live animation/update loop every frame (not only on game over or inside contract.step) so countdown timer and score visibly refresh during real-time play.',
+    };
+  }
+  if (/重开后.*未重置|计时叠加|restart.*not reset/i.test(text)) {
+    return {
+      code: 'restart_state_not_reset',
+      repairInstruction: 'Clear any existing interval/timer handle before starting a new round and reset score, timer, and entity state cleanly on restart/reset.',
     };
   }
   if (/browser visual smoke|frontend browser validation|runtime page errors|console errors|nonblank rendered content|visibly framed|visible DOM content/i.test(text)) {
@@ -335,6 +363,10 @@ const GENERIC_ISSUE_CODES: readonly GenericArtifactRepairIssueCode[] = [
   'missing_reachability_metadata',
   'missing_quality_metadata',
   'frontend_visual_smoke_failed',
+  'offline_external_dependency',
+  'premature_endgame_copy',
+  'hud_timer_not_updating',
+  'restart_state_not_reset',
   'generic_validation_failure',
 ];
 
@@ -343,7 +375,7 @@ const GENERIC_ISSUE_CODES: readonly GenericArtifactRepairIssueCode[] = [
  * 的 checker 通过 `classifyFailure` 自己识别。
  */
 const GENERIC_CANDIDATE_KEYWORDS =
-  /validator|validation failed|runSmokeTest|reset\(levelOrScenario\)|authored unit|levelOrScenario|reachability|coverage|snapshot|step\(\)|input\.forEach|normalizeInput|string\[\]|object map|canvas|browser visual smoke|visual smoke|frontend browser validation|console errors|page errors|visibly framed|horizontal overflow|cropped|响应式|裁切|gameplayMechanics|合约|缺少|失败|不能证明|无法证明|对象存在|机制注册|覆盖声明|直接授予|直接修改|宽松距离|测试模式修改|真实流程里获得|真实输入完成/i;
+  /validator|validation failed|runSmokeTest|reset\(levelOrScenario\)|authored unit|levelOrScenario|reachability|coverage|snapshot|step\(\)|input\.forEach|normalizeInput|string\[\]|object map|canvas|browser visual smoke|visual smoke|frontend browser validation|console errors|page errors|visibly framed|horizontal overflow|cropped|响应式|裁切|gameplayMechanics|合约|缺少|失败|不能证明|无法证明|对象存在|机制注册|覆盖声明|直接授予|直接修改|宽松距离|测试模式修改|真实流程里获得|真实输入完成|外部在线资源|结束\/结算文案|HUD 计时|实时计时未刷新|重开后/i;
 
 /**
  * 动态拼装 directCodePattern：generic 列表 + 所有已注册 subtype 的 codes。
@@ -500,6 +532,14 @@ function messageForCode(code: ArtifactRepairIssueCode): string {
       return 'Quality or acceptance metadata is missing.';
     case 'frontend_visual_smoke_failed':
       return 'Frontend browser validation failed.';
+    case 'offline_external_dependency':
+      return 'HTML artifact references external online scripts or stylesheets that break offline.';
+    case 'premature_endgame_copy':
+      return 'Initial game ready screen shows premature end-game or settlement copy.';
+    case 'hud_timer_not_updating':
+      return 'Visible HUD countdown timer does not update during live gameplay.';
+    case 'restart_state_not_reset':
+      return 'Game state (score or timer) does not reset cleanly on restart.';
     case 'generic_validation_failure':
       return 'Validation failed with an unclassified issue.';
   }

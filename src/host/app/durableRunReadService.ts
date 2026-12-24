@@ -6,7 +6,8 @@ import {
   type RunInterruptCause,
   type RunStatus,
 } from '../../shared/contract/durableRun';
-import type { DurableResumeState, SessionStatus } from '../../shared/contract/session';
+import { wakeIdentity } from '../agent/wakeRejoin';
+import type { DurableResumeState, SessionStatus, SessionOrigin } from '../../shared/contract/session';
 import { isDurableResumeQueued } from '../runtime/durableRecoveryQueueState';
 import {
   readWithDurablePreference,
@@ -79,6 +80,12 @@ export class DurableRunReadService {
     const run = selected.value;
     if (consumer === 'session_replay' && run.parentRunId && run.status === 'completed'
       && this.reader?.hasSessionErrorAfter?.(sessionId, run.updatedAt)) {
+      view.sessionFailedAfterChild = true;
+    }
+    // A paused team keeps its checkpoint waiting for review after its parent has settled as failed.
+    // Nothing is running, so the parent decides. Recovery may re-stamp the child, never the parent.
+    if (consumer === 'session_replay' && run.parentRunId && run.status === 'waiting' && run.engine.kind === 'agent_team'
+      && (await this.reader?.get?.(run.parentRunId))?.status === 'failed') {
       view.sessionFailedAfterChild = true;
     }
     if (consumer === 'session_replay' && this.hasActionablePendingInput) {
@@ -180,13 +187,14 @@ export function hasDurableWaitingApprovalRun(view: DurableRunView): boolean {
   return view.source === 'durable' && view.status === 'waiting' && !isParkedNativeWaitingRun(view);
 }
 
-export function projectDurableRunToSessionPayload(view: DurableRunView): {
+export function projectDurableRunToSessionPayload(view: DurableRunView, origin?: SessionOrigin): {
   status: SessionStatus;
   durableWaitingInput?: true;
   durableResume?: DurableResumeState;
 } {
   if (view.sessionFailedAfterChild) return { status: 'error' };
-  const durableResume = projectDurableResumeState(view);
+  // The approval card is the only valid continuation control for an expert wake.
+  const durableResume = wakeIdentity(origin) && view.hasActionablePendingInput ? undefined : projectDurableResumeState(view);
   const durableWaitingInput = view.hasActionablePendingInput === true
     || (hasDurableWaitingApprovalRun(view) && durableResume?.mode !== 'continue');
   const parkedChild = isParkedNativeWaitingRun(view) && Boolean(view.parentRunId);

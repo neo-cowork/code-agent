@@ -515,6 +515,8 @@ describe('「始终允许」（allow_standing）', () => {
     ['发邮件（可编辑）', { tool: 'mail_send', type: 'network', details: grantable }, false],
     ['任意网址请求', { tool: 'WebFetch', type: 'network', details: { ...grantable, method: 'POST' } }, false],
     ['危险操作', { tool: 'Write', type: 'file_write', dangerLevel: 'danger', details: grantable }, false],
+    ['创建会话任务', { tool: 'task_create', type: 'file_write', details: grantable }, false],
+    ['更新会话任务', { tool: 'task_update', type: 'file_edit', details: grantable }, false],
     ['认不出的工具', { tool: 'mystery_tool', type: 'command', details: grantable }, false],
   ] as const)('%s：卡面标记、判据和铸造一致', async (_name, request, remembered) => {
     const { island, events, ask } = makeIsland({ sessionId: 'chat-table' });

@@ -16,8 +16,8 @@ export function cronRunResultView(value: unknown): {
   artifacts: string[];
   alertReason?: string;
 } {
-  if (!isRecord(value) || typeof value.agentType !== 'string'
-    || typeof value.prompt !== 'string' || typeof value.sessionId !== 'string') {
+  if (!isRecord(value) || typeof value.sessionId !== 'string' ||
+      (value.actionType !== 'demonstration' && (typeof value.agentType !== 'string' || typeof value.prompt !== 'string'))) {
     return { isAgentResult: false, artifacts: [] };
   }
   const digest = isRecord(value.digest) ? value.digest : undefined;

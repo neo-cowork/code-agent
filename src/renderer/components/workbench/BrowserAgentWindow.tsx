@@ -49,7 +49,7 @@ import { BrowserWindowRestrictionNotice } from './BrowserWindowRestrictionNotice
 import { BROWSER_STAGE_VIEWPORT } from '@shared/constants';
 import { resolveStageFollowPlan } from '@shared/utils/browserStageViewportFollow';
 import { normalizeBrowserAddressInput } from '../../utils/browserAddressBar';
-import { formatAddressBarDisplay, extractBrowserHostname } from '../../utils/browserAddressDisplay';
+import { formatAddressBarDisplay, extractBrowserHostname, isBrowserErrorPageState } from '../../utils/browserAddressDisplay';
 import {
   createNavigationPending,
   failNavigationPending,
@@ -554,6 +554,10 @@ export const BrowserAgentWindow: React.FC = () => {
   const annotateHostLabel = extractBrowserHostname(activeUrl) || (activeUrl ? activeUrl : '…');
 
   const isNavPending = navigationPending?.status === 'pending';
+  const isBrowserErrorPage = !terminalSurfaceSession && isBrowserErrorPageState({
+    url: activeUrl,
+    title: activeTitle,
+  });
   const navFailedMessage = navigationPending?.status === 'failed'
     ? formatSurfaceExecutionCopy(copy.navigationFailed, {
       error: navigationPending.error || copy.navigationFailedGeneric,
@@ -782,6 +786,26 @@ export const BrowserAgentWindow: React.FC = () => {
             <div className="max-w-[320px] truncate text-[11px] text-zinc-500" title={navigationPending?.url}>
               {navigationPending?.url}
             </div>
+          </div>
+        ) : isBrowserErrorPage ? (
+          <div
+            data-testid="browser-agent-window-connection-error"
+            className="flex h-full flex-col items-center justify-center gap-2.5 px-6 text-center"
+          >
+            <div className="text-sm font-medium text-zinc-200">{copy.localConnectionFailedTitle}</div>
+            <div className="max-w-xs text-xs leading-5 text-zinc-400">{copy.localConnectionFailedHint}</div>
+            {toolbar.reloadEnabled && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={toolbarBusy === 'reload'}
+                onClick={() => void runHistoryAction('reload')}
+                data-testid="browser-agent-window-connection-retry"
+              >
+                {copy.localConnectionRetry}
+              </Button>
+            )}
           </div>
         ) : liveStream.frame && !terminalSurfaceSession ? (
           <img

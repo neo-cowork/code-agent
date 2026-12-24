@@ -271,7 +271,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
     }));
     return {
       ...base,
-      ...projectDurableRunToSessionPayload(run),
+      ...projectDurableRunToSessionPayload(run, session.origin),
     };
   }
 
@@ -1181,6 +1181,14 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       offset: options?.offset,
     });
     return Promise.all(sessions.map((session) => this.withDurableSessionReplayPayload(session)));
+  }
+
+  async resolveExpertHome(request: import('../../shared/contract/expertThread').ExpertHomeRequest) {
+    return getSessionManager().resolveExpertHome(request);
+  }
+
+  async expertHomeLinks(id: string) {
+    return this.sessionLifecycle.expertHomeLinks(id);
   }
 
   async findExpertThreadSession(roleId: string): Promise<{ sessionId: string | null }> {

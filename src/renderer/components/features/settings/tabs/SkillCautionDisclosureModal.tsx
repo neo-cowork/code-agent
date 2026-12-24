@@ -101,6 +101,7 @@ const RUNTIME_APPROVAL_TIER_FOR_RULE: Record<string, RuntimeApprovalTier> = {
   single_file_delete: 'askByDefault',
   git_clean: 'askByDefault',
   egress_private_host: 'askByDefault',
+  egress_loopback_readonly: 'askByDefault',
   egress_unresolvable_target: 'askByDefault',
   killall: 'askByDefault',
   system_shutdown: 'askByDefault',

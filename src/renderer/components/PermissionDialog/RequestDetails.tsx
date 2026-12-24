@@ -24,9 +24,11 @@ import { resolveHostReasonCopy } from '../../utils/hostReasonPresentation';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
 import { isDangerousRequestShape, isSafeDefaultDeny } from './permissionPresentation';
 import { describeApproval } from './describeApproval';
+import { describeSessionTaskApproval } from './sessionTaskApprovalPresentation';
 import { excelApprovalFilePath } from './excelApprovalPresentation';
 import { selfWakeDetailRows } from './selfWakeApprovalPresentation';
 import { localConnectorDetailRows } from './localConnectorApprovalPresentation';
+import { sessionTaskDetailRows } from './taskApprovalPresentation';
 import { resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
 import { describeRoleSettingChange } from './roleSettingRows';
 import { ConnectorWriteDisclosure } from './ConnectorWriteDisclosure';
@@ -133,12 +135,12 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   const { type, details } = request;
   const formatPreview = details.preview?.type === 'command' ? formatApprovalCommand : formatApprovalText;
   // Structured requests already carry the configured server name. Only decode protocol IDs.
-  const mcpLabel = approvalMcpLabel(request.tool) ?? (details.server && details.toolName
-    ? approvalMcpLabel(details.toolName) ?? `${details.server} / ${details.toolName}`
+  const mcpLabel = approvalMcpLabel(request.tool, t.receiptPresentation.humanToolLabels, language) ?? (details.server && details.toolName
+    ? approvalMcpLabel(details.toolName, t.receiptPresentation.humanToolLabels, language) ?? `${details.server} / ${details.toolName}`
     : undefined);
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;
-  const { kind, question, consequence, dedicatedBrowserCard, formSubmit } = describeApproval(request, t, language, resolvedPathContext);
+  const { kind, question, consequence, dedicatedBrowserCard, formSubmit, taskRows } = describeApproval(request, t, language, resolvedPathContext);
 
   const browser = details.browserSessionGrant;
   const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
@@ -294,7 +296,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       )}
 
       {/* URL */}
-      {details.url && <DetailItem label="URL" value={details.url} isUrl />}
+      {details.url && !details.connectorWriteTarget && <DetailItem label="URL" value={details.url} isUrl />}
 
       {/* 连接器令牌写：方法 + 路径 + 请求内容摘要 + 隐私边界（与 rawArgs 分支同款披露） */}
       {request.boundary?.id === 'connector.external_write' && (
@@ -332,6 +334,9 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         <DetailItem label={imageReadApproval[language].prompt} value={details.imagePrompt} collapsible />
       )}
 
+      {taskRows?.map(({ label, value }, index) => (
+        <DetailItem key={index} label={label} value={formatApprovalText(value, resolvedPathContext)} collapsible />
+      ))}
       {/* 自唤醒卡：问句已说何时回来；这里只列等的自动化与回来后要做的事，不出逐参数预览（ISO 时间 / PT2H / 两行「详情」） */}
       {kind === 'self_wake' && selfWakeDetailRows(request, t).map((row) => (
         <DetailItem key={row.label} label={row.label} value={row.value} />
@@ -342,9 +347,17 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         <DetailItem key={`${index}-${row.label}`} label={row.label} value={row.value} />
       ))}
 
+      {/* 会话任务清单卡：将 taskId 与 in_progress/pending 等状态翻译为人话行（NEO-071），仅作 fallback 避免与 sessionTaskApprovalPresentation 重复 */}
+      {kind === 'session_task' && !describeSessionTaskApproval(request, language) && sessionTaskDetailRows(request, t, {
+        todos: useSessionStore.getState?.()?.todos,
+        sessionTasks: useSessionStore.getState?.()?.sessionTasks,
+      }).map((row, index) => (
+        <DetailItem key={`${index}-${row.label}`} label={row.label} value={row.value} />
+      ))}
+
       {/* 确认门控 非 diff 预览（命令/网络/通用） */}
       {/* Excel 卡的问句与「文件」行已说清楚，通用逐参数预览会把内部动作名（automate / run_macro）带上卡。 */}
-      {details.preview && details.preview.type !== 'diff' && kind !== 'excel_workbook' && kind !== 'image_read' && kind !== 'self_wake' && kind !== 'local_connector' && !(details.preview.type === 'command' && details.command) && (
+      {details.preview && details.preview.type !== 'diff' && kind !== 'session_task' && kind !== 'excel_workbook' && kind !== 'image_read' && kind !== 'self_wake' && kind !== 'local_connector' && !(details.preview.type === 'command' && details.command) && (
         <div className="mt-4">
           {!(details.connectorAccess && details.preview.type === 'generic')
             && details.preview.summary !== question
@@ -365,7 +378,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
                   : row.value}
               />
             ))}
-          {details.connectorAccess && details.preview.type === 'generic' && catalogConnectorParamRows(details.preview.diff, language).map((row, index) => (
+          {details.connectorAccess && !details.connectorWriteTarget && details.preview.type === 'generic' && catalogConnectorParamRows(details.preview.diff, language).map((row, index) => (
             <DetailItem key={`${index}-${row.label ?? ''}`} label={row.label ?? ''} value={row.value} />
           ))}
           {details.preview.diff && kind !== 'web_open' && kind !== 'web_action'
@@ -551,6 +564,8 @@ interface ConfirmationDiffPreviewProps {
 }
 
 function ConfirmationDiffPreview({ before, after, summary, filePath }: ConfirmationDiffPreviewProps) {
+  const { t } = useI18n();
+  const labels = t.decisionCard.permission;
   const [expanded, setExpanded] = useState(false);
 
   return (
@@ -561,7 +576,7 @@ function ConfirmationDiffPreview({ before, after, summary, filePath }: Confirmat
           onClick={() => setExpanded(!expanded)}
           className="text-[10px] text-badge-info hover:text-badge-info"
         >
-          {expanded ? '收起' : '展开 Diff'}
+          {expanded ? labels.collapseDiff : labels.expandDiff}
         </button>
       </div>
       {expanded && (

@@ -116,6 +116,13 @@ describe('visionAnalysisService', () => {
     installWorkingSharpStub();
   });
 
+  it.each([[16384, 8192], [4096, 4096]])('desktop analysis caps vision output for maxTokens=%i', async (maxTokens, expected) => {
+    getVisionPreflightCandidatesMock.mockReturnValue([{ ...HAPPY_VISION_ROUTING, maxTokens }]);
+    inferenceWithVisionMock.mockResolvedValue({ content: 'rows' });
+    await analyzeImageWithVisionDetailed({ imagePath: '/tmp/screen.png', prompt: 'read rows', source: 'test' });
+    expect(inferenceWithVisionMock.mock.calls[0][2].maxTokens).toBe(expected);
+  });
+
   it('returns missing_api_key when no configured candidate supports vision', async () => {
     getModelInfoMock.mockReturnValue({ supportsVision: false });
     getVisionPreflightCandidatesMock.mockReturnValue([]);

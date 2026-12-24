@@ -1,9 +1,6 @@
 // ============================================================================
 // MCP Client - Model Context Protocol 客户端编排器
-import type {
-  Client,
-  Transport,
-} from '@modelcontextprotocol/client';
+import type { Client, Transport } from '@modelcontextprotocol/client';
 
 // 支持三种传输协议：
 // - stdio (本地命令行)
@@ -41,9 +38,12 @@ import type {
 } from './types';
 import { isStdioConfig, isInProcessConfig, isHttpStreamableConfig, CUA_DRIVER_SERVER_NAME } from './types';
 import { isMcpStatusUsableForScope, setInProcessMcpServerIdsProvider, setMcpConnectionProbe } from './mcpConnectionProbe';
-import { buildCuaAgentCursorCapabilityForToolCall } from './cuaAgentCursor';
+import { buildCuaAgentCursorCapabilityForToolCall, refusedCuaCall } from './cuaAgentCursor';
 import { CUA_READONLY_TOOLS, gateCuaToolCall } from './cuaSessionLock';
+import { withCuaScrollAmount } from './cuaScrollAmount';
+import { withCuaPointClickPreflight } from './cuaPointClickPreflight';
 import { gateCuaBudget } from './cuaTrajectoryBudget';
+import { finishCuaTakeoverCall, noteCuaTakeoverCall } from './cuaTakeoverWindow';
 import { recordCuaFailure } from './cuaFailureStats';
 import { recordCuaResult } from './cuaNarration';
 import { withRunTraceContext } from '../telemetry/runTraceContext';
@@ -94,6 +94,7 @@ import {
 } from './mcpErrors';
 import { classifyMcpToolReplaySafety } from './mcpToolSafety';
 import { resolveServerConfigSecrets } from './mcpSecretResolver';
+import { supportsBrowserSignIn, throwIfWpsPersonalSignInRequired } from './wpsPersonalSignIn';
 import { processBatched } from './mcpSearchUtils';
 import { discoverLazyMcpServersForSearch, type McpLazySearchClient } from './mcpLazySearch';
 import { McpIdleReaper, type McpIdleReapingOptions } from './mcpIdleReaper';
@@ -898,6 +899,13 @@ export class MCPClient extends EventEmitter {
     };
   }
 
+  async checkCuaPointClickBeforeApproval(toolCallId: string, toolName: string, args: Record<string, unknown>, options: MCPToolCallOptions): Promise<ToolResult | null> {
+    const serverName = CUA_DRIVER_SERVER_NAME;
+    const client = this.clients.get(serverName);
+    if (!client || shouldBlockRawCuaInvocation(serverName, options)) return null;
+    return this.idleReaper.withServerUse(serverName, () => withCuaPointClickPreflight({ toolCallId, serverName, toolName, args }, client, options, async () => null, true));
+  }
+
   /**
    * 调用 MCP 工具
    */
@@ -921,12 +929,15 @@ export class MCPClient extends EventEmitter {
         // callTool 是唯一 chokepoint，所有调用路径都经此；非命中工具原样透传。
         const normalizedArgs = this.registry.normalizeToolArgs(serverName, toolName, args);
         traceMcpArgsNormalized(spanId, serverName, toolName, args, normalizedArgs);
-        const result = await this.callToolInternal(toolCallId, serverName, toolName, normalizedArgs, options);
+        const result = await withCuaScrollAmount({ toolCallId, serverName, toolName, args: normalizedArgs }, (boundedArgs) =>
+          this.callToolInternal(toolCallId, serverName, toolName, boundedArgs, options));
         endMcpToolSpan(spanId, result);
         return this.idleReaper.applyRestartNotice(serverName, result);
       } catch (error) {
         endMcpToolSpanAsError(spanId);
         throw error;
+      } finally {
+        finishCuaTakeoverCall(toolCallId);
       }
     };
     const invokeWithUse = async () => {
@@ -973,37 +984,14 @@ export class MCPClient extends EventEmitter {
       const blocked = await gateCuaToolCall(toolName, cuaSessionId);
       if (blocked) {
         void recordCuaFailure(toolName, cuaSessionId, blocked);
-        return {
-          toolCallId,
-          success: false,
-          error: blocked,
-          metadata: {
-            agentPointerNativeCursor: buildCuaAgentCursorCapabilityForToolCall({
-              serverName,
-              toolName,
-              success: false,
-              error: 'cua_session_locked',
-            }),
-          },
-        };
+        return refusedCuaCall({ toolCallId, serverName, toolName, error: blocked, code: 'cua_session_locked' });
       }
       const overBudget = gateCuaBudget(toolName, cuaSessionId);
       if (overBudget) {
         void recordCuaFailure(toolName, cuaSessionId, overBudget);
-        return {
-          toolCallId,
-          success: false,
-          error: overBudget,
-          metadata: {
-            agentPointerNativeCursor: buildCuaAgentCursorCapabilityForToolCall({
-              serverName,
-              toolName,
-              success: false,
-              error: 'cua_budget_exceeded',
-            }),
-          },
-        };
+        return refusedCuaCall({ toolCallId, serverName, toolName, error: overBudget, code: 'cua_budget_exceeded' });
       }
+      noteCuaTakeoverCall({ toolCallId, toolName, args, lockScope: cuaSessionId, owner: typeof options === 'number' ? undefined : options.cuaTakeover });
     }
 
     // 优先检查进程内服务器
@@ -1037,8 +1025,10 @@ export class MCPClient extends EventEmitter {
 
     try {
       // 429：同一 client 上等 Retry-After 后重打（不 reconnect）；预算耗尽才回落到既有连接中断分类。
-      const invokeTool = () => this.registry.callExternalTool(toolCallId, serverName, toolName, args, client,
-        { timeoutMs, abortSignal, sessionId, privatePayload, ...(app ? { app } : {}) });
+      const invokeTool = async () => withCuaPointClickPreflight({ toolCallId, serverName, toolName, args }, client, options, async () =>
+        throwIfWpsPersonalSignInRequired(this.serverConfigs.get(serverName), await this.registry.callExternalTool(
+          toolCallId, serverName, toolName, args, client, { timeoutMs, abortSignal, sessionId, privatePayload, ...(app ? { app } : {}) })));
+
       let result = singleDelivery
         ? await invokeTool()
         : await callMcpToolWithRateLimitRetry(serverName, invokeTool, { signal: abortSignal });
@@ -1099,9 +1089,8 @@ export class MCPClient extends EventEmitter {
           logger.info(`Reconnected to ${serverName}, retrying tool call...`);
           const retryClient = this.clients.get(serverName);
           if (retryClient) {
-            const retryResult = await this.registry.retryToolCall(
-              toolCallId, serverName, toolName, args, retryClient, startTime, abortSignal, app, privatePayload,
-            );
+            const retryResult = await withCuaPointClickPreflight({ toolCallId, serverName, toolName, args }, retryClient, options, () =>
+              this.registry.retryToolCall(toolCallId, serverName, toolName, args, retryClient, startTime, abortSignal, app, privatePayload));
             if (retryResult) return retryResult;
           }
         }
@@ -1140,9 +1129,9 @@ export class MCPClient extends EventEmitter {
   // Resource Operations (delegated to registry)
   // --------------------------------------------------------------------------
 
+  /** 能在浏览器里重新登录的连接器（OAuth 或 WPS 个人账号）；API Key / Bearer / stdio 不算。 */
   private isOAuthServer(serverName: string): boolean {
-    const config = this.getServerState(serverName)?.config;
-    return !!config && isHttpStreamableConfig(config) && config.auth === 'oauth';
+    return supportsBrowserSignIn(this.getServerState(serverName)?.config);
   }
 
   getResources(): MCPResource[] {

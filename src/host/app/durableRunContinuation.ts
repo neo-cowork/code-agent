@@ -1,3 +1,5 @@
+import { isWakeApprovalRun } from '../agent/wakeRejoin';
+import { getDatabase } from '../services/core/databaseService';
 import { clearEnvResumeWaiter } from '../runtime/envResumeWaiter';
 import {
   beginCalendarAutoRecovery,
@@ -108,6 +110,7 @@ export async function continueParkedDurableRun(input: {
   try {
     const recovered = runRegistry.findRecoveredWaitingRun({ sessionId });
     if (!recovered) throw new Error(`No parked durable run is available for session ${sessionId}`);
+    if (isWakeApprovalRun(getDatabase().getDb?.(), sessionId, recovered.runId)) throw new Error('WAKE_APPROVAL_REQUIRED');
     if (input.expectedRunId && recovered.runId !== input.expectedRunId) throw new Error('Environment continuation run changed');
     continuingRunIds.set(sessionId, recovered.runId);
     const currentStatus = taskManager.getSessionState(sessionId)?.status;

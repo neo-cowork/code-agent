@@ -9,6 +9,16 @@ import { sessionAutomationNoticeCopy } from '../../../shared/i18n/sessionAutomat
 import { UnattendedBudgetUsedUpError } from './unattendedBudgetGate';
 import { roleWakeAutomationId } from '../../../shared/unattendedRunIdentity';
 
+import type { preflightCadence } from './roleWakePreflight';
+
+export interface WakeRecoveryData {
+  startedAt: number;
+  executionId?: string;
+  checkpoint?: Awaited<ReturnType<typeof preflightCadence>>['checkpoint'];
+  unreadable?: boolean;
+  externalSources?: readonly string[];
+}
+
 const logger = createLogger('RoleProactivity');
 
 /** 「建议」待过目行的摘要：理由优先作一行摘要，全文为醒来产出摘要（与 cron 行同一 digest 形状）。 */
@@ -22,6 +32,7 @@ function suggestDigest(result: RoleWakeResult): { digest?: { artifactCount: numb
 /** Every wake, including one without a source conversation, owns a visible run record. */
 export async function withRoleWakeAutomation(input: {
   sessionId: string; roleId: string; trigger: RoleWakeTrigger; title: string;
+  recovery?: WakeRecoveryData; resuming?: boolean;
   sourceSessionId?: string; handoffPrompt?: string;
 }, run: () => Promise<RoleWakeResult>): Promise<RoleWakeResult> {
   const service = getSessionAutomationService();
@@ -32,12 +43,12 @@ export async function withRoleWakeAutomation(input: {
     nextStage: { prompt: input.handoffPrompt, title: roleWakeNextStageTitle(getHostUiLocale()) },
   } : {};
   try {
-    await service.recordCreated({
+    if (!input.resuming) await service.recordCreated({
       id: automationId, sourceSessionId: input.sourceSessionId ?? null,
       type: 'role_wake', status: 'running', title: input.title,
       cadenceLabel: input.trigger === 'event' ? copy.cadenceWakeAfterTask : copy.cadenceWakeScheduled,
       sourceRefId: input.sessionId, resultSessionId: input.sessionId,
-      config: { roleId: input.roleId, trigger: input.trigger, ownerProcess: captureLoopOwnerStamp(), ...handoff },
+      config: { roleId: input.roleId, trigger: input.trigger, ownerProcess: captureLoopOwnerStamp(), wakeRecovery: input.recovery, ...handoff },
     });
   } catch (error) {
     logger.warn('Role wake automation creation feedback failed', { sessionId: input.sessionId, error: String(error) });
@@ -66,7 +77,7 @@ export async function withRoleWakeAutomation(input: {
       eventId: `${automationId}:${result.decision}:${result.advanceGoalStatus ?? 'none'}`,
       lastRunAt: finishedAt,
       configPatch: {
-        ownerProcess: undefined,
+        ownerProcess: undefined, wakeRecovery: undefined,
         ...(awaitingUser ? { pendingReview: { resultSessionId: input.sessionId, at: finishedAt, ...suggestDigest(result) } } : {}),
         decision: result.decision, advanceGoalStatus: result.advanceGoalStatus,
         ...(result.rationale ? { rationale: result.rationale } : {}),
@@ -80,7 +91,7 @@ export async function withRoleWakeAutomation(input: {
     await recordEvent({
       automationId, event: 'failed', status: 'failed', recordStatus: 'failed',
       resultSessionId: input.sessionId,
-      configPatch: { ownerProcess: undefined },
+      configPatch: { ownerProcess: undefined, wakeRecovery: undefined },
       error: error instanceof UnattendedBudgetUsedUpError ? error.message : String(error), lastRunAt: Date.now(),
     });
     throw error;

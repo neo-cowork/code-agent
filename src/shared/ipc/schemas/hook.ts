@@ -27,3 +27,24 @@ export const HookSchemas = {
   /** action 字面量集合：shellCapabilities 派生用（shared 层零 host 依赖） */
   ACTIONS: HookDomainRequestSchema.shape.action.options,
 } as const;
+
+export interface HookListItem {
+  event: string;
+  description: string;
+  matcher: string | null;
+  type: 'command' | 'prompt' | 'agent' | 'http';
+  name?: string;
+  hint: string;
+  sources: Array<'global' | 'project'>;
+  hookType: 'decision' | 'observer';
+  parallel: boolean;
+  disabled: boolean;
+  /** 文件内定位规则用，不能根据显示名称重新生成。 */
+  key: string;
+}
+
+export interface HookSummary {
+  enabled: HookListItem[];
+  unused: Array<{ event: string; description: string }>;
+  configPaths: { global: string; project: string | null };
+}

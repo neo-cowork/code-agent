@@ -432,6 +432,30 @@ describe('AgentErrorPresentation 失败卡建议不含工程黑话', () => {
   });
 });
 
+describe('unsaved team message card', () => {
+  beforeEach(() => useAppStore.setState({ developerMode: false }));
+  afterEach(() => { cleanup(); i18nState.language = 'zh'; });
+
+  it.each([
+    ['TEAM_BRIEF_UNSAVED', 'zh', '最终结论没能写进这个会话', /资料库里.*切换到这个会话所在的空间/],
+    ['TEAM_BRIEF_UNSAVED', 'en', 'The final conclusion could not be saved to this conversation', /in your Library.*switch to this conversation’s space/],
+    ['TEAM_NOTICE_ARCHIVED', 'zh', '团队的收尾说明没能写进这个会话', /资料库里，标题以「未交付」开头.*切换到这个会话所在的空间/],
+    ['TEAM_NOTICE_ARCHIVED', 'en', "The team's closing note could not be saved to this conversation", /in your Library, under a title starting with “Not delivered”.*switch to this conversation’s space/],
+    // Nothing was kept, so the card must not send anyone looking for it.
+    ['TEAM_NOTICE_UNSAVED', 'zh', '团队的收尾说明没能写进这个会话', /^(?!.*(资料库|面板)).*没有交付结论/s],
+    ['TEAM_NOTICE_UNSAVED', 'en', "The team's closing note could not be saved to this conversation", /^(?!.*(Library|panel)).*delivered no conclusion/s],
+  ] as const)('explains %s in %s and never offers to run the request again', (code, language, title, where) => {
+    i18nState.language = language;
+    const error = classifyAgentError({ code, message: code });
+    if (!error) throw new Error('expected a failure card');
+    renderCard(error);
+    expect(screen.getByRole('alert').textContent).toContain(title);
+    expect(screen.getByRole('alert').textContent).toMatch(where);
+    expect(screen.getByRole('alert').textContent).not.toContain(code);
+    expect(screen.queryAllByRole('button')).toEqual([]);
+  });
+});
+
 describe('usage_limit card', () => {
   const originalTz = process.env.TZ;
   afterEach(() => {
@@ -469,6 +493,14 @@ describe('resolveAgentErrorCopy / buildAgentErrorReport', () => {
   it('resolves copy per category with zh i18n', () => {
     expect(resolveAgentErrorCopy({ category: 'concurrency' }, zh).title).toBe('模型账号并发已满');
     expect(resolveAgentErrorCopy({ category: 'generic' }, zh).title).toBe('运行失败');
+  });
+
+  it('renders persisted double silence in the active language instead of the generic failure', () => {
+    const error = { category: 'generic' as const, rawMessage: '模型连续两次没有响应。已完成的步骤都保留了。' };
+    expect(resolveAgentErrorCopy(error, zh).suggestion).toContain('发送“/ 继续”接着做');
+    const translated = resolveAgentErrorCopy(error, en, 'en-US');
+    expect(translated.title).toContain('The model did not respond twice');
+    expect(translated.suggestion).toContain('bottom right');
   });
 
   it('resolves image-limit copy in both languages', () => {

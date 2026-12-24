@@ -143,6 +143,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   showDesktopPanel: false,
   showLocalOpsPanel: false,
   showInAppValidation: false,
+  inAppValidationAutoOpened: false,
   activeInternalFeatureId: null,
   localOpsTab: 'browser',
   pendingInAppValidationRequest: null,
@@ -384,7 +385,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setShowCapturePanel: (show) => set({ showCapturePanel: show }),
   setShowDesktopPanel: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showDesktopPanel: show }),
   setShowLocalOpsPanel: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showLocalOpsPanel: show }),
-  setShowInAppValidation: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showInAppValidation: show }),
+  setShowInAppValidation: (show, options) => set({
+    ...(show ? SECONDARY_PAGES_CLOSED : {}),
+    showInAppValidation: show,
+    inAppValidationAutoOpened: show ? Boolean(options?.autoOpened) : false,
+  }),
   setActiveInternalFeature: (id) => set({ ...(id ? SECONDARY_PAGES_CLOSED : {}), activeInternalFeatureId: id }),
   openLocalOpsPanel: (tab) => set({
     ...SECONDARY_PAGES_CLOSED,
@@ -538,6 +543,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
               ? {
                   ...t,
                   ...(options?.deliverableStatus ? { deliverableStatus: options.deliverableStatus } : {}),
+                  // A background disk refresh must not change where the tab was opened from.
+                  artifactSessionId: activate ? options?.artifactSessionId : t.artifactSessionId,
                   lastActivatedAt: activate ? nextPreviewTabTick() : t.lastActivatedAt,
                   // 产物可能在上次打开后被修复/重写过；重新打开时若没有未保存的
                   // 编辑（content===savedContent），重置 isLoaded 让加载 effect
@@ -565,6 +572,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         lastActivatedAt: nextPreviewTabTick(),
         isLoaded: false,
         reloadNonce: 0,
+        artifactSessionId: options?.artifactSessionId,
         ...(options?.deliverableStatus ? { deliverableStatus: options.deliverableStatus } : {}),
       };
       // LRU eviction when at capacity — liveDev and file tabs now share the

@@ -104,6 +104,11 @@ describe('CLI model-call telemetry', () => {
     writeAndReadModelCall();
   });
 
+  it('persists a model call on an empty database initialized with applyTelemetrySchema alone (NEO-023)', () => {
+    applyTelemetrySchema(db, schemaLogger as never);
+    writeAndReadModelCall();
+  });
+
   it('preserves an old model call and writes a new one after CLI upgrade', () => {
     applyTelemetrySchema(db, schemaLogger as never);
     db.prepare(`

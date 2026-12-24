@@ -27,6 +27,13 @@ export const CUA_SENSITIVE_BUTTON_WORDS: ReadonlyArray<{
 
 export const CUA_IRREVERSIBLE_GRACE_MS = 3000;
 
+/** How long a teaching mark stays up before it clears itself. */
+export const SCREEN_ANNOTATION_DURATION_MS = 5000;
+/** How long the host waits for the desktop shell to confirm the mark was drawn. */
+export const SCREEN_ANNOTATION_ACK_MS = 3000;
+/** One short instruction, counted in Unicode scalars. */
+export const SCREEN_ANNOTATION_CAPTION_MAX_CHARS = 80;
+
 const SENSITIVE_STEP_REPORTS = {
   en: {
     payment: ['You completed the payment yourself. Neo did not click the payment button.', 'The payment step was skipped. Neo did not click the payment button.'],
@@ -57,4 +64,12 @@ export const CUA_HAND_BACK_REPLY_ID_PREFIX = 'session-task-sensitive-step-';
 export const CUA_HAND_BACK_REMAINING_WORK = {
   en: 'The full request is still unfinished.',
   zh: '这项请求尚未全部完成。',
+} as const;
+
+/** Emergency stop while Neo operates the computer. The native listener uses the same double-press window. */
+export const CUA_TAKEOVER_STOP = {
+  DOUBLE_ESCAPE_MS: 500,
+  /** Lets the "pointer released" signal catch up with a mouse move that came right after it. */
+  POINTER_CONFIRM_MS: 120,
+  NOTICE_MS: 8000,
 } as const;

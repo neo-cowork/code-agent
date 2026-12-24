@@ -127,6 +127,36 @@ describe('runBrowserVisualSmoke canvas pixel sampling', () => {
     return smoke!;
   }
 
+  it('waits for late paint on initial load and after a key press', async () => {
+    const filePath = await writeTempHtml(`
+      <!doctype html>
+      <canvas width="240" height="180"></canvas>
+      <script>
+        const ctx = document.querySelector('canvas').getContext('2d');
+        function paint() {
+          ctx.fillStyle = 'orange';
+          ctx.fillRect(0, 0, 240, 180);
+        }
+        setTimeout(paint, 900);
+        document.addEventListener('keydown', () => {
+          ctx.clearRect(0, 0, 240, 180);
+          setTimeout(paint, 600);
+        });
+      </script>
+    `, 'late-paint.html');
+
+    const smoke = await runBrowserVisualSmoke(filePath, {
+      timeoutMs: 15000,
+      allowComputerUseFallback: false,
+      interactions: [{ action: { type: 'press', key: 'Space' }, expect: { nonblankCanvasMin: 1 } }],
+    });
+
+    expect(smoke.attempted).toBe(true);
+    expect(smoke.passed, JSON.stringify(smoke.failures)).toBe(true);
+    expect(smoke.diagnostics?.viewports?.map(view => view.nonblankCanvasCount)).toEqual([1, 1, 1]);
+    expect(smoke.diagnostics?.interactions?.map(step => step.passed)).toEqual([true, true]);
+  });
+
   it('does not judge a 1px-gap grid game blank (probe + nonblankCanvasMin step)', async () => {
     const filePath = await writeTempHtml(GAP_GRID_GAME, 'gap-grid.html');
 

@@ -1,5 +1,5 @@
 import type { EventEmitter } from 'node:events';
-import type { SwarmAgentContextSnapshot, SwarmRunScope } from '../../shared/contract/swarm';
+import type { SwarmVerificationResult, SwarmAgentContextSnapshot, SwarmRunScope } from '../../shared/contract/swarm';
 import { teamWakeCopy } from '../../shared/i18n/teamWake';
 import { getHostUiLocale } from '../config/hostUiLocale';
 import { GraphEventCompatibilityAdapter } from '../orchestration/graphEventCompatibilityAdapter';
@@ -15,6 +15,7 @@ export interface AgentTeamTerminalProjection {
   cancelled: boolean;
   result: ParallelExecutionResult;
   aggregation: AggregatedTeamResult;
+  verification?: SwarmVerificationResult;
 }
 
 export function createAgentTeamGraphCompatibility(input: {
@@ -28,10 +29,27 @@ export function createAgentTeamGraphCompatibility(input: {
 }) {
   const { emitter, scope, tasks, coordinator, coordSession } = input;
   // Display labels never replace routing names or the approved task definitions.
+  const checked = tasks.some(t => t.check);
+  // A checked author can still be called back, and the ledger keeps the first terminal state it sees.
+  // Hold the author open after it submits, then end it once, when its reviewer has settled.
+  const submitted = new Set<string>();
+  const holdAuthor = (authorId: string) => {
+    submitted.add(authorId);
+    emitter.agentUpdated(scope, authorId, { status: 'ready' });
+  };
+  const endAuthor = (authorId?: string) => {
+    if (authorId && submitted.delete(authorId)) emitter.agentCompleted(scope, authorId);
+  };
+  const checkOf = (taskId: string) => tasks.find(t => t.id === taskId)?.check;
+  const reviewedBy = (taskId: string) => {
+    const check = checkOf(taskId);
+    return check?.kind === 'review' ? check.authorId : undefined;
+  };
   const wakeCopy = tasks.some(task => task.waitFor) ? teamWakeCopy[getHostUiLocale()] : undefined;
   const labels = new Map<string, string>();
   if (wakeCopy) tasks.forEach((task, index) => {
-    labels.set(task.id, wakeCopy.member(index + 1, task.explicitName));
+    if (task.waitFor !== 'observe') labels.set(task.id, wakeCopy.member(task.role,
+      tasks.slice(0, index + 1).filter(member => member.waitFor !== 'observe').length, task.explicitName));
   });
   const addMember = (taskId: string) => {
     const task = tasks.find((candidate) => candidate.id === taskId);
@@ -49,8 +67,11 @@ export function createAgentTeamGraphCompatibility(input: {
         emitter.started(scope, tasks.length, 'AgentTeam', 'metadata');
         for (const { id, status, result, error } of input.settled ?? []) {
           addMember(id);
+          const held = status === 'completed' && checkOf(id)?.kind === 'author'
+            && !input.settled?.some(node => reviewedBy(node.id) === id);
+          if (held) submitted.add(id);
           emitter.agentUpdated(scope, id, {
-            status: status === 'completed' || status === 'cancelled' ? status : 'failed',
+            status: held ? 'ready' : status === 'completed' || status === 'cancelled' ? status : 'failed',
             startTime: result?.startTime, endTime: result?.endTime, toolCalls: result?.toolCallCount, error,
           });
         }
@@ -61,6 +82,7 @@ export function createAgentTeamGraphCompatibility(input: {
         && event.type !== 'graph_failed'
         && event.type !== 'graph_cancelled'
       ) return;
+      submitted.forEach(id => endAuthor(id));
       if (!terminalProjection || terminalProjection.cancelled || event.type === 'graph_cancelled') {
         emitter.cancelled(scope);
         return;
@@ -80,7 +102,7 @@ export function createAgentTeamGraphCompatibility(input: {
         speedup: aggregation.speedup,
         successRate: aggregation.successRate,
         totalIterations: aggregation.totalIterations,
-      });
+      }, ...(terminalProjection.verification ? [{ verification: terminalProjection.verification, success: result.success }] : []));
     },
     diagnostic: (error, event, target) => console.warn(
       `[SpawnAgent] Graph compatibility projection failed (${target}, ${event.graphId})`,
@@ -90,6 +112,7 @@ export function createAgentTeamGraphCompatibility(input: {
 
   // Bridge coordinator events to swarm events + coordinator session tracking
   const onTaskStart = (evt: { taskId: string; role: string }) => {
+    submitted.delete(evt.taskId);
     emitter.agentUpdated(scope, evt.taskId, { status: 'running', startTime: Date.now() });
     // Coordinator mode: 标记任务分配
     if (coordSession) {
@@ -104,15 +127,53 @@ export function createAgentTeamGraphCompatibility(input: {
     role: string;
     snapshot: SwarmAgentContextSnapshot;
   }) => {
+    if (checked) return;
     emitter.agentUpdated(scope, evt.taskId, {
       status: 'running',
       contextSnapshot: evt.snapshot,
       toolCalls: evt.snapshot.tools.length,
     });
   };
-  const onTaskComplete = (evt: { taskId: string; result: { success: boolean; duration: number; output?: string; error?: string; filesChanged?: string[] } }) => {
+  const onTaskWorktree = (evt: {
+    taskId: string;
+    role: string;
+    worktreePath: string;
+    worktreeBranch: string;
+    parentWorktreePath: string;
+  }) => {
+    emitter.agentUpdated(scope, evt.taskId, {
+      status: 'running',
+      worktreePath: evt.worktreePath,
+      worktreeBranch: evt.worktreeBranch,
+      parentWorktreePath: evt.parentWorktreePath,
+    });
+  };
+  const onTaskComplete = (evt: {
+    taskId: string;
+    result: {
+      success: boolean;
+      duration: number;
+      output?: string;
+      error?: string;
+      filesChanged?: string[];
+      worktreePath?: string;
+      worktreeBranch?: string;
+      parentWorktreePath?: string;
+    };
+  }) => {
+    if (checked) {
+      if (evt.result.success && checkOf(evt.taskId)?.kind === 'author') return holdAuthor(evt.taskId);
+      endAuthor(reviewedBy(evt.taskId));
+      if (evt.result.success) emitter.agentCompleted(scope, evt.taskId);
+      else emitter.agentFailed(scope, evt.taskId, 'TEAM_TASK_FAILED');
+      return;
+    }
     if (evt.result.success) {
-      emitter.agentCompleted(scope, evt.taskId, evt.result.output, evt.result.filesChanged);
+      emitter.agentCompleted(scope, evt.taskId, evt.result.output, evt.result.filesChanged, {
+        worktreePath: evt.result.worktreePath,
+        worktreeBranch: evt.result.worktreeBranch,
+        parentWorktreePath: evt.result.parentWorktreePath,
+      });
       coordSession?.complete(evt.taskId, evt.result.output ?? '');
       // 协作可见性（P1-3）：解析子代理自报的人话状态 / 决策 → 讨论流
       const report = parseStatusReport(evt.result.output ?? '');
@@ -139,6 +200,7 @@ export function createAgentTeamGraphCompatibility(input: {
     }
   };
   const onTaskError = (evt: { taskId: string; error: string }) => {
+    endAuthor(reviewedBy(evt.taskId));
     if (isCancelledTaskError(evt.error)) {
       emitter.agentUpdated(scope, evt.taskId, {
         status: 'cancelled',
@@ -146,13 +208,14 @@ export function createAgentTeamGraphCompatibility(input: {
         error: 'Cancelled',
       });
     } else {
-      emitter.agentFailed(scope, evt.taskId, evt.error);
+      emitter.agentFailed(scope, evt.taskId, checked ? 'TEAM_TASK_FAILED' : evt.error);
     }
     coordSession?.fail(evt.taskId, evt.error);
   };
 
   // 协作可见性（P1-3）：SharedContext 发现（discovery）桥接成讨论流事件
   const onDiscovery = (evt: { taskId?: string; role?: string; finding?: string; key?: string; value?: unknown; at?: number }) => {
+    if (checked) return;
     const content = evt.finding ?? (typeof evt.value === 'string' ? evt.value : evt.key);
     if (!content) return;
     emitter.contextUpdate(scope, {
@@ -167,6 +230,7 @@ export function createAgentTeamGraphCompatibility(input: {
 
   coordinator.on('task:start', onTaskStart);
   coordinator.on('task:progress', onTaskProgress);
+  coordinator.on('task:worktree', onTaskWorktree);
   coordinator.on('task:complete', onTaskComplete);
   coordinator.on('task:error', onTaskError);
   coordinator.on('discovery', onDiscovery);
@@ -176,6 +240,7 @@ export function createAgentTeamGraphCompatibility(input: {
     dispose(): void {
       coordinator.off('task:start', onTaskStart);
       coordinator.off('task:progress', onTaskProgress);
+      coordinator.off('task:worktree', onTaskWorktree);
       coordinator.off('task:complete', onTaskComplete);
       coordinator.off('task:error', onTaskError);
       coordinator.off('discovery', onDiscovery);

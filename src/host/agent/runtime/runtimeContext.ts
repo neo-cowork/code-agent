@@ -28,7 +28,7 @@ import type {
   ConversationExecutionIntent,
   WorkbenchToolScope,
 } from '../../../shared/contract/conversationEnvelope';
-import type { WorkspaceScope } from '../../../shared/contract/project';
+import type { ProjectMemoryPolicy, WorkspaceScope } from '../../../shared/contract/project';
 import type { TurnTraceRecorder } from './turnTrace';
 import type { TurnState } from './turnState';
 import type { ControlState } from './controlState';
@@ -86,6 +86,7 @@ export interface RuntimeContext {
   readonly requestedAgentId?: string;
   readonly userId?: string;
   readonly memoryMode?: SessionMemoryMode;
+  readonly projectMemoryPolicy?: ProjectMemoryPolicy;
   readonly suppressedMemoryEntryIds?: string[];
   readonly persistLongTermMemory: boolean;
   readonly includeRecentConversations: boolean;
@@ -104,6 +105,8 @@ export interface RuntimeContext {
   readonly neoTag?: import('../../../shared/contract/tag').NeoTagRunContext;
   /** ADR-072 K1C：投递层校验过的委托来源标记；存在时本轮铸 orchestrator 起源。 */
   readonly delegationOrigin?: import('../../../shared/contract/queuedInput').DelegationOriginMarker;
+  /** 显式遥测轮来源标记（写入 telemetry_turns.turn_source）。 */
+  readonly telemetryTurnSource?: import('../../../shared/contract/telemetry').TelemetryTurnSource;
 
   // --- Services / modules ---
   readonly circuitBreaker: CircuitBreaker;
@@ -138,6 +141,8 @@ export interface RuntimeContext {
    * 用户行是任务书 meta，不能当引用）。工具执行挂在审批请求上，缺省回落 sourceMessageId。
    */
   readonly approvalQuoteMessageId?: string;
+  /** 结构化交付契约（可选）：下游收尾核对优先消费，缺失时回落纯文本解析。 */
+  readonly requestedOutputs?: import('../../task/requestedOutputSlots').RequestedOutputs;
   readonly deniedToolNames?: string[];
   readonly allowedToolNames?: string[];
   readonly foregroundToolFace?: boolean;

@@ -135,8 +135,16 @@ export async function runToolStepGuardRails<TToolAction>(
   } else if (stepResults.length !== args.toolCalls.length) {
     observation.reset();
   } else if (observation.record(ctx, stepResults)) {
-    logger.warn('[ObservationStall] third unchanged observation; sealing observations');
-    inject('Stop observing now. Tell the user the last known state in plain words using the evidence already available. Do not look again.', 'stagnation-guard');
+    // A static file is not a screen to watch. Keep the existing read limit,
+    // but allow the requested write through normal permission checks.
+    if (stepResults.every(call => call.name === 'Read' || call.name === 'read_file')) {
+      ctx.control.activateReadLoopSeal();
+      observation.reset();
+      inject('The same file read returned no new evidence. Stop reading. If asked to create a file, use the existing evidence to write it now. A missing destination is not an input. If blocked, account for every requested file separately and state what remains undone.', 'stagnation-guard');
+    } else {
+      logger.warn('[ObservationStall] third unchanged observation; sealing observations');
+      inject('Stop observing now. Tell the user the last known state in plain words using the evidence already available. Do not look again.', 'stagnation-guard');
+    }
   }
   const wardenInput: JevWardenStepInput = {
     guardLevel: doomCheck.level,

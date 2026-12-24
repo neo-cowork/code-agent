@@ -32,6 +32,7 @@ import { LostFilesNotice } from './MessageBubble/LostFilesNotice';
 import { buildTurnFileChanges } from '../../../utils/turnDiffSummary';
 import { isBareInterruptionNode } from '../../../utils/bareInterruptionNode';
 import { isSealedStoppedDispatch } from '../../../utils/stoppedDispatches';
+import { presentStoppedPartial } from '../../../utils/stoppedPartialNote';
 import { envParkedSpans, envParkedTurnDuration } from '../../../utils/envParkedTurn';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { getTurnChipOwnerId } from '../../../utils/turnRailItems';
@@ -121,6 +122,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
 }) => {
   const { t, language } = useI18n(); const policy = useWorkDetailPolicy();
   const createForkFromReply = useMessageActionStore((state) => state.createForkFromReply);
+  const sendPrompt = useMessageActionStore((state) => state.sendPrompt);
   const sessionTurnActive = useSessionTurnActive(sessionId);
   const turnActive = Boolean(isSessionProcessing) || sessionTurnActive;
   const waitingForApproval = useAppStore((state) => (
@@ -130,6 +132,17 @@ export const TurnCard: React.FC<TurnCardProps> = ({
       : false
   ));
   const developerMode = useAppStore((state) => state.developerMode);
+  const appWorkingDirectory = useAppStore((state) => state.workingDirectory);
+  const sessionWorkingDirectory = useSessionStore((state) => (
+    sessionId ? state.sessions?.find((s) => s.id === sessionId)?.workingDirectory : undefined
+  ));
+  const turnWorkingDirectory = useMemo(() => {
+    for (const node of turn.nodes) {
+      const wd = node.turnTimeline?.snapshot?.workingDirectory;
+      if (typeof wd === 'string' && wd.trim()) return wd.trim();
+    }
+    return sessionWorkingDirectory ?? appWorkingDirectory ?? undefined;
+  }, [appWorkingDirectory, sessionWorkingDirectory, turn.nodes]);
   const voiceRuntime = useVoiceLiveRuntime();
   const voiceCallInFlight = voiceRuntime.phase === 'live' || voiceRuntime.phase === 'connecting';
   const [isForking, setIsForking] = useState(false);
@@ -179,6 +192,11 @@ export const TurnCard: React.FC<TurnCardProps> = ({
     && node.metadata?.streamInterruptionReason !== 'user'
     && Boolean(node.metadata?.streamInterruptionReason || node.metadata?.streamRecovery)
   )), [turn.nodes]);
+  const hasTurnFailure = useMemo(() => (
+    turn.status === 'error'
+    || hasStreamInterruption
+    || turn.nodes.some((node) => Boolean(node.metadata?.agentError))
+  ), [turn.status, hasStreamInterruption, turn.nodes]);
   const voiceDispatch = useMemo(() => {
     for (const node of turn.nodes) {
       const dispatch = node.metadata?.voiceDispatch;
@@ -193,7 +211,37 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   }), [turn, isVoiceTurn, afterUserMessage]);
   const observedCronRunStatus = useSyncExternalStore(subscribeObservedCronRunStatus, () => getObservedCronRunStatusForSession(sessionId), () => null);
   const hasExternalStatusLine = Boolean(afterUserMessage) && !hasParkedApprovalClosure(turn); const hasLiveExternalStatusLine = hasExternalStatusLine && isLiveCronRunStatusKind(observedCronRunStatus?.kind);
-  const canFold = isVoiceTurn ? turn.nodes.length > 0
+  const hasDurableUserStopNotice = useSessionStore((state) => Boolean(
+    isLastTurn && !turnActive && sessionId
+    && state.sessions?.find((s) => s.id === sessionId)?.durableResume?.mode === 'continue'
+    && state.sessions?.find((s) => s.id === sessionId)?.durableResume?.interruptCause === 'user_stop',
+  ));
+  const hasVisibleFailureCard = useMemo(() => (
+    isSendFailureTurn(turn)
+    || turn.nodes.some((node) => Boolean(
+      node.metadata?.agentError
+      || node.metadata?.envAssist
+      || node.metadata?.sendFailureCode
+      || (node.type === 'system' && node.subtype === 'error'),
+    ))
+  ), [turn]);
+  const retryUserPrompt = foldedView.userNode?.content?.trim() ? foldedView.userNode.content : null;
+  const turnUserPrompt = foldedView.userNode?.content
+    ?? turn.nodes.find((node) => node.type === 'user' && Boolean(node.content?.trim()))?.content;
+  const showFallbackFailureRecovery = Boolean(
+    isLastTurn
+    && !turnActive
+    && !isStreaming
+    && !hasVisibleFailureCard
+    && (turn.status === 'error' || sessionStatus === 'error'),
+  );
+  const needsRecovery = isLastTurn && !turnActive && (
+    showFallbackFailureRecovery
+    || turn.nodes.some(node =>
+      node.toolCall && (node.metadata?.streamInterruptionReason || node.metadata?.streamRecovery ||
+        (node.toolCall.result === undefined && node.toolCall.success !== true)))
+  );
+  const canFold = needsRecovery ? false : isVoiceTurn ? turn.nodes.length > 0
     : hasExternalStatusLine
       ? !hasLiveExternalStatusLine
       : turn.status === 'completed' &&
@@ -204,6 +252,12 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   const { expanded, folded, handleToggleExpanded } = useTurnCardExpansion({
     canFold, hasExternalStatusLine, keepLastTurnOpen: policy.keepLastTurnOpen,
     defaultExpanded, isSessionProcessing, forceExpanded, expandRequest,
+  });
+  // 输入框上方已在说同一件事、或点「继续」后正在重跑时，正文下方不重复说停止。
+  const withStopNote = (node: TraceNode) => presentStoppedPartial(node, {
+    hidden: hasDurableUserStopNotice || Boolean(isLastTurn && turnActive),
+    folded,
+    wakeRestart: Boolean(afterUserMessage && observedCronRunStatus?.kind === 'interrupted' && observedCronRunStatus.wakeRestart),
   });
   const lastIndex = displayNodes.length - 1;
   const lastDisplay = displayNodes[lastIndex];
@@ -458,8 +512,13 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                 && observedCronRunStatus.wakeRestart && isBareInterruptionNode(d.node)
                 && d.node.metadata?.streamInterruptionReason === 'user'
                 ? { ...d.node, metadata: { ...d.node.metadata, streamInterruptionReason: 'app-restart' } }
-                : d.node;
+                : withStopNote(d.node);
               if (isNodeSkippedInMiddle(node, foldedView.userNode, foldedView.finalTextNode, canFold)) {
+                return null;
+              }
+              // NEO-048：当底部 DurableParkedNotice 已提示「你停止了这次任务 · 点继续可接着做」时，
+              // 隐藏同轮多余的裸停止注记，避免同一停顿出现两次停止提示。
+              if (hasDurableUserStopNotice && isBareInterruptionNode(node) && node.metadata?.streamInterruptionReason === 'user') {
                 return null;
               }
               const isNodeStreaming = isStreaming
@@ -480,6 +539,8 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                   onStreamingDisplayUpdate={shouldReportDisplayUpdate ? handleAnchorStreamingDisplayUpdate : undefined}
                   onRewindUserPrompt={onRewindUserPrompt}
                   rewindDisabled={Boolean(isSessionProcessing)}
+                  workingDirectory={turnWorkingDirectory}
+                  userPrompt={turnUserPrompt}
                 />
               );
             })}
@@ -517,12 +578,50 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             .some((node) => node.type === 'tool_call' && node.toolCall?.result === undefined)
         ) && (
           <TraceNodeRenderer
-            node={foldedView.finalTextNode}
+            node={withStopNote(foldedView.finalTextNode)}
             sessionId={sessionId}
             attachments={foldedView.finalTextNode.attachments}
             inVoiceDispatchCard={isVoiceTurn} showMemoryChip={foldedView.finalTextNode.id === foldedView.chipOwnerId} hideRouteChip={!folded && foldedView.dupChipIds.has(foldedView.finalTextNode.id)}
             onStreamingDisplayUpdate={handleAnchorStreamingDisplayUpdate}
           />
+        )}
+        {showFallbackFailureRecovery && (
+          <div
+            data-testid="turn-failure-recovery-card"
+            className="rounded-lg border border-border-muted bg-surface-subtle p-3 text-xs"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-badge-warning" />
+              <div className="min-w-0 flex-1 space-y-2">
+                <div>
+                  <div className="font-medium text-zinc-200">{t.turnCard.failedIncompleteTitle}</div>
+                  <div className="mt-0.5 text-zinc-400">{t.turnCard.failedIncompleteDetail}</div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {retryUserPrompt && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      data-testid="turn-failure-retry-button"
+                      onClick={() => void sendPrompt(retryUserPrompt)}
+                    >
+                      {t.turnCard.retryTurn}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid="turn-failure-continue-button"
+                    onClick={() => void sendPrompt(t.turnCard.continueTurnPrompt)}
+                  >
+                    {t.turnCard.continueTurn}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
         )}
         {/* 产物/来源固定锚点：始终渲染在最终答案之后，位置稳定（与正文内 Sources 一致），
             不再随工具调用在流中的位置而在答案上方/下方漂移。 */}
@@ -534,7 +633,10 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             node={residualArtifactNode}
             sessionId={sessionId}
             isStreaming={isStreaming}
+            turnFailed={hasTurnFailure}
             fileChangesByPath={deliverableFileChanges}
+            workingDirectory={turnWorkingDirectory}
+            userPrompt={turnUserPrompt}
           />
         ) : null}
         {/* 非交付物继续走轮级 diff；deliverable 的 diff 收在产物卡内。 */}
@@ -739,7 +841,7 @@ function getTurnRunStatus(turn: TraceTurn, t: Translations, streamingState?: Str
 
   const lastTool = getLastToolNode(turn)?.toolCall;
   if (turn.status === 'streaming') {
-    if (lastTool && (lastTool._streaming || lastTool.result === undefined)) {
+    if (lastTool && lastTool.result === undefined) {
       return { key: 'using_tools', label: t.turnRun.status.usingTools, tone: 'neutral', icon: <Wrench className="h-3.5 w-3.5" /> };
     }
     return { key: 'running', label: t.turnRun.status.running, tone: 'info', icon: <CircleDot className="h-3.5 w-3.5" /> };
@@ -760,7 +862,7 @@ function getTurnPhase(turn: TraceTurn, t: Translations): string | null {
   }
 
   const lastTool = getLastToolNode(turn)?.toolCall;
-  if (lastTool) return humanizeToolStep(lastTool.name, lastTool.args, t, lastTool.shortDescription, lastTool.result === undefined || lastTool._streaming ? 'running' : 'completed', undefined, { resultMetadata: lastTool.metadata });
+  if (lastTool) return humanizeToolStep(lastTool.name, lastTool.args, t, lastTool.shortDescription, lastTool.result === undefined ? 'running' : 'completed', undefined, { resultMetadata: lastTool.metadata });
 
   if (turn.status === 'streaming') return null;
 

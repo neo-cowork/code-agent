@@ -247,27 +247,39 @@ describe('在这个文件夹里跑命令', () => {
 });
 
 describe('存到工作文件夹之外', () => {
+  // 真实用户目录（非系统临时目录）；dispatchTool 已 mock，不落盘。
+  const externalBase = () => path.join(fs.realpathSync(os.homedir()), 'neo-folder-grant-external-fixture');
+
   it('允许一次后，那个文件夹和它的子文件夹都不再问，别的文件夹照问', async () => {
-    const reports = path.join(root, 'reports');
+    const reports = path.join(externalBase(), 'reports');
     await save(path.join(reports, 'a.md'));
     await save(path.join(reports, 'b.md'));
     await save(path.join(reports, '2026', 'c.md'));
     expect(asked).toHaveLength(1);
     expect(asked[0].details.folderGrant).toBe(reports);
-    await save(path.join(root, 'other', 'a.md'));
+    await save(path.join(externalBase(), 'other', 'a.md'));
     expect(asked).toHaveLength(2);
   });
 
+  it('工作区外系统临时目录（即使工作区也在临时目录内）绝不发长期文件夹授权', async () => {
+    await save(path.join(root, 'other', 'a.md'));
+    await save(path.join(root, 'other', 'b.md'));
+    expect(asked).toHaveLength(2);
+    expect(asked.every((request) => request.details.folderGrant === undefined)).toBe(true);
+  });
+
   it.each(['proj/.git/hooks/pre-commit', 'proj/.husky/pre-commit', 'proj/.claude/settings.json', '.ssh/config', 'Library/LaunchAgents/a.plist'])('授权盖不住以后会被执行或当配置读的位置：%s', async (file) => {
-    await save(path.join(root, 'reports', 'a.md'));
+    const reports = path.join(externalBase(), 'reports');
+    await save(path.join(reports, 'a.md'));
     asked = [];
-    await save(path.join(root, 'reports', file));
+    await save(path.join(reports, file));
     expect(asked).toHaveLength(1);
     expect(asked[0].details.folderGrant).toBeUndefined();
   });
 
   it('允许存文件不等于允许在那里跑命令', async () => {
-    await save(path.join(root, 'other', 'a.md'));
+    const other = path.join(externalBase(), 'other');
+    await save(path.join(other, 'a.md'));
     await bash(DOWNLOADS[0], {}, path.join(root, 'other'));
     expect(asked).toHaveLength(2);
   });

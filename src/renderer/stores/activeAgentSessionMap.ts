@@ -4,7 +4,7 @@
 // 新 key 存 sessionId → agentId map。
 // ============================================================================
 
-import { readPersistedExpertThread } from '@shared/contract/expertThread';
+import { readPersistedExpertIdentity } from '@shared/contract/expertThread';
 
 const LEGACY_ACTIVE_AGENT_STORAGE_KEY = 'app:activeAgentId';
 const ACTIVE_AGENT_SESSION_MAP_KEY = 'app:activeAgentIdBySession';
@@ -31,7 +31,7 @@ export function readActiveAgentSessionMap(
     if (typeof localStorage === 'undefined') return {};
     const raw = localStorage.getItem(ACTIVE_AGENT_SESSION_MAP_KEY);
     const map = parseActiveAgentSessionMap(raw);
-    const persisted = readPersistedExpertThread(metadata);
+    const persisted = readPersistedExpertIdentity(metadata);
     if (sessionId && persisted) {
       map[sessionId] = persisted.roleId;
       writeActiveAgentSessionMap(map);
