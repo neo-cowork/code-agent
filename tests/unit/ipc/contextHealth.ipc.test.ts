@@ -616,12 +616,15 @@ describe('resolveContextHealthForSession', () => {
   // N-FIX-GOAL-RECEIPT-NOT-PERSISTED：目标卡是只供展示的落库行。手动压缩交给摘要模型的消息、
   // 压缩后写回活跃 orchestrator 的消息都不带卡片；保留窗口里的卡片留在库里的原位，界面重载
   // 照常看得到；整轮被压掉的目标，卡片随那一轮一起走。
-  // 行的先后有两种：冷库按时间戳读（开始卡在开启话上方），会话还驻留在缓存里时按写入先后给
-  // （开启话先落库、开始卡紧随其后）。卡片按 id 认领它所属的那一轮，两种先后回到同一批位置。
+  // 冷库按时间戳、行号读，缓存按写入顺序读。开始卡都在同戳开启话之后；切进一轮时，如果
+  // 只留了回答，开始卡跟着被压掉的开启话走，回执跟着留下的回答走。
+  const coldOrder = (rows: Message[]) => [...rows].sort((left, right) => left.timestamp - right.timestamp);
+  const arrivalOrder = (rows: Message[]) => rows;
   it.each([
-    ['冷库按时间戳', (rows: Message[]) => [...rows].sort((left, right) => left.timestamp - right.timestamp)],
-    ['会话缓存按写入先后', (rows: Message[]) => rows],
-  ] as const)('手动压缩：摘要输入与活跃 orchestrator 都拿不到目标卡，保留窗口里的卡片仍在库里的原位（%s）', async (_label, order) => {
+    { label: '冷库按时间戳', order: coldOrder },
+    { label: '会话缓存按写入先后', order: arrivalOrder },
+    { label: '压缩边界在开启话与回复之间', order: coldOrder, anchor: 'm10' },
+  ])('手动压缩：摘要与活跃 orchestrator 拿不到目标卡，留下的卡仍在库里原位（$label）', async ({ order, anchor }) => {
     const sessionId = 'session-compact-goal-cards';
     const base: Message[] = Array.from({ length: 16 }, (_, index) => ({
       id: `m${index + 1}`,
@@ -629,7 +632,7 @@ describe('resolveContextHealthForSession', () => {
       content: `历史消息 ${index + 1}\n${'这是一段需要被压缩的长上下文。'.repeat(260)}`,
       timestamp: (index + 1) * 10,
     }));
-    // 卡片由生产写入器产出：开始卡在开启话上方，回执在那一轮的回答之后。
+    // 卡片由生产写入器产出：开始卡与开启话同戳，回执在那一轮的回答之后。
     const placed: Message[] = [];
     for (const [openingNumber, outcome] of [[1, 'met'], [9, 'met'], [11, 'aborted']] as const) {
       const [start, receipt] = await goalCardRows(`m${openingNumber}`, outcome);
@@ -676,8 +679,9 @@ describe('resolveContextHealthForSession', () => {
       getSystemPromptForSession: () => '',
     });
 
-    const handler = compactMocks.handlers.get('context:compact-current');
-    const result = await handler!({}, sessionId) as CompactResult;
+    const result = (anchor
+      ? await compactMocks.handlers.get('context:compact-from')!({}, anchor)
+      : await compactMocks.handlers.get('context:compact-current')!({}, sessionId)) as CompactResult;
 
     expect(result.success).toBe(true);
     // 摘要模型的输入：没有卡片行，也没有卡片里的原因码。
@@ -696,9 +700,12 @@ describe('resolveContextHealthForSession', () => {
       .filter((message) => message.compaction?.type !== 'compaction')
       .map((message) => message.id);
     expect(storedIds).toEqual([
-      'm7', 'm8', 'goal-receipt:run-old-7',
-      // Same timestamp: keep these start rows after their user anchor so rewind hides them.
-      'm9', 'goal-start:m9', 'm10', 'goal-end:m9',
+      ...(anchor ? [] : [
+        'm7', 'm8', 'goal-receipt:run-old-7',
+        // Same timestamp: keep these start rows after their user anchor so rewind hides them.
+        'm9', 'goal-start:m9',
+      ]),
+      'm10', 'goal-end:m9',
       'm11', 'goal-start:m11', 'm12', 'goal-end:m11',
       'm13', 'm14', 'm15', 'm16',
     ]);
