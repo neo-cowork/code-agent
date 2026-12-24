@@ -6,6 +6,7 @@
 // with only platform network I/O stubbed.
 // ============================================================================
 
+import { homedir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import type * as lark from '@larksuiteoapi/node-sdk';
@@ -398,7 +399,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
         type: 'file_write',
         permissionLevel: 'medium',
         requestedAt: Date.now(),
-        argsPreview: `${process.env.HOME ?? '/home/antigravity'}/share/weekly-digest.md`,
+        argsPreview: `${homedir()}/share/weekly-digest.md`,
         ...payloadOverrides,
       },
       submittedAt: Date.now(),
@@ -484,7 +485,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
       });
       insertPendingApproval('apv-role-1', 'sess-first-wake', {
         tool: 'Write',
-        argsPreview: `${process.env.HOME ?? '/home/antigravity'}/share/digest.md`,
+        argsPreview: `${homedir()}/share/digest.md`,
         riskClass: 'external',
       });
 
@@ -503,7 +504,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
       expect(text).toContain('专家：book-club-digest');
       expect(text).toContain('写入文件');
       expect(text).toContain('~/share/digest.md');
-      expect(text).not.toContain(process.env.HOME ?? '/home/antigravity');
+      expect(text).not.toContain(homedir());
       expect(text).not.toMatch(/\bWrite\b/);
       expect(text).toContain('离开本机');
       expect(extractButtons(sent.content)).toHaveLength(2);
