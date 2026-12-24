@@ -124,6 +124,19 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     expect(ctx.goalEvidenceState.bounces).toBe(1);
   });
 
+  it.each([
+    // What a command prints, whatever the command, and something to be stored.
+    '在当前对话回复 ls 的输出', '告诉我 pwd 的结果', '在对话里告诉我 date 命令的输出', '告诉我 whoami 返回什么',
+    'Tell me what uname -a prints', '写一份报告存起来，直接回复我路径',
+    '告诉我 `ls` 的输出', 'Tell me the result of pwd', '在当前对话里写一段总结并存档', 'Write a report, store it, and reply here with the path',
+  ])('bounces an invented result that nothing was run or saved for: %s', (request) => {
+    const goalMode = softGoal(request);
+    goalMode.recordVisibleReply('已完成。');
+    const ctx = makeCtx({ goalMode });
+    expect(runGoalEvidenceGate(ctx, makeCall()).verdict).toBe('bounce');
+    expect(ctx.goalEvidenceState.bounces).toBe(1);
+  });
+
   it('bounces an endless clause instead of analysing it', () => {
     const goal = `在当前对话里解释${'在对话里用在把从给'.repeat(3000)}`;
     const startedAt = performance.now();

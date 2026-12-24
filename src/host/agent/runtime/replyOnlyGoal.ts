@@ -32,7 +32,7 @@ const NEGATED_SPAN = new RegExp(
   + `(?:(?!而是|但是?|不过|然后|并|\\b(?:but|instead|then|rather|and)\\b|\\.(?:\\s|$))[^，,。；;！!？?\\n])*`,
   'giu',
 );
-const CLAUSE_BREAK = /[，,。；;！!：:\n]+|(?<=[?？])|(?<=[\p{L}\p{N}]{2}|□)\.(?=\s|$)|然后|接着|随后|(?<!合)并且?|同时|而是|但是?|(?:完成?|好)?(?:之后|以后|后)(?=\s*(?:再|直接|在|把|将|告诉|回复|请|用))|\b(?:and|then|but|instead)\b/iu;
+const CLAUSE_BREAK = /(?:[，,。；;！!：\n]|:(?!\d))+|(?<=[?？])|(?<=[\p{L}\p{N}]{2}|□)\.(?=\s|$)|然后|接着|随后|(?<!合)并且?|同时|而是|但是?|(?:完成?|好)?(?:之后|以后|后)(?=\s*(?:再|直接|在|把|将|告诉|回复|请|用))|\b(?:and|then|but|instead)\b/iu;
 // What follows is the subject being explained, not something to carry out.
 const HOW = /如何|怎么|怎样|为什么|为何|\bhow\b(?! (?:many|much)\b)|\bwhy\b|\bways? to\b/iu;
 const TALK_ZH = '回复|答复|回答|作答|告诉|解释|讲解|讲讲|讲(?=一|个)|说(?=说|出|一|清)|说明(?!书|文档|页|文件)|介绍(?!页|文档|稿|信|视频|图)|描述|列出|列举|总结|概括|翻译|推荐|比较|对比|复述|重复|引用|评价|解读|计算|判断|(?:想|起|取)(?=个(?!办法)|出|名|' + NUMBER + ')';
@@ -52,8 +52,8 @@ const PREPOSITION = '(?:(?:在|用|使用|通过|从|到|把|将|对|给|为|按
 const requestStart = (zh: string, en: string) =>
   new RegExp(`^${LEAD_ZH}${PREPOSITION}${LEAD_ZH}(?:${zh})|^${LEAD_EN}(?:${en})\\b`, 'iu');
 const ACT = requestStart(
-  '保存|另存|存(?=为|到|成|入|进|在|下|好|一|个)|导出|导入|下载|上传|运行(?!时|原理|机制)|执行(?!官|摘要|力|者)|跑(?!步|车|鞋|道|题|偏|腿)|启动|重启|停止|关闭|打开|进入|登录|安装|卸载|编译|构建(?!工具|者)|打包|部署|测试(?!报告|用例|题)|修复|修(?=一下|好|掉)|重构|删除|删掉|移除|移动|移到|清理|清空|重命名|替换|添加|新增|加(?=一|个|上|入)|提交|推送|发布|发送|发(?=到|往|一|邮件|消息|条|给(?!我))|点击|截图|复制|开发|搭建|实现|配置|设置|安排|预约|预订|备份|同步|归档|合并|读取|打印|填写|迁移|升级|扫描|抓取',
-  'save|export|import|download|upload|run|re-?run|execute|launch|(?:re)?start (?:the|my|a|up)|install|compile|deploy|test|fix|debug|edit|update|modify|refactor|delete|remove|rename|move|copy|replace|commit|push|publish|send|email|open|click|log ?in|configure|set up|implement|develop|clean|back up|merge|read|print|fetch|schedule|book',
+  '保存|另存|存(?=为|到|成|入|进|在|下|好|一|个|起|[档盘]\\s*$)|导出|导入|下载|上传|运行(?!时|原理|机制)|执行(?!官|摘要|力|者)|跑(?!步|车|鞋|道|题|偏|腿)|启动|重启|停止|关闭|打开|进入|登录|安装|卸载|编译|构建(?!工具|者)|打包|部署|测试(?!报告|用例|题)|修复|修(?=一下|好|掉)|重构|删除|删掉|移除|移动|移到|清理|清空|重命名|替换|添加|新增|加(?=一|个|上|入)|提交|推送|发布|发送|发(?=到|往|一|邮件|消息|条|给(?!我))|点击|截图|复制|开发|搭建|实现|配置|设置|安排|预约|预订|备份|同步|归档|合并|读取|打印|填写|迁移|升级|扫描|抓取',
+  'save|store(?= (?:it|them|this|that|the|a|an|my)\\b)|archive|keep (?:a|one) copy|export|import|download|upload|run|re-?run|execute|launch|(?:re)?start (?:the|my|a|up)|install|compile|deploy|test|fix|debug|edit|update|modify|refactor|delete|remove|rename|move|copy|replace|commit|push|publish|send|email|open|click|log ?in|configure|set up|implement|develop|clean|back up|merge|read|print|fetch|schedule|book',
 );
 const WRITE = requestStart(
   '写(?!作|法|手|过|字|真)|拟(?=个|份|' + NUMBER + ')|撰写|起草|改写|润色|编(?=一|个|写)|生成(?!式)|输出|做(?=个|份|张|出|' + NUMBER + ')',
@@ -74,6 +74,7 @@ const ELSEWHERE = [
   new RegExp(`(?:写|做|制|整理|生成|转换?|放|存|汇总|归纳|总结|记录?)(?:作|成|为|到|进|入|在)[^，]{0,12}?${ARTIFACT}`, 'iu'),
   /(?:用|使用|在|打开|通过|进入)[^，]{0,6}(?:终端|命令行|控制台|shell|bash)/iu,
   /\b(?:use|using|in|via|from|open) (?:the |a |your |my )?(?:terminal|shell|command line)\b/iu,
+  /(?:当前|现在)的?\s*(?:git\s*)?(?:工作)?(?:目录|文件夹|工作区|分支)[^，]{0,4}是(?:什么|啥|哪)(?!意思)/u,
   // A result can only be reported once the command has run.
   /(?:运行|执行|跑)(?!过)[^，、]{0,40}(?:结果|输出|日志|报错)|的(?:运行|执行)(?:结果|输出)|(?:测试|构建|编译)[^，]{0,4}通过(?!什么)|退出码/u,
   /(?<![\w./-])[a-z][\w-]*(?: [\w.:/-]+){1,4}\s*(?:的(?:输出|结果)|通?过(?:了|没)|报错)/u,
@@ -81,7 +82,7 @@ const ELSEWHERE = [
 ];
 // What a command would print, or what is on this machine, cannot be known without looking.
 const COMMAND = /(?<![\w./-])(?:git|npm|npx|pnpm|yarn|node|python3?|pip3?|pytest|cargo|docker|kubectl|brew|curl|tsc|eslint|vitest|jest|make (?=test|build|install)|go (?=run|test|build))\s*[a-z-][\w.:/-]*/u;
-const LOCAL_STATE = /(?:这个|本|咱们?的?)\s*(?:项目|仓库|代码库|工程)|(?:最近|上)(?:一|几|两|三|\d)?次?(?:提交|构建|部署)|\bthis (?:project|repo|repository|codebase)\b|\b(?:the|this|my|our) (?:build|test|server|deploy(?:ment)?) (?:logs?|output|status|report)\b|当前\s*(?:git\s*)?(?:目录|文件夹|仓库|分支|工作区)|(?:磁盘|硬盘|内存|CPU|端口|进程)[^，]{0,6}(?:还剩|剩余|占用|使用率)|覆盖率[^，]{0,4}(?:多少|几)|(?:用例|构建|编译)[^，]{0,6}(?:失败|通过|报错|成功)|(?:桌面|仓库|项目|目录|文件夹|代码库|这台(?:电脑|机器|\s*Mac))[^，]{0,8}(?:有(?:多少|几|哪些|没有)|多大|大小)|\bgit\s*(?:状态|分支)|\bcurrent (?:git )?(?:branch|directory|folder|repo|repository)\b|\bhow (?:many|much|big|large)\b[^,]*\b(?:this|the|my|current) (?:repo|repository|folder|directory|project|desktop|disk)\b/iu;
+const LOCAL_STATE = /(?:这个|本|咱们?的?)\s*(?:项目|仓库|代码库|工程)|(?:最近|上)(?:一|几|两|三|\d)?次?(?:提交|构建|部署)|\bthis (?:project|repo|repository|codebase)\b|\b(?:the|this|my|our) (?:build|test|server|deploy(?:ment)?) (?:logs?|output|status|report)\b|当前\s*(?:git\s*)?(?:目录|文件夹|仓库|分支|工作区)|(?:磁盘|硬盘|内存|CPU|端口|进程)[^，]{0,6}(?:还剩|剩余|占用|使用率)|覆盖率[^，]{0,4}(?:多少|几)|(?:用例|构建|编译)[^，]{0,6}(?:失败|通过|报错|成功)|(?:桌面|仓库|项目|目录|文件夹|代码库|这台(?:电脑|机器|\s*Mac))[^，]{0,8}(?:有(?:多少|几|哪些|没有)|多大|大小)|(?:这台|本)(?:电脑|机器|机|\s*Mac)[^，]{0,6}(?:主机名|用户名|版本|IP|型号)|\bgit\s*(?:状态|分支)|\bcurrent (?:git )?(?:branch|directory|folder|repo|repository)\b|\bhow (?:many|much|big|large)\b[^,]*\b(?:this|the|my|current) (?:repo|repository|folder|directory|project|desktop|disk)\b/iu;
 // ... unless the goal asks what the command is or how it is used.
 const ABOUT_COMMAND = /是什么(?!情况|状态|结果|样)|做什么|干什么|干嘛|意思|用法|用途|作用|区别|含义|原理|参数|选项|命令$|示例|例子|写法|建议|解释|讲解|介绍|比较|对比|翻译|\b(?:means?|does|do|when|why|difference|explain|describe|compare|translate|options?|flags?|examples?|used)\b/iu;
 
@@ -118,9 +119,75 @@ function actionOf(clause: string): { action: string; body: string; isBa: boolean
   return { action: before(body, isBa ? TALK_AFTER_BA : TOPIC_START), body, isBa };
 }
 
+// ---- What a command prints -------------------------------------------------
+// Told by the shape of the request, so any program counts: a bare lower-case Latin word, with or
+// without arguments or the word 命令, followed by “的输出”, “返回什么” or “prints”.
+const ARGUMENT = '(?:□|[\\w.:/~$%*@=+|-]+)';
+const PROGRAM_ZH = `(?<![\\w./-])[a-z][\\w-]+(?:\\s+${ARGUMENT}){0,6}\\s*(?:[这那该]?[个条]?\\s*(?:命令|指令)\\s*)?`;
+const PRINTS_ZH = new RegExp(
+  `${PROGRAM_ZH}(?:(?:现在|目前|当前)?的\\s*(?:(?:运行|执行|实际|完整|全部|最新|当前)的?)*(?:输出|结果|返回|打印)`
+  + '|(?:现在|目前|当前|实际|到底|究竟|会|能|都|给)*(?:输出|返回|打印|显示|列出)(?:了|的|出)*\\s*(?:什么|啥|哪|多少|几|内容|结果))'
+  + '(?!\\s*(?:格式|范围|类型|结构|形式|单位|码))',
+  'u',
+);
+const USES_ZH = new RegExp(`(?:用|使用|通过)\\s*${PROGRAM_ZH}(?:来|去)?(?:看|查|检查|统计|确认|列出|获取|数)`, 'u');
+// English command names look like any other word, so function words and abstract nouns are left out.
+const PROGRAM_EN = '(?!(?:the|an?|this|that|these|those|it|its|he|she|they|we|you|my|your|our|his|her|their|each|every|any|all|some|no|one)\\b'
+  + '|[a-z]{2,}(?:tion|sion|ment|ness|ity|ing|ism|sis|ed)\\b)[a-z][\\w-]+';
+const FLAGS_EN = '(?: (?=[^ ]*[\\d./~=+-])[\\w.:/~=+-]+)*';
+const ENDS_EN = '(?=\\s*(?:$|[?.!)]|(?:here|now|right now|today|currently|for me|on (?:this|my|the)|in (?:this|my|the|our|your|chat))\\b))';
+const ASKS_EN = '\\b[Ww]hat (?:(?:does|do|did|will|would) )?';
+const PRINTS_EN = new RegExp([
+  `${ASKS_EN}${PROGRAM_EN}(?: [\\w.:/~=+-]+){0,4}? (?:prints?|outputs?|printed)\\b(?! (?:when|if)\\b)`,
+  `${ASKS_EN}${PROGRAM_EN}${FLAGS_EN} (?:returns?|shows?|displays?|lists?|reports?|returned)${ENDS_EN}`,
+  `\\bresults? (?:of|from) ${PROGRAM_EN}${FLAGS_EN}${ENDS_EN}`,
+  `\\bthe ${PROGRAM_EN}${FLAGS_EN} output${ENDS_EN}`,
+  '\\bcommand(?:[\'’]s)? (?:prints?|outputs?|returns?|shows?|displays?|lists?|reports?|results?)\\b',
+  '\\boutput from\\b',
+  `\\b[Uu]s(?:e|ing) ${PROGRAM_EN}${FLAGS_EN} to (?:see|check|count|inspect|look)\\b`,
+].join('|'), 'u');
+// ... unless the goal wants it explained, compared or converted, or asks about a language's own functions.
+const EXPLAINS_OUTPUT = /解释|讲解|讲讲|介绍|比较|对比|评价|区别|差别|意思|含义|代表|为什么|怎么[看读]|一般|通常|默认|换算|换成|转成|折合|等于|公式|(?:什么|哪些?)参数|\b(?:explain|describe|compare|means?|difference|why|(?:which|what) (?:flags?|options?)|usually|typically|normally|by default|in general)\b/iu;
+const IN_LANGUAGE = /[A-Za-z][\w+#.]*\s*(?:语言)?(?:里面?|中)[^，]*(?:返回|结果)|\b[Ii]n (?![A-Z][a-z]+(?:ese|ish|nch|[aei]an|man)\b)[A-Z]\w+/u;
+// `ls` and “git status” in quotes are still commands.
+const QUOTED_COMMAND = new RegExp(`\\s*[\`"'「『“‘]([a-z][\\w-]+(?:\\s+${ARGUMENT})*)[\`"'」』”’]\\s*`, 'gu');
+
+function asksWhatACommandPrints(text: string): boolean {
+  const unquoted = text.replace(QUOTED_COMMAND, ' $1 ').replace(/\b(In [A-Z]\w+),/gu, '$1');
+  return requestClauses(unquoted).some((clause) => {
+    if (EXPLAINS_OUTPUT.test(clause) || IN_LANGUAGE.test(clause)) return false;
+    const request = before(clause, HOW);
+    return PRINTS_ZH.test(request) || USES_ZH.test(request) || PRINTS_EN.test(request);
+  });
+}
+
+// ---- Something to be stored ------------------------------------------------
+const WRITES_ZH = '(?:写|撰|拟|编|做|画|记|整理|生成|总结|概括|归纳|汇总|列)';
+const STORES = [
+  // “存起来的好处” describes, “写一份报告存起来” asks.
+  new RegExp(`(?<![生幸库内])存(?:起来|下来|好|着|一份|一下|成|为|进)(?!有|是|会|能|吗|[^，]*的[^，]{0,6}(?:话|诗|故事|说明|${ADVICE}))`, 'u'),
+  new RegExp(`${WRITES_ZH}[^，]*(?:保存|留存|储存|存储|存档|存盘|归档|备份|留档|落盘)\\s*$`, 'u'),
+  /\b(?:write|draft|make|create|prepare|put)\b[^,]*\b(?:to (?:be )?(?:saved?|stored?|archived?)(?: (?:away|for later))?\s*$|(?:to|on) disk\b)/iu,
+  // Only something stored has a path to report.
+  /(?:回复|答复|告诉|发给?|给)我?\s*(?:(?:文件|报告|文档|保存|存放|存储)的?)*\s*(?:路径|文件名|下载链接|下载地址|(?:保存|存放)(?:位置|地址)|存在?哪里?了?)\s*$|[把将]\s*(?:(?:文件|报告|文档|保存|存放)的?)*(?:路径|文件名|下载链接|下载地址|(?:保存|存放)位置)/u,
+  /\b(?:with|me) (?:only |just )?(?:the|its) (?:(?:file|full|absolute|saved) ?)*(?:path|file ?name|download link)\b(?! (?:to|for|through|of (?!the (?:file|report|document)))\b)|\bwhere (?:you|it is|it['’]s|you['’]ve) (?:saved|stored|put|kept)\b/iu,
+];
+const HOW_MODIFIER = /(?:如何|怎么|怎样|为什么|为何)[^，]*?的/gu;
+const ABOUT_STORING = /解释|讲解|介绍|区别|意思|含义|是否|要不要|该不该|\b(?:explain|describe|means?|difference)\b/iu;
+
+function asksToStore(clause: string): boolean {
+  const { action } = actionOf(clause);
+  // “写一份如何学英语的报告存起来” stores the report; “告诉我怎么把照片存起来” only asks how.
+  const writes = WRITE.test(action) || SHAPE.test(action);
+  if (!writes && ABOUT_STORING.test(clause)) return false;
+  const request = before(writes ? clause.replace(HOW_MODIFIER, '') : clause, HOW);
+  return STORES.some((pattern) => pattern.test(request));
+}
+
 const isWriting = (action: string) => WRITE.test(action) || (GIVEN_TEXT.test(action) && SHAPE.test(action));
 
 function asksForWork(clause: string, wantsReply: boolean): boolean {
+  if (asksToStore(clause)) return true;
   const request = before(clause, HOW);
   if (ELSEWHERE.some((pattern) => pattern.test(request))) return true;
   if (COMMAND.test(request) && !ABOUT_COMMAND.test(clause)) return true;
@@ -164,6 +231,7 @@ export function isReplyOnlyGoal(goal: string, reviewCondition: string): boolean 
   const conditions = requestClauses(reviewCondition).filter((clause) => !/^\s*(?:只|仅|only\b)/iu.test(clause));
   if ([...clauses, ...conditions].some((clause) => clause.length > LONGEST_CLAUSE)) return false;
   if (namesFile(goal) || namesFile(reviewCondition)) return false;
+  if (asksWhatACommandPrints(goal) || asksWhatACommandPrints(reviewCondition)) return false;
   const wantsReply = clauses.some((clause) => IN_CHAT.test(clause) || DIRECT_REPLY.test(clause));
   // “Do X and tell me” must not pass on “tell me”, so the opening request has to be one a reply answers.
   const opening = clauses.find((clause) => !BACKGROUND.test(clause) || asksForReply(clause, wantsReply)) ?? '';

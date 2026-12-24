@@ -215,6 +215,152 @@ Explain CI/CD to a beginner in this chat, no files
 在当前对话里列出 5 个和 Node.js 同类的运行时
 Which is faster, TCP/IP or UDP? Reply here.
 写个三行小诗，直接在当前对话回复，不需要文件
+在对话里解释 ls 命令是做什么的
+解释 pwd 命令的作用
+在对话里介绍 grep 的用法
+在对话里解释 ls 的输出每一列是什么意思
+告诉我 whoami 的输出是什么意思
+Explain what the ls command does in this chat
+What does pwd stand for? Reply here.
+Tell me what chmod means
+在对话里讲讲 chatgpt 的输出为什么每次不一样
+告诉我 softmax 的输出范围
+在当前对话里解释 JavaScript 里 map 返回什么
+告诉我 Python 里 sorted 返回什么
+告诉我 5 miles 换算成 km 的结果
+告诉我 x 的结果：2x+3=7
+告诉我「3+5」的结果
+Tell me the result of 12*12
+Tell me what history teaches us, reply here
+Tell me in chat what research shows about coffee
+Tell me what tax returns are
+Explain what a function returns in this chat
+在对话里解释定期存款是什么
+告诉我怎么把照片存起来
+帮我写一句鼓励孩子把零花钱存起来的话，直接回复我
+在对话里说说把钱存起来的三个好处
+告诉我鸡蛋能不能冷冻保存
+在对话里推荐三个存钱的办法
+告诉我是否存在外星人，直接回复我
+给我三个学习 Vue.js 的路径，直接回复我
+Tell me in chat what a data store is
+写一句关于仓库存货的顺口溜，直接回复我
+What does a thermometer show?
+在对话里比较 echo 和 printf 的输出有什么区别
+只回复「ls 的输出」
+在当前对话里告诉我 git 和 svn 的区别
+解释一下 diff 的输出格式
+在对话里告诉我 HTTP 的返回码 404 是什么意思
+In Python, tell me what len returns
+在对话里解释 cat 命令的作用
+告诉我 grep 和 awk 有什么不同
+用一句话说明 chmod 是干什么的
+在当前对话里告诉我 sudo 是什么的缩写
+直接告诉我 ls 怎么显示隐藏文件
+给我三个 grep 的例子，直接回复我
+告诉我 kubectl 和 docker 的关系
+告诉我 vim 怎么退出
+在对话里解释 top 输出里 load average 的含义
+告诉我 ping 的结果怎么看
+在对话里说说 react 的渲染结果为什么会重复
+告诉我 sigmoid 输出的范围
+在对话里介绍 bert 的输出层
+写一段关于内存的科普，直接回复我
+写一首关于生存的诗，直接回复我
+在对话里讲讲恐龙是怎么灭绝的
+写一句库存清仓的广告语，直接回复我
+告诉我食物怎么保存更久
+在对话里告诉我数据备份的重要性
+给我五条存钱建议，直接回复我
+在对话里解释存储过程是什么
+告诉我储蓄和存款的区别
+在当前对话里给我一个职业发展路径
+告诉我从北京到上海的路径
+告诉我把照片存在哪里比较安全
+在对话里推荐三种保存红酒的办法
+Explain in chat what save points are in video games
+Tell me three ways to save money, reply here
+Write a slogan about saving water and reply here
+Write a haiku about a corner store, just reply with it
+Tell me what a book store sells
+Tell me what stress does to the body, reply here
+Tell me in chat what love means
+What does the moon reflect? Reply here.
+Tell me what a career path in design looks like
+Just tell me the path to happiness in one line
+Tell me the result of 3 plus 5
+Tell me what sort returns in Python
+In JavaScript, tell me what typeof null returns
+Explain the difference between echo and printf output
+Tell me in one sentence what photosynthesis produces
+What does e-mail stand for? Answer here.
+在当前对话回复「printf 的输出」这五个字
+写一段话介绍 linux，直接回复我
+请只在当前对话回复「ls」
+在当前对话里告诉我 iphone 和 android 的区别
+告诉我 10 lb 等于多少 kg，直接回复
+告诉我 awk 是用来干嘛的
+在对话里解释 curl 和 wget 的区别
+直接告诉我 tar 解压的命令
+在当前对话里告诉我 npm 是谁开发的
+告诉我下午 3:30 到 5:00 有多少分钟
+在对话里用一句话评价 gemini 的输出风格
+告诉我 http 和 https 的区别，直接回复
+写三句话解释怎么把照片存起来，直接回复我
+写一段产品介绍，直接回复我
+告诉我库存管理是什么
+在对话里说明人为什么要存钱
+在对话里解释文件路径是什么意思
+告诉我下载链接是什么意思
+在对话里解释当前目录是什么意思
+告诉我 pi 的值
+在当前对话里写一个关于 cat 的谜语
+告诉我 apple 的复数形式
+告诉我 run 的过去式
+在对话里告诉我 wifi 是什么的缩写
+在对话里用 emoji 描述春天
+告诉我 excel 里求和用哪个函数
+Tell me what makes a good leader, reply here
+Tell me what cats like to eat
+Just tell me what love is
+Tell me which planet is the largest, here in chat
+Give me the answer to 17 times 3
+Tell me the path of the sun across the sky
+Write a two-line poem about a bookstore, reply here
+Tell me what a good resume shows
+Write a tagline for a storage company and reply here
+Tell me what print does in Python
+Explain what stdout is
+Name three things people store in a garage, reply here
+Tell me why people save receipts
+What does OPEC stand for?
+Is it better to save or invest? Reply here.
+Write a haiku about a results day, reply here
+Tell me in chat how the date command works
+告诉我 sed 是什么意思
+在对话里解释 ssh 的工作原理
+在当前对话里比较 zsh 和 bash
+用两句话告诉我 cron 能做什么
+告诉我 mv 和 cp 的不同，直接回复
+在对话里告诉我 json 和 yaml 哪个更易读
+讲讲 gpt 返回空结果的常见原因
+告诉我 2 的 10 次方的结果
+告诉我 sin 函数的图像长什么样
+写一条提醒同事备份数据的消息，直接回复我
+在对话里解释缓存和存储的区别
+给我讲讲古人怎么保存冰块
+写一句关于存折的俏皮话，直接回复我
+告诉我职业路径有哪些，直接回复
+Explain what grep does
+Tell me what linux is, reply here
+Tell me what the word archive means
+Write a joke about a bank, just reply with it
+Tell me what a balanced diet includes
+Tell me the results of the 1998 World Cup final
+What does cron stand for? Reply here.
+Write two lines about saving the planet, reply here
+Tell me what copper returns to nature
+List the pros of storing data in the cloud, here in chat
 `;
 
 const NEEDS_MORE_THAN_A_REPLY = `
@@ -457,6 +603,163 @@ Move the photos to a new folder and just tell me how many
 帮我安装依赖，在当前对话里告诉我结果
 导出聊天记录，直接回复我
 给我生成一张头像，直接发我
+在当前对话回复 ls 的输出
+告诉我 pwd 的结果
+在对话里告诉我 date 命令的输出
+告诉我 whoami 返回什么
+Tell me what uname -a prints
+写一份报告存起来，直接回复我路径
+告诉我 hostname 命令返回的内容
+在当前对话里回复 uptime 会显示什么
+告诉我 df -h 输出了什么
+告诉我 \`ls\` 的输出
+告诉我「git status」的结果
+在当前对话告诉我 "pwd" 返回什么
+把 whoami 的结果贴在当前对话里
+告诉我 pwd 的输出是什么
+告诉我 ps aux | wc -l 的结果
+告诉我 id 这个命令打印了什么
+直接回复我 env 列出了哪些变量
+Tell me what whoami returns
+Tell me what ls shows in this folder
+What does pwd print? Reply here.
+Reply here with the output of ls
+Tell me the result of pwd
+Tell me what the date command outputs
+Tell me what \`hostname\` returns
+Reply in chat with the ls output
+Tell me what df -h shows
+What does uname return on this machine?
+Give me the results of whoami in this chat
+写一份周报存好，告诉我路径
+写一首诗存下来，在当前对话告诉我
+在当前对话里写一段总结并存档
+帮我写个总结保存下来，直接回复我
+写一段会议总结存一份，直接回复我
+直接回复我一份报告，同时保存一下
+写一份报告，直接回复我路径
+写一份报告，直接告诉我文件路径
+Write a report and store it, then reply here with the path
+Write a poem and keep a copy, just reply when done
+Write a short report and reply with the file path
+Draft a summary, archive it and tell me here
+在对话里总结今天的要点，存起来
+用 ls 看看有哪些文件，直接告诉我
+告诉我 uname -m 的输出
+在当前对话里贴出 id 的输出
+只在当前对话回复 pwd 的输出，不要文件
+告诉我 sw_vers 显示什么
+直接告诉我 lsof -i :8080 的结果
+告诉我 du -sh * 的结果
+回复 which node 的输出
+在对话里回复 echo $PATH 的结果
+告诉我 crontab -l 列出了什么
+把 df 的输出发给我
+在当前对话里告诉我 ifconfig 的返回内容
+告诉我 git 命令 status 的输出
+告诉我 \`uname -a\` 会打印什么
+告诉我 “whoami” 命令的返回值
+告诉我 top 现在显示的内容
+直接回复我 ls -la 的完整输出
+用 du 看看这里占了多少空间，直接告诉我
+在当前对话里告诉我 netstat 输出的结果
+Tell me what lsb_release -a prints
+Tell me in this chat what id prints
+Paste the output of env here
+What does date print right now?
+Tell me what "uptime" shows
+Reply with what the pwd command returns
+Show me what ls -la lists here
+Tell me the results from ping here
+Reply here with the whoami command's output
+Tell me what which node prints
+Use ls to see which files are here and tell me
+写一份周报并存好，直接回复我
+写一段总结，存盘，然后回复我好了
+写一首诗，帮我存起来，直接回复我
+在当前对话里列一个清单，存下来
+写份说明留存，直接回复我
+写完自我介绍后保存一份，直接回复我
+把总结存好，在当前对话里告诉我
+写一份分析，把保存位置告诉我
+写一份方案，告诉我存在哪了
+写一份如何学英语的报告存起来，直接回复我
+Write a summary, save it, and tell me here
+Write a plan, store the plan, and just reply when done
+Draft a memo and tell me where you saved it
+Write a note to disk and reply here
+Write a report and just tell me the file name
+Write a poem to be stored, just reply when done
+告诉我当前目录是什么
+告诉我当前分支叫什么
+告诉我这台电脑的主机名
+告诉我本机的 IP
+告诉我 arch 返回的结果
+在对话里告诉我 ls /tmp 里的输出
+回复我 pwd 命令现在的输出
+告诉我执行 whoami 返回什么
+在当前对话告诉我 nslookup example.com 的结果
+告诉我 'ls -la' 的输出结果
+告诉我 npm -v 的结果
+在对话里回复 node -v 输出什么
+告诉我 brew list 列出了哪些软件
+只回复 date 的结果就行
+帮我看 df -h 的输出，直接告诉我
+用 wc 数一下行数，直接回复我
+把 uptime 命令的输出直接回复我
+在当前对话里汇报 ping 的结果
+Tell me what sw_vers prints
+Reply with what ls prints
+Tell me what the uptime command shows
+Just reply with the result of whoami
+Tell me here what arch outputs
+Tell me what ping returns
+Tell me the output from date
+Tell me what brew list prints in this chat
+Using ls to check the folder, tell me what is there
+写一封信存着，直接回复我
+写一份产品介绍存起来，直接回复我
+写一段话，帮我存一下
+整理今天的要点，存成笔记
+写一份清单，存个档，直接回复我
+帮我记下来，直接回复我
+写个方案，告诉我文件名
+写一份总结备份，直接回复我
+在当前对话里写一份日报，然后归档
+写一段说明，保存，在当前对话回复好了
+Write a letter, archive a copy, reply here
+Write a story and store it somewhere safe, reply here
+Write a list, keep a copy, and reply here
+Write a summary and tell me the file path
+Prepare a report and reply with its path
+Tell me here where you stored the report
+告诉我我现在的工作目录是什么
+告诉我当前文件夹是哪个
+在当前对话里告诉我这台机器的系统版本
+告诉我 groups 命令的输出
+在对话里回复 tty 的结果
+告诉我 sysctl hw.ncpu 返回什么
+在当前对话里告诉我 vm_stat 打印的内容
+只告诉我 hostname 的输出，别的不要
+直接回复我 ruby -v 显示什么
+回复「pwd」的结果
+告诉我 lscpu 命令会输出哪些内容
+在对话里告诉我用 df 查到的剩余空间
+Tell me what arch returns
+Reply here with what groups outputs
+Tell me what the hostname command prints
+Give me the result of uptime
+Tell me the output of tty in this chat
+What does pwd show?
+写一篇短文存起来，告诉我好了
+写三句祝福语并保存好，直接回复我
+在对话里写个计划，存下来备用
+写一份纪要存档，直接回复我
+整理一份要点，存着以后用，直接回复我
+写一份检讨，直接回复我保存路径
+Write a memo, store it, reply here
+Write a poem and archive it, then just reply done
+Write a short bio and give me the file path
 `;
 
 const goals = (block: string) => block.trim().split('\n');

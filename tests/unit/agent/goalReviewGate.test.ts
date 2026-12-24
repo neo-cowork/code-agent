@@ -177,6 +177,10 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     ['Write a haiku about autumn. Just reply with it, no files needed.', 'Leaves drift down'],
     ['在对话里解释 git log 是做什么的', '查看提交历史。'],
     ['告诉我怎么保存 Word 文档', '按保存快捷键。'],
+    ['在对话里解释 ls 命令是做什么的', '列出目录里的文件。'],
+    ['在当前对话里解释输入/输出是什么意思', '程序收到的和给出的数据。'],
+    ['请只在当前对话回复「是/否」', '是/否'],
+    ['请只在当前对话回复「U.S.A.」', 'U.S.A.'],
   ])('reaches gate 2 on the first request whatever the contract language: %s', async (goal, reply) => {
     for (const language of [zh, en]) {
       const h = replyHarness(reply, goal, buildGoalContractReview({ goal }, language));
