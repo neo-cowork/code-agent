@@ -38,6 +38,10 @@ interface InFlightSendSnapshot {
   /** Unhandled older drafts that existed behind the sent draft (not including the sent draft itself). */
   olderBehindSend: ComposerDraftEntry[];
   writeFailed: boolean;
+  /** True once React has rendered the post-clear empty box for this send. */
+  sawEmptyAfterClear: boolean;
+  /** True only when the box received new follow-up input after the optimistic clear. */
+  sawFollowUpEdit: boolean;
 }
 
 interface ComposerDraftNoticeItem {
@@ -288,6 +292,18 @@ export function useComposerDraftPersistence(args: {
     }
     keyRef.current = key;
     const isEmpty = !hasComposerDraftContent(value, attachments);
+    const activeSend = inFlightSendRef.current;
+    if (activeSend?.key === key) {
+      if (isEmpty) {
+        activeSend.sawEmptyAfterClear = true;
+      } else if (
+        activeSend.sawEmptyAfterClear
+        || !activeSend.sentEntry
+        || !matchesEntryBox(activeSend.sentEntry, value, attachments)
+      ) {
+        activeSend.sawFollowUpEdit = true;
+      }
+    }
     if (isEmpty && ignoreNextEmptyRef.current) {
       // Mount and the post-switch clear both start from an empty box. That
       // empty state is not the user deleting the stored draft.
@@ -375,6 +391,8 @@ export function useComposerDraftPersistence(args: {
       sentEntry,
       olderBehindSend,
       writeFailed,
+      sawEmptyAfterClear: false,
+      sawFollowUpEdit: false,
     };
     // While the send is in flight, any follow-up typing in the same chat must keep both the
     // in-flight draft and the older drafts behind it until the send settles.
@@ -395,10 +413,11 @@ export function useComposerDraftPersistence(args: {
     // Cancel any debounced write scheduled while in flight so it cannot overwrite or revive
     // the sent draft once the in-flight flag drops.
     writerRef.current?.cancel();
+    const hasFollowUpBox = Boolean(inFlight?.sawFollowUpEdit)
+      && hasComposerDraftContent(valueRef.current, attachmentsRef.current);
     if (outcome !== 'success') {
       if (sendKey === keyRef.current) {
-        const hasBox = hasComposerDraftContent(valueRef.current, attachmentsRef.current);
-        if (hasBox) {
+        if (hasFollowUpBox) {
           const fallbackOlder = sentEntry ? [sentEntry, ...olderBehindSend] : olderBehindSend;
           olderDraftsRef.current = fallbackOlder;
           unclaimedStoredRef.current = false;
@@ -415,7 +434,9 @@ export function useComposerDraftPersistence(args: {
           const currentEntries = readComposerDraftEntries(keyRef.current);
           if (currentEntries.length > 0) {
             updateStoredEntries(currentEntries);
-            unclaimedStoredRef.current = refill ?? true;
+            if (!hasComposerDraftContent(valueRef.current, attachmentsRef.current)) {
+              unclaimedStoredRef.current = refill ?? true;
+            }
           }
         }
       }
@@ -427,8 +448,7 @@ export function useComposerDraftPersistence(args: {
       ? readComposerDraftEntries(sendKey)
       : removeComposerDraftEntry(sendKey, sentEntry);
     if (sendKey === keyRef.current) {
-      const hasBox = hasComposerDraftContent(valueRef.current, attachmentsRef.current);
-      if (hasBox) {
+      if (hasFollowUpBox) {
         // User already started typing a follow-up draft while the send was in flight: keep
         // the remaining older drafts behind it and persist immediately without waiting for
         // another keystroke.
