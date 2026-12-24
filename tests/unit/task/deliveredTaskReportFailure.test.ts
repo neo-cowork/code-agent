@@ -409,6 +409,99 @@ describe('the failed report leaves one note and no second warning about a delive
     });
   });
 
+  describe('files that share a name but not a folder', () => {
+    const both = 'Total the sales, then save north/totals.xlsx and south/totals.xlsx.';
+    const rootAndNorth = 'Total the sales, then save totals.xlsx and north/totals.xlsx.';
+    const slots = (outputs: string[], inputs: string[] = []): RequestedOutputs => ({ outputs: outputs.map((file) => ({ format: 'xlsx', file })), inputs });
+    const save = async (file: string, old = false) => {
+      await mkdir(dirname(join(workspace, file)), { recursive: true });
+      await writeFile(join(workspace, file), 'totals');
+      if (old) await utimes(join(workspace, file), 1, 1);
+    };
+
+    it.each([
+      ['the task lists the bare name', both, slots(['totals.xlsx']), ['south/totals.xlsx']],
+      ['the task lists the delivered file', both, slots(['north/totals.xlsx']), []],
+      ['the bare name is an input of the task', `Read totals.xlsx. ${both}`, slots(['north/totals.xlsx'], ['totals.xlsx']), []],
+      ['the bare name is an input the request does not name', both, slots(['north/totals.xlsx'], ['totals.xlsx']), []],
+      ['the other belongs in the project folder', rootAndNorth, slots(['totals.xlsx']), ['totals.xlsx']],
+      ['the other belongs in the project folder and the task has no list', rootAndNorth, undefined, ['totals.xlsx']],
+    ] as const)('one of two is delivered, %s: stays failed', async (_name, request, contract, warned) => {
+      const [task] = await askInBackground(request, 1, contract ? [contract] : []);
+      if (contract?.inputs.length) await save('totals.xlsx', true);
+      await deliver(task, join(workspace, 'north', 'totals.xlsx'));
+      await finish(task, 'completed', 'model_error');
+      expect(stored).toEqual(['error']);
+      expect(broadcastStatuses()).toEqual(['error']);
+      expect(visibleReplies()).toEqual(warned.map((file) => `- ${file} · not verified`));
+      expect(failureNotes()).toEqual([task]);
+    });
+
+    it('an old file of that name in the project folder is not taken for the new one', async () => {
+      const [task] = await askInBackground(rootAndNorth, 1, [slots(['totals.xlsx'])]);
+      await save('totals.xlsx', true);
+      await deliver(task, join(workspace, 'north', 'totals.xlsx'));
+      await finish(task, 'completed', 'model_error');
+      expect(stored).toEqual(['error']);
+      expect(visibleReplies()).toEqual(['- totals.xlsx · not verified']);
+    });
+
+    it('an input in the project folder is not taken for a missing file in another folder', async () => {
+      const [task] = await askInBackground(`Total the sales, then save ${SUMMARY_FILE} and north/totals.xlsx.`, 1, [slots([SUMMARY_FILE], ['totals.xlsx'])]);
+      await save('totals.xlsx', true);
+      await deliver(task, join(workspace, SUMMARY_FILE));
+      await finish(task, 'completed', 'model_error');
+      expect(stored).toEqual(['error']);
+    });
+
+    it('one of two is delivered and the report says nothing: the missing one is named', async () => {
+      const [task] = await askInBackground(both, 1, [slots(['totals.xlsx'])]);
+      await deliver(task, join(workspace, 'north', 'totals.xlsx'));
+      await finish(task, 'completed', 'no_output');
+      expect(visibleReplies()).toEqual(['- south/totals.xlsx · not verified']);
+      expect(failureNotes()).toEqual([task]);
+    });
+
+    it.each(['model_error', 'no_output'] as const)('both are delivered under one bare name: completed after a %s report', async (report) => {
+      const [task] = await askInBackground(both, 1, [slots(['totals.xlsx'])]);
+      await deliver(task, join(workspace, 'north', 'totals.xlsx'));
+      await deliver(task, join(workspace, 'south', 'totals.xlsx'));
+      await finish(task, 'completed', report);
+      expect(stored).toEqual(['completed']);
+      expect(broadcastStatuses()).toEqual(['completed']);
+      expect(visibleReplies()).toEqual([]);
+    });
+  });
+
+  describe('the task lists a file in other words than the request', () => {
+    it.each([
+      ['with its folder, and the file has no record of its own', 'save totals.xlsx.', 'reports/totals.xlsx'],
+      ['with other capitals', 'save Totals.xlsx.', 'reports/totals.xlsx'],
+    ] as const)('%s: completed', async (_name, wish, file) => {
+      const [task] = await askInBackground(`Total the sales by region, then ${wish}`, 1, [{ outputs: [{ format: 'xlsx', file }], inputs: [] }]);
+      await mkdir(join(workspace, 'reports'));
+      await writeFile(join(workspace, file), 'totals');
+      await finish(task, 'completed', 'no_output');
+      expect(stored).toEqual(['completed']);
+    });
+
+    it.each([
+      ['by its bare name', 'data/sales.xlsx', () => 'sales.xlsx'],
+      ['by its full path', 'data/sales.xlsx', () => join(workspace, 'data/sales.xlsx')],
+      ['in the folder it was found in', 'sales.xlsx', () => 'data/sales.xlsx'],
+    ] as const)('an input listed %s is not a missing file', async (_name, wish, listed) => {
+      await mkdir(join(workspace, 'data'));
+      await writeFile(join(workspace, 'data/sales.xlsx'), 'sales');
+      await utimes(join(workspace, 'data/sales.xlsx'), 1, 1);
+      const [task] = await askInBackground(`${wish} needs a summary by region: save ${SUMMARY_FILE}.`, 1, [
+        { outputs: [{ format: 'xlsx', file: SUMMARY_FILE }], inputs: [listed()] },
+      ]);
+      await deliver(task, join(workspace, SUMMARY_FILE));
+      await finish(task, 'completed', 'no_output');
+      expect(stored).toEqual(['completed']);
+    });
+  });
+
   it('a task that took no real action keeps the warning', async () => {
     const [task] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE}.`);
     await saveSummary();

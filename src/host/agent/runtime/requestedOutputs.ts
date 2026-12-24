@@ -1,7 +1,7 @@
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import type { Message } from '../../../shared/contract';
 import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artifactBlob';
-import { realpathSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import os from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -16,6 +16,7 @@ import { analyzeRequestedOutputs, extractRawExternalPathTokens } from './request
 import { resolveStructuredDeliverableContract, type RequestedOutputs } from '../../task/requestedOutputSlots';
 import { isCompletedTaskReport } from '../../session/backgroundSettlementHold';
 import { backgroundWakeForSession } from '../../task/backgroundCompletionWakeScope';
+import { expandTilde } from '../../tools/utils/resolveInputPath';
 
 export { analyzeRequestedOutputs };
 
@@ -233,7 +234,10 @@ export interface FindMissingRequestedOutputsOptions {
   requestedOutputs?: RequestedOutputs;
   /** 契约作用域：task（默认，当前 run 自身）或 user_request（前台唤醒续派检查整轮用户原请求）。 */
   contractScope?: 'task' | 'user_request';
-  /** A finished task's own deliverable counts wherever it was saved, if the requested name has no folder in it. */
+  /**
+   * A finished task's own deliverable counts wherever it was saved, if the requested name has no folder in it
+   * and the request does not ask for the saved file under its own path as well.
+   */
   acceptProducedAnywhere?: boolean;
 }
 
@@ -352,8 +356,7 @@ export function findMissingRequestedOutputsOnDisk(
     && typeof options.turnStartedAt === 'number'
     && Number.isFinite(options.turnStartedAt)
     && options.turnStartedAt > 0;
-  const missing: string[] = [];
-  for (const name of names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS)) {
+  const candidatesFor = (name: string) => {
     const candidateFiles: Array<{ filePath: string; normalizedFile: string; realFilePath: string | undefined }> = [];
     const expandedAbsolute = name.startsWith('~/')
       ? resolve(os.homedir(), name.slice(2))
@@ -375,6 +378,17 @@ export function findMissingRequestedOutputsOnDisk(
         });
       }
     }
+    return candidateFiles;
+  };
+  const requested = names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS).map((name) => ({ name, candidateFiles: candidatesFor(name) }));
+  const requestedPaths = new Set(requested.flatMap(({ candidateFiles }) =>
+    candidateFiles.flatMap(({ normalizedFile, realFilePath }) => [normalizedFile, realFilePath])));
+  // Files the request does not name by path: only these can stand in for a bare name.
+  const savedElsewhere = options?.acceptProducedAnywhere
+    ? new Set([...producedResolved].filter((file) => !requestedPaths.has(file)).map((file) => basename(file).toLowerCase()))
+    : undefined;
+  const missing: string[] = [];
+  for (const { name, candidateFiles } of requested) {
     if (candidateFiles.length === 0) {
       missing.push(name);
       continue;
@@ -388,7 +402,7 @@ export function findMissingRequestedOutputsOnDisk(
     ) {
       continue;
     }
-    if (options?.acceptProducedAnywhere && [...producedResolved].some((file) => basename(file) === name.normalize('NFC'))) continue;
+    if (savedElsewhere?.has(name.normalize('NFC').toLowerCase())) continue;
     if (!allowPreexisting && !allowFreshProducerDisk) {
       missing.push(name);
       continue;
@@ -413,6 +427,21 @@ export function findMissingRequestedOutputsOnDisk(
 }
 
 /**
+ * The files of the request that the task lists as its inputs. A name that is not the same path stands for one file
+ * at most, and for a file in a folder only when that file is there to be read.
+ */
+function requestedFilesListedAsInputs(request: string, workingDirectory: string, inputs: readonly string[]): Set<string> {
+  const named = namedDeliverableFiles(request);
+  const locate = (file: string) => resolve(workingDirectory, expandTilde(file)).normalize('NFC');
+  return new Set(inputs.flatMap((input) => {
+    const samePath = named.filter((name) => locate(name) === locate(input));
+    if (samePath.length > 0) return samePath;
+    const alike = named.filter((name) => matchesContractPath(name, input));
+    return alike.length === 1 && (basename(alike[0]) === alike[0] || existsSync(locate(alike[0]))) ? alike : [];
+  }));
+}
+
+/**
  * Whether a finished task leaves files of the user's request undelivered. Its own contract may name only its share,
  * so the rest of the request counts too, unless other tasks are still running and may yet deliver it.
  */
@@ -423,14 +452,16 @@ export function leavesRequestedOutputsMissing(
   input: { turnStartedAt: number; contract?: RequestedOutputs; othersRunning: boolean },
 ): boolean {
   const { turnStartedAt, contract, othersRunning } = input;
-  const missing = (requestedOutputs?: RequestedOutputs) => findMissingRequestedOutputsOnDisk(request, workingDirectory, producedPaths, {
+  const missing = (paths: readonly string[], requestedOutputs?: RequestedOutputs) => findMissingRequestedOutputsOnDisk(request, workingDirectory, paths, {
     turnStartedAt, hasProducingAction: true, requestedOutputs, contractScope: 'user_request', acceptProducedAnywhere: true,
-  }).length > 0;
-  if (missing(contract)) return true;
-  if (!contract || othersRunning) return false;
-  // Everything the contract names is settled above; as a read-only contract it only removes those names from the request.
-  const named = [...contract.inputs, ...contract.outputs.flatMap((slot) => slot.file ?? [])];
-  return missing({ outputs: [], inputs: named, readOnly: true });
+  });
+  if (missing(producedPaths, contract).length > 0) return true;
+  if (!contract || othersRunning || !workingDirectory) return false;
+  // The contract's own files are delivered. One listed with its folder also says where it is. A bare name does not,
+  // so it settles nothing here: the request may ask for that name in several folders.
+  const located = contract.outputs.flatMap(({ file }) => file && basename(file) !== file ? [expandTilde(file)] : []);
+  const inputs = requestedFilesListedAsInputs(request, workingDirectory, contract.inputs);
+  return missing([...producedPaths, ...located]).some((name) => !inputs.has(name));
 }
 
 /**
