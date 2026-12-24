@@ -10,7 +10,7 @@ export interface UnattendedFeishuDmTarget {
   targetHash: string;
 }
 
-export type UnattendedPrivateChatNoSendReason =
+type UnattendedPrivateChatNoSendReason =
   | 'matched_telegram_chat'
   | 'chat_revoked'
   | 'result_channel_not_private_chat'

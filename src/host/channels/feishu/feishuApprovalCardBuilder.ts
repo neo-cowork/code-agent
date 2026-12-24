@@ -34,7 +34,7 @@ export interface FeishuCardButton {
 }
 
 /** Shorten the current user's home directory (and generic /Users/<name> or /home/<name> paths) to ~. */
-export function shortenHomePaths(text: string, homeDir: string = homedir()): string {
+function shortenHomePaths(text: string, homeDir: string = homedir()): string {
   let out = text;
   const trimmedHome = homeDir.replace(/[\\/]+$/, '');
   if (trimmedHome && trimmedHome !== '/') {

@@ -1124,7 +1124,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
         name: 'Payment migration check',
         scheduleType: 'every',
         schedule: { type: 'every', interval: 1, unit: 'minutes' },
-        action: { type: 'agent', prompt: 'Check payment migration' },
+        action: { type: 'agent', agentType: 'general', prompt: 'Check payment migration' },
         runsOn: 'local',
         enabled: true,
         maxRetries: 0,

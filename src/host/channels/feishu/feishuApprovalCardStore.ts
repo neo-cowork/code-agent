@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 
-export type FeishuApprovalCardRouteKind = 'unattended_dm' | 'channel';
-export type FeishuApprovalCardSendState = 'pending' | 'ambiguous' | 'sent' | 'failed' | 'closed';
+type FeishuApprovalCardRouteKind = 'unattended_dm' | 'channel';
+type FeishuApprovalCardSendState = 'pending' | 'ambiguous' | 'sent' | 'failed' | 'closed';
 
 export interface FeishuApprovalCardRow {
   approvalId: string;
@@ -95,7 +95,7 @@ function mapRow(row: RawCardRow): FeishuApprovalCardRow {
   };
 }
 
-export function ensureFeishuApprovalCardTable(db: Database.Database): void {
+function ensureFeishuApprovalCardTable(db: Database.Database): void {
   if (ensuredDbs.has(db)) return;
   db.exec(`
     CREATE TABLE IF NOT EXISTS feishu_approval_cards (
