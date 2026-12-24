@@ -52,8 +52,8 @@ const legacyLines: Record<string, string[]> = {
   "src/host/agent/runtime/contextAssembly/sessionCommandCenterPreannounce.ts": ["const TOOL_OR_SHELL_WORD_PATTERN = /\\b(?:bash|zsh|shell|terminal|osascript|applescript|powershell|curl|sudo)\\b/i;"],
   // Photo archive plugin comments describe connector execution.
   "src/host/plugins/builtin/photoArchive/index.ts": ["// - src/host/connectors/native/photos.ts — Photos.app osascript connector", "// - 'shell' — 调用 photos connector 的 osascript 和 vision-tagger 子进程"],
-  // Existing named-window screenshot tool uses AppleScript window lookup.
-  "src/host/tools/vision/screenshot.ts": ["command = `screencapture -l$(osascript -e 'tell app \"${windowName}\" to id of window 1') \"${outputPath}\"`;"],
+  // Named-window lookup now passes a fixed Quartz query and a separate name argument.
+  "src/host/tools/vision/windowCapture.ts": ["const { stdout } = await run('osascript', ['-l', 'JavaScript', '-e', lookup, '--', name]);"],
   // Comment describing existing coordinate consumers; no execution.
   "src/host/tools/vision/coordinateTransform.ts": ["// 而 osascript / cliclick / CGEvent 执行器吃的是\"逻辑屏幕点\"（pointWidth × pointHeight）。"],
   // Existing desktop platform action executes AppleScript.
@@ -78,7 +78,7 @@ const legacyLines: Record<string, string[]> = {
   // Exempt only while the "pre-read Mail refresh" contract below holds.
   "src/host/connectors/native/mailSync.ts": ["} from './osascript';"],
   // Mail connector execution/failure translation (S4).
-  "src/host/connectors/native/mail.ts": ["runAppleScript,", "} from './osascript';", "function runMailScript(", "const next = mailScriptChain.then(() => (options ? runAppleScript(lines, options) : runAppleScript(lines)));", "return await runMailScript(lines);", "const output = await runMailScript([", "const output = await runMailScript(lines);", "const output = await runMailScript(lines);", "const output = await runMailScript(lines);", "const output = await runMailScript(lines, {", "await runMailScript([", "return { data: await syncMailAccountsBeforeRead(account, runMailScript) };"],
+  "src/host/connectors/native/mail.ts": ["runAppleScript,", "} from './osascript';", "function runMailScript(", "return options ? runAppleScript(lines, { ...options, beforeLaunch: budget?.beforeLaunch }) : runAppleScript(lines);", "return await runMailScript(lines);", "const output = await runMailScript([", "const output = await runMailScript(lines);", "const output = await runMailScript(lines);", "const output = await runMailScript(lines);", "const output = await runMailScript(lines, {", "await runMailScript([", "return { data: await syncMailAccountsBeforeRead(account, runMailScript) };"],
 };
 
 function files(dir: string): string[] {
@@ -188,19 +188,37 @@ it('static-contract: the pre-read Mail refresh runs only inside an approved mail
   const condition = ts.isConditionalExpression(guard) ? guard.condition : ts.isIfStatement(guard) ? guard.expression : undefined;
   expect(condition?.getText(tool), 'only list_messages asks for the refresh').toBe("action === 'list_messages'");
 
-  // The refresh module imports no runner: only the shared constants, the logger and the pure AppleScript helpers.
-  const syncPath = 'src/host/connectors/native/mailSync.ts';
-  const syncModule = ts.createSourceFile(syncPath, readFileSync(syncPath, 'utf8'), ts.ScriptTarget.Latest, true);
-  const imports = syncModule.statements.filter(ts.isImportDeclaration).map((node) => {
-    const names = node.importClause?.namedBindings;
-    const list = names && ts.isNamedImports(names) ? names.elements.map((item) => item.getText(syncModule)).join(', ') : names?.getText(syncModule);
-    return `${(node.moduleSpecifier as ts.StringLiteral).text}: ${node.importClause?.name?.text ?? ''}${list ?? ''}`;
-  });
-  expect(imports, 'what the refresh module imports').toEqual([
+  // The refresh module imports no AppleScript runner: only the shared constants, the logger, the reader of
+  // Mail's sync log and the pure AppleScript helpers.
+  const importsOf = (path: string) => {
+    const module = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true);
+    return module.statements.filter(ts.isImportDeclaration).map((node) => {
+      const names = node.importClause?.namedBindings;
+      const list = names && ts.isNamedImports(names) ? names.elements.map((item) => item.getText(module)).join(', ') : names?.getText(module);
+      return `${(node.moduleSpecifier as ts.StringLiteral).text}: ${node.importClause?.name?.text ?? ''}${list ?? ''}`;
+    });
+  };
+  expect(importsOf('src/host/connectors/native/mailSync.ts'), 'what the refresh module imports').toEqual([
     '../../../shared/constants: MAIL_APP_SYNC',
     '../../services/infra/logger: createLogger',
-    './osascript: appleScriptFailureLogDetail, describeAppleScriptFailure, escapeAppleScriptString, sharedAppleScriptHandlers',
+    './mailSyncLog: readInboxSyncLog',
+    './osascript: appleScriptFailureLogDetail, describeAppleScriptFailure, escapeAppleScriptString, parseAppleScriptDate, sharedAppleScriptHandlers',
   ]);
+  // The sync-log reader sends nothing to Mail: it only starts the system `log` tool, which reads the log.
+  const logPath = 'src/host/connectors/native/mailSyncLog.ts';
+  expect(importsOf(logPath), 'what the sync-log reader imports').toEqual([
+    'child_process: execFile',
+    'util: promisify',
+    '../../../shared/constants: MAIL_APP_SYNC',
+  ]);
+  const logModule = ts.createSourceFile(logPath, readFileSync(logPath, 'utf8'), ts.ScriptTarget.Latest, true);
+  const started: string[] = [];
+  const findRuns = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && node.expression.getText(logModule) === 'execFileAsync') started.push(node.arguments[0]?.getText(logModule) ?? '');
+    ts.forEachChild(node, findRuns);
+  };
+  findRuns(logModule);
+  expect(started, 'the only process the sync-log reader starts').toEqual(["'log'"]);
 });
 
 it('static-contract: probes never contain /grant strings and grants never contain /passive strings', () => {

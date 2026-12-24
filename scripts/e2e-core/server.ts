@@ -68,6 +68,11 @@ export function assertRealrunBin(bin: string): void {
   }
 }
 
+/** Lifecycle commands must use the exact --out spelling used at start for process identity checks. */
+export function serverRuntimeDir({ dir, runtimeRoot }: Pick<ServerInfo, 'dir' | 'runtimeRoot'>): string {
+  return runtimeRoot ? path.join(runtimeRoot, path.basename(dir)) : dir;
+}
+
 /**
  * neo-realrun 的服务从 <输出目录>/../renderer 读前端；我们把 dist/renderer 软链到 <out>/renderer，
  * 服务目录放在 <out>/server-<时间戳>，这样页面才有得 serve。
@@ -88,7 +93,7 @@ export function startServer(bin: string, repoRoot: string, out: string, neutralP
   fs.symlinkSync(path.join(repoRoot, 'dist/renderer'), link);
   const name = `server-${new Date().toISOString().replace(/[:.]/g, '-')}`;
   const dir = path.join(out, name);
-  const runtimeDir = path.join(root, name);
+  const runtimeDir = serverRuntimeDir({ dir, runtimeRoot });
   if (runtimeRoot) fs.symlinkSync(runtimeDir, dir, 'dir');
   const evalRealRoot = runtimeRoot ? repoRoot : undefined;
   let output: string;
@@ -108,14 +113,15 @@ export function startServer(bin: string, repoRoot: string, out: string, neutralP
 
 export function stopServer(bin: string, server: ServerInfo): void {
   const state = JSON.parse(fs.readFileSync(path.join(server.dir, 'state.json'), 'utf8')) as { pid: number };
-  console.log(runRealrun(bin, ['stop', '--out', server.dir]).trim());
+  const runtimeDir = serverRuntimeDir(server);
+  console.log(runRealrun(bin, ['stop', '--out', runtimeDir]).trim());
   let alive = true;
   try { process.kill(state.pid, 0); } catch { alive = false; }
   if (alive) {
     // SIGTERM 后服务还在收尾后台任务：只对自己起的这个进程组升级到 SIGKILL，再核对
     console.log(`pid ${state.pid} 收到 SIGTERM 后仍在，升级 kill9`);
     sampleHungServer(state.pid, server.dir);
-    console.log(runRealrun(bin, ['kill9', '--out', server.dir]).trim());
+    console.log(runRealrun(bin, ['kill9', '--out', runtimeDir]).trim());
     try { process.kill(state.pid, 0); } catch { alive = false; }
   }
   if (alive) throw new Error(`neo-realrun stop/kill9 之后 pid ${state.pid} 仍然存活`);
@@ -139,6 +145,8 @@ export function stopServer(bin: string, server: ServerInfo): void {
 }
 
 export function dumpDb(bin: string, server: ServerInfo): { file: string; data: DbSnapshot } {
+  // dump only reads SQLite and writes a snapshot under --out. Use the report
+  // directory so the driver's printed path still opens after stop archives it.
   const out = runRealrun(bin, ['dump', '--out', server.dir]);
   const file = /db snapshot (\S+):/.exec(out)?.[1];
   if (!file) throw new Error(`解析不到 db 快照路径：${out}`);
@@ -185,15 +193,16 @@ export async function ensureServerAlive(bin: string, server: ServerInfo): Promis
     headers: { Authorization: `Bearer ${server.token}` }, signal: AbortSignal.timeout(3_000),
   }).then((r) => r.ok, () => false);
   if (alive) return null;
+  const runtimeDir = serverRuntimeDir(server);
   const pid = readServerPid(server.dir);
   const hung = pid !== null && isPidAlive(pid);
   if (hung) {
     console.log(`ensureServerAlive: pid ${pid} alive but /api/health unresponsive, sample + kill9 + restart`);
     const sampleFile = sampleHungServer(pid, server.dir);
     try {
-      const killOut = (await runRealrunDetached(bin, ['kill9', '--out', server.dir], 60_000)).trim();
+      const killOut = (await runRealrunDetached(bin, ['kill9', '--out', runtimeDir], 60_000)).trim();
       if (killOut) console.log(killOut);
-      const restartOut = (await runRealrunDetached(bin, ['restart', '--out', server.dir], START_TIMEOUT_MS, realrunEnv(server.evalRealRoot))).trim();
+      const restartOut = (await runRealrunDetached(bin, ['restart', '--out', runtimeDir], START_TIMEOUT_MS, realrunEnv(server.evalRealRoot))).trim();
       if (restartOut) console.log(restartOut);
     } catch (e) {
       throw new Error(`服务卡死（pid ${pid} 存活但 /api/health 无响应）且 kill9 + restart 失败：${(e as Error).message}`, { cause: e });
@@ -201,7 +210,7 @@ export async function ensureServerAlive(bin: string, server: ServerInfo): Promis
     return `服务在上一轮后卡死（pid ${pid} 存活但 /api/health 无响应），已 kill9 + restart 拉起（日志见 ${path.join(server.dir, 'server-1.log')}；${sampleFile ? `卡死时的原生栈采样见 ${sampleFile}` : '原生栈采样未取到，原因见控制台 sample: 行'}）`;
   }
   try {
-    const restartOut = (await runRealrunDetached(bin, ['restart', '--out', server.dir], START_TIMEOUT_MS, realrunEnv(server.evalRealRoot))).trim();
+    const restartOut = (await runRealrunDetached(bin, ['restart', '--out', runtimeDir], START_TIMEOUT_MS, realrunEnv(server.evalRealRoot))).trim();
     if (restartOut) console.log(restartOut);
   } catch (e) {
     throw new Error(`服务已退出且 neo-realrun restart 失败：${(e as Error).message}`, { cause: e });
@@ -290,7 +299,8 @@ export async function quiesceServer(bin: string, server: ServerInfo): Promise<st
   }
   if (!busy.length) return null;
   console.log('quiesce: still busy, kill9 + restart');
-  await runRealrunDetached(bin, ['kill9', '--out', server.dir], 60_000);
-  await runRealrunDetached(bin, ['restart', '--out', server.dir], START_TIMEOUT_MS, realrunEnv(server.evalRealRoot));
+  const runtimeDir = serverRuntimeDir(server);
+  await runRealrunDetached(bin, ['kill9', '--out', runtimeDir], 60_000);
+  await runRealrunDetached(bin, ['restart', '--out', runtimeDir], START_TIMEOUT_MS, realrunEnv(server.evalRealRoot));
   return `上一次尝试留下 ${busy.length} 个停不下来的会话，${IDLE_CAP_MS / 1000}s 内没回到空闲，已 kill9 + restart 服务`;
 }

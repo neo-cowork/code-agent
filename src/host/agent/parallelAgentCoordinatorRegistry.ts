@@ -12,6 +12,7 @@ import {
   type CoordinatorConfig,
   type ParallelCoordinatorTerminalStatus,
 } from './parallelAgentCoordinatorTypes';
+import { createLogger } from '../services/infra/logger';
 import { getSwarmEventEmitter } from './swarmEventPublisher';
 
 /** Explicit scope container. The container is process-wide; mutable run state is not. */
@@ -19,6 +20,7 @@ export class ParallelAgentCoordinatorRegistry {
   private static readonly MAX_COMPLETED_SNAPSHOTS = 100;
   private coordinators = new Map<string, ParallelAgentCoordinator>();
   private completedSnapshots = new Map<string, CompletedParallelCoordinatorSnapshot>();
+  private resumableCoordinators = new Map<string, ParallelAgentCoordinator>();
 
   private assertRunTreeInvariant(scope: SwarmRunScope): void {
     for (const coordinator of this.coordinators.values()) {
@@ -93,6 +95,20 @@ export class ParallelAgentCoordinatorRegistry {
     return coordinator;
   }
 
+  async reviseTeam(sessionId: string, parentRunId: string, id: string, body: string): Promise<void> {
+    const candidates = [...this.coordinators.values()].filter(c => {
+      const scope = c.getScope();
+      return scope?.sessionId === sessionId && scope.parentNativeRunId === parentRunId && c.isExecuting();
+    });
+    if (candidates.length !== 1) return;
+    try {
+      await candidates[0].reviseScope(id, body);
+    } catch (error) {
+      // The conversation has already accepted the steer. A failed child commit has no receipt.
+      createLogger('TeamSteer').warn('Team revision was not delivered', { error: String(error) });
+    }
+  }
+
   abortRun(ref: SwarmRunRef, reason = 'run_cancelled'): boolean {
     let aborted = false;
     for (const coordinator of this.coordinators.values()) {
@@ -139,6 +155,9 @@ export class ParallelAgentCoordinatorRegistry {
       ...(task.startedAt ? { startedAt: task.startedAt } : {}),
       ...(task.completedAt ? { completedAt: task.completedAt } : {}),
       ...(typeof task.duration === 'number' ? { duration: task.duration } : {}),
+      ...(task.worktreePath ? { worktreePath: task.worktreePath } : {}),
+      ...(task.worktreeBranch ? { worktreeBranch: task.worktreeBranch } : {}),
+      ...(task.parentWorktreePath ? { parentWorktreePath: task.parentWorktreePath } : {}),
     }));
     const snapshot = Object.freeze({
       scope: Object.freeze({ ...scope }),
@@ -149,12 +168,28 @@ export class ParallelAgentCoordinatorRegistry {
 
     this.coordinators.delete(key);
     this.completedSnapshots.set(key, snapshot);
+    if (status !== 'cancelled') {
+      this.resumableCoordinators.set(key, coordinator);
+    } else {
+      this.resumableCoordinators.delete(key);
+    }
     while (this.completedSnapshots.size > ParallelAgentCoordinatorRegistry.MAX_COMPLETED_SNAPSHOTS) {
       const oldestKey = this.completedSnapshots.keys().next().value as string | undefined;
       if (!oldestKey) break;
       this.completedSnapshots.delete(oldestKey);
+      this.resumableCoordinators.delete(oldestKey);
     }
     return snapshot;
+  }
+
+  getResumable(ref: SwarmRunRef): ParallelAgentCoordinator | undefined {
+    for (const coordinator of this.resumableCoordinators.values()) {
+      const scope = coordinator.getScope();
+      if (scope?.sessionId === ref.sessionId && scope.runId === ref.runId) {
+        return coordinator;
+      }
+    }
+    return undefined;
   }
 
   getCompleted(ref: SwarmRunRef): CompletedParallelCoordinatorSnapshot | undefined {
@@ -204,6 +239,7 @@ export class ParallelAgentCoordinatorRegistry {
 
   delete(scope: SwarmRunScope, reset = false): boolean {
     const key = getSwarmRunScopeKey(scope);
+    this.resumableCoordinators.delete(key);
     const coordinator = this.coordinators.get(key);
     if (!coordinator) return false;
     if (reset) coordinator.reset();
@@ -216,6 +252,7 @@ export class ParallelAgentCoordinatorRegistry {
     }
     this.coordinators.clear();
     this.completedSnapshots.clear();
+    this.resumableCoordinators.clear();
   }
 
   size(): number {

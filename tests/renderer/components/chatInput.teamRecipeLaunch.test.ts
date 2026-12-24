@@ -195,6 +195,14 @@ describe('预选团队配方的发送链路', () => {
     expect(mocks.toast.error).toHaveBeenCalledWith('成员缺失');
   });
 
+  it('去掉复核成员导致启动被拒时说人话，不露错误代码', async () => {
+    mocks.launchRecipe.mockResolvedValue({ ok: false, error: 'INVALID_TEAM_CHECK_GRAPH' });
+    await submit(makeParams());
+
+    expect(mocks.toast.error).toHaveBeenCalledWith(expect.stringContaining('独立复核'));
+    expect(mocks.toast.error).not.toHaveBeenCalledWith(expect.stringContaining('INVALID_TEAM_CHECK_GRAPH'));
+  });
+
   it('配方已被删掉时清掉预选，这句话按普通消息发出去', async () => {
     useTeamRecipeStore.setState({ recipes: [], isLoaded: true });
     const onSend = vi.fn().mockResolvedValue(true);

@@ -26,6 +26,7 @@ import {
 } from './agentDefinition';
 import { routeExternalSubagentExecution } from './subagentExecutionRouter';
 import { attachGuiTakeoverDisclosures } from './runtime/guiTakeoverDisclosure';
+import { endCuaTakeover } from '../mcp/cuaTakeoverWindow';
 import { compactSubagentMessages } from './subagentCompaction';
 import { SubagentContextProjection } from './subagentContextProjection';
 import { VISION_IMAGE } from '../../shared/constants/vision';
@@ -151,7 +152,7 @@ export class SubagentExecutor {
     if (externalExecution) return externalExecution;
     return withSubagentRunOwner(request, (ownedRequest) => runSubagentExecutionWithTrace(
       ownedRequest,
-      () => this.executeInternal(ownedRequest.prompt, ownedRequest.config, ownedRequest.context),
+      (bindOwnership) => this.executeInternal(ownedRequest.prompt, ownedRequest.config, ownedRequest.context, bindOwnership),
     ));
   }
 
@@ -159,6 +160,7 @@ export class SubagentExecutor {
     prompt: string,
     config: SubagentConfig,
     context: SubagentExecutionContext,
+    bindOwnership: (agentId: string) => void = () => {},
   ): Promise<SubagentResult> {
     // ADR-019 批 1：单一防御点——subagent 永不继承父会话的 adaptive 标志。
     // 所有 spawn 路径（Task 工具 / spawn_agent / parallel coordinator）都经过
@@ -262,6 +264,7 @@ export class SubagentExecutor {
       parentRemainingBudget: context.parentRemainingBudget, executionTopology: context.executionTopology,
     });
     const executionAgentId = context.executionAgentId || context.spawnGuardId || pipelineContext.agentId;
+    bindOwnership(executionAgentId);
     // peek 与 drain 必须是同一个 id。spawnGuardId 为空时 peek 会落到 executionAgentId，
     // drain 若只认 spawnGuardId，续跑看得见消息却取不走。
     const memberInputQueueId = context.spawnGuardId || executionAgentId;
@@ -531,7 +534,7 @@ export class SubagentExecutor {
       // 注入重入消息督办，上限 2 次（MiMo subagent 上限），防跑飞
       let taskGateReentries = 0;
       let memberInputReentries = 0;
-      const textToolCallGuard = new SubagentTextToolCallGuard();
+      const textToolCallGuard = new SubagentTextToolCallGuard(surface.toolNames, toolsUsed, context.worktreePath || context.cwd);
       // finalOutput 在循环之后才声明。进度回调若读它，会在 TDZ 里抛 ReferenceError，
       // 被记账的 catch 吞掉，重启通知就永远没有花费和进度。
       let latestAssistantText = '';
@@ -957,14 +960,14 @@ export class SubagentExecutor {
               ).finally(markToolEnd);
               await publishEnvAssistToolNotice({ toolName: toolCall.name, result, sessionId: context.sessionId, runId: executionRunId, onEvent: (event) => context.events.emit(event.type, event.data), signal: effectiveSignal });
               descendantUsage = addSubagentUsage(descendantUsage, result.metadata);
-              steps = markSubagentToolOutcome(steps, toolCall.id, toolStepOutcome(result));
+              const outcome = toolStepOutcome(result);
+              textToolCallGuard.recordOutcome(toolCall, outcome);
+              steps = markSubagentToolOutcome(steps, toolCall.id, outcome);
               // MCP 权限范围不足：子代理（文字前台委派的常见路径）的失败也要给用户一张「重新授权」卡
               const scopeCard = buildConnectorToolFailureEvent(result);
               if (scopeCard) context.events.emit(scopeCard.type, scopeCard.data);
               const toolDuration = Date.now() - toolStartTime;
-              toolResults.push(
-                `Tool ${toolCall.name}: ${result.success ? 'Success' : 'Failed'}\n${modelVisibleToolOutput(result)}`
-              );
+              toolResults.push(`Tool ${toolCall.name}: ${result.success ? 'Success' : 'Failed'}\n${modelVisibleToolOutput(result)}`);
               // 持久化角色履历：从工具结果里收集产物引用
               if (config.roleId && result.success && result.metadata && typeof result.metadata === 'object') {
                 const artifact = (result.metadata as { artifact?: { name?: string; path?: string; id?: string } }).artifact;
@@ -1112,10 +1115,11 @@ export class SubagentExecutor {
           ...(answerLedger.settled() ? {} : { stopHint: { kind: 'step_cap' as const, conclusion: buildStepCapConclusion({ iterations, maxIterations, messages }) } }),
         });
       }
-      return finalizeSubagentSuccess(completionDeps, { iterations, latestContextSnapshot, maxIterations, messages });
+      return finalizeSubagentSuccess(completionDeps, { iterations, latestContextSnapshot, maxIterations, messages }, textToolCallGuard);
     } catch (error) {
       return handleSubagentFailure(completionDeps, { error, iterations, latestContextSnapshot });
     } finally {
+      endCuaTakeover({ sessionId: context.sessionId, runId: executionRunId, agentId: executionAgentId });
       turnObservability.endRun(terminal.status, terminal.error);
     }
   }

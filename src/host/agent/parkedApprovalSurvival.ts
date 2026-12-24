@@ -15,6 +15,8 @@
 // 本模块是纯函数：指纹/判据全在这里，startupMaintenance、hydrate、点击恢复三处共用同一口径。
 // ============================================================================
 
+import type { Database } from 'better-sqlite3';
+import { inspectWakeRejoin, type WakeRejoin } from './wakeRejoin';
 import { createHash } from 'node:crypto';
 import type { Message } from '../../shared/contract';
 import type { ToolApprovalPayload } from '../../shared/contract/pendingApproval';
@@ -107,6 +109,7 @@ export function isSurvivalShapedPayload(
   const candidate = payload as Partial<ToolApprovalPayload>;
   const requestedAt = typeof candidate.requestedAt === 'number' ? candidate.requestedAt : 0;
   if (now - requestedAt >= PARKED_APPROVAL_SURVIVAL_WINDOW_MS) return false;
+  if (candidate.outsideAgentTurn === true) return false;
   const ref = candidate.argsRef;
   if (!ref || typeof ref.sessionId !== 'string' || !ref.sessionId
     || typeof ref.toolCallId !== 'string' || !ref.toolCallId) return false;
@@ -115,7 +118,7 @@ export function isSurvivalShapedPayload(
 }
 
 export type ParkedToolApprovalSurvival =
-  | { survive: true; sessionId: string; toolCallId: string; argsFingerprint: string }
+  | { survive: true; wake?: WakeRejoin; sessionId: string; toolCallId: string; argsFingerprint: string }
   | {
     survive: false;
     reason: 'expired_after_restart_24h' | 'args_unavailable' | 'run_ended_after_restart';
@@ -138,6 +141,7 @@ export function classifyParkedToolApprovalForSurvival(input: {
   messages: Message[] | null;
   workingDirectory?: string | null;
   /** 会话来源 kind（sessions.origin.kind）；cron / heartbeat = 无人值守运行，重启后运行已死。undefined = 不做来源门。 */
+  db?: Database;
   sessionOriginKind?: string | null;
 }): ParkedToolApprovalSurvival {
   const payload = input.payload as Partial<ToolApprovalPayload> | null;
@@ -149,12 +153,15 @@ export function classifyParkedToolApprovalForSurvival(input: {
     return { survive: false, reason: 'expired_after_restart_24h' };
   }
   // 无人值守运行（cron / heartbeat）重启后不会被自动续跑，批准只会从台账孤立重放一条命令，没有 agent turn 消费它。
-  if (input.sessionOriginKind === 'cron' || input.sessionOriginKind === 'heartbeat') {
+  const cron = input.sessionOriginKind === 'cron';
+  if (input.sessionOriginKind === 'heartbeat' || (cron && (!input.db || !isSurvivalShapedPayload(payload, input.now)))) {
     return { survive: false, reason: 'run_ended_after_restart' };
   }
   if (!isSurvivalShapedPayload(payload, input.now)) {
     return { survive: false, reason: 'args_unavailable' };
   }
+  const wake = cron && input.db && input.messages ? inspectWakeRejoin(input.db, payload, input.messages) : null;
+  if (cron && !wake) return { survive: false, reason: 'run_ended_after_restart' };
   // cwd 判定必须先于台账证据判定：启动序里 maintenance 先跑，cwd-less 行的 toolCall 已被
   // 写上 INTERRUPTED 占位（占位正是 cwd 规则的后果）——若证据判定在前，hydrate 只会报
   // 平淡的 args_unavailable，可区分后缀永远出不来。根因（cwd 解析不出）要压过表象（有结果）。
@@ -171,8 +178,12 @@ export function classifyParkedToolApprovalForSurvival(input: {
   if (toolResultEvidence(input.messages, payload.argsRef.toolCallId)) {
     return { survive: false, reason: 'args_unavailable' };
   }
+  if (wake && hashLedgerFormArgs(persisted.toolCall.arguments) !== payload.argsFingerprint) {
+    return { survive: false, reason: 'args_unavailable' };
+  }
   return {
     survive: true,
+    ...(wake && { wake }),
     sessionId: payload.argsRef.sessionId,
     toolCallId: payload.argsRef.toolCallId,
     argsFingerprint: payload.argsFingerprint,
@@ -216,13 +227,14 @@ export function listSurvivingParkedToolCallIds(
   now: number,
   workingDirectory: string | null,
   sessionOriginKind?: string | null,
+  db?: Database,
 ): Set<string> {
   const ids = new Set<string>();
   for (const row of rows) {
     const payload = parseParkedApprovalPayload(row.payloadJson);
     const rowSession = payload?.argsRef?.sessionId ?? payload?.sessionId;
     if (rowSession !== sessionId) continue;
-    const verdict = classifyParkedToolApprovalForSurvival({ payload, now, messages, workingDirectory, sessionOriginKind });
+    const verdict = classifyParkedToolApprovalForSurvival({ payload, now, messages, workingDirectory, sessionOriginKind, db });
     if (verdict.survive) ids.add(verdict.toolCallId);
   }
   return ids;

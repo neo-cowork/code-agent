@@ -21,6 +21,7 @@ import { RunStatsState } from '../../../src/host/agent/runtime/runStatsState';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import type { AgentEvent } from '../../../src/shared/contract/agent';
 import type { StreamCallback } from '../../../src/host/model/types';
+import { resolveToolCallTerminalState } from '../../../src/renderer/utils/toolCallTerminalState';
 
 const { mockGetApiKey, mockGetSettings, mockAddMessageToSession } = vi.hoisted(() => ({
   mockGetApiKey: vi.fn(() => 'mock-key'),
@@ -549,5 +550,80 @@ describe('contextAssembly inference —— B2 诚实分段与重发收编（ADR-
 
     expect(response.content).toBe('ok');
     expect(ctx.runtime.persistMessage).not.toHaveBeenCalled();
+  });
+
+  describe('terminal state of a half-streamed tool call', () => {
+    function startToolThenReject(name: string, beforeReject?: (ctx: ContextAssemblyCtx) => void) {
+      const ctx = buildCtx({ allowedToolNames: [name] });
+      ctx.runtime.modelRouter.inference = vi.fn(async (_messages, _tools, _cfg, onStream?: StreamCallback) => {
+        await onStream?.({ type: 'tool_call_start', toolCall: { index: 0, id: 'partial-call', name } });
+        beforeReject?.(ctx);
+        throw new Error('provider stream closed');
+      });
+      return ctx;
+    }
+
+    function toolCallFromEvents(ctx: ContextAssemblyCtx, name: string) {
+      const events = vi.mocked(ctx.runtime.onEvent).mock.calls.map(([event]) => event);
+      const start = events.find((event) => event.type === 'stream_tool_call_start');
+      expect(start?.data).toMatchObject({ name, id: 'partial-call' });
+      const end = events.filter((event) => event.type === 'tool_call_end')
+        .find((event) => event.data.toolCallId === start?.data.id);
+      return { id: 'partial-call', name, arguments: {}, _streaming: !end, result: end?.data };
+    }
+
+    it.each(['delegate_task', 'Write'])('shows %s as cancelled, not failed, after user Stop', async (name) => {
+      const ctx = startToolThenReject(name, ({ runtime }) => {
+        runtime.control.markCancelled('user');
+        runtime.control.abortInference();
+      });
+      // The provider rejects, but inference handles the cancellation without a user-facing error.
+      await expect(inference(ctx)).resolves.toMatchObject({ type: 'text', content: '' });
+
+      expect(resolveToolCallTerminalState({
+        toolCall: toolCallFromEvents(ctx, name), interruptionReason: 'user', sessionLive: false,
+      }).state).toBe('interrupted');
+    });
+
+    it('shows a provider rejection without user Stop as failed', async () => {
+      const ctx = startToolThenReject('Write');
+      await expect(inference(ctx)).rejects.toThrow('provider stream closed');
+      expect(resolveToolCallTerminalState({ toolCall: toolCallFromEvents(ctx, 'Write') }).state).toBe('failed');
+    });
+
+    it.each(['steer', 'time-limit'] as const)('keeps the existing failure closure for %s', async (reason) => {
+      const ctx = startToolThenReject('Write', ({ runtime }) => {
+        if (reason === 'steer') runtime.turn.requestReinference();
+        else runtime.control.markCancelled(reason);
+        runtime.control.abortInference();
+      });
+      await expect(inference(ctx)).resolves.toMatchObject({ type: 'text', content: '' });
+      expect(resolveToolCallTerminalState({ toolCall: toolCallFromEvents(ctx, 'Write') }).state).toBe('failed');
+    });
+  });
+
+  it('流式发出 stream_tool_call_start 后发生 stream_break / 终错时补发失败态 tool_call_end，避免 UI 停留在正在写入 (NEO-082)', async () => {
+    const ctx = buildCtx({ persistMessage: vi.fn().mockResolvedValue(undefined) } as any);
+    ctx.runtime.modelRouter.inference = vi.fn().mockImplementationOnce(
+      async (_messages, _tools, _cfg, onStream?: StreamCallback) => {
+        await onStream?.({ type: 'tool_call_start', toolCall: { index: 0, id: 'call_write_broken', name: 'Write' } });
+        await onStream?.({ type: 'stream_break', error: 'stream inactivity timeout' });
+        throw new Error('stream inactivity timeout');
+      },
+    );
+
+    await expect(inference(ctx)).rejects.toThrow(/stream inactivity timeout/);
+
+    const onEvent = vi.mocked(ctx.runtime.onEvent);
+    const toolEndEvents = onEvent.mock.calls
+      .map(([event]) => event as AgentEvent)
+      .filter((event) => event.type === 'tool_call_end');
+    expect(toolEndEvents).toContainEqual(expect.objectContaining({
+      type: 'tool_call_end',
+      data: expect.objectContaining({
+        toolCallId: 'call_write_broken',
+        success: false,
+      }),
+    }));
   });
 });

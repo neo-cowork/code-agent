@@ -771,5 +771,25 @@ describe('grepModule (native)', () => {
         expect(['FS_ERROR', 'ENOENT']).toContain(result.code);
       }
     });
+
+    it('treats hyphen-prefixed patterns like --cream as regex patterns, not CLI flags (NEO-015)', async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'grep-dash-'));
+      try {
+        await fs.writeFile(path.join(root, 'styles.css'), ':root { --cream: #f7f4eb; -webkit-font-smoothing: antialiased; }\n');
+        const doubleDash = await run({ pattern: '--cream', path: root });
+        expect(doubleDash.ok).toBe(true);
+        if (doubleDash.ok) {
+          expect(doubleDash.output).toContain('styles.css');
+          expect(doubleDash.output).toContain('--cream');
+        }
+        const singleDash = await run({ pattern: '-webkit-font-smoothing', path: root });
+        expect(singleDash.ok).toBe(true);
+        if (singleDash.ok) {
+          expect(singleDash.output).toContain('-webkit-font-smoothing');
+        }
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
   });
 });

@@ -1,3 +1,5 @@
+import { TEAM_CHECK_GRAPH_INVALID, TEAM_CHECK_MEMBER_USD } from '../../../shared/constants/teamCheck';
+import { checkedOutcome, validateCheckedGraph } from '../teamCheck';
 import { executeSingleSpawnAgent } from './spawnSingleAgent';
 import { withWorkdirPrefix } from '../workdirPrefix';
 // ============================================================================
@@ -30,12 +32,15 @@ import {
 import { bindBrowserPoolReleaseHook } from '../../services/infra/browserPool';
 import { bindFileOwnershipReleaseHook } from '../../services/infra/fileOwnershipRegistry';
 import { createLogger } from '../../services/infra/logger';
+import { getWorkspaceWorktreeService } from '../../services/worktree/workspaceWorktreeService';
 import { withRunTraceContext } from '../../telemetry/runTraceContext';
 import {
+  getAgentMaxBudget,
   getAgentMaxIterations,
   getAgentPrompt,
   getAgentTools,
   getPredefinedAgent,
+  getSubagentEngine,
   listPredefinedAgents,
 } from '../agentDefinition';
 import {
@@ -63,6 +68,7 @@ import {
 import { resolveAgentDisplayNames } from '../resolveAgentDisplayNames';
 import { aggregateTeamResults } from '../resultAggregator';
 import { isToolWriteReadonlyRole } from '../routingToolPolicy';
+import { checkRoleCapabilityForTask } from '../../routing/roleCapabilityGate';
 import { getSpawnGuard } from '../spawnGuard';
 import { asksHelperToQuestionUser, helperCannotAskUser } from '../helperQuestionIntent';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
@@ -70,7 +76,7 @@ import type { SubagentExecutionContext } from '../subagentExecutorTypes';
 import { getSwarmEventEmitter } from '../swarmEventPublisher';
 import { detectCycles, validateNoCycles } from '../taskDag.js';
 import { getParallelCancellationResult, isCancelledTaskError } from './parallelCancellation';
-import { SWARM_STATUS_REPORT_SUFFIX, parseStatusReport } from './statusReport';
+import { SWARM_STATUS_REPORT_SUFFIX } from './statusReport';
 
 const logger = createLogger('SpawnAgent');
 
@@ -84,7 +90,7 @@ export async function executeSpawnAgent(
   const { managedAgentId, ...childContext } = context;
   context = childContext;
     const parallel = params.parallel as boolean | undefined;
-    const agents = params.agents as Array<{ role: string; task: string; name?: string; maxBudget?: number; dependsOn?: string[]; ownedPaths?: string[] }> | undefined;
+    const agents = params.agents as Array<{ role: string; task: string; name?: string; maxBudget?: number; waitFor?: AgentTask['waitFor']; dependsOn?: string[]; ownedPaths?: string[] }> | undefined;
 
     // Check for required context
     if (!context.modelConfig) {
@@ -152,12 +158,20 @@ export async function executeSpawnAgent(
 // dispatch to executeSpawnAgent above.
 
 // Execute multiple agents in parallel using the ParallelAgentCoordinator
-export async function launchAgentTeam(agents: Array<{ role: string; task: string; name?: string; maxBudget?: number; dependsOn?: string[]; ownedPaths?: string[] }>, context: SubagentExecutionContext): Promise<MultiagentExecutionResult> { return executeParallelAgents(agents, context); }
+interface TeamCheckPlan {
+  sources: (string | undefined)[];
+  openBrief(text: string): boolean;
+}
+
+export async function launchAgentTeam(agents: Array<{ role: string; task: string; name?: string; maxBudget?: number; waitFor?: AgentTask['waitFor']; dependsOn?: string[]; ownedPaths?: string[] }>, context: SubagentExecutionContext, checks?: TeamCheckPlan): Promise<MultiagentExecutionResult> {
+  return executeParallelAgents(agents, context, false, checks);
+}
 
 async function executeParallelAgents(
-  agents: Array<{ role: string; task: string; name?: string; maxBudget?: number; dependsOn?: string[]; ownedPaths?: string[] }>,
+  agents: Array<{ role: string; task: string; name?: string; maxBudget?: number; waitFor?: AgentTask['waitFor']; dependsOn?: string[]; ownedPaths?: string[] }>,
   context: SubagentExecutionContext,
   background = false,
+  checks?: TeamCheckPlan,
 ): Promise<MultiagentExecutionResult> {
   if (!background && agents.some(agent => asksHelperToQuestionUser(agent))) {
     return helperCannotAskUser();
@@ -313,9 +327,35 @@ async function executeParallelAgents(
       tools,
       maxIterations: getAgentMaxIterations(agentConfig),
       dependsOn: agent.dependsOn,
+      waitFor: agent.waitFor,
+      engine: getSubagentEngine(agent.role),
+      maxBudget: agent.maxBudget,
       ownedPaths: agent.ownedPaths,
+      readonly: isReadonly,
     };
   });
+
+  for (let index = 0; index < tasks.length; index++) {
+    const task = tasks[index];
+    const capabilityCheck = checkRoleCapabilityForTask({
+      task: agents[index].task,
+      role: task.role,
+      roleName: task.name,
+      tools: task.tools,
+    });
+    if (!capabilityCheck.compatible) {
+      return {
+        success: false,
+        error: capabilityCheck.error,
+        metadata: {
+          code: 'ROLE_CAPABILITY_MISMATCH',
+          role: task.role,
+          missingCapability: capabilityCheck.missingCapability,
+          failureCode: AgentFailureCode.ToolUnavailable,
+        },
+      };
+    }
+  }
 
   // Phase 2: 解析 dependsOn — 将 role 名称映射到实际 task ID
   for (const task of tasks) {
@@ -329,9 +369,45 @@ async function executeParallelAgents(
     }
   }
 
+  // Only host-compiled recipes supply this argument. Never trust a model's tool parameters for review authority.
+  if (checks) {
+    const lead = tasks[tasks.length - 1];
+    lead.check = { kind: 'lead' };
+    lead.dependsOn = [];
+    checks.sources.forEach((source, index) => {
+      if (!source) return;
+      const reviewer = tasks[index];
+      const author = tasks.find(t => t.id === reviewer.dependsOn?.[0]);
+      if (!author) throw new Error(TEAM_CHECK_GRAPH_INVALID);
+      author.check = { kind: 'author', source };
+      reviewer.check = { kind: 'review', source, authorId: author.id };
+      reviewer.waitFor = 'handoff';
+      lead.dependsOn?.push(reviewer.id);
+    });
+    for (const task of tasks) {
+      const config = getPredefinedAgent(task.role);
+      if (!config) throw new Error(TEAM_CHECK_GRAPH_INVALID);
+      task.systemPrompt = String(getAgentPrompt(config));
+      task.tools = task.check?.kind === 'author' ? task.tools.filter(t => t === 'Read') : [];
+      task.readonly = true;
+      toolReadonlyRoleNames.add(task.role.toLowerCase());
+      task.maxBudget = Math.min(TEAM_CHECK_MEMBER_USD, task.maxBudget ?? Infinity, getAgentMaxBudget(config) ?? Infinity);
+    }
+    validateCheckedGraph(tasks);
+  }
+
   const durablePreparation = await prepareAgentTeamDurableController({
     scope: runScope, parentRunId: parentNativeRunId, logicalOperationId, tasks,
     modelConfig: context.modelConfig,
+    resume: !background && !context.spawnParentAgentId ? {
+      spawnQueueTimeoutMs: context.spawnQueueTimeoutMs, spawnParentStartedAt: context.spawnParentStartedAt,
+      spawnParentTimeoutMs: context.spawnParentTimeoutMs, parentRemainingBudget: context.parentRemainingBudget,
+      workspaceScope: context.workspaceScope, toolScope: context.toolScope, capabilityManifest: context.capabilityManifest,
+      allowedToolNames: context.allowedToolNames, deniedToolNames: context.deniedToolNames,
+      executionTopology: context.executionTopology,
+      cwd: context.cwd, workspace: context.workspace ?? context.cwd, sourceMessageId: context.sourceMessageId,
+      spawnDepth: context.spawnDepth, spawnMaxDepth: context.spawnMaxDepth, currentToolCallId: logicalOperationId,
+    } : undefined,
   });
   if ('result' in durablePreparation) return durablePreparation.result;
   const durableController: AgentTeamDurableController = durablePreparation.controller;
@@ -380,6 +456,22 @@ async function executeParallelAgents(
       },
       scope: runScope,
       durableController,
+      onMemberWorktreeCreated: async (event) => {
+        try {
+          await getWorkspaceWorktreeService().registerExistingMemberWorktree({
+            sessionId: runScope.sessionId,
+            ownerMemberId: event.taskId,
+            worktreePath: event.worktreePath,
+            branchName: event.worktreeBranch,
+            parentWorktreePath: event.parentWorktreePath,
+          });
+        } catch (err) {
+          logger.debug('Failed to register member worktree', {
+            taskId: event.taskId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      },
     });
   } catch (error) {
     coordinatorRegistry.finalize(runScope, 'failed');
@@ -446,90 +538,7 @@ async function executeParallelAgents(
     }
   }
 
-  const compatibility = createAgentTeamGraphCompatibility({ emitter, scope: runScope, tasks });
-
-  // Bridge coordinator events to swarm events + coordinator session tracking
-  const onTaskStart = (evt: { taskId: string; role: string }) => {
-    emitter.agentUpdated(runScope, evt.taskId, { status: 'running', startTime: Date.now() });
-    // Coordinator mode: 标记任务分配
-    if (coordSession) {
-      const coordTask = coordSession.getTask(evt.taskId);
-      if (coordTask?.status === 'pending') {
-        coordSession.assign(evt.taskId, evt.taskId);
-      }
-    }
-  };
-  const onTaskProgress = (evt: {
-    taskId: string;
-    role: string;
-    snapshot: import('../../../shared/contract/swarm').SwarmAgentContextSnapshot;
-  }) => {
-    emitter.agentUpdated(runScope, evt.taskId, {
-      status: 'running',
-      contextSnapshot: evt.snapshot,
-      toolCalls: evt.snapshot.tools.length,
-    });
-  };
-  const onTaskComplete = (evt: { taskId: string; result: { success: boolean; duration: number; output?: string; error?: string; filesChanged?: string[] } }) => {
-    if (evt.result.success) {
-      emitter.agentCompleted(runScope, evt.taskId, evt.result.output, evt.result.filesChanged);
-      coordSession?.complete(evt.taskId, evt.result.output ?? '');
-      // 协作可见性（P1-3）：解析子代理自报的人话状态 / 决策 → 讨论流
-      const report = parseStatusReport(evt.result.output ?? '');
-      const reportRole = tasks.find((t) => t.id === evt.taskId)?.role;
-      const reportAt = Date.now();
-      if (report.status) {
-        emitter.contextUpdate(runScope, { kind: 'status', agentId: evt.taskId, role: reportRole, content: report.status, at: reportAt });
-      }
-      if (report.decision) {
-        emitter.contextUpdate(runScope, { kind: 'decision', agentId: evt.taskId, role: reportRole, content: report.decision, at: reportAt });
-      }
-    } else {
-      const errorMessage = evt.result.error || 'Unknown error';
-      if (isCancelledTaskError(errorMessage)) {
-        emitter.agentUpdated(runScope, evt.taskId, {
-          status: 'cancelled',
-          endTime: Date.now(),
-          error: 'Cancelled',
-        });
-      } else {
-        emitter.agentFailed(runScope, evt.taskId, errorMessage);
-      }
-      coordSession?.fail(evt.taskId, errorMessage);
-    }
-  };
-  const onTaskError = (evt: { taskId: string; error: string }) => {
-    if (isCancelledTaskError(evt.error)) {
-      emitter.agentUpdated(runScope, evt.taskId, {
-        status: 'cancelled',
-        endTime: Date.now(),
-        error: 'Cancelled',
-      });
-    } else {
-      emitter.agentFailed(runScope, evt.taskId, evt.error);
-    }
-    coordSession?.fail(evt.taskId, evt.error);
-  };
-
-  // 协作可见性（P1-3）：SharedContext 发现（discovery）桥接成讨论流事件
-  const onDiscovery = (evt: { taskId?: string; role?: string; finding?: string; key?: string; value?: unknown; at?: number }) => {
-    const content = evt.finding ?? (typeof evt.value === 'string' ? evt.value : evt.key);
-    if (!content) return;
-    emitter.contextUpdate(runScope, {
-      kind: 'finding',
-      agentId: evt.taskId,
-      role: evt.role ?? (evt.taskId ? tasks.find((t) => t.id === evt.taskId)?.role : undefined),
-      content,
-      key: evt.key,
-      at: evt.at ?? Date.now(),
-    });
-  };
-
-  coordinator.on('task:start', onTaskStart);
-  coordinator.on('task:progress', onTaskProgress);
-  coordinator.on('task:complete', onTaskComplete);
-  coordinator.on('task:error', onTaskError);
-  coordinator.on('discovery', onDiscovery);
+  const compatibility = createAgentTeamGraphCompatibility({ emitter, scope: runScope, tasks, coordinator, coordSession });
 
   const onRunAbort = () => coordinator.abortAllRunning('run_cancelled');
   if (context.abortSignal?.aborted) {
@@ -538,6 +547,7 @@ async function executeParallelAgents(
     context.abortSignal?.addEventListener('abort', onRunAbort, { once: true });
   }
 
+  let pauseReason: string | undefined;
   let terminalStatus: ParallelCoordinatorTerminalStatus | undefined;
   try {
     const result = durableController.traceContext
@@ -553,6 +563,29 @@ async function executeParallelAgents(
       || result.errors.some((error) => isCancelledTaskError(error.error));
     compatibility.setTerminalProjection({ cancelled: wasCancelled, result, aggregation });
 
+    if (checks) {
+      // Corrections carry the prior draft in the durable definition, never in the new result.
+      const definitions = new Map(durableController.getState().taskGraph.map(n => [n.id, n.definition]));
+      const outcome = checkedOutcome(tasks.map(t => definitions.get(t.id) ?? t), result.results, wasCancelled);
+      const ready = result.success && !!outcome.output;
+      const success = ready && !!outcome.output && checks.openBrief(outcome.output);
+      if (ready && !success) outcome.reason = 'file';
+      compatibility.setTerminalProjection({ cancelled: wasCancelled, result: { ...result, success }, aggregation,
+        verification: {
+          passed: outcome.checks.every(c => c.passed), taskType: 'attribution',
+          score: outcome.checks.filter(c => c.passed).length / outcome.checks.length,
+          checks: outcome.checks.map((c, i) => ({ ...c, name: String(i + 1) })), durationMs: result.totalDuration,
+        },
+      });
+      terminalStatus = wasCancelled ? 'cancelled' : success ? 'completed' : 'failed';
+      if (!success && !wasCancelled) pauseReason = outcome.reason;
+      await compatibility.adapter.flushTerminals();
+      return {
+        success, output: success ? outcome.output : undefined, error: success ? undefined : outcome.reason,
+        metadata: { ...runScope, cost: aggregation.totalCost, tokensUsed: totalTokensUsed,
+          drafts: outcome.drafts, outstanding: outcome.checks.filter(c => !c.passed).map(c => c.name) },
+      };
+    }
     if (wasCancelled) {
       terminalStatus = 'cancelled';
       await compatibility.adapter.flushTerminals();
@@ -726,18 +759,14 @@ ${agentSummaries}${coordSession ? '\n\n---\n\n' + coordSession.synthesize() : ''
       error: `Parallel execution failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
     };
   } finally {
-    // Cleanup event listeners
-    coordinator.off('task:start', onTaskStart);
-    coordinator.off('task:progress', onTaskProgress);
-    coordinator.off('task:complete', onTaskComplete);
-    coordinator.off('task:error', onTaskError);
-    coordinator.off('discovery', onDiscovery);
+    compatibility.dispose();
     context.abortSignal?.removeEventListener('abort', onRunAbort);
     if (terminalStatus === 'cancelled') {
       await durableController.cancel('parent-cancel').catch(() => undefined);
     }
     try {
-      await durableController.terminal(terminalStatus ?? 'failed', terminalStatus ? undefined : 'Agent Team exited without terminal classification');
+      if (pauseReason && durableController.requireReview) await durableController.requireReview(pauseReason);
+      else await durableController.terminal(terminalStatus ?? 'failed', terminalStatus ? undefined : 'Agent Team exited without terminal classification');
     } finally {
       coordinatorRegistry.finalize(runScope, terminalStatus ?? 'failed');
     }

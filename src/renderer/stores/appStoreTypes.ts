@@ -62,6 +62,8 @@ export interface PreviewTab {
   jumpNonce?: number;
   /** 从产物卡打开时携带的验证结论，只在右侧预览详情中展示。 */
   deliverableStatus?: DeliverableEvidenceStatus;
+  /** Conversation the file was opened from, not the currently focused chat. */
+  artifactSessionId?: string;
 }
 
 // Bridge 回传的元素信息（保持与 shared/livePreview/protocol.ts 中 SelectedElementInfo 同形）
@@ -90,6 +92,8 @@ export type WorkbenchOpenSource = 'user' | 'auto';
 export interface OpenWorkbenchTabOptions {
   source?: WorkbenchOpenSource;
   deliverableStatus?: DeliverableEvidenceStatus;
+  /** Conversation the file was opened from, not the currently focused chat. */
+  artifactSessionId?: string;
   /** Background auto-open creates/refreshes the tab without stealing the active view. */
   activate?: boolean;
 }
@@ -193,12 +197,16 @@ export interface AppState {
   showLocalOpsPanel: boolean;
   /** browser-control 共用的应用内验证工作台，独立于内部评测中心。 */
   showInAppValidation: boolean;
+  /** 标记验证工作台是否由 IPC validate_html_in_app 自动拉起，便于结束后回到对话。 */
+  inAppValidationAutoOpened: boolean;
   activeInternalFeatureId: string | null;
   /** 本机操作页当前 tab；openLocalOpsPanel 可带 tab 深链。 */
   localOpsTab: LocalOpsTab;
   pendingInAppValidationRequest: import('@shared/contract/browserInteraction').InAppValidationRequest | null;
   showProjectCollaborationPage: boolean;
   projectCollaborationPageProjectId: string | null;
+  showRosterPage: boolean;
+  openRosterPage: () => void;
   /** 项目列表页 + 项目协作空间页（批P）：页内 list/space 视图切换不进 store */
   showProjectSpacePage: boolean;
   projectSpaceCreateRequested: boolean;
@@ -361,7 +369,7 @@ export interface AppState {
   setShowCapturePanel: (show: boolean) => void;
   setShowDesktopPanel: (show: boolean) => void;
   setShowLocalOpsPanel: (show: boolean) => void;
-  setShowInAppValidation: (show: boolean) => void;
+  setShowInAppValidation: (show: boolean, options?: { autoOpened?: boolean }) => void;
   setActiveInternalFeature: (id: string | null) => void;
   /** 打开「本机操作」页并切到指定 tab（默认桌面）。 */
   openLocalOpsPanel: (tab?: LocalOpsTab) => void;

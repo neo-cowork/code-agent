@@ -158,4 +158,19 @@ describe('AgentLoop foreground command-center stream timeouts', () => {
     expect(loopCtx({ foregroundToolFace: false, allowedToolNames: ['Read', 'delegate_task'] }).inferenceOptions).toBeUndefined();
     expect(loopCtx({ foregroundToolFace: true, allowedToolNames: ['Read'] }).inferenceOptions).toBeUndefined();
   });
+
+  it('does not clamp foreground runs that include file-writing tools to the 30s command-center timeout (NEO-081)', () => {
+    expect(loopCtx({
+      foregroundToolFace: true,
+      allowedToolNames: ['Read', 'Write', 'delegate_task'],
+    }).inferenceOptions).toBeUndefined();
+    expect(loopCtx({
+      foregroundToolFace: true,
+      allowedToolNames: ['Read', 'Edit', 'delegate_task'],
+    }).inferenceOptions).toBeUndefined();
+    expect(loopCtx({
+      foregroundToolFace: true,
+      allowedToolNames: ['Read', 'Append', 'delegate_task'],
+    }).inferenceOptions).toBeUndefined();
+  });
 });

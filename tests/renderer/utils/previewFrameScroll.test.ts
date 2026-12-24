@@ -70,3 +70,17 @@ it('retries after layout and reports the clamped actual scroll, coalescing scrol
   frames.shift()!(32);
   expect(send).toHaveBeenLastCalledWith({ type: 'neo-preview-scroll', revision: 10, x: 8, y: 320 }, '*');
 });
+
+it('keeps repeated local fragment clicks inside srcdoc and respects page handlers', () => {
+  document.body.innerHTML = '<a href="#a%20b"><span>go</span></a><section id="a b"></section>';
+  const scroll = vi.fn();
+  document.querySelector('section')!.scrollIntoView = scroll;
+  runPreviewFrameDriver(createHtmlLocalitySelection, 11, 1000, 100, 1000);
+  const go = document.querySelector('span')!;
+  const click = () => go.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  expect(click()).toBe(false);
+  expect(click()).toBe(false);
+  go.onclick = e => e.preventDefault();
+  click();
+  expect(scroll).toHaveBeenCalledTimes(2);
+});

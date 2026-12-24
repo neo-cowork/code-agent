@@ -1,14 +1,16 @@
+import { listHomeLinks, resolveHome } from './sessionExpertHomes';
 // ============================================================================
 // Session Manager - 会话管理和恢复（中期记忆）
 // 支持云端优先的渐进加载策略
 // ============================================================================
 
 import { getHostUiLocale } from '../../config/hostUiLocale';
+import { applySessionOriginPermissionMarks } from '../../permissions/sessionOriginMarks';
 import { AppWindow } from '../../platform';
 import { getDatabase, type StoredSession } from '../core';
 import { getToolCache } from './toolCache';
 import { sanitizeModelConfigForSession, resolveCloudSessionTitle } from './sessionManagerNormalization';
-import { backfillMissingTelemetryUserPrompts } from './sessionManagerTelemetryBackfill';
+import { backfillMissingTelemetryUserPrompts, normalizePersistedSessionMessages } from './sessionManagerTelemetryBackfill';
 import { isSessionForkAnchorCandidate, restoreLocalMessageContent } from './sessionMessagePresentation';
 import { getAuthService } from '../auth/authService';
 import { getSupabase, isSupabaseInitialized } from './supabaseService';
@@ -75,7 +77,7 @@ export interface SessionCreateOptions {
 	  projectId?: string;
 	  readOnly?: boolean;
   retryOfSessionId?: string;
-  userId?: string | null; memoryMode?: Session['memoryMode'];
+  userId?: string | null; memoryMode?: Session['memoryMode']; executionMode?: Session['executionMode'];
 }
 
 export interface SessionListOptions {
@@ -215,7 +217,7 @@ export class SessionManager implements Disposable {
 	      parentSessionId: options.parentSessionId,
       sourceRunId: options.sourceRunId,
       engine: normalizeAgentEngineSession(options.engine),
-      memoryMode: options.memoryMode ?? 'auto',
+      memoryMode: options.memoryMode ?? 'auto', executionMode: options.executionMode === 'worktree' ? 'worktree' : 'local',
       suppressedMemoryEntryIds: [],
       readOnly: options.readOnly,
       retryOfSessionId: options.retryOfSessionId,
@@ -245,15 +247,9 @@ export class SessionManager implements Disposable {
     // cron/heartbeat 的审批由 B2 停车卡等待用户（24h backstop）；不要再把它们送进旧的 60s 终态路径。
     try {
       const { getPermissionModeManager } = await import('../../permissions/modes');
-      const { markShortTierSession } = await import('../../tools/shell/foregroundTier');
       const permissionManager = getPermissionModeManager();
       const originKind = session.origin?.kind;
-      if (originKind === 'cron' || originKind === 'heartbeat' || originKind === 'channel') {
-        permissionManager.markUnattendedSession(session.id);
-        markShortTierSession(session.id);
-        if (originKind !== 'channel') permissionManager.markUnattendedApprovalDegrade(session.id);
-        if (originKind === 'cron' && session.origin?.metadata?.trigger === 'first_wake') permissionManager.markFirstWakeSession(session.id);
-      }
+      await applySessionOriginPermissionMarks(session);
       permissionManager.initSessionMode(session.id, !session.parentSessionId && !session.retryOfSessionId && !session.readOnly && (originKind === undefined || originKind === 'manual') && !('useSettingsPermissionDefault' in options && options.useSettingsPermissionDefault === true) ? { userTask: true, isAdmin: (await import('../../ipc/adminGuard')).isCurrentUserAdmin } : undefined);
     } catch (err) {
       logger.warn('[SessionManager] 初始化会话权限档失败（不阻塞）:', err instanceof Error ? err.message : String(err));
@@ -304,7 +300,10 @@ export class SessionManager implements Disposable {
         const requiredMessageCount = Math.min(messageLimit, knownMessageCount);
         if (backfilled > 0 || cached.messages.length < requiredMessageCount) {
           const reloadLimit = Math.max(messageLimit, cached.messages.length + backfilled);
-          cached.messages = db.getRecentMessages(sessionId, reloadLimit);
+          cached.messages = normalizePersistedSessionMessages(
+            sessionId,
+            db.getRecentMessages(sessionId, reloadLimit),
+          );
           this.updateCachedWorkbenchState(cached);
           cached.messageCount = knownMessageCount;
         }
@@ -315,6 +314,7 @@ export class SessionManager implements Disposable {
     let storedSession = db.getSession(sessionId, { userId: ownerId });
     if (!storedSession) return null;
 
+    await applySessionOriginPermissionMarks(storedSession);
     const replayBoundary = {
       ownerUserId: storedSession.userId ?? null,
       projectId: storedSession.projectId ?? null,
@@ -342,13 +342,13 @@ export class SessionManager implements Disposable {
     // 懒加载：只加载最近 N 条消息（性能优化）
     const loadPersistedMessages = (): Message[] => {
       if (options.messageSource !== 'ledger') {
-        return db.getRecentMessages(sessionId, messageLimit);
+        return normalizePersistedSessionMessages(sessionId, db.getRecentMessages(sessionId, messageLimit));
       }
       if (!db.hasConversationBranch(sessionId)) return [];
       const messages = backfilled > 0 || !preloadedLedgerMessages
         ? loadLedgerMessages()
         : preloadedLedgerMessages;
-      return messages.slice(-messageLimit);
+      return normalizePersistedSessionMessages(sessionId, messages.slice(-messageLimit));
     };
 
     let messages = loadPersistedMessages();
@@ -485,7 +485,10 @@ export class SessionManager implements Disposable {
     return db.listArchivedSessions(limit, offset, this.currentOwnerUserId());
   }
 
-  /** 按专家 roleId 找最近活跃的专家主 thread（「去 TA 的会话」续聊判定，N-NAMEDMATE 刀 1）。纯 SQL 查询，不触发云端列表同步。 */
+  resolveExpertHome = (request: import('../../../shared/contract/expertThread').ExpertHomeRequest, scheduled = false) =>
+    resolveHome(this, this.currentOwnerUserId(), request, scheduled);
+  expertHomeLinks = (id: string, busy: (id: string) => boolean) => listHomeLinks(this.currentOwnerUserId(), id, busy);
+
   async findLatestExpertThreadSession(roleId: string): Promise<StoredSession | null> { return getDatabase().findLatestExpertThreadSession(roleId, this.currentOwnerUserId()); }
 
   /**
@@ -1044,7 +1047,7 @@ export class SessionManager implements Disposable {
     if (!this.getAccessibleStoredSession(sessionId)) {
       return [];
     }
-    return db.getMessages(sessionId, limit, undefined, options);
+    return normalizePersistedSessionMessages(sessionId, db.getMessages(sessionId, limit, undefined, options));
   }
 
   async replaceMessages(sessionId: string, messages: Message[], updatedAt?: number): Promise<void> {
@@ -1104,7 +1107,7 @@ export class SessionManager implements Disposable {
     if (!this.getAccessibleStoredSession(sessionId)) {
       return [];
     }
-    return db.getRecentMessages(sessionId, count, options);
+    return normalizePersistedSessionMessages(sessionId, db.getRecentMessages(sessionId, count, options));
   }
 
   /**
@@ -1118,10 +1121,10 @@ export class SessionManager implements Disposable {
         hasMore: false
       };
     }
-    const messages = db.getMessagesBefore(sessionId, beforeTimestamp, limit);
+    const rawMessages = db.getMessagesBefore(sessionId, beforeTimestamp, limit);
     return {
-      messages,
-      hasMore: messages.length === limit
+      messages: normalizePersistedSessionMessages(sessionId, rawMessages),
+      hasMore: rawMessages.length === limit
     };
   }
 

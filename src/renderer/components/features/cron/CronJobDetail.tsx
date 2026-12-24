@@ -1,3 +1,4 @@
+import { RoutineControls } from '../../workbench/DemoRoutine';
 // ============================================================================
 // CronJobDetail —— 自动化中心右侧任务详情。
 // 头部两行摘要（调度+下次运行 / 状态+动作）取代早期四磁贴；重试/超时等工程参数
@@ -25,6 +26,7 @@ import {
 import { CronExecutionList } from './CronExecutionList';
 import { CronExecutionDetail } from './CronExecutionDetail';
 import { cronMailboxDigest, formatMailboxDigestScope } from '../../../i18n/cronMailboxDigest';
+import { MORNING_TRIAGE_READ_ONLY_EN, MORNING_TRIAGE_READ_ONLY_ZH } from '../../../i18n/morningTriageReadOnly';
 import { CLOUD_ROLE_BOUND_ERROR } from './CronCloudRoleRestriction';
 import { FlatFeeBudgetNote } from './FlatFeeBudgetNote';
 import { CronRunsOnPill } from './CronRunsOnSelector';
@@ -140,6 +142,10 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
   const displayDescription = builtinDisplay?.description ?? getRoleWakeJobDescription(job, language) ?? job.description;
   const displayTags = getVisibleJobTags(job);
   const isBuiltin = isBuiltinMaintenanceJob(job);
+  const actionSummary = formatActionSummary(job, language);
+  const hasTriageReadOnlyCopy = job.action.type === 'agent' && (
+    actionSummary.includes(MORNING_TRIAGE_READ_ONLY_ZH) || actionSummary.includes(MORNING_TRIAGE_READ_ONLY_EN)
+  );
   const cronTimeZone = job.schedule.type === 'cron' ? job.schedule.timezone : undefined;
   const scheduleSummary = job.schedule.type === 'cron'
     ? formatCronScheduleLabelWithZone(job.schedule.expression, job.schedule.timezone, language)
@@ -151,7 +157,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
       await updateJob(job.id, { enabled: !job.enabled });
     } catch (err) {
       const message = err instanceof Error ? err.message : '';
-      setToggleError(message.includes(CLOUD_ROLE_BOUND_ERROR) ? cc.cloudRoleBoundHint : message || cc.simpleCreateFailed);
+      setToggleError(job.action.type === 'demonstration' ? cc.simpleCreateFailed : message.includes(CLOUD_ROLE_BOUND_ERROR) ? cc.cloudRoleBoundHint : message || cc.simpleCreateFailed);
     }
   };
 
@@ -220,7 +226,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             )}
             {(job.maxRunBudget ?? 0) > 0 && <div className="mt-2"><FlatFeeBudgetNote variant="center" /></div>}
             <div className="mt-2 max-w-3xl text-sm">
-              {displayDescription ? (
+              {job.action.type === 'demonstration' ? new URL(job.action.startUrl).host : displayDescription ? (
                 <p className="text-zinc-400">{displayDescription}</p>
               ) : (
                 // 引导文案 + 入口样式（不接功能）：虚线描边 = 可补全的占位，不是报错
@@ -236,7 +242,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-1">
-            {!isBuiltin && <button /* ds-allow:button: 详情头部超小文本按钮组（py-1.5 text-xs），primitive 最小 sm 仍更大 */
+            {job.action.type === 'demonstration' ? <RoutineControls id={job.id} refresh={job} /> : !isBuiltin && <button /* ds-allow:button: 详情头部超小文本按钮组（py-1.5 text-xs），primitive 最小 sm 仍更大 */
               onClick={() => openEditEditor(job.id)}
               className="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
             >
@@ -252,7 +258,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             </button>
             <button /* ds-allow:button: 同上，超小文本按钮组（蓝色语义） */
               onClick={handleTrigger}
-              disabled={isTriggering}
+              disabled={isTriggering || (job.action.type === 'demonstration' && (!job.enabled || !!loginWallPause))}
               className="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-badge-info transition-colors hover:bg-blue-500/10 hover:text-badge-info disabled:opacity-50"
             >
               <Play className="h-3.5 w-3.5" />
@@ -304,7 +310,13 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
                 : mailAccessLost ? t.cronMailAccess.lost : job.enabled ? cc.enabled : cc.disabled}
               testId="cron-detail-enabled-state"
             />
-            <SummaryItem label={cc.cardAction} value={formatActionSummary(job, language)} testId="cron-detail-action" />
+            {hasTriageReadOnlyCopy ? (
+              // The limit appears near the end of the brief; a single truncated line never shows it.
+              <details className="min-w-0 basis-full text-sm" data-testid="cron-detail-action">
+                <summary className="cursor-pointer text-xs text-zinc-500">{cc.cardAction}</summary>
+                <p className="mt-1 whitespace-pre-wrap break-words text-zinc-200">{actionSummary}</p>
+              </details>
+            ) : <SummaryItem label={cc.cardAction} value={actionSummary} testId="cron-detail-action" />}
             <CronResultChannelSummary value={job.resultChannel} />
           </div>
           {job.runsOn === 'local' && job.action.type === 'agent' && job.action.mailboxDigest?.enabled && (
@@ -356,7 +368,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             <CronRunsOnPill runsOn={job.runsOn} localLabel={cc.locationLocal} cloudLabel={cc.locationCloud} />
             <LockKeyhole className="h-3.5 w-3.5 text-zinc-500" />
             <span className="text-xs text-zinc-500">{cc.locationCreatedImmutable}</span>
-            {!isBuiltin && <button
+            {!isBuiltin && job.action.type !== 'demonstration' && <button
               type="button"
               onClick={() => openCopyEditor(job.id)}
               className="ml-auto inline-flex items-center gap-1 text-xs text-badge-info hover:text-badge-info"

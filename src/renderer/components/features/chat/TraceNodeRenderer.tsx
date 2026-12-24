@@ -12,6 +12,7 @@ import { HumanizedText } from '../../HumanizedText';
 import { resolveRoleLabel, useRoleLabels } from '../../../stores/roleLabelsStore';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import type { TraceNode } from '@shared/contract/trace';
+import { useApprovalPresentation } from '../../../hooks/useToolCallTerminalResolver';
 import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
 import type { FileChange } from '../../../utils/turnDiffSummary';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
@@ -47,6 +48,7 @@ import { humanizeToolError } from '../../../utils/toolExecutionPresentation';
 import { useI18n } from '../../../hooks/useI18n';
 import { getRoleToolCapabilities } from '../../../utils/roleToolCapabilities';
 import { formatEditRoleUserPrompt } from '../../../utils/formatEditRoleUserPrompt';
+import { isInternalBackgroundDispatchPrompt } from '../../../utils/userBubbleSanitizer';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { getStreamInterruptionReasonLabel } from '../../../utils/streamInterruptionPresentation';
 import { localizeSteerInterruptionTail } from '../../../utils/localizeSteerInterruptionTail';
@@ -90,6 +92,12 @@ interface TraceNodeRendererProps {
   showMemoryChip?: boolean;
   /** 本轮已有降级横幅时隐藏仅因降级而存在的路由 chip。 */
   hideRouteChip?: boolean;
+  /** 本轮处于失败/中断终态：产物区不得展示绿色成功框（NEO-090）。 */
+  turnFailed?: boolean;
+  /** 当前会话/轮次的工作目录，用于按相对路径区分交付物与过程子目录。 */
+  workingDirectory?: string | null;
+  /** 当前轮次用户原始请求，用于尊重用户显式点名的交付文件名或格式。 */
+  userPrompt?: string;
 }
 
 export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
@@ -106,6 +114,9 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
   fileChangesByPath,
   showMemoryChip,
   hideRouteChip,
+  turnFailed,
+  workingDirectory,
+  userPrompt,
 }) => {
   const { t } = useI18n();
   let content: React.ReactNode;
@@ -117,6 +128,7 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
           messageId={messageContextMenuId(node) ?? node.id}
           sessionId={sessionId}
           content={node.content}
+          metadata={node.metadata}
           attachments={attachments}
           sourceType={node.metadata?.source}
           mcpAppSource={node.metadata?.workbench?.mcpAppSource}
@@ -190,7 +202,10 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
           node={node}
           sessionId={sessionId}
           isStreaming={isStreaming}
+          turnFailed={turnFailed}
           fileChangesByPath={fileChangesByPath}
+          workingDirectory={workingDirectory}
+          userPrompt={userPrompt}
         />
       );
       break;
@@ -213,6 +228,7 @@ const UserNode: React.FC<{
   messageId: string;
   sessionId?: string;
   content: string;
+  metadata?: import('@shared/contract').MessageMetadata;
   attachments?: import('@shared/contract').MessageAttachment[];
   /** 输入来源（§8.2）：voice/dictation 的气泡加来源小标 */
   sourceType?: 'voice' | 'dictation' | 'typed';
@@ -230,7 +246,7 @@ const UserNode: React.FC<{
   onRewind?: (messageId: string, content: string) => void;
   rewindDisabled?: boolean;
   streaming?: boolean;
-}> = ({ messageId, sessionId, content, attachments, sourceType, delegationTitle, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, mcpAppSource, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
+}> = ({ messageId, sessionId, content, metadata, attachments, sourceType, delegationTitle, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, mcpAppSource, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
   const { t, language } = useI18n();
   const roleLabels = useRoleLabels();
   const editAndResendMessage = useMessageActionStore((state) => state.editAndResendMessage);
@@ -245,6 +261,16 @@ const UserNode: React.FC<{
     ? normalizeSpokenFileName(rawDisplayContent)
     : rawDisplayContent;
   const shownContent = formatEditRoleUserPrompt(displayContent, t.roleEditReceipt.userPrompt, roleLabels, language);
+  // NEO-087 渲染层兜底：仅按可信元数据、消息开头协议信封与历史 telemetryRecovered 标记拦截内部后台指令，不误杀真实用户气泡。
+  if (
+    (
+      isInternalBackgroundDispatchPrompt(content, metadata, { messageId })
+      || isInternalBackgroundDispatchPrompt(shownContent, metadata, { messageId })
+    )
+    && !attachments?.length
+  ) {
+    return null;
+  }
   const showUserChrome = Boolean(shownContent) || sendFailed || imageDataLost;
 
   return (
@@ -507,7 +533,7 @@ const AssistantTextNode: React.FC<{
     turnStreaming && !hasRenderableContent && !(node.thinking || node.reasoning)?.trim();
   const bareStopReason = !node.content && !node.metadata?.agentError ? node.metadata?.streamInterruptionReason : undefined;
   if (bareStopReason) {
-    return <div data-testid="bare-interruption-note" className="py-1 text-xs text-zinc-500">{getStreamInterruptionReasonLabel(bareStopReason, t)}</div>;
+    return <div data-testid="bare-interruption-note" className="py-1 text-xs leading-5 text-zinc-500">{getStreamInterruptionReasonLabel(bareStopReason, t)}</div>;
   }
   if (!hasRenderableContent) {
     if (!isActiveEmptyGap) return null;
@@ -606,8 +632,13 @@ const AssistantTextNode: React.FC<{
         </MessageContextFrame>
       )}
 
+      {/* 用户停掉的半截回答：正文之外的一行说明，不进复制内容 */}
+      {node.content && node.stoppedPartialReason && !node.stoppedPartialCovered && !turnStreaming && !isAnimating && (
+        <div data-testid="stopped-partial-note" className="py-1 text-xs text-zinc-500">{getStreamInterruptionReasonLabel(node.stoppedPartialReason, t)}</div>
+      )}
+
       {handoffEnded && (
-        <div data-testid="background-handoff-ended-note" className="mt-1 text-xs text-zinc-500">
+        <div data-testid="background-handoff-ended-note" className="mt-1 text-xs leading-5 text-zinc-500">
           {t.backgroundPanel.handoffEnded[handoffEnded]}
         </div>
       )}
@@ -683,12 +714,13 @@ const AssistantTextNode: React.FC<{
 const ToolCallNode: React.FC<{ node: TraceNode; sessionId?: string; unfinishedToolIsLive?: boolean }> = ({ node, sessionId, unfinishedToolIsLive }) => {
   const sessionProcessing = useAppStore(state => Boolean(sessionId && state.processingSessionIds.has(sessionId)));
   const sessionLive = Boolean(unfinishedToolIsLive || sessionProcessing);
-  if (!node.toolCall) return null;
+  const [presented] = useApprovalPresentation(sessionId, sessionLive, [node]);
+  if (!presented.toolCall) return null;
 
   // Reconstruct ToolCall object for ToolCallDisplay
   // 必须把语义字段（shortDescription / targetContext / expectedOutcome）一起带回来，
   // 否则 ToolCallDisplay / ToolHeader 拿不到，会 fallback 到机械路径并多渲染重复信息
-  const toolCall = traceTerminalToolCall(node.toolCall);
+  const toolCall = traceTerminalToolCall(presented.toolCall);
 
   return (
     <ToolCallDisplay

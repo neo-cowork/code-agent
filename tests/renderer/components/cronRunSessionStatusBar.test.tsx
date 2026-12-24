@@ -312,6 +312,7 @@ describe('CronRunSessionStatusBar（组件）', () => {
     expect(screen.getByTestId('cron-run-status-text').textContent).toContain('等你确认');
     expect(screen.getByTestId('cron-run-status-text').textContent).toContain('运行命令');
     expect(screen.queryByTestId('cron-run-command')).toBeNull();
+    expect(screen.queryByTestId('cron-run-approval-detail')).toBeNull();
     const toggle = screen.getByTestId('cron-run-command-toggle');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(toggle);
@@ -329,6 +330,25 @@ describe('CronRunSessionStatusBar（组件）', () => {
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, 'req-1', 'deny', 'session-1');
     });
+  });
+
+  it.each([
+    ['zh', '等你确认：写入金山文档', '文件「周报.xlsx」 · 工作表「Sheet1」 · A1 → 已确认'],
+    ['en', 'Needs your approval: Write to Kingsoft Docs', 'File "Weekly.xlsx" · Sheet "Sheet1" · A1 → Confirmed'],
+  ] as const)('%s: a connector write says what it changes next to the approve button, without the tool name', async (language, line, argsPreview) => {
+    useAppStore.setState({ language });
+    showSession(cronRunSession);
+    getExecutionsMock.mockResolvedValue([makeExecution({ status: 'running' })]);
+    listParkedApprovalsMock.mockResolvedValue([{
+      id: 'req-write', kind: 'tool_approval', sessionId: 'session-1', tool: 'mcp__kdocs__sheet.update_range_data',
+      requestedAt: Date.now() - 5_000, status: 'pending', argsPreview,
+    }]);
+    render(<CronRunSessionStatusBar sessionId="session-1" />);
+    expect((await screen.findByTestId('cron-run-approval-detail')).textContent).toBe(argsPreview);
+    expect(screen.getByTestId('cron-run-status-text').textContent).toBe(line);
+    expect(screen.getByTestId('cron-run-status').textContent).not.toMatch(/sheet\.update_range_data|mcp__/);
+    expect(screen.getByTestId('cron-run-status').contains(screen.getByTestId('cron-run-approval-detail'))).toBe(true);
+    expect(screen.queryByTestId('cron-run-command-toggle')).toBeNull();
   });
 
   it('等批准：en 用半角冒号模板，整行无 CJK 字符或全角标点（N-FIX-EN-UI-HARDCODED-ZH-SYSTEMIC-FU3）', async () => {

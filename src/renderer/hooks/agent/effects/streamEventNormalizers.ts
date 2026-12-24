@@ -528,6 +528,10 @@ function normalizeToolStrategyDiagnostics(value: unknown): ModelToolStrategyDiag
   const mcpServerIds = Array.isArray(value.mcpServerIds)
     ? value.mcpServerIds.filter((item): item is string => typeof item === 'string' && item.length > 0)
     : undefined;
+  const evidence = isRecord(value.programmaticEvidence) ? value.programmaticEvidence : {};
+  const workflowExperiment = getBooleanField(evidence, 'workflowExperiment');
+  const selected = getBooleanField(evidence, 'selected');
+  const succeeded = getBooleanField(evidence, 'succeeded');
   const tokenSavings = isRecord(value.tokenSavings)
     ? (() => {
       const status = getEnumField(value.tokenSavings, 'status', TOOL_TOKEN_SAVINGS_STATUSES);
@@ -624,6 +628,13 @@ function normalizeToolStrategyDiagnostics(value: unknown): ModelToolStrategyDiag
     ...(mcpServerIds && mcpServerIds.length > 0 ? { mcpServerIds } : {}),
     programmaticToolCalling,
     programmaticToolCount,
+    ...(workflowExperiment !== undefined ? {
+      programmaticEvidence: {
+        workflowExperiment,
+        ...(selected !== undefined ? { selected } : {}),
+        ...(selected && succeeded !== undefined ? { succeeded } : {}),
+      },
+    } : {}),
     ...(tokenSavings ? { tokenSavings } : {}),
   };
 }

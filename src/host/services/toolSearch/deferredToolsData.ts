@@ -375,6 +375,13 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     source: 'builtin',
   },
   {
+    name: 'point_on_screen',
+    shortDescription: 'Mark one on-screen control for the user; does not click',
+    tags: ['vision'],
+    aliases: ['point', 'mark control', 'show where to click'],
+    source: 'builtin',
+  },
+  {
     name: 'desktop_context_now',
     shortDescription: '读取最新的本机桌面上下文',
     tags: ['memory', 'vision'],
@@ -886,6 +893,14 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     shortDescription: '列出本机可用于组队的权威专家名册（起草团队前先调它，别用 Bash/Glob 猜角色）',
     tags: ['planning'],
     aliases: ['list experts', 'list roles', 'available experts', '专家名册', '有哪些专家', '可用角色'],
+    source: 'builtin',
+  },
+  {
+    name: 'list_scheduled_tasks',
+    omitFromPromptSummary: true,
+    shortDescription: 'Read scheduled tasks across roles, including paused tasks and next runs',
+    tags: ['planning'],
+    aliases: ['list scheduled tasks', 'scheduled task inventory', '定时任务列表', '名下在跑什么'],
     source: 'builtin',
   },
   {

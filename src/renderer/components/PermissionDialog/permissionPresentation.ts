@@ -172,7 +172,7 @@ export function isDangerousRequestShape(request: PermissionRequest): boolean {
     || (request.type === 'command' && isDangerousCommand(request.details.command));
 }
 
-/** 高危命令：卡面必须让人看见命令本身与危险标识，不能藏进折叠详情。 */
+/** 高危命令：卡面保留风险后果和危险标识，命令原文可展开核对。 */
 export function isHighRiskCommandRequest(request: PermissionRequest): boolean {
   const risk = request.details.commandRiskLevel;
   return request.type === 'dangerous_command'
@@ -196,6 +196,13 @@ function sanitizeObjectLabel(raw: string): string | undefined {
   return collapsed.length > MAX_OBJECT_PREVIEW_CHARS
     ? `${collapsed.slice(0, MAX_OBJECT_PREVIEW_CHARS - 1)}…`
     : collapsed;
+}
+
+export function commandPurpose(request: PermissionRequest): string | undefined {
+  const { command, description } = request.details;
+  if (!command || !description || request.tool.toLowerCase() !== 'bash' || isHighRiskCommandRequest(request)) return;
+  const purpose = sanitizeObjectLabel(description);
+  if (purpose && !command.includes(purpose) && !description.includes(command) && !/[\n`{};]/u.test(description)) return purpose;
 }
 
 function firstRecipientFromRawArgs(value: unknown): string | undefined {
@@ -282,6 +289,10 @@ export function permissionSummary(request: PermissionRequest, t: Translations, l
     .replace('{site}', browser.target?.slice(browser.target.indexOf('@') + 1) ?? copy.unknownSite);
 
   const p = t.decisionCard.permission;
+  const send = request.details.screenshotSend;
+  if (request.tool === 'screenshot.analyze' && send) {
+    return p.screenshotSend[send.scope].replace('{recipient}', () => `${send.provider} / ${send.model}`);
+  }
   if (isGenericCommandRequest(request)) return actionObjectQuestion(request, t, language) ?? p.genericApprovalQuestion;
   const target = fileTarget(request);
   const compactTarget = target ? compactFileTarget(target, p) : undefined;
@@ -313,8 +324,13 @@ export function permissionSummary(request: PermissionRequest, t: Translations, l
         ? p.questionFileDelete.replace('{target}', `${compactTarget}${qualifier}`)
         : (actionObjectQuestion(request, t, language) ?? p.questionFallback);
     case 'command':
-    case 'dangerous_command':
+    case 'dangerous_command': {
+      const { command } = request.details;
+      if (command && request.tool.toLowerCase() === 'bash' && !isHighRiskCommandRequest(request)) {
+        if (/^\s*(?:node|python3?|ruby)\s/u.test(command)) return p.commandScript;
+      }
       return p.questionCommand;
+    }
     case 'network': {
       // N-HTTPREQ-CONNECTOR-CARD-DISCLOSE：连接器令牌写不是普通「访问 URL」——请求会以
       // 用户已连接应用的身份发出，问句必须点名连接器与「以你的身份」，URL 详情交给披露块。
@@ -559,6 +575,17 @@ export function permissionConsequence(
       .replace('{count}', fileCountText(writeCount, t));
   }
   if (request.type === 'command' || request.type === 'dangerous_command') {
+    const securityFlags = request.details.commandSecurityFlags ?? [];
+    const networkOnlyFlags = securityFlags.length > 0 && securityFlags.every((flag) => (
+      flag === 'egress_private_host'
+      || flag === 'egress_loopback_readonly'
+      || flag === 'egress_unresolvable_target'
+    ));
+    if (request.dangerLevel !== 'danger' && networkOnlyFlags) {
+      return securityFlags.includes('egress_loopback_readonly')
+        ? p.consequenceLocalNetworkProbe
+        : p.consequencePrivateNetworkCommand;
+    }
     if (isHighRiskCommandRequest(request)) return p.consequenceHighRiskCommand;
     // 分类器点了名的两类（#1611）：推到 Git 远端是外发，读凭据路径是隐私，卡面必须说出来。
     const classifierRules = request.decisionTrace?.steps.map((step) => step.rule) ?? [];

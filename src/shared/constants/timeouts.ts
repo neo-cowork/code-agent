@@ -7,6 +7,11 @@ export const INFERENCE_TIMEOUTS = {
    * 挂死会话即此形态。普通瞬态错误（502/ECONNRESET，秒级失败）的重试预算不变。
    */
   TIMEOUT_RETRY_MAX: 2,
+  /** Attended computer tasks, measured from serialized request dispatch. */
+  COMPUTER_USE_FIRST_OUTPUT_MS: 15_000,
+  // Hidden reasoning does not extend this final wait for visible output.
+  COMPUTER_USE_RETRY_MS: 60_000,
+  COMPUTER_USE_SIZE_ALLOWANCE: { bytes: 32 * 1024, ms: 1_000, maxMs: 15_000 },
   /** artifact 修复 compact 重发（更小上下文单发）的整请求超时 */
   ARTIFACT_COMPACT_RETRY_REQUEST_MS: 90_000,
   /** 同上：首字节超时 */
@@ -17,6 +22,12 @@ export const INFERENCE_TIMEOUTS = {
   FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS: 30_000,
   /** 前台指挥面流式 chunk 间无数据超时（防半截 delegate_task 卡满 120s 预算） */
   FOREGROUND_COMMAND_CENTER_INACTIVITY_MS: 30_000,
+  /** 长内容/产物文件生成（AI SDK 流式路径）首字节超时 */
+  ARTIFACT_STREAM_FIRST_BYTE_MS: 60_000,
+  /** 长内容/产物文件生成（AI SDK 流式路径）chunk 间无数据超时（覆盖上游拼装长 Write 参数静默窗口） */
+  ARTIFACT_STREAM_INACTIVITY_MS: 180_000,
+  /** 长内容/产物文件生成流式断流耗尽后的单次非流式兜底请求超时 */
+  ARTIFACT_NON_STREAMING_FALLBACK_MS: 300_000,
   /** 快模型旁路未显式传 signal 时的单次请求兜底超时（对齐最长调用方预算 SKILL_REVIEW.TIMEOUT_MS=90s，防无界挂满 undici 300s） */
   QUICK_MODEL_REQUEST_MS: 90_000,
   /** 记忆模型旁路未显式传 signal 时的单次请求兜底超时（对齐复盘 SKILL_REVIEW.TIMEOUT_MS=90s；整理 60s 等更短预算调用方显式传 signal） */
@@ -90,6 +101,22 @@ export const LSP_PROCESS = {
 
 export const CUA_APP_NAME_TIMEOUTS = {
   PLIST_READ_MS: 1_000,
+} as const;
+
+/**
+ * 桌面滚动送达后，画面没变时再观察的间隔（滚动可能在驱动返回后才结束）。
+ * WINDOW_MS 内才会开始新的一次观察。真机一次观察要 0.3～0.8 秒，所以单次另给上限，超时就当没法核对。
+ */
+export const CUA_SCROLL_CHECK = {
+  RECHECK_DELAYS_MS: [200, 300, 400],
+  WINDOW_MS: 1_000,
+  LOOK_TIMEOUT_MS: 3_000,
+} as const;
+
+/** Short, independent deadlines for the read-only coordinate-click checks. */
+export const CUA_POINT_CLICK_CHECK = {
+  LIST_TIMEOUT_MS: 750,
+  ZOOM_TIMEOUT_MS: 1_500,
 } as const;
 
 /** DAG 调度器配置 */
@@ -170,6 +197,9 @@ export const INTERACTION_TIMEOUTS = {
    * 等待用户，等待期间由 beginHumanWait/endHumanWait 暂停该会话的工具计时。
    */
   PARKED_APPROVAL: 86_400_000,
+  WAKE_OWNER_WAIT: 35_000,
+  WAKE_OWNER_POLL: 250,
+  WAKE_APPROVAL_RECHECK: 30_000,
   /** cron/heartbeat 及断线续跑的停车审批无人应答降级期限（30 分钟）；channel/voice 仍走 24h 兜底。 */
   UNATTENDED_PARKED_APPROVAL_DEGRADE: 1_800_000,
   /** Pending mail drafts remain available for seven days from creation. */
@@ -343,6 +373,7 @@ export const BROWSER_TIMEOUTS = {
    * 回收路径在放回池子之前要等这次读取；页面主线程卡住时不能把清理挂死。
    */
   KEPT_RESULT_SNAPSHOT_CAPTURE: 5_000,
+  KEPT_RESULT_SNAPSHOT_RESOURCES: 2_000,
 } as const;
 
 /** artifact_runnable 断言家族超时（浏览器类走 GAME_VALIDATION_TIMEOUTS / ARTIFACT_PREVIEW_HEALTH） */
@@ -904,10 +935,24 @@ export const LIVE_MODEL_CATALOG_TIMEOUTS = {
   SHORT_LISTING_RECHECK_MS: 5 * 60_000,
 } as const;
 
+export const DEMO_TRIAL = { responseMs: 3000, pollMs: 80 } as const;
 export const DEMO_OBSERVATION = { limitMs: 10 * 60_000, refreshMs: 400 } as const;
 
 export const BROWSER_HOST_TIMEOUTS = {
   job: 120_000,
+  interactionExpect: 5000,
+  interactionSettle: 200,
+  canvasPaint: 1_500,
   cancelGrace: 2_000,
   terminateGrace: 1_000,
+} as const;
+
+/** HTML 响应式与运行态质量检查超时预算 */
+export const HTML_QUALITY_CHECK_TIMEOUTS = {
+  /** 单次 HTML 质量检查默认总预算 (ms) */
+  TOTAL_MS: 12_000,
+  /** 单次 page.goto 导航超时上限 (ms) */
+  NAVIGATION_MAX_MS: 6_000,
+  /** 单次 page.evaluate 探针执行的宿主截止上限 (ms) */
+  EVALUATE_MAX_MS: 5_000,
 } as const;

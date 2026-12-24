@@ -100,6 +100,66 @@ export interface ToolDescriptionContext extends SharedToolDescriptionContext {
   readonly model?: string;
 }
 
+export type ProgramRange = readonly [number, number];
+
+/** What a program receives in place of display text. The host issues every field. */
+export interface ProgramPage {
+  readonly ok: true;
+  readonly data: unknown;
+  readonly coverage: {
+    readonly scopeId: string;
+    readonly snapshot: string;
+    /** About the whole source: `truncated` ended early, `unknown` cannot be vouched for. */
+    readonly state: 'complete' | 'more' | 'truncated' | 'unknown';
+    readonly next?: string;
+    readonly coveredRanges: readonly ProgramRange[];
+    readonly observed: number;
+    readonly expected?: number;
+  };
+  readonly sourceRefs: readonly string[];
+}
+
+export interface ProgramFailure {
+  readonly ok: false;
+  readonly code: string;
+  readonly retryable: boolean;
+  readonly execution: 'not_started' | 'completed' | 'unknown';
+}
+
+/** Facts a handler reports with its data. Paths stay in the host ledger. */
+export type ProgramSource = {
+  readonly snapshot: string;
+  /** Rows or entries on this page, then everything this cursor chain returned. */
+  readonly ranges: readonly ProgramRange[];
+  readonly covered: readonly ProgramRange[];
+  /** Known only once the end of the source was reached. */
+  readonly total?: number;
+  readonly next?: string;
+  /** Reasons the source cannot be called complete even when every range is covered. */
+  readonly flaws?: readonly string[];
+} & ({ readonly file: string } | { readonly targets: readonly string[] });
+
+/** Present only while a program's child call runs. Direct calls never see it. */
+export interface ProgramPort {
+  readonly id: string;
+  /** Whether a path, once its links are followed, stays in this program's workspace. */
+  allows(target: string): boolean;
+  /** Reports the file and version a handler opened, whether or not a page follows. */
+  opened(file: string, snapshot: string): void;
+  page(data: unknown, source: ProgramSource): ProgramPage;
+}
+
+/** Host-only planning declaration. Ordinary schemas grant no programmatic access. */
+export interface ProgrammaticDeclaration extends ToolSchema {
+  readonly children: readonly {
+    readonly schema: ToolSchema;
+    readonly version: number;
+    readonly scope: 'workspace';
+    readonly effect: 'read';
+    readonly signature: string;
+  }[];
+}
+
 export interface ToolSchema {
   readonly name: string;
   readonly description: string;
@@ -347,7 +407,11 @@ export interface ToolContext {
   readonly executeTool?: (
     toolName: string,
     params: Record<string, unknown>,
+    // Host controls only. Never spread script arguments into this object.
+    controls?: { signal?: AbortSignal; deadline?: AbortSignal; revoked?: AbortSignal; cpuLimit?: AbortSignal },
   ) => Promise<{ success: boolean; error?: string; result?: unknown }>;
+  /** Set for a program's child: return `page` instead of formatting text. */
+  readonly program?: ProgramPort;
   /** 当前 turn 的显式工具作用域 */
   readonly toolScope?: WorkbenchToolScope;
   /** 当前 turn 的结构化执行意图 */
@@ -456,7 +520,7 @@ export interface ToolProgress {
 // ----------------------------------------------------------------------------
 
 export type ToolResult<Output = unknown> =
-  | { ok: true; output: Output; meta?: Record<string, unknown> }
+  | { ok: true; output: Output; page?: ProgramPage; meta?: Record<string, unknown> }
   | { ok: false; error: string; userMessage?: string; code?: string; meta?: Record<string, unknown> };
 
 // ----------------------------------------------------------------------------

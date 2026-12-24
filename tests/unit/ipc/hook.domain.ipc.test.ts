@@ -87,7 +87,7 @@ describe('hook.ipc dispatch 特征：list', () => {
     h.mergeHooks.mockReturnValueOnce([{
       event: 'Stop',
       matcher: /^Bash$/,
-      hooks: [{ type: 'command', command: 'notify.sh', disabled: true }],
+      hooks: [{ type: 'command', name: '会议归档', command: 'notify.sh', disabled: true }],
       sources: ['project'],
       parallel: false,
       hookType: 'observer',
@@ -98,7 +98,7 @@ describe('hook.ipc dispatch 特征：list', () => {
       success: true,
       data: {
         enabled: [{
-          event: 'Stop', description: '停止时', matcher: '^Bash$', type: 'command', hint: 'notify.sh',
+          event: 'Stop', description: '停止时', matcher: '^Bash$', type: 'command', name: '会议归档', hint: 'notify.sh',
           sources: ['project'], hookType: 'observer', parallel: false, disabled: true, key: 'Stop::command::notify.sh',
         }],
         unused: [{ event: 'SessionStart', description: '会话开始' }],

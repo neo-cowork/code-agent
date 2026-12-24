@@ -273,6 +273,7 @@ function parseScriptOutput(
         ...(action === 'error' && { failureKind: 'unknown' as const }),
         message: message === undefined ? undefined : applyHookOutputBudget(message, context),
         modifiedInput: readString(json, 'modifiedInput'),
+        ...(json.modifiedOutput !== undefined && { modifiedOutput: json.modifiedOutput }),
         duration,
       };
     }

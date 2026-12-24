@@ -8,6 +8,7 @@
 // 和 legacy toolRegistry.ts 完全独立，不互相 import。
 // ============================================================================
 
+import { runCodeDeclaration } from './programmaticDeclaration';
 import { ToolRegistry } from './registry';
 import { registerMigratedTools } from './modules';
 import { setProtocolToolRegistryPort } from './protocolToolRegistration';
@@ -19,6 +20,7 @@ let singleton: ToolRegistry | null = null;
 export function getProtocolRegistry(): ToolRegistry {
   if (!singleton) {
     singleton = new ToolRegistry();
+    singleton.registerDeclaration(runCodeDeclaration);
     registerMigratedTools(singleton);
   }
   return singleton;
@@ -52,6 +54,7 @@ setProtocolToolRegistryPort({
   register: (schema, loader) => getProtocolRegistry().register(schema, loader),
   unregister: (name) => getProtocolRegistry().unregister(name),
   has: (name) => getProtocolRegistry().has(name),
+  getDeclaration: (name) => getProtocolRegistry().getDeclaration(name),
   getSchemas: () => getProtocolRegistry().getSchemas(),
   resolve: (name) => getProtocolRegistry().resolve(name),
 });

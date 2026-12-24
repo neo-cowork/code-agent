@@ -109,7 +109,7 @@ export function getApprovalWaitMs(toolCallId: string | undefined, now: number): 
   if (!toolCallId) return 0;
   const state = approvalWaits.get(toolCallId);
   if (!state) return 0;
-  return state.accumulatedMs + (state.waitingSince ? now - state.waitingSince : 0);
+  return state.accumulatedMs + (state.waitingSince !== undefined ? now - state.waitingSince : 0);
 }
 
 /** 工具调用收口时清账，避免 Map 随长会话无限长。 */
@@ -136,7 +136,7 @@ export function endApprovalWait(toolCallId: string | undefined, sessionId?: stri
   try {
     if (!toolCallId) return;
     const state = approvalWaits.get(toolCallId);
-    if (!state?.waitingSince) return;
+    if (state?.waitingSince === undefined) return;
     state.pendingCount -= 1;
     if (state.pendingCount > 0) return;
     state.pendingCount = 0;

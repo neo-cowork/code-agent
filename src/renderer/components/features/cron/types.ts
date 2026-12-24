@@ -27,6 +27,7 @@ import { CRON_AGENT_TYPES, CRON_EVENT_TRIGGER } from '@shared/constants';
 import { formatCronExpressionLabel, humanizeEverySchedule, type CronHumanLang } from '@shared/cronHumanize';
 import { redactCommandKeywordSecrets, redactCredentialText } from '@shared/security/secretPatterns';
 import { cronEditorChromeZh } from '../../../i18n/cronEditorChrome';
+import { presentMorningTriageReadOnly } from '../../../i18n/morningTriageReadOnly';
 import { formatDateTime } from '../../../utils/formatDateTime';
 import { mailboxDisplayName } from '../../../utils/mailboxDisplayName';
 import { readWakeSkipFromResult } from '@shared/cronRunLedger';
@@ -104,6 +105,8 @@ export interface CronJobDraft {
   toolParametersText: string;
   agentType: string;
   agentPrompt: string;
+  /** Stored text when the editor presents an updated template sentence. Never sent as draft metadata. */
+  originalAgentPrompt?: string;
   agentContextText: string;
   agentRoleId?: string;
   agentLibraryProjectId?: string;
@@ -262,7 +265,8 @@ export function buildDraftFromJob(job: CronJobDefinition): CronJobDraft {
       const action = job.action as AgentAction;
       draft.actionType = 'agent';
       draft.agentType = action.agentType;
-      draft.agentPrompt = action.prompt;
+      draft.agentPrompt = presentMorningTriageReadOnly(action.prompt);
+      if (draft.agentPrompt !== action.prompt) draft.originalAgentPrompt = action.prompt;
       draft.agentContextText = stringifyJson(action.context);
       draft.agentRoleId = action.roleId ?? '';
       draft.agentLibraryProjectId = action.libraryProjectId ?? '';
@@ -526,7 +530,10 @@ export function buildCronJobInput(
     action = {
       type: 'agent',
       agentType: draft.agentType.trim(),
-      prompt: draft.agentPrompt.trim(),
+      // Keep the stored approval fingerprint when only other fields were edited.
+      prompt: isEditing && draft.originalAgentPrompt !== undefined
+        && draft.agentPrompt === presentMorningTriageReadOnly(draft.originalAgentPrompt)
+        ? draft.originalAgentPrompt : draft.agentPrompt.trim(),
       context: parseJsonValue(draft.agentContextText, 'Agent context') as Record<string, unknown>,
       roleId: draft.agentRoleId?.trim() || undefined,
       libraryProjectId: draft.agentLibraryProjectId?.trim() || undefined,
@@ -688,6 +695,7 @@ export function formatActionSummary(job: CronJobDefinition, lang: CronHumanLang)
       return `${job.action.method} ${job.action.url}`;
     case 'ipc':
       return job.action.channel;
+    case 'demonstration': return redactCronDisplayText(job.name);
     case 'role-wake':
       return roleWakeActionLabel(lang);
     default:
@@ -695,10 +703,10 @@ export function formatActionSummary(job: CronJobDefinition, lang: CronHumanLang)
   }
 }
 
-/** Renderer-only masking for user-visible automation text; stored actions stay byte-identical. */
+/** Renderer-only cleanup for user-visible automation text; stored actions stay byte-identical. */
 export function redactCronDisplayText(value: string): string {
   return redactCommandKeywordSecrets(
-    redactCredentialText(value, { redacted: '***REDACTED***' }),
+    redactCredentialText(presentMorningTriageReadOnly(value), { redacted: '***REDACTED***' }),
     { redacted: '***REDACTED***' },
   );
 }

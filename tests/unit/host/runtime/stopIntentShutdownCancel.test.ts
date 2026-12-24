@@ -82,6 +82,14 @@ describe('cancelRunsOnStopIntentShutdown（停止并退出：停机先 cancel �
     expect(Date.now() - startedAt).toBeLessThan(600);
   });
 
+  it('reports pending projections even after the registry is empty', async () => {
+    quitIntent.value = 'stop';
+    const log = vi.fn();
+    const center = { settleStoppedDelegations: vi.fn(), pendingStopTasks: new Map([['late-write', 'session']]) };
+    await cancelRunsOnStopIntentShutdown(registry, { center, graceMs: 10, log });
+    expect(log).toHaveBeenCalledWith('[shutdown] stop-intent unsettled task ids: late-write');
+  });
+
   it.each(['none', 'background'] as const)('intent=%s：不 cancel 任何 run', async (intent) => {
     quitIntent.value = intent;
     const onCancel = vi.fn();
@@ -96,6 +104,6 @@ describe('cancelRunsOnStopIntentShutdown（停止并退出：停机先 cancel �
 describe('webServer.shutdown 接线（static-contract）', () => {
   it('stop 分支只走 cancel 函数，其余意图保留 drain', () => {
     const src = readFileSync('src/web/webServer.ts', 'utf8');
-    expect(src).toMatch(/if \(getDaemonQuitIntent\(\) === 'stop'\) await \(await import\('[^']*stopIntentShutdownCancel'\)\)\.cancelRunsOnStopIntentShutdown\(runRegistry, \{ watchdogActive: isDrainWatchdogActive\(shellPipeAttached\), withCap \}\);\n\s*else await drainPendingOpsForShutdown\(/);
+    expect(src).toMatch(/if \(getDaemonQuitIntent\(\) === 'stop'\) await \(await import\('[^']*stopIntentShutdownCancel'\)\)\.cancelRunsOnStopIntentShutdown\(runRegistry, \{ manager: getTaskManager\(\), center: getSessionCommandCenter\(\), watchdogActive: isDrainWatchdogActive\(shellPipeAttached\), withCap \}\);\n\s*else await drainPendingOpsForShutdown\(/);
   });
 });

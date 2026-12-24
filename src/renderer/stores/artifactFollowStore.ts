@@ -12,11 +12,14 @@ export interface ArtifactFollowEntry {
 interface ArtifactFollowState {
   entries: Record<string, ArtifactFollowEntry>;
   pausedSessionIds: Set<string>;
+  /** 正在播放视频/音频的预览文件路径：播放期间不自动切走当前标签（NEO-009）。 */
+  activeMediaPlaybackPath: string | null;
   start: (input: Omit<ArtifactFollowEntry, 'phase' | 'startedAt'> & { startedAt?: number }) => void;
   complete: (sessionId: string, path: string, completedAt?: number) => void;
   drop: (sessionId: string, path: string) => void;
   clearAttention: (sessionId: string, path: string) => void;
   setSessionPaused: (sessionId: string, paused: boolean) => void;
+  setActiveMediaPlaybackPath: (path: string | null) => void;
   reset: () => void;
 }
 
@@ -27,6 +30,7 @@ export function artifactFollowKey(sessionId: string, path: string): string {
 export const useArtifactFollowStore = create<ArtifactFollowState>((set) => ({
   entries: {},
   pausedSessionIds: new Set(),
+  activeMediaPlaybackPath: null,
   start: (input) => set((state) => {
     const key = artifactFollowKey(input.sessionId, input.path);
     return {
@@ -77,5 +81,6 @@ export const useArtifactFollowStore = create<ArtifactFollowState>((set) => ({
     else next.delete(sessionId);
     return { pausedSessionIds: next };
   }),
-  reset: () => set({ entries: {}, pausedSessionIds: new Set() }),
+  setActiveMediaPlaybackPath: (path) => set({ activeMediaPlaybackPath: path }),
+  reset: () => set({ entries: {}, pausedSessionIds: new Set(), activeMediaPlaybackPath: null }),
 }));

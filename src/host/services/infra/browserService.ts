@@ -574,6 +574,8 @@ export class BrowserService implements Disposable {
   ): Promise<SessionResult<C>> {
     return runSessionCommand({
       browser: this,
+      jevClick: (ref, deadline) => this.targetRefs.click(this.targetRefs.jevRef(ref), id => this.getTab(id), undefined, deadline),
+      jevType: (ref, text, deadline) => this.targetRefs.fill(this.targetRefs.jevRef(ref), text, id => this.getTab(id), undefined, deadline),
       tabs: this.tabs,
       context: () => this.context,
       ensureBrowser: (options) => this.ensureBrowser(options),

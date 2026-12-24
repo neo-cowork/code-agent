@@ -12,6 +12,16 @@ use crate::QuitFlowOrigin;
 
 const HINT_MARKER: &str = "background-hint-shown";
 
+/// Called on the quit worker only. A main-thread callback queued after hide()
+/// lets the event loop apply the hides before synchronous exit cleanup.
+pub(crate) fn flush_window_hides<R: Runtime>(app: &AppHandle<R>) {
+    const HIDE_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+    let (sent, received) = std::sync::mpsc::channel();
+    if app.run_on_main_thread(move || { let _ = sent.send(()); }).is_ok() {
+        let _ = received.recv_timeout(HIDE_WAIT);
+    }
+}
+
 fn post_hint_once(
     data_dir: &Path,
     post: impl FnOnce() -> Result<(), String>,

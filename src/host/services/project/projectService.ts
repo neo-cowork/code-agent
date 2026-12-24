@@ -36,6 +36,7 @@ import {
   type ProjectDetail,
   type ProjectGoal,
   type ProjectGoalStatus,
+  type ProjectMemoryPolicy,
   type ProjectRoleLink,
   type ProjectSource,
   type ProjectSourceInput,
@@ -47,13 +48,12 @@ import {
 import {
   assertNonOverlappingRoots,
   canonicalizeWorkspacePath,
-  createWorkspaceScope,
   workspaceIdentityMatches,
   workspacePathIdentity,
   resolveWorkspacePath,
 } from '../../runtime/workspaceScope';
 import { resolveBackgroundWorkspaceAuthority } from '../../runtime/workspaceAuthority';
-import { ProjectSourceTrustError } from './projectSourceTrustError';
+import { readProjectWorkspaceScope } from './projectWorkspaceScope';
 import { ProjectUpdateError, healthyRemovedGitScope, requireSpaceDirectory, sourceTrustFailureKind } from './projectUpdateError';
 import { evaluateFolderTrust, setFolderTrust } from '../../security/folderTrustService';
 import { getProjectSourceGitStates } from '../git/gitStatusService';
@@ -696,34 +696,7 @@ export class ProjectService {
   }
 
   getWorkspaceScope(projectId: string): WorkspaceScope | undefined {
-    const project = this.repo().getProject(projectId);
-    if (!project || project.id === UNSORTED_PROJECT_ID) return undefined;
-    const sources = this.repo().listSources(projectId);
-    if (sources.length === 0) return undefined;
-    for (const source of sources) {
-      const identity = workspacePathIdentity(source.canonicalPath);
-      const failureKind = sourceTrustFailureKind(source, identity);
-      if (failureKind) throw new ProjectSourceTrustError(failureKind, source.path);
-    }
-    const scope = createWorkspaceScope(projectId, sources.map((source) => ({
-      sourceId: source.id,
-      path: source.canonicalPath,
-      role: source.role,
-      access: source.access,
-      identityDev: source.identityDev,
-      identityIno: source.identityIno,
-      identityBirthtimeNs: source.identityBirthtimeNs,
-    })));
-    // 存量数据库可能已含 #1075 前静默铸造的 $HOME 项目。派生 scope 时重新走同一份
-    // 宽度校验，保证这些行即便还在库中也绝不会成为 run 的写边界。
-    if (scope.roots.some((root) => !resolveBackgroundWorkspaceAuthority({ workspace: root.path }))) {
-      logger.warn('[ProjectService] rejected unsafe Project Source while deriving workspace scope', {
-        projectId,
-        primaryRoot: scope.primaryRoot,
-      });
-      return undefined;
-    }
-    return resolveBackgroundWorkspaceAuthority({ workspaceScope: scope });
+    return readProjectWorkspaceScope(this.repo(), projectId);
   }
 
   async updateProject(input: UpdateProjectInput, now: number): Promise<ProjectDetail | undefined> {
@@ -793,6 +766,7 @@ export class ProjectService {
         ...current,
         name: input.name.trim(),
         description: input.description?.trim() || undefined,
+        memoryPolicy: input.memoryPolicy ?? current.memoryPolicy ?? 'default',
         workspacePath: primary.canonicalPath,
         workspaceKey: getProjectKey(primary.canonicalPath),
         updatedAt: now,
@@ -852,6 +826,19 @@ export class ProjectService {
     if (!repo.getProject(projectId)) return undefined;
     repo.setProjectDescription(projectId, description?.trim() || null, now);
     return repo.getProject(projectId);
+  }
+
+  setProjectMemoryPolicy(projectId: string, memoryPolicy: ProjectMemoryPolicy, now: number): Project | undefined {
+    if (projectId === UNSORTED_PROJECT_ID) return undefined;
+    const repo = this.repo();
+    if (!repo.getProject(projectId)) return undefined;
+    repo.setProjectMemoryPolicy(projectId, memoryPolicy, now);
+    return repo.getProject(projectId);
+  }
+
+  getProjectMemoryPolicy(projectId: string | null | undefined): ProjectMemoryPolicy {
+    if (!projectId || projectId === UNSORTED_PROJECT_ID) return 'default';
+    return this.repo().getProject(projectId)?.memoryPolicy ?? 'default';
   }
 
   setProjectStatus(projectId: string, status: ProjectStatus, now: number): Project | undefined {

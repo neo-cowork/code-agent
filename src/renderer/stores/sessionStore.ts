@@ -5,6 +5,7 @@ import type { Session, Message, SessionTask, TodoItem, StreamRecoverySnapshot, U
 import type { AgentEngineSessionMetadata } from '@shared/contract/agentEngine';
 import { normalizeAgentEngineSession } from '@shared/contract/agentEngine';
 import type { DesignBrief } from '@shared/contract/designBrief';
+import { isGoalNoticeMessage } from '@shared/contract/goalNotice';
 import { deriveSessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
 import type { ContextHealthState } from '@shared/contract/contextHealth';
 import { shouldReplaceContextHealth } from './sessionContextHealth';
@@ -29,8 +30,8 @@ import { groupRunsByTask, type CronRunGroups } from '@shared/cronRunDigest';
 import { recoveryLoadLightsTurn, runtimeStatusCountsAsRunning } from './parkedContinueTurn';
 import { hostStampPredatesTerminal, useTerminalRunGuardStore } from './terminalRunGuardStore';
 import { bindInitializedSessionBroadcasts } from './sessionStoreBroadcasts';
-import { bindSessionListReconnect } from './sessionListReconnect';
-import { openInitialSession } from './sessionBootDraft';
+import { bindSessionListReconnect, switchBootSession } from './sessionListReconnect';
+import { offlineBootRestore, openInitialSession } from './sessionBootDraft';
 import { useSessionArchiveUndoStore } from './sessionArchiveUndoStore';
 import { composerDraftStorageKey, removeComposerDraft } from '../components/features/chat/ChatInput/composerDraftStore';
 import { getSessionTitlePlaceholder } from '../utils/sessionTitlePlaceholder';
@@ -64,7 +65,7 @@ function isVisibleHistoryMessage(message: Message): boolean {
 }
 
 function isRenderableMetaMessage(message: Message): boolean {
-  return Boolean(message.isMeta && (message.metadata?.automation || message.metadata?.memberInput));
+  return Boolean(message.isMeta && (message.metadata?.automation || message.metadata?.memberInput || isGoalNoticeMessage(message)));
 }
 
 async function refreshContextHealthForSession(sessionId: string, switchVersion: number): Promise<void> {
@@ -131,6 +132,8 @@ export interface CreateSessionOptions {
   projectId?: string;
   engine?: Partial<AgentEngineSessionMetadata> | null;
   expertRoleId?: string;
+  /** Session execution isolation mode ('local' | 'worktree'). */
+  executionMode?: Session['executionMode'];
   /** Keep secondary pages mounted while a workflow creates a target session. */
   preserveSecondaryPages?: boolean;
 }
@@ -214,6 +217,7 @@ export function findReusableNewSessionDraft(params: {
 }
 
 interface SessionState {
+  offlineRestoredSessionId?: string | null;
   sessions: SessionWithMeta[];
   currentSessionId: string | null;
   messages: Message[];
@@ -455,6 +459,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
           useAppStore.getState().setWorkingDirectory(session.workingDirectory ?? null);
           set({
             currentSessionId: sessionId,
+            offlineRestoredSessionId: null,
             messages: loadedMessages,
             todos: session.todos || [],
             sessionTasks: sessionTasks || [],
@@ -487,6 +492,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
           await refreshContextHealthForSession(sessionId, switchVersion);
         } else {
           // 后端返回 null/undefined — 仍然切换到该会话（显示空状态）
+          if (get().offlineRestoredSessionId === sessionId) throw new Error('Session unavailable during offline recovery');
           logger.warn('switchSession: backend returned null session', { sessionId });
           useAppStore.getState().setWorkingDirectory(null);
           set({
@@ -657,9 +663,8 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
         streamSnapshot: null,
       }));
 
-      const { currentSessionId, sessions } = get();
+      const { currentSessionId, sessions, messages } = get();
       if (currentSessionId) {
-        const nextMessages = [...get().messages];
         set({
           sessions: sessions.map((s) =>
             s.id === currentSessionId
@@ -668,7 +673,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
                   messageCount: isVisibleHistoryMessage(message) ? s.messageCount + 1 : s.messageCount,
                   turnCount: isVisibleHistoryMessage(message) && message.role === 'user' ? s.turnCount + 1 : s.turnCount,
                   updatedAt: isVisibleHistoryMessage(message) ? Date.now() : s.updatedAt,
-                }, nextMessages)
+                }, messages)
               : s
           ),
         });
@@ -1102,6 +1107,7 @@ function clearSessionStateForAuthChange(): void {
   useSessionStore.setState({
     sessions: [],
     currentSessionId: null,
+    offlineRestoredSessionId: null,
     messages: [],
     todos: [],
     streamSnapshot: null,
@@ -1126,6 +1132,7 @@ export async function reloadSessionsForAuthChange(options?: { principalChanged?:
   if (options?.principalChanged === false) {
     return useSessionStore.getState().loadSessions({ silent: true });
   }
+  const { offlineRestoredSessionId } = useSessionStore.getState();
   resetSessionListLoadState();
   useSessionLoadRecoveryStore.setState({ sessionId: null, errorCode: null });
   clearSessionStateForAuthChange();
@@ -1134,18 +1141,20 @@ export async function reloadSessionsForAuthChange(options?: { principalChanged?:
   }
 
   await useSessionStore.getState().loadSessions();
-  await openBootSession();
+  await openBootSession(options?.principalChanged !== true, offlineRestoredSessionId);
 }
 
-async function openBootSession(): Promise<void> {
+async function openBootSession(allowOfflineRestore = true, restoredId?: string | null): Promise<void> {
   const store = useSessionStore.getState();
   const { sessions, currentSessionId, isCreatingSession } = store;
   const { settled, loading, error } = useSessionListLoadStore.getState();
-  if (currentSessionId !== null || isCreatingSession || !settled || loading || error) return;
+  if (currentSessionId !== null || isCreatingSession || !settled || loading) return;
+  // A known identity change cannot rely on the previous user's remembered id.
+  if (error) return allowOfflineRestore ? offlineBootRestore(useSessionStore.setState) : undefined;
   return openInitialSession({
     sessions,
     isBlank: isBlankNewSession,
-    switchSession: (id) => store.switchSession(id, { preserveSecondaryPages: true }),
+    switchSession: (id) => switchBootSession(id, restoredId),
     createSession: () => store.createSession('新对话', { workingDirectory: null, preserveSecondaryPages: true }),
   });
 }

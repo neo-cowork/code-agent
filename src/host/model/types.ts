@@ -187,7 +187,19 @@ export interface InferenceRetryInfo {
   error: string;
 }
 
+export interface StreamFirstOutput {
+  model: string;
+  attempt: number;
+  requestBytes: number | null;
+  hasOutput: boolean;
+  firstOutputMs: number | null;
+  elapsedMs: number;
+}
+
 export interface InferenceOptions {
+  onStreamFirstOutput?: (info: StreamFirstOutput) => void;
+  /** Host-only observation after provider routing, never serialized. */
+  onToolDispatch?: (provider: string, model: string, supportsTool: boolean, messages: ModelMessage[]) => void;
   /** Opt out of reasoning for summaries on endpoints supporting explicit none. */
   disableSummaryReasoning?: boolean;
   /** A cloud reservation covers only this provider, model and output ceiling. */
@@ -207,8 +219,10 @@ export interface InferenceOptions {
   maxOutputTokens?: number;
   requestTimeoutMs?: number;
   firstByteTimeoutMs?: number;
+  /** Attended computer tasks only. Recompute at dispatch with the serialized body size. */
+  firstOutputWaitMs?: (requestBytes: number, afterTimeout: boolean) => number;
   inactivityTimeoutMs?: number;
-  /** AI SDK 前台指挥面仅用实际输出重置看门狗，其他请求沿用非 start 事件计时。 */
+  /** Only output activity resets the SDK watchdog on opted-in streams. */
   requireStreamOutputActivity?: boolean;
   /** 每次推理重试/断流续接时回调（会话级 trace 用；不影响重试决策）。 */
   onInferenceRetry?: (info: InferenceRetryInfo) => void;

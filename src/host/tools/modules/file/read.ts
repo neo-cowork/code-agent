@@ -1,3 +1,4 @@
+import { readSlideText } from './readSlideText';
 // ============================================================================
 // Read (P0-6.3 Batch 1 — file-core: native ToolModule rewrite)
 //
@@ -18,6 +19,10 @@
 //   * ENOENT 明确错误码
 // ============================================================================
 
+import { READ_SCAN } from '../../../../shared/constants/readScan';
+import { pageSlides } from './pageSlides';
+import { pageText } from './pageText';
+import { scanText, SourceNotOpened } from './scanText';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import type {
@@ -27,6 +32,7 @@ import type {
   CanUseToolFn,
   ToolProgressFn,
   ToolResult,
+  ProgramPort,
 } from '../../../protocol/tools';
 import { makeEvidenceRef } from '../../../../shared/contract/evidence';
 import { computeContentDigest, fileReadTracker } from '../../fileReadTracker';
@@ -36,7 +42,7 @@ import { getFileMutationActorId } from './fileMutationIdentity';
 import { extractFileFacts, dataFingerprintStore } from '../../dataFingerprint';
 import { createFileArtifact } from '../../artifacts/artifactMeta';
 import { readSchema as schema } from './read.schema';
-import { binaryRefusalForExtension, guardBinaryNotText } from './binaryNotText';
+import { binaryRefusalForExtension, guardBinaryNotText, isMediaPath } from './binaryNotText';
 import { decodeGb18030, decodeUtf8, TextDecodeError } from '../../../utils/decodeText';
 
 /** 默认按 UTF-8 读；坏字节显示为 U+FFFD 时在结果顶部告知，由模型决定是否用 encoding: 'gbk' 重读（不做编码猜测） */
@@ -81,6 +87,124 @@ function incompleteReadNotice(
   );
 }
 
+async function scanRead(
+  file: string, args: Record<string, unknown>, ctx: ToolContext, encoding: 'utf-8' | 'gbk',
+  start: number, limit: number | undefined,
+): Promise<ToolResult<string>> {
+  const options = args.scan as Record<string, unknown>;
+  const literal = options?.literal;
+  const cursor = options?.cursor;
+  const end = limit === undefined ? null : start - 1 + limit;
+  if (!ctx.sessionId?.trim() || typeof literal !== 'string' || !literal || literal.length > READ_SCAN.literalLength ||
+      /[\r\n]/.test(literal) || /[\uD800-\uDFFF]/u.test(literal) ||
+      Object.keys(options).some(key => key !== 'literal' && key !== 'cursor') ||
+      (cursor !== undefined && (typeof cursor !== 'string' || !cursor)) ||
+      !Number.isSafeInteger(start) || start < 1 ||
+      (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(end)))) {
+    return { ok: false, code: 'INVALID_ARGS', error: 'Scan incomplete: invalid literal, cursor, session or line range' };
+  }
+  try {
+    // Avoid blocking on a FIFO even in the magic-byte probe.
+    if (!(await fs.stat(file)).isFile()) throw new Error('SCAN_UNSUPPORTED_SOURCE');
+    const refusal = await guardBinaryNotText(file, '', ctx.requestToolNames);
+    if (refusal) return refusal;
+    ctx.abortSignal.throwIfAborted();
+    const { result: { hits, ...coverage }, canonical, lines } =
+      await scanText({ file, encoding, start, end, literal, cursor }, ctx);
+    ctx.abortSignal.throwIfAborted();
+    // Never put raw lines in metadata or grant an Edit read receipt for a search.
+    const data = {
+      kind: 'matching_lines', ...coverage,
+      counting: 'case-sensitive, non-overlapping, 1-based UTF-16 columns',
+      positionsTruncated: hits.some(hit => hit.occurrences > READ_SCAN.previewColumns),
+      hits: hits.map(hit => {
+        const columns: number[] = [];
+        for (const column of hit.columns()) {
+          columns.push(column);
+          if (columns.length === READ_SCAN.previewColumns) break;
+        }
+        return { line: hit.line, columns, occurrences: hit.occurrences };
+      }),
+    };
+    if (!ctx.program) return { ok: true, output: JSON.stringify(data) };
+    return { ok: true, output: '', page: ctx.program.page(data, {
+      file: canonical, snapshot: coverage.snapshot, ranges: coverage.pageRanges, covered: coverage.coveredRanges,
+      next: coverage.next, total: coverage.termination === 'EOF' ? lines : undefined,
+    }) };
+  } catch (err) {
+    const errno = (err as NodeJS.ErrnoException).code;
+    const code = ctx.abortSignal.aborted ? 'ABORTED' :
+      err instanceof Error && /^SCAN_[A-Z_]+$/.test(err.message) ? err.message : errno || 'SCAN_IO_ERROR';
+    if (code === 'ENOENT' && isChatUploadPath(file)) return buildExpiredChatUploadResult(file);
+    if (code !== 'ABORTED') ctx.logger.warn('Read scan incomplete', { code });
+    return { ok: false, code, ...notStarted(err), error: JSON.stringify({
+      state: 'incomplete', code, unreadRanges: [[start, end]], restart: true,
+      ...(code === 'SCAN_INVALID_ENCODING' && encoding === 'utf-8' ? { hint: 'If GBK, retry with encoding: gbk' } : {}),
+    }) };
+  }
+}
+
+const notStarted = (err: unknown) => err instanceof SourceNotOpened ? { meta: { notStarted: true } } : {};
+
+/** The lines a direct Read numbers and clips, whole and before any formatting. */
+async function pageRead(
+  file: string, args: Record<string, unknown>, ctx: ToolContext, program: ProgramPort,
+  encoding: 'utf-8' | 'gbk', start: number, limit: number,
+): Promise<ToolResult<string>> {
+  const { cursor } = args;
+  if (!validPage(start, limit, cursor)) return { ok: false, code: 'INVALID_ARGS', error: 'Invalid line range or cursor' };
+  try {
+    const { data, digest, size, mtimeMs, ...source } = await pageText({ file, encoding, start, limit, cursor: cursor as string | undefined }, ctx);
+    // Staged by the nested call and never published. It can only contradict an
+    // older receipt, so a program cannot satisfy the model's read-before-edit rule.
+    fileReadTracker.recordRead(path.resolve(file), mtimeMs, size, { digest, actorId: getFileMutationActorId(ctx) });
+    return { ok: true, output: '', page: program.page(data, {
+      ...source, ...(data.invalidSequences ? { flaws: ['INVALID_ENCODING'] } : {}),
+    }) };
+  } catch (err) {
+    return pageFailure(err, ctx);
+  }
+}
+
+function validPage(start: number, limit: number, cursor: unknown): boolean {
+  return Number.isSafeInteger(start) && start >= 1 && Number.isSafeInteger(limit) && limit >= 1
+    && (cursor === undefined || (typeof cursor === 'string' && cursor !== ''));
+}
+
+function pageFailure(err: unknown, ctx: ToolContext): ToolResult<string> {
+  const errno = (err as NodeJS.ErrnoException).code;
+  const code = ctx.abortSignal.aborted ? 'ABORTED' : err instanceof TextDecodeError ? 'BINARY_FILE_NOT_TEXT' :
+    err instanceof Error && /^SCAN_[A-Z_]+$/.test(err.message) ? err.message : errno || 'FS_ERROR';
+  if (code !== 'ABORTED') ctx.logger.warn('Read page incomplete', { code });
+  return { ok: false, code, error: code, ...notStarted(err) };
+}
+
+/** The slide lines a direct Read shows, as pages. A file that is no deck gets the direct refusal. */
+async function slideRead(
+  file: string, args: Record<string, unknown>, ctx: ToolContext, program: ProgramPort,
+  start: number, limit: number, refusal: ToolResult<string>,
+): Promise<ToolResult<string>> {
+  const { cursor } = args;
+  // A search of slide text has no direct counterpart to agree with.
+  if (args.scan !== undefined) return refusal;
+  if (!validPage(start, limit, cursor)) return { ok: false, code: 'INVALID_ARGS', error: 'Invalid line range or cursor' };
+  try {
+    const page = await pageSlides({ file, start, limit, cursor: cursor as string | undefined }, ctx, program);
+    return page ? { ok: true, output: '', page } : refusal;
+  } catch (err) {
+    return pageFailure(err, ctx);
+  }
+}
+
+async function directSlides(file: string) {
+  const handle = await fs.open(file, 'r');
+  try {
+    return await readSlideText(handle);
+  } finally {
+    await handle.close();
+  }
+}
+
 class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
   readonly schema = schema;
 
@@ -95,12 +219,16 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
       return { ok: false, error: 'file_path is required and must be a string', code: 'INVALID_ARGS' };
     }
 
+    const scanning = args.scan !== undefined;
+    if (scanning && [args.offset, args.limit].some(n => n !== undefined && (!Number.isSafeInteger(n) || Number(n) < 1))) {
+      return { ok: false, code: 'INVALID_ARGS', error: 'Scan requires positive integer line bounds' };
+    }
     const parsed = parseEmbeddedParams(
       rawPath,
       (args.offset as number) || DEFAULT_OFFSET,
-      (args.limit as number) || DEFAULT_LIMIT,
+      (args.limit as number) || (scanning ? NaN : DEFAULT_LIMIT),
     );
-    const encoding = args.encoding || 'utf-8';
+    const encoding = scanning && args.encoding !== undefined ? args.encoding : args.encoding || 'utf-8';
     if (encoding !== 'utf-8' && encoding !== 'gbk') {
       return { ok: false, error: "encoding must be 'utf-8' or 'gbk'", code: 'INVALID_ARGS' };
     }
@@ -121,25 +249,55 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
       ctx.workingDir,
     );
 
+    if (ctx.program && !ctx.program.allows(filePath)) {
+      return { ok: false, code: 'RUN_WORKSPACE_BOUNDARY', error: 'RUN_WORKSPACE_BOUNDARY' };
+    }
+
     onProgress?.({ stage: 'starting', detail: `read ${path.basename(filePath)}` });
 
     // 二进制/结构化格式拦截 — 防止读到乱码后幻觉
     const refusal = binaryRefusalForExtension(filePath, undefined, '', ctx.requestToolNames);
     if (refusal) {
-      if (isChatUploadPath(filePath)) {
+      if (path.extname(filePath).toLowerCase() === '.pptx') {
+        if (ctx.program) return slideRead(filePath, args, ctx, ctx.program, parsed.offset, parsed.limit, refusal);
+        const deck = await directSlides(filePath).catch(() => undefined);
+        if (deck) {
+          const { lines, digest } = deck;
+          const start = Math.max(0, parsed.offset - 1);
+          const end = Math.min(lines.length, start + parsed.limit);
+          const text = lines.slice(start, end).map((line, i) => formatReadLine(line, start + i + 1)).join('\n');
+          const more = end < lines.length ? incompleteReadNotice(start + 1, end, lines.length, encoding) : '';
+          return {
+            ok: true, output: 'Slide text only, by part name. Layout and images not inspected.\n' + text + more,
+            meta: { digest, shownRange: { startLine: start + 1, endLine: end, totalLines: lines.length } },
+          };
+        }
+      }
+      // A media extension alone is not evidence that a requested output exists.
+      if (isChatUploadPath(filePath) || isMediaPath(filePath)) {
         try {
           await fs.access(filePath);
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-            return buildExpiredChatUploadResult(filePath);
+            return isChatUploadPath(filePath)
+              ? buildExpiredChatUploadResult(filePath)
+              : { ok: false, error: `File not found: ${filePath}`, code: 'ENOENT' };
           }
         }
       }
       return refusal;
     }
+    if (scanning) {
+      const result = await scanRead(filePath, args, ctx, encoding, parsed.offset,
+        Number.isNaN(parsed.limit) ? undefined : parsed.limit);
+      if (result.ok) onProgress?.({ stage: 'completing', percent: 100 });
+      return result;
+    }
+
     // 无后缀/改名的图片、PDF：魔数兜底
     const sniffed = await guardBinaryNotText(filePath, '', ctx.requestToolNames);
     if (sniffed) return sniffed;
+    if (ctx.program) return pageRead(filePath, args, ctx, ctx.program, encoding, parsed.offset, parsed.limit);
 
     try {
       const stats = await fs.stat(filePath);

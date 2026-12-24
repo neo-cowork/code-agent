@@ -9,7 +9,9 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../../../../src/renderer/components/ChatView';
-import { mergeFailedSendOutbox } from '../../../../src/renderer/stores/failedSendOutbox';
+import { useAuthStore } from '../../../../src/renderer/stores/authStore';
+import { shouldHoldOfflineWebAttachment } from '../../../../src/renderer/utils/offlineSend';
+import { clearFailedSend, mergeFailedSendOutbox } from '../../../../src/renderer/stores/failedSendOutbox';
 import { useServerConnectionStore } from '../../../../src/renderer/stores/serverConnectionStore';
 import { useSessionStore } from '../../../../src/renderer/stores/sessionStore';
 
@@ -54,6 +56,71 @@ function hydrateSessionAfterRecoveryReload(sessionId: string): void {
 describe('Offline send recovery (Variants A & B) and stale error stripping', { timeout: 60_000 }, () => {
   registerOfflineSendHarness({ healthReachable: true });
   afterEach(() => vi.restoreAllMocks());
+
+  it.each(['offline', 'run-500'] as const)('holds an existing chat attachment before any /api/run attempt, including rejected requests (%s)', async mode => {
+    // With reachable loopback, settings must succeed so only the attachment guard prevents /api/run.
+    vi.stubGlobal('__CODE_AGENT_TOKEN__', '');
+    seedExistingSession('sess-existing');
+    useAuthStore.setState({ isAuthenticated: true });
+    const view = render(<ChatView />);
+    await screen.findByTestId('chat-composer-textarea');
+    await attach49ByteNotes(view.container);
+    const editor = typeIntoComposer('Read notes');
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    transport.mode = mode;
+    await act(async () => { fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' }); });
+    const attempts = transport.fetchMock.mock.calls.map(([url]) => String(url)).filter(url => url.includes('/api/run'));
+    expect(attempts, '/api/run submitted before reconnect').toHaveLength(0);
+    expect((await screen.findByTestId('offline-send-card')).getAttribute('data-offline-card-state')).toBe('waiting');
+  });
+
+  it('keeps per-turn instructions out of attachment-only replay', () => {
+    vi.stubGlobal('__CODE_AGENT_TOKEN__', '');
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const base = { content: 'Read notes', attachments: [{ id: 'file', type: 'file' as const, category: 'text' as const, name: 'notes.txt', size: 49, mimeType: 'text/plain', data: NOTES_49B }] };
+    expect(shouldHoldOfflineWebAttachment(base)).toBe(true);
+    expect(shouldHoldOfflineWebAttachment({ ...base, searchEnabled: false })).toBe(false);
+    expect(shouldHoldOfflineWebAttachment({ ...base, thinkingEnabled: false })).toBe(false);
+    expect(shouldHoldOfflineWebAttachment({ ...base, options: { goal: { goal: 'Read notes', maxTurns: 2 } } })).toBe(false);
+    expect(shouldHoldOfflineWebAttachment({ ...base, context: { preferredAgentId: 'reviewer' } })).toBe(false);
+    expect(shouldHoldOfflineWebAttachment({ ...base, context: { memoryTainted: true } })).toBe(false);
+  });
+
+  it('holds a web attachment across an offline reload even with reachable loopback, then sends once', async () => {
+    vi.stubGlobal('__CODE_AGENT_TOKEN__', '');
+    const sessionId = 'sess-existing';
+    seedExistingSession(sessionId);
+    const view = render(<ChatView />);
+    await screen.findByTestId('chat-composer-textarea');
+    await attach49ByteNotes(view.container);
+    const editor = typeIntoComposer('Read notes');
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    await act(async () => { fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' }); });
+    expect(transport.runPayloads).toHaveLength(0);
+    const clientMessageId = useSessionStore.getState().messages.find(m => m.metadata?.sendFailed && m.role === 'user')?.id;
+    expect(clientMessageId).toBeTruthy();
+
+    view.unmount();
+    const key = 'neo-failed-send-outbox:' + sessionId;
+    const persisted = localStorage.getItem(key);
+    expect(persisted).toContain(clientMessageId);
+    clearFailedSend(sessionId);
+    localStorage.setItem(key, persisted!);
+    hydrateSessionAfterRecoveryReload(sessionId);
+    render(<ChatView />);
+    act(() => { useServerConnectionStore.getState().markEventStreamConnected(); });
+    expect((await screen.findByTestId('offline-send-card')).getAttribute('data-offline-card-state')).toBe('waiting');
+    expect(transport.runPayloads).toHaveLength(0);
+
+    online.mockReturnValue(true);
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    await waitFor(() => expect(screen.queryByTestId('offline-send-card')).toBeNull());
+    expect(transport.runPayloads).toHaveLength(1);
+    expect(transport.runPayloads[0]).toMatchObject({
+      sessionId, clientMessageId, prompt: 'Read notes',
+      attachments: [expect.objectContaining({ name: 'notes.txt', data: NOTES_49B })],
+    });
+  });
 
   it('Variant A (49 B TXT attachment): survives unload-aborted preflight on recovery reload, auto-resends once with same clientMessageId and attachment, and leaves no error card', async () => {
     const sessionId = 'sess-existing';

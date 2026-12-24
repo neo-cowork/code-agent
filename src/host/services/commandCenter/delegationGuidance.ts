@@ -51,7 +51,7 @@ const DELEGATED_APPROVAL_RULE = 'Confirmation prompts and automatic policy grant
   + 'Never state or guess whether a confirmation prompt appeared, whether an action was approved or declined, or who approved it, even if asked; report only the actions performed and their factual outcomes.';
 
 const DELEGATED_USER_COMMAND_RULE = 'Your final reply goes to the user: describe the options in plain words and never give shell commands for the user to type or copy. '
-  + 'When this task asks you to carry an option out, run it yourself with Bash; Neo handles any confirmation.';
+  + 'When this task asks you to carry an option out, do it yourself with the tools that fit the task; Neo handles any confirmation.';
 
 const DELEGATED_CONTEXT_RULE = 'The user\u2019s original message below is background context only. '
   + 'Use it to keep the method the user named and the constraints they stated; where the plan differs from it '
@@ -67,7 +67,8 @@ export function isDelegatedTaskPrompt(text: string): boolean {
 }
 
 export function delegatedOriginalUserRequest(text: string): string | undefined {
-  return /<original_user_request[^>]*>([\s\S]*?)<\/original_user_request>/i.exec(text)?.[1]?.trim();
+  // The screen capture rule mentions the tag inline before the actual block.
+  return /^<original_user_request[^>]*>([\s\S]*?)<\/original_user_request>/im.exec(text)?.[1]?.trim();
 }
 
 /** The human-readable plan inside an already wrapped prompt; any other text is returned unchanged. */
@@ -130,12 +131,20 @@ const WORKBOOK_DECK_RULE = 'When converting a workbook to a presentation, unless
   + 'For Python, pass code via standard input (a quoted heredoc) and use openpyxl and python-pptx in memory. '
   + 'Reopen the saved presentation to verify the requested slide count before reporting its location.';
 
+const REVISION_PRESERVE_RE = /改稿|修订|二稿|新版|另存|保留原|原件不变|原稿不变|不改原|不要改原|v2\b|revise|revision|keep\s+originals?|without\s+modifying\s+the\s+original/i;
+const ORIGINAL_PRESERVATION_RULE = 'Original-file preservation: When producing revised or new-version deliverables, never overwrite or modify existing original files. '
+  + 'Verify that originals remain unchanged, and check whether all deliverables requested in earlier turns exist on disk; produce or explicitly report any missing earlier-turn originals.';
+
 export function buildDelegatedTaskPrompt(plan: string, originalRequest?: string): string {
+  const combinedText = `${plan}\n${originalRequest ?? ''}`;
   return [
     DELEGATED_SCOPE_RULE,
+    ...(DECK_FORMAT.test(plan) ? [
+      'For new slides, use the slide background API. In OOXML p:bg must be a child of p:cSld before p:spTree, never inside p:spTree. Check the saved layout, background and text contrast on every slide.',
+    ] : []),
+    ...(REVISION_PRESERVE_RE.test(combinedText) ? [ORIGINAL_PRESERVATION_RULE] : []),
     DELEGATED_METHOD_REQUIREMENT,
     DELEGATED_APPROVAL_RULE,
-    DELEGATED_USER_COMMAND_RULE,
     ...(DECK_FORMAT.test(plan) && (WORKBOOK_SOURCE.test(plan) || WORKBOOK_SOURCE.test(originalRequest ?? ''))
       ? [WORKBOOK_DECK_RULE] : []),
     ...(originalRequest ? [
@@ -144,5 +153,7 @@ export function buildDelegatedTaskPrompt(plan: string, originalRequest?: string)
       '<original_user_request context_only="true">', originalRequest, '</original_user_request>',
     ] : []),
     DELEGATED_TASK_PLAN_TAG, plan, '</drafted_task_plan>',
+    DELEGATED_USER_COMMAND_RULE,
+    'If the drafted plan asks for commands to copy, describe the actions and their targets in plain words instead.',
   ].join('\n');
 }

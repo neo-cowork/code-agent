@@ -24,6 +24,8 @@ import { getConfigService } from '../../../services';
 import {
   getModelDisplayLabel,
   MODEL_API_ENDPOINTS,
+  NETWORK_TOOL_TIMEOUTS,
+  ROUTED_VISION_MAX_TOKENS,
   ZHIPU_VISION_MAX_TOKENS,
   ZHIPU_VISION_MODEL,
   VISION_DEFAULT_MODELS,
@@ -48,7 +50,7 @@ const CONFIG = {
   ZHIPU_MODEL: ZHIPU_VISION_MODEL,
   ZHIPU_MAX_TOKENS: ZHIPU_VISION_MAX_TOKENS,
   MAX_PARALLEL: 10,
-  TIMEOUT_MS: 30000,
+  TIMEOUT_MS: NETWORK_TOOL_TIMEOUTS.IMAGE_ANALYZE,
   SUPPORTED_FORMATS: ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp'],
   MAX_IMAGE_SIZE_MB: 20,
 };
@@ -62,10 +64,12 @@ const MIME_TYPES: Record<string, string> = {
   '.bmp': 'image/bmp',
 };
 
-/** 一次工具调用内共享：换候选的提示，以及哪几家额度已经用完。 */
+/** 一次工具调用内共享：换候选的提示，以及哪几家额度耗尽或端点连续拒访问。 */
 interface VisionCall {
   notify: (message: string) => void;
   quotaExhausted: Map<string, VisionPreflightAttempt>;
+  authBlocked: Map<string, VisionPreflightAttempt>;
+  providerAuthErrors: Map<string, number>;
 }
 
 interface ImageAnalyzeParams {
@@ -205,6 +209,11 @@ async function analyzeViaConfiguredVisionModels(
       if (!failed.includes(exhausted)) failed.push(exhausted);
       continue;
     }
+    const authBlocked = call.authBlocked.get(cfg.provider);
+    if (authBlocked) {
+      if (!failed.includes(authBlocked)) failed.push(authBlocked);
+      continue;
+    }
     try {
       const messages: ModelMessage[] = [
         {
@@ -218,9 +227,13 @@ async function analyzeViaConfiguredVisionModels(
       const resp = await router.inference(
         messages,
         [],
-        { ...cfg, adaptive: false, maxTokens: Math.min(cfg.maxTokens || 1024, 2048) },
+        { ...cfg, adaptive: false, maxTokens: Math.min(cfg.maxTokens || ROUTED_VISION_MAX_TOKENS, ROUTED_VISION_MAX_TOKENS) },
         undefined,
         outerSignal,
+        {
+          disableProviderTransientRetry: true,
+          requestTimeoutMs: CONFIG.TIMEOUT_MS,
+        },
       );
       const content = (resp.content || '').trim();
       if (content) {
@@ -235,6 +248,13 @@ async function analyzeViaConfiguredVisionModels(
       const attempt = classifyAndLogVisionPreflightFailure(cfg.provider, cfg.model, error);
       failed.push(attempt);
       if (attempt.category === 'quota') call.quotaExhausted.set(cfg.provider, attempt);
+      if (attempt.category === 'auth') {
+        const count = (call.providerAuthErrors.get(cfg.provider) ?? 0) + 1;
+        call.providerAuthErrors.set(cfg.provider, count);
+        if (count >= 2 || /\b401\b|invalid[_ ]api[_ ]key|unauthorized/i.test(attempt.detail)) {
+          call.authBlocked.set(cfg.provider, attempt);
+        }
+      }
       logger.warn(`[image_analyze] 视觉模型 ${cfg.provider}/${cfg.model} 失败，尝试下一个`, {
         error: error instanceof Error ? error.message : String(error),
       });
@@ -396,12 +416,40 @@ async function processInParallel<T>(
   return results;
 }
 
+// Track runs where no working vision model is available so repeat image_analyze calls
+// in the same run fail fast before requesting another approval or wasting turn budget.
+const visionUnavailableByRun = new Map<string, string>();
+const MAX_TRACKED_VISION_UNAVAILABLE_RUNS = 128;
+
+function imageAnalyzeRunKey(ctx: ToolContext): string | undefined {
+  return ctx.runId ? `${ctx.sessionId || ''}::${ctx.runId}` : undefined;
+}
+
+function markRunVisionUnavailable(runKey: string | undefined, reason: string): void {
+  if (!runKey) return;
+  if (!visionUnavailableByRun.has(runKey) && visionUnavailableByRun.size >= MAX_TRACKED_VISION_UNAVAILABLE_RUNS) {
+    const oldest = visionUnavailableByRun.keys().next().value;
+    if (oldest !== undefined) visionUnavailableByRun.delete(oldest);
+  }
+  visionUnavailableByRun.set(runKey, reason);
+}
+
 export async function executeImageAnalyze(
   args: Record<string, unknown>,
   ctx: ToolContext,
   canUseTool: CanUseToolFn,
   onProgress?: ToolProgressFn,
 ): Promise<ToolResult<string>> {
+  const runKey = imageAnalyzeRunKey(ctx);
+  const priorUnavailable = runKey ? visionUnavailableByRun.get(runKey) : undefined;
+  if (priorUnavailable) {
+    return {
+      ok: false,
+      code: 'VISION_UNAVAILABLE',
+      error: `image_analyze is unavailable for the rest of this run (${priorUnavailable}). Do not retry image_analyze; proceed with deterministic checks or deliver the verified output.`,
+    };
+  }
+
   const permit = await canUseTool(schema.name, args);
   if (!permit.allow) {
     return { ok: false, error: `permission denied: ${permit.reason}`, code: 'PERMISSION_DENIED' };
@@ -430,6 +478,8 @@ export async function executeImageAnalyze(
   const notified = new Set<string>();
   const call: VisionCall = {
     quotaExhausted: new Map(),
+    authBlocked: new Map(),
+    providerAuthErrors: new Map(),
     notify: (message) => {
       if (notified.has(message)) return;
       notified.add(message);
@@ -556,6 +606,23 @@ export async function executeImageAnalyze(
 
       const matched = results.filter((r) => r.success && r.matched);
       const failed = results.filter((r) => !r.success);
+      if (ctx.abortSignal.aborted) return { ok: false, error: 'aborted', code: 'ABORTED' };
+      // No completed checks means there is no evidence for a zero-match result.
+      if (failed.length === imagePaths.length) {
+        const sampleError = failed[0]?.error;
+        if (sampleError && /没有可用的视觉模型|vision model/i.test(sampleError)) {
+          markRunVisionUnavailable(runKey, 'no vision model configured');
+        }
+        return {
+          ok: false,
+          error: 'IMAGE_ANALYSIS_BATCH_FAILED',
+          meta: {
+            total: imagePaths.length,
+            failed: failed.length,
+            ...(sampleError ? { sampleError } : {}),
+          },
+        };
+      }
 
       let output = `✅ 筛选完成：找到 ${matched.length} 张匹配的图片\n\n`;
       if (matched.length > 0) {
@@ -618,8 +685,23 @@ export async function executeImageAnalyze(
     if (message === 'aborted') {
       return { ok: false, error: 'aborted', code: 'ABORTED' };
     }
+    const noVisionConfigured = /没有可用的视觉模型/.test(message);
+    if (noVisionConfigured) {
+      markRunVisionUnavailable(runKey, 'no vision model configured');
+    } else if (
+      visionCandidates.length > 0
+      && call.quotaExhausted.size + call.authBlocked.size > 0
+      && visionCandidates.every((c) => call.quotaExhausted.has(c.provider) || call.authBlocked.has(c.provider))
+      && !getConfigService().getApiKey('zhipu')
+      && !getConfigService().getApiKey('openrouter')
+    ) {
+      markRunVisionUnavailable(runKey, 'configured vision models blocked by auth or quota');
+    }
     ctx.logger.warn('image_analyze failed', { error: message });
-    return { ok: false, error: `图片分析失败: ${message}` };
+    const suffix = noVisionConfigured
+      ? '\nDo not retry image_analyze in this run; proceed with deterministic checks or deliver the verified output.'
+      : '';
+    return { ok: false, error: `图片分析失败: ${message}${suffix}` };
   }
 }
 

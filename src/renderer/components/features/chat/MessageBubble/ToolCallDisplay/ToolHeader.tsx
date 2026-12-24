@@ -14,6 +14,7 @@ import { isSemanticToolUIEnabled } from '../../../../../utils/featureFlags';
 import {
   deriveToolTargetContext,
   getToolFilePath,
+  memoryActionForTool,
   humanizeToolStep,
   parseDelegateSessionReceipt,
   isInternalStreamTool,
@@ -158,10 +159,8 @@ export function ToolHeader({
   const statusLabel = assembled
     ? assembled.terminal
     : getToolStatusLabel(toolCall, status, t, awaitingApproval, interruptionReason);
-  const filePath = getToolFilePath(
-    toolCall.name,
-    toolCall.arguments as Record<string, unknown> | undefined,
-  );
+  const memory = memoryActionForTool(toolCall.name, rawArgs);
+  const filePath = memory ? null : getToolFilePath(toolCall.name, rawArgs);
   const showSecondaryName =
     showDetailName
     && (isInternalStreamTool(toolCall.name) || displayName === t.toolStepHumanize.fallbackNeutral);
@@ -169,7 +168,7 @@ export function ToolHeader({
   // targetContext 不再由模型填（2026-08-07 从 _meta schema 与提示词里拿掉）。
   // 优先用 ToolCall 上已有的——那是宿主侧 cuaNarration 推的 app kind（真 app logo，
   // 这里推不出来），以及历史落库的行；没有才按工具名推。
-  const targetContext = toolCall.targetContext
+  const targetContext = (memory ? undefined : toolCall.targetContext)
     ?? deriveToolTargetContext(toolCall.name, toolCall.arguments as Record<string, unknown> | undefined);
   // feature flag 关闭时不展示 target icon（与 shortDescription gating 同步）
   const showTargetIcon = isSemanticToolUIEnabled() && !!targetContext?.kind;
@@ -184,7 +183,7 @@ export function ToolHeader({
   const interruptionOutcome = t.outcomeWords[
     resolveStreamInterruptionOutcomeKey(interruptionReason)
   ].timeline;
-  const title = humanizeInternalText(buildToolHeaderTitle(toolCall, displayName, assembled?.terminalKey === 'env-waiting' ? assembled.terminal : interruptionOutcome.label, workspaceRoot, language), language).text;
+  const title = memory ? displayName : humanizeInternalText(buildToolHeaderTitle(toolCall, displayName, assembled?.terminalKey === 'env-waiting' ? assembled.terminal : interruptionOutcome.label, workspaceRoot, language), language).text;
   // aria-label 与 tooltip 同口径：临时路径保持人话，其余走 formatPathForDisplay。
   const previewTarget = filePath ? visibleToolLocation(filePath, workspaceRoot, language) : '';
   const pluginOriginDisplayName = getPluginOriginDisplayName(toolCall);
@@ -235,7 +234,7 @@ export function ToolHeader({
       )}
 
       {showSecondaryName && (
-        <span className="flex-shrink-0 text-[10px] text-zinc-600 font-normal">
+        <span className="flex-shrink-0 text-xs leading-5 text-zinc-600 font-normal">
           {humanizeInternalText(toolNameForDetail(toolCall.name), language).text}
         </span>
       )}

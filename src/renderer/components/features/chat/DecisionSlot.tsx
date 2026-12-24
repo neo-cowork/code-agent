@@ -13,6 +13,7 @@ import { approvalPreviewBasename } from '../../../utils/approvalPreviewBasename'
 import { AlertTriangle } from 'lucide-react';
 import { useI18n } from '../../../hooks/useI18n';
 import { useAppStore } from '../../../stores/appStore';
+import { useMemberViewStore } from '../../../stores/memberViewStore';
 import { useRunControlStore } from '../../../stores/runControlStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useTaskStore } from '../../../stores/taskStore';
@@ -20,6 +21,10 @@ import { toast } from '../../../hooks/useToast';
 import { buildStreamRecoveryMessage } from '../../../utils/streamRecoveryMessage';
 import { humanizeInterruptedToolAction } from '../../../utils/streamInterruptionPresentation';
 import { hasInterruptedReplyBody } from '../../../utils/streamInterruptionDecision';
+import { describeSessionTaskApproval } from '../../PermissionDialog/sessionTaskApprovalPresentation';
+import { normalizePermissionRequest } from '../../PermissionDialog/normalizePermissionRequest';
+import { usePanelRecord } from '../../../hooks/useTeamRecord';
+import { teamDirection } from '../../../i18n/teamDirection';
 import { StallNoticeLine } from './StallNoticeLine';
 import { useSessionAgentRows } from '../../../hooks/useSessionAgentRows';
 import { useAgentRowStallLevels } from '../../../hooks/useAgentRowStallLevels';
@@ -35,6 +40,7 @@ import { resolveStreamInterruptionOutcomeKey } from '../../../i18n/outcomeWords'
 import { hasCurrentTurnJevInjectionFlag } from '../../../utils/jevInjectionAdvisory';
 import { ParkedApprovalCards } from './ParkedApprovalCards';
 import { interpolatePlural } from '../../../i18n/interpolate';
+import { setToastBottomObstruction } from '../../toastReserve';
 
 const GLOBAL_PERMISSION_SESSION_ID = 'global';
 
@@ -295,19 +301,17 @@ function LiveDecisionSlot({
     if (selection && !selected) setSelection(null);
   }, [selection, selected]);
   const [collapsed, setCollapsed] = useState(false);
+  const approvalReveal = useMemberViewStore((state) => state.approvalReveal);
   useEffect(() => {
-    const reveal = (event: Event) => {
-      const id: unknown = (event as CustomEvent).detail;
-      const match = candidates.find(({ request, sessionId }) => sessionId === currentSessionId
-        && typeof id === 'string' && (request.agentId === id || request.runId === id));
-      if (!match) return;
-      setSelection({ chatId: currentSessionId, requestId: match.request.id });
-      setCollapsed(false);
-      document.querySelector<HTMLElement>('[data-testid="decision-slot"]')?.focus();
-    };
-    window.addEventListener('team-show-approval', reveal);
-    return () => window.removeEventListener('team-show-approval', reveal);
-  }, [candidates, currentSessionId]);
+    if (!approvalReveal) return;
+    useMemberViewStore.getState().revealApproval(null);
+    const match = candidates.find(({ request, sessionId }) => sessionId === currentSessionId
+      && (request.agentId === approvalReveal || request.runId === approvalReveal));
+    if (!match) return;
+    setSelection({ chatId: currentSessionId, requestId: match.request.id });
+    setCollapsed(false);
+    document.querySelector<HTMLElement>('[data-testid="decision-slot"]')?.focus();
+  }, [approvalReveal, candidates, currentSessionId]);
   const interruptionVisible = streamInterruption
     && resolvedTurnId !== streamInterruption.snapshot.turnId
     && !readInterruptionDecision(currentSessionId, streamInterruption.snapshot.turnId);
@@ -331,6 +335,15 @@ function LiveDecisionSlot({
   // 子代理行已在提示「暂无进展」时，spawn_agent 的卡住提示让位给行徽标。放在早退之前常驻：
   // 审批放行时刻要跨「有待决卡 / 没有」两种状态持续记录，否则和右栏面板算出的档位会不一致。
   const { rows: agentRows } = useSessionAgentRows(currentSessionId);
+  const team = usePanelRecord(currentSessionId, agentRows, t);
+  const memberNames = team?.progress.fullNames;
+  const tasks = useSessionStore(state => state.sessionTasks);
+  const titles = React.useMemo(() => new Map(tasks?.map(task => [task.id, task.subject])), [tasks]);
+  const inSession = ({ request, sessionId }: DecisionSlotCandidate) =>
+    Boolean(currentSessionId && (request.sessionId ?? sessionId) === currentSessionId);
+  const progress = team?.record?.progress;
+  const direction = memberNames && !progress?.waiting && !candidates.length
+    ? teamDirection(language, progress?.stallBlockers, memberNames) : undefined;
   const agentRowLevels = useAgentRowStallLevels(agentRows);
   // 行徽标只画在右栏「专家」页签里：页签没打开（或右栏收起）时用户看不到徽标，输入框提示必须留着
   const agentBadgeOnScreen = activeWorkbenchTab === 'experts' && workbenchCollapsed === false;
@@ -347,12 +360,21 @@ function LiveDecisionSlot({
     if (requestSignature) setCollapsed(false);
   }, [requestSignature]);
 
+  // 展开状态的审批/提问/计划确认卡占据底部中央，通知全局 toast 暂时让位（NEO-026）。
+  const hasExpandedDecisionCard = decisionCount > 0 && !collapsed;
+  useEffect(() => {
+    setToastBottomObstruction('decision-slot', hasExpandedDecisionCard);
+    return () => {
+      setToastBottomObstruction('decision-slot', false);
+    };
+  }, [hasExpandedDecisionCard]);
+
   // 挡住这一轮的待决卡在等时隐藏这行：等审批或提问的时间由 host 停表，不算模型卡住。视图里按钮发起的
   // 审批（outsideAgentTurn）不挡这一轮、host 不停表，主轮照样可能想了很久没回答，所以提示行照常挂着。
   // 这行始终挂在同一位置（只切 hidden），待决卡出现/消失时不重挂、不丢已到的提示。
   const blocksTurn = candidates.some((candidate) => candidate.request.outsideAgentTurn !== true)
     || decisionCount > candidates.length;
-  const stallLine = <StallNoticeLine hidden={blocksTurn} agentRowFlagged={agentRowFlagged} />;
+  const stallLine = <StallNoticeLine direction={direction} hidden={blocksTurn} agentRowFlagged={agentRowFlagged} />;
   if (decisionCount === 0) return <>{stallLine}</>;
 
   return (<>
@@ -392,10 +414,15 @@ function LiveDecisionSlot({
               aria-label={t.decisionCard.pendingLabel}
               className="mx-auto mb-1 flex max-h-20 max-w-3xl flex-wrap gap-1 overflow-y-auto p-1"
             >
-              {candidates.map(({ request }, index) => {
+              {candidates.map((candidate, index) => {
+                const { request } = candidate;
                 const active = request.id === current.request.id;
                 const target = approvalPreviewBasename(request.details.path);
-                const action = toolUserLabel(request.tool, language);
+                const names = inSession(candidate) ? memberNames : undefined;
+                const requester = request.agentId && names?.get(request.agentId);
+                const task = describeSessionTaskApproval(normalizePermissionRequest(request,
+                  inSession(candidate) ? titles : undefined, names), language);
+                const action = [requester, task?.title ?? toolUserLabel(request.tool, language)].filter(Boolean).join(' · ');
                 const label = `${index + 1}. ${action}${target ? ` · ${target}` : ''}`;
                 return (
                   <li key={request.id} className="min-w-0 max-w-full">
@@ -417,6 +444,8 @@ function LiveDecisionSlot({
           )}
           <PermissionCard
             key={current.request.id}
+            memberNames={inSession(current) ? memberNames : undefined}
+            taskTitles={inSession(current) ? titles : undefined}
             requestOverride={current.request}
             sessionIdOverride={current.sessionId}
             remainingCount={decisionCount - 1}

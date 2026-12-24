@@ -271,7 +271,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
     }));
     return {
       ...base,
-      ...projectDurableRunToSessionPayload(run),
+      ...projectDurableRunToSessionPayload(run, session.origin),
     };
   }
 
@@ -823,6 +823,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
         : envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
     );
 
+    await this.emitConnectorRequired(tm, resolvedSessionId, envelope.options as AppServiceRunOptions | undefined, envelope.context);
     const workbenchOptions = withMissingAttachmentTurnSystemContext(
       withWorkbenchTurnSystemContext(
         envelope.options as AppServiceRunOptions | undefined,
@@ -837,7 +838,6 @@ export class AgentAppServiceImpl implements AgentApplicationService {
         workingDirectory: envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
       },
     );
-    await this.emitConnectorRequired(tm, resolvedSessionId, envelope.options as AppServiceRunOptions | undefined, envelope.context);
     const optionsWithTurnSettings = {
       ...(workbenchOptions ?? {}),
       foregroundAutoMcpServerIds: undefined,
@@ -1084,6 +1084,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       resolvedSessionId,
       envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
     );
+    await this.emitConnectorRequired(tm, resolvedSessionId, envelope.options as AppServiceRunOptions | undefined, envelope.context);
     const workbenchOptions = withMissingAttachmentTurnSystemContext(
       withWorkbenchTurnSystemContext(
         envelope.options as AppServiceRunOptions | undefined,
@@ -1098,7 +1099,6 @@ export class AgentAppServiceImpl implements AgentApplicationService {
         workingDirectory: envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
       },
     );
-    await this.emitConnectorRequired(tm, resolvedSessionId, envelope.options as AppServiceRunOptions | undefined, envelope.context);
     const options = isSessionCommandCenterTurn({
       prompt: envelope.content,
       hasGoal: Boolean(workbenchOptions?.goal),
@@ -1181,6 +1181,14 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       offset: options?.offset,
     });
     return Promise.all(sessions.map((session) => this.withDurableSessionReplayPayload(session)));
+  }
+
+  async resolveExpertHome(request: import('../../shared/contract/expertThread').ExpertHomeRequest) {
+    return getSessionManager().resolveExpertHome(request);
+  }
+
+  async expertHomeLinks(id: string) {
+    return this.sessionLifecycle.expertHomeLinks(id);
   }
 
   async findExpertThreadSession(roleId: string): Promise<{ sessionId: string | null }> {

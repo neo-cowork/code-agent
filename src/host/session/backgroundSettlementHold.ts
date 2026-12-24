@@ -20,7 +20,7 @@ type Completion = { summary?: string; duration?: number };
 type DeleteLeftovers = { leftoverPaths?: readonly string[]; deletePrivacyFolder?: DeletePrivacyFolder };
 type SettlementInput = BackgroundRunSettlementInput & DeleteLeftovers & { failureNotified?: boolean };
 type Outcome = { manager: SettlementManager; input: SettlementInput; completion?: Completion };
-type Child = { stopped?: { content: string }; summary?: string; detail?: string; id: string; sessionId: string; parentRunId?: string; browserTakeoverServiceKey?: string } & DeleteLeftovers;
+type Child = { shortName?: string; stopped?: { content: string }; summary?: string; detail?: string; id: string; sessionId: string; parentRunId?: string; browserTakeoverServiceKey?: string } & DeleteLeftovers;
 
 const executingPrimaryRun = new AsyncLocalStorage<{ sessionId: string; runId: string; active: boolean }>();
 const backgroundRunInvocation = new AsyncLocalStorage<{
@@ -33,6 +33,7 @@ const activePrimaryRunBySession = new Map<string, string>();
 // replaces it, including after the background row has already released its hold.
 type ParallelChildren = {
   settled: Set<string>;
+  deferredHelpers?: Map<string, string>;
   failed: boolean;
   failureSummary?: string;
   last?: string;
@@ -151,6 +152,7 @@ export function parallelWakeOutcome(sessionId: string, taskId = backgroundWakeFo
     failed: group.failed,
     failureSummary: group.failureSummary,
     pending: !group.last,
+    deferredHelpers: group.last === taskId && !group.failed && !group.released ? group.deferredHelpers : undefined,
     noticeMark: group.last === taskId && !group.released ? group.noticeMark : undefined,
     deferNotice: group.last !== taskId || group.released,
     setPendingStatus(write?: ParallelChildren['pendingStatus']) {
@@ -218,6 +220,20 @@ export function backgroundChildAdmitted(child: Child): void {
 /** The command-center child is still admitted, so its terminal projection/wake owns the user report. */
 export function backgroundChildCompletionOwned(sessionId: string, childId: string): boolean {
   return childrenBySession.get(sessionId)?.has(childId) ?? false;
+}
+
+/** Whether this session still has any admitted command-center background tasks in flight. */
+export function hasInFlightBackgroundChildren(
+  sessionId: string,
+  ignoreChildIds?: ReadonlySet<string>,
+): boolean {
+  const children = childrenBySession.get(sessionId);
+  if (!children?.size) return false;
+  if (!ignoreChildIds?.size) return true;
+  for (const childId of children.keys()) {
+    if (!ignoreChildIds.has(childId)) return true;
+  }
+  return false;
 }
 
 function applyOutcome(sessionId: string, { manager, input, completion }: Outcome): Promise<void> {
@@ -441,7 +457,7 @@ export function backgroundParentOwnsChildNotice(sessionId: string, childId: stri
 
 /** Returns whether the running background row owns this child's success notice. */
 export function backgroundChildSettled(
-  { id, sessionId, parentRunId, leftoverPaths, deletePrivacyFolder, browserTakeoverServiceKey, detail, stopped, summary }: Child,
+  { id, sessionId, parentRunId, shortName, leftoverPaths, deletePrivacyFolder, browserTakeoverServiceKey, detail, stopped, summary }: Child,
   status?: 'completed' | 'failed' | 'cancelled',
 ): boolean {
   const children = childrenBySession.get(sessionId);
@@ -463,6 +479,11 @@ export function backgroundChildSettled(
     const remaining = inFlightChildren(sessionId, runId);
     if (remaining || parent.parallel) {
       const group: ParallelChildren = parent.parallel ??= { settled: new Set<string>(), failed: false };
+      // Earlier successful wakes defer their notices to the last sibling in this batch.
+      if (group.last) group.deferredHelpers = undefined;
+      if (remaining && status === 'completed' && shortName) {
+        (group.deferredHelpers ??= new Map()).set(id, shortName);
+      }
       group.settled.add(id);
       if (status === 'failed') {
         group.failed = true;

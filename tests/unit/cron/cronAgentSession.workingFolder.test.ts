@@ -76,6 +76,55 @@ describe('createCronAgentSession working folder', () => {
     expect(createdWorkingDirectory()).toBeUndefined();
   });
 
+  it('ordinary run without a task folder keeps the source pin', async () => {
+    h.sessions.src = { workingDirectory: '/workspace/report', modelConfig: {}, pinnedProjectId: 'project-original' };
+    await createCronAgentSession(definition({ sourceSessionId: 'src' }), action);
+    expect(h.createSession).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'project-original' }));
+  });
+
+  it('case a: refresh in a folderless collaboration space stays with the source chat', async () => {
+    const workingDirectory = '/Neo/Task_1212_Report';
+    h.sessions.src = { workingDirectory, modelConfig: {}, sidebarProjectId: 'space-original' };
+    await createCronAgentSession(definition({
+      groupingSourceSessionId: 'src', artifactRefresh: { path: `${workingDirectory}/summary.md`, instruction: 'refresh', cadence: 'daily' },
+    }), action, 'execution-one');
+    expect(h.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      origin: expect.objectContaining({ metadata: expect.objectContaining({ sidebarProjectId: 'space-original' }) }),
+    }));
+    expect(h.createSession.mock.lastCall?.[0]).not.toHaveProperty('projectId');
+  });
+
+  it('case c: a task still using the chat folder keeps its persisted project after the project directory changes', async () => {
+    h.sessions.src = { workingDirectory: '/workspace/report', modelConfig: {}, sidebarProjectId: 'project-original' };
+    await createCronAgentSession(definition({ sourceSessionId: 'src', workingDirectory: '/workspace/report' }), action);
+    expect(h.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      origin: expect.objectContaining({ metadata: expect.objectContaining({ sidebarProjectId: 'project-original' }) }),
+    }));
+    expect(h.createSession.mock.lastCall?.[0]).not.toHaveProperty('projectId');
+  });
+
+  it.each([
+    ['/workspace/report-extra', false],
+    ['/workspace/sibling', false],
+    ['/workspace/report/../sibling', false],
+    ['/workspace/report/out/..//out', true],
+    ['/workspace/report/..reports', true],
+  ] as const)('compares normalized folders by segment: %s', async (workingDirectory, inherits) => {
+    h.sessions.src = { workingDirectory: '/workspace/report', modelConfig: {}, pinnedProjectId: 'original' };
+    await createCronAgentSession(definition({ sourceSessionId: 'src', workingDirectory }), action);
+    const options = h.createSession.mock.lastCall?.[0];
+    expect(options).not.toHaveProperty('projectId');
+    if (inherits) expect(options).toHaveProperty('origin.metadata.sidebarProjectId', 'original');
+    else expect(options).not.toHaveProperty('origin.metadata.sidebarProjectId');
+  });
+
+  it.each(['isArchived', 'isDeleted'] as const)('does not adopt the source project when the chat is %s', async flag => {
+    const workingDirectory = '/workspace/report';
+    h.sessions.src = { workingDirectory, modelConfig: {}, pinnedProjectId: 'original', [flag]: true };
+    await createCronAgentSession(definition({ sourceSessionId: 'src', workingDirectory }), action);
+    expect(h.createSession.mock.lastCall?.[0]).not.toHaveProperty('origin.metadata.sidebarProjectId');
+  });
+
   it('ignores a relative task folder', async () => {
     await createCronAgentSession(definition({ workingDirectory: 'notes' }), action);
     expect(createdWorkingDirectory()).toBeUndefined();

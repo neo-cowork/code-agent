@@ -170,8 +170,12 @@ describe('mailModule headless proof', () => {
       localEpoch(2026, 11, 5, 12, 0, 0),
       localEpoch(2026, 11, 4, 6, 2, 3),
     ];
-    // list_messages first asks Mail to refresh the account (sync_before_read), waits SETTLE_MS, then reads once.
-    mocks.runAppleScript.mockResolvedValueOnce('Work|ok').mockResolvedValueOnce(dates
+    // list_messages first asks Mail to refresh the account (sync_before_read), waits SETTLE_MS, checks that the
+    // account's inbox received something recently (here: an hour ago, local wall clock), then reads once.
+    const recent = new Date(Date.now() - 60 * 60 * 1000);
+    const pad = (value: number) => String(value).padStart(2, '0');
+    const recentText = `${recent.getFullYear()}-${pad(recent.getMonth() + 1)}-${pad(recent.getDate())}T${pad(recent.getHours())}:${pad(recent.getMinutes())}:${pad(recent.getSeconds())}`;
+    mocks.runAppleScript.mockResolvedValueOnce('Work|ok').mockResolvedValueOnce(`Work|${recentText}`).mockResolvedValueOnce(dates
       .map((date, index) => `${index + 1}|Subject ${index + 1}|sender${index + 1}@example.com|${date}|true|false`)
       .join('\n'));
 
@@ -192,7 +196,8 @@ describe('mailModule headless proof', () => {
       for (const date of dates) expect(result.output).not.toContain(date);
       console.log(`[mailHeadlessProof] epoch samples expected=${expectedEpochs.slice(0, 2).join(',')} actual=${actualEpochs.slice(0, 2).join(',')}`);
     }
-    expect(mocks.runAppleScript).toHaveBeenCalledTimes(2);
+    expect(mocks.runAppleScript).toHaveBeenCalledTimes(3);
     expect(mocks.runAppleScript.mock.calls[0][0]).toContain('synchronize with acc');
+    expect(mocks.runAppleScript.mock.calls[1][0]).toContain('set inboxRef to mailbox "INBOX" of acc');
   });
 });

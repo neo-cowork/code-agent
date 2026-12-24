@@ -1,4 +1,8 @@
+import { DemoRuns } from './demoRuns';
 import type { DemoAction } from '../../../shared/contract/demoObservation';
+import type { DemoTrial } from '../../../shared/contract/demoDraft';
+import { trialPendingDemo } from '../skills/skillDraftQueue';
+import { replayDemo } from './demoTrial';
 import { DemoObservations } from './demoObservation';
 import { randomUUID } from 'node:crypto';
 import type { SurfaceConversationSnapshotV1 } from '../../../shared/contract/surfaceExecution';
@@ -119,8 +123,61 @@ function noteUserActivity(browserService: BrowserService): void {
 export class UserBrowserLinkService {
   private readonly demos = new DemoObservations();
 
+  private readonly formal = new DemoRuns();
+
+  demoStartUrl(id: string) {
+    return this.runs.get(id)?.browser?.getActiveTab()?.page.url();
+  }
+
+  demoSkills(id: string) {
+    return this.formal.list(id, this.runs.get(id)?.browser?.getActiveTab()?.page);
+  }
+
+  demoRun(id: string, skill: string, values: string[][] = []) {
+    const browser = this.runs.get(id)?.browser;
+    return this.formal.start(id, skill, values, browser, () => {
+      if (this.runs.get(id)?.browser !== browser || this.trials.has(id)) return 'DEMO_BUSY';
+      const state = this.demo(id, 'state').state;
+      return state === 'recording' || state === 'paused' ? 'DEMO_RECORDING' : undefined;
+    });
+  }
+
+  demoRunState(id: string) { return this.formal.state(id); }
+  demoRunStop(id: string) { return this.formal.stop(id); }
+
+  private readonly trials = new Map<string, number>();
+
+  demoTrialProgress(id: string) {
+    return this.trials.get(id.trim()) ?? 0;
+  }
+
+  async demoTrial(id: string, draftId: string, values: string[][] = []): Promise<DemoTrial> {
+    id = id.trim();
+    const refuse = (error: DemoTrial['error']): DemoTrial => ({ passed: false, results: [], intercepted: 0, error });
+    if (!id || typeof draftId !== 'string') return refuse('DEMO_UNAVAILABLE');
+    if (this.trials.has(id) || this.formal.busy(id)) return refuse('DEMO_BUSY');
+    this.trials.set(id, 0);
+    try {
+      return await trialPendingDemo(draftId, id, async (draft, dir) => {
+        const state = this.demo(id, 'state').state;
+        if (state === 'recording' || state === 'paused') return refuse('DEMO_RECORDING');
+        const active = () => this.runs.get(id)?.browser?.getActiveTab()?.page;
+        const page = active();
+        if (!page || page.isClosed()) return refuse('DEMO_NO_TAB');
+        if (new URL(page.url()).origin !== draft.siteOrigin) return refuse('DEMO_WRONG_SITE');
+        return replayDemo(page, draft, dir, values, () => active() === page, n => this.trials.set(id, n),
+          url => this.runs.get(id)?.browser?.isUrlAllowed(url) === true);
+      });
+    } catch {
+      return refuse('DEMO_UNAVAILABLE');
+    } finally {
+      this.trials.delete(id);
+    }
+  }
+
   demo(conversationId: string, action: DemoAction) {
     const id = conversationId.trim();
+    if (action === 'start' && (this.trials.has(id) || this.formal.busy(id))) throw new Error('DEMO_BUSY');
     return this.demos.control(id, action, this.runs.get(id)?.browser);
   }
 
@@ -352,6 +409,7 @@ export class UserBrowserLinkService {
       throw new Error('User browser input requires conversationId and workspace.');
     }
 
+    if (this.trials.has(conversationId)) throw new Error('DEMO_BUSY');
     const validated = validateUserBrowserInputPayload(input.input);
     if (!validated.ok) {
       throw new Error(validated.error);
@@ -434,6 +492,7 @@ export class UserBrowserLinkService {
     reason: 'user' | 'session-switch' | 'shell-exit',
   ): Promise<void> {
     if (this.runs.get(conversationId) !== run) return;
+    this.formal.stop(conversationId);
     this.demos.interrupt(conversationId);
     this.runs.delete(conversationId);
     let cancellationError: unknown;

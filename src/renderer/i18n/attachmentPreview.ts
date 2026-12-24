@@ -5,6 +5,12 @@
 
 export const attachmentPreviewZh = {
   attachmentPreview: {
+    source: '来源',
+    openOriginal: '打开',
+    view: '查看',
+    enlarge: '放大查看',
+    imageUnsupported: '这里无法预览该格式',
+    imageUnsupportedHint: '可以在电脑上打开原图查看，或转成 JPEG、PNG 后重新发送。',
     imageCorrupt: '无法解析此图片',
     imageCorruptHint: '图片可能已损坏，或内容与扩展名不符。请检查原图后重新发送。',
     imageUnavailable: '无法预览此图片',
@@ -57,6 +63,12 @@ export const attachmentPreviewZh = {
 
 export const attachmentPreviewEn: typeof attachmentPreviewZh = {
   attachmentPreview: {
+    source: 'Source',
+    openOriginal: 'Open',
+    view: 'View',
+    enlarge: 'Enlarge',
+    imageUnsupported: "This format can't be previewed here",
+    imageUnsupportedHint: 'Open the original on your computer, or convert it to JPEG or PNG and send it again.',
     imageCorrupt: 'Could not decode this image',
     imageCorruptHint: 'The image may be damaged or its contents may not match the file extension. Check the original and send it again.',
     imageUnavailable: 'Unable to preview this image',
