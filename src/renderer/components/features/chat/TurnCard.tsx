@@ -32,6 +32,7 @@ import { LostFilesNotice } from './MessageBubble/LostFilesNotice';
 import { buildTurnFileChanges } from '../../../utils/turnDiffSummary';
 import { isBareInterruptionNode } from '../../../utils/bareInterruptionNode';
 import { isSealedStoppedDispatch } from '../../../utils/stoppedDispatches';
+import { presentStoppedPartial } from '../../../utils/stoppedPartialNote';
 import { envParkedSpans, envParkedTurnDuration } from '../../../utils/envParkedTurn';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { getTurnChipOwnerId } from '../../../utils/turnRailItems';
@@ -224,7 +225,8 @@ export const TurnCard: React.FC<TurnCardProps> = ({
       || (node.type === 'system' && node.subtype === 'error'),
     ))
   ), [turn]);
-  const retryUserPrompt = foldedView.userNode?.content?.trim() ? foldedView.userNode.content : null;
+  // 回信卡片的正文是宿主占位文，不是用户原话，不能拿去重发；该轮只留「继续」。
+  const retryUserPrompt = foldedView.userNode?.content?.trim() && !foldedView.userNode.metadata?.mailboxWait ? foldedView.userNode.content : null;
   const turnUserPrompt = foldedView.userNode?.content
     ?? turn.nodes.find((node) => node.type === 'user' && Boolean(node.content?.trim()))?.content;
   const showFallbackFailureRecovery = Boolean(
@@ -251,6 +253,12 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   const { expanded, folded, handleToggleExpanded } = useTurnCardExpansion({
     canFold, hasExternalStatusLine, keepLastTurnOpen: policy.keepLastTurnOpen,
     defaultExpanded, isSessionProcessing, forceExpanded, expandRequest,
+  });
+  // 输入框上方已在说同一件事、或点「继续」后正在重跑时，正文下方不重复说停止。
+  const withStopNote = (node: TraceNode) => presentStoppedPartial(node, {
+    hidden: hasDurableUserStopNotice || Boolean(isLastTurn && turnActive),
+    folded,
+    wakeRestart: Boolean(afterUserMessage && observedCronRunStatus?.kind === 'interrupted' && observedCronRunStatus.wakeRestart),
   });
   const lastIndex = displayNodes.length - 1;
   const lastDisplay = displayNodes[lastIndex];
@@ -285,8 +293,8 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   );
   const { questionUnavailable, decisionTimeout, deniedRequests } = t.deliveryExperience;
   const thinkingSegments = useMemo(
-    () => getTurnThinkingSegments(turn, questionUnavailable, decisionTimeout, deniedRequests),
-    [turn, questionUnavailable, decisionTimeout, deniedRequests],
+    () => getTurnThinkingSegments(turn, questionUnavailable, decisionTimeout, deniedRequests, language === 'en' ? 'en' : 'zh'),
+    [turn, questionUnavailable, decisionTimeout, deniedRequests, language],
   );
   const hasTimelineActivity = turn.nodes.some((node) => node.type !== 'user' && (
     node.type !== 'assistant_text'
@@ -505,7 +513,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                 && observedCronRunStatus.wakeRestart && isBareInterruptionNode(d.node)
                 && d.node.metadata?.streamInterruptionReason === 'user'
                 ? { ...d.node, metadata: { ...d.node.metadata, streamInterruptionReason: 'app-restart' } }
-                : d.node;
+                : withStopNote(d.node);
               if (isNodeSkippedInMiddle(node, foldedView.userNode, foldedView.finalTextNode, canFold)) {
                 return null;
               }
@@ -571,7 +579,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             .some((node) => node.type === 'tool_call' && node.toolCall?.result === undefined)
         ) && (
           <TraceNodeRenderer
-            node={foldedView.finalTextNode}
+            node={withStopNote(foldedView.finalTextNode)}
             sessionId={sessionId}
             attachments={foldedView.finalTextNode.attachments}
             inVoiceDispatchCard={isVoiceTurn} showMemoryChip={foldedView.finalTextNode.id === foldedView.chipOwnerId} hideRouteChip={!folded && foldedView.dupChipIds.has(foldedView.finalTextNode.id)}

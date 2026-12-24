@@ -2,7 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, FolderPlus, Loader2, Settings2, Trash2, X } from 'lucide-react';
 import { IPC_DOMAINS } from '@shared/ipc';
-import type { ProjectDetail, ProjectSourceGitState, ProjectSourceInput } from '@shared/contract/project';
+import type {
+  ProjectDetail,
+  ProjectMemoryPolicy,
+  ProjectSourceGitState,
+  ProjectSourceInput,
+} from '@shared/contract/project';
 import ipcService from '../services/ipcService';
 import { pickNativeDirectory } from '../services/tauriPluginFacade';
 import {
@@ -50,6 +55,7 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [memoryPolicy, setMemoryPolicy] = useState<ProjectMemoryPolicy>('default');
   const [sources, setSources] = useState<ProjectSourceInput[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,6 +73,7 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
     setDetail(null);
     setName('');
     setDescription('');
+    setMemoryPolicy('default');
     setSources([]);
     setGitStates([]);
     setConfirmedDirtySourceIds([]);
@@ -86,6 +93,7 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
       setDetail(next);
       setName(next.project.name);
       setDescription(next.project.description ?? '');
+      setMemoryPolicy(next.project.memoryPolicy ?? 'default');
       setSources(toDraft(next));
       setGitStates(states);
       setConfirmedDirtySourceIds([]);
@@ -160,6 +168,7 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
         revision: detail.project.sourceRevision ?? 0,
         name: name.trim(),
         description: description.trim() || null,
+        memoryPolicy,
         sources,
         confirmedDirtySourceIds,
       });
@@ -270,6 +279,26 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
           <label className="grid gap-1 text-zinc-400">
             {copy.description}
             <textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={2} className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100" />
+          </label>
+          <label className="grid gap-1 text-zinc-400">
+            <span>{copy.memoryPolicyLabel}</span>
+            <select
+              aria-label={copy.memoryPolicyLabel}
+              value={memoryPolicy}
+              onChange={(event) => setMemoryPolicy(event.target.value as ProjectMemoryPolicy)}
+              className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+            >
+              <option value="default">{copy.memoryPolicyDefault}</option>
+              <option value="space_only">{copy.memoryPolicySpaceOnly}</option>
+              <option value="isolated">{copy.memoryPolicyIsolated}</option>
+            </select>
+            <span className="text-[11px] text-zinc-500">
+              {memoryPolicy === 'isolated'
+                ? copy.memoryPolicyIsolatedDesc
+                : memoryPolicy === 'space_only'
+                  ? copy.memoryPolicySpaceOnlyDesc
+                  : copy.memoryPolicyDefaultDesc}
+            </span>
           </label>
           <section className="grid grid-cols-1 gap-2">
             <div className="grid grid-cols-1 gap-2">

@@ -26,6 +26,7 @@ import {
 import { CronExecutionList } from './CronExecutionList';
 import { CronExecutionDetail } from './CronExecutionDetail';
 import { cronMailboxDigest, formatMailboxDigestScope } from '../../../i18n/cronMailboxDigest';
+import { MORNING_TRIAGE_READ_ONLY_EN, MORNING_TRIAGE_READ_ONLY_ZH } from '../../../i18n/morningTriageReadOnly';
 import { CLOUD_ROLE_BOUND_ERROR } from './CronCloudRoleRestriction';
 import { FlatFeeBudgetNote } from './FlatFeeBudgetNote';
 import { CronRunsOnPill } from './CronRunsOnSelector';
@@ -45,6 +46,9 @@ import { formatDetailDuration } from './formatDetailDuration';
 import { requestConfirm } from '../../../services/confirmPrompt';
 import { getMailDeniedRecovery } from '../../../utils/connectorDeniedRecovery';
 import { ConnectorSystemSettingsButton } from '../../composites/ConnectorSystemSettingsButton';
+import { Button } from '../../primitives/Button';
+import { IPC_DOMAINS } from '@shared/ipc/domains';
+import { ipcService } from '../../../services/ipcService';
 
 interface CronJobDetailProps {
   job: CronJobDefinition | null;
@@ -132,7 +136,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
 
   const latest = latestExecutions[job.id];
   const loginWallPause = getCronLoginWallPause(job);
-  const mailAccessLost = job.enabled && !loginWallPause && job.mailSourceIssue === 'not-authorized';
+  const mailIssue = job.enabled && !loginWallPause ? job.mailSourceIssue : undefined;
   const latestMeta = getLatestExecutionStatus(latest, cc, t.cronWakeCadence);
   const latestLabel = latestMeta.label;
   const awaitingApproval = awaitingRun != null;
@@ -141,6 +145,10 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
   const displayDescription = builtinDisplay?.description ?? getRoleWakeJobDescription(job, language) ?? job.description;
   const displayTags = getVisibleJobTags(job);
   const isBuiltin = isBuiltinMaintenanceJob(job);
+  const actionSummary = formatActionSummary(job, language);
+  const hasTriageReadOnlyCopy = job.action.type === 'agent' && (
+    actionSummary.includes(MORNING_TRIAGE_READ_ONLY_ZH) || actionSummary.includes(MORNING_TRIAGE_READ_ONLY_EN)
+  );
   const cronTimeZone = job.schedule.type === 'cron' ? job.schedule.timezone : undefined;
   const scheduleSummary = job.schedule.type === 'cron'
     ? formatCronScheduleLabelWithZone(job.schedule.expression, job.schedule.timezone, language)
@@ -302,10 +310,18 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
               label={cc.cardEnabledState}
               value={loginWallPause
                 ? cc.loginWallPausedBadge.replace('{site}', loginWallPause.siteOrigin)
-                : mailAccessLost ? t.cronMailAccess.lost : job.enabled ? cc.enabled : cc.disabled}
+                : mailIssue === 'authorization-pending' ? t.cronMailAccess.pending
+                  : mailIssue === 'not-authorized' ? t.cronMailAccess.lost : job.enabled ? cc.enabled : cc.disabled}
+              warning={!!mailIssue}
               testId="cron-detail-enabled-state"
             />
-            <SummaryItem label={cc.cardAction} value={formatActionSummary(job, language)} testId="cron-detail-action" />
+            {hasTriageReadOnlyCopy ? (
+              // The limit appears near the end of the brief; a single truncated line never shows it.
+              <details className="min-w-0 basis-full text-sm" data-testid="cron-detail-action">
+                <summary className="cursor-pointer text-xs text-zinc-500">{cc.cardAction}</summary>
+                <p className="mt-1 whitespace-pre-wrap break-words text-zinc-200">{actionSummary}</p>
+              </details>
+            ) : <SummaryItem label={cc.cardAction} value={actionSummary} testId="cron-detail-action" />}
             <CronResultChannelSummary value={job.resultChannel} />
           </div>
           {job.runsOn === 'local' && job.action.type === 'agent' && job.action.mailboxDigest?.enabled && (
@@ -319,7 +335,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
               />
             </div>
           )}
-          {mailAccessLost && <MailAccessRecovery key={job.id} issue={job.mailSourceIssue} />}
+          {mailIssue && <MailAccessRecovery key={`${job.id}:${mailIssue}`} issue={mailIssue} />}
           {loginWallPause && (
             <div
               className="mt-2 space-y-2 rounded-lg border border-badge-warning/30 bg-amber-500/10 px-3 py-2.5"
@@ -464,6 +480,33 @@ const InfoCard: React.FC<{ label: string; value: string; testId?: string }> = ({
 
 function MailAccessRecovery({ issue }: { issue: CronJobDefinition['mailSourceIssue'] }) {
   const { t } = useI18n();
+  const [probing, setProbing] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const syncIssues = useCronStore((state) => state.syncMailSourceIssues);
+  const copy = t.cronMailAccess;
+  const allow = async () => {
+    setFailed(false);
+    setProbing(true);
+    try {
+      await ipcService.invokeDomain(IPC_DOMAINS.CONNECTOR, 'probe', { connectorId: 'mail' });
+    } catch {
+      setFailed(true);
+    } finally {
+      await syncIssues();
+      setProbing(false);
+    }
+  };
+  if (issue === 'authorization-pending') {
+    return (
+      <div className="mt-2 space-y-1.5">
+        <p className="text-xs text-badge-warning">{copy.pendingHint}</p>
+        <Button type="button" size="sm" variant="primary" disabled={probing} onClick={() => void allow()}>
+          {copy.allow}
+        </Button>
+        {failed && <p role="alert" className="text-xs text-badge-danger">{copy.allowFailed}</p>}
+      </div>
+    );
+  }
   const recovery = getMailDeniedRecovery(issue, t);
   if (!recovery) return null;
 
@@ -476,10 +519,10 @@ function MailAccessRecovery({ issue }: { issue: CronJobDefinition['mailSourceIss
 }
 
 // 摘要行内项：标签小字 + 值同行，值可截断（动作摘要可能是一整段 prompt）
-const SummaryItem: React.FC<{ label: string; value: string; testId?: string }> = ({ label, value, testId }) => (
+const SummaryItem: React.FC<{ label: string; value: string; testId?: string; warning?: boolean }> = ({ label, value, testId, warning }) => (
   <div className="flex min-w-0 items-baseline gap-2 text-sm" data-testid={testId}>
     <span className="shrink-0 text-xs text-zinc-500">{label}</span>
-    <span className="truncate text-zinc-200">{value}</span>
+    <span className={`truncate ${warning ? 'text-badge-warning' : 'text-zinc-200'}`}>{value}</span>
   </div>
 );
 

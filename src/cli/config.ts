@@ -29,6 +29,7 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import * as dotenv from 'dotenv';
+import { registerEnvSecretTaints } from '../host/security/secretTaintRegistry';
 import type { IReadConfigService } from '../shared/contract/configService';
 import { getConfigService as getMainConfigService } from '../host/services/core/configService';
 
@@ -41,7 +42,8 @@ function loadEnvFile(): void {
 
   for (const envPath of possiblePaths) {
     if (fs.existsSync(envPath)) {
-      dotenv.config({ path: envPath, quiet: true });
+      const parsed = dotenv.config({ path: envPath, quiet: true }).parsed;
+      if (parsed) registerEnvSecretTaints(parsed, `dotenv:${envPath}`);
       break;
     }
   }
@@ -49,6 +51,7 @@ function loadEnvFile(): void {
 
 // 初始化时加载 .env
 loadEnvFile();
+registerEnvSecretTaints(process.env, 'process.env');
 
 /**
  * CLI 模式下的配置服务类型

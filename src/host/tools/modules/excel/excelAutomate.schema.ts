@@ -76,6 +76,13 @@ Parameters:
 - chart_position: Chart position (e.g. "E1")
 - save: Save after write (default: true)
 
+### automate — Open Numbers documents (macOS, app="numbers")
+Start with {"action":"automate","app":"numbers","operation":"list_documents"}.
+Use exact document, sheet and table names from that hierarchy. Omit a name only for a single candidate. Never pass file_path.
+- read/write: table-local A1 range. For write, data is a JSON string encoding a matching 2D array.
+- set_formula: one cell in range and formula starting with =.
+- insert_rows/insert_columns after index, delete_rows/delete_columns starting at index (one-based, count defaults to 1).
+
 ### list_sheets — List all sheets in an Excel file
 Shortcut for listing worksheet names. Uses xlwings if Excel is open, otherwise reads file directly.
 
@@ -160,10 +167,17 @@ Parameters:
         description: '[generate] Worksheet name (default: Sheet1)',
       },
       // --- automate params ---
+      app: { type: 'string', enum: ['excel', 'numbers'], description: '[automate] Defaults to Excel' },
+      document: { type: 'string', description: '[Numbers] Open document name' },
+      table: { type: 'string', description: '[Numbers] Table name' },
+      formula: { type: 'string', description: '[Numbers] Formula, e.g. =SUM(B2:B7)' },
+      index: { type: 'number', description: '[Numbers] One-based row or column index' },
+      count: { type: 'number', description: '[Numbers] Number of rows or columns' },
       operation: {
         type: 'string',
-        enum: ['check', 'get_active', 'read', 'write', 'run_macro', 'create_chart'],
-        description: '[automate] xlwings operation type',
+        enum: ['check', 'get_active', 'read', 'write', 'run_macro', 'create_chart',
+          'list_documents', 'insert_rows', 'delete_rows', 'insert_columns', 'delete_columns', 'set_formula'],
+        description: '[automate] Excel or Numbers operation',
       },
       range: {
         type: 'string',

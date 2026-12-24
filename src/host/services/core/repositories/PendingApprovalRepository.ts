@@ -54,6 +54,11 @@ export interface ResolvePendingApprovalInput {
 export class PendingApprovalRepository {
   constructor(private db: BetterSqlite3.Database) {}
 
+  /** Read and fence the owning run in the same SQLite transaction as the card. */
+  get ledger(): BetterSqlite3.Database {
+    return this.db;
+  }
+
   /**
    * 插入一条新的 pending 记录。
    * 同 id 已存在时（极少数 race / 同 process 内重启）覆盖旧行——上层不应

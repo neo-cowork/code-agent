@@ -27,6 +27,7 @@ import type {
 } from '../../../protocol/tools';
 import { executeReadXlsx } from '../network/readXlsx';
 import { executeExcelGenerate } from '../network/excelGenerate';
+import { executeNumbers } from './numbers';
 import { executeXlwingsExecute } from '../network/xlwingsExecute';
 import { executeExcelEdit, type ExcelEditParams } from '../../excel/excelEdit';
 import { executePythonScript } from '../../utils/pythonBridge';
@@ -244,6 +245,11 @@ export async function executeExcelAutomate(
           error: 'action "automate" requires operation parameter',
           code: 'INVALID_ARGS',
         };
+      }
+      if (args.app === 'numbers') {
+        const result = await executeNumbers(args, ctx);
+        onProgress?.({ stage: 'completing', percent: 100 });
+        return result;
       }
       const automateArgs = {
         operation: args.operation,

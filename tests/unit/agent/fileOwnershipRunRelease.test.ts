@@ -1,6 +1,6 @@
 // A finished run releases its file claims: success, thrown failure and cancel, for a
-// foreground run and an auxiliary (delegate_task-style) run, plus a child that runs
-// under its parent's identity. Production entry: AgentLoop.run (real end-of-run
+// foreground run and an auxiliary (delegate_task-style) run, plus a child with a
+// generated identity. Production entry: AgentLoop.run (real end-of-run
 // cleanup) → real ToolExecutor → real Write handler; child via SubagentExecutor.execute.
 // Only the model turn is stubbed (ConversationRuntime.run issues the tool calls itself).
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,7 +11,7 @@ import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeCont
 
 const probe = vi.hoisted(() => ({
   body: undefined as undefined | ((ctx: RuntimeContext, cancelled: Promise<void>) => Promise<void>),
-  responses: [] as Array<Record<string, unknown>>,
+  responses: [] as Array<Record<string, unknown> | (() => never)>,
 }));
 
 vi.mock('../../../src/host/agent/runtime/conversationRuntime', () => ({
@@ -58,7 +58,7 @@ vi.mock('../../../src/host/model/modelRouter', async (importOriginal) => ({
     inference = vi.fn(async () => {
       const response = probe.responses.shift();
       if (!response) throw new Error('Missing mocked inference response');
-      return response;
+      return typeof response === 'function' ? response() : response;
     });
   },
 }));
@@ -159,7 +159,8 @@ describe('a finished run releases its file claims (real AgentLoop.run + real Too
     expect(fs.readFileSync(path.join(workspace, file), 'utf8')).toBe('from other after the run');
   });
 
-  it('a child without executionAgentId or spawnGuardId keeps the live parent\'s claims and loses its own when the parent run ends', async () => {
+  it.each(['success', 'failure', 'cancel'])('child %s releases only its own claims before the parent run ends', async (ending) => {
+    const controller = new AbortController();
     const parentFile = `parent-${n}.md`;
     const childFile = `child-${n}.md`;
     const observed: Record<string, unknown> = {};
@@ -169,7 +170,15 @@ describe('a finished run releases its file claims (real AgentLoop.run + real Too
         toolCalls: [{ id: 'child-write', name: 'Write', arguments: { file_path: path.join(workspace, childFile), content: 'from child' } }],
         usage: { inputTokens: 1, outputTokens: 1 },
       },
-      { type: 'text', content: 'Child done.', usage: { inputTokens: 1, outputTokens: 1 } },
+      ending === 'success'
+        ? { type: 'text', content: 'Child done.', usage: { inputTokens: 1, outputTokens: 1 } }
+        : () => {
+          if (ending === 'cancel') {
+            controller.abort();
+            controller.signal.throwIfAborted();
+          }
+          throw new Error('Injected inference failure');
+        },
     );
     probe.body = async (ctx) => {
       observed.parentWrite = await write('default', ctx.runId as string, parentFile, 'from parent');
@@ -185,20 +194,26 @@ describe('a finished run releases its file claims (real AgentLoop.run + real Too
           resolver: getToolResolver(),
           permission: { request: async () => true },
           events: { emit() { /* not under test */ } },
-          abortSignal: new AbortController().signal,
+          abortSignal: controller.signal,
         },
-      } as never);
+      } as never).catch((error: unknown) => error);
       observed.parentAfterChild = await write('other', 'other-run', parentFile, 'from other');
-      observed.childWhileParentLive = await write('other', 'other-run', childFile, 'from other');
+      observed.originalChildFile = fs.readFileSync(path.join(workspace, childFile), 'utf8');
+      observed.childWhileParentLive = await write('default', ctx.runId as string, childFile, 'from parent after child');
     };
 
     await newLoop('default', {}).run('Write the brief');
 
     expect(observed.parentWrite).toMatchObject({ success: true });
-    expect(observed.child, JSON.stringify(observed.child)).toMatchObject({ success: true });
-    expect(fs.readFileSync(path.join(workspace, childFile), 'utf8')).toBe('from child');
+    if (ending === 'success') expect(observed.child).toMatchObject({ success: true });
+    if (ending === 'failure') expect(observed.child).toMatchObject({ message: 'Injected inference failure' });
+    if (ending === 'cancel') {
+      expect(controller.signal.aborted).toBe(true);
+      expect(observed.child).toMatchObject({ name: 'AbortError' });
+    }
+    expect(observed.originalChildFile).toBe('from child');
     expect((observed.parentAfterChild as { metadata?: { code?: string } }).metadata?.code).toBe('WRITE_OWNERSHIP_CONFLICT');
-    expect((observed.childWhileParentLive as { metadata?: { code?: string } }).metadata?.code).toBe('WRITE_OWNERSHIP_CONFLICT');
+    expect(observed.childWhileParentLive).toMatchObject({ success: true });
     expect(await write('other', 'other-run', childFile, 'from other after the parent')).toMatchObject({ success: true });
   });
 });

@@ -47,6 +47,8 @@ export interface ProjectConfigRailProps {
   onRefreshDetail: () => void;
   /** 成员第五卡（仅云空间注入；不注入 = 四卡，不渲染成员卡位） */
   membersContent?: React.ReactNode;
+  /** Isolated Copies & Changes card injected by ProjectSpaceView */
+  worktreesContent?: React.ReactNode;
 }
 
 const COLLAPSE_STORAGE_KEY = 'projectSpace.configRailCollapsed';
@@ -71,6 +73,7 @@ export const ProjectConfigRail: React.FC<ProjectConfigRailProps> = ({
   detail,
   onRefreshDetail,
   membersContent,
+  worktreesContent,
 }) => {
   const { t, language } = useI18n();
   const localizeRole = useLocalizeRole();
@@ -429,6 +432,7 @@ export const ProjectConfigRail: React.FC<ProjectConfigRailProps> = ({
         />
         {/* 成员第五卡：仅云空间注入（卡位语义与四卡一致，卡内「邀请」走页头同一 Modal） */}
         {membersContent}
+        {worktreesContent}
       </div>
       {/* 信任确认：复用既有完整评估弹窗；requireDangerousItems=false —— 撞的是「未信任/失效」本身，
           零危险项也要给确认机会（与技能设置页同一档语义） */}

@@ -11,8 +11,8 @@ import { resolveUnattendedRunIdentity } from '@shared/unattendedRunIdentity';
 // 停止全部 / token / 成员 pill 都留在原专家内容面板。
 // ============================================================================
 
-import React, { useMemo } from 'react';
-import { Bot } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Bot, X } from 'lucide-react';
 import { useAppStore } from '../../../stores/appStore';
 import { useComposerStore } from '../../../stores/composerStore';
 import { useTeamRecipeStore } from '../../../stores/teamRecipeStore';
@@ -134,6 +134,15 @@ export function useSessionMembers(sessionId: string | null): MemberPill[] {
       const name = agent.name || roleId;
       const profession = professionOf(roleId);
       const shown = localizeRole(roleId, { name, profession });
+      const liveAgent = liveAgentById.get(agent.id);
+      const mergedAgent: SwarmAgentState = liveAgent && (liveAgent.worktreePath || liveAgent.worktreeBranch || liveAgent.parentWorktreePath)
+        ? {
+            ...agent,
+            worktreePath: agent.worktreePath ?? liveAgent.worktreePath,
+            worktreeBranch: agent.worktreeBranch ?? liveAgent.worktreeBranch,
+            parentWorktreePath: agent.parentWorktreePath ?? liveAgent.parentWorktreePath,
+          }
+        : agent;
       return {
         key: agent.id,
         roleId,
@@ -145,8 +154,8 @@ export function useSessionMembers(sessionId: string | null): MemberPill[] {
         status: pillStatusOf(agent.status),
         isLead: roleId === teamLeadRoleId,
         filesChanged: agent.filesChanged,
-        lastActivityAt: memberProgressAnchor(agent, liveAgentById.get(agent.id)),
-        agent,
+        lastActivityAt: memberProgressAnchor(agent, liveAgent),
+        agent: mergedAgent,
         record: records?.[index],
       } satisfies MemberPill;
     });
@@ -185,12 +194,12 @@ export function useSessionMembers(sessionId: string | null): MemberPill[] {
 }
 
 /** chip 左侧头像叠：专家用角色头像三级回落，普通代理/后台任务一律 lucide Bot（08-22 拍板）。 */
-const ChipAvatar: React.FC<{ row: AgentRow }> = ({ row }) => {
+const ChipAvatar: React.FC<{ row: AgentRow; name?: string }> = ({ row, name }) => {
   if (row.kind === 'expert') {
     return (
       <RoleInitialAvatar
         roleId={row.roleId ?? row.name}
-        name={row.displayName ?? row.name}
+        name={name ?? row.displayName ?? row.name}
         icon={row.icon}
         className="h-4 w-4 border border-zinc-900 text-[8px]"
       />
@@ -223,6 +232,55 @@ function mixedOutcomeSummary(rows: AgentRow[], t: ReturnType<typeof useI18n>['t'
     : summary;
 }
 
+function formatTeamChipSummary(
+  team: NonNullable<ReturnType<typeof usePanelRecord>>,
+  t: ReturnType<typeof useI18n>['t'],
+): { summary: string; actionLabel: string } {
+  const chip = t.expert.memberBar.teamChip;
+  const total = team.progress.all.length;
+  const delivered = team.progress.all.filter((item) => item.done).length;
+  const nonLeadMembers = team.progress.members.filter((row) => !row.isLead);
+  let awaitingApproval = 0;
+  let executing = 0;
+  let waiting = 0;
+  let failed = 0;
+  let cancelled = 0;
+  for (const row of nonLeadMembers) {
+    const status = row.member?.record?.status;
+    if (row.hold) {
+      awaitingApproval++;
+    } else if (status === 'running') {
+      executing++;
+    } else if (status === 'pending' || status === 'ready') {
+      waiting++;
+    } else if (status === 'failed') {
+      failed++;
+    } else if (status === 'cancelled') {
+      cancelled++;
+    }
+  }
+
+  const parts: string[] = [];
+  const active = executing > 0 || waiting > 0 || awaitingApproval > 0;
+  if (total > 0) {
+    if (!active && delivered === total && failed === 0 && cancelled === 0) {
+      parts.push(interpolate(chip.allDelivered, { total }));
+    } else {
+      parts.push(interpolate(chip.deliveredRatio, { done: delivered, total }));
+    }
+  }
+  if (awaitingApproval > 0) parts.push(interpolate(chip.awaitingApproval, { count: awaitingApproval }));
+  if (executing > 0) parts.push(interpolate(chip.executing, { count: executing }));
+  if (waiting > 0) parts.push(interpolate(chip.waiting, { count: waiting }));
+  if (failed > 0) parts.push(interpolate(chip.failed, { count: failed }));
+  if (cancelled > 0) parts.push(interpolate(chip.cancelled, { count: cancelled }));
+
+  return {
+    summary: parts.length > 0 ? parts.join(' · ') : team.progress.summary,
+    actionLabel: !active && delivered > 0 ? chip.viewDeliverables : chip.viewTeam,
+  };
+}
+
 export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessionId }) => {
   const { t } = useI18n();
   const text = t.expert.memberBar;
@@ -239,15 +297,27 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
   });
 
 
+  const [dismissedSignature, setDismissedSignature] = useState<string | null>(null);
+
   const standby = rows.length > 0 && rows.every((row) => row.status === 'standby');
   const working = rows.filter((row) => row.status === 'working');
   const waiting = rows.filter((row) => row.status === 'waiting');
   const failed = rows.filter((row) => row.status === 'failed');
   const cancelled = rows.filter((row) => row.status === 'cancelled');
+  const allCancelled = rows.length > 0
+    && cancelled.length === rows.length
+    && working.length === 0
+    && waiting.length === 0
+    && failed.length === 0
+    && !launch;
+  const cancelledSignature = allCancelled
+    ? rows.map((row) => `${row.key}:${row.status}`).join(',')
+    : null;
   const mergeState = standby ? null : deriveAgentMergeState(rows, conflicts);
 
   if (rows.length === 0 && !launch) return null;
   if (hasCronRunStatusLine && working.length === 0 && waiting.length === 0) return null;
+  if (allCancelled && cancelledSignature && dismissedSignature === cancelledSignature) return null;
 
   // 「N 个代理工作中 · 名字」。名字说明谁在干活；工具步人话不进折叠条。
   const firstWorking = working[0];
@@ -287,8 +357,9 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
   const mixed = !firstWorking && !waiting.length && !team?.record
     ? mixedOutcomeSummary([...failed, ...cancelled, ...rows.filter((row) => row.status === 'done')], t)
     : null;
+  const teamChip = team?.record ? formatTeamChipSummary(team, t) : null;
   const visibleSummary = rows.length === 0 ? t.expert.teamRecord.approval + ' · ' + t.decisionCard.swarm.title
-    : team?.record ? team.progress.summary : mixed ?? (outcome === 'delete-incomplete' && outcomeRow?.failureReason
+    : teamChip ? teamChip.summary : mixed ?? (outcome === 'delete-incomplete' && outcomeRow?.failureReason
     ? t.chat.delegationReceipt.failureDetail.replace('{status}', outcomeSummary ?? summary).replace('{reason}', outcomeRow.failureReason)
     : summary);
   const failureTitle = [...failed, ...cancelled].map((row) => row.failureReason
@@ -304,24 +375,45 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
           ? text.mergeState.chipWaiting
           : null;
 
-  return (
+  const chipButton = (
     <button /* ds-allow:button: 折叠 chip 是整行摘要入口（头像叠+两行信息），Button primitive 无此形态 */
       type="button"
       data-testid="session-member-bar-collapsed"
       onClick={openSessionAgentsPanel}
       title={failureTitle ?? visibleSummary}
-      className="mb-1.5 flex w-full items-center gap-1.5 px-2 text-left text-[11px] text-zinc-500 hover:text-zinc-300"
+      className={`${allCancelled ? 'flex min-w-0 flex-1 items-center gap-1.5 px-2 text-left text-xs leading-5 text-zinc-500 opacity-75 transition-opacity hover:opacity-100 hover:text-zinc-300' : 'mb-1.5 flex w-full items-center gap-1.5 px-2 text-left text-[11px] text-zinc-500 hover:text-zinc-300'}`}
     >
       <span className="flex -space-x-1.5">
-        {rows.slice(0, 4).map((row) => <ChipAvatar key={row.key} row={row} />)}
+        {rows.slice(0, 4).map((row) => <ChipAvatar key={row.key} row={row} name={team?.progress.displayNames.get(row.key)} />)}
       </span>
       <span className={mixed || outcome === 'delete-incomplete' ? undefined : 'truncate'}>{visibleSummary}</span>
-      {!team && mergeLabel && (
+      {teamChip ? (
+        <span data-testid="member-bar-team-action" className="ml-auto shrink-0 whitespace-nowrap pl-2 text-zinc-400">
+          {teamChip.actionLabel}
+        </span>
+      ) : !team && mergeLabel && (
         <span data-testid="member-bar-merge-state" className="ml-auto shrink-0 pl-2 text-zinc-400">
           {mergeLabel}
         </span>
       )}
       <span aria-hidden>›</span>
     </button>
+  );
+
+  if (!allCancelled) return chipButton;
+
+  return (
+    <div className="mb-1.5 flex w-full items-center gap-1">
+      {chipButton}
+      <button /* ds-allow:button: 取消态折叠条右侧的紧凑关闭图标按钮，Button primitive 无此尺寸 */
+        type="button"
+        data-testid="session-member-bar-dismiss"
+        aria-label={text.panel.closeAria}
+        onClick={() => setDismissedSignature(cancelledSignature)}
+        className="shrink-0 rounded p-0.5 text-zinc-600 transition-colors hover:bg-zinc-800 hover:text-zinc-300"
+      >
+        <X className="h-3 w-3" aria-hidden />
+      </button>
+    </div>
   );
 };

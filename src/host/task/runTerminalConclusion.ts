@@ -18,6 +18,7 @@ import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
 import { getBrowserComputerActionCatalogEntry } from '../../shared/utils/browserComputerActionCatalog';
 import { getTaskDeliveryFailure, hasDeliverableProgress } from './taskDeliveryVerdict';
+import { desktopConclusion } from './desktopVerification';
 import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
 
 const logger = createLogger('RunTerminalConclusion');
@@ -32,6 +33,7 @@ type RunTerminalConclusionCode =
 
 export interface RunTerminalConclusion {
   status: 'completed' | 'error';
+  desktopVerification?: 'unverified';
   code?: RunTerminalConclusionCode;
   detail?: string;
 }
@@ -222,17 +224,51 @@ function lastMutatingComputerUseResult(messages: readonly Message[]): ToolResult
  * - 计划等用户批准（planApprovalRunBoundary 的 run 硬边界；宿主合成的审批卡把结果挂在
  *   toolCall.result 上，没有单独的 tool 消息）。
  */
-function isAcceptedPreannouncedDelegate(messages: readonly Message[], result: ToolResult): boolean {
+function isAcceptedDelegateResult(result: ToolResult): boolean {
+  if (!result.success) return false;
   const sessionTask = result.metadata?.sessionTask;
   if (!sessionTask || typeof sessionTask !== 'object') return false;
   const outcome = (sessionTask as { outcome?: unknown }).outcome;
-  if (outcome !== 'accepted' && outcome !== 'queued') return false;
+  return outcome === 'accepted' || outcome === 'queued';
+}
+
+function isAcceptedPreannouncedDelegate(messages: readonly Message[], result: ToolResult): boolean {
+  if (!isAcceptedDelegateResult(result)) return false;
   return messages.some((message) => (
     message.role === 'assistant'
     && !message.isMeta
     && typeof message.metadata?.backgroundTaskPreannounce?.text === 'string'
     && message.metadata.backgroundTaskPreannounce.text.trim().length > 0
   ));
+}
+
+/**
+ * Whether the latest run handed work off to a delegated background task
+ * (accepted/queued `delegate_task`), so the foreground turn itself must not emit
+ * a top-level task completion notification.
+ */
+function isForegroundDelegateHandoffTurn(messages: readonly Message[]): boolean {
+  const runMessages = messagesForCurrentRun(messages, true);
+  if (runMessages.length === 0) return false;
+  for (const message of runMessages) {
+    const results = [
+      ...(message.toolResults ?? []),
+      ...(message.toolCalls ?? []).flatMap((call) => (call.result ? [call.result] : [])),
+    ];
+    if (results.some(isAcceptedDelegateResult)) return true;
+  }
+  return false;
+}
+
+export async function isStoredRunDelegateHandoff(sessionId: string): Promise<boolean> {
+  try {
+    const sessionManager = getSessionManager() as unknown as { getMessages?: (id: string) => Promise<Message[]> };
+    if (typeof sessionManager.getMessages !== 'function') return false;
+    const messages = await sessionManager.getMessages(sessionId);
+    return isForegroundDelegateHandoffTurn(messages);
+  } catch {
+    return false;
+  }
 }
 
 function hasIntentionalNoAssistantOutput(messages: readonly Message[]): boolean {
@@ -317,7 +353,7 @@ export function resolveRunTerminalConclusion(
     return { status: 'error', code: 'no_output' };
   }
 
-  return { status: 'completed' };
+  return { status: 'completed', ...desktopConclusion(runMessages, finalAssistant) };
 }
 
 /**

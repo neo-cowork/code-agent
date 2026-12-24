@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { GoalNoticeMessage } from '../../../src/renderer/components/features/chat/MessageBubble/GoalNoticeMessage';
 import { GoalStatusBarView } from '../../../src/renderer/components/features/chat/GoalStatusBar';
-import { encodeGoalNotice } from '../../../src/renderer/components/features/chat/goalNotice';
+import { encodeGoalNotice } from '../../../src/shared/contract/goalNotice';
 import type { GoalRunState } from '../../../src/renderer/stores/appStore';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';

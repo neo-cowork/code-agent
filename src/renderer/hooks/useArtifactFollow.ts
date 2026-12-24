@@ -61,7 +61,7 @@ export function useArtifactFollow(): void {
       const created = createTrailingThrottle(() => {
         const state = useArtifactFollowStore.getState();
         if (state.pausedSessionIds.has(sessionId)) return;
-        useAppStore.getState().openPreview(path, { source: 'auto', activate: false });
+        useAppStore.getState().openPreview(path, { source: 'auto', activate: false, artifactSessionId: sessionId });
       });
       refreshersRef.current.set(key, created);
       return created;
@@ -112,7 +112,7 @@ export function useArtifactFollow(): void {
       }
       if (!activated) {
         suppressSurfaceIntentForCurrentTurn();
-        appState.openPreview(path, { source: 'auto', activate: false });
+        appState.openPreview(path, { source: 'auto', activate: false, artifactSessionId: sessionId });
       }
       followState.start({ sessionId, path, attention: !activated });
     };

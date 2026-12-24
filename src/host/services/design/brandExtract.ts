@@ -20,6 +20,7 @@ import * as path from 'path';
 import { getConfigService } from '../../services';
 import {
   MODEL_API_ENDPOINTS,
+  ROUTED_VISION_MAX_TOKENS,
   ZHIPU_VISION_MAX_TOKENS,
   ZHIPU_VISION_MODEL,
   MODEL_MAX_TOKENS,
@@ -255,7 +256,7 @@ async function defaultVisionCall(
       const resp = await router.inference(
         messages,
         [],
-        { ...cfg, adaptive: false, maxTokens: Math.min(cfg.maxTokens || MODEL_MAX_TOKENS.VISION, 2048) },
+        { ...cfg, adaptive: false, maxTokens: Math.min(cfg.maxTokens || ROUTED_VISION_MAX_TOKENS, ROUTED_VISION_MAX_TOKENS) },
         undefined,
         signal,
       );

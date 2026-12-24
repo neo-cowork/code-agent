@@ -201,3 +201,94 @@ describe('InAppValidationWorkspace origin isolation', () => {
     expect(srcDoc).not.toMatch(/img-src[^"]*https:/);
   });
 });
+
+describe('InAppValidationWorkspace auto-close and back button (NEO-035/NEO-052)', () => {
+  beforeEach(() => {
+    invokeMock.mockClear();
+    useAppStore.setState({
+      showInAppValidation: true,
+      inAppValidationAutoOpened: false,
+      pendingInAppValidationRequest: null,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useAppStore.setState({
+      showInAppValidation: false,
+      inAppValidationAutoOpened: false,
+      pendingInAppValidationRequest: null,
+    });
+  });
+
+  it('auto-opened IPC validation closes back to chat after posting result so approvals remain visible', async () => {
+    useAppStore.setState({
+      showInAppValidation: true,
+      inAppValidationAutoOpened: true,
+      pendingInAppValidationRequest: request,
+    });
+    const { container } = render(<InAppValidationWorkspace />);
+    const iframe = container.querySelector('[data-testid="in-app-validation-iframe"]') as HTMLIFrameElement;
+    fireEvent.load(iframe);
+
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        IPC_CHANNELS.IN_APP_VALIDATION_RESULT,
+        expect.objectContaining({ requestId: request.requestId }),
+      );
+      expect(useAppStore.getState().showInAppValidation).toBe(false);
+      expect(useAppStore.getState().inAppValidationAutoOpened).toBe(false);
+      expect(useAppStore.getState().pendingInAppValidationRequest).toBeNull();
+    });
+  });
+
+  it('manually opened validation workbench stays open after IPC validation completes and offers explicit close button', async () => {
+    useAppStore.setState({
+      showInAppValidation: true,
+      inAppValidationAutoOpened: false,
+      pendingInAppValidationRequest: request,
+    });
+    const { container } = render(<InAppValidationWorkspace />);
+    const iframe = container.querySelector('[data-testid="in-app-validation-iframe"]') as HTMLIFrameElement;
+    fireEvent.load(iframe);
+
+    await waitFor(() => {
+      expect(useAppStore.getState().pendingInAppValidationRequest).toBeNull();
+    });
+    expect(useAppStore.getState().showInAppValidation).toBe(true);
+
+    fireEvent.click(screen.getByTestId('in-app-validation-close'));
+    expect(useAppStore.getState().showInAppValidation).toBe(false);
+  });
+
+  it('clicking close while IPC validation is in flight settles the host request immediately and clears pending state', async () => {
+    let resolveRun: ((value: BrowserInteractionStepResult[]) => void) | null = null;
+    vi.mocked(runInAppInteractions).mockImplementationOnce(
+      () => new Promise<BrowserInteractionStepResult[]>((resolve) => { resolveRun = resolve; }),
+    );
+    useAppStore.setState({
+      showInAppValidation: true,
+      inAppValidationAutoOpened: true,
+      pendingInAppValidationRequest: request,
+    });
+    const { container, unmount } = render(<InAppValidationWorkspace />);
+    const iframe = container.querySelector('[data-testid="in-app-validation-iframe"]') as HTMLIFrameElement;
+    fireEvent.load(iframe);
+    await waitFor(() => expect(resolveRun).not.toBeNull());
+
+    fireEvent.click(screen.getByTestId('in-app-validation-close'));
+
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock).toHaveBeenCalledWith(
+      IPC_CHANNELS.IN_APP_VALIDATION_RESULT,
+      expect.objectContaining({ requestId: request.requestId, error: expect.any(String) }),
+    );
+    expect(useAppStore.getState().showInAppValidation).toBe(false);
+    expect(useAppStore.getState().pendingInAppValidationRequest).toBeNull();
+
+    // Simulating App.tsx unmounting the closed page and the stale run resolving later must not double-send.
+    unmount();
+    await act(async () => resolveRun?.([]));
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+});

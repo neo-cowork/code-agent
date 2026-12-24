@@ -76,6 +76,18 @@ describe('terminal.ipc dispatch 特征', () => {
     expect(h.mgr.open).toHaveBeenLastCalledWith({ sessionId: 's1', cwd: '/w', cols: undefined, rows: undefined });
   });
 
+  it('open with rebindOnCwdChange disposes existing live PTY when cwd changes', async () => {
+    h.mgr.snapshot.mockReturnValueOnce({ alive: true, cwd: '/old/dir' });
+    await call('open', { sessionId: 's1', cwd: '/new/wt', rebindOnCwdChange: true });
+    expect(h.mgr.dispose).toHaveBeenCalledWith('s1');
+    expect(h.mgr.open).toHaveBeenLastCalledWith({ sessionId: 's1', cwd: '/new/wt', cols: undefined, rows: undefined });
+
+    h.mgr.dispose.mockClear();
+    h.mgr.snapshot.mockReturnValueOnce({ alive: true, cwd: '/same/wt' });
+    await call('open', { sessionId: 's1', cwd: '/same/wt', rebindOnCwdChange: true });
+    expect(h.mgr.dispose).not.toHaveBeenCalled();
+  });
+
   it('write：缺参 / 成功 / 失败 WRITE_FAILED 与缺省文案', async () => {
     expect(await call('write', { data: 'x' })).toEqual(invalid('缺少 sessionId'));
     expect(await call('write', { sessionId: 's1' })).toEqual(invalid('缺少 data'));

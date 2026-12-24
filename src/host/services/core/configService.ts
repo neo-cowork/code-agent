@@ -65,6 +65,7 @@ const moduleDir = typeof __dirname === 'string'
 
 // Load .env file from project root or app resources
 import { app as electronApp } from '../../platform';
+import { registerEnvSecretTaints } from '../../security/secretTaintRegistry';
 
 function loadEnvFile(): void {
   // Try multiple paths for .env file
@@ -96,6 +97,7 @@ function loadEnvFile(): void {
       // eval-ci 的 --json-events stdout 是严格 NDJSON；dotenv 17 的默认宣传行会破坏协议首行。
       const result = dotenv.config({ path: envPath, quiet: true });
       if (!result.error) {
+        if (result.parsed) registerEnvSecretTaints(result.parsed, `dotenv:${envPath}`);
         logger.info('Loaded .env from:', envPath);
         return;
       }
@@ -107,6 +109,7 @@ function loadEnvFile(): void {
 }
 
 loadEnvFile();
+registerEnvSecretTaints(process.env, 'process.env');
 logger.info('SUPABASE_URL from env:', process.env.SUPABASE_URL ? 'SET' : 'NOT SET');
 
 // Default settings
