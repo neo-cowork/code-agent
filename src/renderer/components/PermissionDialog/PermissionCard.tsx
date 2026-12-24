@@ -11,6 +11,7 @@ import { Button as SendButton } from '../primitives';
 // ============================================================================
 
 import { formatApprovalCommand, formatApprovalText } from './approvalText';
+import { mailboxWaitReplyCopy } from '@shared/i18n/mailboxWaitReply';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -683,6 +684,11 @@ export function PermissionCard({
         {/* 价格紧跟问句，先看到张数和总价再决定批不批 */}
         <MediaPriceNotice request={displayRequest} />
         {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{formatApprovalText(fullAccessReason, pathContext)}</p>}
+        {request.tool === 'mail_send' && request.rawArgs?.waitForReply === true && (
+          <p className="text-xs leading-5 text-muted-foreground" data-testid="mailbox-wait-approval">
+            {mailboxWaitReplyCopy[language === 'en' ? 'en' : 'zh'].approval}
+          </p>
+        )}
         {canCheckName && (
           <Button
             type="button"

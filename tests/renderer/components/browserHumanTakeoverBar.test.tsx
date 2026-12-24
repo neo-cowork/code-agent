@@ -80,6 +80,7 @@ function buildBrowserSessionState(): BrowserSessionState {
     browserSurfaceSessionId: 'surface-agent',
     browserSurfaceTitle: '百度一下',
     browserSurfaceOrigin: 'https://www.baidu.com',
+    managedTabIsOther: false,
     refresh: async () => undefined,
     probePermissions: async () => undefined,
     runRepairAction: async () => undefined,

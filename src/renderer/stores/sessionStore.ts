@@ -65,7 +65,7 @@ function isVisibleHistoryMessage(message: Message): boolean {
 }
 
 function isRenderableMetaMessage(message: Message): boolean {
-  return Boolean(message.isMeta && (message.metadata?.automation || message.metadata?.memberInput || isGoalNoticeMessage(message)));
+  return Boolean(message.isMeta && (message.metadata?.automation || message.metadata?.memberInput || message.metadata?.mailboxWait || isGoalNoticeMessage(message)));
 }
 
 async function refreshContextHealthForSession(sessionId: string, switchVersion: number): Promise<void> {

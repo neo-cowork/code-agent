@@ -9,6 +9,7 @@
 // 一句都不剩就返回空串，调用方只显示标题。
 // ============================================================================
 
+import { collapseInternalDirectoryPaths } from '../humanizeInternalText';
 import { INTERNAL_TOOL_GLOBAL_RE } from '../internalTextLeakDetect';
 
 const DEFAULT_MAX_CHARS = 120;
@@ -54,5 +55,6 @@ export function toPlainTaskGoal(brief: string, maxChars = DEFAULT_MAX_CHARS): st
     && !RULE_SENTENCE_RE.test(sentence)
     && !hasInternalTerm(sentence)
   ));
-  return goal ? truncate(goal, maxChars) : '';
+  // Truncating an upload UUID first would leave an unrecognizable absolute path.
+  return goal ? truncate(collapseInternalDirectoryPaths(goal), maxChars) : '';
 }
