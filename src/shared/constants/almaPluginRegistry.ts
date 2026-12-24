@@ -6,6 +6,8 @@
 // theme injection, and provider OAuth stay behind their dedicated surfaces.
 // ============================================================================
 
+import { ALMA_PLUGIN_COPY } from '../i18n/almaCatalogCopy';
+
 export const ALMA_PLUGIN_REGISTRY_REVIEWED_AT = '2026-06-13';
 
 type AlmaPluginKind = 'ui' | 'theme' | 'provider' | 'command';
@@ -83,8 +85,8 @@ export const ALMA_FEATURED_PLUGIN_REGISTRY: AlmaFeaturedPluginEntry[] = [
     author: 'Alma Team',
     featured: true,
     recommendationTier: 'default_visible',
-    codeAgentStatus: '现有 token/cost UI 已覆盖主要需求；可先作为受管 UI asset 安装，运行由 UI slot 授权控制。',
-    riskNote: '安装不等于执行第三方 UI 代码；status/sidebar/widget slot 必须单独授予。',
+    codeAgentStatus: ALMA_PLUGIN_COPY.featuredStatus.tokenCounter,
+    riskNote: ALMA_PLUGIN_COPY.riskNote.ui,
   },
   {
     id: 'catppuccin-theme',
@@ -93,8 +95,8 @@ export const ALMA_FEATURED_PLUGIN_REGISTRY: AlmaFeaturedPluginEntry[] = [
     author: 'Alma Team',
     featured: true,
     recommendationTier: 'conditional',
-    codeAgentStatus: '可先作为受管 theme asset 安装；应用主题仍由 Appearance/theme API 接管。',
-    riskNote: '安装不等于立即应用主题；主题预览、回滚和变量注入必须在 Appearance surface 完成。',
+    codeAgentStatus: ALMA_PLUGIN_COPY.featuredStatus.catppuccinTheme,
+    riskNote: ALMA_PLUGIN_COPY.riskNote.theme,
   },
   {
     id: 'openai-codex-auth',
@@ -103,8 +105,8 @@ export const ALMA_FEATURED_PLUGIN_REGISTRY: AlmaFeaturedPluginEntry[] = [
     author: 'Alma Community',
     featured: true,
     recommendationTier: 'conditional',
-    codeAgentStatus: '可先作为受管 provider asset 安装；OAuth 和模型接入仍走 provider 设置页。',
-    riskNote: '安装不等于 OAuth 授权；账号 token、quota 和撤销仍必须在 provider 设置页完成。',
+    codeAgentStatus: ALMA_PLUGIN_COPY.featuredStatus.openaiCodexAuth,
+    riskNote: ALMA_PLUGIN_COPY.riskNote.providerOAuth,
   },
   {
     id: 'cursor-auth',
@@ -113,8 +115,8 @@ export const ALMA_FEATURED_PLUGIN_REGISTRY: AlmaFeaturedPluginEntry[] = [
     author: 'Alma Community',
     featured: true,
     recommendationTier: 'conditional',
-    codeAgentStatus: '可先作为受管 provider asset 安装；面向 Cursor 订阅用户的代理授权仍走 provider 设置页。',
-    riskNote: '安装不等于启动本地 proxy；账号作用域、代理行为和失败隔离必须显式说明。',
+    codeAgentStatus: ALMA_PLUGIN_COPY.featuredStatus.cursorAuth,
+    riskNote: ALMA_PLUGIN_COPY.riskNote.cursorProxy,
   },
 ];
 
@@ -176,15 +178,15 @@ function toFeaturedPluginEntry(plugin: AlmaPluginRegistryItem): AlmaFeaturedPlug
     featured: true,
     recommendationTier: kind === 'ui' ? 'default_visible' : 'conditional',
     codeAgentStatus: kind === 'command'
-      ? 'command 型插件可安装为受管资产，启用后进入文件式 slash command。'
-      : `${kind} 型插件可安装为受管资产；真实运行仍由对应 runtime surface 接管。`,
+      ? ALMA_PLUGIN_COPY.normalizedStatus.command
+      : `${kind}${ALMA_PLUGIN_COPY.normalizedStatus.managedSuffix}`,
     riskNote: kind === 'provider'
-      ? '安装不等于 OAuth 授权；账号 token、quota 和撤销仍必须在 provider 设置页完成。'
+      ? ALMA_PLUGIN_COPY.riskNote.providerOAuth
       : kind === 'theme'
-        ? '安装不等于立即应用主题；主题预览、回滚和变量注入必须在 Appearance surface 完成。'
+        ? ALMA_PLUGIN_COPY.riskNote.theme
         : kind === 'ui'
-          ? '安装不等于执行第三方 UI 代码；status/sidebar/widget slot 必须单独授予。'
-          : '启用后只暴露声明的 command 文件，不执行任意 JS。',
+          ? ALMA_PLUGIN_COPY.riskNote.ui
+          : ALMA_PLUGIN_COPY.riskNote.command,
   };
 }
 
@@ -238,7 +240,7 @@ export function adaptAlmaPluginToCodeAgentSpec(
         canInstall: true,
         canExposeInSlash: false,
         requiredRuntimeCapabilities: ['marketplace-plugin-assets', 'ui-slot:status-bar', 'plugin-permissions:ui-readonly'],
-        unsupportedReason: '可先安装为受管资产；真正渲染仍需要 status/sidebar/widget slot 授权和运行时接入。',
+        unsupportedReason: ALMA_PLUGIN_COPY.adapterUnsupportedReason.ui,
       };
     case 'theme':
       return {
@@ -250,7 +252,7 @@ export function adaptAlmaPluginToCodeAgentSpec(
         canInstall: true,
         canExposeInSlash: false,
         requiredRuntimeCapabilities: ['marketplace-plugin-assets', 'appearance:theme-api', 'theme:preview', 'theme:rollback'],
-        unsupportedReason: '可先安装为受管资产；应用主题仍需要 Appearance theme API、预览和回滚能力。',
+        unsupportedReason: ALMA_PLUGIN_COPY.adapterUnsupportedReason.theme,
       };
     case 'provider':
       return {
@@ -262,7 +264,7 @@ export function adaptAlmaPluginToCodeAgentSpec(
         canInstall: true,
         canExposeInSlash: false,
         requiredRuntimeCapabilities: ['marketplace-plugin-assets', 'provider-auth:oauth', 'secret-storage', 'quota-visibility', 'auth:revoke'],
-        unsupportedReason: '可先安装为受管资产；OAuth、secret storage、quota 和撤销入口仍由 provider 设置页处理。',
+        unsupportedReason: ALMA_PLUGIN_COPY.adapterUnsupportedReason.provider,
       };
     case 'command':
       return {
@@ -274,7 +276,7 @@ export function adaptAlmaPluginToCodeAgentSpec(
         canInstall: true,
         canExposeInSlash: true,
         requiredRuntimeCapabilities: ['marketplace-plugin-assets', 'command-manifest', 'plugin-permissions:command'],
-        unsupportedReason: '可安装为受管资产；启用后只复制声明的 command 文件进入 slash command。',
+        unsupportedReason: ALMA_PLUGIN_COPY.adapterUnsupportedReason.command,
       };
     default:
       return {
@@ -286,7 +288,7 @@ export function adaptAlmaPluginToCodeAgentSpec(
         canInstall: false,
         canExposeInSlash: false,
         requiredRuntimeCapabilities: [],
-        unsupportedReason: '当前 code-agent 不支持这个 Alma plugin 类型。',
+        unsupportedReason: ALMA_PLUGIN_COPY.adapterUnsupportedReason.unsupported,
       };
   }
 }

@@ -72,7 +72,12 @@ const legacyLines: Record<string, string[]> = {
   // Reminders connector execution/failure translation (S4).
   "src/host/connectors/native/reminders.ts": ["runAppleScript as runAppleScriptForTarget,", "} from './osascript';", "async function runAppleScript(lines: string[]): Promise<string> {", "return await runAppleScriptForTarget(lines, { permissionTarget: AUTOMATION_BUNDLE_IDS.reminders });", "const output = await runAppleScript([", "const output = await runAppleScript(lines);", "const output = await runAppleScript([", "const output = await runAppleScript(lines);", "const output = await runAppleScript(lines);", "const output = await runAppleScript(["],
   // Shared existing AppleScript subprocess executor (S4).
-  "src/host/connectors/native/osascript.ts": ["// TCC 拒绝 Apple Events 自动化时 osascript 以 errno -1743 退出（典型文案", "* 把 osascript 异常转成一句给用户/模型看的人话。execFile 的 error.message 以", "* \"Command failed: osascript -e <整段脚本>\" 开头，绝不能原样外露；这里只按错误码/信号分类，", "* 是否为 osascript/execFile 失败（而非连接器自己 throw 的参数/平台校验错误）。", "/** 写 host 日志用的排查详情：stderr 优先；否则去掉开头的 \"Command failed: osascript …\" 命令行，截断 300 字。 */", "// 脚本以多个 -e 参数内联，命令行之后的最后几行是 osascript 的 stderr（取末 3 行，避开脚本正文）", "export async function runAppleScript(", "|| ['osascript', lines.flatMap((line) => ['-e', line])];"],
+  "src/host/connectors/native/osascript.ts": ["// TCC 拒绝 Apple Events 自动化时 osascript 以 errno -1743 退出（典型文案", "* 把 osascript 异常转成一句给用户/模型看的人话。execFile 的 error.message 以", "* \"Command failed: osascript -e <整段脚本>\" 开头，绝不能原样外露；这里只按错误码/信号分类，", "* 是否为 osascript/execFile 失败（而非连接器自己 throw 的参数/平台校验错误）。", "/** 写 host 日志用的排查详情：stderr 优先；否则去掉开头的 \"Command failed: osascript …\" 命令行，截断 300 字。 */", "// 脚本以多个 -e 参数内联，命令行之后的最后几行是 osascript 的 stderr（取末 3 行，避开脚本正文）", "export async function runAppleScript(", "const [command, commandArgs] = (target && devAutomationWaitCommand(target, timeoutMs)) || ['osascript', args];"],
+  // Explicit ExcelAutomate request only. The contract below pins the sole caller and fixed script.
+  "src/host/tools/modules/excel/numbers.ts": [
+    "import { isAppleEventsDenied, runAppleScript } from '../../../connectors/native/osascript';",
+    "const output = await runAppleScript([NUMBERS_SCRIPT], {",
+  ],
   // Mail refresh before the mail tool lists messages (sync_before_read): builds the script with the shared helpers and
   // runs it through the Mail connector's queue (the sync_before_read line below); no runner of its own, no new prompt surface.
   // Exempt only while the "pre-read Mail refresh" contract below holds.
@@ -137,12 +142,7 @@ function siteOf(node: ts.Node, ast: ts.SourceFile): string {
   return `${scopes.length > 0 ? `${scopes.join(' > ')}: ` : ''}${roleOf(node, ast)} ${node.getText(ast)}`;
 }
 
-// The mailSync.ts and sync_before_read entries above are exempt only while the pre-read Mail refresh keeps one
-// dispatcher (the Mail connector's sync_before_read case) and one requester (the mail tool, inside executeMail after
-// the call's permission check, for list_messages only). The model cannot name the action, nothing else in src asks for
-// it (no poller, index, IPC or cron path), and the refresh module has no way to run a script except the runner it is given.
-it('static-contract: the pre-read Mail refresh runs only inside an approved mail tool call', () => {
-  const tracked = /sync_before_read|syncMailAccountsBeforeRead|syncBeforeList/;
+function trackedSites(tracked: RegExp): string[] {
   const exact = new RegExp(`^(?:${tracked.source})$`);
   const sites: string[] = [];
   for (const file of files('src')) {
@@ -156,7 +156,27 @@ it('static-contract: the pre-read Mail refresh runs only inside an approved mail
     };
     visit(ast);
   }
-  expect(sites.sort(), 'every place in src that names the pre-read Mail refresh').toEqual([
+  return sites.sort();
+}
+
+it('static-contract: only the automate branch can request the Numbers script', () => {
+  expect(trackedSites(/executeNumbers|NUMBERS_SCRIPT/)).toEqual([
+    "src/host/tools/modules/excel/excelAutomate.ts: executeExcelAutomate > case 'automate': call executeNumbers",
+    "src/host/tools/modules/excel/excelAutomate.ts: import executeNumbers",
+    "src/host/tools/modules/excel/numbers.ts: declaration executeNumbers",
+    "src/host/tools/modules/excel/numbers.ts: import NUMBERS_SCRIPT",
+    "src/host/tools/modules/excel/numbers.ts: invoke: ArrayLiteralExpression NUMBERS_SCRIPT",
+    "src/host/tools/modules/excel/numbersScript.ts: VariableDeclaration NUMBERS_SCRIPT",
+  ]);
+});
+
+// The mailSync.ts and sync_before_read entries above are exempt only while the pre-read Mail refresh keeps one
+// dispatcher (the Mail connector's sync_before_read case) and one requester (the mail tool, inside executeMail after
+// the call's permission check, for list_messages only). The model cannot name the action, nothing else in src asks for
+// it (no poller, index, IPC or cron path), and the refresh module has no way to run a script except the runner it is given.
+it('static-contract: the pre-read Mail refresh runs only inside an approved mail tool call', () => {
+  const tracked = /sync_before_read|syncMailAccountsBeforeRead|syncBeforeList/;
+  expect(trackedSites(tracked), 'every place in src that names the pre-read Mail refresh').toEqual([
     "src/host/connectors/native/mail.ts: import syncMailAccountsBeforeRead",
     "src/host/connectors/native/mail.ts: mailConnector > execute > case 'sync_before_read': call syncMailAccountsBeforeRead",
     "src/host/connectors/native/mail.ts: mailConnector > execute: case label 'sync_before_read'",

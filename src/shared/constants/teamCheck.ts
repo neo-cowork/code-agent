@@ -11,3 +11,5 @@ export const TEAM_NOTICE_ARCHIVED = 'TEAM_NOTICE_ARCHIVED';
 /** Any other closing message (a gap, a failure or a plain summary) could not be saved anywhere. */
 export const TEAM_NOTICE_UNSAVED = 'TEAM_NOTICE_UNSAVED';
 export type TeamUnsavedCode = typeof TEAM_BRIEF_UNSAVED | typeof TEAM_NOTICE_ARCHIVED | typeof TEAM_NOTICE_UNSAVED;
+
+export const TEAM_SOURCE_FOLDER_REQUIRED = 'TEAM_SOURCE_FOLDER_REQUIRED';

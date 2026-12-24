@@ -30,6 +30,7 @@ const cases = [
   ['parallel-next', zh, '哎，等等，先不用算了，别的也别做了。', 'Calculator', '计算器', opened],
   ['parallel-explicit', zh, '哎，等等，先不用算了，别的也别做了。', 'Calculator', '计算器', opened],
   ['behind', zh, '哎，等等，先不用算了，别的也别做了。', 'Calculator', '计算器', opened],
+  ['opened-textedit', '请打开文本编辑', '，等等，先别打开了。', 'TextEdit', '文本编辑', '文本编辑已经打开了。我就停在这里。'],
   ['pending', '请打开文本编辑', '，等等，先别打开了。', 'TextEdit', '文本编辑', neutral],
   ['denied', '请打开文本编辑', '，等等，先别打开了。', 'TextEdit', '文本编辑', neutral],
   ['failed', zh, '哎，等等，先不用算了，别的也别做了。', 'Calculator', '计算器', neutral],
@@ -116,6 +117,12 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
     }
     await vi.advanceTimersByTimeAsync(id === 'started' ? 1 : 100);
     const atCorrection = [...windows];
+    if (id === 'opened-textedit') {
+      expect(before).not.toContain(app);
+      expect(atCorrection).toEqual(['Finder', app]);
+      expect(receipts.some(r => r.taskId === work && r.event.type === 'tool_call_end'
+        && r.event.data.success === true)).toBe(true);
+    }
     if (id !== 'settling') finish();
     await vi.advanceTimersByTimeAsync(10);
     if (id === 'pending') {
@@ -128,11 +135,12 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
     const notices = ws.sent.filter(e => e.type === 'notice' || e.type === 'error');
     const workItems = ws.sent.flatMap(e => e.type === 'work.upsert' ? [e.item] : []);
     const tools = () => h.logs.filter(l => l.msg === 'voice tool output').map(l => l.data?.name);
-    if (id === 'behind') {
+    const openedCheck = id === 'behind' || id === 'opened-textedit';
+    if (openedCheck) {
       console.info(JSON.stringify({ id, tools: tools(), stops: h.cancelIds, relay, windows }));
       expect(tools()).toEqual([]);
       expect(h.cancelIds).toEqual([]);
-      expect(relay).toEqual([['[BACKEND] ' + opened, work + ':early-stop']]);
+      expect(relay).toEqual([['[BACKEND] ' + expected, work + ':early-stop']]);
       expect(relay[0][0]).not.toContain('不打开了');
     }
     if (parallel) {
@@ -219,7 +227,7 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
       } } });
     } else expect(receipts.some(r => r.event.type === 'tool_call_start')).toBe(false);
     expect(windows).toEqual(noLaunch || id === 'failed' ? before : ['Finder', app]);
-    if (id === 'behind') expect(atCorrection).toEqual(windows);
+    if (openedCheck) expect(atCorrection).toEqual(windows);
     if (!expected) return expect(relay).toEqual([]);
     expect(relay).toEqual([['[BACKEND] ' + expected, work + ':early-stop']]);
     expect(confirmed?.data).toMatchObject({ workItemId: ack?.narrationId, reason: 'playback' });

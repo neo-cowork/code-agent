@@ -40,11 +40,20 @@ export async function isAutomationPromptBlockingQueue(target: string): Promise<b
  */
 export async function runAppleScript(
   lines: string[],
-  options?: { permissionTarget?: string; timeoutMs?: number; beforeLaunch?: (timeoutMs: number) => number },
+  options?: {
+    permissionTarget?: string;
+    timeoutMs?: number;
+    language?: 'JavaScript';
+    argv?: string[];
+    signal?: AbortSignal;
+    beforeLaunch?: (timeoutMs: number) => number;
+  },
 ): Promise<string> {
   const target = options?.permissionTarget;
   const justUnanswered = target !== undefined && (unansweredUntil.get(target) ?? 0) > Date.now();
   const status = target ? await readAutomationAnswer(target) : undefined;
+  // The stop may arrive during the preflight above. Do not start a script for it.
+  options?.signal?.throwIfAborted();
   if (justUnanswered && isAnswerPending(status)) {
     throw new AwaitingAutomationPermission();
   }
@@ -53,11 +62,14 @@ export async function runAppleScript(
   const pendingTarget = isAnswerPending(status) || status === 'not_running' ? target : undefined;
   // The event waiting behind the dialog may still reach the app when the user allows it after the script was stopped.
   // Let that be a harmless one, so "nothing was created" stays true.
-  if (pendingTarget) lines = ['try', `tell application id "${pendingTarget}" to count windows`, 'end try', ...lines];
+  const guarded = pendingTarget !== undefined && !options?.language;
+  if (guarded) lines = ['try', `tell application id "${pendingTarget}" to count windows`, 'end try', ...lines];
+  const args = lines.flatMap((line) => ['-e', line]);
+  if (options?.language) args.unshift('-l', options.language);
+  if (options?.argv) args.push(...options.argv);
   const requested = pendingTarget ? APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS : (options?.timeoutMs ?? DEFAULT_TIMEOUT);
   const timeoutMs = options?.beforeLaunch?.(requested) ?? requested;
-  const [command, args] = (target && devAutomationWaitCommand(target, timeoutMs))
-    || ['osascript', lines.flatMap((line) => ['-e', line])];
+  const [command, commandArgs] = (target && devAutomationWaitCommand(target, timeoutMs)) || ['osascript', args];
   const startedAt = Date.now();
   const pending = pendingTarget ? (pendingScripts.get(pendingTarget) ?? new Set<object>()) : undefined;
   const call = {};
@@ -66,9 +78,10 @@ export async function runAppleScript(
     pendingScripts.set(pendingTarget, pending);
   }
   try {
-    const { stdout } = await execFileAsync(command, args, {
+    const { stdout } = await execFileAsync(command, commandArgs, {
       timeout: timeoutMs,
       maxBuffer: MAX_BUFFER,
+      ...(options?.signal && { signal: options.signal }),
     });
     if (target) noteAutomationAnswered(target);
     return stdout.trim();
@@ -80,7 +93,7 @@ export async function runAppleScript(
     };
     const elapsedMs = Date.now() - startedAt;
     const timedOut = fields.code === 'ETIMEDOUT' || (fields.killed === true && elapsedMs >= timeoutMs);
-    const awaiting = pendingTarget !== undefined && timedOut && !isAppleEventsDenied(error)
+    const awaiting = guarded && timedOut && !isAppleEventsDenied(error)
       && isAnswerPending(await readAutomationAnswer(pendingTarget));
     if (awaiting && pendingTarget) unansweredUntil.set(pendingTarget, Date.now() + APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS);
     logger.warn('AppleScript execution failed', {

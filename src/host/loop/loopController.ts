@@ -27,6 +27,7 @@ import {
   type LoopStatus,
   type LoopStopReason,
 } from '../../shared/contract/loop';
+import type { MessageMetadata } from '../../shared/contract/message';
 import type { TaskStatus } from '../../shared/contract/backgroundTask';
 import { buildTurnPrompt, detectDoneMarker, parseWaitMs } from './loopPrompt';
 import { captureLoopOwnerStamp } from './loopOwnership';
@@ -91,6 +92,7 @@ interface LoopTurnOrchestrator {
       deniedToolNames: string[];
       unattended: true;
     },
+    metadata: Pick<MessageMetadata, 'loopUserPromptLength'>,
   ): Promise<unknown>;
 }
 
@@ -522,7 +524,7 @@ export class LoopController {
           deniedToolNames: ['AskUserQuestion', 'ask_user_question'],
           // loop 轮（含 --ephemeral）无人盯守：断流续接取无人值守预算（ADR-068 D4）
           unattended: true,
-        });
+        }, { loopUserPromptLength: state.prompt.length });
         if (this.aborted.has(id)) break;
 
         state.phase = 'awaiting_reply';

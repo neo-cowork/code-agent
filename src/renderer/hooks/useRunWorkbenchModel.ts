@@ -16,7 +16,7 @@ import { useMemo } from 'react';
 import { languages, type Language, type Translations } from '../i18n';
 import { duplicateManagedProcessRows, hasPendingActivityApproval, taskActivityIds } from '../utils/agentActivity';
 import type { SessionPermissionNeedsInputState } from '../utils/sessionNeedsInput';
-import { backgroundTaskLabels } from '../utils/agentRoleLabel';
+import { backgroundTaskLabels, unnamedMemberLabel } from '../utils/agentRoleLabel';
 import { withAutomationPromptTimeoutHint } from '@shared/i18n/sessionTaskSlot';
 import { useAppStore } from '../stores/appStore';
 import { useSessionStore, type SessionWithMeta } from '../stores/sessionStore';
@@ -492,9 +492,9 @@ export function buildDurableSubagentViews(args: {
     return {
       id: agent.agentId,
       parentRunId: args.runId,
-      role: agent.name || agent.role || 'Agent',
+      role: unnamedMemberLabel(agent.agentId, agent.name || agent.role, t.agentRoleLabels) ?? (agent.name || agent.role || 'Agent'),
       status,
-      inputSummary: agent.dispatchedTask || agent.role || t.sessionReplay.dialog.subagentWaitingTask,
+      inputSummary: agent.dispatchedTask || (status === 'queued' ? t.sessionReplay.dialog.subagentWaitingTask : ''),
       lastOutput: agent.finalOutput || (agent.agentId === args.selectedAgentId ? t.sessionReplay.dialog.subagentCurrentSelected : ''),
       resultSummary: agent.finalOutput,
       handoff: agent.error ?? undefined,

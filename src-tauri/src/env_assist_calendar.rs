@@ -26,11 +26,10 @@ pub fn last_request_answer() -> Option<bool> {
     }
 }
 
-/// The status every route trusts. 11-15 real run: after "Allow Full Access" in our own dialog the class method
-/// kept answering notDetermined (0) in this process. The completion is EventKit's own answer to this process,
-/// so a notDetermined class read after a granted completion counts as full access; nothing else is upgraded.
-pub fn effective_status(raw: i64, answer: Option<bool>) -> i64 {
-    if raw == 0 && answer == Some(true) { FULL_ACCESS } else { raw }
+/// After Allow, EventKit can still report notDetermined (0) in this process.
+/// Trust the grant in that case only if a fresh store can see calendars; the grant may have been reset.
+pub fn effective_status(raw: i64, answer: Option<bool>, calendars_visible: bool) -> i64 {
+    if raw == 0 && answer == Some(true) && calendars_visible { FULL_ACCESS } else { raw }
 }
 
 /// Window and count caps for one read; the reminder asks for 2 minutes.
@@ -205,13 +204,15 @@ mod tests {
     }
 
     #[test]
-    fn effective_status_trusts_a_granted_completion_only_over_not_determined() {
-        assert_eq!(effective_status(0, Some(true)), FULL_ACCESS);
-        assert_eq!(effective_status(0, None), 0);
-        assert_eq!(effective_status(0, Some(false)), 0);
+    fn effective_status_requires_visible_calendars_to_trust_a_granted_completion() {
+        assert_eq!(effective_status(0, Some(true), true), FULL_ACCESS);
+        assert_eq!(effective_status(0, Some(true), false), 0);
+        assert_eq!(effective_status(0, None, true), 0);
+        assert_eq!(effective_status(0, Some(false), true), 0);
+        assert_eq!(effective_status(FULL_ACCESS, Some(true), false), FULL_ACCESS);
         // A real refusal / write-only / restriction is never upgraded by an old completion.
         for raw in [1, 2, 4] {
-            assert_eq!(effective_status(raw, Some(true)), raw);
+            assert_eq!(effective_status(raw, Some(true), true), raw);
         }
     }
 

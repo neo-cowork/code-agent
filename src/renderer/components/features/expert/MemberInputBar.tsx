@@ -12,6 +12,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Send } from 'lucide-react';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { MemberInputKind, MemberInputReceipt } from '@shared/contract/memberInput';
+import { parseScopedSwarmAgentId } from '@shared/contract/swarm';
 import type { RuntimeInputMode } from '@shared/contract/conversationEnvelope';
 import { generateMessageId } from '@shared/utils/id';
 import ipcService from '../../../services/ipcService';
@@ -73,7 +74,9 @@ export const MemberInputBar: React.FC<{
   const [sending, setSending] = useState(false);
   const [receipts, setReceipts] = useState<LocalReceipt[]>([]);
   const [hint, setHint] = useState<string | null>(null);
-  const scopeKey = `${sessionId}:${runId ?? ''}:${member.key}`;
+  // A team member's key already names its run. That run goes by another id until its record loads,
+  // so following runId here would drop the receipt and the draft halfway.
+  const scopeKey = `${sessionId}:${parseScopedSwarmAgentId(member.key) ? '' : runId ?? ''}:${member.key}`;
   const activeScopeRef = useRef(scopeKey);
   activeScopeRef.current = scopeKey;
 

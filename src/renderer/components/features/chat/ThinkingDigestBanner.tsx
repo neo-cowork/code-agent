@@ -21,7 +21,9 @@ export interface TurnThinkingSegment {
 /** 收集一轮内全部有效 reasoning 段，继续维持单个合并横幅。 */
 export function getTurnThinkingSegments(
   turn: TraceTurn, questionUnavailable?: string, decisionTimeout?: string, denied?: DeniedRequests,
+  language?: 'zh' | 'en',
 ): TurnThinkingSegment[] {
+  const displayLine = language ? (line: string) => humanizeInternalText(line, language).text : undefined;
   const segments: TurnThinkingSegment[] = [];
   let missedQuestion = false;
   for (let index = 0; index < turn.nodes.length; index += 1) {
@@ -30,7 +32,7 @@ export function getTurnThinkingSegments(
       missedQuestion = true;
     }
     if (node.type !== 'assistant_text') continue;
-    const text = sanitizeThinkingForDisplay(node.thinking || node.reasoning)?.trim();
+    const text = sanitizeThinkingForDisplay(node.thinking || node.reasoning, displayLine)?.trim();
     if (!text) continue;
 
     const followingNode = turn.nodes.slice(index + 1).find((candidate) => (
