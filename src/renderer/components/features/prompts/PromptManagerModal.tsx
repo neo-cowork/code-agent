@@ -200,9 +200,7 @@ export const PromptManagerModal: React.FC = () => {
                 <div className="px-6 py-4 border-b border-zinc-700 flex items-center justify-between">
                   <div className="min-w-0">
                     <div className="text-base font-semibold text-zinc-200 truncate">{detailCopy.name}</div>
-                    <div className="text-xs text-zinc-500 mt-0.5 truncate" title={language === 'zh' ? detail.id : undefined}>
-                      {detailCopy.category}{language === 'zh' && ` · ${detail.id}`}
-                    </div>
+                    <div className="text-xs text-zinc-500 mt-0.5 truncate">{detailCopy.category}</div>
                     {detailCopy.description && (
                       <div className="text-xs text-zinc-400 mt-1">{detailCopy.description}</div>
                     )}
