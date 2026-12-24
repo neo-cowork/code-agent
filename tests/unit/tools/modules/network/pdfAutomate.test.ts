@@ -318,6 +318,24 @@ describe('pdfAutomateModule (native dispatcher)', () => {
       expect(sentParams.input_path).toBe('/tmp/work/a.pdf');
       if (result.ok) expect(result.output).toContain('PDF 已转换为 DOCX');
     });
+
+    it('passes through PDF_TO_DOCX_UNAVAILABLE code and error without pip advice', async () => {
+      executePythonScriptMock.mockResolvedValue({
+        success: false,
+        code: 'PDF_TO_DOCX_UNAVAILABLE',
+        error: 'PDF to DOCX conversion is not available in the built-in Python runtime.',
+      });
+      const result = await run({
+        action: 'convert_to_docx',
+        input_path: 'a.pdf',
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe('PDF_TO_DOCX_UNAVAILABLE');
+        expect(result.error).toContain('built-in Python runtime');
+        expect(result.error).not.toMatch(/pip/i);
+      }
+    });
   });
 
   describe('onProgress', () => {
