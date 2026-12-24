@@ -198,6 +198,7 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     expect(task.status).toBe('failed');
     expect(task.executedActions).toEqual(['点击', '输入文本', '按下 Return 键']);
     expect(task.resultText).toContain('停下前已执行的操作：点击、输入文本、按下 Return 键');
+    expect(task.resultText).toContain('不证明业务提交已发送或已成功');
     expect(task.resultText).not.toContain('DO-NOT-LEAK-PASSWORD');
     expect(task.resultText).not.toContain('secret-token');
     expect(task.resultDisplayText).toBe('Model first-byte timeout');
@@ -234,8 +235,9 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     await wake(task, 'failed');
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain('按下 Return 键');
-    expect(task.executedActionsHadSubmit).toBe(true);
-    expect(prompts[0]).toContain('不要说成未执行、未按回车或未提交');
+    expect(prompts[0]).toContain('不要将这些已执行的操作说成未执行');
+    expect(prompts[0]).toContain('不证明业务提交已发送或已成功');
+    expect(prompts[0]).not.toContain('未按回车或未提交');
   });
 
   it('does not record a denied press_key that never executed', async () => {
@@ -272,11 +274,9 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     });
     const task = woke[0];
     expect(task.executedActions).toEqual(['点击', '输入文本']);
-    expect(task.executedActionsHadSubmit).toBeUndefined();
     expect(task.resultText).toContain('停下前已执行的操作：点击、输入文本');
-    expect(task.resultText).not.toContain('不要说成未执行、未按回车或未提交');
-    expect(task.resultText).not.toContain('请勿将这些已执行的操作说成未执行、未按回车或未提交');
-    expect(task.resultText).toContain('尚未发送的提交');
+    expect(task.resultText).toContain('不证明业务提交已发送或已成功');
+    expect(task.resultText).not.toContain('未按回车或未提交');
     expect(task.resultText).not.toContain('DO-NOT-LEAK-PASSWORD');
 
     const prompts: string[] = [];
@@ -310,7 +310,7 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     });
     await wake(task, 'failed');
     expect(prompts).toHaveLength(1);
-    expect(prompts[0]).toContain('尚未发送的提交');
+    expect(prompts[0]).toContain('不证明业务提交已发送或已成功');
     expect(prompts[0]).not.toContain('未按回车或未提交');
   });
 });

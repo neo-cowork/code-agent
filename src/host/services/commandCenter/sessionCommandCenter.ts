@@ -112,7 +112,6 @@ export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'lef
   browserFormInterrupted?: boolean;
   /** Safe labels for mutating desktop/browser actions that succeeded before an abnormal stop (FB-6022). */
   executedActions?: string[];
-  executedActionsHadSubmit?: boolean;
 }
 
 /** 谁在 steer：团长的 steer_task 工具（缺省）还是用户在成员视图亲手补的话。 */

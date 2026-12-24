@@ -249,24 +249,15 @@ export function formatExecutedTaskActions(
   return shown;
 }
 
-export function hasExecutedSubmitKey(actions: readonly ExecutedTaskAction[]): boolean {
-  return actions.some((item) => (item.action === 'press_key' || item.action === 'key') && (item.key === 'Return' || item.key === 'Enter'));
-}
-
 export function formatExecutedTaskActionsNote(
   actions: readonly ExecutedTaskAction[],
   locale: 'zh' | 'en',
 ): string {
   const labels = formatExecutedTaskActions(actions, locale);
-  const hadSubmit = hasExecutedSubmitKey(actions);
   if (locale === 'zh') {
-    return hadSubmit
-      ? `停下前已执行的操作：${labels.join('、')}。请勿将这些已执行的操作说成未执行、未按回车或未提交，也不要建议用户盲目重复。`
-      : `停下前已执行的操作：${labels.join('、')}。请勿将这些已执行的操作说成未执行，也不要建议用户盲目重复；未执行或未完成的步骤（如尚未发送的提交）仍需如实说明。`;
+    return `停下前已执行的操作：${labels.join('、')}。请勿将这些已执行的操作说成未执行，也不要建议用户盲目重复；但这些记录本身不证明业务提交已发送或已成功，未完成或未核实的步骤仍需如实说明。`;
   }
-  return hadSubmit
-    ? `Actions already executed before stopping: ${labels.join(', ')}. Do not describe these executed actions as not executed, not pressed, or not submitted, and do not suggest blindly repeating them.`
-    : `Actions already executed before stopping: ${labels.join(', ')}. Do not describe these executed actions as not executed, and do not suggest blindly repeating them; report any unfinished or unperformed steps (such as an unsent submission) accurately.`;
+  return `Actions already executed before stopping: ${labels.join(', ')}. Do not describe these executed actions as not executed, and do not suggest blindly repeating them; these records do not by themselves prove a submission was sent or succeeded, so report any unfinished or unverified steps accurately.`;
 }
 
 export class ExecutedTaskActionsTracker {
@@ -299,7 +290,7 @@ export class ExecutedTaskActionsTracker {
   }
 
   applyOnSettle(
-    task: { id: string; executedActions?: string[]; executedActionsHadSubmit?: boolean },
+    task: { id: string; executedActions?: string[] },
     status: 'completed' | 'failed' | 'cancelled',
     detail: string | undefined,
     modelNote: string | undefined,
@@ -308,7 +299,6 @@ export class ExecutedTaskActionsTracker {
     const actions = this.take(task.id);
     if ((status !== 'failed' && status !== 'cancelled') || !actions?.length) return modelNote;
     task.executedActions = formatExecutedTaskActions(actions, locale);
-    if (hasExecutedSubmitKey(actions)) task.executedActionsHadSubmit = true;
     return [modelNote ?? detail, formatExecutedTaskActionsNote(actions, locale)].filter(Boolean).join('\n');
   }
 }
