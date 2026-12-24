@@ -458,6 +458,8 @@ export interface MessageMetadata {
   agentError?: AgentErrorMetadata;
   envAssist?: EnvAssistNotice;
   automation?: SessionAutomationMessageMetadata;
+  /** UTF-16 length of the original /loop body before buildTurnPrompt appends directives. */
+  loopUserPromptLength?: number;
   mailboxFollowUp?: MailboxFollowUpReceipt;
   /**
    * 角色醒来主动消息的打扰理由。解析自 <rationale>/<evidence>；
