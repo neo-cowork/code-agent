@@ -5,7 +5,7 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { URL, fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const outputRoot = path.join(rootDir, 'dist', 'bundled-node');
@@ -196,13 +196,27 @@ async function copyProvidedNodeSharedLibraries(sourcePath) {
   }
 }
 
-async function downloadOfficialNode(expected) {
+export function resolveDownloadUrl(expected, env = process.env) {
   const isWindows = expected.platform === 'win32';
   // 官方资产名：darwin → node-vX-darwin-<arch>.tar.gz，win32 → node-vX-win-x64.zip
   const distName = `node-v${expected.version}-${isWindows ? 'win' : expected.platform}-${expected.arch}`;
   const archiveExt = isWindows ? 'zip' : 'tar.gz';
-  const url = process.env.BUNDLED_NODE_URL
-    || `https://nodejs.org/dist/v${expected.version}/${distName}.${archiveExt}`;
+  if (env.BUNDLED_NODE_URL) {
+    return { distName, archiveExt, url: env.BUNDLED_NODE_URL };
+  }
+  const mirror = ((env.BUNDLED_NODE_MIRROR || '').trim()
+    || (env.NODEJS_ORG_MIRROR || '').trim()
+    || 'https://nodejs.org/dist').replace(/\/+$/, '');
+  return {
+    distName,
+    archiveExt,
+    url: `${mirror}/v${expected.version}/${distName}.${archiveExt}`,
+  };
+}
+
+async function downloadOfficialNode(expected) {
+  const isWindows = expected.platform === 'win32';
+  const { distName, archiveExt, url } = resolveDownloadUrl(expected);
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'agent-neo-node-'));
   const archivePath = path.join(tempDir, `${distName}.${archiveExt}`);
   const extractDir = path.join(tempDir, 'extract');
@@ -301,7 +315,9 @@ async function main() {
   console.log(`[prepare-bundled-node] prepared ${outputBin} (${info.version}, ABI ${info.modules})`);
 }
 
-main().catch((error) => {
-  console.error(`[prepare-bundled-node] ${error instanceof Error ? error.message : String(error)}`);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(`[prepare-bundled-node] ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  });
+}
