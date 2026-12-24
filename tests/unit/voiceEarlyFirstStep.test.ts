@@ -491,6 +491,7 @@ describe('Voice early first-step open (production path)', () => {
     revokeAppSessionGrant(SESSION_ID, 'name:calculator');
     revokeAppSessionGrant(SESSION_ID, 'name:notes');
     revokeAppSessionGrant(SESSION_ID, 'name:calendar');
+    revokeAppSessionGrant(SESSION_ID, 'name:textedit');
     revokeAppGrant('name:calculator');
     revokeAppGrant('name:notes');
     revokeAppGrant('name:calendar');
@@ -504,6 +505,7 @@ describe('Voice early first-step open (production path)', () => {
     revokeAppSessionGrant(SESSION_ID, 'name:calculator');
     revokeAppSessionGrant(SESSION_ID, 'name:notes');
     revokeAppSessionGrant(SESSION_ID, 'name:calendar');
+    revokeAppSessionGrant(SESSION_ID, 'name:textedit');
     revokeAppGrant('name:calculator');
     revokeAppGrant('name:notes');
     revokeAppGrant('name:calendar');

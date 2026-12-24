@@ -403,7 +403,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
 
   const langfuse = getLangfuseService();
   const llmCallId = `llm-${ctx.runtime.stats.traceId}-${Date.now()}`;
-  const inferWithPlan: typeof runEngineInference = !planning.shadow ? runEngineInference
+  const inferWithPlan: typeof runEngineInference = !planning.observed ? runEngineInference
     : async (context, messages, definitions, config, stream, signal, options) => {
       const { provider, model } = config;
       const attempt = planning.observe({
@@ -722,13 +722,16 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       // 这次模型调用的整个生命周期（prepared → dispatched → succeeded/abandoned）
       // 收在一处：没跑完也必须给终态，否则轮次收尾时 Durable Run 会因为「留着未了结
       // 的操作」把一次成功的轮次报成运行失败。
-      response = await withNativeModelOperation(ctx, requestConfig, inferenceAbortController.signal, () => (
+      response = await withNativeModelOperation(ctx, requestConfig, inferenceAbortController.signal, async () => {
         // 收尾轮（步数/预算/墙钟耗尽后的 forceFinalResponse）只许一次推理：
         // Max Mode 的 N 候选 + judge 会把已经超支的资源再放大 N+1 倍。
-        ctx.runtime.maxMode && !ctx.runtime.control.forceFinalResponseReason && maxModeBudgetHeadroomOk(ctx)
+        const result = await (ctx.runtime.maxMode && !ctx.runtime.control.forceFinalResponseReason && maxModeBudgetHeadroomOk(ctx)
           ? runMaxModeInference(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, engineOptions, inferWithPlan)
-          : inferWithPlan(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, inferenceAbortController.signal, engineOptions)
-      ));
+          : inferWithPlan(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, inferenceAbortController.signal, engineOptions));
+        // Record attempts before the model checkpoint and before admission/steering can discard them.
+        if (result.toolCalls?.length) ctx.runtime.goalMode?.recordToolAttempts(result.toolCalls);
+        return result;
+      });
       roundSucceeded = true;
     } finally {
       stopArtifactProgress();
