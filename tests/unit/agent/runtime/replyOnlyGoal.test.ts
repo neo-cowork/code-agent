@@ -694,6 +694,7 @@ Write a poem to be stored, just reply when done
 告诉我当前分支叫什么
 告诉我这台电脑的主机名
 告诉我本机的 IP
+告诉我 pwd
 告诉我 arch 返回的结果
 在对话里告诉我 ls /tmp 里的输出
 回复我 pwd 命令现在的输出

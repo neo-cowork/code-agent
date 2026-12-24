@@ -130,6 +130,8 @@ const PRINTS_ZH = new RegExp(
   + '(?!\\s*(?:格式|范围|类型|结构|形式|单位|码))',
   'u',
 );
+// “告诉我 pwd” wants the result too; “告诉我 vim 怎么退出” does not.
+const BARE_COMMAND_ZH = new RegExp(`告诉我\\s*${PROGRAM_ZH}$`, 'u');
 const USES_ZH = new RegExp(`(?:用|使用|通过)\\s*${PROGRAM_ZH}(?:来|去)?(?:看|查|检查|统计|确认|列出|获取|数)`, 'u');
 // English command names look like any other word, so function words and abstract nouns are left out.
 const PROGRAM_EN = '(?!(?:the|an?|this|that|these|those|it|its|he|she|they|we|you|my|your|our|his|her|their|each|every|any|all|some|no|one)\\b'
@@ -157,7 +159,7 @@ function asksWhatACommandPrints(text: string): boolean {
   return requestClauses(unquoted).some((clause) => {
     if (EXPLAINS_OUTPUT.test(clause) || IN_LANGUAGE.test(clause)) return false;
     const request = before(clause, HOW);
-    return PRINTS_ZH.test(request) || USES_ZH.test(request) || PRINTS_EN.test(request);
+    return BARE_COMMAND_ZH.test(clause) || PRINTS_ZH.test(request) || USES_ZH.test(request) || PRINTS_EN.test(request);
   });
 }
 
