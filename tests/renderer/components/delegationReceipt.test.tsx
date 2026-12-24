@@ -1050,3 +1050,70 @@ it('disables both incomplete receipt actions during an active turn', () => {
     mocks.runningSessions.clear();
   }
 });
+
+describe.each([
+  {
+    lang: 'zh' as const,
+    pending: '请求运行命令',
+    running: '正在运行命令',
+    notRun: '有一条命令没有执行',
+    ran: '运行了一条命令',
+    failed: '运行命令未成功',
+  },
+  {
+    lang: 'en' as const,
+    pending: 'Request to run a command',
+    running: 'Running a command',
+    notRun: 'A command did not run',
+    ran: 'Ran a command',
+    failed: 'Could not run a command',
+  },
+])('DelegationReceipt Bash activity wording ($lang)', ({ lang, pending, running, notRun, ran, failed }) => {
+  it('never claims a pending or declined command ran, and shows ran only when succeeded', () => {
+    mocks.language = lang;
+    const command = 'python3 -c "print(23+56)"';
+    const baseStep = { tool: 'Bash', target: command, callId: 'bash-1', at: 1 };
+
+    // 1. Approval card visible → pending-approval copy.
+    mocks.pendingPermissionRequest = {
+      id: 'perm-bash-1',
+      type: 'command',
+      tool: 'Bash',
+      details: {},
+      timestamp: 1,
+      turnOrigin: [{ senderKind: 'user', sessionId: 'session-1', runId: 'task-1' }],
+    };
+    mocks.pendingPermissionSessionId = 'session-1';
+    mocks.tasks = [task({ progress: { lastToolStep: baseStep } })];
+    const pendingView = renderCall();
+    expect(pendingView.getByTestId('delegation-activity').textContent).toBe(pending);
+    pendingView.unmount();
+
+    // 2. Right after user clicks decline or approve (card gone, no result yet) → running, never ran.
+    mocks.pendingPermissionRequest = null;
+    mocks.pendingPermissionSessionId = null;
+    const gapView = renderCall();
+    expect(gapView.getByTestId('delegation-activity').textContent).toBe(running);
+    expect(gapView.getByTestId('delegation-activity').textContent).not.toBe(ran);
+    gapView.unmount();
+
+    // 3. Declined result arrives → notRun copy.
+    mocks.tasks = [task({ progress: { lastToolStep: { ...baseStep, notRun: true } } })];
+    const declinedView = renderCall();
+    expect(declinedView.getByTestId('delegation-activity').textContent).toBe(notRun);
+    expect(declinedView.getByTestId('delegation-activity').textContent).not.toBe(ran);
+    declinedView.unmount();
+
+    // 4. Successful result arrives while task is still working → ran copy.
+    mocks.tasks = [task({ progress: { lastToolStep: { ...baseStep, succeeded: true } } })];
+    const okView = renderCall();
+    expect(okView.getByTestId('delegation-activity').textContent).toBe(ran);
+    okView.unmount();
+
+    // 5. Ran and failed → failed copy.
+    mocks.tasks = [task({ progress: { lastToolStep: { ...baseStep, failed: true } } })];
+    const failedView = renderCall();
+    expect(failedView.getByTestId('delegation-activity').textContent).toBe(failed);
+    failedView.unmount();
+  });
+});

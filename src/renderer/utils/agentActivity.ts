@@ -156,6 +156,8 @@ export function hasPendingActivityApproval(
   return queued.some(namesThisTarget);
 }
 
+const isBashTool = (tool: string): boolean => tool === 'Bash' || tool === 'bash';
+
 export function resolveAgentActivityStepStatus(input: {
   step: LastToolStep | undefined;
   working: boolean;
@@ -169,6 +171,7 @@ export function resolveAgentActivityStepStatus(input: {
     return 'pending-approval';
   }
   if (step.failed) return 'failed';
+  if (working && isBashTool(step.tool) && !step.notRun && !step.succeeded) return 'running';
   if (working && findConnectorToolMetadata(step.tool)?.action) return 'running';
   return 'completed';
 }

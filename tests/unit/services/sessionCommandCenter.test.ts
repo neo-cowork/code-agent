@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskManager, TaskManagerEvent } from '../../../src/host/task/TaskManager';
 import { TaskProgressSchema } from '../../../src/shared/ipc/schemas/backgroundTask';
 import type { AgentEvent } from '../../../src/shared/contract';
+import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
+import { HostReasonCode } from '../../../src/shared/contract/permission';
 import type { CanUseToolFn, ToolContext } from '../../../src/host/protocol/tools';
 import {
   SessionCommandCenter,
@@ -822,6 +824,96 @@ describe('SessionCommandCenter', () => {
     expect(projected?.status).toBe('failed');
     expect(projected?.progress?.lastToolFailure).toBeUndefined();
     center.dispose();
+  });
+
+  it('tracks Bash step states (no result yet, declined, succeeded, ran and failed) from agent events by callId', async () => {
+    const manager = new FakeTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      projectTerminalResult: vi.fn(),
+      wakeForegroundBrain: vi.fn(),
+    });
+    const spawned = await center.spawn(input(1, 'bash-outcomes'));
+    if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    const taskId = spawned.task.id;
+    const command = 'python3 -c "print(23+56)"';
+    const readProgress = () => getBackgroundTaskLedger().getTask(taskId)?.progress;
+    const startBash = (callId: string, toolIndex: number) => {
+      manager.emitAgent('session-a', {
+        type: 'task_progress',
+        data: { turnId: 'turn-1', phase: 'tool_running', tool: 'Bash', toolIndex, toolTotal: 3, toolCallId: callId, target: command },
+      }, taskId);
+      manager.emitAgent('session-a', {
+        type: 'tool_call_start',
+        data: { id: callId, name: 'Bash', arguments: { command } },
+      }, taskId);
+    };
+
+    try {
+      // 1. No result yet: step has callId and no outcome marks.
+      startBash('bash-1', 0);
+      expect(readProgress()?.lastToolStep).toMatchObject({ tool: 'Bash', target: command, callId: 'bash-1' });
+      expect(readProgress()?.lastToolStep?.notRun).toBeUndefined();
+      expect(readProgress()?.lastToolStep?.failed).toBeUndefined();
+      expect(readProgress()?.lastToolStep?.succeeded).toBeUndefined();
+      expect(readProgress()?.bashSteps).toEqual([{ command, callId: 'bash-1' }]);
+
+      // 2. Declined by user: marked notRun by callId, never failed or succeeded.
+      manager.emitAgent('session-a', {
+        type: 'tool_call_end',
+        data: {
+          toolCallId: 'bash-1',
+          success: false,
+          error: 'Permission denied by user.',
+          metadata: {
+            executionStarted: false,
+            failureCode: AgentFailureCode.PermissionDenied,
+            denialSource: 'user',
+            hostReason: { code: HostReasonCode.PermissionDeniedByUser, modelText: 'Permission denied by user.' },
+          },
+        },
+      }, taskId);
+      const afterDecline = TaskProgressSchema.parse(readProgress());
+      expect(afterDecline.lastToolStep).toMatchObject({ tool: 'Bash', callId: 'bash-1', notRun: true });
+      expect(afterDecline.lastToolStep?.failed).toBeUndefined();
+      expect(afterDecline.lastToolStep?.succeeded).toBeUndefined();
+      expect(afterDecline.bashSteps).toEqual([{ command, callId: 'bash-1', notRun: true }]);
+
+      // 3. Succeeded (same command text, distinct callId): publishes once and marks only bash-2 succeeded.
+      startBash('bash-2', 1);
+      const upsertSpy = vi.spyOn(getBackgroundTaskLedger(), 'upsertTask');
+      manager.emitAgent('session-a', {
+        type: 'tool_call_end',
+        data: { toolCallId: 'bash-2', success: true, output: '79' },
+      }, taskId);
+      expect(upsertSpy).toHaveBeenCalledTimes(1);
+      upsertSpy.mockRestore();
+      const afterSuccess = TaskProgressSchema.parse(readProgress());
+      expect(afterSuccess.lastToolStep).toMatchObject({ tool: 'Bash', callId: 'bash-2', succeeded: true });
+      expect(afterSuccess.lastToolStep?.notRun).toBeUndefined();
+      expect(afterSuccess.lastToolStep?.failed).toBeUndefined();
+      expect(afterSuccess.bashSteps).toEqual([
+        { command, callId: 'bash-1', notRun: true },
+        { command, callId: 'bash-2', succeeded: true },
+      ]);
+
+      // 4. Ran and failed: marked failed by callId, never notRun or succeeded.
+      startBash('bash-3', 2);
+      manager.emitAgent('session-a', {
+        type: 'tool_call_end',
+        data: { toolCallId: 'bash-3', success: false, error: 'exit code 1', metadata: { executionStarted: true } },
+      }, taskId);
+      const afterFail = TaskProgressSchema.parse(readProgress());
+      expect(afterFail.lastToolStep).toMatchObject({ tool: 'Bash', callId: 'bash-3', failed: true });
+      expect(afterFail.lastToolStep?.notRun).toBeUndefined();
+      expect(afterFail.lastToolStep?.succeeded).toBeUndefined();
+      expect(afterFail.bashSteps).toEqual([
+        { command, callId: 'bash-1', notRun: true },
+        { command, callId: 'bash-2', succeeded: true },
+        { command, callId: 'bash-3', failed: true },
+      ]);
+    } finally {
+      center.dispose();
+    }
   });
 });
 
