@@ -220,10 +220,10 @@ describe('RosterPage expansion, waiting counts, grouping and error handling', ()
     const entries: RolePanelEntry[] = [
       role('r1', { displayName: 'Alice', category: 'research' }),
       role('r2', { displayName: 'Bob', category: 'research' }),
-      role('w1', { displayName: 'Clara', category: 'content' }),
-      role('w2', { displayName: 'David', category: 'content' }),
-      role('d1', { displayName: 'Eve', category: 'design' }),
-      role('d2', { displayName: 'Frank', category: 'design' }),
+      role('w1', { displayName: 'Clara', category: 'content-marketing' }),
+      role('w2', { displayName: 'David', category: 'content-marketing' }),
+      role('d1', { displayName: 'Eve', category: 'design-creative' }),
+      role('d2', { displayName: 'Frank', category: 'design-creative' }),
     ];
     const activity: ExpertRosterActivity = {
       r1: [{ sessionId: 's-r1', title: 'Task 1', workspace: 'Proj', updatedAt: 100, kind: 'home', busy: true, waiting: true }],

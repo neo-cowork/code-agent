@@ -7,7 +7,7 @@ import { applyTestSessionSchema } from '../../utils/applyTestSessionSchema';
 import { listExpertRosterCandidates } from '../../../src/host/services/core/repositories/expertHomes';
 import { SessionLifecycleAppService } from '../../../src/host/app/sessionLifecycleAppService';
 import { sessionRoutes, type SessionCommandContext } from '../../../src/host/ipc/domainRoutes/sessionRoutes';
-import { installDomainRoutes, type IpcMainLike } from '../../../src/host/ipc/domainRoutes/registry';
+import { installDomainRoutes } from '../../../src/host/ipc/domainRoutes/registry';
 import { IPC_DOMAINS } from '../../../src/shared/ipc/domains';
 import type { DurableRunView } from '../../../src/host/app/durableRunReadService';
 import type { ExpertRosterActivity } from '../../../src/shared/contract/expertThread';
@@ -208,7 +208,7 @@ describe('expertRosterActivity (real SQLite via session domain route)', () => {
 
     // Invoke through the real session domain IPC route
     const handlers = new Map<string, (_event: unknown, req: unknown) => Promise<unknown>>();
-    const target: IpcMainLike = {
+    const target: Parameters<typeof installDomainRoutes>[0] = {
       handle: (channel, handler) => {
         handlers.set(channel, handler as (_event: unknown, req: unknown) => Promise<unknown>);
       },
