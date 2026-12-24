@@ -88,7 +88,7 @@ Agent Neo 是本地优先的人机协作（cowork）产品：用户给目标，N
 - 每完成一个功能点就提交，不积攒。
 - 不按纯轮次一刀切：正常收敛（缺陷数严格下降且 `new_regressions == 0`）继续收口；同因连续 2 轮修复失败或命中 §6 振荡熔断信号时，先止损封板、记录 `Known Limitation` 并切回实机验证，主路径仍压不住再升级架构改造或人工拍板。
 
-## 8. 云端沙箱（Antigravity Remote Agents / Codex Cloud）施工补充
+## 8. 云端沙箱（Antigravity Remote Agents / Codex Cloud / Grok Build）施工补充
 
 本节仅适用于在 Linux 云端容器中执行的异步任务；与本机 macOS / mini 无人值守队列差异如下：
 
