@@ -765,12 +765,7 @@ export const useConversationStreamEffects = ({
           if (eventSessionId) {
             const d = event.data as GoalCompletePresentationData;
             const appStore = useAppStore.getState();
-            const run = appStore.goalRuns[eventSessionId];
-            const presentation = projectGoalCompletePresentation(
-              d,
-              run,
-              languages[appStore.language],
-            );
+            const presentation = projectGoalCompletePresentation(d, languages[appStore.language]);
             appStore.finishGoalRun(eventSessionId, d.status, presentation.stateReason, d.degraded);
             if (isCurrentSessionEvent && presentation.notice) {
               addMessage(buildGoalNoticeMessage(presentation.notice));

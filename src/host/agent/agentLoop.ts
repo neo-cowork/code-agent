@@ -82,6 +82,7 @@ import { composeTelemetryAdapters } from './metricsCollector';
 import { withRunTraceContext } from '../telemetry/runTraceContext';
 import { resolvePersistentRoleId } from './persistentRoleResolution';
 import { createTurnCostEventHandler } from './runtime/turnCostPersistence';
+import { createGoalReceiptSink } from './runtime/goalReceipt';
 import { getComboRecorder } from '../services/skills/comboRecorder';
 import { recordCapabilityGapTurn } from './capabilityGapTurnRecorder';
 import { mergeTurnSystemContext } from './turnScaffold';
@@ -111,6 +112,8 @@ export class AgentLoop {
     );
   }
 
+  private readonly goalReceipt?: ReturnType<typeof createGoalReceiptSink>;
+
   constructor(config: AgentLoopConfig) {
     // B7：按模型能力档解析脚手架厚度（flag 关 / 未标注模型 = standard = 现状行为）
     const scaffoldProfile = resolveScaffoldProfileForModel(config.modelConfig.model);
@@ -119,6 +122,8 @@ export class AgentLoop {
       logger.info(`[AgentLoop] scaffold-profile-active tier=${scaffoldProfile.tier} model=${config.modelConfig.model}`);
     }
     const resolvedSessionId = config.sessionId || `session-${Date.now()}`;
+    // Stable identity for legacy entries that have not adopted RunRegistry.
+    const runId = config.runId || `run-${generateMessageId()}`;
     const cachePromptSample: CachePromptSampleHolder = {};
     const onEvent = createTurnCostEventHandler({
       sessionId: resolvedSessionId,
@@ -126,6 +131,10 @@ export class AgentLoop {
       readCachePrompt: () => cachePromptSample.current,
     });
     const persistMessage = config.persistMessage;
+    const goal = config.goalRecoverySnapshot?.contract ?? config.goalContract;
+    if (goal && config.historyVisibility !== 'meta' && !config.delegationOrigin) {
+      this.goalReceipt = createGoalReceiptSink({ runId, goal: goal.goal, onEvent, persistMessage });
+    }
     const persistedRuntimeState = loadPersistedRuntimeState(resolvedSessionId);
     let compressionState = new CompressionState();
     if (persistedRuntimeState?.compressionStateJson) {
@@ -155,7 +164,7 @@ export class AgentLoop {
       modelConfig: applyRunServiceTier(config.modelConfig, unattendedRun),
       toolExecutor: config.toolExecutor,
       messages: config.messages,
-      onEvent,
+      onEvent: this.goalReceipt?.onEvent ?? onEvent,
       modelRouter: new ModelRouter(),
       // Goal 模式：轮次上限用契约的 maxTurns（通常 > 默认 30），否则走默认
       maxIterations: config.maxIterations
@@ -167,9 +176,7 @@ export class AgentLoop {
       projectConfigDirectory: config.projectConfigDirectory ?? config.workingDirectory,
       workspaceScope: config.workspaceScope,
       isDefaultWorkingDirectory: config.isDefaultWorkingDirectory ?? true,
-      // Every loop needs a stable execution identity even on legacy desktop
-      // entry points that have not adopted RunRegistry yet.
-      runId: config.runId || `run-${generateMessageId()}`,
+      runId,
       runTraceContext: config.runTraceContext,
       sessionId: resolvedSessionId,
       projectId: config.projectId,
@@ -402,7 +409,8 @@ export class AgentLoop {
         || Boolean(this.ctx.delegationOrigin || this.ctx.goalRecoverySnapshot)
         || (this.ctx.runTraceContext?.attempt ?? 1) > 1,
     }, () => this.runInTaskScope(userMessage, displayPrompt))
-      .finally(() => {
+      .finally(async () => {
+        await this.goalReceipt?.waitForWrite();
         releaseRunGrantScope(sessionId, runId);
         // Success, failure and cancel all end here: free this run's file claims so a
         // later writer in the session is not refused by a finished run.

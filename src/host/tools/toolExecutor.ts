@@ -12,6 +12,7 @@ import { getLocale } from '../platform/appPaths';
 // Tool Executor - Executes tools with permission handling
 // ============================================================================
 
+import { refuseUnprovidedLoginInput } from '../permissions/cuaLoginInputProvenance';
 import type { ToolContext, ToolExecutionResult, PermissionRequestData } from './types';
 import * as nodePath from 'path';
 import * as nodeOs from 'node:os';
@@ -30,6 +31,7 @@ import { getToolCache } from '../services/infra/toolCache';
 import { extractComputerTargetApp } from '../permissions/computerAppTarget';
 import { waitForCuaGrace } from '../permissions/cuaIrreversibleGrace';
 import { cuaToolNeedsAppGrant, parseCuaToolName, resolveCuaAppTarget } from '../permissions/cuaAppTarget';
+import { preflightBeforeCuaApproval } from '../mcp/cuaPointClickPreflight';
 import {
   classifyCuaSensitiveStep,
   decorateSensitiveStepRequest,
@@ -2529,6 +2531,8 @@ export class ToolExecutor {
 
       // ADR-088 一期：密码框输入交回用户。敏感判定必须早于 resolvePreAskGrant 消费——
       // 已记住的应用授权压不掉交回卡；未命中才进入既有按应用审批链（规格 §2 判定顺序）。
+      const loginRefusal = await refuseUnprovidedLoginInput(executionToolName, params, effectiveSessionId);
+      if (loginRefusal) return loginRefusal;
       const cuaSensitiveStep = classifyCuaSensitiveStep(executionToolName, params);
       // E2 必须先于已记住授权消费：确认门是独立硬门，授权命中不能跳过它。
       // buildPreview / assessRiskLevel / shouldConfirm 都是纯读；失败时沿用原有
@@ -2623,6 +2627,16 @@ export class ToolExecutor {
       }
 
       if (needsUserApproval) {
+      if (computerApp) {
+        // Use the same run's authorized look before asking for an input action.
+        // MCPClient checks again at actual delivery after any approval wait.
+        const refused = await preflightBeforeCuaApproval(options.currentToolCallId ?? executionToolName, parseCuaToolName(executionToolName), params, {
+          sessionId: effectiveSessionId,
+          abortSignal: options.abortSignal,
+          cuaTakeover: { sessionId: effectiveSessionId, runId: effectiveRunId, agentId: contextAgentId },
+        });
+        if (refused) return refused;
+      }
       const permissionRequest = this.buildPermissionRequest(
         toolDef,
         params,

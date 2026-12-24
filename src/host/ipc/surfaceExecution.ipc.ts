@@ -348,7 +348,7 @@ export function registerSurfaceExecutionHandlers(
       SurfaceConversationSnapshotV1 | SurfaceFramePayloadV1 | SurfaceOutputPayloadV1
       | SurfaceSessionControlResultV1 | SurfaceLiveStreamStateV1
       | SurfaceTerminalFramePersistResultV1 | SurfaceTerminalFrameGetResultV1
-      | SurfaceTerminalFramesDeleteResultV1
+      | SurfaceTerminalFramesDeleteResultV1 | { focused: boolean } | { tabRef: string; documentRevision: string; dataUrl: string }
     >> => {
       try {
         if (request?.action === 'cancelCuaGrace') {
@@ -408,6 +408,16 @@ export function registerSurfaceExecutionHandlers(
             success: true,
             data: await getService().getOutput(payload),
           };
+        }
+        if (request?.action === 'focusRelayTab' || request?.action === 'previewRelayTab') {
+          const payload = parseTerminalFrameGetPayload(request.payload);
+          if (!payload) return invalid('Expected conversation and Surface session.');
+          const { getRelayBrowserProviderAdapter } = await import('../services/surfaceExecution/RelayBrowserProviderAdapter');
+          const data = await getRelayBrowserProviderAdapter().inspectTab(
+            payload.conversationId, payload.surfaceSessionId,
+            request.action === 'focusRelayTab' ? 'focus_tab' : 'screenshot',
+          );
+          return { success: true, data };
         }
         if (request?.action === 'startLiveStream' || request?.action === 'stopLiveStream') {
           const payload = parseLiveStreamPayload(request.payload);

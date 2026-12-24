@@ -4,7 +4,7 @@
 
 import { isInternalThinkingLine, stripValidationReceipts } from './internalThinkingLine';
 
-export function sanitizeThinkingForDisplay(text: string | undefined): string | undefined {
+export function sanitizeThinkingForDisplay(text: string | undefined, displayLine?: (line: string) => string): string | undefined {
   if (!text?.trim()) return undefined;
 
   const compactedLines: string[] = [];
@@ -56,7 +56,7 @@ export function sanitizeThinkingForDisplay(text: string | undefined): string | u
 
   for (const rawLine of stripValidationReceipts(text).split('\n')) {
     const line = compactRepeatedSentences(rawLine.trim());
-    if (isInternalThinkingLine(line)) continue;
+    if (isInternalThinkingLine(line, displayLine)) continue;
 
     if (!line) {
       previousWasBlank = true;

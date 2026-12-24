@@ -262,6 +262,8 @@ export interface PermissionRequest {
     toolName?: string;
     /** Host catalog classification; never trusted from tool arguments or renderer input. */
     connectorAccess?: { connectorId: string; connectorName: string; access: 'read' | 'write' };
+    /** Host-owned: which document, sheet and cells an online-document write changes; never trusted from tool arguments. */
+    connectorWriteTarget?: import('./connectorWriteTarget').ConnectorWriteTarget;
     /** Host-owned classification for built-in in-process MCP connectors; never trusted from tool arguments. */
     localConnector?: { serverId: string; action?: 'read' | 'write' | 'delete' };
     purpose?: string;

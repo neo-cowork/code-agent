@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isLanPeer } from '../../../shared/companion/lanProtocol';
+import { ROUTED_VISION_MAX_TOKENS } from '../../../shared/constants';
 import type { ModelConfig } from '../../../shared/contract/model';
 import type { ToolContext } from '../../tools/types';
 import { applyOutboundSecretMask } from '../../security/outboundSecretMask';
@@ -57,7 +58,7 @@ export async function approveScreenshot(
   const { provider, model, baseUrl, endpoint } = route;
   const sha256 = createHash('sha256').update(image, 'base64').digest('hex');
   const screenshotSend = { provider, model, scope: consent.scope, sha256, toolCallId: consent.toolCallId };
-  const config = { ...candidate, baseUrl, maxTokens: Math.min(candidate.maxTokens || 2048, 2048) };
+  const config = { ...candidate, baseUrl, maxTokens: Math.min(candidate.maxTokens || ROUTED_VISION_MAX_TOKENS, ROUTED_VISION_MAX_TOKENS) };
   const isResponses = usesResponsesProtocol(config);
   const responsesUrl = isResponses
     ? expectedResponsesEndpoint(baseUrl, resolveModelCapabilities(provider, model).responsesAtApiRoot === true)

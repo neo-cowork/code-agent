@@ -507,7 +507,7 @@ describe('产物模块：完成态收拢缩略行', () => {
     render(<TaskWorkspaceOverview />);
 
     fireEvent.click(screen.getAllByTestId('overview-artifact-thumb')[0]);
-    expect(appState.openPreview).toHaveBeenCalledWith('/repo/app/pricing-chart.png');
+    expect(appState.openPreview).toHaveBeenCalledWith('/repo/app/pricing-chart.png', { artifactSessionId: 'session-1' });
     expect(appState.openWorkspacePreview).not.toHaveBeenCalled();
   });
 

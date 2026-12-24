@@ -9,6 +9,7 @@ import { useWorkbenchFocusStore } from './stores/workbenchFocusStore';
 import { useMemberViewNavigation } from './hooks/useMemberViewNavigation';
 import { useAuthStore, initializeAuthStore } from './stores/authStore';
 import { initializeAgentRegistryStore, useAgentRegistryStore } from './stores/agentRegistryStore';
+import { shouldRevealBackgroundActivity } from './services/surfaceIntentDispatcher';
 import { useSessionStore } from './stores/sessionStore';
 import { initializeStatusStore } from './stores/statusStore';
 import { RosterPage } from './components/features/expert/RosterPage';
@@ -620,10 +621,11 @@ export const App: React.FC = () => {
   // 决定自动展开，不再因为会话处于 thinking/processing 这类瞬时运行态就展开——否则未开始/
   // 纯思考阶段会出现「没内容却占地」。权限请求固定在输入框上方，不再拉起右栏；活动结束
   // 只清活动标记，已打开的概览保留本轮结果。
+  const revealBackgroundActivity = useSessionStore(shouldRevealBackgroundActivity);
   const hasTaskWorkbenchContent = (
     hasOpenSessionTask
     || hasOpenTodo
-    || hasBackgroundTaskActivity
+    || (hasBackgroundTaskActivity && revealBackgroundActivity)
     || hasSwarmActivity
     || hasWorkflowActivity
   );
