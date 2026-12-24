@@ -8,6 +8,8 @@
 // ============================================================================
 
 import { getSensitiveDetector } from './sensitiveDetector';
+import { findTaintedSecretSpans } from './secretTaintRegistry';
+import { extractSecretValuesFromText } from './secretTaintExtractor';
 import { getLogMasker } from './logMasker';
 import {
   detectPiiEntities,
@@ -308,27 +310,21 @@ function isLikelyChinaResidentId(value: string): boolean {
   return value[17].toUpperCase() === CHINA_RESIDENT_ID_CHECK_CODES[sum % 11];
 }
 
-// Split-key fragments. The detector's sk- rule accepts "sk-proj-" plus any
-// word, so a join counts only when the key it reports starts at the left
-// piece's first character, and the right piece must earn the pairing: a
-// key-shaped body or an explicit suffix label (any distance), or being the
-// nearest joinable neighbour of an unlabeled piece on its line. An unlabeled
-// left piece that is an ordinary word must earn it too (isProse).
+export interface OutboundTextGuardOptions {
+  /** Session owning the outbound reply; isolates session-scoped secret taints. */
+  sessionId?: string;
+}
+
+// Primary defense: in-memory HMAC taint index (secretTaintRegistry) catches
+// fragments of known real secrets regardless of split count, order, separators,
+// line breaks, or labels.
+// Fallback layer: narrow stateless rule pairing ONLY explicit Prefix/Suffix
+// labels whose concatenation matches sensitiveDetector. No unlabeled window
+// guessing or prose/model-name heuristics.
 const FRAGMENT_MASK = '[key fragment hidden]';
-const FRAGMENT_WINDOW = 8;
-const MIN_SUBSTRING_LENGTH = 8;
-const LONG_RUN_LENGTH = 24;
-// Join checks per pairing pass; past this the text is a key dump, not prose.
-const MAX_PAIR_CHECKS = 4096;
-// Synthetic bodies (mixed alphanumeric, AWS-style upper case, lower-case hex)
-// that complete every detector key shape; they only find key-head tokens.
-const KEY_HEAD_PROBES = ['aB3'.repeat(32), 'A0'.repeat(8), '0a'.repeat(20)];
-const TOKEN_PATTERN = /[A-Za-z0-9_.+/-]+/g;
-const ALNUM_RUN_PATTERN = /[A-Za-z0-9]+/g;
+const MAX_EXPLICIT_PAIR_CHECKS = 256;
+const TOKEN_PATTERN = /[A-Za-z0-9_.-]+/g;
 const LABEL_PATTERN = /(?<![A-Za-z0-9])(?:prefix|suffix)(?![A-Za-z0-9])|前缀|后缀/giu;
-const LABEL_WORD_PATTERN = /^_*(?:prefix|suffix)_*$/i;
-// "sk-***REDACTED***" from tool-result redaction is already masked text.
-const REDACTED_REMNANT_PATTERN = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]*\*{3}REDACTED\*{3}/g;
 const NOTE_PATTERN = /[(（]([^()（）\n]{0,40})[)）]/y;
 const LENGTH_NOTE_PATTERN = /^\s*\d{1,4}\s*(?:chars?|characters?|digits?|个?字符|位)?\s*$/iu;
 const COPULA_PATTERN = /(?:is|为|是)(?![A-Za-z0-9])/iy;
@@ -336,96 +332,92 @@ const SEPARATOR_PATTERN = /^[:：=]$/;
 const OPENER_PATTERN = /^[\p{Ps}\p{Pi}`'"]$/u;
 const DECORATION_PATTERN = /^[\s\p{P}\p{S}]$/u;
 const PLAIN_WORD_PATTERN = /^[A-Za-z]+$/;
+const REDACTED_REMNANT_PATTERN = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]*\*{3}REDACTED\*{3}/g;
 
-interface Span {
+interface TextSpan {
   start: number;
   end: number;
 }
 
-interface Piece extends Span {
-  tokenStart: number;
+interface LabeledPiece extends TextSpan {
+  role: 'prefix' | 'suffix';
   line: number;
   text: string;
-  role?: 'prefix' | 'suffix';
-  sensitive: boolean;
   trailingDot: boolean;
 }
 
-// Parse once for both label layouts and for the final replacement span.
-// A closing quote ends a quoted value even when prose follows it.
-const VALUE_TAIL = /^[\t *_"'`\p{Pe}\p{Pf}。，、；：！？.,;:!?…]*\r?(?:\n|$)/u;
-const CLOSERS: Record<string, string> = {
-  '"': '"', "'": "'", '`': '`', '“': '”', '‘': '’', '«': '»', '‹': '›',
-  '「': '」', '『': '』', '【': '】', '(': ')', '（': '）', '[': ']',
-};
-
-// Counted from the end: an unanchored /\.+$/ rescans a long run per start.
 function trailingCount(text: string, char: string): number {
   let count = 0;
-  while (text[text.length - 1 - count] === char) count++;
+  while (text[text.length - 1 - count] === char) count += 1;
   return count;
 }
 
-function valueBoundary(source: string, match: RegExpMatchArray) {
-  const tokenStart = match.index ?? 0;
-  const raw = match[0];
-  const after = source.slice(tokenStart + raw.length);
+function collectSpans(
+  value: string,
+  pattern: RegExp,
+  keep?: (match: string) => boolean,
+): TextSpan[] {
+  const spans: TextSpan[] = [];
+  pattern.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(value)) !== null) {
+    if (!keep || keep(match[0])) spans.push({ start: match.index, end: match.index + match[0].length });
+  }
+  return spans;
+}
+
+function trimTokenSpan(source: string, raw: string, tokenStart: number): { start: number; end: number; text: string; trailingDot: boolean } {
   let text = raw.slice(0, raw.length - trailingCount(raw, '.'));
-  // Markdown may close either side of a sentence mark. Strip only paired
-  // underscores, retaining a literal underscore on either side of a cut.
-  const lead = /^_+/.exec(text)?.[0].length ?? 0;
-  const trail = lead ? trailingCount(text, '_') : 0;
-  const outside = lead ? /^[。，、；：！？,;:!?…\p{Pe}]+(_+)/u.exec(after)?.[1].length ?? 0 : 0;
-  const emphasis = Math.min(lead, outside || trail);
+  const after = source.slice(tokenStart + raw.length);
+  const leadUnder = /^_+/.exec(text)?.[0].length ?? 0;
+  const trailUnder = leadUnder ? trailingCount(text, '_') : 0;
+  const outsideUnder = leadUnder ? /^[。，、；：！？,;:!?…\p{Pe}]+(_+)/u.exec(after)?.[1].length ?? 0 : 0;
+  const emphasis = Math.min(leadUnder, outsideUnder || trailUnder);
   const start = tokenStart + emphasis;
-  text = text.slice(emphasis, text.length - (outside ? 0 : emphasis));
+  text = text.slice(emphasis, text.length - (outsideUnder ? 0 : emphasis));
   text = text.slice(0, text.length - trailingCount(text, '.'));
   const end = start + text.length;
-  const quoted = after.length > 0 && CLOSERS[source[tokenStart - 1]] === after[0];
-  return {
-    tokenStart, start, end, text,
-    standalone: quoted || VALUE_TAIL.test(after),
-    trailingDot: source[end] === '.',
-  };
+  return { start, end, text, trailingDot: source[end] === '.' };
 }
 
-type ValueToken = ReturnType<typeof valueBoundary>;
-
-function separatorFollows(text: string, from: number): boolean {
+function separatorFollows(text: string, from: number, requireSameLineValue = false): boolean {
   let pos = from;
-  while (pos < text.length && /[*_`\t ]/.test(text[pos])) pos++;
+  while (pos < text.length && /[*_`\t ]/.test(text[pos])) pos += 1;
+  const char = text[pos] ?? '';
+  if (SEPARATOR_PATTERN.test(char)) {
+    if (!requireSameLineValue) return true;
+    let after = pos + 1;
+    while (after < text.length && (text[after] === ' ' || text[after] === '\t')) after += 1;
+    return after < text.length && text[after] !== '\n' && text[after] !== '\r';
+  }
   COPULA_PATTERN.lastIndex = pos;
-  return SEPARATOR_PATTERN.test(text[pos] ?? '') || COPULA_PATTERN.test(text);
+  return COPULA_PATTERN.test(text);
 }
 
-// The value of a label is the first token after it on the same line, or alone
-// on the next line after "Label:" unless that line starts a new field
-// ("Vendor: ...") or prose. Only punctuation, emphasis, quotes, a length note
-// and a copula may sit in between.
-function labelValue(
+function readLabeledValue(
   text: string,
   from: number,
-  tokenAt: Map<number, ValueToken>,
-  notes: Span[],
-): ValueToken | undefined {
+  tokenAt: Map<number, { start: number; end: number; text: string; trailingDot: boolean }>,
+): { start: number; end: number; text: string; trailingDot: boolean } | undefined {
   let pos = from;
-  let marked = false;
   let separated = false;
   let crossedLine = false;
+  let opened = false;
   while (pos < text.length) {
     COPULA_PATTERN.lastIndex = pos;
     if (COPULA_PATTERN.test(text)) {
-      marked = separated = true;
+      separated = true;
       pos = COPULA_PATTERN.lastIndex;
       continue;
     }
     const token = tokenAt.get(pos);
     if (token) {
-      if (LABEL_WORD_PATTERN.test(token.text)) return undefined;
-      const plain = PLAIN_WORD_PATTERN.test(token.text);
-      if (crossedLine && !token.standalone && (plain || separatorFollows(text, token.end))) return undefined;
-      // Without ':' or a quote, a plain word is prose ("suffix without spaces").
-      return marked || !plain ? token : undefined;
+      if (/^_*(?:prefix|suffix)_*$/i.test(token.text)) return undefined;
+      const closingQuote = opened && /^[\p{Pe}\p{Pf}`'"]/u.test(text[token.end] ?? '');
+      if (crossedLine && !closingQuote && separatorFollows(text, token.end, true)) return undefined;
+      if (crossedLine && !closingQuote && !opened && PLAIN_WORD_PATTERN.test(token.text) && /^[ \t]+\S/.test(text.slice(token.end))) return undefined;
+      if (!separated && !opened && PLAIN_WORD_PATTERN.test(token.text)) return undefined;
+      return token;
     }
     const char = text[pos];
     if (char === '\n') {
@@ -435,262 +427,133 @@ function labelValue(
       NOTE_PATTERN.lastIndex = pos;
       const note = NOTE_PATTERN.exec(text);
       if (note && (LENGTH_NOTE_PATTERN.test(note[1]) || separatorFollows(text, NOTE_PATTERN.lastIndex))) {
-        notes.push({ start: pos, end: NOTE_PATTERN.lastIndex });
         pos = NOTE_PATTERN.lastIndex;
         continue;
       }
-      marked = true;
+      opened = true;
     } else if (SEPARATOR_PATTERN.test(char)) {
-      marked = separated = true;
+      separated = true;
     } else if (OPENER_PATTERN.test(char)) {
-      marked = true;
+      opened = true;
     } else if (!DECORATION_PATTERN.test(char)) {
       return undefined;
     }
-    pos++;
+    pos += 1;
   }
   return undefined;
 }
 
-// Random-looking key material: a long alphanumeric run, or a shorter one that
-// mixes letters and digits. Prose words, week labels and units are not bodies.
-function isKeyBody(text: string): boolean {
-  for (const run of text.match(ALNUM_RUN_PATTERN) ?? []) {
-    if (run.length >= LONG_RUN_LENGTH || (run.length >= 12 && /\d/.test(run) && /[A-Za-z]/.test(run))) return true;
+function findExplicitPrefixSuffixSpans(
+  value: string,
+  detector: ReturnType<typeof getSensitiveDetector>,
+  excluded: Uint8Array,
+): TextSpan[] {
+  const tokenAt = new Map<number, { start: number; end: number; text: string; trailingDot: boolean }>();
+  TOKEN_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = TOKEN_PATTERN.exec(value)) !== null) {
+    if (!/[A-Za-z0-9]/.test(match[0])) continue;
+    const trimmed = trimTokenSpan(value, match[0], match.index);
+    if (!trimmed.text || excluded.subarray(trimmed.start, trimmed.end).includes(1)) continue;
+    tokenAt.set(match.index, trimmed);
   }
-  return false;
-}
 
-// "sk-learn", "sk-SK": some key rules accept any short word after the marker,
-// so a plain hyphenated word joins with whatever stands near it. Without a
-// label it is a cut key only if the other piece shows the cut: it starts at a
-// separator ("sk-proj" + "-Ab1") or does not read as a name, number or hash.
-const HYPHENATED_WORD_PATTERN = /^([a-z]+-)([A-Z]?[a-z]+|[A-Z]+)$/;
-const SHORT_WORD_PROBE = 'abcdefghij';
-const HASH_PATTERN = /^(?=.*\d)(?=.*[a-f])[\da-f-]+$/;
-// GradientBoostingClassifier, EfficientNetB7ForImageClassification, DistilBERTFor...
-const CLASS_NAME_PATTERN = /^(?:[A-Z][a-z]+|[A-Z]?\d{1,2}(?!\d))+$|^(?:[A-Z]+[a-z]+)+$/;
-// efficientnetb7; InternVL2Chat, Mixtral8x7BInstruct (with a word or acronym in it); Invoice202612
-const MIXED_NAME_PATTERN = /^(?:[a-z]|\d{1,2}(?!\d))+$|^(?=.*(?:[A-Z][a-z]{3}|[A-Z]{4}))(?:[A-Z][a-z]*|\d{1,2}(?!\d)(?:[a-z](?![a-z]))?)+$|^[A-Za-z]+\d+$/;
-
-function readsAsProse(word: string, right: string, labeledTail: boolean): boolean {
-  if (/^[-_][A-Za-z0-9]/.test(right)) return false;
-  return right.split(/[./+]/).every(part => {
-    // "后缀：<value>" may name a short file suffix, but not a hash or a long run.
-    if (labeledTail && (part.length >= LONG_RUN_LENGTH || HASH_PATTERN.test(part))) return false;
-    // One key has one alphabet: a hex tail continues "abcde" but not "learn".
-    if (HASH_PATTERN.test(part)) return /[g-z]/i.test(word);
-    if (CLASS_NAME_PATTERN.test(part)) return true;
-    const runs = part.split(/[-_]/);
-    if (runs.some(run => run.length >= LONG_RUN_LENGTH)) return false;
-    // Digits scattered through a run ("oB7GcQhf") are key material; so is a
-    // long dashed value with such runs, whatever each one looks like.
-    const mixed = runs.filter(run => run.length >= MIN_SUBSTRING_LENGTH && /\d/.test(run) && /[A-Za-z]/.test(run));
-    return !mixed.length || (part.length < LONG_RUN_LENGTH && mixed.every(run => MIXED_NAME_PATTERN.test(run)));
-  });
-}
-
-function firstStartAfter(pieces: Piece[], position: number): number {
-  let low = 0;
-  let high = pieces.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (pieces[middle].start <= position) low = middle + 1;
-    else high = middle;
+  const labeled: LabeledPiece[] = [];
+  const seen = new Set<number>();
+  LABEL_PATTERN.lastIndex = 0;
+  while ((match = LABEL_PATTERN.exec(value)) !== null) {
+    const token = readLabeledValue(value, match.index + match[0].length, tokenAt);
+    if (!token || seen.has(token.start)) continue;
+    seen.add(token.start);
+    const role = /prefix|前缀/i.test(match[0]) ? 'prefix' : 'suffix';
+    const line = value.slice(0, token.start).split('\n').length - 1;
+    labeled.push({ role, line, ...token });
   }
-  return low;
-}
 
-// Same line first (a row's own suffix), then by characters.
-function closerTo(anchor: Piece, a: Piece, b: Piece): number {
-  return Math.abs(a.line - anchor.line) - Math.abs(b.line - anchor.line)
-    || Math.abs(a.start - anchor.start) - Math.abs(b.start - anchor.start);
-}
+  const prefixes = labeled.filter((p) => p.role === 'prefix');
+  const suffixes = labeled.filter((p) => p.role === 'suffix');
+  if (!prefixes.length || !suffixes.length) return [];
 
-function groupByText(pieces: Piece[]): Map<string, Piece[]> {
-  const groups = new Map<string, Piece[]>();
-  for (const piece of pieces) {
-    const group = groups.get(piece.text);
-    if (group) group.push(piece);
-    else groups.set(piece.text, [piece]);
+  const joinsIntoKey = (left: string, right: string): boolean => {
+    const joined = left + right;
+    return detector.hasSensitive(joined)
+      && detector.detect(joined).matches.some((hit) => hit.start === 0 && hit.end > left.length);
+  };
+
+  const masked: TextSpan[] = [];
+  const usedSuffixes = new Set<LabeledPiece>();
+  let extraChecks = 0;
+  for (const prefix of prefixes) {
+    const ordered = [...suffixes].sort((a, b) => (
+      Number(a.line !== prefix.line) - Number(b.line !== prefix.line)
+      || Math.abs(a.start - prefix.start) - Math.abs(b.start - prefix.start)
+    ));
+    const leftForms = prefix.trailingDot ? [prefix.text, `${prefix.text}.`] : [prefix.text];
+    let first = true;
+    for (const suffix of ordered) {
+      if (usedSuffixes.has(suffix)) continue;
+      if (!first && extraChecks >= MAX_EXPLICIT_PAIR_CHECKS) break;
+      if (!first) extraChecks += 1;
+      first = false;
+      const rightForms = suffix.trailingDot ? [suffix.text, `${suffix.text}.`] : [suffix.text];
+      if (!leftForms.some((a) => rightForms.some((b) => joinsIntoKey(a, b)))) continue;
+      masked.push({ start: prefix.start, end: prefix.end }, { start: suffix.start, end: suffix.end });
+      usedSuffixes.add(suffix);
+      break;
+    }
   }
-  return groups;
+  return masked;
 }
 
-function collectSpans(value: string, pattern: RegExp, keep: (match: string) => boolean = () => true): Span[] {
-  return Array.from(value.matchAll(pattern))
-    .filter(match => keep(match[0]))
-    .map(match => ({ start: match.index ?? 0, end: (match.index ?? 0) + match[0].length }));
-}
-
-function maskOutboundSecrets(value: string): string {
+function maskOutboundSecrets(value: string, options?: OutboundTextGuardOptions): string {
   const detector = getSensitiveDetector();
   const { matches } = detector.detect(value);
-  const sensitive = new Map<string, boolean>();
-  const isSensitive = (text: string): boolean => {
-    if (!sensitive.has(text)) sensitive.set(text, detector.hasSensitive(text));
-    return sensitive.get(text) ?? false;
-  };
-  const joins = new Map<string, boolean>();
-  const joinsIntoKey = (left: string, right: string): boolean => {
-    const cacheKey = `${left}\u0000${right}`;
-    if (!joins.has(cacheKey)) {
-      const joined = left + right;
-      joins.set(cacheKey, detector.hasSensitive(joined) && detector.detect(joined).matches.some(
-        match => match.start === 0 && match.end > left.length,
-      ));
-    }
-    return joins.get(cacheKey) ?? false;
-  };
 
-  const isProse = (left: string, right: string, labeledTail = false): boolean => {
-    const [, marker, word] = HYPHENATED_WORD_PATTERN.exec(left) ?? [];
-    return Boolean(marker) && joinsIntoKey(marker, SHORT_WORD_PROBE) && readsAsProse(word, right, labeledTail);
-  };
-
-  const tokens = Array.from(value.matchAll(TOKEN_PATTERN)).filter(token => /[A-Za-z0-9]/.test(token[0]));
-  const values = tokens.map(token => valueBoundary(value, token));
-  const tokenAt = new Map(values.map(token => [token.tokenStart, token]));
-  const roles = new Map<number, Piece['role']>();
-  const notes: Span[] = [];
-  for (const label of value.matchAll(LABEL_PATTERN)) {
-    const token = labelValue(value, (label.index ?? 0) + label[0].length, tokenAt, notes);
-    const role = /prefix|前缀/i.test(label[0]) ? 'prefix' : 'suffix';
-    if (token && !roles.has(token.tokenStart)) roles.set(token.tokenStart, role);
-  }
-
-  // Cards, IDs and SSNs keep their own whole-value masks below.
+  // Cards, IDs, SSNs, and already-redacted tool remnants keep their own labels.
   const excluded = new Uint8Array(value.length);
   for (const { start, end } of [
-    ...notes,
     ...collectSpans(value, CREDIT_CARD_CANDIDATE_PATTERN, isLikelyCreditCardNumber),
     ...collectSpans(value, CHINA_RESIDENT_ID_PATTERN, isLikelyChinaResidentId),
     ...collectSpans(value, SSN_PATTERN),
     ...collectSpans(value, REDACTED_REMNANT_PATTERN),
   ]) excluded.fill(1, start, end);
-  let line = 0;
-  let scanned = 0;
-  const pieces: Piece[] = values
-    .filter(token => !LABEL_WORD_PATTERN.test(token.text))
-    .filter(piece => !excluded.subarray(piece.start, piece.end).includes(1))
-    .map(piece => {
-      for (; scanned < piece.start; scanned++) if (value[scanned] === '\n') line++;
-      return { ...piece, line, role: roles.get(piece.tokenStart), sensitive: isSensitive(piece.text) };
-    });
-  const candidates = pieces.filter(piece => !piece.sensitive);
 
-  const hidden = new Set<Piece>();
-  const hideAll = (group: Piece[] = []): void => {
-    for (const piece of group) hidden.add(piece);
-  };
-  // A: a token that is a substring of a key detected in the same message.
-  // Index distinct texts by their first 8 characters to keep this linear.
-  const byOpening = new Map<string, string[]>();
-  const candidateGroups = groupByText(candidates);
-  for (const text of candidateGroups.keys()) {
-    if (text.length < MIN_SUBSTRING_LENGTH) continue;
-    const opening = text.slice(0, MIN_SUBSTRING_LENGTH);
-    const texts = byOpening.get(opening);
-    if (texts) texts.push(text);
-    else byOpening.set(opening, [text]);
-  }
-  for (const { original } of matches) {
-    for (let index = 0; index + MIN_SUBSTRING_LENGTH <= original.length; index++) {
-      for (const text of byOpening.get(original.slice(index, index + MIN_SUBSTRING_LENGTH)) ?? []) {
-        if (text !== original && original.startsWith(text, index)) hideAll(candidateGroups.get(text));
-      }
-    }
-  }
-  // B: key heads with key bodies, anywhere and in either textual order. Both
-  // sides are key-shaped, so past the budget hiding all of them hides no prose.
-  const heads = new Set(Array.from(candidateGroups.values())
-    .filter(([piece]) => KEY_HEAD_PROBES.some(probe => joinsIntoKey(piece.text, probe)))
-    .flat());
-  const bodies = candidates.filter(piece => isKeyBody(piece.text));
-  const headGroups = groupByText([...heads]);
-  const bodyGroups = groupByText(bodies);
-  if (headGroups.size * bodyGroups.size > MAX_PAIR_CHECKS) {
-    hideAll([...heads]);
-    hideAll(bodies);
-  } else {
-    // Labeled pairs are joined below. Here a label is evidence only when it
-    // marks this body as a suffix whose prefix carries no label of its own.
-    const hasPrefixLabel = pieces.some(piece => piece.role === 'prefix');
-    for (const [headText, headPieces] of headGroups) {
-      for (const [bodyText, bodyPieces] of bodyGroups) {
-        const labeledTail = !hasPrefixLabel && bodyPieces.some(piece => piece.role === 'suffix');
-        if (isProse(headText, bodyText, labeledTail) || !joinsIntoKey(headText, bodyText)) continue;
-        hideAll(headPieces);
-        hideAll(bodyPieces);
-      }
-    }
-  }
-  // A labeled key head is a key segment even when its other half is withheld.
-  const labeledHeads = candidates.filter(piece => piece.role === 'prefix' && heads.has(piece));
-  hideAll(labeledHeads);
-  // Explicit pairs are evidence in their own right. A cut may fall inside
-  // the marker or leave a prefix that already matches on its own. Test the
-  // actual concatenation before mapping the match back to both original spans.
-  const maskPair = (prefix: Piece, suffix: Piece): boolean => {
-    // A dot may also be a separator inside a detector shape (e.g. SendGrid).
-    const left = prefix.trailingDot ? [prefix.text, prefix.text + '.'] : [prefix.text];
-    const right = suffix.trailingDot ? [suffix.text, suffix.text + '.'] : [suffix.text];
-    if (!left.some(a => right.some(b => joinsIntoKey(a, b)))) return false;
-    hidden.add(prefix).add(suffix);
-    return true;
-  };
-  const suffixes = pieces.filter(piece => piece.role === 'suffix');
-  let extraChecks = MAX_PAIR_CHECKS;
-  for (const [index, prefix] of pieces.entries()) {
-    const next = pieces[index + 1];
-    if (next && /^[\s`'"*]*[+＋][\s`'"*]*$/u.test(value.slice(prefix.end, next.start))
-      && (prefix.role === 'prefix' || !isProse(prefix.text, next.text))) {
-      maskPair(prefix, next);
-    }
-    if (prefix.role !== 'prefix' || !suffixes.length) continue;
-    // Always try the closest label for each row. Bound the extra search
-    // for a joinable suffix when intervening labels belong to other fields.
-    let after = firstStartAfter(suffixes, prefix.start);
-    let before = after - 1;
-    let first = true;
-    while (before >= 0 || after < suffixes.length) {
-      if (!first && extraChecks <= 0) break;
-      if (!first) extraChecks--;
-      first = false;
-      const useAfter = before < 0
-        || (after < suffixes.length && closerTo(prefix, suffixes[after], suffixes[before]) <= 0);
-      if (maskPair(prefix, useAfter ? suffixes[after++] : suffixes[before--])) break;
-    }
-  }
-  // B: an unlabeled piece and its nearest joinable piece among the next 8 on
-  // its line (Chinese prose has no tokens, so 8 tokens can reach far down).
-  // A labeled or already paired value is a whole piece; the prose after it is not.
-  for (const [index, left] of pieces.entries()) {
-    if (left.role || left.sensitive || hidden.has(left)) continue;
-    for (let next = index + 1; next < pieces.length && next <= index + FRAGMENT_WINDOW; next++) {
-      const right = pieces[next];
-      if (right.line !== left.line) break;
-      if (right.sensitive || right.role === 'prefix' || isProse(left.text, right.text)) continue;
-      if (!joinsIntoKey(left.text, right.text)) continue;
-      hidden.add(left).add(right);
-      break;
-    }
-  }
+  const explicitSpans = findExplicitPrefixSuffixSpans(value, detector, excluded);
+  // Ignore detector matches that only swallowed trailing Markdown/punctuation
+  // onto an explicit fragment span (e.g. "sk-proj-T**", "sk-proj-Te.") so they
+  // are not re-indexed as ephemeral full secrets.
+  const realMatches = matches.filter(({ start, end }) => (
+    !explicitSpans.some((frag) => frag.start === start && frag.end <= end && /^[._*]*$/.test(value.slice(frag.end, end)))
+  ));
+  const ephemeralSecrets = realMatches.length > 0
+    ? extractSecretValuesFromText(value).filter((candidate) => (
+      !explicitSpans.some((frag) => {
+        const fragText = value.slice(frag.start, frag.end);
+        return candidate.startsWith(fragText) && /^[._*]*$/.test(candidate.slice(fragText.length));
+      })
+    ))
+    : undefined;
+  const taintSpans = findTaintedSecretSpans(value, { sessionId: options?.sessionId, ephemeralSecrets });
+  const fragmentSpans = [...taintSpans, ...explicitSpans]
+    .filter(({ start, end }) => !excluded.subarray(start, end).includes(1));
 
-  // Apply all spans against the original input. Replacing a token first could
-  // break a contextual match (e.g. a password assignment) and expose its rest.
-  // Prefer the complete fragment mask over a partial mask at the same span.
-  // A detector may consume closing Markdown as key material. Keep the
-  // fragment span when the only extra characters are trailing decoration.
-  const hiddenEnds = new Map(Array.from(hidden, piece => [piece.start, piece.end]));
+  // Explicit Prefix/Suffix fragments always show [key fragment hidden];
+  // whole-key matches keep their detector mask (e.g. sk-p...9X7Q) unless the
+  // detector only swallowed trailing punctuation beyond a fragment span.
+  const filteredMatches = matches.filter(({ start, end }) => (
+    !explicitSpans.some((frag) => frag.start === start && frag.end <= end && /^[._*]*$/.test(value.slice(frag.end, end)))
+    && !taintSpans.some((frag) => frag.start === start && (frag.partial ? frag.end <= end : frag.end < end) && /^[._*]*$/.test(value.slice(frag.end, end)))
+  ));
+  const filteredFragments = fragmentSpans.filter(({ start, end }) => (
+    !filteredMatches.some((hit) => hit.start <= start && hit.end >= end)
+  ));
+
   const spans = [
-    ...Array.from(hidden, ({ start, end }) => ({ start, end, masked: FRAGMENT_MASK })),
-    ...matches.filter(({ start, end }) => {
-      const fragmentEnd = hiddenEnds.get(start);
-      return fragmentEnd === undefined || !/^[._*]*$/.test(value.slice(fragmentEnd, end));
-    }),
+    ...filteredFragments.map(({ start, end }) => ({ start, end, masked: FRAGMENT_MASK })),
+    ...filteredMatches,
   ];
   if (!spans.length) return value;
+
   spans.sort((a, b) => a.start - b.start || b.end - a.end);
   let cursor = 0;
   let result = '';
@@ -702,8 +565,11 @@ function maskOutboundSecrets(value: string): string {
   return result + value.slice(cursor);
 }
 
-export function guardOutboundText(value: string): OutboundTextGuardResult {
-  let text = maskOutboundSecrets(value);
+export function guardOutboundText(
+  value: string,
+  options?: OutboundTextGuardOptions,
+): OutboundTextGuardResult {
+  let text = maskOutboundSecrets(value, options);
   // 证件号先于卡号：18 位身份证也是 13–19 位数字串，先判证件避免被 Luhn 碰撞成卡号标签。
   text = text.replace(CHINA_RESIDENT_ID_PATTERN, (match) =>
     isLikelyChinaResidentId(match) ? '[id number hidden]' : match,

@@ -10,7 +10,9 @@
 // ============================================================================
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { guardOutboundText } from '../security/sensitiveDataGuard';
+import { CUA_TEXT_INPUT_TOOLS } from '../../shared/constants/cuaSensitiveStep';
+import { parseCuaToolName } from '../permissions/cuaAppTarget';
+import { guardOutboundText, type OutboundTextGuardOptions } from '../security/sensitiveDataGuard';
 
 const MAIL_SEND_TOOL_NAME = 'mail_send';
 const MASKED_PARAM_KEYS = ['subject', 'content'] as const;
@@ -38,6 +40,7 @@ export interface OutboundMaskResult {
 export function maskMailSendOutboundParams(
   toolName: string,
   params: Record<string, unknown>,
+  options?: OutboundTextGuardOptions,
 ): OutboundMaskResult {
   if (toolName !== MAIL_SEND_TOOL_NAME) return { params, redacted: false };
   let redacted = false;
@@ -45,7 +48,7 @@ export function maskMailSendOutboundParams(
   for (const key of MASKED_PARAM_KEYS) {
     const value = params[key];
     if (typeof value !== 'string' || value.length === 0) continue;
-    const guarded = guardOutboundText(value);
+    const guarded = guardOutboundText(value, options);
     if (guarded.redacted) {
       next[key] = guarded.text;
       redacted = true;
@@ -56,6 +59,11 @@ export function maskMailSendOutboundParams(
 
 /** The source message and draft retain the body. Execution diagnostics only need its metadata. */
 export function omitMailBodyFromDiagnostics(toolName: string, params: Record<string, unknown>): Record<string, unknown> {
+  // CUA input can be refused after the initial diagnostic and policy trace.
+  if (CUA_TEXT_INPUT_TOOLS.has(parseCuaToolName(toolName) ?? '')) {
+    const { text: _text, value: _value, ...metadata } = params;
+    return metadata;
+  }
   if (toolName !== MAIL_SEND_TOOL_NAME || !Object.hasOwn(params, 'content')) return params;
   const { content: _body, ...metadata } = params;
   return metadata;

@@ -20,6 +20,11 @@ import { warnSessionStorageTrace } from '../auth/sessionStorageTrace';
 const keytar = loadKeytar();
 
 import { createLogger } from '../infra/logger';
+import {
+  registerGlobalSecretTaint,
+  removeGlobalSecretTaint,
+  replaceGlobalSecretTaints,
+} from '../../security/secretTaintRegistry';
 
 const logger = createLogger('SecureStorage');
 
@@ -315,6 +320,63 @@ class LocalEncryptedStore<T extends object> {
   }
 }
 
+const SECURE_STORAGE_SECRET_KEY_SET = new Set([
+  'supabase.access_token',
+  'supabase.refresh_token',
+  'auth.quick_token',
+  'auth.saved_password',
+]);
+const SECURE_STORAGE_JSON_SECRET_FIELD = /(token|secret|password|passwd|api[_-]?key|access[_-]?key|refresh[_-]?token|credential|cookie|private[_-]?key|client_secret)/i;
+
+function collectJsonSecretStrings(value: unknown, out: string[], key?: string, depth = 0): void {
+  if (depth > 6 || value === null || value === undefined) return;
+  if (typeof value === 'string') {
+    if (key && SECURE_STORAGE_JSON_SECRET_FIELD.test(key) && value.trim().length >= 8) {
+      out.push(value);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectJsonSecretStrings(item, out, key, depth + 1);
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>)) {
+      collectJsonSecretStrings(childValue, out, childKey, depth + 1);
+    }
+  }
+}
+
+function syncSecureStorageKeyToTaint(key: string, value: string | undefined): void {
+  const sourceKey = `secure-storage:${key}`;
+  if (!value) {
+    removeGlobalSecretTaint(sourceKey);
+    return;
+  }
+  if (key.startsWith('apikey.') && !key.endsWith('_public')) {
+    registerGlobalSecretTaint(sourceKey, value);
+    return;
+  }
+  if (SECURE_STORAGE_SECRET_KEY_SET.has(key)) {
+    registerGlobalSecretTaint(sourceKey, value);
+    return;
+  }
+  if (
+    key === 'supabase.session'
+    || key.startsWith('mcp-oauth:')
+    || key.startsWith('connector-oauth:')
+    || key.startsWith('integration.')
+  ) {
+    const secrets: string[] = [];
+    try {
+      collectJsonSecretStrings(JSON.parse(value), secrets);
+    } catch {
+      if (value.trim().length >= 8) secrets.push(value);
+    }
+    replaceGlobalSecretTaints(sourceKey, secrets);
+  }
+}
+
 class SecureStorageService {
   private store: LocalEncryptedStore<SecureStorageData>;
   private encryptionKey: string;
@@ -329,6 +391,9 @@ class SecureStorageService {
       // legacyKey：用旧的 hostname 派生方案，把历史加密文件平滑迁移到新 key
       legacyEncryptionKey: deriveLegacyEncryptionKey(),
     });
+    for (const key of this.store.keys()) {
+      syncSecureStorageKeyToTaint(key, this.store.get(key as keyof SecureStorageData));
+    }
   }
 
   // Get value
@@ -339,11 +404,13 @@ class SecureStorageService {
   // Set value
   set(key: keyof SecureStorageData, value: string): void {
     this.store.set(key, value);
+    syncSecureStorageKeyToTaint(String(key), value);
   }
 
   // Delete value
   delete(key: keyof SecureStorageData): void {
     this.store.delete(key);
+    syncSecureStorageKeyToTaint(String(key), undefined);
   }
 
   // Check if key exists
@@ -354,12 +421,17 @@ class SecureStorageService {
   // Clear all auth data (for logout)
   // Note: Does NOT clear saved credentials (remember password)
   clearAuthData(): void {
-    this.store.delete('supabase.access_token');
-    this.store.delete('supabase.refresh_token');
-    this.store.delete('supabase.session');
-    this.store.delete('auth.quick_token');
-    this.store.delete('auth.user');
-    this.store.delete('auth.dataDirHash');
+    for (const key of [
+      'supabase.access_token',
+      'supabase.refresh_token',
+      'supabase.session',
+      'auth.quick_token',
+      'auth.user',
+      'auth.dataDirHash',
+    ] as const) {
+      this.store.delete(key);
+      syncSecureStorageKeyToTaint(key, undefined);
+    }
   }
 
   /**
@@ -428,6 +500,7 @@ class SecureStorageService {
     this.store.delete('auth.saved_email');
     this.store.delete('auth.saved_password');
     this.store.delete('auth.remember_enabled');
+    syncSecureStorageKeyToTaint('auth.saved_password', undefined);
     logger.info(' Cleared saved login credentials');
   }
 
@@ -454,6 +527,7 @@ class SecureStorageService {
     // Persist to the per-data-dir encrypted store (single source of truth on restart).
     const key = `apikey.${provider}` as keyof SecureStorageData;
     this.store.set(key, apiKey);
+    syncSecureStorageKeyToTaint(String(key), apiKey);
   }
 
   /**
@@ -484,6 +558,7 @@ class SecureStorageService {
 
     const key = `apikey.${provider}` as keyof SecureStorageData;
     this.store.delete(key);
+    syncSecureStorageKeyToTaint(String(key), undefined);
   }
 
   /**

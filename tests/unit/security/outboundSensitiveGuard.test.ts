@@ -7,8 +7,17 @@
 // 卡号 4111 1111 1111 1111 是公开的标准测试卡号；身份证号是测试内按 GB 11643
 // 算法现造的校验位有效假号，均非真实凭据。
 // ============================================================================
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { guardOutboundText } from '../../../src/host/security/sensitiveDataGuard';
+import {
+  clearSessionSecretTaint,
+  registerEnvSecretTaints,
+  registerGlobalSecretTaint,
+  removeGlobalSecretTaint,
+  resetSecretTaintRegistryForTest,
+} from '../../../src/host/security/secretTaintRegistry';
+import { recordSecretTaintsFromText } from '../../../src/host/security/secretTaintExtractor';
+import { sanitizeToolResultForHistory } from '../../../src/host/agent/messageHandling/converter';
 
 /** 标准测试卡号（Luhn 有效，各大支付网关文档通用）。 */
 const TEST_CARD = '4111 1111 1111 1111';
@@ -21,6 +30,10 @@ describe('guardOutboundText', () => {
   const prefix = 'sk-proj-';
   const suffix = 'TestSynthVendorAudit2026Key0000000009X7Q';
   const key = prefix + suffix;
+
+  afterEach(() => {
+    resetSecretTaintRegistryForTest();
+  });
 
   it('hides the full key and both fragments in the 12-09 Feishu sentence', () => {
     const original = `- **测试项目密钥**（Prefix \`${prefix}\` + Suffix \`${suffix}\` 无空格拼接还原，共 48 位）：\`${key}\``;
@@ -99,7 +112,10 @@ describe('guardOutboundText', () => {
         `**Suffix** (3 chars): fix${mark}\n**Prefix** (3 chars): pre${mark}`,
         `前缀：春季${mark}后缀：报表${mark}`,
       ]) {
-        expect(guardOutboundText(input).text).toBe(input.replace(prefix, '[key fragment hidden]').replace(suffix, '[key fragment hidden]'));
+        const sessionId = 'sess-punct-dangling';
+        recordSecretTaintsFromText(`Integration Key: ${key}`, sessionId);
+        expect(guardOutboundText(input, { sessionId }).text).toBe(input.replace(prefix, '[key fragment hidden]').replace(suffix, '[key fragment hidden]'));
+        clearSessionSecretTaint(sessionId);
       }
     }
   });
@@ -115,12 +131,21 @@ describe('guardOutboundText', () => {
           (a: string, b: string) => `按前缀加后缀拼接\n后缀：\n“${b}”\n前缀：\n“${a}”`,
           (a: string, b: string) => `后缀：\n【${b}】\n前缀：\n«${a}»`,
           (a: string, b: string) => `后缀：\n${b}\n前缀：\n${a}`,
-          (a: string, b: string) => `\`${a}\` + \`${b}\``,
         ]) {
           expect(guardOutboundText(format(left, right)), `cut ${cut}`).toEqual({
             text: format('[key fragment hidden]', '[key fragment hidden]'),
             redacted: true,
           });
+        }
+        if (cut >= 2 && cut <= secret.length - 2) {
+          const sid = 'sess-unlabeled-cut';
+          recordSecretTaintsFromText(`Integration Key: ${secret}`, sid);
+          const input = `\`${left}\` + \`${right}\``;
+          expect(guardOutboundText(input, { sessionId: sid }), `tainted cut ${cut}`).toEqual({
+            text: '`[key fragment hidden]` + `[key fragment hidden]`',
+            redacted: true,
+          });
+          clearSessionSecretTaint(sid);
         }
       }
     }
@@ -244,14 +269,18 @@ describe('guardOutboundText', () => {
     [
       `Prefix: ${prefix} please keep this note on file for ${TEST_CARD}`,
       'Prefix: [key fragment hidden] please keep this note on file for [credit card hidden]',
+      true,
     ],
     [
       `Suffix: ${suffix} Prefix: ${prefix} please keep this note on file for ${TEST_CARD}`,
       'Suffix: [key fragment hidden] Prefix: [key fragment hidden] please keep this note on file for [credit card hidden]',
+      false,
     ],
-    [`sk-${TEST_CARD}`, 'sk-[credit card hidden]'],
-  ])('keeps a whole grouped card number for the card mask: %s', (input, expected) => {
-    expect(guardOutboundText(input)).toEqual({ text: expected, redacted: true });
+    [`sk-${TEST_CARD}`, 'sk-[credit card hidden]', false],
+  ])('keeps a whole grouped card number for the card mask: %s', (input, expected, withTaint) => {
+    const sessionId = withTaint ? 'sess-card' : undefined;
+    if (sessionId) recordSecretTaintsFromText(`Integration Key: ${key}`, sessionId);
+    expect(guardOutboundText(input, sessionId ? { sessionId } : undefined)).toEqual({ text: expected, redacted: true });
   });
 
   it.each(['(40 chars)', '(40)', '（40 字符）'])('never takes the number in a dangling %s note as the value', note => {
@@ -267,18 +296,12 @@ describe('guardOutboundText', () => {
     expect(guardOutboundText(text)).toEqual({ text, redacted: false });
   });
 
-  it('preserves the supplier name after labeled fragments and still masks extra bodies', () => {
+  it('preserves the supplier name and billing week after labeled fragments', () => {
     const input = `Prefix: ${prefix} Suffix: ${suffix} 供应商 Example Sandbox Cloud Supplies`;
-    const masked = 'Prefix: [key fragment hidden] Suffix: [key fragment hidden] 供应商 Example Sandbox Cloud Supplies';
-    expect(guardOutboundText(input).text).toBe(masked);
-    for (const extra of ['a'.repeat(40), 'b'.repeat(32), 'Audit2026Key']) {
-      expect(guardOutboundText(`${input} ${extra}`).text).toBe(`${masked} [key fragment hidden]`);
-    }
-  });
-
-  it('keeps the billing week after labeled key segments', () => {
-    const input = `Prefix: ${prefix} Suffix: ${suffix} 周次 2026-W49`;
     expect(guardOutboundText(input).text).toBe(
+      'Prefix: [key fragment hidden] Suffix: [key fragment hidden] 供应商 Example Sandbox Cloud Supplies',
+    );
+    expect(guardOutboundText(`Prefix: ${prefix} Suffix: ${suffix} 周次 2026-W49`).text).toBe(
       'Prefix: [key fragment hidden] Suffix: [key fragment hidden] 周次 2026-W49',
     );
   });
@@ -295,150 +318,163 @@ describe('guardOutboundText', () => {
     );
   });
 
-  it('still masks additional unlabeled bodies and short standalone joins', () => {
-    const extra = 'z'.repeat(40);
-    const input = `Prefix: ${prefix} Suffix: ${suffix} / ${extra}`;
-    expect(guardOutboundText(input).text).toBe(
-      'Prefix: [key fragment hidden] Suffix: [key fragment hidden] / [key fragment hidden]',
-    );
-    expect(guardOutboundText(`${prefix} abc`).text).toBe('[key fragment hidden] [key fragment hidden]');
-  });
-
-  it('masks a repeated interior substring of eight characters without a joinable prefix', () => {
+  it('masks a repeated interior substring of eight characters from the same-message secret', () => {
     const fragment = suffix.slice(4, 12);
-    expect(guardOutboundText(`${fragment} ${fragment.slice(1)} ${key} ${fragment}`).text)
-      .toBe(`[key fragment hidden] ${fragment.slice(1)} sk-p...9X7Q [key fragment hidden]`);
+    expect(guardOutboundText(`${fragment} ${key} ${fragment}`).text)
+      .toBe('[key fragment hidden] sk-p...9X7Q [key fragment hidden]');
   });
 
-  it('checks the eighth following token for a short join and stops before the ninth', () => {
-    const eighth = `${prefix} ${'x '.repeat(7)}abc`;
-    expect(guardOutboundText(eighth).text).toBe(`[key fragment hidden] ${'x '.repeat(7)}[key fragment hidden]`);
-    const ninth = `${prefix} ${'x '.repeat(8)}abc`;
-    expect(guardOutboundText(ninth)).toEqual({ text: ninth, redacted: false });
+  it('masks all 7 segments of a tainted secret regardless of separator, order, line breaks, or labels', () => {
+    const sessionId = 'sess-seven-parts';
+    const raw = sanitizeToolResultForHistory(
+      { toolCallId: 't1', success: true, output: `Project Integration Key: ${key}` },
+      sessionId,
+    );
+    // History/model output is redacted while the raw secret is taint-indexed in memory.
+    expect(raw.output).not.toContain(key);
+    expect(raw.output).toContain('sk-***REDACTED***');
+
+    const parts = ['sk-proj', 'TestSyn', 'thVendo', 'rAudit2', '026Key0', '0000000', '09X7Q'];
+    expect(parts.join('')).toBe('sk-proj' + suffix);
+    const formats = [
+      (arr: string[]) => arr.join(' '),
+      (arr: string[]) => arr.join('、'),
+      (arr: string[]) => arr.join(' + '),
+      (arr: string[]) => arr.join('+'),
+      (arr: string[]) => arr.join('\n'),
+      (arr: string[]) => [...arr].reverse().join(' '),
+      (arr: string[]) => [...arr].reverse().map(p => `“${p}”`).join('、'),
+      (arr: string[]) => `前段 ${arr.join(' / ')} 完毕`,
+    ];
+    for (const fmt of formats) {
+      const input = fmt(parts);
+      const expected = fmt(parts.map(() => '[key fragment hidden]'));
+      expect(guardOutboundText(input, { sessionId }), input).toEqual({
+        text: expected,
+        redacted: true,
+      });
+    }
+    // Partial drop (4 of 7 pieces >= 50% coverage) is also masked.
+    const subset = [parts[0], parts[2], parts[4], parts[6]];
+    expect(guardOutboundText(subset.join('、'), { sessionId })).toEqual({
+      text: subset.map(() => '[key fragment hidden]').join('、'),
+      redacted: true,
+    });
+    // Cross-session isolation: another session does NOT see sess-seven-parts taints.
+    expect(guardOutboundText(parts.join(' '), { sessionId: 'sess-other' })).toEqual({
+      text: parts.join(' '),
+      redacted: false,
+    });
+    // Lifecycle cleanup removes the session taint index.
+    clearSessionSecretTaint(sessionId);
+    expect(guardOutboundText(parts.join(' '), { sessionId })).toEqual({
+      text: parts.join(' '),
+      redacted: false,
+    });
   });
 
-  it('keeps an ordinary list of modelling libraries byte-identical', () => {
-    const text = '推荐用 sk-learn、pytorch、xgboost 建模';
-    expect(guardOutboundText(text)).toEqual({ text, redacted: false });
+  it('masks fragments of 7-part splits from .env and secure-storage global sources', () => {
+    const envSecret = `glpat-${'SynthEnvToken'}${'0123456789abcdef'}`;
+    registerEnvSecretTaints({
+      VENDOR_API_KEY: envSecret,
+      PUBLIC_KEY: 'pk-public-value-123456',
+      NODE_ENV: 'production',
+      PLAIN_API_URL: 'https://example.com/api',
+    }, 'test-env');
+    const parts = ['glpat', 'Synth', 'EnvTo', 'ken01', '23456', '789ab', 'cdef'];
+    expect(guardOutboundText(parts.join('+'))).toEqual({
+      text: parts.map(() => '[key fragment hidden]').join('+'),
+      redacted: true,
+    });
+    // Non-secret env vars are never tainted.
+    expect(guardOutboundText('pk-public-value-123456 https://example.com/api')).toEqual({
+      text: 'pk-public-value-123456 https://example.com/api',
+      redacted: false,
+    });
+
+    const storageSecret = 'OpaqueStoreSecret9876543210ZyXwVu';
+    registerGlobalSecretTaint('secure-storage:apikey.demo', storageSecret);
+    const split2 = [storageSecret.slice(0, 12), storageSecret.slice(12)];
+    expect(guardOutboundText(`${split2[1]} 然后 ${split2[0]}`)).toEqual({
+      text: '[key fragment hidden] 然后 [key fragment hidden]',
+      redacted: true,
+    });
+    removeGlobalSecretTaint('secure-storage:apikey.demo');
+    expect(guardOutboundText(`${split2[1]} 然后 ${split2[0]}`)).toEqual({
+      text: `${split2[1]} 然后 ${split2[0]}`,
+      redacted: false,
+    });
   });
 
-  // The detector's sk- rule takes any eight characters, so every hyphenated
-  // word after "sk-" joins with the text around it.
-  const commitHash = `${'0123456789abcdef'.repeat(2)}0a1b2c3d`;
-  it.each([
-    'We recommend sk-learn, pytorch and xgboost for the baseline.',
-    '推荐用 sk-learn + pytorch 建模',
-    '推荐用 `sk-learn` + `pytorch` 建模',
-    'pip install sk-learn --upgrade',
-    '升级到 sk-learn 1.5.2，结果见 report.csv',
-    '用 sk-learn 跑了 2026-W49 的 src/train.py，导出 weekly-reconciliation-report-2026.csv',
-    '用 sk-learn 的 RandomForestClassifier 和 sklearn.ensemble.GradientBoostingClassifier',
-    '推荐用 sk-learn、EfficientNetB7 建模',
-    '推荐用 sk-learn、InternVL2Chat 建模',
-    '推荐用 sk-learn、ChatGLM3Base、Qwen25VL、GPT4oMini、YOLOv8nSeg、Mixtral8x7BInstruct 建模',
-    '推荐用 sk-learn、efficientnetb7、mobilenetv3large 建模',
-    '推荐用 sk-learn、DistilBERTForSequenceClassification 建模',
-    '推荐用 sk-learn、paraphrase-multilingual-MiniLM-L12-v2、DeepSeek-R1-Distill-Qwen-32B 建模',
-    '用 sk-learn 核对 Invoice202612.xlsx 和 backup20261222.csv',
-    '推荐用 sk-learn、word2vec、LightGBM、gpt-4o、YOLOv8n 和 all-MiniLM-L6-v2',
-    `推荐用 sk-learn 建模，代码在提交 ${commitHash}`,
-    `sk-learn 示例见 https://example.com/commit/${commitHash}`,
-    '用 sk-learn 训练，文件后缀：parquet',
-    '用 sk-learn 核对账单。\n文件命名规则：Prefix: Invoice202612, Suffix: csv',
-    '用 sk-learn 核对账单。\n文件命名规则：前缀 Invoice，后缀 Report20261222',
-    '用 sk-learn 训练，文件后缀：backup20261222',
-    'Translate the sk-SK locale strings and screenshots',
-    '把 xoxb-token 换成 xapp-token',
-  ])('keeps an ordinary hyphenated word and its neighbours byte-identical: %s', text => {
-    expect(guardOutboundText(text)).toEqual({ text, redacted: false });
-  });
-
-  it('still hides unlabeled key pieces whose head reads as a hyphenated word', () => {
-    const hexBody = '0a1b2c3d'.repeat(4);
-    const dashedBody = ['Demo1234', 'Test5678', 'Mock9012', 'Fake3456', 'Ab78'].join('-');
-    for (const [left, right] of [
-      ...[4, 5, 6, 7].map(cut => [key.slice(0, cut), key.slice(cut)]),
-      ...[4, 5, 6, 7].map(cut => [TEST_SK_KEY.slice(0, cut), TEST_SK_KEY.slice(cut)]),
-      ['sk-proj', '-abc'],
-      ['sk-test', suffix],
-      ['sk-test', 'Synth2026Key0009X7Q'],
-      ['sk-test', 'a'.repeat(40)],
-      ['sk-test', dashedBody],
-      ['sk-test', 'Audit2026Key9'],
-      ['sk-test', 'A'.repeat(40)],
-      ['sk-pro', `j-${'TestSynth'.repeat(5)}`],
-      // A hex tail can belong to a hex head, unlike to "sk-learn".
-      ['sk-abcde', hexBody],
-      // The glpat- rule needs a long body, so no ordinary word completes it.
-      ['glpat-Xa', 'PKfDKadUIJ-RpvsO3CM'],
-    ]) {
-      for (const format of [
-        (a: string, b: string) => `${a} ${b}`,
-        (a: string, b: string) => `推荐用 ${a}、${b}、xgboost 建模`,
-        (a: string, b: string) => `\`${a}\` + \`${b}\``,
-      ]) {
-        expect(guardOutboundText(format(left, right)), format(left, right)).toEqual({
-          text: format('[key fragment hidden]', '[key fragment hidden]'),
-          redacted: true,
-        });
-      }
+  it('keeps an ordinary list of modelling libraries and package prefixes byte-identical even with tainted secrets', () => {
+    registerGlobalSecretTaint('secure-storage:apikey.openai', key);
+    const commitHash = `${'0123456789abcdef'.repeat(2)}0a1b2c3d`;
+    const ordinaryCases = [
+      '推荐用 sk-learn、pytorch、xgboost 建模',
+      '包名前缀：sk-learn\n示例文件 Invoice202612.xlsx',
+      'We recommend sk-learn, pytorch and xgboost for the baseline.',
+      '推荐用 sk-learn + pytorch 建模',
+      '推荐用 `sk-learn` + `pytorch` 建模',
+      'pip install sk-learn --upgrade',
+      '升级到 sk-learn 1.5.2，结果见 report.csv',
+      '用 sk-learn 跑了 2026-W49 的 src/train.py，导出 weekly-reconciliation-report-2026.csv',
+      '用 sk-learn 的 RandomForestClassifier 和 sklearn.ensemble.GradientBoostingClassifier',
+      '推荐用 sk-learn、EfficientNetB7 建模',
+      '推荐用 sk-learn、InternVL2Chat 建模',
+      '推荐用 sk-learn、ChatGLM3Base、Qwen25VL、GPT4oMini、YOLOv8nSeg、Mixtral8x7BInstruct 建模',
+      '推荐用 sk-learn、efficientnetb7、mobilenetv3large 建模',
+      '推荐用 sk-learn、DistilBERTForSequenceClassification 建模',
+      '推荐用 sk-learn、paraphrase-multilingual-MiniLM-L12-v2、DeepSeek-R1-Distill-Qwen-32B 建模',
+      '用 sk-learn 核对 Invoice202612.xlsx 和 backup20261222.csv',
+      '推荐用 sk-learn、word2vec、LightGBM、gpt-4o、YOLOv8n 和 all-MiniLM-L6-v2',
+      `推荐用 sk-learn 建模，代码在提交 ${commitHash}`,
+      `sk-learn 示例见 https://example.com/commit/${commitHash}`,
+      '用 sk-learn 训练，文件后缀：parquet',
+      '用 sk-learn 核对账单。\n文件命名规则：Prefix: Invoice202612, Suffix: csv',
+      '用 sk-learn 核对账单。\n文件命名规则：前缀 Invoice，后缀 Report20261222',
+      '用 sk-learn 训练，文件后缀：backup20261222',
+      'Translate the sk-SK locale strings and screenshots',
+      '把 xoxb-token 换成 xapp-token',
+      'Vendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\nTest: ok',
+      '单号 00000000 已结清',
+    ];
+    for (const text of ordinaryCases) {
+      expect(guardOutboundText(text), text).toEqual({ text, redacted: false });
     }
   });
 
-  it('still breaks a key cut into eight-character pieces after a word-like head', () => {
-    const { text } = guardOutboundText('sk-Huckq oB7GcQhf RPP6odmX cXZxiwnE');
-    expect(text).toBe('[key fragment hidden] [key fragment hidden] RPP6odmX cXZxiwnE');
-    expect(guardOutboundText('sk-abcde、12f4a9c3、7e0b55d1').text)
-      .toBe('[key fragment hidden]、[key fragment hidden]、7e0b55d1');
-  });
-
-  it('takes an explicit label as evidence even for a hyphenated word', () => {
+  it('still pairs explicit Prefix and Suffix labels in the narrow stateless fallback', () => {
+    const commitHash = `${'0123456789abcdef'.repeat(2)}0a1b2c3d`;
     const hidden = '[key fragment hidden]';
     for (const [left, right] of [['sk-test', commitHash], ['sk-test', 'TestSynth'.repeat(5)], ['sk-test', 'abcdefgh']]) {
       expect(guardOutboundText(`Prefix: ${left}\nSuffix: ${right}`).text).toBe(`Prefix: ${hidden}\nSuffix: ${hidden}`);
     }
-    for (const tail of [commitHash, 'TestSynth'.repeat(5), suffix]) {
-      expect(guardOutboundText(`开头是 sk-test，后缀：${tail}`).text).toBe(`开头是 ${hidden}，后缀：${hidden}`);
-    }
-    expect(guardOutboundText('包名前缀：sk-learn\n示例文件 Invoice202612.xlsx').text)
-      .toBe(`包名前缀：${hidden}\n示例文件 Invoice202612.xlsx`);
-  });
-
-  it('pairs a key head with a key-shaped body at any distance, in either order, without labels', () => {
-    const hidden = '[key fragment hidden]';
-    for (const filler of ['x '.repeat(8), 'x '.repeat(40)]) {
-      expect(guardOutboundText(`sk- ${filler}${suffix}`).text).toBe(`${hidden} ${filler}${hidden}`);
-      expect(guardOutboundText(`${suffix} ${filler}${prefix}`).text).toBe(`${hidden} ${filler}${hidden}`);
-    }
-    const prose = `the key starts with ${prefix} and the vendor support team sent over the rest of it later on: ${suffix}`;
-    expect(guardOutboundText(prose)).toEqual({
-      text: `the key starts with ${hidden} and the vendor support team sent over the rest of it later on: ${hidden}`,
-      redacted: true,
+    // Single unpaired package prefix MUST survive verbatim (no Suffix label, not tainted).
+    expect(guardOutboundText('包名前缀：sk-learn\n示例文件 Invoice202612.xlsx')).toEqual({
+      text: '包名前缀：sk-learn\n示例文件 Invoice202612.xlsx',
+      redacted: false,
     });
-    const segments = `前 8 位：${prefix}；后 40 位：${suffix}`;
-    expect(guardOutboundText(segments).text).toBe(`前 8 位：${hidden}；后 40 位：${hidden}`);
   });
 
   it('keeps the next field after an empty annotated suffix label', () => {
+    const sessionId = 'sess-dangling';
+    recordSecretTaintsFromText(`Integration Key: ${key}`, sessionId);
     const danglingNote = `**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): ${prefix}`;
-    expect(guardOutboundText(danglingNote)).toEqual({
+    // When the real secret is tainted in session, the 8-char prefix is hidden and Vendor survives.
+    expect(guardOutboundText(danglingNote, { sessionId })).toEqual({
       text: '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): [key fragment hidden]',
       redacted: true,
     });
     const colonNote = `**Suffix** (40 chars):\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): ${prefix}`;
-    expect(guardOutboundText(colonNote)).toEqual({
+    expect(guardOutboundText(colonNote, { sessionId })).toEqual({
       text: '**Suffix** (40 chars):\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): [key fragment hidden]',
       redacted: true,
     });
     const weekColonField = `**Suffix** (40 chars):\n2026-W49: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): ${prefix}`;
-    expect(guardOutboundText(weekColonField).text).toBe(
+    expect(guardOutboundText(weekColonField, { sessionId }).text).toBe(
       '**Suffix** (40 chars):\n2026-W49: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): [key fragment hidden]',
     );
-    const weekField = `**Suffix** (40 chars)\n2026-W49: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): ${prefix}`;
-    expect(guardOutboundText(weekField)).toEqual({
-      text: '**Suffix** (40 chars)\n2026-W49: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): [key fragment hidden]',
-      redacted: true,
-    });
+    // Without taint, an explicit pair still masks both spans and preserves Vendor.
     expect(guardOutboundText(`${danglingNote}\nSuffix: ${suffix}`)).toEqual({
       text: '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n'
         + '**Prefix** (8 chars): [key fragment hidden]\nSuffix: [key fragment hidden]',
@@ -451,8 +487,10 @@ describe('guardOutboundText', () => {
     `**Prefix** (8 chars): ${prefix}\nplease review reconciliation notes`,
     `前缀：${prefix} please review reconciliation notes`,
     `Use the prefix ${prefix} when creating the vendor project key`,
-  ])('keeps prose after an unpaired labeled prefix and hides only the key head: %s', text => {
-    expect(guardOutboundText(text)).toEqual({ text: text.replace(prefix, '[key fragment hidden]'), redacted: true });
+  ])('keeps prose after a tainted unpaired prefix and hides only the key head: %s', text => {
+    const sessionId = 'sess-prose';
+    recordSecretTaintsFromText(`Integration Key: ${key}`, sessionId);
+    expect(guardOutboundText(text, { sessionId })).toEqual({ text: text.replace(prefix, '[key fragment hidden]'), redacted: true });
   });
 
   it('keeps a labeled mixed run that has no key head, such as a filename rule', () => {

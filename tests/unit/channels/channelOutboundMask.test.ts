@@ -14,6 +14,8 @@ import type { ChannelAccountConfig, ChannelMessage } from '../../../src/shared/c
 import { maskChannelResponseCallback } from '../../../src/host/channels/channelOutboundMask';
 import { ChannelManager } from '../../../src/host/channels/channelManager';
 import { FeishuChannel } from '../../../src/host/channels/feishu/feishuChannel';
+import { recordSecretTaintsFromText } from '../../../src/host/security/secretTaintExtractor';
+import { resetSecretTaintRegistryForTest } from '../../../src/host/security/secretTaintRegistry';
 import type { IChannelPlugin } from '../../../src/host/channels/channelInterface';
 
 const TEST_CARD = '4111 1111 1111 1111';
@@ -77,6 +79,7 @@ describe('ChannelManager outbound sensitive guard', () => {
       await manager.disconnectAccount(id).catch(() => undefined);
       await manager.deleteAccount(id).catch(() => undefined);
     }
+    resetSecretTaintRegistryForTest();
     vi.restoreAllMocks();
   });
 
@@ -260,7 +263,7 @@ describe('ChannelManager outbound sensitive guard', () => {
     [
       'empty annotated suffix before a new field',
       '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): sk-proj-',
-      '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): [key fragment hidden]',
+      '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): sk-proj-',
     ],
     [
       'empty annotated suffix with the real suffix later',
@@ -270,7 +273,7 @@ describe('ChannelManager outbound sensitive guard', () => {
     [
       'empty annotated suffix with a colon before a new field',
       '**Suffix** (40 chars):\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): sk-proj-',
-      '**Suffix** (40 chars):\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): [key fragment hidden]',
+      '**Suffix** (40 chars):\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): sk-proj-',
     ],
     [
       'labeled values alone on the next lines',
@@ -283,9 +286,9 @@ describe('ChannelManager outbound sensitive guard', () => {
       'Prefix: Invoice202612, Suffix: pdf',
     ],
     [
-      'prose after an unpaired labeled prefix',
-      'Prefix: sk-proj- please review reconciliation notes',
-      'Prefix: [key fragment hidden] please review reconciliation notes',
+      'ordinary package prefix without a suffix',
+      '包名前缀：sk-learn\n推荐用 sk-learn、pytorch、xgboost 建模',
+      '包名前缀：sk-learn\n推荐用 sk-learn、pytorch、xgboost 建模',
     ],
     [
       'Read-redacted key with quoted segments',
@@ -302,6 +305,43 @@ describe('ChannelManager outbound sensitive guard', () => {
     expect(sendText).toHaveBeenCalledWith(expected);
     expect(editMessage).toHaveBeenCalledWith(message.id, expected);
     expect(message.content).toBe(original);
+  });
+
+  it('masks 7-part tainted secret splits on sendText, editMessage, and sendMessage with session isolation', async () => {
+    const secret = `sk-proj-${'TestSynth'}VendorAudit2026Key0000000009X7Q`;
+    const parts = ['sk-proj', 'TestSyn', 'thVendo', 'rAudit2', '026Key0', '0000000', '09X7Q'];
+    const sessionId = 'sess-chan-taint';
+    recordSecretTaintsFromText(`Integration Key: ${secret}`, sessionId);
+
+    const generic = new FakeGenericChannel('acc-taint');
+    const accountId = await connectWithFactory(() => generic);
+    const sendText = vi.fn(async (_content: string) => ({ success: true }));
+    const editMessage = vi.fn(async (_id: string, _content: string) => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage }, { sessionId });
+
+    for (const sep of [' ', '、', ' + ']) {
+      const original = parts.join(sep);
+      const expected = parts.map(() => '[key fragment hidden]').join(sep);
+      const msg = { ...fakeMessage(), content: original };
+      await callback.sendText(msg.content);
+      await callback.editMessage!(msg.id, msg.content);
+      expect(sendText).toHaveBeenLastCalledWith(expected);
+      expect(editMessage).toHaveBeenLastCalledWith(msg.id, expected);
+      expect(msg.content).toBe(original);
+    }
+
+    await manager.sendMessage(accountId, 'oc_chat', parts.join('+'), { sessionId });
+    expect(generic.sendMessage).toHaveBeenLastCalledWith({
+      chatId: 'oc_chat',
+      content: parts.map(() => '[key fragment hidden]').join('+'),
+    });
+
+    // Other session does not inherit session-scoped taint.
+    await manager.sendMessage(accountId, 'oc_chat', parts.join(' '), { sessionId: 'sess-other' });
+    expect(generic.sendMessage).toHaveBeenLastCalledWith({
+      chatId: 'oc_chat',
+      content: parts.join(' '),
+    });
   });
 
   it('getResponseCallback Feishu branch masks sendText and editMessage content', async () => {
