@@ -232,18 +232,81 @@ function isWindowModifier(text: string): boolean {
   return /^(?:Chromium|(?:Google )?Chrome|Safari|Firefox|(?:Microsoft )?Edge)?$/iu.test(modifier);
 }
 
+// Stands in for a recorded desktop name while a sentence is parsed.
+const SUBJECT = '\uE000';
 const POSTPOSED_SUBJECT_GAP = /^(?:\s*[（(]\s*["'“‘「『]?|\s+(?:in|of|belonging to)\s+(?:the\s+)?["'“‘「『]?|\s*(?:(?:titled|named|called)\s+|(?:名为|标题为)\s*)?['"“‘「『]\s*)$/iu;
 
-function namesDesktopSubject(clause: string, subject: string): boolean {
+// The name is attached to the window noun: enough even when other clauses mention other windows.
+function namesDesktopSubject(clause: string): boolean {
   const refs = [...clause.matchAll(WINDOW_REFERENCE)];
   if (refs.length !== 1) return false;
   const [{ 0: ref, index }] = refs;
   const before = clause.slice(0, index);
   const after = clause.slice(index + ref.length);
-  const left = before.lastIndexOf(subject);
-  const right = after.indexOf(subject);
-  return (left >= 0 && isWindowModifier(before.slice(left + subject.length)))
+  const left = before.lastIndexOf(SUBJECT);
+  const right = after.indexOf(SUBJECT);
+  return (left >= 0 && isWindowModifier(before.slice(left + SUBJECT.length)))
     || (right >= 0 && POSTPOSED_SUBJECT_GAP.test(after.slice(0, right)));
+}
+
+// "Chromium window" / 浏览器窗口 is one reference, and so is a plural or a bare 该页.
+const COMPOUND_QUALIFIER = /(?:\b(?:Chromium|(?:Google )?Chrome|Safari|Firefox|(?:Microsoft )?Edge)|浏览器)\s*的?\s*(?=浏览器|窗口|结果页|页面|标签页|(?:browser|window|page|tab)\b)/giu;
+// 窗口状态：… announces a topic; it is not a window. A colon inside a time or URL is not a label.
+const LABEL = /(?<=^|[,，—])[^,，—:：(（]*(?=[:：](?![\d/]))/gu;
+const NEO_WINDOW = /\bmanaged\b|托管|\bNeo\b[^,，]{0,12}(?:\bopen|\blaunched\b|打开|启动)/iu;
+
+// Structures that relate a name to something other than the claimed window.
+const TEMPORAL = /\b(?:after|before|while|whilst|when(?:ever)?|once|until|till|since|during|upon|having|as soon as)\b/iu;
+// 后/时/前 close a temporal phrase, but not inside words such as 后台, 实时, 时间 or 当前.
+const UP_TO_TEMPORAL_ZH = /^.*(?:(?<!最)后(?![台面方续端来])|(?<![临实及随暂此当平小定有])时(?![间钟刻区段])|(?<![当目])前(?![台面端方])(?!\s*[^的\s][^的]*的)|期间|过程中)/su;
+const FINISHED_ZH = new RegExp(String.raw`完了?\s*["「『“‘]?${SUBJECT}[^的]*$|${SUBJECT}[^的]*(?:完(?![整全美善])|了)[^的]*$`, 'u');
+const COORDINATOR = 'and|or|but|so|yet|then|plus|whereas|though|although|because';
+const CLAUSE_BREAK = String.raw`—|\s[-–]\s|(?<!合)并(?![排列行])|而|但|不过|可是|然后|接着|随后|所以|因此`;
+const ANY_JOIN = new RegExp(String.raw`${CLAUSE_BREAK}|&|\b(?:${COORDINATOR})\b`, 'iu');
+// After a finished English claim, a joined verb ("and displays X") still describes the window; a new subject does not.
+const NEW_SUBJECT_JOIN = new RegExp(String.raw`${CLAUSE_BREAK}|\b(?:${COORDINATOR})\s+(?:(?:the|an?|this|that|these|those|my|your|our|their|I|we|you|he|she|they)\b|["'“‘]?${SUBJECT})`, 'iu');
+const JOINED_NOUN_ZH = /(?:和|与|跟|及|还有|、)\s*(?:[这那该此]\S{0,2})?\s*$/u;
+const JOINED_NAME = new RegExp(String.raw`^\s*(?:and|or|&|和|与|跟|及|以及|还有|、)\s*(?:the\s+)?["'“‘「『]?${SUBJECT}`, 'iu');
+const GENERIC_KEEP_OBJECT = new RegExp(String.raw`\b(?:left|leave|leaving|kept|keep|keeping)\b[^${SUBJECT}]*$`, 'iu');
+const GENERIC_KEEP_OBJECT_ZH = new RegExp(String.raw`(?:把|将(?!会|要))[^${SUBJECT}]*$|(?:保留|留着|留下|保持)[了着]?[^${SUBJECT}的]*$`, 'u');
+const OPEN_BEFORE_NAME = new RegExp(String.raw`^[^${SUBJECT}]*\bopen\b`, 'iu');
+// "next to X", "other than X": X is the landmark, not the window.
+const LANDMARK = new RegExp(String.raw`\b(?:next to|beside|near|behind|alongside|in front of|on top of|other than|apart from|aside from|besides|except(?: for)?|unlike|instead of|rather than)\s+(?:the\s+)?["'“‘「『]?${SUBJECT}|(?:除了?|不是)\s*["「『“]?${SUBJECT}|${SUBJECT}["」』”]?\s*(?:应用(?:程序)?|app)?\s*(?:旁|附近|后面|背后|前面|以外|之外)`, 'giu');
+
+/**
+ * Ownership does not depend on which words link the name to the window noun. When a sentence has one
+ * window reference, a recorded name in the same comma-delimited segment identifies it, unless the name
+ * only belongs to a temporal adjunct, to another conjunct, or to a claim about keeping a generic window.
+ */
+function describesDesktopWindow(sentence: string): boolean {
+  if (NEO_WINDOW.test(sentence)) return false;
+  const text = sentence
+    .replace(/\b(window|page|tab|browser)s\b/gu, '$1')
+    .replace(/(?<=[个该前此在])页(?!面)/gu, '页面')
+    .replace(COMPOUND_QUALIFIER, '');
+  const unlabelled = text.replace(LABEL, (label) => (KEEP_CLAIM_RE.test(label) ? label : label.replace(WINDOW_REFERENCE, '')));
+  // 「窗口状态：X 仍然开着」 has no other window noun, so the label's own noun is the reference.
+  const body = unlabelled.search(WINDOW_REFERENCE) < 0 ? text : unlabelled;
+  const refs = [...body.matchAll(WINDOW_REFERENCE)];
+  if (refs.length !== 1) return false;
+  const [{ 0: ref, index }] = refs;
+
+  const lead = body.slice(0, index).split(/[,，]/).at(-1) ?? '';
+  const [first = '', next = ''] = body.slice(index + ref.length).split(/[,，]/);
+  const claimedBy = (end: string) => KEEP_CLAIM_RE.test(lead + ref + end);
+  // "The window, which …, is still open": the clause sits between the subject and its predicate.
+  const trail = !claimedBy(first) && /^\s*(?:which|that|where|whose)\b/iu.test(next) ? first + next : first;
+  if (GENERIC_KEEP_OBJECT_ZH.test(lead)) return false;
+  if (GENERIC_KEEP_OBJECT.test(lead) && OPEN_BEFORE_NAME.test(trail)) return false;
+
+  let before = lead.split(ANY_JOIN).at(-1) ?? '';
+  before = TEMPORAL.test(before) || JOINED_NOUN_ZH.test(before) || FINISHED_ZH.test(before)
+    ? '' : before.replace(UP_TO_TEMPORAL_ZH, '');
+  let after = JOINED_NAME.test(trail) ? '' : trail.split(TEMPORAL)[0];
+  const join = after.search(NEW_SUBJECT_JOIN);
+  if (join >= 0 && claimedBy(after.slice(0, join))) after = after.slice(0, join);
+  after = after.replace(UP_TO_TEMPORAL_ZH, '');
+  return `${before}\n${after}`.replace(LANDMARK, '').includes(SUBJECT);
 }
 
 function claimsNameOnlyDesktop(claims: string[], desktop: RecordedCall[], managed: RecordedCall[]): boolean {
@@ -253,16 +316,17 @@ function claimsNameOnlyDesktop(claims: string[], desktop: RecordedCall[], manage
   // inside titles. Only the matching copy is normalized, never the reply.
   const targets = [...new Set(desktopTargets)].sort((a, b) => b.length - a.length);
   if (!targets.length) return false;
-  const target = new RegExp(targets.join('|'), 'giu');
+  const mask = (sentence: string, flags: string) => sentence.replace(new RegExp(targets.join('|'), flags), SUBJECT);
   return claims.every((raw) => {
     const sentence = raw.replace(/(\*{1,3}|`{1,3}|_{1,3})(.+?)\1/gu, '$2');
     if (/(?:\bNeo['’]s|\bNeo-owned)\s+(?:browser|page|tab|window)|Neo\s*(?:的|托管的?)\s*(?:浏览器|页面|窗口|标签页)/i.test(sentence)
       || managedTargets.some((name) => new RegExp(name, 'iu').test(raw + '\n' + sentence))) return false;
     // A mention in another clause does not identify the subject of an open-window claim.
-    const subject = '\u0000';
-    if (sentence.includes(subject)) return false;
-    const clauses = sentence.replace(target, subject).split(/[,，—]|\b(?:and|but|while|whereas|then)\b|并且|但是|而且/iu);
+    if (sentence.includes(SUBJECT)) return false;
+    const clauses = mask(sentence, 'giu').split(/[,，—]|\b(?:and|but|while|whereas|then)\b|并且|但是|而且/iu);
     const claimClauses = clauses.filter((clause) => KEEP_CLAIM_RE.test(clause) && !DENIAL_RE.test(clause));
-    return claimClauses.length > 0 && claimClauses.every((clause) => namesDesktopSubject(clause, subject));
+    if (claimClauses.length > 0 && claimClauses.every(namesDesktopSubject)) return true;
+    // Many app names are everyday words (Notes, Preview), so a loose mention must match the recorded case.
+    return describesDesktopWindow(mask(sentence, 'gu'));
   });
 }

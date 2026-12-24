@@ -141,6 +141,82 @@ describe('applyBrowserKeepClaimGate', () => {
       const messages = [user, managedCall, desktopCall, desktopResult];
       expect((await applyBrowserKeepClaimGate({ ...base, messages, retriesDone, assistantContent })).action).toBe(retriesDone ? 'warn' : 'retry');
     });
+
+    it.each([
+      'The window titled Friday checklist is still open.',
+      'The window for Notes is still open.',
+      'The Notes window, which I only read, is still open.',
+      'The window, which displays Notes, is still open.',
+      'The window displaying Notes is still open.',
+      'The Notes reminders editor window is still open.',
+      'The window hosting Friday checklist is still open.',
+      'The windows containing Notes are still open.',
+      'The window I opened and read Notes in is still open.',
+      'The window is still open and displays Notes.',
+      'Notes 随手记编辑窗口还开着。',
+      'Notes 后台窗口还开着。',
+      '窗口正展示 Notes 仍然开着。',
+      '承载 Friday checklist 清单内容页签组窗口还开着。',
+      '我把展示 Notes 清单窗口保留着。',
+      '窗口状态：Notes 仍然开着。',
+    ])('passes a sole window described by the recorded app or title: %s', async (assistantContent) => {
+      expect((await applyBrowserKeepClaimGate({ ...base, retriesDone, assistantContent })).action).toBe(retriesDone ? 'warn' : 'retry');
+      const messages = [user, managedCall, desktopCall, desktopResult];
+      expect(await applyBrowserKeepClaimGate({ ...base, messages, retriesDone, assistantContent })).toEqual({ action: 'none', content: assistantContent });
+    });
+
+    it.each([
+      '窗口状态：标题为「Delivery checklist」的 Chromium 窗口仍然开着。',
+      '「Delivery checklist」浏览器窗口还开着。',
+      'Window status: the Chromium window showing Delivery checklist is still open.',
+    ])('counts a label or compound noun as no extra window: %s', async (assistantContent) => {
+      expect((await applyBrowserKeepClaimGate({ ...base, retriesDone, assistantContent })).action).toBe(retriesDone ? 'warn' : 'retry');
+      const appName = 'Google Chrome for Testing';
+      const call = { role: 'assistant', toolCalls: [{ id: 'd1', name: 'computer_use', arguments: { operation: 'observe', targetApp: appName } }] };
+      const result = { role: 'tool', toolResults: [{ toolCallId: 'd1', success: true, output: JSON.stringify({ state: { root: { appName, title: 'Delivery checklist' } } }) }] };
+      const messages = [user, managedCall, call, result];
+      expect(await applyBrowserKeepClaimGate({ ...base, messages, retriesDone, assistantContent })).toEqual({ action: 'none', content: assistantContent });
+    });
+
+    it.each([
+      // Temporal or action adjunct.
+      'After checking Notes I left the browser open.',
+      'After checking Notes the browser window is still open.',
+      'The browser window is still open after I closed Notes.',
+      'While Notes was syncing the browser window is still open.',
+      '看完 Notes 后我把浏览器留着。',
+      '看完 Notes 后浏览器窗口还开着。',
+      '核对 Notes 的时候浏览器窗口还开着。',
+      '浏览器窗口看完 Notes 后还开着。',
+      '看完 Notes 浏览器窗口还开着。',
+      // Agentive keep claim with a generic object.
+      'I left the browser open for Notes.',
+      '查 Notes 我保留了窗口。',
+      // Coordination: the name has its own predicate, or is a separate conjunct.
+      'Notes is done and the browser window is still open.',
+      'The browser window is still open and Notes is done.',
+      'Notes and the browser window are still open.',
+      'The browser window and Notes are still open.',
+      'Notes 看完了但浏览器窗口还开着。',
+      'Notes 和浏览器窗口都还开着。',
+      '浏览器窗口还开着并且 Notes 已看完。',
+      // No name in the comma-delimited segment of the window noun, or a second window.
+      'The browser window is still open.',
+      'I finished Notes, which was quick, and the browser window is still open.',
+      'The browser window is still open, which matches Notes.',
+      'The window for Notes and two tabs are still open.',
+      '看过 Notes 相关窗口，已停在该页。',
+      // The window is Neo's.
+      'The browser window Neo opened for Notes is still open.',
+      'The managed browser window I compared with Notes is still open.',
+      // The everyday word is not the recorded app name.
+      'The browser window with your meeting notes is still open.',
+    ])('keeps judging a claim the desktop name does not identify: %s', async (assistantContent) => {
+      const messages = [user, managedCall, desktopCall, desktopResult];
+      const result = await applyBrowserKeepClaimGate({ ...base, messages, retriesDone, assistantContent });
+      expect(result.action).toBe(retriesDone ? 'warn' : 'retry');
+      expect(result.reason).toContain('browser_tool_used');
+    });
   });
 
   it.each([
