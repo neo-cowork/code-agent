@@ -7,6 +7,7 @@
 
 import type { PermissionDeliveryOutcome, PermissionResponse } from './permission';
 import type { Session, SessionMemoryMode } from './session';
+import type { SessionExecutionMode } from './worktree';
 import type { SessionTask } from './planning';
 import type { AgentEngineSessionMetadata } from './agentEngine';
 import type { Message, MessageAttachment } from './message';
@@ -151,6 +152,8 @@ export interface CreateSessionConfig {
   expertRoleId?: string;
   /** 新任务级「不用记忆」档；缺省 = 'auto'（跟随后台记忆策略）。 */
   memoryMode?: SessionMemoryMode;
+  /** Session execution isolation mode ('local' | 'worktree'). Defaults to 'local'. */
+  executionMode?: SessionExecutionMode;
   /** 后台宿主流程建会话时可跳过前台激活；默认仍激活，保持交互式创建语义。 */
   activate?: boolean;
 }

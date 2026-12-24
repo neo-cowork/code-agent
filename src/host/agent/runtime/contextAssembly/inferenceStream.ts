@@ -184,6 +184,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
   return {
     streamCallback,
     streamReconnectMax,
+    unattendedRun,
     // Persist the renderer-visible bytes with their deltaSeq watermark, not the raw provider accumulator.
     get onSnapshot() {
       if (holdContent || hostReply || !ctx.runtime.runId) return undefined;
@@ -193,12 +194,16 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
     },
     settle(roundSucceeded: boolean) {
       capture?.dispose();
-      if (!roundSucceeded) {
+      // Stop already settles these previews through turn cancellation; a failed
+      // tool result would override that outcome in the renderer.
+      if (roundSucceeded || ctx.runtime.control.cancelReason === 'user') {
+        activeStreamedToolCalls.clear();
+      } else {
         closePendingStreamedToolCalls('stream interrupted');
+      }
+      if (!roundSucceeded) {
         closeWakeSegment(false);
         narrationHold.settle(false);
-      } else {
-        activeStreamedToolCalls.clear();
       }
       // 熔断计数：断流轮 +1；只有「成功且无断流」才清零——熔断轮（预算 0 不发 reconnecting）再断流抛错时计数保持，熔断不被一次失败解除（PR #1839 ai-review Important）
       if (unattendedRun) ctx.inferenceRecovery.consecutiveStreamBreakRounds = streamBrokeThisRound ? ctx.inferenceRecovery.consecutiveStreamBreakRounds + 1 : roundSucceeded ? 0 : ctx.inferenceRecovery.consecutiveStreamBreakRounds;

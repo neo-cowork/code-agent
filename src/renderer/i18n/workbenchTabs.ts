@@ -114,6 +114,8 @@ export const workbenchTabsZh = {
       pointerTimelineTitle: '操作轨迹',
       foreignSessionTitle: '这个浏览器现场属于另一个会话',
       foreignSessionHint: '当前会话只能看状态，操作请回到启动它的那个会话。',
+      parallelWindowTitle: '本会话还开着别的浏览器窗口',
+      parallelWindowHint: '为避免操作到别的窗口，这里先只能查看。其他窗口都结束后，就能在这里操作。',
       openLocalOps: '电脑操作与授权',
       moreActions: '更多操作',
       // P1 账号态：地址栏 ⋯ 导入 Cookie（对标 Codex）
@@ -223,6 +225,8 @@ export const workbenchTabsZh = {
       title: '会话终端',
       emptyHint: '在这里开一个终端，自己敲命令；你登录过的命令行工具，Neo 接着就能用同一个登录态。',
       openAction: '打开终端',
+      cwdChangedHint: '工作目录已切换',
+      rebindCwdAction: '切到新目录',
     },
   },
 };
@@ -329,6 +333,8 @@ export const workbenchTabsEn: typeof workbenchTabsZh = {
       pointerTimelineTitle: 'Activity history',
       foreignSessionTitle: 'This browser belongs to another conversation',
       foreignSessionHint: 'This conversation can only watch its status. Go back to the conversation that started it to act on it.',
+      parallelWindowTitle: 'Another browser window is open in this conversation',
+      parallelWindowHint: 'View only, so your input can’t reach the wrong window. You can act here once the other windows have ended.',
       openLocalOps: 'Computer control & permissions',
       moreActions: 'More actions',
       // P1 auth-state: address-bar ⋯ cookie import (Codex-style)
@@ -436,6 +442,8 @@ export const workbenchTabsEn: typeof workbenchTabsZh = {
       title: 'Session terminal',
       emptyHint: 'Open a terminal and type in it yourself. Any CLI you log into here stays logged in for Neo too.',
       openAction: 'Open terminal',
+      cwdChangedHint: 'Working folder changed',
+      rebindCwdAction: 'Switch folder',
     },
   },
 };

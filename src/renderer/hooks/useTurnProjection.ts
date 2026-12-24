@@ -17,7 +17,7 @@ import type { TraceProjection, TraceTurn, TraceNode } from '@shared/contract/tra
 import type { SwarmLaunchRequest } from '@shared/contract/swarm';
 import type { TurnArtifactOwnershipItem } from '@shared/contract/turnTimeline';
 import { isSkillStatusMessage } from '../components/features/chat/MessageBubble/SkillStatusMessage';
-import { isGoalNoticeContent } from '../components/features/chat/goalNotice';
+import { isGoalNoticeMessage } from '@shared/contract/goalNotice';
 import { isModelFallbackNoticeContent } from '../components/features/chat/fallbackNotice';
 import { isContextCompressionSignalContent } from '../components/features/chat/contextCompressionSignal';
 import { measureStreamingPerformanceTiming } from '../utils/streamingPerformanceMetrics';
@@ -235,6 +235,12 @@ export function projectTurns(
   const lastFailureId = messages.findLast(msg => msg.role === 'assistant' && msg.metadata?.agentError)?.id ?? null;
   const sessionInternalIndex = collectSessionInternalDispatchIndex(messages);
 
+  const closedMailWaits = new Set(messages.flatMap((message) => {
+    const receipt = message.metadata?.mailboxWait;
+    return receipt && receipt.kind !== 'waiting' ? [receipt.id] : [];
+  }));
+  const shownMailReplies = new Set<string>();
+
   for (const msg of messages) {
     if (isSkillStatusMessage(msg)) {
       const node: TraceNode = {
@@ -264,7 +270,9 @@ export function projectTurns(
       continue;
     }
 
-    if (msg.source === 'goal' && isGoalNoticeContent(msg.content)) {
+    if (isGoalNoticeMessage(msg)) {
+      if (seenSystemEventIds.has(msg.id)) continue;
+      seenSystemEventIds.add(msg.id);
       const node: TraceNode = {
         id: msg.id,
         messageId: msg.id,
@@ -348,7 +356,10 @@ export function projectTurns(
       continue;
     }
 
-    const mailboxReceipt = msg.role === 'assistant' && !msg.isMeta && msg.metadata?.mailboxFollowUp;
+    const mailboxWait = msg.metadata?.mailboxWait;
+    if (mailboxWait?.kind === 'waiting' && closedMailWaits.has(mailboxWait.id)) continue;
+    const mailboxReceipt = msg.role === 'assistant' && (Boolean(mailboxWait)
+      || (!msg.isMeta && Boolean(msg.metadata?.mailboxFollowUp)));
     if (mailboxReceipt || msg.metadata?.memberInput || (msg.isMeta && msg.metadata?.automation)) {
       let noticeTurn: TraceTurn | null = mailboxReceipt ? null : currentTurn;
       if (!noticeTurn) {
@@ -491,7 +502,13 @@ export function projectTurns(
     if (msg.role === 'user') {
       // NEO-087 防御：基于可信来源元数据、消息开头协议信封与历史 telemetryRecovered 委派关联识别内部调度消息，不误伤真实用户消息。
       const msgTurnSource = (msg as Message & { turnSource?: string }).turnSource;
-      if (isInternalBackgroundDispatchPrompt(msg.content, msg.metadata, {
+      // 宿主认领的回信也以 user 行 + relayedInput 落库（它驱动续做），但它是给用户看的回执，先于内部派单过滤投影。
+      const mailReplyId = mailboxWait?.kind === 'reply' && msg.metadata?.relayedInput?.source === 'mailbox-reply' ? mailboxWait.id : null;
+      if (mailReplyId) {
+        // 一次等待只认领一封回信；直播与重载各送一次时只留一张卡。
+        if (shownMailReplies.has(mailReplyId)) continue;
+        shownMailReplies.add(mailReplyId);
+      } else if (isInternalBackgroundDispatchPrompt(msg.content, msg.metadata, {
         messageId: msg.id,
         isMeta: msg.isMeta,
         turnSource: msgTurnSource,
@@ -955,7 +972,7 @@ function markFeedbackEligibleNodes(turns: TraceTurn[]): void {
         continue;
       }
 
-      if (node.type === 'assistant_text' && !node.metadata?.mailboxFollowUp && node.content.trim().length > 0) {
+      if (node.type === 'assistant_text' && !node.metadata?.mailboxFollowUp && !node.metadata?.mailboxWait && node.content.trim().length > 0) {
         eligibleNode = node;
       }
     }

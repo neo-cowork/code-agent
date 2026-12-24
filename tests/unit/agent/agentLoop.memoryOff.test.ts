@@ -69,21 +69,39 @@ vi.mock('../../../src/host/agent/metricsCollector', () => ({
 }));
 
 import { AgentLoop } from '../../../src/host/agent/agentLoop';
+import { resolvePersistentRoleId } from '../../../src/host/agent/persistentRoleResolution';
+import { buildRoleContextBlock } from '../../../src/host/services/roleAssets/roleAssetService';
+import { runRoleWriteBack } from '../../../src/host/services/roleAssets/roleWriteBack';
+import { recordRoleParticipation } from '../../../src/host/services/roleAssets/roleProactivity';
 import type { ModelConfig } from '../../../src/shared/contract';
+import type { ProjectMemoryPolicy } from '../../../src/shared/contract/project';
 
-function loopCtx(overrides: { memoryMode?: 'off' | 'auto'; persistLongTermMemory?: boolean }): RuntimeContext {
-  const loop = new AgentLoop({
+function createLoop(overrides: {
+  memoryMode?: 'off' | 'auto';
+  projectMemoryPolicy?: ProjectMemoryPolicy;
+  persistLongTermMemory?: boolean;
+  messages?: Array<{ id: string; role: 'user' | 'assistant'; content: string; timestamp: number }>;
+}) {
+  return new AgentLoop({
     modelConfig: { provider: 'openai', model: 'gpt-6.1-sol', apiKey: 'k' } as ModelConfig,
     toolExecutor: {} as never,
-    messages: [],
+    messages: overrides.messages ?? [],
     onEvent: vi.fn(),
     workingDirectory: '/workspace',
     sessionId: `session-memory-off-${Math.random().toString(36).slice(2)}`,
     enableHooks: false,
     ...(overrides.memoryMode === undefined ? {} : { memoryMode: overrides.memoryMode }),
+    ...(overrides.projectMemoryPolicy === undefined ? {} : { projectMemoryPolicy: overrides.projectMemoryPolicy }),
     ...(overrides.persistLongTermMemory === undefined ? {} : { persistLongTermMemory: overrides.persistLongTermMemory }),
   });
-  return (loop as unknown as { ctx: RuntimeContext }).ctx;
+}
+
+function loopCtx(overrides: {
+  memoryMode?: 'off' | 'auto';
+  projectMemoryPolicy?: ProjectMemoryPolicy;
+  persistLongTermMemory?: boolean;
+}): RuntimeContext {
+  return (createLoop(overrides) as unknown as { ctx: RuntimeContext }).ctx;
 }
 
 describe('memoryMode=off 的写侧闸（agentLoop 收口）', () => {
@@ -93,6 +111,14 @@ describe('memoryMode=off 的写侧闸（agentLoop 收口）', () => {
 
   it('memoryMode=off 压倒显式 persistLongTermMemory=true（用户承诺不因配置开倒车）', () => {
     expect(loopCtx({ memoryMode: 'off', persistLongTermMemory: true }).persistLongTermMemory).toBe(false);
+  });
+
+  it('projectMemoryPolicy=isolated 强制等价 memoryMode=off（读写与近期对话全关）', () => {
+    const ctx = loopCtx({ memoryMode: 'auto', projectMemoryPolicy: 'isolated', persistLongTermMemory: true });
+    expect(ctx.memoryMode).toBe('off');
+    expect(ctx.projectMemoryPolicy).toBe('isolated');
+    expect(ctx.persistLongTermMemory).toBe(false);
+    expect(ctx.includeRecentConversations).toBe(false);
   });
 
   it('缺省档不误伤：不传 memoryMode ⇒ 记忆写侧保持默认开', () => {
@@ -105,5 +131,78 @@ describe('memoryMode=off 的写侧闸（agentLoop 收口）', () => {
 
   it('ctx.memoryMode 原样透传（读侧注入跳过与工具 denylist 都看它）', () => {
     expect(loopCtx({ memoryMode: 'off' }).memoryMode).toBe('off');
+  });
+});
+
+describe('persistentRole 注入与回写遵循 memoryMode=off / persistLongTermMemory=false', () => {
+  it('memoryMode=off 时 injectPersistentRoleContext 不读取角色资产且 schedulePersistentRoleWriteBack 不回写', async () => {
+    vi.clearAllMocks();
+    vi.mocked(resolvePersistentRoleId).mockResolvedValue('analyst');
+    vi.mocked(buildRoleContextBlock).mockResolvedValue('<role_assets role="analyst">secret</role_assets>');
+
+    const loop = createLoop({
+      memoryMode: 'off',
+      messages: [{ id: 'a1', role: 'assistant', content: 'Final answer', timestamp: 2 }],
+    });
+    const internal = loop as unknown as {
+      ctx: RuntimeContext;
+      injectPersistentRoleContext: (msg: string) => Promise<string>;
+      schedulePersistentRoleWriteBack: (prompt: string, before: Set<string>) => void;
+    };
+    internal.ctx.persistentRoleId = 'analyst';
+
+    const result = await internal.injectPersistentRoleContext('Hello');
+    expect(result).toBe('Hello');
+    expect(buildRoleContextBlock).not.toHaveBeenCalled();
+
+    internal.schedulePersistentRoleWriteBack('Hello', new Set());
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(runRoleWriteBack).not.toHaveBeenCalled();
+    expect(recordRoleParticipation).not.toHaveBeenCalled();
+  });
+
+  it('persistLongTermMemory=false 时 schedulePersistentRoleWriteBack 不触发角色记忆回写', async () => {
+    vi.clearAllMocks();
+    const loop = createLoop({
+      memoryMode: 'auto',
+      persistLongTermMemory: false,
+      messages: [{ id: 'a1', role: 'assistant', content: 'Final answer', timestamp: 2 }],
+    });
+    const internal = loop as unknown as {
+      ctx: RuntimeContext;
+      schedulePersistentRoleWriteBack: (prompt: string, before: Set<string>) => void;
+    };
+    internal.ctx.persistentRoleId = 'analyst';
+
+    internal.schedulePersistentRoleWriteBack('Hello', new Set());
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(runRoleWriteBack).not.toHaveBeenCalled();
+    expect(recordRoleParticipation).not.toHaveBeenCalled();
+  });
+
+  it('memoryMode=auto 且 persistLongTermMemory=true 时持久化角色上下文与回写照常工作', async () => {
+    vi.clearAllMocks();
+    vi.mocked(buildRoleContextBlock).mockResolvedValue('<role_assets role="analyst">ctx</role_assets>');
+    const loop = createLoop({
+      memoryMode: 'auto',
+      persistLongTermMemory: true,
+      messages: [{ id: 'a1', role: 'assistant', content: 'Final answer', timestamp: 2 }],
+    });
+    const internal = loop as unknown as {
+      ctx: RuntimeContext;
+      injectPersistentRoleContext: (msg: string) => Promise<string>;
+      schedulePersistentRoleWriteBack: (prompt: string, before: Set<string>) => void;
+    };
+    internal.ctx.persistentRoleId = 'analyst';
+
+    const injected = await internal.injectPersistentRoleContext('Hello');
+    expect(injected).toContain('<role_assets role="analyst">ctx</role_assets>');
+    expect(buildRoleContextBlock).toHaveBeenCalledWith('analyst', '/workspace');
+
+    internal.schedulePersistentRoleWriteBack('Hello', new Set());
+    await vi.waitFor(() => {
+      expect(runRoleWriteBack).toHaveBeenCalledTimes(1);
+      expect(recordRoleParticipation).toHaveBeenCalledTimes(1);
+    });
   });
 });

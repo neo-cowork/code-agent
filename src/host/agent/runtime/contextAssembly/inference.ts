@@ -7,6 +7,8 @@ import { cloudSingleRequestOptions, observeCloudRequest, trackCloudRequest } fro
 import { noteFirstModelRequestPhase } from '../firstModelRequestWatch';
 // ContextAssembly - Inference orchestration and model fallback.
 import { hostRecoveryNotice } from '../../../../shared/i18n/hostRecoveryNotice';
+import { computerUseFirstOutputOptions } from './computerUseFirstOutput';
+import { RepeatedFirstOutputTimeout } from '../../../../shared/modelErrorDiagnostics';
 import { getHostTurnProgress } from '../../../../shared/i18n/hostTurnProgress';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import type { AgentEvent, ToolCall, ToolDefinition } from '../../../../shared/contract';
@@ -163,7 +165,7 @@ async function runEngineInference(
           adaptedConfig,
         )
           .catch((err: unknown) => {
-            if (isQuotaWaitSuspendError(err)) throw err;
+            if (err instanceof RepeatedFirstOutputTimeout || isQuotaWaitSuspendError(err)) throw err;
             if (adaptedConfig.provider !== config.provider) assertCrossProviderFallbackAllowed(err, adaptedConfig);
             const errMsg = getErrorMessage(err);
           // 401/403 是持久性错误（key 过期/无效），禁用 free model 避免重复失败
@@ -401,7 +403,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
 
   const langfuse = getLangfuseService();
   const llmCallId = `llm-${ctx.runtime.stats.traceId}-${Date.now()}`;
-  const inferWithPlan: typeof runEngineInference = !planning.shadow ? runEngineInference
+  const inferWithPlan: typeof runEngineInference = !planning.observed ? runEngineInference
     : async (context, messages, definitions, config, stream, signal, options) => {
       const { provider, model } = config;
       const attempt = planning.observe({
@@ -702,11 +704,13 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
     try {
       const engineOptions: InferenceOptions = {
         ...ctx.runtime.inferenceOptions,
+        ...computerUseFirstOutputOptions(ctx.runtime, stream.unattendedRun),
         searchEnabled: ctx.runtime.turn.searchEnabled,
         retryFingerprint: ctx.inferenceRecovery.retryFingerprint,
         onSnapshot: stream.onSnapshot,
         // issue #1989：超时/瞬态重试与断流续接进会话 trace——provider 挂起时
         // trace 不再止于 request_manifest，能看到第几次超时、退避多久、是否续接。
+        onStreamFirstOutput: info => ctx.runtime.turnTrace?.record('stream_first_output', { requestId: llmCallId, ...info }),
         onInferenceRetry: recordInferenceRetryTrace(ctx, llmCallId),
         artifactRepairActive: Boolean(ctx.runtime.artifact.repairGuard),
         artifactRepairWritePriority,

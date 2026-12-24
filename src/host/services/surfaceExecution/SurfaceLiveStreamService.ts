@@ -1,8 +1,11 @@
-import type {
-  SurfaceLiveFrameV1,
-  SurfaceLiveStreamRequestV1,
-  SurfaceLiveStreamStateV1,
+import {
+  SURFACE_USER_BROWSER_AGENT_ID,
+  type SurfaceLiveFrameV1,
+  type SurfaceLiveStreamRequestV1,
+  type SurfaceLiveStreamStateV1,
 } from '../../../shared/contract/surfaceExecution';
+import { classifyBrowserComputerManualTakeover } from '../../../shared/utils/browserComputerRedaction';
+import { BROWSER_STAGE_VIEWPORT } from '../../../shared/constants';
 import { PageOverflowProbe } from './pageOverflowProbe';
 import { IPC_CHANNELS } from '../../../shared/ipc';
 import { broadcastToRenderer } from '../../platform/windowBridge';
@@ -49,12 +52,32 @@ interface ActiveStream {
   surfaceSessionId: string;
   handle: PageScreencastHandle;
   overflowProbe: PageOverflowProbe;
+  /** Renews the picture of a page that paints nothing, only when the last one is outdated. */
+  renew: () => void;
+  unsubscribe: () => void;
   /** 开流时绑定的页面：用来识别「同会话但页面已被换掉/关掉」 */
   page: unknown;
+  streamRevision?: string;
+  sameDocument: () => boolean;
   expiryTimer: NodeJS.Timeout;
   /** 当前流采集上限，用于 R4 视口跟随换分辨率时判断是否要重开 */
   maxWidth: number;
   maxHeight: number;
+}
+
+// A modal dialog can suspend CDP indefinitely. Never let one page own the queue forever.
+async function bounded<T>(work: Promise<T>, expire?: () => void): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([work, new Promise<undefined>(resolve => {
+      timer = setTimeout(() => {
+        expire?.();
+        resolve(undefined);
+      }, BROWSER_STAGE_VIEWPORT.STREAM_OPERATION_TIMEOUT_MS);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export class SurfaceLiveStreamService {
@@ -71,17 +94,39 @@ export class SurfaceLiveStreamService {
     },
   ) {}
 
-  async start(request: SurfaceLiveStreamRequestV1): Promise<SurfaceLiveStreamStateV1> {
+  // A stage resize and an inline handoff can arrive while CDP is still attaching.
+  private tail = Promise.resolve();
+
+  private serialize(task: () => Promise<SurfaceLiveStreamStateV1>) {
+    const result = this.tail.then(task);
+    this.tail = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  start(request: SurfaceLiveStreamRequestV1): Promise<SurfaceLiveStreamStateV1> {
+    return this.serialize(() => this.attach(request));
+  }
+
+  private async attach(request: SurfaceLiveStreamRequestV1): Promise<SurfaceLiveStreamStateV1> {
+    const owner = this.runtime.sessions.get(request.surfaceSessionId);
+    if (owner?.conversationId !== request.conversationId || owner.surface !== 'browser'
+      || owner.state === 'completed' || owner.state === 'failed') {
+      return this.refused(request.surfaceSessionId, 'unsupported');
+    }
     const bounds = clampScreencastBounds(request.maxWidth, request.maxHeight);
     // 同会话、采集尺寸未变、且流绑定的还是该会话当前活动页：保持现流。
     // 页面被换掉（结果页关闭后「重新打开」会起新浏览器）时旧流挂在死页面上，
     // 照旧回 streaming:true 会让 renderer 永远等不到第一帧，必须重开。
     if (
       this.active?.surfaceSessionId === request.surfaceSessionId
+      && this.active.sameDocument()
+      && this.active.streamRevision === (owner.activeTarget?.kind === 'browser'
+        ? owner.activeTarget.captureRevision ?? owner.activeTarget.documentRevision : undefined)
       && this.active.maxWidth === bounds.maxWidth
       && this.active.maxHeight === bounds.maxHeight
       && this.active.page === this.currentPage(request.surfaceSessionId)
     ) {
+      this.active.renew();
       return { version: 1, surfaceSessionId: request.surfaceSessionId, streaming: true };
     }
     await this.stopActive('replaced');
@@ -100,6 +145,23 @@ export class SurfaceLiveStreamService {
       return this.refused(request.surfaceSessionId, 'no_active_page');
     }
 
+    // Bind the capture to its original document. Never relabel queued pixels with a later target.
+    const tabRef = binding.browserService.getActiveTab()?.id;
+    const target = session.activeTarget?.kind === 'browser' ? session.activeTarget : undefined;
+    const documentRevision = target?.documentRevision;
+    const captureRevision = target?.captureRevision;
+    const streamRevision = captureRevision ?? documentRevision;
+    const sameLoad = () => !captureRevision || binding.browserService.getActiveTab()?.captureRevision === captureRevision;
+    if (captureRevision && (target?.tabRef !== tabRef || !sameLoad())) {
+      return this.refused(request.surfaceSessionId, 'no_active_page');
+    }
+    const url = page.url?.();
+    const sameTab = () => binding.browserService.getActiveTab()?.id === tabRef;
+    const sameDocument = () => sameTab() && sameLoad() && page.url?.() === url;
+    const isPrivate = (context: string) => Boolean(classifyBrowserComputerManualTakeover(context))
+      || /login|sign[-_ ]?in|captcha|oauth|two.factor|verify|qr.?code|扫码|二维码/i.test(context);
+    let privateDocument = isPrivate([url, target?.title].join(' '));
+    const startup = new AbortController();
     let handle: PageScreencastHandle;
     type Frame = Parameters<Parameters<typeof startPageScreencast>[2]>[0];
     const initial: { frame?: Frame } = {};
@@ -107,18 +169,38 @@ export class SurfaceLiveStreamService {
     let overflowReady = false;
     let pageOverflowX: boolean | undefined;
     let latestFrame: Frame | undefined;
-    const deliverFrame = (frame: Frame) => {
-      if (!started || !overflowReady) {
-        initial.frame = frame;
+    const deliverFrame = (frame: Frame, live = false) => {
+      if (startup.signal.aborted) return;
+      const current = this.runtime.sessions.get(request.surfaceSessionId);
+      const currentTarget = current?.activeTarget?.kind === 'browser' ? current.activeTarget : undefined;
+      const revision = currentTarget?.captureRevision ?? currentTarget?.documentRevision;
+      // Direct interaction can navigate without an agent observation. Only fresh CDP
+      // frames can follow that redirect, never a startup image or a layout replay.
+      const redirected = !sameLoad() || page.url?.() !== url;
+      const operator = current?.state === 'waiting_human' || current?.agentId === SURFACE_USER_BROWSER_AGENT_ID;
+      if (current?.conversationId !== request.conversationId || current.state === 'completed' || current.state === 'failed'
+        || !sameTab() || (redirected && !(operator && live && started && overflowReady))
+        || revision !== streamRevision || this.currentPage(request.surfaceSessionId) !== page) {
+        latestFrame = initial.frame = undefined;
         return;
       }
-      // 开流后会话被别的对话接管 / 已停：立刻掐掉，不让帧漏给新归属。
-      if (this.active?.handle !== handle || this.currentPage(request.surfaceSessionId) !== page) return;
-      latestFrame = frame;
+      // A same-document login overlay can change the title without a navigation.
+      if (currentTarget?.title !== target?.title && isPrivate(currentTarget?.title ?? '')) privateDocument = true;
+      const privatePage = redirected || privateDocument || current.state === 'waiting_human';
+      if (!started || !overflowReady) {
+        initial.frame = privatePage ? undefined : frame;
+        return;
+      }
+      if (this.active?.handle !== handle) return;
+      latestFrame = privatePage ? undefined : frame;
       this.publish({
         version: 1,
         conversationId: request.conversationId,
         surfaceSessionId: request.surfaceSessionId,
+        tabRef,
+        documentRevision,
+        captureRevision,
+        ...(privatePage ? { privatePage: true } : {}),
         mimeType: 'image/jpeg',
         dataUrl: `data:image/jpeg;base64,${frame.base64}`,
         width: frame.width,
@@ -128,16 +210,26 @@ export class SurfaceLiveStreamService {
       });
     };
     try {
-      handle = await startPageScreencast(
+      const capture = await bounded(startPageScreencast(
         page,
         { ...DEFAULT_PAGE_SCREENCAST_OPTIONS, ...bounds },
-        deliverFrame,
-      );
+        frame => deliverFrame(frame, true),
+        startup.signal,
+      ), () => {
+        initial.frame = undefined;
+        startup.abort();
+      });
+      if (!capture) return this.refused(request.surfaceSessionId, 'unsupported');
+      handle = capture;
     } catch {
       return this.refused(request.surfaceSessionId, 'unsupported');
     }
 
-    initial.frame = handle.initialFrame ?? initial.frame;
+    // A private capture is for the active operator only, never a startup or layout replay.
+    const direct = privateDocument || session.state === 'waiting_human';
+    if (!direct && handle.initialFrame) deliverFrame(handle.initialFrame);
+    const operatorFrame = direct && sameDocument() ? handle.initialFrame : undefined;
+    delete handle.initialFrame;
     if (this.overflowSample?.page !== page
       || this.overflowSample.surfaceSessionId !== request.surfaceSessionId) {
       this.overflowSample = { page, surfaceSessionId: request.surfaceSessionId, atMs: -Infinity };
@@ -152,6 +244,22 @@ export class SurfaceLiveStreamService {
         message: error instanceof Error ? error.message : String(error),
       });
     }, () => this.active?.handle === handle && this.currentPage(request.surfaceSessionId) === page, this.overflowSample);
+    // Chrome paints nothing on a quiet page, so the card would call its picture expired
+    // as soon as the next step starts, or once it is PREVIEW_MAX_AGE_MS old.
+    let stepStartedAtMs = 0;
+    let renewing = false;
+    const renew = () => {
+      const state = this.runtime.sessions.get(request.surfaceSessionId)?.state;
+      const neededAtMs = Math.max(stepStartedAtMs, Date.now() - BROWSER_STAGE_VIEWPORT.PREVIEW_RENEW_AGE_MS);
+      if (renewing || privateDocument || state === 'waiting_human' || state === 'completed' || state === 'failed'
+        || !sameDocument() || (latestFrame?.capturedAtMs ?? 0) >= neededAtMs) return;
+      renewing = true;
+      void handle.refresh().finally(() => { renewing = false; });
+    };
+    const unsubscribe = this.runtime.events.subscribe(request.surfaceSessionId, (event) => {
+      stepStartedAtMs = event.startedAt;
+      renew();
+    });
     const expiryTimer = setTimeout(() => {
       void this.stopActive('watchdog_expiry');
     }, MAX_STREAM_MS);
@@ -161,7 +269,11 @@ export class SurfaceLiveStreamService {
       surfaceSessionId: request.surfaceSessionId,
       handle,
       overflowProbe,
+      renew,
+      unsubscribe,
       page,
+      streamRevision,
+      sameDocument,
       expiryTimer,
       maxWidth: bounds.maxWidth,
       maxHeight: bounds.maxHeight,
@@ -172,7 +284,12 @@ export class SurfaceLiveStreamService {
       surfaceSessionId: request.surfaceSessionId,
       hasInitialFrame: Boolean(initial.frame),
     });
-    await overflowProbe.start();
+    if (operatorFrame && (privateDocument || this.runtime.sessions.get(request.surfaceSessionId)?.state === 'waiting_human')) {
+      overflowReady = true;
+      deliverFrame(operatorFrame);
+    }
+    // Layout is optional. A slow sample can still update this handle while it remains current.
+    await bounded(overflowProbe.start());
     overflowReady = true;
     if (initial.frame) deliverFrame(initial.frame);
     initial.frame = undefined;
@@ -185,7 +302,11 @@ export class SurfaceLiveStreamService {
     return binding.browserService.getActiveTab()?.page;
   }
 
-  async stop(surfaceSessionId: string): Promise<SurfaceLiveStreamStateV1> {
+  stop(surfaceSessionId: string): Promise<SurfaceLiveStreamStateV1> {
+    return this.serialize(() => this.detach(surfaceSessionId));
+  }
+
+  private async detach(surfaceSessionId: string): Promise<SurfaceLiveStreamStateV1> {
     if (this.active?.surfaceSessionId === surfaceSessionId) {
       await this.stopActive('client_stop');
     }
@@ -201,6 +322,7 @@ export class SurfaceLiveStreamService {
     if (!active) return;
     this.active = null;
     clearTimeout(active.expiryTimer);
+    active.unsubscribe();
     const session = this.runtime.sessions.get(active.surfaceSessionId);
     logger.info('Surface live stream stopped', {
       conversationId: active.conversationId,
@@ -210,15 +332,14 @@ export class SurfaceLiveStreamService {
       sessionState: session?.state,
       reason,
     });
-    await active.overflowProbe.stop();
-    await active.handle.stop().catch((error) => {
+    await bounded(Promise.all([active.overflowProbe.stop(), active.handle.stop().catch((error) => {
       logger.warn('Surface live stream teardown failed', {
         conversationId: active.conversationId,
         surfaceSessionId: active.surfaceSessionId,
         reason,
         message: error instanceof Error ? error.message : String(error),
       });
-    });
+    })]));
   }
 
   private refused(

@@ -87,6 +87,20 @@ describe('image_analyze — execute', () => {
     });
   });
 
+  it.each([[16384, 8192], [4096, 4096]])('image_analyze caps vision output for maxTokens=%i', async (maxTokens, expected) => {
+    vi.spyOn(ModelRouter.prototype, 'getVisionPreflightCandidates').mockReturnValue([
+      { provider: 'openai', model: 'vision-model', maxTokens },
+    ]);
+    const inference = vi.spyOn(ModelRouter.prototype, 'inference')
+      .mockResolvedValue({ type: 'text', content: 'rows', finishReason: 'stop' });
+    try {
+      await executeImageAnalyze({ path: '/abs/a.png' }, makeCtx(), allowAll);
+      expect(inference.mock.calls[0][2]?.maxTokens).toBe(expected);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('happy path single mode via zhipu', async () => {
     global.fetch = vi.fn().mockResolvedValue({
       ok: true,

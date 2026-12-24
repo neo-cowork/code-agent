@@ -18,6 +18,7 @@ import { resolveDurableRunRollout } from '../../../src/host/app/durableRunRollou
 import { DurableRunRepository } from '../../../src/host/services/core/repositories/DurableRunRepository';
 import { DurableRunKernel } from '../../../src/host/runtime/durableRunKernel';
 import { getDatabase } from '../../../src/host/services/core/databaseService';
+import { applySessionsMigrations } from '../../../src/host/services/core/database/migrations';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { createLogger } from '../../../src/host/services/infra/logger';
 import { getLibraryService } from '../../../src/host/services/library/libraryService';
@@ -28,11 +29,11 @@ import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { getSubagentExecutor } from '../../../src/host/agent/subagentExecutor';
 import type { SubagentExecutorPort } from '../../../src/host/agent/subagentExecutorPort';
 import type { AgentTeamCheckpointState } from '../../../src/host/agent/agentTeamDurableTypes';
-import { onRendererPush, overrideBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
+import { AppWindow, onRendererPush, overrideBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
 import { resetParallelAgentCoordinators } from '../../../src/host/agent/parallelAgentCoordinator';
 import { stableAgentTeamRunId } from '../../../src/host/agent/agentTeamDurableAdapter';
 import type { AgentEvent, Message } from '../../../src/shared/contract';
-import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
 
 vi.unmock('better-sqlite3');
 vi.unmock('electron');
@@ -94,6 +95,7 @@ printf '%s\n' 'Trial sites excluded.' > "$workspace/rules.md"`], { env: { worksp
 afterEach(() => {
   restore();
   resetParallelAgentCoordinators();
+  resetSwarmServices();
   resetApplicationRunRegistryForTests();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -374,3 +376,339 @@ it('does not point to a saved copy when the drafts cannot be stored either', asy
   expect(visible.filter(e => e.type === 'error').map(e => e.data)).toEqual([expect.objectContaining({ code: 'TEAM_NOTICE_UNSAVED' })]);
   expect(parentStatus).toBe('failed');
 });
+
+import { registerTeamHandlers } from '../../../src/host/ipc/team.ipc';
+import { getSpawnGuard } from '../../../src/host/agent/spawnGuard';
+import { getTeammateService } from '../../../src/host/agent/teammate/teammateService';
+import { registerSwarmServices, resetSwarmServices } from '../../../src/host/agent/swarmServices';
+import { registerSwarmHandlers, sendSwarmUserMessage } from '../../../src/host/ipc/swarm.ipc';
+import { handlers } from '../../../src/host/platform/ipcRegistry';
+import { getSwarmLaunchApprovalGate } from '../../../src/host/agent/swarmLaunchApproval';
+import { getParallelAgentCoordinatorRegistry } from '../../../src/host/agent/parallelAgentCoordinator';
+import { TEAM_CHECK_MEMBER_USD } from '../../../src/shared/constants/teamCheck';
+import * as hostUiLocale from '../../../src/host/config/hostUiLocale';
+
+const division = { goal: topic, lines: [0, 1], review: true, saveBrief: true };
+
+it('rejects named sources without a session folder before approval or dispatch', async () => {
+  vi.mocked(getSessionManager().getSession).mockResolvedValueOnce({ id: sessionId, messages } as never);
+  const approval = vi.spyOn(getSwarmLaunchApprovalGate(), 'requestApproval');
+  const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute');
+  expect(await launchTeamRecipe({ sessionId, plan: division })).toMatchObject({
+    ok: false, error: 'TEAM_SOURCE_FOLDER_REQUIRED',
+  });
+  expect(approval).not.toHaveBeenCalled();
+  expect(execute).not.toHaveBeenCalled();
+  expect(messages).toHaveLength(0);
+});
+
+it('rejects untrusted edits before starting a run', async () => {
+  for (const edit of [{ review: false }, { lines: [0, 0] }, { lines: [0, 1, 2] }, { tools: ['Write'] },
+    { maxBudget: 20 }, { maxParallelTasks: 20 }, { path: '../outside.md' }, { saveBrief: 'yes' }]) {
+    expect(await launchTeamRecipe({ sessionId, plan: { ...division, ...edit } })).toMatchObject({ ok: false });
+  }
+  expect(messages).toHaveLength(0);
+});
+
+it.each(['approve', 'trim', 'chat', 'return-both', 'return-second', 'overspend', 'attempt-write', 'reject', 'cancel', 'revise', 'stop-one', 'stop-all'])('launches one division through the host gate: %s', async mode => {
+  restore();
+  restore = overrideBrowserWindowInteractionProbe(() => true);
+  vi.spyOn(AppWindow, 'getAllWindows').mockReturnValue([{ isDestroyed: () => false, webContents: { send() {} } }] as never);
+  const gate = getSwarmLaunchApprovalGate();
+  const approval = vi.spyOn(gate, 'requestApproval');
+  const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute');
+  const archive = vi.spyOn(getLibraryService(), 'archiveText');
+  const trimmed = mode === 'trim';
+  const plan = { ...division, lines: trimmed ? [1] : [0, 1], saveBrief: mode !== 'chat' };
+  const expected = trimmed ? rules : brief;
+  const held = Promise.withResolvers<void>();
+  const prompts: string[] = [];
+  const trace = new SwarmTraceRepository(db);
+  const writer = new SwarmTraceWriter(trace);
+  writer.install();
+  let returned = false;
+  let attempted = false;
+  vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async (input, tools) => {
+    const prompt = input.map(m => String(m.content)).join('\n');
+    prompts.push(prompt);
+    let content: string;
+    if (tools.some(t => t.name === 'Read')) {
+      const file = prompt.includes('label metrics.md') ? 'metrics.md' : 'rules.md';
+      if (mode === 'attempt-write' && !attempted) {
+        attempted = true;
+        return { type: 'tool_use', toolCalls: [{ id: 'forbidden', name: 'Write',
+          arguments: { file_path: join(workspace, 'rules.md'), content: 'bad' } }] };
+      }
+      if (!input.some(m => m.toolCalls?.length)) {
+        if (['revise', 'stop-one', 'stop-all'].includes(mode)) await held.promise;
+        return { type: 'tool_use', usage: { inputTokens: 100, outputTokens: 10 },
+          toolCalls: [{ id: 'read-' + file, name: 'Read', arguments: { file_path: join(workspace, file) } }] };
+      }
+      content = mode === 'return-both' && !returned ? 'draft ' + file : file === 'metrics.md' ? metrics + '来源 metrics.md'
+        : mode === 'return-second' && !returned ? 'missing citation' : rules;
+    } else if (prompt.includes('To publish this exact brief')) content = digest(expected);
+    else {
+      const bindings = JSON.parse(prompt.match(/echoing these (?:bindings|fields): (.+?)\. (?:For|Add)/)![1]);
+      const both = mode === 'return-both' && !returned;
+      const answer = (binding: { source: string }) => {
+        if (both || (mode === 'return-second' && binding.source === 'rules.md' && !returned)) {
+          returned = true;
+          return { ...binding, passed: false, evidence: 'missing citation for ' + binding.source };
+        }
+        return { ...binding, passed: true, evidence: '来源 ' + binding.source };
+      };
+      content = JSON.stringify(Array.isArray(bindings) ? bindings.map(answer) : answer(bindings));
+    }
+    return { type: 'text', content, usage: { inputTokens: mode === 'overspend' ? 100_000_000 : 100, outputTokens: 10 } };
+  });
+  registerSwarmServices({
+    parallelCoordinators: getParallelAgentCoordinatorRegistry(), spawnGuard: getSpawnGuard(), launchApproval: gate,
+    planApproval: getPlanApprovalGate(), teammateService: getTeammateService(),
+    swarmTraceRepo: trace, agentHistory: { async persistAgentRun() {}, async getRecentAgentHistory() { return []; } },
+  });
+  registerSwarmHandlers(() => null);
+  const actions = registerTeamHandlers.routes.actions;
+  expect(await actions.launchDivision(undefined, { sessionId, plan })).toMatchObject({ data: { ok: true } });
+  await vi.waitFor(() => expect(approval).toHaveBeenCalledTimes(1), { timeout: 10000 });
+  const { scope, tasks } = approval.mock.calls[0][0];
+  expect(tasks.map(t => t.role)).toEqual([...plan.lines.map(() => 'explore'), 'reviewer', 'plan']);
+  expect(tasks.map(t => t.writeAccess)).toEqual([...plan.lines.map(() => false), false, plan.saveBrief]);
+  expect(tasks.map(t => t.tools)).toEqual([...plan.lines.map(() => ['Read']), [], []]);
+  if (plan.saveBrief) {
+    await vi.waitFor(() => expect(gate.getPendingRequests(scope)).toHaveLength(1), { timeout: 10000 });
+    expect(execute).not.toHaveBeenCalled();
+    const [pending] = gate.getPendingRequests(scope);
+    expect(pending.agentCount).toBe(tasks.length);
+    if (mode === 'reject') gate.reject(pending.id, 'decline', scope);
+    else if (mode === 'cancel') gate.cancelRun(scope, 'parent-cancel');
+    else gate.approve(pending.id, undefined, scope);
+  }
+  if (['revise', 'stop-one', 'stop-all'].includes(mode)) {
+    try {
+      await vi.waitFor(() => expect(prompts).toHaveLength(2), { timeout: 10000 });
+      if (mode === 'revise') {
+        const send = (i: number) => sendSwarmUserMessage({ ...scope, agentId: tasks[i].id, message: 'private detail' });
+        expect(await send(2)).toMatchObject({ delivered: false });
+        expect(await send(0)).toMatchObject({ delivered: true });
+        expect(await actions.reviseDivision(undefined, { ...scope, body: 'scope update' })).toMatchObject({ data: true });
+      } else if (mode === 'stop-all') expect(await handlers.get('swarm:cancel-run')?.({}, scope)).toBe(true);
+      else expect(await handlers.get('swarm:cancel-agent')?.({}, { ...scope, agentId: tasks[0].id })).toBe(true);
+    } finally { held.resolve(); }
+  }
+  await vi.waitFor(() => expect(messages.at(-1)?.role).toBe('assistant'), { timeout: 10000 });
+  const state = (await repo.getLatest(scope.runId))?.state as AgentTeamCheckpointState;
+  await writer.dispose();
+  const reopened = new DurableRunRepository(db).teamRecord.read(scope);
+  const posts = reopened.posts;
+  expect(reopened.members?.map(m => m.memberId)).toEqual(tasks.map(t => t.id));
+  expect(reopened.members?.map(m => m.divisionDuty)).toEqual([...plan.lines.map(() => 'author'), 'review', 'lead']);
+  expect(state.taskGraph.map(n => n.permissionProfile)).toEqual(tasks.map(t => t.writeAccess ? 'write' : 'readonly'));
+  expect(state.taskGraph.every(n => n.tools.every(tool => tool === 'Read'))).toBe(true);
+  const ids = execute.mock.calls.map(([request]) => request.context.agentId);
+  console.info('division evidence', JSON.stringify({ mode, roles: tasks.map(t => t.role), writes: tasks.map(t => t.writeAccess),
+    dispatched: ids.map(id => tasks.findIndex(t => t.id === id)), statuses: state.taskGraph.map(n => n.status),
+    receipts: posts.map(p => p.kind), files: archive.mock.calls.length }));
+  expect(approval).toHaveBeenCalledTimes(1);
+  expect(gate.getPendingRequests(scope)).toHaveLength(0);
+  expect(getSessionManager().patchSessionMetadata).not.toHaveBeenCalled();
+  if (mode === 'reject' || mode === 'cancel') {
+    expect(ids).toHaveLength(0);
+    expect(archive).not.toHaveBeenCalled();
+    return;
+  }
+  if (mode === 'overspend') {
+    expect(archive).not.toHaveBeenCalled();
+    expect(ids).not.toContain(tasks.at(-1)?.id);
+    expect(state.taskGraph.some(n => n.result?.error === 'TEAM_CHECK_BUDGET')).toBe(true);
+    return;
+  }
+  if (mode === 'attempt-write') {
+    expect(attempted).toBe(true);
+    expect(readFileSync(join(workspace, 'rules.md'), 'utf8')).toBe('Trial sites excluded.\n');
+    expect(state.taskGraph.every(n => !n.tools.includes('Write'))).toBe(true);
+    return;
+  }
+  if (mode.startsWith('stop')) {
+    expect(state.taskGraph[0].status).toBe('cancelled');
+    expect(state.taskGraph[1].status).toBe(mode === 'stop-one' ? 'completed' : 'cancelled');
+    expect(archive).not.toHaveBeenCalled();
+    return;
+  }
+  if (mode === 'revise') {
+    expect(prompts.filter(p => p.includes('private detail'))).toHaveLength(1);
+    expect(prompts.filter(p => p.includes('scope update'))).toHaveLength(2);
+    expect(JSON.stringify(posts)).not.toContain('private detail');
+    expect(posts.filter(p => p.revision)).toHaveLength(2);
+  }
+  if (mode === 'return-second') {
+    expect(ids.slice(2)).toEqual([tasks[2].id, tasks[1].id, tasks[2].id, tasks[3].id]);
+    expect(posts.filter(p => p.kind === 'return').map(p => p.taskId)).toEqual([tasks[1].id]);
+  }
+  if (mode === 'return-both') {
+    expect(ids.slice(2)).toEqual([tasks[2].id, tasks[0].id, tasks[1].id, tasks[2].id, tasks[3].id]);
+    expect(posts.filter(p => p.kind === 'return').map(p => p.taskId)).toEqual([tasks[0].id, tasks[1].id]);
+  } else if (mode !== 'return-second') expect(ids.sort()).toEqual(tasks.map(t => t.id).sort());
+  expect([...new Set(ids)].sort()).toEqual(tasks.map(t => t.id).sort());
+  if (mode === 'approve' || mode === 'trim') {
+    const storage = createSwarmTraceStorageId(scope);
+    const detail = trace.getRunDetail(storage)!;
+    const { teamProgress } = await import('../../../src/renderer/utils/teamProgress');
+    const { languages } = await import('../../../src/renderer/i18n');
+    const { buildAgentRows } = await import('../../../src/renderer/utils/agentRows');
+    const rows = buildAgentRows({ tasks: [], nodes: [], members: detail.agents.map(record => ({
+      key: record.agentId, name: record.name, roleId: record.role, status: 'completed', isLead: false, record,
+    })) });
+    for (const lang of ['zh', 'en'] as const) {
+      const progress = teamProgress(rows, storage, posts, languages[lang], reopened.members);
+      const names = tasks.map(t => progress.names.get(t.id));
+      console.info('reopened identities', lang, JSON.stringify(names), progress.summary);
+      expect(names).toEqual(lang === 'zh'
+        ? [...(trimmed ? ['调研员 1'] : ['调研员 1', '调研员 2']), '审阅员 ' + (tasks.length - 1), '主理人']
+        : [...(trimmed ? ['Researcher 1'] : ['Researcher 1', 'Researcher 2']), 'Reviewer ' + (tasks.length - 1), 'Lead']);
+      expect(progress.ratio(progress.all)).toBe(tasks.length + '/' + tasks.length);
+    }
+  }
+  for (const node of state.taskGraph) {
+    expect(node.definition?.maxBudget).toBe(TEAM_CHECK_MEMBER_USD - (node.definition?.previous?.cost ?? 0));
+    expect(node.result?.cost).toBeLessThan(TEAM_CHECK_MEMBER_USD);
+  }
+  expect(posts.filter(p => p.kind === 'accept')).toHaveLength(plan.lines.length);
+  expect(messages.at(-1)?.content).toBe(expected);
+  applySessionsMigrations(db, createLogger('DivisionReplay'));
+  const replay = projectDurableRunToSessionPayload(await new DurableRunReadService(
+    resolveDurableRunRollout({ CODE_AGENT_DURABLE_RUN_MODE: 'durable_preferred' }), new DurableRunRepository(db),
+  ).readSessionReplay(sessionId, () => ({})));
+  expect(replay).toEqual({ status: 'completed' });
+  expect(JSON.stringify(replay)).not.toContain('private detail');
+  expect(posts.filter(p => p.kind === 'accept').map(p => p.taskId)).toEqual(tasks.slice(0, plan.lines.length).map(t => t.id));
+  expect(archive).toHaveBeenCalledTimes(Number(plan.saveBrief));
+  if (plan.saveBrief) expect(readFileSync(archive.mock.results[0].value.pathOrUri, 'utf8')).toBe(expected);
+  if (mode === 'approve') {
+    const run = new SwarmTraceRepository(db).listRuns(10).find(row => row.sessionId === sessionId)!;
+    const { parseSwarmTraceStorageId } = await import('../../../src/shared/contract/swarm');
+    const target = parseSwarmTraceStorageId(run.id)!;
+    const page = await handlers.get(IPC_CHANNELS.SWARM_GET_TEAM_RECORD)?.({}, target) as import('../../../src/shared/contract/teamRecord').TeamRecordPage;
+    expect(page.brief?.taskId).toBe(tasks.at(-1)?.id);
+    expect(page.posts.some(post => post.taskId === page.brief?.taskId && post.kind === 'submit')).toBe(true);
+    const { registerLibraryHandlers } = await import('../../../src/host/ipc/library.ipc');
+    const lookup = await registerLibraryHandlers.routes.actions.get(undefined, { itemId: page.brief?.itemId }) as { data: { pathOrUri: string } };
+    const content = readFileSync(lookup.data.pathOrUri, 'utf8');
+    expect(content).toBe(expected);
+    await clickRecoveredBrief(expected);
+    console.info('reopened brief', JSON.stringify({ sessionId, run: target.runId, task: tasks.findIndex(t => t.id === page.brief?.taskId),
+      item: page.brief?.itemId, content }));
+  }
+});
+
+// What one investigator really sent in the 2026-12-23 Web run, before and after its reviewer returned it.
+const leakedFirst = `**简报 · rules.md 部分**
+
+- rules.md: "Trial sites excluded."
+
+证据与边界（独立复核结论，非原文）：
+- 该规则只给出"排除"这一动作，未给出排除后的处理方式，需由父级合并其他来源后判断。`;
+const leakedSecond = `rules.md: "Trial sites excluded." — 原文只给出"排除"这一动作，未定义"试验站点"的判定口径。
+rules.md: "Trial sites excluded." — 复核一致性：该唯一原句与上游 explore 输出的引用完全相同，未发现冲突；rules.md 中没有均值口径。`;
+
+it.each([
+  ['zh', 'returned'], ['en', 'returned'], ['zh', 'first'], ['zh', 'source'],
+] as const)('publishes findings, never the names members use for each other: %s %s', async (lang, mode) => {
+  vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue(lang);
+  if (mode === 'source') writeFileSync(join(workspace, 'rules.md'), 'Do not explore trial sites.\n');
+  const archive = vi.spyOn(getLibraryService(), 'archiveText');
+  const asked: string[] = [];
+  let rounds = 0;
+  vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async (input, tools) => {
+    const prompt = input.map(m => String(m.content)).join('\n');
+    let content: string;
+    if (tools.some(t => t.name === 'Read')) {
+      asked.push(prompt);
+      if (prompt.includes('label metrics.md')) content = 'metrics.md: "Median visits: 7. Mean unknown."';
+      else if (mode === 'source') content = 'rules.md: "Do not explore trial sites." — explore 在这里指实地走访。';
+      else content = mode === 'first' || rounds++ ? leakedSecond : leakedFirst;
+    } else if (prompt.includes('To publish this exact brief')) {
+      content = prompt.match(/reply only with: ([0-9a-f]{64})/)![1];
+    } else {
+      asked.push(prompt);
+      const bindings = JSON.parse(prompt.match(/echoing these bindings: (.+?)\. For/)![1]) as { source: string }[];
+      const sent = JSON.parse(prompt.slice(prompt.lastIndexOf('\n[\n'))) as { output: string }[];
+      content = JSON.stringify(bindings.map((binding, i) => {
+        const passed = i === 0 || mode !== 'returned' || rounds > 1;
+        return { ...binding, passed, evidence: passed
+          ? sent[i].output.split('\n').find(line => line.startsWith(binding.source + ':')) : '缺少逐条说明' };
+      }));
+    }
+    return { type: 'text', content, usage: { inputTokens: 100, outputTokens: 10 } };
+  });
+  expect(await launchTeamRecipe({ sessionId, plan: division })).toMatchObject({ ok: true });
+  await vi.waitFor(() => expect(messages.at(-1)?.role).toBe('assistant'), { timeout: 10000 });
+  const reply = String(messages.at(-1)?.content);
+  console.info('published findings', lang, mode, JSON.stringify(reply));
+  expect(archive).toHaveBeenCalledTimes(1);
+  expect(readFileSync(archive.mock.results[0].value.pathOrUri, 'utf8')).toBe(reply);
+  expect(reply).toContain('metrics.md: "Median visits: 7. Mean unknown."');
+  if (mode === 'source') {
+    expect(reply).toContain('rules.md: "Do not explore trial sites." — explore 在这里指实地走访。');
+    return;
+  }
+  expect(reply).not.toMatch(/explore|父级|简报 ·/i);
+  expect(reply).toContain('rules.md: "Trial sites excluded." — 原文只给出"排除"这一动作，未定义"试验站点"的判定口径。');
+  expect(reply).toContain('rules.md 中没有均值口径。');
+  // A member cannot repeat a name it was never given.
+  expect(asked).toHaveLength(mode === 'returned' ? 5 : 3);
+  for (const prompt of asked) expect(prompt).not.toMatch(/"role": "(explore|reviewer|plan)"/);
+  const investigators = asked.filter(prompt => prompt.includes('exact source label'));
+  expect(investigators).toHaveLength(mode === 'returned' ? 3 : 2);
+  for (const prompt of investigators) expect(prompt).not.toMatch(/explore|reviewer|父 agent|parent|swarm-agent/i);
+});
+
+async function clickRecoveredBrief(expected: string) {
+  const { JSDOM } = await vi.importActual<{ JSDOM: new () => { window: Window } }>('jsdom');
+  const dom = new JSDOM();
+  vi.stubGlobal('window', dom.window);
+  vi.stubGlobal('document', dom.window.document);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const { registerLibraryHandlers } = await import('../../../src/host/ipc/library.ipc');
+  Object.assign(window, {
+    codeAgentAPI: { invoke: (channel: string, payload: unknown) => handlers.get(channel)?.({}, payload), on: () => () => {} },
+    codeAgentDomainAPI: { invoke: (domain: string, action: string, payload: { itemId: string }) =>
+      domain === IPC_DOMAINS.LIBRARY && action === 'get' && registerLibraryHandlers.routes.actions.get(undefined, payload) },
+  });
+  const { act, createElement } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { SessionAgentsPanel } = await import('../../../src/renderer/components/TaskPanel/SessionAgentsPanel');
+  const { SessionMemberBar } = await import('../../../src/renderer/components/features/expert/SessionMemberBar');
+  const { useAppStore } = await import('../../../src/renderer/stores/appStore');
+  const { useSessionStore } = await import('../../../src/renderer/stores/sessionStore');
+  const session = await getSessionManager().getSession(sessionId);
+  useSessionStore.setState({ currentSessionId: sessionId, sessions: [{ ...session!, messageCount: session!.messages.length, turnCount: 1 }] });
+  const database = getDatabase();
+  const previous = Reflect.get(database, 'swarmTraceRepo');
+  Reflect.set(database, 'swarmTraceRepo', new SwarmTraceRepository(db));
+  try {
+    for (const language of ['zh', 'en'] as const) {
+      useAppStore.setState({ language, activeWorkbenchTab: null, previewTabs: [] });
+      const root = createRoot(document.body);
+      try {
+        await act(async () => root.render(createElement(SessionMemberBar, { sessionId })));
+        const chip = document.querySelector<HTMLButtonElement>('[data-testid="session-member-bar-collapsed"]');
+        expect(chip?.textContent).toContain(language === 'zh' ? '全部 4 项已交付' : 'All 4 delivered');
+        await act(async () => chip!.click());
+        expect(useAppStore.getState().activeWorkbenchTab).toBe('experts');
+        await act(async () => root.render(createElement(SessionAgentsPanel)));
+        const button = Array.from(document.querySelectorAll('button')).find(b =>
+          b.textContent?.includes(language === 'zh' ? '打开定稿' : 'Open final brief'));
+        expect(button, document.body.textContent ?? '').toBeDefined();
+        expect(button?.textContent).toBe(language === 'zh' ? '任务 4 · 打开定稿' : 'Task 4 · Open final brief');
+        await act(async () => button!.click());
+        const tab = useAppStore.getState().previewTabs[0];
+        expect(readFileSync(tab.path, 'utf8')).toBe(expected);
+        console.info('session progress click', language, chip?.textContent, button?.textContent, 'matched final bytes');
+      } finally { await act(async () => root.unmount()); }
+    }
+  } finally {
+    Reflect.set(database, 'swarmTraceRepo', previous);
+    dom.window.close();
+    vi.unstubAllGlobals();
+  }
+}

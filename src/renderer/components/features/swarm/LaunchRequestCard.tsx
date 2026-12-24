@@ -28,8 +28,11 @@ import { useMemberViewStore } from '../../../stores/memberViewStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useTeamReadingStore } from '../../../stores/teamReadingStore';
 import { useI18n } from '../../../hooks/useI18n';
+import { useTeamRecord } from '../../../hooks/useTeamRecord';
+import { teamProgress } from '../../../utils/teamProgress';
 import { DecisionCard, DecisionCollapsedBar, type DecisionOption } from '../../DecisionCard';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
+import { teamWakeCopy } from '@shared/i18n/teamWake';
 import { agentRoleLabel } from '../../../utils/agentRoleLabel';
 
 const EMPTY_AGENTS: SwarmAgentState[] = [];
@@ -77,8 +80,11 @@ function resolveTaskRoleName(
   };
 }
 
-export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ request }) => {
-  const { t } = useI18n();
+export const LaunchRequestCard: React.FC<{
+  request: SwarmLaunchRequest;
+  onInspectIsolatedCopy?: (taskId: string, branch?: string) => void;
+}> = ({ request, onInspectIsolatedCopy }) => {
+  const { t, language } = useI18n();
   const [submitting, setSubmitting] = useState<'approve' | 'reject' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>('approve');
@@ -147,6 +153,13 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
     }).catch(() => undefined);
     return () => { active = false; };
   }, [request.status, request.sessionId, scope, refreshSignal]);
+
+  // A division counts only accepted work, so the card and the progress panel share one public record.
+  const divisionStorageId = request.status === 'approved' && request.tasks.some(task => task.divisionDuty)
+    ? createSwarmTraceStorageId(scope) : undefined;
+  const divisionRecord = useTeamRecord(request.sessionId, divisionStorageId, durableDetail);
+  const accepted = divisionStorageId && new Set(teamProgress([], divisionStorageId, divisionRecord?.posts ?? [], t)
+    .all.filter(item => item.done).map(item => item.id));
 
   const s = t.decisionCard.swarm;
   const summary = request.summary === defaultLaunchSummary(request.agentCount) ? null : request.summary;
@@ -260,7 +273,12 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
         ?? (matchedMembers.length === request.tasks.length && matchedMembers[index]?.role === task.role
           ? matchedMembers[index]
           : undefined);
-      const { displayName, roleLabel, hasBusinessName } = resolveTaskRoleName(
+      // A one-off division names people by duty, as its preview and progress do.
+      const { displayName, roleLabel, hasBusinessName } = task.divisionDuty ? {
+        displayName: task.divisionDuty === 'lead' ? t.expert.teamRecord.lead : teamWakeCopy[language].member(task.role, index + 1),
+        roleLabel: '',
+        hasBusinessName: false,
+      } : resolveTaskRoleName(
         task,
         matched,
         t.agentRoleLabels,
@@ -272,12 +290,13 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
         roleLabel,
         hasBusinessName,
         status: matched?.status,
+        inReview: Boolean(accepted && matched?.status === 'completed' && !accepted.has(task.id)),
         preview: formatTaskPreview(task.task),
       };
     });
 
     const hasMatchedStatus = rosterItems.some((item) => item.status !== undefined);
-    const deliveredCount = rosterItems.filter((item) => item.status === 'completed').length;
+    const deliveredCount = rosterItems.filter((item) => item.status === 'completed' && !item.inReview).length;
     const cancelledCount = rosterItems.filter((item) => item.status === 'cancelled').length;
     const runningCount = rosterItems.filter((item) => item.status === 'running').length;
 
@@ -366,10 +385,14 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
             data-testid="launch-role-roster"
             className="mt-2.5 divide-y divide-border-subtle/70 overflow-hidden rounded-md border border-border-subtle bg-zinc-950/30"
           >
-            {rosterItems.map(({ task, memberId, displayName, roleLabel, hasBusinessName, status, preview }) => {
+            {rosterItems.map(({ task, memberId, displayName, roleLabel, hasBusinessName, status, inReview, preview }) => {
               const permLabel = task.writeAccess ? s.taskWritable : s.taskReadOnly;
+              // A one-off lead writes only the brief the host saves, so there is no copy to open.
+              const isolatedCopy = task.writeAccess && !task.divisionDuty;
               const typeBadgeLabel = hasBusinessName ? `${roleLabel} · ${permLabel}` : permLabel;
-              const statusBadge = statusBadgeFor(status);
+              const statusBadge = inReview
+                ? { label: t.expert.teamRecord.review, cls: 'bg-amber-500/15 text-badge-warning' }
+                : statusBadgeFor(status);
               const isCancelled = status === 'cancelled';
               const isSelected = isApproved
                 && highlightedScopeKey === scopeKey
@@ -395,6 +418,14 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
                       >
                         {typeBadgeLabel}
                       </span>
+                      {isolatedCopy && !onInspectIsolatedCopy && (
+                        <span
+                          data-testid={`swarm-launch-task-isolated-${task.id}`}
+                          className="whitespace-nowrap shrink-0 rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-badge-info"
+                        >
+                          {s.taskIsolatedCopy}
+                        </span>
+                      )}
                     </div>
                     {preview && (
                       <p className="mt-0.5 truncate text-[11px] text-zinc-400">{preview}</p>
@@ -417,17 +448,28 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
 
               if (isApproved) {
                 return (
-                  <button /* ds-allow:button: 成员名册行是整行联动入口（选中并定位右栏对应成员），Button primitive 无此行级形态 */
-                    key={task.id}
-                    type="button"
-                    data-testid={`launch-roster-row-${memberId}`}
-                    onClick={() => handleSelectMember(memberId)}
-                    className={`flex w-full items-center gap-2.5 px-2.5 py-2 text-left transition-colors hover:bg-zinc-800/60 ${
-                      isSelected ? 'bg-blue-500/10 ring-1 ring-inset ring-blue-500/30' : ''
-                    } ${isCancelled ? 'opacity-70' : ''}`}
-                  >
-                    {rowContent}
-                  </button>
+                  <div key={task.id} className="flex items-center">
+                    <button /* ds-allow:button: 成员名册行是整行联动入口（选中并定位右栏对应成员），Button primitive 无此行级形态 */
+                      type="button"
+                      data-testid={`launch-roster-row-${memberId}`}
+                      onClick={() => handleSelectMember(memberId)}
+                      className={`flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-left transition-colors hover:bg-zinc-800/60 ${
+                        isSelected ? 'bg-blue-500/10 ring-1 ring-inset ring-blue-500/30' : ''
+                      } ${isCancelled ? 'opacity-70' : ''}`}
+                    >
+                      {rowContent}
+                    </button>
+                    {isolatedCopy && onInspectIsolatedCopy && (
+                      <button /* ds-allow:button: 历史审批项内的紧凑副本徽标动作，Button primitive 无此形态 */
+                        type="button"
+                        data-testid={`swarm-launch-task-isolated-${task.id}`}
+                        onClick={() => onInspectIsolatedCopy(task.id, task.worktreeBranch)}
+                        className="mr-2 shrink-0 whitespace-nowrap rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-badge-info hover:bg-sky-500/25"
+                      >
+                        {s.taskIsolatedCopy}
+                      </button>
+                    )}
+                  </div>
                 );
               }
 
@@ -438,6 +480,16 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
                   className="flex items-center gap-2.5 px-2.5 py-2"
                 >
                   {rowContent}
+                  {isolatedCopy && onInspectIsolatedCopy && (
+                    <button /* ds-allow:button: 历史审批项内的紧凑副本徽标动作，Button primitive 无此形态 */
+                      type="button"
+                      data-testid={`swarm-launch-task-isolated-${task.id}`}
+                      onClick={() => onInspectIsolatedCopy(task.id, task.worktreeBranch)}
+                      className="shrink-0 whitespace-nowrap rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-badge-info hover:bg-sky-500/25"
+                    >
+                      {s.taskIsolatedCopy}
+                    </button>
+                  )}
                 </div>
               );
             })}

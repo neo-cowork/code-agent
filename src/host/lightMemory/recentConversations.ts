@@ -213,19 +213,24 @@ export async function buildRecentConversationsBlock(options: {
   projectId?: string | null;
   now?: Date;
   enabled?: boolean;
+  allowGlobalFallback?: boolean;
 } = {}): Promise<string | null> {
   if (options.enabled === false) return null;
   try {
     const recentSummaries = (await loadCleanedSummaries())
       .filter((item) => isWithinRecentWindow(item, options.now ?? new Date()));
     const projectId = normalizeProjectId(options.projectId);
+    if (!projectId && options.allowGlobalFallback === false) return null;
     const projectSummaries = projectId
       ? recentSummaries.filter((item) => normalizeProjectId(item.projectId) === projectId)
       : recentSummaries;
     // A project sees only its own recent work. If it has none, legacy/unscoped
     // entries are the safe global fallback; another project's entries never leak in.
+    // When space_only policy disables global fallback, return null instead of unscoped entries.
     const summaries = projectId && projectSummaries.length === 0
-      ? recentSummaries.filter((item) => !normalizeProjectId(item.projectId))
+      ? (options.allowGlobalFallback === false
+        ? []
+        : recentSummaries.filter((item) => !normalizeProjectId(item.projectId)))
       : projectSummaries;
     if (summaries.length === 0) return null;
 

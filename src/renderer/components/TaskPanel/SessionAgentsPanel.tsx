@@ -30,11 +30,18 @@ import { deriveAgentMergeState } from '../../utils/agentMergeState';
 import { useAgentRowStallLevels } from '../../hooks/useAgentRowStallLevels';
 import { stopSessionAgent, type StopSessionAgentTarget } from '../../utils/stopSessionAgent';
 import { isStandaloneSpawnTrace } from '../../utils/agentNodeLifecycle';
-import type { AgentRow } from '../../utils/agentRows';
+import type { AgentRow, AgentRowWorktreeInfo } from '../../utils/agentRows';
 import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { Button } from '../primitives/Button';
 import { usePanelRecord, usePendingTeamLaunch } from '../../hooks/useTeamRecord';
+import { toast } from '../../hooks/useToast';
+import { divisionCopy } from '@shared/i18n/taskDivision';
+import { IPC_DOMAINS } from '@shared/ipc';
+import type { WorkspaceWorktreeRecord } from '@shared/contract/worktree';
+import ipcService from '../../services/ipcService';
 import { DiscussionStream } from '../features/swarm/DiscussionStream';
+import { WorktreeReviewModal } from '../features/worktree/WorktreeReviewModal';
+import { MemberWorktreeBadge, MemberWorktreeReviewButton } from './MemberWorktreeBadge';
 import { SessionTeamRecordView } from './SessionTeamRecordView';
 
 // ponytail: 三行格式化，与成员条历史实现同口径，不提前抽 util
@@ -51,13 +58,19 @@ function formatPanelDuration(ms: number, copy: { seconds: string; minutes: strin
   return interpolate(minutes > 0 ? copy.minutes : copy.seconds, { minutes, seconds });
 }
 
-export const SessionAgentsPanel: React.FC = () => {
-  const { t } = useI18n();
+interface SessionAgentsPanelProps {
+  /** Optional integration hook to open the isolated-copy review modal for a member row. */
+  onReviewMemberWorktree?: (row: AgentRow, worktree: AgentRowWorktreeInfo) => void;
+}
+
+export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReviewMemberWorktree } = {}) => {
+  const { t, language } = useI18n();
   const text = t.expert.memberBar;
   const sessionId = useSessionStore((state) => state.currentSessionId);
   const { rows, conflicts } = useSessionAgentRows(sessionId);
   const team = usePanelRecord(sessionId, rows, t);
   const copy = t.expert.teamRecord;
+  const division = team?.record?.progress.members?.some(m => m.divisionDuty);
   const launch = usePendingTeamLaunch(sessionId);
   const durableDetail = useDurableSwarmRunDetail(sessionId);
   const activeRunId = useSwarmStore((state) => state.activeRunId);
@@ -73,6 +86,30 @@ export const SessionAgentsPanel: React.FC = () => {
   const [stoppingAll, setStoppingAll] = useState(false);
   const [clearingFinished, setClearingFinished] = useState(false);
   const [eventsOpen, setEventsOpen] = useState(false);
+  const [reviewWorktree, setReviewWorktree] = useState<WorkspaceWorktreeRecord | null>(null);
+
+  const handleReviewMemberWorktree = async (row: AgentRow, worktree: AgentRowWorktreeInfo) => {
+    if (onReviewMemberWorktree) {
+      onReviewMemberWorktree(row, worktree);
+      return;
+    }
+    if (!sessionId) return;
+    try {
+      const list = await ipcService.invokeDomain<WorkspaceWorktreeRecord[]>(
+        IPC_DOMAINS.WORKTREE,
+        'list',
+        { sessionId, includeInactive: true },
+      );
+      if (!Array.isArray(list)) return;
+      const matched = list.find(
+        (item) => (worktree.path && item.worktreePath === worktree.path)
+          || (worktree.branch && item.branchName === worktree.branch),
+      );
+      if (matched) setReviewWorktree(matched);
+    } catch {
+      // Best-effort lookup; modal stays closed if host has no matching record
+    }
+  };
 
   const mergeState = deriveAgentMergeState(rows, conflicts);
   const stoppableRows = rows.filter((row) => row.stoppable);
@@ -131,6 +168,7 @@ export const SessionAgentsPanel: React.FC = () => {
     try {
       const result = await stopSessionAgent(stopTarget(row), sessionId, viewedRunId ?? undefined);
       if (result !== 'stopped') setStopHintKey(row.key);
+      else if (division) toast.success(divisionCopy[language].stopped);
       if (row.kind === 'task') {
         await useBackgroundTaskStore.getState().refreshTasks().catch(() => undefined);
       }
@@ -149,6 +187,7 @@ export const SessionAgentsPanel: React.FC = () => {
         ? cancelSwarmRunOrFallback({ sessionId, runId: viewedRunId }, expertRows.map((row) => ({ id: row.key })))
         : Promise.resolve();
       await Promise.all([swarmStop, ...targets.filter((target) => target.kind !== 'expert').map((target) => stopSessionAgent(target, sessionId))]);
+      if (division && expertRows.length && viewedRunId && sessionId) toast.info(divisionCopy[language].stoppedAll);
     } finally {
       setStoppingAll(false);
     }
@@ -242,6 +281,9 @@ export const SessionAgentsPanel: React.FC = () => {
                   {text.panel.backgroundBadge}
                 </span>
               )}
+              {row.worktreeInfo && (
+                <MemberWorktreeBadge rowKey={row.key} worktree={row.worktreeInfo} copy={text.panel} />
+              )}
             </span>
             <span className="mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 leading-relaxed">
               <span
@@ -300,6 +342,14 @@ export const SessionAgentsPanel: React.FC = () => {
           >
             <X className="h-3 w-3" aria-hidden />
           </button>
+        )}
+        {row.worktreeInfo?.status === 'preserved' && (
+          <MemberWorktreeReviewButton
+            row={row}
+            worktree={row.worktreeInfo}
+            copy={text.panel}
+            onReview={(targetRow, wt) => { void handleReviewMemberWorktree(targetRow, wt); }}
+          />
         )}
         {row.stoppable && (
           <button /* ds-allow:button: 行级停是超小文本按钮，与面板顶部停止全部同档 */
@@ -391,6 +441,7 @@ export const SessionAgentsPanel: React.FC = () => {
           stoppingKey={stoppingKey}
           stopHintKey={stopHintKey}
           onStopRow={(row) => { void stopRow(row); }}
+          onReviewMemberWorktree={(row, wt) => { void handleReviewMemberWorktree(row, wt); }}
           renderOrdinaryRow={renderOrdinaryRow}
         />
       ) : (
@@ -442,6 +493,12 @@ export const SessionAgentsPanel: React.FC = () => {
           )}
         </div>
       )}
+      <WorktreeReviewModal
+        worktree={reviewWorktree}
+        projectId={reviewWorktree?.projectId ?? undefined}
+        isOpen={Boolean(reviewWorktree)}
+        onClose={() => setReviewWorktree(null)}
+      />
     </div>
   );
 };

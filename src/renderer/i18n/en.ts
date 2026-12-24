@@ -41,6 +41,7 @@ import { capabilityHubEn } from './capabilityHub';
 import { neoTopicsEn } from './neoTopics';
 import { designToolbarEn } from './designToolbar';
 import { projectSpaceEn } from './projectSpace';
+import { worktreeEn } from './worktree';
 import { inAppValidationEn } from './inAppValidation';
 import { localOpsEn } from './localOps';
 import { onboardingEn } from './onboarding';
@@ -75,6 +76,7 @@ export const en = {
   ...capabilityHubEn,
   ...neoTopicsEn,
   ...projectSpaceEn,
+  ...worktreeEn,
   ...inAppValidationEn,
   ...localOpsEn,
   ...onboardingEn,

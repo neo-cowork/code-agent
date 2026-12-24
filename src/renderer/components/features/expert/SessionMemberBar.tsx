@@ -134,6 +134,15 @@ export function useSessionMembers(sessionId: string | null): MemberPill[] {
       const name = agent.name || roleId;
       const profession = professionOf(roleId);
       const shown = localizeRole(roleId, { name, profession });
+      const liveAgent = liveAgentById.get(agent.id);
+      const mergedAgent: SwarmAgentState = liveAgent && (liveAgent.worktreePath || liveAgent.worktreeBranch || liveAgent.parentWorktreePath)
+        ? {
+            ...agent,
+            worktreePath: agent.worktreePath ?? liveAgent.worktreePath,
+            worktreeBranch: agent.worktreeBranch ?? liveAgent.worktreeBranch,
+            parentWorktreePath: agent.parentWorktreePath ?? liveAgent.parentWorktreePath,
+          }
+        : agent;
       return {
         key: agent.id,
         roleId,
@@ -145,8 +154,8 @@ export function useSessionMembers(sessionId: string | null): MemberPill[] {
         status: pillStatusOf(agent.status),
         isLead: roleId === teamLeadRoleId,
         filesChanged: agent.filesChanged,
-        lastActivityAt: memberProgressAnchor(agent, liveAgentById.get(agent.id)),
-        agent,
+        lastActivityAt: memberProgressAnchor(agent, liveAgent),
+        agent: mergedAgent,
         record: records?.[index],
       } satisfies MemberPill;
     });
@@ -185,12 +194,12 @@ export function useSessionMembers(sessionId: string | null): MemberPill[] {
 }
 
 /** chip 左侧头像叠：专家用角色头像三级回落，普通代理/后台任务一律 lucide Bot（08-22 拍板）。 */
-const ChipAvatar: React.FC<{ row: AgentRow }> = ({ row }) => {
+const ChipAvatar: React.FC<{ row: AgentRow; name?: string }> = ({ row, name }) => {
   if (row.kind === 'expert') {
     return (
       <RoleInitialAvatar
         roleId={row.roleId ?? row.name}
-        name={row.displayName ?? row.name}
+        name={name ?? row.displayName ?? row.name}
         icon={row.icon}
         className="h-4 w-4 border border-zinc-900 text-[8px]"
       />
@@ -375,7 +384,7 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
       className={`${allCancelled ? 'flex min-w-0 flex-1 items-center gap-1.5 px-2 text-left text-xs leading-5 text-zinc-500 opacity-75 transition-opacity hover:opacity-100 hover:text-zinc-300' : 'mb-1.5 flex w-full items-center gap-1.5 px-2 text-left text-[11px] text-zinc-500 hover:text-zinc-300'}`}
     >
       <span className="flex -space-x-1.5">
-        {rows.slice(0, 4).map((row) => <ChipAvatar key={row.key} row={row} />)}
+        {rows.slice(0, 4).map((row) => <ChipAvatar key={row.key} row={row} name={team?.progress.displayNames.get(row.key)} />)}
       </span>
       <span className={mixed || outcome === 'delete-incomplete' ? undefined : 'truncate'}>{visibleSummary}</span>
       {teamChip ? (

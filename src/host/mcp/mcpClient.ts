@@ -41,6 +41,7 @@ import { isMcpStatusUsableForScope, setInProcessMcpServerIdsProvider, setMcpConn
 import { buildCuaAgentCursorCapabilityForToolCall, refusedCuaCall } from './cuaAgentCursor';
 import { CUA_READONLY_TOOLS, gateCuaToolCall } from './cuaSessionLock';
 import { withCuaScrollAmount } from './cuaScrollAmount';
+import { withCuaPointClickPreflight } from './cuaPointClickPreflight';
 import { gateCuaBudget } from './cuaTrajectoryBudget';
 import { finishCuaTakeoverCall, noteCuaTakeoverCall } from './cuaTakeoverWindow';
 import { recordCuaFailure } from './cuaFailureStats';
@@ -898,6 +899,13 @@ export class MCPClient extends EventEmitter {
     };
   }
 
+  async checkCuaPointClickBeforeApproval(toolCallId: string, toolName: string, args: Record<string, unknown>, options: MCPToolCallOptions): Promise<ToolResult | null> {
+    const serverName = CUA_DRIVER_SERVER_NAME;
+    const client = this.clients.get(serverName);
+    if (!client || shouldBlockRawCuaInvocation(serverName, options)) return null;
+    return this.idleReaper.withServerUse(serverName, () => withCuaPointClickPreflight({ toolCallId, serverName, toolName, args }, client, options, async () => null, true));
+  }
+
   /**
    * 调用 MCP 工具
    */
@@ -1017,8 +1025,10 @@ export class MCPClient extends EventEmitter {
 
     try {
       // 429：同一 client 上等 Retry-After 后重打（不 reconnect）；预算耗尽才回落到既有连接中断分类。
-      const invokeTool = async () => throwIfWpsPersonalSignInRequired(this.serverConfigs.get(serverName), await this.registry.callExternalTool(
-        toolCallId, serverName, toolName, args, client, { timeoutMs, abortSignal, sessionId, privatePayload, ...(app ? { app } : {}) }));
+      const invokeTool = async () => withCuaPointClickPreflight({ toolCallId, serverName, toolName, args }, client, options, async () =>
+        throwIfWpsPersonalSignInRequired(this.serverConfigs.get(serverName), await this.registry.callExternalTool(
+          toolCallId, serverName, toolName, args, client, { timeoutMs, abortSignal, sessionId, privatePayload, ...(app ? { app } : {}) })));
+
       let result = singleDelivery
         ? await invokeTool()
         : await callMcpToolWithRateLimitRetry(serverName, invokeTool, { signal: abortSignal });
@@ -1079,9 +1089,8 @@ export class MCPClient extends EventEmitter {
           logger.info(`Reconnected to ${serverName}, retrying tool call...`);
           const retryClient = this.clients.get(serverName);
           if (retryClient) {
-            const retryResult = await this.registry.retryToolCall(
-              toolCallId, serverName, toolName, args, retryClient, startTime, abortSignal, app, privatePayload,
-            );
+            const retryResult = await withCuaPointClickPreflight({ toolCallId, serverName, toolName, args }, retryClient, options, () =>
+              this.registry.retryToolCall(toolCallId, serverName, toolName, args, retryClient, startTime, abortSignal, app, privatePayload));
             if (retryResult) return retryResult;
           }
         }

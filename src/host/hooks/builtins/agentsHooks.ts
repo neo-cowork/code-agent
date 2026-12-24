@@ -45,11 +45,22 @@ export async function sessionStartAgentsInjectHook(
       };
     }
 
-    // 使用缓存的发现服务。把 hook 配置的 maxDepth 真正传到扫描层，避免先全量扫再过滤。
+    const additionalRoots = Array.from(new Set(
+      (context.workspaceScope?.roots ?? [])
+        .map((root) => path.resolve(root.path))
+        .filter((rootPath) => (
+          Boolean(rootPath)
+          && rootPath !== workingDirectory
+          && rootPath !== path.parse(rootPath).root
+        )),
+    ));
+
+    // 使用缓存的发现服务。把 hook 配置的 maxDepth 与多源 additionalRoots 传到扫描层，避免先全量扫再过滤。
     const result = await discoverAgentFilesCached(workingDirectory, {
       maxDepth,
       includeParents,
       maxFiles: MAX_AGENT_FILES_TO_INJECT,
+      ...(additionalRoots.length > 0 ? { additionalRoots } : {}),
     });
 
     if (result.files.length === 0) {
@@ -65,9 +76,10 @@ export async function sessionStartAgentsInjectHook(
     // 构建注入内容
     const sections: string[] = [];
 
-    // Discovery already orders ancestors before their descendants.
+    // Discovery already orders ancestors before their descendants, followed by additional roots.
+    const allowedRoots = [workingDirectory, ...additionalRoots];
     const filteredFiles = result.files.filter((file) =>
-      includeParents || isPathWithinRoot(file.absolutePath, workingDirectory));
+      includeParents || allowedRoots.some((root) => isPathWithinRoot(file.absolutePath, root)));
 
     let injectedChars = 0;
     let truncated = result.truncated || filteredFiles.length > MAX_AGENT_FILES_TO_INJECT;

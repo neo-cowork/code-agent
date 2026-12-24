@@ -7,6 +7,11 @@ export const INFERENCE_TIMEOUTS = {
    * 挂死会话即此形态。普通瞬态错误（502/ECONNRESET，秒级失败）的重试预算不变。
    */
   TIMEOUT_RETRY_MAX: 2,
+  /** Attended computer tasks, measured from serialized request dispatch. */
+  COMPUTER_USE_FIRST_OUTPUT_MS: 15_000,
+  // Hidden reasoning does not extend this final wait for visible output.
+  COMPUTER_USE_RETRY_MS: 60_000,
+  COMPUTER_USE_SIZE_ALLOWANCE: { bytes: 32 * 1024, ms: 1_000, maxMs: 15_000 },
   /** artifact 修复 compact 重发（更小上下文单发）的整请求超时 */
   ARTIFACT_COMPACT_RETRY_REQUEST_MS: 90_000,
   /** 同上：首字节超时 */
@@ -108,6 +113,12 @@ export const CUA_SCROLL_CHECK = {
   LOOK_TIMEOUT_MS: 3_000,
 } as const;
 
+/** Short, independent deadlines for the read-only coordinate-click checks. */
+export const CUA_POINT_CLICK_CHECK = {
+  LIST_TIMEOUT_MS: 750,
+  ZOOM_TIMEOUT_MS: 1_500,
+} as const;
+
 /** DAG 调度器配置 */
 export const DAG_SCHEDULER = {
   /** 默认超时 */
@@ -186,6 +197,9 @@ export const INTERACTION_TIMEOUTS = {
    * 等待用户，等待期间由 beginHumanWait/endHumanWait 暂停该会话的工具计时。
    */
   PARKED_APPROVAL: 86_400_000,
+  WAKE_OWNER_WAIT: 35_000,
+  WAKE_OWNER_POLL: 250,
+  WAKE_APPROVAL_RECHECK: 30_000,
   /** cron/heartbeat 及断线续跑的停车审批无人应答降级期限（30 分钟）；channel/voice 仍走 24h 兜底。 */
   UNATTENDED_PARKED_APPROVAL_DEGRADE: 1_800_000,
   /** Pending mail drafts remain available for seven days from creation. */
@@ -642,6 +656,8 @@ export const SUBAGENT_EXECUTION_TIMEOUTS = {
 export const SUBAGENT_COMPLETION_NOTIFICATIONS = {
   /** 完成提醒内联输出最大字符数；超限落盘并只给指针。 */
   INLINE_OUTPUT_LIMIT: 4_096,
+  FILES_WRITTEN_LIMIT: 20,
+  DENIED_STEP_LIMIT: 240,
   /** 批量 idle 唤醒合并窗口，防同一 session 同时完成时多次启动父会话。 */
   IDLE_WAKE_DEBOUNCE: 50,
 } as const;

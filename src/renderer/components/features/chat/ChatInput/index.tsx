@@ -24,6 +24,7 @@ import { IPC_DOMAINS } from '@shared/ipc';
 import { InputArea, InputAreaRef } from './InputArea';
 import { TaskNotice } from './TaskNotice';
 import { ComposerSlot, SlotEntry } from './ComposerSlot';
+import { DivisionPreview } from './DivisionPreview';
 import { InputAddMenu } from './InputAddMenu';
 import { SuggestionBar, keepRenderableSuggestions } from './SuggestionBar';
 import { ComposerCoreActions, type ComposerCoreAction } from './ComposerCoreActions';
@@ -1402,6 +1403,13 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       onDragLeave={handleDragLeave}
       onDrop={(event) => { markUserDraftEdit(); handleDrop(event); }}
     >
+      <DivisionPreview sessionId={currentSessionId} scopeProjectId={scopeProjectId} disabled={!!(isProcessing || disabled || isUploading)}
+        onStarted={(goal) => {
+          addToInputHistory(goal);
+          setValue('');
+          handleDraftCleared();
+          setPendingAgentSelection(null);
+        }} />
       {deniedConnector && (
         <WorkbenchConnectorRecoverySheet capability={deniedConnector} onClose={() => setDeniedConnectorId(null)} />
       )}
@@ -1756,7 +1764,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
             {/* pb-2(8) 不是 16 的笔误：16px 字形居中在 32px 可见盒里，44px 伪元素命中区不改布局，
                 盒底自带 8px 隐形 chrome，8+8=16 才是「图标到下边框」距离，与左轨的 16 一致。 */}
             {/* "+" 二级菜单（Codex 风格 B+）— 收纳上传附件 + 能力入口 + 交互模式 */}
-            <InputAddMenu
+            <InputAddMenu draft={value}
               onFileSelect={(files) => { markUserDraftEdit(); handleFileSelect(files); }}
               onSelectCapability={(capability) => { markUserDraftEdit(); selectWorkbenchCapabilityForCurrentTurn(capability); }}
             />
