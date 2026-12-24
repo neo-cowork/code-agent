@@ -114,11 +114,55 @@ const VERIFIED_NUMERIC_METRIC_KEY_RE =
   /^(?:(?:[a-z][a-z0-9]*[_-])*(?:token|tokens)[_-]?(?:count|counts|total|sum|avg|min|max|limit|budget|size|length|len|ratio|rate|percent|pct|bytes|chars|lines|rows|index|offset|ms|sec|seconds|duration|usage|used|spent|remaining|hits|misses)|(?:total|max|min|avg|input|output|prompt|completion|cached|cache|remaining|used|spent|num|count|estimated|original|truncated)[_-]?tokens?|(?:[a-z][a-z0-9]*[_-])*(?:secret|secrets|cookie|cookies|password|credential|credentials|key|keys|private)[_-]?(?:count|counts|length|len))$/i;
 
 /**
- * Keys whose values represent primary business totals/answers/metrics.
- * Masking or altering one of these invalidates business completeness.
+ * Normalized words whose presence in a key name (camelCase, snake_case, or kebab-case)
+ * marks the field as a primary business total/metric/answer. Masking or rewriting it
+ * (including host-path rewrites or string-typed counts) invalidates completeness.
  */
-const CRITICAL_BUSINESS_KEY_RE =
-  /(?:^|[_-])(?:total|sum|amount|balance|count|result|results|value|values|answer|summary|score|metric|price|cost|net|gross|subtotal|revenue|profit|delta|diff|ratio|rate|avg|average|min|max|median|matchingLines|occurrences|tailTotal)$/i;
+const CRITICAL_BUSINESS_WORDS = new Set([
+  'total',
+  'totals',
+  'sum',
+  'amount',
+  'balance',
+  'count',
+  'counts',
+  'result',
+  'results',
+  'value',
+  'values',
+  'answer',
+  'answers',
+  'summary',
+  'score',
+  'metric',
+  'metrics',
+  'price',
+  'cost',
+  'net',
+  'gross',
+  'subtotal',
+  'revenue',
+  'profit',
+  'delta',
+  'diff',
+  'ratio',
+  'rate',
+  'avg',
+  'average',
+  'min',
+  'max',
+  'median',
+  'occurrences',
+]);
+
+function splitKeyWords(key: string): string[] {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
 
 function isVerifiedNumericMetricKey(key: string): boolean {
   return VERIFIED_NUMERIC_METRIC_KEY_RE.test(key);
@@ -127,7 +171,7 @@ function isVerifiedNumericMetricKey(key: string): boolean {
 function isCriticalBusinessKey(key: string | undefined, originalValue: unknown): boolean {
   if (!key) return true; // Root scalar/value itself was redacted.
   if (typeof originalValue === 'number') return true;
-  return CRITICAL_BUSINESS_KEY_RE.test(key);
+  return splitKeyWords(key).some((word) => CRITICAL_BUSINESS_WORDS.has(word));
 }
 
 function escapeRegExp(literal: string): string {
@@ -162,8 +206,8 @@ function formatChildPath(parentPath: string, key: string | number): string {
  * Unlike `sanitizeLogValue` (which remains strict for logs/audit and redacts keys
  * like `tokenCount` unconditionally), this preserves verified numeric/boolean metric
  * keys (e.g. `tokenCount: 42`) while strictly redacting sensitive keys, secret
- * patterns inside strings, and host paths, and reports every redacted scope and
- * whether a critical business value was altered.
+ * patterns and host paths in both object keys and values, and reports every redacted
+ * scope (using scrubbed paths) and whether a critical business value was altered.
  */
 export function sanitizeBusinessValue(
   value: unknown,
@@ -178,10 +222,28 @@ export function sanitizeBusinessValue(
     redactedScopes.push({ path, reason, critical });
   };
 
+  const scrubObjectKey = (rawKey: string): {
+    safeKey: string;
+    secretChanged: boolean;
+    hostPathChanged: boolean;
+  } => {
+    const afterSecrets = redactSecrets(rawKey);
+    const secretChanged = afterSecrets !== rawKey;
+    const scrubbed = scrubHostPaths(afterSecrets, hostPaths);
+    return {
+      safeKey: scrubbed.text,
+      secretChanged,
+      hostPathChanged: scrubbed.changed,
+    };
+  };
+
   const walk = (node: unknown, currentPath: string, key?: string): unknown => {
     if (node === null || node === undefined) return node;
 
     if (key && isSensitiveLogKey(key)) {
+      // Only finite numbers and booleans qualify as verified numeric/flag metrics;
+      // string values (including numeric strings like `tokenCount: '1234'`) are masked
+      // and critical metric keys downgrade completeness.
       const isAllowedMetric = isVerifiedNumericMetricKey(key)
         && ((typeof node === 'number' && Number.isFinite(node)) || typeof node === 'boolean');
       if (isAllowedMetric) return node;
@@ -197,7 +259,7 @@ export function sanitizeBusinessValue(
       const scrubbed = scrubHostPaths(current, hostPaths);
       if (scrubbed.changed) {
         current = scrubbed.text;
-        record(currentPath, 'host_path', false);
+        record(currentPath, 'host_path', isCriticalBusinessKey(key, node));
       }
       return current;
     }
@@ -208,7 +270,7 @@ export function sanitizeBusinessValue(
       const msgRedacted = redactSecrets(node.message);
       if (msgRedacted !== node.message) record(`${currentPath}.message`, 'secret_pattern', true);
       const msgScrubbed = scrubHostPaths(msgRedacted, hostPaths);
-      if (msgScrubbed.changed) record(`${currentPath}.message`, 'host_path', false);
+      if (msgScrubbed.changed) record(`${currentPath}.message`, 'host_path', true);
       return { name: node.name, message: msgScrubbed.text };
     }
     if (seen.has(node)) return '[Circular]';
@@ -219,8 +281,24 @@ export function sanitizeBusinessValue(
         return node.map((item, idx) => walk(item, formatChildPath(currentPath, idx), undefined));
       }
       const out: Record<string, unknown> = {};
+      const usedKeys = new Set<string>();
       for (const [childKey, childValue] of Object.entries(node as Record<string, unknown>)) {
-        out[childKey] = walk(childValue, formatChildPath(currentPath, childKey), childKey);
+        const keyCheck = scrubObjectKey(childKey);
+        let finalKey = keyCheck.safeKey;
+        if (usedKeys.has(finalKey)) {
+          let suffix = 2;
+          while (usedKeys.has(`${finalKey}#${suffix}`)) suffix += 1;
+          finalKey = `${finalKey}#${suffix}`;
+        }
+        usedKeys.add(finalKey);
+        const childPath = formatChildPath(currentPath, finalKey);
+        if (keyCheck.secretChanged) {
+          record(childPath, 'secret_pattern', false);
+        }
+        if (keyCheck.hostPathChanged) {
+          record(childPath, 'host_path', false);
+        }
+        out[finalKey] = walk(childValue, childPath, finalKey);
       }
       return out;
     } finally {

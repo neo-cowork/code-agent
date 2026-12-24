@@ -55,6 +55,8 @@ export interface ToolResultArchiveRef {
   workspaceDigest?: string;
   /** Host-assigned permission scope tag required to read this archive back. */
   permissionScope?: string;
+  /** Tools whose reads produced this archive (revoking any of them revokes archive access). */
+  sourceTools?: readonly string[];
   /** Expiration timestamp in ms since epoch. */
   expiresAt?: number;
 }
@@ -71,6 +73,7 @@ interface StrictSpillOptions {
   principalId?: string;
   workspace?: string;
   permissionScope?: string;
+  sourceTools?: readonly string[];
   toolCallId?: string;
   sourceMessageId?: string;
   reason?: string;
@@ -96,6 +99,7 @@ interface ToolResultArchiveAccess {
   workspace?: string;
   permissionScope?: string;
   deniedToolNames?: readonly string[];
+  allowedToolNames?: readonly string[];
   revoked?: boolean;
   now?: number;
 }
@@ -166,6 +170,17 @@ export function resolveArchivePrincipal(input?: { agentId?: string; channelGuest
   return senderId ? `guest:${senderId}:${base}` : `guest:${base}`;
 }
 
+/** Resolve a deterministic permission scope tag for strict archive binding. */
+export function resolveArchivePermissionScope(input?: { toolScope?: unknown; channelGuest?: unknown }): string {
+  const mode = input?.channelGuest ? 'guest' : 'owner';
+  const scopePart = input?.toolScope && typeof input.toolScope === 'object'
+    ? sha256(JSON.stringify(input.toolScope)).slice(0, 12)
+    : typeof input?.toolScope === 'string' && input.toolScope.trim()
+      ? sanitizeSegment(input.toolScope.trim())
+      : 'default';
+  return `archive:${mode}:${scopePart}:v1`;
+}
+
 /** 获取 session 的工具结果落盘目录：~/.code-agent/tmp/<session>/tool-results/ */
 export function getToolResultSpillDir(sessionId?: string): string {
   return path.join(
@@ -206,7 +221,7 @@ function buildArtifactId(options: {
  * Requires valid sessionId, principalId, and workspace — never falls back to `shared`.
  */
 export function spillStrictToolResultArchive(options: StrictSpillOptions): StrictSpillResult {
-  const { content, toolName, sessionId, principalId, workspace, permissionScope, toolCallId, sourceMessageId } = options;
+  const { content, toolName, sessionId, principalId, workspace, permissionScope, sourceTools, toolCallId, sourceMessageId } = options;
   if (!content) return { ok: false, code: 'ARCHIVE_EMPTY_CONTENT' };
   const bytes = Buffer.byteLength(content, 'utf-8');
   if (bytes > TOOL_RESULT_SPILL.MAX_SPILL_BYTES) return { ok: false, code: 'ARCHIVE_TOO_LARGE' };
@@ -249,7 +264,8 @@ export function spillStrictToolResultArchive(options: StrictSpillOptions): Stric
       strict: true,
       principalId: principalId.trim(),
       workspaceDigest: computeWorkspaceDigest(workspace),
-      ...(permissionScope ? { permissionScope } : {}),
+      permissionScope: permissionScope?.trim() || resolveArchivePermissionScope(),
+      ...(sourceTools?.length ? { sourceTools: [...new Set(sourceTools.map((t) => t.trim()).filter(Boolean))] } : {}),
       expiresAt: now + ttlMs,
     };
     fs.writeFileSync(filePath, content, 'utf-8');
@@ -368,19 +384,30 @@ function verifyAndReadToolResultArchive(
       return { ok: false, code: 'ARCHIVE_CROSS_WORKSPACE' };
     }
     if (archiveRef.permissionScope
-        && access.permissionScope !== undefined
-        && access.permissionScope !== archiveRef.permissionScope) {
+        && (!access.permissionScope || access.permissionScope !== archiveRef.permissionScope)) {
       return { ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' };
     }
-    if (access.deniedToolNames?.some((name) => name.trim().toLowerCase() === archiveRef.toolName.toLowerCase())) {
+    const requiredTools = new Set(
+      [archiveRef.toolName, ...(archiveRef.sourceTools ?? [])]
+        .map((name) => name.trim().toLowerCase())
+        .filter(Boolean),
+    );
+    if (access.deniedToolNames?.some((name) => requiredTools.has(name.trim().toLowerCase()))) {
       return { ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' };
+    }
+    if (access.allowedToolNames && access.allowedToolNames.length > 0) {
+      const allowed = new Set(access.allowedToolNames.map((name) => name.trim().toLowerCase()));
+      if (!allowed.has('read_tool_result_archive')
+          || [...requiredTools].some((tool) => tool !== archiveRef.toolName.toLowerCase() && !allowed.has(tool))) {
+        return { ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' };
+      }
     }
   } else if (access?.sessionId && archiveRef.sessionId !== TOOL_RESULT_SPILL.SHARED_SESSION
       && archiveRef.sessionId !== access.sessionId) {
     return { ok: false, code: 'ARCHIVE_CROSS_SESSION' };
   }
 
-  if (typeof archiveRef.expiresAt === 'number' && now > archiveRef.expiresAt) {
+  if (typeof archiveRef.expiresAt === 'number' && now >= archiveRef.expiresAt) {
     return { ok: false, code: 'ARCHIVE_EXPIRED' };
   }
 

@@ -32,6 +32,7 @@ interface ProgramTrustSnapshot {
   readonly untrusted: boolean;
   readonly untrustedSourceRefs: readonly string[];
   readonly unknownExecution: boolean;
+  readonly usedTools?: readonly string[];
 }
 
 interface ProgramOutcomeScope {
@@ -135,8 +136,13 @@ export function buildProgramOutcome(input: BuildProgramOutcomeInput): ProgramOut
     : undefined;
   const errorCode = !input.ok ? (input.terminal ?? input.errorCode) : undefined;
 
+  const effectiveBudget = Math.min(
+    INTERACTIVE_SCRIPT.outputBytes,
+    Math.max(0, Math.floor(input.budgetBytes ?? INTERACTIVE_SCRIPT.outputBytes)),
+  );
+
   if (!input.ok || sanitized.value === undefined) {
-    return {
+    const unavailableCandidate: ProgramOutcome = {
       kind: 'program_outcome',
       version: 1,
       status,
@@ -148,6 +154,9 @@ export function buildProgramOutcome(input: BuildProgramOutcomeInput): ProgramOut
       ...(untrustedSourceRefs ? { untrustedSourceRefs } : {}),
       ...(errorCode ? { errorCode } : {}),
     };
+    return utf8Bytes(unavailableCandidate) <= Math.max(INTERACTIVE_SCRIPT.minEnvelopeBytes, effectiveBudget)
+      ? unavailableCandidate
+      : compressProgramOutcomeToBudget(unavailableCandidate, effectiveBudget, { archiveAvailable: false });
   }
 
   const fullCandidate: ProgramOutcome = {
@@ -163,17 +172,14 @@ export function buildProgramOutcome(input: BuildProgramOutcomeInput): ProgramOut
     ...(untrustedSourceRefs ? { untrustedSourceRefs } : {}),
   };
 
-  const effectiveBudget = Math.min(
-    INTERACTIVE_SCRIPT.outputBytes,
-    Math.max(0, Math.floor(input.budgetBytes ?? INTERACTIVE_SCRIPT.outputBytes)),
-  );
-  if (utf8Bytes(fullCandidate) <= effectiveBudget) {
+  if (utf8Bytes(fullCandidate) <= Math.max(INTERACTIVE_SCRIPT.minEnvelopeBytes, effectiveBudget)) {
     return fullCandidate;
   }
 
   // Value exceeds inline budget: attempt strict scoped archive of full sanitized value.
   // Never falls back to shared; failure must never promise retrievability.
   const fullValueJson = JSON.stringify(sanitized.value);
+  const sourceTools = [SCRIPT_RUNTIME.PROGRAMMATIC_PARENT, ...(input.trust?.usedTools ?? [])];
   const spill = spillStrictToolResultArchive({
     content: fullValueJson,
     toolName: SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
@@ -181,6 +187,7 @@ export function buildProgramOutcome(input: BuildProgramOutcomeInput): ProgramOut
     principalId: input.scope?.principalId,
     workspace: input.scope?.workspace,
     permissionScope: input.scope?.permissionScope,
+    sourceTools,
     toolCallId: input.toolCallId,
     sourceMessageId: input.sourceMessageId,
     reason: 'program-outcome-oversize',

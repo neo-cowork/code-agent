@@ -109,8 +109,9 @@ export class InteractiveTurn {
     ).map(child => child.schema.name);
     const activeMs = Math.min(input.timeoutMs ?? limits.activeMs, limits.activeMs);
     const output = Math.min(input.remainingOutputBytes ?? limits.outputBytes, limits.outputBytes);
+    const minOutput = input.allowOversizeOutput ? 0 : 1;
     if (!names.length || !Number.isSafeInteger(activeMs) || activeMs <= 0
-        || !Number.isSafeInteger(output) || output <= 0 || typeof input.code !== 'string'
+        || !Number.isSafeInteger(output) || output < minOutput || typeof input.code !== 'string'
         || Buffer.byteLength(input.code) > limits.sourceBytes || !input.code.trim() || !validBody(input.code)) {
       this.failures++;
       return { ok: false, error: 'INVALID_PROGRAM' } as const;

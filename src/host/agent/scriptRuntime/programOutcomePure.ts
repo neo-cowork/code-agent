@@ -9,11 +9,18 @@ import type {
 
 const VALID_STATUSES = new Set<ProgramOutcomeStatus>(['complete', 'partial', 'failed', 'cancelled', 'unknown']);
 const VALID_DELIVERIES = new Set<ProgramOutcomeDelivery>(['full', 'preview', 'unavailable']);
+const MAX_CANCELLED_OUTCOME_ENTRIES = 64;
 
 const cancelledProgramOutcomes = new Map<string, ProgramOutcome>();
 
 export function recordCancelledProgramOutcome(toolCallId: string, outcome: ProgramOutcome): void {
+  if (cancelledProgramOutcomes.has(toolCallId)) cancelledProgramOutcomes.delete(toolCallId);
   cancelledProgramOutcomes.set(toolCallId, outcome);
+  while (cancelledProgramOutcomes.size > MAX_CANCELLED_OUTCOME_ENTRIES) {
+    const oldest = cancelledProgramOutcomes.keys().next().value;
+    if (oldest === undefined) break;
+    cancelledProgramOutcomes.delete(oldest);
+  }
 }
 
 export function consumeCancelledProgramOutcome(toolCallId: string): ProgramOutcome | undefined {
@@ -68,7 +75,7 @@ export function utf8Bytes(value: unknown): number {
 }
 
 /**
- * Extract key numeric/boolean/short-scalar summary statistics from a program value,
+ * Extract key numeric/boolean/short-scalar summary statistics from a sanitized program value,
  * including fields placed at the tail of a large single-line JSON payload.
  */
 function extractSummaryStats(value: unknown): Record<string, number | string | boolean> | undefined {
@@ -173,8 +180,10 @@ function compactValueAtLevel(
 
 /**
  * Compress a host-issued ProgramOutcome so its serialized UTF-8 byte length fits
- * inside `budgetBytes` (capped at 32 KiB) while preserving status, key stats,
- * unresolved items, sourceRefs, redaction scopes, untrusted flag, and valid artifactId.
+ * inside `min(32 KiB, budgetBytes)` (floored at `INTERACTIVE_SCRIPT.minEnvelopeBytes`)
+ * while preserving status, unresolved codes, key stats, redaction/untrusted flags,
+ * valid artifactId, and as many sourceRefs as fit (explicitly stating `omittedSourceRefs`
+ * whenever any refs must be omitted).
  */
 export function compressProgramOutcomeToBudget(
   outcome: ProgramOutcome,
@@ -185,7 +194,8 @@ export function compressProgramOutcomeToBudget(
     archiveFailureCode?: string;
   },
 ): ProgramOutcome {
-  const effectiveBudget = Math.min(INTERACTIVE_SCRIPT.outputBytes, Math.max(0, Math.floor(budgetBytes)));
+  const clamped = Math.min(INTERACTIVE_SCRIPT.outputBytes, Math.max(0, Math.floor(budgetBytes)));
+  const effectiveBudget = Math.max(INTERACTIVE_SCRIPT.minEnvelopeBytes, clamped);
   const originalBytes = outcome.previewMeta?.originalBytes ?? utf8Bytes(outcome);
   const summaryStats = outcome.previewMeta?.summaryStats ?? extractSummaryStats(outcome.value);
   const archiveAvailable = archive ? archive.archiveAvailable : outcome.previewMeta?.archiveAvailable === true;
@@ -193,50 +203,85 @@ export function compressProgramOutcomeToBudget(
   const archiveFailureCode = archiveAvailable
     ? undefined
     : (archive?.archiveFailureCode ?? outcome.previewMeta?.archiveFailureCode);
+  const allSourceRefs = outcome.evidence.sourceRefs;
+  const priorOmitted = outcome.evidence.omittedSourceRefs ?? 0;
 
-  const buildEnvelope = (
-    delivery: ProgramOutcomeDelivery,
-    value: unknown | undefined,
-    compactEvidence: boolean,
-  ): ProgramOutcome => {
-    const evidence: ProgramOutcomeEvidence = compactEvidence
+  const buildEnvelope = (opts: {
+    delivery: ProgramOutcomeDelivery;
+    value: unknown | undefined;
+    compactEvidence: boolean;
+    sourceRefLimit?: number;
+    includeUntrustedRefs?: boolean;
+    includeRedactedScopes?: boolean;
+    statsLimit?: number;
+    includePreviewMeta?: boolean;
+  }): ProgramOutcome => {
+    const keptRefs = opts.sourceRefLimit !== undefined
+      ? allSourceRefs.slice(0, opts.sourceRefLimit)
+      : allSourceRefs;
+    const omittedCount = priorOmitted + (allSourceRefs.length - keptRefs.length);
+    const evidence: ProgramOutcomeEvidence = opts.compactEvidence
       ? {
-          sourceRefs: outcome.evidence.sourceRefs,
+          sourceRefs: keptRefs,
+          ...(omittedCount > 0 ? { omittedSourceRefs: omittedCount } : {}),
           unresolved: outcome.evidence.unresolved,
           calls: outcome.evidence.calls,
           ...(outcome.evidence.coverageState ? { coverageState: outcome.evidence.coverageState } : {}),
         }
-      : outcome.evidence;
-    const previewMeta: ProgramOutcomePreviewMeta = {
-      originalBytes,
-      deliveredBytes: 0,
-      budgetBytes: effectiveBudget,
-      archiveAvailable,
-      ...(archiveFailureCode ? { archiveFailureCode } : {}),
-      ...(summaryStats ? { summaryStats } : {}),
-    };
+      : {
+          ...outcome.evidence,
+          sourceRefs: keptRefs,
+          ...(omittedCount > 0 ? { omittedSourceRefs: omittedCount } : {}),
+        };
+    const trimmedStats = summaryStats
+      ? (opts.statsLimit !== undefined
+          ? Object.fromEntries(Object.entries(summaryStats).slice(0, opts.statsLimit))
+          : summaryStats)
+      : undefined;
+    const statsToEmit = trimmedStats && Object.keys(trimmedStats).length > 0 ? trimmedStats : undefined;
+    const previewMeta: ProgramOutcomePreviewMeta | undefined = opts.includePreviewMeta === false
+      ? undefined
+      : {
+          originalBytes,
+          deliveredBytes: 0,
+          budgetBytes: effectiveBudget,
+          archiveAvailable,
+          ...(archiveFailureCode ? { archiveFailureCode } : {}),
+          ...(statsToEmit ? { summaryStats: statsToEmit } : {}),
+        };
     const draft: ProgramOutcome = {
       kind: 'program_outcome',
       version: 1,
       status: outcome.status,
-      ...(value !== undefined ? { value } : {}),
+      ...(opts.value !== undefined ? { value: opts.value } : {}),
       evidence,
       redacted: outcome.redacted,
-      ...(outcome.redactedScopes?.length ? { redactedScopes: outcome.redactedScopes } : {}),
-      delivery,
+      ...(opts.includeRedactedScopes !== false && outcome.redactedScopes?.length
+        ? { redactedScopes: outcome.redactedScopes }
+        : {}),
+      delivery: opts.delivery,
       ...(artifactId ? { artifactId } : {}),
       untrusted: outcome.untrusted,
-      ...(outcome.untrustedSourceRefs?.length ? { untrustedSourceRefs: outcome.untrustedSourceRefs } : {}),
+      ...(opts.includeUntrustedRefs !== false && outcome.untrustedSourceRefs?.length
+        ? { untrustedSourceRefs: outcome.untrustedSourceRefs }
+        : {}),
       ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
-      previewMeta,
+      ...(previewMeta ? { previewMeta } : {}),
     };
-    const deliveredBytes = utf8Bytes(draft);
-    return {
+    if (!previewMeta) return draft;
+    // Measure final serialized size with the actual deliveredBytes digit length.
+    const firstPass = utf8Bytes(draft);
+    const updated: ProgramOutcome = {
       ...draft,
-      previewMeta: { ...previewMeta, deliveredBytes },
+      previewMeta: { ...previewMeta, deliveredBytes: firstPass },
     };
+    const finalBytes = utf8Bytes(updated);
+    return finalBytes === firstPass
+      ? updated
+      : { ...draft, previewMeta: { ...previewMeta, deliveredBytes: finalBytes } };
   };
 
+  // If the value is present, try progressively tighter structured previews first.
   if (outcome.value !== undefined) {
     const schedules: Array<[number, number, number, boolean]> = [
       [2048, 8, 4, false],
@@ -247,18 +292,82 @@ export function compressProgramOutcomeToBudget(
     ];
     for (const [maxStr, maxArr, maxDepth, compactEv] of schedules) {
       const compacted = compactValueAtLevel(outcome.value, maxStr, maxArr, maxDepth);
-      const candidate = buildEnvelope('preview', compacted, compactEv);
-      if (utf8Bytes(candidate) <= effectiveBudget) {
-        return candidate;
-      }
+      const candidate = buildEnvelope({ delivery: 'preview', value: compacted, compactEvidence: compactEv });
+      if (utf8Bytes(candidate) <= effectiveBudget) return candidate;
     }
     if (summaryStats) {
-      const statsOnly = buildEnvelope('preview', summaryStats, true);
-      if (utf8Bytes(statsOnly) <= effectiveBudget) {
-        return statsOnly;
-      }
+      const statsOnly = buildEnvelope({ delivery: 'preview', value: summaryStats, compactEvidence: true });
+      if (utf8Bytes(statsOnly) <= effectiveBudget) return statsOnly;
     }
   }
 
-  return buildEnvelope('unavailable', undefined, true);
+  // Value omitted (or absent for failed/cancelled/unknown): fit the envelope itself inside effectiveBudget.
+  const fitEnvelope = (
+    includeUntrustedRefs: boolean,
+    includeRedactedScopes: boolean,
+    statsLimit: number | undefined,
+    includePreviewMeta: boolean,
+  ): ProgramOutcome | null => {
+    const fullRefs = buildEnvelope({
+      delivery: 'unavailable',
+      value: undefined,
+      compactEvidence: true,
+      includeUntrustedRefs,
+      includeRedactedScopes,
+      statsLimit,
+      includePreviewMeta,
+    });
+    if (utf8Bytes(fullRefs) <= effectiveBudget) return fullRefs;
+    if (allSourceRefs.length === 0) return null;
+    // Binary search for the maximum prefix of sourceRefs that fits, stating omittedSourceRefs explicitly.
+    let lo = 0;
+    let hi = allSourceRefs.length;
+    let best: ProgramOutcome | null = null;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const probe = buildEnvelope({
+        delivery: 'unavailable',
+        value: undefined,
+        compactEvidence: true,
+        sourceRefLimit: mid,
+        includeUntrustedRefs,
+        includeRedactedScopes,
+        statsLimit,
+        includePreviewMeta,
+      });
+      if (utf8Bytes(probe) <= effectiveBudget) {
+        best = probe;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return best;
+  };
+
+  // Progressive shedding order: keep status, unresolved, calls, summaryStats, artifactId, and max fitting sourceRefs.
+  const steps: Array<[boolean, boolean, number | undefined, boolean]> = [
+    [true, true, undefined, true],
+    [false, true, undefined, true],
+    [false, false, undefined, true],
+    [false, false, 4, true],
+    [false, false, 2, true],
+    [false, false, 0, true],
+    [false, false, 0, false],
+  ];
+  for (const [incUntrusted, incRedacted, statsLimit, incMeta] of steps) {
+    const fitted = fitEnvelope(incUntrusted, incRedacted, statsLimit, incMeta);
+    if (fitted) return fitted;
+  }
+
+  return buildEnvelope({
+    delivery: 'unavailable',
+    value: undefined,
+    compactEvidence: true,
+    sourceRefLimit: 0,
+    includeUntrustedRefs: false,
+    includeRedactedScopes: false,
+    statsLimit: 0,
+    includePreviewMeta: false,
+  });
 }

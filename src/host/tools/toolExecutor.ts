@@ -185,7 +185,7 @@ import { nestedApproval } from './nestedApproval';
 import { bindNestedTool } from './nestedToolCall';
 import { isolatedProgramTest } from './programmaticDeclaration';
 import { buildProgramOutcome } from '../agent/scriptRuntime/programOutcome';
-import { resolveArchivePrincipal } from '../utils/toolResultSpill';
+import { resolveArchivePermissionScope, resolveArchivePrincipal } from '../utils/toolResultSpill';
 import { fileReadTracker } from './fileReadTracker';
 import { checkExternalModification } from './utils/externalModificationDetector';
 import { getFileMutationActorId } from './modules/file/fileMutationIdentity';
@@ -3234,7 +3234,16 @@ export class ToolExecutor {
           ? (rawResult.result !== undefined
               ? rawResult.result
               : typeof rawResult.output === 'string'
-                ? (() => { try { return JSON.parse(rawResult.output) as unknown; } catch { return rawResult.output; } })()
+                ? (() => {
+                    try {
+                      return JSON.parse(rawResult.output) as unknown;
+                    } catch (parseErr) {
+                      logger.debug('Program output is plain text rather than JSON', {
+                        error: parseErr instanceof Error ? parseErr.message : String(parseErr),
+                      });
+                      return rawResult.output;
+                    }
+                  })()
                 : undefined)
           : undefined;
         const programOutcome = buildProgramOutcome({
@@ -3250,7 +3259,7 @@ export class ToolExecutor {
             sessionId: effectiveSessionId,
             principalId: resolveArchivePrincipal({ agentId: context.agentId, channelGuest: context.channelGuest }),
             workspace: this.writeWorkspaceRoot ?? this.runtimeWorkspace,
-            permissionScope: `program:read:v${SCRIPT_RUNTIME.PROGRAMMATIC_VERSION}`,
+            permissionScope: resolveArchivePermissionScope({ toolScope: context.toolScope, channelGuest: context.channelGuest }),
           },
           budgetBytes,
           toolCallId: options.currentToolCallId,

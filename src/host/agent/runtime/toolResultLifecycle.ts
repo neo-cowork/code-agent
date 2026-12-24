@@ -546,9 +546,40 @@ export class SessionToolLifecycle {
   }
 }
 
+function sanitizeProgramOutcomeStrings(
+  value: unknown,
+  sanitizeStr: (text: string) => string,
+): { value: unknown; changed: boolean } {
+  if (typeof value === 'string') {
+    const cleaned = sanitizeStr(value);
+    return { value: cleaned, changed: cleaned !== value };
+  }
+  if (!value || typeof value !== 'object') return { value, changed: false };
+  if (Array.isArray(value)) {
+    let changed = false;
+    const out = value.map((item) => {
+      const res = sanitizeProgramOutcomeStrings(item, sanitizeStr);
+      if (res.changed) changed = true;
+      return res.value;
+    });
+    return { value: changed ? out : value, changed };
+  }
+  let changed = false;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    const cleanKey = sanitizeStr(k);
+    const res = sanitizeProgramOutcomeStrings(v, sanitizeStr);
+    if (cleanKey !== k || res.changed) changed = true;
+    out[cleanKey] = res.value;
+  }
+  return { value: changed ? out : value, changed };
+}
+
 /**
  * Reconcile host-issued ProgramOutcome after content governance (`governToolContent`)
- * and `PostToolUse` hooks settle. Conservatively merges untrusted taint and downgrades
+ * and `PostToolUse` hooks settle. Conservatively merges untrusted taint, propagates
+ * non-blocking InputSanitizer string rewrites (e.g. stripped control tokens / nonces)
+ * into `programOutcome.value` and `previewMeta.summaryStats`, and downgrades
  * sanitizer/hook blocks to `status: 'failed', delivery: 'unavailable'`.
  */
 export function reconcileProgramOutcomeAfterLifecycle(
@@ -611,8 +642,39 @@ export function reconcileProgramOutcomeAfterLifecycle(
     };
   }
 
-  if (mergedUntrusted !== base.untrusted) {
-    const updated = { ...base, untrusted: mergedUntrusted };
+  let updatedValue = base.value;
+  let updatedPreviewMeta = base.previewMeta;
+  let contentRewritten = false;
+  if (result.success && (base.value !== undefined || base.previewMeta?.summaryStats !== undefined)) {
+    const canonicalName = canonicalToolName(toolCall.name);
+    const sanitizer = getInputSanitizer();
+    const cleanString = (text: string) => sanitizer.sanitize(text, canonicalName, { scope: 'lenient' }).sanitized;
+    if (base.value !== undefined) {
+      const cleanedVal = sanitizeProgramOutcomeStrings(base.value, cleanString);
+      if (cleanedVal.changed) {
+        updatedValue = cleanedVal.value;
+        contentRewritten = true;
+      }
+    }
+    if (base.previewMeta?.summaryStats) {
+      const cleanedStats = sanitizeProgramOutcomeStrings(base.previewMeta.summaryStats, cleanString);
+      if (cleanedStats.changed) {
+        updatedPreviewMeta = {
+          ...base.previewMeta,
+          summaryStats: cleanedStats.value as Record<string, number | string | boolean>,
+        };
+        contentRewritten = true;
+      }
+    }
+  }
+
+  if (mergedUntrusted !== base.untrusted || contentRewritten) {
+    const updated = {
+      ...base,
+      ...(updatedValue !== undefined ? { value: updatedValue } : {}),
+      ...(updatedPreviewMeta ? { previewMeta: updatedPreviewMeta } : {}),
+      untrusted: mergedUntrusted,
+    };
     return {
       ...result,
       metadata: {

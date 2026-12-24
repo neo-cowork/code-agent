@@ -94,7 +94,7 @@ export function bindNestedTool(
     invoke: bindWorkflowTool(executor, parent, options),
     finish: async () => true,
     evidence: () => undefined,
-    trust: () => ({ untrusted: false, untrustedSourceRefs: [] as string[], unknownExecution: false }),
+    trust: () => ({ untrusted: false, untrustedSourceRefs: [] as string[], unknownExecution: false, usedTools: [] as string[] }),
   };
   const children = programChildren(parent, origin);
   const coverage = children && new ProgramCoverage(workspace, cwd, scope);
@@ -108,6 +108,7 @@ export function bindNestedTool(
   let untrusted = false;
   let unknownExecution = false;
   const untrustedSourceRefs = new Set<string>();
+  const usedTools = new Set<string>();
   const limits = new Set<AbortSignal>();
   const stop = () => {
     if (closed) return;
@@ -222,6 +223,7 @@ export function bindNestedTool(
         .catch(() => ({ success: false, error: 'NESTED_CALL_FAILED', result: undefined }));
       const page = response.success ? attempt.record?.accept(response.result) : undefined;
       if (page) {
+        usedTools.add(name);
         if (attempt.tainted || getUntrustedContentPolicy(name) !== undefined) {
           untrusted = true;
           for (const ref of page.sourceRefs) untrustedSourceRefs.add(ref);
@@ -262,6 +264,7 @@ export function bindNestedTool(
       untrusted,
       untrustedSourceRefs: [...untrustedSourceRefs],
       unknownExecution,
+      usedTools: [...usedTools],
     }),
     async finish() {
     const complete = (!closed || filtered) && !pending.size && (!sequence || !options.abortSignal?.aborted);

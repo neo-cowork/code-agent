@@ -10,6 +10,7 @@
 import { CompressionState } from '../compressionState';
 import { estimateTokens, TOKEN_RATIOS } from '../tokenEstimator';
 import {
+  resolveArchivePermissionScope,
   spillStrictToolResultArchive,
   spillToolResultArchive,
   buildSpillNotice,
@@ -310,14 +311,16 @@ export function applyToolResultBudget(
       let archiveInfo: { artifactId?: string; archiveAvailable: boolean; archiveFailureCode?: string };
       if (programOutcome.artifactId) {
         archiveInfo = { artifactId: programOutcome.artifactId, archiveAvailable: true };
-      } else if (programOutcome.value !== undefined) {
+      } else if (programOutcome.delivery === 'full' && programOutcome.value !== undefined) {
+        // Only spill when `delivery === 'full'` holds the complete original value.
+        // Never archive an already-truncated `preview` and claim the original is retrievable.
         const spill = spillStrictToolResultArchive({
           content: JSON.stringify(programOutcome.value),
           toolName: msg.toolName || SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
           sessionId: cfg.spillSessionId,
           principalId: cfg.spillScope?.principalId,
           workspace: cfg.spillScope?.workspace,
-          permissionScope: cfg.spillScope?.permissionScope ?? `program:read:v${SCRIPT_RUNTIME.PROGRAMMATIC_VERSION}`,
+          permissionScope: cfg.spillScope?.permissionScope ?? resolveArchivePermissionScope(),
           toolCallId: msg.toolCallId || msg.id,
           sourceMessageId: msg.id,
           reason: 'program-outcome-budget',

@@ -54,7 +54,13 @@ vi.mock('../../../../../src/host/services', async (importOriginal) => ({
   getLangfuseService: () => ({ startNestedSpan: vi.fn(), endSpan: vi.fn() }),
 }));
 vi.mock('../../../../../src/host/services/citation/citationService', () => ({
-  getCitationService: () => ({ extractAndStore: vi.fn().mockReturnValue([]) }),
+  getCitationService: () => ({
+    extractAndStore: vi.fn().mockReturnValue([]),
+    getCitations: vi.fn().mockReturnValue([]),
+    getCitationsForToolCall: vi.fn().mockReturnValue([]),
+    clearSession: vi.fn(),
+  }),
+  resetCitationService: vi.fn(),
 }));
 vi.mock('../../../../../src/host/services/git/fileWatcherService', () => ({
   getFileWatcherService: () => ({ getRecentExternalChanges: vi.fn().mockReturnValue([]), markAsAgentModified: vi.fn() }),
@@ -98,6 +104,7 @@ import {
   sweepToolResultSpillArchives,
 } from '../../../../../src/host/utils/toolResultSpill';
 import { CONFIG_DIR_NEW } from '../../../../../src/shared/constants/configDir';
+import { INTERACTIVE_SCRIPT } from '../../../../../src/shared/constants/interactiveScript';
 import { SCRIPT_RUNTIME } from '../../../../../src/shared/constants/scriptRuntime';
 import { TOOL_RESULT_SPILL } from '../../../../../src/shared/constants/tools';
 import type { Message, ToolCall, ToolResult } from '../../../../../src/shared/contract';
@@ -560,7 +567,98 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expect(tinyOutcome.status).toBe('complete');
     expect(tinyOutcome.delivery).toBe('unavailable');
     expect(tinyOutcome.value).toBeUndefined();
-    expect(tinyOutcome.evidence.sourceRefs).toHaveLength(3);
+    expect(Buffer.byteLength(JSON.stringify(tinyOutcome), 'utf8')).toBeLessThanOrEqual(INTERACTIVE_SCRIPT.minEnvelopeBytes);
+    expect(tinyOutcome.evidence.sourceRefs.length + (tinyOutcome.evidence.omittedSourceRefs ?? 0)).toBe(3);
+
+    // 4) G1: 64 sources (both successful and failed) under tight remaining context and L1 toolResultBudget
+    //    must fit within UTF-8 budget, preserving status, unresolved, stats, and explicit omittedSourceRefs.
+    const files64: Record<string, string> = {};
+    for (let i = 1; i <= 63; i++) files64[`f-${String(i).padStart(2, '0')}.log`] = `line ${i}\n`;
+    const app64 = await createHarness({ files: files64 });
+    const budget64 = 1_024;
+    const plan64 = app64.planning.observe(app64.request);
+    const { programCallFor } = await import('../../../../../src/host/agent/runtime/contextAssembly/programmaticToolPlan');
+
+    // 4a) 64 sources successful (1 Glob + 63 Reads = 64 calls, 64 sourceRefs) at remainingOutputBytes = 1024
+    const ok64Call = programCall('p-64-ok', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      let count = 0;
+      for (const p of list.data.paths) {
+        const r = await tools.Read({ file_path: p });
+        count += r.data.rows.length;
+      }
+      return { totalFiles: list.data.paths.length, totalRows: count, longField: 'M'.repeat(4096) };
+    `);
+    plan64.bind([ok64Call]);
+    const ok64Exec = await app64.executor.execute(NAME, ok64Call.arguments, {
+      sessionId: app64.session,
+      turnId: 'turn-1',
+      currentToolCallId: ok64Call.id,
+      abortSignal: new AbortController().signal,
+      programCall: programCallFor(ok64Call),
+      remainingOutputBytes: budget64,
+    });
+    const ok64Outcome = ok64Exec.metadata?.programOutcome as ProgramOutcome;
+    const ok64Json = JSON.stringify(ok64Outcome);
+    expect(Buffer.byteLength(ok64Json, 'utf8')).toBeLessThanOrEqual(budget64);
+    expect(ok64Outcome.status).toBe('complete');
+    expect(ok64Outcome.evidence.calls).toBe(64);
+    expect(ok64Outcome.evidence.sourceRefs.length + (ok64Outcome.evidence.omittedSourceRefs ?? 0)).toBe(64);
+    expect(ok64Outcome.evidence.omittedSourceRefs).toBeGreaterThan(0);
+    expect(ok64Outcome.previewMeta?.summaryStats).toMatchObject({ totalFiles: 63 });
+
+    // And passing through L1 toolResultBudget with even tighter cap stays within byte cap too.
+    const msg64 = { id: 'm-64-ok', role: 'tool', toolCallId: ok64Call.id, toolName: NAME, content: ok64Json };
+    applyToolResultBudget([msg64], new CompressionState(), { maxTokensPerResult: 180 });
+    const post64 = parseProgramOutcome(msg64.content)!;
+    expect(Buffer.byteLength(msg64.content, 'utf8')).toBeLessThanOrEqual(Math.max(256, 180 * 3));
+    expect(post64.status).toBe('complete');
+    expect(post64.evidence.sourceRefs.length + (post64.evidence.omittedSourceRefs ?? 0)).toBe(64);
+
+    // 4b) 64 sources failed (throws after reading 63 files) at remainingOutputBytes = 1024
+    const app64Fail = await createHarness({ files: files64 });
+    const fail64Call = programCall('p-64-fail', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      throw new Error('late failure');
+    `);
+    app64Fail.planning.observe(app64Fail.request).bind([fail64Call]);
+    const fail64Exec = await app64Fail.executor.execute(NAME, fail64Call.arguments, {
+      sessionId: app64Fail.session,
+      turnId: 'turn-1',
+      currentToolCallId: fail64Call.id,
+      abortSignal: new AbortController().signal,
+      programCall: programCallFor(fail64Call),
+      remainingOutputBytes: budget64,
+    });
+    const fail64Outcome = fail64Exec.metadata?.programOutcome as ProgramOutcome;
+    expect(Buffer.byteLength(JSON.stringify(fail64Outcome), 'utf8')).toBeLessThanOrEqual(budget64);
+    expect(fail64Outcome.status).toBe('failed');
+    expect(fail64Outcome.delivery).toBe('unavailable');
+    expect(fail64Outcome.evidence.unresolved).toContain('SCRIPT_FAILED');
+    expect(fail64Outcome.evidence.sourceRefs.length + (fail64Outcome.evidence.omittedSourceRefs ?? 0)).toBe(64);
+    expect(fail64Outcome.evidence.omittedSourceRefs).toBeGreaterThan(0);
+
+    // 4c) remainingOutputBytes === 0 does not fail as INVALID_PROGRAM or burn turnFailures.
+    const zeroBudgetApp = await createHarness();
+    const zeroCall = programCall('p-zero-budget', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { files: list.data.paths.length };
+    `);
+    zeroBudgetApp.planning.observe(zeroBudgetApp.request).bind([zeroCall]);
+    const zeroExec = await zeroBudgetApp.executor.execute(NAME, zeroCall.arguments, {
+      sessionId: zeroBudgetApp.session,
+      turnId: 'turn-1',
+      currentToolCallId: zeroCall.id,
+      abortSignal: new AbortController().signal,
+      programCall: programCallFor(zeroCall),
+      remainingOutputBytes: 0,
+    });
+    const zeroOutcome = zeroExec.metadata?.programOutcome as ProgramOutcome;
+    expect(zeroOutcome.status).toBe('complete');
+    expect(zeroOutcome.delivery).toBe('unavailable');
+    expect(zeroOutcome.errorCode).toBeUndefined();
   }, 60_000);
 
   it('验收③: enforces strict principal/session/workspace/permission/expiry/integrity archive binding and verifiable deletion & retention', async () => {
@@ -648,6 +746,24 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expect(revokedTool.ok).toBe(false);
     if (!revokedTool.ok) expect(revokedTool.code).toBe('ARCHIVE_PERMISSION_REVOKED');
 
+    // G2: revoking Read or Glob (the child tools that produced this archive) or changing toolScope must also reject.
+    for (const childTool of ['Read', 'Glob']) {
+      const revokedChild = await archiveHandler.execute(
+        { artifact_id: artifactId },
+        { ...baseCtx, deniedToolNames: [childTool] },
+        allowAll,
+      );
+      expect(revokedChild.ok).toBe(false);
+      if (!revokedChild.ok) expect(revokedChild.code).toBe('ARCHIVE_PERMISSION_REVOKED');
+    }
+    const mismatchedScope = await archiveHandler.execute(
+      { artifact_id: artifactId },
+      { ...baseCtx, toolScope: 'restricted-other-scope' as never },
+      allowAll,
+    );
+    expect(mismatchedScope.ok).toBe(false);
+    if (!mismatchedScope.ok) expect(mismatchedScope.code).toBe('ARCHIVE_PERMISSION_REVOKED');
+
     // Deletion & retention sweep auditable
     const cleanup = await removeSessionToolResultSpills(app.session);
     expect(cleanup.deletedFiles).toBeGreaterThanOrEqual(2);
@@ -708,7 +824,10 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expect(nonCriticalSecret.modelToolContent).not.toContain(app.dir);
     expect(nonCriticalSecret.modelToolContent).not.toContain(PAGE_SECRET_MARK);
 
-    // 3) Critical business value masked (total contains synthetic secret / numeric sensitive key) -> MUST NOT be complete.
+    // 3) G4: Critical business values masked (camelCase grandTotal, host-path in answer,
+    //    string tokenCount: '1234', numeric sensitive key) MUST NOT be complete; non-critical note stays complete.
+    expect(nonCriticalSecret.modelOutcome.status).toBe('complete');
+
     const criticalMasked = await app.execute([programCall('p-critical-mask', `
       const list = await tools.Glob({ pattern: '*.log' });
       for (const p of list.data.paths) await tools.Read({ file_path: p });
@@ -722,6 +841,66 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
       expect.objectContaining({ path: '$.apiKey', reason: 'sensitive_key', critical: true }),
     ]));
     expect(criticalMasked.modelToolContent).not.toContain(SYNTHETIC_BEARER);
+
+    const answerHostPath = await app.execute([programCall('p-answer-path', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { answer: ${JSON.stringify(app.dir)} + '/metrics.log' };
+    `)]);
+    expect(answerHostPath.modelOutcome.redacted).toBe(true);
+    expect(answerHostPath.modelOutcome.status).toBe('partial');
+    expect(answerHostPath.modelOutcome.evidence.unresolved).toContain('CRITICAL_VALUE_REDACTED');
+    expect(answerHostPath.modelToolContent).not.toContain(app.dir);
+
+    const grandTotalSecret = await app.execute([programCall('p-grand-total', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { grandTotal: ${JSON.stringify(SYNTHETIC_KEY)} };
+    `)]);
+    expect(grandTotalSecret.modelOutcome.redacted).toBe(true);
+    expect(grandTotalSecret.modelOutcome.status).toBe('partial');
+    expect(grandTotalSecret.modelOutcome.evidence.unresolved).toContain('CRITICAL_VALUE_REDACTED');
+    expect(grandTotalSecret.modelToolContent).not.toContain(SYNTHETIC_KEY);
+
+    const stringTokenCount = await app.execute([programCall('p-str-token-count', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { tokenCount: '1234' };
+    `)]);
+    expect(stringTokenCount.modelOutcome.redacted).toBe(true);
+    expect(stringTokenCount.modelOutcome.status).toBe('partial');
+    expect(stringTokenCount.modelOutcome.evidence.unresolved).toContain('CRITICAL_VALUE_REDACTED');
+
+    // 3b) G3: Secret and workspace host path used as object keys (including colliding scrubbed keys)
+    //     never appear in model payload, redactedScopes[].path, summaryStats, or events.
+    const keySecret2 = `sk-proj-${'y'.repeat(32)}`;
+    const scrubbedKeysRun = await app.execute([programCall('p-scrub-keys', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return {
+        [${JSON.stringify(SYNTHETIC_KEY)}]: 3,
+        [${JSON.stringify(keySecret2)}]: 7,
+        [${JSON.stringify(app.dir + '/metrics.log')}]: 11,
+      };
+    `)]);
+    expect(scrubbedKeysRun.modelOutcome.redacted).toBe(true);
+    expect(scrubbedKeysRun.modelToolContent).not.toContain(SYNTHETIC_KEY);
+    expect(scrubbedKeysRun.modelToolContent).not.toContain(keySecret2);
+    expect(scrubbedKeysRun.modelToolContent).not.toContain(app.dir);
+    expect(Object.values(scrubbedKeysRun.modelOutcome.value as Record<string, number>).sort((a, b) => a - b))
+      .toEqual([3, 7, 11]);
+    expect(JSON.stringify(app.onEvent.mock.calls)).not.toContain(SYNTHETIC_KEY);
+    expect(JSON.stringify(app.onEvent.mock.calls)).not.toContain(keySecret2);
+    expect(JSON.stringify(app.onEvent.mock.calls)).not.toContain(app.dir);
+
+    // 3c) Important #2: InputSanitizer non-blocking rewrite (stripping <|endoftext|>) propagates to modelOutcome.value.
+    const controlTokenRun = await app.execute([programCall('p-control-token', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { note: 'hello <|endoftext|> world' };
+    `)]);
+    expect(controlTokenRun.modelToolContent).not.toContain('<|endoftext|>');
+    expect((controlTokenRun.modelOutcome.value as { note: string }).note).not.toContain('<|endoftext|>');
 
     // 4) Cross-source untrusted taint preserved even when script claims untrusted:false / trusted:true.
     const untrustedRun = await app.execute([programCall('p-untrusted', `

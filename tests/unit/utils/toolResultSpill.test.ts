@@ -287,7 +287,9 @@ describe('toolResultSpill (GAP-009)', () => {
         .toEqual({ ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' });
       expect(resolveAndReadToolResultArchive(artifactId, { ...validAccess, deniedToolNames: ['run_code'] }))
         .toEqual({ ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' });
-      expect(resolveAndReadToolResultArchive(artifactId, { ...validAccess, now: now + 60_001 }))
+      expect(resolveAndReadToolResultArchive(artifactId, { ...validAccess, permissionScope: undefined }))
+        .toEqual({ ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' });
+      expect(resolveAndReadToolResultArchive(artifactId, { ...validAccess, now: now + 60_000 }))
         .toEqual({ ok: false, code: 'ARCHIVE_EXPIRED' });
 
       // Corrupt payload fails hash verification.

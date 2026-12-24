@@ -448,4 +448,43 @@ describe('resolveToolResultBudget', () => {
     expect(compressed!.untrusted).toBe(true);
     expect(msg.content).not.toContain(SPILL_NOTICE_MARKER);
   });
+
+  it('never re-spills a truncated preview ProgramOutcome and claims archiveAvailable=true', () => {
+    const failedArchivePreview = {
+      kind: 'program_outcome' as const,
+      version: 1 as const,
+      status: 'complete' as const,
+      value: { truncatedBlob: 'A'.repeat(6_000), tailTotal: 1099 },
+      evidence: { sourceRefs: ['ref-1'], unresolved: [], calls: 2 },
+      redacted: false,
+      delivery: 'preview' as const,
+      untrusted: false,
+      previewMeta: {
+        originalBytes: 120_000,
+        deliveredBytes: 6_200,
+        budgetBytes: 8_000,
+        archiveAvailable: false,
+        archiveFailureCode: 'ARCHIVE_WRITE_FAILED',
+        summaryStats: { tailTotal: 1099 },
+      },
+    };
+    const msg = {
+      id: 'prog-preview-no-respill',
+      role: 'tool',
+      toolCallId: 'call-preview-1',
+      toolName: 'run_code',
+      content: JSON.stringify(failedArchivePreview),
+    };
+    applyToolResultBudget([msg], new CompressionState(), {
+      maxTokensPerResult: 300,
+      spillSessionId: 'sess-valid',
+      spillScope: { principalId: 'owner:primary', workspace: process.cwd() },
+    });
+    const post = parseProgramOutcome(msg.content);
+    expect(post).not.toBeNull();
+    expect(post!.artifactId).toBeUndefined();
+    expect(post!.previewMeta?.archiveAvailable).toBe(false);
+    expect(post!.previewMeta?.archiveFailureCode).toBe('ARCHIVE_WRITE_FAILED');
+    expect(post!.previewMeta?.summaryStats).toMatchObject({ tailTotal: 1099 });
+  });
 });

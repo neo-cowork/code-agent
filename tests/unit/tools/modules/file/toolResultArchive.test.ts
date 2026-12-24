@@ -224,4 +224,40 @@ describe('toolResultArchiveModule', () => {
     expect(crossPrincipal.ok).toBe(false);
     if (!crossPrincipal.ok) expect(crossPrincipal.code).toBe('ARCHIVE_CROSS_PRINCIPAL');
   });
+
+  it('progresses strictly forward with chunk_size=1 on supplementary-plane emoji characters', async () => {
+    const payload = '😀🎉ok';
+    const written = spillStrictToolResultArchive({
+      content: payload,
+      toolName: 'run_code',
+      sessionId: 'test-session',
+      principalId: 'owner:primary',
+      workspace: process.cwd(),
+      toolCallId: 'call-emoji-chunk',
+    });
+    expect(written.ok).toBe(true);
+    if (!written.ok) return;
+
+    const handler = await toolResultArchiveModule.createHandler();
+    let rebuilt = '';
+    let offset: number | undefined = 0;
+    let steps = 0;
+    while (offset !== undefined) {
+      const res = await handler.execute(
+        { artifact_id: written.archiveRef.artifactId, chunk_offset: offset, chunk_size: 1 },
+        makeCtx(),
+        allowAll,
+      );
+      expect(res.ok).toBe(true);
+      if (!res.ok) break;
+      const chunk = res.meta?.chunk as { text: string; hasMore: boolean; nextOffset?: number };
+      expect(chunk.text.length).toBeGreaterThan(0);
+      if (chunk.hasMore) expect(chunk.nextOffset).toBeGreaterThan(offset);
+      rebuilt += chunk.text;
+      offset = chunk.hasMore ? chunk.nextOffset : undefined;
+      steps += 1;
+      expect(steps).toBeLessThan(10);
+    }
+    expect(rebuilt).toBe(payload);
+  });
 });

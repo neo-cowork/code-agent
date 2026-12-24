@@ -14,6 +14,7 @@ import type {
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
 import {
   resolveAndReadToolResultArchive,
+  resolveArchivePermissionScope,
   resolveArchivePrincipal,
   type ToolResultArchiveRef,
 } from '../../../utils/toolResultSpill';
@@ -49,10 +50,15 @@ function sliceChunk(
     if (code >= 0xdc00 && code <= 0xdfff) start -= 1;
   }
   let end = Math.min(totalChars, start + chunkSize);
-  // If end splits a surrogate pair (ends on a high surrogate), include or exclude cleanly.
+  // If end splits a surrogate pair (ends on a high surrogate followed by a low surrogate),
+  // step back when more than one code unit was selected; if chunkSize=1 started on a high
+  // surrogate, advance by 1 so the pair stays intact and nextOffset strictly progresses.
   if (end > start && end < totalChars) {
     const last = content.charCodeAt(end - 1);
-    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+    const next = content.charCodeAt(end);
+    if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end = end - 1 > start ? end - 1 : end + 1;
+    }
   }
   const hasMore = end < totalChars;
   return {
@@ -127,7 +133,9 @@ class ToolResultArchiveHandler implements ToolHandler<Record<string, unknown>, s
       sessionId: ctx.sessionId,
       principalId: resolveArchivePrincipal({ agentId: ctx.agentId, channelGuest: ctx.channelGuest }),
       workspace: ctx.workspace ?? ctx.workingDir,
+      permissionScope: resolveArchivePermissionScope({ toolScope: ctx.toolScope, channelGuest: ctx.channelGuest }),
       deniedToolNames: ctx.deniedToolNames,
+      allowedToolNames: ctx.allowedToolNames,
       revoked,
     });
     if (!archive.ok) {
