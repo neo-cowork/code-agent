@@ -5,6 +5,7 @@ import path from 'node:path';
 import { readModelCredentialsFromDataDir } from '../../src/host/services/core/secureStorage';
 import { getSettings, putSettings } from './api';
 import { inSessions, lastAssistantText } from './db';
+import { serverRuntimeDir } from './server';
 import type { FlowDef, ServerInfo } from './types';
 import { driveTurn, openNewSession, sendMessage, sleep } from './ui';
 
@@ -23,7 +24,7 @@ function realrunBin(): string {
 // 把这次调用放进独立进程组，和 server.ts 的 runRealrunDetached 同一办法。
 function realrun(server: ServerInfo, cmd: 'kill9' | 'restart', env?: NodeJS.ProcessEnv): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [realrunBin(), cmd, '--out', server.dir], {
+    const child = spawn(process.execPath, [realrunBin(), cmd, '--out', serverRuntimeDir(server)], {
       env: env ? { ...process.env, ...env } : process.env,
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],

@@ -58,10 +58,13 @@ export async function scanWithJevInjection(
   // Advisory only: a cancelled run must not wait on the scan.
   if (signal?.aborted) return unavailable('aborted');
 
-  // The regex layer remains authoritative for known signatures. Jev only gets
-  // clean text, and every string crossing the provider boundary is guarded.
+  // The regex layer already removes blocked text. Anything it only warns about still reaches the
+  // model, so classify it too; otherwise the approval card stays silent on the clearer attacks.
+  // Text carrying detected secrets never goes to the provider.
   const deterministic = getInputSanitizer().sanitize(text, source, { scope: 'lenient' });
-  if (deterministic.warnings.length > 0) return unavailable('regex_hit');
+  if (deterministic.blocked || deterministic.warnings.some(warning => warning.type === 'sensitive_data')) {
+    return unavailable('regex_hit');
+  }
   const state = {
     source: guardSensitiveText(source, { surface: 'telemetry', mode: 'model-context' }),
     remote_text: guardSensitiveText(text.slice(0, 12_000), { surface: 'telemetry', mode: 'model-context' }),

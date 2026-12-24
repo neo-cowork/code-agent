@@ -60,6 +60,7 @@ export interface AgentLoopConfig {
   requestedAgentId?: string;
   userId?: string;
   memoryMode?: import('../../shared/contract/session').SessionMemoryMode;
+  projectMemoryPolicy?: import('../../shared/contract/project').ProjectMemoryPolicy;
   suppressedMemoryEntryIds?: string[];
   /** Whether this run may write durable facts, learning, session metadata, and summaries. */
   persistLongTermMemory?: boolean;
@@ -108,6 +109,8 @@ export interface AgentLoopConfig {
    * 用户行是任务书 meta，不能当引用）。随 AgentRunOptions 透传，工具执行挂到审批请求上。
    */
   approvalQuoteMessageId?: string;
+  /** 结构化交付契约（可选）：下游交付核对优先消费，缺失时回落纯文本解析。 */
+  requestedOutputs?: import('../task/requestedOutputSlots').RequestedOutputs;
   /** 当前 run 禁用的工具名。 */
   deniedToolNames?: string[];
   /** 当前 run 的严格工具允许清单。 */
@@ -154,6 +157,8 @@ export interface AgentLoopConfig {
    * 起源而非 user，遥测记 turn_source='delegation'；普通用户轮恒为 undefined。
    */
   delegationOrigin?: import('../../shared/contract/queuedInput').DelegationOriginMarker;
+  /** 显式遥测轮来源标记（'user' / 'delegation' / 'delegated_task' / 'background_task' / 'wake' / 'meta'）。 */
+  telemetryTurnSource?: import('../../shared/contract/telemetry').TelemetryTurnSource;
   /** GAP-013: 启用 Generator-Critic 交付前自动验证（默认读 CODE_AGENT_DELIVERY_CRITIC 环境变量） */
   enableDeliveryCritic?: boolean;
   /** Max Mode（best-of-N，roadmap 3.3）显式开关，默认关（缺省读 CODE_AGENT_MAX_MODE=1 环境变量）。

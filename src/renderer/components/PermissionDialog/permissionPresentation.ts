@@ -289,6 +289,10 @@ export function permissionSummary(request: PermissionRequest, t: Translations, l
     .replace('{site}', browser.target?.slice(browser.target.indexOf('@') + 1) ?? copy.unknownSite);
 
   const p = t.decisionCard.permission;
+  const send = request.details.screenshotSend;
+  if (request.tool === 'screenshot.analyze' && send) {
+    return p.screenshotSend[send.scope].replace('{recipient}', () => `${send.provider} / ${send.model}`);
+  }
   if (isGenericCommandRequest(request)) return actionObjectQuestion(request, t, language) ?? p.genericApprovalQuestion;
   const target = fileTarget(request);
   const compactTarget = target ? compactFileTarget(target, p) : undefined;
@@ -571,6 +575,17 @@ export function permissionConsequence(
       .replace('{count}', fileCountText(writeCount, t));
   }
   if (request.type === 'command' || request.type === 'dangerous_command') {
+    const securityFlags = request.details.commandSecurityFlags ?? [];
+    const networkOnlyFlags = securityFlags.length > 0 && securityFlags.every((flag) => (
+      flag === 'egress_private_host'
+      || flag === 'egress_loopback_readonly'
+      || flag === 'egress_unresolvable_target'
+    ));
+    if (request.dangerLevel !== 'danger' && networkOnlyFlags) {
+      return securityFlags.includes('egress_loopback_readonly')
+        ? p.consequenceLocalNetworkProbe
+        : p.consequencePrivateNetworkCommand;
+    }
     if (isHighRiskCommandRequest(request)) return p.consequenceHighRiskCommand;
     // 分类器点了名的两类（#1611）：推到 Git 远端是外发，读凭据路径是隐私，卡面必须说出来。
     const classifierRules = request.decisionTrace?.steps.map((step) => step.rule) ?? [];

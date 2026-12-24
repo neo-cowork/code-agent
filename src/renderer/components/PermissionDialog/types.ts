@@ -40,6 +40,7 @@ export type DangerLevel = 'normal' | 'warning' | 'danger';
 // 权限请求详情
 export interface PermissionRequestDetails {
   demoSend?: ContractPermissionRequest['details']['demoSend'];
+  screenshotSend?: ContractPermissionRequest['details']['screenshotSend'];
   pluginId?: string;
   pluginName?: string;
   /** Host-resolved outbound masking result. */
@@ -60,6 +61,7 @@ export interface PermissionRequestDetails {
   server?: string;
   toolName?: string;
   connectorAccess?: { connectorId: string; connectorName: string; access: 'read' | 'write' };
+  connectorWriteTarget?: import('@shared/contract/connectorWriteTarget').ConnectorWriteTarget;
   localConnector?: { serverId: string; action?: 'read' | 'write' | 'delete' };
   purpose?: string;
   userRequest?: { text: string; truncated: boolean };

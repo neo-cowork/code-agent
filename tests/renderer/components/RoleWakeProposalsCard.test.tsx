@@ -14,6 +14,7 @@ const acceptWakeProposal = vi.fn<(roleId: string, title: string) => Promise<{ pr
 const dismissWakeProposal = vi.fn<(roleId: string, title: string) => Promise<{ success: boolean }>>();
 const skipFirstWake = vi.fn();
 const goToExpertThread = vi.fn<(roleId: string, options?: { seed?: string }) => Promise<void>>();
+const prepareExpertThread = vi.fn<(roleId: string) => Promise<((options?: { seed?: string }) => Promise<void>) | undefined>>();
 // 2026-11-05 返修：提议卡现在先问 first wake（failed 时不渲染），mock 需覆盖 getFirstWake
 const getFirstWake = vi.fn<(roleId: string) => Promise<unknown>>();
 
@@ -25,6 +26,7 @@ vi.mock('../../../src/renderer/services/rolesClient', () => ({
   getFirstWake: (roleId: string) => getFirstWake(roleId),
 }));
 vi.mock('../../../src/renderer/utils/inviteExpert', () => ({
+  prepareExpertThread: (roleId: string) => prepareExpertThread(roleId),
   goToExpertThread: (...args: unknown[]) => goToExpertThread(...(args as [string, { seed?: string }?])),
 }));
 
@@ -43,6 +45,7 @@ describe('RoleWakeProposalsCard', () => {
     skipFirstWake.mockReset();
     getFirstWake.mockReset().mockResolvedValue({ state: 'skipped', sourcesMode: 'connected', suggestions: [] });
     goToExpertThread.mockReset().mockResolvedValue(undefined);
+    prepareExpertThread.mockReset().mockImplementation(async roleId => goToExpertThread.bind(null, roleId));
   });
   afterEach(() => cleanup());
 
@@ -60,6 +63,17 @@ describe('RoleWakeProposalsCard', () => {
     const { container } = render(<RoleWakeProposalsCard roleId="role-1" />);
     await waitFor(() => { expect(listWakeProposals).toHaveBeenCalled(); });
     expect(container.querySelector('[data-testid="role-wake-proposals-card"]')).toBeNull();
+  });
+
+  it('keeps the suggestion when home selection is cancelled', async () => {
+    listWakeProposals.mockResolvedValue(PROPOSALS);
+    prepareExpertThread.mockResolvedValueOnce(undefined);
+    render(<RoleWakeProposalsCard roleId="role-1" />);
+    fireEvent.click(await screen.findByText('改期 14:00 的会'));
+    await waitFor(() => expect(prepareExpertThread).toHaveBeenCalledWith('role-1'));
+    expect(acceptWakeProposal).not.toHaveBeenCalled();
+    expect(goToExpertThread).not.toHaveBeenCalled();
+    expect(screen.getByText('改期 14:00 的会')).toBeTruthy();
   });
 
   it('accept：以返回的 prompt 走 goToExpertThread seed 路径，卡片消失，不调 skipFirstWake', async () => {

@@ -191,4 +191,27 @@ describe('automatic rule failures', () => {
     expect(lines[5]).toBe('An unnamed rule (from this project) — The check failed for an unknown reason.');
     expect(document.body.innerHTML).not.toMatch(/private|exit_error|not_found|SessionEnd|request_failed/);
   });
+
+  it('renders non-blocking global timeout as an amber warning with settings guidance', () => {
+    renderTurn([{
+      ...event,
+      event: 'UserPromptSubmit',
+      sources: ['global'],
+      hookCount: 1,
+      errorCount: 1,
+      failures: [{ kind: 'timeout', source: 'global' }],
+    }]);
+
+    const collapsed = screen.getByRole('button', { name: /^Automatic rules/, expanded: false });
+    expect(collapsed.textContent).toContain('1 timed out');
+    expect(collapsed.textContent).not.toContain('1 failed');
+    expect(collapsed.innerHTML).toContain('bg-amber-500/10');
+    expect(collapsed.innerHTML).not.toContain('bg-red-500/10');
+
+    fireEvent.click(collapsed);
+    const detail = screen.getByTestId('hook-failure-detail').textContent ?? '';
+    expect(detail).toContain('did not block this action');
+    expect(detail).toContain('Settings → Advanced → Hooks');
+    expect(screen.getByTestId('hook-failure-open-settings').textContent).toBe('Open Automatic rules settings');
+  });
 });

@@ -1,7 +1,18 @@
 import { SCRIPT_RUNTIME } from '../../shared/constants/scriptRuntime';
-import type { ProgrammaticDeclaration } from '../protocol/tools';
+import type { ProgrammaticDeclaration, ToolSchema } from '../protocol/tools';
 import { globSchema } from './modules/file/glob.schema';
 import { readSchema } from './modules/file/read.schema';
+
+// The handlers that answer a program with pages, and the page version they speak.
+// Keyed by schema object, so a tool that merely takes the name is never trusted.
+export const pageAdapters: ReadonlyMap<ToolSchema, number> = new Map([
+  [globSchema, 1],
+  [readSchema, 1],
+]);
+
+const page = (data: string) => `Promise<{ ok: true, data: ${data}, coverage: { scopeId: string, snapshot: string, `
+  + 'state: "complete" | "more" | "truncated" | "unknown", next?: string, coveredRanges: [number, number][], observed: number, expected?: number }, '
+  + 'sourceRefs: string[] } | { ok: false, code: string, retryable: boolean, execution: "not_started" | "completed" | "unknown" }>';
 
 // Declaration only. Never enumerate this alongside executable workflow tools.
 export const runCodeDeclaration: ProgrammaticDeclaration = {
@@ -9,14 +20,22 @@ export const runCodeDeclaration: ProgrammaticDeclaration = {
   children: [
     {
       schema: globSchema, version: SCRIPT_RUNTIME.PROGRAMMATIC_VERSION, scope: 'workspace', effect: 'read',
-      signature: 'Glob(input: { pattern: string, path?: string, offset?: number, limit?: number }): Promise<GlobPage>',
+      signature: 'Glob(input: { pattern: string, path?: string, offset?: number, limit?: number, '
+        + 'sort?: "path" | "name" | "mtime" | "size", respect_gitignore?: boolean, cursor?: string }): '
+        + page('{ root: string, paths: string[], total: number, omits: string[], gaps: { code: string, count: number, paths: string[] }[] }'),
     },
     {
       schema: readSchema, version: SCRIPT_RUNTIME.PROGRAMMATIC_VERSION, scope: 'workspace', effect: 'read',
-      signature: 'Read(input: { file_path: string, offset?: number, limit?: number }): Promise<ReadPage>',
+      signature: 'Read(input: { file_path: string, offset?: number, limit?: number, encoding?: "utf-8" | "gbk", '
+        + 'cursor?: string, scan?: { literal: string, cursor?: string } }): '
+        + page('{ rows: { line: number, text: string, column?: number, continues?: true }[], version: string, encoding: string, '
+          + 'totalRows: number, endsWithNewline: boolean, invalidSequences?: number } | '
+          + '{ kind: "matching_lines", hits: { line: number, columns: number[], occurrences: number }[], '
+          + 'matchingLines: number, occurrences: number, positionsTruncated: boolean }'),
     },
   ],
   category: 'multiagent',
+  touchesWorkDirectory: false,
   permissionLevel: 'execute',
   requiresPermission: true,
   requiresUserPresence: true,

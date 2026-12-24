@@ -69,14 +69,16 @@ function findParkedApprovalForSession(
   const bashDescription = category === 'bash'
     ? usableBashDescription('Bash', { description: pending.displayAction, command: pending.commandPreview ?? pending.argsPreview }, t)
     : undefined;
+  const mcpLabel = approvalMcpLabel(pending.tool, t.receiptPresentation.humanToolLabels, language);
   const label = pending.kind === 'launch'
     ? t.decisionCard.swarm.title
-    : approvalMcpLabel(pending.tool, t.receiptPresentation.humanToolLabels) ?? (args ? humanizeToolStep(pending.tool, args, t, undefined, 'pending-approval') : toolUserLabel(pending.tool, language));
+    : mcpLabel ?? (args ? humanizeToolStep(pending.tool, args, t, undefined, 'pending-approval') : toolUserLabel(pending.tool, language));
   return {
     id: pending.id,
     requestedAt: pending.requestedAt,
     label: category === 'bash' ? (bashDescription ?? t.automationPresentation.runCommand) : label,
     command: category === 'bash' ? pending.commandPreview ?? pending.argsPreview : undefined,
+    detail: mcpLabel ? pending.argsPreview : undefined,
     origin: pending,
   };
 }
@@ -390,6 +392,11 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
             {copy.reject}
           </button>
         </span>
+        {status.approval.detail && (
+          <p className="basis-full min-w-0 whitespace-pre-wrap break-words text-xs text-zinc-300" data-testid="cron-run-approval-detail">
+            {formatApprovalText(status.approval.detail, pathContext)}
+          </p>
+        )}
         {status.approval.origin && (
           <div className="basis-full empty:hidden"><UserRequestQuote pathContext={pathContext} details={status.approval.origin} labels={t.decisionCard.permission} /></div>
         )}

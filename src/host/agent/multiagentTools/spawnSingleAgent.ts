@@ -34,6 +34,7 @@ import { rememberMemberEngine } from '../memberRuntimeEngine';
 import type { MultiagentExecutionResult } from '../multiagentExecutionTypes';
 import { isParentRunAlive } from '../orphanLiveness';
 import { isToolWriteReadonlyRole } from '../routingToolPolicy';
+import { checkRoleCapabilityForTask } from '../../routing/roleCapabilityGate';
 import { capabilityManifestForTools } from '../scriptRuntime/capabilityManifest';
 import { getSpawnGuard } from '../spawnGuard';
 import { resolveSubagentUserLabel } from '../resolveSubagentUserLabel';
@@ -123,6 +124,31 @@ export async function executeSingleSpawnAgent(
 
     const engineResolution = resolveSpawnAgentEngine(params.engine, parallel, !!isDynamicMode, role);
     if ('error' in engineResolution) return { success: false, error: engineResolution.error };
+
+    // Pre-check role capability before context injection, slot acquisition, or worktree setup
+    // so desktop/computer-use tasks never launch a role whose allowlist lacks computer_use tools.
+    const preDisabledTools = isToolWriteReadonlyRole(role, agentConfig)
+      ? guard.getReadonlyDisabledTools(background)
+      : guard.getDisabledTools(background);
+    const effectiveToolsForCheck = tools.filter(t => !preDisabledTools.includes(t));
+    const capabilityCheck = checkRoleCapabilityForTask({
+      task,
+      role: isDynamicMode ? undefined : role,
+      roleName: agentName,
+      tools: effectiveToolsForCheck,
+    });
+    if (!capabilityCheck.compatible) {
+      return {
+        success: false,
+        error: capabilityCheck.error,
+        metadata: {
+          code: 'ROLE_CAPABILITY_MISMATCH',
+          role: isDynamicMode ? 'dynamic' : role,
+          missingCapability: capabilityCheck.missingCapability,
+          failureCode: AgentFailureCode.ToolUnavailable,
+        },
+      };
+    }
 
     // ========================================================================
     // Phase 1: Subagent suffix 注入（借鉴 Cline + Codex 行为规范）

@@ -22,6 +22,38 @@ export function builtinVendorByHost(baseUrl: string | undefined): string | undef
 }
 
 /**
+ * 判断某个内置 provider 是否被指向了非官方自定义中转地址（如 openai → https://co.air-outer.com/v1）。
+ * 未配 baseUrl、非内置 provider 或 host 匹配官方端点时返回 false。
+ */
+export function isCustomRelayBaseUrl(provider: string, baseUrl: string | undefined): boolean {
+  const trimmed = baseUrl?.trim();
+  if (!trimmed || !PROVIDER_REGISTRY[provider]) return false;
+  let actualHost: string;
+  try {
+    actualHost = new URL(trimmed).host.toLowerCase();
+  } catch {
+    return false;
+  }
+  const officialEndpoints: string[] = [];
+  const primary = (MODEL_API_ENDPOINTS as Record<string, string | undefined>)[provider];
+  if (primary) officialEndpoints.push(primary);
+  if (provider === 'zhipu' && MODEL_API_ENDPOINTS.zhipuOfficial) {
+    officialEndpoints.push(MODEL_API_ENDPOINTS.zhipuOfficial);
+  }
+  if (provider === 'anthropic' && MODEL_API_ENDPOINTS.claude) {
+    officialEndpoints.push(MODEL_API_ENDPOINTS.claude);
+  }
+  if (officialEndpoints.length === 0) return false;
+  return !officialEndpoints.some((endpoint) => {
+    try {
+      return new URL(endpoint).host.toLowerCase() === actualHost;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
  * 这个连接看图先用哪款。内置智谱没改过地址时走 0ki 中转，它对 glm-5.4 回 403「当前账户无权访问该模型」
  * （2026-12-17 实测），先用两边都通的那款，免得每张图白失败一次。
  */
@@ -36,12 +68,31 @@ export function resolveModelInfo(provider: string, modelId: string): ModelInfo |
   const registered = PROVIDER_REGISTRY[provider]?.models.find((model) => model.id === modelId);
   if (registered) return registered;
   try {
-    const connection = getConfigService().getSettings().models?.providers?.[provider];
+    const modelsSettings = getConfigService().getSettings().models;
+    const connection = modelsSettings?.providers?.[provider];
     const configured = connection?.models?.[modelId];
     if (!configured) {
       // 自定义连接没登记这个型号：直连哪家就用哪家的型号资料。候选挑选和实际发送都走这里，不会一边说能看图、一边把图去掉。
       const vendor = PROVIDER_REGISTRY[provider] ? undefined : builtinVendorByHost(connection?.baseUrl);
-      return PROVIDER_REGISTRY[vendor ?? '']?.models.find((model) => model.id === modelId) ?? null;
+      const inferred = PROVIDER_REGISTRY[vendor ?? '']?.models.find((model) => model.id === modelId);
+      if (inferred) return inferred;
+      // 仅当用户显式将未注册型号配置到视觉槽位（routing.vision / taskStrategy.profiles.vision）时，
+      // 才声明 supportsVision: true，避免把自定义中转上未登记的纯文本主模型误判为支持看图。
+      const isExplicitVisionSlot =
+        (modelsSettings?.routing?.vision?.provider === provider && modelsSettings?.routing?.vision?.model === modelId)
+        || (modelsSettings?.taskStrategy?.profiles?.vision?.provider === provider && modelsSettings?.taskStrategy?.profiles?.vision?.model === modelId);
+      if (isExplicitVisionSlot) {
+        return {
+          id: modelId,
+          name: modelId,
+          capabilities: ['vision'],
+          maxTokens: getModelMaxOutputTokens(modelId, provider),
+          supportsTool: true,
+          supportsVision: true,
+          supportsStreaming: true,
+        };
+      }
+      return null;
     }
     return {
       id: modelId,

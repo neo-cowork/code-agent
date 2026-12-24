@@ -116,6 +116,43 @@ describe('image_generate — engine routing', () => {
     getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(), getApiKey: vi.fn().mockReturnValue(undefined) });
     expect(() => determineImageEngine()).toThrow(/API Key/);
   });
+
+  it('routes to gptimage when custom OpenAI-compatible image endpoint is configured (NEO-032)', () => {
+    process.env.GPTIMAGE_PROXY_BASE = 'https://img.example.test';
+    process.env.GPTIMAGE_PROXY_KEY = 'sk-img-test';
+    getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(), getApiKey: vi.fn().mockReturnValue(undefined) });
+    expect(determineImageEngine()).toBe('gptimage');
+  });
+
+  it('routes to wanx when DashScope/Qwen key is configured without Zhipu/OpenRouter/GPTImage (NEO-032)', () => {
+    delete process.env.GPTIMAGE_PROXY_BASE;
+    delete process.env.GPTIMAGE_PROXY_KEY;
+    delete process.env.DASHSCOPE_API_KEY;
+    getConfigServiceMock.mockReturnValue({
+      onSettingsUpdated: vi.fn(),
+      getApiKey: vi.fn((p: string) => (p === 'qwen' ? 'sk-qwen-test' : undefined)),
+    });
+    expect(determineImageEngine()).toBe('wanx');
+  });
+
+  it('explains active chat-only provider and local rendering fallback when no image engine is configured (NEO-032)', () => {
+    delete process.env.GPTIMAGE_PROXY_BASE;
+    delete process.env.GPTIMAGE_PROXY_KEY;
+    delete process.env.DASHSCOPE_API_KEY;
+    getConfigServiceMock.mockReturnValue({
+      onSettingsUpdated: vi.fn(),
+      getApiKey: vi.fn().mockReturnValue(undefined),
+      getSettings: () => ({
+        models: {
+          default: 'openai',
+          providers: {
+            openai: { enabled: true, model: 'step-canvas-internal', baseUrl: 'https://co.air-outer.com/v1' },
+          },
+        },
+      }),
+    });
+    expect(() => determineImageEngine()).toThrow(/openai\/step-canvas-internal.*API Key.*python3\/Pillow/s);
+  });
 });
 
 describe('image_generate — execute', () => {

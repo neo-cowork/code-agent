@@ -869,3 +869,93 @@ describe('自由文本跨时区定时任务路由（N-FIX-CRON-FREE-TEXT-SCHEDUL
     }
   });
 });
+
+describe('NEO-005/006/064/072/068 creative task routing and standalone execution', () => {
+  it('NEO-006/NEO-064: opens local execution tools when user explicitly asks to work without other agents while keeping delegation stripped by run policy', async () => {
+    const { filterToolsByRunPolicy } = await import('../../../src/host/agent/runtime/toolRunPolicy');
+    const { TurnState } = await import('../../../src/host/agent/runtime/turnState');
+    const prompt = '制作 moon.png、moon.mp4 和 game.html，不要再委派其他代理。';
+    const face = getTextForegroundToolNamesForPrompt(prompt);
+    expect(face).toEqual(expect.arrayContaining(['Bash', 'image_generate', 'image_analyze', 'Browser']));
+
+    const turn = TurnState.forTest();
+    turn.beginRun(prompt);
+    const filtered = filterToolsByRunPolicy(
+      face.map((name) => ({
+        name,
+        description: name,
+        inputSchema: { type: 'object' as const, properties: {} },
+        outputSchema: { type: 'object' as const, properties: {} },
+        requiresPermission: false,
+        permissionLevel: 'read' as const,
+      })),
+      {
+        allowedToolNames: face,
+        foregroundToolFace: true,
+        messages: [{ id: 'u-alone', role: 'user', content: prompt, timestamp: 1 }],
+        turn,
+      } as never,
+    ).map((tool) => tool.name);
+
+    expect(filtered).toContain('Bash');
+    expect(filtered).not.toContain('delegate_task');
+    expect(filtered).not.toContain('spawn_agent');
+
+    // Web routes + AgentOrchestrator both pass foregroundFace through resolveRoleChatToolFace.
+    // When sessionAsksToWorkAlone is true (both on the initial turn and continuation turns),
+    // Bash/Browser must remain available while ordinary foreground turns still strip them.
+    const { resolveRoleChatToolFace } = await import('../../../src/host/app/morningBriefSaveDraftTools');
+    const { sessionAsksToWorkAlone } = await import('../../../src/host/app/sessionCommandCenterBrain');
+    expect(sessionAsksToWorkAlone(prompt)).toBe(true);
+    const afterRoleFace = resolveRoleChatToolFace(prompt, face, undefined, undefined, true);
+    expect(afterRoleFace).toContain('Bash');
+    expect(afterRoleFace).toContain('Browser');
+
+    const followUp = '继续，请立刻运行已写好的本地脚本完成剩余缺失作品并核验落盘。';
+    const history = [{ id: 'u-1', role: 'user' as const, content: prompt, timestamp: 1 }];
+    expect(sessionAsksToWorkAlone(followUp, history)).toBe(true);
+    const followUpFace = getTextForegroundToolNamesForPrompt(followUp, undefined, undefined, history);
+    const followUpAfterRoleFace = resolveRoleChatToolFace(
+      followUp, followUpFace, undefined, undefined, true, undefined, history,
+    );
+    expect(followUpAfterRoleFace).toContain('Bash');
+
+    const normalPrompt = '帮我写一份计划，先用 Bash 看看目录。';
+    expect(sessionAsksToWorkAlone(normalPrompt)).toBe(false);
+    const normalAfterRoleFace = resolveRoleChatToolFace(
+      normalPrompt, getTextForegroundToolNamesForPrompt(normalPrompt), undefined, undefined, true,
+    );
+    expect(normalAfterRoleFace).not.toContain('Bash');
+
+    const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
+    expect(rules).toContain('never tell the user to run scripts or build the deliverables themselves');
+  });
+
+  it('NEO-072/NEO-068: guides cohesive end-to-end delegation and non-blocking checklist decline on creative deliverables', () => {
+    const prompt = '请做一页 16:9 的中文投屏页 reading.pptx。';
+    const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
+    expect(rules).toContain('delegate the full end-to-end production');
+    expect(rules).toContain('if the user declines a checklist operation, do not retry checklist tools and do not stop the task');
+  });
+
+  it('routes single self-contained HTML/SVG files to foreground Read/Edit/Write without unnecessary delegate_task', () => {
+    for (const prompt of [
+      '把 coffee_landing.html 的主色改成暖棕色并保存。',
+      '做一个单文件离线网页 landing.html，展示咖啡品牌故事。',
+      '做一个单文件矢量海报 poster.svg，包含中文标题和图标。',
+    ]) {
+      const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
+      expect(rules, prompt).toContain('Produce or update the file directly in the foreground using Read/Edit/Write without calling delegate_task');
+      expect(rules, prompt).not.toContain('delegate the full end-to-end production');
+    }
+
+    for (const delegated of [
+      '做一个单文件网页 index.html，并用浏览器打开截图验收。',
+      '根据 workshops.csv 同时生成 brief.pptx 和 report.html。',
+      '用 Bash 脚本批量重命名文件并生成 index.html。',
+    ]) {
+      const rules = getSessionCommandCenterTurnRulesForPrompt(delegated).join('\n');
+      expect(rules, delegated).toContain('delegate the full end-to-end production');
+    }
+  });
+});

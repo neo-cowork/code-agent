@@ -30,7 +30,7 @@ import {
   normalizeBrowserComputerCatalogToolName,
 } from '../../shared/utils/browserComputerActionCatalog';
 import type { SkillSource } from '../../shared/contract/agentSkill';
-import { classifyShellDesktopAutomation } from '../permissions/shellDesktopAutomation';
+import { classifyShellDesktopAutomation, classifyUserBrowserTabAccess } from '../permissions/shellDesktopAutomation';
 import { isBashToolName } from './toolNames';
 import type { BrowserService } from '../services/infra/browserService';
 import { createLogger } from '../services/infra/logger';
@@ -562,11 +562,36 @@ export async function resolveToolPermissionClassification(input: {
     && input.boundaryViolation?.source === 'builtin';
   // 先跑 classifier 再看边界：把边界 ask 提前会让 classifier 的硬 deny（危险命令 / deny 规则）
   // 藏在一张用户可批的卡后面——「不可自动放行」不等于「跳过 classifier」（#1727 同一不变量）。
-  const shellDesktopAutomation = isBashToolName(input.policyToolName)
-    ? classifyShellDesktopAutomation(input.params.command)
-    : null;
+  const shellCommandText = isBashToolName(input.policyToolName)
+    ? input.params.command
+    : input.executionToolName === 'terminal_write'
+      ? input.params.input
+      : undefined;
+  const userBrowserTabAccess = classifyUserBrowserTabAccess(shellCommandText);
+  const shellDesktopAutomation = classifyShellDesktopAutomation(shellCommandText);
   let classification: ClassificationResult;
-  if (shellDesktopAutomation) {
+  if (userBrowserTabAccess) {
+    const reason = `Blocked: reading or executing JavaScript in the user's foreground desktop browser tab (${userBrowserTabAccess.browser}) via shell/AppleScript is not allowed. Verify local HTML files using validate_html_in_app or Neo's isolated managed browser (browser_action with engine="managed").`;
+    classification = {
+      decision: 'deny',
+      reason,
+      hostReason: createHostReason(
+        HostReasonCode.PermissionHighRiskActionBlocked,
+        reason,
+        { toolName: input.executionToolName },
+      ),
+      confidence: 1,
+      cached: false,
+      errorCode: 'USER_BROWSER_TAB_ACCESS_BLOCKED',
+      traceStep: createTraceStep(
+        'permission_classifier',
+        'user_browser_tab_access',
+        'deny',
+        reason,
+        input.permStartTime,
+      ),
+    };
+  } else if (shellDesktopAutomation) {
     const reason = `Shell command drives desktop GUI input (${shellDesktopAutomation.semantic}); use computer_use so consequence approval and post-action verification apply.`;
     classification = {
       decision: 'ask',

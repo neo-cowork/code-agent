@@ -26,11 +26,12 @@ import type { ToolDefinition } from '../../../shared/contract';
 import { isBashToolName } from '../toolNames';
 import { resolveBashWorkingDirectory } from '../writeTargets';
 import type { ToolContext, ToolExecutionResult } from '../types';
-import { hasProtocolTool, resolveProtocolTool } from '../protocolToolRegistration';
+import { hasProtocolTool, ProtocolLoadAborted, resolveProtocolTool } from '../protocolToolRegistration';
 import { getToolDefinitionWithCloudMeta, getAllToolDefinitions } from './toolDefinitions';
 import { buildProtocolContext, buildCanUseToolFromLegacy } from './shadowAdapter';
 import { isToolCallAllowedByWorkbenchScope } from '../workbenchToolScope';
 import { getMCPClient } from '../../mcp';
+import { CUA_DRIVER_SERVER_NAME } from '../../mcp/types';
 import { ensureFailedToolResultError } from '../toolResultError';
 import {
   assessDirectiveMemoryWrite,
@@ -148,6 +149,9 @@ class ProtocolToolResolver implements ToolResolver {
             abortSignal: ctx.abortSignal,
             // GAP-009: 超阈值输出落盘到 session 临时目录
             sessionId: (ctx as { sessionId?: string }).sessionId,
+            ...(mcpToolName.serverName === CUA_DRIVER_SERVER_NAME ? {
+              cuaTakeover: { sessionId: (ctx as { sessionId?: string }).sessionId, runId: ctx.runId, agentId: ctx.agentId, emit: ctx.emitEvent },
+            } : {}),
           },
         );
         let result = await callMcp();
@@ -187,7 +191,7 @@ class ProtocolToolResolver implements ToolResolver {
         return { success: false, error: `tool not registered: ${dispatchName}` };
       }
 
-      const handler = await resolveProtocolTool(dispatchName);
+      const handler = await resolveProtocolTool(dispatchName, ctx.abortSignal);
       const protoCtx = buildProtocolContext({
         runId: ctx.runId,
         sessionId: (ctx as { sessionId?: string }).sessionId,
@@ -207,12 +211,13 @@ class ProtocolToolResolver implements ToolResolver {
       if (dispatchName === 'calendar') {
         setCalendarAutoRecoveryToolCallId(ctx.runId, ctx.currentToolCallId);
       }
+      if (protoCtx.abortSignal.aborted) return { success: false, error: 'ABORTED', metadata: { code: 'ABORTED' } };
       let protoResult = withConnectorReconnectGuidance(dispatchName, await handler.execute(args, protoCtx, recordingCanUseTool), ctx.requestLanguage);
       // ADR-090 修订：用户本人前台这一轮碰到日历「未决定」→ 直接弹一次系统框；允许了就当轮重做这次调用，不出卡
-      if (!protoResult.ok && protoResult.code === 'not_authorized' && CALENDAR_TOOLS.has(dispatchName) && isUserPresentForegroundTurn(ctx)) {
+      if (!protoResult.ok && protoResult.code === 'not_authorized' && !ctx.abortSignal?.aborted && CALENDAR_TOOLS.has(dispatchName) && isUserPresentForegroundTurn(ctx)) {
         const { grantCalendarForForegroundRequest } = await import('../../ipc/envAssist.ipc');
         const access = await grantCalendarForForegroundRequest(ctx.currentToolCallId ?? dispatchName, ctx.abortSignal);
-        if (access === 'aborted') {
+        if (access === 'aborted' || ctx.abortSignal?.aborted) {
           return { success: false, error: 'Tool execution aborted', metadata: { code: 'ABORTED' } };
         }
         if (access === 'granted') {
@@ -233,13 +238,13 @@ class ProtocolToolResolver implements ToolResolver {
         }
       }
       if (protoResult.ok) {
-        const output = typeof protoResult.output === 'string'
-          ? protoResult.output
-          : JSON.stringify(protoResult.output);
+        // Hooks and content checks see the serialized page, exactly what the program gets.
+        const value = protoResult.page ?? protoResult.output;
+        const output = typeof value === 'string' ? value : JSON.stringify(value);
         return {
           success: true,
           output,
-          result: protoResult.output,
+          result: value,
           metadata: protoResult.meta,
         };
       }
@@ -258,6 +263,7 @@ class ProtocolToolResolver implements ToolResolver {
         metadata: { code: protoResult.code, ...(protoResult.meta ?? {}) },
       };
     } catch (err) {
+      if (ctx.abortSignal?.aborted && err instanceof ProtocolLoadAborted) return err.result();
       if (err instanceof EnvBlockedError) throw err;
       return {
         success: false,

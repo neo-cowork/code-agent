@@ -7,17 +7,6 @@ import { zh } from '../../../src/renderer/i18n/zh';
 import { classifyAgentError } from '../../../src/shared/utils/agentErrorClassification';
 import { projectGoalCompletePresentation } from '../../../src/renderer/utils/goalCompletePresentation';
 
-const run = {
-  goal: '完成验收',
-  startedAt: 1,
-  status: 'running' as const,
-  turn: 5,
-  maxTurns: 5,
-  tokensUsed: 0,
-  tokenBudget: 100,
-  gates: [],
-};
-
 describe('goal abort 单一用户信号', () => {
   it('provider 429 只交给错误行，不再产出第二张 goal 中止卡', () => {
     const goal = projectGoalCompletePresentation({
@@ -28,7 +17,7 @@ describe('goal abort 单一用户信号', () => {
       ),
       turns: 1,
       tokensUsed: 0,
-    }, run, zh);
+    }, zh);
     const error = classifyAgentError({
       code: 'RUN_FAILED',
       message: 'Too Many Requests',
@@ -51,7 +40,7 @@ describe('goal abort 单一用户信号', () => {
       ),
       turns: 5,
       tokensUsed: 0,
-    }, run, zh);
+    }, zh);
 
     expect(result.notice).toMatchObject({
       kind: 'aborted',
