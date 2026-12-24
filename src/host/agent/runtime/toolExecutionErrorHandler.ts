@@ -133,11 +133,11 @@ export async function handleToolExecutionError({
 
   logger.debug(` Emitting tool_call_end for ${toolCall.name} (error)`);
   ctx.telemetryAdapter?.onToolCallEnd(ctx.turn.currentTurnId, toolCall.id, false, toolResult.error, toolResult.duration || 0, undefined);
-  ctx.onEvent({ type: 'tool_call_end', data: sanitizeToolResultForObservation(toolCall, toolResult) });
+  ctx.onEvent({ type: 'tool_call_end', data: sanitizeToolResultForObservation(toolCall, toolResult, ctx.sessionId) });
   // Tool execution logging (non-blocking)
   if (ctx.onToolExecutionLog && ctx.sessionId) {
     try {
-      const safeToolResult = sanitizeToolResultForObservation(toolCall, toolResult);
+      const safeToolResult = sanitizeToolResultForObservation(toolCall, toolResult, ctx.sessionId);
       ctx.onToolExecutionLog({
         sessionId: ctx.sessionId,
         toolCallId: toolCall.id,
