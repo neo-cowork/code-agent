@@ -14,7 +14,6 @@ import {
   registerEnvSecretTaints,
   registerGlobalSecretTaint,
   removeGlobalSecretTaint,
-  resetSecretTaintRegistryForTest,
 } from '../../../src/host/security/secretTaintRegistry';
 import { recordSecretTaintsFromText } from '../../../src/host/security/secretTaintExtractor';
 import { sanitizeToolResultForHistory } from '../../../src/host/agent/messageHandling/converter';
@@ -32,7 +31,12 @@ describe('guardOutboundText', () => {
   const key = prefix + suffix;
 
   afterEach(() => {
-    resetSecretTaintRegistryForTest();
+    for (const sid of ['sess-seven-parts', 'sess-unlabeled-cut', 'sess-punct-dangling', 'sess-card', 'sess-dangling', 'sess-prose']) {
+      clearSessionSecretTaint(sid);
+    }
+    for (const key of ['test-env:VENDOR_API_KEY', 'secure-storage:apikey.demo', 'secure-storage:apikey.openai']) {
+      removeGlobalSecretTaint(key);
+    }
   });
 
   it('hides the full key and both fragments in the 12-09 Feishu sentence', () => {

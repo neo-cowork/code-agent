@@ -15,7 +15,7 @@ import { maskChannelResponseCallback } from '../../../src/host/channels/channelO
 import { ChannelManager } from '../../../src/host/channels/channelManager';
 import { FeishuChannel } from '../../../src/host/channels/feishu/feishuChannel';
 import { recordSecretTaintsFromText } from '../../../src/host/security/secretTaintExtractor';
-import { resetSecretTaintRegistryForTest } from '../../../src/host/security/secretTaintRegistry';
+import { clearSessionSecretTaint } from '../../../src/host/security/secretTaintRegistry';
 import type { IChannelPlugin } from '../../../src/host/channels/channelInterface';
 
 const TEST_CARD = '4111 1111 1111 1111';
@@ -79,7 +79,7 @@ describe('ChannelManager outbound sensitive guard', () => {
       await manager.disconnectAccount(id).catch(() => undefined);
       await manager.deleteAccount(id).catch(() => undefined);
     }
-    resetSecretTaintRegistryForTest();
+    clearSessionSecretTaint('sess-chan-taint');
     vi.restoreAllMocks();
   });
 

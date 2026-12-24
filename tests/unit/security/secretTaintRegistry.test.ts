@@ -6,17 +6,21 @@ import {
   registerGlobalSecretTaint,
   registerSessionSecretTaint,
   removeGlobalSecretTaint,
-  resetSecretTaintRegistryForTest,
 } from '../../../src/host/security/secretTaintRegistry';
 import { extractSecretValuesFromText, recordSecretTaintsFromText } from '../../../src/host/security/secretTaintExtractor';
 import { guardOutboundText } from '../../../src/host/security/sensitiveDataGuard';
 import { clearSessionRuntimeCaches } from '../../../src/host/session/sessionCacheLifecycle';
 import { sanitizeToolResultForObservation } from '../../../src/host/agent/runtime/toolObservationSanitizers';
-import { collectSecureStorageTaintSecrets } from '../../../src/host/services/core/secureStorage';
+import { getSecureStorage } from '../../../src/host/services/core/secureStorage';
 
 describe('secretTaintRegistry & extractor', () => {
   afterEach(() => {
-    resetSecretTaintRegistryForTest();
+    for (const sid of ['sess-obs-lifecycle', 'sess-obs-sk', 'sess-evict', 'sess-hmac']) {
+      clearSessionSecretTaint(sid);
+    }
+    for (const key of ['env:DATABASE_URL', 'secure-storage:apikey.test', 'secure-storage:apikey.demo']) {
+      removeGlobalSecretTaint(key);
+    }
   });
 
   it('extracts raw assignment values without tainting the env key label', () => {
@@ -117,33 +121,70 @@ describe('secretTaintRegistry & extractor', () => {
     expect(guardOutboundText(`${secret.slice(0, 10)} ${secret.slice(10)}`, { sessionId }).redacted).toBe(true);
   });
 
-  it('excludes public OAuth metadata and token_endpoint from secure-storage taint collection', () => {
-    expect(collectSecureStorageTaintSecrets('connector-oauth:acc1:issuer', 'https://accounts.feishu.cn')).toEqual([]);
-    expect(collectSecureStorageTaintSecrets('mcp-oauth:srv1:issuer', 'https://auth.example.com')).toEqual([]);
-    expect(collectSecureStorageTaintSecrets('connector-oauth:acc1:discovery', JSON.stringify({
-      authorizationServerUrl: 'https://accounts.feishu.cn',
-      authorizationServerMetadata: {
-        issuer: 'https://accounts.feishu.cn',
-        token_endpoint: 'https://open.feishu.cn/open-apis/authen/v2/oauth/token',
-      },
-    }))).toEqual([]);
-    expect(collectSecureStorageTaintSecrets('mcp-oauth:srv1:descriptor', JSON.stringify({
-      token_endpoint: 'https://mcp.example.com/oauth/token',
-    }))).toEqual([]);
-    expect(collectSecureStorageTaintSecrets('mcp-oauth:srv1:tokens', JSON.stringify({
-      access_token: 'mcp_access_value_123456',
-      refresh_token: 'mcp_refresh_value_123456',
-      token_endpoint: 'https://mcp.example.com/oauth/token',
-    }))).toEqual(['mcp_access_value_123456', 'mcp_refresh_value_123456']);
-    expect(collectSecureStorageTaintSecrets('connector-oauth:acc1:client-secret', 'feishu_app_secret_12345'))
-      .toEqual(['feishu_app_secret_12345']);
-    expect(collectSecureStorageTaintSecrets('connector-oauth:acc1:code-verifier', 'pkce_verifier_12345678'))
-      .toEqual(['pkce_verifier_12345678']);
-    expect(collectSecureStorageTaintSecrets(
+  it('excludes public OAuth metadata and token_endpoint when syncing through secureStorage', () => {
+    const storage = getSecureStorage();
+    const keys = [
+      'connector-oauth:acc1:issuer',
+      'mcp-oauth:srv1:issuer',
+      'connector-oauth:acc1:discovery',
+      'mcp-oauth:srv1:descriptor',
+      'mcp-oauth:srv1:tokens',
+      'connector-oauth:acc1:client-secret',
+      'connector-oauth:acc1:code-verifier',
       'connector-oauth:acc1:issuer:https%3A%2F%2Faccounts.feishu.cn:client-info',
-      JSON.stringify({ client_id: 'public-client-id-123', client_secret: 'secret_client_value_123' }),
-    )).toEqual(['secret_client_value_123']);
-    expect(collectSecureStorageTaintSecrets('apikey.langfuse_public', 'pk-lf-public-123456')).toEqual([]);
-    expect(collectSecureStorageTaintSecrets('integration.custom', 'plain-non-json-note')).toEqual([]);
+      'apikey.langfuse_public',
+      'integration.custom',
+    ] as const;
+    try {
+      storage.set('connector-oauth:acc1:issuer', 'https://accounts.feishu.cn');
+      storage.set('mcp-oauth:srv1:issuer', 'https://auth.example.com');
+      storage.set('connector-oauth:acc1:discovery', JSON.stringify({
+        authorizationServerUrl: 'https://accounts.feishu.cn',
+        authorizationServerMetadata: {
+          issuer: 'https://accounts.feishu.cn',
+          token_endpoint: 'https://open.feishu.cn/open-apis/authen/v2/oauth/token',
+        },
+      }));
+      storage.set('mcp-oauth:srv1:descriptor', JSON.stringify({
+        token_endpoint: 'https://mcp.example.com/oauth/token',
+      }));
+      storage.set('mcp-oauth:srv1:tokens', JSON.stringify({
+        access_token: 'mcp_access_value_123456',
+        refresh_token: 'mcp_refresh_value_123456',
+        token_endpoint: 'https://mcp.example.com/oauth/token',
+      }));
+      storage.set('connector-oauth:acc1:client-secret', 'feishu_app_secret_12345');
+      storage.set('connector-oauth:acc1:code-verifier', 'pkce_verifier_12345678');
+      storage.set(
+        'connector-oauth:acc1:issuer:https%3A%2F%2Faccounts.feishu.cn:client-info',
+        JSON.stringify({ client_id: 'public-client-id-123', client_secret: 'secret_client_value_123' }),
+      );
+      storage.set('apikey.langfuse_public', 'pk-lf-public-123456');
+      storage.set('integration.custom', 'plain-non-json-note');
+
+      const publicText = [
+        'https://accounts.feishu.cn',
+        'https://auth.example.com',
+        'https://open.feishu.cn/open-apis/authen/v2/oauth/token',
+        'https://mcp.example.com/oauth/token',
+        'public-client-id-123',
+        'pk-lf-public-123456',
+        'plain-non-json-note',
+      ].join(' ');
+      expect(guardOutboundText(publicText)).toEqual({ text: publicText, redacted: false });
+
+      for (const secretVal of [
+        'mcp_access_value_123456',
+        'mcp_refresh_value_123456',
+        'feishu_app_secret_12345',
+        'pkce_verifier_12345678',
+        'secret_client_value_123',
+      ]) {
+        const res = guardOutboundText(`${secretVal.slice(0, 10)}、${secretVal.slice(10)}`);
+        expect(res, secretVal).toEqual({ text: '[key fragment hidden]、[key fragment hidden]', redacted: true });
+      }
+    } finally {
+      for (const key of keys) storage.delete(key);
+    }
   });
 });

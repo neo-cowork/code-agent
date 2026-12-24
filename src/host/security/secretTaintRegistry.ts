@@ -297,14 +297,6 @@ export function clearSessionSecretTaint(sessionId: string): void {
   sessionScopes.delete(sessionId);
 }
 
-export function resetSecretTaintRegistryForTest(): void {
-  globalScope.entries.clear();
-  globalScope.sourceToSecretIds.clear();
-  globalScope.secretIdToSources.clear();
-  globalScope.byBigram.clear();
-  sessionScopes.clear();
-}
-
 function trailingCount(text: string, char: string): number {
   let count = 0;
   while (text[text.length - 1 - count] === char) count += 1;

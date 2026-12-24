@@ -362,7 +362,7 @@ function collectAllowlistedJsonSecrets(
   }
 }
 
-export function collectSecureStorageTaintSecrets(key: string, value: string | undefined): string[] {
+function collectSecureStorageTaintSecrets(key: string, value: string | undefined): string[] {
   if (!value) return [];
   if (key.startsWith('apikey.') && !key.endsWith('_public')) {
     return [value];

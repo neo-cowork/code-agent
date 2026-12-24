@@ -47,7 +47,7 @@ import { INTERACTION_TIMEOUTS } from '../../../src/shared/constants/timeouts';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import type { OutboundDraftInboxItem } from '../../../src/shared/contract/pendingApproval';
 import { maskMailSendOutboundParams } from '../../../src/host/tools/outboundGuard';
-import { registerSessionSecretTaint, resetSecretTaintRegistryForTest } from '../../../src/host/security/secretTaintRegistry';
+import { clearSessionSecretTaint, registerSessionSecretTaint } from '../../../src/host/security/secretTaintRegistry';
 
 const SESSION_ID = 'weekly-summary';
 const TASK_NAME = 'Email me the weekly summary';
@@ -112,7 +112,7 @@ describe('unattended mail drafts through parked approval timeout and sessionAuto
 
   afterEach(() => {
     takeUnattendedApprovalDenials(SESSION_ID);
-    resetSecretTaintRegistryForTest();
+    clearSessionSecretTaint(SESSION_ID);
     resetPermissionModeManager();
     vi.useRealTimers();
     database.close();

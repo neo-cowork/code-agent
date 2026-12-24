@@ -2,7 +2,7 @@ import type { JevSystemOneCall } from '../../../src/shared/constants/jevQuestion
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recordSecretTaintsFromText } from '../../../src/host/security/secretTaintExtractor';
-import { resetSecretTaintRegistryForTest } from '../../../src/host/security/secretTaintRegistry';
+import { clearSessionSecretTaint } from '../../../src/host/security/secretTaintRegistry';
 import type { CronJobAction, CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
 import { CRON_AGENT_SNAPSHOT, CRON_GUARDRAILS } from '../../../src/shared/constants';
 import { truncateUtf8Snapshot } from '../../../src/host/cron/cronAgentPrompt';
@@ -473,7 +473,7 @@ describe('deliverCronResultToChannel push body sanitization (PR#2060 round 2)', 
 // ============================================================================
 describe('deliverCronResultToChannel outbound sensitive guard', () => {
   afterEach(() => {
-    resetSecretTaintRegistryForTest();
+    clearSessionSecretTaint('sess-cron-taint');
   });
 
   it('masks 7-part tainted secret splits using execution sessionId while keeping execution.result and pushedBody intact', async () => {
