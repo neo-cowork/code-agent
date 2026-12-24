@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 import type { AgentTreeNode, AgentTreeSnapshot } from '../../../src/shared/contract/agentTree';
-import type { SwarmEvent, SwarmLaunchRequest } from '../../../src/shared/contract/swarm';
+import { createScopedSwarmAgentId, createSwarmTraceStorageId, type SwarmEvent, type SwarmLaunchRequest } from '../../../src/shared/contract/swarm';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 
 let language: 'zh' | 'en' = 'zh';
@@ -147,6 +147,30 @@ describe('P2.2 Renderer UI', () => {
       await waitFor(() => expect(screen.getByTestId('member-input-receipt').getAttribute('data-state')).toBe('rejected'));
       expect(screen.getByTestId('member-input-receipt').textContent).toContain(zh.expert.memberBar.rejectCancelled);
       expect(input.value).toBe('再改一下');
+    });
+
+    it('keeps the receipt and the next draft while the same run is loading its record', async () => {
+      invokeDomainMock.mockResolvedValue({ outcome: 'delivered', effect: 'next_step', persisted: true });
+      const scope = { sessionId: 'session-1', runId: 'team_1', treeId: 'team_1' };
+      const bar = (runId: string, local: string) => (
+        <MemberInputBar sessionId="session-1" runId={runId}
+          member={{ key: createScopedSwarmAgentId(scope, local), kind: 'expert', name: 'explore', live: true }} />
+      );
+      const { rerender } = render(bar('team_1', 'agent_explore_0'));
+      const box = () => screen.getByTestId<HTMLTextAreaElement>('member-input');
+      fireEvent.change(box(), { target: { value: '只看中位数' } });
+      fireEvent.keyDown(box(), { key: 'Enter' });
+      await screen.findByText(zh.expert.memberBar.receiptDelivered);
+      fireEvent.change(box(), { target: { value: '再看均值' } });
+
+      // The stored record names the same run by its storage id.
+      rerender(bar(createSwarmTraceStorageId(scope), 'agent_explore_0'));
+      expect(screen.getByTestId('member-input-receipt').textContent).toContain('只看中位数');
+      expect(box().value).toBe('再看均值');
+
+      rerender(bar(createSwarmTraceStorageId(scope), 'agent_explore_1'));
+      expect(screen.queryByTestId('member-input-receipt')).toBeNull();
+      expect(box().value).toBe('');
     });
 
     it('keeps finishedHint when member is neither live nor resumable', () => {

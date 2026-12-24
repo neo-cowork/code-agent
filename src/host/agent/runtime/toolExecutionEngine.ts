@@ -30,7 +30,7 @@ import { logCollector } from '../../mcp/logCollector.js';
 import { EXIT_ROLE_FLOW_TOOL_NAME } from '../../tools/modules/roleAuthoring/exitRoleFlow.schema';
 import { canonicalStrictBoundaryToolNames } from '../../tools/skillBoundaryScope';
 import { createLogger } from '../../services/infra/logger';
-import { DESIGN_QUALITY } from '../../../shared/constants';
+import { DESIGN_QUALITY, SCRIPT_RUNTIME } from '../../../shared/constants';
 import { runDesignQualityReview } from '../../quality/designQualityHook';
 import { isFrontendPath } from '../../quality/detect';
 import { readFileSync } from 'node:fs';
@@ -47,6 +47,7 @@ import { minimalCallExample } from './toolArgsMinimalCall';
 import { ToolArgsRepairGate, buildRepairExhaustedMessage } from './toolArgsRepairGate';
 import { TOOL_ARGS_REPAIR_MAX_ATTEMPTS } from '../../../shared/constants/repair';
 import { getToolDefinitionWithCloudMeta } from '../../tools/dispatch/toolDefinitions';
+import { programCallFor } from './contextAssembly/programmaticToolPlan';
 import { getToolSearchService } from '../../services/toolSearch';
 import { MAX_PARALLEL_TOOLS } from '../../agent/loopTypes';
 import type { RuntimeContext } from './runtimeContext';
@@ -725,10 +726,16 @@ export class ToolExecutionEngine {
 
       watchdog.markActivity();
       this.dispatchedCalls.add(toolCall.id);
+      // A declared program's plan travels with the live response object only. Hooks may
+      // have replaced the arguments above; they can never mint or carry a plan.
+      const program = incomingToolCall.name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT
+        ? programCallFor(incomingToolCall)
+        : undefined;
       const dispatch = () => this.ctx.toolExecutor.execute(
         toolCall.name,
         toolCall.arguments,
         {
+          ...(program ? { programCall: program } : {}),
           runId: this.ctx.runId,
           turnId: this.ctx.turn.currentTurnId,
           sourceMessageId: this.ctx.messages.findLast((message) => message.role === 'user')?.id,
@@ -1055,7 +1062,7 @@ export class ToolExecutionEngine {
       });
 
       const observedToolResult = summarizeArtifactRepairFileEvidenceForObservation(
-        sanitizeToolResultForObservation(toolCall, preservedToolResult),
+        sanitizeToolResultForObservation(toolCall, preservedToolResult, this.ctx.sessionId),
         toolCall,
       );
       logger.debug(` Emitting tool_call_end for ${toolCall.name} (success)`);

@@ -43,6 +43,18 @@ export class ToolRegistry implements IToolRegistry {
     if ([schema.name, ...(schema.aliases ?? [])].some(name => this.declarations.has(name.trim().toLowerCase()))) {
       throw new Error('RESERVED_TOOL_DECLARATION');
     }
+    this.install(schema, loader);
+  }
+
+  /** Executable side of a reserved declaration. Only the host's own declaration object binds. */
+  registerDeclared(declaration: ProgrammaticDeclaration, loader: ToolLoader): void {
+    if (this.declarations.get(declaration.name) !== declaration) {
+      throw new Error('RESERVED_TOOL_DECLARATION');
+    }
+    this.install(declaration, loader);
+  }
+
+  private install(schema: ToolSchema, loader: ToolLoader): void {
     if (!schema.outputSchema) {
       throw new Error(`${schema.name}.outputSchema is required`);
     }

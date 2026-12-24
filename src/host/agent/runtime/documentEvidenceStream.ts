@@ -1,3 +1,4 @@
+import { desktopWrite } from '../../task/desktopVerification';
 import type { Message } from '../../../shared/contract';
 import { createHandoffTailStreamFilter } from '../../handoff/handoffStream';
 
@@ -29,13 +30,14 @@ function lastStrongBoundary(text: string): number {
  *
  * 这里**不**做断言判定：落库那一刻 messageProcessor 会对完整正文统一记一次
  * evidence_boundary，逐句再扫一遍纯属重复劳动（而且判定是 O(n²)，见 MAX_CLAIM_SCAN_CHARS）。
- * messages 因此暂时用不上，保留在签名里是为了让调用方不必知道这个实现细节。
+ * 桌面写入后的候选答复可能被收尾核对退回，等正式 message 事件发布，避免草稿和声明闪现。
  */
-export function createDocumentEvidenceStream(_messages: readonly Message[], emit: (text: string) => void): {
+export function createDocumentEvidenceStream(messages: readonly Message[], emit: (text: string) => void): {
   push(text: string | undefined): void;
   finish(content: string | undefined): void;
   readonly pending: string;
 } {
+  const waitForSettlement = Boolean(desktopWrite(messages));
   let raw = '';
   let visible = '';
   let published = '';
@@ -47,7 +49,7 @@ export function createDocumentEvidenceStream(_messages: readonly Message[], emit
     const head = visible.slice(0, cut + 1);
     visible = visible.slice(cut + 1);
     published += head;
-    if (head) emit(head);
+    if (head && !waitForSettlement) emit(head);
   };
 
   return {

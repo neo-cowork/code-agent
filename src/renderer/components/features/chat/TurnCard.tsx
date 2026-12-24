@@ -225,7 +225,8 @@ export const TurnCard: React.FC<TurnCardProps> = ({
       || (node.type === 'system' && node.subtype === 'error'),
     ))
   ), [turn]);
-  const retryUserPrompt = foldedView.userNode?.content?.trim() ? foldedView.userNode.content : null;
+  // 回信卡片的正文是宿主占位文，不是用户原话，不能拿去重发；该轮只留「继续」。
+  const retryUserPrompt = foldedView.userNode?.content?.trim() && !foldedView.userNode.metadata?.mailboxWait ? foldedView.userNode.content : null;
   const turnUserPrompt = foldedView.userNode?.content
     ?? turn.nodes.find((node) => node.type === 'user' && Boolean(node.content?.trim()))?.content;
   const showFallbackFailureRecovery = Boolean(

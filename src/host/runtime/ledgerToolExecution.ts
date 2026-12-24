@@ -11,12 +11,25 @@
 // ============================================================================
 
 import type { Message, ToolResult } from '../../shared/contract';
+import { canonicalToolName } from '../tools/toolNames';
 import { serializeToolResultsForModel } from '../tools/toolResultMessageContent';
 import type { ToolExecutionResult } from '../tools/types';
 
 export async function executeRecoveredLedgerTool(
   input: Parameters<LedgerToolExecutionPorts['executeTool']>[0],
 ): Promise<ToolExecutionResult> {
+  // Recovery has only a boolean permission callback and no live turn to
+  // register the wait or stop on uncertain SMTP delivery. Fail before sending.
+  if (canonicalToolName(input.name) === 'mail_send' && input.arguments.waitForReply === true) {
+    const { getHostUiLocale } = await import('../config/hostUiLocale');
+    const { mailboxWaitReplyCopy } = await import('../../shared/i18n/mailboxWaitReply');
+    return {
+      success: false,
+      error: 'ORIGINAL_TASK_REQUIRED',
+      userMessage: mailboxWaitReplyCopy[getHostUiLocale()].originalTaskRequired,
+      metadata: { executionStarted: false, code: 'ORIGINAL_TASK_REQUIRED' },
+    };
+  }
   const { ToolExecutor } = await import('../tools/toolExecutor');
   const executor = new ToolExecutor({
     // The recovery caller has already fenced the exact approved call.
