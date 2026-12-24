@@ -641,7 +641,7 @@ describe('后台子代理 Browser upload_file 审批：前台 run 结束后仍 p
       );
     });
 
-    it('同会话新消息注册新岛保留旧岛后台卡 → 后台子代理继续等待且批准可送达；Stop 仍中止', async () => {
+    it('同会话新消息注册新岛保留旧岛后台卡 → 后台子代理继续等待且批准可送达', async () => {
       const controller = registerLane(true);
       logSpies.info.mockClear();
       const { island, execution } = beginBrowserUploadApproval();
