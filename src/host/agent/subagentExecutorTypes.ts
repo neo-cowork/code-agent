@@ -52,6 +52,7 @@ export interface SubagentConfig {
 }
 
 export interface SubagentResult {
+  completionFacts?: import('./subagentCompletionFacts').SubagentCompletionFacts;
   success: boolean;
   output: string;
   error?: string;
@@ -161,6 +162,7 @@ export interface SubagentAttachment {
 }
 
 export interface SubagentExecutionContext {
+  completionFacts?: import('./subagentCompletionFacts').SubagentCompletionFacts;
   /** Identity assigned by a detached wrapper for this spawn invocation only; never inherited by its children. */
   managedAgentId?: string;
   /** Native run identity; never inferred from a process singleton. */

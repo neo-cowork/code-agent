@@ -159,6 +159,7 @@ function normalizeTarget(value: unknown): SurfaceTargetRefV1 | undefined {
       ...(optionalString(value.frameRef) ? { frameRef: optionalString(value.frameRef) } : {}),
       ...(optionalString(value.origin) ? { origin: optionalString(value.origin) } : {}),
       documentRevision: value.documentRevision,
+      ...(nonEmptyString(value.captureRevision) ? { captureRevision: value.captureRevision } : {}),
       ...(optionalString(value.title) ? { title: optionalString(value.title) } : {}),
     };
   }

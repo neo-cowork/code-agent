@@ -179,6 +179,7 @@ export function createSubagentToolRuntime(input: {
         if (result.approved && result.approvalSource === 'user') {
           getBackgroundSubagentRegistry().recordUserApprovalDecision(agentId, 'approved');
         } else if (!result.approved && result.denialSource === 'user') {
+          context.completionFacts?.recordDenial(request.details);
           getBackgroundSubagentRegistry().recordUserApprovalDecision(agentId, 'denied');
         }
         // 审批属于发起它的 run（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1）：后台子代理的卡被真人拒绝，

@@ -213,7 +213,6 @@ export class ManagedBrowserProviderAdapter {
   private readonly bindings = new Map<string, ManagedBrowserBinding>();
   /** 每个物理 BrowserService 只挂一条有机导航钩子 */
   private readonly organicNavUnsubs = new WeakMap<BrowserService, () => void>();
-  private readonly organicNavInFlight = new WeakSet<BrowserService>();
 
   constructor(
     private readonly runtime: SurfaceExecutionRuntime = getSurfaceExecutionRuntime(),
@@ -329,6 +328,7 @@ export class ManagedBrowserProviderAdapter {
   private getPreferredUiBrowser(conversationId?: string) {
     let fallback: ManagedBrowserBinding | undefined;
     for (const binding of this.bindings.values()) {
+      if (conversationId && binding.identity.conversationId !== conversationId) continue;
       if (!binding.browserService.isRunning() || !binding.browserService.getActiveTab()) continue;
       if (binding.identity.agentId === SURFACE_USER_BROWSER_AGENT_ID) {
         return { ...binding, conversationId: binding.identity.conversationId };
@@ -682,17 +682,27 @@ export class ManagedBrowserProviderAdapter {
   private ensureOrganicNavHook(browserService: BrowserService): void {
     if (this.organicNavUnsubs.has(browserService)) return;
     if (typeof browserService.onSessionChanged !== 'function') return;
+    // A redirect can change the capture revision while the previous snapshot is pending.
+    // Coalesce bursts per browser and observe the latest page before going idle.
+    let refreshing = false;
+    let pending: string | undefined;
+    const refresh = async (reason: string): Promise<void> => {
+      refreshing = true;
+      try {
+        await this.refreshBindingsAfterOrganicNav(browserService, reason);
+      } catch (error) {
+        organicNavLogger.warn(`Organic nav surface refresh failed (${reason}): ${error}`);
+      } finally {
+        refreshing = false;
+        const next = pending;
+        pending = undefined;
+        if (next) void refresh(next);
+      }
+    };
     const unsub = browserService.onSessionChanged((reason) => {
       if (!ORGANIC_NAV_REASONS.has(reason)) return;
-      if (this.organicNavInFlight.has(browserService)) return;
-      this.organicNavInFlight.add(browserService);
-      void this.refreshBindingsAfterOrganicNav(browserService, reason)
-        .catch((error) => {
-          organicNavLogger.warn(`Organic nav surface refresh failed (${reason}): ${error}`);
-        })
-        .finally(() => {
-          this.organicNavInFlight.delete(browserService);
-        });
+      if (refreshing) pending = reason;
+      else void refresh(reason);
     });
     this.organicNavUnsubs.set(browserService, unsub);
   }
@@ -833,6 +843,7 @@ export class ManagedBrowserProviderAdapter {
   ): Extract<SurfaceTargetRefV1, { kind: 'browser' }> {
     return {
       kind: 'browser',
+      ...(snapshot.captureRevision ? { captureRevision: snapshot.captureRevision } : {}),
       browserInstanceId: binding.target.browserInstanceId,
       windowRef: binding.target.windowRef,
       tabRef: snapshot.tabId,

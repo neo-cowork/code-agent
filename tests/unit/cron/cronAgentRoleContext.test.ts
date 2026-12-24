@@ -98,6 +98,8 @@ describe('buildCronAgentRunOptions', () => {
     expect(block).not.toContain('ask Neo in a normal chat');
     expect(block).toContain('Never suggest approval or confirmation');
     expect(block).toContain('Never advise changing settings or permissions');
+    expect(block).toContain('A request to add, move, edit or delete an event is not completed: write outcome: not_done on its own line inside <cron_summary>, never in the user-facing reply.');
+    expect(block).toContain('A task that only asks to view the calendar and does so is complete; omit the outcome line.');
     expect(block).toContain('Never show internal event or calendar identifiers');
   });
 

@@ -15,6 +15,7 @@
 //   核心能力互不覆盖（Auto 无 DAG，Parallel 无 Auto 的动态生成），强合需引 adapter
 // - Agent Team 状态只经 Durable Run 提交
 // ============================================================================
+import { SubagentCompletionFacts } from './subagentCompletionFacts';
 import { EventEmitter } from 'events';
 import type { SwarmRunScope } from '../../shared/contract/swarm';
 import type { SubagentExecutorPort } from './subagentExecutorPort';
@@ -509,6 +510,11 @@ export class ParallelAgentCoordinator extends EventEmitter {
         enhancedPrompt += formatSharedContextForPrompt(this.sharedContext);
       }
 
+      const effectiveWorktreePath = activeWorktree?.worktreePath ?? executionContext.worktreePath;
+      const completionFacts = new SubagentCompletionFacts(
+        effectiveWorktreePath ?? executionContext.cwd,
+        Boolean(effectiveWorktreePath),
+      );
       const executionPromise = executor.execute({
         prompt: resolvedPrompt,
         config: {
@@ -524,6 +530,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
         },
         context: {
           ...executionContext,
+          completionFacts,
           ...(task.check && task.check.kind !== 'author' ? {
             allowedToolNames: [], resolver: { getDefinition: () => undefined },
             forcePermissionHandler: true, permission: { request: async () => false },
@@ -545,6 +552,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
         treeId,
         parentRunId: executionContext.runId,
         background: this.background,
+        completion: { getFacts: () => completionFacts },
         waiterAgentId: this.waiterAgentId,
         parentId: executionContext.spawnParentAgentId,
         slotAcquired: true,

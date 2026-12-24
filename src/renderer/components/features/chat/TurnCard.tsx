@@ -292,8 +292,8 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   );
   const { questionUnavailable, decisionTimeout, deniedRequests } = t.deliveryExperience;
   const thinkingSegments = useMemo(
-    () => getTurnThinkingSegments(turn, questionUnavailable, decisionTimeout, deniedRequests),
-    [turn, questionUnavailable, decisionTimeout, deniedRequests],
+    () => getTurnThinkingSegments(turn, questionUnavailable, decisionTimeout, deniedRequests, language === 'en' ? 'en' : 'zh'),
+    [turn, questionUnavailable, decisionTimeout, deniedRequests, language],
   );
   const hasTimelineActivity = turn.nodes.some((node) => node.type !== 'user' && (
     node.type !== 'assistant_text'

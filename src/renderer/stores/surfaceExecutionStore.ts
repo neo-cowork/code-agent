@@ -103,6 +103,7 @@ interface KeptResultSnapshotView {
 }
 
 interface SurfaceExecutionStoreState {
+  selectedBrowserScope: string | null;
   /** UI handoff only: a retained host window is still kept after the user opens it. */
   openedKeptResultsByConversation: Record<string, OpenedKeptResultView>;
   noteKeptResultOpened: (conversationId: string, opened: OpenedKeptResultView) => void;
@@ -238,7 +239,7 @@ export function selectSurfaceExecutionRunSessionV1(
 export function selectActiveBrowserSurfaceSessionV1(
   sessionsByScope: Record<string, RendererSurfaceSessionProjectionV1>,
   conversationId: string | null,
-  options: { excludeUserOpened?: boolean } = {},
+  options: { excludeUserOpened?: boolean; selectedScope?: string | null; managedOnly?: boolean } = {},
 ): RendererSurfaceSessionProjectionV1 | null {
   const scopedConversationId = conversationId?.trim();
   if (!scopedConversationId) return null;
@@ -247,11 +248,15 @@ export function selectActiveBrowserSurfaceSessionV1(
       candidate.scope.conversationId === scopedConversationId
       && sessionOwnsScope(candidate)
       && candidate.session.surface === 'browser'
+      && !(options.managedOnly && candidate.session.provider.includes('relay'))
       && !(options.excludeUserOpened && isUserOpenedSurfaceV1(candidate))
       && !TERMINAL_SURFACE_SESSION_STATES.has(candidate.session.state)
     ))
     .sort((left, right) => (
-      right.updatedAt - left.updatedAt
+      Number(surfaceExecutionScopeKeyV1(right.scope) === options.selectedScope)
+      - Number(surfaceExecutionScopeKeyV1(left.scope) === options.selectedScope)
+      || (options.managedOnly ? Number(isUserOpenedSurfaceV1(left)) - Number(isUserOpenedSurfaceV1(right)) : 0)
+      || right.updatedAt - left.updatedAt
       || right.session.heartbeatAt - left.session.heartbeatAt
       || right.session.startedAt - left.session.startedAt
       || surfaceExecutionScopeKeyV1(right.scope).localeCompare(surfaceExecutionScopeKeyV1(left.scope))
@@ -259,6 +264,7 @@ export function selectActiveBrowserSurfaceSessionV1(
 }
 
 export const useSurfaceExecutionStore = create<SurfaceExecutionStoreState>()((set, get) => ({
+  selectedBrowserScope: null,
   openedKeptResultsByConversation: {},
   noteKeptResultOpened: (conversationId, opened) => set((state) => ({
     openedKeptResultsByConversation: { ...state.openedKeptResultsByConversation, [conversationId]: opened },
@@ -424,6 +430,7 @@ export const useSurfaceExecutionStore = create<SurfaceExecutionStoreState>()((se
   }),
 
   reset: () => set({
+    selectedBrowserScope: null,
     openedKeptResultsByConversation: {},
     keptResultSnapshotByConversation: {},
     nativeByConversation: {},

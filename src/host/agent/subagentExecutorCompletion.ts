@@ -421,6 +421,7 @@ export function handleSubagentFailure(
       output: leftoverReport ? appendSubagentLeftoverShellReport(error.message, leftoverReport) : '',
       error: error.message,
       failureCode: AgentFailureCode.ModelError,
+      filesChanged: turnObservability.getFilesChanged(),
       toolsUsed: [...new Set(toolsUsed)],
       toolCallCount: turnObservability.getToolCallCount(),
       iterations,
@@ -436,6 +437,7 @@ export function handleSubagentFailure(
     return {
       ...result,
       output: appendSubagentLeftoverShellReport(result.output, leftoverReport),
+      filesChanged: turnObservability.getFilesChanged(),
       toolCallCount: turnObservability.getToolCallCount(),
     };
   }
