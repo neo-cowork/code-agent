@@ -486,9 +486,9 @@ describe('the failed report leaves one note and no second warning about a delive
     });
 
     it.each([
-      ['by its bare name', 'data/sales.xlsx', () => 'sales.xlsx'],
-      ['by its full path', 'data/sales.xlsx', () => join(workspace, 'data/sales.xlsx')],
-      ['in the folder it was found in', 'sales.xlsx', () => 'data/sales.xlsx'],
+      ['by its bare name', 'data/sales.xlsx', (): string => 'sales.xlsx'],
+      ['by its full path', 'data/sales.xlsx', (): string => join(workspace, 'data/sales.xlsx')],
+      ['in the folder it was found in', 'sales.xlsx', (): string => 'data/sales.xlsx'],
     ] as const)('an input listed %s is not a missing file', async (_name, wish, listed) => {
       await mkdir(join(workspace, 'data'));
       await writeFile(join(workspace, 'data/sales.xlsx'), 'sales');
