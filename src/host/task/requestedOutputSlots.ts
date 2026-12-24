@@ -6,6 +6,8 @@ import { isPathWithinRoot } from '../runtime/workspaceScope';
 import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('RequestedOutputSlots');
+// A format is a file extension, so a file name can supply it when the declared text is unusable.
+const EXTENSION = /^[a-z0-9]+$/;
 type Slot = { format: string; file?: string; edit?: true };
 export type RequestedOutputs = { outputs: Slot[]; inputs: string[]; readOnly?: true };
 
@@ -79,15 +81,26 @@ export function resolveStructuredDeliverableContract(contract: RequestedOutputs)
 export function bindRequestedOutputs(args: Record<string, unknown>): RequestedOutputs | undefined {
   const outputs: Slot[] = [];
   if (Array.isArray(args.outputs)) {
-    for (const raw of args.outputs as unknown[]) {
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    (args.outputs as unknown[]).forEach((raw, slot) => {
+      // The log carries the position and the reason only, never the model's text or a file name.
+      const drop = (reason: 'shape' | 'file' | 'edit' | 'format') => logger.warn('delegate_task output slot dropped', {
+        event: 'deliverable_slot_dropped', slot, reason,
+      });
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return drop('shape');
       const item = raw as Record<string, unknown>;
-      const format = filename(item.format)?.replace(/^\./, '').toLowerCase();
       const file = filename(item.file);
-      if (!format || !/^[a-z0-9]+$/.test(format) || (item.file !== undefined && !file)
-        || (item.edit !== undefined && typeof item.edit !== 'boolean')) continue;
+      if (item.file !== undefined && !file) return drop('file');
+      if (item.edit !== undefined && typeof item.edit !== 'boolean') return drop('edit');
+      const declared = filename(item.format)?.replace(/^\./, '').toLowerCase();
+      // A model may describe the wanted document in `format` while still naming the file it writes.
+      // The file's own extension then stands in; a usable declaration is kept as declared.
+      const format = declared && EXTENSION.test(declared) ? declared : file ? extname(file).slice(1).toLowerCase() : '';
+      if (!EXTENSION.test(format)) return drop('format');
+      if (declared !== format) {
+        logger.warn('delegate_task output format taken from the file name', { event: 'deliverable_slot_format_repaired', slot });
+      }
       outputs.push({ format, ...(file ? { file } : {}), ...(item.edit ? { edit: true } : {}) });
-    }
+    });
   }
   const inputs = Array.isArray(args.inputs) ? [...new Set(args.inputs.flatMap(value => filename(value) ?? []))] : [];
   const readOnly = args.read_only === true;
