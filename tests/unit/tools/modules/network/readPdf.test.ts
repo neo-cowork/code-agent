@@ -218,6 +218,7 @@ describe('readPdfModule (native)', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [, options] = fetchMock.mock.calls[0];
       expect((options.headers as Record<string, string>).Authorization).toBe('Bearer sk-test-key');
+      expect(execFileMock).not.toHaveBeenCalled();
       if (result.ok) {
         expect(result.output).toContain('PDF summary');
         expect(result.output).toContain('视觉模型');
@@ -399,6 +400,7 @@ describe('readPdfModule (native)', () => {
 
     it('returns the direct OpenRouter failure instead of using a cloud proxy fallback', async () => {
       getApiKeyMock.mockReturnValue('sk-test-key');
+      execFileMock.mockImplementation((_bin, _args, _opts, cb) => cb(new Error('cannot extract text')));
       fetchMock
         .mockResolvedValueOnce(makeJsonResponse({ error: 'rate limited' }, false))
         .mockResolvedValueOnce(
@@ -423,6 +425,7 @@ describe('readPdfModule (native)', () => {
 
     it('returns error when both providers fail', async () => {
       getApiKeyMock.mockReturnValue('sk-test-key');
+      execFileMock.mockImplementation((_bin, _args, _opts, cb) => cb(new Error('cannot extract text')));
       fetchMock.mockResolvedValue(makeJsonResponse({ error: 'down' }, false));
       const result = await run({ file_path: '/abs/doc.pdf' });
       expect(result.ok).toBe(false);
@@ -434,10 +437,92 @@ describe('readPdfModule (native)', () => {
 
     it('wraps fetch network errors as NETWORK_ERROR', async () => {
       getApiKeyMock.mockReturnValue('sk-test-key');
+      execFileMock.mockImplementation((_bin, _args, _opts, cb) => cb(new Error('cannot extract text')));
       fetchMock.mockRejectedValue(new Error('socket hang up'));
       const result = await run({ file_path: '/abs/doc.pdf' });
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.code).toBe('NETWORK_ERROR');
+    });
+  });
+
+  describe('vision recovery', () => {
+    const body = '{"error":{"message":"This model is unavailable for free.","code":404}}';
+    const text = 'Contract terms\n\f \n\f';
+    const file_path = '/uploads/batch/contract.pdf';
+
+    beforeEach(() => {
+      getApiKeyMock.mockReturnValue('sk-test-key');
+      execFileMock.mockImplementation((_bin, _args, _options, cb) => cb(null, text));
+    });
+
+    it.each(['read_pdf', 'ReadDocument'])('recovers a 404 through %s', async (tool) => {
+      fetchMock.mockResolvedValue(new Response(body, { status: 404 }));
+      const { readDocumentModule } = await import('../../../../../src/host/tools/modules/network/readDocument');
+      const handler = await (tool === 'read_pdf' ? readPdfModule : readDocumentModule).createHandler();
+      const ctx = makeCtx();
+      const progress = vi.fn();
+      const result = await handler.execute({ file_path }, ctx, allowAll, progress);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.meta).toMatchObject({ processingMethod: 'text', pageCount: 2, textlessPages: [2] });
+      expect(result.meta).not.toHaveProperty('visionModel');
+      expect(result.output.slice(result.meta?.sourceTextOffset as number)).toBe(text);
+      expect(result.output).toContain('the text below was extracted locally');
+      expect(result.output).not.toContain(body);
+      expect(result.output).not.toContain('没有启用');
+      expect(JSON.stringify(progress.mock.calls)).not.toContain('没有启用');
+      expect(execFileMock.mock.calls[0][1]).toEqual(['-layout', file_path, '-']);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(ctx.logger.warn).toHaveBeenCalledExactlyOnceWith('PDF vision failed; local text was used', { model: FREE_VISION, status: 404 });
+    });
+
+    it.each([
+      ['rejected fetch', async () => { throw new TypeError('network down'); }, 'TypeError'],
+      ['empty choices', async () => new Response('{"choices":[]}'), 'Error'],
+      ['whitespace content', async () => new Response('{"choices":[{"message":{"content":" "}}]}'), 'Error'],
+      ['non-JSON body', async () => new Response('<html>'), 'SyntaxError'],
+    ] as const)('recovers from %s', async (_label, respond, errorName) => {
+      fetchMock.mockImplementation(respond);
+      const ctx = makeCtx();
+      const result = await run({ file_path }, ctx);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.meta?.processingMethod).toBe('text');
+      expect(result.meta).not.toHaveProperty('visionModel');
+      expect(result.output.slice(result.meta?.sourceTextOffset as number)).toBe(text);
+      expect(result.output).not.toMatch(/没有启用|network down|<html>/);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(ctx.logger.warn).toHaveBeenCalledExactlyOnceWith('PDF vision failed; local text was used', { model: FREE_VISION, errorName });
+    });
+
+    it('does not start local extraction after aborting vision', async () => {
+      const ctrl = new AbortController();
+      fetchMock.mockImplementation(async () => {
+        ctrl.abort();
+        return new Response(body, { status: 404 });
+      });
+      expect(await run({ file_path }, makeCtx({ abortSignal: ctrl.signal }))).toMatchObject({ ok: false, code: 'ABORTED' });
+      expect(execFileMock).not.toHaveBeenCalled();
+    });
+
+    it('does not start local extraction when the file disappears during vision', async () => {
+      fetchMock.mockImplementation(async () => {
+        accessMock.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+        return new Response(body, { status: 404 });
+      });
+      expect(await run({ file_path })).toMatchObject({ ok: false, code: 'ENOENT' });
+      expect(execFileMock).not.toHaveBeenCalled();
+    });
+
+    it('reports both failures without setup instructions', async () => {
+      fetchMock.mockResolvedValue(new Response(body, { status: 404 }));
+      execFileMock.mockImplementation((_bin, _args, _options, cb) => cb(null, '\f'));
+      const result = await run({ file_path });
+      expect(result).toMatchObject({ ok: false, code: 'NETWORK_ERROR' });
+      if (result.ok) return;
+      expect(result.error).toContain('PDF 解析失败: OpenRouter 404');
+      expect(result.error).toContain('empty text');
+      expect(result.error).not.toMatch(/OPENROUTER_API_KEY|brew install|unavailable for free/);
     });
   });
 
