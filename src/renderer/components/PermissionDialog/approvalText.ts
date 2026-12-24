@@ -1,4 +1,4 @@
-import type { PermissionRequest } from '@shared/contract/permission';
+import type { PermissionRequest } from './types';
 import type { ResolvedParkedApprovalReceipt } from '@shared/contract/sessionAutomation';
 import { resolveToolUserLabel, toolUserLabel } from '@shared/utils/toolUserLabel';
 import { formatFilePath, type ApprovalPathContext } from './utils';
