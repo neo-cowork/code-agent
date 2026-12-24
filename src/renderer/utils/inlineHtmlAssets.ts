@@ -41,7 +41,8 @@ export async function inlineHtmlAssets(
   // <script src="relative.js"></script> → <script>…</script>（保留 type）
   for (const { tag, ref, kind } of htmlAssetRefs(html)) {
     try {
-      const text = await readText(resolveRelative(fileDir, ref));
+      // A comment in the file can quote its own closing tag, which would end the inlined element early.
+      const text = (await readText(resolveRelative(fileDir, ref))).replace(/<\/(?=script|style)/gi, '<\\/');
       const type = kind === 'script' ? tag.match(/\btype\s*=\s*["']([^"']+)["']/i)?.[1] : undefined;
       const typeAttr = type ? ` type="${type}"` : '';
       // 用函数替换避免内容里的 $ 被当成替换模式

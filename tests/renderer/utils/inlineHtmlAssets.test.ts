@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import { inlineHtmlAssets } from '../../../src/renderer/utils/inlineHtmlAssets';
 
@@ -44,6 +45,14 @@ describe('inlineHtmlAssets — Bug: 多文件产物预览丢样式/脚本', () =
     expect(out).toContain('href="/abs/site.css"');
     expect(out).toContain('src="https://cdn.example.com/lib.js"');
     expect(out).toContain('href="missing.css"'); // 读不到 → 原样保留
+  });
+
+  it('keeps a script whose comment quotes its own tag, and the page after it, intact', async () => {
+    const html = '<body><h1 id="headline"></h1><script src="app.js"></script><p>Next steps</p></body>';
+    const code = '// Loaded with <script src="app.js"></script>\ndocument.getElementById("headline").textContent = "On track";';
+    const body = new DOMParser().parseFromString(await inlineHtmlAssets(html, DIR, async () => code), 'text/html').body;
+    expect(body.querySelector('script')?.textContent).toContain('textContent = "On track"');
+    expect([...body.children].map(node => node.tagName)).toEqual(['H1', 'SCRIPT', 'P']);
   });
 
   it('resolves ../ relative paths against the file dir', async () => {
