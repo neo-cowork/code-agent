@@ -98,7 +98,7 @@ describe('reregisterForegroundPermissionIsland（迟到的后台审批把岛挂�
     }
   });
 
-  it('同会话新 run 注册时整岛 drain 旧岛，并对旧岛挂起的后台审批发出 resolved 事件供渲染层收卡', async () => {
+  it('同会话新 run 注册时仅解除旧岛前台请求，旧岛挂起的后台审批保持可达并可正常应答', async () => {
     const oldEvents: Array<{ type: string; data: unknown }> = [];
     const oldIsland = new OrchestratorPermissionIsland({
       getSettings: configServiceStub.getSettings as never,
@@ -110,6 +110,13 @@ describe('reregisterForegroundPermissionIsland（迟到的后台审批把岛挂�
     const newRunIsland = makeIsland();
     try {
       registerForegroundPermissionIsland(sessionId, oldIsland);
+      const fgApproval = oldIsland.requestPermission({
+        type: 'file_write',
+        tool: 'Write',
+        sessionId,
+        forceConfirm: true,
+        details: { path: '/tmp/fg.md' },
+      });
       const bgApproval = oldIsland.requestPermission({
         type: 'command',
         tool: 'bash',
@@ -119,21 +126,31 @@ describe('reregisterForegroundPermissionIsland（迟到的后台审批把岛挂�
         forceConfirm: true,
         details: { command: 'echo bg' },
       });
-      const [bgRequest] = oldIsland.listPendingRequests();
+      const [fgRequest, bgRequest] = oldIsland.listPendingRequests();
+      expect(fgRequest).toBeDefined();
       expect(bgRequest).toBeDefined();
       oldEvents.length = 0;
 
-      // 同会话新 run 注册：旧岛被 drain 解除，且发出 resolved 事件让渲染层用 dismissPermissionRequest 收卡
+      // 同会话新 run 注册：仅解除旧岛前台请求，后台请求保持挂起并留在注册表中可达
       registerForegroundPermissionIsland(sessionId, newRunIsland);
 
-      await expect(bgApproval).resolves.toEqual({ approved: false, denialSource: 'cancelled' });
+      await expect(fgApproval).resolves.toEqual({ approved: false, denialSource: 'cancelled' });
       expect(oldEvents).toContainEqual({
         type: 'permission_request',
         data: {
-          ...bgRequest,
+          ...fgRequest,
           resolved: true,
         },
       });
+      expect(oldEvents).not.toContainEqual({
+        type: 'permission_request',
+        data: expect.objectContaining({ id: bgRequest.id, resolved: true }),
+      });
+      expect(listForegroundPermissionRequests().map((item) => item.id)).toContain(bgRequest.id);
+
+      expect(deliverForegroundPermissionResponse(sessionId, bgRequest.id, 'allow')).toBe('delivered');
+      await expect(bgApproval).resolves.toEqual({ approved: true, approvalSource: 'user' });
+      expect(listForegroundPermissionRequests().map((item) => item.id)).not.toContain(bgRequest.id);
     } finally {
       oldIsland.drainPendingPermissions();
       newRunIsland.drainPendingPermissions();

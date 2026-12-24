@@ -42,18 +42,29 @@ function hasActiveState(tasks: SessionCommandTask[], subagents: AgentTreeNode[])
     || subagents.some((node) => !isTerminalStatus(node.status));
 }
 
-function signatureOf(tasks: SessionCommandTask[], subagents: AgentTreeNode[]): string {
+interface TaskStatusAwaitingApprovalState {
+  taskIds?: ReadonlySet<string>;
+  agentIds?: ReadonlySet<string>;
+}
+
+function signatureOf(
+  tasks: SessionCommandTask[],
+  subagents: AgentTreeNode[],
+  awaiting?: TaskStatusAwaitingApprovalState,
+): string {
   return JSON.stringify({
     tasks: tasks.map((task) => ({
       id: task.id,
       shortName: task.shortName,
       status: task.status,
+      awaitingApproval: Boolean(awaiting?.taskIds?.has(task.id)),
       // 与全量输出行同口径：resultText 优先，缺省回落 240 字 summary
       resultText: task.resultText ?? task.summary ?? '',
     })),
     subagents: subagents.map((node) => ({
       id: node.id,
       status: node.status,
+      awaitingApproval: Boolean(awaiting?.agentIds?.has(node.id)),
       detail: composeSessionCommandTaskResultText(node.progress) ?? '',
     })),
   });
@@ -65,19 +76,24 @@ export function shouldReturnTaskStatusUnchangedHint(
   requestKey: string | undefined,
   tasks: SessionCommandTask[],
   subagents: AgentTreeNode[],
+  awaiting?: TaskStatusAwaitingApprovalState,
 ): boolean {
   if (!requestKey) return false;
   const record = recordsBySession.get(sessionId);
   if (record?.requestKey !== requestKey) return false;
   if (!hasActiveState(tasks, subagents)) return false;
-  return record.signature === signatureOf(tasks, subagents);
+  return record.signature === signatureOf(tasks, subagents, awaiting);
 }
 
 /**
  * 短提示：固定句 + 与全量同口径的标识符行（活跃任务序号供 cancel/steer 用、
  * 子代理（Agent ID: …）后缀供 collect 用）；不重复结果文本与已用时。
  */
-export function taskStatusUnchangedHint(tasks: SessionCommandTask[], subagents: AgentTreeNode[]): string {
+export function taskStatusUnchangedHint(
+  tasks: SessionCommandTask[],
+  subagents: AgentTreeNode[],
+  awaiting?: TaskStatusAwaitingApprovalState,
+): string {
   const activeIds = tasks.filter((task) => !isTerminalStatus(task.status)).map((task) => task.id);
   // 行名与 backgroundSubagentTaskRows 全量行同源：displayName → 角色（background/agent 除外）→ 任务标题
   const subagentRows = subagents.map((node) => {
@@ -88,12 +104,14 @@ export function taskStatusUnchangedHint(tasks: SessionCommandTask[], subagents: 
     const name = nameChars.length <= TASK_STATUS_HINT_TITLE_MAX_CHARS
       ? rawName
       : `${nameChars.slice(0, TASK_STATUS_HINT_TITLE_MAX_CHARS - 1).join('')}…`;
-    return `- ${name} ：${sessionTaskStatusLabel(node.status)}（Agent ID: ${node.id}）`;
+    const displayStatus = awaiting?.agentIds?.has(node.id) ? 'awaiting_approval' : node.status;
+    return `- ${name} ：${sessionTaskStatusLabel(displayStatus)}（Agent ID: ${node.id}）`;
   });
   const taskRows = tasks.map((task) => {
     const activeIndex = activeIds.indexOf(task.id);
     const label = activeIndex >= 0 ? `${activeIndex + 1}.` : '-';
-    return `${label} ${task.shortName}：${sessionTaskStatusLabel(task.status)}`;
+    const displayStatus = awaiting?.taskIds?.has(task.id) ? 'awaiting_approval' : task.status;
+    return `${label} ${task.shortName}：${sessionTaskStatusLabel(displayStatus)}`;
   });
   const rows = [...taskRows, ...subagentRows];
   return rows.length > 0 ? `${TASK_STATUS_UNCHANGED_HINT}\n${rows.join('\n')}` : TASK_STATUS_UNCHANGED_HINT;
@@ -104,13 +122,14 @@ export function recordTaskStatusAnswer(
   requestKey: string | undefined,
   tasks: SessionCommandTask[],
   subagents: AgentTreeNode[],
+  awaiting?: TaskStatusAwaitingApprovalState,
 ): void {
   while (recordsBySession.size >= TASK_STATUS_DEDUPE_MAX_SESSIONS) {
     const oldest = recordsBySession.keys().next().value;
     if (oldest === undefined) break;
     recordsBySession.delete(oldest);
   }
-  recordsBySession.set(sessionId, { requestKey, signature: signatureOf(tasks, subagents) });
+  recordsBySession.set(sessionId, { requestKey, signature: signatureOf(tasks, subagents, awaiting) });
 }
 
 /** 会话里已无可跟踪的任务/子代理时清掉旧记录（「finished 会话不占位」的落地钩子）。 */

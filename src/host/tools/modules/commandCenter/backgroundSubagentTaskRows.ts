@@ -17,6 +17,7 @@ export function formatBackgroundSubagentRows(
   nodes: AgentTreeNode[],
   now: number,
   hasRunningCommandTasks: boolean,
+  awaitingAgentIds?: ReadonlySet<string>,
 ): string[] {
   const rows = nodes.map((node) => {
     const name = node.displayName || (node.role !== 'background' && node.role !== 'agent' ? node.role : undefined)
@@ -24,7 +25,8 @@ export function formatBackgroundSubagentRows(
     const detail = composeSessionCommandTaskResultText(node.progress);
     const duration = node.createdAt === undefined ? '未知'
       : `${Math.max(0, Math.round(((node.completedAt ?? now) - node.createdAt) / 1000))} 秒`;
-    return `- ${name} ：${sessionTaskStatusLabel(node.status)}，已用时${duration}`
+    const displayStatus = awaitingAgentIds?.has(node.id) ? 'awaiting_approval' : node.status;
+    return `- ${name} ：${sessionTaskStatusLabel(displayStatus)}，已用时${duration}`
       + (detail ? `：${detail}` : '') + `（Agent ID: ${node.id}）`;
   });
   if (hasRunningCommandTasks || nodes.some((node) => node.status === 'running' || node.status === 'running-recovered' || node.status === 'unknown')) {

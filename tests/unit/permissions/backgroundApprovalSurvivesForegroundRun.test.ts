@@ -84,7 +84,13 @@ import { resolveSingleSpawnRunScope } from '../../../src/host/agent/multiagentTo
 import { getSpawnGuard, resetSpawnGuard } from '../../../src/host/agent/spawnGuard';
 import { createScopedSwarmAgentId } from '../../../src/shared/contract/swarm';
 import { registerSingleSpawnVisibility, getSingleSpawnChildren } from '../../../src/host/agent/singleSpawnVisibilityRegistry';
-import { drainForegroundPermissionIsland, registerForegroundPermissionIsland, unregisterForegroundPermissionIsland } from '../../../src/web/foregroundPermissionRegistry';
+import {
+  deliverForegroundPermissionResponse,
+  drainForegroundPermissionIsland,
+  listForegroundPermissionRequests,
+  registerForegroundPermissionIsland,
+  unregisterForegroundPermissionIsland,
+} from '../../../src/web/foregroundPermissionRegistry';
 
 
 const settings = (): AppSettings => ({
@@ -635,10 +641,10 @@ describe('后台子代理 Browser upload_file 审批：前台 run 结束后仍 p
       );
     });
 
-    it('同会话新消息注册新岛（整岛收回旧卡）→ 后台子代理按用户改向中止', async () => {
+    it('同会话新消息注册新岛保留旧岛后台卡 → 后台子代理继续等待且批准可送达；Stop 仍中止', async () => {
       const controller = registerLane(true);
       logSpies.info.mockClear();
-      const { island, execution, events } = beginBrowserUploadApproval();
+      const { island, execution } = beginBrowserUploadApproval();
       const request = await raised(island);
       registerForegroundPermissionIsland('bg-browser-session', island);
       const nextRun = new OrchestratorPermissionIsland({
@@ -649,18 +655,21 @@ describe('后台子代理 Browser upload_file 审批：前台 run 结束后仍 p
         onEvent: () => {},
       });
       try {
-        // 生产入口：/api/run 新 run 注册自己的岛时收回上一座岛的后台卡。
+        // 生产入口：/api/run 新 run 注册自己的岛时，旧岛的后台卡保留可达，不静默中止子代理。
         registerForegroundPermissionIsland('bg-browser-session', nextRun);
-        expect((await execution).success).toBe(false);
-        expect(events).toContainEqual({ type: 'permission_request', data: { ...request, resolved: true } });
-        expect(controller.signal.reason).toBe('cancelled-by-user');
-        expect(getSpawnGuard().get('bg-agent-1')?.status).toBe('cancelled');
-        expect(logSpies.info).toHaveBeenCalledWith(
+        expect(controller.signal.aborted).toBe(false);
+        expect(getSpawnGuard().get('bg-agent-1')?.status).toBe('running');
+        expect(listForegroundPermissionRequests().map((item) => item.id)).toContain(request.id);
+        expect(deliverForegroundPermissionResponse('bg-browser-session', request.id, 'allow')).toBe('delivered');
+        expect((await execution).success).toBe(true);
+        expect(logSpies.info).not.toHaveBeenCalledWith(
           'Background sub-agent ended: its approval was not granted',
-          { agentId: 'bg-agent-1', reason: 'approval-withdrawn', ended: true },
+          expect.anything(),
         );
       } finally {
+        drainForegroundPermissionIsland('bg-browser-session');
         unregisterForegroundPermissionIsland('bg-browser-session', nextRun);
+        unregisterForegroundPermissionIsland('bg-browser-session', island);
       }
     });
 

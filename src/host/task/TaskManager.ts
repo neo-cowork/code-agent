@@ -433,7 +433,7 @@ export class TaskManager extends EventEmitter {
     return cancelBackgroundRun(this.backgroundRuns, taskId, reason);
   }
 
-  /** A new message withdraws only background tasks currently waiting for approval. */
+  /** An idle-foreground redirect withdraws only background tasks currently waiting for approval. */
   cancelBackgroundTasksAwaitingApproval(sessionId: string): void {
     cancelBackgroundApprovalsForNewMessage(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'));
   }
@@ -486,10 +486,11 @@ export class TaskManager extends EventEmitter {
     expectedTurnId?: string,
   ): Promise<SteerOrQueueOutcome> {
     const state = this.getSessionState(sessionId, { managedOnly: true });
+    const mode = messageMetadata?.workbench?.runtimeInputMode;
 
     if (state.status === 'queued') {
       await this.cancelTask(sessionId, { keepBackground: true });
-      withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId);
+      withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId, mode);
       await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
       return { outcome: 'steered' };
     }
@@ -499,22 +500,17 @@ export class TaskManager extends EventEmitter {
       if (!wrapper) {
         logger.warn(`No orchestrator found for session ${sessionId}; starting a fresh task for interrupt`);
         this.cleanupSession(sessionId);
-        withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId);
+        withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId, mode);
         await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
         return { outcome: 'steered' };
       }
 
       return wrapper.orchestrator.interruptAndContinue(
-        message,
-        attachments,
-        options,
-        messageMetadata,
-        clientMessageId,
-        expectedTurnId,
+        message, attachments, options, messageMetadata, clientMessageId, expectedTurnId,
       );
     }
 
-    withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId);
+    withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId, mode);
     await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
     return { outcome: 'steered' };
   }

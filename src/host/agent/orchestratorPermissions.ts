@@ -23,7 +23,7 @@ import type { InsertPendingApprovalInput, PendingApprovalRepository } from '../s
 import { terminalApprovalPreviewText } from '../tools/modules/terminal/terminalApprovalPreview';
 import { EDITABLE_PERMISSION_TIMEOUT_MS, isEditableTool } from '../../shared/contract/permissionEdit';
 import { buildApprovalLedgerRow, buildBashApprovalDescription, buildParkedArgsPreview, hasBackgroundRunIdentity } from './approvalLedgerRow';
-import { clearAttendedApprovalLive, markAttendedApprovalLive } from './attendedLiveApprovals';
+import { clearAttendedApprovalLive, markAttendedApprovalLive, trackAgentApprovalPending } from './attendedLiveApprovals';
 import { approvalParkEvents } from './approvalParkEvents';
 import {
   buildUnattendedDegradeFeedback,
@@ -85,7 +85,7 @@ function decisionRuleIdsFromTrace(trace: PermissionRequest['decisionTrace']): st
 
 /**
  * 审批应答 → 富结果。走到这里的 'deny' 有两种来源：真人点了拒绝，或
- * `drainPendingPermissions`（取消/新消息）统一解除。后者是机器做的判断，
+ * `drainPendingPermissions`（取消/清理过期前台请求）统一解除。后者是机器做的判断，
  * 账本必须能分出来（N-PERMTRACE）。
  */
 function toAskResult(
@@ -424,7 +424,7 @@ export class OrchestratorPermissionIsland {
         this.retractNeedsInputSafe(id);
         logger.warn('Drained permission event could not be emitted; resolving cancelled anyway', err);
       }
-      // 取消/新消息统一解除 ≠ 用户拒绝（N-PERMTRACE）。
+      // 取消/清理统一解除 ≠ 用户拒绝（N-PERMTRACE）。
       entry.resolve(response, 'cancelled');
       clearAttendedApprovalLive(id);
     }
@@ -478,11 +478,15 @@ export class OrchestratorPermissionIsland {
   }
 
   /**
-   * 用户中途改向：只作废还挂着的交互审批卡。停车（无人值守）审批不动，
+   * 用户中途改向/补充：只作废还挂着的交互审批卡。停车（无人值守）审批不动，
    * 解除语义与 drain 相同——机器取消，不是用户拒绝。
+   * `skipBackgroundLanes` 为 true（补充模式）时放过后台 lane 的审批卡，只作废前台主轮卡。
    */
-  supersedeInteractivePendingApprovals(): void {
-    const interactive = [...this.pendingPermissions.entries()].filter(([, entry]) => !entry.parked);
+  supersedeInteractivePendingApprovals(options?: { skipBackgroundLanes?: boolean }): void {
+    const skipBackgroundLanes = options?.skipBackgroundLanes === true;
+    const interactive = [...this.pendingPermissions.entries()].filter(([, entry]) => (
+      !entry.parked && !(skipBackgroundLanes && hasBackgroundRunIdentity(entry.request))
+    ));
     for (const [id, entry] of interactive) {
       noteCompanionApprovalSettlement({ requestId: id, outcome: 'cancelled' });
       this.pendingPermissions.delete(id);
@@ -837,6 +841,7 @@ export class OrchestratorPermissionIsland {
         },
         request: fullRequest,
       });
+      trackAgentApprovalPending(fullRequest.id, fullRequest.agentId);
       const { id: requestId, sessionId, parentToolUseId, tool } = fullRequest;
       // The explicit legacy unattended terminal mode still times out without a ledger row.
       if (sessionId && !approvalTerminal && (parentToolUseId || forceConfirm)) {
@@ -847,7 +852,7 @@ export class OrchestratorPermissionIsland {
             if (this.backgroundTaskLane) row.payload.backgroundLane = true;
             repo.insert(row);
             mirrorRepo = repo;
-            markAttendedApprovalLive(requestId);
+            markAttendedApprovalLive(requestId, fullRequest.agentId);
             logger.info('Attended approval mirrored to ledger', { requestId, sessionId, tool });
           }
         } catch (error) {
@@ -926,11 +931,13 @@ export class OrchestratorPermissionIsland {
         parked: true,
         resolve: (response, machineDenial, _updatedArgs, message) => {
           clearTimeout(timeoutId);
+          clearAttendedApprovalLive(fullRequest.id);
           recordHumanGrant(response, fullRequest);
           resolve(toAskResult(response, machineDenial, undefined, response === 'user_did_it' ? NL_RULE_K2_TEXT.handbackDoneModelText(fullRequest.tool) : message));
         },
         request: fullRequest,
       });
+      trackAgentApprovalPending(fullRequest.id, fullRequest.agentId);
 
       const row = buildApprovalLedgerRow(fullRequest, permissionLevel, kind, argsPreview, writeGrantFolder);
       if (this.backgroundTaskLane) row.payload.backgroundLane = true;

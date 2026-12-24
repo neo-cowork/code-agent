@@ -35,6 +35,7 @@ import {
   takeOverflowReceiptForQueueReply,
 } from './overflowQueueChoice';
 import { getAgentTreeSnapshot } from '../../../agent/agentTreeService';
+import { isAgentAwaitingApproval } from '../../../agent/attendedLiveApprovals';
 import { formatBackgroundSubagentRows } from './backgroundSubagentTaskRows';
 import {
   dropTaskStatusRecordIfIdle,
@@ -566,6 +567,17 @@ export async function executeTaskStatus(
     const held = center.heldShellStatusForModel(task.id);
     return held === undefined ? task : { ...task, resultText: held };
   });
+  const awaitingTaskIds = new Set(
+    modelTasks
+      .filter((task) => task.status === 'running' && typeof center.taskAwaitsApproval === 'function' && center.taskAwaitsApproval(task.id))
+      .map((task) => task.id),
+  );
+  const awaitingAgentIds = new Set(
+    backgroundSubagents
+      .filter((node) => (node.status === 'running' || node.status === 'running-recovered') && isAgentAwaitingApproval(node.id))
+      .map((node) => node.id),
+  );
+  const awaitingState = { taskIds: awaitingTaskIds, agentIds: awaitingAgentIds };
   // 序号口径必须与 resolve() 一致：只有活跃任务编号（cancel_task/steer 的 target 序号），已结束的不编号
   const activeIds = center.active(session).map((task) => task.id);
   const taskRows = modelTasks.map((task) => {
@@ -573,11 +585,12 @@ export async function executeTaskStatus(
     const resultText = task.resultText ?? task.summary;
     const activeIndex = activeIds.indexOf(task.id);
     const label = activeIndex >= 0 ? `${activeIndex + 1}.` : '-';
-    return `${label} ${task.shortName}：${sessionTaskStatusLabel(task.status)}${resultText ? `：${resultText}` : ''}`;
+    const displayStatus = awaitingTaskIds.has(task.id) ? 'awaiting_approval' : task.status;
+    return `${label} ${task.shortName}：${sessionTaskStatusLabel(displayStatus)}${resultText ? `：${resultText}` : ''}`;
   });
   const result: ToolResult<string> = {
     ok: true,
-    output: [...taskRows, ...formatBackgroundSubagentRows(backgroundSubagents, snapshot.generatedAt, tasks.some((task) => task.status === 'running'))].join('\n'),
+    output: [...taskRows, ...formatBackgroundSubagentRows(backgroundSubagents, snapshot.generatedAt, tasks.some((task) => task.status === 'running'), awaitingAgentIds)].join('\n'),
     meta: {
       ...sessionTaskMeta('status', tasks),
       ...(tasks.length ? { sessionTaskWorkspaceRoots: [...new Set(tasks.map((task) => task.workspaceScope.primaryRoot))] } : {}),
@@ -586,13 +599,13 @@ export async function executeTaskStatus(
   // 一条用户消息可触发多轮模型迭代。只缩短模型输出，保留卡片展示与折叠所用的 meta。
   if (!ctx.sourceMessageId) {
     ctx.logger?.debug('task_status dedupe skipped: no sourceMessageId in tool context', { sessionId: session });
-    recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents);
+    recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents, awaitingState);
     return result;
   }
-  if (shouldReturnTaskStatusUnchangedHint(session, ctx.sourceMessageId, modelTasks, backgroundSubagents)) {
-    return { ok: true, output: taskStatusUnchangedHint(modelTasks, backgroundSubagents), meta: result.meta };
+  if (shouldReturnTaskStatusUnchangedHint(session, ctx.sourceMessageId, modelTasks, backgroundSubagents, awaitingState)) {
+    return { ok: true, output: taskStatusUnchangedHint(modelTasks, backgroundSubagents, awaitingState), meta: result.meta };
   }
-  recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents);
+  recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents, awaitingState);
   return result;
 }
 

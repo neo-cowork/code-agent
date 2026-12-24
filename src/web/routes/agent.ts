@@ -958,17 +958,17 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     }
 
     // Auxiliary session-command tasks have their own permission islands, separate
-    // from the foreground registry. Withdraw their pending approvals on a new
-    // user turn; leave background work that is not awaiting approval running.
+    // from the foreground registry. Plain new turns leave waiting background work
+    // alone; only an idle-foreground redirect steer withdraws it.
     if (!('delegationOrigin' in transport && transport.delegationOrigin)) {
       if ('fromSteer' in transport && transport.fromSteer) {
         beginSteerSupersede(sessionId, clientMessageId);
         supersedeForegroundInteractiveApprovals(sessionId);
+        getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId);
         logger.info('[AgentRouter] /interrupt superseded idle-foreground approvals before continuation', { sessionId, runId: runCorrelationId });
       } else {
         clearSteerSupersede(sessionId, clientMessageId);
       }
-      getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId);
     }
 
     if (transport.connectedClient) {
@@ -1001,16 +1001,19 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     // N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO：后台 lane 的审批可以在 run 收线**之后**
     // 才抛（ask 晚于 finalize 几秒）。收线清理看到「岛上无 pending」已把岛注销，迟到的
     // permission_request 照常发事件，但注册表里没有这座岛——快照补全列不出它、点击应答
-    // 落 unknown_request。收线后岛再抛未裁决审批时把**自己**挂回注册表；新 run 已注册
-    // 自己的岛时 reregister 不回占，且 resolved 收卡事件（超时/drain）绝不把空岛挂回。
+    // 落 unknown_request。收线后岛再抛未裁决审批时把**自己**挂回注册表（新 run 已在位时
+    // 挂进 retained，不覆盖 active）；当它最后一条审批结算（resolved 且岛已空）时随手注销。
     const emitIslandEvent = (event: AgentEvent): void => {
       if (
         event.type === 'permission_request'
-        && !event.data?.resolved
         && runController.settled
         && foregroundPermissionIsland
       ) {
-        reregisterForegroundPermissionIsland(sessionId, foregroundPermissionIsland);
+        if (!event.data?.resolved) {
+          reregisterForegroundPermissionIsland(sessionId, foregroundPermissionIsland);
+        } else if (!foregroundPermissionIsland.hasPendingRequests()) {
+          unregisterForegroundPermissionIsland(sessionId, foregroundPermissionIsland);
+        }
       }
       runController.emitAgentEvent(event);
     };
@@ -2035,7 +2038,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO：run 收线只清本 run 自己的（无 runId/agentId
       // 身份）挂起审批；后台任务/子代理 lane 的审批消费方还活着，机器拒绝会让「批准后后台任务
       // 继续」变成不可能，卡也会跟着变成点了就 unknown_request 的死卡。还留着后台审批的岛
-      // 继续注册，让迟到的点击仍能送达（下次同会话新 run 注册时才收口）。
+      // 继续注册，直到它的最后一条后台审批结算或用户显式 Stop/改向才收口。
       foregroundPermissionIsland?.drainPendingPermissions('deny', { skipBackgroundLanes: true });
       if (foregroundPermissionIsland && !foregroundPermissionIsland.hasPendingRequests()) {
         unregisterForegroundPermissionIsland(sessionId, foregroundPermissionIsland);
@@ -2178,6 +2181,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     const activeLoop = runRegistry.resolve({ runId, sessionId });
     const targetSessionId = activeLoop?.context.sessionId;
     const targetRunId = activeLoop?.context.runId;
+    const isSupplement = context?.runtimeInput?.mode === 'supplement';
 
     if (sessionId && body.inputSource !== 'automation' && body.historyVisibility !== 'meta'
       && (!runId || runId === targetRunId) && (!targetSessionId || sessionId === targetSessionId)
@@ -2208,7 +2212,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         runAgentTurn(
           buildQueuedAgentRunBody(envelope),
           createOfflineAgentRunResponseSink(),
-          { connectedClient: false, fromSteer: true, onDurableActivated: () => settle({ ok: true }) },
+          { connectedClient: false, ...(isSupplement ? {} : { fromSteer: true }), onDurableActivated: () => settle({ ok: true }) },
         ).then(
           // 轮次结束都没走到起跑 = 预检就被拒了（离线 sink 吞掉了 4xx 回执）。
           () => settle({ ok: false, status: 500, code: 'RUN_NOT_STARTED' }),
@@ -2248,8 +2252,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
 
     try {
       beginSteerSupersede(targetSessionId, clientMessageId);
-      supersedeForegroundInteractiveApprovals(targetSessionId);
-      getTaskManager().supersedeBackgroundApprovalsForSteer(targetSessionId);
+      supersedeForegroundInteractiveApprovals(targetSessionId, isSupplement ? { skipBackgroundLanes: true } : undefined);
+      if (!isSupplement) {
+        getTaskManager().supersedeBackgroundApprovalsForSteer(targetSessionId);
+      }
       logger.info('[AgentRouter] /interrupt checked foreground approvals before steer', { runId: targetRunId });
       const outcome = await steerOrQueue(activeLoop, {
         sessionId: targetSessionId,
