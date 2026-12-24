@@ -134,7 +134,7 @@ const permitAll = async () => ({ allow: true as const });
 /** The main chat's own orchestrator, alive between turns the way TaskManager keeps it on the desktop. */
 function makeIdleDesktopChat(sessionId: string) {
   const manager = getTaskManager();
-  const chat = new AgentOrchestrator({ configService: configServiceMocks as never, onEvent: () => {} });
+  const chat = new AgentOrchestrator({ configService: configServiceMocks as never, hasApprovalUi: () => true, onEvent: () => {} });
   chat.setSessionId(sessionId);
   vi.spyOn(chat as unknown as { runNormalMode: () => Promise<void> }, 'runNormalMode').mockResolvedValue(undefined);
   vi.spyOn(manager, 'startTask').mockImplementation(async (_sessionId, message, attachments, options, metadata, clientMessageId) => {
@@ -152,6 +152,7 @@ function makeRealBackgroundRun(sessionId: string, taskId: string) {
   const permissionOwners = (manager as unknown as { backgroundPermissionOwners: Map<string, string> }).backgroundPermissionOwners;
   const orchestrator = new AgentOrchestrator({
     configService: configServiceMocks as never,
+    hasApprovalUi: () => true,
     onEvent: (event) => {
       if (event.type === 'permission_request' && event.data?.id) {
         if (event.data.resolved) permissionOwners.delete(event.data.id);
