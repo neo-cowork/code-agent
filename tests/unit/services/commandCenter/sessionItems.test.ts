@@ -48,7 +48,8 @@ vi.mock('../../../../src/host/services/auth/authService', async original => ({
   ...await original<object>(), getAuthService: () => ({ getCurrentUser: () => ({ id: harness.owner }) }),
 }));
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
-  getSessionManager: () => ({ addMessageToSession: vi.fn().mockResolvedValue(undefined) }),
+  getSessionManager: () => ({ addMessageToSession: vi.fn().mockResolvedValue(undefined),
+    getMessages: async (id: string) => new SessionRepository(db).getMessages(id) }),
 }));
 
 const sessionId = 'brief-session';
@@ -56,6 +57,7 @@ let dir: string;
 let db: Database.Database;
 let center: SessionCommandCenter;
 let manager: EventEmitter;
+let observe: (sessionId: string, event: AgentEvent, taskId?: string) => void;
 let service: SessionItemService;
 const pending = vi.fn(() => false);
 const stop = vi.fn(async () => true);
@@ -83,7 +85,8 @@ beforeEach(() => {
   db.prepare('UPDATE sessions SET working_directory=?').run(dir);
   repo.addMessage(sessionId, { id: 'source', role: 'user', content: 'Make a short brief', timestamp: 2 });
   manager = Object.assign(new EventEmitter(), { startBackgroundTask: vi.fn(() => new Promise(() => undefined)),
-    getSessionState: () => ({ status: 'idle' }), hasActivePrimaryRun: () => false });
+    getSessionState: () => ({ status: 'idle' }), hasActivePrimaryRun: () => false,
+    observeAgentEvents: (listener: typeof observe) => { observe = listener; return () => undefined; } });
   center = new SessionCommandCenter(manager as unknown as TaskManager, {
     projectTerminalResult: vi.fn().mockResolvedValue(undefined), wakeForegroundBrain: vi.fn().mockResolvedValue(undefined),
   });
@@ -563,9 +566,14 @@ it('keeps the delegated role when a settled run adds artifacts or a queued run i
 
 const toolEnd = (toolCallId: string, success = true): AgentEvent => ({ type: 'tool_call_end', data: { toolCallId, success, output: '' } });
 
-async function desktopTurn(turn: typeof harness.turn) {
+function reply(status: 'done' | 'partial' = 'done') {
+  new SessionRepository(db).addMessage(sessionId, { id: `reply-${Date.now()}-${status}`, role: 'assistant', content: 'Here is the brief.',
+    timestamp: Date.now(), metadata: { taskOutcome: { status } } });
+}
+
+async function desktopTurn(turn: typeof harness.turn, status: 'done' | 'partial' = 'done') {
   await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(db.prepare('SELECT max(started_at) FROM item_runs').pluck().get() as number));
-  harness.turn = turn;
+  harness.turn = async emit => { await turn(emit); reply(status); };
   const desktop = new TaskManager({ maxConcurrentTasks: 1 });
   desktop.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
   await desktop.startTask(sessionId, 'Shorten the brief');
@@ -589,15 +597,16 @@ it('never files a failed background draft as the work of an unrelated desktop tu
 });
 
 it.each([
-  ['failed', { type: 'error', data: { message: 'No reply', code: 'RUN_FAILED' } }],
-  ['stopped', { type: 'agent_cancelled', data: null }],
-] as [string, AgentEvent][])('does not deliver the edit of a desktop turn that %s but returned normally', async (_name, end) => {
+  ['failed', 'done', { type: 'error', data: { message: 'No reply', code: 'RUN_FAILED' } }],
+  ['stopped', 'done', { type: 'agent_cancelled', data: null }],
+  ['reported a partial result', 'partial', undefined],
+] as [string, 'done' | 'partial', AgentEvent | undefined][])('does not deliver the edit of a desktop turn that %s but returned normally', async (_name, status, end) => {
   await deliver('one');
   await desktopTurn(async emit => {
     await write('edit', 'half done');
     await emit(toolEnd('edit'));
-    await emit(end);
-  });
+    if (end) await emit(end);
+  }, status);
   expect(first().versions).toHaveLength(1);
   await desktopTurn(async emit => {
     await write('retry', 'shorter');
@@ -612,7 +621,7 @@ it('records a delivered file that a resumed desktop turn wrote before the restar
   const source = { id: 'edit', role: 'user' as const, content: 'Shorten the brief', timestamp: Date.now() };
   expect(await new FileCheckpointService().createCheckpoint(sessionId, 'before-restart', file())).toBeTruthy();
   writeFileSync(file(), 'shorter');
-  harness.turn = async () => undefined;
+  harness.turn = async () => reply();
   const desktop = new TaskManager({ maxConcurrentTasks: 1 });
   desktop.initialize({ configService: {} as never, onAgentEvent: vi.fn(),
     runRegistry: { hasDurableOwner: () => true, get: () => undefined, getBySessionId: () => undefined, getDurableCheckpointState: () => undefined } as never });
@@ -652,6 +661,7 @@ it('keeps files from an additional project source through desktop chat edits and
       expect(await new FileCheckpointService().createCheckpoint(sessionId, 'edit', brief)).toBeTruthy();
       writeFileSync(brief, 'shorter');
       await emit(toolEnd('edit'));
+      reply();
     };
     const desktop = new TaskManager({ maxConcurrentTasks: 1 });
     desktop.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
@@ -741,14 +751,25 @@ async function openVersion(index: number) {
 const shown = async (...versions: number[]) => Promise.all(versions.map(async index =>
   (await openVersion(index)).match(/textContent = '(.*)'/)?.[1]));
 
-async function runPage(text: string, options = { declared: true, html: pageHtml, artifacts: true }) {
+/** The receipt a run's own tool call leaves; a foreground turn has no task. */
+function receipt(task: SessionCommandTask | undefined, name = 'Write', success = true) {
+  const id = `${name}-${success}-${task?.id ?? 'chat'}`;
+  observe(sessionId, { type: 'tool_call_start', data: { id, name, arguments: { file_path: script() } } }, task?.id);
+  observe(sessionId, { type: 'tool_call_end', data: { toolCallId: id, success, output: '',
+    metadata: { artifact: { ...pageArtifacts()[1], sourceTool: name } } } }, task?.id);
+}
+
+async function runPage(text: string, options: { declared: boolean; html: string; artifacts: boolean; missed?: boolean } = { declared: true, html: pageHtml, artifacts: true }) {
   const run = await spawn(text, 'site', false, false, options.declared
     ? { options: { mode: 'normal', requestedOutputs: { outputs: [{ file: 'index.html', format: 'html' }], inputs: [] } } } : {});
   await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(run.createdAt));
   await new FileCheckpointService().createCheckpoint(sessionId, text, script());
   writeFileSync(page(), options.html);
   writeFileSync(script(), pageScript(text));
+  receipt(run);
+  if (options.missed) harness.owner = 'signed-out';
   await settle(run, 'task_completed', options.artifacts ? { artifacts: pageArtifacts() } : {});
+  harness.owner = 'owner';
 }
 
 it('opens each saved page with the undeclared script it had after background and chat revisions', async () => {
@@ -796,14 +817,28 @@ it('adds the script to a new version when a chat turn writes it after the page w
   expect(await shown(0)).toEqual(['Late draft']);
 });
 
-it('records a background revision that only rewrote the page script and stays text-only otherwise', async () => {
+it('records a background revision that only rewrote the page script, also when its settlement was missed', async () => {
   await runPage('First draft', { declared: false, html: pageHtml, artifacts: true });
   await runPage('Second draft', { declared: false, html: pageHtml, artifacts: false });
-  expect(first().versions).toHaveLength(2);
-  expect(await openVersion(0)).toContain('Second draft');
-  expect(await openVersion(1)).toContain('First draft');
-  await settle(await spawn('explain', 'site', false));
+  expect(await shown(1, 0)).toEqual(['First draft', 'Second draft']);
+  await runPage('Third draft', { declared: false, html: pageHtml, artifacts: false, missed: true });
+  expect(first().versions.map(v => v.files.length)).toEqual([1, 1, 1]);
+  expect(await shown(2, 1, 0)).toEqual(['First draft', 'Second draft', 'Third draft']);
+});
+
+it('never takes a page script another turn wrote for the work of an overlapping background run', async () => {
+  await runPage('First draft', { declared: false, html: pageHtml, artifacts: true });
+  const run = await spawn('explain', 'site', false);
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(run.createdAt));
+  await new FileCheckpointService().createCheckpoint(sessionId, 'other-turn', script());
+  writeFileSync(script(), pageScript('Unfinished draft'));
+  receipt(undefined);
+  receipt(run, 'Read');
+  receipt(run, 'Write', false);
+  await settle(run);
   expect(first().versions[0]).toMatchObject({ files: [], text: expect.stringContaining('Report prepared.') });
+  expect(first().versions).toHaveLength(2);
+  expect(await shown(1)).toEqual(['First draft']);
 });
 
 it('notes a page script it cannot keep and never copies one from outside the workspace', async () => {

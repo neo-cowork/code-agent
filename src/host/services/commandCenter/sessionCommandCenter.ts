@@ -31,6 +31,7 @@ import { getTaskManager, type TaskManager, type TaskManagerEvent } from '../../t
 import { SESSION_STOP_REQUESTED_EVENT } from '../../task/taskManagerTypes';
 import { getBackgroundApprovalWithdrawalText } from '../../../shared/i18n/backgroundApprovalWithdrawal';
 import { SessionTaskSlotLedger, getSessionTaskConcurrencyPool, type SessionTaskSlotLedgerOptions, type SessionTaskSlotRecovery } from './sessionTaskSlotLedger';
+import { materialWrites, noteMaterialWrites } from './materialWrites';
 import { projectSessionCommandTask } from './sessionCommandTaskProjection';
 import { registerBrowserTakeoverHandoff } from './browserTakeoverTaskHandoff';
 import { createForegroundWake } from './foregroundWake';
@@ -789,6 +790,7 @@ export class SessionCommandCenter {
         const page = browserPageFromOutput(result.output);
         if (page) this.lastUrlByTask.set(taskId, page);
       }
+      noteMaterialWrites(task, result, tool);
       const produced = collectBackgroundTaskDeliverables(collectDeliverableFileArtifacts([result]), task);
       if (produced.length) {
         const known = task.deliverableArtifacts ?? [];
@@ -1099,7 +1101,8 @@ export class SessionCommandCenter {
 
   /** Pass the ledger's own task object: a copy has no entry in userRuleContexts and would erase the stored role. */
   private projectTask(task: SessionCommandTask, settled: NormalizedToolArtifactMeta[] = []): void {
-    const view = settled.length ? { ...task, deliverableArtifacts: [...(task.deliverableArtifacts ?? []), ...settled] } : task;
+    const extra = TERMINAL.has(task.status) ? [...settled, ...materialWrites(task)] : settled;
+    const view = extra.length ? { ...task, deliverableArtifacts: [...(task.deliverableArtifacts ?? []), ...extra] } : task;
     projectSessionCommandTask(view, TERMINAL.has(task.status), this.userRuleContexts.get(task)?.roleId);
   }
 

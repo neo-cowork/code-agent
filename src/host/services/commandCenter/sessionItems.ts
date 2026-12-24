@@ -163,16 +163,6 @@ function deliver(s: Scope, row: Row, origin: string, startedAt: number, files: s
   return true;
 }
 
-// Checkpoints name the paths written in a window. Background runs share the session's rows.
-function writtenPaths(s: Scope, start: number, end: number, callIds?: string[]) {
-  const written = new Set(s.db.prepare(`SELECT file_path FROM file_checkpoints
-    WHERE session_id=? AND created_at BETWEEN ? AND ?
-    AND (? IS NULL OR message_id IN (SELECT value FROM json_each(?)))`)
-    .pluck().all(s.sessionId, start, end, callIds ? 1 : null, JSON.stringify(callIds ?? [])));
-  for (const name of repeatedTargets(s.db, s.sessionId, start, end, callIds)) written.add(name);
-  return written;
-}
-
 function intake(s: Scope, task: Run, terminal: boolean) {
   const { db, sessionId, workspace, userId } = s;
   if (task.workspaceScope && path.resolve(task.workspaceScope.primaryRoot) !== workspace) return;
@@ -244,19 +234,17 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   } else {
     const required = expected.map(name => path.resolve(workspace, name));
     const prior = history(s, row.id).find(version => version.files.length);
-    const textOnly = !outputs.length && !actual.length && required.every(name =>
-      prior?.files.some(file => file.path === name) && currentArtifact(workspace, name, task.workspaceScope));
-    // A page script is never an artifact of the run. If only that was rewritten, the page is still a new result.
-    const pages = textOnly ? prior?.files.map(file => file.path) ?? [] : [];
-    const assets = pageAssetPaths(workspace, pages, task.workspaceScope);
-    const written = assets.length ? writtenPaths(s, start, task.updatedAt) : undefined;
-    const pageRevised = assets.some(name => written?.has(name))
-      && deliver(s, next, task.id, start, [...new Set([...pages, ...required])], 'run', undefined, prior, task.workspaceScope);
-    if (!pageRevised) {
-      const files = textOnly ? [] : [...new Set([...required, ...actual])];
-      deliver(s, next, task.id, start, files, 'run', task.resultDisplayText ?? task.detail ?? task.summary ?? task.resultText,
-        undefined, task.workspaceScope);
-    }
+    // Rewriting only what a delivered page loads still gives a new result. The run's own receipts
+    // decide that, because another turn can write the same script while this run is open.
+    const current = (name: string) => currentArtifact(workspace, name, task.workspaceScope);
+    const written = new Set(task.deliverableArtifacts?.flatMap(a => a.path ? current(a.path) ?? [] : []));
+    const pages = !written.size ? [] : prior?.files.map(file => file.path).filter(page =>
+      pageAssetPaths(workspace, [page], task.workspaceScope).some(name => written.has(current(name) ?? ''))) ?? [];
+    const textOnly = !outputs.length && !actual.length && !pages.length && required.every(name =>
+      prior?.files.some(file => file.path === name) && current(name));
+    const files = textOnly ? [] : [...new Set([...required, ...pages, ...actual])];
+    deliver(s, next, task.id, start, files, 'run', task.resultDisplayText ?? task.detail ?? task.summary ?? task.resultText,
+      undefined, task.workspaceScope);
   }
   save(s, latest ? next : row, task.interrupted ? 'interrupted' : task.status, 'host', task.id, task.updatedAt);
 }
@@ -277,7 +265,11 @@ export function recordChatRevision(sessionId: string, runId: string, startedAt: 
     const s = scope(sessionId);
     if (!s) return;
     if (authority && authority.primaryRoot !== s.workspace) return;
-    const written = writtenPaths(s, startedAt, at, callIds);
+    const written = new Set(s.db.prepare(`SELECT file_path FROM file_checkpoints
+      WHERE session_id=? AND created_at BETWEEN ? AND ?
+      AND (? IS NULL OR message_id IN (SELECT value FROM json_each(?)))`)
+      .pluck().all(sessionId, startedAt, at, callIds ? 1 : null, JSON.stringify(callIds ?? [])));
+    for (const name of repeatedTargets(s.db, sessionId, startedAt, at, callIds)) written.add(name);
     if (!written.size) return;
     const reach = authority ?? sessionAuthority(s);
     recoverLinks(s, at);
