@@ -25,6 +25,8 @@ const CHANGE_RE = /(?:改(?![善进])|重做|重写|重新(?:生成|做|写|排|
 const PAGES_RE = /页面|网页|\b(?:pages?|files)\b/iu;
 /** 「请全部重做」「都改成深色」没带宾语，说的是整份清单。 */
 const BULK_CHANGE_RE = new RegExp(String.raw`(?:全部|都|分别|逐个|逐一|统一|一起|直接)\s*(?:重新)?\s*(?:${CHANGE_RE.source})`, 'iu');
+/** 「再生成一遍」「generate it again」不管宾语是谁，都当作手上的文件要重做。 */
+const REDO_RE = /重新\s*(?:生成|做|写|排|设计|输出|导出|制作|创建|产出|出)|重生成|重做|再(?:生成|做|写|输出|导出|制作)一(?:遍|次)|\b(?:re-?generate|re-?create|re-?build|redo)\b|\b(?:generate|create|build|write|make|produce|export|save|output)\b[^.;!?。；\n]{0,30}?\bagain\b/iu;
 /** 「结尾可加一条观察」说的是成品版式，不是改手上的页面。 */
 const REPORT_LAYOUT_RE = /(^\s*(?:[-*•]\s*)?|[，,；;：:]\s*)(?:结尾|开头|末尾|文末|文首)[^，,。；;]*/gu;
 /** 清单条目、出处行、单独一行文件名本身只是在列东西。 */
@@ -36,7 +38,7 @@ const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\
 
 /** 这句话可能要改动或新建清单里的文件。 */
 function touchesListedFiles(sentence: string, isListingLine: boolean, names: RegExp): boolean {
-  if (BULK_CHANGE_RE.test(sentence)) return true;
+  if (BULK_CHANGE_RE.test(sentence) || REDO_RE.test(sentence)) return true;
   const rest = sentence.replace(NEW_COUNT_RE, ' ').replace(/(?:输出|生成的|交付的)文件/gu, ' ');
   const pointsAtThem = names.test(rest) || new RegExp(DEFINITE_PAGES, 'iu').test(rest);
   if (CHANGE_RE.test(rest.replace(REPORT_LAYOUT_RE, '$1')) && (pointsAtThem || PAGES_RE.test(rest))) return true;

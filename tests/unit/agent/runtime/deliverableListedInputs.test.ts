@@ -348,6 +348,17 @@ describe('wordings and failures found by the second pre-review', () => {
     expect(result.missing).toEqual(['b.html']);
   });
 
+  it.each([
+    '汇总改动点，保存为 report.md。然后 generate it again。',
+    '汇总改动点，保存为 report.md。Then create each one once again.',
+    'a.html、b.html 的内容汇总保存为 report.md。然后重新输出。',
+    '汇总改动点，保存为 report.md。最后再生成一遍。',
+  ])('a request to produce them again keeps the old page checked: %s', async (ask) => {
+    const result = await gate(`${twoPages}${ask}\n完成后确认文件已保存。`, ['b.html'], ['a.html', 'report.md']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
   it('a listed name that cannot be inspected is reported missing instead of throwing', async () => {
     symlinkSync('loop.html', path.join(workspace, 'loop.html'));
 
