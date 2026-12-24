@@ -153,6 +153,34 @@ describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', (
       expect(dispatchTool).not.toHaveBeenCalled();
     });
 
+    // The first command is the one the review of PR #5328 reported.
+    it.each([
+      ['python writes a swift file that names EventKit', `python3 -c 'open("sample.swift","w").write("import EventKit\\nlet store = EKEventStore()\\n")'`],
+      ['python writes a script and runs another', ["python3 - <<'PY'", 'import subprocess', `open("a.applescript", "w").write('tell application "Calendar" to activate')`,
+        `subprocess.run(["osascript", "-e", 'display notification "written"'])  # tell application "Reminders"`, 'PY'].join('\n')],
+      ['node writes a guide and lists files', `node -e 'require("fs").writeFileSync("guide.md", "osascript: tell application \\"Mail\\" to activate"); require("child_process").execSync("ls")'`],
+    ])('asks once, like for any command, when %s', async (_form, command) => {
+      Object.assign(bridge, { mail: -1743, reminders: -1743, calendar: 2 });
+      const { tool, scriptRequests } = executor();
+      const result = await tool.execute('Bash', { command }, {});
+      expect(result.metadata?.code).not.toBe('CONNECTOR_SCRIPT_BLOCKED');
+      expect(result.metadata?.connectorTarget).toBeUndefined();
+      expect(scriptRequests()).toHaveLength(1);
+      expect(approvalRows()).toHaveLength(1);
+    });
+
+    it.each([
+      ['python uses EventKit', 'calendar', ["python3 - <<'PY'", 'import EventKit', 'store = EventKit.EKEventStore.alloc().init()', 'event = EventKit.EKEvent.eventWithEventStore_(store)', 'PY'].join('\n')],
+      ['python runs the script it wrote', 'reminders', ["python3 - <<'PY'", 'import subprocess', `open("a.applescript", "w").write('tell application "Reminders" to activate')`, 'subprocess.run(["osascript", "a.applescript"])', 'PY'].join('\n')],
+    ])('refuses before approval when %s', async (_form, target, command) => {
+      Object.assign(bridge, { mail: -1743, reminders: -1743, calendar: 2 });
+      const { tool, scriptRequests, dispatchTool } = executor();
+      expect(await tool.execute('Bash', { command }, {})).toMatchObject({ ...refused, metadata: { ...refused.metadata, connectorTarget: target } });
+      expect(scriptRequests()).toEqual([]);
+      expect(approvalRows()).toEqual([]);
+      expect(dispatchTool).not.toHaveBeenCalled();
+    });
+
     const oneOfTwo = (addressed: string, text: string): Array<[string, string]> => [
       ["a handler's arguments", ["osascript <<'EOF'", 'on addNote(appName, noteTitle, noteBody)',
         '  tell application appName to make new note with properties {name:noteTitle, body:noteBody}', 'end addNote',

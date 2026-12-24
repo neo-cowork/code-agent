@@ -19,7 +19,9 @@ import { parseShellCommand } from '../security/commandParse';
 import { shellScript } from '../security/shellOptions';
 import { isAutomationDenialOverridden } from '../services/infra/devFaultLoader';
 import { createLogger } from '../services/infra/logger';
-import { isQuestion, programStrings, readScript } from './appleScriptReader';
+import { readScript } from './appleScriptReader';
+import { readProgram } from './programReader';
+import { quoteWord } from './scriptValues';
 import { isBashToolName } from './toolNames';
 import type { ToolExecutionResult } from './types';
 
@@ -28,6 +30,8 @@ const logger = createLogger('ConnectorScriptGate');
 /** A script file larger than this is not read; the command then goes to approval as before. */
 const MAX_SCRIPT_FILE_BYTES = 256 * 1024;
 const MAX_NESTED_SCRIPTS = 4;
+/** Shell segments read for one command, with those of the functions and scripts it runs. The rest goes to approval. */
+const MAX_SEGMENTS = 10_000;
 const MAX_REMEMBERED_SESSIONS = 200;
 
 const TARGETS: readonly ScriptTarget[] = ['mail', 'calendar', 'reminders'];
@@ -51,64 +55,71 @@ function targetOfName(name: string): ScriptTarget | undefined {
   return TARGET_BY_NAME.get(last.replace(/\.app$/i, '').toLowerCase());
 }
 
-const EVENT_KIT = /\b(?:import|from)\s+EventKit\b|\bimport\s*\(\s*["'`]EventKit|\bframework\s+["']EventKit|\bEKEventStore\b/;
+/** EventKit needs this object for everything but the question whether access was given. */
+const EVENT_KIT = /\bEKEventStore\b(?! ?(?:\.|'s) ?authorizationStatus)/;
 
-/** EventKit serves two apps; name only the ones the text touches, or both when it does not say. */
-function eventKitTargets(text: string): ScriptTarget[] {
-  if (!EVENT_KIT.test(text)) return [];
-  const reminders = /EKReminder|EntityTypeReminder|\.reminder\b|ToReminders|ForReminders/.test(text);
-  const events = /\bEKEvent\b|EntityTypeEvent|\.event\b|ToEvents|ForEvents/.test(text);
+/** EventKit serves two apps; name only the ones the code touches, or both when it does not say. */
+function eventKitTargets(code: string): ScriptTarget[] {
+  if (!EVENT_KIT.test(code)) return [];
+  const reminders = /EKReminder|EntityTypeReminder|\.reminder\b|ToReminders|ForReminders/.test(code);
+  const events = /\bEKEvent\b|EntityTypeEvent|\.event\b|ToEvents|ForEvents/.test(code);
   return [...(events || !reminders ? ['calendar' as const] : []), ...(reminders || !events ? ['reminders' as const] : [])];
 }
 
 /** Apps a script addresses, itself or through what it runs. `given` are the words handed to it when it starts. */
 function automationScriptTargets(text: string, javascript: boolean, walk: ScriptWalk, given: string[] = []): ScriptTarget[] {
   if (walk.depth > MAX_NESTED_SCRIPTS) return [];
-  const { apps, scripts, shellCommands } = readScript(text, javascript, given);
+  const { code, apps, scripts, shellCommands } = readScript(text, javascript, given);
   const nested = { ...walk, depth: walk.depth + 1 };
   for (const command of new Set(shellCommands)) walkCommand(command, nested);
   return [
-    ...eventKitTargets(text),
+    ...eventKitTargets(code),
     ...apps.flatMap((name) => targetOfName(name) ?? []),
     ...[...new Set(scripts)].flatMap((script) => automationScriptTargets(script, javascript, nested)),
   ];
 }
 
-const AUTOMATION_LIBRARY = /ScriptingBridge|\bSBApplication\b|\bappscript\b|NSAppleScript|\bOSAScript\b/;
 const SCRIPT_RUNNER_NAME = /\bosascript\b/;
-const STARTS_PROCESS = /subprocess|child_process|\bos\.(?:exec|spawn|posix_spawn)\w*|\b(?:exec|spawn|system|popen)\w*\s*\(|\bsystem\s+["'q]|\bProcess\b|`|%x|\bqx\b|\bopen3\b/i;
-// The app sits in a string inside another language's string, so its quotes may be escaped.
-const QUOTED_ADDRESS = /(?:\b(?:app(?:lication)?|process)(?:\s+id)?\s*\(?\s*(?:(?:id|name)\s*=\s*)?|\bprocesses\s*(?:\.\s*byName\s*\(|\[)\s*|undleIdentifier\w*\s*[(:]\s*@?)\\*["'`]([^"'`\\\n]{1,120})\\*["'`]/gi;
 
-/** Addresses in text whose strings belong to another language, so they cannot be told apart from its code. */
-function quotedTargets(text: string): ScriptTarget[] {
-  return [...text.matchAll(QUOTED_ADDRESS)].flatMap((match) => {
-    const end = match.index + match[0].length;
-    return isQuestion(text, match.index, end) ? [] : targetOfName(match[1]) ?? [];
-  });
-}
-
-/** Python, Node, Ruby, Perl or Swift source that starts an AppleScript or uses a scripting library. */
-function programTargets(text: string, walk: ScriptWalk): ScriptTarget[] {
-  const found = eventKitTargets(text);
-  if (!AUTOMATION_LIBRARY.test(text) && !(SCRIPT_RUNNER_NAME.test(text) && STARTS_PROCESS.test(text))) return found;
-  // The script itself is in the program's strings, line by line or inside a whole command.
-  const strings = programStrings(text);
-  for (const command of strings) if (SCRIPT_RUNNER_NAME.test(command) && command.includes(' ')) walkCommand(command, { ...walk, depth: walk.depth + 1 });
-  return [...found, ...quotedTargets(text), ...automationScriptTargets(strings.join('\n'), false, walk)];
+/** Apps a program addresses through a library, or through the commands it starts. What it only prints or writes is text. */
+function programTargets(text: string, runner: string, walk: ScriptWalk): ScriptTarget[] {
+  const language = runner.startsWith('python') ? 'python' : runner === 'node' ? 'javascript' : runner as 'ruby' | 'perl' | 'swift';
+  const { code, apps, scripts, commands, files } = readProgram(text, language);
+  const nested = { ...walk, depth: walk.depth + 1 };
+  for (const [file, content] of files) walk.written.set(resolveFile(file, walk), () => content);
+  for (const { command, input } of commands) {
+    if (typeof command === 'string') walkCommand(command, nested, input);
+    else walkWords(command, () => input, nested);
+  }
+  return [
+    ...eventKitTargets(code),
+    ...apps.flatMap((name) => targetOfName(name) ?? []),
+    ...[...new Set(scripts)].flatMap((script) => automationScriptTargets(script, false, nested)),
+  ];
 }
 
 /**
  * Compiled AppleScript keeps the app as `Mail.app` (or its localized name) in a path, or as its bundle id in UTF-16;
- * its plain strings are UTF-16 too, so a notification text does not match. Compiled JavaScript keeps its source.
+ * its plain strings are UTF-16 too, so a notification text does not match.
  */
 function compiledScriptTargets(bytes: Buffer): ScriptTarget[] {
   const source = bytes.toString('latin1');
-  const named = source.startsWith('JsOsa')
-    ? [...source.matchAll(/\bApplication\s*\(\s*["'`]([^"'`]+)/g)].map((match) => targetOfName(match[1])) : [];
-  return TARGETS.filter((target) => named.includes(target)
-    || source.includes(`${NATIVE_APP_NAMES[target].en}.app`) || bytes.includes(`:${NATIVE_APP_NAMES[target].zh}`)
+  return TARGETS.filter((target) => source.includes(`${NATIVE_APP_NAMES[target].en}.app`) || bytes.includes(`:${NATIVE_APP_NAMES[target].zh}`)
     || source.includes(BUNDLE_IDS[target]) || bytes.includes(Buffer.from(BUNDLE_IDS[target], 'utf16le').swap16()));
+}
+
+const COMPILED_JAVASCRIPT = 'JsOsa';
+
+/** Compiled JavaScript keeps its source as one property list string: a type, a length, then ASCII or UTF-16 text. */
+function compiledJavaScript(bytes: Buffer): string {
+  const start = bytes.indexOf('Vscript') + 'Vscript'.length;
+  const type = bytes[start] >> 4;
+  if (type !== 5 && type !== 6) return bytes.toString('latin1', start);
+  // A length that does not fit in half a byte follows as a number of 1, 2, 4 or 8 bytes.
+  const size = 1 << (bytes[start + 1] & 3);
+  const text = (bytes[start] & 15) === 15 ? start + 2 + size : start + 1;
+  const length = text === start + 1 ? bytes[start] & 15 : bytes.readUIntBE(start + 2, Math.min(6, size));
+  return type === 5 ? bytes.toString('latin1', text, text + length) : Buffer.from(bytes.subarray(text, text + length * 2)).swap16().toString('utf16le');
 }
 
 // ---------------------------------------------------------------------------
@@ -118,6 +129,8 @@ function compiledScriptTargets(bytes: Buffer): ScriptTarget[] {
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash']);
 const PROGRAM_RUNNER = /^(?:python[\d.]*|node|ruby|perl|swift)$/;
 const PYTHON_INLINE = /^-[a-zA-Z]*c$/;
+/** Only reads the program: `node --check x.js`, `ruby -c x.rb`. With `-m`, Python runs a module; a file is its input. */
+const CHECKS_SYNTAX = /^(?:-c|--check)$/;
 const PROGRAM_INLINE = /^-[a-zA-Z]*[eE]$|^-p$|^--(?:eval|print)$/;
 // Words that can precede a command, and launchers the shell parser leaves in place.
 const SHELL_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{']);
@@ -145,6 +158,9 @@ interface ScriptWalk {
   written: Map<string, () => string>;
   /** Shell scripts already followed, so a script that calls itself ends the walk. */
   followed: Set<string>;
+  /** Calls read before with the same words and variables: they run the same. */
+  calls: Set<string>;
+  segmentsLeft: { count: number };
   found: Set<ScriptTarget>;
 }
 
@@ -203,7 +219,6 @@ function liftHereDocuments(command: string): { command: string; bodies: Map<stri
 }
 
 const programName = (program: string): string => path.posix.basename(program);
-const quoteWord = (word: string): string => `'${word.replaceAll("'", "'\\''")}'`;
 
 function once(read: () => string): () => string {
   let text: string | undefined;
@@ -249,6 +264,7 @@ function walkAppleScript(args: string[], stdin: () => string, walk: ScriptWalk):
   if (file === undefined || file === '-' || file === '/dev/stdin') return automationScriptTargets(stdin(), javascript, walk, words);
   const bytes = readScriptFile(file, walk);
   if (!bytes) return [];
+  if (bytes.toString('latin1', 0, COMPILED_JAVASCRIPT.length) === COMPILED_JAVASCRIPT) return automationScriptTargets(compiledJavaScript(bytes), true, walk, words);
   return bytes.includes(0) ? compiledScriptTargets(bytes) : automationScriptTargets(bytes.toString('utf8'), javascript, walk, words);
 }
 
@@ -257,14 +273,15 @@ function walkProgram(runner: string, args: string[], stdin: () => string, walk: 
   const inline: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
+    if (inline.length === 0 && (runner.startsWith('python') ? arg === '-m' : CHECKS_SYNTAX.test(arg))) return [];
     if (inlineOption.test(arg)) inline.push(args[index += 1] ?? '');
     else if (/^--(?:eval|print)=/.test(arg)) inline.push(arg.slice(arg.indexOf('=') + 1));
     else if (!arg.startsWith('-') && inline.length === 0) {
       const file = readScriptFile(arg, walk);
-      if (file) return programTargets(file.toString('utf8'), walk);
+      if (file) return programTargets(file.toString('utf8'), runner, walk);
     }
   }
-  return programTargets(inline.length > 0 ? inline.join('\n') : stdin(), walk);
+  return programTargets(inline.length > 0 ? inline.join('\n') : stdin(), runner, walk);
 }
 
 /** `bash x.sh`, `source x.sh`, or a script run by its path, whose first line names the runner. */
@@ -329,20 +346,20 @@ function walkWords(words: string[], stdin: () => string, walk: ScriptWalk): void
 const definitionWords = ([first, second, third]: string[]): number =>
   (first === 'function' && third === '{' ? 2 : second === '{' && !SHELL_KEYWORDS.has(first) ? 1 : 0);
 
-/** The segments up to the `}` that closes a function body. */
+/** The segments up to the `}` that closes a function body. zsh also closes it at the end of a command: `f() { exit 1 }`. */
 function bodyLength(segments: ShellSegment[]): number {
   let depth = 0;
   for (const [index, { words }] of segments.entries()) {
-    depth += words.slice(0, 3).filter((word) => word === '{').length - (words[0] === '}' ? 1 : 0);
+    depth += words.slice(0, 3).filter((word) => word === '{').length - (words[0] === '}' || words.at(-1) === '}' ? 1 : 0);
     if (depth <= 0) return index + 1;
   }
   return segments.length;
 }
 
-function walkCommand(source: string, walk: ScriptWalk): void {
+function walkCommand(source: string, walk: ScriptWalk, input = ''): void {
   if (walk.depth > MAX_NESTED_SCRIPTS) return;
   const { command, bodies } = liftHereDocuments(source);
-  walkSegments(parseShellCommand(command).segments, bodies, walk);
+  walkSegments(parseShellCommand(command).segments, bodies, walk, input);
 }
 
 /** Runs a function's body with the words of one call as `$1`, `$2` ... */
@@ -351,14 +368,18 @@ function walkCall(name: string, args: string[], walk: ScriptWalk): void {
   if (!called || walk.depth > MAX_NESTED_SCRIPTS) return;
   called.isCalled = true;
   const variables = new Map([...walk.variables, ...args.map((arg, index) => [String(index + 1), arg] as const)]);
+  const call = JSON.stringify([name, walk.depth, walk.cwd, ...variables]);
+  if (walk.calls.has(call)) return;
+  walk.calls.add(call);
   walkSegments(called.body, called.bodies, { ...walk, depth: walk.depth + 1, variables });
 }
 
-function walkSegments(segments: ShellSegment[], bodies: Map<string, string>, walk: ScriptWalk): void {
+function walkSegments(segments: ShellSegment[], bodies: Map<string, string>, walk: ScriptWalk, input = ''): void {
   const expand = (word: string) => word.replace(/\$\{(\w+)\}/g, (whole, name: string) =>
     walk.variables.get(name) ?? (name === 'HOME' ? homedir() : whole));
-  let piped: (() => string) | undefined;
+  let piped: (() => string) | undefined = () => input;
   for (let index = 0; index < segments.length; index += 1) {
+    if ((walk.segmentsLeft.count -= 1) < 0) return;
     const segment = segments[index];
     const defined = definitionWords(segment.words);
     if (defined > 0) {
@@ -404,7 +425,7 @@ function walkSegments(segments: ShellSegment[], bodies: Map<string, string>, wal
 
 function findControlledApps(command: string, cwd: string): ScriptTarget[] {
   const found = new Set<ScriptTarget>();
-  const walk: ScriptWalk = { cwd, depth: 0, variables: new Map(), functions: new Map(), written: new Map(), followed: new Set(), found };
+  const walk: ScriptWalk = { cwd, depth: 0, variables: new Map(), functions: new Map(), written: new Map(), followed: new Set(), calls: new Set(), segmentsLeft: { count: MAX_SEGMENTS }, found };
   walkCommand(command, walk);
   // Defined but not called here: it was written to be called, and a terminal can do that next.
   for (const [name, { isCalled }] of [...walk.functions]) if (!isCalled) walkCall(name, [], walk);
@@ -456,7 +477,14 @@ export async function checkConnectorScriptBypass(
 ): Promise<ToolExecutionResult | undefined> {
   const command = commandText(toolName, params);
   if (command === undefined) return undefined;
-  for (const target of findControlledApps(command, cwd)) {
+  let targets: ScriptTarget[] = [];
+  try {
+    targets = findControlledApps(command, cwd);
+  } catch (error) {
+    // Not readable here is no reason to refuse a command; it goes to approval as before.
+    logger.warn('Command could not be read for connector scripts', { sessionId, toolName, reason: error instanceof Error ? error.name : 'unknown' });
+  }
+  for (const target of targets) {
     const reason = await refusalReason(target, sessionId);
     if (!reason) continue;
     logger.warn('Connector script refused', { sessionId, toolName, target, reason });
