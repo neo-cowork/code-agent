@@ -611,6 +611,7 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
       if (!res.ok) break;
       const chunkMeta = res.meta?.chunk as { length: number; hasMore: boolean; nextOffset?: number };
       expect(chunkMeta).not.toHaveProperty('text');
+      if (typeof res.output !== 'string') throw new TypeError('Expected an archive chunk as text');
       reconstructed += res.output.slice(-chunkMeta.length);
       nextOffset = chunkMeta.hasMore ? chunkMeta.nextOffset : undefined;
       chunkCount += 1;
