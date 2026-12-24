@@ -9,6 +9,7 @@ import { execSync } from 'child_process';
 import { getAppName, getAppVersion, isPackaged } from '../../platform/appPaths';
 import { getEnvCapabilities } from '../../services/core/envCapabilities';
 import { isComputerUseCapabilityInstalledSync } from '../../plugins/builtin/computerUse/installState';
+import { isCuaStateV2Enabled } from '../../mcp/cuaStateConfig';
 
 // 长生命周期进程里 workingDirectory 会不断变多，三个模块级 Map 缓存若无上限
 // 会无界增长；上限内按插入序（FIFO）驱逐最旧条目即可，不追求 LRU 精度。
@@ -265,7 +266,9 @@ GUI features (screenshot, browser_action) are unavailable.${appIdentity}
 
   if (foregroundToolFace) {
     const mode = isWebMode ? 'the Agent Neo app-host web runtime' : 'the desktop GUI application';
-    return `\n\n<runtime_mode>\nYou are running in ${mode}. Users interact through a visual chat interface.${appIdentity}\n</runtime_mode>`;
+    const teaching = !isCuaStateV2Enabled() && isComputerUseCapabilityInstalledSync()
+      ? `\nFor requests to show where to click, pass this workflow to delegate_task (no file output): ${NATIVE_TEACHING_WORKFLOW}` : '';
+    return `\n\n<runtime_mode>\nYou are running in ${mode}. Users interact through a visual chat interface.${appIdentity}${teaching}\n</runtime_mode>`;
   }
 
   // Computer-use 操作协议：仅当 cua-driver 启用时注入，避免污染普通会话的上下文预算。
@@ -288,6 +291,8 @@ When explaining solutions, frame them from the user's perspective — describe w
 </runtime_mode>${cuaBlock}`;
 }
 
+const NATIVE_TEACHING_WORKFLOW = 'Find the app with list_windows, look with mcp__cua-driver__get_window_state (numeric pid/window_id, capture_mode:"som" with Screen Recording for bounds), then use point_on_screen for one control at a time; do not click or take a separate screenshot. If the mark was not shown, describe the control in words without retrying or claiming it is visible.';
+
 /**
  * cua-driver computer-use 操作协议块。
  * 仅当 Computer Use 能力包已安装时返回内容，否则空串（零上下文开销）。
@@ -295,9 +300,10 @@ When explaining solutions, frame them from the user's perspective — describe w
  */
 export function buildComputerUseBlock(): string {
   if (!isComputerUseCapabilityInstalledSync()) return '';
+  const teaching = isCuaStateV2Enabled() ? '' : `\n- When the user asks to be shown or taught: ${NATIVE_TEACHING_WORKFLOW}`;
   return `\n\n<computer_use_protocol>
 You can drive native desktop apps via cua-driver tools (mcp__cua-driver__*). Follow this protocol exactly:
-- Use cua-driver tools ONLY for desktop GUI control. Do NOT use legacy computer_use / Computer / gui_agent tools — they are disabled in this mode and conflict with cua-driver.
+- Use cua-driver tools ONLY for desktop GUI control. Do NOT use legacy computer_use / Computer / gui_agent tools — they are disabled in this mode and conflict with cua-driver.${teaching}
 - Snapshot before AND after every action: call get_window_state({pid, window_id, capture_mode:"ax"}) to get fresh [element_index N], act by element_index, then re-snapshot to verify the change. An element_index is invalidated by the next snapshot — never reuse one across snapshots.
 - VERIFY VIA AX, NOT SCREENSHOTS: to confirm a result (e.g. the calculator shows "12"), re-call get_window_state and read the AX tree_markdown text (AXStaticText values, etc.). Do NOT use the screenshot tool or image/vision analysis to verify — it is slower, can steal foreground, and may hit vision-model errors.
 - VERIFY VIA AN INDEPENDENT SIGNAL: after set_value/type_text, do NOT treat re-reading the SAME element's AXValue as proof — AX setValue can update the attribute without firing the app's change handlers (same-channel write+read false-passes). Confirm through a signal that depends on the input taking real effect: a downstream element changed (result text, validation state, a button becoming enabled), or the next step succeeding. If no independent signal exists, prefer type_text (real keystrokes) over set_value and say you could not fully verify.

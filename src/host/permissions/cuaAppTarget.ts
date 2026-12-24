@@ -28,6 +28,7 @@
 
 import { MCP_TIMEOUTS } from '../../shared/constants';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
+import type { MCPToolCallOptions } from '../mcp/mcpClientHelpers';
 import type { ComputerTargetApp } from './computerAppTarget';
 import { resolveCuaAppBundleName } from './cuaAppBundleName';
 
@@ -116,6 +117,7 @@ type CuaDriverReadLookup = (
 async function defaultCuaDriverReadLookup(
   toolName: 'list_apps' | 'list_windows',
   args: Record<string, unknown>,
+  context?: Pick<MCPToolCallOptions, 'sessionId' | 'cuaTakeover'>,
 ): Promise<CuaDriverLookupPayload | null> {
   try {
     // 懒加载：permissions 层不静态依赖 mcpClient，避免 import 环。
@@ -125,7 +127,7 @@ async function defaultCuaDriverReadLookup(
       CUA_DRIVER_SERVER_NAME,
       toolName,
       args,
-      { timeoutMs: MCP_TIMEOUTS.TOOL_RETRY },
+      { timeoutMs: MCP_TIMEOUTS.TOOL_RETRY, ...context },
     );
     if (!result.success) return null;
     return {
@@ -199,7 +201,7 @@ function recordsFromAppListText(output: string | null): Array<Record<string, unk
  * 反查返回 → 记录数组，三源按优先级：structuredContent（真实 JSON 所在）→ JSON in
  * output（异构/旧驱动）→ list_apps 文本行。全部落空返回 null（按反查不可用处理）。
  */
-function parseToolRecords(
+export function parseCuaAppRecords(
   payload: CuaDriverLookupPayload | null,
   key: 'apps' | 'windows',
 ): Array<Record<string, unknown>> | null {
@@ -253,8 +255,10 @@ function appFromWindowEntry(windowId: number, entry: Record<string, unknown> | u
 export async function resolveCuaAppTarget(
   executionToolName: string,
   params: Record<string, unknown> | null | undefined,
-  lookup: CuaDriverReadLookup = defaultCuaDriverReadLookup,
+  lookup?: CuaDriverReadLookup,
+  context?: Pick<MCPToolCallOptions, 'sessionId' | 'cuaTakeover'>,
 ): Promise<CuaAppResolution> {
+  const read: CuaDriverReadLookup = lookup ?? ((tool, args) => defaultCuaDriverReadLookup(tool, args, context));
   const tool = parseCuaToolName(executionToolName);
   if (tool === null) return { kind: 'none' };
   if (METADATA_CUA_TOOLS.has(tool) || DESKTOP_READ_CUA_TOOLS.has(tool)) return { kind: 'none' };
@@ -263,7 +267,7 @@ export async function resolveCuaAppTarget(
     const bundleId = cleanText(params?.bundle_id);
     const name = cleanText(params?.name);
     if (bundleId) {
-      const records = parseToolRecords(await lookup('list_apps', {}), 'apps');
+      const records = parseCuaAppRecords(await read('list_apps', {}), 'apps');
       const entry = records?.find((record) => cleanText(record.bundle_id) === bundleId);
       return { kind: 'app', app: await appFromBundleEntry(bundleId, entry, true) };
     }
@@ -276,7 +280,7 @@ export async function resolveCuaAppTarget(
 
   const pid = typeof params?.pid === 'number' ? params.pid : undefined;
   if (pid !== undefined) {
-    const records = parseToolRecords(await lookup('list_apps', {}), 'apps');
+    const records = parseCuaAppRecords(await read('list_apps', {}), 'apps');
     const app = await appFromPidAndEntry(pid, records?.find((entry) => entry.pid === pid));
     if (app) return { kind: 'app', app };
     return {
@@ -287,7 +291,7 @@ export async function resolveCuaAppTarget(
 
   const windowId = typeof params?.window_id === 'number' ? params.window_id : undefined;
   if (windowId !== undefined) {
-    const records = parseToolRecords(await lookup('list_windows', {}), 'windows');
+    const records = parseCuaAppRecords(await read('list_windows', {}), 'windows');
     const app = appFromWindowEntry(windowId, records?.find((entry) => entry.window_id === windowId));
     if (app) return { kind: 'app', app };
     return {

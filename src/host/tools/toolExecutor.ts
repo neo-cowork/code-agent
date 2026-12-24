@@ -2332,7 +2332,9 @@ export class ToolExecutor {
         : resolveInWorkspaceHtmlValidationTarget(executionToolName, params, this.executionCwd, this.writeWorkspaceRoot);
       // cua-driver 原生工具的按应用授权目标（N-COMPUTERUSE-CUADRIVER-APPGRANT）：host 侧
       // 解析（绝不采信模型自报），解析不出目标时 fail-closed——不碰驱动，给模型出路。
-      const cuaApp = await resolveCuaAppTarget(executionToolName, params);
+      const cuaApp = await resolveCuaAppTarget(executionToolName, params, undefined, {
+        cuaTakeover: { sessionId: effectiveSessionId, runId: effectiveRunId, agentId: contextAgentId },
+      });
       if (cuaApp.kind === 'unresolved') {
         recordDecision(executionToolName, params, 'policy-deny', 'cua-app-target-unresolved', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
         return {

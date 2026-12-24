@@ -27,7 +27,7 @@ import { getProtocolDeclaration, getProtocolToolSchemas, hasProtocolTool } from 
 import { getCloudConfigService } from '../../services/cloud';
 import { getMCPClient } from '../../mcp';
 import { CORE_TOOLS, DEFERRED_TOOLS_META } from '../../services/toolSearch/deferredTools';
-import { getToolSearchService } from '../../services/toolSearch/toolSearchService';
+import { getToolSearchService, isDeferredToolAdvertised } from '../../services/toolSearch/toolSearchService';
 import { isBashToolName } from '../toolNames';
 import { getConfigService } from '../../services/core/configService';
 import { hasConfiguredExternalSearchCredential } from '../../services/search/searchSourceRegistry';
@@ -365,7 +365,7 @@ export function getDeferredToolsSummary(
   // key-gated 工具不进可调用索引（列了模型也调不成，与上方 T3b 同一条「不宣传走不通的路」原则）。
   // 设置页有入口的那几个改在末尾用能力名提示怎么打开，工具名不出现在那一行。
   const summaryMetas = DEFERRED_TOOLS_META
-    .filter((meta) => !meta.omitFromPromptSummary)
+    .filter((meta) => !meta.omitFromPromptSummary && isDeferredToolAdvertised(meta.name))
     .filter((meta) => meta.name !== 'decide' || isDecideToolAvailable())
     .filter((meta) => isToolAvailable(meta.name));
   const grouped = new Map<string, string[]>();

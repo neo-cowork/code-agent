@@ -21,3 +21,19 @@ export const screenAnnotationSchema: ToolSchema = {
   touchesWorkDirectory: false,
   allowInPlanMode: false,
 };
+
+export const nativeScreenAnnotationSchema: ToolSchema = {
+  ...screenAnnotationSchema,
+  description: 'Show the user where to click without clicking for them. Use pid, window_id and element_index from your latest get_window_state look with window bounds (capture_mode: "som" with Screen Recording). Mark one control with a short instruction. The mark lasts 5 seconds or until Esc.',
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['pid', 'window_id', 'element_index', 'instruction'],
+    properties: {
+      pid: { type: 'integer', minimum: 1, description: 'App PID from the look' },
+      window_id: { type: 'integer', minimum: 1, description: 'Window ID from the look' },
+      element_index: { type: 'integer', description: 'Control number in the latest look' },
+      instruction: { type: 'string', description: 'One short instruction shown next to the control' },
+    },
+  },
+};

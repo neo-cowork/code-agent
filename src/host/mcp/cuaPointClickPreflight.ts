@@ -3,6 +3,7 @@ import { CUA_POINT_CLICK_CHECK } from '../../shared/constants';
 import type { ToolResult } from '../../shared/contract';
 import { createLogger } from '../services/infra/logger';
 import { refusedCuaCall } from './cuaAgentCursor';
+import { resetCuaNativeAnnotation, trackCuaNativeAnnotation } from './cuaNativeAnnotation';
 import { compareCuaPatches, cuaTargetPatch, PATCH_RADIUS_PX } from './cuaTargetPatch';
 import { buildCancelledToolResult, type MCPToolCallOptions } from './mcpClientHelpers';
 import { CUA_DRIVER_SERVER_NAME } from './types';
@@ -42,6 +43,7 @@ function isCuaPointClickTool(toolName: string | null): toolName is string {
 
 export function resetCuaPointClickPreflight(sessionId: string): void {
   sessions.delete(sessionId);
+  resetCuaNativeAnnotation(sessionId);
 }
 
 function owner(context?: MCPToolCallOptions) {
@@ -183,11 +185,14 @@ async function check(client: Client, target: Target, shot: Observation | undefin
 }
 
 export async function withCuaPointClickPreflight<T extends ToolResult | null>(
-  call: Call, client: Client, options: MCPToolCallOptions | number, deliver: () => Promise<T>, beforeApproval = false,
+  call: Call & { generation?: () => string | undefined }, client: Client, options: MCPToolCallOptions | number,
+  send: () => Promise<T>, beforeApproval = false,
 ): Promise<T | ToolResult> {
-  const { toolCallId, serverName, toolName, args } = call;
+  const { toolCallId, serverName, toolName, args, generation } = call;
   const context = typeof options === 'number' ? undefined : options;
-  if (serverName !== CUA_DRIVER_SERVER_NAME || context?.cuaStatefulFacade) return deliver();
+  if (serverName !== CUA_DRIVER_SERVER_NAME || context?.cuaStatefulFacade) return send();
+  const deliver = !beforeApproval && generation
+    ? () => trackCuaNativeAnnotation(toolName, args, context, generation, send) : send;
   const { pid, window_id: windowId, x, y } = args;
   const { sessionId, agentId, runId } = owner(context);
   const signal = context?.abortSignal;
