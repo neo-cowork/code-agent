@@ -222,6 +222,8 @@ export interface ProgramOutcomeEvidence {
   readonly sourceRefs: readonly string[];
   /** Number of sourceRefs omitted to fit the remaining output byte budget. */
   readonly omittedSourceRefs?: number;
+  /** Host-recorded tool names whose reads produced this outcome (never script-supplied). */
+  readonly sourceTools?: readonly string[];
   readonly unresolved: readonly string[];
   readonly unresolvedDetails?: readonly ProgramOutcomeUnresolvedItem[];
   readonly calls: number;

@@ -487,4 +487,34 @@ describe('resolveToolResultBudget', () => {
     expect(post!.previewMeta?.archiveFailureCode).toBe('ARCHIVE_WRITE_FAILED');
     expect(post!.previewMeta?.summaryStats).toMatchObject({ tailTotal: 1099 });
   });
+
+  it('fails closed without issuing a readable archive when host sourceTools are missing on ProgramOutcome', () => {
+    const missingToolsOutcome = {
+      kind: 'program_outcome' as const,
+      version: 1 as const,
+      status: 'complete' as const,
+      value: { blob: 'W'.repeat(10_000), tailTotal: 88 },
+      evidence: { sourceRefs: ['ref-1'], unresolved: [], calls: 1 },
+      redacted: false,
+      delivery: 'full' as const,
+      untrusted: false,
+    };
+    const msg = {
+      id: 'prog-no-source-tools',
+      role: 'tool',
+      toolCallId: 'call-no-tools',
+      toolName: 'run_code',
+      content: JSON.stringify(missingToolsOutcome),
+    };
+    applyToolResultBudget([msg], new CompressionState(), {
+      maxTokensPerResult: 300,
+      spillSessionId: 'sess-valid',
+      spillScope: { principalId: 'owner:primary', workspace: process.cwd() },
+    });
+    const post = parseProgramOutcome(msg.content);
+    expect(post).not.toBeNull();
+    expect(post!.artifactId).toBeUndefined();
+    expect(post!.previewMeta?.archiveAvailable).toBe(false);
+    expect(post!.previewMeta?.archiveFailureCode).toBe('ARCHIVE_SCOPE_UNAVAILABLE');
+  });
 });

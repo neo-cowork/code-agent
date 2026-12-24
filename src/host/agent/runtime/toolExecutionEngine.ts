@@ -817,7 +817,7 @@ export class ToolExecutionEngine {
       const isDeclaredProgramCall = toolCall.name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT;
       if (wasEnvBlockedSiblingWithdrawn(this.ctx.runId, toolCall.id) || (this.isRunCancelled() && !peekEnvBlockedNote(this.ctx.runId))) {
         const suppressedResult = this.buildSuppressedCancelledResult(toolCall, startTime);
-        if (isDeclaredProgramCall) attachCancelledProgramOutcome(suppressedResult, result);
+        if (isDeclaredProgramCall) attachCancelledProgramOutcome(suppressedResult, result, this.ctx.sessionId);
         langfuse.endSpan(toolSpanId, {
           success: false,
           error: suppressedResult.error,

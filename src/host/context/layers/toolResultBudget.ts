@@ -312,24 +312,31 @@ export function applyToolResultBudget(
       if (programOutcome.artifactId) {
         archiveInfo = { artifactId: programOutcome.artifactId, archiveAvailable: true };
       } else if (programOutcome.delivery === 'full' && programOutcome.value !== undefined) {
-        // Only spill when `delivery === 'full'` holds the complete original value.
-        // Never archive an already-truncated `preview` and claim the original is retrievable.
-        const spill = spillStrictToolResultArchive({
-          content: JSON.stringify(programOutcome.value),
-          toolName: msg.toolName || SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
-          sessionId: cfg.spillSessionId,
-          principalId: cfg.spillScope?.principalId,
-          workspace: cfg.spillScope?.workspace,
-          permissionScope: cfg.spillScope?.permissionScope ?? resolveArchivePermissionScope(),
-          toolCallId: msg.toolCallId || msg.id,
-          sourceMessageId: msg.id,
-          reason: 'program-outcome-budget',
-        });
-        if (spill.ok) {
-          archiveRef = spill.archiveRef;
-          archiveInfo = { artifactId: spill.archiveRef.artifactId, archiveAvailable: true };
+        // Only spill when `delivery === 'full'` holds the complete original value AND
+        // host-recorded `evidence.sourceTools` is available (fail-closed if missing).
+        const hostSourceTools = programOutcome.evidence.sourceTools;
+        if (!hostSourceTools || hostSourceTools.length === 0) {
+          archiveInfo = { archiveAvailable: false, archiveFailureCode: 'ARCHIVE_SCOPE_UNAVAILABLE' };
         } else {
-          archiveInfo = { archiveAvailable: false, archiveFailureCode: spill.code };
+          const spill = spillStrictToolResultArchive({
+            content: JSON.stringify(programOutcome.value),
+            toolName: msg.toolName || SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
+            sessionId: cfg.spillSessionId,
+            principalId: cfg.spillScope?.principalId,
+            workspace: cfg.spillScope?.workspace,
+            permissionScope: cfg.spillScope?.permissionScope ?? resolveArchivePermissionScope(),
+            sourceTools: hostSourceTools,
+            untrusted: true,
+            toolCallId: msg.toolCallId || msg.id,
+            sourceMessageId: msg.id,
+            reason: 'program-outcome-budget',
+          });
+          if (spill.ok) {
+            archiveRef = spill.archiveRef;
+            archiveInfo = { artifactId: spill.archiveRef.artifactId, archiveAvailable: true };
+          } else {
+            archiveInfo = { archiveAvailable: false, archiveFailureCode: spill.code };
+          }
         }
       } else {
         archiveInfo = {

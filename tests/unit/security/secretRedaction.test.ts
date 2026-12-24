@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { redactSecrets, redactToolResultSecrets, sanitizeBusinessValue, sanitizeLogOutput, sanitizeLogValue } from '../../../src/host/security/secretRedaction';
 import { sanitizeToolResultForHistory } from '../../../src/host/agent/messageHandling/converter';
 import type { ToolResult } from '../../../src/shared/contract';
@@ -203,20 +205,21 @@ describe('tool result 脱敏（transcript / 导出 / 事件流）', () => {
 
     it('redacts synthetic secrets, non-numeric tokenCount strings, and flags critical masking with scope', () => {
       const fakeKey = `sk-proj-${'z'.repeat(28)}`;
+      const sampleWorkspace = path.join(os.tmpdir(), 'example-workspace');
       const res = sanitizeBusinessValue(
         {
           tokenCount: fakeKey,
           note: `found ${fakeKey}`,
           total: `Bearer ${'t'.repeat(24)}`,
           secretValue: 1099,
-          pathText: '/Users/alice/workspace/file.log',
+          pathText: path.join(sampleWorkspace, 'file.log'),
         },
-        { hostPaths: ['/Users/alice/workspace'] },
+        { hostPaths: [sampleWorkspace] },
       );
       expect(res.redacted).toBe(true);
       expect(res.criticalRedacted).toBe(true);
       expect(JSON.stringify(res.value)).not.toContain(fakeKey);
-      expect(JSON.stringify(res.value)).not.toContain('/Users/alice/workspace');
+      expect(JSON.stringify(res.value)).not.toContain(sampleWorkspace);
       expect(res.redactedScopes).toEqual(expect.arrayContaining([
         expect.objectContaining({ path: '$.tokenCount', reason: 'sensitive_key' }),
         expect.objectContaining({ path: '$.note', reason: 'secret_pattern', critical: false }),
@@ -224,6 +227,12 @@ describe('tool result 脱敏（transcript / 导出 / 事件流）', () => {
         expect.objectContaining({ path: '$.secretValue', reason: 'sensitive_key', critical: true }),
         expect.objectContaining({ path: '$.pathText', reason: 'host_path', critical: false }),
       ]));
+    });
+
+    it('handles circular references safely in sanitizeLogValue', () => {
+      const cyclic: Record<string, unknown> = { ok: true };
+      cyclic.self = cyclic;
+      expect(sanitizeLogValue(cyclic)).toEqual({ ok: true, self: '[Circular]' });
     });
   });
 });

@@ -260,4 +260,30 @@ describe('toolResultArchiveModule', () => {
     }
     expect(rebuilt).toBe(payload);
   });
+
+  it('sanitizes control tokens and marks memoryTainted on strict archive reads', async () => {
+    const written = spillStrictToolResultArchive({
+      content: 'prefix <|endoftext|> suffix',
+      toolName: 'run_code',
+      sessionId: 'test-session',
+      principalId: 'owner:primary',
+      workspace: process.cwd(),
+      untrusted: true,
+      toolCallId: 'call-tainted-chunk',
+    });
+    expect(written.ok).toBe(true);
+    if (!written.ok) return;
+
+    const handler = await toolResultArchiveModule.createHandler();
+    const res = await handler.execute(
+      { artifact_id: written.archiveRef.artifactId, chunk_offset: 0, chunk_size: 100 },
+      makeCtx(),
+      allowAll,
+    );
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.output).not.toContain('<|endoftext|>');
+      expect(res.meta?.memoryTainted).toBe(true);
+    }
+  });
 });

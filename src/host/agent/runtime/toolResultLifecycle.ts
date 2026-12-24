@@ -1,6 +1,11 @@
 import { MAILBOX_SEND_UNCONFIRMED_CODE, SCRIPT_RUNTIME } from '../../../shared/constants';
 import { buildProgramOutcome, type ProgramEvidenceSnapshot } from '../scriptRuntime/programOutcome';
-import { isProgramOutcome, recordCancelledProgramOutcome } from '../scriptRuntime/programOutcomePure';
+import {
+  compressProgramOutcomeToBudget,
+  isProgramOutcome,
+  recordCancelledProgramOutcome,
+  utf8Bytes,
+} from '../scriptRuntime/programOutcomePure';
 import { peekEnvBlockedNote } from './envBlockedNotes';
 import type { HookManager } from '../../hooks/hookManager';
 import { trimIdentifierArgs } from '../../tools/trimIdentifierArgs';
@@ -669,12 +674,27 @@ export function reconcileProgramOutcomeAfterLifecycle(
   }
 
   if (mergedUntrusted !== base.untrusted || contentRewritten) {
-    const updated = {
+    let updated = {
       ...base,
       ...(updatedValue !== undefined ? { value: updatedValue } : {}),
       ...(updatedPreviewMeta ? { previewMeta: updatedPreviewMeta } : {}),
       untrusted: mergedUntrusted,
     };
+    if (contentRewritten && updated.previewMeta) {
+      const currentBytes = utf8Bytes(updated);
+      if (currentBytes > updated.previewMeta.budgetBytes) {
+        updated = compressProgramOutcomeToBudget(updated, updated.previewMeta.budgetBytes);
+      } else if (currentBytes !== updated.previewMeta.deliveredBytes) {
+        const synced = {
+          ...updated,
+          previewMeta: { ...updated.previewMeta, deliveredBytes: currentBytes },
+        };
+        const finalBytes = utf8Bytes(synced);
+        updated = finalBytes === currentBytes
+          ? synced
+          : { ...updated, previewMeta: { ...updated.previewMeta, deliveredBytes: finalBytes } };
+      }
+    }
     return {
       ...result,
       metadata: {
@@ -692,6 +712,7 @@ export function reconcileProgramOutcomeAfterLifecycle(
 export function attachCancelledProgramOutcome(
   cancelledResult: ToolResult,
   rawExecutionResult?: Pick<ToolExecutionResult, 'metadata'>,
+  sessionId?: string,
 ): ToolResult {
   const existing = rawExecutionResult?.metadata?.programOutcome;
   const evidence = rawExecutionResult?.metadata?.programEvidence as ProgramEvidenceSnapshot | undefined;
@@ -718,6 +739,6 @@ export function attachCancelledProgramOutcome(
     programOutcome,
     ...(programOutcome.untrusted ? { memoryTainted: true } : {}),
   };
-  recordCancelledProgramOutcome(cancelledResult.toolCallId, programOutcome);
+  recordCancelledProgramOutcome(cancelledResult.toolCallId, programOutcome, sessionId);
   return cancelledResult;
 }

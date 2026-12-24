@@ -12,6 +12,7 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
+import { getInputSanitizer } from '../../../security/inputSanitizer';
 import {
   resolveAndReadToolResultArchive,
   resolveArchivePermissionScope,
@@ -132,7 +133,7 @@ class ToolResultArchiveHandler implements ToolHandler<Record<string, unknown>, s
     const archive = resolveAndReadToolResultArchive(trimmedId, {
       sessionId: ctx.sessionId,
       principalId: resolveArchivePrincipal({ agentId: ctx.agentId, channelGuest: ctx.channelGuest }),
-      workspace: ctx.workspace ?? ctx.workingDir,
+      workspace: ctx.workspaceScope?.primaryRoot ?? ctx.workspace ?? ctx.workingDir,
       permissionScope: resolveArchivePermissionScope({ toolScope: ctx.toolScope, channelGuest: ctx.channelGuest }),
       deniedToolNames: ctx.deniedToolNames,
       allowedToolNames: ctx.allowedToolNames,
@@ -146,7 +147,21 @@ class ToolResultArchiveHandler implements ToolHandler<Record<string, unknown>, s
       };
     }
 
-    const { archiveRef, content } = archive;
+    const { archiveRef } = archive;
+    const isTaintedArchive = archiveRef.strict === true || archiveRef.untrusted === true;
+    let content = archive.content;
+    if (isTaintedArchive) {
+      const sanitized = getInputSanitizer().sanitize(content, schema.name, { scope: 'lenient' });
+      if (sanitized.blocked) {
+        return {
+          ok: false,
+          error: `Tool result archive content blocked by security sanitizer: ${trimmedId}`,
+          code: 'ARCHIVE_CONTENT_BLOCKED',
+          meta: { memoryTainted: true },
+        };
+      }
+      content = sanitized.sanitized;
+    }
     const isChunkMode = args.chunk_offset !== undefined || args.chunk_size !== undefined;
 
     if (isChunkMode) {
@@ -174,6 +189,7 @@ class ToolResultArchiveHandler implements ToolHandler<Record<string, unknown>, s
         ok: true,
         output,
         meta: {
+          ...(isTaintedArchive ? { memoryTainted: true } : {}),
           archiveRef: redactHostPathFromRef(archiveRef),
           chunk: {
             offset: chunk.start,
@@ -231,6 +247,7 @@ class ToolResultArchiveHandler implements ToolHandler<Record<string, unknown>, s
       ok: true,
       output,
       meta: {
+        ...(isTaintedArchive ? { memoryTainted: true } : {}),
         archiveRef: redactHostPathFromRef(archiveRef),
         artifact: createVirtualArtifact({
           sourceTool: schema.name,

@@ -951,7 +951,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
           interventions: transcriptInterventions,
           // GAP-009: 超预算工具结果落盘到 session 临时目录
           spillSessionId: ctx.runtime.sessionId,
-          spillScope: { principalId: resolveArchivePrincipal(ctx.runtime), workspace: ctx.runtime.workingDirectory, permissionScope: resolveArchivePermissionScope(ctx.runtime) },
+          spillScope: { principalId: resolveArchivePrincipal(ctx.runtime), workspace: ctx.runtime.workspaceScope?.primaryRoot ?? ctx.runtime.workingDirectory, permissionScope: resolveArchivePermissionScope(ctx.runtime) },
           autocompactTriggerTokens,
         },
       );

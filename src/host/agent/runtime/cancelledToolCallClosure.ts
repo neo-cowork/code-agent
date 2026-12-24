@@ -42,6 +42,8 @@ interface ToolCallClosureInput<TPersistResult extends void | Promise<void>> {
   assistantMessage: Message;
   toolCalls: readonly ToolCall[];
   persistMessage: (message: Message) => TPersistResult;
+  /** Session owning these tool calls, used to isolate cancelled ProgramOutcome lookups. */
+  sessionId?: string;
   /** 每个未闭合调用的结果文本；缺省为取消占位句。 */
   placeholderFor?: (toolCall: ToolCall) => string;
   messageIdSuffix?: string;
@@ -64,7 +66,7 @@ export function persistCancelledToolCallClosures<TPersistResult extends void | P
   const closureResults: ToolResult[] = missingToolCalls.map((toolCall) => {
     const isProgram = toolCall.name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT;
     if (isProgram) {
-      const recorded = consumeCancelledProgramOutcome(toolCall.id);
+      const recorded = consumeCancelledProgramOutcome(toolCall.id, input.sessionId);
       const isInterrupted = input.messageIdSuffix === 'interrupted-tool-results';
       const programOutcome = recorded ?? buildSimpleCancelledProgramOutcome(isInterrupted);
       return {

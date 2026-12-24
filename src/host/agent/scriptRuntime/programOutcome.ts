@@ -104,8 +104,14 @@ export function buildProgramOutcome(input: BuildProgramOutcomeInput): ProgramOut
     if (code) unresolvedCodes.add(code);
   }
 
+  const sourceTools = [...new Set([
+    SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
+    ...(input.trust?.usedTools ?? []),
+  ].map((t) => t.trim()).filter(Boolean))];
+
   const evidence: ProgramOutcomeEvidence = {
     sourceRefs: [...(input.evidence?.sourceRefs ?? [])],
+    sourceTools,
     unresolved: [...unresolvedCodes],
     ...(input.evidence?.unresolved?.length ? { unresolvedDetails: [...input.evidence.unresolved] } : {}),
     calls: input.evidence?.calls ?? 0,
@@ -179,7 +185,6 @@ export function buildProgramOutcome(input: BuildProgramOutcomeInput): ProgramOut
   // Value exceeds inline budget: attempt strict scoped archive of full sanitized value.
   // Never falls back to shared; failure must never promise retrievability.
   const fullValueJson = JSON.stringify(sanitized.value);
-  const sourceTools = [SCRIPT_RUNTIME.PROGRAMMATIC_PARENT, ...(input.trust?.usedTools ?? [])];
   const spill = spillStrictToolResultArchive({
     content: fullValueJson,
     toolName: SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
@@ -188,6 +193,7 @@ export function buildProgramOutcome(input: BuildProgramOutcomeInput): ProgramOut
     workspace: input.scope?.workspace,
     permissionScope: input.scope?.permissionScope,
     sourceTools,
+    untrusted: true,
     toolCallId: input.toolCallId,
     sourceMessageId: input.sourceMessageId,
     reason: 'program-outcome-oversize',

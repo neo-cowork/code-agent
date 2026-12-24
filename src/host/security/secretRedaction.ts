@@ -53,7 +53,7 @@ export function redactToolResultSecrets(result: ToolResult): ToolResult {
 
 type Redactor = (value: string) => string;
 
-function sanitizeWith(redact: Redactor, value: unknown, key?: string): unknown {
+function sanitizeWith(redact: Redactor, value: unknown, key?: string, seen = new WeakSet<object>()): unknown {
   if (value === null || value === undefined) {
     return value;
   }
@@ -78,17 +78,25 @@ function sanitizeWith(redact: Redactor, value: unknown, key?: string): unknown {
     };
   }
 
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeWith(redact, item));
+  if (seen.has(value)) {
+    return '[Circular]';
   }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeWith(redact, item, undefined, seen));
+    }
 
-  const output: Record<string, unknown> = {};
-  for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>)) {
-    output[childKey] = isSensitiveLogKey(childKey)
-      ? '***REDACTED***'
-      : sanitizeWith(redact, childValue, childKey);
+    const output: Record<string, unknown> = {};
+    for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>)) {
+      output[childKey] = isSensitiveLogKey(childKey)
+        ? '***REDACTED***'
+        : sanitizeWith(redact, childValue, childKey, seen);
+    }
+    return output;
+  } finally {
+    seen.delete(value);
   }
-  return output;
 }
 
 interface RedactedScopeEntry {
@@ -168,9 +176,10 @@ function isVerifiedNumericMetricKey(key: string): boolean {
   return VERIFIED_NUMERIC_METRIC_KEY_RE.test(key);
 }
 
-function isCriticalBusinessKey(key: string | undefined, originalValue: unknown): boolean {
-  if (!key) return true; // Root scalar/value itself was redacted.
+function isCriticalBusinessKey(key: string | undefined, originalValue: unknown, isRoot = false): boolean {
+  if (isRoot) return true; // Root scalar/value itself was redacted.
   if (typeof originalValue === 'number') return true;
+  if (!key) return false;
   return splitKeyWords(key).some((word) => CRITICAL_BUSINESS_WORDS.has(word));
 }
 
@@ -237,8 +246,9 @@ export function sanitizeBusinessValue(
     };
   };
 
-  const walk = (node: unknown, currentPath: string, key?: string): unknown => {
+  const walk = (node: unknown, currentPath: string, key: string | undefined, inCritical: boolean, isRoot: boolean): unknown => {
     if (node === null || node === undefined) return node;
+    const nodeCritical = inCritical || isCriticalBusinessKey(key, node, isRoot);
 
     if (key && isSensitiveLogKey(key)) {
       // Only finite numbers and booleans qualify as verified numeric/flag metrics;
@@ -247,19 +257,19 @@ export function sanitizeBusinessValue(
       const isAllowedMetric = isVerifiedNumericMetricKey(key)
         && ((typeof node === 'number' && Number.isFinite(node)) || typeof node === 'boolean');
       if (isAllowedMetric) return node;
-      record(currentPath, 'sensitive_key', isCriticalBusinessKey(key, node));
+      record(currentPath, 'sensitive_key', nodeCritical);
       return '***REDACTED***';
     }
 
     if (typeof node === 'string') {
       let current = redactSecrets(node);
       if (current !== node) {
-        record(currentPath, 'secret_pattern', isCriticalBusinessKey(key, node));
+        record(currentPath, 'secret_pattern', nodeCritical);
       }
       const scrubbed = scrubHostPaths(current, hostPaths);
       if (scrubbed.changed) {
         current = scrubbed.text;
-        record(currentPath, 'host_path', isCriticalBusinessKey(key, node));
+        record(currentPath, 'host_path', nodeCritical);
       }
       return current;
     }
@@ -278,7 +288,7 @@ export function sanitizeBusinessValue(
 
     try {
       if (Array.isArray(node)) {
-        return node.map((item, idx) => walk(item, formatChildPath(currentPath, idx), undefined));
+        return node.map((item, idx) => walk(item, formatChildPath(currentPath, idx), undefined, nodeCritical, false));
       }
       const out: Record<string, unknown> = {};
       const usedKeys = new Set<string>();
@@ -292,13 +302,14 @@ export function sanitizeBusinessValue(
         }
         usedKeys.add(finalKey);
         const childPath = formatChildPath(currentPath, finalKey);
+        const childCritical = inCritical || isCriticalBusinessKey(finalKey, childValue, false);
         if (keyCheck.secretChanged) {
-          record(childPath, 'secret_pattern', false);
+          record(childPath, 'secret_pattern', inCritical);
         }
         if (keyCheck.hostPathChanged) {
-          record(childPath, 'host_path', false);
+          record(childPath, 'host_path', inCritical);
         }
-        out[finalKey] = walk(childValue, childPath, finalKey);
+        out[finalKey] = walk(childValue, childPath, finalKey, childCritical, false);
       }
       return out;
     } finally {
@@ -306,7 +317,7 @@ export function sanitizeBusinessValue(
     }
   };
 
-  const sanitized = walk(value, '$');
+  const sanitized = walk(value, '$', undefined, false, true);
   return {
     value: sanitized,
     redacted: redactedScopes.length > 0,

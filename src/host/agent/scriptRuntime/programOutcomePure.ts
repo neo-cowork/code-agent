@@ -13,9 +13,14 @@ const MAX_CANCELLED_OUTCOME_ENTRIES = 64;
 
 const cancelledProgramOutcomes = new Map<string, ProgramOutcome>();
 
-export function recordCancelledProgramOutcome(toolCallId: string, outcome: ProgramOutcome): void {
-  if (cancelledProgramOutcomes.has(toolCallId)) cancelledProgramOutcomes.delete(toolCallId);
-  cancelledProgramOutcomes.set(toolCallId, outcome);
+function cancelledOutcomeKey(toolCallId: string, sessionId?: string): string {
+  return `${sessionId ?? ''}::${toolCallId}`;
+}
+
+export function recordCancelledProgramOutcome(toolCallId: string, outcome: ProgramOutcome, sessionId?: string): void {
+  const key = cancelledOutcomeKey(toolCallId, sessionId);
+  if (cancelledProgramOutcomes.has(key)) cancelledProgramOutcomes.delete(key);
+  cancelledProgramOutcomes.set(key, outcome);
   while (cancelledProgramOutcomes.size > MAX_CANCELLED_OUTCOME_ENTRIES) {
     const oldest = cancelledProgramOutcomes.keys().next().value;
     if (oldest === undefined) break;
@@ -23,9 +28,10 @@ export function recordCancelledProgramOutcome(toolCallId: string, outcome: Progr
   }
 }
 
-export function consumeCancelledProgramOutcome(toolCallId: string): ProgramOutcome | undefined {
-  const outcome = cancelledProgramOutcomes.get(toolCallId);
-  if (outcome) cancelledProgramOutcomes.delete(toolCallId);
+export function consumeCancelledProgramOutcome(toolCallId: string, sessionId?: string): ProgramOutcome | undefined {
+  const key = cancelledOutcomeKey(toolCallId, sessionId);
+  const outcome = cancelledProgramOutcomes.get(key);
+  if (outcome) cancelledProgramOutcomes.delete(key);
   return outcome;
 }
 
@@ -224,6 +230,9 @@ export function compressProgramOutcomeToBudget(
       ? {
           sourceRefs: keptRefs,
           ...(omittedCount > 0 ? { omittedSourceRefs: omittedCount } : {}),
+          ...(opts.includePreviewMeta !== false && outcome.evidence.sourceTools?.length
+            ? { sourceTools: outcome.evidence.sourceTools }
+            : {}),
           unresolved: outcome.evidence.unresolved,
           calls: outcome.evidence.calls,
           ...(outcome.evidence.coverageState ? { coverageState: outcome.evidence.coverageState } : {}),

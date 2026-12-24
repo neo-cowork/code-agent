@@ -57,6 +57,8 @@ export interface ToolResultArchiveRef {
   permissionScope?: string;
   /** Tools whose reads produced this archive (revoking any of them revokes archive access). */
   sourceTools?: readonly string[];
+  /** True when the archived payload originated from untrusted/tainted sources. */
+  untrusted?: boolean;
   /** Expiration timestamp in ms since epoch. */
   expiresAt?: number;
 }
@@ -74,6 +76,7 @@ interface StrictSpillOptions {
   workspace?: string;
   permissionScope?: string;
   sourceTools?: readonly string[];
+  untrusted?: boolean;
   toolCallId?: string;
   sourceMessageId?: string;
   reason?: string;
@@ -221,7 +224,9 @@ function buildArtifactId(options: {
  * Requires valid sessionId, principalId, and workspace — never falls back to `shared`.
  */
 export function spillStrictToolResultArchive(options: StrictSpillOptions): StrictSpillResult {
-  const { content, toolName, sessionId, principalId, workspace, permissionScope, sourceTools, toolCallId, sourceMessageId } = options;
+  const {
+    content, toolName, sessionId, principalId, workspace, permissionScope, sourceTools, untrusted, toolCallId, sourceMessageId,
+  } = options;
   if (!content) return { ok: false, code: 'ARCHIVE_EMPTY_CONTENT' };
   const bytes = Buffer.byteLength(content, 'utf-8');
   if (bytes > TOOL_RESULT_SPILL.MAX_SPILL_BYTES) return { ok: false, code: 'ARCHIVE_TOO_LARGE' };
@@ -266,6 +271,7 @@ export function spillStrictToolResultArchive(options: StrictSpillOptions): Stric
       workspaceDigest: computeWorkspaceDigest(workspace),
       permissionScope: permissionScope?.trim() || resolveArchivePermissionScope(),
       ...(sourceTools?.length ? { sourceTools: [...new Set(sourceTools.map((t) => t.trim()).filter(Boolean))] } : {}),
+      ...(untrusted ? { untrusted: true } : {}),
       expiresAt: now + ttlMs,
     };
     fs.writeFileSync(filePath, content, 'utf-8');

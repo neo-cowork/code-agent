@@ -53,15 +53,25 @@ vi.mock('../../../../../src/host/services', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../../src/host/services')>()),
   getLangfuseService: () => ({ startNestedSpan: vi.fn(), endSpan: vi.fn() }),
 }));
-vi.mock('../../../../../src/host/services/citation/citationService', () => ({
-  getCitationService: () => ({
-    extractAndStore: vi.fn().mockReturnValue([]),
-    getCitations: vi.fn().mockReturnValue([]),
-    getCitationsForToolCall: vi.fn().mockReturnValue([]),
-    clearSession: vi.fn(),
-  }),
-  resetCitationService: vi.fn(),
-}));
+vi.mock('../../../../../src/host/services/citation/citationService', () => {
+  class CitationService {
+    extractAndStore = vi.fn().mockReturnValue([]);
+    getCitations = vi.fn().mockReturnValue([]);
+    getCitationsForToolCall = vi.fn().mockReturnValue([]);
+    clearSession = vi.fn();
+  }
+  let instance: CitationService | null = null;
+  return {
+    CitationService,
+    getCitationService: () => {
+      if (!instance) instance = new CitationService();
+      return instance;
+    },
+    resetCitationService: () => {
+      instance = null;
+    },
+  };
+});
 vi.mock('../../../../../src/host/services/git/fileWatcherService', () => ({
   getFileWatcherService: () => ({ getRecentExternalChanges: vi.fn().mockReturnValue([]), markAsAgentModified: vi.fn() }),
 }));
@@ -298,6 +308,7 @@ async function createHarness(options: {
         messages,
         assistantMessage: assistantMsg,
         toolCalls: calls,
+        sessionId: ctx.sessionId,
         persistMessage: (msg) => { messages.push(msg); },
       });
     }
@@ -764,6 +775,61 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expect(mismatchedScope.ok).toBe(false);
     if (!mismatchedScope.ok) expect(mismatchedScope.code).toBe('ARCHIVE_PERMISSION_REVOKED');
 
+    // Important #1: reading back a strict archive preserves memoryTainted=true and strips control tokens.
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) expect(okRes.meta?.memoryTainted).toBe(true);
+
+    // G1 (r2): A ~30 KB full-delivery run_code result archived at L1 toolResultBudget (2000 tokens)
+    // must bind host-recorded sourceTools (Glob/Read/run_code): revoking any of them returns ARCHIVE_PERMISSION_REVOKED.
+    const l1App = await createHarness();
+    const full30k = await l1App.execute([programCall('p-l1-30k', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { blob: 'Q'.repeat(28 * 1024), tailTotal: 3030 };
+    `)]);
+    expect(full30k.modelOutcome.delivery).toBe('full');
+    expect(full30k.modelOutcome.evidence.sourceTools).toEqual(expect.arrayContaining([NAME, 'Glob', 'Read']));
+    const l1Msg = {
+      id: 'm-l1-30k',
+      role: 'tool',
+      toolCallId: 'p-l1-30k',
+      toolName: NAME,
+      content: full30k.modelToolContent,
+    };
+    applyToolResultBudget([l1Msg], new CompressionState(), {
+      maxTokensPerResult: 2_000,
+      spillSessionId: l1App.session,
+      spillScope: {
+        principalId: resolveArchivePrincipal({ agentId: l1App.ctx.agentId, channelGuest: l1App.ctx.channelGuest }),
+        workspace: l1App.dir,
+      },
+    });
+    const l1Compressed = parseProgramOutcome(l1Msg.content)!;
+    expect(l1Compressed.delivery).toBe('preview');
+    expect(l1Compressed.artifactId).toBeTruthy();
+    const l1ArchiveCtx: ToolContext = {
+      ...baseCtx,
+      sessionId: l1App.session,
+      workingDir: l1App.dir,
+      workspace: l1App.dir,
+    };
+    const l1Allowed = await archiveHandler.execute(
+      { artifact_id: l1Compressed.artifactId, chunk_offset: 0, chunk_size: 512 },
+      l1ArchiveCtx,
+      allowAll,
+    );
+    expect(l1Allowed.ok).toBe(true);
+    if (l1Allowed.ok) expect(l1Allowed.meta?.memoryTainted).toBe(true);
+    for (const denied of ['Read', 'Glob', NAME]) {
+      const l1Denied = await archiveHandler.execute(
+        { artifact_id: l1Compressed.artifactId, chunk_offset: 0, chunk_size: 512 },
+        { ...l1ArchiveCtx, deniedToolNames: [denied] },
+        allowAll,
+      );
+      expect(l1Denied.ok).toBe(false);
+      if (!l1Denied.ok) expect(l1Denied.code).toBe('ARCHIVE_PERMISSION_REVOKED');
+    }
+
     // Deletion & retention sweep auditable
     const cleanup = await removeSessionToolResultSpills(app.session);
     expect(cleanup.deletedFiles).toBeGreaterThanOrEqual(2);
@@ -870,6 +936,48 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expect(stringTokenCount.modelOutcome.redacted).toBe(true);
     expect(stringTokenCount.modelOutcome.status).toBe('partial');
     expect(stringTokenCount.modelOutcome.evidence.unresolved).toContain('CRITICAL_VALUE_REDACTED');
+
+    // G2 (r2): Nested masked values inside critical objects/arrays inherit critical=true and downgrade to partial,
+    // while nested non-critical notes can remain complete with their scope reported.
+    const nestedAnswerSecret = await app.execute([programCall('p-nested-answer', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { answer: { text: ${JSON.stringify(SYNTHETIC_KEY)} } };
+    `)]);
+    expect(nestedAnswerSecret.modelOutcome.redacted).toBe(true);
+    expect(nestedAnswerSecret.modelOutcome.status).toBe('partial');
+    expect(nestedAnswerSecret.modelOutcome.evidence.unresolved).toContain('CRITICAL_VALUE_REDACTED');
+    expect(nestedAnswerSecret.modelToolContent).not.toContain(SYNTHETIC_KEY);
+
+    const nestedTotalSecret = await app.execute([programCall('p-nested-total', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { total: { usd: ${JSON.stringify(SYNTHETIC_KEY)} } };
+    `)]);
+    expect(nestedTotalSecret.modelOutcome.redacted).toBe(true);
+    expect(nestedTotalSecret.modelOutcome.status).toBe('partial');
+    expect(nestedTotalSecret.modelOutcome.evidence.unresolved).toContain('CRITICAL_VALUE_REDACTED');
+
+    const nestedAnswerPath = await app.execute([programCall('p-nested-answer-path', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { answer: { nested: [${JSON.stringify(app.dir + '/metrics.log')}] } };
+    `)]);
+    expect(nestedAnswerPath.modelOutcome.redacted).toBe(true);
+    expect(nestedAnswerPath.modelOutcome.status).toBe('partial');
+    expect(nestedAnswerPath.modelOutcome.evidence.unresolved).toContain('CRITICAL_VALUE_REDACTED');
+    expect(nestedAnswerPath.modelToolContent).not.toContain(app.dir);
+
+    const nestedNonCriticalNote = await app.execute([programCall('p-nested-note', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { note: { text: 'saw ' + ${JSON.stringify(SYNTHETIC_KEY)} } };
+    `)]);
+    expect(nestedNonCriticalNote.modelOutcome.redacted).toBe(true);
+    expect(nestedNonCriticalNote.modelOutcome.status).toBe('complete');
+    expect(nestedNonCriticalNote.modelOutcome.redactedScopes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: '$.note.text', reason: 'secret_pattern', critical: false }),
+    ]));
 
     // 3b) G3: Secret and workspace host path used as object keys (including colliding scrubbed keys)
     //     never appear in model payload, redactedScopes[].path, summaryStats, or events.

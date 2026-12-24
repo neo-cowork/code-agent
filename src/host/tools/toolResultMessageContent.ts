@@ -55,13 +55,13 @@ export function modelVisibleToolOutput(result: Pick<ToolResult, 'output' | 'erro
 /** Keep the existing model-visible JSON in Message.content. The full results are stored in Message.toolResults. */
 export function serializeToolResultsForModel(results: ToolResult[]): string {
   return JSON.stringify(results.map(({ userMessage: _userMessage, ...modelResult }) => {
-    const { modelGuidance, modelGuidanceReplacesOutput: _replaces, ...metadata } = modelResult.metadata ?? {};
+    const { modelGuidance, modelGuidanceReplacesOutput: _replaces, programOutcome, ...metadata } = modelResult.metadata ?? {};
     const reason = metadata.hostReason;
     if (isHostReasonPayload(reason) && reason.code === HostReasonCode.PermissionDeniedUserRule) {
       const text = deniedByUserRuleModelText(reason);
       return { ...modelResult, error: text, ...(modelResult.output ? { output: text } : {}), metadata: { ...metadata, hostReason: { ...reason, modelText: text } } };
     }
-    if (isProgramOutcome(metadata.programOutcome)) {
+    if (isProgramOutcome(programOutcome)) {
       return { ...modelResult, output: modelVisibleToolOutput(modelResult), metadata };
     }
     if (typeof modelGuidance !== 'string') return modelResult;

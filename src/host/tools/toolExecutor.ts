@@ -3258,7 +3258,7 @@ export class ToolExecutor {
           scope: {
             sessionId: effectiveSessionId,
             principalId: resolveArchivePrincipal({ agentId: context.agentId, channelGuest: context.channelGuest }),
-            workspace: this.writeWorkspaceRoot ?? this.runtimeWorkspace,
+            workspace: this.runContext?.workspaceScope?.primaryRoot ?? this.writeWorkspaceRoot ?? this.runtimeWorkspace,
             permissionScope: resolveArchivePermissionScope({ toolScope: context.toolScope, channelGuest: context.channelGuest }),
           },
           budgetBytes,
