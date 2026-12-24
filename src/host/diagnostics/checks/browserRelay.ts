@@ -47,7 +47,7 @@ export function checkBrowserRelay(
       ...base,
       status: installed ? 'pass' : 'warn',
       message: copy.connected,
-      details: copy.tabCounts(connected, attached),
+      details: copy.connectionCounts(connected, attached),
       rawDetails: `${protocol} · ${tabSummary}\nPairing is local-only; every tab requires an explicit owner/domain/action/time-scoped lease.`,
       ...(!installed ? {
         suggestion: copy.reinstall,

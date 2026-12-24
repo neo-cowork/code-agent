@@ -57,7 +57,10 @@ export function checkProviderHealth(): DoctorItem[] {
       name: provider,
       status,
       message: copy[health.status] ?? copy.unknown,
-      details: copy.details(health.latencyP50, health.latencyP95, errorRatePct, health.consecutiveErrors),
+      details: [
+        health.lastSuccessAt > 0 ? copy.replyTimes(health.latencyP50, health.latencyP95) : copy.noSuccessfulReplies,
+        copy.failureCounts(errorRatePct, health.consecutiveErrors),
+      ].join('\n'),
       rawDetails: `${health.status} · p50 ${health.latencyP50}ms · err ${errorRatePct}%\nconsecutiveErrors=${health.consecutiveErrors}, p95=${health.latencyP95}ms, ${backendProcess}`,
       includeDetailsInText: true,
       suggestion,

@@ -76,7 +76,9 @@ interface DoctorCopy {
     degradedSuggestion: string;
     recoveringSuggestion: string;
     unavailableSuggestion: string;
-    details: (usualMs: number, slowerMs: number, failedPct: string, inARow: number) => string;
+    replyTimes: (usualMs: number, slowerMs: number) => string;
+    noSuccessfulReplies: string;
+    failureCounts: (failedPct: string, inARow: number) => string;
   };
   sandbox: {
     on: string;
@@ -142,7 +144,7 @@ interface DoctorCopy {
     restore: string;
     start: string;
     switchBrowser: string;
-    tabCounts: (connected: number, authorized: number) => string;
+    connectionCounts: (connected: number, authorized: number) => string;
     extensionFound: string;
     extensionMissing: string;
   };
@@ -239,14 +241,15 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       degradedSuggestion: '如果回复还是经常失败，可以换一个模型服务。',
       recoveringSuggestion: '等几次回复成功后，再检查一次。',
       unavailableSuggestion: '可以先换一个模型服务。',
-      details: (usual, slower, failed, streak) =>
-        `回复通常用时 ${usual} 毫秒，95% 的回复在 ${slower} 毫秒内返回。有 ${failed}% 的请求失败，当前连续失败 ${streak} 次。`,
+      replyTimes: (usual, slower) => `回复通常用时 ${usual} 毫秒，95% 的回复在 ${slower} 毫秒内返回。`,
+      noSuccessfulReplies: '还没有成功的回复，暂时无法估算用时。',
+      failureCounts: (failed, streak) => `有 ${failed}% 的请求失败，当前连续失败 ${streak} 次。`,
     },
     sandbox: {
       on: '命令隔离已开启',
       off: '命令隔离已关闭',
       unavailable: '命令隔离不可用',
-      onDetails: '命令只能写入工作区和临时文件夹，联网也受到限制。',
+      onDetails: '受隔离保护的命令只能写入工作区和临时文件夹，联网也受到限制。',
       offDetails: '系统不会隔离命令，应用内的权限设置仍然有效。',
       unavailableDetails: '系统暂时无法隔离命令，应用内的权限设置仍然有效。',
       offSuggestion: '如需重新开启，请参阅运行环境帮助。',
@@ -308,7 +311,7 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       restore: '请先恢复随应用提供的浏览器扩展，再启用浏览器连接任务。',
       start: '请在浏览器面板中启动浏览器连接，等扩展连接后再运行诊断。',
       switchBrowser: '请使用支持浏览器连接的版本，或选择隔离的托管浏览器。',
-      tabCounts: (connected, authorized) => `已连接 ${connected} 个标签页，${authorized} 个标签页已获准操作。连接仅在本机进行。`,
+      connectionCounts: (connected, authorized) => `浏览器连接数：${connected}。已获准操作的标签页：${authorized}。连接仅在本机进行。`,
       extensionFound: '已找到随应用提供的浏览器扩展。',
       extensionMissing: '找不到随应用提供的浏览器扩展。',
     },
@@ -386,14 +389,15 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       degradedSuggestion: 'If replies keep failing, try another model provider.',
       recoveringSuggestion: 'Check again after a few successful replies.',
       unavailableSuggestion: 'Try another model provider for now.',
-      details: (usual, slower, failed, streak) =>
-        `Replies usually took ${usual} ms, and 95% arrived within ${slower} ms. ${failed}% of requests failed; ${streak} failed in a row most recently.`,
+      replyTimes: (usual, slower) => `Replies usually took ${usual} ms, and 95% arrived within ${slower} ms.`,
+      noSuccessfulReplies: 'No successful replies yet, so reply times are unavailable.',
+      failureCounts: (failed, streak) => `Requests that failed: ${failed}%. Current streak of failures: ${streak}.`,
     },
     sandbox: {
       on: 'Command isolation is on',
       off: 'Command isolation is off',
       unavailable: 'Command isolation is unavailable',
-      onDetails: 'Commands can write only to the workspace and temporary folders, and internet access is limited.',
+      onDetails: 'Isolated commands can write only to the workspace and temporary folders, and internet access is limited.',
       offDetails: 'The system does not isolate commands, but your app permissions still apply.',
       unavailableDetails: 'The system cannot isolate commands right now, but your app permissions still apply.',
       offSuggestion: 'See runtime help to turn command isolation back on.',
@@ -455,8 +459,8 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       restore: 'Restore the bundled Browser Relay extension before enabling browser tasks.',
       start: 'Start Browser Relay in the browser panel. Run diagnostics again once the extension connects.',
       switchBrowser: 'Use a version with Browser Relay or choose the isolated managed browser.',
-      tabCounts: (connected, authorized) =>
-        `Connected tabs: ${connected}. Tabs approved for use: ${authorized}. Connections stay on this computer.`,
+      connectionCounts: (connected, authorized) =>
+        `Browser connections: ${connected}. Tabs approved for use: ${authorized}. Connections stay on this computer.`,
       extensionFound: 'The browser extension included with the app was found.',
       extensionMissing: 'The browser extension included with the app could not be found.',
     },

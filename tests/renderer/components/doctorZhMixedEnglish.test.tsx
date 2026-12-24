@@ -8,6 +8,7 @@ import { checkOsSandbox } from '../../../src/host/diagnostics/checks/sandbox';
 import { checkHooksConfig } from '../../../src/host/diagnostics/checks/hooks';
 import { checkProviderHealth } from '../../../src/host/diagnostics/checks/providerHealth';
 import * as connection from '../../../src/host/model/providerConnectionTest';
+import type { ProviderHealth } from '../../../src/host/model/providerHealthMonitor';
 import { formatDoctorMessage } from '../../../src/shared/commands/formatDoctorMessage';
 import { checkAppVersion } from '../../../src/host/diagnostics/checks/version';
 import { checkProviderConnectivity } from '../../../src/host/diagnostics/checks/network';
@@ -51,6 +52,9 @@ vi.mock('../../../src/renderer/services/ipcService', () => {
   const invokeDomain = vi.fn(async () => null);
   return { invokeDomain, default: { invokeDomain, invoke: vi.fn(async () => null), on: () => () => {}, isAvailable: () => true } };
 });
+
+const BACKUP = '1 (backup-1@2026-01-01T00:00:00.000Z)';
+const INTEGRITY_PASSED = 'ok@2026-01-01T00:00:00.000Z';
 
 const system = vi.hoisted(() => ({
   exists: vi.fn(), stat: vi.fn(), db: vi.fn(), readonly: vi.fn(), integrity: vi.fn(),
@@ -118,7 +122,7 @@ async function environmentChecks() {
 
   system.db.mockReset();
   system.readonly.mockReset();
-  system.backup.mockReturnValue('ok');
+  system.backup.mockReturnValue(BACKUP);
   system.ledger.mockReturnValue(0);
   system.exists.mockReturnValue(false);
   const config = [checkConfigDir()];
@@ -132,7 +136,7 @@ async function environmentChecks() {
   const columns = ['id', 'title', 'is_deleted', 'is_archived'].map(name => ({ name }));
   const all = vi.fn().mockReturnValueOnce([]).mockReturnValue(columns);
   system.db.mockReturnValue({ prepare: () => ({ all }) });
-  system.integrity.mockReturnValue('ok');
+  system.integrity.mockReturnValue(INTEGRITY_PASSED);
   database.push(await checkDatabase(), await checkDatabase());
   system.readonly.mockReturnValueOnce(true);
   database.push(await checkDatabase());
@@ -159,30 +163,38 @@ async function environmentChecks() {
   expect(database.slice(3, 6).map(item => item.message)).toEqual(
     [copy.normal, copy.readOnly, copy.needsRepair].map(label => `0.0 MB · ${label}`),
   );
-  expect(database[3].rawDetails).toContain('backups ok · quick_check ok · mode normal · ledger_corrupt 0');
+  expect(database[2].details).not.toContain(copy.canSave);
+  expect(database[3].details).toContain(copy.canSave);
+  expect(database[3].rawDetails).toContain(`backups ${BACKUP} · quick_check ${INTEGRITY_PASSED} · mode normal · ledger_corrupt 0`);
   return { environment, config, disk, database };
 }
 
 function healthChecks() {
   system.healthMap.mockReturnValueOnce(new Map());
   const items = checkProviderHealth();
-  const statuses = ['healthy', 'degraded', 'recovering', 'unavailable', 'unknown'];
-  system.healthMap.mockReturnValue(new Map(statuses.map((status, index) => [index === 0 ? 'xiaomi' : `service-${index}`, {
-    status, errorRate: 0, consecutiveErrors: 0, latencyP50: 1, latencyP95: 2,
-  }])));
+  const statuses = ['healthy', 'degraded', 'recovering', 'unavailable', 'unknown' as ProviderHealth['status']] as const;
+  system.healthMap.mockReturnValue(new Map(statuses.map((status, index) => {
+    const provider = index === 0 ? 'xiaomi' : `service-${index}`;
+    return [provider, {
+      provider, status, errorRate: 0, consecutiveErrors: 0, latencyP50: 1, latencyP95: 2,
+      lastSuccessAt: 1, lastErrorAt: 0,
+    } satisfies ProviderHealth];
+  })));
   items.push(...checkProviderHealth());
   expect(items.map(item => item.status)).toEqual(['skip', 'pass', 'warn', 'warn', 'fail', 'warn']);
   for (const status of ['connected', 'listening', 'stopped', 'error', 'unsupported'] as const) {
     for (const installed of [true, false]) {
       items.push(...checkBrowserRelay({
         enabled: true, requiresExplicitAuthorization: true, status, extensionPath: 'extension', lastError: 'relay error',
+        connectedTabCount: status === 'connected' ? 1 : 0, attachedTabCount: 0,
       }, () => installed));
     }
   }
   expect(items).toHaveLength(16);
   expect(items[0].rawDetails).toBe(`backendPid=${process.pid}`);
   expect(items[1].rawDetails).toBe(`healthy · p50 1ms · err 0.0%\nconsecutiveErrors=0, p95=2ms, backendPid=${process.pid}`);
-  expect(items[6].rawDetails).toContain('protocol 2.2 · 0 connection(s), 0 active lease(s)');
+  expect(items[6].rawDetails).toContain('protocol 2.2 · 1 connection(s), 0 active lease(s)');
+  expect(items[6].details).toContain(doctorCopy().browserRelay.connectionCounts(1, 0));
   expect(items[12].details).toBe('relay error');
   expect(items[1].name).toBe('xiaomi');
   return items;
@@ -270,6 +282,16 @@ it.each(['en', 'zh'] as const)('keeps support data out of readable checks and te
     expect(damagedDatabase.details).toContain(doctorCopy().environment.integrityFailed);
     expect(damagedDatabase.details).toContain(doctorCopy().environment.damagedRecords(4));
     expect(damagedDatabase.rawDetails).toContain('quick_check unrecoverable · mode normal · ledger_corrupt 4');
+    const firstFailure = {
+      provider: 'xiaomi', status: 'unavailable', errorRate: 1, consecutiveErrors: 1,
+      lastSuccessAt: 0, lastErrorAt: 1, latencyP50: 0, latencyP95: 0,
+    } satisfies ProviderHealth;
+    system.healthMap.mockReturnValueOnce(new Map([[firstFailure.provider, firstFailure]]));
+    const [failedProvider] = checkProviderHealth();
+    expect(failedProvider.details).toContain(doctorCopy().providerHealth.noSuccessfulReplies);
+    expect(failedProvider.details).toContain(doctorCopy().providerHealth.failureCounts('100.0', 1));
+    expect(failedProvider.details).not.toContain('95%');
+    expect(failedProvider.rawDetails).toContain('p50 0ms · err 100.0%');
   } finally {
     updates.language.mockReturnValue('zh');
   }

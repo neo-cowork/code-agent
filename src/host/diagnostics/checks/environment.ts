@@ -100,7 +100,7 @@ export async function checkDatabase(): Promise<DoctorItem> {
     const details = [
       backupStatus === 'none' ? copy.backupMissing : copy.backupFound,
       integrityDetails,
-      readonly ? copy.cannotSave : copy.canSave,
+      ...(readonly ? [copy.cannotSave] : missingColumns.length === 0 ? [copy.canSave] : []),
       copy.damagedRecords(ledgerCorrupt),
     ].join('\n');
     if (missingColumns.length > 0) {
