@@ -157,7 +157,13 @@ function computeWorkspaceDigest(workspace: string): string {
 export function resolveArchivePrincipal(input?: { agentId?: string; channelGuest?: unknown }): string {
   const raw = typeof input?.agentId === 'string' ? input.agentId.trim() : '';
   const base = !raw || raw === 'main' || raw === 'primary' ? 'primary' : raw;
-  return input?.channelGuest ? `guest:${base}` : `owner:${base}`;
+  const guest = input?.channelGuest;
+  if (!guest) return `owner:${base}`;
+  const senderId = typeof guest === 'object' && guest !== null && 'senderId' in guest
+    && typeof (guest as { senderId?: unknown }).senderId === 'string'
+    ? (guest as { senderId: string }).senderId.trim()
+    : '';
+  return senderId ? `guest:${senderId}:${base}` : `guest:${base}`;
 }
 
 /** 获取 session 的工具结果落盘目录：~/.code-agent/tmp/<session>/tool-results/ */

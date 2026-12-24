@@ -128,7 +128,7 @@ beforeAll(async () => {
   envHolder.configDir = join(rootHome, CONFIG_DIR_NEW);
   mkdirSync(envHolder.configDir, { recursive: true });
   database = new DatabaseService();
-  await database.initialize(join(rootHome, 'ledger.db'));
+  await database.initialize();
   envHolder.db = database;
 });
 
@@ -137,7 +137,7 @@ beforeEach(() => {
   vi.stubEnv('HOME', rootHome);
   resetProtocolRegistry();
   fileReadTracker.clear();
-  getDenialRegistry().clear();
+  getDenialRegistry().clearAll();
 });
 
 afterEach(() => {
@@ -145,7 +145,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   resetProtocolRegistry();
   fileReadTracker.clear();
-  getDenialRegistry().clear();
+  getDenialRegistry().clearAll();
   rmSync(join(envHolder.configDir, TOOL_RESULT_SPILL.TMP_DIR), { recursive: true, force: true });
   while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
@@ -618,7 +618,7 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
 
     const guestPrincipal = await archiveHandler.execute(
       { artifact_id: artifactId, chunk_offset: 0, chunk_size: 1024 },
-      { ...baseCtx, channelGuest: true },
+      { ...baseCtx, channelGuest: { senderId: 'guest-user-1', trustVia: 'pairing' } },
       allowAll,
     );
     expect(guestPrincipal.ok).toBe(false);
