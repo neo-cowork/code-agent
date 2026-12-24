@@ -388,7 +388,12 @@ export class ChannelAgentBridge {
         responseBuffer: '',
       });
 
-      const responseCallback = this.channelManager.getResponseCallback(accountId, processMessage);
+      const sessionId = this.channelSessions.get(sessionKey);
+      const responseCallback = this.channelManager.getResponseCallback(
+        accountId,
+        processMessage,
+        sessionId ? { sessionId } : undefined,
+      );
       if (!responseCallback) {
         throw new Error('Failed to get response callback');
       }

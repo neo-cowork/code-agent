@@ -4,6 +4,7 @@ import type { AgentTreeNode } from '@shared/contract/agentTree';
 import { languages, type Translations } from '../i18n';
 import { useAppStore } from '../stores/appStore';
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
+import { parseScopedSwarmAgentId } from '@shared/contract/swarm';
 
 /** Resolve at render time so persisted sessions keep their original role ids. */
 export function agentRoleLabel(
@@ -14,6 +15,14 @@ export function agentRoleLabel(
   if (Object.hasOwn(labels.roles, name)) return labels.roles[name as keyof typeof labels.roles];
   if (/\p{Script=Han}/u.test(name)) return localizeBuiltinRole(name, { name }, labels === languages.en.agentRoleLabels ? 'en' : 'zh').name;
   return labels.assistant;
+}
+
+/** A member nobody named is stored under its role id. Its public name, numbered as on the team panel. */
+export function unnamedMemberLabel(memberId: string, stored: string, { roles }: Translations['agentRoleLabels']): string | undefined {
+  const role = stored.replace(/-\d+$/, '');
+  if (!Object.hasOwn(roles, role)) return undefined;
+  const position = parseScopedSwarmAgentId(memberId)?.localAgentId.match(/_(\d+)$/)?.[1];
+  return roles[role as keyof typeof roles] + (position ? ` ${Number(position) + 1}` : '');
 }
 
 export function spawnLabel(name: unknown, role: unknown, labels: Translations['agentRoleLabels']): string {
