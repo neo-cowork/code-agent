@@ -12,7 +12,7 @@ import { getEventBus } from '../eventing/bus';
 import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
 import { getProjectService } from '../project/projectService';
 import { resolveSessionWorkspaceScope } from '../sessionFork/workspace/resolveSessionWorkspaceScope';
-import { captureFiles, currentArtifact, itemRoot, noteUnavailable } from './itemCopies';
+import { captureFiles, currentArtifact, itemRoot, noteUnavailable, pageAssetPaths } from './itemCopies';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
 import type { SessionCommandTask } from './sessionCommandCenter';
 import type { RequestedOutputs } from '../../task/requestedOutputSlots';
@@ -132,7 +132,7 @@ export function checkItemPreview(file: string, write = false): void {
   const row = getDatabase().getDb()?.prepare('SELECT session_id FROM session_items WHERE id=?').get(id) as {session_id:string} | undefined;
   const s = row && scope(row.session_id);
   if (write || !s || !rows(s, 'id=?', id).length || !history(s, id).some(v => v.files.some(f =>
-    f.copy === file && path.relative(root, resolved) === path.relative(itemRoot(), file)))) throw new Error('not_found');
+    [f, ...f.assets ?? []].some(saved => saved.copy === file) && path.relative(root, resolved) === path.relative(itemRoot(), file)))) throw new Error('not_found');
 }
 
 function save(s: Scope, row: Row, kind: string, actor: 'user' | 'host', origin: string | null, at = Date.now()) {
@@ -161,6 +161,16 @@ function deliver(s: Scope, row: Row, origin: string, startedAt: number, files: s
     .run(result.id, row.id, origin, source, startedAt, JSON.stringify(result.files), files.length ? null : text ?? '');
   row.status = 'delivered';
   return true;
+}
+
+// Checkpoints name the paths written in a window. Background runs share the session's rows.
+function writtenPaths(s: Scope, start: number, end: number, callIds?: string[]) {
+  const written = new Set(s.db.prepare(`SELECT file_path FROM file_checkpoints
+    WHERE session_id=? AND created_at BETWEEN ? AND ?
+    AND (? IS NULL OR message_id IN (SELECT value FROM json_each(?)))`)
+    .pluck().all(s.sessionId, start, end, callIds ? 1 : null, JSON.stringify(callIds ?? [])));
+  for (const name of repeatedTargets(s.db, s.sessionId, start, end, callIds)) written.add(name);
+  return written;
 }
 
 function intake(s: Scope, task: Run, terminal: boolean) {
@@ -236,9 +246,17 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     const prior = history(s, row.id).find(version => version.files.length);
     const textOnly = !outputs.length && !actual.length && required.every(name =>
       prior?.files.some(file => file.path === name) && currentArtifact(workspace, name, task.workspaceScope));
-    const files = textOnly ? [] : [...new Set([...required, ...actual])];
-    deliver(s, next, task.id, start, files, 'run', task.resultDisplayText ?? task.detail ?? task.summary ?? task.resultText,
-      undefined, task.workspaceScope);
+    // A page script is never an artifact of the run. If only that was rewritten, the page is still a new result.
+    const pages = textOnly ? prior?.files.map(file => file.path) ?? [] : [];
+    const assets = pageAssetPaths(workspace, pages, task.workspaceScope);
+    const written = assets.length ? writtenPaths(s, start, task.updatedAt) : undefined;
+    const pageRevised = assets.some(name => written?.has(name))
+      && deliver(s, next, task.id, start, [...new Set([...pages, ...required])], 'run', undefined, prior, task.workspaceScope);
+    if (!pageRevised) {
+      const files = textOnly ? [] : [...new Set([...required, ...actual])];
+      deliver(s, next, task.id, start, files, 'run', task.resultDisplayText ?? task.detail ?? task.summary ?? task.resultText,
+        undefined, task.workspaceScope);
+    }
   }
   save(s, latest ? next : row, task.interrupted ? 'interrupted' : task.status, 'host', task.id, task.updatedAt);
 }
@@ -259,11 +277,7 @@ export function recordChatRevision(sessionId: string, runId: string, startedAt: 
     const s = scope(sessionId);
     if (!s) return;
     if (authority && authority.primaryRoot !== s.workspace) return;
-    const written = new Set(s.db.prepare(`SELECT file_path FROM file_checkpoints
-      WHERE session_id=? AND created_at BETWEEN ? AND ?
-      AND (? IS NULL OR message_id IN (SELECT value FROM json_each(?)))`)
-      .pluck().all(sessionId, startedAt, at, callIds ? 1 : null, JSON.stringify(callIds ?? [])));
-    for (const name of repeatedTargets(s.db, sessionId, startedAt, at, callIds)) written.add(name);
+    const written = writtenPaths(s, startedAt, at, callIds);
     if (!written.size) return;
     const reach = authority ?? sessionAuthority(s);
     recoverLinks(s, at);
@@ -273,7 +287,7 @@ export function recordChatRevision(sessionId: string, runId: string, startedAt: 
       if (versions[0]?.startedAt >= startedAt || (!previous && row.reason !== 'missing')) continue;
       const files = new Set(previous?.files.map(f => f.path));
       for (const required of JSON.parse(row.expected) as string[]) files.add(path.resolve(s.workspace, required));
-      if (![...files].some(name => written.has(name))) continue;
+      if (![...files, ...pageAssetPaths(s.workspace, [...files], reach)].some(name => written.has(name))) continue;
       if (links(s, row.id).some(run => run.started_at >= startedAt || !run.terminal)) continue;
       if (s.db.prepare('SELECT 1 FROM item_events WHERE item_id=? AND origin=?').get(row.id, runId)) continue;
       const next: Row = { ...row, reason: undefined, missing: undefined, wait: null };

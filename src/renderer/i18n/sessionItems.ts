@@ -10,6 +10,7 @@ export const sessionItems = {
     mark: 'Mark as done', drop: 'Drop it', confirm: 'Stop this work first?', back: 'Go back',
     changed: 'The item changed. Review it and try again.', error: 'Couldn’t update this item.',
     large: 'Too large to keep an old copy. Opens the current file.',
+    incomplete: 'Some files this page uses couldn’t be kept, so this version may look incomplete.',
   },
   zh: {
     savedCopy: '已保存的副本',
@@ -22,5 +23,6 @@ export const sessionItems = {
     mark: '标为完成', drop: '取消事项', confirm: '先停止以下工作？', back: '返回',
     changed: '事项已更新，请检查后再试。', error: '未能更新这件事。',
     large: '文件过大，未保留旧副本。打开的是当前文件。',
+    incomplete: '这个页面用到的部分文件未能保留，此版本可能显示不完整。',
   },
 };

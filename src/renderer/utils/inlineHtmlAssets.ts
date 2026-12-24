@@ -7,16 +7,7 @@
 // 让 todo-app 这类 HTML+CSS+JS 分文件产物能正常预览。只用于预览渲染，不改写盘内容。
 // ============================================================================
 
-function isExternalRef(url: string): boolean {
-  const u = url.trim();
-  return (
-    u === '' ||
-    /^[a-z][a-z0-9+.-]*:/i.test(u) || // http:, https:, data:, blob: ...
-    u.startsWith('//') ||
-    u.startsWith('/') || // 绝对路径不按产物同目录解析
-    u.startsWith('#')
-  );
-}
+import { htmlAssetRefs } from '@shared/utils/htmlAssetRefs';
 
 // 把相对路径基于 HTML 文件所在目录解析成绝对路径（处理 ./ 和 ../）。
 function resolveRelative(fileDir: string, rel: string): string {
@@ -46,33 +37,17 @@ export async function inlineHtmlAssets(
   if (!fileDir) return html;
   let out = html;
 
-  // 1) <link rel="stylesheet" href="relative.css"> → <style>…</style>
-  const linkTags = out.match(/<link\b[^>]*>/gi) || [];
-  for (const tag of linkTags) {
-    if (!/rel\s*=\s*["']?\s*stylesheet/i.test(tag)) continue;
-    const href = tag.match(/href\s*=\s*["']([^"']+)["']/i)?.[1];
-    if (!href || isExternalRef(href)) continue;
+  // <link rel="stylesheet" href="relative.css"> → <style>…</style>
+  // <script src="relative.js"></script> → <script>…</script>（保留 type）
+  for (const { tag, ref, kind } of htmlAssetRefs(html)) {
     try {
-      const css = await readText(resolveRelative(fileDir, href));
-      // 用函数替换避免 css 里的 $ 被当成替换模式
-      out = out.replace(tag, () => `<style data-inlined-from="${href}">\n${css}\n</style>`);
-    } catch {
-      /* 读不到就原样保留该 <link> */
-    }
-  }
-
-  // 2) <script src="relative.js"></script> → <script>…</script>（保留 type）
-  const scriptTags = out.match(/<script\b[^>]*\bsrc\s*=\s*["'][^"']+["'][^>]*>\s*<\/script>/gi) || [];
-  for (const tag of scriptTags) {
-    const src = tag.match(/\bsrc\s*=\s*["']([^"']+)["']/i)?.[1];
-    if (!src || isExternalRef(src)) continue;
-    try {
-      const js = await readText(resolveRelative(fileDir, src));
-      const type = tag.match(/\btype\s*=\s*["']([^"']+)["']/i)?.[1];
+      const text = await readText(resolveRelative(fileDir, ref));
+      const type = kind === 'script' ? tag.match(/\btype\s*=\s*["']([^"']+)["']/i)?.[1] : undefined;
       const typeAttr = type ? ` type="${type}"` : '';
-      out = out.replace(tag, () => `<script${typeAttr} data-inlined-from="${src}">\n${js}\n</script>`);
+      // 用函数替换避免内容里的 $ 被当成替换模式
+      out = out.replace(tag, () => `<${kind}${typeAttr} data-inlined-from="${ref}">\n${text}\n</${kind}>`);
     } catch {
-      /* 读不到就原样保留该 <script src> */
+      /* 读不到就原样保留该引用 */
     }
   }
 

@@ -1,11 +1,13 @@
 type ItemStatus = 'planned' | 'working' | 'waiting' | 'needsYou' | 'delivered' | 'done' | 'cancelled';
 export type ItemWait = { reason: string; wake?: string; nextCheck?: number };
+type SavedFile = { path: string; copy?: string; digest?: string };
 export type ItemVersion = {
   id: string;
   startedAt: number;
   source: 'run' | 'chat';
   text?: string;
-  files: { path: string; copy?: string; digest?: string }[];
+  /** `assets` are the styles and scripts a page loads. They are never required outputs. */
+  files: (SavedFile & { assets?: SavedFile[] })[];
 };
 export interface SessionItem {
   id: string;

@@ -66,6 +66,7 @@ function ItemCard({ item, refresh }: { item: SessionItem; refresh: () => void })
           </Button>
           {!file.copy && <span>{copy.large}</span>}
         </React.Fragment>)}
+        {v.files.some(file => file.assets?.some(asset => !asset.copy)) && <span className="w-full">{copy.incomplete}</span>}
         {v.text && <p className="w-full whitespace-pre-wrap">{v.text}</p>}
       </div>)}
       {error && <p role="alert">{error}</p>}

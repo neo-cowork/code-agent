@@ -21,6 +21,7 @@ import { recoverInterruptedSessionCommandTasks } from '../../../../src/host/serv
 import { checkItemPreview, recordChatRevision, SessionItemService } from '../../../../src/host/services/commandCenter/sessionItems';
 import { sessionItems } from '../../../../src/renderer/i18n/sessionItems';
 import { inlineHtmlAssets } from '../../../../src/renderer/utils/inlineHtmlAssets';
+import { resolveWrittenFileArtifactRole } from '../../../../src/shared/contract/artifactRoleRegistry';
 import { ITEM_COPY_MAX_BYTES, ITEM_VERSION_DIRECTORY } from '../../../../src/shared/constants/itemVersions';
 
 vi.unmock('better-sqlite3');
@@ -667,4 +668,108 @@ it('attributes a repeated binary write to its turn after a restart', async () =>
   recordChatRevision(sessionId, 'resumed', start, Date.now());
   expect(first().versions.map(v => v.source)).toEqual(['chat', 'run']);
   expect(readFileSync(first().versions[0].files[0].copy ?? '')).toEqual(Buffer.from([255, 1]));
+});
+
+const pageHtml = '<html><body><p id="out"></p><script src="app.js"></script></body></html>';
+const pageScript = (text: string) => `document.getElementById('out').textContent = '${text}';`;
+const page = () => join(dir, 'index.html');
+const script = () => join(dir, 'app.js');
+/** The real Write roles: a page is a deliverable, a script is material. */
+const pageArtifacts = () => [page(), script()].map(name => (
+  { path: name, label: name, kind: 'document', role: resolveWrittenFileArtifactRole(name), sourceTool: 'Write' }));
+
+/** Open a saved page the way the preview does, reading each file through the read check. */
+async function openVersion(index: number) {
+  const copy = first().versions[index].files.find(f => f.path === page())?.copy ?? '';
+  checkItemPreview(copy);
+  return inlineHtmlAssets(readFileSync(copy, 'utf8'), dirname(copy), async asset => {
+    checkItemPreview(asset);
+    return readFileSync(asset, 'utf8');
+  });
+}
+
+const shown = async (...versions: number[]) => Promise.all(versions.map(async index =>
+  (await openVersion(index)).match(/textContent = '(.*)'/)?.[1]));
+
+async function runPage(text: string, options = { declared: true, html: pageHtml, artifacts: true }) {
+  const run = await spawn(text, 'site', false, false, options.declared
+    ? { options: { mode: 'normal', requestedOutputs: { outputs: [{ file: 'index.html', format: 'html' }], inputs: [] } } } : {});
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(run.createdAt));
+  await new FileCheckpointService().createCheckpoint(sessionId, text, script());
+  writeFileSync(page(), options.html);
+  writeFileSync(script(), pageScript(text));
+  await settle(run, 'task_completed', options.artifacts ? { artifacts: pageArtifacts() } : {});
+}
+
+it('opens each saved page with the undeclared script it had after background and chat revisions', async () => {
+  expect(pageArtifacts().map(a => a.role)).toEqual(['deliverable', 'material']);
+  await runPage('First draft');
+  await runPage('Second draft');
+  expect.soft(await shown(1, 0)).toEqual(['First draft', 'Second draft']);
+  await chatWrite(script(), pageScript('Chat draft'), 'reword');
+  await chatWrite(script(), pageScript('Chat draft'), 'unchanged');
+  writeFileSync(script(), pageScript('Not delivered'));
+  expect(first().versions.map(v => v.source)).toEqual(['chat', 'run', 'run']);
+  expect(await shown(2, 1, 0)).toEqual(['First draft', 'Second draft', 'Chat draft']);
+});
+
+it('keeps a page script apart from required files and inside the item read check', async () => {
+  await runPage('First draft');
+  const [saved] = first().versions[0].files;
+  expect(first().expected).toEqual([page()]);
+  expect(first().versions[0].files.map(f => f.path)).toEqual([page()]);
+  expect(saved.assets?.map(a => a.path)).toEqual([script()]);
+  const copy = saved.assets?.[0].copy ?? '';
+  checkItemPreview(copy);
+  expect(() => checkItemPreview(copy, true)).toThrow('not_found');
+  expect(() => checkItemPreview(join(dirname(copy), 'other.js'))).toThrow('not_found');
+  harness.owner = 'other';
+  expect(() => checkItemPreview(copy)).toThrow('not_found');
+  harness.owner = 'owner';
+  db.prepare('UPDATE sessions SET working_directory=?').run(join(dir, 'other'));
+  expect(() => checkItemPreview(copy)).toThrow('not_found');
+  db.prepare('UPDATE sessions SET working_directory=?').run(dir);
+  rmSync(script());
+  await settle(await spawn('again', 'site', false));
+  expect(first()).toMatchObject({ status: 'delivered', missing: null });
+});
+
+it('adds the script to a new version when a chat turn writes it after the page was delivered', async () => {
+  const run = await spawn('page', 'site', false);
+  writeFileSync(page(), pageHtml);
+  await settle(run, 'task_completed', { artifacts: pageArtifacts().slice(0, 1) });
+  expect(first().versions[0].files[0].assets).toBeUndefined();
+  await chatWrite(join(dir, 'unrelated.js'), pageScript('Unrelated'), 'unrelated');
+  expect(first().versions).toHaveLength(1);
+  await chatWrite(script(), pageScript('Late draft'), 'late');
+  expect(first().versions.map(v => v.source)).toEqual(['chat', 'run']);
+  expect(await shown(0)).toEqual(['Late draft']);
+});
+
+it('records a background revision that only rewrote the page script and stays text-only otherwise', async () => {
+  await runPage('First draft', { declared: false, html: pageHtml, artifacts: true });
+  await runPage('Second draft', { declared: false, html: pageHtml, artifacts: false });
+  expect(first().versions).toHaveLength(2);
+  expect(await openVersion(0)).toContain('Second draft');
+  expect(await openVersion(1)).toContain('First draft');
+  await settle(await spawn('explain', 'site', false));
+  expect(first().versions[0]).toMatchObject({ files: [], text: expect.stringContaining('Report prepared.') });
+});
+
+it('notes a page script it cannot keep and never copies one from outside the workspace', async () => {
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), 'item-outside-')));
+  try {
+    writeFileSync(join(outside, 'private.js'), 'private');
+    symlinkSync(join(outside, 'private.js'), join(dir, 'linked.js'));
+    writeFileSync(join(dir, 'large.js'), Buffer.alloc(ITEM_COPY_MAX_BYTES + 1, ' '));
+    const html = ['app.js', 'linked.js', 'large.js', 'absent.js', 'https://example.com/lib.js']
+      .map(name => `<script src="${name}"></script>`).join('');
+    await runPage('First draft', { declared: true, html, artifacts: true });
+    expect(first().status).toBe('delivered');
+    const assets = first().versions[0].files[0].assets ?? [];
+    expect(assets.map(a => [a.path, Boolean(a.copy)])).toEqual([
+      [script(), true], [join(dir, 'linked.js'), false], [join(dir, 'large.js'), false]]);
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
 });
