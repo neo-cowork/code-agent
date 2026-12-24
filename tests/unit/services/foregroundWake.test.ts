@@ -12,6 +12,7 @@ import * as brain from '../../../src/host/app/sessionCommandCenterBrain';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { logger } from '../../../src/host/services/infra/logger';
+import { getConfigService } from '../../../src/host/services/core/configService';
 import { narrowToolNamesByRunPolicy } from '../../../src/host/tools/runToolPolicy';
 
 // N-FIX-BG-WAKE-TURN-KEEPS-EDIT-WRITE：隐藏唤醒轮（无用户消息）不得携带的写入/生成/派发面
@@ -1301,5 +1302,118 @@ describe('foreground task-result wake', () => {
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  describe('explicit reply-language instruction on wake prompts', () => {
+    const EN_RULE_CORE = 'Reply only in English, once; do not add a translation';
+    const ZH_RULE_CORE = '只用中文回复一次，不要附带其他语言翻译';
+
+    it('appends the English reply-language sentence on the resultDisplayText branch for an English request', async () => {
+      const deps = dependencies({
+        loadSession: vi.fn(async () => ({
+          ...session,
+          messages: [{ id: 'user-en-display', role: 'user' as const, content: 'Please summarize trip-notes.md for me.', timestamp: 1 }],
+        })),
+      });
+      // Non-delete task with resultDisplayText set so it reaches sendMessage instead of the fixed delete receipt.
+      await createForegroundWake(deps)({
+        ...task('task-en-display'),
+        createdAt: 2,
+        resultDisplayText: 'Summary written to trip-summary.md.',
+      }, 'completed');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const [prompt] = sendMessage.mock.calls[0] as [string];
+      expect(prompt.startsWith('后台任务 报告 已完成，结果摘要：')).toBe(true);
+      expect(prompt).toContain(EN_RULE_CORE);
+      expect(prompt).toContain('Settings');
+      expect(prompt).not.toContain(ZH_RULE_CORE);
+    });
+
+    it('appends the English reply-language sentence on the general branch for an English request', async () => {
+      const deps = dependencies({
+        loadSession: vi.fn(async () => ({
+          ...session,
+          messages: [{ id: 'user-en-general', role: 'user' as const, content: 'Use delegate_task to read trip-notes.md in the background and summarize it.', timestamp: 1 }],
+        })),
+      });
+      await createForegroundWake(deps)({ ...task('task-en-general'), createdAt: 2 }, 'completed');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const [prompt] = sendMessage.mock.calls[0] as [string];
+      expect(prompt.startsWith('后台任务 报告 已完成，结果摘要：')).toBe(true);
+      expect(prompt).toContain(EN_RULE_CORE);
+      expect(prompt).toContain('Settings');
+      expect(prompt).not.toContain(ZH_RULE_CORE);
+    });
+
+    it('appends only the Chinese reply-language sentence for a Chinese request', async () => {
+      const deps = dependencies({
+        loadSession: vi.fn(async () => ({
+          ...session,
+          messages: [{ id: 'user-zh', role: 'user' as const, content: '帮我在后台整理一下 trip-notes.md 的要点。', timestamp: 1 }],
+        })),
+      });
+      await createForegroundWake(deps)({ ...task('task-zh'), createdAt: 2 }, 'completed');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const [prompt] = sendMessage.mock.calls[0] as [string];
+      expect(prompt.startsWith('后台任务 报告 已完成，结果摘要：')).toBe(true);
+      expect(prompt).toContain(ZH_RULE_CORE);
+      expect(prompt).toContain('设置');
+      expect(prompt).not.toContain(EN_RULE_CORE);
+    });
+
+    it('ignores a later hidden Chinese wake message (isMeta) when choosing the reply language', async () => {
+      const deps = dependencies({
+        loadSession: vi.fn(async () => ({
+          ...session,
+          messages: [
+            { id: 'user-en-real', role: 'user' as const, content: 'Delete draft-2.txt, I do not need it any more.', timestamp: 1 },
+            { id: 'wake-zh-meta', role: 'user' as const, isMeta: true, content: '后台任务 报告 已完成，结果摘要：已完成整理。', timestamp: 2 },
+          ],
+        })),
+      });
+      await createForegroundWake(deps)({ ...task('task-after-meta-wake'), createdAt: 5 }, 'completed');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const [prompt] = sendMessage.mock.calls[0] as [string];
+      expect(prompt).toContain(EN_RULE_CORE);
+      expect(prompt).not.toContain(ZH_RULE_CORE);
+    });
+
+    it('falls back to the UI locale when the user request has no detectable language', async () => {
+      const configService = getConfigService();
+      const baseSettings = configService.getSettings();
+      const spy = vi.spyOn(configService, 'getSettings');
+      try {
+        for (const uiLanguage of ['en', 'zh'] as const) {
+          sendMessage.mockClear();
+          spy.mockReturnValue({
+            ...baseSettings,
+            ui: { ...baseSettings.ui, language: uiLanguage },
+          });
+          const deps = dependencies({
+            loadSession: vi.fn(async () => ({
+              ...session,
+              messages: [{ id: `user-neutral-${uiLanguage}`, role: 'user' as const, content: '12345 👍', timestamp: 1 }],
+            })),
+          });
+          await createForegroundWake(deps)({ ...task(`task-ui-${uiLanguage}`), createdAt: 2 }, 'completed');
+
+          expect(sendMessage).toHaveBeenCalledTimes(1);
+          const [prompt] = sendMessage.mock.calls[0] as [string];
+          if (uiLanguage === 'en') {
+            expect(prompt).toContain(EN_RULE_CORE);
+            expect(prompt).not.toContain(ZH_RULE_CORE);
+          } else {
+            expect(prompt).toContain(ZH_RULE_CORE);
+            expect(prompt).not.toContain(EN_RULE_CORE);
+          }
+        }
+      } finally {
+        spy.mockRestore();
+      }
+    });
   });
 });

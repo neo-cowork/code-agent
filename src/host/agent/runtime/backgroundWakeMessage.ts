@@ -15,6 +15,12 @@ export function backgroundWakePromptHead(shortName: string, outcome: '完成' | 
   return `后台任务 ${shortName} 已${outcome}，结果摘要：`;
 }
 
+export function backgroundWakeReplyLanguageRule(locale: 'zh' | 'en'): string {
+  return locale === 'en'
+    ? 'Reply only in English, once; do not add a translation; if the user saved a reply-language preference in Settings, that preference takes priority.'
+    : '只用中文回复一次，不要附带其他语言翻译；如果用户在设置中保存了回复语言偏好，以该偏好为准。';
+}
+
 const FOREGROUND_WAKE_PROMPT_RE = /^后台任务 [^\n]* 已(?:完成|失败)，结果摘要：/u;
 const IDLE_WAKE_AUTOMATION_PREFIX = 'background-subagent:';
 
