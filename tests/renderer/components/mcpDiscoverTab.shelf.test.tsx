@@ -286,4 +286,33 @@ describe('McpDiscoverTab unified grid cards', () => {
       .toBe(en.settings.mcp.discover.grid.addDesktopOnly);
     expect(dialog.textContent).not.toMatch(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u);
   });
+
+  it('renders Fetch and Firecrawl details and tool descriptions in English with no CJK', () => {
+    environment.language = 'en';
+    const rawCatalog = getBuiltinMcpCatalogPayload();
+    const enCatalog = localizeMcpCatalog(rawCatalog, 'en');
+    renderDiscover({ catalog: enCatalog });
+
+    const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+    fireEvent.click(screen.getByTestId('mcp-discover-card-fetch'));
+    const fetchDetail = screen.getByTestId('mcp-discover-detail-fetch');
+    expect(fetchDetail.textContent).not.toMatch(cjk);
+    const fetchTools = screen.getByTestId('mcp-discover-tools-fetch');
+    expect(fetchTools.textContent).toContain('fetch');
+    expect(fetchTools.textContent).toContain('Fetch a web page and convert it to Markdown');
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    fireEvent.click(screen.getByTestId('mcp-discover-card-firecrawl'));
+    const firecrawlDetail = screen.getByTestId('mcp-discover-detail-firecrawl');
+    expect(firecrawlDetail.textContent).not.toMatch(cjk);
+    const firecrawlTools = screen.getByTestId('mcp-discover-tools-firecrawl');
+    const firecrawlItems = within(firecrawlTools).getAllByRole('listitem');
+    expect(firecrawlItems).toHaveLength(26);
+    const rawFirecrawlNames = rawCatalog.servers.find((s) => s.id === 'firecrawl')?.tools?.map((t) => t.name) ?? [];
+    for (const [index, toolName] of rawFirecrawlNames.entries()) {
+      expect(firecrawlItems[index].textContent).toContain(toolName);
+      expect(firecrawlItems[index].textContent).not.toMatch(cjk);
+    }
+  });
 });

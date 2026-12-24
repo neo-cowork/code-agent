@@ -35,6 +35,14 @@ export function localizeMcpCatalog(payload: McpCatalogPayload, language: Languag
       ...(server.requiredCredentials
         ? { requiredCredentials: server.requiredCredentials.map((item) => tc(item) ?? item) }
         : {}),
+      ...(server.tools
+        ? {
+            tools: server.tools.map((tool) => ({
+              ...tool,
+              ...(tool.description ? { description: tc(tool.description) } : {}),
+            })),
+          }
+        : {}),
     })),
   };
 }

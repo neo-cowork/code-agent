@@ -10,7 +10,8 @@
 // tests/renderer/utils/catalogText.test.ts 会把各份内置目录逐条过一遍，缺了会点名。
 // ============================================================================
 
-import { KDOCS_CATALOG_COPY } from '@shared/i18n/kdocsCatalog';
+import { MCP_CATALOG_EN_ENTRIES } from '@shared/i18n/mcpCatalogCopy';
+import { TEAM_RECIPE_CATALOG_EN_ENTRIES } from '@shared/i18n/teamRecipeCatalogCopy';
 
 // 写成「[中文原句, 英文]」的数组再建 Map：中文原句是数据不是字段名
 // （有的句子里带 FIRECRAWL_API_KEY 这类字样，当字段名会被凭据边界门当成凭据形状的成员名）。
@@ -198,77 +199,8 @@ const CATALOG_TEXT_EN_ENTRIES: ReadonlyArray<readonly [string, string]> = [
   ['PDF 读取、生成、合并、表单填写', 'Read, create and merge PDFs, and fill in forms'],
   ['站点 SEO 体检与优化建议', 'A site SEO check-up with improvement suggestions'],
   ['把流程沉淀为标准作业程序文档', 'Capture a process as a standard operating procedure document'],
-  // ---- 连接器分类 ----
-  ['搜索与抓取', 'Search & scraping'],
-  ['联网搜索、网页内容提取', 'Web search and page content extraction'],
-  ['办公协作', 'Office & collaboration'],
-  ['Notion、飞书等协作平台', 'Collaboration platforms such as Notion and Feishu'],
-  ['数据与表格', 'Data & spreadsheets'],
-  ['Excel、数据库查询', 'Excel and database queries'],
-  ['浏览器自动化', 'Browser automation'],
-  ['网页操作、截图、表单填写', 'Operate web pages, take screenshots, fill in forms'],
-  ['设计与多媒体', 'Design & media'],
-  ['Figma 设计稿读写', 'Read and write Figma designs'],
-  ['开发与效率', 'Development & productivity'],
-  ['GitHub、文档、记忆、地图', 'GitHub, docs, memory, maps'],
-  // ---- 连接器：名称 / 说明 / 角标 / 风险提示 ----
-  ['Exa AI 搜索', 'Exa AI Search'],
-  ['AI 驱动的语义搜索，支持代码搜索', 'AI-powered semantic search, including code search'],
-  ['全球使用量第一', 'Most used worldwide'],
-  ['Tavily 搜索', 'Tavily Search'],
-  ['实时网络搜索与新闻，支持域名过滤', 'Real-time web and news search with domain filtering'],
-  ['读取网页并提取内容', 'Read web pages and extract their content'],
-  ['Alma 官方精选·免配置', 'Alma official pick · no setup'],
-  ['普通网页读取已由内置 web fetch 覆盖；需要标准 MCP workflow 时再连接。', 'Ordinary page reading is already covered by the built-in web fetch; connect this only when you need a standard MCP workflow.'],
-  ['Firecrawl 抓取', 'Firecrawl Scraping'],
-  ['默认网页数据层：免 key 试用搜索、网页抓取和公开 PDF 转 markdown', 'The default web data layer: try search, page scraping and public PDF-to-Markdown without a key'],
-  ['免 key 可试用', 'Try without a key'],
-  ['免 key 模式有额度和工具范围限制；配置 FIRECRAWL_API_KEY 后获得更高额度和完整能力。', 'Keyless mode has quota and tool limits; set FIRECRAWL_API_KEY for a higher quota and the full feature set.'],
-  ['Brave 搜索', 'Brave Search'],
-  ['带免费额度的网页搜索', 'Web search with a free quota'],
-  ['读写 Notion 页面和数据库', 'Read and write Notion pages and databases'],
-  ['Notion 官方', 'Official from Notion'],
-  ['OAuth 授权', 'OAuth authorization'],
-  ['腾讯文档', 'Tencent Docs'],
-  ['读写腾讯文档、表格和协作内容', 'Read and write Tencent Docs documents, sheets and shared content'],
-  ['腾讯官方', 'Official from Tencent'],
-  ['腾讯文档企业版', 'Tencent Docs Enterprise'],
-  ['读写腾讯文档企业版的文档与协作内容', 'Read and write documents and shared content in Tencent Docs Enterprise'],
-  [KDOCS_CATALOG_COPY.name.zh, KDOCS_CATALOG_COPY.name.en],
-  [KDOCS_CATALOG_COPY.description.zh, KDOCS_CATALOG_COPY.description.en],
-  ['腾讯问卷', 'Tencent Survey'],
-  ['创建、读取和管理腾讯问卷与答卷', 'Create, read and manage Tencent surveys and responses'],
-  ['腾讯微云', 'Tencent Weiyun'],
-  ['管理腾讯微云文件、目录和分享链接', 'Manage Tencent Weiyun files, folders and share links'],
-  ['飞书', 'Feishu'],
-  ['飞书官方', 'Official from Feishu'],
-  ['飞书多维表格与日历（只读）。需先在飞书开放平台建自建应用、开多维表格与日历的只读权限、启用机器人能力（日历接口的必要条件）、创建版本并发布，再把应用加进目标表格的协作者。日历要监听哪一本需自己提供日历 ID（应用身份列不出你新建的日历），取日程时每次至少取 50 条。', 'Feishu Base and Calendar (read-only). First create a custom app on the Feishu Open Platform, grant read-only access to Base and Calendar, enable the bot capability (required by the calendar API), create a version and publish it, then add the app as a collaborator on the target Base. You must provide the ID of the calendar to watch yourself (the app identity cannot list calendars you created), and at least 50 events are fetched each time.'],
-  ['不装 Office 直接创建/读写 .xlsx 文件', 'Create, read and write .xlsx files without Office installed'],
-  ['免配置', 'No setup'],
-  ['数据库管理、SQL 查询、日志分析', 'Database management, SQL queries, log analysis'],
-  ['浏览器自动化：打开网页、点击、截图、测试', 'Browser automation: open pages, click, take screenshots, test'],
-  ['微软官方·免配置', 'Official from Microsoft · no setup'],
-  ['和内置 Browser/Computer Use 有重叠；适合标准 MCP 浏览器自动化工作流。', 'Overlaps with the built-in Browser / Computer Use; suited to standard MCP browser automation workflows.'],
-  ['网页截图、PDF 生成、表单填充', 'Page screenshots, PDF generation, form filling'],
-  ['读写 Figma 设计稿，从设计生成代码', 'Read and write Figma designs and generate code from them'],
-  ['Figma 官方', 'Official from Figma'],
-  ['仓库、Issue、PR 管理', 'Manage repositories, issues and pull requests'],
-  ['涉及仓库 token 和写权限；建议优先配置只读或最小权限 token。', 'Involves a repository token and write access; prefer a read-only or least-privilege token.'],
-  ['获取最新框架文档和代码示例', 'Get up-to-date framework docs and code examples'],
-  ['适合框架文档和 API 示例查询，凭证负担低。', 'Good for looking up framework docs and API examples; needs little in the way of credentials.'],
-  ['解读 GitHub 项目架构和文档', 'Explain the architecture and docs of a GitHub project'],
-  ['知识图谱记忆', 'Knowledge graph memory'],
-  ['跨会话的持久知识图谱记忆', 'Persistent knowledge-graph memory across conversations'],
-  ['分步推理', 'Sequential thinking'],
-  ['复杂任务的动态分解和逐步推理', 'Dynamically break down complex tasks and reason step by step'],
-  ['腾讯地图', 'Tencent Maps'],
-  ['地点搜索、地理编码、天气与路线规划', 'Place search, geocoding, weather and route planning'],
-  ['高德地图', 'Amap'],
-  ['地图、位置查询、路径规划', 'Maps, location lookup, route planning'],
-  ['高德官方', 'Official from Amap'],
-  ['项目内任务拆解、计划和执行状态管理', 'Break down tasks, plan and track execution within a project'],
-  ['Alma 官方精选', 'Alma official pick'],
-  ['和 code-agent 的计划/任务体系重叠；只建议已有 Task Master 项目的用户连接。', 'Overlaps with the built-in planning and task system; recommended only if you already have a Task Master project.'],
+  // ---- 连接器分类 / 连接器：名称 / 说明 / 角标 / 风险提示 / 工具说明 ----
+  ...MCP_CATALOG_EN_ENTRIES,
   // ---- 常见本机连接器的说明（不在目录里） ----
   ['本地文件与目录的读写、搜索和管理', 'Read, write, search and manage local files and folders'],
   ['本地 Git 仓库的提交、分支、历史与差异操作', 'Commits, branches, history and diffs for local Git repositories'],
@@ -285,31 +217,8 @@ const CATALOG_TEXT_EN_ENTRIES: ReadonlyArray<readonly [string, string]> = [
   ['音乐生成（MiniMax 内置 + provider:model 桥接，agent 对话产物入口）', 'Music generation (built-in MiniMax, or a model bridged from your providers)'],
   ['macOS 相册归档（Photos.app + Vision 主题/人脸聚类）', 'macOS photo library archiving (Photos.app + Vision theme / face clustering)'],
   ['视频生成（CogVideoX-2 异步任务 + GLM prompt 扩写）', 'Video generation (CogVideoX-2, with GLM prompt expansion)'],
-  // ---- 专家团队 ----
-  ['产品规格', 'Product spec'],
-  ['产品/调研/内容三方协作，把一个想法拆成可落地的产品规格。', 'Product, research and content work together to turn an idea into a buildable product spec.'],
-  ['产品', 'Product'],
-  ['协作', 'Collaboration'],
-  ['帮我把这个想法拆成一份可落地的产品规格，说清目标用户和功能优先级', 'Help me turn this idea into a buildable product spec, with clear target users and feature priorities'],
-  ['深度调研', 'Deep research'],
-  ['主理人整合两名研究员并行收集的不同证据面，形成结构化综述。', 'The lead combines evidence gathered in parallel by two researchers into a structured review.'],
-  ['调研', 'Research'],
-  ['帮我深度调研这个主题，交叉核验来源后给出一份结构化综述', 'Research this topic in depth for me, cross-check the sources and give me a structured review'],
-  ['内容战役', 'Content campaign'],
-  ['内容主理人主导、研究员补数据、复盘顾问审风险，产出一套内容战役方案。', 'The content lead drives, a researcher adds data and a retrospective advisor reviews the risks, producing a content campaign plan.'],
-  ['内容', 'Content'],
-  ['营销', 'Marketing'],
-  ['帮我围绕这个主题定一套内容战役方案，从核心信息排到渠道节奏', 'Plan a content campaign around this topic for me, from the core message through to channel pacing'],
-  // ---- 专家团队模板（只读详情页上屏；发给模型的原模板不翻，见 localizeCatalogObject 的身份字段） ----
-  ['围绕「{topic}」，统筹溯真的竞品与市场调研、青禾的对外表达稿，定稿一份产品规格：目标用户、核心场景、功能范围、优先级、风险与待决问题。', 'Around "{topic}", coordinate Suzhen\'s competitor and market research with Qinghe\'s outward-facing draft and finalize a product spec: target users, core scenarios, scope, priorities, risks and open questions.'],
-  ['为「{topic}」做竞品与市场调研，给出差异化机会与风险。', 'Research the competitors and market for "{topic}" and report differentiation opportunities and risks.'],
-  ['把「{topic}」的规格提炼成一段对外可讲的清晰说明。', 'Distill the "{topic}" spec into a clear explanation you can present to others.'],
-  ['围绕「{topic}」，整合两名证据成员的并行结论，定稿一份结构化综述：核心发现、证据分级、分歧与不确定性、结论及后续研究建议。', 'Around "{topic}", combine the parallel findings of the two evidence members into a structured review: key findings, evidence grading, disagreements and uncertainties, conclusions and suggested follow-up research.'],
-  ['就「{topic}」收集并核验权威机构、法规、官方公告等一手资料，提取可直接引用的事实、时间点与证据强度。', 'For "{topic}", collect and verify primary sources such as authorities, regulations and official announcements, and extract citable facts, dates and evidence strength.'],
-  ['就「{topic}」梳理行业研究、学术论文与可信案例，比较不同观点、样本或方法的局限，标出相互印证或冲突之处。', 'For "{topic}", review industry research, academic papers and credible cases, compare the limits of differing views, samples or methods, and flag where they agree or conflict.'],
-  ['围绕「{topic}」，整合溯真的数据支撑与明镜的风险复盘，定稿一套内容战役方案：目标受众、核心信息、渠道与节奏、内容资产、风险应对和效果衡量。', 'Around "{topic}", combine Suzhen\'s data support with Mingjing\'s risk review and finalize a content campaign plan: audience, core message, channels and pacing, content assets, risk responses and measurement.'],
-  ['为「{topic}」补充事实与数据支撑，标注引用。', 'Add supporting facts and data for "{topic}", with citations.'],
-  ['对「{topic}」战役方案做复盘与风险审视，给改进建议。', 'Review the "{topic}" campaign plan for lessons and risks, and suggest improvements.'],
+  // ---- 专家团队与模板（只读详情页上屏；发给模型的原模板不翻，见 localizeCatalogObject 的身份字段） ----
+  ...TEAM_RECIPE_CATALOG_EN_ENTRIES,
   // ---- 内置专家：花名（拼音）/ 职业 / 说明 / 标签 / 开场白 ----
   ['知微', 'Zhiwei'],
   ['数据分析师', 'Data analyst'],
@@ -403,4 +312,16 @@ const CATALOG_TEXT_EN_ENTRIES: ReadonlyArray<readonly [string, string]> = [
   ['Qwen3.5 9B Qwopus (agent 调优)', 'Qwen3.5 9B Qwopus (agent-tuned)'],
 ];
 
-export const CATALOG_TEXT_EN: ReadonlyMap<string, string> = new Map(CATALOG_TEXT_EN_ENTRIES);
+function buildCatalogTextEnMap(entries: ReadonlyArray<readonly [string, string]>): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+  for (const [zh, en] of entries) {
+    const existing = map.get(zh);
+    if (existing !== undefined && existing !== en) {
+      throw new Error(`Conflicting English translation for catalog text "${zh}": "${existing}" vs "${en}"`);
+    }
+    map.set(zh, en);
+  }
+  return map;
+}
+
+export const CATALOG_TEXT_EN: ReadonlyMap<string, string> = buildCatalogTextEnMap(CATALOG_TEXT_EN_ENTRIES);
