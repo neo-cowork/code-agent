@@ -1,7 +1,7 @@
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import type { Message } from '../../../shared/contract';
 import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artifactBlob';
-import { existsSync, realpathSync, statSync, type Stats } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import os from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -234,11 +234,8 @@ export interface FindMissingRequestedOutputsOptions {
   requestedOutputs?: RequestedOutputs;
   /** 契约作用域：task（默认，当前 run 自身）或 user_request（前台唤醒续派检查整轮用户原请求）。 */
   contractScope?: 'task' | 'user_request';
-  /**
-   * A finished task's own deliverable also counts in another folder, if the requested name has no folder in it,
-   * the request does not speak of a different folder, and it does not ask for the saved file under its own path as well.
-   */
-  acceptProducedElsewhere?: boolean;
+  /** Also look in folders inside the project that the request writes out as a full path. */
+  includeProjectFolders?: boolean;
 }
 
 function safeRealpath(filePath: string): string | undefined {
@@ -260,60 +257,38 @@ function isWithinDirectory(candidatePath: string, rootDir: string): boolean {
  * 仅用于把显式外部目标目录拼成精确规范路径（resolve(externalDir, name)），
  * 绝不放宽工作目录内的跨子目录 basename 匹配（preview/absent.mp4 仍绝不能冒充根目录 absent.mp4）。
  */
-function extractExplicitExternalRoots(request: string, resolvedRoot: string, realRoot: string | undefined): string[] {
+function extractExplicitExternalRoots(request: string, resolvedRoot: string, realRoot: string | undefined, includeProjectFolders = false): string[] {
   const rawTokens = extractRawExternalPathTokens(request);
   const dirs: string[] = [];
   const seen = new Set<string>();
   const tryAddDir = (dirPath: string) => {
     const resolvedDir = resolve(dirPath).normalize('NFC');
     if (seen.has(resolvedDir)) return;
-    if (isWithinDirectory(resolvedDir, resolvedRoot)) return;
+    if (!includeProjectFolders && isWithinDirectory(resolvedDir, resolvedRoot)) return;
     const realDir = safeRealpath(resolvedDir);
-    if (realRoot && realDir && isWithinDirectory(realDir, realRoot)) return;
+    if (!includeProjectFolders && realRoot && realDir && isWithinDirectory(realDir, realRoot)) return;
     seen.add(resolvedDir);
     dirs.push(resolvedDir);
   };
   for (const raw of rawTokens) {
-    const { path, info } = readPathToken(raw);
-    if (info?.isDirectory()) tryAddDir(path);
-    else if (info?.isFile()) tryAddDir(dirname(path));
-  }
-  return dirs;
-}
-
-/** "Save it in /some/folder." ends the sentence, not the folder name. The path as written wins if it exists. */
-function readPathToken(raw: string): { path: string; info?: Stats } {
-  const expanded = raw.startsWith('~/') || raw.startsWith('~\\') ? join(os.homedir(), raw.slice(2)) : raw;
-  const asWritten = expanded.replace(/[\\/]+$/, '');
-  const trimmed = asWritten.replace(/[.,;:!?]+$/, '').replace(/[\\/]+$/, '');
-  for (const path of [asWritten, trimmed]) {
-    try {
-      return { path, info: statSync(path) };
-    } catch {
-      // 忽略不存在或读不了的路径
+    const expanded = raw.startsWith('~/') || raw.startsWith('~\\')
+      ? join(os.homedir(), raw.slice(2))
+      : raw;
+    const asWritten = expanded.replace(/[\\/]+$/, '');
+    // "Save it in /some/folder." ends the sentence, not the folder name. The path as written wins if it exists.
+    for (const candidate of new Set([asWritten, asWritten.replace(/[.,;:!?]+$/, '').replace(/[\\/]+$/, '')])) {
+      if (!candidate) continue;
+      try {
+        const info = statSync(candidate);
+        if (info.isDirectory()) tryAddDir(candidate);
+        else if (info.isFile()) tryAddDir(dirname(candidate));
+        break;
+      } catch {
+        // 忽略不存在的路径
+      }
     }
   }
-  return { path: trimmed };
-}
-
-/** The request speaks of some folder: the word itself, `./x`, `../x` or `x/`. */
-const FOLDER_MENTION_RE = /folder|director(?:y|ies)|文件夹|目录|(?:^|\s)\.{1,2}[\\/]|[\\/](?=[\s.,;，。；]|$)/i;
-
-/**
- * Whether a file with a requested bare name was saved in a place the user can have meant: in a folder the request
- * writes out as a full path, in one it mentions by name, or anywhere if it speaks of no folder at all.
- */
-function savedWhereRequested(request: string): (file: string) => boolean {
-  const tokens = extractRawExternalPathTokens(request);
-  // A path that does not exist and has no extension is a folder nobody created. `/word` alone is a command.
-  const folders = tokens.map(readPathToken)
-    .filter(({ path, info }) => info ? info.isDirectory() : !extname(path) && dirname(dirname(path)) !== dirname(path))
-    .flatMap(({ path }) => [resolve(path).normalize('NFC'), safeRealpath(path) ?? path]);
-  const words = tokens.reduce((text, token) => text.replace(token, ' '), request).normalize('NFC').toLowerCase();
-  const anywhere = folders.length === 0 && !FOLDER_MENTION_RE.test(words);
-  return (file) => anywhere
-    || folders.some((folder) => isWithinDirectory(file, folder))
-    || words.includes(basename(dirname(file)).toLowerCase());
+  return dirs;
 }
 
 
@@ -354,7 +329,7 @@ export function findMissingRequestedOutputsOnDisk(
   if (names.length === 0) return [];
   const resolvedRoot = resolve(workingDirectory).normalize('NFC');
   const realRoot = safeRealpath(resolvedRoot);
-  const externalRoots = request.trim() ? extractExplicitExternalRoots(request, resolvedRoot, realRoot) : [];
+  const externalRoots = request.trim() ? extractExplicitExternalRoots(request, resolvedRoot, realRoot, options?.includeProjectFolders) : [];
   const targetRoots = [
     { resolved: resolvedRoot, real: realRoot },
     ...externalRoots.map((dir) => ({ resolved: dir, real: safeRealpath(dir) })),
@@ -378,7 +353,8 @@ export function findMissingRequestedOutputsOnDisk(
     && typeof options.turnStartedAt === 'number'
     && Number.isFinite(options.turnStartedAt)
     && options.turnStartedAt > 0;
-  const candidatesFor = (name: string) => {
+  const missing: string[] = [];
+  for (const name of names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS)) {
     const candidateFiles: Array<{ filePath: string; normalizedFile: string; realFilePath: string | undefined }> = [];
     const expandedAbsolute = name.startsWith('~/')
       ? resolve(os.homedir(), name.slice(2))
@@ -400,18 +376,6 @@ export function findMissingRequestedOutputsOnDisk(
         });
       }
     }
-    return candidateFiles;
-  };
-  const requested = names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS).map((name) => ({ name, candidateFiles: candidatesFor(name) }));
-  const requestedPaths = new Set(requested.flatMap(({ candidateFiles }) =>
-    candidateFiles.flatMap(({ normalizedFile, realFilePath }) => [normalizedFile, realFilePath])));
-  // Files the request does not name by path: only these can stand in for a bare name.
-  const savedElsewhere = options?.acceptProducedElsewhere
-    ? new Set([...producedResolved].filter((file) => !requestedPaths.has(file)).filter(savedWhereRequested(request))
-      .map((file) => basename(file).toLowerCase()))
-    : undefined;
-  const missing: string[] = [];
-  for (const { name, candidateFiles } of requested) {
     if (candidateFiles.length === 0) {
       missing.push(name);
       continue;
@@ -425,7 +389,6 @@ export function findMissingRequestedOutputsOnDisk(
     ) {
       continue;
     }
-    if (savedElsewhere?.has(name.normalize('NFC').toLowerCase())) continue;
     if (!allowPreexisting && !allowFreshProducerDisk) {
       missing.push(name);
       continue;
@@ -467,6 +430,7 @@ function requestedFilesListedAsInputs(request: string, workingDirectory: string,
 /**
  * Whether a finished task leaves files of the user's request undelivered. Its own contract may name only its share,
  * so the rest of the request counts too, unless other tasks are still running and may yet deliver it.
+ * A file saved in a folder the request only describes in words counts as undelivered: where it belongs is a guess.
  */
 export function leavesRequestedOutputsMissing(
   request: string,
@@ -475,16 +439,15 @@ export function leavesRequestedOutputsMissing(
   input: { turnStartedAt: number; contract?: RequestedOutputs; othersRunning: boolean },
 ): boolean {
   const { turnStartedAt, contract, othersRunning } = input;
-  const missing = (paths: readonly string[], requestedOutputs?: RequestedOutputs) => findMissingRequestedOutputsOnDisk(request, workingDirectory, paths, {
-    turnStartedAt, hasProducingAction: true, requestedOutputs, contractScope: 'user_request', acceptProducedElsewhere: true,
+  const missing = (requestedOutputs?: RequestedOutputs) => findMissingRequestedOutputsOnDisk(request, workingDirectory, producedPaths, {
+    turnStartedAt, hasProducingAction: true, requestedOutputs, contractScope: 'user_request', includeProjectFolders: true,
   });
-  if (missing(producedPaths, contract).length > 0) return true;
+  // A bare name in the contract can stand for several paths of the request. Those are checked one by one below.
+  const askedInFolders = new Set(analyzeRequestedOutputs(request).targetFiles.filter((name) => basename(name) !== name).map((name) => basename(name)));
+  if (missing(contract).some((name) => !contract || !askedInFolders.has(name))) return true;
   if (!contract || othersRunning || !workingDirectory) return false;
-  // The contract's own files are delivered. One listed with its folder also says where it is. A bare name does not,
-  // so it settles nothing here: the request may ask for that name in several folders.
-  const located = contract.outputs.flatMap(({ file }) => file && basename(file) !== file ? [expandTilde(file)] : []);
   const inputs = requestedFilesListedAsInputs(request, workingDirectory, contract.inputs);
-  return missing([...producedPaths, ...located]).some((name) => !inputs.has(name));
+  return missing().some((name) => !inputs.has(name));
 }
 
 /**
@@ -769,7 +732,7 @@ export async function stoppedFileSummary(
   // A finished task delivered every file that is not missing here. Only its report broke off, and that has its own note.
   const missingAfterTask = !trustFreshAttributed && realRoot && isCompletedTaskReport(ctx.sessionId)
     ? findMissingRequestedOutputsOnDisk(request, ctx.workingDirectory, backgroundWakeForSession(ctx.sessionId)?.producedPaths, {
-      turnStartedAt, hasProducingAction, requestedOutputs: contract, acceptProducedElsewhere: true,
+      turnStartedAt, hasProducingAction, requestedOutputs: contract, includeProjectFolders: true,
     })
     : undefined;
   const lines = (await Promise.all(names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS).map(async name => {

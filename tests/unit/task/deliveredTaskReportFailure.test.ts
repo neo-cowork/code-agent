@@ -360,14 +360,6 @@ describe('the failed report leaves one note and no second warning about a delive
       expect(visibleReplies()).toEqual([`- ${SUMMARY_FILE} · not verified`]);
     });
 
-    it('inside the project: the task record says where it is, so no warning', async () => {
-      const [task] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE} in the reports folder.`);
-      await deliver(task, join(workspace, 'reports', SUMMARY_FILE));
-      await finish(task, 'completed', 'no_output');
-      expect(visibleReplies()).toEqual([]);
-      expect(stored).toEqual(['completed']);
-    });
-
     it.each([
       ['a folder outside the project', (): string => `Total the sales by region and save ${SUMMARY_FILE} in ${outside}.`],
       ['an outside folder that does not exist yet', (): string => `Total the sales by region and save ${SUMMARY_FILE} in ${join(outside, 'export')}.`],
@@ -376,6 +368,9 @@ describe('the failed report leaves one note and no second warning about a delive
       ['another folder of the project', (): string => `Total the sales by region and save ${SUMMARY_FILE} in the reports folder.`],
       ['another folder of the project, in Chinese', (): string => `按区域汇总销售额，在报表文件夹里另存为 ${SUMMARY_FILE}。`],
       ['another folder, written as a path', (): string => `Total the sales by region and save ${SUMMARY_FILE} in reports/`],
+      ['another folder whose name contains this one', (): string => `Total the sales by region and save ${SUMMARY_FILE} in the final-drafts folder.`],
+      ['no folder', (): string => `Total the sales by region and save ${SUMMARY_FILE}.`],
+      ['that folder, but only in words', (): string => `Total the sales by region and save ${SUMMARY_FILE} in the drafts folder.`],
     ] as const)('the user named %s, but the file is in drafts: stays failed and says so', async (_name, request) => {
       const [task] = await askInBackground(request());
       await deliver(task, join(workspace, 'drafts', SUMMARY_FILE));
@@ -396,17 +391,15 @@ describe('the failed report leaves one note and no second warning about a delive
     });
 
     it.each([
-      ['no folder', (): string => `Total the sales by region and save ${SUMMARY_FILE}.`],
-      ['that folder in Chinese', (): string => `按区域汇总销售额，在drafts文件夹里另存为 ${SUMMARY_FILE}。`],
-      ['that folder, and an outside one to read from', (): string => `The orders are in ${outside}. Save ${SUMMARY_FILE} in the drafts folder.`],
-      ['that folder by its full path', (): string => `Total the sales by region and save ${SUMMARY_FILE} in ${join(workspace, 'drafts')}.`],
-    ] as const)('the user named %s and the file is in drafts: completed, no warning', async (_name, request) => {
-      const [task] = await askInBackground(request());
+      ['project folder', () => join(workspace, 'drafts')],
+      ['project folder, at the end of the sentence', () => `${join(workspace, 'drafts')}.`],
+    ] as const)('the user wrote out the full path of the %s: completed, no warning', async (_name, folder) => {
+      const [task] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE} in ${folder()}`);
       await deliver(task, join(workspace, 'drafts', SUMMARY_FILE));
-      await finish(task, 'completed', 'model_error');
-      expect(stored).toEqual(['completed']);
-      expect(broadcastStatuses()).toEqual(['completed']);
+      await finish(task, 'completed', 'no_output');
       expect(visibleReplies()).toEqual([]);
+      expect(failureNotes()).toEqual([task]);
+      expect(stored).toEqual(['completed']);
     });
 
     it('a file asked for in two folders and saved in one still misses the other', async () => {
@@ -441,9 +434,9 @@ describe('the failed report leaves one note and no second warning about a delive
       expect(broadcastStatuses()).toEqual(['completed', 'completed']);
     });
 
-    it('inputs and files listed under a folder are not taken for missing ones', async () => {
-      const [task] = await askInBackground(`Read sales.xlsx, then save ${SUMMARY_FILE}.`, 1, [contract(`reports/${SUMMARY_FILE}`)]);
-      await deliver(task, join(workspace, 'reports', SUMMARY_FILE));
+    it('inputs are not taken for missing files', async () => {
+      const [task] = await askInBackground(`Read sales.xlsx, then save ${SUMMARY_FILE}.`, 1, [contract(SUMMARY_FILE)]);
+      await deliver(task, join(workspace, SUMMARY_FILE));
       await finish(task, 'completed', 'no_output');
       expect(visibleReplies()).toEqual([]);
       expect(stored).toEqual(['completed']);
@@ -476,6 +469,13 @@ describe('the failed report leaves one note and no second warning about a delive
       expect(broadcastStatuses()).toEqual(['error']);
       expect(visibleReplies()).toEqual(warned.map((file) => `- ${file} · not verified`));
       expect(failureNotes()).toEqual([task]);
+    });
+
+    it('a file the task lists is missing, and the request only reads one of that name: stays failed', async () => {
+      await save('data/totals.xlsx', true);
+      const [task] = await askInBackground('读取 data/totals.xlsx，把 totals.xlsx 保存到项目里。', 1, [slots(['totals.xlsx'], ['data/totals.xlsx'])]);
+      await finish(task, 'completed', 'model_error');
+      expect(stored).toEqual(['error']);
     });
 
     it('an old file of that name in the project folder is not taken for the new one', async () => {
@@ -514,18 +514,7 @@ describe('the failed report leaves one note and no second warning about a delive
     });
   });
 
-  describe('the task lists a file in other words than the request', () => {
-    it.each([
-      ['with its folder, and the file has no record of its own', 'save totals.xlsx.', 'reports/totals.xlsx'],
-      ['with other capitals', 'save Totals.xlsx.', 'reports/totals.xlsx'],
-    ] as const)('%s: completed', async (_name, wish, file) => {
-      const [task] = await askInBackground(`Total the sales by region, then ${wish}`, 1, [{ outputs: [{ format: 'xlsx', file }], inputs: [] }]);
-      await mkdir(join(workspace, 'reports'));
-      await writeFile(join(workspace, file), 'totals');
-      await finish(task, 'completed', 'no_output');
-      expect(stored).toEqual(['completed']);
-    });
-
+  describe('the task lists its input in other words than the request', () => {
     it.each([
       ['by its bare name', 'data/sales.xlsx', (): string => 'sales.xlsx'],
       ['by its full path', 'data/sales.xlsx', (): string => join(workspace, 'data/sales.xlsx')],
