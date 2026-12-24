@@ -154,6 +154,13 @@ export interface PermissionRequestDetails {
   name?: string;
   /** ExcelAutomate 卡：automate 的具体操作、宏名与工作簿路径（问句按它们说人话，原名不上卡）。 */
   operation?: string;
+  app?: string;
+  document?: string;
+  sheet?: string;
+  table?: string;
+  range?: string;
+  index?: unknown;
+  count?: unknown;
   macro_name?: string;
   file_path?: string;
   output_path?: string;
