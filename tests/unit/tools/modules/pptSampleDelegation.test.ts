@@ -3,6 +3,9 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync,
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { AgentOrchestrator } from '../../../../src/host/agent/agentOrchestrator';
+import { runDeliverableDiskCheckGate } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
+import { resolveBackgroundRunCompletion } from '../../../../src/host/task/backgroundRunFinish';
 import type { Message } from '../../../../src/shared/contract';
 import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/tools';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
@@ -90,7 +93,12 @@ it('keeps the user approval decision when replacing a delegated PPT preview plan
   }, ctx.sessionId, ctx.abortSignal);
   const child = getSessionCommandCenter().list('chat')[0];
   expect(child.options?.confirmBeforeRun).toBe(true);
-  expect(child.options?.requestedOutputs).toEqual({ outputs, inputs: [] });
+  expect(child.options?.requestedOutputs).toEqual({
+    hostOwned: true, inputs: [],
+    outputs: ['corporate', 'minimal', 'bold-editorial'].map(theme => ({
+      format: 'png', file: path.join(child.options!.pptSample!.directory, 'theme-samples', `${theme}.png`),
+    })),
+  });
   expect(child.prompt).toContain('frontend-slides/scripts/theme-samples.mjs');
 });
 
@@ -414,13 +422,92 @@ async function composeAfterChoice(content: string, root: string) {
   const history = [asked, ...styleAnswer(directory), { id: 'next', role: 'user', content: '继续', timestamp: 4 }] as Message[];
   messages.getMessages.mockResolvedValue(history);
   judge.mockResolvedValue(answer('COMPOSE'));
-  const receipt = await executeDelegateTask(draftedCompose, { ...scopedCtx, sourceMessageId: 'next' }, allow);
+  const receipt = await executeDelegateTask({ ...draftedCompose, outputs: [{ format: 'pptx', file: draftedPath }] }, { ...scopedCtx, sourceMessageId: 'next' }, allow);
   const started = await spawn.mock.results[0].value;
   const compose: SessionCommandTask = started.task;
   // The child runs exactly the packaged command the host handed it.
   const command = compose.prompt.split('\n').find(line => line.includes('merge-to-pptx-hybrid.mjs')) ?? '';
   return { receipt, compose, history, file: path.join(directory, path.basename(directory) + '.pptx'), command };
 }
+
+function packagedRun(title: string, directory: string, startedAt: number, success: boolean): Message[] {
+  const call = (name: string, arguments_: Record<string, unknown>, timestamp: number, ok: boolean): Message[] => [
+    { id: name, role: 'assistant', content: '', timestamp, toolCalls: [{ id: name, name, arguments: arguments_ }] },
+    { id: `${name}-result`, role: 'tool', content: '', timestamp: timestamp + 1, toolResults: [{ toolCallId: name, success: ok, output: ok ? 'ok' : 'exit code 1' }] },
+  ];
+  return [
+    { id: 'task-title', role: 'user', isMeta: true, content: title, timestamp: startedAt },
+    ...call('Write', { file_path: path.join(directory, 'slides.json'), content: '[]' }, startedAt + 1, true),
+    ...call('Bash', { command: 'node packaged-step.mjs' }, startedAt + 3, success),
+  ];
+}
+
+it.each([
+  [3, { outputs: [{ format: 'png', file: 'ppt_samples/a.png' }] }],
+  [2, { outputs: [{ format: 'image/png', file: 'ppt_samples/a.png' }] }],
+  [0, {}],
+  [3, { read_only: true, inputs: ['draft.json'], hostOwned: true }],
+] as const)('checks the preview contract with %i PNGs, ignoring draft %j', async (count, draft) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'preview-contract-')));
+  try {
+    const scoped = createWorkspaceScope('slides', [{ sourceId: 'project', path: root, role: 'primary', access: 'read_write' }]);
+    messages.getMessages.mockResolvedValue([first]);
+    const title = '生成 PPT 样张';
+    await executeDelegateTask({ ...args, ...draft, title }, { ...ctx, workspace: root, workspaceScope: scoped, workingDir: root }, allow);
+    const preview = getSessionCommandCenter().list('chat')[0];
+    const directory = preview.options!.pptSample!.directory;
+    const requestedOutputs = preview.options?.requestedOutputs;
+    const files = ['corporate', 'minimal', 'bold-editorial'].map(theme => path.join(directory, 'theme-samples', `${theme}.png`));
+    expect(requestedOutputs).toEqual({ hostOwned: true, inputs: [], outputs: files.map(file => ({ format: 'png', file })) });
+    const startedAt = Date.now() - 1000;
+    mkdirSync(path.dirname(files[0]), { recursive: true });
+    writeFileSync(path.join(directory, 'slides.json'), '[]');
+    files.slice(0, count).forEach(file => writeFileSync(file, 'sample'));
+    const run = packagedRun(title, directory, startedAt, true);
+    const complete = count === 3;
+    const report = files.map(file => `![sample](<${file}>)`).join('\n');
+    const gate = await runDeliverableDiskCheckGate({ workingDirectory: root, messages: run, requestedOutputs, finalText: complete ? report : '', repairsUsed: 0 });
+    expect(gate.action).toBe(complete ? 'pass' : 'repair');
+    const orchestrator = { getMessages: () => run } as AgentOrchestrator;
+    const completion = resolveBackgroundRunCompletion(orchestrator, new Set(), root, 'chat', undefined, undefined, preview.id, requestedOutputs, startedAt);
+    expect(completion.type).toBe(complete ? 'task_completed' : 'task_error');
+    if (complete) {
+      const { prompts } = await wakeAfterCompose({ ...preview, status: 'completed', resultText: report }, [{ ...first, timestamp: 1 }]);
+      expect(prompts).toHaveLength(1);
+      for (const file of files) expect(prompts[0]).toContain(`](<${file}>)`);
+      expect(prompts[0]).toContain('These three images are the only outputs of this step and replace any filename checklist later in this message.');
+    } else {
+      expect(completion.data.verdict).toBe('deliverable_incomplete');
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('keeps ordinary drafted outputs but ignores the model ownership flag', async () => {
+  messages.getMessages.mockResolvedValue([{ ...first, content: 'Write a report' }]);
+  const outputs = [{ format: 'pdf', file: 'report.pdf' }];
+  await executeDelegateTask({ ...args, title: 'Write a report', prompt: 'Write report.pdf', outputs, hostOwned: true }, ctx, allow);
+  expect(getSessionCommandCenter().list('chat')[0].options?.requestedOutputs).toEqual({ outputs, inputs: [] });
+});
+
+it.each(['non-zero', 'no file', 'empty', 'stale', 'fresh'])('checks compose completion: %s', async state => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'compose-contract-')));
+  try {
+    const { compose, file } = await composeAfterChoice(request, root);
+    const requestedOutputs = compose.options?.requestedOutputs;
+    expect(requestedOutputs).toEqual({ hostOwned: true, inputs: [], outputs: [{ format: 'pptx', file }] });
+    const startedAt = Date.now() - 1000;
+    if (state === 'fresh' || state === 'stale' || state === 'empty') writeFileSync(file, state === 'empty' ? '' : 'deck');
+    if (state === 'stale') utimesSync(file, new Date(startedAt - 1000), new Date(startedAt - 1000));
+    const run = packagedRun(draftedCompose.title, path.dirname(file), startedAt, state !== 'non-zero');
+    const completion = resolveBackgroundRunCompletion({ getMessages: () => run } as AgentOrchestrator, new Set(), root, 'chat', undefined, undefined, compose.id, requestedOutputs, startedAt);
+    expect(completion.type).toBe(state === 'fresh' ? 'task_completed' : 'task_error');
+    if (['no file', 'empty', 'stale'].includes(state)) expect(completion.data.verdict).toBe('deliverable_incomplete');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 function runMerge(command: string) {
   const env = { ...process.env };
@@ -444,7 +531,7 @@ async function wakeAfterCompose(task: SessionCommandTask, history: Message[]) {
     hasQueuedUserInput: () => false, isVoiceSession: () => false, recordWakeFailureNote: vi.fn(async () => undefined),
     recordWakeDeferredNote: vi.fn(async () => undefined), setTimeout: vi.fn(() => 1), clearTimeout: vi.fn(), logger: { info: vi.fn(), warn: vi.fn() },
   } as unknown as ForegroundWakeDependencies;
-  await createForegroundWake(dependencies)(task, 'completed');
+  await createForegroundWake(dependencies)(task, task.status === 'failed' ? 'failed' : 'completed');
   return { replies: deliverForegroundReply.mock.calls.map(([, message]) => message.content), prompts: sendMessage.mock.calls.map(([prompt]) => prompt) };
 }
 

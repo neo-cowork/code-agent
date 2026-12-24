@@ -3,6 +3,9 @@
 // 并撤下这个助手还没答的提问（宿主关机时的提问由 backgroundQuestionLedger 留给重启恢复）。
 import { screenshotDelivery } from './screenshotDelivery';
 import { inferArtifactKind, inferMimeType } from '../tools/artifacts/artifactMeta';
+import { statSync } from 'node:fs';
+import { formatSessionTaskDeliveryFailure } from '../../shared/constants/sessionCommandCenter';
+import { createLogger } from '../services/infra/logger';
 import { basename, resolve } from 'node:path';
 import { checkBackgroundWrites, type RequestedOutputs } from './requestedOutputSlots';
 import type { RunStartFileEvidence, WorkspaceSnapshot } from '../agent/workspaceSnapshot';
@@ -19,6 +22,19 @@ import { abortBackgroundQuestionsForHelper } from '../tools/utils/backgroundQues
 import { resolveBackgroundRunTerminal, resolveParkedBrowserTakeoverOnRunError } from './backgroundRunOutcome';
 import type { BackgroundRunEventFilter } from './backgroundRunEventFilter';
 import type { BackgroundTaskRun } from './taskManagerTypes';
+
+const logger = createLogger('BackgroundRunFinish');
+
+function outputFailure(file: string | undefined, startedAt: number | undefined) {
+  try {
+    const info = file ? statSync(file) : undefined;
+    if (!info?.isFile()) return 'missing';
+    if (info.size === 0) return 'empty';
+    if (startedAt === undefined || info.mtimeMs < startedAt) return 'stale';
+  } catch {
+    return 'missing';
+  }
+}
 
 type BackgroundRunCompletion = {
   type: ReturnType<typeof resolveBackgroundRunTerminal>['type'];
@@ -88,6 +104,17 @@ export function resolveBackgroundRunCompletion(
     sessionId,
     locale,
   });
+  if (terminal.type === 'task_completed' && requestedOutputs?.hostOwned) {
+    const failures = requestedOutputs.outputs.flatMap(({ file }) => {
+      const reason = outputFailure(file, startedAt);
+      return reason ? [{ file, reason }] : [];
+    });
+    if (failures.length) {
+      const verdict = 'deliverable_incomplete';
+      logger.warn('Packaged task output check failed', { taskId, sessionId, failures });
+      return { type: 'task_error', data: { verdict, error: formatSessionTaskDeliveryFailure(verdict, locale) } };
+    }
+  }
   const prompt = messages.findLast((message) => message.role === 'user')?.content;
   const plan = prompt && delegatedPlanText(prompt);
   const requestedWrite = terminal.type === 'task_completed' && !stripCardToolCallMarkup(terminal.data.conclusion ?? '')

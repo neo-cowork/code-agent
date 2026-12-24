@@ -6,6 +6,7 @@ import type { WorkspaceScope } from '../../../shared/contract/project';
 import { PPT_STEP_JUDGE } from '../../../shared/constants';
 import { extractPresentationSlideText } from '../../../shared/ooxml/presentationPackageIndex';
 import { quickTask } from '../../model/quickModel';
+import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 import type { Logger } from '../../protocol/tools';
 import { detectTaskFeatures } from '../../prompts/systemReminders';
 import { resolveWorkspacePath } from '../../runtime/workspaceScope';
@@ -179,6 +180,16 @@ function outputPath(dir: string): string {
   return path.join(dir, name + '.pptx');
 }
 
+export function pptSampleRequestedOutputs(job: PptSampleJob): RequestedOutputs {
+  return {
+    hostOwned: true,
+    inputs: [],
+    outputs: job.stage === 'preview'
+      ? themes.map(theme => ({ format: 'png', file: samplePath(job.directory, theme) }))
+      : [{ format: 'pptx', file: outputPath(job.directory) }],
+  };
+}
+
 function images(dir: string): string {
   return themes.map(t => `![${t}](<${samplePath(dir, t)}>)`).join('\n\n');
 }
@@ -268,10 +279,13 @@ export function pptSampleReport(task: SessionCommandTask): string {
     return `\nThe host found no deck written by this task at <${outputPath(job.directory)}>. In the user's language, say that the ${job.theme} deck was not delivered this time.`
       + ' Do not describe slides, figures or files, and do not ask again.';
   }
-  if (!themes.every(t => task.resultText?.includes(samplePath(job.directory, t)))) return '';
+  if (task.status !== 'completed' || !themes.every(t => task.resultText?.includes(samplePath(job.directory, t)))) {
+    return '\nDo not show preview images or ask the user to choose a style.';
+  }
   return [
     '',
     'Show these three Markdown images verbatim in one assistant message BEFORE calling AskUserQuestion once for style (labels corporate, minimal, bold-editorial, recommended).',
+    'These three images are the only outputs of this step and replace any filename checklist later in this message. Do not add file links or paths or report the PPTX as missing.',
     'Preserve angle brackets. Describe only the actual palette differences: blue accent on pale background for corporate, white with dark accent for minimal, dark with amber accent for bold-editorial.',
     'After the user answers, call no more tools. Reply with one short sentence confirming the chosen style, without file paths, and end it with [用 <theme> 合成整套 PPT](!send), substituting the chosen theme.',
     images(job.directory),

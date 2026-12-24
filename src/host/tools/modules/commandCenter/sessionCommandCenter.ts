@@ -1,7 +1,7 @@
 import { createLogger } from '../../../services/infra/logger';
 import { broadcastToRenderer } from '../../../platform';
 import { IPC_CHANNELS } from '../../../../shared/ipc';
-import { pptSamplePlan, pptSampleReceipt, pptSampleRoute, type PptSampleJob } from '../../../services/commandCenter/pptSample';
+import { pptSamplePlan, pptSampleReceipt, pptSampleRequestedOutputs, pptSampleRoute, type PptSampleJob } from '../../../services/commandCenter/pptSample';
 import { buildDelegatedTaskPrompt, delegatedPlanText, isDelegatedTaskPrompt, keptBrowserWindowNote } from '../../../services/commandCenter/delegationGuidance';
 import { inheritBackgroundToolScope } from '../../../agent/subagentExecutionContext';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../../shared/telemetryRecovery';
@@ -342,7 +342,7 @@ export async function executeDelegateTask(
     options: {
       mode: 'normal',
       ...(confirmBeforeRun ? { confirmBeforeRun: true } : {}),
-      requestedOutputs: bindRequestedOutputs(args),
+      requestedOutputs: pptSample ? pptSampleRequestedOutputs(pptSample) : bindRequestedOutputs(args),
       ...(pptSample ? { pptSample } : {}),
       displayContent: delegatedPlanText(prompt),
       browserShellDetourUserPrompt: originalRequest ?? '',
