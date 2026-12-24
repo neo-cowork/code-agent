@@ -143,15 +143,15 @@ function assemble(ctx: ContextAssemblyCtx, input: Input, original: ToolDefinitio
   const facing = declaration === runCodeDeclaration && supportsTool && tools.length;
   const selected = facing ? candidates(ctx, tools, original, false) : [];
   const adapted = facing ? candidates(ctx, tools, original, true) : [];
-  // Never attach these signatures to a direct definition or persist them alongside
-  // request diagnostics. Shadow only estimates their cost. An isolated test run sends
-  // them once, on the entry itself.
-  const estimate = { ...runCodeDeclaration, description: [
-    runCodeDeclaration.description, ...selected.map(child => child.signature),
-  ].join('\n') };
+  // Estimate the exact definition we would send, including only installed SDK
+  // signatures. Shadow estimates the same projection but never sends it.
+  const signatures = adapted.map(child => child.signature);
+  const toolsWithEntry = adapted.length > 0
+    ? [...tools, schemaToDefinition({ ...runCodeDeclaration, description: entryDescription(signatures) }, {})]
+    : undefined;
   const limit = runtime.inferenceOptions?.maxInputTokens;
-  const overBudget = limit && limit > 0 && selected.length > 0
-    && estimateInferenceInputTokens(messages, [...tools, schemaToDefinition(estimate, {})]) > limit;
+  const overBudget = limit && limit > 0 && toolsWithEntry
+    && estimateInferenceInputTokens(messages, toolsWithEntry) > limit;
   function reason() {
     if (mode === 'off') return 'configuration';
     if (runtime.channelGuest || runtime.unattendedTurn || runtime.auxiliaryRun || runtime.budgetScope === 'unattended'
@@ -167,9 +167,10 @@ function assemble(ctx: ContextAssemblyCtx, input: Input, original: ToolDefinitio
   // The first closing reason, or else the mode itself: the whole plan holds.
   const offReason = reason();
   const projected = offReason === mode ? adapted : [];
-  const sdk = projected.map(child => child.signature);
+  const sdk = offReason === mode ? signatures : [];
   // Only an isolated test run sends the entry, after every other tool at a fixed place.
-  const sent = mode === 'test' && projected.length > 0;
+  const sentTools = mode === 'test' && offReason === mode ? toolsWithEntry : undefined;
+  const sent = sentTools !== undefined;
   const executable = sent ? projected.map(child => child.identity) : [];
   // What an executing program may still use. Cheap enough to poll: the registry and the
   // run's admission, never the request assembly or its token estimate.
@@ -181,7 +182,6 @@ function assemble(ctx: ContextAssemblyCtx, input: Input, original: ToolDefinitio
     admitted: () => parentAdmitted() && !isEmergencyStopActive()
       && admitted(ctx, tools.filter(tool => projected.some(child => child.schema.name === tool.name))).length === projected.length,
   } : undefined;
-  const entry = sent ? schemaToDefinition({ ...runCodeDeclaration, description: entryDescription(sdk) }, {}) : undefined;
   const diagnostics = {
     mode, version, offReason, parentAllowed, candidateCount: selected.length, adaptedCount: adapted.length,
     candidateHash: fingerprintToolTable(selected.map(child => ({ name: child.identity, description: child.signature }))),
@@ -189,7 +189,7 @@ function assemble(ctx: ContextAssemblyCtx, input: Input, original: ToolDefinitio
     toolHash: fingerprintToolTable(supportsTool ? tools : []),
     searchHash: fingerprintToolTable(index.map(name => ({ name }))),
   };
-  return { scope, tools: entry ? [...tools, entry] : tools, index, sdk, executable, diagnostics, supportsTool, program };
+  return { scope, tools: sentTools ?? tools, index, sdk, executable, diagnostics, supportsTool, program };
 }
 
 /**

@@ -17,7 +17,7 @@ import { INTERACTIVE_SCRIPT } from '../../../src/shared/constants/interactiveScr
 import { SCRIPT_RUNTIME } from '../../../src/shared/constants/scriptRuntime';
 import { InteractiveTurn } from '../../../src/host/agent/scriptRuntime/interactiveTurn';
 import { classifyExecutionPhase } from '../../../src/host/tools/executionPhase';
-import { estimateInferenceInputTokens } from '../../../src/host/agent/runtime/contextAssembly/inferenceInputBudget';
+import { assertInputTokenBudget, estimateInferenceInputTokens } from '../../../src/host/agent/runtime/contextAssembly/inferenceInputBudget';
 import { globSchema } from '../../../src/host/tools/modules/file/glob.schema';
 import { readSchema } from '../../../src/host/tools/modules/file/read.schema';
 import type { ProgramCall } from '../../../src/host/protocol/tools';
@@ -255,6 +255,32 @@ describe('isolated test entry', () => {
     // Shadow keeps 01's meaning: counted, not sent.
     expect(fixture().read().diagnostics).toMatchObject({ mode: 'shadow', adaptedCount: 2, sent: false, projectedCount: 2, executableCount: 0 });
     expect(fixture().read().tools.some(tool => tool.name === 'run_code')).toBe(false);
+  });
+
+  it.runIf(ready).each([2, 1])('keeps the direct request sendable when the full program definition with %i adapters is one token over budget', adaptedCount => {
+    open();
+    const { ctx, input, read } = fixture(['Read', 'Glob']);
+    // Read stays directly callable even if its SDK signature cannot be sent.
+    if (adaptedCount === 1) adapters.delete(readSchema);
+    try {
+      const full = read();
+      expect(full.diagnostics).toMatchObject({ sent: true, candidateCount: 2, adaptedCount });
+      const exact = estimateInferenceInputTokens(input.messages, full.tools);
+      const inferenceOptions = { maxInputTokens: exact };
+      Object.assign(ctx.runtime, { inferenceOptions });
+      expect(read().tools).toEqual(full.tools);
+      assertInputTokenBudget(input.messages, full.tools, inferenceOptions);
+
+      inferenceOptions.maxInputTokens = exact - 1;
+      expect(() => assertInputTokenBudget(input.messages, full.tools, inferenceOptions)).toThrow(/input token budget exceeded/);
+      const tight = read();
+      assertInputTokenBudget(input.messages, tight.tools, inferenceOptions);
+      expect(tight.diagnostics).toMatchObject({ offReason: 'budget', sent: false, projectedCount: 0, executableCount: 0 });
+      expect(tight.tools).toEqual(input.tools);
+      expect(tight.sdk).toEqual([]);
+    } finally {
+      install();
+    }
   });
 
   it.runIf(ready)('hands a bound live call to execution once and settles it on drift or revocation', () => {
