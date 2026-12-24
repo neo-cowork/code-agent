@@ -856,10 +856,11 @@ export class SessionCommandCenter {
     this.shellHold.noteToolCallEnd(task.id, result);
 
     if (result.success) {
-      const failure = task.progress?.lastToolFailure;
-      if (failure && failure.tool === tool) {
-        const progress = { ...task.progress };
-        delete progress.lastToolFailure;
+      const next = withToolCallOutcome(task.progress, result);
+      const clearFailure = next?.lastToolFailure?.tool === tool;
+      if (next !== task.progress || clearFailure) {
+        const progress = clearFailure ? { ...next } : next;
+        if (clearFailure && progress) delete progress.lastToolFailure;
         task.progress = progress;
         task.updatedAt = Date.now();
         this.projectTask(task);

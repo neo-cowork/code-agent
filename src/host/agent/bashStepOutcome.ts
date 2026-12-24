@@ -39,7 +39,8 @@ export function appendBashStep(steps: readonly BashStep[] | undefined, step: Bas
 }
 
 /**
- * 同 callId 的 Bash 步骤按结局落标（未执行 → notRun；执行了但失败 → failed）；没有该 callId、或调用成功 → 原样返回。
+ * 同 callId 的 Bash 步骤按结局落标（未执行 → notRun；执行了但失败 → failed；执行成功 → succeeded）；
+ * 没有该 callId → 原样返回。
  * 模块内用：出口是 withToolCallOutcome（委派任务进度）和 markSubagentToolOutcome（成员执行器的步骤账本）。
  */
 function markBashStepOutcome(
@@ -47,8 +48,12 @@ function markBashStepOutcome(
   callId: string,
   outcome: ToolStepOutcome,
 ): BashStep[] | undefined {
-  if (!steps || outcome === 'completed') return steps as BashStep[] | undefined;
-  const mark = outcome === 'notRun' ? { notRun: true } : { failed: true };
+  if (!steps) return steps;
+  const mark = outcome === 'notRun'
+    ? { notRun: true }
+    : outcome === 'failed'
+      ? { failed: true }
+      : { succeeded: true };
   return steps.some((step) => step.callId === callId)
     ? steps.map((step) => (step.callId === callId ? { ...step, ...mark } : step))
     : steps as BashStep[];
@@ -64,6 +69,7 @@ function markLastToolStepOutcome(
     return isBashTool(step.tool) ? { ...step, notRun: true } : step;
   }
   if (result.success === false) return { ...step, failed: true };
+  if (result.success === true && isBashTool(step.tool)) return { ...step, succeeded: true };
   return step;
 }
 
@@ -149,6 +155,27 @@ export function toolRanFailedCallIds(
   for (const message of messages) {
     for (const result of message.toolResults ?? []) {
       if (result.success === false && !toolResultNeverRan(result)) ids.add(result.toolCallId);
+    }
+  }
+  return ids;
+}
+
+/**
+ * 重建节点时的「执行成功」callId 集：执行器快照里已落 succeeded 的 Bash 步骤、
+ * 逐次调用表 toolSteps 里 status='completed' 的记录、以及消息里结构化结果 success=true 的那批。
+ * 一律按 callId，不按命令文本。
+ */
+export function toolSucceededCallIds(
+  messages: readonly Pick<Message, 'toolResults'>[],
+  snapshotSteps?: readonly BashStep[],
+  toolSteps?: readonly SwarmAgentToolStep[],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const step of snapshotSteps ?? []) if (step.succeeded && step.callId) ids.add(step.callId);
+  for (const step of toolSteps ?? []) if (step.status === 'completed' && step.callId) ids.add(step.callId);
+  for (const message of messages) {
+    for (const result of message.toolResults ?? []) {
+      if (result.success === true && !toolResultNeverRan(result)) ids.add(result.toolCallId);
     }
   }
   return ids;
