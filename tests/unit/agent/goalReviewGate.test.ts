@@ -58,6 +58,7 @@ import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { GoalModeController, buildGoalContract } from '../../../src/host/agent/goalModeController';
 import { handleGoalCompletionGate } from '../../../src/host/agent/runtime/goalCompletionGate';
 import { visibleAssistantText } from '../../../src/host/agent/runtime/narrationSuppression';
+import { quotedRepliesRequested } from '../../../src/host/agent/runtime/replyOnlyGoal';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import type { ContextAssembly } from '../../../src/host/agent/runtime/contextAssembly';
 import { buildGoalContractReview } from '../../../src/renderer/components/features/chat/ChatInput/parseGoalCommand';
@@ -228,6 +229,19 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     executorState.execute.mockResolvedValue({ success: true, output: 'VERDICT: PASS' });
     expect(await h.run()).toBe('break');
     expect(executorState.execute.mock.calls[0][0]).not.toContain('【宿主逐字核对】');
+  });
+
+  it.each([
+    ['请只在当前对话回复「通过」，不要回复「不通过」', ['通过']],
+    ['Reply in chat with “yes”, do not reply with “no”', ['yes']],
+    ['在当前对话回复「不要停」，最后回复「好」', ['不要停', '好']],
+    ['Don’t forget to reply “done” in this chat', ['done']],
+    ['在当前对话里写一句祝福，不要只回复「好」', []],
+    ['请在当前对话回复「A」或者回复「B」', []],
+    ['在对话里看一下这句话，如果通顺就回复「通顺」，否则回复「不通顺」', []],
+    ['Reply “ok” in this chat if you understand, otherwise reply “no”', []],
+  ])('compares only the quotes the goal wants to see: %s', (goal, wanted) => {
+    expect(quotedRepliesRequested(goal)).toEqual(wanted);
   });
 
   it('keeps recalled source text separate so the reviewer can reject an inaccurate quotation', async () => {

@@ -230,7 +230,7 @@ function asksForReply(clause: string, wantsReply: boolean): boolean {
 export function isReplyOnlyGoal(goal: string, reviewCondition: string): boolean {
   const clauses = requestClauses(goal);
   // The goal contract closes with limits such as “只修改与目标直接相关的文件”; those ask for nothing.
-  const conditions = requestClauses(reviewCondition).filter((clause) => !/^\s*(?:只|仅|only\b)/iu.test(clause));
+  const conditions = requestClauses(reviewCondition).filter((clause) => !/^\s*(?:只|仅|only )(?:修改|改动|change|edit|modify|touch)/iu.test(clause));
   if ([...clauses, ...conditions].some((clause) => clause.length > LONGEST_CLAUSE)) return false;
   if (namesFile(goal) || namesFile(reviewCondition)) return false;
   if (asksWhatACommandPrints(goal) || asksWhatACommandPrints(reviewCondition)) return false;
@@ -246,11 +246,20 @@ export function isReplyOnlyGoal(goal: string, reviewCondition: string): boolean 
 const LITERAL_REPLY_INTRO = /(?:回复|答复|回答)(?:中|里|正文)?\s*(?:(?:应当?|必须)?(?:出现|包含)|为)?\s*(?:短语|原文|内容)?\s*[:：]?\s*$|\b(?:reply|respond|answer)(?: in (?:this |the )?chat)?(?: (?:with|must contain|should contain))?(?: (?:the )?(?:exact )?(?:phrase|text))?\s*:?\s*$/iu;
 // A question or a pick-one request turns a quote such as “yes/no” into options.
 const ASKS_OR_OFFERS_CHOICE = /[?？]|吗|是不是|是否|判断|[选挑]|回答|□\s*(?:或|还是|、|\/|or\b)\s*□|\b(?:answer|choose|pick|select|whether|which|either|one of)\b/iu;
+// “如果……回复「A」，否则回复「B」” and “回复「A」或者回复「B」” want one of the quotes, not all of them.
+const DEPENDS = /如果|假如|要是|否则|\b(?:if|unless|otherwise|depending)\b|□[^□。；;\n]*(?:或|\bor\b)[^□。；;\n]*□/iu;
+// “不要只回复「好」” does not ask for the quote either.
+const NOT_JUST = /(?:不要|别|不能|不得)(?:只|仅|光)[^，,。；;！!？?\n]*$|\b(?:do not|don['’]t|never) (?:just|only)\b[^,.;!?\n]*$/iu;
 
-/** Texts the goal asks to have repeated as they are; empty when it asks a question. */
+/** Texts the goal asks to have repeated as they are; empty when it asks a question or sets a condition. */
 export function quotedRepliesRequested(goal: string): string[] {
-  if (ASKS_OR_OFFERS_CHOICE.test(goal.replace(QUOTED_TEXT, '□'))) return [];
+  const outline = goal.replace(QUOTED_TEXT, '□');
+  if (ASKS_OR_OFFERS_CHOICE.test(outline) || DEPENDS.test(outline)) return [];
+  // Same length as the goal, so that words inside a quote cannot negate what follows it.
+  const masked = goal.replace(QUOTED_TEXT, (quote) => `${quote[0]}${'□'.repeat(quote.length - 2)}${quote.at(-1)}`);
+  const forbidden = [...masked.matchAll(NEGATED_SPAN)].map((span) => [span.index, span.index + span[0].length]);
   return [...goal.matchAll(QUOTED_TEXT)]
-    .filter(({ index }) => LITERAL_REPLY_INTRO.test(goal.slice(0, index)))
+    .filter(({ index }) => LITERAL_REPLY_INTRO.test(goal.slice(0, index)) && !NOT_JUST.test(masked.slice(0, index))
+      && !forbidden.some(([from, to]) => index >= from && index < to))
     .map(([quoted]) => quoted.slice(1, -1));
 }

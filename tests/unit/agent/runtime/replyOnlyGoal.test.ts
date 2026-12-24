@@ -215,6 +215,8 @@ Explain CI/CD to a beginner in this chat, no files
 在当前对话里列出 5 个和 Node.js 同类的运行时
 Which is faster, TCP/IP or UDP? Reply here.
 写个三行小诗，直接在当前对话回复，不需要文件
+请只在当前对话回复「通过」，不要回复「不通过」
+Reply in chat with “yes”, do not reply with “no”
 在对话里解释 ls 命令是做什么的
 解释 pwd 命令的作用
 在对话里介绍 grep 的用法
@@ -767,6 +769,11 @@ const goals = (block: string) => block.trim().split('\n');
 const verdicts = (goal: string) => [zh, en].map((language) => isReplyOnlyGoal(goal, buildGoalContractReview({ goal }, language)));
 
 describe('isReplyOnlyGoal', () => {
+  it('reads a custom condition that starts with 只, unlike the contract limits', () => {
+    expect(isReplyOnlyGoal('在当前对话里解释 Node.js 是什么', '只运行测试并全部通过')).toBe(false);
+    expect(isReplyOnlyGoal('在当前对话里解释 Node.js 是什么', '只修改与目标直接相关的文件')).toBe(true);
+  });
+
   it('lets a goal finish on the chat reply when that is all it asks for', () => {
     expect(goals(REPLY_SETTLES).filter((goal) => verdicts(goal).includes(false))).toEqual([]);
   });
