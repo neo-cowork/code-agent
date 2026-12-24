@@ -18,7 +18,7 @@ import {
 import {
   compressProgramOutcomeToBudget,
   parseProgramOutcome,
-} from '../../agent/scriptRuntime/programOutcome';
+} from '../../agent/scriptRuntime/programOutcomePure';
 import { BASH } from '../../../shared/constants';
 import { INTERACTIVE_SCRIPT } from '../../../shared/constants/interactiveScript';
 import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';

@@ -77,7 +77,7 @@ import { estimateInferenceInputTokens } from '../../../../../src/host/agent/runt
 import { buildContextTranscriptEntries } from '../../../../../src/host/agent/runtime/contextAssembly/transcriptProjection';
 import type { ContextAssemblyCtx } from '../../../../../src/host/agent/runtime/contextAssembly/shared';
 import { InteractiveTurn } from '../../../../../src/host/agent/scriptRuntime/interactiveTurn';
-import { parseProgramOutcome } from '../../../../../src/host/agent/scriptRuntime/programOutcome';
+import { parseProgramOutcome } from '../../../../../src/host/agent/scriptRuntime/programOutcomePure';
 import { CompressionState } from '../../../../../src/host/context/compressionState';
 import { applyToolResultBudget } from '../../../../../src/host/context/layers/toolResultBudget';
 import { HookManager } from '../../../../../src/host/hooks/hookManager';

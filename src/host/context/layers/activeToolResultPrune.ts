@@ -15,7 +15,7 @@ import * as fs from 'fs';
 import { CompressionState } from '../compressionState';
 import { estimateTokens } from '../tokenEstimator';
 import { spillToolResultArchive, SPILL_NOTICE_MARKER, type ToolResultArchiveRef } from '../../utils/toolResultSpill';
-import { parseProgramOutcome } from '../../agent/scriptRuntime/programOutcome';
+import { parseProgramOutcome } from '../../agent/scriptRuntime/programOutcomePure';
 
 export interface ActiveToolResultPruneConfig {
   enabled: boolean;

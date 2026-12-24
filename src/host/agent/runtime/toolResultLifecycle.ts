@@ -1,5 +1,6 @@
 import { MAILBOX_SEND_UNCONFIRMED_CODE, SCRIPT_RUNTIME } from '../../../shared/constants';
-import { buildProgramOutcome, isProgramOutcome, type ProgramEvidenceSnapshot } from '../scriptRuntime/programOutcome';
+import { buildProgramOutcome, type ProgramEvidenceSnapshot } from '../scriptRuntime/programOutcome';
+import { isProgramOutcome, recordCancelledProgramOutcome } from '../scriptRuntime/programOutcomePure';
 import { peekEnvBlockedNote } from './envBlockedNotes';
 import type { HookManager } from '../../hooks/hookManager';
 import { trimIdentifierArgs } from '../../tools/trimIdentifierArgs';
@@ -625,8 +626,6 @@ export function reconcileProgramOutcomeAfterLifecycle(
   return result;
 }
 
-const cancelledProgramOutcomes = new Map<string, ReturnType<typeof buildProgramOutcome>>();
-
 /** Attach a host-issued cancelled ProgramOutcome when a run aborts during run_code. */
 export function attachCancelledProgramOutcome(
   cancelledResult: ToolResult,
@@ -657,13 +656,6 @@ export function attachCancelledProgramOutcome(
     programOutcome,
     ...(programOutcome.untrusted ? { memoryTainted: true } : {}),
   };
-  cancelledProgramOutcomes.set(cancelledResult.toolCallId, programOutcome);
+  recordCancelledProgramOutcome(cancelledResult.toolCallId, programOutcome);
   return cancelledResult;
-}
-
-/** Consume the host-issued cancelled ProgramOutcome recorded for a cancelled run_code call. */
-export function consumeCancelledProgramOutcome(toolCallId: string) {
-  const outcome = cancelledProgramOutcomes.get(toolCallId);
-  if (outcome) cancelledProgramOutcomes.delete(toolCallId);
-  return outcome;
 }

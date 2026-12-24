@@ -13,7 +13,8 @@ import {
 import { CompressionState } from '../../../../src/host/context/compressionState';
 import { estimateTokens } from '../../../../src/host/context/tokenEstimator';
 import { SPILL_NOTICE_MARKER, readToolResultArchive } from '../../../../src/host/utils/toolResultSpill';
-import { buildProgramOutcome, parseProgramOutcome } from '../../../../src/host/agent/scriptRuntime/programOutcome';
+import { buildProgramOutcome } from '../../../../src/host/agent/scriptRuntime/programOutcome';
+import { parseProgramOutcome } from '../../../../src/host/agent/scriptRuntime/programOutcomePure';
 
 // mock factory 与测试体各自计算同一确定性路径（避免 vi.hoisted 跨作用域引用）
 const spillTestRoot = path.join(os.tmpdir(), `neo-budget-spill-test-${process.pid}`);

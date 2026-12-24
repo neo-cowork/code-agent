@@ -1,9 +1,11 @@
 import type { Message, ToolCall, ToolResult } from '../../../shared/contract';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
 import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
-import { buildProgramOutcome } from '../scriptRuntime/programOutcome';
+import {
+  buildSimpleCancelledProgramOutcome,
+  consumeCancelledProgramOutcome,
+} from '../scriptRuntime/programOutcomePure';
 import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
-import { consumeCancelledProgramOutcome } from './toolResultLifecycle';
 
 const CANCELLED_TOOL_CALL_PLACEHOLDER =
   '[no result: this tool call was cancelled before a result was recorded; do not assume it ran or succeeded]';
@@ -64,13 +66,7 @@ export function persistCancelledToolCallClosures<TPersistResult extends void | P
     if (isProgram) {
       const recorded = consumeCancelledProgramOutcome(toolCall.id);
       const isInterrupted = input.messageIdSuffix === 'interrupted-tool-results';
-      const programOutcome = recorded ?? buildProgramOutcome({
-        ok: false,
-        errorCode: isInterrupted ? 'INTERRUPTED' : 'CANCELLED',
-        terminal: isInterrupted ? 'PROCESS_EXIT' : 'STOPPED',
-        settled: !isInterrupted,
-        cancelled: !isInterrupted,
-      });
+      const programOutcome = recorded ?? buildSimpleCancelledProgramOutcome(isInterrupted);
       return {
         toolCallId: toolCall.id,
         success: false,
