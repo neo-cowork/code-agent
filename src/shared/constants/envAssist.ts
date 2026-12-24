@@ -11,6 +11,9 @@ export const APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS = 90_000;
 /** Let queued and follow-up scripts fail fast after an unanswered permission dialog. */
 export const APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS = 5_000;
 
+/** macOS answers the silent permission check in milliseconds, but holds it while its own dialog for that app is open. */
+export const APPLE_EVENTS_PERMISSION_HELD_CHECK_MS = 5_000;
+
 /** Authorized warm Mail.app can still stall 16-27s on the main thread when creating a new outgoing message. */
 export const MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS = 45_000;
 

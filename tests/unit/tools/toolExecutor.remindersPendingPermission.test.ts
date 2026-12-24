@@ -2,7 +2,7 @@
 // Real ToolExecutor, resolver, tool modules and Reminders connector; only the process, passive shell and ledger are stubbed.
 // Evidence class: hermetic-protocol.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS, APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS } from '../../../src/shared/constants/envAssist';
+import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS, APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS, ENV_ASSIST_BRIDGE_TIMEOUT_MS } from '../../../src/shared/constants/envAssist';
 
 const seam = vi.hoisted(() => ({
   language: 'en' as 'zh' | 'en',
@@ -123,6 +123,21 @@ describe('③ the approval step stops after one permission wait', () => {
       expect(seam.launch).toHaveBeenCalledTimes(2);
     });
   }
+
+  // Real macOS: an open dialog also holds the silent check, so the second reading never answers.
+  it.each(cases)('$tool ends the same way when the dialog holds the silent check', async ({ tool, args, unchanged }) => {
+    killAtBudget();
+    seam.probe.mockImplementation(() => seam.launch.mock.calls.length === 0 ? Promise.resolve(-1744) : new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('env_assist_bridge:bridge_unreachable')), ENV_ASSIST_BRIDGE_TIMEOUT_MS);
+    }));
+    const call = start(tool, args);
+    await vi.advanceTimersByTimeAsync(TOOL_LIMIT_MS - 1);
+    expect({ launches: seam.launch.mock.calls.length, cards: call.requestPermission.mock.calls.length, ended: call.elapsed() !== undefined })
+      .toEqual({ launches: 1, cards: 0, ended: true });
+    await expect(call.result).resolves.toMatchObject({
+      success: false, error: expect.stringContaining(unchanged), metadata: { code: 'awaiting_permission' },
+    });
+  });
 
   it('gives the same failure the tool module gives', async () => {
     killAtBudget();

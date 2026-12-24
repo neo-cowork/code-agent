@@ -9,7 +9,7 @@ import fs from 'fs';
 import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../base';
 import { appleScriptFailureLogDetail, AwaitingAutomationPermission, probeFailureDetailCode } from './appleScriptFailure';
 import { createLogger } from '../../services/infra/logger';
-import { readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
+import { readAutomationAnswer, readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
 import { MailQueueTimeout, mailWriteBudget } from './mailWriteBudget';
 import { syncMailAccountsBeforeRead } from './mailSync';
 import {
@@ -506,7 +506,7 @@ async function probeMailAccess(): Promise<MailAccountItem[]> {
     throw new Error('Mail connector is only available on macOS.');
   }
 
-  const passiveBeforeProbe = await readPassiveAutomationStatus(AUTOMATION_BUNDLE_IDS.mail);
+  const passiveBeforeProbe = await readAutomationAnswer(AUTOMATION_BUNDLE_IDS.mail);
   try {
     const accounts = await listAccounts();
     markMailReadReady(accounts.length === 0);

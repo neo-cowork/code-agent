@@ -4,12 +4,17 @@ import type { PassiveBridge, ProbeResult } from '../../permissions/envAssist/pro
 import { resolveShellBridgeClientFromEnv } from '../../permissions/envAssist/shellBridge/client';
 
 import { isAutomationWaitOverridden } from '../../services/infra/devFaultLoader';
+import { APPLE_EVENTS_PERMISSION_HELD_CHECK_MS } from '../../../shared/constants/envAssist';
 
 // The shell hands bridge credentials over once per process; build the passive bridge once (null = no desktop shell).
 let passiveBridge: PassiveBridge | null | undefined;
 
+type AutomationAnswer = ProbeResult['status'] | 'held';
+const openChecks = new Map<string, { startedAt: number; answer: Promise<AutomationAnswer> }>();
+
 export function resetPassiveAutomationBridge(): void {
   passiveBridge = undefined;
+  openChecks.clear();
 }
 
 export async function readPassiveAutomationStatus(targetBundleId: string): Promise<ProbeResult['status']> {
@@ -21,4 +26,37 @@ export async function readPassiveAutomationStatus(targetBundleId: string): Promi
   if (!passiveBridge) return isAutomationWaitOverridden(targetBundleId) ? 'undecided' : 'unavailable';
   const { status } = await automationProbe(passiveBridge, targetBundleId)();
   return status;
+}
+
+/**
+ * Whether macOS still waits for the user's answer. An open dialog blocks the silent check itself (an app with a stuck
+ * main thread still answers it), so a check without an answer counts as pending; a check that fails at once does not.
+ * Callers share an open check, so calls queued behind one dialog do not each wait for it again.
+ */
+export async function readAutomationAnswer(targetBundleId: string): Promise<AutomationAnswer> {
+  let check = openChecks.get(targetBundleId);
+  if (!check) {
+    const opened = {
+      startedAt: Date.now(),
+      answer: readPassiveAutomationStatus(targetBundleId).finally(() => {
+        if (openChecks.get(targetBundleId) === opened) openChecks.delete(targetBundleId);
+      }),
+    };
+    openChecks.set(targetBundleId, opened);
+    check = opened;
+  }
+  const { answer, startedAt } = check;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const held = new Promise<'held'>((resolve) => {
+    timer = setTimeout(() => resolve('held'), Math.max(0, startedAt + APPLE_EVENTS_PERMISSION_HELD_CHECK_MS - Date.now()));
+  });
+  try {
+    return await Promise.race([answer, held]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function isAnswerPending(answer: AutomationAnswer | undefined): boolean {
+  return answer === 'undecided' || answer === 'held';
 }

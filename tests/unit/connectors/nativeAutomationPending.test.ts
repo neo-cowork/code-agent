@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Connector } from '../../../src/host/connectors/base';
 import type { ToolContext, ToolModule } from '../../../src/host/protocol/tools';
-import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS, APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS, MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS, MAIL_WRITE_TOTAL_BUDGET_MS } from '../../../src/shared/constants/envAssist';
+import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS, APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS, ENV_ASSIST_BRIDGE_TIMEOUT_MS, MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS, MAIL_WRITE_TOTAL_BUDGET_MS } from '../../../src/shared/constants/envAssist';
 import { MAIL_APP_SYNC } from '../../../src/shared/constants/mailbox';
 
 const mock = vi.hoisted(() => ({
@@ -58,7 +58,7 @@ beforeEach(() => {
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   vi.useFakeTimers();
   // Keep app-level cooldowns from one test out of the next test's clock.
-  testTime += 180_000;
+  testTime += 600_000;
   vi.setSystemTime(testTime);
   vi.resetAllMocks();
   resetMailConnectorReadiness();
@@ -173,5 +173,71 @@ describe('③ tools stop after one permission wait', () => {
     await expect(another).resolves.toMatchObject({ code: 'awaiting_permission' });
     expect(mock.launch).toHaveBeenCalledTimes(2);
     expect(mock.launch.mock.lastCall?.[2].timeout).toBe(wait);
+  });
+});
+
+/** Real macOS: the silent check answers in milliseconds, but is held while the system dialog for that app is open. */
+function holdCheckWhileDialogIsOpen(before = -1744) {
+  mock.probe.mockImplementation(() => mock.launch.mock.calls.length === 0
+    ? Promise.resolve(before)
+    : new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('env_assist_bridge:bridge_unreachable')), ENV_ASSIST_BRIDGE_TIMEOUT_MS);
+    }));
+}
+const toolLimit = 120_000;
+
+describe('a real dialog holds the silent check', () => {
+  it.each([
+    [mailModule, listMail], [remindersModule, { ...reminder, action: 'list_reminders' }],
+    [remindersCreateModule, reminder], [remindersUpdateModule, reminder], [remindersDeleteModule, reminder],
+    [mailDraftModule, mailWrite], [mailSendModule, mailWrite],
+  ].flatMap(([module, args]) => [-1744, -600].map((before) => ({
+    module: module as ToolModule<Record<string, unknown>, string>, args: args as Record<string, unknown>, before,
+  }))))('$module.schema.name (first reading $before) still says waiting, under the tool limit', async ({ module, args, before }) => {
+    killAtBudget();
+    holdCheckWhileDialogIsOpen(before);
+    const settled = vi.fn();
+    void run(module, args).then(settled);
+    await vi.advanceTimersByTimeAsync(toolLimit - 1);
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: false, code: 'awaiting_permission' }));
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('a call that starts while the dialog is open waits for the answer instead of the ordinary budget', async () => {
+    killAtBudget();
+    holdCheckWhileDialogIsOpen();
+    const first = run(remindersModule, { action: 'list_lists' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const settled = vi.fn();
+    void run(remindersCreateModule, reminder).then(settled);
+    await vi.advanceTimersByTimeAsync(toolLimit - 1);
+    await expect(first).resolves.toMatchObject({ code: 'awaiting_permission' });
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ code: 'awaiting_permission', error: expect.stringContaining('Nothing was created') }));
+    expect(mock.launch.mock.calls.map((call) => call[2].timeout)).toEqual([wait, wait]);
+  });
+
+  it('Mail calls queued behind the dialog all end under the tool limit, with one script', async () => {
+    killAtBudget();
+    holdCheckWhileDialogIsOpen();
+    const codes: unknown[] = [];
+    for (const action of ['list_accounts', 'list_mailboxes', 'list_accounts', 'list_mailboxes', 'list_accounts', 'list_mailboxes']) {
+      void mailConnector.execute(action, {}).catch((error: { code?: unknown }) => codes.push(error.code));
+    }
+    await vi.advanceTimersByTimeAsync(toolLimit - 1);
+    expect(codes).toEqual(Array(6).fill('awaiting_permission'));
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['answered at the last second', () => Promise.resolve(0)],
+    ['check fails at once', () => Promise.reject(new Error('env_assist_bridge:bridge_unreachable'))],
+  ])('%s: the write stays unconfirmed', async (_name, second) => {
+    killAtBudget();
+    mock.probe.mockImplementation(() => mock.launch.mock.calls.length === 0 ? Promise.resolve(-1744) : second());
+    const result = run(mailSendModule, mailWrite);
+    await vi.advanceTimersByTimeAsync(toolLimit - 1);
+    const failed = await result;
+    expect(failed).toMatchObject({ ok: false, error: expect.stringContaining('could not be confirmed') });
+    expect(failed).not.toHaveProperty('code');
   });
 });

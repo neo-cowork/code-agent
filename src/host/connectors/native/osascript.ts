@@ -8,7 +8,7 @@ import { createLogger } from '../../services/infra/logger';
 import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS, APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS } from '../../../shared/constants/envAssist';
 import { devAutomationWaitCommand } from '../../services/infra/devFaultLoader';
 import { AwaitingAutomationPermission, isAppleEventsDenied } from './appleScriptFailure';
-import { readPassiveAutomationStatus } from './passiveAutomation';
+import { isAnswerPending, readAutomationAnswer } from './passiveAutomation';
 
 const logger = createLogger('AppleScriptDate', { lane: 'mcp' });
 
@@ -31,7 +31,7 @@ const pendingScripts = new Map<string, Set<object>>();
 /** A queued write never launched; report what is blocking the queue only if the dialog is still unanswered. */
 export async function isAutomationPromptBlockingQueue(target: string): Promise<boolean> {
   return Boolean(pendingScripts.get(target)?.size || (unansweredUntil.get(target) ?? 0) > Date.now())
-    && await readPassiveAutomationStatus(target) === 'undecided';
+    && isAnswerPending(await readAutomationAnswer(target));
 }
 
 /**
@@ -43,13 +43,14 @@ export async function runAppleScript(
   options?: { permissionTarget?: string; timeoutMs?: number; beforeLaunch?: (timeoutMs: number) => number },
 ): Promise<string> {
   const target = options?.permissionTarget;
-  const status = target ? await readPassiveAutomationStatus(target) : undefined;
-  if (target && status === 'undecided' && (unansweredUntil.get(target) ?? 0) > Date.now()) {
+  const justUnanswered = target !== undefined && (unansweredUntil.get(target) ?? 0) > Date.now();
+  const status = target ? await readAutomationAnswer(target) : undefined;
+  if (justUnanswered && isAnswerPending(status)) {
     throw new AwaitingAutomationPermission();
   }
   if (target && (status === 'granted' || status === 'denied')) unansweredUntil.delete(target);
   // -600 means the target is not running, so the answer is unknown until the script launches it.
-  const pendingTarget = status === 'undecided' || status === 'not_running' ? target : undefined;
+  const pendingTarget = isAnswerPending(status) || status === 'not_running' ? target : undefined;
   const requested = pendingTarget ? APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS : (options?.timeoutMs ?? DEFAULT_TIMEOUT);
   const timeoutMs = options?.beforeLaunch?.(requested) ?? requested;
   const [command, args] = (target && devAutomationWaitCommand(target, timeoutMs))
@@ -76,7 +77,7 @@ export async function runAppleScript(
     const elapsedMs = Date.now() - startedAt;
     const timedOut = fields.code === 'ETIMEDOUT' || (fields.killed === true && elapsedMs >= timeoutMs);
     const awaiting = pendingTarget !== undefined && timedOut && !isAppleEventsDenied(error)
-      && await readPassiveAutomationStatus(pendingTarget) === 'undecided';
+      && isAnswerPending(await readAutomationAnswer(pendingTarget));
     if (awaiting && pendingTarget) unansweredUntil.set(pendingTarget, Date.now() + APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS);
     logger.warn('AppleScript execution failed', {
       permissionTarget: target,
