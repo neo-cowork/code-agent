@@ -1,11 +1,11 @@
 import { CUA_READONLY_TOOLS } from '../../mcp/cuaSessionLock';
 
-export interface ExecutedTaskAction {
+interface ExecutedTaskAction {
   action: string;
   key?: string;
 }
 
-export const EXECUTED_TASK_ACTIONS_LIMIT = 12;
+const EXECUTED_TASK_ACTIONS_LIMIT = 12;
 
 const CUA_PREFIX_RE = /^mcp_+cua-driver_+(.+)$/;
 
@@ -131,7 +131,7 @@ function safeHotkeyLabel(rawKeys: unknown): string | undefined {
   return hasModifier ? parts.join('+') : undefined;
 }
 
-export function describeMutatingDesktopAction(
+function describeMutatingDesktopAction(
   toolName: string,
   args?: Record<string, unknown>,
 ): ExecutedTaskAction | undefined {
@@ -237,7 +237,7 @@ function formatOne(item: ExecutedTaskAction, locale: 'zh' | 'en'): string {
   }
 }
 
-export function formatExecutedTaskActions(
+function formatExecutedTaskActions(
   actions: readonly ExecutedTaskAction[],
   locale: 'zh' | 'en',
 ): string[] {
@@ -249,7 +249,7 @@ export function formatExecutedTaskActions(
   return shown;
 }
 
-export function formatExecutedTaskActionsNote(
+function formatExecutedTaskActionsNote(
   actions: readonly ExecutedTaskAction[],
   locale: 'zh' | 'en',
 ): string {

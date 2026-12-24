@@ -9,12 +9,7 @@ import { applyTestSessionSchema } from '../../../utils/applyTestSessionSchema';
 import { HostReasonCode } from '../../../../src/shared/contract/permission';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import type { SessionManager } from '../../../../src/host/services/infra/sessionManager';
-import {
-  describeMutatingDesktopAction,
-  EXECUTED_TASK_ACTIONS_LIMIT,
-  formatExecutedTaskActions,
-  formatExecutedTaskActionsNote,
-} from '../../../../src/host/services/commandCenter/executedTaskActions';
+import { ExecutedTaskActionsTracker } from '../../../../src/host/services/commandCenter/executedTaskActions';
 
 const h = vi.hoisted(() => ({
   manager: undefined as unknown,
@@ -128,26 +123,55 @@ import { SessionCommandCenter, type SessionCommandTask } from '../../../../src/h
 import { createForegroundWake } from '../../../../src/host/services/commandCenter/foregroundWake';
 vi.mock('../../../../src/host/services/commandCenter/sessionTaskResultLocale', () => ({ resolveSessionTaskResultLocale: () => h.locale }));
 
-describe('describeMutatingDesktopAction', () => {
+describe('ExecutedTaskActionsTracker', () => {
   it('captures mutating desktop and browser actions without leaking secrets or bare printable keys', () => {
-    expect(describeMutatingDesktopAction('mcp__cua-driver__get_window_state', {})).toBeUndefined();
-    expect(describeMutatingDesktopAction('mcp__cua-driver__press_key', { key: 'Return' })).toEqual({ action: 'press_key', key: 'Return' });
-    expect(describeMutatingDesktopAction('mcp__cua-driver__press_key', { key: 'p' })).toEqual({ action: 'press_key' });
-    expect(describeMutatingDesktopAction('mcp__cua-driver__type_text', { text: 'my-secret-password' })).toEqual({ action: 'type_text' });
-    expect(describeMutatingDesktopAction('mcp__cua-driver__hotkey', { keys: ['cmd', 'v'] })).toEqual({ action: 'hotkey', key: 'Cmd+V' });
-    expect(describeMutatingDesktopAction('computer_use', { action: 'observe' })).toBeUndefined();
-    expect(describeMutatingDesktopAction('computer_use', { action: 'act', mutation: { kind: 'click', elementRef: 'el_123' } })).toEqual({ action: 'click' });
-    expect(describeMutatingDesktopAction('computer_use', { action: 'act', mutation: { kind: 'press_key', key: 'Enter' } })).toEqual({ action: 'press_key', key: 'Enter' });
-    expect(describeMutatingDesktopAction('Browser', { action: 'execute_goal', sentFormData: true })).toBeUndefined();
-    expect(describeMutatingDesktopAction('Browser', { action: 'press_key', key: 'Enter' })).toEqual({ action: 'press_key', key: 'Enter' });
+    const tracker = new ExecutedTaskActionsTracker();
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['mcp__cua-driver__get_window_state', {}],
+      ['mcp__cua-driver__press_key', { key: 'Return' }],
+      ['mcp__cua-driver__press_key', { key: 'p' }],
+      ['mcp__cua-driver__type_text', { text: 'my-secret-password' }],
+      ['mcp__cua-driver__hotkey', { keys: ['cmd', 'v'] }],
+      ['computer_use', { action: 'observe' }],
+      ['computer_use', { action: 'act', mutation: { kind: 'click', elementRef: 'el_123' } }],
+      ['computer_use', { action: 'act', mutation: { kind: 'press_key', key: 'Enter' } }],
+      ['Browser', { action: 'execute_goal', sentFormData: true }],
+      ['Browser', { action: 'press_key', key: 'Enter' }],
+    ];
+    calls.forEach(([name, args], i) => {
+      tracker.recordStart('t1', `c${i}`, name, args);
+      tracker.recordEnd('t1', `c${i}`, true);
+    });
+    const task: { id: string; executedActions?: string[] } = { id: 't1' };
+    const note = tracker.applyOnSettle(task, 'failed', 'timeout', undefined, 'en');
+    expect(task.executedActions).toEqual([
+      'pressed Return',
+      'key press',
+      'typed text',
+      'hotkey Cmd+V',
+      'click',
+      'pressed Enter',
+      'pressed Enter',
+    ]);
+    expect(note).toContain('pressed Return');
+    expect(note).toContain('do not by themselves prove a submission was sent or succeeded');
+    expect(note).not.toContain('my-secret-password');
+    expect(note).not.toContain('el_123');
+    expect(note).not.toMatch(/\bp\b/);
   });
 
   it('caps formatted actions and formats bilingual notes', () => {
-    const many = Array.from({ length: EXECUTED_TASK_ACTIONS_LIMIT + 2 }, () => ({ action: 'click' }));
-    expect(formatExecutedTaskActions(many, 'zh').at(-1)).toBe('另有 2 步');
-    expect(formatExecutedTaskActions(many, 'en').at(-1)).toBe('2 more steps');
-    expect(formatExecutedTaskActionsNote([{ action: 'press_key', key: 'Return' }], 'en'))
-      .toContain('pressed Return');
+    for (const [locale, tail] of [['zh', '另有 2 步'], ['en', '2 more steps']] as const) {
+      const tracker = new ExecutedTaskActionsTracker();
+      for (let i = 0; i < 14; i += 1) {
+        tracker.recordStart(`t-${locale}`, `c${i}`, 'mcp__cua-driver__click', {});
+        tracker.recordEnd(`t-${locale}`, `c${i}`, true);
+      }
+      const task: { id: string; executedActions?: string[] } = { id: `t-${locale}` };
+      const note = tracker.applyOnSettle(task, 'failed', 'timeout', undefined, locale);
+      expect(task.executedActions?.at(-1)).toBe(tail);
+      expect(note).toContain(tail);
+    }
   });
 });
 
