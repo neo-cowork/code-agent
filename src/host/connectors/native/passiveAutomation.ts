@@ -4,7 +4,7 @@ import type { PassiveBridge, ProbeResult, RemindersDataBridge } from '../../perm
 import { resolveShellBridgeClientFromEnv } from '../../permissions/envAssist/shellBridge/client';
 
 import { isAutomationWaitOverridden, isDataAccessWaitOverridden } from '../../services/infra/devFaultLoader';
-import { APPLE_EVENTS_PERMISSION_HELD_CHECK_MS, AUTOMATION_BUNDLE_IDS } from '../../../shared/constants/envAssist';
+import { APPLE_EVENTS_PERMISSION_HELD_CHECK_MS, APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS, AUTOMATION_BUNDLE_IDS } from '../../../shared/constants/envAssist';
 
 // The shell hands bridge credentials over once per process; build the passive bridge once (null = no desktop shell).
 let passiveBridge: (PassiveBridge & RemindersDataBridge) | null | undefined;
@@ -15,8 +15,19 @@ const openChecks = new Map<string, { startedAt: number; answer: Promise<Automati
 const answeredTargets = new Set<string>();
 /** Apps a script has returned from. That proves access, while EventKit can keep saying "not determined" in this process. */
 const provenTargets = new Set<string>();
-/** Last reading of the second question. Only Reminders has one; `checking` also covers a check its dialog keeps waiting. */
+/** Last answer to the second question. Only Reminders has one; `checking` stands in until the first answer is known. */
 const dataAccess = new Map<string, RemindersDataAccess | 'checking'>();
+
+/** Apps that gave no answer during a full wait. The next script of the same tool call must not wait in full again. */
+const notStartedUntil = new Map<string, number>();
+
+export function noteDidNotStart(targetBundleId: string): void {
+  notStartedUntil.set(targetBundleId, Date.now() + APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS);
+}
+
+export function didNotStartJustNow(targetBundleId: string): boolean {
+  return (notStartedUntil.get(targetBundleId) ?? 0) > Date.now();
+}
 
 export function noteScriptReturned(targetBundleId: string): void {
   answeredTargets.add(targetBundleId);
@@ -36,10 +47,16 @@ export function isDataAccessRefused(targetBundleId: string): boolean {
 
 async function readDataAccess(bridge: RemindersDataBridge | null, targetBundleId: string): Promise<RemindersDataAccess> {
   if (targetBundleId !== AUTOMATION_BUNDLE_IDS.reminders || provenTargets.has(targetBundleId)) return 'granted';
-  dataAccess.set(targetBundleId, 'checking');
-  const access = await remindersDataAccess(bridge);
+  const known = dataAccess.get(targetBundleId) ?? 'unavailable';
+  if (known === 'unavailable') dataAccess.set(targetBundleId, 'checking');
+  const startedAt = Date.now();
+  let access = await remindersDataAccess(bridge);
   // A script may have returned meanwhile.
   if (provenTargets.has(targetBundleId)) return 'granted';
+  // An open dialog holds the check until it gives up. That is no answer, unlike an error that comes back at once.
+  if (access === 'unavailable' && Date.now() - startedAt >= APPLE_EVENTS_PERMISSION_HELD_CHECK_MS) {
+    access = known === 'granted' || known === 'refused' ? known : 'undecided';
+  }
   dataAccess.set(targetBundleId, access);
   return access;
 }
@@ -49,6 +66,7 @@ export function resetPassiveAutomationBridge(): void {
   openChecks.clear();
   answeredTargets.clear();
   provenTargets.clear();
+  notStartedUntil.clear();
   dataAccess.clear();
 }
 

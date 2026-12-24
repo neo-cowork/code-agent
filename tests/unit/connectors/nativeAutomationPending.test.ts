@@ -1,4 +1,5 @@
 // Hermetic protocol: real tool handlers and native connectors, with the process and passive shell boundaries stubbed.
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Connector } from '../../../src/host/connectors/base';
 import type { ToolContext, ToolModule } from '../../../src/host/protocol/tools';
@@ -140,11 +141,11 @@ function killAtBudget(stderr = '', message = 'Command failed: osascript') {
   }));
 }
 
-async function run(module: ToolModule<Record<string, unknown>, string>, args: Record<string, unknown>) {
+async function run(module: ToolModule<Record<string, unknown>, string>, args: Record<string, unknown>, stop = new AbortController()) {
   const handler = await module.createHandler();
   const ctx: ToolContext = {
     sessionId: 'fixture-session', workingDir: process.cwd(),
-    abortSignal: new AbortController().signal, logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
+    abortSignal: stop.signal, logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
     emit: () => undefined,
   };
   return handler.execute(args, ctx, async () => ({ allow: true }));
@@ -412,6 +413,27 @@ describe('the second Reminders dialog, for the reminders themselves', () => {
     }
   });
 
+  it('a status check that the open dialog leaves without an answer keeps saying waiting', async () => {
+    const result = run(remindersModule, { action: 'list_lists' });
+    await vi.advanceTimersByTimeAsync(wait);
+    await expect(result).resolves.toMatchObject({ code: 'awaiting_permission' });
+    mock.remindersData.mockImplementation(bridgeGone);
+    for (let check = 0; check < 2; check++) {
+      const status = remindersConnector.getStatus();
+      await vi.advanceTimersByTimeAsync(ENV_ASSIST_BRIDGE_TIMEOUT_MS);
+      await expect(status).resolves.toMatchObject({ readiness: 'failed', detailCode: 'awaiting_permission' });
+    }
+  });
+
+  it('a check without an answer does not undo access that was already read', async () => {
+    mock.remindersData.mockResolvedValueOnce(3).mockImplementation(bridgeGone);
+    await remindersConnector.getStatus();
+    const result = run(remindersDeleteModule, reminder);
+    await vi.advanceTimersByTimeAsync(toolLimit - 1);
+    await expect(result).resolves.toMatchObject({ ok: false, error: expect.stringContaining('could not be confirmed') });
+    expect(new Set(budgets())).toEqual(new Set([normalRead]));
+  });
+
   it('refused while Neo waited: neither waiting nor ready', async () => {
     const result = run(remindersModule, { action: 'list_lists' });
     await vi.advanceTimersByTimeAsync(wait);
@@ -452,5 +474,89 @@ describe('the second Reminders dialog, for the reminders themselves', () => {
     expect(await result).not.toHaveProperty('code', 'awaiting_permission');
     expect(mock.remindersData).not.toHaveBeenCalled();
     expect(new Set(budgets())).toEqual(new Set([normalRead]));
+  });
+});
+
+describe('an app that never starts', () => {
+  it.each([
+    ['reminders_create', remindersCreateModule, defaultListReminder], ['reminders_update', remindersUpdateModule, reminder],
+    ['reminders_delete', remindersDeleteModule, reminder], ['mail', mailModule, listMail],
+  ] as const)('%s takes one full wait and still ends under the tool limit', async (_name, module, args) => {
+    killAtBudget();
+    mock.probe.mockResolvedValue(-600);
+    const settled = vi.fn();
+    void run(module, args).then(settled);
+    await vi.advanceTimersByTimeAsync(toolLimit - 1);
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+    expect(budgets()[0]).toBe(wait);
+    expect(budgets().slice(1).filter((budget) => budget === wait)).toEqual([]);
+  });
+});
+
+/** Like Node: the promise carries the child, and killing the child rejects it. `events` runs inside the script. */
+function launchWithChild(events: (child: { stderr: EventEmitter }, finish: () => void) => void = () => undefined) {
+  const kill = vi.fn();
+  mock.launch.mockImplementation((_cmd, _args, { timeout }) => {
+    const stderr = new EventEmitter();
+    let text = '';
+    stderr.on('data', (chunk: string) => { text += chunk; });
+    let end: () => void = () => undefined;
+    const running = new Promise<{ stdout: string }>((resolve, reject) => {
+      end = () => reject(Object.assign(new Error('Command failed: osascript'), { killed: true, signal: 'SIGTERM', stderr: text }));
+      setTimeout(end, timeout);
+      events({ stderr }, () => resolve({ stdout: 'Fixture list' }));
+    });
+    return Object.assign(running, { child: { stderr, kill: () => { kill(); end(); } } });
+  });
+  return kill;
+}
+
+describe('Stop while a dialog is open', () => {
+  const writes = [
+    ['reminders_create in the default list', remindersCreateModule, defaultListReminder],
+    ['reminders_create in a named list', remindersCreateModule, reminder],
+    ['mail_draft', mailDraftModule, mailWrite], ['mail_send', mailSendModule, mailWrite],
+  ] as const;
+
+  it.each(writes)('%s: the waiting script ends at once, so allowing later writes nothing', async (_name, module, args) => {
+    const kill = launchWithChild();
+    const stop = new AbortController();
+    const settled = vi.fn();
+    void run(module, args, stop).then(settled);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(kill).not.toHaveBeenCalled();
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(kill).toHaveBeenCalledTimes(1);
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+    await vi.advanceTimersByTimeAsync(toolLimit);
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['reminders_update', remindersUpdateModule], ['reminders_delete', remindersDeleteModule]] as const)(
+    '%s: the write does not start when the lookup before it is allowed after Stop', async (_name, module) => {
+      launchWithChild((_child, finish) => { setTimeout(finish, 30_000); });
+      const stop = new AbortController();
+      const result = run(module, reminder, stop);
+      await vi.advanceTimersByTimeAsync(20_000);
+      stop.abort();
+      await vi.advanceTimersByTimeAsync(toolLimit);
+      await expect(result).resolves.toMatchObject({ ok: false });
+      expect(mock.launch).toHaveBeenCalledTimes(1);
+    });
+
+  it.each(writes.filter(([, , args]) => args !== reminder))('%s: a script that is past the dialog is left to finish', async (_name, module, args) => {
+    const kill = launchWithChild((child, finish) => {
+      setTimeout(() => child.stderr.emit('data', `${answeredMark}\n`), 10_000);
+      setTimeout(finish, 30_000);
+    });
+    const stop = new AbortController();
+    const result = run(module, args, stop);
+    await vi.advanceTimersByTimeAsync(20_000);
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(toolLimit);
+    await result;
+    expect(kill).not.toHaveBeenCalled();
+    expect(mock.launch).toHaveBeenCalledTimes(1);
   });
 });

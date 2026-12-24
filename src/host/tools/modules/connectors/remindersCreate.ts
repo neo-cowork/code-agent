@@ -14,6 +14,7 @@ import type {
 } from '../../../protocol/tools';
 import { normalizeReminderCreateTime } from '../../reminderCreateTime';
 import { getConnectorRegistry } from '../../../connectors';
+import { stoppableWhileWaiting } from '../../../connectors/native/waitStop';
 import { formatConnectorUnavailableMessage } from './connectorStatusText';
 import {
   appleScriptFailureLogDetail,
@@ -239,7 +240,7 @@ async function executeRemindersCreate(
   }
 
   try {
-    const result = await connector.execute('create_reminder', args);
+    const result = await stoppableWhileWaiting(ctx.abortSignal, () => connector.execute('create_reminder', args));
     const reminder = result.data as CreatedReminder;
     return buildRemindersCreateSuccessResult(reminder, args, ctx);
   } catch (error) {
