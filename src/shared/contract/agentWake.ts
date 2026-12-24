@@ -10,6 +10,8 @@
 //   event —— 某个具名事件发生就醒（wake_on_event）
 // ============================================================================
 
+import type { WorkbenchToolScope } from './conversationEnvelope';
+
 export type AgentWakeKind = 'time' | 'job' | 'event';
 
 /** pending=还没醒；fired=已投递续跑；cancelled=被取消（会话删除/用户撤销） */
@@ -27,6 +29,8 @@ export interface AgentWakeRecord {
   eventName: string | null;
   /** 给人和模型看的一句话：为什么挂起、醒来要干什么 */
   reason: string;
+  /** 挂起时该轮已解析的工具范围（只存 ID，不含凭据）；未设置表示无收窄。 */
+  toolScope?: WorkbenchToolScope;
   status: AgentWakeStatus;
   createdAt: number;
   firedAt: number | null;
@@ -40,6 +44,7 @@ export interface CreateAgentWakeInput {
   jobId?: string | null;
   eventName?: string | null;
   reason: string;
+  toolScope?: WorkbenchToolScope;
   createdAt: number;
 }
 

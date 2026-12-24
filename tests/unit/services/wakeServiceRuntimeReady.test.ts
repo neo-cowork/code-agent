@@ -20,6 +20,7 @@ function createSchema(db: SQLiteDatabase): void {
       job_id TEXT,
       event_name TEXT,
       reason TEXT NOT NULL DEFAULT '',
+      tool_scope_json TEXT,
       status TEXT NOT NULL DEFAULT 'pending',
       created_at INTEGER NOT NULL,
       fired_at INTEGER
