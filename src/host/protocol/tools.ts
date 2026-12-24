@@ -242,6 +242,8 @@ export interface ProgramOutcomePreviewMeta {
   readonly archiveAvailable: boolean;
   readonly archiveFailureCode?: string;
   readonly summaryStats?: Readonly<Record<string, number | string | boolean>>;
+  /** Last eligible field in the original value; keep it across L1 re-compression. */
+  readonly summaryTailKey?: string;
 }
 
 /**

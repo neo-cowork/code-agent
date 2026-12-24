@@ -194,6 +194,19 @@ export function getToolResultSpillDir(sessionId?: string): string {
   );
 }
 
+// These are the three directories controlled by the archive store, below the configured root.
+function isManagedSpillDir(dir: string, allowMissing = false): boolean {
+  const sessionDir = path.dirname(dir);
+  for (const part of [path.dirname(sessionDir), sessionDir, dir]) {
+    try {
+      if (!fs.lstatSync(part).isDirectory()) return false;
+    } catch (error) {
+      if (!allowMissing || (error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+    }
+  }
+  return true;
+}
+
 function sha256(content: string): string {
   return createHash('sha256').update(content, 'utf-8').digest('hex');
 }
@@ -242,7 +255,9 @@ export function spillStrictToolResultArchive(options: StrictSpillOptions): Stric
   try {
     const now = options.now ?? Date.now();
     const dir = getToolResultSpillDir(sessionId);
+    if (!isManagedSpillDir(dir, true)) return { ok: false, code: 'ARCHIVE_WRITE_FAILED' };
     fs.mkdirSync(dir, { recursive: true });
+    if (!isManagedSpillDir(dir)) return { ok: false, code: 'ARCHIVE_WRITE_FAILED' };
     const contentHash = sha256(content);
     const sourcePart = toolCallId || sourceMessageId || String(now);
     const fileName = `${sanitizeSegment(toolName)}-${sanitizeSegment(sourcePart)}-${contentHash.slice(0, 12)}.txt`;
@@ -274,9 +289,22 @@ export function spillStrictToolResultArchive(options: StrictSpillOptions): Stric
       ...(untrusted ? { untrusted: true } : {}),
       expiresAt: now + ttlMs,
     };
-    fs.writeFileSync(filePath, content, 'utf-8');
+    const sidecarPath = getArchiveMetadataPath(filePath);
+    const existing = readArchiveRefSidecar(sidecarPath);
+    if (existing) {
+      // A replay may reuse only the same binding; it must not reset expiry or transfer ownership.
+      if (existing.strict && existing.artifactId === archiveRef.artifactId && existing.filePath === filePath
+        && existing.sha256 === archiveRef.sha256 && existing.untrusted === archiveRef.untrusted
+        && JSON.stringify(existing.sourceTools) === JSON.stringify(archiveRef.sourceTools)
+        && verifyAndReadToolResultArchive(existing, { sessionId, principalId: archiveRef.principalId, workspace,
+          permissionScope: archiveRef.permissionScope, now }).ok) {
+        return { ok: true, filePath, archiveRef: existing };
+      }
+      return { ok: false, code: 'ARCHIVE_WRITE_FAILED' };
+    }
+    fs.writeFileSync(filePath, content, { encoding: 'utf-8', flag: 'wx' });
     writtenFilePath = filePath;
-    fs.writeFileSync(getArchiveMetadataPath(filePath), JSON.stringify(archiveRef, null, 2), 'utf-8');
+    fs.writeFileSync(sidecarPath, JSON.stringify(archiveRef, null, 2), { encoding: 'utf-8', flag: 'wx' });
     return { ok: true, filePath, archiveRef };
   } catch {
     if (writtenFilePath) {
@@ -420,7 +448,7 @@ function verifyAndReadToolResultArchive(
   try {
     const expectedDir = path.resolve(getToolResultSpillDir(archiveRef.sessionId));
     const resolvedFilePath = path.resolve(archiveRef.filePath);
-    if (!isContainedInDir(resolvedFilePath, expectedDir)) {
+    if (!isManagedSpillDir(expectedDir) || !isContainedInDir(resolvedFilePath, expectedDir)) {
       return { ok: false, code: 'ARCHIVE_INVALID' };
     }
 
@@ -496,7 +524,7 @@ export function resolveAndReadToolResultArchive(
   }
 
   // Detect cross-session or missing-session references to strict archives without returning content.
-  if (parsedSessionId && parsedSessionId !== access.sessionId) {
+  if (parsedSessionId && parsedSessionId !== access.sessionId && parsedSessionId !== TOOL_RESULT_SPILL.SHARED_SESSION) {
     const foreign = findArchiveInSessionDir(artifactId, parsedSessionId);
     if (foreign) {
       if (foreign.strict) {
@@ -561,6 +589,7 @@ export async function removeSessionToolResultSpills(
 ): Promise<ToolResultSpillCleanupResult> {
   if (!isValidStrictSessionId(sessionId)) return { deletedFiles: 0, removedDir: false };
   const spillDir = getToolResultSpillDir(sessionId);
+  if (!isManagedSpillDir(spillDir)) return { deletedFiles: 0, removedDir: false };
   const sessionTmpDir = path.dirname(spillDir);
   let deletedFiles = 0;
   let removedDir = false;
@@ -641,6 +670,7 @@ export async function sweepToolResultSpillArchives(options?: {
   for (const sessionEntry of sessionEntries) {
     if (!sessionEntry.isDirectory() || sessionEntry.isSymbolicLink()) continue;
     const spillDir = path.join(tmpRoot, sessionEntry.name, TOOL_RESULT_SPILL.SUBDIR);
+    if (!isManagedSpillDir(spillDir)) continue;
     let files: fs.Dirent[];
     try {
       files = fs.readdirSync(spillDir, { withFileTypes: true });

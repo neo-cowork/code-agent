@@ -43,6 +43,38 @@ describe('toolResultSpill (GAP-009)', () => {
     fs.rmSync(testRoot, { recursive: true, force: true });
   });
 
+  it('allows the scoped reader to recover an ordinary shared archive', () => {
+    const archive = spillToolResultArchive({ content: 'ordinary legacy output', toolName: 'Bash' });
+    expect(archive).not.toBeNull();
+    expect(resolveAndReadToolResultArchive(archive!.archiveRef.artifactId, { sessionId: 'legacy-reader' }))
+      .toMatchObject({ ok: true, content: 'ordinary legacy output' });
+  });
+
+  it('keeps a strict archive immutable when a spill is projected again', () => {
+    const options = {
+      content: 'strict output', toolName: 'run_code', sessionId: 'stable', toolCallId: 'stable-call',
+      principalId: 'owner:primary', workspace: '/sample-workspace', now: 1000, ttlMs: 500,
+    };
+    const original = spillStrictToolResultArchive(options);
+    expect(original.ok).toBe(true);
+    expect(spillStrictToolResultArchive({ ...options, now: 1200 })).toEqual(original);
+    expect(spillStrictToolResultArchive({ ...options, now: 1200, principalId: 'owner:other' })).toMatchObject({ ok: false });
+    expect(spillStrictToolResultArchive({ ...options, now: 1500 })).toMatchObject({ ok: false });
+  });
+
+  it('does not follow symlinked spill directories during deletion or retention', async () => {
+    const outside = path.join(testRoot, 'outside');
+    fs.mkdirSync(outside, { recursive: true });
+    const marker = path.join(outside, 'keep.txt');
+    fs.writeFileSync(marker, 'retain me');
+    const linkedDir = getToolResultSpillDir('linked-session');
+    fs.mkdirSync(path.dirname(linkedDir), { recursive: true });
+    fs.symlinkSync(outside, linkedDir, 'junction');
+    expect(await removeSessionToolResultSpills('linked-session')).toEqual({ deletedFiles: 0, removedDir: false });
+    expect(await sweepToolResultSpillArchives({ maxAgeMs: 0 })).toMatchObject({ deleted: 0 });
+    expect(fs.readFileSync(marker, 'utf-8')).toBe('retain me');
+  });
+
   it('writes full content to the session tool-results directory and returns the path', () => {
     const content = 'line\n'.repeat(10_000);
 

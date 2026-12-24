@@ -161,14 +161,16 @@ const CRITICAL_BUSINESS_WORDS = new Set([
   'max',
   'median',
   'occurrences',
+  '合计',
+  '总计',
 ]);
 
-function splitKeyWords(key: string): string[] {
+export function splitKeyWords(key: string): string[] {
   return key
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
     .toLowerCase()
-    .split(/[^a-z0-9]+/)
+    .split(/[^a-z0-9\p{Script=Han}]+/u)
     .filter(Boolean);
 }
 

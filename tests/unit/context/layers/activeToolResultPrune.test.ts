@@ -22,7 +22,8 @@ import { estimateTokens } from '../../../../src/host/context/tokenEstimator';
 import { SPILL_NOTICE_MARKER } from '../../../../src/host/utils/toolResultSpill';
 import { CompressionPipeline, type PipelineConfig } from '../../../../src/host/context/compressionPipeline';
 import type { ProjectableMessage } from '../../../../src/host/context/projectionEngine';
-import { resolveToolResultBudget } from '../../../../src/host/context/layers/toolResultBudget';
+import { applyToolResultBudget, resolveToolResultBudget } from '../../../../src/host/context/layers/toolResultBudget';
+import { TOOL_RESULT_SPILL } from '../../../../src/shared/constants/tools';
 
 // mock factory 与测试体各自计算同一确定性路径（避免 vi.hoisted 跨作用域引用）
 const spillTestRoot = path.join(os.tmpdir(), `neo-active-prune-spill-test-${process.pid}`);
@@ -90,6 +91,21 @@ describe('applyActiveToolResultPrune', () => {
       expect(msg.content).toBe(content);
       expect(state.getCommitLog()).toHaveLength(0);
     });
+  });
+
+  it('does not create a new archive of a chunk readout in either context budget layer', () => {
+    const original = 'Archive: fixture\n\n' + makeText(5000);
+    const msg = makeToolMsg('archive-readout', original, TOOL_RESULT_SPILL.ARCHIVE_TOOL_NAME);
+    const spillSessionId = 'scope-reuse';
+    const messages = [msg, makeAssistantMsg('after-readout', 'done')];
+    expect(applyActiveToolResultPrune(messages, state, {
+      enabled: true, maxTokensPerResult: 4096, spillSessionId,
+    })).toBe(0);
+    expect(msg.content).toBe(original);
+    applyToolResultBudget(messages, state, { maxTokensPerResult: 1000, spillSessionId });
+    expect(msg.content.length).toBeLessThan(original.length);
+    expect(state.getSnapshot().budgetedResults.get(msg.id)?.archiveRef).toBeUndefined();
+    expect(fs.existsSync(path.join(spillTestRoot, TOOL_RESULT_SPILL.TMP_DIR, spillSessionId))).toBe(false);
   });
 
   // --------------------------------------------------------------------------

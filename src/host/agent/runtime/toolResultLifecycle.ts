@@ -560,6 +560,7 @@ function sanitizeProgramOutcomeStrings(
   record: (path: string, critical: boolean) => void,
   path: string,
   critical: boolean,
+  onKey?: (original: string, sanitized: string) => void,
 ): unknown {
   if (typeof value === 'string') {
     const cleaned = sanitizeStr(value);
@@ -582,6 +583,7 @@ function sanitizeProgramOutcomeStrings(
     // critical fields, however, retain their classification in descendants.
     const childCritical = (path !== '$' && critical) || isCriticalBusinessKey(key, child);
     if (finalKey !== key) record(childPath, childCritical);
+    onKey?.(key, finalKey);
     out.set(finalKey, sanitizeProgramOutcomeStrings(child, sanitizeStr, record, childPath, childCritical));
   }
   return Object.fromEntries(out);
@@ -668,12 +670,12 @@ export function reconcileProgramOutcomeAfterLifecycle(
     };
     updatedValue = sanitizeProgramOutcomeStrings(base.value, cleanString, record, '$', true);
     if (base.previewMeta?.summaryStats) {
-      updatedPreviewMeta = {
-        ...base.previewMeta,
-        summaryStats: sanitizeProgramOutcomeStrings(
-          base.previewMeta.summaryStats, cleanString, record, '$.previewMeta.summaryStats', false,
-        ) as Record<string, number | string | boolean>,
-      };
+      let summaryTailKey: string | undefined;
+      const summaryStats = sanitizeProgramOutcomeStrings(
+        base.previewMeta.summaryStats, cleanString, record, '$.previewMeta.summaryStats', false,
+        (key, finalKey) => { if (key === base.previewMeta?.summaryTailKey) summaryTailKey = finalKey; },
+      ) as Record<string, number | string | boolean>;
+      updatedPreviewMeta = { ...base.previewMeta, summaryStats, summaryTailKey };
     }
     priorScopes = priorScopes?.map((scope) => {
       const path = cleanString(scope.path);

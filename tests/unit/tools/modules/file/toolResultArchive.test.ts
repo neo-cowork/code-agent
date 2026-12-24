@@ -198,8 +198,10 @@ describe('toolResultArchiveModule', () => {
       );
       expect(res.ok).toBe(true);
       if (!res.ok) break;
-      const chunk = res.meta?.chunk as { text: string; hasMore: boolean; nextOffset?: number };
-      combined += chunk.text;
+      const chunk = res.meta?.chunk as { length: number; hasMore: boolean; nextOffset?: number };
+      expect(chunk).not.toHaveProperty('text');
+      expect(JSON.stringify(res.meta)).not.toContain('Z'.repeat(100));
+      combined += res.output.slice(-chunk.length);
       offset = chunk.hasMore ? chunk.nextOffset : undefined;
       expect(res.output).not.toContain(testRoot);
     }
@@ -250,10 +252,10 @@ describe('toolResultArchiveModule', () => {
       );
       expect(res.ok).toBe(true);
       if (!res.ok) break;
-      const chunk = res.meta?.chunk as { text: string; hasMore: boolean; nextOffset?: number };
-      expect(chunk.text.length).toBeGreaterThan(0);
+      const chunk = res.meta?.chunk as { length: number; hasMore: boolean; nextOffset?: number };
+      expect(chunk.length).toBeGreaterThan(0);
       if (chunk.hasMore) expect(chunk.nextOffset).toBeGreaterThan(offset);
-      rebuilt += chunk.text;
+      rebuilt += res.output.slice(-chunk.length);
       offset = chunk.hasMore ? chunk.nextOffset : undefined;
       steps += 1;
       expect(steps).toBeLessThan(10);

@@ -93,6 +93,8 @@ import { estimateInferenceInputTokens } from '../../../../../src/host/agent/runt
 import { buildContextTranscriptEntries } from '../../../../../src/host/agent/runtime/contextAssembly/transcriptProjection';
 import type { ContextAssemblyCtx } from '../../../../../src/host/agent/runtime/contextAssembly/shared';
 import { InteractiveTurn } from '../../../../../src/host/agent/scriptRuntime/interactiveTurn';
+import { buildProgramOutcome } from '../../../../../src/host/agent/scriptRuntime/programOutcome';
+import { compressProgramOutcomeToBudget } from '../../../../../src/host/agent/scriptRuntime/programOutcomePure';
 import { parseProgramOutcome } from '../../../../../src/host/agent/scriptRuntime/programOutcomePure';
 import { CompressionState } from '../../../../../src/host/context/compressionState';
 import { applyToolResultBudget } from '../../../../../src/host/context/layers/toolResultBudget';
@@ -469,6 +471,59 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expect(post.evidence.sourceRefs.length + (post.evidence.omittedSourceRefs ?? 0)).toBe(3);
   }, 60_000);
 
+  it('验收② r2: preserves a Chinese tail total on the production path and at L1', async () => {
+    const app = await createHarness({ remainingInputTokens: 2_500 });
+    const run = await app.execute([programCall('p-chinese-total', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      const counts = {};
+      for (let i = 0; i < 4500; i++) counts['module-' + i + '/errors.log'] = i;
+      counts['合计'] = 987654;
+      return counts;
+    `)]);
+    expect(run.modelOutcome.previewMeta?.summaryStats?.['合计']).toBe(987654);
+    expect(run.modelOutcome.evidence.omittedSummaryStats).toBeGreaterThan(0);
+    const msg = { id: 'chinese-total', role: 'tool', toolCallId: 'p-chinese-total', toolName: NAME, content: run.modelToolContent };
+    applyToolResultBudget([msg], new CompressionState(), { maxTokensPerResult: 180 });
+    expect(Buffer.byteLength(msg.content)).toBeLessThanOrEqual(540);
+    const post = parseProgramOutcome(msg.content)!;
+    expect(post.previewMeta?.summaryStats?.['合计']).toBe(987654);
+    expect(Object.keys(post.previewMeta?.summaryStats ?? {}).length + (post.evidence.omittedSummaryStats ?? 0)).toBe(4501);
+  }, 60_000);
+
+  it.each([
+    ['total', 987654], ['合计', 987654], ['总计', 987654], ['amount', 987654], ['balance', 987654],
+    ['errorCount', 987654], ['total', '987654'], ['r.s.total', 987654], ['arbitraryTail', 987654],
+  ] as const)('验收② r2: keeps scalar %s (%j) and accounts for omitted details', (key, scalar) => {
+    const details = Object.fromEntries(Array.from({ length: 4500 }, (_, i) => [`module-${i}/errors.log`, i]));
+    const value = key === 'r.s.total' ? { r: { m: details, s: { total: scalar } } } : { ...details, [key]: scalar };
+    for (const budget of [INTERACTIVE_SCRIPT.outputBytes, 6_000]) {
+      const original = buildProgramOutcome({
+        ok: true, rawValue: value, settled: true, cancelled: false, budgetBytes: budget,
+        evidence: { state: 'complete', checked: [], calls: 2, sourceRefs: ['test-source'], unresolved: [] },
+      });
+      expect(original.status).toBe('complete');
+      expect(Buffer.byteLength(JSON.stringify(original))).toBeLessThanOrEqual(budget);
+      expect(original.previewMeta?.summaryStats?.[key]).toBe(scalar);
+      const recompressed = compressProgramOutcomeToBudget(JSON.parse(JSON.stringify(original)) as ProgramOutcome, 540);
+      expect(Buffer.byteLength(JSON.stringify(recompressed))).toBeLessThanOrEqual(540);
+      expect(recompressed.previewMeta?.summaryStats?.[key]).toBe(scalar);
+      expect(Object.keys(recompressed.previewMeta?.summaryStats ?? {}).length + (recompressed.evidence.omittedSummaryStats ?? 0)).toBe(4501);
+    }
+  });
+
+  it('验收② r2: reserves separate slots for a named interior metric and an arbitrary tail', () => {
+    const details = Object.fromEntries(Array.from({ length: 4500 }, (_, i) => [`detail-${i}/errors.log`, i]));
+    const outcome = buildProgramOutcome({
+      ok: true, rawValue: { balance: '123.50', ...details, arbitraryTail: 987654 },
+      settled: true, cancelled: false, budgetBytes: 6_000,
+      evidence: { state: 'complete', checked: [], calls: 1, sourceRefs: ['test-source'], unresolved: [] },
+    });
+    const post = compressProgramOutcomeToBudget(parseProgramOutcome(JSON.stringify(outcome))!, 540);
+    expect(Buffer.byteLength(JSON.stringify(post))).toBeLessThanOrEqual(540);
+    expect(post.previewMeta?.summaryStats).toMatchObject({ balance: '123.50', arbitraryTail: 987654 });
+  });
+
   it('验收②: enforces min(32 KiB, remainingContext), compresses preserving stats/sources/gaps, chunk-verifies 120 KB single-line JSON, and never promises archive on failure', async () => {
     // 1) Remaining context smaller than 32 KiB (~6 KiB remaining after prompt+tools):
     //    real script reads multi-source files and returns a 120 KB single-line JSON with a tail total.
@@ -554,8 +609,9 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
       );
       expect(res.ok).toBe(true);
       if (!res.ok) break;
-      const chunkMeta = res.meta?.chunk as { text: string; hasMore: boolean; nextOffset?: number };
-      reconstructed += chunkMeta.text;
+      const chunkMeta = res.meta?.chunk as { length: number; hasMore: boolean; nextOffset?: number };
+      expect(chunkMeta).not.toHaveProperty('text');
+      reconstructed += res.output.slice(-chunkMeta.length);
       nextOffset = chunkMeta.hasMore ? chunkMeta.nextOffset : undefined;
       chunkCount += 1;
       expect(chunkCount).toBeLessThan(20);
@@ -590,7 +646,8 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expect(archiveFailRun.modelToolContent).not.toContain(TOOL_RESULT_SPILL.NOTICE_MARKER);
     expect(archiveFailRun.modelToolContent).not.toContain('artifactId');
 
-    // 3) Status complete + delivery unavailable when remaining budget cannot fit even a minimal preview value.
+    // 3) Status complete + delivery unavailable even with working archive storage.
+    rmSync(join(envHolder.configDir, TOOL_RESULT_SPILL.TMP_DIR));
     const tinyBudgetApp = await createHarness();
     const tinyPlan = tinyBudgetApp.planning.observe(tinyBudgetApp.request);
     const tinyCall = programCall('p-complete-unavail', `
@@ -829,7 +886,8 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
       toolName: NAME,
       content: full30k.modelToolContent,
     };
-    applyToolResultBudget([l1Msg], new CompressionState(), {
+    const l1State = new CompressionState();
+    applyToolResultBudget([l1Msg], l1State, {
       maxTokensPerResult: 2_000,
       spillSessionId: l1App.session,
       spillScope: {
@@ -862,6 +920,17 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
       expect(l1Denied.ok).toBe(false);
       if (!l1Denied.ok) expect(l1Denied.code).toBe('ARCHIVE_PERMISSION_REVOKED');
     }
+
+    // A replay of the original history under a different principal must not rebind the archive.
+    const foreignReplay = { ...l1Msg, content: full30k.modelToolContent };
+    applyToolResultBudget([foreignReplay], l1State, {
+      maxTokensPerResult: 2_000,
+      spillSessionId: l1App.session,
+      spillScope: { principalId: 'owner:other', workspace: l1App.dir },
+    });
+    expect(parseProgramOutcome(foreignReplay.content)?.artifactId).toBeUndefined();
+    const afterReplay = await archiveHandler.execute({ artifact_id: l1Compressed.artifactId }, l1ArchiveCtx, allowAll);
+    expect(afterReplay.ok).toBe(true);
 
     // Deletion & retention sweep auditable
     const cleanup = await removeSessionToolResultSpills(app.session);

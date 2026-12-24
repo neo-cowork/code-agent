@@ -10,6 +10,7 @@
 import { CompressionState } from '../compressionState';
 import { estimateTokens, TOKEN_RATIOS } from '../tokenEstimator';
 import {
+  readToolResultArchive,
   resolveArchivePermissionScope,
   spillStrictToolResultArchive,
   spillToolResultArchive,
@@ -22,6 +23,7 @@ import {
 } from '../../agent/scriptRuntime/programOutcomePure';
 import { BASH } from '../../../shared/constants';
 import { INTERACTIVE_SCRIPT } from '../../../shared/constants/interactiveScript';
+import { TOOL_RESULT_SPILL } from '../../../shared/constants/tools';
 import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
 
 export interface ToolResultBudgetConfig {
@@ -311,6 +313,16 @@ export function applyToolResultBudget(
       let archiveInfo: { artifactId?: string; archiveAvailable: boolean; archiveFailureCode?: string };
       if (programOutcome.artifactId) {
         archiveInfo = { artifactId: programOutcome.artifactId, archiveAvailable: true };
+      } else if (wasBudgeted) {
+        const cached = alreadyBudgeted.get(msg.id)?.archiveRef;
+        const stored = cached?.strict && readToolResultArchive(cached, {
+          sessionId: cfg.spillSessionId,
+          ...cfg.spillScope,
+          permissionScope: cfg.spillScope?.permissionScope ?? resolveArchivePermissionScope(),
+        });
+        archiveInfo = stored
+          ? { artifactId: stored.archiveRef.artifactId, archiveAvailable: true }
+          : { archiveAvailable: false, archiveFailureCode: programOutcome.previewMeta?.archiveFailureCode };
       } else if (programOutcome.delivery === 'full' && programOutcome.value !== undefined) {
         // Only spill when `delivery === 'full'` holds the complete original value AND
         // host-recorded `evidence.sourceTools` is available (fail-closed if missing).
@@ -371,7 +383,8 @@ export function applyToolResultBudget(
     const wasBudgeted = alreadyBudgeted.has(msg.id);
 
     // GAP-009: 截断前落盘完整输出（已带落盘提示的内容会被 spillToolResult 跳过，防止二次落盘）
-    const spillResult = cfg.spillSessionId !== undefined
+    // An archive read may have stricter permissions and TTL than this history entry.
+    const spillResult = cfg.spillSessionId !== undefined && msg.toolName !== TOOL_RESULT_SPILL.ARCHIVE_TOOL_NAME
       ? spillToolResultArchive({
           content: msg.content,
           toolName: 'tool-result',

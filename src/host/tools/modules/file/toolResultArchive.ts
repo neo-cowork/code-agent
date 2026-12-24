@@ -175,19 +175,18 @@ class ToolResultArchiveHandler implements ToolHandler<Record<string, unknown>, s
       const rangeLabel = chunk.start < chunk.end
         ? `${chunk.start}-${chunk.end} of ${chunk.totalChars} chars`
         : `none; chunk_offset ${chunkOffset} is at/beyond ${chunk.totalChars} chars`;
-      const output =
+      const header =
         `Archive: ${archiveRef.artifactId}\n` +
         `Tool: ${archiveRef.toolName}\n` +
         `Reason: ${archiveRef.reason}\n` +
         `Source: ${archiveRef.sourceMessageId || archiveRef.toolCallId || 'unknown'}\n` +
         `Bytes: ${archiveRef.bytes}\n` +
-        `Chunk: ${rangeLabel}${chunk.hasMore ? ` (next_offset=${chunk.nextOffset})` : ' (end)'}\n\n` +
-        chunk.text;
+        `Chunk: ${rangeLabel}${chunk.hasMore ? ` (next_offset=${chunk.nextOffset})` : ' (end)'}`;
 
       onProgress?.({ stage: 'completing', percent: 100 });
       return {
         ok: true,
-        output,
+        output: `${header}\n\n${chunk.text}`,
         meta: {
           ...(isTaintedArchive ? { memoryTainted: true } : {}),
           archiveRef: redactHostPathFromRef(archiveRef),
@@ -199,7 +198,6 @@ class ToolResultArchiveHandler implements ToolHandler<Record<string, unknown>, s
             totalBytes: archiveRef.bytes,
             hasMore: chunk.hasMore,
             ...(chunk.nextOffset !== undefined ? { nextOffset: chunk.nextOffset } : {}),
-            text: chunk.text,
           },
           artifact: createVirtualArtifact({
             sourceTool: schema.name,
@@ -208,7 +206,7 @@ class ToolResultArchiveHandler implements ToolHandler<Record<string, unknown>, s
             name: archiveRef.artifactId,
             mimeType: 'text/plain',
             contentLength: content.length,
-            preview: output.slice(0, 500),
+            preview: header.slice(0, 500),
             metadata: {
               artifactId: archiveRef.artifactId,
               toolName: archiveRef.toolName,

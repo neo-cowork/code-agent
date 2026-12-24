@@ -1,4 +1,5 @@
 import { INTERACTIVE_SCRIPT } from '../../../shared/constants/interactiveScript';
+import { isCriticalBusinessKey, splitKeyWords } from '../../security/secretRedaction';
 import type {
   ProgramOutcome,
   ProgramOutcomeDelivery,
@@ -83,39 +84,37 @@ export function utf8Bytes(value: unknown): number {
 type SummaryStat = number | string | boolean;
 
 function summaryRank(key: string, value: SummaryStat): number {
-  if (typeof value !== 'number') return 2;
-  const words = key.replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
-  if (/^(?:(?:grand|overall)[_-]?)?(?:total|sum)$/.test(words)) return 0;
-  return /(?:^|[^a-z0-9])(?:totals?|sum|subtotal)(?:$|[^a-z0-9])/.test(words) ? 1 : 2;
+  const numeric = typeof value === 'number' || (typeof value === 'string'
+    && /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i.test(value.trim()));
+  if (!numeric) return 3;
+  const words = splitKeyWords(key);
+  if (words.some((word) => /^(?:totals?|sum|subtotal|合计|总计)$/.test(word))) return 0;
+  return isCriticalBusinessKey(key, undefined) ? 1 : 2;
 }
 
 /** Scan the whole sanitized value before capping the summary, not just a prefix. */
 function collectSummaryStats(value: unknown): Array<[string, SummaryStat]> {
   if (!value || typeof value !== 'object') return [];
-  if (Array.isArray(value)) return [['itemCount', value.length]];
-
   const stats = new Map<string, SummaryStat>();
   const recordStat = (key: string, val: unknown) => {
-    if (!stats.has(key) && (
-      (typeof val === 'number' && Number.isFinite(val))
-      || typeof val === 'boolean'
+    if ((typeof val === 'number' && Number.isFinite(val)) || typeof val === 'boolean'
       || (typeof val === 'string' && val.length > 0
-        && val.length <= INTERACTIVE_SCRIPT.summaryStringChars && !val.includes('\n'))
-    )) stats.set(key, val);
-  };
-  const entries = Object.entries(value as Record<string, unknown>);
-  for (const [key, val] of entries) {
-    if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'string') recordStat(key, val);
-  }
-  for (const [key, val] of entries) {
-    if (Array.isArray(val)) {
-      recordStat(`${key}.length`, val.length);
-    } else if (val && typeof val === 'object') {
-      for (const [nestedKey, nestedVal] of Object.entries(val as Record<string, unknown>)) {
-        if (typeof nestedVal === 'number' || typeof nestedVal === 'boolean') recordStat(`${key}.${nestedKey}`, nestedVal);
-      }
+        && val.length <= INTERACTIVE_SCRIPT.summaryStringChars && !val.includes('\n'))) {
+      let unique = key;
+      for (let suffix = 2; stats.has(unique); suffix++) unique = `${key}#${suffix}`;
+      stats.set(unique, val);
     }
-  }
+  };
+  const walk = (node: object, prefix: string) => {
+    for (const [key, child] of Object.entries(node as Record<string, unknown>)) {
+      const path = prefix ? `${prefix}.${key}` : key;
+      if (Array.isArray(child)) recordStat(`${path}.length`, child.length);
+      if (child && typeof child === 'object') walk(child, path);
+      else recordStat(path, child);
+    }
+  };
+  if (Array.isArray(value)) recordStat('itemCount', value.length);
+  walk(value, '');
   return [...stats];
 }
 
@@ -198,12 +197,17 @@ export function compressProgramOutcomeToBudget(
   const allStats = outcome.previewMeta
     ? Object.entries(outcome.previewMeta.summaryStats ?? {})
     : collectSummaryStats(outcome.value);
-  // Re-rank on every pass: JSON object enumeration can move integer-like keys to the front.
-  const rankedStats = allStats.map(([key, value]) => ({ key, value, rank: summaryRank(key, value) }))
-    .sort((a, b) => a.rank - b.rank);
-  const statsCount = rankedStats.length + (outcome.evidence.omittedSummaryStats ?? 0);
-  const summaryStats = rankedStats.slice(0, INTERACTIVE_SCRIPT.summaryStatsLimit)
-    .map(({ key, value }): [string, SummaryStat] => [key, value]);
+  const tailKey = outcome.previewMeta ? outcome.previewMeta.summaryTailKey : allStats.at(-1)?.[0];
+  const head = allStats[0];
+  const tail = allStats.find(([key]) => key === tailKey);
+  // Stable ranking protects named metrics; reserve the edges independently of naming.
+  const ranked = allStats.filter((stat) => stat !== tail)
+    .map((stat) => ({ stat, rank: summaryRank(...stat) })).sort((a, b) => a.rank - b.rank);
+  const summaryStats = [...new Set([tail, ranked[0]?.stat, head, ...ranked.map(({ stat }) => stat)])]
+    .filter((stat): stat is [string, SummaryStat] => stat !== undefined)
+    .slice(0, INTERACTIVE_SCRIPT.summaryStatsLimit);
+  const statsCount = allStats.length + (outcome.evidence.omittedSummaryStats ?? 0);
+  const originalStatOrder = new Map(allStats.map(([key], index) => [key, index]));
   const redactedScopes = outcome.redactedScopes ?? [];
   const priorOmittedScopes = outcome.evidence.omittedRedactedScopes ?? 0;
   const archiveAvailable = archive ? archive.archiveAvailable : outcome.previewMeta?.archiveAvailable === true;
@@ -223,11 +227,13 @@ export function compressProgramOutcomeToBudget(
     scopeLimit?: number;
     statsLimit?: number;
     includePreviewMeta?: boolean;
+    minimal?: boolean;
   }): ProgramOutcome => {
     const keptRefs = opts.sourceRefLimit !== undefined
       ? allSourceRefs.slice(0, opts.sourceRefLimit)
       : allSourceRefs;
-    const keptStats = opts.includePreviewMeta === false ? [] : summaryStats.slice(0, opts.statsLimit);
+    const keptStats = opts.includePreviewMeta === false ? [] : summaryStats.slice(0, opts.statsLimit)
+      .sort(([a], [b]) => (originalStatOrder.get(a) ?? 0) - (originalStatOrder.get(b) ?? 0));
     const keptScopes = redactedScopes.slice(0, opts.scopeLimit);
     const omittedRefCount = priorOmitted + allSourceRefs.length - keptRefs.length;
     const omittedStatsCount = statsCount - keptStats.length;
@@ -246,7 +252,7 @@ export function compressProgramOutcomeToBudget(
             : {}),
           unresolved: outcome.evidence.unresolved,
           calls: outcome.evidence.calls,
-          ...(outcome.evidence.coverageState ? { coverageState: outcome.evidence.coverageState } : {}),
+          ...(!opts.minimal && outcome.evidence.coverageState ? { coverageState: outcome.evidence.coverageState } : {}),
         }
       : {
           ...outcome.evidence,
@@ -262,6 +268,7 @@ export function compressProgramOutcomeToBudget(
           archiveAvailable,
           ...(archiveFailureCode ? { archiveFailureCode } : {}),
           ...(keptStats.length ? { summaryStats: Object.fromEntries(keptStats) } : {}),
+          ...(keptStats.some(([key]) => key === tailKey) ? { summaryTailKey: tailKey } : {}),
         };
     const draft: ProgramOutcome = {
       kind: 'program_outcome',
@@ -272,12 +279,12 @@ export function compressProgramOutcomeToBudget(
       redacted: outcome.redacted,
       ...(keptScopes.length ? { redactedScopes: keptScopes } : {}),
       delivery: opts.delivery,
-      ...(artifactId ? { artifactId } : {}),
+      ...(artifactId && !opts.minimal ? { artifactId } : {}),
       untrusted: outcome.untrusted,
       ...(opts.includeUntrustedRefs !== false && outcome.untrustedSourceRefs?.length
         ? { untrustedSourceRefs: outcome.untrustedSourceRefs }
         : {}),
-      ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
+      ...(outcome.errorCode && !opts.minimal ? { errorCode: outcome.errorCode } : {}),
       ...(previewMeta ? { previewMeta } : {}),
     };
     if (!previewMeta) return draft;
@@ -383,5 +390,6 @@ export function compressProgramOutcomeToBudget(
     scopeLimit: 0,
     statsLimit: 0,
     includePreviewMeta: false,
+    minimal: true,
   });
 }

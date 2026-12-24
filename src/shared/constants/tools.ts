@@ -134,6 +134,7 @@ export const MULTIAGENT_TOOL_NAMES = [
  * 落盘 = 上下文留摘要+路径，agent 可用 Read/Grep 回查。
  */
 export const TOOL_RESULT_SPILL = {
+  ARCHIVE_TOOL_NAME: 'read_tool_result_archive',
   /** ~/.code-agent/ 下的临时目录名 */
   TMP_DIR: 'tmp',
   /** session 临时目录下的工具结果子目录名 */

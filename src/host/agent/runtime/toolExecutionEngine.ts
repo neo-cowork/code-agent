@@ -1135,7 +1135,9 @@ export class ToolExecutionEngine {
   createModelCallback(): (prompt: string) => Promise<string> { return toolModelCallback(this.ctx); }
 
   private appendBackgroundCompletionReminder(result: ToolResult): ToolResult {
-    if (!this.ctx.sessionId) return result;
+    // A ProgramOutcome projects as a bounded JSON envelope, not the output text.
+    // Leave pending reminders for a regular tool result or the idle wake consumer.
+    if (!this.ctx.sessionId || result.metadata?.programOutcome) return result;
     // 按 session 级 drain：记录钉着派生时的 runId，按当前 runId 过滤会让跨 run 的完成通知永远匹配不上而静默丢失。
     const records = getBackgroundSubagentRegistry().drainCompletionNotifications({
       sessionId: this.ctx.sessionId,
