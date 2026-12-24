@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
-import { inlineHtmlAssets } from '../../../src/renderer/utils/inlineHtmlAssets';
+import { inlineHtmlAssets, savedCopyFolder, savedCopyReader } from '../../../src/renderer/utils/inlineHtmlAssets';
 
 const DIR = '/Users/x/.code-agent/work/todo-app';
 
@@ -15,6 +15,24 @@ function reader(absPath: string): Promise<string> {
 }
 
 describe('inlineHtmlAssets — Bug: 多文件产物预览丢样式/脚本', () => {
+  it('reads only the assets saved inside the folder of a saved copy', async () => {
+    const folder = savedCopyFolder('/data/item-versions/item-1/version-2/0/docs/page.html');
+    expect(folder).toBe('/data/item-versions/item-1/version-2');
+    expect(savedCopyFolder('/data/item-versions/item-1/version-2')).toBeUndefined();
+    expect(savedCopyFolder('/work/docs/page.html')).toBeUndefined();
+    const read = vi.fn().mockResolvedValue('.x{}');
+    const html = [
+      '<link rel="stylesheet" href="page.css">',
+      '<link rel="stylesheet" href="../../../item-2/version-1/page.css">',
+      '<link rel="stylesheet" href="../../../../../work/notes/secret.css">',
+    ].join('\n');
+    const out = await inlineHtmlAssets(html, `${folder}/0/docs`, savedCopyReader(folder!, read));
+    expect(read.mock.calls).toEqual([['/data/item-versions/item-1/version-2/0/docs/page.css']]);
+    expect(out).toContain('<style data-inlined-from="page.css">');
+    expect(out).toContain('href="../../../item-2/version-1/page.css"');
+    expect(out).toContain('href="../../../../../work/notes/secret.css"');
+  });
+
   it('inlines same-dir relative <link> and <script src> resolved against the file dir', async () => {
     const html = [
       '<head><link rel="stylesheet" href="style.css"></head>',

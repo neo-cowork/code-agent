@@ -8,6 +8,22 @@
 // ============================================================================
 
 import { htmlAssetRefs } from '@shared/utils/htmlAssetRefs';
+import { ITEM_VERSION_DIRECTORY } from '@shared/constants/itemVersions';
+
+// The folder one saved version was written to: its item and its version under the shared root.
+export function savedCopyFolder(file: string): string | undefined {
+  const segments = file.split(/[\\/]/);
+  const at = segments.indexOf(ITEM_VERSION_DIRECTORY);
+  return at < 0 || segments.length < at + 4 ? undefined : segments.slice(0, at + 3).join('/');
+}
+
+/**
+ * A saved copy may only pull in what was saved beside it. A reference that climbs out of its version's
+ * folder stays as written instead of reading a file that version never kept.
+ */
+export function savedCopyReader(folder: string, readText: (absPath: string) => Promise<string>) {
+  return (absPath: string) => absPath.startsWith(`${folder}/`) ? readText(absPath) : Promise.reject(new Error('not_found'));
+}
 
 // 把相对路径基于 HTML 文件所在目录解析成绝对路径（处理 ./ 和 ../）。
 function resolveRelative(fileDir: string, rel: string): string {

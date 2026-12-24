@@ -20,6 +20,7 @@ import { SessionCommandCenter, type SessionCommandTask, type SpawnSessionTaskInp
 import { projectSessionCommandTask } from '../../../../src/host/services/commandCenter/sessionCommandTaskProjection';
 import { recoverInterruptedSessionCommandTasks } from '../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
 import { checkItemPreview, recordChatRevision, SessionItemService } from '../../../../src/host/services/commandCenter/sessionItems';
+import { recordWebChatRevision } from '../../../../src/host/services/commandCenter/chatTurnRevision';
 import { bindRequestedOutputs } from '../../../../src/host/task/requestedOutputSlots';
 import { sessionItems } from '../../../../src/renderer/i18n/sessionItems';
 import { inlineHtmlAssets } from '../../../../src/renderer/utils/inlineHtmlAssets';
@@ -691,6 +692,21 @@ async function chatWrite(target: string, content: string, call: string) {
   writeFileSync(target, content);
   recordChatRevision(sessionId, call, at, Date.now(), [call]);
 }
+
+it('does not keep what a web turn wrote before it parked at a browser sign-in', async () => {
+  await deliver('one');
+  const last = db.prepare('SELECT max(started_at) FROM item_runs').pluck().get() as number;
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(last));
+  const at = Date.now();
+  expect(await new FileCheckpointService().createCheckpoint(sessionId, 'parked', file())).toBeTruthy();
+  writeFileSync(file(), 'draft');
+  recordWebChatRevision(sessionId, 'parked', at, true, ['parked']);
+  expect(first().versions).toHaveLength(1);
+  expect(readFileSync(first().versions[0].files[0].copy ?? '', 'utf8')).toBe('one');
+  // A turn that ended on its own keeps what it wrote.
+  recordWebChatRevision(sessionId, 'finished', at, false, ['parked']);
+  expect(first().versions.map(v => [v.source, readFileSync(v.files[0].copy ?? '', 'utf8')])).toEqual([['chat', 'draft'], ['run', 'one']]);
+});
 
 it('does not count a cancelled draft as part of the retained delivery', async () => {
   await deliver('brief');

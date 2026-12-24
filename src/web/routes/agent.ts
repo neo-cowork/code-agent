@@ -1,4 +1,4 @@
-import { recordChatRevision } from '../../host/services/commandCenter/sessionItems';
+import { recordWebChatRevision } from '../../host/services/commandCenter/chatTurnRevision';
 import { projectInferenceHistory } from '../../host/context/inferenceHistory';
 import { noteFirstModelRequestPhase, watchFirstModelRequest } from '../../host/agent/runtime/firstModelRequestWatch';
 import { expandSlashPromptForModel } from './agentSlashExpansion';
@@ -1860,7 +1860,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         ? 'succeeded'
         : finalStatus === 'interrupted' ? 'cancelled' : 'failed';
       if (finalStatus === 'completed' && !userMsg.isMeta) {
-        recordChatRevision(sessionId, runContext.runId, runContext.createdAt, undefined,
+        recordWebChatRevision(sessionId, runContext.runId, runContext.createdAt, Boolean(heldHandoff),
           runEventCollector.assistantToolCalls.filter(call => call.result?.success).map(call => call.id), nativeRunWorkspaceScope);
       }
       await runController.updateSessionStatus(finalStatus);

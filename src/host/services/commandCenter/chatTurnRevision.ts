@@ -3,6 +3,17 @@ import { isTerminalAgentError } from '../../../shared/utils/agentErrorClassifica
 import { resolveStoredRunTerminalConclusion } from '../../task/runTerminalConclusion';
 import { recordChatRevision } from './sessionItems';
 
+type Authority = NonNullable<Parameters<typeof recordChatRevision>[5]>;
+
+/**
+ * Record what a web turn changed, unless it parked at a browser sign-in. The route settles a parked turn
+ * the way it settles a finished one, but the user finishes that work in the browser: what the turn wrote
+ * by then is still a draft.
+ */
+export function recordWebChatRevision(sessionId: string, runId: string, startedAt: number, parked: boolean, callIds: string[], authority?: Authority) {
+  if (!parked) recordChatRevision(sessionId, runId, startedAt, undefined, callIds, authority);
+}
+
 interface TurnEvents {
   observeAgentEvents(observer: (sessionId: string, event: AgentEvent, taskId?: string) => void): () => void;
   whenAgentEventsSettled(sessionId: string): Promise<void>;

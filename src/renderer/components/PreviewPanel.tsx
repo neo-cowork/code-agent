@@ -1,4 +1,5 @@
 import { sessionItems } from '../i18n/sessionItems';
+import { savedCopyFolder, savedCopyReader } from '../utils/inlineHtmlAssets';
 import { ITEM_VERSION_DIRECTORY } from '@shared/constants/itemVersions';
 // ============================================================================
 // PreviewPanel - Right side panel for HTML/Web preview
@@ -574,9 +575,10 @@ export const PreviewPanel: React.FC = () => {
     }
     const fileDir = previewFilePath.slice(0, previewFilePath.lastIndexOf('/'));
     let cancelled = false;
-    void inlineHtmlAssets(content, fileDir, (absPath) =>
-      invokeWorkspace<string>('readFile', { filePath: absPath }),
-    )
+    const read = (absPath: string) => invokeWorkspace<string>('readFile', { filePath: absPath });
+    // A saved copy only pulls in what was saved beside it, never a file outside its version's folder.
+    const copyFolder = itemCopy && previewFilePath ? savedCopyFolder(previewFilePath) : undefined;
+    void inlineHtmlAssets(content, fileDir, copyFolder ? savedCopyReader(copyFolder, read) : read)
       .then((html) => { if (!cancelled) setPreviewHtml(html); })
       .catch(() => { if (!cancelled) setPreviewHtml(null); });
     return () => { cancelled = true; };
