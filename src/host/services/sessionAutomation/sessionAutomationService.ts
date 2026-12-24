@@ -845,6 +845,10 @@ export class SessionAutomationService {
     if (!prompt || !record.sourceSessionId) return;
     const nextStage = getNextStage(record);
     const clientMessageId = `automation:handoff:${input.eventId ?? input.event}:${record.id}:${Date.now()}`;
+    // Only the explicit /loop flag and schedule composer carry user words.
+    // Tool drafts drop handoffs in cron.ipc. A nextStage fallback has no such provenance.
+    const userAuthoredHandoff = stringValue(record.config?.handoffPrompt) === prompt
+      && (record.type === 'loop' || (record.type === 'cron' && record.config?.createdVia === 'slash_schedule'));
     const messageMetadata: MessageMetadata = {
       automation: {
         automationId: record.id,
@@ -859,6 +863,7 @@ export class SessionAutomationService {
         nextRunAt: record.nextRunAt,
         lastRunAt: input.lastRunAt ?? record.lastRunAt,
         handoffPrompt: prompt,
+        ...(userAuthoredHandoff ? { userAuthoredHandoff } : {}),
         nextStage,
       },
     };

@@ -1,4 +1,4 @@
-import { irreversibleButtonWordsZh } from '../i18n/cuaButtonWords';
+import { irreversibleButtonWordsZh, loginIdentifierWordsZh } from '../i18n/cuaButtonWords';
 
 // ============================================================================
 // cua-driver 敏感按钮词表（ADR-088 二期 · FU3）
@@ -24,6 +24,14 @@ export const CUA_SENSITIVE_BUTTON_WORDS: ReadonlyArray<{
   { kind: 'password', cjk: ['密码'], latin: ['password'] },
   { kind: 'irreversible', cjk: irreversibleButtonWordsZh, latin: ['send', 'delete', 'submit'] },
 ];
+
+// type_text_chars is the driver's invoke-time alias, absent from tools/list.
+export const CUA_TEXT_INPUT_TOOLS: ReadonlySet<string> = new Set(['type_text', 'set_value', 'type_text_chars']);
+
+export const CUA_LOGIN_IDENTIFIER_WORDS = {
+  latin: ['email', 'e-mail', 'username', 'user name', 'account', 'login', 'phone'],
+  cjk: loginIdentifierWordsZh,
+} as const;
 
 export const CUA_IRREVERSIBLE_GRACE_MS = 3000;
 

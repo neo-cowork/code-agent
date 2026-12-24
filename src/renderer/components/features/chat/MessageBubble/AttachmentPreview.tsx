@@ -3,6 +3,9 @@
 // ============================================================================
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Button } from '../../../primitives/Button';
+import { useAttachmentImagePreview } from './useAttachmentImagePreview';
 import { ImageFailureMessage } from './ImageFailureMessage';
 import {
   AlertCircle,
@@ -41,7 +44,6 @@ import type { ChannelAttachment, RetryChannelMediaAttachmentResult } from '@shar
 import { IPC_CHANNELS } from '@shared/ipc';
 import {
   buildAttachmentMediaAsset,
-  type SessionMediaAsset,
   type SessionMediaContext,
 } from '@shared/utils/sessionMediaAssets';
 import { getAttachmentId } from '@shared/utils/messageAttachments';
@@ -58,6 +60,7 @@ import { SpreadsheetBlock } from './SpreadsheetBlock';
 import { DocumentBlock } from './DocumentBlock';
 import { PresentationPagePicker } from '../../../PresentationPagePicker';
 import {
+  type RenderableMediaAsset,
   getRenderableMediaSrc,
   MediaAssetActionBar,
   MediaAssetLightbox,
@@ -251,17 +254,16 @@ function mergeRetriedAttachment(
 const AttachmentItem: React.FC<{
   attachment: MessageAttachment;
   mediaContext?: SessionMediaContext;
-  onMediaOpen: (asset: SessionMediaAsset) => void;
+  onMediaOpen: (asset: RenderableMediaAsset) => void;
 }> = ({ attachment, mediaContext, onMediaOpen }) => {
   const { t, language } = useI18n();
   const [displayAttachment, setDisplayAttachment] = useState(attachment);
   const [retrying, setRetrying] = useState(false);
   // 内联图片加载失败（如 /api/workspace/file 403）兜底：破图不裸奔，给「无法预览」+ 重试。
-  const [failedSrc, setFailedSrc] = useState<string>();
+  const { isHeic, converting, previewSrc, failedSrc, resetPreview, onImageError } = useAttachmentImagePreview(displayAttachment);
   const [previewRetryNonce, setPreviewRetryNonce] = useState(0);
   useEffect(() => {
     setDisplayAttachment(attachment);
-    setFailedSrc(undefined);
     setPreviewRetryNonce(0);
   }, [attachment]);
 
@@ -269,9 +271,12 @@ const AttachmentItem: React.FC<{
   // 按 requestId 派生路径惰性还原（无绝对路径入 ledger）。仅在 image 类且 src 为空时触发。
   const isAppshotAttachment = Boolean(displayAttachment.appshot) || getAttachmentId(displayAttachment).startsWith('appshot-');
   const [lazyAppshotSrc, setLazyAppshotSrc] = useState('');
-  const mediaAssetForCheck = buildAttachmentMediaAsset(displayAttachment, mediaContext);
-  const rawImageSrc = mediaAssetForCheck
-    ? getRenderableMediaSrc(mediaAssetForCheck)
+  const originalAsset = useMemo(
+    () => buildAttachmentMediaAsset(displayAttachment, mediaContext),
+    [displayAttachment, mediaContext],
+  );
+  const rawImageSrc = originalAsset
+    ? getRenderableMediaSrc(originalAsset)
     : displayAttachment.thumbnail || displayAttachment.data || (displayAttachment.path ? resolveFileUrl(displayAttachment.path) : '');
   useEffect(() => {
     if (!isAppshotAttachment || rawImageSrc || lazyAppshotSrc || !isNativeCommandRuntimeAvailable()) return;
@@ -300,10 +305,7 @@ const AttachmentItem: React.FC<{
     [displayAttachment.pptJson],
   );
   const archiveManifest = displayAttachment.archiveManifest as ArchiveManifest | undefined;
-  const mediaAsset = useMemo(
-    () => buildAttachmentMediaAsset(displayAttachment, mediaContext),
-    [displayAttachment, mediaContext],
-  );
+  const mediaAsset = originalAsset && previewSrc ? { ...originalAsset, previewSrc } : originalAsset;
 
   const handleRetry = async () => {
     const accountId = getRetryAccountId(displayAttachment);
@@ -331,7 +333,7 @@ const AttachmentItem: React.FC<{
       ));
       if (result.success) {
         // 清掉破图兜底并换 src 重新拉取——否则恢复后的图片仍被「无法预览」占位挡住。
-        setFailedSrc(undefined);
+        resetPreview();
         setPreviewRetryNonce((nonce) => nonce + 1);
       }
     } catch (error) {
@@ -365,9 +367,8 @@ const AttachmentItem: React.FC<{
   );
 
   if (category === 'image') {
-    const imageSrc = mediaAsset
-      ? getRenderableMediaSrc(mediaAsset)
-      : displayAttachment.thumbnail || displayAttachment.data || (displayAttachment.path ? resolveFileUrl(displayAttachment.path) : '');
+    const imageSrc = mediaAsset ? getRenderableMediaSrc(mediaAsset) : previewSrc || rawImageSrc;
+    const hideEnlarge = isHeic && (converting || Boolean(failedSrc));
     // Appshot 窗口截图：气泡里用与 composer 完全一致的 AppshotChip（同款卡片、点击开同一预览 Modal）
     if (isAppshotAttachment) {
       const meta = displayAttachment.appshot;
@@ -392,7 +393,12 @@ const AttachmentItem: React.FC<{
     }
     return (
       <div className="group max-w-[220px] overflow-hidden rounded-xl border border-zinc-700 bg-zinc-900/80 shadow-lg">
-        {imageSrc && !failedSrc ? (
+        {converting ? (
+          <div role="status" className="flex min-h-[84px] items-center justify-center gap-2 px-3 text-xs text-zinc-400">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            {t.common.loading}
+          </div>
+        ) : imageSrc && !failedSrc ? (
           <div
             className="relative cursor-pointer"
             onClick={() => mediaAsset && onMediaOpen(mediaAsset)}
@@ -403,7 +409,7 @@ const AttachmentItem: React.FC<{
                 : imageSrc}
               alt={screenshotName ?? getAttachmentDisplayName(displayAttachment.name)}
               className="max-h-[150px] w-full object-cover transition-colors group-hover:border-badge-accent/50"
-              onError={(event) => setFailedSrc(event.currentTarget.src)}
+              onError={(event) => onImageError(event.currentTarget.src)}
             />
             <div className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 transition-opacity group-hover:opacity-100">
               <ImageIcon className="w-6 h-6 text-white" />
@@ -413,19 +419,19 @@ const AttachmentItem: React.FC<{
         ) : failedSrc ? (
           <div className="flex min-h-[84px] flex-col items-center justify-center gap-1.5 px-3 py-4 text-center">
             <ImageOff className="h-5 w-5 text-zinc-500" />
-            <ImageFailureMessage key={failedSrc} src={failedSrc} />
-            <button
+            <ImageFailureMessage key={failedSrc} src={failedSrc} isHeic={isHeic} />
+            <Button variant="ghost" size="sm"
               type="button"
               className="mt-0.5 inline-flex items-center gap-1 rounded border border-zinc-600 px-2 py-0.5 text-xs text-zinc-300 hover:border-zinc-400 hover:text-zinc-100"
               onClick={(event) => {
                 event.stopPropagation();
-                setFailedSrc(undefined);
+                resetPreview();
                 setPreviewRetryNonce((nonce) => nonce + 1);
               }}
             >
               <RotateCcw className="h-3 w-3" />
               {t.common.retry}
-            </button>
+            </Button>
           </div>
         ) : (
           <div className="flex min-h-[84px] items-center justify-center px-3 py-4 text-center text-xs text-zinc-500">
@@ -438,9 +444,9 @@ const AttachmentItem: React.FC<{
             {mediaAsset && (
               <MediaAssetActionBar
                 asset={mediaAsset}
-                previewFailed={Boolean(failedSrc)}
+                previewFailed={converting || Boolean(failedSrc)}
                 compact
-                onOpenLightbox={() => onMediaOpen(mediaAsset)}
+                onOpenLightbox={hideEnlarge ? undefined : () => onMediaOpen(mediaAsset)}
               />
             )}
           </div>
@@ -629,7 +635,7 @@ const CATEGORY_LABEL_KEYS: Record<string, keyof AttachmentPreviewStrings> = {
 
 export const AttachmentDisplay: React.FC<AttachmentDisplayProps> = ({ attachments, mediaContext }) => {
   const { t } = useI18n();
-  const [expandedMedia, setExpandedMedia] = useState<SessionMediaAsset | null>(null);
+  const [expandedMedia, setExpandedMedia] = useState<RenderableMediaAsset | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
 
   const stats = useMemo(() => {
@@ -709,11 +715,13 @@ export const AttachmentDisplay: React.FC<AttachmentDisplayProps> = ({ attachment
         ))}
       </div>
 
-      {expandedMedia && (
+      {/* Keep the full-size photo and close control above the scrolling message and composer. */}
+      {expandedMedia && createPortal(
         <MediaAssetLightbox
           asset={expandedMedia}
           onClose={() => setExpandedMedia(null)}
-        />
+        />,
+        document.body,
       )}
     </div>
   );

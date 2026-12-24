@@ -12,6 +12,7 @@ import type {
 export interface BrowserTab {
   id: string;
   page: Page;
+  captureRevision?: string;
   url: string;
   title: string;
   /** Chromium 导航历史：无历史时工具条后退/前进置灰。 */
@@ -67,6 +68,7 @@ export interface BrowserTargetRef {
 }
 
 export interface BrowserDomSnapshot {
+  captureRevision?: string;
   snapshotId: string;
   tabId: string;
   capturedAtMs: number;

@@ -5,6 +5,7 @@ import type {
   SurfaceObservationV1,
   SurfaceTargetRefV1,
 } from '../../../shared/contract/surfaceExecution';
+import { sameSurfaceTargetV1 } from '../../../shared/contract/surfaceExecution';
 import type { BrowserComputerCatalogTool } from '../../../shared/utils/browserComputerActionCatalog';
 import type { SurfaceGrantSubjectV1 } from './SurfaceAccessGrantService';
 import { SurfaceAccessGrantService } from './SurfaceAccessGrantService';
@@ -144,7 +145,22 @@ export class SurfaceOperationCoordinator {
     });
 
     if (signal.aborted) throw this.abortError(input, signal.reason);
-    const outcome = await this.dispatchWithControls(input, signal);
+    const outcome = await this.dispatchWithControls(input, signal).catch((error: unknown) => {
+      // Navigation can throw after an organic page-load has replaced the target.
+      // Record the failed step without attaching stale target data or provider errors.
+      if (!signal.aborted && session.surface === 'browser'
+        && this.sessions.get(input.subject.sessionId)?.state === 'running') {
+        this.events.publish(input.subject, {
+          phase: descriptor.mutation ? 'act' : 'observe',
+          status: 'failed',
+          userSummary: `${input.action} failed`,
+          operation: { action: input.action, risk: descriptor.catalog.risk },
+          evidenceRefs: [], artifactRefs: [], availableControls: [],
+          completedAt: Date.now(),
+        });
+      }
+      throw error;
+    });
     if (outcome.successorObservation) {
       this.observations.requireFresh({
         stateId: outcome.successorObservation.stateId,
@@ -167,11 +183,14 @@ export class SurfaceOperationCoordinator {
         artifactRefs: outcome.artifactRefs || [],
         ...(outcome.error ? { error: outcome.error } : {}),
       };
+      const activeTarget = this.sessions.get(input.subject.sessionId)?.activeTarget;
+      const staleFailure = overall === 'failed' && session.surface === 'browser' && !outcome.successorObservation
+        && activeTarget && !sameSurfaceTargetV1(input.target, activeTarget);
       this.events.publish(input.subject, {
         phase: input.expectation ? 'verify' : descriptor.mutation ? 'act' : 'observe',
         status: overall === 'ambiguous' ? 'ambiguous' : overall === 'failed' ? 'failed' : 'succeeded',
         userSummary: `${input.action} ${overall}`,
-        target: outcome.successorObservation?.target || input.target,
+        ...(staleFailure ? {} : { target: outcome.successorObservation?.target || input.target }),
         operation: {
           action: input.action,
           risk: descriptor.catalog.risk,
