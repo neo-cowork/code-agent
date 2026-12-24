@@ -1,3 +1,4 @@
+import { SubagentCompletionFacts } from '../../../agent/subagentCompletionFacts';
 import { truncateAtWordBoundary } from '../../../utils/truncate';
 import { createBackgroundSnapshotRelay, publishBackgroundSubagentVisibility, resolveSingleSpawnRunScope } from '../../../agent/multiagentTools/spawnAgentForegroundBackground';
 import { randomUUID } from 'crypto';
@@ -141,6 +142,8 @@ async function runBackgroundSubagent(
     : undefined;
   return {
     success: bgResult.success,
+    completionFacts: bgResult.metadata?.completionFacts instanceof SubagentCompletionFacts
+      ? bgResult.metadata.completionFacts : undefined,
     output: bgResult.success && typeof bgResult.output === 'string' ? bgResult.output : '',
     error: bgResult.success ? undefined : bgResult.error,
     toolsUsed: Array.isArray(bgResult.metadata?.toolsUsed)

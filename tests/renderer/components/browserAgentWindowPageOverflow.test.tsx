@@ -44,7 +44,7 @@ vi.mock('../../../src/host/services/infra/browser/pageScreencast', async (origin
   ...(await original<Record<string, unknown>>()),
   startPageScreencast: async (_page: unknown, _options: unknown, emit: (frame: unknown) => void) => {
     harness.emit = emit;
-    return { stop: async () => undefined };
+    return { stop: async () => undefined, refresh: async () => undefined };
   },
 }));
 vi.mock('../../../src/host/services/infra/logger', async (original) => ({
@@ -63,7 +63,8 @@ beforeEach(() => {
     detach: async () => undefined,
   }) }) };
   service = new SurfaceLiveStreamService(
-    { sessions: { get: () => ({ conversationId: 'session-a', surface: 'browser' }) } } as never,
+    { sessions: { get: () => ({ conversationId: 'session-a', surface: 'browser' }) },
+      events: { subscribe: () => () => undefined } } as never,
     { findBindingBySurfaceSessionId: () => ({ browserService: {
       isRunning: () => true, getActiveTab: () => ({ page }),
     } }) } as never,

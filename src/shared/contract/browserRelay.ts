@@ -39,6 +39,7 @@ export const BROWSER_RELAY_ACTION_METHODS_V2 = {
   get_content: 'page.content',
   get_dom_snapshot: 'dom.snapshot',
   get_a11y_snapshot: 'ax.snapshot',
+  focus_tab: 'tab.focus',
   get_workbench_state: 'lease.get',
   get_account_state: 'lease.get',
   wait: 'operation.wait',
@@ -91,6 +92,7 @@ export interface BrowserRelayHelloV2 {
   protocolVersion: typeof BROWSER_RELAY_PROTOCOL_VERSION_V2;
   extensionInstanceId: string;
   capabilities: BrowserRelayCapabilityV2[];
+  supportsTabFocus?: boolean;
   orphanedLeaseIds: string[];
 }
 

@@ -13,6 +13,12 @@ type CronMailWatermarkLoadResult =
 export interface CronMailWatermarkStore {
   load(jobId: string): CronMailWatermarkLoadResult;
   save(jobId: string, binding: string, keys: readonly string[], updatedAt: number): 'ok' | 'unavailable';
+  /** Recovery checkpoint, not a permission status. Kept separate so a paused job can still have no watermark. */
+  catchUp?: {
+    load(jobId: string): { binding: string; needsWideRead: boolean } | undefined;
+    save(jobId: string, binding: string, needsWideRead: boolean): void;
+    clear(jobId: string): void;
+  };
 }
 
 interface CronMailWatermarkRow {
@@ -66,4 +72,22 @@ function saveCronMailWatermark(
 export const sqliteCronMailWatermarkStore: CronMailWatermarkStore = {
   load: loadCronMailWatermark,
   save: saveCronMailWatermark,
+  catchUp: {
+    load(jobId) {
+      const row = getDatabase().getDb()?.prepare(
+        'SELECT binding, needs_wide_read FROM cron_mail_permission_catchup WHERE job_id = ?',
+      ).get(jobId) as { binding: string; needs_wide_read: number } | undefined;
+      if (row) return { binding: row.binding, needsWideRead: row.needs_wide_read === 1 };
+    },
+    save(jobId, binding, needsWideRead) {
+      getDatabase().getDb()?.prepare(`
+        INSERT INTO cron_mail_permission_catchup (job_id, binding, needs_wide_read)
+        VALUES (?, ?, ?)
+        ON CONFLICT(job_id) DO UPDATE SET binding = excluded.binding, needs_wide_read = excluded.needs_wide_read
+      `).run(jobId, binding, Number(needsWideRead));
+    },
+    clear(jobId) {
+      getDatabase().getDb()?.prepare('DELETE FROM cron_mail_permission_catchup WHERE job_id = ?').run(jobId);
+    },
+  },
 };

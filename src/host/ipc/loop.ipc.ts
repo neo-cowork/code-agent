@@ -48,12 +48,14 @@ const loopHandlers: RawDomainRouteHandlers<LoopDomainRequest, void> = {
     if (!sessionId) throw new Error('缺少 sessionId');
     if (!prompt?.trim()) throw new Error('缺少 prompt');
     const durable = getBoolean(payload, 'durable');
+    const handoffPrompt = getString(payload, 'handoffPrompt')?.trim();
     const config: LoopRunConfig = {
       sessionId,
       prompt: prompt.trim(),
       intervalMs: getNumber(payload, 'intervalMs'),
       maxTurns: getNumber(payload, 'maxTurns'),
       until: getString(payload, 'until'),
+      ...(handoffPrompt ? { handoffPrompt } : {}),
       ...(durable !== undefined ? { durable } : {}),
     };
     return { success: true, data: await getLoopController().start(config) } satisfies IPCResponse;

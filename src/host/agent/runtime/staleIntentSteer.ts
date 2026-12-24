@@ -28,7 +28,7 @@ export async function settleSteerDuringToolExecution(input: {
   const { ctx, contextAssembly, toolResults, toolCalls, applyDeferredSkillActivations } = input;
   logger.info('[AgentLoop] Steer detected during tool execution — saving results and re-inferring');
   if (toolResults.length > 0) {
-    const partialResults = sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls).map((result) => ({
+    const partialResults = sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls, ctx.sessionId).map((result) => ({
       ...result,
       metadata: { ...(result.metadata ?? {}), staleIntent: true },
     }));

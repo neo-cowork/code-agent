@@ -206,13 +206,19 @@ describe('named cron agent expert-thread receipt', () => {
   });
 
   it.each([
-    ['zh', '结果：未完成。', '日程未变，请在「日历」应用里删除会议。'],
-    ['en', 'Result: not completed.', 'Your calendar is unchanged. Delete the meeting in the Calendar app.'],
-  ] as const)('reports an unperformed change in the %s receipt of a completed run', async (locale, resultLine, guidance) => {
+    ['zh', 'add', '结果：未完成。', '我只能查看日历，没能添加牙医预约，日程保持不变。你可以在「日历」应用里添加。'],
+    ['zh', 'move', '结果：未完成。', '我只能查看日历，没能改期，日程保持不变。你可以在「日历」应用里把会议改到 11 点。'],
+    ['zh', 'delete', '结果：未完成。', '日程未变，请在「日历」应用里删除会议。'],
+    ['en', 'add', 'Result: not completed.', 'I can only view your calendar, so I didn’t add the dentist appointment. Your calendar is unchanged. You can add it in the Calendar app.'],
+    ['en', 'move', 'Result: not completed.', 'I can only view your calendar, so I didn’t move the meeting. Your calendar is unchanged. You can move it to 11am in the Calendar app.'],
+    ['en', 'delete', 'Result: not completed.', 'Your calendar is unchanged. Delete the meeting in the Calendar app.'],
+  ] as const)('reports an unperformed change in the %s receipt of a completed run (%s)', async (locale, _action, resultLine, guidance) => {
     state.language = locale;
     state.assistantText = [guidance, '<cron_summary>', 'outcome: not_done', '</cron_summary>'].join('\n');
 
-    await expect(executeAgentAction(agentJob('晨巡秘书'))).resolves.toMatchObject({ digest: { notDone: true } });
+    const result = await executeAgentAction(agentJob('晨巡秘书'));
+    expect(result).toMatchObject({ digest: { notDone: true } });
+    expect(isIncompleteCronResult(result)).toBe(true);
 
     const { content, metadata } = state.receipts[0].message;
     expect(content.split('\n')[1]).toBe(resultLine);

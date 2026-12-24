@@ -388,6 +388,10 @@ export async function sendSwarmUserMessage(
     const scope = liveScope;
     const coordinator = liveCoordinator;
     const task = coordinator.getTaskDefinition(normalizedPayload.agentId);
+    // Reviewers and the lead may only receive version-bound handoffs.
+    if (task?.division && (!canDeliverToParallel || task.check?.kind !== 'author')) {
+      return { delivered: false, persisted: false };
+    }
     const externalFailure = externalEngineFollowUpFailure(resolveMemberEngine({
       agentId: normalizedPayload.agentId,
       engine: task?.engine,
@@ -420,7 +424,7 @@ export async function sendSwarmUserMessage(
       runId: scope.runId,
     };
     let delivered = await coordinator.sendMessage(normalizedPayload.agentId, normalizedPayload.message, messageOrigin);
-    if (!delivered) {
+    if (!delivered && !task?.division) {
       // SpawnGuard 回退按结构化消息投：origin 铸 user，执行器抽干时按来源打前缀（不再冒充父 agent）
       delivered = Boolean(services.spawnGuard.sendMessage?.(normalizedPayload.agentId, {
         type: 'text', from: 'user', payload: normalizedPayload.message, timestamp: sessionMessage.timestamp,
