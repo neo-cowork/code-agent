@@ -21,8 +21,14 @@ const INTERNAL_IDENTIFIER = /\b(?:task_create|task_update|delegate_task|declare_
 // them as tool names in call descriptions, file plans and mid-sentence usage.
 const FILE_TOOL = /\b(?:Read|Write|Edit)\b(?= (?:tool|call|result|operations?|directly|to verify)\b)|[\x60“"'](?:Read|Write|Edit)[\x60”"']|(?:[a-z,+:\u4e00-\u9fff]\s+|re-)\b(?:Read|Write|Edit)\b/;
 
-export function isInternalThinkingLine(line: string): boolean {
-  return line.startsWith('[runtime]') || TOOL_LOOKUP_LINE.test(line) || TOOL_CATALOG_LINE.test(line)
-    || VALIDATION_STATUS.test(line) || PREVIEW_DIRECTIVE.test(line) || INTERNAL_PATH.test(line) || TOOL_IDENTIFIER.test(line)
-    || INTERNAL_IDENTIFIER.test(line) || FILE_TOOL.test(line);
+export function isInternalThinkingLine(line: string, displayLine?: (line: string) => string): boolean {
+  if (line.startsWith('[runtime]') || TOOL_LOOKUP_LINE.test(line) || TOOL_CATALOG_LINE.test(line)
+    || VALIDATION_STATUS.test(line) || PREVIEW_DIRECTIVE.test(line) || TOOL_IDENTIFIER.test(line)
+    || INTERNAL_IDENTIFIER.test(line)) return true;
+
+  // Only the digest renders localized references. Never pass raw paths to progress summaries.
+  if (!INTERNAL_PATH.test(line) && !FILE_TOOL.test(line)) return false;
+  if (!displayLine) return true;
+  const visible = displayLine(line);
+  return INTERNAL_PATH.test(visible) || FILE_TOOL.test(visible);
 }
