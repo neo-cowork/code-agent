@@ -190,6 +190,80 @@ describe('systemContextStack.addAndPersistMessage', () => {
     expect(ordinary.content).toBe(content);
   });
 
+  it('keeps only the chosen PPT sample compose link clickable in a packaged preview wake', async () => {
+    const ctx = makeCtx('ppt-wake-compose');
+    ctx.generateId = () => 'ppt-partial';
+    const onEvent = vi.fn();
+    const turn = new TurnState();
+    Object.assign(ctx.runtime, { workingDirectory: '/trip', runId: 'ppt-wake', control: {}, turn, onEvent });
+    ctx.runtime.messages.push(
+      {
+        role: 'user',
+        content: '后台任务 样张 已完成',
+        metadata: { relayedInput: { source: 'background-wake', taskId: 'ppt-task' }, pptSampleComposeChoice: true },
+      },
+      {
+        id: 'ask',
+        role: 'assistant',
+        timestamp: 1,
+        content: '',
+        toolCalls: [{
+          id: 'style',
+          name: 'AskUserQuestion',
+          arguments: { questions: [{ header: '风格', question: '选风格', options: [{ label: 'corporate' }, { label: 'minimal' }, { label: 'bold-editorial' }] }] },
+        }],
+      },
+      {
+        id: 'answer',
+        role: 'tool',
+        timestamp: 2,
+        content: '',
+        toolResults: [{ toolCallId: 'style', success: true, output: 'User responses:\n[风格]: minimal(推荐)' }],
+      },
+    );
+
+    const content = '已选定 minimal 风格，/trip/out.md [用 minimal 合成整套 PPT](!send) [用 corporate 合成整套 PPT](!send) [Next](!send)';
+    const expected = '已选定 minimal 风格，out.md [用 minimal 合成整套 PPT](!send) 用 corporate 合成整套 PPT Next';
+    const stream = createInferenceStream(ctx, [], new AbortController());
+    await stream.streamCallback('已选定 minimal 风格，/trip/out.md [用 minimal 合成整套 PPT](!se');
+    await stream.streamCallback({ type: 'reconnecting', segment: 'b1', attempt: 1 });
+    await stream.streamCallback({ type: 'text', content: 'nd) [用 corporate 合成整套 PPT](!send) [Next](!send)' });
+    await stream.streamCallback({ type: 'reconnecting', segment: 'b2', attempt: 2 });
+    await stream.streamCallback({ type: 'stream_break' });
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'message_delta', data: expect.objectContaining({ path: 'content', text: expected }),
+    }));
+    const reply: Message = {
+      id: 'ppt-choice-reply', role: 'assistant', timestamp: 3, thinking: content, content,
+      contentParts: [{ type: 'text', text: content }],
+    };
+    await addAndPersistMessage(ctx, reply);
+    expect(reply.content).toBe(expected);
+    expect(reply.contentParts).toEqual([{ type: 'text', text: expected }]);
+    expect(reply.thinking).toBe('已选定 minimal 风格，out.md 用 minimal 合成整套 PPT 用 corporate 合成整套 PPT Next');
+
+    // Without pptSampleComposeChoice, even the identical compose link text stays unwrapped.
+    const otherCtx = makeCtx('other-wake-compose');
+    otherCtx.generateId = () => 'other-partial';
+    const otherOnEvent = vi.fn();
+    Object.assign(otherCtx.runtime, { workingDirectory: '/trip', runId: 'other-wake', control: {}, turn: new TurnState(), onEvent: otherOnEvent });
+    otherCtx.runtime.messages.push({
+      role: 'user',
+      content: '后台任务 其他 已完成',
+      metadata: { relayedInput: { source: 'background-wake', taskId: 'other-task' } },
+    });
+    const otherStream = createInferenceStream(otherCtx, [], new AbortController());
+    await otherStream.streamCallback('[用 minimal 合成整套 PPT](!send)');
+    await otherStream.streamCallback({ type: 'reconnecting', segment: 'b1', attempt: 1 });
+    await otherStream.streamCallback({ type: 'stream_break' });
+    expect(otherOnEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'message_delta', data: expect.objectContaining({ path: 'content', text: '用 minimal 合成整套 PPT' }),
+    }));
+    const otherReply: Message = { id: 'other-reply', role: 'assistant', timestamp: 4, content: '[用 minimal 合成整套 PPT](!send)' };
+    await addAndPersistMessage(otherCtx, otherReply);
+    expect(otherReply.content).toBe('用 minimal 合成整套 PPT');
+  });
+
   it('persists to ctx.runtime.sessionId instead of the global current session', async () => {
     const ctx = makeCtx('runtime-session-1');
     const message: Message = {

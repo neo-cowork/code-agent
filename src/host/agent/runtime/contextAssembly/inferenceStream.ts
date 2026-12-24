@@ -1,5 +1,6 @@
 import { isBackgroundWakeRun } from '../backgroundWakeMessage';
 import { normalizeBackgroundTaskReportText } from '../../../services/commandCenter/backgroundTaskReportCleanup';
+import { pptSampleComposeAction } from '../../../services/commandCenter/pptSample';
 import { createTurnStreamSnapshotCapture } from '../../../session/turnStreamSnapshotCapture';
 import { UNATTENDED_STREAM_BREAK_CIRCUIT, UNATTENDED_STREAM_RECONNECT_MAX } from '../../../../shared/constants';
 import { noteStreamProgress, noteStreamThinking } from '../../stallObserver';
@@ -33,7 +34,9 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
   let wakeDraft = '';
   const closeWakeSegment = (publish: boolean) => {
     if (!wakeDraft) return;
-    const clean = normalizeBackgroundTaskReportText(wakeDraft, ctx.runtime.workingDirectory);
+    const composeLink = pptSampleComposeAction(ctx.runtime.messages);
+    const keepActionLink = composeLink ? (link: string) => link === composeLink : undefined;
+    const clean = normalizeBackgroundTaskReportText(wakeDraft, ctx.runtime.workingDirectory, keepActionLink);
     wakeDraft = '';
     if (!clean) return;
     ctx.runtime.turn.appendStreamedContent(clean);

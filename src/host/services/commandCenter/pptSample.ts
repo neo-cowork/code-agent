@@ -28,7 +28,7 @@ interface PptSampleTarget {
   submissionKey: string;
 }
 
-function selectedTheme(history: Message[]): Theme | undefined {
+function selectedTheme(history: readonly Message[]): Theme | undefined {
   const call = history.flatMap(m => m.role === 'assistant' ? m.toolCalls ?? [] : []).findLast(c =>
     /^(ask_user_question|AskUserQuestion)$/.test(c.name) && themes.every(t => JSON.stringify(c.arguments).includes(t)));
   if (!call) return;
@@ -269,6 +269,15 @@ export async function composedDeck(task: SessionCommandTask): Promise<{ file: st
   } catch {
     return undefined;
   }
+}
+
+/** The host-mandated compose button for the theme chosen in a completed packaged preview wake. */
+export function pptSampleComposeAction(messages: readonly Message[]): string | undefined {
+  const wakeIndex = messages.findLastIndex(message => message.role === 'user');
+  const wake = wakeIndex >= 0 ? messages[wakeIndex] : undefined;
+  if (wake?.metadata?.relayedInput?.source !== 'background-wake' || !wake.metadata.pptSampleComposeChoice) return undefined;
+  const theme = selectedTheme(messages.slice(wakeIndex + 1));
+  return theme ? `[用 ${theme} 合成整套 PPT](!send)` : undefined;
 }
 
 export function pptSampleReport(task: SessionCommandTask): string {

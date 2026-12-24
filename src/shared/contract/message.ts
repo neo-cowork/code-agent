@@ -351,6 +351,8 @@ export interface MessageMetadata {
    * 凡按 role==='user' 取「用户原话」的地方都用 isRelayedInputMessage 跳过它。
    */
   relayedInput?: { source: 'delegated-task' | 'background-wake' | 'mailbox-reply'; taskId: string; title?: string };
+  /** Host-authored marker on a completed packaged PPT preview wake so its compose `!send` button stays clickable. */
+  pptSampleComposeChoice?: true;
   /** Host-generated preamble only; never infer this marker from assistant prose. */
   backgroundTaskPreannounce?: { text: string; title?: string; toolCallId?: string };
   /** Derived by the renderer for the handoff reply; never persisted. */

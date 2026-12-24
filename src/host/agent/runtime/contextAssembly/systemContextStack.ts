@@ -287,13 +287,16 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
     // The foreground model can regenerate paths and choices even after a clean handback.
     if (isBackgroundWakeRun(ctx.runtime)) {
       const { normalizeBackgroundTaskReportText } = await import('../../../services/commandCenter/backgroundTaskReportCleanup');
+      const { pptSampleComposeAction } = await import('../../../services/commandCenter/pptSample');
+      const composeLink = pptSampleComposeAction(ctx.runtime.messages);
+      const keepActionLink = composeLink ? (link: string) => link === composeLink : undefined;
       if (message.thinking) message.thinking = normalizeBackgroundTaskReportText(message.thinking, ctx.runtime.workingDirectory);
-      const clean = normalizeBackgroundTaskReportText(message.content, ctx.runtime.workingDirectory);
+      const clean = normalizeBackgroundTaskReportText(message.content, ctx.runtime.workingDirectory, keepActionLink);
       if (clean !== undefined && clean !== message.content) {
         message.content = clean;
         message.contentParts = message.toolCalls?.length
           ? message.contentParts?.map(part => part.type === 'text'
-            ? { ...part, text: normalizeBackgroundTaskReportText(part.text, ctx.runtime.workingDirectory) ?? '' }
+            ? { ...part, text: normalizeBackgroundTaskReportText(part.text, ctx.runtime.workingDirectory, keepActionLink) ?? '' }
             : part)
           : [{ type: 'text', text: clean }];
         delete message.responsesOutput;

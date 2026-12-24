@@ -5,6 +5,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentOrchestrator } from '../../../../src/host/agent/agentOrchestrator';
 import { runDeliverableDiskCheckGate } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
+import { reconcileFinalOutputs } from '../../../../src/host/agent/runtime/requestedOutputs';
+import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeContext';
 import { resolveBackgroundRunCompletion } from '../../../../src/host/task/backgroundRunFinish';
 import type { Message } from '../../../../src/shared/contract';
 import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/tools';
@@ -518,7 +520,7 @@ function runMerge(command: string) {
 /** The production wake for a completed compose task; returns what reached the foreground: host reply or model prompt. */
 async function wakeAfterCompose(task: SessionCommandTask, history: Message[]) {
   const deliverForegroundReply = vi.fn(async (_sessionId: string, _message: Message) => undefined);
-  const sendMessage = vi.fn(async (_prompt: string) => undefined);
+  const sendMessage = vi.fn(async (..._args: unknown[]) => undefined);
   const orchestrator = { isProcessing: () => false, sendMessage };
   const manager = {
     getSessionState: () => ({ status: 'idle' }), getWaitingQueue: () => [], hasActivePrimaryRun: () => false,
@@ -532,7 +534,11 @@ async function wakeAfterCompose(task: SessionCommandTask, history: Message[]) {
     recordWakeDeferredNote: vi.fn(async () => undefined), setTimeout: vi.fn(() => 1), clearTimeout: vi.fn(), logger: { info: vi.fn(), warn: vi.fn() },
   } as unknown as ForegroundWakeDependencies;
   await createForegroundWake(dependencies)(task, task.status === 'failed' ? 'failed' : 'completed');
-  return { replies: deliverForegroundReply.mock.calls.map(([, message]) => message.content), prompts: sendMessage.mock.calls.map(([prompt]) => prompt) };
+  return {
+    replies: deliverForegroundReply.mock.calls.map(([, message]) => message.content),
+    prompts: sendMessage.mock.calls.map(([prompt]) => String(prompt)),
+    calls: sendMessage.mock.calls,
+  };
 }
 
 it.each([request, request + delegate])('reports only the delivered deck after composing the chosen style: %s', async content => {
@@ -587,6 +593,69 @@ it('does not report a composed deck this task did not write', async () => {
       expect(prompts[0]).toContain('the minimal deck was not delivered this time');
       expect(prompts[0]).not.toContain('deliver the completed');
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('keeps packaged preview wakes free of checklists, file-link footers and PPTX repairs while ordinary wakes keep checklists', async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'preview-wake-clean-')));
+  try {
+    const scoped = createWorkspaceScope('slides', [{ sourceId: 'project', path: root, role: 'primary', access: 'read_write' }]);
+    const scopedCtx = { ...ctx, workspace: root, workspaceScope: scoped, workingDir: root };
+    const asked = { ...first, role: 'user' as const, content: request, timestamp: 1 };
+    messages.getMessages.mockResolvedValue([asked]);
+    await executeDelegateTask(args, scopedCtx, allow);
+    const preview = getSessionCommandCenter().list('chat')[0];
+    const directory = preview.options!.pptSample!.directory;
+    const files = ['corporate', 'minimal', 'bold-editorial'].map(theme => path.join(directory, 'theme-samples', `${theme}.png`));
+    mkdirSync(path.dirname(files[0]), { recursive: true });
+    files.forEach(file => writeFileSync(file, 'sample'));
+    const report = files.map(file => `![sample](<${file}>)`).join('\n');
+
+    const previewWake = await wakeAfterCompose({ ...preview, status: 'completed', resultText: report }, [asked]);
+    expect(previewWake.calls).toHaveLength(1);
+    const [previewPrompt, , previewOptions, previewMeta] = previewWake.calls[0] as [string, unknown, { requestedOutputs?: RuntimeContext['requestedOutputs'] }, Message['metadata']];
+    expect(previewPrompt).not.toContain('Check these filenames');
+    expect(previewMeta?.relayedInput?.source).toBe('background-wake');
+    expect(previewMeta?.pptSampleComposeChoice).toBe(true);
+
+    const wakeMessages: Message[] = [
+      asked,
+      { id: 'wake', role: 'user', isMeta: true, content: previewPrompt, timestamp: 2, metadata: previewMeta },
+      ...styleAnswer(directory).map((msg, i) => ({ ...msg, timestamp: 3 + i })),
+    ];
+    const replyText = '已选定 minimal 风格。[用 minimal 合成整套 PPT](!send)';
+    const gate = await runDeliverableDiskCheckGate({
+      workingDirectory: root,
+      messages: wakeMessages,
+      requestedOutputs: previewOptions?.requestedOutputs,
+      finalText: replyText,
+      repairsUsed: 0,
+    });
+    expect(gate.action).toBe('pass');
+    const assistantMessage: Message = { id: 'choice-reply', role: 'assistant', timestamp: 10, content: replyText, contentParts: [{ type: 'text', text: replyText }] };
+    await reconcileFinalOutputs({
+      workingDirectory: root,
+      messages: wakeMessages,
+      requestedOutputs: previewOptions?.requestedOutputs,
+    } as RuntimeContext, assistantMessage);
+    expect(assistantMessage.content).toBe(replyText);
+
+    const incompleteWake = await wakeAfterCompose({ ...preview, status: 'completed', resultText: 'no images' }, [asked]);
+    expect((incompleteWake.calls[0][3] as Message['metadata'])?.pptSampleComposeChoice).toBeUndefined();
+
+    // Ordinary delegation keeps its filename checklist and contract.
+    const ordinaryOutputs = [{ format: 'pdf', file: 'report.pdf' }, { format: 'md', file: 'summary.md' }];
+    const ordinaryRequest = 'Write report.pdf and summary.md';
+    messages.getMessages.mockResolvedValue([{ ...first, content: ordinaryRequest }]);
+    await executeDelegateTask({ ...args, title: ordinaryRequest, prompt: ordinaryRequest, outputs: ordinaryOutputs }, scopedCtx, allow);
+    const ordinary = getSessionCommandCenter().list('chat')[1];
+    const ordinaryWake = await wakeAfterCompose({ ...ordinary, status: 'completed', resultText: 'done' }, [{ ...first, role: 'user' as const, content: ordinaryRequest, timestamp: 1 }]);
+    const [ordinaryPrompt, , ordinaryOptions, ordinaryMeta] = ordinaryWake.calls[0] as [string, unknown, { requestedOutputs?: RuntimeContext['requestedOutputs'] }, Message['metadata']];
+    expect(ordinaryPrompt).toContain('Check these filenames from the request: report.pdf, summary.md.');
+    expect(ordinaryOptions?.requestedOutputs).toEqual({ outputs: ordinaryOutputs, inputs: [] });
+    expect(ordinaryMeta?.pptSampleComposeChoice).toBeUndefined();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

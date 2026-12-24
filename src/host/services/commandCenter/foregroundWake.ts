@@ -847,8 +847,8 @@ export function createForegroundWake(
         // 前台 brain 块教模型「用 Edit 或 Write 直接完成」「delegate_task 派活」，与这一轮的
         // 只读面互相矛盾；这一轮只留 FOREGROUND_WAKE_CONTRACT（或在缺件续派时切为
         // continuation contract），正向描述本轮能做什么（ADR-056）。正常前台轮不受影响。
-        ...(!allowContinuationDelegate && task.options?.requestedOutputs
-          ? { requestedOutputs: task.options.requestedOutputs }
+        ...(!allowContinuationDelegate && (task.options?.pptSample || task.options?.requestedOutputs)
+          ? { requestedOutputs: task.options?.pptSample ? { outputs: [], inputs: [], readOnly: true as const } : task.options.requestedOutputs }
           : {}),
         turnSystemContext: [allowContinuationDelegate ? buildContinuationWakeContract(missingRequestedOutputs) : FOREGROUND_WAKE_CONTRACT],
         terminalErrorSink: (data: unknown) => {
@@ -901,13 +901,16 @@ export function createForegroundWake(
       });
       try {
         const helpers = status === 'completed' ? reportedCompletionHelpers(sessionId, task.id, task.shortName) : undefined;
+        const wakeMetadata = status === 'completed' && pptSampleReport(task).includes('(!send)')
+          ? { ...relayedInputMetadata('background-wake', task), pptSampleComposeChoice: true as const }
+          : relayedInputMetadata('background-wake', task);
         await withBackgroundCompletionWake(sessionId, () =>
-          orchestrator.sendMessage(wakePrompt(task, status) + requestedOutputs(originalUserRequest, {
+          orchestrator.sendMessage(wakePrompt(task, status) + (task.options?.pptSample ? '' : requestedOutputs(originalUserRequest, {
             workingDirectory: session.workingDirectory,
             messages: session.messages,
             contract: task.options?.requestedOutputs,
             contractScope: 'user_request',
-          }), undefined, options, relayedInputMetadata('background-wake', task)),
+          })), undefined, options, wakeMetadata),
         status === 'failed', task.id, helpers);
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
