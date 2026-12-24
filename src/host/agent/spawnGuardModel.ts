@@ -27,7 +27,7 @@ export interface ManagedAgent {
   waiterAgentId?: string;
   background?: boolean;
   id: string;
-  completion?: { title?: string; kind?: SubagentCompletionKind };
+  completion?: { title?: string; kind?: SubagentCompletionKind; getFacts?: () => SubagentResult['completionFacts'] };
   completionByBackgroundRegistry?: boolean;
   role: string;
   treeId: string;
@@ -93,7 +93,7 @@ export interface RegisterOptions {
   parentId?: string;
   slotAcquired?: boolean;
   scope?: SwarmRunScope;
-  completion?: { title?: string; kind?: SubagentCompletionKind };
+  completion?: ManagedAgent['completion'];
   completionByBackgroundRegistry?: boolean;
 }
 

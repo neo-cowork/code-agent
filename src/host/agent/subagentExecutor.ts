@@ -271,7 +271,7 @@ export class SubagentExecutor {
     const answerLedger = createMemberAnswerLedger(memberInputQueueId, context.swarmRunScope);
     const executionRunId = context.runId || context.swarmRunScope?.runId || context.traceContext?.runId || agentTask.id;
     const turnObservability = createSubagentTurnObservability({
-      sessionId, events: context.events,
+      sessionId, events: context.events, changedPaths: context.completionFacts?.changed,
       identity: { agentId: executionAgentId, runId: executionRunId, parentToolUseId: context.parentToolUseId },
       workingDirectory: context.worktreePath || context.cwd, warn: (message, error) => logger.warn(`[${config.name}] ${message}`, error),
     });
