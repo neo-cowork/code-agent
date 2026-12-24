@@ -240,7 +240,7 @@ function getOrCreateSessionScope(sessionId: string): TaintScope {
   return scope;
 }
 
-export function isSecretEnvVarName(name: string, value: string): boolean {
+function isSecretEnvVarName(name: string, value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed || trimmed.length < MIN_SECRET_LENGTH) return false;
   if (NON_SECRET_ENV_NAME_PATTERN.test(name)) return false;
