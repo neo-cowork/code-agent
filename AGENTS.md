@@ -87,3 +87,13 @@ Agent Neo 是本地优先的人机协作（cowork）产品：用户给目标，N
 - `git diff --check`，再用 `git diff --stat` 核对改动范围，行数异常的逐行看。
 - 每完成一个功能点就提交，不积攒。
 - 不按纯轮次一刀切：正常收敛（缺陷数严格下降且 `new_regressions == 0`）继续收口；同因连续 2 轮修复失败或命中 §6 振荡熔断信号时，先止损封板、记录 `Known Limitation` 并切回实机验证，主路径仍压不住再升级架构改造或人工拍板。
+
+## 8. 云端沙箱（Antigravity Remote Agents / Codex Cloud / Grok Build）施工补充
+
+本节仅适用于在 Linux 云端容器中执行的异步任务；与本机 macOS / mini 无人值守队列差异如下：
+
+- **环境初始化**：Node >= 24（云端容器若默认 Node 22 且预装 `/opt/nvm`，先 `nvm install 24.15.0` 并更新 `/opt/nvm/current` 软链）+ `npm`（禁止 `pnpm`）。冷启动依赖与 Playwright 浏览器安装命令见 `.agents/environment.json`：含 `--replace-registry-host=always`（避免 npm 12 对 lockfile 中 `npmmirror` URL 触发 `EALLOWREMOTE`）及 `npm run rebuild-native:system`。
+- **环境变量与密钥**：常规开发、单测、静态门、快照回放与无头 Playwright E2E 均**无需外部 LLM API Key**；Linux 无头容器设置 `CI=true`、`CODE_AGENT_KEYCHAIN_DISABLED=1`、`CODE_AGENT_SKIP_CLOUD_SESSION_LIST=1`、`OS_SANDBOX_ENABLED=false`。禁止向云端沙箱注入 Apple/Tauri 签名、OSS、Supabase/Vercel 生产发版密钥。
+- **云端负责范围**：Web / Host / Renderer / CLI / `vercel-api` 的编译、类型检查、单测、门禁与 **Playwright E2E**（`npm run verify:browser-runtime`、`npm run test:swarm:e2e` 及对应 `test:e2e:*`）。**不处理** `src-tauri/` 打包签名与 macOS 原生能力（Computer Use、Dev 槽、Mail/Calendar/Reminders），涉及此类条款在 PR 说明中标明待本机验收。
+- **强制验证闭环**：提 PR 前必须在云端跑通 `npm run typecheck`、改动涉及的 `npx vitest run <目标>`、受影响的 Playwright E2E（若改动涉及 UI/交互）以及 `npm run gates:fast`（云端不受 mini 16G 限制，不再跳过快门）。失败允许自动修复最多 2 轮；超限则停止提 PR 并汇总原始报错。
+- **分支与合并红线**：从 `origin/main` 拉取新分支作业，只允许推送功能分支并创建 PR，**严禁直接推送或合并 `main`**；禁止把任何密钥、Token 或个人绝对路径写入仓库或提交记录。
