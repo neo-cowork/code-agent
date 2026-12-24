@@ -30,15 +30,16 @@ const MAX_VISIBLE_DRAFT_NOTICES = 2;
 interface DraftRefill {
   text: string;
   attachmentIds: string[];
+  sentEntry?: ComposerDraftEntry | null;
 }
 
 interface InFlightSendSnapshot {
+  token: number;
   key: string | null;
   sentEntry: ComposerDraftEntry | null;
-  /** Unhandled older drafts that existed behind the sent draft (not including the sent draft itself). */
-  olderBehindSend: ComposerDraftEntry[];
+  refill: DraftRefill | null;
   writeFailed: boolean;
-  /** True once React has rendered the post-clear empty box for this send. */
+  /** True once React has rendered the post-clear empty box after the most recent send on this chat. */
   sawEmptyAfterClear: boolean;
   /** True only when the box received new follow-up input after the optimistic clear. */
   sawFollowUpEdit: boolean;
@@ -71,11 +72,11 @@ interface ComposerDraftPersistence {
   /**
    * Call immediately before the optimistic setValue('') / setAttachments([]).
    * Flushes the current draft and marks the send in flight so the empty box
-   * does not delete the stored draft.
+   * does not delete the stored draft. Returns a token to pass back to noteSendSettled.
    */
-  noteOptimisticClear: (refillText?: string | null) => void;
+  noteOptimisticClear: (refillText?: string | null) => number;
   /** Delete only the sent draft for 'success'. Failure and timeout keep all drafts. */
-  noteSendSettled: (outcome: ComposerDraftSendOutcome) => void;
+  noteSendSettled: (outcome: ComposerDraftSendOutcome, sendToken?: number) => void;
   /**
    * Public send wrapper: optimistic-clear hold, then delete only when `send`
    * resolves true. false, a throw, and a timeout all leave the stored drafts.
@@ -91,6 +92,57 @@ function matchesEntryBox(
   return entry.text === text
     && entry.attachments.length === attachments.length
     && entry.attachments.every((att, index) => att.id === attachments[index]?.id);
+}
+
+function findMatchingDraftEntryIndex(
+  entries: readonly ComposerDraftEntry[],
+  target: ComposerDraftEntry,
+): number {
+  let matchIndex = entries.findIndex((entry) => isSameComposerDraftEntry(entry, target));
+  if (matchIndex === -1) {
+    matchIndex = entries.findIndex((entry) => (
+      entry.text === target.text
+      && entry.attachments.length === target.attachments.length
+      && entry.attachments.every((att, idx) => att.id === target.attachments[idx]?.id)
+    ));
+  }
+  if (matchIndex === -1 && target.text.trim().length > 0) {
+    matchIndex = entries.findIndex((entry) => entry.text === target.text);
+  }
+  return matchIndex;
+}
+
+function removeOneMatchingEntry(
+  entries: readonly ComposerDraftEntry[],
+  target: ComposerDraftEntry | null,
+): ComposerDraftEntry[] {
+  if (!target) return [...entries];
+  const idx = findMatchingDraftEntryIndex(entries, target);
+  if (idx === -1) return [...entries];
+  return entries.filter((_, i) => i !== idx);
+}
+
+function hasInFlightSendForKey(
+  sends: ReadonlyMap<number, InFlightSendSnapshot>,
+  targetKey: string | null,
+): boolean {
+  if (!targetKey) return false;
+  for (const snapshot of sends.values()) {
+    if (snapshot.key === targetKey) return true;
+  }
+  return false;
+}
+
+function getLatestInFlightSendForKey(
+  sends: ReadonlyMap<number, InFlightSendSnapshot>,
+  targetKey: string | null,
+): InFlightSendSnapshot | null {
+  if (!targetKey) return null;
+  let latest: InFlightSendSnapshot | null = null;
+  for (const snapshot of sends.values()) {
+    if (snapshot.key === targetKey) latest = snapshot;
+  }
+  return latest;
 }
 
 function toNoticeItem(entry: ComposerDraftEntry): ComposerDraftNoticeItem {
@@ -140,11 +192,9 @@ export function useComposerDraftPersistence(args: {
   valueRef.current = value;
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
-  const sendInFlightRef = useRef(false);
-  // Rollback can add a command prefix or include attachments omitted by storage.
-  const expectedRefillRef = useRef<DraftRefill | null>(null);
-  // A send can settle after a session switch or while the user types a follow-up draft.
-  const inFlightSendRef = useRef<InFlightSendSnapshot | null>(null);
+  const nextSendTokenRef = useRef(1);
+  // Track every in-flight send by token so overlapping sends in the same chat settle independently.
+  const inFlightSendsRef = useRef<Map<number, InFlightSendSnapshot>>(new Map());
   // When a failed send's rollback replaces in-flight follow-up typing with the sent draft,
   // preserve that follow-up draft instead of letting the rollback overwrite it.
   const pendingFollowUpRollbackRef = useRef<PendingFollowUpRollback | null>(null);
@@ -152,7 +202,20 @@ export function useComposerDraftPersistence(args: {
   const wasSuspendedRef = useRef(false);
   const writerRef = useRef<ComposerDraftWriter | null>(null);
   const pendingRowIndexRef = useRef<number | null>(null);
-  const [sendInFlight, setSendInFlight] = useState(false);
+  const [inFlightKeys, setInFlightKeys] = useState<string[]>([]);
+  const syncInFlightKeys = useCallback(() => {
+    const nextKeys: string[] = [];
+    for (const snapshot of inFlightSendsRef.current.values()) {
+      if (snapshot.key && !nextKeys.includes(snapshot.key)) {
+        nextKeys.push(snapshot.key);
+      }
+    }
+    setInFlightKeys((prev) => (
+      prev.length === nextKeys.length && prev.every((k, i) => k === nextKeys[i])
+        ? prev
+        : nextKeys
+    ));
+  }, []);
   const [storedEntries, setStoredEntries] = useState<ComposerDraftEntry[]>(() => readComposerDraftEntries(key));
   const storedEntriesRef = useRef(storedEntries);
   storedEntriesRef.current = storedEntries;
@@ -205,7 +268,7 @@ export function useComposerDraftPersistence(args: {
         writer.flushNow(
           unmountKey,
           valueRef.current,
-          () => sendInFlightRef.current,
+          () => hasInFlightSendForKey(inFlightSendsRef.current, unmountKey),
           attachmentsRef.current,
           () => Boolean(unclaimedStoredRef.current),
           unmountOlder,
@@ -304,16 +367,20 @@ export function useComposerDraftPersistence(args: {
     }
     keyRef.current = key;
     const isEmpty = !hasComposerDraftContent(value, attachments);
-    const activeSend = inFlightSendRef.current;
-    if (activeSend?.key === key) {
+    const latestSend = getLatestInFlightSendForKey(inFlightSendsRef.current, key);
+    if (latestSend) {
       if (isEmpty) {
-        activeSend.sawEmptyAfterClear = true;
+        for (const activeSend of inFlightSendsRef.current.values()) {
+          if (activeSend.key === key) activeSend.sawEmptyAfterClear = true;
+        }
       } else if (
-        activeSend.sawEmptyAfterClear
-        || !activeSend.sentEntry
-        || !matchesEntryBox(activeSend.sentEntry, value, attachments)
+        latestSend.sawEmptyAfterClear
+        || !latestSend.sentEntry
+        || !matchesEntryBox(latestSend.sentEntry, value, attachments)
       ) {
-        activeSend.sawFollowUpEdit = true;
+        for (const activeSend of inFlightSendsRef.current.values()) {
+          if (activeSend.key === key) activeSend.sawFollowUpEdit = true;
+        }
       }
     }
     const pendingRollback = pendingFollowUpRollbackRef.current;
@@ -341,7 +408,7 @@ export function useComposerDraftPersistence(args: {
     }
     ignoreNextEmptyRef.current = false;
     const older = olderDraftsRef.current;
-    if (isEmpty && older.length > 0 && !sendInFlightRef.current) {
+    if (isEmpty && older.length > 0 && !hasInFlightSendForKey(inFlightSendsRef.current, key)) {
       writer.cancel();
       const [head, ...rest] = older;
       const restored = writeComposerDraft(
@@ -366,39 +433,39 @@ export function useComposerDraftPersistence(args: {
     }
     if (!isEmpty && unclaimedStoredRef.current) {
       const refill = unclaimedStoredRef.current;
+      const currentStored = storedEntriesRef.current.length > 0
+        ? storedEntriesRef.current
+        : readComposerDraftEntries(key);
       if (refill !== true && refill.text === value
         && refill.attachmentIds.length === attachments.length
         && refill.attachmentIds.every((id, index) => id === attachments[index].id)) {
         unclaimedStoredRef.current = false;
+        if (refill.sentEntry) {
+          const baseOlder = olderDraftsRef.current.length > 0 ? olderDraftsRef.current : currentStored;
+          olderDraftsRef.current = removeOneMatchingEntry(baseOlder, refill.sentEntry);
+        }
       } else {
-        const currentStored = storedEntriesRef.current.length > 0
-          ? storedEntriesRef.current
-          : readComposerDraftEntries(key);
         olderDraftsRef.current = currentStored;
       }
     }
     writer.schedule(
       key,
       value,
-      () => sendInFlightRef.current,
+      () => hasInFlightSendForKey(inFlightSendsRef.current, key),
       attachments,
       () => Boolean(unclaimedStoredRef.current),
       olderDraftsRef.current,
     );
   }, [attachments, key, suspend, updateStoredEntries, value]);
 
-  const noteOptimisticClear = useCallback((refillText: string | null = valueRef.current) => {
+  const noteOptimisticClear = useCallback((refillText: string | null = valueRef.current): number => {
     pendingFollowUpRollbackRef.current = null;
-    expectedRefillRef.current = refillText === null ? null : {
-      text: refillText,
-      attachmentIds: attachmentsRef.current.map((attachment) => attachment.id),
-    };
+    const sendKey = keyRef.current;
     const sendOlder = olderDraftsRef.current.length > 0
       ? olderDraftsRef.current
       : (unclaimedStoredRef.current ? storedEntriesRef.current : []);
-    sendInFlightRef.current = true;
-    setSendInFlight(true);
-    const sendKey = keyRef.current;
+    const token = nextSendTokenRef.current;
+    nextSendTokenRef.current += 1;
     const hasCurrent = hasComposerDraftContent(valueRef.current, attachmentsRef.current);
     // Hold, do not remove. Success is the only outcome that deletes the sent draft.
     const committed = writerRef.current?.flushNow(
@@ -413,70 +480,105 @@ export function useComposerDraftPersistence(args: {
     const sentEntry: ComposerDraftEntry | null = hasCurrent
       ? (committed?.[0] ?? { text: valueRef.current, attachments: [...attachmentsRef.current], dropped: [] })
       : (storedEntriesRef.current[0] ?? readComposerDraftEntries(sendKey)[0] ?? null);
+    const refill: DraftRefill | null = refillText === null ? null : {
+      text: refillText,
+      attachmentIds: attachmentsRef.current.map((attachment) => attachment.id),
+      sentEntry,
+    };
     const olderBehindSend = sentEntry
       ? sendOlder.filter((entry) => !isSameComposerDraftEntry(entry, sentEntry))
       : sendOlder;
-    inFlightSendRef.current = {
+    // Submitting a new message supersedes any prior follow-up typing state on this chat:
+    // the box is about to clear for this new send.
+    for (const activeSend of inFlightSendsRef.current.values()) {
+      if (activeSend.key === sendKey) {
+        activeSend.sawEmptyAfterClear = false;
+        activeSend.sawFollowUpEdit = false;
+      }
+    }
+    inFlightSendsRef.current.set(token, {
+      token,
       key: sendKey,
       sentEntry,
-      olderBehindSend,
+      refill,
       writeFailed,
       sawEmptyAfterClear: false,
       sawFollowUpEdit: false,
-    };
-    // While the send is in flight, any follow-up typing in the same chat must keep both the
-    // in-flight draft and the older drafts behind it until the send settles.
+    });
+    syncInFlightKeys();
+    // While any send on this chat is in flight, follow-up typing must keep the in-flight
+    // draft(s) and the older drafts behind them until each send settles.
     olderDraftsRef.current = sentEntry ? [sentEntry, ...olderBehindSend] : olderBehindSend;
-  }, []);
+    return token;
+  }, [syncInFlightKeys]);
 
-  const noteSendSettled = useCallback((outcome: ComposerDraftSendOutcome) => {
-    sendInFlightRef.current = false;
-    setSendInFlight(false);
-    const inFlight = inFlightSendRef.current;
-    inFlightSendRef.current = null;
-    const sendKey = inFlight?.key ?? null;
-    const sentEntry = inFlight?.sentEntry ?? null;
-    const olderBehindSend = inFlight?.olderBehindSend ?? [];
-    const writeFailed = inFlight?.writeFailed ?? false;
-    const refill = expectedRefillRef.current;
-    expectedRefillRef.current = null;
-    // Cancel any debounced write scheduled while in flight so it cannot overwrite or revive
-    // the sent draft once the in-flight flag drops.
-    writerRef.current?.cancel();
-    const hasFollowUpBox = Boolean(inFlight?.sawFollowUpEdit)
+  const noteSendSettled = useCallback((outcome: ComposerDraftSendOutcome, sendToken?: number) => {
+    let inFlight: InFlightSendSnapshot | undefined;
+    if (typeof sendToken === 'number') {
+      inFlight = inFlightSendsRef.current.get(sendToken);
+      if (inFlight) {
+        inFlightSendsRef.current.delete(sendToken);
+      }
+    } else {
+      let lastToken: number | undefined;
+      for (const token of inFlightSendsRef.current.keys()) {
+        lastToken = token;
+      }
+      if (lastToken !== undefined) {
+        inFlight = inFlightSendsRef.current.get(lastToken);
+        inFlightSendsRef.current.delete(lastToken);
+      }
+    }
+    syncInFlightKeys();
+    if (!inFlight) {
+      return;
+    }
+
+    const { key: sendKey, sentEntry, writeFailed, refill } = inFlight;
+    const isCurrentKey = sendKey === keyRef.current;
+    const remainingInFlightOnSendKey = hasInFlightSendForKey(inFlightSendsRef.current, sendKey);
+    // Cancel any debounced write scheduled while in flight on this key so it cannot
+    // overwrite or revive the sent draft once settled.
+    if (isCurrentKey) {
+      writerRef.current?.cancel();
+    }
+    const hasFollowUpBox = isCurrentKey
+      && inFlight.sawFollowUpEdit
       && hasComposerDraftContent(valueRef.current, attachmentsRef.current);
     if (outcome !== 'success') {
-      if (sendKey === keyRef.current) {
+      if (isCurrentKey) {
+        const olderWithoutSent = removeOneMatchingEntry(olderDraftsRef.current, sentEntry);
         if (hasFollowUpBox) {
           const followUpEntry: ComposerDraftEntry = {
             text: valueRef.current,
             attachments: [...attachmentsRef.current],
             dropped: [],
           };
-          const fallbackOlder = sentEntry ? [sentEntry, ...olderBehindSend] : olderBehindSend;
+          const fallbackOlder = sentEntry ? [sentEntry, ...olderWithoutSent] : olderWithoutSent;
           olderDraftsRef.current = fallbackOlder;
           unclaimedStoredRef.current = false;
           // If the caller's rollback next replaces the box with the failed sent draft, keep
-          // the displaced follow-up draft ahead of olderBehindSend so storage becomes
+          // the displaced follow-up draft ahead of olderWithoutSent so storage becomes
           // [sent, follow-up, ...older]. Callers that leave follow-up in the box (/schedule,
           // /goal) never match `refill`, so storage stays [follow-up, sent, ...older].
           if (refill && (!sentEntry || !isSameComposerDraftEntry(followUpEntry, sentEntry))) {
             pendingFollowUpRollbackRef.current = {
               refill,
               followUpEntry,
-              olderBehindSend,
+              olderBehindSend: olderWithoutSent,
             };
           }
           writerRef.current?.flushNow(
             sendKey,
             valueRef.current,
-            () => false,
+            () => hasInFlightSendForKey(inFlightSendsRef.current, sendKey),
             attachmentsRef.current,
             () => false,
             fallbackOlder,
           );
         } else {
-          olderDraftsRef.current = olderBehindSend;
+          // Keep sentEntry in olderDraftsRef until a matching refill claims it into the box,
+          // so unrefilled failed sends stay preserved if another overlapping send later refills.
           const currentEntries = readComposerDraftEntries(keyRef.current);
           if (currentEntries.length > 0) {
             updateStoredEntries(currentEntries);
@@ -488,42 +590,63 @@ export function useComposerDraftPersistence(args: {
       }
       return;
     }
+
+    // If another still-in-flight send on the same chat carries identical content, keep the
+    // deduplicated stored entry until that sibling send also settles.
+    const keptByOtherInFlight = sentEntry !== null && Array.from(inFlightSendsRef.current.values()).some(
+      (other) => other.key === sendKey && other.sentEntry !== null && isSameComposerDraftEntry(other.sentEntry, sentEntry),
+    );
     // Remove only the draft that was actually sent from the session that sent. If the user
     // switched sessions mid-send, the current session's stored drafts and notice stay untouched.
-    const remaining = writeFailed
+    const remaining = (writeFailed || keptByOtherInFlight)
       ? readComposerDraftEntries(sendKey)
       : removeComposerDraftEntry(sendKey, sentEntry);
-    if (sendKey === keyRef.current) {
+    if (isCurrentKey) {
+      const nextOlder = keptByOtherInFlight
+        ? olderDraftsRef.current
+        : removeOneMatchingEntry(olderDraftsRef.current, sentEntry);
+      if (pendingFollowUpRollbackRef.current && sentEntry && !keptByOtherInFlight) {
+        pendingFollowUpRollbackRef.current = {
+          ...pendingFollowUpRollbackRef.current,
+          olderBehindSend: removeOneMatchingEntry(pendingFollowUpRollbackRef.current.olderBehindSend, sentEntry),
+        };
+      }
       if (hasFollowUpBox) {
         // User already started typing a follow-up draft while the send was in flight: keep
-        // the remaining older drafts behind it and persist immediately without waiting for
-        // another keystroke.
-        olderDraftsRef.current = olderBehindSend;
+        // the remaining older drafts (including any other still-in-flight sends) behind it
+        // and persist immediately without waiting for another keystroke.
+        olderDraftsRef.current = nextOlder;
         unclaimedStoredRef.current = false;
         const committed = writerRef.current?.flushNow(
           sendKey,
           valueRef.current,
-          () => false,
+          () => hasInFlightSendForKey(inFlightSendsRef.current, sendKey),
           attachmentsRef.current,
           () => false,
-          olderBehindSend,
+          nextOlder,
         );
         if (!committed) {
           updateStoredEntries([
             { text: valueRef.current, attachments: [...attachmentsRef.current], dropped: [] },
-            ...olderBehindSend,
+            ...nextOlder,
           ]);
         }
+      } else if (remainingInFlightOnSendKey) {
+        // Another send on this chat is still in flight: keep its entry in olderDraftsRef
+        // so subsequent typing preserves it, while inFlightKeys keeps the notice hidden.
+        olderDraftsRef.current = nextOlder;
+        unclaimedStoredRef.current = false;
+        updateStoredEntries(remaining);
       } else {
         olderDraftsRef.current = [];
         unclaimedStoredRef.current = remaining.length > 0;
         updateStoredEntries(remaining);
       }
     }
-  }, [updateStoredEntries]);
+  }, [syncInFlightKeys, updateStoredEntries]);
 
   const trackSend = useCallback(async (send: () => boolean | Promise<boolean>) => {
-    noteOptimisticClear();
+    const sendToken = noteOptimisticClear();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const raced = await Promise.race([
@@ -533,14 +656,14 @@ export function useComposerDraftPersistence(args: {
         }),
       ]);
       if (raced === 'timeout') {
-        noteSendSettled('timeout');
+        noteSendSettled('timeout', sendToken);
         return 'timeout' as const;
       }
       const ok = raced === true;
-      noteSendSettled(ok ? 'success' : 'failure');
+      noteSendSettled(ok ? 'success' : 'failure', sendToken);
       return ok;
     } catch (error) {
-      noteSendSettled('failure');
+      noteSendSettled('failure', sendToken);
       throw error;
     } finally {
       if (timer) clearTimeout(timer);
@@ -621,7 +744,8 @@ export function useComposerDraftPersistence(args: {
     updateStoredEntries(nextEntries);
   }, [updateStoredEntries]);
 
-  const visibleItems = sendInFlight || hasComposerDraftContent(value, attachments) || storedEntries.length === 0
+  const isKeySendInFlight = key !== null && inFlightKeys.includes(key);
+  const visibleItems = isKeySendInFlight || hasComposerDraftContent(value, attachments) || storedEntries.length === 0
     ? []
     : storedEntries.slice(0, MAX_VISIBLE_DRAFT_NOTICES).map(toNoticeItem);
 

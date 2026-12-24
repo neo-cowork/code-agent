@@ -2038,5 +2038,183 @@ describe('ChatInput keeps unsent text across an in-app unmount/remount (FB-2582)
       }
     },
   );
+
+  // I1 regression: two overlapping sends in the same chat must track their snapshots
+  // independently so an earlier in-flight send is never surfaced as unsent when a later
+  // send finishes first, and is removed from storage once it succeeds.
+  it.each([false, true])(
+    'I1 overlapping sends in ChatInput (hasOlder=%s): A pending, B succeeds, then A succeeds leaves no ghost draft',
+    async (hasOlder) => {
+      const sid = `rt-i1-overlap-${hasOlder ? 'older' : 'empty'}`;
+      const key = composerDraftStorageKey(sid, false)!;
+      const OLD = 'OLD unhandled draft';
+      const FIRST = 'First in-flight message A';
+      const SECOND = 'Second message B';
+      if (hasOlder) {
+        localStorage.setItem(key, JSON.stringify({ v: 2, text: OLD }));
+      }
+      showSession(sid);
+
+      const resolvers: Array<(ok: boolean) => void> = [];
+      const controlledSend = () => new Promise<boolean>((resolve) => {
+        resolvers.push(resolve);
+      });
+
+      const first = render(<ChatInput onSend={controlledSend} />);
+
+      // Send A (stays pending)
+      typeText(FIRST);
+      fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+      expect(resolvers).toHaveLength(1);
+      expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual(
+        hasOlder ? [FIRST, OLD] : [FIRST],
+      );
+
+      // While A is still pending, type and send B
+      typeText(SECOND);
+      fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+      expect(resolvers).toHaveLength(2);
+      expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual(
+        hasOlder ? [SECOND, FIRST, OLD] : [SECOND, FIRST],
+      );
+
+      // B settles first (success) while A is still in flight
+      await act(async () => {
+        resolvers[1](true);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      // A is still in flight: MUST NOT appear in the unsent-draft notice bar, and only B was removed
+      expect(screen.queryByTestId('unsent-draft-notice')).toBeNull();
+      expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual(
+        hasOlder ? [FIRST, OLD] : [FIRST],
+      );
+
+      // Now A settles (success) -> A must be removed too
+      await act(async () => {
+        resolvers[0](true);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      if (hasOlder) {
+        expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual([OLD]);
+        const rows = screen.getAllByTestId('unsent-draft-notice');
+        expect(rows).toHaveLength(1);
+        expect(rows[0].textContent).toContain(OLD);
+        expect(rows[0].textContent).not.toContain(FIRST);
+        expect(rows[0].textContent).not.toContain(SECOND);
+      } else {
+        expect(localStorage.getItem(key)).toBeNull();
+        expect(screen.queryByTestId('unsent-draft-notice')).toBeNull();
+      }
+
+      // Cold remount confirms nothing ghosted in localStorage
+      first.unmount();
+      render(<ChatInput onSend={onSend} />);
+      if (hasOlder) {
+        const rows = screen.getAllByTestId('unsent-draft-notice');
+        expect(rows).toHaveLength(1);
+        expect(rows[0].textContent).toContain(OLD);
+      } else {
+        expect(screen.queryByTestId('unsent-draft-notice')).toBeNull();
+      }
+    },
+  );
+
+  it('I1 overlapping sends out-of-order: A succeeds before B fails while C is typed — never resurrects A or drops B/C/OLD', async () => {
+    vi.useFakeTimers();
+    try {
+      const sid = 'rt-i1-ooo-fail';
+      const key = composerDraftStorageKey(sid, false)!;
+      const OLD = 'OLD draft';
+      const A = 'Send A';
+      const B = 'Send B';
+      const C = 'Follow-up C';
+      localStorage.setItem(key, JSON.stringify({ v: 2, text: OLD }));
+      showSession(sid);
+
+      const resolvers: Array<(ok: boolean) => void> = [];
+      const controlledSend = () => new Promise<boolean>((resolve) => {
+        resolvers.push(resolve);
+      });
+
+      render(<ChatInput onSend={controlledSend} />);
+
+      typeText(A);
+      fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+      typeText(B);
+      fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+      typeText(C);
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+      expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual([C, B, A, OLD]);
+
+      // A succeeds first while B is still pending and C is in the box
+      await act(async () => {
+        resolvers[0](true);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual([C, B, OLD]);
+
+      // B then fails -> rollback restores B to box, preserving C and OLD, without resurrecting A
+      await act(async () => {
+        resolvers[1](false);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(editor().textContent).toBe(B);
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+      expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual([B, C, OLD]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('I1 concurrent trackSend calls settle independently without leaking the earlier draft', async () => {
+    const sid = 'rt-i1-tracksend';
+    const key = composerDraftStorageKey(sid, false)!;
+    const { result, rerender } = renderHook(
+      ({ value }: { value: string }) => useComposerDraftPersistence({
+        sessionId: sid,
+        sessionless: false,
+        value,
+        setValue: () => undefined,
+      }),
+      { initialProps: { value: 'First tracked send' } },
+    );
+
+    let resolveA!: (ok: boolean) => void;
+    let resolveB!: (ok: boolean) => void;
+    const deferredA = new Promise<boolean>((r) => { resolveA = r; });
+    const deferredB = new Promise<boolean>((r) => { resolveB = r; });
+    let promiseA!: Promise<boolean | 'timeout'>;
+    let promiseB!: Promise<boolean | 'timeout'>;
+
+    act(() => {
+      promiseA = result.current.trackSend(() => deferredA);
+    });
+    rerender({ value: '' });
+    rerender({ value: 'Second tracked send' });
+    act(() => {
+      promiseB = result.current.trackSend(() => deferredB);
+    });
+    rerender({ value: '' });
+
+    // B settles first while A is still pending
+    await act(async () => {
+      resolveB(true);
+      await promiseB;
+    });
+    expect(result.current.notice).toBeNull();
+    expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual(['First tracked send']);
+
+    // A settles second -> storage is completely cleared
+    await act(async () => {
+      resolveA(true);
+      await promiseA;
+    });
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(result.current.notice).toBeNull();
+  });
 });
 const KEY_COLD = composerDraftStorageKey('rt-cold', false)!;
