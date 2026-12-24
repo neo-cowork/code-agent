@@ -472,7 +472,7 @@ it.each([
     const completion = resolveBackgroundRunCompletion(orchestrator, new Set(), root, 'chat', undefined, undefined, preview.id, requestedOutputs, startedAt);
     expect(completion.type).toBe(complete ? 'task_completed' : 'task_error');
     if (complete) {
-      const { prompts } = await wakeAfterCompose({ ...preview, status: 'completed', resultText: report }, [{ ...first, timestamp: 1 }]);
+      const { prompts } = await wakeAfterCompose({ ...preview, status: 'completed', resultText: report }, [{ ...first, role: 'user', timestamp: 1 }]);
       expect(prompts).toHaveLength(1);
       for (const file of files) expect(prompts[0]).toContain(`](<${file}>)`);
       expect(prompts[0]).toContain('These three images are the only outputs of this step and replace any filename checklist later in this message.');
