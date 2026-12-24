@@ -1,0 +1,5 @@
+# Item cards for background work
+
+A job handed to the background keeps one item card in the conversation across runs and revisions. The card lists the versions the work delivered, and only the user marks the item done. A delegated run reports into that card: a run that fails, stops halfway or waits for the user leaves the card at “needs you” and keeps the last delivered version. A revision that is still queued adds its files to the card when it starts, not while the run before it is still working.
+
+`delegate_task` outputs: when `format` is not a file extension but `file` names a document, the host takes the format from the file name instead of dropping the slot. A dropped output made the run look as if it had declared nothing, so no card appeared and the file was not checked at close-out. Slots with an invalid `file` or `edit`, or a `format` that cannot be used and no `file`, are still dropped. The host logs one warning for each repaired or dropped slot, carrying its position and reason only. The tool schema and the prompt text are unchanged.
