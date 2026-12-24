@@ -89,6 +89,13 @@ class OpenRouterHttpError extends Error {
   }
 }
 
+class EmptyVisionContentError extends Error {
+  constructor() {
+    super('No usable PDF content');
+    this.name = 'EmptyVisionContentError';
+  }
+}
+
 async function processWithVisionModel(
   filePath: string,
   prompt: string,
@@ -135,9 +142,11 @@ async function processWithVisionModel(
     const payload: unknown = await directResponse.json();
     const result = VisionCompletionResponseSchema.safeParse(payload);
     const content = result.success ? result.data.choices[0]?.message?.content : undefined;
-    if (!content?.trim()) throw new Error('No usable PDF content');
+    if (!content?.trim()) throw new EmptyVisionContentError();
     return { content };
   }
+  // Release the response stream without reading or logging provider error details.
+  await directResponse.body?.cancel().catch(() => undefined);
   throw new OpenRouterHttpError(directResponse.status);
 }
 
@@ -200,7 +209,9 @@ export async function executeReadPdf(
         } catch (localError) {
           if (isAbortLike(localError, ctx.abortSignal)) throw localError;
           await fs.access(filePath);
-          const visionReason = cause.status ?? (visionError instanceof Error ? visionError.message : String(visionError));
+          const visionReason = cause.status ?? (visionError instanceof EmptyVisionContentError
+            ? visionError.message
+            : `request or response failed (${cause.errorName})`);
           const localReason = localError instanceof Error ? localError.message : String(localError);
           throw new Error(`PDF 解析失败: OpenRouter ${visionReason}; ${localReason}`, { cause: localError });
         }

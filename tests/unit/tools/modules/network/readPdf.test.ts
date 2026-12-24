@@ -478,8 +478,8 @@ describe('readPdfModule (native)', () => {
 
     it.each([
       ['rejected fetch', async () => { throw new TypeError('network down'); }, 'TypeError'],
-      ['empty choices', async () => new Response('{"choices":[]}'), 'Error'],
-      ['whitespace content', async () => new Response('{"choices":[{"message":{"content":" "}}]}'), 'Error'],
+      ['empty choices', async () => new Response('{"choices":[]}'), 'EmptyVisionContentError'],
+      ['whitespace content', async () => new Response('{"choices":[{"message":{"content":" "}}]}'), 'EmptyVisionContentError'],
       ['non-JSON body', async () => new Response('<html>'), 'SyntaxError'],
     ] as const)('recovers from %s', async (_label, respond, errorName) => {
       fetchMock.mockImplementation(respond);
@@ -512,6 +512,17 @@ describe('readPdfModule (native)', () => {
       });
       expect(await run({ file_path })).toMatchObject({ ok: false, code: 'ENOENT' });
       expect(execFileMock).not.toHaveBeenCalled();
+    });
+
+    it('cancels the HTTP error stream before extracting local text', async () => {
+      const cancel = vi.fn();
+      const stream = new ReadableStream({ cancel });
+      fetchMock.mockResolvedValue(new Response(stream, { status: 502 }));
+      execFileMock.mockImplementation((_bin, _args, _options, cb) => {
+        expect(cancel).toHaveBeenCalledTimes(1);
+        cb(null, text);
+      });
+      expect(await run({ file_path })).toMatchObject({ ok: true });
     });
 
     it('reports both failures without setup instructions', async () => {
