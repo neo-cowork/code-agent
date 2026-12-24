@@ -9,6 +9,7 @@ import { TURN_OUTCOME } from '../../../shared/constants/agent';
 import { isReadOnlyArtifactTool, SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
 import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../shared/i18n/sessionTaskClosingCopy';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
+import { findReadOnlyListedInputs } from './listedInputEvidence';
 import { runTouchedPathValues } from './deliverableDiskCheck';
 import type { RuntimeContext } from './runtimeContext';
 
@@ -348,6 +349,8 @@ export function findMissingRequestedOutputsOnDisk(
     && Number.isFinite(options.turnStartedAt)
     && options.turnStartedAt > 0;
   const missing: string[] = [];
+  const untouched = new Set<string>();
+  const turnStart = options?.turnStartedAt ?? 0;
   for (const name of names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS)) {
     const candidateFiles: Array<{ filePath: string; normalizedFile: string; realFilePath: string | undefined }> = [];
     const expandedAbsolute = name.startsWith('~/')
@@ -383,6 +386,10 @@ export function findMissingRequestedOutputsOnDisk(
     ) {
       continue;
     }
+    if (candidateFiles.some(({ filePath }) => {
+      const info = statSync(filePath, { throwIfNoEntry: false });
+      return Boolean(info?.isFile() && info.size > 0 && info.mtimeMs < turnStart);
+    })) untouched.add(name);
     if (!allowPreexisting && !allowFreshProducerDisk) {
       missing.push(name);
       continue;
@@ -403,7 +410,10 @@ export function findMissingRequestedOutputsOnDisk(
       missing.push(name);
     }
   }
-  return missing;
+  const readOnly = findReadOnlyListedInputs({
+    request, missing, produced: [...producedResolved], isUntouchedExistingFile: (name) => untouched.has(name),
+  });
+  return missing.filter((name) => !readOnly.has(name));
 }
 
 /**

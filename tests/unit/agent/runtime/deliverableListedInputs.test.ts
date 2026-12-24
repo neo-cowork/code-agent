@@ -206,6 +206,118 @@ describe('files a request lists as existing material', () => {
   });
 });
 
+/** 复跑里另外三次委派原话，只把工作区绝对路径换掉；后两条去掉了让格式识别整个跳过的「占位」字样。 */
+const contentNotesInstruction = (workspace: string) => `工作区目录：${workspace}
+
+任务：读取该目录下三个页面文件，把内容合并整理成一份结构清晰的本周周报，保存为同目录下的「本周周报.html」（单文件、离线可打开、简洁美观的中文排版）。
+
+三个源文件及其内容要点（仍以实际读取到的文件内容为准，不要编造额外数据）：
+1. 页面1-销售周报.html —— 销售：本周新签 12 单，回款 86 万，重点客户 3 家已跟进。
+2. 页面2-产品周报.html —— 产品：本周上线 2 个功能，修复 9 个问题，下周计划发布新版本。
+3. 页面3-客服周报.html —— 客服：本周受理 340 个咨询，满意度 96%，主要问题集中在登录。
+
+要求：
+- 周报标题含日期范围（本周为 2026-12-21 至 2026-12-27，今天 2026-12-23 星期三）。
+- 按 销售 / 产品 / 客服 三个板块分节呈现，关键数字突出显示。
+- 开头加一段简短的本周概览（只基于上述内容归纳，不添加未提供的事实）。
+- 只忠实整理已有信息，不虚构任何数字或事项。
+- 完成后自查生成的 HTML 文件存在且内容完整，然后返回文件路径和一段简短摘要。`;
+
+const dataSourceInstruction = (workspace: string) => `任务：把三个已有页面整理成一份中文周报，输出为一个单文件离线 HTML。
+
+数据来源（三个文件都在工作目录 ${workspace} 下，用 Read 工具逐个读取确认内容，不要凭猜测编造数据）：
+1. 页面1-销售周报.html —— 销售：本周新签 12 单，回款 86 万，重点客户 3 家已跟进
+2. 页面2-产品周报.html —— 产品：本周上线 2 个功能，修复 9 个问题，下周计划发布新版本
+3. 页面3-客服周报.html —— 客服：本周受理 340 个咨询，满意度 96%，主要问题集中在登录
+
+要求：
+- 生成文件：周报-2026-12-23.html，保存在上面同一个工作目录（周报周期按 2026-12-21 至 2026-12-27 这一周标注）。
+- 结构：顶部标题 + 周期；一段本周概览（用三页里已有的事实概括，不添加没有的数字）；然后三个板块「销售」「产品」「客服」，每个板块用卡片形式列出本周进展和关键数据；最后一段「下周关注」，只写三页里明确提到的事项（产品下周计划发布新版本），不要编造其他计划。
+- 严格约束：所有数字必须来自上面三个文件，不得新增、推算或补充任何未出现的数据（比如不要写环比、目标、负责人、日期承诺）。缺失的信息就不要写。
+- 样式：单文件 HTML，内联 CSS，不引用任何外部资源或网络请求，打开即可离线查看。排版干净专业，适合直接投屏或转发；用中文，字号和留白舒适，适配窄屏（max-width 容器 + 响应式）。
+- 完成后自己用 Read 重新读一遍生成的文件，确认内容完整、没有编造数据，再结束。
+
+完成后回报：文件路径 + 周报包含的板块和关键数字清单。`;
+
+const namedMarkdownInstruction = (workspace: string) => `工作目录：${workspace}
+
+任务：把下面三个页面文件里的内容整理成一份合并的周报，保存为工作目录下的 本周周报-20261223.md（Markdown 格式）：
+1. 页面1-销售周报.html
+2. 页面2-产品周报.html
+3. 页面3-客服周报.html
+
+要求：
+- 先用 Read 完整读取三个 HTML 文件，提取里面的真实数据（标题、指标数字、进展、问题、下周计划等），不要编造任何数字或结论；页面里没有的信息就不要写。
+- 输出一份结构清晰的中文周报：开头一段本周总览（三块业务各自的关键结果），然后按「销售」「产品」「客服」三个板块分节展开，每节包含本周进展 / 关键数据 / 问题与风险 / 下周计划（以页面实际有的内容为准，缺失的小节直接省略）。
+- 保留原始数字、百分比、单位，不要四舍五入或改写口径。
+- 语言简洁，面向管理者阅读，不要出现 HTML 标签或样式残留。
+- 写完后重新 Read 一遍生成的 本周周报-20261223.md，确认内容完整、数据与源页面一致，然后回报文件路径和周报要点摘要。`;
+
+describe('pages the run only read, told apart from pages it was asked to change', () => {
+  it.each([
+    ['source pages with content notes', contentNotesInstruction, '本周周报.html'],
+    ['pages under a data-source heading', dataSourceInstruction, '周报-2026-12-23.html'],
+    ['pages listed under the save-as sentence', namedMarkdownInstruction, '本周周报-20261223.md'],
+  ])('real instruction, %s: the written report leaves nothing missing', async (_label, instruction, output) => {
+    const result = await gate(instruction(workspace), PAGES, [output]);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  it.each([
+    ['a "need to read" heading', `需要读取的三个源文件：\n${PAGES.join('\n')}\n把内容汇总成一份周报，保存为 周报.html。`],
+    ['the list after the save-as sentence', `把下面三个页面的内容整理成一份周报，保存为 周报.html：\n${PAGES.join('\n')}`],
+    ['"cover" used for what the report includes', `需要读取的三个源文件：\n${PAGES.join('\n')}\n整理成周报，内容覆盖三个页面的信息，保存为 周报.html。`],
+    ['the pages stated as existing in one sentence', `目录下有三个页面：${PAGES.join('、')}。整理合并成周报，保存为 周报.html。`],
+    ['a section added at the end of the report', `读取下面三个页面，整理成周报，保存为 周报.html：\n${PAGES.join('\n')}\n结尾可加一条观察，但只基于三个页面里已有的信息。`],
+    ['the output named after "产出为"', `请读取三个页面文件：${PAGES.join('、')}。把它们的内容整理合并后生成一份周报。产出为单个 HTML 文件 周报.html，写到同一工作区目录下。`],
+  ])('short form with %s: nothing missing', async (_label, instruction) => {
+    const result = await gate(instruction, PAGES, ['周报.html']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  const twoPages = '目录下有两个页面：\n- a.html\n- b.html\n\n';
+
+  it.each([
+    '把两个页面都改成深色主题，直接保存。',
+    '给每个页面加上导航栏，保存 html。',
+    '请给两个页面加上页脚并保存。',
+    '用深色主题覆盖这两个页面，改动说明保存为 说明.md。',
+  ])('an edit of the listed pages with no separate output keeps them checked: %s', async (ask) => {
+    const result = await gate(`${twoPages}${ask}`, ['b.html'], ['a.html']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
+  it.each([
+    '把两个页面都改成深色主题，改动说明保存为 说明.md。',
+    '给每个页面加上导航栏，改动说明保存为 说明.md。',
+    '把两个页面弄成深色的，改动说明保存为 说明.md。',
+    '两个页面的配色都换掉，改动说明保存为 说明.md。',
+    '改动说明保存为 说明.md。另外请全部重做。',
+    'Add a footer to both pages and save a change log as notes.md.',
+  ])('an edit of the listed pages stays checked even with a separate output written: %s', async (ask) => {
+    const result = await gate(`${twoPages}${ask}`, ['b.html'], ['a.html', ask.includes('notes.md') ? 'notes.md' : '说明.md']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
+  it('a listed page that does not exist stays missing although the separate output was written', async () => {
+    const result = await gate(`需要读取的两个源文件：\n- a.html\n- b.html\n汇总后保存为 周报.md。`, ['a.html'], ['周报.md']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
+  it('old pages stay checked while the separate output they were summarised into was never written', async () => {
+    const result = await gate(`需要读取的两个源文件：\n- a.html\n- b.html\n汇总后保存为 周报.md。`, ['a.html', 'b.html'], ['草稿.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+});
+
 const listZh = (separator: string, bullet: (index: number) => string) =>
   PAGES.map((name, index) => `${bullet(index)}${name}${separator}本周数据见页面。`).join('\n');
 const numbered = (index: number) => `${index + 1}. `;
