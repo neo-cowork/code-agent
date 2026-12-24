@@ -875,7 +875,11 @@ export class ToolExecutor {
     const policyToolName = normalizeToolName(executionToolName);
     // 出站掩码（N-OUTBOUND-SENSITIVE-GUARD）：mail_send 正文进权限管道前先掩，
     // 审批卡/短路匹配/真实发送三方一致（见 outboundGuard.ts 头注）。
-    const outboundMask = maskMailSendOutboundParams(executionToolName, params);
+    const outboundMask = maskMailSendOutboundParams(
+      executionToolName,
+      params,
+      effectiveSessionId ? { sessionId: effectiveSessionId } : undefined,
+    );
     if (outboundMask.redacted) params = outboundMask.params;
     // N-TRIGGER-OBSERVE-MODE：观察档事件运行的对外副作用调用在审批/缓存/派发前拦下记 would_act（只加 deny）。
     const observeModeResult = interceptObserveModeToolCall(effectiveSessionId, executionToolName, params);

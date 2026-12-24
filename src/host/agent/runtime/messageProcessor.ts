@@ -826,7 +826,7 @@ export class MessageProcessor {
     if (this.ctx.control.isCancelled || this.ctx.control.isInterrupted || this.ctx.control.runAbortController?.signal.aborted) {
       logger.info('[AgentLoop] Run stop detected after tool execution; persisting cancelled tool-call closures');
       if (peekEnvBlockedNote(this.ctx.runId) && toolResults.length) {
-        const historyResults = sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls);
+        const historyResults = sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls, this.ctx.sessionId);
         await this.contextAssembly.addAndPersistMessage({
           id: `${assistantMessage.id}:env-blocked-results`, role: 'tool', timestamp: Date.now(),
           content: serializeToolResultsForModel(historyResults), toolResults: historyResults,
@@ -876,7 +876,7 @@ export class MessageProcessor {
     });
 
     const sanitizedResults = withCaptureGuidance(
-      sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls), toolCalls, this.ctx.messages, this.ctx.sessionId, this.ctx.workingDirectory,
+      sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls, this.ctx.sessionId), toolCalls, this.ctx.messages, this.ctx.sessionId, this.ctx.workingDirectory,
     );
     const artifactRepairResults = this.ctx.artifact.repairGuard
       ? sanitizedResults.map((result: ToolResult) => {

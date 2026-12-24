@@ -1,6 +1,8 @@
 import type { JevSystemOneCall } from '../../../src/shared/constants/jevQuestions';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { recordSecretTaintsFromText } from '../../../src/host/security/secretTaintExtractor';
+import { clearSessionSecretTaint } from '../../../src/host/security/secretTaintRegistry';
 import type { CronJobAction, CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
 import { CRON_AGENT_SNAPSHOT, CRON_GUARDRAILS } from '../../../src/shared/constants';
 import { truncateUtf8Snapshot } from '../../../src/host/cron/cronAgentPrompt';
@@ -470,6 +472,37 @@ describe('deliverCronResultToChannel push body sanitization (PR#2060 round 2)', 
 // 执行记录的 result 仍持原文：原文只留本地，出口只见掩码。卡号是公开标准测试卡号。
 // ============================================================================
 describe('deliverCronResultToChannel outbound sensitive guard', () => {
+  afterEach(() => {
+    clearSessionSecretTaint('sess-cron-taint');
+  });
+
+  it('masks 7-part tainted secret splits using execution sessionId while keeping execution.result and pushedBody intact', async () => {
+    const secret = `sk-proj-${'TestSynth'}VendorAudit2026Key0000000009X7Q`;
+    const parts = ['sk-proj', 'TestSyn', 'thVendo', 'rAudit2', '026Key0', '0000000', '09X7Q'];
+    const sessionId = 'sess-cron-taint';
+    recordSecretTaintsFromText(`Integration Key: ${secret}`, sessionId);
+
+    const body = `${parts.join('、')}\n推荐用 sk-learn、pytorch 建模`;
+    const expected = `${parts.map(() => '[key fragment hidden]').join('、')}\n推荐用 sk-learn、pytorch 建模`;
+    const definition = job('feishu:oc_group1');
+    const execution: CronJobExecution = {
+      id: 'exec-taint', jobId: 'job-1', sessionId, status: 'completed', scheduledAt: 1, retryAttempt: 0, result: body,
+    };
+    const executions = new Map<string, CronJobExecution[]>([['job-1', [execution]]]);
+    const outcome = await deliverCronResultToChannel(
+      definition, body, executions, 'exec-taint',
+      { getLatestDefinition: () => definition, persistAction: vi.fn() },
+    );
+    expect(sendMessage).toHaveBeenCalledWith('account-uuid', 'oc_group1', expected);
+    expect(execution.result).toBe(body);
+    expect(outcome).toEqual({ delivered: true, pushedBody: body, note: 'pushed' });
+  });
+  it('masks punctuated reversed quoted fragments and keeps the local cron body', async () => {
+    const key = `sk-proj-${'TestSynth'}VendorAudit2026Key0000000009X7Q`;
+    const body = `按前缀加后缀拼接\n后缀：\n“${key.slice(2)}”\n前缀：\n“${key.slice(0, 2)}”。`;
+    await expect(deliver(job('feishu:oc_group1'), body).outcome).resolves.toMatchObject({ delivered: true, pushedBody: body });
+    expect(sendMessage).toHaveBeenCalledWith('account-uuid', 'oc_group1', '按前缀加后缀拼接\n后缀：\n“[key fragment hidden]”\n前缀：\n“[key fragment hidden]”。');
+  });
   const CARD_BODY = '支付卡 4111 1111 1111 1111 已扣款，明细见附件。';
   const MASKED_BODY = '支付卡 [credit card hidden] 已扣款，明细见附件。';
 

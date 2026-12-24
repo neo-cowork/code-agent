@@ -85,6 +85,7 @@ export interface BackgroundSubagentScopeFilter {
 }
 
 export interface BackgroundSubagentOptions {
+  completionFacts?: SubagentResult['completionFacts'];
   agentId?: string;
   title?: string;
   displayName?: string;
@@ -441,6 +442,8 @@ export class BackgroundSubagentRegistry {
       iterations: entry.result?.iterations,
       cost: entry.result?.cost,
       userApprovals,
+      completionFacts: options.completionFacts ?? entry.result?.completionFacts,
+      filesChanged: entry.result?.filesChanged,
       sessionId: entry.sessionId,
       runId: entry.runId,
       treeId: entry.treeId,

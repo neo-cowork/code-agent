@@ -28,6 +28,7 @@ import { delegatedTaskGoal } from '../../../utils/delegatedTaskGoal';
 import { toolScreenshotDisplayName } from '../../../utils/toolScreenshotLabel';
 import { useI18n, type Language } from '../../../hooks/useI18n';
 import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel } from '../../../utils/agentRoleLabel';
+import { teamProgress } from '../../../utils/teamProgress';
 import { agentOutputAfterFailure, backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
 import { isStandaloneSpawnTrace } from '../../../utils/agentNodeLifecycle';
 import { humanizeToolStep } from '../../../utils/humanizeToolStep';
@@ -584,10 +585,13 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   const roleId = member.roleId.trim();
   const roleLabel = agentRoleLabel(roleId, t.agentRoleLabels);
   const displayName = member.displayName.trim() === roleId ? roleLabel : member.displayName;
-  const explicitName = record?.progress.members?.find(item => item.memberId === member.key)?.explicitName?.trim();
-  const title = explicitName || member.displayProfession || displayName;
+  const entry = record?.progress.members?.find(item => item.memberId === member.key);
+  const explicitName = entry?.explicitName?.trim();
+  // A one-off member keeps the name clicked on the panel. The role behind it is not a second name.
+  const oneOffName = entry?.divisionDuty && teamProgress([], '', [], t, record?.progress.members).fullNames.get(member.key);
+  const title = oneOffName || explicitName || member.displayProfession || displayName;
   const subtitle = explicitName ? roleLabel : (member.profession ? displayName : roleLabel);
-  const showSubtitle = subtitle && subtitle !== title
+  const showSubtitle = !oneOffName && subtitle && subtitle !== title
     && (Boolean(explicitName) || member.profession || (subtitle !== roleId && subtitle !== t.agentRoleLabels.assistant));
   const memberTarget: MemberInputTarget = {
     key: member.key,
@@ -596,7 +600,8 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
     name: member.profession || member.name,
     displayName: title,
     live: member.status === 'running',
-    resumable: member.status === 'completed' && Boolean(memberRunId),
+    // The host never resumes reviewed one-off work.
+    resumable: member.status === 'completed' && Boolean(memberRunId) && !entry?.divisionDuty,
   };
 
   return (
@@ -606,7 +611,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
         <BackToMainButton label={text.backToChat} />
       </div>
       <header className="mx-auto flex max-w-3xl items-center gap-3 border-b border-zinc-800 pb-3">
-        <RoleInitialAvatar roleId={member.roleId} name={displayName} className="h-8 w-8 text-xs" />
+        <RoleInitialAvatar roleId={member.roleId} name={oneOffName || displayName} className="h-8 w-8 text-xs" />
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold text-zinc-100">{title}</h2>
           {showSubtitle && <p className="truncate text-xs text-zinc-400">{subtitle}</p>}

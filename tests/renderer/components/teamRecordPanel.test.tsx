@@ -63,6 +63,7 @@ function checkpoint(
   seq = 1,
   receipts = dispatched,
   explicitNames: Record<number, string> = {},
+  division = false,
 ) {
   const target = scope(session);
   const taskGraph = roles.map((role, i) => ({
@@ -78,6 +79,7 @@ function checkpoint(
     operationId: 'node:' + i,
     artifactRefs: [],
     ...(explicitNames[i] ? { definition: { explicitName: explicitNames[i] } } : {}),
+    ...(division ? { definition: { division: 'library', check: { kind: i === 0 ? 'lead' : i === 5 ? 'review' : 'author' } } } : {}),
   }));
   const state = {
     schemaVersion: 1,
@@ -88,7 +90,7 @@ function checkpoint(
     parentRunId: 'goal',
     taskGraph,
     mailbox: { nextSeq: 1, committedCursor: 0, pending: [], consumedMessageIds: [] },
-    ...(Object.keys(explicitNames).length > 0 ? { revisions: 1, pendingApprovalRefs: [], runningChildRefs: [] } : {}),
+    ...(division || Object.keys(explicitNames).length > 0 ? { revisions: 1, pendingApprovalRefs: [], runningChildRefs: [] } : {}),
   };
   db.prepare("INSERT INTO durable_run_checkpoints VALUES(?,?,1,?,'running','{}',?,'x',1)").run(target.runId, seq, seq, JSON.stringify(state));
   for (const i of receipts) db.prepare('UPDATE team_handoffs SET event_key=? WHERE scope=? AND seq=?')
@@ -719,6 +721,78 @@ it('displays business explicitName consistently across member cards, flow nodes,
   render(<MemberConversationView sessionId="a" />);
   expect(await screen.findByRole('heading', { name: '安全基线审计员' })).toBeTruthy();
   expect(screen.getByText('调研员')).toBeTruthy();
+});
+
+it.each(['zh', 'en'] as const)('names a one-off division by duty and revises only the run in progress in %s', async language => {
+  seed();
+  checkpoint('a', { provider: 'xiaomi', model: 'mimo-v2.6-pro' }, [1, 2], 1, [1, 2], {}, true);
+  const target = scope('a');
+  // The conversation still belongs to an earlier recipe lead who has another duty in this run.
+  useSessionStore.setState(state => ({ sessions: state.sessions.map(session => ({
+    ...session, metadata: { teamLead: { roleId: 'explore', recipeId: 'brief', setAt: 1 } },
+  })) }));
+  useAppStore.setState({ language });
+  act(() => useSwarmStore.setState({ activeSessionId: 'a', activeRunId: target.runId, activeTreeId: target.treeId }));
+  const lead = language === 'zh' ? '主理人' : 'Lead';
+  const researcher = language === 'zh' ? '调研员 2' : 'Researcher 2';
+  const revise = language === 'zh' ? '调整未完成的调查范围' : 'Revise open investigations';
+  render(<>
+    <LaunchRequestCard request={{
+      ...target, id: 'division', status: 'approved', requestedAt: 1, resolvedAt: 2, summary: 'Brief', agentCount: 2,
+      dependencyCount: 1, writeAgentCount: 1, tasks: [
+        { id: id(0), role: 'plan', task: 'Save', divisionDuty: 'lead', tools: [], writeAccess: true },
+        { id: id(1), role: 'explore', task: 'Check', divisionDuty: 'author', tools: ['Read'], writeAccess: false },
+      ],
+    }} />
+    <SessionAgentsPanel />
+  </>);
+  await waitLogsCount(6);
+  expect(screen.getByTestId('launch-roster-row-' + id(0)).textContent).toContain(lead);
+  expect(screen.getByTestId('launch-roster-row-' + id(1)).textContent).toContain(researcher);
+  // One name per member, with neither the recipe lead mark nor the underlying role beside it.
+  expect(screen.getByTestId('agents-panel-open-' + id(0)).textContent).toMatch(new RegExp(lead + '$'));
+  expect(screen.getByTestId('agents-panel-open-' + id(1)).textContent).toMatch(new RegExp(researcher + '$'));
+  for (const tab of ['members', 'flow', 'logs'] as const) {
+    openTab(tab);
+    expect(screen.getByRole('button', { name: revise })).toBeTruthy();
+  }
+  act(() => useSwarmStore.setState({ activeRunId: scope('b').runId }));
+  expect(screen.queryByRole('button', { name: revise })).toBeNull();
+});
+
+it.each(['zh', 'en'] as const)('counts one-off work as delivered only once accepted, alike in the card and the panel in %s', async language => {
+  for (let seq = 1; seq <= 4; seq++) append(seq);
+  checkpoint('a', { provider: 'xiaomi', model: 'mimo-v2.6-pro' }, [1, 2], 1, [1, 2], {}, true);
+  statusOverrides = { 1: 'completed' };
+  append(5, { kind: 'submit', memberId: id(1), audience: [id(5)], version: 'v1', originalPostIds: [ref(1)] });
+  useAppStore.setState({ language });
+  render(<>
+    <LaunchRequestCard request={{
+      ...scope('a'), id: 'division', status: 'approved', requestedAt: 1, resolvedAt: 2, summary: 'Brief', agentCount: roles.length,
+      dependencyCount: 1, writeAgentCount: 1, tasks: roles.map((role, i) => ({
+        id: id(i), role, task: 'Check', divisionDuty: i === 0 ? 'lead' : i === 5 ? 'review' : 'author', tools: [], writeAccess: i === 0,
+      })),
+    }} />
+    <SessionAgentsPanel />
+  </>);
+  await waitLogsCount(5);
+  const review = language === 'zh' ? '待复核' : 'Awaiting review';
+  const grouped = language === 'zh' ? '已交付 (1)' : 'Delivered (1)';
+  const agree = (count: string) => {
+    expect(screen.getByTestId('launch-delivery-pill').textContent).toContain(count);
+    expect(screen.getByTestId('team-progress-summary').textContent).toContain(count);
+  };
+  await waitFor(() => agree('0/6'));
+  // The lead's one write is the saved brief. No member of a division works in a copy of the project.
+  expect(screen.queryByTestId('swarm-launch-task-isolated-' + id(0))).toBeNull();
+  expect(screen.getByTestId('launch-roster-row-' + id(1)).textContent).toContain(review);
+  expect(screen.getByTestId('agents-panel-status-' + id(1)).textContent).toBe(review);
+  expect(screen.queryByText(grouped)).toBeNull();
+  append(6, { kind: 'accept', memberId: id(5), taskId: id(1), audience: [id(1)], version: 'v1', originalPostIds: [ref(5)] });
+  sync();
+  await waitFor(() => agree('1/6'));
+  expect(screen.getByTestId('launch-roster-row-' + id(1)).textContent).not.toContain(review);
+  expect(screen.getByText(grouped)).toBeTruthy();
 });
 
 it('renders per-row model badges instead of a shared header badge when dispatched members use heterogeneous models', async () => {

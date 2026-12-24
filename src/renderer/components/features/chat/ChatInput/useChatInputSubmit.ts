@@ -34,10 +34,7 @@ import { flushPendingSessionPins } from '../../../../services/sessionPinQueue';
 import ipcService, { invoke, DomainInvokeError } from '../../../../services/ipcService';
 import { enqueueQueuedInput } from '../../../../services/queuedInputClient';
 import { useComposerStore } from '../../../../stores/composerStore';
-import { useTeamRecipeStore } from '../../../../stores/teamRecipeStore';
-import { launchTeamRecipe } from '../../../../utils/launchTeamRecipe';
-import { teamRecipeErrorText } from '../../../../utils/teamRecipeError';
-import { launchRecipe } from '../../../../services/teamClient';
+import { shouldPreviewDivision, submitComposerTeam } from './submitComposerTeam';
 import { buildGoalNoticeMessage } from '../goalNotice';
 import { useDoomLoopHandbackStore } from '../DoomLoopHandbackBar';
 import type { InputAreaRef } from './InputArea';
@@ -475,29 +472,19 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       discardPendingResendClientMessageId(pendingResendClientMessageIdRef);
     };
 
-    // 预选了团队配方：这句话就是主题，发送即启动整个团队（不走普通对话链路）
-    const pendingRecipeId = useComposerStore.getState().selectedTeamRecipeId;
-    if (pendingRecipeId && trimmedValue) {
-      const recipe = useTeamRecipeStore.getState().recipes.find((item) => item.id === pendingRecipeId);
-      if (recipe) {
-        // 成员条上 × 掉的待命成员随启动传给 host，显示口径 = 实际起团口径
-        const excludeMemberKeys = useComposerStore.getState().standbyExcludedMemberKeys;
+    const composer = useComposerStore.getState();
+    if (composer.divisionGoal != null) return;
+    if (composer.selectedTeamRecipeId && trimmedValue) {
+      if (await submitComposerTeam(composer.selectedTeamRecipeId, trimmedValue, currentSessionId, t, () => {
         addToInputHistory(trimmedValue);
         clearDraft();
         discardPendingResend();
-        useComposerStore.getState().setSelectedTeamRecipeId(null);
-        const result = currentSessionId
-          ? await launchRecipe(currentSessionId, recipe.id, trimmedValue, excludeMemberKeys)
-          : await launchTeamRecipe(recipe.id, recipe.name, trimmedValue, excludeMemberKeys);
-        if (!result.ok) {
-          // 启动失败要把话还给用户，别让他重打一遍
-          setValue(trimmedValue);
-          toast.error(teamRecipeErrorText(result.error ?? '', t.team.checkGraphInvalid) || t.chatInputSubmit.teamRecipeLaunchFailed);
-        }
-        return;
-      }
-      // 配方已被删掉：清掉预选，这句话按普通消息发出去
-      useComposerStore.getState().setSelectedTeamRecipeId(null);
+      }, () => setValue(trimmedValue))) return;
+    } else if (!pendingCommand && !pendingAgentSelection && !useAppStore.getState().activeAgentId
+      && !isProcessing && !disabled && !isUploading && !attachments.length && !pendingAppshot && !pendingPromptCommand
+      && !sessionReferences.length && !artifactReferences.length && !opts?.toBackground && shouldPreviewDivision(trimmedValue)) {
+      composer.previewDivision(trimmedValue);
+      return;
     }
 
     // 命令 chip 在这里拼回前缀（配方分支只吃用户原话当主题，不看 chip）

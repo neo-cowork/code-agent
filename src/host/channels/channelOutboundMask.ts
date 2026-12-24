@@ -9,10 +9,13 @@
 // ============================================================================
 
 import type { ChannelResponseCallback } from './channelInterface';
-import { guardOutboundText } from '../security/sensitiveDataGuard';
+import { guardOutboundText, type OutboundTextGuardOptions } from '../security/sensitiveDataGuard';
 
-export function maskOutboundChannelText(content: string): string {
-  return guardOutboundText(content).text;
+export function maskOutboundChannelText(
+  content: string,
+  options?: OutboundTextGuardOptions,
+): string {
+  return guardOutboundText(content, options).text;
 }
 
 /**
@@ -21,15 +24,16 @@ export function maskOutboundChannelText(content: string): string {
  */
 export function maskChannelResponseCallback(
   callback: ChannelResponseCallback,
+  options?: OutboundTextGuardOptions,
 ): ChannelResponseCallback {
   const masked: ChannelResponseCallback = {
     ...callback,
-    sendText: (content: string) => callback.sendText(maskOutboundChannelText(content)),
+    sendText: (content: string) => callback.sendText(maskOutboundChannelText(content, options)),
   };
   if (callback.editMessage) {
     const editMessage = callback.editMessage;
     masked.editMessage = (messageId: string, content: string) =>
-      editMessage(messageId, maskOutboundChannelText(content));
+      editMessage(messageId, maskOutboundChannelText(content, options));
   }
   return masked;
 }
