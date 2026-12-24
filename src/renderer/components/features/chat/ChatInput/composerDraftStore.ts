@@ -226,7 +226,7 @@ function isSameAttachment(a: MessageAttachment, b: MessageAttachment): boolean {
   );
 }
 
-function isSameDraftEntry(a: ComposerDraftEntry, b: ComposerDraftEntry): boolean {
+export function isSameComposerDraftEntry(a: ComposerDraftEntry, b: ComposerDraftEntry): boolean {
   if (a.text !== b.text) return false;
   if (a.attachments.length !== b.attachments.length) return false;
   if (a.dropped.length !== b.dropped.length) return false;
@@ -245,7 +245,7 @@ function dedupeDraftEntries(entries: readonly ComposerDraftEntry[]): ComposerDra
     if (!hasDraftText(entry.text) && entry.attachments.length === 0 && entry.dropped.length === 0) {
       continue;
     }
-    if (!unique.some((existing) => isSameDraftEntry(existing, entry))) {
+    if (!unique.some((existing) => isSameComposerDraftEntry(existing, entry))) {
       unique.push(entry);
     }
   }
@@ -470,7 +470,7 @@ export function writeComposerDraftIfAbsent(
 }
 
 /** Remove one draft by index (0 = current, 1+ = older), promoting the next older draft when current is removed. */
-export function removeComposerDraftAt(
+function removeComposerDraftAt(
   key: string | null,
   index: number,
   storage?: ComposerDraftStorage,
@@ -486,6 +486,33 @@ export function removeComposerDraftAt(
     return [];
   }
   return writeComposerDraftEntriesInternal(key, remaining, target) ?? remaining;
+}
+
+/** Remove the specific sent draft entry from storage, preserving newer typing and older drafts. */
+export function removeComposerDraftEntry(
+  key: string | null,
+  targetEntry: ComposerDraftEntry | null,
+  storage?: ComposerDraftStorage,
+): ComposerDraftEntry[] {
+  if (!key) return [];
+  const target = storage ?? (typeof localStorage === 'undefined' ? null : localStorage);
+  if (!target) return [];
+  const entries = readComposerDraftEntries(key, target);
+  if (entries.length === 0) return [];
+  if (!targetEntry) return removeComposerDraftAt(key, 0, target);
+  let matchIndex = entries.findIndex((entry) => isSameComposerDraftEntry(entry, targetEntry));
+  if (matchIndex === -1) {
+    matchIndex = entries.findIndex((entry) => (
+      entry.text === targetEntry.text
+      && entry.attachments.length === targetEntry.attachments.length
+      && entry.attachments.every((att, idx) => att.id === targetEntry.attachments[idx]?.id)
+    ));
+  }
+  if (matchIndex === -1 && hasDraftText(targetEntry.text)) {
+    matchIndex = entries.findIndex((entry) => entry.text === targetEntry.text);
+  }
+  if (matchIndex === -1) return entries;
+  return removeComposerDraftAt(key, matchIndex, target);
 }
 
 /** Remove the stored draft matching a reconciled offline send without discarding unrelated older drafts. */

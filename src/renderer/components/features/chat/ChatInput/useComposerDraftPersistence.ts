@@ -14,9 +14,10 @@ import {
   peekComposerDraftRoundtripText,
   createComposerDraftWriter,
   hasComposerDraftContent,
+  isSameComposerDraftEntry,
   readComposerDraftEntries,
   removeComposerDraft,
-  removeComposerDraftAt,
+  removeComposerDraftEntry,
   writeComposerDraft,
   type ComposerDraftEntry,
   type ComposerDraftSendOutcome,
@@ -29,6 +30,14 @@ const MAX_VISIBLE_DRAFT_NOTICES = 2;
 interface DraftRefill {
   text: string;
   attachmentIds: string[];
+}
+
+interface InFlightSendSnapshot {
+  key: string | null;
+  sentEntry: ComposerDraftEntry | null;
+  /** Unhandled older drafts that existed behind the sent draft (not including the sent draft itself). */
+  olderBehindSend: ComposerDraftEntry[];
+  writeFailed: boolean;
 }
 
 interface ComposerDraftNoticeItem {
@@ -124,9 +133,8 @@ export function useComposerDraftPersistence(args: {
   const sendInFlightRef = useRef(false);
   // Rollback can add a command prefix or include attachments omitted by storage.
   const expectedRefillRef = useRef<DraftRefill | null>(null);
-  // A send can settle after a session switch.
-  const sendKeyRef = useRef<string | null>(null);
-  const sendWriteFailedRef = useRef(false);
+  // A send can settle after a session switch or while the user types a follow-up draft.
+  const inFlightSendRef = useRef<InFlightSendSnapshot | null>(null);
   const ignoreNextEmptyRef = useRef(true);
   const wasSuspendedRef = useRef(false);
   const writerRef = useRef<ComposerDraftWriter | null>(null);
@@ -321,16 +329,7 @@ export function useComposerDraftPersistence(args: {
         const currentStored = storedEntriesRef.current.length > 0
           ? storedEntriesRef.current
           : readComposerDraftEntries(key);
-        if (
-          currentStored.length > 0
-          && matchesEntryBox(currentStored[0], value, attachments)
-          && currentStored[0].dropped.length === 0
-        ) {
-          olderDraftsRef.current = currentStored.slice(1);
-          unclaimedStoredRef.current = false;
-        } else {
-          olderDraftsRef.current = currentStored;
-        }
+        olderDraftsRef.current = currentStored;
       }
     }
     writer.schedule(
@@ -351,56 +350,109 @@ export function useComposerDraftPersistence(args: {
     const sendOlder = olderDraftsRef.current.length > 0
       ? olderDraftsRef.current
       : (unclaimedStoredRef.current ? storedEntriesRef.current : []);
-    olderDraftsRef.current = sendOlder;
     sendInFlightRef.current = true;
     setSendInFlight(true);
-    sendKeyRef.current = keyRef.current;
+    const sendKey = keyRef.current;
     const hasCurrent = hasComposerDraftContent(valueRef.current, attachmentsRef.current);
     // Hold, do not remove. Success is the only outcome that deletes the sent draft.
     const committed = writerRef.current?.flushNow(
-      keyRef.current,
+      sendKey,
       valueRef.current,
       () => true,
       attachmentsRef.current,
       () => Boolean(unclaimedStoredRef.current),
       sendOlder,
     );
-    sendWriteFailedRef.current = hasCurrent && sendOlder.length > 0 && !committed;
+    const writeFailed = hasCurrent && sendOlder.length > 0 && !committed;
+    const sentEntry: ComposerDraftEntry | null = hasCurrent
+      ? (committed?.[0] ?? { text: valueRef.current, attachments: [...attachmentsRef.current], dropped: [] })
+      : (storedEntriesRef.current[0] ?? readComposerDraftEntries(sendKey)[0] ?? null);
+    const olderBehindSend = sentEntry
+      ? sendOlder.filter((entry) => !isSameComposerDraftEntry(entry, sentEntry))
+      : sendOlder;
+    inFlightSendRef.current = {
+      key: sendKey,
+      sentEntry,
+      olderBehindSend,
+      writeFailed,
+    };
+    // While the send is in flight, any follow-up typing in the same chat must keep both the
+    // in-flight draft and the older drafts behind it until the send settles.
+    olderDraftsRef.current = sentEntry ? [sentEntry, ...olderBehindSend] : olderBehindSend;
   }, []);
 
   const noteSendSettled = useCallback((outcome: ComposerDraftSendOutcome) => {
     sendInFlightRef.current = false;
     setSendInFlight(false);
-    const sendKey = sendKeyRef.current;
-    sendKeyRef.current = null;
+    const inFlight = inFlightSendRef.current;
+    inFlightSendRef.current = null;
+    const sendKey = inFlight?.key ?? null;
+    const sentEntry = inFlight?.sentEntry ?? null;
+    const olderBehindSend = inFlight?.olderBehindSend ?? [];
+    const writeFailed = inFlight?.writeFailed ?? false;
     const refill = expectedRefillRef.current;
     expectedRefillRef.current = null;
-    const writeFailed = sendWriteFailedRef.current;
-    sendWriteFailedRef.current = false;
-    // Cancel the empty-box schedule captured during the optimistic clear so it
-    // cannot remove the draft once the in-flight flag drops.
+    // Cancel any debounced write scheduled while in flight so it cannot overwrite or revive
+    // the sent draft once the in-flight flag drops.
     writerRef.current?.cancel();
     if (outcome !== 'success') {
       if (sendKey === keyRef.current) {
-        const currentEntries = readComposerDraftEntries(keyRef.current);
-        if (currentEntries.length > 0) {
-          updateStoredEntries(currentEntries);
-          if (!hasComposerDraftContent(valueRef.current, attachmentsRef.current)) {
+        const hasBox = hasComposerDraftContent(valueRef.current, attachmentsRef.current);
+        if (hasBox) {
+          const fallbackOlder = sentEntry ? [sentEntry, ...olderBehindSend] : olderBehindSend;
+          olderDraftsRef.current = fallbackOlder;
+          unclaimedStoredRef.current = false;
+          writerRef.current?.flushNow(
+            sendKey,
+            valueRef.current,
+            () => false,
+            attachmentsRef.current,
+            () => false,
+            fallbackOlder,
+          );
+        } else {
+          olderDraftsRef.current = olderBehindSend;
+          const currentEntries = readComposerDraftEntries(keyRef.current);
+          if (currentEntries.length > 0) {
+            updateStoredEntries(currentEntries);
             unclaimedStoredRef.current = refill ?? true;
           }
         }
       }
       return;
     }
-    // Remove only the sent draft for the session that sent. If the user switched sessions
-    // mid-send, the current session's stored drafts and notice stay untouched.
+    // Remove only the draft that was actually sent from the session that sent. If the user
+    // switched sessions mid-send, the current session's stored drafts and notice stay untouched.
     const remaining = writeFailed
       ? readComposerDraftEntries(sendKey)
-      : removeComposerDraftAt(sendKey, 0);
+      : removeComposerDraftEntry(sendKey, sentEntry);
     if (sendKey === keyRef.current) {
-      olderDraftsRef.current = [];
-      unclaimedStoredRef.current = remaining.length > 0 && !hasComposerDraftContent(valueRef.current, attachmentsRef.current);
-      updateStoredEntries(remaining);
+      const hasBox = hasComposerDraftContent(valueRef.current, attachmentsRef.current);
+      if (hasBox) {
+        // User already started typing a follow-up draft while the send was in flight: keep
+        // the remaining older drafts behind it and persist immediately without waiting for
+        // another keystroke.
+        olderDraftsRef.current = olderBehindSend;
+        unclaimedStoredRef.current = false;
+        const committed = writerRef.current?.flushNow(
+          sendKey,
+          valueRef.current,
+          () => false,
+          attachmentsRef.current,
+          () => false,
+          olderBehindSend,
+        );
+        if (!committed) {
+          updateStoredEntries([
+            { text: valueRef.current, attachments: [...attachmentsRef.current], dropped: [] },
+            ...olderBehindSend,
+          ]);
+        }
+      } else {
+        olderDraftsRef.current = [];
+        unclaimedStoredRef.current = remaining.length > 0;
+        updateStoredEntries(remaining);
+      }
     }
   }, [updateStoredEntries]);
 

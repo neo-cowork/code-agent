@@ -1491,16 +1491,38 @@ describe('keep both unhandled older draft and newly typed draft', () => {
     expect((screen.getByTestId('composer-draft-box') as HTMLTextAreaElement).value).toBe(d1);
   });
 
-  it('④ identical content is stored once', async () => {
-    localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: OLDER_TEXT }));
+  it('④ identical content is stored once without treating user typing as an explicit put-back', async () => {
+    localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: 'hello' }));
     const first = render(<DraftHarness />);
-    fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: OLDER_TEXT } });
+    const box = screen.getByTestId('composer-draft-box') as HTMLTextAreaElement;
+
+    // Typing identical text stores it once (storage-level dedupe), but does NOT claim/delete the older draft
+    fireEvent.change(box, { target: { value: 'hello' } });
     await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
-    expect(readComposerDraftEntries(KEY_A)).toHaveLength(1);
+    expect(readComposerDraftEntries(KEY_A).map((e) => e.text)).toEqual(['hello']);
+
+    // Continuing to type "hello world" preserves the unhandled "hello" behind it
+    fireEvent.change(box, { target: { value: 'hello world' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+    expect(readComposerDraftEntries(KEY_A).map((e) => e.text)).toEqual(['hello world', 'hello']);
+
+    // Clearing back to empty restores "hello" rather than deleting it
+    fireEvent.change(box, { target: { value: '' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+    expect(readComposerDraftEntries(KEY_A).map((e) => e.text)).toEqual(['hello']);
+    expect(screen.getByTestId('unsent-draft-notice').textContent).toContain('hello');
     first.unmount();
 
-    render(<DraftHarness />);
-    expect(screen.getAllByTestId('unsent-draft-notice')).toHaveLength(1);
+    // Direct paste of identical text followed by clear also keeps the unhandled draft
+    const second = render(<DraftHarness />);
+    const box2 = screen.getByTestId('composer-draft-box') as HTMLTextAreaElement;
+    fireEvent.change(box2, { target: { value: 'hello' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+    fireEvent.change(box2, { target: { value: '' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+    expect(readComposerDraftEntries(KEY_A).map((e) => e.text)).toEqual(['hello']);
+    expect(screen.getByTestId('unsent-draft-notice').textContent).toContain('hello');
+    second.unmount();
   });
 
   it('④ over-budget multi-draft drops attachments first, names them in the bar, and loses no text', async () => {
@@ -1729,6 +1751,179 @@ describe('ChatInput keeps unsent text across an in-app unmount/remount (FB-2582)
     showSession('rt-b');
     render(<ChatInput onSend={onSend} />);
     expect(editor().textContent).toBe('');
+  });
+
+  // G1 regression: typing follow-up text while a send is still in flight must keep both
+  // the follow-up text and the unhandled older draft, and remove only the sent draft.
+  it('G1 (a) deferred send: next text typed quickly, send settles, then more typing keeps older draft', async () => {
+    vi.useFakeTimers();
+    try {
+      const sid = 'rt-inflight-fast';
+      const key = composerDraftStorageKey(sid, false)!;
+      localStorage.setItem(key, JSON.stringify({ v: 2, text: 'OLD unhandled draft' }));
+      showSession(sid);
+
+      let resolveSend!: (ok: boolean) => void;
+      const deferredSend = () => new Promise<boolean>((resolve) => { resolveSend = resolve; });
+      const first = render(<ChatInput onSend={deferredSend} />);
+      expect(screen.getByTestId('unsent-draft-notice').textContent).toContain('OLD unhandled draft');
+
+      typeText('SENT message');
+      fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+      expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual(['SENT message', 'OLD unhandled draft']);
+
+      // Type quickly before debounce fires, then resolve send as success
+      typeText('NEXT mess');
+      await act(async () => {
+        resolveSend(true);
+        await Promise.resolve();
+      });
+      expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual(['NEXT mess', 'OLD unhandled draft']);
+
+      // Keep typing and wait past debounce
+      typeText('NEXT message goes on');
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+      expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual(['NEXT message goes on', 'OLD unhandled draft']);
+
+      // Simulate fresh page (clear Settings roundtrip marker via unmount-with-empty or cold mount check)
+      first.unmount();
+      // Fresh mount in a new session view or after reload: readComposerDraftEntries must have both and not SENT
+      expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual(['NEXT message goes on', 'OLD unhandled draft']);
+      // Clear roundtrip marker by mounting empty after clearing: verify cold-boot bar offers both
+      const { clearComposerDraftRoundtrip } = await import('../../../src/renderer/components/features/chat/ChatInput/composerDraftStore');
+      clearComposerDraftRoundtrip(key);
+      render(<ChatInput onSend={onSend} />);
+      const rows = screen.getAllByTestId('unsent-draft-notice');
+      expect(rows).toHaveLength(2);
+      expect(rows[0].textContent).toContain('NEXT message goes on');
+      expect(rows[1].textContent).toContain('OLD unhandled draft');
+      expect(rows.map((r) => r.textContent).join(' ')).not.toContain('SENT message');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('G1 (b) deferred send: next text typed, pause > 400 ms, then send settles removes only sent text', async () => {
+    vi.useFakeTimers();
+    try {
+      const sid = 'rt-inflight-pause';
+      const key = composerDraftStorageKey(sid, false)!;
+      localStorage.setItem(key, JSON.stringify({ v: 2, text: 'OLD unhandled draft' }));
+      showSession(sid);
+
+      let resolveSend!: (ok: boolean) => void;
+      const deferredSend = () => new Promise<boolean>((resolve) => { resolveSend = resolve; });
+      const first = render(<ChatInput onSend={deferredSend} />);
+
+      typeText('SENT message');
+      fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+      typeText('NEXT after pause');
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+      expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual([
+        'NEXT after pause',
+        'SENT message',
+        'OLD unhandled draft',
+      ]);
+
+      await act(async () => {
+        resolveSend(true);
+        await Promise.resolve();
+      });
+      expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual(['NEXT after pause', 'OLD unhandled draft']);
+
+      // More typing keeps both
+      typeText('NEXT after pause continued');
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+      expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual(['NEXT after pause continued', 'OLD unhandled draft']);
+
+      first.unmount();
+      const { clearComposerDraftRoundtrip } = await import('../../../src/renderer/components/features/chat/ChatInput/composerDraftStore');
+      clearComposerDraftRoundtrip(key);
+      render(<ChatInput onSend={onSend} />);
+      const rows = screen.getAllByTestId('unsent-draft-notice');
+      expect(rows).toHaveLength(2);
+      expect(rows[0].textContent).toContain('NEXT after pause continued');
+      expect(rows[1].textContent).toContain('OLD unhandled draft');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('G1 (c) deferred send: next text typed, pause > 400 ms, send settles, remount with no further typing', async () => {
+    vi.useFakeTimers();
+    try {
+      const sid = 'rt-inflight-no-extra-key';
+      const key = composerDraftStorageKey(sid, false)!;
+      localStorage.setItem(key, JSON.stringify({ v: 2, text: 'OLD unhandled draft' }));
+      showSession(sid);
+
+      let resolveSend!: (ok: boolean) => void;
+      const deferredSend = () => new Promise<boolean>((resolve) => { resolveSend = resolve; });
+      const first = render(<ChatInput onSend={deferredSend} />);
+
+      typeText('SENT message');
+      fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+      typeText('NEXT without extra typing');
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+
+      await act(async () => {
+        resolveSend(true);
+        await Promise.resolve();
+      });
+      // Immediately stored without any further keystroke
+      expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual(['NEXT without extra typing', 'OLD unhandled draft']);
+
+      first.unmount();
+      const { clearComposerDraftRoundtrip } = await import('../../../src/renderer/components/features/chat/ChatInput/composerDraftStore');
+      clearComposerDraftRoundtrip(key);
+      render(<ChatInput onSend={onSend} />);
+      const rows = screen.getAllByTestId('unsent-draft-notice');
+      expect(rows).toHaveLength(2);
+      expect(rows[0].textContent).toContain('NEXT without extra typing');
+      expect(rows[1].textContent).toContain('OLD unhandled draft');
+      expect(rows.map((r) => r.textContent).join(' ')).not.toContain('SENT message');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('G1 (d) deferred send: switching chats while send is in flight removes only the sent draft on the sending chat', async () => {
+    vi.useFakeTimers();
+    try {
+      const sidA = 'rt-inflight-switch-a';
+      const sidB = 'rt-inflight-switch-b';
+      const keyA = composerDraftStorageKey(sidA, false)!;
+      const keyB = composerDraftStorageKey(sidB, false)!;
+      localStorage.setItem(keyA, JSON.stringify({ v: 2, text: 'OLD on A' }));
+      localStorage.setItem(keyB, JSON.stringify({ v: 2, text: 'EXISTING on B' }));
+      useSessionStore.setState({
+        sessions: [makeSession(sidA), makeSession(sidB)],
+        currentSessionId: sidA,
+        messages: [],
+      });
+
+      let resolveSend!: (ok: boolean) => void;
+      const deferredSend = () => new Promise<boolean>((resolve) => { resolveSend = resolve; });
+      const view = render(<ChatInput onSend={deferredSend} />);
+
+      typeText('SENT on A');
+      fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+      typeText('NEXT on A before switch');
+      // Switch to B while send from A is still pending
+      act(() => { useSessionStore.setState({ currentSessionId: sidB }); });
+      expect(readComposerDraftEntries(keyA).map((e) => e.text)).toEqual(['NEXT on A before switch', 'SENT on A', 'OLD on A']);
+
+      await act(async () => {
+        resolveSend(true);
+        await Promise.resolve();
+      });
+      // Sending chat A lost ONLY 'SENT on A'; B is completely untouched
+      expect(readComposerDraftEntries(keyA).map((e) => e.text)).toEqual(['NEXT on A before switch', 'OLD on A']);
+      expect(readComposerDraftEntries(keyB).map((e) => e.text)).toEqual(['EXISTING on B']);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 const KEY_COLD = composerDraftStorageKey('rt-cold', false)!;
