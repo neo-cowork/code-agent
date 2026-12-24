@@ -168,6 +168,15 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     ['Create a short poem about Node.js in this chat', 'Events loop at dawn'],
     ['在对话里解释生成式 AI 是什么', '能生成新内容的模型。'],
     ['把「早上好」翻译成英文，在当前对话里回复', 'Good morning'],
+    ['帮我写一段生日祝福，直接回复我', '生日快乐，平安喜乐'],
+    ['写一段 50 字的自我介绍，直接回复我，不要创建文件', '你好，我喜欢徒步和做饭。'],
+    ['帮我想五个公众号标题，直接回复，不用文件', '一 二 三 四 五'],
+    ['帮我想五个公众号标题', '一 二 三 四 五'],
+    ['帮我起三个猫的名字，直接告诉我', '团子、年糕、豆包'],
+    ['Write a short birthday wish and reply here, no files', 'Happy birthday!'],
+    ['Write a haiku about autumn. Just reply with it, no files needed.', 'Leaves drift down'],
+    ['在对话里解释 git log 是做什么的', '查看提交历史。'],
+    ['告诉我怎么保存 Word 文档', '按保存快捷键。'],
   ])('reaches gate 2 on the first request whatever the contract language: %s', async (goal, reply) => {
     for (const language of [zh, en]) {
       const h = replyHarness(reply, goal, buildGoalContractReview({ goal }, language));
@@ -253,6 +262,18 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     expect(h.onEvent).toHaveBeenCalledWith({ type: 'message_delta', data: {
       role: 'assistant', path: 'content', op: 'replace', text: '', turnId: 'live-turn', messageId: 'live-turn', deltaSeq: 9,
     } });
+  });
+
+  it.each(['saved message', 'completion turn'])('keeps a correction that repeats an earlier reply, from the %s', async (source) => {
+    const h = replyHarness('是/否', '请只在当前对话回复「是/否」');
+    h.controller.recordVisibleReply('已完成');
+    h.controller.recordVisibleReply('已完成');
+    if (source === 'saved message') h.controller.recordVisibleReply('是/否');
+    executorState.execute.mockResolvedValue({ success: true, output: 'VERDICT: PASS' });
+    expect(await h.run(source === 'completion turn' ? '是/否' : '')).toBe('break');
+    expect(visibleSection(executorState.execute.mock.calls[0][0])).toEqual(['是/否', '已完成', '是/否']);
+    // The correction is the last thing the user should see, so it is published rather than withdrawn.
+    expect(h.addAndPersistMessage).toHaveBeenCalledTimes(source === 'completion turn' ? 1 : 0);
   });
 
   it('ignores goal narration that the chat suppresses', async () => {

@@ -315,7 +315,8 @@ export function runGoalEvidenceGate(
         verdict: 'pass',
         reason: GOAL_EVIDENCE_VISIBLE_REPLY_REASON,
         evidenceRefs,
-        visibleReply: [...new Set([...previousReplies, ...(visibleTurnText ? [visibleTurnText] : [])])],
+        visibleReply: visibleTurnText && previousReplies.at(-1) !== visibleTurnText
+          ? [...previousReplies, visibleTurnText] : [...previousReplies],
         quotedReplies: quotedRepliesRequested(goal.getGoal()),
       };
     }

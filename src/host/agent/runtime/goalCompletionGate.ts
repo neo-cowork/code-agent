@@ -600,7 +600,7 @@ export async function handleGoalCompletionGate(
   if (response && typeof contextAssembly.addAndPersistMessage === 'function') {
     const lastMessage = (ctx.messages || []).at(-1);
     const repeatsReply = Boolean(evidenceVerdict.visibleReply && visibleTurnText
-      && ctx.goalMode.getReplyEvidence()?.includes(visibleTurnText));
+      && ctx.goalMode.getReplyEvidence()?.at(-1) === visibleTurnText);
     const turnId = ctx.turn?.currentTurnId;
     // The repeat is never saved, but it has already streamed into the chat. Take it back.
     if (repeatsReply && turnId) ctx.onEvent({

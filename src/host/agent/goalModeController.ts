@@ -267,7 +267,8 @@ export class GoalModeController {
 
   recordVisibleReply(content: string): void {
     const text = content.trim();
-    if (this.isPending() && text && this.replyEvidence && !this.replyEvidence.includes(text)) {
+    // Keep the order: the same text after a wrong reply is a correction, not a repeat.
+    if (this.isPending() && text && this.replyEvidence && this.replyEvidence.at(-1) !== text) {
       this.replyEvidence.push(text);
     }
   }

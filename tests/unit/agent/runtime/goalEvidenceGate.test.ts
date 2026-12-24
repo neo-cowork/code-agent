@@ -115,6 +115,9 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     '不需要保存文件，跑一下测试告诉我结果', '不要只回复，把它保存成文档', "Don't forget to save the notes as a document",
     // Nothing says that a chat reply is the result.
     '优化首页加载速度，把结果告诉我', 'Give me a Word document with the notes',
+    // A file format, or what a command or an operation on files would show.
+    '给我一份 PDF 版的简历', '给我一份 Word 版的会议纪要', '告诉我 git log 最近三条提交', '在对话里告诉我 git log 最近三条提交',
+    '告诉我 npm test 有几个用例失败', '压缩这些图片，在当前对话里告诉我大小',
   ])('bounces without evidence when the goal asks for a saved result or a command: %s', (request) => {
     const ctx = makeCtx({ goalMode: softGoal(request) });
     expect(runGoalEvidenceGate(ctx, makeCall(), '已经完成。').verdict).toBe('bounce');
