@@ -27,7 +27,14 @@ import {
 import { stripSystemTitlePrefix } from '../../services/sessionAutomation/parkedCardDisplay';
 import { getTaskManager } from '../../task';
 import { getChannelManager } from '../channelManager';
-import type { FeishuCardCallbackResponse } from './feishuApprovalCallback';
+import {
+  decodeApprovalValue,
+  recordApprovalRejectedClick,
+  registerFeishuApprovalClickHandler,
+  type DecodedApprovalValue,
+  type FeishuCardCallbackResponse,
+  type LongConnectionApprovalClickInput,
+} from './feishuApprovalCallback';
 import {
   buildApprovalFinalCardText,
   buildApprovalParkedCardText,
@@ -53,14 +60,13 @@ import {
   isChannelOperatorAllowed,
   loadCronJobMeta,
   loadSessionForRelay,
-  recordApprovalRejectedClick,
   resolveChannelFeishuTarget,
   resolveExpertDisplayName,
   tryGetPendingApprovalRepo,
   tryGetRelayDb,
-  type DecodedApprovalValue,
 } from './feishuApprovalDecision';
-import type { FeishuChannel } from './feishuChannel';
+
+export { decodeApprovalValue };
 
 const logger = createLogger('ApprovalFeishuRelay');
 const APPROVAL_VALUE_TAG = 'apv';
@@ -96,15 +102,6 @@ interface CardActionPayload {
   verificationConfigured?: boolean;
 }
 
-interface LongConnectionClickInput {
-  channel: FeishuChannel;
-  rawAction: string;
-  decoded: DecodedApprovalValue;
-  chatId: string;
-  messageId: string;
-  operatorOpenId: string;
-}
-
 function hasFeishuCardApi(channel: unknown): channel is FeishuCardApi {
   return (
     !!channel
@@ -121,23 +118,6 @@ function encodeApprovalValue(
   return JSON.stringify({ t: APPROVAL_VALUE_TAG, r: resolution, a: approvalId, s: sessionId });
 }
 
-/** 解码飞书按钮回传的 value。非本 relay 的按钮 / 结构不符一律返回 null（忽略，不误裁决）。 */
-export function decodeApprovalValue(value: string | undefined | null): DecodedApprovalValue | null {
-  if (!value) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value);
-  } catch {
-    return null;
-  }
-  if (typeof parsed !== 'object' || parsed === null) return null;
-  const record = parsed as Record<string, unknown>;
-  if (record.t !== APPROVAL_VALUE_TAG) return null;
-  const { r, a, s } = record;
-  if ((r !== 'allow' && r !== 'deny') || typeof a !== 'string' || typeof s !== 'string') return null;
-  return { resolution: r, approvalId: a, sessionId: s };
-}
-
 function buildChannelParkedCardText(tool: string, riskClass: string | null | undefined): string {
   const locale = getHostUiLocale();
   const copy = FEISHU_APPROVAL_CARD_TEXT[locale];
@@ -147,16 +127,6 @@ function buildChannelParkedCardText(tool: string, riskClass: string | null | und
   }
   lines.push(copy.entry);
   return lines.join('\n');
-}
-
-let activeRelay: ApprovalFeishuRelay | null = null;
-
-function setActiveRelay(relay: ApprovalFeishuRelay | null): void {
-  activeRelay = relay;
-}
-
-export function getActiveApprovalFeishuRelay(): ApprovalFeishuRelay | null {
-  return activeRelay;
 }
 
 export class ApprovalFeishuRelay {
@@ -199,10 +169,14 @@ export class ApprovalFeishuRelay {
     }
   };
 
+  private readonly clickHandler = (input: LongConnectionApprovalClickInput) => (
+    this.handleLongConnectionApprovalClick(input)
+  );
+
   start(): void {
     if (this.started) return;
     this.started = true;
-    setActiveRelay(this);
+    registerFeishuApprovalClickHandler(this.clickHandler);
     approvalParkEvents.on('parked', this.parkedListener);
     approvalParkEvents.on('resolved', this.resolvedListener);
     const channels = getChannelManager();
@@ -220,7 +194,7 @@ export class ApprovalFeishuRelay {
   stop(): void {
     if (!this.started) return;
     this.started = false;
-    if (getActiveApprovalFeishuRelay() === this) setActiveRelay(null);
+    registerFeishuApprovalClickHandler(null);
     approvalParkEvents.off('parked', this.parkedListener);
     approvalParkEvents.off('resolved', this.resolvedListener);
     const channels = getChannelManager();
@@ -595,7 +569,7 @@ export class ApprovalFeishuRelay {
   }
 
   /** Handle validated long-connection `card.action.trigger` clicks for approval buttons. */
-  async handleLongConnectionApprovalClick(input: LongConnectionClickInput): Promise<FeishuCardCallbackResponse> {
+  private async handleLongConnectionApprovalClick(input: LongConnectionApprovalClickInput): Promise<FeishuCardCallbackResponse> {
     const { channel, rawAction, decoded, chatId, messageId, operatorOpenId } = input;
     const copy = FEISHU_APPROVAL_CARD_TEXT[getHostUiLocale()];
     const db = tryGetRelayDb();

@@ -1,30 +1,22 @@
 import type Database from 'better-sqlite3';
 import { INTERACTION_TIMEOUTS } from '../../../shared/constants';
 import type { PendingApprovalRecord } from '../../../shared/contract/pendingApproval';
-import type { PermissionResponse } from '../../../shared/contract/permission';
 import type { SessionOrigin } from '../../../shared/contract/session';
 import { FEISHU_APPROVAL_CARD_TEXT } from '../../../shared/i18n/feishuApprovalCard';
 import { resolveAgent } from '../../agent/agentRegistry';
 import { closeDeadParkedApproval } from '../../agent/parkedApprovalHydration';
 import { resumeSurvivingParkedApproval } from '../../agent/parkedApprovalResume';
 import { getHostUiLocale } from '../../config/hostUiLocale';
-import { getAuditLogger } from '../../security/auditLogger';
 import { getSessionManager } from '../../services';
 import { getDatabase } from '../../services/core/databaseService';
 import { PendingApprovalRepository } from '../../services/core/repositories/PendingApprovalRepository';
 import { createLogger } from '../../services/infra/logger';
 import { getTaskManager } from '../../task';
 import { getChannelManager } from '../channelManager';
-import type { FeishuCardCallbackResponse } from './feishuApprovalCallback';
+import type { DecodedApprovalValue, FeishuCardCallbackResponse } from './feishuApprovalCallback';
 
 const logger = createLogger('ApprovalFeishuRelay');
 const FEISHU_CHANNEL_TYPES = new Set(['feishu', 'lark']);
-
-export interface DecodedApprovalValue {
-  resolution: PermissionResponse;
-  approvalId: string;
-  sessionId: string;
-}
 
 export interface RelaySessionInfo {
   id: string;
@@ -217,33 +209,6 @@ export function isChannelOperatorAllowed(accountId: string, operatorOpenId: stri
     operatorOpenId
     && (allowlist.includes(operatorOpenId) || operatorOpenId === ownerOpenId),
   );
-}
-
-export function recordApprovalRejectedClick(
-  accountId: string,
-  decoded: DecodedApprovalValue,
-  operatorOpenId: string | undefined,
-  chatId: string | undefined,
-  reason: string,
-): void {
-  try {
-    getAuditLogger().logSecurityIncident({
-      sessionId: decoded.sessionId,
-      toolName: 'feishu_approval',
-      incident: 'Unauthorised Feishu approval attempt',
-      details: {
-        accountId,
-        approvalId: decoded.approvalId,
-        resolution: decoded.resolution,
-        operatorOpenId,
-        chatId,
-        reason,
-      },
-      riskLevel: 'high',
-    });
-  } catch (err) {
-    logger.warn('Failed to audit rejected Feishu approval click', err);
-  }
 }
 
 /**

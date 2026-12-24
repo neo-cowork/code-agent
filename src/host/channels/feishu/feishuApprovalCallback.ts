@@ -1,22 +1,92 @@
+import type { PermissionResponse } from '../../../shared/contract/permission';
 import { FEISHU_APPROVAL_CARD_TEXT } from '../../../shared/i18n/feishuApprovalCard';
 import { getHostUiLocale } from '../../config/hostUiLocale';
+import { getAuditLogger } from '../../security/auditLogger';
 import { createLogger } from '../../services/infra/logger';
-import {
-  decodeApprovalValue,
-  getActiveApprovalFeishuRelay,
-} from './approvalFeishuRelay';
-import { recordApprovalRejectedClick } from './feishuApprovalDecision';
 import type { FeishuChannel } from './feishuChannel';
 import { isRecord, readRecordField, readStringField } from './feishuMessageEvent';
 import { handleFeishuReportCallback } from './feishuReportCallback';
 
 const logger = createLogger('FeishuChannel');
+const APPROVAL_VALUE_TAG = 'apv';
+
+export interface DecodedApprovalValue {
+  resolution: PermissionResponse;
+  approvalId: string;
+  sessionId: string;
+}
 
 export interface FeishuCardCallbackResponse {
   toast?: {
     type: 'info' | 'success' | 'warning' | 'error';
     content: string;
   };
+}
+
+export interface LongConnectionApprovalClickInput {
+  channel: FeishuChannel;
+  rawAction: string;
+  decoded: DecodedApprovalValue;
+  chatId: string;
+  messageId: string;
+  operatorOpenId: string;
+}
+
+type LongConnectionApprovalClickHandler = (
+  input: LongConnectionApprovalClickInput,
+) => Promise<FeishuCardCallbackResponse>;
+
+let registeredClickHandler: LongConnectionApprovalClickHandler | null = null;
+
+/** Register or clear the active long-connection approval click handler (owned by ApprovalFeishuRelay). */
+export function registerFeishuApprovalClickHandler(
+  handler: LongConnectionApprovalClickHandler | null,
+): void {
+  registeredClickHandler = handler;
+}
+
+/** 解码飞书按钮回传的 value。非本 relay 的按钮 / 结构不符一律返回 null（忽略，不误裁决）。 */
+export function decodeApprovalValue(value: string | undefined | null): DecodedApprovalValue | null {
+  if (!value) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return null;
+  const record = parsed as Record<string, unknown>;
+  if (record.t !== APPROVAL_VALUE_TAG) return null;
+  const { r, a, s } = record;
+  if ((r !== 'allow' && r !== 'deny') || typeof a !== 'string' || typeof s !== 'string') return null;
+  return { resolution: r, approvalId: a, sessionId: s };
+}
+
+export function recordApprovalRejectedClick(
+  accountId: string,
+  decoded: DecodedApprovalValue,
+  operatorOpenId: string | undefined,
+  chatId: string | undefined,
+  reason: string,
+): void {
+  try {
+    getAuditLogger().logSecurityIncident({
+      sessionId: decoded.sessionId,
+      toolName: 'feishu_approval',
+      incident: 'Unauthorised Feishu approval attempt',
+      details: {
+        accountId,
+        approvalId: decoded.approvalId,
+        resolution: decoded.resolution,
+        operatorOpenId,
+        chatId,
+        reason,
+      },
+      riskLevel: 'high',
+    });
+  } catch (err) {
+    logger.warn('Failed to audit rejected Feishu approval click', err);
+  }
 }
 
 function hasForwardedMetadata(
@@ -38,7 +108,7 @@ function hasForwardedMetadata(
 /**
  * Unified long-connection `card.action.trigger` router:
  *   - report cards (`rr:*`) → existing `handleFeishuReportCallback`
- *   - approval cards (`apv` JSON) → strict validation + `ApprovalFeishuRelay`
+ *   - approval cards (`apv` JSON) → strict validation + registered relay handler
  */
 export async function handleFeishuCardActionCallback(
   channel: FeishuChannel,
@@ -103,12 +173,11 @@ export async function handleFeishuCardActionCallback(
     return deny('invalid_operator');
   }
 
-  const relay = getActiveApprovalFeishuRelay();
-  if (!relay) {
+  if (!registeredClickHandler) {
     return deny('relay_unavailable');
   }
 
-  return relay.handleLongConnectionApprovalClick({
+  return registeredClickHandler({
     channel,
     rawAction,
     decoded,
