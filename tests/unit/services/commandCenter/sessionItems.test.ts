@@ -225,6 +225,51 @@ it('keeps no card for a failed first run that wrote no file or only working file
   expect(list()).toHaveLength(0);
 });
 
+it('keeps the item waiting when a run declares a format and returns text alone', async () => {
+  const slot = { mode: 'normal' as const, requestedOutputs: bindRequestedOutputs({ outputs: [{ format: 'md' }] }) };
+  await settle(await spawn('format-only', 'brief', false, false, { options: slot }));
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing', missing: '*.md' });
+  expect(first().versions).toHaveLength(0);
+  // The same lane writes the document: the slot keeps that file.
+  mkdirSync(join(dir, 'docs'));
+  writeFileSync(join(dir, 'docs', 'guide.md'), 'guide');
+  const revision = await spawn('revision', 'brief', false, false, { options: slot });
+  const guide = ownWrite(revision, 'docs/guide.md');
+  await settle(revision);
+  expect(first()).toMatchObject({ status: 'delivered', expected: [guide] });
+  expect(first().versions.map(version => [version.source, readFileSync(version.files[0].copy ?? '', 'utf8')]))
+    .toEqual([['run', 'guide']]);
+});
+
+it('keeps the subdirectory path the earlier run resolved while a revision waits', async () => {
+  const running = await spawn('one');
+  mkdirSync(join(dir, 'out'));
+  writeFileSync(join(dir, 'out', 'brief.md'), 'one');
+  const nested = ownWrite(running, 'out/brief.md');
+  const queued = await spawn('later', 'brief', true, false, { title: 'Budget' });
+  expect(queued.status).toBe('queued');
+  await settle(running);
+  expect(first().versions.map(version => version.files[0].path)).toEqual([nested]);
+  expect(first().expected).toEqual([nested]);
+  // The revision touches working files only. The document stays where the earlier run put it.
+  ownWrite(queued, 'build.mjs');
+  await settle(queued);
+  expect(first()).toMatchObject({ status: 'delivered', expected: [nested] });
+  // One version per run, both holding the document from that folder.
+  expect(first().versions.map(version => version.files.map(file => file.path))).toEqual([[nested], [nested]]);
+});
+
+it('a revision that leaves the document as it was keeps the item delivered', async () => {
+  await deliver('first');
+  expect(first().status).toBe('delivered');
+  writeFileSync(file(), 'first');
+  await settle(await spawn('second', 'brief', true, false, { title: 'Budget' }));
+  expect(list()).toHaveLength(1);
+  expect(first()).toMatchObject({ status: 'delivered', reason: null });
+  // Each run keeps its own version, also when it left the document as it was.
+  expect(first().versions.map(version => readFileSync(version.files[0].copy ?? '', 'utf8'))).toEqual(['first', 'first']);
+});
+
 it('a queued revision adds its files when it starts, not while the earlier run is still working', async () => {
   const running = await spawn('one');
   const queued = await spawn('later', 'brief', true, true, { title: 'Budget' });

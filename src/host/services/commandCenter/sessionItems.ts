@@ -164,6 +164,8 @@ function deliver(s: Scope, row: Row, origin: string, startedAt: number, files: s
   return true;
 }
 
+const inFormat = (name: string, format: string) => path.extname(name).slice(1).toLowerCase() === format;
+
 function intake(s: Scope, task: Run, terminal: boolean) {
   const { db, sessionId, workspace, userId } = s;
   if (task.workspaceScope && path.resolve(task.workspaceScope.primaryRoot) !== workspace) return;
@@ -180,8 +182,9 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     return currentArtifact(workspace, a.path, task.workspaceScope) ?? [];
   }) ?? [] : [];
   // A first run that failed after writing a document still opens the item on that document. Nothing
-  // passed the final check, so the receipts arrive as plain writes and no version is kept.
-  const unsettled = !row && terminal && task.status === 'failed' && !outputs.length ? task.deliverableArtifacts?.flatMap(a => {
+  // passed the final check, so its receipts arrive as plain writes and no version is kept.
+  const opening = !row && terminal && task.status === 'failed';
+  const produced = opening ? task.deliverableArtifacts?.flatMap(a => {
     if (!a.path || (a.role !== 'deliverable' && resolveWrittenFileArtifactRole(a.path) !== 'deliverable')) return [];
     return currentArtifact(workspace, a.path, task.workspaceScope) ?? [];
   }) ?? [] : [];
@@ -189,7 +192,8 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   // outputs on the item even across partial results, retries and text turns.
   const existing = row ? JSON.parse(row.expected) as string[] : [];
   const declarations = new Set(existing);
-  for (const name of unsettled) declarations.add(name);
+  // With nothing declared, the documents the first run wrote are the job.
+  if (!outputs.length) for (const name of produced) declarations.add(name);
   // A queued revision has not touched the item yet. Its files join when it starts, so the run before
   // it settles on what that run alone declared.
   for (const slot of outputs) {
@@ -202,6 +206,12 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     const prior = existing.filter(file => path.isAbsolute(file) && matches(file));
     return prior.length === 1 ? prior[0] : actual.find(matches) ?? name;
   });
+  // An unnamed slot is filled by the first document written in that format, and keeps that file from then on.
+  for (const { file, format } of outputs) {
+    if (file || expected.some(name => inFormat(name, format))) continue;
+    const match = [...produced, ...actual].find(name => inFormat(name, format));
+    if (match) expected.push(match);
+  }
   const submission = task.submissionKey || task.id;
   if (!link) {
     const last = db.prepare(`SELECT r.* FROM item_runs r JOIN session_items i ON i.id=r.item_id
@@ -212,7 +222,7 @@ function intake(s: Scope, task: Run, terminal: boolean) {
       || (task.retryOf && task.retryOf.taskId !== last.run_id))) return;
   }
   if (!row) {
-    if (!outputs.length && !actual.length && !unsettled.length) return;
+    if (!outputs.length && !actual.length && !produced.length) return;
     const source = db.prepare(`SELECT id,content FROM messages WHERE session_id=? AND role='user' AND is_meta=0
       AND (id=? OR timestamp<=?) ORDER BY (id=?) DESC,timestamp DESC,rowid DESC LIMIT 1`)
       .get(sessionId, task.approvalQuoteMessageId ?? '', task.createdAt, task.approvalQuoteMessageId ?? '') as {id:string;content:string} | undefined;
@@ -256,16 +266,25 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     // Rewriting only what a delivered page loads still gives a new result. The run's own receipts
     // decide that, because another turn can write the same script while this run is open.
     const current = (name: string) => currentArtifact(workspace, name, task.workspaceScope);
-    const written = new Set(task.deliverableArtifacts?.flatMap(a => a.path ? current(a.path) ?? [] : []));
-    const pages = !written.size ? [] : prior?.files.map(file => file.path).filter(page =>
-      pageAssetPaths(workspace, [page], task.workspaceScope).some(name => written.has(current(name) ?? ''))) ?? [];
-    const textOnly = !outputs.length && !actual.length && !pages.length && required.every(name =>
-      prior?.files.some(file => file.path === name) && current(name));
-    const files = textOnly ? [] : [...new Set([...required, ...pages, ...actual])];
-    deliver(s, next, task.id, start, files, 'run', task.resultDisplayText ?? task.detail ?? task.summary ?? task.resultText,
-      undefined, task.workspaceScope);
+    // A run that answers in text alone has not delivered the document an unnamed slot asks for.
+    const unmet = outputs.find(slot => !slot.file && !required.filter(name => inFormat(name, slot.format)).some(current));
+    if (unmet) {
+      next.status = 'needsYou';
+      next.reason = 'missing';
+      next.missing = `*.${unmet.format}`;
+    } else {
+      const written = new Set(task.deliverableArtifacts?.flatMap(a => a.path ? current(a.path) ?? [] : []));
+      const pages = !written.size ? [] : prior?.files.map(file => file.path).filter(page =>
+        pageAssetPaths(workspace, [page], task.workspaceScope).some(name => written.has(current(name) ?? ''))) ?? [];
+      const textOnly = !outputs.length && !actual.length && !pages.length && required.every(name =>
+        prior?.files.some(file => file.path === name) && current(name));
+      const files = textOnly ? [] : [...new Set([...required, ...pages, ...actual])];
+      deliver(s, next, task.id, start, files, 'run', task.resultDisplayText ?? task.detail ?? task.summary ?? task.resultText,
+        undefined, task.workspaceScope);
+    }
   }
-  save(s, latest ? next : row, task.interrupted ? 'interrupted' : task.status, 'host', task.id, task.updatedAt);
+  // The newest run owns the status. Where an earlier run put the files still counts.
+  save(s, latest ? next : { ...row, expected: next.expected }, task.interrupted ? 'interrupted' : task.status, 'host', task.id, task.updatedAt);
 }
 
 export function projectItemRun(task: Run, terminal: boolean) {
