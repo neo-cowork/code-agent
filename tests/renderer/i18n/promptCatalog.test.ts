@@ -4,7 +4,7 @@ import '../../../src/host/prompts/communication';
 import { listPrompts } from '../../../src/host/prompts/registry';
 import { promptCatalogEn } from '../../../src/renderer/i18n/promptCatalog';
 
-const registered = listPrompts();
+const registered: ReadonlyArray<{ id: string }> = listPrompts();
 
 describe('prompt manager metadata', () => {
   it('covers the real host prompt registry', () => {
