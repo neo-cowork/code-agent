@@ -8,7 +8,7 @@ import { TOOL_SPECIFIER_PATTERN } from '@shared/permissionRuleSyntax';
 import { useI18n } from '../../../hooks/useI18n';
 import { cronClient } from '../../../services/cronClient';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
-import { humanizeInternalText } from '@shared/humanizeInternalText';
+import { detectInternalTextLeaks } from '@shared/internalTextLeakDetect';
 import { ApprovalTechnicalDetails } from '../../PermissionDialog/ApprovalTechnicalDetails';
 import { Button } from '../../primitives/Button';
 import { redactCronDisplayText } from './types';
@@ -91,6 +91,9 @@ export function CronPreapprovalReview({ review, disabled }: {
       <p className="text-zinc-200">{intro}</p>
       {rules.map(({ rule, roleId, phrases, toolName, pattern }, index) => {
         const toolLabel = toolUserLabel(toolName, language);
+        const technicalPhrases = new Set(phrases.filter(phrase =>
+          detectInternalTextLeaks(phrase).some(hit => hit.format === 'internal_tool_name')));
+        const technicalRule = [rule, ...technicalPhrases].map(redactCronDisplayText).join('\n');
         return (
           <div key={`${index}:${roleId ?? ''}:${rule}:${phrases.join('|')}`} className="space-y-1 rounded border border-amber-500/20 px-2 py-1.5">
             <label className="flex items-start gap-2">
@@ -100,12 +103,12 @@ export function CronPreapprovalReview({ review, disabled }: {
                   {roleId ? labels.preapprovalRole : labels.preapprovalGlobal} · {toolLabel}{pattern && ` (${redactCronDisplayText(pattern)})`}
                 </span>
                 <span className="block space-x-1">
-                  {phrases.map((phrase) => <mark className="whitespace-pre-wrap rounded bg-amber-200 px-1 text-amber-950" key={phrase}>{humanizeInternalText(phrase, language).text}</mark>)}
+                  {phrases.map((phrase) => <mark className="whitespace-pre-wrap rounded bg-amber-200 px-1 text-amber-950" key={phrase}>{technicalPhrases.has(phrase) ? labels.preapprovalExactPhraseDetails : redactCronDisplayText(phrase)}</mark>)}
                 </span>
                 <span className="block text-zinc-200">{toolName === 'Bash' ? labels.preapprovalBashHint : labels.preapprovalAccept}</span>
               </span>
             </label>
-            <ApprovalTechnicalDetails rule={rule} />
+            <ApprovalTechnicalDetails rule={technicalRule} />
           </div>
         );
       })}

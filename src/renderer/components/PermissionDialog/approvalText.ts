@@ -1,3 +1,4 @@
+import { isMcpToolName, MCP_META_TOOL_NAMES } from '@shared/contract/workbenchTools';
 import type { PermissionRequest } from './types';
 import type { ResolvedParkedApprovalReceipt } from '@shared/contract/sessionAutomation';
 import { resolveToolUserLabel, toolUserLabel } from '@shared/utils/toolUserLabel';
@@ -5,21 +6,22 @@ import { formatFilePath, type ApprovalPathContext } from './utils';
 
 /** The original MCP identifier can arrive in either field of a structured request. */
 export function approvalMcpTool({ tool, details }: PermissionRequest): string | undefined {
-  if (tool.startsWith('mcp_')) return tool;
-  if (details.toolName?.startsWith('mcp_')) return details.toolName;
+  if (isMcpToolName(tool) && !MCP_META_TOOL_NAMES.has(tool)) return tool;
+  if (details.toolName && isMcpToolName(details.toolName) && !MCP_META_TOOL_NAMES.has(details.toolName)) return details.toolName;
   return details.server && details.toolName ? `mcp__${details.server}__${details.toolName}` : undefined;
 }
 
 export function approvalMcpLabel(tool: string, language: 'zh' | 'en'): string | undefined {
-  return tool.trim().startsWith('mcp_') ? toolUserLabel(tool, language) : undefined;
+  const name = tool.trim();
+  return isMcpToolName(name) && !MCP_META_TOOL_NAMES.has(name) ? toolUserLabel(name, language) : undefined;
 }
 
 export function resolvedApprovalLabel({ toolName, summary }: ResolvedParkedApprovalReceipt, language: 'zh' | 'en'): string {
   const text = summary.trim();
   if (!text || text === toolName) return toolUserLabel(toolName, language);
-  // Some older ledger rows stored a bare tool ID instead of a target. Never
-  // rewrite a substring: commands, paths and user-written targets are literal.
-  if (/^[\w-]+$/.test(text) || text.startsWith('mcp_') && /^[\w.-]+$/.test(text)) {
+  // A legacy wrapper could store the fully-qualified function in its place.
+  // Other nonempty values belong to the target (even a file called mail_send).
+  if ((isMcpToolName(toolName) || toolName.toLowerCase() === 'mcpunified') && /^mcp__[\w.-]+$/.test(text)) {
     return resolveToolUserLabel(text, language) ?? text;
   }
   return text;

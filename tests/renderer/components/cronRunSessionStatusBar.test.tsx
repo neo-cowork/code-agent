@@ -104,8 +104,8 @@ const cronRunSession: Partial<SessionWithMeta> & { id: string } = {
 };
 
 it.each([
-  ['zh', ['已批准 · 保存到记忆', '已拒绝 · Acme Crm · 外部工具', '已批准 · 写入金山文档', '已批准 · npm run build', '已拒绝 · work/weekly-summary.md']],
-  ['en', ['Approved · Save to memory', 'Rejected · Acme Crm · External tool', 'Approved · Write to Kingsoft Docs', 'Approved · npm run build', 'Rejected · work/weekly-summary.md']],
+  ['zh', ['已批准 · 保存到记忆', '已拒绝 · Acme Crm · 外部工具', '已批准 · 写入金山文档', '已批准 · npm run build', '已拒绝 · work/weekly-summary.md', '已批准 · mail_send']],
+  ['en', ['Approved · Save to memory', 'Rejected · Acme Crm · External tool', 'Approved · Write to Kingsoft Docs', 'Approved · npm run build', 'Rejected · work/weekly-summary.md', 'Approved · mail_send']],
 ] as const)('renders ledger receipts from real SQLite in %s', async (language, expected) => {
   const db = new Database(':memory:');
   const previousLanguage = useAppStore.getState().language;
@@ -118,6 +118,7 @@ it.each([
       { toolName: 'McpUnified', summary: 'mcp__kdocs__sheet.update_range_data', allow: true },
       { toolName: 'Bash', summary: 'npm run build', allow: true },
       { toolName: 'Write', summary: 'work/weekly-summary.md', allow: false },
+      { toolName: 'Write', summary: 'mail_send', allow: true },
     ];
     inputs.forEach(({ toolName, summary, allow }, index) => repo.append({
       sessionId: cronRunSession.id, toolName, summary, reason: 'user', durationMs: 1, recordedAt: index + 1,

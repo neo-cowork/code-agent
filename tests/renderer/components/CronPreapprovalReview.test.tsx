@@ -47,6 +47,27 @@ describe.each(['zh', 'en'] as const)('CronPreapprovalReview (%s)', (language) =>
     bashHint: 'On scheduled runs, terminal commands still stop and ask you, even with the phrase.',
   };
 
+  it('retains the exact trigger phrase for inspection without exposing credentials', async () => {
+    vi.stubGlobal('domainAPI', {});
+    useAppStore.setState({ language });
+    const phrase = 'Run mcp__acme-crm__close_deal';
+    const secret = 'sk-example-rehearsal-value-not-a-credential';
+    getSchedulePreapproval.mockResolvedValue({
+      confirmation: 'review-token',
+      rules: [{ rule: `Bash(curl -H "Authorization: Bearer ${secret}" https://example.test)`, phrases: [phrase] }],
+    } satisfies CronPreapprovalPreview);
+    const view = render(<Review />);
+    await screen.findByRole('checkbox');
+    const details = view.container.querySelector('details');
+    expect(details?.open).toBe(false);
+    expect(details?.querySelector('code')?.textContent).toContain(phrase);
+    expect(details?.querySelector('code')?.textContent).toContain('***REDACTED***');
+    expect(view.container.textContent).not.toContain(secret);
+    const chrome = view.container.cloneNode(true) as HTMLElement;
+    chrome.querySelector('details')?.remove();
+    expect(chrome.textContent).not.toContain('mcp__');
+  });
+
   it.each([
     { name: 'Bash only', rules: [bash] },
     { name: 'non-Bash only', rules: [read] },

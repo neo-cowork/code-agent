@@ -1,3 +1,4 @@
+import { MCP_META_TOOL_NAMES } from '@shared/contract/workbenchTools';
 import { mcpServerDisplayName, parseMcpToolName } from '../../utils/mcpServerLabel';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 // ============================================================================
@@ -256,9 +257,8 @@ export function buildOverviewContextRows(args: {
     // 走与「已执行」「来源」两区同一个 helper 出人话名（邮件 / 日历 / 提醒事项）。
     // These rows group by service, not by tool action. Keep the MCP service
     // name separate from the shared tool label used in approval titles.
-    const server = kind === 'mcp'
-      ? parseMcpToolName(tool.id.startsWith('tool:') ? tool.id.slice('tool:'.length) : tool.label)?.server
-      : undefined;
+    const toolName = invoked ? tool.id.slice('tool:'.length) : tool.label;
+    const server = kind === 'mcp' && !MCP_META_TOOL_NAMES.has(toolName) ? parseMcpToolName(toolName)?.server : undefined;
     const labels = fallbacks.humanToolLabels;
     const rawLabel = server
       ? catalogConnectorDisplayName(server, labels.language, mcpServerDisplayName(server, labels.tools.computerUse))

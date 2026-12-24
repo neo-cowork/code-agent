@@ -9,7 +9,7 @@
 import { actionLabel, connectorLabel, externalToolLabel, TOOL_USER_LABELS, TOOL_USER_LABELS_EN } from '../i18n/toolLabels';
 import { APPROVAL_NOTIFICATION_TEXT, type ApprovalNotificationContext } from '../i18n/approvalNotification';
 import { WAITING_ON_USER_LABELS } from '../i18n/waitingOnUserLabels';
-import { findConnectorToolMetadata, isMcpToolName } from '../contract/workbenchTools';
+import { findConnectorToolMetadata, isMcpToolName, MCP_META_TOOL_NAMES } from '../contract/workbenchTools';
 import { RECOMMENDED_MCP_SERVERS } from '../constants/mcpCatalog';
 import { formatMcpServerName, isComputerUseMcpServer, knownMcpServerName, parseMcpToolName } from './mcpToolName';
 import { catalogConnectorToolPhrase } from './catalogConnectorToolLabel';
@@ -24,17 +24,21 @@ function validMcpTool(name: string) {
   return parsed;
 }
 
-/** For approval disclosure only. Catalog and built-in tools already have named actions. */
+/** Closed approval detail: a service name or generic action is not the function being authorized. */
 export function externalApprovalFunction(name: string): string | undefined {
-  const parsed = validMcpTool(name.trim());
-  if (!parsed || catalogServers.has(parsed.server) || knownMcpServerName(parsed.server)
-    || isComputerUseMcpServer(parsed.server) || findConnectorToolMetadata(name)) return undefined;
+  const trimmed = name.trim();
+  if (MCP_META_TOOL_NAMES.has(trimmed) || findConnectorToolMetadata(trimmed)?.action) return undefined;
+  const parsed = validMcpTool(trimmed);
+  if (!parsed || catalogConnectorToolPhrase(`mcp__${parsed.server}__${parsed.tool}`)) return undefined;
   return parsed.tool;
 }
 
 /** 用户看得懂的动作名；连接器工具返回连接器名（邮件/日历…），未知工具返回「操作」而不是原名。 */
 export function toolUserLabel(toolName?: string, language: 'zh' | 'en' = 'zh'): string {
-  return resolveToolUserLabel(toolName, language) ?? actionLabel[language];
+  const name = toolName?.trim();
+  // Some existing notice/grant callers supply an already presented Chinese label.
+  return resolveToolUserLabel(name, language)
+    ?? (name && /\p{Script=Han}/u.test(name) && !name.includes('mcp__') ? name : actionLabel[language]);
 }
 
 /** A label suitable for naming an action in approval copy, if one is known. */
@@ -42,7 +46,7 @@ export function resolveToolUserLabel(toolName: string | undefined, language: 'zh
   const en = language === 'en';
   const name = (toolName ?? '').trim();
   if (!name || name === actionLabel.zh) return undefined;
-  const mcp = isMcpToolName(name) || name.startsWith('mcp_');
+  const mcp = isMcpToolName(name) && !MCP_META_TOOL_NAMES.has(name);
   const parsed = mcp ? validMcpTool(name) : undefined;
   if (mcp && !parsed) return externalToolLabel[language];
   const connector = findConnectorToolMetadata(name);

@@ -114,10 +114,10 @@ describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language)
         details: { preview: { type: 'generic', summary: `执行工具 ${tool}` } }, timestamp: 1 };
       const view = render(<PermissionCard requestOverride={request} sessionIdOverride="approval-session" />);
       assertToolExit('live approval', visibleChrome(view.getByTestId('permission-card')));
-      if (tool.includes('acme-crm')) {
+      if (tool.includes('acme-crm') || tool.includes('github')) {
         const details = view.container.querySelector<HTMLDetailsElement>('details');
         expect(details?.open).toBe(false);
-        expect(details?.querySelector('code')?.textContent).toBe('close_deal');
+        expect(details?.querySelector('code')?.textContent).toBe(tool.split('__')[2]);
       }
       view.unmount();
     }
@@ -158,6 +158,42 @@ describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language)
       parked.mockResolvedValue([]);
       await act(async () => { await refreshParkedApprovals(); });
       parked.mockRestore();
+    }
+  });
+
+  it.each([
+    'Done: `mcp__acme-crm__close_deal {"deal":"Northwind"}`',
+    '`mcp__acme-crm__close_deal Northwind`',
+    'Waiting...mcp__acme-crm__close_deal',
+    String.raw`mcp__acme-crm__close_deal\n`,
+    'mcp__acme-crm__close_deal/mcp__github__search_code',
+  ])('converts embedded tool calls at the three prose exits: %s', (taskText) => {
+    useSessionStore.setState({ backgroundSessions: [{ sessionId: 'notes', title: 'Notes', status: 'completed',
+      startedAt: 1, backgroundedAt: 2, completionMessage: taskText }] });
+    const panel = render(<BackgroundSessionPanel />);
+    fireEvent.click(panel.getByTestId('background-session-panel-collapsed'));
+    const background = visibleChrome(panel.container);
+    panel.unmount();
+    useMemberViewStore.setState({ viewingMemberId: 'received-task' });
+    useBackgroundTaskStore.setState({ tasks: [{ id: 'received-task', sessionId: 'notes', source: 'test',
+      title: taskText, status: 'completed', createdAt: 1, updatedAt: 1, events: [], outputRefs: [] }] });
+    const view = render(<MemberConversationView sessionId="notes" />);
+    try {
+      const member = visibleChrome(view.getByTestId('member-dispatched-task'));
+      const banner = sanitizeNotificationText(taskText);
+      expect({ background, member, banner }).toEqual({
+        background: expect.stringContaining(language === 'zh' ? 'Acme Crm · 外部工具' : 'Acme Crm · External tool'),
+        member: expect.stringContaining(language === 'zh' ? 'Acme Crm · 外部工具' : 'Acme Crm · External tool'),
+        banner: expect.stringContaining(language === 'zh' ? 'Acme Crm · 外部工具' : 'Acme Crm · External tool'),
+      });
+      // The fixture quotes a literal 'Done:' prefix, separate from the tool leak.
+      assertToolExit('background row', background.replace('Done:', ''));
+      assertToolExit('received task', member.replace('Done:', ''));
+      assertToolExit('system banner', banner.replace('Done:', ''));
+    } finally {
+      view.unmount();
+      useMemberViewStore.setState({ viewingMemberId: null });
+      useBackgroundTaskStore.setState({ tasks: [] });
     }
   });
 

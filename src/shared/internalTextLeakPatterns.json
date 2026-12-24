@@ -4,7 +4,7 @@
   "sessionId": "\\b(?:session_[A-Za-z0-9_-]{3,}|session-work-[A-Za-z0-9_-]{3,})\\b",
   "callId": "\\b(?:call_[A-Za-z0-9_-]{3,}|toolu_[A-Za-z0-9_-]{3,})\\b",
   "ouId": "\\b(?:ou_[A-Za-z0-9_-]{3,}|oc_[A-Za-z0-9_-]{3,})\\b",
-  "internalToolPrefix": "(?<![A-Za-z0-9_./\\x5c-])mcp__[A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*(?![A-Za-z0-9_/\\x5c-]|\\.[A-Za-z0-9_])",
+  "internalToolPrefix": "(?:(?<![A-Za-z0-9_./\\x5c-])|(?<=\\.\\.\\.))mcp__[A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*(?:/mcp__[A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)*(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_]|\\x5c(?![nrt](?:\\W|$)))",
   "internalToolNames": [
     "ReadDocument",
     "read_pdf",

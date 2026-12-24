@@ -241,7 +241,11 @@ function replaceToolNamesInProse(text: string, lang: InternalTextLanguage): stri
     if (token.includes('://') || token.startsWith('```') || token.trimStart().startsWith('$')) return token;
     if (token.startsWith('`')) {
       const inner = token.slice(1, -1);
-      return /\s/.test(inner) ? token : `\`${inner.replace(INTERNAL_TOOL_GLOBAL_RE, name => humanizeToolToken(name, lang))}\``;
+      const first = inner.match(INTERNAL_TOOL_GLOBAL_RE)?.[0];
+      // A quoted tool call starts with its identifier. Keep the arguments,
+      // while a quoted shell command (command first, IDs as args) stays literal.
+      if (!first || !inner.startsWith(first) || !first.split('/').every(name => resolveToolUserLabel(name, lang))) return token;
+      return `\`${humanizeToolToken(first, lang)}${inner.slice(first.length)}\``;
     }
     return humanizeToolToken(token, lang);
   });
