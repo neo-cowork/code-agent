@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HostReasonCode, type Message } from '../../../src/shared/contract';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
+import { useAppStore, type DisclosureLevel } from '../../../src/renderer/stores/appStore';
+import { getLastConversationTurnIndex } from '../../../src/renderer/utils/conversationTurns';
 
 const messageActions = vi.hoisted(() => ({
   createForkFromReply: vi.fn(),
@@ -22,7 +24,8 @@ vi.mock('../../../src/renderer/stores/messageActionStore', () => ({
 /**
  * N-FIX-GOAL-RECEIPT-NOT-PERSISTED：目标开始卡画在开启话上方（独立一条），回执画在那一轮
  * 结论的上方。落库的行里开始卡紧跟着开启话（同一时间戳、后写入），直播时渲染端乐观插入的
- * 卡片排在开启话前面——画出来相同；目标那一轮折叠或展开，回执与结论的先后也不变。
+ * 卡片排在开启话前面——画出来相同；目标那一轮折叠或展开，回执与结论的先后也不变，折叠时
+ * 仅收起思考与工具步骤，回执始终留在结论正上方。
  */
 
 const GOAL = '把项目周报.md整理成三条要点，写进 weekly-summary.md';
@@ -37,11 +40,33 @@ const steps: Message[] = ['读取', '整理', '写入'].map((label, index) => ({
   toolCalls: [{ id: `tc-${index}`, name: index === 2 ? 'Write' : 'Read', arguments: { file_path: 'weekly-summary.md' } }],
   toolResults: [{ toolCallId: `tc-${index}`, success: true, output: `${label}完成` }],
 }));
+const completedSteps: Message[] = ['读取', '整理', '写入'].map((label, index) => ({
+  id: `a-done-step-${index}`, role: 'assistant', content: '', timestamp: 2_100 + index * 100,
+  toolCalls: [{
+    id: `tc-done-${index}`,
+    name: index === 2 ? 'Write' : 'Read',
+    arguments: { file_path: 'weekly-summary.md' },
+    result: { toolCallId: `tc-done-${index}`, success: true, output: `${label}完成` },
+  }],
+  toolResults: [{ toolCallId: `tc-done-${index}`, success: true, output: `${label}完成` }],
+}));
 const finalText: Message = { id: 'a-final', role: 'assistant', content: '三条要点已写进 weekly-summary.md。', timestamp: 2_600 };
+const finalTextWithThinking: Message = {
+  ...finalText,
+  reasoning: '先读项目周报，再归纳三条要点写进目标文件。',
+};
 const receipt: Message = {
   id: 'goal-end:u-goal', role: 'system', content: '', timestamp: 2_601,
   metadata: { goalNotice: { kind: 'met', goal: GOAL, turns: 2, tokensUsed: 1_234, durationMs: 600 } },
 };
+const abortedReceipt: Message = {
+  id: 'goal-end:u-goal', role: 'system', content: '', timestamp: 2_601,
+  metadata: { goalNotice: { kind: 'aborted', goal: '', reasonCode: HostReasonCode.GoalAbortTurnLimit } },
+};
+const followUpTurn: Message[] = [
+  { id: 'u-follow', role: 'user', content: '第二条再短一点，其他不变', timestamp: 3_000 },
+  { id: 'a-follow', role: 'assistant', content: '已精简第二条要点。', timestamp: 3_200 },
+];
 
 /** 落库的行：冷库按「时间戳、行号」读、会话缓存按写入先后给，两种读法同一个顺序。 */
 const storedOrder = [request, startCard, ...steps, finalText, receipt];
@@ -55,6 +80,8 @@ function goalCards(messages: Message[]) {
     .map((node) => [node.id, node.metadata?.goalNotice?.kind] as const);
 }
 
+const FOLD_TOGGLE_SELECTOR = 'button[title="展开本轮"], button[title="折叠本轮"], button[title="Expand this turn"], button[title="Collapse this turn"]';
+
 function draw(messages: Message[], isLastTurn: boolean) {
   const { turns } = projectTurns(messages, 'session-goal', false);
   const view = render(
@@ -66,14 +93,47 @@ function draw(messages: Message[], isLastTurn: boolean) {
   );
   const position = (id: string) => [...view.baseElement.querySelectorAll('[data-trace-node-id]')]
     .findIndex((element) => element.getAttribute('data-trace-node-id') === id);
-  const foldToggle = view.baseElement.querySelector(
-    'button[title="展开本轮"], button[title="折叠本轮"], button[title="Expand this turn"], button[title="Collapse this turn"]',
+  const count = (id: string) => [...view.baseElement.querySelectorAll('[data-trace-node-id]')]
+    .filter((element) => element.getAttribute('data-trace-node-id') === id).length;
+  const foldToggle = view.baseElement.querySelector(FOLD_TOGGLE_SELECTOR);
+  return { view, position, count, foldToggle, turns };
+}
+
+/** 按 TurnBasedTraceView 真实传参画整段会话（按末轮与详略档决定 defaultExpanded）。 */
+function drawConversation(messages: readonly Message[], disclosureLevel: DisclosureLevel = 'standard') {
+  useAppStore.setState({ disclosureLevel, language: 'zh' });
+  const keepLastTurnOpen = disclosureLevel !== 'simple';
+  const { turns } = projectTurns([...messages], 'session-goal', false);
+  const lastConversationIndex = getLastConversationTurnIndex(turns);
+  const view = render(
+    <>
+      {turns.map((turn, index) => {
+        const isLast = index === lastConversationIndex;
+        return (
+          <TurnCard
+            key={turn.turnId}
+            turn={turn}
+            sessionId="session-goal"
+            defaultExpanded={isLast && keepLastTurnOpen}
+            isLastTurn={isLast}
+          />
+        );
+      })}
+    </>,
   );
-  return { view, position, foldToggle, turns };
+  const position = (id: string) => [...view.baseElement.querySelectorAll('[data-trace-node-id]')]
+    .findIndex((element) => element.getAttribute('data-trace-node-id') === id);
+  const count = (id: string) => [...view.baseElement.querySelectorAll('[data-trace-node-id]')]
+    .filter((element) => element.getAttribute('data-trace-node-id') === id).length;
+  const foldToggle = view.baseElement.querySelector(FOLD_TOGGLE_SELECTOR);
+  return { view, position, count, foldToggle, turns };
 }
 
 describe('TurnCard 目标卡片的落位', () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    useAppStore.setState({ disclosureLevel: 'standard', language: 'zh' });
+  });
 
   it.each([
     ['落库的行', storedOrder],
@@ -88,19 +148,76 @@ describe('TurnCard 目标卡片的落位', () => {
     expect(foldToggle).toBeNull();
   });
 
-  it('目标那一轮折起来时回执随步骤一起收在「用时」里（与直播时一致），展开后回执在结论上方', () => {
-    const folded = draw(storedOrder, false);
+  it.each([
+    ['完成回执', receipt],
+    ['中止回执', abortedReceipt],
+  ] as const)('目标那一轮不再是末轮而默认折叠时，%s仍留在结论正上方，工具步骤与思考保持收起', (_label, card) => {
+    const messages = [request, startCard, ...completedSteps, finalTextWithThinking, card, ...followUpTurn];
+    const folded = drawConversation(messages, 'standard');
+
     expect(folded.foldToggle?.getAttribute('aria-expanded')).toBe('false');
-    expect(folded.position('goal-end:u-goal')).toBe(-1);
-    expect(folded.position('a-final-text')).toBeGreaterThan(folded.position('u-goal'));
-    // 开始卡是独立一条，不随目标那一轮折叠。
+    // 工具步骤与思考在折叠态藏在「用时」里。
+    expect(folded.view.queryByTestId('tool-group-head-label')).toBeNull();
+    expect(folded.view.queryByTestId('thinking-digest')).toBeNull();
+    expect(folded.view.baseElement.querySelectorAll('[data-trace-node-type="tool_call"]')).toHaveLength(0);
+    // 开始卡独立在开启话上方；回执各只有一张，且紧贴在目标轮结论正上方。
+    expect(folded.count('goal-start:u-goal')).toBe(1);
+    expect(folded.count('goal-end:u-goal')).toBe(1);
     expect(folded.position('goal-start:u-goal')).toBe(0);
+    expect(folded.position('u-goal')).toBeGreaterThan(folded.position('goal-start:u-goal'));
+    expect(folded.position('goal-end:u-goal')).toBeGreaterThan(folded.position('u-goal'));
+    expect(folded.position('goal-end:u-goal')).toBe(folded.position('a-final-text') - 1);
+    expect(folded.position('u-follow')).toBeGreaterThan(folded.position('a-final-text'));
 
     fireEvent.click(folded.foldToggle!);
 
     expect(folded.foldToggle?.getAttribute('aria-expanded')).toBe('true');
+    expect(folded.view.queryByTestId('tool-group-head-label')).toBeTruthy();
+    expect(folded.view.queryByTestId('thinking-digest')).toBeTruthy();
+    expect(folded.count('goal-end:u-goal')).toBe(1);
     expect(folded.position('goal-end:u-goal')).toBeGreaterThan(folded.position('u-goal'));
-    expect(folded.position('goal-end:u-goal')).toBeLessThan(folded.position('a-final-text'));
+    expect(folded.position('goal-end:u-goal')).toBe(folded.position('a-final-text') - 1);
+  });
+
+  it.each([
+    ['完成回执', receipt],
+    ['中止回执', abortedReceipt],
+  ] as const)('简洁档（simple）下末轮自动折叠时，%s仍留在结论正上方，工具步骤保持收起', (_label, card) => {
+    const messages = [request, startCard, ...completedSteps, finalTextWithThinking, card];
+    const folded = drawConversation(messages, 'simple');
+
+    expect(folded.foldToggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(folded.view.queryByTestId('tool-group-head-label')).toBeNull();
+    expect(folded.view.queryByTestId('thinking-digest')).toBeNull();
+    expect(folded.view.baseElement.querySelectorAll('[data-trace-node-type="tool_call"]')).toHaveLength(0);
+    expect(folded.count('goal-start:u-goal')).toBe(1);
+    expect(folded.count('goal-end:u-goal')).toBe(1);
+    expect(folded.position('goal-start:u-goal')).toBe(0);
+    expect(folded.position('goal-end:u-goal')).toBeGreaterThan(folded.position('u-goal'));
+    expect(folded.position('goal-end:u-goal')).toBe(folded.position('a-final-text') - 1);
+
+    fireEvent.click(folded.foldToggle!);
+
+    expect(folded.foldToggle?.getAttribute('aria-expanded')).toBe('true');
+    expect(folded.view.queryByTestId('tool-group-head-label')).toBeTruthy();
+    expect(folded.count('goal-end:u-goal')).toBe(1);
+    expect(folded.position('goal-end:u-goal')).toBe(folded.position('a-final-text') - 1);
+  });
+
+  it.each([
+    ['完成回执·末轮', [request, startCard, finalText, receipt]],
+    ['完成回执·非末轮', [request, startCard, finalText, receipt, ...followUpTurn]],
+    ['中止回执·末轮', [request, startCard, finalText, abortedReceipt]],
+    ['中止回执·非末轮', [request, startCard, finalText, abortedReceipt, ...followUpTurn]],
+  ] as const)('轮内中间节点只有%s时，简洁档不出空的「用时」折叠开关', (_label, onlyReceiptMessages) => {
+    const view = drawConversation(onlyReceiptMessages, 'simple');
+
+    expect(view.foldToggle).toBeNull();
+    expect(view.count('goal-start:u-goal')).toBe(1);
+    expect(view.count('goal-end:u-goal')).toBe(1);
+    expect(view.position('goal-start:u-goal')).toBe(0);
+    expect(view.position('goal-end:u-goal')).toBeGreaterThan(view.position('u-goal'));
+    expect(view.position('goal-end:u-goal')).toBe(view.position('a-final-text') - 1);
   });
 
   it('两张卡画的是落库卡片里的内容，不是空的 System 段', () => {
