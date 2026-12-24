@@ -142,7 +142,7 @@ describe('terminal projection fixtures',() => {
       console.log('REAL_STOP_RAW',JSON.stringify(nodes));
       expect(nodes.some(n => n.metadata?.streamInterruptionReason==='user')).toBe(true);
       render(<>{nodes.map(n => <TraceNodeRenderer key={n.id} node={n} sessionId={SESSION} />)}</>);
-      expect(document.body.textContent).toContain('你停止了这次执行');
+      expect(document.body.textContent).toContain('任务已停止');
     });
     it('consumers delegate terminal decisions and contain no local stale derivation',() => {
       const root='src/renderer/';

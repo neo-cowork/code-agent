@@ -1,4 +1,5 @@
 import { BACKGROUND_TASK_PREANNOUNCE } from '@shared/constants/backgroundTaskPreannounce';
+import { SESSION_TASK_CANCELLED_CLOSING_MESSAGES } from '@shared/i18n/sessionTaskClosingCopy';
 import type { AgentTreeNode } from '@shared/contract/agentTree';
 import type { Task } from '@shared/contract/backgroundTask';
 import type { MessageMetadata } from '@shared/contract/message';
@@ -15,6 +16,18 @@ import { traceTerminalToolCall } from './toolCallTerminalState';
 type HandoffEnd = NonNullable<MessageMetadata['backgroundHandoffEnded']>;
 
 const STALE_HANDOFF_PROMISE_RE = /^(?:(?:后台.{0,24}(?:任务|替换|处理|制作|生成|执行)?(?:已开始|已启动|正在执行|处理中)|我先把.{0,20}交给后台(?:执行|处理)|已转后台(?:执行|处理)?).{0,48}(?:完成后会(?:汇报|通知|回到这里|交付|告诉).{0,32}|稍后会(?:汇报|通知).{0,32}|等待通知.{0,16})[。！!. ]*|Started in the background[^.\n]{0,80}(?:will report|notify you|when done)[^.\n]{0,40}[.!]?)$/iu;
+
+const CANCELLED_CLOSING_VALUES = Object.values(SESSION_TASK_CANCELLED_CLOSING_MESSAGES);
+
+function isGenericCancelledStopNote(content: string): boolean {
+  const trimmed = content.trim();
+  return CANCELLED_CLOSING_VALUES.some((closing) => {
+    if (trimmed === closing) return true;
+    if (!trimmed.endsWith(closing)) return false;
+    const prefix = trimmed.slice(0, trimmed.length - closing.length).trimEnd();
+    return prefix.endsWith(':') || prefix.charCodeAt(prefix.length - 1) === 0xff1a;
+  });
+}
 
 function normalizeForDedup(value: string): string {
   return value.replace(/[\s`*_「」『』“”‘’。，、：；,.:;!?！？()（）[\]【】]+/gu, '').toLocaleLowerCase();
@@ -102,7 +115,8 @@ export function projectBackgroundReceipts(
   function presentNode(node: TraceNode, turnId: string, assistantTextCountInTurn: number): TraceNode[] {
     const stopNote = node.metadata?.backgroundTaskStopped;
     const interrupted = node.metadata?.backgroundTaskInterrupted;
-    if ((stopNote && !stopNote.keepInTranscript && stopNote.kind !== 'cancelled' && terminalReceiptIds.has(stopNote.taskId))
+    if ((stopNote && !stopNote.keepInTranscript && terminalReceiptIds.has(stopNote.taskId)
+      && (stopNote.kind !== 'cancelled' || isGenericCancelledStopNote(node.content)))
       || (interrupted && interruptionReceiptIds.has(interrupted.taskId))) return [];
     if (node.type !== 'assistant_text') return [node];
 

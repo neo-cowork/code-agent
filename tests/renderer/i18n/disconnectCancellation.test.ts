@@ -34,7 +34,7 @@ describe('disconnect and explicit Stop have distinct outcomes in both languages'
     expect(resolveRunCancellationOutcomeKey('client_disconnect')).toBe(disconnected);
     expect(resolveRunCancellationOutcomeKey('user_cancelled')).toBe(stopped);
     expect(t.outcomeWords[disconnected].timeline.reason).toBe(t === zh ? '网络断连时中断' : 'Interrupted when the connection dropped');
-    expect(t.outcomeWords[stopped].timeline.reason).toBe(t === zh ? '你停止了这次执行' : 'You stopped this run');
+    expect(t.outcomeWords[stopped].timeline.reason).toBe(t === zh ? '任务已停止' : 'Task stopped');
     expect(t.outcomeWords[disconnected].timeline.reason).not.toBe(t.outcomeWords[stopped].timeline.reason);
   });
 

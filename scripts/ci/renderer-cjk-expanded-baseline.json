@@ -2334,19 +2334,7 @@
     {
       "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
       "symbol": "MediaAssetLightbox",
-      "literal": "\"关闭\"",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "MediaAssetLightbox",
       "literal": "内联媒体过大，已跳过预览\n            ",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "MediaAssetLightbox",
-      "literal": "来源",
       "status": "todo"
     },
     {
@@ -2382,12 +2370,6 @@
     {
       "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
       "symbol": "getMediaAssetSourceLabels",
-      "literal": "'附件'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "getMediaAssetSourceLabels",
       "literal": "`工具 ${label}`",
       "status": "todo"
     },
@@ -2405,50 +2387,8 @@
     },
     {
       "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "getMediaAssetSourceLabels",
-      "literal": "`附件 ${label}`",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "label",
-      "literal": "'保存'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "label",
-      "literal": "'打开'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "label",
-      "literal": "'查看'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "title",
-      "literal": "'保存'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
       "symbol": "title",
       "literal": "'在访达中显示'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "title",
-      "literal": "'打开'",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx",
-      "symbol": "title",
-      "literal": "'放大查看'",
       "status": "todo"
     },
     {
@@ -3932,12 +3872,6 @@
       "literal": "'邮件或日历未连接时提示去「连接器」连接。个人聊天如有指定说明，原样用作微信/IM 那一行，每处只写一次。读取失败绝不能被当成「今早没有需要处理的」上报。'",
       "status": "exempt",
       "reason": "主线改写了同一段晨间分诊提示词，取代原有的一条，不是新增中文"
-    },
-    {
-      "file": "src/renderer/components/features/cron/cronTemplates.ts",
-      "symbol": "MORNING_TRIAGE_DRAFTING_BLOCK",
-      "literal": "'不要调用 mail_send 或 mail_draft，也不要调用 calendar_create_event、calendar_update_event、calendar_delete_event，以及任何会新建、修改或删除日程的工具；草稿只写在这份晨报里，不要发出去。'",
-      "status": "todo"
     },
     {
       "file": "src/renderer/components/features/cron/cronTemplates.ts",
@@ -6009,12 +5943,6 @@
     },
     {
       "file": "src/renderer/components/features/swarm/DiscussionStream.tsx",
-      "symbol": "DiscussionEntry",
-      "literal": "决策点\n        ",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/swarm/DiscussionStream.tsx",
       "symbol": "DiscussionStream",
       "literal": "'展开完整讨论流'",
       "status": "todo"
@@ -6059,18 +5987,6 @@
       "file": "src/renderer/components/features/swarm/DiscussionStream.tsx",
       "symbol": "formatRelativeTime",
       "literal": "`${sec} 秒前`",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/swarm/LaunchRequestCard.tsx",
-      "symbol": "LaunchRequestCard",
-      "literal": "（",
-      "status": "todo"
-    },
-    {
-      "file": "src/renderer/components/features/swarm/LaunchRequestCard.tsx",
-      "symbol": "LaunchRequestCard",
-      "literal": "）\n            ",
       "status": "todo"
     },
     {

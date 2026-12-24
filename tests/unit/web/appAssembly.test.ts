@@ -111,6 +111,8 @@ const EXPECTED_ROUTES: Array<[string, string]> = [
   ['get', '/health/detail'],
   // 窗口重新可见/获得焦点时补拉挂起审批：与 /events 首帧快照读同一份宿主 resolver 列表
   ['get', '/agent/list-pending-permissions'],
+  // 事件流断线重连或页面重载后，向宿主核对哪些会话仍在操作电脑
+  ['get', '/agent/list-cua-takeovers'],
   ['get', '/events'],
   ['get', '/quit-guard'],
   ['post', '/quit-intent'],

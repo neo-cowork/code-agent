@@ -32,6 +32,10 @@ impl EscapeLease {
         }
     }
 
+    pub(crate) fn registered(&self) -> bool {
+        self.registered
+    }
+
     pub(crate) fn countdown_owns(&self) -> bool {
         self.role == EscapeRole::Countdown
     }

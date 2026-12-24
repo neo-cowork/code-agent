@@ -32,7 +32,7 @@ export interface MemberInputDeps {
     messageId?: string;
     timestamp?: number;
     metadata?: Message['metadata'];
-  }): Promise<{ delivered: boolean; persisted: boolean; failure?: MemberFollowUpFailure }>;
+  }): Promise<{ delivered: boolean; persisted: boolean; resumed?: boolean; failure?: MemberFollowUpFailure }>;
   spawnGuard: {
     get(id: string, scope?: { sessionId: string }): { status?: string } | undefined;
     sendMessage(id: string, message: AgentMessage, scope?: { sessionId: string }, origin?: AgentMessageOrigin): boolean;
@@ -113,10 +113,16 @@ export async function sendMemberInput(
     });
     if (result.delivered) {
       clearSteerSupersede(request.sessionId, request.messageId);
-      return { outcome: 'delivered', effect: 'next_step', persisted: result.persisted };
+      return { outcome: 'delivered', effect: result.resumed ? 'resumed' : 'next_step', persisted: result.persisted };
     }
     if (result.failure?.code === 'external_engine') {
       return { outcome: 'rejected', reason: 'external_engine', engineLabel: result.failure.engineLabel };
+    }
+    if (result.failure?.code === 'cancelled') {
+      return { outcome: 'rejected', reason: 'cancelled' };
+    }
+    if (result.failure?.code === 'not_resumable') {
+      return { outcome: 'rejected', reason: 'not_resumable' };
     }
     // undelivered_pending 只是「按 run 作用域投不到、队列里还压着 N 条」的旁证，不等于成员已收工：
     // spawn 成员仍要走下面的会话级 SpawnGuard 回退，回退也投不到才连同条数一起拒收（PR#2153 复审）。

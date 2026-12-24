@@ -1,14 +1,24 @@
+import { isAbsolute, relative, sep } from 'node:path';
+import { getArtifactRefreshMetadata, GROUPING_SOURCE_SESSION_ID } from '../../shared/artifactStandingRefresh';
 import type { CronJobAction, CronJobDefinition, CronMailForwardRoute } from '../../shared/contract/cron';
+import { CRON_SIDEBAR_PROJECT_METADATA_KEY } from '../../shared/contract/project';
 import { MAILBOX_FORWARD } from '../../shared/constants';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
 import { readCronSourceSessionId } from './cronAutomationBridge';
 import { formatCronAgentSessionTitle, getCronAgentSessionType } from './cronNormalizers';
+import { artifactGroupingSourceId } from './cronGroupingSource';
 import { cronAgentWorkingDirectory } from './artifactStandingRefresh';
 import { siteOriginFromUrl } from '../../shared/utils/browserLoginWall';
 import { writeGrantRootFromMetadata } from '../../shared/cronWriteScope';
 import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('CronAgentSession');
+
+function isSameFolderOrDescendant(folder?: string, root?: string): boolean {
+  if (!folder || !root || !isAbsolute(folder) || !isAbsolute(root)) return false;
+  const fromRoot = relative(root, folder);
+  return !isAbsolute(fromRoot) && fromRoot !== '..' && !fromRoot.startsWith(`..${sep}`);
+}
 
 function cronLoginGatedSiteOrigin(definition: CronJobDefinition): string | undefined {
   // Only the explicit renderer consent action writes this field. The
@@ -77,9 +87,29 @@ export async function createCronAgentSession(
   const loginGatedSiteOrigin = cronLoginGatedSiteOrigin(definition);
   // 写授权（N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1）：任务详情面板一键授权的文件夹
   // 随 run 带进会话来源，requestPermission 的放行判定只认这个 host 侧透传值。
+  const roleId = mailForward?.roleId ?? ('roleId' in action ? action.roleId : undefined);
   const writeGrantRoot = writeGrantRootFromMetadata(definition.metadata);
 
+  const taskFolder = cronAgentWorkingDirectory(definition, undefined);
+  const workingDirectory = action.type === 'demonstration' ? action.folder : mailForward
+    ? mailForward.workingDirectory
+    : taskFolder ?? sourceSession?.workingDirectory;
+  const ordinaryAgent = action.type === 'agent' && !mailForward;
+  const canGroupWithSource = ordinaryAgent && definition.runsOn === 'local' && !action.mailboxDigest?.enabled
+    && !(definition.schedule.type === 'event' && definition.schedule.source === 'connector');
+  const groupingSourceId = canGroupWithSource ? artifactGroupingSourceId(definition.metadata) : undefined;
+  const refreshSource = groupingSourceId
+    ? (groupingSourceId === sourceSessionId ? rawSourceSession : await readSessionRow(groupingSourceId))
+    : null;
+  const activeRefreshSource = refreshSource && !refreshSource.isArchived && !refreshSource.isDeleted ? refreshSource : null;
+  const groupingSource = getArtifactRefreshMetadata(definition.metadata) ? activeRefreshSource : sourceSession;
+  // Keep the legacy runtime project (Project sources also define workspace authority).
+  // Snapshot the display group independently, so it never depends on the source being loaded.
+  const projectId = ordinaryAgent && !taskFolder ? sourceSession?.pinnedProjectId : undefined;
+  const sidebarProjectId = canGroupWithSource && isSameFolderOrDescendant(workingDirectory, groupingSource?.workingDirectory)
+    ? groupingSource?.sidebarProjectId ?? groupingSource?.pinnedProjectId : undefined;
   return sessionManager.createSession({
+    ...(projectId ? { projectId } : {}),
     title: mailForward?.title || formatCronAgentSessionTitle(definition, sessionType),
     modelConfig: resolveSessionDefaultModelConfig({
       provider: baseSession?.modelConfig.provider,
@@ -87,9 +117,7 @@ export async function createCronAgentSession(
       temperature: baseSession?.modelConfig.temperature,
       maxTokens: baseSession?.modelConfig.maxTokens,
     }),
-    workingDirectory: action.type === 'demonstration' ? action.folder : mailForward
-      ? mailForward.workingDirectory
-      : cronAgentWorkingDirectory(definition, sourceSession?.workingDirectory),
+    workingDirectory,
     type: sessionType,
     origin: {
       kind: originKind,
@@ -99,11 +127,13 @@ export async function createCronAgentSession(
         scheduleType: definition.scheduleType,
         actionType: action.type,
         sourceSessionId,
+        ...(sidebarProjectId && sidebarProjectId !== projectId ? { [CRON_SIDEBAR_PROJECT_METADATA_KEY]: sidebarProjectId } : {}),
+        ...(refreshSource && !refreshSource.isDeleted ? { [GROUPING_SOURCE_SESSION_ID]: groupingSourceId } : {}),
         ...(loginGatedSiteOrigin ? { loginPassThroughOrigin: loginGatedSiteOrigin } : {}),
         ...(writeGrantRoot ? { writeGrantRoot } : {}),
         // 每封转交邮件是一项独立任务：侧栏据此不把它折进同一自动化的「xN 次运行」。
         ...(mailForward ? { [MAILBOX_FORWARD.JOB_METADATA_KEY]: true } : {}),
-        ...(mailForward?.roleId ? { roleId: mailForward.roleId } : {}),
+        ...(roleId ? { roleId } : {}),
       },
     },
     parentSessionId: sourceSessionId,

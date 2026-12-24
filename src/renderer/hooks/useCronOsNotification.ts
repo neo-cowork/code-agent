@@ -9,6 +9,8 @@ import { isSecondaryPageActive } from '../utils/secondaryPageActive';
 import { useWorkbenchFocusStore } from '../stores/workbenchFocusStore';
 import { useCronStore } from '../stores/cronStore';
 import { useTaskNoticeStore } from '../stores/taskNoticeStore';
+import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
+import { isTaskTerminalStatus } from '../utils/agentActivity';
 import { toast } from './useToast';
 import { createMissedAlertQueue } from './missedAlertsOnReturn';
 import ipcService from '../services/ipcService';
@@ -191,6 +193,12 @@ export function useCronOsNotification(
       // 时渲染聊天列，且右栏不可见时 store 会被复位）——不能算「正看着该会话」。
       && !useWorkbenchFocusStore.getState().workbenchFocused
       && useSessionStore.getState().currentSessionId === event.sessionId;
+    const hasLiveBackgroundTasks = (sessionId: string | undefined): boolean => Boolean(
+      sessionId
+      && useBackgroundTaskStore.getState().tasks.some(
+        (task) => task.sessionId === sessionId && !isTaskTerminalStatus(task.status),
+      ),
+    );
     const postBanner = (event: NotificationShowEvent, notice: { title: string; body: string }) => {
       void postOsNotification(notice, {
         id: event.id,
@@ -206,7 +214,8 @@ export function useCronOsNotification(
             if (task?.kind !== 'completed' || !event.sessionId
               || isSecondaryPageActive(useAppStore.getState())
               || useWorkbenchFocusStore.getState().workbenchFocused
-              || useSessionStore.getState().currentSessionId === event.sessionId) return;
+              || useSessionStore.getState().currentSessionId === event.sessionId
+              || hasLiveBackgroundTasks(event.sessionId)) return;
             useTaskNoticeStore.getState().complete({
               id: event.id, sessionId: event.sessionId, title: task.title, duration: task.duration,
               open: () => onOpenSessionRef.current(event.sessionId),
@@ -329,6 +338,10 @@ export function useCronOsNotification(
         // 预算窗口折起弹窗时单独送达的未读标记：只供侧栏圆点，不弹 OS 通知、不作点击目标。
         if (event.attentionOnly) {
           reportNotificationHandled({ mode: 'renderer-early-return', reason: 'attention-only', dispatched: false });
+          return;
+        }
+        if (event.chatNotice?.kind === 'completed' && hasLiveBackgroundTasks(event.sessionId)) {
+          reportNotificationHandled({ mode: 'renderer-early-return', reason: 'background-tasks-active', dispatched: false });
           return;
         }
         lastEventRef.current = event;

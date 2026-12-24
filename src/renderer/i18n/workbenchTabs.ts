@@ -60,6 +60,7 @@ export const workbenchTabsZh = {
     overviewRunInterrupt: '中断',
     // 概览四模块（2026-08-04 拍板二/三）：细进度线三态 + 步骤计数 + 人话结局
     overviewRunStepProgress: '第 {current} 步 / 共 {total} 步',
+    overviewRunStepsPartial: '已完成 {completed}/{total} 步',
     overviewRunStepsDone: { one: '已完成 · 共 {total} 步', other: '已完成 · 共 {total} 步' },
     overviewRunWaitingApproval: WAITING_ON_USER_LABELS.zh.approval,
     overviewRunOutcomeCancelled: outcomeWordsZh.outcomeWords['cancelled-by-user'].timeline.label,
@@ -222,6 +223,8 @@ export const workbenchTabsZh = {
       title: '会话终端',
       emptyHint: '在这里开一个终端，自己敲命令；你登录过的命令行工具，Neo 接着就能用同一个登录态。',
       openAction: '打开终端',
+      cwdChangedHint: '工作目录已切换',
+      rebindCwdAction: '切到新目录',
     },
   },
 };
@@ -278,6 +281,7 @@ export const workbenchTabsEn: typeof workbenchTabsZh = {
     overviewRunElapsedLabel: 'Elapsed',
     overviewRunInterrupt: 'Interrupt',
     overviewRunStepProgress: 'Step {current} of {total}',
+    overviewRunStepsPartial: '{completed}/{total} steps done',
     overviewRunStepsDone: { one: 'Done · {total} step', other: 'Done · {total} steps' },
     overviewRunWaitingApproval: WAITING_ON_USER_LABELS.en.approval,
     overviewRunOutcomeCancelled: outcomeWordsEn.outcomeWords['cancelled-by-user'].timeline.label,
@@ -434,6 +438,8 @@ export const workbenchTabsEn: typeof workbenchTabsZh = {
       title: 'Session terminal',
       emptyHint: 'Open a terminal and type in it yourself. Any CLI you log into here stays logged in for Neo too.',
       openAction: 'Open terminal',
+      cwdChangedHint: 'Working folder changed',
+      rebindCwdAction: 'Switch folder',
     },
   },
 };

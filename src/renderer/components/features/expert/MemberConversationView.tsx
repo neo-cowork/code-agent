@@ -584,10 +584,11 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   const roleId = member.roleId.trim();
   const roleLabel = agentRoleLabel(roleId, t.agentRoleLabels);
   const displayName = member.displayName.trim() === roleId ? roleLabel : member.displayName;
-  const title = member.displayProfession || displayName;
-  const subtitle = member.profession ? displayName : roleLabel;
+  const explicitName = record?.progress.members?.find(item => item.memberId === member.key)?.explicitName?.trim();
+  const title = explicitName || member.displayProfession || displayName;
+  const subtitle = explicitName ? roleLabel : (member.profession ? displayName : roleLabel);
   const showSubtitle = subtitle && subtitle !== title
-    && (member.profession || (subtitle !== roleId && subtitle !== t.agentRoleLabels.assistant));
+    && (Boolean(explicitName) || member.profession || (subtitle !== roleId && subtitle !== t.agentRoleLabels.assistant));
   const memberTarget: MemberInputTarget = {
     key: member.key,
     kind: 'expert',
@@ -595,6 +596,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
     name: member.profession || member.name,
     displayName: title,
     live: member.status === 'running',
+    resumable: member.status === 'completed' && Boolean(memberRunId),
   };
 
   return (

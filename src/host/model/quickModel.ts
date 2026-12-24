@@ -314,26 +314,31 @@ function resolveMemoryOverride(override: MemoryModelOverride): QuickModelConfig 
   };
 }
 
+const NON_OPENAI_CHAT_PROVIDERS = new Set(['claude', 'anthropic', 'gemini', 'dashscope']);
+
 /**
- * 用户默认 provider 是自配的 custom-* 中转（不在内置端点表里）时，用它自己的
- * 端点 + key + model 作 quick 车道候选。内置 provider 不走这里（由 routing.* 管）。
+ * 当 `routing.fast` 和 `routing.code` 都未解析出可用候选时，回落到用户已配置的默认
+ * OpenAI 兼容 provider（包括自定义 `custom-*` 中转与显式配置的内置 provider，如仅配了
+ * `models.default = "openai"` 而未单独配 `routing.fast` 的环境）。
  *
  * 协议门：quick 车道只会说 OpenAI /chat/completions + Bearer（executeQuickAttempt）。
- * 主 loop 会按协议把 claude / responses 中转改道到各自的 adapter
- * （modelRouter.getDynamicCustomProvider），本车道没有对应线格式——放进去就是错格式
- * 请求：401/403 会把主聊天还在用的 key 拉黑（quickAuthBlacklist）并污染
- * quickModelAuthFailure 诊断，其余形状则是恒定 http_error。判定与主 loop 同源：
- * 声明协议（settings.models.providers[id].protocol，缺省 openai）+ 能力矩阵按模型
- * 改道 Responses 的行（矩阵 responses 且声明非 claude → responses）。
+ * 非 OpenAI Chat 协议（claude / gemini / dashscope / responses）不进本车道——否则错格式
+ * 请求会把主聊天还在用的 key 拉黑（quickAuthBlacklist）并污染 quickModelAuthFailure 诊断。
  */
-function resolveDefaultCustomProvider(misses: string[]): QuickModelConfig | null {
+function resolveDefaultOpenAiCompatibleProvider(misses: string[]): QuickModelConfig | null {
   const settings = getConfigService().getSettings().models;
+  const configuredExplicit = Boolean(settings.default?.trim() || settings.defaultProvider?.trim());
   const provider = resolveConfiguredDefaultProvider(settings, DEFAULT_PROVIDER) as string;
-  if ((MODEL_API_ENDPOINTS as Record<string, string>)[provider]) return null;
+  const isBuiltin = Boolean((MODEL_API_ENDPOINTS as Record<string, string>)[provider]);
   const providerSettings = settings.providers?.[provider];
+  if (isBuiltin && !configuredExplicit && !providerSettings?.enabled) return null;
   const model = providerSettings?.model;
   if (!model) {
-    misses.push(`default ${provider}: no model configured`);
+    if (!isBuiltin) misses.push(`default ${provider}: no model configured`);
+    return null;
+  }
+  if (NON_OPENAI_CHAT_PROVIDERS.has(provider)) {
+    misses.push(`default ${provider}: protocol unsupported by quick lane (OpenAI-compatible only)`);
     return null;
   }
   const declaredProtocol = resolveProviderProtocol(provider, providerSettings);
@@ -382,7 +387,7 @@ function initializeQuickModelCandidates(route: 'quick' | 'memory' = 'quick'): Qu
     }
     pushUniqueCandidate(resolved, resolveRole(routing.fast.provider, routing.fast.model, 'fast', misses));
     pushUniqueCandidate(resolved, resolveRole(routing.code.provider, routing.code.model, 'code', misses));
-    if (resolved.length === 0) pushUniqueCandidate(resolved, resolveDefaultCustomProvider(misses));
+    if (resolved.length === 0) pushUniqueCandidate(resolved, resolveDefaultOpenAiCompatibleProvider(misses));
   } catch (error) {
     logger.warn(`${route === 'memory' ? 'Memory' : 'Quick'} model config resolution failed, falling back to env`, {
       error: String(error),

@@ -462,8 +462,42 @@ export async function inspectHtmlQuality(
           }
         }
 
-        // 3. Sibling interactive / heading element overlap (exclude positioned overlays)
+        // 3. Sibling interactive / heading element overlap.
+        // Static/flow blocks exclude positioned overlays, while interactive buttons
+        // are also checked across positioned HUD/control layers (excluding pairs
+        // separated by an active modal/overlay container).
         const overlaps = [];
+        const seenOverlapPairs = new Set();
+        const OVERLAY_SEL = '.overlay, [role="dialog"], dialog, .modal';
+        const isClickableControl = (el) => {
+          if (el.matches('button, [role="button"]')) {
+            return window.getComputedStyle(el).pointerEvents !== 'none';
+          }
+          return false;
+        };
+        const recordOverlap = (elA, elB) => {
+          if (elA.contains(elB) || elB.contains(elA)) return;
+          const overlayA = elA.closest(OVERLAY_SEL);
+          const overlayB = elB.closest(OVERLAY_SEL);
+          if (overlayA !== overlayB) return;
+          const rA = elA.getBoundingClientRect();
+          const rB = elB.getBoundingClientRect();
+          const ix = Math.min(rA.right, rB.right) - Math.max(rA.left, rB.left);
+          const iy = Math.min(rA.bottom, rB.bottom) - Math.max(rA.top, rB.top);
+          if (ix > 8 && iy > 8) {
+            const minArea = Math.min(rA.width * rA.height, rB.width * rB.height);
+            if (minArea > 0 && (ix * iy) / minArea > 0.25) {
+              const labelA = (elA.textContent || elA.getAttribute('aria-label') || elA.id || elA.tagName).trim().slice(0, 20);
+              const labelB = (elB.textContent || elB.getAttribute('aria-label') || elB.id || elB.tagName).trim().slice(0, 20);
+              const pairKey = [labelA, labelB].sort().join('::');
+              if (!seenOverlapPairs.has(pairKey)) {
+                seenOverlapPairs.add(pairKey);
+                overlaps.push({ a: labelA, b: labelB });
+              }
+            }
+          }
+        };
+
         const blocks = [...document.querySelectorAll('h1, h2, h3, button, a, input, select, .card, section > p')]
           .filter((el) => {
             if (!isVisible(el)) return false;
@@ -473,22 +507,15 @@ export async function inspectHtmlQuality(
           .slice(0, 40);
         for (let i = 0; i < blocks.length && overlaps.length < 3; i += 1) {
           for (let j = i + 1; j < blocks.length && overlaps.length < 3; j += 1) {
-            const elA = blocks[i];
-            const elB = blocks[j];
-            if (elA.contains(elB) || elB.contains(elA)) continue;
-            const rA = elA.getBoundingClientRect();
-            const rB = elB.getBoundingClientRect();
-            const ix = Math.min(rA.right, rB.right) - Math.max(rA.left, rB.left);
-            const iy = Math.min(rA.bottom, rB.bottom) - Math.max(rA.top, rB.top);
-            if (ix > 8 && iy > 8) {
-              const minArea = Math.min(rA.width * rA.height, rB.width * rB.height);
-              if (minArea > 0 && (ix * iy) / minArea > 0.25) {
-                overlaps.push({
-                  a: (elA.textContent || elA.tagName).trim().slice(0, 20),
-                  b: (elB.textContent || elB.tagName).trim().slice(0, 20),
-                });
-              }
-            }
+            recordOverlap(blocks[i], blocks[j]);
+          }
+        }
+        const interactiveButtons = [...document.querySelectorAll('button, [role="button"]')]
+          .filter((el) => isVisible(el) && isClickableControl(el))
+          .slice(0, 30);
+        for (let i = 0; i < interactiveButtons.length && overlaps.length < 3; i += 1) {
+          for (let j = i + 1; j < interactiveButtons.length && overlaps.length < 3; j += 1) {
+            recordOverlap(interactiveButtons[i], interactiveButtons[j]);
           }
         }
 
@@ -599,9 +626,26 @@ export async function inspectHtmlQuality(
           const r = el.getBoundingClientRect();
           return r.width > 1 && r.height > 1;
         };
-
-        const visibleButtons = [...document.querySelectorAll('button, [role="button"]')].filter(isVis);
-        const startBtn = visibleButtons.find((b) => /(?:开始|start|play|开跑|挑战)/i.test((b.textContent || '').trim()));
+        const isNotHiddenByStyle = (el) => {
+          let cur = el;
+          while (cur && cur.nodeType === 1) {
+            if (cur.hasAttribute('hidden')) return false;
+            const s = window.getComputedStyle(cur);
+            if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity || '1') === 0) return false;
+            cur = cur.parentElement;
+          }
+          return true;
+        };
+        const START_BTN_RE = /(?:开始|start|play|开跑|挑战)/i;
+        const RESTART_BTN_RE = /(?:重新开始|再试一次|再跑一次|再玩一次|再来一局|\\brestart\\b|\\bretry\\b|\\breset\\b|\\bplay\\s*again\\b)/i;
+        const isStartBtnCandidate = (b) => {
+          const txt = (b.textContent || '').trim();
+          return START_BTN_RE.test(txt) && !RESTART_BTN_RE.test(txt);
+        };
+        const allButtons = [...document.querySelectorAll('button, [role="button"]')];
+        const visibleButtons = allButtons.filter(isVis);
+        const startBtn = visibleButtons.find(isStartBtnCandidate);
+        const hiddenOrZeroStartBtns = allButtons.filter((b) => !isVis(b) && isStartBtnCandidate(b));
         const visibleBodyText = (document.body && document.body.innerText ? document.body.innerText : '').replace(/\\s+/g, ' ').trim();
 
         const endCopyMatch = visibleBodyText.match(/(?:追逐结束|游戏结束|本局结束|挑战结束|时间到|game\\s*over|time'?s?\\s*up|再试一次)/i);
@@ -617,10 +661,71 @@ export async function inspectHtmlQuality(
           return bodyMatch ? bodyMatch[1] : null;
         };
 
+        const findButtonOverlaps = () => {
+          const found = [];
+          const activeButtons = [...document.querySelectorAll('button, [role="button"]')]
+            .filter((b) => isVis(b) && window.getComputedStyle(b).pointerEvents !== 'none')
+            .slice(0, 30);
+          for (let i = 0; i < activeButtons.length && found.length < 3; i += 1) {
+            for (let j = i + 1; j < activeButtons.length && found.length < 3; j += 1) {
+              const elA = activeButtons[i];
+              const elB = activeButtons[j];
+              if (elA.contains(elB) || elB.contains(elA)) continue;
+              const oA = elA.closest('.overlay, [role="dialog"], dialog, .modal');
+              const oB = elB.closest('.overlay, [role="dialog"], dialog, .modal');
+              if (oA !== oB) continue;
+              const rA = elA.getBoundingClientRect();
+              const rB = elB.getBoundingClientRect();
+              const ix = Math.min(rA.right, rB.right) - Math.max(rA.left, rB.left);
+              const iy = Math.min(rA.bottom, rB.bottom) - Math.max(rA.top, rB.top);
+              if (ix > 8 && iy > 8) {
+                const minArea = Math.min(rA.width * rA.height, rB.width * rB.height);
+                if (minArea > 0 && (ix * iy) / minArea > 0.25) {
+                  found.push({
+                    a: (elA.textContent || elA.getAttribute('aria-label') || elA.id || elA.tagName).trim().slice(0, 20),
+                    b: (elB.textContent || elB.getAttribute('aria-label') || elB.id || elB.tagName).trim().slice(0, 20),
+                  });
+                }
+              }
+            }
+          }
+          return found;
+        };
+
         let hudTimerFrozen = false;
         let timerBefore = null;
         let timerAfter = null;
+        let unclickableStartButton = null;
+        let activeButtonOverlaps = [];
         const contract = window.__GAME_TEST__ || window.__INTERACTIVE_TEST__;
+
+        if (!startBtn && hiddenOrZeroStartBtns.length > 0) {
+          const firstHidden = hiddenOrZeroStartBtns[0];
+          const label = (firstHidden.textContent || firstHidden.id || 'start').trim().slice(0, 24);
+          const collapsedVisible = hiddenOrZeroStartBtns.find((b) => isNotHiddenByStyle(b));
+          if (collapsedVisible) {
+            const cr = collapsedVisible.getBoundingClientRect();
+            unclickableStartButton = \`"\${(collapsedVisible.textContent || collapsedVisible.id || 'start').trim().slice(0, 24)}" has zero/collapsed size (\${Math.round(cr.width)}x\${Math.round(cr.height)})\`;
+          } else {
+            const t0 = readTimerText();
+            const snap0 = contract && typeof contract.snapshot === 'function' ? contract.snapshot() : null;
+            await new Promise((resolve) => window.setTimeout(resolve, 450));
+            const t1 = readTimerText();
+            const snap1 = contract && typeof contract.snapshot === 'function' ? contract.snapshot() : null;
+            const status1 = snap1 ? (snap1.status || snap1.state || snap1.mode) : null;
+            const snapElapsedMoved = snap0 && snap1
+              && Number.isFinite(Number(snap0.elapsed)) && Number.isFinite(Number(snap1.elapsed))
+              && Math.abs(Number(snap1.elapsed) - Number(snap0.elapsed)) >= 0.1;
+            const snapTimeMoved = snap0 && snap1
+              && Number.isFinite(Number(snap0.time)) && Number.isFinite(Number(snap1.time))
+              && Math.abs(Number(snap1.time) - Number(snap0.time)) >= 0.1;
+            const autoPlaying = (status1 === 'playing' && (snapElapsedMoved || snapTimeMoved || (t0 !== null && t1 !== null && t0 !== t1)))
+              || (status1 === null && t0 !== null && t1 !== null && t0 !== t1);
+            if (!autoPlaying) {
+              unclickableStartButton = \`"\${label}" is hidden or unclickable on the initial ready screen\`;
+            }
+          }
+        }
 
         if (startBtn) {
           timerBefore = readTimerText();
@@ -646,9 +751,10 @@ export async function inspectHtmlQuality(
               hudTimerFrozen = true;
             }
           }
+          activeButtonOverlaps = findButtonOverlaps();
         }
 
-        return { prematureEndCopy, hudTimerFrozen, timerBefore, timerAfter };
+        return { prematureEndCopy, hudTimerFrozen, timerBefore, timerAfter, unclickableStartButton, activeButtonOverlaps };
       })()`;
 
       const gameCheck = await runWithHostDeadline(
@@ -661,8 +767,19 @@ export async function inspectHtmlQuality(
         hudTimerFrozen: boolean;
         timerBefore: string | null;
         timerAfter: string | null;
+        unclickableStartButton?: string | null;
+        activeButtonOverlaps?: Array<{ a: string; b: string }>;
       };
 
+      if (gameCheck.unclickableStartButton) {
+        issues.push({
+          file: filePath,
+          page: 1,
+          kind: 'other',
+          severity: 'high',
+          description: `Start button ${gameCheck.unclickableStartButton}; ensure the start overlay and button are visible and clickable before gameplay starts.`,
+        });
+      }
       if (gameCheck.prematureEndCopy) {
         issues.push({
           file: filePath,
@@ -680,6 +797,18 @@ export async function inspectHtmlQuality(
           severity: 'high',
           description: `Game HUD timer did not update after starting (still "${gameCheck.timerBefore}" after 1.25s); ensure the update/rAF loop refreshes timer and score HUD.`,
         });
+      }
+      for (const ov of gameCheck.activeButtonOverlaps ?? []) {
+        const duplicate = issues.some((it) => it.kind === 'overlap' && it.description.includes(`"${ov.a}"`) && it.description.includes(`"${ov.b}"`));
+        if (!duplicate) {
+          issues.push({
+            file: filePath,
+            page: 1,
+            kind: 'overlap',
+            severity: 'high',
+            description: `Active gameplay interactive buttons "${ov.a}" and "${ov.b}" overlap; separate HUD and touch controls.`,
+          });
+        }
       }
     }
 
