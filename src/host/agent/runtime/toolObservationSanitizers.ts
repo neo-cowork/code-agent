@@ -5,6 +5,7 @@ import {
   sanitizeLargeTextToolArguments,
 } from '../../../shared/utils/browserComputerRedaction';
 import { redactToolResultSecrets } from '../../security/secretRedaction';
+import { recordSecretTaintsFromText } from '../../security/secretTaintExtractor';
 import { ensureFailedToolResultError } from '../../tools/toolResultError';
 import { getPluginOriginForTool } from '../../plugins/pluginToolOrigin';
 
@@ -16,7 +17,12 @@ export function sanitizeToolArgumentsForObservation(toolCall: Pick<ToolCall, 'na
 export function sanitizeToolResultForObservation(
   toolCall: Pick<ToolCall, 'name' | 'arguments'>,
   result: ToolResult,
+  sessionId?: string,
 ): ToolResult {
+  if (sessionId) {
+    if (typeof result.output === 'string') recordSecretTaintsFromText(result.output, sessionId);
+    if (typeof result.error === 'string') recordSecretTaintsFromText(result.error, sessionId);
+  }
   // 事件流（tool_call_end → SSE / session_events / CLI 展示）与会话落库同级：
   // 密钥形态子串必须在这里就脱敏，不能指望下游各自处理。
   const sanitized = sanitizeBrowserComputerToolResult(
