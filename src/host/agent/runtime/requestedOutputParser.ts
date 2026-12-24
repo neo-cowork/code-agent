@@ -7,7 +7,7 @@ const DELIVERABLE_NAME_RE = new RegExp(
   `(?<![\\p{L}\\p{N}_./\\\\-])${DELIVERABLE_NAME_CORE}(?![\\p{L}\\p{N}_/\\\\-]|\\.[A-Za-z0-9_])`,
   'giu',
 );
-const EXACT_DELIVERABLE_NAME_RE = new RegExp(`^${DELIVERABLE_NAME_CORE}$`, 'iu');
+export const EXACT_DELIVERABLE_NAME_RE = new RegExp(`^${DELIVERABLE_NAME_CORE}$`, 'iu');
 const STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY = String.raw`[^\s"'` + '`' + String.raw`<>()[\]{}，。；：！？、：「」『』【】《》（）“”‘’]`;
 const STRIP_URL_RE = new RegExp(`[a-zA-Z][a-zA-Z0-9+.-]*:\\/\\/${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'g');
 const STRIP_PROTOCOL_RELATIVE_RE = new RegExp(`(?<![\\p{L}\\p{N}_-])\\/\\/${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'gu');
@@ -16,7 +16,7 @@ const STRIP_WINDOWS_DRIVE_RE = new RegExp(`[A-Za-z]:[\\\\/]${STRIP_NON_RELATIVE_
 const STRIP_HOME_PATH_RE = new RegExp(`(?<![\\p{L}\\p{N}_.-])~[\\\\/]${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'gu');
 const STRIP_ABS_POSIX_PATH_RE = new RegExp(`(?<![\\p{L}\\p{N}_./\\\\-])\\/${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'gu');
 const STRIP_TRAVERSAL_PATH_RE = new RegExp(`(?:[\\p{L}\\p{N}_.-]+[\\\\/])*\\.\\.(?:[\\\\/]${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}*)*`, 'gu');
-const PATH_TOKEN_RE = new RegExp(`${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'g');
+export const PATH_TOKEN_RE = new RegExp(`${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'g');
 
 export function extractRawExternalPathTokens(request: string): string[] {
   const cleaned = request
@@ -31,7 +31,7 @@ export function extractRawExternalPathTokens(request: string): string[] {
 }
 
 const QUOTED_SPAN_RE = /`([^`\n]+)`|"([^"\n]+)"|(?<![A-Za-z])'([^'\n]+)'(?![A-Za-z])|「([^」\n]+)」|『([^』\n]+)』|“([^”\n]+)”|‘([^’\n]+)’/g;
-const NON_RELATIVE_PATH_RES: readonly { re: RegExp; isLocalPath: boolean }[] = [
+export const NON_RELATIVE_PATH_RES: readonly { re: RegExp; isLocalPath: boolean }[] = [
   { re: STRIP_URL_RE, isLocalPath: false },
   { re: STRIP_PROTOCOL_RELATIVE_RE, isLocalPath: false },
   { re: STRIP_HOST_PORT_RE, isLocalPath: false },
@@ -219,7 +219,7 @@ interface MaskedRequestState {
  * 第一步：保护引号/反引号内文件名、隔离非相对路径、在引号外分离紧贴 ASCII 路径的动作/连接词边界，
  * 并将所有识别出的相对文件名统一替换为 __REQFILE_k__ 占位符，杜绝文件名内部汉字被否定/动作正则误扫。
  */
-function maskAndNormalizeRequest(request: string): MaskedRequestState {
+export function maskAndNormalizeRequest(request: string): MaskedRequestState {
   const fileTokens: string[] = [];
   const extTokens: Array<{ raw: string; isLocalPath: boolean }> = [];
   const pushFile = (normalized: string): string => {
@@ -663,39 +663,4 @@ export function analyzeRequestedOutputs(request: string): RequestedOutputsAnalys
     affirmativeFormatText,
     maskedFullText: maskedText,
   };
-}
-
-/**
- * Paths the user wrote out that `analyzeRequestedOutputs` leaves aside: output files outside the project, and folders.
- * Only a slash makes a path. A folder described in words ("the reports folder") is not one.
- */
-export function analyzeWrittenPaths(request: string): { outsideOutputs: string[]; folders: string[] } {
-  if (!/[\\/]/.test(request)) return { outsideOutputs: [], folders: [] };
-  const outside = new Map<string, string>();
-  const folders = new Set<string>();
-  // "Save it in /some/folder." ends the sentence, not the folder name, so both spellings are kept.
-  const addFolder = (raw: string) => {
-    if (!/^[./]?\/*$/.test(raw)) folders.add(raw).add(raw.replace(/[.,;:!?]+$/, ''));
-  };
-  let text = request;
-  for (const { re, isLocalPath } of NON_RELATIVE_PATH_RES) {
-    text = text.replace(re, (raw) => {
-      if (!isLocalPath || !/[\\/]/.test(raw)) return ' ';
-      const path = raw.replace(/[.,;:!?]+$/, '');
-      const name = path.split(/[\\/]/).at(-1) ?? '';
-      if (!EXACT_DELIVERABLE_NAME_RE.test(name)) {
-        addFolder(raw);
-        return ' ';
-      }
-      // A relative stand-in lets the parser tell an output from an input.
-      const standIn = `outside-${outside.size}/${name}`;
-      outside.set(standIn, path);
-      return standIn + raw.slice(path.length);
-    });
-  }
-  const { allFiles, targetFiles } = analyzeRequestedOutputs(text);
-  const files = allFiles.filter((name) => name.includes('/')).sort((a, b) => b.length - a.length);
-  const rest = files.reduce((left, name) => left.replaceAll(name, ' '), text.replace(/\\/g, '/'));
-  for (const [token] of rest.matchAll(PATH_TOKEN_RE)) if (token.includes('/')) addFolder(token);
-  return { outsideOutputs: targetFiles.flatMap((name) => outside.get(name) ?? []), folders: [...folders] };
 }

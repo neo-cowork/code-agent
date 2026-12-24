@@ -20,7 +20,7 @@ type Completion = { summary?: string; duration?: number };
 type DeleteLeftovers = { leftoverPaths?: readonly string[]; deletePrivacyFolder?: DeletePrivacyFolder };
 type SettlementInput = BackgroundRunSettlementInput & DeleteLeftovers & { failureNotified?: boolean };
 type Outcome = { manager: SettlementManager; input: SettlementInput; completion?: Completion };
-type Child = { shortName?: string; stopped?: { content: string }; summary?: string; detail?: string; id: string; sessionId: string; parentRunId?: string; browserTakeoverServiceKey?: string } & DeleteLeftovers;
+type Child = { shortName?: string; stopped?: { content: string }; summary?: string; detail?: string; id: string; sessionId: string; parentRunId?: string; createdAt?: number; browserTakeoverServiceKey?: string } & DeleteLeftovers;
 
 const executingPrimaryRun = new AsyncLocalStorage<{ sessionId: string; runId: string; active: boolean }>();
 const backgroundRunInvocation = new AsyncLocalStorage<{
@@ -219,7 +219,7 @@ export function executingBackgroundPrimaryRunId(sessionId?: string): string | un
 
 export function backgroundChildAdmitted(child: Child): void {
   const children = childrenBySession.get(child.sessionId) ?? new Map<string, Child>();
-  children.set(child.id, { id: child.id, sessionId: child.sessionId, parentRunId: child.parentRunId });
+  children.set(child.id, { id: child.id, sessionId: child.sessionId, parentRunId: child.parentRunId, createdAt: child.createdAt });
   childrenBySession.set(child.sessionId, children);
 }
 
@@ -228,16 +228,16 @@ export function backgroundChildCompletionOwned(sessionId: string, childId: strin
   return childrenBySession.get(sessionId)?.has(childId) ?? false;
 }
 
-/** Whether this session still has any admitted command-center background tasks in flight. */
+/** Whether this session still has any admitted command-center background tasks in flight, or any that `counts` accepts. */
 export function hasInFlightBackgroundChildren(
   sessionId: string,
   ignoreChildIds?: ReadonlySet<string>,
+  counts: (createdAt: number | undefined) => boolean = () => true,
 ): boolean {
   const children = childrenBySession.get(sessionId);
   if (!children?.size) return false;
-  if (!ignoreChildIds?.size) return true;
-  for (const childId of children.keys()) {
-    if (!ignoreChildIds.has(childId)) return true;
+  for (const [childId, { createdAt }] of children) {
+    if (!ignoreChildIds?.has(childId) && counts(createdAt)) return true;
   }
   return false;
 }

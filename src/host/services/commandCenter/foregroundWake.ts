@@ -21,7 +21,8 @@ import { isSessionNotAccessibleError } from './sessionAccessRetry';
 import type { AgentRunOptions } from '../../research/types';
 import { getPermissionModeManager } from '../../permissions/modes';
 import { getTaskManager } from '../../task/TaskManager';
-import { hasInFlightBackgroundChildren, releaseFailedChildWithoutWake } from '../../session/backgroundSettlementHold';
+import { releaseFailedChildWithoutWake } from '../../session/backgroundSettlementHold';
+import { otherTasksOfRequest } from '../../task/otherTasksOfRequest';
 import { withBackgroundCompletionWake } from '../../task/backgroundCompletionWakeScope';
 import { moveWithheldCompletionNotice, reportedCompletionHelpers, settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
 import { truncateObserveText } from '../../tools/observeModeGate';
@@ -909,11 +910,7 @@ export function createForegroundWake(
         // Not `allowContinuationDelegate`: at the wake limit the turn may not continue, yet files can still be missing.
         task.options?.pptSample ? [] : undeliveredOutputs(originalUserRequest, session.workingDirectory, taskProducedPaths, {
           turnStartedAt, contract: task.options?.requestedOutputs, hasProducingAction: !isUnverifiedNoActionReport,
-          othersRunning: hasInFlightBackgroundChildren(sessionId, new Set([task.id])),
-          siblingPaths: session.messages.flatMap(({ timestamp, metadata }) => {
-            const result = timestamp >= turnStartedAt ? metadata?.backgroundTaskResult : undefined;
-            return result?.status === 'completed' && result.taskId !== task.id ? result.artifacts?.flatMap(({ path }) => path ?? []) ?? [] : [];
-          }),
+          ...otherTasksOfRequest(sessionId, task.id, turnStartedAt, session.messages),
         }));
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);

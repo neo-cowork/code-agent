@@ -1,7 +1,7 @@
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import type { Message } from '../../../shared/contract';
 import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artifactBlob';
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import os from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -12,7 +12,8 @@ import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { runTouchedPathValues } from './deliverableDiskCheck';
 import type { RuntimeContext } from './runtimeContext';
 
-import { analyzeRequestedOutputs, analyzeWrittenPaths, extractRawExternalPathTokens } from './requestedOutputParser';
+import { analyzeRequestedOutputs, extractRawExternalPathTokens } from './requestedOutputParser';
+import { analyzeWrittenPaths } from './writtenPaths';
 import { resolveStructuredDeliverableContract, type RequestedOutputs } from '../../task/requestedOutputSlots';
 import { isCompletedTaskReport } from '../../session/backgroundSettlementHold';
 import { backgroundWakeForSession } from '../../task/backgroundCompletionWakeScope';
@@ -436,8 +437,9 @@ const sameFileName = (file: string) => (other: string) => basename(other).normal
  * - For a bare name, the task's list says where the file belongs. Without a folder there, it is the one file of that
  *   name the task recorded as its deliverable. A name the task has nothing to do with is looked up among the files of
  *   the other tasks that completed for the same request (`siblingPaths`).
- * - Everything else, such as several candidates or a folder written next to the name, gets the strict check only.
- *   Folders described in words are not interpreted.
+ * - A folder the user wrote out as the place for that name counts instead of the list and the record.
+ * - Everything else, such as several candidates, gets the strict check only. Folders described in words are not
+ *   interpreted.
  */
 export function undeliveredOutputs(
   request: string,
@@ -475,30 +477,41 @@ export function undeliveredOutputs(
   const inputPaths = (contract?.inputs ?? []).filter((file) => !listed.some((output) => locate(output) === locate(file)));
   const inputs = requestedFilesListedAsInputs(request, workingDirectory, inputPaths);
   const written = analyzeWrittenPaths(request);
-  const asked = analysis.isReadOnlyVerification ? [] : [
+  const asked = analysis.isReadOnlyVerification ? [] : [...new Set([
     ...analysis.targetFiles,
-    // The parser reads "save X to …" as an input. The task's list knows better.
-    ...[...analysis.excludedFiles].filter((name) => isBareName(name) && listed.some(sameFileName(name)) && !analysis.targetFiles.some(sameFileName(name))),
-    // One that already exists, when the task saved nothing under its name, is a file to read.
-    ...written.outsideOutputs.map(locate).filter((file) => !stat(file) || [...listed, ...producedPaths].some(sameFileName(file))),
-  ].filter((name) => !inputs.has(name) && !inputPaths.some((file) => locate(file) === name));
+    // The parser reads "save X to …" as an input. The task's list and the folder behind it know better.
+    ...[...analysis.excludedFiles].filter((name) => isBareName(name) && !analysis.targetFiles.some(sameFileName(name))
+      && (listed.some(sameFileName(name)) || written.savedToFolder.includes(name))),
+    // One that already exists is a file to read, unless the user asks to save it or the task saved something under its name.
+    ...written.outsideOutputs.map(({ path, named }) => ({ file: locate(path), named }))
+      .filter(({ file, named }) => named || !stat(file) || [...listed, ...producedPaths].some(sameFileName(file))).map(({ file }) => file),
+  ])].filter((name) => !inputs.has(name) && !inputPaths.some((file) => locate(file) === name));
 
   const notOutputs = new Set([...inputPaths, ...[...analysis.excludedFiles].filter((name) => !isBareName(name))].map(locate));
-  // Chinese text runs into the path, as in 读取data/orders.csv, so the file is looked up without it too.
-  const isFileToRead = (path: string) => !asked.some(sameFileName(path))
-    && [path, path.replace(/^\P{ASCII}+|\P{ASCII}+$/gu, '')].some((file) => stat(file)?.isFile());
-  const folders = written.folders.filter((path) => !isFileToRead(path));
+  // "Save the sales in data/ as X" can mean either folder. One that holds something else is a folder to read from.
+  const holdsOtherFiles = (folder: string) => {
+    try {
+      return readdirSync(locate(folder)).some((file) => !file.startsWith('.') && !asked.some(sameFileName(file)));
+    } catch {
+      return false;
+    }
+  };
+  const folders = written.folders.filter(({ paths, unclear }) => !paths.some((path) => stat(path)?.isFile() || (unclear && holdsOtherFiles(path))));
+  const foldersFor = (name: string) => {
+    const own = folders.filter(({ files }) => files?.some(sameFileName(name)));
+    return (own.length > 0 ? own : folders.filter(({ files }) => !files)).flatMap(({ paths }) => paths);
+  };
   const isDelivered = (name: string): boolean => {
-    if (hasProducingAction && isBareName(name) && asked.filter(sameFileName(name)).length === 1) {
+    if (isBareName(name) && asked.filter(sameFileName(name)).length === 1) {
+      const places = foldersFor(name);
+      if (places.length > 0) return hasProducingAction && places.some((folder) => isFresh(join(locate(folder), name)));
       const entries = listed.filter(sameFileName(name));
       const planned = entries.some((file) => !isBareName(file));
       const recorded = producedPaths.filter(sameFileName(name));
       const elsewhere = entries.length + recorded.length === 0 ? siblingPaths.filter(sameFileName(name)) : [];
-      const places = [...new Set((planned ? entries : [...recorded, ...elsewhere]).map(locate))];
-      if (folders.length > 0) {
-        if (folders.some((folder) => isFresh(join(locate(folder), name)))) return true;
-      } else if (places.length === 1 && !notOutputs.has(places[0]) && (planned || isFresh(places[0]))) {
-        return isFresh(places[0]);
+      const candidates = [...new Set((planned ? entries : [...recorded, ...elsewhere]).map(locate))];
+      if (hasProducingAction && candidates.length === 1 && !notOutputs.has(candidates[0]) && (planned || isFresh(candidates[0]))) {
+        return isFresh(candidates[0]);
       }
     }
     return strictlyMissing({ outputs: [{ format: extname(name).slice(1), file: name }], inputs: [] }).length === 0;
