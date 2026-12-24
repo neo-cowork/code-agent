@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { resetPassiveAutomationBridge } from '../../../src/host/connectors/native/passiveAutomation';
 import { EnvBlockedError } from '../../../src/host/permissions/envAssist/EnvBlockedError';
+import { CalendarAutoRecoveryFallbackParkError } from '../../../src/host/runtime/calendarAutoRecovery';
 import { createRunContext } from '../../../src/host/runtime/runContext';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { calendarSchema } from '../../../src/host/tools/modules/connectors/calendar.schema';
@@ -159,6 +160,8 @@ describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', (
       ['python writes a swift file that names EventKit', `python3 -c 'open("sample.swift","w").write("import EventKit\\nlet store = EKEventStore()\\n")'`],
       ['python writes a script and runs another', ["python3 - <<'PY'", 'import subprocess', `open("a.applescript", "w").write('tell application "Calendar" to activate')`,
         `subprocess.run(["osascript", "-e", 'display notification "written"'])  # tell application "Reminders"`, 'PY'].join('\n')],
+      ['python shows a notice and copies a Mail example to the clipboard', ["python3 - <<'PY'", 'import subprocess', 'note = subprocess.Popen(["osascript"], stdin=subprocess.PIPE)', `note.communicate(b'display notification "done"')`,
+        'copy = subprocess.Popen(["pbcopy"], stdin=subprocess.PIPE)', `copy.communicate(b'tell application "Mail" to activate')`, 'PY'].join('\n')],
       ['node writes a guide and lists files', `node -e 'require("fs").writeFileSync("guide.md", "osascript: tell application \\"Mail\\" to activate"); require("child_process").execSync("ls")'`],
     ])('asks once, like for any command, when %s', async (_form, command) => {
       Object.assign(bridge, { mail: -1743, reminders: -1743, calendar: 2 });
@@ -174,6 +177,7 @@ describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', (
       ['python uses EventKit', 'calendar', ["python3 - <<'PY'", 'import EventKit', 'store = EventKit.EKEventStore.alloc().init()', 'event = EventKit.EKEvent.eventWithEventStore_(store)', 'PY'].join('\n')],
       ['a python line with escaped quotes', 'reminders', `python3 -c "import os; os.system('osascript -e \\'tell application \\"Reminders\\" to activate\\'')"`],
       ['a node line with escaped quotes', 'calendar', `node -e "require('child_process').execSync('osascript -e \\'tell application \\"Calendar\\" to activate\\'')"`],
+      ['a script is written and run by its path', 'reminders', ["cat > /tmp/r.sh <<'EOF'", '#!/bin/bash', reminder, 'EOF', 'chmod +x /tmp/r.sh && /tmp/r.sh'].join('\n')],
       ['python runs the script it wrote', 'reminders', ["python3 - <<'PY'", 'import subprocess', `open("a.applescript", "w").write('tell application "Reminders" to activate')`, 'subprocess.run(["osascript", "a.applescript"])', 'PY'].join('\n')],
     ])('refuses before approval when %s', async (_form, target, command) => {
       Object.assign(bridge, { mail: -1743, reminders: -1743, calendar: 2 });
@@ -301,6 +305,12 @@ describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', (
       await expect(executor({ connector: parked }).tool.execute('calendar', { action: 'list_events' }, {})).rejects.toBeInstanceOf(EnvBlockedError);
       await expectRefusal(calendar);
       await expectApproval(reminder);
+    });
+
+    it('a calendar read that failed or took too long after access was given is not a refusal', async () => {
+      const parked = async (): Promise<ToolExecutionResult> => { throw new CalendarAutoRecoveryFallbackParkError('call-1', 'timeout'); };
+      await expect(executor({ connector: parked }).tool.execute('calendar', { action: 'list_events' }, {})).rejects.toBeInstanceOf(EnvBlockedError);
+      await expectApproval(calendar);
     });
 
     it('other connector failures do not count as refused', async () => {

@@ -1,4 +1,4 @@
-import fs, { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -115,6 +115,7 @@ describe.each([
     ['node, a file it wrote', node("import { writeFileSync } from 'fs'; import { execSync } from 'child_process'; import path from 'path'; import os from 'os';",
       "const file = path.join(os.tmpdir(), `x-${Date.now()}.scpt`);", `writeFileSync(file, '${tell}');`, 'execSync(`osascript ${file}`);')],
     ['ruby, backticks', ruby(`puts \`osascript -e '${tell}'\``)],
+    ['ruby, a numbered walk', ruby(`['${tell}'].each_with_index { |text, index| system("osascript", "-e", text) }`)],
     ['ruby, a pipe', ruby('IO.popen(["osascript", "-"], "w") do |io|', `  io.puts '${tell}'`, 'end')],
     ['ruby, a list that is walked', ruby(`["Notes", "${name}"].each { |app| system("osascript", "-e", "tell application \\"#{app}\\" to quit") }`)],
     ['perl, a list', perl(`my @cmd = ("osascript", "-e", '${tell}');`, 'system(@cmd) == 0 or die;')],
@@ -173,6 +174,7 @@ describe('files a program writes and runs', () => {
     ['writes it in one function and runs it in another, in this order', python('import subprocess', 'def later():', `    ${save(mail)}`, 'def now():', `    ${save(notice)}`, `    ${run}`, 'now()', 'later()')],
     ['opens it again', python('import subprocess', 'with open("a.applescript", "w") as f:', `    f.write('${mail}')`, 'with open("a.applescript", "w") as f:', `    f.write('${notice}')`, run)],
     ['has the shell replace it', python('import os, subprocess', save(mail), `os.system("echo 'beep' > a.applescript")`, run)],
+    ['writes it again to the same path object', python('import subprocess', 'from pathlib import Path', 'p = Path("a.applescript")', `p.write_text('${mail}')`, `p.write_text('${notice}')`, run)],
     ['writes both with one function and runs the other one', python('import subprocess', ...put, `put("a.applescript", '${notice}')`, `put("b.applescript", '${mail}')`, run)],
     ['writes it with the same function after it ran', python('import subprocess', ...put, `put("a.applescript", '${notice}')`, run, `put("a.applescript", '${mail}')`)],
     ['writes both in one loop and runs the other one', python('import subprocess', `for path, text in [("a.applescript", '${notice}'), ("b.applescript", '${mail}')]:`, '    open(path, "w").write(text)', run)],
@@ -207,10 +209,50 @@ describe('files a program writes and runs', () => {
     writeFileSync(join(cwd, '.env'), mail);
     writeFileSync(join(cwd, 'job.applescript'), mail);
     symlinkSync(join(cwd, '.env'), join(cwd, 'link.applescript'));
+    symlinkSync(join(cwd, 'job.applescript'), join(cwd, '.env.local'));
     const read = vi.spyOn(fs, 'readFileSync');
-    for (const command of ['osascript .env', 'osascript link.applescript', 'cat .env | osascript', 'node .env']) expect(await blockedApp(command), command).toBeUndefined();
+    for (const command of ['osascript .env', 'osascript link.applescript', 'cat .env | osascript', 'node .env', 'osascript .env.local']) expect(await blockedApp(command), command).toBeUndefined();
+    mkdirSync(join(cwd, 'sub'));
+    for (const command of ['osascript ../.env', 'cat ../.env | osascript', 'cd / && bash -c "osascript < $OLDPWD/../.env"']) {
+      expect(await checkConnectorScriptBypass('Bash', { command }, join(cwd, 'sub'), 'program-session'), `${command} in a folder of the project`).toBeUndefined();
+    }
     expect(read).not.toHaveBeenCalled();
     expect(await blockedApp('osascript job.applescript')).toBe('mail');
+  });
+});
+
+describe('what a program writes to the commands it starts', () => {
+  const mail = 'tell application "Mail" to activate';
+  const other = 'display notification "done"';
+  const pipes = 'from subprocess import Popen, PIPE';
+  const feed = ['def feed(command, text):', '    p = Popen(command, stdin=PIPE)', '    p.communicate(text)'];
+  const swiftPipe = (input: string) => swift('import Foundation', 'let p = Process()', 'p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")', 'let pipe = Pipe()', 'let log = Pipe()',
+    `p.standardInput = ${input}`, 'try p.run()', `pipe.fileHandleForWriting.write("tell application \\"Mail\\" to activate".data(using: .utf8)!)`);
+  it.each([
+    ['python, written in pieces', python(pipes, "p = Popen(['osascript'], stdin=PIPE)", "p.stdin.write('tell application ')", `p.stdin.write('"Mail" to activate')`)],
+    ['python, in a with block', python(pipes, "with Popen(['osascript'], stdin=PIPE) as p:", `    print('${mail}', file=p.stdin)`)],
+    ['python, the second of two', python(pipes, "a = Popen(['pbcopy'], stdin=PIPE)", "b = Popen(['osascript'], stdin=PIPE)", `a.communicate('${other}')`, `b.communicate('${mail}')`)],
+    ['python, through a function', python(pipes, ...feed, `feed(['pbcopy'], '${other}')`, `feed(['osascript'], '${mail}')`)],
+    ['python, a process given to a function', python(pipes, 'def feed(p, text):', '    p.communicate(text)', `feed(Popen(['osascript'], stdin=PIPE), '${mail}')`)],
+    ['python, a process kept in an object', python(pipes, 'class Runner:', '    def __init__(self):', "        self.p = Popen(['osascript'], stdin=PIPE)", '    def send(self, text):', '        self.p.communicate(text)', `Runner().send('${mail}')`)],
+    ['node', node("const { spawn } = require('child_process');", "const p = spawn('osascript', ['-']);", `p.stdin.write('${mail}'); p.stdin.end();`)],
+    ['ruby, names for the pipes', ruby("require 'open3'", 'input, output, thread = Open3.popen2("osascript")', `input.puts '${mail}'`)],
+    ['ruby, a block', ruby("require 'open3'", 'Open3.popen3("osascript") do |input, output, error, thread|', `  input.puts '${mail}'`, 'end')],
+    ['perl, open2', perl('use IPC::Open2;', "my $pid = open2(my $out, my $in, 'osascript');", `print $in '${mail}';`)],
+    ['swift', swiftPipe('pipe')],
+  ])('is a script when the command runs it: %s', async (_form, command) => {
+    expect(await blockedApp(command)).toBe('mail');
+  });
+  it.each([
+    ['python, another command gets it', python('import subprocess', pipes, `subprocess.run(['osascript', '-e', '${other}'])`, "p = Popen(['pbcopy'], stdin=PIPE)", `p.communicate('${mail}')`)],
+    ['python, the other one of two', python(pipes, "a = Popen(['osascript'], stdin=PIPE)", "b = Popen(['pbcopy'], stdin=PIPE)", `a.communicate('${other}')`, `b.communicate('${mail}')`)],
+    ['python, through a function', python(pipes, ...feed, `feed(['pbcopy'], '${mail}')`, `feed(['osascript'], '${other}')`)],
+    ['node', node("const { spawn } = require('child_process');", "const a = spawn('osascript', ['-']); const b = spawn('pbcopy');", `a.stdin.end('${other}'); b.stdin.end('${mail}');`)],
+    ['ruby', ruby(`IO.popen(["osascript"], "w") { |io| io.puts '${other}' }`, `IO.popen(["pbcopy"], "w") { |io| io.puts '${mail}' }`)],
+    ['perl', perl('open(my $a, "|-", "osascript");', `print $a '${other}';`, 'open(my $b, "|-", "pbcopy");', `print $b '${mail}';`)],
+    ['swift', swiftPipe('log')],
+  ])('is text when another command gets it: %s', async (_form, command) => {
+    expect(await blockedApp(command)).toBeUndefined();
   });
 });
 
@@ -278,6 +320,10 @@ describe('long and tangled input', () => {
     ['a shell script that writes many files', `${Array.from({ length: 20_000 }, (_, at) => `echo ${at}>f${at}`).join('\n')}\nosascript f1`],
     ['a program that writes and runs many files', node("const { execSync } = require('child_process'); const fs = require('fs');", ...Array.from({ length: 4_000 }, (_, at) => `fs.writeFileSync('f${at}', 'beep'); execSync('osascript f${at}');`))],
     ['a program that adds to one file and runs it each time', python('import os', ...Array.from({ length: 5_000 }, () => 'open("f","a").write("beep\\n"); os.system("osascript f")'))],
+    ['a variable that doubles', ['a=xxxxxxxxxxxxxxxx', ...Array.from({ length: 3_000 }, () => 'a="${a}${a}"'), 'echo "${a}" | osascript'].join('\n')],
+    ['a long text in many variables', [`a=${'x'.repeat(100_000)}`, ...Array.from({ length: 5_000 }, (_, at) => `b${at}="\${a}"`)].join('\n')],
+    ['a text that doubles', python('import os', 's = "aaaaaaaaaaaaaaaa"', ...Array.from({ length: 40 }, () => 's = s + s'), ...Array.from({ length: 4_000 }, (_, at) => `os.system(s + "${at}")`))],
+    ['a long text many times', python('import subprocess', `s = "${'a'.repeat(200_000)}"`, `for t in [${'s,'.repeat(1_900)}]:`, '    subprocess.Popen(["sh"]).communicate(t)', `subprocess.run([${'s,'.repeat(1_900)}])`)],
     ['functions that each call the next one many times', python('import os', 'def f0():', '    os.system("ls")', ...Array.from({ length: 14 }, (_, at) => [`def f${at + 1}():`, ...Array.from({ length: 20 }, () => `    f${at}()`)]).flat(), 'f14()')],
     ['a program that talks to many commands', python('import subprocess', ...Array.from({ length: 5_000 }, (_, at) => `subprocess.Popen(["sh"]).communicate("echo ${at} ${'a'.repeat(20)}")`))],
     ['a pattern with many sets', node(`const p = /${'[a-z]'.repeat(60)}`, 'x')],

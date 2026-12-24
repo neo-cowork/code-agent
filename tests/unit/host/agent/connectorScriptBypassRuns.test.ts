@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { SubagentExecutor } from '../../../../src/host/agent/subagentExecutor';
 import { remindersConnector } from '../../../../src/host/connectors/native/reminders';
@@ -17,6 +18,7 @@ import { RunRegistry } from '../../../../src/host/runtime/runRegistry';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import { SessionCommandCenter } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
 import { getConfigService } from '../../../../src/host/services/core/configService';
+import { PendingApprovalRepository } from '../../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { getSessionManager } from '../../../../src/host/services/infra/sessionManager';
 import { notificationService } from '../../../../src/host/services/infra/notificationService';
 import { resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
@@ -26,7 +28,9 @@ import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
 import type { AgentEvent, Message, ToolResult } from '../../../../src/shared/contract';
 import { appleEventsDeniedError } from './envAssistConnectorPath';
 
+vi.unmock('better-sqlite3');
 const mac = vi.hoisted(() => ({ runAppleScript: vi.fn(), post: vi.fn() }));
+const approvals = vi.hoisted(() => ({}) as { db: InstanceType<typeof Database> });
 vi.mock('../../../../src/host/connectors/native/osascript', async (original) => ({
   ...(await original<typeof import('../../../../src/host/connectors/native/osascript')>()),
   runAppleScript: mac.runAppleScript,
@@ -36,14 +40,17 @@ vi.mock('../../../../src/host/permissions/envAssist/shellBridge/client', async (
   resolveShellBridgeClientFromEnv: () => ({ post: mac.post }),
   canRequestEnvGrant: async () => true,
 }));
-vi.mock('../../../../src/host/permissions/envAssist/settingsPane', () => ({ canOpenEnvSettings: () => true }));
+vi.mock('../../../../src/host/permissions/envAssist/settingsPane', async (original) => ({
+  ...(await original<typeof import('../../../../src/host/permissions/envAssist/settingsPane')>()),
+  canOpenEnvSettings: () => true,
+}));
 vi.mock('../../../../src/host/services/core/databaseService', async (original) => ({
   ...(await original<typeof import('../../../../src/host/services/core/databaseService')>()),
   getDatabase: () => ({
     isReady: false,
     getSession: () => null,
     appendUsageRecord: vi.fn(),
-    getPendingApprovalRepo: () => undefined,
+    getPendingApprovalRepo: () => new PendingApprovalRepository(approvals.db),
   }),
 }));
 vi.mock('../../../../src/host/hooks/configParser', async (original) => ({
@@ -79,6 +86,11 @@ describe('a refused Reminders access across the runs of one session', () => {
     vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
     vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
     vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    approvals.db = new Database(':memory:');
+    approvals.db.exec(`CREATE TABLE pending_approvals (
+      id TEXT PRIMARY KEY, kind TEXT, agent_id TEXT, agent_name TEXT, coordinator_id TEXT,
+      payload_json TEXT, status TEXT, submitted_at INTEGER, resolved_at INTEGER, feedback TEXT
+    )`);
     resetBackgroundTaskLedgerForTest();
     resetPassiveAutomationBridge();
     // Never asked in macOS: only what happened in this session can block the script.
@@ -126,6 +138,7 @@ describe('a refused Reminders access across the runs of one session', () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     resetPassiveAutomationBridge();
+    approvals.db.close();
     await rm(workspace, { recursive: true, force: true });
   });
 

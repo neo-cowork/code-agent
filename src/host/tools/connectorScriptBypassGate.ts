@@ -15,6 +15,7 @@ import { EnvBlockedError } from '../permissions/envAssist/EnvBlockedError';
 import { calendarAccess } from '../permissions/envAssist/probes/passiveProbes';
 import { createShellPassiveBridge } from '../permissions/envAssist/probes/shellPassiveBridge';
 import { resolveShellBridgeClientFromEnv } from '../permissions/envAssist/shellBridge/client';
+import { CalendarAutoRecoveryFallbackParkError } from '../runtime/calendarAutoRecovery';
 import { resolveCanonicalRunPath } from '../runtime/runContext';
 import { isSensitiveCredentialPath } from '../sandbox/sensitivePaths';
 import { parseShellCommand } from '../security/commandParse';
@@ -24,7 +25,7 @@ import { isAutomationDenialOverridden } from '../services/infra/devFaultLoader';
 import { createLogger } from '../services/infra/logger';
 import { readScript } from './appleScriptReader';
 import { readProgram } from './programReader';
-import { HELD_BACKSLASH, quoteWord, releaseWord } from './scriptValues';
+import { gather, HELD_BACKSLASH, quoteWord, releaseWord } from './scriptValues';
 import { isBashToolName } from './toolNames';
 import type { ToolExecutionResult } from './types';
 
@@ -38,6 +39,8 @@ const MAX_SEGMENTS = 10_000;
 /** So many characters to read count as one more segment; following the values in a program takes longer. */
 const SHELL_CHARS = 256;
 const PROGRAM_CHARS = 64;
+/** A short word takes as much work as this many characters more. */
+const WORD_CHARS = 8;
 const MAX_REMEMBERED_SESSIONS = 200;
 
 const TARGETS: readonly ScriptTarget[] = ['mail', 'calendar', 'reminders'];
@@ -73,14 +76,14 @@ function eventKitTargets(code: string): ScriptTarget[] {
 }
 
 /** The same large script started a thousand times is not read a thousand times. */
-function canRead(text: string, charsPerSegment: number, walk: ScriptWalk): boolean {
-  walk.segmentsLeft.count -= Math.floor(text.length / charsPerSegment);
+function canRead(length: number, charsPerSegment: number, walk: ScriptWalk): boolean {
+  walk.segmentsLeft.count -= Math.floor(length / charsPerSegment);
   return walk.depth <= MAX_NESTED_SCRIPTS && walk.segmentsLeft.count >= 0;
 }
 
 /** Apps a script addresses, itself or through what it runs. `given` are the words handed to it when it starts. */
 function automationScriptTargets(text: string, javascript: boolean, walk: ScriptWalk, given: string[] = []): ScriptTarget[] {
-  if (!canRead(text, PROGRAM_CHARS, walk)) return [];
+  if (!canRead(text.length, PROGRAM_CHARS, walk)) return [];
   const { code, apps, scripts, shellCommands } = readScript(text, javascript, given);
   const nested = { ...walk, depth: walk.depth + 1 };
   for (const command of new Set(shellCommands)) walkCommand(command, nested);
@@ -96,7 +99,7 @@ const SCRIPT_RUNNER_NAME = /\bosascript\b/;
 /** Apps a program addresses through a library, or through the commands it starts. What it only prints or writes is text. */
 function programTargets(text: string, runner: string, walk: ScriptWalk): ScriptTarget[] {
   const language = runner.startsWith('python') ? 'python' : runner === 'node' ? 'javascript' : runner as 'ruby' | 'perl' | 'swift';
-  if (!canRead(text, PROGRAM_CHARS, walk)) return [];
+  if (!canRead(text.length, PROGRAM_CHARS, walk)) return [];
   const { code, apps, scripts, steps } = readProgram(text, language);
   const nested = { ...walk, depth: walk.depth + 1 };
   for (const { written, command, input } of steps) {
@@ -150,6 +153,7 @@ const PROGRAM_INLINE = /^-[a-zA-Z]*[eE]$|^-p$|^--(?:eval|print)$/;
 const SHELL_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{']);
 const LAUNCHERS = new Set(['time', 'gtimeout', 'caffeinate', 'arch', 'uv', 'xcrun', 'stdbuf']);
 const LAUNCHER_WORD = /^(?:-.*|\d+[smh]?|run|\w+=.*)$/s;
+const KEEPS_OUTPUT = new Set(['sudo', 'command', 'builtin', 'nohup']);
 // Their arguments are text to print or search, even when that text is a whole command line.
 const PRINT_PROGRAMS = new Set(['echo', 'printf']);
 const TEXT_PROGRAMS = new Set([...PRINT_PROGRAMS, 'grep', 'egrep', 'fgrep', 'rg', 'cat', 'tee', 'head', 'tail', 'sed', 'awk', 'man', 'which', 'type']);
@@ -160,11 +164,12 @@ const REMOTE_SHELL = 'ssh';
 const HERE_DOCUMENT = /^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.+-]+))/;
 const HERE_DOCUMENT_MARKER = '__neo_here_document_';
 const HERE_STRING_MARKER = '__neo_here_string_';
+const APPEND_MARKER = '__neo_append_';
 
 type ShellSegment = ReturnType<typeof parseShellCommand>['segments'][number];
 
 /** A list that only grows at its end, so a segment can keep the files as they were when it ran. */
-interface WrittenFile { file: string; read: () => string; before?: WrittenFile }
+interface WrittenFile { file: string; read: () => string; isAppended: boolean; before?: WrittenFile }
 
 interface ScriptWalk {
   cwd: string;
@@ -212,6 +217,11 @@ function liftHereDocuments(command: string): { command: string; bodies: Map<stri
         at += 2;
         while (/[ \t]/.test(line[at + 1] ?? '')) at += 1;
         continue;
+      } else if (line.startsWith('>>', at)) { // The parser does not say which of the two it read.
+        out += `> ${APPEND_MARKER}`;
+        at += 1;
+        while (/[ \t]/.test(line[at + 1] ?? '')) at += 1;
+        continue;
       } else if (character === '<') {
         const here = HERE_DOCUMENT.exec(line.slice(at));
         if (here) {
@@ -243,31 +253,44 @@ const programName = (program: string): string => path.posix.basename(program);
 
 function once(read: () => string): () => string {
   let text: string | undefined;
-  return () => (text ??= read().slice(0, MAX_SCRIPT_FILE_BYTES));
+  return () => (text ??= read());
 }
 
 function resolveFile(file: string, walk: ScriptWalk): string {
   return file.startsWith('~/') ? path.join(homedir(), file.slice(2)) : path.resolve(walk.cwd, file);
 }
 
-function addWritten(walk: ScriptWalk, file: string, read: WrittenFile['read']): void {
-  walk.written.last = { file: resolveFile(file, walk), read, before: walk.written.last };
+function addWritten(walk: ScriptWalk, file: string, read: WrittenFile['read'], isAppended = false): void {
+  walk.written.last = { file: resolveFile(file, walk), read, isAppended, before: walk.written.last };
 }
 
 /** Credentials and the data of another Neo are not read here, not even to look for a script: that needs approval first. */
 function isOffLimits(file: string, walk: ScriptWalk): boolean {
-  return isSensitiveCredentialPath(file, { homeDir: resolveCanonicalRunPath(homedir()), projectRoot: resolveCanonicalRunPath(walk.cwd) })
+  // A project's `.env` stays one wherever the command runs, so the file's own folder counts as the project here.
+  return isSensitiveCredentialPath(file, { homeDir: resolveCanonicalRunPath(homedir()), projectRoot: path.dirname(file) })
     || !evaluateToolSlotDataDirAccess('Read', { file_path: file }, walk.cwd).allowed;
 }
 
 function readScriptFile(file: string, walk: ScriptWalk): Buffer | undefined {
   const resolved = resolveFile(file, walk);
+  const added: WrittenFile[] = [];
   for (let written = walk.written.last; written; written = written.before) {
-    if (written.file === resolved) return Buffer.from(written.read(), 'utf8');
+    if (written.file !== resolved) continue;
+    added.unshift(written);
+    if (!written.isAppended) break;
   }
+  const before = added.length > 0 && !added[0].isAppended ? undefined : readStoredFile(resolved, walk);
+  if (added.length === 0) return before;
+  return Buffer.from(gather(function* texts() {
+    yield before?.toString('utf8') ?? '';
+    for (const { read } of added) yield read();
+  }()), 'utf8');
+}
+
+function readStoredFile(resolved: string, walk: ScriptWalk): Buffer | undefined {
   try {
     const stat = fs.statSync(resolved);
-    if (isOffLimits(fs.realpathSync(resolved), walk)) return undefined;
+    if (isOffLimits(resolved, walk) || isOffLimits(fs.realpathSync(resolved), walk)) return undefined;
     return stat.isFile() && stat.size <= MAX_SCRIPT_FILE_BYTES ? fs.readFileSync(resolved) : undefined;
   } catch {
     return undefined; // Missing or unreadable here: the command cannot run it either.
@@ -317,17 +340,70 @@ function walkProgram(runner: string, args: string[], stdin: () => string, walk: 
   return programTargets(inline.length > 0 ? inline.join('\n') : stdin(), runner, walk);
 }
 
+const ESCAPES: Readonly<Record<string, string>> = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', f: '\f', v: '\v', e: '\x1B', E: '\x1B', '\\': '\\', '"': '"', "'": "'" };
+const unescape = (text: string): string => text.replace(/\\(?:0?([0-7]{1,3})|x([\da-fA-F]{1,2})|([ntrabfveE\\"']))/g, (_whole, octal: string | undefined, hex: string | undefined, letter: string) => (
+  octal ? String.fromCharCode(parseInt(octal, 8)) : hex ? String.fromCharCode(parseInt(hex, 16)) : ESCAPES[letter]));
+const filesOf = (args: string[]): string[] => args.filter((arg) => !/^-./.test(arg));
+
+/** `printf` uses its format again until no words are left. */
+function* printfTexts([format = '', ...words]: string[]): Generator<string> {
+  const pieces = format.split(/(%%|%[-+ #0]*\d*(?:\.\d+)?[a-zA-Z])/);
+  let used = 0;
+  do {
+    const before = used;
+    for (const [index, piece] of pieces.entries()) {
+      if (index % 2 === 0) yield unescape(piece);
+      else if (piece === '%%') yield '%';
+      else {
+        const word = words[used] ?? '';
+        used += 1;
+        yield piece.endsWith('b') ? unescape(word) : word;
+      }
+    }
+    if (used === before) return;
+  } while (used < words.length);
+}
+
+/** What a program prints, where the command says it. What another one does with its input or its words is not known. */
+function* printedTexts(name: string, args: string[], stdin: () => string, read: (file: string) => string): Generator<string> {
+  if (name === 'echo') {
+    const from = args.findIndex((arg) => !/^-[neE]+$/.test(arg));
+    const text = from < 0 ? '' : gather(args.slice(from), ' ');
+    // `echo` of zsh and sh reads `\n` as a line end, the one of bash only with -e.
+    yield args.slice(0, Math.max(0, from)).some((arg) => arg.includes('E')) ? text : unescape(text);
+    if (!args.slice(0, Math.max(0, from)).some((arg) => arg.includes('n'))) yield '\n';
+  } else if (name === 'printf') yield* printfTexts(args[0] === '--' ? args.slice(1) : args);
+  else if (name === 'tee') yield stdin();
+  else if (name === 'cat') {
+    const files = filesOf(args);
+    for (const file of files.length > 0 ? files : ['-']) yield file === '-' ? stdin() : read(file);
+  } else if (name === 'head' || name === 'tail') {
+    const [, sign = '', count = '10'] = /(?:^|\s)-(?:n ?|-lines=)?([+-]?)(\d+)(?=\s|$)/.exec(args.join(' ')) ?? [];
+    const [file] = filesOf(args).filter((arg) => !/^[+-]?\d+$/.test(arg));
+    const lines = (file === undefined ? stdin() : read(file)).split(/(?<=\n)/);
+    const limit = Number(count);
+    if (name === 'head') yield lines.slice(0, sign === '-' ? -limit : limit).join('');
+    else yield lines.slice(sign === '+' ? limit - 1 : -limit).join('');
+  } else if (name === SCRIPT_COMPILER) {
+    // It keeps the script of its -e words, a file or its input.
+    yield args.join('\n');
+    for (const file of filesOf(args)) yield `\n${read(file)}`;
+    yield `\n${stdin()}`;
+  }
+}
+
 /** `bash x.sh`, `source x.sh`, or a script run by its path, whose first line names the runner. */
 function walkScriptFile(file: string, args: string[], walk: ScriptWalk, asShell: boolean): void {
   const resolved = resolveFile(file, walk);
   const text = readScriptText(file, walk);
   if (!text || text.includes('\0') || walk.followed.has(resolved)) return;
+  // A shell reads a file without a first line for another program itself.
   const [, interpreter = '', options = ''] = /^#!\s*(\S+)[ \t]*([^\n]*)/.exec(text) ?? [];
   const runner = [interpreter, ...options.split(/\s+/)].filter((word) => word && word !== '-S');
   if (programName(interpreter) === 'env') runner.shift();
   const nested = { ...walk, depth: walk.depth + 1, followed: new Set([...walk.followed, resolved]) };
-  if (asShell || SHELLS.has(programName(runner[0] ?? ''))) walkCommand(text, nested);
-  else if (runner.length > 0) walkWords([...runner, resolved, ...args], () => '', nested);
+  if (asShell || runner.length === 0 || SHELLS.has(programName(runner[0]))) walkCommand(text, nested);
+  else walkWords([...runner, resolved, ...args], () => '', nested);
 }
 
 /** Is this word the program that settles what the segment does? */
@@ -337,7 +413,7 @@ const decidesSegment = (word: string): boolean => {
 };
 
 function walkWords(words: string[], stdin: () => string, walk: ScriptWalk): void {
-  if (walk.depth > MAX_NESTED_SCRIPTS) return;
+  if (!canRead(words.reduce((sum, word) => sum + word.length + WORD_CHARS, 0), SHELL_CHARS, walk)) return;
   let start = 0;
   if (LAUNCHERS.has(programName(words[start] ?? ''))) {
     start += 1;
@@ -394,7 +470,7 @@ function bodyLength(segments: ShellSegment[]): number {
 }
 
 function walkCommand(source: string, walk: ScriptWalk, input = ''): void {
-  if (!canRead(source, SHELL_CHARS, walk)) return;
+  if (!canRead(source.length, SHELL_CHARS, walk)) return;
   const { command, bodies } = liftHereDocuments(source);
   walkSegments(parseShellCommand(command).segments, bodies, walk, input);
 }
@@ -413,8 +489,14 @@ function walkCall(name: string, args: string[], walk: ScriptWalk): void {
 }
 
 function walkSegments(segments: ShellSegment[], bodies: Map<string, string>, walk: ScriptWalk, input = ''): void {
-  const expand = (word: string) => releaseWord(word).replace(/\$\{(\w+)\}/g, (whole, name: string) =>
-    walk.variables.get(name) ?? (name === 'HOME' ? homedir() : whole));
+  const expand = (word: string) => {
+    let room = MAX_SCRIPT_FILE_BYTES;
+    return releaseWord(word).replace(/\$\{(\w+)\}/g, (whole, name: string) => {
+      const value = walk.variables.get(name) ?? (name === 'HOME' ? homedir() : whole);
+      room -= value.length;
+      return room >= 0 && canRead(value.length, SHELL_CHARS, walk) ? value : whole;
+    });
+  };
   let piped: (() => string) | undefined = () => input;
   for (let index = 0; index < segments.length; index += 1) {
     if ((walk.segmentsLeft.count -= 1) < 0) return;
@@ -432,11 +514,12 @@ function walkSegments(segments: ShellSegment[], bodies: Map<string, string>, wal
     const upstream = piped;
     // Later writes and `cd` must not change what this segment read.
     const now: ScriptWalk = { ...walk, written: { last: walk.written.last } };
-    const stdin = once(() => [
-      ...segment.reads.map((read) => bodies.get(read.path) ?? (read.path.startsWith(HERE_STRING_MARKER)
-        ? expand(read.path.slice(HERE_STRING_MARKER.length)) : readScriptText(expand(read.path), now))),
-      upstream?.() ?? '',
-    ].join('\n'));
+    const stdin = once(() => gather(function* texts() {
+      for (const { path: read } of segment.reads) {
+        yield bodies.get(read) ?? (read.startsWith(HERE_STRING_MARKER) ? expand(read.slice(HERE_STRING_MARKER.length)) : readScriptText(expand(read), now));
+      }
+      if (segment.reads.length === 0) yield upstream?.() ?? '';
+    }()));
     const assignments = words.filter((word) => word !== 'export').map((word) => /^(\w+)=([\s\S]*)$/.exec(word));
     if (assignments.length > 0 && assignments.every((assignment) => assignment !== null)) {
       for (const [, name, value] of assignments) walk.variables.set(name, value);
@@ -449,14 +532,14 @@ function walkSegments(segments: ShellSegment[], bodies: Map<string, string>, wal
     } else if (words.length > 0) {
       walkWords(words, stdin, walk);
     }
-    // What the segment hands on: the words it prints, or the text and files it passes through.
-    const produced = once(() => [
-      args.join('\n'), stdin(),
-      ...(program === SCRIPT_COMPILER || (TEXT_PROGRAMS.has(program) && !PRINT_PROGRAMS.has(program)) ? args.map((arg) => readScriptText(arg, now)) : []),
-    ].join('\n'));
-    const outputs = [...segment.redirects.map((redirect) => redirect.path), ...(program === 'tee' ? args : []),
-      ...(program === SCRIPT_COMPILER && args.includes('-o') ? [args[args.indexOf('-o') + 1] ?? ''] : [])];
-    for (const output of outputs) addWritten(walk, expand(output), produced);
+    const [printer = '', ...given] = words.slice(Math.max(0, words.findIndex((word) => !KEEPS_OUTPUT.has(word))));
+    const produced = once(() => gather(printedTexts(programName(printer), given, stdin, (file) => readScriptText(file, now))));
+    for (const { path: file } of segment.redirects) {
+      const isAppended = file.startsWith(APPEND_MARKER);
+      addWritten(walk, expand(isAppended ? file.slice(APPEND_MARKER.length) : file), produced, isAppended);
+    }
+    if (programName(printer) === 'tee') for (const file of filesOf(given)) addWritten(walk, file, stdin, given.some((arg) => /^(?:-\w*a\w*|--append)$/.test(arg)));
+    if (program === SCRIPT_COMPILER && args.includes('-o')) addWritten(walk, args[args.indexOf('-o') + 1] ?? '', produced);
     piped = segment.terminator === '|' || segment.terminator === '|&' ? produced : undefined;
   }
 }
@@ -552,7 +635,8 @@ export async function trackConnectorAccess(
   try {
     result = await call;
   } catch (error) {
-    if (error instanceof EnvBlockedError && error.target === target) rememberRefusal(sessionId, target);
+    // The other error only says that asking for the calendar again failed or took too long.
+    if (error instanceof EnvBlockedError && error.target === target && !(error instanceof CalendarAutoRecoveryFallbackParkError)) rememberRefusal(sessionId, target);
     throw error;
   }
   const { metadata } = result;

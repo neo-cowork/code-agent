@@ -3,7 +3,7 @@
 import { toProgramCode, type ProgramLanguage } from './programSyntax';
 import { compareMoments, isUnknown, type Moment, type Opening, ProgramValues, type Way } from './programValues';
 import { lexScript } from './scriptLexer';
-import type { Value } from './scriptValues';
+import { gather, type Value } from './scriptValues';
 
 interface ProgramReading {
   /** The program without its strings and comments. */
@@ -25,8 +25,26 @@ interface Step {
 }
 
 /** Text that goes into a file. Whatever is written to one opening of the file stays together. */
-interface Write { path: string; text: string; moment: Moment; opened: Opening; isAppended: boolean; /** At some moment that is not known. */ isLoose: boolean }
-interface Start { command?: string[] | string; input: string; moment: Moment; positions: readonly number[] }
+interface Write { path: string; text: string; moment: Moment; opened: Pick<Opening, 'id' | 'positions'>; isAppended: boolean; /** At some moment that is not known. */ isLoose: boolean }
+/** Text that goes to a process, or to something that is open and has no path. */
+interface Input { text: string; at: number; moment: Moment; isLoose: boolean; opened: Opening }
+interface Start {
+  command?: string[] | string;
+  input: string;
+  moment: Moment;
+  positions: readonly number[];
+  /** From the name of the call to its last bracket. */
+  from: number;
+  to: number;
+  /** What it reads from, when that was opened before: `stdin=pipe`, `open2($out, $in, ...)`. */
+  readsFrom: string[];
+}
+
+/** Does this process read that text? It does when the text goes to what its call gave, to what it reads from, or in a block of the call. */
+function reads({ from, to, moment, readsFrom }: Start, { at, moment: written, isLoose, opened }: Input): boolean {
+  const isSame = (turn: Moment | undefined) => !turn || moment.slice(0, -1).every((position, index) => position === turn[index]);
+  return (from >= opened.from && from < opened.to && isSame(opened.turn)) || (((at > from && at < to) || readsFrom.includes(opened.id)) && isSame(isLoose ? undefined : written));
+}
 
 /** Puts the writes of a program between the commands it starts. */
 function* takeSteps(starts: Start[], writes: Write[], values: ProgramValues): Generator<Step> {
@@ -46,7 +64,7 @@ function* takeSteps(starts: Start[], writes: Write[], values: ProgramValues): Ge
       texts.push(part.text);
       if (!isGone) opened = part.isAppended || part.isLoose || !values.isCertain(part.opened.positions, now) ? undefined : part.opened.id;
     }
-    return texts.reverse().join('');
+    return gather(texts.reverse());
   };
   let write = waiting.next().value;
   for (const { command, input, moment, positions } of starts.sort(byTime)) {
@@ -108,13 +126,18 @@ export function readProgram(text: string, language: ProgramLanguage): ProgramRea
   const writes: Write[] = [];
   const starts: Start[] = [];
   const atEnd = [code.length + 1];
-  const inputs = new Set<string>();
+  const inputs: Input[] = [];
 
+  const textOf = (content: Value | undefined, ending = '') => gather([gather(content ? values.resolve(content) : [], '\n'), ending]);
+  const type = (text: string, owner: string, at: number, way: Way | undefined) => {
+    const opened = values.openedAt(owner.replace(/\. ?(?:stdin|fileHandleForWriting)\b.*$/s, ''), at, way);
+    inputs.push({ text, at, moment: way?.moment ?? [at], isLoose: !way, opened });
+  };
   const write = (paths: string[], content: Value | undefined, at: number, way: Way | undefined, owner = '', ending = '') => {
-    const text = `${content ? values.resolve(content).join('\n') : ''}${ending}`;
-    // Not a path but something else that is open: it can be a command that reads its script.
-    if (paths.every(isUnknown)) inputs.add(text);
-    const opened = way && owner ? values.openedAt(owner, at, way) : { id: way?.moment.join() ?? '', positions: way?.positions ?? [], modes: [] };
+    const text = textOf(content, ending);
+    // A file with an unknown name, or something else that is open: it can be a command that reads its script.
+    if (owner && paths.every(isUnknown)) type(text, owner, at, way);
+    const opened = owner ? values.openedAt(owner, at, way) : { id: way?.moment.join() ?? '', positions: way?.positions ?? [], modes: [] };
     const isAppended = /append/.test(code.slice(at, at + 'append'.length)) || opened.modes.some((mode) => APPEND_MODE.test(mode));
     for (const path of new Set(paths)) writes.push({ path, text, moment: way?.moment ?? [-1], opened, isAppended, isLoose: !way });
   };
@@ -129,12 +152,13 @@ export function readProgram(text: string, language: ProgramLanguage): ProgramRea
     const runner = RUNNERS[language].find(({ calls }) => names.some((full) => calls.test(full)));
     if (runner) {
       const typed = labelled(INPUT_LABEL);
-      const input = [...(typed ? values.resolve(typed) : []), ...plain.flatMap((value) => values.option(value, 'input'))].join('\n');
+      const input = gather([...(typed ? values.resolve(typed) : []), ...plain.flatMap((value) => values.option(value, 'input'))], '\n');
       const given = plain.slice(runner.from, runner.to);
-      const start = { input, moment: way?.moment ?? atEnd, positions: way?.positions ?? [at] };
+      const readsFrom = [labelled(/^stdin$/), ...plain.slice(0, runner.from)].flatMap((value) => (value ? values.openedAt(value.code.trim().replace(/^my /, ''), at, way).id : []));
+      const start = { input, moment: way?.moment ?? atEnd, positions: way?.positions ?? [at], from: at, to: values.endOf(open), readsFrom };
       // One text is a whole command line; Perl marks a pipe in it: `open(P, "| cat")`.
       const lines = given.length === 1 ? values.resolve(given[0]) : [];
-      for (const line of lines) starts.push({ ...start, command: line.replace(PERL_PIPE, '') });
+      for (const line of lines) starts.push({ ...start, command: language === 'perl' ? line.replace(PERL_PIPE, '') : line });
       for (const words of lines.length > 0 ? [] : values.commands(given)) {
         if (PERL_PIPE.test(words[0] ?? '')) words.shift();
         if (runner.argv0) words.splice(1, 1);
@@ -158,9 +182,9 @@ export function readProgram(text: string, language: ProgramLanguage): ProgramRea
       const target = labelled(/^(?:toFile|to)$/);
       const base = { code: owner, at };
       if (target) write(values.resolve(target), base, at, way);
-      else if (name === 'communicate' || /\.stdin$/.test(owner)) {
-        for (const text of values.resolve(labelled(INPUT_LABEL) ?? args[0]?.value ?? base)) inputs.add(text);
-      } else write(values.resolve(base), args[0]?.value, at, way, owner, name === 'puts' ? '\n' : '');
+      else if (name === 'communicate' || /\.stdin$/.test(owner)) type(textOf(labelled(INPUT_LABEL) ?? args[0]?.value, name === 'puts' ? '\n' : ''), owner, at, way);
+      // `write_text` opens the file each time.
+      else write(values.resolve(base), args[0]?.value, at, way, name.startsWith('write_') ? '' : owner, name === 'puts' ? '\n' : '');
     }
   };
 
@@ -175,8 +199,8 @@ export function readProgram(text: string, language: ProgramLanguage): ProgramRea
     const ways = values.waysTo(at);
     for (const way of ways.length > 0 ? ways : [undefined]) values.along(way, () => readCall(name, called, owner, at, at + match[0].length - 1, way));
   }
-  const typed = [...inputs].filter(Boolean).join('\n');
-  for (const start of starts) start.input = [start.input, typed].filter(Boolean).join('\n');
-  starts.push({ input: '', moment: atEnd, positions: [code.length] });
+  inputs.sort((first, second) => compareMoments(first.moment, second.moment));
+  for (const start of starts) start.input = gather([start.input, ...inputs.filter((input) => reads(start, input)).map(({ text: typed }) => typed)]);
+  starts.push({ input: '', moment: atEnd, positions: [code.length], from: code.length, to: code.length, readsFrom: [] });
   return { ...reading, steps: takeSteps(starts, writes, values) };
 }

@@ -15,7 +15,16 @@ export interface Way {
   /** From the outside in: the call that led into each function, the round that each loop is in. */
   turns: ReadonlyArray<{ block: Block; chosen?: number; moment: Moment; positions: readonly number[] }>;
 }
-export interface Opening { id: string; positions: readonly number[]; modes: string[] }
+export interface Opening {
+  /** Each round of a loop and each call of a function opens another one. */
+  id: string;
+  positions: readonly number[];
+  modes: string[];
+  /** The code that opens it, and the turn that this code is in; none when it is in a function this way does not lead through. */
+  from: number;
+  to: number;
+  turn?: Moment;
+}
 
 const MARK = '\uFFFC';
 export const isUnknown = (text: string): boolean => text.startsWith(MARK) && text.indexOf(MARK, 1) === text.length - 1;
@@ -25,7 +34,7 @@ const MAX_COMMANDS = 20;
 const MAX_CALLS = 20;
 const MAX_WAYS = 40;
 // Calls whose result says the same as their first argument, or is the path they were given.
-const PASSES_ON = /^(?:str|String|list|tuple|sorted|Array|dedent|cleandoc|split|raw|from|Path|PurePath|Pathname|URL|open|openSync|createWriteStream|expanduser|abspath|realpath|expand_path|fsencode)$/;
+const PASSES_ON = /^(?:str|String|list|tuple|sorted|Array|dedent|cleandoc|split|raw|from|Path|PurePath|Pathname|URL|open|openSync|createWriteStream|expanduser|abspath|realpath|expand_path|fsencode|Data)$/;
 const QUOTES = /^(?:quote|escape|shellescape|shelljoin)$/;
 const WRITES_JSON = /^(?:stringify|dumps)$/;
 const PATH_MODULE = /(?:^|\.)path$|^posixpath$|^File$/;
@@ -52,6 +61,11 @@ export class ProgramValues extends ScriptValues {
 
   constructor(code: string, strings: string[], private readonly isPerl: boolean) {
     super(code, strings, 'program');
+  }
+
+  /** Where the bracket that opens here closes. */
+  endOf(open: number): number {
+    return this.closeOf(open) ?? open;
   }
 
   /** The arguments of the call whose bracket opens here. */
@@ -128,14 +142,22 @@ export class ProgramValues extends ScriptValues {
     });
   }
 
-  /** Where and how the file or process that a name stands for was opened. Each turn of a loop or function opens another one. */
-  openedAt(owner: string, at: number, way: Way): Opening {
-    const [value = { code: owner, at }] = /^[\w$]+$/.test(owner) ? this.reaching(owner, at, 0) : [];
-    const turn = [...way.turns].reverse().find(({ block }) => value.at >= block.start && value.at < block.end);
+  /** Where and how the file or process that an expression stands for was opened. */
+  openedAt(owner: string, at: number, way: Way | undefined): Opening {
+    let value: Value = { code: owner, at };
+    for (let step = 0; step < MAX_CALLS && /^[\w$]+$/.test(value.code.trim()); step += 1) {
+      const next = this.reaching(value.code.trim(), value.at, 0).map((one) => one.parts?.[0] ?? one).find(({ code }) => code);
+      if (!next) break;
+      value = next;
+    }
+    const from = value.at === at ? Math.max(0, this.code.lastIndexOf(owner, at)) : Math.max(value.at, this.code.indexOf(value.code, value.at));
+    const turn = [...way?.turns ?? []].reverse().find(({ block }) => from >= block.start && from < block.end);
     return {
-      id: [...turn?.moment ?? [], value.at].join(),
-      positions: [...turn?.positions ?? [], value.at],
+      // A name that nothing sets is opened by a call it is given to: `open2($out, $in, "cat")`.
+      id: /^[\w$]+$/.test(value.code.trim()) ? value.code.trim() : [...turn?.moment ?? [], from].join(),
+      positions: [...turn?.positions ?? [], from],
       modes: [...value.code.matchAll(/"\d+"/g)].flatMap(([literal]) => this.text(literal) ?? []),
+      from, to: from + value.code.length, turn: turn?.moment ?? (!way || this.handlerAt(from) ? undefined : []),
     };
   }
 
@@ -158,7 +180,12 @@ export class ProgramValues extends ScriptValues {
         if (text !== undefined) return [[text]];
         return reached.code.startsWith('{') ? [[]] : this.words(this.members(reached), depth + 1);
       });
-      if (ends.length > 0) lines = lines.flatMap((line) => ends.map((end) => [...line, ...end])).slice(0, MAX_COMMANDS);
+      if (lines.length === 1 && ends.length === 1) {
+        for (const word of ends[0]) lines[0].push(word); // A long list grows word by word.
+      } else if (ends.length > 0) {
+        const pairs = lines.flatMap((line) => ends.slice(0, MAX_COMMANDS).map((end) => [line, end] as const)).slice(0, MAX_COMMANDS);
+        lines = pairs.map(([line, end]) => [...line, ...end]);
+      }
     }
     return lines;
   }

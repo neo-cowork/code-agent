@@ -192,7 +192,7 @@ function rubyBlock(before: string, names: string | undefined): { open: string; c
 function fromRuby(source: string): string {
   const code = joinLines(source, '([')
     .replace(/::/g, '.').replace(/&\./g, '.').replace(/ ?\n ?\./g, '.').replace(/=>/g, ':')
-    .replace(/@{1,2}(\w+)/g, 'self_$1').replace(/(\w)[?!](?=[ .()\n])/g, '$1')
+    .replace(/^( *)(\w+(?: ?, ?\w+)+) ?=(?!=)/gm, '$1[$2] =').replace(/@{1,2}(\w+)/g, 'self_$1').replace(/(\w)[?!](?=[ .()\n])/g, '$1')
     // A block in braces with names; one without names is read as it stands.
     .replace(/ ?\{ ?\|([^|\n]{0,200})\|/g, ' do |$1|\n\uE000');
   const out: string[] = [];
@@ -281,8 +281,10 @@ function fromSwift(source: string): string {
     .replace(/\bfor (\w+) in ([^{\n]{1,400})\{/g, 'for ($1 of $2) {')
     .replace(/\b(if|while|guard|switch) (?!\()([^{\n]{1,400})\{/g, '$1 ($2) {')
     // A process is started by `run()`; what it runs was set on it before.
-    .replace(/\b(\w+)\.(executableURL|launchPath|arguments) ?=/g, (_whole, name: string, field: string) => `${name}_${field === 'arguments' ? field : 'executable'} =`)
-    .replace(/\b(\w+)\.(?:run|launch) ?\( ?\)/g, 'Process.run($1_executable, $1_arguments)');
+    .replace(/\b(\w+)\.(executableURL|launchPath|arguments|standardInput) ?=/g, (_whole, name: string, field: string) => (
+      `${name}_${/^(?:arguments|standardInput)$/.test(field) ? field : 'executable'} =`))
+    .replace(/\b(\w+)\.(?:run|launch) ?\( ?\)/g, (_whole, name: string, _at: number, code: string) => (
+      `Process.run(${name}_executable,${code.includes(`${name}_arguments =`) ? ` ${name}_arguments,` : ''} stdin: ${name}_standardInput)`));
 }
 
 export function toProgramCode({ code: raw, strings }: LexedScript, language: ProgramLanguage): ProgramCode {

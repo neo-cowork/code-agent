@@ -47,7 +47,7 @@ const JAVASCRIPT_ADD = /(?<![\w.$])([\w$]+) ?(?:\+= ?|\. ?(append|push|extend) ?
 const JAVASCRIPT_WALK = /\bfor ?\((?:(?:const|let|var) )?(?:([\w$]+)|\[([\w$, ]{1,200})\]) of /g;
 const JAVASCRIPT_FUNCTION = /\bfunction\b ?([\w$]*) ?\(([^()]{0,400})\)\s?(?=\{)|(?:\(([^()]{0,400})\)|(?<![\w$])([\w$]+)) ?=>\s?/g;
 const JAVASCRIPT_CONTROL = /\b(?:(if|for|while|switch|catch) ?\(|else\b\s?(?!if\b))/g;
-const WALKS_LIST = /\. ?(?:forEach|map|flatMap|filter|some|every|find|each|flat_map) ?\($/;
+const WALKS_LIST = /\. ?(?:forEach|map|flatMap|filter|some|every|find|each\w*|flat_map|select) ?\($/;
 const PARAMETER = /^(?:([\w$]+) )?([\w$]+) ?(?::(.*))?$/s;
 const LABEL = /^([\w$]+) ?:(?!:)/;
 
@@ -63,7 +63,7 @@ const MAX_JOINED = 20;
 const MAX_ITEMS = 2_000;
 const MAX_EXPRESSION_CHARS = 1_000;
 /** Longer than any script that is read. */
-const MAX_TEXT_CHARS = 512 * 1024;
+const MAX_TEXT_CHARS = 256 * 1024;
 
 /** Splits at separators outside any brackets. */
 export function split(text: string, separators: string): string[] {
@@ -115,6 +115,18 @@ function closing(text: string): number {
 }
 
 export const isInBrackets = (text: string): boolean => text.startsWith('(') && closing(text) === text.length - 1;
+
+/** Puts texts together, but reads no more of them than fit into the longest text that is looked at. */
+export function gather(texts: Iterable<string>, link = ''): string {
+  let all = '';
+  let isFirst = true;
+  for (const text of texts) {
+    all += isFirst ? text : `${link}${text}`;
+    isFirst = false;
+    if (all.length >= MAX_TEXT_CHARS) return all.slice(0, MAX_TEXT_CHARS);
+  }
+  return all;
+}
 
 /** The shared shell parser loses its place at a backslash next to a quote, so this stands in for one until it is done. */
 export const HELD_BACKSLASH = '\uE05C';
@@ -228,6 +240,7 @@ export class ScriptValues {
   }
 
   protected known(text: string, at: number): Value {
+    this.steps -= text.length >> 9; // A long text takes as much work as many short ones.
     return { code: `"${this.strings.push(text) - 1}"`, at };
   }
 
@@ -272,10 +285,11 @@ export class ScriptValues {
     let joined: Value[] | undefined;
     for (const [index, part] of parts.entries()) {
       const ends = this.follow(part, depth + 1);
+      const pairs = joined?.flatMap((head) => ends.slice(0, MAX_JOINED).map((end) => [head, end] as const)).slice(0, MAX_JOINED);
       // From the second sum on the list is new, so a long one can grow item by item.
       const own = index > 1 && joined?.length === 1 && ends.length === 1 ? joined[0].list : undefined;
       if (own) for (const added of this.items(ends[0]).slice(0, MAX_ITEMS - own.length)) own.push(added);
-      else joined = joined?.flatMap((head) => ends.map((end) => this.add(head, end))).slice(0, MAX_JOINED) ?? ends;
+      else joined = pairs ? this.each(pairs, ([head, end]) => [this.add(head, end)]) : ends;
     }
     return joined ?? [];
   }
@@ -283,8 +297,10 @@ export class ScriptValues {
   /** Text goes behind text; anything else becomes a list, or goes to the end of one. */
   private add(head: Value, end: Value): Value {
     const [first, last] = [this.text(head.code), this.text(end.code)];
-    if (first !== undefined && last !== undefined) return this.known(`${first}${last}`.slice(0, MAX_TEXT_CHARS), head.at);
-    return { code: '', at: head.at, list: [...this.items(head), ...this.items(end)].slice(0, MAX_ITEMS) };
+    if (first !== undefined && last !== undefined) return this.known(gather([first, last]), head.at);
+    const items = this.items(head);
+    this.steps -= items.length >> 6;
+    return { code: '', at: head.at, list: [...items, ...this.items(end).slice(0, MAX_ITEMS - items.length)] };
   }
 
   private items(side: Value): Value[] {

@@ -234,6 +234,42 @@ describe.each(APPS)('a script that controls $en is recognized', ({ target, en, z
     expect(await blockedApp(run.replace('$PWD_DIR', cwd))).toBe(target);
   });
 
+  describe.each([['English name', en], ['Chinese name', zh]])('written and run by its path in one command, %s', (_language, name) => {
+    const telling = (app: string) => `osascript -e 'tell application "${app}" to activate'`;
+    const file = (first: string, body: string) => lines("cat > r.sh <<'EOF'", first, body, 'EOF');
+    it.each<[string, (app: string) => string]>([
+      ['#!/bin/bash', (app) => file('#!/bin/bash', telling(app))],
+      ['#!/usr/bin/env bash', (app) => file('#!/usr/bin/env bash', telling(app))],
+      ['#!/usr/bin/osascript', (app) => file('#!/usr/bin/osascript', `tell application "${app}" to activate`)],
+      ['#!/usr/bin/env python3', (app) => file('#!/usr/bin/env python3', `import subprocess\nsubprocess.run(["osascript", "-e", 'tell application "${app}" to activate'])`)],
+      ['no first line', (app) => file('# weekly report', telling(app))],
+      ['cat with the file last', (app) => lines("cat <<'EOF' > r.sh", '#!/bin/bash', telling(app), 'EOF')],
+      ['tee', (app) => lines("tee r.sh > /dev/null <<'EOF'", '#!/bin/bash', telling(app), 'EOF')],
+      ['a pipe to tee', (app) => lines("cat <<'EOF' | tee r.sh", '#!/bin/bash', telling(app), 'EOF')],
+      ['printf', (app) => `printf '#!/bin/bash\\nosascript -e "tell application \\\\"${app}\\\\" to activate"\\n' > r.sh`],
+      ['printf with words', (app) => `printf '%s\\n' '#!/bin/bash' "osascript -e 'tell application \\"${app}\\" to activate'" > r.sh`],
+      ['echo, line by line', (app) => `echo '#!/bin/bash' > r.sh; echo "osascript -e 'tell application \\"${app}\\" to activate'" >>r.sh`],
+      ['echo and tee -a', (app) => lines("echo '#!/bin/bash' > r.sh", "tee -a r.sh <<'EOF'", telling(app), 'EOF')],
+    ])('%s', async (_form, write) => {
+      const run = 'chmod +x r.sh && ./r.sh';
+      expect(await blockedApp(`${write(name)}\n${run}`)).toBe(target);
+      expect(await blockedApp(`${write(name)}\nchmod +x "$PWD/r.sh"`), 'made executable, not run').toBeUndefined();
+      expect(await blockedApp(`${write('Notes')}\n${run}`), 'the same file for Notes').toBeUndefined();
+      expect(await blockedApp(`${write(name)}\necho 'ls' > r.sh\n${run}`), 'replaced before it runs').toBeUndefined();
+      // What a real shell writes is read the same way.
+      execFileSync('/bin/bash', ['-c', write(name)], { cwd });
+      expect(await blockedApp('./r.sh')).toBe(target);
+    });
+
+    it('text that another program changes on the way is not what the script gets', async () => {
+      const both = `printf '%s\\n' beep 'tell application "${name}" to activate'`;
+      expect(await blockedApp(`${both} | cat | osascript`)).toBe(target);
+      expect(await blockedApp(`${both} | tail -n +2 | osascript`)).toBe(target);
+      expect(await blockedApp(`${both} | head -1 | osascript`)).toBeUndefined();
+      expect(await blockedApp(`${both} | grep -v '${name}' | osascript`)).toBeUndefined();
+    });
+  });
+
   it('as a compiled script, by app path or by bundle id', async () => {
     const compiled = (body: Buffer) => Buffer.concat([Buffer.from('FasdUAS 1.101.10\0\0\0'), body, Buffer.from('\0\0\xfa\xde\xde\xad', 'latin1')]);
     writeFileSync(join(cwd, 'by-path.scpt'), compiled(Buffer.from(`\0\0alis\0\0\0\0${en}.app\0\0`)));
