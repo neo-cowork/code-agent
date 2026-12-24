@@ -8,6 +8,7 @@ import { SessionRepository } from '../../../../src/host/services/core/repositori
 import { applyTestSessionSchema } from '../../../utils/applyTestSessionSchema';
 import { HostReasonCode } from '../../../../src/shared/contract/permission';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
+import type { SessionManager } from '../../../../src/host/services/infra/sessionManager';
 import {
   describeMutatingDesktopAction,
   EXECUTED_TASK_ACTIONS_LIMIT,
@@ -19,15 +20,15 @@ const h = vi.hoisted(() => ({
   manager: undefined as unknown,
   db: undefined as unknown as Database.Database,
   repository: undefined as unknown as SessionRepository,
-  scenario: 'return_then_timeout' as 'return_then_timeout' | 'denied_press_key',
+  scenario: 'return_then_timeout' as 'return_then_timeout' | 'denied_press_key' | 'type_then_denied_return',
   locale: 'zh' as 'zh' | 'en',
 }));
 
-const storage = {
-  addMessageToSession: async (sessionId: string, message: Message) => {
+const storage: Pick<SessionManager, 'addMessageToSession' | 'updateMessage'> = {
+  addMessageToSession: async (sessionId, message) => {
     h.repository.addMessage(sessionId, message);
   },
-  updateMessage: async (id: string, patch: Partial<Message>) => {
+  updateMessage: async (id, patch) => {
     h.repository.updateMessage(id, patch);
   },
 };
@@ -81,6 +82,24 @@ vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
           data: { toolCallId: 'c-ret', success: true, output: 'submitted' },
         });
         throw new Error('Model first-byte timeout');
+      }
+      if (h.scenario === 'type_then_denied_return') {
+        await this.options.onEvent({
+          type: 'tool_call_start',
+          data: { id: 'c-click-2', name: 'mcp__cua-driver__click', arguments: {} },
+        });
+        await this.options.onEvent({
+          type: 'tool_call_end',
+          data: { toolCallId: 'c-click-2', success: true, output: 'clicked' },
+        });
+        await this.options.onEvent({
+          type: 'tool_call_start',
+          data: { id: 'c-type-2', name: 'mcp__cua-driver__type_text', arguments: { text: 'DO-NOT-LEAK-PASSWORD' } },
+        });
+        await this.options.onEvent({
+          type: 'tool_call_end',
+          data: { toolCallId: 'c-type-2', success: true, output: 'typed' },
+        });
       }
       await this.options.onEvent({
         type: 'tool_call_start',
@@ -215,7 +234,8 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     await wake(task, 'failed');
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain('按下 Return 键');
-    expect(prompts[0]).toContain('不要说成未执行、未定位或未提交');
+    expect(task.executedActionsHadSubmit).toBe(true);
+    expect(prompts[0]).toContain('不要说成未执行、未按回车或未提交');
   });
 
   it('does not record a denied press_key that never executed', async () => {
@@ -234,5 +254,63 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     });
     expect(woke[0].executedActions).toBeUndefined();
     expect(woke[0].resultText).not.toContain('停下前已执行的操作');
+  });
+
+  it('allows reporting an unsent submission when click and type succeeded but Return was denied', async () => {
+    h.scenario = 'type_then_denied_return';
+    center.spawn({
+      sessionId: 'session-cua-timeout',
+      title: '登录提交',
+      shortName: '登录提交',
+      laneKey: 'desktop',
+      submissionKey: 'fb-6022-type-then-denied',
+      prompt: '在登录窗口输入密码并按回车',
+      workspaceScope: createWorkspaceScope('project-cua', [{ sourceId: 'root', path: '/tmp/cua-project', role: 'primary', access: 'read_write' }]),
+    });
+    await vi.waitFor(() => {
+      expect(woke).toHaveLength(1);
+    });
+    const task = woke[0];
+    expect(task.executedActions).toEqual(['点击', '输入文本']);
+    expect(task.executedActionsHadSubmit).toBeUndefined();
+    expect(task.resultText).toContain('停下前已执行的操作：点击、输入文本');
+    expect(task.resultText).not.toContain('不要说成未执行、未按回车或未提交');
+    expect(task.resultText).not.toContain('请勿将这些已执行的操作说成未执行、未按回车或未提交');
+    expect(task.resultText).toContain('尚未发送的提交');
+    expect(task.resultText).not.toContain('DO-NOT-LEAK-PASSWORD');
+
+    const prompts: string[] = [];
+    const wake = createForegroundWake({
+      getTaskManager: () => ({
+        getSessionState: () => ({ status: 'idle' }),
+        getWaitingQueue: () => [],
+        hasActivePrimaryRun: () => false,
+        getOrCreateCurrentOrchestrator: () => ({
+          isProcessing: () => false,
+          getMessages: () => [],
+          sendMessage: async (prompt: string) => { prompts.push(prompt); },
+        }),
+        setSessionContext: () => undefined,
+        deliverForegroundReply: async () => undefined,
+        setWorkingDirectory: () => undefined,
+        on: () => undefined,
+        onRunIdle: () => undefined,
+        emitAgentEventForSession: () => undefined,
+        observeAgentEvents: () => () => undefined,
+      }) as never,
+      loadSession: async () => ({ id: 'session-cua-timeout', messages: [] }) as never,
+      hasQueuedUserInput: () => false,
+      isVoiceSession: () => false,
+      recordWakeFailureNote: async () => undefined,
+      recordWakeDeferredNote: async () => undefined,
+      setTimeout: (cb) => setTimeout(cb, 0),
+      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      isOwnerSignedIn: () => true,
+      logger: { info: () => undefined, warn: () => undefined },
+    });
+    await wake(task, 'failed');
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('尚未发送的提交');
+    expect(prompts[0]).not.toContain('未按回车或未提交');
   });
 });

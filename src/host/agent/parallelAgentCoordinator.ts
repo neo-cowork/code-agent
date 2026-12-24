@@ -510,9 +510,10 @@ export class ParallelAgentCoordinator extends EventEmitter {
         enhancedPrompt += formatSharedContextForPrompt(this.sharedContext);
       }
 
+      const effectiveWorktreePath = activeWorktree?.worktreePath ?? executionContext.worktreePath;
       const completionFacts = new SubagentCompletionFacts(
-        recovered.worktreePath ?? executionContext.worktreePath ?? executionContext.cwd,
-        !!(recovered.worktreePath ?? executionContext.worktreePath),
+        effectiveWorktreePath ?? executionContext.cwd,
+        Boolean(effectiveWorktreePath),
       );
       const executionPromise = executor.execute({
         prompt: resolvedPrompt,
