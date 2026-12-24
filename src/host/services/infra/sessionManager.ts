@@ -38,6 +38,7 @@ import { clearScheduleDraftRequest } from '../../cron/scheduleDraftRequests';
 import { clearSessionRuntimeCaches } from '../../session/sessionCacheLifecycle';
 import { trackPendingSessionTitle } from '../../session/pendingSessionTitle';
 import { removeToolScreenshotDir } from '../../tools/utils/toolScreenshotDir';
+import { removeSessionToolResultSpills } from '../../utils/toolResultSpill';
 import { withoutTaskOutcomeMarker } from '../../task/taskOutcomeMarkerStrip';
 
 import { Disposable, getServiceRegistry } from '../serviceRegistry';
@@ -819,12 +820,10 @@ export class SessionManager implements Disposable {
     }
     clearScheduleDraftRequest(sessionId);
     // Companion retains its own durable cleanup job after committing the tombstone.
-    if (!commit) await removeToolScreenshotDir(sessionId);
+    if (!commit) await Promise.all([removeToolScreenshotDir(sessionId), removeSessionToolResultSpills(sessionId)]);
 
     this.sessionCache.delete(sessionId);
-    if (this.currentSessionId === sessionId) {
-      this.currentSessionId = null;
-    }
+    if (this.currentSessionId === sessionId) this.currentSessionId = null;
 
     releaseLspOwnerBestEffort(sessionId, 'session-deleted');
 
@@ -840,8 +839,8 @@ export class SessionManager implements Disposable {
     clearScheduleDraftRequest(sessionId);
     await (await import('../surfaceExecution/ManagedBrowserProviderAdapter')).getManagedBrowserProviderAdapter().clearConversationResumeState(sessionId);
     await this.deleteTerminalFrames(sessionId);
-    // 工具截图目录随会话回收（内部自吞失败，只 warn 不阻断）
-    await removeToolScreenshotDir(sessionId);
+    // 工具截图与工具结果归档目录随会话回收（内部自吞失败，不阻断）
+    await Promise.all([removeToolScreenshotDir(sessionId), removeSessionToolResultSpills(sessionId)]);
   }
 
   /**

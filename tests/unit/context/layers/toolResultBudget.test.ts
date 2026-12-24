@@ -13,6 +13,7 @@ import {
 import { CompressionState } from '../../../../src/host/context/compressionState';
 import { estimateTokens } from '../../../../src/host/context/tokenEstimator';
 import { SPILL_NOTICE_MARKER, readToolResultArchive } from '../../../../src/host/utils/toolResultSpill';
+import { buildProgramOutcome, parseProgramOutcome } from '../../../../src/host/agent/scriptRuntime/programOutcome';
 
 // mock factory 与测试体各自计算同一确定性路径（避免 vi.hoisted 跨作用域引用）
 const spillTestRoot = path.join(os.tmpdir(), `neo-budget-spill-test-${process.pid}`);
@@ -401,5 +402,49 @@ describe('resolveToolResultBudget', () => {
 
     expect(estimateTokens(message.content)).toBeLessThanOrEqual(740);
     expect(state.getCommitLog()).toHaveLength(1);
+  });
+
+  it('compresses ProgramOutcome while preserving status, key stats, unresolved gaps, sourceRefs, and no host paths', () => {
+    const outcome = buildProgramOutcome({
+      ok: true,
+      rawValue: { longField: 'X'.repeat(16_000), tailTotal: 1099, tokenCount: 42 },
+      settled: true,
+      cancelled: false,
+      evidence: {
+        state: 'partial',
+        calls: 3,
+        sourceRefs: ['ref-glob', 'ref-a', 'ref-b'],
+        checked: [{ ref: 'ref-a', kind: 'text', ranges: [[1, 10]], total: 10, complete: true }],
+        unresolved: [{ code: 'UNREAD_RANGE', ref: 'ref-b', ranges: [[11, null]] }],
+      },
+      trust: { untrusted: true, untrustedSourceRefs: ['ref-a'], unknownExecution: false },
+      budgetBytes: 32 * 1024,
+    });
+    expect(outcome.delivery).toBe('full');
+
+    const msg = {
+      id: 'prog-budget-1',
+      role: 'tool',
+      toolCallId: 'call-prog-1',
+      toolName: 'run_code',
+      content: JSON.stringify(outcome),
+    };
+    const state = new CompressionState();
+    applyToolResultBudget([msg], state, {
+      maxTokensPerResult: 400,
+      // Missing strict scope -> must NOT write to shared or promise artifactId.
+    });
+
+    const compressed = parseProgramOutcome(msg.content);
+    expect(compressed).not.toBeNull();
+    expect(compressed!.status).toBe('partial');
+    expect(compressed!.delivery).toBe('preview');
+    expect(compressed!.artifactId).toBeUndefined();
+    expect(compressed!.previewMeta?.archiveAvailable).toBe(false);
+    expect(compressed!.previewMeta?.summaryStats).toMatchObject({ tailTotal: 1099, tokenCount: 42 });
+    expect(compressed!.evidence.sourceRefs).toEqual(['ref-glob', 'ref-a', 'ref-b']);
+    expect(compressed!.evidence.unresolved).toEqual(['UNREAD_RANGE']);
+    expect(compressed!.untrusted).toBe(true);
+    expect(msg.content).not.toContain(SPILL_NOTICE_MARKER);
   });
 });

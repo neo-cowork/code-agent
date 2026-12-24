@@ -75,7 +75,13 @@ import {
 import { registerArtifactRepairBlockedToolTurn } from './artifactRepairAdmission';
 import { maybeRepairArtifactContractEditAnchors } from './toolArtifactContractAnchors';
 import { handleModifiedArtifactValidation } from './toolArtifactValidationLifecycle';
-import { handleToolResultBookkeeping, projectBrowserCapacityFailure, SessionToolLifecycle } from './toolResultLifecycle';
+import {
+  attachCancelledProgramOutcome,
+  handleToolResultBookkeeping,
+  projectBrowserCapacityFailure,
+  reconcileProgramOutcomeAfterLifecycle,
+  SessionToolLifecycle,
+} from './toolResultLifecycle';
 import {
   isWorkspaceDiscoveryMutationTool,
   trackFileMutationSideEffects,
@@ -808,8 +814,10 @@ export class ToolExecutionEngine {
         logger.info('[AgentLoop] exit_role_flow succeeded: strict skill tool boundary cleared for this turn');
       }
 
+      const isDeclaredProgramCall = toolCall.name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT;
       if (wasEnvBlockedSiblingWithdrawn(this.ctx.runId, toolCall.id) || (this.isRunCancelled() && !peekEnvBlockedNote(this.ctx.runId))) {
         const suppressedResult = this.buildSuppressedCancelledResult(toolCall, startTime);
+        if (isDeclaredProgramCall) attachCancelledProgramOutcome(suppressedResult, result);
         langfuse.endSpan(toolSpanId, {
           success: false,
           error: suppressedResult.error,
@@ -818,7 +826,7 @@ export class ToolExecutionEngine {
         return suppressedResult;
       }
 
-      const structuredFailure = result.success
+      const structuredFailure = result.success && !isDeclaredProgramCall
         ? detectStructuredToolFailure(result.output)
         : null;
 
@@ -962,6 +970,7 @@ export class ToolExecutionEngine {
       } else if (delivered.success) {
         staged?.publish();
       }
+      preservedToolResult = reconcileProgramOutcomeAfterLifecycle(toolCall, preservedToolResult);
 
       // Builtin 设计质量自检（Kun 借鉴）：写/改前端文件后扫 AI 痕迹，advisory 回注让模型下一轮自我修正。
       // 纯 advisory：不把工具标记为失败、不拦截本轮。详见 src/host/quality 与借鉴清单。

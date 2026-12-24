@@ -184,6 +184,8 @@ import { definitionOrigin } from './dispatch/toolDefinitions';
 import { nestedApproval } from './nestedApproval';
 import { bindNestedTool } from './nestedToolCall';
 import { isolatedProgramTest } from './programmaticDeclaration';
+import { buildProgramOutcome } from '../agent/scriptRuntime/programOutcome';
+import { resolveArchivePrincipal } from '../utils/toolResultSpill';
 import { fileReadTracker } from './fileReadTracker';
 import { checkExternalModification } from './utils/externalModificationDetector';
 import { getFileMutationActorId } from './modules/file/fileMutationIdentity';
@@ -536,6 +538,8 @@ export interface ExecuteOptions {
    * the outermost call only; a nested call never carries it.
    */
   programCall?: import('../protocol/tools').ProgramCall;
+  /** Optional explicit remaining output budget override (UTF-8 bytes, capped at 32 KiB) for run_code. */
+  remainingOutputBytes?: number;
   // Subagent 执行策略 — 存在即表示这是 subagent 调用。
   // ToolExecutor 在权限决策前先过这道闸：工具白名单 + 收缩策略。
   // 策略只能收紧（deny），不能放宽：'deny' 直接拒，'ask' 继续走常规管道
@@ -781,13 +785,27 @@ export class ToolExecutor {
         : held.parentCallId === options.currentToolCallId ? held.state() : undefined;
       if (standing !== 'valid') {
         const closed = standing === 'drift' || standing === 'revoked' ? `PROGRAM_${standing.toUpperCase()}` : 'TOOL_DISABLED_FOR_RUN';
-        return { success: false, error: closed, metadata: { code: closed } };
+        const programOutcome = buildProgramOutcome({
+          ok: false,
+          errorCode: closed,
+          terminal: closed,
+          settled: true,
+          cancelled: false,
+        });
+        return { success: false, error: closed, metadata: { code: closed, programOutcome } };
       }
       // The purpose is one short sentence for the person who decides. No schema
       // validator enforces its length, so an overlong one is refused here, before
       // anyone is asked.
       if (typeof rawParams.purpose === 'string' && rawParams.purpose.length > INTERACTIVE_SCRIPT.purposeChars) {
-        return { success: false, error: 'INVALID_ARGS', metadata: { code: 'INVALID_ARGS' } };
+        const programOutcome = buildProgramOutcome({
+          ok: false,
+          errorCode: 'INVALID_ARGS',
+          terminal: 'INVALID_ARGS',
+          settled: true,
+          cancelled: false,
+        });
+        return { success: false, error: 'INVALID_ARGS', metadata: { code: 'INVALID_ARGS', programOutcome } };
       }
     }
     const boundParams = this.bindRunScopedParams(
@@ -3200,6 +3218,60 @@ export class ToolExecutor {
       // Written last, over anything the program's own result claims about itself.
       const programEvidence = executeNestedTool?.evidence();
       if (programEvidence) rawResult = { ...rawResult, metadata: { ...rawResult.metadata, programEvidence } };
+      if (declaredProgram) {
+        const programMeta = rawResult.metadata?.program as {
+          terminal?: string;
+          cancelled?: boolean;
+          remainingOutputBytes?: number;
+        } | undefined;
+        const trust = executeNestedTool?.trust?.();
+        const budgetBytes = options.remainingOutputBytes ?? programMeta?.remainingOutputBytes;
+        const cancelled = Boolean(
+          options.abortSignal?.aborted
+          || programMeta?.cancelled === true,
+        );
+        const rawValue = rawResult.success
+          ? (rawResult.result !== undefined
+              ? rawResult.result
+              : typeof rawResult.output === 'string'
+                ? (() => { try { return JSON.parse(rawResult.output) as unknown; } catch { return rawResult.output; } })()
+                : undefined)
+          : undefined;
+        const programOutcome = buildProgramOutcome({
+          ok: rawResult.success,
+          rawValue,
+          errorCode: typeof rawResult.metadata?.code === 'string' ? rawResult.metadata.code : rawResult.error,
+          terminal: programMeta?.terminal,
+          settled,
+          cancelled,
+          evidence: programEvidence,
+          trust,
+          scope: {
+            sessionId: effectiveSessionId,
+            principalId: resolveArchivePrincipal({ agentId: context.agentId, channelGuest: context.channelGuest }),
+            workspace: this.writeWorkspaceRoot ?? this.runtimeWorkspace,
+            permissionScope: `program:read:v${SCRIPT_RUNTIME.PROGRAMMATIC_VERSION}`,
+          },
+          budgetBytes,
+          toolCallId: options.currentToolCallId,
+          sourceMessageId: options.sourceMessageId,
+          hostPaths: [this.runtimeWorkspace, this.executionCwd, this.workingDirectory],
+        });
+        rawResult = {
+          ...rawResult,
+          ...(rawResult.success && programOutcome.value !== undefined
+            ? { output: JSON.stringify(programOutcome.value), result: programOutcome.value }
+            : rawResult.success && programOutcome.delivery === 'unavailable'
+              ? { output: JSON.stringify(programOutcome), result: programOutcome }
+              : {}),
+          metadata: {
+            ...rawResult.metadata,
+            programOutcome,
+            ...(programOutcome.untrusted ? { memoryTainted: true } : {}),
+            ...(programOutcome.redacted ? { redacted: true } : {}),
+          },
+        };
+      }
       // 执行后摘要不分成败都补：Bash 先 `> f` 写了文件再非零退出时，摘要缺失会让
       // 回退拿 missing_post_write_digest（旧版快照）这个不对的原因披露本可恢复的文件。
       // 例外：后台启动的 Bash（run_in_background / 超时收养，bash.ts 的 meta.background）

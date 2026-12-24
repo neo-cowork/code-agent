@@ -3,7 +3,7 @@ import { INTERACTIVE_SCRIPT as limits } from '../../../shared/constants/interact
 import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
 import { getSandboxManager } from '../../sandbox/manager';
 import { isolatedProgramTest, runCodeDeclaration } from '../../tools/programmaticDeclaration';
-import type { ProgramOutcome } from '../../protocol/tools';
+import type { ProgramRunOutcome } from '../../protocol/tools';
 
 interface Program {
   code: string;
@@ -13,6 +13,7 @@ interface Program {
   deadlineAt: number;
   timeoutMs?: number;
   remainingOutputBytes?: number;
+  allowOversizeOutput?: boolean;
   names: readonly string[];
   // A host-owned page adapter, never selected or configured by the program.
   read: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
@@ -92,7 +93,7 @@ export class InteractiveTurn {
     }
   }
 
-  async run(program: Program): Promise<ProgramOutcome> {
+  async run(program: Program): Promise<ProgramRunOutcome> {
     const input = { ...program };
     if (!isolatedProgramTest() || !InteractiveTurn.supported()) return { ok: false, error: 'UNAVAILABLE' };
     if (this.running || input.depth !== 0 || !input.parentId || input.signal.aborted
@@ -119,6 +120,7 @@ export class InteractiveTurn {
       const { executeProgram } = await import('./interactiveProcess');
       const outcome = await executeProgram({
         ...input, names, activeMs, output,
+        allowOversizeOutput: input.allowOversizeOutput === true,
         charge: bytes => (this.bytes += bytes) <= limits.turnBytes,
         invoke: async (name, args, signal) => {
           if (!names.includes(name)) throw Error('DENIED');

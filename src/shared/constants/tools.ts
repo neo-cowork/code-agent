@@ -150,6 +150,16 @@ export const TOOL_RESULT_SPILL = {
    * 否则 compressToolResult 的尾部预算 ~30 token 会把带长路径的提示行整体吞掉）。
    */
   NOTICE_MARKER: '[Full output saved to:',
+  /** 严格作用域归档（如 PTC ProgramOutcome）默认保留期：24 小时 */
+  STRICT_ARCHIVE_TTL_MS: 24 * 60 * 60 * 1000,
+  /** 常规工具结果落盘默认最大保留期：7 天 */
+  RETENTION_MAX_AGE_MS: 7 * 24 * 60 * 60 * 1000,
+  /** 落盘目录总量上限：512 MiB，超额按最旧优先回收 */
+  RETENTION_MAX_TOTAL_BYTES: 512 * 1024 * 1024,
+  /** read_tool_result_archive 分块读取默认字符数 */
+  ARCHIVE_CHUNK_DEFAULT_CHARS: 8_192,
+  /** read_tool_result_archive 分块读取单次上限字符数 */
+  ARCHIVE_CHUNK_MAX_CHARS: 16_384,
 } as const;
 
 /** Hook stdout token budgets by event. */

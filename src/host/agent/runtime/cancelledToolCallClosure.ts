@@ -1,5 +1,9 @@
 import type { Message, ToolCall, ToolResult } from '../../../shared/contract';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
+import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
+import { buildProgramOutcome } from '../scriptRuntime/programOutcome';
+import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
+import { consumeCancelledProgramOutcome } from './toolResultLifecycle';
 
 const CANCELLED_TOOL_CALL_PLACEHOLDER =
   '[no result: this tool call was cancelled before a result was recorded; do not assume it ran or succeeded]';
@@ -55,16 +59,42 @@ export function persistCancelledToolCallClosures<TPersistResult extends void | P
   );
   if (missingToolCalls.length === 0) return;
 
-  const closureResults: ToolResult[] = missingToolCalls.map((toolCall) => ({
-    toolCallId: toolCall.id,
-    success: false,
-    error: input.placeholderFor?.(toolCall) ?? CANCELLED_TOOL_CALL_PLACEHOLDER,
-    duration: 0,
-  }));
+  const closureResults: ToolResult[] = missingToolCalls.map((toolCall) => {
+    const isProgram = toolCall.name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT;
+    if (isProgram) {
+      const recorded = consumeCancelledProgramOutcome(toolCall.id);
+      const isInterrupted = input.messageIdSuffix === 'interrupted-tool-results';
+      const programOutcome = recorded ?? buildProgramOutcome({
+        ok: false,
+        errorCode: isInterrupted ? 'INTERRUPTED' : 'CANCELLED',
+        terminal: isInterrupted ? 'PROCESS_EXIT' : 'STOPPED',
+        settled: !isInterrupted,
+        cancelled: !isInterrupted,
+      });
+      return {
+        toolCallId: toolCall.id,
+        success: false,
+        error: input.placeholderFor?.(toolCall) ?? CANCELLED_TOOL_CALL_PLACEHOLDER,
+        duration: 0,
+        metadata: {
+          programOutcome,
+          ...(programOutcome.untrusted ? { memoryTainted: true } : {}),
+        },
+      };
+    }
+    return {
+      toolCallId: toolCall.id,
+      success: false,
+      error: input.placeholderFor?.(toolCall) ?? CANCELLED_TOOL_CALL_PLACEHOLDER,
+      duration: 0,
+    };
+  });
   return input.persistMessage({
     id: `${input.assistantMessage.id}:${input.messageIdSuffix ?? 'cancelled-tool-results'}`,
     role: 'tool',
-    content: JSON.stringify(closureResults),
+    content: closureResults.some((r) => r.metadata?.programOutcome)
+      ? serializeToolResultsForModel(closureResults)
+      : JSON.stringify(closureResults),
     timestamp: Date.now(),
     toolResults: closureResults,
     ...(input.assistantMessage.isMeta ? { isMeta: true } : {}),

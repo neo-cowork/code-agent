@@ -19,7 +19,7 @@ vi.mock('../../../../../src/host/config/configPaths', async () => {
 });
 
 import { toolResultArchiveModule } from '../../../../../src/host/tools/modules/file/toolResultArchive';
-import { spillToolResultArchive } from '../../../../../src/host/utils/toolResultSpill';
+import { spillStrictToolResultArchive, spillToolResultArchive } from '../../../../../src/host/utils/toolResultSpill';
 
 function makeLogger(): Logger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -171,5 +171,57 @@ describe('toolResultArchiveModule', () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.code).toBe('ARCHIVE_INVALID');
+  });
+
+  it('reads a 120 KB single-line JSON losslessly via chunk pagination and verifies tailTotal', async () => {
+    const payload = JSON.stringify({ longField: 'Z'.repeat(120 * 1024), tailTotal: 1099 });
+    expect(payload.includes('\n')).toBe(false);
+    const written = spillStrictToolResultArchive({
+      content: payload,
+      toolName: 'run_code',
+      sessionId: 'test-session',
+      principalId: 'owner:primary',
+      workspace: process.cwd(),
+      toolCallId: 'call-120k-json',
+    });
+    expect(written.ok).toBe(true);
+    if (!written.ok) return;
+
+    const handler = await toolResultArchiveModule.createHandler();
+    let combined = '';
+    let offset: number | undefined = 0;
+    while (offset !== undefined) {
+      const res = await handler.execute(
+        { artifact_id: written.archiveRef.artifactId, chunk_offset: offset, chunk_size: 16_384 },
+        makeCtx(),
+        allowAll,
+      );
+      expect(res.ok).toBe(true);
+      if (!res.ok) break;
+      const chunk = res.meta?.chunk as { text: string; hasMore: boolean; nextOffset?: number };
+      combined += chunk.text;
+      offset = chunk.hasMore ? chunk.nextOffset : undefined;
+      expect(res.output).not.toContain(testRoot);
+    }
+
+    expect(combined).toBe(payload);
+    expect(JSON.parse(combined).tailTotal).toBe(1099);
+
+    // Cross-session and cross-principal attempts are rejected.
+    const crossSession = await handler.execute(
+      { artifact_id: written.archiveRef.artifactId, chunk_offset: 0, chunk_size: 100 },
+      makeCtx({ sessionId: 'other-session' }),
+      allowAll,
+    );
+    expect(crossSession.ok).toBe(false);
+    if (!crossSession.ok) expect(crossSession.code).toBe('ARCHIVE_CROSS_SESSION');
+
+    const crossPrincipal = await handler.execute(
+      { artifact_id: written.archiveRef.artifactId, chunk_offset: 0, chunk_size: 100 },
+      makeCtx({ agentId: 'sub-agent-2' }),
+      allowAll,
+    );
+    expect(crossPrincipal.ok).toBe(false);
+    if (!crossPrincipal.ok) expect(crossPrincipal.code).toBe('ARCHIVE_CROSS_PRINCIPAL');
   });
 });

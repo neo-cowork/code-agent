@@ -1,4 +1,5 @@
-import { MAILBOX_SEND_UNCONFIRMED_CODE } from '../../../shared/constants';
+import { MAILBOX_SEND_UNCONFIRMED_CODE, SCRIPT_RUNTIME } from '../../../shared/constants';
+import { buildProgramOutcome, isProgramOutcome, type ProgramEvidenceSnapshot } from '../scriptRuntime/programOutcome';
 import { peekEnvBlockedNote } from './envBlockedNotes';
 import type { HookManager } from '../../hooks/hookManager';
 import { trimIdentifierArgs } from '../../tools/trimIdentifierArgs';
@@ -517,7 +518,11 @@ export class SessionToolLifecycle {
     }
   }
 
-  async nested(call: Call, dispatch: (args: Call['arguments']) => Promise<ToolExecutionResult>): Promise<ToolExecutionResult> {
+  async nested(
+    call: Call,
+    dispatch: (args: Call['arguments']) => Promise<ToolExecutionResult>,
+    onGoverned?: (metadata?: Record<string, unknown>) => void,
+  ): Promise<ToolExecutionResult> {
     const pre = await this.before(call);
     if (pre.error) return { success: false, error: pre.error };
     const finalCall = { name: call.name, arguments: trimIdentifierArgs(pre.args, { includeCommand: true }) };
@@ -528,6 +533,7 @@ export class SessionToolLifecycle {
     const checked: ToolExecutionResult = failure ? { success: false, error: failure } : { ...raw };
     await governToolContent(this.ctx, this.assembly, call.name, checked);
     const final = await this.after(finalCall, checked, raw.result);
+    onGoverned?.(final.metadata);
     await this.planAfter(finalCall, { success: final.success, output: final.output, error: final.error });
     if (!final.success) return { success: false, error: final.error ?? 'TOOL_RESULT_BLOCKED' };
     // Preserve workflow's typed value only if governance left its representation intact.
@@ -537,4 +543,127 @@ export class SessionToolLifecycle {
     }
     return { success: true, result: raw.result };
   }
+}
+
+/**
+ * Reconcile host-issued ProgramOutcome after content governance (`governToolContent`)
+ * and `PostToolUse` hooks settle. Conservatively merges untrusted taint and downgrades
+ * sanitizer/hook blocks to `status: 'failed', delivery: 'unavailable'`.
+ */
+export function reconcileProgramOutcomeAfterLifecycle(
+  toolCall: Pick<ToolCall, 'name'>,
+  result: ToolResult,
+): ToolResult {
+  const isProgram = toolCall.name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT;
+  const existing = result.metadata?.programOutcome;
+  if (!isProgram && !isProgramOutcome(existing)) return result;
+
+  const evidence = result.metadata?.programEvidence as ProgramEvidenceSnapshot | undefined;
+  const base = isProgramOutcome(existing)
+    ? existing
+    : buildProgramOutcome({
+        ok: result.success,
+        rawValue: undefined,
+        errorCode: typeof result.metadata?.code === 'string' ? result.metadata.code : result.error,
+        settled: true,
+        cancelled: false,
+        evidence,
+      });
+
+  const mergedUntrusted = base.untrusted || result.metadata?.memoryTainted === true;
+  const blockedByLifecycle = !result.success && (
+    base.status === 'complete'
+    || base.status === 'partial'
+    || (base.status === 'unknown' && base.delivery !== 'unavailable')
+    || result.error === 'POST_TOOL_HOOK_REJECTED'
+    || (typeof result.output === 'string' && result.output.startsWith('[BLOCKED]'))
+  );
+
+  if (blockedByLifecycle) {
+    const errorCode = result.error === 'POST_TOOL_HOOK_REJECTED'
+      ? 'POST_TOOL_HOOK_REJECTED'
+      : 'CONTENT_BLOCKED';
+    const unresolved = Array.from(new Set([...base.evidence.unresolved, errorCode]));
+    const updated = {
+      ...base,
+      status: 'failed' as const,
+      value: undefined,
+      delivery: 'unavailable' as const,
+      artifactId: undefined,
+      untrusted: true,
+      errorCode,
+      evidence: {
+        ...base.evidence,
+        unresolved,
+      },
+    };
+    return {
+      ...result,
+      success: false,
+      output: undefined,
+      error: result.error ?? errorCode,
+      metadata: {
+        ...result.metadata,
+        memoryTainted: true,
+        programOutcome: updated,
+      },
+    };
+  }
+
+  if (mergedUntrusted !== base.untrusted) {
+    const updated = { ...base, untrusted: mergedUntrusted };
+    return {
+      ...result,
+      metadata: {
+        ...result.metadata,
+        ...(mergedUntrusted ? { memoryTainted: true } : {}),
+        programOutcome: updated,
+      },
+    };
+  }
+
+  return result;
+}
+
+const cancelledProgramOutcomes = new Map<string, ReturnType<typeof buildProgramOutcome>>();
+
+/** Attach a host-issued cancelled ProgramOutcome when a run aborts during run_code. */
+export function attachCancelledProgramOutcome(
+  cancelledResult: ToolResult,
+  rawExecutionResult?: Pick<ToolExecutionResult, 'metadata'>,
+): ToolResult {
+  const existing = rawExecutionResult?.metadata?.programOutcome;
+  const evidence = rawExecutionResult?.metadata?.programEvidence as ProgramEvidenceSnapshot | undefined;
+  const programOutcome = isProgramOutcome(existing)
+    ? {
+        ...existing,
+        status: 'cancelled' as const,
+        value: undefined,
+        delivery: 'unavailable' as const,
+        artifactId: undefined,
+        errorCode: existing.errorCode ?? 'CANCELLED',
+      }
+    : buildProgramOutcome({
+        ok: false,
+        errorCode: 'CANCELLED',
+        terminal: 'STOPPED',
+        settled: true,
+        cancelled: true,
+        evidence,
+      });
+  cancelledResult.metadata = {
+    ...cancelledResult.metadata,
+    ...(evidence ? { programEvidence: evidence } : {}),
+    programOutcome,
+    ...(programOutcome.untrusted ? { memoryTainted: true } : {}),
+  };
+  cancelledProgramOutcomes.set(cancelledResult.toolCallId, programOutcome);
+  return cancelledResult;
+}
+
+/** Consume the host-issued cancelled ProgramOutcome recorded for a cancelled run_code call. */
+export function consumeCancelledProgramOutcome(toolCallId: string) {
+  const outcome = cancelledProgramOutcomes.get(toolCallId);
+  if (outcome) cancelledProgramOutcomes.delete(toolCallId);
+  return outcome;
 }

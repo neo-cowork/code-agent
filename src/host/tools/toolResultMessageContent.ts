@@ -1,5 +1,6 @@
 import { HostReasonCode, isHostReasonPayload, type HostReasonPayload, type ToolResult } from '../../shared/contract';
 import { formatConnectorPresetBlockSentence } from '../../shared/i18n/connectorPresetBlock';
+import { isProgramOutcome } from '../agent/scriptRuntime/programOutcome';
 
 export const USER_PERMISSION_REPLY_PRIVACY_GUIDANCE = 'Do not repeat absolute paths, tool names, or rule patterns in the user-facing reply.';
 export const USER_PERMISSION_DENIED_MODEL_TEXT = `Blocked by your permission deny rule. This action is denied by your settings; do not retry it or try to achieve the same effect another way. The user can change the rule in Settings → Permissions & security. ${USER_PERMISSION_REPLY_PRIVACY_GUIDANCE}`;
@@ -42,6 +43,9 @@ function deniedByUserRuleModelText(reason: HostReasonPayload): string {
 export function modelVisibleToolOutput(result: Pick<ToolResult, 'output' | 'error' | 'metadata'>): string {
   const reason = result.metadata?.hostReason;
   if (isHostReasonPayload(reason) && reason.code === HostReasonCode.PermissionDeniedUserRule) return deniedByUserRuleModelText(reason);
+  if (isProgramOutcome(result.metadata?.programOutcome)) {
+    return JSON.stringify(result.metadata.programOutcome);
+  }
   const guidance = result.metadata?.modelGuidance;
   if (typeof guidance !== 'string' || !guidance) return result.output || result.error || '';
   if (result.metadata?.modelGuidanceReplacesOutput === true || !result.output) return guidance;
@@ -56,6 +60,9 @@ export function serializeToolResultsForModel(results: ToolResult[]): string {
     if (isHostReasonPayload(reason) && reason.code === HostReasonCode.PermissionDeniedUserRule) {
       const text = deniedByUserRuleModelText(reason);
       return { ...modelResult, error: text, ...(modelResult.output ? { output: text } : {}), metadata: { ...metadata, hostReason: { ...reason, modelText: text } } };
+    }
+    if (isProgramOutcome(metadata.programOutcome)) {
+      return { ...modelResult, output: modelVisibleToolOutput(modelResult), metadata };
     }
     if (typeof modelGuidance !== 'string') return modelResult;
     return { ...modelResult, output: modelVisibleToolOutput(modelResult), metadata };

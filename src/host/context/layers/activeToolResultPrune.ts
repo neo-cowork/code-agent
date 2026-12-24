@@ -15,6 +15,7 @@ import * as fs from 'fs';
 import { CompressionState } from '../compressionState';
 import { estimateTokens } from '../tokenEstimator';
 import { spillToolResultArchive, SPILL_NOTICE_MARKER, type ToolResultArchiveRef } from '../../utils/toolResultSpill';
+import { parseProgramOutcome } from '../../agent/scriptRuntime/programOutcome';
 
 export interface ActiveToolResultPruneConfig {
   enabled: boolean;
@@ -119,9 +120,11 @@ export function applyActiveToolResultPrune(
     if (!isToolResult) continue;
     if (freshMessageIds.has(msg.id)) continue;
     if (config.protectedMessageIds?.has(msg.id)) continue;
-    // 已带落盘提示（其他截断点已归档过）或已是本层占位符，跳过防二次处理
+    // 已带落盘提示（其他截断点已归档过）或已是本层占位符，跳过防二次处理；
+    // host 签发的 ProgramOutcome 走结构化压缩（toolResultBudget），不落 raw filePath 占位符
     if (msg.content.includes(SPILL_NOTICE_MARKER)) continue;
     if (msg.content.startsWith(ACTIVE_PRUNE_PLACEHOLDER_MARKER)) continue;
+    if (parseProgramOutcome(msg.content)) continue;
 
     const maxTokensPerResult = config.resolveMaxTokens?.(msg) ?? config.maxTokensPerResult;
     const originalTokens = estimateTokens(msg.content);

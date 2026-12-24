@@ -2,6 +2,7 @@
 // read_tool_result_archive — read archived large tool results by ArchiveRef
 // ============================================================================
 
+import { TOOL_RESULT_SPILL } from '../../../../shared/constants/tools';
 import type {
   ToolHandler,
   ToolModule,
@@ -12,8 +13,9 @@ import type {
 } from '../../../protocol/tools';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
 import {
-  findToolResultArchiveRef,
-  readToolResultArchive,
+  resolveAndReadToolResultArchive,
+  resolveArchivePrincipal,
+  type ToolResultArchiveRef,
 } from '../../../utils/toolResultSpill';
 import { toolResultArchiveSchema as schema } from './toolResultArchive.schema';
 
@@ -28,24 +30,70 @@ function normalizePositiveInteger(value: unknown, fallback: number, max?: number
   return max ? Math.min(bounded, max) : bounded;
 }
 
+function normalizeNonNegativeInteger(value: unknown, fallback: number): number {
+  const parsed = typeof value === 'number' && Number.isFinite(value) ? Math.floor(value) : fallback;
+  return Math.max(0, parsed);
+}
+
+/** Surrogate-safe character slice so chunks never split a UTF-16 surrogate pair. */
+function sliceChunk(
+  content: string,
+  chunkOffset: number,
+  chunkSize: number,
+): { text: string; start: number; end: number; totalChars: number; hasMore: boolean; nextOffset?: number } {
+  const totalChars = content.length;
+  let start = Math.min(chunkOffset, totalChars);
+  // If start lands on a low surrogate, step back one code unit so the pair stays intact.
+  if (start > 0 && start < totalChars) {
+    const code = content.charCodeAt(start);
+    if (code >= 0xdc00 && code <= 0xdfff) start -= 1;
+  }
+  let end = Math.min(totalChars, start + chunkSize);
+  // If end splits a surrogate pair (ends on a high surrogate), include or exclude cleanly.
+  if (end > start && end < totalChars) {
+    const last = content.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  }
+  const hasMore = end < totalChars;
+  return {
+    text: content.slice(start, end),
+    start,
+    end,
+    totalChars,
+    hasMore,
+    ...(hasMore ? { nextOffset: end } : {}),
+  };
+}
+
 function formatArchiveLines(
   content: string,
   offset: number,
   limit: number,
-): { output: string; lineCount: number; totalLines: number } {
+): { output: string; lineCount: number; totalLines: number; truncatedLines: number } {
   const lines = content.split('\n');
   const startLine = Math.max(0, offset - 1);
   const endLine = Math.min(lines.length, startLine + limit);
   const selectedLines = lines.slice(startLine, endLine);
+  let truncatedLines = 0;
   const output = selectedLines
     .map((line, index) => {
       const lineNumber = startLine + index + 1;
-      const lineText = line.length > MAX_LINE_WIDTH ? `${line.slice(0, MAX_LINE_WIDTH)}...` : line;
+      let lineText = line;
+      if (line.length > MAX_LINE_WIDTH) {
+        truncatedLines += 1;
+        lineText = `${line.slice(0, MAX_LINE_WIDTH)}...`;
+      }
       return `${String(lineNumber).padStart(6, ' ')}\t${lineText}`;
     })
     .join('\n');
 
-  return { output, lineCount: selectedLines.length, totalLines: lines.length };
+  return { output, lineCount: selectedLines.length, totalLines: lines.length, truncatedLines };
+}
+
+function redactHostPathFromRef(archiveRef: ToolResultArchiveRef): Omit<ToolResultArchiveRef, 'filePath'> & { filePath?: string } {
+  if (!archiveRef.strict) return archiveRef;
+  const { filePath: _omitted, ...safeRef } = archiveRef;
+  return safeRef;
 }
 
 class ToolResultArchiveHandler implements ToolHandler<Record<string, unknown>, string> {
@@ -70,29 +118,86 @@ class ToolResultArchiveHandler implements ToolHandler<Record<string, unknown>, s
       return { ok: false, error: 'aborted', code: 'ABORTED' };
     }
 
+    const trimmedId = artifactId.trim();
+    const deniedTools = new Set((ctx.deniedToolNames ?? []).map((name) => name.trim().toLowerCase()));
+    const revoked = deniedTools.has(schema.name.toLowerCase());
+    onProgress?.({ stage: 'starting', detail: `archive ${trimmedId}` });
+
+    const archive = resolveAndReadToolResultArchive(trimmedId, {
+      sessionId: ctx.sessionId,
+      principalId: resolveArchivePrincipal({ agentId: ctx.agentId, channelGuest: ctx.channelGuest }),
+      workspace: ctx.workspace ?? ctx.workingDir,
+      deniedToolNames: ctx.deniedToolNames,
+      revoked,
+    });
+    if (!archive.ok) {
+      return {
+        ok: false,
+        error: `Tool result archive rejected (${archive.code}): ${trimmedId}`,
+        code: archive.code,
+      };
+    }
+
+    const { archiveRef, content } = archive;
+    const isChunkMode = args.chunk_offset !== undefined || args.chunk_size !== undefined;
+
+    if (isChunkMode) {
+      const chunkOffset = normalizeNonNegativeInteger(args.chunk_offset, 0);
+      const chunkSize = normalizePositiveInteger(
+        args.chunk_size,
+        TOOL_RESULT_SPILL.ARCHIVE_CHUNK_DEFAULT_CHARS,
+        TOOL_RESULT_SPILL.ARCHIVE_CHUNK_MAX_CHARS,
+      );
+      const chunk = sliceChunk(content, chunkOffset, chunkSize);
+      const rangeLabel = chunk.start < chunk.end
+        ? `${chunk.start}-${chunk.end} of ${chunk.totalChars} chars`
+        : `none; chunk_offset ${chunkOffset} is at/beyond ${chunk.totalChars} chars`;
+      const output =
+        `Archive: ${archiveRef.artifactId}\n` +
+        `Tool: ${archiveRef.toolName}\n` +
+        `Reason: ${archiveRef.reason}\n` +
+        `Source: ${archiveRef.sourceMessageId || archiveRef.toolCallId || 'unknown'}\n` +
+        `Bytes: ${archiveRef.bytes}\n` +
+        `Chunk: ${rangeLabel}${chunk.hasMore ? ` (next_offset=${chunk.nextOffset})` : ' (end)'}\n\n` +
+        chunk.text;
+
+      onProgress?.({ stage: 'completing', percent: 100 });
+      return {
+        ok: true,
+        output,
+        meta: {
+          archiveRef: redactHostPathFromRef(archiveRef),
+          chunk: {
+            offset: chunk.start,
+            endOffset: chunk.end,
+            length: chunk.text.length,
+            totalChars: chunk.totalChars,
+            totalBytes: archiveRef.bytes,
+            hasMore: chunk.hasMore,
+            ...(chunk.nextOffset !== undefined ? { nextOffset: chunk.nextOffset } : {}),
+            text: chunk.text,
+          },
+          artifact: createVirtualArtifact({
+            sourceTool: schema.name,
+            kind: 'process-output',
+            sessionId: ctx.sessionId,
+            name: archiveRef.artifactId,
+            mimeType: 'text/plain',
+            contentLength: content.length,
+            preview: output.slice(0, 500),
+            metadata: {
+              artifactId: archiveRef.artifactId,
+              toolName: archiveRef.toolName,
+              reason: archiveRef.reason,
+            },
+          }),
+        },
+      };
+    }
+
     const offset = normalizePositiveInteger(args.offset, DEFAULT_OFFSET);
     const limit = normalizePositiveInteger(args.limit, DEFAULT_LIMIT, MAX_LIMIT);
-    onProgress?.({ stage: 'starting', detail: `archive ${artifactId}` });
-
-    const archiveRef = findToolResultArchiveRef(artifactId.trim(), ctx.sessionId);
-    if (!archiveRef) {
-      return {
-        ok: false,
-        error: `Tool result archive not found: ${artifactId}`,
-        code: 'ARCHIVE_NOT_FOUND',
-      };
-    }
-
-    const archive = readToolResultArchive(archiveRef);
-    if (!archive) {
-      return {
-        ok: false,
-        error: `Tool result archive failed validation: ${artifactId}`,
-        code: 'ARCHIVE_INVALID',
-      };
-    }
-
-    const formatted = formatArchiveLines(archive.content, offset, limit);
+    const formatted = formatArchiveLines(content, offset, limit);
     const hasLines = formatted.lineCount > 0;
     const endLine = hasLines ? offset + formatted.lineCount - 1 : 0;
     const linesLabel = hasLines
@@ -106,6 +211,9 @@ class ToolResultArchiveHandler implements ToolHandler<Record<string, unknown>, s
       `Bytes: ${archiveRef.bytes}\n` +
       `Lines: ${linesLabel}\n\n` +
       formatted.output;
+    if (formatted.truncatedLines > 0) {
+      output += `\n\n... (${formatted.truncatedLines} long line(s) truncated at ${MAX_LINE_WIDTH} chars; use chunk_offset/chunk_size for lossless reading)`;
+    }
     if (hasLines && endLine < formatted.totalLines) {
       output += `\n\n... (${formatted.totalLines - endLine} more lines)`;
     }
@@ -115,14 +223,14 @@ class ToolResultArchiveHandler implements ToolHandler<Record<string, unknown>, s
       ok: true,
       output,
       meta: {
-        archiveRef,
+        archiveRef: redactHostPathFromRef(archiveRef),
         artifact: createVirtualArtifact({
           sourceTool: schema.name,
           kind: 'process-output',
           sessionId: ctx.sessionId,
           name: archiveRef.artifactId,
           mimeType: 'text/plain',
-          contentLength: archive.content.length,
+          contentLength: content.length,
           preview: output.slice(0, 500),
           metadata: {
             artifactId: archiveRef.artifactId,

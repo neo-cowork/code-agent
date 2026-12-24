@@ -9,8 +9,19 @@
 
 import { CompressionState } from '../compressionState';
 import { estimateTokens, TOKEN_RATIOS } from '../tokenEstimator';
-import { spillToolResultArchive, buildSpillNotice } from '../../utils/toolResultSpill';
+import {
+  spillStrictToolResultArchive,
+  spillToolResultArchive,
+  buildSpillNotice,
+  type ToolResultArchiveRef,
+} from '../../utils/toolResultSpill';
+import {
+  compressProgramOutcomeToBudget,
+  parseProgramOutcome,
+} from '../../agent/scriptRuntime/programOutcome';
 import { BASH } from '../../../shared/constants';
+import { INTERACTIVE_SCRIPT } from '../../../shared/constants/interactiveScript';
+import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
 
 export interface ToolResultBudgetConfig {
   maxTokensPerResult: number; // default: resolver fallback when no window is known
@@ -30,6 +41,12 @@ export interface ToolResultBudgetConfig {
    * 不提供则保持纯截断（兼容旧行为 / 测试）。
    */
   spillSessionId?: string;
+  /** Optional strict scope metadata for ProgramOutcome L1 budget archiving (never falls back to shared). */
+  spillScope?: {
+    principalId?: string;
+    workspace?: string;
+    permissionScope?: string;
+  };
 }
 
 const DEFAULT_CONFIG: Pick<ToolResultBudgetConfig, 'maxTokensPerResult'> = {
@@ -279,6 +296,63 @@ export function applyToolResultBudget(
 
     const maxTokensPerResult = cfg.resolveMaxTokens?.(msg) ?? cfg.maxTokensPerResult;
     const originalTokens = estimateTokens(msg.content);
+    const programOutcome = parseProgramOutcome(msg.content);
+    const maxProgramBytes = Math.min(
+      INTERACTIVE_SCRIPT.outputBytes,
+      Math.max(0, Math.floor(maxTokensPerResult * TOKEN_RATIOS.CODE)),
+    );
+    if (programOutcome) {
+      const originalBytes = Buffer.byteLength(msg.content, 'utf8');
+      if (originalTokens <= maxTokensPerResult && originalBytes <= maxProgramBytes) continue;
+
+      const wasBudgeted = alreadyBudgeted.has(msg.id);
+      let archiveRef: ToolResultArchiveRef | undefined;
+      let archiveInfo: { artifactId?: string; archiveAvailable: boolean; archiveFailureCode?: string };
+      if (programOutcome.artifactId) {
+        archiveInfo = { artifactId: programOutcome.artifactId, archiveAvailable: true };
+      } else if (programOutcome.value !== undefined) {
+        const spill = spillStrictToolResultArchive({
+          content: JSON.stringify(programOutcome.value),
+          toolName: msg.toolName || SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
+          sessionId: cfg.spillSessionId,
+          principalId: cfg.spillScope?.principalId,
+          workspace: cfg.spillScope?.workspace,
+          permissionScope: cfg.spillScope?.permissionScope ?? `program:read:v${SCRIPT_RUNTIME.PROGRAMMATIC_VERSION}`,
+          toolCallId: msg.toolCallId || msg.id,
+          sourceMessageId: msg.id,
+          reason: 'program-outcome-budget',
+        });
+        if (spill.ok) {
+          archiveRef = spill.archiveRef;
+          archiveInfo = { artifactId: spill.archiveRef.artifactId, archiveAvailable: true };
+        } else {
+          archiveInfo = { archiveAvailable: false, archiveFailureCode: spill.code };
+        }
+      } else {
+        archiveInfo = {
+          archiveAvailable: false,
+          archiveFailureCode: programOutcome.previewMeta?.archiveFailureCode,
+        };
+      }
+
+      const compressed = compressProgramOutcomeToBudget(programOutcome, maxProgramBytes, archiveInfo);
+      const serialized = JSON.stringify(compressed);
+      msg.content = serialized;
+      if (wasBudgeted) continue;
+      state.applyCommit({
+        layer: 'tool-result-budget',
+        operation: 'truncate',
+        targetMessageIds: [msg.id],
+        timestamp: Date.now(),
+        metadata: {
+          originalTokens,
+          truncatedTokens: estimateTokens(serialized),
+          ...(archiveRef ? { archiveRef } : {}),
+        },
+      });
+      continue;
+    }
+
     if (originalTokens <= maxTokensPerResult) continue;
 
     // 管线每轮拿到的是从原始 transcript 重建的全文副本，state 跨轮复用。

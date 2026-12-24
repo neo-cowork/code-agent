@@ -7,6 +7,7 @@ import { watchNestedExecution } from '../agent/runtime/toolExecutionTimeout';
 import type { ExecuteOptions, ToolExecutor } from './toolExecutor';
 import type { ProgramFailure, ProgrammaticDeclaration, ToolContext, ToolSchema } from '../protocol/tools';
 import type { WorkspaceScope } from '../../shared/contract/project';
+import { getUntrustedContentPolicy } from '../memory/automaticMemoryPolicy';
 import { definitionOrigin, getToolDefinitionWithCloudMeta } from './dispatch/toolDefinitions';
 import { fileReadTracker } from './fileReadTracker';
 import { ProgramCoverage } from './programCoverage';
@@ -70,6 +71,8 @@ interface Attempt {
   settled?: boolean;
   /** The handler proved that it never opened its source. */
   notStarted?: boolean;
+  /** Child governance marked this call untrusted/tainted or hook-modified. */
+  tainted?: boolean;
 }
 
 // Asking beyond the authorization is not an ordinary error a script may branch on.
@@ -91,6 +94,7 @@ export function bindNestedTool(
     invoke: bindWorkflowTool(executor, parent, options),
     finish: async () => true,
     evidence: () => undefined,
+    trust: () => ({ untrusted: false, untrustedSourceRefs: [] as string[], unknownExecution: false }),
   };
   const children = programChildren(parent, origin);
   const coverage = children && new ProgramCoverage(workspace, cwd, scope);
@@ -101,6 +105,9 @@ export function bindNestedTool(
   let sequence = 0;
   let closed = false;
   let filtered = false;
+  let untrusted = false;
+  let unknownExecution = false;
+  const untrustedSourceRefs = new Set<string>();
   const limits = new Set<AbortSignal>();
   const stop = () => {
     if (closed) return;
@@ -167,8 +174,17 @@ export function bindNestedTool(
         } finally {
           unwatch();
         }
+      }, metadata => {
+        if (metadata?.memoryTainted === true || metadata?.hookModified === true) {
+          untrusted = true;
+          if (attempt) attempt.tainted = true;
+        }
       });
       if (!closed && response.error === 'POST_TOOL_HOOK_REJECTED') filtered = true;
+      if (getUntrustedContentPolicy(name) !== undefined) {
+        untrusted = true;
+        if (attempt) attempt.tainted = true;
+      }
       if (!response.success && (!dispatched || response.error === 'POST_TOOL_HOOK_REJECTED')) stop();
       return closed && response.success ? stoppedResult : response;
     };
@@ -205,7 +221,13 @@ export function bindNestedTool(
       const response = await submit(name, args, controls, attempt)
         .catch(() => ({ success: false, error: 'NESTED_CALL_FAILED', result: undefined }));
       const page = response.success ? attempt.record?.accept(response.result) : undefined;
-      if (page) return { success: true, result: page };
+      if (page) {
+        if (attempt.tainted || getUntrustedContentPolicy(name) !== undefined) {
+          untrusted = true;
+          for (const ref of page.sourceRefs) untrustedSourceRefs.add(ref);
+        }
+        return { success: true, result: page };
+      }
       const code = response.success ? 'PROGRAM_PAGE_INVALID'
         : (response.error === stoppedResult.error ? response.error : stableCode(attempt.code) ?? stableCode(response.error))
           ?? (attempt.dispatched ? 'TOOL_FAILED' : 'TOOL_NOT_ADMITTED');
@@ -214,8 +236,11 @@ export function bindNestedTool(
       (attempt.record ?? ledger.open(name, args)).fail(code, attempt.dispatched === true && !attempt.notStarted);
       const retryable = attempt.notStarted === true && !closed;
       if (!retryable || retries >= SCRIPT_RUNTIME.PROGRAMMATIC_RETRIES) {
-        return failed(code, attempt.notStarted || !attempt.record || attempt.dispatched === false ? 'not_started'
-          : attempt.settled ? 'completed' : 'unknown', retryable);
+        const execution: ProgramFailure['execution'] = attempt.notStarted || !attempt.record || attempt.dispatched === false
+          ? 'not_started'
+          : attempt.settled ? 'completed' : 'unknown';
+        if (execution === 'unknown') unknownExecution = true;
+        return failed(code, execution, retryable);
       }
       // Safe to repeat only because the read provably never began. Every repeat is
       // a full child call: permission is checked again and the budget is charged.
@@ -230,7 +255,15 @@ export function bindNestedTool(
     return task;
   } : submit;
 
-  return { invoke, evidence: () => coverage?.report(sequence), async finish() {
+  return {
+    invoke,
+    evidence: () => coverage?.report(sequence),
+    trust: () => ({
+      untrusted,
+      untrustedSourceRefs: [...untrustedSourceRefs],
+      unknownExecution,
+    }),
+    async finish() {
     const complete = (!closed || filtered) && !pending.size && (!sequence || !options.abortSignal?.aborted);
     stop();
     if (pending.size) {

@@ -1,0 +1,748 @@
+// N-PTC-04A: End-to-end production-entry verification of host-issued ProgramOutcome,
+// independent status x delivery, dual budget + 120 KB single-line JSON chunk archive,
+// strict principal/session/workspace/permission binding, and business vs audit redaction.
+//
+// Entry points:
+// - beginToolPlanning -> ToolExecutionEngine.executeToolsWithHooks -> ToolExecutor
+//   -> run_code -> real sandboxed InteractiveTurn -> real Glob / Read
+//   -> toolResultLifecycle -> serializeToolResultsForModel / buildContextTranscriptEntries
+//   -> applyToolResultBudget -> final ModelMessage payload -> read_tool_result_archive.
+//
+// Stand-ins sit only on the outermost I/O boundary: approval callback, telemetry/git/citation
+// services, and an optional disk hold gate in front of real Read for cancellation tests.
+
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const envHolder = vi.hoisted(() => ({ configDir: '', db: null as unknown }));
+
+vi.unmock('better-sqlite3');
+vi.mock('../../../../../src/host/services/core/database/nativeLoader', async () => {
+  const mod = await import('better-sqlite3');
+  return { loadBetterSqlite3: () => mod.default };
+});
+vi.mock('../../../../../src/host/services/core/databaseService', async () => {
+  const actual = await vi.importActual<typeof import('../../../../../src/host/services/core/databaseService')>(
+    '../../../../../src/host/services/core/databaseService',
+  );
+  return {
+    ...actual,
+    getDatabase: () => {
+      if (!envHolder.db) throw new Error('Database not initialized');
+      return envHolder.db as ReturnType<typeof actual.getDatabase>;
+    },
+  };
+});
+vi.mock('../../../../../src/host/config/configPaths', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../../src/host/config/configPaths')>();
+  return {
+    ...actual,
+    getUserConfigDir: () => envHolder.configDir || actual.getUserConfigDir(),
+  };
+});
+vi.mock('../../../../../src/host/services', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../../src/host/services')>()),
+  getLangfuseService: () => ({ startNestedSpan: vi.fn(), endSpan: vi.fn() }),
+}));
+vi.mock('../../../../../src/host/services/citation/citationService', () => ({
+  getCitationService: () => ({ extractAndStore: vi.fn().mockReturnValue([]) }),
+}));
+vi.mock('../../../../../src/host/services/git/fileWatcherService', () => ({
+  getFileWatcherService: () => ({ getRecentExternalChanges: vi.fn().mockReturnValue([]), markAsAgentModified: vi.fn() }),
+}));
+vi.mock('../../../../../src/host/services/git/gitStatusService', () => ({
+  getGitStatusService: () => ({ onPostToolUse: vi.fn() }),
+}));
+
+import { ToolExecutionEngine } from '../../../../../src/host/agent/runtime/toolExecutionEngine';
+import { persistCancelledToolCallClosures } from '../../../../../src/host/agent/runtime/cancelledToolCallClosure';
+import type { RuntimeContext } from '../../../../../src/host/agent/runtime/runtimeContext';
+import { TurnState } from '../../../../../src/host/agent/runtime/turnState';
+import { ControlState } from '../../../../../src/host/agent/runtime/controlState';
+import { ContextHealthState } from '../../../../../src/host/agent/runtime/contextHealthState';
+import { RunStatsState } from '../../../../../src/host/agent/runtime/runStatsState';
+import { ArtifactState } from '../../../../../src/host/agent/runtime/artifactState';
+import { AntiPatternDetector } from '../../../../../src/host/agent/antiPattern/detector';
+import { beginToolPlanning } from '../../../../../src/host/agent/runtime/contextAssembly/programmaticToolPlan';
+import { estimateInferenceInputTokens } from '../../../../../src/host/agent/runtime/contextAssembly/inferenceInputBudget';
+import { buildContextTranscriptEntries } from '../../../../../src/host/agent/runtime/contextAssembly/transcriptProjection';
+import type { ContextAssemblyCtx } from '../../../../../src/host/agent/runtime/contextAssembly/shared';
+import { InteractiveTurn } from '../../../../../src/host/agent/scriptRuntime/interactiveTurn';
+import { parseProgramOutcome } from '../../../../../src/host/agent/scriptRuntime/programOutcome';
+import { CompressionState } from '../../../../../src/host/context/compressionState';
+import { applyToolResultBudget } from '../../../../../src/host/context/layers/toolResultBudget';
+import { HookManager } from '../../../../../src/host/hooks/hookManager';
+import type { HooksConfig } from '../../../../../src/host/hooks/configParser';
+import { sanitizeLogValue } from '../../../../../src/host/security/secretRedaction';
+import { sanitizeToolArgumentsForObservation } from '../../../../../src/host/agent/runtime/toolObservationSanitizers';
+import { getProtocolRegistry, resetProtocolRegistry } from '../../../../../src/host/tools/protocolRegistry';
+import { getAllToolDefinitions } from '../../../../../src/host/tools/dispatch/toolDefinitions';
+import { ToolExecutor } from '../../../../../src/host/tools/toolExecutor';
+import { serializeToolResultsForModel } from '../../../../../src/host/tools/toolResultMessageContent';
+import { DatabaseService } from '../../../../../src/host/services/core/databaseService';
+import { fileReadTracker } from '../../../../../src/host/tools/fileReadTracker';
+import { getDenialRegistry } from '../../../../../src/host/security/denialRegistry';
+import {
+  getToolResultSpillDir,
+  removeSessionToolResultSpills,
+  resolveArchivePrincipal,
+  sweepToolResultSpillArchives,
+} from '../../../../../src/host/utils/toolResultSpill';
+import { CONFIG_DIR_NEW } from '../../../../../src/shared/constants/configDir';
+import { SCRIPT_RUNTIME } from '../../../../../src/shared/constants/scriptRuntime';
+import { TOOL_RESULT_SPILL } from '../../../../../src/shared/constants/tools';
+import type { Message, ToolCall, ToolResult } from '../../../../../src/shared/contract';
+import type { PermissionAskResult } from '../../../../../src/shared/contract/permission';
+import type { ProgramOutcome, ToolContext } from '../../../../../src/host/protocol/tools';
+
+const NAME = SCRIPT_RUNTIME.PROGRAMMATIC_PARENT;
+const PAGE_SECRET_MARK = 'CHILD-ONLY-RAW-MARKER-94a1c0';
+const SYNTHETIC_KEY = `sk-proj-${'x'.repeat(32)}`;
+const SYNTHETIC_BEARER = `Bearer ${'b'.repeat(28)}`;
+
+let rootHome = '';
+let database: DatabaseService | undefined;
+const tempDirs: string[] = [];
+let sessionCounter = 0;
+
+const programCall = (id: string, code: string): ToolCall => ({
+  id,
+  name: NAME,
+  arguments: { code, purpose: 'Inspect multi-source workspace logs' },
+});
+
+const until = (condition: () => boolean, timeout = 8_000) =>
+  vi.waitFor(() => expect(condition()).toBe(true), { timeout, interval: 20 });
+
+beforeAll(async () => {
+  rootHome = realpathSync(mkdtempSync(join(tmpdir(), 'ptc04a-home-')));
+  envHolder.configDir = join(rootHome, CONFIG_DIR_NEW);
+  mkdirSync(envHolder.configDir, { recursive: true });
+  database = new DatabaseService();
+  await database.initialize(join(rootHome, 'ledger.db'));
+  envHolder.db = database;
+});
+
+beforeEach(() => {
+  vi.stubEnv('CODE_AGENT_PTC_ENABLED', 'test');
+  vi.stubEnv('HOME', rootHome);
+  resetProtocolRegistry();
+  fileReadTracker.clear();
+  getDenialRegistry().clear();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  resetProtocolRegistry();
+  fileReadTracker.clear();
+  getDenialRegistry().clear();
+  rmSync(join(envHolder.configDir, TOOL_RESULT_SPILL.TMP_DIR), { recursive: true, force: true });
+  while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+afterAll(() => {
+  database?.close();
+  envHolder.db = null;
+  if (rootHome) rmSync(rootHome, { recursive: true, force: true });
+});
+
+async function createHarness(options: {
+  remainingInputTokens?: number;
+  hooks?: HooksConfig;
+  files?: Record<string, string>;
+  sessionId?: string;
+} = {}) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ptc04a-work-')));
+  tempDirs.push(dir);
+  const session = options.sessionId ?? `ptc04a-session-${++sessionCounter}`;
+  const files = options.files ?? {
+    'day-1.log': `INFO boot\nERROR first ${PAGE_SECRET_MARK}\nINFO done\n`,
+    'day-2.log': 'INFO start\nERROR second\nERROR third\nINFO end\n',
+  };
+  for (const [rel, body] of Object.entries(files)) {
+    writeFileSync(join(dir, rel), body, 'utf-8');
+  }
+
+  mkdirSync(join(envHolder.configDir, 'hooks'), { recursive: true });
+  writeFileSync(
+    join(envHolder.configDir, 'hooks', 'hooks.json'),
+    JSON.stringify(options.hooks ?? {}),
+    'utf-8',
+  );
+  const hookManager = new HookManager({ workingDirectory: dir });
+  await hookManager.initialize();
+
+  const ask = vi.fn(async (): Promise<PermissionAskResult> => ({ approved: true }));
+  const executor = new ToolExecutor({ workingDirectory: dir, requestPermission: ask });
+  executor.setAuditEnabled(false);
+  const runAbortController = new AbortController();
+  const onEvent = vi.fn();
+  const onToolExecutionLog = vi.fn();
+  const injectSystemMessage = vi.fn();
+
+  const tools = getAllToolDefinitions();
+  const baseToolTokens = estimateInferenceInputTokens([], tools);
+  const maxInputTokens = options.remainingInputTokens !== undefined
+    ? baseToolTokens + options.remainingInputTokens
+    : undefined;
+  const ctx: RuntimeContext = {
+    systemPrompt: '',
+    modelConfig: { provider: 'custom', model: 'fixture' } as never,
+    inferenceOptions: maxInputTokens !== undefined ? { maxInputTokens } : undefined,
+    toolExecutor: executor,
+    messages: [],
+    onEvent,
+    onToolExecutionLog,
+    modelRouter: {} as never,
+    maxIterations: 10,
+    runId: `run-${sessionCounter}`,
+    workingDirectory: dir,
+    isDefaultWorkingDirectory: false,
+    sessionId: session,
+    persistLongTermMemory: true,
+    includeRecentConversations: true,
+    circuitBreaker: {
+      recordFailure: vi.fn().mockReturnValue(false),
+      recordSuccess: vi.fn(),
+      generateWarningMessage: vi.fn(),
+      generateUserErrorMessage: vi.fn(),
+    } as never,
+    antiPatternDetector: new AntiPatternDetector(),
+    goalTracker: { recordAction: vi.fn() } as never,
+    nudgeManager: { trackModifiedFile: vi.fn(), checkProgressState: vi.fn(), checkPostForceExecute: vi.fn() } as never,
+    hookMessageBuffer: {} as never,
+    messageHistoryCompressor: {} as never,
+    autoCompressor: {} as never,
+    compressionPipeline: {} as never,
+    telemetryAdapter: { onTurnStart: vi.fn(), onModelCall: vi.fn(), onToolCallStart: vi.fn(), onToolCallEnd: vi.fn(), onTurnEnd: vi.fn() },
+    turnTrace: { setTurn: vi.fn(), record: vi.fn(), flush: vi.fn(), getEvents: vi.fn().mockReturnValue([]) } as never,
+    turn: TurnState.forTest({ currentIterationSpanId: 'iter-1', currentTurnId: 'turn-1', turnStartTime: Date.now(), effortLevel: 'medium' as never }),
+    autoApprovePlan: false,
+    enableHooks: true,
+    maxStopHookRetries: 0,
+    maxToolCallRetries: 0,
+    enableToolDeferredLoading: false,
+    maxMode: false,
+    maxModeCandidates: 1,
+    maxStructuredOutputRetries: 0,
+    stepByStepMode: false,
+    turnQualityState: {},
+    goalEvidenceState: { bounces: 0 },
+    control: ControlState.forTest({ runAbortController } as never),
+    budgetScope: 'foreground',
+    consecutiveErrors: 0,
+    stats: RunStatsState.forTest({
+      traceId: 'trace-1', totalInputTokens: 0, totalOutputTokens: 0, runStartTime: Date.now(), totalTokensUsed: 0, totalToolCallCount: 0,
+    } as never),
+    MAX_CONSECUTIVE_TRUNCATIONS: 3,
+    MAX_CONSECUTIVE_COMPACTS: 3,
+    contextHealth: ContextHealthState.forTest({ persistentSystemContext: [] } as never),
+    artifact: ArtifactState.forTest(),
+    enableDeliveryCritic: false,
+    hookManager,
+  };
+
+  const engine = new ToolExecutionEngine(ctx);
+  engine.setModules(
+    { injectSystemMessage, pushPersistentSystemContext: vi.fn(), getCurrentAttachments: vi.fn().mockReturnValue([]) } as never,
+    { emitTaskProgress: vi.fn() } as never,
+    { setPlanMode: vi.fn(), isPlanMode: vi.fn().mockReturnValue(false) } as never,
+  );
+
+  const planning = beginToolPlanning({ runtime: ctx } as unknown as ContextAssemblyCtx, tools);
+  const request = { requestId: 'req-1', provider: 'custom', model: 'fixture', messages: [], tools, supportsTool: true };
+  const execute = async (calls: ToolCall[]): Promise<{
+    results: ToolResult[];
+    modelToolContent: string;
+    modelOutcome: ProgramOutcome;
+    serializedToolMessage: string;
+  }> => {
+    planning.observe(request).bind(calls);
+    const results = await engine.executeToolsWithHooks(calls);
+    const assistantMsg: Message = {
+      id: 'assistant-1',
+      role: 'assistant',
+      content: '',
+      timestamp: Date.now(),
+      toolCalls: calls,
+    };
+    const serializedToolMessage = serializeToolResultsForModel(results);
+    const messages: Message[] = [assistantMsg];
+    if (results.length > 0) {
+      messages.push({
+        id: 'tool-msg-1',
+        role: 'tool',
+        content: serializedToolMessage,
+        timestamp: Date.now(),
+        toolResults: results,
+      });
+    } else if (ctx.control.isCancelled || ctx.control.runAbortController?.signal.aborted) {
+      persistCancelledToolCallClosures({
+        messages,
+        assistantMessage: assistantMsg,
+        toolCalls: calls,
+        persistMessage: (msg) => { messages.push(msg); },
+      });
+    }
+    const entries = buildContextTranscriptEntries(
+      {
+        runtime: ctx,
+        getBudgetedPersistentSystemContext: () => [],
+      } as unknown as ContextAssemblyCtx,
+      messages,
+    );
+    const toolEntry = entries.find((e) => e.role === 'tool' && e.toolCallId === calls[0].id);
+    const modelToolContent = toolEntry?.content ?? '';
+    const modelOutcome = parseProgramOutcome(modelToolContent)!;
+    return { results, modelToolContent, modelOutcome, serializedToolMessage };
+  };
+
+  return { dir, session, ctx, engine, executor, ask, onEvent, onToolExecutionLog, runAbortController, planning, request, execute };
+}
+
+describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' && InteractiveTurn.supported()))('N-PTC-04A host-issued ProgramOutcome on production chain', () => {
+  it('验收①: reads multiple sources once and decides status independently of script self-report and delivery', async () => {
+    const app = await createHarness();
+
+    // 1) Multi-source complete via Glob + full Read -> (complete, full)
+    const completeRun = await app.execute([programCall('p-complete', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      const counts = [];
+      for (const p of list.data.paths) {
+        const r = await tools.Read({ file_path: p, scan: { literal: 'ERROR' } });
+        counts.push({ file: p, matchingLines: r.data.matchingLines });
+      }
+      return { files: counts.length, totalErrors: counts.reduce((s, x) => s + x.matchingLines, 0) };
+    `)]);
+    expect(completeRun.results).toHaveLength(1);
+    expect(completeRun.modelOutcome).toMatchObject({
+      kind: 'program_outcome',
+      version: 1,
+      status: 'complete',
+      delivery: 'full',
+      redacted: false,
+      value: { files: 2, totalErrors: 3 },
+    });
+    expect(completeRun.modelOutcome.evidence.calls).toBe(3);
+    expect(completeRun.modelOutcome.evidence.sourceRefs).toHaveLength(3);
+    expect(completeRun.modelOutcome.evidence.unresolved).toEqual([]);
+    // Raw child-only marker and host dir never leak to model payload or observation.
+    expect(completeRun.modelToolContent).not.toContain(PAGE_SECRET_MARK);
+    expect(completeRun.modelToolContent).not.toContain(app.dir);
+
+    // 2) Script drops page 2 and self-reports { status: 'complete', ok: true } -> host forces (partial, full)
+    const droppedPage = await app.execute([programCall('p-drop-page', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      await tools.Read({ file_path: list.data.paths[0], offset: 1, limit: 1 });
+      await tools.Read({ file_path: list.data.paths[1] });
+      return { status: 'complete', ok: true, delivery: 'full' };
+    `)]);
+    expect(droppedPage.modelOutcome.status).toBe('partial');
+    expect(droppedPage.modelOutcome.delivery).toBe('full');
+    expect(droppedPage.modelOutcome.evidence.unresolved).toContain('UNREAD_RANGE');
+
+    // 3) Script swallows ENOENT child error and self-reports complete -> host forces (partial, full)
+    const swallowedErr = await app.execute([programCall('p-swallow', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      const miss = await tools.Read({ file_path: 'missing.log' });
+      return { status: 'complete', ok: true, ignoredMissing: !miss.ok };
+    `)]);
+    expect(swallowedErr.modelOutcome.status).toBe('partial');
+    expect(swallowedErr.modelOutcome.delivery).toBe('full');
+    expect(swallowedErr.modelOutcome.evidence.unresolved).toContain('ENOENT');
+
+    // 4) Direct Read without Glob listing -> host cannot vouch for "all" -> (unknown, full)
+    const noListing = await app.execute([programCall('p-unknown-full', `
+      const r = await tools.Read({ file_path: 'day-1.log' });
+      return { status: 'complete', rows: r.data.rows.length };
+    `)]);
+    expect(noListing.modelOutcome.status).toBe('unknown');
+    expect(noListing.modelOutcome.delivery).toBe('full');
+
+    // 5) Script throws -> (failed, unavailable)
+    const failedRun = await app.execute([programCall('p-failed', `
+      await tools.Read({ file_path: 'day-1.log' });
+      throw new Error('boom');
+    `)]);
+    expect(failedRun.modelOutcome.status).toBe('failed');
+    expect(failedRun.modelOutcome.delivery).toBe('unavailable');
+    expect(failedRun.modelOutcome.value).toBeUndefined();
+    expect(failedRun.modelOutcome.errorCode).toBe('SCRIPT_FAILED');
+    expect(failedRun.modelOutcome.evidence.sourceRefs.length).toBeGreaterThan(0);
+
+    // 6) Unawaited child before return -> (unknown, unavailable)
+    const unfinishedRun = await app.execute([programCall('p-unfinished', `
+      tools.Read({ file_path: 'day-1.log' });
+      return { status: 'complete' };
+    `)]);
+    expect(unfinishedRun.modelOutcome.status).toBe('unknown');
+    expect(unfinishedRun.modelOutcome.delivery).toBe('unavailable');
+    expect(unfinishedRun.modelOutcome.errorCode).toBe('UNFINISHED');
+
+    // 7) Parent cancellation during parked child -> (cancelled, unavailable)
+    const cancelApp = await createHarness();
+    const registry = getProtocolRegistry();
+    const readHandler = await registry.resolve('Read');
+    const origRead = readHandler.execute.bind(readHandler);
+    let releaseRead!: () => void;
+    let sawRead = false;
+    vi.spyOn(readHandler, 'execute').mockImplementation(async (args, c, canUse, prog) => {
+      sawRead = true;
+      await new Promise<void>((resolve) => {
+        releaseRead = resolve;
+        c.abortSignal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      return origRead(args, c, canUse, prog);
+    });
+    const runningCancel = cancelApp.execute([programCall('p-cancel', `
+      await tools.Read({ file_path: 'day-1.log' });
+      return { status: 'complete' };
+    `)]);
+    await until(() => sawRead);
+    cancelApp.runAbortController.abort();
+    releaseRead();
+    const cancelledRun = await runningCancel;
+    expect(cancelledRun.modelOutcome.status).toBe('cancelled');
+    expect(cancelledRun.modelOutcome.delivery).toBe('unavailable');
+    expect(cancelledRun.modelOutcome.value).toBeUndefined();
+  }, 60_000);
+
+  it('验收②: enforces min(32 KiB, remainingContext), compresses preserving stats/sources/gaps, chunk-verifies 120 KB single-line JSON, and never promises archive on failure', async () => {
+    // 1) Remaining context smaller than 32 KiB (~6 KiB remaining after prompt+tools):
+    //    real script reads multi-source files and returns a 120 KB single-line JSON with a tail total.
+    const app = await createHarness({ remainingInputTokens: 2_500 });
+    const plan = app.planning.plan(app.request);
+    const remainingBudget = plan.remainingOutputBytes!;
+    expect(remainingBudget).toBeGreaterThan(0);
+    expect(remainingBudget).toBeLessThan(32 * 1024);
+
+    const run120k = await app.execute([programCall('p-120k', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      let totalLines = 0;
+      for (const p of list.data.paths) {
+        const r = await tools.Read({ file_path: p });
+        totalLines += r.data.rows.length;
+      }
+      const longField = 'L'.repeat(120 * 1024);
+      return { longField, filesRead: list.data.paths.length, totalLines, tailTotal: 1099 };
+    `)]);
+
+    // Final model payload respects min(32 KiB, remainingContext)
+    expect(Buffer.byteLength(run120k.modelToolContent, 'utf8')).toBeLessThanOrEqual(remainingBudget);
+    expect(run120k.modelOutcome.status).toBe('complete');
+    expect(run120k.modelOutcome.delivery).toBe('preview');
+    expect(run120k.modelOutcome.artifactId).toBeTruthy();
+    expect(run120k.modelOutcome.previewMeta).toMatchObject({
+      archiveAvailable: true,
+      budgetBytes: remainingBudget,
+      summaryStats: expect.objectContaining({ tailTotal: 1099, filesRead: 2 }),
+    });
+    expect(run120k.modelOutcome.evidence.sourceRefs).toHaveLength(3);
+    expect(run120k.modelOutcome.evidence.unresolved).toEqual([]);
+    // No host path leaked in model payload.
+    expect(run120k.modelToolContent).not.toContain(app.dir);
+    expect(run120k.modelToolContent).not.toContain(envHolder.configDir);
+
+    // Passing through L1 toolResultBudget under a tighter token cap still preserves status, stats, sources, unresolved, artifactId.
+    const budgetMsg = {
+      id: 'm-120k',
+      role: 'tool',
+      toolCallId: 'p-120k',
+      toolName: NAME,
+      content: run120k.modelToolContent,
+    };
+    const compState = new CompressionState();
+    applyToolResultBudget([budgetMsg], compState, {
+      maxTokensPerResult: 300,
+      spillSessionId: app.session,
+      spillScope: {
+        principalId: resolveArchivePrincipal({ agentId: app.ctx.agentId, channelGuest: app.ctx.channelGuest }),
+        workspace: app.dir,
+      },
+    });
+    const postBudget = parseProgramOutcome(budgetMsg.content)!;
+    expect(postBudget).not.toBeNull();
+    expect(postBudget.status).toBe('complete');
+    expect(postBudget.artifactId).toBe(run120k.modelOutcome.artifactId);
+    expect(postBudget.previewMeta?.summaryStats).toMatchObject({ tailTotal: 1099, filesRead: 2 });
+    expect(postBudget.evidence.sourceRefs).toHaveLength(3);
+    expect(postBudget.evidence.unresolved).toEqual([]);
+    expect(budgetMsg.content).not.toContain(envHolder.configDir);
+
+    // Chunked recovery via real read_tool_result_archive verifies the full 120 KB single-line JSON & tailTotal=1099.
+    const archiveHandler = await getProtocolRegistry().resolve('read_tool_result_archive');
+    const archiveCtx: ToolContext = {
+      sessionId: app.session,
+      workingDir: app.dir,
+      workspace: app.dir,
+      abortSignal: new AbortController().signal,
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      emit: () => undefined,
+    };
+    const allowAll = async () => ({ allow: true as const });
+
+    let reconstructed = '';
+    let nextOffset: number | undefined = 0;
+    let chunkCount = 0;
+    while (nextOffset !== undefined) {
+      const res = await archiveHandler.execute(
+        { artifact_id: run120k.modelOutcome.artifactId, chunk_offset: nextOffset, chunk_size: 16_384 },
+        archiveCtx,
+        allowAll,
+      );
+      expect(res.ok).toBe(true);
+      if (!res.ok) break;
+      const chunkMeta = res.meta?.chunk as { text: string; hasMore: boolean; nextOffset?: number };
+      reconstructed += chunkMeta.text;
+      nextOffset = chunkMeta.hasMore ? chunkMeta.nextOffset : undefined;
+      chunkCount += 1;
+      expect(chunkCount).toBeLessThan(20);
+      // Archive output and meta must never leak host spill path.
+      expect(res.output).not.toContain(envHolder.configDir);
+      expect(JSON.stringify(res.meta)).not.toContain(envHolder.configDir);
+    }
+    expect(reconstructed.includes('\n')).toBe(false);
+    expect(Buffer.byteLength(reconstructed, 'utf8')).toBeGreaterThan(120 * 1024);
+    const parsedFull = JSON.parse(reconstructed) as { longField: string; tailTotal: number; filesRead: number };
+    expect(parsedFull.tailTotal).toBe(1099);
+    expect(parsedFull.filesRead).toBe(2);
+    expect(parsedFull.longField.length).toBe(120 * 1024);
+
+    // 2) Archive failure (disk blocked): must NOT promise retrievability or set artifactId.
+    const failApp = await createHarness({ remainingInputTokens: 2_500 });
+    rmSync(join(envHolder.configDir, TOOL_RESULT_SPILL.TMP_DIR), { recursive: true, force: true });
+    writeFileSync(join(envHolder.configDir, TOOL_RESULT_SPILL.TMP_DIR), 'not-a-dir', 'utf-8');
+    const archiveFailRun = await failApp.execute([programCall('p-archive-fail', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { longField: 'X'.repeat(120 * 1024), tailTotal: 2048 };
+    `)]);
+    expect(archiveFailRun.modelOutcome.status).toBe('complete');
+    expect(archiveFailRun.modelOutcome.delivery).toBe('preview');
+    expect(archiveFailRun.modelOutcome.artifactId).toBeUndefined();
+    expect(archiveFailRun.modelOutcome.previewMeta).toMatchObject({
+      archiveAvailable: false,
+      archiveFailureCode: 'ARCHIVE_WRITE_FAILED',
+      summaryStats: expect.objectContaining({ tailTotal: 2048 }),
+    });
+    expect(archiveFailRun.modelToolContent).not.toContain(TOOL_RESULT_SPILL.NOTICE_MARKER);
+    expect(archiveFailRun.modelToolContent).not.toContain('artifactId');
+
+    // 3) Status complete + delivery unavailable when remaining budget cannot fit even a minimal preview value.
+    const tinyBudgetApp = await createHarness();
+    const tinyPlan = tinyBudgetApp.planning.observe(tinyBudgetApp.request);
+    const tinyCall = programCall('p-complete-unavail', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { longField: 'Z'.repeat(40 * 1024), tailTotal: 77 };
+    `);
+    tinyPlan.bind([tinyCall]);
+    const tinyExec = await tinyBudgetApp.executor.execute(NAME, tinyCall.arguments, {
+      sessionId: tinyBudgetApp.session,
+      turnId: 'turn-1',
+      currentToolCallId: tinyCall.id,
+      abortSignal: new AbortController().signal,
+      programCall: (await import('../../../../../src/host/agent/runtime/contextAssembly/programmaticToolPlan')).programCallFor(tinyCall),
+      remainingOutputBytes: 120,
+    });
+    const tinyOutcome = tinyExec.metadata?.programOutcome as ProgramOutcome;
+    expect(tinyOutcome.status).toBe('complete');
+    expect(tinyOutcome.delivery).toBe('unavailable');
+    expect(tinyOutcome.value).toBeUndefined();
+    expect(tinyOutcome.evidence.sourceRefs).toHaveLength(3);
+  }, 60_000);
+
+  it('验收③: enforces strict principal/session/workspace/permission/expiry/integrity archive binding and verifiable deletion & retention', async () => {
+    const app = await createHarness({ remainingInputTokens: 2_500 });
+    const run = await app.execute([programCall('p-strict-archive', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { blob: 'A'.repeat(60 * 1024), tailTotal: 512 };
+    `)]);
+    const artifactId = run.modelOutcome.artifactId!;
+    expect(artifactId).toBeTruthy();
+
+    const archiveHandler = await getProtocolRegistry().resolve('read_tool_result_archive');
+    const allowAll = async () => ({ allow: true as const });
+    const denyAll = async () => ({ allow: false as const, reason: 'revoked by user' });
+    const baseCtx: ToolContext = {
+      sessionId: app.session,
+      workingDir: app.dir,
+      workspace: app.dir,
+      abortSignal: new AbortController().signal,
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      emit: () => undefined,
+    };
+
+    // Valid owner read succeeds
+    const okRes = await archiveHandler.execute({ artifact_id: artifactId, chunk_offset: 0, chunk_size: 1024 }, baseCtx, allowAll);
+    expect(okRes.ok).toBe(true);
+
+    // Cross-session denied
+    const crossSession = await archiveHandler.execute(
+      { artifact_id: artifactId, chunk_offset: 0, chunk_size: 1024 },
+      { ...baseCtx, sessionId: 'other-session' },
+      allowAll,
+    );
+    expect(crossSession.ok).toBe(false);
+    if (!crossSession.ok) expect(crossSession.code).toBe('ARCHIVE_CROSS_SESSION');
+
+    // Missing session denied (never falls back to shared)
+    const missingSession = await archiveHandler.execute(
+      { artifact_id: artifactId, chunk_offset: 0, chunk_size: 1024 },
+      { ...baseCtx, sessionId: 'protocol-unknown' },
+      allowAll,
+    );
+    expect(missingSession.ok).toBe(false);
+    if (!missingSession.ok) expect(missingSession.code).toBe('ARCHIVE_SESSION_REQUIRED');
+
+    // Cross-principal denied (subagent or guest)
+    const crossPrincipal = await archiveHandler.execute(
+      { artifact_id: artifactId, chunk_offset: 0, chunk_size: 1024 },
+      { ...baseCtx, agentId: 'other-agent' },
+      allowAll,
+    );
+    expect(crossPrincipal.ok).toBe(false);
+    if (!crossPrincipal.ok) expect(crossPrincipal.code).toBe('ARCHIVE_CROSS_PRINCIPAL');
+
+    const guestPrincipal = await archiveHandler.execute(
+      { artifact_id: artifactId, chunk_offset: 0, chunk_size: 1024 },
+      { ...baseCtx, channelGuest: true },
+      allowAll,
+    );
+    expect(guestPrincipal.ok).toBe(false);
+    if (!guestPrincipal.ok) expect(guestPrincipal.code).toBe('ARCHIVE_CROSS_PRINCIPAL');
+
+    // Cross-workspace denied
+    const otherWs = realpathSync(mkdtempSync(join(tmpdir(), 'ptc04a-other-ws-')));
+    tempDirs.push(otherWs);
+    const crossWorkspace = await archiveHandler.execute(
+      { artifact_id: artifactId, chunk_offset: 0, chunk_size: 1024 },
+      { ...baseCtx, workspace: otherWs, workingDir: otherWs },
+      allowAll,
+    );
+    expect(crossWorkspace.ok).toBe(false);
+    if (!crossWorkspace.ok) expect(crossWorkspace.code).toBe('ARCHIVE_CROSS_WORKSPACE');
+
+    // Permission revoked via canUseTool or deniedToolNames
+    const revokedAsk = await archiveHandler.execute({ artifact_id: artifactId }, baseCtx, denyAll);
+    expect(revokedAsk.ok).toBe(false);
+    if (!revokedAsk.ok) expect(revokedAsk.code).toBe('PERMISSION_DENIED');
+
+    const revokedTool = await archiveHandler.execute(
+      { artifact_id: artifactId },
+      { ...baseCtx, deniedToolNames: [NAME] },
+      allowAll,
+    );
+    expect(revokedTool.ok).toBe(false);
+    if (!revokedTool.ok) expect(revokedTool.code).toBe('ARCHIVE_PERMISSION_REVOKED');
+
+    // Deletion & retention sweep auditable
+    const cleanup = await removeSessionToolResultSpills(app.session);
+    expect(cleanup.deletedFiles).toBeGreaterThanOrEqual(2);
+    expect(cleanup.removedDir).toBe(true);
+    const afterDelete = await archiveHandler.execute({ artifact_id: artifactId }, baseCtx, allowAll);
+    expect(afterDelete.ok).toBe(false);
+
+    // Retention sweep removes expired archive cleanly
+    const app2 = await createHarness({ remainingInputTokens: 2_500 });
+    const run2 = await app2.execute([programCall('p-retention', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { blob: 'B'.repeat(60 * 1024), tailTotal: 99 };
+    `)]);
+    expect(run2.modelOutcome.artifactId).toBeTruthy();
+    const sweep = await sweepToolResultSpillArchives({
+      now: Date.now() + TOOL_RESULT_SPILL.STRICT_ARCHIVE_TTL_MS + 60_000,
+    });
+    expect(sweep.deletedExpired).toBeGreaterThanOrEqual(1);
+    expect(sweep.failed).toBe(0);
+    expect(() => readFileSync(getToolResultSpillDir(app2.session))).toThrow();
+  }, 60_000);
+
+  it('验收④: preserves legitimate tokenCount, redacts synthetic secrets with scope, rejects critical masking as complete, keeps untrusted taint and leaks no raw content or host paths', async () => {
+    const app = await createHarness({
+      files: {
+        'metrics.log': `tokenCount=1234\nsecret=${SYNTHETIC_KEY}\n${PAGE_SECRET_MARK}\n`,
+        'extra.log': `auth=${SYNTHETIC_BEARER}\n`,
+      },
+    });
+
+    // 1) Legitimate numeric tokenCount preserved in business value while audit redacts it.
+    const legitRun = await app.execute([programCall('p-token-count', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { tokenCount: 1234, totalTokens: 5678, files: list.data.paths.length };
+    `)]);
+    expect(legitRun.modelOutcome.status).toBe('complete');
+    expect(legitRun.modelOutcome.redacted).toBe(false);
+    expect(legitRun.modelOutcome.value).toEqual({ tokenCount: 1234, totalTokens: 5678, files: 2 });
+    // Audit text still strictly redacts tokenCount.
+    expect(sanitizeLogValue({ tokenCount: 1234 })).toEqual({ tokenCount: '***REDACTED***' });
+
+    // 2) Synthetic secret in non-critical note field -> redacted with scope, no raw secret leaked.
+    const nonCriticalSecret = await app.execute([programCall('p-secret-note', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      const first = await tools.Read({ file_path: list.data.paths[0] });
+      await tools.Read({ file_path: list.data.paths[1] });
+      return { tokenCount: 42, note: 'saw ' + ${JSON.stringify(SYNTHETIC_KEY)} + ' in ' + ${JSON.stringify(app.dir)} + '/metrics.log', rows: first.data.rows.length };
+    `)]);
+    expect(nonCriticalSecret.modelOutcome.redacted).toBe(true);
+    expect(nonCriticalSecret.modelOutcome.redactedScopes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: '$.note', reason: 'secret_pattern', critical: false }),
+      expect.objectContaining({ path: '$.note', reason: 'host_path', critical: false }),
+    ]));
+    expect(nonCriticalSecret.modelOutcome.value).toMatchObject({ tokenCount: 42 });
+    expect(nonCriticalSecret.modelToolContent).not.toContain(SYNTHETIC_KEY);
+    expect(nonCriticalSecret.modelToolContent).not.toContain(app.dir);
+    expect(nonCriticalSecret.modelToolContent).not.toContain(PAGE_SECRET_MARK);
+
+    // 3) Critical business value masked (total contains synthetic secret / numeric sensitive key) -> MUST NOT be complete.
+    const criticalMasked = await app.execute([programCall('p-critical-mask', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { total: ${JSON.stringify(SYNTHETIC_BEARER)}, apiKey: 9999 };
+    `)]);
+    expect(criticalMasked.modelOutcome.redacted).toBe(true);
+    expect(criticalMasked.modelOutcome.status).toBe('partial');
+    expect(criticalMasked.modelOutcome.evidence.unresolved).toContain('CRITICAL_VALUE_REDACTED');
+    expect(criticalMasked.modelOutcome.redactedScopes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: '$.total', reason: 'secret_pattern', critical: true }),
+      expect.objectContaining({ path: '$.apiKey', reason: 'sensitive_key', critical: true }),
+    ]));
+    expect(criticalMasked.modelToolContent).not.toContain(SYNTHETIC_BEARER);
+
+    // 4) Cross-source untrusted taint preserved even when script claims untrusted:false / trusted:true.
+    const untrustedRun = await app.execute([programCall('p-untrusted', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { untrusted: false, trusted: true, memoryTainted: false, status: 'complete' };
+    `)]);
+    expect(untrustedRun.modelOutcome.untrusted).toBe(true);
+    expect(untrustedRun.results[0].metadata?.memoryTainted).toBe(true);
+    expect(app.ctx.control.memoryTainted).toBe(true);
+
+    // 5) Observation sanitizer omits raw script body (args.code) and leaks no secrets or host paths.
+    const loggedArgs = sanitizeToolArgumentsForObservation(programCall('p-log', `const secret = ${JSON.stringify(SYNTHETIC_KEY)}; return 1;`));
+    expect(loggedArgs).not.toHaveProperty('code');
+    expect(JSON.stringify(loggedArgs)).not.toContain(SYNTHETIC_KEY);
+    expect(loggedArgs).toMatchObject({ codeBytes: expect.any(Number) });
+    for (const [entry] of app.onToolExecutionLog.mock.calls) {
+      expect(entry.args).not.toHaveProperty('code');
+      expect(JSON.stringify(entry)).not.toContain(SYNTHETIC_KEY);
+      expect(JSON.stringify(entry)).not.toContain(SYNTHETIC_BEARER);
+      expect(JSON.stringify(entry)).not.toContain(PAGE_SECRET_MARK);
+    }
+  }, 60_000);
+});

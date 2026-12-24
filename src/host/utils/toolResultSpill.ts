@@ -47,6 +47,16 @@ export interface ToolResultArchiveRef {
   reason: string;
   toolCallId?: string;
   sourceMessageId?: string;
+  /** True when the archive enforces principal/session/workspace/permission/expiry binding. */
+  strict?: boolean;
+  /** Owning principal/subject identifier (e.g. 'main' or agentId). */
+  principalId?: string;
+  /** SHA-256 digest of the canonical workspace path (never stores/leaks raw host path). */
+  workspaceDigest?: string;
+  /** Host-assigned permission scope tag required to read this archive back. */
+  permissionScope?: string;
+  /** Expiration timestamp in ms since epoch. */
+  expiresAt?: number;
 }
 
 export interface ToolResultSpillResult {
@@ -54,11 +64,100 @@ export interface ToolResultSpillResult {
   archiveRef: ToolResultArchiveRef;
 }
 
+interface StrictSpillOptions {
+  content: string;
+  toolName: string;
+  sessionId?: string;
+  principalId?: string;
+  workspace?: string;
+  permissionScope?: string;
+  toolCallId?: string;
+  sourceMessageId?: string;
+  reason?: string;
+  ttlMs?: number;
+  now?: number;
+}
+
+export type StrictSpillFailureCode =
+  | 'ARCHIVE_EMPTY_CONTENT'
+  | 'ARCHIVE_TOO_LARGE'
+  | 'ARCHIVE_SESSION_REQUIRED'
+  | 'ARCHIVE_PRINCIPAL_REQUIRED'
+  | 'ARCHIVE_WORKSPACE_REQUIRED'
+  | 'ARCHIVE_WRITE_FAILED';
+
+type StrictSpillResult =
+  | { ok: true; filePath: string; archiveRef: ToolResultArchiveRef }
+  | { ok: false; code: StrictSpillFailureCode };
+
+interface ToolResultArchiveAccess {
+  sessionId?: string;
+  principalId?: string;
+  workspace?: string;
+  permissionScope?: string;
+  deniedToolNames?: readonly string[];
+  revoked?: boolean;
+  now?: number;
+}
+
+type ArchiveReadErrorCode =
+  | 'ARCHIVE_NOT_FOUND'
+  | 'ARCHIVE_SESSION_REQUIRED'
+  | 'ARCHIVE_CROSS_SESSION'
+  | 'ARCHIVE_CROSS_PRINCIPAL'
+  | 'ARCHIVE_CROSS_WORKSPACE'
+  | 'ARCHIVE_PERMISSION_REVOKED'
+  | 'ARCHIVE_EXPIRED'
+  | 'ARCHIVE_INVALID';
+
+type ArchiveVerifiedReadResult =
+  | { ok: true; content: string; archiveRef: ToolResultArchiveRef }
+  | { ok: false; code: ArchiveReadErrorCode };
+
+interface ToolResultSpillCleanupResult {
+  deletedFiles: number;
+  removedDir: boolean;
+}
+
+interface ToolResultSpillRetentionResult {
+  deleted: number;
+  deletedExpired: number;
+  deletedOverQuota: number;
+  failed: number;
+}
+
 /** 路径片段消毒：防止 sessionId / toolName 里的特殊字符构造出意外路径（含 .. 遍历 / 隐藏目录） */
 function sanitizeSegment(segment: string): string {
   const clean = segment.replace(/[^a-zA-Z0-9_.-]/g, '_').replace(/^\.+/, '_');
   if (clean.length <= TOOL_RESULT_SPILL.MAX_FILENAME_SEGMENT) return clean;
   return `${clean.slice(0, TOOL_RESULT_SPILL.MAX_FILENAME_SEGMENT - 13)}-${sha256(clean).slice(0, 12)}`;
+}
+
+function isValidStrictSessionId(sessionId: string | undefined): sessionId is string {
+  if (typeof sessionId !== 'string') return false;
+  const trimmed = sessionId.trim();
+  if (!trimmed) return false;
+  if (trimmed === TOOL_RESULT_SPILL.SHARED_SESSION || trimmed === 'protocol-unknown') return false;
+  if (/^\.+$/.test(trimmed)) return false;
+  return true;
+}
+
+/** Compute a deterministic digest for a workspace root without exposing raw host paths. */
+function computeWorkspaceDigest(workspace: string): string {
+  let canonical: string;
+  try {
+    canonical = fs.realpathSync(workspace);
+  } catch {
+    canonical = path.resolve(workspace);
+  }
+  return sha256(canonical);
+}
+
+/** Resolve the owning principal identifier from agent/guest context. */
+export function resolveArchivePrincipal(input?: { agentId?: string; channelGuest?: unknown }): string {
+  const raw = typeof input?.agentId === 'string' ? input.agentId.trim() : '';
+  const base = !raw || raw === 'main' || raw === 'primary' ? 'primary' : raw;
+  return input?.channelGuest ? `guest:${base}` : `owner:${base}`;
 }
 
 /** 获取 session 的工具结果落盘目录：~/.code-agent/tmp/<session>/tool-results/ */
@@ -94,6 +193,69 @@ function buildArtifactId(options: {
     sanitizeSegment(stableSource),
     options.hash.slice(0, 12),
   ].join(':');
+}
+
+/**
+ * Strict scoped archive write (used by PTC ProgramOutcome and strict callers).
+ * Requires valid sessionId, principalId, and workspace — never falls back to `shared`.
+ */
+export function spillStrictToolResultArchive(options: StrictSpillOptions): StrictSpillResult {
+  const { content, toolName, sessionId, principalId, workspace, permissionScope, toolCallId, sourceMessageId } = options;
+  if (!content) return { ok: false, code: 'ARCHIVE_EMPTY_CONTENT' };
+  const bytes = Buffer.byteLength(content, 'utf-8');
+  if (bytes > TOOL_RESULT_SPILL.MAX_SPILL_BYTES) return { ok: false, code: 'ARCHIVE_TOO_LARGE' };
+  if (!isValidStrictSessionId(sessionId)) return { ok: false, code: 'ARCHIVE_SESSION_REQUIRED' };
+  if (typeof principalId !== 'string' || principalId.trim().length === 0) {
+    return { ok: false, code: 'ARCHIVE_PRINCIPAL_REQUIRED' };
+  }
+  if (typeof workspace !== 'string' || workspace.trim().length === 0) {
+    return { ok: false, code: 'ARCHIVE_WORKSPACE_REQUIRED' };
+  }
+
+  let writtenFilePath: string | undefined;
+  try {
+    const now = options.now ?? Date.now();
+    const dir = getToolResultSpillDir(sessionId);
+    fs.mkdirSync(dir, { recursive: true });
+    const contentHash = sha256(content);
+    const sourcePart = toolCallId || sourceMessageId || String(now);
+    const fileName = `${sanitizeSegment(toolName)}-${sanitizeSegment(sourcePart)}-${contentHash.slice(0, 12)}.txt`;
+    const filePath = path.join(dir, fileName);
+    const ttlMs = options.ttlMs ?? TOOL_RESULT_SPILL.STRICT_ARCHIVE_TTL_MS;
+    const archiveRef: ToolResultArchiveRef = {
+      version: 1,
+      artifactId: buildArtifactId({
+        toolName,
+        sessionId,
+        toolCallId,
+        sourceMessageId,
+        hash: contentHash,
+      }),
+      filePath,
+      toolName,
+      sessionId,
+      sha256: contentHash,
+      bytes,
+      createdAt: now,
+      reason: options.reason || 'program-outcome-archive',
+      ...(toolCallId ? { toolCallId } : {}),
+      ...(sourceMessageId ? { sourceMessageId } : {}),
+      strict: true,
+      principalId: principalId.trim(),
+      workspaceDigest: computeWorkspaceDigest(workspace),
+      ...(permissionScope ? { permissionScope } : {}),
+      expiresAt: now + ttlMs,
+    };
+    fs.writeFileSync(filePath, content, 'utf-8');
+    writtenFilePath = filePath;
+    fs.writeFileSync(getArchiveMetadataPath(filePath), JSON.stringify(archiveRef, null, 2), 'utf-8');
+    return { ok: true, filePath, archiveRef };
+  } catch {
+    if (writtenFilePath) {
+      try { fs.rmSync(writtenFilePath, { force: true }); } catch { /* ignore */ }
+    }
+    return { ok: false, code: 'ARCHIVE_WRITE_FAILED' };
+  }
 }
 
 /**
@@ -157,24 +319,90 @@ export interface ToolResultArchiveReadResult {
   archiveRef: ToolResultArchiveRef;
 }
 
-/** 读取并校验 archived tool result；hash/bytes/session/path 任一不匹配都拒绝返回。 */
-export function readToolResultArchive(archiveRef: ToolResultArchiveRef): ToolResultArchiveReadResult | null {
+function isContainedInDir(targetPath: string, expectedDir: string): boolean {
+  const resolvedExpected = path.resolve(expectedDir);
+  const resolvedTarget = path.resolve(targetPath);
+  if (resolvedTarget !== resolvedExpected && !resolvedTarget.startsWith(`${resolvedExpected}${path.sep}`)) {
+    return false;
+  }
+  try {
+    const realExpected = fs.realpathSync(resolvedExpected);
+    const realTarget = fs.realpathSync(resolvedTarget);
+    if (realTarget !== realExpected && !realTarget.startsWith(`${realExpected}${path.sep}`)) {
+      return false;
+    }
+    const stat = fs.lstatSync(resolvedTarget);
+    if (!stat.isFile() || stat.isSymbolicLink()) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+/** Verify binding, expiry and integrity, returning a typed rejection code on failure. */
+function verifyAndReadToolResultArchive(
+  archiveRef: ToolResultArchiveRef,
+  access?: ToolResultArchiveAccess,
+): ArchiveVerifiedReadResult {
+  if (access?.revoked) return { ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' };
+
+  const now = access?.now ?? Date.now();
+  if (archiveRef.strict) {
+    if (!isValidStrictSessionId(access?.sessionId) || !isValidStrictSessionId(archiveRef.sessionId)) {
+      return { ok: false, code: 'ARCHIVE_SESSION_REQUIRED' };
+    }
+    if (access.sessionId !== archiveRef.sessionId) {
+      return { ok: false, code: 'ARCHIVE_CROSS_SESSION' };
+    }
+    if (!access.principalId || !archiveRef.principalId || access.principalId !== archiveRef.principalId) {
+      return { ok: false, code: 'ARCHIVE_CROSS_PRINCIPAL' };
+    }
+    if (!access.workspace || !archiveRef.workspaceDigest
+        || computeWorkspaceDigest(access.workspace) !== archiveRef.workspaceDigest) {
+      return { ok: false, code: 'ARCHIVE_CROSS_WORKSPACE' };
+    }
+    if (archiveRef.permissionScope
+        && access.permissionScope !== undefined
+        && access.permissionScope !== archiveRef.permissionScope) {
+      return { ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' };
+    }
+    if (access.deniedToolNames?.some((name) => name.trim().toLowerCase() === archiveRef.toolName.toLowerCase())) {
+      return { ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' };
+    }
+  } else if (access?.sessionId && archiveRef.sessionId !== TOOL_RESULT_SPILL.SHARED_SESSION
+      && archiveRef.sessionId !== access.sessionId) {
+    return { ok: false, code: 'ARCHIVE_CROSS_SESSION' };
+  }
+
+  if (typeof archiveRef.expiresAt === 'number' && now > archiveRef.expiresAt) {
+    return { ok: false, code: 'ARCHIVE_EXPIRED' };
+  }
+
   try {
     const expectedDir = path.resolve(getToolResultSpillDir(archiveRef.sessionId));
     const resolvedFilePath = path.resolve(archiveRef.filePath);
-    if (resolvedFilePath !== expectedDir && !resolvedFilePath.startsWith(`${expectedDir}${path.sep}`)) {
-      return null;
+    if (!isContainedInDir(resolvedFilePath, expectedDir)) {
+      return { ok: false, code: 'ARCHIVE_INVALID' };
     }
 
     const content = fs.readFileSync(resolvedFilePath, 'utf-8');
     const bytes = Buffer.byteLength(content, 'utf-8');
-    if (bytes !== archiveRef.bytes) return null;
-    if (sha256(content) !== archiveRef.sha256) return null;
+    if (bytes !== archiveRef.bytes) return { ok: false, code: 'ARCHIVE_INVALID' };
+    if (sha256(content) !== archiveRef.sha256) return { ok: false, code: 'ARCHIVE_INVALID' };
 
-    return { content, archiveRef };
+    return { ok: true, content, archiveRef };
   } catch {
-    return null;
+    return { ok: false, code: 'ARCHIVE_INVALID' };
   }
+}
+
+/** 读取并校验 archived tool result；hash/bytes/session/path/strict scope 任一不匹配都拒绝返回。 */
+export function readToolResultArchive(
+  archiveRef: ToolResultArchiveRef,
+  access?: ToolResultArchiveAccess,
+): ToolResultArchiveReadResult | null {
+  const verified = verifyAndReadToolResultArchive(archiveRef, access);
+  return verified.ok ? { content: verified.content, archiveRef: verified.archiveRef } : null;
 }
 
 function parseArchiveSessionId(artifactId: string): string | null {
@@ -184,42 +412,287 @@ function parseArchiveSessionId(artifactId: string): string | null {
 
 function readArchiveRefSidecar(filePath: string): ToolResultArchiveRef | null {
   try {
+    const stat = fs.lstatSync(filePath);
+    if (!stat.isFile() || stat.isSymbolicLink()) return null;
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as ToolResultArchiveRef;
-    if (parsed?.version !== 1 || typeof parsed.artifactId !== 'string') return null;
+    if (parsed?.version !== 1 || typeof parsed.artifactId !== 'string' || typeof parsed.filePath !== 'string'
+        || typeof parsed.sessionId !== 'string' || typeof parsed.sha256 !== 'string' || typeof parsed.bytes !== 'number') {
+      return null;
+    }
     return parsed;
   } catch {
     return null;
   }
 }
 
-/** 在当前 session/shared/session-encoded artifactId 下查找 archive ref sidecar。 */
+function findArchiveInSessionDir(artifactId: string, candidateSessionId: string): ToolResultArchiveRef | null {
+  const dir = getToolResultSpillDir(candidateSessionId);
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.archive.json')) continue;
+      const archiveRef = readArchiveRefSidecar(path.join(dir, entry.name));
+      if (archiveRef?.artifactId === artifactId) return archiveRef;
+    }
+  } catch {
+    // Missing session archive directory is normal.
+  }
+  return null;
+}
+
+/**
+ * Resolve an artifact_id and read it with explicit rejection codes for cross-session,
+ * missing-session, cross-principal, cross-workspace, revoked, expired, or corrupted archives.
+ */
+export function resolveAndReadToolResultArchive(
+  artifactId: string,
+  access: ToolResultArchiveAccess,
+): ArchiveVerifiedReadResult {
+  if (access.revoked) return { ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' };
+  const parsedSessionId = parseArchiveSessionId(artifactId);
+
+  if (isValidStrictSessionId(access.sessionId)) {
+    const own = findArchiveInSessionDir(artifactId, access.sessionId);
+    if (own) return verifyAndReadToolResultArchive(own, access);
+  }
+
+  // Detect cross-session or missing-session references to strict archives without returning content.
+  if (parsedSessionId && parsedSessionId !== access.sessionId) {
+    const foreign = findArchiveInSessionDir(artifactId, parsedSessionId);
+    if (foreign) {
+      if (foreign.strict) {
+        return {
+          ok: false,
+          code: isValidStrictSessionId(access.sessionId) ? 'ARCHIVE_CROSS_SESSION' : 'ARCHIVE_SESSION_REQUIRED',
+        };
+      }
+      // Legacy non-strict archive only when caller had no conflicting session.
+      if (!isValidStrictSessionId(access.sessionId)) {
+        return verifyAndReadToolResultArchive(foreign, access);
+      }
+      return { ok: false, code: 'ARCHIVE_CROSS_SESSION' };
+    }
+  }
+
+  // Legacy shared fallback ONLY for non-strict archives.
+  const sharedRef = findArchiveInSessionDir(artifactId, TOOL_RESULT_SPILL.SHARED_SESSION);
+  if (sharedRef) {
+    if (sharedRef.strict) return { ok: false, code: 'ARCHIVE_SESSION_REQUIRED' };
+    return verifyAndReadToolResultArchive(sharedRef, access);
+  }
+
+  return { ok: false, code: 'ARCHIVE_NOT_FOUND' };
+}
+
+/** 在当前 session/shared/session-encoded artifactId 下查找 archive ref sidecar（strict 归档禁止跨会话或共享兜底）。 */
 export function findToolResultArchiveRef(
   artifactId: string,
   sessionId?: string,
 ): ToolResultArchiveRef | null {
-  const parsedSessionId = parseArchiveSessionId(artifactId);
-  const candidateSessionIds = Array.from(
-    new Set(
-      [sessionId, parsedSessionId, TOOL_RESULT_SPILL.SHARED_SESSION]
-        .filter((value): value is string => Boolean(value)),
-    ),
-  );
-
-  for (const candidateSessionId of candidateSessionIds) {
-    const dir = getToolResultSpillDir(candidateSessionId);
-    try {
-      const entries = fs.readdirSync(dir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.endsWith('.archive.json')) continue;
-        const archiveRef = readArchiveRefSidecar(path.join(dir, entry.name));
-        if (archiveRef?.artifactId === artifactId) return archiveRef;
-      }
-    } catch {
-      // Missing session archive directory is normal.
+  if (isValidStrictSessionId(sessionId)) {
+    const own = findArchiveInSessionDir(artifactId, sessionId);
+    if (own) {
+      if (own.strict && own.sessionId !== sessionId) return null;
+      return own;
     }
   }
 
+  const parsedSessionId = parseArchiveSessionId(artifactId);
+  const fallbackSessionIds = Array.from(
+    new Set(
+      [parsedSessionId, TOOL_RESULT_SPILL.SHARED_SESSION]
+        .filter((value): value is string => Boolean(value) && value !== sessionId),
+    ),
+  );
+
+  for (const candidateSessionId of fallbackSessionIds) {
+    const archiveRef = findArchiveInSessionDir(artifactId, candidateSessionId);
+    if (!archiveRef) continue;
+    // Strict archives NEVER resolve via parsedSessionId or shared fallback.
+    if (archiveRef.strict) continue;
+    return archiveRef;
+  }
+
   return null;
+}
+
+/** Delete all tool-result spill archives for a deleted session. Never touches `shared`. */
+export async function removeSessionToolResultSpills(
+  sessionId: string | undefined,
+): Promise<ToolResultSpillCleanupResult> {
+  if (!isValidStrictSessionId(sessionId)) return { deletedFiles: 0, removedDir: false };
+  const spillDir = getToolResultSpillDir(sessionId);
+  const sessionTmpDir = path.dirname(spillDir);
+  let deletedFiles = 0;
+  let removedDir = false;
+  try {
+    const entries = fs.readdirSync(spillDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const target = path.join(spillDir, entry.name);
+      if (!entry.isFile() || entry.isSymbolicLink()) continue;
+      fs.rmSync(target, { force: true });
+      deletedFiles += 1;
+    }
+    try {
+      fs.rmdirSync(spillDir);
+      removedDir = true;
+    } catch {
+      // Directory not empty or already gone.
+    }
+    try {
+      fs.rmdirSync(sessionTmpDir);
+    } catch {
+      // Other tmp files may still exist under session dir.
+    }
+  } catch {
+    // Missing spill dir is normal.
+  }
+  return { deletedFiles, removedDir };
+}
+
+/**
+ * Auditable retention sweep across `~/.code-agent/tmp/<session>/tool-results/`.
+ * Deletes expired archives (`expiresAt <= now` or age > `maxAgeMs`) and enforces
+ * `maxTotalBytes` oldest-first, removing paired `.txt` + `.archive.json` files.
+ */
+export async function sweepToolResultSpillArchives(options?: {
+  now?: number;
+  maxAgeMs?: number;
+  maxTotalBytes?: number;
+}): Promise<ToolResultSpillRetentionResult> {
+  const now = options?.now ?? Date.now();
+  const maxAgeMs = options?.maxAgeMs ?? TOOL_RESULT_SPILL.RETENTION_MAX_AGE_MS;
+  const maxTotalBytes = options?.maxTotalBytes ?? TOOL_RESULT_SPILL.RETENTION_MAX_TOTAL_BYTES;
+  const tmpRoot = path.join(getUserConfigDir(), TOOL_RESULT_SPILL.TMP_DIR);
+
+  let deleted = 0;
+  let deletedExpired = 0;
+  let deletedOverQuota = 0;
+  let failed = 0;
+
+  interface RetainedArchive {
+    payloadPath: string;
+    sidecarPath: string;
+    spillDir: string;
+    bytes: number;
+    sortTime: number;
+  }
+
+  const survivors: RetainedArchive[] = [];
+  const touchedDirs = new Set<string>();
+
+  const removePair = (payloadPath: string, sidecarPath?: string): boolean => {
+    try {
+      fs.rmSync(payloadPath, { force: true });
+      if (sidecarPath) fs.rmSync(sidecarPath, { force: true });
+      return true;
+    } catch {
+      failed += 1;
+      return false;
+    }
+  };
+
+  let sessionEntries: fs.Dirent[];
+  try {
+    sessionEntries = fs.readdirSync(tmpRoot, { withFileTypes: true });
+  } catch {
+    return { deleted: 0, deletedExpired: 0, deletedOverQuota: 0, failed: 0 };
+  }
+
+  for (const sessionEntry of sessionEntries) {
+    if (!sessionEntry.isDirectory() || sessionEntry.isSymbolicLink()) continue;
+    const spillDir = path.join(tmpRoot, sessionEntry.name, TOOL_RESULT_SPILL.SUBDIR);
+    let files: fs.Dirent[];
+    try {
+      files = fs.readdirSync(spillDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    touchedDirs.add(spillDir);
+    const seenPayloads = new Set<string>();
+
+    for (const file of files) {
+      if (!file.isFile() || file.isSymbolicLink()) continue;
+      if (!file.name.endsWith('.archive.json')) continue;
+      const sidecarPath = path.join(spillDir, file.name);
+      const payloadPath = sidecarPath.slice(0, -'.archive.json'.length);
+      seenPayloads.add(payloadPath);
+      const ref = readArchiveRefSidecar(sidecarPath);
+      let mtimeMs = now;
+      let fileSize = 0;
+      try {
+        const stat = fs.lstatSync(payloadPath);
+        if (stat.isFile() && !stat.isSymbolicLink()) {
+          mtimeMs = stat.mtimeMs;
+          fileSize = stat.size;
+        }
+      } catch {
+        // Payload missing -> orphaned sidecar; delete immediately.
+        if (removePair(sidecarPath)) {
+          deleted += 1;
+          deletedExpired += 1;
+        }
+        continue;
+      }
+
+      const expiredByTtl = typeof ref?.expiresAt === 'number' && now >= ref.expiresAt;
+      const createdAt = ref?.createdAt ?? mtimeMs;
+      const expiredByAge = now - createdAt >= maxAgeMs;
+      if (!ref || expiredByTtl || expiredByAge) {
+        if (removePair(payloadPath, sidecarPath)) {
+          deleted += 1;
+          deletedExpired += 1;
+        }
+        continue;
+      }
+
+      survivors.push({
+        payloadPath,
+        sidecarPath,
+        spillDir,
+        bytes: fileSize || ref.bytes,
+        sortTime: createdAt,
+      });
+    }
+
+    // Clean orphaned payload files without a sidecar that exceed maxAgeMs.
+    for (const file of files) {
+      if (!file.isFile() || file.isSymbolicLink() || file.name.endsWith('.archive.json')) continue;
+      const payloadPath = path.join(spillDir, file.name);
+      if (seenPayloads.has(payloadPath)) continue;
+      try {
+        const stat = fs.lstatSync(payloadPath);
+        if (now - stat.mtimeMs >= maxAgeMs) {
+          if (removePair(payloadPath)) {
+            deleted += 1;
+            deletedExpired += 1;
+          }
+        }
+      } catch {
+        failed += 1;
+      }
+    }
+  }
+
+  let totalBytes = survivors.reduce((sum, item) => sum + item.bytes, 0);
+  if (totalBytes > maxTotalBytes) {
+    survivors.sort((a, b) => a.sortTime - b.sortTime);
+    for (const item of survivors) {
+      if (totalBytes <= maxTotalBytes) break;
+      if (removePair(item.payloadPath, item.sidecarPath)) {
+        deleted += 1;
+        deletedOverQuota += 1;
+        totalBytes -= item.bytes;
+      }
+    }
+  }
+
+  for (const spillDir of touchedDirs) {
+    try { fs.rmdirSync(spillDir); } catch { /* not empty */ }
+    try { fs.rmdirSync(path.dirname(spillDir)); } catch { /* not empty */ }
+  }
+
+  return { deleted, deletedExpired, deletedOverQuota, failed };
 }
 
 /** 构造落盘路径提示文本（附加在截断输出尾部，模型可见） */
