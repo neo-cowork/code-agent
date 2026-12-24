@@ -5,7 +5,7 @@
 type ScriptSyntax = 'applescript' | 'javascript' | 'program';
 
 /** Code that may not run, may run again, or runs when it is called. Everything else runs once, in order. */
-interface Block {
+export interface Block {
   start: number;
   end: number;
   kind: 'branch' | 'loop' | 'handler';
@@ -13,6 +13,8 @@ interface Block {
   group: number;
   parent?: Block;
   calls: number[];
+  /** The list whose items a loop goes through, one each round. */
+  walks?: Value;
 }
 /** An expression and where it is evaluated. */
 export interface Value {
@@ -114,7 +116,12 @@ function closing(text: string): number {
 
 export const isInBrackets = (text: string): boolean => text.startsWith('(') && closing(text) === text.length - 1;
 
-export const quoteWord = (word: string): string => `'${word.replaceAll("'", "'\\''")}'`;
+/** The shared shell parser loses its place at a backslash next to a quote, so this stands in for one until it is done. */
+export const HELD_BACKSLASH = '\uE05C';
+/** One word of a shell command line; `releaseWord` gives it back from what the parser read. */
+export const quoteWord = (word: string): string => (word.replaceAll('\\', HELD_BACKSLASH).split(/('+)/).filter(Boolean)
+  .map((run) => (run.startsWith("'") ? `"${run}"` : `'${run}'`)).join('') || "''");
+export const releaseWord = (word: string): string => word.replaceAll(HELD_BACKSLASH, '\\');
 
 /** Drops brackets and coercions around an expression: `(a as text)`. */
 function unwrap(expression: string): string {
@@ -140,6 +147,8 @@ export class ScriptValues {
   /** Functions written as the argument of a `map`, by their text. */
   protected readonly mappers = new Map<string, Handler>();
   private readonly returned = new Map<Handler, Value[]>();
+  /** While one way through a program is followed: the call that led into a function, the round that a loop is in. */
+  protected chosen: ReadonlyMap<Block, number> = new Map();
 
   constructor(protected readonly code: string, private readonly strings: string[], private readonly syntax: ScriptSyntax, given: string[] = []) {
     const open: number[] = [];
@@ -319,6 +328,7 @@ export class ScriptValues {
   protected reaching(name: string, at: number, depth: number): Value[] {
     if (depth > MAX_DEPTH || (this.steps -= 1) < 0) return [];
     const scope = this.handlerAt(at);
+    const caller = scope && !scope.walks ? this.chosen.get(scope) : undefined;
     const found: Assignment[] = [];
     const collect = (from: number, to: number, reader: number, nextRound: boolean): number => {
       let settled = -1;
@@ -326,6 +336,7 @@ export class ScriptValues {
         if (assignment.at < to || (settled >= 0 && assignment.at !== settled) || (this.steps -= 1) < 0) break;
         if (assignment.at >= from || this.handlerAt(assignment.at) !== scope) continue;
         if (!nextRound && this.isOtherBranch(assignment.at, reader)) continue;
+        if (caller !== undefined && assignment.at === scope?.start && assignment.value.at !== caller && assignment.value.at !== scope.start) continue;
         found.push(assignment);
         const block = this.blockAt(assignment.at);
         if (!assignment.adds && (!block || (block.start <= reader && reader < block.end))) settled = assignment.at;
@@ -336,11 +347,21 @@ export class ScriptValues {
     for (let block = this.blockAt(at); block && block !== scope; block = this.outside(block)) {
       if (block.kind === 'loop' && settled < block.start) collect(block.end, at, block.start, true);
     }
-    const outer = settled < 0 && scope ? this.each(scope.calls, (call) => this.reaching(name, call, depth + 1)) : [];
-    const bases = [...found.filter(({ adds }) => !adds).map(({ value }) => value), ...outer];
+    const outer = settled < 0 && scope ? this.each(caller === undefined ? scope.calls : [caller], (call) => this.reaching(name, call, depth + 1)) : [];
+    const bases = [...this.each(found.filter(({ adds }) => !adds), (assignment) => this.inRound(assignment, depth)), ...outer];
     const added = found.filter(({ adds }) => adds).sort((a, b) => a.at - b.at).map(({ value }) => value);
     if (added.length === 0) return bases;
     return (bases.length > 0 ? bases : [{ code: '[]', at }]).map((base) => ({ code: '', at, parts: [base, ...added] }));
+  }
+
+  /** What a loop gives a name: the item of its round when that is chosen, or else any item. */
+  private inRound({ at, value }: Assignment, depth: number): Value[] {
+    const block = this.chosen.size > 0 ? this.blockAt(at) : undefined;
+    const round = block?.walks && block.start === at ? this.chosen.get(block) : undefined;
+    if (round === undefined) return [value];
+    const pick = (list: Value): Value[] => (list.item !== 'any' ? [list] : this.each(this.follow({ ...list, item: undefined }, depth + 1), (one) => (
+      this.text(one.code) === undefined ? this.pick(one, 'any').slice(round, round + 1) : [one])));
+    return value.parts ? this.each(value.parts, pick).map((part) => ({ ...value, parts: [part] })) : pick(value);
   }
 
   /** What a handler gives back: what it returns, or else what its last statement or its expression gives. */
@@ -365,7 +386,7 @@ export class ScriptValues {
     return this.syntax === 'program' ? name.trim() : name.trim().toLowerCase();
   }
 
-  private blockAt(at: number): Block | undefined {
+  protected blockAt(at: number): Block | undefined {
     let low = 0;
     let high = this.blocks.length;
     while (low < high) {
@@ -384,7 +405,7 @@ export class ScriptValues {
     return block;
   }
 
-  private outside(block: Block): Block | undefined {
+  protected outside(block: Block): Block | undefined {
     this.steps -= 1;
     return this.steps > 0 ? block.parent : undefined;
   }
@@ -523,11 +544,13 @@ export class ScriptValues {
       if (walked && params[0]) {
         const end = match.index - walked[0].length;
         const item: Value = { code: this.ownerAt(end), at: match.index - 1, item: 'any' };
+        block.walks = item;
         if (params[0].startsWith('[')) this.assignItems(params[0].slice(1, -1), block.start, item);
         else this.assign(params[0], block.start, item);
       }
     }
     const branches = new Map<number, number>();
+    const loops = new Map<number, Block>();
     for (const match of code.matchAll(JAVASCRIPT_CONTROL)) {
       const head = match.index + match[0].length;
       const close = match[1] ? this.closeOf(head - 1) ?? head : head - 1;
@@ -536,7 +559,8 @@ export class ScriptValues {
       const group = !match[1] || match[1] === 'if' ? branches.get(follows - 1) ?? branches.get(follows - 2) : undefined;
       const isLoop = match[1] === 'for' || match[1] === 'while';
       const block = this.addBlock(isLoop ? 'loop' : 'branch', match.index, bodyEnd(start), group);
-      if (!isLoop) branches.set(block.end, block.group);
+      if (isLoop) loops.set(match.index, block);
+      else branches.set(block.end, block.group);
     }
     const valueAfter = (match: RegExpExecArray): Value => ({ code: this.expressionAt(match.index + match[0].length), at: match.index });
     for (const match of code.matchAll(JAVASCRIPT_SET)) this.assign(match[1], match.index, valueAfter(match));
@@ -549,6 +573,8 @@ export class ScriptValues {
     }
     for (const match of code.matchAll(JAVASCRIPT_WALK)) {
       const item: Value = { ...valueAfter(match), item: 'any' };
+      const loop = loops.get(match.index);
+      if (loop) loop.walks = item;
       if (match[1]) this.assign(match[1], match.index, item);
       else this.assignItems(match[2], match.index, item);
     }

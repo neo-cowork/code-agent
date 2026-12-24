@@ -15,6 +15,7 @@ import { remindersCreateSchema } from '../../../src/host/tools/modules/connector
 import { terminalWriteSchema } from '../../../src/host/tools/modules/terminal/terminal.schema';
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
+import type { TerminalSnapshot } from '../../../src/host/services/terminal/terminalSessionManager';
 import type { ToolExecutionResult } from '../../../src/host/tools/types';
 import type { AppSettings } from '../../../src/shared/contract';
 
@@ -28,7 +29,7 @@ vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', async (imp
 }));
 vi.mock('../../../src/host/services/terminal/terminalSessionManager', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../src/host/services/terminal/terminalSessionManager')>()),
-  getTerminalSnapshot: () => ({ alive: true, data: '' }),
+  getTerminalSnapshot: (id: string): TerminalSnapshot => ({ sessionId: id, alive: true, data: '', cols: 80, rows: 24, shell: '/bin/zsh', cwd: '/', startedAt: 0 }),
 }));
 
 const reminder = `osascript -e 'tell application "Reminders" to make new reminder with properties {name:"Weekly report"}'`;
@@ -171,6 +172,8 @@ describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', (
 
     it.each([
       ['python uses EventKit', 'calendar', ["python3 - <<'PY'", 'import EventKit', 'store = EventKit.EKEventStore.alloc().init()', 'event = EventKit.EKEvent.eventWithEventStore_(store)', 'PY'].join('\n')],
+      ['a python line with escaped quotes', 'reminders', `python3 -c "import os; os.system('osascript -e \\'tell application \\"Reminders\\" to activate\\'')"`],
+      ['a node line with escaped quotes', 'calendar', `node -e "require('child_process').execSync('osascript -e \\'tell application \\"Calendar\\" to activate\\'')"`],
       ['python runs the script it wrote', 'reminders', ["python3 - <<'PY'", 'import subprocess', `open("a.applescript", "w").write('tell application "Reminders" to activate')`, 'subprocess.run(["osascript", "a.applescript"])', 'PY'].join('\n')],
     ])('refuses before approval when %s', async (_form, target, command) => {
       Object.assign(bridge, { mail: -1743, reminders: -1743, calendar: 2 });
@@ -279,8 +282,18 @@ describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', (
 
     it('mail read through another connector does not clear a refused Mail app', async () => {
       await executor({ connector: notAuthorized }).tool.execute('mail', { action: 'list_accounts' }, {});
-      await executor({ connector: connected('mailbox') }).tool.execute('mail', { action: 'list_accounts' }, {});
+      await executor({ connector: connected('mailbox') }).tool.execute('mail', { action: 'get_status' }, {});
       await expectRefusal(mail);
+      // What mail.ts returns for these two is the same with and without the Mail app.
+      const listed = (action: string, items: object) => async (): Promise<ToolExecutionResult> => ({
+        success: true, output: 'ok', metadata: { action, connector: 'mail', count: 1, ...items },
+      });
+      await executor({ connector: listed('list_accounts', { accounts: [{ name: 'team@example.test' }] }) }).tool.execute('mail', { action: 'list_accounts' }, {});
+      await expectRefusal(mail);
+      await executor({ connector: listed('list_mailboxes', { mailboxes: [{ account: 'team@example.test', name: 'INBOX' }] }) }).tool.execute('mail', { action: 'list_mailboxes' }, {});
+      await expectRefusal(mail);
+      await executor({ connector: listed('list_messages', { messages: [] }) }).tool.execute('mail', { action: 'list_messages' }, {});
+      await expectApproval(mail);
     });
 
     it('a calendar call that stops the run counts as refused', async () => {

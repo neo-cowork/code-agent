@@ -1,7 +1,7 @@
 // Reads Python, Node, Ruby, Perl or Swift source far enough to say which commands it starts, which scripts it hands to
 // macOS and which files it writes. Only what reaches one of those calls counts; other strings and comments are just text.
 import { toProgramCode, type ProgramLanguage } from './programSyntax';
-import { isUnknown, ProgramValues } from './programValues';
+import { compareMoments, isUnknown, type Moment, type Opening, ProgramValues, type Way } from './programValues';
 import { lexScript } from './scriptLexer';
 import type { Value } from './scriptValues';
 
@@ -11,9 +11,55 @@ interface ProgramReading {
   /** Names or bundle ids of the apps it opens through a scripting library. */
   apps: string[];
   scripts: string[];
-  /** Words, or one command line; and what the program writes to that command. */
-  commands: Array<{ command: string[] | string; input: string }>;
-  files: Map<string, string>;
+  /** What it starts, in the order that happens; the last step is its end. */
+  steps: Iterable<Step>;
+}
+
+interface Step {
+  /** Files written since the step before. Each says what is in it now, while later steps are taken too. */
+  written: Array<{ path: string; read: () => string }>;
+  /** Words, or one command line. */
+  command?: string[] | string;
+  /** What the program writes to that command. */
+  input: string;
+}
+
+/** Text that goes into a file. Whatever is written to one opening of the file stays together. */
+interface Write { path: string; text: string; moment: Moment; opened: Opening; isAppended: boolean; /** At some moment that is not known. */ isLoose: boolean }
+interface Start { command?: string[] | string; input: string; moment: Moment; positions: readonly number[] }
+
+/** Puts the writes of a program between the commands it starts. */
+function* takeSteps(starts: Start[], writes: Write[], values: ProgramValues): Generator<Step> {
+  const byTime = (first: { moment: Moment }, second: { moment: Moment }) => compareMoments(first.moment, second.moment);
+  const waiting = writes.sort(byTime).values();
+  const files = new Map<string, Write[]>();
+  let now: readonly number[] = [];
+  const read = (parts: Write[], count: number): string => {
+    const texts: string[] = [];
+    let opened: string | undefined;
+    let isGone = false;
+    for (let index = count - 1; index >= 0; index -= 1) {
+      const part = parts[index];
+      // What was in the file is gone once it was opened again for sure.
+      isGone ||= opened !== undefined && opened !== part.opened.id;
+      if (isGone && !part.isLoose) continue;
+      texts.push(part.text);
+      if (!isGone) opened = part.isAppended || part.isLoose || !values.isCertain(part.opened.positions, now) ? undefined : part.opened.id;
+    }
+    return texts.reverse().join('');
+  };
+  let write = waiting.next().value;
+  for (const { command, input, moment, positions } of starts.sort(byTime)) {
+    const changed = new Map<string, Write[]>();
+    for (; write && compareMoments(write.moment, moment) < 0; write = waiting.next().value) {
+      const parts = files.get(write.path) ?? [];
+      parts.push(write);
+      files.set(write.path, parts);
+      changed.set(write.path, parts);
+    }
+    now = positions;
+    yield { command, input, written: [...changed].map(([path, parts]) => ({ path, read: read.bind(undefined, parts, parts.length) })) };
+  }
 }
 
 /** Which arguments of a call are the command. With `argv0` the program's name comes twice. */
@@ -43,6 +89,7 @@ const RUNNERS: Record<ProgramLanguage, Runner[]> = {
   swift: [{ calls: /^Process\.(?:run|launchedProcess)$/, from: 0, to: Infinity }],
 };
 const COMMAND_LABEL = /^(?:args|arguments|launchPath)$/;
+const APPEND_MODE = /^(?:a[+bt]{0,2}|[+]?>>.*)$/;
 const PERL_PIPE = /^\s*\|-?|-?\|\s*$/;
 const INPUT_LABEL = /^(?:input|stdin_data)$/;
 const OPENS_APP = /^appscript\.app$|(?:^|\.)(?:SBApplication|applicationWithBundleIdentifier_?|initWithBundleIdentifier_?)$/;
@@ -57,14 +104,64 @@ export function readProgram(text: string, language: ProgramLanguage): ProgramRea
   const values = new ProgramValues(code, lexed.strings, language === 'perl');
   // A name in an import is not used yet.
   const used = language === 'python' ? lexed.code.replace(/\bfrom [\w.]+ import (?:\([^)]*\)|[^\n;]*)/g, '') : lexed.code;
-  const reading: ProgramReading = { code: used, apps: [], scripts: [], commands: [], files: new Map() };
-  let inputs: string[] = [];
+  const reading = { code: used, apps: [] as string[], scripts: [] as string[] };
+  const writes: Write[] = [];
+  const starts: Start[] = [];
+  const atEnd = [code.length + 1];
+  const inputs = new Set<string>();
 
-  const write = (paths: string[], content: Value | undefined, separator: string) => {
-    const written = content ? values.resolve(content).join('\n') : '';
+  const write = (paths: string[], content: Value | undefined, at: number, way: Way | undefined, owner = '', ending = '') => {
+    const text = `${content ? values.resolve(content).join('\n') : ''}${ending}`;
     // Not a path but something else that is open: it can be a command that reads its script.
-    if (paths.every(isUnknown)) inputs.push(written);
-    for (const path of paths) reading.files.set(path, [reading.files.get(path), written].filter(Boolean).join(separator));
+    if (paths.every(isUnknown)) inputs.add(text);
+    const opened = way && owner ? values.openedAt(owner, at, way) : { id: way?.moment.join() ?? '', positions: way?.positions ?? [], modes: [] };
+    const isAppended = /append/.test(code.slice(at, at + 'append'.length)) || opened.modes.some((mode) => APPEND_MODE.test(mode));
+    for (const path of new Set(paths)) writes.push({ path, text, moment: way?.moment ?? [-1], opened, isAppended, isLoose: !way });
+  };
+
+  /** Reads one call as it is on one way to it, or for all of them together when they are too many. */
+  const readCall = (name: string, called: string, owner: string, at: number, open: number, way: Way | undefined) => {
+    const names = [called, ...(owner ? [] : whole.map((module) => `${module}.${name}`))];
+    const args = values.argumentsAt(open);
+    const labelled = (label: RegExp) => args.find((arg) => arg.label && label.test(arg.label))?.value;
+    const plain = args.filter(({ label }) => !label || COMMAND_LABEL.test(label)).map(({ value }) => value);
+
+    const runner = RUNNERS[language].find(({ calls }) => names.some((full) => calls.test(full)));
+    if (runner) {
+      const typed = labelled(INPUT_LABEL);
+      const input = [...(typed ? values.resolve(typed) : []), ...plain.flatMap((value) => values.option(value, 'input'))].join('\n');
+      const given = plain.slice(runner.from, runner.to);
+      const start = { input, moment: way?.moment ?? atEnd, positions: way?.positions ?? [at] };
+      // One text is a whole command line; Perl marks a pipe in it: `open(P, "| cat")`.
+      const lines = given.length === 1 ? values.resolve(given[0]) : [];
+      for (const line of lines) starts.push({ ...start, command: line.replace(PERL_PIPE, '') });
+      for (const words of lines.length > 0 ? [] : values.commands(given)) {
+        if (PERL_PIPE.test(words[0] ?? '')) words.shift();
+        if (runner.argv0) words.splice(1, 1);
+        starts.push({ ...start, command: words });
+      }
+    } else if (names.some((full) => OPENS_APP.test(full))) {
+      const app = labelled(/^(?:id|name|bundleIdentifier)$/) ?? args[0]?.value;
+      if (app) for (const text of values.resolve(app)) reading.apps.push(text);
+    } else if (RUNS_SCRIPT.test(called)) {
+      const source = labelled(/^source$/) ?? args[0]?.value;
+      if (source) for (const script of values.resolve(source)) reading.scripts.push(script);
+    } else if (WRITES_FILE.test(called)) {
+      if (args[0]) write(values.resolve(args[0].value), args[1]?.value, at, way);
+    } else if (name === 'createFile') {
+      const path = labelled(/^atPath$/);
+      if (path) write(values.resolve(path), labelled(/^contents$/), at, way);
+    } else if (name === 'print' && !owner) {
+      const file = labelled(/^file$/);
+      if (file) write(values.resolve(file), plain[0], at, way, file.code, '\n');
+    } else if (WRITES.test(called) && !/std(?:out|err)$/i.test(owner)) {
+      const target = labelled(/^(?:toFile|to)$/);
+      const base = { code: owner, at };
+      if (target) write(values.resolve(target), base, at, way);
+      else if (name === 'communicate' || /\.stdin$/.test(owner)) {
+        for (const text of values.resolve(labelled(INPUT_LABEL) ?? args[0]?.value ?? base)) inputs.add(text);
+      } else write(values.resolve(base), args[0]?.value, at, way, owner, name === 'puts' ? '\n' : '');
+    }
   };
 
   for (const match of code.matchAll(/(?<![\w$])([\w$]+) ?\(/g)) {
@@ -75,48 +172,11 @@ export function readProgram(text: string, language: ProgramLanguage): ProgramRea
     const owner = code[at - 1] === '.' ? values.ownerAt(at - 1) : '';
     const [first, ...rest] = [...(owner ? owner.split('.') : []), name];
     const called = [outside.get(first) ?? first, ...rest].join('.');
-    const names = [called, ...(owner ? [] : whole.map((module) => `${module}.${name}`))];
-    const args = values.argumentsAt(at + match[0].length - 1);
-    const labelled = (label: RegExp) => args.find((arg) => arg.label && label.test(arg.label))?.value;
-    const plain = args.filter(({ label }) => !label || COMMAND_LABEL.test(label)).map(({ value }) => value);
-
-    const runner = RUNNERS[language].find(({ calls }) => names.some((full) => calls.test(full)));
-    if (runner) {
-      const typed = labelled(INPUT_LABEL);
-      const input = [...(typed ? values.resolve(typed) : []), ...plain.flatMap((value) => values.option(value, 'input'))].join('\n');
-      const given = plain.slice(runner.from, runner.to);
-      // One text is a whole command line; Perl marks a pipe in it: `open(P, "| cat")`.
-      const lines = given.length === 1 ? values.resolve(given[0]) : [];
-      for (const line of lines) reading.commands.push({ command: line.replace(PERL_PIPE, ''), input });
-      for (const words of lines.length > 0 ? [] : values.commands(given)) {
-        if (PERL_PIPE.test(words[0] ?? '')) words.shift();
-        if (runner.argv0) words.splice(1, 1);
-        reading.commands.push({ command: words, input });
-      }
-      continue;
-    }
-    if (names.some((full) => OPENS_APP.test(full))) {
-      const app = labelled(/^(?:id|name|bundleIdentifier)$/) ?? args[0]?.value;
-      if (app) reading.apps = [...reading.apps, ...values.resolve(app)];
-    } else if (RUNS_SCRIPT.test(called)) {
-      const source = labelled(/^source$/) ?? args[0]?.value;
-      if (source) reading.scripts = [...reading.scripts, ...values.resolve(source)];
-    } else if (WRITES_FILE.test(called)) {
-      if (args[0]) write(values.resolve(args[0].value), args[1]?.value, '\n');
-    } else if (name === 'createFile') {
-      const path = labelled(/^atPath$/);
-      if (path) write(values.resolve(path), labelled(/^contents$/), '\n');
-    } else if (name === 'print' && !owner) {
-      const file = labelled(/^file$/);
-      if (file) write(values.resolve(file), plain[0], '\n');
-    } else if (WRITES.test(called) && !/std(?:out|err)$/i.test(owner)) {
-      const target = labelled(/^(?:toFile|to)$/);
-      const base = { code: owner, at };
-      if (target) write(values.resolve(target), base, '\n');
-      else if (name === 'communicate' || /\.stdin$/.test(owner)) inputs = [...inputs, ...values.resolve(labelled(INPUT_LABEL) ?? args[0]?.value ?? base)];
-      else write(values.resolve(base), args[0]?.value, name === 'write' ? '' : '\n');
-    }
+    const ways = values.waysTo(at);
+    for (const way of ways.length > 0 ? ways : [undefined]) values.along(way, () => readCall(name, called, owner, at, at + match[0].length - 1, way));
   }
-  for (const command of reading.commands) command.input = [command.input, ...inputs].filter(Boolean).join('\n');
-  return reading;
+  const typed = [...inputs].filter(Boolean).join('\n');
+  for (const start of starts) start.input = [start.input, typed].filter(Boolean).join('\n');
+  starts.push({ input: '', moment: atEnd, positions: [code.length] });
+  return { ...reading, steps: takeSteps(starts, writes, values) };
 }

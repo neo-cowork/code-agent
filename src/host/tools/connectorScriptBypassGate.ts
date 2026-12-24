@@ -15,13 +15,16 @@ import { EnvBlockedError } from '../permissions/envAssist/EnvBlockedError';
 import { calendarAccess } from '../permissions/envAssist/probes/passiveProbes';
 import { createShellPassiveBridge } from '../permissions/envAssist/probes/shellPassiveBridge';
 import { resolveShellBridgeClientFromEnv } from '../permissions/envAssist/shellBridge/client';
+import { resolveCanonicalRunPath } from '../runtime/runContext';
+import { isSensitiveCredentialPath } from '../sandbox/sensitivePaths';
 import { parseShellCommand } from '../security/commandParse';
 import { shellScript } from '../security/shellOptions';
+import { evaluateToolSlotDataDirAccess } from '../security/slotDataDirGuard';
 import { isAutomationDenialOverridden } from '../services/infra/devFaultLoader';
 import { createLogger } from '../services/infra/logger';
 import { readScript } from './appleScriptReader';
 import { readProgram } from './programReader';
-import { quoteWord } from './scriptValues';
+import { HELD_BACKSLASH, quoteWord, releaseWord } from './scriptValues';
 import { isBashToolName } from './toolNames';
 import type { ToolExecutionResult } from './types';
 
@@ -32,6 +35,9 @@ const MAX_SCRIPT_FILE_BYTES = 256 * 1024;
 const MAX_NESTED_SCRIPTS = 4;
 /** Shell segments read for one command, with those of the functions and scripts it runs. The rest goes to approval. */
 const MAX_SEGMENTS = 10_000;
+/** So many characters to read count as one more segment; following the values in a program takes longer. */
+const SHELL_CHARS = 256;
+const PROGRAM_CHARS = 64;
 const MAX_REMEMBERED_SESSIONS = 200;
 
 const TARGETS: readonly ScriptTarget[] = ['mail', 'calendar', 'reminders'];
@@ -66,9 +72,15 @@ function eventKitTargets(code: string): ScriptTarget[] {
   return [...(events || !reminders ? ['calendar' as const] : []), ...(reminders || !events ? ['reminders' as const] : [])];
 }
 
+/** The same large script started a thousand times is not read a thousand times. */
+function canRead(text: string, charsPerSegment: number, walk: ScriptWalk): boolean {
+  walk.segmentsLeft.count -= Math.floor(text.length / charsPerSegment);
+  return walk.depth <= MAX_NESTED_SCRIPTS && walk.segmentsLeft.count >= 0;
+}
+
 /** Apps a script addresses, itself or through what it runs. `given` are the words handed to it when it starts. */
 function automationScriptTargets(text: string, javascript: boolean, walk: ScriptWalk, given: string[] = []): ScriptTarget[] {
-  if (walk.depth > MAX_NESTED_SCRIPTS) return [];
+  if (!canRead(text, PROGRAM_CHARS, walk)) return [];
   const { code, apps, scripts, shellCommands } = readScript(text, javascript, given);
   const nested = { ...walk, depth: walk.depth + 1 };
   for (const command of new Set(shellCommands)) walkCommand(command, nested);
@@ -84,12 +96,14 @@ const SCRIPT_RUNNER_NAME = /\bosascript\b/;
 /** Apps a program addresses through a library, or through the commands it starts. What it only prints or writes is text. */
 function programTargets(text: string, runner: string, walk: ScriptWalk): ScriptTarget[] {
   const language = runner.startsWith('python') ? 'python' : runner === 'node' ? 'javascript' : runner as 'ruby' | 'perl' | 'swift';
-  const { code, apps, scripts, commands, files } = readProgram(text, language);
+  if (!canRead(text, PROGRAM_CHARS, walk)) return [];
+  const { code, apps, scripts, steps } = readProgram(text, language);
   const nested = { ...walk, depth: walk.depth + 1 };
-  for (const [file, content] of files) walk.written.set(resolveFile(file, walk), () => content);
-  for (const { command, input } of commands) {
+  for (const { written, command, input } of steps) {
+    if ((walk.segmentsLeft.count -= 1) < 0) break;
+    for (const { path: file, read } of written) addWritten(walk, file, read);
     if (typeof command === 'string') walkCommand(command, nested, input);
-    else walkWords(command, () => input, nested);
+    else if (command) walkWords(command, () => input, nested);
   }
   return [
     ...eventKitTargets(code),
@@ -149,13 +163,16 @@ const HERE_STRING_MARKER = '__neo_here_string_';
 
 type ShellSegment = ReturnType<typeof parseShellCommand>['segments'][number];
 
+/** A list that only grows at its end, so a segment can keep the files as they were when it ran. */
+interface WrittenFile { file: string; read: () => string; before?: WrittenFile }
+
 interface ScriptWalk {
   cwd: string;
   depth: number;
   variables: Map<string, string>;
   functions: Map<string, { body: ShellSegment[]; bodies: Map<string, string>; isCalled: boolean }>;
   /** Files this same command writes before it runs them; they are not on disk yet. */
-  written: Map<string, () => string>;
+  written: { last?: WrittenFile };
   /** Shell scripts already followed, so a script that calls itself ends the walk. */
   followed: Set<string>;
   /** Calls read before with the same words and variables: they run the same. */
@@ -182,6 +199,10 @@ function liftHereDocuments(command: string): { command: string; bodies: Map<stri
       }
       if (quote) {
         if (character === (quote === '$' ? "'" : quote)) quote = '';
+        else if (character === '\\') { // Between single quotes a backslash is a plain character.
+          out += HELD_BACKSLASH;
+          continue;
+        }
       } else if (character === '"' || character === "'") {
         quote = character === "'" && line[at - 1] === '$' ? '$' : character;
       } else if (character === '#' && (at === 0 || /\s/.test(line[at - 1]))) {
@@ -229,12 +250,24 @@ function resolveFile(file: string, walk: ScriptWalk): string {
   return file.startsWith('~/') ? path.join(homedir(), file.slice(2)) : path.resolve(walk.cwd, file);
 }
 
+function addWritten(walk: ScriptWalk, file: string, read: WrittenFile['read']): void {
+  walk.written.last = { file: resolveFile(file, walk), read, before: walk.written.last };
+}
+
+/** Credentials and the data of another Neo are not read here, not even to look for a script: that needs approval first. */
+function isOffLimits(file: string, walk: ScriptWalk): boolean {
+  return isSensitiveCredentialPath(file, { homeDir: resolveCanonicalRunPath(homedir()), projectRoot: resolveCanonicalRunPath(walk.cwd) })
+    || !evaluateToolSlotDataDirAccess('Read', { file_path: file }, walk.cwd).allowed;
+}
+
 function readScriptFile(file: string, walk: ScriptWalk): Buffer | undefined {
   const resolved = resolveFile(file, walk);
-  const written = walk.written.get(resolved);
-  if (written) return Buffer.from(written(), 'utf8');
+  for (let written = walk.written.last; written; written = written.before) {
+    if (written.file === resolved) return Buffer.from(written.read(), 'utf8');
+  }
   try {
     const stat = fs.statSync(resolved);
+    if (isOffLimits(fs.realpathSync(resolved), walk)) return undefined;
     return stat.isFile() && stat.size <= MAX_SCRIPT_FILE_BYTES ? fs.readFileSync(resolved) : undefined;
   } catch {
     return undefined; // Missing or unreadable here: the command cannot run it either.
@@ -312,8 +345,12 @@ function walkWords(words: string[], stdin: () => string, walk: ScriptWalk): void
   }
   const command = words.slice(start);
   // The shared parser peels env, sudo, nohup, timeout, exec ... and says which word is the program.
-  const { executions } = parseShellCommand(command.map(quoteWord).join(' '));
+  const executions = parseShellCommand(command.map(quoteWord).join(' ')).executions
+    .map((execution) => ({ ...execution, program: releaseWord(execution.program), args: execution.args.map(releaseWord) }));
   const head = executions.at(0);
+  // `eval` and `env -S` read their words as a command line once more.
+  const readAgain = head?.wrappers.includes('eval') ? command.indexOf('eval') : head?.wrappers.includes('env') ? command.indexOf('-S') : -1;
+  if (readAgain >= 0) return walkCommand(command.slice(readAgain + 1).join(' '), { ...walk, depth: walk.depth + 1 }, stdin());
   if (head && TEXT_PROGRAMS.has(programName(head.program))) return;
   if (!executions.some(({ program }) => decidesSegment(program))) {
     // The program can sit behind other words: `find . -exec ...`, `case x in x) ...`, `coproc ...`.
@@ -357,7 +394,7 @@ function bodyLength(segments: ShellSegment[]): number {
 }
 
 function walkCommand(source: string, walk: ScriptWalk, input = ''): void {
-  if (walk.depth > MAX_NESTED_SCRIPTS) return;
+  if (!canRead(source, SHELL_CHARS, walk)) return;
   const { command, bodies } = liftHereDocuments(source);
   walkSegments(parseShellCommand(command).segments, bodies, walk, input);
 }
@@ -369,13 +406,14 @@ function walkCall(name: string, args: string[], walk: ScriptWalk): void {
   called.isCalled = true;
   const variables = new Map([...walk.variables, ...args.map((arg, index) => [String(index + 1), arg] as const)]);
   const call = JSON.stringify([name, walk.depth, walk.cwd, ...variables]);
+  walk.segmentsLeft.count -= call.length >> 12;
   if (walk.calls.has(call)) return;
   walk.calls.add(call);
   walkSegments(called.body, called.bodies, { ...walk, depth: walk.depth + 1, variables });
 }
 
 function walkSegments(segments: ShellSegment[], bodies: Map<string, string>, walk: ScriptWalk, input = ''): void {
-  const expand = (word: string) => word.replace(/\$\{(\w+)\}/g, (whole, name: string) =>
+  const expand = (word: string) => releaseWord(word).replace(/\$\{(\w+)\}/g, (whole, name: string) =>
     walk.variables.get(name) ?? (name === 'HOME' ? homedir() : whole));
   let piped: (() => string) | undefined = () => input;
   for (let index = 0; index < segments.length; index += 1) {
@@ -393,7 +431,7 @@ function walkSegments(segments: ShellSegment[], bodies: Map<string, string>, wal
     const [program = '', ...args] = words;
     const upstream = piped;
     // Later writes and `cd` must not change what this segment read.
-    const now: ScriptWalk = { ...walk, written: new Map(walk.written) };
+    const now: ScriptWalk = { ...walk, written: { last: walk.written.last } };
     const stdin = once(() => [
       ...segment.reads.map((read) => bodies.get(read.path) ?? (read.path.startsWith(HERE_STRING_MARKER)
         ? expand(read.path.slice(HERE_STRING_MARKER.length)) : readScriptText(expand(read.path), now))),
@@ -418,14 +456,14 @@ function walkSegments(segments: ShellSegment[], bodies: Map<string, string>, wal
     ].join('\n'));
     const outputs = [...segment.redirects.map((redirect) => redirect.path), ...(program === 'tee' ? args : []),
       ...(program === SCRIPT_COMPILER && args.includes('-o') ? [args[args.indexOf('-o') + 1] ?? ''] : [])];
-    for (const output of outputs) walk.written.set(resolveFile(expand(output), now), produced);
+    for (const output of outputs) addWritten(walk, expand(output), produced);
     piped = segment.terminator === '|' || segment.terminator === '|&' ? produced : undefined;
   }
 }
 
 function findControlledApps(command: string, cwd: string): ScriptTarget[] {
   const found = new Set<ScriptTarget>();
-  const walk: ScriptWalk = { cwd, depth: 0, variables: new Map(), functions: new Map(), written: new Map(), followed: new Set(), calls: new Set(), segmentsLeft: { count: MAX_SEGMENTS }, found };
+  const walk: ScriptWalk = { cwd, depth: 0, variables: new Map(), functions: new Map(), written: {}, followed: new Set(), calls: new Set(), segmentsLeft: { count: MAX_SEGMENTS }, found };
   walkCommand(command, walk);
   // Defined but not called here: it was written to be called, and a terminal can do that next.
   for (const [name, { isCalled }] of [...walk.functions]) if (!isCalled) walkCall(name, [], walk);
@@ -499,6 +537,9 @@ export async function checkConnectorScriptBypass(
   return undefined;
 }
 
+/** Mail answers these from a directly connected mailbox too, without a sign of which one it was. */
+const ANSWERED_WITHOUT_MAIL = new Set<unknown>(['list_accounts', 'list_mailboxes']);
+
 /** Follow one tool call: a refused connector is remembered for the session, a working one clears that. */
 export async function trackConnectorAccess(
   toolName: string,
@@ -518,8 +559,9 @@ export async function trackConnectorAccess(
   if (!result.success) {
     if (metadata?.code === 'not_authorized') rememberRefusal(sessionId, target);
   } else if (metadata?.executionStarted === true && metadata.connector === target
-    && (metadata.status as { connected?: boolean } | undefined)?.connected !== false) {
-    // Mail can also be served by a directly connected mailbox, and a status reply can say "not connected".
+    && (metadata.status as { connected?: boolean } | undefined)?.connected !== false
+    && !(target === 'mail' && ANSWERED_WITHOUT_MAIL.has(metadata.action))) {
+    // A status reply can say "not connected".
     refusedInSession.get(sessionId)?.delete(target);
   }
   return result;

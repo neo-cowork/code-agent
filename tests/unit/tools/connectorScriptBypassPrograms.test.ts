@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -125,6 +125,95 @@ describe.each([
   });
 });
 
+// In a double-quoted program every quote of the script is written `\\'`, right next to the quotes of the program itself.
+describe.each([['mail', 'Mail'], ['mail', '邮件'], ['calendar', 'Calendar'], ['calendar', '日历'], ['reminders', 'Reminders'], ['reminders', '提醒事项']])('escaped quotes and %s, named %s', (target, name) => {
+  const line = (app: string) => `osascript -e \\'tell application \\"${app}\\" to activate\\'`;
+  const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+  const forms: Array<[string, (app: string) => string]> = [
+    ['python3 -c', (app) => `python3 -c "import os; os.system('${line(app)}')"`],
+    ['node -e', (app) => `node -e "require('child_process').execSync('${line(app)}')"`],
+    ['ruby -e', (app) => `ruby -e "system('${line(app)}')"`],
+    ['perl -e', (app) => `perl -e "system('${line(app)}')"`],
+    ['python3 behind env', (app) => `env LANG=C python3 -c "import os; os.system('${line(app)}')"`],
+    ['python3 behind nohup and timeout', (app) => `nohup timeout 20 python3 -c "import os; os.system('${line(app)}')" &`],
+    ['python3 inside bash -c', (app) => `bash -c ${quoted(`python3 -c "import os; os.system('${line(app)}')"`)}`],
+    ['eval', (app) => `eval "osascript -e 'tell application \\"${app}\\" to activate'"`],
+    ['shlex.quote with a backslash', (app) => python('import shlex, subprocess', `script = 'tell application "${app}" to display dialog "it\\'s \\\\"a\\\\" \\\\\\\\"'`, 'subprocess.run("osascript -e " + shlex.quote(script), shell=True)')],
+    ['quoted form of', (app) => ["osascript <<'EOF'", `set s to "tell application \\"${app}\\" to display dialog \\"it's a \\\\\\\\\\" "`, 'do shell script "osascript -e " & quoted form of s', 'EOF'].join('\n')],
+  ];
+  it.each(forms)('%s is refused', async (_form, command) => {
+    expect(await blockedApp(command(name))).toBe(target);
+    post.mockClear();
+    expect(await blockedApp(command('Notes'))).toBeUndefined();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['python that prints it', `python3 -c "print('${line(name)}')"`],
+    ['python that writes it', `python3 -c "open('a.sh','w').write('${line(name)}')"`],
+    ['node that prints it', `node -e "console.log('${line(name)}')"`],
+    ['ruby that prints it', `ruby -e "puts '${line(name)}'"`],
+    ['python behind env that prints it', `env LANG=C python3 -c "print('${line(name)}')"`],
+  ])('is not claimed for %s', async (_form, command) => {
+    expect(await blockedApp(command)).toBeUndefined();
+    expect(post).not.toHaveBeenCalled();
+  });
+});
+
+describe('files a program writes and runs', () => {
+  const mail = `tell application "Mail" to activate`;
+  const notice = 'display notification "done"';
+  const run = 'subprocess.run(["osascript", "a.applescript"])';
+  const save = (script: string) => `open("a.applescript", "w").write('${script}')`;
+  const put = ['def put(path, text):', '    with open(path, "w") as f:', '        f.write(text)'];
+  const go = ['def go():', `    ${run}`];
+  it.each([
+    ['runs it, then writes the next one', python('import subprocess', save(notice), run, save(mail))],
+    ['writes it again before it runs', python('import subprocess', save(mail), save(notice), run)],
+    ['writes it in one function and runs it in another, in this order', python('import subprocess', 'def later():', `    ${save(mail)}`, 'def now():', `    ${save(notice)}`, `    ${run}`, 'now()', 'later()')],
+    ['opens it again', python('import subprocess', 'with open("a.applescript", "w") as f:', `    f.write('${mail}')`, 'with open("a.applescript", "w") as f:', `    f.write('${notice}')`, run)],
+    ['has the shell replace it', python('import os, subprocess', save(mail), `os.system("echo 'beep' > a.applescript")`, run)],
+    ['writes both with one function and runs the other one', python('import subprocess', ...put, `put("a.applescript", '${notice}')`, `put("b.applescript", '${mail}')`, run)],
+    ['writes it with the same function after it ran', python('import subprocess', ...put, `put("a.applescript", '${notice}')`, run, `put("a.applescript", '${mail}')`)],
+    ['writes both in one loop and runs the other one', python('import subprocess', `for path, text in [("a.applescript", '${notice}'), ("b.applescript", '${mail}')]:`, '    open(path, "w").write(text)', run)],
+    ['writes both from a record and runs the other one', python('import subprocess', `files = {"a.applescript": '${notice}', "b.applescript": '${mail}'}`, 'for path, text in files.items():', '    open(path, "w").write(text)', run)],
+    ['searches for it with the function that also runs scripts', python('import subprocess', 'def call(program, flag, text):', '    subprocess.run([program, flag, text])', `call("osascript", "-e", '${notice}')`, `call("grep", "-rn", '${mail}')`)],
+    ['searches for it in the loop that also runs scripts', node("const { execFileSync } = require('child_process');", `[['osascript', '-e', '${notice}'], ['grep', '-rn', '${mail}']].forEach(([program, flag, text]) => execFileSync(program, [flag, text]));`)],
+  ])('counts what the file holds when it runs: %s', async (_form, command) => {
+    expect(await blockedApp(command)).toBeUndefined();
+  });
+  it.each([
+    ['writes it before it runs', python('import subprocess', save(notice), run, save(mail), run)],
+    ['defines the call first', python('import subprocess', 'def go():', `    ${run}`, save(mail), 'go()')],
+    ['writes it line by line', python('import subprocess', 'with open("a.applescript", "w") as f:', '    for line in ["tell application \\"Mail\\"", "activate", "end tell"]:', '        f.write(line + "\\n")', run)],
+    ['adds to it', python('import subprocess', save(`${notice}\\n`), `open("a.applescript", "a").write('${mail}')`, run)],
+    ['may write another one', python('import subprocess, sys', save(mail), 'if len(sys.argv) > 1:', `    ${save(notice)}`, run)],
+    ['writes it for the next round', python('import subprocess', save(notice), 'for x in range(2):', `    ${run}`, `    ${save(mail)}`)],
+    ['runs it with a function, before it writes another one', python('import subprocess', ...go, save(mail), 'go()', save(notice), 'go()')],
+    ['runs it with a function, after it wrote another one', python('import subprocess', ...go, save(notice), 'go()', save(mail), 'go()')],
+    ['runs it in the first round only', python('import subprocess', save(mail), 'for x in range(2):', `    ${run}`, `    ${save(notice)}`)],
+    ['writes both with one function and runs this one', python('import subprocess', ...put, `put("b.applescript", '${notice}')`, `put("a.applescript", '${mail}')`, run)],
+    ['writes both in one loop and runs each', python('import subprocess', `for path, text in [("a.applescript", '${notice}'), ("b.applescript", '${mail}')]:`, '    open(path, "w").write(text)', '    subprocess.run(["osascript", path])')],
+    ['hands it from function to function', python('import subprocess', 'def call(text):', '    subprocess.run(["osascript", "-e", text])', 'def each(text):', '    call(text)', `each('${notice}')`, `each('${mail}')`)],
+    ['has it as one of a hundred', python('import subprocess', ...put, ...Array.from({ length: 100 }, (_, at) => `put("f${at}", '${notice}')`), `put("a.applescript", '${mail}')`, run)],
+    ['has the shell write it', python('import os, subprocess', save(notice), `os.system("echo 'tell application \\"Mail\\" to activate' > a.applescript")`, run)],
+    ['writes another one only sometimes, and that one runs too', python('import subprocess, sys', save(mail), 'if len(sys.argv) > 1:', `    ${save(notice)}`, `    ${run}`, run)],
+    ['leaves it to the shell', `${python(save(notice), save(mail))}\nosascript a.applescript`],
+  ])('is refused when the program %s', async (_form, command) => {
+    expect(await blockedApp(command)).toBe('mail');
+  });
+
+  it('a file with credentials is not read before approval, a script next to it is', async () => {
+    writeFileSync(join(cwd, '.env'), mail);
+    writeFileSync(join(cwd, 'job.applescript'), mail);
+    symlinkSync(join(cwd, '.env'), join(cwd, 'link.applescript'));
+    const read = vi.spyOn(fs, 'readFileSync');
+    for (const command of ['osascript .env', 'osascript link.applescript', 'cat .env | osascript', 'node .env']) expect(await blockedApp(command), command).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+    expect(await blockedApp('osascript job.applescript')).toBe('mail');
+  });
+});
+
 describe('EventKit in a program', () => {
   it.each([
     ['python that writes a swift file', `python3 -c 'open("sample.swift","w").write("import EventKit\\nlet store = EKEventStore()\\n")'`],
@@ -186,6 +275,11 @@ describe('long and tangled input', () => {
   it.each([
     ['a shell script with one check per line', checks('echo done')],
     ['shell functions that call each other', [...spread, 'f0 a'].join('\n')],
+    ['a shell script that writes many files', `${Array.from({ length: 20_000 }, (_, at) => `echo ${at}>f${at}`).join('\n')}\nosascript f1`],
+    ['a program that writes and runs many files', node("const { execSync } = require('child_process'); const fs = require('fs');", ...Array.from({ length: 4_000 }, (_, at) => `fs.writeFileSync('f${at}', 'beep'); execSync('osascript f${at}');`))],
+    ['a program that adds to one file and runs it each time', python('import os', ...Array.from({ length: 5_000 }, () => 'open("f","a").write("beep\\n"); os.system("osascript f")'))],
+    ['functions that each call the next one many times', python('import os', 'def f0():', '    os.system("ls")', ...Array.from({ length: 14 }, (_, at) => [`def f${at + 1}():`, ...Array.from({ length: 20 }, () => `    f${at}()`)]).flat(), 'f14()')],
+    ['a program that talks to many commands', python('import subprocess', ...Array.from({ length: 5_000 }, (_, at) => `subprocess.Popen(["sh"]).communicate("echo ${at} ${'a'.repeat(20)}")`))],
     ['a pattern with many sets', node(`const p = /${'[a-z]'.repeat(60)}`, 'x')],
     ['sums of sums', python(...Array.from({ length: 4_000 }, () => 'x = x + x'), 'import subprocess', 'subprocess.run(x)')],
     ['one long word', node('$x'.repeat(longest / 2 - 100))],
@@ -193,6 +287,12 @@ describe('long and tangled input', () => {
   ])('ends for %s and goes to approval', async (_form, command) => {
     expect(await blockedApp(command)).toBeUndefined();
   });
+
+  it.each([['python3', 'x.py', 'x = {"a": [1, 2]}\n'], ['osascript', 'x.applescript', 'set x to "a" & "b"\n'], ['bash', 'x.sh', 'echo "a b" | grep c\n']])(
+    'does not read a large file again each time %s starts it', async (runner, file, line) => {
+      writeFileSync(join(cwd, file), line.repeat(longest / line.length - 1));
+      expect(await blockedApp(Array.from({ length: 3_000 }, () => `${runner} ${file}`).join('\n'))).toBeUndefined();
+    });
 });
 
 it('a command that cannot be read goes to approval instead of failing', async () => {

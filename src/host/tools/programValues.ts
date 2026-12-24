@@ -1,20 +1,41 @@
 // Follows values in Python, Node, Ruby, Perl and Swift code that was rewritten in JavaScript syntax. A value the text does
 // not settle becomes a mark: a script with an unknown title still shows its app, and an unknown path is still the same path.
-import { isInBrackets, quoteWord, ScriptValues, split, type Value } from './scriptValues';
+import { type Block, isInBrackets, quoteWord, ScriptValues, split, type Value } from './scriptValues';
 
 interface Argument { label?: string; value: Value }
+
+/** When something happens: its position, after the calls and the rounds of loops that lead to it. */
+export type Moment = readonly number[];
+
+/** One way through the program to a position. */
+export interface Way {
+  moment: Moment;
+  /** The position, after those of the calls that lead to it. */
+  positions: readonly number[];
+  /** From the outside in: the call that led into each function, the round that each loop is in. */
+  turns: ReadonlyArray<{ block: Block; chosen?: number; moment: Moment; positions: readonly number[] }>;
+}
+export interface Opening { id: string; positions: readonly number[]; modes: string[] }
 
 const MARK = '\uFFFC';
 export const isUnknown = (text: string): boolean => text.startsWith(MARK) && text.indexOf(MARK, 1) === text.length - 1;
 
 const LABEL = /^([\w$]+) ?:(?!:)/;
 const MAX_COMMANDS = 20;
+const MAX_CALLS = 20;
+const MAX_WAYS = 40;
 // Calls whose result says the same as their first argument, or is the path they were given.
 const PASSES_ON = /^(?:str|String|list|tuple|sorted|Array|dedent|cleandoc|split|raw|from|Path|PurePath|Pathname|URL|open|openSync|createWriteStream|expanduser|abspath|realpath|expand_path|fsencode)$/;
 const QUOTES = /^(?:quote|escape|shellescape|shelljoin)$/;
 const WRITES_JSON = /^(?:stringify|dumps)$/;
 const PATH_MODULE = /(?:^|\.)path$|^posixpath$|^File$/;
 const PERL_FILE_MODE = /^[<>+|-]*(?::.*)?$/s;
+
+/** Below zero when the first one comes first. */
+export function compareMoments(first: Moment, second: Moment): number {
+  const at = first.findIndex((position, index) => position !== second[index]);
+  return at < 0 ? first.length - second.length : first[at] - (second[at] ?? -1);
+}
 
 /** The bracket that the last character closes. */
 function openingBracket(text: string): number {
@@ -40,6 +61,82 @@ export class ProgramValues extends ScriptValues {
       const label = LABEL.exec(arg);
       return { label: label?.[1], value: { code: label ? arg.slice(label[0].length) : arg, at: open } };
     });
+  }
+
+  /** Every way to get to a position, through the calls of its function and the rounds of its loops; none when they are too many. */
+  waysTo(at: number, inside: readonly Block[] = []): Way[] {
+    if (inside.length > MAX_CALLS) return [];
+    const loops: Block[] = [];
+    let scope = this.blockAt(at);
+    for (; scope && scope.kind !== 'handler'; scope = this.outside(scope)) if (scope.kind === 'loop') loops.unshift(scope);
+    let ways: Way[] = [];
+    if (!scope) {
+      ways.push({ moment: [], positions: [], turns: [] });
+    } else {
+      const entered = [...inside, scope];
+      for (const call of scope.calls) {
+        const caller = this.handlerAt(call);
+        if (caller && entered.includes(caller)) continue; // It calls itself.
+        const before = this.waysTo(call, entered);
+        if (before.length === 0 || ways.length + before.length > MAX_WAYS) return [];
+        for (const { moment, positions, turns } of before) {
+          ways.push({ moment, positions, turns: scope.walks ? turns : [...turns, { block: scope, chosen: call, moment, positions }] });
+        }
+      }
+      if (scope.walks) loops.unshift(scope); // `list.forEach((item) => ...)`
+    }
+    for (const block of loops) {
+      const longer: Way[] = [];
+      for (const { positions, ...way } of ways) {
+        const rounds = this.along({ positions, ...way }, () => this.roundsOf(block));
+        // What a round leaves behind is there in the next one, so a second round is enough when the items are not known.
+        for (let round = 0; round < (rounds ?? 2); round += 1) {
+          const moment = [...way.moment, block.start, round];
+          longer.push({ moment, positions, turns: [...way.turns, { block, chosen: rounds === undefined ? undefined : round, moment, positions }] });
+          if (longer.length > MAX_WAYS) return [];
+        }
+      }
+      ways = longer;
+    }
+    return ways.map(({ moment, positions, turns }) => ({ moment: [...moment, at], positions: [...positions, at], turns }));
+  }
+
+  /** How many items a loop goes through, when that is known. */
+  private roundsOf({ walks }: Block): number | undefined {
+    const lists = walks ? this.follow({ ...walks, item: undefined }) : [];
+    if (lists.some(({ code }) => this.text(code) !== undefined)) return undefined;
+    return Math.max(0, ...lists.map((list) => this.pick(list, 'any').length)) || undefined;
+  }
+
+  /** Follows values as they are on one way through the program, or on any. */
+  along<T>(way: Way | undefined, read: () => T): T {
+    const before = this.chosen;
+    this.chosen = new Map((way?.turns ?? []).flatMap(({ block, chosen }) => (chosen === undefined ? [] : [[block, chosen] as const])));
+    const result = read();
+    this.chosen = before;
+    return result;
+  }
+
+  /** Does everything at the later positions run after this, with no branch or loop that could leave it out? */
+  isCertain(positions: readonly number[], later: readonly number[]): boolean {
+    return positions.every((at) => {
+      for (let block = this.blockAt(at); block && block.kind !== 'handler'; block = this.outside(block)) {
+        const { start, end } = block;
+        if (!later.some((position) => position >= start && position < end)) return false;
+      }
+      return true;
+    });
+  }
+
+  /** Where and how the file or process that a name stands for was opened. Each turn of a loop or function opens another one. */
+  openedAt(owner: string, at: number, way: Way): Opening {
+    const [value = { code: owner, at }] = /^[\w$]+$/.test(owner) ? this.reaching(owner, at, 0) : [];
+    const turn = [...way.turns].reverse().find(({ block }) => value.at >= block.start && value.at < block.end);
+    return {
+      id: [...turn?.moment ?? [], value.at].join(),
+      positions: [...turn?.positions ?? [], value.at],
+      modes: [...value.code.matchAll(/"\d+"/g)].flatMap(([literal]) => this.text(literal) ?? []),
+    };
   }
 
   /** What a record in the arguments has under this name. */
