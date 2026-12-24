@@ -1,3 +1,7 @@
+import { containsCjk } from '@shared/containsCjk';
+import type { SkillRecommendation } from '@shared/contract';
+import { translateCatalogText } from '../../../../utils/catalogText';
+import { capabilitySuggestionAliases } from '../../../../i18n/capabilitySuggestionAliases';
 import React from 'react';
 import { Sparkles } from 'lucide-react';
 import type { WorkbenchCapabilityRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
@@ -7,6 +11,7 @@ export interface SkillRecommendationView {
   skillName: string;
   libraryId: string;
   reason: string;
+  match?: SkillRecommendation['match'];
   /** mount=已安装可挂载（默认），install=未安装可安装 */
   action?: 'mount' | 'install';
   /** action=install 时的显示名 */
@@ -40,23 +45,8 @@ function getCapabilitySuggestionHaystack(capability: WorkbenchCapabilityRegistry
   return parts.map(normalizeCapabilityText).filter(Boolean).join(' ');
 }
 
-function getCapabilitySuggestionAliases(capability: WorkbenchCapabilityRegistryItem): string[] {
-  const byId: Record<string, string[]> = {
-    calendar: ['日历', '日程', '会议', '排期', 'calendar', 'schedule', 'meeting', 'event'],
-    mail: ['邮件', '邮箱', '收件箱', '发邮件', 'mail', 'email', 'inbox'],
-    reminders: ['提醒', '提醒事项', '待办', 'todo', 'reminder', 'reminders'],
-    photos: ['照片', '相册', '图片', 'photo', 'photos', 'image'],
-    github: ['github', 'git', 'repo', '仓库', '代码仓库', 'issue', 'issues', 'pr', 'pull request', 'pull requests'],
-    context7: ['文档', '框架文档', '库文档', 'api docs', 'docs', 'documentation', 'latest docs'],
-    playwright: ['浏览器', '网页', '页面', '点击', '表单', '截图', '验收', 'e2e', 'browser', 'web', 'test', 'screenshot'],
-    fetch: ['抓取', '网页读取', '读取网页', 'fetch', 'url', 'website'],
-    firecrawl: ['批量抓取', '站点抓取', 'crawl', 'crawler', 'scrape', 'scraping', 'website'],
-    'brave-search': ['搜索', '网页搜索', '新闻', 'search', 'web search', 'news'],
-    tavily: ['搜索', '网页搜索', '新闻', 'search', 'web search', 'news'],
-    exa: ['搜索', '语义搜索', '代码搜索', 'search', 'semantic search', 'code search'],
-  };
-
-  return byId[capability.id] || [];
+function getCapabilitySuggestionAliases(capability: WorkbenchCapabilityRegistryItem): readonly string[] {
+  return capabilitySuggestionAliases[capability.id] || [];
 }
 
 export function buildCapabilitySemanticSuggestions(
@@ -114,7 +104,24 @@ export const CapabilitySuggestionStrip: React.FC<CapabilitySuggestionStripProps>
   onCapabilitySelect,
   installingSkillName,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const skillLabel = ({ displayName, skillName }: SkillRecommendationView) => {
+    const label = translateCatalogText(displayName || skillName, language);
+    return language === 'en' && containsCjk(label) ? t.chatIo.suggestedSkill : label;
+  };
+  const skillReason = ({ match, reason }: SkillRecommendationView) => {
+    if (language === 'zh' && match?.kind !== 'marketplace') return reason;
+    switch (match?.kind) {
+      case 'semantic': return t.chatIo.semanticMatch;
+      case 'marketplace':
+      case 'keyword': return t.chatIo.keywordMatch;
+      case 'catalog': {
+        const description = translateCatalogText(match.description, language);
+        return description && !containsCjk(description) ? description : t.chatIo.installMatch;
+      }
+      default: return t.chatIo.suggestedSkill;
+    }
+  };
   // 去重：已作为「选用 X」技能推荐展示的，不再在能力建议里以「Skill X」重复出现
   const recommendedSkillNames = new Set(skillRecommendations.map((rec) => rec.skillName));
   const dedupedCapabilities = capabilitySuggestions.filter(
@@ -137,14 +144,14 @@ export const CapabilitySuggestionStrip: React.FC<CapabilitySuggestionStripProps>
             disabled={installingSkillName === recommendation.skillName}
             onClick={() => onSkillInstall?.(recommendation)}
             className="inline-flex max-w-full items-center gap-1 rounded-md border border-badge-success/20 bg-emerald-400/10 px-2 py-1 text-[11px] text-badge-success hover:border-badge-success/40 disabled:opacity-60"
-            title={recommendation.reason}
+            title={skillReason(recommendation)}
           >
             <span>
               {installingSkillName === recommendation.skillName
                 ? t.skillRecommendations.installing
                 : t.skillRecommendations.installAndSelect}
             </span>
-            <span className="truncate">{recommendation.displayName || recommendation.skillName}</span>
+            <span className="truncate">{skillLabel(recommendation)}</span>
           </button>
         ) : (
           <button
@@ -152,10 +159,10 @@ export const CapabilitySuggestionStrip: React.FC<CapabilitySuggestionStripProps>
             type="button"
             onClick={() => onSkillMount(recommendation)}
             className="inline-flex max-w-full items-center gap-1 rounded-md border border-badge-accent/20 bg-fuchsia-400/10 px-2 py-1 text-[11px] text-badge-accent hover:border-badge-accent/40"
-            title={recommendation.reason}
+            title={skillReason(recommendation)}
           >
             <span>{t.skillRecommendations.select}</span>
-            <span className="truncate">{recommendation.skillName}</span>
+            <span className="truncate">{language === 'zh' ? recommendation.skillName : skillLabel(recommendation)}</span>
           </button>
         )
       ))}

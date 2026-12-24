@@ -22,7 +22,8 @@ import {
   resolveVoiceAudioCaptureConstraints,
   VoiceAudioPipeline,
 } from '../services/voiceAudioPipeline';
-import { VOICE_INPUT_NETWORK_ERROR_CODE } from '../utils/voiceInputError';
+import { useI18n } from './useI18n';
+import { VOICE_INPUT_NETWORK_ERROR_CODE, type VoiceInputFailureCode } from '../utils/voiceInputError';
 
 const logger = createLogger('VoiceInput');
 
@@ -75,6 +76,7 @@ export interface UseVoiceInputReturn {
   error: string | null;
   /** 结构化错误码 */
   errorCode: string | null;
+  localFailureCode?: VoiceInputFailureCode;
   /** 本机识别缺的那一件（host 结构化字段，和 errorCode 一起设置、一起清空） */
   missingComponent: SpeechMissingComponent | null;
   missingCredential?: SpeechTranscribeResult['missingCredential'];
@@ -86,6 +88,13 @@ export interface UseVoiceInputReturn {
   partialText: string;
   /** 是否长时间没有检测到明显语音 */
   silenceWarning: boolean;
+}
+
+// An error from this module carries copy by code. External messages remain opaque.
+type VoiceFailure = string | { local: VoiceInputFailureCode };
+
+function localFailure(local: VoiceInputFailureCode): VoiceFailure {
+  return { local };
 }
 
 type WindowWithWebkitAudio = Window & typeof globalThis & {
@@ -161,11 +170,12 @@ function buildDictationStreamUrl(): string {
  * ```
  */
 export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInputReturn {
+  const { t } = useI18n();
   const { onTranscript, onPartialTranscript, onStreamStart, maxDuration } = options;
 
   const [status, setStatus] = useState<VoiceInputStatus>('idle');
   const [duration, setDuration] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<VoiceFailure | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [missingComponent, setMissingComponent] = useState<SpeechMissingComponent | null>(null);
   const [isSupported, setIsSupported] = useState(true);
@@ -354,7 +364,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     }
   }, [stopStreamCapture]);
 
-  const failStream = useCallback((message: string, code = 'SPEECH_NO_CHANNEL') => {
+  const failStream = useCallback((message: VoiceFailure, code: string) => {
     streamFailureRef.current = true;
     closeStream();
     setPartialText('');
@@ -382,7 +392,12 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
         keepAudioOnFailure: settings.preserveAudioOnFailure,
         durationSeconds: pendingAudio.durationSeconds,
       });
-      if (!result) throw new Error('转写服务不可用');
+      if (!result) {
+        setError(localFailure('transcriptionUnavailable'));
+        setErrorCode('TRANSCRIPTION_FAILED');
+        setStatus('error');
+        return;
+      }
 
       setLastResult(result);
       if (result.success && result.text) {
@@ -395,12 +410,13 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       if (result.recoverable === false) {
         pendingAudioRef.current = null;
       }
-      setErrorCode(result.code ?? null);
+      setErrorCode(result.code ?? 'TRANSCRIPTION_FAILED');
       setMissingComponent(result.missingComponent ?? null);
-      throw new Error(result.error || '转写失败');
+      setError(result.error || localFailure('transcriptionFailed'));
+      setStatus('error');
     } catch (err) {
       console.error('[VoiceInput] Transcription error:', err);
-      setError(err instanceof Error ? err.message : '转写失败');
+      setError(err instanceof Error ? err.message : localFailure('transcriptionFailed'));
       setErrorCode((current) => current ?? 'TRANSCRIPTION_FAILED');
       setStatus('error');
     } finally {
@@ -419,7 +435,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'stop' }));
     } else {
-      failStream('实时语音连接尚未就绪', VOICE_INPUT_NETWORK_ERROR_CODE);
+      failStream(localFailure('streamNotReady'), VOICE_INPUT_NETWORK_ERROR_CODE);
     }
   }, [failStream, stopStreamCapture]);
 
@@ -432,7 +448,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     try {
       ws = new WebSocket(buildDictationStreamUrl());
     } catch (err) {
-      failStream(err instanceof Error ? err.message : '无法建立实时语音连接', VOICE_INPUT_NETWORK_ERROR_CODE);
+      failStream(err instanceof Error ? err.message : localFailure('streamConnectFailed'), VOICE_INPUT_NETWORK_ERROR_CODE);
       return;
     }
     streamWsRef.current = ws;
@@ -450,8 +466,8 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       const onError = async (code: VoiceMessageCode, detail?: string, message?: string) => {
         const denied = code === 'MICROPHONE_PERMISSION_DENIED' || await isMicrophoneDenied(detail);
         if (streamWsRef.current !== ws || streamStoppingRef.current) return;
-        if (denied) failStream('请允许麦克风权限', 'MICROPHONE_PERMISSION_DENIED');
-        else failStream(message ?? '无法访问麦克风', 'MICROPHONE_UNAVAILABLE');
+        if (denied) failStream(localFailure('microphoneDenied'), 'MICROPHONE_PERMISSION_DENIED');
+        else failStream(message ?? localFailure('microphoneUnavailable'), 'MICROPHONE_UNAVAILABLE');
       };
       const pipeline = new VoiceAudioPipeline(
         {
@@ -522,12 +538,12 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
           });
         }
       } else if (message.type === 'error') {
-        failStream(message.message || '实时语音识别失败', message.code || 'SPEECH_NO_CHANNEL');
+        failStream(message.message || localFailure('streamRecognitionFailed'), message.code || 'SPEECH_NO_CHANNEL');
       }
     };
 
     ws.onerror = () => {
-      if (!streamStoppingRef.current) failStream('实时语音连接失败', VOICE_INPUT_NETWORK_ERROR_CODE);
+      if (!streamStoppingRef.current) failStream(localFailure('streamConnectionFailed'), VOICE_INPUT_NETWORK_ERROR_CODE);
     };
     ws.onclose = () => {
       if (streamWsRef.current === ws) streamWsRef.current = null;
@@ -536,7 +552,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       if (streamStoppingRef.current && !streamFailureRef.current) {
         setStatus('idle');
       } else if (!streamFailureRef.current) {
-        failStream('实时语音连接意外断开', VOICE_INPUT_NETWORK_ERROR_CODE);
+        failStream(localFailure('streamDisconnected'), VOICE_INPUT_NETWORK_ERROR_CODE);
       }
     };
   }, [
@@ -559,7 +575,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     if (!settings.enabled) {
       // 前置门错误清掉残留 pendingAudio，否则上一次可重试失败会让 canRetry 误亮
       pendingAudioRef.current = null;
-      setError('语音输入已关闭');
+      setError(localFailure('disabled'));
       setErrorCode('DISABLED');
       setMissingComponent(null);
       setStatus('error');
@@ -569,7 +585,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     if (!checkSupport()) {
       pendingAudioRef.current = null;
       setIsSupported(false);
-      setError('您的浏览器不支持语音输入');
+      setError(localFailure('unsupported'));
       setErrorCode('UNSUPPORTED');
       setMissingComponent(null);
       setStatus('error');
@@ -659,7 +675,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
         // 录音太短则跳过
         if (finalDuration < 1 || chunksRef.current.length === 0) {
           console.warn('[VoiceInput] Audio too short, skipping');
-          setError('录音时间太短，请说话后再松手');
+          setError(localFailure('recordingTooShort'));
           setErrorCode('AUDIO_TOO_SHORT');
           setStatus('error');
           setDuration(0);
@@ -681,7 +697,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
             await transcribePendingAudio(pendingAudio);
           } catch (err) {
             console.error('[VoiceInput] Transcription error:', err);
-            setError(err instanceof Error ? err.message : '转写失败');
+            setError(err instanceof Error ? err.message : localFailure('transcriptionFailed'));
             setErrorCode((current) => current ?? 'TRANSCRIPTION_FAILED');
             setStatus('error');
           }
@@ -697,7 +713,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
         console.error('[VoiceInput] MediaRecorder error:', event);
         stopLevelMeter();
         releaseDictationStream('recorder-error');
-        setError('录音出错');
+        setError(localFailure('recordingFailed'));
         setErrorCode('RECORDING_ERROR');
         setStatus('error');
       };
@@ -722,10 +738,10 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       console.error('[VoiceInput] Start error:', err);
       stopLevelMeter();
       if (await isMicrophoneDenied(captureErrorName(err))) {
-        setError('请允许麦克风权限');
+        setError(localFailure('microphoneDenied'));
         setErrorCode('MICROPHONE_PERMISSION_DENIED');
       } else {
-        setError('无法访问麦克风');
+        setError(localFailure('microphoneUnavailable'));
         setErrorCode('MICROPHONE_UNAVAILABLE');
       }
       setStatus('error');
@@ -804,8 +820,9 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     canRetry: Boolean(pendingAudioRef.current) && status === 'error',
     toggle,
     clearError,
-    error,
+    error: error && typeof error === 'object' ? t.voiceInputFailures[error.local] : error,
     errorCode,
+    localFailureCode: error && typeof error === 'object' ? error.local : undefined,
     missingComponent,
     missingCredential: errorCode === 'SPEECH_NO_CHANNEL' ? lastResult?.missingCredential : undefined,
     lastResult,

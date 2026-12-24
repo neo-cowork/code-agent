@@ -1,3 +1,4 @@
+import { FINAL_DELIVERABLE_LIBRARY_TAG } from '@shared/i18n/storedLabels';
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 // ============================================================================
 // LibraryPanel - 资料库全屏页（2026-07-26 导航去重方案 9）
@@ -584,7 +585,7 @@ export const LibraryPanel: React.FC = () => {
                                 </div>
                                 {/* 摘要为空不渲染第二行：绝不回退本地 pathOrUri（内部绝对路径），同 atMentionPanelModel libraryRowSubtitle 口径 */}
                                 {item.summary?.trim() && <div className="mt-0.5 truncate text-[11px] text-zinc-500">{item.summary}</div>}
-                                <div className="mt-1 flex flex-wrap gap-1">{item.tags.map((tag) => <span key={tag} className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">{tag}</span>)}</div>
+                                <div className="mt-1 flex flex-wrap gap-1">{item.tags.map((tag) => <span key={tag} className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">{tag === FINAL_DELIVERABLE_LIBRARY_TAG ? t.chatIo.finalTag : tag}</span>)}</div>
                               </div>
                             </div>
                           </td>

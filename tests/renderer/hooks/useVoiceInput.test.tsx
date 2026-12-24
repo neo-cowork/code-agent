@@ -3,6 +3,9 @@
 // stub navigator.mediaDevices.getUserMedia / window.MediaRecorder / AudioContext，
 // mock ipcService（settings 加载 + transcribeSpeech）。覆盖支持检测 / 权限错误 /
 // 录音→onstop→转写成功失败 / 太短 / retry / toggle / clearError / 设置事件更新。
+import { languages } from '../../../src/renderer/i18n';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { classifyVoiceInputError, type VoiceInputFailureCode } from '../../../src/renderer/utils/voiceInputError';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { SpeechTranscribeResult } from '../../../src/shared/contract/speech';
@@ -111,6 +114,7 @@ function installMedia() {
 let nowVal = 1_000_000;
 
 beforeEach(() => {
+  useAppStore.setState({ language: 'zh' });
   vi.clearAllMocks();
   nowVal = 1_000_000;
   vi.spyOn(Date, 'now').mockImplementation(() => nowVal);
@@ -513,5 +517,43 @@ describe('设置加载与事件更新', () => {
       },
       {},
     );
+  });
+});
+
+const hookFailures = {
+  disabled: ['DISABLED', '语音输入已关闭', 'unknown'],
+  unsupported: ['UNSUPPORTED', '您的浏览器不支持语音输入', 'unknown'],
+  microphoneDenied: ['MICROPHONE_PERMISSION_DENIED', '请允许麦克风权限', 'mic-permission'],
+  microphoneUnavailable: ['MICROPHONE_UNAVAILABLE', '无法访问麦克风', 'unknown'],
+  recordingFailed: ['RECORDING_ERROR', '录音出错', 'unknown'],
+  recordingTooShort: ['AUDIO_TOO_SHORT', '录音时间太短，请说话后再松手', 'unknown'],
+  transcriptionFailed: ['TRANSCRIPTION_FAILED', '转写失败', 'unknown'],
+  transcriptionUnavailable: ['TRANSCRIPTION_FAILED', '转写服务不可用', 'unknown'],
+  streamRecognitionFailed: ['SPEECH_NO_CHANNEL', '实时语音识别失败', 'config'],
+  streamConnectionFailed: ['SPEECH_NETWORK', '实时语音连接失败', 'network'],
+  streamDisconnected: ['SPEECH_NETWORK', '实时语音连接意外断开', 'network'],
+  streamConnectFailed: ['SPEECH_NETWORK', '无法建立实时语音连接', 'network'],
+  streamNotReady: ['SPEECH_NETWORK', '实时语音连接尚未就绪', 'network'],
+} satisfies Record<VoiceInputFailureCode, [string, string, ReturnType<typeof classifyVoiceInputError>]>;
+
+describe('voice guidance does not depend on the UI language', () => {
+  it.each(Object.entries(hookFailures))('%s retains the pre-change kind in zh and en', (localCode, [code, original, kind]) => {
+    const failureCode = localCode as VoiceInputFailureCode;
+    expect(classifyVoiceInputError(code, original, null)).toBe(kind);
+    expect(languages.zh.voiceInputFailures[failureCode]).toBe(original);
+    for (const language of ['zh', 'en'] as const) {
+      expect(classifyVoiceInputError(code, languages[language].voiceInputFailures[failureCode], null, undefined, failureCode)).toBe(kind);
+    }
+  });
+
+  it('publishes a stable local failure code when the English UI cannot open a microphone', async () => {
+    useAppStore.setState({ language: 'en' });
+    getUserMediaImpl = async () => { throw new DOMException('missing', 'NotFoundError'); };
+    const { result } = renderHook(() => useVoiceInput());
+    await act(async () => { await result.current.start(); });
+    const { error, errorCode, localFailureCode, missingComponent } = result.current;
+    expect(error).toBe('Could not access the microphone');
+    expect(localFailureCode).toBe('microphoneUnavailable');
+    expect(classifyVoiceInputError(errorCode, error, missingComponent, undefined, localFailureCode)).toBe('unknown');
   });
 });
