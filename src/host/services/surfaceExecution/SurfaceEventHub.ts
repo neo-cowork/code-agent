@@ -111,12 +111,17 @@ export class SurfaceEventHub {
     listener: (event: SurfaceExecutionEventV1) => void,
   ): () => void {
     this.sessions.requireOwned(subject.sessionId, subject);
-    const listeners = this.listeners.get(subject.sessionId) || new Set();
+    return this.subscribe(subject.sessionId, listener);
+  }
+
+  /** Host-only read like `list`. It never throws, so a page kept open after its run ended still works. */
+  subscribe(sessionId: string, listener: (event: SurfaceExecutionEventV1) => void): () => void {
+    const listeners = this.listeners.get(sessionId) || new Set();
     listeners.add(listener);
-    this.listeners.set(subject.sessionId, listeners);
+    this.listeners.set(sessionId, listeners);
     return () => {
       listeners.delete(listener);
-      if (listeners.size === 0) this.listeners.delete(subject.sessionId);
+      if (listeners.size === 0) this.listeners.delete(sessionId);
     };
   }
 }

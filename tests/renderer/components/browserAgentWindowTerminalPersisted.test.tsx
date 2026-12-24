@@ -57,6 +57,7 @@ function buildBrowserSessionState(): BrowserSessionState {
     browserSurfaceSessionId: null,
     browserSurfaceTitle: null,
     browserSurfaceOrigin: null,
+    managedTabIsOther: false,
     refresh: async () => undefined,
     probePermissions: async () => undefined,
     runRepairAction: async () => undefined,

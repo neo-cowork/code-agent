@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SurfaceLiveFrameV1 } from '../../../../src/shared/contract/surfaceExecution';
+import { SURFACE_USER_BROWSER_AGENT_ID, type SurfaceLiveFrameV1 } from '../../../../src/shared/contract/surfaceExecution';
+import { BROWSER_STAGE_VIEWPORT } from '../../../../src/shared/constants';
+import { SurfaceEventHub } from '../../../../src/host/services/surfaceExecution/SurfaceEventHub';
 import { SurfaceLiveStreamService } from '../../../../src/host/services/surfaceExecution/SurfaceLiveStreamService';
 
 const { startPageScreencast, warn } = vi.hoisted(() => ({ startPageScreencast: vi.fn(), warn: vi.fn() }));
@@ -19,10 +21,17 @@ type FrameEmitter = (frame: {
 }) => void;
 
 const stop = vi.fn(async () => undefined);
+const refresh = vi.fn(async () => undefined);
 let emitFrame: FrameEmitter = () => undefined;
+let publishStep: ((event: { startedAt: number }) => void) | undefined;
 
 function buildRuntime(session: Record<string, unknown> | null) {
-  return { sessions: { get: () => session } } as never;
+  return { sessions: { get: () => session }, events: {
+    subscribe: (_sessionId: string, listener: typeof publishStep) => {
+      publishStep = listener;
+      return () => { publishStep = undefined; };
+    },
+  } } as never;
 }
 
 function buildAdapter(input: { running?: boolean; hasPage?: boolean; page?: object } = {}) {
@@ -63,6 +72,7 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
     published = [];
     warn.mockClear();
     stop.mockClear();
+    refresh.mockClear();
     startPageScreencast.mockReset();
     startPageScreencast.mockImplementation(async (
       _page: unknown,
@@ -70,7 +80,7 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
       onFrame: FrameEmitter,
     ) => {
       emitFrame = onFrame;
-      return { stop };
+      return { stop, refresh };
     });
   });
 
@@ -128,10 +138,59 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
     expect(detach).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['waiting_human', 'assistant', true],
+    ['running', SURFACE_USER_BROWSER_AGENT_ID, true],
+    ['running', 'assistant', false],
+  ] as const)('limits same-tab redirects to live operator frames for %s / %s', async (state, agentId, operator) => {
+    let url = 'https://example.com/';
+    const session = { ...RUNNING_BROWSER_SESSION, state, agentId };
+    const service = build({ session, adapter: buildAdapter({ page: { url: () => url } }) });
+    await service.start(REQUEST);
+    url += 'redirect';
+    emitFrame({ base64: 'REDIRECT', width: 320, height: 600, capturedAtMs: 43 });
+    expect(published).toHaveLength(operator ? 1 : 0);
+    if (operator) expect(published[0]).toMatchObject({ privatePage: true, dataUrl: 'data:image/jpeg;base64,REDIRECT' });
+    session.state = 'running';
+    session.agentId = 'assistant';
+    emitFrame({ base64: 'AFTER', width: 320, height: 600, capturedAtMs: 44 });
+    expect(published).toHaveLength(operator ? 1 : 0);
+  });
+
+  it('never replays a private login frame when overflow changes after leaving login', async () => {
+    vi.useFakeTimers();
+    let url = 'https://example.com/login';
+    const send = vi.fn().mockResolvedValue({ cssContentSize: { width: 420 }, cssLayoutViewport: { clientWidth: 320 } });
+    const service = build({ adapter: buildAdapter({ page: { url: () => url,
+      context: () => ({ newCDPSession: async () => ({ send, detach: async () => undefined }) }),
+    } }) });
+    await service.start(REQUEST);
+    emitFrame({ base64: 'PRIVATE', width: 320, height: 600, capturedAtMs: 42 });
+    expect(published.at(-1)?.privatePage).toBe(true);
+    url = 'https://example.com/';
+    send.mockResolvedValue({ cssContentSize: { width: 320 }, cssLayoutViewport: { clientWidth: 320 } });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(published).toHaveLength(1);
+  });
+
+  it('drops a private startup capture if the login page changes during attachment', async () => {
+    let url = 'https://example.com/login';
+    const service = build({ adapter: buildAdapter({ page: { url: () => url } }) });
+    startPageScreencast.mockImplementationOnce(async (_page: unknown, _options: unknown, emit: FrameEmitter) => {
+      const frame = { base64: 'PRIVATE', width: 320, height: 600, capturedAtMs: 42 };
+      emit(frame);
+      url = 'https://example.com/';
+      return { stop, refresh, initialFrame: frame };
+    });
+    await service.start(REQUEST);
+    expect(published).toHaveLength(0);
+  });
+
   it('publishes the actual startup capture when Chrome emits no screencast frame after resizing', async () => {
     startPageScreencast.mockImplementationOnce(async (_page: unknown, _options: unknown, emit: FrameEmitter) => {
       emit({ base64: 'OLD_CDP_IMAGE', width: 320, height: 683, capturedAtMs: 40 });
-      return { stop, initialFrame: {
+      return { stop, refresh, initialFrame: {
         base64: 'WIDE_CAPTURE', width: 960, height: 716, capturedAtMs: 42,
       } };
     });
@@ -151,7 +210,7 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
     startPageScreencast.mockImplementation(async (_page: unknown, _options: unknown, emit: FrameEmitter) => {
       emitFrame = emit;
       emit({ base64: 'INITIAL', width: 320, height: 600, capturedAtMs: Date.now() });
-      return { stop };
+      return { stop, refresh };
     });
     await service.start(REQUEST);
     expect(published).toHaveLength(1);
@@ -299,6 +358,133 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
     expect(await service.start(REQUEST)).toMatchObject({ streaming: true });
     expect(startPageScreencast).toHaveBeenCalledTimes(2);
     expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a capture across observations but rejects queued frames after a same-URL reload', async () => {
+    const tab = { id: 'tab-1', page: { url: () => 'https://example.test/' }, captureRevision: 'load-1' };
+    const target = { kind: 'browser', tabRef: tab.id, captureRevision: 'load-1', documentRevision: 'snapshot-1' };
+    const service = build({
+      session: { ...RUNNING_BROWSER_SESSION, activeTarget: target },
+      adapter: { findBindingBySurfaceSessionId: () => ({
+        browserService: { isRunning: () => true, getActiveTab: () => tab },
+      }) } as never,
+    });
+    await service.start(REQUEST);
+    target.documentRevision = 'snapshot-2';
+    await service.start(REQUEST);
+    expect(startPageScreencast).toHaveBeenCalledTimes(1);
+    emitFrame({ base64: 'FIRST', width: 320, height: 600, capturedAtMs: 1 });
+    expect(published.at(-1)?.captureRevision).toBe('load-1');
+    tab.captureRevision = 'load-2';
+    emitFrame({ base64: 'LATE', width: 320, height: 600, capturedAtMs: 2 });
+    expect(published).toHaveLength(1);
+    target.captureRevision = 'load-2';
+    await service.start(REQUEST);
+    expect(startPageScreencast).toHaveBeenCalledTimes(2);
+    emitFrame({ base64: 'SECOND', width: 320, height: 600, capturedAtMs: 3 });
+    expect(published.at(-1)?.captureRevision).toBe('load-2');
+  });
+
+  it('takes one new picture when a step starts on a page that paints nothing', async () => {
+    const service = build();
+    await service.start(REQUEST);
+    const now = Date.now();
+    emitFrame({ base64: 'BEFORE', width: 320, height: 600, capturedAtMs: now });
+    publishStep?.({ startedAt: now - 5 });
+    expect(refresh).not.toHaveBeenCalled();
+    refresh.mockImplementationOnce(async () => {
+      emitFrame({ base64: 'DURING', width: 320, height: 600, capturedAtMs: now + 2 });
+    });
+    publishStep?.({ startedAt: now + 1 });
+    await vi.waitFor(() => expect(published.at(-1)?.dataUrl).toContain('DURING'));
+    await service.start(REQUEST);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await service.stop(REQUEST.surfaceSessionId);
+    expect(publishStep).toBeUndefined();
+  });
+
+  it('streams a page kept open after its run was cancelled, and still releases the capture', async () => {
+    const sessions = {
+      get: () => RUNNING_BROWSER_SESSION,
+      requireOwned: () => { throw new Error('Surface execution owner is not the active RunRegistry handle.'); },
+    } as never;
+    const service = new SurfaceLiveStreamService(
+      { sessions, events: new SurfaceEventHub(sessions) } as never, buildAdapter(), (frame) => published.push(frame),
+    );
+    expect(await service.start(REQUEST)).toMatchObject({ streaming: true });
+    emitFrame({ base64: 'KEPT', width: 320, height: 600, capturedAtMs: Date.now() });
+    expect(published.at(-1)?.dataUrl).toContain('KEPT');
+    await service.stop(REQUEST.surfaceSessionId);
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('renews the picture of a quiet page before the card would call it expired', async () => {
+    vi.useFakeTimers();
+    const service = build();
+    await service.start(REQUEST);
+    emitFrame({ base64: 'QUIET', width: 320, height: 600, capturedAtMs: Date.now() });
+    // The renderer repeats start every two seconds while the preview is visible.
+    for (let elapsed = 2000; elapsed < BROWSER_STAGE_VIEWPORT.PREVIEW_MAX_AGE_MS; elapsed += 2000) {
+      await vi.advanceTimersByTimeAsync(2000);
+      await service.start(REQUEST);
+      if (elapsed <= 8000) expect(refresh).not.toHaveBeenCalled();
+      if (refresh.mock.calls.length) break;
+    }
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(startPageScreencast).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a sign-in page', { ...RUNNING_BROWSER_SESSION, activeTarget: { kind: 'browser', title: 'Sign in' } }],
+    ['a page waiting for the user', { ...RUNNING_BROWSER_SESSION, state: 'waiting_human' }],
+    ['a finished task', RUNNING_BROWSER_SESSION],
+  ])('never captures %s again on its own', async (name, base) => {
+    const session = { ...base };
+    const service = build({ session });
+    await service.start(REQUEST);
+    if (name === 'a finished task') session.state = 'completed';
+    publishStep?.({ startedAt: Date.now() + 1 });
+    await service.start(REQUEST);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it.each(['capture', 'layout', 'stop'])('releases the queue after a stalled %s', async phase => {
+    vi.useFakeTimers();
+    const blocked = new Promise<never>(() => {});
+    const send = vi.fn().mockResolvedValue({
+      cssContentSize: { width: 320 }, cssLayoutViewport: { clientWidth: 320 },
+    });
+    if (phase === 'layout') send.mockReturnValueOnce(blocked);
+    const page = { context: () => ({ newCDPSession: async () => ({ send, detach: async () => undefined }) }) };
+    const service = build({ adapter: buildAdapter({ page }) });
+    let stale: FrameEmitter | undefined;
+    startPageScreencast.mockImplementationOnce((_page: unknown, _options: unknown, emit: FrameEmitter) => {
+      stale = emit;
+      return phase === 'capture' ? blocked : { refresh, stop: phase === 'stop' ? () => blocked : stop };
+    });
+    const first = service.start(REQUEST);
+    const closing = service.stop(REQUEST.surfaceSessionId);
+    const second = service.start({ ...REQUEST, surfaceSessionId: 'surface-2' });
+    await vi.advanceTimersByTimeAsync(BROWSER_STAGE_VIEWPORT.STREAM_OPERATION_TIMEOUT_MS);
+    expect(service.isStreaming('surface-2')).toBe(true);
+    expect((await first).streaming).toBe(phase !== 'capture');
+    expect((await closing).streaming).toBe(false);
+    expect((await second).streaming).toBe(true);
+    const frame = { base64: 'AAAA', width: 320, height: 600, capturedAtMs: Date.now() };
+    stale?.(frame);
+    expect(published).toHaveLength(0);
+    emitFrame(frame);
+    expect(published.map(item => item.surfaceSessionId)).toEqual(['surface-2']);
+    await service.stop('surface-2');
+  });
+
+  it('serializes concurrent card and rail starts and rejects foreign reuse', async () => {
+    const service = build();
+    await Promise.all([service.start(REQUEST), service.start(REQUEST)]);
+    expect(startPageScreencast).toHaveBeenCalledTimes(1);
+    expect(await service.start({ ...REQUEST, conversationId: 'foreign' })).toMatchObject({ streaming: false });
+    emitFrame({ base64: 'AAAA', width: 320, height: 600, capturedAtMs: 42 });
+    expect(published.at(-1)?.tabRef).toBe('tab-1');
   });
 
   it('重复 start 同一会话不重开流', async () => {

@@ -257,6 +257,8 @@ const CAPABILITY_DOMAIN_ACTIONS = {
     'getPersistedTerminalFrame',
     'getSnapshot',
     'persistTerminalFrame',
+    'focusRelayTab',
+    'previewRelayTab',
     'startLiveStream',
     'stopLiveStream',
   ],
