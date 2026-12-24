@@ -40,7 +40,7 @@ import {
 import { isRuntimeNotice, libreOfficeResumeProbe, recheckRuntimeNotice, retryRuntimeInstall } from '../permissions/envAssist/runtimeNotice';
 import { createLogger } from '../services/infra/logger';
 import { hasFreshNativeRefusal, nativePermissionPane, readNativeAutomation, recordFreshNativeRefusal } from '../permissions/envAssist/nativeToolPermission';
-import { armEnvResumeOnSessionReturn, clearEnvResumeWaiter, continueParkedEnvRun, recheckOfflineRun, type EnvResumeProbeFactory } from '../runtime/envResumeWaiter';
+import { armEnvResumeOnSessionReturn, clearEnvResumeWaiter, continueParkedEnvRun, isRunParkedOnCall, recheckOfflineRun, type EnvResumeProbeFactory } from '../runtime/envResumeWaiter';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
 import { getApplicationRunRegistry } from '../app/applicationRunRegistry';
 
@@ -172,14 +172,17 @@ async function openPane(deps: EnvAssistDependencies, notice: EnvAssistNotice, pa
 }
 
 function continueAfterSkip(deps: EnvAssistDependencies, notice: EnvAssistNotice): void {
-  clearEnvResumeWaiter(notice.runId);
   const resume = deps.continueAfterSkip ?? (async (current: EnvAssistNotice) => {
     const registry = getApplicationRunRegistry();
-    if (registry.findRecoveredWaitingRun({ sessionId: current.sessionId })?.runId !== current.runId) return;
+    const { sessionId, runId, parkedToolCallId: toolCallId } = current;
+    if (!toolCallId || !await isRunParkedOnCall(registry, { sessionId, runId, toolCallId })) {
+      logger.info('Env-assist skip: the run does not wait on this step', { noticeId: current.id });
+      return;
+    }
     const [{ continueParkedDurableRun }, { getTaskManager }] = await Promise.all([
       import('../app/durableRunContinuation'), import('../task/TaskManager'),
     ]);
-    await continueParkedDurableRun({ sessionId: current.sessionId, expectedRunId: current.runId, runRegistry: registry, taskManager: getTaskManager() });
+    await continueParkedDurableRun({ sessionId, expectedRunId: runId, runRegistry: registry, taskManager: getTaskManager() });
   });
   void resume(notice).catch((error: unknown) => {
     logger.warn('Env-assist skip continuation failed', { noticeId: notice.id, error: error instanceof Error ? error.message : String(error) });
@@ -195,10 +198,7 @@ async function settle<T extends EnvAssistActResult>(
     if (access === 'restricted') return result;
     const skip = options?.fresh === true && Boolean(notice.parkedToolCallId)
       && !hasFreshNativeRefusal(notice.runId, notice.target.id);
-    if (skip) {
-      recordFreshNativeRefusal(notice.runId, notice.target.id);
-      clearEnvResumeWaiter(notice.runId);
-    }
+    if (skip) recordFreshNativeRefusal(notice.runId, notice.target.id);
     try {
       const updated = await updateNativePermissionNotice(notice, { denied: access !== 'write_only', skipped: skip }, deps.now?.());
       return updated ? { ...result, notice: updated } : result;

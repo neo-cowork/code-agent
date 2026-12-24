@@ -8,9 +8,12 @@ import { resetCalendarConnectorReadiness } from '../../../../../src/host/connect
 import { resetMailConnectorReadiness } from '../../../../../src/host/connectors/native/mail';
 import { resetRemindersConnectorReadiness } from '../../../../../src/host/connectors/native/reminders';
 import { calendarSchema } from '../../../../../src/host/tools/modules/connectors/calendar.schema';
+import { mailSchema } from '../../../../../src/host/tools/modules/connectors/mail.schema';
 import { mailDraftSchema } from '../../../../../src/host/tools/modules/connectors/mailDraft.schema';
 import { remindersCreateSchema } from '../../../../../src/host/tools/modules/connectors/remindersCreate.schema';
+import type { Connector } from '../../../../../src/host/connectors/base';
 import type { ToolContext } from '../../../../../src/host/tools/types';
+import { MAILBOX_CONNECTOR_ID } from '../../../../../src/shared/constants';
 import { ENV_ASSIST_AUTOMATION_OBSERVE_MS } from '../../../../../src/shared/constants/envAssist';
 import { clearFreshNativeRefusals } from '../../../../../src/host/permissions/envAssist/nativeToolPermission';
 import { appleEventsDeniedError } from '../../agent/envAssistConnectorPath';
@@ -48,11 +51,11 @@ vi.mock('../../../../../src/host/app/applicationRunRegistry', async (orig) => ({
 const { useDarwinPlatform } = await import('../../../connectors/fakeCalendarBridge');
 useDarwinPlatform();
 const args = {
-  calendar: { action: 'list_calendars' }, mail_draft: { subject: 'Weekly report', to: ['a@acme.com'] },
+  calendar: { action: 'list_calendars' }, mail: { action: 'list_accounts' } as Record<string, unknown>, mail_draft: { subject: 'Weekly report', to: ['a@acme.com'] },
   reminders_create: { title: 'Send weekly report' },
 };
 const runId = 'fresh-native-refusal';
-const run = (tool: keyof typeof args, id = 'call') => getToolResolver().execute(tool, args[tool], {
+const run = (tool: keyof typeof args, id = 'call', input: Record<string, unknown> = args[tool]) => getToolResolver().execute(tool, input, {
   workingDirectory: '/tmp', requestPermission: vi.fn(async () => true), abortSignal: new AbortController().signal,
   currentToolCallId: id, sessionId: 's', runId, foregroundToolFace: true,
 } as unknown as ToolContext);
@@ -73,6 +76,7 @@ beforeEach(() => {
   resetCalendarConnectorReadiness(); resetMailConnectorReadiness(); resetRemindersConnectorReadiness();
   const protocol = getProtocolRegistry();
   if (!protocol.has('calendar')) protocol.register(calendarSchema, async () => (await import('../../../../../src/host/tools/modules/connectors/calendar')).calendarModule);
+  if (!protocol.has('mail')) protocol.register(mailSchema, async () => (await import('../../../../../src/host/tools/modules/connectors/mail')).mailModule);
   if (!protocol.has('mail_draft')) protocol.register(mailDraftSchema, async () => (await import('../../../../../src/host/tools/modules/connectors/mailDraft')).mailDraftModule);
   if (!protocol.has('reminders_create')) protocol.register(remindersCreateSchema, async () => (await import('../../../../../src/host/tools/modules/connectors/remindersCreate')).remindersCreateModule);
   getConnectorRegistry().configure(['calendar', 'mail', 'reminders']);
@@ -92,6 +96,29 @@ describe('③ fresh native refusal stays an ordinary failure', () => {
     automation.status = -1743;
     await expect(run(tool)).rejects.toMatchObject({ class: tool === 'calendar' ? 'perm_calendars' : 'perm_automation' });
     expect(fake.state.grants).toBe(0);
+  });
+
+  it('a Mail refusal leaves the separately connected mailbox readable in the same run', async () => {
+    const address = 'owner@example.com';
+    const mailbox: Connector = {
+      id: MAILBOX_CONNECTOR_ID, label: 'Mailbox', capabilities: ['get_status', 'list_messages'],
+      getCachedStatus: () => ({ connected: true, capabilities: [] }) as never,
+      getStatus: async () => ({ connected: true, capabilities: [] }) as never,
+      execute: async (action: string) => (action === 'get_status'
+        ? { data: { configured: true, connected: true, address } }
+        : { data: { uidValidity: 7, total: 0, scanned: 0, messages: [] } }),
+    };
+    getConnectorRegistry().register(mailbox);
+    try {
+      expect(await run('mail_draft')).toMatchObject({ success: false, metadata: { code: 'not_authorized' } });
+      const scripts = automation.script.mock.calls.length;
+      expect(await run('mail', 'direct', { action: 'list_messages', account: address })).toMatchObject({ success: true });
+      expect(automation.script).toHaveBeenCalledTimes(scripts);
+      // Mac Mail itself stays refused, as an ordinary failure.
+      expect(await run('mail', 'mac')).toMatchObject({ success: false, metadata: { code: 'not_authorized' } });
+    } finally {
+      getConnectorRegistry().unregister(MAILBOX_CONNECTOR_ID);
+    }
   });
 
   it('a closed Mail app becomes undecided during the tool call, then refuses', async () => {
