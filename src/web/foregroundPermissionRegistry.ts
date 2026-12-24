@@ -59,16 +59,15 @@ export function registerForegroundPermissionIsland(
   sessionId: string,
   island: OrchestratorPermissionIsland,
 ): void {
-  // 同会话新 run 注册时，只解除上一座岛里本轮前台的过期请求（skipBackgroundLanes），
+  // 同会话新 run 注册时，只解除上一座岛里前台轮次的过期请求（skipBackgroundLanes），
   // 仍挂着后台 lane 审批的旧岛保留在 retained 里，直到它的最后一条请求结算或用户显式 Stop/改向。
+  const previous = sessionIslands.get(sessionId)?.active;
+  const older = previous === island ? undefined : previous;
+  older?.drainPendingPermissions('deny', { skipBackgroundLanes: true });
+  // drain 会同步发收卡事件，已收线的旧岛可能借此注销自己并删掉整条记录：解除完再取记录，
+  // 否则新岛会挂在一条已不在表里的记录上，这一轮的卡全都点不到。
   const entry = getOrCreateSessionIslands(sessionId);
-  const previous = entry.active;
-  if (previous && previous !== island && previous.hasPendingRequests()) {
-    previous.drainPendingPermissions('deny', { skipBackgroundLanes: true });
-    if (previous.hasPendingRequests()) {
-      entry.retained.add(previous);
-    }
-  }
+  if (older?.hasPendingRequests()) entry.retained.add(older);
   entry.retained.delete(island);
   entry.active = island;
   pruneSettledRetained(sessionId);
@@ -98,9 +97,7 @@ export function supersedeForegroundInteractiveApprovals(
   sessionId: string,
   options?: { skipBackgroundLanes?: boolean },
 ): void {
-  const islands = allIslandsForSession(sessionId);
-  if (islands.length === 0) return;
-  for (const island of islands) {
+  for (const island of allIslandsForSession(sessionId)) {
     island.supersedeInteractivePendingApprovals(options);
   }
   if (pruneSettledRetained(sessionId)) {
@@ -157,22 +154,13 @@ export function reregisterForegroundPermissionIsland(
 }
 
 export function hasPendingForegroundPermission(sessionId: string): boolean {
-  pruneSettledRetained(sessionId);
   return allIslandsForSession(sessionId).some((island) => island.hasPendingRequests());
 }
 
 export function listForegroundPermissionRequests() {
-  for (const sessionId of [...sessionIslands.keys()]) {
-    pruneSettledRetained(sessionId);
-  }
-  const requests = [];
-  for (const entry of sessionIslands.values()) {
-    if (entry.active) requests.push(...entry.active.listPendingRequests());
-    for (const island of entry.retained) {
-      requests.push(...island.listPendingRequests());
-    }
-  }
-  return requests;
+  return [...sessionIslands.keys()]
+    .flatMap((sessionId) => allIslandsForSession(sessionId))
+    .flatMap((island) => island.listPendingRequests());
 }
 
 export function deliverForegroundPermissionResponse(
@@ -181,15 +169,12 @@ export function deliverForegroundPermissionResponse(
   response: PermissionResponse,
   updatedArgs?: Record<string, unknown>,
 ): PermissionDeliveryOutcome | undefined {
-  const islands = allIslandsForSession(sessionId);
-  if (islands.length === 0) return undefined;
-  // 同一会话可能同时有当前前台岛、旧后台保留岛和后台委派任务（TaskManager）：
-  // 只由确实持有该 requestId 的岛应答，否则返回 undefined 让调用方继续投给 TaskManager。
-  const owner = islands.find((island) => island.listPendingRequests().some((request) => request.id === requestId));
-  if (!owner) {
-    pruneSettledRetained(sessionId);
-    return undefined;
-  }
+  // 同一会话可能同时有当前前台岛、旧后台保留岛和后台任务（delegate_task）在等审批：只有这个
+  // requestId 确实登记在某座岛上才由它应答，否则返回 undefined 让调用方继续
+  // 投给 TaskManager——否则前台岛的 unknown_request 会把后台审批的点击整个吞掉。
+  const owner = allIslandsForSession(sessionId)
+    .find((island) => island.listPendingRequests().some((request) => request.id === requestId));
+  if (!owner) return undefined;
   const outcome = owner.handlePermissionResponse(requestId, response, updatedArgs);
   const pruned = pruneSettledRetained(sessionId);
   if ((outcome !== 'unknown_request' && outcome !== 'storage_unavailable') || pruned) {

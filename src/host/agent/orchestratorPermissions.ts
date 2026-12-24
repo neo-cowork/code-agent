@@ -852,7 +852,7 @@ export class OrchestratorPermissionIsland {
             if (this.backgroundTaskLane) row.payload.backgroundLane = true;
             repo.insert(row);
             mirrorRepo = repo;
-            markAttendedApprovalLive(requestId, fullRequest.agentId);
+            markAttendedApprovalLive(requestId);
             logger.info('Attended approval mirrored to ledger', { requestId, sessionId, tool });
           }
         } catch (error) {

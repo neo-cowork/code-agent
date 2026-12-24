@@ -514,6 +514,18 @@ async function resolveOverflowChoiceInHost(
   return { ok: true, output: card.unansweredFallback };
 }
 
+/**
+ * 模型常拿它派活时写的长短名来点名（「删除旧草稿」），而 host 记的是归一化后的短名（「删除旧」），
+ * 按原文查不到就按派活时同一条规则归一化再对一次，只认完全相等，不做前缀猜测。
+ */
+function activeTaskTarget(session: string, target: string): string | undefined {
+  if (!target) return undefined;
+  const center = getSessionCommandCenter();
+  if (center.resolve(session, target).outcome !== 'missing') return target;
+  const shortName = normalizeSessionTaskShortName(target, '');
+  return center.active(session).some((task) => task.shortName === shortName) ? shortName : target;
+}
+
 export async function executeSteerTask(
   args: Record<string, unknown>,
   ctx: ToolContext,
@@ -525,7 +537,7 @@ export async function executeSteerTask(
   if (typeof session !== 'string') return session;
   const instruction = stringArg(args, 'instruction');
   if (!instruction) return { ok: false, error: 'instruction is required', code: 'INVALID_ARGS' };
-  const result = await getSessionCommandCenter().steer(session, stringArg(args, 'target') || undefined, instruction);
+  const result = await getSessionCommandCenter().steer(session, activeTaskTarget(session, stringArg(args, 'target')), instruction);
   if (result.outcome !== 'resolved') return { ok: true, output: describeReferenceFailure(result, '转向', session) };
   return { ok: true, output: `已把新要求投递给「${result.task.shortName}」；它是否完成仍以后台结果回来为准。` };
 }
@@ -539,7 +551,7 @@ export async function executeCancelTask(
   if (denied) return denied;
   const session = requireSession(ctx);
   if (typeof session !== 'string') return session;
-  const result = await getSessionCommandCenter().cancel(session, stringArg(args, 'target') || undefined);
+  const result = await getSessionCommandCenter().cancel(session, activeTaskTarget(session, stringArg(args, 'target')));
   if (result.outcome !== 'resolved') return { ok: true, output: describeReferenceFailure(result, '取消', session) };
   const verb = result.task.status === 'cancelled' ? '已取消' : '正在取消';
   return { ok: true, output: `${verb}「${result.task.shortName}」；只有后台结果回来后才能说它已经停下。` };
@@ -567,17 +579,11 @@ export async function executeTaskStatus(
     const held = center.heldShellStatusForModel(task.id);
     return held === undefined ? task : { ...task, resultText: held };
   });
-  const awaitingTaskIds = new Set(
-    modelTasks
-      .filter((task) => task.status === 'running' && typeof center.taskAwaitsApproval === 'function' && center.taskAwaitsApproval(task.id))
-      .map((task) => task.id),
-  );
-  const awaitingAgentIds = new Set(
-    backgroundSubagents
-      .filter((node) => (node.status === 'running' || node.status === 'running-recovered') && isAgentAwaitingApproval(node.id))
-      .map((node) => node.id),
-  );
-  const awaitingState = { taskIds: awaitingTaskIds, agentIds: awaitingAgentIds };
+  // 还挂着审批卡的任务 / 助手：说成「等待用户确认」，不混进「进行中」。
+  const awaitingApproval = new Set([
+    ...tasks.filter((task) => task.status === 'running' && center.taskAwaitsApproval(task.id)),
+    ...backgroundSubagents.filter((node) => ['running', 'running-recovered'].includes(node.status) && isAgentAwaitingApproval(node.id)),
+  ].map((item) => item.id));
   // 序号口径必须与 resolve() 一致：只有活跃任务编号（cancel_task/steer 的 target 序号），已结束的不编号
   const activeIds = center.active(session).map((task) => task.id);
   const taskRows = modelTasks.map((task) => {
@@ -585,12 +591,11 @@ export async function executeTaskStatus(
     const resultText = task.resultText ?? task.summary;
     const activeIndex = activeIds.indexOf(task.id);
     const label = activeIndex >= 0 ? `${activeIndex + 1}.` : '-';
-    const displayStatus = awaitingTaskIds.has(task.id) ? 'awaiting_approval' : task.status;
-    return `${label} ${task.shortName}：${sessionTaskStatusLabel(displayStatus)}${resultText ? `：${resultText}` : ''}`;
+    return `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}${resultText ? `：${resultText}` : ''}`;
   });
   const result: ToolResult<string> = {
     ok: true,
-    output: [...taskRows, ...formatBackgroundSubagentRows(backgroundSubagents, snapshot.generatedAt, tasks.some((task) => task.status === 'running'), awaitingAgentIds)].join('\n'),
+    output: [...taskRows, ...formatBackgroundSubagentRows(backgroundSubagents, snapshot.generatedAt, tasks.some((task) => task.status === 'running'), awaitingApproval)].join('\n'),
     meta: {
       ...sessionTaskMeta('status', tasks),
       ...(tasks.length ? { sessionTaskWorkspaceRoots: [...new Set(tasks.map((task) => task.workspaceScope.primaryRoot))] } : {}),
@@ -599,13 +604,13 @@ export async function executeTaskStatus(
   // 一条用户消息可触发多轮模型迭代。只缩短模型输出，保留卡片展示与折叠所用的 meta。
   if (!ctx.sourceMessageId) {
     ctx.logger?.debug('task_status dedupe skipped: no sourceMessageId in tool context', { sessionId: session });
-    recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents, awaitingState);
+    recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents, awaitingApproval);
     return result;
   }
-  if (shouldReturnTaskStatusUnchangedHint(session, ctx.sourceMessageId, modelTasks, backgroundSubagents, awaitingState)) {
-    return { ok: true, output: taskStatusUnchangedHint(modelTasks, backgroundSubagents, awaitingState), meta: result.meta };
+  if (shouldReturnTaskStatusUnchangedHint(session, ctx.sourceMessageId, modelTasks, backgroundSubagents, awaitingApproval)) {
+    return { ok: true, output: taskStatusUnchangedHint(modelTasks, backgroundSubagents, awaitingApproval), meta: result.meta };
   }
-  recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents, awaitingState);
+  recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents, awaitingApproval);
   return result;
 }
 

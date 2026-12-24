@@ -9,12 +9,11 @@
 const liveAttendedApprovalIds = new Set<string>();
 const liveApprovalAgentIds = new Map<string, string>();
 
-export function markAttendedApprovalLive(requestId: string, agentId?: string): void {
+export function markAttendedApprovalLive(requestId: string): void {
   liveAttendedApprovalIds.add(requestId);
-  if (agentId) liveApprovalAgentIds.set(requestId, agentId);
 }
 
-export function trackAgentApprovalPending(requestId: string, agentId?: string): void {
+export function trackAgentApprovalPending(requestId: string, agentId: string | undefined): void {
   if (agentId) liveApprovalAgentIds.set(requestId, agentId);
 }
 
@@ -28,9 +27,5 @@ export function isAttendedApprovalLive(requestId: string): boolean {
 }
 
 export function isAgentAwaitingApproval(agentId: string): boolean {
-  if (!agentId) return false;
-  for (const id of liveApprovalAgentIds.values()) {
-    if (id === agentId) return true;
-  }
-  return false;
+  return [...liveApprovalAgentIds.values()].includes(agentId);
 }

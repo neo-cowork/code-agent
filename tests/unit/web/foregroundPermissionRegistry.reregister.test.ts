@@ -98,6 +98,40 @@ describe('reregisterForegroundPermissionIsland（迟到的后台审批把岛挂�
     }
   });
 
+  it('已收线的旧岛在被解除时把自己注销，新 run 的岛仍登记在册、它的卡可应答', async () => {
+    const newRunIsland = makeIsland();
+    // /api/run 收线后的岛：最后一条审批一结算就注销自己（与 routes/agent.ts 的 emitIslandEvent 同形）。
+    const settledIsland: OrchestratorPermissionIsland = new OrchestratorPermissionIsland({
+      getSettings: configServiceStub.getSettings as never,
+      isDevModeAutoApproveEnabled: configServiceStub.isDevModeAutoApproveEnabled,
+      getExecutionTopology: () => 'main',
+      hasApprovalUi: () => true,
+      onEvent: (event) => {
+        if (event.type !== 'permission_request') return;
+        if (!event.data?.resolved) reregisterForegroundPermissionIsland(sessionId, settledIsland);
+        else if (!settledIsland.hasPendingRequests()) unregisterForegroundPermissionIsland(sessionId, settledIsland);
+      },
+    });
+    try {
+      const stale = ask(settledIsland, sessionId);
+      expect(listForegroundPermissionRequests()).toHaveLength(1);
+
+      registerForegroundPermissionIsland(sessionId, newRunIsland);
+      await expect(stale).resolves.toEqual({ approved: false, denialSource: 'cancelled' });
+
+      const approval = ask(newRunIsland, sessionId);
+      const [request] = listForegroundPermissionRequests();
+      expect(request?.id).toBe(newRunIsland.listPendingRequests()[0]?.id);
+      expect(deliverForegroundPermissionResponse(sessionId, request!.id, 'allow')).toBe('delivered');
+      await expect(approval).resolves.toEqual({ approved: true, approvalSource: 'user' });
+    } finally {
+      settledIsland.drainPendingPermissions();
+      newRunIsland.drainPendingPermissions();
+      unregisterForegroundPermissionIsland(sessionId, settledIsland);
+      unregisterForegroundPermissionIsland(sessionId, newRunIsland);
+    }
+  });
+
   it('同会话新 run 注册时仅解除旧岛前台请求，旧岛挂起的后台审批保持可达并可正常应答', async () => {
     const oldEvents: Array<{ type: string; data: unknown }> = [];
     const oldIsland = new OrchestratorPermissionIsland({

@@ -162,6 +162,7 @@ import { beginRunUserRuleContext, endRunPolicy } from '../../host/permissions/ru
 import { resolveRunInitiatingText } from '../../host/permissions/runInitiatingText';
 import { getConfigService as getHostConfigService } from '../../host/services/core/configService';
 import {
+  drainForegroundPermissionIsland,
   registerForegroundPermissionIsland,
   reregisterForegroundPermissionIsland,
   supersedeForegroundInteractiveApprovals,
@@ -964,6 +965,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       if ('fromSteer' in transport && transport.fromSteer) {
         beginSteerSupersede(sessionId, clientMessageId);
         supersedeForegroundInteractiveApprovals(sessionId);
+        // Parked cards are skipped by the supersede above; a redirect still ends their wait.
+        drainForegroundPermissionIsland(sessionId);
         getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId);
         logger.info('[AgentRouter] /interrupt superseded idle-foreground approvals before continuation', { sessionId, runId: runCorrelationId });
       } else {
@@ -1001,17 +1004,14 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     // N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO：后台 lane 的审批可以在 run 收线**之后**
     // 才抛（ask 晚于 finalize 几秒）。收线清理看到「岛上无 pending」已把岛注销，迟到的
     // permission_request 照常发事件，但注册表里没有这座岛——快照补全列不出它、点击应答
-    // 落 unknown_request。收线后岛再抛未裁决审批时把**自己**挂回注册表（新 run 已在位时
-    // 挂进 retained，不覆盖 active）；当它最后一条审批结算（resolved 且岛已空）时随手注销。
+    // 落 unknown_request。岛再抛未裁决审批时把**自己**挂回注册表（已在表里就不动；新 run
+    // 已在位时挂进 retained，不覆盖 active——停靠的旧 run 被新 run 取代、还没收线时也走这里）；
+    // 收线后最后一条审批结算（resolved 且岛已空）时随手注销。
     const emitIslandEvent = (event: AgentEvent): void => {
-      if (
-        event.type === 'permission_request'
-        && runController.settled
-        && foregroundPermissionIsland
-      ) {
+      if (event.type === 'permission_request' && foregroundPermissionIsland) {
         if (!event.data?.resolved) {
           reregisterForegroundPermissionIsland(sessionId, foregroundPermissionIsland);
-        } else if (!foregroundPermissionIsland.hasPendingRequests()) {
+        } else if (runController.settled && !foregroundPermissionIsland.hasPendingRequests()) {
           unregisterForegroundPermissionIsland(sessionId, foregroundPermissionIsland);
         }
       }

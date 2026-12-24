@@ -486,11 +486,10 @@ export class TaskManager extends EventEmitter {
     expectedTurnId?: string,
   ): Promise<SteerOrQueueOutcome> {
     const state = this.getSessionState(sessionId, { managedOnly: true });
-    const mode = messageMetadata?.workbench?.runtimeInputMode;
 
     if (state.status === 'queued') {
       await this.cancelTask(sessionId, { keepBackground: true });
-      withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId, mode);
+      withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId, messageMetadata?.workbench?.runtimeInputMode);
       await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
       return { outcome: 'steered' };
     }
@@ -500,17 +499,22 @@ export class TaskManager extends EventEmitter {
       if (!wrapper) {
         logger.warn(`No orchestrator found for session ${sessionId}; starting a fresh task for interrupt`);
         this.cleanupSession(sessionId);
-        withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId, mode);
+        withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId, messageMetadata?.workbench?.runtimeInputMode);
         await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
         return { outcome: 'steered' };
       }
 
       return wrapper.orchestrator.interruptAndContinue(
-        message, attachments, options, messageMetadata, clientMessageId, expectedTurnId,
+        message,
+        attachments,
+        options,
+        messageMetadata,
+        clientMessageId,
+        expectedTurnId,
       );
     }
 
-    withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId, mode);
+    withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId, messageMetadata?.workbench?.runtimeInputMode);
     await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
     return { outcome: 'steered' };
   }
