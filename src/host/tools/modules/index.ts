@@ -94,6 +94,7 @@ import { sendInputSchema } from './multiagent/sendInput.schema';
 import { agentMessageSchema } from './multiagent/agentMessage.schema';
 import { workflowOrchestrateSchema } from './multiagent/workflowOrchestrate.schema';
 import { workflowSchema } from './multiagent/workflow.schema';
+import { runCodeSchema } from './multiagent/runCode.schema';
 import { planReviewSchema } from './multiagent/planReview.schema';
 import { sessionManagerSchema } from './session/sessionManager.schema';
 
@@ -202,6 +203,7 @@ import { wakeNoopSchema } from './commandCenter/wakeNoop.schema';
 import { replyToEventSchema } from './cronEvent/replyToEvent.schema';
 import { isCrossSessionDelegationEnabled } from '../../services/delegation/crossSessionDelegationFlag';
 import { registerCrossSessionDelegationTools } from './delegation/registration';
+import { isolatedProgramTest } from '../programmaticDeclaration';
 
 export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.Platform = process.platform,
   crossSessionDelegationEnabled: boolean = isCrossSessionDelegationEnabled()): void {
@@ -465,6 +467,11 @@ export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.P
     planReviewSchema,
     async () => (await import('./multiagent/planReview')).planReviewModule,
   );
+  // The reserved program has an executable side only inside an isolated test run. No
+  // deployment registers it, so no tool table, SDK or search surface can ever list it.
+  if (isolatedProgramTest()) {
+    registry.registerDeclared(runCodeSchema, async () => (await import('./multiagent/runCode')).runCodeModule);
+  }
 
   registry.register(
     sessionManagerSchema,
