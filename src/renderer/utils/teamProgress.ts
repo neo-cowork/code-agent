@@ -22,12 +22,14 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
   const visible = roster?.filter(member => member.status !== 'observing');
   const rosterById = new Map(roster?.map(member => [member.memberId, member]));
   const fullNames = new Map<string, string>();
-  visible?.forEach(({ memberId, role, explicitName }, index) => {
+  visible?.forEach(({ memberId, role, explicitName, divisionDuty }, index) => {
     const row = rows.find(candidate => candidate.key === memberId);
-    fullNames.set(memberId, label(role ?? row?.roleId ?? '', index + 1, explicitName));
+    fullNames.set(memberId, divisionDuty === 'lead' ? t.expert.teamRecord.lead : label(role ?? row?.roleId ?? '', index + 1, explicitName));
   });
   const copy = t.expert.teamRecord;
-  const members = rows.filter(row => row.member?.record?.runId === storageId);
+  // In a one-off division everyone has a task, whichever recipe led the conversation before.
+  const members = rows.filter(row => row.member?.record?.runId === storageId)
+    .map(row => rosterById.get(row.key)?.divisionDuty ? { ...row, isLead: false } : row);
   const names = new Map<string, string>();
   const displayNames = new Map<string, string>();
   const roleLabels = new Map<string, string>();
@@ -52,11 +54,14 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
     const role = row.roleId ?? '';
     const position = visible?.findIndex(member => member.memberId === row.key) ?? -1;
     const number = (position >= 0 ? position : index) + 1;
-    const fallbackName = row.isLead ? copy.lead : label(role, number);
+    const duty = visible?.[position]?.divisionDuty;
+    const lead = duty === 'lead' || row.isLead;
+    const fallbackName = lead ? copy.lead : label(role, number);
     names.set(row.key, fallbackName);
     const explicit = rosterById.get(row.key)?.explicitName?.trim() || row.node?.explicitName?.trim() || '';
-    displayNames.set(row.key, row.isLead ? copy.lead : (explicit || fallbackName));
-    if (role) {
+    displayNames.set(row.key, lead ? copy.lead : (explicit || fallbackName));
+    // A one-off lead is named by duty, so its underlying role is not a second name.
+    if (role && duty !== 'lead') {
       roleLabels.set(row.key, agentRoleLabel(role, t.agentRoleLabels));
     }
     activity.set(row.key, row.hold ? copy.approval : status ? copy.states[status] : copy.none);
@@ -71,9 +76,9 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
   roster?.forEach((member, index) => {
     if (!displayNames.has(member.memberId)) {
       const explicit = member.explicitName?.trim();
-      displayNames.set(member.memberId, explicit || label(member.role ?? '', index + 1));
+      displayNames.set(member.memberId, member.divisionDuty === 'lead' ? copy.lead : explicit || label(member.role ?? '', index + 1));
     }
-    if (member.role && !roleLabels.has(member.memberId)) {
+    if (member.role && member.divisionDuty !== 'lead' && !roleLabels.has(member.memberId)) {
       roleLabels.set(member.memberId, agentRoleLabel(member.role, t.agentRoleLabels));
     }
   });

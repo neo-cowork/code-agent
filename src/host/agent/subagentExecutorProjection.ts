@@ -18,6 +18,7 @@ import type { ModelMessage as ProviderModelMessage } from '../model/types';
 import type { ModelRouter } from '../model/modelRouter';
 import { normalizeImageData } from '../utils/imageUtils';
 import type { SubagentContextAnnotation } from '../context/subagentContextStore';
+import { READER_CONTRACT } from './readerContract';
 import { buildSubagentSkillsBlock } from '../services/skills/subagentSkillInjection';
 import { buildRoleContextBlock } from '../services/roleAssets';
 
@@ -329,7 +330,7 @@ export const SUBAGENT_DISTILLATION_CONTRACT = `# Parent Return Contract
 你的最终输出是返回给父 agent 的数据，只返回结论、关键文件路径和必要证据，不要转发原始文件内容。`;
 
 export function appendSubagentDistillationContract(systemPrompt: string): string {
-  if (systemPrompt.includes('你的最终输出是返回给父 agent 的数据')) {
+  if (systemPrompt.includes('你的最终输出是返回给父 agent 的数据') || systemPrompt.includes(READER_CONTRACT)) {
     return systemPrompt;
   }
   return `${systemPrompt}\n\n${SUBAGENT_DISTILLATION_CONTRACT}`;
