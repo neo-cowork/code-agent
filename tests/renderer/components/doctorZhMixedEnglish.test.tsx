@@ -241,8 +241,9 @@ it('keeps the English version failure inline without duplicating the cause', asy
     updates.checkForUpdates.mockRejectedValueOnce(new Error(code));
     const blocked = await checkAppVersion();
     expect(blocked.message).toBe('Update check failed');
-    expect(blocked.details).toBe(code);
-    expect(formatDoctorMessage(blocked)).toContain(code);
+    expect(blocked.details).toBeUndefined();
+    expect(blocked.rawDetails).toBe(code);
+    expect(formatDoctorMessage(blocked)).not.toContain(code);
   } finally {
     updates.language.mockReturnValue('zh');
   }
@@ -256,6 +257,12 @@ it.each(['en', 'zh'] as const)('keeps support data out of readable checks and te
     const health = healthChecks();
     const checks = await environmentChecks();
     expect(localizeDoctorItemName(health[1], language)).toBe(language === 'en' ? 'Xiaomi MiMo' : '小米 MiMo');
+    const custom = { category: 'provider_health', name: 'custom-kimi' };
+    const builtin = { category: 'provider_health', name: 'moonshot' };
+    expect(localizeDoctorItemName(custom, language)).not.toBe(localizeDoctorItemName(builtin, language));
+    expect(localizeDoctorItemName(custom, language, { 'custom-kimi': 'Kimi Relay' })).toBe(
+      language === 'en' ? 'Kimi Relay (custom service)' : 'Kimi Relay（自定义服务）',
+    );
     const plain = /healthy ·|p50|p95|err 0|consecutiveErrors|backendPid|quick_check|ledger_corrupt|active lease|protocol 2|rollout|OS_SANDBOX_ENABLED/;
     for (const item of [...health, ...checks.database, ...checks.disk, ...checks.environment.slice(2)]) {
       const visible = [localizeDoctorItemName(item, language), item.message, item.details, item.suggestion, formatDoctorMessage(item)].join('\n');
@@ -275,13 +282,19 @@ it.each(['en', 'zh'] as const)('keeps support data out of readable checks and te
     expect(newDatabase.details).toContain(doctorCopy().environment.backupMissing);
     expect(newDatabase.details).toContain(doctorCopy().environment.integrityNotChecked);
     expect(newDatabase.rawDetails).toContain('backups none · quick_check never');
-    system.integrity.mockReturnValue('unrecoverable');
-    system.ledger.mockReturnValue(4);
+    system.integrity.mockReturnValueOnce('unrecoverable');
     const damagedDatabase = await checkDatabase();
     expect(damagedDatabase.status).toBe('warn');
     expect(damagedDatabase.details).toContain(doctorCopy().environment.integrityFailed);
-    expect(damagedDatabase.details).toContain(doctorCopy().environment.damagedRecords(4));
-    expect(damagedDatabase.rawDetails).toContain('quick_check unrecoverable · mode normal · ledger_corrupt 4');
+    expect(damagedDatabase.details).not.toContain(doctorCopy().environment.canSave);
+    expect(damagedDatabase.rawDetails).toContain('quick_check unrecoverable · mode normal · ledger_corrupt 0');
+    system.integrity.mockReturnValue(INTEGRITY_PASSED);
+    system.ledger.mockReturnValue(4);
+    const damagedLedger = await checkDatabase();
+    expect(damagedLedger.status).toBe('warn');
+    expect(damagedLedger.details).toContain(doctorCopy().environment.damagedRecords(4));
+    expect(damagedLedger.details).not.toContain(doctorCopy().environment.canSave);
+    expect(damagedLedger.rawDetails).toContain(`quick_check ${INTEGRITY_PASSED} · mode normal · ledger_corrupt 4`);
     const firstFailure = {
       provider: 'xiaomi', status: 'unavailable', errorRate: 1, consecutiveErrors: 1,
       lastSuccessAt: 0, lastErrorAt: 1, latencyP50: 0, latencyP95: 0,
@@ -373,6 +386,36 @@ async function networkChecks() {
   }
   return [...rows, ...unconfigured];
 }
+
+it.each(['en', 'zh'] as const)('shows readable network and update errors without machine codes (%s)', async (language) => {
+  updates.language.mockReturnValue(language);
+  probe.key.mockImplementation(({ provider }) => provider === 'deepseek' ? sentinel : undefined);
+  probe.baseUrl.mockReturnValue('https://example.invalid');
+  const machineCode = /\b[A-Z][A-Z0-9]*(_[A-Z0-9]+)+\b/;
+  const scenarios = ['AUTH_FAILED', 'FORBIDDEN', 'RATE_LIMITED', 'API_ERROR', 'UNSUPPORTED_PROVIDER', 'TIMEOUT', 'NETWORK_ERROR', 'UNKNOWN_ERROR'];
+  const check = vi.spyOn(connection, 'handleTestConnection');
+  try {
+    for (const code of scenarios) {
+      const detail = code === 'API_ERROR' ? `${code}: Internal Server Error` : code;
+      check.mockResolvedValueOnce({ success: false, latencyMs: 0, error: { code, message: detail, suggestion: code } });
+      const items = await checkProviderConnectivity();
+      const item = items.find(row => row.name === PROVIDER_REGISTRY.deepseek.displayName)!;
+      const visible = [item.name, item.message, item.details, item.suggestion, formatDoctorMessage(item)].join('\n');
+      expect(visible).not.toContain(code);
+      expect(visible).not.toMatch(machineCode);
+      if (code === 'API_ERROR') expect(visible).toContain('Internal Server Error');
+      expect(item.rawDetails).toContain(code);
+    }
+    const code = 'NEO_UPDATE_ENDPOINT_BLOCKED';
+    updates.checkForUpdates.mockRejectedValueOnce(new Error(code));
+    const item = await checkAppVersion();
+    expect([item.name, item.message, item.details, item.suggestion, formatDoctorMessage(item)].join('\n')).not.toMatch(machineCode);
+    expect(item.rawDetails).toBe(code);
+  } finally {
+    check.mockRestore();
+    updates.language.mockReturnValue('zh');
+  }
+});
 
 const reasons: Record<QuickModelFailureReason, number | undefined> = {
   not_configured: undefined, limiter_unavailable: undefined, rate_limited: 429,

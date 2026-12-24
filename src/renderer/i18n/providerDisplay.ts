@@ -87,11 +87,17 @@ export function formatProviderDiagnosticLabel(provider: string, names: ProviderD
 }
 
 const sandboxDoctorName = { en: 'Command isolation', zh: '命令隔离' };
+const customDoctorLabel = { en: ' (custom service)', zh: '（自定义服务）' };
 
 /** Localize stable check names and provider identifiers without changing the report. */
-export function localizeDoctorItemName(item: { category: string; name: string }, language: Language): string {
+export function localizeDoctorItemName(
+  item: { category: string; name: string }, language: Language, names?: ProviderDisplayNames,
+): string {
   if (item.category === 'environment' && item.name === OS_SANDBOX_DOCTOR_ITEM_NAME) return sandboxDoctorName[language];
-  if (item.category === 'provider_health') return resolveProviderLabel(item.name, undefined, language);
+  if (item.category === 'provider_health') {
+    const label = resolveProviderLabel(item.name, names?.[item.name], language);
+    return isDynamicCustomProviderId(item.name) ? `${label}${customDoctorLabel[language]}` : label;
+  }
   if (item.category !== 'network') return item.name;
   const id = Object.keys(PROVIDER_REGISTRY).find((key) => PROVIDER_REGISTRY[key as keyof typeof PROVIDER_REGISTRY].displayName === item.name);
   return id ? localizeProviderLabel(id, item.name, language) : item.name;

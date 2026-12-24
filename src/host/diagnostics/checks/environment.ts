@@ -95,12 +95,13 @@ export async function checkDatabase(): Promise<DoctorItem> {
     const ledgerCorrupt = getLedgerCorruptionStreak();
     const extras = `backups ${backupStatus} · quick_check ${integrityStatus} · mode ${readonly ? 'readonly' : 'normal'} · ledger_corrupt ${ledgerCorrupt}`;
     const integrityFailed = integrityStatus.startsWith('failed') || integrityStatus === 'unrecoverable';
+    const needsRepair = integrityFailed || readonly || ledgerCorrupt >= SQLITE_INTEGRITY.LEDGER_CORRUPTION_THRESHOLD;
     const integrityDetails = integrityFailed ? copy.integrityFailed
       : integrityStatus === 'never' ? copy.integrityNotChecked : copy.integrityPassed;
     const details = [
       backupStatus === 'none' ? copy.backupMissing : copy.backupFound,
       integrityDetails,
-      ...(readonly ? [copy.cannotSave] : missingColumns.length === 0 ? [copy.canSave] : []),
+      ...(readonly ? [copy.cannotSave] : !needsRepair && missingColumns.length === 0 ? [copy.canSave] : []),
       copy.damagedRecords(ledgerCorrupt),
     ].join('\n');
     if (missingColumns.length > 0) {
@@ -116,7 +117,6 @@ export async function checkDatabase(): Promise<DoctorItem> {
         fix: { code: DOCTOR_FIX_CODES.OPEN_DATA_DIRECTORY },
       };
     }
-    const needsRepair = integrityFailed || readonly || ledgerCorrupt >= SQLITE_INTEGRITY.LEDGER_CORRUPTION_THRESHOLD;
     return {
       category: 'database',
       name: names.database,

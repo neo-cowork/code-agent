@@ -28,6 +28,7 @@ import { toast } from '../../../hooks/useToast';
 import { useI18n } from '../../../hooks/useI18n';
 import { localizeDoctorItemName } from '../../../i18n/providerDisplay';
 import { foldHomePrefixForDisplay } from '../../../utils/formatPathForDisplay';
+import { useAppStore } from '../../../stores/appStore';
 import { formatDateTime } from '../../../utils/formatDateTime';
 
 // ============================================================================
@@ -129,6 +130,7 @@ const DoctorItemRow: React.FC<{
   suggestionPrefix: string;
 }> = ({ item, defaultExpanded, suggestionPrefix }) => {
   const { t, language } = useI18n();
+  const providerNames = useAppStore((state) => state.providerDisplayNames);
   const message = item.probeHttpStatus
     ? t.settings.providerDoctor.probeAuthMismatch.replace('{status}', String(item.probeHttpStatus))
     : item.message;
@@ -152,7 +154,7 @@ const DoctorItemRow: React.FC<{
 
         {/* Name + message */}
         <span className="flex-1 min-w-0">
-          <span className="text-sm text-zinc-200">{localizeDoctorItemName(item, language)}</span>
+          <span className="text-sm text-zinc-200">{localizeDoctorItemName(item, language, providerNames)}</span>
           <span className="text-sm text-zinc-500 ml-2">{message}</span>
         </span>
 
@@ -178,7 +180,7 @@ const DoctorItemRow: React.FC<{
           )}
           {item.details && (
             <pre className="text-xs text-zinc-400 bg-zinc-800/60 rounded p-2 whitespace-pre-wrap break-all">
-              {item.probeHttpStatus ? message : foldHomePrefixForDisplay(item.details)}
+              {item.probeHttpStatus ? message : item.details.replace(/^[^\n]*/, foldHomePrefixForDisplay)}
             </pre>
           )}
         </div>
