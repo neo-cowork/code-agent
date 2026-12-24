@@ -560,7 +560,7 @@ describe('buildWorkflowTaskRecord', () => {
       startedAt: 100,
     };
 
-    expect(buildWorkflowTaskRecord(snapshot)).toMatchObject({
+    expect(buildWorkflowTaskRecord(snapshot, 'zh')).toMatchObject({
       id: 'workflow:wf-1',
       scope: 'session',
       title: 'Workflow: 整理产品闭环',
@@ -575,6 +575,22 @@ describe('buildWorkflowTaskRecord', () => {
         { type: 'replay', label: 'Workflow replay' },
       ],
     });
+
+    const withFailedMember: ScriptRunSnapshot = {
+      ...snapshot,
+      agents: [...snapshot.agents, { id: 'wf-1-a3', label: 'Review', status: 'error' }],
+      errorCount: 1,
+    };
+    expect(buildWorkflowTaskRecord(withFailedMember, 'en')?.steps.map(({ title }) => title)).toEqual([
+      'Running: audit', '1 running · 1 completed · 1 failed',
+    ]);
+    expect(buildWorkflowTaskRecord(withFailedMember, 'zh')?.steps.map(({ title }) => title)).toEqual([
+      '执行中：audit', '1 执行中 · 1 已完成 · 1 执行失败',
+    ]);
+    expect(buildWorkflowTaskRecord({ ...withFailedMember, currentPhase: undefined }, 'en')?.steps[0].title).toBe('Running');
+    expect(buildWorkflowTaskRecord({ ...withFailedMember, currentPhase: undefined }, 'zh')?.steps[0].title).toBe('执行中');
+    expect(buildWorkflowTaskRecord({ ...withFailedMember, status: 'completed' }, 'en')?.steps[0].title).toBe('Completed');
+    expect(buildWorkflowTaskRecord({ ...withFailedMember, status: 'completed' }, 'zh')?.steps[0].title).toBe('已完成');
 
     expect(buildWorkflowSubagentViews(snapshot)).toMatchObject([
       {

@@ -44,6 +44,8 @@ import { getAuthService } from '@host/services/auth/authService';
 import { assertAiReviewDimensionsComplete, isAiReviewDimension } from '@host/testing/judge/dimensions';
 import type { AnnotationRow } from '@host/services/core/databaseService';
 import { registerEvaluationBaselineHandlers } from './evaluationBaseline.ipc';
+import { getHostUiLocale } from '@host/config/hostUiLocale';
+import { postLaunchDisabledCopy } from '@shared/i18n/postLaunchDisabled';
 import { isPostLaunchReflowEnabled } from '@host/testing/postlaunch/postLaunchGate';
 import { checkPostLaunchReflowGates, isPostLaunchConsentScope } from '@host/testing/postlaunch/postLaunchReflowGate';
 import { getDatabase } from '@host/services/core/databaseService';
@@ -130,7 +132,7 @@ export function registerEvaluationHandlers(
     const denied = getChannelAccessIpcError(EVALUATION_CHANNELS.SAVE_CASE, 'Evaluation case bank write');
     if (denied) return denied;
     if (payload?.action === 'create-draft' && payload.postLaunchReflow) {
-      if (!isPostLaunchReflowEnabled()) throw new Error(POST_LAUNCH_REFLOW_DISABLED_MESSAGE);
+      if (!isPostLaunchReflowEnabled()) throw new Error(getHostUiLocale() === 'en' ? postLaunchDisabledCopy.en.reflow : POST_LAUNCH_REFLOW_DISABLED_MESSAGE);
       const sessionId = payload.sourceSessionId?.trim();
       if (!sessionId) throw new Error('回流草稿缺少来源会话');
       const db = getDatabase().getDb();

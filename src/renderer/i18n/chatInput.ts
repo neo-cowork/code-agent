@@ -1,3 +1,4 @@
+import { unsortedProjectName } from '@shared/i18n/unsortedProjectName';
 // ============================================================================
 
 import { outcomeWordsZh } from './outcomeWords';
@@ -255,7 +256,7 @@ export const chatInputZh = {
     sessionMeta: { one: '{time} · {count} 条消息 · {project}', other: '{time} · {count} 条消息 · {project}' },
     artifactMeta: '出自 {session} · {time}',
     unknownProject: '未分类项目',
-    unsortedProjectName: '未分类',
+    unsortedProjectName: unsortedProjectName.zh,
     unknownSession: '未知会话',
     artifactTypes: {
       html: 'HTML',
@@ -745,7 +746,7 @@ export const chatInputEn: typeof chatInputZh = {
     sessionMeta: { one: '{time} · {count} message · {project}', other: '{time} · {count} messages · {project}' },
     artifactMeta: 'From {session} · {time}',
     unknownProject: 'Unsorted project',
-    unsortedProjectName: 'Unsorted',
+    unsortedProjectName: unsortedProjectName.en,
     unknownSession: 'Unknown session',
     artifactTypes: {
       html: 'HTML',

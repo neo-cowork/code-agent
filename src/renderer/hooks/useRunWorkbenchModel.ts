@@ -13,6 +13,7 @@
 
 import { formatSessionTaskUserDenied, isSessionTaskUserDeniedDetail } from '@shared/constants/sessionCommandCenter';
 import { useMemo } from 'react';
+import { runningWorkflowPhase } from '@shared/i18n/longTaskStatus';
 import { languages, type Language, type Translations } from '../i18n';
 import { duplicateManagedProcessRows, hasPendingActivityApproval, taskActivityIds } from '../utils/agentActivity';
 import type { SessionPermissionNeedsInputState } from '../utils/sessionNeedsInput';
@@ -181,24 +182,24 @@ function longTaskUiStatusToTaskStatus(status: LongTaskUiStatus): TaskRecord['sta
   return 'blocked';
 }
 
-function workflowStatusLabel(snapshot: ScriptRunSnapshot): string {
+function workflowStatusLabel(snapshot: ScriptRunSnapshot, language: Language): string {
   const status = normalizeLongTaskStatus(snapshot.status);
-  switch (status) {
-    case 'running':
-      return snapshot.currentPhase ? `执行中：${snapshot.currentPhase}` : '执行中';
-    default:
-      return getLongTaskStatusLabel(status);
-  }
+  const label = getLongTaskStatusLabel(status, language);
+  return status === 'running' && snapshot.currentPhase
+    ? runningWorkflowPhase[language](label, snapshot.currentPhase)
+    : label;
 }
 
-export function buildWorkflowTaskRecord(snapshot: ScriptRunSnapshot | undefined): TaskRecord | null {
+export function buildWorkflowTaskRecord(snapshot: ScriptRunSnapshot | undefined, language: Language): TaskRecord | null {
   if (!snapshot) return null;
   const status = workflowStatusToTaskStatus(snapshot.status);
   const totals = buildWorkflowTimeline(snapshot).totals;
+  const countLabel = (count: number, state: LongTaskUiStatus) =>
+    count > 0 ? `${count} ${getLongTaskStatusLabel(state, language).toLocaleLowerCase(language)}` : null;
   const agentSummary = [
-    totals.running > 0 ? `${totals.running} ${getLongTaskStatusLabel('running')}` : null,
-    totals.done > 0 ? `${totals.done} ${getLongTaskStatusLabel('completed')}` : null,
-    totals.error > 0 ? `${totals.error} ${getLongTaskStatusLabel('failed')}` : null,
+    countLabel(totals.running, 'running'),
+    countLabel(totals.done, 'completed'),
+    countLabel(totals.error, 'failed'),
   ].filter(Boolean).join(' · ');
 
   return {
@@ -208,7 +209,7 @@ export function buildWorkflowTaskRecord(snapshot: ScriptRunSnapshot | undefined)
     status,
     steps: [
       {
-        title: workflowStatusLabel(snapshot),
+        title: workflowStatusLabel(snapshot, language),
         status,
       },
       ...(agentSummary ? [{
@@ -550,7 +551,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
       pendingPermissionSessionId,
       queuedPermissionRequests,
     });
-    const workflowTask = buildWorkflowTaskRecord(workflowSnapshot);
+    const workflowTask = buildWorkflowTaskRecord(workflowSnapshot, uiLang);
     const workflowSubagents = buildWorkflowSubagentViews(workflowSnapshot);
 
     return {

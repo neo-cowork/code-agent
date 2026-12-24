@@ -1,3 +1,5 @@
+import { postLaunchDisabledCopy } from '../../shared/i18n/postLaunchDisabled';
+import { getHostUiLocale } from '../config/hostUiLocale';
 // ============================================================================
 // Telemetry IPC Handlers - 遥测系统 IPC 处理器
 // ============================================================================
@@ -215,7 +217,7 @@ export function registerTelemetryHandlers(getMainWindow: () => AppWindow | null)
 
   ipcHost.handle(TELEMETRY_CHANNELS.GET_POSTLAUNCH_REFLOW_CONSENT, async (_event, payload?: { sessionId?: string }) => {
     assertAdminAccess('Telemetry');
-    if (!isPostLaunchReflowEnabled()) throw new Error(POST_LAUNCH_REFLOW_DISABLED_MESSAGE);
+    if (!isPostLaunchReflowEnabled()) throw new Error(getHostUiLocale() === 'en' ? postLaunchDisabledCopy.en.reflow : POST_LAUNCH_REFLOW_DISABLED_MESSAGE);
     const sessionId = payload?.sessionId?.trim();
     if (!sessionId) throw new Error('sessionId is required');
     const db = getDatabase().getDb();
@@ -225,7 +227,7 @@ export function registerTelemetryHandlers(getMainWindow: () => AppWindow | null)
 
   ipcHost.handle(TELEMETRY_CHANNELS.SET_POSTLAUNCH_REFLOW_CONSENT, async (_event, payload?: { sessionId?: string; scope?: PostLaunchConsentScope }) => {
     assertAdminAccess('Telemetry');
-    if (!isPostLaunchReflowEnabled()) throw new Error(POST_LAUNCH_REFLOW_DISABLED_MESSAGE);
+    if (!isPostLaunchReflowEnabled()) throw new Error(getHostUiLocale() === 'en' ? postLaunchDisabledCopy.en.reflow : POST_LAUNCH_REFLOW_DISABLED_MESSAGE);
     const sessionId = payload?.sessionId?.trim();
     if (!sessionId || !isPostLaunchConsentScope(payload?.scope)) throw new Error('回流同意档参数无效');
     const db = getDatabase().getDb();

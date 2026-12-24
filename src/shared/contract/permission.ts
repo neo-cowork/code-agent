@@ -1,3 +1,5 @@
+import { permissionReasonCopy } from '../i18n/permissionReasonText';
+
 // ============================================================================
 // Permission Types
 // ============================================================================
@@ -575,28 +577,28 @@ export enum PermissionRequestReason {
  * switch 穷尽所有枚举值，
  * 末尾的 `never` 守卫保证：未来给枚举新增值却忘了补文案时，TypeScript 编译报错。
  */
-export function permissionReasonText(code: PermissionRequestReason): string {
+export function permissionReasonText(code: PermissionRequestReason, language: 'zh' | 'en' = 'zh'): string {
   switch (code) {
     case PermissionRequestReason.FileWriteOutsideWorkspace:
-      return '写入工作区外的文件';
+      return permissionReasonCopy.FileWriteOutsideWorkspace[language];
     case PermissionRequestReason.FileWriteOutsideHome:
-      return 'This writes outside your home folder. Full access still asks before writing there.';
+      return permissionReasonCopy.FileWriteOutsideHome[language];
     case PermissionRequestReason.ProtectedSettingsWrite:
-      return 'This changes files that protect Neo’s settings and permissions. Full access still asks before changing them.';
+      return permissionReasonCopy.ProtectedSettingsWrite[language];
     case PermissionRequestReason.OutboundSend:
-      return 'This sends information to someone or to an external service. Full access still asks before sending.';
+      return permissionReasonCopy.OutboundSend[language];
     case PermissionRequestReason.UncertainWriteTargetWithPathDeny:
-      return '写目标无法解析且已配置路径禁止';
+      return permissionReasonCopy.UncertainWriteTargetWithPathDeny[language];
     case PermissionRequestReason.ShellHighRisk:
-      return '执行 Shell 命令';
+      return permissionReasonCopy.ShellHighRisk[language];
     case PermissionRequestReason.NetworkEgress:
-      return '访问外部网络资源';
+      return permissionReasonCopy.NetworkEgress[language];
     case PermissionRequestReason.McpTool:
-      return '调用 MCP 服务器工具';
+      return permissionReasonCopy.McpTool[language];
     case PermissionRequestReason.SensitiveStepHandback:
-      return '敏感步骤交回用户';
+      return permissionReasonCopy.SensitiveStepHandback[language];
     case PermissionRequestReason.Unknown:
-      return '此操作需要你的确认';
+      return permissionReasonCopy.Unknown[language];
     default: {
       // 穷尽性守卫：新增枚举值未补文案时此处编译报错
       const _exhaustive: never = code;
