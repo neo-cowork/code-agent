@@ -23,7 +23,7 @@ import type {
   ToolSchema,
   PermissionLevel,
 } from '../../protocol/tools';
-import { getProtocolToolSchemas } from '../protocolToolRegistration';
+import { getProtocolDeclaration, getProtocolToolSchemas, hasProtocolTool } from '../protocolToolRegistration';
 import { getCloudConfigService } from '../../services/cloud';
 import { getMCPClient } from '../../mcp';
 import { CORE_TOOLS, DEFERRED_TOOLS_META } from '../../services/toolSearch/deferredTools';
@@ -480,7 +480,13 @@ export function getDeferredToolsSummary(
  * @returns ToolDefinition 或 undefined（未注册）
  */
 export function getToolDefinitionWithCloudMeta(name: string): ToolDefinition | undefined {
-  if (name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT) return undefined;
+  if (name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT) {
+    // The reserved program resolves only where its executable side is registered, and
+    // always as the host's own declaration. No tool table lists it: the request plan
+    // alone decides whether to send it. Cloud text never stands in for its contract.
+    const declaration = getProtocolDeclaration(name);
+    return declaration && hasProtocolTool(name) ? schemaToDefinition(declaration, {}) : undefined;
+  }
   const schemas = getProtocolToolSchemas();
   const schema = findSchemaByName(schemas, name);
   if (!schema) {

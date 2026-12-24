@@ -151,7 +151,8 @@ export type ToolStepLabelKey =
   | 'meetingRecords'
   | 'listScheduledTasks'
   | 'viewSettings'
-  | 'changeSetting';
+  | 'changeSetting'
+  | 'runCode';
 
 /** Renderer-facing verb phase. No existing runtime status includes the approval wait as a distinct state. */
 export type ToolStepStatus = 'pending-approval' | 'running' | 'completed' | 'failed';

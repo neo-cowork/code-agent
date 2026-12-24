@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { INTERACTIVE_SCRIPT as limits } from '../../../shared/constants/interactiveScript';
 import { getApprovalWaitMs } from '../../tools/toolExecutionTelemetry';
+import { isolatedProgramTest } from '../../tools/programmaticDeclaration';
 import { interactiveChild } from './interactiveChild';
 import { InteractiveFrames, ResultPipe } from './interactiveFrames';
 import { sampleProcessGroup, spawnSandboxProcess, terminateSandbox } from './processKernel';
@@ -39,9 +40,7 @@ async function drain(tasks: Set<Promise<void>>) {
 
 export async function executeProgram(options: Options) {
   const stats = { pid: 0, peakRss: 0, cpuMs: 0, peakBacklog: 0, calls: 0, peakActive: 0 };
-  if (process.env.NODE_ENV !== 'test' || process.env.VITEST !== 'true' || process.env.CODE_AGENT_PTC_ENABLED !== 'test') {
-    return { ...failure('UNAVAILABLE'), stats };
-  }
+  if (!isolatedProgramTest()) return { ...failure('UNAVAILABLE'), stats };
   let cwd: string | undefined;
   try {
     if (options.signal.aborted || Date.now() >= options.deadlineAt) return { ...failure('STOPPED'), stats };
