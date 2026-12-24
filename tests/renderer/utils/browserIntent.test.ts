@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { browserIntent, type BrowserIntent } from '../../../src/renderer/utils/browserIntent';
+import { shouldRevealBackgroundActivity } from '../../../src/renderer/services/surfaceIntentDispatcher';
 
 // Combinations rather than examples: a rule tuned to one reviewed sentence fails its neighbours here.
 const TOOLS = ['', '用 Neo 托管浏览器', '用我的 Chrome ', '在 Chrome 里', '用浏览器'];
@@ -97,4 +98,28 @@ it.each([
   ['Compare the two contracts', 'none'],
 ] as const)('reads %s as %s', (prompt, expected) => {
   expect(browserIntent(prompt)).toBe(expected);
+});
+
+// “页面” also names files the user already has. Handing those off must still open the task panel.
+const revealsTaskPanel = (content: string) => shouldRevealBackgroundActivity({
+  isHydratingSession: false, messages: [{ id: 'prompt', role: 'user', timestamp: 1, content }],
+});
+
+it.each([
+  '把这三个页面整理成周报，放后台去做，做完告诉我',
+  '后台把这几个网页的内容汇总成一份总结，做完叫我',
+  '请委派助手把三个部门的页面合并成一份月报',
+])('opens the task panel for a hand-off of local pages: %s', (prompt) => {
+  expect(browserIntent(prompt)).toBe('none');
+  expect(revealsTaskPanel(prompt)).toBe(true);
+});
+
+it.each([
+  '请委派助手去官网修改通知设置',
+  '请委派助手浏览这两个页面',
+  '请在后台对比这两个网页',
+  '请用托管浏览器把这几个页面整理成报告',
+  '把这三个官网页面整理成周报，放后台去做',
+])('still keeps a delegated browser task off the task panel: %s', (prompt) => {
+  expect(revealsTaskPanel(prompt)).toBe(false);
 });
