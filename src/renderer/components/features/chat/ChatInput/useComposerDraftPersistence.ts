@@ -44,6 +44,12 @@ interface InFlightSendSnapshot {
   sawFollowUpEdit: boolean;
 }
 
+interface PendingFollowUpRollback {
+  refill: DraftRefill;
+  followUpEntry: ComposerDraftEntry;
+  olderBehindSend: ComposerDraftEntry[];
+}
+
 interface ComposerDraftNoticeItem {
   text: string;
   preview: string;
@@ -139,6 +145,9 @@ export function useComposerDraftPersistence(args: {
   const expectedRefillRef = useRef<DraftRefill | null>(null);
   // A send can settle after a session switch or while the user types a follow-up draft.
   const inFlightSendRef = useRef<InFlightSendSnapshot | null>(null);
+  // When a failed send's rollback replaces in-flight follow-up typing with the sent draft,
+  // preserve that follow-up draft instead of letting the rollback overwrite it.
+  const pendingFollowUpRollbackRef = useRef<PendingFollowUpRollback | null>(null);
   const ignoreNextEmptyRef = useRef(true);
   const wasSuspendedRef = useRef(false);
   const writerRef = useRef<ComposerDraftWriter | null>(null);
@@ -212,6 +221,7 @@ export function useComposerDraftPersistence(args: {
     const onAdopted = () => {
       const next = readComposerDraftEntries(keyRef.current);
       writerRef.current?.cancel();
+      pendingFollowUpRollbackRef.current = null;
       const hasBoxContent = hasComposerDraftContent(valueRef.current, attachmentsRef.current);
       if (hasBoxContent && next.length > 0) {
         olderDraftsRef.current = matchesEntryBox(next[0], valueRef.current, attachmentsRef.current)
@@ -242,6 +252,7 @@ export function useComposerDraftPersistence(args: {
       wasSuspendedRef.current = true;
       if (prevKeyRef.current !== key) {
         olderDraftsRef.current = [];
+        pendingFollowUpRollbackRef.current = null;
         pendingRowIndexRef.current = null;
         prevKeyRef.current = key;
         keyRef.current = key;
@@ -269,6 +280,7 @@ export function useComposerDraftPersistence(args: {
       prevKeyRef.current = key;
       keyRef.current = key;
       olderDraftsRef.current = [];
+      pendingFollowUpRollbackRef.current = null;
       pendingRowIndexRef.current = null;
       // Session switch clears the box in a later effect. This render still has
       // the previous session's text and attachments, so flush them onto the previous key first.
@@ -303,6 +315,23 @@ export function useComposerDraftPersistence(args: {
       ) {
         activeSend.sawFollowUpEdit = true;
       }
+    }
+    const pendingRollback = pendingFollowUpRollbackRef.current;
+    if (pendingRollback && !isEmpty) {
+      const { refill, followUpEntry, olderBehindSend } = pendingRollback;
+      const matchesRefill = refill.text === value
+        && refill.attachmentIds.length === attachments.length
+        && refill.attachmentIds.every((id, index) => id === attachments[index].id);
+      if (matchesRefill) {
+        pendingFollowUpRollbackRef.current = null;
+        olderDraftsRef.current = [followUpEntry, ...olderBehindSend];
+        unclaimedStoredRef.current = false;
+      } else if (!matchesEntryBox(followUpEntry, value, attachments)) {
+        // Caller kept follow-up content (e.g. /schedule) and user continued editing it.
+        pendingFollowUpRollbackRef.current = null;
+      }
+    } else if (pendingRollback && isEmpty) {
+      pendingFollowUpRollbackRef.current = null;
     }
     if (isEmpty && ignoreNextEmptyRef.current) {
       // Mount and the post-switch clear both start from an empty box. That
@@ -359,6 +388,7 @@ export function useComposerDraftPersistence(args: {
   }, [attachments, key, suspend, updateStoredEntries, value]);
 
   const noteOptimisticClear = useCallback((refillText: string | null = valueRef.current) => {
+    pendingFollowUpRollbackRef.current = null;
     expectedRefillRef.current = refillText === null ? null : {
       text: refillText,
       attachmentIds: attachmentsRef.current.map((attachment) => attachment.id),
@@ -418,9 +448,25 @@ export function useComposerDraftPersistence(args: {
     if (outcome !== 'success') {
       if (sendKey === keyRef.current) {
         if (hasFollowUpBox) {
+          const followUpEntry: ComposerDraftEntry = {
+            text: valueRef.current,
+            attachments: [...attachmentsRef.current],
+            dropped: [],
+          };
           const fallbackOlder = sentEntry ? [sentEntry, ...olderBehindSend] : olderBehindSend;
           olderDraftsRef.current = fallbackOlder;
           unclaimedStoredRef.current = false;
+          // If the caller's rollback next replaces the box with the failed sent draft, keep
+          // the displaced follow-up draft ahead of olderBehindSend so storage becomes
+          // [sent, follow-up, ...older]. Callers that leave follow-up in the box (/schedule,
+          // /goal) never match `refill`, so storage stays [follow-up, sent, ...older].
+          if (refill && (!sentEntry || !isSameComposerDraftEntry(followUpEntry, sentEntry))) {
+            pendingFollowUpRollbackRef.current = {
+              refill,
+              followUpEntry,
+              olderBehindSend,
+            };
+          }
           writerRef.current?.flushNow(
             sendKey,
             valueRef.current,
@@ -517,6 +563,7 @@ export function useComposerDraftPersistence(args: {
     const hasAttachments = entry.attachments.length > 0;
     if (!hasText && (!hasAttachments || !setAttachments)) return;
     const remainingOlder = list.filter((_, i) => i !== targetIndex);
+    pendingFollowUpRollbackRef.current = null;
     olderDraftsRef.current = remainingOlder;
     unclaimedStoredRef.current = false;
     if (targetIndex > 0 && keyRef.current) {
@@ -552,6 +599,7 @@ export function useComposerDraftPersistence(args: {
       ? storedEntriesRef.current
       : readComposerDraftEntries(keyRef.current);
     const remaining = list.filter((_, i) => i !== targetIndex);
+    pendingFollowUpRollbackRef.current = null;
     olderDraftsRef.current = [];
     if (remaining.length === 0) {
       removeComposerDraft(keyRef.current);

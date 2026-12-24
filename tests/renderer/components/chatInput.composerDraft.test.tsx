@@ -1925,5 +1925,118 @@ describe('ChatInput keeps unsent text across an in-app unmount/remount (FB-2582)
       vi.useRealTimers();
     }
   });
+
+  // G2 regression: when a send fails, rejects, or times out while the user already typed
+  // follow-up text, rollback puts the sent text back in the box and MUST keep the displaced
+  // follow-up text (plus any older draft) in storage and recoverable after a cold remount.
+  it.each([
+    ['false', false, true],
+    ['false', true, true],
+    ['reject', false, true],
+    ['reject', true, true],
+    ['timeout', false, true],
+    ['timeout', true, true],
+    ['false', true, false],
+  ] as const)(
+    'G2 failed send (%s, pauseOver400ms=%s, hasOlder=%s): rollback preserves follow-up and older drafts',
+    async (failureMode, pauseOver400ms, hasOlder) => {
+      vi.useFakeTimers();
+      try {
+        const sid = `rt-g2-${failureMode}-${pauseOver400ms ? 'long' : 'short'}-${hasOlder ? 'older' : 'noolder'}`;
+        const key = composerDraftStorageKey(sid, false)!;
+        const OLD = 'OLD unhandled draft';
+        const SENT = 'SENT message';
+        const NEXT = 'NEXT follow-up message';
+        if (hasOlder) {
+          localStorage.setItem(key, JSON.stringify({ v: 2, text: OLD }));
+        }
+        showSession(sid);
+
+        let resolveSend!: (ok: boolean) => void;
+        let rejectSend!: (err: Error) => void;
+        const deferredSend = () => new Promise<boolean>((resolve, reject) => {
+          resolveSend = resolve;
+          rejectSend = reject;
+        });
+
+        const first = render(<ChatInput onSend={deferredSend} />);
+        typeText(SENT);
+        fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+
+        if (failureMode === 'timeout') {
+          if (pauseOver400ms) {
+            typeText(NEXT);
+            await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+            expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual(
+              hasOlder ? [NEXT, SENT, OLD] : [NEXT, SENT],
+            );
+            await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_SEND_TIMEOUT_MS - 600); });
+          } else {
+            // Type NEXT 200 ms before timeout so timeout fires before NEXT's 400 ms debounce
+            await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_SEND_TIMEOUT_MS - 200); });
+            typeText(NEXT);
+            await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+          }
+        } else {
+          typeText(NEXT);
+          if (pauseOver400ms) {
+            await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+            expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual(
+              hasOlder ? [NEXT, SENT, OLD] : [NEXT, SENT],
+            );
+          }
+          await act(async () => {
+            if (failureMode === 'false') {
+              resolveSend(false);
+            } else {
+              rejectSend(new Error('network error'));
+            }
+            await Promise.resolve();
+            await Promise.resolve();
+          });
+        }
+
+        // Rollback restored SENT to the box; wait past 400 ms debounce and verify NEXT + OLD are preserved
+        expect(editor().textContent).toBe(SENT);
+        await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 200); });
+        const expectedOrder = hasOlder ? [SENT, NEXT, OLD] : [SENT, NEXT];
+        expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual(expectedOrder);
+
+        // Cold remount: handle rows one by one and confirm every single draft is recoverable
+        first.unmount();
+        const { clearComposerDraftRoundtrip } = await import('../../../src/renderer/components/features/chat/ChatInput/composerDraftStore');
+        clearComposerDraftRoundtrip(key);
+        render(<ChatInput onSend={onSend} />);
+
+        let rows = screen.getAllByTestId('unsent-draft-notice');
+        expect(rows).toHaveLength(2);
+        expect(rows[0].textContent).toContain(SENT);
+        expect(rows[1].textContent).toContain(NEXT);
+
+        // Discard SENT -> reveals NEXT (and OLD when present)
+        fireEvent.click(within(rows[0]).getByTestId('unsent-draft-discard'));
+        rows = screen.getAllByTestId('unsent-draft-notice');
+        expect(rows).toHaveLength(hasOlder ? 2 : 1);
+        expect(rows[0].textContent).toContain(NEXT);
+        if (hasOlder) expect(rows[1].textContent).toContain(OLD);
+
+        // Put back NEXT -> fills box with NEXT
+        fireEvent.click(within(rows[0]).getByTestId('unsent-draft-put-back'));
+        expect(editor().textContent).toBe(NEXT);
+
+        if (hasOlder) {
+          // Clear NEXT -> OLD is still offered and put-backable
+          typeText('');
+          rows = screen.getAllByTestId('unsent-draft-notice');
+          expect(rows).toHaveLength(1);
+          expect(rows[0].textContent).toContain(OLD);
+          fireEvent.click(within(rows[0]).getByTestId('unsent-draft-put-back'));
+          expect(editor().textContent).toBe(OLD);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 const KEY_COLD = composerDraftStorageKey('rt-cold', false)!;
