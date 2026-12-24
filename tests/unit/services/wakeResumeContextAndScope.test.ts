@@ -13,8 +13,11 @@ vi.hoisted(() => {
   vi.stubEnv('EVAL_DISABLED', 'true');
 });
 
-import type { Message, ToolDefinition } from '../../../src/shared/contract';
+import type { AuthUser, Message, ToolDefinition } from '../../../src/shared/contract';
 import type { ModelMessage } from '../../../src/host/model/types';
+import { getAuthService } from '../../../src/host/services/auth/authService';
+import { MODEL_OVERRIDE_METADATA_KEY } from '../../../src/host/session/modelOverridePersistence';
+import { getModelSessionState } from '../../../src/host/session/modelSessionState';
 import { DEFAULT_SETTINGS } from '../../../src/host/services/core/configDefaults';
 import type { ConfigService } from '../../../src/host/services/core/configService';
 import { getDatabase } from '../../../src/host/services/core/databaseService';
@@ -182,6 +185,7 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
     }
     resetTaskManager();
     resetProtocolRegistry();
+    getModelSessionState().clearOverride('sess-history');
   });
 
   async function persistWebSessionTurn(input: {
@@ -259,10 +263,12 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
       userPrompt: earlierUser,
       assistantReply: earlierAssistant,
       workingDirectory: sessionWorkDir,
-      metadata: {
-        composerSelection: { selectedMcpServerIds: ['alpha-desk'] },
-      } as unknown as Message['metadata'],
+      metadata: { workbench: { selectedConnectorIds: ['calendar'] } },
     });
+    const override = { provider: 'deepseek', model: 'fixture-wake-model', setAt: clock };
+    expect(getDatabase().patchSessionMetadata(sessionId, { [MODEL_OVERRIDE_METADATA_KEY]: override })).toBe(true);
+    // Simulate the in-memory state on a cold start; the explicit override lives only in SQLite.
+    getModelSessionState().clearOverride(sessionId);
 
     // Park via real sleep_until handler (and verify wake_on / wake_on_event also persist toolScope)
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -296,7 +302,7 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
     expect(pendingRows.find((r) => r.kind === 'event')?.toolScope).toEqual({ allowedMcpServerIds: ['alpha-desk'] });
 
     const captured: CapturedRequest[] = [];
-    vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async (messages: ModelMessage[], tools?: ToolDefinition[]) => {
+    const infer = vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async (messages: ModelMessage[], tools?: ToolDefinition[]) => {
       captured.push({ messages: structuredClone(messages), tools: (tools ?? []).map((t) => t.name) });
       return { type: 'text', content: 'Order A-1001 checked.', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 5 } } as never;
     });
@@ -310,6 +316,7 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
     expect(await wakeService.tick()).toBe(1);
 
     expect(captured.length).toBeGreaterThanOrEqual(1);
+    expect(infer.mock.calls[0]?.[2]).toMatchObject({ provider: override.provider, model: override.model });
     const firstReq = captured[0]!;
     const texts = firstReq.messages.map((m) => ({ role: m.role, text: messageText(m) }));
     const userIdx = texts.findIndex((m) => m.role === 'user' && m.text.includes(earlierUser));
@@ -580,6 +587,7 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
     const skillToolMsgs = skillCaptured[1]!.messages.filter((m) => m.role === 'tool');
     const okSkillRes = skillToolMsgs.find((m) => (m as { toolCallId?: string }).toolCallId === 'call-skill-ok') ?? skillToolMsgs[0];
     const denySkillRes = skillToolMsgs.find((m) => (m as { toolCallId?: string }).toolCallId === 'call-skill-deny') ?? skillToolMsgs[1];
+    expect(messageText(okSkillRes!)).toContain('Skill "commit" activated');
     expect(messageText(okSkillRes!)).not.toContain('blocked by the current workbench scope');
     expect(messageText(denySkillRes!)).toContain('blocked by the current workbench scope');
   }, 90_000);
@@ -630,6 +638,43 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
     expect(reviewRes).toBeDefined();
     expect(messageText(reviewRes!)).not.toContain('blocked by the current workbench scope');
   }, 90_000);
+
+  it('does not read or deliver history across accounts or after session deletion', async () => {
+    const sessionId = 'sess-wake-owner';
+    const owner: AuthUser = { id: 'fixture-owner', email: 'owner@example.test' };
+    const other: AuthUser = { id: 'fixture-other', email: 'other@example.test' };
+    const signedIn = vi.spyOn(getAuthService(), 'getCurrentUser').mockReturnValue(owner);
+    const db = getDatabase();
+    db.createSessionWithId(sessionId, {
+      title: 'Owned wake fixture', userId: owner.id,
+      modelConfig: { provider: 'xiaomi', model: 'mimo-v2.6-flash' }, workingDirectory: sessionWorkDir,
+    });
+    await persistWebSessionTurn({
+      sessionId, userPrompt: 'Original private request.', assistantReply: 'Waiting.', workingDirectory: sessionWorkDir,
+    });
+    expect(db.getSession(sessionId, { userId: owner.id })?.userId).toBe(owner.id);
+    const repo = db.getAgentWakeRepo();
+    const service = new WakeService(repo, { now: () => clock });
+    const id = 'owned-wake';
+    service.park({ id, sessionId, kind: 'time', dueAt: clock, reason: 'Continue.' });
+    const readMessages = vi.spyOn(db, 'getMessages');
+    const infer = vi.spyOn(ModelRouter.prototype, 'inference').mockResolvedValue({
+      type: 'text', content: 'Unexpected delivery.', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 5 },
+    });
+    for (const current of [null, other]) {
+      signedIn.mockReturnValue(current);
+      expect(await service.tick()).toBe(0);
+      expect(repo.get(id)?.status).toBe('pending');
+    }
+
+    signedIn.mockReturnValue(owner);
+    db.deleteSession(sessionId);
+    expect(await service.tick()).toBe(0);
+    expect(repo.get(id)?.status).toBe('cancelled');
+    expect(readMessages).not.toHaveBeenCalled();
+    expect(infer).not.toHaveBeenCalled();
+    expect(getTaskManager().getOrchestrator(sessionId)).toBeUndefined();
+  });
 
   it('验收④ Storage: old agent_wakes table migrates, keeps & delivers pending rows; scoped row survives close & reopen', async () => {
     const dbFile = path.join(rootDir, 'storage-migration.sqlite');

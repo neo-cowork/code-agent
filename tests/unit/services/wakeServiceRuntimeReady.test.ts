@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import Database from 'better-sqlite3';
 import type { Database as SQLiteDatabase } from 'better-sqlite3';
 import type { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
+import { getDatabase, type StoredSession } from '../../../src/host/services/core/databaseService';
 import { AgentWakeRepository } from '../../../src/host/services/core/repositories/AgentWakeRepository';
 import { WakeService } from '../../../src/host/services/wake/wakeService';
 import { getTaskManager, initTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
@@ -50,6 +51,11 @@ beforeEach(() => {
   createSchema(db);
   repo = new AgentWakeRepository(db);
   service = new WakeService(repo);
+  const database = getDatabase();
+  vi.spyOn(database, 'isReady', 'get').mockReturnValue(true);
+  vi.spyOn(database, 'isDegradedMode').mockReturnValue(true);
+  vi.spyOn(database, 'getSession').mockReturnValue({ id: sessionId } as StoredSession);
+  vi.spyOn(database, 'getMessages').mockReturnValue([]);
   initTaskManager();
   // Spy through to the real lookup until initialize installs the runtime dependencies.
   vi.spyOn(getTaskManager(), 'getOrCreateCurrentOrchestrator');

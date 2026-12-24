@@ -10,6 +10,7 @@ vi.unmock('better-sqlite3');
 
 import Database from 'better-sqlite3';
 import type { Database as SQLiteDatabase } from 'better-sqlite3';
+import { getDatabase, type StoredSession } from '../../../src/host/services/core/databaseService';
 import { AgentWakeRepository } from '../../../src/host/services/core/repositories/AgentWakeRepository';
 import { WakeService } from '../../../src/host/services/wake/wakeService';
 import { AGENT_WAKE } from '../../../src/shared/constants/agent';
@@ -73,10 +74,16 @@ beforeEach(() => {
 
 afterEach(() => {
   db.close();
+  vi.restoreAllMocks();
 });
 
 describe('park + tick', () => {
   it('delivers unattended trust as system context', async () => {
+    const database = getDatabase();
+    vi.spyOn(database, 'isReady', 'get').mockReturnValue(true);
+    vi.spyOn(database, 'isDegradedMode').mockReturnValue(true);
+    vi.spyOn(database, 'getSession').mockReturnValue({ id: 's1' } as StoredSession);
+    vi.spyOn(database, 'getMessages').mockReturnValue([]);
     const service = new WakeService(repo, { now: () => clock });
     service.park({ sessionId: 's1', kind: 'time', dueAt: clock, reason: 'continue test' });
     expect(await service.tick()).toBe(1);

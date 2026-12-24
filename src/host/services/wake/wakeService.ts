@@ -22,9 +22,11 @@ import {
   type CreateAgentWakeInput,
 } from '../../../shared/contract/agentWake';
 import { projectInferenceHistory } from '../../context/inferenceHistory';
+import { rehydrateModelOverrideFromSession } from '../../session/modelOverridePersistence';
 import type { TaskManager } from '../../task/TaskManager';
+import { getAuthService } from '../auth/authService';
 import type { AgentWakeRepository } from '../core/repositories/AgentWakeRepository';
-import { getDatabase } from '../core/databaseService';
+import { getDatabase, type StoredSession } from '../core/databaseService';
 import { MailboxReplyPoll } from '../mailboxWaitReply/replyPoll';
 import { createLogger } from '../infra/logger';
 
@@ -41,9 +43,9 @@ export type ParkWakeResult =
   | { ok: false; reason: 'quota_exceeded'; used: number; limit: number };
 
 interface HydratedWakeSession {
+  session: StoredSession;
   persistedMessages: Message[];
   restoredMessageCount: number;
-  workingDirectory?: string;
 }
 
 /**
@@ -79,19 +81,9 @@ async function preconnectWakeMcpServers(record: AgentWakeRecord): Promise<string
 }
 
 /** 同步读取会话持久化历史与工作目录（在临界区内调用，绝不 await）。 */
-function readPersistedWakeSessionSync(sessionId: string): HydratedWakeSession {
-  const db = getDatabase();
-  if (!db.isReady) {
-    return { persistedMessages: [], restoredMessageCount: 0 };
-  }
-  const session = db.getSession(sessionId);
-  const persistedMessages = db.getMessages(sessionId);
-  const restoredMessageCount = projectInferenceHistory(persistedMessages).length;
-  return {
-    persistedMessages,
-    restoredMessageCount,
-    workingDirectory: session?.workingDirectory || undefined,
-  };
+function readPersistedWakeSessionSync(session: StoredSession): HydratedWakeSession {
+  const persistedMessages = getDatabase().getMessages(session.id);
+  return { session, persistedMessages, restoredMessageCount: projectInferenceHistory(persistedMessages).length };
 }
 
 /** 同步检查会话是否已有活跃、排队或停泊的主 run（绝不 await）。 */
@@ -128,9 +120,10 @@ function defaultDeliver(
   if (!orchestrator) {
     throw new Error(`AgentOrchestrator not available for wake session ${record.sessionId}`);
   }
-  if (hydrated.workingDirectory) {
-    orchestrator.setWorkingDirectory(hydrated.workingDirectory, { syncWorkspaceServices: false });
+  if (hydrated.session.workingDirectory) {
+    orchestrator.setWorkingDirectory(hydrated.session.workingDirectory, { syncWorkspaceServices: false });
   }
+  rehydrateModelOverrideFromSession(hydrated.session);
   // 醒来是无人值守的续跑：与 cron agent 会话同档，审批走停车挂起而不是卡死在这里。
   orchestrator.setExecutionTopology('async_agent');
   const systemInstructions = [UNATTENDED_TRUST_NOTICE];
@@ -285,14 +278,21 @@ export class WakeService {
     let claimed = false;
     try {
       if (!this.canFire(record, tm)) return false;
+      let session: StoredSession | null = null;
       let missingMcpServerIds: string[] = [];
-      if (!this.deliverOverride && record.toolScope?.allowedMcpServerIds?.length) {
-        missingMcpServerIds = await preconnectWakeMcpServers(record);
-        // Connection setup can yield to another tick or a foreground turn.
-        if (!this.canFire(record, tm)) return false;
+      if (!this.deliverOverride) {
+        session = this.getDeliverySession(record.sessionId);
+        if (!session) return false;
+        if (record.toolScope?.allowedMcpServerIds?.length) {
+          missingMcpServerIds = await preconnectWakeMcpServers(record);
+          // A turn, account change or session deletion can occur during preconnect.
+          if (!this.canFire(record, tm)) return false;
+          session = this.getDeliverySession(record.sessionId);
+          if (!session) return false;
+        }
       }
 
-      const hydrated = this.deliverOverride ? undefined : readPersistedWakeSessionSync(record.sessionId);
+      const hydrated = session ? readPersistedWakeSessionSync(session) : undefined;
       if (this.repo.markFired(record.id, this.now()) === 0) return false;
       claimed = true;
       this.deferredWakes.delete(record.id);
@@ -314,6 +314,20 @@ export class WakeService {
     } finally {
       if (claimed) this.inFlightSessions.delete(record.sessionId);
     }
+  }
+
+  private getDeliverySession(sessionId: string): StoredSession | null {
+    const db = getDatabase();
+    if (!db.isReady) return null;
+    // Null is the local-only owner, not a wildcard. Account-bound wakes stay
+    // pending during auth restore or while a different account is signed in.
+    const userId = getAuthService().getCurrentUser()?.id ?? null;
+    const session = db.getSession(sessionId, { userId, includeDeleted: true });
+    if (session?.isDeleted) {
+      this.cancelForSession(sessionId);
+      return null;
+    }
+    return session;
   }
 
   private canFire(record: AgentWakeRecord, tm: TaskManager): boolean {
