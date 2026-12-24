@@ -216,9 +216,9 @@ it.each([
       },
       frameByScope: {
         [endedKey]: {
-          version: 1, conversationId, surfaceSessionId: ended.session.sessionId,
-          tabRef: 'tab-vercel', documentRevision: 'document-vercel',
-          capturedAtMs: Date.now(), mimeType: 'image/jpeg', width: 900, height: 520,
+          scope: ended.scope,
+          status: 'stale',
+          updatedAt: Date.now(),
           dataUrl: 'data:image/jpeg;base64,VERCEL',
         },
       },
