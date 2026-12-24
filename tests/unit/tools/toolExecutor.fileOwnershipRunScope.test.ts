@@ -178,8 +178,10 @@ describe('ToolExecutor run-scoped file ownership', () => {
 
   it('two live runs sharing one actor id: when one ends, a different actor is still refused', async () => {
     const executor = newExecutor();
-    expect(await write(executor, 'default', 'run-foreground', 'shared.md')).toMatchObject({ success: true });
     expect(await write(executor, 'default', 'run-background', 'shared.md')).toMatchObject({ success: true });
+    expect((await write(executor, 'default', 'run-foreground', 'shared.md')).metadata?.code)
+      .toBe('WRITE_OWNERSHIP_CONFLICT');
+    expect(await write(executor, 'default', 'run-foreground', 'other.md')).toMatchObject({ success: true });
 
     getFileOwnershipRegistry().releaseRun(sessionId, 'run-foreground');
     expect((await write(executor, 'Editor', 'run-editor', 'shared.md')).metadata?.code).toBe('WRITE_OWNERSHIP_CONFLICT');

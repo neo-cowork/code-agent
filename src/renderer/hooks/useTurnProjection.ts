@@ -17,7 +17,7 @@ import type { TraceProjection, TraceTurn, TraceNode } from '@shared/contract/tra
 import type { SwarmLaunchRequest } from '@shared/contract/swarm';
 import type { TurnArtifactOwnershipItem } from '@shared/contract/turnTimeline';
 import { isSkillStatusMessage } from '../components/features/chat/MessageBubble/SkillStatusMessage';
-import { isGoalNoticeContent } from '../components/features/chat/goalNotice';
+import { isGoalNoticeMessage } from '@shared/contract/goalNotice';
 import { isModelFallbackNoticeContent } from '../components/features/chat/fallbackNotice';
 import { isContextCompressionSignalContent } from '../components/features/chat/contextCompressionSignal';
 import { measureStreamingPerformanceTiming } from '../utils/streamingPerformanceMetrics';
@@ -264,7 +264,9 @@ export function projectTurns(
       continue;
     }
 
-    if (msg.source === 'goal' && isGoalNoticeContent(msg.content)) {
+    if (isGoalNoticeMessage(msg)) {
+      if (seenSystemEventIds.has(msg.id)) continue;
+      seenSystemEventIds.add(msg.id);
       const node: TraceNode = {
         id: msg.id,
         messageId: msg.id,
