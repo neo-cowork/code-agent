@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -315,6 +315,45 @@ describe('pages the run only read, told apart from pages it was asked to change'
     const result = await gate(`需要读取的两个源文件：\n- a.html\n- b.html\n汇总后保存为 周报.md。`, ['a.html', 'b.html'], ['草稿.md']);
 
     expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+});
+
+describe('wordings and failures found by the second pre-review', () => {
+  const names = PAGES.join('、');
+
+  it.each([
+    ['material listed then written up', `资料：\n${PAGES.join('\n')}\n根据这些资料写一份周报，保存为 周报.html。`],
+    ['references summarised into the named file', `参考 ${names}，汇总出一份周报 周报.html。`],
+    ['pages merged into the named file', `把 ${names} 合并成 周报.html，放在同目录。`],
+  ])('%s: nothing missing', async (_label, instruction) => {
+    // 末句只为让收尾门认出这轮要过文件核对，不含文件名，不影响清单怎么判。
+    const result = await gate(`${instruction}\n完成后确认文件已保存。`, PAGES, ['周报.html']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  const twoPages = '目录下有两个页面：\n- a.html\n- b.html\n\n';
+
+  it.each([
+    '汇总改动点。不要改动布局但请更新这两个页面的内容，改动说明保存为 说明.md。',
+    '汇总改动点，改动说明保存为 说明.md。Do not change the layout but update both pages.',
+    '把两个页面整理成深色风格，改动说明保存为 说明.md。',
+    '根据反馈把两个页面弄成深色，改动说明保存为 说明.md。',
+    '把两个页面整理成深色风格，说明保存为 说明.md。',
+    '根据这些页面的反馈把它们弄成深色，说明保存为 说明.md。',
+  ])('an edit hidden behind a protection or condensing word keeps the page checked: %s', async (ask) => {
+    const result = await gate(`${twoPages}${ask}`, ['b.html'], ['a.html', '说明.md']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
+  it('a listed name that cannot be inspected is reported missing instead of throwing', async () => {
+    symlinkSync('loop.html', path.join(workspace, 'loop.html'));
+
+    const result = await gate(`需要读取的源文件：\n- loop.html\n汇总后保存为 周报.md。`, [], ['周报.md']);
+
+    expect(result.missing).toEqual(['loop.html']);
   });
 });
 

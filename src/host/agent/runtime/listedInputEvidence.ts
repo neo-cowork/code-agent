@@ -4,8 +4,8 @@ import { basename } from 'node:path';
 
 const FILE_NAME_RE = /[^\s，,。；;：:！？（）()「」『』“”"'`、【】[\]<>|*]+?\.(?:md|markdown|txt|csv|json|html?|pdf|docx|xlsx|pptx|png|jpe?g|svg|gif|webp|mp4|mov|webm|zip)(?![A-Za-z0-9])/giu;
 const SENTENCE_SPLIT_RE = /[。！？；!?;\n]+|\.\s/u;
-// 「不要覆盖原页面」「不得新增数字」是保护说明，不是改动要求。
-const NEGATED_RE = /(?:不要|不得|请勿|切勿|勿|无需|不用|不必|禁止|不能|不可|不许|不做|不进行|\bdon'?t\b|\bdo\s+not\b|\bnever\b|\bwithout\b)[^，,。；;！？!?\n（）()]*/giu;
+// 「不要覆盖原页面」「不得新增数字」是保护说明，不是改动要求。同一句里转折出来的要求不归它管。
+const NEGATED_RE = /(?:不要|不得|请勿|切勿|勿|无需|不用|不必|禁止|不能|不可|不许|不做|不进行|\bdon'?t\b|\bdo\s+not\b|\bnever\b|\bwithout\b)(?:(?!但|而|不过|却|请|然后|并|\b(?:but|instead|then|please|just|only)\b)[^，,。；;！？!?\n（）()])*/giu;
 const QUOTED_RE = /「[^」\n]*」|『[^』\n]*』|“[^”\n]*”/gu;
 // 「输出要求」「生成格式」是小节名。
 const PRODUCE_RE = /(?:生成|制作|创建|新建|输出|导出|保存|另存|存为|产出|交付|写(?=出|入|到|成|作|好|一|下|以|这|两|三|[：:])|文件名|目标文件|(?<!已)(?:下载|抓取)(?!的)|(?<=\s)-o(?=\s)|--output|\b(?:create|generate|produce|make|build|write|save|export|output|deliver|download|fetch)\b)(?!要求|结构|格式|说明|建议|规范)/iu;
@@ -17,9 +17,11 @@ const DEFINITE_PAGES = String.raw`(?:它们|逐页|各页|每页|(?:这些|那�
 const NEW_COUNT_RE = new RegExp(String.raw`(?<!重新)(?:生成|制作|创建|新建|输出|导出|交付|另存|写)\s*${COUNT}[^，,。；;]{0,8}?(?:页面|网页|文件)`, 'gu');
 /** 指着那几页说话时，只有读取、取材和保护算只读。 */
 const READS_RE = /读|提取|整理|汇总|合并|总结|归纳|整合|提炼|梳理|根据|基于|参考|内容|內容|数据|信息|事实|原文|保留|保持|原样|不动|分别是|分别为|有\s*[一二两三四五六七八九十\d]+\s*个|\b(?:read|summar\w*|merg\w*|combin\w*|from|source|keep|unchanged)\b/iu;
-/** 整个请求得是在把材料归纳成别的东西，单是「另外写份说明」不算。 */
-const CONDENSE_RE = /整理|汇总|合并|总结|归纳|整合|提炼|梳理|\b(?:summar\w*|merg\w*|combin\w*|consolidat\w*|compil\w*)\b/iu;
-const CHANGE_RE = /(?:改(?![善进])|重做|重写|重新(?:生成|做|写|排|设计)|更新|换(?:成|为|掉|个|一)|替换|加(?:上|个|一|入|到)|添加|添上|增加|插入|追加|删|去掉|移除|补(?:充|全|齐|上)|填|翻译|润色|美化|调整|优化|统一|修复|修正|修订|订正|编辑|覆盖(?=掉|原|这|那|它们|上述|两|现有)|设(?:为|成|置)|变(?:成|为))(?!的|了|过|\s*\d)|\b(?:update|modify|change|edit|rewrite|redo|restyle|redesign|add|remove|delete|replace|fix|convert|translate|overwrite|regenerate|apply|insert|append)\b/iu;
+/** 整个请求得是在把材料归纳成别的东西（含「根据这些资料写一份」），单是「另外写份说明」不算。 */
+const CONDENSE_RE = /整理|汇总|合并|总结|归纳|整合|提炼|梳理|(?:根据|基于|参考|参照)\s*(?:这些|那些|上述|以上|下面|这[两三几\d]\s*[个份])[^，,。；;]{0,6}?(?:资料|材料|文件|页面|网页|内容|数据)[^，,。；;]{0,6}?(?:写|撰写|起草|做|生成)\s*[一出]|\b(?:summar\w*|merg\w*|combin\w*|consolidat\w*|compil\w*)\b/iu;
+/** 「合并成 X」「汇总出一份周报 X」：紧跟着的文件名是成品。 */
+const CONDENSED_INTO_RE = /(?:整理|汇总|合并|总结|归纳|整合|提炼|梳理)(?:出|成|为)(?!的|了|过)[^，,。；;、：:]{0,10}$/u;
+const CHANGE_RE = /(?:改(?![善进])|重做|重写|重新(?:生成|做|写|排|设计)|更新|换(?:成|为|掉|个|一)|替换|加(?:上|个|一|入|到)|添加|添上|增加|插入|追加|删|去掉|移除|补(?:充|全|齐|上)|填|翻译|润色|美化|调整|优化|统一|修复|修正|修订|订正|编辑|覆盖(?=掉|原|这|那|它们|上述|两|现有)|设(?:为|成|置)|变(?:成|为)|(?:整理|整合|梳理|合并|统一|归纳)(?:成|为)[^，,。；;]{0,8}?(?:色|风格|样式|主题|版式|布局|排版))(?!的|了|过|\s*\d)|\b(?:update|modify|change|edit|rewrite|redo|restyle|redesign|add|remove|delete|replace|fix|convert|translate|overwrite|regenerate|apply|insert|append)\b/iu;
 const PAGES_RE = /页面|网页|\b(?:pages?|files)\b/iu;
 /** 「请全部重做」「都改成深色」没带宾语，说的是整份清单。 */
 const BULK_CHANGE_RE = new RegExp(String.raw`(?:全部|都|分别|逐个|逐一|统一|一起|直接)\s*(?:重新)?\s*(?:${CHANGE_RE.source})`, 'iu');
@@ -50,7 +52,8 @@ function namedOutputs(lines: readonly string[]): { names: string[]; fromProduceL
     for (const sentence of line.split(SENTENCE_SPLIT_RE)) {
       for (const match of sentence.matchAll(FILE_NAME_RE)) {
         if (underProduceHeading) fromProduceList = true;
-        if (underProduceHeading || PRODUCE_RE.test(sentence.slice(0, match.index + match[0].length))) names.push(match[0]);
+        if (underProduceHeading || PRODUCE_RE.test(sentence.slice(0, match.index + match[0].length))
+          || CONDENSED_INTO_RE.test(sentence.slice(0, match.index))) names.push(match[0]);
       }
     }
     if (/[：:]\s*$/u.test(line)) {

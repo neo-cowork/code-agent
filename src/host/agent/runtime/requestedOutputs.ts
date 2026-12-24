@@ -387,8 +387,12 @@ export function findMissingRequestedOutputsOnDisk(
       continue;
     }
     if (candidateFiles.some(({ filePath }) => {
-      const info = statSync(filePath, { throwIfNoEntry: false });
-      return Boolean(info?.isFile() && info.size > 0 && info.mtimeMs < turnStart);
+      try {
+        const info = statSync(filePath);
+        return info.isFile() && info.size > 0 && info.mtimeMs < turnStart;
+      } catch {
+        return false;
+      }
     })) untouched.add(name);
     if (!allowPreexisting && !allowFreshProducerDisk) {
       missing.push(name);
