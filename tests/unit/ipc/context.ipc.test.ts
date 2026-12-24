@@ -54,6 +54,7 @@ function makeAppService(
     listSessions: async () => [],
     resolveExpertHome: async () => ({ kind: 'home' as const, sessionId: 'home' }),
     expertHomeLinks: async () => ({ homes: [], sides: [] }),
+    expertRosterActivity: async () => ({}),
     findExpertThreadSession: async () => ({ sessionId: null }),
     updateSession: async () => {},
     archiveSession: async () => null,

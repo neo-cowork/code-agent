@@ -1,17 +1,20 @@
 import { isTerminalTaskStatus } from '../../shared/contract/backgroundTask';
 import { getBackgroundTaskLedger } from '../task/backgroundTaskLedger';
 import { releaseLspOwnerBestEffort } from '../services/infra/lspSessionOwnerRelease';
-import type { DurableRunReadService } from './durableRunReadService';
+import { projectDurableRunToSessionPayload, type DurableRunReadService } from './durableRunReadService';
+import { listActionablePendingInputSessionIds } from './sessionActionablePendingInput';
 import type { Session } from '../../shared/contract';
 import type { CreateSessionConfig } from '../../shared/contract/appService';
 import {
   EXPERT_THREAD_METADATA_KEY,
+  type ExpertRosterActivity,
   type PersistedExpertThread,
 } from '../../shared/contract/expertThread';
 import { normalizeAgentEngineSession } from '../../shared/contract/agentEngine';
 import type { TaskManager } from '../task';
 import type { ConfigService } from '../services';
 import { getSessionManager, type SessionWithMessages } from '../services';
+import { listCurrentOwnerRosterCandidates } from '../services/infra/sessionExpertHomes';
 import { loadStreamSnapshotForSession } from './streamSnapshotLoader';
 import { rehydrateModelOverrideFromSession } from '../session/modelOverridePersistence';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
@@ -28,7 +31,7 @@ const logger = createLogger('SessionLifecycleAppService');
 type SessionLifecycleDependencies = {
   getTaskManager: () => TaskManager;
   hasActiveRun?: (sessionId: string) => boolean;
-  durableRunReadService?: Pick<DurableRunReadService, 'hasActiveSessionRoot'>;
+  durableRunReadService?: Pick<DurableRunReadService, 'hasActiveSessionRoot'> & Partial<Pick<DurableRunReadService, 'readSessionReplay'>>;
   getConfigService: () => ConfigService | null;
   getCurrentSessionId: () => string | null;
   setCurrentSessionId: (id: string) => void;
@@ -67,6 +70,59 @@ export class SessionLifecycleAppService {
       side.busy ||= !!await this.deps.durableRunReadService?.hasActiveSessionRoot(side.sessionId);
     }
     return links;
+  }
+
+  async expertRosterActivity(): Promise<ExpertRosterActivity> {
+    const tasks = this.deps.getTaskManager();
+    const candidates = listCurrentOwnerRosterCandidates();
+    if (candidates.length === 0) return {};
+
+    const pendingInputSessionIds = listActionablePendingInputSessionIds();
+    const activeBgBySession = new Set<string>();
+    const waitingBgBySession = new Set<string>();
+    for (const task of getBackgroundTaskLedger().listTasks()) {
+      if (!task.sessionId) continue;
+      if (!isTerminalTaskStatus(task.status)) activeBgBySession.add(task.sessionId);
+      if (task.status === 'waiting_input') waitingBgBySession.add(task.sessionId);
+    }
+
+    const byRole: ExpertRosterActivity = {};
+    for (const candidate of candidates) {
+      const { sessionId, roleId, kind, title, workspace, updatedAt, status, origin } = candidate;
+      const { status: taskStatus } = tasks.getSessionState(sessionId);
+      let busy = (taskStatus !== 'idle' && taskStatus !== 'error')
+        || tasks.hasActivePrimaryRun(sessionId)
+        || !!this.deps.hasActiveRun?.(sessionId)
+        || activeBgBySession.has(sessionId);
+      let waiting = pendingInputSessionIds.has(sessionId) || waitingBgBySession.has(sessionId);
+
+      if (this.deps.durableRunReadService?.readSessionReplay) {
+        const run = await this.deps.durableRunReadService.readSessionReplay(sessionId, () => ({
+          status: status === 'running' || status === 'paused' ? status : 'idle',
+          updatedAt,
+        }));
+        const projected = projectDurableRunToSessionPayload(run, origin);
+        waiting ||= projected.durableWaitingInput === true;
+        busy ||= projected.status === 'running';
+      }
+      if (this.deps.durableRunReadService) {
+        busy ||= !!await this.deps.durableRunReadService.hasActiveSessionRoot(sessionId);
+      }
+
+      if (kind === 'wake' && !busy && !waiting) continue;
+
+      (byRole[roleId] ??= []).push({
+        sessionId,
+        title,
+        workspace,
+        updatedAt,
+        kind,
+        busy,
+        waiting,
+      });
+    }
+
+    return byRole;
   }
 
   async createSession(config?: CreateSessionConfig, permissionModeSource?: 'settings-default'): Promise<Session> {

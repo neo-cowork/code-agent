@@ -162,6 +162,7 @@ function makeAppService(sessionId: string, messages: Message[], modelOverride?: 
     listSessions: async () => [],
     resolveExpertHome: async () => ({ kind: 'home' as const, sessionId: 'home' }),
     expertHomeLinks: async () => ({ homes: [], sides: [] }),
+    expertRosterActivity: async () => ({}),
     findExpertThreadSession: async () => ({ sessionId: null }),
     updateSession: async () => {},
     archiveSession: async () => null,
