@@ -12,7 +12,7 @@ import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { runTouchedPathValues } from './deliverableDiskCheck';
 import type { RuntimeContext } from './runtimeContext';
 
-import { analyzeRequestedOutputs, extractRawExternalPathTokens } from './requestedOutputParser';
+import { analyzeRequestedOutputs, analyzeWrittenPaths, extractRawExternalPathTokens } from './requestedOutputParser';
 import { resolveStructuredDeliverableContract, type RequestedOutputs } from '../../task/requestedOutputSlots';
 import { isCompletedTaskReport } from '../../session/backgroundSettlementHold';
 import { backgroundWakeForSession } from '../../task/backgroundCompletionWakeScope';
@@ -234,8 +234,6 @@ export interface FindMissingRequestedOutputsOptions {
   requestedOutputs?: RequestedOutputs;
   /** 契约作用域：task（默认，当前 run 自身）或 user_request（前台唤醒续派检查整轮用户原请求）。 */
   contractScope?: 'task' | 'user_request';
-  /** Also look in folders inside the project that the request writes out as a full path. */
-  includeProjectFolders?: boolean;
 }
 
 function safeRealpath(filePath: string): string | undefined {
@@ -257,16 +255,16 @@ function isWithinDirectory(candidatePath: string, rootDir: string): boolean {
  * 仅用于把显式外部目标目录拼成精确规范路径（resolve(externalDir, name)），
  * 绝不放宽工作目录内的跨子目录 basename 匹配（preview/absent.mp4 仍绝不能冒充根目录 absent.mp4）。
  */
-function extractExplicitExternalRoots(request: string, resolvedRoot: string, realRoot: string | undefined, includeProjectFolders = false): string[] {
+function extractExplicitExternalRoots(request: string, resolvedRoot: string, realRoot: string | undefined): string[] {
   const rawTokens = extractRawExternalPathTokens(request);
   const dirs: string[] = [];
   const seen = new Set<string>();
   const tryAddDir = (dirPath: string) => {
     const resolvedDir = resolve(dirPath).normalize('NFC');
     if (seen.has(resolvedDir)) return;
-    if (!includeProjectFolders && isWithinDirectory(resolvedDir, resolvedRoot)) return;
+    if (isWithinDirectory(resolvedDir, resolvedRoot)) return;
     const realDir = safeRealpath(resolvedDir);
-    if (!includeProjectFolders && realRoot && realDir && isWithinDirectory(realDir, realRoot)) return;
+    if (realRoot && realDir && isWithinDirectory(realDir, realRoot)) return;
     seen.add(resolvedDir);
     dirs.push(resolvedDir);
   };
@@ -329,7 +327,7 @@ export function findMissingRequestedOutputsOnDisk(
   if (names.length === 0) return [];
   const resolvedRoot = resolve(workingDirectory).normalize('NFC');
   const realRoot = safeRealpath(resolvedRoot);
-  const externalRoots = request.trim() ? extractExplicitExternalRoots(request, resolvedRoot, realRoot, options?.includeProjectFolders) : [];
+  const externalRoots = request.trim() ? extractExplicitExternalRoots(request, resolvedRoot, realRoot) : [];
   const targetRoots = [
     { resolved: resolvedRoot, real: realRoot },
     ...externalRoots.map((dir) => ({ resolved: dir, real: safeRealpath(dir) })),
@@ -427,27 +425,95 @@ function requestedFilesListedAsInputs(request: string, workingDirectory: string,
   }));
 }
 
+const isBareName = (file: string) => basename(file) === file;
+const sameFileName = (file: string) => (other: string) => basename(other).normalize('NFC').toLowerCase() === basename(file).normalize('NFC').toLowerCase();
+
 /**
- * Whether a finished task leaves files of the user's request undelivered. Its own contract may name only its share,
- * so the rest of the request counts too, unless other tasks are still running and may yet deliver it.
- * A file saved in a folder the request only describes in words counts as undelivered: where it belongs is a guess.
+ * The files a finished task still owes the user, under the names the user and the task's own list give them.
+ * The session status and the "not verified" lines both follow this one answer.
+ *
+ * - A path the user wrote out counts only at that exact place.
+ * - For a bare name, the task's list says where the file belongs. Without a folder there, it is the one file of that
+ *   name the task recorded as its deliverable.
+ * - Everything else, such as several candidates or a folder written next to the name, gets the strict check only.
+ *   Folders described in words are not interpreted.
  */
-export function leavesRequestedOutputsMissing(
+export function undeliveredOutputs(
   request: string,
   workingDirectory: string | undefined,
   producedPaths: readonly string[],
-  input: { turnStartedAt: number; contract?: RequestedOutputs; othersRunning: boolean },
-): boolean {
-  const { turnStartedAt, contract, othersRunning } = input;
-  const missing = (requestedOutputs?: RequestedOutputs) => findMissingRequestedOutputsOnDisk(request, workingDirectory, producedPaths, {
-    turnStartedAt, hasProducingAction: true, requestedOutputs, contractScope: 'user_request', includeProjectFolders: true,
+  input: { turnStartedAt: number; contract?: RequestedOutputs; hasProducingAction: boolean; othersRunning: boolean },
+): string[] {
+  if (!workingDirectory?.trim()) return [];
+  const { turnStartedAt, contract, hasProducingAction, othersRunning } = input;
+  const analysis = analyzeRequestedOutputs(request);
+  const listed = contract ? resolveStructuredDeliverableContract(contract).expectedOutputs : [];
+  // The strict check skips a project folder that is gone, but then its files are gone too.
+  if (!safeRealpath(workingDirectory)) return [...new Set([...analysis.targetFiles, ...listed])];
+
+  const locate = (file: string) => {
+    const path = resolve(workingDirectory, expandTilde(file));
+    return safeRealpath(path) ?? path.normalize('NFC');
+  };
+  const stat = (file: string) => {
+    try {
+      return statSync(locate(file));
+    } catch {
+      return undefined;
+    }
+  };
+  const isFresh = (file: string) => {
+    const info = stat(file);
+    return Boolean(info?.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt);
+  };
+  const strictlyMissing = (requestedOutputs?: RequestedOutputs) => findMissingRequestedOutputsOnDisk(request, workingDirectory, producedPaths, {
+    turnStartedAt, hasProducingAction, requestedOutputs, contractScope: 'user_request',
   });
-  // A bare name in the contract can stand for several paths of the request. Those are checked one by one below.
-  const askedInFolders = new Set(analyzeRequestedOutputs(request).targetFiles.filter((name) => basename(name) !== name).map((name) => basename(name)));
-  if (missing(contract).some((name) => !contract || !askedInFolders.has(name))) return true;
-  if (!contract || othersRunning || !workingDirectory) return false;
-  const inputs = requestedFilesListedAsInputs(request, workingDirectory, contract.inputs);
-  return missing().some((name) => !inputs.has(name));
+
+  // A file on both lists is one the task edits, so it is owed like any other output.
+  const inputPaths = (contract?.inputs ?? []).filter((file) => !listed.some((output) => locate(output) === locate(file)));
+  const inputs = requestedFilesListedAsInputs(request, workingDirectory, inputPaths);
+  const written = analyzeWrittenPaths(request);
+  const asked = analysis.isReadOnlyVerification ? [] : [
+    ...analysis.targetFiles,
+    // The parser reads "save X to …" as an input. The task's list knows better.
+    ...[...analysis.excludedFiles].filter((name) => isBareName(name) && listed.some(sameFileName(name)) && !analysis.targetFiles.some(sameFileName(name))),
+    // One that already exists, when the task saved nothing under its name, is a file to read.
+    ...written.outsideOutputs.map(locate).filter((file) => !stat(file) || [...listed, ...producedPaths].some(sameFileName(file))),
+  ].filter((name) => !inputs.has(name) && !inputPaths.some((file) => locate(file) === name));
+
+  const notOutputs = new Set([...inputPaths, ...[...analysis.excludedFiles].filter((name) => !isBareName(name))].map(locate));
+  // Chinese text runs into the path, as in 读取data/orders.csv, so the file is looked up without it too.
+  const isFileToRead = (path: string) => !asked.some(sameFileName(path))
+    && [path, path.replace(/^\P{ASCII}+|\P{ASCII}+$/gu, '')].some((file) => stat(file)?.isFile());
+  const folders = written.folders.filter((path) => !isFileToRead(path));
+  const isDelivered = (name: string): boolean => {
+    if (hasProducingAction && isBareName(name) && asked.filter(sameFileName(name)).length === 1) {
+      const entries = listed.filter(sameFileName(name));
+      const planned = entries.some((file) => !isBareName(file));
+      const places = [...new Set((planned ? entries : producedPaths.filter(sameFileName(name))).map(locate))];
+      if (folders.length > 0) {
+        if (folders.some((folder) => isFresh(join(locate(folder), name)))) return true;
+      } else if (places.length === 1 && !notOutputs.has(places[0]) && (planned || isFresh(places[0]))) {
+        return isFresh(places[0]);
+      }
+    }
+    return strictlyMissing({ outputs: [{ format: extname(name).slice(1), file: name }], inputs: [] }).length === 0;
+  };
+
+  const ownMissing = contract ? strictlyMissing(contract) : [];
+  // A bare name in the task's list stands for whatever the user asked for under that name, which is checked below.
+  const undelivered = new Set(ownMissing.filter((name) => !isBareName(name) || !asked.some(sameFileName(name))));
+  for (const name of asked) {
+    const isOwnShare = ownMissing.includes(name) || (isBareName(name) && listed.some(sameFileName(name)));
+    if ((contract && othersRunning && !isOwnShare) || isDelivered(name)) continue;
+    undelivered.add(name);
+    if (!isBareName(name)) continue;
+    // The task may list the same file with a folder. Both names go missing together.
+    listed.filter((file) => sameFileName(name)(file) && !asked.some((other) => other !== name && locate(other) === locate(file)))
+      .forEach((file) => undelivered.add(file));
+  }
+  return [...undelivered];
 }
 
 /**
@@ -729,11 +795,9 @@ export async function stoppedFileSummary(
   const resolvedRoot = resolve(ctx.workingDirectory).normalize('NFC');
   const realRoot = safeRealpath(resolvedRoot);
   const trustFreshAttributed = options?.trustAttributedFreshDiskFiles === true;
-  // A finished task delivered every file that is not missing here. Only its report broke off, and that has its own note.
-  const missingAfterTask = !trustFreshAttributed && realRoot && isCompletedTaskReport(ctx.sessionId)
-    ? findMissingRequestedOutputsOnDisk(request, ctx.workingDirectory, backgroundWakeForSession(ctx.sessionId)?.producedPaths, {
-      turnStartedAt, hasProducingAction, requestedOutputs: contract, includeProjectFolders: true,
-    })
+  // When only the report of a finished task broke off, warn about exactly the files that also keep the session failed.
+  const undelivered = !trustFreshAttributed && isCompletedTaskReport(ctx.sessionId)
+    ? backgroundWakeForSession(ctx.sessionId)?.undelivered
     : undefined;
   const lines = (await Promise.all(names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS).map(async name => {
     const file = resolve(ctx.workingDirectory, name);
@@ -741,7 +805,7 @@ export async function stoppedFileSummary(
     const normalizedFile = file.normalize('NFC');
     const realFile = realRoot ? resolve(realRoot, name).normalize('NFC') : undefined;
     const inWritten = written.has(normalizedFile) || (realFile !== undefined && written.has(realFile));
-    if (missingAfterTask && !missingAfterTask.includes(name) && !inWritten) return '';
+    if (undelivered && !undelivered.includes(name) && !inWritten) return '';
     if (!isWithinDirectory(file, resolvedRoot)) {
       if (reply.includes(name + ' · ')) return '';
       return '- ' + name + ' · ' + unverified;

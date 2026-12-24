@@ -1,4 +1,4 @@
-import { findMissingRequestedOutputsOnDisk, leavesRequestedOutputsMissing, requestedOutputs } from '../../agent/runtime/requestedOutputs';
+import { findMissingRequestedOutputsOnDisk, requestedOutputs, undeliveredOutputs } from '../../agent/runtime/requestedOutputs';
 import { hasUserDeclinedBackground } from '../../agent/runtime/toolRunPolicy';
 import { composedDeck, pptSampleReport } from './pptSample';
 import type { AgentEvent, Message, TaskProgressData } from '../../../shared/contract';
@@ -907,9 +907,10 @@ export function createForegroundWake(
           }), undefined, options, relayedInputMetadata('background-wake', task)),
         status === 'failed', task.id, helpers,
         // Not `allowContinuationDelegate`: at the wake limit the turn may not continue, yet files can still be missing.
-        !task.options?.pptSample && leavesRequestedOutputsMissing(originalUserRequest, session.workingDirectory, taskProducedPaths, {
-          turnStartedAt, contract: task.options?.requestedOutputs, othersRunning: hasInFlightBackgroundChildren(sessionId, new Set([task.id])),
-        }), taskProducedPaths);
+        task.options?.pptSample ? [] : undeliveredOutputs(originalUserRequest, session.workingDirectory, taskProducedPaths, {
+          turnStartedAt, contract: task.options?.requestedOutputs, hasProducingAction: !isUnverifiedNoActionReport,
+          othersRunning: hasInFlightBackgroundChildren(sessionId, new Set([task.id])),
+        }));
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;

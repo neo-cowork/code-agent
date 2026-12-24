@@ -365,12 +365,7 @@ describe('the failed report leaves one note and no second warning about a delive
       ['an outside folder that does not exist yet', (): string => `Total the sales by region and save ${SUMMARY_FILE} in ${join(outside, 'export')}.`],
       ['a folder that cannot exist', (): string => `Total the sales by region and save ${SUMMARY_FILE} in /etc/hosts/export.`],
       ['an outside folder with the same name', (): string => `Total the sales by region and save ${SUMMARY_FILE} in ${join(outside, 'drafts')}.`],
-      ['another folder of the project', (): string => `Total the sales by region and save ${SUMMARY_FILE} in the reports folder.`],
-      ['another folder of the project, in Chinese', (): string => `按区域汇总销售额，在报表文件夹里另存为 ${SUMMARY_FILE}。`],
       ['another folder, written as a path', (): string => `Total the sales by region and save ${SUMMARY_FILE} in reports/`],
-      ['another folder whose name contains this one', (): string => `Total the sales by region and save ${SUMMARY_FILE} in the final-drafts folder.`],
-      ['no folder', (): string => `Total the sales by region and save ${SUMMARY_FILE}.`],
-      ['that folder, but only in words', (): string => `Total the sales by region and save ${SUMMARY_FILE} in the drafts folder.`],
     ] as const)('the user named %s, but the file is in drafts: stays failed and says so', async (_name, request) => {
       const [task] = await askInBackground(request());
       await deliver(task, join(workspace, 'drafts', SUMMARY_FILE));
@@ -407,6 +402,179 @@ describe('the failed report leaves one note and no second warning about a delive
       await deliver(task, join(workspace, 'north', 'totals.xlsx'));
       await finish(task, 'completed', 'no_output');
       expect(visibleReplies()).toEqual(['- south/totals.xlsx · not verified']);
+    });
+  });
+
+  describe('the user gives only the file name, and the task saves the file in a folder', () => {
+    const IN_FOLDER = `reports/${SUMMARY_FILE}`;
+    const list = (...files: string[]): RequestedOutputs[] => files.length ? [{ outputs: files.map((file) => ({ format: 'xlsx', file })), inputs: [] }] : [];
+    const NAMED_FOLDER = `Total the sales by region and save ${SUMMARY_FILE} in the reports folder.`;
+    const requests = {
+      'folder in words': NAMED_FOLDER,
+      'folder in words, Chinese': `按区域汇总销售额，在 reports 文件夹里另存为 ${SUMMARY_FILE}。`,
+      'no folder': `Total the sales by region and save ${SUMMARY_FILE}.`,
+      'no folder, Chinese': `按区域汇总销售额，另存为 ${SUMMARY_FILE}。`,
+    };
+    const lists = { 'lists the folder path': list(IN_FOLDER), 'lists the bare name': list(SUMMARY_FILE), 'has no list': list() };
+    const failures = ['no_output', 'model_error'] as const;
+    const expectDelivered = (task: string) => {
+      expect(stored).toEqual(['completed']);
+      expect(broadcastStatuses()).toEqual(['completed']);
+      expect(visibleReplies()).toEqual([]);
+      expect(failureNotes()).toEqual([task]);
+    };
+    const expectFailed = (...warned: string[]) => {
+      expect(stored).toEqual(['error']);
+      expect(broadcastStatuses()).toEqual(['error']);
+      expect(visibleReplies().join('\n')).toBe(warned.map((file) => `- ${file} · not verified`).join('\n'));
+    };
+
+    it.each(Object.entries(requests).flatMap(([wording, request]) => Object.entries(lists).flatMap(([listing, contracts]) =>
+      failures.map((report) => ({ wording, listing, report, request, contracts })))),
+    )('delivered: $wording, the task $listing, $report report', async ({ request, contracts, report }) => {
+      const [task] = await askInBackground(request, 1, contracts);
+      await deliver(task, join(workspace, IN_FOLDER));
+      await finish(task, 'completed', report);
+      expectDelivered(task);
+    });
+
+    it.each([
+      ['another folder of the project', NAMED_FOLDER],
+      ['another folder of the project, in Chinese', `按区域汇总销售额，在报表文件夹里另存为 ${SUMMARY_FILE}。`],
+      ['another folder whose name contains this one', `Total the sales by region and save ${SUMMARY_FILE} in the final-drafts folder.`],
+      ['no folder', `Total the sales by region and save ${SUMMARY_FILE}.`],
+      ['that folder, but only in words', `Total the sales by region and save ${SUMMARY_FILE} in the drafts folder.`],
+    ])('the user named %s, and the only file the task recorded is in drafts: delivered', async (_name, request) => {
+      const [task] = await askInBackground(request);
+      await deliver(task, join(workspace, 'drafts', SUMMARY_FILE));
+      await finish(task, 'completed', 'model_error');
+      expectDelivered(task);
+    });
+
+    it.each([
+      ['is not there', async () => undefined],
+      ['is only in the project folder', saveSummary],
+      ['is empty', async () => { await mkdir(join(workspace, 'reports')); await writeFile(join(workspace, IN_FOLDER), ''); }],
+      ['is older than the request', async () => {
+        await mkdir(join(workspace, 'reports'));
+        await writeFile(join(workspace, IN_FOLDER), 'totals');
+        await utimes(join(workspace, IN_FOLDER), 1, 1);
+      }],
+    ])('the file at the listed path %s: stays failed', async (_name, leaveFile) => {
+      const [task] = await askInBackground(NAMED_FOLDER, 1, list(IN_FOLDER));
+      await leaveFile();
+      await finish(task, 'completed', 'model_error');
+      expectFailed(SUMMARY_FILE);
+    });
+
+    it.each([
+      ['the task lists both', list(IN_FOLDER, `drafts/${SUMMARY_FILE}`), [IN_FOLDER, `drafts/${SUMMARY_FILE}`]],
+      ['the task lists the bare name', list(SUMMARY_FILE), [SUMMARY_FILE]],
+      ['the task has no list', list(), [SUMMARY_FILE]],
+    ])('two files of that name, %s: stays failed', async (_name, contracts, warned) => {
+      const [task] = await askInBackground(NAMED_FOLDER, 1, contracts);
+      await deliver(task, join(workspace, IN_FOLDER));
+      await deliver(task, join(workspace, 'drafts', SUMMARY_FILE));
+      await finish(task, 'completed', 'model_error');
+      expectFailed(...warned);
+    });
+
+    it.each(['no_output', 'model_error'] as const)('a task that failed stays failed although it saved the file, %s report', async (report) => {
+      const [task] = await askInBackground(NAMED_FOLDER, 1, list(IN_FOLDER));
+      await deliver(task, join(workspace, IN_FOLDER));
+      await finish(task, 'failed', report);
+      expectFailed(IN_FOLDER);
+    });
+
+    it.each([
+      ['written in the request', 'Read data/totals.xlsx, then save totals.xlsx in the reports folder.', list('totals.xlsx')],
+      ['listed by the task', 'Total the sales and save totals.xlsx.', [{ outputs: [{ format: 'xlsx', file: 'totals.xlsx' }], inputs: ['data/totals.xlsx'] }]],
+    ])('an input of that name, %s, is not the new file: stays failed', async (_name, request, contracts) => {
+      const [task] = await askInBackground(request, 1, contracts);
+      await deliver(task, join(workspace, 'data/totals.xlsx'));
+      await finish(task, 'completed', 'model_error');
+      expectFailed('totals.xlsx');
+    });
+
+    it.each([
+      ['an input written as a path', '读取data/orders.csv，按区域汇总，在 reports 文件夹里另存为 region-summary.xlsx。', list(IN_FOLDER)],
+      ['a file the task edits in place', `Add a total row to ${SUMMARY_FILE}.`, [{ outputs: [{ format: 'xlsx', file: SUMMARY_FILE, edit: true as const }], inputs: [SUMMARY_FILE] }]],
+      ['"save it to" with the name first', `Total the sales by region, then save ${SUMMARY_FILE} to the reports folder.`, list(SUMMARY_FILE)],
+    ])('%s does not hide the delivered file', async (_name, request, contracts) => {
+      await mkdir(join(workspace, 'data'));
+      await writeFile(join(workspace, 'data/orders.csv'), 'orders');
+      const [task] = await askInBackground(request, 1, contracts);
+      await deliver(task, join(workspace, IN_FOLDER));
+      await finish(task, 'completed', 'model_error');
+      expectDelivered(task);
+    });
+
+    it('the project folder is gone: stays failed', async () => {
+      const [task] = await askInBackground(NAMED_FOLDER, 1, list(IN_FOLDER));
+      await deliver(task, join(workspace, IN_FOLDER));
+      await rm(workspace, { recursive: true });
+      await finish(task, 'completed', 'model_error');
+      expectFailed(IN_FOLDER);
+    });
+
+    it('words with a slash may be a folder: the status and the warning still agree', async () => {
+      const [task] = await askInBackground(`Compare Q1/Q2 by region and save ${SUMMARY_FILE}.`, 1, list(IN_FOLDER));
+      await deliver(task, join(workspace, IN_FOLDER));
+      await finish(task, 'completed', 'model_error');
+      expectFailed(IN_FOLDER);
+    });
+
+    describe('the user writes the place out as a path', () => {
+      let outside: string;
+      beforeEach(async () => { outside = await mkdtemp(join(tmpdir(), 'delivered-path-')); });
+      afterEach(() => rm(outside, { recursive: true, force: true }));
+      const places = [
+        ['a file in a project folder', () => IN_FOLDER, () => join(workspace, IN_FOLDER)],
+        ['a project folder', () => `${SUMMARY_FILE} in reports/`, () => join(workspace, IN_FOLDER)],
+        ['a file outside the project', () => join(outside, SUMMARY_FILE), () => join(outside, SUMMARY_FILE)],
+        ['a file next to the project', () => `../${basename(outside)}/${SUMMARY_FILE}`, () => join(outside, SUMMARY_FILE)],
+        ['a folder outside the project', () => `${SUMMARY_FILE} in ${outside}.`, () => join(outside, SUMMARY_FILE)],
+      ] as const;
+
+      it.each(places.flatMap(([name, wish, place]) => failures.map((report) => ({ name, wish, place, report }))),
+      )('$name, and the file is there: delivered, $report report', async ({ wish, place, report }) => {
+        const [task] = await askInBackground(`Total the sales by region and save ${wish()}`);
+        await deliver(task, place());
+        await finish(task, 'completed', report);
+        expectDelivered(task);
+      });
+
+      it.each([
+        ...places.map(([name, wish]) => [name, wish] as const),
+        ['a file in the home folder', () => `~/no-such-folder-here/${SUMMARY_FILE}`] as const,
+      ].flatMap(([name, wish]) => Object.entries({ ...lists, 'lists where it saved it': list(`drafts/${SUMMARY_FILE}`) })
+        .map(([listing, contracts]) => ({ name, wish, listing, contracts }))),
+      )('$name, but the file is in drafts and the task $listing: stays failed', async ({ wish, contracts }) => {
+        const [task] = await askInBackground(`Total the sales by region and save ${wish()}`, 1, contracts);
+        await deliver(task, join(workspace, 'drafts', SUMMARY_FILE));
+        await finish(task, 'completed', 'model_error');
+        expect(stored).toEqual(['error']);
+        expect(broadcastStatuses()).toEqual(['error']);
+        expect(failureNotes()).toEqual([task]);
+      });
+
+      it('an older file outside the project is not taken for the new one', async () => {
+        await writeFile(join(outside, SUMMARY_FILE), 'last month');
+        await utimes(join(outside, SUMMARY_FILE), 1, 1);
+        const [task] = await askInBackground(`Total the sales by region and save ${join(outside, SUMMARY_FILE)}`);
+        await deliver(task, join(workspace, 'drafts', SUMMARY_FILE));
+        await finish(task, 'completed', 'model_error');
+        expect(stored).toEqual(['error']);
+      });
+
+      it('a file outside the project that is only read is not missing', async () => {
+        await writeFile(join(outside, 'sales.xlsx'), 'sales');
+        await utimes(join(outside, 'sales.xlsx'), 1, 1);
+        const [task] = await askInBackground(`${join(outside, 'sales.xlsx')}: total by region, save ${SUMMARY_FILE}.`, 1, list(IN_FOLDER));
+        await deliver(task, join(workspace, IN_FOLDER));
+        await finish(task, 'completed', 'model_error');
+        expectDelivered(task);
+      });
     });
   });
 
@@ -530,6 +698,14 @@ describe('the failed report leaves one note and no second warning about a delive
       await finish(task, 'completed', 'no_output');
       expect(stored).toEqual(['completed']);
     });
+  });
+
+  it('a task that took no real action stays failed when the report hits a model error', async () => {
+    const [task] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE}.`);
+    await saveSummary();
+    await finish(task, 'completed', 'model_error', `${SESSION_TASK_UNVERIFIED_REPORT_LEAD.en} Regional totals saved.`);
+    expect(stored).toEqual(['error']);
+    expect(visibleReplies()).toEqual([`- ${SUMMARY_FILE} · not verified`]);
   });
 
   it('a task that took no real action keeps the warning', async () => {

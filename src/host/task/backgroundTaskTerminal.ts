@@ -229,7 +229,7 @@ export function formatRunTerminalConclusionFailure(conclusion: RunTerminalConclu
 function taskResultOverReportFailure(sessionId: string, runId: string | undefined, conclusion: RunTerminalConclusion): RunTerminalConclusion {
   if (runId || (conclusion.code !== 'model_error' && conclusion.code !== 'no_output')) return conclusion;
   const wake = backgroundWakeForSession(sessionId);
-  if (!wake || wake.outputsMissing || !isCompletedTaskReport(sessionId)) return conclusion;
+  if (!wake || wake.undelivered?.length || !isCompletedTaskReport(sessionId)) return conclusion;
   logger.info('Report turn failed after its task completed; the task result decides the status', {
     sessionId, taskId: wake.taskId, code: conclusion.code,
   });
