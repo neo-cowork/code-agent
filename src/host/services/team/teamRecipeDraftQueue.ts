@@ -1,4 +1,3 @@
-import { getHostUiLocale } from '../../config/hostUiLocale';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { getUserConfigDir } from '../../config/configPaths';
@@ -44,7 +43,7 @@ export async function listTeamRecipeDrafts(): Promise<TeamRecipeDraftMeta[]> {
 
 export async function enqueueTeamRecipeDraft(input: TeamRecipe & { sessionId: string; timestamp?: number }): Promise<{ draft: TeamRecipeDraftMeta | null; reason?: string }> {
   const knownRoleIds = await getTeamRecipeService().knownRoleIds();
-  const errors: TeamRecipeValidationError[] = validateTeamRecipe(input, knownRoleIds, getHostUiLocale());
+  const errors: TeamRecipeValidationError[] = validateTeamRecipe(input, knownRoleIds);
   if (errors.length) return { draft: null, reason: errors.map((error) => error.reason).join('；') };
   const createdAt = input.timestamp ?? Date.now();
   const id = draftId(input.name, createdAt);
