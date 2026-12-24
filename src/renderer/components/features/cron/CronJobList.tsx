@@ -47,9 +47,10 @@ const CronJobRow: React.FC<CronJobRowProps> = ({ job, isSelected, awaitingApprov
   const { t, language } = useI18n();
   const cc = t.cronCenter;
   const loginWallPause = getCronLoginWallPause(job);
-  const mailAccessLost = job.enabled && !loginWallPause && job.mailSourceIssue === 'not-authorized';
-  const enabledState = mailAccessLost ? t.cronMailAccess.lost : job.enabled ? cc.enabled : cc.disabled;
-  const enabledStateClass = mailAccessLost
+  const mailIssue = job.enabled && !loginWallPause ? job.mailSourceIssue : undefined;
+  const enabledState = mailIssue === 'authorization-pending' ? t.cronMailAccess.pending
+    : mailIssue === 'not-authorized' ? t.cronMailAccess.lost : job.enabled ? cc.enabled : cc.disabled;
+  const enabledStateClass = mailIssue
     ? 'border border-badge-warning/40 bg-amber-500/15 text-badge-warning'
     : job.enabled ? 'bg-emerald-500/10 text-badge-success' : 'bg-zinc-500/10 text-zinc-300';
   const selectJob = useCronStore((state) => state.selectJob);
