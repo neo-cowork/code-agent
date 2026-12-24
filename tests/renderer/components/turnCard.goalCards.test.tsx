@@ -7,6 +7,7 @@ import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
 import { useAppStore, type DisclosureLevel } from '../../../src/renderer/stores/appStore';
 import { getLastConversationTurnIndex } from '../../../src/renderer/utils/conversationTurns';
+import { useWorkDetailPolicy } from '../../../src/renderer/utils/workDetailPolicy';
 
 const messageActions = vi.hoisted(() => ({
   createForkFromReply: vi.fn(),
@@ -102,11 +103,11 @@ function draw(messages: Message[], isLastTurn: boolean) {
 /** 按 TurnBasedTraceView 真实传参画整段会话（按末轮与详略档决定 defaultExpanded）。 */
 function drawConversation(messages: readonly Message[], disclosureLevel: DisclosureLevel = 'standard') {
   useAppStore.setState({ disclosureLevel, language: 'zh' });
-  const keepLastTurnOpen = disclosureLevel !== 'simple';
   const { turns } = projectTurns([...messages], 'session-goal', false);
   const lastConversationIndex = getLastConversationTurnIndex(turns);
-  const view = render(
-    <>
+  function Conversation() {
+    const { keepLastTurnOpen } = useWorkDetailPolicy();
+    return <>
       {turns.map((turn, index) => {
         const isLast = index === lastConversationIndex;
         return (
@@ -119,8 +120,9 @@ function drawConversation(messages: readonly Message[], disclosureLevel: Disclos
           />
         );
       })}
-    </>,
-  );
+    </>;
+  }
+  const view = render(<Conversation />);
   const position = (id: string) => [...view.baseElement.querySelectorAll('[data-trace-node-id]')]
     .findIndex((element) => element.getAttribute('data-trace-node-id') === id);
   const count = (id: string) => [...view.baseElement.querySelectorAll('[data-trace-node-id]')]
