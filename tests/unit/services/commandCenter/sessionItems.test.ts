@@ -20,6 +20,7 @@ import { SessionCommandCenter, type SessionCommandTask, type SpawnSessionTaskInp
 import { projectSessionCommandTask } from '../../../../src/host/services/commandCenter/sessionCommandTaskProjection';
 import { recoverInterruptedSessionCommandTasks } from '../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
 import { checkItemPreview, recordChatRevision, SessionItemService } from '../../../../src/host/services/commandCenter/sessionItems';
+import { bindRequestedOutputs } from '../../../../src/host/task/requestedOutputSlots';
 import { sessionItems } from '../../../../src/renderer/i18n/sessionItems';
 import { inlineHtmlAssets } from '../../../../src/renderer/utils/inlineHtmlAssets';
 import { resolveWrittenFileArtifactRole } from '../../../../src/shared/contract/artifactRoleRegistry';
@@ -144,6 +145,85 @@ it('① one lane retains both versions after reopen and starts fresh after user 
   expect(await service.decide(decision(), 'done')).toEqual({ code: 'ok' });
   await deliver('three');
   expect(list().map(i => i.status).sort()).toEqual(['delivered', 'done']);
+});
+
+it('keeps one card when the model describes the format instead of naming an extension', async () => {
+  // Real-run session B: `format` held a sentence and `file` named the document. Only the workspace differs here.
+  const brief = join(dir, 'v2', 'brief.md');
+  const binding = () => bindRequestedOutputs({ outputs: [
+    { edit: false, file: brief, format: 'markdown one-page manager brief' },
+  ] });
+  const task = await spawn('described', 'brief', false, false, { options: { mode: 'normal', requestedOutputs: binding() } });
+  expect(list()).toHaveLength(1);
+  expect(first()).toMatchObject({ status: 'working', expected: [brief] });
+  mkdirSync(join(dir, 'v2'));
+  writeFileSync(brief, 'half');
+  // The runtime reports a partial result as task_error carrying the outcome.
+  await settle(task, 'task_error', { error: 'unavailable', outcome: { status: 'partial' } });
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'partial' });
+  expect(first().versions).toHaveLength(0);
+  writeFileSync(brief, 'whole');
+  await settle(await spawn('revision', 'brief', false, false, { options: { mode: 'normal', requestedOutputs: binding() } }));
+  expect(list()).toHaveLength(1);
+  expect(first()).toMatchObject({ status: 'delivered', expected: [brief] });
+  expect(first().versions.map(version => [version.source, readFileSync(version.files[0].copy ?? '', 'utf8')]))
+    .toEqual([['run', 'whole']]);
+});
+
+it('a queued revision adds its files when it starts, not while the earlier run is still working', async () => {
+  const running = await spawn('one');
+  const queued = await spawn('later', 'brief', true, true, { title: 'Budget' });
+  expect(queued.status).toBe('queued');
+  expect(first()).toMatchObject({ status: 'planned', expected: ['brief.md'] });
+  writeFileSync(file(), 'one');
+  // The earlier run settles on what it alone declared, even though a revision is already queued.
+  await settle(running);
+  expect(first().versions.map(version => readFileSync(version.files[0].copy ?? '', 'utf8'))).toEqual(['one']);
+  await vi.waitFor(() => expect(first()).toMatchObject({ status: 'working', expected: ['brief.md', 'appendix.md'] }));
+  writeFileSync(join(dir, 'appendix.md'), 'table');
+  await settle(queued);
+  expect(first()).toMatchObject({ status: 'delivered', expected: ['brief.md', 'appendix.md'] });
+  expect(first().versions.map(version => version.files.length)).toEqual([2, 1]);
+});
+
+it('a revision cancelled before it starts keeps the delivery of the earlier run', async () => {
+  const running = await spawn('one');
+  const queued: SessionCommandTask = { ...running, id: 'queued', submissionKey: 'queued', status: 'queued', createdAt: running.createdAt + 1,
+    options: { mode: 'normal', requestedOutputs: { outputs: [{ file: 'brief.md', format: 'md' }, { file: 'appendix.md', format: 'md' }], inputs: [] } } };
+  projectSessionCommandTask(queued, false);
+  writeFileSync(file(), 'one');
+  // The earlier run settles on what it alone declared, although the queued revision names one more file.
+  await settle(running);
+  expect(first().versions.map(version => readFileSync(version.files[0].copy ?? '', 'utf8'))).toEqual(['one']);
+  projectSessionCommandTask({ ...queued, status: 'cancelled' }, true);
+  expect(first()).toMatchObject({ status: 'delivered', expected: ['brief.md'] });
+  expect(first().versions).toHaveLength(1);
+});
+
+it('a revision cancelled before it starts hands the item back to the run still working', async () => {
+  const running = await spawn('one');
+  const queued = await spawn('later', 'brief', true, true, { title: 'Budget' });
+  expect((await center.cancel(sessionId, queued.id)).outcome).toBe('resolved');
+  expect(first()).toMatchObject({ status: 'working', expected: ['brief.md'] });
+  writeFileSync(file(), 'one');
+  await settle(running);
+  expect(first()).toMatchObject({ status: 'delivered', expected: ['brief.md'] });
+  expect(first().versions).toHaveLength(1);
+  await settle(await spawn('again'), 'task_cancelled');
+  expect(first().status).toBe('delivered');
+});
+
+it('a run parked for a browser takeover leaves the item to the user instead of delivering it', async () => {
+  await deliver('one');
+  const revision = await spawn('two');
+  projectSessionCommandTask({ ...revision, status: 'completed', browserTakeoverWaiting: true, detail: 'Finish the sign-in in the browser.' }, true);
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'partial' });
+  expect(first().versions).toHaveLength(1);
+  await settle(revision, 'task_cancelled');
+  writeFileSync(file(), 'two');
+  await settle(await spawn('three'));
+  expect(first()).toMatchObject({ status: 'delivered' });
+  expect(first().versions.map(version => readFileSync(version.files[0].copy ?? '', 'utf8'))).toEqual(['two', 'one']);
 });
 
 it('② failures, partial, stop, missing file and real restart keep the last delivery', async () => {

@@ -169,6 +169,8 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   const link = db.prepare('SELECT * FROM item_runs WHERE run_id=?').get(task.id) as Link | undefined;
   if (link?.terminal || link?.status === task.status || (!link && !task.laneKey)) return;
   if (link && (task.status === 'queued' || (link.status === 'cancelling' && !terminal))) return;
+  // Cancelled while still queued: this run never touched the item.
+  const neverStarted = terminal && task.status === 'cancelled' && link?.status === 'queued';
   let row = link ? rows(s, 'id=?', link.item_id)[0] : rows(s, "lane=? AND status <> 'done'", task.laneKey ?? '')[0];
   if (link && (!row || row.status === 'done')) return;
   const outputs = task.options?.requestedOutputs?.outputs ?? [];
@@ -180,7 +182,11 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   // outputs on the item even across partial results, retries and text turns.
   const existing = row ? JSON.parse(row.expected) as string[] : [];
   const declarations = new Set(existing);
-  for (const slot of outputs) if (slot.file) declarations.add(slot.file);
+  // A queued revision has not touched the item yet. Its files join when it starts, so the run before
+  // it settles on what that run alone declared.
+  for (const slot of outputs) {
+    if (slot.file && !(row && (task.status === 'queued' || neverStarted))) declarations.add(slot.file);
+  }
   const expected = [...declarations].map(name => {
     if (path.basename(name) !== name) return name;
     const matches = (file: string) => path.basename(file).normalize('NFC') === name.normalize('NFC');
@@ -212,15 +218,19 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   const start = link?.status === 'queued' && task.status === 'running' ? task.updatedAt : link?.started_at ?? task.createdAt;
   db.prepare(`INSERT INTO item_runs(run_id,item_id,submission,title,started_at,status,terminal,process_id) VALUES(?,?,?,?,?,?,?,?)
     ON CONFLICT(run_id) DO UPDATE SET status=excluded.status,terminal=excluded.terminal,started_at=excluded.started_at`)
-    .run(task.id, row.id, submission, task.title, start, task.status, Number(terminal), processId);
-  const latest = links(s, row.id)[0].run_id === task.id && (history(s, row.id)[0]?.startedAt ?? 0) <= start;
+    .run(task.id, row.id, submission, task.title, neverStarted ? 0 : start, task.status, Number(terminal), processId);
+  // Work that never started does not count as the newest run of the item.
+  const latest = neverStarted || (links(s, row.id)[0].run_id === task.id && (history(s, row.id)[0]?.startedAt ?? 0) <= start);
   const next = { ...row, reason: undefined, missing: undefined, wait: null } as Row;
   next.expected = JSON.stringify([...new Set(expected)]);
   if (!terminal) next.status = task.status === 'queued' ? 'planned' : 'working';
   else if (task.status === 'cancelled') {
     const versions = history(s, row.id);
     const retained = versions.find(version => version.files.length);
-    next.status = versions.length ? 'delivered' : 'cancelled';
+    // Work cancelled before it started hands the item to the runs around it.
+    const around = neverStarted ? links(s, row.id).filter(run => run.run_id !== task.id) : [];
+    next.status = around.some(run => !run.terminal && run.status !== 'queued') ? 'working'
+      : versions.length ? 'delivered' : around.some(run => !run.terminal) ? 'planned' : 'cancelled';
     const missing = expected.find(name => !retained?.files.some(file => file.path === path.resolve(workspace, name))
       || !currentArtifact(workspace, name, task.workspaceScope));
     if (next.status === 'delivered' && missing) {
@@ -228,9 +238,10 @@ function intake(s: Scope, task: Run, terminal: boolean) {
       next.reason = 'missing';
       next.missing = path.basename(missing);
     }
-  } else if (task.status !== 'completed' || (task.outcome && task.outcome.status !== 'done')) {
+  } else if (task.status !== 'completed' || task.browserTakeoverWaiting || (task.outcome && task.outcome.status !== 'done')) {
+    // A run parked at a browser sign-in has delivered nothing new; the user finishes it in the browser.
     next.status = 'needsYou';
-    next.reason = task.interrupted ? 'interrupted' : task.outcome?.status === 'partial' ? 'partial' : 'failed';
+    next.reason = task.interrupted ? 'interrupted' : task.browserTakeoverWaiting || task.outcome?.status === 'partial' ? 'partial' : 'failed';
   } else {
     const required = expected.map(name => path.resolve(workspace, name));
     const prior = history(s, row.id).find(version => version.files.length);
