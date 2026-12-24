@@ -192,3 +192,59 @@ it.each([
   expect(screen.queryByTestId(FOREIGN)).toBeNull();
   expect(address().disabled).toBe(restricted);
 });
+
+it.each([
+  ['named', 'Vercel', 'https://vercel.com/', 'Vercel', 'https://vercel.com/', 'vercel.com'],
+  ['missing metadata', '', '', '浏览器', 'Neo 操作的浏览器', ''],
+] as const)('labels the rail tab after the ended scene instead of another conversation (%s)', async (_kind, title, origin, tabLabel, tabTitle, addr) => {
+  managed = { running: true, sessionId: 'example', tabCount: 1,
+    activeTab: { id: 'tab-example', url: 'https://example.com/', title: 'Example Domain', faviconUrl: 'https://example.com/icon.png' } };
+  const live = surfaceSession({ id: 'example', conversationId: 'conversation-2', title: 'Example Domain', updatedAt: 3000 });
+  if (live.session.activeTarget?.kind === 'browser') live.session.activeTarget.origin = 'https://example.com/';
+  const ended = surfaceSession({ id: 'vercel', conversationId, title, state: 'failed', updatedAt: 2000 });
+  if (ended.session.activeTarget?.kind === 'browser') {
+    ended.session.activeTarget.title = title;
+    ended.session.activeTarget.origin = origin;
+  }
+  const endedKey = surfaceExecutionScopeKeyV1(ended.scope);
+  act(() => {
+    useSessionStore.setState({ currentSessionId: 'conversation-2' });
+    useSurfaceExecutionStore.setState({
+      sessionsByScope: {
+        [surfaceExecutionScopeKeyV1(live.scope)]: live,
+        [endedKey]: ended,
+      },
+      frameByScope: {
+        [endedKey]: {
+          version: 1, conversationId, surfaceSessionId: ended.session.sessionId,
+          tabRef: 'tab-vercel', documentRevision: 'document-vercel',
+          capturedAtMs: Date.now(), mimeType: 'image/jpeg', width: 900, height: 520,
+          dataUrl: 'data:image/jpeg;base64,VERCEL',
+        },
+      },
+    });
+  });
+  render(<WorkbenchTabs><BrowserAgentWindow /></WorkbenchTabs>);
+  await waitFor(() => expect(useManagedBrowserOwnerStore.getState().ownerSessionId).toBe('conversation-2'));
+  const browserTab = () => screen.getByTestId('workbench-tab-browser');
+  expect(browserTab().textContent).toContain('Example Domain');
+  expect(browserTab().getAttribute('title')).toBe('https://example.com/');
+  expect(screen.getByTestId('rail-tab-favicon').getAttribute('src')).toContain('example.com');
+
+  act(() => useSessionStore.setState({ currentSessionId: conversationId }));
+  await act(async () => undefined);
+  expect(browserTab().textContent).not.toContain('Example Domain');
+  expect(browserTab().textContent).toContain(tabLabel);
+  expect(browserTab().getAttribute('title')).toBe(tabTitle);
+  expect(screen.queryByTestId('rail-tab-favicon')).toBeNull();
+  expect(address().value).toBe(addr);
+  expect(address().disabled).toBe(true);
+  expect(screen.getByTestId(FOREIGN)).toBeTruthy();
+
+  act(() => useSessionStore.setState({ currentSessionId: 'conversation-2' }));
+  await act(async () => undefined);
+  expect(browserTab().textContent).toContain('Example Domain');
+  expect(browserTab().getAttribute('title')).toBe('https://example.com/');
+  expect(screen.getByTestId('rail-tab-favicon').getAttribute('src')).toContain('example.com');
+  expect(screen.queryByTestId(FOREIGN)).toBeNull();
+});
