@@ -17,7 +17,7 @@ vi.mock('../../../src/host/connectors/native/passiveAutomation', () => ({
   readPassiveAutomationStatus: async () => 'granted',
   readAutomationAnswer: async () => 'granted',
   isAnswerPending: () => false,
-  noteAutomationAnswered: () => {},
+  noteScriptReturned: () => {},
   resetPassiveAutomationBridge: () => {},
 }));
 

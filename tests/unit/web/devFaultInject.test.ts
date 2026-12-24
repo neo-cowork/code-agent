@@ -29,8 +29,8 @@ import { ConnectorRegistry } from '../../../src/host/connectors/registry';
 import type { Connector } from '../../../src/host/connectors/base';
 import { describeAppleScriptFailure } from '../../../src/host/connectors/native/osascript';
 import { registerEnvAssistHandlers } from '../../../src/host/ipc/envAssist.ipc';
-import { automationProbe } from '../../../src/host/permissions/envAssist/probes/passiveProbes';
-import type { PassiveBridge } from '../../../src/host/permissions/envAssist/probes/types';
+import { automationProbe, remindersDataAccess } from '../../../src/host/permissions/envAssist/probes/passiveProbes';
+import type { PassiveBridge, RemindersDataBridge } from '../../../src/host/permissions/envAssist/probes/types';
 import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS, AUTOMATION_BUNDLE_IDS } from '../../../src/shared/constants/envAssist';
 import { publishEnvAssistToolNotice } from '../../../src/host/permissions/envAssist/toolNotice';
 import { ipcHost, type HandlerFn } from '../../../src/host/platform';
@@ -303,6 +303,33 @@ describe('connector_auth_pending', () => {
     useFault(undefined, devDir);
     expect(waitCommand()).toBeUndefined();
     await expect(probe()).resolves.toEqual({ status: 'granted' });
+  });
+});
+
+describe('connector_auth_pending:reminders_data', () => {
+  it('leaves Automation allowed and simulates only the second dialog, in a Dev data directory', async () => {
+    const readData = vi.fn(async () => 3 as const);
+    const bridge = { AEDeterminePermissionToAutomateTarget: vi.fn(async () => 0 as const), EKAuthorizationStatusForReminders: readData } as unknown as PassiveBridge & RemindersDataBridge;
+    const waitCommand = (id: 'mail' | 'reminders') => devAutomationWaitCommand(AUTOMATION_BUNDLE_IDS[id], APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS);
+    useFault('connector_auth_pending:reminders_data', devDir);
+    await expect(automationProbe(bridge, AUTOMATION_BUNDLE_IDS.reminders)()).resolves.toEqual({ status: 'granted' });
+    expect(bridge.AEDeterminePermissionToAutomateTarget).not.toHaveBeenCalled();
+    await expect(remindersDataAccess(bridge)).resolves.toBe('undecided');
+    expect(readData).not.toHaveBeenCalled();
+    expect(waitCommand('reminders')).toEqual(['/bin/sleep', ['91']]);
+    expect(waitCommand('mail')).toBeUndefined();
+    expect(injectedLines()).toEqual(['dev_fault_inject connector_auth_pending reminders_data']);
+
+    for (const [spec, dir] of [['connector_auth_pending:reminders_data', prodDir], [undefined, devDir]] as const) {
+      useFault(spec, dir);
+      await expect(remindersDataAccess(bridge)).resolves.toBe('granted');
+      expect(waitCommand('reminders')).toBeUndefined();
+    }
+  });
+
+  it('the first-dialog fault does not touch the second reading', async () => {
+    useFault('connector_auth_pending:reminders', devDir);
+    await expect(remindersDataAccess({ EKAuthorizationStatusForReminders: async () => 3 })).resolves.toBe('granted');
   });
 });
 

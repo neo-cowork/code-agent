@@ -8,7 +8,7 @@ import { getHostUiLocale } from '../../config/hostUiLocale';
 import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../base';
 import { appleScriptFailureLogDetail, AwaitingAutomationPermission, isAppleScriptFailure, probeFailureDetailCode } from './appleScriptFailure';
 import { createLogger } from '../../services/infra/logger';
-import { readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
+import { isDataAccessRefused, readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
 import {
   buildAppleScriptDateVar,
   escapeAppleScriptString,
@@ -87,7 +87,9 @@ async function syncRemindersPassiveAuthorization(): Promise<void> {
   if (status === 'granted') {
     remindersGrantUnconfirmed = false;
     if (remindersProbeDetailCode === 'awaiting_permission') {
-      markRemindersReadReady();
+      // Automation was allowed but the data refused: neither waiting nor ready. The next use or Check finds out.
+      if (isDataAccessRefused(AUTOMATION_BUNDLE_IDS.reminders)) clearRemindersReadinessState();
+      else markRemindersReadReady();
     } else if (remindersProbeDetailCode === 'automation_not_authorized') {
       clearRemindersReadinessState();
     }

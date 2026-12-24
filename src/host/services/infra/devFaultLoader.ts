@@ -84,6 +84,11 @@ export function isAutomationWaitOverridden(target: string): boolean {
   return id ? load()?.isAutomationPending?.(id, context()) ?? false : false;
 }
 
+export function isDataAccessWaitOverridden(target: string): boolean {
+  const id = automationConnectorId(target);
+  return id ? load()?.isDataAccessPending?.(id, context()) ?? false : false;
+}
+
 export function devAutomationWaitCommand(target: string, timeoutMs: number): [string, string[]] | undefined {
   const id = automationConnectorId(target);
   return id ? load()?.automationWaitCommand?.(id, timeoutMs, context()) : undefined;

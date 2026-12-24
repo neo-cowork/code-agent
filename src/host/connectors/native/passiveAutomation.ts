@@ -1,38 +1,72 @@
-import { automationProbe } from '../../permissions/envAssist/probes/passiveProbes';
+import { automationProbe, remindersDataAccess, type RemindersDataAccess } from '../../permissions/envAssist/probes/passiveProbes';
 import { createShellPassiveBridge } from '../../permissions/envAssist/probes/shellPassiveBridge';
-import type { PassiveBridge, ProbeResult } from '../../permissions/envAssist/probes/types';
+import type { PassiveBridge, ProbeResult, RemindersDataBridge } from '../../permissions/envAssist/probes/types';
 import { resolveShellBridgeClientFromEnv } from '../../permissions/envAssist/shellBridge/client';
 
-import { isAutomationWaitOverridden } from '../../services/infra/devFaultLoader';
-import { APPLE_EVENTS_PERMISSION_HELD_CHECK_MS } from '../../../shared/constants/envAssist';
+import { isAutomationWaitOverridden, isDataAccessWaitOverridden } from '../../services/infra/devFaultLoader';
+import { APPLE_EVENTS_PERMISSION_HELD_CHECK_MS, AUTOMATION_BUNDLE_IDS } from '../../../shared/constants/envAssist';
 
 // The shell hands bridge credentials over once per process; build the passive bridge once (null = no desktop shell).
-let passiveBridge: PassiveBridge | null | undefined;
+let passiveBridge: (PassiveBridge & RemindersDataBridge) | null | undefined;
 
 type AutomationAnswer = ProbeResult['status'] | 'held';
 const openChecks = new Map<string, { startedAt: number; answer: Promise<AutomationAnswer> }>();
 /** Apps the user has already allowed or refused: no dialog can be open for them, so a slow check is only slow. */
 const answeredTargets = new Set<string>();
+/** Apps a script has returned from. That proves access, while EventKit can keep saying "not determined" in this process. */
+const provenTargets = new Set<string>();
+/** Last reading of the second question. Only Reminders has one; `checking` also covers a check its dialog keeps waiting. */
+const dataAccess = new Map<string, RemindersDataAccess | 'checking'>();
 
-export function noteAutomationAnswered(targetBundleId: string): void {
+export function noteScriptReturned(targetBundleId: string): void {
   answeredTargets.add(targetBundleId);
+  provenTargets.add(targetBundleId);
+  dataAccess.delete(targetBundleId);
+}
+
+/** Automation is allowed and macOS is asking about the app's data, which an automation request cannot answer. */
+export function isDataAccessPending(targetBundleId: string): boolean {
+  const last = dataAccess.get(targetBundleId);
+  return last === 'checking' || last === 'undecided';
+}
+
+export function isDataAccessRefused(targetBundleId: string): boolean {
+  return dataAccess.get(targetBundleId) === 'refused';
+}
+
+async function readDataAccess(bridge: RemindersDataBridge | null, targetBundleId: string): Promise<RemindersDataAccess> {
+  if (targetBundleId !== AUTOMATION_BUNDLE_IDS.reminders || provenTargets.has(targetBundleId)) return 'granted';
+  dataAccess.set(targetBundleId, 'checking');
+  const access = await remindersDataAccess(bridge);
+  // A script may have returned meanwhile.
+  if (provenTargets.has(targetBundleId)) return 'granted';
+  dataAccess.set(targetBundleId, access);
+  return access;
 }
 
 export function resetPassiveAutomationBridge(): void {
   passiveBridge = undefined;
   openChecks.clear();
   answeredTargets.clear();
+  provenTargets.clear();
+  dataAccess.clear();
 }
 
+/** `undecided` covers both questions; a data status that cannot be read leaves the automation answer as it is. */
 export async function readPassiveAutomationStatus(targetBundleId: string): Promise<ProbeResult['status']> {
   if (process.platform !== 'darwin') return 'unavailable';
   if (passiveBridge === undefined) {
     const client = resolveShellBridgeClientFromEnv();
     passiveBridge = client ? createShellPassiveBridge(client) : null;
   }
-  if (!passiveBridge) return isAutomationWaitOverridden(targetBundleId) ? 'undecided' : 'unavailable';
+  if (!passiveBridge && !isAutomationWaitOverridden(targetBundleId) && !isDataAccessWaitOverridden(targetBundleId)) return 'unavailable';
   const { status } = await automationProbe(passiveBridge, targetBundleId)();
-  if (status === 'granted' || status === 'denied') noteAutomationAnswered(targetBundleId);
+  if (status !== 'granted') dataAccess.delete(targetBundleId);
+  else if (await readDataAccess(passiveBridge, targetBundleId) === 'undecided') {
+    answeredTargets.delete(targetBundleId);
+    return 'undecided';
+  }
+  if (status === 'granted' || status === 'denied') answeredTargets.add(targetBundleId);
   else if (status === 'undecided') answeredTargets.delete(targetBundleId);
   return status;
 }

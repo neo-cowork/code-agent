@@ -7,6 +7,7 @@ import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS, APPLE_EVENTS_PERMISSION_RETR
 const seam = vi.hoisted(() => ({
   language: 'en' as 'zh' | 'en',
   probe: vi.fn<(target: string, ask: false) => Promise<number>>(),
+  remindersData: vi.fn<() => Promise<number>>(),
   launch: vi.fn<(cmd: string, args: string[], options: { timeout: number }) => Promise<{ stdout: string }>>(),
 }));
 const ledger = vi.hoisted(() => ({
@@ -21,7 +22,9 @@ vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', async (ori
   resolveShellBridgeClientFromEnv: () => ({}),
 }));
 vi.mock('../../../src/host/permissions/envAssist/probes/shellPassiveBridge', () => ({
-  createShellPassiveBridge: () => ({ AEDeterminePermissionToAutomateTarget: seam.probe }),
+  createShellPassiveBridge: () => ({
+    AEDeterminePermissionToAutomateTarget: seam.probe, EKAuthorizationStatusForReminders: seam.remindersData,
+  }),
 }));
 vi.mock('../../../src/host/services/core/configService', async (original) => ({
   ...await original<object>(),
@@ -86,6 +89,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   seam.language = 'en';
   seam.probe.mockResolvedValue(-1744);
+  seam.remindersData.mockResolvedValue(3);
   resetDecisionHistory();
   resetRemindersConnectorReadiness();
   const connectors = getConnectorRegistry();
@@ -134,6 +138,19 @@ describe('③ the approval step stops after one permission wait', () => {
     await vi.advanceTimersByTimeAsync(TOOL_LIMIT_MS - 1);
     expect({ launches: seam.launch.mock.calls.length, cards: call.requestPermission.mock.calls.length, ended: call.elapsed() !== undefined })
       .toEqual({ launches: 1, cards: 0, ended: true });
+    await expect(call.result).resolves.toMatchObject({
+      success: false, error: expect.stringContaining(unchanged), metadata: { code: 'awaiting_permission' },
+    });
+  });
+
+  it.each(cases)('$tool ends the same way when only the dialog for the reminders themselves is open', async ({ tool, args, unchanged }) => {
+    killAtBudget();
+    seam.probe.mockResolvedValue(0);
+    seam.remindersData.mockResolvedValue(0);
+    const call = start(tool, args);
+    await vi.advanceTimersByTimeAsync(TOOL_LIMIT_MS - 1);
+    expect({ budgets: seam.launch.mock.calls.map((launch) => launch[2].timeout), cards: call.requestPermission.mock.calls.length, elapsedMs: call.elapsed() })
+      .toEqual({ budgets: [WAIT], cards: 0, elapsedMs: WAIT });
     await expect(call.result).resolves.toMatchObject({
       success: false, error: expect.stringContaining(unchanged), metadata: { code: 'awaiting_permission' },
     });

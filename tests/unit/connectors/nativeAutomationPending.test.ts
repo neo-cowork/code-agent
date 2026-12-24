@@ -7,6 +7,7 @@ import { MAIL_APP_SYNC } from '../../../src/shared/constants/mailbox';
 
 const mock = vi.hoisted(() => ({
   probe: vi.fn<(target: string, ask: false) => Promise<number>>(),
+  remindersData: vi.fn<() => Promise<number>>(),
   launch: vi.fn<(cmd: string, args: string[], options: { timeout: number }) => Promise<{ stdout: string }>>(),
   get: vi.fn<(name: string) => Connector | undefined>(),
 }));
@@ -18,7 +19,9 @@ vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', () => ({
   resolveShellBridgeClientFromEnv: () => ({}),
 }));
 vi.mock('../../../src/host/permissions/envAssist/probes/shellPassiveBridge', () => ({
-  createShellPassiveBridge: () => ({ AEDeterminePermissionToAutomateTarget: mock.probe }),
+  createShellPassiveBridge: () => ({
+    AEDeterminePermissionToAutomateTarget: mock.probe, EKAuthorizationStatusForReminders: mock.remindersData,
+  }),
 }));
 vi.mock('../../../src/host/connectors', () => ({ getConnectorRegistry: () => ({ get: mock.get }) }));
 vi.mock('../../../src/host/services/core/configService', () => ({
@@ -27,6 +30,7 @@ vi.mock('../../../src/host/services/core/configService', () => ({
 
 import { mailConnector, resetMailConnectorReadiness } from '../../../src/host/connectors/native/mail';
 import { remindersConnector, resetRemindersConnectorReadiness } from '../../../src/host/connectors/native/reminders';
+import { classifyEnvBlocker } from '../../../src/host/permissions/envAssist/classify';
 import { mailModule } from '../../../src/host/tools/modules/connectors/mail';
 import { mailDraftModule } from '../../../src/host/tools/modules/connectors/mailDraft';
 import { mailSendModule } from '../../../src/host/tools/modules/connectors/mailSend';
@@ -65,6 +69,8 @@ beforeEach(() => {
   resetRemindersConnectorReadiness();
   mock.get.mockImplementation((id) => cases.find((entry) => entry.connector.id === id)?.connector);
   mock.probe.mockResolvedValue(-1744);
+  // An older shell without this route: every test that does not set it keeps the automation answer alone.
+  mock.remindersData.mockRejectedValue(new Error('env_assist_bridge:unknown_route'));
 });
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 afterEach(() => {
@@ -98,31 +104,39 @@ for (const { connector, bundle, actions } of cases) {
   });
 }
 
+const answeredMark = 'neo:app-answered';
+
 describe('the event that waits behind the dialog is never a write', () => {
   // The user may allow access after Neo stopped the script. Only its first event has reached the app by then.
   const firstAppEvent = (args: string[]) => args.filter((_, index) => args[index - 1] === '-e')
     .find((line) => /^\s*(tell application|make new|set \w+ to (make new|default list))/.test(line));
 
   it.each([
-    { connector: remindersConnector, action: 'create_reminder', payload: reminder, bundle: 'com.apple.reminders' },
-    { connector: mailConnector, action: 'draft_message', payload: mailWrite, bundle: 'com.apple.mail' },
-    { connector: mailConnector, action: 'send_message', payload: mailWrite, bundle: 'com.apple.mail' },
-  ])('$action', async ({ connector, action, payload, bundle }) => {
+    { name: 'create_reminder in a named list', connector: remindersConnector, action: 'create_reminder', payload: reminder, read: 'tell application id "com.apple.reminders" to get name of every list' },
+    // No list lookup comes first here: this is the script that writes.
+    { name: 'create_reminder in the default list', connector: remindersConnector, action: 'create_reminder', payload: { title: 'Fixture reminder' }, read: 'tell application id "com.apple.reminders" to get name of every list', writes: true },
+    { name: 'draft_message', connector: mailConnector, action: 'draft_message', payload: mailWrite, read: 'tell application id "com.apple.mail" to count windows', writes: true },
+    { name: 'send_message', connector: mailConnector, action: 'send_message', payload: mailWrite, read: 'tell application id "com.apple.mail" to count windows', writes: true },
+  ])('$name', async ({ connector, action, payload, read, writes }) => {
     mock.launch.mockRejectedValue(new Error('script boundary reached'));
     for (const probe of [-1744, -600]) {
       mock.probe.mockResolvedValue(probe);
       await expect(connector.execute(action, { ...payload })).rejects.toThrow('script boundary reached');
-      expect(firstAppEvent(mock.launch.mock.lastCall![1])).toBe(`tell application id "${bundle}" to count windows`);
+      const args = mock.launch.mock.lastCall![1];
+      expect(firstAppEvent(args)).toBe(read);
+      // The mark follows the harmless read and comes before anything of the script itself.
+      expect(args.slice(0, 8)).toEqual(['-e', 'try', '-e', read, '-e', 'end try', '-e', `log "${answeredMark}"`]);
+      if (writes) expect(args.slice(8).join('\n')).toMatch(/make new (reminder|outgoing message)/);
     }
     mock.probe.mockResolvedValue(0);
     await expect(connector.execute(action, { ...payload })).rejects.toThrow('script boundary reached');
-    expect(mock.launch.mock.lastCall![1].join('\n')).not.toContain('count windows');
+    expect(mock.launch.mock.lastCall![1].join('\n')).not.toMatch(/count windows|get name of every list|neo:app-answered/);
   });
 });
 
-function killAtBudget() {
+function killAtBudget(stderr = '', message = 'Command failed: osascript') {
   mock.launch.mockImplementation((_cmd, _args, { timeout }) => new Promise((_, reject) => {
-    setTimeout(() => reject(Object.assign(new Error('Command failed: osascript'), { killed: true, signal: 'SIGTERM', stderr: '' })), timeout);
+    setTimeout(() => reject(Object.assign(new Error(message), { killed: true, signal: 'SIGTERM', stderr })), timeout);
   }));
 }
 
@@ -293,5 +307,150 @@ describe('a real dialog holds the silent check', () => {
     const failed = await result;
     expect(failed).toMatchObject({ ok: false, error: expect.stringContaining('could not be confirmed') });
     expect(failed).not.toHaveProperty('code');
+  });
+});
+
+const defaultListReminder = { title: 'Fixture reminder' };
+const bridgeGone = () => new Promise<number>((_, reject) => {
+  setTimeout(() => reject(new Error('env_assist_bridge:bridge_unreachable')), ENV_ASSIST_BRIDGE_TIMEOUT_MS);
+});
+const budgets = () => mock.launch.mock.calls.map((call) => call[2].timeout);
+
+describe('a stopped script shows whether the app had answered', () => {
+  it.each([
+    // EventKit can keep answering "not decided" after the user allowed access.
+    ['reminders_create', 'a stale data status', remindersCreateModule, defaultListReminder, () => Promise.resolve(0)],
+    ['reminders_create', 'a held check', remindersCreateModule, defaultListReminder, bridgeGone],
+    ['mail_send', 'an undecided check', mailSendModule, mailWrite, () => Promise.resolve(-1744)],
+    ['mail_send', 'a held check', mailSendModule, mailWrite, bridgeGone],
+  ] as const)('%s stopped after the app answered stays unconfirmed despite %s, without a second full wait', async (_name, _check, module, args, second) => {
+    killAtBudget(`${answeredMark}\n`);
+    mock.remindersData.mockResolvedValue(0);
+    mock.probe.mockImplementation(() => mock.launch.mock.calls.length === 0 ? Promise.resolve(-1744) : second());
+    const settled = vi.fn();
+    void run(module, args).then(settled);
+    await vi.advanceTimersByTimeAsync(toolLimit - 1);
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: false, error: expect.stringContaining('could not be confirmed') }));
+    expect(settled).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'awaiting_permission' }));
+    // Creating a reminder is followed by one short lookup.
+    expect(budgets()).toEqual(module === remindersCreateModule ? [wait, normalRead] : [wait]);
+  });
+
+  it('text the user wrote is not read as a refusal', async () => {
+    // Node repeats the whole command, so the title is part of the error message.
+    const title = 'Ask about: Not authorized to send Apple events (-1743)';
+    killAtBudget('', `Command failed: osascript -e set name to "${title}"`);
+    const result = run(remindersCreateModule, { title });
+    await vi.advanceTimersByTimeAsync(toolLimit - 1);
+    await expect(result).resolves.toMatchObject({ ok: false, code: 'awaiting_permission' });
+  });
+});
+
+describe('the second Reminders dialog, for the reminders themselves', () => {
+  const calls = ([
+    ['read', remindersModule, { ...reminder, action: 'list_reminders' }, /data was not read/],
+    ['create in a named list', remindersCreateModule, reminder, /Nothing was created/],
+    ['create in the default list', remindersCreateModule, defaultListReminder, /Nothing was created/],
+    ['update', remindersUpdateModule, reminder, /reminder was not changed/],
+    ['delete', remindersDeleteModule, reminder, /reminder was not deleted/],
+  ] as const).map(([name, module, args, unchanged]) => ({ name, module, args, unchanged }));
+  beforeEach(() => {
+    killAtBudget();
+    mock.probe.mockResolvedValue(0);
+    mock.remindersData.mockResolvedValue(0);
+  });
+
+  it.each(calls)('$name: one 90-second wait, then waiting for you to allow', async ({ module, args, unchanged }) => {
+    const settled = vi.fn();
+    void run(module, args).then(settled);
+    await vi.advanceTimersByTimeAsync(wait);
+    expect(budgets()).toEqual([wait]);
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: false, code: 'awaiting_permission', error: expect.stringMatching(unchanged) }));
+    const status = await run(remindersModule, { action: 'get_status' });
+    if (!status.ok) throw new Error('get_status must stay readable while the dialog is unanswered');
+    expect(`${status.output} ${status.meta?.modelGuidance}`).toMatch(/waiting for them to allow Reminders/);
+    mock.remindersData.mockResolvedValue(3);
+    await expect(remindersConnector.getStatus()).resolves.toMatchObject({ readiness: 'ready', detailCode: 'ready' });
+    expect(budgets()).toEqual([wait]);
+  });
+
+  it.each(calls)('$name: the same when the open dialog holds the second reading', async ({ module, args }) => {
+    mock.remindersData.mockImplementation(() => mock.launch.mock.calls.length === 0 ? Promise.resolve(0) : bridgeGone());
+    const settled = vi.fn();
+    void run(module, args).then(settled);
+    await vi.advanceTimersByTimeAsync(toolLimit - 1);
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: false, code: 'awaiting_permission' }));
+    expect(budgets()).toEqual([wait]);
+  });
+
+  it.each(calls)('$name: both dialogs in one action still take one wait', async ({ module, args }) => {
+    mock.probe.mockResolvedValue(-1744);
+    const settled = vi.fn();
+    void run(module, args).then(settled);
+    await vi.advanceTimersByTimeAsync(30_000);
+    mock.probe.mockResolvedValue(0); // the first dialog was allowed; the second one is open now
+    await vi.advanceTimersByTimeAsync(wait - 30_000);
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: false, code: 'awaiting_permission' }));
+    expect(budgets()).toEqual([wait]);
+  });
+
+  it.each([
+    ['access allowed', () => Promise.resolve(3)],
+    ['restricted', () => Promise.resolve(1)], ['refused', () => Promise.resolve(2)], ['add only', () => Promise.resolve(4)],
+    ['status unreadable', () => Promise.reject(new Error('env_assist_bridge:unknown_route'))],
+    ['unknown status', () => Promise.resolve(9)],
+  ])('%s: the ordinary budget and an ordinary timeout', async (_name, data) => {
+    mock.remindersData.mockImplementation(data);
+    for (const { module, args } of calls) {
+      mock.launch.mockClear();
+      const result = run(module, args);
+      await vi.advanceTimersByTimeAsync(toolLimit - 1);
+      const failed = await result;
+      expect(failed.ok).toBe(false);
+      expect(failed).not.toHaveProperty('code', 'awaiting_permission');
+      expect(new Set(budgets())).toEqual(new Set([normalRead]));
+    }
+  });
+
+  it('refused while Neo waited: neither waiting nor ready', async () => {
+    const result = run(remindersModule, { action: 'list_lists' });
+    await vi.advanceTimersByTimeAsync(wait);
+    await expect(result).resolves.toMatchObject({ code: 'awaiting_permission' });
+    mock.remindersData.mockResolvedValue(2);
+    await expect(remindersConnector.getStatus()).resolves.not.toMatchObject({ detailCode: 'awaiting_permission' });
+    expect(remindersConnector.getCachedStatus?.()).not.toMatchObject({ readiness: 'ready' });
+  });
+
+  it('a script that returned data proves access, although macOS may keep answering "not decided"', async () => {
+    mock.launch.mockResolvedValueOnce({ stdout: '' });
+    await remindersConnector.execute('list_lists', {});
+    const result = run(remindersDeleteModule, reminder);
+    await vi.advanceTimersByTimeAsync(toolLimit - 1);
+    await expect(result).resolves.toMatchObject({ ok: false, error: expect.stringContaining('could not be confirmed') });
+    expect(budgets()[0]).toBe(wait);
+    expect(new Set(budgets().slice(1))).toEqual(new Set([normalRead]));
+  });
+
+  it('shows no card: its button only asks for Automation, which is already allowed', async () => {
+    const card = (result: unknown) => classifyEnvBlocker({ toolName: 'reminders_create', result, sessionId: 'fixture-session', runId: 'r' });
+    const second = run(remindersCreateModule, reminder);
+    await vi.advanceTimersByTimeAsync(wait);
+    const waiting = await second;
+    expect(waiting).toMatchObject({ code: 'awaiting_permission' });
+    expect(card(waiting)).toBeNull();
+    // The first dialog keeps its card.
+    await vi.advanceTimersByTimeAsync(APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS);
+    mock.probe.mockResolvedValue(-1744);
+    const first = run(remindersCreateModule, reminder);
+    await vi.advanceTimersByTimeAsync(wait);
+    expect(card(await first)).toMatchObject({ class: 'perm_automation' });
+  });
+
+  it('Mail is never asked about it', async () => {
+    const result = run(mailModule, listMail);
+    await vi.advanceTimersByTimeAsync(toolLimit - 1);
+    expect(await result).not.toHaveProperty('code', 'awaiting_permission');
+    expect(mock.remindersData).not.toHaveBeenCalled();
+    expect(new Set(budgets())).toEqual(new Set([normalRead]));
   });
 });

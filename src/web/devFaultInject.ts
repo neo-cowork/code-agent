@@ -44,6 +44,11 @@ function authIsPending(connectorId: string, ctx: FaultContext): boolean {
     && parseFaults().get('connector_auth_pending') === connectorId;
 }
 
+// Only Reminders has a second system dialog, for the reminders themselves.
+function dataIsPending(connectorId: string, ctx: FaultContext): boolean {
+  return ctx.active() && connectorId === 'reminders' && parseFaults().get('connector_auth_pending') === 'reminders_data';
+}
+
 function stateFile(dataDir: string, name: string): string {
   return path.join(dataDir, STATE_DIR, name);
 }
@@ -223,10 +228,12 @@ export const devFaultHooks: DevFaultHooks = {
   },
 
   isAutomationPending: authIsPending,
+  isDataAccessPending: dataIsPending,
 
   automationWaitCommand(connectorId, timeoutMs, ctx) {
-    if (!authIsPending(connectorId, ctx)) return undefined;
-    hit(ctx, 'connector_auth_pending', connectorId);
+    const data = dataIsPending(connectorId, ctx);
+    if (!data && !authIsPending(connectorId, ctx)) return undefined;
+    hit(ctx, 'connector_auth_pending', data ? `${connectorId}_data` : connectorId);
     return ['/bin/sleep', [String(Math.ceil(timeoutMs / 1000) + 1)]];
   },
 

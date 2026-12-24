@@ -1,6 +1,7 @@
-import { isAutomationWaitOverridden } from '../../../services/infra/devFaultLoader';
+import { isAutomationWaitOverridden, isDataAccessWaitOverridden } from '../../../services/infra/devFaultLoader';
 import { createLogger } from '../../../services/infra/logger';
-import type { PassiveBridge, ProbeResult, ReadOnlyProbe } from './types';
+import { AUTOMATION_BUNDLE_IDS } from '../../../../shared/constants/envAssist';
+import type { PassiveBridge, ProbeResult, ReadOnlyProbe, RemindersDataBridge } from './types';
 
 const logger = createLogger('EnvAssistProbes');
 
@@ -62,6 +63,25 @@ export async function calendarAccess(bridge: PassiveBridge | null): Promise<Cale
   }
 }
 
+export type RemindersDataAccess = 'granted' | 'undecided' | 'refused' | 'unavailable';
+
+/** The second question macOS asks about Reminders, after Automation: access to the reminders themselves. */
+export async function remindersDataAccess(bridge: RemindersDataBridge | null): Promise<RemindersDataAccess> {
+  if (isDataAccessWaitOverridden(AUTOMATION_BUNDLE_IDS.reminders)) return 'undecided';
+  if (!bridge) return 'unavailable';
+  try {
+    switch (await bridge.EKAuthorizationStatusForReminders()) {
+      case 3: return 'granted';
+      case 0: return 'undecided';
+      case 1: case 2: case 4: return 'refused';
+      default: throw new Error('probe_invalid_native_code');
+    }
+  } catch {
+    logger.warn('probe_unavailable:reminders_data:native_error');
+    return 'unavailable';
+  }
+}
+
 export function automationProbe(bridge: PassiveBridge | null, targetBundleId: string): ReadOnlyProbe {
   const probe = passiveProbe('automation', bridge, async (native) => {
     const code = await native.AEDeterminePermissionToAutomateTarget(targetBundleId, false);
@@ -73,5 +93,8 @@ export function automationProbe(bridge: PassiveBridge | null, targetBundleId: st
       default: throw new Error('probe_invalid_native_code');
     }
   });
-  return async () => isAutomationWaitOverridden(targetBundleId) ? { status: 'undecided' } : probe();
+  return async () => {
+    if (isAutomationWaitOverridden(targetBundleId)) return { status: 'undecided' };
+    return isDataAccessWaitOverridden(targetBundleId) ? { status: 'granted' } : probe();
+  };
 }

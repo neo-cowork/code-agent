@@ -3,11 +3,13 @@ import type { EnvAssistNotice, EnvBlockerClass } from '../../../shared/contract/
 import { getProviderDisplayName } from '../../../shared/constants';
 import { NEAR_QUOTA_RESET_MAX_MS } from '../../../shared/constants/envResume';
 import { classifyModelErrorMessage, getModelErrorStatus } from '../../../shared/modelErrorDiagnostics';
+import { AUTOMATION_BUNDLE_IDS } from '../../../shared/constants/envAssist';
 import { hasInsufficientBalanceSignal } from '../../../shared/utils/providerError';
 import { detectUsageLimit } from '../../../shared/utils/usageLimitDetection';
 import { getModelUnavailableMarker } from '../../model/errorClassifier';
 import { isQuotaSuspendWaitMs, isQuotaWaitSuspendError } from '../../model/providers/quotaWaitSuspend';
 import { classifyCuaFailure } from '../../mcp/cuaFailureStats';
+import { isDataAccessPending } from '../../connectors/native/passiveAutomation';
 // The task requires reusing the exact proof bash.ts uses for sandbox write denials; no modules/ wrapper exports it.
 // eslint-disable-next-line no-restricted-imports
 import { sandboxDeniedWritePath } from '../../tools/shell/sandboxFailureDiagnostics';
@@ -97,6 +99,10 @@ export function classifyEnvBlocker(input: {
     target = 'calendar';
     pane = 'calendars';
   } else if (AUTOMATION_TARGETS[input.toolName] && ['not_authorized', 'awaiting_permission'].includes(String(result.code ?? metadata.code))) {
+    // The card's button asks for Automation. When that is already allowed and macOS asks about the reminders
+    // themselves, the button cannot help, so the tool row and the reply point to the dialog without a card.
+    if (String(result.code ?? metadata.code) === 'awaiting_permission' && AUTOMATION_TARGETS[input.toolName] === 'reminders'
+      && isDataAccessPending(AUTOMATION_BUNDLE_IDS.reminders)) return null;
     blocker = 'perm_automation';
     target = AUTOMATION_TARGETS[input.toolName];
     pane = 'automation';
