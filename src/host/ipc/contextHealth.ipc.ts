@@ -303,8 +303,8 @@ function resolveCompactAnchorMessageId(
 /**
  * Put the stored goal cards back among the rows a manual compaction kept. A card is tied to its
  * request by id (`goal-start:<request id>` / `goal-end:<request id>`), so it does not matter
- * whether the stored row sits before or after that request: the start card goes right above it
- * and the receipt after the last kept reply of the same turn. A card whose whole turn was
+ * whether the stored row sits before or after that request: keep the start row right after its
+ * opener for rewind, and the receipt after the last kept reply. A card whose whole turn was
  * compacted away goes with it. A card that names no request belongs to the request stored right
  * before it: a receipt stored by the previous build (card data in the row text, id
  * `goal-receipt:<run id>`), and a card copied into a forked session, where every row id is
@@ -328,8 +328,8 @@ function restoreGoalNoticeCards(retained: Message[], stored: Message[]): Message
     const openerId = stored[openerIndex].id;
     const openerAt = keptIndex(openerId);
     if (openerAt < 0) return;
-    if (card?.kind === 'start') {
-      restored.splice(openerAt, 0, row);
+    if (row.metadata?.goalNotice?.kind === 'start') {
+      restored.splice(openerAt + 1, 0, row);
       return;
     }
     const turnEnd = stored.findIndex((candidate, at) => at > openerIndex && isTurnOpener(candidate));

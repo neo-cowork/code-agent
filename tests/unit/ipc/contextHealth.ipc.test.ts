@@ -633,7 +633,7 @@ describe('resolveContextHealthForSession', () => {
     const placed: Message[] = [];
     for (const [openingNumber, outcome] of [[1, 'met'], [9, 'met'], [11, 'aborted']] as const) {
       const [start, receipt] = await goalCardRows(`m${openingNumber}`, outcome);
-      placed.push({ ...start, timestamp: openingNumber * 10 - 1 });
+      placed.push({ ...start, timestamp: openingNumber * 10 });
       placed.push({ ...receipt, timestamp: (openingNumber + 1) * 10 + 1 });
     }
     // 写入先后：开启话落库后才开始跑、才写开始卡；回执在那一轮的回答之后。
@@ -697,8 +697,9 @@ describe('resolveContextHealthForSession', () => {
       .map((message) => message.id);
     expect(storedIds).toEqual([
       'm7', 'm8', 'goal-receipt:run-old-7',
-      'goal-start:m9', 'm9', 'm10', 'goal-end:m9',
-      'goal-start:m11', 'm11', 'm12', 'goal-end:m11',
+      // Same timestamp: keep these start rows after their user anchor so rewind hides them.
+      'm9', 'goal-start:m9', 'm10', 'goal-end:m9',
+      'm11', 'goal-start:m11', 'm12', 'goal-end:m11',
       'm13', 'm14', 'm15', 'm16',
     ]);
     expect(compactMocks.state.persistedMessages.find((message) => message.id === 'goal-end:m11').metadata.goalNotice)
