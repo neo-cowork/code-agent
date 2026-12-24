@@ -65,10 +65,12 @@ describe('scheduled inventory path', () => {
     listJobs.mockReturnValue([
       { ...design, metadata: { loginWallPause } },
       { ...revenue, nextRunAt: 654321, mailSourceIssue: 'not-authorized' },
+      { ...revenue, name: 'Order check', mailSourceIssue: 'authorization-pending' },
     ]);
     expect(await query({})).toEqual({ ok: true, output: JSON.stringify([
       { name: design.name, role: '设计师', enabled: false, pausedUntilSignIn: 'https://news.example.com', schedule: 'Weekly on Tuesday at 10:00', nextRunAt: null, nextRunLocal: null },
       { name: revenue.name, role: '分析师', enabled: true, mailAccessLost: true, schedule: 'Every 2 hours', nextRunAt: 654321, nextRunLocal: new Date(654321).toString() },
+      { name: 'Order check', role: '分析师', enabled: true, mailAccessPending: true, schedule: 'Every 2 hours', nextRunAt: null, nextRunLocal: null },
     ]) });
     expect(emit).not.toHaveBeenCalled();
   });

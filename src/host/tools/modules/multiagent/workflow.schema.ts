@@ -1,4 +1,5 @@
 // Schema-only file — dynamic-workflow 命令式脚本运行时入口（P1 命令层接线）
+import { SCRIPT_RUNTIME } from '../../../../shared/constants/scriptRuntime';
 import type { ToolSchema } from '../../../protocol/tools';
 import { getProtocolToolSchemas } from '../../protocolToolRegistration';
 import { renderToolsSdk, type SdkToolProjection } from '../../../agent/scriptRuntime/toolsSdk';
@@ -95,10 +96,12 @@ export function isPtcEnabled(): boolean {
  * 分成两处各写一份名单，就是本仓反复复发的那族漏洞（投影里有、执行里没有 =
  * 模型照着签名写了却 UNKNOWN_TOOL；反过来 = 没告诉模型却能调 = 扩权）。
  * workflow 自己排除在外（照抄 dsh 对 run_code 的处理），顺带断掉脚本递归起 run 的路。
+ * 同步程序入口 run_code 也排除：它是另一条通道，不进旧 SDK、旧日志和旧重放。
  */
 export function getPtcProjectedTools(): Array<SdkToolProjection & { permissionLevel: ToolSchema['permissionLevel'] }> {
   return getProtocolToolSchemas()
-    .filter((schema) => schema.name !== 'workflow' && schema.inputSchema && schema.outputSchema)
+    .filter((schema) => schema.name !== 'workflow' && schema.name.trim().toLowerCase() !== SCRIPT_RUNTIME.PROGRAMMATIC_PARENT
+      && schema.inputSchema && schema.outputSchema)
     .map((schema) => ({
       name: schema.name,
       description: schema.description,

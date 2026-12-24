@@ -2,9 +2,9 @@
 // Thinking 展示净化与进度摘要（原工具分组合并逻辑 groupToolCalls 已随孤儿清理删除）
 // ============================================================================
 
-import { isInternalThinkingLine, stripValidationReceipts } from './internalThinkingLine';
+import { isInternalThinkingLine, stripToolArgumentPlans, stripValidationReceipts } from './internalThinkingLine';
 
-export function sanitizeThinkingForDisplay(text: string | undefined): string | undefined {
+export function sanitizeThinkingForDisplay(text: string | undefined, displayLine?: (line: string) => string): string | undefined {
   if (!text?.trim()) return undefined;
 
   const compactedLines: string[] = [];
@@ -54,9 +54,9 @@ export function sanitizeThinkingForDisplay(text: string | undefined): string | u
       .trim()
   );
 
-  for (const rawLine of stripValidationReceipts(text).split('\n')) {
+  for (const rawLine of stripToolArgumentPlans(stripValidationReceipts(text)).split('\n')) {
     const line = compactRepeatedSentences(rawLine.trim());
-    if (isInternalThinkingLine(line)) continue;
+    if (isInternalThinkingLine(line, displayLine)) continue;
 
     if (!line) {
       previousWasBlank = true;

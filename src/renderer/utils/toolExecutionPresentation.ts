@@ -1,3 +1,5 @@
+import { NUMBERS_UNAVAILABLE_REASON } from '@shared/constants/numbersErrors';
+import { numbersDocumentCopy } from './numbersDocumentCopy';
 import { toolPreflightCopy } from './toolPreflightPresentation';
 import { describeHelperFailureReasons, readHelperOutcomes } from './helperOutcomeCopy';
 import { SCHEDULE_DRAFT_FAILURE } from '@shared/constants/cronErrors';
@@ -268,6 +270,9 @@ const REGISTERED_TOOL_ERROR_CODES: ReadonlySet<RegisteredToolErrorCode> = new Se
   'UPDATE_FAILED',
   'PR_ON_DEFAULT_BRANCH',
   'PR_UNCOMMITTED_CHANGES',
+  'NUMBERS_UNAVAILABLE',
+  'NUMBERS_NO_OPEN_DOCUMENT',
+  'NUMBERS_AUTOMATION_DENIED',
   'ENV_DEPENDENCY_MISSING',
   'BROWSER_RESUME_STATE_EXPORT_FAILED',
   'BROWSER_RESUME_STATE_IMPORT_FAILED',
@@ -533,6 +538,16 @@ export function humanizeToolError(
   // Restart closes the run. The live STALE_FILE copy promises an automatic retry.
   const code = metadata?.restartReadCheck === true ? null : resolveRegisteredCode(metadata);
   if (code) {
+    if (code === 'NUMBERS_UNAVAILABLE') {
+      const copy = t.toolErrors.codes[code];
+      const reason = metadata?.reason;
+      const detail = reason === NUMBERS_UNAVAILABLE_REASON.platform ? copy.platform
+        : reason === NUMBERS_UNAVAILABLE_REASON.missing ? copy.missing : copy.detail;
+      return { summary: copy.summary, detail };
+    }
+    if (code === 'NUMBERS_NO_OPEN_DOCUMENT') {
+      return numbersDocumentCopy(t.toolErrors.codes[code], metadata?.documents, sanitizeCodeParamValue);
+    }
     const copy = t.toolErrors.codes[code];
     return {
       summary: interpolateCodeCopy(copy.summary, metadata),
@@ -729,6 +744,10 @@ export function humanizeToolFailureReason(toolCall: Pick<ToolCall, 'name' | 'res
   const preflight = toolPreflightCopy(toolCall, t);
   if (preflight) return preflight.reason;
 
+  if (metadata?.code === 'NUMBERS_UNAVAILABLE') {
+    const localized = humanizeToolError(undefined, toolCall.name, t, metadata);
+    if (localized) return localized.detail ?? localized.summary;
+  }
   const reason = sanitizeCodeParamValue(metadata?.reason);
   if (reason) return redactCredentialText(reason);
 

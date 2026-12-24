@@ -221,6 +221,8 @@ describe('readPdfModule (native)', () => {
       if (result.ok) {
         expect(result.output).toContain('PDF summary');
         expect(result.output).toContain('视觉模型');
+        expect(result.output.slice(result.meta?.sourceTextOffset as number)).toBe('PDF summary');
+        expect(result.meta).toMatchObject({ processingMethod: 'vision', fileName: 'doc.pdf', visionModel: expect.any(String) });
         expect(result.meta?.artifact).toMatchObject({
           kind: 'document',
           role: 'material',
@@ -257,8 +259,55 @@ describe('readPdfModule (native)', () => {
       if (result.ok) {
         expect(result.output).toContain('DocBench selectable body');
         expect(result.output).toContain('本地文本抽取');
-        expect(result.output).toContain('prompt 未生效');
-        expect(result.meta).toMatchObject({ processingMethod: 'text' });
+        // No page break from pdftotext means the pages cannot be checked, so the text is not called complete.
+        expect(result.output).toContain('说明: 以下是从文档中提取的文本。');
+        expect(result.output).not.toContain('无需再次提取');
+        expect(result.output).not.toContain('prompt');
+        expect(result.meta).toMatchObject({ processingMethod: 'text', fileName: 'doc.pdf', allPagesHaveText: false });
+        expect(result.output.slice(result.meta?.sourceTextOffset as number)).toBe('DocBench selectable body');
+        expect(result.meta).not.toHaveProperty('visionModel');
+      }
+    });
+
+    it('states the page count from pdftotext page breaks so the text needs no shell check', async () => {
+      getApiKeyMock.mockReturnValue(undefined);
+      const pages = '第一页正文\n\f第二页正文\n\f';
+      execFileMock.mockImplementation((...args: unknown[]) => {
+        const cb = args.find((value) => typeof value === 'function') as
+          ((err: Error | null, stdout?: string, stderr?: string) => void);
+        cb(null, pages, '');
+      });
+      const result = await run({ file_path: '/abs/doc.pdf' });
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.output).toContain('页数: 2\n');
+        expect(result.output).toContain('说明: 以下是全部 2 页中可选中的所有文字，再次提取也不会多出内容，无需核对页数；图片（如扫描件）里的文字不在其中。');
+        // Only selectable text is promised, never the whole document.
+        expect(result.output).not.toMatch(/完整文本|全文/);
+        expect(result.output).not.toContain('以下是从文档中提取的全部文本');
+        expect(result.meta).toMatchObject({ processingMethod: 'text', pageCount: 2, allPagesHaveText: true });
+        expect(result.meta).not.toHaveProperty('textlessPages');
+        expect(result.output.slice(result.meta?.sourceTextOffset as number)).toBe(pages);
+      }
+    });
+
+    it('names pages without a text layer instead of calling the text complete', async () => {
+      getApiKeyMock.mockReturnValue(undefined);
+      const pages = '第一页正文\n\f  \n\f第三页正文\n\f';
+      execFileMock.mockImplementation((...args: unknown[]) => {
+        const cb = args.find((value) => typeof value === 'function') as
+          ((err: Error | null, stdout?: string, stderr?: string) => void);
+        cb(null, pages, '');
+      });
+      const result = await run({ file_path: '/abs/scan.pdf' });
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.output).toContain('页数: 3\n');
+        expect(result.output).toContain('说明: 第 2 页没有可提取的文字（可能是扫描图片），以下文本不含这些页的内容。');
+        expect(result.output).not.toContain('完整文本');
+        expect(result.output).not.toContain('无需再次提取');
+        expect(result.meta).toMatchObject({ pageCount: 3, allPagesHaveText: false, textlessPages: [2] });
+        expect(result.output.slice(result.meta?.sourceTextOffset as number)).toBe(pages);
       }
     });
 

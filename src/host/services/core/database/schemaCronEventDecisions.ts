@@ -69,6 +69,13 @@ export function applyCronEventDecisionsSchema(db: BetterSqlite3.Database, logger
       updated_at INTEGER NOT NULL,
       FOREIGN KEY (job_id) REFERENCES cron_jobs(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS cron_mail_permission_catchup (
+      job_id TEXT PRIMARY KEY,
+      binding TEXT NOT NULL,
+      needs_wide_read INTEGER NOT NULL CHECK (needs_wide_read IN (0, 1)),
+      FOREIGN KEY (job_id) REFERENCES cron_jobs(id) ON DELETE CASCADE
+    );
   `);
 
   // 返修②（叠加迁移）：已建过 cron_event_decisions 的库补 matched_rule 列（可空，老行读回 undefined）。
