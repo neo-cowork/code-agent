@@ -10,7 +10,7 @@ import { settleScreenAnnotation } from '../../../src/host/plugins/builtin/comput
 import type { AgentEvent } from '../../../src/shared/contract';
 import { CUA_OBSERVATION_TTL_MS } from '../../../src/shared/constants/cuaSensitiveStep';
 import type { ToolModule } from '../../../src/host/protocol/tools';
-import { getToolSearchService } from '../../../src/host/services/toolSearch/toolSearchService';
+import { ToolSearchService } from '../../../src/host/services/toolSearch/toolSearchService';
 import { getDeferredToolsSummary } from '../../../src/host/tools/dispatch/toolDefinitions';
 import { registerProtocolTool, unregisterProtocolTool } from '../../../src/host/tools/protocolToolRegistration';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
@@ -58,7 +58,6 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
       if (process.env.CUA_ANNOTATION_TEST_TRACE === '1') console.info(raw);
     } finally {
       for (const tool of registered.splice(0)) unregisterProtocolTool(tool);
-      getToolSearchService().unloadDeferredTool('point_on_screen');
       await client.removeServer(CUA_DRIVER_SERVER_NAME);
       resetCuaBudget(sessionId);
       vi.restoreAllMocks();
@@ -225,7 +224,7 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
   });
 
   it('only advertises the mark when the Computer Use plugin registers it', async () => {
-    const search = getToolSearchService();
+    const search = new ToolSearchService();
     const query = 'select:point_on_screen';
     expect(getDeferredToolsSummary()).not.toContain('point_on_screen');
     expect(await search.searchTools(query)).toMatchObject({ tools: [], loadedTools: [] });
