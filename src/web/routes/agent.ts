@@ -1306,6 +1306,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         const result = await adapter.run({
           sessionId,
           prompt: externalPrompt,
+          ...(cloudWorkspaceNote ? { displayPrompt: prompt } : {}),
           cwd: launch.cwd,
           workspaceRoot: launch.workspaceRoot,
           model: resolvedEngineModel,

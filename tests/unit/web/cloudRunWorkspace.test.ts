@@ -23,6 +23,7 @@ import { getDefaultWorkDirectory } from '../../../src/host/config/configPaths';
 import { setDbAvailable } from '../../../src/web/helpers/sessionCache';
 import { inMemorySessionsProjection, sessionMessagesProjection } from '../../../src/web/helpers/webSessionStore';
 import type { Session } from '../../../src/shared/contract/session';
+import type { AgentEngineRunResult } from '../../../src/shared/contract/agentEngine';
 import { UNSORTED_PROJECT_ID, type WorkspaceScope } from '../../../src/shared/contract/project';
 
 interface CapturedLoopCall {
@@ -34,7 +35,7 @@ interface CapturedLoopCall {
 const mockCreateAgentLoop = vi.fn();
 const mockCreateRunToolExecutor = vi.fn(() => ({ execute: vi.fn() }));
 const mockBroadcastSSE = vi.hoisted(() => vi.fn());
-const externalRun = vi.hoisted(() => vi.fn());
+const externalRun = vi.hoisted(() => vi.fn<() => Promise<AgentEngineRunResult>>());
 
 vi.mock('../../../src/host/services/agentEngine/agentEngineAdapterRegistry', () => ({
   getExternalEngineAdapter: () => ({ run: externalRun }),
@@ -436,7 +437,7 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
     expect((await postRun({ ...cloud, prompt: 'Create a report' })).status).toBe(200);
     const formerCwd = capturedCalls[0].workingDirectory;
     sessions.get(sessionId)!.engine = { kind: 'mimo_code', cwd: formerCwd, permissionProfile: 'read_only', origin: 'manual', updatedAt: Date.now() };
-    externalRun.mockResolvedValue({ runId: 'external-run', sessionId, status: 'completed', outputText: '' });
+    externalRun.mockResolvedValue({ runId: 'external-run', sessionId, engine: 'mimo_code', status: 'completed', outputText: '' });
     expect((await postRun({ ...cloud, prompt: 'Read the report' })).status).toBe(200);
     const newCwd = listLedgerRuns(sessionId)[1].workspace_path;
     expect(newCwd).not.toBe(formerCwd);
@@ -445,6 +446,7 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
       cwd: canonicalCwd,
       workspaceRoot: canonicalCwd,
       prompt: expect.stringContaining('work on these copies'),
+      displayPrompt: 'Read the report',
     }));
   });
 
