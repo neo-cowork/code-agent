@@ -62,10 +62,7 @@ interface LibraryItemDraft {
   title: string;
   tags: string;
   summary: string;
-}
-
-function tagsToInput(tags: string[]): string {
-  return tags.join(', ');
+  finalTagLabel?: string;
 }
 
 function parseTags(value: string): string[] {
@@ -137,7 +134,7 @@ export const LibraryPanel: React.FC = () => {
     const ungrouped: LibraryGroup = { id: 'ungrouped', name: t.library.ungrouped, items: [] };
     const visibleItems = items
       .filter((item) => selectedKind === 'all' || item.kind === selectedKind)
-      .filter((item) => matchesLibraryItemSearch(item, search))
+      .filter((item) => matchesLibraryItemSearch(item, search, t.chatIo.finalTag))
       .sort((left, right) => updatedAtDescending ? right.updatedAt - left.updatedAt : left.updatedAt - right.updatedAt);
 
     for (const item of visibleItems) {
@@ -155,7 +152,7 @@ export const LibraryPanel: React.FC = () => {
       }
     }
     return [...grouped.values(), ...(ungrouped.items.length > 0 ? [ungrouped] : [])];
-  }, [items, search, selectedKind, sessionTitles, t.library.ungrouped, updatedAtDescending]);
+  }, [items, search, selectedKind, sessionTitles, t.chatIo.finalTag, t.library.ungrouped, updatedAtDescending]);
 
   const toggleGroup = (groupId: string) => {
     setCollapsedGroups((current) => {
@@ -258,7 +255,12 @@ export const LibraryPanel: React.FC = () => {
 
   const openEdit = (item: LibraryItem) => {
     setEditingItem(item);
-    setDraft({ title: item.title, tags: tagsToInput(item.tags), summary: item.summary ?? '' });
+    // Only translate the reserved tag already on this item. An existing literal
+    // tag with the same label must remain separately editable and round-trip.
+    const finalTagLabel = item.tags.includes(FINAL_DELIVERABLE_LIBRARY_TAG) && !item.tags.includes(t.chatIo.finalTag)
+      ? t.chatIo.finalTag : undefined;
+    const tags = item.tags.map((tag) => tag === FINAL_DELIVERABLE_LIBRARY_TAG ? finalTagLabel ?? tag : tag);
+    setDraft({ title: item.title, tags: tags.join(', '), summary: item.summary ?? '', finalTagLabel });
   };
 
   const closeEdit = () => {
@@ -271,7 +273,7 @@ export const LibraryPanel: React.FC = () => {
     try {
       const updatedItem = await updateLibraryItem(editingItem.id, {
         title: draft.title.trim(),
-        tags: parseTags(draft.tags),
+        tags: parseTags(draft.tags).map((tag) => tag === draft.finalTagLabel ? FINAL_DELIVERABLE_LIBRARY_TAG : tag),
         summary: draft.summary,
       });
       setItems((currentItems) => currentItems.map((item) => (
