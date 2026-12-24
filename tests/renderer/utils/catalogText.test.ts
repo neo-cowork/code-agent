@@ -133,6 +133,22 @@ describe('能力中心目录数据跟随界面语言（FB-1301）', () => {
     ).toEqual([]);
   });
 
+  it('still localizes valid connectors when a cloud entry has an invalid tool list', () => {
+    const catalog = getBuiltinMcpCatalogPayload();
+    const fetch = catalog.servers.find((server) => server.id === 'fetch')!;
+    const invalidTools = {} as NonNullable<typeof fetch.tools>;
+    const cloud = {
+      ...catalog,
+      servers: [{ ...fetch, id: 'cloud-entry', tools: invalidTools }, fetch],
+    };
+
+    const localized = localizeMcpCatalog(cloud, 'en');
+    expect(localized.servers[0].tools).toBe(invalidTools);
+    expect(localized.servers[1].tools).toEqual([
+      { name: 'fetch', description: 'Fetch a web page and convert it to Markdown' },
+    ]);
+  });
+
   it('专家与专家团队：上屏文字换成英文，roleId 这类身份字段和给模型的模板一个字不动', () => {
     const roles = BUILTIN_ROLES.map((role) => ({ roleId: role.id, ...role.visual }));
     const enRoles = localizeCatalogObject(roles, 'en');

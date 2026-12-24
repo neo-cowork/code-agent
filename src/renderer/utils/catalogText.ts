@@ -35,12 +35,14 @@ export function localizeMcpCatalog(payload: McpCatalogPayload, language: Languag
       ...(server.requiredCredentials
         ? { requiredCredentials: server.requiredCredentials.map((item) => tc(item) ?? item) }
         : {}),
-      ...(server.tools
+      // Cloud catalogs may arrive without a well-formed tool list. Leave unrecognized data alone.
+      ...(Array.isArray(server.tools)
         ? {
-            tools: server.tools.map((tool) => ({
-              ...tool,
-              ...(tool.description ? { description: tc(tool.description) } : {}),
-            })),
+            tools: server.tools.map((tool: NonNullable<typeof server.tools>[number]) =>
+              typeof tool?.description === 'string' && tool.description
+                ? { ...tool, description: tc(tool.description) }
+                : tool,
+            ),
           }
         : {}),
     })),

@@ -310,9 +310,13 @@ describe('McpDiscoverTab unified grid cards', () => {
     const firecrawlItems = within(firecrawlTools).getAllByRole('listitem');
     expect(firecrawlItems).toHaveLength(26);
     const rawFirecrawlNames = rawCatalog.servers.find((s) => s.id === 'firecrawl')?.tools?.map((t) => t.name) ?? [];
+    expect(rawFirecrawlNames).toHaveLength(26);
     for (const [index, toolName] of rawFirecrawlNames.entries()) {
-      expect(firecrawlItems[index].textContent).toContain(toolName);
-      expect(firecrawlItems[index].textContent).not.toMatch(cjk);
+      const text = firecrawlItems[index].textContent ?? '';
+      const prefix = `${toolName} · `;
+      expect(text.startsWith(prefix)).toBe(true);
+      expect(text.slice(prefix.length).trim()).not.toBe('');
+      expect(text).not.toMatch(cjk);
     }
   });
 });
