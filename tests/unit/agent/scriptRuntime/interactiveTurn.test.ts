@@ -11,6 +11,7 @@ import { spawnSandboxProcess, terminateSandbox } from '../../../../src/host/agen
 import { InteractiveTurn } from '../../../../src/host/agent/scriptRuntime/interactiveTurn';
 import { runScriptInSandbox } from '../../../../src/host/agent/scriptRuntime/sandbox';
 import { INTERACTIVE_SCRIPT as limits } from '../../../../src/shared/constants/interactiveScript';
+import { runCodeDeclaration } from '../../../../src/host/tools/programmaticDeclaration';
 import { beginApprovalWait, clearApprovalWait, endApprovalWait } from '../../../../src/host/tools/toolExecutionTelemetry';
 
 type Options = Parameters<InteractiveTurn['run']>[0];
@@ -243,4 +244,48 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expect(() => process.kill(-outcome.stats.pid, 0)).toThrow(/ESRCH/);
     process.stdout.write(JSON.stringify(outcome.stats) + '\n');
   }, limits.activeMs + 10000);
+
+  it('admits exactly the arguments the declared signatures name', async () => {
+    const samples: Record<string, unknown> = {
+      file_path: 'fixture', pattern: '*', path: 'sub', offset: 1, limit: 1, encoding: 'gbk', cursor: 'c',
+      scan: { literal: 'x' }, sort: 'name', respect_gitignore: false,
+    };
+    // The argument names a signature lists inside `input: { ... }`, nested braces kept together.
+    const names = (signature: string) => {
+      const body = signature.slice(signature.indexOf('input: {') + 8, signature.indexOf('}): Promise'));
+      const parts: string[] = [];
+      let depth = 0;
+      let part = '';
+      for (const ch of body) {
+        if (ch === '{') depth++;
+        if (ch === '}') depth--;
+        if (ch === ',' && depth === 0) { parts.push(part); part = ''; } else part += ch;
+      }
+      parts.push(part);
+      return parts.map(item => item.split('?')[0].split(':')[0].trim()).filter(Boolean);
+    };
+    // Every declared argument reaches the host's adapter as given.
+    for (const { schema, signature } of runCodeDeclaration.children) {
+      const args = Object.fromEntries(names(signature).map(name => [name, samples[name]]));
+      expect(Object.keys(args).length, schema.name).toBeGreaterThan(2);
+      const seen: unknown[] = [];
+      expect(await run(`return tools.${schema.name}(${JSON.stringify(args)})`, {
+        names: [schema.name], read: async (_name, input) => { seen.push(input); return 'page'; },
+      })).toMatchObject({ ok: true, result: 'page' });
+      expect(seen).toEqual([args]);
+    }
+    // A wrong shape, or a name no signature lists, stops before the adapter is asked.
+    for (const call of [
+      'tools.Read({})', "tools.Read({file_path:'x', encoding:'latin1'})", "tools.Read({file_path:'x', cursor: 7})",
+      "tools.Read({file_path:'x', scan:{literal:''}})",
+      "tools.Read({file_path:'x', scan:{literal:'a', extra:1}})", "tools.Read({file_path:'x', background:true})",
+      "tools.Glob({pattern:'*', sort:'owner'})", "tools.Glob({pattern:'*', respect_gitignore:'no'})",
+      "tools.Glob({pattern:'*', path: 7})",
+    ]) {
+      let asked = 0;
+      expect(await run(`return await ${call}`, { names: ['Read', 'Glob'], read: async () => { asked++; return 'page'; } }), call)
+        .toMatchObject({ error: 'TOOL_FAILED' });
+      expect(asked, call).toBe(0);
+    }
+  }, 60000);
 });

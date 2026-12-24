@@ -269,6 +269,21 @@ describe('重启后批准幸存停车审批：run 已认领成 waiting、无活 
   const resume = async (response: PermissionResponse, ports = buildPorts()) =>
     resumeSurvivingParkedApproval({ requestId: approvalId, response, now: 5_000, ports });
 
+  it('does not send an inquiry from a recovered approval without the original live turn', async () => {
+    await seedRunningApprovalRun();
+    seedParkedApprovalRow('mail_send', {
+      to: ['venue@example.com'], subject: 'Workshop', body: 'Which dates?', waitForReply: true,
+    });
+    await recoverInSecondProcess();
+    expect(await resume('allow')).toMatchObject({ status: 'not_executed' });
+    expect(persisted[0].toolResults?.[0]).toMatchObject({
+      toolCallId, success: false, userMessage: expect.any(String),
+      metadata: { executionStarted: false, code: 'ORIGINAL_TASK_REQUIRED' },
+    });
+    expect(await resume('allow')).toEqual({ handled: false });
+    expect(persisted).toHaveLength(1);
+  });
+
   const summary = '# 云桥项目周报摘要（2026-12-07 至 2026-12-11）\n导入测试 24 条已通过 18 条、新手指南初稿完成；剩余 6 条补测与回退指引复核是灰度前置条件，灰度暂定 12 月 17 日。\n';
 
   async function parkFileChange(tool: 'Edit' | 'Write', scenario = 'unchanged') {

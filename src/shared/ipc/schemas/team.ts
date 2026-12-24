@@ -14,6 +14,8 @@ const TeamDomainRequestSchema = z.object({
     'confirmDraft',
     'knownRoles',
     'launchRecipe',
+    'launchDivision',
+    'reviseDivision',
     'listDrafts',
     'recipeCreate',
     'recipeDelete',

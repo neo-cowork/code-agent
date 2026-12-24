@@ -170,6 +170,8 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     executeTool: input.legacyCtx.executeTool,
     program: input.legacyCtx.program,
     agentId,
+    // The request's plan for a declared program's parent call: moved as is, like executeTool.
+    programCall: input.legacyCtx.programCall,
     logger: {
       debug: (msg, meta) => logger.debug(msg, meta),
       info: (msg, meta) => logger.info(msg, meta),

@@ -46,6 +46,11 @@ describe('loop.ipc dispatch 特征', () => {
     expect(h.controller.start).toHaveBeenLastCalledWith({ sessionId: 's1', prompt: 'x', intervalMs: undefined, maxTurns: undefined, until: undefined, durable: false });
   });
 
+  it('passes the explicit user handoff from /loop --then to the controller', async () => {
+    await call('start', { sessionId: 's1', prompt: 'check', handoffPrompt: 'read schedule' });
+    expect(h.controller.start).toHaveBeenCalledWith(expect.objectContaining({ handoffPrompt: 'read schedule' }));
+  });
+
   it('start：缺 sessionId / 空白 prompt → LOOP_ERROR 中文文案并记日志', async () => {
     expect(await call('start', { prompt: 'x' })).toEqual({ success: false, error: { code: 'LOOP_ERROR', message: '缺少 sessionId' } });
     expect(await call('start', { sessionId: 's1', prompt: '   ' })).toEqual({ success: false, error: { code: 'LOOP_ERROR', message: '缺少 prompt' } });

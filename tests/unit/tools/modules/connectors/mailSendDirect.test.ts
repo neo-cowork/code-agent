@@ -12,6 +12,7 @@ import { createMailboxConnector } from '../../../../../src/host/connectors/mailb
 import { wasSentByNeo } from '../../../../../src/host/connectors/mailbox/sentMessageIds';
 import type { MailboxStore } from '../../../../../src/host/connectors/mailbox/store';
 import type { MailboxConnectionSettings } from '../../../../../src/shared/contract/settings';
+import { withPrivateMailDraftDiagnostics } from '../../../../../src/host/tools/outboundGuard';
 import { mailSendModule } from '../../../../../src/host/tools/modules/connectors/mailSend';
 import type { CanUseToolFn, ToolContext } from '../../../../../src/host/protocol/tools';
 
@@ -107,6 +108,19 @@ describe('mail_send through the direct mailbox', () => {
     const handler = await mailSendModule.createHandler();
     return handler.execute(args, toolCtx(workingDir), canUseTool);
   }
+
+  it('keeps reply waits in the original turn and still sends ordinary approved drafts', async () => {
+    registerMailbox(await listen());
+    const args = { subject: 'Venue', to: [ADDRESS], content: 'Please quote' };
+    const approved = async () => ({ allow: true as const });
+    const blocked = await withPrivateMailDraftDiagnostics(() => send({ ...args, waitForReply: true }, approved));
+    expect(blocked).toMatchObject({ ok: false, code: 'ORIGINAL_TASK_REQUIRED' });
+    expect(connects).toBe(0);
+    expect(messages).toHaveLength(0);
+    const ordinary = await withPrivateMailDraftDiagnostics(() => send(args, approved));
+    expect(ordinary.ok).toBe(true);
+    expect(messages).toHaveLength(1);
+  });
 
   it('does not open SMTP when approval is denied, and sends exactly one message when allowed', async () => {
     const port = await listen();

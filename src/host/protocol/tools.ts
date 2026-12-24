@@ -160,6 +160,64 @@ export interface ProgrammaticDeclaration extends ToolSchema {
   }[];
 }
 
+/** One run's program budget. Every program in the run spends it together. */
+export interface ProgramBudget {
+  run(program: {
+    readonly code: string;
+    readonly parentId: string;
+    readonly depth: number;
+    readonly signal: AbortSignal;
+    readonly deadlineAt: number;
+    readonly timeoutMs?: number;
+    readonly names: readonly string[];
+    /** A host-owned page boundary. The program can never select or configure it. */
+    readonly read: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
+  }): Promise<ProgramOutcome>;
+}
+
+export type ProgramOutcome =
+  | { ok: true; result: unknown; stats: ProgramStats }
+  | { ok: false; error: string; stats: ProgramStats }
+  // Refused before a process existed: nothing ran, so there is nothing to report.
+  | { ok: false; error: string };
+
+/** Module-internal: read these through ProgramOutcome. */
+interface ProgramStats {
+  readonly pid: number;
+  readonly peakRss: number;
+  readonly cpuMs: number;
+  readonly peakBacklog: number;
+  readonly calls: number;
+  readonly peakActive: number;
+}
+
+/** The request's plan for one declared parent call. */
+export interface ProgramPlan {
+  /** Child tools this request bound. */
+  readonly children: readonly string[];
+  readonly turn: ProgramBudget;
+  /** The session, turn and workspace the request was assembled for. */
+  readonly scope: { readonly sessionId: string; readonly turnId: string; readonly workspace: string };
+}
+
+/**
+ * Host-issued handle for one declared parent call. The engine hands it to the executor,
+ * which hands it to the handler. Tool arguments can never produce one.
+ */
+export interface ProgramCall {
+  /** The live parent call this handle was issued for. It starts nothing under another id. */
+  readonly parentCallId: string;
+  /**
+   * `drift`: identity, workspace or version moved since the request.
+   * `revoked`: current authorization no longer admits the request's plan.
+   */
+  state(): 'valid' | 'drift' | 'revoked';
+  /** True once this handle started its one program. A spent handle starts nothing. */
+  spent(): boolean;
+  /** Hands over the plan once, and only while it is valid. */
+  take(): ProgramPlan | undefined;
+}
+
 export interface ToolSchema {
   readonly name: string;
   readonly description: string;
@@ -369,6 +427,12 @@ export interface ToolContext {
 
   /** Plan mode 控制器，给 EnterPlanMode/ExitPlanMode 用 */
   readonly planMode?: PlanModeController;
+  /**
+   * The request's plan for a declared program's parent call. Issued by the host for the
+   * outermost call only: a child never carries its parent's plan, and no argument can
+   * supply one. Absent = no program may start.
+   */
+  readonly programCall?: ProgramCall;
 
   /** subagent 上下文 snapshot（仅当 tool 在 subagent 内运行时设置）*/
   readonly subagent?: SubagentSnapshot;

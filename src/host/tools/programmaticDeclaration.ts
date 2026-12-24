@@ -14,9 +14,22 @@ const page = (data: string) => `Promise<{ ok: true, data: ${data}, coverage: { s
   + 'state: "complete" | "more" | "truncated" | "unknown", next?: string, coveredRanges: [number, number][], observed: number, expected?: number }, '
   + 'sourceRefs: string[] } | { ok: false, code: string, retryable: boolean, execution: "not_started" | "completed" | "unknown" }>';
 
+/**
+ * The synchronous program exists only inside an isolated Vitest run that opts in by
+ * name. Deployment never registers, sends or executes it, whatever else is configured.
+ */
+export function isolatedProgramTest(): boolean {
+  return process.env.NODE_ENV === 'test' && process.env.VITEST === 'true'
+    && process.env.CODE_AGENT_PTC_ENABLED === 'test';
+}
+
 // Declaration only. Never enumerate this alongside executable workflow tools.
+// Its executable side, when one is registered at all, is this same object: the nested
+// binding and the request plan recognise a program by its identity.
 export const runCodeDeclaration: ProgrammaticDeclaration = {
   name: SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
+  // Every registered name carries its own step phrase; the parent's approval row names the script run.
+  stepLabel: { default: 'runCode' },
   children: [
     {
       schema: globSchema, version: SCRIPT_RUNTIME.PROGRAMMATIC_VERSION, scope: 'workspace', effect: 'read',

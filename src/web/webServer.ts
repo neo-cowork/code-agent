@@ -428,7 +428,10 @@ async function initializeServices(): Promise<void> {
     ]);
     for (const envPath of candidates) {
       if (fs.existsSync(envPath)) {
-        dotenv.config({ path: envPath });
+        const parsed = dotenv.config({ path: envPath }).parsed;
+        const { registerEnvSecretTaints } = await import('../host/security/secretTaintRegistry');
+        if (parsed) registerEnvSecretTaints(parsed, `dotenv:${envPath}`);
+        registerEnvSecretTaints(process.env, 'process.env');
         logger.info(`.env loaded from ${envPath}`);
         break;
       }
