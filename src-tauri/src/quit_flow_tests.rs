@@ -67,10 +67,10 @@ impl Drop for TokenGuard {
     }
 }
 
-/// 进入放有 dist/web/webServer.cjs 桩的临时目录作 cwd，Drop 时还原 cwd 并删除目录。
+/// 进入放有 dist/web/webServer.cjs 桩的临时目录作 cwd，Drop 时只还原 cwd。
+/// 并行测试的子进程可能仍以此为工作目录，按进程创建的目录留给系统清理。
 struct CwdGuard {
     previous: PathBuf,
-    dir: PathBuf,
 }
 
 impl CwdGuard {
@@ -80,15 +80,38 @@ impl CwdGuard {
         fs::write(dir.join("dist/web/webServer.cjs"), "").expect("stub script");
         let previous = std::env::current_dir().expect("cwd");
         std::env::set_current_dir(&dir).expect("enter stub cwd");
-        (Self { previous, dir: dir.clone() }, dir)
+        (Self { previous }, dir)
     }
 }
 
 impl Drop for CwdGuard {
     fn drop(&mut self) {
         let _ = std::env::set_current_dir(&self.previous);
-        let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn inherited_stub_cwd_survives_guard_drop() {
+    let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (guard, dir) = CwdGuard::enter_with_server_stub();
+    // Signal from the child so we know it inherited the stub before restoring cwd.
+    let ready = dir.join("child-ready");
+    let child = thread::spawn(|| {
+        crate::native_desktop::run_command_with_timeout(
+            "sh",
+            &["-c", r#": > child-ready; sleep 0.3; exec sh -c "exit 1""#],
+            Duration::from_secs(5),
+        )
+    });
+    let start = Instant::now();
+    while !ready.exists() && start.elapsed() < Duration::from_secs(3) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    fs::remove_file(ready).expect("child entered stub cwd");
+    drop(guard);
+    let error = child.join().unwrap().unwrap_err();
+    assert!(error.contains("exited with status"), "{error}");
 }
 
 #[test]
@@ -615,6 +638,17 @@ fn quit_dialog_dismissal_mac_application_terminate_keeps_task_running() {
 // 「主线程卡死」= mock 运行时没有事件循环：app.exit(0) 之后永远没有 RunEvent::Exit，
 // 与现场「窗口/webServer 已没、进程不走」同形。时钟倍率 20：5s 宽限 = 250ms 真实时间。
 
+pub(super) struct EmptyRoot(pub PathBuf);
+
+#[derive(Default)]
+pub(super) struct StopTrace(Mutex<Vec<&'static str>>);
+
+pub(super) fn record<R: tauri::Runtime>(app: &tauri::AppHandle<R>, step: &'static str) {
+    if let Some(trace) = app.try_state::<StopTrace>() {
+        trace.0.lock().unwrap().push(step);
+    }
+}
+
 mod watchdog {
     use super::*;
     use crate::exit_watchdog::{exit_deadline, EXIT_WATCHDOG_GRACE};
@@ -682,6 +716,57 @@ mod watchdog {
     /// 让「停止并退出」意图 POST 失败（连接被拒）→ stop_intent_landed 不置位 → 3s 旧通道。
     fn break_intent_post() {
         std::env::set_var("CODE_AGENT_WEB_PORT", closed_port().to_string());
+    }
+
+    #[test]
+    fn stop_hides_before_intent_and_cleanup() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for origin in [
+            QuitFlowOrigin::TauriExit,
+            #[cfg(target_os = "macos")]
+            QuitFlowOrigin::MacApplicationTerminate,
+        ] {
+            for outcome in ["ok", "failed", "missing"] {
+                let (s, probe) = scenario(REAL_SERVER_BODY, "stop-order");
+                s.handle.manage(super::StopTrace::default());
+                for label in ["main", "overlay"] {
+                    tauri::WebviewWindowBuilder::new(&s._app, label, tauri::WebviewUrl::default())
+                        .build().unwrap();
+                }
+                if outcome == "failed" {
+                    break_intent_post();
+                } else if outcome == "missing" {
+                    // Never disturb an existing developer token in the resolved root.
+                    s.handle.manage(super::EmptyRoot(s.data_dir.clone()));
+                }
+                let tauri = matches!(origin, QuitFlowOrigin::TauriExit);
+                #[cfg(target_os = "macos")]
+                s.coordinator.mark_terminate_reply_pending();
+                if tauri {
+                    full_quit(&s);
+                    assert_eq!(s.re_enter_exit_requested(), 0);
+                } else {
+                    crate::execute_quit_exit_plan(
+                        s.handle.clone(), s.coordinator.clone(), origin,
+                        quit_exit_plan(QuitAnswerAction::Quit),
+                    );
+                }
+                assert!(s.shutting_down());
+                assert_eq!(s.coordinator.stop_intent_landed(), outcome == "ok");
+                let requests = s.requests.lock().unwrap();
+                assert_eq!(requests.len(), usize::from(outcome == "ok"));
+                if outcome == "ok" {
+                    assert!(requests[0].starts_with("POST /api/quit-intent "));
+                }
+                #[cfg(target_os = "macos")]
+                assert_eq!(*probe.replies.lock().unwrap(), vec![true]);
+                drop(probe);
+                let trace = s.handle.state::<super::StopTrace>();
+                let steps = trace.0.lock().unwrap();
+                eprintln!("tauri={tauri} outcome={outcome} {steps:?}");
+                assert_eq!(*steps, ["hide", "hide", if outcome == "missing" { "no token" } else { "POST" }, "exit", "cleanup"]);
+            }
+        }
     }
 
     #[test]

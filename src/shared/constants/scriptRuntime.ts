@@ -3,12 +3,21 @@
 // ============================================================================
 
 export const SCRIPT_RUNTIME = {
+  PROGRAMMATIC_MAX_CHILDREN: 64,
+  PROGRAMMATIC_CONCURRENCY: 4,
+  PROGRAMMATIC_DRAIN_MS: 2_000,
+  PROGRAMMATIC_RECHECK_MS: 250,
+  /** Extra attempts for a read that never opened its source. Each one uses a child slot. */
+  PROGRAMMATIC_RETRIES: 2,
+  PROGRAMMATIC_RETRY_DELAY_MS: 50,
   PROGRAMMATIC_VERSION: 1,
   PROGRAMMATIC_PARENT: 'run_code',
   /** 全局并发上限：一次 run 同时在途的 agent() 调用总数。provider-aware 分配见 ConcurrencyGate。 */
   GLOBAL_MAX_CONCURRENCY: 16,
   /** worker 沙箱整体执行超时（ms）：防失控脚本无限跑。 */
   WORKER_TIMEOUT_MS: 30 * 60 * 1000,
+  PROCESS_KILL_GRACE_MS: 500,
+  PROCESS_SAMPLE_TIMEOUT_MS: 2_000,
   /** worker 进程组累计 CPU 时间上限（ms）：忙循环即使堵死 child 事件循环也能被 Host 终止。 */
   WORKER_CPU_TIME_LIMIT_MS: 5 * 60 * 1000,
   /** Host 轮询 worker 进程组 CPU 时间的间隔（ms）。 */

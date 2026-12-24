@@ -179,7 +179,9 @@ export class TaskManager extends EventEmitter {
   }): void {
     this.configService = deps.configService;
     this.planningService = deps.planningService;
+    if (this.runRegistry?.backgroundRunOwner === this) this.runRegistry.backgroundRunOwner = undefined;
     this.runRegistry = deps.runRegistry;
+    if (this.runRegistry) this.runRegistry.backgroundRunOwner = this;
     this.onAgentEvent = deps.onAgentEvent;
     this.readiness.markReady();
     logger.info('TaskManager dependencies initialized');
@@ -352,7 +354,7 @@ export class TaskManager extends EventEmitter {
     sessionId: string,
     message: string,
     attachments?: unknown[],
-    options?: BackgroundRunOptions,
+    { isLaunchCancelled, ...options }: BackgroundRunOptions & { isLaunchCancelled?: () => boolean } = { mode: 'normal' },
     messageMetadata?: MessageMetadata,
     workspaceScope?: WorkspaceScope,
     title?: string,
@@ -363,8 +365,9 @@ export class TaskManager extends EventEmitter {
     }
     if (this.backgroundRuns.has(taskId)) throw new Error(`Background task ${taskId} is already running`);
 
-    const { getBackgroundTaskSessionContext } = await import('./backgroundTaskSessionContext');
-    const session = await getBackgroundTaskSessionContext(sessionId);
+    const session = await (await import('./backgroundTaskSessionContext')).getBackgroundTaskSessionContext(sessionId);
+    // Shutdown can settle an admitted slot while its session is loading, before backgroundRuns owns it.
+    if (isLaunchCancelled?.()) return;
     const delegatedContext = options?.delegatedUserRuleContext ?? recoverDelegatedUserRuleContext(sessionId, taskId);
 
     const inheritedMessageIds = new Set(session?.messages.map((message) => message.id));
@@ -1465,9 +1468,7 @@ let taskManagerInstance: TaskManager | null = null;
  * 获取 TaskManager 单例
  */
 export function getTaskManager(): TaskManager {
-  if (!taskManagerInstance) {
-    taskManagerInstance = new TaskManager();
-  }
+  taskManagerInstance ??= new TaskManager();
   return taskManagerInstance;
 }
 

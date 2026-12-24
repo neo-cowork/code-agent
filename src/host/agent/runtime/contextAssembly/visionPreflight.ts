@@ -5,7 +5,7 @@ import {
   formatVisionPreflightNotice,
   type VisionFailureNoticeItem,
 } from '../../../../shared/i18n/visionPreflight';
-import { getModelDisplayLabel } from '../../../../shared/constants';
+import { getModelDisplayLabel, ROUTED_VISION_MAX_TOKENS } from '../../../../shared/constants';
 import { detectMessageLanguage } from '../../../../shared/sessionTitlePrompt';
 import { extractUserRequest, stripSystemReminderBlocks } from '../../../../shared/utils/turnScaffold';
 import type { MessageContent, ModelMessage } from '../../../agent/loopTypes';
@@ -149,7 +149,7 @@ export async function preflightImagesForMainModel(
 
   const preflightConfig: ModelConfig = {
     ...fallbackConfig,
-    maxTokens: Math.min(fallbackConfig.maxTokens || 2048, 2048),
+    maxTokens: Math.min(fallbackConfig.maxTokens || ROUTED_VISION_MAX_TOKENS, ROUTED_VISION_MAX_TOKENS),
   };
 
   const response = await runInference(

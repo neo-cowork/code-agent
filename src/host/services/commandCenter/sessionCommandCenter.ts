@@ -30,49 +30,27 @@ import { createLogger } from '../infra/logger';
 import { getTaskManager, type TaskManager, type TaskManagerEvent } from '../../task/TaskManager';
 import { SESSION_STOP_REQUESTED_EVENT } from '../../task/taskManagerTypes';
 import { getBackgroundApprovalWithdrawalText } from '../../../shared/i18n/backgroundApprovalWithdrawal';
-import {
-  SessionTaskSlotLedger,
-  getSessionTaskConcurrencyPool,
-  type SessionTaskSlotLedgerOptions,
-  type SessionTaskSlotRecovery,
-} from './sessionTaskSlotLedger';
+import { SessionTaskSlotLedger, getSessionTaskConcurrencyPool, type SessionTaskSlotLedgerOptions, type SessionTaskSlotRecovery } from './sessionTaskSlotLedger';
 import { projectSessionCommandTask } from './sessionCommandTaskProjection';
 import { registerBrowserTakeoverHandoff } from './browserTakeoverTaskHandoff';
 import { createForegroundWake } from './foregroundWake';
 import { relayedInputMetadata } from './relayedInput';
 import { BackgroundShellHold } from './backgroundShellHold';
 import { SessionTaskWaitHold } from './sessionTaskWaitHold';
-import {
-  clearSessionCommandTaskMarker,
-  markSessionCommandTaskRunning,
-  settleSessionCommandTaskMarkerForDeferredProjection,
-} from './sessionCommandTaskRestartRecovery';
-import {
-  deferTerminalResultProjectionUntilAccessible,
-  projectTerminalResult,
-} from './terminalResultProjection';
+import { clearSessionCommandTaskMarker, markSessionCommandTaskRunning, settleSessionCommandTaskMarkerForDeferredProjection } from './sessionCommandTaskRestartRecovery';
+import { deferTerminalResultProjectionUntilAccessible, projectTerminalResult } from './terminalResultProjection';
 import { isSessionNotAccessibleError } from './sessionAccessRetry';
 import { getConfigService } from '../core/configService';
-import {
-  formatSessionCommandTaskIdleFailure,
-  formatSessionTaskApprovalWaitFailure,
-} from '../../../shared/i18n/sessionTaskSlot';
-import {
-  SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS,
-  resolveSessionCommandTaskIdleTimeoutMs,
-} from '../../../shared/constants/sessionCommandCenter';
+import { formatSessionCommandTaskIdleFailure, formatSessionTaskApprovalWaitFailure } from '../../../shared/i18n/sessionTaskSlot';
+import { SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS, resolveSessionCommandTaskIdleTimeoutMs } from '../../../shared/constants/sessionCommandCenter';
 import type { RuntimeInputMode } from '../../../shared/contract/conversationEnvelope';
 import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../../../shared/constants/runtimeInput';
 import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
 import { composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
 import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
+import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport, trackScreenshotCall, type ScreenshotTaskState } from '../desktop/screenshotReport';
 import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../../agent/bashStepOutcome';
-import {
-  closePlanningTasksForHandoff,
-  findRunningSameDeliverable,
-  pendingDraftLeftovers,
-  linkPlanningTasksToHandoff,
-} from './sessionWorkHandoff';
+import { closePlanningTasksForHandoff, findRunningSameDeliverable, pendingDraftLeftovers, linkPlanningTasksToHandoff } from './sessionWorkHandoff';
 
 import { resolveRunUserRuleContext, type RunUserRuleContext } from '../../permissions/runPolicySnapshot';
 
@@ -80,7 +58,7 @@ const logger = createLogger('SessionCommandCenter');
 
 type SessionCommandTaskStatus = 'queued' | 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled';
 
-export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'deletePrivacyFolder'> {
+export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'leftoverPaths' | 'deletePrivacyFolder'> {
   id: string;
   sessionId: string;
   title: string;
@@ -204,6 +182,10 @@ function compactSummary(value: string | undefined, fallback: string): string {
 
 export class SessionCommandCenter {
   private readonly startedToolCallsByTask = new Map<string, Set<string>>();
+  // Queued tasks have no registry handle. Keep cancellations visible through both message writes.
+  private readonly unprojected = new Map<string, string>();
+  get pendingStopTasks(): ReadonlyMap<string, string> { return this.unprojected; }
+
   private readonly tasksBySession = new Map<string, Map<string, SessionCommandTask>>();
   private readonly ledgers = new Map<string, SessionTaskSlotLedger>();
   /** 在途工具调用的名字（`${taskId}:${toolCallId}` → 工具名）；tool_call_end 即删，只活在途调用。 */
@@ -327,6 +309,7 @@ export class SessionCommandCenter {
     };
     this.userRuleContexts.set(task, delegatedUserRuleContext);
     this.tasks(input.sessionId).set(id, task);
+    this.unprojected.set(id, task.sessionId);
     syncBackgroundTaskScreenshotPolicy(task);
     backgroundChildAdmitted(task);
     registerBackgroundRunGrantScope(task.sessionId, task.id, task.parentRunId);
@@ -604,6 +587,14 @@ export class SessionCommandCenter {
     return false;
   }
 
+  // All sessions have withdrawn their queues. Persist stop even if a tool never returns.
+  settleStoppedDelegations(): void {
+    for (const [id, sessionId] of this.unprojected) {
+      const task = this.tasksBySession.get(sessionId)?.get(id);
+      if (task && !TERMINAL.has(task.status)) void this.settle(task, 'cancelled');
+    }
+  }
+
   private launch(task: SessionCommandTask): void {
     task.status = 'running';
     task.updatedAt = Date.now();
@@ -624,6 +615,7 @@ export class SessionCommandCenter {
           ...task.options,
           mode: task.options?.mode ?? 'normal',
           runRegistration: 'auxiliary',
+          isLaunchCancelled: () => task.status === 'cancelled',
           delegatedUserRuleContext,
           runId: task.id,
           parentRunId: task.parentRunId,
@@ -750,6 +742,7 @@ export class SessionCommandCenter {
       const call = event.data as Partial<ToolCall> | undefined;
       if (typeof call?.id === 'string' && typeof call.name === 'string') {
         this.toolNamesByCallId.set(`${taskId}:${call.id}`, call.name);
+        trackScreenshotCall(task, call.name);
         const disclosure = call.guiTakeoverDisclosure;
         const guiDisclosures = task.progress?.guiDisclosures ?? [];
         if (disclosure?.code === 'gui_takeover' && !guiDisclosures.some((entry) => entry.callId === call.id)) {
@@ -779,6 +772,10 @@ export class SessionCommandCenter {
     if (event.type === 'tool_call_end') {
       const result = event.data as ToolResult;
       const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
+      if (tool === 'screenshot' && !task.nonScreenshotToolSeen && (task.screenshotCallCount ?? 0) <= 1
+        && isBuiltInScreenshotAnalysisResult(result)) {
+        task.screenshotReport = { success: result.success, content: screenshotTaskReport(result) };
+      }
       const meta = result.metadata;
       if ((tool === 'Browser' || tool === 'browser_action') && meta?.action === 'execute_goal'
         && meta.sentFormData === true && meta.fromCache !== true) {
@@ -913,6 +910,11 @@ export class SessionCommandCenter {
     modelNote?: string,
   ): Promise<void> {
     if (TERMINAL.has(task.status) || hasBackgroundQuestionAtShutdown(task.id)) return;
+    if (status === 'completed' && task.screenshotReport && !task.screenshotReport.success) {
+      status = 'failed';
+      detail = task.screenshotReport.content;
+      modelNote = undefined;
+    }
     const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
     const { leftoverPaths, deletedPaths, deletePrivacyFolder } = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete, true);
     const settlement = resolveBackgroundRunSettlement({
@@ -966,6 +968,7 @@ export class SessionCommandCenter {
       : undefined;
     if (deletedBasenames?.length) task.deletedTargetBasenames = deletedBasenames;
     task.status = status;
+    if (status !== 'cancelled') this.unprojected.delete(task.id);
     task.detail = detail;
     task.summary = compactSummary(
       singleSentenceDeleteReceipt ?? cleaned.plainDetail,
@@ -1028,6 +1031,7 @@ export class SessionCommandCenter {
     let terminalResultDelivered = false;
     try {
       await this.projectTerminalResult(task, status);
+      this.unprojected.delete(task.id);
       terminalResultDelivered = true;
       clearSessionCommandTaskMarker(task.id);
     } catch (error) {
@@ -1047,11 +1051,13 @@ export class SessionCommandCenter {
           status,
           write: (deferredTask, deferredStatus) => this.projectTerminalResult(deferredTask, deferredStatus),
           onSettled: (outcome) => {
+            this.unprojected.delete(task.id);
             if (outcome === 'exhausted') return;
             clearSessionCommandTaskMarker(task.id);
           },
         });
       } else {
+        this.unprojected.delete(task.id);
         clearSessionCommandTaskMarker(task.id);
       }
     }
@@ -1059,6 +1065,8 @@ export class SessionCommandCenter {
     if (task.leftoverPaths) {
       // Terminal projection owns the parent reply, including retries. No second model turn.
       wakeSkipped = 'delete_incomplete_fixed_reply';
+    } else if (task.screenshotReport) {
+      wakeSkipped = 'screenshot_report';
     } else if (task.sensitiveStepReport) {
       wakeSkipped = 'wake_skipped_sensitive_step_report';
       logger.info('foreground_wake_skipped_sensitive_step_report', { taskId: task.id });

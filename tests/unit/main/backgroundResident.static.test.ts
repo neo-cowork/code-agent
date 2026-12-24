@@ -55,7 +55,9 @@ describe('scheduled-only shell residency and explicit complete quit', () => {
     expect(dialog).not.toMatch(/allow_exit|app\.exit|set_background_continue|post_quit_intent|arm_background_continue_detach/);
     const helper = between('fn execute_quit_exit_plan<', 'static MAC_QUIT_GUARD_APP:');
     expect(helper).toContain('post_quit_intent(');
-    expect(helper).toMatch(/set_stop_intent_landed\(\);\s*hide_windows_for_stop_wait\(&app\)/);
+    expect(helper).toMatch(/\) \{\s*hide_windows_for_stop_wait\(&app\);/);
+    expect(helper.indexOf('hide_windows_for_stop_wait(&app)')).toBeLessThan(helper.indexOf('post_quit_intent('));
+    expect(helper).toMatch(/else if !quit_guard::post_quit_intent\([\s\S]*?else if plan\.cleanup_server \{[^}]*coordinator\.set_stop_intent_landed\(\);/);
     expect(helper.indexOf('post_quit_intent(')).toBeLessThan(helper.indexOf('allow_exit()'));
     expect(helper).toContain('app.exit(0)');
     expect(helper).toContain('cleanup_server(&app)');

@@ -253,6 +253,7 @@ export function rowToSession(row: SQLiteRow): StoredSession {
     archivedAt: isArchived ? (row.updated_at as number) : undefined,
     isDeleted,
     gitBranch: row.git_branch as string | undefined,
+    executionMode: row.execution_mode === 'worktree' ? 'worktree' : 'local',
     projectId: (row.project_id as string) || undefined
   };
 }

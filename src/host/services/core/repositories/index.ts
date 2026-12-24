@@ -24,6 +24,7 @@ export { CaptureRepository } from './CaptureRepository';
 export { ExperimentRepository } from './ExperimentRepository';
 export { AnnotationRepository, type AnnotationRow } from './AnnotationRepository';
 export { ProjectRepository } from './ProjectRepository';
+export { WorktreeRepository } from './WorktreeRepository';
 export {
   NeoWorkCardRepository,
   type AppendNeoWorkCardRevisionOptions,

@@ -96,6 +96,7 @@ export interface ToolContext {
    * 只在最外层工具调用上签发，缺省 = 通道关闭。
    */
   executeTool?: import('../protocol/tools').ToolContext['executeTool'];
+  program?: import('../protocol/tools').ProgramPort;
   emit?: (event: string, data: unknown) => void;
   emitEvent?: (event: string, data: unknown) => void; // Alias for emit
   planningService?: unknown; // PlanningService instance for persistent planning
@@ -297,4 +298,11 @@ export interface ToolExecutionResult {
   result?: unknown; // For caching purposes
   fromCache?: boolean; // Indicates if result was from cache
   metadata?: Record<string, unknown>; // Additional metadata for UI/workflow
+  /**
+   * Set only by ToolExecutor when Neo wrote `output` itself instead of running the tool: the parts
+   * of it that came from outside, such as a window's field label. The Jev injection scan reads these
+   * in place of Neo's own wording. Tool, MCP and plugin results are mapped field by field and never
+   * carry it, so outside content cannot claim to be a Neo receipt.
+   */
+  untrustedOutputText?: string;
 }

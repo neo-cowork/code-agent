@@ -23,6 +23,7 @@ const COMPUTER_ERROR_CODES: Record<ComputerUseStateErrorKindV1, SurfaceExecution
   target_missing: 'SURFACE_TARGET_NOT_OWNED',
   delivery_unknown: 'SURFACE_DELIVERY_UNKNOWN',
   verification_failed: 'SURFACE_POSTCONDITION_FAILED',
+  scroll_unchanged: 'SURFACE_POSTCONDITION_FAILED',
   provider_error: 'SURFACE_TRANSPORT_UNAVAILABLE',
 };
 
@@ -33,7 +34,7 @@ export function projectSurfaceComputerError(
   return new SurfaceExecutionRuntimeError({
     code: COMPUTER_ERROR_CODES[input.kind],
     message: input.message,
-    phase: input.kind === 'verification_failed' ? 'verify' : 'act',
+    phase: input.kind === 'verification_failed' || input.kind === 'scroll_unchanged' ? 'verify' : 'act',
     retryable: input.kind !== 'invalid_request',
     userActionRequired: input.kind === 'target_missing',
     recommendedAction: input.kind === 'delivery_unknown'

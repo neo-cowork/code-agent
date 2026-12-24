@@ -166,6 +166,7 @@ describe('MessageContent relative file links', () => {
 
     await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(
       `${OWNER_WORKING_DIRECTORY}/dogfood-9442-shells.txt`,
+      { artifactSessionId: OWNER_SESSION_ID },
     ));
     expect(openPreview).not.toHaveBeenCalledWith(`${ACTIVE_WORKING_DIRECTORY}/dogfood-9442-shells.txt`);
     expect(previewContents).toEqual([GENERATED_ROOT_CONTENT]);
@@ -193,6 +194,7 @@ describe('MessageContent relative file links', () => {
 
     await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(
       `${OWNER_WORKING_DIRECTORY}/archive/loose.txt`,
+      { artifactSessionId: OWNER_SESSION_ID },
     ));
     expect(domainInvoke).toHaveBeenCalledWith('workspace', 'findFile', {
       dirPath: OWNER_WORKING_DIRECTORY,
@@ -256,6 +258,7 @@ describe('MessageContent relative file links', () => {
 
     await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(
       `${OWNER_WORKING_DIRECTORY}/notes/dogfood-9442-shells.txt`,
+      { artifactSessionId: OWNER_SESSION_ID },
     ));
   });
 
@@ -278,6 +281,7 @@ describe('MessageContent relative file links', () => {
 
     await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(
       `${OWNER_WORKING_DIRECTORY}/dogfood-9442-background.txt`,
+      { artifactSessionId: OWNER_SESSION_ID },
     ));
   });
 
@@ -304,7 +308,7 @@ describe('MessageContent relative file links', () => {
     await clickLink(restored, 'dogfood-9442-shells.txt');
 
     await waitFor(() => expect(openPreview).toHaveBeenCalledTimes(2));
-    expect(openPreview).toHaveBeenLastCalledWith(`${OWNER_WORKING_DIRECTORY}/dogfood-9442-shells.txt`);
+    expect(openPreview).toHaveBeenLastCalledWith(`${OWNER_WORKING_DIRECTORY}/dogfood-9442-shells.txt`, { artifactSessionId: OWNER_SESSION_ID });
   });
 
   it('routes an external HTTP URL ending in a previewable suffix to the browser rail', async () => {
@@ -356,6 +360,7 @@ describe('MessageContent relative file links', () => {
 
     await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(
       `${ACTIVE_WORKING_DIRECTORY}/report.html`,
+      { artifactSessionId: OWNER_SESSION_ID },
     ));
   });
 

@@ -106,8 +106,18 @@ describe('cron 模板 en 档 agent 提示词', () => {
     expect(table).toContain('<cron_alert>…</cron_alert>');
   });
 
-  it('晨间分诊 en：四个契约行与邮件/日历工具名逐字保留；绑角色追加起草块', () => {
+  it('晨间分诊 en：四个契约行逐字保留；绑角色追加说明只读限制的起草块', () => {
     const unbound = template('morning-triage').generate({}, 'en');
+    expect(unbound.agentPrompt).toBe(
+      'Please give me a morning triage of my unread email, instant messages, and calendar changes since last night. ' +
+      'First take stock of the connections I currently have (mail, IM, calendar) and use whatever is available. ' +
+      'Sort the items worth attention into three tiers — "Must handle today" / "Can wait" / "Just so you know" — with at most 5 items per tier, picking the most important ones; for each item, one sentence on what it is and why it belongs in that tier. ' +
+      'If there is nothing to handle or worth knowing this morning, say so plainly as "Nothing needs attention this morning"; do not pad with filler items and do not produce an empty list. ' +
+      'In both the final reply and the run summary, keep findings from sources read first. Whether some or all sources are disconnected or a connected source failed to read, give each unread source its own line starting with "Not read: <source>" (Mail, Calendar, WeChat/IM), with the specific reason and next step. ' +
+      'For disconnected mail or calendar, point to Connectors. If a personal chat line is provided, use it verbatim for WeChat/IM just once in each. A read failure must never be reported as "Nothing needs attention this morning". ' +
+      'If there are no mail/IM/calendar connections at all, do not report an error: state in the output which connections are missing and what each would add, and suggest that I connect them in Settings.' +
+      EN_OUTPUT_LANGUAGE_SUFFIX,
+    );
     expect(unbound.agentPrompt).toContain('Nothing needs attention this morning');
     expect(unbound.agentPrompt).toContain('Not read: <source>');
     expect(unbound.agentPrompt).not.toContain('Draft N (not sent)');
@@ -118,16 +128,23 @@ describe('cron 模板 en 档 agent 提示词', () => {
     expect(bound.agentPrompt).toContain('"save draft N"');
     expect(bound.agentPrompt).toContain('Nothing needs attention this morning');
     expect(bound.agentPrompt).toContain('Not read: <source>');
-    expect(bound.agentPrompt).toContain('mail_send');
-    expect(bound.agentPrompt).toContain('mail_draft');
-    expect(bound.agentPrompt).toContain('calendar_create_event');
-    expect(bound.agentPrompt).toContain('calendar_update_event');
-    expect(bound.agentPrompt).toContain('calendar_delete_event');
+    expect(bound.agentPrompt).toContain('This run is read-only: do not send anything from my mailbox, do not save drafts there, and do not create, change, or delete any calendar event; drafts live only in this morning brief. On a final line');
     expect(bound.agentPrompt.startsWith(unbound.agentPrompt.replace(EN_OUTPUT_LANGUAGE_SUFFIX, ''))).toBe(true);
     // 除草稿块外其余字段与未绑定草稿一致（与中文版同构）
     const { agentPrompt: _p, agentRoleId: _r, ...boundRest } = bound;
     const { agentPrompt: _p2, agentRoleId: _r2, ...unboundRest } = unbound;
     expect(boundRest).toEqual(unboundRest);
+  });
+
+  it.each(['zh', 'en'] as const)('no template exposes the five mail/calendar write tool names (%s)', (language) => {
+    expect(CRON_TEMPLATES.map((t) => t.id)).toEqual(expect.arrayContaining([...EN_TEMPLATE_IDS, 'group-listen']));
+    for (const t of CRON_TEMPLATES) {
+      for (const roleId of ['', 'assistant-lin']) {
+        const draft = t.generate({ roleId, url: 'https://example.com', calendarId: 'cal_9',
+          baseAppToken: 'basetkn', tableId: 'tbl01', task: 'summarize release mentions' }, language);
+        expect(JSON.stringify(draft), t.id).not.toMatch(/mail_send|mail_draft|calendar_create_event|calendar_update_event|calendar_delete_event/);
+      }
+    }
   });
 
   it('group-listen：en 档提示词仍是用户输入的一句话任务，name/description 照 en 档规则', () => {

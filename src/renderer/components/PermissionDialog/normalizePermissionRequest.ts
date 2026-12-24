@@ -46,6 +46,7 @@ export function normalizePermissionRequest(
     details: {
       demoSend: request.tool === 'browser_action.demo_send' && request.outsideAgentTurn && request.forceConfirm
         ? request.details.demoSend : undefined,
+      screenshotSend: request.details.screenshotSend,
       pluginId: request.details.pluginId,
       pluginName: request.details.pluginName,
       outboundMasked: request.details.outboundMasked,
@@ -63,6 +64,7 @@ export function normalizePermissionRequest(
       server: request.details.server,
       toolName: request.details.toolName,
       connectorAccess: request.details.connectorAccess,
+      connectorWriteTarget: request.details.connectorWriteTarget,
       localConnector: request.details.localConnector,
       purpose: request.details.purpose,
       userRequest: request.outsideAgentTurn ? undefined : request.details.userRequest,

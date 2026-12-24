@@ -517,11 +517,15 @@ export class OrchestratorPermissionIsland {
 
   // Both close_agent and the member stop button abort the member's own controller.
   // The island also holds unrelated requests, so never drain it for a member stop.
+  private readonly childSignals = new WeakMap<PermissionRequest, AbortSignal>();
+
   private bindMemberCancellation(request: PermissionRequest, pending: Promise<PermissionAskResult>): Promise<PermissionAskResult> {
-    if (!request.agentId || !request.sessionId) return pending;
-    const member = getSpawnGuard().get(request.agentId, { sessionId: request.sessionId });
-    if (!member) return pending;
-    const signal = member.abortController.signal;
+    const member = request.agentId && request.sessionId
+      ? getSpawnGuard().get(request.agentId, { sessionId: request.sessionId }) : undefined;
+    const child = this.childSignals.get(request);
+    const signal = member && child ? AbortSignal.any([member.abortController.signal, child])
+      : child ?? member?.abortController.signal;
+    if (!signal) return pending;
     const cancel = () => this.cancelPendingRequest(request.id);
     if (signal.aborted) {
       cancel();
@@ -533,7 +537,9 @@ export class OrchestratorPermissionIsland {
 
   async requestPermission(
     request: OrchestratorPermissionRequest,
+    childSignal?: AbortSignal,
   ): Promise<PermissionAskResult> {
+    if (childSignal?.aborted) return { approved: false, denialSource: 'cancelled' };
     const details = withUserRequestQuote(request.sessionId, connectorApprovalDetails(request), quoteAnchorAfterSteer(request.sessionId, request.sourceMessageId));
     const fullRequest: PermissionRequest = {
       ...request,
@@ -545,6 +551,7 @@ export class OrchestratorPermissionIsland {
       ...(this.backgroundTask ? { backgroundTask: this.backgroundTask } : {}),
     };
 
+    if (childSignal) this.childSignals.set(fullRequest, childSignal);
     // details 里混着模型参数：同名键一律由 host 覆盖，防自报。
     delete fullRequest.details.alwaysAllow;
     if (canAlwaysAllow(fullRequest)) fullRequest.details.alwaysAllow = true;
@@ -632,7 +639,7 @@ export class OrchestratorPermissionIsland {
       // Full Access 仍弹卡的取证（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：
       // 一行日志点破「谁在问」——问了什么（脱敏命令摘要）、哪条规则（decisionTrace 的
       // <layer>:<rule>，截 8 条）、哪个 skill 边界、哪个执行器来源（desktop/subagent/...）。
-      commandSummary: buildParkedArgsPreview(fullRequest) ?? null,
+      commandSummary: details.connectorWriteTarget ? null : buildParkedArgsPreview(fullRequest) ?? null,
       decisionRuleIds: decisionRuleIdsFromTrace(fullRequest.decisionTrace),
       skillBoundary: origin?.skillBoundary ?? null,
       ledgerOrigin: origin?.ledgerOrigin ?? null,
@@ -926,6 +933,7 @@ export class OrchestratorPermissionIsland {
       });
 
       const row = buildApprovalLedgerRow(fullRequest, permissionLevel, kind, argsPreview, writeGrantFolder);
+      if (this.backgroundTaskLane) row.payload.backgroundLane = true;
       try {
         repo.insert(row);
       } catch (err) {

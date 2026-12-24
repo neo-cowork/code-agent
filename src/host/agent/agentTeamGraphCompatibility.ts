@@ -134,7 +134,33 @@ export function createAgentTeamGraphCompatibility(input: {
       toolCalls: evt.snapshot.tools.length,
     });
   };
-  const onTaskComplete = (evt: { taskId: string; result: { success: boolean; duration: number; output?: string; error?: string; filesChanged?: string[] } }) => {
+  const onTaskWorktree = (evt: {
+    taskId: string;
+    role: string;
+    worktreePath: string;
+    worktreeBranch: string;
+    parentWorktreePath: string;
+  }) => {
+    emitter.agentUpdated(scope, evt.taskId, {
+      status: 'running',
+      worktreePath: evt.worktreePath,
+      worktreeBranch: evt.worktreeBranch,
+      parentWorktreePath: evt.parentWorktreePath,
+    });
+  };
+  const onTaskComplete = (evt: {
+    taskId: string;
+    result: {
+      success: boolean;
+      duration: number;
+      output?: string;
+      error?: string;
+      filesChanged?: string[];
+      worktreePath?: string;
+      worktreeBranch?: string;
+      parentWorktreePath?: string;
+    };
+  }) => {
     if (checked) {
       if (evt.result.success && checkOf(evt.taskId)?.kind === 'author') return holdAuthor(evt.taskId);
       endAuthor(reviewedBy(evt.taskId));
@@ -143,7 +169,11 @@ export function createAgentTeamGraphCompatibility(input: {
       return;
     }
     if (evt.result.success) {
-      emitter.agentCompleted(scope, evt.taskId, evt.result.output, evt.result.filesChanged);
+      emitter.agentCompleted(scope, evt.taskId, evt.result.output, evt.result.filesChanged, {
+        worktreePath: evt.result.worktreePath,
+        worktreeBranch: evt.result.worktreeBranch,
+        parentWorktreePath: evt.result.parentWorktreePath,
+      });
       coordSession?.complete(evt.taskId, evt.result.output ?? '');
       // 协作可见性（P1-3）：解析子代理自报的人话状态 / 决策 → 讨论流
       const report = parseStatusReport(evt.result.output ?? '');
@@ -200,6 +230,7 @@ export function createAgentTeamGraphCompatibility(input: {
 
   coordinator.on('task:start', onTaskStart);
   coordinator.on('task:progress', onTaskProgress);
+  coordinator.on('task:worktree', onTaskWorktree);
   coordinator.on('task:complete', onTaskComplete);
   coordinator.on('task:error', onTaskError);
   coordinator.on('discovery', onDiscovery);
@@ -209,6 +240,7 @@ export function createAgentTeamGraphCompatibility(input: {
     dispose(): void {
       coordinator.off('task:start', onTaskStart);
       coordinator.off('task:progress', onTaskProgress);
+      coordinator.off('task:worktree', onTaskWorktree);
       coordinator.off('task:complete', onTaskComplete);
       coordinator.off('task:error', onTaskError);
       coordinator.off('discovery', onDiscovery);

@@ -19,6 +19,7 @@
 // ============================================================================
 
 import { MODEL_API_KEY_MISSING_CODE } from '../errorClassifier';
+import { createStreamWatchdog } from './streamWatchdog';
 import { generateText, streamText, jsonSchema, tool as aiTool } from 'ai';
 import { normalizeAiSdkUsage } from '../providers/wrappers/usageNormalization';
 import { extractToolCallMeta } from '../providers/toolCallMeta';
@@ -46,8 +47,6 @@ import type { ToolCall, ToolDefinition, ModelConfig } from '../../../shared/cont
 import {
   MODEL_API_ENDPOINTS,
   PROVIDER_TIMEOUT,
-  SSE_FIRST_BYTE_TIMEOUT,
-  SSE_INACTIVITY_TIMEOUT,
   STREAM_RECONNECT_MAX,
   STREAM_RECONNECT_BACKOFF_CAP_MS,
   INFERENCE_TIMEOUTS,
@@ -75,7 +74,7 @@ import {
   ORPHANED_TOOL_CALL_PLACEHOLDER,
   wrapTransientSystemReminder,
 } from '../providers/shared';
-import { summarizeModelErrorForUser } from '../../../shared/modelErrorDiagnostics';
+import { RepeatedFirstOutputTimeout, summarizeModelErrorForUser } from '../../../shared/modelErrorDiagnostics';
 import { getHostUiLocale, getHostUiSurface } from '../../config/hostUiLocale';
 import { aiSdkStreamError } from './aiSdkStreamError';
 import { logger, makeAiSdkFetch } from './aiSdkFetch';
@@ -106,7 +105,6 @@ import {
   emitNonStreamingFallbackResult,
   finalToolInput,
   finishStreamTextBlock,
-  isStreamOutputActivityPart,
   mergeAttemptUsage,
   registerToolCall,
   safeParse,
@@ -171,11 +169,15 @@ function resolveProviderRequest(config: ModelConfig): ProviderRequest {
 }
 
 // ── provider 解析：优先专用包（专用包能处理 thinking 回传等坑，通用 openai-compatible 不行）──
+type ScreenshotGuard = { checkScreenshot?: (url: string, body: unknown) => void };
+
 function resolveModel(
   config: ModelConfig,
   req: ProviderRequest,
-  options?: { searchEnabled?: boolean; streamResumeEndpointPath?: string },
+  options?: ScreenshotGuard & { onDispatch?: (bytes: number) => void; searchEnabled?: boolean; streamResumeEndpointPath?: string },
 ): LanguageModel {
+  const makeFetch = (transform?: Parameters<typeof makeAiSdkFetch>[1], dropRejectedReasoningEffort = false) =>
+    makeAiSdkFetch(config.provider, transform, { dropRejectedReasoningEffort, onDispatch: options?.onDispatch, checkScreenshot: options?.checkScreenshot });
   switch (config.provider) {
     case 'deepseek':
       // deepseek 不走 default case 的 createOpenAICompatible，vendorCompat 的
@@ -188,16 +190,16 @@ function resolveModel(
         baseURL: options?.streamResumeEndpointPath
           ? withEndpointPath(req.baseURL ?? MODEL_API_ENDPOINTS.deepseek, options.streamResumeEndpointPath)
           : req.baseURL,
-        fetch: makeAiSdkFetch(config.provider, buildVendorCompatSettings(config, options).transformRequestBody),
+        fetch: makeFetch(buildVendorCompatSettings(config, options).transformRequestBody),
       })(config.model);
     case 'anthropic':
     case 'claude':
-      return createAnthropic({ apiKey: req.apiKey, baseURL: req.baseURL ? normalizeAnthropicBaseUrl(req.baseURL) : MODEL_API_ENDPOINTS.claude, fetch: makeAiSdkFetch(config.provider), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
+      return createAnthropic({ apiKey: req.apiKey, baseURL: req.baseURL ? normalizeAnthropicBaseUrl(req.baseURL) : MODEL_API_ENDPOINTS.claude, fetch: makeFetch(), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
     case 'gemini':
       // 原生 Generative Language API（generateContent/streamGenerateContent + x-goog-api-key）由
       // @ai-sdk/google 接管，替掉手搓 convertToGeminiMessages/handleGeminiStream。默认端点已含
       // /v1beta，与 provider 期望一致；国际端点经 aiSdkFetch 的 getHttpsAgent 走代理。
-      return createGoogleGenerativeAI({ apiKey: req.apiKey, baseURL: req.baseURL ?? MODEL_API_ENDPOINTS.gemini, fetch: makeAiSdkFetch(config.provider) })(config.model);
+      return createGoogleGenerativeAI({ apiKey: req.apiKey, baseURL: req.baseURL ?? MODEL_API_ENDPOINTS.gemini, fetch: makeFetch() })(config.model);
     case 'openrouter':
       // 官方 provider 自带 OpenRouter 推荐 headers + tool schema normalize（替掉 legacy 的
       // normalizeJsonSchema 手搓）。HTTP-Referer/X-Title 是 OpenRouter 应用署名约定，沿用 legacy 值。
@@ -205,7 +207,7 @@ function resolveModel(
         apiKey: req.apiKey,
         baseURL: req.baseURL ?? MODEL_API_ENDPOINTS.openrouter,
         headers: { 'HTTP-Referer': 'https://code-agent.app', 'X-Title': 'Agent Neo' },
-        fetch: makeAiSdkFetch(config.provider),
+        fetch: makeFetch(),
       })(config.model);
     default: {
       if (!req.baseURL) {
@@ -216,7 +218,7 @@ function resolveModel(
       }
       // 自定义 provider 的 claude 协议走 Anthropic Messages。缺省 / responses / openai 仍走下面的兼容路径。
       if (resolveAdapterProtocol(config) === 'claude') {
-        return createAnthropic({ apiKey: req.apiKey, baseURL: normalizeAnthropicBaseUrl(req.baseURL), fetch: makeAiSdkFetch(config.provider), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
+        return createAnthropic({ apiKey: req.apiKey, baseURL: normalizeAnthropicBaseUrl(req.baseURL), fetch: makeFetch(), ...resolveAiSdkAnthropicHeaderOption(config) })(config.model);
       }
       // openai-compatible provider 默认请求流式 usage；zhipu/moonshot/xiaomi 再叠加 vendor
       // quirks。明确拒绝 stream_options 的端点由能力矩阵 requestCompat.noStreamOptions 关闭。
@@ -227,7 +229,7 @@ function resolveModel(
         apiKey: req.apiKey,
         // transformRequestBody is applied inside the fetch wrapper (it is not a
         // native createOpenAICompatible option); includeUsage/headers are native.
-        fetch: makeAiSdkFetch(config.provider, vendor.transformRequestBody, { dropRejectedReasoningEffort: true }),
+        fetch: makeFetch(vendor.transformRequestBody, true),
         ...vendor,
       })(config.model);
     }
@@ -585,7 +587,7 @@ export async function inferenceViaAiSdk(
   config: ModelConfig,
   onStream?: StreamCallback,
   signal?: AbortSignal,
-  options?: InferenceOptions,
+  options?: InferenceOptions & ScreenshotGuard,
 ): Promise<ModelResponse> {
   // 可逆出云密钥掩码（N-PROMPT-SECRET-MASK）：与 ModelRouter._callProvider 同一模块同一
   // 语义——开关开时出云掩码、流式/回包还原；掩码失败 fail-closed 上抛（SDK 不被调用，
@@ -633,7 +635,7 @@ async function runInferenceViaAiSdk(
   config: ModelConfig,
   onStream?: StreamCallback,
   signal?: AbortSignal,
-  options?: InferenceOptions,
+  options?: InferenceOptions & ScreenshotGuard,
 ): Promise<ModelResponse> {
   const effectiveOptions = resolveAiSdkArtifactInferenceOptions(messages, onStream, options, config);
   const requestConfig: ModelConfig = effectiveOptions?.reasoningEffort
@@ -674,7 +676,8 @@ async function runInferenceViaAiSdk(
       'unsupported',
     );
   }
-  const model = resolveModel(requestConfig, req, effectiveOptions);
+  const dispatch: { current?: (bytes: number) => void } = {};
+  const model = resolveModel(requestConfig, req, { ...effectiveOptions, onDispatch: streaming ? bytes => dispatch.current?.(bytes) : undefined });
   let aiTools: ToolSet | undefined;
   let aiPrompt: AiSdkPromptShape;
   try {
@@ -694,7 +697,7 @@ async function runInferenceViaAiSdk(
   }
 
   if (streaming) {
-    return streamViaAiSdk({ model, aiPrompt, aiTools, config: requestConfig, req, onStream, signal, options: effectiveOptions, messages: replayMessages });
+    return streamViaAiSdk({ dispatch, model, aiPrompt, aiTools, config: requestConfig, req, onStream, signal, options: effectiveOptions, messages: replayMessages });
   }
   return generateViaAiSdk({ model, aiPrompt, aiTools, config: requestConfig, signal, options: effectiveOptions, messages: replayMessages });
 }
@@ -843,6 +846,7 @@ async function generateViaAiSdk(params: {
 // ── 流式：streamText 消费 stream，事件→StreamChunk（对齐 sseStream openAISSEStream），
 //    最终累积出与非流式同形状的 ModelResponse。服务主 agent loop 的逐字输出 ──
 async function streamViaAiSdk(params: {
+  dispatch: { current?: (bytes: number) => void };
   model: LanguageModel;
   aiPrompt: AiSdkPromptShape;
   aiTools: ToolSet | undefined;
@@ -894,6 +898,7 @@ async function streamViaAiSdk(params: {
       if (streamResume?.mode === 'prefix-param') {
         attemptModel = resolveModel(config, req, {
           searchEnabled: options?.searchEnabled,
+          onDispatch: bytes => params.dispatch.current?.(bytes),
           streamResumeEndpointPath: streamResume.endpointPath,
         });
       }
@@ -952,25 +957,10 @@ async function streamViaAiSdk(params: {
       if (tail) emitText(tail);
     };
 
-    // 首字节 / inactivity 看门狗：AI SDK 流式默认无超时，旧 sseStream 路径有
-    // SSE_FIRST_BYTE_TIMEOUT/SSE_INACTIVITY_TIMEOUT，迁移时丢了——provider 流卡住会一直挂。
-    // 自管 timer（fake-timer 可控）超时即 abort watchdog，与外部 signal 组合喂 streamText；
-    // 命中后 catch 据 timedOutKind 改成 retryStrategy 认得的瞬态文案（首字节前才重试，emittedOutput 兜底）。
-    const firstByteMs = options?.firstByteTimeoutMs ?? SSE_FIRST_BYTE_TIMEOUT;
-    const inactivityMs = options?.inactivityTimeoutMs ?? SSE_INACTIVITY_TIMEOUT;
     const requestTemperature = resolveAiSdkRequestTemperature(config);
     const providerOptions = resolveAiSdkProviderOptions(config);
-    const watchdog = new AbortController();
-    let timedOutKind: 'first-byte' | 'stream inactivity' | null = null;
-    let activityTimer: ReturnType<typeof setTimeout> | undefined;
-    const armWatchdog = (ms: number, kind: 'first-byte' | 'stream inactivity'): void => {
-      if (activityTimer) clearTimeout(activityTimer);
-      activityTimer = setTimeout(() => { timedOutKind = kind; watchdog.abort(); }, ms);
-    };
-    const stopWatchdog = (): void => {
-      if (activityTimer) { clearTimeout(activityTimer); activityTimer = undefined; }
-    };
-    armWatchdog(firstByteMs, 'first-byte');
+    const watchdog = createStreamWatchdog(config.model, attempt + 1, timeoutRetriesUsed, options);
+    params.dispatch.current = watchdog.dispatch;
     const streamSignal = signal ? AbortSignal.any([signal, watchdog.signal]) : watchdog.signal;
 
     try {
@@ -995,9 +985,8 @@ async function streamViaAiSdk(params: {
       });
 
       for await (const part of result.stream as AsyncIterable<TextStreamPart<ToolSet>>) {
-        // Only the foreground command center ignores HTTP headers and empty frames.
-        const activity = options?.requireStreamOutputActivity ? isStreamOutputActivityPart(part) : part.type !== 'start';
-        if (activity) armWatchdog(inactivityMs, 'stream inactivity');
+        watchdog.checkAbort(streamSignal);
+        watchdog.observe(part);
         if (part.type === 'tool-input-start' || part.type === 'tool-call') flushDedup();
         switch (part.type) {
           case 'text-start': {
@@ -1084,8 +1073,9 @@ async function streamViaAiSdk(params: {
         }
       }
 
+      watchdog.checkAbort(streamSignal);
       flushDedup();
-      stopWatchdog();
+      watchdog.stop();
       // 正常完成：发 usage + complete（对齐 sseStream），落最终 snapshot，累积成 ModelResponse。
       healthMonitor.recordSuccess(config.provider, Date.now() - startTime, { model: config.model });
       // usage 跨 attempt 合并记账（ADR-068 刀 3）：断流续接时各次尝试都真实计费，
@@ -1106,19 +1096,13 @@ async function streamViaAiSdk(params: {
       const streamResponse = buildStreamResponse(acc, config);
       return options?.retryFingerprint?.observeSuccess(streamResponse) ?? streamResponse;
     } catch (err) {
-      stopWatchdog();
+      watchdog.stop();
       // 周期快照默认 3 秒一次。工具名/参数已经流进 accumulator、用户随即停止时，
       // 若不在 abort/error 出口再刷一次，磁盘只剩首帧空快照，reload 便拿不到 action/file。
       if (emittedOutput) emitSnapshot(false);
-      const code = (err as NodeJS.ErrnoException).code;
-      // 看门狗超时（且非外部 abort）→ 改成 retryStrategy 认得的瞬态文案；外部 signal abort 保持原始错误。
-      const watchdogTimedOut = timedOutKind !== null && !signal?.aborted;
-      const msg = watchdogTimedOut
-        ? `${timedOutKind} timeout`
-        : (err instanceof Error ? err.message : String(err));
-      // 可重试判定要作用在「改写后的有效错误」上：看门狗超时的原始 err 是 'aborted'
-      // （不是瞬态文案），改写后的 'first-byte/stream inactivity timeout' 才是。
-      const effectiveErr = watchdogTimedOut ? new Error(msg, { cause: err }) : err;
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const { timedOutKind, watchdogTimedOut, computerSilence, msg, effectiveErr, timeoutMax, retryIndex, retryMax } =
+        watchdog.failure(err, maxRetries, signal);
       const badBody = describeBadSuccessBody(err);
       if (badBody) logger.warn(badBody);
       const badBodyCapHit = isRetryableBadSuccessBody(err) && badBodyRetriesUsed >= BAD_SUCCESS_BODY_MAX_RETRIES;
@@ -1127,9 +1111,9 @@ async function streamViaAiSdk(params: {
       // 网络瞬态文案/code，401/403/400 等确定性错误不重试）。
       // 看门狗超时（首字节）重试另受 INFERENCE_TIMEOUTS.TIMEOUT_RETRY_MAX 封顶：
       // 每次最坏烧满 firstByteMs 窗口，预算耗尽即落终错（provider fallback 还有机会）。
-      const timeoutCapHit = watchdogTimedOut && timeoutRetriesUsed >= INFERENCE_TIMEOUTS.TIMEOUT_RETRY_MAX;
-      if (timeoutCapHit) logger.warn(`[AiSdkAdapter] 首字节超时重试已达上限 (${INFERENCE_TIMEOUTS.TIMEOUT_RETRY_MAX})，放弃重试: "${msg}"`);
-      if (!emittedOutput && attempt < maxRetries && !signal?.aborted && !timeoutCapHit && !badBodyCapHit && isRetryableModelCallError(effectiveErr)) {
+      const timeoutCapHit = watchdogTimedOut && timeoutRetriesUsed >= timeoutMax;
+      if (timeoutCapHit) logger.warn(`[AiSdkAdapter] 首字节超时重试已达上限 (${timeoutMax})，放弃重试: "${msg}"`);
+      if (!emittedOutput && retryIndex < retryMax && !signal?.aborted && !timeoutCapHit && !badBodyCapHit && isRetryableModelCallError(effectiveErr)) {
         // 挂起只认可停靠 run 的调用链（runWithQuotaWaitSuspendEligibility）；其余调用方
         // 保持首字节前封顶重试，耗尽后照常走 provider 降级，绝不静默转取消。
         const quotaSuspend = watchdogTimedOut || !isQuotaWaitSuspendEligible() ? null : quotaSuspendErrorFor(err);
@@ -1140,12 +1124,12 @@ async function streamViaAiSdk(params: {
         // （resumeSeed 已在循环顶消费）——挂回后再 continue，重试仍是 prefix 形状。
         if (accResumedFromBreakpoint) { acc.activeCompactionParts?.clear(); resumeSeed = acc; }
         const retryAfterMs = extractRetryAfterMs(err);
-        const delay = computeRetryBackoffMs(attempt, STREAM_RETRY_BASE_DELAY_MS, retryAfterMs);
-        logger.warn(`[AiSdkAdapter] 流式瞬态错误 "${msg}" (code=${code})，${delay}ms 后首字节前重试 (${attempt + 1}/${maxRetries})${retryAfterMs != null ? ' [retry-after]' : ''}${watchdogTimedOut ? ` [timeout-retry ${timeoutRetriesUsed}/${INFERENCE_TIMEOUTS.TIMEOUT_RETRY_MAX}]` : ''}`);
+        const delay = computeRetryBackoffMs(retryIndex, STREAM_RETRY_BASE_DELAY_MS, retryAfterMs);
+        logger.warn(`[AiSdkAdapter] 流式瞬态错误 "${msg}" (code=${code})，${delay}ms 后首字节前重试 (${retryIndex + 1}/${retryMax})${retryAfterMs != null ? ' [retry-after]' : ''}${watchdogTimedOut ? ` [timeout-retry ${timeoutRetriesUsed}/${timeoutMax}]` : ''}`);
         // CLI 可见性：与非流式 withTransientRetry 同一事件通道（adapter 订阅后打一行重试提示）
-        retryEvents.emit('retry', { provider: config.provider, attempt: attempt + 1, maxRetries, delay, error: msg });
+        retryEvents.emit('retry', { provider: config.provider, attempt: retryIndex + 1, maxRetries: retryMax, delay, error: msg });
         // 会话级 trace（issue #1989）：挂死不再静默——重试进 turn trace（inference_retry）。
-        notifyStreamRetry(options, config, { attempt: attempt + 1, maxRetries, delayMs: delay, kind: watchdogTimedOut ? 'timeout' : 'transient', error: msg });
+        notifyStreamRetry(options, config, { attempt: retryIndex + 1, maxRetries: retryMax, delayMs: delay, kind: watchdogTimedOut ? 'timeout' : 'transient', error: msg });
         // 可中断退避（codex audit R2 对称应用）：abort 立即醒来，醒后已 abort 则不再重试
         await abortableSleep(delay, signal);
         if (!signal?.aborted) continue;
@@ -1214,7 +1198,7 @@ async function streamViaAiSdk(params: {
       }
       const finalErr = toBadSuccessBodyUserError(effectiveErr);
       // 长内容/产物文件流式续接耗尽时兜底做一次非流式 generateText（对齐 legacy shouldRetryArtifactNonStreaming）。
-      if (shouldRetryArtifactNonStreaming(messages, finalErr, onStream, signal, options)) {
+      if (!computerSilence && shouldRetryArtifactNonStreaming(messages, finalErr, onStream, signal, options)) {
         if (emittedOutput) await onStream({ type: 'stream_break', error: msg });
         logger.warn(`[AiSdkAdapter] Artifact stream failed ("${msg}"); retrying once with non-streaming generateText`);
         try {
@@ -1235,7 +1219,7 @@ async function streamViaAiSdk(params: {
       }
       healthMonitor.recordFailure(config.provider, { cancelled: isCancellationError(err, signal), model: config.model, error: err });
       if (!signal?.aborted) {
-        onStream({ type: 'error', error: summarizeModelErrorForUser(finalErr instanceof Error ? finalErr.message : msg, undefined, getHostUiLocale(), getHostUiSurface()), ...(code ? { errorCode: code } : {}) });
+        onStream({ type: 'error', error: summarizeModelErrorForUser(finalErr instanceof Error ? finalErr.message : msg, undefined, getHostUiLocale(), getHostUiSurface(), finalErr instanceof RepeatedFirstOutputTimeout), ...(code ? { errorCode: code } : {}) });
       }
       logInferenceFailure(effectiveErr, 'streamText', config, messages);
       throw finalErr;

@@ -71,7 +71,7 @@ describe('TurnCard hook activity', () => {
     expect(html).not.toContain('bg-amber-500/10');
   });
 
-  it('shows hook counts in the collapsed turn banner', () => {
+  it('stays quiet when all hooks passed normally without intervention or error', () => {
     const turn: TraceTurn = {
       turnNumber: 1,
       turnId: 'turn-1',
@@ -133,8 +133,77 @@ describe('TurnCard hook activity', () => {
 
     const html = renderToStaticMarkup(React.createElement(TurnCard, { turn }));
 
+    expect(html).not.toContain('自动规则');
+    expect(html).not.toContain('已通过');
+    expect(html).not.toContain('2 个阶段 · 2 次检查');
+  });
+
+  it('shows hook counts in the collapsed turn banner when a hook intervenes', () => {
+    const turn: TraceTurn = {
+      turnNumber: 1,
+      turnId: 'turn-1',
+      status: 'completed',
+      startTime: 100,
+      endTime: 220,
+      nodes: [
+        {
+          id: 'user-1',
+          type: 'user',
+          content: '你是谁',
+          timestamp: 100,
+        },
+        {
+          id: 'turn-1-hook-activity',
+          type: 'turn_timeline',
+          content: '',
+          timestamp: 120,
+          turnTimeline: {
+            id: 'turn-1-hook-activity',
+            kind: 'hook_activity',
+            timestamp: 120,
+            tone: 'info',
+            hookActivity: {
+              summary: '2 个阶段 · 2 次检查',
+              items: [
+                {
+                  timestamp: 110,
+                  event: 'UserPromptSubmit',
+                  action: 'allow',
+                  hookCount: 1,
+                  durationMs: 4,
+                  sources: ['global'],
+                  hookType: 'observer',
+                  names: ['注入人格', '记忆索引'],
+                },
+                {
+                  timestamp: 120,
+                  event: 'PreToolUse',
+                  action: 'allow',
+                  modified: true,
+                  hookCount: 1,
+                  durationMs: 8,
+                  sources: ['project'],
+                  hookType: 'decision',
+                  matcher: 'Bash',
+                },
+              ],
+            },
+          },
+        },
+        {
+          id: 'assistant-1',
+          type: 'assistant_text',
+          content: '我是艾克斯。',
+          timestamp: 220,
+        },
+      ],
+    };
+
+    const html = renderToStaticMarkup(React.createElement(TurnCard, { turn }));
+
     expect(html).toContain('自动规则');
     expect(html).toContain('2 个阶段 · 2 次检查');
+    expect(html).toContain('text-xs leading-5');
     expect(html).not.toContain('注入人格');
     expect(html).not.toContain('记忆索引');
     expect(html).toContain('aria-expanded="false"');
