@@ -26,7 +26,7 @@ vi.mock('../../../src/host/task', () => ({
     getOrchestrator: () => undefined,
     setSessionContextIfIdle: () => true,
     getOrCreateCurrentOrchestrator: () => ({
-      setExecutionTopology: vi.fn(), sendMessage,
+      setExecutionTopology: vi.fn(), setMessages: vi.fn(), getMessages: () => [], sendMessage,
     }),
   }),
 }));

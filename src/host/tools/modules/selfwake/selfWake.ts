@@ -19,7 +19,7 @@ import type {
   ToolSchema,
 } from '../../../protocol/tools';
 import { getWakeService, type ParkWakeInput } from '../../../services/wake/wakeService';
-import { normalizeWorkbenchToolScope } from '../../workbenchToolScope';
+import { inheritBackgroundToolScope } from '../../../agent/subagentExecutionContext';
 import { sleepUntilSchema, wakeOnEventSchema, wakeOnSchema } from './selfWake.schema';
 
 function readReason(args: Record<string, unknown>): string {
@@ -53,7 +53,7 @@ async function park(
   if (!permit.allow) return { ok: false, error: `permission denied: ${permit.reason}`, code: 'PERMISSION_DENIED' };
   if (ctx.abortSignal.aborted) return { ok: false, error: 'aborted', code: 'ABORTED' };
 
-  const toolScope = normalizeWorkbenchToolScope(ctx.toolScope);
+  const toolScope = inheritBackgroundToolScope(ctx);
   const result = getWakeService().park({
     ...built.input,
     sessionId: ctx.sessionId,

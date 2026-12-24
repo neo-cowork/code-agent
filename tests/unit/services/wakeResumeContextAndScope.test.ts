@@ -27,6 +27,7 @@ import { DurableRunRepository } from '../../../src/host/services/core/repositori
 import { createLogger } from '../../../src/host/services/infra/logger';
 import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
 import { getMCPClient } from '../../../src/host/mcp/mcpClient';
+import { resolveForegroundMcpToolScope } from '../../../src/host/mcp/foregroundMcpServers';
 import { shutdownLSPManager, stopLSPWorkspaceIdleReaper } from '../../../src/host/lsp';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { getTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
@@ -265,6 +266,15 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
       workingDirectory: sessionWorkDir,
       metadata: { workbench: { selectedConnectorIds: ['calendar'] } },
     });
+    const delegatedPrompt = 'Internal delegated work: check the packing receipt.';
+    getDatabase().addMessage(sessionId, {
+      id: 'internal-relayed-prompt', role: 'user', content: delegatedPrompt, timestamp: clock - 3,
+      isMeta: true,
+    });
+    getDatabase().addMessage(sessionId, {
+      id: 'telemetry-user-relayed-copy', role: 'user', content: delegatedPrompt, timestamp: clock - 2,
+      metadata: { telemetryRecovered: true },
+    });
     const override = { provider: 'deepseek', model: 'fixture-wake-model', setAt: clock };
     expect(getDatabase().patchSessionMetadata(sessionId, { [MODEL_OVERRIDE_METADATA_KEY]: override })).toBe(true);
     // Simulate the in-memory state on a cold start; the explicit override lives only in SQLite.
@@ -331,6 +341,7 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
     expect(texts.filter((m) => m.text.includes(earlierUser))).toHaveLength(1);
     expect(texts.filter((m) => m.text.includes(earlierAssistant))).toHaveLength(1);
     expect(texts.filter((m) => m.text.includes('Re-check order A-1001 shipping status'))).toHaveLength(1);
+    expect(texts.some((m) => m.text.includes(delegatedPrompt))).toBe(false);
 
     // Working directory matches the session's
     expect(getTaskManager().getOrchestrator(sessionId)?.getWorkingDirectory()).toBe(sessionWorkDir);
@@ -592,7 +603,14 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
     expect(messageText(denySkillRes!)).toContain('blocked by the current workbench scope');
   }, 90_000);
 
-  it('验收② Scope (no selection): stores NULL scope and runs without workbench scope narrowing', async () => {
+  it('验收② Scope (no selection): foreground MCP auto-exemptions do not narrow the wake', async () => {
+    fs.writeFileSync(path.join(dataDir, 'mcp.json'), JSON.stringify({ mcpServers: {
+      'alpha-desk': { command: process.execPath, args: [alphaScript] },
+      'beta-desk': { command: process.execPath, args: [betaScript] },
+    } }));
+    const foreground = await resolveForegroundMcpToolScope(undefined, { preconnect: false });
+    expect(foreground.foregroundAutoMcpServerIds).toEqual(['alpha-desk', 'beta-desk']);
+    expect(foreground.toolScope?.allowedMcpServerIds).toEqual(['alpha-desk', 'beta-desk']);
     const repo = getDatabase().getAgentWakeRepo();
     const wakeService = new WakeService(repo, { now: () => clock });
     const unscopedSessionId = 'sess-unscoped';
@@ -606,7 +624,7 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
     vi.setSystemTime(clock);
     const unscopedParked = await (await sleepUntilModule.createHandler()).execute(
       { until: 'PT1M', reason: 'Unscoped wake check' },
-      makeToolCtx(unscopedSessionId, undefined),
+      { ...makeToolCtx(unscopedSessionId), foregroundToolFace: true, ...foreground },
       allowTool,
     );
     expect(unscopedParked.ok).toBe(true);

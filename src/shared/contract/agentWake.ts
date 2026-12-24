@@ -21,7 +21,7 @@ export interface AgentWakeRecord {
   id: string;
   sessionId: string;
   kind: AgentWakeKind;
-  /** kind=time：到点的绝对时间戳（ms） */
+  /** 绝对时间戳（ms）：time 到点时间；job/event 触发后记录为可投递。 */
   dueAt: number | null;
   /** kind=job：等这个自动化任务跑完 */
   jobId: string | null;
@@ -29,7 +29,7 @@ export interface AgentWakeRecord {
   eventName: string | null;
   /** 给人和模型看的一句话：为什么挂起、醒来要干什么 */
   reason: string;
-  /** 挂起时该轮已解析的工具范围（只存 ID，不含凭据）；未设置表示无收窄。 */
+  /** 挂起时继承的工具范围（只存 ID，不含前台自动豁免或凭据）；未设置表示无收窄。 */
   toolScope?: WorkbenchToolScope;
   status: AgentWakeStatus;
   createdAt: number;

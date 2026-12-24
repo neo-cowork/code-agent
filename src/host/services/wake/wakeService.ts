@@ -14,14 +14,12 @@ import { UNATTENDED_TRUST_NOTICE } from '../../../shared/unattendedTrust';
 import { randomUUID } from 'crypto';
 import { AGENT_WAKE } from '../../../shared/constants/agent';
 import { MCP_TIMEOUTS } from '../../../shared/constants/timeouts';
-import type { Message } from '../../../shared/contract';
 import {
   buildWakeResumePrompt,
   type AgentWakeRecord,
   type AgentWakeKind,
   type CreateAgentWakeInput,
 } from '../../../shared/contract/agentWake';
-import { projectInferenceHistory } from '../../context/inferenceHistory';
 import { rehydrateModelOverrideFromSession } from '../../session/modelOverridePersistence';
 import type { TaskManager } from '../../task/TaskManager';
 import { getAuthService } from '../auth/authService';
@@ -29,6 +27,7 @@ import type { AgentWakeRepository } from '../core/repositories/AgentWakeReposito
 import { getDatabase, type StoredSession } from '../core/databaseService';
 import { MailboxReplyPoll } from '../mailboxWaitReply/replyPoll';
 import { createLogger } from '../infra/logger';
+import { normalizePersistedSessionMessages } from '../infra/sessionManagerTelemetryBackfill';
 
 const logger = createLogger('WakeService');
 
@@ -41,12 +40,6 @@ export interface ParkWakeInput extends Omit<CreateAgentWakeInput, 'id' | 'create
 export type ParkWakeResult =
   | { ok: true; record: AgentWakeRecord }
   | { ok: false; reason: 'quota_exceeded'; used: number; limit: number };
-
-interface HydratedWakeSession {
-  session: StoredSession;
-  persistedMessages: Message[];
-  restoredMessageCount: number;
-}
 
 /**
  * 如果挂起时带了 MCP server 范围，先复用 resolveForegroundMcpToolScope 确保它们已连接；
@@ -80,12 +73,6 @@ async function preconnectWakeMcpServers(record: AgentWakeRecord): Promise<string
   return missingMcpServerIds;
 }
 
-/** 同步读取会话持久化历史与工作目录（在临界区内调用，绝不 await）。 */
-function readPersistedWakeSessionSync(session: StoredSession): HydratedWakeSession {
-  const persistedMessages = getDatabase().getMessages(session.id);
-  return { session, persistedMessages, restoredMessageCount: projectInferenceHistory(persistedMessages).length };
-}
-
 /** 同步检查会话是否已有活跃、排队或停泊的主 run（绝不 await）。 */
 function getBusySessionReasonSync(
   tm: TaskManager,
@@ -109,10 +96,11 @@ function getBusySessionReasonSync(
 function defaultDeliver(
   record: AgentWakeRecord,
   tm: TaskManager,
-  hydrated: HydratedWakeSession,
+  session: StoredSession,
   missingMcpServerIds: string[],
-): Promise<void> {
-  if (!tm.setSessionContextIfIdle(record.sessionId, hydrated.persistedMessages)) {
+): { completion: Promise<void>; restoredMessages: number } {
+  const persisted = normalizePersistedSessionMessages(session.id, getDatabase().getMessages(session.id));
+  if (!tm.setSessionContextIfIdle(session.id, persisted)) {
     throw new Error(`Session ${record.sessionId} became busy before wake history hydration`);
   }
 
@@ -120,10 +108,12 @@ function defaultDeliver(
   if (!orchestrator) {
     throw new Error(`AgentOrchestrator not available for wake session ${record.sessionId}`);
   }
-  if (hydrated.session.workingDirectory) {
-    orchestrator.setWorkingDirectory(hydrated.session.workingDirectory, { syncWorkspaceServices: false });
+  if (!persisted.length) orchestrator.setMessages([]);
+  const restoredMessages = orchestrator.getMessages().length;
+  if (session.workingDirectory) {
+    orchestrator.setWorkingDirectory(session.workingDirectory, { syncWorkspaceServices: false });
   }
-  rehydrateModelOverrideFromSession(hydrated.session);
+  rehydrateModelOverrideFromSession(session);
   // 醒来是无人值守的续跑：与 cron agent 会话同档，审批走停车挂起而不是卡死在这里。
   orchestrator.setExecutionTopology('async_agent');
   const systemInstructions = [UNATTENDED_TRUST_NOTICE];
@@ -132,13 +122,14 @@ function defaultDeliver(
       `Selected connectors unavailable: ${JSON.stringify(missingMcpServerIds)}. If this prevents completing the task, explain that to the user instead of substituting another connector.`,
     );
   }
-  return orchestrator.sendMessage(buildWakeResumePrompt(record), undefined, {
+  const completion = orchestrator.sendMessage(buildWakeResumePrompt(record), undefined, {
     mode: 'normal',
     inputSource: 'automation',
     disableAutoAgent: true,
     systemInstructions,
     toolScope: record.toolScope,
   });
+  return { completion, restoredMessages };
 }
 
 export class WakeService {
@@ -292,19 +283,24 @@ export class WakeService {
         }
       }
 
-      const hydrated = session ? readPersistedWakeSessionSync(session) : undefined;
       if (this.repo.markFired(record.id, this.now()) === 0) return false;
       claimed = true;
       this.deferredWakes.delete(record.id);
       this.inFlightSessions.add(record.sessionId);
       // Invoke delivery before yielding; this also hydrates the live history synchronously.
-      if (hydrated) await defaultDeliver(record, tm, hydrated, missingMcpServerIds);
-      else await this.deliverOverride?.(record);
+      let restoredMessages = 0;
+      if (session) {
+        const delivery = defaultDeliver(record, tm, session, missingMcpServerIds);
+        restoredMessages = delivery.restoredMessages;
+        await delivery.completion;
+      } else {
+        await this.deliverOverride?.(record);
+      }
       logger.info('Wake delivered', {
         id: record.id,
         kind: record.kind,
         sessionId: record.sessionId,
-        restoredMessages: hydrated?.restoredMessageCount ?? 0,
+        restoredMessages,
         toolScope: record.toolScope ?? null,
       });
       return true;

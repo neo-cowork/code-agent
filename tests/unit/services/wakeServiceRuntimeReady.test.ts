@@ -33,7 +33,7 @@ const id = 'wake-runtime-ready';
 const sessionId = 'wake-session-1';
 const jobId = 'wake-job-1';
 const sendMessage = vi.fn(async () => undefined);
-const orchestrator = { sendMessage, setExecutionTopology: vi.fn() } as unknown as AgentOrchestrator;
+const orchestrator = { sendMessage, setExecutionTopology: vi.fn(), setMessages: vi.fn(), getMessages: () => [] } as unknown as AgentOrchestrator;
 
 let db: SQLiteDatabase;
 let repo: AgentWakeRepository;
