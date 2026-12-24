@@ -31,6 +31,10 @@ import {
 } from '../../shared/utils/browserComputerActionCatalog';
 import type { SkillSource } from '../../shared/contract/agentSkill';
 import { classifyShellDesktopAutomation, classifyUserBrowserTabAccess } from '../permissions/shellDesktopAutomation';
+import {
+  matchBrowserSubmitClickLabel,
+  matchesBrowserSubmitFallbackText,
+} from '../permissions/browserSubmitClickPolicy';
 import { isBashToolName } from './toolNames';
 import type { BrowserService } from '../services/infra/browserService';
 import { createLogger } from '../services/infra/logger';
@@ -144,7 +148,6 @@ export const INJECTED_PERMISSION_HANDLER_TRACE_RULE = 'injected_permission_handl
 const BROWSER_COMPUTER_CONSEQUENCE_TRACE_RULE = 'browser_computer_consequence';
 const BROWSER_COMPUTER_HIGH_RISK_BLOCKED_CODE = 'BROWSER_COMPUTER_HIGH_RISK_BLOCKED';
 const logger = createLogger('ToolPermissionClassification');
-const SUBMIT_CLICK_TEXT_PATTERN = /\b(?:submit|send|pay|order|checkout|confirm)\b|提交|发送|支付|付款|下单|结账|确认/iu;
 const SUBMIT_SELECTOR_PATTERN = /\[\s*type\s*=\s*["']?(?:submit|image)(?:["']|\s*\])/iu;
 type BrowserSubmitProbe = Pick<BrowserService, 'probeSubmitClick'>;
 type BrowserSubmitProbeResolver = () => BrowserSubmitProbe | undefined | Promise<BrowserSubmitProbe | undefined>;
@@ -184,7 +187,7 @@ function clickArgsLookLikeSubmit(params: Record<string, unknown>): boolean {
     candidates.push(targetRef.name, targetRef.textHint, targetRef.selector);
   }
   return candidates.some((value) => typeof value === 'string' && (
-    SUBMIT_CLICK_TEXT_PATTERN.test(value)
+    matchesBrowserSubmitFallbackText(value)
       || (value === params.selector && SUBMIT_SELECTOR_PATTERN.test(value))
   ));
 }
@@ -283,8 +286,45 @@ async function classifyBrowserComputerConsequence(
         onFormSubmitAsk?.(probe.controlLabel);
         return browserConsequenceDecision(entry, 'ask', reason, startedAt);
       }
+      const matchedLabel = !probe.isNonSubmittingControl
+        ? matchBrowserSubmitClickLabel(probe.visibleText, probe.ariaLabel)
+        : null;
+      if (matchedLabel) {
+        const reason = `Browser click submits a form (${method} to ${targetHost}) and requires confirmation: ${entry.tool}.${entry.action}`;
+        onFormSubmitAsk?.(matchedLabel);
+        return browserConsequenceDecision(entry, 'ask', reason, startedAt);
+      }
       const reason = `Browser click submits a same-origin GET form to ${targetHost}; no confirmation required: ${entry.tool}.${entry.action}`;
       return browserConsequenceDecision(entry, 'approve', reason, startedAt);
+    }
+    if (probe.status === 'known' && !probe.isSubmit && !probe.isNonSubmittingControl) {
+      const matchedLabel = matchBrowserSubmitClickLabel(probe.visibleText, probe.ariaLabel);
+      if (matchedLabel) {
+        const site = probe.pageHost?.trim() || null;
+        const reason = site
+          ? `Browser click targets a submit/publish control ("${matchedLabel}") on ${site} and requires confirmation: ${entry.tool}.${entry.action}`
+          : `Browser click targets a submit/publish control ("${matchedLabel}") on a page whose host could not be confirmed and requires confirmation: ${entry.tool}.${entry.action}`;
+        const hostReason = createHostReason(
+          HostReasonCode.PermissionBrowserSubmitClickConfirmationRequired,
+          reason,
+          { toolName: entry.tool, ...(site ? { site } : {}) },
+        );
+        onFormSubmitAsk?.(matchedLabel);
+        return {
+          decision: 'ask',
+          reason,
+          hostReason,
+          confidence: 1,
+          cached: false,
+          traceStep: createTraceStep(
+            'permission_classifier',
+            BROWSER_COMPUTER_CONSEQUENCE_TRACE_RULE,
+            'ask',
+            hostReason,
+            startedAt,
+          ),
+        };
+      }
     }
     if (probe.status === 'unknown') {
       const heuristicMatched = clickArgsLookLikeSubmit(params);

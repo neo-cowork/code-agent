@@ -9,6 +9,7 @@ import { runCopy } from '../../i18n/demoRun';
 // ============================================================================
 
 import React from 'react';
+import { HostReasonCode } from '@shared/contract';
 import { commandEffects } from '@shared/security/commandEffects';
 import { AlarmClock, Bot, CalendarDays, ClipboardList, FilePenLine, FileSpreadsheet, Globe, HardDrive, Image, Settings2, Shield, Terminal } from 'lucide-react';
 import { getProposeProjectMemoryPreviewMessages } from '@shared/i18n/proposeProjectMemoryPreview';
@@ -56,7 +57,10 @@ type ApprovalKind =
   | 'read_generic'
   | 'generic';
 
-type BrowserFormSubmit = { site: string; method: string; crossOrigin: boolean } | { site: null };
+type BrowserFormSubmit =
+  | { kind: 'form'; site: string; method: string; crossOrigin: boolean }
+  | { kind: 'form'; site: null }
+  | { kind: 'button'; site: string | null };
 
 interface ApprovalDescription {
   kind: ApprovalKind;
@@ -335,25 +339,42 @@ export function describeApproval(
     : { ...described, dedicatedBrowserCard };
 }
 
+function validBrowserSiteHost(site: unknown): string | null {
+  if (typeof site !== 'string' || !site || site === 'unknown') return null;
+  if (!/^(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::[0-9]+)?$/iu.test(site) || !URL.canParse(`https://${site}`)) {
+    return null;
+  }
+  return site;
+}
+
 // Consequence traces record the effective submitter action, which can differ from the tab origin.
 function describeBrowserFormSubmit(request: PermissionRequest): BrowserFormSubmit | undefined {
   const { action, browserSessionGrant } = request.details;
   if ((action !== 'click' && action !== 'click_text') || browserSessionGrant?.target) return undefined;
-  const reasons = (request.decisionTrace?.steps ?? [])
-    .filter((step) => step.rule === 'browser_computer_consequence' && step.result === 'ask')
+  const consequenceSteps = (request.decisionTrace?.steps ?? [])
+    .filter((step) => step.rule === 'browser_computer_consequence' && step.result === 'ask');
+  for (const step of consequenceSteps) {
+    if (
+      typeof step.reason === 'object'
+      && step.reason !== null
+      && step.reason.code === HostReasonCode.PermissionBrowserSubmitClickConfirmationRequired
+    ) {
+      return { kind: 'button', site: validBrowserSiteHost(step.reason.metadata?.site) };
+    }
+  }
+  const reasons = consequenceSteps
     .map(({ reason }) => typeof reason === 'string' ? reason : reason?.modelText);
   for (const reason of [...reasons, request.reason]) {
     if (typeof reason !== 'string') continue;
     const known = /^Browser click submits a form \(([A-Z]+) to ([^,)]+?)(, cross-origin)?\) and requires confirmation/u.exec(reason);
     if (known) {
-      const [, method, site, crossOrigin] = known;
-      // Accept a bare hostname or bracketed IPv6 address, with an optional port.
-      if (site === 'unknown' || !/^(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::[0-9]+)?$/iu.test(site)
-        || !URL.canParse(`https://${site}`)) return { site: null };
-      return { site, method, crossOrigin: Boolean(crossOrigin) };
+      const [, method, rawSite, crossOrigin] = known;
+      const site = validBrowserSiteHost(rawSite);
+      if (!site) return { kind: 'form', site: null };
+      return { kind: 'form', site, method, crossOrigin: Boolean(crossOrigin) };
     }
     if (reason.startsWith('Browser click may submit a form (target host unknown; live-target probe unavailable) and requires confirmation')) {
-      return { site: null };
+      return { kind: 'form', site: null };
     }
   }
   return undefined;
@@ -429,8 +450,10 @@ function describeKind(
     case 'web_action': {
       const formSubmit = describeBrowserFormSubmit(request);
       const copy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
-      const question = formSubmit?.site ? copy.formSubmitQuestion.replace('{site}', formSubmit.site)
-        : formSubmit ? copy.formSubmitUnknownQuestion : p.questionWebAction;
+      const question = formSubmit?.kind === 'button'
+        ? (formSubmit.site ? copy.buttonClickQuestion.replace('{site}', formSubmit.site) : copy.buttonClickUnknownQuestion)
+        : formSubmit?.site ? copy.formSubmitQuestion.replace('{site}', formSubmit.site)
+          : formSubmit ? copy.formSubmitUnknownQuestion : p.questionWebAction;
       return { kind, title: p.titleWebAction, question, consequence: p.consequenceWebAction, icon, formSubmit };
     }
     case 'demo_send': {

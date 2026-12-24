@@ -298,6 +298,201 @@ describe('managed-browser submit click classification', () => {
     expect((await classify({ action: 'click', selector: '#target', tabId })).decision).toBe('approve');
   });
 
+  it('asks on script buttons and same-origin GET submit buttons across selector, targetRef, and click_text, and keeps non-submitting controls approved', async () => {
+    const askCases: Array<{
+      label: string;
+      html: string;
+      via: 'selector' | 'targetRef' | 'click_text';
+      clickText?: string;
+      expectedKind: 'script' | 'form';
+      expectedLabel: string;
+    }> = [
+      { label: 'script button: Submit registration (selector)', html: '<button id="target" type="button">Submit registration</button>', via: 'selector', expectedKind: 'script', expectedLabel: 'Submit registration' },
+      { label: 'script button: Confirm publish (targetRef)', html: '<button id="target" type="button">Confirm publish</button>', via: 'targetRef', expectedKind: 'script', expectedLabel: 'Confirm publish' },
+      { label: 'script button: 确认发布 (click_text)', html: '<button id="target" type="button">确认发布</button>', via: 'click_text', clickText: '确认发布', expectedKind: 'script', expectedLabel: '确认发布' },
+      { label: 'div role=button: Sign up (selector)', html: '<div id="target" role="button">Sign up</div>', via: 'selector', expectedKind: 'script', expectedLabel: 'Sign up' },
+      { label: 'div role=button: Send message (targetRef)', html: '<div id="target" role="button">Send message</div>', via: 'targetRef', expectedKind: 'script', expectedLabel: 'Send message' },
+      { label: 'div role=button: Pay now (click_text)', html: '<div id="target" role="button">Pay now</div>', via: 'click_text', clickText: 'Pay now', expectedKind: 'script', expectedLabel: 'Pay now' },
+      { label: 'input type=button: Checkout', html: '<input id="target" type="button" value="Checkout">', via: 'selector', expectedKind: 'script', expectedLabel: 'Checkout' },
+      { label: 'script button: Place order', html: '<button id="target" type="button">Place order</button>', via: 'selector', expectedKind: 'script', expectedLabel: 'Place order' },
+      { label: 'script button: Register', html: '<button id="target" type="button">Register</button>', via: 'selector', expectedKind: 'script', expectedLabel: 'Register' },
+      { label: 'script button: Enroll', html: '<button id="target" type="button">Enroll</button>', via: 'selector', expectedKind: 'script', expectedLabel: 'Enroll' },
+      { label: 'script button: Post comment', html: '<button id="target" type="button">Post comment</button>', via: 'selector', expectedKind: 'script', expectedLabel: 'Post comment' },
+      { label: 'script button: 提交报名 (targetRef)', html: '<button id="target" type="button">提交报名</button>', via: 'targetRef', expectedKind: 'script', expectedLabel: '提交报名' },
+      { label: 'script button: 发送', html: '<button id="target" type="button">发送</button>', via: 'selector', expectedKind: 'script', expectedLabel: '发送' },
+      { label: 'script button: 立即付款', html: '<button id="target" type="button">立即付款</button>', via: 'selector', expectedKind: 'script', expectedLabel: '立即付款' },
+      { label: 'script button: 立即下单', html: '<button id="target" type="button">立即下单</button>', via: 'selector', expectedKind: 'script', expectedLabel: '立即下单' },
+      { label: 'hit element short text: 确认发布', html: '<span id="target">确认发布</span>', via: 'selector', expectedKind: 'script', expectedLabel: '确认发布' },
+      { label: 'aria-label matches when visible differs', html: '<button id="target" type="button" aria-label="Confirm publish">Continue</button>', via: 'selector', expectedKind: 'script', expectedLabel: 'Confirm publish' },
+      { label: 'visible matches when aria-label differs', html: '<button id="target" type="button" aria-label="Primary action">确认发布</button>', via: 'selector', expectedKind: 'script', expectedLabel: '确认发布' },
+      { label: 'same-origin GET form: 提交报名 (selector)', html: '<form><input name="nickname" value="小林"><button id="target">提交报名</button></form>', via: 'selector', expectedKind: 'form', expectedLabel: '提交报名' },
+      { label: 'same-origin GET form: Submit registration (targetRef)', html: '<form method="get" action="/signup"><button id="target" type="submit">Submit registration</button></form>', via: 'targetRef', expectedKind: 'form', expectedLabel: 'Submit registration' },
+      { label: 'same-origin GET form: Pay $19 (click_text)', html: '<form method="get" action="/pay"><button id="target" type="submit">Pay $19</button></form>', via: 'click_text', clickText: 'Pay $19', expectedKind: 'form', expectedLabel: 'Pay $19' },
+    ];
+
+    const approveCases: Array<{ label: string; html: string }> = [
+      { label: 'expand/collapse (aria-expanded)', html: '<button id="target" type="button" aria-expanded="false">Publish options</button>' },
+      { label: 'popup opener (aria-haspopup)', html: '<button id="target" type="button" aria-haspopup="menu">Send</button>' },
+      { label: 'pagination Next', html: '<button id="target" type="button">Next</button>' },
+      { label: 'pagination 下一页', html: '<button id="target" type="button">下一页</button>' },
+      { label: 'tab role=tab Submit', html: '<button id="target" type="button" role="tab">Submit</button>' },
+      { label: 'div role=tab 确认发布', html: '<div id="target" role="tab">确认发布</div>' },
+      { label: 'checkbox aria-label Send', html: '<input id="target" type="checkbox" aria-label="Send updates">' },
+      { label: 'radio aria-label Pay', html: '<input id="target" type="radio" aria-label="Pay by card">' },
+      { label: 'label for checkbox', html: '<label id="target"><input type="checkbox">Send updates</label>' },
+      { label: 'search form Go', html: '<form method="get" action="/search"><input name="q"><button id="target">Go</button></form>' },
+      { label: 'search form Search', html: '<form method="get" action="/search"><input name="q"><button id="target">Search</button></form>' },
+      { label: 'role=search landmark Submit', html: '<form role="search"><button id="target" type="button">Submit</button></form>' },
+      { label: 'ordinary link Sign up', html: '<a id="target" href="/signup">Sign up</a>' },
+      { label: 'ordinary link with inner span 确认发布', html: '<a href="/publish"><span id="target">确认发布</span></a>' },
+      { label: 'noun/state: Published', html: '<button id="target" type="button">Published</button>' },
+      { label: 'noun/state: Payment methods', html: '<button id="target" type="button">Payment methods</button>' },
+      { label: 'noun/state: Submission history', html: '<button id="target" type="button">Submission history</button>' },
+      { label: 'noun/state: 已发布', html: '<button id="target" type="button">已发布</button>' },
+      { label: 'noun/state: 付款方式', html: '<button id="target" type="button">付款方式</button>' },
+      { label: 'noun/state: 支付方式', html: '<button id="target" type="button">支付方式</button>' },
+      { label: 'noun/state: 提交记录', html: '<button id="target" type="button">提交记录</button>' },
+      { label: 'noun/state: 提交历史', html: '<button id="target" type="button">提交历史</button>' },
+      { label: 'noun/state: 已提交', html: '<button id="target" type="button">已提交</button>' },
+      { label: 'noun/state: View post', html: '<button id="target" type="button">View post</button>' },
+      { label: 'noun/state: Next post', html: '<button id="target" type="button">Next post</button>' },
+      { label: 'long paragraph mentioning submit', html: '<p id="target">This is a long informational paragraph explaining how users can submit registration documents before the deadline.</p>' },
+    ];
+
+    const tableRows: string[] = [];
+
+    for (const tc of askCases) {
+      await setPageContent(tc.html);
+      let params: Record<string, unknown>;
+      if (tc.via === 'targetRef') {
+        const snapshot = await browserService.getDomSnapshot(tabId);
+        const targetRef = snapshot.interactiveElements.find((el) => el.selectorHint === '#target')?.targetRef;
+        expect(targetRef, tc.label).toBeDefined();
+        params = { action: 'click', targetRef, tabId };
+      } else if (tc.via === 'click_text') {
+        params = { action: 'click_text', text: tc.clickText, tabId };
+      } else {
+        params = { action: 'click', selector: '#target', tabId };
+      }
+      const onFormSubmitAsk = vi.fn();
+      const result = await classify(params, { onFormSubmitAsk });
+      tableRows.push(`| ${tc.label} | ${result.decision} |`);
+      expect(result.decision, tc.label).toBe('ask');
+      expect(onFormSubmitAsk, tc.label).toHaveBeenCalledWith(tc.expectedLabel);
+      if (tc.expectedKind === 'script') {
+        expect(result.hostReason, tc.label).toMatchObject({
+          code: HostReasonCode.PermissionBrowserSubmitClickConfirmationRequired,
+          metadata: { toolName: 'browser_action', site: 'forms.example.test' },
+        });
+        expect(result.traceStep?.reason, tc.label).toMatchObject({
+          code: HostReasonCode.PermissionBrowserSubmitClickConfirmationRequired,
+          metadata: { toolName: 'browser_action', site: 'forms.example.test' },
+        });
+      } else {
+        expect(result.reason, tc.label).toContain('Browser click submits a form (GET to forms.example.test)');
+      }
+    }
+
+    for (const tc of approveCases) {
+      await setPageContent(tc.html);
+      const result = await classify({ action: 'click', selector: '#target', tabId });
+      tableRows.push(`| ${tc.label} | ${result.decision} |`);
+      expect(result.decision, tc.label).toBe('approve');
+    }
+
+    // Read-only actions stay approved without a card.
+    for (const ro of [
+      { label: 'read-only: get_content', params: { action: 'get_content', tabId } },
+      { label: 'read-only: scroll', params: { action: 'scroll', direction: 'down', tabId } },
+      { label: 'field fill: type', params: { action: 'type', selector: '#q', text: '小周', tabId } },
+    ]) {
+      const result = await classify(ro.params);
+      tableRows.push(`| ${ro.label} | ${result.decision} |`);
+      expect(result.decision, ro.label).toBe('approve');
+    }
+
+    process.stdout.write(`\nBrowser click label -> decision table:\n| Case | Decision |\n| --- | --- |\n${tableRows.join('\n')}\n`);
+  });
+
+  it('probe failure fallback asks for publish and sign-up wording too', async () => {
+    for (const text of ['Confirm publish', 'Sign up', '确认发布', '提交报名', '注册']) {
+      const result = await classify({ action: 'click_text', text, tabId: 'missing-tab' });
+      expect(result.decision, text).toBe('ask');
+    }
+  });
+
+  it('local page without host asks with PermissionBrowserSubmitClickConfirmationRequired and no site metadata', async () => {
+    await page.goto('about:blank');
+    await page.setContent('<button id="target" type="button">确认发布</button>');
+    const onFormSubmitAsk = vi.fn();
+    const result = await classify({ action: 'click', selector: '#target', tabId }, { onFormSubmitAsk });
+    expect(result.decision).toBe('ask');
+    expect(onFormSubmitAsk).toHaveBeenCalledWith('确认发布');
+    expect(result.hostReason).toMatchObject({
+      code: HostReasonCode.PermissionBrowserSubmitClickConfirmationRequired,
+      metadata: { toolName: 'browser_action' },
+    });
+    expect(result.hostReason?.metadata?.site).toBeUndefined();
+  });
+
+  it('ToolExecutor Deny leaves DOM unchanged with counter 0; Allow increments counter to 1 and a second click asks again', async () => {
+    await setPageContent(`
+      <h1 id="title">社区公告预览</h1>
+      <button id="publish-btn" type="button" onclick="window.__count = (window.__count || 0) + 1; this.textContent = '模拟完成';">确认发布</button>
+      <script>window.__count = 0;</script>
+    `);
+    setSurfaceTool('browser_action');
+    const peekSpy = vi.spyOn(browserPool, 'peek').mockReturnValue(browserService);
+    const decisions: boolean[] = [false, true, true];
+    const asked: Array<Record<string, unknown>> = [];
+    resolverState.execute.mockImplementation(async (_name: string, args: Record<string, unknown>) => {
+      if (args.action === 'click' && typeof args.selector === 'string') {
+        await browserService.click(args.selector, tabId);
+        return { success: true, output: 'clicked' };
+      }
+      return { success: true, output: 'ok' };
+    });
+    const gated = new ToolExecutor({
+      requestPermission: async (req) => {
+        asked.push(req as unknown as Record<string, unknown>);
+        return decisions.shift() ?? false;
+      },
+      workingDirectory: '/test/workspace',
+    });
+
+    try {
+      // 1. Deny -> DOM unchanged, counter 0
+      const denied = await gated.execute('browser_action', { action: 'click', selector: '#publish-btn', tabId }, {});
+      expect(denied.success).toBe(false);
+      expect(asked).toHaveLength(1);
+      expect(await page.evaluate(() => ({
+        count: (window as unknown as { __count: number }).__count,
+        text: document.querySelector('#publish-btn')?.textContent,
+      }))).toEqual({ count: 0, text: '确认发布' });
+
+      // 2. Allow -> counter 1, DOM updated
+      const allowed = await gated.execute('browser_action', { action: 'click', selector: '#publish-btn', tabId }, {});
+      expect(allowed.success).toBe(true);
+      expect(asked).toHaveLength(2);
+      expect(await page.evaluate(() => ({
+        count: (window as unknown as { __count: number }).__count,
+        text: document.querySelector('#publish-btn')?.textContent,
+      }))).toEqual({ count: 1, text: '模拟完成' });
+
+      // Reset button text to click the same button again -> must ask again (no session-wide grant)
+      await page.evaluate(() => {
+        const btn = document.querySelector('#publish-btn');
+        if (btn) btn.textContent = '确认发布';
+      });
+      const second = await gated.execute('browser_action', { action: 'click', selector: '#publish-btn', tabId }, {});
+      expect(second.success).toBe(true);
+      expect(asked).toHaveLength(3);
+      expect(await page.evaluate(() => (window as unknown as { __count: number }).__count)).toBe(2);
+    } finally {
+      peekSpy.mockRestore();
+    }
+  });
+
   it('probe failure plus Submit text asks and logs the fallback cause', async () => {
     const result = await classify({
       action: 'click_text',
