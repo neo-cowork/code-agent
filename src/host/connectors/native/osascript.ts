@@ -51,6 +51,9 @@ export async function runAppleScript(
   if (target && (status === 'granted' || status === 'denied')) unansweredUntil.delete(target);
   // -600 means the target is not running, so the answer is unknown until the script launches it.
   const pendingTarget = isAnswerPending(status) || status === 'not_running' ? target : undefined;
+  // The event waiting behind the dialog may still reach the app when the user allows it after the script was stopped.
+  // Let that be a harmless one, so "nothing was created" stays true.
+  if (pendingTarget) lines = ['try', `tell application id "${pendingTarget}" to count windows`, 'end try', ...lines];
   const requested = pendingTarget ? APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS : (options?.timeoutMs ?? DEFAULT_TIMEOUT);
   const timeoutMs = options?.beforeLaunch?.(requested) ?? requested;
   const [command, args] = (target && devAutomationWaitCommand(target, timeoutMs))

@@ -98,6 +98,28 @@ for (const { connector, bundle, actions } of cases) {
   });
 }
 
+describe('the event that waits behind the dialog is never a write', () => {
+  // The user may allow access after Neo stopped the script. Only its first event has reached the app by then.
+  const firstAppEvent = (args: string[]) => args.filter((_, index) => args[index - 1] === '-e')
+    .find((line) => /^\s*(tell application|make new|set \w+ to (make new|default list))/.test(line));
+
+  it.each([
+    { connector: remindersConnector, action: 'create_reminder', payload: reminder, bundle: 'com.apple.reminders' },
+    { connector: mailConnector, action: 'draft_message', payload: mailWrite, bundle: 'com.apple.mail' },
+    { connector: mailConnector, action: 'send_message', payload: mailWrite, bundle: 'com.apple.mail' },
+  ])('$action', async ({ connector, action, payload, bundle }) => {
+    mock.launch.mockRejectedValue(new Error('script boundary reached'));
+    for (const probe of [-1744, -600]) {
+      mock.probe.mockResolvedValue(probe);
+      await expect(connector.execute(action, { ...payload })).rejects.toThrow('script boundary reached');
+      expect(firstAppEvent(mock.launch.mock.lastCall![1])).toBe(`tell application id "${bundle}" to count windows`);
+    }
+    mock.probe.mockResolvedValue(0);
+    await expect(connector.execute(action, { ...payload })).rejects.toThrow('script boundary reached');
+    expect(mock.launch.mock.lastCall![1].join('\n')).not.toContain('count windows');
+  });
+});
+
 function killAtBudget() {
   mock.launch.mockImplementation((_cmd, _args, { timeout }) => new Promise((_, reject) => {
     setTimeout(() => reject(Object.assign(new Error('Command failed: osascript'), { killed: true, signal: 'SIGTERM', stderr: '' })), timeout);
