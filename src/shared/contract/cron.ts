@@ -110,7 +110,7 @@ export interface CronJobDefinition {
   /** Computed next run timestamp. Returned by the runtime service; not persisted. */
   nextRunAt?: number;
   /** Mail source access issue. Returned by the runtime service; not persisted. */
-  mailSourceIssue?: 'not-authorized';
+  mailSourceIssue?: 'not-authorized' | 'authorization-pending';
   /** Created timestamp */
   createdAt: number;
   /** Last updated timestamp */
