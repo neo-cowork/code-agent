@@ -368,6 +368,86 @@ describe('wordings and failures found by the second pre-review', () => {
   });
 });
 
+describe('what the run wrote decides before the wording does', () => {
+  const twoPages = '目录下有两个页面：\n- a.html\n- b.html\n\n';
+  // 末句只为让收尾门认出这轮要过文件核对，不含文件名，不影响清单怎么判。
+  const closing = '\n完成后确认文件已保存。';
+
+  it.each([
+    '给两个页面都配上英文版标题，并汇总改了什么，保存为 说明.md。',
+    '把两个页面的内容汇总成 说明.md。标题字号太小，放大一点再保存。',
+    '把两个页面的内容整理成说明，保存为 说明.md。然后请修 bug。',
+    '把两个页面的内容整理成说明，保存为 说明.md。再做成响应式布局。',
+    '把两个页面的内容整理成说明，保存为 说明.md。再按新的品牌色出一版。',
+    '读取两个页面并修好排版，汇总后保存为 说明.md。',
+  ])('one listed page was written, so the untouched one is still owed: %s', async (ask) => {
+    const result = await gate(`${twoPages}${ask}${closing}`, ['b.html'], ['a.html', '说明.md']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
+  it.each([
+    '给两个页面都配上英文版标题，并汇总改了什么，保存为 说明.md。',
+    '给两个页面都配上英文版标题并把内容汇总到 说明.md。',
+    '参考品牌手册弄深两个页面，并汇总改了什么，保存为 说明.md。',
+    '读取这两个页面，把它们弄得好看一点，整理一份说明保存为 说明.md。',
+    '根据这些页面的反馈把它们弄成深色，说明保存为 说明.md。',
+    '把两个页面的内容放大一号，汇总保存为 说明.md。',
+    '两个页面的按钮点了没反应，处理一下，并把原因汇总成 说明.md。',
+    '基于这两个页面做英文版，说明保存为 说明.md。',
+    '要求：\n- 给两个页面都配上英文版标题\n- 把内容汇总成 说明.md',
+    'Read both pages, make them responsive, and save a summary as 说明.md.',
+    'Give both pages an English title and save a summary of what changed as 说明.md.',
+  ])('no page was written and a clause asks something of them, so both are owed: %s', async (ask) => {
+    const result = await gate(`${twoPages}${ask}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
+  it('a listed site structure with only the notes written keeps the pages owed', async () => {
+    const result = await gate('站点结构（用于上线）：\n- a.html\n- b.html\n设计说明保存为 说明.md。', ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
+  const pages = ['销售.html', '产品.html', '客服.html'];
+  const inline = pages.join('、');
+  const numberedPages = pages.map((page, index) => `${index + 1}. ${page}`).join('\n');
+  const dashedPages = pages.map((page) => `- ${page}`).join('\n');
+
+  it.each([
+    ['based on the pages', `请基于以下三个页面生成周报 周报.html：\n${numberedPages}\n不要修改原页面。`],
+    ['read, then written for the boss', `阅读 ${inline}，写一份给老板看的周报，保存为 周报.html。`],
+    ['data must come from the pages', `${dashedPages}\n请写一份综合周报，生成 周报.html，数据必须来自这三个页面。`],
+    ['names after "taken from"', `生成 周报.html，数据取自 ${inline}，不要编造。`],
+    ['a data-source heading', `数据来源：\n${numberedPages}\n\n请写一份给老板看的周报，保存为 周报.html。`],
+    ['read one by one', `目录下有三个页面：\n${numberedPages}\n\n先逐个读取，再写一份周报，保存为 周报.html。`],
+    ['numbers put into a report', `目录下有三个页面：\n${numberedPages}\n\n把它们的数字放进一份周报，保存为 周报.html。`],
+    ['one section per page', `读取 ${inline}，整理成周报，每个页面一节，保存为 周报.html。`],
+    ['English, using the data in them', `Create 周报.html using the data in ${pages.join(', ')}.`],
+    ['English, turned into a report', `Turn these three pages into a weekly report and save it as 周报.html:\n${dashedPages}`],
+  ])('the pages are only the source of a new report (%s): nothing missing', async (_label, instruction) => {
+    const result = await gate(`${instruction}${closing}`, pages, ['周报.html']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  it('a new file whose name ends an input name does not count as an edited input', async () => {
+    const inputs = ['销售周报.html', '产品周报.html'];
+    const result = await gate(`读取 ${inputs.join('、')}，整理后保存为 汇总.md。${closing}`, inputs, ['汇总.md', '周报.html']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it('a request with a pasted block that cannot be read as words keeps the pages owed', async () => {
+    const instruction = `读取这两个页面，汇总后保存为 说明.md：\n- a.html\n- b.html\n${'QUJDREVG'.repeat(50)}`;
+    const result = await gate(instruction, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+});
+
 const listZh = (separator: string, bullet: (index: number) => string) =>
   PAGES.map((name, index) => `${bullet(index)}${name}${separator}本周数据见页面。`).join('\n');
 const numbered = (index: number) => `${index + 1}. `;

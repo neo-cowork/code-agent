@@ -415,7 +415,7 @@ export function findMissingRequestedOutputsOnDisk(
     }
   }
   const readOnly = findReadOnlyListedInputs({
-    request, missing, produced: [...producedResolved], isUntouchedExistingFile: (name) => untouched.has(name),
+    request, requestFiles: resolved.allFiles, missing, produced: [...producedResolved], isUntouchedExistingFile: (name) => untouched.has(name),
   });
   return missing.filter((name) => !readOnly.has(name));
 }
