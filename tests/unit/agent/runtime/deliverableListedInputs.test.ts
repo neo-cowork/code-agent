@@ -404,6 +404,24 @@ describe('what the run wrote decides before the wording does', () => {
     expect(result.missing).toEqual(['a.html', 'b.html']);
   });
 
+  it.each([
+    ['by the name given in the list', '目录下有两个页面：\n- a.html（首页）\n- b.html（关于页）\n\n给首页配上英文标题，关于页也一样，再把内容汇总后保存为 说明.md。'],
+    ['as just "the pages"', `${twoPages}页面都配上英文标题，再把内容汇总后保存为 说明.md。`],
+    ['as both of them', `${twoPages}两边都配上英文标题，再把内容汇总后保存为 说明.md。`],
+  ])('no page was written and the clause names them %s, so both are owed', async (_label, instruction) => {
+    const result = await gate(`${instruction}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
+  it('pages called by their list names stay inputs when they are only read', async () => {
+    const instruction = '目录下有两个页面：\n- a.html（首页）\n- b.html（关于页）\n\n把首页和关于页的内容汇总成一份说明，保存为 说明.md。';
+    const result = await gate(`${instruction}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
   it('a listed site structure with only the notes written keeps the pages owed', async () => {
     const result = await gate('站点结构（用于上线）：\n- a.html\n- b.html\n设计说明保存为 说明.md。', ['a.html', 'b.html'], ['说明.md']);
 

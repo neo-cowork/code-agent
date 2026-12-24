@@ -18,7 +18,11 @@ const COUNT = String.raw`[一二两三四五六七八九十几\d]+\s*[个份]`;
 const MANY = String.raw`(?:(?!一\s*[个份])${COUNT}|俩)`;
 const PAGE_NOUN = '(?:页面|网页|文件|html)';
 /** 明指手上那几页的说法；单说「页面」多半指要做的成品。 */
-const DEFINITE_PAGES = String.raw`(?:它们|逐页|各页|每页|[两二三四五六七八九十几\d]+\s*页(?=都|各|分别|全)|(?:这些|那些|上述|以上|以下|下列|上面|下面|每个|每一个|各个|全部|所有|[这那]?${MANY})[^，,。；;必与从自]{0,8}?${PAGE_NOUN}|[这那]一?个${PAGE_NOUN}|\b(?:them|both|these|(?:the|each|every|all)\s+(?:\w+\s+){0,2}(?:pages?|files))\b)`;
+const DEFINITE_PAGES = String.raw`(?:它们|逐页|各页|每页|[两二三四五六七八九十几\d]+\s*页(?=都|各|分别|全)|(?:这些|那些|上述|以上|以下|下列|上面|下面|每个|每一个|各个|全部|所有|[这那]?${MANY})[^，,。；;必与从自]{0,8}?${PAGE_NOUN}|[这那]一?个${PAGE_NOUN}|(?:两边|两者|二者)(?=都|也|各|分别|全|要)|\b(?:them|both|these|(?:the|each|every|all)\s+(?:\w+\s+){0,2}(?:pages?|files))\b)`;
+/** 另一份产出不是网页时，「给页面配上……」「页面都……」说的只能是手上那几页。 */
+const BARE_PAGES = String.raw`(?<=(?:把|将|给|让|对|为|替|帮|使)\s*)(?:页面|网页)|(?:页面|网页)(?=都|也|全|各|分别|要|需)`;
+/** 「- a.html（首页）」给文件标的页名，后面说「首页」就是说它。 */
+const PAGE_LABEL_RE = /[\u4e00-\u9fff]{1,6}页(?!面|脚|眉|码)/gu;
 /** 「生成两个文件」数的是新成品，不是手上的页面。 */
 const NEW_COUNT_RE = new RegExp(String.raw`(?<!重新)(?:生成|制作|创建|新建|输出|导出|交付|另存|写)(?:了|出|为|成|哪)*\s*(?:(?:以下|下列|下面)的?\s*(?:${COUNT})?|(?<=[只仅][写生成]+\s*)这?${COUNT}|${COUNT})[^，,。；;]{0,8}?${PAGE_NOUN}`, 'giu');
 /** 指着那几页说话时，只有读取、取材和保护算只读。 */
@@ -26,8 +30,8 @@ const READS_RE = /读|对比|比较|分析|出处|来源|提取|整理|汇总|�
 /** 请求在归纳材料；「汇总改了什么」归纳的是改动，不算。 */
 const CONDENSE_RE = /(?:整理|汇总|合并|总结|归纳|整合|提炼|梳理)(?![^，,。；;]{0,6}(?:改|变更|变化|调整))|\b(?:summar\w*|merg\w*|combin\w*|consolidat\w*|compil\w*)\b(?![^.;]{0,20}\bchang)/iu;
 /** 从什么里取材：后面隔着指示词、数量词紧跟那几页，或者独自作清单的引言。 */
-const TAKES_FROM = String.raw`(?:读取?|阅读|查看|浏览|看完?|分析|对比|比较|研究|提取|引用|根据|基于|依据|参考|参照|按照?|结合|使用|利用|用|从|来自|取自|出自|源自|摘自|来源|资料|素材|材料|源文件|[与和跟同](?=[^，,。；;]*(?:一致|相符|吻合))|以(?=[^，,。；;]*为(?:准|依据|基础))|\b(?:read|review|study|analy[sz]e|compare|using|use|based\s+on|from|refer\s+to|sources?|inputs?)\b)`;
-const POINTING_FILLER = String.raw`(?:以下|下列|下面|上面|上述|这|那|该|的|里|中|下|了|工作区|工作目录|目录|页面|网页|文件|内容|数据|HTML|${COUNT}|\b(?:the|these|this|data|contents?|numbers|in|of|from|all|both|following|\w+\s+pages?)\b|[^\s，,、。；;：:]{1,160}\.(?:html?|pdf|docx|pptx|xlsx|png|jpe?g|svg|mp4|mov|webm|zip|md|txt|csv|json)\s*(?:[、,，和与及]|\band\b)?|[\s：:（(「“"\x60]){0,16}`;
+const TAKES_FROM = String.raw`(?:读取?|阅读|查看|浏览|看(?:完|过|看|一下|一遍)?|分析|对比|比较|研究|提取|引用|根据|基于|依据|参考|参照|按照?|照着?|结合|使用|利用|用|从|来自|取自|出自|源自|摘自|来源|资料|素材|材料|源文件|[与和跟同](?=[^，,。；;]*(?:一致|相符|吻合))|以(?=[^，,。；;]*为(?:准|依据|基础))|\b(?:read|review|look(?:ing)?\s+at|study|analy[sz]e|compare|using|use|based\s+on|from|refer\s+to|sources?|inputs?)\b)`;
+const POINTING_FILLER = String.raw`(?:以下|下列|下面|上面|上述|这|那|该|的|里|中|下|了|[就都]?是|工作区|工作目录|目录|页面|网页|文件|内容|数据|HTML|${COUNT}|\b(?:the|these|this|data|contents?|numbers|in|of|from|all|both|following|\w+\s+pages?)\b|[^\s，,、。；;：:]{1,160}\.(?:html?|pdf|docx|pptx|xlsx|png|jpe?g|svg|mp4|mov|webm|zip|md|txt|csv|json)\s*(?:[、,，和与及]|\band\b)?|[\s：:（(「“"\x60]){0,16}`;
 /** 「合并成 X」「汇总出一份周报 X」「放到 X」：紧跟着的文件名是成品。 */
 const CONDENSED_INTO_RE = /(?:整理|汇总|合并|总结|归纳|整合|提炼|梳理)(?:出|成|为|到|进)(?!的|了|过)[^，,。；;、：:]{0,10}$|(?:放|存|并)(?:到|在|进|入)\s*$|(?:名为|叫做?)\s*$|\b(?:into|as|named|called)\s*$|\b(?:summar\w*|merg\w*|combin\w*|compil\w*)\b[^.;]{0,60}\bin\s*$/iu;
 const CHANGE_RE = /(?:改(?![善进])|重做|重写|重新(?:生成|做|写|排|设计)|更新|换(?:成|为|掉|个|一)|替换|加(?:上|个|一|入|到)|添加|添上|增加|插入|追加|删|去掉|移除|补(?:充|全|齐|上)|填|翻译|润色|美化|调整|优化|统一|修复|修正|修订|订正|编辑|覆盖(?=掉|原|这|那|它们|上述|两|现有)|设(?:为|成|置)|变(?:成|为)|(?:整理|整合|梳理|合并|统一|归纳)(?:成|为)[^，,。；;]{0,8}?(?:色|风格|样式|主题|版式|布局|排版))(?!的|了|过|\s*\d)|\b(?:update|modify|change|edit|rewrite|redo|restyle|redesign|add|remove|delete|replace|fix|convert|translate|overwrite|regenerate|apply|insert|append)\b/iu;
@@ -61,6 +65,9 @@ const MATERIAL_HEADING_RE = /(?:读|来源|源文件|资料|素材|材料|参考
 /** 「先逐个读取」没带宾语，读的是上面那份清单。 */
 const READS_EACH_RE = /(?:逐个|逐一|依次|全部|都|先)\s*(?:读取?|阅读|看)(?:完|过|一遍|一下)*\s*$/u;
 
+/** 判断一个文件名归哪个动词管时往回看多远；整句回看在长清单上是平方级。 */
+const LOOK_BACK_CHARS = 400;
+
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const withoutNames = (text: string) => text.replace(FILE_NAME_RE, ' ');
@@ -82,7 +89,7 @@ function clauseUse(clause: string, names: RegExp, isListingLine = false): Clause
   const makesNamedOutput = PRODUCE_RE.test(clause) && (clause.match(FILE_NAME_RE) ?? []).some((name) => !names.test(name));
   const acted = new RegExp(String.raw`(?:把|将|给|让|对|为|替|帮|使|\b(?:make|give|turn|put|let|have)\b)${POINTING_FILLER}(?:${pages})(.*)$`, 'iu').exec(clause);
   if (acted) return READ_PREDICATE_RE.test(acted[1]) || makesNamedOutput ? 'reads' : 'touches';
-  const rest = clause.replace(new RegExp(`${TAKES_FROM}${POINTING_FILLER}(?:${pages})`, 'giu'), ' ');
+  const rest = clause.replace(new RegExp(`${TAKES_FROM}${POINTING_FILLER}(?:${pages})`, 'giu'), ' ， ');
   if (!points(rest)) return 'reads';
   return READS_RE.test(withoutNames(rest)) || makesNamedOutput || PLAIN_DESCRIPTION_RE.test(rest) ? 'elsewhere' : 'touches';
 }
@@ -107,7 +114,7 @@ function namedOutputs(lines: readonly string[]): { names: string[]; fromProduceL
     for (const sentence of line.split(SENTENCE_SPLIT_RE)) {
       for (const match of sentence.matchAll(FILE_NAME_RE)) {
         if (underProduceHeading) fromProduceList = true;
-        const before = sentence.slice(0, match.index);
+        const before = sentence.slice(Math.max(0, match.index - LOOK_BACK_CHARS), match.index);
         if (TAKEN_FROM_HERE_RE.test(before)) continue;
         if (underProduceHeading || PRODUCE_RE.test(before + match[0]) || CONDENSED_INTO_RE.test(before)) names.push(match[0]);
       }
@@ -139,18 +146,24 @@ export function findReadOnlyListedInputs(input: {
   const existing = input.missing.filter(input.isUntouchedExistingFile);
   if (existing.length === 0 || input.produced.length === 0 || UNBROKEN_RUN_RE.test(input.request)) return none;
   const lines = input.request.replace(NEGATED_RE, ' ').replace(QUOTED_RE, (quoted) => (quoted.match(FILE_NAME_RE) ? quoted : ' ')).split('\n');
-  const names = new RegExp(existing.map((name) => escapeRegExp(basename(name))).join('|'), 'iu');
   const filled = lines.filter((line) => line.trim());
+  const endsWithName = (token: string, name: string) => token.normalize('NFC').endsWith(basename(name).normalize('NFC'));
+  const isListed = (token: string) => existing.some((name) => endsWithName(token, name));
+  const { names: outputs, fromProduceList } = namedOutputs(lines);
+  const separate = outputs.filter((output) => !isListed(output));
+  const labels = filled.filter((line) => LISTING_LINE_RE.test(line) && (line.match(FILE_NAME_RE) ?? []).some(isListed))
+    .flatMap((line) => withoutNames(line).match(PAGE_LABEL_RE) ?? []);
+  const pointers = [...existing.map((name) => escapeRegExp(basename(name))), ...labels];
+  if (!separate.some((output) => /\.html?$/iu.test(output))) pointers.push(BARE_PAGES);
+  const names = new RegExp(pointers.join('|'), 'iu');
   const introducesList = (index: number) => /[：:]\s*$/u.test(filled[index])
     && LISTING_LINE_RE.test(filled[index + 1] ?? '') && !REQUEST_WORD_RE.test(filled[index]);
   if (filled.some((line, index) => line.split(SENTENCE_SPLIT_RE)
     .some((sentence) => touchesListedFiles(sentence, { listing: LISTING_LINE_RE.test(line), introducesList: introducesList(index) }, names)))) return none;
-  const { names: outputs, fromProduceList } = namedOutputs(lines);
   const isReadFrom = filled.some((line, index) => CONDENSE_RE.test(withoutNames(line))
     || (MATERIAL_HEADING_RE.test(line) && LISTING_LINE_RE.test(filled[index + 1] ?? '') && filled[index + 1].match(FILE_NAME_RE) !== null)
     || line.split(SENTENCE_SPLIT_RE).flatMap(splitClauses).some((clause) => clauseUse(clause, names) === 'reads' || READS_EACH_RE.test(clause)));
   if (!fromProduceList && !isReadFrom) return none;
-  const endsWithName = (token: string, name: string) => token.normalize('NFC').endsWith(basename(name).normalize('NFC'));
   const inputs = new Set(existing.filter((name) => !outputs.some((output) => endsWithName(output, name))));
   // 请求点了名、又不是点名产出的文件本轮被写过，说明页面正在被改，剩下没动的那几页就不是输入。
   // 「销售周报.html」不算点到了新写的「周报.html」：解析器认得全名的只按全名比，认不得的（如 .md）才看词尾。
@@ -161,7 +174,6 @@ export function findReadOnlyListedInputs(input: {
   const isEditedPage = (file: string) => (input.request.match(FILE_NAME_RE) ?? []).some((token) => namesFile(token, file))
     && !outputs.some((token) => endsWithName(token, file));
   if (input.produced.some(isEditedPage)) return none;
-  const separate = outputs.filter((output) => !existing.some((name) => endsWithName(output, name)));
   const accounted = [...input.produced, ...input.missing.filter((name) => !inputs.has(name))];
   if (separate.length === 0 || !separate.every((output) => accounted.some((name) => endsWithName(output, name)))) return none;
   return inputs;
