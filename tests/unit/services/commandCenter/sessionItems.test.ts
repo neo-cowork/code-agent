@@ -170,6 +170,61 @@ it('keeps one card when the model describes the format instead of naming an exte
     .toEqual([['run', 'whole']]);
 });
 
+// The run's own successful Write of a file, as the task sees it before it settles.
+function ownWrite(task: SessionCommandTask, fileName: string) {
+  const target = join(dir, fileName);
+  observe!(sessionId, { type: 'tool_call_start', sessionId, data: { id: fileName, name: 'Write', arguments: { file_path: target } } } as AgentEvent, task.id);
+  observe!(sessionId, { type: 'tool_call_end', sessionId, data: { toolCallId: fileName, success: true, metadata: { artifact: {
+    kind: 'text', role: 'deliverable', sourceTool: 'Write', createdAt: new Date().toISOString(), name: fileName, path: target, mimeType: 'text/markdown',
+  } } } } as AgentEvent, task.id);
+  return target;
+}
+
+it('opens the card when a first run fails its check after writing the document without declaring it', async () => {
+  // Real-run session v3: no outputs, brief.md written, then the finished-file check failed the run.
+  const task = await spawn('undeclared', 'brief', false);
+  writeFileSync(file(), 'draft');
+  const brief = ownWrite(task, 'brief.md');
+  expect(list()).toHaveLength(0);
+  await settle(task, 'task_error', { error: 'The deliverable file did not pass the final check.', verdict: 'deliverable_incomplete', outcome: { status: 'partial' } });
+  expect(list()).toHaveLength(1);
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'partial', expected: [brief] });
+  expect(first().versions).toHaveLength(0);
+  // The same lane finishes the job: still one item, now delivered with one version.
+  const revision = await spawn('revision', 'brief', false);
+  writeFileSync(file(), 'whole');
+  ownWrite(revision, 'brief.md');
+  await settle(revision);
+  expect(list()).toHaveLength(1);
+  expect(first()).toMatchObject({ status: 'delivered', expected: [brief] });
+  expect(first().versions.map(version => readFileSync(version.files[0].copy ?? '', 'utf8'))).toEqual(['whole']);
+});
+
+it('opens the card when the failed run reaches the ledger as a plain write receipt', async () => {
+  // What production showed for session v3: the written file is carried only as the run's own receipt, kept as material.
+  const task = await spawn('receipt-only', 'brief', false);
+  writeFileSync(file(), 'draft');
+  projectSessionCommandTask({ ...task, status: 'failed', outcome: { status: 'partial' },
+    deliverableArtifacts: [{ path: file(), label: 'brief.md', kind: 'document', role: 'material', sourceTool: 'Write' }] }, true);
+  expect(list()).toHaveLength(1);
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'partial', expected: [file()] });
+  expect(first().versions).toHaveLength(0);
+});
+
+it('keeps no card for a failed first run that wrote no file or only working files', async () => {
+  const lookup = await spawn('lookup-failed', 'search', false);
+  await settle(lookup, 'task_error', { error: 'unavailable', outcome: { status: 'partial' } });
+  expect(list()).toHaveLength(0);
+  const script = await spawn('script-only', 'tools', false);
+  writeFileSync(join(dir, 'build.mjs'), 'export {};');
+  ownWrite(script, 'build.mjs');
+  projectSessionCommandTask({ ...script, id: 'receipt', submissionKey: 'receipt', status: 'failed', outcome: { status: 'failed' },
+    deliverableArtifacts: [{ path: join(dir, 'build.mjs'), label: 'build.mjs', kind: 'code', role: 'material', sourceTool: 'Write' }] }, true);
+  expect(list()).toHaveLength(0);
+  await settle(script, 'task_error', { error: 'unavailable', outcome: { status: 'failed' } });
+  expect(list()).toHaveLength(0);
+});
+
 it('a queued revision adds its files when it starts, not while the earlier run is still working', async () => {
   const running = await spawn('one');
   const queued = await spawn('later', 'brief', true, true, { title: 'Budget' });

@@ -14,6 +14,7 @@ import { getProjectService } from '../project/projectService';
 import { resolveSessionWorkspaceScope } from '../sessionFork/workspace/resolveSessionWorkspaceScope';
 import { captureFiles, currentArtifact, itemRoot, noteUnavailable, pageAssetPaths } from './itemCopies';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
+import { resolveWrittenFileArtifactRole } from '../../../shared/contract/artifactRoleRegistry';
 import type { SessionCommandTask } from './sessionCommandCenter';
 import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 
@@ -178,10 +179,17 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     if (!a.path || a.role !== 'deliverable') return [];
     return currentArtifact(workspace, a.path, task.workspaceScope) ?? [];
   }) ?? [] : [];
+  // A first run that failed after writing a document still opens the item on that document. Nothing
+  // passed the final check, so the receipts arrive as plain writes and no version is kept.
+  const unsettled = !row && terminal && task.status === 'failed' && !outputs.length ? task.deliverableArtifacts?.flatMap(a => {
+    if (!a.path || (a.role !== 'deliverable' && resolveWrittenFileArtifactRole(a.path) !== 'deliverable')) return [];
+    return currentArtifact(workspace, a.path, task.workspaceScope) ?? [];
+  }) ?? [] : [];
   // A revision may mention just the file being edited. Keep the other required
   // outputs on the item even across partial results, retries and text turns.
   const existing = row ? JSON.parse(row.expected) as string[] : [];
   const declarations = new Set(existing);
+  for (const name of unsettled) declarations.add(name);
   // A queued revision has not touched the item yet. Its files join when it starts, so the run before
   // it settles on what that run alone declared.
   for (const slot of outputs) {
@@ -204,7 +212,7 @@ function intake(s: Scope, task: Run, terminal: boolean) {
       || (task.retryOf && task.retryOf.taskId !== last.run_id))) return;
   }
   if (!row) {
-    if (!outputs.length && !actual.length) return;
+    if (!outputs.length && !actual.length && !unsettled.length) return;
     const source = db.prepare(`SELECT id,content FROM messages WHERE session_id=? AND role='user' AND is_meta=0
       AND (id=? OR timestamp<=?) ORDER BY (id=?) DESC,timestamp DESC,rowid DESC LIMIT 1`)
       .get(sessionId, task.approvalQuoteMessageId ?? '', task.createdAt, task.approvalQuoteMessageId ?? '') as {id:string;content:string} | undefined;
