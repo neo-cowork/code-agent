@@ -305,9 +305,10 @@ function resolveCompactAnchorMessageId(
  * request by id (`goal-start:<request id>` / `goal-end:<request id>`), so it does not matter
  * whether the stored row sits before or after that request: the start card goes right above it
  * and the receipt after the last kept reply of the same turn. A card whose whole turn was
- * compacted away goes with it. A receipt stored by the previous build (card data in the row
- * text, id `goal-receipt:<run id>`) names no request, so it belongs to the request stored
- * right before it.
+ * compacted away goes with it. A card that names no request belongs to the request stored right
+ * before it: a receipt stored by the previous build (card data in the row text, id
+ * `goal-receipt:<run id>`), and a card copied into a forked session, where every row id is
+ * re-minted (a stored start card follows its own request).
  */
 function restoreGoalNoticeCards(retained: Message[], stored: Message[]): Message[] {
   const restored = [...retained];

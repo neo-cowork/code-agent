@@ -258,6 +258,10 @@ import { applySchema } from '../../../src/host/services/core/database/schema';
 import { applySessionsMigrations, applyTelemetryTurnsMigrations } from '../../../src/host/services/core/database/migrations';
 import { applyConversationBranchSchema } from '../../../src/host/services/core/database/schemaConversationBranch';
 import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
+import { ConversationBranchRepository } from '../../../src/host/services/core/repositories/ConversationBranchRepository';
+import { SessionForkRepository } from '../../../src/host/services/core/repositories/SessionForkRepository';
+import { SessionRewindRepository } from '../../../src/host/services/core/repositories/SessionRewindRepository';
+import { readConversationBoundary } from '../../../src/host/services/core/repositories/sessionRepositoryBoundary';
 import { AgentLoop } from '../../../src/host/agent/agentLoop';
 import { emitGoalAbort } from '../../../src/host/agent/runtime/goalAbort';
 import { GoalNoticeJournal } from '../../../src/host/agent/runtime/goalNoticeJournal';
@@ -267,6 +271,7 @@ import { projectInferenceHistory } from '../../../src/host/context/inferenceHist
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import {
   HostReasonCode,
+  isGoalNoticeMessage,
   type AgentEvent,
   type GoalNoticeMetadata,
   type Message,
@@ -450,8 +455,8 @@ function receiptEvents(events: AgentEvent[]): Message[] {
 }
 
 /** 渲染端重载会话时看到的卡片：按出现顺序，带 id 与载荷。 */
-function cardNodes(messages: Message[]) {
-  const nodes = projectTurns(messages, SESSION, false).turns.flatMap((turn) => turn.nodes);
+function cardNodes(messages: Message[], sessionId: string = SESSION) {
+  const nodes = projectTurns(messages, sessionId, false).turns.flatMap((turn) => turn.nodes);
   return {
     order: nodes.map((node) => node.id),
     cards: nodes
@@ -502,6 +507,8 @@ describe('goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite�
     expect((leaf.ctx as { messages: Message[] }).messages.some((message) => message.metadata?.goalNotice)).toBe(false);
 
     const reloaded = rows(reopen());
+    // 库里的顺序：开启话在前，开始卡紧随其后——同一时间戳、后写入。
+    expect(reloaded.slice(0, 2).map((message) => [message.id, message.timestamp])).toEqual([['u-1', T0], ['goal-start:u-1', T0]]);
     expect(storedCards(reloaded).map((card) => [card.id, card.kind])).toEqual([['goal-start:u-1', 'start'], ['goal-end:u-1', 'met']]);
     const { order, cards } = cardNodes(reloaded);
     expect(order.indexOf('goal-start:u-1')).toBe(order.indexOf('u-1') - 1);
@@ -519,12 +526,12 @@ describe('goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite�
       .toMatchObject({ status: 'not_run', summary: expect.any(String), counts: expect.any(Object), evidenceRefIds: expect.any(Array) });
     expect(cards[1].verificationCard).toEqual({ status: 'not_run' });
     expect(typeof cards[1].durationMs).toBe('number');
-    // 会话还驻留在服务进程的缓存里时，行按写入先后给（开启话先落库、开始卡后落库）：
-    // 行的先后与冷库不同，画面上的先后相同。
+    // 落库的行里开始卡紧跟着开启话（同一时间戳、后写入）。直播时渲染端乐观插入的卡片排在开启话前面：
+    // 行的先后不同，画面上的先后相同。
     const startRow = reloaded.find((message) => message.id === 'goal-start:u-1')!;
-    const cachedOrder = reloaded.filter((message) => message.id !== startRow.id);
-    cachedOrder.splice(cachedOrder.findIndex((message) => message.id === 'u-1') + 1, 0, startRow);
-    expect(cardNodes(cachedOrder).order).toEqual(order);
+    const liveOrder = reloaded.filter((message) => message.id !== startRow.id);
+    liveOrder.splice(liveOrder.findIndex((message) => message.id === 'u-1'), 0, startRow);
+    expect(cardNodes(liveOrder).order).toEqual(order);
     // 同一张回执再送一次（直播收到过、重载又读到）不会多出卡片。
     const receiptRow = reloaded.find((message) => message.id === 'goal-end:u-1')!;
     expect(cardNodes([...reloaded, receiptRow]).cards).toHaveLength(2);
@@ -781,5 +788,92 @@ describe('存储的卡片只用于展示', () => {
     }
     // 界面照常投出四张卡。
     expect(cardNodes(reloaded).cards.map((card) => card.kind)).toEqual(['start', 'met', 'start', 'aborted']);
+  });
+});
+
+describe('目标卡与会话分支账本（同一真实路径；分支仓储照线上接法启用）', () => {
+  const CHILD = 'session-goal-notice-fork';
+
+  /** 线上同一组仓储：审计、从回复建分支、回退与恢复都走它们各自的落库路径。 */
+  function ledger() {
+    const branchRepo = new ConversationBranchRepository(db!);
+    const sessionsHaveProjectId = (db!.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>)
+      .some((column) => column.name === 'project_id');
+    return {
+      audit: (sessionId: string) => branchRepo.auditLineage(
+        sessionId,
+        readConversationBoundary(db!, sessionsHaveProjectId, sessionId),
+      ),
+      forkAt: (anchorAssistantMessageId: string) => new SessionForkRepository(db!, branchRepo).createFork({
+        sourceSessionId: SESSION,
+        anchorAssistantMessageId,
+        idempotencyKey: `fork-${CHILD}`,
+        forkId: `fork-${CHILD}`,
+        childSessionId: CHILD,
+        childTitle: '项目周报 · 分支',
+        workspaceMode: 'shared_current',
+        contextDeliveryMode: 'validated_context_handoff',
+      }),
+      rewinds: () => new SessionRewindRepository(db!, branchRepo),
+    };
+  }
+
+  it.each([
+    ['目标达成', 'complete' as const, undefined, 'met'],
+    ['到轮次上限中止', 'text' as const, { ...CONTRACT, maxTurns: 1 }, 'aborted'],
+  ])('%s之后：分支账本健康，能从最后一条回复建分支，回退到目标那句再恢复也行', async (_name, script, goalContract, receiptKind) => {
+    const repo = openRepository();
+    repo.addMessage(SESSION, userRow('u-1', GOAL, T0));
+    await runGoal([userRow('u-1', GOAL, T0)], {
+      script,
+      persist: persistWith(repo),
+      ...(goalContract ? { config: { goalContract } } : {}),
+    });
+    const repoAfterRestart = reopen();
+
+    // 账本按追加顺序记，审计按「时间戳、行号」读。开始卡是紧接着开启话追加的，时间戳必须相同：
+    // 早一毫秒，两种顺序就对调，整个会话被隔离（从回复建分支、回退都用不了）。
+    const branches = ledger();
+    expect(branches.audit(SESSION)).toMatchObject({ status: 'healthy', issues: [] });
+
+    const stored = repoAfterRestart.getMessages(SESSION);
+    expect(stored.slice(0, 2).map((message) => [message.id, message.timestamp])).toEqual([['u-1', T0], ['goal-start:u-1', T0]]);
+    expect(storedCards(stored).map((card) => card.kind)).toEqual(['start', receiptKind]);
+
+    // 从最后一条回复建分支。子会话里的行是复制出来的，id 全部重新铸过：按 `goal-start:<开启话 id>` 对不上。
+    // 复制的是库里到这条回复为止的前缀（中止时回执行排在收尾那句回复前面，也一起带过去）。
+    const lastReply = stored.findLast((message) => message.role === 'assistant' && message.content.trim())!;
+    const prefix = stored.slice(0, stored.indexOf(lastReply) + 1);
+    const fork = branches.forkAt(lastReply.id);
+    expect(fork.copiedMessageCount).toBe(prefix.length);
+    expect(fork.messageMappings.at(-1)).toMatchObject({ sourceMessageId: lastReply.id });
+    const child = repoAfterRestart.getMessages(CHILD);
+    expect(child).toHaveLength(prefix.length);
+    expect(child.every((message) => message.id.startsWith('msg_fork_'))).toBe(true);
+    expect(child.map((message) => [message.role, message.content, message.timestamp]))
+      .toEqual(prefix.map((message) => [message.role, message.content, message.timestamp]));
+    const cardKinds = (messages: Message[]) => messages.filter(isGoalNoticeMessage).map((message) => message.metadata?.goalNotice?.kind);
+    expect(cardKinds(child)).toEqual(cardKinds(prefix));
+    expect(branches.audit(CHILD)).toMatchObject({ status: 'healthy', issues: [] });
+    // 分支会话的画面：卡片一张不少，开始卡还是在那句请求上方；请求没丢也没挪位，后面照常是回复。
+    const childView = cardNodes(child, CHILD);
+    expect(childView.cards.map((card) => card.kind)).toEqual(['start', ...cardKinds(prefix).slice(1)]);
+    expect(childView.order.slice(0, 2)).toEqual([child[1].id, child[0].id]);
+    expect(childView.order.slice(2)).toEqual(cardNodes(child.slice(2), CHILD).order);
+
+    // 回退到目标那句：开启话之后的全部收起——开始卡、回复、回执；请求自己留在原位。
+    const rewinds = branches.rewinds();
+    const rewind = rewinds.applyPromptRewind(SESSION, 'u-1', { ownerUserId: null });
+    expect(rewind.hiddenMessageIds).toEqual(stored.slice(1).map((message) => message.id));
+    expect(rewind.activeMessages.map((message) => message.id)).toEqual(['u-1']);
+    expect(cardNodes(rewind.activeMessages)).toMatchObject({ order: ['u-1'], cards: [] });
+    expect(branches.audit(SESSION)).toMatchObject({ status: 'healthy', issues: [] });
+
+    // 恢复：两张卡各回来一张，行的顺序与回退前相同。
+    const restore = rewinds.restorePromptRewind(SESSION, rewind.rewindId, Date.now(), null);
+    expect(restore.activeMessages.map((message) => message.id)).toEqual(stored.map((message) => message.id));
+    expect(cardNodes(restore.activeMessages).cards.map((card) => [card.id, card.kind]))
+      .toEqual([['goal-start:u-1', 'start'], ['goal-end:u-1', receiptKind]]);
+    expect(branches.audit(SESSION)).toMatchObject({ status: 'healthy', issues: [] });
   });
 });

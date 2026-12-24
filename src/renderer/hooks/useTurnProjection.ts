@@ -251,22 +251,22 @@ export function projectTurns(
   const lastFailureId = messages.findLast(msg => msg.role === 'assistant' && msg.metadata?.agentError)?.id ?? null;
   const sessionInternalIndex = collectSessionInternalDispatchIndex(messages);
 
-  // /goal 开始卡永远是独立的一张卡，画在它那句开启话的上方。行的先后不固定：乐观插入与
-  // 冷库读取（按时间戳）里卡片排在开启话前面，会话缓存按写入先后给行、卡片排在开启话后面；
-  // 而用户消息置顶在轮内，「上方」只能在这里按 id 配对。开启话不在列表里的（回撤后）原地成卡。
+  // /goal 开始卡永远是独立的一张卡，画在它那句开启话的上方。落库的行里卡片紧跟着开启话（同一
+  // 时间戳、后写入），乐观插入的卡片排在开启话前面；而用户消息置顶在轮内，「上方」只能在这里
+  // 配对。落库行按 id 配对；分支会话里的行是复制出来的、id 重新铸过（`msg_fork_…`），按 id 对
+  // 不上，就看列表里紧挨着的前一行——复制保持行序，那正是它的开启话。开启话不在列表里的
+  // （回撤后）原地成卡。
   const goalStartCardByOpeningId = new Map<string, Message>();
-  for (const message of messages) {
+  const isOpeningMessage = (candidate: Message | undefined): candidate is Message => candidate?.role === 'user'
+    && !candidate.isMeta
+    && candidate.metadata?.workbench?.runtimeInputMode !== 'supplement';
+  for (const [index, message] of messages.entries()) {
     if (message.role !== 'system' || message.metadata?.goalNotice?.kind !== 'start') continue;
     const openingMessageId = parseGoalNoticeMessageId(message.id)?.openingMessageId;
     const opening = openingMessageId
-      ? messages.find((candidate) => (
-        candidate.id === openingMessageId
-        && candidate.role === 'user'
-        && !candidate.isMeta
-        && candidate.metadata?.workbench?.runtimeInputMode !== 'supplement'
-      ))
-      : undefined;
-    if (opening) goalStartCardByOpeningId.set(opening.id, message);
+      ? messages.find((candidate) => candidate.id === openingMessageId && isOpeningMessage(candidate))
+      : messages[index - 1];
+    if (isOpeningMessage(opening)) goalStartCardByOpeningId.set(opening.id, message);
   }
   const pairedGoalStartCardIds = new Set([...goalStartCardByOpeningId.values()].map((card) => card.id));
 

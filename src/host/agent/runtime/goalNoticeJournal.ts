@@ -43,14 +43,6 @@ interface GoalNoticeJournalDeps {
   emit: (event: AgentEvent) => void;
 }
 
-/** 开始卡排在开启话上方；上一行与开启话挨在同一毫秒时与上一行同戳，靠写入先后落在它之后。 */
-function startTimestamp(source: Message, previous: Message | undefined): number {
-  const above = source.timestamp - 1;
-  return previous && previous.timestamp >= above && previous.timestamp < source.timestamp
-    ? previous.timestamp
-    : above;
-}
-
 /** 运行失败的中止：错误卡紧随其后说明原因，这里不落卡。 */
 function isRuntimeFailure(data: GoalCompleteData): boolean {
   return data.status === 'aborted'
@@ -75,12 +67,14 @@ export class GoalNoticeJournal {
       startedAt: Date.now() - (this.deps.resumedElapsedMs ?? 0),
     };
     if (this.deps.resumed) return;
-    const messages = this.deps.messages;
     await this.write({
       id: goalNoticeMessageId('start', source.id),
       role: 'system',
       content: '',
-      timestamp: startTimestamp(source, messages[messages.length - 2]),
+      // 与开启话同一时间戳。这一行是紧接着开启话追加的：会话分支账本按追加顺序记，审计按「时间戳、
+      // 行号」读，同戳加更大的行号两种顺序才一致（早一毫秒会让两种顺序对调，整个会话被隔离，
+      // 从回复建分支、回退都用不了）。画面上的位置不靠时间戳：投影按 id 把开始卡挂在开启话上方。
+      timestamp: source.timestamp,
       metadata: { goalNotice: { kind: 'start', goal: this.deps.goal } } satisfies SystemEventMessageMetadata,
     });
   }
