@@ -339,6 +339,8 @@ export interface InputRedirectReceiptMetadata {
 }
 
 export interface MessageMetadata {
+  desktopVerification?: 'unverified';
+  desktopEvidence?: { writeId: string; readId: string; status: 'confirmed' };
   mailboxWait?: { kind: 'waiting' | 'stopped' | 'expired'; id: string } | { kind: 'reply'; id: string; sender: string; text: string };
   /** Structured helper outcome preserved when the marker itself is stripped before persistence. */
   taskOutcome?: TaskOutcome & { remainingWork?: true; otherWork?: string };
@@ -571,6 +573,7 @@ export interface MessageMetadata {
   backgroundTaskInterrupted?: { taskId: string };
   /** 后台任务统一终态投影，供后续 turn 做短名指代与状态追问。 */
   backgroundTaskResult?: {
+    desktopVerification?: 'unverified';
     source: 'agent-result';
     taskId: string;
     shortName: string;

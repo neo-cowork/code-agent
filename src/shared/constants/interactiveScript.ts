@@ -12,6 +12,8 @@ export const INTERACTIVE_SCRIPT = Object.freeze({
   oldGenerationMiB: 256,
   rssBytes: 512 * MiB,
   sourceBytes: 64 * 1024,
+  /** Upper bound for the model's one-sentence purpose, in UTF-16 code units. */
+  purposeChars: 200,
   frameBytes: 4 * MiB,
   backlogBytes: 8 * MiB,
   outputBytes: 32 * 1024,
