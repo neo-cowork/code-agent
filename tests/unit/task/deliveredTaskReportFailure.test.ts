@@ -572,12 +572,13 @@ describe('the failed report leaves one note and no second warning about a delive
       });
 
       it('one that still runs does not hide the missing file', async () => {
-        const [own] = await askInBackground(request);
+        const [own] = await askInBackground(request, 1, list('reports/b.xlsx'));
         await nextRequest();
         await askInBackground('Total last year and save a.xlsx in the other folder.');
         await deliver(own, join(workspace, 'reports/b.xlsx'));
-        await finish(own, 'completed', 'no_output');
-        expect(visibleReplies()).toEqual(['- a.xlsx · not verified']);
+        await finish(own, 'completed', 'model_error');
+        expect(failureNotes()).toEqual([own]);
+        expect(stored).toEqual(['error']);
       });
     });
 
