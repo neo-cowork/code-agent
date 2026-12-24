@@ -29,37 +29,6 @@ export const FEISHU_CHANNEL_CAPABILITIES: ChannelCapabilities = {
  * 飞书消息类型
  */
 type FeishuMessageType = 'text' | 'post' | 'image' | 'file' | 'audio' | 'media' | 'interactive' | 'merge_forward';
-type FeishuCardTextTag = 'lark_md' | 'plain_text';
-type FeishuCardButtonType = 'primary';
-
-interface FeishuCardText {
-  content: string;
-  tag: FeishuCardTextTag;
-}
-
-interface FeishuCardDivElement {
-  tag: 'div';
-  text: FeishuCardText;
-}
-
-interface FeishuCardButtonAction {
-  tag: 'button';
-  text: FeishuCardText;
-  value: { action: string };
-  type: FeishuCardButtonType;
-}
-
-interface FeishuCardActionElement {
-  tag: 'action';
-  actions: FeishuCardButtonAction[];
-}
-
-export type FeishuCardElement = FeishuCardDivElement | FeishuCardActionElement;
-
-export interface FeishuCardContent {
-  config: { wide_screen_mode: boolean };
-  elements: FeishuCardElement[];
-}
 
 /**
  * 飞书事件回调接口

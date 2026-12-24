@@ -35,8 +35,6 @@ import {
   normalizeFeishuMessageEvent,
   readRecordField,
   readStringField,
-  type FeishuCardElement,
-  type FeishuCardContent,
   type FeishuMessageEvent,
   type FeishuPlatform,
 } from './feishuMessageEvent';
@@ -61,7 +59,9 @@ import { getAuditLogger } from '../../security/auditLogger';
 import { buildFeishuCardActionPayload } from './feishuCardAction';
 import { openFeishuWebSocket, type FeishuWsSession } from './feishuWsSession';
 import { feishuReportTarget } from './reportTarget';
-import { handleFeishuReportCallback, sendFeishuReportPart } from './feishuReportCallback';
+import { sendFeishuReportPart } from './feishuReportCallback';
+import { handleFeishuCardActionCallback } from './feishuApprovalCallback';
+import { buildFeishuSchema2Card, sendFeishuSchema2Card, type FeishuCardButton } from './feishuApprovalCardBuilder';
 
 const logger = createLogger('FeishuChannel');
 
@@ -527,6 +527,11 @@ export class FeishuChannel extends BaseChannelPlugin {
     return sendFeishuReportPart(this.client, chat, text, ref);
   }
 
+  async sendApprovalCard(chat: string, target: string, sender: string, text: string, buttons?: FeishuCardButton[]) {
+    if (!this.client || !this.matchesReportTarget(chat, target, sender)) return { state: 'pending' } as const;
+    return sendFeishuSchema2Card(this.client, chat, text, buttons);
+  }
+
   async sendCard(
     chatId: string,
     text: string,
@@ -647,30 +652,8 @@ export class FeishuChannel extends BaseChannelPlugin {
     return readStringField(value, 'action') ?? '';
   }
 
-  private buildCardContent(text: string, buttons?: Array<{ text: string; value: string }>): FeishuCardContent {
-    const elements: FeishuCardElement[] = [
-      {
-        tag: 'div',
-        text: { content: text, tag: 'lark_md' },
-      },
-    ];
-
-    if (buttons && buttons.length > 0) {
-      elements.push({
-        tag: 'action',
-        actions: buttons.map((b) => ({
-          tag: 'button',
-          text: { content: b.text, tag: 'plain_text' },
-          value: { action: b.value },
-          type: 'primary',
-        })),
-      });
-    }
-
-    return {
-      config: { wide_screen_mode: true },
-      elements,
-    };
+  private buildCardContent(text: string, buttons?: FeishuCardButton[]): Record<string, unknown> {
+    return buildFeishuSchema2Card(text, buttons);
   }
 
   // ========== Private Methods ==========
@@ -840,7 +823,7 @@ export class FeishuChannel extends BaseChannelPlugin {
         this.setStatus(status, message);
       },
       onEvent: (data) => this.handleMessageEvent(data as unknown as FeishuMessageEvent),
-      onCardAction: (data) => handleFeishuReportCallback(this, data),
+      onCardAction: (data) => handleFeishuCardActionCallback(this, data),
       attach: (client) => { this.wsClient = client; },
       detach: () => { this.wsClient = null; },
       isCurrent: (client) => this.wsClient === client,

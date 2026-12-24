@@ -8,9 +8,8 @@ import type { RoleReportSettings, RoleWakeDecision } from '../../../shared/contr
 import type { ChannelMessage } from '../../../shared/contract/channel';
 import type { ChannelManager } from '../../channels/channelManager';
 import { FeishuChannel } from '../../channels/feishu/feishuChannel';
-import { feishuReportTarget } from '../../channels/feishu/reportTarget';
 import { TelegramChannel } from '../../channels/telegram/telegramChannel';
-import { reportTarget as telegramReportTarget } from '../../channels/telegram/reportTarget';
+import { computeConfiguredReportTarget } from './unattendedPrivateChatTarget';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createLogger } from '../infra/logger';
 
@@ -101,15 +100,7 @@ export class RoleReportDelivery {
   }
 
   private configured(account: string, chat: string, sender?: string | null) {
-    const entry = this.channels.getAccount(account);
-    if (!entry?.enabled) return null;
-    if (entry.type === 'telegram' && entry.config.type === 'telegram') {
-      return !sender || sender === chat ? telegramReportTarget(account, entry.config, chat) : null;
-    }
-    if (entry.type === 'feishu' && entry.config.type === 'feishu') {
-      return sender ? feishuReportTarget(account, entry.config, chat, sender) : null;
-    }
-    return null;
+    return computeConfiguredReportTarget(this.channels.getAccount(account), account, chat, sender)?.target ?? null;
   }
 
   private observe = (account: string, message: ChannelMessage) => {
