@@ -352,6 +352,19 @@ describe('managed-browser submit click classification', () => {
       { label: 'same-origin GET form: Send receipt', html: '<form method="get" action="/receipt"><button id="target" type="submit">Send receipt</button></form>', via: 'selector', expectedKind: 'form', expectedLabel: 'Send receipt' },
       { label: 'same-origin GET form: Send summary', html: '<form method="get" action="/summary"><button id="target" type="submit">Send summary</button></form>', via: 'selector', expectedKind: 'form', expectedLabel: 'Send summary' },
       { label: 'same-origin GET form: Publish template', html: '<form method="get" action="/template"><button id="target" type="submit">Publish template</button></form>', via: 'selector', expectedKind: 'form', expectedLabel: 'Publish template' },
+      // G1 r2: English verb + object labels that must never be swallowed by word-scoped suffixes
+      { label: 'script button: Publish policy', html: '<button id="target" type="button">Publish policy</button>', via: 'selector', expectedKind: 'script', expectedLabel: 'Publish policy' },
+      { label: 'script button: Publish settings', html: '<button id="target" type="button">Publish settings</button>', via: 'selector', expectedKind: 'script', expectedLabel: 'Publish settings' },
+      { label: 'script button: Publish status', html: '<button id="target" type="button">Publish status</button>', via: 'selector', expectedKind: 'script', expectedLabel: 'Publish status' },
+      { label: 'script button: Post status', html: '<button id="target" type="button">Post status</button>', via: 'selector', expectedKind: 'script', expectedLabel: 'Post status' },
+      { label: 'script button: Pay rates', html: '<button id="target" type="button">Pay rates</button>', via: 'selector', expectedKind: 'script', expectedLabel: 'Pay rates' },
+      { label: 'script button: Register policy', html: '<button id="target" type="button">Register policy</button>', via: 'selector', expectedKind: 'script', expectedLabel: 'Register policy' },
+      { label: 'same-origin GET form: Publish policy', html: '<form method="get" action="/policy"><button id="target" type="submit">Publish policy</button></form>', via: 'selector', expectedKind: 'form', expectedLabel: 'Publish policy' },
+      { label: 'same-origin GET form: Publish settings', html: '<form method="get" action="/settings"><button id="target" type="submit">Publish settings</button></form>', via: 'selector', expectedKind: 'form', expectedLabel: 'Publish settings' },
+      { label: 'same-origin GET form: Publish status', html: '<form method="get" action="/status"><button id="target" type="submit">Publish status</button></form>', via: 'selector', expectedKind: 'form', expectedLabel: 'Publish status' },
+      { label: 'same-origin GET form: Post status', html: '<form method="get" action="/post"><button id="target" type="submit">Post status</button></form>', via: 'selector', expectedKind: 'form', expectedLabel: 'Post status' },
+      { label: 'same-origin GET form: Pay rates', html: '<form method="get" action="/rates"><button id="target" type="submit">Pay rates</button></form>', via: 'selector', expectedKind: 'form', expectedLabel: 'Pay rates' },
+      { label: 'same-origin GET form: Register policy', html: '<form method="get" action="/reg"><button id="target" type="submit">Register policy</button></form>', via: 'selector', expectedKind: 'form', expectedLabel: 'Register policy' },
     ];
 
     const approveCases: Array<{ label: string; html: string }> = [

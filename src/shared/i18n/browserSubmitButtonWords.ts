@@ -43,7 +43,7 @@ export const browserSubmitNonActionWholeLabelsZh = [
 
 /**
  * Specific Chinese noun/state phrases that cannot be read as verb + object
- * (e.g. 付款方式, 支付方式, 提交记录, 提交历史, 发布状态, 发布时间).
+ * (e.g. 付款方式, 支付方式, 提交记录, 提交历史).
  */
 export const browserSubmitNonActionPhrasesZh = [
   '提交记录',
@@ -63,7 +63,6 @@ export const browserSubmitNonActionPhrasesZh = [
   '付款方式',
   '支付方式',
   '结算方式',
-  '发布状态',
   '提交状态',
   '付款状态',
   '支付状态',
@@ -79,19 +78,11 @@ export const browserSubmitNonActionPhrasesZh = [
   '发送失败',
   '付款失败',
   '支付失败',
-  '付款设置',
-  '支付设置',
   '支付密码',
   '报名须知',
   '注册协议',
   '注册条款',
-  '发布时间',
-  '发布日期',
   '发布者',
   '发布人',
-  '报名信息',
-  '注册信息',
-  '付款信息',
-  '支付信息',
   '报名表',
 ] as const;

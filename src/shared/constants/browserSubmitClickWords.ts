@@ -63,15 +63,8 @@ export const BROWSER_SUBMIT_NON_ACTION_MODIFIERS = {
     register: ['cash'],
   } as Readonly<Record<string, readonly string[]>>,
   latinWordSuffixes: {
-    pay: [
-      'history', 'method', 'methods', 'status', 'state',
-      'settings', 'setting', 'preferences', 'preference', 'policy', 'terms',
-      'stub', 'stubs', 'slip', 'slips', 'rate', 'rates', 'period', 'periods', 'scale', 'scales',
-    ],
-    checkout: ['history', 'method', 'methods', 'status', 'state', 'settings', 'setting', 'policy', 'terms'],
-    publish: ['history', 'status', 'state', 'settings', 'setting', 'policy'],
-    post: ['history', 'status', 'state', 'settings', 'setting'],
-    register: ['policy', 'terms'],
+    pay: ['history', 'method', 'methods', 'stub', 'stubs', 'slip', 'slips', 'period', 'periods', 'scale', 'scales'],
+    checkout: ['history'],
   } as Readonly<Record<string, readonly string[]>>,
   cjkPrefixes: browserSubmitNonActionPrefixesZh,
   cjkWholeLabels: browserSubmitNonActionWholeLabelsZh,
