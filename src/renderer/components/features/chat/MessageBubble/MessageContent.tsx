@@ -158,6 +158,11 @@ async function findWorkspaceFiles(dirPath: string, name: string) {
 export const MessageContent: React.FC<MessageContentProps> = memo(function MessageContent({ content, isUser, isStreaming = false, messageId, mediaContext, streamingTailStart, codeCollapseLines }) {
   const { t } = useI18n();
   const openPreview = useAppStore((state) => state.openPreview);
+  const artifactSessionId = mediaContext?.sessionId;
+  const openMessagePreview = useCallback((path: string) => {
+    if (artifactSessionId) openPreview(path, { artifactSessionId });
+    else openPreview(path);
+  }, [openPreview, artifactSessionId]);
   const workingDirectory = useAppStore((state) => state.workingDirectory);
   const currentSessionId = useSessionStore((state) => state.currentSessionId);
   const owningSessionWorkingDirectory = useSessionStore((state) => {
@@ -213,7 +218,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         }
       }
       if (isPreviewable(fullPath)) {
-        openPreview(fullPath);
+        openMessagePreview(fullPath);
         return;
       }
       if (isWebMode()) {
@@ -224,7 +229,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
     } catch (error) {
       console.error('Failed to open file:', error);
     }
-  }, [workingDirectory, openPreview]);
+  }, [workingDirectory, openMessagePreview]);
 
   // Handle previewing HTML in-app
   const handlePreviewHtml = useCallback((filePath: string) => {
@@ -233,8 +238,8 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
     if (!filePath.startsWith('/') && !filePath.startsWith('~')) {
       fullPath = workingDirectory ? `${workingDirectory}/${filePath}` : filePath;
     }
-    openPreview(fullPath);
-  }, [openPreview, workingDirectory]);
+    openMessagePreview(fullPath);
+  }, [openMessagePreview, workingDirectory]);
 
   const handleOpenHttpLink = useCallback((href: string) => openHttpLinkInRail({
     href,
@@ -247,13 +252,13 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
   const prepareSlice = useCallback((raw: string) => {
     const cleaned = filterSystemTags(raw);
     const noRawHtml = stripRawHtmlOutsideCode(cleaned);
-    const withFileActions = normalizeFileActionLinks(normalizeLocalPngImages(noRawHtml));
+    const withFileActions = normalizeFileActionLinks(normalizeLocalPngImages(noRawHtml), isUser ? null : owningSessionWorkingDirectory);
     const withAutoLinks = autoLinkAroundFileActions(
       withFileActions,
       (text) => wrapFilePathsInBackticks(wrapTicketsAsLinks(text)),
     );
     return dedupeCodeCopyLinks(withAutoLinks);
-  }, []);
+  }, [isUser, owningSessionWorkingDirectory]);
   const preparedContent = useMemo(() => prepareSlice(markdownSource), [markdownSource, prepareSlice]);
   const filteredContent = useMemo(
     () => isStreaming ? preparedContent : remend(preparedContent),
@@ -545,7 +550,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
             return;
           }
           if (fileAction.action === 'open') void handleOpenFile(target);
-          else openPreview(target);
+          else openMessagePreview(target);
         };
         if (fileAction?.action === 'open') {
           return (
@@ -685,7 +690,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         );
       },
     }),
-    [t, openPreview, workingDirectory, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId, codeCollapseLines, owningSessionWorkingDirectory]
+    [t, openMessagePreview, workingDirectory, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId, codeCollapseLines, owningSessionWorkingDirectory]
   );
 
   // For user messages, render as plain text (no markdown processing)

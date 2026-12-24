@@ -13,6 +13,9 @@ import { formatCronExpressionLabel, humanizeEverySchedule, type CronHumanLang } 
 import { formatCronTimeZoneSuffix } from './cronTimeZone';
 import { standingRefreshJobName } from './i18n/artifactStandingRefresh';
 
+/** Sidebar provenance only; never a source chat for execution or result delivery. */
+export const GROUPING_SOURCE_SESSION_ID = 'groupingSourceSessionId';
+
 export type StandingRefreshCadence = 'hourly' | 'daily' | 'weekly';
 
 /** 用户在产物头部设置的常设指令；path 必须是绝对路径。 */
@@ -136,6 +139,7 @@ export function buildStandingRefreshJobInput(
   ref: StandingRefreshRef,
   workingDirectory: string,
   language: 'zh' | 'en' = 'en',
+  groupingSourceSessionId?: string,
 ): CreateCronJobDefinition {
   const preset = CADENCE_PRESETS[ref.cadence];
   return {
@@ -151,6 +155,7 @@ export function buildStandingRefreshJobInput(
     enabled: true,
     tags: ['artifact-refresh'],
     metadata: {
+      ...(groupingSourceSessionId ? { [GROUPING_SOURCE_SESSION_ID]: groupingSourceSessionId } : {}),
       artifactRefresh: {
         path: ref.path,
         instruction: ref.instruction,

@@ -811,7 +811,7 @@ export const PreviewPanel: React.FC = () => {
             )}
           </div>
         )}
-        {!isVirtual && !itemCopy && previewFilePath && <ArtifactStandingRefresh key={previewFilePath} ref={standingRefreshRef} filePath={previewFilePath} reloadNonce={activeTab.reloadNonce} onUpdated={isHtml && !viewingPublishedVersion ? handleRefresh : undefined} />}
+        {!isVirtual && !itemCopy && previewFilePath && <ArtifactStandingRefresh key={previewFilePath} ref={standingRefreshRef} filePath={previewFilePath} groupingSourceSessionId={activeTab.artifactSessionId} reloadNonce={activeTab.reloadNonce} onUpdated={isHtml && !viewingPublishedVersion ? handleRefresh : undefined} />}
         {!isVirtual && (
           <button /* ds-allow:button: compact file-header icon action */
             type="button"

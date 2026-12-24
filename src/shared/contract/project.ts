@@ -251,6 +251,9 @@ export const UNSORTED_PROJECT_NAME = '未分类';
  */
 export const SESSION_PROJECT_PINNED_METADATA_KEY = 'projectPinned';
 
+/** Run origin metadata: a sidebar project, not the runtime's project authority. */
+export const CRON_SIDEBAR_PROJECT_METADATA_KEY = 'sidebarProjectId';
+
 /**
  * 创建会话时显式指定的项目不存在、已删除或已归档。
  * host 抛这个稳定 code，renderer 译成用户可见文案；不许静默落到未分类。

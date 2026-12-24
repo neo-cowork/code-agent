@@ -25,7 +25,7 @@ vi.mock('../../../src/renderer/stores/appStore', () => ({
 }));
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ t: zh }) };
+  return { useI18n: () => ({ t: zh, language: 'zh' as const }) };
 });
 import { InputAddMenu } from '../../../src/renderer/components/features/chat/ChatInput/InputAddMenu';
 

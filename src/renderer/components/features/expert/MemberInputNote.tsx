@@ -3,6 +3,7 @@
 import React from 'react';
 import type { TraceNode } from '@shared/contract/trace';
 import { useI18n } from '../../../hooks/useI18n';
+import { unnamedMemberLabel } from '../../../utils/agentRoleLabel';
 import { localizeStoredMemberName } from '@shared/localizeBuiltinRole';
 
 export const MemberInputNote: React.FC<{ node: TraceNode }> = ({ node }) => {
@@ -10,7 +11,8 @@ export const MemberInputNote: React.FC<{ node: TraceNode }> = ({ node }) => {
   const record = node.metadata?.memberInput;
   if (!record) return null;
   // Stored memberName stays raw; localize only for display.
-  const shownName = localizeStoredMemberName(record.memberName, language);
+  const shownName = unnamedMemberLabel(record.memberId, record.memberName, t.agentRoleLabels)
+    ?? localizeStoredMemberName(record.memberName, language);
   const label = (record.mode === 'redirect' ? t.expert.memberBar.mainRecordRedirect : t.expert.memberBar.mainRecordSupplement)
     .replace('{name}', shownName);
   return (
