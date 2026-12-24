@@ -262,6 +262,14 @@ describe('PermissionCard quiet face', () => {
     expect(screen.getByTestId('permission-card-face').textContent).not.toContain('lark-prod');
   });
 
+  it('keeps exactly one command disclosure when the danger card rerenders', () => {
+    const view = renderRequest(dangerousCommand);
+    for (const update of [1, 2, 3]) {
+      view.rerender(<PermissionCard requestOverride={{ ...dangerousCommand, timestamp: update }} sessionIdOverride="session-current" />);
+      expect(screen.getAllByTestId('permission-command-details')).toHaveLength(1);
+    }
+  });
+
   it.each(['medium', 'unknown'] as const)('routine %s risk has a normal card', (commandRiskLevel) => {
     renderRequest({ ...internalWrite, type: 'command', tool: 'Bash', details: { command: 'mv draft.md notes.md', commandRiskLevel } });
     expect(screen.getByTestId('permission-card').firstElementChild?.className).not.toContain('border-red-500');

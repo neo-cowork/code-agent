@@ -324,7 +324,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         <DetailItem label={labels.detailMcpTool} value={mcpLabel} />
       )}
 
-      <ApprovalTechnicalDetails key={request.id} tool={mcpTool} />
+      {mcpTool && <ApprovalTechnicalDetails key={`technical-${request.id}`} tool={mcpTool} />}
 
       {/* 确认门控 Diff 预览（E2） */}
       {details.preview?.type === 'diff' && details.preview.before != null && details.preview.after != null && (
