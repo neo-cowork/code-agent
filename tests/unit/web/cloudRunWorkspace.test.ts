@@ -13,6 +13,7 @@ import type BetterSqlite3 from 'better-sqlite3';
 import { createAgentRouter } from '../../../src/web/routes/agent';
 import { prepareCloudRunWorkspace } from '../../../src/web/routes/cloudRunWorkspace';
 import { handleServerError } from '../../../src/web/middleware/serverErrors';
+import type { WebRouteLogger } from '../../../src/web/routes/routeTypes';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { DurableRunKernel } from '../../../src/host/runtime/durableRunKernel';
 import { DurableRunRepository } from '../../../src/host/services/core/repositories/DurableRunRepository';
@@ -67,7 +68,7 @@ vi.mock('../../../src/cli/adapter', () => ({
 
 vi.mock('../../../src/cli/bootstrap', () => ({
   createAgentLoop: (...args: unknown[]) => mockCreateAgentLoop(...args),
-  createRunToolExecutor: (...args: unknown[]) => mockCreateRunToolExecutor(...args),
+  createRunToolExecutor: () => mockCreateRunToolExecutor(),
   getToolExecutor: vi.fn(() => undefined),
 }));
 
@@ -145,7 +146,6 @@ function makeSession(overrides: Partial<Session> & { id: string }): Session {
   return {
     title: '周报整理',
     modelConfig: { provider: 'xiaomi', model: 'mimo-v2.5-pro' },
-    messages: [],
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -173,7 +173,7 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
   let sessions: Map<string, Session>;
   let capturedCalls: CapturedLoopCall[];
   let loopBehavior: (callIndex: number, cwd: string, onEvent: (e: { type: string; data: unknown }) => void) => Promise<void>;
-  let logger: { info: ReturnType<typeof vi.fn>; warn: ReturnType<typeof vi.fn>; error: ReturnType<typeof vi.fn>; debug: ReturnType<typeof vi.fn> };
+  let logger: WebRouteLogger;
 
   beforeEach(async () => {
     tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cloud-run-ws-route-'));
