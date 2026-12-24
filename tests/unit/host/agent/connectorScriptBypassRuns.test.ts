@@ -85,12 +85,13 @@ describe('a refused Reminders access across the runs of one session', () => {
     vi.stubEnv('CODE_AGENT_DATA_DIR', workspace);
     vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
     vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
-    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    // SQLite loads its library for this platform, so it has to be open before the next line.
     approvals.db = new Database(':memory:');
     approvals.db.exec(`CREATE TABLE pending_approvals (
       id TEXT PRIMARY KEY, kind TEXT, agent_id TEXT, agent_name TEXT, coordinator_id TEXT,
       payload_json TEXT, status TEXT, submitted_at INTEGER, resolved_at INTEGER, feedback TEXT
     )`);
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
     resetBackgroundTaskLedgerForTest();
     resetPassiveAutomationBridge();
     // Never asked in macOS: only what happened in this session can block the script.
