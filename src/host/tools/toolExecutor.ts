@@ -12,6 +12,7 @@ import { getLocale } from '../platform/appPaths';
 // Tool Executor - Executes tools with permission handling
 // ============================================================================
 
+import { refuseUnprovidedLoginInput } from '../permissions/cuaLoginInputProvenance';
 import type { ToolContext, ToolExecutionResult, PermissionRequestData } from './types';
 import * as nodePath from 'path';
 import * as nodeOs from 'node:os';
@@ -874,7 +875,11 @@ export class ToolExecutor {
     const policyToolName = normalizeToolName(executionToolName);
     // 出站掩码（N-OUTBOUND-SENSITIVE-GUARD）：mail_send 正文进权限管道前先掩，
     // 审批卡/短路匹配/真实发送三方一致（见 outboundGuard.ts 头注）。
-    const outboundMask = maskMailSendOutboundParams(executionToolName, params);
+    const outboundMask = maskMailSendOutboundParams(
+      executionToolName,
+      params,
+      effectiveSessionId ? { sessionId: effectiveSessionId } : undefined,
+    );
     if (outboundMask.redacted) params = outboundMask.params;
     // N-TRIGGER-OBSERVE-MODE：观察档事件运行的对外副作用调用在审批/缓存/派发前拦下记 would_act（只加 deny）。
     const observeModeResult = interceptObserveModeToolCall(effectiveSessionId, executionToolName, params);
@@ -2530,6 +2535,8 @@ export class ToolExecutor {
 
       // ADR-088 一期：密码框输入交回用户。敏感判定必须早于 resolvePreAskGrant 消费——
       // 已记住的应用授权压不掉交回卡；未命中才进入既有按应用审批链（规格 §2 判定顺序）。
+      const loginRefusal = await refuseUnprovidedLoginInput(executionToolName, params, effectiveSessionId);
+      if (loginRefusal) return loginRefusal;
       const cuaSensitiveStep = classifyCuaSensitiveStep(executionToolName, params);
       // E2 必须先于已记住授权消费：确认门是独立硬门，授权命中不能跳过它。
       // buildPreview / assessRiskLevel / shouldConfirm 都是纯读；失败时沿用原有

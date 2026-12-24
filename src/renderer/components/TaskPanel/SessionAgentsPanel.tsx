@@ -34,6 +34,8 @@ import type { AgentRow, AgentRowWorktreeInfo } from '../../utils/agentRows';
 import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { Button } from '../primitives/Button';
 import { usePanelRecord, usePendingTeamLaunch } from '../../hooks/useTeamRecord';
+import { toast } from '../../hooks/useToast';
+import { divisionCopy } from '@shared/i18n/taskDivision';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { WorkspaceWorktreeRecord } from '@shared/contract/worktree';
 import ipcService from '../../services/ipcService';
@@ -62,12 +64,13 @@ interface SessionAgentsPanelProps {
 }
 
 export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReviewMemberWorktree } = {}) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const text = t.expert.memberBar;
   const sessionId = useSessionStore((state) => state.currentSessionId);
   const { rows, conflicts } = useSessionAgentRows(sessionId);
   const team = usePanelRecord(sessionId, rows, t);
   const copy = t.expert.teamRecord;
+  const division = team?.record?.progress.members?.some(m => m.divisionDuty);
   const launch = usePendingTeamLaunch(sessionId);
   const durableDetail = useDurableSwarmRunDetail(sessionId);
   const activeRunId = useSwarmStore((state) => state.activeRunId);
@@ -165,6 +168,7 @@ export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReview
     try {
       const result = await stopSessionAgent(stopTarget(row), sessionId, viewedRunId ?? undefined);
       if (result !== 'stopped') setStopHintKey(row.key);
+      else if (division) toast.success(divisionCopy[language].stopped);
       if (row.kind === 'task') {
         await useBackgroundTaskStore.getState().refreshTasks().catch(() => undefined);
       }
@@ -183,6 +187,7 @@ export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReview
         ? cancelSwarmRunOrFallback({ sessionId, runId: viewedRunId }, expertRows.map((row) => ({ id: row.key })))
         : Promise.resolve();
       await Promise.all([swarmStop, ...targets.filter((target) => target.kind !== 'expert').map((target) => stopSessionAgent(target, sessionId))]);
+      if (division && expertRows.length && viewedRunId && sessionId) toast.info(divisionCopy[language].stoppedAll);
     } finally {
       setStoppingAll(false);
     }

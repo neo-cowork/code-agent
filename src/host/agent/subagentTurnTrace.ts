@@ -107,6 +107,7 @@ export function createSubagentTurnObservability(input: {
   identity: SubagentEventIdentity;
   events: SubagentEventPort;
   workingDirectory: string;
+  changedPaths?: Set<string>;
   warn: (message: string, error: unknown) => void;
   /** Override the trace ledger directory (defaults to userData/traces); used by tests. */
   traceDir?: string;
@@ -126,7 +127,7 @@ export function createSubagentTurnObservability(input: {
   };
   let mutationPaths = createSubagentMutationPathSlot();
   // 整个 run 的去重累计（跨 turn 不重置），用于完成账本 filesChanged。
-  const runChangedPaths = new Set<string>();
+  const runChangedPaths = input.changedPaths ?? new Set<string>();
   return {
     identity: eventScope.identity,
     getFilesChanged: (): string[] => [...runChangedPaths].slice(0, SUBAGENT_FILES_CHANGED_MAX),

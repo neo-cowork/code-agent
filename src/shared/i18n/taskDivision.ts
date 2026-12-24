@@ -1,0 +1,26 @@
+export const divisionCopy = {
+  zh: {
+    open: '打开定稿', title: '按任务分工', hint: '只用于本轮，不保存团队', goal: '本轮目标', cancel: '取消', start: '发起分工',
+    remove: '移除', restore: '恢复', gap: '缺少独立复核人。请恢复复核人后再发起。',
+    missing: '请至少保留一条调查线。', limit: '本轮最多核对两份 Markdown 文件，请缩小目标。',
+    duty: (source: string) => '只读调查，注明来源 · ' + source,
+    lines: ['事实与依据', '限制与例外'], review: '只读复核每份提交，缺少出处时退回',
+    lead: '主理人', save: '仅由主理人将定稿保存到资料库', chat: '只在对话中交付，不写文件',
+    scope: '不修改工作区文件', usage: (n: number, cost: number) => `共 ${n} 人，最多同时调查 ${n - 2} 项。额外用量按实际计费，每人预算上限 $${cost}，含一次退修。`,
+    fail: '未能发起分工，请检查目标和会话后重试。', refused: '分工未获批准，没有派发任务。',
+    change: '调整未完成的调查范围', sent: '调整已送达，待处理', closed: '未送达，已无可调整的调查。',
+    stopped: '已请求停止这项任务', stoppedAll: '已请求停止团队',
+  },
+  en: {
+    open: 'Open final brief', title: 'Divide by task', hint: 'One run only. No team is saved.', goal: 'Goal for this run', cancel: 'Cancel', start: 'Request team',
+    remove: 'Remove', restore: 'Restore', gap: 'An independent reviewer is required. Restore the reviewer to continue.',
+    missing: 'Keep at least one investigation.', limit: 'Narrow the goal to at most two Markdown files.',
+    duty: (source: string) => 'Read only, cite the source · ' + source,
+    lines: ['Facts and evidence', 'Limits and exceptions'], review: 'Read-only review of each submission. Return missing citations.',
+    lead: 'Lead', save: 'Only the lead saves the final brief to the library', chat: 'Deliver in chat only. No file writes.',
+    scope: 'No workspace edits', usage: (n: number, cost: number) => `${n} members, up to ${n - 2} ${n === 3 ? 'investigation' : 'concurrent investigations'}. Extra usage is metered with a $${cost} budget per member, including one revision.`,
+    fail: 'Could not start the team. Check the goal and conversation and try again.', refused: 'Team launch declined. No tasks were assigned.',
+    change: 'Revise open investigations', sent: 'Revision delivered, awaiting action', closed: 'Not delivered. No open investigations.',
+    stopped: 'Stop requested for this task', stoppedAll: 'Stop requested for the team',
+  },
+};

@@ -2,7 +2,6 @@
   "schemaVersion": 1,
   "files": {
     "src/host/agent/agentOrchestrator.ts": 3,
-    "src/host/agent/agentTeamDurableLaunch.ts": 1,
     "src/host/agent/agentWorktree.ts": 7,
     "src/host/agent/confirmationGate.ts": 3,
     "src/host/agent/deliveryCritic.ts": 4,

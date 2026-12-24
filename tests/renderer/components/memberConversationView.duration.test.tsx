@@ -188,6 +188,15 @@ describe('MemberConversationView duration formatting and live updates', () => {
     });
   });
 
+  it('收到的任务保留说明并替换文档工具名', async () => {
+    setupExpertFixture({ dispatchedTask: '用 ReadDocument 核对合同' });
+    useMemberViewStore.setState({ viewingMemberId: 'researcher' });
+    render(<MemberConversationView sessionId="session-1" />);
+    const task = await screen.findByTestId('member-dispatched-task');
+    expect(task.textContent).toContain('用 读取文档 核对合同');
+    expect(task.textContent).not.toContain('ReadDocument');
+  });
+
   it('derives elapsed from createdAt + completedAt for completed and failed plain tasks without durationMs', async () => {
     const completedTask = plainTaskOf({
       id: 'task-completed',
