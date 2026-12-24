@@ -1055,7 +1055,7 @@ export class ToolExecutionEngine {
       });
 
       const observedToolResult = summarizeArtifactRepairFileEvidenceForObservation(
-        sanitizeToolResultForObservation(toolCall, preservedToolResult),
+        sanitizeToolResultForObservation(toolCall, preservedToolResult, this.ctx.sessionId),
         toolCall,
       );
       logger.debug(` Emitting tool_call_end for ${toolCall.name} (success)`);

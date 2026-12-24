@@ -126,7 +126,7 @@ export async function prepareOutboundDraft(
     const call = persistedToolCall(db.getMessages(ref.sessionId), ref.toolCallId)?.toolCall;
     if (call?.name !== MAIL_SEND) throw new Error(failure);
     // The approval fingerprint is computed after the outbound mask. Keep only the approved shape.
-    const args = maskMailSendOutboundParams(MAIL_SEND, call.arguments).params;
+    const args = maskMailSendOutboundParams(MAIL_SEND, call.arguments, { sessionId: ref.sessionId }).params;
     const argsFingerprint = hashLedgerFormArgs(args);
     if (!isMailArgs(args) || argsFingerprint !== payload.argsFingerprint) throw new Error(failure);
 
@@ -224,7 +224,7 @@ export async function resolveOutboundDraft(
     }), now) ? code : 'OUTBOUND_DRAFT_CLOSED'
   );
   try {
-    const args = maskMailSendOutboundParams(MAIL_SEND, draft.args).params as MailArgs;
+    const args = maskMailSendOutboundParams(MAIL_SEND, draft.args, draft.sessionId ? { sessionId: draft.sessionId } : undefined).params as MailArgs;
     const argsFingerprint = hashLedgerFormArgs(args);
     let files;
     try {

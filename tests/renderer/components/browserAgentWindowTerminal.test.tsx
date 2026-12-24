@@ -4,6 +4,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserAgentWindow } from '../../../src/renderer/components/workbench/BrowserAgentWindow';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useSurfaceExecutionStore } from '../../../src/renderer/stores/surfaceExecutionStore';
 import { surfaceExecutionScopeKeyV1 } from '../../../src/renderer/utils/surfaceExecutionProjection';
@@ -134,6 +135,7 @@ describe('BrowserAgentWindow 终态留影', () => {
     });
     useSessionStore.setState({ currentSessionId: 'session-a' });
     useSurfaceExecutionStore.getState().reset();
+    useBackgroundTaskStore.setState({ tasks: [] });
     pointerState = { event: null, lastEvent: null, isLive: false, timeline: [] };
     liveFrameState = { frame: null, streaming: false, unavailableReason: null };
     browserSessionState = buildBrowserSessionState();
@@ -176,6 +178,19 @@ describe('BrowserAgentWindow 终态留影', () => {
     expect(summary.textContent).toContain('已完成');
     expect(screen.queryByText('还没有打开页面')).toBeNull();
     expect(screen.queryByTestId('browser-agent-window-terminal-frame')).toBeNull();
+  });
+
+  it.each([
+    ['running', '已结束'],
+    ['failed', '已结束 · 没有完成'],
+    ['cancelled', '已结束 · 已取消'],
+    ['completed', '已结束 · 已完成'],
+  ] as const)('摘要卡只按所属任务的记录报结局：%s', (status, badge) => {
+    useBackgroundTaskStore.setState({ tasks: [{ id: 'run-a', source: 'session_command_center', title: '核价', status,
+      createdAt: 1, updatedAt: 1, events: [], outputRefs: [] }] });
+    seedTerminalSession();
+    render(<BrowserAgentWindow />);
+    expect(screen.getByTestId('browser-agent-window-ended-badge').textContent).toBe(badge);
   });
 
   it('failed 终态的摘要卡：状态角标走 state 表（执行失败）', () => {

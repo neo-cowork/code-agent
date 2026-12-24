@@ -12,7 +12,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { CUA_TEXT_INPUT_TOOLS } from '../../shared/constants/cuaSensitiveStep';
 import { parseCuaToolName } from '../permissions/cuaAppTarget';
-import { guardOutboundText } from '../security/sensitiveDataGuard';
+import { guardOutboundText, type OutboundTextGuardOptions } from '../security/sensitiveDataGuard';
 
 const MAIL_SEND_TOOL_NAME = 'mail_send';
 const MASKED_PARAM_KEYS = ['subject', 'content'] as const;
@@ -44,6 +44,7 @@ export interface OutboundMaskResult {
 export function maskMailSendOutboundParams(
   toolName: string,
   params: Record<string, unknown>,
+  options?: OutboundTextGuardOptions,
 ): OutboundMaskResult {
   if (toolName !== MAIL_SEND_TOOL_NAME) return { params, redacted: false };
   let redacted = false;
@@ -51,7 +52,7 @@ export function maskMailSendOutboundParams(
   for (const key of MASKED_PARAM_KEYS) {
     const value = params[key];
     if (typeof value !== 'string' || value.length === 0) continue;
-    const guarded = guardOutboundText(value);
+    const guarded = guardOutboundText(value, options);
     if (guarded.redacted) {
       next[key] = guarded.text;
       redacted = true;

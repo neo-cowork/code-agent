@@ -69,7 +69,7 @@ async function startService(): Promise<{ service: BrowserRelayService; baseUrl: 
 
 async function connect(
   baseUrl: string,
-  options: { hello?: boolean; orphanedLeaseIds?: string[] } = {},
+  options: { supportsTabFocus?: boolean; hello?: boolean; orphanedLeaseIds?: string[] } = {},
 ): Promise<RelayMessageStream> {
   const response = await fetch(`${baseUrl}/api/browser-relay/config`, {
     headers: { 'X-Agent-Neo-Relay-Extension': BROWSER_RELAY_PROTOCOL_VERSION_V2 },
@@ -87,6 +87,7 @@ async function connect(
       protocolVersion: BROWSER_RELAY_PROTOCOL_VERSION_V2,
       extensionInstanceId: 'extension-instance-a',
       capabilities: [...BROWSER_RELAY_CAPABILITIES_V2],
+      supportsTabFocus: options.supportsTabFocus,
       orphanedLeaseIds: options.orphanedLeaseIds || [],
     }));
     const ack = await stream.next() as unknown as BrowserRelayHelloAckV2;
@@ -144,6 +145,75 @@ async function approveLease(
 }
 
 describe('BrowserRelayService protocol v2 boundary', () => {
+  it.each([undefined, true])('offers optional focus only to a supporting extension (%s)', async supportsTabFocus => {
+    const { service, baseUrl } = await startService();
+    const stream = await connect(baseUrl, { supportsTabFocus });
+    const pending = service.requestTabLease({
+      ...owner, requestId: 'focus', domainScopes: ['selected-tab-origin'],
+      actionScopes: ['screenshot', 'focus_tab'], ttlMs: 5_000,
+    });
+    const request = await stream.next();
+    const rejected = expect(pending).rejects.toBeInstanceOf(BrowserRelayProtocolError);
+    stream.socket.close();
+    await rejected;
+    expect(request.actionScopes).toEqual(supportsTabFocus ? ['screenshot', 'focus_tab'] : ['screenshot']);
+  });
+
+  it.each([
+    ['dialog.get', 'get_dialog_state'],
+    ['dialog.handle', 'handle_dialog'],
+    ['lease.return', 'lease:return'],
+  ] as const)('sends %s while an earlier command is blocked', async (method, actionScope) => {
+    const { service, baseUrl } = await startService();
+    const stream = await connect(baseUrl);
+    const { leaseId } = await approveLease(service, stream, 'blocked', ['navigate', actionScope]);
+    const scope = { ...owner, leaseId };
+    const pending = service.executeLeasedCommand(
+      { ...scope, operationId: 'blocked', actionScope: 'navigate' }, 'tab.navigate', { url: 'https://example.test/' },
+    );
+    const first = await stream.next();
+    const recovery = service.executeLeasedCommand({ ...scope, operationId: 'recover', actionScope }, method);
+    const both = Promise.allSettled([pending, recovery]);
+    const second = await stream.next();
+    expect(second.method).toBe(method);
+    for (const command of [second, first]) {
+      stream.socket.send(JSON.stringify({
+        type: 'response', protocolVersion: BROWSER_RELAY_PROTOCOL_VERSION_V2,
+        id: command.id, operationId: command.operationId, result: { ok: true },
+      }));
+    }
+    expect(await both).toMatchObject([{ status: 'fulfilled' }, { status: 'fulfilled' }]);
+  });
+
+  it('waits for the inline screenshot before sending the next leased action', async () => {
+    const { service, baseUrl } = await startService();
+    const stream = await connect(baseUrl);
+    const { leaseId } = await approveLease(service, stream);
+    const scope = { ...owner, leaseId };
+    const preview = service.executeLeasedCommand(
+      { ...scope, operationId: 'preview', actionScope: 'screenshot' }, 'tab.screenshot',
+    );
+    const first = await stream.next();
+    const received = vi.fn();
+    stream.socket.on('message', received);
+    const navigate = service.executeLeasedCommand(
+      { ...scope, operationId: 'next', actionScope: 'navigate' }, 'tab.navigate', { url: 'https://example.test/next' },
+    );
+    const pong = once(stream.socket, 'pong');
+    stream.socket.ping();
+    await pong;
+    const early = received.mock.calls.length;
+    for (const command of [first, null]) {
+      const next = command ?? await stream.next();
+      stream.socket.send(JSON.stringify({
+        type: 'response', protocolVersion: BROWSER_RELAY_PROTOCOL_VERSION_V2,
+        id: next.id, operationId: next.operationId, result: { ok: true },
+      }));
+    }
+    await Promise.all([preview, navigate]);
+    expect(early).toBe(0);
+  });
+
   it('rotates the extension-only pairing token across connections and restarts', async () => {
     const { service, baseUrl } = await startService();
     const getExtensionConfig = async (url: string) => await fetch(`${url}/api/browser-relay/config`, {

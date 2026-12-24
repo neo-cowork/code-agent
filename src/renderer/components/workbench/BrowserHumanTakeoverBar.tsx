@@ -22,7 +22,7 @@ export const BrowserHumanTakeoverBar: React.FC = () => {
   const copy = t.workbenchTabs.agentWindow;
   const conversationId = useSessionStore((state) => state.currentSessionId);
   const activeBrowserSurface = useSurfaceExecutionStore((state) => (
-    selectActiveBrowserSurfaceSessionV1(state.sessionsByScope, conversationId, { excludeUserOpened: true })
+    selectActiveBrowserSurfaceSessionV1(state.sessionsByScope, conversationId, { excludeUserOpened: true, selectedScope: state.selectedBrowserScope, managedOnly: true })
   ));
   if (activeBrowserSurface?.session.state !== 'waiting_human') {
     return null;

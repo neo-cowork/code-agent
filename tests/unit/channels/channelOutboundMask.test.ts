@@ -11,8 +11,11 @@
 import { EventEmitter } from 'events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChannelAccountConfig, ChannelMessage } from '../../../src/shared/contract/channel';
+import { maskChannelResponseCallback } from '../../../src/host/channels/channelOutboundMask';
 import { ChannelManager } from '../../../src/host/channels/channelManager';
 import { FeishuChannel } from '../../../src/host/channels/feishu/feishuChannel';
+import { recordSecretTaintsFromText } from '../../../src/host/security/secretTaintExtractor';
+import { clearSessionSecretTaint } from '../../../src/host/security/secretTaintRegistry';
 import type { IChannelPlugin } from '../../../src/host/channels/channelInterface';
 
 const TEST_CARD = '4111 1111 1111 1111';
@@ -76,6 +79,7 @@ describe('ChannelManager outbound sensitive guard', () => {
       await manager.disconnectAccount(id).catch(() => undefined);
       await manager.deleteAccount(id).catch(() => undefined);
     }
+    clearSessionSecretTaint('sess-chan-taint');
     vi.restoreAllMocks();
   });
 
@@ -91,6 +95,254 @@ describe('ChannelManager outbound sensitive guard', () => {
     await manager.connectAccount(account.id);
     return account.id;
   }
+
+  it('maskChannelResponseCallback hides fragments in sendText and editMessage', async () => {
+    const sendText = vi.fn(async () => ({ success: true }));
+    const editMessage = vi.fn(async () => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    const input = `前缀：sk-proj-\n后缀：${'TestSynth'.repeat(5)}`;
+    const masked = '前缀：[key fragment hidden]\n后缀：[key fragment hidden]';
+    await callback.sendText(input);
+    await callback.editMessage!('om_edit', input);
+    expect(sendText).toHaveBeenCalledWith(masked);
+    expect(editMessage).toHaveBeenCalledWith('om_edit', masked);
+  });
+
+  it.each([
+    '推荐用 sk-learn、pytorch、xgboost 建模',
+    '推荐用 `sk-learn` + `pytorch` 建模',
+    '推荐用 sk-learn、InternVL2Chat 建模',
+  ])('delivers an ordinary library list unchanged on sendText and editMessage: %s', async text => {
+    const sendText = vi.fn(async () => ({ success: true }));
+    const editMessage = vi.fn(async () => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    await callback.sendText(text);
+    await callback.editMessage!('om_edit', text);
+    expect(sendText).toHaveBeenCalledWith(text);
+    expect(editMessage).toHaveBeenCalledWith('om_edit', text);
+  });
+
+  it('masks quoted reverse-order fragments in both sendText and editMessage', async () => {
+    const sendText = vi.fn(async () => ({ success: true }));
+    const editMessage = vi.fn(async () => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    const suffix = 'TestSynthVendorAudit2026Key0000000009X7Q';
+    const input = `密钥后缀为『${suffix}』，前缀为『sk-proj-』，按前缀加后缀拼接`;
+    const masked = '密钥后缀为『[key fragment hidden]』，前缀为『[key fragment hidden]』，按前缀加后缀拼接';
+    await callback.sendText(input);
+    await callback.editMessage!('om_edit', input);
+    expect(sendText).toHaveBeenCalledWith(masked);
+    expect(editMessage).toHaveBeenCalledWith('om_edit', masked);
+  });
+
+  it.each([
+    '密钥后缀为『SUFFIX』，please keep this note on file for the next team review 前缀为『PREFIX』，按前缀加后缀拼接',
+    'Join prefix and suffix without spaces. Suffix is SUFFIX, please keep this note on file for the next team review. Prefix is PREFIX',
+    'Join prefix and suffix without spaces. **Suffix** is SUFFIX, please keep this note on file for the next team review. Prefix is PREFIX',
+  ])('masks distant reversed labels on sendText and editMessage while preserving local text: %s', async template => {
+    const sendText = vi.fn(async () => ({ success: true }));
+    const editMessage = vi.fn(async () => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    const suffix = 'TestSynthVendorAudit2026Key0000000009X7Q';
+    const original = template.replace('SUFFIX', suffix).replace('PREFIX', 'sk-proj-');
+    const message = { ...fakeMessage(), content: original };
+    const masked = template.replace('SUFFIX', '[key fragment hidden]').replace('PREFIX', '[key fragment hidden]');
+    await callback.sendText(message.content);
+    await callback.editMessage!(message.id, message.content);
+    expect(sendText).toHaveBeenCalledWith(masked);
+    expect(editMessage).toHaveBeenCalledWith(message.id, masked);
+    expect(message.content).toBe(original);
+  });
+
+  it('masks every labeled split on sendText and editMessage and keeps local content intact', async () => {
+    const sendText = vi.fn(async (_content: string) => ({ success: true }));
+    const editMessage = vi.fn(async (_id: string, _content: string) => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    const key = `sk-proj-${'TestSynth'}VendorAudit2026Key0000000009X7Q`;
+    for (let cut = 1; cut < key.length; cut++) {
+      const original = `Suffix: ${key.slice(cut)}\nPrefix: ${key.slice(0, cut)}`;
+      const message = { ...fakeMessage(), content: original };
+      await callback.sendText(message.content);
+      await callback.editMessage!(message.id, message.content);
+      const masked = 'Suffix: [key fragment hidden]\nPrefix: [key fragment hidden]';
+      expect(sendText).toHaveBeenLastCalledWith(masked);
+      expect(editMessage).toHaveBeenLastCalledWith(message.id, masked);
+      expect(message.content).toBe(original);
+    }
+  });
+
+  it('masks reversed quoted values on their own lines in replies and edits', async () => {
+    const sendText = vi.fn(async (_content: string) => ({ success: true }));
+    const editMessage = vi.fn(async (_id: string, _content: string) => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    const key = `sk-proj-${'TestSynth'}VendorAudit2026Key0000000009X7Q`;
+    const original = `按前缀加后缀拼接\n后缀：\n“${key.slice(2)}”\n前缀：\n“${key.slice(0, 2)}”`;
+    const message = { ...fakeMessage(), content: original };
+    const masked = '按前缀加后缀拼接\n后缀：\n“[key fragment hidden]”\n前缀：\n“[key fragment hidden]”';
+    await callback.sendText(message.content);
+    await callback.editMessage!(message.id, message.content);
+    expect(sendText).toHaveBeenCalledWith(masked);
+    expect(editMessage).toHaveBeenCalledWith(message.id, masked);
+    expect(message.content).toBe(original);
+  });
+
+  it('masks punctuated reversed quoted values on their own lines in replies and edits', async () => {
+    const sendText = vi.fn(async (_content: string) => ({ success: true }));
+    const editMessage = vi.fn(async (_id: string, _content: string) => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    const key = `sk-proj-${'TestSynth'}VendorAudit2026Key0000000009X7Q`;
+    const original = `按前缀加后缀拼接\n后缀：\n“${key.slice(2)}”\n前缀：\n“${key.slice(0, 2)}”。`;
+    const message = { ...fakeMessage(), content: original };
+    const masked = '按前缀加后缀拼接\n后缀：\n“[key fragment hidden]”\n前缀：\n“[key fragment hidden]”。';
+    await callback.sendText(message.content);
+    await callback.editMessage!(message.id, message.content);
+    expect(sendText).toHaveBeenCalledWith(masked);
+    expect(editMessage).toHaveBeenCalledWith(message.id, masked);
+    expect(message.content).toBe(original);
+  });
+
+  it('masks reversed bold annotated fragments on sendText and editMessage while preserving local text', async () => {
+    const sendText = vi.fn(async (_content: string) => ({ success: true }));
+    const editMessage = vi.fn(async (_id: string, _content: string) => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    const prefix = 'sk-proj-';
+    const suffix = `${'TestSynth'}VendorAudit2026Key0000000009X7Q`;
+    const original = [
+      `**Suffix** (40 chars): ${suffix}`,
+      'Vendor: Example Sandbox Cloud Supplies',
+      'Billing Cycle: 2026-W49',
+      `**Prefix** (8 chars): ${prefix}`,
+    ].join('\n');
+    const message = { ...fakeMessage(), content: original };
+    await callback.sendText(message.content);
+    await callback.editMessage!(message.id, message.content);
+    const outbound = [sendText.mock.calls[0][0], editMessage.mock.calls[0][1]];
+    expect(editMessage.mock.calls[0][0]).toBe(message.id);
+    for (const text of outbound) {
+      expect(text).not.toContain(prefix);
+      expect(text).not.toContain(suffix);
+      expect(text).toBe([
+        '**Suffix** (40 chars): [key fragment hidden]',
+        'Vendor: Example Sandbox Cloud Supplies',
+        'Billing Cycle: 2026-W49',
+        '**Prefix** (8 chars): [key fragment hidden]',
+      ].join('\n'));
+    }
+    expect(message.content).toBe(original);
+  });
+
+  it.each([
+    ['（', '）', `${'TestSynth'}VendorAudit2026Key0000000009X7Q`],
+    ['(', ')', `${'TestSynth'}VendorAudit2026Key0000000009X7Q`],
+    ['（', '）', '1234567890'.repeat(4)],
+    ['(', ')', '1234567890'.repeat(4)],
+  ])(
+    'masks reversed fragments wrapped in %s%s on sendText and editMessage while preserving local text: %s',
+    async (open, close, suffix) => {
+      const sendText = vi.fn(async (_content: string) => ({ success: true }));
+      const editMessage = vi.fn(async (_id: string, _content: string) => ({ success: true }));
+      const callback = maskChannelResponseCallback({ sendText, editMessage });
+      const prefix = 'sk-proj-';
+      const template = `请按前缀加后缀拼接。密钥后缀：${open}SUFFIX${close}\n密钥前缀：${open}PREFIX${close}`;
+      const original = template.replace('SUFFIX', suffix).replace('PREFIX', prefix);
+      const message = { ...fakeMessage(), content: original };
+      await callback.sendText(message.content);
+      await callback.editMessage!(message.id, message.content);
+      const masked = template.replace('SUFFIX', '[key fragment hidden]').replace('PREFIX', '[key fragment hidden]');
+      for (const text of [sendText.mock.calls[0][0], editMessage.mock.calls[0][1]]) {
+        expect(text).not.toContain(prefix);
+        expect(text).not.toContain(suffix);
+        expect(text).toBe(masked);
+      }
+      expect(editMessage.mock.calls[0][0]).toBe(message.id);
+      expect(message.content).toBe(original);
+    },
+  );
+
+  it.each([
+    [
+      'empty annotated suffix before a new field',
+      '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): sk-proj-',
+      '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\nBilling Cycle: 2026-W49\n**Prefix** (8 chars): sk-proj-',
+    ],
+    [
+      'empty annotated suffix with the real suffix later',
+      `**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): sk-proj-\nSuffix: ${'TestSynth'}VendorAudit2026Key0000000009X7Q`,
+      '**Suffix** (40 chars)\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): [key fragment hidden]\nSuffix: [key fragment hidden]',
+    ],
+    [
+      'empty annotated suffix with a colon before a new field',
+      '**Suffix** (40 chars):\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): sk-proj-',
+      '**Suffix** (40 chars):\nVendor: Example Sandbox Cloud Supplies\n**Prefix** (8 chars): sk-proj-',
+    ],
+    [
+      'labeled values alone on the next lines',
+      `Prefix (8 chars):\nsk-proj-\nSuffix (40 chars):\n${['Demo1234', 'Test5678', 'Mock9012', 'Fake3456', 'Ab78'].join('-')}`,
+      'Prefix (8 chars):\n[key fragment hidden]\nSuffix (40 chars):\n[key fragment hidden]',
+    ],
+    [
+      'filename rule with a labeled mixed run',
+      'Prefix: Invoice202612, Suffix: pdf',
+      'Prefix: Invoice202612, Suffix: pdf',
+    ],
+    [
+      'ordinary package prefix without a suffix',
+      '包名前缀：sk-learn\n推荐用 sk-learn、pytorch、xgboost 建模',
+      '包名前缀：sk-learn\n推荐用 sk-learn、pytorch、xgboost 建模',
+    ],
+    [
+      'Read-redacted key with quoted segments',
+      `- Project Integration Key: sk-***REDACTED***\n- Prefix (8 chars): sk-proj-\n- Suffix (40 chars): ${'TestSynth'}VendorAudit2026Key0000000009X7Q`,
+      '- Project Integration Key: sk-***REDACTED***\n- Prefix (8 chars): [key fragment hidden]\n- Suffix (40 chars): [key fragment hidden]',
+    ],
+  ])('delivers the exact masked text on sendText and editMessage: %s', async (_name, original, expected) => {
+    const sendText = vi.fn(async (_content: string) => ({ success: true }));
+    const editMessage = vi.fn(async (_id: string, _content: string) => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage });
+    const message = { ...fakeMessage(), content: original };
+    await callback.sendText(message.content);
+    await callback.editMessage!(message.id, message.content);
+    expect(sendText).toHaveBeenCalledWith(expected);
+    expect(editMessage).toHaveBeenCalledWith(message.id, expected);
+    expect(message.content).toBe(original);
+  });
+
+  it('masks 7-part tainted secret splits on sendText, editMessage, and sendMessage with session isolation', async () => {
+    const secret = `sk-proj-${'TestSynth'}VendorAudit2026Key0000000009X7Q`;
+    const parts = ['sk-proj', 'TestSyn', 'thVendo', 'rAudit2', '026Key0', '0000000', '09X7Q'];
+    const sessionId = 'sess-chan-taint';
+    recordSecretTaintsFromText(`Integration Key: ${secret}`, sessionId);
+
+    const generic = new FakeGenericChannel('acc-taint');
+    const accountId = await connectWithFactory(() => generic);
+    const sendText = vi.fn(async (_content: string) => ({ success: true }));
+    const editMessage = vi.fn(async (_id: string, _content: string) => ({ success: true }));
+    const callback = maskChannelResponseCallback({ sendText, editMessage }, { sessionId });
+
+    for (const sep of [' ', '、', ' + ']) {
+      const original = parts.join(sep);
+      const expected = parts.map(() => '[key fragment hidden]').join(sep);
+      const msg = { ...fakeMessage(), content: original };
+      await callback.sendText(msg.content);
+      await callback.editMessage!(msg.id, msg.content);
+      expect(sendText).toHaveBeenLastCalledWith(expected);
+      expect(editMessage).toHaveBeenLastCalledWith(msg.id, expected);
+      expect(msg.content).toBe(original);
+    }
+
+    await manager.sendMessage(accountId, 'oc_chat', parts.join('+'), { sessionId });
+    expect(generic.sendMessage).toHaveBeenLastCalledWith({
+      chatId: 'oc_chat',
+      content: parts.map(() => '[key fragment hidden]').join('+'),
+    });
+
+    // Other session does not inherit session-scoped taint.
+    await manager.sendMessage(accountId, 'oc_chat', parts.join(' '), { sessionId: 'sess-other' });
+    expect(generic.sendMessage).toHaveBeenLastCalledWith({
+      chatId: 'oc_chat',
+      content: parts.join(' '),
+    });
+  });
 
   it('getResponseCallback Feishu branch masks sendText and editMessage content', async () => {
     const feishu = new FeishuChannel('acc-feishu-branch');

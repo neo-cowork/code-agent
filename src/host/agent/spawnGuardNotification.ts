@@ -22,6 +22,8 @@ export function formatManagedAgentNotification(agent: ManagedAgent): string {
       finishedAt: agent.completedAt,
       failureCode: agent.result?.failureCode,
       missingTools: agent.result?.missingTools,
+      completionFacts: agent.completion?.getFacts?.(),
+      filesChanged: agent.result?.filesChanged,
       toolsUsed: agent.result?.toolsUsed,
       iterations: agent.result?.iterations,
       cost: agent.result?.cost,
