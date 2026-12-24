@@ -121,4 +121,25 @@ describe('resolveStoppedTaskOutcome unfinished-opener conclusion', () => {
   it('markup-only stays failed/no_conclusion', () => {
     expect(resolveStoppedTaskOutcome({ status: 'completed', detail: CLOSED })).toMatchObject({ status: 'failed', kind: 'no_conclusion' });
   });
+
+  it('NEO-045/MIX-01/MIX-06: cancelled marker (even wrapped with unverified lead) becomes cancelled instead of completed', () => {
+    expect(resolveStoppedTaskOutcome({
+      status: 'completed',
+      detail: '这个任务没有完成任何实际操作，下面是它自己写的内容，请核对：\n\n[cancelled]',
+    })).toMatchObject({ status: 'cancelled' });
+
+    expect(resolveStoppedTaskOutcome({
+      status: 'completed',
+      detail: '[approval-withdrawn]',
+    })).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('NEO-045: stream-interrupted partial answer becomes failed instead of completed', () => {
+    const outcome = resolveStoppedTaskOutcome({
+      status: 'completed',
+      detail: '我现在直接写入离线小游戏：\n\n[连接中断 — 部分回答已保留]',
+    });
+    expect(outcome).toMatchObject({ status: 'failed', kind: 'error' });
+    expect(outcome.notice).toBeTruthy();
+  });
 });

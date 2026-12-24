@@ -147,6 +147,16 @@ describe('observation stall through runToolStepGuardRails', () => {
     expect(r.seals()).toHaveLength(1);
   });
 
+  it('seals repeated file reads without asking to watch a screen, leaving delivery available', async () => {
+    const r = run(true);
+    const file = { name: 'Read', arguments: { file_path: 'design.html' }, output: 'same bytes', success: true };
+    await r.sequence(file, file, file);
+    expect(r.control.readLoopSealActive).toBe(true);
+    expect(r.control.forceFinalResponseReason).toBeFalsy();
+    expect(r.inject).toHaveBeenCalledWith(expect.stringContaining('missing destination'), 'stagnation-guard');
+    expect(r.onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'doom_loop_handback' }));
+  });
+
   it('interactive emits reason and timeout forces a final reply', async () => {
     vi.useFakeTimers();
     const r = run(true);

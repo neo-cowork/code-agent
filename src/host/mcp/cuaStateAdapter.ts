@@ -9,13 +9,15 @@ import type {
   ComputerUseStateViewV1,
 } from '../../shared/contract/desktop';
 import { appendDocumentLine, uniqueDocumentArea } from './cuaDocumentAppend';
+import { normalizeCuaScrollAmount } from './cuaScrollAmount';
+import {
+  checkCuaScroll, CUA_SCROLL_UNCHECKED_NOTE, unsatisfiedActionError, warnIfLookFails, type CuaScrollOutcome,
+} from './cuaScrollOutcome';
 import { evaluateCuaExpectation } from './cuaStateExpectation';
-import { requireSharp } from '../runtime/sharpRuntime';
+import { compareCuaPatches, cuaTargetPatch } from './cuaTargetPatch';
 
 const STATE_TTL_MS = 120_000;
 const MAX_STATES_PER_SESSION = 32;
-const PATCH_RADIUS_PX = 16;
-const PATCH_MAX_MEAN_DELTA = 0.08;
 
 type JsonRecord = Record<string, unknown>;
 
@@ -39,6 +41,8 @@ export interface CuaDriverCallContext {
   toolCallId: string;
   abortSignal?: AbortSignal;
   privateGoalPayload?: boolean;
+  /** Run event sink for the takeover signal. */
+  emitEvent?: (event: string, data: unknown) => void;
 }
 
 /** Internal seam: production uses MCP; tests use an in-memory adapter. */
@@ -80,6 +84,10 @@ export interface CuaStatefulExecutionResult {
   imageDataUrl?: string;
 }
 
+export type AnnotationTarget =
+  | { ok: true; frame: { x: number; y: number; width: number; height: number } }
+  | { ok: false; reason: 'missing' | 'stale' | 'wrong_window' | 'no_frame' };
+
 export interface CuaStateOwnershipMetadata {
   sessionId: string;
   surfaceSessionId: string;
@@ -106,7 +114,9 @@ interface StoredState {
   providerSnapshotId: string;
   elements: Map<string, StoredElement>;
   screenshot?: { data: string; mimeType: string };
+  treeCapped?: boolean;
   consumed: boolean;
+  annotationStale?: boolean;
   invalidReason?: 'superseded' | 'provider_restarted';
 }
 
@@ -131,6 +141,16 @@ function integer(value: unknown): number | undefined {
 
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+function usableAnnotationFrame(
+  frame: { x: number; y: number; width: number; height: number } | null | undefined,
+): { x: number; y: number; width: number; height: number } | undefined {
+  if (!frame) return undefined;
+  const { x, y, width, height } = frame;
+  if (![x, y, width, height].every((value) => Number.isFinite(value))) return undefined;
+  if (width <= 0 || height <= 0) return undefined;
+  return { x, y, width, height };
 }
 
 function parseJsonObject(output: string | undefined): JsonRecord | undefined {
@@ -350,6 +370,41 @@ export class CuaStateAdapter {
     this.rootsByOwner.delete(key);
   }
 
+  async readAnnotationTarget(
+    context: CuaDriverCallContext,
+    stateId: string,
+    elementIndex: number,
+  ): Promise<AnnotationTarget> {
+    const state = Number.isInteger(elementIndex) ? this.findAnnotationState(context, stateId) : undefined;
+    if (!state) return { ok: false, reason: 'missing' };
+    if (state.annotationStale || this.validateStateForAction(state)) return { ok: false, reason: 'stale' };
+    const invalid = await this.validateCurrentRoot(state, context, 'annotation');
+    if (invalid) {
+      const stale = invalid.kind === 'stale_state' || invalid.kind === 'provider_error';
+      return { ok: false, reason: stale ? 'stale' : 'wrong_window' };
+    }
+    const stored = [...state.elements.values()].find((item) => item.providerIndex === elementIndex);
+    if (!stored) return { ok: false, reason: 'missing' };
+    const frame = usableAnnotationFrame(stored.view.frame);
+    if (!frame) return { ok: false, reason: 'no_frame' };
+    // Another mark or observation may have won while list_windows was in flight.
+    if (state.annotationStale || this.findAnnotationState(context, stateId) !== state || this.validateStateForAction(state)) {
+      return { ok: false, reason: 'stale' };
+    }
+    state.consumed = true;
+    return { ok: true, frame };
+  }
+
+  private findAnnotationState(context: CuaDriverCallContext, stateId: string): StoredState | undefined {
+    const exact = this.statesByOwner.get(ownerKey(context))?.get(stateId);
+    if (exact) return exact;
+    for (const bucket of this.statesByOwner.values()) {
+      const state = bucket.get(stateId);
+      if (state?.sessionId === context.sessionId) return state;
+    }
+    return undefined;
+  }
+
   getStateOwnership(
     stateId: string,
     context: CuaDriverCallContext,
@@ -370,6 +425,7 @@ export class CuaStateAdapter {
   private async listRoots(
     onScreenOnly: boolean,
     context: CuaDriverCallContext,
+    cacheRoots = true,
   ): Promise<ComputerUseRootRefV1[]> {
     const result = await this.driver.call('list_windows', { on_screen_only: onScreenOnly }, context);
     if (!result.success) {
@@ -378,8 +434,7 @@ export class CuaStateAdapter {
     const structured = result.structured ?? parseJsonObject(result.output);
     const windows = structured && Array.isArray(structured.windows) ? structured.windows : [];
     const roots = windows.map(parseRoot).filter((root): root is ComputerUseRootRefV1 => Boolean(root));
-    const byRoot = new Map(roots.map((root) => [rootKey(root), root]));
-    this.rootsByOwner.set(ownerKey(context), byRoot);
+    if (cacheRoots) this.rootsByOwner.set(ownerKey(context), new Map(roots.map((root) => [rootKey(root), root])));
     return roots;
   }
 
@@ -449,6 +504,7 @@ export class CuaStateAdapter {
         role,
         ...(typeof raw.label === 'string' ? { label: raw.label } : {}),
         ...(typeof raw.value === 'string' ? { value: raw.value } : {}),
+        elementIndex: providerIndex,
         ...(x !== undefined && y !== undefined && width !== undefined && height !== undefined
           ? { frame: { x, y, width, height } }
           : {}),
@@ -493,6 +549,7 @@ export class CuaStateAdapter {
       providerSnapshotId: snapshotId,
       elements,
       ...(result.screenshot ? { screenshot: result.screenshot } : {}),
+      ...(request.query || request.maxElements || request.maxDepth ? { treeCapped: true } : {}),
       consumed: false,
     };
     this.supersedeRootStates(context, root, stateId);
@@ -545,12 +602,17 @@ export class CuaStateAdapter {
         evidenceRef,
       ));
     }
-    const preexisting = request.expect
-      && request.expect.kind !== 'element_exists'
-      && request.expect.kind !== 'window_present'
-      ? evaluateCuaExpectation(request.expect, state.view, state.view)
+    const heldBefore = request.expect
+      ? evaluateCuaExpectation(request.expect, state.view, state.view) === true
       : false;
-    if (preexisting === true) {
+    // Element lists include rows outside the viewport, so text that is already listed
+    // must not cancel the scroll that brings it into view.
+    if (
+      heldBefore
+      && request.mutation.kind !== 'scroll'
+      && request.expect?.kind !== 'element_exists'
+      && request.expect?.kind !== 'window_present'
+    ) {
       return this.actionResponse({
         version: 1,
         predecessorStateId: request.stateId,
@@ -653,24 +715,32 @@ export class CuaStateAdapter {
     const deliveryUnknown = action.deliveryUnknown || isConnectionError(actionMessage);
     const delivery = deliveryUnknown ? 'unknown' : action.success ? 'confirmed' : 'rejected';
 
-    let successor: StoredState | undefined;
-    try {
-      successor = (await this.observeRoot({
+    const observeSuccessor = (abortSignal = context.abortSignal) => {
+      const look = { ...context, abortSignal };
+      return warnIfLookFails(mutation.kind, look, async () => (await this.observeRoot({
         operation: 'observe',
         target: { pid: state.view.root.pid, windowId: state.view.root.windowId },
         includeScreenshot: true,
-      }, context)).state;
-    } catch {
-      successor = undefined;
+      }, look)).state);
+    };
+    let successor = await observeSuccessor().catch(() => undefined);
+    let scroll: CuaScrollOutcome | undefined;
+    if (mutation.kind === 'scroll' && delivery === 'confirmed') {
+      ({ outcome: scroll, successor } = await checkCuaScroll({
+        before: coordinatePreflight ?? state, after: successor, observe: observeSuccessor, signal: context.abortSignal,
+      }));
     }
 
-    const verification = !request.expect
-      ? 'not_requested'
-      : successor
-        ? evaluateCuaExpectation(request.expect, state.view, successor.view) === true
-          ? 'satisfied'
-          : 'unsatisfied'
-        : 'inconclusive';
+    const expectationMet = request.expect && successor
+      ? evaluateCuaExpectation(request.expect, state.view, successor.view) === true
+      : undefined;
+    const verification = scroll === 'unchanged' || expectationMet === false
+      ? 'unsatisfied'
+      : !request.expect
+        ? 'not_requested'
+        : !expectationMet
+          ? 'inconclusive'
+          : mutation.kind === 'scroll' && heldBefore ? 'preexisting' : 'satisfied';
     const rejectedButSatisfied = delivery === 'rejected' && verification === 'satisfied';
     if (delivery === 'confirmed' || delivery === 'unknown' || rejectedButSatisfied) {
       const key = rootKey(state.view.root);
@@ -695,11 +765,12 @@ export class CuaStateAdapter {
         ? (/different app to become frontmost|self_activation_suppressed/i.test(actionMessage) ? 'self_activation_suppressed' : 'Desktop input was rejected.')
         : actionMessage || 'cua-driver rejected the action' };
     } else if (verification === 'unsatisfied') {
-      error = {
-        kind: 'verification_failed',
-        message: 'the successor state did not satisfy the expectation',
-      };
+      error = unsatisfiedActionError(scroll, expectationMet);
     }
+    const note = [
+      mutation.kind === 'scroll' && delivery !== 'rejected' ? normalizeCuaScrollAmount(mutation.amount).note : undefined,
+      scroll === 'unchecked' ? CUA_SCROLL_UNCHECKED_NOTE : undefined,
+    ].filter(Boolean).join(' ');
     const result: ComputerUseActionResultV1 = {
       version: 1,
       predecessorStateId: request.stateId,
@@ -708,6 +779,7 @@ export class CuaStateAdapter {
       overall,
       evidenceRef,
       ...(successor ? { successorState: successor.view } : {}),
+      ...(note ? { note } : {}),
       ...(error ? { error } : {}),
     };
     return this.actionResponse(result, successor?.screenshot);
@@ -747,10 +819,11 @@ export class CuaStateAdapter {
   private async validateCurrentRoot(
     state: StoredState,
     context: CuaDriverCallContext,
+    purpose: 'action' | 'annotation' = 'action',
   ): Promise<{ kind: ComputerUseStateErrorKindV1; message: string } | null> {
     let roots: ComputerUseRootRefV1[];
     try {
-      roots = await this.listRoots(false, context);
+      roots = await this.listRoots(false, context, purpose === 'action');
     } catch (error) {
       return {
         kind: 'provider_error',
@@ -766,6 +839,19 @@ export class CuaStateAdapter {
     }
     if (current.isOnScreen === false || current.onCurrentSpace === false) {
       return { kind: 'state_conflict', message: 'the observed window is no longer on the active visible surface' };
+    }
+    if (purpose === 'annotation') {
+      // AX coordinates are absolute. Never translate a cached frame after a move or resize.
+      const before = usableAnnotationFrame(state.view.root.bounds);
+      const now = usableAnnotationFrame(current.bounds);
+      if (!before || before.x !== now?.x || before.y !== now.y
+        || before.width !== now.width || before.height !== now.height) {
+        const cache = this.rootsByOwner.get(ownerKey(state));
+        const key = rootKey(state.view.root);
+        if (cache?.get(key) === state.view.root) cache.delete(key);
+        state.annotationStale = true;
+        return { kind: 'stale_state', message: 'window bounds changed or unavailable' };
+      }
     }
     return null;
   }
@@ -834,11 +920,13 @@ export class CuaStateAdapter {
         }
         args.keys = mutation.keys;
         break;
-      case 'scroll':
+      case 'scroll': {
         if (!mutation.direction) throw new CuaStateInputError('scroll requires direction');
         args.direction = mutation.direction;
-        if (mutation.amount !== undefined) args.amount = mutation.amount;
+        const { amount } = normalizeCuaScrollAmount(mutation.amount);
+        if (amount !== undefined) args.amount = amount;
         break;
+      }
       case 'drag':
         if (!mutation.point || !mutation.toPoint) throw new CuaStateInputError('drag requires point and toPoint');
         if (mutation.toPoint.screenshotId !== state.view.screenshotId) {
@@ -893,7 +981,8 @@ export class CuaStateAdapter {
     if (before.view.screenshotId === after.view.screenshotId) return true;
     const points = [mutation.point, ...(mutation.toPoint ? [mutation.toPoint] : [])];
     for (const point of points) {
-      if (!await this.patchIsStableAt(before, after, width, height, point.x, point.y)) {
+      const rect = cuaTargetPatch(width, height, point.x, point.y);
+      if ((await compareCuaPatches({ ...before.screenshot, rect }, { ...after.screenshot, rect })).outcome !== 'same') {
         return false;
       }
     }
@@ -916,38 +1005,6 @@ export class CuaStateAdapter {
     return root;
   }
 
-  private async patchIsStableAt(
-    before: StoredState,
-    after: StoredState,
-    width: number,
-    height: number,
-    x: number,
-    y: number,
-  ): Promise<boolean> {
-    if (!before.screenshot || !after.screenshot) return false;
-    const left = Math.max(0, Math.floor(x - PATCH_RADIUS_PX));
-    const top = Math.max(0, Math.floor(y - PATCH_RADIUS_PX));
-    const patchWidth = Math.min(PATCH_RADIUS_PX * 2, Math.floor(width - left));
-    const patchHeight = Math.min(PATCH_RADIUS_PX * 2, Math.floor(height - top));
-    if (patchWidth <= 0 || patchHeight <= 0) return false;
-    try {
-      const sharp = requireSharp({ allowBareModule: true });
-      const extract = { left, top, width: patchWidth, height: patchHeight };
-      const [a, b] = await Promise.all([
-        sharp(Buffer.from(before.screenshot.data, 'base64')).extract(extract).removeAlpha().raw().toBuffer(),
-        sharp(Buffer.from(after.screenshot.data, 'base64')).extract(extract).removeAlpha().raw().toBuffer(),
-      ]);
-      if (a.length !== b.length || a.length === 0) return false;
-      let delta = 0;
-      for (let index = 0; index < a.length; index += 1) {
-        delta += Math.abs((a[index] ?? 0) - (b[index] ?? 0));
-      }
-      return delta / (a.length * 255) <= PATCH_MAX_MEAN_DELTA;
-    } catch {
-      return false;
-    }
-  }
-
   private rememberState(state: StoredState): void {
     const key = ownerKey(state);
     let sessionStates = this.statesByOwner.get(key);
@@ -968,12 +1025,13 @@ export class CuaStateAdapter {
     root: ComputerUseRootRefV1,
     exceptStateId: string,
   ): void {
-    const states = this.statesByOwner.get(ownerKey(context));
-    if (!states) return;
     const key = rootKey(root);
-    for (const state of states.values()) {
-      if (state.view.stateId !== exceptStateId && rootKey(state.view.root) === key) {
-        state.invalidReason = 'superseded';
+    for (const states of this.statesByOwner.values()) {
+      for (const state of states.values()) {
+        if (state.sessionId !== context.sessionId) continue;
+        if (state.view.stateId !== exceptStateId && rootKey(state.view.root) === key) {
+          state.invalidReason = 'superseded';
+        }
       }
     }
   }

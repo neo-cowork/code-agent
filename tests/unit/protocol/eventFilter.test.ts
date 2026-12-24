@@ -38,6 +38,7 @@ describe('AgentEvent filters', () => {
       'agent_complete',
       'artifact_locator',
       'artifact_write_started',
+      'cua_takeover',
       'error',
       'permission_request',
       'subagent_activity',

@@ -1,7 +1,7 @@
 import type { Locator } from 'playwright';
 import { describeRows, expectDb, family, inSessions, recordedTerminalRunError } from './db';
 import type { AttemptEnv, FlowDef } from './types';
-import { approveCard, currentPermissionCard, denyCard, driveTurn, openNewSession, RealHomeWriteError, sendMessage, settleBackground } from './ui';
+import { approveCard, currentPermissionCard, denyCard, driveTurn, openCommandDetails, openNewSession, RealHomeWriteError, sendMessage, settleBackground } from './ui';
 
 // 用户会说的话：让 Neo 用 curl 抓网页。命令走网络、需要审批（实测会弹「允许执行这条命令？」）。
 const PROMPT_ONCE = '用 curl 帮我把 https://example.com 的网页抓下来，存成 example.html';
@@ -114,10 +114,11 @@ async function askAndWaitForCard(env: AttemptEnv, prompt: string): Promise<void>
   }
 }
 
-// 命令正文：有 permission-args-preview 就用它，Bash 卡把命令放在「命令」下的等宽块里（RequestDetails），没有 testid
 async function cardPreview(card: Locator): Promise<string> {
+  const details = await openCommandDetails(card);
   const preview = card.getByTestId('permission-args-preview');
-  const block = (await preview.count()) > 0 ? preview : card.locator('div.font-mono').first();
+  const block = !details && await preview.count() ? preview : (details ?? card).locator('div.font-mono').first();
+  if (!await block.count()) throw new Error('审批卡里没有命令正文');
   return (await block.innerText({ timeout: 10_000 })).trim();
 }
 
@@ -202,6 +203,7 @@ export const f06: FlowDef = {
         const card = await currentPermissionCard(env.page);
         if (!card) throw new Error('拒绝前审批卡已离开页面');
         env.scratch.preview = await cardPreview(card);
+        if (!env.scratch.preview) throw new Error('审批卡里没有命令正文');
         await denyCard(env.page);
         const onPermissionCard = async () => { throw new Error('拒绝后又弹出审批卡（重试了动作）'); };
         await driveTurn(env.page, { mayBeIdle: true, onPermissionCard }, TURN_TIMEOUT_MS);

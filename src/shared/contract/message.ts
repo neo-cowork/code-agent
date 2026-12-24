@@ -288,6 +288,12 @@ export type AgentErrorCategory =
   | 'request_feature_rejected'
   /** headless run 在任何 assistant 回复前被 SIGTERM/SIGINT 打断。 */
   | 'interrupted'
+  /** 组队总稿已复核并存进资料库，但结论没能写进会话。 */
+  | 'team_brief_unsaved'
+  /** 组队的其他收尾说明没能写进会话，但连同已有内容存进了资料库，标为未交付。 */
+  | 'team_notice_archived'
+  /** 组队的其他收尾说明（缺口、失败、汇总）没能写进会话，也没有可看的留存。 */
+  | 'team_notice_unsaved'
   | 'generic';
 
 /**
@@ -413,7 +419,7 @@ export interface MessageMetadata {
    * 仅宿主收尾闸落定失败时写入（用户亲手批准写入的豁免残留不写），供终态判决消费。
    */
   deliverableCheckFailure?: {
-    kinds: Array<'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'none_produced'>;
+    kinds: Array<'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'slide_background' | 'none_produced'>;
   };
   /** Stable join keys for reconstructing a persisted message's runtime turn. */
   correlation?: {
@@ -452,6 +458,8 @@ export interface MessageMetadata {
   agentError?: AgentErrorMetadata;
   envAssist?: EnvAssistNotice;
   automation?: SessionAutomationMessageMetadata;
+  /** UTF-16 length of the original /loop body before buildTurnPrompt appends directives. */
+  loopUserPromptLength?: number;
   mailboxFollowUp?: MailboxFollowUpReceipt;
   /**
    * 角色醒来主动消息的打扰理由。解析自 <rationale>/<evidence>；
@@ -530,6 +538,8 @@ export interface MessageMetadata {
   /** A forwarded mail's result stays in this conversation because the expert cannot send mail. */
   mailForwardReplyWithheld?: true;
   mailForwardReference?: MailboxForwardReference;
+  /** Hidden note: the user took the computer back while Neo was operating it. */
+  computerUseStopped?: true;
   /** Deterministic run-session notice when a chat-created cron job's source chat was archived or deleted. */
   cronSourceChatUnavailable?: true;
   /** Persisted receipt after the user confirms an existing expert edit. */

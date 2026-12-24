@@ -375,6 +375,13 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     source: 'builtin',
   },
   {
+    name: 'point_on_screen',
+    shortDescription: 'Mark one on-screen control for the user; does not click',
+    tags: ['vision'],
+    aliases: ['point', 'mark control', 'show where to click'],
+    source: 'builtin',
+  },
+  {
     name: 'desktop_context_now',
     shortDescription: '读取最新的本机桌面上下文',
     tags: ['memory', 'vision'],

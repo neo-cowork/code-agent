@@ -94,6 +94,7 @@ export class ResourceLockManager {
   private waitQueues: Map<string, Array<{
     holderId: string;
     mode: LockMode;
+    grant: () => LockAcquisitionResult;
     resolve: (result: LockAcquisitionResult) => void;
   }>> = new Map();
   private cleanupInterval: NodeJS.Timeout | null = null;
@@ -119,6 +120,7 @@ export class ResourceLockManager {
       timeout?: number;
       wait?: boolean;
       waitTimeout?: number;
+      signal?: AbortSignal;
     } = {}
   ): Promise<LockAcquisitionResult> {
     const {
@@ -129,6 +131,7 @@ export class ResourceLockManager {
     } = options;
 
     const lockKey = this.getLockKey(resource, type);
+    if (options.signal?.aborted) return { acquired: false, reason: 'Cancelled' };
     const existingLock = this.locks.get(lockKey);
 
     // 检查是否可以获取锁
@@ -153,7 +156,7 @@ export class ResourceLockManager {
     }
 
     // 等待锁释放
-    return this.waitForLock(holderId, resource, type, mode, timeout, waitTimeout);
+    return this.waitForLock(holderId, resource, type, mode, timeout, waitTimeout, options.signal);
   }
 
   /**
@@ -352,6 +355,9 @@ export class ResourceLockManager {
       this.cleanupInterval = null;
     }
     this.locks.clear();
+    for (const queue of this.waitQueues.values()) {
+      for (const waiter of queue) waiter.resolve({ acquired: false, reason: 'Disposed' });
+    }
     this.waitQueues.clear();
   }
 
@@ -445,7 +451,8 @@ export class ResourceLockManager {
     type: ResourceType,
     mode: LockMode,
     timeout: number,
-    waitTimeout: number
+    waitTimeout: number,
+    signal?: AbortSignal,
   ): Promise<LockAcquisitionResult> {
     const lockKey = this.getLockKey(resource, type);
 
@@ -456,20 +463,26 @@ export class ResourceLockManager {
       }
 
       const queue = this.waitQueues.get(lockKey)!;
-      queue.push({ holderId, mode, resolve });
-
-      // 设置超时
-      setTimeout(() => {
-        const index = queue.findIndex((w) => w.holderId === holderId);
-        if (index !== -1) {
-          queue.splice(index, 1);
-          resolve({
-            acquired: false,
-            reason: 'Wait timeout',
-            estimatedWait: waitTimeout,
-          });
-        }
-      }, waitTimeout);
+      const waiter = {
+        holderId, mode,
+        grant: () => this.grantLock(holderId, resource, type, mode, timeout),
+        resolve: (result: LockAcquisitionResult) => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', cancel);
+          resolve(result);
+        },
+      };
+      const withdraw = (reason: string) => {
+        const index = queue.indexOf(waiter);
+        if (index < 0) return;
+        queue.splice(index, 1);
+        if (!queue.length) this.waitQueues.delete(lockKey);
+        waiter.resolve({ acquired: false, reason, estimatedWait: waitTimeout });
+      };
+      const cancel = () => withdraw('Cancelled');
+      const timer = setTimeout(() => withdraw('Wait timeout'), waitTimeout);
+      queue.push(waiter);
+      signal?.addEventListener('abort', cancel, { once: true });
     });
   }
 
@@ -479,12 +492,9 @@ export class ResourceLockManager {
       return;
     }
 
-    const next = queue.shift()!;
-    const [typeStr, resource] = lockKey.split(':', 2);
-    const type = typeStr as ResourceType;
-
-    const result = this.grantLock(next.holderId, resource, type, next.mode, 300000);
-    next.resolve(result);
+    const next = queue.shift();
+    if (!queue.length) this.waitQueues.delete(lockKey);
+    if (next) next.resolve(next.grant());
   }
 
   private cleanupExpiredLocks(): void {

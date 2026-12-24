@@ -1,9 +1,8 @@
 import type { ToolDefinition } from '../../../../shared/contract';
-import type { ModelMessage } from '../../../agent/loopTypes';
 import { estimateModelMessageTokens, estimateTokens } from '../../../context/tokenOptimizer';
-import type { InferenceOptions } from '../../../model/types';
+import type { InferenceOptions, ModelMessage } from '../../../model/types';
 
-function estimateInferenceInputTokens(
+export function estimateInferenceInputTokens(
   messages: ModelMessage[],
   tools: ToolDefinition[],
 ): number {

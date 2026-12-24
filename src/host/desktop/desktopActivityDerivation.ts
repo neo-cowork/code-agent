@@ -1,7 +1,7 @@
 // ============================================================================
 // Desktop Activity Derivation Helpers
 // ============================================================================
-// Pure activity slicing, todo candidate derivation, and task-store sync helpers.
+// Pure activity slicing, todo candidate derivation and feedback filtering.
 // ============================================================================
 
 import path from 'path';
@@ -10,10 +10,8 @@ import type {
   DesktopActivitySliceSummary,
   DesktopActivityTodoCandidate,
   SessionTask,
-  SessionTaskPriority,
 } from '../../shared/contract';
 import type { MemoryRecord } from '../protocol/types';
-import { createTask, listTasks, updateTask } from '../services/planning/taskStore';
 
 const GENERIC_SUBJECTS = new Set([
   'new tab',
@@ -75,7 +73,6 @@ export type DesktopTodoFeedbackStatus =
   | 'superseded';
 
 const ACCEPTED_FEEDBACK_SUPPRESS_MS = 2 * 60 * 60 * 1000;
-export const AUTO_SUPERSEDED_SUPPRESS_MS = 12 * 60 * 60 * 1000;
 
 export const DEFAULT_CONFIG: DesktopActivityUnderstandingConfig = {
   lookbackHours: 24,
@@ -126,15 +123,6 @@ export interface TodoFeedbackMemoryMetadata extends Record<string, unknown> {
   resumeAtMs?: number;
   reason?: string;
   updatedAtMs: number;
-}
-
-export interface DesktopTaskSyncResult {
-  totalCandidates: number;
-  created: SessionTask[];
-  updated: SessionTask[];
-  skipped: SessionTask[];
-  supersededTodoKeys: string[];
-  tasks: SessionTask[];
 }
 
 export interface DesktopTodoFeedbackRecord {
@@ -549,25 +537,6 @@ export function buildSearchSnippet(summary: DesktopActivitySliceSummary, query: 
   return `${start > 0 ? '...' : ''}${snippet}${end < text.length ? '...' : ''}`;
 }
 
-function buildDesktopTaskDescription(todo: DesktopActivityTodoCandidate): string {
-  const evidenceText = todo.evidence.length > 0
-    ? `线索：${todo.evidence.join('；')}`
-    : '线索：来自最近桌面活动时间片。';
-  const confidenceText = `置信度：${Math.round(todo.confidence * 100)}%`;
-
-  return [
-    '从最近桌面活动推断出的待跟进事项。',
-    `时间片：${todo.sliceKey}`,
-    evidenceText,
-    confidenceText,
-    '这是理解层推断结果，优先级低于用户明确指令。',
-  ].join('\n');
-}
-
-function buildDesktopTaskPriority(todo: DesktopActivityTodoCandidate): SessionTaskPriority {
-  return todo.confidence >= 0.8 ? 'normal' : 'low';
-}
-
 export function isDesktopDerivedSessionTask(task: Pick<SessionTask, 'metadata'>): boolean {
   return task.metadata?.source === 'desktop_activity'
     && task.metadata?.sourceKind === 'activity_todo_candidate';
@@ -577,44 +546,6 @@ export function getDesktopTaskKey(task: Pick<SessionTask, 'metadata'>): string |
   return typeof task.metadata?.desktopTodoKey === 'string'
     ? task.metadata.desktopTodoKey
     : null;
-}
-
-function normalizeTaskSubject(subject: string): string {
-  return subject.trim().toLowerCase().replace(/\s+/g, ' ');
-}
-
-function buildDesktopTaskMetadata(todo: DesktopActivityTodoCandidate): Record<string, unknown> {
-  return {
-    source: 'desktop_activity',
-    sourceKind: 'activity_todo_candidate',
-    desktopTodoKey: todo.id,
-    sliceKey: todo.sliceKey,
-    confidence: todo.confidence,
-    evidence: todo.evidence,
-    createdAtMs: todo.createdAtMs,
-  };
-}
-
-function shouldUpdateDesktopTask(
-  task: SessionTask,
-  todo: DesktopActivityTodoCandidate,
-  description: string,
-  metadata: Record<string, unknown>
-): boolean {
-  const taskMetadata = task.metadata || {};
-  const sameDesktopMetadata =
-    taskMetadata.source === metadata.source
-    && taskMetadata.sourceKind === metadata.sourceKind
-    && taskMetadata.desktopTodoKey === metadata.desktopTodoKey
-    && taskMetadata.sliceKey === metadata.sliceKey
-    && taskMetadata.confidence === metadata.confidence
-    && taskMetadata.createdAtMs === metadata.createdAtMs
-    && JSON.stringify(taskMetadata.evidence || []) === JSON.stringify(metadata.evidence || []);
-
-  if (task.subject !== todo.content) return true;
-  if (task.description !== description) return true;
-  if (task.activeForm !== todo.activeForm) return true;
-  return !sameDesktopMetadata;
 }
 
 export function todoFeedbackFromMemory(memory: MemoryRecord): DesktopTodoFeedbackRecord | null {
@@ -672,87 +603,4 @@ export function filterTodoCandidatesByFeedback(
   }
 
   return candidates.filter((candidate) => !blockedTodoKeys.has(candidate.id));
-}
-
-export function syncDesktopTodoCandidatesToTaskStore(
-  sessionId: string,
-  candidates: DesktopActivityTodoCandidate[]
-): DesktopTaskSyncResult {
-  const existingTasks = listTasks(sessionId);
-  const byDesktopKey = new Map<string, SessionTask>();
-  const bySubject = new Map<string, SessionTask>();
-
-  for (const task of existingTasks) {
-    const desktopKey = getDesktopTaskKey(task);
-    if (desktopKey && !byDesktopKey.has(desktopKey)) {
-      byDesktopKey.set(desktopKey, task);
-    }
-
-    const subjectKey = normalizeTaskSubject(task.subject);
-    if (!bySubject.has(subjectKey)) {
-      bySubject.set(subjectKey, task);
-    }
-  }
-
-  const created: SessionTask[] = [];
-  const updated: SessionTask[] = [];
-  const skipped: SessionTask[] = [];
-  const supersededTodoKeys: string[] = [];
-
-  for (const todo of candidates) {
-    const description = buildDesktopTaskDescription(todo);
-    const metadata = buildDesktopTaskMetadata(todo);
-    const existingByKey = byDesktopKey.get(todo.id);
-    const existingBySubject = bySubject.get(normalizeTaskSubject(todo.content));
-    const existing = existingByKey || existingBySubject;
-
-    if (!existing) {
-      const task = createTask(sessionId, {
-        subject: todo.content,
-        description,
-        activeForm: todo.activeForm,
-        priority: buildDesktopTaskPriority(todo),
-        metadata,
-      });
-      created.push(task);
-      byDesktopKey.set(todo.id, task);
-      bySubject.set(normalizeTaskSubject(todo.content), task);
-      continue;
-    }
-
-    if (!existingByKey && existingBySubject) {
-      skipped.push(existingBySubject);
-      supersededTodoKeys.push(todo.id);
-      byDesktopKey.set(todo.id, existingBySubject);
-      continue;
-    }
-
-    if (!shouldUpdateDesktopTask(existing, todo, description, metadata)) {
-      skipped.push(existing);
-      byDesktopKey.set(todo.id, existing);
-      continue;
-    }
-
-    const task = updateTask(sessionId, existing.id, {
-      subject: todo.content,
-      description,
-      activeForm: todo.activeForm,
-      metadata,
-    });
-
-    if (task) {
-      updated.push(task);
-      byDesktopKey.set(todo.id, task);
-      bySubject.set(normalizeTaskSubject(todo.content), task);
-    }
-  }
-
-  return {
-    totalCandidates: candidates.length,
-    created,
-    updated,
-    skipped,
-    supersededTodoKeys,
-    tasks: listTasks(sessionId),
-  };
 }

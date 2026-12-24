@@ -129,17 +129,67 @@ export interface AgentsDiscoveryOptions {
   maxDepth?: number;
   maxFiles?: number;
   maxDirectories?: number;
+  /** Additional trusted workspace source roots (multi-source WorkspaceScope). */
+  additionalRoots?: readonly string[];
+}
+
+interface NormalizedDiscoveryOptions {
+  includeParents: boolean;
+  maxDepth: number;
+  maxFiles: number;
+  maxDirectories: number;
+  additionalRoots: string[];
+}
+
+function normalizeAdditionalRoots(
+  workingDirectory: string,
+  roots: readonly string[] | undefined,
+): string[] {
+  if (!roots?.length) return [];
+  const primaryResolved = path.resolve(workingDirectory);
+  const seen = new Set<string>([primaryResolved]);
+  const normalized: string[] = [];
+  for (const raw of roots) {
+    const trimmed = raw?.trim();
+    if (!trimmed) continue;
+    const resolved = path.resolve(trimmed);
+    if (resolved === path.parse(resolved).root || seen.has(resolved)) continue;
+    seen.add(resolved);
+    normalized.push(resolved);
+  }
+  return normalized;
+}
+
+function buildAdditionalRootLabels(roots: readonly string[]): Map<string, string> {
+  const counts = new Map<string, number>();
+  for (const root of roots) {
+    const base = path.basename(root) || root;
+    counts.set(base, (counts.get(base) ?? 0) + 1);
+  }
+  const labels = new Map<string, string>();
+  for (const root of roots) {
+    const base = path.basename(root) || root;
+    if ((counts.get(base) ?? 0) > 1) {
+      const parentBase = path.basename(path.dirname(root));
+      labels.set(root, parentBase ? path.join(parentBase, base) : root);
+    } else {
+      labels.set(root, base);
+    }
+  }
+  return labels;
 }
 
 function normalizeDiscoveryOptions(
+  workingDirectory: string,
   optionsOrDepth?: number | AgentsDiscoveryOptions,
-): Required<AgentsDiscoveryOptions> {
+): NormalizedDiscoveryOptions {
   if (typeof optionsOrDepth === 'number') {
     return {
       includeParents: true,
       maxDepth: optionsOrDepth,
       maxFiles: MAX_FILES,
       maxDirectories: MAX_DIRECTORIES,
+      additionalRoots: [],
     };
   }
 
@@ -148,6 +198,7 @@ function normalizeDiscoveryOptions(
     maxDepth: optionsOrDepth?.maxDepth ?? MAX_DEPTH,
     maxFiles: optionsOrDepth?.maxFiles ?? MAX_FILES,
     maxDirectories: optionsOrDepth?.maxDirectories ?? MAX_DIRECTORIES,
+    additionalRoots: normalizeAdditionalRoots(workingDirectory, optionsOrDepth?.additionalRoots),
   };
 }
 
@@ -167,11 +218,14 @@ export async function discoverAgentFiles(
   optionsOrDepth?: number | AgentsDiscoveryOptions
 ): Promise<AgentsDiscoveryResult> {
   const startTime = Date.now();
-  const { maxDepth, maxFiles, maxDirectories, includeParents } = normalizeDiscoveryOptions(optionsOrDepth);
-  // 叶目录自己没有信任记录时，只跳过它自己那棵子树；已信任的祖先指令仍要收（ai-review 09-06：
+  const { maxDepth, maxFiles, maxDirectories, includeParents, additionalRoots } = normalizeDiscoveryOptions(
+    workingDirectory,
+    optionsOrDepth,
+  );
+  // 叶目录自己没有信任记录时，只跳过它自己那棵子树；已信任的祖先指令与额外已信任源仍要收（ai-review 09-06：
   // 根目录已信任且有 AGENTS.md、子目录无指令也无独立信任记录时，includeParents 不该返回空）。
   const leafTrusted = await isProjectConfigTrusted(workingDirectory, 'agent-instructions');
-  if (!leafTrusted && !includeParents) {
+  if (!leafTrusted && !includeParents && additionalRoots.length === 0) {
     return {
       files: [],
       combinedInstructions: '',
@@ -180,13 +234,27 @@ export async function discoverAgentFiles(
     };
   }
 
-  const files: AgentInstructions[] = [];
+  const primaryFiles: AgentInstructions[] = [];
+  const additionalFiles: AgentInstructions[] = [];
+  const seenAbsolutePaths = new Set<string>();
   let visitedDirectories = 0;
   let truncated = false;
 
-  async function searchDirectory(dir: string, depth: number, recurse = true): Promise<void> {
+  const totalDiscovered = () => primaryFiles.length + additionalFiles.length;
+
+  async function searchDirectory(
+    dir: string,
+    depth: number,
+    options: {
+      recurse?: boolean;
+      target: AgentInstructions[];
+      baseDir: string;
+      labelPrefix?: string;
+    },
+  ): Promise<void> {
+    const recurse = options.recurse ?? true;
     if (depth > maxDepth) return;
-    if (files.length >= maxFiles || visitedDirectories >= maxDirectories) {
+    if (totalDiscovered() >= maxFiles || visitedDirectories >= maxDirectories) {
       truncated = true;
       return;
     }
@@ -199,14 +267,28 @@ export async function discoverAgentFiles(
       // First, check for agent files in current directory
       async function loadAgentFile(fileName: string): Promise<string | null> {
         const filePath = path.join(dir, fileName);
+        const canonicalFilePath = path.resolve(filePath);
+        if (seenAbsolutePaths.has(canonicalFilePath)) return null;
         try {
           const stat = await fs.stat(filePath);
           if (!stat.isFile()) return null;
+          const realFilePath = await fs.realpath(filePath).catch(() => canonicalFilePath);
+          if (seenAbsolutePaths.has(realFilePath)) return null;
           const content = await fs.readFile(filePath, 'utf-8');
-          files.push({
-            relativePath: path.relative(workingDirectory, filePath),
+          seenAbsolutePaths.add(canonicalFilePath);
+          seenAbsolutePaths.add(realFilePath);
+          const relFile = path.relative(options.baseDir, filePath);
+          const relDir = path.relative(options.baseDir, dir);
+          const relativePath = options.labelPrefix
+            ? path.join(options.labelPrefix, relFile)
+            : relFile;
+          const directory = options.labelPrefix
+            ? (relDir ? path.join(options.labelPrefix, relDir) : options.labelPrefix)
+            : (relDir || '.');
+          options.target.push({
+            relativePath,
             absolutePath: filePath,
-            directory: path.relative(workingDirectory, dir) || '.',
+            directory,
             content,
             modifiedAt: stat.mtimeMs,
             sections: parseAgentSections(content),
@@ -224,7 +306,7 @@ export async function discoverAgentFiles(
         if (
           fileName === 'AGENTS.md'
           && content.trim().length < SPARSE_AGENTS_FALLBACK_CHARS
-          && files.length < maxFiles
+          && totalDiscovered() < maxFiles
         ) {
           await loadAgentFile('CLAUDE.md');
         }
@@ -242,7 +324,7 @@ export async function discoverAgentFiles(
 
       // Then recursively search subdirectories
       for (const entry of entries) {
-        if (files.length >= maxFiles || visitedDirectories >= maxDirectories) {
+        if (totalDiscovered() >= maxFiles || visitedDirectories >= maxDirectories) {
           truncated = true;
           break;
         }
@@ -251,7 +333,7 @@ export async function discoverAgentFiles(
           const childDir = path.join(dir, entry.name);
           // 兜底:即便不是从家目录起扫,也不下钻 TCC 受保护用户目录。
           if (isProtectedUserFolder(childDir)) continue;
-          await searchDirectory(childDir, depth + 1);
+          await searchDirectory(childDir, depth + 1, options);
         }
       }
     } catch (error) {
@@ -274,17 +356,54 @@ export async function discoverAgentFiles(
       parents.push(parent);
       cursor = parent;
     }
-    for (const parent of parents.reverse()) await searchDirectory(parent, 0, false);
+    for (const parent of parents.reverse()) {
+      await searchDirectory(parent, 0, {
+        recurse: false,
+        target: primaryFiles,
+        baseDir: workingDirectory,
+      });
+    }
   }
-  if (leafTrusted) await searchDirectory(workingDirectory, 0);
+  if (leafTrusted) {
+    await searchDirectory(workingDirectory, 0, {
+      target: primaryFiles,
+      baseDir: workingDirectory,
+    });
+  }
 
-  // Sort by path depth (root first, then deeper directories)
-  files.sort((a, b) => {
+  // Sort primary files by path depth (root first, then deeper directories)
+  primaryFiles.sort((a, b) => {
     const depthA = a.absolutePath.split(path.sep).length;
     const depthB = b.absolutePath.split(path.sep).length;
     return depthA - depthB;
   });
 
+  // Scan additional trusted roots from multi-source WorkspaceScope
+  if (additionalRoots.length > 0 && totalDiscovered() < maxFiles && visitedDirectories < maxDirectories) {
+    const rootLabels = buildAdditionalRootLabels(additionalRoots);
+    for (const extraRoot of additionalRoots) {
+      if (totalDiscovered() >= maxFiles || visitedDirectories >= maxDirectories) {
+        truncated = true;
+        break;
+      }
+      const extraTrusted = await isProjectConfigTrusted(extraRoot, 'agent-instructions');
+      if (!extraTrusted) continue;
+      const rootFiles: AgentInstructions[] = [];
+      await searchDirectory(extraRoot, 0, {
+        target: rootFiles,
+        baseDir: extraRoot,
+        labelPrefix: rootLabels.get(extraRoot) ?? path.basename(extraRoot),
+      });
+      rootFiles.sort((a, b) => {
+        const depthA = a.absolutePath.split(path.sep).length;
+        const depthB = b.absolutePath.split(path.sep).length;
+        return depthA - depthB;
+      });
+      additionalFiles.push(...rootFiles);
+    }
+  }
+
+  const files = [...primaryFiles, ...additionalFiles];
   const discoveryTimeMs = Date.now() - startTime;
 
   logger.info('AGENTS.md discovery completed', {
@@ -374,13 +493,14 @@ interface CacheEntry {
 const discoveryCache = new Map<string, CacheEntry>();
 const CACHE_TTL_MS = 60000; // 1 minute
 
-function getCacheKey(workingDirectory: string, options: Required<AgentsDiscoveryOptions>): string {
+function getCacheKey(workingDirectory: string, options: NormalizedDiscoveryOptions): string {
   return [
     workingDirectory,
     options.includeParents,
     options.maxDepth,
     options.maxFiles,
     options.maxDirectories,
+    options.additionalRoots.join('\u0001'),
   ].join('\0');
 }
 
@@ -392,7 +512,7 @@ export async function discoverAgentFilesCached(
   workingDirectory: string,
   optionsOrDepth?: number | AgentsDiscoveryOptions,
 ): Promise<AgentsDiscoveryResult> {
-  const options = normalizeDiscoveryOptions(optionsOrDepth);
+  const options = normalizeDiscoveryOptions(workingDirectory, optionsOrDepth);
   const cacheKey = getCacheKey(workingDirectory, options);
   const cached = discoveryCache.get(cacheKey);
 

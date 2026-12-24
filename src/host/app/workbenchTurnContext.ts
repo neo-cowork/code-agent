@@ -28,7 +28,7 @@ import { getConnectorRegistry, type ConnectorStatus } from '../connectors';
 import { buildSelfCritiquePromptSection } from '../prompts/selfCritique';
 import { formatCanvasSnapshotForPrompt } from '../../shared/contract/canvasProposal';
 import { formatDesignCanvasSessionReminder } from '../../shared/design/canvasSessionReminder';
-import { readPersistedExpertThread } from '../../shared/contract/expertThread';
+import { readPersistedExpertIdentity } from '../../shared/contract/expertThread';
 import {
   awaitCliConnectorStatusProbe,
   getCachedCliConnectorConnectionStatus,
@@ -642,7 +642,7 @@ function resolveTurnRoleId(
 ): { roleId: string | undefined; source: 'context' | 'options' | 'session' | null } {
   if (context?.preferredAgentId) return { roleId: context.preferredAgentId, source: 'context' };
   if (options?.agentOverrideId) return { roleId: options.agentOverrideId, source: 'options' };
-  const persistedExpert = readPersistedExpertThread(sessionMetadata);
+  const persistedExpert = readPersistedExpertIdentity(sessionMetadata);
   if (persistedExpert) return { roleId: persistedExpert.roleId, source: 'session' };
   return { roleId: undefined, source: null };
 }

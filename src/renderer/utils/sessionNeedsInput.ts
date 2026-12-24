@@ -91,7 +91,7 @@ export function getSessionWaitingDetail(
     ? state?.pendingPermissionRequest
     : state?.queuedPermissionRequests?.[sessionId]?.find((entry) => entry.resolved !== true);
   if (request) {
-    const appName = request.details?.targetApp?.name.trim();
+    const appName = request.details?.targetApp?.name?.trim();
     return appName ? { kind: 'permission', appName } : { kind: 'permission' };
   }
   if (hasPendingUserQuestionForSession(sessionId, sources.pendingUserQuestionsBySessionId)) return { kind: 'question' };

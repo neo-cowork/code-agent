@@ -60,6 +60,16 @@ describe('appStore workbench per-session', () => {
     });
   });
 
+  it('keeps the artifact source on background refresh and clears it on an unrelated reopen', () => {
+    const store = useAppStore.getState();
+    const filePath = '/work/weekly-report.md';
+    store.openPreview(filePath, { artifactSessionId: 'source-chat' });
+    store.openPreview(filePath, { activate: false, artifactSessionId: 'other-chat' });
+    expect(useAppStore.getState().previewTabs[0]?.artifactSessionId).toBe('source-chat');
+    store.openPreview(filePath);
+    expect(useAppStore.getState().previewTabs[0]?.artifactSessionId).toBeUndefined();
+  });
+
   it('filters evicted preview views and falls active back to the first survivor', () => {
     const store = useAppStore.getState();
     store.syncWorkbenchForSession('session-a');

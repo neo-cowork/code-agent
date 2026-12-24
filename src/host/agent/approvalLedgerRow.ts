@@ -1,6 +1,8 @@
 import type { PermissionRequest } from '../../shared/contract';
 import type { PendingApprovalKind, ToolApprovalPayload } from '../../shared/contract/pendingApproval';
 import { PARKED_APPROVAL_PREVIEW_MAX_CHARS } from '../../shared/constants/pendingApproval';
+import { connectorWriteTargetSummary } from '../../shared/i18n/approvalPreview';
+import { getHostUiLocale } from '../config/hostUiLocale';
 import { pickApprovalOrigin } from '../permissions/approvalOriginFields';
 import { redactCommandSecrets } from '../security/secretRedaction';
 import type { InsertPendingApprovalInput } from '../services/core/repositories/PendingApprovalRepository';
@@ -23,7 +25,9 @@ export function hasBackgroundRunIdentity(request: PermissionRequest): boolean {
  * 不走 guardSensitiveText 的路径/邮箱掩码——路径与命令本体正是「这步要干什么」要给用户看的信息。
  */
 export function buildParkedArgsPreview(request: PermissionRequest): string | undefined {
-  const parts = [
+  const writeTarget = request.details?.connectorWriteTarget;
+  // 在线文档写入：host 解析出的文件 / 工作表 / 单元格 / 值就是全部要点，原始 url 等参数不再重复拼。
+  const parts = writeTarget ? [connectorWriteTargetSummary(writeTarget, getHostUiLocale())] : [
     request.details?.command,
     terminalApprovalPreviewText(request.tool, request.details?.preview),
     request.details?.path,
@@ -67,6 +71,7 @@ export function buildApprovalLedgerRow(
   const localOrigin = fullRequest.turnOrigin?.length === 1 ? fullRequest.turnOrigin[0] : undefined;
   const nativeRunId = fullRequest.runId ?? (localOrigin?.sessionId === fullRequest.sessionId
     && (localOrigin?.senderKind === 'user' || localOrigin?.senderKind === 'orchestrator') ? localOrigin.runId : undefined);
+  const send = fullRequest.tool === 'browser_action.demo_send' ? fullRequest.details.demoSend : undefined;
   const payload: ToolApprovalPayload = {
     sessionId: fullRequest.sessionId ?? null,
     ...(fullRequest.parentToolUseId ? { toolCallId: fullRequest.parentToolUseId } : {}),
@@ -75,7 +80,7 @@ export function buildApprovalLedgerRow(
     permissionLevel,
     ...(fullRequest.forceConfirm === true ? { forceConfirm: true } : {}),
     ...(fullRequest.outsideAgentTurn === true ? { outsideAgentTurn: true as const } : {}),
-    ...(hasBackgroundRunIdentity(fullRequest) ? { backgroundLane: true as const } : {}),
+    ...(fullRequest.backgroundLane === true || hasBackgroundRunIdentity(fullRequest) ? { backgroundLane: true as const } : {}),
     ...(nativeRunId ? { nativeRunId } : {}),
     ...pickApprovalOrigin(fullRequest.details),
     requestedAt: fullRequest.timestamp,
@@ -97,7 +102,7 @@ export function buildApprovalLedgerRow(
       ? { sensitiveStep: fullRequest.details.sensitiveStep }
       : {}),
     // 目录授权卡直接给人话："访问 <path>（只读/读写）· <agent 理由>"，不用通用 tool 名。
-    displayTool: isDirectoryAccess
+    displayTool: send ? send.step : isDirectoryAccess
       ? `目录访问：${fullRequest.details?.path ?? '(unknown path)'}（${
           fullRequest.details?.requestedAccess === 'read_write' ? '读写' : '只读'
         }）${fullRequest.reason ? `· ${fullRequest.reason}` : ''}`
@@ -110,7 +115,10 @@ export function buildApprovalLedgerRow(
     // B4：external+可提取 target 时非空 → 收件箱审批卡出「每次都允许发 <target>」铸权入口。
     standingGrantTarget: fullRequest.details?.standingGrantTarget ?? null,
     ...(fullRequest.details.targetApp ? { targetApp: fullRequest.details.targetApp } : {}),
-    ...(fullRequest.details.browserSessionGrant
+    ...(send ? {
+      displayAction: [send.step, send.host, ...send.attachments.map(file => file.name + ' (' + file.size + ' B)')]
+        .join(' · '),
+    } : fullRequest.details.browserSessionGrant
       ? { browserSessionGrant: fullRequest.details.browserSessionGrant, displayAction: fullRequest.reason }
       : (() => {
         const bashDesc = buildBashApprovalDescription(fullRequest);

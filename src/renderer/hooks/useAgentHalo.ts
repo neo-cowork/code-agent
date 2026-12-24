@@ -22,7 +22,7 @@ function extractAgentPointerEvent(data: unknown): AgentPointerEvent | undefined 
   return undefined;
 }
 
-const RUN_END_EVENTS = new Set<string>(['agent_complete', 'agent_cancelled', 'stream_end', 'error']);
+export const RUN_END_EVENTS = new Set<string>(['agent_complete', 'agent_cancelled', 'stream_end', 'error']);
 /** agent 动作后光晕保持亮实的时长，之后降为 idle（暗虚，用户驱动或空闲） */
 const ACTIVE_HOLD_MS = 2200;
 

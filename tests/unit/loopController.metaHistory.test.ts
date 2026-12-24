@@ -100,6 +100,7 @@ describe('LoopController meta history', () => {
         deniedToolNames: ['AskUserQuestion', 'ask_user_question'],
         unattended: true, // ADR-068 D4：loop 轮断流续接取无人值守预算
       },
+      { loopUserPromptLength: '只回复一句"检查中"'.length },
     );
   });
 

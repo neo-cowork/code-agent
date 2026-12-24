@@ -7,6 +7,7 @@ import { createDefaultCronJobDraft } from './types';
 import { localCronTimezone } from './localTimezone';
 import type { TemplateCopy } from '../../../i18n/cronWatchTemplateCopy';
 import { cronCenterEn } from '../../../i18n/cronCenter';
+import { MORNING_TRIAGE_READ_ONLY_ZH } from '../../../i18n/morningTriageReadOnly';
 import { enAgentPrompt, enTagsText, enUnregisteredCopy, enUrgencyCriteria } from './cronTemplatesEn';
 import { parseSchedulePeriodWords } from './schedulePeriodWords';
 
@@ -106,7 +107,7 @@ const MORNING_TRIAGE_DRAFTING_BLOCK =
   '第三行只写主题，不要加「主题」二字。从第四行起是正文，直到下一块之前，不要加「正文」二字；正文用用户来信的语言，口吻跟随已经注入的角色记忆。' +
   '每一条的末尾都标来源：邮件写成「（来源：发件人 · 主题）」，日程写成「（来源：日程标题 · 时间）」。' +
   '把今天的日程两两比较，凡是时间重叠的一对都点名，例如通话落在航班途中时写成「日程冲突：14:00 通话与 13:30 航班重叠（来源：日历）」。' +
-  '不要调用 mail_send 或 mail_draft，也不要调用 calendar_create_event、calendar_update_event、calendar_delete_event，以及任何会新建、修改或删除日程的工具；草稿只写在这份晨报里，不要发出去。' +
+  MORNING_TRIAGE_READ_ONLY_ZH +
   '最后单独一行告诉用户：想把某一封存进邮箱，在这个对话里回复「存草稿 N」，N 是草稿序号。';
 
 /**

@@ -3,6 +3,7 @@
 // ============================================================================
 
 import type { Message } from '../../shared/contract';
+import type { WorkspaceScope } from '../../shared/contract/project';
 import type {
   HookEvent,
   HookExecutionResult,
@@ -51,6 +52,8 @@ export interface BuiltinHookContext {
   sessionId: string;
   /** 工作目录 */
   workingDirectory: string;
+  /** 多源项目空间作用域 */
+  workspaceScope?: WorkspaceScope;
   /** 消息历史 */
   messages?: Message[];
   /** 工具执行记录 */
@@ -253,6 +256,7 @@ export class BuiltinHookExecutor {
       event: 'SessionStart',
       sessionId: context.sessionId,
       workingDirectory: context.workingDirectory,
+      workspaceScope: context.workspaceScope,
       timestamp: Date.now(),
     };
 

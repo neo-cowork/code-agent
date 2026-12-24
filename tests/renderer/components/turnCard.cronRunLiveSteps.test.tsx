@@ -146,8 +146,8 @@ describe('TurnCard live cron run steps', () => {
   });
 
   it.each([
-    ['zh', '应用重启时中断', '，没有结果', '你停止了这次执行'],
-    ['en', 'Interrupted when the app restarted', ' — no result', 'You stopped this run'],
+    ['zh', '应用重启时中断', '，没有结果', '任务已停止'],
+    ['en', 'Interrupted when the app restarted', ' — no result', 'Task stopped'],
   ] as const)('distinguishes an interrupted wake from a later manual stop (%s)', async (language, reason, suffix, stopped) => {
     useAppStore.setState({ language });
     const run = {

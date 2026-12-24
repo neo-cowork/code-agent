@@ -39,16 +39,24 @@ async function automationAnswerPending(targetBundleId: string): Promise<boolean>
  */
 export async function runAppleScript(
   lines: string[],
-  options?: { permissionTarget?: string; timeoutMs?: number; language?: 'JavaScript'; argv?: string[]; signal?: AbortSignal },
+  options?: {
+    permissionTarget?: string;
+    timeoutMs?: number;
+    language?: 'JavaScript';
+    argv?: string[];
+    signal?: AbortSignal;
+    beforeLaunch?: (timeoutMs: number) => number;
+  },
 ): Promise<string> {
   const args = lines.flatMap((line) => ['-e', line]);
   if (options?.language) args.unshift('-l', options.language);
   if (options?.argv) args.push(...options.argv);
-  const timeoutMs = options?.permissionTarget && await automationAnswerPending(options.permissionTarget)
+  const requested = options?.permissionTarget && await automationAnswerPending(options.permissionTarget)
     ? APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS
     : (options?.timeoutMs ?? DEFAULT_TIMEOUT);
   // The stop may arrive during the preflight above. Do not start a script for it.
   options?.signal?.throwIfAborted();
+  const timeoutMs = options?.beforeLaunch?.(requested) ?? requested;
   const startedAt = Date.now();
   try {
     const { stdout } = await execFileAsync('osascript', args, {

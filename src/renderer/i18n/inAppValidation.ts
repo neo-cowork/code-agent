@@ -1,4 +1,5 @@
 const validationZh = {
+  backToChat: '返回对话',
   loadDemo: '载入 Demo',
   reload: '重载',
   run: '运行脚本',
@@ -23,6 +24,7 @@ const validationZh = {
 };
 
 const validationEn: typeof validationZh = {
+  backToChat: 'Back to chat',
   loadDemo: 'Load demo',
   reload: 'Reload',
   run: 'Run script',

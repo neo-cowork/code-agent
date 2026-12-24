@@ -523,6 +523,7 @@ export async function executeCronAgentAction(
         error: runError,
         automationType: getCronAutomationType(definition),
         // 一封转交邮件的文件夹只属于那次任务：专家的常驻线程不在那里安家。
+        useQuickChats: Boolean(mailForward),
         workingDirectory: mailForward ? undefined : cronSession.workingDirectory,
       });
       logger.info('Named-agent cron receipt saved', { executionId, cronSessionId: cronSession.id, expertThreadSessionId });
@@ -568,7 +569,8 @@ export async function executeCronAgentAction(
     definition.id,
   );
   // 运行完成不代表请求已完成。回执与历史共用归一化后的摘要，保留原有运行状态。
-  await appendRoleReceipt(actionResult.digest?.notDone === true);
+  // 回执与运行记录、推送同用 isIncompleteCronResult：被拒且无产出（permissionDenied）也写未完成。
+  await appendRoleReceipt(isIncompleteCronResult(actionResult));
 
   if (!quietWatchRound && !notifyQuietRound) {
     const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action, mailSyncFailed) : finalAssistantText;
