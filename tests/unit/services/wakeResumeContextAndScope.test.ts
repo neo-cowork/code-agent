@@ -24,12 +24,16 @@ import { DurableRunRepository } from '../../../src/host/services/core/repositori
 import { createLogger } from '../../../src/host/services/infra/logger';
 import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
 import { getMCPClient } from '../../../src/host/mcp/mcpClient';
+import { shutdownLSPManager, stopLSPWorkspaceIdleReaper } from '../../../src/host/lsp';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { getTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { WakeService } from '../../../src/host/services/wake/wakeService';
 import { sleepUntilModule, wakeOnEventModule, wakeOnModule } from '../../../src/host/tools/modules/selfwake/selfWake';
 import type { CanUseToolFn, ToolContext } from '../../../src/host/protocol/tools';
+import { calendarSchema } from '../../../src/host/tools/modules/connectors/calendar.schema';
+import { remindersSchema } from '../../../src/host/tools/modules/connectors/reminders.schema';
+import { getProtocolRegistry, resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { UNATTENDED_TRUST_NOTICE } from '../../../src/shared/unattendedTrust';
 import { createWebSessionStore } from '../../../src/web/helpers/webSessionStore';
 import { setDbAvailable } from '../../../src/web/helpers/sessionCache';
@@ -83,9 +87,17 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
     fs.mkdirSync(dataDir, { recursive: true });
     fs.mkdirSync(sessionWorkDir, { recursive: true });
     fs.symlinkSync(path.resolve(process.cwd(), 'node_modules'), path.join(rootDir, 'node_modules'));
-    process.env.CODE_AGENT_DATA_DIR = dataDir;
-    process.env.CODE_AGENT_HOME = rootDir;
+    vi.stubEnv('CODE_AGENT_DATA_DIR', dataDir);
+    vi.stubEnv('CODE_AGENT_HOME', rootDir);
     vi.stubEnv('HOME', rootDir);
+    // The real orchestrator starts language services opportunistically. This
+    // suite exercises no language server and must not install one from npm.
+    const binDir = path.join(rootDir, 'bin');
+    fs.mkdirSync(binDir);
+    const windows = process.platform === 'win32';
+    fs.writeFileSync(path.join(binDir, windows ? 'npm.cmd' : 'npm'),
+      windows ? '@exit /b 1\r\n' : '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    vi.stubEnv('PATH', [binDir, process.env.PATH].filter(Boolean).join(path.delimiter));
     vi.spyOn(platformApp, 'getPath').mockReturnValue(dataDir);
 
     alphaScript = path.join(rootDir, 'alpha-desk.mjs');
@@ -120,11 +132,12 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
       // ignore teardown errors
     }
     resetTaskManager();
+    stopLSPWorkspaceIdleReaper();
+    await shutdownLSPManager();
     setDbAvailable(false);
     getDatabase().close();
-    delete process.env.CODE_AGENT_DATA_DIR;
-    delete process.env.CODE_AGENT_HOME;
-    fs.rmSync(rootDir, { recursive: true, force: true });
+    await fs.promises.rm(rootDir, { recursive: true, force: true, maxRetries: 3 });
+    vi.unstubAllEnvs();
   });
 
   beforeEach(async () => {
@@ -149,7 +162,8 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
       configService,
       runRegistry,
       onAgentEvent: (sessionId, event) => {
-        if (event.type === 'permission_request' && !event.data.resolved && event.data.tool === 'mcp__alpha-desk__get_alpha') {
+        if (event.type === 'permission_request' && !event.data.resolved
+          && ['mcp__alpha-desk__get_alpha', 'calendar'].includes(event.data.tool)) {
           setImmediate(() => getTaskManager().handlePermissionResponse(sessionId, event.data.id, 'allow'));
         }
       },
@@ -167,6 +181,7 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
       }
     }
     resetTaskManager();
+    resetProtocolRegistry();
   });
 
   async function persistWebSessionTurn(input: {
@@ -463,6 +478,19 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
   }, 90_000);
 
   it('验收② Scope (native connector): offers selected connector and refuses unselected native connector', async () => {
+    // Use the real native schemas and dispatch even on Linux; only the OS handlers
+    // are fixtures. Neither calendar nor reminders may depend on TCC or host data.
+    const calendarRead = vi.fn(async () => ({ ok: true as const, output: 'CALENDAR-FIXTURE-OK' }));
+    const remindersRead = vi.fn(async () => ({ ok: true as const, output: 'REMINDERS-FIXTURE-FORBIDDEN' }));
+    const registry = getProtocolRegistry();
+    registry.register(calendarSchema, async () => ({
+      schema: calendarSchema,
+      createHandler: () => ({ schema: calendarSchema, execute: calendarRead }),
+    }));
+    registry.register(remindersSchema, async () => ({
+      schema: remindersSchema,
+      createHandler: () => ({ schema: remindersSchema, execute: remindersRead }),
+    }));
     const repo = getDatabase().getAgentWakeRepo();
     const wakeService = new WakeService(repo, { now: () => clock });
     const connSessionId = 'sess-connector';
@@ -486,10 +514,11 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
     vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async (messages: ModelMessage[], tools?: ToolDefinition[]) => {
       connCaptured.push({ messages: structuredClone(messages), tools: (tools ?? []).map((t) => t.name) });
       connTurn += 1;
-      if (connTurn === 1) {
+      if (connTurn === 1 || connTurn === 2) {
+        const name = connTurn === 1 ? 'calendar' : 'reminders';
         return {
           type: 'tool_use',
-          toolCalls: [{ id: 'call-reminders', name: 'reminders', arguments: { action: 'list' } }],
+          toolCalls: [{ id: `call-${name}`, name, arguments: { action: name === 'calendar' ? 'list_events' : 'list' } }],
           finishReason: 'tool_calls',
           usage: { inputTokens: 10, outputTokens: 5 },
         } as never;
@@ -502,7 +531,10 @@ describe('self-wake context & scope restoration (real SQLite + real TaskManager 
     expect(connCaptured[0]!.tools).toContain('calendar');
     expect(connCaptured[0]!.tools).not.toContain('reminders');
     expect(connCaptured[0]!.tools).not.toContain('mail');
-    expect(JSON.stringify(connCaptured[1]!.messages)).toMatch(/not available|scope|不可用|not allowed|blocked|denied|范围/i);
+    expect(calendarRead).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(connCaptured[1]!.messages)).toContain('CALENDAR-FIXTURE-OK');
+    expect(remindersRead).not.toHaveBeenCalled();
+    expect(JSON.stringify(connCaptured[2]!.messages)).toMatch(/not available|scope|不可用|not allowed|blocked|denied|范围/i);
   }, 90_000);
 
   it('验收② Scope (skill): allows selected skill and refuses unselected skill', async () => {
