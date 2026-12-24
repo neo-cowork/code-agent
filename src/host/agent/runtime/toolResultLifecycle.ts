@@ -1,5 +1,8 @@
 import { MAILBOX_SEND_UNCONFIRMED_CODE, SCRIPT_RUNTIME } from '../../../shared/constants';
+import { INTERACTIVE_SCRIPT } from '../../../shared/constants/interactiveScript';
 import { buildProgramOutcome, type ProgramEvidenceSnapshot } from '../scriptRuntime/programOutcome';
+import type { ProgramOutcome } from '../../protocol/tools';
+import { formatChildPath, isCriticalBusinessKey } from '../../security/secretRedaction';
 import {
   compressProgramOutcomeToBudget,
   isProgramOutcome,
@@ -554,30 +557,34 @@ export class SessionToolLifecycle {
 function sanitizeProgramOutcomeStrings(
   value: unknown,
   sanitizeStr: (text: string) => string,
-): { value: unknown; changed: boolean } {
+  record: (path: string, critical: boolean) => void,
+  path: string,
+  critical: boolean,
+): unknown {
   if (typeof value === 'string') {
     const cleaned = sanitizeStr(value);
-    return { value: cleaned, changed: cleaned !== value };
+    if (cleaned !== value) record(path, critical);
+    return cleaned;
   }
-  if (!value || typeof value !== 'object') return { value, changed: false };
+  if (!value || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
-    let changed = false;
-    const out = value.map((item) => {
-      const res = sanitizeProgramOutcomeStrings(item, sanitizeStr);
-      if (res.changed) changed = true;
-      return res.value;
-    });
-    return { value: changed ? out : value, changed };
+    return value.map((item, index) => sanitizeProgramOutcomeStrings(
+      item, sanitizeStr, record, formatChildPath(path, index), critical,
+    ));
   }
-  let changed = false;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    const cleanKey = sanitizeStr(k);
-    const res = sanitizeProgramOutcomeStrings(v, sanitizeStr);
-    if (cleanKey !== k || res.changed) changed = true;
-    out[cleanKey] = res.value;
+  const out = new Map<string, unknown>();
+  for (const [key, child] of Object.entries(value)) {
+    const cleanKey = sanitizeStr(key);
+    let finalKey = cleanKey;
+    for (let suffix = 2; out.has(finalKey); suffix++) finalKey = `${cleanKey}#${suffix}`;
+    const childPath = formatChildPath(path, finalKey);
+    // The root object is a container, not itself a critical field. Named
+    // critical fields, however, retain their classification in descendants.
+    const childCritical = (path !== '$' && critical) || isCriticalBusinessKey(key, child);
+    if (finalKey !== key) record(childPath, childCritical);
+    out.set(finalKey, sanitizeProgramOutcomeStrings(child, sanitizeStr, record, childPath, childCritical));
   }
-  return { value: changed ? out : value, changed };
+  return Object.fromEntries(out);
 }
 
 /**
@@ -649,57 +656,70 @@ export function reconcileProgramOutcomeAfterLifecycle(
 
   let updatedValue = base.value;
   let updatedPreviewMeta = base.previewMeta;
-  let contentRewritten = false;
-  if (result.success && (base.value !== undefined || base.previewMeta?.summaryStats !== undefined)) {
+  type Scope = NonNullable<ProgramOutcome['redactedScopes']>[number];
+  const rewrites = new Map<string, Scope>();
+  let priorScopes = base.redactedScopes;
+  if (result.success) {
     const canonicalName = canonicalToolName(toolCall.name);
     const sanitizer = getInputSanitizer();
     const cleanString = (text: string) => sanitizer.sanitize(text, canonicalName, { scope: 'lenient' }).sanitized;
-    if (base.value !== undefined) {
-      const cleanedVal = sanitizeProgramOutcomeStrings(base.value, cleanString);
-      if (cleanedVal.changed) {
-        updatedValue = cleanedVal.value;
-        contentRewritten = true;
-      }
-    }
+    const record = (path: string, critical: boolean) => {
+      rewrites.set(path, { path, reason: 'input_sanitizer', critical: critical || rewrites.get(path)?.critical === true });
+    };
+    updatedValue = sanitizeProgramOutcomeStrings(base.value, cleanString, record, '$', true);
     if (base.previewMeta?.summaryStats) {
-      const cleanedStats = sanitizeProgramOutcomeStrings(base.previewMeta.summaryStats, cleanString);
-      if (cleanedStats.changed) {
-        updatedPreviewMeta = {
-          ...base.previewMeta,
-          summaryStats: cleanedStats.value as Record<string, number | string | boolean>,
-        };
-        contentRewritten = true;
-      }
+      updatedPreviewMeta = {
+        ...base.previewMeta,
+        summaryStats: sanitizeProgramOutcomeStrings(
+          base.previewMeta.summaryStats, cleanString, record, '$.previewMeta.summaryStats', false,
+        ) as Record<string, number | string | boolean>,
+      };
     }
+    priorScopes = priorScopes?.map((scope) => {
+      const path = cleanString(scope.path);
+      if (path !== scope.path) record(path, scope.critical);
+      return { ...scope, path };
+    });
   }
 
-  if (mergedUntrusted !== base.untrusted || contentRewritten) {
-    let updated = {
+  if (mergedUntrusted !== base.untrusted || rewrites.size > 0) {
+    const scopes = [...(priorScopes ?? []), ...rewrites.values()]
+      .sort((a, b) => Number(b.critical) - Number(a.critical));
+    const criticalRewritten = [...rewrites.values()].some((scope) => scope.critical);
+    let updated: ProgramOutcome = {
       ...base,
       ...(updatedValue !== undefined ? { value: updatedValue } : {}),
       ...(updatedPreviewMeta ? { previewMeta: updatedPreviewMeta } : {}),
+      ...(scopes.length ? { redactedScopes: scopes } : {}),
+      redacted: base.redacted || rewrites.size > 0,
+      status: criticalRewritten && base.status === 'complete' ? 'partial' : base.status,
+      evidence: criticalRewritten ? {
+        ...base.evidence,
+        unresolved: [...new Set([...base.evidence.unresolved, 'CRITICAL_VALUE_REDACTED'])],
+      } : base.evidence,
       untrusted: mergedUntrusted,
     };
-    if (contentRewritten && updated.previewMeta) {
-      const currentBytes = utf8Bytes(updated);
-      if (currentBytes > updated.previewMeta.budgetBytes) {
-        updated = compressProgramOutcomeToBudget(updated, updated.previewMeta.budgetBytes);
-      } else if (currentBytes !== updated.previewMeta.deliveredBytes) {
-        const synced = {
-          ...updated,
-          previewMeta: { ...updated.previewMeta, deliveredBytes: currentBytes },
-        };
-        const finalBytes = utf8Bytes(synced);
-        updated = finalBytes === currentBytes
-          ? synced
-          : { ...updated, previewMeta: { ...updated.previewMeta, deliveredBytes: finalBytes } };
+    let previewMeta = updated.previewMeta;
+    if (previewMeta) {
+      // Updating the length field itself can change the serialized byte count.
+      let deliveredBytes = utf8Bytes(updated);
+      while (deliveredBytes !== previewMeta.deliveredBytes) {
+        previewMeta = { ...previewMeta, deliveredBytes };
+        updated = { ...updated, previewMeta };
+        deliveredBytes = utf8Bytes(updated);
       }
+    }
+    const program = result.metadata?.program as { remainingOutputBytes?: number } | undefined;
+    const budget = updated.previewMeta?.budgetBytes ?? program?.remainingOutputBytes ?? INTERACTIVE_SCRIPT.outputBytes;
+    if (utf8Bytes(updated) > Math.max(budget, INTERACTIVE_SCRIPT.minEnvelopeBytes)) {
+      updated = compressProgramOutcomeToBudget(updated, budget);
     }
     return {
       ...result,
       metadata: {
         ...result.metadata,
         ...(mergedUntrusted ? { memoryTainted: true } : {}),
+        ...(updated.redacted ? { redacted: true } : {}),
         programOutcome: updated,
       },
     };

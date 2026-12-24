@@ -176,7 +176,7 @@ function isVerifiedNumericMetricKey(key: string): boolean {
   return VERIFIED_NUMERIC_METRIC_KEY_RE.test(key);
 }
 
-function isCriticalBusinessKey(key: string | undefined, originalValue: unknown, isRoot = false): boolean {
+export function isCriticalBusinessKey(key: string | undefined, originalValue: unknown, isRoot = false): boolean {
   if (isRoot) return true; // Root scalar/value itself was redacted.
   if (typeof originalValue === 'number') return true;
   if (!key) return false;
@@ -204,7 +204,7 @@ function scrubHostPaths(text: string, hostPaths: readonly string[]): { text: str
   return { text: current, changed };
 }
 
-function formatChildPath(parentPath: string, key: string | number): string {
+export function formatChildPath(parentPath: string, key: string | number): string {
   if (typeof key === 'number') return `${parentPath}[${key}]`;
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? `${parentPath}.${key}` : `${parentPath}[${JSON.stringify(key)}]`;
 }

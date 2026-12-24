@@ -199,7 +199,7 @@ export type ProgramOutcomeDelivery = 'full' | 'preview' | 'unavailable';
 
 interface ProgramOutcomeRedactionScope {
   readonly path: string;
-  readonly reason: 'sensitive_key' | 'secret_pattern' | 'host_path';
+  readonly reason: 'sensitive_key' | 'secret_pattern' | 'host_path' | 'input_sanitizer';
   readonly critical: boolean;
 }
 
@@ -222,6 +222,10 @@ export interface ProgramOutcomeEvidence {
   readonly sourceRefs: readonly string[];
   /** Number of sourceRefs omitted to fit the remaining output byte budget. */
   readonly omittedSourceRefs?: number;
+  /** Number of eligible summary statistics not included in the bounded summary. */
+  readonly omittedSummaryStats?: number;
+  /** Number of redaction scopes omitted to fit the output byte budget. */
+  readonly omittedRedactedScopes?: number;
   /** Host-recorded tool names whose reads produced this outcome (never script-supplied). */
   readonly sourceTools?: readonly string[];
   readonly unresolved: readonly string[];

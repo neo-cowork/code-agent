@@ -436,6 +436,39 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expect(cancelledRun.modelOutcome.value).toBeUndefined();
   }, 60_000);
 
+  it.each([2_500, undefined])('验收② r1: keeps a tail total across both budgets (remaining input: %s)', async (remainingInputTokens) => {
+    const app = await createHarness({ remainingInputTokens });
+    const budget = app.planning.plan(app.request).remainingOutputBytes!;
+    if (remainingInputTokens === undefined) expect(budget).toBe(INTERACTIVE_SCRIPT.outputBytes);
+    else expect(budget).toBeLessThan(INTERACTIVE_SCRIPT.outputBytes);
+    const run = await app.execute([programCall('p-many-stats', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      const counts = {};
+      for (let i = 0; i < 4500; i++) counts['module-' + i + '/errors.log'] = i;
+      counts.total = 987654;
+      return counts;
+    `)]);
+    expect(Buffer.byteLength(run.modelToolContent)).toBeLessThanOrEqual(budget);
+    expect(run.modelOutcome).toMatchObject({ status: 'complete', delivery: 'preview' });
+    expect(run.modelOutcome.previewMeta?.originalBytes).toBeGreaterThan(120 * 1024);
+    expect(run.modelOutcome.previewMeta?.summaryStats?.total).toBe(987654);
+    const initialStatsCount = Object.keys(run.modelOutcome.previewMeta?.summaryStats ?? {}).length;
+    expect(run.modelOutcome.evidence.omittedSummaryStats).toBe(4501 - initialStatsCount);
+
+    const msg = { id: 'many-stats', role: 'tool', toolCallId: 'p-many-stats', toolName: NAME, content: run.modelToolContent };
+    applyToolResultBudget([msg], new CompressionState(), { maxTokensPerResult: 180 });
+    const post = parseProgramOutcome(msg.content)!;
+    expect(Buffer.byteLength(msg.content)).toBeLessThanOrEqual(540);
+    expect(post.status).toBe('complete');
+    expect(post.artifactId).toBe(run.modelOutcome.artifactId);
+    expect(post.previewMeta?.summaryStats?.total).toBe(987654);
+    const kept = Object.keys(post.previewMeta?.summaryStats ?? {}).length;
+    expect(kept).toBeLessThan(initialStatsCount);
+    expect(kept + (post.evidence.omittedSummaryStats ?? 0)).toBe(4501);
+    expect(post.evidence.sourceRefs.length + (post.evidence.omittedSourceRefs ?? 0)).toBe(3);
+  }, 60_000);
+
   it('验收②: enforces min(32 KiB, remainingContext), compresses preserving stats/sources/gaps, chunk-verifies 120 KB single-line JSON, and never promises archive on failure', async () => {
     // 1) Remaining context smaller than 32 KiB (~6 KiB remaining after prompt+tools):
     //    real script reads multi-source files and returns a 120 KB single-line JSON with a tail total.
@@ -851,6 +884,51 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expect(sweep.deletedExpired).toBeGreaterThanOrEqual(1);
     expect(sweep.failed).toBe(0);
     expect(() => readFileSync(getToolResultSpillDir(app2.session))).toThrow();
+  }, 60_000);
+
+  it.each([
+    ['note', false],
+    ['answer', true],
+  ] as const)('验收④ r1: reports the lifecycle rewrite of %s', async (field, critical) => {
+    const app = await createHarness();
+    const run = await app.execute([programCall('p-lifecycle-rewrite', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { ${field}: 'approved <|endoftext|> 42' };
+    `)]);
+    expect(run.modelOutcome.status).toBe(critical ? 'partial' : 'complete');
+    expect(run.modelOutcome.redacted).toBe(true);
+    expect(run.modelOutcome.redactedScopes).toContainEqual({ path: '$.' + field, reason: 'input_sanitizer', critical });
+    expect(run.modelOutcome.evidence.unresolved.includes('CRITICAL_VALUE_REDACTED')).toBe(critical);
+    expect(run.modelOutcome.value).toEqual({ [field]: 'approved [llm-special-token] 42' });
+    expect(run.modelToolContent).not.toContain('<|endoftext|>');
+  }, 60_000);
+
+  it('验收④ r1: accounts for nested key collisions and fits enlarged redaction scopes in the context budget', async () => {
+    const app = await createHarness({ remainingInputTokens: 2_500 });
+    const budget = app.planning.plan(app.request).remainingOutputBytes!;
+    const run = await app.execute([programCall('p-lifecycle-budget', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      const note = {};
+      for (let i = 0; i < 36; i++) note['field' + i] = '<|endoftext|>';
+      return {
+        answer: [{ '[llm-special-token]': 'first', '<|endoftext|>': 'second' }],
+        note,
+        padding: 'x'.repeat(${budget} - 2100),
+      };
+    `)]);
+    expect(Buffer.byteLength(run.modelToolContent)).toBeLessThanOrEqual(budget);
+    expect(run.modelOutcome.previewMeta).toMatchObject({ budgetBytes: budget, deliveredBytes: Buffer.byteLength(run.modelToolContent) });
+    expect(run.modelOutcome.status).toBe('partial');
+    expect(run.modelOutcome.redacted).toBe(true);
+    expect(run.modelOutcome.evidence.unresolved).toContain('CRITICAL_VALUE_REDACTED');
+    expect(run.modelOutcome.redactedScopes).toContainEqual({
+      path: '$.answer[0]["[llm-special-token]#2"]', reason: 'input_sanitizer', critical: true,
+    });
+    const delivered = (run.modelOutcome.value as { answer: unknown[] }).answer[0];
+    expect(delivered).toEqual({ '[llm-special-token]': '***REDACTED***', '[llm-special-token]#2': 'second' });
+    expect(run.modelToolContent).not.toContain('<|endoftext|>');
   }, 60_000);
 
   it('验收④: preserves legitimate tokenCount, redacts synthetic secrets with scope, rejects critical masking as complete, keeps untrusted taint and leaks no raw content or host paths', async () => {

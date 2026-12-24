@@ -80,51 +80,43 @@ export function utf8Bytes(value: unknown): number {
   return Buffer.byteLength(typeof value === 'string' ? value : JSON.stringify(value), 'utf8');
 }
 
-/**
- * Extract key numeric/boolean/short-scalar summary statistics from a sanitized program value,
- * including fields placed at the tail of a large single-line JSON payload.
- */
-function extractSummaryStats(value: unknown): Record<string, number | string | boolean> | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const stats: Record<string, number | string | boolean> = {};
-  const MAX_STATS = 16;
+type SummaryStat = number | string | boolean;
 
+function summaryRank(key: string, value: SummaryStat): number {
+  if (typeof value !== 'number') return 2;
+  const words = key.replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+  if (/^(?:(?:grand|overall)[_-]?)?(?:total|sum)$/.test(words)) return 0;
+  return /(?:^|[^a-z0-9])(?:totals?|sum|subtotal)(?:$|[^a-z0-9])/.test(words) ? 1 : 2;
+}
+
+/** Scan the whole sanitized value before capping the summary, not just a prefix. */
+function collectSummaryStats(value: unknown): Array<[string, SummaryStat]> {
+  if (!value || typeof value !== 'object') return [];
+  if (Array.isArray(value)) return [['itemCount', value.length]];
+
+  const stats = new Map<string, SummaryStat>();
   const recordStat = (key: string, val: unknown) => {
-    if (Object.keys(stats).length >= MAX_STATS) return;
-    if (typeof val === 'number' && Number.isFinite(val)) {
-      stats[key] = val;
-    } else if (typeof val === 'boolean') {
-      stats[key] = val;
-    } else if (typeof val === 'string' && val.length > 0 && val.length <= 64 && !val.includes('\n')) {
-      stats[key] = val;
-    }
+    if (!stats.has(key) && (
+      (typeof val === 'number' && Number.isFinite(val))
+      || typeof val === 'boolean'
+      || (typeof val === 'string' && val.length > 0
+        && val.length <= INTERACTIVE_SCRIPT.summaryStringChars && !val.includes('\n'))
+    )) stats.set(key, val);
   };
-
-  if (Array.isArray(value)) {
-    stats.itemCount = value.length;
-    return stats;
+  const entries = Object.entries(value as Record<string, unknown>);
+  for (const [key, val] of entries) {
+    if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'string') recordStat(key, val);
   }
-
-  const obj = value as Record<string, unknown>;
-  for (const [key, val] of Object.entries(obj)) {
-    if (typeof val === 'number' || typeof val === 'boolean') recordStat(key, val);
-  }
-  for (const [key, val] of Object.entries(obj)) {
-    if (Object.keys(stats).length >= MAX_STATS) break;
+  for (const [key, val] of entries) {
     if (Array.isArray(val)) {
       recordStat(`${key}.length`, val.length);
     } else if (val && typeof val === 'object') {
       for (const [nestedKey, nestedVal] of Object.entries(val as Record<string, unknown>)) {
-        if (typeof nestedVal === 'number' || typeof nestedVal === 'boolean') {
-          recordStat(`${key}.${nestedKey}`, nestedVal);
-        }
+        if (typeof nestedVal === 'number' || typeof nestedVal === 'boolean') recordStat(`${key}.${nestedKey}`, nestedVal);
       }
-    } else if (typeof val === 'string' && val.length > 0 && val.length <= 64) {
-      recordStat(key, val);
     }
   }
-
-  return Object.keys(stats).length > 0 ? stats : undefined;
+  return [...stats];
 }
 
 function truncateStringValue(text: string, maxChars: number): string {
@@ -203,7 +195,17 @@ export function compressProgramOutcomeToBudget(
   const clamped = Math.min(INTERACTIVE_SCRIPT.outputBytes, Math.max(0, Math.floor(budgetBytes)));
   const effectiveBudget = Math.max(INTERACTIVE_SCRIPT.minEnvelopeBytes, clamped);
   const originalBytes = outcome.previewMeta?.originalBytes ?? utf8Bytes(outcome);
-  const summaryStats = outcome.previewMeta?.summaryStats ?? extractSummaryStats(outcome.value);
+  const allStats = outcome.previewMeta
+    ? Object.entries(outcome.previewMeta.summaryStats ?? {})
+    : collectSummaryStats(outcome.value);
+  // Re-rank on every pass: JSON object enumeration can move integer-like keys to the front.
+  const rankedStats = allStats.map(([key, value]) => ({ key, value, rank: summaryRank(key, value) }))
+    .sort((a, b) => a.rank - b.rank);
+  const statsCount = rankedStats.length + (outcome.evidence.omittedSummaryStats ?? 0);
+  const summaryStats = rankedStats.slice(0, INTERACTIVE_SCRIPT.summaryStatsLimit)
+    .map(({ key, value }): [string, SummaryStat] => [key, value]);
+  const redactedScopes = outcome.redactedScopes ?? [];
+  const priorOmittedScopes = outcome.evidence.omittedRedactedScopes ?? 0;
   const archiveAvailable = archive ? archive.archiveAvailable : outcome.previewMeta?.archiveAvailable === true;
   const artifactId = archiveAvailable ? (archive?.artifactId ?? outcome.artifactId) : undefined;
   const archiveFailureCode = archiveAvailable
@@ -218,18 +220,27 @@ export function compressProgramOutcomeToBudget(
     compactEvidence: boolean;
     sourceRefLimit?: number;
     includeUntrustedRefs?: boolean;
-    includeRedactedScopes?: boolean;
+    scopeLimit?: number;
     statsLimit?: number;
     includePreviewMeta?: boolean;
   }): ProgramOutcome => {
     const keptRefs = opts.sourceRefLimit !== undefined
       ? allSourceRefs.slice(0, opts.sourceRefLimit)
       : allSourceRefs;
-    const omittedCount = priorOmitted + (allSourceRefs.length - keptRefs.length);
+    const keptStats = opts.includePreviewMeta === false ? [] : summaryStats.slice(0, opts.statsLimit);
+    const keptScopes = redactedScopes.slice(0, opts.scopeLimit);
+    const omittedRefCount = priorOmitted + allSourceRefs.length - keptRefs.length;
+    const omittedStatsCount = statsCount - keptStats.length;
+    const omittedScopeCount = priorOmittedScopes + redactedScopes.length - keptScopes.length;
+    const omissions = {
+      ...(omittedRefCount > 0 ? { omittedSourceRefs: omittedRefCount } : {}),
+      ...(omittedStatsCount > 0 ? { omittedSummaryStats: omittedStatsCount } : {}),
+      ...(omittedScopeCount > 0 ? { omittedRedactedScopes: omittedScopeCount } : {}),
+    };
     const evidence: ProgramOutcomeEvidence = opts.compactEvidence
       ? {
           sourceRefs: keptRefs,
-          ...(omittedCount > 0 ? { omittedSourceRefs: omittedCount } : {}),
+          ...omissions,
           ...(opts.includePreviewMeta !== false && outcome.evidence.sourceTools?.length
             ? { sourceTools: outcome.evidence.sourceTools }
             : {}),
@@ -240,14 +251,8 @@ export function compressProgramOutcomeToBudget(
       : {
           ...outcome.evidence,
           sourceRefs: keptRefs,
-          ...(omittedCount > 0 ? { omittedSourceRefs: omittedCount } : {}),
+          ...omissions,
         };
-    const trimmedStats = summaryStats
-      ? (opts.statsLimit !== undefined
-          ? Object.fromEntries(Object.entries(summaryStats).slice(0, opts.statsLimit))
-          : summaryStats)
-      : undefined;
-    const statsToEmit = trimmedStats && Object.keys(trimmedStats).length > 0 ? trimmedStats : undefined;
     const previewMeta: ProgramOutcomePreviewMeta | undefined = opts.includePreviewMeta === false
       ? undefined
       : {
@@ -256,7 +261,7 @@ export function compressProgramOutcomeToBudget(
           budgetBytes: effectiveBudget,
           archiveAvailable,
           ...(archiveFailureCode ? { archiveFailureCode } : {}),
-          ...(statsToEmit ? { summaryStats: statsToEmit } : {}),
+          ...(keptStats.length ? { summaryStats: Object.fromEntries(keptStats) } : {}),
         };
     const draft: ProgramOutcome = {
       kind: 'program_outcome',
@@ -265,9 +270,7 @@ export function compressProgramOutcomeToBudget(
       ...(opts.value !== undefined ? { value: opts.value } : {}),
       evidence,
       redacted: outcome.redacted,
-      ...(opts.includeRedactedScopes !== false && outcome.redactedScopes?.length
-        ? { redactedScopes: outcome.redactedScopes }
-        : {}),
+      ...(keptScopes.length ? { redactedScopes: keptScopes } : {}),
       delivery: opts.delivery,
       ...(artifactId ? { artifactId } : {}),
       untrusted: outcome.untrusted,
@@ -304,8 +307,8 @@ export function compressProgramOutcomeToBudget(
       const candidate = buildEnvelope({ delivery: 'preview', value: compacted, compactEvidence: compactEv });
       if (utf8Bytes(candidate) <= effectiveBudget) return candidate;
     }
-    if (summaryStats) {
-      const statsOnly = buildEnvelope({ delivery: 'preview', value: summaryStats, compactEvidence: true });
+    if (summaryStats.length) {
+      const statsOnly = buildEnvelope({ delivery: 'preview', value: Object.fromEntries(summaryStats), compactEvidence: true });
       if (utf8Bytes(statsOnly) <= effectiveBudget) return statsOnly;
     }
   }
@@ -313,7 +316,7 @@ export function compressProgramOutcomeToBudget(
   // Value omitted (or absent for failed/cancelled/unknown): fit the envelope itself inside effectiveBudget.
   const fitEnvelope = (
     includeUntrustedRefs: boolean,
-    includeRedactedScopes: boolean,
+    scopeLimit: number | undefined,
     statsLimit: number | undefined,
     includePreviewMeta: boolean,
   ): ProgramOutcome | null => {
@@ -322,7 +325,7 @@ export function compressProgramOutcomeToBudget(
       value: undefined,
       compactEvidence: true,
       includeUntrustedRefs,
-      includeRedactedScopes,
+      scopeLimit,
       statsLimit,
       includePreviewMeta,
     });
@@ -340,7 +343,7 @@ export function compressProgramOutcomeToBudget(
         compactEvidence: true,
         sourceRefLimit: mid,
         includeUntrustedRefs,
-        includeRedactedScopes,
+        scopeLimit,
         statsLimit,
         includePreviewMeta,
       });
@@ -355,17 +358,19 @@ export function compressProgramOutcomeToBudget(
   };
 
   // Progressive shedding order: keep status, unresolved, calls, summaryStats, artifactId, and max fitting sourceRefs.
-  const steps: Array<[boolean, boolean, number | undefined, boolean]> = [
-    [true, true, undefined, true],
-    [false, true, undefined, true],
-    [false, false, undefined, true],
-    [false, false, 4, true],
-    [false, false, 2, true],
-    [false, false, 0, true],
-    [false, false, 0, false],
+  const steps: Array<[boolean, number | undefined, number | undefined, boolean]> = [
+    [true, undefined, undefined, true],
+    [false, undefined, undefined, true],
+    [false, undefined, 4, true],
+    [false, undefined, 2, true],
+    [false, 1, 2, true],
+    [false, 1, 1, true],
+    [false, 0, 1, true],
+    [false, 0, 0, true],
+    [false, 0, 0, false],
   ];
-  for (const [incUntrusted, incRedacted, statsLimit, incMeta] of steps) {
-    const fitted = fitEnvelope(incUntrusted, incRedacted, statsLimit, incMeta);
+  for (const [incUntrusted, scopeLimit, statsLimit, incMeta] of steps) {
+    const fitted = fitEnvelope(incUntrusted, scopeLimit, statsLimit, incMeta);
     if (fitted) return fitted;
   }
 
@@ -375,7 +380,7 @@ export function compressProgramOutcomeToBudget(
     compactEvidence: true,
     sourceRefLimit: 0,
     includeUntrustedRefs: false,
-    includeRedactedScopes: false,
+    scopeLimit: 0,
     statsLimit: 0,
     includePreviewMeta: false,
   });
